@@ -4,10 +4,12 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
-import { Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Trash2 } from "lucide-react";
+import { Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Trash2, UserPlus } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { timeAgo } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
+import MentionInput from "@/components/MentionInput";
+import ServerInviteModal from "@/components/ServerInviteModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { useVoiceChannel } from "@/hooks/useVoiceChannel";
@@ -31,6 +33,7 @@ export default function ChannelPage() {
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelType, setNewChannelType] = useState<"text" | "voice">("text");
   const [showMembers, setShowMembers] = useState(true);
+  const [showInvite, setShowInvite] = useState(false);
   const isOwner = server?.ownerId === meId;
 
   const createChannel = async () => {
@@ -59,11 +62,16 @@ export default function ChannelPage() {
       <aside className="w-60 bg-secondary flex flex-col">
         <div className="p-3 border-b border-app font-bold shadow-sm truncate flex items-center justify-between gap-2">
           <span className="truncate">{server.name}</span>
-          {isOwner && (
-            <button onClick={deleteServer} className="text-muted hover:text-red-400 shrink-0" title="サーバーを削除">
-              <Trash2 size={14} />
+          <div className="flex items-center gap-1 shrink-0">
+            <button onClick={() => setShowInvite(true)} className="text-muted hover:text-primary" title="友達を招待">
+              <UserPlus size={14} />
             </button>
-          )}
+            {isOwner && (
+              <button onClick={deleteServer} className="text-muted hover:text-red-400" title="サーバーを削除">
+                <Trash2 size={14} />
+              </button>
+            )}
+          </div>
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
           <ChannelGroup title="テキストチャンネル" channels={server.channels.filter((c: any) => c.type === "text")}
@@ -96,6 +104,8 @@ export default function ChannelPage() {
           ))}
         </aside>
       )}
+
+      {showInvite && <ServerInviteModal serverId={serverId} onClose={() => setShowInvite(false)} />}
 
       {showNewChannel && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowNewChannel(false)}>
@@ -233,9 +243,13 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers 
       <div className="p-3 border-t border-app space-y-2">
         <ImageUploadButton images={images} setImages={setImages} />
         <div className="flex gap-2">
-          <input className="input flex-1" placeholder={`#${channelName} にメッセージを送信 (@でメンション)`} value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+          <MentionInput
+            className="input flex-1"
+            placeholder={`#${channelName} にメッセージを送信 (@でメンション)`}
+            value={text}
+            onChange={setText}
+            onSubmit={send}
+          />
           <button className="btn" onClick={send}><Send size={16} /></button>
         </div>
       </div>

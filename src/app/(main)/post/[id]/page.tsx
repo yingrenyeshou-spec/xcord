@@ -6,6 +6,7 @@ import useSWR from "swr";
 import { ArrowLeft, Send } from "lucide-react";
 import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
+import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import { getSocket } from "@/lib/socket";
 
@@ -63,13 +64,15 @@ export default function PostThreadPage() {
       <PostCard post={post} onDelete={() => router.push("/home")} linkToThread={false} />
 
       <div className="border-b border-app p-4">
-        <textarea
+        <MentionInput
+          multiline
+          rows={3}
           className="input min-h-[70px] resize-none"
           placeholder={`@${post.author.username} に返信`}
           value={reply}
-          onChange={(e) => setReply(e.target.value)}
+          onChange={setReply}
           maxLength={500}
-          onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") submitReply(); }}
+          onSubmit={submitReply}
         />
         <div className="mt-2"><ImageUploadButton images={images} setImages={setImages} /></div>
         <div className="flex items-center justify-between mt-2">

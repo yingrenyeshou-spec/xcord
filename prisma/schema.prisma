@@ -218,6 +218,8 @@ model Server {
   name        String
   iconUrl     String?
   description String?
+  isPublic    Boolean  @default(true)
+  inviteCode  String   @unique
   ownerId     String
   owner       User     @relation("ServerOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())

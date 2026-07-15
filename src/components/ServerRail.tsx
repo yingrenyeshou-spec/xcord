@@ -12,15 +12,17 @@ export default function ServerRail() {
   const pathname = usePathname();
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
+  const [isPublic, setIsPublic] = useState(true);
 
   const createServer = async () => {
     if (!name.trim()) return;
     await fetch("/api/servers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, isPublic }),
     });
     setName("");
+    setIsPublic(true);
     setShowCreate(false);
     mutate();
   };
@@ -54,6 +56,10 @@ export default function ServerRail() {
           <div className="card w-96" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-bold mb-3">新しいサーバーを作成</h3>
             <input className="input mb-3" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            <label className="flex items-center gap-2 text-sm text-muted mb-3 cursor-pointer">
+              <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              公開サーバーにする(「サーバーを探す」に表示されます)
+            </label>
             <div className="flex gap-2 justify-end">
               <button className="btn-ghost" onClick={() => setShowCreate(false)}>キャンセル</button>
               <button className="btn" onClick={createServer}>作成</button>
