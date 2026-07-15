@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { imagekit } from "@/lib/imagekit-server";
+import { getImageKit } from "@/lib/imagekit-server";
 
 // 投稿/アイコン/DM/チャンネル画像を ImageKit にアップロードし、URLだけを返す
 // (DBには画像本体ではなくこのURLを保存する)
@@ -42,7 +42,7 @@ export async function POST(req: Request) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    const result = await imagekit.upload({
+    const result = await getImageKit().upload({
       file: buffer,
       fileName: `${session.user.id}-${Date.now()}.jpg`,
       folder: `/${folder}`,
