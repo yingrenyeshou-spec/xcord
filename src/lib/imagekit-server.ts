@@ -19,3 +19,5 @@ export const imagekit = new ImageKit({
   privateKey: privateKey,
   urlEndpoint: urlEndpoint,
 });
+
+export const getImageKit = () => imagekit;
