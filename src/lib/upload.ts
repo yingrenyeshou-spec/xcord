@@ -56,7 +56,7 @@ export async function compressImage(
   file: File,
   maxSize = 2048,
   quality = 0.92,
-  folder: "posts" | "avatars" | "dm" | "channels" = "posts"
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
 ): Promise<string> {
   const blob = await resizeToBlob(file, maxSize, quality);
   return uploadBlob(blob, folder);
@@ -66,7 +66,7 @@ export async function compressImages(
   files: FileList | File[],
   maxSize = 2048,
   quality = 0.92,
-  folder: "posts" | "avatars" | "dm" | "channels" = "posts"
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
 ): Promise<string[]> {
   const arr = Array.from(files).slice(0, 4); // 一度に最大4枚
   const results: string[] = [];

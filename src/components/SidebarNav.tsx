@@ -4,6 +4,7 @@ import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
 import { Home, Users, Bell, Mail, Settings, LogOut, Compass, Hash } from "lucide-react";
 import useSWR from "swr";
+import Avatar from "./Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -36,9 +37,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
         )}
       </nav>
       <div className="p-3 border-t border-app flex items-center gap-2">
-        <div className="w-8 h-8 rounded-full accent-bg flex items-center justify-center text-white text-sm font-bold shrink-0">
-          {session?.user?.name?.[0]?.toUpperCase()}
-        </div>
+        <Avatar src={session?.user?.image} name={session?.user?.name} size={32} />
         <div className={`flex-1 text-sm truncate ${isX ? "hidden xl:block" : ""}`}>
           <div className="font-medium text-primary truncate">{session?.user?.name}</div>
           <div className="text-muted text-xs">オンライン</div>

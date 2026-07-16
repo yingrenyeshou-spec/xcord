@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Send } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import ImageUploadButton from "./ImageUploadButton";
+import MentionInput from "./MentionInput";
 
 export default function PostComposer({ onPosted }: { onPosted: (p: any) => void }) {
   const [content, setContent] = useState("");
@@ -28,15 +29,15 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
 
   return (
     <div className="border-b border-app p-4">
-      <textarea
+      <MentionInput
+        multiline
+        rows={3}
         className="input min-h-[80px] resize-none"
         placeholder="いま何してる? @ユーザー名 でメンションできます"
         value={content}
-        onChange={(e) => setContent(e.target.value)}
+        onChange={setContent}
         maxLength={500}
-        onKeyDown={(e) => {
-          if ((e.ctrlKey || e.metaKey) && e.key === "Enter") submit();
-        }}
+        onSubmit={submit}
       />
       <div className="mt-2">
         <ImageUploadButton images={images} setImages={setImages} />

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { generateAvailableInviteCode } from "@/lib/server-invites";
 
 // 参加中のサーバー一覧
 export async function GET() {
@@ -26,11 +27,14 @@ export async function POST(req: Request) {
   const name = String(body.name || "").slice(0, 50).trim();
   if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
 
+  const inviteCode = await generateAvailableInviteCode();
   const server = await prisma.server.create({
     data: {
       name,
       description: body.description || null,
       iconUrl: body.iconUrl || null,
+      isPublic: body.isPublic !== false,
+      inviteCode,
       ownerId: session.user.id,
       members: { create: { userId: session.user.id, role: "owner" } },
       channels: {

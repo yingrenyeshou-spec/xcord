@@ -1,18 +1,19 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { MessageCircle, Repeat2, Trash2 } from "lucide-react";
+import { MessageCircle, Repeat2, Trash2, Link2, Check } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
 import MentionText from "./MentionText";
-import ReactionBar, { aggregateReactions } from "./ReactionBar";
+import { aggregateReactions } from "./ReactionBar";
 
 export default function PostCard({ post, onDelete, linkToThread = true }: { post: any; onDelete?: () => void; linkToThread?: boolean }) {
   const { data: session } = useSession();
   const [reposted, setReposted] = useState(post.reposted);
   const [rpCount, setRpCount] = useState(post._count?.reposts || 0);
   const [reactions, setReactions] = useState(aggregateReactions(post.reactions, session?.user?.id));
+  const [copied, setCopied] = useState(false);
   const isMine = session?.user?.id === post.author.id;
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
 
@@ -52,12 +53,26 @@ export default function PostCard({ post, onDelete, linkToThread = true }: { post
     if (res.ok) { getSocket().emit("post:delete", { postId: post.id }); onDelete?.(); }
   };
 
+  const copyLink = async () => {
+    const url = `${window.location.origin}/post/${post.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {}
+  };
+
   const likeReaction = reactions.find((r) => r.emoji === "❤️");
   const isLiked = !!likeReaction?.reacted;
   const likeCount = likeReaction?.count || 0;
 
   return (
     <article className="border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors">
+      {post.repostedBy && (
+        <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
+          <Repeat2 size={14} /> {post.repostedBy.displayName}さんがリポスト
+        </div>
+      )}
       <div className="flex gap-3">
         <Link href={`/profile/${post.author.username}`}>
           <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white font-bold">
@@ -76,7 +91,12 @@ export default function PostCard({ post, onDelete, linkToThread = true }: { post
               </button>
             )}
           </div>
-          <div className="mt-1"><MentionText content={post.content} /></div>
+          <div className="mt-1">
+            {post.replyToUsername && (
+              <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>
+            )}
+            <MentionText content={post.content} />
+          </div>
           {images.length > 0 && (
             <div className={`grid gap-1 mt-2 ${images.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
               {images.map((img, i) => (
@@ -98,8 +118,10 @@ export default function PostCard({ post, onDelete, linkToThread = true }: { post
             <button onClick={() => react("❤️")} className={`flex items-center gap-1 hover:text-red-400 ${isLiked ? "text-red-400" : ""}`}>
               {isLiked ? "❤️" : "🤍"} {likeCount}
             </button>
+            <button onClick={copyLink} className="flex items-center gap-1 hover:text-blue-400 ml-auto" title="リンクをコピー">
+              {copied ? <Check size={16} className="text-green-400" /> : <Link2 size={16} />}
+            </button>
           </div>
-          <ReactionBar reactions={reactions.filter((r) => r.emoji !== "❤️")} onToggle={react} />
         </div>
       </div>
     </article>

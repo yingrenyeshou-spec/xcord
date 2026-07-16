@@ -25,6 +25,7 @@ export function useWebRTCCall() {
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const callIdRef = useRef<string | null>(null);
   const myUserIdRef = useRef<string | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
 
   const cleanup = useCallback(() => {
     pcsRef.current.forEach((pc) => pc.close());
@@ -32,6 +33,7 @@ export function useWebRTCCall() {
     setRemotePeers([]);
     setConnected(false);
     localStream?.getTracks().forEach((t) => t.stop());
+    localStreamRef.current = null;
     setLocalStream(null);
   }, [localStream]);
 
@@ -74,6 +76,7 @@ export function useWebRTCCall() {
     callIdRef.current = callId;
     myUserIdRef.current = myUserId;
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    localStreamRef.current = stream;
     setLocalStream(stream);
     setVideoEnabled(video);
 
@@ -124,11 +127,38 @@ export function useWebRTCCall() {
     cleanup();
   }, [cleanup]);
 
-  const toggleVideo = useCallback(() => {
-    if (!localStream) return;
-    const track = localStream.getVideoTracks()[0];
-    if (track) { track.enabled = !track.enabled; setVideoEnabled(track.enabled); }
-  }, [localStream]);
+  const toggleVideo = useCallback(async () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const newState = !videoEnabled;
+    let track = stream.getVideoTracks()[0];
+
+    // 音声のみで発信/応答した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
+    if (newState && !track) {
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        track = camStream.getVideoTracks()[0];
+        stream.addTrack(track);
+        setLocalStream(new MediaStream(stream.getTracks()));
+
+        const callId = callIdRef.current;
+        const userId = myUserIdRef.current;
+        if (callId && userId) {
+          for (const [socketId, pc] of pcsRef.current.entries()) {
+            pc.addTrack(track, stream);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            getSocket().emit("call:signal", { callId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+          }
+        }
+      } catch {
+        return; // カメラへのアクセスを許可できなかった場合は何もしない
+      }
+    }
+
+    setVideoEnabled(newState);
+    if (track) track.enabled = newState;
+  }, [videoEnabled]);
 
   const toggleAudio = useCallback(() => {
     if (!localStream) return;

@@ -67,17 +67,8 @@ export async function POST(req: Request, { params }: { params: { userId: string 
     },
   });
 
-  // DMも永続化された通知として保存(ブレーズー不在時も後から確認可能にする)
-  await prisma.notification.create({
-    data: {
-      type: "dm",
-      recipientId: params.userId,
-      actorId: session.user.id,
-      entityId: dm.id,
-      contextLabel: `${dm.sender.displayName} さんからのDM`,
-      preview: content.slice(0, 80),
-    },
-  });
+  // DMは通知一覧に残さない(DM受信箱の未読表示で十分なため)。
+  // リアルタイムのポップアップ通知は socket.js の dm:send ハンドラ側で別途処理する。
 
   return NextResponse.json({ ...dm, reactions: [] });
 }

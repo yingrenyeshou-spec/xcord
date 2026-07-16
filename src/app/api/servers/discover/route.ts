@@ -15,7 +15,10 @@ export async function GET() {
   const joinedIds = myMemberships.map((m) => m.serverId);
 
   const servers = await prisma.server.findMany({
-    where: { id: { notIn: joinedIds.length ? joinedIds : undefined } },
+    where: {
+      isPublic: true,
+      id: { notIn: joinedIds.length ? joinedIds : undefined },
+    },
     orderBy: { createdAt: "desc" },
     take: 30,
     include: {

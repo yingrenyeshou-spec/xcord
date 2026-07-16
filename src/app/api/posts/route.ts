@@ -4,32 +4,64 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 
+const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
+
 // タイムライン取得(最新順)
+// scope: all / following / user (投稿+リポスト) / likes (いいねした投稿)
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   const { searchParams } = new URL(req.url);
-  const scope = searchParams.get("scope") || "all"; // all / following / user
+  const scope = searchParams.get("scope") || "all";
   const userId = searchParams.get("userId");
+  const meId = session?.user?.id;
+
+  const postInclude = {
+    author: { select: authorSelect },
+    _count: { select: { likes: true, reposts: true, replies: true } },
+    likes: meId ? { where: { userId: meId }, select: { id: true } } : false,
+    reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
+    reactions: { select: { userId: true, emoji: true } },
+  } as const;
+
+  const shape = (p: any, extra: any = {}) => ({
+    ...p,
+    liked: (p.likes && p.likes.length > 0) || false,
+    reposted: (p.reposts && p.reposts.length > 0) || false,
+    ...extra,
+  });
+
+  // 自分がいいねした投稿の一覧
+  if (scope === "likes") {
+    if (!userId) return NextResponse.json([]);
+    const likes = await prisma.like.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: { post: { include: postInclude } },
+    });
+    const posts = likes.filter((l) => l.post).map((l) => shape(l.post));
+    return NextResponse.json(posts);
+  }
 
   let where: any = { parentId: null };
-  if (scope === "following" && session?.user?.id) {
+  if (scope === "following" && meId) {
     const follows = await prisma.follow.findMany({
-      where: { followerId: session.user.id },
+      where: { followerId: meId },
       select: { followingId: true },
     });
     const ids = follows.map((f) => f.followingId);
-    ids.push(session.user.id);
+    ids.push(meId);
     where.authorId = { in: ids };
   } else if (scope === "user" && userId) {
     where.authorId = userId;
   }
 
-  // ミュート・ブロック中のユーザーの投稿を除外
-  if (session?.user?.id) {
+  // ミュート・ブロック中のユーザーの投稿を除外(自分/全体タイムラインのみ)
+  if (meId && scope !== "user") {
     const [mutes, blocks, blockedBy] = await Promise.all([
-      prisma.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }),
-      prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }),
-      prisma.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }),
+      prisma.mute.findMany({ where: { muterId: meId }, select: { mutedId: true } }),
+      prisma.block.findMany({ where: { blockerId: meId }, select: { blockedId: true } }),
+      prisma.block.findMany({ where: { blockedId: meId }, select: { blockerId: true } }),
     ]);
     const excludeIds = [
       ...mutes.map((m) => m.mutedId),
@@ -43,26 +75,43 @@ export async function GET(req: Request) {
     }
   }
 
+  // プロフィールの「投稿」タブ: 自分の投稿 + リポストをまとめて新着順に表示する
+  if (scope === "user" && userId) {
+    const [authored, reposts, reposter] = await Promise.all([
+      prisma.post.findMany({ where, orderBy: { createdAt: "desc" }, take: 50, include: postInclude }),
+      prisma.repost.findMany({
+        where: { userId },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+        include: { post: { include: postInclude } },
+      }),
+      prisma.user.findUnique({ where: { id: userId }, select: authorSelect }),
+    ]);
+
+    const authoredShaped = authored.map((p) => ({ ...shape(p), _sortAt: p.createdAt }));
+    const repostShaped = reposts
+      .filter((r) => r.post)
+      .map((r) => ({
+        ...shape(r.post, { repostedBy: reposter, repostId: r.id }),
+        _sortAt: r.createdAt,
+      }));
+
+    const merged = [...authoredShaped, ...repostShaped]
+      .sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime())
+      .slice(0, 50)
+      .map(({ _sortAt, ...rest }) => rest);
+
+    return NextResponse.json(merged);
+  }
+
   const posts = await prisma.post.findMany({
     where,
     orderBy: { createdAt: "desc" },
     take: 50,
-    include: {
-      author: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      _count: { select: { likes: true, reposts: true, replies: true } },
-      likes:   session?.user?.id ? { where: { userId: session.user.id }, select: { id: true } } : false,
-      reposts: session?.user?.id ? { where: { userId: session.user.id }, select: { id: true } } : false,
-      reactions: { select: { userId: true, emoji: true } },
-    },
+    include: postInclude,
   });
 
-  const shaped = posts.map((p) => ({
-    ...p,
-    liked: (p as any).likes && (p as any).likes.length > 0,
-    reposted: (p as any).reposts && (p as any).reposts.length > 0,
-  }));
-
-  return NextResponse.json(shaped);
+  return NextResponse.json(posts.map((p) => shape(p)));
 }
 
 // 新規投稿
@@ -85,7 +134,7 @@ export async function POST(req: Request) {
       parentId: body.parentId || null,
     },
     include: {
-      author: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      author: { select: authorSelect },
       _count: { select: { likes: true, reposts: true, replies: true } },
     },
   });

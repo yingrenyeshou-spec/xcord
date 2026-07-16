@@ -4,9 +4,9 @@
 // Next.jsのAPI Route(サーバー側)からのみ使用する。
 import ImageKit from "imagekit";
 
-const publicKey = process.env.IMAGEKIT_PUBLIC_KEY;
-const privateKey = process.env.IMAGEKIT_PRIVATE_KEY;
-const urlEndpoint = process.env.IMAGEKIT_URL_ENDPOINT;
+const publicKey = process.env.IMAGEKIT_PUBLIC_KEY || "public_y14cm4HqI0gqnA0HpE+kPOUN96Y=";
+const privateKey = process.env.IMAGEKIT_PRIVATE_KEY || "private_I6Mt3nmT/f4xzqInppOQAik7k0E=";
+const urlEndpoint = process.env.IMAGEKIT_URL_ENDPOINT || "https://ik.imagekit.io/xxeoynfpl";
 
 if (!publicKey || !privateKey || !urlEndpoint) {
   console.warn(
@@ -15,7 +15,7 @@ if (!publicKey || !privateKey || !urlEndpoint) {
 }
 
 export const imagekit = new ImageKit({
-  publicKey: publicKey || "",
-  privateKey: privateKey || "",
-  urlEndpoint: urlEndpoint || "",
+  publicKey: publicKey,
+  privateKey: privateKey,
+  urlEndpoint: urlEndpoint,
 });

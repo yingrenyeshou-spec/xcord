@@ -43,6 +43,7 @@ model User {
   ownedServers   Server[]        @relation("ServerOwner")
   memberships    ServerMember[]
   channelMessages ChannelMessage[]
+  createdEmojis  ServerEmoji[]
 
   supportTickets SupportTicket[]
 
@@ -218,24 +219,70 @@ model Server {
   name        String
   iconUrl     String?
   description String?
+  isPublic    Boolean  @default(true)
+  inviteCode  String   @unique
   ownerId     String
   owner       User     @relation("ServerOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())
 
   channels    Channel[]
   members     ServerMember[]
+  emojis      ServerEmoji[]
+  roles       Role[]
 }
 
 model ServerMember {
   id        String   @id @default(cuid())
   userId    String
   serverId  String
-  role      String   @default("member") // owner, admin, member
+  role      String   @default("member") // owner, admin, member (レガシー・簡易表示用)
   user      User     @relation(fields: [userId],   references: [id], onDelete: Cascade)
   server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
   joinedAt  DateTime @default(now())
+  roles     ServerMemberRole[]
 
   @@unique([userId, serverId])
+}
+
+// サーバーカスタム絵文字(1サーバー最大30、参加中の他サーバーのものも利用可能)
+model ServerEmoji {
+  id        String   @id @default(cuid())
+  name      String   // :name: で参照
+  imageUrl  String
+  serverId  String
+  server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  creatorId String
+  creator   User     @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([serverId, name])
+}
+
+// サーバーロール(権限・名前の色)
+model Role {
+  id          String   @id @default(cuid())
+  serverId    String
+  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  name        String
+  color       String?  // 名前表示用の16進カラー
+  permissions String[] @default([]) // 例: MANAGE_CHANNELS, MANAGE_ROLES, MANAGE_EMOJIS, MANAGE_MESSAGES, KICK_MEMBERS
+  position    Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  members     ServerMemberRole[]
+
+  @@index([serverId])
+}
+
+model ServerMemberRole {
+  id             String       @id @default(cuid())
+  serverMemberId String
+  serverMember   ServerMember @relation(fields: [serverMemberId], references: [id], onDelete: Cascade)
+  roleId         String
+  role           Role         @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@unique([serverMemberId, roleId])
 }
 
 model Channel {

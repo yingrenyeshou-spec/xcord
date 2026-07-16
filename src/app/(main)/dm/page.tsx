@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { timeAgo } from "@/lib/utils";
+import Avatar from "@/components/Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -27,7 +28,7 @@ export default function DMListPage() {
             <div className="mt-2 space-y-1 max-h-40 overflow-y-auto">
               {users.map((u: any) => (
                 <Link key={u.id} href={`/dm/${u.id}`} className="flex items-center gap-2 p-2 rounded hover:bg-tertiary">
-                  <div className="w-8 h-8 rounded-full accent-bg flex items-center justify-center text-sm font-bold">{u.displayName?.[0]}</div>
+                  <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                   <div className="text-sm">
                     <div>{u.displayName}</div>
                     <div className="text-muted text-xs">@{u.username}</div>
@@ -42,9 +43,7 @@ export default function DMListPage() {
           {data?.map((c: any) => (
             <Link key={c.partner.id} href={`/dm/${c.partner.id}`}
               className="flex items-center gap-3 p-3 hover:bg-secondary border-b border-app">
-              <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white font-bold">
-                {c.partner.displayName?.[0]}
-              </div>
+              <Avatar src={c.partner.avatarUrl} name={c.partner.displayName} size={40} />
               <div className="flex-1 min-w-0">
                 <div className="flex justify-between">
                   <span className="font-medium truncate">{c.partner.displayName}</span>

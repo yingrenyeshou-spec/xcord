@@ -4,13 +4,18 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
-import { Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Trash2 } from "lucide-react";
+import { Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Trash2, UserPlus, Settings, Smile } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { timeAgo } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
+import MentionInput from "@/components/MentionInput";
+import ServerInviteModal from "@/components/ServerInviteModal";
+import ServerSettingsModal from "@/components/ServerSettingsModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import Avatar from "@/components/Avatar";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { useVoiceChannel } from "@/hooks/useVoiceChannel";
+import { hasServerPermission, topColorRole } from "@/lib/permissions";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -31,7 +36,11 @@ export default function ChannelPage() {
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelType, setNewChannelType] = useState<"text" | "voice">("text");
   const [showMembers, setShowMembers] = useState(true);
+  const [showInvite, setShowInvite] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const isOwner = server?.ownerId === meId;
+  const me = server?.members?.find((m: any) => m.userId === meId);
+  const canManageChannels = isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] });
 
   const createChannel = async () => {
     if (!newChannelName.trim()) return;
@@ -59,17 +68,27 @@ export default function ChannelPage() {
       <aside className="w-60 bg-secondary flex flex-col">
         <div className="p-3 border-b border-app font-bold shadow-sm truncate flex items-center justify-between gap-2">
           <span className="truncate">{server.name}</span>
-          {isOwner && (
-            <button onClick={deleteServer} className="text-muted hover:text-red-400 shrink-0" title="サーバーを削除">
-              <Trash2 size={14} />
+          <div className="flex items-center gap-1 shrink-0">
+            <button onClick={() => setShowInvite(true)} className="text-muted hover:text-primary" title="友達を招待">
+              <UserPlus size={14} />
             </button>
-          )}
+            {isOwner && (
+              <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary" title="サーバー設定">
+                <Settings size={14} />
+              </button>
+            )}
+            {isOwner && (
+              <button onClick={deleteServer} className="text-muted hover:text-red-400" title="サーバーを削除">
+                <Trash2 size={14} />
+              </button>
+            )}
+          </div>
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
           <ChannelGroup title="テキストチャンネル" channels={server.channels.filter((c: any) => c.type === "text")}
-            serverId={serverId} channelId={channelId} isOwner={isOwner} onAdd={() => { setNewChannelType("text"); setShowNewChannel(true); }} />
+            serverId={serverId} channelId={channelId} canManage={canManageChannels} onAdd={() => { setNewChannelType("text"); setShowNewChannel(true); }} />
           <ChannelGroup title="ボイスチャンネル" channels={server.channels.filter((c: any) => c.type === "voice")}
-            serverId={serverId} channelId={channelId} isOwner={isOwner} onAdd={() => { setNewChannelType("voice"); setShowNewChannel(true); }} voice />
+            serverId={serverId} channelId={channelId} canManage={canManageChannels} onAdd={() => { setNewChannelType("voice"); setShowNewChannel(true); }} voice />
         </div>
       </aside>
 
@@ -77,24 +96,32 @@ export default function ChannelPage() {
       {isVoice ? (
         <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} meId={meId} meName={meName} />
       ) : (
-        <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} />
+        <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} serverId={serverId} members={server.members} />
       )}
 
       {/* メンバー */}
       {showMembers && !isVoice && (
         <aside className="w-60 bg-secondary border-l border-app p-3 overflow-y-auto">
           <div className="text-xs text-muted uppercase mb-2">メンバー — {server.members.length}</div>
-          {server.members.map((m: any) => (
-            <Link key={m.id} href={`/profile/${m.user.username}`}
-              className="flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm">
-              <div className="w-8 h-8 rounded-full accent-bg flex items-center justify-center font-bold text-white">{m.user.displayName?.[0]}</div>
-              <div className="truncate">
-                <div className="truncate">{m.user.displayName}</div>
-                <div className="text-xs text-muted truncate">{m.role}</div>
-              </div>
-            </Link>
-          ))}
+          {server.members.map((m: any) => {
+            const colorRole = topColorRole(m.roles);
+            return (
+              <Link key={m.id} href={`/profile/${m.user.username}`}
+                className="flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm">
+                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
+                <div className="truncate">
+                  <div className="truncate" style={colorRole ? { color: colorRole.color } : undefined}>{m.user.displayName}</div>
+                  <div className="text-xs text-muted truncate">{colorRole?.name || m.role}</div>
+                </div>
+              </Link>
+            );
+          })}
         </aside>
+      )}
+
+      {showInvite && <ServerInviteModal serverId={serverId} onClose={() => setShowInvite(false)} />}
+      {showSettings && (
+        <ServerSettingsModal server={server} onClose={() => setShowSettings(false)} onSaved={() => mutateServer()} />
       )}
 
       {showNewChannel && (
@@ -113,12 +140,12 @@ export default function ChannelPage() {
   );
 }
 
-function ChannelGroup({ title, channels, serverId, channelId, isOwner, onAdd, voice }: any) {
+function ChannelGroup({ title, channels, serverId, channelId, canManage, onAdd, voice }: any) {
   return (
     <div>
       <div className="flex items-center justify-between text-xs text-muted uppercase px-2 pt-2 pb-1">
         <span>{title}</span>
-        {isOwner && <button onClick={onAdd} className="hover:text-primary" title="追加"><Plus size={14} /></button>}
+        {canManage && <button onClick={onAdd} className="hover:text-primary" title="追加"><Plus size={14} /></button>}
       </div>
       {channels.map((c: any) => (
         <Link key={c.id} href={`/servers/${serverId}/channels/${c.id}`}
@@ -131,18 +158,27 @@ function ChannelGroup({ title, channels, serverId, channelId, isOwner, onAdd, vo
   );
 }
 
-function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers }: any) {
+function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, serverId, members }: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  const [showEmoji, setShowEmoji] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const colorByUserId = new Map<string, string | null>(
+    (members || []).map((m: any) => [m.userId, topColorRole(m.roles)?.color || null])
+  );
 
   useEffect(() => {
     const s = getSocket();
     s.emit("join:channel", channelId);
-    const onNew = (msg: any) => { if (msg.channelId === channelId) mutate(); };
+    const onNew = (msg: any) => {
+      if (msg.channelId !== channelId) return;
+      // 即時反映のため、キャッシュに直接追加してから裏で再検証する(体感速度優先)
+      mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
+    };
     const onReaction = () => mutate();
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
@@ -161,15 +197,15 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers 
     const data = await res.json();
     if (res.ok) {
       setText(""); setImages([]);
-      mutate();
       const { _notif, ...msg } = data;
+      mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
       getSocket().emit("channel:send", { channelId, message: msg });
       if (_notif?.recipients?.length) {
         for (const uid of _notif.recipients) {
           getSocket().emit("notify", {
             to: uid,
             notification: {
-              type: "channel_message",
+              type: "mention",
               actor: { id: msg.user.id, username: msg.user.username, displayName: msg.user.displayName, avatarUrl: msg.user.avatarUrl },
               serverId: _notif.serverId,
               entityId: _notif.channelId,
@@ -192,6 +228,11 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers 
     if (res.ok) { mutate(); getSocket().emit("channel:reaction", { channelId, data }); }
   };
 
+  const insertEmoji = (name: string) => {
+    setText((t) => `${t}:${name}: `);
+    setShowEmoji(false);
+  };
+
   return (
     <section className="flex-1 flex flex-col bg-primary">
       <header className="border-b border-app p-3 flex items-center gap-2">
@@ -207,12 +248,13 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers 
           const reactions = aggregateReactions(m.reactions, meId);
           return (
             <div key={m.id} className="flex gap-3 hover:bg-secondary/40 p-1 rounded">
-              <div className="w-9 h-9 rounded-full accent-bg flex items-center justify-center text-white font-bold shrink-0">
-                {m.user.displayName?.[0]}
-              </div>
+              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
               <div className="flex-1 min-w-0">
                 <div className="flex items-baseline gap-2">
-                  <Link href={`/profile/${m.user.username}`} className="font-medium hover:underline">{m.user.displayName}</Link>
+                  <Link href={`/profile/${m.user.username}`} className="font-medium hover:underline"
+                    style={colorByUserId.get(m.user.id) ? { color: colorByUserId.get(m.user.id) as string } : undefined}>
+                    {m.user.displayName}
+                  </Link>
                   <span className="text-xs text-muted">{timeAgo(m.createdAt)}</span>
                 </div>
                 <MentionText content={m.content} />
@@ -230,16 +272,46 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers 
         })}
         <div ref={bottomRef} />
       </div>
-      <div className="p-3 border-t border-app space-y-2">
-        <ImageUploadButton images={images} setImages={setImages} />
+      <div className="p-3 border-t border-app space-y-2 relative">
+        {showEmoji && <ServerEmojiPicker onSelect={insertEmoji} onClose={() => setShowEmoji(false)} />}
+        <div className="flex items-center gap-2">
+          <ImageUploadButton images={images} setImages={setImages} />
+          <button onClick={() => setShowEmoji((v) => !v)} className="text-muted hover:text-primary" title="サーバー絵文字">
+            <Smile size={18} />
+          </button>
+        </div>
         <div className="flex gap-2">
-          <input className="input flex-1" placeholder={`#${channelName} にメッセージを送信 (@でメンション)`} value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+          <MentionInput
+            className="input flex-1"
+            placeholder={`#${channelName} にメッセージを送信 (@でメンション)`}
+            value={text}
+            onChange={setText}
+            onSubmit={send}
+          />
           <button className="btn" onClick={send}><Send size={16} /></button>
         </div>
       </div>
     </section>
+  );
+}
+
+function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => void; onClose: () => void }) {
+  const { data: emojis } = useSWR("/api/emojis", fetcher);
+  return (
+    <div className="absolute bottom-full mb-2 left-3 bg-secondary border border-app rounded-lg shadow-xl p-2 w-72 max-h-56 overflow-y-auto z-20">
+      {(!emojis || emojis.length === 0) && (
+        <div className="text-xs text-muted p-2">利用できるサーバー絵文字がありません(サーバー設定から追加できます)</div>
+      )}
+      <div className="grid grid-cols-6 gap-1">
+        {emojis?.map((e: any) => (
+          <button key={e.id} onClick={() => onSelect(e.name)} title={`:${e.name}:`}
+            className="aspect-square rounded hover:bg-tertiary flex items-center justify-center">
+            <img src={e.imageUrl} className="w-6 h-6 object-contain" alt={e.name} />
+          </button>
+        ))}
+      </div>
+      <button onClick={onClose} className="text-xs text-muted hover:text-primary mt-1">閉じる</button>
+    </div>
   );
 }
 

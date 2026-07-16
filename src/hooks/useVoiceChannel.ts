@@ -24,6 +24,8 @@ export function useVoiceChannel() {
   const [audioEnabled, setAudioEnabled] = useState(true);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const channelIdRef = useRef<string | null>(null);
+  const userIdRef = useRef<string | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
 
   const cleanup = useCallback(() => {
     pcsRef.current.forEach((pc) => pc.close());
@@ -49,7 +51,9 @@ export function useVoiceChannel() {
 
   const join = useCallback(async (channelId: string, userId: string, name: string, video: boolean) => {
     channelIdRef.current = channelId;
+    userIdRef.current = userId;
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    localStreamRef.current = stream;
     setLocalStream(stream);
     setVideoEnabled(video);
     setJoined(true);
@@ -104,18 +108,44 @@ export function useVoiceChannel() {
     if (channelIdRef.current) s.emit("voice:leave", { channelId: channelIdRef.current });
     s.off("voice:state"); s.off("voice:peer-joined"); s.off("voice:signal"); s.off("voice:peer-left");
     localStream?.getTracks().forEach((t) => t.stop());
+    localStreamRef.current = null;
     setLocalStream(null);
     cleanup();
   }, [localStream, cleanup]);
 
-  const toggleVideo = useCallback(() => {
-    if (!localStream) return;
-    let track = localStream.getVideoTracks()[0];
+  const toggleVideo = useCallback(async () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
     const newState = !videoEnabled;
+    let track = stream.getVideoTracks()[0];
+
+    // 音声のみで参加した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
+    if (newState && !track) {
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        track = camStream.getVideoTracks()[0];
+        stream.addTrack(track);
+        setLocalStream(new MediaStream(stream.getTracks()));
+
+        const channelId = channelIdRef.current;
+        const userId = userIdRef.current;
+        if (channelId && userId) {
+          for (const [socketId, pc] of pcsRef.current.entries()) {
+            pc.addTrack(track, stream);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+          }
+        }
+      } catch {
+        return; // カメラへのアクセスを許可できなかった場合は何もしない
+      }
+    }
+
     setVideoEnabled(newState);
     if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: newState });
     if (track) track.enabled = newState;
-  }, [localStream, videoEnabled]);
+  }, [videoEnabled]);
 
   const toggleAudio = useCallback(() => {
     if (!localStream) return;

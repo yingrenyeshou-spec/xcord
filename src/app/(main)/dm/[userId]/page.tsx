@@ -8,9 +8,11 @@ import { getSocket } from "@/lib/socket";
 import { timeAgo } from "@/lib/utils";
 import Link from "next/link";
 import MentionText from "@/components/MentionText";
+import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
+import Avatar from "@/components/Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -36,7 +38,7 @@ export default function DMChatPage() {
     const onNew = (msg: any) => {
       if ((msg.senderId === meId && msg.receiverId === otherId) ||
           (msg.senderId === otherId && msg.receiverId === meId)) {
-        mutate();
+        mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       }
     };
     const onReaction = () => mutate();
@@ -59,7 +61,7 @@ export default function DMChatPage() {
     const msg = await res.json();
     if (res.ok) {
       setText(""); setImages([]);
-      mutate();
+      mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
       getSocket().emit("dm:send", { from: meId, to: otherId, message: msg });
     }
   };
@@ -85,9 +87,7 @@ export default function DMChatPage() {
     <div className="flex-1 flex flex-col overflow-hidden">
       <header className="border-b border-app p-3 flex items-center gap-3">
         <Link href="/dm" className="text-muted hover:text-primary">←</Link>
-        <div className="w-9 h-9 rounded-full accent-bg flex items-center justify-center text-white font-bold">
-          {partner?.displayName?.[0] || "?"}
-        </div>
+        <Avatar src={partner?.avatarUrl} name={partner?.displayName} size={36} />
         <div className="flex-1">
           <div className="font-bold">{partner?.displayName || "会話"}</div>
           <div className="text-xs text-muted">{typing ? "入力中..." : `@${partner?.username || ""}`}</div>
@@ -120,9 +120,16 @@ export default function DMChatPage() {
       <div className="border-t border-app p-3 space-y-2">
         <ImageUploadButton images={images} setImages={setImages} />
         <div className="flex gap-2">
-          <input className="input flex-1" placeholder="メッセージを入力..." value={text}
-            onChange={(e) => { setText(e.target.value); getSocket().emit("dm:typing", { from: meId, to: otherId }); }}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+          <MentionInput
+            className="input flex-1"
+            placeholder="メッセージを入力... (@でメンション)"
+            value={text}
+            onChange={(value) => {
+              setText(value);
+              getSocket().emit("dm:typing", { from: meId, to: otherId });
+            }}
+            onSubmit={send}
+          />
           <button className="btn" onClick={send}><Send size={16} /></button>
         </div>
       </div>

@@ -18,7 +18,11 @@ export default function ProfilePage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
   const { data: user, mutate } = useSWR(`/api/users/${username}`, fetcher);
-  const { data: posts, mutate: mutatePosts } = useSWR(user ? `/api/posts?scope=user&userId=${user.id}` : null, fetcher);
+  const [tab, setTab] = useState<"posts" | "likes">("posts");
+  const { data: posts, mutate: mutatePosts } = useSWR(
+    user ? `/api/posts?scope=${tab === "likes" ? "likes" : "user"}&userId=${user.id}` : null,
+    fetcher
+  );
   const [following, setFollowing] = useState<boolean | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -96,7 +100,20 @@ export default function ProfilePage() {
         </div>
       </div>
       <div className="border-t border-app mt-4">
-        {posts?.map((p: any) => <PostCard key={p.id} post={p} onDelete={() => mutatePosts()} />)}
+        <div className="flex border-b border-app">
+          <button onClick={() => setTab("posts")}
+            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors ${tab === "posts" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+            投稿
+          </button>
+          <button onClick={() => setTab("likes")}
+            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors ${tab === "likes" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+            いいね
+          </button>
+        </div>
+        {posts?.length === 0 && (
+          <div className="p-8 text-center text-muted">{tab === "likes" ? "まだいいねした投稿がありません" : "まだ投稿がありません"}</div>
+        )}
+        {posts?.map((p: any) => <PostCard key={p.repostId ? `rp-${p.repostId}` : p.id} post={p} onDelete={() => mutatePosts()} />)}
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import PostCard from "@/components/PostCard";
+import Avatar from "@/components/Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -23,7 +24,7 @@ export default function ExplorePage() {
           ) : (
             users.map((u: any) => (
               <Link key={u.id} href={`/profile/${u.username}`} className="flex items-center gap-2 p-2 rounded hover:bg-tertiary">
-                <div className="w-9 h-9 rounded-full accent-bg flex items-center justify-center font-bold text-white">{u.displayName?.[0]}</div>
+                <Avatar src={u.avatarUrl} name={u.displayName} size={36} />
                 <div>
                   <div>{u.displayName}</div>
                   <div className="text-muted text-xs">@{u.username}</div>

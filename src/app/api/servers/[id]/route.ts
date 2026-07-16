@@ -12,8 +12,12 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
     include: {
       channels: { orderBy: { createdAt: "asc" } },
       members: {
-        include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+        include: {
+          user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+          roles: { include: { role: true } },
+        },
       },
+      roles: { orderBy: { position: "desc" } },
     },
   });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -21,7 +25,43 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   const isMember = server.members.some((m) => m.userId === session.user.id);
   if (!isMember) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
 
-  return NextResponse.json(server);
+  const shapedMembers = server.members.map((m) => ({ ...m, roles: m.roles.map((mr) => mr.role) }));
+
+  return NextResponse.json({ ...server, members: shapedMembers });
+}
+
+// サーバー設定の変更(名前・アイコン・説明・公開設定。オーナーのみ)
+export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const server = await prisma.server.findUnique({ where: { id: params.id } });
+  if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  if (server.ownerId !== session.user.id) {
+    return NextResponse.json({ error: "設定を変更できるのはサーバーを作成した本人のみです" }, { status: 403 });
+  }
+
+  const body = await req.json();
+  const data: any = {};
+  if (typeof body.isPublic === "boolean") data.isPublic = body.isPublic;
+  if (typeof body.name === "string") {
+    const name = body.name.slice(0, 50).trim();
+    if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
+    data.name = name;
+  }
+  if (typeof body.description === "string") data.description = body.description.slice(0, 200) || null;
+  if (typeof body.iconUrl === "string") data.iconUrl = body.iconUrl || null;
+
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
+
+  const updated = await prisma.server.update({
+    where: { id: params.id },
+    data,
+    select: { id: true, isPublic: true, name: true, description: true, iconUrl: true },
+  });
+  return NextResponse.json(updated);
 }
 
 // サーバー削除(オーナーのみ)

@@ -9,12 +9,31 @@ export async function GET() {
   const notifs = await prisma.notification.findMany({
     where: { recipientId: session.user.id },
     orderBy: { createdAt: "desc" },
-    take: 100,
+    take: 200,
     include: {
       actor: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
     },
   });
-  return NextResponse.json(notifs);
+
+  // いいね/リアクション通知は同じ投稿へのものをまとめて1件にする(通知が埋もれないように)
+  const groups: any[] = [];
+  const groupIndex = new Map<string, number>();
+  for (const n of notifs) {
+    const groupable = n.type === "like" || n.type === "reaction";
+    const key = groupable ? `${n.type}:${n.entityId}` : null;
+    if (key && groupIndex.has(key)) {
+      const g = groups[groupIndex.get(key)!];
+      g.actors.push(n.actor);
+      g.count += 1;
+      if (!n.read) g.read = false;
+      continue;
+    }
+    const g = { ...n, actors: [n.actor], count: 1 };
+    groups.push(g);
+    if (key) groupIndex.set(key, groups.length - 1);
+  }
+
+  return NextResponse.json(groups.slice(0, 100));
 }
 
 export async function PATCH() {

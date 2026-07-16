@@ -58,35 +58,18 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     },
   });
 
-  // Xモードでも「どこで・誰から」がわかるよう、チャンネルの他メンバー全員に
-  // channel_message 通知を永続化する(送信者自身は除く)。
-  // 加えて @メンションされたユーザーには type=mention の通知も作成。
-  const members = await prisma.serverMember.findMany({
-    where: { serverId: access.serverId, userId: { not: session.user.id } },
-    select: { userId: true },
-  });
+  // サーバー内の全メッセージを毎回通知すると埋もれるため、通知として残すのは
+  // @メンションされた場合のみにする(それ以外はチャンネルを開けば読める)。
   const contextLabel = `${msg.channel.server.name} ・ #${msg.channel.name}`;
   const preview = content.slice(0, 80);
-  if (members.length > 0) {
-    await prisma.notification.createMany({
-      data: members.map((m) => ({
-        type: "channel_message",
-        recipientId: m.userId,
-        actorId: session.user.id,
-        entityId: params.id,
-        serverId: access.serverId,
-        contextLabel,
-        preview,
-      })),
-    });
-  }
   const mentioned = extractMentions(content);
+  let mentionedTargets: { id: string }[] = [];
   if (mentioned.length > 0) {
     const users = await prisma.user.findMany({ where: { username: { in: mentioned } }, select: { id: true } });
-    const targets = users.filter((u) => u.id !== session.user.id);
-    if (targets.length > 0) {
+    mentionedTargets = users.filter((u) => u.id !== session.user.id);
+    if (mentionedTargets.length > 0) {
       await prisma.notification.createMany({
-        data: targets.map((u) => ({
+        data: mentionedTargets.map((u) => ({
           type: "mention",
           recipientId: u.id,
           actorId: session.user.id,
@@ -102,7 +85,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const { channel, ...msgOut } = msg;
   const result = { ...msgOut, reactions: [] as any[] };
 
-  // ソケット側にも「どこで・誰から」を伝えて即時のブラウザ通知に使えるようにする
+  // ソケット側にも伝えて、メンションされたユーザーにだけ即時のポップアップ通知を出す
   return NextResponse.json({
     ...result,
     _notif: {
@@ -110,7 +93,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       channelId: params.id,
       contextLabel,
       preview,
-      recipients: members.map((m) => m.userId),
+      recipients: mentionedTargets.map((u) => u.id),
     },
   });
 }
