@@ -35,6 +35,18 @@ export default function ChannelPage() {
   const currentChannel = server?.channels?.find((c: any) => c.id === channelId);
   const isVoice = currentChannel?.type === "voice";
 
+  // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
+  const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
+  const unreadByChannel = new Map<string, number>(
+    (readStates?.channels || []).map((c: any) => [c.channelId, c.count])
+  );
+  const unreadByServer = new Map<string, number>(
+    (readStates?.servers || []).map((s: any) => [s.serverId, s.count])
+  );
+  const mentionsByServer = new Map<string, number>(
+    (readStates?.servers || []).map((s: any) => [s.serverId, s.mentions])
+  );
+
   const [showNewChannel, setShowNewChannel] = useState(false);
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelType, setNewChannelType] = useState<"text" | "voice">("text");
@@ -84,14 +96,21 @@ export default function ChannelPage() {
 
   const categories = server.categories || [];
   const uncategorized = server.channels.filter((c: any) => !c.categoryId);
+  const serverUnread = unreadByServer.get(serverId) || 0;
+  const serverMentions = mentionsByServer.get(serverId) || 0;
 
   return (
     <div className="flex-1 flex overflow-hidden">
       {/* チャンネルリスト */}
       <aside className="w-60 bg-secondary flex flex-col">
-        <div className="p-3 border-b border-app font-bold shadow-sm truncate flex items-center justify-between gap-2">
+        <div className={`p-3 border-b border-app font-bold shadow-sm truncate flex items-center justify-between gap-2 ${serverUnread > 0 ? "bg-white/5" : ""}`}>
           <span className="truncate">{server.name}</span>
           <div className="flex items-center gap-1 shrink-0">
+            {serverMentions > 0 && (
+              <span title={`あなた宛のメンション: ${serverMentions}`} className="bg-red-500 text-white text-[10px] px-1.5 py-0.5 rounded-full animate-scale-in">
+                {serverMentions > 99 ? "99+" : serverMentions}
+              </span>
+            )}
             <button onClick={() => setShowInvite(true)} className="text-muted hover:text-primary" title="友達を招待">
               <UserPlus size={14} />
             </button>
@@ -115,12 +134,12 @@ export default function ChannelPage() {
           )}
           <ChannelGroup title="未分類" channels={uncategorized} serverId={serverId} channelId={channelId}
             canManage={canManageChannels} onAdd={() => { setNewChannelType("text"); setNewChannelCategory(null); setShowNewChannel(true); }}
-            categories={categories} onMutate={mutateServer} />
+            categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel} />
           {categories.map((cat: any, i: number) => (
             <CategoryGroup key={cat.id} category={cat} channels={server.channels.filter((c: any) => c.categoryId === cat.id)}
               serverId={serverId} channelId={channelId} canManage={canManageChannels}
               onAdd={() => { setNewChannelType("text"); setNewChannelCategory(cat.id); setShowNewChannel(true); }}
-              categories={categories} onMutate={mutateServer} index={i} />
+              categories={categories} onMutate={mutateServer} index={i} unreadByChannel={unreadByChannel} />
           ))}
         </div>
       </aside>
@@ -130,7 +149,8 @@ export default function ChannelPage() {
         <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} meId={meId} meName={meName} />
       ) : (
         <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers}
-          serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })} />
+          serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
+          onSeen={() => mutateReadStates()} />
       )}
 
       {/* メンバー */}
@@ -181,7 +201,7 @@ export default function ChannelPage() {
   );
 }
 
-function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index }: any) {
+function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel }: any) {
   const rename = async () => {
     const name = prompt("新しいカテゴリ名", category.name);
     if (!name?.trim()) return;
@@ -224,13 +244,13 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
         </div>
       </div>
       {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} />
       ))}
     </div>
   );
 }
 
-function ChannelGroup({ title, channels, serverId, channelId, canManage, onAdd, categories, onMutate }: any) {
+function ChannelGroup({ title, channels, serverId, channelId, canManage, onAdd, categories, onMutate, unreadByChannel }: any) {
   if (channels.length === 0 && title === "未分類") return null;
   return (
     <div>
@@ -239,13 +259,13 @@ function ChannelGroup({ title, channels, serverId, channelId, canManage, onAdd, 
         {canManage && <button onClick={onAdd} className="hover:text-primary" title="追加"><Plus size={14} /></button>}
       </div>
       {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} />
       ))}
     </div>
   );
 }
 
-function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings }: any) {
+function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread }: any) {
   const [menuOpen, setMenuOpen] = useState(false);
   const voice = channel.type === "voice";
 
@@ -284,16 +304,24 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
     onMutate();
   };
 
+  // Discord風: 未読があれば背景を少し白く、選択中なら strong 背景、未読なしは muted
+  const isActive = channel.id === channelId;
+  const baseBg = isActive ? "bg-tertiary text-primary" : unread > 0 ? "bg-white/10 text-primary hover:bg-white/15" : "text-muted hover:bg-tertiary/60 hover:text-primary";
+
   return (
     <div className="relative group">
       <Link href={`/servers/${serverId}/channels/${channel.id}`}
-        className={`flex items-center gap-2 px-2 py-1.5 rounded text-sm truncate
-          ${channel.id === channelId ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary/60 hover:text-primary"}`}>
+        className={`flex items-center gap-2 px-2 py-1.5 rounded text-sm truncate ${baseBg}`}>
         {voice ? <Volume2 size={16} className="shrink-0" /> : <Hash size={16} className="shrink-0" />}
         <span className="truncate">{channel.name}</span>
+        {unread > 0 && !isActive && (
+          <span className="ml-auto shrink-0 bg-white text-secondary text-[10px] px-1.5 rounded-full font-bold animate-scale-in">
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
         {canManage && (
           <button onClick={(e) => { e.preventDefault(); setMenuOpen((v) => !v); }}
-            className="ml-auto opacity-0 group-hover:opacity-100 hover:text-primary shrink-0">
+            className="ml-1 opacity-0 group-hover:opacity-100 hover:text-primary shrink-0">
             <MoreVertical size={13} />
           </button>
         )}
@@ -315,7 +343,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
   );
 }
 
-function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, serverId, members, canManageMessages }: any) {
+function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, serverId, members, canManageMessages, onSeen }: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
@@ -328,6 +356,14 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  // チャンネルを開いたらサーバー/チャンネルの既読を進めて赤丸/新着ハイライトを消す
+  useEffect(() => {
+    fetch("/api/read-states", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channelId }),
+    }).then(() => onSeen?.());
+  }, [channelId, onSeen]);
 
   const colorByUserId = new Map<string, string | null>(
     (members || []).map((m: any) => [m.userId, topColorRole(m.roles)?.color || null])
@@ -575,7 +611,6 @@ function VoiceChannelPanel({ channelId, channelName, meId, meName }: any) {
     if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
   }, [localStream]);
 
-  // チャンネル切替時に自動退出
   useEffect(() => () => { if (joined) leave(); }, [channelId]); // eslint-disable-line
 
   return (

@@ -16,6 +16,7 @@ model User {
   bio            String?
   avatarUrl      String?
   bannerUrl      String?
+  pinnedPostIds  String[] @default([])
   theme          String   @default("dark")
   accentColor    String   @default("#5865F2")
   uiMode         String   @default("hybrid") // "discord" | "x" | "hybrid"
@@ -54,6 +55,24 @@ model User {
   bansGiven      ServerBan[]     @relation("BanIssuer")
   bansReceived   ServerBan[]     @relation("BanTarget")
 
+  // フレンド(相互フォローは自動フレンド、申請ベースも可)
+  sentFriendRequests     FriendRequest[] @relation("FriendRequestSender")
+  receivedFriendRequests FriendRequest[] @relation("FriendRequestRecipient")
+  friendshipsAsA         Friendship[] @relation("FriendA")
+  friendshipsAsB         Friendship[] @relation("FriendB")
+
+  // サーバーごとの既読位置(サーバーレール/サーバートップでの新着バッジ用)
+  serverReadStates ServerReadState[]
+
+  // チャンネルごとの既読位置(チャンネルの「新着あり」表示用)
+  channelReadStates ChannelReadState[]
+
+  // 自分宛てのメンションの既読管理(サーバーアイコン右上の赤丸数字用)
+  mentionReadStates MentionReadState[]
+
+  // 自分の投稿に対する返信通知の集約単位(同じ投稿への返信をまとめて1件で表示)
+  postReplyNotifStates PostReplyNotifState[]
+
   groupMemberships GroupMember[]
   groupMessages    GroupMessage[]
   createdGroups    GroupConversation[]
@@ -84,6 +103,9 @@ model Post {
   reposts     Repost[]
   comments    Comment[]
   reactions   PostReaction[]
+
+  // この投稿への返信通知の集約単位(投稿者が返信通知を何回分未読にしているか)
+  replyNotifStates PostReplyNotifState[]
 
   @@index([authorId])
   @@index([createdAt])
@@ -247,6 +269,8 @@ model Server {
   roles       Role[]
   bans        ServerBan[]
   categories  Category[]
+
+  readStates  ServerReadState[]
 }
 
 model ServerMember {
@@ -343,6 +367,7 @@ model Channel {
   createdAt  DateTime @default(now())
 
   messages  ChannelMessage[]
+  readStates ChannelReadState[]
 }
 
 model ChannelMessage {
@@ -360,6 +385,97 @@ model ChannelMessage {
   reactions ChannelReaction[]
 
   @@index([channelId, createdAt])
+}
+
+// フレンド申請 (相手ユーザーが承認/拒否する)
+// 承認された時点で Friendship に昇格。相互フォロー(ユーザーが手動でフォローし合う)
+// も自動的に Friendship として保存される
+model FriendRequest {
+  id           String   @id @default(cuid())
+  senderId     String
+  receiverId   String
+  sender       User     @relation("FriendRequestSender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver     User     @relation("FriendRequestRecipient", fields: [receiverId], references: [id], onDelete: Cascade)
+  status       String   @default("pending") // pending | accepted | rejected
+  message      String?  // 申請時の挨拶文
+  createdAt    DateTime @default(now())
+  resolvedAt   DateTime?
+
+  @@unique([senderId, receiverId])
+  @@index([receiverId, status])
+}
+
+// 成立済みのフレンド関係(双方向)。
+// フレンド同士のみ通話(DM通話/ボイス通話)が許可される。
+model Friendship {
+  id           String   @id @default(cuid())
+  // 常に userAId < userBId として正規化して重複を防ぐ
+  userAId      String
+  userBId      String
+  source       String   @default("manual") // manual | auto-mutual-follow
+  userA        User     @relation("FriendA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB        User     @relation("FriendB", fields: [userBId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+
+  @@unique([userAId, userBId])
+  @@index([userAId])
+  @@index([userBId])
+}
+
+// サーバー単位の既読位置。新着バッジ(サーバーアイコンを白く+数字)の判定に使う
+model ServerReadState {
+  id          String   @id @default(cuid())
+  userId      String
+  serverId    String
+  lastReadAt  DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, serverId])
+}
+
+// チャンネル単位の既読位置。チャンネルリストで「新着あり」を強調するためのベース
+model ChannelReadState {
+  id          String   @id @default(cuid())
+  userId      String
+  channelId   String
+  lastReadAt  DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channelId])
+}
+
+// 自分宛てのメンション通知の既読管理。
+// 同じチャンネルで複数メンションを受けたら1件にまとめる(X風のグループ化)。
+model MentionReadState {
+  id          String   @id @default(cuid())
+  userId      String
+  channelId   String   // サーバー内のメンションをチャンネル単位でグループ化(同じチャンネルなら1件に圧縮)
+  serverId    String
+  count       Int      @default(1)
+  lastSeenAt  DateTime @default(now())
+  read        Boolean  @default(false)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channelId])
+}
+
+// 自分の投稿に対する返信通知の集約単位 (投稿1つにつき1行)。
+// 「同じ投稿へのリプライはまとめて表示(X風)」のための状態
+model PostReplyNotifState {
+  id            String   @id @default(cuid())
+  userId        String   // 投稿(=返信先)の作者
+  postId        String   // 返信先投稿ID(=元の投稿)
+  count         Int      @default(1)
+  lastActorId   String?  // 最後に返信してきた人(サムネ代わり)
+  lastActorName String?
+  read          Boolean  @default(false)
+  lastSeenAt    DateTime @default(now())
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post          Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
 }
 
 // グループDM

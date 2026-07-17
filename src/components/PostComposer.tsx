@@ -33,7 +33,7 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
         multiline
         rows={3}
         className="input min-h-[80px] resize-none"
-        placeholder="いま何してる? @ユーザー名 でメンションできます"
+        placeholder="いま何してる?"
         value={content}
         onChange={setContent}
         maxLength={500}
@@ -43,7 +43,7 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
         <ImageUploadButton images={images} setImages={setImages} />
       </div>
       <div className="flex items-center justify-between mt-2">
-        <span className="text-xs text-muted">{content.length}/500 · Ctrl+Enterで投稿</span>
+        <span className="text-xs text-muted">{content.length}/500</span>
         <button onClick={submit} disabled={loading || (!content.trim() && images.length === 0)} className="btn flex items-center gap-1">
           <Send size={14} /> 投稿
         </button>

@@ -9,6 +9,8 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function ServerRail() {
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
+  // read-states からサーバーごとの未読/メンション件数を取得(DIscord式の赤丸数字)
+  const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
   const pathname = usePathname();
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
@@ -27,20 +29,46 @@ export default function ServerRail() {
     mutate();
   };
 
+  // サーバーID → { count, mentions } のマップ
+  const serverUnread = new Map<string, { count: number; mentions: number }>();
+  for (const s of rs?.servers || []) {
+    serverUnread.set(s.serverId, { count: s.count || 0, mentions: s.mentions || 0 });
+  }
+
   return (
     <aside className="w-[72px] bg-tertiary flex flex-col items-center py-3 gap-2 overflow-y-auto">
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
       <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
       <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />
       <div className="w-8 h-[2px] bg-secondary rounded my-2" />
-      {servers?.map((s: any) => (
-        <Link key={s.id} href={`/servers/${s.id}`}
-          className={`w-12 h-12 rounded-2xl flex items-center justify-center font-bold cursor-pointer transition-all
-            ${pathname?.startsWith(`/servers/${s.id}`) ? "accent-bg text-white rounded-xl" : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-xl"}`}
-          title={s.name}>
-          {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full rounded-2xl object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
-        </Link>
-      ))}
+      {servers?.map((s: any) => {
+        const unread = serverUnread.get(s.id) || { count: 0, mentions: 0 };
+        // Discord式: 新着があればサーバーアイコンを少し白くし、メンションがあれば赤丸に数字
+        const hasUnread = unread.count > 0;
+        const mentionCount = unread.mentions;
+        return (
+          <div key={s.id} className="relative group">
+            <Link href={`/servers/${s.id}`}
+              className={`relative w-12 h-12 rounded-2xl flex items-center justify-center font-bold cursor-pointer transition-all
+                ${pathname?.startsWith(`/servers/${s.id}`) ? "accent-bg text-white rounded-xl"
+                  : hasUnread
+                    ? "bg-white/95 text-secondary hover:accent-bg hover:text-white hover:rounded-xl"
+                    : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-xl"}`}
+              title={s.name}>
+              {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full rounded-2xl object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+              {mentionCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center font-bold animate-scale-in">
+                  {mentionCount > 99 ? "99+" : mentionCount}
+                </span>
+              )}
+              {/* 新着だけ・メンションなしの場合は白い丸バッジ(数字なし) */}
+              {mentionCount === 0 && hasUnread && (
+                <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-white border border-app animate-scale-in" />
+              )}
+            </Link>
+          </div>
+        );
+      })}
       <button onClick={() => setShowCreate(true)}
         className="w-12 h-12 rounded-2xl bg-secondary hover:bg-green-600 hover:rounded-xl transition-all flex items-center justify-center text-green-500 hover:text-white"
         title="サーバーを作成">

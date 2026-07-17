@@ -34,6 +34,18 @@ export async function GET(req: Request) {
     ...extra,
   });
 
+  // 指定したID一覧の投稿を取得(ピン留め投稿をプロフィール上部に表示する用途)
+  // ids で渡された順序をそのまま維持して返す
+  if (scope === "ids") {
+    const idsParam = searchParams.get("ids") || "";
+    const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
+    if (ids.length === 0) return NextResponse.json([]);
+    const found = await prisma.post.findMany({ where: { id: { in: ids } }, include: postInclude });
+    const byId = new Map(found.map((p) => [p.id, p]));
+    const ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
+    return NextResponse.json(ordered.map((p) => shape(p)));
+  }
+
   // 自分がいいねした投稿の一覧
   if (scope === "likes") {
     if (!userId) return NextResponse.json([]);

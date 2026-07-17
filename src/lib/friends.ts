@@ -1,0 +1,55 @@
+import { prisma } from "./prisma";
+
+// 2 ユーザーの ID を正規化して <idA,idB> に揃える(フレンド関係を1行に正規化するため)
+export function pairIds(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
+// 2 ユーザーがフレンドかどうか(Friendship 1 行で確認)
+export async function areFriends(a: string, b: string): Promise<boolean> {
+  if (a === b) return false;
+  const [userAId, userBId] = pairIds(a, b);
+  const f = await prisma.friendship.findUnique({
+    where: { userAId_userBId: { userAId, userBId } },
+    select: { id: true },
+  });
+  return !!f;
+}
+
+// 相互フォロー(Follow が両方あるか)を判定して Friendship を自動作成
+// 既に Friendship がある場合は何もしない
+export async function ensureMutualFollowFriendship(userId: string, otherId: string) {
+  if (userId === otherId) return null;
+  const [a, b] = pairIds(userId, otherId);
+  const existing = await prisma.friendship.findUnique({
+    where: { userAId_userBId: { userAId: a, userBId: b } },
+  });
+  if (existing) return existing;
+  const [fwd, rev] = await Promise.all([
+    prisma.follow.findUnique({ where: { followerId_followingId: { followerId: userId, followingId: otherId } } }),
+    prisma.follow.findUnique({ where: { followerId_followingId: { followerId: otherId, followingId: userId } } }),
+  ]);
+  if (!fwd || !rev) return null;
+  return prisma.friendship.create({
+    data: { userAId: a, userBId: b, source: "auto-mutual-follow" },
+  });
+}
+
+// Friendship を削除。自動成立(auto-mutual-follow)かつ相互フォロー継続中は F5 で再生成されるのを防ぐため拒否する。
+// マニュアル申請(source=manual)から成立したフレンド関係のみ、申請した側が削除可能。
+export async function removeFriendshipIfAllowed(userId: string, otherId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const [a, b] = pairIds(userId, otherId);
+  const f = await prisma.friendship.findUnique({ where: { userAId_userBId: { userAId: a, userBId: b } } });
+  if (!f) return { ok: false, reason: "フレンドではありません" };
+  if (f.source === "auto-mutual-follow") {
+    // 相互フォロー継続中はフレンド解除不可。フォローを外してから再度お試しください。
+    const stillMutual =
+      !!(await prisma.follow.findUnique({ where: { followerId_followingId: { followerId: userId, followingId: otherId } } })) &&
+      !!(await prisma.follow.findUnique({ where: { followerId_followingId: { followerId: otherId, followingId: userId } } }));
+    if (stillMutual) {
+      return { ok: false, reason: "相互フォロー中はフレンドを解除できません。先にフォローを外してください。" };
+    }
+  }
+  await prisma.friendship.delete({ where: { id: f.id } });
+  return { ok: true };
+}

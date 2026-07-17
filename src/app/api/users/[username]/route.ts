@@ -9,7 +9,7 @@ export async function GET(_: Request, { params }: { params: { username: string }
     where: { username: params.username.toLowerCase() },
     select: {
       id: true, username: true, displayName: true, bio: true, avatarUrl: true, bannerUrl: true,
-      createdAt: true,
+      createdAt: true, pinnedPostIds: true,
       _count: { select: { posts: true, followers: true, following: true } },
     },
   });

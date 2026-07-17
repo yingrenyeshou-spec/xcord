@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { MessageCircle, Repeat2, Heart, Trash2, Link2, Check } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Link2, Check, Pin } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatCount } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
@@ -13,11 +13,17 @@ export default function PostCard({
   onDelete,
   linkToThread = true,
   index = 0,
+  pinned = false,
+  onTogglePin,
+  pinDisabled = false,
 }: {
   post: any;
   onDelete?: () => void;
   linkToThread?: boolean;
   index?: number;
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  pinDisabled?: boolean;
 }) {
   const { data: session } = useSession();
   const meId = session?.user?.id;
@@ -125,6 +131,11 @@ export default function PostCard({
           <Repeat2 size={14} /> {post.repostedBy.displayName}さんがリポスト
         </div>
       )}
+      {pinned && !post.repostedBy && (
+        <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
+          <Pin size={14} /> 固定された投稿
+        </div>
+      )}
       <div className="flex gap-3">
         <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
           <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden">
@@ -137,8 +148,19 @@ export default function PostCard({
             <span className="text-muted">@{post.author.username}</span>
             <span className="text-muted">·</span>
             <span className="text-muted">{timeAgo(post.createdAt)}</span>
+            {isMine && onTogglePin && (
+              <button
+                onClick={onTogglePin}
+                disabled={pinDisabled}
+                className={`icon-action ml-auto ${pinned ? "text-[var(--accent)]" : "text-muted hover:text-[var(--accent)]"}`}
+                style={{ "--hover-bg": "rgba(88,101,242,.12)" } as React.CSSProperties}
+                title={pinned ? "ピン留めを解除" : "プロフィールに固定"}
+              >
+                <Pin size={16} fill={pinned ? "currentColor" : "none"} />
+              </button>
+            )}
             {isMine && (
-              <button onClick={del} className="icon-action ml-auto text-muted hover:text-red-400" style={{ "--hover-bg": "rgba(239,68,68,.12)" } as React.CSSProperties} title="削除">
+              <button onClick={del} className={`icon-action ${onTogglePin ? "" : "ml-auto"} text-muted hover:text-red-400`} style={{ "--hover-bg": "rgba(239,68,68,.12)" } as React.CSSProperties} title="削除">
                 <Trash2 size={16} />
               </button>
             )}

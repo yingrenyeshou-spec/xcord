@@ -95,7 +95,7 @@ export default function PostThreadPage() {
         />
         <div className="mt-2"><ImageUploadButton images={images} setImages={setImages} /></div>
         <div className="flex items-center justify-between mt-2">
-          <span className="text-xs text-muted">{reply.length}/500 · Ctrl+Enterで返信</span>
+          <span className="text-xs text-muted">{reply.length}/500</span>
           <button onClick={submitReply} disabled={loading || (!reply.trim() && images.length === 0)} className="btn flex items-center gap-1">
             <Send size={14} /> 返信
           </button>

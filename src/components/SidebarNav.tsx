@@ -12,7 +12,10 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: session } = useSession();
   const pathname = usePathname();
   const { data: notifs } = useSWR("/api/notifications", fetcher, { refreshInterval: 15000 });
-  const unread = notifs?.filter((n: any) => !n.read).length || 0;
+  // 「通知」バッジ用にreply-group(集約)もカウントに含める
+  const unread = notifs?.filter((n: any) => !n.read && (n._kind !== undefined || n.type !== "comment")).length || 0;
+  const replyGroups = notifs?.filter((n: any) => n._kind === "reply-group" && !n.read) || [];
+  const replyUnreadTotal = replyGroups.reduce((a: number, g: any) => a + (g.count || 1), 0);
 
   const inServer = pathname?.startsWith("/servers/");
   if (inServer) return null;
@@ -28,7 +31,15 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
       <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
         <NavItem href="/home" icon={<Home size={20} />} label="ホーム" active={pathname === "/home"} compact={isX} />
         <NavItem href="/explore" icon={<Compass size={20} />} label="探索" active={pathname === "/explore"} compact={isX} />
-        <NavItem href="/notifications" icon={<Bell size={20} />} label="通知" active={pathname?.startsWith("/notifications")} badge={unread} compact={isX} />
+        <NavItem
+          href="/notifications"
+          icon={<Bell size={20} />}
+          label="通知"
+          active={pathname?.startsWith("/notifications")}
+          // X 風の「同じ投稿へのリプライをまとめてカウント」も合算
+          badge={unread + replyUnreadTotal}
+          compact={isX}
+        />
         <NavItem href="/dm" icon={<Mail size={20} />} label="ダイレクトメッセージ" active={pathname?.startsWith("/dm")} compact={isX} />
         <NavItem href={`/profile/${session?.user?.name}`} icon={<Users size={20} />} label="プロフィール" active={pathname?.startsWith("/profile")} compact={isX} />
         <NavItem href="/settings" icon={<Settings size={20} />} label="設定" active={pathname === "/settings"} compact={isX} />
