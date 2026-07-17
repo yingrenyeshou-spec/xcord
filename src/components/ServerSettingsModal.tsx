@@ -12,8 +12,8 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
   const [tab, setTab] = useState<"general" | "emoji" | "roles" | "members">("general");
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="card w-[520px] max-w-[95vw] max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
+      <div className="modal-panel card w-[520px] max-w-[95vw] max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-bold flex items-center gap-2"><SettingsIcon size={18} /> サーバー設定</h3>
           <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>

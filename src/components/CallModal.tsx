@@ -40,8 +40,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
 
   if (isIncoming && !autoStart) {
     return (
-      <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[100]">
-        <div className="card w-80 text-center space-y-4">
+      <div className="modal-overlay fixed inset-0 bg-black/70 flex items-center justify-center z-[100]">
+        <div className="modal-panel card w-80 text-center space-y-4">
           <div className="w-20 h-20 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold mx-auto animate-pulse">
             {partnerName?.[0]?.toUpperCase()}
           </div>
@@ -63,7 +63,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   }
 
   return (
-    <div className="fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100]">
+    <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100]">
       <div className="relative w-full max-w-4xl aspect-video bg-black rounded-lg overflow-hidden mx-4">
         {remotePeers[0]?.stream ? (
           <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />

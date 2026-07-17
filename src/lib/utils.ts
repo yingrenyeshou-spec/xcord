@@ -10,3 +10,11 @@ export function cn(...inputs: ClassValue[]) {
 export function timeAgo(date: Date | string) {
   return formatDistanceToNow(new Date(date), { addSuffix: true, locale: ja });
 }
+
+// いいね・リポスト等の件数を日本語表記で短縮 (12345 -> "1.2万")
+export function formatCount(n: number): string {
+  if (!n) return "0";
+  if (n < 10000) return String(n);
+  if (n < 100_000_000) return `${(n / 10000).toFixed(n % 10000 === 0 ? 0 : 1)}万`;
+  return `${(n / 100_000_000).toFixed(n % 100_000_000 === 0 ? 0 : 1)}億`;
+}

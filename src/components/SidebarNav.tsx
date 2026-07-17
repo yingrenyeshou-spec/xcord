@@ -22,8 +22,8 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   return (
     <aside className={`flex flex-col ${isX ? "w-20 xl:w-64" : "w-64"} bg-secondary`}>
       <div className="px-4 py-3 border-b border-app font-bold text-lg flex items-center gap-2">
-        {isX ? <span className="text-2xl">𝕏</span> : <Hash size={20} />}
-        <span className={isX ? "hidden xl:inline" : ""}>{isX ? "SocialHub" : "SocialHub"}</span>
+        <Hash size={20} className="accent" />
+        <span className={isX ? "hidden xl:inline" : ""}>SocialHub</span>
       </div>
       <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
         <NavItem href="/home" icon={<Home size={20} />} label="ホーム" active={pathname === "/home"} compact={isX} />
@@ -52,11 +52,12 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
 function NavItem({ href, icon, label, active, badge, compact }: any) {
   return (
-    <Link href={href} className={`flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors
-      ${active ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary hover:text-primary"}`}>
+    <Link href={href} className={`relative flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-all press-scale
+      ${active ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary hover:text-primary hover:translate-x-0.5"}`}>
+      {active && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-full accent-bg animate-scale-in" />}
       {icon}
       <span className={`flex-1 ${compact ? "hidden xl:inline" : ""}`}>{label}</span>
-      {badge > 0 && <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full">{badge}</span>}
+      {badge > 0 && <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full animate-scale-in">{badge}</span>}
     </Link>
   );
 }

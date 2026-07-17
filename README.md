@@ -1,4 +1,4 @@
-# 🚀 SocialHub — Discord × X 風リアルタイムSNS
+# 🚀 SocialHub — リアルタイムSNS
 
 アカウント名とパスワードだけで始められる、モダンなソーシャルプラットフォーム。
 Next.js 14 + PostgreSQL + Socket.IO で構築された、リアルタイム対応の本格SNSです。
@@ -11,14 +11,14 @@ Next.js 14 + PostgreSQL + Socket.IO で構築された、リアルタイム対�
 - JWTベースのセッション管理(NextAuth.js)
 - 管理者経由のパスワード復旧フロー
 
-### 📝 SNS機能 (X風)
+### 📝 SNS機能
 - 500文字以内の投稿
 - いいね / リツイート / 返信
 - フォロー / フォロワー
 - タイムライン (すべて / フォロー中で切替)
 - ユーザー検索
 
-### 💬 コミュニケーション (Discord風)
+### 💬 コミュニケーション
 - ダイレクトメッセージ(1対1)
 - サーバー(グループ)作成
 - サーバー内チャンネル(#general / #random 自動生成 + 追加可)
@@ -136,7 +136,7 @@ social-app/
 │  │  ├─ (main)/          # メインアプリ(認証必須)
 │  │  │  ├─ home/         # タイムライン
 │  │  │  ├─ dm/           # ダイレクトメッセージ
-│  │  │  ├─ servers/[id]/channels/[channelId]/  # Discord風チャット
+│  │  │  ├─ servers/[id]/channels/[channelId]/  # サーバーチャット
 │  │  │  ├─ notifications/
 │  │  │  ├─ profile/[username]/
 │  │  │  ├─ settings/     # 6種テーマ + パスワード変更

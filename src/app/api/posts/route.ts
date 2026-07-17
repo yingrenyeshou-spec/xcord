@@ -19,15 +19,17 @@ export async function GET(req: Request) {
 
   const postInclude = {
     author: { select: authorSelect },
-    _count: { select: { likes: true, reposts: true, replies: true } },
-    likes: meId ? { where: { userId: meId }, select: { id: true } } : false,
+    _count: { select: { reposts: true, replies: true } },
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
     reactions: { select: { userId: true, emoji: true } },
   } as const;
 
+  // いいね(♥️)は PostReaction に統一。投稿本文のいいねボタンもこのデータで
+  // 判定しているので、ここも同じソースを見ないと「いいねしたのにいいね一覧に
+  // 出てこない」「件数が食い違う」といった不具合が起きる。
   const shape = (p: any, extra: any = {}) => ({
     ...p,
-    liked: (p.likes && p.likes.length > 0) || false,
+    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
     reposted: (p.reposts && p.reposts.length > 0) || false,
     ...extra,
   });
@@ -35,13 +37,13 @@ export async function GET(req: Request) {
   // 自分がいいねした投稿の一覧
   if (scope === "likes") {
     if (!userId) return NextResponse.json([]);
-    const likes = await prisma.like.findMany({
-      where: { userId },
+    const likeReactions = await prisma.postReaction.findMany({
+      where: { userId, emoji: "❤️" },
       orderBy: { createdAt: "desc" },
       take: 50,
       include: { post: { include: postInclude } },
     });
-    const posts = likes.filter((l) => l.post).map((l) => shape(l.post));
+    const posts = likeReactions.filter((r) => r.post).map((r) => shape(r.post));
     return NextResponse.json(posts);
   }
 
@@ -142,7 +144,7 @@ export async function POST(req: Request) {
     },
     include: {
       author: { select: authorSelect },
-      _count: { select: { likes: true, reposts: true, replies: true } },
+      _count: { select: { reposts: true, replies: true } },
     },
   });
 

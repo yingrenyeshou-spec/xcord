@@ -104,3 +104,133 @@ html.rose {
   @apply rounded-lg p-4;
   background: var(--bg-secondary);
 }
+
+.btn, .btn-ghost { transform: translateZ(0); transition: filter .15s ease, background-color .15s ease, transform .15s cubic-bezier(.34,1.56,.64,1); }
+.btn:active, .btn-ghost:active { transform: scale(.96); }
+
+/* =========================================================
+   モーション: キーフレーム定義
+   ========================================================= */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fadeSlideUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(.92); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes modalScaleIn {
+  from { opacity: 0; transform: scale(.94) translateY(8px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes overlayFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(24px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(-12px) scale(.95); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes toastOut {
+  from { opacity: 1; transform: translateY(0) scale(1); max-height: 100px; }
+  to   { opacity: 0; transform: translateY(-8px) scale(.95); max-height: 0; }
+}
+@keyframes heartPop {
+  0%   { transform: scale(1); }
+  30%  { transform: scale(1.35); }
+  55%  { transform: scale(.9); }
+  100% { transform: scale(1); }
+}
+@keyframes ringBurst {
+  0%   { opacity: .55; transform: scale(.3); }
+  100% { opacity: 0;   transform: scale(1.8); }
+}
+@keyframes sparkBurst {
+  0%   { opacity: 1; transform: translate(0,0) scale(1); }
+  100% { opacity: 0; transform: translate(var(--sx), var(--sy)) scale(0); }
+}
+@keyframes countBump {
+  0%   { transform: translateY(0); opacity: 1; }
+  40%  { transform: translateY(-6px); opacity: 0; }
+  41%  { transform: translateY(6px); }
+  100% { transform: translateY(0); opacity: 1; }
+}
+@keyframes shimmer {
+  from { background-position: -200% 0; }
+  to   { background-position: 200% 0; }
+}
+
+.animate-fade-in       { animation: fadeIn .3s ease both; }
+.animate-fade-up       { animation: fadeSlideUp .32s cubic-bezier(.22,1,.36,1) both; }
+.animate-scale-in      { animation: scaleIn .22s cubic-bezier(.34,1.56,.64,1) both; }
+.animate-slide-in-right { animation: slideInRight .3s cubic-bezier(.22,1,.36,1) both; }
+
+.modal-overlay { animation: overlayFadeIn .18s ease both; }
+.modal-panel   { animation: modalScaleIn .22s cubic-bezier(.34,1.56,.64,1) both; }
+
+.toast-enter { animation: toastIn .32s cubic-bezier(.34,1.56,.64,1) both; }
+.toast-leave { animation: toastOut .22s ease-in forwards; }
+
+.post-enter {
+  animation: fadeSlideUp .35s cubic-bezier(.22,1,.36,1) both;
+  animation-delay: var(--enter-delay, 0ms);
+}
+
+/* いいねボタン: ハートのポップ + バーストリング(クリックした瞬間だけ再生され、
+   既にいいね済みの投稿が画面に現れるたびには再生されないよう、
+   持続的な色付け(.is-liked)とアニメーション再生(.just-liked)を分離している) */
+.like-btn { position: relative; overflow: visible; }
+.like-btn .like-icon { transition: transform .15s ease; }
+.like-btn.just-liked .like-icon { animation: heartPop .4s cubic-bezier(.34,1.56,.64,1); }
+.like-btn .burst-ring {
+  position: absolute; inset: 0; margin: auto; width: 100%; height: 100%;
+  border-radius: 9999px; border: 2px solid var(--like-color, #f43f5e);
+  pointer-events: none; opacity: 0;
+}
+.like-btn.just-liked .burst-ring { animation: ringBurst .5s ease-out; }
+.like-btn .spark { position: absolute; top: 50%; left: 50%; width: 4px; height: 4px; border-radius: 50%; background: var(--like-color, #f43f5e); pointer-events: none; opacity: 0; }
+.like-btn.just-liked .spark { animation: sparkBurst .5s ease-out forwards; }
+
+.count-bump { display: inline-block; animation: countBump .35s ease; }
+
+.skeleton {
+  background: linear-gradient(90deg, var(--bg-tertiary) 25%, var(--bg-secondary) 50%, var(--bg-tertiary) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+/* アイコンボタン共通(返信/RT/いいね/共有など、ホバーで丸背景) */
+.icon-action {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; margin: -6px -10px; border-radius: 9999px;
+  transition: background-color .15s ease, color .15s ease, transform .1s ease;
+}
+.icon-action:hover { background-color: var(--hover-bg, rgba(255,255,255,.08)); }
+.icon-action:active { transform: scale(.92); }
+
+.hover-lift { transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease; }
+.hover-lift:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,0,0,.24); }
+
+.tab-underline {
+  position: absolute; bottom: 0; left: 0; height: 2px; background: var(--accent);
+  border-radius: 2px; transition: transform .28s cubic-bezier(.22,1,.36,1), width .28s cubic-bezier(.22,1,.36,1);
+}
+
+.press-scale { transition: transform .12s cubic-bezier(.34,1.56,.64,1); }
+.press-scale:active { transform: scale(.94); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
+}

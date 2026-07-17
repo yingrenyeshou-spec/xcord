@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import Providers from "@/components/Providers";
 
 export const metadata: Metadata = {
-  title: "SocialHub - Discord × X風SNS",
+  title: "SocialHub",
   description: "アカウント名だけで始められる、リアルタイムSNS",
 };
 

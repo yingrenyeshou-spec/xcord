@@ -13,9 +13,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
 
   const replyInclude = {
     author: { select: authorSelect },
-    _count: { select: { likes: true, reposts: true, replies: true } },
+    _count: { select: { reposts: true, replies: true } },
     reactions: { select: { userId: true, emoji: true } },
-    likes: meId ? { where: { userId: meId }, select: { id: true } } : false,
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
   } as const;
 
@@ -24,9 +23,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
     include: {
       author: { select: authorSelect },
       parent: { select: { id: true, author: { select: authorSelect } } },
-      _count: { select: { likes: true, reposts: true, replies: true } },
+      _count: { select: { reposts: true, replies: true } },
       reactions: { select: { userId: true, emoji: true } },
-      likes: meId ? { where: { userId: meId }, select: { id: true } } : false,
       reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
     },
   });
@@ -49,7 +47,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
 
   const shape = (p: any) => ({
     ...p,
-    liked: (p.likes && p.likes.length > 0) || false,
+    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
     reposted: (p.reposts && p.reposts.length > 0) || false,
   });
 

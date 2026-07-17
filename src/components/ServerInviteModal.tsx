@@ -64,8 +64,8 @@ export default function ServerInviteModal({ serverId, onClose }: { serverId: str
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="card w-96" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
+      <div className="modal-panel card w-96" onClick={(e) => e.stopPropagation()}>
         <h3 className="font-bold mb-3 flex items-center gap-2"><Link2 size={18} /> 友達を招待</h3>
 
         {!data && <div className="text-muted text-sm">読み込み中...</div>}

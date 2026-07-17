@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { MessageSquare, Twitter, LayoutGrid, Monitor, Smartphone, LogOut } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -17,8 +17,8 @@ const THEMES = [
 ];
 
 const UI_MODES = [
-  { id: "discord", name: "Discordモード", desc: "サーバー/チャンネル中心。サイドバーとボイスチャットを重視したレイアウト", icon: MessageSquare },
-  { id: "x", name: "Xモード", desc: "タイムライン中心。シンプルな投稿・フォロー体験を重視したレイアウト", icon: Twitter },
+  { id: "discord", name: "サーバーモード", desc: "サーバー/チャンネル中心。サイドバーとボイスチャットを重視したレイアウト", icon: MessageSquare },
+  { id: "x", name: "タイムラインモード", desc: "タイムライン中心。シンプルな投稿・フォロー体験を重視したレイアウト", icon: Rss },
   { id: "hybrid", name: "ハイブリッドモード(既定)", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
 ];
 
@@ -161,7 +161,7 @@ export default function SettingsPage() {
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {THEMES.map((t) => (
                 <button key={t.id} onClick={() => setTheme(t.id)}
-                  className={`p-3 rounded-lg border-2 text-left transition-all ${theme === t.id ? "border-[var(--accent)]" : "border-transparent hover:border-app"}`}
+                  className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`}
                   style={{ background: t.color }}>
                   <div className="w-full h-16 rounded mb-2" style={{ background: t.color, border: "1px solid rgba(255,255,255,0.1)" }} />
                   <div className={`text-sm font-medium ${t.id === "light" ? "text-black" : "text-white"}`}>{t.name}</div>
@@ -194,8 +194,8 @@ export default function SettingsPage() {
             const Icon = m.icon;
             return (
               <button key={m.id} onClick={() => saveUiMode(m.id)}
-                className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all
-                  ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-app hover:bg-tertiary"}`}>
+                className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale
+                  ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
                 <Icon size={24} className={uiMode === m.id ? "accent" : "text-muted"} />
                 <div>
                   <div className="font-bold">{m.name}</div>

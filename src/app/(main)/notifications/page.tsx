@@ -24,12 +24,28 @@ export default function NotificationsPage() {
       <header className="sticky top-0 bg-primary/90 backdrop-blur border-b border-app z-10 px-4 py-3 font-bold text-xl">
         通知
       </header>
-      {data?.length === 0 && <div className="p-8 text-center text-muted">通知はありません</div>}
-      {data?.map((n: any) => {
+      {!data && (
+        <div className="p-4 space-y-3">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="flex gap-3 animate-fade-in" style={{ animationDelay: `${i * 60}ms` }}>
+              <div className="w-9 h-9 rounded-full skeleton shrink-0" />
+              <div className="flex-1 space-y-2 py-1">
+                <div className="h-3 w-40 rounded skeleton" />
+                <div className="h-3 w-24 rounded skeleton" />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {data?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">通知はありません</div>}
+      {data?.map((n: any, i: number) => {
         const actors = n.actors || [n.actor];
         const others = actors.length - 1;
         const content = (
-          <div className={`flex items-start gap-3 px-4 py-3 border-b border-app hover:bg-secondary/40 ${!n.read ? "bg-secondary/60" : ""}`}>
+          <div
+            className={`post-enter flex items-start gap-3 px-4 py-3 border-b border-app hover:bg-secondary/40 transition-colors ${!n.read ? "bg-secondary/60" : ""}`}
+            style={{ "--enter-delay": `${Math.min(i, 8) * 30}ms` } as React.CSSProperties}
+          >
             <div className="mt-1">{icon(n.type)}</div>
             {actors.length > 1 ? (
               <div className="flex -space-x-2 shrink-0">

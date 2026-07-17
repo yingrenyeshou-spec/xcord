@@ -43,20 +43,39 @@ export default function PostThreadPage() {
     }
   };
 
-  if (!post) return <div className="p-8 text-muted">読み込み中...</div>;
-  if (post.error) return <div className="p-8 text-muted">投稿が見つかりません</div>;
+  if (!post) {
+    return (
+      <div className="flex-1 overflow-y-auto">
+        <header className="sticky top-0 bg-primary/90 backdrop-blur border-b border-app z-10 px-4 py-3 flex items-center gap-3">
+          <button onClick={() => router.back()} className="icon-action text-muted hover:text-primary" style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}>
+            <ArrowLeft size={20} />
+          </button>
+          <span className="font-bold text-lg">投稿</span>
+        </header>
+        <div className="border-b border-app px-4 py-3 flex gap-3 animate-fade-in">
+          <div className="w-10 h-10 rounded-full skeleton shrink-0" />
+          <div className="flex-1 space-y-2 py-1">
+            <div className="h-3 w-32 rounded skeleton" />
+            <div className="h-3 w-full rounded skeleton" />
+            <div className="h-3 w-2/3 rounded skeleton" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (post.error) return <div className="p-8 text-muted animate-fade-in">投稿が見つかりません</div>;
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex-1 overflow-y-auto animate-slide-in-right">
       <header className="sticky top-0 bg-primary/90 backdrop-blur border-b border-app z-10 px-4 py-3 flex items-center gap-3">
-        <button onClick={() => router.back()} className="text-muted hover:text-primary">
+        <button onClick={() => router.back()} className="icon-action text-muted hover:text-primary" style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}>
           <ArrowLeft size={20} />
         </button>
         <span className="font-bold text-lg">投稿</span>
       </header>
 
       {post.parent && (
-        <Link href={`/post/${post.parent.id}`} className="block px-4 py-2 text-xs text-muted hover:bg-secondary/40 border-b border-app">
+        <Link href={`/post/${post.parent.id}`} className="block px-4 py-2 text-xs text-muted hover:bg-secondary/40 transition-colors border-b border-app">
           @{post.parent.author.username} への返信を表示
         </Link>
       )}
@@ -84,8 +103,8 @@ export default function PostThreadPage() {
       </div>
 
       <div>
-        {post.replies?.length === 0 && <div className="p-8 text-center text-muted">まだ返信がありません</div>}
-        {post.replies?.map((r: any) => <PostCard key={r.id} post={r} onDelete={() => mutate()} />)}
+        {post.replies?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ返信がありません</div>}
+        {post.replies?.map((r: any, i: number) => <PostCard key={r.id} post={r} onDelete={() => mutate()} index={i} />)}
       </div>
     </div>
   );

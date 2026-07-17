@@ -6,8 +6,9 @@ import PostCard from "@/components/PostCard";
 import { getSocket } from "@/lib/socket";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { MoreHorizontal, Phone, Video, MessageCircle } from "lucide-react";
+import { useScrollMemory } from "@/hooks/useScrollMemory";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -25,6 +26,10 @@ export default function ProfilePage() {
   );
   const [following, setFollowing] = useState<boolean | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // ツイートを開いて戻ったときに一覧の先頭にリセットされず、元の位置に戻れるようにする
+  useScrollMemory(scrollRef, `profile:${username}:${tab}`, !!posts);
 
   const isMe = meId === user?.id;
   const isFollowing = following ?? user?.isFollowing;
@@ -48,10 +53,10 @@ export default function ProfilePage() {
     if (res.ok) { mutate(); setMenuOpen(false); }
   };
 
-  if (!user) return <div className="p-8 text-muted">読み込み中...</div>;
+  if (!user) return <div className="p-8 text-muted animate-fade-in">読み込み中...</div>;
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div ref={scrollRef} className="flex-1 overflow-y-auto">
       <div className="h-32 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: user.bannerUrl ? `url(${user.bannerUrl})` : undefined, backgroundSize: "cover" }} />
       <div className="px-4">
         <div className="flex items-end justify-between -mt-10">
@@ -102,18 +107,33 @@ export default function ProfilePage() {
       <div className="border-t border-app mt-4">
         <div className="flex border-b border-app">
           <button onClick={() => setTab("posts")}
-            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors ${tab === "posts" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "posts" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
             投稿
           </button>
           <button onClick={() => setTab("likes")}
-            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors ${tab === "likes" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "likes" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
             いいね
           </button>
         </div>
-        {posts?.length === 0 && (
-          <div className="p-8 text-center text-muted">{tab === "likes" ? "まだいいねした投稿がありません" : "まだ投稿がありません"}</div>
-        )}
-        {posts?.map((p: any) => <PostCard key={p.repostId ? `rp-${p.repostId}` : p.id} post={p} onDelete={() => mutatePosts()} />)}
+        <div key={tab} className="animate-fade-in">
+          {!posts && (
+            <div className="p-4 space-y-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="flex gap-3">
+                  <div className="w-10 h-10 rounded-full skeleton shrink-0" />
+                  <div className="flex-1 space-y-2 py-1">
+                    <div className="h-3 w-32 rounded skeleton" />
+                    <div className="h-3 w-full rounded skeleton" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {posts?.length === 0 && (
+            <div className="p-8 text-center text-muted">{tab === "likes" ? "まだいいねした投稿がありません" : "まだ投稿がありません"}</div>
+          )}
+          {posts?.map((p: any, i: number) => <PostCard key={p.repostId ? `rp-${p.repostId}` : p.id} post={p} onDelete={() => mutatePosts()} index={i} />)}
+        </div>
       </div>
     </div>
   );

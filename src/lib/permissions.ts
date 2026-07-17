@@ -19,7 +19,7 @@ export function hasServerPermission(
 }
 
 // メンバーの表示用ロール(色付け用)を、position が最も高いロールとして決定する
-export function topColorRole<T extends { name: string; color: string | null; position: number }>(
+export function topColorRole<T extends { color: string | null; position: number }>(
   roles: T[] | undefined
 ): T | null {
   if (!roles || roles.length === 0) return null;

@@ -40,9 +40,7 @@ export async function POST(req: Request) {
 
   const body = await req.json();
   const name = typeof body.name === "string" ? body.name.slice(0, 50).trim() || null : null;
-  const memberIds: string[] = Array.isArray(body.memberIds) 
-    ? (body.memberIds as any[]).filter((id): id is string => typeof id === "string" && !!id)
-    : [];
+  const memberIds: string[] = Array.isArray(body.memberIds) ? Array.from(new Set(body.memberIds)).filter(Boolean) : [];
   if (memberIds.length < 2) {
     return NextResponse.json({ error: "グループDMには自分以外に2人以上必要です" }, { status: 400 });
   }

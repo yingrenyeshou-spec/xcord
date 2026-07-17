@@ -23,9 +23,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     await prisma.postReaction.create({ data: { userId, postId, emoji } });
     reacted = true;
     const post = await prisma.post.findUnique({ where: { id: postId } });
-    if (post && post.authorId !== userId && (await shouldNotify(post.authorId, "reaction"))) {
+    const notifType = emoji === "❤️" ? "like" : "reaction";
+    if (post && post.authorId !== userId && (await shouldNotify(post.authorId, notifType))) {
       await prisma.notification.create({
-        data: { type: "reaction", recipientId: post.authorId, actorId: userId, entityId: postId },
+        data: { type: notifType, recipientId: post.authorId, actorId: userId, entityId: postId },
       });
     }
   }

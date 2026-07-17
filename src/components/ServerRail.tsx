@@ -52,8 +52,8 @@ export default function ServerRail() {
       </div>
 
       {showCreate && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
-          <div className="card w-96" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
+          <div className="modal-panel card w-96" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-bold mb-3">新しいサーバーを作成</h3>
             <input className="input mb-3" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
             <label className="flex items-center gap-2 text-sm text-muted mb-3 cursor-pointer">

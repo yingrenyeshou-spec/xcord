@@ -8,9 +8,9 @@ export default function ReactionBar({ reactions, onToggle }: { reactions: Reacti
     <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
       {reactions.filter(r => r.count > 0).map((r) => (
         <button key={r.emoji} onClick={() => onToggle(r.emoji)}
-          className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-colors
-            ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15" : "border-app hover:bg-tertiary"}`}>
-          <span>{r.emoji}</span><span className="text-muted">{r.count}</span>
+          className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-all press-scale
+            ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+          <span>{r.emoji}</span><span key={r.count} className="count-bump text-muted">{r.count}</span>
         </button>
       ))}
       <EmojiPicker onSelect={onToggle} />
