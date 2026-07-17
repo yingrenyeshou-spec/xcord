@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 import { prisma } from "./prisma";
 
 export const authOptions: NextAuthOptions = {
-  session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 30 }, // 30日
+  session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 30 },
   pages: { signIn: "/login" },
   providers: [
     CredentialsProvider({
@@ -29,6 +29,7 @@ export const authOptions: NextAuthOptions = {
           email: null,
           image: user.avatarUrl,
           isAdmin: user.isAdmin,
+          isVerified: user.isVerified,
           userAgent,
         } as any;
       },
@@ -39,7 +40,7 @@ export const authOptions: NextAuthOptions = {
       if (user) {
         token.id = (user as any).id;
         token.isAdmin = (user as any).isAdmin;
-        // 新規ログイン: ログイン端末の一覧に記録し、この端末専用のセッションIDを発行する
+        token.isVerified = (user as any).isVerified;
         const sid = randomUUID();
         token.sid = sid;
         await prisma.loginSession.create({
@@ -54,12 +55,12 @@ export const authOptions: NextAuthOptions = {
         if (sid) {
           const stillValid = await prisma.loginSession.findUnique({ where: { id: sid } }).catch(() => null);
           if (!stillValid) {
-            // 「ログイン端末の一覧」からこのセッションが削除された(=リモートログアウトされた)場合、未ログイン扱いにする
             return { ...session, user: undefined } as any;
           }
         }
         (session.user as any).id = token.id;
         (session.user as any).isAdmin = token.isAdmin;
+        (session.user as any).isVerified = !!token.isVerified;
         (session.user as any).sid = sid;
       }
       return session;

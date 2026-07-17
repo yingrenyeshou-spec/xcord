@@ -1,12 +1,14 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { MessageCircle, Repeat2, Heart, Trash2, Link2, Check, Pin } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatCount } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
 import MentionText from "./MentionText";
 import { aggregateReactions, ReactionItem } from "./ReactionBar";
+import UserBadge from "./UserBadge";
+import MentionInput from "./MentionInput";
 
 export default function PostCard({
   post,
@@ -33,43 +35,69 @@ export default function PostCard({
   const [reactions, setReactions] = useState<ReactionItem[]>(() => aggregateReactions(post.reactions, meId));
   const [copied, setCopied] = useState(false);
   const [justLiked, setJustLiked] = useState(false);
+  const [showRepostMenu, setShowRepostMenu] = useState(false);
+  const [showShareMenu, setShowShareMenu] = useState(false);
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [quoteText, setQuoteText] = useState("");
+  const [quoteLoading, setQuoteLoading] = useState(false);
 
   const isMine = meId === post.author.id;
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
 
-  // サーバーから届いた最新データ(post.reactions / post.reposted)が変わったら、
-  // ローカルの表示状態をそれに合わせて再同期する。
-  // これをやらないと、セッション読み込みが遅れて「いいね済みなのに未いいね表示になる」
-  // ことや、一覧が裏で再取得されても件数が更新されず古いままになる不具合が起きる。
   useEffect(() => {
     setReactions(aggregateReactions(post.reactions, meId));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [post.id, post.reactions, meId]);
 
   useEffect(() => {
     setReposted(!!post.reposted);
     setRpCount(post._count?.reposts || 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [post.id, post.reposted, post._count?.reposts]);
 
   const likeReaction = reactions.find((r) => r.emoji === "❤️");
   const isLiked = !!likeReaction?.reacted;
   const likeCount = likeReaction?.count || 0;
+  const postUrl = typeof window !== "undefined" ? `${window.location.origin}/post/${post.id}` : `/post/${post.id}`;
 
   const repost = async () => {
     const prev = reposted;
+    setShowRepostMenu(false);
     setReposted(!prev);
     setRpCount((c: number) => c + (prev ? -1 : 1));
     const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
-    if (!res.ok) { setReposted(prev); setRpCount((c: number) => c + (prev ? 1 : -1)); return; }
+    if (!res.ok) {
+      setReposted(prev);
+      setRpCount((c: number) => c + (prev ? 1 : -1));
+      return;
+    }
     getSocket().emit("post:repost", { postId: post.id, reposted: !prev });
     if (!prev) getSocket().emit("notify", { to: post.author.id, notification: { type: "repost", postId: post.id } });
   };
 
+  const submitQuote = async () => {
+    if (quoteLoading) return;
+    if (!quoteText.trim() && !post.id) return;
+    setQuoteLoading(true);
+    const res = await fetch("/api/posts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: quoteText, quotePostId: post.id }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setQuoteLoading(false);
+    if (!res.ok) {
+      alert(data.error || "引用リツイートに失敗しました");
+      return;
+    }
+    setQuoteOpen(false);
+    setQuoteText("");
+    getSocket().emit("post:new", data);
+    if (data.author?.id !== post.author.id) {
+      getSocket().emit("notify", { to: post.author.id, notification: { type: "repost", postId: post.id } });
+    }
+  };
+
   const toggleLike = async () => {
     const wasLiked = isLiked;
-
-    // 楽観的更新(即座に見た目を反映してモーションを気持ちよくする)
     setReactions((prev) => {
       const idx = prev.findIndex((r) => r.emoji === "❤️");
       if (idx >= 0) {
@@ -86,14 +114,15 @@ export default function PostCard({
 
     try {
       const res = await fetch(`/api/posts/${post.id}/reaction`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji: "❤️" }),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emoji: "❤️" }),
       });
       if (!res.ok) throw new Error("failed");
       const data = await res.json();
       getSocket().emit("post:reaction", { postId: post.id, emoji: "❤️", reacted: data.reacted });
       if (data.reacted) getSocket().emit("notify", { to: post.author.id, notification: { type: "like", postId: post.id } });
     } catch {
-      // 失敗したら元に戻す
       setReactions((prev) => {
         const idx = prev.findIndex((r) => r.emoji === "❤️");
         if (idx < 0) return prev;
@@ -107,118 +136,210 @@ export default function PostCard({
   const del = async () => {
     if (!confirm("この投稿を削除しますか?")) return;
     const res = await fetch(`/api/posts/${post.id}`, { method: "DELETE" });
-    if (res.ok) { getSocket().emit("post:delete", { postId: post.id }); onDelete?.(); }
+    if (res.ok) {
+      getSocket().emit("post:delete", { postId: post.id });
+      onDelete?.();
+    }
   };
 
   const copyLink = async () => {
-    const url = `${window.location.origin}/post/${post.id}`;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(postUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {}
+    setShowShareMenu(false);
+  };
+
+  const nativeShare = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: `${post.author.displayName}さんの投稿`, url: postUrl, text: post.content?.slice(0, 120) || "投稿を共有" });
+      else await copyLink();
+    } catch {}
+    setShowShareMenu(false);
   };
 
   const enterDelay = Math.min(index, 8) * 35;
+  const quotedImages: string[] = post.quotePost?.images?.length ? post.quotePost.images : (post.quotePost?.imageUrl ? [post.quotePost.imageUrl] : []);
+  const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
 
   return (
-    <article
-      className="post-enter border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors"
-      style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
-    >
-      {post.repostedBy && (
-        <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
-          <Repeat2 size={14} /> {post.repostedBy.displayName}さんがリポスト
-        </div>
-      )}
-      {pinned && !post.repostedBy && (
-        <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
-          <Pin size={14} /> 固定された投稿
-        </div>
-      )}
-      <div className="flex gap-3">
-        <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
-          <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden">
-            {post.author.avatarUrl ? <img src={post.author.avatarUrl} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
+    <>
+      <article className={`post-enter border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone}`} style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}>
+        {post.repostedBy && (
+          <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
+            <Repeat2 size={14} /> {post.repostedBy.displayName}さんがリポスト
           </div>
-        </Link>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 text-sm">
-            <Link href={`/profile/${post.author.username}`} className="font-bold hover:underline">{post.author.displayName}</Link>
-            <span className="text-muted">@{post.author.username}</span>
-            <span className="text-muted">·</span>
-            <span className="text-muted">{timeAgo(post.createdAt)}</span>
-            {isMine && onTogglePin && (
-              <button
-                onClick={onTogglePin}
-                disabled={pinDisabled}
-                className={`icon-action ml-auto ${pinned ? "text-[var(--accent)]" : "text-muted hover:text-[var(--accent)]"}`}
-                style={{ "--hover-bg": "rgba(88,101,242,.12)" } as React.CSSProperties}
-                title={pinned ? "ピン留めを解除" : "プロフィールに固定"}
-              >
-                <Pin size={16} fill={pinned ? "currentColor" : "none"} />
-              </button>
-            )}
-            {isMine && (
-              <button onClick={del} className={`icon-action ${onTogglePin ? "" : "ml-auto"} text-muted hover:text-red-400`} style={{ "--hover-bg": "rgba(239,68,68,.12)" } as React.CSSProperties} title="削除">
-                <Trash2 size={16} />
-              </button>
-            )}
+        )}
+        {pinned && !post.repostedBy && (
+          <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
+            <Pin size={14} /> 固定された投稿
           </div>
-          <div className="mt-1">
-            {post.replyToUsername && (
-              <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>
-            )}
-            <MentionText content={post.content} />
+        )}
+        {post.isAnnouncement && (
+          <div className="flex items-center gap-2 text-xs text-amber-300 mb-2 ml-10">
+            <Megaphone size={14} /> 管理アカウントからの全体通知
           </div>
-          {images.length > 0 && (
-            <div className={`grid gap-1 mt-2 ${images.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
-              {images.map((img, i) => (
-                <div key={i} className="rounded-lg overflow-hidden max-h-80">
-                  <img src={img} className="w-full h-full max-h-80 object-cover transition-transform duration-300 hover:scale-[1.03]" alt="" />
-                </div>
-              ))}
+        )}
+        <div className="flex gap-3">
+          <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
+            <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden">
+              {post.author.avatarUrl ? <img src={post.author.avatarUrl} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
             </div>
-          )}
-          <div className="flex items-center gap-1 mt-3 text-muted text-sm">
-            {linkToThread ? (
-              <Link href={`/post/${post.id}`} className="icon-action hover:text-blue-400" style={{ "--hover-bg": "rgba(96,165,250,.12)" } as React.CSSProperties}>
-                <MessageCircle size={18} /> <span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>
+          </Link>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 text-sm flex-wrap">
+              <Link href={`/profile/${post.author.username}`} className="font-bold hover:underline inline-flex items-center gap-1.5">
+                {post.author.displayName}
+                <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={15} />
               </Link>
-            ) : (
-              <span className="icon-action">
-                <MessageCircle size={18} /> <span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>
-              </span>
+              <span className="text-muted">@{post.author.username}</span>
+              <span className="text-muted">·</span>
+              <span className="text-muted">{timeAgo(post.createdAt)}</span>
+              {isMine && onTogglePin && (
+                <button
+                  onClick={onTogglePin}
+                  disabled={pinDisabled}
+                  className={`icon-action ml-auto ${pinned ? "text-[var(--accent)]" : "text-muted hover:text-[var(--accent)]"}`}
+                  style={{ "--hover-bg": "rgba(88,101,242,.12)" } as React.CSSProperties}
+                  title={pinned ? "ピン留めを解除" : "プロフィールに固定"}
+                >
+                  <Pin size={16} fill={pinned ? "currentColor" : "none"} />
+                </button>
+              )}
+              {isMine && (
+                <button onClick={del} className={`icon-action ${onTogglePin ? "" : "ml-auto"} text-muted hover:text-red-400`} style={{ "--hover-bg": "rgba(239,68,68,.12)" } as React.CSSProperties} title="削除">
+                  <Trash2 size={16} />
+                </button>
+              )}
+            </div>
+            <div className="mt-1">
+              {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
+              {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
+              <MentionText content={post.content} />
+            </div>
+            {post.quotePost && (
+              <div className="mt-3 rounded-2xl border border-app p-3 hover:bg-secondary/40 transition-colors">
+                <div className="text-xs text-muted inline-flex items-center gap-1.5 flex-wrap">
+                  <span className="font-medium text-primary">{post.quotePost.author.displayName}</span>
+                  <UserBadge isPrivate={post.quotePost.author.isPrivate} isVerified={post.quotePost.author.isVerified} isAdmin={post.quotePost.author.isAdmin} size={13} />
+                  <span>@{post.quotePost.author.username}</span>
+                  <span>·</span>
+                  <span>{timeAgo(post.quotePost.createdAt)}</span>
+                  {post.quotePost.isAnnouncement && <span className="text-amber-300">お知らせ</span>}
+                </div>
+                <div className="mt-1 text-sm">
+                  <MentionText content={post.quotePost.content} />
+                </div>
+                {quotedImages.length > 0 && (
+                  <div className={`grid gap-1 mt-2 ${quotedImages.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+                    {quotedImages.slice(0, 2).map((img: string, i: number) => (
+                      <div key={i} className="rounded-xl overflow-hidden max-h-52">
+                        <img src={img} className="w-full h-full max-h-52 object-cover" alt="" />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-2">
+                  <Link href={`/post/${post.quotePost.id}`} className="text-xs accent hover:underline">引用元の投稿を開く</Link>
+                </div>
+              </div>
             )}
-            <button
-              onClick={repost}
-              className={`icon-action hover:text-green-400 ${reposted ? "text-green-400" : ""}`}
-              style={{ "--hover-bg": "rgba(74,222,128,.12)" } as React.CSSProperties}
-            >
-              <Repeat2 size={18} />
-              <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
-            </button>
-            <button
-              onClick={toggleLike}
-              className={`like-btn icon-action hover:text-rose-400 ${isLiked ? "text-rose-500" : ""} ${justLiked ? "just-liked" : ""}`}
-              style={{ "--hover-bg": "rgba(244,63,94,.12)", "--like-color": "#f43f5e" } as React.CSSProperties}
-            >
-              <span className="relative inline-flex items-center justify-center">
-                <Heart size={18} className="like-icon" fill={isLiked ? "currentColor" : "none"} />
-                <span className="burst-ring" />
-                <span className="spark" style={{ "--sx": "-10px", "--sy": "-8px" } as React.CSSProperties} />
-                <span className="spark" style={{ "--sx": "10px", "--sy": "-8px" } as React.CSSProperties} />
-                <span className="spark" style={{ "--sx": "-10px", "--sy": "8px" } as React.CSSProperties} />
-                <span className="spark" style={{ "--sx": "10px", "--sy": "8px" } as React.CSSProperties} />
-              </span>
-              <span key={likeCount} className="count-bump tabular-nums">{formatCount(likeCount)}</span>
-            </button>
-            <button onClick={copyLink} className="icon-action hover:text-blue-400 ml-auto" style={{ "--hover-bg": "rgba(96,165,250,.12)" } as React.CSSProperties} title="リンクをコピー">
-              {copied ? <Check size={16} className="text-green-400" /> : <Link2 size={16} />}
-            </button>
+            {images.length > 0 && (
+              <div className={`grid gap-1 mt-2 ${images.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+                {images.map((img, i) => (
+                  <div key={i} className="rounded-lg overflow-hidden max-h-80">
+                    <img src={img} className="w-full h-full max-h-80 object-cover transition-transform duration-300 hover:scale-[1.03]" alt="" />
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center gap-1 mt-3 text-muted text-sm">
+              {linkToThread ? (
+                <Link href={`/post/${post.id}`} className="icon-action hover:text-blue-400" style={{ "--hover-bg": "rgba(96,165,250,.12)" } as React.CSSProperties}>
+                  <MessageCircle size={18} /> <span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>
+                </Link>
+              ) : (
+                <span className="icon-action">
+                  <MessageCircle size={18} /> <span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>
+                </span>
+              )}
+              <div className="relative">
+                <button onClick={() => { setShowRepostMenu((v) => !v); setShowShareMenu(false); }} className={`icon-action hover:text-green-400 ${reposted ? "text-green-400" : ""}`} style={{ "--hover-bg": "rgba(74,222,128,.12)" } as React.CSSProperties}>
+                  <Repeat2 size={18} />
+                  <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
+                </button>
+                {showRepostMenu && (
+                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden">
+                    <button onClick={repost} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                      <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
+                    </button>
+                    <button onClick={() => { setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                      <Quote size={15} /> 引用リツイート
+                    </button>
+                  </div>
+                )}
+              </div>
+              <button onClick={toggleLike} className={`like-btn icon-action hover:text-rose-400 ${isLiked ? "text-rose-500" : ""} ${justLiked ? "just-liked" : ""}`} style={{ "--hover-bg": "rgba(244,63,94,.12)", "--like-color": "#f43f5e" } as React.CSSProperties}>
+                <span className="relative inline-flex items-center justify-center">
+                  <Heart size={18} className="like-icon" fill={isLiked ? "currentColor" : "none"} />
+                  <span className="burst-ring" />
+                  <span className="spark" style={{ "--sx": "-10px", "--sy": "-8px" } as React.CSSProperties} />
+                  <span className="spark" style={{ "--sx": "10px", "--sy": "-8px" } as React.CSSProperties} />
+                  <span className="spark" style={{ "--sx": "-10px", "--sy": "8px" } as React.CSSProperties} />
+                  <span className="spark" style={{ "--sx": "10px", "--sy": "8px" } as React.CSSProperties} />
+                </span>
+                <span key={likeCount} className="count-bump tabular-nums">{formatCount(likeCount)}</span>
+              </button>
+              <div className="relative ml-auto">
+                <button onClick={() => { setShowShareMenu((v) => !v); setShowRepostMenu(false); }} className="icon-action hover:text-blue-400" style={{ "--hover-bg": "rgba(96,165,250,.12)" } as React.CSSProperties} title="共有">
+                  {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
+                </button>
+                {showShareMenu && (
+                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden">
+                    <button onClick={copyLink} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
+                    <button onClick={nativeShare} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
+                    <div className="px-3 py-2 text-xs text-muted border-t border-app">コピーしたリンクはDMやサーバーでそのまま共有できます。</div>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-    </article>
+      </article>
+
+      {quoteOpen && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setQuoteOpen(false)}>
+          <div className="card w-full max-w-xl modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="font-bold text-lg mb-3">引用リツイート</div>
+            <MentionInput
+              multiline
+              rows={4}
+              className="input min-h-[110px] resize-none"
+              placeholder="コメントを追加"
+              value={quoteText}
+              onChange={setQuoteText}
+              maxLength={500}
+              onSubmit={submitQuote}
+            />
+            <div className="mt-3 rounded-2xl border border-app p-3 bg-tertiary/30">
+              <div className="text-xs text-muted inline-flex items-center gap-1.5">
+                <span className="font-medium text-primary">{post.author.displayName}</span>
+                <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={13} />
+                <span>@{post.author.username}</span>
+              </div>
+              <div className="mt-1 text-sm"><MentionText content={post.content} /></div>
+            </div>
+            <div className="flex items-center justify-between mt-3">
+              <span className="text-xs text-muted">{quoteText.length}/500</span>
+              <div className="flex gap-2">
+                <button className="btn-ghost" onClick={() => setQuoteOpen(false)}>キャンセル</button>
+                <button className="btn" onClick={submitQuote} disabled={quoteLoading}>{quoteLoading ? "送信中..." : "投稿"}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

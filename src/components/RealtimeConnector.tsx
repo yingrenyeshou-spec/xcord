@@ -41,6 +41,7 @@ function notifText(n: any) {
     case "reaction": return "投稿にリアクションがつきました";
     case "repost":   return "投稿がリツイートされました";
     case "follow":   return "新しいフォロワーがいます";
+    case "announcement": return "管理アカウントからお知らせが届きました";
     case "mention":  return "メンションされました";
     case "dm":       return `DM: ${n.message?.content?.slice(0, 50) || ""}`;
     case "channel_message": {

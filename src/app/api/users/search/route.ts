@@ -13,7 +13,15 @@ export async function GET(req: Request) {
         { displayName: { contains: q, mode: "insensitive" } },
       ],
     },
-    select: { id: true, username: true, displayName: true, avatarUrl: true },
+    select: {
+      id: true,
+      username: true,
+      displayName: true,
+      avatarUrl: true,
+      isPrivate: true,
+      isVerified: true,
+      isAdmin: true,
+    },
     take: 20,
   });
   return NextResponse.json(users);

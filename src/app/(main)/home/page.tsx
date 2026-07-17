@@ -5,6 +5,7 @@ import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import { getSocket } from "@/lib/socket";
 import Avatar from "@/components/Avatar";
+import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -86,7 +87,7 @@ function RightSidebar() {
               <a key={u.id} href={`/profile/${u.username}`} className="flex items-center gap-2 p-2 rounded hover:bg-tertiary transition-colors animate-fade-up" style={{ animationDelay: `${i * 30}ms` }}>
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                 <div className="text-sm">
-                  <div>{u.displayName}</div>
+                  <div className="inline-flex items-center gap-1.5">{u.displayName}<UserBadge isPrivate={u.isPrivate} isVerified={u.isVerified} isAdmin={u.isAdmin} size={13} /></div>
                   <div className="text-muted text-xs">@{u.username}</div>
                 </div>
               </a>

@@ -3,19 +3,68 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
-const MAX_DEPTH = 12; // 返信の返信...を辿る上限(無限ループ・過負荷防止)
+const authorSelect = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+  isPrivate: true,
+  isVerified: true,
+  isAdmin: true,
+} as const;
+const MAX_DEPTH = 12;
 
-// 投稿詳細 + スレッド(返信を全階層フラットに取得し、流し読みしやすくする)
+function canViewPrivateContent({
+  meId,
+  isAdmin,
+  authorId,
+  authorPrivate,
+  allowedAuthorIds,
+}: {
+  meId?: string;
+  isAdmin?: boolean;
+  authorId: string;
+  authorPrivate?: boolean | null;
+  allowedAuthorIds: Set<string>;
+}) {
+  if (isAdmin) return true;
+  if (!authorPrivate) return true;
+  if (meId && meId === authorId) return true;
+  return allowedAuthorIds.has(authorId);
+}
+
+async function getAllowedAuthorIds(meId?: string) {
+  if (!meId) return new Set<string>();
+  const follows = await prisma.follow.findMany({
+    where: { followerId: meId },
+    select: { followingId: true },
+  });
+  return new Set(follows.map((f) => f.followingId));
+}
+
 export async function GET(_: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  const isAdmin = !!session?.user?.isAdmin;
+  const allowedAuthorIds = await getAllowedAuthorIds(meId);
 
   const replyInclude = {
     author: { select: authorSelect },
     _count: { select: { reposts: true, replies: true } },
     reactions: { select: { userId: true, emoji: true } },
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
+    quotePost: {
+      select: {
+        id: true,
+        content: true,
+        images: true,
+        imageUrl: true,
+        createdAt: true,
+        authorId: true,
+        isAnnouncement: true,
+        author: { select: authorSelect },
+      },
+    },
   } as const;
 
   const post = await prisma.post.findUnique({
@@ -26,11 +75,31 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
       _count: { select: { reposts: true, replies: true } },
       reactions: { select: { userId: true, emoji: true } },
       reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
+      quotePost: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          imageUrl: true,
+          createdAt: true,
+          authorId: true,
+          isAnnouncement: true,
+          author: { select: authorSelect },
+        },
+      },
     },
   });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  // 返信の返信...を階層を辿って全部集める(1画面で流し読みできるように)
+  const canView = canViewPrivateContent({
+    meId,
+    isAdmin,
+    authorId: post.authorId,
+    authorPrivate: post.author?.isPrivate,
+    allowedAuthorIds,
+  });
+  if (!canView) return NextResponse.json({ error: "鍵アカウントの投稿です" }, { status: 403 });
+
   const allReplies: any[] = [];
   let parentIds = [params.id];
   for (let depth = 0; depth < MAX_DEPTH && parentIds.length > 0; depth += 1) {
@@ -40,8 +109,17 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
       include: replyInclude,
     });
     if (level.length === 0) break;
-    allReplies.push(...level);
-    parentIds = level.map((p) => p.id);
+    const visibleLevel = level.filter((r) =>
+      canViewPrivateContent({
+        meId,
+        isAdmin,
+        authorId: r.authorId,
+        authorPrivate: r.author?.isPrivate,
+        allowedAuthorIds,
+      })
+    );
+    allReplies.push(...visibleLevel);
+    parentIds = visibleLevel.map((p) => p.id);
   }
   allReplies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
@@ -49,9 +127,15 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
     ...p,
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
     reposted: (p.reposts && p.reposts.length > 0) || false,
+    quotePost: p.quotePost && canViewPrivateContent({
+      meId,
+      isAdmin,
+      authorId: p.quotePost.authorId,
+      authorPrivate: p.quotePost.author?.isPrivate,
+      allowedAuthorIds,
+    }) ? p.quotePost : null,
   });
 
-  // ルート投稿への直接返信でないもの(=返信の返信)には、誰への返信かのヒントを付ける
   const byId = new Map<string, any>([[post.id, post], ...allReplies.map((r) => [r.id, r] as const)]);
   const shapedReplies = allReplies.map((r) => {
     const extra: any = {};

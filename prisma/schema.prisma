@@ -20,6 +20,8 @@ model User {
   theme          String   @default("dark")
   accentColor    String   @default("#5865F2")
   uiMode         String   @default("hybrid") // "discord" | "x" | "hybrid"
+  isPrivate      Boolean  @default(false)
+  isVerified     Boolean  @default(false)
   isAdmin        Boolean  @default(false)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -97,6 +99,10 @@ model Post {
   parentId    String?
   parent      Post?    @relation("PostReplies", fields: [parentId], references: [id], onDelete: Cascade)
   replies     Post[]   @relation("PostReplies")
+  quotePostId String?
+  quotePost   Post?    @relation("QuotedPost", fields: [quotePostId], references: [id], onDelete: SetNull)
+  quotedBy    Post[]   @relation("QuotedPost")
+  isAnnouncement Boolean @default(false)
   createdAt   DateTime @default(now())
 
   likes       Like[]
@@ -108,6 +114,7 @@ model Post {
   replyNotifStates PostReplyNotifState[]
 
   @@index([authorId])
+  @@index([quotePostId])
   @@index([createdAt])
 }
 

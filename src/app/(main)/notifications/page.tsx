@@ -2,9 +2,10 @@
 import { useEffect } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
+import UserBadge from "@/components/UserBadge";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -12,7 +13,6 @@ export default function NotificationsPage() {
   const { data, mutate } = useSWR("/api/notifications", fetcher);
 
   useEffect(() => {
-    // 既読化
     fetch("/api/notifications", { method: "PATCH" });
     const handler = () => mutate();
     window.addEventListener("app:notification", handler);
@@ -40,6 +40,7 @@ export default function NotificationsPage() {
       {data?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">通知はありません</div>}
       {data?.map((n: any, i: number) => {
         const actors = n.actors || [n.actor];
+        const primaryActor = n.actor || actors[0];
         const others = actors.length - 1;
         const content = (
           <div
@@ -49,16 +50,23 @@ export default function NotificationsPage() {
             <div className="mt-1">{icon(n.type)}</div>
             {actors.length > 1 ? (
               <div className="flex -space-x-2 shrink-0">
-                {actors.slice(0, 3).map((a: any, i: number) => (
-                  <Avatar key={a.id + i} src={a.avatarUrl} name={a.displayName} size={28} className="border-2 border-primary" />
+                {actors.slice(0, 3).map((a: any, idx: number) => (
+                  <Avatar key={(a.id || a.displayName || idx) + idx} src={a.avatarUrl} name={a.displayName} size={28} className="border-2 border-primary" />
                 ))}
               </div>
+            ) : primaryActor ? (
+              <Avatar src={primaryActor.avatarUrl} name={primaryActor.displayName} size={32} className="shrink-0" />
             ) : null}
             <div className="flex-1 min-w-0">
-              <Link href={`/profile/${n.actor.username}`} className="font-bold hover:underline" onClick={(e) => e.stopPropagation()}>
-                {n.actor.displayName}
-              </Link>
-              {others > 0 && <span className="text-muted">他{others}人</span>}
+              {primaryActor?.username ? (
+                <Link href={`/profile/${primaryActor.username}`} className="font-bold hover:underline inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                  {primaryActor.displayName}
+                  <UserBadge isPrivate={primaryActor.isPrivate} isVerified={primaryActor.isVerified} isAdmin={primaryActor.isAdmin} size={14} />
+                </Link>
+              ) : (
+                <span className="font-bold">{primaryActor?.displayName || "システム"}</span>
+              )}
+              {others > 0 && <span className="text-muted"> 他{others}人</span>}
               <span className="text-muted"> {label(n.type)}</span>
               {n.type === "channel_message" && n.contextLabel && (
                 <div className="text-xs mt-0.5 accent">{n.contextLabel}</div>
@@ -70,15 +78,12 @@ export default function NotificationsPage() {
             </div>
           </div>
         );
-        return (
-          <Link key={n.id} href={linkFor(n)}>{content}</Link>
-        );
+        return <Link key={n.id || `${n.type}-${i}`} href={linkFor(n)}>{content}</Link>;
       })}
     </div>
   );
 }
 
-// 通知タイプに応じて適切な遷移先を決定(どこで何が起きたかをワンクリックで確認できるようにする)
 function linkFor(n: any): string {
   switch (n.type) {
     case "dm":
@@ -86,9 +91,9 @@ function linkFor(n: any): string {
     case "channel_message":
       return n.serverId && n.entityId ? `/servers/${n.serverId}/channels/${n.entityId}` : "/home";
     case "mention":
-      // サーバー内でのメンションか、投稿でのメンションかで遷移先が異なる
       if (n.serverId && n.entityId) return `/servers/${n.serverId}/channels/${n.entityId}`;
       return n.entityId ? `/post/${n.entityId}` : "/home";
+    case "announcement":
     case "like":
     case "reaction":
     case "repost":
@@ -104,19 +109,22 @@ function linkFor(n: any): string {
 function icon(type: string) {
   const cls = "w-5 h-5";
   switch (type) {
-    case "like":     return <Heart className={`${cls} text-red-400`} />;
-    case "reaction":return <Smile className={`${cls} text-yellow-400`} />;
-    case "repost":   return <Repeat2 className={`${cls} text-green-400`} />;
-    case "follow":  return <UserPlus className={`${cls} text-blue-400`} />;
+    case "announcement": return <Megaphone className={`${cls} text-amber-400`} />;
+    case "like": return <Heart className={`${cls} text-red-400`} />;
+    case "reaction": return <Smile className={`${cls} text-yellow-400`} />;
+    case "repost": return <Repeat2 className={`${cls} text-green-400`} />;
+    case "follow": return <UserPlus className={`${cls} text-blue-400`} />;
     case "comment": return <MessageCircle className={`${cls} text-yellow-400`} />;
     case "mention": return <AtSign className={`${cls} accent`} />;
-    case "dm":       return <Mail className={`${cls} accent`} />;
+    case "dm": return <Mail className={`${cls} accent`} />;
     case "channel_message": return <Hash className={`${cls} accent`} />;
-    default:         return null;
+    default: return null;
   }
 }
+
 function label(type: string) {
   switch (type) {
+    case "announcement": return "が全体通知を投稿しました";
     case "like": return "があなたの投稿にいいねしました";
     case "reaction": return "があなたの投稿にリアクションしました";
     case "repost": return "があなたの投稿をリツイートしました";

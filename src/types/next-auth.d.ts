@@ -7,6 +7,8 @@ declare module "next-auth" {
       name: string;
       image?: string | null;
       isAdmin: boolean;
+      isVerified: boolean;
+      sid?: string;
     };
   }
 }
@@ -15,5 +17,7 @@ declare module "next-auth/jwt" {
   interface JWT {
     id: string;
     isAdmin: boolean;
+    isVerified: boolean;
+    sid?: string;
   }
 }

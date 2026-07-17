@@ -1,5 +1,3 @@
-// Socket.IO サーバー: リアルタイム通信を担当
-// いいね/RT/フォロー/通知/DM/チャンネルチャット/リアクション/WebRTC通話シグナリングを管理
 const { Server } = require("socket.io");
 const http = require("http");
 
@@ -11,13 +9,12 @@ const httpServer = http.createServer((req, res) => {
 
 const io = new Server(httpServer, {
   cors: { origin: "*", methods: ["GET", "POST"] },
-  maxHttpBufferSize: 5e6, // 5MB (画像付きメッセージのブロードキャスト用)
+  maxHttpBufferSize: 5e6,
 });
 
-// ボイスチャンネル参加者管理: channelId -> Map<socketId, {userId, name, video}>
 const voiceRooms = new Map();
-// DM通話参加者管理: roomId -> Map<socketId, userId>
 const callRooms = new Map();
+const onlineUsers = new Map();
 
 function broadcastVoiceState(channelId) {
   const room = voiceRooms.get(channelId);
@@ -25,15 +22,43 @@ function broadcastVoiceState(channelId) {
   io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants });
 }
 
+function markUserOnline(userId) {
+  const next = (onlineUsers.get(userId) || 0) + 1;
+  onlineUsers.set(userId, next);
+  if (next === 1) io.emit("presence:update", { userId, online: true });
+}
+
+function markUserOffline(userId) {
+  const current = onlineUsers.get(userId) || 0;
+  if (current <= 1) {
+    onlineUsers.delete(userId);
+    io.emit("presence:update", { userId, online: false });
+    return;
+  }
+  onlineUsers.set(userId, current - 1);
+}
+
 io.on("connection", (socket) => {
   console.log("[socket] connected:", socket.id);
 
-  // 個人ルーム(通知/DM用): userId をキーに参加
   socket.on("join:user", (userId) => {
-    if (userId) { socket.join(`user:${userId}`); socket.data.userId = userId; }
+    if (userId) {
+      socket.join(`user:${userId}`);
+      if (!socket.data.userId) {
+        socket.data.userId = userId;
+        markUserOnline(userId);
+      }
+    }
   });
 
-  // DM ルーム: 2ユーザーの id をソートして固定化
+  socket.on("presence:subscribe", ({ userIds }) => {
+    const ids = Array.isArray(userIds) ? userIds.filter(Boolean) : [];
+    socket.emit("presence:snapshot", {
+      userIds: ids.filter((id) => onlineUsers.has(id)),
+    });
+  });
+  socket.on("presence:unsubscribe", () => {});
+
   socket.on("join:dm", ({ a, b }) => {
     if (a && b) {
       const room = [a, b].sort().join(":");
@@ -41,7 +66,6 @@ io.on("connection", (socket) => {
     }
   });
 
-  // サーバーチャンネルルーム
   socket.on("join:channel", (channelId) => {
     if (channelId) socket.join(`channel:${channelId}`);
   });
@@ -49,10 +73,8 @@ io.on("connection", (socket) => {
     if (channelId) socket.leave(`channel:${channelId}`);
   });
 
-  // 投稿タイムライン(グローバル)
   socket.on("join:timeline", () => socket.join("timeline"));
 
-  // グループDMルーム
   socket.on("join:group", (conversationId) => {
     if (conversationId) socket.join(`group:${conversationId}`);
   });
@@ -63,7 +85,6 @@ io.on("connection", (socket) => {
     io.to(`group:${conversationId}`).emit("group:new", { conversationId, message });
   });
 
-  // クライアントからのイベント中継
   socket.on("post:new", (data) => io.to("timeline").emit("post:new", data));
   socket.on("post:like", (data) => io.to("timeline").emit("post:like", data));
   socket.on("post:repost", (data) => io.to("timeline").emit("post:repost", data));
@@ -98,8 +119,6 @@ io.on("connection", (socket) => {
     io.to(`user:${to}`).emit("notification:new", notification);
   });
 
-  // ===== WebRTC: 1対1 DM ビデオ通話 =====
-  // 発信: 相手のuser roomに着信を通知
   socket.on("call:invite", ({ to, from, fromName, callId, video }) => {
     io.to(`user:${to}`).emit("call:incoming", { from, fromName, callId, video });
   });
@@ -113,7 +132,6 @@ io.on("connection", (socket) => {
     socket.join(`call:${callId}`);
     if (!callRooms.has(callId)) callRooms.set(callId, new Map());
     callRooms.get(callId).set(socket.id, userId);
-    // 既存参加者に新規参加を通知(offerを送ってもらうため)
     socket.to(`call:${callId}`).emit("call:peer-joined", { socketId: socket.id, userId });
   });
   socket.on("call:signal", ({ callId, targetSocketId, signal, userId }) => {
@@ -122,11 +140,13 @@ io.on("connection", (socket) => {
   socket.on("call:leave", ({ callId }) => {
     socket.leave(`call:${callId}`);
     const room = callRooms.get(callId);
-    if (room) { room.delete(socket.id); if (room.size === 0) callRooms.delete(callId); }
+    if (room) {
+      room.delete(socket.id);
+      if (room.size === 0) callRooms.delete(callId);
+    }
     socket.to(`call:${callId}`).emit("call:peer-left", { socketId: socket.id });
   });
 
-  // ===== WebRTC: Discordサーバー ボイスチャンネル(グループ通話) =====
   socket.on("voice:join", ({ channelId, userId, name, video }) => {
     socket.join(`voice:${channelId}`);
     socket.data.voiceChannelId = channelId;
@@ -140,34 +160,47 @@ io.on("connection", (socket) => {
   });
   socket.on("voice:toggle-video", ({ channelId, video }) => {
     const room = voiceRooms.get(channelId);
-    if (room?.has(socket.id)) { room.get(socket.id).video = !!video; broadcastVoiceState(channelId); }
+    if (room?.has(socket.id)) {
+      room.get(socket.id).video = !!video;
+      broadcastVoiceState(channelId);
+    }
   });
   socket.on("voice:toggle-audio", ({ channelId, audio }) => {
     const room = voiceRooms.get(channelId);
-    if (room?.has(socket.id)) { room.get(socket.id).audio = !!audio; broadcastVoiceState(channelId); }
+    if (room?.has(socket.id)) {
+      room.get(socket.id).audio = !!audio;
+      broadcastVoiceState(channelId);
+    }
   });
   socket.on("voice:toggle-screenshare", ({ channelId, screenSharing }) => {
     const room = voiceRooms.get(channelId);
-    if (room?.has(socket.id)) { room.get(socket.id).screenSharing = !!screenSharing; broadcastVoiceState(channelId); }
+    if (room?.has(socket.id)) {
+      room.get(socket.id).screenSharing = !!screenSharing;
+      broadcastVoiceState(channelId);
+    }
   });
   socket.on("voice:leave", ({ channelId }) => {
     socket.leave(`voice:${channelId}`);
     const room = voiceRooms.get(channelId);
-    if (room) { room.delete(socket.id); if (room.size === 0) voiceRooms.delete(channelId); }
+    if (room) {
+      room.delete(socket.id);
+      if (room.size === 0) voiceRooms.delete(channelId);
+    }
     socket.to(`voice:${channelId}`).emit("voice:peer-left", { socketId: socket.id });
     broadcastVoiceState(channelId);
   });
 
   socket.on("disconnect", () => {
-    // ボイスチャンネル離脱処理
     const vc = socket.data.voiceChannelId;
     if (vc) {
       const room = voiceRooms.get(vc);
-      if (room) { room.delete(socket.id); if (room.size === 0) voiceRooms.delete(vc); }
+      if (room) {
+        room.delete(socket.id);
+        if (room.size === 0) voiceRooms.delete(vc);
+      }
       socket.to(`voice:${vc}`).emit("voice:peer-left", { socketId: socket.id });
       broadcastVoiceState(vc);
     }
-    // DM通話離脱処理
     for (const [callId, room] of callRooms.entries()) {
       if (room.has(socket.id)) {
         room.delete(socket.id);
@@ -175,6 +208,7 @@ io.on("connection", (socket) => {
         if (room.size === 0) callRooms.delete(callId);
       }
     }
+    if (socket.data.userId) markUserOffline(socket.data.userId);
     console.log("[socket] disconnected:", socket.id);
   });
 });

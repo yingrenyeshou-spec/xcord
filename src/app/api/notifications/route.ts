@@ -8,37 +8,55 @@ export async function GET() {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
 
-  // 通常の通知(いいね/RT/メンション/フォロー/DM/チャンネルメッセージなど)
   const notifs = await prisma.notification.findMany({
     where: { recipientId: me },
     orderBy: { createdAt: "desc" },
     take: 200,
     include: {
-      actor: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      actor: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+          isPrivate: true,
+          isVerified: true,
+          isAdmin: true,
+        },
+      },
     },
   });
 
-  // 同じ "投稿への返信(=comment)" 通知は X 風に集約: PostReplyNotifState を優先して使う
   const replyGroups = await prisma.postReplyNotifState.findMany({
     where: { userId: me },
     orderBy: { lastSeenAt: "desc" },
     include: {
       post: {
         select: {
-          id: true, content: true, createdAt: true,
-          author: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+          id: true,
+          content: true,
+          createdAt: true,
+          author: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              avatarUrl: true,
+              isPrivate: true,
+              isVerified: true,
+              isAdmin: true,
+            },
+          },
         },
       },
     },
   });
 
-  // 通常通知を種別ごとにグループ化(同じ投稿への「いいね」「リアクション」などをまとめて1件に)
   const groups: any[] = [];
   const groupIndex = new Map<string, number>();
 
   for (const n of notifs) {
     const groupable = n.type === "like" || n.type === "reaction";
-    // comment 通知は PostReplyNotifState に集約するのでここではスキップ(下で別途挿入)
     if (n.type === "comment") continue;
     const key = groupable ? `${n.type}:${n.entityId}` : null;
     if (key && groupIndex.has(key)) {
@@ -53,7 +71,6 @@ export async function GET() {
     if (key) groupIndex.set(key, groups.length - 1);
   }
 
-  // 返信通知(PostReplyNotifState)を1つずつグループとして足す(同じ投稿には1行)
   for (const r of replyGroups) {
     groups.push({
       _kind: "reply-group",
@@ -78,14 +95,13 @@ export async function GET() {
   return NextResponse.json(groups.slice(0, 100));
 }
 
-export async function PATCH(req: Request) {
+export async function PATCH() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   await prisma.notification.updateMany({
     where: { recipientId: session.user.id, read: false },
     data: { read: true },
   });
-  // 返信集約(PostReplyNotifState)もまとめて既読化
   await prisma.postReplyNotifState.updateMany({
     where: { userId: session.user.id, read: false },
     data: { read: true },

@@ -2,8 +2,9 @@
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, UserRoundPlus } from "lucide-react";
 import { compressImage } from "@/lib/upload";
+import UserBadge from "@/components/UserBadge";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -18,7 +19,7 @@ const THEMES = [
 
 const UI_MODES = [
   { id: "discord", name: "サーバーモード", desc: "サーバー/チャンネル中心。サイドバーとボイスチャットを重視したレイアウト", icon: MessageSquare },
-  { id: "x", name: "タイムラインモード", desc: "タイムライン中心。シンプルな投稿・フォロー体験を重視したレイアウト", icon: Rss },
+  { id: "x", name: "Xモード", desc: "Xに近いタイムライン体験。丸みや余白もX寄りに調整", icon: Rss },
   { id: "hybrid", name: "ハイブリッドモード(既定)", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
 ];
 
@@ -33,11 +34,16 @@ export default function SettingsPage() {
   const [theme, setTheme] = useState("dark");
   const [accentColor, setAccentColor] = useState("#5865F2");
   const [uiMode, setUiMode] = useState("hybrid");
+  const [isPrivate, setIsPrivate] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPassword2, setNewPassword2] = useState("");
   const [notifyPrefs, setNotifyPrefs] = useState({
-    notifyLikes: true, notifyReposts: true, notifyReplies: true, notifyMentions: true, notifyFollows: true,
+    notifyLikes: true,
+    notifyReposts: true,
+    notifyReplies: true,
+    notifyMentions: true,
+    notifyFollows: true,
   });
 
   useEffect(() => {
@@ -48,6 +54,7 @@ export default function SettingsPage() {
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
       setUiMode(me.uiMode || "hybrid");
+      setIsPrivate(!!me.isPrivate);
       setNotifyPrefs({
         notifyLikes: me.notifyLikes !== false,
         notifyReposts: me.notifyReposts !== false,
@@ -62,18 +69,25 @@ export default function SettingsPage() {
 
   const saveProfile = async () => {
     const res = await fetch("/api/me", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ displayName, bio, avatarUrl }),
     });
-    if (res.ok) { setMsg("プロフィールを保存しました"); mutate(); }
+    if (res.ok) {
+      setMsg("プロフィールを保存しました");
+      mutate();
+    }
   };
+
   const handleAvatarFile = async (file: File) => {
     const url = await compressImage(file, 1024, 0.92, "avatars");
     setAvatarUrl(url);
   };
+
   const saveAppearance = async () => {
     const res = await fetch("/api/me", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ theme, accentColor }),
     });
     if (res.ok) {
@@ -84,30 +98,64 @@ export default function SettingsPage() {
       mutate();
     }
   };
+
   const saveUiMode = async (mode: string) => {
     setUiMode(mode);
     const res = await fetch("/api/me", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ uiMode: mode }),
     });
-    if (res.ok) { setMsg("UIモードを変更しました。反映のため画面をリロードします"); mutate(); setTimeout(() => location.reload(), 800); }
+    if (res.ok) {
+      setMsg("UIモードを変更しました。反映のため画面をリロードします");
+      mutate();
+      setTimeout(() => location.reload(), 800);
+    }
   };
-  const changePassword = async () => {
-    if (newPassword !== newPassword2) { setMsg("新パスワードが一致しません"); return; }
-    if (newPassword.length < 6) { setMsg("6文字以上必要です"); return; }
+
+  const savePrivacy = async (nextPrivate: boolean) => {
+    setIsPrivate(nextPrivate);
     const res = await fetch("/api/me", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isPrivate: nextPrivate }),
+    });
+    if (res.ok) {
+      setMsg(nextPrivate ? "鍵アカウントを有効化しました" : "鍵アカウントを解除しました");
+      mutate();
+    }
+  };
+
+  const changePassword = async () => {
+    if (newPassword !== newPassword2) {
+      setMsg("新パスワードが一致しません");
+      return;
+    }
+    if (newPassword.length < 6) {
+      setMsg("6文字以上必要です");
+      return;
+    }
+    const res = await fetch("/api/me", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ currentPassword, newPassword }),
     });
     const data = await res.json();
     if (!res.ok) setMsg(data.error || "変更失敗");
-    else { setMsg("パスワードを変更しました"); setCurrentPassword(""); setNewPassword(""); setNewPassword2(""); }
+    else {
+      setMsg("パスワードを変更しました");
+      setCurrentPassword("");
+      setNewPassword("");
+      setNewPassword2("");
+    }
   };
+
   const toggleNotifyPref = async (key: keyof typeof notifyPrefs) => {
     const next = { ...notifyPrefs, [key]: !notifyPrefs[key] };
     setNotifyPrefs(next);
     await fetch("/api/me", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ [key]: next[key] }),
     });
   };
@@ -128,7 +176,19 @@ export default function SettingsPage() {
       {msg && <div className="mb-4 p-2 rounded bg-green-500/20 text-green-400 text-sm">{msg}</div>}
 
       {tab === "profile" && (
-        <div className="card space-y-3">
+        <div className="card space-y-4">
+          <div className="flex items-center gap-3 p-3 rounded-2xl bg-tertiary/40">
+            <div className="w-14 h-14 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden">
+              {avatarUrl ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
+            </div>
+            <div>
+              <div className="font-medium inline-flex items-center gap-1.5">
+                {displayName || me?.username}
+                <UserBadge isPrivate={isPrivate} isVerified={me?.isVerified} isAdmin={me?.isAdmin} size={16} />
+              </div>
+              <div className="text-sm text-muted">@{me?.username}</div>
+            </div>
+          </div>
           <div>
             <label className="text-sm text-muted">ユーザー名 (変更不可)</label>
             <input className="input" value={me?.username || ""} disabled />
@@ -171,14 +231,12 @@ export default function SettingsPage() {
           </div>
           <div>
             <div className="font-bold mb-2">アクセントカラー</div>
-            <div className="flex items-center gap-3">
-              <input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)}
-                className="w-12 h-12 rounded cursor-pointer" />
-              <input className="input flex-1" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} />
+            <div className="flex items-center gap-3 flex-wrap">
+              <input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} className="w-12 h-12 rounded cursor-pointer" />
+              <input className="input flex-1 min-w-[180px]" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} />
               <div className="flex gap-2">
-                {["#5865F2","#EB459E","#57F287","#FEE75C","#ED4245","#00B0FF"].map(c => (
-                  <button key={c} onClick={() => setAccentColor(c)}
-                    className="w-8 h-8 rounded-full border-2 border-app" style={{ background: c }} />
+                {["#5865F2", "#EB459E", "#57F287", "#FEE75C", "#ED4245", "#00B0FF"].map((c) => (
+                  <button key={c} onClick={() => setAccentColor(c)} className="w-8 h-8 rounded-full border-2 border-app" style={{ background: c }} />
                 ))}
               </div>
             </div>
@@ -194,8 +252,7 @@ export default function SettingsPage() {
             const Icon = m.icon;
             return (
               <button key={m.id} onClick={() => saveUiMode(m.id)}
-                className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale
-                  ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+                className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
                 <Icon size={24} className={uiMode === m.id ? "accent" : "text-muted"} />
                 <div>
                   <div className="font-bold">{m.name}</div>
@@ -209,9 +266,7 @@ export default function SettingsPage() {
 
       {tab === "password" && (
         <div className="card space-y-3">
-          <div className="text-sm text-muted">
-            💡 パスワードを忘れそうな場合は、安全な場所にメモしておくことを推奨します。
-          </div>
+          <div className="text-sm text-muted">💡 パスワードを忘れそうな場合は、安全な場所にメモしておくことを推奨します。</div>
           <div>
             <label className="text-sm text-muted">現在のパスワード</label>
             <input type="password" className="input" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
@@ -242,9 +297,27 @@ export default function SettingsPage() {
       {tab === "devices" && <DevicesTab />}
 
       {tab === "privacy" && (
-        <div className="card space-y-3">
-          <p className="text-sm text-muted">ブロック・ミュートしているユーザーの一覧を管理できます。</p>
-          <Link href="/settings/blocked" className="btn-ghost border border-app inline-block">ブロック/ミュート一覧を見る</Link>
+        <div className="card space-y-4">
+          <div className="flex items-start justify-between gap-4 p-3 rounded-2xl bg-tertiary/40">
+            <div>
+              <div className="font-medium inline-flex items-center gap-2"><Lock size={16} /> 鍵アカウント</div>
+              <div className="text-sm text-muted mt-1">有効にすると、あなたをフォローしているユーザーだけがプロフィール投稿を見られます。</div>
+            </div>
+            <button type="button" role="switch" aria-checked={isPrivate} onClick={() => savePrivacy(!isPrivate)} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
+              <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${isPrivate ? "translate-x-5" : ""}`} />
+            </button>
+          </div>
+          <div className="flex items-center justify-between p-3 rounded-2xl bg-tertiary/40">
+            <div>
+              <div className="font-medium">別アカウントを作成</div>
+              <div className="text-sm text-muted mt-1">ログアウトせずに新規アカウントを作るためのページに移動します。</div>
+            </div>
+            <Link href="/register" className="btn inline-flex items-center gap-2"><UserRoundPlus size={16} /> 作成</Link>
+          </div>
+          <div>
+            <p className="text-sm text-muted">ブロック・ミュートしているユーザーの一覧を管理できます。</p>
+            <Link href="/settings/blocked" className="btn-ghost border border-app inline-block mt-3">ブロック/ミュート一覧を見る</Link>
+          </div>
         </div>
       )}
     </div>
@@ -253,9 +326,7 @@ export default function SettingsPage() {
 
 function TabBtn({ active, children, onClick }: any) {
   return (
-    <button onClick={onClick}
-      className={`px-4 py-2 text-sm border-b-2 transition-colors whitespace-nowrap
-        ${active ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+    <button onClick={onClick} className={`px-4 py-2 text-sm border-b-2 transition-colors whitespace-nowrap ${active ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
       {children}
     </button>
   );
@@ -265,8 +336,7 @@ function NotifyToggle({ label, checked, onChange }: { label: string; checked: bo
   return (
     <div className="flex items-center justify-between py-2 border-b border-app last:border-b-0">
       <span className="text-sm">{label}</span>
-      <button type="button" role="switch" aria-checked={checked} onClick={onChange}
-        className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${checked ? "accent-bg" : "bg-tertiary"}`}>
+      <button type="button" role="switch" aria-checked={checked} onClick={onChange} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${checked ? "accent-bg" : "bg-tertiary"}`}>
         <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? "translate-x-5" : ""}`} />
       </button>
     </div>

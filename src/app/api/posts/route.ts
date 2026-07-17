@@ -6,47 +6,111 @@ import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
 
-const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
+const authorSelect = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+  isPrivate: true,
+  isVerified: true,
+  isAdmin: true,
+} as const;
 
-// タイムライン取得(最新順)
-// scope: all / following / user (投稿+リポスト) / likes (いいねした投稿)
+function canViewPrivateContent({
+  meId,
+  isAdmin,
+  authorId,
+  authorPrivate,
+  allowedAuthorIds,
+}: {
+  meId?: string;
+  isAdmin?: boolean;
+  authorId: string;
+  authorPrivate?: boolean | null;
+  allowedAuthorIds: Set<string>;
+}) {
+  if (isAdmin) return true;
+  if (!authorPrivate) return true;
+  if (meId && meId === authorId) return true;
+  return allowedAuthorIds.has(authorId);
+}
+
+async function getAllowedAuthorIds(meId?: string) {
+  if (!meId) return new Set<string>();
+  const follows = await prisma.follow.findMany({
+    where: { followerId: meId },
+    select: { followingId: true },
+  });
+  return new Set(follows.map((f) => f.followingId));
+}
+
+function shapePost(p: any, meId: string | undefined, isAdmin: boolean | undefined, allowedAuthorIds: Set<string>) {
+  const canViewQuoted = p.quotePost
+    ? canViewPrivateContent({
+        meId,
+        isAdmin,
+        authorId: p.quotePost.authorId,
+        authorPrivate: p.quotePost.author?.isPrivate,
+        allowedAuthorIds,
+      })
+    : false;
+
+  return {
+    ...p,
+    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
+    reposted: (p.reposts && p.reposts.length > 0) || false,
+    quotePost: canViewQuoted ? p.quotePost : null,
+  };
+}
+
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   const { searchParams } = new URL(req.url);
   const scope = searchParams.get("scope") || "all";
   const userId = searchParams.get("userId");
   const meId = session?.user?.id;
+  const isAdmin = !!session?.user?.isAdmin;
+  const allowedAuthorIds = await getAllowedAuthorIds(meId);
 
   const postInclude = {
     author: { select: authorSelect },
     _count: { select: { reposts: true, replies: true } },
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
     reactions: { select: { userId: true, emoji: true } },
+    quotePost: {
+      select: {
+        id: true,
+        content: true,
+        images: true,
+        imageUrl: true,
+        createdAt: true,
+        authorId: true,
+        isAnnouncement: true,
+        author: { select: authorSelect },
+      },
+    },
   } as const;
 
-  // いいね(♥️)は PostReaction に統一。投稿本文のいいねボタンもこのデータで
-  // 判定しているので、ここも同じソースを見ないと「いいねしたのにいいね一覧に
-  // 出てこない」「件数が食い違う」といった不具合が起きる。
-  const shape = (p: any, extra: any = {}) => ({
-    ...p,
-    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
-    reposted: (p.reposts && p.reposts.length > 0) || false,
-    ...extra,
-  });
+  const visibleRootFilter = isAdmin
+    ? {}
+    : {
+        OR: [
+          { author: { isPrivate: false } },
+          ...(meId ? [{ authorId: meId }] : []),
+          ...(allowedAuthorIds.size > 0 ? [{ authorId: { in: Array.from(allowedAuthorIds) } }] : []),
+        ],
+      };
 
-  // 指定したID一覧の投稿を取得(ピン留め投稿をプロフィール上部に表示する用途)
-  // ids で渡された順序をそのまま維持して返す
   if (scope === "ids") {
     const idsParam = searchParams.get("ids") || "";
     const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
     if (ids.length === 0) return NextResponse.json([]);
-    const found = await prisma.post.findMany({ where: { id: { in: ids } }, include: postInclude });
+    const found = await prisma.post.findMany({ where: { id: { in: ids }, ...visibleRootFilter }, include: postInclude });
     const byId = new Map(found.map((p) => [p.id, p]));
     const ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
-    return NextResponse.json(ordered.map((p) => shape(p)));
+    return NextResponse.json(ordered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
   }
 
-  // 自分がいいねした投稿の一覧
   if (scope === "likes") {
     if (!userId) return NextResponse.json([]);
     const likeReactions = await prisma.postReaction.findMany({
@@ -55,11 +119,15 @@ export async function GET(req: Request) {
       take: 50,
       include: { post: { include: postInclude } },
     });
-    const posts = likeReactions.filter((r) => r.post).map((r) => shape(r.post));
+    const posts = likeReactions
+      .filter((r) => r.post)
+      .map((r) => r.post)
+      .filter((p) => canViewPrivateContent({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
+      .map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds));
     return NextResponse.json(posts);
   }
 
-  let where: any = { parentId: null };
+  let where: any = { parentId: null, ...visibleRootFilter };
   if (scope === "following" && meId) {
     const follows = await prisma.follow.findMany({
       where: { followerId: meId },
@@ -69,10 +137,13 @@ export async function GET(req: Request) {
     ids.push(meId);
     where.authorId = { in: ids };
   } else if (scope === "user" && userId) {
+    const target = await prisma.user.findUnique({ where: { id: userId }, select: { isPrivate: true } });
+    if (!target) return NextResponse.json([]);
+    const canView = canViewPrivateContent({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
+    if (!canView) return NextResponse.json([]);
     where.authorId = userId;
   }
 
-  // ミュート・ブロック中のユーザーの投稿を除外(自分/全体タイムラインのみ)
   if (meId && scope !== "user") {
     const [mutes, blocks, blockedBy] = await Promise.all([
       prisma.mute.findMany({ where: { muterId: meId }, select: { mutedId: true } }),
@@ -91,7 +162,6 @@ export async function GET(req: Request) {
     }
   }
 
-  // プロフィールの「投稿」タブ: 自分の投稿 + リポストをまとめて新着順に表示する
   if (scope === "user" && userId) {
     const [authored, reposts, reposter] = await Promise.all([
       prisma.post.findMany({ where, orderBy: { createdAt: "desc" }, take: 50, include: postInclude }),
@@ -104,11 +174,14 @@ export async function GET(req: Request) {
       prisma.user.findUnique({ where: { id: userId }, select: authorSelect }),
     ]);
 
-    const authoredShaped = authored.map((p) => ({ ...shape(p), _sortAt: p.createdAt }));
+    const authoredShaped = authored.map((p) => ({ ...shapePost(p, meId, isAdmin, allowedAuthorIds), _sortAt: p.createdAt }));
     const repostShaped = reposts
       .filter((r) => r.post)
+      .filter((r) => canViewPrivateContent({ meId, isAdmin, authorId: r.post.authorId, authorPrivate: r.post.author?.isPrivate, allowedAuthorIds }))
       .map((r) => ({
-        ...shape(r.post, { repostedBy: reposter, repostId: r.id }),
+        ...shapePost(r.post, meId, isAdmin, allowedAuthorIds),
+        repostedBy: reposter,
+        repostId: r.id,
         _sortAt: r.createdAt,
       }));
 
@@ -122,29 +195,47 @@ export async function GET(req: Request) {
 
   const posts = await prisma.post.findMany({
     where,
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ isAnnouncement: "desc" }, { createdAt: "desc" }],
     take: 50,
     include: postInclude,
   });
 
-  return NextResponse.json(posts.map((p) => shape(p)));
+  return NextResponse.json(posts.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
 }
 
-// 新規投稿
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  // スパム対策: 30秒間に10件まで
   if (isRateLimited(`post:${session.user.id}`, 10, 30_000)) {
     return NextResponse.json({ error: "投稿の間隔が短すぎます。少し時間をおいてお試しください" }, { status: 429 });
   }
 
   const body = await req.json();
   const content = String(body.content || "").slice(0, 500);
-  if (!content.trim() && !(body.images?.length)) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
-
   const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  const quotePostId = typeof body.quotePostId === "string" ? body.quotePostId : null;
+  const isAnnouncement = !!body.isAnnouncement && !!session.user.isAdmin;
+
+  if (!content.trim() && images.length === 0 && !quotePostId) {
+    return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  }
+
+  if (quotePostId) {
+    const quoted = await prisma.post.findUnique({
+      where: { id: quotePostId },
+      include: { author: { select: { id: true, isPrivate: true } } },
+    });
+    if (!quoted) return NextResponse.json({ error: "引用元の投稿が見つかりません" }, { status: 404 });
+    if (!session.user.isAdmin && quoted.author.isPrivate) {
+      const follow = await prisma.follow.findUnique({
+        where: { followerId_followingId: { followerId: session.user.id, followingId: quoted.author.id } },
+      });
+      if (quoted.author.id !== session.user.id && !follow) {
+        return NextResponse.json({ error: "鍵アカウントの投稿は引用できません" }, { status: 403 });
+      }
+    }
+  }
 
   const post = await prisma.post.create({
     data: {
@@ -153,14 +244,27 @@ export async function POST(req: Request) {
       images,
       authorId: session.user.id,
       parentId: body.parentId || null,
+      quotePostId,
+      isAnnouncement,
     },
     include: {
       author: { select: authorSelect },
       _count: { select: { reposts: true, replies: true } },
+      quotePost: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          imageUrl: true,
+          createdAt: true,
+          authorId: true,
+          isAnnouncement: true,
+          author: { select: authorSelect },
+        },
+      },
     },
   });
 
-  // 返信の場合: 元投稿の作者に通知
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true } });
     if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment"))) {
@@ -170,7 +274,6 @@ export async function POST(req: Request) {
     }
   }
 
-  // @メンション通知
   const mentionedUsernames = extractMentions(content);
   if (mentionedUsernames.length > 0) {
     const mentionedUsers = await prisma.user.findMany({

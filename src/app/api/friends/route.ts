@@ -2,32 +2,37 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { areFriends, ensureMutualFollowFriendship, removeFriendshipIfAllowed, pairIds } from "@/lib/friends";
+import { removeFriendshipIfAllowed } from "@/lib/friends";
 
-// GET: フレンド一覧と受信した保留中のフレンド申請を返す
+const userSelect = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+  isPrivate: true,
+  isVerified: true,
+  isAdmin: true,
+} as const;
+
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
 
   const [friendships, incomingRequests, outgoingRequests] = await Promise.all([
-    // Friendship は (userAId, userBId) で正規化されているため、自分に絡む行を両方拾う
     prisma.friendship.findMany({
       where: { OR: [{ userAId: me }, { userBId: me }] },
-      include: {
-        userA: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        userB: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      },
+      include: { userA: { select: userSelect }, userB: { select: userSelect } },
       orderBy: { createdAt: "desc" },
     }),
     prisma.friendRequest.findMany({
       where: { receiverId: me, status: "pending" },
-      include: { sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+      include: { sender: { select: userSelect } },
       orderBy: { createdAt: "desc" },
     }),
     prisma.friendRequest.findMany({
       where: { senderId: me, status: "pending" },
-      include: { receiver: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+      include: { receiver: { select: userSelect } },
       orderBy: { createdAt: "desc" },
     }),
   ]);
@@ -40,7 +45,6 @@ export async function GET() {
   return NextResponse.json({ friends, incomingRequests, outgoingRequests });
 }
 
-// DELETE: フレンド解除(相互フォロー中は解除不可 → removeFriendshipIfAllowed 内で拒否)
 export async function DELETE(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });

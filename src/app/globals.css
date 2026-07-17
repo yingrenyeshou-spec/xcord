@@ -234,3 +234,49 @@ html.rose {
     transition-duration: .001ms !important;
   }
 }
+
+/* =========================
+   Xモード寄せの見た目
+   ========================= */
+html[data-ui-mode="x"] {
+  --bg-primary: #000000;
+  --bg-secondary: #000000;
+  --bg-tertiary: #16181c;
+  --text-primary: #e7e9ea;
+  --text-muted: #71767b;
+  --accent: #1d9bf0;
+}
+html[data-ui-mode="x"] .sidebar-shell {
+  background: var(--bg-primary);
+  border-right: 1px solid rgba(255,255,255,.08);
+}
+html[data-ui-mode="x"] .sidebar-brand {
+  border-bottom-color: transparent;
+  padding-top: 18px;
+  padding-bottom: 12px;
+}
+html[data-ui-mode="x"] .nav-item {
+  border-radius: 9999px;
+  font-size: 15px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+html[data-ui-mode="x"] .card {
+  border: 1px solid rgba(255,255,255,.08);
+  border-radius: 22px;
+}
+html[data-ui-mode="x"] .post-enter {
+  border-color: rgba(255,255,255,.08);
+}
+html[data-ui-mode="x"] .btn,
+html[data-ui-mode="x"] .btn-ghost {
+  border-radius: 9999px;
+}
+html[data-ui-mode="x"] .input {
+  border-radius: 9999px;
+  background: rgba(22,24,28,.92);
+  border-color: rgba(255,255,255,.08);
+}
+html[data-ui-mode="x"] textarea.input {
+  border-radius: 20px;
+}
