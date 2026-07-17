@@ -21,6 +21,7 @@ model User {
   accentColor    String   @default("#5865F2")
   uiMode         String   @default("hybrid") // "discord" | "x" | "hybrid"
   isPrivate      Boolean  @default(false)
+  hideOnlineStatus Boolean @default(false)
   isVerified     Boolean  @default(false)
   isAdmin        Boolean  @default(false)
   createdAt      DateTime @default(now())
@@ -233,13 +234,17 @@ model DirectMessage {
   images     String[] @default([])
   read       Boolean  @default(false)
   editedAt   DateTime?
+  replyToId  String?
   sender     User     @relation("DMSender",   fields: [senderId],   references: [id], onDelete: Cascade)
   receiver   User     @relation("DMReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
+  replyTo    DirectMessage? @relation("DMReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies    DirectMessage[] @relation("DMReplies")
   createdAt  DateTime @default(now())
   reactions  DMReaction[]
 
   @@index([senderId, receiverId])
   @@index([createdAt])
+  @@index([replyToId])
 }
 
 model Notification {
@@ -384,14 +389,18 @@ model ChannelMessage {
   images    String[] @default([])
   pinned    Boolean  @default(false)
   editedAt  DateTime?
+  replyToId String?
   channelId String
   userId    String
   channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
   user      User     @relation(fields: [userId],    references: [id], onDelete: Cascade)
+  replyTo   ChannelMessage? @relation("ChannelMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   ChannelMessage[] @relation("ChannelMessageReplies")
   createdAt DateTime @default(now())
   reactions ChannelReaction[]
 
   @@index([channelId, createdAt])
+  @@index([replyToId])
 }
 
 // フレンド申請 (相手ユーザーが承認/拒否する)
@@ -518,9 +527,13 @@ model GroupMessage {
   content        String
   images         String[]          @default([])
   editedAt       DateTime?
+  replyToId      String?
+  replyTo        GroupMessage?     @relation("GroupMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        GroupMessage[]    @relation("GroupMessageReplies")
   createdAt      DateTime          @default(now())
 
   @@index([conversationId, createdAt])
+  @@index([replyToId])
 }
 
 // ログイン端末の一覧・ログアウト機能用(JWTセッションにひもづくデバイス記録)

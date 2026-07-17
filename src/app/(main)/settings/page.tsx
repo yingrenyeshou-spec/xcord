@@ -2,9 +2,11 @@
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, UserRoundPlus } from "lucide-react";
+import { signIn } from "next-auth/react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, UserRoundPlus, ImageIcon, EyeOff } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
+import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount } from "@/lib/savedAccounts";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -25,16 +27,22 @@ const UI_MODES = [
 
 export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
-  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices">("profile");
+  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts">("profile");
   const [msg, setMsg] = useState("");
+  const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
+  const [switchUsername, setSwitchUsername] = useState("");
+  const [switchPassword, setSwitchPassword] = useState("");
+  const [switchLoading, setSwitchLoading] = useState(false);
 
   const [displayName, setDisplayName] = useState("");
   const [bio, setBio] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
+  const [bannerUrl, setBannerUrl] = useState("");
   const [theme, setTheme] = useState("dark");
   const [accentColor, setAccentColor] = useState("#5865F2");
   const [uiMode, setUiMode] = useState("hybrid");
   const [isPrivate, setIsPrivate] = useState(false);
+  const [hideOnlineStatus, setHideOnlineStatus] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPassword2, setNewPassword2] = useState("");
@@ -47,14 +55,20 @@ export default function SettingsPage() {
   });
 
   useEffect(() => {
+    setSavedAccounts(readSavedAccounts());
+  }, []);
+
+  useEffect(() => {
     if (me) {
       setDisplayName(me.displayName || "");
       setBio(me.bio || "");
       setAvatarUrl(me.avatarUrl || "");
+      setBannerUrl(me.bannerUrl || "");
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
       setUiMode(me.uiMode || "hybrid");
       setIsPrivate(!!me.isPrivate);
+      setHideOnlineStatus(!!me.hideOnlineStatus);
       setNotifyPrefs({
         notifyLikes: me.notifyLikes !== false,
         notifyReposts: me.notifyReposts !== false,
@@ -64,6 +78,8 @@ export default function SettingsPage() {
       });
       document.documentElement.className = me.theme || "dark";
       document.documentElement.style.setProperty("--accent", me.accentColor || "#5865F2");
+      saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+      setSavedAccounts(readSavedAccounts());
     }
   }, [me]);
 
@@ -71,7 +87,7 @@ export default function SettingsPage() {
     const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ displayName, bio, avatarUrl }),
+      body: JSON.stringify({ displayName, bio, avatarUrl, bannerUrl }),
     });
     if (res.ok) {
       setMsg("プロフィールを保存しました");
@@ -82,6 +98,11 @@ export default function SettingsPage() {
   const handleAvatarFile = async (file: File) => {
     const url = await compressImage(file, 1024, 0.92, "avatars");
     setAvatarUrl(url);
+  };
+
+  const handleBannerFile = async (file: File) => {
+    const url = await compressImage(file, 1600, 0.9, "posts");
+    setBannerUrl(url);
   };
 
   const saveAppearance = async () => {
@@ -113,15 +134,19 @@ export default function SettingsPage() {
     }
   };
 
-  const savePrivacy = async (nextPrivate: boolean) => {
-    setIsPrivate(nextPrivate);
+  const patchPrivacy = async (patch: { isPrivate?: boolean; hideOnlineStatus?: boolean }, successMessage: string) => {
     const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isPrivate: nextPrivate }),
+      body: JSON.stringify(patch),
     });
     if (res.ok) {
-      setMsg(nextPrivate ? "鍵アカウントを有効化しました" : "鍵アカウントを解除しました");
+      if (typeof patch.isPrivate === "boolean") setIsPrivate(patch.isPrivate);
+      if (typeof patch.hideOnlineStatus === "boolean") {
+        setHideOnlineStatus(patch.hideOnlineStatus);
+        window.dispatchEvent(new CustomEvent("presence:visibility-changed", { detail: { hidden: patch.hideOnlineStatus } }));
+      }
+      setMsg(successMessage);
       mutate();
     }
   };
@@ -160,6 +185,33 @@ export default function SettingsPage() {
     });
   };
 
+  const forgetSavedAccount = (username: string) => {
+    removeSavedAccount(username);
+    setSavedAccounts(readSavedAccounts());
+    if (switchUsername === username) setSwitchUsername("");
+  };
+
+  const switchAccount = async () => {
+    if (!switchUsername.trim() || !switchPassword) {
+      setMsg("切り替えるアカウント名とパスワードを入力してください");
+      return;
+    }
+    setSwitchLoading(true);
+    const res = await signIn("credentials", {
+      username: switchUsername.trim(),
+      password: switchPassword,
+      redirect: false,
+    });
+    setSwitchLoading(false);
+    if (res?.error) {
+      setMsg("アカウント切り替えに失敗しました");
+      return;
+    }
+    setMsg("アカウントを切り替えました");
+    setSwitchPassword("");
+    location.href = "/home";
+  };
+
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
       <h1 className="text-2xl font-bold mb-6">設定</h1>
@@ -171,24 +223,31 @@ export default function SettingsPage() {
         <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
         <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>ログイン中の端末</TabBtn>
         <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
+        <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
       </div>
 
       {msg && <div className="mb-4 p-2 rounded bg-green-500/20 text-green-400 text-sm">{msg}</div>}
 
       {tab === "profile" && (
         <div className="card space-y-4">
-          <div className="flex items-center gap-3 p-3 rounded-2xl bg-tertiary/40">
-            <div className="w-14 h-14 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden">
-              {avatarUrl ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
-            </div>
-            <div>
-              <div className="font-medium inline-flex items-center gap-1.5">
-                {displayName || me?.username}
-                <UserBadge isPrivate={isPrivate} isVerified={me?.isVerified} isAdmin={me?.isAdmin} size={16} />
+          <div className="overflow-hidden rounded-3xl border border-app bg-tertiary/40">
+            <div className="h-36 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: bannerUrl ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+            <div className="px-4 pb-4">
+              <div className="flex items-end gap-3 -mt-8">
+                <div className="w-16 h-16 rounded-full accent-bg border-4 border-primary flex items-center justify-center text-white text-xl font-bold overflow-hidden">
+                  {avatarUrl ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
+                </div>
+                <div className="pb-1">
+                  <div className="font-medium inline-flex items-center gap-1.5">
+                    {displayName || me?.username}
+                    <UserBadge isPrivate={isPrivate} isVerified={me?.isVerified} isAdmin={me?.isAdmin} size={16} />
+                  </div>
+                  <div className="text-sm text-muted">@{me?.username}</div>
+                </div>
               </div>
-              <div className="text-sm text-muted">@{me?.username}</div>
             </div>
           </div>
+
           <div>
             <label className="text-sm text-muted">ユーザー名 (変更不可)</label>
             <input className="input" value={me?.username || ""} disabled />
@@ -210,6 +269,15 @@ export default function SettingsPage() {
               <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && handleAvatarFile(e.target.files[0])} className="text-sm" />
             </div>
           </div>
+          <div>
+            <label className="text-sm text-muted">プロフィールヘッダー画像</label>
+            <div className="mt-2 overflow-hidden rounded-2xl border border-app bg-tertiary/40">
+              <div className="h-32 bg-gradient-to-r from-purple-600 to-blue-600 flex items-center justify-center" style={{ backgroundImage: bannerUrl ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }}>
+                {!bannerUrl && <div className="text-sm text-white/80 inline-flex items-center gap-2"><ImageIcon size={16} /> ヘッダー未設定</div>}
+              </div>
+            </div>
+            <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && handleBannerFile(e.target.files[0])} className="text-sm mt-3" />
+          </div>
           <button className="btn" onClick={saveProfile}>保存</button>
         </div>
       )}
@@ -220,9 +288,7 @@ export default function SettingsPage() {
             <div className="font-bold mb-2">テーマ</div>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {THEMES.map((t) => (
-                <button key={t.id} onClick={() => setTheme(t.id)}
-                  className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`}
-                  style={{ background: t.color }}>
+                <button key={t.id} onClick={() => setTheme(t.id)} className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`} style={{ background: t.color }}>
                   <div className="w-full h-16 rounded mb-2" style={{ background: t.color, border: "1px solid rgba(255,255,255,0.1)" }} />
                   <div className={`text-sm font-medium ${t.id === "light" ? "text-black" : "text-white"}`}>{t.name}</div>
                 </button>
@@ -251,8 +317,7 @@ export default function SettingsPage() {
           {UI_MODES.map((m) => {
             const Icon = m.icon;
             return (
-              <button key={m.id} onClick={() => saveUiMode(m.id)}
-                className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+              <button key={m.id} onClick={() => saveUiMode(m.id)} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
                 <Icon size={24} className={uiMode === m.id ? "accent" : "text-muted"} />
                 <div>
                   <div className="font-bold">{m.name}</div>
@@ -303,20 +368,71 @@ export default function SettingsPage() {
               <div className="font-medium inline-flex items-center gap-2"><Lock size={16} /> 鍵アカウント</div>
               <div className="text-sm text-muted mt-1">有効にすると、あなたをフォローしているユーザーだけがプロフィール投稿を見られます。</div>
             </div>
-            <button type="button" role="switch" aria-checked={isPrivate} onClick={() => savePrivacy(!isPrivate)} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
+            <button type="button" role="switch" aria-checked={isPrivate} onClick={() => patchPrivacy({ isPrivate: !isPrivate }, !isPrivate ? "鍵アカウントを有効化しました" : "鍵アカウントを解除しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${isPrivate ? "translate-x-5" : ""}`} />
             </button>
           </div>
-          <div className="flex items-center justify-between p-3 rounded-2xl bg-tertiary/40">
+          <div className="flex items-start justify-between gap-4 p-3 rounded-2xl bg-tertiary/40">
             <div>
-              <div className="font-medium">別アカウントを作成</div>
-              <div className="text-sm text-muted mt-1">ログアウトせずに新規アカウントを作るためのページに移動します。</div>
+              <div className="font-medium inline-flex items-center gap-2"><EyeOff size={16} /> オンライン表示を隠す</div>
+              <div className="text-sm text-muted mt-1">Discordの「オンライン表示を隠す」のように、他のユーザーからはオフラインとして見えるようになります。</div>
             </div>
-            <Link href="/register" className="btn inline-flex items-center gap-2"><UserRoundPlus size={16} /> 作成</Link>
+            <button type="button" role="switch" aria-checked={hideOnlineStatus} onClick={() => patchPrivacy({ hideOnlineStatus: !hideOnlineStatus }, !hideOnlineStatus ? "オンライン表示を非表示にしました" : "オンライン表示を公開しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideOnlineStatus ? "accent-bg" : "bg-tertiary"}`}>
+              <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${hideOnlineStatus ? "translate-x-5" : ""}`} />
+            </button>
           </div>
           <div>
             <p className="text-sm text-muted">ブロック・ミュートしているユーザーの一覧を管理できます。</p>
             <Link href="/settings/blocked" className="btn-ghost border border-app inline-block mt-3">ブロック/ミュート一覧を見る</Link>
+          </div>
+        </div>
+      )}
+
+      {tab === "accounts" && (
+        <div className="space-y-4">
+          <div className="card space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <div className="font-bold">別アカウントを追加・切り替え</div>
+                <div className="text-sm text-muted mt-1">ログアウトしなくても、この端末に保存した別アカウントへ切り替えられます。</div>
+              </div>
+              <Link href="/register" className="btn inline-flex items-center gap-2"><UserRoundPlus size={16} /> 新しい別アカウントを作成</Link>
+            </div>
+            <div className="grid gap-3 md:grid-cols-2">
+              <div>
+                <label className="text-sm text-muted">切り替え先ユーザー名</label>
+                <input className="input" value={switchUsername} onChange={(e) => setSwitchUsername(e.target.value)} placeholder="username" />
+              </div>
+              <div>
+                <label className="text-sm text-muted">パスワード</label>
+                <input type="password" className="input" value={switchPassword} onChange={(e) => setSwitchPassword(e.target.value)} placeholder="パスワード" />
+              </div>
+            </div>
+            <button className="btn" onClick={switchAccount} disabled={switchLoading}>{switchLoading ? "切り替え中..." : "このアカウントに切り替え"}</button>
+          </div>
+
+          <div className="card space-y-3">
+            <div>
+              <div className="font-bold">この端末に追加済みのアカウント</div>
+              <div className="text-sm text-muted mt-1">削除してもサーバー上のアカウントは消えません。この端末の候補一覧から外れるだけです。</div>
+            </div>
+            {savedAccounts.length === 0 && <div className="text-sm text-muted">まだ保存されたアカウントはありません</div>}
+            <div className="space-y-2">
+              {savedAccounts.map((account) => (
+                <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
+                  <button type="button" onClick={() => setSwitchUsername(account.username)} className="flex items-center gap-3 min-w-0 flex-1 text-left">
+                    <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
+                      {account.avatarUrl ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{account.displayName || account.username}</div>
+                      <div className="text-xs text-muted truncate">@{account.username}</div>
+                    </div>
+                  </button>
+                  <button type="button" onClick={() => forgetSavedAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">端末から削除</button>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

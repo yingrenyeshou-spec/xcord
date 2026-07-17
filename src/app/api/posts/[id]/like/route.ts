@@ -20,7 +20,13 @@ export async function POST(_: Request, { params }: { params: { id: string } }) {
   const post = await prisma.post.findUnique({ where: { id: postId } });
   if (post && post.authorId !== userId) {
     await prisma.notification.create({
-      data: { type: "like", recipientId: post.authorId, actorId: userId, entityId: postId },
+      data: {
+        type: "like",
+        recipientId: post.authorId,
+        actorId: userId,
+        entityId: postId,
+        preview: post.content ? post.content.slice(0, 140) : null,
+      },
     });
   }
   return NextResponse.json({ liked: true });

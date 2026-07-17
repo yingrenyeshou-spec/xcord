@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X } from "lucide-react";
+import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { timeAgo } from "@/lib/utils";
 import Link from "next/link";
@@ -11,6 +11,7 @@ import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
+import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
 
@@ -31,6 +32,7 @@ export default function DMChatPage() {
   const [typing, setTyping] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -58,11 +60,11 @@ export default function DMChatPage() {
     const res = await fetch(`/api/dm/${otherId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: text, images }),
+      body: JSON.stringify({ content: text, images, replyToId: replyTo?.id || null }),
     });
     const msg = await res.json();
     if (res.ok) {
-      setText(""); setImages([]);
+      setText(""); setImages([]); setReplyTo(null);
       mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
       getSocket().emit("dm:send", { from: meId, to: otherId, message: msg });
     } else if (res.status === 429) {
@@ -96,6 +98,11 @@ export default function DMChatPage() {
     }
   };
 
+  const beginReply = (m: any) => {
+    setReplyTo(m);
+    setEditingId(null);
+  };
+
   const call = (video: boolean) => {
     if (!partner) return;
     startOutgoingCall(otherId, partner.displayName, video, meId, meName);
@@ -124,10 +131,11 @@ export default function DMChatPage() {
           return (
             <div key={m.id}>
               <div className={`flex ${isMine ? "justify-end" : "justify-start"} group`}>
-                {isMine && !isEditing && (
+                {!isEditing && (
                   <div className="hidden group-hover:flex items-center gap-1 mr-1 self-center">
-                    <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1" title="編集"><Pencil size={13} /></button>
-                    <button onClick={() => deleteMessage(m.id)} className="text-muted hover:text-red-400 p-1" title="削除"><Trash2 size={13} /></button>
+                    <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={13} /></button>
+                    {isMine && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1" title="編集"><Pencil size={13} /></button>}
+                    {isMine && <button onClick={() => deleteMessage(m.id)} className="text-muted hover:text-red-400 p-1" title="削除"><Trash2 size={13} /></button>}
                   </div>
                 )}
                 <div className={`max-w-[70%] px-3 py-2 rounded-2xl ${isMine ? "accent-bg text-white" : "bg-secondary"}`}>
@@ -140,6 +148,7 @@ export default function DMChatPage() {
                     </div>
                   ) : (
                     <>
+                      {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
                       {m.content && <MentionText content={m.content} />}
                       {m.images?.length > 0 && (
                         <div className="flex gap-1 flex-wrap mt-1">
@@ -168,6 +177,7 @@ export default function DMChatPage() {
         <div ref={bottomRef} />
       </div>
       <div className="border-t border-app p-3 space-y-2">
+        {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
         <ImageUploadButton images={images} setImages={setImages} />
         <div className="flex gap-2">
           <MentionInput

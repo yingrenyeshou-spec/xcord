@@ -187,9 +187,16 @@ export default function ProfilePage() {
                 <button onClick={() => tryCall(false)} className="btn-ghost border border-app p-2" title={isFriend ? "音声通話" : "フレンドになると通話できます"}><Phone size={16} className={!isFriend ? "opacity-50" : ""} /></button>
                 <button onClick={() => tryCall(true)} className="btn-ghost border border-app p-2" title={isFriend ? "ビデオ通話" : "フレンドになると通話できます"}><Video size={16} className={!isFriend ? "opacity-50" : ""} /></button>
                 <Link href={`/dm/${user.id}`} className="btn-ghost border border-app p-2" title="DM"><MessageCircle size={16} /></Link>
-                <button onClick={toggleFollow} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
-                  {isFollowing ? "フォロー中" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button onClick={toggleFollow} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
+                    {isFollowing ? "フォロー中" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
+                  </button>
+                  {friendStatus?.theyFollowYou && (
+                    <span className="text-[11px] text-muted bg-tertiary/60 border border-app rounded-full px-2 py-1 whitespace-nowrap">
+                      フォローされています
+                    </span>
+                  )}
+                </div>
                 {renderFriendButton()}
                 <div className="relative">
                   <button onClick={() => setMenuOpen(!menuOpen)} className="btn-ghost border border-app p-2"><MoreHorizontal size={16} /></button>

@@ -71,8 +71,8 @@ export default function NotificationsPage() {
               {n.type === "channel_message" && n.contextLabel && (
                 <div className="text-xs mt-0.5 accent">{n.contextLabel}</div>
               )}
-              {(n.type === "channel_message" || n.type === "dm") && n.preview && (
-                <div className="text-xs text-muted mt-0.5 truncate">{n.preview}</div>
+              {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment") && n.preview && (
+                <div className="text-xs text-muted mt-1 truncate border-l-2 border-app pl-2">{n.preview}</div>
               )}
               <div className="text-xs text-muted mt-0.5">{timeAgo(n.createdAt)}</div>
             </div>

@@ -6,10 +6,10 @@ import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones,
-  Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, ChevronUp, ChevronDown,
+  Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, ChevronUp, ChevronDown, CornerUpLeft,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
-import { timeAgo } from "@/lib/utils";
+import { timeAgo, formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ServerInviteModal from "@/components/ServerInviteModal";
@@ -17,7 +17,9 @@ import ServerSettingsModal from "@/components/ServerSettingsModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import Avatar from "@/components/Avatar";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
+import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceChannel } from "@/hooks/useVoiceChannel";
+import { usePresence } from "@/hooks/usePresence";
 import { hasServerPermission, topColorRole } from "@/lib/permissions";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -56,6 +58,7 @@ export default function ChannelPage() {
   const [showSettings, setShowSettings] = useState(false);
   const isOwner = server?.ownerId === meId;
   const me = server?.members?.find((m: any) => m.userId === meId);
+  const memberPresence = usePresence((server?.members || []).map((m: any) => m.userId));
   const canManageChannels = isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] });
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
 
@@ -98,6 +101,8 @@ export default function ChannelPage() {
   const uncategorized = server.channels.filter((c: any) => !c.categoryId);
   const serverUnread = unreadByServer.get(serverId) || 0;
   const serverMentions = mentionsByServer.get(serverId) || 0;
+  const onlineMembers = server.members.filter((m: any) => !!memberPresence[m.userId]);
+  const offlineMembers = server.members.filter((m: any) => !memberPresence[m.userId]);
 
   return (
     <div className="flex-1 flex overflow-hidden">
@@ -155,28 +160,27 @@ export default function ChannelPage() {
 
       {/* メンバー */}
       {showMembers && !isVoice && (
-        <aside className="w-60 bg-secondary border-l border-app p-3 overflow-y-auto">
-          <div className="text-xs text-muted uppercase mb-2">メンバー — {server.members.length}</div>
-          {server.members.map((m: any) => {
-            const colorRole = topColorRole(m.roles);
-            return (
-              <div key={m.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm group">
-                <Link href={`/profile/${m.user.username}`} className="flex items-center gap-2 min-w-0 flex-1">
-                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
-                  <div className="truncate">
-                    <div className="truncate" style={colorRole ? { color: colorRole.color } : undefined}>{m.user.displayName}</div>
-                    <div className="text-xs text-muted truncate">{colorRole?.name || m.role}</div>
-                  </div>
-                </Link>
-                {canKick && m.userId !== server.ownerId && m.userId !== meId && (
-                  <button onClick={() => kickMember(m.id)} title="キック"
-                    className="shrink-0 text-muted hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity">
-                    <UserMinus size={14} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+        <aside className="w-60 bg-secondary border-l border-app p-3 overflow-y-auto space-y-4">
+          <div className="text-xs text-muted uppercase">メンバー — {server.members.length}</div>
+          <MemberSection
+            title={`オンライン — ${onlineMembers.length}`}
+            members={onlineMembers}
+            memberPresence={memberPresence}
+            canKick={canKick}
+            kickMember={kickMember}
+            ownerId={server.ownerId}
+            meId={meId}
+          />
+          <MemberSection
+            title={`オフライン — ${offlineMembers.length}`}
+            members={offlineMembers}
+            memberPresence={memberPresence}
+            canKick={canKick}
+            kickMember={kickMember}
+            ownerId={server.ownerId}
+            meId={meId}
+            dimOffline
+          />
         </aside>
       )}
 
@@ -343,6 +347,40 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
   );
 }
 
+function MemberSection({ title, members, memberPresence, canKick, kickMember, ownerId, meId, dimOffline = false }: any) {
+  return (
+    <div>
+      <div className="text-[11px] text-muted uppercase mb-2">{title}</div>
+      <div className="space-y-1">
+        {members.length === 0 && <div className="text-xs text-muted px-1">該当ユーザーはいません</div>}
+        {members.map((m: any) => {
+          const colorRole = topColorRole(m.roles);
+          const online = !!memberPresence[m.userId];
+          return (
+            <div key={m.id} className={`flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm group ${dimOffline && !online ? "opacity-60" : ""}`}>
+              <Link href={`/profile/${m.user.username}`} className="flex items-center gap-2 min-w-0 flex-1">
+                <div className="relative shrink-0">
+                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
+                  <span className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-secondary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />
+                </div>
+                <div className="truncate min-w-0">
+                  <div className="truncate" style={colorRole ? { color: colorRole.color } : undefined}>{m.user.displayName}</div>
+                  <div className="text-xs text-muted truncate">{colorRole?.name || m.role} · {online ? "オンライン" : "オフライン"}</div>
+                </div>
+              </Link>
+              {canKick && m.userId !== ownerId && m.userId !== meId && (
+                <button onClick={() => kickMember(m.id)} title="キック" className="shrink-0 text-muted hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <UserMinus size={14} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, serverId, members, canManageMessages, onSeen }: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
@@ -355,6 +393,7 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
   const [searchQuery, setSearchQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // チャンネルを開いたらサーバー/チャンネルの既読を進めて赤丸/新着ハイライトを消す
@@ -394,11 +433,11 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
     const res = await fetch(`/api/channels/${channelId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: text, images }),
+      body: JSON.stringify({ content: text, images, replyToId: replyTo?.id || null }),
     });
     const data = await res.json();
     if (res.ok) {
-      setText(""); setImages([]);
+      setText(""); setImages([]); setReplyTo(null);
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
       getSocket().emit("channel:send", { channelId, message: msg });
@@ -457,6 +496,11 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
     if (res.ok) mutate();
   };
 
+  const beginReply = (m: any) => {
+    setReplyTo(m);
+    setEditingId(null);
+  };
+
   const list = showSearch && searchQuery.trim() ? searchResults : messages;
 
   return (
@@ -482,26 +526,46 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
           <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={16} /></button>
         </div>
       )}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+      <div className="flex-1 overflow-y-auto p-4">
         {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {!showSearch && list?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
-        {list?.map((m: any) => {
+        {list?.map((m: any, idx: number) => {
           const reactions = aggregateReactions(m.reactions, meId);
           const isMine = m.user.id === meId;
           const isEditing = editingId === m.id;
+          const prevMsg = !(showSearch && searchQuery.trim()) ? list[idx - 1] : null;
+          const grouped = !!prevMsg && prevMsg.user.id === m.user.id &&
+            new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
           return (
-            <div key={m.id} className="flex gap-3 hover:bg-secondary/40 p-1 rounded group relative">
-              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-baseline gap-2">
-                  <Link href={`/profile/${m.user.username}`} className="font-medium hover:underline"
-                    style={colorByUserId.get(m.user.id) ? { color: colorByUserId.get(m.user.id) as string } : undefined}>
-                    {m.user.displayName}
-                  </Link>
-                  <span className="text-xs text-muted">{timeAgo(m.createdAt)}</span>
-                  {m.editedAt && <span className="text-xs text-muted">(編集済み)</span>}
-                  {m.pinned && <Pin size={11} className="text-muted" />}
+            <div key={m.id} className={`flex gap-3 hover:bg-secondary/40 p-1 rounded group relative ${grouped ? "mt-0.5" : "mt-2"}`}>
+              {grouped ? (
+                <div className="w-9 shrink-0 flex items-start justify-center">
+                  <span className="text-[10px] text-muted opacity-0 group-hover:opacity-100 mt-1 select-none">
+                    {formatClockTime(m.createdAt)}
+                  </span>
                 </div>
+              ) : (
+                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
+              )}
+              <div className="flex-1 min-w-0">
+                {!grouped && (
+                  <div className="flex items-baseline gap-2">
+                    <Link href={`/profile/${m.user.username}`} className="font-medium hover:underline"
+                      style={colorByUserId.get(m.user.id) ? { color: colorByUserId.get(m.user.id) as string } : undefined}>
+                      {m.user.displayName}
+                    </Link>
+                    <span className="text-xs text-muted">{timeAgo(m.createdAt)}</span>
+                    {m.editedAt && <span className="text-xs text-muted">(編集済み)</span>}
+                    {m.pinned && <Pin size={11} className="text-muted" />}
+                  </div>
+                )}
+                {grouped && (m.pinned || m.editedAt) && (
+                  <div className="flex items-baseline gap-1.5">
+                    {m.pinned && <Pin size={11} className="text-muted" />}
+                    {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
+                  </div>
+                )}
+                {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
                 {isEditing ? (
                   <div className="flex gap-2 mt-1">
                     <input className="input flex-1" value={editText} onChange={(e) => setEditText(e.target.value)}
@@ -521,11 +585,12 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
                 )}
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
               </div>
-              {!isEditing && (isMine || canManageMessages) && (
+              {!isEditing && (
                 <div className="absolute top-1 right-1 hidden group-hover:flex items-center gap-1 bg-secondary border border-app rounded shadow px-1">
-                  <button onClick={() => togglePin(m)} className="p-1 text-muted hover:text-primary" title={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={13} /></button>
+                  <button onClick={() => beginReply(m)} className="p-1 text-muted hover:text-primary" title="返信"><CornerUpLeft size={13} /></button>
+                  {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="p-1 text-muted hover:text-primary" title={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={13} /></button>}
                   {isMine && <button onClick={() => startEdit(m)} className="p-1 text-muted hover:text-primary" title="編集"><Pencil size={13} /></button>}
-                  <button onClick={() => deleteMessage(m.id)} className="p-1 text-muted hover:text-red-400" title="削除"><Trash2 size={13} /></button>
+                  {(isMine || canManageMessages) && <button onClick={() => deleteMessage(m.id)} className="p-1 text-muted hover:text-red-400" title="削除"><Trash2 size={13} /></button>}
                 </div>
               )}
             </div>
@@ -535,6 +600,7 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
       </div>
       <div className="p-3 border-t border-app space-y-2 relative">
         {showEmoji && <ServerEmojiPicker onSelect={insertEmoji} onClose={() => setShowEmoji(false)} />}
+        {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
         <div className="flex items-center gap-2">
           <ImageUploadButton images={images} setImages={setImages} />
           <button onClick={() => setShowEmoji((v) => !v)} className="text-muted hover:text-primary" title="サーバー絵文字">
@@ -573,6 +639,7 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
               <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
               <div className="min-w-0">
                 <div className="text-sm font-medium">{m.user.displayName} <span className="text-xs text-muted font-normal">{timeAgo(m.createdAt)}</span></div>
+                {m.replyTo && <ReplyReference message={m.replyTo} className="mb-2" />}
                 <div className="text-sm break-words">{m.content}</div>
               </div>
             </div>

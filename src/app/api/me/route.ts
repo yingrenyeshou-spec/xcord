@@ -20,6 +20,7 @@ export async function GET() {
       accentColor: true,
       uiMode: true,
       isPrivate: true,
+      hideOnlineStatus: true,
       isVerified: true,
       isAdmin: true,
       notifyLikes: true,
@@ -45,6 +46,7 @@ export async function PATCH(req: Request) {
   if (typeof body.accentColor === "string") data.accentColor = body.accentColor;
   if (typeof body.uiMode === "string" && ["discord", "x", "hybrid"].includes(body.uiMode)) data.uiMode = body.uiMode;
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
+  if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;
   for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows"] as const) {
     if (typeof body[key] === "boolean") data[key] = body[key];
   }

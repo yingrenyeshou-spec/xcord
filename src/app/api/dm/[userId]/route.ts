@@ -4,7 +4,17 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 
-// 特定ユーザーとのDM履歴取得
+const replyInclude = {
+  replyTo: {
+    select: {
+      id: true,
+      content: true,
+      images: true,
+      sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+    },
+  },
+} as const;
+
 export async function GET(_: Request, { params }: { params: { userId: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -23,6 +33,7 @@ export async function GET(_: Request, { params }: { params: { userId: string } }
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       reactions: { select: { userId: true, emoji: true } },
+      ...replyInclude,
     },
   });
 
@@ -34,12 +45,10 @@ export async function GET(_: Request, { params }: { params: { userId: string } }
   return NextResponse.json(messages);
 }
 
-// DM送信
 export async function POST(req: Request, { params }: { params: { userId: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  // ブロック関係チェック(どちらかがブロックしていたら送信不可)
   const block = await prisma.block.findFirst({
     where: {
       OR: [
@@ -50,7 +59,6 @@ export async function POST(req: Request, { params }: { params: { userId: string 
   });
   if (block) return NextResponse.json({ error: "ブロック関係のためDMを送信できません" }, { status: 403 });
 
-  // スパム対策: 10秒間に10件まで
   if (isRateLimited(`dm:${session.user.id}`, 10, 10_000)) {
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
@@ -58,7 +66,23 @@ export async function POST(req: Request, { params }: { params: { userId: string 
   const body = await req.json();
   const content = String(body.content || "").slice(0, 2000);
   const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
   if (!content.trim() && images.length === 0) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+
+  let safeReplyToId: string | null = null;
+  if (replyToId) {
+    const replyTarget = await prisma.directMessage.findFirst({
+      where: {
+        id: replyToId,
+        OR: [
+          { senderId: session.user.id, receiverId: params.userId },
+          { senderId: params.userId, receiverId: session.user.id },
+        ],
+      },
+    });
+    if (!replyTarget) return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
+    safeReplyToId = replyTarget.id;
+  }
 
   const dm = await prisma.directMessage.create({
     data: {
@@ -67,14 +91,13 @@ export async function POST(req: Request, { params }: { params: { userId: string 
       content,
       imageUrl: images[0] || body.imageUrl || null,
       images,
+      replyToId: safeReplyToId,
     },
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      ...replyInclude,
     },
   });
-
-  // DMは通知一覧に残さない(DM受信箱の未読表示で十分なため)。
-  // リアルタイムのポップアップ通知は socket.js の dm:send ハンドラ側で別途処理する。
 
   return NextResponse.json({ ...dm, reactions: [] });
 }

@@ -266,10 +266,29 @@ export async function POST(req: Request) {
   });
 
   if (body.parentId) {
-    const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true } });
+    const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
     if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment"))) {
       await prisma.notification.create({
         data: { type: "comment", recipientId: parent.authorId, actorId: session.user.id, entityId: post.id },
+      });
+      await prisma.postReplyNotifState.upsert({
+        where: { userId_postId: { userId: parent.authorId, postId: body.parentId } },
+        create: {
+          userId: parent.authorId,
+          postId: body.parentId,
+          count: 1,
+          lastActorId: session.user.id,
+          lastActorName: post.author.displayName,
+          read: false,
+          lastSeenAt: new Date(),
+        },
+        update: {
+          count: { increment: 1 },
+          lastActorId: session.user.id,
+          lastActorName: post.author.displayName,
+          read: false,
+          lastSeenAt: new Date(),
+        },
       });
     }
   }

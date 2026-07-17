@@ -6,6 +6,17 @@ import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable } from "@/lib/notifyPrefs";
 
+const replyInclude = {
+  replyTo: {
+    select: {
+      id: true,
+      content: true,
+      images: true,
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+    },
+  },
+} as const;
+
 async function ensureMember(channelId: string, userId: string) {
   const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
   if (!channel) return { ok: false as const };
@@ -31,6 +42,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     include: {
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       reactions: { select: { userId: true, emoji: true } },
+      ...replyInclude,
     },
   });
   return NextResponse.json(messages);
@@ -49,7 +61,16 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const body = await req.json();
   const content = String(body.content || "").slice(0, 2000);
   const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
   if (!content.trim() && images.length === 0) return NextResponse.json({ error: "内容が空" }, { status: 400 });
+
+  let safeReplyToId: string | null = null;
+  if (replyToId) {
+    const replyTarget = await prisma.channelMessage.findFirst({ where: { id: replyToId, channelId: params.id } });
+    if (!replyTarget) return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
+    safeReplyToId = replyTarget.id;
+  }
+
   const msg = await prisma.channelMessage.create({
     data: {
       content,
@@ -57,14 +78,15 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       images,
       channelId: params.id,
       userId: session.user.id,
+      replyToId: safeReplyToId,
     },
     include: {
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       channel: { select: { name: true, server: { select: { id: true, name: true } } } },
+      ...replyInclude,
     },
   });
 
-  // @メンションされたユーザーへの通知 + そのチャンネル単位のメンション集約(MentionReadState)を同じチャンネル内で1行に圧縮
   const contextLabel = `${msg.channel.server.name} ・ #${msg.channel.name}`;
   const preview = content.slice(0, 80);
   const mentioned = extractMentions(content);
@@ -86,7 +108,6 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           preview,
         })),
       });
-      // チャンネル単位で「あなた宛のメンション件数」を集約(同じチャンネルへの新たなメンションは1行に圧縮)
       await Promise.all(
         mentionedTargets.map((u) =>
           prisma.mentionReadState.upsert({

@@ -9,6 +9,7 @@ import MentionText from "./MentionText";
 import { aggregateReactions, ReactionItem } from "./ReactionBar";
 import UserBadge from "./UserBadge";
 import MentionInput from "./MentionInput";
+import PostImages from "./PostImages";
 
 export default function PostCard({
   post,
@@ -231,29 +232,13 @@ export default function PostCard({
                 <div className="mt-1 text-sm">
                   <MentionText content={post.quotePost.content} />
                 </div>
-                {quotedImages.length > 0 && (
-                  <div className={`grid gap-1 mt-2 ${quotedImages.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
-                    {quotedImages.slice(0, 2).map((img: string, i: number) => (
-                      <div key={i} className="rounded-xl overflow-hidden max-h-52">
-                        <img src={img} className="w-full h-full max-h-52 object-cover" alt="" />
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
                 <div className="mt-2">
                   <Link href={`/post/${post.quotePost.id}`} className="text-xs accent hover:underline">引用元の投稿を開く</Link>
                 </div>
               </div>
             )}
-            {images.length > 0 && (
-              <div className={`grid gap-1 mt-2 ${images.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
-                {images.map((img, i) => (
-                  <div key={i} className="rounded-lg overflow-hidden max-h-80">
-                    <img src={img} className="w-full h-full max-h-80 object-cover transition-transform duration-300 hover:scale-[1.03]" alt="" />
-                  </div>
-                ))}
-              </div>
-            )}
+            {images.length > 0 && <PostImages images={images} />}
             <div className="flex items-center gap-1 mt-3 text-muted text-sm">
               {linkToThread ? (
                 <Link href={`/post/${post.id}`} className="icon-action hover:text-blue-400" style={{ "--hover-bg": "rgba(96,165,250,.12)" } as React.CSSProperties}>

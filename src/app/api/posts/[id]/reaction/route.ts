@@ -26,7 +26,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const notifType = emoji === "❤️" ? "like" : "reaction";
     if (post && post.authorId !== userId && (await shouldNotify(post.authorId, notifType))) {
       await prisma.notification.create({
-        data: { type: notifType, recipientId: post.authorId, actorId: userId, entityId: postId },
+        data: {
+          type: notifType,
+          recipientId: post.authorId,
+          actorId: userId,
+          entityId: postId,
+          preview: post.content ? post.content.slice(0, 140) : null,
+        },
       });
     }
   }

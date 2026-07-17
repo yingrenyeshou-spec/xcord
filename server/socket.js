@@ -15,6 +15,7 @@ const io = new Server(httpServer, {
 const voiceRooms = new Map();
 const callRooms = new Map();
 const onlineUsers = new Map();
+const visibleUsers = new Map();
 
 function broadcastVoiceState(channelId) {
   const room = voiceRooms.get(channelId);
@@ -22,39 +23,67 @@ function broadcastVoiceState(channelId) {
   io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants });
 }
 
-function markUserOnline(userId) {
-  const next = (onlineUsers.get(userId) || 0) + 1;
-  onlineUsers.set(userId, next);
-  if (next === 1) io.emit("presence:update", { userId, online: true });
-}
-
-function markUserOffline(userId) {
-  const current = onlineUsers.get(userId) || 0;
-  if (current <= 1) {
-    onlineUsers.delete(userId);
-    io.emit("presence:update", { userId, online: false });
+function changeVisibleCount(userId, delta) {
+  const next = (visibleUsers.get(userId) || 0) + delta;
+  if (next <= 0) {
+    const wasVisible = visibleUsers.has(userId);
+    visibleUsers.delete(userId);
+    if (wasVisible) io.emit("presence:update", { userId, online: false });
     return;
   }
-  onlineUsers.set(userId, current - 1);
+  const wasInvisible = !visibleUsers.has(userId);
+  visibleUsers.set(userId, next);
+  if (wasInvisible) io.emit("presence:update", { userId, online: true });
+}
+
+function markUserOnline(userId, hidden = false) {
+  const next = (onlineUsers.get(userId) || 0) + 1;
+  onlineUsers.set(userId, next);
+  if (!hidden) changeVisibleCount(userId, 1);
+}
+
+function markUserOffline(userId, hidden = false) {
+  const current = onlineUsers.get(userId) || 0;
+  if (current <= 1) onlineUsers.delete(userId);
+  else onlineUsers.set(userId, current - 1);
+  if (!hidden) changeVisibleCount(userId, -1);
+}
+
+function setSocketVisibility(socket, hidden) {
+  if (!socket.data.userId) return;
+  const nextHidden = !!hidden;
+  const prevHidden = !!socket.data.hidden;
+  if (prevHidden === nextHidden) return;
+  socket.data.hidden = nextHidden;
+  changeVisibleCount(socket.data.userId, nextHidden ? -1 : 1);
 }
 
 io.on("connection", (socket) => {
   console.log("[socket] connected:", socket.id);
 
-  socket.on("join:user", (userId) => {
+  socket.on("join:user", (payload) => {
+    const userId = typeof payload === "string" ? payload : payload?.userId;
+    const hidden = !!(typeof payload === "object" && payload?.hidden);
     if (userId) {
       socket.join(`user:${userId}`);
       if (!socket.data.userId) {
         socket.data.userId = userId;
-        markUserOnline(userId);
+        socket.data.hidden = hidden;
+        markUserOnline(userId, hidden);
+      } else if (socket.data.userId === userId) {
+        setSocketVisibility(socket, hidden);
       }
     }
+  });
+
+  socket.on("presence:visibility", ({ hidden }) => {
+    setSocketVisibility(socket, hidden);
   });
 
   socket.on("presence:subscribe", ({ userIds }) => {
     const ids = Array.isArray(userIds) ? userIds.filter(Boolean) : [];
     socket.emit("presence:snapshot", {
-      userIds: ids.filter((id) => onlineUsers.has(id)),
+      userIds: ids.filter((id) => visibleUsers.has(id)),
     });
   });
   socket.on("presence:unsubscribe", () => {});
@@ -208,7 +237,7 @@ io.on("connection", (socket) => {
         if (room.size === 0) callRooms.delete(callId);
       }
     }
-    if (socket.data.userId) markUserOffline(socket.data.userId);
+    if (socket.data.userId) markUserOffline(socket.data.userId, !!socket.data.hidden);
     console.log("[socket] disconnected:", socket.id);
   });
 });

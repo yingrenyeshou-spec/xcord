@@ -1,5 +1,5 @@
 "use client";
-import { BadgeCheck, Lock } from "lucide-react";
+import { BadgeCheck, Check, Lock } from "lucide-react";
 
 export default function UserBadge({
   isPrivate,
@@ -21,10 +21,13 @@ export default function UserBadge({
       {(isVerified || isAdmin) && (
         <span
           title={isAdmin ? "管理アカウント" : "認証済みアカウント"}
-          className="inline-flex items-center justify-center rounded-full"
-          style={{ color: badgeColor || undefined }}
+          className="relative inline-flex items-center justify-center rounded-full shrink-0"
+          style={{ width: size, height: size, color: badgeColor || undefined }}
         >
-          <BadgeCheck size={size} fill="currentColor" strokeWidth={1.8} />
+          {/* バッジの塗り形状(同色で縁取りも塗りつぶすので中のチェックは見えなくてよい) */}
+          <BadgeCheck size={size} fill="currentColor" stroke="currentColor" strokeWidth={1.8} className="absolute inset-0" />
+          {/* 白いチェックマークを上に重ねて視認できるようにする */}
+          <Check size={Math.max(8, Math.round(size * 0.56))} strokeWidth={3} className="relative text-white" />
         </span>
       )}
       {isPrivate && (

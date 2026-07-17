@@ -15,7 +15,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
 
   const me = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { uiMode: true, theme: true, accentColor: true },
+    select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true },
   });
   const uiMode = me?.uiMode || "hybrid";
 
@@ -25,7 +25,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
       {uiMode !== "x" && <ServerRail />}
       <SidebarNav uiMode={uiMode} />
       <main className="flex-1 overflow-hidden flex flex-col">{children}</main>
-      <RealtimeConnector userId={session.user.id} uiMode={uiMode} />
+      <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} />
       <GlobalCallManager />
       <DiscordToast />
     </div>

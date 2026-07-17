@@ -17,7 +17,17 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   const messages = await prisma.channelMessage.findMany({
     where: { channelId: params.id, pinned: true },
     orderBy: { createdAt: "desc" },
-    include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+    include: {
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      replyTo: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+        },
+      },
+    },
   });
   return NextResponse.json(messages);
 }

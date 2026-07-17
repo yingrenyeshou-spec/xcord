@@ -4,12 +4,13 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Send, Users, Pencil, Trash2, LogOut, UserPlus } from "lucide-react";
+import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft } from "lucide-react";
 import { getSocket } from "@/lib/socket";
-import { timeAgo } from "@/lib/utils";
+import { timeAgo, formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -28,6 +29,7 @@ export default function GroupChatPage() {
   const [showMembers, setShowMembers] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -47,11 +49,11 @@ export default function GroupChatPage() {
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
     const res = await fetch(`/api/groups/${groupId}/messages`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text, images }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text, images, replyToId: replyTo?.id || null }),
     });
     const msg = await res.json();
     if (res.ok) {
-      setText(""); setImages([]);
+      setText(""); setImages([]); setReplyTo(null);
       mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
       getSocket().emit("group:send", { conversationId: groupId, message: msg });
     } else if (res.status === 429) {
@@ -79,6 +81,11 @@ export default function GroupChatPage() {
     if (res.ok) router.push("/dm");
   };
 
+  const beginReply = (m: any) => {
+    setReplyTo(m);
+    setEditingId(null);
+  };
+
   const groupName = group?.name || group?.members?.map((m: any) => m.user.displayName).join(", ") || "グループ";
 
   return (
@@ -95,16 +102,29 @@ export default function GroupChatPage() {
           </div>
           <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary p-2" title="メンバー"><Users size={18} /></button>
         </header>
-        <div className="flex-1 overflow-y-auto p-4 space-y-2">
+        <div className="flex-1 overflow-y-auto p-4">
           {messages?.length === 0 && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
-          {messages?.map((m: any) => {
+          {messages?.map((m: any, idx: number) => {
             const isMine = m.senderId === meId;
             const isEditing = editingId === m.id;
+            const prevMsg = messages[idx - 1];
+            const grouped = !!prevMsg && prevMsg.senderId === m.senderId &&
+              new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
             return (
-              <div key={m.id} className={`flex gap-2 group ${isMine ? "justify-end" : "justify-start"}`}>
-                {!isMine && <Avatar src={m.sender.avatarUrl} name={m.sender.displayName} size={28} />}
+              <div key={m.id} className={`flex gap-2 group ${isMine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
+                {!isMine && (
+                  grouped ? (
+                    <div className="w-7 shrink-0 flex items-end justify-center">
+                      <span className="text-[9px] text-muted opacity-0 group-hover:opacity-100 select-none">
+                        {formatClockTime(m.createdAt)}
+                      </span>
+                    </div>
+                  ) : (
+                    <Avatar src={m.sender.avatarUrl} name={m.sender.displayName} size={28} />
+                  )
+                )}
                 <div className="max-w-[70%]">
-                  {!isMine && <div className="text-xs text-muted mb-0.5">{m.sender.displayName}</div>}
+                  {!isMine && !grouped && <div className="text-xs text-muted mb-0.5">{m.sender.displayName}</div>}
                   <div className={`flex items-center gap-1 ${isMine ? "flex-row-reverse" : ""}`}>
                     <div className={`px-3 py-2 rounded-2xl ${isMine ? "accent-bg text-white" : "bg-secondary"}`}>
                       {isEditing ? (
@@ -114,6 +134,7 @@ export default function GroupChatPage() {
                         </div>
                       ) : (
                         <>
+                          {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
                           {m.content && <MentionText content={m.content} />}
                           {m.images?.length > 0 && (
                             <div className="flex gap-1 flex-wrap mt-1">
@@ -128,10 +149,11 @@ export default function GroupChatPage() {
                         </>
                       )}
                     </div>
-                    {isMine && !isEditing && (
+                    {!isEditing && (
                       <div className="hidden group-hover:flex items-center gap-1">
-                        <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>
-                        <button onClick={() => deleteMessage(m.id)} className="text-muted hover:text-red-400 p-1"><Trash2 size={12} /></button>
+                        <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={12} /></button>
+                        {isMine && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
+                        {isMine && <button onClick={() => deleteMessage(m.id)} className="text-muted hover:text-red-400 p-1"><Trash2 size={12} /></button>}
                       </div>
                     )}
                   </div>
@@ -142,6 +164,7 @@ export default function GroupChatPage() {
           <div ref={bottomRef} />
         </div>
         <div className="border-t border-app p-3 space-y-2">
+          {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
           <ImageUploadButton images={images} setImages={setImages} />
           <div className="flex gap-2">
             <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={setText} onSubmit={send} />

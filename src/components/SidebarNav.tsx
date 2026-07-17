@@ -1,4 +1,5 @@
 "use client";
+import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
@@ -6,6 +7,7 @@ import { Home, Users, Bell, Mail, Settings, LogOut, Compass, Hash, UserRoundPlus
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
+import { saveAccount } from "@/lib/savedAccounts";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -17,6 +19,11 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const unread = notifs?.filter((n: any) => !n.read && (n._kind !== undefined || n.type !== "comment")).length || 0;
   const replyGroups = notifs?.filter((n: any) => n._kind === "reply-group" && !n.read) || [];
   const replyUnreadTotal = replyGroups.reduce((a: number, g: any) => a + (g.count || 1), 0);
+
+  useEffect(() => {
+    if (!me?.username) return;
+    saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+  }, [me?.username, me?.displayName, me?.avatarUrl]);
 
   const inServer = pathname?.startsWith("/servers/");
   if (inServer) return null;
@@ -44,19 +51,17 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
         <NavItem href="/friends" icon={<Users size={20} />} label="フレンド" active={pathname?.startsWith("/friends")} compact={isX} />
         <NavItem href={`/profile/${session?.user?.name}`} icon={<Users size={20} />} label="プロフィール" active={pathname?.startsWith("/profile")} compact={isX} />
         <NavItem href="/settings" icon={<Settings size={20} />} label="設定" active={pathname?.startsWith("/settings")} compact={isX} />
-        {session?.user?.isAdmin && (
-          <NavItem href="/admin" icon={<Settings size={20} />} label="管理画面" active={pathname === "/admin"} compact={isX} />
-        )}
+        {session?.user?.isAdmin && <NavItem href="/admin" icon={<Settings size={20} />} label="管理画面" active={pathname === "/admin"} compact={isX} />}
         <NavItem href="/register" icon={<UserRoundPlus size={20} />} label="別アカウント作成" active={pathname === "/register"} compact={isX} />
       </nav>
       <div className="p-3 border-t border-app flex items-center gap-2">
         <Avatar src={session?.user?.image} name={session?.user?.name} size={36} />
         <div className={`flex-1 text-sm truncate ${isX ? "hidden xl:block" : ""}`}>
           <div className="font-medium text-primary truncate inline-flex items-center gap-1.5">
-            {session?.user?.name}
+            {me?.displayName || session?.user?.name}
             <UserBadge isVerified={me?.isVerified ?? (session?.user as any)?.isVerified} isAdmin={session?.user?.isAdmin} size={14} />
           </div>
-          <div className="text-muted text-xs">オンライン</div>
+          <div className="text-muted text-xs">{me?.hideOnlineStatus ? "オンライン表示を隠しています" : "オンライン"}</div>
         </div>
         <button onClick={() => signOut({ callbackUrl: "/login" })} className="text-muted hover:text-red-400" title="ログアウト">
           <LogOut size={18} />

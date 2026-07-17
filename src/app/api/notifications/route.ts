@@ -78,6 +78,7 @@ export async function GET() {
       recipientId: me,
       entityId: r.postId,
       post: r.post,
+      preview: r.post?.content ? r.post.content.slice(0, 140) : null,
       actors: r.lastActorName ? [{ displayName: r.lastActorName }] : [],
       count: r.count,
       lastSeenAt: r.lastSeenAt,
