@@ -26,8 +26,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const name = String(body.name || "").slice(0, 40).trim();
   const type = body.type === "voice" ? "voice" : "text";
   if (!name) return NextResponse.json({ error: "名前が必要" }, { status: 400 });
+  const categoryId = typeof body.categoryId === "string" ? body.categoryId : null;
   const channel = await prisma.channel.create({
-    data: { name, serverId: params.id, type },
+    data: { name, serverId: params.id, type, categoryId },
   });
   return NextResponse.json(channel);
 }

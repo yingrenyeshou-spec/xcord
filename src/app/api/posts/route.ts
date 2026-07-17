@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
+import { isRateLimited } from "@/lib/rateLimit";
+import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
 
 const authorSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -119,6 +121,11 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
+  // スパム対策: 30秒間に10件まで
+  if (isRateLimited(`post:${session.user.id}`, 10, 30_000)) {
+    return NextResponse.json({ error: "投稿の間隔が短すぎます。少し時間をおいてお試しください" }, { status: 429 });
+  }
+
   const body = await req.json();
   const content = String(body.content || "").slice(0, 500);
   if (!content.trim() && !(body.images?.length)) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
@@ -142,7 +149,7 @@ export async function POST(req: Request) {
   // 返信の場合: 元投稿の作者に通知
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true } });
-    if (parent && parent.authorId !== session.user.id) {
+    if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment"))) {
       await prisma.notification.create({
         data: { type: "comment", recipientId: parent.authorId, actorId: session.user.id, entityId: post.id },
       });
@@ -156,11 +163,12 @@ export async function POST(req: Request) {
       where: { username: { in: mentionedUsernames }, id: { not: session.user.id } },
       select: { id: true },
     });
-    if (mentionedUsers.length > 0) {
+    const targets = await filterNotifiable(mentionedUsers.map((u) => u.id), "mention");
+    if (targets.length > 0) {
       await prisma.notification.createMany({
-        data: mentionedUsers.map((u) => ({
+        data: targets.map((id) => ({
           type: "mention",
-          recipientId: u.id,
+          recipientId: id,
           actorId: session.user.id,
           entityId: post.id,
         })),

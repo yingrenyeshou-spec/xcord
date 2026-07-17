@@ -1,0 +1,58 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
+
+// 自分が参加しているグループDMの一覧
+export async function GET() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const memberships = await prisma.groupMember.findMany({
+    where: { userId: session.user.id },
+    include: {
+      conversation: {
+        include: {
+          members: { include: { user: { select: userSelect } } },
+          messages: { orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
+        },
+      },
+    },
+  });
+
+  const groups = memberships
+    .map((m) => m.conversation)
+    .sort((a, b) => {
+      const at = a.messages[0]?.createdAt ?? a.createdAt;
+      const bt = b.messages[0]?.createdAt ?? b.createdAt;
+      return new Date(bt).getTime() - new Date(at).getTime();
+    });
+
+  return NextResponse.json(groups);
+}
+
+// グループDMを作成(自分 + 指定したユーザーたちで開始)
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const body = await req.json();
+  const name = typeof body.name === "string" ? body.name.slice(0, 50).trim() || null : null;
+  const memberIds: string[] = Array.isArray(body.memberIds) ? Array.from(new Set(body.memberIds)).filter(Boolean) : [];
+  if (memberIds.length < 2) {
+    return NextResponse.json({ error: "グループDMには自分以外に2人以上必要です" }, { status: 400 });
+  }
+
+  const allIds = Array.from(new Set([session.user.id, ...memberIds]));
+  const group = await prisma.groupConversation.create({
+    data: {
+      name,
+      creatorId: session.user.id,
+      members: { create: allIds.map((userId) => ({ userId })) },
+    },
+    include: { members: { include: { user: { select: userSelect } } } },
+  });
+  return NextResponse.json(group);
+}

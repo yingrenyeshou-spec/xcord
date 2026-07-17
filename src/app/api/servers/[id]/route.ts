@@ -10,7 +10,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   const server = await prisma.server.findUnique({
     where: { id: params.id },
     include: {
-      channels: { orderBy: { createdAt: "asc" } },
+      channels: { orderBy: [{ position: "asc" }, { createdAt: "asc" }] },
+      categories: { orderBy: { position: "asc" } },
       members: {
         include: {
           user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },

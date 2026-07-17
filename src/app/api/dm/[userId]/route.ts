@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 特定ユーザーとのDM履歴取得
 export async function GET(_: Request, { params }: { params: { userId: string } }) {
@@ -48,6 +49,11 @@ export async function POST(req: Request, { params }: { params: { userId: string 
     },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のためDMを送信できません" }, { status: 403 });
+
+  // スパム対策: 10秒間に10件まで
+  if (isRateLimited(`dm:${session.user.id}`, 10, 10_000)) {
+    return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
+  }
 
   const body = await req.json();
   const content = String(body.content || "").slice(0, 2000);

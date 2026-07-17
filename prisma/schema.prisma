@@ -23,6 +23,13 @@ model User {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
+  // 通知の種類ごとのON/OFF設定(dm・channel_messageは常にOFFのため対象外)
+  notifyLikes    Boolean  @default(true)
+  notifyReposts  Boolean  @default(true)
+  notifyReplies  Boolean  @default(true)
+  notifyMentions Boolean  @default(true)
+  notifyFollows  Boolean  @default(true)
+
   posts          Post[]
   likes          Like[]
   reposts        Repost[]
@@ -44,6 +51,14 @@ model User {
   memberships    ServerMember[]
   channelMessages ChannelMessage[]
   createdEmojis  ServerEmoji[]
+  bansGiven      ServerBan[]     @relation("BanIssuer")
+  bansReceived   ServerBan[]     @relation("BanTarget")
+
+  groupMemberships GroupMember[]
+  groupMessages    GroupMessage[]
+  createdGroups    GroupConversation[]
+
+  loginSessions  LoginSession[]
 
   supportTickets SupportTicket[]
 
@@ -188,6 +203,7 @@ model DirectMessage {
   imageUrl   String?
   images     String[] @default([])
   read       Boolean  @default(false)
+  editedAt   DateTime?
   sender     User     @relation("DMSender",   fields: [senderId],   references: [id], onDelete: Cascade)
   receiver   User     @relation("DMReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
   createdAt  DateTime @default(now())
@@ -229,6 +245,8 @@ model Server {
   members     ServerMember[]
   emojis      ServerEmoji[]
   roles       Role[]
+  bans        ServerBan[]
+  categories  Category[]
 }
 
 model ServerMember {
@@ -285,13 +303,44 @@ model ServerMemberRole {
   @@unique([serverMemberId, roleId])
 }
 
-model Channel {
-  id        String   @id @default(cuid())
-  name      String
-  type      String   @default("text") // "text" | "voice"
+// BANされたユーザー(再参加・招待リンクの利用を拒否するため)
+model ServerBan {
+  id         String   @id @default(cuid())
+  serverId   String
+  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation("BanTarget", fields: [userId], references: [id], onDelete: Cascade)
+  reason     String?
+  issuedById String
+  issuedBy   User     @relation("BanIssuer", fields: [issuedById], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@unique([serverId, userId])
+}
+
+// チャンネルのカテゴリ分け
+model Category {
+  id        String    @id @default(cuid())
   serverId  String
-  server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+  server    Server    @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  name      String
+  position  Int       @default(0)
+  createdAt DateTime  @default(now())
+  channels  Channel[]
+
+  @@index([serverId])
+}
+
+model Channel {
+  id         String   @id @default(cuid())
+  name       String
+  type       String   @default("text") // "text" | "voice"
+  serverId   String
+  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  categoryId String?
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  position   Int      @default(0)
+  createdAt  DateTime @default(now())
 
   messages  ChannelMessage[]
 }
@@ -301,6 +350,8 @@ model ChannelMessage {
   content   String
   imageUrl  String?
   images    String[] @default([])
+  pinned    Boolean  @default(false)
+  editedAt  DateTime?
   channelId String
   userId    String
   channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -309,6 +360,55 @@ model ChannelMessage {
   reactions ChannelReaction[]
 
   @@index([channelId, createdAt])
+}
+
+// グループDM
+model GroupConversation {
+  id        String   @id @default(cuid())
+  name      String?
+  iconUrl   String?
+  creatorId String
+  creator   User     @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  members   GroupMember[]
+  messages  GroupMessage[]
+}
+
+model GroupMember {
+  id             String            @id @default(cuid())
+  conversationId String
+  conversation   GroupConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt       DateTime          @default(now())
+
+  @@unique([conversationId, userId])
+}
+
+model GroupMessage {
+  id             String            @id @default(cuid())
+  conversationId String
+  conversation   GroupConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User              @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  content        String
+  images         String[]          @default([])
+  editedAt       DateTime?
+  createdAt      DateTime          @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+// ログイン端末の一覧・ログアウト機能用(JWTセッションにひもづくデバイス記録)
+model LoginSession {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }
 
 model SupportTicket {

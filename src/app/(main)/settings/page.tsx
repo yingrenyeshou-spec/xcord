@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { MessageSquare, Twitter, LayoutGrid } from "lucide-react";
+import { MessageSquare, Twitter, LayoutGrid, Monitor, Smartphone, LogOut } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -24,7 +24,7 @@ const UI_MODES = [
 
 export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
-  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy">("profile");
+  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices">("profile");
   const [msg, setMsg] = useState("");
 
   const [displayName, setDisplayName] = useState("");
@@ -36,6 +36,9 @@ export default function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPassword2, setNewPassword2] = useState("");
+  const [notifyPrefs, setNotifyPrefs] = useState({
+    notifyLikes: true, notifyReposts: true, notifyReplies: true, notifyMentions: true, notifyFollows: true,
+  });
 
   useEffect(() => {
     if (me) {
@@ -45,6 +48,13 @@ export default function SettingsPage() {
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
       setUiMode(me.uiMode || "hybrid");
+      setNotifyPrefs({
+        notifyLikes: me.notifyLikes !== false,
+        notifyReposts: me.notifyReposts !== false,
+        notifyReplies: me.notifyReplies !== false,
+        notifyMentions: me.notifyMentions !== false,
+        notifyFollows: me.notifyFollows !== false,
+      });
       document.documentElement.className = me.theme || "dark";
       document.documentElement.style.setProperty("--accent", me.accentColor || "#5865F2");
     }
@@ -93,6 +103,14 @@ export default function SettingsPage() {
     if (!res.ok) setMsg(data.error || "変更失敗");
     else { setMsg("パスワードを変更しました"); setCurrentPassword(""); setNewPassword(""); setNewPassword2(""); }
   };
+  const toggleNotifyPref = async (key: keyof typeof notifyPrefs) => {
+    const next = { ...notifyPrefs, [key]: !notifyPrefs[key] };
+    setNotifyPrefs(next);
+    await fetch("/api/me", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ [key]: next[key] }),
+    });
+  };
 
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
@@ -102,6 +120,8 @@ export default function SettingsPage() {
         <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
         <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
         <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
+        <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
+        <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>ログイン中の端末</TabBtn>
         <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
       </div>
 
@@ -208,6 +228,19 @@ export default function SettingsPage() {
         </div>
       )}
 
+      {tab === "notifications" && (
+        <div className="card space-y-1">
+          <p className="text-sm text-muted mb-2">通知として受け取りたい種類を選べます。サーバー内のメッセージやDMは常に通知一覧の対象外です(@メンション時を除く)。</p>
+          <NotifyToggle label="いいね・リアクション" checked={notifyPrefs.notifyLikes} onChange={() => toggleNotifyPref("notifyLikes")} />
+          <NotifyToggle label="リツイート" checked={notifyPrefs.notifyReposts} onChange={() => toggleNotifyPref("notifyReposts")} />
+          <NotifyToggle label="返信・コメント" checked={notifyPrefs.notifyReplies} onChange={() => toggleNotifyPref("notifyReplies")} />
+          <NotifyToggle label="@メンション" checked={notifyPrefs.notifyMentions} onChange={() => toggleNotifyPref("notifyMentions")} />
+          <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
+        </div>
+      )}
+
+      {tab === "devices" && <DevicesTab />}
+
       {tab === "privacy" && (
         <div className="card space-y-3">
           <p className="text-sm text-muted">ブロック・ミュートしているユーザーの一覧を管理できます。</p>
@@ -225,5 +258,60 @@ function TabBtn({ active, children, onClick }: any) {
         ${active ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
       {children}
     </button>
+  );
+}
+
+function NotifyToggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: () => void }) {
+  return (
+    <div className="flex items-center justify-between py-2 border-b border-app last:border-b-0">
+      <span className="text-sm">{label}</span>
+      <button type="button" role="switch" aria-checked={checked} onClick={onChange}
+        className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${checked ? "accent-bg" : "bg-tertiary"}`}>
+        <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? "translate-x-5" : ""}`} />
+      </button>
+    </div>
+  );
+}
+
+function DevicesTab() {
+  const { data: sessions, mutate } = useSWR("/api/me/sessions", fetcher);
+
+  const logout = async (id: string) => {
+    if (!confirm("この端末をログアウトさせますか?")) return;
+    const res = await fetch(`/api/me/sessions/${id}`, { method: "DELETE" });
+    if (res.ok) mutate();
+  };
+
+  const describe = (ua: string | null) => {
+    if (!ua) return "不明な端末";
+    if (/iphone|ipad/i.test(ua)) return "iPhone / iPad";
+    if (/android/i.test(ua)) return "Android端末";
+    if (/mac os/i.test(ua)) return "Mac";
+    if (/windows/i.test(ua)) return "Windows PC";
+    return "その他の端末";
+  };
+
+  return (
+    <div className="card space-y-2">
+      <p className="text-sm text-muted mb-2">現在ログイン中の端末の一覧です。見覚えのない端末はログアウトさせることができます。</p>
+      {sessions?.length === 0 && <div className="text-sm text-muted">ログイン中の端末はありません</div>}
+      {sessions?.map((s: any) => (
+        <div key={s.id} className="flex items-center gap-3 p-2 rounded-lg bg-tertiary/40">
+          {/iphone|ipad|android/i.test(s.userAgent || "") ? <Smartphone size={20} className="text-muted shrink-0" /> : <Monitor size={20} className="text-muted shrink-0" />}
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-medium flex items-center gap-2">
+              {describe(s.userAgent)}
+              {s.isCurrent && <span className="text-xs accent">この端末</span>}
+            </div>
+            <div className="text-xs text-muted">ログイン日時: {new Date(s.createdAt).toLocaleString("ja-JP")}</div>
+          </div>
+          {!s.isCurrent && (
+            <button onClick={() => logout(s.id)} className="text-muted hover:text-red-400 shrink-0" title="ログアウト">
+              <LogOut size={16} />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }

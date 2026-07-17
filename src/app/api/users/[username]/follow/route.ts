@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { shouldNotify } from "@/lib/notifyPrefs";
 
 export async function POST(_: Request, { params }: { params: { username: string } }) {
   const session = await getServerSession(authOptions);
@@ -31,8 +32,10 @@ export async function POST(_: Request, { params }: { params: { username: string 
   await prisma.follow.create({
     data: { followerId: session.user.id, followingId: target.id },
   });
-  await prisma.notification.create({
-    data: { type: "follow", recipientId: target.id, actorId: session.user.id },
-  });
+  if (await shouldNotify(target.id, "follow")) {
+    await prisma.notification.create({
+      data: { type: "follow", recipientId: target.id, actorId: session.user.id },
+    });
+  }
   return NextResponse.json({ following: true });
 }

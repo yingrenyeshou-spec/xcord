@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { shouldNotify } from "@/lib/notifyPrefs";
 
 export async function POST(_: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
@@ -17,7 +18,7 @@ export async function POST(_: Request, { params }: { params: { id: string } }) {
   await prisma.repost.create({ data: { userId, postId } });
 
   const post = await prisma.post.findUnique({ where: { id: postId } });
-  if (post && post.authorId !== userId) {
+  if (post && post.authorId !== userId && (await shouldNotify(post.authorId, "repost"))) {
     await prisma.notification.create({
       data: { type: "repost", recipientId: post.authorId, actorId: userId, entityId: postId },
     });

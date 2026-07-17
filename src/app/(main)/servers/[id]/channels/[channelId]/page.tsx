@@ -4,7 +4,10 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
-import { Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Trash2, UserPlus, Settings, Smile } from "lucide-react";
+import {
+  Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones,
+  Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, ChevronUp, ChevronDown,
+} from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { timeAgo } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
@@ -35,19 +38,21 @@ export default function ChannelPage() {
   const [showNewChannel, setShowNewChannel] = useState(false);
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelType, setNewChannelType] = useState<"text" | "voice">("text");
+  const [newChannelCategory, setNewChannelCategory] = useState<string | null>(null);
   const [showMembers, setShowMembers] = useState(true);
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const isOwner = server?.ownerId === meId;
   const me = server?.members?.find((m: any) => m.userId === meId);
   const canManageChannels = isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] });
+  const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
 
   const createChannel = async () => {
     if (!newChannelName.trim()) return;
     await fetch(`/api/servers/${serverId}/channels`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: newChannelName, type: newChannelType }),
+      body: JSON.stringify({ name: newChannelName, type: newChannelType, categoryId: newChannelCategory }),
     });
     setNewChannelName("");
     setShowNewChannel(false);
@@ -60,7 +65,25 @@ export default function ChannelPage() {
     if (res.ok) router.push("/home");
   };
 
+  const kickMember = async (memberId: string) => {
+    if (!confirm("このメンバーをキックしますか?")) return;
+    const res = await fetch(`/api/servers/${serverId}/members/${memberId}`, { method: "DELETE" });
+    if (res.ok) mutateServer();
+  };
+
+  const addCategory = async () => {
+    const name = prompt("カテゴリ名を入力してください");
+    if (!name?.trim()) return;
+    await fetch(`/api/servers/${serverId}/categories`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    mutateServer();
+  };
+
   if (!server) return <div className="p-8 text-muted">読み込み中...</div>;
+
+  const categories = server.categories || [];
+  const uncategorized = server.channels.filter((c: any) => !c.categoryId);
 
   return (
     <div className="flex-1 flex overflow-hidden">
@@ -85,10 +108,20 @@ export default function ChannelPage() {
           </div>
         </div>
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
-          <ChannelGroup title="テキストチャンネル" channels={server.channels.filter((c: any) => c.type === "text")}
-            serverId={serverId} channelId={channelId} canManage={canManageChannels} onAdd={() => { setNewChannelType("text"); setShowNewChannel(true); }} />
-          <ChannelGroup title="ボイスチャンネル" channels={server.channels.filter((c: any) => c.type === "voice")}
-            serverId={serverId} channelId={channelId} canManage={canManageChannels} onAdd={() => { setNewChannelType("voice"); setShowNewChannel(true); }} voice />
+          {canManageChannels && (
+            <button onClick={addCategory} className="w-full flex items-center gap-1.5 text-xs text-muted hover:text-primary px-2 py-1">
+              <FolderPlus size={13} /> カテゴリを追加
+            </button>
+          )}
+          <ChannelGroup title="未分類" channels={uncategorized} serverId={serverId} channelId={channelId}
+            canManage={canManageChannels} onAdd={() => { setNewChannelType("text"); setNewChannelCategory(null); setShowNewChannel(true); }}
+            categories={categories} onMutate={mutateServer} />
+          {categories.map((cat: any, i: number) => (
+            <CategoryGroup key={cat.id} category={cat} channels={server.channels.filter((c: any) => c.categoryId === cat.id)}
+              serverId={serverId} channelId={channelId} canManage={canManageChannels}
+              onAdd={() => { setNewChannelType("text"); setNewChannelCategory(cat.id); setShowNewChannel(true); }}
+              categories={categories} onMutate={mutateServer} index={i} />
+          ))}
         </div>
       </aside>
 
@@ -96,7 +129,8 @@ export default function ChannelPage() {
       {isVoice ? (
         <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} meId={meId} meName={meName} />
       ) : (
-        <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} serverId={serverId} members={server.members} />
+        <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers}
+          serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })} />
       )}
 
       {/* メンバー */}
@@ -106,14 +140,21 @@ export default function ChannelPage() {
           {server.members.map((m: any) => {
             const colorRole = topColorRole(m.roles);
             return (
-              <Link key={m.id} href={`/profile/${m.user.username}`}
-                className="flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm">
-                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
-                <div className="truncate">
-                  <div className="truncate" style={colorRole ? { color: colorRole.color } : undefined}>{m.user.displayName}</div>
-                  <div className="text-xs text-muted truncate">{colorRole?.name || m.role}</div>
-                </div>
-              </Link>
+              <div key={m.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm group">
+                <Link href={`/profile/${m.user.username}`} className="flex items-center gap-2 min-w-0 flex-1">
+                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
+                  <div className="truncate">
+                    <div className="truncate" style={colorRole ? { color: colorRole.color } : undefined}>{m.user.displayName}</div>
+                    <div className="text-xs text-muted truncate">{colorRole?.name || m.role}</div>
+                  </div>
+                </Link>
+                {canKick && m.userId !== server.ownerId && m.userId !== meId && (
+                  <button onClick={() => kickMember(m.id)} title="キック"
+                    className="shrink-0 text-muted hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <UserMinus size={14} />
+                  </button>
+                )}
+              </div>
             );
           })}
         </aside>
@@ -140,35 +181,161 @@ export default function ChannelPage() {
   );
 }
 
-function ChannelGroup({ title, channels, serverId, channelId, canManage, onAdd, voice }: any) {
+function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index }: any) {
+  const rename = async () => {
+    const name = prompt("新しいカテゴリ名", category.name);
+    if (!name?.trim()) return;
+    await fetch(`/api/servers/${serverId}/categories/${category.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    onMutate();
+  };
+  const remove = async () => {
+    if (!confirm(`カテゴリ「${category.name}」を削除しますか?(中のチャンネルは未分類に戻ります)`)) return;
+    await fetch(`/api/servers/${serverId}/categories/${category.id}`, { method: "DELETE" });
+    onMutate();
+  };
+  const swapWith = async (other: any) => {
+    await Promise.all([
+      fetch(`/api/servers/${serverId}/categories/${category.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: other.position }),
+      }),
+      fetch(`/api/servers/${serverId}/categories/${other.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: category.position }),
+      }),
+    ]);
+    onMutate();
+  };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between text-xs text-muted uppercase px-2 pt-3 pb-1 group">
+        <span className="truncate">{category.name}</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {canManage && (
+            <>
+              {index > 0 && <button onClick={() => swapWith(categories[index - 1])} className="hidden group-hover:inline hover:text-primary" title="上へ"><ChevronUp size={12} /></button>}
+              {index < categories.length - 1 && <button onClick={() => swapWith(categories[index + 1])} className="hidden group-hover:inline hover:text-primary" title="下へ"><ChevronDown size={12} /></button>}
+              <button onClick={onAdd} className="hover:text-primary" title="チャンネル追加"><Plus size={14} /></button>
+              <button onClick={rename} className="hidden group-hover:inline hover:text-primary" title="名前変更"><Pencil size={11} /></button>
+              <button onClick={remove} className="hidden group-hover:inline hover:text-red-400" title="削除"><Trash2 size={11} /></button>
+            </>
+          )}
+        </div>
+      </div>
+      {channels.map((c: any, i: number) => (
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} />
+      ))}
+    </div>
+  );
+}
+
+function ChannelGroup({ title, channels, serverId, channelId, canManage, onAdd, categories, onMutate }: any) {
+  if (channels.length === 0 && title === "未分類") return null;
   return (
     <div>
       <div className="flex items-center justify-between text-xs text-muted uppercase px-2 pt-2 pb-1">
         <span>{title}</span>
         {canManage && <button onClick={onAdd} className="hover:text-primary" title="追加"><Plus size={14} /></button>}
       </div>
-      {channels.map((c: any) => (
-        <Link key={c.id} href={`/servers/${serverId}/channels/${c.id}`}
-          className={`flex items-center gap-2 px-2 py-1.5 rounded text-sm truncate
-            ${c.id === channelId ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary/60 hover:text-primary"}`}>
-          {voice ? <Volume2 size={16} /> : <Hash size={16} />} {c.name}
-        </Link>
+      {channels.map((c: any, i: number) => (
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} />
       ))}
     </div>
   );
 }
 
-function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, serverId, members }: any) {
+function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings }: any) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const voice = channel.type === "voice";
+
+  const rename = async () => {
+    const name = prompt("新しいチャンネル名", channel.name);
+    setMenuOpen(false);
+    if (!name?.trim()) return;
+    await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    onMutate();
+  };
+  const moveTo = async (categoryId: string | null) => {
+    setMenuOpen(false);
+    await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ categoryId }),
+    });
+    onMutate();
+  };
+  const remove = async () => {
+    setMenuOpen(false);
+    if (!confirm(`#${channel.name} を削除しますか?`)) return;
+    const res = await fetch(`/api/servers/${serverId}/channels/${channel.id}`, { method: "DELETE" });
+    if (res.ok) onMutate();
+  };
+  const swapWith = async (other: any) => {
+    setMenuOpen(false);
+    await Promise.all([
+      fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: other.position ?? 0 }),
+      }),
+      fetch(`/api/servers/${serverId}/channels/${other.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: channel.position ?? 0 }),
+      }),
+    ]);
+    onMutate();
+  };
+
+  return (
+    <div className="relative group">
+      <Link href={`/servers/${serverId}/channels/${channel.id}`}
+        className={`flex items-center gap-2 px-2 py-1.5 rounded text-sm truncate
+          ${channel.id === channelId ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary/60 hover:text-primary"}`}>
+        {voice ? <Volume2 size={16} className="shrink-0" /> : <Hash size={16} className="shrink-0" />}
+        <span className="truncate">{channel.name}</span>
+        {canManage && (
+          <button onClick={(e) => { e.preventDefault(); setMenuOpen((v) => !v); }}
+            className="ml-auto opacity-0 group-hover:opacity-100 hover:text-primary shrink-0">
+            <MoreVertical size={13} />
+          </button>
+        )}
+      </Link>
+      {menuOpen && (
+        <div className="absolute right-0 top-full mt-0.5 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 py-1 text-sm">
+          {index > 0 && <button onClick={() => swapWith(siblings[index - 1])} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><ChevronUp size={13} /> 上へ移動</button>}
+          {index < siblings.length - 1 && <button onClick={() => swapWith(siblings[index + 1])} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><ChevronDown size={13} /> 下へ移動</button>}
+          <button onClick={rename} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>
+          <div className="px-3 py-1 text-xs text-muted">カテゴリへ移動</div>
+          <button onClick={() => moveTo(null)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary">未分類</button>
+          {categories.map((cat: any) => (
+            <button key={cat.id} onClick={() => moveTo(cat.id)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary truncate">{cat.name}</button>
+          ))}
+          <button onClick={remove} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2"><Trash2 size={13} /> 削除</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, serverId, members, canManageMessages }: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showPinned, setShowPinned] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const colorByUserId = new Map<string, string | null>(
     (members || []).map((m: any) => [m.userId, topColorRole(m.roles)?.color || null])
+  );
+
+  const { data: searchResults } = useSWR(
+    showSearch && searchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(searchQuery)}` : null,
+    fetcher
   );
 
   useEffect(() => {
@@ -176,7 +343,6 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
     s.emit("join:channel", channelId);
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
-      // 即時反映のため、キャッシュに直接追加してから裏で再検証する(体感速度優先)
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
     };
     const onReaction = () => mutate();
@@ -185,7 +351,7 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
     return () => { s.emit("leave:channel", channelId); s.off("channel:new", onNew); s.off("channel:reaction", onReaction); };
   }, [channelId, mutate]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
@@ -217,6 +383,8 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
           });
         }
       }
+    } else if (res.status === 429) {
+      alert(data.error);
     }
   };
 
@@ -233,21 +401,60 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
     setShowEmoji(false);
   };
 
+  const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
+  const saveEdit = async () => {
+    if (!editingId) return;
+    const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
+    });
+    if (res.ok) { setEditingId(null); mutate(); }
+  };
+  const deleteMessage = async (msgId: string) => {
+    if (!confirm("このメッセージを削除しますか?")) return;
+    const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
+    if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+  };
+  const togglePin = async (m: any) => {
+    const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
+    });
+    if (res.ok) mutate();
+  };
+
+  const list = showSearch && searchQuery.trim() ? searchResults : messages;
+
   return (
     <section className="flex-1 flex flex-col bg-primary">
       <header className="border-b border-app p-3 flex items-center gap-2">
         <Hash size={20} className="text-muted" />
         <div className="font-bold">{channelName}</div>
-        <button onClick={() => setShowMembers(!showMembers)} className="ml-auto text-muted hover:text-primary" title="メンバー">
-          <Users size={18} />
-        </button>
+        <div className="ml-auto flex items-center gap-3">
+          <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary" title="ピン留めされたメッセージ">
+            <Pin size={18} />
+          </button>
+          <button onClick={() => setShowSearch((v) => !v)} className={`hover:text-primary ${showSearch ? "text-primary" : "text-muted"}`} title="検索">
+            <Search size={18} />
+          </button>
+          <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary" title="メンバー">
+            <Users size={18} />
+          </button>
+        </div>
       </header>
+      {showSearch && (
+        <div className="border-b border-app p-2 flex items-center gap-2">
+          <input autoFocus className="input flex-1" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+          <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={16} /></button>
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {messages?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
-        {messages?.map((m: any) => {
+        {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {!showSearch && list?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
+        {list?.map((m: any) => {
           const reactions = aggregateReactions(m.reactions, meId);
+          const isMine = m.user.id === meId;
+          const isEditing = editingId === m.id;
           return (
-            <div key={m.id} className="flex gap-3 hover:bg-secondary/40 p-1 rounded">
+            <div key={m.id} className="flex gap-3 hover:bg-secondary/40 p-1 rounded group relative">
               <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
               <div className="flex-1 min-w-0">
                 <div className="flex items-baseline gap-2">
@@ -256,8 +463,19 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
                     {m.user.displayName}
                   </Link>
                   <span className="text-xs text-muted">{timeAgo(m.createdAt)}</span>
+                  {m.editedAt && <span className="text-xs text-muted">(編集済み)</span>}
+                  {m.pinned && <Pin size={11} className="text-muted" />}
                 </div>
-                <MentionText content={m.content} />
+                {isEditing ? (
+                  <div className="flex gap-2 mt-1">
+                    <input className="input flex-1" value={editText} onChange={(e) => setEditText(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
+                    <button className="btn text-sm" onClick={saveEdit}>保存</button>
+                    <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
+                  </div>
+                ) : (
+                  <MentionText content={m.content} />
+                )}
                 {m.images?.length > 0 && (
                   <div className="flex gap-1 flex-wrap mt-1">
                     {m.images.map((img: string, i: number) => (
@@ -267,6 +485,13 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
                 )}
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
               </div>
+              {!isEditing && (isMine || canManageMessages) && (
+                <div className="absolute top-1 right-1 hidden group-hover:flex items-center gap-1 bg-secondary border border-app rounded shadow px-1">
+                  <button onClick={() => togglePin(m)} className="p-1 text-muted hover:text-primary" title={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={13} /></button>
+                  {isMine && <button onClick={() => startEdit(m)} className="p-1 text-muted hover:text-primary" title="編集"><Pencil size={13} /></button>}
+                  <button onClick={() => deleteMessage(m.id)} className="p-1 text-muted hover:text-red-400" title="削除"><Trash2 size={13} /></button>
+                </div>
+              )}
             </div>
           );
         })}
@@ -291,7 +516,34 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
           <button className="btn" onClick={send}><Send size={16} /></button>
         </div>
       </div>
+      {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}
     </section>
+  );
+}
+
+function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClose: () => void }) {
+  const { data: pinned } = useSWR(`/api/channels/${channelId}/messages/pinned`, fetcher);
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
+      <div className="card w-[420px] max-h-[70vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-bold flex items-center gap-2"><Pin size={16} /> ピン留めされたメッセージ</h3>
+          <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
+        </div>
+        <div className="overflow-y-auto flex-1 space-y-3">
+          {pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
+          {pinned?.map((m: any) => (
+            <div key={m.id} className="flex gap-2">
+              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
+              <div className="min-w-0">
+                <div className="text-sm font-medium">{m.user.displayName} <span className="text-xs text-muted font-normal">{timeAgo(m.createdAt)}</span></div>
+                <div className="text-sm break-words">{m.content}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -316,7 +568,7 @@ function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => 
 }
 
 function VoiceChannelPanel({ channelId, channelName, meId, meName }: any) {
-  const { joined, localStream, peers, videoEnabled, audioEnabled, join, leave, toggleVideo, toggleAudio } = useVoiceChannel();
+  const { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare } = useVoiceChannel();
   const localVideoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
@@ -338,12 +590,14 @@ function VoiceChannelPanel({ channelId, channelName, meId, meName }: any) {
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
           {joined && (
             <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
-              {videoEnabled ? (
+              {videoEnabled || screenSharing ? (
                 <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
               ) : (
                 <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold">{meName?.[0]?.toUpperCase()}</div>
               )}
-              <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded">{meName} (あなた)</span>
+              <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
+                {screenSharing && <ScreenShare size={11} />} {meName} (あなた)
+              </span>
               {!audioEnabled && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
             </div>
           )}
@@ -377,6 +631,9 @@ function VoiceChannelPanel({ channelId, channelName, meId, meName }: any) {
             <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`}>
               {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
             </button>
+            <button onClick={toggleScreenShare} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有">
+              {screenSharing ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
+            </button>
             <button onClick={leave} className="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600">
               <PhoneOff size={18} />
             </button>
@@ -397,7 +654,10 @@ function PeerTile({ peer }: { peer: any }) {
       ) : (
         <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold">{peer.name?.[0]?.toUpperCase()}</div>
       )}
-      <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded">{peer.name}</span>
+      <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
+        {peer.screenSharing && <ScreenShare size={11} />} {peer.name}
+      </span>
+      {peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
     </div>
   );
 }

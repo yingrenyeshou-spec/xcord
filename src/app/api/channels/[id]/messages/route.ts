@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
+import { isRateLimited } from "@/lib/rateLimit";
+import { filterNotifiable } from "@/lib/notifyPrefs";
 
 // このチャンネルが属するサーバーのメンバーかどうかを確認
 async function ensureMember(channelId: string, userId: string) {
@@ -14,17 +16,20 @@ async function ensureMember(channelId: string, userId: string) {
   return { ok: !!member, serverId: channel.serverId };
 }
 
-// メッセージ履歴取得
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+// メッセージ履歴取得(?q=キーワード でチャンネル内検索)
+export async function GET(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const access = await ensureMember(params.id, session.user.id);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
 
+  const { searchParams } = new URL(req.url);
+  const q = searchParams.get("q")?.trim();
+
   const messages = await prisma.channelMessage.findMany({
-    where: { channelId: params.id },
-    orderBy: { createdAt: "asc" },
-    take: 200,
+    where: { channelId: params.id, ...(q ? { content: { contains: q, mode: "insensitive" } } : {}) },
+    orderBy: { createdAt: q ? "desc" : "asc" },
+    take: q ? 50 : 200,
     include: {
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       reactions: { select: { userId: true, emoji: true } },
@@ -39,6 +44,11 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const access = await ensureMember(params.id, session.user.id);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+
+  // スパム対策: 10秒間に8件まで
+  if (isRateLimited(`channel-msg:${session.user.id}`, 8, 10_000)) {
+    return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
+  }
 
   const body = await req.json();
   const content = String(body.content || "").slice(0, 2000);
@@ -66,7 +76,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   let mentionedTargets: { id: string }[] = [];
   if (mentioned.length > 0) {
     const users = await prisma.user.findMany({ where: { username: { in: mentioned } }, select: { id: true } });
-    mentionedTargets = users.filter((u) => u.id !== session.user.id);
+    const candidateIds = users.filter((u) => u.id !== session.user.id).map((u) => u.id);
+    const notifiableIds = await filterNotifiable(candidateIds, "mention");
+    mentionedTargets = notifiableIds.map((id) => ({ id }));
     if (mentionedTargets.length > 0) {
       await prisma.notification.createMany({
         data: mentionedTargets.map((u) => ({

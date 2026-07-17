@@ -13,6 +13,8 @@ export interface VoicePeer {
   userId: string;
   name: string;
   video: boolean;
+  audio?: boolean;
+  screenSharing?: boolean;
   stream?: MediaStream;
 }
 
@@ -22,10 +24,13 @@ export function useVoiceChannel() {
   const [peers, setPeers] = useState<VoicePeer[]>([]);
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
+  const [screenSharing, setScreenSharing] = useState(false);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const channelIdRef = useRef<string | null>(null);
   const userIdRef = useRef<string | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
 
   const cleanup = useCallback(() => {
     pcsRef.current.forEach((pc) => pc.close());
@@ -108,6 +113,9 @@ export function useVoiceChannel() {
     if (channelIdRef.current) s.emit("voice:leave", { channelId: channelIdRef.current });
     s.off("voice:state"); s.off("voice:peer-joined"); s.off("voice:signal"); s.off("voice:peer-left");
     localStream?.getTracks().forEach((t) => t.stop());
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    setScreenSharing(false);
     localStreamRef.current = null;
     setLocalStream(null);
     cleanup();
@@ -150,10 +158,58 @@ export function useVoiceChannel() {
   const toggleAudio = useCallback(() => {
     if (!localStream) return;
     const track = localStream.getAudioTracks()[0];
-    if (track) { track.enabled = !track.enabled; setAudioEnabled(track.enabled); }
+    if (track) {
+      track.enabled = !track.enabled;
+      setAudioEnabled(track.enabled);
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: track.enabled });
+    }
   }, [localStream]);
+
+  // 画面共有: getDisplayMediaで取得したトラックに、送信中の映像トラックを差し替える(replaceTrack)
+  const stopScreenShare = useCallback(async () => {
+    const channelId = channelIdRef.current;
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    const camTrack = cameraTrackRef.current;
+    for (const pc of pcsRef.current.values()) {
+      const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+      await sender?.replaceTrack(camTrack || null);
+    }
+    setScreenSharing(false);
+    if (channelId) getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: false });
+  }, []);
+
+  const toggleScreenShare = useCallback(async () => {
+    const channelId = channelIdRef.current;
+    if (!channelId) return;
+
+    if (screenTrackRef.current) {
+      await stopScreenShare();
+      return;
+    }
+
+    try {
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const screenTrack = display.getVideoTracks()[0];
+      screenTrackRef.current = screenTrack;
+      // 現在のカメラ映像トラックを覚えておく(共有終了時に戻すため)
+      cameraTrackRef.current = localStreamRef.current?.getVideoTracks()[0] || cameraTrackRef.current;
+
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender) await sender.replaceTrack(screenTrack);
+        else pc.addTrack(screenTrack);
+      }
+      // ブラウザ標準の「共有を停止」ボタンが押された場合にも追従する
+      screenTrack.onended = () => { stopScreenShare(); };
+      setScreenSharing(true);
+      getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: true });
+    } catch {
+      // 共有がキャンセルされた場合は何もしない
+    }
+  }, [stopScreenShare]);
 
   useEffect(() => () => { localStream?.getTracks().forEach((t) => t.stop()); }, []); // eslint-disable-line
 
-  return { joined, localStream, peers, videoEnabled, audioEnabled, join, leave, toggleVideo, toggleAudio };
+  return { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare };
 }

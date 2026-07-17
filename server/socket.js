@@ -52,6 +52,17 @@ io.on("connection", (socket) => {
   // 投稿タイムライン(グローバル)
   socket.on("join:timeline", () => socket.join("timeline"));
 
+  // グループDMルーム
+  socket.on("join:group", (conversationId) => {
+    if (conversationId) socket.join(`group:${conversationId}`);
+  });
+  socket.on("leave:group", (conversationId) => {
+    if (conversationId) socket.leave(`group:${conversationId}`);
+  });
+  socket.on("group:send", ({ conversationId, message }) => {
+    io.to(`group:${conversationId}`).emit("group:new", { conversationId, message });
+  });
+
   // クライアントからのイベント中継
   socket.on("post:new", (data) => io.to("timeline").emit("post:new", data));
   socket.on("post:like", (data) => io.to("timeline").emit("post:like", data));
@@ -120,8 +131,8 @@ io.on("connection", (socket) => {
     socket.join(`voice:${channelId}`);
     socket.data.voiceChannelId = channelId;
     if (!voiceRooms.has(channelId)) voiceRooms.set(channelId, new Map());
-    voiceRooms.get(channelId).set(socket.id, { socketId: socket.id, userId, name, video: !!video });
-    socket.to(`voice:${channelId}`).emit("voice:peer-joined", { socketId: socket.id, userId, name, video: !!video });
+    voiceRooms.get(channelId).set(socket.id, { socketId: socket.id, userId, name, video: !!video, audio: true, screenSharing: false });
+    socket.to(`voice:${channelId}`).emit("voice:peer-joined", { socketId: socket.id, userId, name, video: !!video, audio: true, screenSharing: false });
     broadcastVoiceState(channelId);
   });
   socket.on("voice:signal", ({ channelId, targetSocketId, signal, userId }) => {
@@ -130,6 +141,14 @@ io.on("connection", (socket) => {
   socket.on("voice:toggle-video", ({ channelId, video }) => {
     const room = voiceRooms.get(channelId);
     if (room?.has(socket.id)) { room.get(socket.id).video = !!video; broadcastVoiceState(channelId); }
+  });
+  socket.on("voice:toggle-audio", ({ channelId, audio }) => {
+    const room = voiceRooms.get(channelId);
+    if (room?.has(socket.id)) { room.get(socket.id).audio = !!audio; broadcastVoiceState(channelId); }
+  });
+  socket.on("voice:toggle-screenshare", ({ channelId, screenSharing }) => {
+    const room = voiceRooms.get(channelId);
+    if (room?.has(socket.id)) { room.get(socket.id).screenSharing = !!screenSharing; broadcastVoiceState(channelId); }
   });
   socket.on("voice:leave", ({ channelId }) => {
     socket.leave(`voice:${channelId}`);

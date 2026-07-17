@@ -1,14 +1,15 @@
 "use client";
 import { useState } from "react";
 import useSWR from "swr";
-import { X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock } from "lucide-react";
+import { X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { SERVER_PERMISSIONS } from "@/lib/permissions";
+import Avatar from "./Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function ServerSettingsModal({ server, onClose, onSaved }: { server: any; onClose: () => void; onSaved?: () => void }) {
-  const [tab, setTab] = useState<"general" | "emoji" | "roles">("general");
+  const [tab, setTab] = useState<"general" | "emoji" | "roles" | "members">("general");
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
@@ -17,15 +18,17 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
           <h3 className="font-bold flex items-center gap-2"><SettingsIcon size={18} /> サーバー設定</h3>
           <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
         </div>
-        <div className="flex gap-1 border-b border-app mb-3">
+        <div className="flex gap-1 border-b border-app mb-3 flex-wrap">
           <TabBtn active={tab === "general"} onClick={() => setTab("general")} icon={<SettingsIcon size={14} />}>一般</TabBtn>
           <TabBtn active={tab === "emoji"} onClick={() => setTab("emoji")} icon={<Smile size={14} />}>絵文字</TabBtn>
           <TabBtn active={tab === "roles"} onClick={() => setTab("roles")} icon={<Shield size={14} />}>ロール</TabBtn>
+          <TabBtn active={tab === "members"} onClick={() => setTab("members")} icon={<Users size={14} />}>メンバー/BAN</TabBtn>
         </div>
         <div className="overflow-y-auto flex-1 -mx-1 px-1">
           {tab === "general" && <GeneralTab server={server} onSaved={onSaved} />}
           {tab === "emoji" && <EmojiTab serverId={server.id} />}
           {tab === "roles" && <RolesTab server={server} onSaved={onSaved} />}
+          {tab === "members" && <MembersTab server={server} onSaved={onSaved} />}
         </div>
       </div>
     </div>
@@ -297,6 +300,96 @@ function RoleEditor({ serverId, role, onCancel, onSaved }: { serverId: string; r
   );
 }
 
+function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
+  const [subTab, setSubTab] = useState<"members" | "bans">("members");
+  const { data: bans, mutate: mutateBans } = useSWR(`/api/servers/${server.id}/bans`, fetcher);
+  const [banTarget, setBanTarget] = useState<any | null>(null);
+
+  const kick = async (memberId: string) => {
+    if (!confirm("このメンバーをキックしますか?(再参加は可能です)")) return;
+    const res = await fetch(`/api/servers/${server.id}/members/${memberId}`, { method: "DELETE" });
+    if (res.ok) onSaved?.();
+  };
+
+  const unban = async (banId: string) => {
+    const res = await fetch(`/api/servers/${server.id}/bans/${banId}`, { method: "DELETE" });
+    if (res.ok) mutateBans();
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2 text-sm">
+        <button onClick={() => setSubTab("members")} className={`px-2 py-1 rounded ${subTab === "members" ? "accent-bg text-white" : "text-muted hover:bg-tertiary"}`}>メンバー</button>
+        <button onClick={() => setSubTab("bans")} className={`px-2 py-1 rounded ${subTab === "bans" ? "accent-bg text-white" : "text-muted hover:bg-tertiary"}`}>BAN一覧</button>
+      </div>
+
+      {subTab === "members" && (
+        <div className="space-y-1.5 max-h-72 overflow-y-auto">
+          {server.members?.map((m: any) => (
+            <div key={m.id} className="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-tertiary/40">
+              <div className="flex items-center gap-2 min-w-0">
+                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
+                <span className="truncate text-sm">{m.user.displayName}</span>
+              </div>
+              {m.userId !== server.ownerId && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button onClick={() => kick(m.id)} className="text-xs text-muted hover:text-yellow-400">キック</button>
+                  <button onClick={() => setBanTarget(m)} className="text-xs text-muted hover:text-red-400 flex items-center gap-1"><Ban size={12} /> BAN</button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {subTab === "bans" && (
+        <div className="space-y-1.5 max-h-72 overflow-y-auto">
+          {bans?.length === 0 && <div className="text-sm text-muted">BANされたユーザーはいません</div>}
+          {bans?.map((b: any) => (
+            <div key={b.id} className="flex items-center justify-between gap-2 p-1.5 rounded bg-tertiary/40">
+              <div className="min-w-0">
+                <div className="text-sm truncate">{b.user.displayName}</div>
+                {b.reason && <div className="text-xs text-muted truncate">理由: {b.reason}</div>}
+              </div>
+              <button onClick={() => unban(b.id)} className="text-xs text-muted hover:text-primary shrink-0">解除</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {banTarget && (
+        <BanConfirmModal
+          member={banTarget}
+          onCancel={() => setBanTarget(null)}
+          onConfirm={async (reason) => {
+            const res = await fetch(`/api/servers/${server.id}/bans`, {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ memberId: banTarget.id, reason }),
+            });
+            if (res.ok) { setBanTarget(null); mutateBans(); onSaved?.(); }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function BanConfirmModal({ member, onCancel, onConfirm }: { member: any; onCancel: () => void; onConfirm: (reason: string) => void }) {
+  const [reason, setReason] = useState("");
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60]" onClick={onCancel}>
+      <div className="card w-80" onClick={(e) => e.stopPropagation()}>
+        <h4 className="font-bold mb-2">{member.user.displayName} さんをBANしますか?</h4>
+        <p className="text-xs text-muted mb-2">再参加・招待リンクの利用ができなくなります。</p>
+        <input className="input mb-3" placeholder="理由(任意)" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} />
+        <div className="flex gap-2 justify-end">
+          <button className="btn-ghost" onClick={onCancel}>キャンセル</button>
+          <button className="btn bg-red-500 hover:bg-red-600" onClick={() => onConfirm(reason)}>BANする</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 function MemberRoleAssign({ server, roles, onChanged }: { server: any; roles: any[]; onChanged: () => void }) {
   const toggle = async (memberId: string, roleId: string, has: boolean) => {
     if (has) {

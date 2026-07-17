@@ -16,6 +16,12 @@ export async function POST(_: Request, { params }: { params: { id: string } }) {
     where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
   });
   if (existing) return NextResponse.json({ ok: true, already: true });
+
+  const banned = await prisma.serverBan.findUnique({
+    where: { serverId_userId: { serverId: params.id, userId: session.user.id } },
+  });
+  if (banned) return NextResponse.json({ error: "このサーバーへの参加が制限されています" }, { status: 403 });
+
   if (!server.isPublic) {
     return NextResponse.json({ error: "このサーバーへの参加には招待リンクが必要です" }, { status: 403 });
   }

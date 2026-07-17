@@ -47,6 +47,13 @@ export async function POST(_: Request, { params }: { params: { code: string } })
     return NextResponse.json({ error: "招待リンクが無効か、有効期限が切れています" }, { status: 404 });
   }
 
+  const banned = await prisma.serverBan.findUnique({
+    where: { serverId_userId: { serverId: server.id, userId: session.user.id } },
+  });
+  if (banned) {
+    return NextResponse.json({ error: "このサーバーへの参加が制限されています" }, { status: 403 });
+  }
+
   await prisma.serverMember.upsert({
     where: {
       userId_serverId: {

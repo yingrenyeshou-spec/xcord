@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { shouldNotify } from "@/lib/notifyPrefs";
 
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
@@ -22,7 +23,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     await prisma.postReaction.create({ data: { userId, postId, emoji } });
     reacted = true;
     const post = await prisma.post.findUnique({ where: { id: postId } });
-    if (post && post.authorId !== userId) {
+    if (post && post.authorId !== userId && (await shouldNotify(post.authorId, "reaction"))) {
       await prisma.notification.create({
         data: { type: "reaction", recipientId: post.authorId, actorId: userId, entityId: postId },
       });
