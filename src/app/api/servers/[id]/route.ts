@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { hasServerPermission } from "@/lib/permissions";
 
 export async function GET(_: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
@@ -31,7 +32,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   return NextResponse.json({ ...server, members: shapedMembers });
 }
 
-// サーバー設定の変更(名前・アイコン・説明・公開設定。オーナーのみ)
+// サーバー設定の変更(名前・アイコン・説明・公開設定。オーナー、またはMANAGE_SERVER権限を持つメンバー)
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -39,7 +40,14 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (server.ownerId !== session.user.id) {
-    return NextResponse.json({ error: "設定を変更できるのはサーバーを作成した本人のみです" }, { status: 403 });
+    const member = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+      include: { roles: { include: { role: true } } },
+    });
+    const roles = member?.roles.map((r) => r.role) || [];
+    if (!hasServerPermission("MANAGE_SERVER", { isOwner: false, roles })) {
+      return NextResponse.json({ error: "設定を変更する権限がありません" }, { status: 403 });
+    }
   }
 
   const body = await req.json();

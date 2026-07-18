@@ -24,7 +24,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
       <UiModeApplier uiMode={uiMode} theme={me?.theme} accentColor={me?.accentColor} />
       {uiMode !== "x" && <ServerRail />}
       <SidebarNav uiMode={uiMode} />
-      <main className="flex-1 overflow-hidden flex flex-col">{children}</main>
+      <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0">{children}</main>
       <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} />
       <GlobalCallManager />
       <DiscordToast />

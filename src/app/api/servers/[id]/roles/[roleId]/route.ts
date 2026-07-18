@@ -2,23 +2,42 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { SERVER_PERMISSIONS } from "@/lib/permissions";
+import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
 
-async function ensureOwner(serverId: string, userId: string) {
+// オーナー、またはMANAGE_ROLES権限を持ち、かつ対象ロールより自分の最高ロールが上位のメンバーのみ許可
+async function ensureCanManageRole(serverId: string, roleId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
   if (!server) return { ok: false as const, status: 404, error: "見つかりません" };
-  if (server.ownerId !== userId) {
-    return { ok: false as const, status: 403, error: "ロールを編集できるのはサーバーを作成した本人のみです" };
+
+  const targetRole = await prisma.role.findUnique({ where: { id: roleId } });
+  if (!targetRole || targetRole.serverId !== serverId) {
+    return { ok: false as const, status: 404, error: "ロールが見つかりません" };
   }
-  return { ok: true as const };
+
+  if (server.ownerId === userId) {
+    return { ok: true as const, isOwner: true as const, myRoles: [] as any[] };
+  }
+
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId, serverId } },
+    include: { roles: { include: { role: true } } },
+  });
+  const myRoles = member?.roles.map((r) => r.role) || [];
+  if (!hasServerPermission("MANAGE_ROLES", { isOwner: false, roles: myRoles })) {
+    return { ok: false as const, status: 403, error: "ロールを編集できるのはオーナーまたはロール管理権限を持つメンバーのみです" };
+  }
+  if (targetRole.position >= topRolePosition(myRoles)) {
+    return { ok: false as const, status: 403, error: "自分より上位、または同じ順位のロールは編集できません" };
+  }
+  return { ok: true as const, isOwner: false as const, myRoles };
 }
 
 export async function PATCH(req: Request, { params }: { params: { id: string; roleId: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const check = await ensureOwner(params.id, session.user.id);
+  const check = await ensureCanManageRole(params.id, params.roleId, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   const body = await req.json();
@@ -32,7 +51,13 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ro
     data.color = body.color;
   }
   if (Array.isArray(body.permissions)) {
-    data.permissions = body.permissions.filter((p: string) => ALLOWED_PERMS.has(p as any));
+    let permissions = body.permissions.filter((p: string) => ALLOWED_PERMS.has(p as any));
+    // オーナー以外は、自分が持たない権限を付与できない(権限昇格の防止)
+    if (!check.isOwner) {
+      const myPerms = effectivePermissions({ isOwner: false, roles: check.myRoles });
+      permissions = permissions.filter((p: string) => myPerms.has(p));
+    }
+    data.permissions = permissions;
   }
 
   const role = await prisma.role.update({ where: { id: params.roleId }, data });
@@ -42,7 +67,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ro
 export async function DELETE(_: Request, { params }: { params: { id: string; roleId: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const check = await ensureOwner(params.id, session.user.id);
+  const check = await ensureCanManageRole(params.id, params.roleId, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   await prisma.role.delete({ where: { id: params.roleId } });

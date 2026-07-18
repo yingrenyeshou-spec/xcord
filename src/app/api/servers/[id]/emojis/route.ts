@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { hasServerPermission } from "@/lib/permissions";
 
 const MAX_EMOJI_PER_SERVER = 30;
 const NAME_RE = /^[a-zA-Z0-9_]{2,20}$/;
@@ -9,6 +10,23 @@ const NAME_RE = /^[a-zA-Z0-9_]{2,20}$/;
 async function ensureMember(serverId: string, userId: string) {
   const member = await prisma.serverMember.findUnique({ where: { userId_serverId: { userId, serverId } } });
   return !!member;
+}
+
+// オーナー、またはMANAGE_EMOJIS権限を持つメンバーのみ許可
+async function ensureCanManageEmojis(serverId: string, userId: string) {
+  const server = await prisma.server.findUnique({ where: { id: serverId } });
+  if (!server) return { ok: false as const, status: 404, error: "見つかりません" };
+  if (server.ownerId === userId) return { ok: true as const };
+
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId, serverId } },
+    include: { roles: { include: { role: true } } },
+  });
+  const roles = member?.roles.map((r) => r.role) || [];
+  if (!hasServerPermission("MANAGE_EMOJIS", { isOwner: false, roles })) {
+    return { ok: false as const, status: 403, error: "絵文字を管理する権限がありません" };
+  }
+  return { ok: true as const };
 }
 
 export async function GET(_: Request, { params }: { params: { id: string } }) {
@@ -21,16 +39,13 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   return NextResponse.json(emojis);
 }
 
-// 絵文字の追加(サーバーを作成した本人のみ、1サーバー最大30個)
+// 絵文字の追加(オーナー、またはMANAGE_EMOJIS権限を持つメンバー。1サーバー最大30個)
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const server = await prisma.server.findUnique({ where: { id: params.id } });
-  if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  if (server.ownerId !== session.user.id) {
-    return NextResponse.json({ error: "絵文字を追加できるのはサーバーを作成した本人のみです" }, { status: 403 });
-  }
+  const check = await ensureCanManageEmojis(params.id, session.user.id);
+  if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   const body = await req.json();
   const name = String(body.name || "").trim().toLowerCase();

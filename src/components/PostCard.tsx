@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatCount } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
@@ -38,6 +38,7 @@ export default function PostCard({
   const [justLiked, setJustLiked] = useState(false);
   const [showRepostMenu, setShowRepostMenu] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteLoading, setQuoteLoading] = useState(false);
@@ -166,7 +167,7 @@ export default function PostCard({
 
   return (
     <>
-      <article className={`post-enter border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone}`} style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}>
+      <article className={`post-enter post-shell border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone}`} style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}>
         {post.repostedBy && (
           <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
             <Repeat2 size={14} /> {post.repostedBy.displayName}さんがリポスト
@@ -189,7 +190,7 @@ export default function PostCard({
             </div>
           </Link>
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 text-sm flex-wrap">
+            <div className="post-meta flex items-center gap-2 text-sm flex-wrap">
               <Link href={`/profile/${post.author.username}`} className="font-bold hover:underline inline-flex items-center gap-1.5">
                 {post.author.displayName}
                 <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={15} />
@@ -197,21 +198,34 @@ export default function PostCard({
               <span className="text-muted">@{post.author.username}</span>
               <span className="text-muted">·</span>
               <span className="text-muted">{timeAgo(post.createdAt)}</span>
-              {isMine && onTogglePin && (
-                <button
-                  onClick={onTogglePin}
-                  disabled={pinDisabled}
-                  className={`icon-action ml-auto ${pinned ? "text-[var(--accent)]" : "text-muted hover:text-[var(--accent)]"}`}
-                  style={{ "--hover-bg": "rgba(88,101,242,.12)" } as React.CSSProperties}
-                  title={pinned ? "ピン留めを解除" : "プロフィールに固定"}
-                >
-                  <Pin size={16} fill={pinned ? "currentColor" : "none"} />
-                </button>
-              )}
               {isMine && (
-                <button onClick={del} className={`icon-action ${onTogglePin ? "" : "ml-auto"} text-muted hover:text-red-400`} style={{ "--hover-bg": "rgba(239,68,68,.12)" } as React.CSSProperties} title="削除">
-                  <Trash2 size={16} />
-                </button>
+                <div className="relative ml-auto">
+                  <button
+                    onClick={() => { setShowMoreMenu((v) => !v); setShowRepostMenu(false); setShowShareMenu(false); }}
+                    className="icon-action icon-action-round text-muted hover:text-primary"
+                    style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}
+                    title="その他"
+                  >
+                    <MoreHorizontal size={16} />
+                  </button>
+                  {showMoreMenu && (
+                    <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden">
+                      {onTogglePin && (
+                        <button
+                          onClick={() => { onTogglePin(); setShowMoreMenu(false); }}
+                          disabled={pinDisabled}
+                          className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 disabled:opacity-50"
+                        >
+                          <Pin size={15} fill={pinned ? "currentColor" : "none"} className={pinned ? "text-[var(--accent)]" : ""} />
+                          {pinned ? "ピン留めを解除" : "プロフィールに固定"}
+                        </button>
+                      )}
+                      <button onClick={() => { setShowMoreMenu(false); del(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
+                        <Trash2 size={15} /> 削除
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
             <div className="mt-1">
@@ -239,9 +253,9 @@ export default function PostCard({
               </div>
             )}
             {images.length > 0 && <PostImages images={images} />}
-            <div className="flex items-center gap-1 mt-3 text-muted text-sm">
+            <div className="post-actions mt-3 text-muted text-sm">
               {linkToThread ? (
-                <Link href={`/post/${post.id}`} className="icon-action hover:text-blue-400" style={{ "--hover-bg": "rgba(96,165,250,.12)" } as React.CSSProperties}>
+                <Link href={`/post/${post.id}`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
                   <MessageCircle size={18} /> <span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>
                 </Link>
               ) : (
@@ -250,7 +264,7 @@ export default function PostCard({
                 </span>
               )}
               <div className="relative">
-                <button onClick={() => { setShowRepostMenu((v) => !v); setShowShareMenu(false); }} className={`icon-action hover:text-green-400 ${reposted ? "text-green-400" : ""}`} style={{ "--hover-bg": "rgba(74,222,128,.12)" } as React.CSSProperties}>
+                <button onClick={() => { setShowRepostMenu((v) => !v); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
                   <Repeat2 size={18} />
                   <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
                 </button>
@@ -260,12 +274,12 @@ export default function PostCard({
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
                     <button onClick={() => { setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
-                      <Quote size={15} /> 引用リツイート
+                      <Quote size={15} /> 引用リポスト
                     </button>
                   </div>
                 )}
               </div>
-              <button onClick={toggleLike} className={`like-btn icon-action hover:text-rose-400 ${isLiked ? "text-rose-500" : ""} ${justLiked ? "just-liked" : ""}`} style={{ "--hover-bg": "rgba(244,63,94,.12)", "--like-color": "#f43f5e" } as React.CSSProperties}>
+              <button onClick={toggleLike} className={`like-btn icon-action hover:text-[var(--action-like)] ${isLiked ? "text-[var(--action-like)]" : ""} ${justLiked ? "just-liked" : ""}`} style={{ "--hover-bg": "var(--action-like-bg)", "--like-color": "var(--action-like)" } as React.CSSProperties}>
                 <span className="relative inline-flex items-center justify-center">
                   <Heart size={18} className="like-icon" fill={isLiked ? "currentColor" : "none"} />
                   <span className="burst-ring" />
@@ -276,8 +290,8 @@ export default function PostCard({
                 </span>
                 <span key={likeCount} className="count-bump tabular-nums">{formatCount(likeCount)}</span>
               </button>
-              <div className="relative ml-auto">
-                <button onClick={() => { setShowShareMenu((v) => !v); setShowRepostMenu(false); }} className="icon-action hover:text-blue-400" style={{ "--hover-bg": "rgba(96,165,250,.12)" } as React.CSSProperties} title="共有">
+              <div className="relative">
+                <button onClick={() => { setShowShareMenu((v) => !v); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
                   {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
                 </button>
                 {showShareMenu && (

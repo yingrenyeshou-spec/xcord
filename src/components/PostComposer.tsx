@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { Send } from "lucide-react";
+import { ImagePlus, Send } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import ImageUploadButton from "./ImageUploadButton";
 import MentionInput from "./MentionInput";
@@ -21,32 +21,39 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
     const data = await res.json();
     setLoading(false);
     if (res.ok) {
-      setContent(""); setImages([]);
+      setContent("");
+      setImages([]);
       onPosted({ ...data, liked: false, reposted: false });
       getSocket().emit("post:new", data);
     }
   };
 
   return (
-    <div className="border-b border-app p-4">
+    <div className="composer-shell border-b border-app px-4 py-3">
       <MentionInput
         multiline
-        rows={3}
-        className="input min-h-[80px] resize-none"
-        placeholder="いま何してる?"
+        rows={4}
+        className="input min-h-[104px] resize-none text-[17px] leading-7"
+        placeholder="いまどうしてる？"
         value={content}
         onChange={setContent}
         maxLength={500}
         onSubmit={submit}
       />
-      <div className="mt-2">
-        <ImageUploadButton images={images} setImages={setImages} />
-      </div>
-      <div className="flex items-center justify-between mt-2">
-        <span className="text-xs text-muted">{content.length}/500</span>
-        <button onClick={submit} disabled={loading || (!content.trim() && images.length === 0)} className="btn flex items-center gap-1">
-          <Send size={14} /> 投稿
-        </button>
+      <div className="mt-3 flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-2 text-muted">
+          <div className="inline-flex items-center gap-2 rounded-full border border-app px-3 py-1.5">
+            <ImagePlus size={16} />
+            <span className="text-sm">画像</span>
+          </div>
+          <ImageUploadButton images={images} setImages={setImages} />
+        </div>
+        <div className="flex items-center gap-3 ml-auto">
+          <span className="text-xs text-muted tabular-nums">{content.length}/500</span>
+          <button onClick={submit} disabled={loading || (!content.trim() && images.length === 0)} className="btn flex items-center gap-1.5 min-w-[92px] justify-center">
+            <Send size={14} /> {loading ? "送信中" : "投稿"}
+          </button>
+        </div>
       </div>
     </div>
   );

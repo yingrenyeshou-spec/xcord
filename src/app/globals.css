@@ -9,6 +9,16 @@
   --text-primary: #F2F3F5;
   --text-muted: #949BA4;
   --accent: #5865F2;
+
+  /* 投稿カードのアクション色(デフォルト/ハイブリッド時) */
+  --action-reply: #60a5fa;
+  --action-reply-bg: rgba(96,165,250,.1);
+  --action-repost: #4ade80;
+  --action-repost-bg: rgba(74,222,128,.1);
+  --action-like: #f43f5e;
+  --action-like-bg: rgba(244,63,94,.1);
+  --action-share: #60a5fa;
+  --action-share-bg: rgba(96,165,250,.1);
 }
 
 html,
@@ -117,7 +127,7 @@ html.rose {
 }
 @keyframes fadeSlideUp {
   from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
+  to   { opacity: 1; transform: none; }
 }
 @keyframes scaleIn {
   from { opacity: 0; transform: scale(.92); }
@@ -216,6 +226,13 @@ html.rose {
 .icon-action:hover { background-color: var(--hover-bg, rgba(255,255,255,.08)); }
 .icon-action:active { transform: scale(.92); }
 
+/* アイコンのみのボタン(テキストや件数を伴わないもの)は上下左右のパディングを
+   揃えて正円のホバー範囲にする。件数付き(返信/RT/いいね)はピル型のままでよい */
+.icon-action-round {
+  padding: 8px;
+  margin: -8px;
+}
+
 .hover-lift { transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease; }
 .hover-lift:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,0,0,.24); }
 
@@ -245,6 +262,51 @@ html[data-ui-mode="x"] {
   --text-primary: #e7e9ea;
   --text-muted: #71767b;
   --accent: #1d9bf0;
+
+  /* X本家の投稿アクション配色(返信=青/RT=緑/いいね=ピンク/共有=青) */
+  --action-reply: #1d9bf0;
+  --action-reply-bg: rgba(29,155,240,.1);
+  --action-repost: #00ba7c;
+  --action-repost-bg: rgba(0,186,124,.1);
+  --action-like: #f91880;
+  --action-like-bg: rgba(249,24,128,.1);
+  --action-share: #1d9bf0;
+  --action-share-bg: rgba(29,155,240,.1);
+}
+
+/* Xの"Chirp"に寄せたフォントサイズ/太さ。本文15px・行高20px、表示名は太字、
+   数値は tabular-nums で桁が動いても揺れないようにする */
+html[data-ui-mode="x"] {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  letter-spacing: -0.01em;
+}
+html[data-ui-mode="x"] .post-shell .mt-1 { font-size: 15px; line-height: 20px; }
+html[data-ui-mode="x"] .post-meta { font-size: 15px; line-height: 20px; }
+html[data-ui-mode="x"] .post-meta a:first-child { font-weight: 700; font-size: 15px; }
+html[data-ui-mode="x"] .post-meta .text-muted { font-weight: 400; }
+html[data-ui-mode="x"] .post-actions .tabular-nums { font-size: 13px; font-weight: 400; }
+
+/* サイドナビ: Xは項目が20px前後の太字ラベル */
+html[data-ui-mode="x"] .nav-item {
+  gap: 20px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+html[data-ui-mode="x"] .sidebar-brand { font-weight: 900; }
+
+/* プロフィールのピルボタンは高さ36pxで統一(Xの実寸に近い) */
+html[data-ui-mode="x"] .profile-top-actions .btn,
+html[data-ui-mode="x"] .profile-top-actions .btn-ghost,
+html[data-ui-mode="x"] .profile-top-actions a {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-weight: 700;
+  font-size: 15px;
+}
+html[data-ui-mode="x"] .profile-top-actions {
+  padding-top: 12px;
 }
 html[data-ui-mode="x"] .sidebar-shell {
   background: var(--bg-primary);
@@ -280,3 +342,248 @@ html[data-ui-mode="x"] .input {
 html[data-ui-mode="x"] textarea.input {
   border-radius: 20px;
 }
+
+.mobile-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 45;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-top: 1px solid rgba(255,255,255,.08);
+  background: rgba(0,0,0,.92);
+  backdrop-filter: blur(14px);
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+}
+.mobile-nav-item {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 52px;
+  color: var(--text-muted);
+  border-radius: 16px;
+  transition: background-color .15s ease, color .15s ease;
+}
+.mobile-nav-item.is-active {
+  color: var(--text-primary);
+}
+.mobile-nav-item:active {
+  background: rgba(255,255,255,.08);
+}
+.mobile-nav-badge {
+  position: absolute;
+  top: -6px;
+  right: -12px;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #f4212e;
+  color: #fff;
+  font-size: 10px;
+  line-height: 18px;
+  text-align: center;
+  padding: 0 4px;
+  font-weight: 700;
+}
+
+.timeline-shell {
+  max-width: 640px;
+  background: var(--bg-primary);
+  border-left: 1px solid rgba(255,255,255,.08);
+  border-right: 1px solid rgba(255,255,255,.08);
+}
+.right-rail-card {
+  border-radius: 24px;
+}
+.composer-shell {
+  background: var(--bg-primary);
+}
+.post-shell {
+  background: transparent;
+}
+.post-meta {
+  line-height: 1.2;
+}
+.post-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: center;
+}
+.post-actions > * {
+  min-width: 0;
+}
+.post-actions .icon-action {
+  width: fit-content;
+  margin: 0;
+  padding: 8px 10px;
+}
+.post-actions .icon-action.icon-action-round {
+  padding: 8px;
+}
+.post-actions .tabular-nums {
+  font-size: 13px;
+}
+.profile-shell {
+  max-width: 640px;
+  margin: 0 auto;
+  width: 100%;
+  border-left: 1px solid rgba(255,255,255,.08);
+  border-right: 1px solid rgba(255,255,255,.08);
+}
+.profile-banner {
+  background-position: center;
+  background-size: cover;
+}
+.profile-avatar {
+  box-shadow: 0 0 0 4px var(--bg-primary);
+}
+.profile-top-actions .btn,
+.profile-top-actions .btn-ghost,
+.profile-top-actions a {
+  border-radius: 9999px;
+}
+.profile-stats strong {
+  font-size: 15px;
+}
+.profile-tabs button {
+  position: relative;
+}
+.message-actions {
+  backdrop-filter: blur(10px);
+}
+
+html[data-ui-mode="x"] .timeline-shell,
+html[data-ui-mode="x"] .profile-shell {
+  border-left-color: rgba(255,255,255,.08);
+  border-right-color: rgba(255,255,255,.08);
+  background: #000;
+}
+html[data-ui-mode="x"] .composer-shell {
+  background: #000;
+}
+html[data-ui-mode="x"] .post-shell:hover {
+  background: rgba(255,255,255,.02);
+}
+html[data-ui-mode="x"] .post-meta a:first-child {
+  font-weight: 700;
+}
+html[data-ui-mode="x"] .post-actions .icon-action {
+  width: auto;
+  min-width: 0;
+  color: var(--text-muted);
+}
+html[data-ui-mode="x"] .profile-banner {
+  height: 200px;
+}
+html[data-ui-mode="x"] .profile-avatar {
+  width: 132px;
+  height: 132px;
+  border-width: 4px;
+}
+html[data-ui-mode="x"] .profile-header-row {
+  margin-top: -66px;
+}
+html[data-ui-mode="x"] .profile-stats {
+  gap: 20px;
+}
+html[data-ui-mode="x"] .profile-tabs {
+  background: #000;
+}
+
+@media (max-width: 1279px) {
+  .timeline-shell,
+  .profile-shell {
+    max-width: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .timeline-shell,
+  .profile-shell {
+    border-left: 0;
+    border-right: 0;
+  }
+  .composer-shell {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .post-shell {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .post-actions .icon-action {
+    padding: 8px 6px;
+  }
+  .profile-banner {
+    height: 144px;
+  }
+  .profile-avatar {
+    width: 88px;
+    height: 88px;
+  }
+  .profile-top-actions {
+    gap: 8px;
+  }
+  .profile-top-actions .btn,
+  .profile-top-actions .btn-ghost,
+  .profile-top-actions a {
+    padding-left: 14px;
+    padding-right: 14px;
+    font-size: 13px;
+  }
+  .mobile-composer-row {
+    align-items: stretch;
+  }
+  .mobile-composer-row .btn {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}
+
+@media (hover: none) {
+  .message-actions {
+    display: inline-flex !important;
+  }
+}
+
+/* =========================================================
+   Discord風サーバーレール: 左端に伸びるインジケーターピル
+   非選択=8px, ホバー=20px, 選択中=40px(アイコンと同じ高さ)
+   ========================================================= */
+.server-rail-item { position: relative; }
+.server-rail-pill {
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  width: 4px;
+  height: 8px;
+  border-radius: 0 4px 4px 0;
+  background: #fff;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: height .15s ease, opacity .15s ease;
+}
+.server-rail-item:hover .server-rail-pill { height: 20px; opacity: 1; }
+.server-rail-item.is-unread .server-rail-pill { height: 8px; opacity: 1; }
+.server-rail-item.is-active .server-rail-pill { height: 40px; opacity: 1; }
+
+/* =========================================================
+   Discord風チャンネル未読: 背景の塗りではなく「白ドット+太字」で表現
+   ========================================================= */
+.channel-row-wrap { position: relative; }
+.channel-unread-dot {
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--text-primary);
+  transform: translateY(-50%) scale(0);
+  transition: transform .15s cubic-bezier(.34,1.56,.64,1);
+}
+.channel-row-wrap.is-unread .channel-unread-dot { transform: translateY(-50%) scale(1); }

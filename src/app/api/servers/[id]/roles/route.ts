@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { SERVER_PERMISSIONS } from "@/lib/permissions";
+import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
 
@@ -21,34 +21,47 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   return NextResponse.json(roles);
 }
 
-// ロール作成(サーバーを作成した本人のみ)
+// ロール作成(オーナー、またはMANAGE_ROLES権限を持つメンバー)
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  if (server.ownerId !== session.user.id) {
-    return NextResponse.json({ error: "ロールを作成できるのはサーバーを作成した本人のみです" }, { status: 403 });
+
+  const isOwner = server.ownerId === session.user.id;
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+    include: { roles: { include: { role: true } } },
+  });
+  const myRoles = member?.roles.map((r) => r.role) || [];
+  if (!isOwner && !hasServerPermission("MANAGE_ROLES", { isOwner: false, roles: myRoles })) {
+    return NextResponse.json({ error: "ロールを作成する権限がありません" }, { status: 403 });
   }
 
   const body = await req.json();
   const name = String(body.name || "").slice(0, 30).trim();
   if (!name) return NextResponse.json({ error: "ロール名は必須です" }, { status: 400 });
   const color = typeof body.color === "string" && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : null;
-  const permissions: string[] = Array.isArray(body.permissions)
+  let permissions: string[] = Array.isArray(body.permissions)
     ? body.permissions.filter((p: string) => ALLOWED_PERMS.has(p as any))
     : [];
 
+  // オーナー以外は、自分が持たない権限を新しいロールに付与できない(権限昇格の防止)
+  if (!isOwner) {
+    const myPerms = effectivePermissions({ isOwner: false, roles: myRoles });
+    permissions = permissions.filter((p) => myPerms.has(p));
+  }
+
   const maxPos = await prisma.role.aggregate({ where: { serverId: params.id }, _max: { position: true } });
+  let position = (maxPos._max.position ?? 0) + 1;
+  // オーナー以外は、自分の最高ロールより上位にロールを作成できない
+  if (!isOwner) {
+    position = Math.min(position, topRolePosition(myRoles));
+  }
+
   const role = await prisma.role.create({
-    data: {
-      serverId: params.id,
-      name,
-      color,
-      permissions,
-      position: (maxPos._max.position ?? 0) + 1,
-    },
+    data: { serverId: params.id, name, color, permissions, position },
   });
   return NextResponse.json(role);
 }

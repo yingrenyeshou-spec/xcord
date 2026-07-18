@@ -36,7 +36,7 @@ export default function ServerRail() {
   }
 
   return (
-    <aside className="w-[72px] bg-tertiary flex flex-col items-center py-3 gap-2 overflow-y-auto">
+    <aside className="hidden md:flex w-[72px] bg-tertiary flex-col items-center py-3 gap-2 overflow-y-auto">
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
       <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
       <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />
@@ -46,16 +46,18 @@ export default function ServerRail() {
         // Discord式: 新着があればサーバーアイコンを少し白くし、メンションがあれば赤丸に数字
         const hasUnread = unread.count > 0;
         const mentionCount = unread.mentions;
+        const isActive = !!pathname?.startsWith(`/servers/${s.id}`);
         return (
-          <div key={s.id} className="relative group">
+          <div key={s.id} className={`server-rail-item relative group ${isActive ? "is-active" : ""} ${hasUnread && !isActive ? "is-unread" : ""}`}>
+            <span className="server-rail-pill" />
             <Link href={`/servers/${s.id}`}
-              className={`relative w-12 h-12 rounded-2xl flex items-center justify-center font-bold cursor-pointer transition-all
-                ${pathname?.startsWith(`/servers/${s.id}`) ? "accent-bg text-white rounded-xl"
+              className={`relative w-12 h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all
+                ${isActive ? "accent-bg text-white rounded-2xl"
                   : hasUnread
-                    ? "bg-white/95 text-secondary hover:accent-bg hover:text-white hover:rounded-xl"
-                    : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-xl"}`}
+                    ? "bg-white/95 text-secondary hover:accent-bg hover:text-white hover:rounded-2xl"
+                    : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"}`}
               title={s.name}>
-              {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full rounded-2xl object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+              {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
               {mentionCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center font-bold animate-scale-in">
                   {mentionCount > 99 ? "99+" : mentionCount}
@@ -70,7 +72,7 @@ export default function ServerRail() {
         );
       })}
       <button onClick={() => setShowCreate(true)}
-        className="w-12 h-12 rounded-2xl bg-secondary hover:bg-green-600 hover:rounded-xl transition-all flex items-center justify-center text-green-500 hover:text-white"
+        className="w-12 h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
         title="サーバーを作成">
         <Plus size={22} />
       </button>
@@ -101,10 +103,13 @@ export default function ServerRail() {
 
 function RailButton({ href, icon, title, active }: any) {
   return (
-    <Link href={href} title={title}
-      className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all
-        ${active ? "accent-bg text-white rounded-xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-xl"}`}>
-      {icon}
-    </Link>
+    <div className={`server-rail-item ${active ? "is-active" : ""}`}>
+      <span className="server-rail-pill" />
+      <Link href={href} title={title}
+        className={`w-12 h-12 rounded-full flex items-center justify-center transition-all
+          ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
+        {icon}
+      </Link>
+    </div>
   );
 }

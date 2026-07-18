@@ -4,10 +4,9 @@ import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
 import { getSocket } from "@/lib/socket";
-import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Link from "next/link";
 import { useRef, useState } from "react";
-import { MoreHorizontal, Phone, Video, MessageCircle, UserPlus, UserCheck, UserX, Clock, Lock } from "lucide-react";
+import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock } from "lucide-react";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import UserBadge from "@/components/UserBadge";
 import MentionText from "@/components/MentionText";
@@ -27,7 +26,6 @@ export default function ProfilePage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
   const [friendBusy, setFriendBusy] = useState(false);
-  const [callDenied, setCallDenied] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const canViewPosts = !!user?.canViewPosts;
@@ -106,15 +104,6 @@ export default function ProfilePage() {
     else mutateFriend();
   };
 
-  const tryCall = async (video: boolean) => {
-    setCallDenied(false);
-    if (!isFriend) {
-      setCallDenied(true);
-      return;
-    }
-    startOutgoingCall(user.id, user.displayName, video, meId, meName);
-  };
-
   const toggleBlock = async () => {
     const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
     if (res.ok) {
@@ -168,24 +157,22 @@ export default function ProfilePage() {
   };
 
   return (
-    <div ref={scrollRef} className="flex-1 overflow-y-auto">
-      <div className="h-32 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: user.bannerUrl ? `url(${user.bannerUrl})` : undefined, backgroundSize: "cover" }} />
-      <div className="px-4">
-        <div className="flex items-end justify-between -mt-10 gap-4 flex-wrap">
+    <div ref={scrollRef} className="profile-shell flex-1 overflow-y-auto">
+      <div className="profile-banner h-40 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: user.bannerUrl ? `url(${user.bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="px-4 md:px-5">
+        <div className="profile-header-row flex items-end justify-between -mt-14 gap-4 flex-wrap">
           <div className="flex items-end gap-4">
-            <div className="w-24 h-24 rounded-full accent-bg border-4 border-primary flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative">
+            <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-32 md:h-32 md:text-4xl">
               {user.avatarUrl ? <img src={user.avatarUrl} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
               {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
             </div>
             {!isMe && isFriend && <div className="text-xs text-muted pb-2">{online ? "オンライン" : "オフライン"}</div>}
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="profile-top-actions flex items-center gap-2 flex-wrap justify-end w-full sm:w-auto">
             {isMe ? (
               <Link href="/settings" className="btn-ghost border border-app">プロフィール編集</Link>
             ) : (
               <>
-                <button onClick={() => tryCall(false)} className="btn-ghost border border-app p-2" title={isFriend ? "音声通話" : "フレンドになると通話できます"}><Phone size={16} className={!isFriend ? "opacity-50" : ""} /></button>
-                <button onClick={() => tryCall(true)} className="btn-ghost border border-app p-2" title={isFriend ? "ビデオ通話" : "フレンドになると通話できます"}><Video size={16} className={!isFriend ? "opacity-50" : ""} /></button>
                 <Link href={`/dm/${user.id}`} className="btn-ghost border border-app p-2" title="DM"><MessageCircle size={16} /></Link>
                 <div className="flex items-center gap-1.5">
                   <button onClick={toggleFollow} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
@@ -215,16 +202,10 @@ export default function ProfilePage() {
             )}
           </div>
         </div>
-        {callDenied && (
-          <div className="mt-2 text-sm text-red-400 bg-red-400/10 border border-red-400/30 rounded p-2 flex items-center gap-2">
-            <UserX size={14} />
-            このユーザーとはフレンドではないため通話できません。先にフレンド申請を送ってください。
-          </div>
-        )}
         {hasMutualFollow && isFriend && (
           <div className="mt-2 text-xs text-muted">相互フォロー中のため、フレンドの自動管理が有効です(フォローを外すとフレンドも解除できます)</div>
         )}
-        <div className="mt-3">
+        <div className="mt-4">
           <div className="text-xl font-bold inline-flex items-center gap-2 flex-wrap">
             <span>{user.displayName}</span>
             <UserBadge isPrivate={user.isPrivate} isVerified={user.isVerified} isAdmin={user.isAdmin} size={18} />
@@ -239,14 +220,14 @@ export default function ProfilePage() {
             </div>
           )}
           {user.bio && <div className="mt-2"><MentionText content={user.bio} /></div>}
-          <div className="flex gap-4 mt-3 text-sm flex-wrap">
+          <div className="profile-stats flex gap-4 mt-4 text-sm flex-wrap">
             <span><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></span>
             <span><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></span>
             <span><strong>{user._count.posts}</strong> <span className="text-muted">投稿</span></span>
           </div>
         </div>
       </div>
-      <div className="border-t border-app mt-4">
+      <div className="profile-tabs border-t border-app mt-5">
         <div className="flex border-b border-app">
           <button onClick={() => setTab("posts")}
             className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "posts" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>

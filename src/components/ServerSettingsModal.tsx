@@ -1,56 +1,125 @@
 "use client";
-import { useState } from "react";
-import useSWR from "swr";
-import { X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import useSWR, { mutate as globalMutate } from "swr";
+import { useSession } from "next-auth/react";
+import { useRouter } from "next/navigation";
+import {
+  X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban,
+  Link2, Copy, Check, RefreshCcw, AlertTriangle,
+} from "lucide-react";
 import { compressImage } from "@/lib/upload";
-import { SERVER_PERMISSIONS } from "@/lib/permissions";
+import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
 import Avatar from "./Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
+type Section = "overview" | "roles" | "emoji" | "members" | "invites" | "bans";
+
+const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; icon: ReactNode }[] }[] = [
+  { header: null, items: [{ id: "overview", label: "概要", icon: <SettingsIcon size={16} /> }] },
+  {
+    header: "カスタマイズ",
+    items: [
+      { id: "roles", label: "ロール", icon: <Shield size={16} /> },
+      { id: "emoji", label: "絵文字", icon: <Smile size={16} /> },
+    ],
+  },
+  {
+    header: "ユーザー管理",
+    items: [
+      { id: "members", label: "メンバー", icon: <Users size={16} /> },
+      { id: "invites", label: "招待", icon: <Link2 size={16} /> },
+      { id: "bans", label: "BAN", icon: <Ban size={16} /> },
+    ],
+  },
+];
+
+const SECTION_LABEL: Record<Section, string> = {
+  overview: "概要", roles: "ロール", emoji: "絵文字", members: "メンバー", invites: "招待", bans: "BAN一覧",
+};
+
+// Discord風のフルページ・サーバー設定画面。
+// 左に固定サイドバー(カテゴリ別ナビゲーション)、右に選択中セクションのコンテンツ、
+// 右上に丸型の閉じるボタン(ESC対応)を配置する。
 export default function ServerSettingsModal({ server, onClose, onSaved }: { server: any; onClose: () => void; onSaved?: () => void }) {
-  const [tab, setTab] = useState<"general" | "emoji" | "roles" | "members">("general");
+  const { data: session } = useSession();
+  const isOwner = server.ownerId === session?.user?.id;
+  const me = (server.members || []).find((m: any) => m.userId === session?.user?.id);
+  const myRoles = me?.roles || [];
+  const myTopPosition = isOwner ? Infinity : topRolePosition(myRoles);
+  const canManageServer = isOwner || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles: myRoles });
+  const canManageRoles = isOwner || hasServerPermission("MANAGE_ROLES", { isOwner: false, roles: myRoles });
+  const canManageEmojis = isOwner || hasServerPermission("MANAGE_EMOJIS", { isOwner: false, roles: myRoles });
+  const [section, setSection] = useState<Section>("overview");
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   return (
-    <div className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="modal-panel card w-[520px] max-w-[95vw] max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="font-bold flex items-center gap-2"><SettingsIcon size={18} /> サーバー設定</h3>
-          <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
-        </div>
-        <div className="flex gap-1 border-b border-app mb-3 flex-wrap">
-          <TabBtn active={tab === "general"} onClick={() => setTab("general")} icon={<SettingsIcon size={14} />}>一般</TabBtn>
-          <TabBtn active={tab === "emoji"} onClick={() => setTab("emoji")} icon={<Smile size={14} />}>絵文字</TabBtn>
-          <TabBtn active={tab === "roles"} onClick={() => setTab("roles")} icon={<Shield size={14} />}>ロール</TabBtn>
-          <TabBtn active={tab === "members"} onClick={() => setTab("members")} icon={<Users size={14} />}>メンバー/BAN</TabBtn>
-        </div>
-        <div className="overflow-y-auto flex-1 -mx-1 px-1">
-          {tab === "general" && <GeneralTab server={server} onSaved={onSaved} />}
-          {tab === "emoji" && <EmojiTab serverId={server.id} />}
-          {tab === "roles" && <RolesTab server={server} onSaved={onSaved} />}
-          {tab === "members" && <MembersTab server={server} onSaved={onSaved} />}
+    <div className="fixed inset-0 z-50 bg-primary flex flex-col md:flex-row" style={{ animation: "fadeIn .15s ease" }}>
+      {/* サイドバー */}
+      <div className="md:w-60 w-full bg-secondary shrink-0 md:h-full flex md:flex-col md:overflow-y-auto overflow-x-auto border-b md:border-b-0 md:border-r border-app">
+        <div className="hidden md:block px-4 pt-5 pb-2 text-xs font-bold text-muted uppercase truncate">{server.name}</div>
+        <div className="flex md:flex-col flex-wrap gap-1 md:gap-0.5 px-2 md:px-3 py-2 md:py-0 md:flex-1">
+          {NAV_GROUPS.map((group, gi) => (
+            <div key={gi} className="contents md:block md:mb-3">
+              {group.header && (
+                <div className="hidden md:block px-2 pt-2 pb-1 text-[11px] font-bold text-muted uppercase tracking-wide">{group.header}</div>
+              )}
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => setSection(item.id)}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors shrink-0
+                    ${section === item.id ? "accent-bg text-white" : "text-muted hover:bg-tertiary hover:text-primary"}`}
+                >
+                  {item.icon} {item.label}
+                </button>
+              ))}
+            </div>
+          ))}
         </div>
       </div>
+
+      {/* コンテンツ */}
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-[640px] mx-auto px-5 md:px-8 py-8">
+          <h2 className="text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
+          {section === "overview" && <GeneralTab server={server} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
+          {section === "roles" && <RolesTab server={server} onSaved={onSaved} isOwner={isOwner} canManage={canManageRoles} myTopPosition={myTopPosition} myRoles={myRoles} />}
+          {section === "emoji" && <EmojiTab serverId={server.id} canManage={canManageEmojis} />}
+          {section === "members" && <MembersTab server={server} onSaved={onSaved} />}
+          {section === "invites" && <InvitesTab serverId={server.id} isOwner={isOwner} />}
+          {section === "bans" && <BansTab server={server} />}
+        </div>
+      </div>
+
+      {/* 閉じるボタン (Discord風: 丸アイコン + ESC) */}
+      <button onClick={onClose} className="hidden md:flex fixed top-6 right-6 flex-col items-center gap-1 text-muted hover:text-primary group">
+        <span className="w-9 h-9 rounded-full border-2 border-current flex items-center justify-center group-hover:border-primary transition-colors">
+          <X size={18} />
+        </span>
+        <span className="text-[10px] font-bold">ESC</span>
+      </button>
+      <button onClick={onClose} className="md:hidden absolute top-3 right-3 text-muted hover:text-primary p-2">
+        <X size={20} />
+      </button>
     </div>
   );
 }
 
-function TabBtn({ active, onClick, icon, children }: any) {
-  return (
-    <button onClick={onClick} className={`px-3 py-2 text-sm flex items-center gap-1.5 border-b-2 transition-colors
-      ${active ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
-      {icon} {children}
-    </button>
-  );
-}
-
-function GeneralTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
+function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSaved?: () => void; isOwner: boolean; canEdit: boolean }) {
   const [name, setName] = useState(server.name || "");
   const [description, setDescription] = useState(server.description || "");
   const [iconUrl, setIconUrl] = useState(server.iconUrl || "");
   const [isPublic, setIsPublic] = useState(!!server.isPublic);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const handleIcon = async (file: File) => {
     try {
@@ -87,15 +156,15 @@ function GeneralTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
         <div className="w-16 h-16 rounded-2xl accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden shrink-0">
           {iconUrl ? <img src={iconUrl} className="w-full h-full object-cover" alt="" /> : name.slice(0, 2).toUpperCase()}
         </div>
-        <input type="file" accept="image/*" className="text-sm" onChange={(e) => e.target.files?.[0] && handleIcon(e.target.files[0])} />
+        <input type="file" accept="image/*" className="text-sm" disabled={!canEdit} onChange={(e) => e.target.files?.[0] && handleIcon(e.target.files[0])} />
       </div>
       <div>
         <label className="text-sm text-muted">サーバー名</label>
-        <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={50} />
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={50} disabled={!canEdit} />
       </div>
       <div>
         <label className="text-sm text-muted">説明</label>
-        <textarea className="input min-h-[70px]" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={200} />
+        <textarea className="input min-h-[70px]" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={200} disabled={!canEdit} />
       </div>
       <div className="flex items-center justify-between gap-3 pt-1">
         <div className="min-w-0">
@@ -104,18 +173,125 @@ function GeneralTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
           </div>
           <div className="text-xs text-muted">「サーバーを探す」に表示するかどうか</div>
         </div>
-        <button type="button" role="switch" aria-checked={isPublic} onClick={() => setIsPublic(!isPublic)}
-          className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPublic ? "accent-bg" : "bg-tertiary"}`}>
+        <button type="button" role="switch" aria-checked={isPublic} disabled={!canEdit} onClick={() => setIsPublic(!isPublic)}
+          className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPublic ? "accent-bg" : "bg-tertiary"} ${!canEdit ? "opacity-50" : ""}`}>
           <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${isPublic ? "translate-x-5" : ""}`} />
         </button>
       </div>
       {msg && <div className="text-sm text-muted">{msg}</div>}
-      <button className="btn" onClick={save} disabled={saving}>{saving ? "保存中..." : "保存"}</button>
+      {canEdit ? (
+        <button className="btn" onClick={save} disabled={saving}>{saving ? "保存中..." : "保存"}</button>
+      ) : (
+        <div className="text-xs text-muted">この項目を変更する権限がありません</div>
+      )}
+
+      {isOwner && (
+        <div className="mt-8 border border-red-500/30 rounded-lg p-4 space-y-2">
+          <div className="text-sm font-bold text-red-400 flex items-center gap-1.5"><AlertTriangle size={15} /> 危険な操作</div>
+          <div className="text-xs text-muted">サーバーを削除すると、チャンネル・メッセージ・ロール・絵文字などすべてのデータが完全に失われます。この操作は取り消せません。</div>
+          <button className="btn bg-red-500 hover:bg-red-600 text-sm" onClick={() => setConfirmDelete(true)}>サーバーを削除</button>
+        </div>
+      )}
+      {confirmDelete && <DeleteServerConfirm server={server} onCancel={() => setConfirmDelete(false)} />}
     </div>
   );
 }
 
-function EmojiTab({ serverId }: { serverId: string }) {
+function DeleteServerConfirm({ server, onCancel }: { server: any; onCancel: () => void }) {
+  const router = useRouter();
+  const [input, setInput] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
+  const match = input.trim() === server.name;
+
+  const del = async () => {
+    setDeleting(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/servers/${server.id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "削除に失敗しました");
+      router.push("/home");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "削除に失敗しました");
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[70]" onClick={onCancel}>
+      <div className="card w-96 max-w-[90vw]" onClick={(e) => e.stopPropagation()}>
+        <h4 className="font-bold mb-2 flex items-center gap-2 text-red-400"><AlertTriangle size={18} /> {server.name} を削除しますか?</h4>
+        <p className="text-xs text-muted mb-3">この操作は取り消せません。すべてのチャンネル・メッセージ・ロール・メンバー情報が完全に削除されます。</p>
+        <label className="text-xs text-muted">確認のためサーバー名「{server.name}」を入力してください</label>
+        <input className="input mt-1 mb-3" value={input} onChange={(e) => setInput(e.target.value)} placeholder={server.name} />
+        {error && <div className="text-xs text-red-400 mb-2">{error}</div>}
+        <div className="flex gap-2 justify-end">
+          <button className="btn-ghost" onClick={onCancel}>キャンセル</button>
+          <button className="btn bg-red-500 hover:bg-red-600" disabled={!match || deleting} onClick={del}>
+            {deleting ? "削除中..." : "完全に削除する"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean }) {
+  const { data, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher);
+  const [copied, setCopied] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const [error, setError] = useState("");
+
+  const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/invite/${data.code}` : "";
+
+  const copy = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      alert(link);
+    }
+  };
+
+  const regenerate = async () => {
+    if (!confirm("招待リンクを再生成しますか?現在のリンクは使えなくなります。")) return;
+    setRegenerating(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/servers/${serverId}/invite`, { method: "POST" });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "再生成に失敗しました");
+      mutate();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "再生成に失敗しました");
+    } finally {
+      setRegenerating(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="text-sm text-muted">このリンクを知っている人は誰でもサーバーに参加できます。</div>
+      <div className="flex items-center gap-2">
+        <input className="input flex-1" readOnly value={link || "読み込み中..."} />
+        <button onClick={copy} className="btn-ghost border border-app px-3 shrink-0">
+          {copied ? <Check size={16} className="text-green-400" /> : <Copy size={16} />}
+        </button>
+      </div>
+      {isOwner && (
+        <button onClick={regenerate} disabled={regenerating} className="btn-ghost border border-app text-sm flex items-center gap-1.5">
+          <RefreshCcw size={14} className={regenerating ? "animate-spin" : ""} /> リンクを再生成
+        </button>
+      )}
+      {error && <div className="text-xs text-red-400">{error}</div>}
+    </div>
+  );
+}
+
+function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolean }) {
   const { data: emojis, mutate } = useSWR(`/api/servers/${serverId}/emojis`, fetcher);
   const [name, setName] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -159,15 +335,19 @@ function EmojiTab({ serverId }: { serverId: string }) {
             <div className="w-full aspect-square rounded-lg bg-tertiary flex items-center justify-center overflow-hidden" title={`:${e.name}:`}>
               <img src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
             </div>
-            <button onClick={() => remove(e.id)}
-              className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white opacity-0 group-hover:opacity-100 transition-opacity">
-              <Trash2 size={10} />
-            </button>
+            {canManage && (
+              <button onClick={() => remove(e.id)}
+                className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                <Trash2 size={10} />
+              </button>
+            )}
             <div className="text-[10px] text-muted text-center truncate mt-0.5">:{e.name}:</div>
           </div>
         ))}
       </div>
-      {count < 30 ? (
+      {!canManage ? (
+        <div className="text-xs text-muted border-t border-app pt-3">絵文字を管理する権限がありません</div>
+      ) : count < 30 ? (
         <div className="border-t border-app pt-3 space-y-2">
           <input className="input" placeholder="絵文字名 (例: mywave)" value={name}
             onChange={(e) => setName(e.target.value.replace(/[^a-zA-Z0-9_]/g, ""))} maxLength={20} />
@@ -183,10 +363,11 @@ function EmojiTab({ serverId }: { serverId: string }) {
   );
 }
 
-function RolesTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
+function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles }: { server: any; onSaved?: () => void; isOwner: boolean; canManage: boolean; myTopPosition: number; myRoles: any[] }) {
   const { data: roles, mutate } = useSWR(`/api/servers/${server.id}/roles`, fetcher, { fallbackData: server.roles });
   const [editing, setEditing] = useState<any | null>(null);
   const [creating, setCreating] = useState(false);
+  const [reordering, setReordering] = useState(false);
 
   const del = async (roleId: string) => {
     if (!confirm("このロールを削除しますか?")) return;
@@ -194,11 +375,35 @@ function RolesTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
     if (res.ok) { mutate(); onSaved?.(); }
   };
 
+  const move = async (index: number, dir: -1 | 1) => {
+    if (!roles) return;
+    const target = index + dir;
+    if (target < 0 || target >= roles.length) return;
+    const next = [...roles];
+    [next[index], next[target]] = [next[target], next[index]];
+    mutate(next, false);
+    setReordering(true);
+    try {
+      const res = await fetch(`/api/servers/${server.id}/roles/reorder`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roleIds: next.map((r: any) => r.id) }),
+      });
+      if (!res.ok) throw new Error();
+      mutate();
+    } catch {
+      mutate(); // 失敗時はサーバーの状態に戻す
+    } finally {
+      setReordering(false);
+    }
+  };
+
   if (editing || creating) {
     return (
       <RoleEditor
         serverId={server.id}
         role={editing}
+        isOwner={isOwner}
+        myRoles={myRoles}
         onCancel={() => { setEditing(null); setCreating(false); }}
         onSaved={() => { setEditing(null); setCreating(false); mutate(); onSaved?.(); }}
       />
@@ -207,40 +412,54 @@ function RolesTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
 
   return (
     <div className="space-y-3">
-      <button className="btn-ghost border border-app text-sm flex items-center gap-1" onClick={() => setCreating(true)}>
-        <Plus size={14} /> ロールを作成
-      </button>
+      <div className="text-xs text-muted">上にあるロールほど権限の順位が上位です(上位ロールが下位ロールを管理できます)。</div>
+      {canManage && (
+        <button className="btn-ghost border border-app text-sm flex items-center gap-1" onClick={() => setCreating(true)}>
+          <Plus size={14} /> ロールを作成
+        </button>
+      )}
       <div className="space-y-1.5">
         {roles?.length === 0 && <div className="text-sm text-muted">まだロールがありません</div>}
-        {roles?.map((r: any) => (
-          <div key={r.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-tertiary/40">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-3 h-3 rounded-full shrink-0" style={{ background: r.color || "#99AAB5" }} />
-              <span className="truncate font-medium" style={{ color: r.color || undefined }}>{r.name}</span>
+        {roles?.map((r: any, i: number) => {
+          const canTouch = isOwner || (canManage && r.position < myTopPosition);
+          return (
+            <div key={r.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-tertiary/40">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-3 h-3 rounded-full shrink-0" style={{ background: r.color || "#99AAB5" }} />
+                <span className="truncate font-medium" style={{ color: r.color || undefined }}>{r.name}</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {isOwner && (
+                  <div className="flex flex-col mr-1">
+                    <button disabled={i === 0 || reordering} onClick={() => move(i, -1)} className="text-muted hover:text-primary disabled:opacity-30 leading-none">▲</button>
+                    <button disabled={i === roles.length - 1 || reordering} onClick={() => move(i, 1)} className="text-muted hover:text-primary disabled:opacity-30 leading-none">▼</button>
+                  </div>
+                )}
+                {canTouch && <button onClick={() => setEditing(r)} className="text-xs text-muted hover:text-primary">編集</button>}
+                {canTouch && <button onClick={() => del(r.id)} className="text-muted hover:text-red-400"><Trash2 size={14} /></button>}
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button onClick={() => setEditing(r)} className="text-xs text-muted hover:text-primary">編集</button>
-              <button onClick={() => del(r.id)} className="text-muted hover:text-red-400"><Trash2 size={14} /></button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {roles?.length > 0 && (
         <div className="border-t border-app pt-3">
           <div className="text-xs text-muted mb-2 uppercase">メンバーへの割り当て</div>
-          <MemberRoleAssign server={server} roles={roles} onChanged={() => { mutate(); onSaved?.(); }} />
+          <MemberRoleAssign server={server} roles={roles} canManage={canManage} myTopPosition={myTopPosition} onChanged={() => { mutate(); onSaved?.(); }} />
         </div>
       )}
     </div>
   );
 }
 
-function RoleEditor({ serverId, role, onCancel, onSaved }: { serverId: string; role: any | null; onCancel: () => void; onSaved: () => void }) {
+function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { serverId: string; role: any | null; isOwner: boolean; myRoles?: any[]; onCancel: () => void; onSaved: () => void }) {
   const [name, setName] = useState(role?.name || "");
   const [color, setColor] = useState(role?.color || "#5865F2");
   const [permissions, setPermissions] = useState<string[]>(role?.permissions || []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  const myGrantablePerms = isOwner ? null : new Set((myRoles || []).flatMap((r: any) => r.permissions || []));
 
   const togglePerm = (id: string) => {
     setPermissions((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
@@ -267,6 +486,8 @@ function RoleEditor({ serverId, role, onCancel, onSaved }: { serverId: string; r
     }
   };
 
+  const categories = Array.from(new Set(SERVER_PERMISSIONS.map((p) => p.category)));
+
   return (
     <div className="space-y-3">
       <div>
@@ -282,14 +503,23 @@ function RoleEditor({ serverId, role, onCancel, onSaved }: { serverId: string; r
       </div>
       <div>
         <label className="text-sm text-muted">権限</label>
-        <div className="space-y-1.5 mt-1">
-          {SERVER_PERMISSIONS.map((p) => (
-            <label key={p.id} className="flex items-center gap-2 text-sm cursor-pointer">
-              <input type="checkbox" checked={permissions.includes(p.id)} onChange={() => togglePerm(p.id)} />
-              {p.label}
-            </label>
-          ))}
-        </div>
+        {categories.map((cat) => (
+          <div key={cat} className="mt-2">
+            <div className="text-[11px] text-muted uppercase tracking-wide mb-1">{cat}</div>
+            <div className="space-y-1.5">
+              {SERVER_PERMISSIONS.filter((p) => p.category === cat).map((p) => {
+                const grantable = isOwner || myGrantablePerms?.has(p.id);
+                return (
+                  <label key={p.id} className={`flex items-center gap-2 text-sm ${grantable ? "cursor-pointer" : "opacity-40 cursor-not-allowed"}`}>
+                    <input type="checkbox" checked={permissions.includes(p.id)} disabled={!grantable} onChange={() => togglePerm(p.id)} />
+                    {p.label}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+        {!isOwner && <div className="text-[11px] text-muted mt-2">自分が持たない権限は付与できません</div>}
       </div>
       {error && <div className="text-sm text-red-400">{error}</div>}
       <div className="flex gap-2 justify-end">
@@ -301,8 +531,6 @@ function RoleEditor({ serverId, role, onCancel, onSaved }: { serverId: string; r
 }
 
 function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
-  const [subTab, setSubTab] = useState<"members" | "bans">("members");
-  const { data: bans, mutate: mutateBans } = useSWR(`/api/servers/${server.id}/bans`, fetcher);
   const [banTarget, setBanTarget] = useState<any | null>(null);
 
   const kick = async (memberId: string) => {
@@ -311,51 +539,24 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
     if (res.ok) onSaved?.();
   };
 
-  const unban = async (banId: string) => {
-    const res = await fetch(`/api/servers/${server.id}/bans/${banId}`, { method: "DELETE" });
-    if (res.ok) mutateBans();
-  };
-
   return (
     <div className="space-y-3">
-      <div className="flex gap-2 text-sm">
-        <button onClick={() => setSubTab("members")} className={`px-2 py-1 rounded ${subTab === "members" ? "accent-bg text-white" : "text-muted hover:bg-tertiary"}`}>メンバー</button>
-        <button onClick={() => setSubTab("bans")} className={`px-2 py-1 rounded ${subTab === "bans" ? "accent-bg text-white" : "text-muted hover:bg-tertiary"}`}>BAN一覧</button>
+      <div className="space-y-1.5">
+        {server.members?.map((m: any) => (
+          <div key={m.id} className="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-tertiary/40">
+            <div className="flex items-center gap-2 min-w-0">
+              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
+              <span className="truncate text-sm">{m.user.displayName}</span>
+            </div>
+            {m.userId !== server.ownerId && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button onClick={() => kick(m.id)} className="text-xs text-muted hover:text-yellow-400">キック</button>
+                <button onClick={() => setBanTarget(m)} className="text-xs text-muted hover:text-red-400 flex items-center gap-1"><Ban size={12} /> BAN</button>
+              </div>
+            )}
+          </div>
+        ))}
       </div>
-
-      {subTab === "members" && (
-        <div className="space-y-1.5 max-h-72 overflow-y-auto">
-          {server.members?.map((m: any) => (
-            <div key={m.id} className="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-tertiary/40">
-              <div className="flex items-center gap-2 min-w-0">
-                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
-                <span className="truncate text-sm">{m.user.displayName}</span>
-              </div>
-              {m.userId !== server.ownerId && (
-                <div className="flex items-center gap-2 shrink-0">
-                  <button onClick={() => kick(m.id)} className="text-xs text-muted hover:text-yellow-400">キック</button>
-                  <button onClick={() => setBanTarget(m)} className="text-xs text-muted hover:text-red-400 flex items-center gap-1"><Ban size={12} /> BAN</button>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {subTab === "bans" && (
-        <div className="space-y-1.5 max-h-72 overflow-y-auto">
-          {bans?.length === 0 && <div className="text-sm text-muted">BANされたユーザーはいません</div>}
-          {bans?.map((b: any) => (
-            <div key={b.id} className="flex items-center justify-between gap-2 p-1.5 rounded bg-tertiary/40">
-              <div className="min-w-0">
-                <div className="text-sm truncate">{b.user.displayName}</div>
-                {b.reason && <div className="text-xs text-muted truncate">理由: {b.reason}</div>}
-              </div>
-              <button onClick={() => unban(b.id)} className="text-xs text-muted hover:text-primary shrink-0">解除</button>
-            </div>
-          ))}
-        </div>
-      )}
 
       {banTarget && (
         <BanConfirmModal
@@ -366,10 +567,38 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
               method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ memberId: banTarget.id, reason }),
             });
-            if (res.ok) { setBanTarget(null); mutateBans(); onSaved?.(); }
+            if (res.ok) {
+              setBanTarget(null);
+              globalMutate(`/api/servers/${server.id}/bans`);
+              onSaved?.();
+            }
           }}
         />
       )}
+    </div>
+  );
+}
+
+function BansTab({ server }: { server: any }) {
+  const { data: bans, mutate } = useSWR(`/api/servers/${server.id}/bans`, fetcher);
+
+  const unban = async (banId: string) => {
+    const res = await fetch(`/api/servers/${server.id}/bans/${banId}`, { method: "DELETE" });
+    if (res.ok) mutate();
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {bans?.length === 0 && <div className="text-sm text-muted">BANされたユーザーはいません</div>}
+      {bans?.map((b: any) => (
+        <div key={b.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-tertiary/40">
+          <div className="min-w-0">
+            <div className="text-sm truncate">{b.user.displayName}</div>
+            {b.reason && <div className="text-xs text-muted truncate">理由: {b.reason}</div>}
+          </div>
+          <button onClick={() => unban(b.id)} className="text-xs text-muted hover:text-primary shrink-0">解除</button>
+        </div>
+      ))}
     </div>
   );
 }
@@ -390,7 +619,8 @@ function BanConfirmModal({ member, onCancel, onConfirm }: { member: any; onCance
     </div>
   );
 }
-function MemberRoleAssign({ server, roles, onChanged }: { server: any; roles: any[]; onChanged: () => void }) {
+
+function MemberRoleAssign({ server, roles, canManage, myTopPosition, onChanged }: { server: any; roles: any[]; canManage: boolean; myTopPosition: number; onChanged: () => void }) {
   const toggle = async (memberId: string, roleId: string, has: boolean) => {
     if (has) {
       await fetch(`/api/servers/${server.id}/members/${memberId}/roles?roleId=${roleId}`, { method: "DELETE" });
@@ -412,9 +642,10 @@ function MemberRoleAssign({ server, roles, onChanged }: { server: any; roles: an
             <div className="flex gap-1 flex-wrap justify-end">
               {roles.map((r) => {
                 const has = memberRoleIds.has(r.id);
+                const canToggle = canManage && r.position < myTopPosition;
                 return (
-                  <button key={r.id} onClick={() => toggle(m.id, r.id, has)}
-                    className={`text-[11px] px-2 py-0.5 rounded-full border transition-colors ${has ? "border-transparent text-white" : "border-app text-muted hover:bg-tertiary"}`}
+                  <button key={r.id} disabled={!canToggle} onClick={() => toggle(m.id, r.id, has)}
+                    className={`text-[11px] px-2 py-0.5 rounded-full border transition-colors ${has ? "border-transparent text-white" : "border-app text-muted hover:bg-tertiary"} ${!canToggle ? "opacity-40 cursor-not-allowed" : ""}`}
                     style={has ? { background: r.color || "#5865F2" } : undefined}>
                     {r.name}
                   </button>

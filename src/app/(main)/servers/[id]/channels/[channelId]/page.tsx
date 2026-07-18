@@ -53,7 +53,8 @@ export default function ChannelPage() {
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelType, setNewChannelType] = useState<"text" | "voice">("text");
   const [newChannelCategory, setNewChannelCategory] = useState<string | null>(null);
-  const [showMembers, setShowMembers] = useState(true);
+  const [showMembers, setShowMembers] = useState(false);
+  const [showChannels, setShowChannels] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const isOwner = server?.ownerId === meId;
@@ -95,6 +96,11 @@ export default function ChannelPage() {
     mutateServer();
   };
 
+  useEffect(() => {
+    setShowChannels(false);
+    setShowMembers(false);
+  }, [channelId]);
+
   if (!server) return <div className="p-8 text-muted">読み込み中...</div>;
 
   const categories = server.categories || [];
@@ -107,7 +113,7 @@ export default function ChannelPage() {
   return (
     <div className="flex-1 flex overflow-hidden">
       {/* チャンネルリスト */}
-      <aside className="w-60 bg-secondary flex flex-col">
+      <aside className={`fixed inset-y-0 left-0 z-40 w-[88vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
         <div className={`p-3 border-b border-app font-bold shadow-sm truncate flex items-center justify-between gap-2 ${serverUnread > 0 ? "bg-white/5" : ""}`}>
           <span className="truncate">{server.name}</span>
           <div className="flex items-center gap-1 shrink-0">
@@ -149,18 +155,20 @@ export default function ChannelPage() {
         </div>
       </aside>
 
+      {showChannels && <button className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setShowChannels(false)} aria-label="チャンネル一覧を閉じる" />}
+
       {/* メイン */}
       {isVoice ? (
-        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} meId={meId} meName={meName} />
+        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} meId={meId} meName={meName} setShowChannels={setShowChannels} />
       ) : (
-        <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers}
+        <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
           onSeen={() => mutateReadStates()} />
       )}
 
       {/* メンバー */}
       {showMembers && !isVoice && (
-        <aside className="w-60 bg-secondary border-l border-app p-3 overflow-y-auto space-y-4">
+        <aside className={`${showMembers ? "translate-x-0 md:block" : "translate-x-full md:hidden"} fixed inset-y-0 right-0 z-40 w-[88vw] max-w-[320px] bg-secondary border-l border-app p-3 overflow-y-auto space-y-4 transition-transform duration-200 md:static md:w-60`}>
           <div className="text-xs text-muted uppercase">メンバー — {server.members.length}</div>
           <MemberSection
             title={`オンライン — ${onlineMembers.length}`}
@@ -183,6 +191,8 @@ export default function ChannelPage() {
           />
         </aside>
       )}
+
+      {showMembers && <button className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setShowMembers(false)} aria-label="メンバー一覧を閉じる" />}
 
       {showInvite && <ServerInviteModal serverId={serverId} onClose={() => setShowInvite(false)} />}
       {showSettings && (
@@ -308,14 +318,16 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
     onMutate();
   };
 
-  // Discord風: 未読があれば背景を少し白く、選択中なら strong 背景、未読なしは muted
+  // Discord風: 背景を塗るのではなく「白いドット + 太字」で未読を表現し、選択中は strong 背景
   const isActive = channel.id === channelId;
-  const baseBg = isActive ? "bg-tertiary text-primary" : unread > 0 ? "bg-white/10 text-primary hover:bg-white/15" : "text-muted hover:bg-tertiary/60 hover:text-primary";
+  const isUnread = unread > 0 && !isActive;
+  const baseBg = isActive ? "bg-tertiary text-primary" : isUnread ? "text-primary font-semibold hover:bg-tertiary/60" : "text-muted font-normal hover:bg-tertiary/60 hover:text-primary";
 
   return (
-    <div className="relative group">
+    <div className={`channel-row-wrap relative group ${isUnread ? "is-unread" : ""}`}>
+      <span className="channel-unread-dot" />
       <Link href={`/servers/${serverId}/channels/${channel.id}`}
-        className={`flex items-center gap-2 px-2 py-1.5 rounded text-sm truncate ${baseBg}`}>
+        className={`flex items-center gap-2 px-2 py-1.5 rounded text-sm truncate transition-colors ${baseBg}`}>
         {voice ? <Volume2 size={16} className="shrink-0" /> : <Hash size={16} className="shrink-0" />}
         <span className="truncate">{channel.name}</span>
         {unread > 0 && !isActive && (
@@ -381,7 +393,7 @@ function MemberSection({ title, members, memberPresence, canKick, kickMember, ow
   );
 }
 
-function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, serverId, members, canManageMessages, onSeen }: any) {
+function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen }: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
@@ -506,9 +518,12 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
   return (
     <section className="flex-1 flex flex-col bg-primary">
       <header className="border-b border-app p-3 flex items-center gap-2">
+        <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden" title="チャンネル一覧">
+          <MoreVertical size={18} />
+        </button>
         <Hash size={20} className="text-muted" />
-        <div className="font-bold">{channelName}</div>
-        <div className="ml-auto flex items-center gap-3">
+        <div className="font-bold truncate">{channelName}</div>
+        <div className="ml-auto flex items-center gap-3 shrink-0">
           <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary" title="ピン留めされたメッセージ">
             <Pin size={18} />
           </button>
@@ -586,7 +601,7 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
               </div>
               {!isEditing && (
-                <div className="absolute top-1 right-1 hidden group-hover:flex items-center gap-1 bg-secondary border border-app rounded shadow px-1">
+                <div className="message-actions absolute top-1 right-1 hidden group-hover:flex items-center gap-1 bg-secondary border border-app rounded shadow px-1">
                   <button onClick={() => beginReply(m)} className="p-1 text-muted hover:text-primary" title="返信"><CornerUpLeft size={13} /></button>
                   {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="p-1 text-muted hover:text-primary" title={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={13} /></button>}
                   {isMine && <button onClick={() => startEdit(m)} className="p-1 text-muted hover:text-primary" title="編集"><Pencil size={13} /></button>}
@@ -598,7 +613,7 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
         })}
         <div ref={bottomRef} />
       </div>
-      <div className="p-3 border-t border-app space-y-2 relative">
+      <div className="p-3 border-t border-app space-y-2 relative mobile-composer-shell">
         {showEmoji && <ServerEmojiPicker onSelect={insertEmoji} onClose={() => setShowEmoji(false)} />}
         {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
         <div className="flex items-center gap-2">
@@ -607,15 +622,15 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
             <Smile size={18} />
           </button>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-end mobile-composer-row">
           <MentionInput
             className="input flex-1"
-            placeholder={`#${channelName} にメッセージを送信 (@でメンション)`}
+            placeholder={`#${channelName} にメッセージを送信`}
             value={text}
             onChange={setText}
             onSubmit={send}
           />
-          <button className="btn" onClick={send}><Send size={16} /></button>
+          <button className="btn shrink-0" onClick={send}><Send size={16} /></button>
         </div>
       </div>
       {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}
@@ -670,7 +685,7 @@ function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => 
   );
 }
 
-function VoiceChannelPanel({ channelId, channelName, meId, meName }: any) {
+function VoiceChannelPanel({ channelId, channelName, meId, meName, setShowChannels }: any) {
   const { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare } = useVoiceChannel();
   const localVideoRef = useRef<HTMLVideoElement>(null);
 
@@ -683,8 +698,11 @@ function VoiceChannelPanel({ channelId, channelName, meId, meName }: any) {
   return (
     <section className="flex-1 flex flex-col bg-primary">
       <header className="border-b border-app p-3 flex items-center gap-2">
+        <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden" title="チャンネル一覧">
+          <MoreVertical size={18} />
+        </button>
         <Volume2 size={20} className="text-muted" />
-        <div className="font-bold">{channelName}</div>
+        <div className="font-bold truncate">{channelName}</div>
         <span className="text-muted text-sm ml-2">{peers.length + (joined ? 1 : 0)}人が参加中</span>
       </header>
 

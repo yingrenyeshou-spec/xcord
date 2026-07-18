@@ -1,10 +1,12 @@
-// サーバーロールに設定できる権限の一覧
+// サーバーロールに設定できる権限の一覧(Discordのカテゴリ分けに準拠)
 export const SERVER_PERMISSIONS = [
-  { id: "MANAGE_CHANNELS", label: "チャンネルの作成・削除" },
-  { id: "MANAGE_MESSAGES", label: "他人のメッセージの削除" },
-  { id: "MANAGE_EMOJIS", label: "サーバー絵文字の管理" },
-  { id: "KICK_MEMBERS", label: "メンバーの削除(キック)" },
-  { id: "BAN_MEMBERS", label: "メンバーのBAN" },
+  { id: "MANAGE_SERVER", label: "サーバー設定の変更(名前・アイコン・公開設定)", category: "全般" },
+  { id: "MANAGE_ROLES", label: "ロールの作成・編集・削除・割り当て", category: "全般" },
+  { id: "MANAGE_CHANNELS", label: "チャンネルの作成・削除・並び替え", category: "全般" },
+  { id: "MANAGE_EMOJIS", label: "サーバー絵文字の管理", category: "全般" },
+  { id: "KICK_MEMBERS", label: "メンバーの削除(キック)", category: "メンバーシップ" },
+  { id: "BAN_MEMBERS", label: "メンバーのBAN", category: "メンバーシップ" },
+  { id: "MANAGE_MESSAGES", label: "他人のメッセージの削除・ピン留め", category: "テキストチャンネル" },
 ] as const;
 
 export type ServerPermission = (typeof SERVER_PERMISSIONS)[number]["id"];
@@ -16,6 +18,20 @@ export function hasServerPermission(
 ): boolean {
   if (opts.isOwner) return true;
   return (opts.roles || []).some((r) => r.permissions.includes(perm));
+}
+
+// メンバーが実質的に持つ権限の集合(オーナーは全権限)。ロール編集時の権限昇格防止に使う。
+export function effectivePermissions(opts: { isOwner: boolean; roles?: { permissions: string[] }[] }): Set<string> {
+  if (opts.isOwner) return new Set(SERVER_PERMISSIONS.map((p) => p.id));
+  const set = new Set<string>();
+  for (const r of opts.roles || []) for (const p of r.permissions) set.add(p);
+  return set;
+}
+
+// メンバーが持つロールのうち最も高い position(ロール階層の判定用。色の有無は問わない)
+export function topRolePosition(roles?: { position: number }[]): number {
+  if (!roles || roles.length === 0) return -1;
+  return Math.max(...roles.map((r) => r.position));
 }
 
 // メンバーの表示用ロール(色付け用)を、position が最も高いロールとして決定する
