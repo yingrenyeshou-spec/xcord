@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatCount } from "@/lib/utils";
@@ -29,6 +30,7 @@ export default function PostCard({
   pinDisabled?: boolean;
 }) {
   const { data: session } = useSession();
+  const router = useRouter();
   const meId = session?.user?.id;
 
   const [reposted, setReposted] = useState<boolean>(!!post.reposted);
@@ -165,9 +167,39 @@ export default function PostCard({
   const quotedImages: string[] = post.quotePost?.images?.length ? post.quotePost.images : (post.quotePost?.imageUrl ? [post.quotePost.imageUrl] : []);
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
 
+  const shouldIgnoreThreadNavigation = (target: EventTarget | null) => {
+    if (!(target instanceof HTMLElement)) return false;
+    return !!target.closest("a,button,input,textarea,select,label,[role='button'],[data-no-thread-link]");
+  };
+
+  const openThread = () => {
+    if (!linkToThread) return;
+    router.push(`/post/${post.id}`);
+  };
+
+  const handleArticleClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (!linkToThread || shouldIgnoreThreadNavigation(event.target)) return;
+    openThread();
+  };
+
+  const handleArticleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!linkToThread || shouldIgnoreThreadNavigation(event.target)) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openThread();
+    }
+  };
+
   return (
     <>
-      <article className={`post-enter post-shell border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone}`} style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}>
+      <article
+        className={`post-enter post-shell border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${linkToThread ? "cursor-pointer" : ""}`}
+        style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
+        onClick={handleArticleClick}
+        onKeyDown={handleArticleKeyDown}
+        role={linkToThread ? "link" : undefined}
+        tabIndex={linkToThread ? 0 : undefined}
+      >
         {post.repostedBy && (
           <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
             <Repeat2 size={14} /> {post.repostedBy.displayName}さんがリポスト
@@ -255,7 +287,7 @@ export default function PostCard({
             {images.length > 0 && <PostImages images={images} />}
             <div className="post-actions mt-3 text-muted text-sm">
               {linkToThread ? (
-                <Link href={`/post/${post.id}`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
+                <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
                   <MessageCircle size={18} /> <span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>
                 </Link>
               ) : (

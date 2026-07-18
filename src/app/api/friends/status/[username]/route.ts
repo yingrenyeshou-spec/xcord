@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { areFriends, pairIds } from "@/lib/friends";
+import { areFriends, ensureMutualFollowFriendship } from "@/lib/friends";
 
 // ある相手との関係(follow / friend / pending request)の状態を返す
 // プロフィールの「フレンド申請ボタン」のラベル/アクションを切替えるのに使う
@@ -22,7 +22,7 @@ export async function GET(_: Request, { params }: { params: { username: string }
     return NextResponse.json({ state: "self", isFollowing: false, isFriend: false, request: null });
   }
 
-  const [fwd, rev, request, isFriend] = await Promise.all([
+  const [fwd, rev, request, existingFriend] = await Promise.all([
     prisma.follow.findUnique({ where: { followerId_followingId: { followerId: me, followingId: target.id } } }),
     prisma.follow.findUnique({ where: { followerId_followingId: { followerId: target.id, followingId: me } } }),
     prisma.friendRequest.findFirst({
@@ -38,6 +38,13 @@ export async function GET(_: Request, { params }: { params: { username: string }
   const isFollowing = !!fwd;
   const theyFollowYou = !!rev;
   const mutual = isFollowing && theyFollowYou;
+  let isFriend = existingFriend;
+
+  if (mutual && !isFriend) {
+    const autoFriend = await ensureMutualFollowFriendship(me, target.id);
+    isFriend = !!autoFriend;
+  }
+
   const state = isFriend
     ? mutual
       ? "friend-auto"

@@ -350,7 +350,7 @@ html[data-ui-mode="x"] textarea.input {
   bottom: 0;
   z-index: 45;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   border-top: 1px solid rgba(255,255,255,.08);
   background: rgba(0,0,0,.92);
   backdrop-filter: blur(14px);
@@ -420,6 +420,10 @@ html[data-ui-mode="x"] textarea.input {
   width: fit-content;
   margin: 0;
   padding: 8px 10px;
+  opacity: .84;
+}
+.post-actions .icon-action:hover {
+  opacity: 1;
 }
 .post-actions .icon-action.icon-action-round {
   padding: 8px;
@@ -474,7 +478,7 @@ html[data-ui-mode="x"] .post-meta a:first-child {
 html[data-ui-mode="x"] .post-actions .icon-action {
   width: auto;
   min-width: 0;
-  color: var(--text-muted);
+  color: rgba(231,233,234,.78);
 }
 html[data-ui-mode="x"] .profile-banner {
   height: 200px;
@@ -516,7 +520,7 @@ html[data-ui-mode="x"] .profile-tabs {
     padding-right: 16px;
   }
   .post-actions .icon-action {
-    padding: 8px 6px;
+    padding: 10px 8px;
   }
   .profile-banner {
     height: 144px;

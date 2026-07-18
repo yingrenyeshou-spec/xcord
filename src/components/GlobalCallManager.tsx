@@ -15,11 +15,36 @@ export default function GlobalCallManager() {
   useEffect(() => {
     if (!meId) return;
     const s = getSocket();
-    const onIncoming = (data: any) => setIncoming(data);
-    const onCancelled = () => setIncoming(null);
+    s.emit("join:user", { userId: meId });
+
+    const onIncoming = (data: any) => {
+      setIncoming(data);
+      if (typeof window !== "undefined") {
+        if ("Notification" in window && document.hidden && Notification.permission === "granted") {
+          new Notification(`${data?.fromName || "だれか"} から着信`, {
+            body: data?.video ? "ビデオ通話の着信です" : "音声通話の着信です",
+            tag: `call-${data?.callId || "incoming"}`,
+          });
+        }
+        navigator.vibrate?.([180, 120, 180, 120, 260]);
+      }
+    };
+    const onCancelled = ({ callId }: any = {}) => {
+      setIncoming((current) => (callId && current?.callId && current.callId !== callId ? current : null));
+      setActiveCall((current) => (callId && current?.callId && current.callId !== callId ? current : null));
+    };
+    const onDeclined = ({ callId }: any = {}) => {
+      setActiveCall((current) => (callId && current?.callId && current.callId !== callId ? current : null));
+    };
+
     s.on("call:incoming", onIncoming);
     s.on("call:cancelled", onCancelled);
-    return () => { s.off("call:incoming", onIncoming); s.off("call:cancelled", onCancelled); };
+    s.on("call:declined", onDeclined);
+    return () => {
+      s.off("call:incoming", onIncoming);
+      s.off("call:cancelled", onCancelled);
+      s.off("call:declined", onDeclined);
+    };
   }, [meId]);
 
   // 発信側から呼ばれるグローバルイベント(DMページから起動)

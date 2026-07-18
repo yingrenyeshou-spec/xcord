@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
 import { ArrowLeft, Send } from "lucide-react";
@@ -16,10 +16,12 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function PostThreadPage() {
   const params = useParams();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const postId = params?.id as string;
   const { data: session } = useSession();
   const { data: post, mutate } = useSWR(postId ? `/api/posts/${postId}` : null, fetcher);
   const [reply, setReply] = useState("");
+  const autoFocusReply = searchParams?.get("reply") === "1";
   const [images, setImages] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -91,6 +93,7 @@ export default function PostThreadPage() {
           value={reply}
           onChange={setReply}
           maxLength={500}
+          autoFocus={autoFocusReply}
           onSubmit={submitReply}
         />
         <div className="mt-2"><ImageUploadButton images={images} setImages={setImages} /></div>

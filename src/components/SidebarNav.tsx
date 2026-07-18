@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, LogOut, Compass, UserRoundPlus, User } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, LogOut, Compass, UserRoundPlus, User, Hash } from "lucide-react";
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
@@ -16,6 +16,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const pathname = usePathname();
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher, { refreshInterval: 30000 });
   const { data: notifs } = useSWR("/api/notifications", fetcher, { refreshInterval: 15000 });
+  const { data: servers } = useSWR(session?.user ? "/api/servers" : null, fetcher, { refreshInterval: 30000 });
   const unread = notifs?.filter((n: any) => !n.read && (n._kind !== undefined || n.type !== "comment")).length || 0;
   const replyGroups = notifs?.filter((n: any) => n._kind === "reply-group" && !n.read) || [];
   const replyUnreadTotal = replyGroups.reduce((a: number, g: any) => a + (g.count || 1), 0);
@@ -30,6 +31,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
   const isX = uiMode === "x";
   const profileHref = `/profile/${me?.username || session?.user?.name || ""}`;
+  const serverHref = servers?.[0]?.id ? `/servers/${servers[0].id}` : "/servers/discover";
 
   return (
     <>
@@ -53,6 +55,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             compact={isX}
           />
           <NavItem href="/dm" icon={<Mail size={22} />} label="メッセージ" active={pathname?.startsWith("/dm")} compact={isX} />
+          {isX && <NavItem href={serverHref} icon={<Hash size={22} />} label="サーバー" active={pathname?.startsWith("/servers")} compact={isX} />}
           <NavItem href="/friends" icon={<Users size={22} />} label="フレンド" active={pathname?.startsWith("/friends")} compact={isX} />
           <NavItem href={profileHref} icon={<User size={22} />} label="プロフィール" active={pathname?.startsWith("/profile")} compact={isX} />
           <NavItem href="/settings" icon={<Settings size={22} />} label="設定" active={pathname?.startsWith("/settings")} compact={isX} />
@@ -77,6 +80,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
       <MobileNav
         profileHref={profileHref}
+        serverHref={serverHref}
         pathname={pathname || ""}
         notificationCount={unread + replyUnreadTotal}
       />
@@ -99,13 +103,14 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
   );
 }
 
-function MobileNav({ pathname, profileHref, notificationCount }: { pathname: string; profileHref: string; notificationCount: number }) {
+function MobileNav({ pathname, profileHref, serverHref, notificationCount }: { pathname: string; profileHref: string; serverHref: string; notificationCount: number }) {
   return (
     <nav className="mobile-nav md:hidden" aria-label="モバイルナビゲーション">
       <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={22} />} label="ホーム" />
       <MobileNavItem href="/explore" active={pathname.startsWith("/explore")} icon={<Compass size={22} />} label="検索" />
       <MobileNavItem href="/notifications" active={pathname.startsWith("/notifications")} icon={<Bell size={22} />} label="通知" badge={notificationCount} />
       <MobileNavItem href="/dm" active={pathname.startsWith("/dm")} icon={<Mail size={22} />} label="DM" />
+      <MobileNavItem href={serverHref} active={pathname.startsWith("/servers")} icon={<Hash size={22} />} label="サーバー" />
       <MobileNavItem href={profileHref} active={pathname.startsWith("/profile")} icon={<User size={22} />} label="プロフィール" />
     </nav>
   );
