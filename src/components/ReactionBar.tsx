@@ -3,7 +3,15 @@ import EmojiPicker from "./EmojiPicker";
 
 export interface ReactionItem { emoji: string; count: number; reacted: boolean; }
 
-export default function ReactionBar({ reactions, onToggle }: { reactions: ReactionItem[]; onToggle: (emoji: string) => void }) {
+export default function ReactionBar({ 
+  reactions, 
+  onToggle,
+  showAddButton = true 
+}: { 
+  reactions: ReactionItem[]; 
+  onToggle: (emoji: string) => void;
+  showAddButton?: boolean;
+}) {
   return (
     <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
       {reactions.filter(r => r.count > 0).map((r) => (
@@ -13,7 +21,7 @@ export default function ReactionBar({ reactions, onToggle }: { reactions: Reacti
           <span>{r.emoji}</span><span key={r.count} className="count-bump text-muted">{r.count}</span>
         </button>
       ))}
-      <EmojiPicker onSelect={onToggle} />
+      {showAddButton && <EmojiPicker onSelect={onToggle} />}
     </div>
   );
 }

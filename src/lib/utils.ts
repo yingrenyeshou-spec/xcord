@@ -12,8 +12,13 @@ export function timeAgo(date: Date | string) {
 }
 
 // 連続投稿をまとめた行にホバーで出す短い時刻表示 (例: "14:05")
-export function formatClockTime(date: Date | string) {
-  return new Date(date).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+export function formatClockTime(date: Date | string, includeSeconds = false) {
+  return new Date(date).toLocaleTimeString("ja-JP", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: includeSeconds ? "2-digit" : undefined,
+    hour12: false,
+  });
 }
 
 // いいね・リポスト等の件数を日本語表記で短縮 (12345 -> "1.2万")

@@ -5,7 +5,7 @@ import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft } from "lucide-react";
 import { getSocket } from "@/lib/socket";
-import { timeAgo } from "@/lib/utils";
+import { formatClockTime } from "@/lib/utils";
 import Link from "next/link";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
@@ -168,9 +168,12 @@ export default function DMChatPage() {
                         </div>
                       )}
                       <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
-                        {timeAgo(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
+                        {formatClockTime(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
                       </div>
-                      <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
+                      <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
+                      <div className={`absolute top-0 hidden group-hover:block ${isMine ? "right-full mr-2" : "left-full ml-2"}`}>
+                        <ReactionBar reactions={[]} onToggle={(emoji) => react(m.id, emoji)} showAddButton={true} />
+                      </div>
                     </>
                   )}
                 </div>

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Users, Plus, X } from "lucide-react";
-import { timeAgo } from "@/lib/utils";
+import { formatClockTime } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -66,7 +66,7 @@ export default function DMListPage() {
               <div className="flex-1 min-w-0">
                 <div className="flex justify-between">
                   <span className="font-medium truncate">{c.partner.displayName}</span>
-                  <span className="text-xs text-muted">{timeAgo(c.lastMessage.createdAt)}</span>
+                  <span className="text-xs text-muted" title={formatClockTime(c.lastMessage.createdAt, true)}>{formatClockTime(c.lastMessage.createdAt)}</span>
                 </div>
                 <div className="text-sm text-muted truncate">{c.lastMessage.content}</div>
               </div>

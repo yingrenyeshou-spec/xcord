@@ -294,6 +294,7 @@ model ServerMember {
   server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
   joinedAt  DateTime @default(now())
   roles     ServerMemberRole[]
+  timeoutUntil DateTime? // 設定されている場合、この日時までタイムアウト中
 
   @@unique([userId, serverId])
 }

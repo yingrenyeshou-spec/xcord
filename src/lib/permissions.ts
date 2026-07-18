@@ -6,6 +6,7 @@ export const SERVER_PERMISSIONS = [
   { id: "MANAGE_EMOJIS", label: "サーバー絵文字の管理", category: "全般" },
   { id: "KICK_MEMBERS", label: "メンバーの削除(キック)", category: "メンバーシップ" },
   { id: "BAN_MEMBERS", label: "メンバーのBAN", category: "メンバーシップ" },
+  { id: "TIMEOUT_MEMBERS", label: "メンバーのタイムアウト", category: "メンバーシップ" },
   { id: "MANAGE_MESSAGES", label: "他人のメッセージの削除・ピン留め", category: "テキストチャンネル" },
 ] as const;
 

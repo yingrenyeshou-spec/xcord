@@ -6,7 +6,7 @@ import useSWR from "swr";
 import Link from "next/link";
 import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft } from "lucide-react";
 import { getSocket } from "@/lib/socket";
-import { timeAgo, formatClockTime } from "@/lib/utils";
+import { formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
@@ -144,7 +144,7 @@ export default function GroupChatPage() {
                             </div>
                           )}
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
-                            {timeAgo(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
+                            {formatClockTime(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
                           </div>
                         </>
                       )}

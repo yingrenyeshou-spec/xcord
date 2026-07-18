@@ -129,7 +129,7 @@ export default function ProfilePage() {
         <button
           onClick={removeFriend}
           disabled={friendBusy || hasMutualFollow}
-          title={hasMutualFollow ? "相互フォロー中はフレンドを解除できません" : "フレンド解除"}
+          title="フレンド解除"
           className={`btn-ghost border border-app text-sm flex items-center gap-1 ${hasMutualFollow ? "opacity-50 cursor-not-allowed" : ""}`}
         >
           <UserCheck size={14} /> フレンド
@@ -203,9 +203,6 @@ export default function ProfilePage() {
             )}
           </div>
         </div>
-        {hasMutualFollow && isFriend && (
-          <div className="mt-2 text-xs text-muted">相互フォロー中のため、フレンドの自動管理が有効です(フォローを外すとフレンドも解除できます)</div>
-        )}
         <div className="mt-4">
           <div className="text-xl font-bold inline-flex items-center gap-2 flex-wrap">
             <span>{user.displayName}</span>
@@ -222,8 +219,8 @@ export default function ProfilePage() {
           )}
           {user.bio && <div className="mt-2"><MentionText content={user.bio} /></div>}
           <div className="profile-stats flex gap-4 mt-4 text-sm flex-wrap">
-            <span><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></span>
-            <span><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></span>
+            <Link href={`/profile/${user.username}/following`} className="hover:underline"><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></Link>
+            <Link href={`/profile/${user.username}/followers`} className="hover:underline"><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></Link>
             <span><strong>{user._count.posts}</strong> <span className="text-muted">投稿</span></span>
           </div>
         </div>

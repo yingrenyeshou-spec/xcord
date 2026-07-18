@@ -38,7 +38,6 @@ export default function FriendsPage() {
     <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full space-y-6">
       <div>
         <h1 className="text-2xl font-bold">フレンド</h1>
-        <p className="text-sm text-muted mt-1">相互フォローで自動フレンド化された相手もここに表示されます。</p>
       </div>
 
       <section className="card">
@@ -59,9 +58,6 @@ export default function FriendsPage() {
                     <UserBadge isVerified={f.isVerified} isAdmin={f.isAdmin} isPrivate={f.isPrivate} size={14} />
                   </Link>
                   <div className="text-sm text-muted truncate">@{f.username} · {online ? "オンライン" : "オフライン"}</div>
-                  <div className="text-xs text-muted mt-0.5">
-                    {f.friendshipSource === "auto-mutual-follow" ? "相互フォローで自動追加" : "手動でフレンド成立"}
-                  </div>
                 </div>
                 <Link href={`/dm/${f.id}`} className="btn-ghost border border-app text-sm">DM</Link>
                 <button onClick={() => removeFriend(f.id)} className="btn-ghost border border-app text-sm">解除</button>

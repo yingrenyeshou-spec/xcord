@@ -19,7 +19,7 @@ export async function GET() {
   return NextResponse.json(memberships.map((m) => ({ ...m.server, role: m.role })));
 }
 
-// サーバー作成 (テキスト2 + ボイス1を自動生成)
+// サーバー作成 (テキストチャット1 + ボイスチャット1を自動生成)
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -39,8 +39,7 @@ export async function POST(req: Request) {
       members: { create: { userId: session.user.id, role: "owner" } },
       channels: {
         create: [
-          { name: "general", type: "text" },
-          { name: "random", type: "text" },
+          { name: "テキストチャット", type: "text" },
           { name: "ボイスチャット", type: "voice" },
         ],
       },

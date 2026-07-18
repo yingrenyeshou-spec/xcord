@@ -23,7 +23,7 @@ async function ensureMember(channelId: string, userId: string) {
   const member = await prisma.serverMember.findUnique({
     where: { userId_serverId: { userId, serverId: channel.serverId } },
   });
-  return { ok: !!member, serverId: channel.serverId };
+  return { ok: !!member, serverId: channel.serverId, member };
 }
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
@@ -53,6 +53,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const access = await ensureMember(params.id, session.user.id);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+  if (access.member?.timeoutUntil && new Date(access.member.timeoutUntil) > new Date()) {
+    return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
+  }
 
   if (isRateLimited(`channel-msg:${session.user.id}`, 8, 10_000)) {
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
