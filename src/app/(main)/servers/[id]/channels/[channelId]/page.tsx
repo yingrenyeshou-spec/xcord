@@ -66,6 +66,7 @@ export default function ChannelPage() {
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canTimeout = isOwner || hasServerPermission("TIMEOUT_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [voiceParticipantsByChannel, setVoiceParticipantsByChannel] = useState<Record<string, any[]>>({});
 
   const createChannel = async () => {
     if (!newChannelName.trim()) return;
@@ -140,6 +141,30 @@ export default function ChannelPage() {
     mutateServer();
   };
 
+
+  useEffect(() => {
+    const voiceChannelIds = (server?.channels || [])
+      .filter((c: any) => c.type === "voice")
+      .map((c: any) => c.id);
+    if (voiceChannelIds.length === 0) {
+      setVoiceParticipantsByChannel({});
+      return;
+    }
+
+    const socket = getSocket();
+    const handleVoiceState = ({ channelId: updatedChannelId, participants }: any) => {
+      if (!voiceChannelIds.includes(updatedChannelId)) return;
+      setVoiceParticipantsByChannel((prev) => ({ ...prev, [updatedChannelId]: participants || [] }));
+    };
+
+    socket.on("voice:state", handleVoiceState);
+    socket.emit("voice:subscribe", { channelIds: voiceChannelIds });
+    return () => {
+      socket.off("voice:state", handleVoiceState);
+      socket.emit("voice:unsubscribe", { channelIds: voiceChannelIds });
+    };
+  }, [server?.channels]);
+
   useEffect(() => {
     setShowChannels(false);
     setShowMembers(false);
@@ -191,13 +216,13 @@ export default function ChannelPage() {
         >
           <UncategorizedChannels channels={uncategorized} serverId={serverId} channelId={channelId}
             canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
-            onMoveChannel={moveChannelTo} />
+            onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannel} />
           {categories.map((cat: any, i: number) => (
             <CategoryGroup key={cat.id} category={cat} channels={server.channels.filter((c: any) => c.categoryId === cat.id)}
               serverId={serverId} channelId={channelId} canManage={canManageChannels}
               onAdd={() => { setNewChannelType("text"); setNewChannelCategory(cat.id); setShowNewChannel(true); }}
               categories={categories} onMutate={mutateServer} index={i} unreadByChannel={unreadByChannel}
-              onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} />
+              onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannel} />
           ))}
         </div>
       </aside>
@@ -317,7 +342,7 @@ function parseDragData(e: React.DragEvent): { kind: "channel" | "category"; id: 
 }
 
 // 未分類チャンネル: 見出しなしでトップレベルに表示
-function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, onMoveChannel }: any) {
+function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, onMoveChannel, voiceParticipantsByChannel }: any) {
   const [dragOver, setDragOver] = useState(false);
   if (channels.length === 0) return null;
   return (
@@ -336,13 +361,13 @@ function UncategorizedChannels({ channels, serverId, channelId, canManage, categ
       }}
     >
       {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} />
       ))}
     </div>
   );
 }
 
-function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, onMoveChannel, onReorderCategory }: any) {
+function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, onMoveChannel, onReorderCategory, voiceParticipantsByChannel }: any) {
   const [dragOver, setDragOver] = useState(false);
   const rename = async () => {
     const name = prompt("新しいカテゴリ名", category.name);
@@ -399,13 +424,13 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
         </div>
       </div>
       {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} />
       ))}
     </div>
   );
 }
 
-function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, onMoveChannel }: any) {
+function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, onMoveChannel, voiceParticipants = [] }: any) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const voice = channel.type === "voice";
@@ -475,6 +500,20 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
           </button>
         )}
       </Link>
+      {voice && voiceParticipants.length > 0 && (
+        <div className="ml-7 mt-0.5 mb-1 space-y-0.5">
+          {voiceParticipants.map((participant: any) => (
+            <div key={participant.socketId} className="flex items-center gap-2 px-2 py-1 rounded text-xs text-muted hover:bg-tertiary/50 hover:text-primary">
+              <div className="w-5 h-5 rounded-full accent-bg flex items-center justify-center text-[10px] font-bold text-white shrink-0">
+                {participant.name?.[0]?.toUpperCase() || "?"}
+              </div>
+              <span className="truncate min-w-0 flex-1">{participant.name || "参加者"}</span>
+              {participant.screenSharing && <ScreenShare size={11} className="text-emerald-400 shrink-0" />}
+              {participant.audio === false && <MicOff size={11} className="text-red-400 shrink-0" />}
+            </div>
+          ))}
+        </div>
+      )}
       {menuOpen && (
         <div className="absolute right-0 top-full mt-0.5 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 py-1 text-sm">
           <button onClick={rename} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>

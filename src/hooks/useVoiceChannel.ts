@@ -31,6 +31,10 @@ export function useVoiceChannel() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const voiceStateHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const peerJoinedHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const signalHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const peerLeftHandlerRef = useRef<((payload: any) => void) | null>(null);
 
   const cleanup = useCallback(() => {
     pcsRef.current.forEach((pc) => pc.close());
@@ -66,7 +70,7 @@ export function useVoiceChannel() {
     const s = getSocket();
     s.emit("voice:join", { channelId, userId, name, video });
 
-    s.on("voice:state", ({ channelId: cid, participants }: any) => {
+    const onVoiceState = ({ channelId: cid, participants }: any) => {
       if (cid !== channelId) return;
       setPeers((prev) => {
         const selfSocketId = s.id;
@@ -77,16 +81,14 @@ export function useVoiceChannel() {
             return { ...p, stream: existing?.stream };
           });
       });
-    });
-
-    s.on("voice:peer-joined", async ({ socketId, userId: peerUserId }: any) => {
+    };
+    const onPeerJoined = async ({ socketId, userId: peerUserId }: any) => {
       const pc = createPC(socketId, channelId, stream, userId);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       s.emit("voice:signal", { channelId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
-    });
-
-    s.on("voice:signal", async ({ fromSocketId, signal }: any) => {
+    };
+    const onSignal = async ({ fromSocketId, signal }: any) => {
       let pc = pcsRef.current.get(fromSocketId);
       if (!pc) pc = createPC(fromSocketId, channelId, stream, userId);
       if (signal.type === "offer") {
@@ -99,19 +101,29 @@ export function useVoiceChannel() {
       } else if (signal.type === "candidate") {
         try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
       }
-    });
-
-    s.on("voice:peer-left", ({ socketId }: any) => {
+    };
+    const onPeerLeft = ({ socketId }: any) => {
       pcsRef.current.get(socketId)?.close();
       pcsRef.current.delete(socketId);
       setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
-    });
+    };
+    voiceStateHandlerRef.current = onVoiceState;
+    peerJoinedHandlerRef.current = onPeerJoined;
+    signalHandlerRef.current = onSignal;
+    peerLeftHandlerRef.current = onPeerLeft;
+    s.on("voice:state", onVoiceState);
+    s.on("voice:peer-joined", onPeerJoined);
+    s.on("voice:signal", onSignal);
+    s.on("voice:peer-left", onPeerLeft);
   }, [createPC]);
 
   const leave = useCallback(() => {
     const s = getSocket();
     if (channelIdRef.current) s.emit("voice:leave", { channelId: channelIdRef.current });
-    s.off("voice:state"); s.off("voice:peer-joined"); s.off("voice:signal"); s.off("voice:peer-left");
+    if (voiceStateHandlerRef.current) s.off("voice:state", voiceStateHandlerRef.current);
+    if (peerJoinedHandlerRef.current) s.off("voice:peer-joined", peerJoinedHandlerRef.current);
+    if (signalHandlerRef.current) s.off("voice:signal", signalHandlerRef.current);
+    if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
     localStream?.getTracks().forEach((t) => t.stop());
     screenTrackRef.current?.stop();
     screenTrackRef.current = null;
