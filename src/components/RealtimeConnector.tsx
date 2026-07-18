@@ -8,13 +8,14 @@ import { getSocket } from "@/lib/socket";
 export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnlineStatus = false }: { userId: string; uiMode?: string; hiddenOnlineStatus?: boolean }) {
   useEffect(() => {
     const s = getSocket();
-    const resolveHidden = (forcedHidden = hiddenOnlineStatus) => {
-      if (typeof document === "undefined") return !!forcedHidden;
-      return !!forcedHidden || document.visibilityState !== "visible";
+    const resolveHidden = (forcedHidden = hiddenOnlineStatus) => !!forcedHidden;
+
+    const joinRealtimeRooms = () => {
+      s.emit("join:user", { userId, hidden: resolveHidden() });
+      s.emit("join:timeline");
     };
 
-    s.emit("join:user", { userId, hidden: resolveHidden() });
-    s.emit("join:timeline");
+    joinRealtimeRooms();
 
     const updatePresenceVisibility = (forcedHidden = hiddenOnlineStatus) => {
       s.emit("presence:visibility", { hidden: resolveHidden(forcedHidden) });
@@ -25,7 +26,7 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
       updatePresenceVisibility(!!detail?.hidden);
     };
 
-    const onDocumentVisibilityChange = () => {
+    const onPageShow = () => {
       updatePresenceVisibility(hiddenOnlineStatus);
     };
 
@@ -41,22 +42,22 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
       }
     };
 
+    s.on("connect", joinRealtimeRooms);
     s.on("notification:new", handler);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
-    document.addEventListener("visibilitychange", onDocumentVisibilityChange);
-    window.addEventListener("focus", onDocumentVisibilityChange);
-    window.addEventListener("pageshow", onDocumentVisibilityChange);
+    window.addEventListener("focus", onPageShow);
+    window.addEventListener("pageshow", onPageShow);
 
     if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
       Notification.requestPermission();
     }
 
     return () => {
+      s.off("connect", joinRealtimeRooms);
       s.off("notification:new", handler);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
-      document.removeEventListener("visibilitychange", onDocumentVisibilityChange);
-      window.removeEventListener("focus", onDocumentVisibilityChange);
-      window.removeEventListener("pageshow", onDocumentVisibilityChange);
+      window.removeEventListener("focus", onPageShow);
+      window.removeEventListener("pageshow", onPageShow);
     };
   }, [userId, uiMode, hiddenOnlineStatus]);
 
