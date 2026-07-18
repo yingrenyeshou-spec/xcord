@@ -303,17 +303,17 @@ export default function PostCard({
                   <MessageCircle size={18} /> <span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>
                 </span>
               )}
-              <div className="relative">
-                <button onClick={(e) => { e.stopPropagation(); setShowRepostMenu((v) => !v); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
+              <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
+                <button type="button" onClick={(e) => { e.stopPropagation(); setShowRepostMenu((v) => !v); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
                   <Repeat2 size={18} />
                   <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
                 </button>
                 {showRepostMenu && (
-                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
-                    <button onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
-                    <button onClick={(e) => { e.stopPropagation(); setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                    <button type="button" onClick={(e) => { e.stopPropagation(); setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Quote size={15} /> 引用リポスト
                     </button>
                   </div>
