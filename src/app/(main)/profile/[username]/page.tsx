@@ -6,7 +6,7 @@ import PostCard from "@/components/PostCard";
 import { getSocket } from "@/lib/socket";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock } from "lucide-react";
+import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing } from "lucide-react";
 import UserBadge from "@/components/UserBadge";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
@@ -22,6 +22,7 @@ export default function ProfilePage() {
   const { data: user, mutate } = useSWR(`/api/users/${username}`, fetcher);
   const [tab, setTab] = useState<"posts" | "likes">("posts");
   const [following, setFollowing] = useState<boolean | null>(null);
+  const [postNotifySubscribed, setPostNotifySubscribed] = useState<boolean | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
   const [friendBusy, setFriendBusy] = useState(false);
@@ -62,6 +63,7 @@ export default function ProfilePage() {
 
   const isMe = meId === user?.id;
   const isFollowing = following ?? user?.isFollowing;
+  const isPostNotifySubscribed = postNotifySubscribed ?? user?.postNotifySubscribed;
   const isFriend = !!friendStatus?.isFriend;
   const hasMutualFollow = !!friendStatus?.mutual;
   const online = !!(user?.id && presence[user.id]);
@@ -75,6 +77,13 @@ export default function ProfilePage() {
       mutate();
       mutateFriend();
     } else alert(data.error);
+  };
+
+  const togglePostNotify = async () => {
+    const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
+    const data = await res.json();
+    if (res.ok) setPostNotifySubscribed(data.subscribed);
+    else alert(data.error);
   };
 
   const sendFriendRequest = async () => {
@@ -175,6 +184,13 @@ export default function ProfilePage() {
             ) : (
               <>
                 <Link href={`/dm/${user.id}`} className="btn-ghost border border-app p-2" title="DM"><MessageCircle size={16} /></Link>
+                <button
+                  onClick={togglePostNotify}
+                  className={`btn-ghost border border-app p-2 ${isPostNotifySubscribed ? "accent" : ""}`}
+                  title={isPostNotifySubscribed ? "投稿通知をオフにする" : "新しい投稿を通知で受け取る"}
+                >
+                  {isPostNotifySubscribed ? <BellRing size={16} /> : <Bell size={16} />}
+                </button>
                 <div className="flex items-center gap-1.5">
                   <button onClick={toggleFollow} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
                     {isFollowing ? "フォロー中" : user.isPrivate ? "フォローして閲覧" : "フォロー"}

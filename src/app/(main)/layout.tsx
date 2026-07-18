@@ -8,6 +8,8 @@ import RealtimeConnector from "@/components/RealtimeConnector";
 import GlobalCallManager from "@/components/GlobalCallManager";
 import UiModeApplier from "@/components/UiModeApplier";
 import DiscordToast from "@/components/DiscordToast";
+import VoiceStatusBar from "@/components/VoiceStatusBar";
+import { VoiceCallProvider } from "@/contexts/VoiceCallContext";
 
 export default async function MainLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions);
@@ -20,14 +22,17 @@ export default async function MainLayout({ children }: { children: React.ReactNo
   const uiMode = me?.uiMode || "hybrid";
 
   return (
-    <div className="flex h-screen bg-primary" data-ui-mode={uiMode}>
-      <UiModeApplier uiMode={uiMode} theme={me?.theme} accentColor={me?.accentColor} />
-      {uiMode !== "x" && <ServerRail />}
-      <SidebarNav uiMode={uiMode} />
-      <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0">{children}</main>
-      <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} />
-      <GlobalCallManager />
-      <DiscordToast />
-    </div>
+    <VoiceCallProvider>
+      <div className="flex h-screen bg-primary" data-ui-mode={uiMode}>
+        <UiModeApplier uiMode={uiMode} theme={me?.theme} accentColor={me?.accentColor} />
+        {uiMode !== "x" && <ServerRail />}
+        <SidebarNav uiMode={uiMode} />
+        <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0">{children}</main>
+        <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} />
+        <GlobalCallManager />
+        <DiscordToast />
+        <VoiceStatusBar />
+      </div>
+    </VoiceCallProvider>
   );
 }

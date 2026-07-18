@@ -45,6 +45,10 @@ model User {
   followers      Follow[] @relation("Following")
   following      Follow[] @relation("Follower")
 
+  // 投稿通知: 自分が購読している相手 / 自分を購読している相手
+  postNotifySubscriptions    PostNotifySubscription[] @relation("PostNotifySubscriber")
+  postNotifySubscribers      PostNotifySubscription[] @relation("PostNotifyTarget")
+
   sentDMs        DirectMessage[] @relation("DMSender")
   receivedDMs    DirectMessage[] @relation("DMReceiver")
 
@@ -223,6 +227,18 @@ model Mute {
   createdAt DateTime @default(now())
 
   @@unique([muterId, mutedId])
+}
+
+// 投稿通知の購読(このユーザーが新しい投稿をしたら通知してほしい、というsubscriber側の設定)
+model PostNotifySubscription {
+  id           String   @id @default(cuid())
+  subscriberId String
+  targetId     String
+  subscriber   User     @relation("PostNotifySubscriber", fields: [subscriberId], references: [id], onDelete: Cascade)
+  target       User     @relation("PostNotifyTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+
+  @@unique([subscriberId, targetId])
 }
 
 model DirectMessage {

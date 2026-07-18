@@ -101,6 +101,34 @@ export async function GET(req: Request) {
         ],
       };
 
+  if (scope === "search") {
+    const q = (searchParams.get("q") || "").trim();
+    if (!q) return NextResponse.json([]);
+    const [mutes, blocks, blockedBy] = meId
+      ? await Promise.all([
+          prisma.mute.findMany({ where: { muterId: meId }, select: { mutedId: true } }),
+          prisma.block.findMany({ where: { blockerId: meId }, select: { blockedId: true } }),
+          prisma.block.findMany({ where: { blockedId: meId }, select: { blockerId: true } }),
+        ])
+      : [[], [], []];
+    const excludeIds = [
+      ...mutes.map((m: any) => m.mutedId),
+      ...blocks.map((b: any) => b.blockedId),
+      ...blockedBy.map((b: any) => b.blockerId),
+    ];
+    const found = await prisma.post.findMany({
+      where: {
+        content: { contains: q, mode: "insensitive" },
+        ...visibleRootFilter,
+        ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: postInclude,
+    });
+    return NextResponse.json(found.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
+  }
+
   if (scope === "ids") {
     const idsParam = searchParams.get("ids") || "";
     const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
@@ -289,6 +317,24 @@ export async function POST(req: Request) {
           read: false,
           lastSeenAt: new Date(),
         },
+      });
+    }
+  }
+
+  if (!body.parentId) {
+    const subs = await prisma.postNotifySubscription.findMany({
+      where: { targetId: session.user.id },
+      select: { subscriberId: true },
+    });
+    if (subs.length > 0) {
+      await prisma.notification.createMany({
+        data: subs.map((s) => ({
+          type: "post",
+          recipientId: s.subscriberId,
+          actorId: session.user.id,
+          entityId: post.id,
+          preview: content ? content.slice(0, 140) : null,
+        })),
       });
     }
   }

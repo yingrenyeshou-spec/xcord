@@ -19,7 +19,7 @@ import ImageUploadButton from "@/components/ImageUploadButton";
 import Avatar from "@/components/Avatar";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
-import { useVoiceChannel } from "@/hooks/useVoiceChannel";
+import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { usePresence } from "@/hooks/usePresence";
 import { hasServerPermission, topColorRole } from "@/lib/permissions";
 
@@ -240,7 +240,7 @@ export default function ChannelPage() {
 
       {/* メイン */}
       {isVoice ? (
-        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} meId={meId} meName={meName} setShowChannels={setShowChannels} />
+        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} />
       ) : (
         <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
@@ -960,15 +960,22 @@ function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => 
   );
 }
 
-function VoiceChannelPanel({ channelId, channelName, meId, meName, setShowChannels }: any) {
-  const { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare } = useVoiceChannel();
+function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, setShowChannels }: any) {
+  const {
+    joined, channelId: activeChannelId, localStream, peers,
+    videoEnabled, audioEnabled, screenSharing,
+    join, leave, toggleVideo, toggleAudio, toggleScreenShare,
+  } = useVoiceCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
+  const isThisChannel = joined && activeChannelId === channelId;
 
   useEffect(() => {
     if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
   }, [localStream]);
 
-  useEffect(() => () => { if (joined) leave(); }, [channelId]); // eslint-disable-line
+  // ページを離れても(ホームやDMなどに移動しても)接続は維持される。切断はユーザーが明示的に行うまで継続。
+
+  const handleJoin = (video: boolean) => join({ channelId, channelName, serverId }, meId, meName, video);
 
   return (
     <section className="flex-1 flex flex-col bg-primary">
@@ -978,12 +985,17 @@ function VoiceChannelPanel({ channelId, channelName, meId, meName, setShowChanne
         </button>
         <Volume2 size={20} className="text-muted" />
         <div className="font-bold truncate">{channelName}</div>
-        <span className="text-muted text-sm ml-2">{peers.length + (joined ? 1 : 0)}人が参加中</span>
+        <span className="text-muted text-sm ml-2">{peers.length + (isThisChannel ? 1 : 0)}人が参加中</span>
       </header>
 
       <div className="flex-1 overflow-y-auto p-6">
+        {joined && !isThisChannel && (
+          <div className="mb-4 text-sm text-muted bg-tertiary/40 rounded-lg p-3">
+            現在、別のボイスチャンネルに接続中です。このチャンネルに参加すると、そちらの接続は切断されます。
+          </div>
+        )}
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          {joined && (
+          {isThisChannel && (
             <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
               {videoEnabled || screenSharing ? (
                 <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
@@ -996,11 +1008,11 @@ function VoiceChannelPanel({ channelId, channelName, meId, meName, setShowChanne
               {!audioEnabled && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
             </div>
           )}
-          {peers.map((p) => (
+          {isThisChannel && peers.map((p) => (
             <PeerTile key={p.socketId} peer={p} />
           ))}
         </div>
-        {!joined && (
+        {!isThisChannel && !joined && (
           <div className="text-center text-muted mt-10">
             <Volume2 size={40} className="mx-auto mb-3 opacity-50" />
             まだ誰もボイスチャンネルに参加していません
@@ -1009,12 +1021,12 @@ function VoiceChannelPanel({ channelId, channelName, meId, meName, setShowChanne
       </div>
 
       <div className="p-4 border-t border-app flex items-center justify-center gap-3">
-        {!joined ? (
+        {!isThisChannel ? (
           <>
-            <button onClick={() => join(channelId, meId, meName, false)} className="btn flex items-center gap-2">
+            <button onClick={() => handleJoin(false)} className="btn flex items-center gap-2">
               <Headphones size={16} /> 音声のみで参加
             </button>
-            <button onClick={() => join(channelId, meId, meName, true)} className="btn flex items-center gap-2">
+            <button onClick={() => handleJoin(true)} className="btn flex items-center gap-2">
               <Video size={16} /> ビデオ付きで参加
             </button>
           </>

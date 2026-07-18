@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, UserRoundPlus, ImageIcon, EyeOff, Upload, AtSign } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, ImageIcon, EyeOff, Upload, AtSign, BellRing } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount } from "@/lib/savedAccounts";
@@ -360,13 +360,16 @@ export default function SettingsPage() {
       )}
 
       {tab === "notifications" && (
-        <div className="card space-y-1">
-          <p className="text-sm text-muted mb-2">通知として受け取りたい種類を選べます。サーバー内のメッセージやDMは常に通知一覧の対象外です(@メンション時を除く)。</p>
-          <NotifyToggle label="いいね・リアクション" checked={notifyPrefs.notifyLikes} onChange={() => toggleNotifyPref("notifyLikes")} />
-          <NotifyToggle label="リツイート" checked={notifyPrefs.notifyReposts} onChange={() => toggleNotifyPref("notifyReposts")} />
-          <NotifyToggle label="返信・コメント" checked={notifyPrefs.notifyReplies} onChange={() => toggleNotifyPref("notifyReplies")} />
-          <NotifyToggle label="@メンション" checked={notifyPrefs.notifyMentions} onChange={() => toggleNotifyPref("notifyMentions")} />
-          <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
+        <div className="space-y-4">
+          <div className="card space-y-1">
+            <p className="text-sm text-muted mb-2">通知として受け取りたい種類を選べます。サーバー内のメッセージやDMは常に通知一覧の対象外です(@メンション時を除く)。</p>
+            <NotifyToggle label="いいね・リアクション" checked={notifyPrefs.notifyLikes} onChange={() => toggleNotifyPref("notifyLikes")} />
+            <NotifyToggle label="リツイート" checked={notifyPrefs.notifyReposts} onChange={() => toggleNotifyPref("notifyReposts")} />
+            <NotifyToggle label="返信・コメント" checked={notifyPrefs.notifyReplies} onChange={() => toggleNotifyPref("notifyReplies")} />
+            <NotifyToggle label="@メンション" checked={notifyPrefs.notifyMentions} onChange={() => toggleNotifyPref("notifyMentions")} />
+            <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
+          </div>
+          <PostNotifySubscriptionsCard />
         </div>
       )}
 
@@ -402,12 +405,9 @@ export default function SettingsPage() {
       {tab === "accounts" && (
         <div className="space-y-4">
           <div className="card space-y-4">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <div className="font-bold">別アカウントを追加・切り替え</div>
-                <div className="text-sm text-muted mt-1">ログアウトしなくても、この端末に保存した別アカウントへ切り替えられます。</div>
-              </div>
-              <Link href="/register" className="btn inline-flex items-center gap-2"><UserRoundPlus size={16} /> 新しい別アカウントを作成</Link>
+            <div>
+              <div className="font-bold">別アカウントに切り替え</div>
+              <div className="text-sm text-muted mt-1">ログアウトしなくても、この端末に保存した別アカウントへ切り替えられます。</div>
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               <div>
@@ -521,6 +521,41 @@ function ProfileImagePicker({
         </div>
       </button>
       {helperText && <div className="text-xs text-muted">{helperText}</div>}
+    </div>
+  );
+}
+
+function PostNotifySubscriptionsCard() {
+  const { data: subs, mutate } = useSWR("/api/me/notify-subscriptions", fetcher);
+
+  const unsubscribe = async (username: string) => {
+    const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
+    if (res.ok) mutate();
+  };
+
+  return (
+    <div className="card space-y-3">
+      <div>
+        <div className="font-bold inline-flex items-center gap-2"><BellRing size={16} /> 投稿通知を受け取っているユーザー</div>
+        <div className="text-sm text-muted mt-1">プロフィールのベルボタンで購読したユーザーが新しい投稿をすると通知します。ここからまとめて解除できます。</div>
+      </div>
+      {subs?.length === 0 && <div className="text-sm text-muted">まだ購読しているユーザーはいません</div>}
+      <div className="space-y-2">
+        {subs?.map((u: any) => (
+          <div key={u.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
+            <Link href={`/profile/${u.username}`} className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
+                {u.avatarUrl ? <img src={u.avatarUrl} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0] || u.username[0]?.toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <div className="font-medium truncate">{u.displayName}</div>
+                <div className="text-xs text-muted truncate">@{u.username}</div>
+              </div>
+            </Link>
+            <button type="button" onClick={() => unsubscribe(u.username)} className="text-xs text-muted hover:text-red-400 shrink-0">通知を解除</button>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

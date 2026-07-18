@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -71,7 +71,7 @@ export default function NotificationsPage() {
               {n.type === "channel_message" && n.contextLabel && (
                 <div className="text-xs mt-0.5 accent">{n.contextLabel}</div>
               )}
-              {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment") && n.preview && (
+              {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post") && n.preview && (
                 <div className="text-xs text-muted mt-1 truncate border-l-2 border-app pl-2">{n.preview}</div>
               )}
               <div className="text-xs text-muted mt-0.5">{timeAgo(n.createdAt)}</div>
@@ -98,6 +98,7 @@ function linkFor(n: any): string {
     case "reaction":
     case "repost":
     case "comment":
+    case "post":
       return n.entityId ? `/post/${n.entityId}` : "/home";
     case "follow":
       return `/profile/${n.actor.username}`;
@@ -116,6 +117,7 @@ function icon(type: string) {
     case "follow": return <UserPlus className={`${cls} text-blue-400`} />;
     case "comment": return <MessageCircle className={`${cls} text-yellow-400`} />;
     case "mention": return <AtSign className={`${cls} accent`} />;
+    case "post": return <Bell className={`${cls} text-purple-400`} />;
     case "dm": return <Mail className={`${cls} accent`} />;
     case "channel_message": return <Hash className={`${cls} accent`} />;
     default: return null;
@@ -131,6 +133,7 @@ function label(type: string) {
     case "follow": return "があなたをフォローしました";
     case "comment": return "があなたの投稿にコメントしました";
     case "mention": return "があなたをメンションしました";
+    case "post": return "が新しい投稿をしました";
     case "dm": return "からDMが届きました";
     case "channel_message": return "がチャンネルにメッセージを送信しました";
     default: return "";
