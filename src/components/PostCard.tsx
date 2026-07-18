@@ -168,16 +168,27 @@ export default function PostCard({
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
   const mainPostTimeLabel = linkToThread ? timeAgo(post.createdAt) : formatClockTime(post.createdAt);
   const quotePostTimeLabel = post.quotePost ? (linkToThread ? timeAgo(post.quotePost.createdAt) : formatClockTime(post.quotePost.createdAt)) : "";
+  const actionMenuOpen = showRepostMenu || showShareMenu || showMoreMenu;
 
-  const shouldIgnoreThreadNavigation = (target: EventTarget | null) => {
-    if (!target) return false;
-    const element = target instanceof Element
+  const getEventElement = (target: EventTarget | null) => {
+    if (!target) return null;
+    return target instanceof Element
       ? target
       : target instanceof Node && target.parentElement
       ? target.parentElement
       : null;
+  };
+
+  const isInteractiveElement = (target: EventTarget | null) => {
+    const element = getEventElement(target);
     if (!element) return false;
-    return !!element.closest("a,button,input,textarea,select,label,svg,path,[role='button'],[data-no-thread-link]");
+    return !!element.closest("a,button,input,textarea,select,label,[role='button']");
+  };
+
+  const shouldIgnoreThreadNavigation = (target: EventTarget | null) => {
+    const element = getEventElement(target);
+    if (!element) return false;
+    return isInteractiveElement(target) || !!element.closest("[data-no-thread-link]");
   };
 
   const openThread = () => {
@@ -198,10 +209,30 @@ export default function PostCard({
     }
   };
 
+  const openQuotePost = () => {
+    if (!post.quotePost?.id) return;
+    router.push(`/post/${post.quotePost.id}`);
+  };
+
+  const handleQuotePostClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (isInteractiveElement(event.target)) return;
+    event.stopPropagation();
+    openQuotePost();
+  };
+
+  const handleQuotePostKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    event.stopPropagation();
+    if (event.currentTarget !== event.target) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openQuotePost();
+    }
+  };
+
   return (
     <>
       <article
-        className={`post-enter post-shell border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell relative border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -274,7 +305,15 @@ export default function PostCard({
               <MentionText content={post.content} />
             </div>
             {post.quotePost && (
-              <div className="mt-3 rounded-2xl border border-app p-3 hover:bg-secondary/40 transition-colors">
+              <div
+                className="mt-3 rounded-2xl border border-app p-3 hover:bg-secondary/40 transition-colors cursor-pointer"
+                data-no-thread-link
+                role="link"
+                tabIndex={0}
+                aria-label="引用先の投稿を開く"
+                onClick={handleQuotePostClick}
+                onKeyDown={handleQuotePostKeyDown}
+              >
                 <div className="text-xs text-muted inline-flex items-center gap-1.5 flex-wrap">
                   <span className="font-medium text-primary">{post.quotePost.author.displayName}</span>
                   <UserBadge isPrivate={post.quotePost.author.isPrivate} isVerified={post.quotePost.author.isVerified} isAdmin={post.quotePost.author.isAdmin} size={13} />
@@ -287,9 +326,6 @@ export default function PostCard({
                   <MentionText content={post.quotePost.content} />
                 </div>
                 {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
-                <div className="mt-2">
-                  <Link href={`/post/${post.quotePost.id}`} className="text-xs accent hover:underline">引用元の投稿を開く</Link>
-                </div>
               </div>
             )}
             {images.length > 0 && <PostImages images={images} />}
@@ -303,17 +339,17 @@ export default function PostCard({
                   <MessageCircle size={18} /> <span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>
                 </span>
               )}
-              <div className="relative">
-                <button onClick={(e) => { e.stopPropagation(); setShowRepostMenu((v) => !v); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
+              <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
+                <button type="button" onClick={(e) => { e.stopPropagation(); setShowRepostMenu((v) => !v); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
                   <Repeat2 size={18} />
                   <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
                 </button>
                 {showRepostMenu && (
-                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
-                    <button onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
-                    <button onClick={(e) => { e.stopPropagation(); setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                    <button type="button" onClick={(e) => { e.stopPropagation(); setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Quote size={15} /> 引用リポスト
                     </button>
                   </div>
@@ -330,14 +366,14 @@ export default function PostCard({
                 </span>
                 <span key={likeCount} className="count-bump tabular-nums">{formatCount(likeCount)}</span>
               </button>
-              <div className="relative">
-                <button onClick={(e) => { e.stopPropagation(); setShowShareMenu((v) => !v); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
+              <div className={`relative ${showShareMenu ? "z-30" : ""}`}>
+                <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu((v) => !v); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
                   {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
                 </button>
                 {showShareMenu && (
-                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
-                    <button onClick={(e) => { e.stopPropagation(); copyLink(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
-                    <button onClick={(e) => { e.stopPropagation(); nativeShare(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
+                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); copyLink(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); nativeShare(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
                     <div className="px-3 py-2 text-xs text-muted border-t border-app">コピーしたリンクはDMやサーバーでそのまま共有できます。</div>
                   </div>
                 )}
