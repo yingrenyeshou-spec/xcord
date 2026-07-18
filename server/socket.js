@@ -21,6 +21,7 @@ function broadcastVoiceState(channelId) {
   const room = voiceRooms.get(channelId);
   const participants = room ? Array.from(room.values()) : [];
   io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants });
+  io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
 }
 
 function changeVisibleCount(userId, delta) {
@@ -174,6 +175,18 @@ io.on("connection", (socket) => {
       if (room.size === 0) callRooms.delete(callId);
     }
     socket.to(`call:${callId}`).emit("call:peer-left", { socketId: socket.id });
+  });
+
+  socket.on("voice:subscribe", ({ channelIds }) => {
+    const ids = Array.isArray(channelIds) ? channelIds.filter(Boolean) : [];
+    ids.forEach((channelId) => {
+      socket.join(`voice-list:${channelId}`);
+      broadcastVoiceState(channelId);
+    });
+  });
+  socket.on("voice:unsubscribe", ({ channelIds }) => {
+    const ids = Array.isArray(channelIds) ? channelIds.filter(Boolean) : [];
+    ids.forEach((channelId) => socket.leave(`voice-list:${channelId}`));
   });
 
   socket.on("voice:join", ({ channelId, userId, name, video }) => {
