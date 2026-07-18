@@ -82,7 +82,6 @@ http://localhost:3000 でアクセスできます。
 4. **Apply** をクリックすると、Web Service と PostgreSQL が同時作成される
 5. デプロイ完了後、Web Serviceの **Environment** タブで以下を設定:
    - `NEXTAUTH_URL` → 自分のRenderドメイン (例: `https://socialhub-web.onrender.com`)
-   - `NEXT_PUBLIC_SOCKET_URL` → 同上
 6. **Manual Deploy** → **Clear build cache & deploy** で再デプロイ
 
 ### Bルート: 手動で個別作成
@@ -102,11 +101,10 @@ http://localhost:3000 でアクセスできます。
    DATABASE_URL       = (上でコピーしたInternal URL)
    NEXTAUTH_SECRET    = (openssl rand -base64 32 で生成)
    NEXTAUTH_URL       = https://<自分のサービス>.onrender.com
-   NEXT_PUBLIC_SOCKET_URL = https://<自分のサービス>.onrender.com
-   SOCKET_PORT        = 3001
    ADMIN_INITIAL_PASSWORD = admin1234
    NODE_VERSION       = 20
    ```
+   ※ Socket.IOはNext.jsと同じポートで動くため `NEXT_PUBLIC_SOCKET_URL` / `SOCKET_PORT` の設定は不要です
 4. デプロイ
 
 ⚠️ **注意**: Render Freeプランでは、15分間アクセスが無いとスリープします。初回アクセスで起動に30秒程度かかります。

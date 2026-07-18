@@ -16,10 +16,6 @@ services:
         generateValue: true
       - key: NEXTAUTH_URL
         sync: false            # Render UI で自ドメインを設定
-      - key: NEXT_PUBLIC_SOCKET_URL
-        sync: false            # 例: https://socialhub-web.onrender.com (同一サービス)
-      - key: SOCKET_PORT
-        value: "3001"
       - key: ADMIN_INITIAL_PASSWORD
         value: "admin1234"
       - key: NODE_VERSION

@@ -20,7 +20,7 @@ export default function ProfilePage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
   const { data: user, mutate } = useSWR(`/api/users/${username}`, fetcher);
-  const [tab, setTab] = useState<"posts" | "likes">("posts");
+  const [tab, setTab] = useState<"posts" | "replies" | "likes">("posts");
   const [following, setFollowing] = useState<boolean | null>(null);
   const [postNotifySubscribed, setPostNotifySubscribed] = useState<boolean | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -31,7 +31,7 @@ export default function ProfilePage() {
   const canViewPosts = !!user?.canViewPosts;
   const pinnedIds: string[] = canViewPosts ? user?.pinnedPostIds || [] : [];
   const { data: posts, mutate: mutatePosts } = useSWR(
-    user && canViewPosts ? `/api/posts?scope=${tab === "likes" ? "likes" : "user"}&userId=${user.id}` : null,
+    user && canViewPosts ? `/api/posts?scope=${tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user"}&userId=${user.id}` : null,
     fetcher
   );
   const { data: pinnedPosts, mutate: mutatePinned } = useSWR(
@@ -247,6 +247,10 @@ export default function ProfilePage() {
             className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "posts" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
             投稿
           </button>
+          <button onClick={() => setTab("replies")}
+            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "replies" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+            返信
+          </button>
           <button onClick={() => setTab("likes")}
             className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "likes" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
             いいね
@@ -285,7 +289,9 @@ export default function ProfilePage() {
               </div>
             )}
             {posts?.length === 0 && (
-              <div className="p-8 text-center text-muted">{tab === "likes" ? "まだいいねした投稿がありません" : "まだ投稿がありません"}</div>
+              <div className="p-8 text-center text-muted">
+                {tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
+              </div>
             )}
             {posts
               ?.filter((p: any) => tab !== "posts" || !pinnedIds.includes(p.id))

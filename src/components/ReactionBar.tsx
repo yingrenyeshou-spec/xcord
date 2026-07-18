@@ -1,7 +1,11 @@
 "use client";
+import useSWR from "swr";
 import EmojiPicker from "./EmojiPicker";
 
 export interface ReactionItem { emoji: string; count: number; reacted: boolean; }
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const CUSTOM_EMOJI_RE = /^:([a-zA-Z0-9_]+):$/;
 
 export default function ReactionBar({ 
   reactions, 
@@ -16,15 +20,28 @@ export default function ReactionBar({
   // 合わせたときだけメッセージの下に表示する
   addButtonHoverOnly?: boolean;
 }) {
+  const hasCustom = reactions.some((r) => CUSTOM_EMOJI_RE.test(r.emoji));
+  const { data: serverEmojis } = useSWR(hasCustom ? "/api/emojis" : null, fetcher);
+  const emojiMap = new Map<string, string>((serverEmojis || []).map((e: any) => [e.name, e.imageUrl]));
+
   return (
     <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
-      {reactions.filter(r => r.count > 0).map((r) => (
-        <button key={r.emoji} onClick={() => onToggle(r.emoji)}
-          className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-all press-scale
-            ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
-          <span>{r.emoji}</span><span key={r.count} className="count-bump text-muted">{r.count}</span>
-        </button>
-      ))}
+      {reactions.filter(r => r.count > 0).map((r) => {
+        const customMatch = r.emoji.match(CUSTOM_EMOJI_RE);
+        const customUrl = customMatch ? emojiMap.get(customMatch[1]) : undefined;
+        return (
+          <button key={r.emoji} onClick={() => onToggle(r.emoji)}
+            className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-all press-scale
+              ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+            {customUrl ? (
+              <img src={customUrl} alt={r.emoji} title={r.emoji} className="w-4 h-4 object-contain inline-block" />
+            ) : (
+              <span>{r.emoji}</span>
+            )}
+            <span key={r.count} className="count-bump text-muted">{r.count}</span>
+          </button>
+        );
+      })}
       {showAddButton && (
         <span className={addButtonHoverOnly ? "opacity-0 group-hover:opacity-100 transition-opacity" : ""}>
           <EmojiPicker onSelect={onToggle} />

@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, LogOut, Compass, UserRoundPlus, User, Hash } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash } from "lucide-react";
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
@@ -60,7 +60,6 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           <NavItem href={profileHref} icon={<User size={22} />} label="プロフィール" active={pathname?.startsWith("/profile")} compact={isX} />
           <NavItem href="/settings" icon={<Settings size={22} />} label="設定" active={pathname?.startsWith("/settings")} compact={isX} />
           {session?.user?.isAdmin && <NavItem href="/admin" icon={<Settings size={22} />} label="管理画面" active={pathname === "/admin"} compact={isX} />}
-          <NavItem href="/register" icon={<UserRoundPlus size={22} />} label="別アカウント作成" active={pathname === "/register"} compact={isX} />
         </nav>
 
         <div className="p-3 border-t border-app flex items-center gap-3">

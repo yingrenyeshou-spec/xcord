@@ -6,21 +6,25 @@
 
 // 画面表示に使わない超高解像度の元画像(スマホの元写真など)だけを
 // ある程度の大きさに抑える。見た目ではほぼ気づかないレベルの設定。
-function resizeToBlob(file: File, maxSize = 2048, quality = 0.92): Promise<Blob> {
+function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = false): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
         let { width, height } = img;
-        if (width > maxSize || height > maxSize) {
-          if (width > height) { height = Math.round((height * maxSize) / width); width = maxSize; }
+        // forceExact: 絵文字などは元画像が小さくても常に一定サイズへ揃える
+        // (通常の投稿画像等は縮小のみ行い、小さい画像を無理に拡大してぼやけさせない)
+        if (forceExact || width > maxSize || height > maxSize) {
+          if (width >= height) { height = Math.round((height * maxSize) / width); width = maxSize; }
           else { width = Math.round((width * maxSize) / height); height = maxSize; }
         }
         const canvas = document.createElement("canvas");
         canvas.width = width; canvas.height = height;
         const ctx = canvas.getContext("2d");
         if (!ctx) return reject(new Error("canvas unsupported"));
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
         ctx.drawImage(img, 0, 0, width, height);
         canvas.toBlob(
           (blob) => (blob ? resolve(blob) : reject(new Error("画像の変換に失敗しました"))),
@@ -58,7 +62,7 @@ export async function compressImage(
   quality = 0.92,
   folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
 ): Promise<string> {
-  const blob = await resizeToBlob(file, maxSize, quality);
+  const blob = await resizeToBlob(file, maxSize, quality, folder === "emojis");
   return uploadBlob(blob, folder);
 }
 

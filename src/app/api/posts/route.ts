@@ -68,6 +68,8 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const scope = searchParams.get("scope") || "all";
   const userId = searchParams.get("userId");
+  const cursorParam = searchParams.get("cursor");
+  const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
   const allowedAuthorIds = await getAllowedAuthorIds(meId);
@@ -137,6 +139,28 @@ export async function GET(req: Request) {
     const byId = new Map(found.map((p) => [p.id, p]));
     const ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
     return NextResponse.json(ordered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
+  }
+
+  if (scope === "replies") {
+    if (!userId) return NextResponse.json([]);
+    const target = await prisma.user.findUnique({ where: { id: userId }, select: { isPrivate: true } });
+    if (!target) return NextResponse.json([]);
+    const canView = canViewPrivateContent({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
+    if (!canView) return NextResponse.json([]);
+    const replies = await prisma.post.findMany({
+      where: { authorId: userId, parentId: { not: null } },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: {
+        ...postInclude,
+        parent: { select: { id: true, author: { select: authorSelect } } },
+      },
+    });
+    const shaped = replies.map((p: any) => ({
+      ...shapePost(p, meId, isAdmin, allowedAuthorIds),
+      replyToUsername: p.parent?.author?.username,
+    }));
+    return NextResponse.json(shaped);
   }
 
   if (scope === "likes") {
@@ -219,6 +243,10 @@ export async function GET(req: Request) {
       .map(({ _sortAt, ...rest }) => rest);
 
     return NextResponse.json(merged);
+  }
+
+  if (cursorDate) {
+    where.createdAt = { lt: cursorDate };
   }
 
   const posts = await prisma.post.findMany({

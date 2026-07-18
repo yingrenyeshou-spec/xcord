@@ -56,9 +56,9 @@ git push -u origin main
 | `DATABASE_URL` | ステップ2でコピーしたInternal URL |
 | `NEXTAUTH_SECRET` | (Generate をクリックしてランダム生成) |
 | `NEXTAUTH_URL` | `https://socialhub-web.onrender.com` ※あとで実際のURLに書き換え |
-| `NEXT_PUBLIC_SOCKET_URL` | `https://socialhub-web.onrender.com` |
-| `SOCKET_PORT` | `3001` |
 | `ADMIN_INITIAL_PASSWORD` | `admin1234` (任意の初期PW) |
+
+※ Socket.IOはNext.jsと同じサーバー・同じポートで動くため、`NEXT_PUBLIC_SOCKET_URL` や `SOCKET_PORT` を設定する必要はありません(空のままで同一オリジンに自動接続されます)。
 | `NODE_VERSION` | `20` |
 
 7. **Create Web Service** をクリック
@@ -69,7 +69,6 @@ git push -u origin main
 1. デプロイ完了後、Service TOPの右上に自分のURLが表示される (例: `https://socialhub-web-abcd.onrender.com`)
 2. **Environment** タブに戻り:
    - `NEXTAUTH_URL` → その実URLに書き換え
-   - `NEXT_PUBLIC_SOCKET_URL` → 同じ実URLに書き換え
 3. **Save Changes** → 自動再デプロイが走る
 
 ## ステップ5: 動作確認
