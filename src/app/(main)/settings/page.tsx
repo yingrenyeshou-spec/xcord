@@ -1,9 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, UserRoundPlus, ImageIcon, EyeOff } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, UserRoundPlus, ImageIcon, EyeOff, Upload, AtSign } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount } from "@/lib/savedAccounts";
@@ -38,6 +38,7 @@ export default function SettingsPage() {
   const [bio, setBio] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [bannerUrl, setBannerUrl] = useState("");
+  const [username, setUsername] = useState("");
   const [theme, setTheme] = useState("dark");
   const [accentColor, setAccentColor] = useState("#5865F2");
   const [uiMode, setUiMode] = useState("hybrid");
@@ -64,6 +65,7 @@ export default function SettingsPage() {
       setBio(me.bio || "");
       setAvatarUrl(me.avatarUrl || "");
       setBannerUrl(me.bannerUrl || "");
+      setUsername(me.username || "");
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
       setUiMode(me.uiMode || "hybrid");
@@ -84,15 +86,24 @@ export default function SettingsPage() {
   }, [me]);
 
   const saveProfile = async () => {
+    const payload: any = { displayName, bio, avatarUrl, bannerUrl };
+    if (username.trim() && username.trim() !== me?.username) {
+      payload.username = username.trim();
+      payload.currentPassword = currentPassword;
+    }
+
     const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ displayName, bio, avatarUrl, bannerUrl }),
+      body: JSON.stringify(payload),
     });
-    if (res.ok) {
-      setMsg("プロフィールを保存しました");
-      mutate();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setMsg(data.error || "プロフィールの保存に失敗しました");
+      return;
     }
+    setMsg(payload.username ? "プロフィールを保存しました。ユーザー名変更後は再ログイン推奨です" : "プロフィールを保存しました");
+    mutate();
   };
 
   const handleAvatarFile = async (file: File) => {
@@ -249,12 +260,22 @@ export default function SettingsPage() {
           </div>
 
           <div>
-            <label className="text-sm text-muted">ユーザー名 (変更不可)</label>
-            <input className="input" value={me?.username || ""} disabled />
+            <label className="text-sm text-muted">ユーザー名</label>
+            <div className="grid gap-2 md:grid-cols-[1fr_auto] md:items-end">
+              <div>
+                <input className="input" value={username} onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20))} placeholder="username" />
+                <div className="text-xs text-muted mt-1 inline-flex items-center gap-1"><AtSign size={12} /> 英小文字・数字・_ の3〜20文字</div>
+              </div>
+              <div className="text-xs text-muted">変更時は下の現在のパスワード入力を使用</div>
+            </div>
           </div>
           <div>
             <label className="text-sm text-muted">表示名</label>
             <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+          </div>
+          <div>
+            <label className="text-sm text-muted">現在のパスワード (ユーザー名変更時に必要)</label>
+            <input type="password" className="input" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="ユーザー名を変えない場合は空でOK" />
           </div>
           <div>
             <label className="text-sm text-muted">自己紹介</label>
@@ -262,21 +283,11 @@ export default function SettingsPage() {
           </div>
           <div>
             <label className="text-sm text-muted">アバター画像</label>
-            <div className="flex items-center gap-3 mt-1">
-              <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden">
-                {avatarUrl ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0]}
-              </div>
-              <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && handleAvatarFile(e.target.files[0])} className="text-sm" />
-            </div>
+            <ProfileImagePicker preview={avatarUrl} fallbackText={displayName?.[0] || me?.username?.[0] || "?"} onFileSelect={handleAvatarFile} rounded="rounded-full" buttonLabel="アバターを選択" helperText="タップして画像を選択" />
           </div>
           <div>
             <label className="text-sm text-muted">プロフィールヘッダー画像</label>
-            <div className="mt-2 overflow-hidden rounded-2xl border border-app bg-tertiary/40">
-              <div className="h-32 bg-gradient-to-r from-purple-600 to-blue-600 flex items-center justify-center" style={{ backgroundImage: bannerUrl ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }}>
-                {!bannerUrl && <div className="text-sm text-white/80 inline-flex items-center gap-2"><ImageIcon size={16} /> ヘッダー未設定</div>}
-              </div>
-            </div>
-            <input type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && handleBannerFile(e.target.files[0])} className="text-sm mt-3" />
+            <ProfileImagePicker preview={bannerUrl} fallbackText="ヘッダー未設定" onFileSelect={handleBannerFile} rounded="rounded-2xl" buttonLabel="ヘッダーを選択" helperText="白いファイル選択UIは表示しません" wide />
           </div>
           <button className="btn" onClick={saveProfile}>保存</button>
         </div>
@@ -455,6 +466,61 @@ function NotifyToggle({ label, checked, onChange }: { label: string; checked: bo
       <button type="button" role="switch" aria-checked={checked} onClick={onChange} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${checked ? "accent-bg" : "bg-tertiary"}`}>
         <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? "translate-x-5" : ""}`} />
       </button>
+    </div>
+  );
+}
+
+function ProfileImagePicker({
+  preview,
+  fallbackText,
+  onFileSelect,
+  rounded,
+  buttonLabel,
+  helperText,
+  wide = false,
+}: {
+  preview: string;
+  fallbackText: string;
+  onFileSelect: (file: File) => void | Promise<void>;
+  rounded: string;
+  buttonLabel: string;
+  helperText?: string;
+  wide?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div className="space-y-3">
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) onFileSelect(file);
+          e.currentTarget.value = "";
+        }}
+      />
+      <button
+        type="button"
+        onClick={() => inputRef.current?.click()}
+        className={`group relative overflow-hidden border border-app bg-tertiary/40 active:scale-[0.99] transition ${wide ? `w-full ${rounded}` : `inline-flex ${rounded}`}`}
+      >
+        {wide ? (
+          <div className={`h-36 w-full bg-gradient-to-r from-purple-600 to-blue-600 ${rounded}`} style={preview ? { backgroundImage: `url(${preview})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
+            {!preview && <div className="w-full h-full flex items-center justify-center text-sm text-white/80">{fallbackText}</div>}
+          </div>
+        ) : (
+          <div className={`w-20 h-20 accent-bg flex items-center justify-center text-white text-2xl font-bold overflow-hidden ${rounded}`}>
+            {preview ? <img src={preview} className="w-full h-full object-cover" alt="" /> : fallbackText}
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-black/45 text-white text-xs px-3 py-2 flex items-center justify-center gap-2">
+          <Upload size={14} /> {buttonLabel}
+        </div>
+      </button>
+      {helperText && <div className="text-xs text-muted">{helperText}</div>}
     </div>
   );
 }

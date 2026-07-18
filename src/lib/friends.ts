@@ -13,7 +13,9 @@ export async function areFriends(a: string, b: string): Promise<boolean> {
     where: { userAId_userBId: { userAId, userBId } },
     select: { id: true },
   });
-  return !!f;
+  if (f) return true;
+  const auto = await ensureMutualFollowFriendship(a, b);
+  return !!auto;
 }
 
 // 相互フォロー(Follow が両方あるか)を判定して Friendship を自動作成
@@ -33,6 +35,31 @@ export async function ensureMutualFollowFriendship(userId: string, otherId: stri
   return prisma.friendship.create({
     data: { userAId: a, userBId: b, source: "auto-mutual-follow" },
   });
+}
+
+// 既存データのうち「相互フォローなのにまだ Friendship が無い相手」をまとめて自動フレンド化する。
+// アプリ起動時/画面表示時に呼んでおくことで、過去に成立していた相互フォローも自動で同期される。
+export async function syncMutualFollowFriendships(userId: string) {
+  const follows = await prisma.follow.findMany({
+    where: { followerId: userId },
+    select: { followingId: true },
+  });
+  if (follows.length === 0) return 0;
+
+  const mutualTargets = await prisma.follow.findMany({
+    where: {
+      followerId: { in: follows.map((f) => f.followingId) },
+      followingId: userId,
+    },
+    select: { followerId: true },
+  });
+
+  let created = 0;
+  for (const target of mutualTargets) {
+    const friendship = await ensureMutualFollowFriendship(userId, target.followerId);
+    if (friendship) created += 1;
+  }
+  return created;
 }
 
 // Friendship を削除。自動成立(auto-mutual-follow)かつ相互フォロー継続中は F5 で再生成されるのを防ぐため拒否する。

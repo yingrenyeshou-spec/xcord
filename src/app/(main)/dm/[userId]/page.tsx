@@ -103,9 +103,19 @@ export default function DMChatPage() {
     setEditingId(null);
   };
 
-  const call = (video: boolean) => {
-    if (!partner) return;
-    startOutgoingCall(otherId, partner.displayName, video, meId, meName);
+  const call = async (video: boolean) => {
+    const partnerName = partner?.displayName || messages?.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
+    const res = await fetch(`/api/dm/${otherId}/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(data.error || "通話を開始できませんでした");
+      return;
+    }
+    startOutgoingCall(otherId, partnerName, video, meId, meName);
   };
 
   return (

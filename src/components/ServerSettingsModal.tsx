@@ -1,12 +1,12 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import useSWR, { mutate as globalMutate } from "swr";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
   X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban,
-  Link2, Copy, Check, RefreshCcw, AlertTriangle,
+  Link2, Copy, Check, RefreshCcw, AlertTriangle, Upload,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
@@ -153,10 +153,14 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-3">
-        <div className="w-16 h-16 rounded-2xl accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden shrink-0">
-          {iconUrl ? <img src={iconUrl} className="w-full h-full object-cover" alt="" /> : name.slice(0, 2).toUpperCase()}
-        </div>
-        <input type="file" accept="image/*" className="text-sm" disabled={!canEdit} onChange={(e) => e.target.files?.[0] && handleIcon(e.target.files[0])} />
+        <ServerImagePicker
+          preview={iconUrl}
+          fallbackText={name.slice(0, 2).toUpperCase()}
+          onFileSelect={handleIcon}
+          buttonLabel="アイコンを選択"
+          rounded="rounded-2xl"
+          disabled={!canEdit}
+        />
       </div>
       <div>
         <label className="text-sm text-muted">サーバー名</label>
@@ -294,29 +298,45 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
 function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolean }) {
   const { data: emojis, mutate } = useSWR(`/api/servers/${serverId}/emojis`, fetcher);
   const [name, setName] = useState("");
+  const [pendingImageUrl, setPendingImageUrl] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const count = emojis?.length ?? 0;
 
   const handleFile = async (file: File) => {
-    if (!name.trim()) { setError("先に絵文字名を入力してください(英数字と_のみ)"); return; }
     setUploading(true);
     setError("");
     try {
       const imageUrl = await compressImage(file, 128, 0.9, "emojis");
+      setPendingImageUrl(imageUrl);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "画像の準備に失敗しました");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const saveEmoji = async () => {
+    if (!pendingImageUrl) { setError("先に絵文字画像を選択してください"); return; }
+    if (!name.trim()) { setError("絵文字名を入力してください(英数字と_のみ)"); return; }
+    setSaving(true);
+    setError("");
+    try {
       const res = await fetch(`/api/servers/${serverId}/emojis`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), imageUrl }),
+        body: JSON.stringify({ name: name.trim(), imageUrl: pendingImageUrl }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "追加に失敗しました");
       setName("");
+      setPendingImageUrl("");
       mutate();
     } catch (e) {
       setError(e instanceof Error ? e.message : "追加に失敗しました");
     } finally {
-      setUploading(false);
+      setSaving(false);
     }
   };
 
@@ -348,17 +368,77 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
       {!canManage ? (
         <div className="text-xs text-muted border-t border-app pt-3">絵文字を管理する権限がありません</div>
       ) : count < 30 ? (
-        <div className="border-t border-app pt-3 space-y-2">
+        <div className="border-t border-app pt-3 space-y-3">
+          <ServerImagePicker
+            preview={pendingImageUrl}
+            fallbackText=":)"
+            onFileSelect={handleFile}
+            buttonLabel={uploading ? "画像を準備中..." : "絵文字画像を選択"}
+            rounded="rounded-2xl"
+            disabled={uploading || saving}
+            square
+          />
           <input className="input" placeholder="絵文字名 (例: mywave)" value={name}
             onChange={(e) => setName(e.target.value.replace(/[^a-zA-Z0-9_]/g, ""))} maxLength={20} />
-          <input type="file" accept="image/*" disabled={uploading}
-            onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])} className="text-sm" />
-          {uploading && <div className="text-xs text-muted">アップロード中...</div>}
+          <button className="btn" onClick={saveEmoji} disabled={uploading || saving || !pendingImageUrl || !name.trim()}>{saving ? "追加中..." : "絵文字を追加"}</button>
+          {(uploading || saving) && <div className="text-xs text-muted">処理中...</div>}
           {error && <div className="text-xs text-red-400">{error}</div>}
         </div>
       ) : (
         <div className="text-xs text-muted border-t border-app pt-3">上限に達しています。追加するには既存の絵文字を削除してください。</div>
       )}
+    </div>
+  );
+}
+
+function ServerImagePicker({
+  preview,
+  fallbackText,
+  onFileSelect,
+  buttonLabel,
+  rounded,
+  disabled = false,
+  square = false,
+}: {
+  preview: string;
+  fallbackText: string;
+  onFileSelect: (file: File) => void | Promise<void>;
+  buttonLabel: string;
+  rounded: string;
+  disabled?: boolean;
+  square?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div className="space-y-2">
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        disabled={disabled}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) onFileSelect(file);
+          e.currentTarget.value = "";
+        }}
+      />
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => inputRef.current?.click()}
+        className={`group relative overflow-hidden border border-app bg-tertiary/40 transition active:scale-[0.99] disabled:opacity-50 ${rounded} ${square ? "w-24 h-24" : "w-16 h-16"}`}
+      >
+        {preview ? (
+          <img src={preview} className="w-full h-full object-cover" alt="" />
+        ) : (
+          <div className="w-full h-full accent-bg flex items-center justify-center text-white text-xl font-bold">{fallbackText}</div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-black/45 text-white text-[11px] px-2 py-1.5 flex items-center justify-center gap-1.5">
+          <Upload size={12} /> {buttonLabel}
+        </div>
+      </button>
     </div>
   );
 }

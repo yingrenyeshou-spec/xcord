@@ -3,10 +3,14 @@ import bcrypt from "bcryptjs";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { syncMutualFollowFriendships } from "@/lib/friends";
+
+const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  await syncMutualFollowFriendships(session.user.id);
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: {
@@ -51,11 +55,30 @@ export async function PATCH(req: Request) {
     if (typeof body[key] === "boolean") data[key] = body[key];
   }
 
-  if (body.newPassword) {
-    const me = await prisma.user.findUnique({ where: { id: session.user.id } });
+  const requestedUsername = typeof body.username === "string" ? body.username.trim().toLowerCase() : null;
+  const wantsUsernameChange = !!requestedUsername;
+  const wantsPasswordChange = !!body.newPassword;
+
+  let me: any = null;
+  if (wantsUsernameChange || wantsPasswordChange) {
+    me = await prisma.user.findUnique({ where: { id: session.user.id } });
     if (!me) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
     const ok = await bcrypt.compare(body.currentPassword || "", me.passwordHash);
     if (!ok) return NextResponse.json({ error: "現在のパスワードが違います" }, { status: 400 });
+  }
+
+  if (requestedUsername && me && requestedUsername !== me.username) {
+    if (!USERNAME_RE.test(requestedUsername)) {
+      return NextResponse.json({ error: "ユーザー名は英小文字・数字・_ の3〜20文字で入力してください" }, { status: 400 });
+    }
+    const exists = await prisma.user.findUnique({ where: { username: requestedUsername }, select: { id: true } });
+    if (exists && exists.id !== session.user.id) {
+      return NextResponse.json({ error: "そのユーザー名は既に使われています" }, { status: 400 });
+    }
+    data.username = requestedUsername;
+  }
+
+  if (body.newPassword) {
     if (String(body.newPassword).length < 6) {
       return NextResponse.json({ error: "6文字以上必要です" }, { status: 400 });
     }

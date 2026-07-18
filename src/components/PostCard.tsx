@@ -168,8 +168,14 @@ export default function PostCard({
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
 
   const shouldIgnoreThreadNavigation = (target: EventTarget | null) => {
-    if (!(target instanceof HTMLElement)) return false;
-    return !!target.closest("a,button,input,textarea,select,label,[role='button'],[data-no-thread-link]");
+    if (!target) return false;
+    const element = target instanceof Element
+      ? target
+      : target instanceof Node && target.parentElement
+      ? target.parentElement
+      : null;
+    if (!element) return false;
+    return !!element.closest("a,button,input,textarea,select,label,svg,path,[role='button'],[data-no-thread-link]");
   };
 
   const openThread = () => {
@@ -241,7 +247,7 @@ export default function PostCard({
                     <MoreHorizontal size={16} />
                   </button>
                   {showMoreMenu && (
-                    <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden">
+                    <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
                       {onTogglePin && (
                         <button
                           onClick={() => { onTogglePin(); setShowMoreMenu(false); }}
@@ -285,7 +291,7 @@ export default function PostCard({
               </div>
             )}
             {images.length > 0 && <PostImages images={images} />}
-            <div className="post-actions mt-3 text-muted text-sm">
+            <div className="post-actions mt-3 text-muted text-sm" data-no-thread-link>
               {linkToThread ? (
                 <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
                   <MessageCircle size={18} /> <span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>
@@ -301,7 +307,7 @@ export default function PostCard({
                   <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
                 </button>
                 {showRepostMenu && (
-                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden">
+                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button onClick={repost} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
@@ -327,7 +333,7 @@ export default function PostCard({
                   {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
                 </button>
                 {showShareMenu && (
-                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden">
+                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button onClick={copyLink} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
                     <button onClick={nativeShare} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
                     <div className="px-3 py-2 text-xs text-muted border-t border-app">コピーしたリンクはDMやサーバーでそのまま共有できます。</div>
@@ -340,7 +346,7 @@ export default function PostCard({
       </article>
 
       {quoteOpen && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setQuoteOpen(false)}>
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" data-no-thread-link onClick={() => setQuoteOpen(false)}>
           <div className="card w-full max-w-xl modal-panel" onClick={(e) => e.stopPropagation()}>
             <div className="font-bold text-lg mb-3">引用リツイート</div>
             <MentionInput

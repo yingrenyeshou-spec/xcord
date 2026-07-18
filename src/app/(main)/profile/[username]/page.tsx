@@ -5,9 +5,8 @@ import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
 import { getSocket } from "@/lib/socket";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock } from "lucide-react";
-import { useScrollMemory } from "@/hooks/useScrollMemory";
 import UserBadge from "@/components/UserBadge";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
@@ -57,7 +56,9 @@ export default function ProfilePage() {
     }
   };
 
-  useScrollMemory(scrollRef, `profile:${username}:${tab}`, !!posts || !canViewPosts);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
+  }, [username]);
 
   const isMe = meId === user?.id;
   const isFollowing = following ?? user?.isFollowing;

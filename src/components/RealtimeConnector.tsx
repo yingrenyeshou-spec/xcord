@@ -8,16 +8,25 @@ import { getSocket } from "@/lib/socket";
 export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnlineStatus = false }: { userId: string; uiMode?: string; hiddenOnlineStatus?: boolean }) {
   useEffect(() => {
     const s = getSocket();
-    s.emit("join:user", { userId, hidden: hiddenOnlineStatus });
+    const resolveHidden = (forcedHidden = hiddenOnlineStatus) => {
+      if (typeof document === "undefined") return !!forcedHidden;
+      return !!forcedHidden || document.visibilityState !== "visible";
+    };
+
+    s.emit("join:user", { userId, hidden: resolveHidden() });
     s.emit("join:timeline");
 
-    const updatePresenceVisibility = (hidden: boolean) => {
-      s.emit("presence:visibility", { hidden });
+    const updatePresenceVisibility = (forcedHidden = hiddenOnlineStatus) => {
+      s.emit("presence:visibility", { hidden: resolveHidden(forcedHidden) });
     };
 
     const onVisibilityChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ hidden: boolean }>).detail;
       updatePresenceVisibility(!!detail?.hidden);
+    };
+
+    const onDocumentVisibilityChange = () => {
+      updatePresenceVisibility(hiddenOnlineStatus);
     };
 
     const handler = (n: any) => {
@@ -34,6 +43,9 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
 
     s.on("notification:new", handler);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
+    document.addEventListener("visibilitychange", onDocumentVisibilityChange);
+    window.addEventListener("focus", onDocumentVisibilityChange);
+    window.addEventListener("pageshow", onDocumentVisibilityChange);
 
     if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
       Notification.requestPermission();
@@ -42,6 +54,9 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
     return () => {
       s.off("notification:new", handler);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
+      document.removeEventListener("visibilitychange", onDocumentVisibilityChange);
+      window.removeEventListener("focus", onDocumentVisibilityChange);
+      window.removeEventListener("pageshow", onDocumentVisibilityChange);
     };
   }, [userId, uiMode, hiddenOnlineStatus]);
 
