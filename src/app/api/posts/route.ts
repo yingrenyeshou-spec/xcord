@@ -321,6 +321,7 @@ export async function POST(req: Request) {
     }
   }
 
+  let notifySubscriberIds: string[] = [];
   if (!body.parentId) {
     const subs = await prisma.postNotifySubscription.findMany({
       where: { targetId: session.user.id },
@@ -336,6 +337,7 @@ export async function POST(req: Request) {
           preview: content ? content.slice(0, 140) : null,
         })),
       });
+      notifySubscriberIds = subs.map((s) => s.subscriberId);
     }
   }
 
@@ -358,5 +360,13 @@ export async function POST(req: Request) {
     }
   }
 
-  return NextResponse.json({ ...post, reactions: [], liked: false, reposted: false });
+  return NextResponse.json({
+    ...post,
+    reactions: [],
+    liked: false,
+    reposted: false,
+    _notif: notifySubscriberIds.length
+      ? { recipients: notifySubscriberIds, preview: content ? content.slice(0, 140) : null }
+      : undefined,
+  });
 }

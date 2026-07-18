@@ -37,8 +37,11 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
         new Notification(title, { body: text, tag: n?.type === "channel_message" ? `ch-${n.entityId}` : undefined });
       }
       window.dispatchEvent(new CustomEvent("app:notification", { detail: n }));
-      if (uiMode === "x" && n?.type === "channel_message") {
-        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
+      // サーバーのメッセージ(メンション)・DM・通知ONにしているユーザーの投稿は、
+      // 見ている画面に関わらず常にバナーで表示する
+      const bannerTypes = ["channel_message", "mention", "dm", "post"];
+      if (bannerTypes.includes(n?.type)) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: n.type === "dm" ? "dm" : n.type === "post" ? "post" : "discord" } }));
       }
     };
 
@@ -76,10 +79,25 @@ function notifText(n: any) {
       return "新しいフォロワーがいます";
     case "announcement":
       return "管理アカウントからお知らせが届きました";
-    case "mention":
+    case "mention": {
+      if (n.contextLabel || n.actor) {
+        const who = n.actor?.displayName || n.actor?.username || "だれか";
+        const where = n.contextLabel || "サーバー";
+        const body = n.preview ? `: ${n.preview}` : "";
+        return `【${where}】${who}さんがあなたにメンションしました${body}`;
+      }
       return "メンションされました";
-    case "dm":
-      return `DM: ${n.message?.content?.slice(0, 50) || ""}`;
+    }
+    case "dm": {
+      const who = n.message?.sender?.displayName || "";
+      const body = n.message?.content?.slice(0, 50) || "";
+      return who ? `${who}さんからDM: ${body}` : `DM: ${body}`;
+    }
+    case "post": {
+      const who = n.actor?.displayName || n.actor?.username || "フォロー中のユーザー";
+      const body = n.preview ? `: ${n.preview}` : "";
+      return `${who}さんが投稿しました${body}`;
+    }
     case "channel_message": {
       const who = n.actor?.displayName || n.actor?.username || "だれか";
       const where = n.contextLabel || "Discordチャンネル";

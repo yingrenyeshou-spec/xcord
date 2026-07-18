@@ -6,11 +6,15 @@ export interface ReactionItem { emoji: string; count: number; reacted: boolean; 
 export default function ReactionBar({ 
   reactions, 
   onToggle,
-  showAddButton = true 
+  showAddButton = true,
+  addButtonHoverOnly = false,
 }: { 
   reactions: ReactionItem[]; 
   onToggle: (emoji: string) => void;
   showAddButton?: boolean;
+  // trueの場合、追加ボタンは常時表示せず、メッセージ行(親の.group)にカーソルを
+  // 合わせたときだけメッセージの下に表示する
+  addButtonHoverOnly?: boolean;
 }) {
   return (
     <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
@@ -21,7 +25,11 @@ export default function ReactionBar({
           <span>{r.emoji}</span><span key={r.count} className="count-bump text-muted">{r.count}</span>
         </button>
       ))}
-      {showAddButton && <EmojiPicker onSelect={onToggle} />}
+      {showAddButton && (
+        <span className={addButtonHoverOnly ? "opacity-0 group-hover:opacity-100 transition-opacity" : ""}>
+          <EmojiPicker onSelect={onToggle} />
+        </span>
+      )}
     </div>
   );
 }

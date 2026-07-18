@@ -9,6 +9,11 @@ export function getSocket(): Socket {
     socket = io(url || undefined, {
       transports: ["websocket", "polling"],
       autoConnect: true,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 5000,
+      timeout: 20000,
     });
   }
   return socket;

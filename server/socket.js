@@ -10,12 +10,19 @@ const httpServer = http.createServer((req, res) => {
 const io = new Server(httpServer, {
   cors: { origin: "*", methods: ["GET", "POST"] },
   maxHttpBufferSize: 5e6,
+  // モバイル回線やスリープ復帰などの一時的な接続断でpingタイムアウトしにくいよう緩めに設定
+  pingInterval: 25000,
+  pingTimeout: 60000,
 });
 
 const voiceRooms = new Map();
 const callRooms = new Map();
 const onlineUsers = new Map();
 const visibleUsers = new Map();
+// 切断してもすぐには「オフライン」にせず、再接続の猶予を与えるための保留時間。
+// 電波の弱いモバイル回線やスリープ復帰による瞬断で「オンラインなのにオフライン表示」
+// になってしまう問題を防ぐ。
+const OFFLINE_GRACE_MS = 12000;
 
 function broadcastVoiceState(channelId) {
   const room = voiceRooms.get(channelId);
@@ -250,7 +257,11 @@ io.on("connection", (socket) => {
         if (room.size === 0) callRooms.delete(callId);
       }
     }
-    if (socket.data.userId) markUserOffline(socket.data.userId, !!socket.data.hidden);
+    if (socket.data.userId) {
+      const userId = socket.data.userId;
+      const hidden = !!socket.data.hidden;
+      setTimeout(() => markUserOffline(userId, hidden), OFFLINE_GRACE_MS);
+    }
     console.log("[socket] disconnected:", socket.id);
   });
 });

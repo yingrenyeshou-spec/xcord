@@ -23,8 +23,26 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
     if (res.ok) {
       setContent("");
       setImages([]);
-      onPosted({ ...data, liked: false, reposted: false });
-      getSocket().emit("post:new", data);
+      const { _notif, ...post } = data;
+      onPosted({ ...post, liked: false, reposted: false });
+      getSocket().emit("post:new", post);
+      // 投稿通知をONにしているフォロワーへ、画面バナーで即時に知らせる
+      if (_notif?.recipients?.length) {
+        const actor = post.author;
+        for (const uid of _notif.recipients) {
+          getSocket().emit("notify", {
+            to: uid,
+            notification: {
+              type: "post",
+              actor: { id: actor?.id, username: actor?.username, displayName: actor?.displayName, avatarUrl: actor?.avatarUrl },
+              entityId: post.id,
+              preview: _notif.preview,
+              createdAt: new Date().toISOString(),
+              read: false,
+            },
+          });
+        }
+      }
     }
   };
 

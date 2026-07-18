@@ -68,6 +68,22 @@ export default function ChannelPage() {
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [voiceParticipantsByChannel, setVoiceParticipantsByChannel] = useState<Record<string, any[]>>({});
 
+  // ボイスチャンネル欄下の参加者リストに「自分」が含まれない問題への対策。
+  // socket側のルーム再構築タイミングによっては自分の分の voice:state が
+  // 一時的に欠けることがあるため、現在接続中チャンネルには自分自身を必ずマージする。
+  const { joined: voiceJoined, channelId: activeVoiceChannelId, audioEnabled: voiceAudioEnabled, screenSharing: voiceScreenSharing } = useVoiceCall();
+  const voiceParticipantsByChannelWithSelf: Record<string, any[]> = { ...voiceParticipantsByChannel };
+  if (voiceJoined && activeVoiceChannelId) {
+    const list = voiceParticipantsByChannelWithSelf[activeVoiceChannelId] || [];
+    const hasSelf = list.some((p: any) => p.userId === meId);
+    if (!hasSelf) {
+      voiceParticipantsByChannelWithSelf[activeVoiceChannelId] = [
+        ...list,
+        { socketId: "self", userId: meId, name: meName, video: false, audio: voiceAudioEnabled, screenSharing: voiceScreenSharing },
+      ];
+    }
+  }
+
   const createChannel = async () => {
     if (!newChannelName.trim()) return;
     await fetch(`/api/servers/${serverId}/channels`, {
@@ -216,13 +232,13 @@ export default function ChannelPage() {
         >
           <UncategorizedChannels channels={uncategorized} serverId={serverId} channelId={channelId}
             canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
-            onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannel} />
+            onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf} />
           {categories.map((cat: any, i: number) => (
             <CategoryGroup key={cat.id} category={cat} channels={server.channels.filter((c: any) => c.categoryId === cat.id)}
               serverId={serverId} channelId={channelId} canManage={canManageChannels}
               onAdd={() => { setNewChannelType("text"); setNewChannelCategory(cat.id); setShowNewChannel(true); }}
               categories={categories} onMutate={mutateServer} index={i} unreadByChannel={unreadByChannel}
-              onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannel} />
+              onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf} />
           ))}
         </div>
       </aside>
@@ -832,15 +848,19 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
                   </span>
                 </div>
               ) : (
-                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
+                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)}>
+                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
+                </MessageAuthorPopover>
               )}
               <div className="flex-1 min-w-0">
                 {!grouped && (
                   <div className="flex items-baseline gap-2">
-                    <Link href={`/profile/${m.user.username}`} className="font-medium hover:underline"
-                      style={colorByUserId.get(m.user.id) ? { color: colorByUserId.get(m.user.id) as string } : undefined}>
-                      {m.user.displayName}
-                    </Link>
+                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)}>
+                      <span className="font-medium hover:underline cursor-pointer"
+                        style={colorByUserId.get(m.user.id) ? { color: colorByUserId.get(m.user.id) as string } : undefined}>
+                        {m.user.displayName}
+                      </span>
+                    </MessageAuthorPopover>
                     <span className="text-xs text-muted" title={formatClockTime(m.createdAt, true)}>{formatClockTime(m.createdAt)}</span>
                     {m.editedAt && <span className="text-xs text-muted">(編集済み)</span>}
                     {m.pinned && <Pin size={11} className="text-muted" />}
@@ -870,10 +890,7 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
                     ))}
                   </div>
                 )}
-                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
-                <div className="absolute right-0 top-0 hidden group-hover:block">
-                  <ReactionBar reactions={[]} onToggle={(emoji) => react(m.id, emoji)} showAddButton={true} />
-                </div>
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton addButtonHoverOnly />
               </div>
               {!isEditing && (
                 <div className="message-actions absolute top-1 right-1 hidden group-hover:flex items-center gap-1 bg-secondary border border-app rounded shadow px-1">
@@ -910,6 +927,54 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
       </div>
       {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}
     </section>
+  );
+}
+
+// メッセージ送信者の名前/アイコンをクリックすると、Xの個人プロフィールへ飛ぶのではなく
+// まずこのサーバー用のプロフィール(ロール等)をポップオーバー表示する
+function MessageAuthorPopover({ user, member, color, children }: { user: any; member?: any; color?: string | null; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative inline-block">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="align-middle">
+        {children}
+      </button>
+      {open && (
+        <>
+          <button className="fixed inset-0 z-30 cursor-default" onClick={() => setOpen(false)} aria-label="閉じる" />
+          <div className="absolute left-0 top-full mt-1 z-40 w-64 bg-secondary border border-app rounded-lg shadow-xl overflow-hidden text-left">
+            <div className="p-3 border-b border-app bg-tertiary/40">
+              <div className="flex items-center gap-2.5">
+                <Avatar src={user.avatarUrl} name={user.displayName} size={44} />
+                <div className="min-w-0">
+                  <div className="font-bold truncate" style={color ? { color } : undefined}>{user.displayName}</div>
+                  <div className="text-xs text-muted truncate">@{user.username}</div>
+                </div>
+              </div>
+            </div>
+            {member?.roles?.length > 0 && (
+              <div className="p-3 border-b border-app">
+                <div className="text-[11px] text-muted uppercase mb-1.5">ロール</div>
+                <div className="flex flex-wrap gap-1">
+                  {member.roles.map((r: any) => (
+                    <span key={r.id} className="text-xs px-2 py-0.5 rounded-full border border-app flex items-center gap-1"
+                      style={r.color ? { color: r.color, borderColor: r.color } : undefined}>
+                      {r.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="p-1.5 text-sm">
+              <Link href={`/profile/${user.username}`} onClick={() => setOpen(false)}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary">
+                <ExternalLink size={14} /> Xのプロフィールを見る
+              </Link>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
