@@ -168,6 +168,7 @@ export default function PostCard({
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
   const mainPostTimeLabel = linkToThread ? timeAgo(post.createdAt) : formatClockTime(post.createdAt);
   const quotePostTimeLabel = post.quotePost ? (linkToThread ? timeAgo(post.quotePost.createdAt) : formatClockTime(post.quotePost.createdAt)) : "";
+  const actionMenuOpen = showRepostMenu || showShareMenu || showMoreMenu;
 
   const shouldIgnoreThreadNavigation = (target: EventTarget | null) => {
     if (!target) return false;
@@ -201,7 +202,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell relative border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -330,14 +331,14 @@ export default function PostCard({
                 </span>
                 <span key={likeCount} className="count-bump tabular-nums">{formatCount(likeCount)}</span>
               </button>
-              <div className="relative">
-                <button onClick={(e) => { e.stopPropagation(); setShowShareMenu((v) => !v); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
+              <div className={`relative ${showShareMenu ? "z-30" : ""}`}>
+                <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu((v) => !v); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
                   {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
                 </button>
                 {showShareMenu && (
-                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
-                    <button onClick={(e) => { e.stopPropagation(); copyLink(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
-                    <button onClick={(e) => { e.stopPropagation(); nativeShare(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
+                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); copyLink(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); nativeShare(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
                     <div className="px-3 py-2 text-xs text-muted border-t border-app">コピーしたリンクはDMやサーバーでそのまま共有できます。</div>
                   </div>
                 )}
