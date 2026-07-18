@@ -170,15 +170,25 @@ export default function PostCard({
   const quotePostTimeLabel = post.quotePost ? (linkToThread ? timeAgo(post.quotePost.createdAt) : formatClockTime(post.quotePost.createdAt)) : "";
   const actionMenuOpen = showRepostMenu || showShareMenu || showMoreMenu;
 
-  const shouldIgnoreThreadNavigation = (target: EventTarget | null) => {
-    if (!target) return false;
-    const element = target instanceof Element
+  const getEventElement = (target: EventTarget | null) => {
+    if (!target) return null;
+    return target instanceof Element
       ? target
       : target instanceof Node && target.parentElement
       ? target.parentElement
       : null;
+  };
+
+  const isInteractiveElement = (target: EventTarget | null) => {
+    const element = getEventElement(target);
     if (!element) return false;
-    return !!element.closest("a,button,input,textarea,select,label,svg,path,[role='button'],[data-no-thread-link]");
+    return !!element.closest("a,button,input,textarea,select,label,[role='button']");
+  };
+
+  const shouldIgnoreThreadNavigation = (target: EventTarget | null) => {
+    const element = getEventElement(target);
+    if (!element) return false;
+    return isInteractiveElement(target) || !!element.closest("[data-no-thread-link]");
   };
 
   const openThread = () => {
@@ -196,6 +206,26 @@ export default function PostCard({
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       openThread();
+    }
+  };
+
+  const openQuotePost = () => {
+    if (!post.quotePost?.id) return;
+    router.push(`/post/${post.quotePost.id}`);
+  };
+
+  const handleQuotePostClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (isInteractiveElement(event.target)) return;
+    event.stopPropagation();
+    openQuotePost();
+  };
+
+  const handleQuotePostKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    event.stopPropagation();
+    if (event.currentTarget !== event.target) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openQuotePost();
     }
   };
 
@@ -275,7 +305,15 @@ export default function PostCard({
               <MentionText content={post.content} />
             </div>
             {post.quotePost && (
-              <div className="mt-3 rounded-2xl border border-app p-3 hover:bg-secondary/40 transition-colors">
+              <div
+                className="mt-3 rounded-2xl border border-app p-3 hover:bg-secondary/40 transition-colors cursor-pointer"
+                data-no-thread-link
+                role="link"
+                tabIndex={0}
+                aria-label="引用先の投稿を開く"
+                onClick={handleQuotePostClick}
+                onKeyDown={handleQuotePostKeyDown}
+              >
                 <div className="text-xs text-muted inline-flex items-center gap-1.5 flex-wrap">
                   <span className="font-medium text-primary">{post.quotePost.author.displayName}</span>
                   <UserBadge isPrivate={post.quotePost.author.isPrivate} isVerified={post.quotePost.author.isVerified} isAdmin={post.quotePost.author.isAdmin} size={13} />
@@ -288,9 +326,6 @@ export default function PostCard({
                   <MentionText content={post.quotePost.content} />
                 </div>
                 {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
-                <div className="mt-2">
-                  <Link href={`/post/${post.quotePost.id}`} className="text-xs accent hover:underline">引用元の投稿を開く</Link>
-                </div>
               </div>
             )}
             {images.length > 0 && <PostImages images={images} />}
