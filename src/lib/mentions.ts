@@ -5,19 +5,28 @@ export function extractMentions(content: string): string[] {
   return Array.from(new Set(usernames));
 }
 
+// #ハッシュタグ を抽出するユーティリティ(日本語・英数字・アンダースコアに対応)
+const HASHTAG_RE = /#([\p{L}\p{N}_]{1,50})/gu;
+export function extractHashtags(content: string): string[] {
+  const matches = content.match(HASHTAG_RE) || [];
+  const tags = matches.map((m) => m.slice(1).toLowerCase());
+  return Array.from(new Set(tags));
+}
+
 export type ContentToken =
   | { type: "text"; value: string }
   | { type: "mention"; value: string }
   | { type: "url"; value: string }
-  | { type: "emoji"; value: string };
+  | { type: "emoji"; value: string }
+  | { type: "hashtag"; value: string };
 
 const TRAILING_PUNCT = /[.,;:!?)\]}'"]+$/;
 
 // contentを解析して { type, value } のトークン配列に分割(表示用)
-// mention: @username / url: http(s)://... / emoji: :name: (カスタム絵文字ショートコード)
+// mention: @username / url: http(s)://... / emoji: :name: (カスタム絵文字ショートコード) / hashtag: #タグ
 export function tokenizeContent(content: string): ContentToken[] {
   const parts: ContentToken[] = [];
-  const regex = /(@[a-zA-Z0-9_]{3,20})|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)/g;
+  const regex = /(@[a-zA-Z0-9_]{3,20})|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)|(#[\p{L}\p{N}_]{1,50})/gu;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -35,6 +44,9 @@ export function tokenizeContent(content: string): ContentToken[] {
       lastIndex = match.index + url.length;
     } else if (match[3]) {
       parts.push({ type: "emoji", value: match[3].slice(1, -1) });
+      lastIndex = match.index + match[0].length;
+    } else if (match[4]) {
+      parts.push({ type: "hashtag", value: match[4].slice(1) });
       lastIndex = match.index + match[0].length;
     }
   }

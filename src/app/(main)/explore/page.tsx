@@ -6,6 +6,7 @@ import PostCard from "@/components/PostCard";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
+import { Hash, TrendingUp } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -18,6 +19,8 @@ export default function ExplorePage() {
   );
   const { data: posts, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher);
   const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher);
+  const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher);
+  const trending = trendingData?.trending || [];
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollMemory(scrollRef, "explore", !!posts);
 
@@ -68,6 +71,33 @@ export default function ExplorePage() {
           )}
           {searchPosts?.length === 0 && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
           {searchPosts?.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
+        </div>
+      )}
+
+      {!q && trending.length > 0 && (
+        <div className="card modal-panel">
+          <div className="font-bold mb-2 flex items-center gap-1.5">
+            <TrendingUp size={16} className="text-accent" /> トレンド
+          </div>
+          <div className="space-y-0.5">
+            {trending.map((t: any, i: number) => (
+              <Link
+                key={t.tag}
+                href={`/explore/tag/${encodeURIComponent(t.tag)}`}
+                className="flex items-center gap-3 p-2 rounded hover:bg-tertiary transition-colors animate-fade-up"
+                style={{ animationDelay: `${i * 30}ms` }}
+              >
+                <div className="text-muted text-sm w-4 shrink-0 text-right">{i + 1}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium truncate flex items-center gap-0.5">
+                    <Hash size={13} className="text-accent shrink-0" />
+                    {t.tag}
+                  </div>
+                  <div className="text-muted text-xs">{t.postCount}件の投稿</div>
+                </div>
+              </Link>
+            ))}
+          </div>
         </div>
       )}
 

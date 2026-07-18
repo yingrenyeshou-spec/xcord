@@ -33,6 +33,14 @@ export default function MentionText({ content }: { content: string }) {
               </Link>
             );
           }
+          if (t.type === "hashtag") {
+            return (
+              <Link key={i} href={`/explore/tag/${encodeURIComponent(t.value)}`}
+                onClick={(e) => e.stopPropagation()} className="accent hover:underline font-medium">
+                #{t.value}
+              </Link>
+            );
+          }
           if (t.type === "url") {
             return (
               <a key={i} href={t.value} target="_blank" rel="noopener noreferrer"

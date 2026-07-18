@@ -7,7 +7,7 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
@@ -17,11 +17,12 @@ import ServerInviteModal from "@/components/ServerInviteModal";
 import ServerSettingsModal from "@/components/ServerSettingsModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import Avatar from "@/components/Avatar";
+import FloatingPanel from "@/components/FloatingPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { usePresence } from "@/hooks/usePresence";
-import { hasServerPermission, topColorRole } from "@/lib/permissions";
+import { hasServerPermission, topColorRole, topRolePosition } from "@/lib/permissions";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -65,6 +66,11 @@ export default function ChannelPage() {
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canTimeout = isOwner || hasServerPermission("TIMEOUT_MEMBERS", { isOwner: false, roles: me?.roles || [] });
+  const canManageRoles = isOwner || hasServerPermission("MANAGE_ROLES", { isOwner: false, roles: me?.roles || [] });
+  const myTopRolePosition = isOwner ? Infinity : topRolePosition(me?.roles || []);
+  // フレンド判定用(サーバー用プロフィールから直接DMを開けるようにする)
+  const { data: friendsData } = useSWR("/api/friends", fetcher);
+  const friendIds = new Set<string>((friendsData?.friends || []).map((f: any) => f.id));
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [voiceParticipantsByChannel, setVoiceParticipantsByChannel] = useState<Record<string, any[]>>({});
 
@@ -146,6 +152,19 @@ export default function ChannelPage() {
     if (!confirm("このメンバーをキックしますか?")) return;
     const res = await fetch(`/api/servers/${serverId}/members/${memberId}`, { method: "DELETE" });
     if (res.ok) mutateServer();
+  };
+
+  const assignRole = async (memberId: string, roleId: string) => {
+    const res = await fetch(`/api/servers/${serverId}/members/${memberId}/roles`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roleId }),
+    });
+    if (res.ok) mutateServer();
+    else { const data = await res.json().catch(() => ({})); if (data.error) alert(data.error); }
+  };
+  const unassignRole = async (memberId: string, roleId: string) => {
+    const res = await fetch(`/api/servers/${serverId}/members/${memberId}/roles?roleId=${roleId}`, { method: "DELETE" });
+    if (res.ok) mutateServer();
+    else { const data = await res.json().catch(() => ({})); if (data.error) alert(data.error); }
   };
 
   const addCategory = async () => {
@@ -260,7 +279,11 @@ export default function ChannelPage() {
       ) : (
         <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
-          onSeen={() => mutateReadStates()} />
+          onSeen={() => mutateReadStates()}
+          serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds}
+          canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
+          kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
+          assignRole={assignRole} unassignRole={unassignRole} />
       )}
 
       {/* メンバー */}
@@ -274,10 +297,16 @@ export default function ChannelPage() {
             canKick={canKick}
             canBan={canBan}
             canTimeout={canTimeout}
+            canManageRoles={canManageRoles}
+            myTopRolePosition={myTopRolePosition}
+            serverRoles={server.roles}
+            friendIds={friendIds}
             kickMember={kickMember}
             banMember={banMember}
             timeoutMember={timeoutMember}
             clearTimeout={clearTimeout_}
+            assignRole={assignRole}
+            unassignRole={unassignRole}
             ownerId={server.ownerId}
             meId={meId}
           />
@@ -288,10 +317,16 @@ export default function ChannelPage() {
             canKick={canKick}
             canBan={canBan}
             canTimeout={canTimeout}
+            canManageRoles={canManageRoles}
+            myTopRolePosition={myTopRolePosition}
+            serverRoles={server.roles}
+            friendIds={friendIds}
             kickMember={kickMember}
             banMember={banMember}
             timeoutMember={timeoutMember}
             clearTimeout={clearTimeout_}
+            assignRole={assignRole}
+            unassignRole={unassignRole}
             ownerId={server.ownerId}
             meId={meId}
             dimOffline
@@ -545,7 +580,10 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
   );
 }
 
-function MemberSection({ title, members, memberPresence, canKick, canBan, canTimeout, kickMember, banMember, timeoutMember, clearTimeout, ownerId, meId, dimOffline = false }: any) {
+function MemberSection({
+  title, members, memberPresence, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, friendIds,
+  kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId, dimOffline = false,
+}: any) {
   return (
     <div>
       <div className="text-[11px] text-muted uppercase mb-2">{title}</div>
@@ -553,8 +591,10 @@ function MemberSection({ title, members, memberPresence, canKick, canBan, canTim
         {members.length === 0 && <div className="text-xs text-muted px-1">該当ユーザーはいません</div>}
         {members.map((m: any) => (
           <MemberRow key={m.id} member={m} online={!!memberPresence[m.userId]} dimOffline={dimOffline}
-            canKick={canKick} canBan={canBan} canTimeout={canTimeout}
+            canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles}
+            myTopRolePosition={myTopRolePosition} serverRoles={serverRoles} isFriend={friendIds?.has(m.userId)}
             kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout}
+            assignRole={assignRole} unassignRole={unassignRole}
             ownerId={ownerId} meId={meId} />
         ))}
       </div>
@@ -562,10 +602,15 @@ function MemberSection({ title, members, memberPresence, canKick, canBan, canTim
   );
 }
 
-// Discord風のメンバープロフィールポップオーバー
-function MemberRow({ member: m, online, dimOffline, canKick, canBan, canTimeout, kickMember, banMember, timeoutMember, clearTimeout, ownerId, meId }: any) {
+// Discord風のメンバープロフィールポップオーバー。document.body に portal 表示するため、
+// メンバー一覧の overflow-y-auto な枠にクリップされたり、オフラインメンバーの
+// dim(opacity-60)を引き継いで薄く見えたりすることがない。
+function MemberRow({
+  member: m, online, dimOffline, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, isFriend,
+  kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId,
+}: any) {
   const [open, setOpen] = useState(false);
-  const [timeoutMenuOpen, setTimeoutMenuOpen] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
   const colorRole = topColorRole(m.roles);
   const isSelf = m.userId === meId;
   const isTargetOwner = m.userId === ownerId;
@@ -574,10 +619,11 @@ function MemberRow({ member: m, online, dimOffline, canKick, canBan, canTimeout,
   const canModerateTarget = !isSelf && !isTargetOwner;
 
   return (
-    <div className={`relative group ${dimOffline && !online ? "opacity-60" : ""}`}>
+    <div className={`relative ${dimOffline && !online ? "opacity-60" : ""}`}>
       <button
-        onClick={() => { setOpen((v) => !v); setTimeoutMenuOpen(false); }}
-        className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm text-left"
+        ref={anchorRef}
+        onClick={() => setOpen((v) => !v)}
+        className={`w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm text-left ${open ? "bg-tertiary" : ""}`}
       >
         <div className="relative shrink-0">
           <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
@@ -592,96 +638,173 @@ function MemberRow({ member: m, online, dimOffline, canKick, canBan, canTimeout,
         </div>
       </button>
 
-      {open && (
-        <>
-          <button className="fixed inset-0 z-30 cursor-default" onClick={() => setOpen(false)} aria-label="閉じる" />
-          <div className="absolute right-0 top-full mt-1 z-40 w-64 bg-secondary border border-app rounded-lg shadow-xl overflow-hidden">
-            <div className="p-3 border-b border-app bg-tertiary/40">
-              <div className="flex items-center gap-2.5">
-                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={44} />
-                <div className="min-w-0">
-                  <div className="font-bold truncate" style={colorRole ? { color: colorRole.color } : undefined}>{m.user.displayName}</div>
-                  <div className="text-xs text-muted truncate">@{m.user.username}</div>
-                </div>
-              </div>
-              {isTargetOwner && <div className="text-[11px] text-amber-400 mt-2">サーバー作成者</div>}
-              {isTimedOut && timedOutUntil && (
-                <div className="text-[11px] text-amber-400 mt-2 flex items-center gap-1">
-                  <Clock size={11} /> {timedOutUntil.toLocaleString("ja-JP")} までタイムアウト中
-                </div>
-              )}
-            </div>
-
-            {m.roles?.length > 0 && (
-              <div className="p-3 border-b border-app">
-                <div className="text-[11px] text-muted uppercase mb-1.5">ロール</div>
-                <div className="flex flex-wrap gap-1">
-                  {m.roles.map((r: any) => (
-                    <span key={r.id} className="text-xs px-2 py-0.5 rounded-full border border-app flex items-center gap-1"
-                      style={r.color ? { color: r.color, borderColor: r.color } : undefined}>
-                      {r.name}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="p-1.5 text-sm">
-              <Link href={`/profile/${m.user.username}`} onClick={() => setOpen(false)}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary">
-                <ExternalLink size={14} /> Xのプロフィールを見る
-              </Link>
-
-              {canModerateTarget && (canKick || canBan || canTimeout) && <div className="border-t border-app my-1" />}
-
-              {canModerateTarget && canTimeout && !isTimedOut && (
-                <div className="relative">
-                  <button onClick={() => setTimeoutMenuOpen((v) => !v)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-amber-400">
-                    <Clock size={14} /> タイムアウト
-                  </button>
-                  {timeoutMenuOpen && (
-                    <div className="pl-6 pb-1 flex flex-col">
-                      {[["10分", 10], ["1時間", 60], ["1日", 60 * 24], ["1週間", 60 * 24 * 7]].map(([label, minutes]) => (
-                        <button key={label as string}
-                          onClick={() => { timeoutMember(m.id, minutes as number); setTimeoutMenuOpen(false); setOpen(false); }}
-                          className="text-left px-2.5 py-1 rounded hover:bg-tertiary text-xs text-muted hover:text-primary">
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {canModerateTarget && canTimeout && isTimedOut && (
-                <button onClick={() => { clearTimeout(m.id); setOpen(false); }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-amber-400">
-                  <Clock size={14} /> タイムアウトを解除
-                </button>
-              )}
-
-              {canModerateTarget && canKick && (
-                <button onClick={() => { kickMember(m.id); setOpen(false); }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-red-400">
-                  <UserMinus size={14} /> キック
-                </button>
-              )}
-
-              {canModerateTarget && canBan && (
-                <button onClick={() => { banMember(m.id); setOpen(false); }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-red-400">
-                  <Ban size={14} /> BAN
-                </button>
-              )}
-            </div>
-          </div>
-        </>
-      )}
+      <FloatingPanel open={open} onClose={() => setOpen(false)} anchorRef={anchorRef} align="end" width={272}>
+        <ServerProfileCard
+          targetUser={m.user}
+          colorRole={colorRole}
+          isTargetOwner={isTargetOwner}
+          isSelf={isSelf}
+          isTimedOut={isTimedOut}
+          timedOutUntil={timedOutUntil}
+          roles={m.roles}
+          serverRoles={serverRoles}
+          canManageRoles={canManageRoles}
+          myTopRolePosition={myTopRolePosition}
+          canModerateTarget={canModerateTarget}
+          canKick={canKick}
+          canBan={canBan}
+          canTimeout={canTimeout}
+          isFriend={isFriend}
+          onKick={() => { kickMember(m.id); setOpen(false); }}
+          onBan={() => { banMember(m.id); setOpen(false); }}
+          onSetTimeout={(minutes: number) => { timeoutMember(m.id, minutes); setOpen(false); }}
+          onClearTimeout={() => { clearTimeout(m.id); setOpen(false); }}
+          onAssignRole={(roleId: string) => assignRole(m.id, roleId)}
+          onUnassignRole={(roleId: string) => unassignRole(m.id, roleId)}
+          onClose={() => setOpen(false)}
+        />
+      </FloatingPanel>
     </div>
   );
 }
 
-function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen }: any) {
+// メンバー一覧・チャットのメンバー名クリックの両方から使う、サーバー用プロフィールカードの中身。
+// ロールバッジ表示・(権限があれば)ロールの付け外し・フレンドならDMボタン・モデレーション操作をまとめる。
+function ServerProfileCard({
+  targetUser, colorRole, isTargetOwner, isSelf, isTimedOut, timedOutUntil, roles, serverRoles,
+  canManageRoles, myTopRolePosition, canModerateTarget, canKick, canBan, canTimeout, isFriend,
+  onKick, onBan, onSetTimeout, onClearTimeout, onAssignRole, onUnassignRole, onClose,
+}: any) {
+  const [timeoutMenuOpen, setTimeoutMenuOpen] = useState(false);
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const memberRoleIds = new Set((roles || []).map((r: any) => r.id));
+  const assignableRoles = (serverRoles || []).filter((r: any) => myTopRolePosition === Infinity || r.position < myTopRolePosition);
+  const showRoleManager = canManageRoles && !isTargetOwner && assignableRoles.length > 0;
+
+  return (
+    <div className="bg-secondary border border-app rounded-lg shadow-xl overflow-hidden text-left max-h-[80vh] overflow-y-auto">
+      <div className="p-3 border-b border-app bg-tertiary/40">
+        <div className="flex items-center gap-2.5">
+          <Avatar src={targetUser.avatarUrl} name={targetUser.displayName} size={44} />
+          <div className="min-w-0">
+            <div className="font-bold truncate" style={colorRole ? { color: colorRole.color } : undefined}>{targetUser.displayName}</div>
+            <div className="text-xs text-muted truncate">@{targetUser.username}</div>
+          </div>
+        </div>
+        {isTargetOwner && <div className="text-[11px] text-amber-400 mt-2">サーバー作成者</div>}
+        {isTimedOut && timedOutUntil && (
+          <div className="text-[11px] text-amber-400 mt-2 flex items-center gap-1">
+            <Clock size={11} /> {timedOutUntil.toLocaleString("ja-JP")} までタイムアウト中
+          </div>
+        )}
+      </div>
+
+      {roles?.length > 0 && (
+        <div className="p-3 border-b border-app">
+          <div className="text-[11px] text-muted uppercase mb-1.5">ロール</div>
+          <div className="flex flex-wrap gap-1">
+            {roles.map((r: any) => (
+              <span key={r.id} className="text-xs px-2 py-0.5 rounded-full border border-app flex items-center gap-1"
+                style={r.color ? { color: r.color, borderColor: r.color } : undefined}>
+                {r.name}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {showRoleManager && (
+        <div className="border-b border-app">
+          <button onClick={() => setRoleMenuOpen((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-sm hover:bg-tertiary">
+            <span className="flex items-center gap-2 text-muted"><ShieldCheck size={14} /> ロールを管理</span>
+            <ChevronDown size={14} className={`text-muted transition-transform ${roleMenuOpen ? "rotate-180" : ""}`} />
+          </button>
+          {roleMenuOpen && (
+            <div className="px-3 pb-2.5 space-y-0.5 max-h-40 overflow-y-auto">
+              {assignableRoles.map((r: any) => {
+                const has = memberRoleIds.has(r.id);
+                return (
+                  <label key={r.id} className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-tertiary text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={has}
+                      onChange={() => (has ? onUnassignRole(r.id) : onAssignRole(r.id))}
+                      className="accent-current"
+                    />
+                    <span className="truncate" style={r.color ? { color: r.color } : undefined}>{r.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="p-1.5 text-sm">
+        <Link href={`/profile/${targetUser.username}`} onClick={onClose}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary">
+          <ExternalLink size={14} /> Xのプロフィールを見る
+        </Link>
+
+        {isFriend && !isSelf && (
+          <Link href={`/dm/${targetUser.id}`} onClick={onClose}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-accent">
+            <MessageCircle size={14} /> DMを送る
+          </Link>
+        )}
+
+        {canModerateTarget && (canKick || canBan || canTimeout) && <div className="border-t border-app my-1" />}
+
+        {canModerateTarget && canTimeout && !isTimedOut && (
+          <div className="relative">
+            <button onClick={() => setTimeoutMenuOpen((v) => !v)}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-amber-400">
+              <Clock size={14} /> タイムアウト
+            </button>
+            {timeoutMenuOpen && (
+              <div className="pl-6 pb-1 flex flex-col">
+                {[["10分", 10], ["1時間", 60], ["1日", 60 * 24], ["1週間", 60 * 24 * 7]].map(([label, minutes]) => (
+                  <button key={label as string}
+                    onClick={() => { onSetTimeout(minutes as number); setTimeoutMenuOpen(false); }}
+                    className="text-left px-2.5 py-1 rounded hover:bg-tertiary text-xs text-muted hover:text-primary">
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {canModerateTarget && canTimeout && isTimedOut && (
+          <button onClick={onClearTimeout}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-amber-400">
+            <Clock size={14} /> タイムアウトを解除
+          </button>
+        )}
+
+        {canModerateTarget && canKick && (
+          <button onClick={onKick}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-red-400">
+            <UserMinus size={14} /> キック
+          </button>
+        )}
+
+        {canModerateTarget && canBan && (
+          <button onClick={onBan}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-red-400">
+            <Ban size={14} /> BAN
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TextChannelPanel({
+  channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen,
+  serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
+  kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
+}: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
@@ -802,6 +925,10 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
   };
 
   const list = showSearch && searchQuery.trim() ? searchResults : messages;
+  const authorPopoverProps = {
+    meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
+    kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
+  };
 
   return (
     <section className="flex-1 flex flex-col bg-primary">
@@ -848,14 +975,14 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
                   </span>
                 </div>
               ) : (
-                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)}>
+                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)} {...authorPopoverProps}>
                   <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
                 </MessageAuthorPopover>
               )}
               <div className="flex-1 min-w-0">
                 {!grouped && (
                   <div className="flex items-baseline gap-2">
-                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)}>
+                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className="font-medium hover:underline cursor-pointer"
                         style={colorByUserId.get(m.user.id) ? { color: colorByUserId.get(m.user.id) as string } : undefined}>
                         {m.user.displayName}
@@ -931,49 +1058,52 @@ function TextChannelPanel({ channelId, channelName, showMembers, setShowMembers,
 }
 
 // メッセージ送信者の名前/アイコンをクリックすると、Xの個人プロフィールへ飛ぶのではなく
-// まずこのサーバー用のプロフィール(ロール等)をポップオーバー表示する
-function MessageAuthorPopover({ user, member, color, children }: { user: any; member?: any; color?: string | null; children: React.ReactNode }) {
+// まずこのサーバー用のプロフィール(ロール・モデレーション操作等)をポップオーバー表示する。
+// メッセージ一覧も overflow-y-auto なので、MemberRow と同じく FloatingPanel で portal 表示する。
+function MessageAuthorPopover({
+  user, member, color, children,
+  meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
+  kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole,
+}: { user: any; member?: any; color?: string | null; children: React.ReactNode } & Record<string, any>) {
   const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const isSelf = user.id === meId;
+  const isTargetOwner = user.id === ownerId;
+  const timedOutUntil = member?.timeoutUntil ? new Date(member.timeoutUntil) : null;
+  const isTimedOut = !!(timedOutUntil && timedOutUntil.getTime() > Date.now());
+  const canModerateTarget = !!member && !isSelf && !isTargetOwner;
+
   return (
     <div className="relative inline-block">
-      <button type="button" onClick={() => setOpen((v) => !v)} className="align-middle">
+      <button ref={anchorRef} type="button" onClick={() => setOpen((v) => !v)} className="align-middle">
         {children}
       </button>
-      {open && (
-        <>
-          <button className="fixed inset-0 z-30 cursor-default" onClick={() => setOpen(false)} aria-label="閉じる" />
-          <div className="absolute left-0 top-full mt-1 z-40 w-64 bg-secondary border border-app rounded-lg shadow-xl overflow-hidden text-left">
-            <div className="p-3 border-b border-app bg-tertiary/40">
-              <div className="flex items-center gap-2.5">
-                <Avatar src={user.avatarUrl} name={user.displayName} size={44} />
-                <div className="min-w-0">
-                  <div className="font-bold truncate" style={color ? { color } : undefined}>{user.displayName}</div>
-                  <div className="text-xs text-muted truncate">@{user.username}</div>
-                </div>
-              </div>
-            </div>
-            {member?.roles?.length > 0 && (
-              <div className="p-3 border-b border-app">
-                <div className="text-[11px] text-muted uppercase mb-1.5">ロール</div>
-                <div className="flex flex-wrap gap-1">
-                  {member.roles.map((r: any) => (
-                    <span key={r.id} className="text-xs px-2 py-0.5 rounded-full border border-app flex items-center gap-1"
-                      style={r.color ? { color: r.color, borderColor: r.color } : undefined}>
-                      {r.name}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="p-1.5 text-sm">
-              <Link href={`/profile/${user.username}`} onClick={() => setOpen(false)}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary">
-                <ExternalLink size={14} /> Xのプロフィールを見る
-              </Link>
-            </div>
-          </div>
-        </>
-      )}
+      <FloatingPanel open={open} onClose={() => setOpen(false)} anchorRef={anchorRef} align="start" width={272}>
+        <ServerProfileCard
+          targetUser={user}
+          colorRole={color ? { color } : null}
+          isTargetOwner={isTargetOwner}
+          isSelf={isSelf}
+          isTimedOut={isTimedOut}
+          timedOutUntil={timedOutUntil}
+          roles={member?.roles}
+          serverRoles={serverRoles}
+          canManageRoles={!!member && canManageRoles}
+          myTopRolePosition={myTopRolePosition}
+          canModerateTarget={canModerateTarget}
+          canKick={canKick}
+          canBan={canBan}
+          canTimeout={canTimeout}
+          isFriend={friendIds?.has(user.id)}
+          onKick={() => { kickMember(member.id); setOpen(false); }}
+          onBan={() => { banMember(member.id); setOpen(false); }}
+          onSetTimeout={(minutes: number) => { timeoutMember(member.id, minutes); setOpen(false); }}
+          onClearTimeout={() => { clearTimeout(member.id); setOpen(false); }}
+          onAssignRole={(roleId: string) => assignRole(member.id, roleId)}
+          onUnassignRole={(roleId: string) => unassignRole(member.id, roleId)}
+          onClose={() => setOpen(false)}
+        />
+      </FloatingPanel>
     </div>
   );
 }

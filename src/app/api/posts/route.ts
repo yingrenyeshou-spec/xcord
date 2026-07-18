@@ -131,6 +131,37 @@ export async function GET(req: Request) {
     return NextResponse.json(found.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
   }
 
+  if (scope === "hashtag") {
+    const tag = (searchParams.get("tag") || "").trim().replace(/^#/, "").toLowerCase();
+    if (!tag) return NextResponse.json([]);
+    const [mutes, blocks, blockedBy] = meId
+      ? await Promise.all([
+          prisma.mute.findMany({ where: { muterId: meId }, select: { mutedId: true } }),
+          prisma.block.findMany({ where: { blockerId: meId }, select: { blockedId: true } }),
+          prisma.block.findMany({ where: { blockedId: meId }, select: { blockerId: true } }),
+        ])
+      : [[], [], []];
+    const excludeIds = [
+      ...mutes.map((m: any) => m.mutedId),
+      ...blocks.map((b: any) => b.blockedId),
+      ...blockedBy.map((b: any) => b.blockerId),
+    ];
+    const found = await prisma.post.findMany({
+      where: {
+        content: { contains: `#${tag}`, mode: "insensitive" },
+        ...visibleRootFilter,
+        ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: postInclude,
+    });
+    // 前方一致で拾った候補から、実際に単語境界としてタグが含まれるものだけ絞り込む
+    const tagRe = new RegExp(`#${tag}(?![\\p{L}\\p{N}_])`, "iu");
+    const filtered = found.filter((p) => tagRe.test(p.content));
+    return NextResponse.json(filtered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
+  }
+
   if (scope === "ids") {
     const idsParam = searchParams.get("ids") || "";
     const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
