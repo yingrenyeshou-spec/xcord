@@ -23,12 +23,18 @@ export function usePresence(userIds: string[]) {
       setOnlineMap((prev) => ({ ...prev, [userId]: online }));
     };
 
-    s.emit("presence:subscribe", { userIds: stableIds });
+    const subscribe = () => {
+      s.emit("presence:subscribe", { userIds: stableIds });
+    };
+
     s.on("presence:snapshot", applySnapshot);
     s.on("presence:update", applyUpdate);
+    s.on("connect", subscribe);
+    subscribe();
     return () => {
       s.off("presence:snapshot", applySnapshot);
       s.off("presence:update", applyUpdate);
+      s.off("connect", subscribe);
       s.emit("presence:unsubscribe", { userIds: stableIds });
     };
   }, [stableIds]);
