@@ -14,7 +14,9 @@ export default function MentionText({ content }: { content: string }) {
     tokens.some((t) => t.type === "emoji") ? "/api/emojis" : null,
     fetcher
   );
-  const emojiMap = new Map((emojis || []).map((e: any) => [e.name, { url: e.imageUrl, serverName: e.server?.name }]));
+  const emojiMap = new Map<string, { url: string; serverName?: string }>(
+    (emojis || []).map((e: any) => [e.name, { url: e.imageUrl, serverName: e.server?.name }])
+  );
 
   // 最初のURLだけ、下に埋め込みカードを表示する(招待リンクはサーバーカード、それ以外は簡易リンクカード)
   const firstUrl = tokens.find((t) => t.type === "url")?.value as string | undefined;
