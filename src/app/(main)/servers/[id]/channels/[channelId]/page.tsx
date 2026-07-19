@@ -16,12 +16,14 @@ import MentionInput from "@/components/MentionInput";
 import ServerInviteModal from "@/components/ServerInviteModal";
 import ServerSettingsModal from "@/components/ServerSettingsModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import AttachmentGrid from "@/components/AttachmentGrid";
 import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import { runChatCommand } from "@/lib/chatCommands";
 import { usePresence } from "@/hooks/usePresence";
 import { hasServerPermission, topColorRole, topRolePosition } from "@/lib/permissions";
 
@@ -883,10 +885,11 @@ function TextChannelPanel({
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
+    const finalText = runChatCommand(text) ?? text;
     const res = await fetch(`/api/channels/${channelId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: text, images, replyToId: replyTo?.id || null }),
+      body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
     });
     const data = await res.json();
     if (res.ok) {
@@ -1040,13 +1043,7 @@ function TextChannelPanel({
                 ) : (
                   <MentionText content={m.content} />
                 )}
-                {m.images?.length > 0 && (
-                  <div className="flex gap-1 flex-wrap mt-1">
-                    {m.images.map((img: string, i: number) => (
-                      <img key={i} src={img} className="max-w-[220px] max-h-[220px] rounded-lg object-cover" alt="" />
-                    ))}
-                  </div>
-                )}
+                <AttachmentGrid urls={m.images} maxSize={220} />
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton addButtonHoverOnly />
               </div>
               {!isEditing && (

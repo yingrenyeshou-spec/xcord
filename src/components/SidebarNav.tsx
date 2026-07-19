@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark, Search, Keyboard } from "lucide-react";
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
@@ -46,6 +46,21 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           <span className={isX ? "hidden xl:inline text-xl tracking-tight" : ""}>{isX ? "XCord" : isDiscord ? "ダイレクトメッセージ" : "SocialHub"}</span>
         </div>
 
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("app:quickswitcher-open"))}
+          className={`mx-2 mt-2 mb-1 flex items-center gap-2 rounded-2xl border border-app px-3 py-2 text-sm text-muted hover:bg-tertiary hover:text-primary transition-colors ${
+            isX ? "justify-center xl:justify-between" : "justify-between"
+          }`}
+          title="クイック切り替え (Ctrl+K)"
+        >
+          <span className="flex items-center gap-2">
+            <Search size={16} />
+            <span className={isX ? "hidden xl:inline" : ""}>移動・検索</span>
+          </span>
+          <kbd className={`text-[10px] border border-app rounded px-1 ${isX ? "hidden xl:inline" : ""}`}>Ctrl K</kbd>
+        </button>
+
         <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
           {!isDiscord && <NavItem href="/home" icon={<Home size={22} />} label="ホーム" active={pathname === "/home"} compact={isX} />}
           {!isDiscord && <NavItem href="/explore" icon={<Compass size={22} />} label="話題を検索" active={pathname?.startsWith("/explore")} compact={isX} />}
@@ -75,6 +90,13 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             </div>
             <div className="text-muted text-xs truncate">@{me?.username || session?.user?.name}</div>
           </div>
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent("app:shortcuts-open"))}
+            className="text-muted hover:text-primary shrink-0"
+            title="ショートカット一覧 (Shift+/)"
+          >
+            <Keyboard size={18} />
+          </button>
           <button onClick={() => signOut({ callbackUrl: "/login" })} className="text-muted hover:text-red-400 shrink-0" title="ログアウト">
             <LogOut size={18} />
           </button>

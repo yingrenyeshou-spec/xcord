@@ -8,8 +8,46 @@ import { getImageKit } from "@/lib/imagekit-server";
 
 export const runtime = "nodejs";
 
-const MAX_BYTES = 8 * 1024 * 1024; // 8MB
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8MB (画像はクライアント側で圧縮済み)
+const MAX_OTHER_BYTES = 40 * 1024 * 1024; // 40MB (動画・その他ファイル)
 const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis"]);
+
+// 画像に加えて、動画・HTMLファイルなどメッセージへの添付を許可する種類。
+// 実行可能ファイルやスクリプト等、危険なものは含めない。
+const ALLOWED_PREFIXES = ["image/", "video/", "audio/"];
+const ALLOWED_EXACT = new Set([
+  "text/html",
+  "text/plain",
+  "application/pdf",
+  "application/zip",
+]);
+
+function isAllowedType(type: string): boolean {
+  if (!type) return true; // ブラウザがtypeを付けない場合は拡張子ベースの判定に委ねる
+  if (ALLOWED_PREFIXES.some((p) => type.startsWith(p))) return true;
+  return ALLOWED_EXACT.has(type);
+}
+
+// アップロード先ファイル名の拡張子を、実際のファイル(またはMIMEタイプ)に合わせて決める。
+// 以前は常に ".jpg" 固定だったため、動画やHTMLを送ると拡張子が偽装されて壊れて見えていた。
+function resolveExtension(originalName: string, mimeType: string): string {
+  const fromName = originalName.includes(".") ? originalName.split(".").pop() : "";
+  if (fromName && /^[a-zA-Z0-9]{1,8}$/.test(fromName)) return fromName.toLowerCase();
+  const map: Record<string, string> = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "text/html": "html",
+    "text/plain": "txt",
+    "application/pdf": "pdf",
+    "application/zip": "zip",
+  };
+  return map[mimeType] || "bin";
+}
 
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
@@ -31,20 +69,33 @@ export async function POST(req: Request) {
   if (!(file instanceof Blob)) {
     return NextResponse.json({ error: "ファイルがありません" }, { status: 400 });
   }
-  if (file.size > MAX_BYTES) {
-    return NextResponse.json({ error: "ファイルが大きすぎます(8MBまで)" }, { status: 400 });
+
+  const mimeType = "type" in file ? (file as File).type : "";
+  const originalName = "name" in file ? (file as File).name : "";
+  const isImage = mimeType.startsWith("image/");
+  const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_OTHER_BYTES;
+
+  if (file.size > maxBytes) {
+    return NextResponse.json(
+      { error: `ファイルが大きすぎます(${Math.floor(maxBytes / (1024 * 1024))}MBまで)` },
+      { status: 400 }
+    );
   }
-  if (file.type && !file.type.startsWith("image/")) {
-    return NextResponse.json({ error: "画像ファイルのみアップロードできます" }, { status: 400 });
+  if (!isAllowedType(mimeType)) {
+    return NextResponse.json(
+      { error: "この種類のファイルはアップロードできません(画像・動画・音声・HTML・PDF・ZIPのみ)" },
+      { status: 400 }
+    );
   }
 
   try {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+    const ext = resolveExtension(originalName, mimeType);
 
     const result = await getImageKit().upload({
       file: buffer,
-      fileName: `${session.user.id}-${Date.now()}.jpg`,
+      fileName: `${session.user.id}-${Date.now()}.${ext}`,
       folder: `/${folder}`,
       useUniqueFileName: true,
     });

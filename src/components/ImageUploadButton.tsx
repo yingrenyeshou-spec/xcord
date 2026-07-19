@@ -1,42 +1,70 @@
 "use client";
 import { useRef, useState } from "react";
-import { Image as ImageIcon, X } from "lucide-react";
-import { compressImages } from "@/lib/upload";
+import { Paperclip, FileText, X } from "lucide-react";
+import { uploadAttachments } from "@/lib/upload";
+import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 
+// 画像だけでなく、動画・HTMLファイルなど任意のファイルを添付できるようにしたアップロードボタン。
+// (呼び出し側のprops名は images/setImages のままにして、既存の呼び出し箇所を変更せずに済むようにしている)
 export default function ImageUploadButton({ images, setImages, max = 4 }: { images: string[]; setImages: (imgs: string[]) => void; max?: number }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setLoading(true);
-    const compressed = await compressImages(files);
-    setImages([...images, ...compressed].slice(0, max));
-    setLoading(false);
+    setError(null);
+    try {
+      const uploaded = await uploadAttachments(files, "posts", max - images.length);
+      if (uploaded.length === 0 && files.length > 0) {
+        setError("アップロードできませんでした(サイズやファイル形式を確認してください)");
+      }
+      setImages([...images, ...uploaded].slice(0, max));
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div>
-      <input ref={inputRef} type="file" accept="image/*" multiple hidden
-        onChange={(e) => handleFiles(e.target.files)} />
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*,video/*,audio/*,text/html,.html,application/pdf,.pdf,application/zip,.zip"
+        multiple
+        hidden
+        onChange={(e) => handleFiles(e.target.files)}
+      />
       <button type="button" onClick={() => inputRef.current?.click()} disabled={loading || images.length >= max}
-        className="text-muted hover:accent transition-colors disabled:opacity-40" title="画像を添付">
-        <ImageIcon size={18} />
+        className="text-muted hover:accent transition-colors disabled:opacity-40" title="ファイルを添付(画像・動画・HTMLなど)">
+        <Paperclip size={18} />
       </button>
       {images.length > 0 && (
         <div className="flex gap-2 mt-2 flex-wrap">
-          {images.map((img, i) => (
-            <div key={i} className="relative w-20 h-20">
-              <img src={img} className="w-full h-full object-cover rounded-lg" alt="" />
-              <button type="button" onClick={() => setImages(images.filter((_, idx) => idx !== i))}
-                className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white">
-                <X size={12} />
-              </button>
-            </div>
-          ))}
+          {images.map((url, i) => {
+            const kind = getAttachmentKind(url);
+            return (
+              <div key={i} className="relative w-20 h-20">
+                {kind === "image" && <img src={url} className="w-full h-full object-cover rounded-lg" alt="" />}
+                {kind === "video" && <video src={url} className="w-full h-full object-cover rounded-lg bg-black" muted />}
+                {kind === "file" && (
+                  <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
+                    <FileText size={18} />
+                    <span className="text-[9px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
+                  </div>
+                )}
+                <button type="button" onClick={() => setImages(images.filter((_, idx) => idx !== i))}
+                  className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white">
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
       {loading && <span className="text-xs text-muted ml-2">アップロード中...</span>}
+      {error && <span className="text-xs text-red-400 ml-2">{error}</span>}
     </div>
   );
 }

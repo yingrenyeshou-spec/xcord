@@ -9,6 +9,8 @@ import GlobalCallManager from "@/components/GlobalCallManager";
 import UiModeApplier from "@/components/UiModeApplier";
 import DiscordToast from "@/components/DiscordToast";
 import VoiceStatusBar from "@/components/VoiceStatusBar";
+import QuickSwitcher from "@/components/QuickSwitcher";
+import ShortcutsHelp from "@/components/ShortcutsHelp";
 import { VoiceCallProvider } from "@/contexts/VoiceCallContext";
 
 export default async function MainLayout({ children }: { children: React.ReactNode }) {
@@ -27,11 +29,16 @@ export default async function MainLayout({ children }: { children: React.ReactNo
         <UiModeApplier uiMode={uiMode} theme={me?.theme} accentColor={me?.accentColor} />
         {uiMode !== "x" && <ServerRail />}
         <SidebarNav uiMode={uiMode} />
-        <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0">{children}</main>
+        {/* RealtimeConnector を children より前に置く: Reactはエフェクトを子から順に実行するため、
+            ここで先にマウントしておくことで自分の join:user (オンライン登録) が、
+            メンバー一覧などの presence:subscribe より先に処理される */}
         <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} />
+        <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0">{children}</main>
         <GlobalCallManager />
         <DiscordToast />
         <VoiceStatusBar />
+        <QuickSwitcher />
+        <ShortcutsHelp />
       </div>
     </VoiceCallProvider>
   );

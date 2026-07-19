@@ -5,6 +5,7 @@ import { getSocket } from "@/lib/socket";
 import ImageUploadButton from "./ImageUploadButton";
 import MentionInput from "./MentionInput";
 import CharCountRing from "./CharCountRing";
+import { runChatCommand } from "@/lib/chatCommands";
 
 export default function PostComposer({ onPosted }: { onPosted: (p: any) => void }) {
   const [content, setContent] = useState("");
@@ -14,10 +15,11 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
   const submit = async () => {
     if ((!content.trim() && images.length === 0) || loading || content.length > 500) return;
     setLoading(true);
+    const finalContent = runChatCommand(content) ?? content;
     const res = await fetch("/api/posts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, images }),
+      body: JSON.stringify({ content: finalContent, images }),
     });
     const data = await res.json();
     setLoading(false);

@@ -38,10 +38,21 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
       }
       window.dispatchEvent(new CustomEvent("app:notification", { detail: n }));
       // サーバーのメッセージ(メンション)・DM・通知ONにしているユーザーの投稿は、
-      // 見ている画面に関わらず常にバナーで表示する
+      // 見ている画面に関わらず常にバナーで表示する。クリックでその場に飛べるよう
+      // アバターと遷移先リンクも一緒に渡す。
       const bannerTypes = ["channel_message", "mention", "dm", "post"];
       if (bannerTypes.includes(n?.type)) {
-        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: n.type === "dm" ? "dm" : n.type === "post" ? "post" : "discord" } }));
+        const meta = toastMeta(n);
+        window.dispatchEvent(
+          new CustomEvent("app:toast", {
+            detail: {
+              text,
+              kind: n.type === "dm" ? "dm" : n.type === "post" ? "post" : "discord",
+              avatarUrl: meta.avatarUrl,
+              href: meta.href,
+            },
+          })
+        );
       }
     };
 
@@ -65,6 +76,24 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
   }, [userId, uiMode, hiddenOnlineStatus]);
 
   return null;
+}
+
+// バナー(トースト)をクリックした時の遷移先と、表示するアバター画像を組み立てる。
+// /notifications 一覧の linkFor と同じルールに合わせている。
+function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
+  switch (n?.type) {
+    case "dm":
+      return { avatarUrl: n.message?.sender?.avatarUrl, href: n.from ? `/dm/${n.from}` : "/dm" };
+    case "post":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
+    case "mention":
+      if (n.serverId && n.entityId) return { avatarUrl: n.actor?.avatarUrl, href: `/servers/${n.serverId}/channels/${n.entityId}` };
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
+    case "channel_message":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.serverId && n.entityId ? `/servers/${n.serverId}/channels/${n.entityId}` : "/home" };
+    default:
+      return { href: "/home" };
+  }
 }
 
 function notifText(n: any) {

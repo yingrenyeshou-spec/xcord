@@ -1,6 +1,6 @@
 "use client";
 
-import { CornerUpLeft, ImageIcon, X } from "lucide-react";
+import { CornerUpLeft, Paperclip, X } from "lucide-react";
 
 function getAuthor(message: any) {
   return message?.sender || message?.user || null;
@@ -10,7 +10,7 @@ function getPreview(message: any) {
   const text = String(message?.content || "").trim();
   if (text) return text.slice(0, 120);
   const imageCount = Array.isArray(message?.images) ? message.images.length : 0;
-  if (imageCount > 0) return `画像 ${imageCount}件`;
+  if (imageCount > 0) return `添付ファイル ${imageCount}件`;
   return "メッセージ";
 }
 
@@ -42,8 +42,8 @@ export function ReplyComposerBanner({ message, onClear }: { message: any; onClea
         <div className="text-sm text-muted truncate">{getPreview(message)}</div>
         {imageCount > 0 && (
           <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-muted">
-            <ImageIcon size={11} />
-            <span>画像 {imageCount}件</span>
+            <Paperclip size={11} />
+            <span>添付ファイル {imageCount}件</span>
           </div>
         )}
       </div>

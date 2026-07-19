@@ -10,8 +10,10 @@ import { formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import AttachmentGrid from "@/components/AttachmentGrid";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
+import { runChatCommand } from "@/lib/chatCommands";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -48,8 +50,9 @@ export default function GroupChatPage() {
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
+    const finalText = runChatCommand(text) ?? text;
     const res = await fetch(`/api/groups/${groupId}/messages`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text, images, replyToId: replyTo?.id || null }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
     });
     const msg = await res.json();
     if (res.ok) {
@@ -136,13 +139,7 @@ export default function GroupChatPage() {
                         <>
                           {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
                           {m.content && <MentionText content={m.content} />}
-                          {m.images?.length > 0 && (
-                            <div className="flex gap-1 flex-wrap mt-1">
-                              {m.images.map((img: string, i: number) => (
-                                <img key={i} src={img} className="max-w-[180px] max-h-[180px] rounded-lg object-cover" alt="" />
-                              ))}
-                            </div>
-                          )}
+                          <AttachmentGrid urls={m.images} maxSize={180} />
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
                           </div>

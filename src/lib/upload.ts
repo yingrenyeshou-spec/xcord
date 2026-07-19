@@ -40,9 +40,9 @@ function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = f
   });
 }
 
-async function uploadBlob(blob: Blob, folder: string): Promise<string> {
+async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise<string> {
   const form = new FormData();
-  form.append("file", blob, "image.jpg");
+  form.append("file", blob, fileName);
   form.append("folder", folder);
   const res = await fetch("/api/upload", { method: "POST", body: form });
   if (!res.ok) {
@@ -63,7 +63,7 @@ export async function compressImage(
   folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
 ): Promise<string> {
   const blob = await resizeToBlob(file, maxSize, quality, folder === "emojis");
-  return uploadBlob(blob, folder);
+  return uploadBlob(blob, folder, "image.jpg");
 }
 
 export async function compressImages(
@@ -78,6 +78,35 @@ export async function compressImages(
     if (!f.type.startsWith("image/")) continue;
     try {
       results.push(await compressImage(f, maxSize, quality, folder));
+    } catch {
+      /* skip */
+    }
+  }
+  return results;
+}
+
+// 画像以外(動画・HTMLファイルなど)はcanvasで圧縮できないため、そのままアップロードする。
+// サーバー側(/api/upload)で許可されている種類・サイズかは改めてチェックされる。
+async function uploadRawFile(file: File, folder: string): Promise<string> {
+  return uploadBlob(file, folder, file.name || "file");
+}
+
+// メッセージ添付用: 画像は圧縮してから、動画・HTML等はそのままアップロードする。
+// 呼び出し側(ImageUploadButton)は種類を意識せず同じ関数を使える。
+export async function uploadAttachments(
+  files: FileList | File[],
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts",
+  max = 4
+): Promise<string[]> {
+  const arr = Array.from(files).slice(0, max);
+  const results: string[] = [];
+  for (const f of arr) {
+    try {
+      if (f.type.startsWith("image/")) {
+        results.push(await compressImage(f, 2048, 0.92, folder));
+      } else {
+        results.push(await uploadRawFile(f, folder));
+      }
     } catch {
       /* skip */
     }
