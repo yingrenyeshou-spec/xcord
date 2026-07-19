@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
+import { isReservedTopLevelPath } from "@/lib/reserved-paths";
 
 export async function GET(_: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
@@ -83,6 +84,9 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   const code = String(body.code || "").trim();
   if (!VANITY_CODE_RE.test(code)) {
     return NextResponse.json({ error: "招待コードは英数字とハイフンで3〜32文字にしてください" }, { status: 400 });
+  }
+  if (isReservedTopLevelPath(code)) {
+    return NextResponse.json({ error: "このコードは予約されているため使用できません" }, { status: 400 });
   }
 
   const existing = await prisma.server.findUnique({ where: { inviteCode: code }, select: { id: true } });

@@ -279,7 +279,7 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
     setVanity(data?.code || "");
   }, [data?.code]);
 
-  const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/invite/${data.code}` : "";
+  const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/${data.code}` : "";
 
   const copy = async () => {
     if (!link) return;
@@ -349,7 +349,7 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
         <div className="pt-3 border-t border-app space-y-1.5">
           <label className="text-sm text-muted flex items-center gap-1.5">カスタム招待リンク <span className="nitro-chip">Nitro解放</span></label>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-muted shrink-0">{typeof window !== "undefined" ? `${window.location.origin}/invite/` : "/invite/"}</span>
+            <span className="text-xs text-muted shrink-0">{typeof window !== "undefined" ? `${window.location.origin}/` : "/"}</span>
             <input
               className="input flex-1"
               value={vanity}

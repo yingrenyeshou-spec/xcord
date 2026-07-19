@@ -13,7 +13,7 @@ export default function ServerInviteModal({ serverId, onClose }: { serverId: str
   const [togglingPublic, setTogglingPublic] = useState(false);
   const [actionError, setActionError] = useState("");
 
-  const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/invite/${data.code}` : "";
+  const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/${data.code}` : "";
 
   const copyLink = async () => {
     if (!link) return;

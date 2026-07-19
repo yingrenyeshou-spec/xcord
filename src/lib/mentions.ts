@@ -54,13 +54,27 @@ export function tokenizeContent(content: string): ContentToken[] {
   return parts;
 }
 
-// URL がこのアプリのサーバー招待リンク(/invite/{code})かどうかを判定し、コードを取り出す
+// URL がこのアプリのサーバー招待リンクかどうかを判定し、コードを取り出す。
+// 従来の /invite/{code} 形式に加え、discord.gg 風の短縮リンク /{code} にも対応。
+// (文字種・長さはバニティコードの設定ルール = 英数字とハイフンで3〜32文字に合わせている)
+import { isReservedTopLevelPath } from "./reserved-paths";
+
+const CODE_PATTERN = "[a-zA-Z0-9-]{3,32}";
+const INVITE_PATH_RE = new RegExp(`^/invite/(${CODE_PATTERN})$`);
+const SHORT_PATH_RE = new RegExp(`^/(${CODE_PATTERN})$`);
+
 export function parseInviteCode(url: string): string | null {
   try {
     const parsed = new URL(url, typeof window !== "undefined" ? window.location.origin : "http://localhost");
     if (typeof window !== "undefined" && parsed.origin !== window.location.origin) return null;
-    const match = parsed.pathname.match(/^\/invite\/([a-zA-Z0-9]{4,20})$/);
-    return match ? match[1] : null;
+
+    const inviteMatch = parsed.pathname.match(INVITE_PATH_RE);
+    if (inviteMatch) return inviteMatch[1];
+
+    const shortMatch = parsed.pathname.match(SHORT_PATH_RE);
+    if (shortMatch && !isReservedTopLevelPath(shortMatch[1])) return shortMatch[1];
+
+    return null;
   } catch {
     return null;
   }
