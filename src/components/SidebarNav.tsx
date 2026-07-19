@@ -38,8 +38,8 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
   return (
     <>
-      <aside className={`hidden md:flex flex-col ${isX ? "w-[88px] xl:w-[275px]" : "w-64"} bg-secondary sidebar-shell`}>
-        <div className="px-4 py-3 border-b border-app font-bold text-lg flex items-center gap-3 sidebar-brand">
+      <aside className={`hidden md:flex flex-col ${isX ? "w-[88px] xl:w-[275px]" : "w-64"} bg-secondary/95 border-r border-app/80 shadow-[0_0_0_1px_rgba(255,255,255,0.03)_inset] sidebar-shell`}>
+        <div className="px-4 py-3 border-b border-app/80 bg-gradient-to-b from-white/[0.04] to-transparent font-bold text-lg flex items-center gap-3 sidebar-brand">
           <div className={`h-10 w-10 rounded-full flex items-center justify-center font-black text-lg ${isX ? "bg-primary border border-app" : "accent-bg text-white"}`}>
             {isDiscord ? "S" : "X"}
           </div>
@@ -67,7 +67,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           {session?.user?.isAdmin && <NavItem href="/admin" icon={<Settings size={22} />} label="管理画面" active={pathname === "/admin"} compact={isX} />}
         </nav>
 
-        <div className="p-3 border-t border-app flex items-center gap-3">
+        <div className="p-3 border-t border-app/80 bg-tertiary/20 flex items-center gap-3">
           <Avatar src={me?.avatarUrl || session?.user?.image} name={me?.displayName || session?.user?.name} size={40} />
           <div className={`flex-1 text-sm truncate ${isX ? "hidden xl:block" : ""}`}>
             <div className="font-medium text-primary truncate inline-flex items-center gap-1.5">
@@ -78,12 +78,12 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           </div>
           <button
             onClick={() => window.dispatchEvent(new CustomEvent("app:shortcuts-open"))}
-            className="text-muted hover:text-primary shrink-0"
+            className="text-muted hover:text-primary shrink-0 rounded-full p-1.5 hover:bg-white/8"
             title="ショートカット一覧 (Shift+/)"
           >
             <Keyboard size={18} />
           </button>
-          <button onClick={() => signOut({ callbackUrl: "/login" })} className="text-muted hover:text-red-400 shrink-0" title="ログアウト">
+          <button onClick={() => signOut({ callbackUrl: "/login" })} className="text-muted hover:text-red-400 shrink-0 rounded-full p-1.5 hover:bg-white/8" title="ログアウト">
             <LogOut size={18} />
           </button>
         </div>
@@ -103,8 +103,8 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
   return (
     <Link
       href={href}
-      className={`relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-sm transition-all press-scale nav-item
-      ${active ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary hover:text-primary hover:translate-x-0.5"}`}
+      className={`relative flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-150 press-scale nav-item
+      ${active ? "bg-tertiary/80 text-primary shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]" : "text-muted hover:bg-tertiary/70 hover:text-primary hover:translate-x-0.5"}`}
     >
       {active && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-full accent-bg animate-scale-in" />}
       {icon}

@@ -36,7 +36,7 @@ export default function ServerRail() {
   }
 
   return (
-    <aside className="server-rail hidden md:flex w-[72px] bg-tertiary flex-col items-center overflow-y-auto">
+    <aside className="server-rail hidden md:flex w-[72px] bg-tertiary/95 border-r border-app/80 shadow-[0_0_0_1px_rgba(255,255,255,0.03)_inset] flex-col items-center overflow-y-auto">
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
       <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
       <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />
@@ -51,8 +51,8 @@ export default function ServerRail() {
           <div key={s.id} className={`server-rail-item relative group ${isActive ? "is-active" : ""} ${hasUnread && !isActive ? "is-unread" : ""}`}>
             <span className="server-rail-pill" />
             <Link href={`/servers/${s.id}`}
-              className={`relative w-12 h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all
-                ${isActive ? "accent-bg text-white rounded-2xl"
+              className={`relative w-12 h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all duration-150 shadow-[0_0_0_1px_rgba(255,255,255,0.04)]
+                ${isActive ? "accent-bg text-white rounded-2xl shadow-[0_10px_24px_rgba(0,0,0,0.24)]"
                   : hasUnread
                     ? "bg-white/95 text-secondary hover:accent-bg hover:text-white hover:rounded-2xl"
                     : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"}`}
@@ -72,7 +72,7 @@ export default function ServerRail() {
         );
       })}
       <button onClick={() => setShowCreate(true)}
-        className="w-12 h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
+        className="w-12 h-12 rounded-full bg-secondary border border-app/60 hover:bg-green-600 hover:rounded-2xl transition-all duration-150 flex items-center justify-center text-green-500 hover:text-white shadow-[0_0_0_1px_rgba(255,255,255,0.04)]"
         title="サーバーを作成">
         <Plus size={22} />
       </button>
@@ -106,8 +106,8 @@ function RailButton({ href, icon, title, active }: any) {
     <div className={`server-rail-item ${active ? "is-active" : ""}`} data-tooltip={title}>
       <span className="server-rail-pill" />
       <Link href={href} title={title} aria-label={title}
-        className={`w-12 h-12 rounded-full flex items-center justify-center transition-all
-          ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
+        className={`w-12 h-12 rounded-full flex items-center justify-center transition-all duration-150 shadow-[0_0_0_1px_rgba(255,255,255,0.04)]
+          ${active ? "accent-bg text-white rounded-2xl shadow-[0_10px_24px_rgba(0,0,0,0.24)]" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
         {icon}
       </Link>
     </div>
