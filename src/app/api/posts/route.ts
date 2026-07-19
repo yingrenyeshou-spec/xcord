@@ -313,12 +313,26 @@ export async function GET(req: Request) {
 
   const posts = await prisma.post.findMany({
     where,
-    orderBy: [{ isAnnouncement: "desc" }, { createdAt: "desc" }],
-    take: 50,
+    orderBy: { createdAt: "desc" },
+    take: 120,
     include: postInclude,
   });
 
-  return NextResponse.json(posts.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
+  const announcementBoostCutoff = Date.now() - 60 * 60 * 1000;
+  const sortedPosts = posts
+    .map((p) => {
+      const createdAtMs = new Date(p.createdAt).getTime();
+      return {
+        post: p,
+        createdAtMs,
+        announcementBoost: p.isAnnouncement && createdAtMs >= announcementBoostCutoff ? 1 : 0,
+      };
+    })
+    .sort((a, b) => b.announcementBoost - a.announcementBoost || b.createdAtMs - a.createdAtMs)
+    .slice(0, 50)
+    .map(({ post }) => post);
+
+  return NextResponse.json(sortedPosts.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
 }
 
 export async function POST(req: Request) {

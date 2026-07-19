@@ -143,12 +143,16 @@ export default function DMChatPage() {
           const isEditing = editingId === m.id;
           return (
             <div key={m.id}>
-              <div className={`flex ${isMine ? "justify-end" : "justify-start"} group`}>
+              <div className={`flex ${isMine ? "justify-end" : "justify-start"} group items-center gap-1 relative`}>
                 {!isEditing && (
-                  <div className="hidden group-hover:flex items-center gap-1 mr-1 self-center">
-                    <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={13} /></button>
-                    {isMine && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1" title="編集"><Pencil size={13} /></button>}
-                    {isMine && <button onClick={() => deleteMessage(m.id)} className="text-muted hover:text-red-400 p-1" title="削除"><Trash2 size={13} /></button>}
+                  <div className={`hidden group-hover:inline-flex items-center gap-0.5 self-center ${isMine ? "order-first" : "order-last"} bg-secondary/80 border border-app rounded-md shadow-sm backdrop-blur px-0.5`}>
+                    <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクション" aria-label="リアクション">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                    </button>
+                    <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
+                    {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
+                    {isMine && <span className="message-actions-divider" aria-hidden />}
+                    {isMine && <button onClick={() => deleteMessage(m.id)} className="message-action-btn is-danger" title="削除" aria-label="削除"><Trash2 size={16} /></button>}
                   </div>
                 )}
                 <div className={`max-w-[70%] px-3 py-2 rounded-2xl ${isMine ? "accent-bg text-white" : "bg-secondary"}`}>
@@ -186,13 +190,22 @@ export default function DMChatPage() {
         })()}
         <div ref={bottomRef} />
       </div>
-      <div className="border-t border-app p-3 space-y-2">
-        {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
-        <ImageUploadButton images={images} setImages={setImages} />
-        <div className="flex gap-2">
+      <div className="chat-composer">
+        {replyTo && (
+          <div className="chat-composer-reply">
+            <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
+          </div>
+        )}
+        {images.length > 0 && (
+          <div className="chat-composer-attachments">
+            <ImageUploadButton images={images} setImages={setImages} />
+          </div>
+        )}
+        <div className="chat-composer-row">
+          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} />}
           <MentionInput
-            className="input flex-1"
-            placeholder="メッセージを入力... (@でメンション)"
+            className="chat-composer-input"
+            placeholder={`@${partner?.username || "相手"} にメッセージを送信`}
             value={text}
             onChange={(value) => {
               setText(value);
@@ -200,7 +213,7 @@ export default function DMChatPage() {
             }}
             onSubmit={send}
           />
-          <button className="btn" onClick={send}><Send size={16} /></button>
+          <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
       </div>
     </div>

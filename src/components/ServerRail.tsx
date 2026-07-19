@@ -36,11 +36,11 @@ export default function ServerRail() {
   }
 
   return (
-    <aside className="hidden md:flex w-[72px] bg-tertiary flex-col items-center py-3 gap-2 overflow-y-auto">
+    <aside className="server-rail hidden md:flex w-[72px] bg-tertiary flex-col items-center overflow-y-auto">
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
       <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
       <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />
-      <div className="w-8 h-[2px] bg-secondary rounded my-2" />
+      <div className="server-rail-divider" />
       {servers?.map((s: any) => {
         const unread = serverUnread.get(s.id) || { count: 0, mentions: 0 };
         // Discord式: 新着があればサーバーアイコンを少し白くし、メンションがあれば赤丸に数字
@@ -103,9 +103,9 @@ export default function ServerRail() {
 
 function RailButton({ href, icon, title, active }: any) {
   return (
-    <div className={`server-rail-item ${active ? "is-active" : ""}`}>
+    <div className={`server-rail-item ${active ? "is-active" : ""}`} data-tooltip={title}>
       <span className="server-rail-pill" />
-      <Link href={href} title={title}
+      <Link href={href} title={title} aria-label={title}
         className={`w-12 h-12 rounded-full flex items-center justify-center transition-all
           ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
         {icon}

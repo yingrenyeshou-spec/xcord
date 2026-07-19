@@ -558,6 +558,19 @@ html[data-ui-mode="x"] .profile-tabs {
    Discord風サーバーレール: 左端に伸びるインジケーターピル
    非選択=8px, ホバー=20px, 選択中=40px(アイコンと同じ高さ)
    ========================================================= */
+.server-rail {
+  /* サーバーアイコン間隔をDiscord実寸(8px)に */
+  padding-top: 12px;
+  padding-bottom: 12px;
+  gap: 8px;
+}
+.server-rail-divider {
+  width: 32px;
+  height: 2px;
+  background: rgba(255,255,255,.08);
+  border-radius: 2px;
+  margin: 4px auto;
+}
 .server-rail-item { position: relative; }
 .server-rail-pill {
   position: absolute;
@@ -569,25 +582,413 @@ html[data-ui-mode="x"] .profile-tabs {
   background: #fff;
   transform: translateY(-50%);
   opacity: 0;
-  transition: height .15s ease, opacity .15s ease;
+  transition: height .2s cubic-bezier(.22,1,.36,1), opacity .15s ease;
 }
 .server-rail-item:hover .server-rail-pill { height: 20px; opacity: 1; }
 .server-rail-item.is-unread .server-rail-pill { height: 8px; opacity: 1; }
 .server-rail-item.is-active .server-rail-pill { height: 40px; opacity: 1; }
 
 /* =========================================================
-   Discord風チャンネル未読: 背景の塗りではなく「白ドット+太字」で表現
+   Discord風チャンネルリスト: 余白・階層・未読表現
    ========================================================= */
-.channel-row-wrap { position: relative; }
+.channel-sidebar {
+  /* Discord実寸: 左右8px, 上6px, 下0(下端はボイスUserPanelが担当) */
+  padding: 6px 8px 6px 8px;
+}
+.channel-sidebar-header {
+  height: 48px;
+  padding: 0 16px;
+  border-bottom: 1px solid rgba(0,0,0,.2);
+  box-shadow: 0 1px 0 rgba(255,255,255,.04);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-weight: 700;
+}
+.channel-category-heading {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 4px 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  user-select: none;
+}
+.channel-category-heading .chev {
+  transition: transform .15s ease;
+}
+.channel-category-heading.collapsed .chev { transform: rotate(-90deg); }
+
+.channel-row-wrap {
+  position: relative;
+  border-radius: 4px;
+}
+.channel-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-muted);
+  font-weight: 500;
+  transition: background-color .1s ease, color .1s ease;
+  min-height: 33px;
+}
+.channel-row:hover {
+  background: rgba(255,255,255,.04);
+  color: var(--text-primary);
+}
+.channel-row.is-active {
+  background: rgba(255,255,255,.08);
+  color: var(--text-primary);
+}
+.channel-row-wrap.is-unread .channel-row {
+  color: var(--text-primary);
+  font-weight: 600;
+}
 .channel-unread-dot {
   position: absolute;
-  left: -10px;
+  left: -4px;
   top: 50%;
   width: 8px;
   height: 8px;
   border-radius: 9999px;
   background: var(--text-primary);
   transform: translateY(-50%) scale(0);
-  transition: transform .15s cubic-bezier(.34,1.56,.64,1);
+  transition: transform .18s cubic-bezier(.34,1.56,.64,1);
+  pointer-events: none;
 }
 .channel-row-wrap.is-unread .channel-unread-dot { transform: translateY(-50%) scale(1); }
+.channel-row .row-badge {
+  margin-left: auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: #f23f42;
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 700;
+  text-align: center;
+}
+.channel-row .row-menu-btn {
+  opacity: 0;
+  transition: opacity .1s ease;
+  color: var(--text-muted);
+  padding: 2px;
+  border-radius: 4px;
+}
+.channel-row-wrap:hover .row-menu-btn { opacity: 1; }
+.channel-row .row-menu-btn:hover { color: var(--text-primary); background: rgba(255,255,255,.08); }
+
+.voice-participant-row {
+  display: flex; align-items: center; gap: 6px;
+  margin-left: 22px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--text-muted);
+  transition: background-color .1s ease, color .1s ease;
+}
+.voice-participant-row:hover { background: rgba(255,255,255,.04); color: var(--text-primary); }
+
+/* =========================================================
+   Discord風メンバーリスト
+   ========================================================= */
+.member-panel {
+  padding: 16px 8px 24px;
+}
+.member-section-title {
+  padding: 16px 8px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.member-row {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 4px;
+  text-align: left;
+  transition: background-color .1s ease;
+  min-height: 42px;
+}
+.member-row:hover { background: rgba(255,255,255,.05); }
+.member-row.is-open { background: rgba(255,255,255,.08); }
+.member-row .member-name {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-primary);
+}
+.member-row .member-sub {
+  font-size: 12px;
+  line-height: 14px;
+  color: var(--text-muted);
+}
+.member-row.is-offline { opacity: .45; }
+.member-row.is-offline:hover { opacity: .85; }
+.presence-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  border: 3px solid var(--bg-secondary);
+  background: #80848e;
+}
+.presence-dot.online { background: #23a55a; }
+.presence-dot.idle   { background: #f0b232; }
+.presence-dot.dnd    { background: #f23f42; }
+
+/* =========================================================
+   Discord風メッセージホバーアクション
+   ========================================================= */
+.message-row {
+  position: relative;
+  padding: 2px 16px 2px 16px;
+  transition: background-color .06s ease;
+}
+.message-row.grouped { padding-top: 0; padding-bottom: 0; }
+.message-row:hover { background: rgba(4,4,5,.07); }
+html.light .message-row:hover { background: rgba(6,6,7,.04); }
+html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
+
+.message-actions-bar {
+  position: absolute;
+  top: -14px;
+  right: 16px;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-secondary);
+  border: 1px solid rgba(0,0,0,.2);
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(0,0,0,.28);
+  backdrop-filter: blur(6px);
+  z-index: 5;
+}
+.message-row:hover .message-actions-bar,
+.message-row:focus-within .message-actions-bar { display: inline-flex; animation: msgActionsIn .12s ease both; }
+@keyframes msgActionsIn {
+  from { opacity: 0; transform: translateY(2px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.message-action-btn {
+  width: 32px;
+  height: 32px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  color: var(--text-muted);
+  transition: background-color .1s ease, color .1s ease, transform .08s ease;
+}
+.message-action-btn:hover { background: rgba(255,255,255,.08); color: var(--text-primary); }
+.message-action-btn:active { transform: scale(.92); }
+.message-action-btn.is-danger:hover { color: #f23f42; }
+.message-action-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.message-actions-divider {
+  width: 1px; height: 20px;
+  background: rgba(255,255,255,.08);
+  margin: 0 2px;
+}
+
+.message-timestamp-hover {
+  font-size: 11px;
+  line-height: 22px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity .1s ease;
+  width: 44px;
+  text-align: center;
+  user-select: none;
+}
+.message-row:hover .message-timestamp-hover { opacity: .7; }
+
+@media (hover: none) {
+  .message-actions-bar { display: inline-flex; }
+  .message-timestamp-hover { opacity: .7; }
+}
+
+/* =========================================================
+   Discord風入力欄(チャット/DM)
+   ========================================================= */
+.chat-composer {
+  margin: 0 16px 24px;
+  padding: 0;
+  background: var(--bg-tertiary);
+  border-radius: 12px;
+  border: 1px solid transparent;
+  transition: border-color .15s ease, box-shadow .15s ease;
+  overflow: hidden;
+}
+.chat-composer:focus-within {
+  border-color: rgba(255,255,255,.08);
+  box-shadow: 0 0 0 2px rgba(88,101,242,.14);
+}
+html[data-ui-mode="x"] .chat-composer { border-radius: 9999px; }
+html[data-ui-mode="x"] .chat-composer:has(.chat-composer-attachments),
+html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius: 20px; }
+.chat-composer-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px 6px 10px;
+}
+.chat-composer .chat-composer-input {
+  flex: 1;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 8px 4px !important;
+  box-shadow: none !important;
+  min-height: 24px;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 20px;
+}
+.chat-composer .chat-composer-input:focus { outline: none; }
+.chat-composer-icon-btn {
+  width: 34px; height: 34px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 8px;
+  color: var(--text-muted);
+  transition: color .1s ease, background-color .1s ease, transform .08s ease;
+}
+.chat-composer-icon-btn:hover { color: var(--text-primary); background: rgba(255,255,255,.06); }
+.chat-composer-icon-btn:active { transform: scale(.92); }
+.chat-composer-send {
+  width: 36px; height: 36px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 9999px;
+  background: var(--accent);
+  color: white;
+  transition: filter .15s ease, transform .1s ease, opacity .1s ease;
+}
+.chat-composer-send:hover { filter: brightness(1.08); }
+.chat-composer-send:active { transform: scale(.92); }
+.chat-composer-send:disabled { opacity: .5; cursor: not-allowed; }
+.chat-composer-attachments,
+.chat-composer-reply {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255,255,255,.06);
+}
+.typing-strip {
+  padding: 2px 20px 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  min-height: 22px;
+  display: flex; align-items: center; gap: 6px;
+}
+
+/* =========================================================
+   通知一覧: X風のトーン
+   ========================================================= */
+.notif-header {
+  position: sticky; top: 0; z-index: 10;
+  padding: 16px 20px;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  background: color-mix(in srgb, var(--bg-primary) 88%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255,255,255,.08);
+}
+html.light .notif-header { background: rgba(255,255,255,.88); }
+.notif-row {
+  position: relative;
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 14px 20px 14px 20px;
+  border-bottom: 1px solid rgba(255,255,255,.06);
+  transition: background-color .12s ease;
+  cursor: pointer;
+}
+html.light .notif-row { border-bottom-color: rgba(0,0,0,.06); }
+.notif-row:hover { background: rgba(255,255,255,.03); }
+html.light .notif-row:hover { background: rgba(0,0,0,.03); }
+.notif-row.is-unread { background: rgba(29,155,240,.06); }
+.notif-row.is-unread:hover { background: rgba(29,155,240,.09); }
+.notif-row.is-unread::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 3px;
+  background: var(--accent);
+}
+.notif-icon-chip {
+  width: 36px; height: 36px;
+  border-radius: 9999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+  background: rgba(255,255,255,.06);
+}
+.notif-icon-chip.like    { background: rgba(244, 33, 46, .12); color: #f4212e; }
+.notif-icon-chip.reaction{ background: rgba(250, 204, 21, .14); color: #facc15; }
+.notif-icon-chip.repost  { background: rgba(0, 186, 124, .14); color: #00ba7c; }
+.notif-icon-chip.follow  { background: rgba(29, 155, 240, .14); color: var(--accent); }
+.notif-icon-chip.comment { background: rgba(250, 204, 21, .14); color: #facc15; }
+.notif-icon-chip.mention { background: rgba(29, 155, 240, .14); color: var(--accent); }
+.notif-icon-chip.dm      { background: rgba(29, 155, 240, .14); color: var(--accent); }
+.notif-icon-chip.channel_message { background: rgba(88, 101, 242, .16); color: #7c8cff; }
+.notif-icon-chip.announcement    { background: rgba(245, 158, 11, .16); color: #f59e0b; }
+.notif-icon-chip.post    { background: rgba(168, 85, 247, .16); color: #c084fc; }
+.notif-actor-stack {
+  display: inline-flex;
+}
+.notif-actor-stack > * + * { margin-left: -8px; }
+.notif-actor-stack img,
+.notif-actor-stack .avatar-fallback {
+  border: 2px solid var(--bg-primary);
+  border-radius: 9999px;
+}
+.notif-body { flex: 1; min-width: 0; font-size: 15px; line-height: 20px; }
+.notif-body .actor-name { font-weight: 700; }
+.notif-preview {
+  margin-top: 6px;
+  padding: 8px 12px;
+  background: rgba(255,255,255,.03);
+  border: 1px solid rgba(255,255,255,.06);
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 18px;
+  color: var(--text-muted);
+}
+html.light .notif-preview { background: rgba(0,0,0,.03); border-color: rgba(0,0,0,.06); }
+.notif-context {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.notif-time {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* =========================================================
+   共通: フォーカスリング / ツールチップ
+   ========================================================= */
+[data-tooltip] { position: relative; }
+[data-tooltip]:hover::after,
+[data-tooltip]:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(0,0,0,.9);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 60;
+  animation: fadeIn .12s ease both;
+}
+
+/* Xモードでの通知トーン微調整(既読は完全にフラット) */
+html[data-ui-mode="x"] .notif-row.is-unread { background: rgba(29,155,240,.08); }
+html[data-ui-mode="x"] .notif-row.is-unread::before { background: var(--accent); }
+
