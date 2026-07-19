@@ -44,7 +44,13 @@ async function getAllowedAuthorIds(meId?: string) {
   return new Set(follows.map((f) => f.followingId));
 }
 
-function shapePost(p: any, meId: string | undefined, isAdmin: boolean | undefined, allowedAuthorIds: Set<string>) {
+function shapePost(
+  p: any,
+  meId: string | undefined,
+  isAdmin: boolean | undefined,
+  allowedAuthorIds: Set<string>,
+  bookmarkedIds: Set<string> = new Set()
+) {
   const canViewQuoted = p.quotePost
     ? canViewPrivateContent({
         meId,
@@ -59,8 +65,16 @@ function shapePost(p: any, meId: string | undefined, isAdmin: boolean | undefine
     ...p,
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
     reposted: (p.reposts && p.reposts.length > 0) || false,
+    bookmarked: bookmarkedIds.has(p.id),
     quotePost: canViewQuoted ? p.quotePost : null,
   };
+}
+
+// 自分のブックマーク済み投稿IDの集合を取得(未ログイン時は空集合)
+async function getBookmarkedIds(meId?: string) {
+  if (!meId) return new Set<string>();
+  const bookmarks = await prisma.bookmark.findMany({ where: { userId: meId }, select: { postId: true } });
+  return new Set(bookmarks.map((b) => b.postId));
 }
 
 export async function GET(req: Request) {
@@ -73,6 +87,7 @@ export async function GET(req: Request) {
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
   const allowedAuthorIds = await getAllowedAuthorIds(meId);
+  const bookmarkedIds = await getBookmarkedIds(meId);
 
   const postInclude = {
     author: { select: authorSelect },
@@ -128,7 +143,7 @@ export async function GET(req: Request) {
       take: 50,
       include: postInclude,
     });
-    return NextResponse.json(found.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
+    return NextResponse.json(found.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
   }
 
   if (scope === "hashtag") {
@@ -159,7 +174,7 @@ export async function GET(req: Request) {
     // 前方一致で拾った候補から、実際に単語境界としてタグが含まれるものだけ絞り込む
     const tagRe = new RegExp(`#${tag}(?![\\p{L}\\p{N}_])`, "iu");
     const filtered = found.filter((p) => tagRe.test(p.content));
-    return NextResponse.json(filtered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
+    return NextResponse.json(filtered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
   }
 
   if (scope === "ids") {
@@ -169,7 +184,7 @@ export async function GET(req: Request) {
     const found = await prisma.post.findMany({ where: { id: { in: ids }, ...visibleRootFilter }, include: postInclude });
     const byId = new Map(found.map((p) => [p.id, p]));
     const ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
-    return NextResponse.json(ordered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
+    return NextResponse.json(ordered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
   }
 
   if (scope === "replies") {
@@ -188,10 +203,26 @@ export async function GET(req: Request) {
       },
     });
     const shaped = replies.map((p: any) => ({
-      ...shapePost(p, meId, isAdmin, allowedAuthorIds),
+      ...shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds),
       replyToUsername: p.parent?.author?.username,
     }));
     return NextResponse.json(shaped);
+  }
+
+  if (scope === "bookmarks") {
+    if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
+    const bookmarks = await prisma.bookmark.findMany({
+      where: { userId: meId },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: { post: { include: postInclude } },
+    });
+    const posts = bookmarks
+      .filter((b) => b.post)
+      .map((b) => b.post)
+      .filter((p) => canViewPrivateContent({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
+      .map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds));
+    return NextResponse.json(posts);
   }
 
   if (scope === "likes") {
@@ -206,7 +237,7 @@ export async function GET(req: Request) {
       .filter((r) => r.post)
       .map((r) => r.post)
       .filter((p) => canViewPrivateContent({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
-      .map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds));
+      .map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds));
     return NextResponse.json(posts);
   }
 
@@ -257,12 +288,12 @@ export async function GET(req: Request) {
       prisma.user.findUnique({ where: { id: userId }, select: authorSelect }),
     ]);
 
-    const authoredShaped = authored.map((p) => ({ ...shapePost(p, meId, isAdmin, allowedAuthorIds), _sortAt: p.createdAt }));
+    const authoredShaped = authored.map((p) => ({ ...shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds), _sortAt: p.createdAt }));
     const repostShaped = reposts
       .filter((r) => r.post)
       .filter((r) => canViewPrivateContent({ meId, isAdmin, authorId: r.post.authorId, authorPrivate: r.post.author?.isPrivate, allowedAuthorIds }))
       .map((r) => ({
-        ...shapePost(r.post, meId, isAdmin, allowedAuthorIds),
+        ...shapePost(r.post, meId, isAdmin, allowedAuthorIds, bookmarkedIds),
         repostedBy: reposter,
         repostId: r.id,
         _sortAt: r.createdAt,
@@ -287,7 +318,7 @@ export async function GET(req: Request) {
     include: postInclude,
   });
 
-  return NextResponse.json(posts.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds)));
+  return NextResponse.json(posts.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
 }
 
 export async function POST(req: Request) {
@@ -424,6 +455,7 @@ export async function POST(req: Request) {
     reactions: [],
     liked: false,
     reposted: false,
+    bookmarked: false,
     _notif: notifySubscriberIds.length
       ? { recipients: notifySubscriberIds, preview: content ? content.slice(0, 140) : null }
       : undefined,

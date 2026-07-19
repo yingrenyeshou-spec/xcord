@@ -175,6 +175,9 @@ app.prepare().then(() => {
     socket.on("channel:reaction", ({ channelId, data }) => {
       io.to(`channel:${channelId}`).emit("channel:reaction", data);
     });
+    socket.on("channel:typing", ({ channelId, name }) => {
+      socket.to(`channel:${channelId}`).emit("channel:typing", { channelId, name });
+    });
 
     socket.on("notify", ({ to, notification }) => {
       io.to(`user:${to}`).emit("notification:new", notification);

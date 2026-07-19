@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatClockTime, formatCount } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
@@ -11,6 +11,7 @@ import { aggregateReactions, ReactionItem } from "./ReactionBar";
 import UserBadge from "./UserBadge";
 import MentionInput from "./MentionInput";
 import PostImages from "./PostImages";
+import CharCountRing from "./CharCountRing";
 
 export default function PostCard({
   post,
@@ -35,6 +36,8 @@ export default function PostCard({
 
   const [reposted, setReposted] = useState<boolean>(!!post.reposted);
   const [rpCount, setRpCount] = useState<number>(post._count?.reposts || 0);
+  const [bookmarked, setBookmarked] = useState<boolean>(!!post.bookmarked);
+  const [justBookmarked, setJustBookmarked] = useState(false);
   const [reactions, setReactions] = useState<ReactionItem[]>(() => aggregateReactions(post.reactions, meId));
   const [copied, setCopied] = useState(false);
   const [justLiked, setJustLiked] = useState(false);
@@ -56,6 +59,10 @@ export default function PostCard({
     setReposted(!!post.reposted);
     setRpCount(post._count?.reposts || 0);
   }, [post.id, post.reposted, post._count?.reposts]);
+
+  useEffect(() => {
+    setBookmarked(!!post.bookmarked);
+  }, [post.id, post.bookmarked]);
 
   const likeReaction = reactions.find((r) => r.emoji === "❤️");
   const isLiked = !!likeReaction?.reacted;
@@ -135,6 +142,17 @@ export default function PostCard({
         return updated;
       });
     }
+  };
+
+  const toggleBookmark = async () => {
+    const wasBookmarked = bookmarked;
+    setBookmarked(!wasBookmarked);
+    if (!wasBookmarked) {
+      setJustBookmarked(true);
+      window.setTimeout(() => setJustBookmarked(false), 400);
+    }
+    const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
+    if (!res.ok) setBookmarked(wasBookmarked);
   };
 
   const del = async () => {
@@ -366,6 +384,15 @@ export default function PostCard({
                 </span>
                 <span key={likeCount} className="count-bump tabular-nums">{formatCount(likeCount)}</span>
               </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); toggleBookmark(); }}
+                className={`like-btn icon-action icon-action-round hover:text-[var(--accent)] ${bookmarked ? "text-[var(--accent)]" : ""} ${justBookmarked ? "just-liked" : ""}`}
+                style={{ "--hover-bg": "rgba(88,101,242,.1)" } as React.CSSProperties}
+                title={bookmarked ? "ブックマークを解除" : "ブックマークに追加"}
+              >
+                <Bookmark size={16} className="like-icon" fill={bookmarked ? "currentColor" : "none"} />
+              </button>
               <div className={`relative ${showShareMenu ? "z-30" : ""}`}>
                 <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu((v) => !v); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
                   {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
@@ -406,10 +433,10 @@ export default function PostCard({
               <div className="mt-1 text-sm"><MentionText content={post.content} /></div>
             </div>
             <div className="flex items-center justify-between mt-3">
-              <span className="text-xs text-muted">{quoteText.length}/500</span>
+              <CharCountRing length={quoteText.length} max={500} />
               <div className="flex gap-2">
                 <button className="btn-ghost" onClick={() => setQuoteOpen(false)}>キャンセル</button>
-                <button className="btn" onClick={submitQuote} disabled={quoteLoading}>{quoteLoading ? "送信中..." : "投稿"}</button>
+                <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteText.length > 500}>{quoteLoading ? "送信中..." : "投稿"}</button>
               </div>
             </div>
           </div>

@@ -15,6 +15,7 @@ interface VoiceCallContextValue {
   videoEnabled: boolean;
   audioEnabled: boolean;
   screenSharing: boolean;
+  deafened: boolean;
   channelId: string | null;
   channelName: string | null;
   serverId: string | null;
@@ -23,6 +24,7 @@ interface VoiceCallContextValue {
   toggleVideo: () => void;
   toggleAudio: () => void;
   toggleScreenShare: () => void;
+  toggleDeafen: () => void;
 }
 
 const VoiceCallContext = createContext<VoiceCallContextValue | null>(null);
@@ -32,6 +34,9 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   const voice = useVoiceChannel();
   const [target, setTarget] = useState<VoiceCallTarget | null>(null);
   const targetRef = useRef<VoiceCallTarget | null>(null);
+  const [deafened, setDeafened] = useState(false);
+  // ミュート解除復元用: 「スピーカーをミュート」を押した時点でマイクがONだったかを覚えておく
+  const micWasOnBeforeDeafenRef = useRef(false);
 
   const join = useCallback(async (nextTarget: VoiceCallTarget, userId: string, name: string, video: boolean) => {
     // 既に別のボイスチャンネルに参加中の場合は、そちらを離脱してから新しいチャンネルに参加する
@@ -40,6 +45,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     }
     targetRef.current = nextTarget;
     setTarget(nextTarget);
+    setDeafened(false);
     await voice.join(nextTarget.channelId, userId, name, video);
   }, [voice]);
 
@@ -47,6 +53,22 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     voice.leave();
     targetRef.current = null;
     setTarget(null);
+    setDeafened(false);
+  }, [voice]);
+
+  // Discordの「スピーカーをミュート」相当: 相手の音声再生を止めると同時に、
+  // 自分のマイクも自動でミュートする(解除時はミュート前のマイク状態に戻す)
+  const toggleDeafen = useCallback(() => {
+    setDeafened((prev) => {
+      const next = !prev;
+      if (next) {
+        micWasOnBeforeDeafenRef.current = voice.audioEnabled;
+        if (voice.audioEnabled) voice.toggleAudio();
+      } else if (micWasOnBeforeDeafenRef.current && !voice.audioEnabled) {
+        voice.toggleAudio();
+      }
+      return next;
+    });
   }, [voice]);
 
   return (
@@ -58,6 +80,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         videoEnabled: voice.videoEnabled,
         audioEnabled: voice.audioEnabled,
         screenSharing: voice.screenSharing,
+        deafened,
         channelId: target?.channelId || null,
         channelName: target?.channelName || null,
         serverId: target?.serverId || null,
@@ -66,6 +89,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         toggleVideo: voice.toggleVideo,
         toggleAudio: voice.toggleAudio,
         toggleScreenShare: voice.toggleScreenShare,
+        toggleDeafen,
       }}
     >
       {children}

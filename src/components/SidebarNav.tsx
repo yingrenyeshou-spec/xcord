@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark } from "lucide-react";
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
@@ -30,6 +30,9 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   if (inServer) return null;
 
   const isX = uiMode === "x";
+  // 「サーバーモード」= Discordのホーム画面寄り。タイムライン系(ホーム/話題を検索/ブックマーク)を
+  // ナビから外し、DM・フレンド・通知・プロフィールだけを残した「セカンダリカラム」らしい見た目にする
+  const isDiscord = uiMode === "discord";
   const profileHref = `/profile/${me?.username || session?.user?.name || ""}`;
   const serverHref = servers?.[0]?.id ? `/servers/${servers[0].id}` : "/servers/discover";
 
@@ -38,14 +41,14 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
       <aside className={`hidden md:flex flex-col ${isX ? "w-[88px] xl:w-[275px]" : "w-64"} bg-secondary sidebar-shell`}>
         <div className="px-4 py-3 border-b border-app font-bold text-lg flex items-center gap-3 sidebar-brand">
           <div className={`h-10 w-10 rounded-full flex items-center justify-center font-black text-lg ${isX ? "bg-primary border border-app" : "accent-bg text-white"}`}>
-            X
+            {isDiscord ? "S" : "X"}
           </div>
-          <span className={isX ? "hidden xl:inline text-xl tracking-tight" : ""}>{isX ? "XCord" : "SocialHub"}</span>
+          <span className={isX ? "hidden xl:inline text-xl tracking-tight" : ""}>{isX ? "XCord" : isDiscord ? "ダイレクトメッセージ" : "SocialHub"}</span>
         </div>
 
         <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
-          <NavItem href="/home" icon={<Home size={22} />} label="ホーム" active={pathname === "/home"} compact={isX} />
-          <NavItem href="/explore" icon={<Compass size={22} />} label="話題を検索" active={pathname?.startsWith("/explore")} compact={isX} />
+          {!isDiscord && <NavItem href="/home" icon={<Home size={22} />} label="ホーム" active={pathname === "/home"} compact={isX} />}
+          {!isDiscord && <NavItem href="/explore" icon={<Compass size={22} />} label="話題を検索" active={pathname?.startsWith("/explore")} compact={isX} />}
           <NavItem
             href="/notifications"
             icon={<Bell size={22} />}
@@ -56,6 +59,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           />
           <NavItem href="/dm" icon={<Mail size={22} />} label="メッセージ" active={pathname?.startsWith("/dm")} compact={isX} />
           {isX && <NavItem href={serverHref} icon={<Hash size={22} />} label="サーバー" active={pathname?.startsWith("/servers")} compact={isX} />}
+          {!isDiscord && <NavItem href="/bookmarks" icon={<Bookmark size={22} />} label="ブックマーク" active={pathname?.startsWith("/bookmarks")} compact={isX} />}
           <NavItem href="/friends" icon={<Users size={22} />} label="フレンド" active={pathname?.startsWith("/friends")} compact={isX} />
           <NavItem href={profileHref} icon={<User size={22} />} label="プロフィール" active={pathname?.startsWith("/profile")} compact={isX} />
           <NavItem href="/settings" icon={<Settings size={22} />} label="設定" active={pathname?.startsWith("/settings")} compact={isX} />

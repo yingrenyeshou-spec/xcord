@@ -18,6 +18,7 @@ import ServerSettingsModal from "@/components/ServerSettingsModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
+import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
@@ -260,6 +261,7 @@ export default function ChannelPage() {
               onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf} />
           ))}
         </div>
+        <VoiceUserPanel />
       </aside>
 
       {ctxMenu && (
@@ -817,7 +819,11 @@ function TextChannelPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
+  const [typingName, setTypingName] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const typingHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingEmitRef = useRef(0);
+  const meName = (session?.user as any)?.name || "";
 
   // チャンネルを開いたらサーバー/チャンネルの既読を進めて赤丸/新着ハイライトを消す
   useEffect(() => {
@@ -842,14 +848,38 @@ function TextChannelPanel({
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
+      if (msg.user?.displayName === typingName) setTypingName(null);
     };
     const onReaction = () => mutate();
+    const onTyping = (data: { channelId: string; name: string }) => {
+      if (data.channelId !== channelId || data.name === meName) return;
+      setTypingName(data.name);
+      if (typingHideTimer.current) clearTimeout(typingHideTimer.current);
+      typingHideTimer.current = setTimeout(() => setTypingName(null), 4000);
+    };
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
-    return () => { s.emit("leave:channel", channelId); s.off("channel:new", onNew); s.off("channel:reaction", onReaction); };
-  }, [channelId, mutate]);
+    s.on("channel:typing", onTyping);
+    return () => {
+      s.emit("leave:channel", channelId);
+      s.off("channel:new", onNew);
+      s.off("channel:reaction", onReaction);
+      s.off("channel:typing", onTyping);
+      if (typingHideTimer.current) clearTimeout(typingHideTimer.current);
+    };
+  }, [channelId, mutate, typingName, meName]);
 
   useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
+
+  const handleTextChange = (v: string) => {
+    setText(v);
+    const now = Date.now();
+    // 連続入力のたびに送るとソケットが荒れるので、3秒に1回程度に間引く
+    if (v.trim() && now - lastTypingEmitRef.current > 3000) {
+      lastTypingEmitRef.current = now;
+      getSocket().emit("channel:typing", { channelId, name: meName });
+    }
+  };
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
@@ -1032,6 +1062,16 @@ function TextChannelPanel({
         })}
         <div ref={bottomRef} />
       </div>
+      {typingName && (
+        <div className="px-4 pb-1 text-xs text-muted italic flex items-center gap-1.5 animate-fade-in">
+          <span className="flex gap-0.5">
+            <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: "0ms" }} />
+            <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: "120ms" }} />
+            <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: "240ms" }} />
+          </span>
+          {typingName} さんが入力中...
+        </div>
+      )}
       <div className="p-3 border-t border-app space-y-2 relative mobile-composer-shell">
         {showEmoji && <ServerEmojiPicker onSelect={insertEmoji} onClose={() => setShowEmoji(false)} />}
         {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
@@ -1046,7 +1086,7 @@ function TextChannelPanel({
             className="input flex-1"
             placeholder={`#${channelName} にメッセージを送信`}
             value={text}
-            onChange={setText}
+            onChange={handleTextChange}
             onSubmit={send}
           />
           <button className="btn shrink-0" onClick={send}><Send size={16} /></button>
@@ -1158,8 +1198,8 @@ function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => 
 function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, setShowChannels }: any) {
   const {
     joined, channelId: activeChannelId, localStream, peers,
-    videoEnabled, audioEnabled, screenSharing,
-    join, leave, toggleVideo, toggleAudio, toggleScreenShare,
+    videoEnabled, audioEnabled, screenSharing, deafened,
+    join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
   } = useVoiceCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const isThisChannel = joined && activeChannelId === channelId;
@@ -1204,7 +1244,7 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, set
             </div>
           )}
           {isThisChannel && peers.map((p) => (
-            <PeerTile key={p.socketId} peer={p} />
+            <PeerTile key={p.socketId} peer={p} deafened={deafened} />
           ))}
         </div>
         {!isThisChannel && !joined && (
@@ -1227,8 +1267,11 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, set
           </>
         ) : (
           <>
-            <button onClick={toggleAudio} className={`w-11 h-11 rounded-full flex items-center justify-center ${audioEnabled ? "bg-secondary" : "bg-red-500 text-white"}`}>
-              {audioEnabled ? <Mic size={18} /> : <MicOff size={18} />}
+            <button onClick={toggleAudio} disabled={deafened} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${audioEnabled && !deafened ? "bg-secondary" : "bg-red-500 text-white"}`} title={audioEnabled && !deafened ? "マイクをミュート" : "ミュート解除"}>
+              {audioEnabled && !deafened ? <Mic size={18} /> : <MicOff size={18} />}
+            </button>
+            <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
+              <Headphones size={18} className={deafened ? "opacity-70" : ""} />
             </button>
             <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`}>
               {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
@@ -1246,14 +1289,23 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, set
   );
 }
 
-function PeerTile({ peer }: { peer: any }) {
+function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   useEffect(() => { if (videoRef.current && peer.stream) videoRef.current.srcObject = peer.stream; }, [peer.stream]);
+  const showVideo = peer.video && peer.stream;
   return (
     <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
-      {peer.video && peer.stream ? (
-        <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover" />
-      ) : (
+      {/* 音声のみの相手でも音が聞こえるよう、video要素は常にマウントしたまま
+          見た目だけ切り替える(video非表示時にDOMごと外すと音声トラックも止まってしまうため) */}
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={!!deafened}
+        className="w-full h-full object-cover"
+        style={{ display: showVideo ? "block" : "none" }}
+      />
+      {!showVideo && (
         <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold">{peer.name?.[0]?.toUpperCase()}</div>
       )}
       <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">

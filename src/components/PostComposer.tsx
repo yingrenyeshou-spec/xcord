@@ -4,6 +4,7 @@ import { ImagePlus, Send } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import ImageUploadButton from "./ImageUploadButton";
 import MentionInput from "./MentionInput";
+import CharCountRing from "./CharCountRing";
 
 export default function PostComposer({ onPosted }: { onPosted: (p: any) => void }) {
   const [content, setContent] = useState("");
@@ -11,7 +12,7 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
   const [loading, setLoading] = useState(false);
 
   const submit = async () => {
-    if ((!content.trim() && images.length === 0) || loading) return;
+    if ((!content.trim() && images.length === 0) || loading || content.length > 500) return;
     setLoading(true);
     const res = await fetch("/api/posts", {
       method: "POST",
@@ -24,7 +25,7 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
       setContent("");
       setImages([]);
       const { _notif, ...post } = data;
-      onPosted({ ...post, liked: false, reposted: false });
+      onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
       getSocket().emit("post:new", post);
       // 投稿通知をONにしているフォロワーへ、画面バナーで即時に知らせる
       if (_notif?.recipients?.length) {
@@ -67,8 +68,8 @@ export default function PostComposer({ onPosted }: { onPosted: (p: any) => void 
           <ImageUploadButton images={images} setImages={setImages} />
         </div>
         <div className="flex items-center gap-3 ml-auto">
-          <span className="text-xs text-muted tabular-nums">{content.length}/500</span>
-          <button onClick={submit} disabled={loading || (!content.trim() && images.length === 0)} className="btn flex items-center gap-1.5 min-w-[92px] justify-center">
+          <CharCountRing length={content.length} max={500} />
+          <button onClick={submit} disabled={loading || content.length > 500 || (!content.trim() && images.length === 0)} className="btn flex items-center gap-1.5 min-w-[92px] justify-center">
             <Send size={14} /> {loading ? "送信中" : "投稿"}
           </button>
         </div>

@@ -47,6 +47,9 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
   const allowedAuthorIds = await getAllowedAuthorIds(meId);
+  const bookmarkedIds = meId
+    ? new Set((await prisma.bookmark.findMany({ where: { userId: meId }, select: { postId: true } })).map((b) => b.postId))
+    : new Set<string>();
 
   const replyInclude = {
     author: { select: authorSelect },
@@ -127,6 +130,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
     ...p,
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
     reposted: (p.reposts && p.reposts.length > 0) || false,
+    bookmarked: bookmarkedIds.has(p.id),
     quotePost: p.quotePost && canViewPrivateContent({
       meId,
       isAdmin,
