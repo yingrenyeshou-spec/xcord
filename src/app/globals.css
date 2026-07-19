@@ -596,12 +596,26 @@ html[data-ui-mode="x"] .profile-tabs {
   padding: 6px 8px 6px 8px;
 }
 .channel-sidebar-header {
+  position: relative;
   height: 48px;
   padding: 0 16px;
   border-bottom: 1px solid rgba(0,0,0,.2);
   box-shadow: 0 1px 0 rgba(255,255,255,.04);
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   font-weight: 700;
+  background-size: cover;
+  background-position: center;
+  transition: height .15s ease;
+}
+/* サーバーバナー(Nitro風、無料開放)が設定されている場合は縦に伸ばし、
+   名前が読めるよう下端に寄せる。background-image は JSX 側でグラデーション+
+   バナー画像を重ねて inline style で渡す。 */
+.channel-sidebar-header.has-banner {
+  height: 92px;
+  align-items: flex-end;
+  padding-bottom: 10px;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0,0,0,.6);
 }
 .channel-category-heading {
   display: flex; align-items: center; justify-content: space-between;
@@ -743,6 +757,56 @@ html[data-ui-mode="x"] .profile-tabs {
 .presence-dot.online { background: #23a55a; }
 .presence-dot.idle   { background: #f0b232; }
 .presence-dot.dnd    { background: #f23f42; }
+
+/* =========================================================
+   Nitro風の特典表示・在席状況メニュー
+   ========================================================= */
+.nitro-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f47fff 0%, #7289da 55%, #5865f2 100%);
+  color: #fff;
+  letter-spacing: .02em;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.status-menu-item {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text-primary);
+  transition: background-color .1s ease;
+}
+.status-menu-item:hover { background: rgba(255,255,255,.06); }
+.status-menu-item.is-active { background: rgba(255,255,255,.08); }
+.status-menu-dot {
+  width: 10px; height: 10px; border-radius: 9999px; flex-shrink: 0;
+  background: #80848e;
+}
+.status-menu-dot.online { background: #23a55a; }
+.status-menu-dot.idle   { background: #f0b232; }
+.status-menu-dot.dnd    { background: #f23f42; }
+.status-menu-dot.invisible {
+  background: transparent;
+  border: 2px solid #80848e;
+  width: 8px; height: 8px;
+}
+.custom-status-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+.profile-card-avatar-ring {
+  border: 4px solid var(--bg-secondary);
+}
 
 /* =========================================================
    Discord風メッセージホバーアクション

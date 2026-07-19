@@ -40,6 +40,14 @@ function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = f
   });
 }
 
+// GIF・アニメWebPはcanvasに描画すると1フレーム目だけの静止画になってしまい、
+// アニメーションが失われる。Nitroの「アニメアイコン/アニメ絵文字/アニメバナー」を
+// 無料開放するにあたり、これらの形式は圧縮をスキップして元ファイルのまま
+// アップロードすることでアニメーションを保持する(サイズ上限は/api/upload側で担保)。
+function isAnimatableType(type: string): boolean {
+  return type === "image/gif" || type === "image/webp";
+}
+
 async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise<string> {
   const form = new FormData();
   form.append("file", blob, fileName);
@@ -62,6 +70,9 @@ export async function compressImage(
   quality = 0.92,
   folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
 ): Promise<string> {
+  if (isAnimatableType(file.type)) {
+    return uploadBlob(file, folder, file.name || "image.gif");
+  }
   const blob = await resizeToBlob(file, maxSize, quality, folder === "emojis");
   return uploadBlob(blob, folder, "image.jpg");
 }

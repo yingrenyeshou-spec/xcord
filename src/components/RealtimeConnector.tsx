@@ -5,13 +5,24 @@ import { getSocket } from "@/lib/socket";
 // アプリ全体で1度だけソケット接続を確立、通知を受け取る
 // uiMode を渡すと、Xモードで見ている最中にDiscordモード(チャンネル)の
 // メッセージを受信した場合でも「どこで・誰から」を明示した画面通知を出す。
-export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnlineStatus = false }: { userId: string; uiMode?: string; hiddenOnlineStatus?: boolean }) {
+export default function RealtimeConnector({
+  userId,
+  uiMode = "hybrid",
+  hiddenOnlineStatus = false,
+  initialStatus = "online",
+}: {
+  userId: string;
+  uiMode?: string;
+  hiddenOnlineStatus?: boolean;
+  initialStatus?: string;
+}) {
   useEffect(() => {
     const s = getSocket();
     const resolveHidden = (forcedHidden = hiddenOnlineStatus) => !!forcedHidden;
+    let currentStatus = initialStatus;
 
     const joinRealtimeRooms = () => {
-      s.emit("join:user", { userId, hidden: resolveHidden() });
+      s.emit("join:user", { userId, hidden: resolveHidden(), status: currentStatus });
       s.emit("join:timeline");
     };
 
@@ -24,6 +35,13 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
     const onVisibilityChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ hidden: boolean }>).detail;
       updatePresenceVisibility(!!detail?.hidden);
+    };
+
+    // ステータスピッカー(ボイスユーザーパネル)から発火する「オンライン/退席中/取り込み中」の切り替え
+    const onStatusChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ status: string }>).detail;
+      currentStatus = detail?.status || "online";
+      s.emit("presence:set-status", { status: currentStatus });
     };
 
     const onPageShow = () => {
@@ -59,6 +77,7 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
     s.on("connect", joinRealtimeRooms);
     s.on("notification:new", handler);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
+    window.addEventListener("presence:status-changed", onStatusChanged as EventListener);
     window.addEventListener("focus", onPageShow);
     window.addEventListener("pageshow", onPageShow);
 
@@ -70,10 +89,11 @@ export default function RealtimeConnector({ userId, uiMode = "hybrid", hiddenOnl
       s.off("connect", joinRealtimeRooms);
       s.off("notification:new", handler);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
+      window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
       window.removeEventListener("focus", onPageShow);
       window.removeEventListener("pageshow", onPageShow);
     };
-  }, [userId, uiMode, hiddenOnlineStatus]);
+  }, [userId, uiMode, hiddenOnlineStatus, initialStatus]);
 
   return null;
 }

@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 
-const MAX_EMOJI_PER_SERVER = 30;
+// Nitro相当の絵文字枠拡張を全員に無料開放(30→50)
+const MAX_EMOJI_PER_SERVER = 50;
 const NAME_RE = /^[a-zA-Z0-9_]{2,20}$/;
 
 async function ensureMember(serverId: string, userId: string) {
@@ -39,7 +40,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   return NextResponse.json(emojis);
 }
 
-// 絵文字の追加(オーナー、またはMANAGE_EMOJIS権限を持つメンバー。1サーバー最大30個)
+// 絵文字の追加(オーナー、またはMANAGE_EMOJIS権限を持つメンバー。1サーバー最大50個)
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });

@@ -8,7 +8,9 @@ import { getImageKit } from "@/lib/imagekit-server";
 
 export const runtime = "nodejs";
 
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8MB (画像はクライアント側で圧縮済み)
+// 8MB → 25MB (Nitro風にアニメGIFアイコン/絵文字/バナーを無料開放するため、
+// 圧縮をスキップしてそのままアップロードされるアニメ画像にも十分な余裕を持たせる)
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_OTHER_BYTES = 40 * 1024 * 1024; // 40MB (動画・その他ファイル)
 const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis"]);
 

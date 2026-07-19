@@ -30,6 +30,8 @@ const voiceRooms = new Map();
 const callRooms = new Map();
 const onlineUsers = new Map();
 const visibleUsers = new Map();
+// 在席状況(online/idle/dnd)。「オフラインとして表示」は visibleUsers 側で扱う。
+const userStatus = new Map();
 // 切断してもすぐには「オフライン」にせず、再接続の猶予を与えるための保留時間。
 // 電波の弱いモバイル回線やスリープ復帰による瞬断で「オンラインなのにオフライン表示」
 // になってしまう問題を防ぐ。
@@ -55,30 +57,50 @@ app.prepare().then(() => {
     io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
   }
 
+  function getStatus(userId) {
+    return userStatus.get(userId) || "online";
+  }
+
   function changeVisibleCount(userId, delta) {
     const next = (visibleUsers.get(userId) || 0) + delta;
     if (next <= 0) {
       const wasVisible = visibleUsers.has(userId);
       visibleUsers.delete(userId);
-      if (wasVisible) io.emit("presence:update", { userId, online: false });
+      if (wasVisible) io.emit("presence:update", { userId, online: false, status: getStatus(userId) });
       return;
     }
     const wasInvisible = !visibleUsers.has(userId);
     visibleUsers.set(userId, next);
-    if (wasInvisible) io.emit("presence:update", { userId, online: true });
+    if (wasInvisible) io.emit("presence:update", { userId, online: true, status: getStatus(userId) });
   }
 
-  function markUserOnline(userId, hidden = false) {
+  function markUserOnline(userId, hidden = false, status = "online") {
     const next = (onlineUsers.get(userId) || 0) + 1;
     onlineUsers.set(userId, next);
+    if (!userStatus.has(userId)) {
+      userStatus.set(userId, ["online", "idle", "dnd"].includes(status) ? status : "online");
+    }
     if (!hidden) changeVisibleCount(userId, 1);
   }
 
   function markUserOffline(userId, hidden = false) {
     const current = onlineUsers.get(userId) || 0;
-    if (current <= 1) onlineUsers.delete(userId);
-    else onlineUsers.set(userId, current - 1);
+    if (current <= 1) {
+      onlineUsers.delete(userId);
+      userStatus.delete(userId);
+    } else {
+      onlineUsers.set(userId, current - 1);
+    }
     if (!hidden) changeVisibleCount(userId, -1);
+  }
+
+  // ステータス手動変更(オンライン/退席中/取り込み中)。可視状態のユーザーにのみ配信する。
+  function setUserStatus(userId, status) {
+    const next = ["online", "idle", "dnd"].includes(status) ? status : "online";
+    userStatus.set(userId, next);
+    if (visibleUsers.has(userId)) {
+      io.emit("presence:update", { userId, online: true, status: next });
+    }
   }
 
   function setSocketVisibility(socket, hidden) {
@@ -96,12 +118,13 @@ app.prepare().then(() => {
     socket.on("join:user", (payload) => {
       const userId = typeof payload === "string" ? payload : payload?.userId;
       const hidden = !!(typeof payload === "object" && payload?.hidden);
+      const status = typeof payload === "object" && typeof payload?.status === "string" ? payload.status : "online";
       if (userId) {
         socket.join(`user:${userId}`);
         if (!socket.data.userId) {
           socket.data.userId = userId;
           socket.data.hidden = hidden;
-          markUserOnline(userId, hidden);
+          markUserOnline(userId, hidden, status);
         } else if (socket.data.userId === userId) {
           setSocketVisibility(socket, hidden);
         }
@@ -112,10 +135,18 @@ app.prepare().then(() => {
       setSocketVisibility(socket, hidden);
     });
 
+    // オンライン/退席中/取り込み中の切り替え(Discord風のステータスピッカーから送信)
+    socket.on("presence:set-status", ({ status }) => {
+      if (!socket.data.userId) return;
+      setUserStatus(socket.data.userId, status);
+    });
+
     socket.on("presence:subscribe", ({ userIds }) => {
       const ids = Array.isArray(userIds) ? userIds.filter(Boolean) : [];
+      const visibleIds = ids.filter((id) => visibleUsers.has(id));
       socket.emit("presence:snapshot", {
-        userIds: ids.filter((id) => visibleUsers.has(id)),
+        userIds: visibleIds,
+        statuses: Object.fromEntries(visibleIds.map((id) => [id, getStatus(id)])),
       });
     });
     socket.on("presence:unsubscribe", () => {});

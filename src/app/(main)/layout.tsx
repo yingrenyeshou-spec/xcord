@@ -19,7 +19,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
 
   const me = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true },
+    select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true, status: true },
   });
   const uiMode = me?.uiMode || "hybrid";
 
@@ -32,7 +32,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
         {/* RealtimeConnector を children より前に置く: Reactはエフェクトを子から順に実行するため、
             ここで先にマウントしておくことで自分の join:user (オンライン登録) が、
             メンバー一覧などの presence:subscribe より先に処理される */}
-        <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} />
+        <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} />
         <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0">{children}</main>
         <GlobalCallManager />
         <DiscordToast />

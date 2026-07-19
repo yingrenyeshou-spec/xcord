@@ -22,6 +22,10 @@ model User {
   uiMode         String   @default("hybrid") // "discord" | "x" | "hybrid"
   isPrivate      Boolean  @default(false)
   hideOnlineStatus Boolean @default(false)
+  // オンライン状態(online/idle/dnd)。「オフラインとして表示」は既存の hideOnlineStatus が担う
+  status         String   @default("online")
+  // Discord風のカスタムステータス(アバター下に表示される一言)
+  customStatus   String?
   isVerified     Boolean  @default(false)
   isAdmin        Boolean  @default(false)
   createdAt      DateTime @default(now())
@@ -298,6 +302,7 @@ model Server {
   id          String   @id @default(cuid())
   name        String
   iconUrl     String?
+  bannerUrl   String?
   description String?
   isPublic    Boolean  @default(true)
   inviteCode  String   @unique
@@ -329,7 +334,7 @@ model ServerMember {
   @@unique([userId, serverId])
 }
 
-// サーバーカスタム絵文字(1サーバー最大30、参加中の他サーバーのものも利用可能)
+// サーバーカスタム絵文字(1サーバー最大50、参加中の他サーバーのものも利用可能。GIFなどアニメ絵文字も可)
 model ServerEmoji {
   id        String   @id @default(cuid())
   name      String   // :name: で参照

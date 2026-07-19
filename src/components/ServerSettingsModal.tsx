@@ -116,6 +116,7 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
   const [name, setName] = useState(server.name || "");
   const [description, setDescription] = useState(server.description || "");
   const [iconUrl, setIconUrl] = useState(server.iconUrl || "");
+  const [bannerUrl, setBannerUrl] = useState(server.bannerUrl || "");
   const [isPublic, setIsPublic] = useState(!!server.isPublic);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -130,6 +131,15 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
     }
   };
 
+  const handleBanner = async (file: File) => {
+    try {
+      const url = await compressImage(file, 1600, 0.9, "posts");
+      setBannerUrl(url);
+    } catch {
+      setMsg("画像のアップロードに失敗しました");
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     setMsg("");
@@ -137,7 +147,7 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
       const res = await fetch(`/api/servers/${server.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, description, iconUrl, isPublic }),
+        body: JSON.stringify({ name, description, iconUrl, bannerUrl, isPublic }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存に失敗しました");
@@ -152,12 +162,26 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
 
   return (
     <div className="space-y-3">
+      <div>
+        <label className="text-sm text-muted flex items-center gap-1.5">サーバーバナー <span className="nitro-chip">Nitro解放</span></label>
+        <div className="mt-1.5">
+          <ServerImagePicker
+            preview={bannerUrl}
+            fallbackText=""
+            onFileSelect={handleBanner}
+            buttonLabel="バナー画像を選択(GIFも可)"
+            rounded="rounded-lg"
+            disabled={!canEdit}
+            wide
+          />
+        </div>
+      </div>
       <div className="flex items-center gap-3">
         <ServerImagePicker
           preview={iconUrl}
           fallbackText={name.slice(0, 2).toUpperCase()}
           onFileSelect={handleIcon}
-          buttonLabel="アイコンを選択"
+          buttonLabel="アイコンを選択(GIFも可)"
           rounded="rounded-2xl"
           disabled={!canEdit}
         />
@@ -246,6 +270,14 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
   const [copied, setCopied] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState("");
+  const [vanity, setVanity] = useState("");
+  const [vanitySaving, setVanitySaving] = useState(false);
+  const [vanityError, setVanityError] = useState("");
+  const [vanityMsg, setVanityMsg] = useState("");
+
+  useEffect(() => {
+    setVanity(data?.code || "");
+  }, [data?.code]);
 
   const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/invite/${data.code}` : "";
 
@@ -276,6 +308,27 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
     }
   };
 
+  const saveVanity = async () => {
+    setVanitySaving(true);
+    setVanityError("");
+    setVanityMsg("");
+    try {
+      const res = await fetch(`/api/servers/${serverId}/invite`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: vanity }),
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "設定に失敗しました");
+      setVanityMsg("カスタム招待リンクを設定しました");
+      mutate();
+    } catch (e) {
+      setVanityError(e instanceof Error ? e.message : "設定に失敗しました");
+    } finally {
+      setVanitySaving(false);
+    }
+  };
+
   return (
     <div className="space-y-3">
       <div className="text-sm text-muted">このリンクを知っている人は誰でもサーバーに参加できます。</div>
@@ -291,6 +344,28 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
         </button>
       )}
       {error && <div className="text-xs text-red-400">{error}</div>}
+
+      {isOwner && (
+        <div className="pt-3 border-t border-app space-y-1.5">
+          <label className="text-sm text-muted flex items-center gap-1.5">カスタム招待リンク <span className="nitro-chip">Nitro解放</span></label>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted shrink-0">{typeof window !== "undefined" ? `${window.location.origin}/invite/` : "/invite/"}</span>
+            <input
+              className="input flex-1"
+              value={vanity}
+              onChange={(e) => setVanity(e.target.value)}
+              maxLength={32}
+              placeholder="my-server"
+            />
+            <button onClick={saveVanity} disabled={vanitySaving || !vanity} className="btn-ghost border border-app px-3 shrink-0 text-sm">
+              {vanitySaving ? "設定中..." : "設定"}
+            </button>
+          </div>
+          <div className="text-[11px] text-muted">英数字とハイフンで3〜32文字。既に使われているコードは設定できません。</div>
+          {vanityMsg && <div className="text-xs text-green-400">{vanityMsg}</div>}
+          {vanityError && <div className="text-xs text-red-400">{vanityError}</div>}
+        </div>
+      )}
     </div>
   );
 }
@@ -348,7 +423,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
 
   return (
     <div className="space-y-3">
-      <div className="text-xs text-muted">{count}/30 個使用中</div>
+      <div className="text-xs text-muted">{count}/50 個使用中 <span className="nitro-chip ml-1">Nitro解放</span></div>
       <div className="grid grid-cols-6 gap-2">
         {emojis?.map((e: any) => (
           <div key={e.id} className="relative group">
@@ -367,7 +442,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
       </div>
       {!canManage ? (
         <div className="text-xs text-muted border-t border-app pt-3">絵文字を管理する権限がありません</div>
-      ) : count < 30 ? (
+      ) : count < 50 ? (
         <div className="border-t border-app pt-3 space-y-3">
           <ServerImagePicker
             preview={pendingImageUrl}
@@ -399,6 +474,7 @@ function ServerImagePicker({
   rounded,
   disabled = false,
   square = false,
+  wide = false,
 }: {
   preview: string;
   fallbackText: string;
@@ -407,6 +483,7 @@ function ServerImagePicker({
   rounded: string;
   disabled?: boolean;
   square?: boolean;
+  wide?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -428,10 +505,12 @@ function ServerImagePicker({
         type="button"
         disabled={disabled}
         onClick={() => inputRef.current?.click()}
-        className={`group relative overflow-hidden border border-app bg-tertiary/40 transition active:scale-[0.99] disabled:opacity-50 ${rounded} ${square ? "w-24 h-24" : "w-16 h-16"}`}
+        className={`group relative overflow-hidden border border-app bg-tertiary/40 transition active:scale-[0.99] disabled:opacity-50 ${rounded} ${wide ? "w-full h-24" : square ? "w-24 h-24" : "w-16 h-16"}`}
       >
         {preview ? (
           <img src={preview} className="w-full h-full object-cover" alt="" />
+        ) : wide ? (
+          <div className="w-full h-full bg-tertiary" />
         ) : (
           <div className="w-full h-full accent-bg flex items-center justify-center text-white text-xl font-bold">{fallbackText}</div>
         )}

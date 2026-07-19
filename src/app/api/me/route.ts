@@ -25,6 +25,8 @@ export async function GET() {
       uiMode: true,
       isPrivate: true,
       hideOnlineStatus: true,
+      status: true,
+      customStatus: true,
       isVerified: true,
       isAdmin: true,
       notifyLikes: true,
@@ -51,6 +53,8 @@ export async function PATCH(req: Request) {
   if (typeof body.uiMode === "string" && ["discord", "x", "hybrid"].includes(body.uiMode)) data.uiMode = body.uiMode;
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
   if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;
+  if (typeof body.status === "string" && ["online", "idle", "dnd"].includes(body.status)) data.status = body.status;
+  if (typeof body.customStatus === "string") data.customStatus = body.customStatus.trim().slice(0, 100) || null;
   for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows"] as const) {
     if (typeof body[key] === "boolean") data[key] = body[key];
   }

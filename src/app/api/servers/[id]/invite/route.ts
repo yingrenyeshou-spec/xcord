@@ -58,3 +58,38 @@ export async function POST(_: Request, { params }: { params: { id: string } }) {
 
   return NextResponse.json({ code: inviteCode });
 }
+
+// カスタム招待リンク(いわゆるバニティURL)。本家Discordではサーバーブーストレベル3の
+// 特典だが、このアプリではNitro相当の機能を全員に無料開放する方針のため、
+// オーナーであれば誰でも設定できるようにしている。
+const VANITY_CODE_RE = /^[a-zA-Z0-9-]{3,32}$/;
+
+export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) {
+    return NextResponse.json({ error: "未認証" }, { status: 401 });
+  }
+
+  const server = await prisma.server.findUnique({
+    where: { id: params.id },
+    select: { ownerId: true },
+  });
+  if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  if (server.ownerId !== session.user.id) {
+    return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  }
+
+  const body = await req.json();
+  const code = String(body.code || "").trim();
+  if (!VANITY_CODE_RE.test(code)) {
+    return NextResponse.json({ error: "招待コードは英数字とハイフンで3〜32文字にしてください" }, { status: 400 });
+  }
+
+  const existing = await prisma.server.findUnique({ where: { inviteCode: code }, select: { id: true } });
+  if (existing && existing.id !== params.id) {
+    return NextResponse.json({ error: "このコードは既に使われています" }, { status: 400 });
+  }
+
+  await prisma.server.update({ where: { id: params.id }, data: { inviteCode: code } });
+  return NextResponse.json({ code });
+}

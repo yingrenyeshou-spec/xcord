@@ -24,7 +24,7 @@ import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
-import { usePresence } from "@/hooks/usePresence";
+import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { hasServerPermission, topColorRole, topRolePosition } from "@/lib/permissions";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -64,7 +64,7 @@ export default function ChannelPage() {
   const [showSettings, setShowSettings] = useState(false);
   const isOwner = server?.ownerId === meId;
   const me = server?.members?.find((m: any) => m.userId === meId);
-  const memberPresence = usePresence((server?.members || []).map((m: any) => m.userId));
+  const memberPresence = usePresenceStatus((server?.members || []).map((m: any) => m.userId));
   const canManageChannels = isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] });
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
@@ -214,14 +214,17 @@ export default function ChannelPage() {
   const uncategorized = server.channels.filter((c: any) => !c.categoryId);
   const serverUnread = unreadByServer.get(serverId) || 0;
   const serverMentions = mentionsByServer.get(serverId) || 0;
-  const onlineMembers = server.members.filter((m: any) => !!memberPresence[m.userId]);
-  const offlineMembers = server.members.filter((m: any) => !memberPresence[m.userId]);
+  const onlineMembers = server.members.filter((m: any) => !!memberPresence[m.userId]?.online);
+  const offlineMembers = server.members.filter((m: any) => !memberPresence[m.userId]?.online);
 
   return (
     <div className="flex-1 flex overflow-hidden">
       {/* チャンネルリスト */}
       <aside className={`fixed inset-y-0 left-0 z-40 w-[88vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
-        <div className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""}`}>
+        <div
+          className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""} ${server.bannerUrl ? "has-banner" : ""}`}
+          style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
+        >
           <span className="truncate">{server.name}</span>
           <div className="flex items-center gap-1 shrink-0">
             {serverMentions > 0 && (
@@ -596,7 +599,7 @@ function MemberSection({
       <div className="space-y-0.5">
         {members.length === 0 && <div className="text-xs text-muted px-2 py-1">該当ユーザーはいません</div>}
         {members.map((m: any) => (
-          <MemberRow key={m.id} member={m} online={!!memberPresence[m.userId]} dimOffline={dimOffline}
+          <MemberRow key={m.id} member={m} presence={memberPresence[m.userId]} dimOffline={dimOffline}
             canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles}
             myTopRolePosition={myTopRolePosition} serverRoles={serverRoles} isFriend={friendIds?.has(m.userId)}
             kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout}
@@ -612,10 +615,12 @@ function MemberSection({
 // メンバー一覧の overflow-y-auto な枠にクリップされたり、オフラインメンバーの
 // dim(opacity-60)を引き継いで薄く見えたりすることがない。
 function MemberRow({
-  member: m, online, dimOffline, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, isFriend,
+  member: m, presence, dimOffline, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, isFriend,
   kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId,
 }: any) {
   const [open, setOpen] = useState(false);
+  const online = !!presence?.online;
+  const statusClass = online ? presence?.status || "online" : "";
   const anchorRef = useRef<HTMLButtonElement>(null);
   const colorRole = topColorRole(m.roles);
   const isSelf = m.userId === meId;
@@ -633,20 +638,22 @@ function MemberRow({
       >
         <div className="relative shrink-0">
           <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
-          <span className={`presence-dot ${online ? "online" : ""}`} />
+          <span className={`presence-dot ${statusClass}`} />
         </div>
         <div className="truncate min-w-0 flex-1">
           <div className="member-name truncate flex items-center gap-1" style={colorRole ? { color: colorRole.color } : undefined}>
             {m.user.displayName}
             {isTimedOut && <Clock size={11} className="text-amber-400 shrink-0" />}
           </div>
-          <div className="member-sub truncate">{colorRole?.name || m.role}</div>
+          <div className="member-sub truncate">{m.user.customStatus || colorRole?.name || m.role}</div>
         </div>
       </button>
 
       <FloatingPanel open={open} onClose={() => setOpen(false)} anchorRef={anchorRef} align="end" width={272}>
         <ServerProfileCard
           targetUser={m.user}
+          presence={presence}
+          joinedAt={m.joinedAt}
           colorRole={colorRole}
           isTargetOwner={isTargetOwner}
           isSelf={isSelf}
@@ -677,7 +684,7 @@ function MemberRow({
 // メンバー一覧・チャットのメンバー名クリックの両方から使う、サーバー用プロフィールカードの中身。
 // ロールバッジ表示・(権限があれば)ロールの付け外し・フレンドならDMボタン・モデレーション操作をまとめる。
 function ServerProfileCard({
-  targetUser, colorRole, isTargetOwner, isSelf, isTimedOut, timedOutUntil, roles, serverRoles,
+  targetUser, presence, joinedAt, colorRole, isTargetOwner, isSelf, isTimedOut, timedOutUntil, roles, serverRoles,
   canManageRoles, myTopRolePosition, canModerateTarget, canKick, canBan, canTimeout, isFriend,
   onKick, onBan, onSetTimeout, onClearTimeout, onAssignRole, onUnassignRole, onClose,
 }: any) {
@@ -687,17 +694,35 @@ function ServerProfileCard({
   const assignableRoles = (serverRoles || []).filter((r: any) => myTopRolePosition === Infinity || r.position < myTopRolePosition);
   const showRoleManager = canManageRoles && !isTargetOwner && assignableRoles.length > 0;
 
+  const isOnline = !!presence?.online;
+  const statusValue = isOnline ? presence?.status || "online" : "offline";
+  const statusLabel = { online: "オンライン", idle: "退席中", dnd: "取り込み中", offline: "オフライン" }[statusValue as "online" | "idle" | "dnd" | "offline"];
+  const joinedLabel = joinedAt ? new Date(joinedAt).toLocaleDateString("ja-JP") : null;
+
   return (
     <div className="bg-secondary border border-app rounded-lg shadow-xl overflow-hidden text-left max-h-[80vh] overflow-y-auto">
-      <div className="p-3 border-b border-app bg-tertiary/40">
-        <div className="flex items-center gap-2.5">
-          <Avatar src={targetUser.avatarUrl} name={targetUser.displayName} size={44} />
-          <div className="min-w-0">
-            <div className="font-bold truncate" style={colorRole ? { color: colorRole.color } : undefined}>{targetUser.displayName}</div>
-            <div className="text-xs text-muted truncate">@{targetUser.username}</div>
+      <div
+        className="h-16 w-full"
+        style={
+          targetUser.bannerUrl
+            ? { backgroundImage: `url(${targetUser.bannerUrl})`, backgroundSize: "cover", backgroundPosition: "center" }
+            : { background: `linear-gradient(135deg, ${targetUser.accentColor || "var(--accent)"}, rgba(0,0,0,.35))` }
+        }
+      />
+      <div className="p-3 pt-0 border-b border-app bg-tertiary/40">
+        <div className="flex items-end gap-2.5 -mt-6">
+          <div className="relative shrink-0">
+            <Avatar src={targetUser.avatarUrl} name={targetUser.displayName} size={56} className="profile-card-avatar-ring" />
+            <span className={`presence-dot ${statusValue === "offline" ? "" : statusValue}`} style={{ right: 2, bottom: 2, width: 14, height: 14, borderWidth: 3 }} />
           </div>
         </div>
+        <div className="min-w-0 mt-1.5">
+          <div className="font-bold truncate" style={colorRole ? { color: colorRole.color } : undefined}>{targetUser.displayName}</div>
+          <div className="text-xs text-muted truncate">@{targetUser.username} ・ {statusLabel}</div>
+          {targetUser.customStatus && <div className="custom-status-text truncate mt-1">{targetUser.customStatus}</div>}
+        </div>
         {isTargetOwner && <div className="text-[11px] text-amber-400 mt-2">サーバー作成者</div>}
+        {joinedLabel && <div className="text-[11px] text-muted mt-1">サーバー参加日: {joinedLabel}</div>}
         {isTimedOut && timedOutUntil && (
           <div className="text-[11px] text-amber-400 mt-2 flex items-center gap-1">
             <Clock size={11} /> {timedOutUntil.toLocaleString("ja-JP")} までタイムアウト中

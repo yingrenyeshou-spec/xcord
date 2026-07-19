@@ -15,7 +15,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
       categories: { orderBy: { position: "asc" } },
       members: {
         include: {
-          user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+          user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true } },
           roles: { include: { role: true } },
         },
       },
@@ -60,6 +60,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
   if (typeof body.description === "string") data.description = body.description.slice(0, 200) || null;
   if (typeof body.iconUrl === "string") data.iconUrl = body.iconUrl || null;
+  if (typeof body.bannerUrl === "string") data.bannerUrl = body.bannerUrl || null;
 
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
@@ -68,7 +69,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   const updated = await prisma.server.update({
     where: { id: params.id },
     data,
-    select: { id: true, isPublic: true, name: true, description: true, iconUrl: true },
+    select: { id: true, isPublic: true, name: true, description: true, iconUrl: true, bannerUrl: true },
   });
   return NextResponse.json(updated);
 }
