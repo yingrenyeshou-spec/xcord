@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatClockTime, formatCount } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
@@ -12,6 +12,15 @@ import UserBadge from "./UserBadge";
 import MentionInput from "./MentionInput";
 import PostImages from "./PostImages";
 import CharCountRing from "./CharCountRing";
+import PollDisplay from "./PollDisplay";
+
+// 公開範囲バッジの見た目定義
+const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any }> = {
+  public:    { label: "全体公開",   color: "#3BA55D", Icon: Globe },
+  followers: { label: "フォロワーのみ", color: "#5865F2", Icon: Users },
+  close:     { label: "親しい友達",   color: "#4CC38A", Icon: Star },
+  self:      { label: "自分だけ",     color: "#949BA4", Icon: EyeOff },
+};
 
 export default function PostCard({
   post,
@@ -50,6 +59,13 @@ export default function PostCard({
 
   const isMine = meId === post.author.id;
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
+
+  // 引用モードの判定: quoteMode="image-only" のときは元投稿の画像だけを見せる
+  const quoteMode: string = post.quoteMode || "normal";
+  const isImageOnlyQuote = quoteMode === "image-only" && !!post.quotePost;
+
+  // 公開範囲バッジ (自分の投稿 / リビジョンでは他人にも見える)
+  const vMeta = VISIBILITY_META[post.visibility] || null;
 
   useEffect(() => {
     setReactions(aggregateReactions(post.reactions, meId));
@@ -183,6 +199,8 @@ export default function PostCard({
 
   const enterDelay = Math.min(index, 8) * 35;
   const quotedImages: string[] = post.quotePost?.images?.length ? post.quotePost.images : (post.quotePost?.imageUrl ? [post.quotePost.imageUrl] : []);
+  const closeTone = post.visibility === "close" ? "border-l-[3px] border-l-[#4CC38A]" : "";
+  const selfTone  = post.visibility === "self"  ? "border-l-[3px] border-l-[#949BA4] opacity-90" : "";
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
   const mainPostTimeLabel = linkToThread ? timeAgo(post.createdAt) : formatClockTime(post.createdAt);
   const quotePostTimeLabel = post.quotePost ? (linkToThread ? timeAgo(post.quotePost.createdAt) : formatClockTime(post.quotePost.createdAt)) : "";
@@ -250,7 +268,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell relative border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell relative border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -272,6 +290,21 @@ export default function PostCard({
             <Megaphone size={14} /> 管理アカウントからの全体通知
           </div>
         )}
+        {post.visibility === "close" && (
+          <div className="flex items-center gap-2 text-xs mb-2 ml-10" style={{ color: "#4CC38A" }}>
+            <Star size={13} fill="currentColor" /> 親しい友達のみに公開
+          </div>
+        )}
+        {post.visibility === "self" && (
+          <div className="flex items-center gap-2 text-xs mb-2 ml-10 text-muted">
+            <EyeOff size={13} /> 自分だけに見えるメモ
+          </div>
+        )}
+        {post.visibility === "followers" && (
+          <div className="flex items-center gap-2 text-xs mb-2 ml-10" style={{ color: "#5865F2" }}>
+            <Users size={13} /> フォロワー限定の投稿
+          </div>
+        )}
         <div className="flex gap-3">
           <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
             <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden">
@@ -287,6 +320,15 @@ export default function PostCard({
               <span className="text-muted">@{post.author.username}</span>
               <span className="text-muted">·</span>
               <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel}</span>
+              {vMeta && post.visibility !== "public" && (
+                <span
+                  className="inline-flex items-center gap-1 text-[10px] font-semibold rounded-full px-1.5 py-[1px] border"
+                  style={{ color: vMeta.color, borderColor: `${vMeta.color}55`, background: `${vMeta.color}12` }}
+                  title={vMeta.label}
+                >
+                  <vMeta.Icon size={10} /> {vMeta.label}
+                </span>
+              )}
               {isMine && (
                 <div className="relative ml-auto">
                   <button
@@ -322,7 +364,7 @@ export default function PostCard({
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
               <MentionText content={post.content} />
             </div>
-            {post.quotePost && (
+            {post.quotePost && !isImageOnlyQuote && (
               <div
                 className="mt-3 rounded-2xl border border-app p-3 hover:bg-secondary/40 transition-colors cursor-pointer"
                 data-no-thread-link
@@ -346,6 +388,25 @@ export default function PostCard({
                 {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
               </div>
             )}
+            {post.quotePost && isImageOnlyQuote && quotedImages.length > 0 && (
+              <div
+                className="mt-3 rounded-2xl border border-app p-2 hover:bg-secondary/40 transition-colors cursor-pointer image-only-quote"
+                data-no-thread-link
+                role="link"
+                tabIndex={0}
+                aria-label="引用元の画像を開く"
+                onClick={handleQuotePostClick}
+                onKeyDown={handleQuotePostKeyDown}
+              >
+                <div className="mb-1.5 flex items-center gap-1.5 text-[10px] text-muted">
+                  <ImageIcon size={11} /> 画像を引用
+                  <span>·</span>
+                  <span className="font-medium text-primary">@{post.quotePost.author.username}</span>
+                </div>
+                <PostImages images={quotedImages} rounded="rounded-xl" />
+              </div>
+            )}
+            {post.poll && <PollDisplay poll={post.poll} />}
             {images.length > 0 && <PostImages images={images} />}
             <div className="post-actions mt-3 text-muted text-sm" data-no-thread-link onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               {linkToThread ? (

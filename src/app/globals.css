@@ -1337,3 +1337,109 @@ html[data-ui-mode="discord"] .server-rail {
   border: 1px solid rgba(244,127,255,.25);
   background: linear-gradient(135deg, rgba(244,127,255,.12), rgba(88,101,242,.12));
 }
+
+/* ============================================================
+   親しい友達 / 下書き / 投票 / 画像のみ引用 / 可読性強化 (2026-07 追加)
+   ------------------------------------------------------------
+   既存のトークン(--accent, --border, --bg-secondary 等)を尊重して、
+   Discord の階層感 (背景 → セカンダリ → ターシャリ) を強化するもの。
+   ============================================================ */
+
+/* Close Friends (親しい友達) 用のブランドカラー。
+   Instagram の緑星に近い彩度で、accent とぶつからないよう
+   少し明るめに調整している。 */
+:root {
+  --close-friends: #4CC38A;
+  --close-friends-soft: rgba(76,195,138,.14);
+  --close-friends-strong: rgba(76,195,138,.35);
+  --visibility-followers: #5865F2;
+  --visibility-self: #949BA4;
+
+  /* Discord のメッセージエリアで使われている行間感 */
+  --reading-line-height: 1.55;
+  --reading-letter-spacing: 0.005em;
+}
+
+/* 本文の可読性を全体的に底上げ (Discord の Whitney/gg sans 風の落ち着き) */
+.post-shell .whitespace-pre-wrap,
+.post-shell p,
+article .prose,
+.mention-text {
+  line-height: var(--reading-line-height);
+  letter-spacing: var(--reading-letter-spacing);
+  word-break: break-word;
+}
+
+/* Composer の外枠を Discord の入力欄っぽくワンランク持ち上げる */
+.composer-shell {
+  background: linear-gradient(180deg, rgba(255,255,255,.015), transparent);
+}
+
+/* 公開範囲チップ (VisibilityPicker) の押下感 */
+.visibility-chip {
+  transition: transform .12s ease, background-color .18s ease, color .18s ease, border-color .18s ease;
+}
+.visibility-chip:active { transform: scale(.97); }
+
+/* 親しい友達バッジと投稿カードの左アクセント */
+.post-shell.close-friends-post,
+article[data-visibility="close"] {
+  background: linear-gradient(90deg, var(--close-friends-soft), transparent 220px);
+}
+
+/* 投票 (Poll) の結果バー: バーの伸長にちょっとしたイージング */
+.poll .poll-result > div:first-child {
+  transition: width .5s cubic-bezier(.2,.8,.2,1);
+}
+.poll button:disabled { cursor: default; }
+
+/* 投票 Composer 内の選択肢入力に少し柔らかい影 */
+.poll-composer .input {
+  background: rgba(255,255,255,.03);
+}
+
+/* 画像のみ引用のカードはテキストが無い分、
+   高さのバランスを取るために余白を詰め、境界を控えめに。 */
+.image-only-quote {
+  background: rgba(255,255,255,.02);
+}
+.image-only-quote:hover { background: rgba(88,101,242,.06); }
+
+/* 下書きの「自動保存しました」フラッシュ */
+@keyframes draft-flash {
+  0% { opacity: 0; transform: translateY(-2px); }
+  20% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-2px); }
+}
+.composer-shell .draft-flash {
+  animation: draft-flash 1.6s ease forwards;
+}
+
+/* Discord 風の細スクロールバー (下書きメニュー / ロングリストで使用) */
+.scroll-thin { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.14) transparent; }
+.scroll-thin::-webkit-scrollbar { width: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: rgba(255,255,255,.14);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.scroll-thin::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.22); background-clip: padding-box; }
+
+/* フローティングメニュー全般の見た目を Discord のポップアウトに寄せる */
+.rounded-2xl.border-app.bg-secondary.shadow-2xl {
+  backdrop-filter: blur(6px);
+}
+
+/* 大きめタップ領域: モバイル(タッチ)で誤タップを減らす */
+@media (hover: none) {
+  .icon-action, .icon-action-round { min-width: 36px; min-height: 36px; }
+}
+
+/* 高コントラスト時: 親しい友達バッジをより読ませる */
+@media (prefers-contrast: more) {
+  .post-shell[data-visibility="close"] {
+    outline: 1px solid var(--close-friends-strong);
+    outline-offset: -1px;
+  }
+}

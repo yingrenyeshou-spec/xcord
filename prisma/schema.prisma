@@ -9,73 +9,73 @@ datasource db {
 }
 
 model User {
-  id             String   @id @default(cuid())
-  username       String   @unique
-  displayName    String
-  passwordHash   String
-  bio            String?
-  avatarUrl      String?
-  bannerUrl      String?
-  pinnedPostIds  String[] @default([])
-  theme          String   @default("dark")
-  accentColor    String   @default("#5865F2")
-  uiMode         String   @default("discord") // "discord" | "x" | "hybrid"
-  isPrivate      Boolean  @default(false)
-  hideOnlineStatus Boolean @default(false)
+  id               String   @id @default(cuid())
+  username         String   @unique
+  displayName      String
+  passwordHash     String
+  bio              String?
+  avatarUrl        String?
+  bannerUrl        String?
+  pinnedPostIds    String[] @default([])
+  theme            String   @default("dark")
+  accentColor      String   @default("#5865F2")
+  uiMode           String   @default("discord") // "discord" | "x" | "hybrid"
+  isPrivate        Boolean  @default(false)
+  hideOnlineStatus Boolean  @default(false)
   // オンライン状態(online/idle/dnd)。「オフラインとして表示」は既存の hideOnlineStatus が担う
-  status         String   @default("online")
+  status           String   @default("online")
   // Discord風のカスタムステータス(アバター下に表示される一言)
-  customStatus   String?
+  customStatus     String?
   // Nitro風のアバターデコレーション(装備中のリング演出のプリセットID。未装備はnull)
   avatarDecoration String?
   // 装備中のプロフィールバッジID一覧(スタッフ/アーリーサポーターなどの自動付与バッジは含まない。lib/badges.ts参照)
-  badges         String[] @default([])
-  isVerified     Boolean  @default(false)
-  isAdmin        Boolean  @default(false)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  badges           String[] @default([])
+  isVerified       Boolean  @default(false)
+  isAdmin          Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   // 通知の種類ごとのON/OFF設定(dm・channel_messageは常にOFFのため対象外)
-  notifyLikes    Boolean  @default(true)
-  notifyReposts  Boolean  @default(true)
-  notifyReplies  Boolean  @default(true)
-  notifyMentions Boolean  @default(true)
-  notifyFollows  Boolean  @default(true)
+  notifyLikes    Boolean @default(true)
+  notifyReposts  Boolean @default(true)
+  notifyReplies  Boolean @default(true)
+  notifyMentions Boolean @default(true)
+  notifyFollows  Boolean @default(true)
 
-  posts          Post[]
-  likes          Like[]
-  reposts        Repost[]
-  bookmarks      Bookmark[]
-  comments       Comment[]
-  postReactions       PostReaction[]
-  channelReactions    ChannelReaction[]
-  dmReactions         DMReaction[]
+  posts            Post[]
+  likes            Like[]
+  reposts          Repost[]
+  bookmarks        Bookmark[]
+  comments         Comment[]
+  postReactions    PostReaction[]
+  channelReactions ChannelReaction[]
+  dmReactions      DMReaction[]
 
-  followers      Follow[] @relation("Following")
-  following      Follow[] @relation("Follower")
+  followers Follow[] @relation("Following")
+  following Follow[] @relation("Follower")
 
   // 投稿通知: 自分が購読している相手 / 自分を購読している相手
-  postNotifySubscriptions    PostNotifySubscription[] @relation("PostNotifySubscriber")
-  postNotifySubscribers      PostNotifySubscription[] @relation("PostNotifyTarget")
+  postNotifySubscriptions PostNotifySubscription[] @relation("PostNotifySubscriber")
+  postNotifySubscribers   PostNotifySubscription[] @relation("PostNotifyTarget")
 
-  sentDMs        DirectMessage[] @relation("DMSender")
-  receivedDMs    DirectMessage[] @relation("DMReceiver")
+  sentDMs     DirectMessage[] @relation("DMSender")
+  receivedDMs DirectMessage[] @relation("DMReceiver")
 
-  notifications         Notification[] @relation("NotifRecipient")
-  triggeredNotifs       Notification[] @relation("NotifActor")
+  notifications   Notification[] @relation("NotifRecipient")
+  triggeredNotifs Notification[] @relation("NotifActor")
 
-  ownedServers   Server[]        @relation("ServerOwner")
-  memberships    ServerMember[]
+  ownedServers    Server[]         @relation("ServerOwner")
+  memberships     ServerMember[]
   channelMessages ChannelMessage[]
-  createdEmojis  ServerEmoji[]
-  bansGiven      ServerBan[]     @relation("BanIssuer")
-  bansReceived   ServerBan[]     @relation("BanTarget")
+  createdEmojis   ServerEmoji[]
+  bansGiven       ServerBan[]      @relation("BanIssuer")
+  bansReceived    ServerBan[]      @relation("BanTarget")
 
   // フレンド(相互フォローは自動フレンド、申請ベースも可)
   sentFriendRequests     FriendRequest[] @relation("FriendRequestSender")
   receivedFriendRequests FriendRequest[] @relation("FriendRequestRecipient")
-  friendshipsAsA         Friendship[] @relation("FriendA")
-  friendshipsAsB         Friendship[] @relation("FriendB")
+  friendshipsAsA         Friendship[]    @relation("FriendA")
+  friendshipsAsB         Friendship[]    @relation("FriendB")
 
   // サーバーごとの既読位置(サーバーレール/サーバートップでの新着バッジ用)
   serverReadStates ServerReadState[]
@@ -93,37 +93,58 @@ model User {
   groupMessages    GroupMessage[]
   createdGroups    GroupConversation[]
 
-  loginSessions  LoginSession[]
+  loginSessions LoginSession[]
 
   supportTickets SupportTicket[]
 
-  blocking       Block[] @relation("Blocker")
-  blockedBy      Block[] @relation("Blocked")
-  muting         Mute[]  @relation("Muter")
-  mutedBy        Mute[]  @relation("Muted")
+  blocking  Block[] @relation("Blocker")
+  blockedBy Block[] @relation("Blocked")
+  muting    Mute[]  @relation("Muter")
+  mutedBy   Mute[]  @relation("Muted")
+
+  // 親しい友達 (Instagramの Close Friends 相当)
+  // 自分が「親しい友達」に指定した相手 / 自分を指定してくれた相手
+  closeFriendsOwned  CloseFriend[] @relation("CloseFriendOwner")
+  closeFriendsTarget CloseFriend[] @relation("CloseFriendTarget")
+
+  // 投稿の下書き (自動保存/手動保存)
+  drafts PostDraft[]
+
+  // 投票への投票履歴
+  pollVotes PollVote[]
 }
 
 model Post {
-  id          String   @id @default(cuid())
-  content     String
-  imageUrl    String?
-  images      String[] @default([])
-  authorId    String
-  author      User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
-  parentId    String?
-  parent      Post?    @relation("PostReplies", fields: [parentId], references: [id], onDelete: Cascade)
-  replies     Post[]   @relation("PostReplies")
-  quotePostId String?
-  quotePost   Post?    @relation("QuotedPost", fields: [quotePostId], references: [id], onDelete: SetNull)
-  quotedBy    Post[]   @relation("QuotedPost")
-  isAnnouncement Boolean @default(false)
-  createdAt   DateTime @default(now())
+  id             String   @id @default(cuid())
+  content        String
+  imageUrl       String?
+  images         String[] @default([])
+  authorId       String
+  author         User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parentId       String?
+  parent         Post?    @relation("PostReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies        Post[]   @relation("PostReplies")
+  quotePostId    String?
+  quotePost      Post?    @relation("QuotedPost", fields: [quotePostId], references: [id], onDelete: SetNull)
+  quotedBy       Post[]   @relation("QuotedPost")
+  isAnnouncement Boolean  @default(false)
 
-  likes       Like[]
-  reposts     Repost[]
-  bookmarks   Bookmark[]
-  comments    Comment[]
-  reactions   PostReaction[]
+  // 公開範囲: "public" | "followers" | "close" (親しい友達のみ) | "self" (自分だけ)
+  visibility String @default("public")
+
+  // 引用モード: "normal" (コメント+元投稿) | "image-only" (画像のみを引用) | "none"
+  quoteMode String @default("normal")
+
+  // 添付投票 (任意)
+  poll Poll?
+
+  createdAt DateTime @default(now())
+
+  likes     Like[]
+  reposts   Repost[]
+  bookmarks Bookmark[]
+  comments  Comment[]
+  reactions PostReaction[]
 
   // この投稿への返信通知の集約単位(投稿者が返信通知を何回分未読にしているか)
   replyNotifStates PostReplyNotifState[]
@@ -131,6 +152,89 @@ model Post {
   @@index([authorId])
   @@index([quotePostId])
   @@index([createdAt])
+  @@index([visibility])
+}
+
+// 親しい友達 (Close Friends) の指定関係
+// ownerId が targetId を「親しい友達」に追加したことを表す片方向の関係。
+// visibility="close" の投稿は、投稿者本人と、その投稿者から親しい友達に指定されている相手だけが閲覧可能。
+model CloseFriend {
+  id        String   @id @default(cuid())
+  ownerId   String
+  targetId  String
+  owner     User     @relation("CloseFriendOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  target    User     @relation("CloseFriendTarget", fields: [targetId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([ownerId, targetId])
+  @@index([ownerId])
+  @@index([targetId])
+}
+
+// 投稿の下書き
+// Composer で書きかけの投稿を保存するための領域。自動保存(1件)と手動保存(複数)の両方を扱う。
+model PostDraft {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  content     String   @default("")
+  images      String[] @default([])
+  visibility  String   @default("public")
+  quotePostId String? // 引用リポスト作成中の元投稿ID
+  quoteMode   String   @default("normal")
+  replyToId   String? // 返信の下書き
+  // 投票下書き: {"question":"...","options":["A","B"],"durationHours":24,"multiSelect":false}
+  pollDraft   Json?
+  isAuto      Boolean  @default(false) // true=自動保存された1件 / false=手動保存
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+
+  @@index([userId, updatedAt])
+}
+
+// 投票 (Poll)
+// 1つの投稿に1つの投票が紐づく。Xの投票と同じで匿名(誰が何に入れたかは公開されない)。
+model Poll {
+  id          String   @id @default(cuid())
+  postId      String   @unique
+  post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  question    String   @default("")
+  multiSelect Boolean  @default(false)
+  closesAt    DateTime
+  createdAt   DateTime @default(now())
+
+  options PollOption[]
+  votes   PollVote[]
+
+  @@index([closesAt])
+}
+
+model PollOption {
+  id       String @id @default(cuid())
+  pollId   String
+  poll     Poll   @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  label    String
+  position Int    @default(0)
+
+  votes PollVote[]
+
+  @@index([pollId])
+}
+
+model PollVote {
+  id        String     @id @default(cuid())
+  pollId    String
+  optionId  String
+  userId    String
+  poll      Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  option    PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+
+  // 複数選択の投票では (pollId,userId,optionId) の3つで一意、単一選択でも同じ制約で問題なし
+  @@unique([pollId, userId, optionId])
+  @@index([pollId])
+  @@index([userId])
 }
 
 model Like {
@@ -192,49 +296,49 @@ model PostReaction {
 
 // チャンネルメッセージへの絵文字リアクション
 model ChannelReaction {
-  id        String   @id @default(cuid())
+  id        String         @id @default(cuid())
   emoji     String
   userId    String
   messageId String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   message   ChannelMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+  createdAt DateTime       @default(now())
 
   @@unique([userId, messageId, emoji])
 }
 
 // DMへの絵文字リアクション
 model DMReaction {
-  id        String   @id @default(cuid())
+  id        String        @id @default(cuid())
   emoji     String
   userId    String
   messageId String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   message   DirectMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+  createdAt DateTime      @default(now())
 
   @@unique([userId, messageId, emoji])
 }
 
 model Follow {
-  id           String   @id @default(cuid())
-  followerId   String
-  followingId  String
-  follower     User     @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
-  following    User     @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
-  createdAt    DateTime @default(now())
+  id          String   @id @default(cuid())
+  followerId  String
+  followingId String
+  follower    User     @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  following   User     @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
 
   @@unique([followerId, followingId])
 }
 
 // ブロック(相互に非表示・DM/フォロー不可に)
 model Block {
-  id         String   @id @default(cuid())
-  blockerId  String
-  blockedId  String
-  blocker    User     @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
-  blocked    User     @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
-  createdAt  DateTime @default(now())
+  id        String   @id @default(cuid())
+  blockerId String
+  blockedId String
+  blocker   User     @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked   User     @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
 
   @@unique([blockerId, blockedId])
 }
@@ -264,20 +368,20 @@ model PostNotifySubscription {
 }
 
 model DirectMessage {
-  id         String   @id @default(cuid())
+  id         String          @id @default(cuid())
   senderId   String
   receiverId String
   content    String
   imageUrl   String?
-  images     String[] @default([])
-  read       Boolean  @default(false)
+  images     String[]        @default([])
+  read       Boolean         @default(false)
   editedAt   DateTime?
   replyToId  String?
-  sender     User     @relation("DMSender",   fields: [senderId],   references: [id], onDelete: Cascade)
-  receiver   User     @relation("DMReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
-  replyTo    DirectMessage? @relation("DMReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  sender     User            @relation("DMSender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver   User            @relation("DMReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
+  replyTo    DirectMessage?  @relation("DMReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies    DirectMessage[] @relation("DMReplies")
-  createdAt  DateTime @default(now())
+  createdAt  DateTime        @default(now())
   reactions  DMReaction[]
 
   @@index([senderId, receiverId])
@@ -286,18 +390,18 @@ model DirectMessage {
 }
 
 model Notification {
-  id          String   @id @default(cuid())
-  type        String   // like, repost, follow, comment, mention, dm, channel_message
-  recipientId String
-  actorId     String
-  entityId    String?  // post id, dm id, channel id, etc.
-  serverId    String?  // channel_message の場合、遷移先を組み立てるためのサーバーID
+  id           String   @id @default(cuid())
+  type         String // like, repost, follow, comment, mention, dm, channel_message
+  recipientId  String
+  actorId      String
+  entityId     String? // post id, dm id, channel id, etc.
+  serverId     String? // channel_message の場合、遷移先を組み立てるためのサーバーID
   contextLabel String? // 表示用の場所情報 例: "サーバー名 ・ #チャンネル名"
-  preview     String?  // メッセージ本文の先頭部分(通知一覧でのプレビュー用)
-  read        Boolean  @default(false)
-  recipient   User     @relation("NotifRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  actor       User     @relation("NotifActor",     fields: [actorId],     references: [id], onDelete: Cascade)
-  createdAt   DateTime @default(now())
+  preview      String? // メッセージ本文の先頭部分(通知一覧でのプレビュー用)
+  read         Boolean  @default(false)
+  recipient    User     @relation("NotifRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor        User     @relation("NotifActor", fields: [actorId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
 
   @@index([recipientId, read])
 }
@@ -314,25 +418,25 @@ model Server {
   owner       User     @relation("ServerOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())
 
-  channels    Channel[]
-  members     ServerMember[]
-  emojis      ServerEmoji[]
-  roles       Role[]
-  bans        ServerBan[]
-  categories  Category[]
+  channels   Channel[]
+  members    ServerMember[]
+  emojis     ServerEmoji[]
+  roles      Role[]
+  bans       ServerBan[]
+  categories Category[]
 
-  readStates  ServerReadState[]
+  readStates ServerReadState[]
 }
 
 model ServerMember {
-  id        String   @id @default(cuid())
-  userId    String
-  serverId  String
-  role      String   @default("member") // owner, admin, member (レガシー・簡易表示用)
-  user      User     @relation(fields: [userId],   references: [id], onDelete: Cascade)
-  server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  joinedAt  DateTime @default(now())
-  roles     ServerMemberRole[]
+  id           String             @id @default(cuid())
+  userId       String
+  serverId     String
+  role         String             @default("member") // owner, admin, member (レガシー・簡易表示用)
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  server       Server             @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  joinedAt     DateTime           @default(now())
+  roles        ServerMemberRole[]
   timeoutUntil DateTime? // 設定されている場合、この日時までタイムアウト中
 
   @@unique([userId, serverId])
@@ -341,7 +445,7 @@ model ServerMember {
 // サーバーカスタム絵文字(1サーバー最大50、参加中の他サーバーのものも利用可能。GIFなどアニメ絵文字も可)
 model ServerEmoji {
   id        String   @id @default(cuid())
-  name      String   // :name: で参照
+  name      String // :name: で参照
   imageUrl  String
   serverId  String
   server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
@@ -354,18 +458,18 @@ model ServerEmoji {
 
 // サーバーロール(権限・名前の色)
 model Role {
-  id          String   @id @default(cuid())
-  serverId    String
-  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  name        String
-  color       String?  // 名前表示用の16進カラー
-  secondaryColor String?
-  gradientEnabled Boolean @default(false)
-  permissions String[] @default([]) // 例: MANAGE_CHANNELS, MANAGE_ROLES, MANAGE_EMOJIS, MANAGE_MESSAGES, KICK_MEMBERS
-  position    Int      @default(0)
-  createdAt   DateTime @default(now())
+  id              String   @id @default(cuid())
+  serverId        String
+  server          Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  name            String
+  color           String? // 名前表示用の16進カラー
+  secondaryColor  String?
+  gradientEnabled Boolean  @default(false)
+  permissions     String[] @default([]) // 例: MANAGE_CHANNELS, MANAGE_ROLES, MANAGE_EMOJIS, MANAGE_MESSAGES, KICK_MEMBERS
+  position        Int      @default(0)
+  createdAt       DateTime @default(now())
 
-  members     ServerMemberRole[]
+  members ServerMemberRole[]
 
   @@index([serverId])
 }
@@ -410,35 +514,35 @@ model Category {
 }
 
 model Channel {
-  id         String   @id @default(cuid())
+  id         String    @id @default(cuid())
   name       String
-  type       String   @default("text") // "text" | "voice"
+  type       String    @default("text") // "text" | "voice"
   serverId   String
-  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  server     Server    @relation(fields: [serverId], references: [id], onDelete: Cascade)
   categoryId String?
   category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  position   Int      @default(0)
-  createdAt  DateTime @default(now())
+  position   Int       @default(0)
+  createdAt  DateTime  @default(now())
 
-  messages  ChannelMessage[]
+  messages   ChannelMessage[]
   readStates ChannelReadState[]
 }
 
 model ChannelMessage {
-  id        String   @id @default(cuid())
+  id        String            @id @default(cuid())
   content   String
   imageUrl  String?
-  images    String[] @default([])
-  pinned    Boolean  @default(false)
+  images    String[]          @default([])
+  pinned    Boolean           @default(false)
   editedAt  DateTime?
   replyToId String?
   channelId String
   userId    String
-  channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId],    references: [id], onDelete: Cascade)
-  replyTo   ChannelMessage? @relation("ChannelMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
-  replies   ChannelMessage[] @relation("ChannelMessageReplies")
-  createdAt DateTime @default(now())
+  channel   Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replyTo   ChannelMessage?   @relation("ChannelMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   ChannelMessage[]  @relation("ChannelMessageReplies")
+  createdAt DateTime          @default(now())
   reactions ChannelReaction[]
 
   @@index([channelId, createdAt])
@@ -449,15 +553,15 @@ model ChannelMessage {
 // 承認された時点で Friendship に昇格。相互フォロー(ユーザーが手動でフォローし合う)
 // も自動的に Friendship として保存される
 model FriendRequest {
-  id           String   @id @default(cuid())
-  senderId     String
-  receiverId   String
-  sender       User     @relation("FriendRequestSender", fields: [senderId], references: [id], onDelete: Cascade)
-  receiver     User     @relation("FriendRequestRecipient", fields: [receiverId], references: [id], onDelete: Cascade)
-  status       String   @default("pending") // pending | accepted | rejected
-  message      String?  // 申請時の挨拶文
-  createdAt    DateTime @default(now())
-  resolvedAt   DateTime?
+  id         String    @id @default(cuid())
+  senderId   String
+  receiverId String
+  sender     User      @relation("FriendRequestSender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver   User      @relation("FriendRequestRecipient", fields: [receiverId], references: [id], onDelete: Cascade)
+  status     String    @default("pending") // pending | accepted | rejected
+  message    String? // 申請時の挨拶文
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
 
   @@unique([senderId, receiverId])
   @@index([receiverId, status])
@@ -466,14 +570,14 @@ model FriendRequest {
 // 成立済みのフレンド関係(双方向)。
 // フレンド同士のみ通話(DM通話/ボイス通話)が許可される。
 model Friendship {
-  id           String   @id @default(cuid())
+  id        String   @id @default(cuid())
   // 常に userAId < userBId として正規化して重複を防ぐ
-  userAId      String
-  userBId      String
-  source       String   @default("manual") // manual | auto-mutual-follow
-  userA        User     @relation("FriendA", fields: [userAId], references: [id], onDelete: Cascade)
-  userB        User     @relation("FriendB", fields: [userBId], references: [id], onDelete: Cascade)
-  createdAt    DateTime @default(now())
+  userAId   String
+  userBId   String
+  source    String   @default("manual") // manual | auto-mutual-follow
+  userA     User     @relation("FriendA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB     User     @relation("FriendB", fields: [userBId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
 
   @@unique([userAId, userBId])
   @@index([userAId])
@@ -482,24 +586,24 @@ model Friendship {
 
 // サーバー単位の既読位置。新着バッジ(サーバーアイコンを白く+数字)の判定に使う
 model ServerReadState {
-  id          String   @id @default(cuid())
-  userId      String
-  serverId    String
-  lastReadAt  DateTime @default(now())
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  userId     String
+  serverId   String
+  lastReadAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
 
   @@unique([userId, serverId])
 }
 
 // チャンネル単位の既読位置。チャンネルリストで「新着あり」を強調するためのベース
 model ChannelReadState {
-  id          String   @id @default(cuid())
-  userId      String
-  channelId   String
-  lastReadAt  DateTime @default(now())
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  userId     String
+  channelId  String
+  lastReadAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@unique([userId, channelId])
 }
@@ -507,14 +611,14 @@ model ChannelReadState {
 // 自分宛てのメンション通知の既読管理。
 // 同じチャンネルで複数メンションを受けたら1件にまとめる(X風のグループ化)。
 model MentionReadState {
-  id          String   @id @default(cuid())
-  userId      String
-  channelId   String   // サーバー内のメンションをチャンネル単位でグループ化(同じチャンネルなら1件に圧縮)
-  serverId    String
-  count       Int      @default(1)
-  lastSeenAt  DateTime @default(now())
-  read        Boolean  @default(false)
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  userId     String
+  channelId  String // サーバー内のメンションをチャンネル単位でグループ化(同じチャンネルなら1件に圧縮)
+  serverId   String
+  count      Int      @default(1)
+  lastSeenAt DateTime @default(now())
+  read       Boolean  @default(false)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, channelId])
 }
@@ -523,10 +627,10 @@ model MentionReadState {
 // 「同じ投稿へのリプライはまとめて表示(X風)」のための状態
 model PostReplyNotifState {
   id            String   @id @default(cuid())
-  userId        String   // 投稿(=返信先)の作者
-  postId        String   // 返信先投稿ID(=元の投稿)
+  userId        String // 投稿(=返信先)の作者
+  postId        String // 返信先投稿ID(=元の投稿)
   count         Int      @default(1)
-  lastActorId   String?  // 最後に返信してきた人(サムネ代わり)
+  lastActorId   String? // 最後に返信してきた人(サムネ代わり)
   lastActorName String?
   read          Boolean  @default(false)
   lastSeenAt    DateTime @default(now())
@@ -545,8 +649,8 @@ model GroupConversation {
   creator   User     @relation(fields: [creatorId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 
-  members   GroupMember[]
-  messages  GroupMessage[]
+  members  GroupMember[]
+  messages GroupMessage[]
 }
 
 model GroupMember {
@@ -590,14 +694,14 @@ model LoginSession {
 }
 
 model SupportTicket {
-  id           String   @id @default(cuid())
-  username     String   // 復旧希望のユーザー名
-  contactInfo  String   // 連絡先(自由記述)
-  reason       String   // 本人証明のヒント
-  status       String   @default("open") // open, resolved, rejected
-  newPassword  String?  // 管理者がリセット後の一時PW
-  userId       String?  // 紐付いたユーザー
-  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
-  createdAt    DateTime @default(now())
-  resolvedAt   DateTime?
+  id          String    @id @default(cuid())
+  username    String // 復旧希望のユーザー名
+  contactInfo String // 連絡先(自由記述)
+  reason      String // 本人証明のヒント
+  status      String    @default("open") // open, resolved, rejected
+  newPassword String? // 管理者がリセット後の一時PW
+  userId      String? // 紐付いたユーザー
+  user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
 }

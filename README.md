@@ -174,3 +174,25 @@ npx prisma studio
 ## 📄 ライセンス
 
 MIT — 自由に改変・利用してください。
+
+## 2026-07 追加機能
+
+- **親しい友達 (Close Friends)**: 投稿単位で「親しい友達だけに公開」できます。設定 → 親しい友達から管理。
+- **下書き**: 自動保存(1件)+ 手動保存(最大30件)。Composer のヘッダから呼び戻し可能。
+- **投票 (Polls)**: 2〜4選択肢、1時間〜1週間、単一/複数選択に対応。匿名投票。
+- **画像のみの引用**: 引用リポスト時に本文を隠し、引用元の画像だけを表示するモードを追加。
+- **UI/UX 強化**: Discord の gg sans 系可読性、スクロールバー、ポップアウトの blur を全体に反映。
+
+DB マイグレーション:
+
+```bash
+npm run db:push
+# もしくは (本番) 
+npm run db:migrate
+```
+
+追加された Prisma モデル:
+- `CloseFriend` (ownerId, targetId)
+- `PostDraft` (content, images, visibility, quotePostId, quoteMode, pollDraft, isAuto)
+- `Poll`, `PollOption`, `PollVote`
+- `Post` に `visibility` ("public" | "followers" | "close" | "self") と `quoteMode` を追加

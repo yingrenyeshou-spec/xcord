@@ -477,6 +477,13 @@ export default function SettingsPage() {
             <p className="text-sm text-muted">ブロック・ミュートしているユーザーの一覧を管理できます。</p>
             <Link href="/settings/blocked" className="btn-ghost border border-app inline-block mt-3">ブロック/ミュート一覧を見る</Link>
           </div>
+          <div>
+            <div className="font-bold flex items-center gap-1.5">
+              <span style={{ color: "#4CC38A" }}>★</span> 親しい友達
+            </div>
+            <p className="text-sm text-muted mt-1">「親しい友達」限定の投稿は、ここに追加した相手だけに表示されます。追加や解除は相手に通知されません。</p>
+            <Link href="/settings/close-friends" className="btn-ghost border border-app inline-block mt-3">親しい友達を管理</Link>
+          </div>
         </div>
       )}
 

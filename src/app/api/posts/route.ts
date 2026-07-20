@@ -5,6 +5,14 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
+import {
+  buildVisibilityWhere,
+  canViewPost,
+  getCloseFriendOwnerIds,
+  getFollowingIds,
+  normalizeVisibility,
+} from "@/lib/visibility";
+import { shapePoll } from "@/lib/pollTypes";
 
 const authorSelect = {
   id: true,
@@ -16,7 +24,7 @@ const authorSelect = {
   isAdmin: true,
 } as const;
 
-function canViewPrivateContent({
+function canViewPrivateAccount({
   meId,
   isAdmin,
   authorId,
@@ -35,24 +43,16 @@ function canViewPrivateContent({
   return allowedAuthorIds.has(authorId);
 }
 
-async function getAllowedAuthorIds(meId?: string) {
-  if (!meId) return new Set<string>();
-  const follows = await prisma.follow.findMany({
-    where: { followerId: meId },
-    select: { followingId: true },
-  });
-  return new Set(follows.map((f) => f.followingId));
-}
-
 function shapePost(
   p: any,
   meId: string | undefined,
   isAdmin: boolean | undefined,
   allowedAuthorIds: Set<string>,
+  closeFriendOwnerIds: Set<string>,
   bookmarkedIds: Set<string> = new Set()
 ) {
-  const canViewQuoted = p.quotePost
-    ? canViewPrivateContent({
+  const canViewQuotedByAccount = p.quotePost
+    ? canViewPrivateAccount({
         meId,
         isAdmin,
         authorId: p.quotePost.authorId,
@@ -61,21 +61,54 @@ function shapePost(
       })
     : false;
 
+  const canViewQuotedByVisibility = p.quotePost
+    ? canViewPost({
+        meId,
+        isAdmin,
+        authorId: p.quotePost.authorId,
+        visibility: p.quotePost.visibility,
+        followingIds: allowedAuthorIds,
+        closeFriendOwnerIds,
+      })
+    : false;
+
+  const canViewQuoted = canViewQuotedByAccount && canViewQuotedByVisibility;
+
   return {
     ...p,
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
     quotePost: canViewQuoted ? p.quotePost : null,
+    poll: p.poll ? shapePoll(p.poll, meId) : null,
   };
 }
 
-// 自分のブックマーク済み投稿IDの集合を取得(未ログイン時は空集合)
 async function getBookmarkedIds(meId?: string) {
   if (!meId) return new Set<string>();
   const bookmarks = await prisma.bookmark.findMany({ where: { userId: meId }, select: { postId: true } });
   return new Set(bookmarks.map((b) => b.postId));
 }
+
+const postInclude = {
+  author: { select: authorSelect },
+  _count: { select: { reposts: true, replies: true } },
+  reactions: { select: { userId: true, emoji: true } },
+  poll: { include: { options: true, votes: true } },
+  quotePost: {
+    select: {
+      id: true,
+      content: true,
+      images: true,
+      imageUrl: true,
+      createdAt: true,
+      authorId: true,
+      isAnnouncement: true,
+      visibility: true,
+      author: { select: authorSelect },
+    },
+  },
+} as const;
 
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
@@ -86,29 +119,19 @@ export async function GET(req: Request) {
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
-  const allowedAuthorIds = await getAllowedAuthorIds(meId);
-  const bookmarkedIds = await getBookmarkedIds(meId);
+  const [allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds] = await Promise.all([
+    getFollowingIds(meId),
+    getCloseFriendOwnerIds(meId),
+    getBookmarkedIds(meId),
+  ]);
 
-  const postInclude = {
-    author: { select: authorSelect },
-    _count: { select: { reposts: true, replies: true } },
+  const includeWithMe = {
+    ...postInclude,
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
-    reactions: { select: { userId: true, emoji: true } },
-    quotePost: {
-      select: {
-        id: true,
-        content: true,
-        images: true,
-        imageUrl: true,
-        createdAt: true,
-        authorId: true,
-        isAnnouncement: true,
-        author: { select: authorSelect },
-      },
-    },
   } as const;
 
-  const visibleRootFilter = isAdmin
+  // 鍵アカ判定
+  const privateAccountFilter = isAdmin
     ? {}
     : {
         OR: [
@@ -117,6 +140,19 @@ export async function GET(req: Request) {
           ...(allowedAuthorIds.size > 0 ? [{ authorId: { in: Array.from(allowedAuthorIds) } }] : []),
         ],
       };
+
+  // 公開範囲(visibility)判定
+  const visibilityWhere = buildVisibilityWhere({
+    meId,
+    isAdmin,
+    followingIds: allowedAuthorIds,
+    closeFriendOwnerIds,
+  });
+
+  const visibleRootFilter =
+    isAdmin ? {} : { AND: [privateAccountFilter, visibilityWhere] };
+
+  const shape = (p: any) => shapePost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds);
 
   if (scope === "search") {
     const q = (searchParams.get("q") || "").trim();
@@ -141,9 +177,9 @@ export async function GET(req: Request) {
       },
       orderBy: { createdAt: "desc" },
       take: 50,
-      include: postInclude,
+      include: includeWithMe,
     });
-    return NextResponse.json(found.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
+    return NextResponse.json(found.map(shape));
   }
 
   if (scope === "hashtag") {
@@ -169,41 +205,40 @@ export async function GET(req: Request) {
       },
       orderBy: { createdAt: "desc" },
       take: 50,
-      include: postInclude,
+      include: includeWithMe,
     });
-    // 前方一致で拾った候補から、実際に単語境界としてタグが含まれるものだけ絞り込む
     const tagRe = new RegExp(`#${tag}(?![\\p{L}\\p{N}_])`, "iu");
     const filtered = found.filter((p) => tagRe.test(p.content));
-    return NextResponse.json(filtered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
+    return NextResponse.json(filtered.map(shape));
   }
 
   if (scope === "ids") {
     const idsParam = searchParams.get("ids") || "";
     const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
     if (ids.length === 0) return NextResponse.json([]);
-    const found = await prisma.post.findMany({ where: { id: { in: ids }, ...visibleRootFilter }, include: postInclude });
+    const found = await prisma.post.findMany({ where: { id: { in: ids }, ...visibleRootFilter }, include: includeWithMe });
     const byId = new Map(found.map((p) => [p.id, p]));
     const ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
-    return NextResponse.json(ordered.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
+    return NextResponse.json(ordered.map(shape));
   }
 
   if (scope === "replies") {
     if (!userId) return NextResponse.json([]);
     const target = await prisma.user.findUnique({ where: { id: userId }, select: { isPrivate: true } });
     if (!target) return NextResponse.json([]);
-    const canView = canViewPrivateContent({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
+    const canView = canViewPrivateAccount({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
     if (!canView) return NextResponse.json([]);
     const replies = await prisma.post.findMany({
-      where: { authorId: userId, parentId: { not: null } },
+      where: { authorId: userId, parentId: { not: null }, ...visibilityWhere },
       orderBy: { createdAt: "desc" },
       take: 50,
       include: {
-        ...postInclude,
+        ...includeWithMe,
         parent: { select: { id: true, author: { select: authorSelect } } },
       },
     });
     const shaped = replies.map((p: any) => ({
-      ...shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds),
+      ...shape(p),
       replyToUsername: p.parent?.author?.username,
     }));
     return NextResponse.json(shaped);
@@ -215,13 +250,23 @@ export async function GET(req: Request) {
       where: { userId: meId },
       orderBy: { createdAt: "desc" },
       take: 50,
-      include: { post: { include: postInclude } },
+      include: { post: { include: includeWithMe } },
     });
     const posts = bookmarks
       .filter((b) => b.post)
       .map((b) => b.post)
-      .filter((p) => canViewPrivateContent({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
-      .map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds));
+      .filter((p) => canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
+      .filter((p) =>
+        canViewPost({
+          meId,
+          isAdmin,
+          authorId: p.authorId,
+          visibility: (p as any).visibility,
+          followingIds: allowedAuthorIds,
+          closeFriendOwnerIds,
+        })
+      )
+      .map(shape);
     return NextResponse.json(posts);
   }
 
@@ -231,13 +276,23 @@ export async function GET(req: Request) {
       where: { userId, emoji: "❤️" },
       orderBy: { createdAt: "desc" },
       take: 50,
-      include: { post: { include: postInclude } },
+      include: { post: { include: includeWithMe } },
     });
     const posts = likeReactions
       .filter((r) => r.post)
       .map((r) => r.post)
-      .filter((p) => canViewPrivateContent({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
-      .map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds));
+      .filter((p) => canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
+      .filter((p) =>
+        canViewPost({
+          meId,
+          isAdmin,
+          authorId: p.authorId,
+          visibility: (p as any).visibility,
+          followingIds: allowedAuthorIds,
+          closeFriendOwnerIds,
+        })
+      )
+      .map(shape);
     return NextResponse.json(posts);
   }
 
@@ -250,10 +305,16 @@ export async function GET(req: Request) {
     const ids = follows.map((f) => f.followingId);
     ids.push(meId);
     where.authorId = { in: ids };
+  } else if (scope === "close" && meId) {
+    // 「親しい友達」タイムライン: 自分が誰かから親しい友達に指定されていて、
+    // かつその相手が visibility=close で書いた投稿を優先表示
+    const closeAuthors = Array.from(closeFriendOwnerIds);
+    where.authorId = { in: closeAuthors.length ? closeAuthors : ["__none__"] };
+    where.visibility = "close";
   } else if (scope === "user" && userId) {
     const target = await prisma.user.findUnique({ where: { id: userId }, select: { isPrivate: true } });
     if (!target) return NextResponse.json([]);
-    const canView = canViewPrivateContent({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
+    const canView = canViewPrivateAccount({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
     if (!canView) return NextResponse.json([]);
     where.authorId = userId;
   }
@@ -278,22 +339,32 @@ export async function GET(req: Request) {
 
   if (scope === "user" && userId) {
     const [authored, reposts, reposter] = await Promise.all([
-      prisma.post.findMany({ where, orderBy: { createdAt: "desc" }, take: 50, include: postInclude }),
+      prisma.post.findMany({ where, orderBy: { createdAt: "desc" }, take: 50, include: includeWithMe }),
       prisma.repost.findMany({
         where: { userId },
         orderBy: { createdAt: "desc" },
         take: 50,
-        include: { post: { include: postInclude } },
+        include: { post: { include: includeWithMe } },
       }),
       prisma.user.findUnique({ where: { id: userId }, select: authorSelect }),
     ]);
 
-    const authoredShaped = authored.map((p) => ({ ...shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds), _sortAt: p.createdAt }));
+    const authoredShaped = authored.map((p) => ({ ...shape(p), _sortAt: p.createdAt }));
     const repostShaped = reposts
       .filter((r) => r.post)
-      .filter((r) => canViewPrivateContent({ meId, isAdmin, authorId: r.post.authorId, authorPrivate: r.post.author?.isPrivate, allowedAuthorIds }))
+      .filter((r) => canViewPrivateAccount({ meId, isAdmin, authorId: r.post.authorId, authorPrivate: r.post.author?.isPrivate, allowedAuthorIds }))
+      .filter((r) =>
+        canViewPost({
+          meId,
+          isAdmin,
+          authorId: r.post.authorId,
+          visibility: (r.post as any).visibility,
+          followingIds: allowedAuthorIds,
+          closeFriendOwnerIds,
+        })
+      )
       .map((r) => ({
-        ...shapePost(r.post, meId, isAdmin, allowedAuthorIds, bookmarkedIds),
+        ...shape(r.post),
         repostedBy: reposter,
         repostId: r.id,
         _sortAt: r.createdAt,
@@ -315,7 +386,7 @@ export async function GET(req: Request) {
     where,
     orderBy: { createdAt: "desc" },
     take: 120,
-    include: postInclude,
+    include: includeWithMe,
   });
 
   const announcementBoostCutoff = Date.now() - 60 * 60 * 1000;
@@ -332,7 +403,7 @@ export async function GET(req: Request) {
     .slice(0, 50)
     .map(({ post }) => post);
 
-  return NextResponse.json(sortedPosts.map((p) => shapePost(p, meId, isAdmin, allowedAuthorIds, bookmarkedIds)));
+  return NextResponse.json(sortedPosts.map(shape));
 }
 
 export async function POST(req: Request) {
@@ -347,9 +418,40 @@ export async function POST(req: Request) {
   const content = String(body.content || "").slice(0, 500);
   const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
   const quotePostId = typeof body.quotePostId === "string" ? body.quotePostId : null;
+  const quoteMode: "normal" | "image-only" | "none" =
+    ["normal", "image-only", "none"].includes(body.quoteMode) ? body.quoteMode : "normal";
   const isAnnouncement = !!body.isAnnouncement && !!session.user.isAdmin;
+  const visibility = normalizeVisibility(body.visibility);
+  const consumeDraftId = typeof body.consumeDraftId === "string" ? body.consumeDraftId : null;
 
-  if (!content.trim() && images.length === 0 && !quotePostId) {
+  // 投票データ (投稿と同時に作成する)
+  // { question, options: string[], durationHours, multiSelect }
+  const pollInput = body.poll && typeof body.poll === "object" ? body.poll : null;
+  let pollCreate: any = null;
+  if (pollInput) {
+    const options = Array.isArray(pollInput.options)
+      ? pollInput.options.map((s: any) => String(s || "").trim()).filter(Boolean).slice(0, 4)
+      : [];
+    const durationHours = Math.min(168, Math.max(1, Number(pollInput.durationHours) || 24));
+    const multiSelect = !!pollInput.multiSelect;
+    const question = String(pollInput.question || "").slice(0, 140);
+    if (options.length < 2) {
+      return NextResponse.json({ error: "投票には少なくとも2つの選択肢が必要です" }, { status: 400 });
+    }
+    if (new Set(options.map((o: string) => o.toLowerCase())).size !== options.length) {
+      return NextResponse.json({ error: "選択肢が重複しています" }, { status: 400 });
+    }
+    pollCreate = {
+      question,
+      multiSelect,
+      closesAt: new Date(Date.now() + durationHours * 60 * 60 * 1000),
+      options: {
+        create: options.map((label: string, i: number) => ({ label: label.slice(0, 60), position: i })),
+      },
+    };
+  }
+
+  if (!content.trim() && images.length === 0 && !quotePostId && !pollCreate) {
     return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   }
 
@@ -367,6 +469,9 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "鍵アカウントの投稿は引用できません" }, { status: 403 });
       }
     }
+    if (["close", "self"].includes((quoted as any).visibility)) {
+      return NextResponse.json({ error: "限定公開の投稿は引用できません" }, { status: 403 });
+    }
   }
 
   const post = await prisma.post.create({
@@ -377,11 +482,15 @@ export async function POST(req: Request) {
       authorId: session.user.id,
       parentId: body.parentId || null,
       quotePostId,
+      quoteMode: quotePostId ? quoteMode : "none",
       isAnnouncement,
+      visibility,
+      ...(pollCreate ? { poll: { create: pollCreate } } : {}),
     },
     include: {
       author: { select: authorSelect },
       _count: { select: { reposts: true, replies: true } },
+      poll: { include: { options: true, votes: true } },
       quotePost: {
         select: {
           id: true,
@@ -391,11 +500,17 @@ export async function POST(req: Request) {
           createdAt: true,
           authorId: true,
           isAnnouncement: true,
+          visibility: true,
           author: { select: authorSelect },
         },
       },
     },
   });
+
+  // 投稿後に対応する下書きを消費
+  if (consumeDraftId) {
+    await prisma.postDraft.deleteMany({ where: { id: consumeDraftId, userId: session.user.id } });
+  }
 
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
@@ -425,8 +540,9 @@ export async function POST(req: Request) {
     }
   }
 
+  // 親しい友達限定・自分だけ・下書きは投稿通知の対象外
   let notifySubscriberIds: string[] = [];
-  if (!body.parentId) {
+  if (!body.parentId && visibility === "public") {
     const subs = await prisma.postNotifySubscription.findMany({
       where: { targetId: session.user.id },
       select: { subscriberId: true },
@@ -466,6 +582,7 @@ export async function POST(req: Request) {
 
   return NextResponse.json({
     ...post,
+    poll: (post as any).poll ? shapePoll((post as any).poll, session.user.id) : null,
     reactions: [],
     liked: false,
     reposted: false,
