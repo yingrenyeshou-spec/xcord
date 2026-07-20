@@ -19,9 +19,9 @@ async function canManageMessages(serverId: string, userId: string) {
   if (server.ownerId === userId) return true;
   const member = await prisma.serverMember.findUnique({
     where: { serverId_userId: { userId, serverId } },
-    include: { roles: { include: { role: true } } },
+    include: { roleLinks: { include: { role: true } } },
   });
-  const roles = member?.roles.map((r) => r.role) || [];
+  const roles = member?.roleLinks.map((r) => r.role) || [];
   return hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
 }
 
