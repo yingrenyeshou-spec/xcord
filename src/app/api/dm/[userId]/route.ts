@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { dmCreateSchema } from "@/lib/validation";
+import { prismaErrorResponse } from "@/lib/apiErrors";
 
 const replyInclude = {
   replyTo: {
@@ -68,15 +70,18 @@ export async function POST(req: Request, { params }: { params: { userId: string 
   });
   if (block) return NextResponse.json({ error: "ブロック関係のためDMを送信できません" }, { status: 403 });
 
-  if (isRateLimited(`dm:${session.user.id}`, 10, 10_000)) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  if (isRateLimited(`dm:user:${session.user.id}`, 10, 10_000) || isRateLimited(`dm:ip:${ip}`, 30, 10_000)) {
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
 
-  const body = await req.json();
-  const content = String(body.content || "").slice(0, 2000);
-  const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
-  const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
-  if (!content.trim() && images.length === 0) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  const parsed = dmCreateSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  const body = parsed.data;
+  const content = body.content;
+  const images = body.images;
+  const replyToId = body.replyToId || null;
+  if (!content.trim() && images.length === 0 && !body.imageUrl) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 
   let safeReplyToId: string | null = null;
   if (replyToId) {
@@ -93,20 +98,26 @@ export async function POST(req: Request, { params }: { params: { userId: string 
     safeReplyToId = replyTarget.id;
   }
 
-  const dm = await prisma.directMessage.create({
-    data: {
-      senderId: session.user.id,
-      receiverId: params.userId,
-      content,
-      imageUrl: images[0] || body.imageUrl || null,
-      images,
-      replyToId: safeReplyToId,
-    },
-    include: {
-      sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      ...replyInclude,
-    },
-  });
+  try {
+    const dm = await prisma.$transaction(async (tx) =>
+      tx.directMessage.create({
+        data: {
+          senderId: session.user.id,
+          receiverId: params.userId,
+          content,
+          imageUrl: images[0] || body.imageUrl || null,
+          images,
+          replyToId: safeReplyToId,
+        },
+        include: {
+          sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+          ...replyInclude,
+        },
+      })
+    );
 
-  return NextResponse.json({ ...dm, reactions: [] });
+    return NextResponse.json({ ...dm, reactions: [] });
+  } catch (error) {
+    return prismaErrorResponse(error, "dm.create");
+  }
 }

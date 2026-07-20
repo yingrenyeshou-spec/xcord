@@ -12,6 +12,10 @@ const { createServer } = require("http");
 const { parse } = require("url");
 const next = require("next");
 const { Server } = require("socket.io");
+const { getToken } = require("next-auth/jwt");
+const { PrismaClient } = require("@prisma/client");
+
+const prisma = new PrismaClient();
 
 // "npm run start" は --prod を渡して明示的に本番モードにする(cross-platformに
 // NODE_ENV=production を設定できない環境があるため引数で判定する)
@@ -112,11 +116,47 @@ app.prepare().then(() => {
     changeVisibleCount(socket.data.userId, nextHidden ? -1 : 1);
   }
 
+  io.use(async (socket, next) => {
+    try {
+      const token = await getToken({ req: socket.request, secret: process.env.NEXTAUTH_SECRET });
+      const expMs = typeof token?.exp === "number" ? token.exp * 1000 : 0;
+      if (!token?.id || (expMs && expMs <= Date.now())) return next(new Error("unauthorized"));
+      socket.data.userId = token.id;
+      socket.data.isAdmin = !!token.isAdmin;
+      socket.data.tokenExpiresAt = expMs;
+      return next();
+    } catch (error) {
+      process.stderr.write(`[error] socket auth failed ${error instanceof Error ? error.message : String(error)}\n`);
+      return next(new Error("unauthorized"));
+    }
+  });
+
+  function isSocketTokenValid(socket) {
+    const exp = socket.data.tokenExpiresAt;
+    if (exp && exp <= Date.now()) {
+      socket.emit("auth:expired");
+      socket.disconnect(true);
+      return false;
+    }
+    return !!socket.data.userId;
+  }
+
+  async function canJoinChannel(userId, channelId) {
+    const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
+    if (!channel) return false;
+    return !!(await prisma.serverMember.findUnique({ where: { userId_serverId: { userId, serverId: channel.serverId } }, select: { id: true } }));
+  }
+
+  async function canJoinGroup(userId, conversationId) {
+    return !!(await prisma.groupConversation.findFirst({ where: { id: conversationId, members: { some: { userId } } }, select: { id: true } }));
+  }
+
   io.on("connection", (socket) => {
-    console.log("[socket] connected:", socket.id);
+    process.stdout.write(`[info] socket connected ${socket.id}\n`);
 
     socket.on("join:user", (payload) => {
-      const userId = typeof payload === "string" ? payload : payload?.userId;
+      if (!isSocketTokenValid(socket)) return;
+      const userId = socket.data.userId;
       const hidden = !!(typeof payload === "object" && payload?.hidden);
       const status = typeof payload === "object" && typeof payload?.status === "string" ? payload.status : "online";
       if (userId) {
@@ -152,14 +192,17 @@ app.prepare().then(() => {
     socket.on("presence:unsubscribe", () => {});
 
     socket.on("join:dm", ({ a, b }) => {
-      if (a && b) {
+      if (!isSocketTokenValid(socket)) return;
+      if (a && b && [a, b].includes(socket.data.userId)) {
         const room = [a, b].sort().join(":");
         socket.join(`dm:${room}`);
       }
     });
 
-    socket.on("join:channel", (channelId) => {
-      if (channelId) socket.join(`channel:${channelId}`);
+    socket.on("join:channel", async (channelId) => {
+      if (!isSocketTokenValid(socket) || !channelId) return;
+      if (await canJoinChannel(socket.data.userId, channelId)) socket.join(`channel:${channelId}`);
+      else socket.emit("room:denied", { type: "channel", id: channelId });
     });
     socket.on("leave:channel", (channelId) => {
       if (channelId) socket.leave(`channel:${channelId}`);
@@ -167,8 +210,10 @@ app.prepare().then(() => {
 
     socket.on("join:timeline", () => socket.join("timeline"));
 
-    socket.on("join:group", (conversationId) => {
-      if (conversationId) socket.join(`group:${conversationId}`);
+    socket.on("join:group", async (conversationId) => {
+      if (!isSocketTokenValid(socket) || !conversationId) return;
+      if (await canJoinGroup(socket.data.userId, conversationId)) socket.join(`group:${conversationId}`);
+      else socket.emit("room:denied", { type: "group", id: conversationId });
     });
     socket.on("leave:group", (conversationId) => {
       if (conversationId) socket.leave(`group:${conversationId}`);
@@ -359,11 +404,11 @@ app.prepare().then(() => {
         const hidden = !!socket.data.hidden;
         setTimeout(() => markUserOffline(userId, hidden), OFFLINE_GRACE_MS);
       }
-      console.log("[socket] disconnected:", socket.id);
+      process.stdout.write(`[info] socket disconnected ${socket.id}\n`);
     });
   });
 
   httpServer.listen(port, hostname, () => {
-    console.log(`> Ready on http://${hostname}:${port} (Next.js + Socket.IO, dev=${dev})`);
+    process.stdout.write(`[info] Ready on http://${hostname}:${port} (Next.js + Socket.IO, dev=${dev})\n`);
   });
 });

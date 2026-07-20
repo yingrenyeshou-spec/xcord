@@ -2,15 +2,22 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { usernameSchema, passwordSchema } from "@/lib/validation";
+import { prismaErrorResponse } from "@/lib/apiErrors";
 
 const schema = z.object({
-  username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_]+$/, "英数字とアンダースコアのみ"),
-  password: z.string().min(6).max(100),
+  username: usernameSchema,
+  password: passwordSchema,
   displayName: z.string().min(1).max(30).optional(),
 });
 
 export async function POST(req: Request) {
   try {
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    if (isRateLimited(`register:ip:${ip}`, 5, 60_000)) {
+      return NextResponse.json({ error: "登録試行回数が多すぎます" }, { status: 429 });
+    }
     const body = await req.json();
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
@@ -32,8 +39,7 @@ export async function POST(req: Request) {
     });
 
     return NextResponse.json({ ok: true, userId: user.id });
-  } catch (e: any) {
-    console.error(e);
-    return NextResponse.json({ error: "登録に失敗しました" }, { status: 500 });
+  } catch (e: unknown) {
+    return prismaErrorResponse(e, "register.create");
   }
 }
