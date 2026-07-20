@@ -468,6 +468,7 @@ model ChannelMessage {
   author    User              @relation(fields: [authorId], references: [id], onDelete: Cascade)
   channel   Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
   reactions ChannelReaction[]
+  editedAt  DateTime?
   createdAt DateTime          @default(now())
 
   @@index([channelId, createdAt])
