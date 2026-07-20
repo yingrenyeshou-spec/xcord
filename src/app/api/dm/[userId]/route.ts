@@ -49,6 +49,15 @@ export async function POST(req: Request, { params }: { params: { userId: string 
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
+  if (params.userId === session.user.id) {
+    return NextResponse.json({ error: "自分自身にはDMを送信できません" }, { status: 400 });
+  }
+
+  const recipient = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
+  if (!recipient) {
+    return NextResponse.json({ error: "送信先ユーザーが見つかりません" }, { status: 404 });
+  }
+
   const block = await prisma.block.findFirst({
     where: {
       OR: [
