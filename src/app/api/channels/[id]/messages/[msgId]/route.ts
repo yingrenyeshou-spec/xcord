@@ -36,13 +36,13 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ms
   const body = await req.json();
 
   if (typeof body.pinned === "boolean") {
-    const allowed = msg.userId === session.user.id || (await canManageMessages(msg.channel.serverId, session.user.id));
+    const allowed = msg.authorId === session.user.id || (await canManageMessages(msg.channel.serverId, session.user.id));
     if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
     const updated = await prisma.channelMessage.update({ where: { id: params.msgId }, data: { pinned: body.pinned } });
     return NextResponse.json(updated);
   }
 
-  if (msg.userId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  if (msg.authorId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   const content = String(body.content || "").slice(0, 2000);
   if (!content.trim()) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 
@@ -61,7 +61,7 @@ export async function DELETE(_: Request, { params }: { params: { id: string; msg
   const msg = await getContext(params.msgId);
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const allowed = msg.userId === session.user.id || (await canManageMessages(msg.channel.serverId, session.user.id));
+  const allowed = msg.authorId === session.user.id || (await canManageMessages(msg.channel.serverId, session.user.id));
   if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
   await prisma.channelMessage.delete({ where: { id: params.msgId } });
