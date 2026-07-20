@@ -75,16 +75,16 @@ model User {
   friendshipsAsA         Friendship[]    @relation("FriendA")
   friendshipsAsB         Friendship[]    @relation("FriendB")
 
-  serverReadStates    ServerReadState[]
-  channelReadStates   ChannelReadState[]
-  mentionReadStates   MentionReadState[]
+  serverReadStates     ServerReadState[]
+  channelReadStates    ChannelReadState[]
+  mentionReadStates    MentionReadState[]
   postReplyNotifStates PostReplyNotifState[]
 
   groupMemberships GroupMember[]
   groupMessages    GroupMessage[]
   createdGroups    GroupConversation[]
 
-  loginSessions LoginSession[]
+  loginSessions  LoginSession[]
   supportTickets SupportTicket[]
 
   blocking  Block[] @relation("Blocker")
@@ -95,24 +95,25 @@ model User {
   closeFriendsOwned  CloseFriend[] @relation("CloseFriendOwner")
   closeFriendsTarget CloseFriend[] @relation("CloseFriendTarget")
 
-  drafts PostDraft[]
-  pollVotes PollVote[]
+  drafts     PostDraft[]
+  pollVotes  PollVote[]
+  pinnedTags PinnedTag[]
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
 // status: "completed" / "missed" / "declined" / "cancelled" / "failed"
 model DMCallLog {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   fromId      String
   toId        String
-  from        User     @relation("DMCallOutgoing", fields: [fromId], references: [id], onDelete: Cascade)
-  to          User     @relation("DMCallIncoming", fields: [toId], references: [id], onDelete: Cascade)
-  video       Boolean  @default(false)
-  status      String   // "completed" | "missed" | "declined" | "cancelled" | "failed"
-  startedAt   DateTime @default(now())
+  from        User      @relation("DMCallOutgoing", fields: [fromId], references: [id], onDelete: Cascade)
+  to          User      @relation("DMCallIncoming", fields: [toId], references: [id], onDelete: Cascade)
+  video       Boolean   @default(false)
+  status      String // "completed" | "missed" | "declined" | "cancelled" | "failed"
+  startedAt   DateTime  @default(now())
   answeredAt  DateTime?
   endedAt     DateTime?
-  durationSec Int      @default(0)
+  durationSec Int       @default(0)
 
   @@index([fromId, startedAt])
   @@index([toId, startedAt])
@@ -136,17 +137,17 @@ model Post {
   // 公開範囲: "public" | "followers" | "close" | "self"
   visibility String @default("public")
   quoteMode  String @default("normal")
-  poll Poll?
+  poll       Poll?
 
   createdAt DateTime @default(now())
 
-  likes        Like[]
-  reposts      Repost[]
-  bookmarks    Bookmark[]
-  comments     Comment[]
-  reactions    PostReaction[]
-  mentions     PostMention[]
-  pinnedTags   PinnedTag[]
+  likes      Like[]
+  reposts    Repost[]
+  bookmarks  Bookmark[]
+  comments   Comment[]
+  reactions  PostReaction[]
+  mentions   PostMention[]
+  pinnedTags PinnedTag[]
 
   @@index([authorId, createdAt])
   @@index([createdAt])
@@ -165,25 +166,25 @@ model PostReaction {
 }
 
 model ChannelReaction {
-  id        String   @id @default(cuid())
+  id        String         @id @default(cuid())
   emoji     String
   userId    String
   messageId String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   message   ChannelMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+  createdAt DateTime       @default(now())
 
   @@unique([userId, messageId, emoji])
 }
 
 model DMReaction {
-  id        String   @id @default(cuid())
+  id        String        @id @default(cuid())
   emoji     String
   userId    String
   messageId String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   message   DirectMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
+  createdAt DateTime      @default(now())
 
   @@unique([userId, messageId, emoji])
 }
@@ -213,11 +214,11 @@ model Block {
 }
 
 model Mute {
-  id       String   @id @default(cuid())
-  muterId  String
-  mutedId  String
-  muter    User     @relation("Muter", fields: [muterId], references: [id], onDelete: Cascade)
-  muted    User     @relation("Muted", fields: [mutedId], references: [id], onDelete: Cascade)
+  id        String   @id @default(cuid())
+  muterId   String
+  mutedId   String
+  muter     User     @relation("Muter", fields: [muterId], references: [id], onDelete: Cascade)
+  muted     User     @relation("Muted", fields: [mutedId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 
   @@unique([muterId, mutedId])
@@ -300,39 +301,39 @@ model PinnedTag {
 }
 
 model DirectMessage {
-  id         String   @id @default(cuid())
+  id         String          @id @default(cuid())
   senderId   String
   receiverId String
   content    String
   imageUrl   String?
-  images     String[] @default([])
-  sender     User     @relation("DMSender", fields: [senderId], references: [id], onDelete: Cascade)
-  receiver   User     @relation("DMReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
-  read       Boolean  @default(false)
+  images     String[]        @default([])
+  sender     User            @relation("DMSender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver   User            @relation("DMReceiver", fields: [receiverId], references: [id], onDelete: Cascade)
+  read       Boolean         @default(false)
   editedAt   DateTime?
   replyToId  String?
-  replyTo    DirectMessage? @relation("DMReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replyTo    DirectMessage?  @relation("DMReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies    DirectMessage[] @relation("DMReplies")
   reactions  DMReaction[]
-  createdAt  DateTime @default(now())
+  createdAt  DateTime        @default(now())
 
   @@index([senderId, receiverId, createdAt])
   @@index([receiverId, senderId, createdAt])
 }
 
 model Notification {
-  id          String   @id @default(cuid())
-  type        String
-  recipientId String
-  recipient   User     @relation("NotifRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  actorId     String?
-  actor       User?    @relation("NotifActor", fields: [actorId], references: [id], onDelete: Cascade)
-  entityId    String?
-  serverId    String?
+  id           String   @id @default(cuid())
+  type         String
+  recipientId  String
+  recipient    User     @relation("NotifRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actorId      String?
+  actor        User?    @relation("NotifActor", fields: [actorId], references: [id], onDelete: Cascade)
+  entityId     String?
+  serverId     String?
   contextLabel String?
-  preview     String?
-  read        Boolean  @default(false)
-  createdAt   DateTime @default(now())
+  preview      String?
+  read         Boolean  @default(false)
+  createdAt    DateTime @default(now())
 
   @@index([recipientId, read, createdAt])
 }
@@ -360,15 +361,15 @@ model Server {
 }
 
 model ServerMember {
-  id           String   @id @default(cuid())
+  id           String             @id @default(cuid())
   serverId     String
   userId       String
   nickname     String?
-  role         String   @default("member")
+  role         String             @default("member")
   timeoutUntil DateTime?
-  joinedAt     DateTime @default(now())
-  server       Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt     DateTime           @default(now())
+  server       Server             @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   roleLinks    ServerMemberRole[]
 
   @@unique([serverId, userId])
@@ -388,15 +389,15 @@ model ServerEmoji {
 }
 
 model Role {
-  id          String         @id @default(cuid())
+  id          String             @id @default(cuid())
   serverId    String
   name        String
   color       String?
-  permissions String[]       @default([])
-  position    Int            @default(0)
-  server      Server         @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  permissions String[]           @default([])
+  position    Int                @default(0)
+  server      Server             @relation(fields: [serverId], references: [id], onDelete: Cascade)
   members     ServerMemberRole[]
-  createdAt   DateTime       @default(now())
+  createdAt   DateTime           @default(now())
 
   @@index([serverId, position])
 }
@@ -438,50 +439,50 @@ model Category {
 }
 
 model Channel {
-  id        String   @id @default(cuid())
-  serverId  String
-  name      String
-  type      String
+  id         String             @id @default(cuid())
+  serverId   String
+  name       String
+  type       String
   categoryId String?
-  position  Int      @default(0)
-  server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  category  Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  messages  ChannelMessage[]
+  position   Int                @default(0)
+  server     Server             @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  category   Category?          @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  messages   ChannelMessage[]
   readStates ChannelReadState[]
-  createdAt DateTime @default(now())
+  createdAt  DateTime           @default(now())
 
   @@index([serverId, position])
 }
 
 model ChannelMessage {
-  id        String   @id @default(cuid())
+  id        String            @id @default(cuid())
   channelId String
   authorId  String
   content   String
   imageUrl  String?
-  images    String[] @default([])
-  pinned    Boolean  @default(false)
+  images    String[]          @default([])
+  pinned    Boolean           @default(false)
   replyToId String?
-  replyTo   ChannelMessage? @relation("ChannelReplies", fields: [replyToId], references: [id], onDelete: SetNull)
-  replies   ChannelMessage[] @relation("ChannelReplies")
-  author    User    @relation(fields: [authorId], references: [id], onDelete: Cascade)
-  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  replyTo   ChannelMessage?   @relation("ChannelReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   ChannelMessage[]  @relation("ChannelReplies")
+  author    User              @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  channel   Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
   reactions ChannelReaction[]
-  createdAt DateTime @default(now())
+  createdAt DateTime          @default(now())
 
   @@index([channelId, createdAt])
 }
 
 model FriendRequest {
-  id        String   @id @default(cuid())
-  senderId  String
+  id         String   @id @default(cuid())
+  senderId   String
   receiverId String
-  message   String?
-  status    String   @default("pending")
-  sender    User     @relation("FriendRequestSender", fields: [senderId], references: [id], onDelete: Cascade)
-  receiver  User     @relation("FriendRequestRecipient", fields: [receiverId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  message    String?
+  status     String   @default("pending")
+  sender     User     @relation("FriendRequestSender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver   User     @relation("FriendRequestRecipient", fields: [receiverId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   @@unique([senderId, receiverId, status])
   @@index([status])
@@ -500,12 +501,12 @@ model Friendship {
 }
 
 model ServerReadState {
-  id        String   @id @default(cuid())
-  userId    String
-  serverId  String
+  id         String   @id @default(cuid())
+  userId     String
+  serverId   String
   lastReadAt DateTime @default(now())
-  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  server    Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
 
   @@unique([userId, serverId])
 }
@@ -515,8 +516,8 @@ model ChannelReadState {
   userId     String
   channelId  String
   lastReadAt DateTime @default(now())
-  user       User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  channel    Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@unique([userId, channelId])
 }
@@ -534,51 +535,51 @@ model MentionReadState {
 }
 
 model PostReplyNotifState {
-  id            String   @id @default(cuid())
+  id            String    @id @default(cuid())
   userId        String
   postId        String
-  count         Int      @default(0)
+  count         Int       @default(0)
   lastActorId   String?
   lastActorName String?
-  read          Boolean  @default(false)
+  read          Boolean   @default(false)
   lastSeenAt    DateTime?
-  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, postId])
 }
 
 model GroupConversation {
-  id        String   @id @default(cuid())
+  id        String         @id @default(cuid())
   name      String?
   creatorId String
-  creator   User     @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  creator   User           @relation(fields: [creatorId], references: [id], onDelete: Cascade)
   members   GroupMember[]
   messages  GroupMessage[]
-  createdAt DateTime @default(now())
+  createdAt DateTime       @default(now())
 }
 
 model GroupMember {
-  id             String   @id @default(cuid())
+  id             String            @id @default(cuid())
   conversationId String
   userId         String
   conversation   GroupConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  joinedAt       DateTime @default(now())
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt       DateTime          @default(now())
 
   @@unique([conversationId, userId])
 }
 
 model GroupMessage {
-  id             String   @id @default(cuid())
+  id             String            @id @default(cuid())
   conversationId String
   senderId       String
   content        String
   imageUrl       String?
-  images         String[] @default([])
+  images         String[]          @default([])
   replyToId      String?
   conversation   GroupConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender         User    @relation(fields: [senderId], references: [id], onDelete: Cascade)
-  createdAt      DateTime @default(now())
+  sender         User              @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  createdAt      DateTime          @default(now())
 
   @@index([conversationId, createdAt])
 }
@@ -595,16 +596,16 @@ model LoginSession {
 }
 
 model SupportTicket {
-  id          String   @id @default(cuid())
-  username    String
-  contactInfo String
-  reason      String
-  status      String   @default("open")
+  id              String    @id @default(cuid())
+  username        String
+  contactInfo     String
+  reason          String
+  status          String    @default("open")
   newPasswordHash String?
-  userId      String?
-  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now())
-  resolvedAt  DateTime?
+  userId          String?
+  user            User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt       DateTime  @default(now())
+  resolvedAt      DateTime?
 }
 
 model CloseFriend {
@@ -619,19 +620,19 @@ model CloseFriend {
 }
 
 model PostDraft {
-  id            String   @id @default(cuid())
-  userId        String
-  content       String   @default("")
-  images        String[] @default([])
-  visibility    String   @default("public")
-  quotePostId   String?
-  quoteMode     String   @default("none")
-  parentId      String?
-  pollDraft     Json?
-  isAuto        Boolean  @default(false)
-  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id          String   @id @default(cuid())
+  userId      String
+  content     String   @default("")
+  images      String[] @default([])
+  visibility  String   @default("public")
+  quotePostId String?
+  quoteMode   String   @default("none")
+  parentId    String?
+  pollDraft   Json?
+  isAuto      Boolean  @default(false)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@index([userId, updatedAt])
 }
@@ -649,24 +650,25 @@ model Poll {
 }
 
 model PollOption {
-  id     String   @id @default(cuid())
-  pollId String
-  label  String
+  id       String     @id @default(cuid())
+  pollId   String
+  label    String
   position Int
-  poll   Poll     @relation(fields: [pollId], references: [id], onDelete: Cascade)
-  votes  PollVote[]
+  poll     Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  votes    PollVote[]
+
   @@unique([pollId, position])
 }
 
 model PollVote {
-  id       String     @id @default(cuid())
-  pollId   String
-  optionId String
-  userId   String
-  poll     Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
-  option   PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
-  user     User       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt DateTime  @default(now())
+  id        String     @id @default(cuid())
+  pollId    String
+  optionId  String
+  userId    String
+  poll      Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  option    PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
 
   @@unique([pollId, userId])
 }
