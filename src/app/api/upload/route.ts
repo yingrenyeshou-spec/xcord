@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getImageKit } from "@/lib/imagekit-server";
+import { isRateLimited } from "@/lib/rateLimit";
+import { logger } from "@/lib/logger";
+import { validateUploadFile } from "@/lib/uploadValidation";
 
 // 投稿/アイコン/DM/チャンネル画像を ImageKit にアップロードし、URLだけを返す
 // (DBには画像本体ではなくこのURLを保存する)
@@ -57,6 +60,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });
   }
 
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  if (isRateLimited(`upload:user:${session.user.id}`, 20, 60_000) || isRateLimited(`upload:ip:${ip}`, 60, 60_000)) {
+    return NextResponse.json({ error: "アップロード回数が多すぎます" }, { status: 429 });
+  }
+
   let formData: FormData;
   try {
     formData = await req.formData();
@@ -85,10 +93,12 @@ export async function POST(req: Request) {
   }
   if (!isAllowedType(mimeType)) {
     return NextResponse.json(
-      { error: "この種類のファイルはアップロードできません(画像・動画・音声・HTML・PDF・ZIPのみ)" },
+      { error: "この種類のファイルはアップロードできません(画像・動画・音声・PDF・ZIPのみ)" },
       { status: 400 }
     );
   }
+  const validation = validateUploadFile(file, originalName, mimeType, folder);
+  if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
 
   try {
     const arrayBuffer = await file.arrayBuffer();
@@ -104,7 +114,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ url: result.url });
   } catch (err) {
-    console.error("ImageKit upload error:", err);
-    return NextResponse.json({ error: "アップロードに失敗しました" }, { status: 500 });
+    logger.error("ImageKit upload error", { message: err instanceof Error ? err.message : String(err) });
+    return NextResponse.json({ error: "アップロードに失敗しました" }, { status: 400 });
   }
 }

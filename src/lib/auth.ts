@@ -3,6 +3,7 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { prisma } from "./prisma";
+import { isRateLimited } from "./rateLimit";
 
 export const authOptions: NextAuthOptions = {
   session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 30 },
@@ -16,8 +17,14 @@ export const authOptions: NextAuthOptions = {
       },
       async authorize(credentials, req) {
         if (!credentials?.username || !credentials?.password) return null;
+        const ip = ((req as any)?.headers?.["x-forwarded-for"] || (req as any)?.headers?.["x-real-ip"] || "unknown")
+          .toString()
+          .split(",")[0]
+          .trim();
+        const username = credentials.username.toLowerCase();
+        if (isRateLimited(`login:ip:${ip}`, 10, 60_000) || isRateLimited(`login:user:${username}`, 5, 60_000)) return null;
         const user = await prisma.user.findUnique({
-          where: { username: credentials.username.toLowerCase() },
+          where: { username },
         });
         if (!user) return null;
         const ok = await bcrypt.compare(credentials.password, user.passwordHash);
@@ -64,6 +71,12 @@ export const authOptions: NextAuthOptions = {
         (session.user as any).sid = sid;
       }
       return session;
+    },
+  },
+  cookies: {
+    sessionToken: {
+      name: `${process.env.NODE_ENV === "production" ? "__Secure-" : ""}next-auth.session-token`,
+      options: { httpOnly: true, sameSite: "lax", path: "/", secure: process.env.NODE_ENV === "production" },
     },
   },
   secret: process.env.NEXTAUTH_SECRET,

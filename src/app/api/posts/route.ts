@@ -13,6 +13,8 @@ import {
   normalizeVisibility,
 } from "@/lib/visibility";
 import { shapePoll } from "@/lib/pollTypes";
+import { postCreateSchema } from "@/lib/validation";
+import { prismaErrorResponse } from "@/lib/apiErrors";
 
 const authorSelect = {
   id: true,
@@ -410,19 +412,21 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  if (isRateLimited(`post:${session.user.id}`, 10, 30_000)) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  if (isRateLimited(`post:user:${session.user.id}`, 10, 30_000) || isRateLimited(`post:ip:${ip}`, 30, 30_000)) {
     return NextResponse.json({ error: "投稿の間隔が短すぎます。少し時間をおいてお試しください" }, { status: 429 });
   }
 
-  const body = await req.json();
-  const content = String(body.content || "").slice(0, 500);
-  const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
-  const quotePostId = typeof body.quotePostId === "string" ? body.quotePostId : null;
-  const quoteMode: "normal" | "image-only" | "none" =
-    ["normal", "image-only", "none"].includes(body.quoteMode) ? body.quoteMode : "normal";
+  const parsed = postCreateSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  const body = parsed.data;
+  const content = body.content;
+  const images = body.images;
+  const quotePostId = body.quotePostId || null;
+  const quoteMode = body.quoteMode;
   const isAnnouncement = !!body.isAnnouncement && !!session.user.isAdmin;
   const visibility = normalizeVisibility(body.visibility);
-  const consumeDraftId = typeof body.consumeDraftId === "string" ? body.consumeDraftId : null;
+  const consumeDraftId = body.consumeDraftId || null;
 
   // 投票データ (投稿と同時に作成する)
   // { question, options: string[], durationHours, multiSelect }
@@ -474,7 +478,9 @@ export async function POST(req: Request) {
     }
   }
 
-  const post = await prisma.post.create({
+  try {
+    const post = await prisma.$transaction(async (tx) => {
+      const created = await tx.post.create({
     data: {
       content,
       imageUrl: images[0] || body.imageUrl || null,
@@ -505,12 +511,13 @@ export async function POST(req: Request) {
         },
       },
     },
-  });
+      });
 
-  // 投稿後に対応する下書きを消費
-  if (consumeDraftId) {
-    await prisma.postDraft.deleteMany({ where: { id: consumeDraftId, userId: session.user.id } });
-  }
+      if (consumeDraftId) {
+        await tx.postDraft.deleteMany({ where: { id: consumeDraftId, userId: session.user.id } });
+      }
+      return created;
+    });
 
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
@@ -591,4 +598,7 @@ export async function POST(req: Request) {
       ? { recipients: notifySubscriberIds, preview: content ? content.slice(0, 140) : null }
       : undefined,
   });
+  } catch (error) {
+    return prismaErrorResponse(error, "post.create");
+  }
 }
