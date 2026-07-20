@@ -1,5 +1,15 @@
 "use client";
 
+// デコレーションごとのワンポイントアイコン(リング演出だと崩れて見えるため、
+// 控えめなグロー + 角に添えるバッジ演出に変更)
+const DECORATION_ICON: Record<string, string> = {
+  aurora: "✨",
+  inferno: "🔥",
+  bloom: "🌸",
+  circuit: "⚡",
+  frost: "❄️",
+};
+
 export default function Avatar({
   src,
   name,
@@ -29,10 +39,19 @@ export default function Avatar({
 
   if (!decoration) return core;
 
+  const badgeSize = Math.max(13, Math.round(size * 0.34));
+
   return (
     <div className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
-      <span aria-hidden className={`avatar-deco avatar-deco-${decoration}`} />
+      <span aria-hidden className={`avatar-deco-glow avatar-deco-${decoration}`} />
       {core}
+      <span
+        aria-hidden
+        className={`avatar-deco-badge avatar-deco-${decoration}`}
+        style={{ width: badgeSize, height: badgeSize, fontSize: Math.round(badgeSize * 0.62) }}
+      >
+        {DECORATION_ICON[decoration]}
+      </span>
     </div>
   );
 }

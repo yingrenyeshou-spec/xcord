@@ -286,7 +286,7 @@ export default function SettingsPage() {
           <div className="rounded-2xl border border-app p-3.5 space-y-4">
             <div>
               <div className="font-bold flex items-center gap-1.5">アバターデコレーション <span className="nitro-chip">Nitro風</span></div>
-              <div className="text-xs text-muted mt-0.5">アバターの周りに浮かぶリング演出。装備は無料で誰でも変更できます。</div>
+              <div className="text-xs text-muted mt-0.5">アバターにきらめきバッジを添える演出。装備は無料で誰でも変更できます。</div>
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mt-2.5">
                 <button
                   onClick={() => setAvatarDecoration(null)}

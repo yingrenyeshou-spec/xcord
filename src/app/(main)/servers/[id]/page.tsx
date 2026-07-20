@@ -2,6 +2,7 @@
 import { useParams, useRouter } from "next/navigation";
 import useSWR from "swr";
 import { useEffect } from "react";
+import LoadingScreen from "@/components/LoadingScreen";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -15,5 +16,5 @@ export default function ServerHome() {
       router.replace(`/servers/${server.id}/channels/${server.channels[0].id}`);
     }
   }, [server, router]);
-  return <div className="p-8 text-muted">読み込み中...</div>;
+  return <LoadingScreen />;
 }

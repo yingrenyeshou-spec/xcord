@@ -72,8 +72,8 @@ export default function GroupChatPage() {
     });
     if (res.ok) { setEditingId(null); mutate(); }
   };
-  const deleteMessage = async (msgId: string) => {
-    if (!confirm("このメッセージを削除しますか?")) return;
+  const deleteMessage = async (msgId: string, skipConfirm = false) => {
+    if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
     const res = await fetch(`/api/groups/${groupId}/messages/${msgId}`, { method: "DELETE" });
     if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
   };
@@ -150,7 +150,7 @@ export default function GroupChatPage() {
                       <div className="hidden group-hover:flex items-center gap-1">
                         <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={12} /></button>
                         {isMine && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
-                        {isMine && <button onClick={() => deleteMessage(m.id)} className="text-muted hover:text-red-400 p-1"><Trash2 size={12} /></button>}
+                        {isMine && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="text-muted hover:text-red-400 p-1" title="削除(Shift+クリックで確認なしで削除)"><Trash2 size={12} /></button>}
                       </div>
                     )}
                   </div>

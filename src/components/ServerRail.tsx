@@ -87,7 +87,7 @@ export default function ServerRail() {
             <h3 className="text-lg font-bold mb-3">新しいサーバーを作成</h3>
             <input className="input mb-3" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
             <label className="flex items-center gap-2 text-sm text-muted mb-3 cursor-pointer">
-              <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              <input type="checkbox" className="toggle-switch" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
               公開サーバーにする(「サーバーを探す」に表示されます)
             </label>
             <div className="flex gap-2 justify-end">

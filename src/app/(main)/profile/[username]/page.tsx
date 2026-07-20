@@ -11,6 +11,7 @@ import UserBadge from "@/components/UserBadge";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
+import LoadingScreen from "@/components/LoadingScreen";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -130,7 +131,14 @@ export default function ProfilePage() {
     }
   };
 
-  if (!user) return <div className="p-8 text-muted animate-fade-in">読み込み中...</div>;
+  if (!user) return <LoadingScreen />;
+  if (user.error) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-muted">
+        ユーザーが見つかりませんでした
+      </div>
+    );
+  }
 
   const renderFriendButton = () => {
     if (!friendStatus) return <button className="btn-ghost border border-app text-sm" disabled>...</button>;

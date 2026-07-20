@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import useSWR from "swr";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
+import LoadingScreen from "@/components/LoadingScreen";
 
 type FollowListType = "followers" | "following";
 
@@ -16,7 +17,7 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
   const { data } = useSWR(username ? `/api/users/${username}/follows?type=${type}` : null, fetcher);
 
   if (!data) {
-    return <div className="p-8 text-muted animate-fade-in">読み込み中...</div>;
+    return <LoadingScreen />;
   }
 
   if (data.error) {

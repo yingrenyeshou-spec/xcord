@@ -34,9 +34,9 @@ export default function ReactionBar({
             className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-all press-scale
               ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
             {customUrl ? (
-              <img src={customUrl} alt={r.emoji} title={r.emoji} className="w-4 h-4 object-contain inline-block" />
+              <img src={customUrl} alt={r.emoji} title={r.emoji} className="w-5 h-5 object-contain inline-block" />
             ) : (
-              <span>{r.emoji}</span>
+              <span className="text-base leading-none">{r.emoji}</span>
             )}
             <span key={r.count} className="count-bump text-muted">{r.count}</span>
           </button>

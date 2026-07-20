@@ -28,6 +28,7 @@ import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { hasServerPermission, topColorRole, topRolePosition } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, isGradientRole } from "@/lib/roleStyles";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
+import LoadingScreen from "@/components/LoadingScreen";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -210,7 +211,7 @@ export default function ChannelPage() {
     setShowMembers(false);
   }, [channelId]);
 
-  if (!server) return <div className="p-8 text-muted">読み込み中...</div>;
+  if (!server) return <LoadingScreen className="flex-1" />;
 
   const categories = server.categories || [];
   const uncategorized = server.channels.filter((c: any) => !c.categoryId);
@@ -767,7 +768,7 @@ function ServerProfileCard({
                       type="checkbox"
                       checked={has}
                       onChange={() => (has ? onUnassignRole(r.id) : onAssignRole(r.id))}
-                      className="accent-current"
+                      className="checkbox-custom"
                     />
                     <span className={`truncate ${isGradientRole(r) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(r)}>{r.name}</span>
                   </label>
@@ -990,8 +991,8 @@ function TextChannelPanel({
     });
     if (res.ok) { setEditingId(null); mutate(); }
   };
-  const deleteMessage = async (msgId: string) => {
-    if (!confirm("このメッセージを削除しますか?")) return;
+  const deleteMessage = async (msgId: string, skipConfirm = false) => {
+    if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
     const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
     if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
   };
@@ -1129,7 +1130,7 @@ function TextChannelPanel({
                   {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={16} /></button>}
                   {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
                   {((isMine || canManageMessages) || isMine) && <span className="message-actions-divider" aria-hidden />}
-                  {(isMine || canManageMessages) && <button onClick={() => deleteMessage(m.id)} className="message-action-btn is-danger" title="削除" aria-label="削除"><Trash2 size={16} /></button>}
+                  {(isMine || canManageMessages) && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="message-action-btn is-danger" title="削除(Shift+クリックで確認なしで削除)" aria-label="削除"><Trash2 size={16} /></button>}
                   <button onClick={(e) => { e.stopPropagation(); setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m }); }} className="message-action-btn" title="その他" aria-label="その他の操作"><MoreVertical size={16} /></button>
                 </div>
               )}

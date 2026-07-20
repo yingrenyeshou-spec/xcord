@@ -666,7 +666,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
       <div className="rounded-xl border border-app bg-tertiary/30 p-3 space-y-3">
         <label className="flex items-center justify-between gap-3 text-sm">
           <span className="font-medium">Nitro風グラデーション</span>
-          <input type="checkbox" checked={gradientEnabled} onChange={(e) => setGradientEnabled(e.target.checked)} />
+          <input type="checkbox" className="toggle-switch" checked={gradientEnabled} onChange={(e) => setGradientEnabled(e.target.checked)} />
         </label>
         {gradientEnabled && (
           <div className="space-y-2">
@@ -694,7 +694,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
                 const grantable = isOwner || myGrantablePerms?.has(p.id);
                 return (
                   <label key={p.id} className={`flex items-center gap-2 text-sm ${grantable ? "cursor-pointer" : "opacity-40 cursor-not-allowed"}`}>
-                    <input type="checkbox" checked={permissions.includes(p.id)} disabled={!grantable} onChange={() => togglePerm(p.id)} />
+                    <input type="checkbox" className="checkbox-custom" checked={permissions.includes(p.id)} disabled={!grantable} onChange={() => togglePerm(p.id)} />
                     {p.label}
                   </label>
                 );

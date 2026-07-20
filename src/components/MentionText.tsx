@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import useSWR from "swr";
-import { tokenizeContent, parseInviteCode } from "@/lib/mentions";
+import { tokenizeContent, parseInviteCode, SPECIAL_MENTIONS } from "@/lib/mentions";
 import ServerInviteEmbed from "./ServerInviteEmbed";
 import LinkChip from "./LinkChip";
 
@@ -27,6 +27,13 @@ export default function MentionText({ content }: { content: string }) {
       <span className="whitespace-pre-wrap break-words">
         {tokens.map((t, i) => {
           if (t.type === "mention") {
+            if (SPECIAL_MENTIONS.has(t.value.toLowerCase())) {
+              return (
+                <span key={i} className="mention-special-chip">
+                  @{t.value}
+                </span>
+              );
+            }
             return (
               <Link key={i} href={`/profile/${t.value}`} className="accent hover:underline font-medium">
                 @{t.value}

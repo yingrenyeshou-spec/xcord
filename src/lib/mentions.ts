@@ -1,7 +1,12 @@
+// @everyone や @here のような特殊メンション(実ユーザーではないので通知対象のユーザー検索から除外する)
+export const SPECIAL_MENTIONS = new Set(["everyone", "here"]);
+
 // @username 形式のメンションを抽出するユーティリティ
 export function extractMentions(content: string): string[] {
   const matches = content.match(/@([a-zA-Z0-9_]{3,20})/g) || [];
-  const usernames = matches.map((m) => m.slice(1).toLowerCase());
+  const usernames = matches
+    .map((m) => m.slice(1).toLowerCase())
+    .filter((name) => !SPECIAL_MENTIONS.has(name));
   return Array.from(new Set(usernames));
 }
 
