@@ -1,24 +1,86 @@
 "use client";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import EmojiPicker from "./EmojiPicker";
+import { timeAgo } from "@/lib/utils";
+import UserBadge from "./UserBadge";
 
 export interface ReactionItem { emoji: string; count: number; reacted: boolean; }
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const CUSTOM_EMOJI_RE = /^:([a-zA-Z0-9_]+):$/;
 
-export default function ReactionBar({ 
-  reactions, 
+// 「誰がリアクションしたか」チップ: ホバー/タップで詳細ポップオーバーを出す。
+function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId }: { emoji: string; postId?: string; channelMessageId?: string; dmMessageId?: string }) {
+  const [open, setOpen] = useState(false);
+  let url = "";
+  if (postId) url = `/api/posts/${postId}/reactions?emoji=${encodeURIComponent(emoji)}`;
+  else if (channelMessageId) url = `/api/channels/messages/${channelMessageId}/reactions?emoji=${encodeURIComponent(emoji)}`;
+  else if (dmMessageId) url = `/api/dm/messages/${dmMessageId}/reactions?emoji=${encodeURIComponent(emoji)}`;
+  const { data, isLoading } = useSWR(open ? url : null, fetcher);
+
+  return (
+    <span
+      className="relative inline-block"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen((v) => !v); }}
+    >
+      {open && (
+        <span
+          className="reaction-detail-popover absolute bottom-full left-1/2 -translate-x-1/2 mb-2 bg-secondary border border-app rounded-xl shadow-xl px-3 py-2 text-xs min-w-[180px] z-50 text-primary"
+          data-no-thread-link
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="font-bold mb-1.5 flex items-center gap-1.5">
+            <span className="text-base leading-none">{emoji}</span>
+            <span className="text-muted">{data?.users?.length ?? isLoading ? "読み込み中..." : ""}</span>
+          </div>
+          <div className="space-y-1 max-h-48 overflow-y-auto">
+            {(data?.users || []).slice(0, 12).map((u: any) => (
+              <div key={u.id} className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-full bg-tertiary flex items-center justify-center text-[10px] font-bold overflow-hidden">
+                  {u.avatarUrl ? <img src={u.avatarUrl} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0]}
+                </span>
+                <div className="flex-1 min-w-0 truncate">
+                  <div className="font-medium inline-flex items-center gap-1">
+                    {u.displayName}
+                    <UserBadge isPrivate={u.isPrivate} isVerified={u.isVerified} isAdmin={u.isAdmin} size={11} />
+                  </div>
+                  <div className="text-[10px] text-muted">@{u.username}</div>
+                </div>
+                {u.reactedAt && <span className="text-[10px] text-muted">{timeAgo(u.reactedAt)}</span>}
+              </div>
+            ))}
+            {(data?.users || []).length === 0 && !isLoading && (
+              <div className="text-muted text-[11px] text-center py-1">まだ誰もリアクションしていません</div>
+            )}
+            {(data?.users || []).length > 12 && (
+              <div className="text-muted text-[10px] text-center pt-1">他 {(data.users.length - 12)} 人</div>
+            )}
+          </div>
+        </span>
+      )}
+    </span>
+  );
+}
+
+export default function ReactionBar({
+  reactions,
   onToggle,
   showAddButton = true,
   addButtonHoverOnly = false,
-}: { 
-  reactions: ReactionItem[]; 
+  postId,
+  channelMessageId,
+  dmMessageId,
+}: {
+  reactions: ReactionItem[];
   onToggle: (emoji: string) => void;
   showAddButton?: boolean;
-  // trueの場合、追加ボタンは常時表示せず、メッセージ行(親の.group)にカーソルを
-  // 合わせたときだけメッセージの下に表示する
   addButtonHoverOnly?: boolean;
+  postId?: string;
+  channelMessageId?: string;
+  dmMessageId?: string;
 }) {
   const hasCustom = reactions.some((r) => CUSTOM_EMOJI_RE.test(r.emoji));
   const { data: serverEmojis } = useSWR(hasCustom ? "/api/emojis" : null, fetcher);
@@ -30,16 +92,20 @@ export default function ReactionBar({
         const customMatch = r.emoji.match(CUSTOM_EMOJI_RE);
         const customUrl = customMatch ? emojiMap.get(customMatch[1]) : undefined;
         return (
-          <button key={r.emoji} onClick={() => onToggle(r.emoji)}
-            className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-all press-scale
-              ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
-            {customUrl ? (
-              <img src={customUrl} alt={r.emoji} title={r.emoji} className="w-5 h-5 object-contain inline-block" />
-            ) : (
-              <span className="text-base leading-none">{r.emoji}</span>
-            )}
-            <span key={r.count} className="count-bump text-muted">{r.count}</span>
-          </button>
+          <span key={r.emoji} className="inline-flex items-center">
+            <button onClick={() => onToggle(r.emoji)}
+              className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-all press-scale
+                ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+              {customUrl ? (
+                <img src={customUrl} alt={r.emoji} title={r.emoji} className="emoji-btn-img" />
+              ) : (
+                <span className="text-base leading-none">{r.emoji}</span>
+              )}
+              <span key={r.count} className="count-bump text-muted">{r.count}</span>
+            </button>
+            {/* 「誰がリアクションしたか」ホバーポップオーバー */}
+            <ReactionDetails emoji={r.emoji} postId={postId} channelMessageId={channelMessageId} dmMessageId={dmMessageId} />
+          </span>
         );
       })}
       {showAddButton && (
