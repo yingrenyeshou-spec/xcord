@@ -39,7 +39,7 @@ export async function PATCH(req: Request, { params }: { params: { userId: string
   const otherId = params.userId;
 
   const record = await prisma.dMCallLog.findFirst({
-    where: { callId, OR: [{ fromId: meId, toId: otherId }, { fromId: otherId, toId: meId }] },
+    where: { id: callId, OR: [{ fromId: meId, toId: otherId }, { fromId: otherId, toId: meId }] },
   });
   if (!record) return NextResponse.json({ ok: false, notFound: true });
 

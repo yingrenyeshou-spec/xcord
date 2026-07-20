@@ -141,7 +141,6 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   return (
     <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100]">
       <div className="relative w-full max-w-4xl aspect-video bg-black rounded-lg overflow-hidden mx-4">
-        {remotePeers[0]?.connected ? null : null}
         {/* 接続確立後は通話時間カウンターを表示 (リクエスト: 「どのくらい電話したか」) */}
         {connected && (
           <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2">
