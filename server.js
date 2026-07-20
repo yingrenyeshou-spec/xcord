@@ -254,12 +254,30 @@ app.prepare().then(() => {
       ids.forEach((channelId) => socket.leave(`voice-list:${channelId}`));
     });
 
-    socket.on("voice:join", ({ channelId, userId, name, video }) => {
+    socket.on("voice:join", ({ channelId, userId, name, video, displayName, avatarUrl }) => {
       socket.join(`voice:${channelId}`);
       socket.data.voiceChannelId = channelId;
       if (!voiceRooms.has(channelId)) voiceRooms.set(channelId, new Map());
-      voiceRooms.get(channelId).set(socket.id, { socketId: socket.id, userId, name, video: !!video, audio: true, screenSharing: false });
-      socket.to(`voice:${channelId}`).emit("voice:peer-joined", { socketId: socket.id, userId, name, video: !!video, audio: true, screenSharing: false });
+      voiceRooms.get(channelId).set(socket.id, {
+        socketId: socket.id,
+        userId,
+        name,
+        displayName: typeof displayName === "string" && displayName.trim() ? displayName : name,
+        avatarUrl: typeof avatarUrl === "string" ? avatarUrl : null,
+        video: !!video,
+        audio: true,
+        screenSharing: false,
+      });
+      socket.to(`voice:${channelId}`).emit("voice:peer-joined", {
+        socketId: socket.id,
+        userId,
+        name,
+        displayName: typeof displayName === "string" && displayName.trim() ? displayName : name,
+        avatarUrl: typeof avatarUrl === "string" ? avatarUrl : null,
+        video: !!video,
+        audio: true,
+        screenSharing: false,
+      });
       broadcastVoiceState(channelId);
     });
     socket.on("voice:signal", ({ channelId, targetSocketId, signal, userId }) => {
@@ -276,8 +294,29 @@ app.prepare().then(() => {
       const room = voiceRooms.get(channelId);
       if (room?.has(socket.id)) {
         room.get(socket.id).audio = !!audio;
+        // ミュート / 解除をクライアントへ即時反映(発言中リングを手放す等の判断に使う)
+        io.to(`voice:${channelId}`).emit("voice:audio-changed", {
+          socketId: socket.id,
+          userId: room.get(socket.id).userId,
+          audio: !!audio,
+        });
         broadcastVoiceState(channelId);
       }
+    });
+    // 各クライアントがローカルで計測したマイクレベルを ~10fps で受け取り、
+    // 同じチャンネルの全クライアントへ転送する。
+    // 配信先で「喋っている人だけ枠を緑に光らせる」のトリガーとして使う。
+    socket.on("voice:audio-level", ({ channelId, level }) => {
+      const clamped = Math.min(1, Math.max(0, Number(level) || 0));
+      const room = voiceRooms.get(channelId);
+      if (!room?.has(socket.id)) return;
+      const participant = room.get(socket.id);
+      if (participant.audio === false) return; // ミュート中は喋っていても反映しない
+      io.to(`voice:${channelId}`).emit("voice:audio-level", {
+        socketId: socket.id,
+        userId: participant.userId,
+        level: clamped,
+      });
     });
     socket.on("voice:toggle-screenshare", ({ channelId, screenSharing }) => {
       const room = voiceRooms.get(channelId);

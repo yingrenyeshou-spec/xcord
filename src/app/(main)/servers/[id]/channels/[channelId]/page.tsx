@@ -83,6 +83,7 @@ export default function ChannelPage() {
   // ボイスチャンネル欄下の参加者リストに「自分」が含まれない問題への対策。
   // socket側のルーム再構築タイミングによっては自分の分の voice:state が
   // 一時的に欠けることがあるため、現在接続中チャンネルには自分自身を必ずマージする。
+  const { data: meData } = useSWR(session?.user ? "/api/me" : null, fetcher);
   const { joined: voiceJoined, channelId: activeVoiceChannelId, audioEnabled: voiceAudioEnabled, screenSharing: voiceScreenSharing } = useVoiceCall();
   const voiceParticipantsByChannelWithSelf: Record<string, any[]> = { ...voiceParticipantsByChannel };
   if (voiceJoined && activeVoiceChannelId) {
@@ -91,7 +92,17 @@ export default function ChannelPage() {
     if (!hasSelf) {
       voiceParticipantsByChannelWithSelf[activeVoiceChannelId] = [
         ...list,
-        { socketId: "self", userId: meId, name: meName, video: false, audio: voiceAudioEnabled, screenSharing: voiceScreenSharing },
+        {
+          socketId: "self",
+          userId: meId,
+          name: meName,
+          displayName: meData?.displayName || meName,
+          avatarUrl: meData?.avatarUrl || null,
+          video: false,
+          audio: voiceAudioEnabled,
+          screenSharing: voiceScreenSharing,
+          speakingLevel: 0,
+        },
       ];
     }
   }
@@ -285,7 +296,7 @@ export default function ChannelPage() {
 
       {/* メイン */}
       {isVoice ? (
-        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} />
+        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} />
       ) : (
         <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
@@ -566,11 +577,27 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
       {voice && voiceParticipants.length > 0 && (
         <div className="mt-0.5 mb-1 space-y-0.5">
           {voiceParticipants.map((participant: any) => (
-            <div key={participant.socketId} className="voice-participant-row">
-              <div className="w-5 h-5 rounded-full accent-bg flex items-center justify-center text-[10px] font-bold text-white shrink-0">
-                {participant.name?.[0]?.toUpperCase() || "?"}
+            <div
+              key={participant.socketId}
+              className={`voice-participant-row ${(participant.speakingLevel || 0) > 0 ? "is-speaking" : ""}`}
+              style={participant.speakingLevel ? ({
+                // 「喋っている量」だけ強度を上げる。緑は Discord の speaking accent と統一。
+                "--speaking-ring": participant.speakingLevel,
+              } as React.CSSProperties) : undefined}
+            >
+              <div
+                className={`w-7 h-7 rounded-full accent-bg flex items-center justify-center text-[11px] font-bold text-white shrink-0 overflow-hidden voice-avatar ${(participant.speakingLevel || 0) > 0 ? "is-speaking" : ""}`}
+                style={participant.speakingLevel ? ({
+                  "--speaking-level": participant.speakingLevel,
+                } as React.CSSProperties) : undefined}
+              >
+                {participant.avatarUrl ? (
+                  <img src={participant.avatarUrl} className="w-full h-full object-cover" alt="" />
+                ) : (
+                  participant.displayName?.[0]?.toUpperCase() || participant.name?.[0]?.toUpperCase() || "?"
+                )}
               </div>
-              <span className="truncate min-w-0 flex-1">{participant.name || "参加者"}</span>
+              <span className="truncate min-w-0 flex-1">{participant.displayName || participant.name || "参加者"}</span>
               {participant.screenSharing && <ScreenShare size={11} className="text-emerald-400 shrink-0" />}
               {participant.audio === false && <MicOff size={11} className="text-red-400 shrink-0" />}
             </div>
@@ -1314,7 +1341,7 @@ function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => 
   );
 }
 
-function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, setShowChannels }: any) {
+function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels }: any) {
   const {
     joined, channelId: activeChannelId, localStream, peers,
     videoEnabled, audioEnabled, screenSharing, deafened,
@@ -1329,7 +1356,16 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, set
 
   // ページを離れても(ホームやDMなどに移動しても)接続は維持される。切断はユーザーが明示的に行うまで継続。
 
-  const handleJoin = (video: boolean) => join({ channelId, channelName, serverId }, meId, meName, video);
+  const handleJoin = (video: boolean) => join(
+    { channelId, channelName, serverId },
+    meId,
+    meName,
+    video,
+    {
+      displayName: meDisplayName || meName,
+      avatarUrl: meAvatarUrl || undefined,
+    }
+  );
 
   return (
     <section className="flex-1 flex flex-col bg-primary">
@@ -1410,8 +1446,10 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, set
 
 function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  useEffect(() => { if (videoRef.current && peer.stream) videoRef.current.srcObject = peer.stream; }, [peer.stream]);
+  const level = Math.min(1, Math.max(0, peer.speakingLevel || 0));
   const showVideo = peer.video && peer.stream;
+  const ringAlpha = level > 0 ? Math.min(0.95, 0.45 + level * 1.4) : 0;
+  const ringThickness = 2 + level * 3;
   return (
     <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
       {/* 音声のみの相手でも音が聞こえるよう、video要素は常にマウントしたまま
@@ -1425,10 +1463,23 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
         style={{ display: showVideo ? "block" : "none" }}
       />
       {!showVideo && (
-        <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold">{peer.name?.[0]?.toUpperCase()}</div>
+        <div
+          className={`w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold relative voice-avatar-in-tile ${level > 0 ? "is-speaking" : ""}`}
+          style={level > 0 ? ({
+            "--speaking-level": level,
+            boxShadow: `0 0 0 ${ringThickness}px rgba(35,165,90,${ringAlpha}), 0 0 ${12 + level * 22}px rgba(35,165,90,${ringAlpha * 0.6})`,
+          } as React.CSSProperties) : undefined}
+        >
+          {peer.avatarUrl ? (
+            <img src={peer.avatarUrl} className="w-full h-full object-cover rounded-full" alt="" />
+          ) : (
+            (peer.displayName?.[0] || peer.name?.[0] || "?").toUpperCase()
+          )}
+        </div>
       )}
       <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
-        {peer.screenSharing && <ScreenShare size={11} />} {peer.name}
+        {peer.screenSharing && <ScreenShare size={11} />} {peer.displayName || peer.name}
+        {level > 0 && <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-label="発言中" />}
       </span>
       {peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
     </div>

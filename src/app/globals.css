@@ -812,6 +812,26 @@ html[data-ui-mode="x"] .profile-tabs {
   transition: background-color .1s ease, color .1s ease;
 }
 .voice-participant-row:hover { background: rgba(255,255,255,.04); color: var(--text-primary); }
+.voice-participant-row.is-speaking { color: var(--text-primary); }
+
+/* ボイス参加者のアバターが喋っている時だけ緑の発光リングをまとう。
+   強度(--speaking-level: 0..1)はクライアント側で毎フレーム更新される。*/
+.voice-avatar {
+  position: relative;
+  transition: box-shadow .12s ease;
+}
+.voice-avatar.is-speaking {
+  box-shadow:
+    0 0 0 calc(2px + var(--speaking-level, 0) * 2px) rgba(35,165,90, calc(0.55 + var(--speaking-level, 0) * 0.4)),
+    0 0 calc(6px + var(--speaking-level, 0) * 10px) rgba(35,165,90, calc(0.35 + var(--speaking-level, 0) * 0.5));
+}
+.voice-avatar-in-tile.is-speaking {
+  animation: voiceSpeakingPulse .9s ease-in-out infinite;
+}
+@keyframes voiceSpeakingPulse {
+  0%, 100% { filter: brightness(1); }
+  50%      { filter: brightness(1.1); }
+}
 
 /* =========================================================
    Discord風メンバーリスト

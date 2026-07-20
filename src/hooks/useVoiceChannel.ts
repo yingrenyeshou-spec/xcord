@@ -12,9 +12,15 @@ export interface VoicePeer {
   socketId: string;
   userId: string;
   name: string;
+  /** サーバ側に渡される表示名(プロフィール表示名)。無ければ username にフォールバック */
+  displayName?: string | null;
+  /** アバター画像の URL。ヘッダで許可されたホスト(Next.js images.remotePatterns=https://**)であればそのまま表示 */
+  avatarUrl?: string | null;
   video: boolean;
   audio?: boolean;
   screenSharing?: boolean;
+  /** 0..1 のクライアント計測レベル。直近の声量でアバター枠の発光強度を上げる */
+  speakingLevel?: number;
   stream?: MediaStream;
 }
 
@@ -58,7 +64,13 @@ export function useVoiceChannel() {
     return pc;
   }, []);
 
-  const join = useCallback(async (channelId: string, userId: string, name: string, video: boolean) => {
+  const join = useCallback(async (
+    channelId: string,
+    userId: string,
+    name: string,
+    video: boolean,
+    extras?: { displayName?: string; avatarUrl?: string }
+  ) => {
     channelIdRef.current = channelId;
     userIdRef.current = userId;
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
@@ -68,7 +80,14 @@ export function useVoiceChannel() {
     setJoined(true);
 
     const s = getSocket();
-    s.emit("voice:join", { channelId, userId, name, video });
+    s.emit("voice:join", {
+      channelId,
+      userId,
+      name,
+      video,
+      displayName: extras?.displayName,
+      avatarUrl: extras?.avatarUrl,
+    });
 
     const onVoiceState = ({ channelId: cid, participants }: any) => {
       if (cid !== channelId) return;
@@ -78,9 +97,15 @@ export function useVoiceChannel() {
           .filter((p: any) => p.socketId !== selfSocketId)
           .map((p: any) => {
             const existing = prev.find((e) => e.socketId === p.socketId);
-            return { ...p, stream: existing?.stream };
+            return { ...p, speakingLevel: existing?.speakingLevel ?? 0, stream: existing?.stream };
           });
       });
+    };
+    const onAudioChanged = ({ socketId, audio }: any) => {
+      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, audio: !!audio, speakingLevel: audio ? p.speakingLevel : 0 } : p)));
+    };
+    const onAudioLevel = ({ socketId, level }: any) => {
+      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, speakingLevel: Math.min(1, Math.max(0, Number(level) || 0)) } : p)));
     };
     const onPeerJoined = async ({ socketId, userId: peerUserId }: any) => {
       const pc = createPC(socketId, channelId, stream, userId);
@@ -107,6 +132,7 @@ export function useVoiceChannel() {
       pcsRef.current.delete(socketId);
       setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
     };
+
     voiceStateHandlerRef.current = onVoiceState;
     peerJoinedHandlerRef.current = onPeerJoined;
     signalHandlerRef.current = onSignal;
@@ -115,6 +141,8 @@ export function useVoiceChannel() {
     s.on("voice:peer-joined", onPeerJoined);
     s.on("voice:signal", onSignal);
     s.on("voice:peer-left", onPeerLeft);
+    s.on("voice:audio-changed", onAudioChanged);
+    s.on("voice:audio-level", onAudioLevel);
   }, [createPC]);
 
   const leave = useCallback(() => {
@@ -124,6 +152,8 @@ export function useVoiceChannel() {
     if (peerJoinedHandlerRef.current) s.off("voice:peer-joined", peerJoinedHandlerRef.current);
     if (signalHandlerRef.current) s.off("voice:signal", signalHandlerRef.current);
     if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
+    s.off("voice:audio-changed");
+    s.off("voice:audio-level");
     localStream?.getTracks().forEach((t) => t.stop());
     screenTrackRef.current?.stop();
     screenTrackRef.current = null;

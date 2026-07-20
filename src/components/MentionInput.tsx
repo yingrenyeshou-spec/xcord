@@ -9,6 +9,11 @@ type Suggestion = {
   username: string;
   displayName: string;
   avatarUrl?: string | null;
+  /** Discord の @everyone / @here のような特殊メンション。
+   *  実ユーザーが居るわけではないので、選択してもプロフィールなどは開かず、
+   *  投稿にテキストとして挿入されるだけ。MentionText 側でチップ表示に切替わる。 */
+  isSpecial?: boolean;
+  description?: string;
 };
 
 type EmojiSuggestion = {
@@ -34,6 +39,26 @@ const emojiFetcher = (url: string) => fetch(url).then((r) => r.json());
 
 // 候補一覧のだいたいの最大高さ(上下どちらに開くか判定するための見積もり値)
 const DROPDOWN_HEIGHT_ESTIMATE = 320;
+
+// @everyone / @here はどのサーバーでも意味は同じなので、静的な候補として
+// 常に候補の先頭に並べておく。クリックで実ユーザー検索に行くことはなく、
+// 投稿欄には "@everyone " のテキストとしてそのまま挿入される。
+const SPECIAL_SUGGESTIONS: Suggestion[] = [
+  {
+    id: "_everyone",
+    username: "everyone",
+    displayName: "everyone",
+    isSpecial: true,
+    description: "チャンネルに参加している全員に通知",
+  },
+  {
+    id: "_here",
+    username: "here",
+    displayName: "here",
+    isSpecial: true,
+    description: "オンラインの参加者に通知",
+  },
+];
 
 function detectMention(text: string, cursor: number) {
   const before = text.slice(0, cursor);
@@ -96,7 +121,7 @@ export default function MentionInput({
   const [results, setResults] = useState<Suggestion[]>([]);
   const [loading, setLoading] = useState(false);
   const [highlight, setHighlight] = useState(0);
-  // 候補一覧を入力欄の上/下どちらに開くか。デフォルトは上(SNS投稿欄など多くの場面でその方が自然)だが、
+  // 候補一覧を入力欄の上/下どちらに開くか。デフォルトは上(SNS投稿欄など多くの場面で自然)だが、
   // 投稿欄が画面上部にあるなど上に十分な余白が無い場合は下に開く。
   const [dropUp, setDropUp] = useState(true);
 
@@ -185,7 +210,13 @@ export default function MentionInput({
         });
         if (!response.ok) throw new Error("ユーザー検索に失敗しました");
         const data = await response.json();
-        setResults(Array.isArray(data) ? data.slice(0, 6) : []);
+        // 念のため: 検索 API が @everyone / @here を実ユーザーとして返してきた場合でも、
+        // サーバー側でプロフィールを開こうとしてエラーになるのを防ぐため、ここで除外する。
+        const lower = (s: string) => s.toLowerCase();
+        const safe = (Array.isArray(data) ? data : []).filter(
+          (u: any) => !["everyone", "here"].includes(lower(u?.username))
+        );
+        setResults(safe.slice(0, 6));
       } catch (error) {
         if (!(error instanceof DOMException && error.name === "AbortError")) {
           setResults([]);
@@ -208,6 +239,15 @@ export default function MentionInput({
     return allEmojis.filter((e) => e.name.toLowerCase().startsWith(q)).slice(0, 8);
   }, [mode, query, allEmojis]);
 
+  // @everyone / @here のように「実ユーザーが居ない特殊メンション」は、ユーザーが
+  // @ を打った瞬間に候補の先頭に並べておく。query が空のうちも両方表示する。
+  // ユーザーが更に文字を入力した場合(username.startsWith)で前方一致に絞り込む。
+  const specialResults = useMemo<Suggestion[]>(() => {
+    if (mode !== "mention" || query === null) return [];
+    const q = query.toLowerCase();
+    return SPECIAL_SUGGESTIONS.filter((s) => s.username.startsWith(q));
+  }, [mode, query]);
+
   // /コマンド 候補: ローカルの一覧を前方一致フィルタするだけ
   const commandResults = useMemo(() => {
     if (mode !== "command" || query === null) return [];
@@ -215,65 +255,54 @@ export default function MentionInput({
     return CHAT_COMMANDS.filter((c) => c.command.slice(1).toLowerCase().startsWith(q)).slice(0, 7);
   }, [mode, query]);
 
-  const selectUser = (user: Suggestion) => {
+  // クリックされた候補に合わせて、本文中のトリガーを置換する共通処理。
+  // 特殊メンションはユーザープロフィールを持たないのでinsertUserと同じく
+  // テキスト挿入で完結する(selectUserProfile のような分岐を増やさないことで、
+  // 将来の実装時にエラーの起きやすい分岐を持越しにくい設計にしている)。
+  const replaceTriggerWithText = (inserted: string) => {
     if (triggerStart < 0) return;
-
     const input = inputRef.current;
     const cursor = input?.selectionStart ?? value.length;
     const before = value.slice(0, triggerStart);
     const after = value.slice(cursor);
-    const inserted = `@${user.username} `;
     onChange(`${before}${inserted}${after}`);
     closeDropdown();
-
     requestAnimationFrame(() => {
       const position = before.length + inserted.length;
       input?.focus();
       input?.setSelectionRange(position, position);
     });
+  };
+
+  const selectUser = (user: Suggestion) => {
+    // 実ユーザー / 特殊メンションどちらも "@username " のテキスト挿入で完了する。
+    // 特殊メンションは MentionText 側で mention-special-chip(リンク無し)として描画されるので、
+    // 誤ってプロフィールページを開こうとしてエラーになる事故が起きない。
+    replaceTriggerWithText(`@${user.username} `);
   };
 
   const selectEmoji = (emoji: EmojiSuggestion) => {
-    if (triggerStart < 0) return;
-
-    const input = inputRef.current;
-    const cursor = input?.selectionStart ?? value.length;
-    const before = value.slice(0, triggerStart);
-    const after = value.slice(cursor);
-    const inserted = `:${emoji.name}: `;
-    onChange(`${before}${inserted}${after}`);
-    closeDropdown();
-
-    requestAnimationFrame(() => {
-      const position = before.length + inserted.length;
-      input?.focus();
-      input?.setSelectionRange(position, position);
-    });
+    replaceTriggerWithText(`:${emoji.name}: `);
   };
 
   const selectCommand = (cmd: ChatCommandMeta) => {
-    if (triggerStart < 0) return;
-
-    const input = inputRef.current;
-    const cursor = input?.selectionStart ?? value.length;
-    const before = value.slice(0, triggerStart);
-    const after = value.slice(cursor);
-    const inserted = `${cmd.command} `;
-    onChange(`${before}${inserted}${after}`);
-    closeDropdown();
-
-    requestAnimationFrame(() => {
-      const position = before.length + inserted.length;
-      input?.focus();
-      input?.setSelectionRange(position, position);
-    });
+    replaceTriggerWithText(`${cmd.command} `);
   };
 
-  const mentionOpen = mode === "mention" && query !== null && query.length > 0 && (loading || results.length > 0);
+  // 候補リスト全体を構築(特殊メンション → 実ユーザー の順)。
+  // これを使って open 判定も行うので、特殊メンションのみが候補でも
+  // ドロップダウンは表示される(ユーザーが @ を打った瞬間に候補を出したい)。
+  const mergedMentions = useMemo(() => [...specialResults, ...results], [specialResults, results]);
+
+  const mentionOpen = mode === "mention" && query !== null && (loading || mergedMentions.length > 0);
   const emojiOpen = mode === "emoji" && query !== null && emojiResults.length > 0;
   const commandOpen = mode === "command" && query !== null && commandResults.length > 0;
   const open = mentionOpen || emojiOpen || commandOpen;
-  const activeCount = mentionOpen ? results.length : emojiOpen ? emojiResults.length : commandResults.length;
+  const activeCount = mentionOpen ? mergedMentions.length : emojiOpen ? emojiResults.length : commandResults.length;
+
+  // グローバル index でハイライトを制御するための先頭オフセット
+  const mentionSpecialCount = mentionOpen ? specialResults.length : 0;
+  const mentionUserOffset = mentionSpecialCount;
 
   // 候補一覧を入力欄の上/下どちらに開くか判定する。
   // ツイート投稿欄のように画面上部にあり上の余白が足りない場合は下に開く。
@@ -310,7 +339,10 @@ export default function MentionInput({
       }
       if ((event.key === "Enter" || event.key === "Tab") && activeCount > 0) {
         event.preventDefault();
-        if (mentionOpen) selectUser(results[highlight]);
+        if (mentionOpen) {
+          const target = mergedMentions[highlight];
+          if (target) selectUser(target);
+        }
         else if (emojiOpen) selectEmoji(emojiResults[highlight]);
         else selectCommand(commandResults[highlight]);
         return;
@@ -362,7 +394,7 @@ export default function MentionInput({
     "aria-activedescendant":
       open
         ? mentionOpen
-          ? (results[highlight] ? `${listboxId}-${results[highlight].id}` : undefined)
+          ? (mergedMentions[highlight] ? `${listboxId}-${mergedMentions[highlight].id}` : undefined)
           : emojiOpen
           ? (emojiResults[highlight] ? `${listboxId}-${emojiResults[highlight].id}` : undefined)
           : (commandResults[highlight] ? `${listboxId}-${commandResults[highlight].command}` : undefined)
@@ -382,12 +414,13 @@ export default function MentionInput({
         <div
           id={listboxId}
           role="listbox"
-          className={`absolute ${dropdownPositionClass} left-0 w-72 max-w-[90vw] bg-secondary border border-app rounded-lg shadow-xl overflow-hidden z-50`}
+          className={`absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] bg-secondary border border-app rounded-lg shadow-xl overflow-hidden z-50`}
         >
-          {loading && results.length === 0 && (
-            <div className="px-3 py-2 text-xs text-muted">検索中...</div>
-          )}
-          {results.map((user, index) => (
+          {/* 特殊メンション(@everyone / @here)を上に固定表示。
+              ここにある項目はサーバ上に実ユーザーが居るわけではないので、
+              クリックしてもプロフィール遷移は発生せず、テキスト挿入のみ。
+              MentionText 側で mention-special-chip(非リンク)として描画される。 */}
+          {specialResults.map((user, index) => (
             <button
               id={`${listboxId}-${user.id}`}
               key={user.id}
@@ -399,23 +432,60 @@ export default function MentionInput({
                 selectUser(user);
               }}
               onMouseEnter={() => setHighlight(index)}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
+              className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm transition-colors border-b border-app/60 ${
                 index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
               }`}
             >
-              <div className="w-6 h-6 rounded-full accent-bg flex items-center justify-center text-white text-[10px] font-bold shrink-0 overflow-hidden">
-                {user.avatarUrl ? (
-                  <img src={user.avatarUrl} className="w-full h-full object-cover" alt="" />
-                ) : (
-                  user.displayName?.[0]
+              <span
+                aria-hidden
+                className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 bg-tertiary"
+                title="特殊メンション"
+              >
+                📣
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium leading-tight">@{user.displayName}</div>
+                {user.description && (
+                  <div className="truncate text-[11px] text-muted leading-tight">{user.description}</div>
                 )}
-              </div>
-              <div className="min-w-0">
-                <div className="truncate font-medium leading-tight">{user.displayName}</div>
-                <div className="truncate text-xs text-muted leading-tight">@{user.username}</div>
               </div>
             </button>
           ))}
+          {loading && results.length === 0 && specialResults.length === 0 && (
+            <div className="px-3 py-2 text-xs text-muted">検索中...</div>
+          )}
+          {results.map((user, offset) => {
+            const index = mentionUserOffset + offset;
+            return (
+              <button
+                id={`${listboxId}-${user.id}`}
+                key={user.id}
+                type="button"
+                role="option"
+                aria-selected={index === highlight}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  selectUser(user);
+                }}
+                onMouseEnter={() => setHighlight(index)}
+                className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
+                  index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
+                }`}
+              >
+                <div className="w-6 h-6 rounded-full accent-bg flex items-center justify-center text-white text-[10px] font-bold shrink-0 overflow-hidden">
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} className="w-full h-full object-cover" alt="" />
+                  ) : (
+                    user.displayName?.[0]
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate font-medium leading-tight">{user.displayName}</div>
+                  <div className="truncate text-xs text-muted leading-tight">@{user.username}</div>
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
       {emojiOpen && (

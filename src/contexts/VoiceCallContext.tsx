@@ -19,7 +19,13 @@ interface VoiceCallContextValue {
   channelId: string | null;
   channelName: string | null;
   serverId: string | null;
-  join: (target: VoiceCallTarget, userId: string, name: string, video: boolean) => Promise<void>;
+  join: (
+    target: VoiceCallTarget,
+    userId: string,
+    name: string,
+    video: boolean,
+    extras?: { displayName?: string; avatarUrl?: string }
+  ) => Promise<void>;
   leave: () => void;
   toggleVideo: () => void;
   toggleAudio: () => void;
@@ -38,7 +44,13 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   // ミュート解除復元用: 「スピーカーをミュート」を押した時点でマイクがONだったかを覚えておく
   const micWasOnBeforeDeafenRef = useRef(false);
 
-  const join = useCallback(async (nextTarget: VoiceCallTarget, userId: string, name: string, video: boolean) => {
+  const join = useCallback(async (
+    nextTarget: VoiceCallTarget,
+    userId: string,
+    name: string,
+    video: boolean,
+    extras?: { displayName?: string; avatarUrl?: string }
+  ) => {
     // 既に別のボイスチャンネルに参加中の場合は、そちらを離脱してから新しいチャンネルに参加する
     if (voice.joined && targetRef.current && targetRef.current.channelId !== nextTarget.channelId) {
       voice.leave();
@@ -46,7 +58,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     targetRef.current = nextTarget;
     setTarget(nextTarget);
     setDeafened(false);
-    await voice.join(nextTarget.channelId, userId, name, video);
+    await voice.join(nextTarget.channelId, userId, name, video, extras);
   }, [voice]);
 
   const leave = useCallback(() => {
