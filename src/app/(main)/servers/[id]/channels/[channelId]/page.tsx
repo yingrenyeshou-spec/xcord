@@ -223,7 +223,7 @@ export default function ChannelPage() {
   return (
     <div className="flex-1 flex overflow-hidden">
       {/* チャンネルリスト */}
-      <aside className={`fixed inset-y-0 left-0 z-40 w-[88vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
+      <aside className={`fixed inset-y-0 left-[72px] z-40 w-[calc(88vw-72px)] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
         <div
           className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""} ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}

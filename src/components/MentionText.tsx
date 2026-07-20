@@ -62,7 +62,7 @@ export default function MentionText({ content }: { content: string }) {
               return (
                 <img key={i} src={emojiData.url} alt={`:${t.value}:`} 
                   title={`:${t.value}:${emojiData.serverName ? ` (${emojiData.serverName})` : ""}`}
-                  className="inline-block w-6 h-6 align-text-bottom object-contain" />
+                  className="inline-block w-8 h-8 align-text-bottom object-contain" />
               );
             }
             return <span key={i}>:{t.value}:</span>;

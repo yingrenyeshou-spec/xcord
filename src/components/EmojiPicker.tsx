@@ -49,7 +49,7 @@ export default function EmojiPicker({ onSelect }: { onSelect: (emoji: string) =>
                     onClick={() => { onSelect(`:${e.name}:`); setOpen(false); }}
                     className="hover:bg-tertiary rounded p-1 transition-colors press-scale"
                     title={`${e.name} (${e.server?.name || "不明なサーバー"})`}>
-                    <img src={e.imageUrl} className="w-6 h-6 object-contain" alt={e.name} />
+                    <img src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
                   </button>
                 ))}
               </div>

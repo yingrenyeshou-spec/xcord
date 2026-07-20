@@ -80,7 +80,6 @@ export function buildVisibilityWhere({
   const closeArr = Array.from(closeFriendOwnerIds);
   const OR: any[] = [
     { visibility: "public" },
-    { visibility: null }, // 旧レコード互換
   ];
   if (meId) {
     OR.push({ authorId: meId }); // 自分の投稿は self も含めて全部見える
