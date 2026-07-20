@@ -22,6 +22,8 @@ export async function GET(_: Request, { params }: { params: { username: string }
       isPrivate: true,
       isVerified: true,
       isAdmin: true,
+      avatarDecoration: true,
+      badges: true,
       _count: { select: { posts: true, followers: true, following: true } },
     },
   });

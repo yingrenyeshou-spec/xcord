@@ -6,6 +6,9 @@ import { signIn } from "next-auth/react";
 import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, ImageIcon, EyeOff, Upload, AtSign, BellRing } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
+import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
+import { BADGE_ICONS } from "@/components/badgeIcons";
+import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount } from "@/lib/savedAccounts";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -20,9 +23,9 @@ const THEMES = [
 ];
 
 const UI_MODES = [
-  { id: "discord", name: "サーバーモード", desc: "サーバー/チャンネル中心。サイドバーとボイスチャットを重視したレイアウト", icon: MessageSquare },
+  { id: "discord", name: "Discordモード(推奨)", desc: "Discordに最も近い、サーバー・チャンネル・ボイス中心の没入レイアウト", icon: MessageSquare },
   { id: "x", name: "Xモード", desc: "Xに近いタイムライン体験。丸みや余白もX寄りに調整", icon: Rss },
-  { id: "hybrid", name: "ハイブリッドモード(既定)", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
+  { id: "hybrid", name: "ハイブリッドモード", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
 ];
 
 export default function SettingsPage() {
@@ -41,7 +44,10 @@ export default function SettingsPage() {
   const [username, setUsername] = useState("");
   const [theme, setTheme] = useState("dark");
   const [accentColor, setAccentColor] = useState("#5865F2");
-  const [uiMode, setUiMode] = useState("hybrid");
+  const [customStatus, setCustomStatus] = useState("");
+  const [avatarDecoration, setAvatarDecoration] = useState<string | null>(null);
+  const [equippedBadges, setEquippedBadges] = useState<string[]>([]);
+  const [uiMode, setUiMode] = useState("discord");
   const [isPrivate, setIsPrivate] = useState(false);
   const [hideOnlineStatus, setHideOnlineStatus] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -68,7 +74,10 @@ export default function SettingsPage() {
       setUsername(me.username || "");
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
-      setUiMode(me.uiMode || "hybrid");
+      setCustomStatus(me.customStatus || "");
+      setAvatarDecoration(me.avatarDecoration || null);
+      setEquippedBadges(me.badges || []);
+      setUiMode(me.uiMode || "discord");
       setIsPrivate(!!me.isPrivate);
       setHideOnlineStatus(!!me.hideOnlineStatus);
       setNotifyPrefs({
@@ -86,7 +95,7 @@ export default function SettingsPage() {
   }, [me]);
 
   const saveProfile = async () => {
-    const payload: any = { displayName, bio, avatarUrl, bannerUrl };
+    const payload: any = { displayName, bio, avatarUrl, bannerUrl, customStatus, avatarDecoration, badges: equippedBadges };
     if (username.trim() && username.trim() !== me?.username) {
       payload.username = username.trim();
       payload.currentPassword = currentPassword;
@@ -114,6 +123,17 @@ export default function SettingsPage() {
   const handleBannerFile = async (file: File) => {
     const url = await compressImage(file, 1600, 0.9, "posts");
     setBannerUrl(url);
+  };
+
+  const toggleBadge = (id: string) => {
+    setEquippedBadges((prev) => {
+      if (prev.includes(id)) return prev.filter((b) => b !== id);
+      if (prev.length >= MAX_EQUIPPED_BADGES) {
+        setMsg(`バッジは同時に${MAX_EQUIPPED_BADGES}個まで装備できます`);
+        return prev;
+      }
+      return [...prev, id];
+    });
   };
 
   const saveAppearance = async () => {
@@ -245,16 +265,69 @@ export default function SettingsPage() {
             <div className="h-36 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: bannerUrl ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
             <div className="px-4 pb-4">
               <div className="flex items-end gap-3 -mt-8">
-                <div className="w-16 h-16 rounded-full accent-bg border-4 border-primary flex items-center justify-center text-white text-xl font-bold overflow-hidden">
-                  {avatarUrl ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
+                <div className="relative w-16 h-16 shrink-0">
+                  {avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${avatarDecoration}`} />}
+                  <div className="relative w-16 h-16 rounded-full accent-bg border-4 border-primary flex items-center justify-center text-white text-xl font-bold overflow-hidden">
+                    {avatarUrl ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
+                  </div>
                 </div>
                 <div className="pb-1">
-                  <div className="font-medium inline-flex items-center gap-1.5">
+                  <div className="font-medium inline-flex items-center gap-1.5 flex-wrap">
                     {displayName || me?.username}
                     <UserBadge isPrivate={isPrivate} isVerified={me?.isVerified} isAdmin={me?.isAdmin} size={16} />
+                    <ProfileBadgeShelf user={{ isAdmin: me?.isAdmin, createdAt: me?.createdAt, badges: equippedBadges }} size={18} />
                   </div>
                   <div className="text-sm text-muted">@{me?.username}</div>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-app p-3.5 space-y-4">
+            <div>
+              <div className="font-bold flex items-center gap-1.5">アバターデコレーション <span className="nitro-chip">Nitro風</span></div>
+              <div className="text-xs text-muted mt-0.5">アバターの周りに浮かぶリング演出。装備は無料で誰でも変更できます。</div>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mt-2.5">
+                <button
+                  onClick={() => setAvatarDecoration(null)}
+                  className={`aspect-square rounded-xl border-2 flex items-center justify-center text-[11px] text-muted transition-all press-scale ${!avatarDecoration ? "border-[var(--accent)]" : "border-app hover:border-muted"}`}
+                >
+                  なし
+                </button>
+                {AVATAR_DECORATION_IDS.map((id) => (
+                  <button
+                    key={id}
+                    onClick={() => setAvatarDecoration(id)}
+                    title={AVATAR_DECORATION_LABELS[id]}
+                    className={`aspect-square rounded-xl border-2 flex flex-col items-center justify-center gap-1 p-1.5 transition-all press-scale ${avatarDecoration === id ? "border-[var(--accent)]" : "border-app hover:border-muted"}`}
+                  >
+                    <span className={`avatar-deco-swatch avatar-deco-${id} w-6 h-6`} />
+                    <span className="text-[10px] text-muted truncate w-full text-center">{AVATAR_DECORATION_LABELS[id]}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className="font-bold flex items-center gap-1.5">プロフィールバッジ <span className="nitro-chip">Nitro風</span></div>
+              <div className="text-xs text-muted mt-0.5">最大{MAX_EQUIPPED_BADGES}個まで装備できます。サーバープロフィールやプロフィール名の横に表示されます。</div>
+              <div className="flex flex-wrap gap-2 mt-2.5">
+                {EQUIPPABLE_BADGE_IDS.map((id) => {
+                  const meta = BADGE_META[id];
+                  const Icon = BADGE_ICONS[id];
+                  const active = equippedBadges.includes(id);
+                  return (
+                    <button
+                      key={id}
+                      onClick={() => toggleBadge(id)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-2 text-xs font-medium transition-all press-scale ${active ? "border-[var(--accent)]" : "border-app hover:border-muted text-muted"}`}
+                    >
+                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-full shrink-0" style={{ background: meta.bg, color: meta.fg }}>
+                        <Icon size={12} strokeWidth={2.3} />
+                      </span>
+                      {meta.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -276,6 +349,11 @@ export default function SettingsPage() {
           <div>
             <label className="text-sm text-muted">現在のパスワード (ユーザー名変更時に必要)</label>
             <input type="password" className="input" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="ユーザー名を変えない場合は空でOK" />
+          </div>
+          <div>
+            <label className="text-sm text-muted">カスタムステータス</label>
+            <input className="input" value={customStatus} onChange={(e) => setCustomStatus(e.target.value)} maxLength={100} placeholder="今何してる? ひとことで表示" />
+            <div className="text-xs text-muted mt-1">メンバー一覧やプロフィールカードにDiscord風で表示されます。</div>
           </div>
           <div>
             <label className="text-sm text-muted">自己紹介</label>
@@ -324,7 +402,7 @@ export default function SettingsPage() {
 
       {tab === "uimode" && (
         <div className="card space-y-3">
-          <p className="text-sm text-muted mb-2">アプリ全体のレイアウトと体験を切り替えます。切替後は自動でリロードされます。</p>
+          <p className="text-sm text-muted mb-2">アプリ全体のレイアウトと体験を切り替えます。Discordモードを基準に、会話の没入感を最大化する方向で調整しています。切替後は自動でリロードされます。</p>
           {UI_MODES.map((m) => {
             const Icon = m.icon;
             return (

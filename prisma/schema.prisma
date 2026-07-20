@@ -19,13 +19,17 @@ model User {
   pinnedPostIds  String[] @default([])
   theme          String   @default("dark")
   accentColor    String   @default("#5865F2")
-  uiMode         String   @default("hybrid") // "discord" | "x" | "hybrid"
+  uiMode         String   @default("discord") // "discord" | "x" | "hybrid"
   isPrivate      Boolean  @default(false)
   hideOnlineStatus Boolean @default(false)
   // オンライン状態(online/idle/dnd)。「オフラインとして表示」は既存の hideOnlineStatus が担う
   status         String   @default("online")
   // Discord風のカスタムステータス(アバター下に表示される一言)
   customStatus   String?
+  // Nitro風のアバターデコレーション(装備中のリング演出のプリセットID。未装備はnull)
+  avatarDecoration String?
+  // 装備中のプロフィールバッジID一覧(スタッフ/アーリーサポーターなどの自動付与バッジは含まない。lib/badges.ts参照)
+  badges         String[] @default([])
   isVerified     Boolean  @default(false)
   isAdmin        Boolean  @default(false)
   createdAt      DateTime @default(now())
@@ -355,6 +359,8 @@ model Role {
   server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
   name        String
   color       String?  // 名前表示用の16進カラー
+  secondaryColor String?
+  gradientEnabled Boolean @default(false)
   permissions String[] @default([]) // 例: MANAGE_CHANNELS, MANAGE_ROLES, MANAGE_EMOJIS, MANAGE_MESSAGES, KICK_MEMBERS
   position    Int      @default(0)
   createdAt   DateTime @default(now())

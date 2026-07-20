@@ -40,7 +40,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     orderBy: { createdAt: q ? "desc" : "asc" },
     take: q ? 50 : 200,
     include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
       reactions: { select: { userId: true, emoji: true } },
       ...replyInclude,
     },
@@ -84,7 +84,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       replyToId: safeReplyToId,
     },
     include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
       channel: { select: { name: true, server: { select: { id: true, name: true } } } },
       ...replyInclude,
     },

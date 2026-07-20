@@ -26,6 +26,8 @@ import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { hasServerPermission, topColorRole, topRolePosition } from "@/lib/permissions";
+import { getRoleBadgeStyle, getRoleTextStyle, isGradientRole } from "@/lib/roleStyles";
+import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -637,11 +639,11 @@ function MemberRow({
         className={`member-row ${open ? "is-open" : ""} ${dimOffline && !online ? "is-offline" : ""}`}
       >
         <div className="relative shrink-0">
-          <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
+          <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} decoration={m.user.avatarDecoration} />
           <span className={`presence-dot ${statusClass}`} />
         </div>
         <div className="truncate min-w-0 flex-1">
-          <div className="member-name truncate flex items-center gap-1" style={colorRole ? { color: colorRole.color } : undefined}>
+          <div className={`member-name truncate flex items-center gap-1 ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>
             {m.user.displayName}
             {isTimedOut && <Clock size={11} className="text-amber-400 shrink-0" />}
           </div>
@@ -702,22 +704,26 @@ function ServerProfileCard({
   return (
     <div className="bg-secondary border border-app rounded-lg shadow-xl overflow-hidden text-left max-h-[80vh] overflow-y-auto">
       <div
-        className="h-16 w-full"
+        className="h-16 w-full relative"
         style={
           targetUser.bannerUrl
             ? { backgroundImage: `url(${targetUser.bannerUrl})`, backgroundSize: "cover", backgroundPosition: "center" }
             : { background: `linear-gradient(135deg, ${targetUser.accentColor || "var(--accent)"}, rgba(0,0,0,.35))` }
         }
-      />
+      >
+        <div className="absolute top-2 right-2">
+          <ProfileBadgeShelf user={targetUser} size={22} />
+        </div>
+      </div>
       <div className="p-3 pt-0 border-b border-app bg-tertiary/40">
         <div className="flex items-end gap-2.5 -mt-6">
           <div className="relative shrink-0">
-            <Avatar src={targetUser.avatarUrl} name={targetUser.displayName} size={56} className="profile-card-avatar-ring" />
+            <Avatar src={targetUser.avatarUrl} name={targetUser.displayName} size={56} className="profile-card-avatar-ring" decoration={targetUser.avatarDecoration} />
             <span className={`presence-dot ${statusValue === "offline" ? "" : statusValue}`} style={{ right: 2, bottom: 2, width: 14, height: 14, borderWidth: 3 }} />
           </div>
         </div>
         <div className="min-w-0 mt-1.5">
-          <div className="font-bold truncate" style={colorRole ? { color: colorRole.color } : undefined}>{targetUser.displayName}</div>
+          <div className={`font-bold truncate ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>{targetUser.displayName}</div>
           <div className="text-xs text-muted truncate">@{targetUser.username} ・ {statusLabel}</div>
           {targetUser.customStatus && <div className="custom-status-text truncate mt-1">{targetUser.customStatus}</div>}
         </div>
@@ -735,8 +741,8 @@ function ServerProfileCard({
           <div className="text-[11px] text-muted uppercase mb-1.5">ロール</div>
           <div className="flex flex-wrap gap-1">
             {roles.map((r: any) => (
-              <span key={r.id} className="text-xs px-2 py-0.5 rounded-full border border-app flex items-center gap-1"
-                style={r.color ? { color: r.color, borderColor: r.color } : undefined}>
+              <span key={r.id} className={`text-xs px-2 py-0.5 rounded-full border border-app flex items-center gap-1 ${isGradientRole(r) ? "role-gradient-pill role-gradient-text" : ""}`}
+                style={getRoleBadgeStyle(r)}>
                 {r.name}
               </span>
             ))}
@@ -763,7 +769,7 @@ function ServerProfileCard({
                       onChange={() => (has ? onUnassignRole(r.id) : onAssignRole(r.id))}
                       className="accent-current"
                     />
-                    <span className="truncate" style={r.color ? { color: r.color } : undefined}>{r.name}</span>
+                    <span className={`truncate ${isGradientRole(r) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(r)}>{r.name}</span>
                   </label>
                 );
               })}
@@ -863,8 +869,8 @@ function TextChannelPanel({
     }).then(() => onSeen?.());
   }, [channelId, onSeen]);
 
-  const colorByUserId = new Map<string, string | null>(
-    (members || []).map((m: any) => [m.userId, topColorRole(m.roles)?.color || null])
+  const roleByUserId = new Map<string, any>(
+    (members || []).map((m: any) => [m.userId, topColorRole(m.roles) || null])
   );
 
   const { data: searchResults } = useSWR(
@@ -1074,16 +1080,16 @@ function TextChannelPanel({
                   </span>
                 </div>
               ) : (
-                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)} {...authorPopoverProps}>
-                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} />
+                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
               <div className="flex-1 min-w-0">
                 {!grouped && (
                   <div className="flex items-baseline gap-2">
-                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} color={colorByUserId.get(m.user.id)} {...authorPopoverProps}>
-                      <span className="font-medium hover:underline cursor-pointer"
-                        style={colorByUserId.get(m.user.id) ? { color: colorByUserId.get(m.user.id) as string } : undefined}>
+                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                      <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer`}
+                        style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
                         {m.user.displayName}
                       </span>
                     </MessageAuthorPopover>
@@ -1213,10 +1219,10 @@ function TextChannelPanel({
 // まずこのサーバー用のプロフィール(ロール・モデレーション操作等)をポップオーバー表示する。
 // メッセージ一覧も overflow-y-auto なので、MemberRow と同じく FloatingPanel で portal 表示する。
 function MessageAuthorPopover({
-  user, member, color, children,
+  user, member, colorRole, children,
   meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole,
-}: { user: any; member?: any; color?: string | null; children: React.ReactNode } & Record<string, any>) {
+}: { user: any; member?: any; colorRole?: any; children: React.ReactNode } & Record<string, any>) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
   const isSelf = user.id === meId;
@@ -1233,7 +1239,7 @@ function MessageAuthorPopover({
       <FloatingPanel open={open} onClose={() => setOpen(false)} anchorRef={anchorRef} align="start" width={272}>
         <ServerProfileCard
           targetUser={user}
-          colorRole={color ? { color } : null}
+          colorRole={colorRole || null}
           isTargetOwner={isTargetOwner}
           isSelf={isSelf}
           isTimedOut={isTimedOut}

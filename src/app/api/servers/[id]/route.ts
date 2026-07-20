@@ -15,7 +15,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
       categories: { orderBy: { position: "asc" } },
       members: {
         include: {
-          user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true } },
+          user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
           roles: { include: { role: true } },
         },
       },

@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing } from "lucide-react";
 import UserBadge from "@/components/UserBadge";
+import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
 
@@ -172,9 +173,12 @@ export default function ProfilePage() {
       <div className="px-4 md:px-5">
         <div className="profile-header-row flex items-end justify-between -mt-14 gap-4 flex-wrap">
           <div className="flex items-end gap-4">
-            <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-32 md:h-32 md:text-4xl">
-              {user.avatarUrl ? <img src={user.avatarUrl} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
-              {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
+            <div className="relative w-24 h-24 md:w-32 md:h-32 shrink-0">
+              {user.avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${user.avatarDecoration}`} />}
+              <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-32 md:h-32 md:text-4xl">
+                {user.avatarUrl ? <img src={user.avatarUrl} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
+                {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
+              </div>
             </div>
             {!isMe && isFriend && <div className="text-xs text-muted pb-2">{online ? "オンライン" : "オフライン"}</div>}
           </div>
@@ -223,6 +227,7 @@ export default function ProfilePage() {
           <div className="text-xl font-bold inline-flex items-center gap-2 flex-wrap">
             <span>{user.displayName}</span>
             <UserBadge isPrivate={user.isPrivate} isVerified={user.isVerified} isAdmin={user.isAdmin} size={18} />
+            <ProfileBadgeShelf user={user} size={20} />
           </div>
           <div className="text-muted">@{user.username}</div>
           {isFriend && <div className="text-xs accent mt-1">✓ フレンド</div>}

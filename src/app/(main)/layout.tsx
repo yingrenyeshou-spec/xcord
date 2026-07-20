@@ -21,7 +21,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
     where: { id: session.user.id },
     select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true, status: true },
   });
-  const uiMode = me?.uiMode || "hybrid";
+  const uiMode = me?.uiMode || "discord";
 
   return (
     <VoiceCallProvider>

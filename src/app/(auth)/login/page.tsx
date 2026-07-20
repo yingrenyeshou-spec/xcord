@@ -52,8 +52,8 @@ export default function LoginPage() {
               <path d="M12 2L2 7l10 5 10-5-10-5zm0 12l-10-5v10l10 5 10-5V9l-10 5z" />
             </svg>
           </div>
-          <h1 className="text-3xl font-bold text-primary">SocialHub</h1>
-          <p className="text-muted mt-2">アカウント名とパスワードだけで始められる</p>
+          <h1 className="text-3xl font-bold text-primary">XCord</h1>
+          <p className="text-muted mt-2">Discordに近い空気感で、会話もサーバー運営もすぐ始められる</p>
         </div>
 
         {savedAccounts.length > 0 && (

@@ -43,6 +43,8 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const name = String(body.name || "").slice(0, 30).trim();
   if (!name) return NextResponse.json({ error: "ロール名は必須です" }, { status: 400 });
   const color = typeof body.color === "string" && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : null;
+  const secondaryColor = typeof body.secondaryColor === "string" && /^#[0-9a-fA-F]{6}$/.test(body.secondaryColor) ? body.secondaryColor : null;
+  const gradientEnabled = !!color && !!secondaryColor && !!body.gradientEnabled;
   let permissions: string[] = Array.isArray(body.permissions)
     ? body.permissions.filter((p: string) => ALLOWED_PERMS.has(p as any))
     : [];
@@ -61,7 +63,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   const role = await prisma.role.create({
-    data: { serverId: params.id, name, color, permissions, position },
+    data: { serverId: params.id, name, color, secondaryColor, gradientEnabled, permissions, position },
   });
   return NextResponse.json(role);
 }

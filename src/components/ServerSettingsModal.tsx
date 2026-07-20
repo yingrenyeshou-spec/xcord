@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
+import { getRoleBadgeStyle, getRoleTextStyle, getRoleSwatchStyle, isGradientRole } from "@/lib/roleStyles";
 import Avatar from "./Avatar";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -584,8 +585,8 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
           return (
             <div key={r.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-tertiary/40">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="w-3 h-3 rounded-full shrink-0" style={{ background: r.color || "#99AAB5" }} />
-                <span className="truncate font-medium" style={{ color: r.color || undefined }}>{r.name}</span>
+                <span className={`w-3 h-3 rounded-full shrink-0 ${isGradientRole(r) ? "role-gradient-swatch" : ""}`} style={getRoleSwatchStyle(r) || { background: "#99AAB5" }} />
+                <span className={`truncate font-medium ${isGradientRole(r) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(r)}>{r.name}</span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 {isOwner && (
@@ -614,6 +615,8 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
 function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { serverId: string; role: any | null; isOwner: boolean; myRoles?: any[]; onCancel: () => void; onSaved: () => void }) {
   const [name, setName] = useState(role?.name || "");
   const [color, setColor] = useState(role?.color || "#5865F2");
+  const [secondaryColor, setSecondaryColor] = useState(role?.secondaryColor || "#EB459E");
+  const [gradientEnabled, setGradientEnabled] = useState(!!role?.gradientEnabled);
   const [permissions, setPermissions] = useState<string[]>(role?.permissions || []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -633,7 +636,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
       const res = await fetch(url, {
         method: role ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, color, permissions }),
+        body: JSON.stringify({ name, color, secondaryColor: gradientEnabled ? secondaryColor : null, gradientEnabled, permissions }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存に失敗しました");
@@ -658,6 +661,27 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
         <div className="flex items-center gap-2 mt-1">
           <input type="color" value={color} onChange={(e) => setColor(e.target.value)} className="w-10 h-10 rounded cursor-pointer" />
           <input className="input flex-1" value={color} onChange={(e) => setColor(e.target.value)} />
+        </div>
+      </div>
+      <div className="rounded-xl border border-app bg-tertiary/30 p-3 space-y-3">
+        <label className="flex items-center justify-between gap-3 text-sm">
+          <span className="font-medium">Nitro風グラデーション</span>
+          <input type="checkbox" checked={gradientEnabled} onChange={(e) => setGradientEnabled(e.target.checked)} />
+        </label>
+        {gradientEnabled && (
+          <div className="space-y-2">
+            <label className="text-xs text-muted block">セカンダリカラー</label>
+            <div className="flex items-center gap-2">
+              <input type="color" value={secondaryColor} onChange={(e) => setSecondaryColor(e.target.value)} className="w-10 h-10 rounded cursor-pointer" />
+              <input className="input flex-1" value={secondaryColor} onChange={(e) => setSecondaryColor(e.target.value)} />
+            </div>
+          </div>
+        )}
+        <div className="role-preview-card">
+          <span className={`text-base font-bold ${gradientEnabled ? "role-gradient-text" : ""}`} style={gradientEnabled ? getRoleTextStyle({ color, secondaryColor, gradientEnabled }) : { color }}>
+            {name || "Preview Role"}
+          </span>
+          <div className="text-xs text-muted mt-1">ロール名・メンバー一覧・メッセージ送信者名に反映されます。</div>
         </div>
       </div>
       <div>
@@ -804,8 +828,8 @@ function MemberRoleAssign({ server, roles, canManage, myTopPosition, onChanged }
                 const canToggle = canManage && r.position < myTopPosition;
                 return (
                   <button key={r.id} disabled={!canToggle} onClick={() => toggle(m.id, r.id, has)}
-                    className={`text-[11px] px-2 py-0.5 rounded-full border transition-colors ${has ? "border-transparent text-white" : "border-app text-muted hover:bg-tertiary"} ${!canToggle ? "opacity-40 cursor-not-allowed" : ""}`}
-                    style={has ? { background: r.color || "#5865F2" } : undefined}>
+                    className={`text-[11px] px-2 py-0.5 rounded-full border transition-colors ${has ? `${isGradientRole(r) ? "role-gradient-pill role-gradient-text" : "border-transparent text-white"}` : "border-app text-muted hover:bg-tertiary"} ${!canToggle ? "opacity-40 cursor-not-allowed" : ""}`}
+                    style={has ? (isGradientRole(r) ? getRoleBadgeStyle(r) : { background: r.color || "#5865F2" }) : undefined}>
                     {r.name}
                   </button>
                 );

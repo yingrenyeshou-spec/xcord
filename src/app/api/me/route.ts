@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { syncMutualFollowFriendships } from "@/lib/friends";
+import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -27,6 +28,9 @@ export async function GET() {
       hideOnlineStatus: true,
       status: true,
       customStatus: true,
+      avatarDecoration: true,
+      badges: true,
+      createdAt: true,
       isVerified: true,
       isAdmin: true,
       notifyLikes: true,
@@ -55,6 +59,10 @@ export async function PATCH(req: Request) {
   if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;
   if (typeof body.status === "string" && ["online", "idle", "dnd"].includes(body.status)) data.status = body.status;
   if (typeof body.customStatus === "string") data.customStatus = body.customStatus.trim().slice(0, 100) || null;
+  if (typeof body.avatarDecoration === "string" || body.avatarDecoration === null) {
+    data.avatarDecoration = isValidDecorationId(body.avatarDecoration) ? body.avatarDecoration : null;
+  }
+  if (Array.isArray(body.badges)) data.badges = sanitizeBadgeIds(body.badges);
   for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows"] as const) {
     if (typeof body[key] === "boolean") data[key] = body[key];
   }

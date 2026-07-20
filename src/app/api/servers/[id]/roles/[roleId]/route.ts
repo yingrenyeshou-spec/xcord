@@ -50,6 +50,12 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ro
   if (body.color === null || (typeof body.color === "string" && /^#[0-9a-fA-F]{6}$/.test(body.color))) {
     data.color = body.color;
   }
+  if (body.secondaryColor === null || (typeof body.secondaryColor === "string" && /^#[0-9a-fA-F]{6}$/.test(body.secondaryColor))) {
+    data.secondaryColor = body.secondaryColor;
+  }
+  if (typeof body.gradientEnabled === "boolean") {
+    data.gradientEnabled = body.gradientEnabled;
+  }
   if (Array.isArray(body.permissions)) {
     let permissions = body.permissions.filter((p: string) => ALLOWED_PERMS.has(p as any));
     // オーナー以外は、自分が持たない権限を付与できない(権限昇格の防止)
