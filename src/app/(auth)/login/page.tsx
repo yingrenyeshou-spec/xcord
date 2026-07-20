@@ -4,6 +4,7 @@ import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { removeSavedAccount, SavedAccount, readSavedAccounts } from "@/lib/savedAccounts";
+import { LogoMark } from "@/components/Logo";
 
 export default function LoginPage() {
   const [username, setUsername] = useState("");
@@ -47,12 +48,10 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-primary p-4">
       <div className="w-full max-w-md space-y-4">
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl accent-bg mb-4">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="white">
-              <path d="M12 2L2 7l10 5 10-5-10-5zm0 12l-10-5v10l10 5 10-5V9l-10 5z" />
-            </svg>
+          <div className="mb-4 flex justify-center">
+            <LogoMark size={64} />
           </div>
-          <h1 className="text-3xl font-bold text-primary">XCord</h1>
+          <h1 className="text-3xl font-bold text-primary">Social Hub</h1>
           <p className="text-muted mt-2">Discordに近い空気感で、会話もサーバー運営もすぐ始められる</p>
         </div>
 

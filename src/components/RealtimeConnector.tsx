@@ -51,7 +51,7 @@ export default function RealtimeConnector({
     const handler = (n: any) => {
       const text = notifText(n);
       if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
-        const title = n?.type === "channel_message" ? `XCord通知 — ${n.contextLabel || ""}` : "XCord";
+        const title = n?.type === "channel_message" ? `Social Hub通知 — ${n.contextLabel || ""}` : "Social Hub";
         new Notification(title, { body: text, tag: n?.type === "channel_message" ? `ch-${n.entityId}` : undefined });
       }
       window.dispatchEvent(new CustomEvent("app:notification", { detail: n }));

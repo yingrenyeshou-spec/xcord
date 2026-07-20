@@ -10,7 +10,7 @@ const appFont = Nunito_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "XCord",
+  title: "Social Hub",
   description: "Discordライクな会話体験を強化したリアルタイムコミュニティアプリ",
 };
 

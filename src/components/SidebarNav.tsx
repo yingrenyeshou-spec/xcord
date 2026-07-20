@@ -7,6 +7,7 @@ import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmar
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
+import { LogoMark } from "./Logo";
 import { saveAccount } from "@/lib/savedAccounts";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -40,10 +41,8 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
     <>
       <aside className={`hidden md:flex flex-col ${isX ? "w-[88px] xl:w-[275px]" : "w-64"} bg-secondary sidebar-shell`}>
         <div className="px-4 py-3 border-b border-app font-bold text-lg flex items-center gap-3 sidebar-brand">
-          <div className={`h-10 w-10 rounded-full flex items-center justify-center font-black text-lg ${isX ? "bg-primary border border-app" : "accent-bg text-white"}`}>
-            {isDiscord ? "XC" : "X"}
-          </div>
-          <span className={isX ? "hidden xl:inline text-xl tracking-tight" : ""}>{isX ? "XCord" : isDiscord ? "ダイレクトメッセージ" : "XCord"}</span>
+          <LogoMark size={40} rounded="rounded-full" />
+          <span className={isX ? "hidden xl:inline text-xl tracking-tight" : ""}>{isDiscord ? "ダイレクトメッセージ" : "Social Hub"}</span>
         </div>
 
 
