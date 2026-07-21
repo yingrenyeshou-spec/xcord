@@ -353,7 +353,7 @@ export default function DMChatPage() {
         <div ref={bottomRef} />
       </div>
 
-      <div className="chat-composer discord-chat-composer">
+      <div className="chat-composer discord-chat-composer mobile-composer-shell">
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />

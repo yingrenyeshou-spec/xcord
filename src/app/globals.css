@@ -1217,28 +1217,46 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
   border-bottom: 1px solid rgba(255,255,255,.06);
 }
 
-/* スマホ: 送信欄下の余白が24px固定+ホームインジケーターの余白が重なって
-   不自然に高く/間延びして見えていたのを解消。左右の余白も詰めて
-   画面幅を有効に使い、絵文字/送信ボタンはタップしやすいよう少し拡大する。 */
+/* スマホ: 送信欄の位置を可能な限り画面下に張り付ける。
+   従来は margin-bottom が 24px 固定 + safe-area-inset-bottom が重なり、
+   さらに typing-strip の高さ(min-height: 22px)分も加わって「入力欄が高い」
+   印象になっていた。ここで margin をゼロ近くまで詰め、typing-strip も
+   タイピング中でない時は高さを持たせないようにする。 */
 @media (max-width: 767px) {
   .mobile-composer-shell {
-    margin: 0 8px calc(env(safe-area-inset-bottom) + 8px);
+    margin: 0 6px calc(env(safe-area-inset-bottom) + 2px);
+    border-radius: 10px;
   }
   .mobile-composer-shell .chat-composer-row {
-    padding: 4px 6px 4px 8px;
+    padding: 3px 6px 3px 8px;
     gap: 4px;
   }
+  .mobile-composer-shell .chat-composer .chat-composer-input,
+  .mobile-composer-shell .chat-composer-input {
+    font-size: 16px; /* iOS Safariの自動ズームを防ぐ */
+    padding: 6px 4px !important;
+    min-height: 22px;
+  }
   .mobile-composer-shell .chat-composer-icon-btn {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
   .mobile-composer-shell .chat-composer-icon-btn svg {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
   }
   .mobile-composer-shell .chat-composer-send {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
+  }
+  /* タイピング中でない時は高さを完全に潰し、入力欄をより下に寄せる */
+  .typing-strip {
+    padding: 0 16px;
+    min-height: 0;
+  }
+  .typing-strip:has(.typing-strip-pill) {
+    padding: 2px 16px 4px;
+    min-height: 20px;
   }
 }
 .typing-strip {
@@ -2059,5 +2077,74 @@ html[data-ui-mode="discord"] .member-row:hover {
   }
   .discord-chat-composer {
     margin: 8px 12px 14px;
+  }
+}
+
+/* =========================================================
+   モバイル操作性向上 (2026-07 リビジョン)
+   - チャンネル詳細画面ではサーバーレール/モバイルナビを非表示にし、
+     入力欄を画面下端まで下げる
+   - サーバーアイコンを小さく、タップ領域は保つ
+   - ヘッダー・チャンネル行のタップ領域を最適化
+   ========================================================= */
+@media (max-width: 767px) {
+  /* サーバーレールの上下パディングを詰めて、小さくなったアイコンに合わせる */
+  .server-rail {
+    padding-top: 8px;
+    padding-bottom: 8px;
+    gap: 6px;
+  }
+  .server-rail-divider {
+    width: 24px;
+    margin: 2px auto;
+  }
+  .server-rail-pill {
+    left: -8px;
+    width: 3px;
+  }
+  .server-rail-item.is-active .server-rail-pill { height: 28px; }
+
+  /* チャンネル画面のヘッダーを少しコンパクトに */
+  .channel-sidebar-header {
+    height: 44px;
+    padding: 0 12px;
+  }
+  .channel-sidebar-header.has-banner {
+    height: 84px;
+  }
+
+  /* チャンネル行のタップ領域を確保 */
+  .channel-row {
+    min-height: 36px;
+    padding: 8px 8px;
+    font-size: 15px;
+  }
+  .channel-category-heading {
+    padding: 14px 4px 4px 6px;
+    font-size: 12px;
+  }
+
+  /* メインエリアの下部パディング: モバイルナビが非表示の時は詰める */
+  .app-main:has(.chat-composer.mobile-composer-shell) {
+    padding-bottom: 0 !important;
+  }
+
+  /* タップハイライトを抑制して押下感を統一 */
+  a, button {
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* アイコンボタンの最低タップ領域(44x44 推奨)を確保 */
+  .chat-composer-icon-btn,
+  .row-menu-btn {
+    touch-action: manipulation;
+  }
+}
+
+/* Safe-area 対応: iPhone のノッチ/ホームバー領域を尊重 */
+@supports (padding: max(0px)) {
+  @media (max-width: 767px) {
+    .mobile-composer-shell {
+      margin-bottom: max(env(safe-area-inset-bottom), 2px);
+    }
   }
 }

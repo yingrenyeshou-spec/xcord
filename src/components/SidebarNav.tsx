@@ -114,6 +114,10 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
 }
 
 function MobileNav({ pathname, profileHref, serverHref, notificationCount }: { pathname: string; profileHref: string; serverHref: string; notificationCount: number }) {
+  // チャンネル詳細画面(=/servers/[id]/channels/...)ではモバイルナビを非表示にして、
+  // 入力欄を画面下端まで寄せられるようにする。サーバートップやDiscover等では従来通り表示。
+  const inChannelDetail = /^\/servers\/[^/]+\/channels\//.test(pathname);
+  if (inChannelDetail) return null;
   return (
     <nav className="mobile-nav md:hidden" aria-label="モバイルナビゲーション">
       <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={22} />} label="ホーム" />

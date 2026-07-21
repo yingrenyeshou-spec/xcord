@@ -36,11 +36,15 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   }
 
   const inServer = !!pathname?.startsWith("/servers");
+  // モバイルでチャンネル画面(=/servers/[id]/channels/...)を開いている時は
+  // 左端のサーバーレールをそもそも描画しない。チャンネル一覧を開くドロワーは
+  // ページ側で管理されているので、そこから戻る際は下部モバイルナビ経由で移動する。
+  const inChannelDetail = !!pathname?.match(/^\/servers\/[^/]+\/channels\//);
 
   if (uiMode === "x" && !inServer) return null;
 
   return (
-    <aside className={`server-rail relative z-[45] ${inServer ? "flex" : "hidden md:flex"} w-[60px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>
+    <aside className={`server-rail relative z-[45] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
       <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
       <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />
@@ -55,7 +59,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
           <div key={s.id} className={`server-rail-item relative group ${isActive ? "is-active" : ""} ${hasUnread && !isActive ? "is-unread" : ""}`}>
             <span className="server-rail-pill" />
             <Link href={`/servers/${s.id}`}
-              className={`relative w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all
+              className={`relative w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base
                 ${isActive ? "accent-bg text-white rounded-2xl"
                   : hasUnread
                     ? "bg-white/95 text-secondary hover:accent-bg hover:text-white hover:rounded-2xl"
@@ -76,9 +80,9 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
         );
       })}
       <button onClick={() => setShowCreate(true)}
-        className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
+        className="w-8 h-8 md:w-12 md:h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
         title="サーバーを作成">
-        <Plus size={22} />
+        <Plus className="w-4 h-4 md:w-[22px] md:h-[22px]" />
       </button>
       <RailButton active={pathname === "/servers/discover"} href="/servers/discover" icon={<Compass size={22} />} title="サーバーを探す" />
       <div className="mt-auto">
@@ -110,7 +114,7 @@ function RailButton({ href, icon, title, active }: any) {
     <div className={`server-rail-item ${active ? "is-active" : ""}`} data-tooltip={title}>
       <span className="server-rail-pill" />
       <Link href={href} title={title} aria-label={title}
-        className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all
+        className={`w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all rail-btn-icon
           ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
         {icon}
       </Link>
