@@ -280,6 +280,13 @@ export default function ChannelPage() {
     setShowMembers(false);
   }, [channelId]);
 
+  useEffect(() => {
+    document.body.classList.toggle("mobile-channel-list-open", showChannels);
+    return () => {
+      document.body.classList.remove("mobile-channel-list-open");
+    };
+  }, [showChannels]);
+
   const edgeSwipe = useSwipeFromEdge(() => setShowChannels(true));
   const closeSwipe = useSwipeToClose(() => setShowChannels(false));
 
@@ -299,7 +306,7 @@ export default function ChannelPage() {
         onTouchStart={closeSwipe.onTouchStart}
         onTouchMove={closeSwipe.onTouchMove}
         onTouchEnd={closeSwipe.onTouchEnd}
-        className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
+        className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0 mobile-channel-drawer-with-rail" : "-translate-x-full md:translate-x-0"}`}>
         <div
           className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""} ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
