@@ -273,6 +273,12 @@ export function useVoiceChannel() {
 
     try {
       ctx = new AudioCtx();
+      // ブラウザの自動再生ポリシーにより、join() の非同期処理(getUserMedia待ち→
+      // state更新→この effect 発火)を経由すると AudioContext が "suspended" の
+      // まま生成されることがある。suspended のままだと解析結果が常に無音相当になり、
+      // 誰の speakingLevel も 0 のまま = アイコンが一切光らない不具合の原因になるため、
+      // 明示的に resume() する。
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
       stream = localStreamRef.current || stream;
       if (!stream) {
         return;

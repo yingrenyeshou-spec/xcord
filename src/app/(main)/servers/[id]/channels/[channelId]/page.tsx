@@ -23,6 +23,7 @@ import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { runChatCommand } from "@/lib/chatCommands";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { hasServerPermission, topColorRole, topIconRole, topRolePosition } from "@/lib/permissions";
@@ -1395,6 +1396,8 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meD
   } = useVoiceCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const isThisChannel = joined && activeChannelId === channelId;
+  // 自分のアバターも、相手と同じく話している時だけ緑のリングを光らせる
+  const myMicLevel = useMicLevel(isThisChannel ? localStream : null, isThisChannel && audioEnabled && !deafened);
 
   useEffect(() => {
     if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
@@ -1436,7 +1439,12 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meD
               {videoEnabled || screenSharing ? (
                 <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
               ) : (
-                <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold">{meName?.[0]?.toUpperCase()}</div>
+                <div
+                  className={`w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold voice-avatar-in-tile ${myMicLevel > 0 ? "is-speaking" : ""}`}
+                  style={speakingRingStyle(myMicLevel)}
+                >
+                  {meName?.[0]?.toUpperCase()}
+                </div>
               )}
               <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
                 {screenSharing && <ScreenShare size={11} />} {meName} (あなた)
