@@ -1047,6 +1047,18 @@ html[data-ui-mode="x"] .profile-tabs {
   transform: translateX(-50%) translateY(0);
 }
 
+/* スマホのノッチ/インカメラ(ダイナミックアイランド等)にチャンネル名が
+   被って読めなくなるのを防ぐ。viewport-fit=cover 構成なのでヘッダー側で
+   safe-area-inset-top 分を必ず確保する。 */
+.channel-header-safe {
+  padding-top: calc(env(safe-area-inset-top) + 8px);
+}
+@media (min-width: 768px) {
+  .channel-header-safe {
+    padding-top: 12px;
+  }
+}
+
 /* =========================================================
    Discord風メッセージホバーアクション
    ========================================================= */
@@ -1057,6 +1069,11 @@ html[data-ui-mode="x"] .profile-tabs {
 }
 @media (min-width: 768px) {
   .message-row { padding: 2px 16px 2px 16px; }
+}
+/* スマホ: 縦の余白が詰まりすぎて全体がギチギチに見えていたので少し広げる */
+@media (max-width: 767px) {
+  .message-row { padding: 6px 12px 6px 12px; }
+  .message-row.grouped { padding-top: 2px; padding-bottom: 2px; }
 }
 .message-row.grouped { padding-top: 0; padding-bottom: 0; }
 .message-row:hover { background: rgba(4,4,5,.07); }
@@ -1126,9 +1143,13 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
 }
 .message-row:hover .message-timestamp-hover { opacity: .7; }
 
+/* タッチ端末: 以前はここで全メッセージの操作バーを常時表示していたため、
+   触れてもいないメッセージにもピン留め・編集・削除ボタンがずっと出た状態になり、
+   一覧全体がボタンだらけでギチギチに見えていた。
+   タップしたメッセージ(.actions-tapped)だけ表示するようにする。 */
 @media (hover: none) {
-  .message-actions-bar { display: inline-flex; }
-  .message-timestamp-hover { opacity: .7; }
+  .message-row.actions-tapped .message-actions-bar { display: inline-flex; }
+  .message-row.actions-tapped .message-timestamp-hover { opacity: .7; }
 }
 
 /* =========================================================
@@ -1194,6 +1215,31 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
 .chat-composer-reply {
   padding: 8px 12px;
   border-bottom: 1px solid rgba(255,255,255,.06);
+}
+
+/* スマホ: 送信欄下の余白が24px固定+ホームインジケーターの余白が重なって
+   不自然に高く/間延びして見えていたのを解消。左右の余白も詰めて
+   画面幅を有効に使い、絵文字/送信ボタンはタップしやすいよう少し拡大する。 */
+@media (max-width: 767px) {
+  .mobile-composer-shell {
+    margin: 0 8px calc(env(safe-area-inset-bottom) + 8px);
+  }
+  .mobile-composer-shell .chat-composer-row {
+    padding: 4px 6px 4px 8px;
+    gap: 4px;
+  }
+  .mobile-composer-shell .chat-composer-icon-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .mobile-composer-shell .chat-composer-icon-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+  .mobile-composer-shell .chat-composer-send {
+    width: 38px;
+    height: 38px;
+  }
 }
 .typing-strip {
   padding: 2px 20px 6px;

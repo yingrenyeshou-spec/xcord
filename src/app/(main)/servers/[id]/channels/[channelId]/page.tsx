@@ -7,7 +7,7 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
@@ -33,6 +33,52 @@ import RoleIcon from "@/components/RoleIcon";
 import LoadingScreen from "@/components/LoadingScreen";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+// モバイル版discordのように、画面左端からの右スワイプでサーバー/チャンネル一覧を開く。
+// (誤爆を避けるため、開始位置が画面端に近いスワイプだけを対象にする)
+function useSwipeFromEdge(onSwipeRight: () => void) {
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    // タッチ開始位置が、この要素自身の左端から40px以内かどうかで判定する
+    // (この要素はサーバーアイコン列の右隣に配置されているため、画面座標ではなく相対座標で見る)
+    const rect = e.currentTarget.getBoundingClientRect();
+    start.current = t.clientX - rect.left <= 40 ? { x: t.clientX, y: t.clientY } : null;
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (!start.current) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.current.x;
+    const dy = t.clientY - start.current.y;
+    if (dx > 60 && Math.abs(dy) < 60) {
+      onSwipeRight();
+      start.current = null;
+    }
+  };
+  const onTouchEnd = () => { start.current = null; };
+  return { onTouchStart, onTouchMove, onTouchEnd };
+}
+
+// 開いているチャンネル一覧を左スワイプで閉じる
+function useSwipeToClose(onSwipeLeft: () => void) {
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    start.current = { x: t.clientX, y: t.clientY };
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (!start.current) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.current.x;
+    const dy = t.clientY - start.current.y;
+    if (dx < -60 && Math.abs(dy) < 60) {
+      onSwipeLeft();
+      start.current = null;
+    }
+  };
+  const onTouchEnd = () => { start.current = null; };
+  return { onTouchStart, onTouchMove, onTouchEnd };
+}
 
 export default function ChannelPage() {
   const params = useParams();
@@ -234,6 +280,9 @@ export default function ChannelPage() {
     setShowMembers(false);
   }, [channelId]);
 
+  const edgeSwipe = useSwipeFromEdge(() => setShowChannels(true));
+  const closeSwipe = useSwipeToClose(() => setShowChannels(false));
+
   if (!server) return <LoadingScreen className="flex-1" />;
 
   const categories = server.categories || [];
@@ -244,9 +293,13 @@ export default function ChannelPage() {
   const offlineMembers = server.members.filter((m: any) => !memberPresence[m.userId]?.online);
 
   return (
-    <div className="flex-1 flex overflow-hidden">
+    <div className="flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
       {/* チャンネルリスト */}
-      <aside className={`fixed inset-y-0 left-[60px] z-40 w-[calc(90vw-60px)] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-[calc(100%+60px)] md:translate-x-0"}`}>
+      <aside
+        onTouchStart={closeSwipe.onTouchStart}
+        onTouchMove={closeSwipe.onTouchMove}
+        onTouchEnd={closeSwipe.onTouchEnd}
+        className={`fixed inset-y-0 left-[60px] z-40 w-[calc(90vw-60px)] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-[calc(100%+60px)] md:translate-x-0"}`}>
         <div
           className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""} ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
@@ -1095,6 +1148,10 @@ function TextChannelPanel({
     setEditingId(null);
   };
 
+  // スマホ(hover非対応端末)では、常時表示だとメッセージ一覧が操作ボタンだらけでギチギチに
+  // なってしまうため、タップしたメッセージだけピン留め・編集などのバーを開く。
+  const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
+
   const list = showSearch && searchQuery.trim() ? searchResults : messages;
   const authorPopoverProps = {
     meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
@@ -1103,9 +1160,9 @@ function TextChannelPanel({
 
   return (
     <section className="flex-1 flex flex-col bg-primary">
-      <header className="border-b border-app p-2 md:p-3 flex items-center gap-2">
-        <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden" title="チャンネル一覧">
-          <MoreVertical size={18} />
+      <header className="channel-header-safe border-b border-app p-2 md:p-3 flex items-center gap-2">
+        <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
+          <ChevronLeft size={22} />
         </button>
         <Hash size={20} className="text-muted shrink-0" />
         <div className="font-bold truncate min-w-0 flex-1">{channelName}</div>
@@ -1140,8 +1197,9 @@ function TextChannelPanel({
           return (
             <div
               key={m.id}
-              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""}`}
+              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
+              onClick={() => setActiveActionsId((prev) => (prev === m.id ? null : m.id))}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
@@ -1418,9 +1476,9 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meD
 
   return (
     <section className="flex-1 flex flex-col bg-primary">
-      <header className="border-b border-app p-2 md:p-3 flex items-center gap-2">
-        <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden" title="チャンネル一覧">
-          <MoreVertical size={18} />
+      <header className="channel-header-safe border-b border-app p-2 md:p-3 flex items-center gap-2">
+        <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
+          <ChevronLeft size={22} />
         </button>
         <Volume2 size={20} className="text-muted shrink-0" />
         <div className="font-bold truncate min-w-0">{channelName}</div>
