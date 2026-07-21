@@ -1,11 +1,14 @@
 import "./globals.css";
 import type { Metadata, Viewport } from "next";
-import { Nunito_Sans } from "next/font/google";
+import { Inter } from "next/font/google";
 import Providers from "@/components/Providers";
 
-const appFont = Nunito_Sans({
+// Discordの"gg sans"・Xの"Chirp"はどちらも幾何学的なグロテスク系サンセリフ。
+// 従来のNunito Sansは丸みの強いヒューマニストサンセリフで両者と質感がズレていたため、
+// より近い印象のInterに変更してアプリ全体の見た目の統一感を底上げする。
+const appFont = Inter({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+  weight: ["400", "500", "600", "700", "800", "900"],
   variable: "--font-app",
 });
 

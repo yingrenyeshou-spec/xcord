@@ -1332,6 +1332,92 @@ html[data-ui-mode="discord"] .server-rail {
   background: #1e1f22;
   border-right: 1px solid rgba(255,255,255,.04);
 }
+/* =========================================================
+   ハイブリッドモード寄せの見た目
+   方針: 構造(サーバーレール・チャンネル・DM)はDiscord基準のまま残し、
+   カード・ボタン・投稿まわりの質感はXの丸み/タイポを取り入れて
+   「2つのいいとこ取り」を1画面で成立させる。
+   ========================================================= */
+html[data-ui-mode="hybrid"] {
+  --action-reply: #1d9bf0;
+  --action-reply-bg: rgba(29,155,240,.1);
+  --action-repost: #00ba7c;
+  --action-repost-bg: rgba(0,186,124,.1);
+  --action-like: #f91880;
+  --action-like-bg: rgba(249,24,128,.1);
+  --action-share: #1d9bf0;
+  --action-share-bg: rgba(29,155,240,.1);
+}
+/* サイドナビ: Discordの並び密度 + Xの丸みのある選択インジケーター */
+html[data-ui-mode="hybrid"] .sidebar-shell {
+  background: linear-gradient(180deg, rgba(43,45,49,.98), rgba(35,36,40,.98));
+  border-right: 1px solid var(--panel-border);
+}
+html[data-ui-mode="hybrid"] .nav-item {
+  border-radius: 9999px;
+  font-weight: 600;
+}
+html[data-ui-mode="hybrid"] .nav-item:hover {
+  background: rgba(255,255,255,.06);
+}
+/* サーバーレールはDiscordのまま維持(ハイブリッドの核) */
+html[data-ui-mode="hybrid"] .server-rail {
+  background: #1e1f22;
+  border-right: 1px solid rgba(255,255,255,.04);
+}
+/* 投稿カード・タイムライン: Xの角丸カード + Discordのふんわり影 */
+html[data-ui-mode="hybrid"] .card {
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(43,45,49,.94), rgba(34,35,38,.94));
+  box-shadow: 0 10px 30px rgba(0,0,0,.14);
+}
+html[data-ui-mode="hybrid"] .post-enter {
+  border-color: rgba(255,255,255,.08);
+}
+/* 投稿本文はXの実寸(15px/tabular-nums)を踏襲して読みやすく */
+html[data-ui-mode="hybrid"] .post-shell .mt-1 { font-size: 15px; line-height: 20px; }
+html[data-ui-mode="hybrid"] .post-meta { font-size: 15px; line-height: 20px; }
+html[data-ui-mode="hybrid"] .post-meta a:first-child { font-weight: 700; font-size: 15px; }
+html[data-ui-mode="hybrid"] .post-actions .tabular-nums { font-size: 13px; font-weight: 400; }
+/* ボタン・入力欄: 形はXのピル、色とハリはDiscordのグラデーション感 */
+html[data-ui-mode="hybrid"] .btn {
+  border-radius: 9999px;
+  background: linear-gradient(135deg, var(--accent), #7289DA);
+  box-shadow: 0 10px 20px rgba(88,101,242,.18);
+}
+html[data-ui-mode="hybrid"] .btn-ghost {
+  border-radius: 9999px;
+}
+html[data-ui-mode="hybrid"] .btn-ghost:hover {
+  background: rgba(255,255,255,.06);
+}
+html[data-ui-mode="hybrid"] .input {
+  border-radius: 9999px;
+  background: rgba(30,31,34,.92);
+  border-color: rgba(255,255,255,.05);
+}
+html[data-ui-mode="hybrid"] textarea.input {
+  border-radius: 20px;
+}
+/* DMのチャット入力欄もXのピル型に寄せる */
+html[data-ui-mode="hybrid"] .chat-composer { border-radius: 9999px; }
+html[data-ui-mode="hybrid"] .chat-composer:has(.chat-composer-attachments),
+html[data-ui-mode="hybrid"] .chat-composer:has(.chat-composer-reply) { border-radius: 20px; }
+/* プロフィールのフォロー等アクションボタンはX実寸の36px */
+html[data-ui-mode="hybrid"] .profile-top-actions .btn,
+html[data-ui-mode="hybrid"] .profile-top-actions .btn-ghost,
+html[data-ui-mode="hybrid"] .profile-top-actions a {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-weight: 700;
+  font-size: 15px;
+}
+html[data-ui-mode="hybrid"] .notif-row.is-unread { background: rgba(29,155,240,.08); }
+html[data-ui-mode="hybrid"] .notif-row.is-unread::before { background: var(--accent); }
+html[data-ui-mode="hybrid"] .message-row:hover { background: rgba(255,255,255,.03); }
+
 .role-gradient-text {
   background-image: linear-gradient(90deg, var(--role-color-a), var(--role-color-b));
   -webkit-background-clip: text;
