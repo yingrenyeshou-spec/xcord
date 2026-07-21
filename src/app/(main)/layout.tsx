@@ -27,7 +27,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
     <VoiceCallProvider>
       <div className="flex h-screen bg-primary" data-ui-mode={uiMode}>
         <UiModeApplier uiMode={uiMode} theme={me?.theme} accentColor={me?.accentColor} />
-        {uiMode !== "x" && <ServerRail />}
+        <ServerRail uiMode={uiMode} />
         <SidebarNav uiMode={uiMode} />
         {/* RealtimeConnector を children より前に置く: Reactはエフェクトを子から順に実行するため、
             ここで先にマウントしておくことで自分の join:user (オンライン登録) が、

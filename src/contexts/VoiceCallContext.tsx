@@ -57,7 +57,6 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     }
     targetRef.current = nextTarget;
     setTarget(nextTarget);
-    setDeafened(false);
     await voice.join(nextTarget.channelId, userId, name, video, extras);
   }, [voice]);
 
@@ -65,7 +64,6 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     voice.leave();
     targetRef.current = null;
     setTarget(null);
-    setDeafened(false);
   }, [voice]);
 
   // Discordの「スピーカーをミュート」相当: 相手の音声再生を止めると同時に、

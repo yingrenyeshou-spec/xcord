@@ -310,7 +310,7 @@ app.prepare().then(() => {
       ids.forEach((channelId) => socket.leave(`voice-list:${channelId}`));
     });
 
-    socket.on("voice:join", ({ channelId, userId, name, video, displayName, avatarUrl }) => {
+    socket.on("voice:join", ({ channelId, userId, name, video, audio = true, displayName, avatarUrl }) => {
       socket.join(`voice:${channelId}`);
       socket.data.voiceChannelId = channelId;
       if (!voiceRooms.has(channelId)) voiceRooms.set(channelId, new Map());
@@ -321,7 +321,7 @@ app.prepare().then(() => {
         displayName: typeof displayName === "string" && displayName.trim() ? displayName : name,
         avatarUrl: typeof avatarUrl === "string" ? avatarUrl : null,
         video: !!video,
-        audio: true,
+        audio: audio !== false,
         screenSharing: false,
       });
       socket.to(`voice:${channelId}`).emit("voice:peer-joined", {
@@ -331,7 +331,7 @@ app.prepare().then(() => {
         displayName: typeof displayName === "string" && displayName.trim() ? displayName : name,
         avatarUrl: typeof avatarUrl === "string" ? avatarUrl : null,
         video: !!video,
-        audio: true,
+        audio: audio !== false,
         screenSharing: false,
       });
       broadcastVoiceState(channelId);
