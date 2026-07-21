@@ -39,6 +39,8 @@ body {
     var(--bg-primary);
   color: var(--text-primary);
   height: 100%;
+  overflow-x: hidden;
+  width: 100%;
 }
 
 * { box-sizing: border-box; }
@@ -1041,8 +1043,11 @@ html[data-ui-mode="x"] .profile-tabs {
    ========================================================= */
 .message-row {
   position: relative;
-  padding: 2px 16px 2px 16px;
+  padding: 2px 10px 2px 10px;
   transition: background-color .06s ease;
+}
+@media (min-width: 768px) {
+  .message-row { padding: 2px 16px 2px 16px; }
 }
 .message-row.grouped { padding-top: 0; padding-bottom: 0; }
 .message-row:hover { background: rgba(4,4,5,.07); }

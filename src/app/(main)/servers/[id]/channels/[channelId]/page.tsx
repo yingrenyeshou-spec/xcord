@@ -234,7 +234,7 @@ export default function ChannelPage() {
   return (
     <div className="flex-1 flex overflow-hidden">
       {/* チャンネルリスト */}
-      <aside className={`fixed inset-y-0 left-[72px] z-40 w-[calc(88vw-72px)] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
+      <aside className={`fixed inset-y-0 left-[60px] z-40 w-[calc(90vw-60px)] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
         <div
           className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""} ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
@@ -1058,12 +1058,12 @@ function TextChannelPanel({
 
   return (
     <section className="flex-1 flex flex-col bg-primary">
-      <header className="border-b border-app p-3 flex items-center gap-2">
+      <header className="border-b border-app p-2 md:p-3 flex items-center gap-2">
         <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden" title="チャンネル一覧">
           <MoreVertical size={18} />
         </button>
-        <Hash size={20} className="text-muted" />
-        <div className="font-bold truncate">{channelName}</div>
+        <Hash size={20} className="text-muted shrink-0" />
+        <div className="font-bold truncate min-w-0 flex-1">{channelName}</div>
         <div className="ml-auto flex items-center gap-3 shrink-0">
           <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary" title="ピン留めされたメッセージ">
             <Pin size={18} />
@@ -1082,7 +1082,7 @@ function TextChannelPanel({
           <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={16} /></button>
         </div>
       )}
-      <div className="flex-1 overflow-y-auto py-4">
+      <div className="flex-1 overflow-y-auto py-2 md:py-4">
         {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {!showSearch && list?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
         {list?.map((m: any, idx: number) => {
@@ -1369,13 +1369,13 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meD
 
   return (
     <section className="flex-1 flex flex-col bg-primary">
-      <header className="border-b border-app p-3 flex items-center gap-2">
+      <header className="border-b border-app p-2 md:p-3 flex items-center gap-2">
         <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden" title="チャンネル一覧">
           <MoreVertical size={18} />
         </button>
-        <Volume2 size={20} className="text-muted" />
-        <div className="font-bold truncate">{channelName}</div>
-        <span className="text-muted text-sm ml-2">{peers.length + (isThisChannel ? 1 : 0)}人が参加中</span>
+        <Volume2 size={20} className="text-muted shrink-0" />
+        <div className="font-bold truncate min-w-0">{channelName}</div>
+        <span className="text-muted text-sm ml-2 shrink-0">{peers.length + (isThisChannel ? 1 : 0)}人が参加中</span>
       </header>
 
       <div className="flex-1 overflow-y-auto p-6">
