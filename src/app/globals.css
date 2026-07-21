@@ -286,6 +286,14 @@ html.rose {
   from { background-position: -200% 0; }
   to   { background-position: 200% 0; }
 }
+@keyframes typingBounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: .5; }
+  30%           { transform: translateY(-3px); opacity: 1; }
+}
+@keyframes msgPopIn {
+  from { opacity: 0; transform: translateY(6px) scale(.99); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
 
 .animate-fade-in       { animation: fadeIn .3s ease both; }
 .animate-fade-up       { animation: fadeSlideUp .32s cubic-bezier(.22,1,.36,1) both; }
@@ -1054,6 +1062,18 @@ html[data-ui-mode="x"] .profile-tabs {
 html.light .message-row:hover { background: rgba(6,6,7,.04); }
 html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
 
+/* 新着メッセージがふわっと入ってくる演出(盛り上がり感の演出) */
+.message-row.msg-pop-in { animation: msgPopIn .22s ease both; }
+
+/* メッセージ本文: 可読性重視でひとまわり大きく・行間もゆったりめに */
+.message-content {
+  font-size: 16px;
+  line-height: 1.375;
+}
+.message-content .mention-special-chip {
+  font-weight: 700;
+}
+
 .message-actions-bar {
   position: absolute;
   top: -14px;
@@ -1176,11 +1196,31 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
 }
 .typing-strip {
   padding: 2px 20px 6px;
-  font-size: 12px;
-  color: var(--text-muted);
   min-height: 22px;
-  display: flex; align-items: center; gap: 6px;
+  display: flex; align-items: center;
 }
+.typing-strip-pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: var(--bg-tertiary);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  animation: fadeSlideUp .18s ease both;
+}
+.typing-strip-dots {
+  display: inline-flex; align-items: center; gap: 3px;
+}
+.typing-strip-dots span {
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: typingBounce 1.1s ease-in-out infinite;
+}
+.typing-strip-dots span:nth-child(2) { animation-delay: .15s; }
+.typing-strip-dots span:nth-child(3) { animation-delay: .3s; }
+.typing-strip-name { color: var(--text-primary); font-weight: 700; }
 
 /* =========================================================
    通知一覧: X風のトーン

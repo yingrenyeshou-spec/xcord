@@ -170,22 +170,9 @@ export default function PostComposer({
     const { _notif, ...post } = data;
     onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
     getSocket().emit("post:new", post);
-    if (_notif?.recipients?.length) {
-      const actor = post.author;
-      for (const uid of _notif.recipients) {
-        getSocket().emit("notify", {
-          to: uid,
-          notification: {
-            type: "post",
-            actor: { id: actor?.id, username: actor?.username, displayName: actor?.displayName, avatarUrl: actor?.avatarUrl },
-            entityId: post.id,
-            preview: _notif.preview,
-            createdAt: new Date().toISOString(),
-            read: false,
-          },
-        });
-      }
-    }
+    // 「投稿の通知」対象者へのリアルタイム通知は /api/posts 側(サーバー)で
+    // pushNotification() により送信済みのため、ここで重複して emit しない
+    // (以前はここでクライアントから手動 emit しており、多重通知の原因になり得た)
   };
 
   const placeholder = parentId

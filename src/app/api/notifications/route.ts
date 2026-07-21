@@ -27,6 +27,75 @@ export async function GET() {
     },
   });
 
+  // 投稿系の通知は、元ツイート削除 or いいね/リポスト取り消し済みなら除外する
+  const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
+  const postLinked = notifs.filter((n) => POST_LINKED_TYPES.has(n.type) && n.entityId);
+  const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
+
+  const existingPosts = entityIds.length
+    ? await prisma.post.findMany({
+        where: { id: { in: entityIds } },
+        select: { id: true, authorId: true, quotePostId: true },
+      })
+    : [];
+  const postById = new Map(existingPosts.map((p) => [p.id, p]));
+
+  const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
+  const reactionRows = likeReactionNotifs.length
+    ? await prisma.postReaction.findMany({
+        where: {
+          postId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.entityId as string))) },
+          userId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.actorId as string))) },
+        },
+        select: { userId: true, postId: true, emoji: true },
+      })
+    : [];
+  const heartSet = new Set(reactionRows.filter((r) => r.emoji === "❤️").map((r) => `${r.userId}:${r.postId}`));
+  const otherReactionSet = new Set(reactionRows.filter((r) => r.emoji !== "❤️").map((r) => `${r.userId}:${r.postId}`));
+
+  const repostNotifs = postLinked.filter((n) => n.type === "repost" && n.actorId);
+  const repostRows = repostNotifs.length
+    ? await prisma.repost.findMany({
+        where: {
+          postId: { in: Array.from(new Set(repostNotifs.map((n) => n.entityId as string))) },
+          userId: { in: Array.from(new Set(repostNotifs.map((n) => n.actorId as string))) },
+        },
+        select: { userId: true, postId: true },
+      })
+    : [];
+  const repostSet = new Set(repostRows.map((r) => `${r.userId}:${r.postId}`));
+
+  const staleIds: string[] = [];
+  const liveNotifs = notifs.filter((n) => {
+    if (!POST_LINKED_TYPES.has(n.type) || !n.entityId) return true;
+    const post = postById.get(n.entityId);
+    if (!post) {
+      staleIds.push(n.id); // ツイートが削除されている
+      return false;
+    }
+    if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) {
+      staleIds.push(n.id); // いいねが取り消されている
+      return false;
+    }
+    if (n.type === "reaction" && n.actorId && !otherReactionSet.has(`${n.actorId}:${n.entityId}`)) {
+      staleIds.push(n.id); // リアクションが取り消されている
+      return false;
+    }
+    if (n.type === "repost" && n.actorId) {
+      const reposted = repostSet.has(`${n.actorId}:${n.entityId}`);
+      const isQuotePost = post.authorId === n.actorId && !!post.quotePostId; // 引用リポストは投稿自体が生きていればOK
+      if (!reposted && !isQuotePost) {
+        staleIds.push(n.id); // リポストが取り消されている
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (staleIds.length > 0) {
+    prisma.notification.deleteMany({ where: { id: { in: staleIds } } }).catch(() => {});
+  }
+
   const replyGroups = await prisma.postReplyNotifState.findMany({
     where: { userId: me },
     orderBy: { lastSeenAt: "desc" },
@@ -55,7 +124,7 @@ export async function GET() {
   const groups: any[] = [];
   const groupIndex = new Map<string, number>();
 
-  for (const n of notifs) {
+  for (const n of liveNotifs) {
     const groupable = n.type === "like" || n.type === "reaction";
     if (n.type === "comment") continue;
     const key = groupable ? `${n.type}:${n.entityId}` : null;

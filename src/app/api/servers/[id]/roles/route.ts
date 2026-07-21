@@ -5,6 +5,9 @@ import { prisma } from "@/lib/prisma";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
+// ロールアイコン: 通常のUnicode絵文字、または ":絵文字名:" 形式のサーバーカスタム絵文字。
+// 想定外の長い文字列が紛れ込まないよう長さだけ緩くチェックする(絵文字はコードポイント的に長くなりうるため)。
+const ICON_RE = /^(:[a-zA-Z0-9_]+:|\S{1,8})$/u;
 
 async function ensureMember(serverId: string, userId: string) {
   const member = await prisma.serverMember.findUnique({ where: { userId_serverId: { userId, serverId } } });
@@ -45,6 +48,8 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const color = typeof body.color === "string" && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : null;
   const secondaryColor = typeof body.secondaryColor === "string" && /^#[0-9a-fA-F]{6}$/.test(body.secondaryColor) ? body.secondaryColor : null;
   const gradientEnabled = !!color && !!secondaryColor && !!body.gradientEnabled;
+  const iconRaw = typeof body.icon === "string" ? body.icon.trim() : "";
+  const icon = iconRaw && ICON_RE.test(iconRaw) ? iconRaw : null;
   let permissions: string[] = Array.isArray(body.permissions)
     ? body.permissions.filter((p: string) => ALLOWED_PERMS.has(p as any))
     : [];
@@ -63,7 +68,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   const role = await prisma.role.create({
-    data: { serverId: params.id, name, color, secondaryColor, gradientEnabled, permissions, position },
+    data: { serverId: params.id, name, color, secondaryColor, gradientEnabled, icon, permissions, position },
   });
   return NextResponse.json(role);
 }

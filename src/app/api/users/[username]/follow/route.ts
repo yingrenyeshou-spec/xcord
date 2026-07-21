@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shouldNotify } from "@/lib/notifyPrefs";
+import { pushNotification } from "@/lib/realtimeNotify";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
 
 export async function POST(_: Request, { params }: { params: { username: string } }) {
@@ -41,6 +42,7 @@ export async function POST(_: Request, { params }: { params: { username: string 
     await prisma.notification.create({
       data: { type: "follow", recipientId: target.id, actorId: session.user.id },
     });
+    await pushNotification({ recipientId: target.id, type: "follow", actorId: session.user.id });
   }
   return NextResponse.json({ following: true, autoFriendCreated: !!autoFriend });
 }

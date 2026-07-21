@@ -24,7 +24,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   return NextResponse.json(group);
 }
 
-// グループ名の変更(メンバーなら誰でも可)
+// onlyAdminsInvite の変更はオーナーのみ
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -35,6 +35,16 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   const data: any = {};
   if (typeof body.name === "string") data.name = body.name.slice(0, 50).trim() || null;
   if (typeof body.iconUrl === "string") data.iconUrl = body.iconUrl || null;
+  if (typeof body.onlyAdminsInvite === "boolean") {
+    const conversation = await prisma.groupConversation.findUnique({
+      where: { id: params.id },
+      select: { creatorId: true },
+    });
+    if (conversation?.creatorId !== session.user.id) {
+      return NextResponse.json({ error: "この設定の変更はオーナーのみ行えます" }, { status: 403 });
+    }
+    data.onlyAdminsInvite = body.onlyAdminsInvite;
+  }
   const group = await prisma.groupConversation.update({ where: { id: params.id }, data });
   return NextResponse.json(group);
 }

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { pushNotification } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
@@ -47,6 +48,25 @@ export async function POST(req: Request) {
         entityId: post.id,
       })),
     });
+    // 全ユーザー分を一括プッシュ。actor は post.author から使い回し、
+    // 受信者ごとにDBへ問い合わせが発生しないようにしている(大量配信を想定)
+    await Promise.all(
+      recipients.map((u) =>
+        pushNotification({
+          recipientId: u.id,
+          type: "announcement",
+          actorId: session.user.id,
+          entityId: post.id,
+          preview: content,
+          actor: {
+            id: post.author.id,
+            username: post.author.username,
+            displayName: post.author.displayName,
+            avatarUrl: post.author.avatarUrl,
+          },
+        })
+      )
+    );
   }
 
   return NextResponse.json({ ...post, reactions: [], liked: false, reposted: false });

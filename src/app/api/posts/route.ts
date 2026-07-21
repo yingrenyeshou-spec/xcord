@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
+import { pushNotification } from "@/lib/realtimeNotify";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -519,11 +520,34 @@ export async function POST(req: Request) {
       return created;
     });
 
+  if (quotePostId) {
+    const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { authorId: true } });
+    if (quoted && quoted.authorId !== session.user.id && (await shouldNotify(quoted.authorId, "repost"))) {
+      await prisma.notification.create({
+        data: { type: "repost", recipientId: quoted.authorId, actorId: session.user.id, entityId: post.id },
+      });
+      await pushNotification({
+        recipientId: quoted.authorId,
+        type: "repost",
+        actorId: session.user.id,
+        entityId: post.id,
+        preview: content ? content.slice(0, 140) : null,
+      });
+    }
+  }
+
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
     if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment"))) {
       await prisma.notification.create({
         data: { type: "comment", recipientId: parent.authorId, actorId: session.user.id, entityId: post.id },
+      });
+      await pushNotification({
+        recipientId: parent.authorId,
+        type: "comment",
+        actorId: session.user.id,
+        entityId: post.id,
+        preview: content ? content.slice(0, 140) : null,
       });
       await prisma.postReplyNotifState.upsert({
         where: { userId_postId: { userId: parent.authorId, postId: body.parentId } },
@@ -565,6 +589,17 @@ export async function POST(req: Request) {
         })),
       });
       notifySubscriberIds = subs.map((s) => s.subscriberId);
+      await Promise.all(
+        notifySubscriberIds.map((id) =>
+          pushNotification({
+            recipientId: id,
+            type: "post",
+            actorId: session.user.id,
+            entityId: post.id,
+            preview: content ? content.slice(0, 140) : null,
+          })
+        )
+      );
     }
   }
 
@@ -584,6 +619,17 @@ export async function POST(req: Request) {
           entityId: post.id,
         })),
       });
+      await Promise.all(
+        targets.map((id) =>
+          pushNotification({
+            recipientId: id,
+            type: "mention",
+            actorId: session.user.id,
+            entityId: post.id,
+            preview: content ? content.slice(0, 140) : null,
+          })
+        )
+      );
     }
   }
 

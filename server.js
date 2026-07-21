@@ -54,6 +54,12 @@ app.prepare().then(() => {
     pingTimeout: 60000,
   });
 
+  // API Route (いいね/リポスト/フォロー/メンションなど) から直接プッシュ通知できるように、
+  // 同一Nodeプロセス内で共有できる global に io を公開する。
+  // (このプロジェクトはNext.jsとSocket.IOを同一プロセス・同一ポートで動かすカスタムサーバー構成のため、
+  //  API Route側から global._io 経由で安全に参照できる)
+  global._io = io;
+
   function broadcastVoiceState(channelId) {
     const room = voiceRooms.get(channelId);
     const participants = room ? Array.from(room.values()) : [];

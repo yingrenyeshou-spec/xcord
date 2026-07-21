@@ -3,7 +3,6 @@ import { useParams } from "next/navigation";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
-import { getSocket } from "@/lib/socket";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing } from "lucide-react";
@@ -75,7 +74,7 @@ export default function ProfilePage() {
     const data = await res.json();
     if (res.ok) {
       setFollowing(data.following);
-      if (data.following) getSocket().emit("notify", { to: user.id, notification: { type: "follow" } });
+      // 通知は /api/users/[username]/follow 側(サーバー)で保存 + プッシュ済み
       mutate();
       mutateFriend();
     } else alert(data.error);

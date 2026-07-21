@@ -47,17 +47,27 @@ export default function DMListPage() {
           )}
         </div>
         <div>
-          {groups?.map((g: any) => (
-            <Link key={g.id} href={`/groups/${g.id}`} className="flex items-center gap-3 p-3 hover:bg-secondary border-b border-app">
-              <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white shrink-0">
-                <Users size={18} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="font-medium truncate">{g.name || g.members?.map((m: any) => m.user.displayName).join(", ")}</div>
-                <div className="text-sm text-muted truncate">{g.messages?.[0]?.content || "グループDM"}</div>
-              </div>
-            </Link>
-          ))}
+          {groups?.map((g: any) => {
+            const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ");
+            return (
+              <Link key={g.id} href={`/groups/${g.id}`} className="flex items-center gap-3 p-3 hover:bg-secondary border-b border-app">
+                {g.iconUrl ? (
+                  <Avatar src={g.iconUrl} name={groupName} size={40} className="shrink-0" />
+                ) : (
+                  <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white shrink-0">
+                    <Users size={18} />
+                  </div>
+                )}
+                <div className="flex-1 min-w-0">
+                  <div className="font-medium truncate">{groupName}</div>
+                  <div className="text-sm text-muted truncate">{g.messages?.[0]?.content || "グループDM"}</div>
+                </div>
+                <div className="text-xs text-muted shrink-0 flex items-center gap-1">
+                  <Users size={11} /> {g.members?.length || 0}
+                </div>
+              </Link>
+            );
+          })}
           {data?.length === 0 && groups?.length === 0 && <div className="p-4 text-muted text-sm">会話履歴はありません</div>}
           {data?.map((c: any) => (
             <Link key={c.partner.id} href={`/dm/${c.partner.id}`}

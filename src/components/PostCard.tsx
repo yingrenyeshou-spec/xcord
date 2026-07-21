@@ -97,7 +97,8 @@ export default function PostCard({
       return;
     }
     getSocket().emit("post:repost", { postId: post.id, reposted: !prev });
-    if (!prev) getSocket().emit("notify", { to: post.author.id, notification: { type: "repost", postId: post.id } });
+    // 通知は /api/posts/[id]/repost 側(サーバー)で保存 + プッシュ済み。
+    // 以前はここでも emit しており、二重に通知が届くことがあった。
   };
 
   const submitQuote = async () => {
@@ -118,9 +119,7 @@ export default function PostCard({
     setQuoteOpen(false);
     setQuoteText("");
     getSocket().emit("post:new", data);
-    if (data.author?.id !== post.author.id) {
-      getSocket().emit("notify", { to: post.author.id, notification: { type: "repost", postId: post.id } });
-    }
+    // 通知は /api/posts 側(サーバー)で保存 + プッシュ済み(重複送信を避けるためここでは送らない)
   };
 
   const toggleLike = async () => {
@@ -148,7 +147,7 @@ export default function PostCard({
       if (!res.ok) throw new Error("failed");
       const data = await res.json();
       getSocket().emit("post:reaction", { postId: post.id, emoji: "❤️", reacted: data.reacted });
-      if (data.reacted) getSocket().emit("notify", { to: post.author.id, notification: { type: "like", postId: post.id } });
+      // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch {
       setReactions((prev) => {
         const idx = prev.findIndex((r) => r.emoji === "❤️");

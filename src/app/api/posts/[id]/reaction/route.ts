@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shouldNotify } from "@/lib/notifyPrefs";
+import { pushNotification } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
@@ -19,6 +20,18 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   if (existing) {
     await prisma.postReaction.delete({ where: { id: existing.id } });
     reacted = false;
+    // リアクションを取り消したら、それによって届いていた通知(いいね/リアクション)も消す
+    const post = await prisma.post.findUnique({ where: { id: postId }, select: { authorId: true } });
+    if (post) {
+      await prisma.notification.deleteMany({
+        where: {
+          type: emoji === "❤️" ? "like" : "reaction",
+          recipientId: post.authorId,
+          actorId: userId,
+          entityId: postId,
+        },
+      });
+    }
   } else {
     await prisma.postReaction.create({ data: { userId, postId, emoji } });
     reacted = true;
@@ -33,6 +46,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           entityId: postId,
           preview: post.content ? post.content.slice(0, 140) : null,
         },
+      });
+      await pushNotification({
+        recipientId: post.authorId,
+        type: notifType,
+        actorId: userId,
+        entityId: postId,
+        preview: post.content ? post.content.slice(0, 140) : null,
       });
     }
   }

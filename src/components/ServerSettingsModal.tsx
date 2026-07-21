@@ -6,12 +6,14 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
   X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban,
-  Link2, Copy, Check, RefreshCcw, AlertTriangle, Upload,
+  Link2, Copy, Check, RefreshCcw, AlertTriangle, Upload, PartyPopper, Hash,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, getRoleSwatchStyle, isGradientRole } from "@/lib/roleStyles";
 import Avatar from "./Avatar";
+import RoleIcon from "./RoleIcon";
+import EmojiPicker from "./EmojiPicker";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -119,9 +121,13 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
   const [iconUrl, setIconUrl] = useState(server.iconUrl || "");
   const [bannerUrl, setBannerUrl] = useState(server.bannerUrl || "");
   const [isPublic, setIsPublic] = useState(!!server.isPublic);
+  const [welcomeEnabled, setWelcomeEnabled] = useState(!!server.welcomeEnabled);
+  const [welcomeChannelId, setWelcomeChannelId] = useState(server.welcomeChannelId || "");
+  const [welcomeMessage, setWelcomeMessage] = useState(server.welcomeMessage || "");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const textChannels = (server.channels || []).filter((c: any) => c.type === "text");
 
   const handleIcon = async (file: File) => {
     try {
@@ -148,7 +154,10 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
       const res = await fetch(`/api/servers/${server.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, description, iconUrl, bannerUrl, isPublic }),
+        body: JSON.stringify({
+          name, description, iconUrl, bannerUrl, isPublic,
+          welcomeEnabled, welcomeChannelId: welcomeChannelId || null, welcomeMessage: welcomeMessage || null,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存に失敗しました");
@@ -207,6 +216,50 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
           <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${isPublic ? "translate-x-5" : ""}`} />
         </button>
       </div>
+
+      <div className="border-t border-app pt-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium flex items-center gap-1"><PartyPopper size={14} /> ウェルカムメッセージ</div>
+            <div className="text-xs text-muted">メンバーが参加したときに自動でメッセージを送信する</div>
+          </div>
+          <button type="button" role="switch" aria-checked={welcomeEnabled} disabled={!canEdit} onClick={() => setWelcomeEnabled(!welcomeEnabled)}
+            className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${welcomeEnabled ? "accent-bg" : "bg-tertiary"} ${!canEdit ? "opacity-50" : ""}`}>
+            <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${welcomeEnabled ? "translate-x-5" : ""}`} />
+          </button>
+        </div>
+        {welcomeEnabled && (
+          <div className="space-y-2 pl-1">
+            <div>
+              <label className="text-sm text-muted flex items-center gap-1"><Hash size={12} /> 送信するチャンネル</label>
+              <select
+                className="input"
+                value={welcomeChannelId}
+                onChange={(e) => setWelcomeChannelId(e.target.value)}
+                disabled={!canEdit}
+              >
+                <option value="">チャンネルを選択</option>
+                {textChannels.map((c: any) => (
+                  <option key={c.id} value={c.id}>#{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-sm text-muted">メッセージ内容</label>
+              <textarea
+                className="input min-h-[60px]"
+                value={welcomeMessage}
+                onChange={(e) => setWelcomeMessage(e.target.value)}
+                placeholder="🎉 {user} さんが参加しました。ようこそ!"
+                maxLength={500}
+                disabled={!canEdit}
+              />
+              <div className="text-xs text-muted mt-1">{"{user} で参加した人へのメンションに置き換わります。空欄なら既定のメッセージを使用します。"}</div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {msg && <div className="text-sm text-muted">{msg}</div>}
       {canEdit ? (
         <button className="btn" onClick={save} disabled={saving}>{saving ? "保存中..." : "保存"}</button>
@@ -586,6 +639,7 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
             <div key={r.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-tertiary/40">
               <div className="flex items-center gap-2 min-w-0">
                 <span className={`w-3 h-3 rounded-full shrink-0 ${isGradientRole(r) ? "role-gradient-swatch" : ""}`} style={getRoleSwatchStyle(r) || { background: "#99AAB5" }} />
+                <RoleIcon role={r} size={14} />
                 <span className={`truncate font-medium ${isGradientRole(r) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(r)}>{r.name}</span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -617,6 +671,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
   const [color, setColor] = useState(role?.color || "#5865F2");
   const [secondaryColor, setSecondaryColor] = useState(role?.secondaryColor || "#EB459E");
   const [gradientEnabled, setGradientEnabled] = useState(!!role?.gradientEnabled);
+  const [icon, setIcon] = useState<string | null>(role?.icon || null);
   const [permissions, setPermissions] = useState<string[]>(role?.permissions || []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -636,7 +691,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
       const res = await fetch(url, {
         method: role ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, color, secondaryColor: gradientEnabled ? secondaryColor : null, gradientEnabled, permissions }),
+        body: JSON.stringify({ name, color, secondaryColor: gradientEnabled ? secondaryColor : null, gradientEnabled, icon, permissions }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存に失敗しました");
@@ -663,6 +718,21 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
           <input className="input flex-1" value={color} onChange={(e) => setColor(e.target.value)} />
         </div>
       </div>
+      <div>
+        <label className="text-sm text-muted">ロールアイコン</label>
+        <div className="flex items-center gap-2 mt-1">
+          <span className="w-10 h-10 rounded-lg bg-tertiary/60 border border-app flex items-center justify-center shrink-0">
+            {icon ? <RoleIcon role={{ icon, name }} size={22} /> : <span className="text-muted text-[10px]">なし</span>}
+          </span>
+          <EmojiPicker onSelect={(e) => setIcon(e)} />
+          {icon && (
+            <button type="button" onClick={() => setIcon(null)} className="text-xs text-muted hover:text-red-400">
+              削除
+            </button>
+          )}
+        </div>
+        <div className="text-[11px] text-muted mt-1">設定すると、このロールを持つメンバーの名前の横にアイコンが表示されます。</div>
+      </div>
       <div className="rounded-xl border border-app bg-tertiary/30 p-3 space-y-3">
         <label className="flex items-center justify-between gap-3 text-sm">
           <span className="font-medium">Nitro風グラデーション</span>
@@ -678,8 +748,11 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
           </div>
         )}
         <div className="role-preview-card">
-          <span className={`text-base font-bold ${gradientEnabled ? "role-gradient-text" : ""}`} style={gradientEnabled ? getRoleTextStyle({ color, secondaryColor, gradientEnabled }) : { color }}>
-            {name || "Preview Role"}
+          <span className="inline-flex items-center gap-1.5">
+            <RoleIcon role={{ icon, name }} size={16} />
+            <span className={`text-base font-bold ${gradientEnabled ? "role-gradient-text" : ""}`} style={gradientEnabled ? getRoleTextStyle({ color, secondaryColor, gradientEnabled }) : { color }}>
+              {name || "Preview Role"}
+            </span>
           </span>
           <div className="text-xs text-muted mt-1">ロール名・メンバー一覧・メッセージ送信者名に反映されます。</div>
         </div>

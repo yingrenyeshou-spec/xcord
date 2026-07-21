@@ -25,9 +25,10 @@ import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
-import { hasServerPermission, topColorRole, topRolePosition } from "@/lib/permissions";
+import { hasServerPermission, topColorRole, topIconRole, topRolePosition } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, isGradientRole } from "@/lib/roleStyles";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
+import RoleIcon from "@/components/RoleIcon";
 import LoadingScreen from "@/components/LoadingScreen";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -44,6 +45,16 @@ export default function ChannelPage() {
   const { data: server, mutate: mutateServer } = useSWR(`/api/servers/${serverId}`, fetcher);
   const currentChannel = server?.channels?.find((c: any) => c.id === channelId);
   const isVoice = currentChannel?.type === "voice";
+
+  // サーバーTOP(/servers/[id])を開いたときに戻ってこられるよう、最後に見ていた
+  // "テキスト"チャンネルだけを記録する(ボイスチャンネルを記録すると、次回サーバーを
+  // 開くたびにボイスチャンネル画面が表示される不具合の原因になるため対象外にする)
+  useEffect(() => {
+    if (!serverId || !channelId || !currentChannel || isVoice) return;
+    try {
+      localStorage.setItem(`lastChannel:${serverId}`, channelId);
+    } catch {}
+  }, [serverId, channelId, currentChannel, isVoice]);
 
   // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
   const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
@@ -653,6 +664,7 @@ function MemberRow({
   const statusClass = online ? presence?.status || "online" : "";
   const anchorRef = useRef<HTMLButtonElement>(null);
   const colorRole = topColorRole(m.roles);
+  const iconRole = topIconRole(m.roles);
   const isSelf = m.userId === meId;
   const isTargetOwner = m.userId === ownerId;
   const timedOutUntil = m.timeoutUntil ? new Date(m.timeoutUntil) : null;
@@ -672,6 +684,7 @@ function MemberRow({
         </div>
         <div className="truncate min-w-0 flex-1">
           <div className={`member-name truncate flex items-center gap-1 ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>
+            <RoleIcon role={iconRole} size={14} />
             {m.user.displayName}
             {isTimedOut && <Clock size={11} className="text-amber-400 shrink-0" />}
           </div>
@@ -685,6 +698,7 @@ function MemberRow({
           presence={presence}
           joinedAt={m.joinedAt}
           colorRole={colorRole}
+          iconRole={iconRole}
           isTargetOwner={isTargetOwner}
           isSelf={isSelf}
           isTimedOut={isTimedOut}
@@ -714,7 +728,7 @@ function MemberRow({
 // メンバー一覧・チャットのメンバー名クリックの両方から使う、サーバー用プロフィールカードの中身。
 // ロールバッジ表示・(権限があれば)ロールの付け外し・フレンドならDMボタン・モデレーション操作をまとめる。
 function ServerProfileCard({
-  targetUser, presence, joinedAt, colorRole, isTargetOwner, isSelf, isTimedOut, timedOutUntil, roles, serverRoles,
+  targetUser, presence, joinedAt, colorRole, iconRole, isTargetOwner, isSelf, isTimedOut, timedOutUntil, roles, serverRoles,
   canManageRoles, myTopRolePosition, canModerateTarget, canKick, canBan, canTimeout, isFriend,
   onKick, onBan, onSetTimeout, onClearTimeout, onAssignRole, onUnassignRole, onClose,
 }: any) {
@@ -751,7 +765,10 @@ function ServerProfileCard({
           </div>
         </div>
         <div className="min-w-0 mt-1.5">
-          <div className={`font-bold truncate ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>{targetUser.displayName}</div>
+          <div className={`font-bold truncate flex items-center gap-1 ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>
+            <RoleIcon role={iconRole} size={15} />
+            {targetUser.displayName}
+          </div>
           <div className="text-xs text-muted truncate">@{targetUser.username} ・ {statusLabel}</div>
           {targetUser.customStatus && <div className="custom-status-text truncate mt-1">{targetUser.customStatus}</div>}
         </div>
@@ -771,6 +788,7 @@ function ServerProfileCard({
             {roles.map((r: any) => (
               <span key={r.id} className={`text-xs px-2 py-0.5 rounded-full border border-app flex items-center gap-1 ${isGradientRole(r) ? "role-gradient-pill role-gradient-text" : ""}`}
                 style={getRoleBadgeStyle(r)}>
+                <RoleIcon role={r} size={12} />
                 {r.name}
               </span>
             ))}
@@ -865,6 +883,15 @@ function ServerProfileCard({
   );
 }
 
+// 「Aさんが入力中」「Aさんと Bさんが入力中」「Aさん、Bさん、他2名が入力中」のように
+// 同時に入力中の人数に応じて表示を切り替える
+function formatTypingLabel(names: string[]): string {
+  if (names.length === 0) return "";
+  if (names.length === 1) return `${names[0]} さんが入力中...`;
+  if (names.length === 2) return `${names[0]}さんと${names[1]}さんが入力中...`;
+  return `${names[0]}さん、${names[1]}さん、他${names.length - 2}名が入力中...`;
+}
+
 function TextChannelPanel({
   channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
@@ -882,12 +909,15 @@ function TextChannelPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
-  const [typingName, setTypingName] = useState<string | null>(null);
+  const [typingNames, setTypingNames] = useState<string[]>([]);
   const [messageContextMenu, setMessageContextMenu] = useState<{ x: number; y: number; message: any } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const typingHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const lastTypingEmitRef = useRef(0);
   const meName = (session?.user as any)?.name || "";
+  // 直近で届いたメッセージだけポップインさせるための目印(全件に毎回アニメーションを付けると
+  // スクロールで再表示するたびにチカチカしてしまうため)
+  const [freshMessageId, setFreshMessageId] = useState<string | null>(null);
 
   // チャンネルを開いたらサーバー/チャンネルの既読を進めて赤丸/新着ハイライトを消す
   useEffect(() => {
@@ -899,6 +929,9 @@ function TextChannelPanel({
 
   const roleByUserId = new Map<string, any>(
     (members || []).map((m: any) => [m.userId, topColorRole(m.roles) || null])
+  );
+  const iconRoleByUserId = new Map<string, any>(
+    (members || []).map((m: any) => [m.userId, topIconRole(m.roles) || null])
   );
 
   const { data: searchResults } = useSWR(
@@ -928,14 +961,24 @@ function TextChannelPanel({
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
-      if (msg.user?.displayName === typingName) setTypingName(null);
+      setFreshMessageId(msg.id);
+      const name = msg.user?.displayName;
+      if (name && typingTimers.current.has(name)) {
+        clearTimeout(typingTimers.current.get(name)!);
+        typingTimers.current.delete(name);
+      }
+      setTypingNames((prev) => (name ? prev.filter((n) => n !== name) : prev));
     };
     const onReaction = () => mutate();
     const onTyping = (data: { channelId: string; name: string }) => {
       if (data.channelId !== channelId || data.name === meName) return;
-      setTypingName(data.name);
-      if (typingHideTimer.current) clearTimeout(typingHideTimer.current);
-      typingHideTimer.current = setTimeout(() => setTypingName(null), 4000);
+      setTypingNames((prev) => (prev.includes(data.name) ? prev : [...prev, data.name]));
+      const timers = typingTimers.current;
+      if (timers.has(data.name)) clearTimeout(timers.get(data.name)!);
+      timers.set(data.name, setTimeout(() => {
+        setTypingNames((prev) => prev.filter((n) => n !== data.name));
+        timers.delete(data.name);
+      }, 4000));
     };
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
@@ -945,9 +988,10 @@ function TextChannelPanel({
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
       s.off("channel:typing", onTyping);
-      if (typingHideTimer.current) clearTimeout(typingHideTimer.current);
+      typingTimers.current.forEach((t) => clearTimeout(t));
+      typingTimers.current.clear();
     };
-  }, [channelId, mutate, typingName, meName]);
+  }, [channelId, mutate, meName]);
 
   useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
 
@@ -1095,7 +1139,8 @@ function TextChannelPanel({
           return (
             <div
               key={m.id}
-              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"}`}
+              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""}`}
+              onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
@@ -1116,8 +1161,9 @@ function TextChannelPanel({
                 {!grouped && (
                   <div className="flex items-baseline gap-2">
                     <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
-                      <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer`}
+                      <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1`}
                         style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
+                        <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={15} />
                         {m.user.displayName}
                       </span>
                     </MessageAuthorPopover>
@@ -1141,7 +1187,7 @@ function TextChannelPanel({
                     <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
                 ) : (
-                  <div className="leading-6 break-words pr-12">
+                  <div className="message-content break-words pr-12">
                     <MentionText content={m.content} />
                   </div>
                 )}
@@ -1200,15 +1246,13 @@ function TextChannelPanel({
         </>
       )}
       <div className="typing-strip" aria-live="polite">
-        {typingName && (
-          <>
-            <span className="flex gap-0.5">
-              <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: "0ms" }} />
-              <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: "120ms" }} />
-              <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: "240ms" }} />
+        {typingNames.length > 0 && (
+          <span className="typing-strip-pill">
+            <span className="typing-strip-dots">
+              <span /><span /><span />
             </span>
-            <span>{typingName} さんが入力中...</span>
-          </>
+            <span>{formatTypingLabel(typingNames)}</span>
+          </span>
         )}
       </div>
       <div className="chat-composer relative mobile-composer-shell">
@@ -1258,6 +1302,7 @@ function MessageAuthorPopover({
   const timedOutUntil = member?.timeoutUntil ? new Date(member.timeoutUntil) : null;
   const isTimedOut = !!(timedOutUntil && timedOutUntil.getTime() > Date.now());
   const canModerateTarget = !!member && !isSelf && !isTargetOwner;
+  const iconRole = topIconRole(member?.roles);
 
   return (
     <div className="relative inline-block">
@@ -1268,6 +1313,7 @@ function MessageAuthorPopover({
         <ServerProfileCard
           targetUser={user}
           colorRole={colorRole || null}
+          iconRole={iconRole}
           isTargetOwner={isTargetOwner}
           isSelf={isSelf}
           isTimedOut={isTimedOut}

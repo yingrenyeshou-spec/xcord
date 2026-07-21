@@ -44,3 +44,14 @@ export function topColorRole<T extends { name: string; color: string | null; pos
   if (colored.length === 0) return null;
   return colored.reduce((top, r) => (r.position > top.position ? r : top), colored[0]);
 }
+
+// メンバーの表示用ロール(アイコン用)を、icon が設定されたロールの中で position が
+// 最も高いものとして決定する(色付けロールとは独立: 色なしロールでもアイコンだけ設定できる)
+export function topIconRole<T extends { icon?: string | null; position: number }>(
+  roles: T[] | undefined
+): T | null {
+  if (!roles || roles.length === 0) return null;
+  const withIcon = roles.filter((r) => r.icon);
+  if (withIcon.length === 0) return null;
+  return withIcon.reduce((top, r) => (r.position > top.position ? r : top), withIcon[0]);
+}

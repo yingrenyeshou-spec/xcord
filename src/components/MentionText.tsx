@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import useSWR from "swr";
-import { tokenizeContent, parseInviteCode, SPECIAL_MENTIONS } from "@/lib/mentions";
+import { tokenizeContent, parseInviteCode, SPECIAL_MENTIONS, analyzeEmojiOnlyContent } from "@/lib/mentions";
 import ServerInviteEmbed from "./ServerInviteEmbed";
 import LinkChip from "./LinkChip";
 
@@ -22,9 +22,13 @@ export default function MentionText({ content }: { content: string }) {
   const firstUrl = tokens.find((t) => t.type === "url")?.value as string | undefined;
   const inviteCode = firstUrl ? parseInviteCode(firstUrl) : null;
 
+  // Discordと同様、メッセージが絵文字(最大27個)だけで構成されている場合は大きく表示する
+  const { isEmojiOnly, count: emojiCount } = analyzeEmojiOnlyContent(content);
+  const isJumbo = isEmojiOnly && emojiCount <= 27;
+
   return (
     <div>
-      <span className="whitespace-pre-wrap break-words">
+      <span className={isJumbo ? "whitespace-pre-wrap break-words text-[2.75rem] leading-[1.15]" : "whitespace-pre-wrap break-words"}>
         {tokens.map((t, i) => {
           if (t.type === "mention") {
             if (SPECIAL_MENTIONS.has(t.value.toLowerCase())) {
@@ -62,7 +66,9 @@ export default function MentionText({ content }: { content: string }) {
               return (
                 <img key={i} src={emojiData.url} alt={`:${t.value}:`} 
                   title={`:${t.value}:${emojiData.serverName ? ` (${emojiData.serverName})` : ""}`}
-                  className="inline-block w-8 h-8 align-text-bottom object-contain" />
+                  className={isJumbo
+                    ? "inline-block w-11 h-11 align-text-bottom object-contain"
+                    : "inline-block w-8 h-8 align-text-bottom object-contain"} />
               );
             }
             return <span key={i}>:{t.value}:</span>;

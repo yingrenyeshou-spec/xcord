@@ -52,7 +52,7 @@ export async function POST(req: Request) {
     data: {
       name,
       creatorId: session.user.id,
-      members: { create: allIds.map((userId) => ({ userId })) },
+      members: { create: allIds.map((userId) => ({ userId, isAdmin: userId === session.user.id })) },
     },
     include: { members: { include: { user: { select: userSelect } } } },
   });

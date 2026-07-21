@@ -162,5 +162,7 @@ export async function DELETE(_: Request, { params }: { params: { id: string } })
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
   await prisma.post.delete({ where: { id: params.id } });
+  // 削除されたツイートに紐づく通知(いいね/リアクション/リポスト/メンションなど)も消す
+  await prisma.notification.deleteMany({ where: { entityId: params.id } });
   return NextResponse.json({ ok: true });
 }

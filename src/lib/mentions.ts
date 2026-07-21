@@ -59,6 +59,32 @@ export function tokenizeContent(content: string): ContentToken[] {
   return parts;
 }
 
+// 絵文字1個分にマッチする正規表現(Unicode絵文字のZWJ連結・肌色修飾子・国旗・キーキャップに対応)
+const EMOJI_UNIT_SOURCE =
+  "(?:\\p{Extended_Pictographic}(?:\\uFE0F)?(?:[\\u{1F3FB}-\\u{1F3FF}])?(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F)?(?:[\\u{1F3FB}-\\u{1F3FF}])?)*|[#*0-9]\\uFE0F?\\u20E3|:[a-zA-Z0-9_]{2,20}:)";
+
+// Discordの「ジャンボ絵文字」相当の判定: メッセージが絵文字(Unicode/カスタム)と空白のみで
+// 構成されている場合に true。上限個数(count)を超えたら通常サイズに戻す想定で個数も返す。
+export function analyzeEmojiOnlyContent(content: string): { isEmojiOnly: boolean; count: number } {
+  const trimmed = content.trim();
+  if (!trimmed) return { isEmojiOnly: false, count: 0 };
+
+  const re = new RegExp(EMOJI_UNIT_SOURCE, "gu");
+  let lastIndex = 0;
+  let count = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = re.exec(trimmed))) {
+    // 絵文字と絵文字の間に空白以外の文字があれば「絵文字だけのメッセージ」ではない
+    if (trimmed.slice(lastIndex, match.index).trim() !== "") return { isEmojiOnly: false, count: 0 };
+    count++;
+    lastIndex = match.index + match[0].length;
+  }
+  if (count === 0 || trimmed.slice(lastIndex).trim() !== "") return { isEmojiOnly: false, count: 0 };
+
+  return { isEmojiOnly: true, count };
+}
+
 // URL がこのアプリのサーバー招待リンクかどうかを判定し、コードを取り出す。
 // 従来の /invite/{code} 形式に加え、discord.gg 風の短縮リンク /{code} にも対応。
 // (文字種・長さはバニティコードの設定ルール = 英数字とハイフンで3〜32文字に合わせている)

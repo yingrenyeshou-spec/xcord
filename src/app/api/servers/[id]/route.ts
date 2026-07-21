@@ -61,6 +61,18 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   if (typeof body.description === "string") data.description = body.description.slice(0, 200) || null;
   if (typeof body.iconUrl === "string") data.iconUrl = body.iconUrl || null;
   if (typeof body.bannerUrl === "string") data.bannerUrl = body.bannerUrl || null;
+  if (typeof body.welcomeEnabled === "boolean") data.welcomeEnabled = body.welcomeEnabled;
+  if (typeof body.welcomeMessage === "string") data.welcomeMessage = body.welcomeMessage.slice(0, 500) || null;
+  if (typeof body.welcomeChannelId === "string" || body.welcomeChannelId === null) {
+    if (body.welcomeChannelId) {
+      const channel = await prisma.channel.findFirst({
+        where: { id: body.welcomeChannelId, serverId: params.id, type: "text" },
+        select: { id: true },
+      });
+      if (!channel) return NextResponse.json({ error: "送信先チャンネルが見つかりません" }, { status: 400 });
+    }
+    data.welcomeChannelId = body.welcomeChannelId || null;
+  }
 
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
@@ -69,7 +81,17 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   const updated = await prisma.server.update({
     where: { id: params.id },
     data,
-    select: { id: true, isPublic: true, name: true, description: true, iconUrl: true, bannerUrl: true },
+    select: {
+      id: true,
+      isPublic: true,
+      name: true,
+      description: true,
+      iconUrl: true,
+      bannerUrl: true,
+      welcomeEnabled: true,
+      welcomeChannelId: true,
+      welcomeMessage: true,
+    },
   });
   return NextResponse.json(updated);
 }

@@ -52,20 +52,20 @@ export default function RealtimeConnector({
       const text = notifText(n);
       if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
         const title = n?.type === "channel_message" ? `Social Hub通知 — ${n.contextLabel || ""}` : "Social Hub";
-        new Notification(title, { body: text, tag: n?.type === "channel_message" ? `ch-${n.entityId}` : undefined });
+        new Notification(title, { body: text, tag: n?.type === "channel_message" ? `ch-${n.entityId}` : n?.type === "group_message" ? `grp-${n.entityId}` : undefined });
       }
       window.dispatchEvent(new CustomEvent("app:notification", { detail: n }));
       // サーバーのメッセージ(メンション)・DM・通知ONにしているユーザーの投稿は、
       // 見ている画面に関わらず常にバナーで表示する。クリックでその場に飛べるよう
       // アバターと遷移先リンクも一緒に渡す。
-      const bannerTypes = ["channel_message", "mention", "dm", "post"];
+      const bannerTypes = ["channel_message", "mention", "dm", "post", "group_message", "announcement"];
       if (bannerTypes.includes(n?.type)) {
         const meta = toastMeta(n);
         window.dispatchEvent(
           new CustomEvent("app:toast", {
             detail: {
               text,
-              kind: n.type === "dm" ? "dm" : n.type === "post" ? "post" : "discord",
+              kind: n.type === "dm" ? "dm" : n.type === "post" ? "post" : n.type === "group_message" ? "dm" : "discord",
               avatarUrl: meta.avatarUrl,
               href: meta.href,
             },
@@ -106,11 +106,15 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
       return { avatarUrl: n.message?.sender?.avatarUrl, href: n.from ? `/dm/${n.from}` : "/dm" };
     case "post":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
+    case "announcement":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
     case "mention":
       if (n.serverId && n.entityId) return { avatarUrl: n.actor?.avatarUrl, href: `/servers/${n.serverId}/channels/${n.entityId}` };
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
     case "channel_message":
       return { avatarUrl: n.actor?.avatarUrl, href: n.serverId && n.entityId ? `/servers/${n.serverId}/channels/${n.entityId}` : "/home" };
+    case "group_message":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     default:
       return { href: "/home" };
   }
@@ -127,7 +131,7 @@ function notifText(n: any) {
     case "follow":
       return "新しいフォロワーがいます";
     case "announcement":
-      return "管理アカウントからお知らせが届きました";
+      return n.preview ? `管理アカウントからお知らせ: ${n.preview}` : "管理アカウントからお知らせが届きました";
     case "mention": {
       if (n.contextLabel || n.actor) {
         const who = n.actor?.displayName || n.actor?.username || "だれか";
@@ -150,6 +154,12 @@ function notifText(n: any) {
     case "channel_message": {
       const who = n.actor?.displayName || n.actor?.username || "だれか";
       const where = n.contextLabel || "Discordチャンネル";
+      const body = n.preview ? `: ${n.preview}` : "";
+      return `【${where}】${who}さんから新着メッセージ${body}`;
+    }
+    case "group_message": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel || "グループ";
       const body = n.preview ? `: ${n.preview}` : "";
       return `【${where}】${who}さんから新着メッセージ${body}`;
     }

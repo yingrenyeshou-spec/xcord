@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
+// ロールアイコン: 通常のUnicode絵文字、または ":絵文字名:" 形式のサーバーカスタム絵文字
+const ICON_RE = /^(:[a-zA-Z0-9_]+:|\S{1,8})$/u;
 
 // オーナー、またはMANAGE_ROLES権限を持ち、かつ対象ロールより自分の最高ロールが上位のメンバーのみ許可
 async function ensureCanManageRole(serverId: string, roleId: string, userId: string) {
@@ -55,6 +57,16 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ro
   }
   if (typeof body.gradientEnabled === "boolean") {
     data.gradientEnabled = body.gradientEnabled;
+  }
+  if (body.icon === null) {
+    data.icon = null;
+  } else if (typeof body.icon === "string") {
+    const iconRaw = body.icon.trim();
+    if (!iconRaw) {
+      data.icon = null;
+    } else if (ICON_RE.test(iconRaw)) {
+      data.icon = iconRaw;
+    }
   }
   if (Array.isArray(body.permissions)) {
     let permissions = body.permissions.filter((p: string) => ALLOWED_PERMS.has(p as any));

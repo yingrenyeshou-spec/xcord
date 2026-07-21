@@ -128,7 +128,18 @@ export default function DMChatPage() {
         <Avatar src={partner?.avatarUrl} name={partner?.displayName} size={36} />
         <div className="flex-1">
           <div className="font-bold">{partner?.displayName || "会話"}</div>
-          <div className="text-xs text-muted">{typing ? "入力中..." : `@${partner?.username || ""}`}</div>
+          <div className="text-xs text-muted h-4 flex items-center">
+            {typing ? (
+              <span className="inline-flex items-center gap-1.5 accent font-medium">
+                <span className="typing-strip-dots">
+                  <span /><span /><span />
+                </span>
+                入力中...
+              </span>
+            ) : (
+              `@${partner?.username || ""}`
+            )}
+          </div>
         </div>
         <button onClick={() => call(false)} className="text-muted hover:accent p-2" title="音声通話"><Phone size={18} /></button>
         <button onClick={() => call(true)} className="text-muted hover:accent p-2" title="ビデオ通話"><Video size={18} /></button>
@@ -166,7 +177,7 @@ export default function DMChatPage() {
                   ) : (
                     <>
                       {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
-                      {m.content && <MentionText content={m.content} />}
+                      {m.content && <div className="message-content"><MentionText content={m.content} /></div>}
                       <AttachmentGrid urls={m.images} maxSize={180} />
                       <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                         {formatClockTime(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}

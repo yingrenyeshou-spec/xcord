@@ -4,7 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft } from "lucide-react";
+import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, ShieldCheck, MoreVertical, UserMinus, Settings, Lock } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
@@ -13,6 +13,7 @@ import ImageUploadButton from "@/components/ImageUploadButton";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
+import GroupSettingsModal from "@/components/GroupSettingsModal";
 import { runChatCommand } from "@/lib/chatCommands";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -26,13 +27,34 @@ export default function GroupChatPage() {
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
   const { data: messages, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher);
+  const { data: notifData, mutate: mutateNotif } = useSWR(groupId ? `/api/groups/${groupId}/notifications` : null, fetcher);
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [showMembers, setShowMembers] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const notifyLevel: "all" | "mentions" | "none" = notifData?.level || "all";
+  const setNotifyLevel = async (level: "all" | "mentions" | "none") => {
+    mutateNotif({ level }, { revalidate: false });
+    setShowNotifMenu(false);
+    await fetch(`/api/groups/${groupId}/notifications`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }),
+    });
+  };
+  const NOTIFY_OPTIONS: { value: "all" | "mentions" | "none"; label: string }[] = [
+    { value: "all", label: "すべて通知" },
+    { value: "mentions", label: "メンションのみ" },
+    { value: "none", label: "通知しない" },
+  ];
+
+  const isOwner = !!group && group.creatorId === meId;
+  const myMembership = group?.members?.find((m: any) => m.user.id === meId);
+  const isGroupAdmin = isOwner || !!myMembership?.isAdmin;
 
   useEffect(() => {
     if (!groupId) return;
@@ -96,14 +118,45 @@ export default function GroupChatPage() {
       <div className="flex-1 flex flex-col overflow-hidden">
         <header className="border-b border-app p-3 flex items-center gap-3">
           <Link href="/dm" className="text-muted hover:text-primary">←</Link>
-          <div className="w-9 h-9 rounded-full accent-bg flex items-center justify-center text-white shrink-0">
-            <Users size={16} />
-          </div>
+          {group?.iconUrl ? (
+            <Avatar src={group.iconUrl} name={groupName} size={36} className="shrink-0" />
+          ) : (
+            <div className="w-9 h-9 rounded-full accent-bg flex items-center justify-center text-white shrink-0">
+              <Users size={16} />
+            </div>
+          )}
           <div className="flex-1 min-w-0">
             <div className="font-bold truncate">{groupName}</div>
-            <div className="text-xs text-muted">{group?.members?.length || 0}人のメンバー</div>
+            <div className="text-xs text-muted flex items-center gap-1">
+              {group?.members?.length || 0}人のメンバー
+              {group?.onlyAdminsInvite && <Lock size={10} aria-label="招待は管理人限定" />}
+            </div>
           </div>
+          <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2" title="グループ設定"><Settings size={18} /></button>
           <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary p-2" title="メンバー"><Users size={18} /></button>
+          <div className="relative">
+            <button onClick={() => setShowNotifMenu((v) => !v)} className="text-muted hover:text-primary p-2" title="通知設定">
+              {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
+            </button>
+            {showNotifMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm">
+                  <div className="px-3 py-1.5 text-xs text-muted uppercase">このグループの通知</div>
+                  {NOTIFY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      onClick={() => setNotifyLevel(opt.value)}
+                      className={`w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${notifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}
+                    >
+                      {opt.label}
+                      {notifyLevel === opt.value && <Check size={14} />}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
         </header>
         <div className="flex-1 overflow-y-auto p-4">
           {messages?.length === 0 && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
@@ -138,7 +191,7 @@ export default function GroupChatPage() {
                       ) : (
                         <>
                           {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
-                          {m.content && <MentionText content={m.content} />}
+                          {m.content && <div className="message-content"><MentionText content={m.content} /></div>}
                           <AttachmentGrid urls={m.images} maxSize={180} />
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
@@ -174,22 +227,107 @@ export default function GroupChatPage() {
         <aside className="w-64 bg-secondary border-l border-app p-3 overflow-y-auto">
           <div className="text-xs text-muted uppercase mb-2">メンバー — {group?.members?.length || 0}</div>
           {group?.members?.map((m: any) => (
-            <div key={m.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm">
-              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
-              <span className="truncate">{m.user.displayName}</span>
-            </div>
+            <GroupMemberRow
+              key={m.id}
+              member={m}
+              groupId={groupId}
+              isSelf={m.user.id === meId}
+              isTargetOwner={m.user.id === group.creatorId}
+              viewerIsOwner={isOwner}
+              viewerIsAdmin={isGroupAdmin}
+              onChanged={() => mutateGroup()}
+            />
           ))}
-          <AddMemberBox groupId={groupId} onAdded={() => mutateGroup()} />
+          <AddMemberBox
+            groupId={groupId}
+            onAdded={() => mutateGroup()}
+            canInvite={isGroupAdmin || !group?.onlyAdminsInvite}
+          />
           <button onClick={leaveGroup} className="w-full mt-3 text-sm text-red-400 hover:bg-red-500/10 rounded p-2 flex items-center gap-2">
             <LogOut size={14} /> グループを退出
           </button>
         </aside>
       )}
+
+      {showSettings && group && (
+        <GroupSettingsModal
+          group={group}
+          isOwner={isOwner}
+          onClose={() => setShowSettings(false)}
+          onSaved={(updated) => mutateGroup({ ...group, ...updated }, { revalidate: false })}
+        />
+      )}
     </div>
   );
 }
 
-function AddMemberBox({ groupId, onAdded }: { groupId: string; onAdded: () => void }) {
+function GroupMemberRow({
+  member, groupId, isSelf, isTargetOwner, viewerIsOwner, viewerIsAdmin, onChanged,
+}: {
+  member: any; groupId: string; isSelf: boolean; isTargetOwner: boolean;
+  viewerIsOwner: boolean; viewerIsAdmin: boolean; onChanged: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  // 管理人の任命/解任はオーナーのみ。キックはオーナーは誰でも、副管理人は一般メンバーのみ可能。
+  const canToggleAdmin = viewerIsOwner && !isSelf && !isTargetOwner;
+  const canKick = !isSelf && !isTargetOwner && (viewerIsOwner || (viewerIsAdmin && !member.isAdmin));
+  const canManage = canToggleAdmin || canKick;
+
+  const toggleAdmin = async () => {
+    setMenuOpen(false);
+    await fetch(`/api/groups/${groupId}/members/${member.user.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isAdmin: !member.isAdmin }),
+    });
+    onChanged();
+  };
+  const kick = async () => {
+    setMenuOpen(false);
+    if (!confirm(`${member.user.displayName} をグループから削除しますか?`)) return;
+    const res = await fetch(`/api/groups/${groupId}/members/${member.user.id}`, { method: "DELETE" });
+    if (res.ok) onChanged();
+  };
+
+  return (
+    <div className="relative flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm group/member">
+      <Avatar src={member.user.avatarUrl} name={member.user.displayName} size={28} />
+      <span className="truncate flex-1 flex items-center gap-1">
+        <span className="truncate">{member.user.displayName}</span>
+        {isTargetOwner && <Crown size={12} className="text-amber-400 shrink-0" aria-label="オーナー" />}
+        {!isTargetOwner && member.isAdmin && <ShieldCheck size={12} className="accent shrink-0" aria-label="管理人" />}
+      </span>
+      {canManage && (
+        <>
+          <button
+            onClick={() => setMenuOpen((v) => !v)}
+            className="text-muted hover:text-primary p-1 opacity-0 group-hover/member:opacity-100 shrink-0"
+            title="メンバーを管理"
+          >
+            <MoreVertical size={14} />
+          </button>
+          {menuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+              <div className="absolute right-0 top-full mt-1 z-50 w-44 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm">
+                {canToggleAdmin && (
+                  <button onClick={toggleAdmin} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2">
+                    <ShieldCheck size={14} /> {member.isAdmin ? "管理人を解除" : "管理人にする"}
+                  </button>
+                )}
+                {canKick && (
+                  <button onClick={kick} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2">
+                    <UserMinus size={14} /> グループから削除
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function AddMemberBox({ groupId, onAdded, canInvite }: { groupId: string; onAdded: () => void; canInvite: boolean }) {
   const [q, setQ] = useState("");
   const { data: users } = useSWR(q ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
 
@@ -199,6 +337,14 @@ function AddMemberBox({ groupId, onAdded }: { groupId: string; onAdded: () => vo
     });
     if (res.ok) { setQ(""); onAdded(); }
   };
+
+  if (!canInvite) {
+    return (
+      <div className="mt-3 border-t border-app pt-3 text-xs text-muted flex items-center gap-1.5">
+        <Lock size={12} /> このグループではメンバーの招待は管理人のみ行えます
+      </div>
+    );
+  }
 
   return (
     <div className="mt-3 border-t border-app pt-3">

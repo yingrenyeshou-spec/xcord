@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { pushNotification } from "@/lib/realtimeNotify";
+import { extractMentions } from "@/lib/mentions";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 const replyInclude = {
@@ -64,5 +66,34 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     data: { conversationId: params.id, senderId: session.user.id, content, images, replyToId: safeReplyToId },
     include: { sender: { select: userSelect }, ...replyInclude },
   });
+
+  // グループのメンバー全員(送信者以外)へプッシュ。ただし各メンバーの通知設定(すべて/メンションのみ/オフ)に従う。
+  // 以前は Socket.IO の `group:send` がそのグループ画面を開いている人にしか届かず、
+  // 開いていないメンバーは新着メッセージに一切気づけなかった。
+  const conversation = await prisma.groupConversation.findUnique({
+    where: { id: params.id },
+    select: { name: true, members: { select: { userId: true, notifyLevel: true, user: { select: { username: true } } } } },
+  });
+  const mentionedUsernames = new Set(extractMentions(content));
+  const recipients = (conversation?.members || []).filter((m) => m.userId !== session.user.id);
+  await Promise.all(
+    recipients
+      .filter((m) => {
+        if (m.notifyLevel === "none") return false;
+        if (m.notifyLevel === "mentions") return mentionedUsernames.has(m.user.username.toLowerCase());
+        return true; // "all"(デフォルト)
+      })
+      .map((m) =>
+        pushNotification({
+          recipientId: m.userId,
+          type: "group_message",
+          actorId: session.user.id,
+          entityId: params.id,
+          contextLabel: conversation?.name || "グループ",
+          preview: content ? content.slice(0, 140) : null,
+        })
+      )
+  );
+
   return NextResponse.json(msg);
 }
