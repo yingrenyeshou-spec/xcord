@@ -5,20 +5,30 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-// 「3時間前」のような相対表記はやめて、常に絶対時刻を表示する。
-// 同日なら時刻のみ、当年なら月日+時刻、それより前は年も含める。
+// X風の相対時刻表示。
+// 例: 12秒前 / 8分前 / 3時間前 / 5日前
 export function timeAgo(date: Date | string) {
   const d = new Date(date);
   const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  const sameYear = d.getFullYear() === now.getFullYear();
-  const time = d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (sameDay) return time;
-  if (sameYear) return `${d.getMonth() + 1}/${d.getDate()} ${time}`;
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${time}`;
+  const diffMs = now.getTime() - d.getTime();
+
+  if (!Number.isFinite(diffMs)) return "たった今";
+  if (diffMs <= 5000) return "たった今";
+
+  const sec = Math.max(1, Math.floor(diffMs / 1000));
+  if (sec < 60) return `${sec}秒前`;
+
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}分前`;
+
+  const hour = Math.floor(min / 60);
+  if (hour < 24) return `${hour}時間前`;
+
+  const day = Math.floor(hour / 24);
+  return `${day}日前`;
 }
 
-// 連続投稿をまとめた行にホバーで出す短い時刻表示 (例: "14:05")
+// 連続投稿やチャットで使う短い時刻表示 (例: "14:05")
 export function formatClockTime(date: Date | string, includeSeconds = false) {
   return new Date(date).toLocaleTimeString("ja-JP", {
     hour: "2-digit",

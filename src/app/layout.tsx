@@ -1,15 +1,21 @@
 import "./globals.css";
 import type { Metadata, Viewport } from "next";
-import { Inter } from "next/font/google";
+import { Inter, Noto_Sans_JP } from "next/font/google";
 import Providers from "@/components/Providers";
 
-// Discordの"gg sans"・Xの"Chirp"はどちらも幾何学的なグロテスク系サンセリフ。
-// 従来のNunito Sansは丸みの強いヒューマニストサンセリフで両者と質感がズレていたため、
-// より近い印象のInterに変更してアプリ全体の見た目の統一感を底上げする。
+// X寄りの英数字と、Discordで崩れにくい日本語本文の両方を安っぽく見せない構成にする。
 const appFont = Inter({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700", "800", "900"],
   variable: "--font-app",
+  display: "swap",
+});
+
+const jpFont = Noto_Sans_JP({
+  subsets: ["latin"],
+  weight: ["400", "500", "700", "900"],
+  variable: "--font-jp",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
@@ -41,7 +47,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ja" className="dark">
-      <body className={appFont.variable}>
+      <body className={`${appFont.variable} ${jpFont.variable}`}>
         <Providers>{children}</Providers>
       </body>
     </html>
