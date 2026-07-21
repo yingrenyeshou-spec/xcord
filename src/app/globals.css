@@ -2148,3 +2148,17 @@ html[data-ui-mode="discord"] .member-row:hover {
     }
   }
 }
+
+/* モバイルのチャンネル一覧ドロワー表示中は、チャンネル詳細で隠している
+   サーバーレールを一時的に戻し、Discord 風にサーバー一覧も並べて表示する。 */
+@media (max-width: 767px) {
+  body.mobile-channel-list-open .server-rail {
+    display: flex !important;
+  }
+
+  .mobile-channel-drawer-with-rail {
+    left: 56px;
+    width: min(calc(100vw - 56px), 320px);
+    max-width: calc(100vw - 56px);
+  }
+}

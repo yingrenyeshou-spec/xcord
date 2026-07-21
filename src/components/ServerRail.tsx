@@ -36,9 +36,10 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   }
 
   const inServer = !!pathname?.startsWith("/servers");
-  // モバイルでチャンネル画面(=/servers/[id]/channels/...)を開いている時は
-  // 左端のサーバーレールをそもそも描画しない。チャンネル一覧を開くドロワーは
-  // ページ側で管理されているので、そこから戻る際は下部モバイルナビ経由で移動する。
+  // モバイルでチャンネル詳細(=/servers/[id]/channels/...)を開いている時は、
+  // チャット本文の横幅を優先してサーバーレールを隠す。
+  // ただしチャンネル一覧ドロワーを開いている間だけは CSS 側で再表示し、
+  // Discord 風に「サーバー一覧 + チャンネル一覧」を同時に見せる。
   const inChannelDetail = !!pathname?.match(/^\/servers\/[^/]+\/channels\//);
 
   if (uiMode === "x" && !inServer) return null;
