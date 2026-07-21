@@ -65,11 +65,19 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
   return (
     <div className="fixed inset-0 z-50 bg-primary flex flex-col md:flex-row" style={{ animation: "fadeIn .15s ease" }}>
       {/* サイドバー */}
-      <div className="md:w-60 w-full bg-secondary shrink-0 md:h-full flex md:flex-col md:overflow-y-auto overflow-x-auto border-b md:border-b-0 md:border-r border-app">
-        <div className="hidden md:block px-4 pt-5 pb-2 text-xs font-bold text-muted uppercase truncate">{server.name}</div>
-        <div className="flex md:flex-col flex-wrap gap-1 md:gap-0.5 px-2 md:px-3 py-2 md:py-0 md:flex-1">
+      <div className="md:w-60 w-full bg-secondary shrink-0 md:h-full flex md:flex-col border-b md:border-b-0 md:border-r border-app">
+        <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-2 md:block md:pt-5 md:pb-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold text-muted uppercase tracking-wide">サーバー設定</div>
+            <div className="mt-0.5 text-sm font-semibold truncate md:text-xs md:text-muted md:uppercase">{server.name}</div>
+          </div>
+          <button onClick={onClose} className="md:hidden text-muted hover:text-primary p-2 -mr-2 shrink-0" aria-label="閉じる">
+            <X size={20} />
+          </button>
+        </div>
+        <div className="flex md:flex-col gap-1 md:gap-0.5 px-3 pb-3 md:pb-0 md:flex-1 overflow-x-auto md:overflow-x-visible md:overflow-y-auto no-scrollbar">
           {NAV_GROUPS.map((group, gi) => (
-            <div key={gi} className="contents md:block md:mb-3">
+            <div key={gi} className="flex md:block gap-1 md:gap-0 md:mb-3 shrink-0">
               {group.header && (
                 <div className="hidden md:block px-2 pt-2 pb-1 text-[11px] font-bold text-muted uppercase tracking-wide">{group.header}</div>
               )}
@@ -77,10 +85,10 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
                 <button
                   key={item.id}
                   onClick={() => setSection(item.id)}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors shrink-0
-                    ${section === item.id ? "accent-bg text-white" : "text-muted hover:bg-tertiary hover:text-primary"}`}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors shrink-0 min-h-10
+                    ${section === item.id ? "accent-bg text-white shadow-sm" : "text-muted hover:bg-tertiary hover:text-primary"}`}
                 >
-                  {item.icon} {item.label}
+                  {item.icon} <span>{item.label}</span>
                 </button>
               ))}
             </div>
@@ -90,8 +98,8 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
 
       {/* コンテンツ */}
       <div className="flex-1 overflow-y-auto">
-        <div className="max-w-[640px] mx-auto px-5 md:px-8 py-8">
-          <h2 className="text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
+        <div className="max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
+          <h2 className="text-2xl md:text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
           {section === "overview" && <GeneralTab server={server} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
           {section === "roles" && <RolesTab server={server} onSaved={onSaved} isOwner={isOwner} canManage={canManageRoles} myTopPosition={myTopPosition} myRoles={myRoles} />}
           {section === "emoji" && <EmojiTab serverId={server.id} canManage={canManageEmojis} />}
@@ -107,9 +115,6 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
           <X size={18} />
         </span>
         <span className="text-[10px] font-bold">ESC</span>
-      </button>
-      <button onClick={onClose} className="md:hidden absolute top-3 right-3 text-muted hover:text-primary p-2">
-        <X size={20} />
       </button>
     </div>
   );
@@ -384,13 +389,18 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
   };
 
   return (
-    <div className="space-y-3">
-      <div className="text-sm text-muted">このリンクを知っている人は誰でもサーバーに参加できます。</div>
-      <div className="flex items-center gap-2">
-        <input className="input flex-1" readOnly value={link || "読み込み中..."} />
-        <button onClick={copy} className="btn-ghost border border-app px-3 shrink-0">
-          {copied ? <Check size={16} className="text-green-400" /> : <Copy size={16} />}
-        </button>
+    <div className="space-y-4">
+      <div className="rounded-xl border border-app bg-secondary/60 p-4 space-y-3">
+        <div>
+          <div className="text-sm font-semibold">招待リンク</div>
+          <div className="mt-1 text-sm text-muted">このリンクを知っている人は誰でもサーバーに参加できます。</div>
+        </div>
+        <div className="flex items-stretch gap-2">
+          <input className="input min-w-0 flex-1 font-mono text-sm" readOnly value={link || "読み込み中..."} />
+          <button onClick={copy} className="btn-ghost border border-app px-3 shrink-0" aria-label="招待リンクをコピー">
+            {copied ? <Check size={16} className="text-green-400" /> : <Copy size={16} />}
+          </button>
+        </div>
       </div>
       {isOwner && (
         <button onClick={regenerate} disabled={regenerating} className="btn-ghost border border-app text-sm flex items-center gap-1.5">
@@ -400,22 +410,24 @@ function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean 
       {error && <div className="text-xs text-red-400">{error}</div>}
 
       {isOwner && (
-        <div className="pt-3 border-t border-app space-y-1.5">
-          <label className="text-sm text-muted flex items-center gap-1.5">カスタム招待リンク <span className="nitro-chip">Nitro解放</span></label>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted shrink-0">{typeof window !== "undefined" ? `${window.location.origin}/` : "/"}</span>
-            <input
-              className="input flex-1"
-              value={vanity}
-              onChange={(e) => setVanity(e.target.value)}
-              maxLength={32}
-              placeholder="my-server"
-            />
-            <button onClick={saveVanity} disabled={vanitySaving || !vanity} className="btn-ghost border border-app px-3 shrink-0 text-sm">
+        <div className="rounded-xl border border-app bg-secondary/60 p-4 space-y-3">
+          <label className="text-sm font-semibold flex items-center gap-1.5">カスタム招待リンク <span className="nitro-chip">Nitro解放</span></label>
+          <div className="space-y-2 sm:space-y-0 sm:flex sm:items-stretch sm:gap-2">
+            <div className="flex min-w-0 flex-1 rounded-md border border-app bg-tertiary overflow-hidden focus-within:ring-2 focus-within:ring-[var(--accent)]/40">
+              <span className="min-w-0 truncate px-3 py-2 text-sm text-muted border-r border-app">{typeof window !== "undefined" ? `${window.location.origin}/` : "/"}</span>
+              <input
+                className="min-w-[7rem] flex-1 bg-transparent px-3 py-2 text-sm outline-none"
+                value={vanity}
+                onChange={(e) => setVanity(e.target.value)}
+                maxLength={32}
+                placeholder="my-server"
+              />
+            </div>
+            <button onClick={saveVanity} disabled={vanitySaving || !vanity} className="btn-ghost border border-app px-4 shrink-0 text-sm w-full sm:w-auto">
               {vanitySaving ? "設定中..." : "設定"}
             </button>
           </div>
-          <div className="text-[11px] text-muted">英数字とハイフンで3〜32文字。既に使われているコードは設定できません。</div>
+          <div className="text-xs text-muted leading-relaxed">英数字とハイフンで3〜32文字。既に使われているコードは設定できません。</div>
           {vanityMsg && <div className="text-xs text-green-400">{vanityMsg}</div>}
           {vanityError && <div className="text-xs text-red-400">{vanityError}</div>}
         </div>
