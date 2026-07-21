@@ -202,6 +202,16 @@ html.rose {
 }
 .border-app   { border-color: var(--bg-tertiary); }
 
+/* モバイルのノッチ/インカメラ領域に文字やアイコンが重ならないよう、
+   viewport-fit=cover で広がった上端ぶんをアプリ全体で確保する。 */
+@supports (padding-top: env(safe-area-inset-top)) {
+  @media (max-width: 767px) {
+    .app-shell {
+      padding-top: env(safe-area-inset-top);
+    }
+  }
+}
+
 .btn {
   @apply px-4 py-2 rounded-md font-medium transition-colors;
   background: var(--accent); color: white;
@@ -1047,11 +1057,10 @@ html[data-ui-mode="x"] .profile-tabs {
   transform: translateX(-50%) translateY(0);
 }
 
-/* スマホのノッチ/インカメラ(ダイナミックアイランド等)にチャンネル名が
-   被って読めなくなるのを防ぐ。viewport-fit=cover 構成なのでヘッダー側で
-   safe-area-inset-top 分を必ず確保する。 */
+/* チャンネル詳細ヘッダーの基本余白。ノッチ/インカメラ領域は app-shell 側で
+   アプリ全体として確保するため、ここではヘッダー内の見た目の余白だけを持つ。 */
 .channel-header-safe {
-  padding-top: calc(env(safe-area-inset-top) + 8px);
+  padding-top: 8px;
 }
 @media (min-width: 768px) {
   .channel-header-safe {

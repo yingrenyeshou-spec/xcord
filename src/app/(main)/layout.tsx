@@ -25,7 +25,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
 
   return (
     <VoiceCallProvider>
-      <div className="flex h-dvh bg-primary" data-ui-mode={uiMode}>
+      <div className="app-shell flex h-dvh bg-primary" data-ui-mode={uiMode}>
         <UiModeApplier uiMode={uiMode} theme={me?.theme} accentColor={me?.accentColor} />
         <ServerRail uiMode={uiMode} />
         <SidebarNav uiMode={uiMode} />
