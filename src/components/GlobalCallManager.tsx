@@ -94,8 +94,20 @@ export default function GlobalCallManager() {
 }
 
 // DMページなどから通話開始をリクエストするヘルパー
-export function startOutgoingCall(toUserId: string, toName: string, video: boolean, myUserId: string, myName: string) {
-  const callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();
+export async function startOutgoingCall(toUserId: string, toName: string, video: boolean, myUserId: string, myName: string) {
+  // サーバー側で DMCallLog を事前作成し、その id を callId として使う。
+  // これにより「不在着信」「通話時間」の集計が DM ページで確実に行えるようになる。
+  let callId = "";
+  try {
+    const res = await fetch(`/api/dm/${toUserId}/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data?.callId) callId = data.callId;
+  } catch {}
+  if (!callId) callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();
   getSocket().emit("call:invite", { to: toUserId, from: myUserId, fromName: myName, callId, video });
   window.dispatchEvent(new CustomEvent("app:start-call", { detail: { callId, partnerName: toName, video } }));
   return callId;

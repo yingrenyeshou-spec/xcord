@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft } from "lucide-react";
+import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
 import Link from "next/link";
@@ -31,6 +31,7 @@ export default function DMChatPage() {
   const { data: messages, mutate } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher);
   const { data: conversations } = useSWR("/api/dm", fetcher);
   const { data: meData } = useSWR(session?.user ? "/api/me" : null, fetcher);
+  const { data: callLogs, mutate: mutateCallLogs } = useSWR(otherId ? `/api/dm/${otherId}/call` : null, fetcher, { refreshInterval: 60000 });
   const partner = conversations?.find((c: any) => c.partner.id === otherId)?.partner;
   const partnerPresence = usePresenceStatus(otherId ? [otherId] : []);
 
@@ -71,6 +72,14 @@ export default function DMChatPage() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  // 通話終了時に最新の履歴を取り直す
+  useEffect(() => {
+    if (!otherId) return;
+    const onCallEnd = () => { mutateCallLogs(); };
+    window.addEventListener("dm:call-ended", onCallEnd);
+    return () => window.removeEventListener("dm:call-ended", onCallEnd);
+  }, [otherId, mutateCallLogs]);
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
@@ -146,6 +155,7 @@ export default function DMChatPage() {
       alert(data.error || "通話を開始できませんでした");
       return;
     }
+    // data.callId は API 側で生成された DMCallLog の id。GlobalCallManager にこれを渡す。
     startOutgoingCall(otherId, partnerName, video, meId, meName);
   };
 
@@ -166,6 +176,48 @@ export default function DMChatPage() {
   messages?.forEach((m: any, i: number) => {
     if (m.senderId === meId && m.read) lastReadMineIdx = i;
   });
+
+  // 通話時間の表示用 (Duration m:ss)
+  function formatDuration(sec: number) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  // 通話履歴をメッセージ一覧に埋め込むためのマーカー
+  type CallLogLike = {
+    id: string; fromId: string; toId: string; video: boolean;
+    status: string; startedAt: string; endedAt?: string | null; durationSec?: number;
+  };
+  function describeCall(log: CallLogLike): { icon: "missed" | "out" | "in" | "declined" | "cancelled" | "failed"; text: string } {
+    const isOutgoing = log.fromId === meId;
+    const videoText = log.video ? "ビデオ通話" : "音声通話";
+    if (log.status === "missed") {
+      // 着信側は着信に出ていない = 「不在着信」
+      // 発信側は相手が応答しなかった = 「不在着信 (相手に出られなかった)」
+      return isOutgoing
+        ? { icon: "missed", text: `${videoText} (相手に出られませんでした)` }
+        : { icon: "missed", text: `${videoText}の不在着信` };
+    }
+    if (log.status === "declined") {
+      return isOutgoing
+        ? { icon: "declined", text: `${videoText} (相手が拒否しました)` }
+        : { icon: "declined", text: `${videoText}を拒否しました` };
+    }
+    if (log.status === "cancelled") {
+      return isOutgoing
+        ? { icon: "cancelled", text: `${videoText} (発信をキャンセル)` }
+        : { icon: "cancelled", text: `${videoText} (発信側がキャンセル)` };
+    }
+    if (log.status === "failed") {
+      return { icon: "failed", text: `${videoText}に失敗` };
+    }
+    // completed: どちらかが発信、どちらかが着信、通話時間を表示
+    const dur = Math.max(0, Number(log.durationSec || 0));
+    const durLabel = dur > 0 ? ` (時間 ${formatDuration(dur)})` : "";
+    return isOutgoing
+      ? { icon: "out", text: `${videoText}${durLabel}` }
+      : { icon: "in", text: `${videoText} (着信)${durLabel}` };
+  }
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden discord-chat-shell">

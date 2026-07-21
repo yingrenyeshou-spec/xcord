@@ -31,9 +31,17 @@ export default function MentionText({ content }: { content: string }) {
       <span className={isJumbo ? "whitespace-pre-wrap break-words text-[2.75rem] leading-[1.15]" : "whitespace-pre-wrap break-words"}>
         {tokens.map((t, i) => {
           if (t.type === "mention") {
+            // @everyone / @here は実ユーザーが居ない特殊メンションなので、プロフィールページや、
+            // プロフィールを取りに行くAPIを発火させない。HTMLとしてもただのテキストとして描画する。
             if (SPECIAL_MENTIONS.has(t.value.toLowerCase())) {
               return (
-                <span key={i} className="mention-special-chip">
+                <span
+                  key={i}
+                  className="mention-special-chip"
+                  data-mention="special"
+                  aria-disabled="true"
+                  title="@everyone / @here のような特殊メンション"
+                >
                   @{t.value}
                 </span>
               );

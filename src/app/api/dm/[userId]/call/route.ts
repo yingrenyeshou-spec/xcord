@@ -17,7 +17,38 @@ export async function POST(req: Request, { params }: { params: { userId: string 
     return NextResponse.json({ error: "フレンド同士のみ通話できます" }, { status: 403 });
   }
   const body = await req.json().catch(() => ({}));
-  return NextResponse.json({ ok: true, video: !!body.video });
+  const video = !!body.video;
+  // クライアント側の startOutgoingCall は callId を自前で生成して Socket.IO に乗せるため、
+  // その callId を DB の DMCallLog.id として事前作成しておく。これにより後の PATCH (answer / end) で
+  // 確実に対象レコードを upsert できる。start("missed") で作り、answer/end で更新する二段構え。
+  const log = await prisma.dMCallLog.create({
+    data: {
+      fromId: session.user.id,
+      toId: target.id,
+      video,
+      status: "missed",
+    },
+    select: { id: true },
+  });
+  return NextResponse.json({ ok: true, video, callId: log.id });
+}
+
+// 通話ログ一覧取得: DM 画面で通話履歴(不在着信 / 何分電話したか)を表示するために使う
+export async function GET(_req: Request, { params }: { params: { userId: string } }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const me = session.user.id;
+  const other = params.userId;
+  const logs = await prisma.dMCallLog.findMany({
+    where: { OR: [{ fromId: me, toId: other }, { fromId: other, toId: me }] },
+    orderBy: { startedAt: "desc" },
+    take: 30,
+    select: {
+      id: true, fromId: true, toId: true, video: true, status: true,
+      startedAt: true, answeredAt: true, endedAt: true, durationSec: true,
+    },
+  });
+  return NextResponse.json(logs);
 }
 
 // 通話状態の更新 (answer / end) を DB に記録して、両者の DM に「不在着信」「何分電話したか」を表示できるようにする。
@@ -46,7 +77,7 @@ export async function PATCH(req: Request, { params }: { params: { userId: string
   if (action === "answer") {
     await prisma.dMCallLog.update({
       where: { id: record.id },
-      data: { answeredAt: new Date(), status: record.status === "missed" ? "completed" : record.status },
+      data: { answeredAt: new Date(), status: "completed" },
     });
   } else if (action === "end") {
     await prisma.dMCallLog.update({

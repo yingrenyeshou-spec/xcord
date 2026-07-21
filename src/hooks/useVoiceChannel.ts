@@ -255,5 +255,69 @@ export function useVoiceChannel() {
 
   useEffect(() => () => { localStream?.getTracks().forEach((t) => t.stop()); }, []); // eslint-disable-line
 
+  // ジョイン中はローカルのマイクレベルを計測し ~10fps でサーバに転送、
+  // サーバ側 room の speakingLevel を更新してブロードキャストする。
+  // これで「ボイス未参加でサーバー画面を見ているブラウザ」でも参加者のアイコンが喋ると緑に光る。
+  const levelTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!joined) return;
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    let stream = localStreamRef.current;
+    let cancelled = false;
+    let ctx: AudioContext | null = null;
+    let analyser: AnalyserNode | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let buf: Uint8Array | null = null;
+    let lastNonZeroAt = performance.now();
+    let startedAt = performance.now();
+
+    try {
+      ctx = new AudioCtx();
+      stream = localStreamRef.current || stream;
+      if (!stream) {
+        return;
+      }
+      source = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.6;
+      source.connect(analyser);
+      buf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      startedAt = performance.now();
+      const send = () => {
+        if (cancelled || !analyser || !buf) return;
+        analyser.getByteTimeDomainData(buf as any);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / buf.length);
+        const gated = rms < 0.01 ? 0 : Math.min(1, rms * 2.6);
+        if (gated > 0) lastNonZeroAt = performance.now();
+        const since = performance.now() - lastNonZeroAt;
+        const decayed = gated > 0 ? gated : Math.max(0, (350 - since) / 350);
+        const channelId = channelIdRef.current;
+        const uid = userIdRef.current;
+        if (channelId && uid && performance.now() - startedAt > 200) {
+          if (decayed > 0 || performance.now() - lastNonZeroAt < 600) {
+            getSocket().emit("voice:audio-level", { channelId, userId: uid, level: decayed });
+          }
+        }
+      };
+      levelTimerRef.current = window.setInterval(send, 100);
+      return () => {
+        cancelled = true;
+        if (levelTimerRef.current) window.clearInterval(levelTimerRef.current);
+        levelTimerRef.current = null;
+        try { source?.disconnect(); } catch {}
+        try { analyser?.disconnect(); } catch {}
+        if (ctx && ctx.state !== "closed") ctx.close().catch(() => {});
+      };
+    } catch {
+      return;
+    }
+  }, [joined]);
+
   return { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare };
 }

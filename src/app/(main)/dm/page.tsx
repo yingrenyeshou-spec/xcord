@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Users, Plus, X, Search, MessageSquareText, Sparkles } from "lucide-react";
+import { Users, Plus, X, Search, MessageSquareText } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
@@ -131,19 +131,18 @@ export default function DMListPage() {
 
       <div className="flex-1 min-w-0 flex items-center justify-center overflow-y-auto discord-dm-stage">
         <div className="discord-dm-empty-card">
-          <div className="discord-dm-empty-badge"><Sparkles size={16} /> Discordモード</div>
           <h1 className="discord-dm-empty-title">友達やサーバーメンバーとすぐ会話</h1>
           <p className="discord-dm-empty-copy">
-            左の一覧から既存のDMを開くか、上の検索から新しい会話を始められます。グループDM、画像送信、返信、既読、通話はそのまま使えます。
+            左の一覧から既存のDMを開くか、上の検索から新しい会話を始められます。グループDM、画像送信、返信、既読、通話、不在着信の記録が利用可能です。
           </p>
           <div className="discord-dm-empty-grid">
             <div className="discord-dm-feature-card">
               <div className="discord-dm-feature-title">DM</div>
-              <div className="discord-dm-feature-copy">返信・編集・削除・リアクション・既読をDiscordっぽい面に整理。</div>
+              <div className="discord-dm-feature-copy">返信・編集・削除・リアクション・既読を利用できます。</div>
             </div>
             <div className="discord-dm-feature-card">
               <div className="discord-dm-feature-title">グループDM</div>
-              <div className="discord-dm-feature-copy">右上の＋から複数人DMを即作成。既存機能は削らずそのまま残しています。</div>
+              <div className="discord-dm-feature-copy">右上の＋から複数人DMを即作成。通話履歴と不在着信もこの画面で確認できます。</div>
             </div>
           </div>
         </div>

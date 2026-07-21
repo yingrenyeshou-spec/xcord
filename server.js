@@ -170,15 +170,17 @@ app.prepare().then(() => {
       const userId = socket.data.userId;
       const hidden = !!(typeof payload === "object" && payload?.hidden);
       const status = typeof payload === "object" && typeof payload?.status === "string" ? payload.status : "online";
-      if (userId) {
-        socket.join(`user:${userId}`);
-        if (!socket.data.userId) {
-          socket.data.userId = userId;
-          socket.data.hidden = hidden;
-          markUserOnline(userId, hidden, status);
-        } else if (socket.data.userId === userId) {
-          setSocketVisibility(socket, hidden);
-        }
+      if (!userId) return;
+      socket.join(`user:${userId}`);
+      // ソケットには middleware で data.userId が既に入っているため、初回登録かどうかを data.initialJoin で判定する。
+      // 旧来の `!socket.data.userId` 判定だと常に false になり、初回 markUserOnline が呼ばれずに
+      // visibleUsers に登録されない -> メンバー一覧で自分だけオフライン表示、という致命的なバグがあった。
+      if (!socket.data.initialJoin) {
+        socket.data.initialJoin = true;
+        socket.data.hidden = hidden;
+        markUserOnline(userId, hidden, status);
+      } else {
+        setSocketVisibility(socket, hidden);
       }
     });
 
@@ -368,11 +370,26 @@ app.prepare().then(() => {
       if (!room?.has(socket.id)) return;
       const participant = room.get(socket.id);
       if (participant.audio === false) return; // ミュート中は喋っていても反映しない
+      // room の参加者情報にも書き戻しておき、次の voice:state ブロードキャストでもこの値が流れるようにする。
+      // そうしないと「ボイスチャンネルには参加していないがメンバー一覧を見ている人」のリストで、
+      // speakingLevel が常に0になり、枠が緑に光らない。
+      participant.speakingLevel = clamped;
       io.to(`voice:${channelId}`).emit("voice:audio-level", {
         socketId: socket.id,
         userId: participant.userId,
         level: clamped,
       });
+      // チャンネルリストを購読している側(bボイス未参加でサーバを見ているブラウザ)にも
+      // 同じイベントを流して、参加者のアバターを発光させる。
+      io.to(`voice-list:${channelId}`).emit("voice:audio-level", {
+        socketId: socket.id,
+        userId: participant.userId,
+        level: clamped,
+      });
+      if (!participant._lastAudioBroadcastAt || Date.now() - participant._lastAudioBroadcastAt > 80) {
+        participant._lastAudioBroadcastAt = Date.now();
+        broadcastVoiceState(channelId);
+      }
     });
     socket.on("voice:toggle-screenshare", ({ channelId, screenSharing }) => {
       const room = voiceRooms.get(channelId);
