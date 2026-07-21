@@ -7,7 +7,7 @@ import { useState } from "react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
-export default function ServerRail() {
+export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
   // read-states からサーバーごとの未読/メンション件数を取得(DIscord式の赤丸数字)
   const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
@@ -36,6 +36,8 @@ export default function ServerRail() {
   }
 
   const inServer = !!pathname?.startsWith("/servers");
+
+  if (uiMode === "x" && !inServer) return null;
 
   return (
     <aside className={`server-rail relative z-[45] ${inServer ? "flex" : "hidden md:flex"} w-[60px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>

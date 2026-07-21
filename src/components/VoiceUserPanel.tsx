@@ -20,8 +20,8 @@ const STATUS_OPTIONS: { value: Status; label: string }[] = [
 // Discordの画面下部に常駐する「自分の状態」パネル。アバター+名前+ミュート/スピーカーミュート/設定。
 // アバターをクリックすると、Discordの実際のUIと同じくオンライン状態(オンライン/退席中/
 // 取り込み中/オフラインとして表示)とカスタムステータスメッセージを設定できるメニューを開く。
-// ボイスチャンネルに接続していない間はマイク操作の対象がないため、ミュート系ボタンは無効化して
-// 誤操作(何もしていないのに反応しない)にならないようにしている。
+// ボイスチャンネルに接続していない間も、次回参加時に反映されるように
+// ミュート/スピーカーミュートの状態を先に切り替えられる。
 export default function VoiceUserPanel() {
   const { data: session } = useSession();
   const { data: me, mutate } = useSWR(session?.user ? "/api/me" : null, fetcher);
@@ -85,17 +85,16 @@ export default function VoiceUserPanel() {
       <div className="flex items-center gap-0.5 shrink-0">
         <button
           onClick={toggleAudio}
-          disabled={!joined || deafened}
-          title={!joined ? "ボイスチャンネルに接続していません" : audioEnabled ? "マイクをミュート" : "ミュート解除"}
+          disabled={deafened}
+          title={audioEnabled ? "マイクをミュート" : "ミュート解除"}
           className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${!deafened && audioEnabled ? "text-muted hover:bg-secondary hover:text-primary" : "text-red-400 hover:bg-secondary"}`}
         >
           {audioEnabled && !deafened ? <Mic size={16} /> : <MicOff size={16} />}
         </button>
         <button
           onClick={toggleDeafen}
-          disabled={!joined}
-          title={!joined ? "ボイスチャンネルに接続していません" : deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${deafened ? "text-red-400 hover:bg-secondary" : "text-muted hover:bg-secondary hover:text-primary"}`}
+          title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
+          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${deafened ? "text-red-400 hover:bg-secondary" : "text-muted hover:bg-secondary hover:text-primary"}`}
         >
           <Headphones size={16} />
         </button>

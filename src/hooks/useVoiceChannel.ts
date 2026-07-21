@@ -74,6 +74,8 @@ export function useVoiceChannel() {
     channelIdRef.current = channelId;
     userIdRef.current = userId;
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack) audioTrack.enabled = audioEnabled;
     localStreamRef.current = stream;
     setLocalStream(stream);
     setVideoEnabled(video);
@@ -85,6 +87,7 @@ export function useVoiceChannel() {
       userId,
       name,
       video,
+      audio: audioEnabled,
       displayName: extras?.displayName,
       avatarUrl: extras?.avatarUrl,
     });
@@ -143,7 +146,7 @@ export function useVoiceChannel() {
     s.on("voice:peer-left", onPeerLeft);
     s.on("voice:audio-changed", onAudioChanged);
     s.on("voice:audio-level", onAudioLevel);
-  }, [createPC]);
+  }, [createPC, audioEnabled]);
 
   const leave = useCallback(() => {
     const s = getSocket();
@@ -198,14 +201,13 @@ export function useVoiceChannel() {
   }, [videoEnabled]);
 
   const toggleAudio = useCallback(() => {
-    if (!localStream) return;
-    const track = localStream.getAudioTracks()[0];
-    if (track) {
-      track.enabled = !track.enabled;
-      setAudioEnabled(track.enabled);
-      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: track.enabled });
-    }
-  }, [localStream]);
+    const stream = localStreamRef.current;
+    const nextAudioEnabled = !audioEnabled;
+    const track = stream?.getAudioTracks()[0];
+    if (track) track.enabled = nextAudioEnabled;
+    setAudioEnabled(nextAudioEnabled);
+    if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: nextAudioEnabled });
+  }, [audioEnabled]);
 
   // 画面共有: getDisplayMediaで取得したトラックに、送信中の映像トラックを差し替える(replaceTrack)
   const stopScreenShare = useCallback(async () => {
