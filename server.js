@@ -118,7 +118,12 @@ app.prepare().then(() => {
 
   io.use(async (socket, next) => {
     try {
-      const token = await getToken({ req: socket.request, secret: process.env.NEXTAUTH_SECRET });
+      // middleware.ts と同じ理由: Cookie名判定を auth.ts (NODE_ENV基準) に揃える
+      const token = await getToken({
+        req: socket.request,
+        secret: process.env.NEXTAUTH_SECRET,
+        secureCookie: process.env.NODE_ENV === "production",
+      });
       const expMs = typeof token?.exp === "number" ? token.exp * 1000 : 0;
       if (!token?.id || (expMs && expMs <= Date.now())) return next(new Error("unauthorized"));
       socket.data.userId = token.id;

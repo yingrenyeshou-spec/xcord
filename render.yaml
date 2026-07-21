@@ -17,7 +17,7 @@ services:
       - key: NEXTAUTH_URL
         sync: false            # Render UI で自ドメインを設定
       - key: ADMIN_INITIAL_PASSWORD
-        value: "admin1234"
+        generateValue: true    # デプロイごとにランダム生成。初期パスワードはビルドログのseed出力で確認し、初回ログイン後すぐ変更すること
       - key: NODE_VERSION
         value: "20"
       - key: IMAGEKIT_PUBLIC_KEY

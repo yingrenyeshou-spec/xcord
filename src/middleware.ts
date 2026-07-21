@@ -15,7 +15,21 @@ export async function middleware(req: NextRequest) {
   const isPublicApi = PUBLIC_API_PREFIXES.some((p) => pathname.startsWith(p));
   if (isPublicPage || isPublicApi) return NextResponse.next();
 
-  const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+  // 注意: next-auth の getToken() は本来、NEXTAUTH_URL が "https://" で始まるか
+  // (または Vercel 環境か) を見て Cookie 名 ("__Secure-" プレフィックス有無) を
+  // 自動判定する。しかし Render 上のカスタムサーバー(server.js)では
+  // NEXTAUTH_URL が未設定/設定ミスだと自動判定が外れ、auth.ts が実際に発行した
+  // "__Secure-next-auth.session-token" を探しに行けず常に未認証扱いになる。
+  // その結果 「/home は未ログイン→/loginへ」「/loginはgetServerSessionでは
+  // ログイン済み→/homeへ」を無限に繰り返し、ブラウザが
+  // "Load cannot follow more than 20 redirections" で止まっていた。
+  // secureCookie を auth.ts の cookies.sessionToken 設定と同じ条件
+  // (NODE_ENV === "production") で明示することで、Cookie名の判定を一致させる。
+  const token = await getToken({
+    req,
+    secret: process.env.NEXTAUTH_SECRET,
+    secureCookie: process.env.NODE_ENV === "production",
+  });
 
   // API: 未認証は401(各ルート内でも二重チェック済みだが、ここでも早期return)
   if (pathname.startsWith("/api/")) {
