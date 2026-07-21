@@ -6,7 +6,7 @@ import type { NextRequest } from "next/server";
 // 必ずログイン/新規登録画面に誘導する。ログアウト時も同様。
 // 公開してよいのは: ログイン/登録/パスワード復旧申請フォーム/認証API/ヘルスチェックのみ。
 const PUBLIC_PATHS = ["/login", "/register", "/support"];
-const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health"];
+const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch"];
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;

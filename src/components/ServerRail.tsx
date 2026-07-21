@@ -38,7 +38,7 @@ export default function ServerRail() {
   const inServer = !!pathname?.startsWith("/servers");
 
   return (
-    <aside className={`server-rail ${inServer ? "flex" : "hidden md:flex"} w-[60px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>
+    <aside className={`server-rail relative z-[45] ${inServer ? "flex" : "hidden md:flex"} w-[60px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
       <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
       <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />

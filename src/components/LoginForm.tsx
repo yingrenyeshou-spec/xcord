@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { removeSavedAccount, SavedAccount, readSavedAccounts } from "@/lib/savedAccounts";
+import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
 import { LogoMark } from "@/components/Logo";
 
 export default function LoginForm() {
@@ -11,6 +11,7 @@ export default function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [switchingUsername, setSwitchingUsername] = useState("");
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const router = useRouter();
 
@@ -33,9 +34,29 @@ export default function LoginForm() {
       password,
       redirect: false,
     });
+    if (res?.error) {
+      setLoading(false);
+      setError("ユーザー名またはパスワードが違います");
+      return;
+    }
+    // 次回からパスワード無しで切り替えられるよう、今のセッションをこの端末にキャッシュしておく
+    await cacheCurrentSessionToken({ username: username.trim() });
     setLoading(false);
-    if (res?.error) setError("ユーザー名またはパスワードが違います");
-    else router.push("/home");
+    router.push("/home");
+  };
+
+  const quickSwitch = async (accountUsername: string) => {
+    setError("");
+    setSwitchingUsername(accountUsername);
+    const result = await activateSavedAccount(accountUsername);
+    setSwitchingUsername("");
+    if (!result.ok) {
+      setError(result.error || "切り替えに失敗しました。パスワードを入力してください");
+      setUsername(accountUsername);
+      setSavedAccounts(readSavedAccounts());
+      return;
+    }
+    window.location.href = "/home";
   };
 
   const forgetAccount = (accountUsername: string) => {
@@ -59,25 +80,40 @@ export default function LoginForm() {
           <div className="card space-y-3">
             <div>
               <h2 className="text-sm font-semibold">この端末のアカウント</h2>
-              <p className="text-xs text-muted mt-1">クリックでユーザー名を入力欄に反映できます。</p>
+              <p className="text-xs text-muted mt-1">ログイン済みのアカウントはワンタップで切り替えられます。</p>
             </div>
             <div className="space-y-2">
-              {savedAccounts.map((account) => (
-                <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
-                  <button type="button" onClick={() => setUsername(account.username)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-                    <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                      {account.avatarUrl ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-medium truncate">{account.displayName || account.username}</div>
-                      <div className="text-xs text-muted truncate">@{account.username}</div>
-                    </div>
-                  </button>
-                  <button type="button" onClick={() => forgetAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">
-                    削除
-                  </button>
-                </div>
-              ))}
+              {savedAccounts.map((account) => {
+                const isSwitching = switchingUsername === account.username;
+                return (
+                  <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
+                    <button
+                      type="button"
+                      onClick={() => (account.sessionToken ? quickSwitch(account.username) : setUsername(account.username))}
+                      disabled={isSwitching}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
+                      <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
+                        {account.avatarUrl ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{account.displayName || account.username}</div>
+                        <div className="text-xs text-muted truncate">
+                          @{account.username}
+                          {account.sessionToken ? (
+                            <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップでログイン"}</span>
+                          ) : (
+                            <span className="ml-1.5">・パスワードが必要</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                    <button type="button" onClick={() => forgetAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">
+                      削除
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

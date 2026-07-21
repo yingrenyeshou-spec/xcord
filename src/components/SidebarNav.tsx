@@ -8,7 +8,7 @@ import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
 import { LogoMark } from "./Logo";
-import { saveAccount } from "@/lib/savedAccounts";
+import { cacheCurrentSessionToken } from "@/lib/savedAccounts";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -24,7 +24,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
   useEffect(() => {
     if (!me?.username) return;
-    saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+    cacheCurrentSessionToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
   }, [me?.username, me?.displayName, me?.avatarUrl]);
 
   const inServer = pathname?.startsWith("/servers/");
@@ -122,6 +122,7 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount }: { p
       <MobileNavItem href="/dm" active={pathname.startsWith("/dm")} icon={<Mail size={22} />} label="DM" />
       <MobileNavItem href={serverHref} active={pathname.startsWith("/servers")} icon={<Hash size={22} />} label="サーバー" />
       <MobileNavItem href={profileHref} active={pathname.startsWith("/profile")} icon={<User size={22} />} label="プロフィール" />
+      <MobileNavItem href="/settings" active={pathname.startsWith("/settings")} icon={<Settings size={22} />} label="設定" />
     </nav>
   );
 }

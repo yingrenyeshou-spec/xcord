@@ -459,7 +459,7 @@ html[data-ui-mode="x"] textarea.input {
   bottom: 0;
   z-index: 45;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   border-top: 1px solid rgba(255,255,255,.08);
   background: rgba(0,0,0,.92);
   backdrop-filter: blur(14px);

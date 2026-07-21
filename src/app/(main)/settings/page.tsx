@@ -9,7 +9,7 @@ import UserBadge from "@/components/UserBadge";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import { BADGE_ICONS } from "@/components/badgeIcons";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
-import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount } from "@/lib/savedAccounts";
+import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -36,6 +36,7 @@ export default function SettingsPage() {
   const [switchUsername, setSwitchUsername] = useState("");
   const [switchPassword, setSwitchPassword] = useState("");
   const [switchLoading, setSwitchLoading] = useState(false);
+  const [quickSwitchUsername, setQuickSwitchUsername] = useState("");
 
   const [displayName, setDisplayName] = useState("");
   const [bio, setBio] = useState("");
@@ -90,6 +91,7 @@ export default function SettingsPage() {
       document.documentElement.className = me.theme || "dark";
       document.documentElement.style.setProperty("--accent", me.accentColor || "#5865F2");
       saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+      cacheCurrentSessionToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
       setSavedAccounts(readSavedAccounts());
     }
   }, [me]);
@@ -233,13 +235,29 @@ export default function SettingsPage() {
       password: switchPassword,
       redirect: false,
     });
-    setSwitchLoading(false);
     if (res?.error) {
+      setSwitchLoading(false);
       setMsg("アカウント切り替えに失敗しました");
       return;
     }
+    // 次回からパスワード無しで戻れるよう、切り替え先のセッションもこの端末にキャッシュしておく
+    await cacheCurrentSessionToken({ username: switchUsername.trim() });
+    setSwitchLoading(false);
     setMsg("アカウントを切り替えました");
     setSwitchPassword("");
+    location.href = "/home";
+  };
+
+  const quickSwitchAccount = async (accountUsername: string) => {
+    setQuickSwitchUsername(accountUsername);
+    const result = await activateSavedAccount(accountUsername);
+    if (!result.ok) {
+      setQuickSwitchUsername("");
+      setMsg(result.error || "切り替えに失敗しました。パスワードを入力してください");
+      setSwitchUsername(accountUsername);
+      setSavedAccounts(readSavedAccounts());
+      return;
+    }
     location.href = "/home";
   };
 
@@ -510,24 +528,39 @@ export default function SettingsPage() {
           <div className="card space-y-3">
             <div>
               <div className="font-bold">この端末に追加済みのアカウント</div>
-              <div className="text-sm text-muted mt-1">削除してもサーバー上のアカウントは消えません。この端末の候補一覧から外れるだけです。</div>
+              <div className="text-sm text-muted mt-1">ログイン済みのアカウントはワンタップで切り替えられます。削除してもサーバー上のアカウントは消えません。</div>
             </div>
             {savedAccounts.length === 0 && <div className="text-sm text-muted">まだ保存されたアカウントはありません</div>}
             <div className="space-y-2">
-              {savedAccounts.map((account) => (
-                <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
-                  <button type="button" onClick={() => setSwitchUsername(account.username)} className="flex items-center gap-3 min-w-0 flex-1 text-left">
-                    <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                      {account.avatarUrl ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-medium truncate">{account.displayName || account.username}</div>
-                      <div className="text-xs text-muted truncate">@{account.username}</div>
-                    </div>
-                  </button>
-                  <button type="button" onClick={() => forgetSavedAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">端末から削除</button>
-                </div>
-              ))}
+              {savedAccounts.map((account) => {
+                const isSwitching = quickSwitchUsername === account.username;
+                return (
+                  <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
+                    <button
+                      type="button"
+                      onClick={() => (account.sessionToken ? quickSwitchAccount(account.username) : setSwitchUsername(account.username))}
+                      disabled={isSwitching}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
+                      <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
+                        {account.avatarUrl ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{account.displayName || account.username}</div>
+                        <div className="text-xs text-muted truncate">
+                          @{account.username}
+                          {account.sessionToken ? (
+                            <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップで切り替え"}</span>
+                          ) : (
+                            <span className="ml-1.5">・パスワードが必要</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                    <button type="button" onClick={() => forgetSavedAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">端末から削除</button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
