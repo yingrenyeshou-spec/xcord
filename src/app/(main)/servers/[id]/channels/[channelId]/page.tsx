@@ -5,12 +5,12 @@ import Link from "next/link";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import {
-  Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones,
+  Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Lock,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
   Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
-import { formatClockTime } from "@/lib/utils";
+import { formatClockTime, normalizeChannelName } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ServerInviteModal from "@/components/ServerInviteModal";
@@ -21,6 +21,10 @@ import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
+import RecentChannels from "@/components/RecentChannels";
+import QuickEmojiBar from "@/components/QuickEmojiBar";
+import { recordChannelVisit } from "@/lib/recentChannels";
+import { recordEmojiUse } from "@/lib/recentEmojis";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
@@ -103,6 +107,19 @@ export default function ChannelPage() {
     } catch {}
   }, [serverId, channelId, currentChannel, isVoice]);
 
+  // 「最近のチャンネル」サイドバー用に訪問履歴を記録する
+  useEffect(() => {
+    if (!currentChannel || isVoice) return;
+    recordChannelVisit({
+      serverId,
+      channelId,
+      channelName: currentChannel.name,
+      channelType: currentChannel.type,
+      serverName: server?.name,
+      serverIconUrl: server?.iconUrl,
+    });
+  }, [serverId, channelId, currentChannel, isVoice, server?.name, server?.iconUrl]);
+
   // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
   const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
   const unreadByChannel = new Map<string, number>(
@@ -119,10 +136,34 @@ export default function ChannelPage() {
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelType, setNewChannelType] = useState<"text" | "voice">("text");
   const [newChannelCategory, setNewChannelCategory] = useState<string | null>(null);
+  const [newChannelPrivate, setNewChannelPrivate] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [showChannels, setShowChannels] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+
+  // カテゴリの折りたたみ状態。本家Discordと同じくサーバーごとに端末側で記憶する
+  // (サーバー設定の一部ではなく、あくまで自分のクライアント側の表示状態のため)。
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!serverId) return;
+    try {
+      const raw = localStorage.getItem(`collapsedCategories:${serverId}`);
+      setCollapsedCategories(new Set(raw ? JSON.parse(raw) : []));
+    } catch {
+      setCollapsedCategories(new Set());
+    }
+  }, [serverId]);
+  const toggleCategoryCollapsed = (categoryId: string) => {
+    setCollapsedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(categoryId)) next.delete(categoryId);
+      else next.add(categoryId);
+      try { localStorage.setItem(`collapsedCategories:${serverId}`, JSON.stringify(Array.from(next))); } catch {}
+      return next;
+    });
+  };
+
   const isOwner = server?.ownerId === meId;
   const me = server?.members?.find((m: any) => m.userId === meId);
   const memberPresence = usePresenceStatus((server?.members || []).map((m: any) => m.userId));
@@ -170,9 +211,10 @@ export default function ChannelPage() {
     await fetch(`/api/servers/${serverId}/channels`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: newChannelName, type: newChannelType, categoryId: newChannelCategory }),
+      body: JSON.stringify({ name: newChannelName, type: newChannelType, categoryId: newChannelCategory, isPrivate: newChannelPrivate }),
     });
     setNewChannelName("");
+    setNewChannelPrivate(false);
     setShowNewChannel(false);
     mutateServer();
   };
@@ -311,7 +353,13 @@ export default function ChannelPage() {
           className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""} ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
         >
-          <span className="truncate">{server.name}</span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate">{server.name}</div>
+            <div className="channel-sidebar-header-sub truncate">
+              {server.members.length}人
+              {onlineMembers.length > 0 && <> · <span className="text-emerald-400">{onlineMembers.length}人がオンライン</span></>}
+            </div>
+          </div>
           <div className="flex items-center gap-1 shrink-0">
             {serverMentions > 0 && (
               <span title={`あなた宛のメンション: ${serverMentions}`} className="bg-red-500 text-white text-[10px] px-1.5 py-0.5 rounded-full animate-scale-in">
@@ -341,15 +389,24 @@ export default function ChannelPage() {
             setCtxMenu({ x: e.clientX, y: e.clientY });
           }}
         >
+          <RecentChannels
+            serverId={serverId}
+            channels={server?.channels || []}
+            currentChannelId={channelId}
+            onNavigate={() => setShowChannels(false)}
+          />
           <UncategorizedChannels channels={uncategorized} serverId={serverId} channelId={channelId}
             canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
-            onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf} />
+            onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
+            serverRoles={server.roles} serverMembers={server.members} />
           {categories.map((cat: any, i: number) => (
             <CategoryGroup key={cat.id} category={cat} channels={server.channels.filter((c: any) => c.categoryId === cat.id)}
               serverId={serverId} channelId={channelId} canManage={canManageChannels}
               onAdd={() => { setNewChannelType("text"); setNewChannelCategory(cat.id); setShowNewChannel(true); }}
               categories={categories} onMutate={mutateServer} index={i} unreadByChannel={unreadByChannel}
-              onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf} />
+              onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
+              collapsed={collapsedCategories.has(cat.id)} onToggleCollapsed={() => toggleCategoryCollapsed(cat.id)}
+              serverRoles={server.roles} serverMembers={server.members} />
           ))}
         </div>
         <VoiceUserPanel />
@@ -440,12 +497,27 @@ export default function ChannelPage() {
       )}
 
       {showNewChannel && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowNewChannel(false)}>
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => { setShowNewChannel(false); setNewChannelPrivate(false); }}>
           <div className="card w-96" onClick={(e) => e.stopPropagation()}>
             <h3 className="font-bold mb-3">新しい{newChannelType === "voice" ? "ボイス" : "テキスト"}チャンネルを作成</h3>
-            <input className="input mb-3" placeholder="チャンネル名" value={newChannelName} onChange={(e) => setNewChannelName(e.target.value)} autoFocus />
+            <div className="relative mb-3">
+              {newChannelType === "text" && (
+                <Hash size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+              )}
+              <input
+                className={`input ${newChannelType === "text" ? "pl-8" : ""}`}
+                placeholder="チャンネル名"
+                value={newChannelName}
+                onChange={(e) => setNewChannelName(normalizeChannelName(e.target.value, newChannelType))}
+                autoFocus
+              />
+            </div>
+            <label className="flex items-center gap-2 text-sm mb-3 cursor-pointer">
+              <input type="checkbox" checked={newChannelPrivate} onChange={(e) => setNewChannelPrivate(e.target.checked)} />
+              非公開チャンネルにする(作成後にロール/メンバーを許可できます)
+            </label>
             <div className="flex gap-2 justify-end">
-              <button className="btn-ghost" onClick={() => setShowNewChannel(false)}>キャンセル</button>
+              <button className="btn-ghost" onClick={() => { setShowNewChannel(false); setNewChannelPrivate(false); }}>キャンセル</button>
               <button className="btn" onClick={createChannel}>作成</button>
             </div>
           </div>
@@ -491,7 +563,7 @@ function parseDragData(e: React.DragEvent): { kind: "channel" | "category"; id: 
 }
 
 // 未分類チャンネル: 見出しなしでトップレベルに表示
-function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, onMoveChannel, voiceParticipantsByChannel }: any) {
+function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, onMoveChannel, voiceParticipantsByChannel, serverRoles, serverMembers }: any) {
   const [dragOver, setDragOver] = useState(false);
   if (channels.length === 0) return null;
   return (
@@ -510,13 +582,13 @@ function UncategorizedChannels({ channels, serverId, channelId, canManage, categ
       }}
     >
       {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
       ))}
     </div>
   );
 }
 
-function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, onMoveChannel, onReorderCategory, voiceParticipantsByChannel }: any) {
+function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, onMoveChannel, onReorderCategory, voiceParticipantsByChannel, collapsed, onToggleCollapsed, serverRoles, serverMembers }: any) {
   const [dragOver, setDragOver] = useState(false);
   const rename = async () => {
     const name = prompt("新しいカテゴリ名", category.name);
@@ -547,6 +619,10 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
     }
   };
 
+  // このカテゴリに未読/自分宛メンションのあるチャンネルが1つでもあれば、
+  // 折りたたんでいても見落とさないよう見出しに小さくバッジを出す
+  const categoryUnread = channels.some((c: any) => (unreadByChannel.get(c.id) || 0) > 0);
+
   return (
     <div className={`rounded transition-colors ${dragOver ? "bg-tertiary/40" : ""}`}
       onDragOver={(e) => { if (!canManage) return; e.preventDefault(); setDragOver(true); }}
@@ -554,8 +630,9 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
       onDrop={handleDrop}
     >
       <div
-        className="channel-category-heading group cursor-grab active:cursor-grabbing"
+        className={`channel-category-heading group cursor-pointer ${collapsed ? "collapsed" : ""}`}
         draggable={canManage}
+        onClick={onToggleCollapsed}
         onDragStart={(e) => {
           e.dataTransfer.setData("application/json", JSON.stringify({ kind: "category", id: category.id, position: category.position ?? index }));
           e.dataTransfer.effectAllowed = "move";
@@ -564,33 +641,37 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
         <span className="truncate flex items-center gap-1">
           <ChevronDown size={11} className="chev opacity-70" />
           <span className="truncate">{category.name}</span>
+          {collapsed && categoryUnread && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />}
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
           {canManage && (
             <>
-              <button onClick={onAdd} className="hover:text-primary" title="チャンネル追加" aria-label="チャンネル追加"><Plus size={14} /></button>
-              <button onClick={rename} className="hidden group-hover:inline hover:text-primary" title="名前変更" aria-label="名前変更"><Pencil size={11} /></button>
-              <button onClick={remove} className="hidden group-hover:inline hover:text-red-400" title="削除" aria-label="カテゴリ削除"><Trash2 size={11} /></button>
+              <button onClick={(e) => { e.stopPropagation(); onAdd(); }} className="hover:text-primary" title="チャンネル追加" aria-label="チャンネル追加"><Plus size={14} /></button>
+              <button onClick={(e) => { e.stopPropagation(); rename(); }} className="hidden group-hover:inline hover:text-primary" title="名前変更" aria-label="名前変更"><Pencil size={11} /></button>
+              <button onClick={(e) => { e.stopPropagation(); remove(); }} className="hidden group-hover:inline hover:text-red-400" title="削除" aria-label="カテゴリ削除"><Trash2 size={11} /></button>
             </>
           )}
         </div>
       </div>
-      {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} />
+      {!collapsed && channels.map((c: any, i: number) => (
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
       ))}
     </div>
   );
 }
 
-function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, onMoveChannel, voiceParticipants = [] }: any) {
+function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, onMoveChannel, voiceParticipants = [], serverRoles, serverMembers }: any) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [showPermModal, setShowPermModal] = useState(false);
   const voice = channel.type === "voice";
 
   const rename = async () => {
-    const name = prompt("新しいチャンネル名", channel.name);
+    const input = prompt("新しいチャンネル名", channel.name);
     setMenuOpen(false);
-    if (!name?.trim()) return;
+    if (!input?.trim()) return;
+    const name = normalizeChannelName(input.trim(), voice ? "voice" : "text");
+    if (!name) return;
     await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
     });
@@ -639,6 +720,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
         className={`channel-row truncate ${isActive ? "is-active" : ""}`}>
         {voice ? <Volume2 size={18} className="shrink-0 opacity-70" /> : <Hash size={18} className="shrink-0 opacity-70" />}
         <span className="truncate">{channel.name}</span>
+        {channel.isPrivate && <Lock size={12} className="shrink-0 opacity-60" aria-label="非公開チャンネル" />}
         {unread > 0 && !isActive && (
           <span className="row-badge animate-scale-in">
             {unread > 99 ? "99+" : unread}
@@ -684,6 +766,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
       {menuOpen && (
         <div className="absolute right-0 top-full mt-0.5 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 py-1 text-sm">
           <button onClick={rename} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>
+          <button onClick={() => { setMenuOpen(false); setShowPermModal(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Lock size={13} /> 非公開設定</button>
           <div className="px-3 py-1 text-xs text-muted">カテゴリへ移動</div>
           <button onClick={() => moveTo(null)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary">未分類</button>
           {categories.map((cat: any) => (
@@ -692,6 +775,86 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
           <button onClick={remove} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2"><Trash2 size={13} /> 削除</button>
         </div>
       )}
+      {showPermModal && (
+        <ChannelPrivacyModal
+          channel={channel} serverId={serverId} serverRoles={serverRoles} serverMembers={serverMembers}
+          onClose={() => setShowPermModal(false)}
+          onSaved={() => { setShowPermModal(false); onMutate(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+// チャンネルの非公開設定モーダル。誰でも見えるON/OFFの切り替えと、
+// OFF(非公開)時に閲覧を許可するロール・メンバーを個別に選べる。
+function ChannelPrivacyModal({ channel, serverId, serverRoles, serverMembers, onClose, onSaved }: any) {
+  const [isPrivate, setIsPrivate] = useState<boolean>(!!channel.isPrivate);
+  const [roleIds, setRoleIds] = useState<Set<string>>(new Set((channel.allowedRoles || []).map((a: any) => a.roleId)));
+  const [memberIds, setMemberIds] = useState<Set<string>>(new Set((channel.allowedMembers || []).map((a: any) => a.serverMemberId)));
+  const [saving, setSaving] = useState(false);
+
+  const toggleSet = (set: Set<string>, id: string, setter: (s: Set<string>) => void) => {
+    const next = new Set(set);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setter(next);
+  };
+
+  const save = async () => {
+    setSaving(true);
+    await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        isPrivate,
+        allowedRoleIds: Array.from(roleIds),
+        allowedMemberIds: Array.from(memberIds),
+      }),
+    });
+    setSaving(false);
+    onSaved();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-secondary rounded-lg w-full max-w-sm p-4 space-y-3 max-h-[80vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="font-bold flex items-center gap-2"><Lock size={16} /> #{channel.name} の非公開設定</div>
+        <label className="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" checked={isPrivate} onChange={(e) => setIsPrivate(e.target.checked)} />
+          このチャンネルを非公開にする(許可したロール・メンバーだけが閲覧可能)
+        </label>
+        {isPrivate && (
+          <>
+            <div>
+              <div className="text-xs text-muted mb-1">閲覧を許可するロール</div>
+              <div className="space-y-1 max-h-32 overflow-y-auto">
+                {(serverRoles || []).length === 0 && <div className="text-xs text-muted">ロールがありません</div>}
+                {(serverRoles || []).map((r: any) => (
+                  <label key={r.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input type="checkbox" checked={roleIds.has(r.id)} onChange={() => toggleSet(roleIds, r.id, setRoleIds)} />
+                    <span style={r.color ? { color: r.color } : undefined}>{r.name}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-muted mb-1">閲覧を許可する個別メンバー</div>
+              <div className="space-y-1 max-h-32 overflow-y-auto">
+                {(serverMembers || []).map((m: any) => (
+                  <label key={m.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input type="checkbox" checked={memberIds.has(m.id)} onChange={() => toggleSet(memberIds, m.id, setMemberIds)} />
+                    <span className="truncate">{m.nickname || m.user?.displayName || m.user?.username}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <button onClick={onClose} className="px-3 py-1.5 text-sm rounded hover:bg-tertiary">キャンセル</button>
+          <button onClick={save} disabled={saving} className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50">保存</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1081,6 +1244,9 @@ function TextChannelPanel({
     });
     const data = await res.json();
     if (res.ok) {
+      const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
+      const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
+      [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
@@ -1108,6 +1274,7 @@ function TextChannelPanel({
   };
 
   const react = async (messageId: string, emoji: string) => {
+    recordEmojiUse(emoji);
     const res = await fetch(`/api/channels/${channelId}/messages/${messageId}/reaction`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji }),
     });
@@ -1350,6 +1517,7 @@ function TextChannelPanel({
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={20} />
           </button>
+          <QuickEmojiBar onInsert={(token) => setText((t) => t + token)} max={4} />
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
       </div>
@@ -1720,6 +1888,9 @@ function VoiceChatSidebar({
     });
     const data = await res.json();
     if (res.ok) {
+      const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
+      const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
+      [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
@@ -1747,6 +1918,7 @@ function VoiceChatSidebar({
   };
 
   const react = async (messageId: string, emoji: string) => {
+    recordEmojiUse(emoji);
     const res = await fetch(`/api/channels/${channelId}/messages/${messageId}/reaction`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji }),
     });
@@ -1976,6 +2148,7 @@ function VoiceChatSidebar({
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={18} />
           </button>
+          <QuickEmojiBar onInsert={(token) => setText((t) => t + token)} max={4} />
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={14} /></button>
         </div>
       </div>

@@ -153,9 +153,30 @@ app.prepare().then(() => {
   }
 
   async function canJoinChannel(userId, channelId) {
-    const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
+    const channel = await prisma.channel.findUnique({
+      where: { id: channelId },
+      select: {
+        serverId: true,
+        isPrivate: true,
+        allowedRoles: { select: { roleId: true } },
+        allowedMembers: { select: { serverMemberId: true } },
+        server: { select: { ownerId: true } },
+      },
+    });
     if (!channel) return false;
-    return !!(await prisma.serverMember.findUnique({ where: { userId_serverId: { userId, serverId: channel.serverId } }, select: { id: true } }));
+    const member = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId, serverId: channel.serverId } },
+      include: { roles: { include: { role: true } } },
+    });
+    if (!member) return false;
+    if (!channel.isPrivate) return true;
+    if (channel.server.ownerId === userId) return true;
+    const roles = member.roles.map((r) => r.role);
+    if (roles.some((r) => r.permissions.includes("MANAGE_CHANNELS"))) return true;
+    const allowedRoleIds = new Set(channel.allowedRoles.map((a) => a.roleId));
+    if (roles.some((r) => allowedRoleIds.has(r.id))) return true;
+    const allowedMemberIds = new Set(channel.allowedMembers.map((a) => a.serverMemberId));
+    return allowedMemberIds.has(member.id);
   }
 
   async function canJoinGroup(userId, conversationId) {

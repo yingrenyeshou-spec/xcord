@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable } from "@/lib/notifyPrefs";
+import { canViewChannel } from "@/lib/permissions";
 
 const replyInclude = {
   replyTo: {
@@ -18,12 +19,28 @@ const replyInclude = {
 } as const;
 
 async function ensureMember(channelId: string, userId: string) {
-  const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
+  const channel = await prisma.channel.findUnique({
+    where: { id: channelId },
+    select: {
+      serverId: true,
+      isPrivate: true,
+      allowedRoles: true,
+      allowedMembers: true,
+      server: { select: { ownerId: true } },
+    },
+  });
   if (!channel) return { ok: false as const };
   const member = await prisma.serverMember.findUnique({
     where: { userId_serverId: { userId, serverId: channel.serverId } },
+    include: { roles: { include: { role: true } } },
   });
-  return { ok: !!member, serverId: channel.serverId, member };
+  if (!member) return { ok: false as const, serverId: channel.serverId, member: null };
+
+  const isOwner = channel.server.ownerId === userId;
+  const roles = member.roles.map((r) => r.role);
+  const canView = canViewChannel(channel, { isOwner, roles, serverMemberId: member.id });
+
+  return { ok: canView, serverId: channel.serverId, member };
 }
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {

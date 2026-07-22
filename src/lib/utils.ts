@@ -45,3 +45,17 @@ export function formatCount(n: number): string {
   if (n < 100_000_000) return `${(n / 10000).toFixed(n % 10000 === 0 ? 0 : 1)}万`;
   return `${(n / 100_000_000).toFixed(n % 100_000_000 === 0 ? 0 : 1)}億`;
 }
+
+// 本家Discordの「テキストチャンネル名」入力欄と同じ整形ルール。
+// 入力中にリアルタイムで: 空白→ハイフン、英字は小文字化、絵文字はそのまま残す
+// (絵文字自体は "🎮・gaming" のような装飾プレフィックスとして本家でもよく使われる)。
+// ボイスチャンネル名は本家でも大文字・空白がそのまま使えるため対象外。
+export function normalizeChannelName(raw: string, type: "text" | "voice"): string {
+  if (type === "voice") return raw;
+  return raw
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    // Unicodeの絵文字・英数字・ハイフン/アンダースコア・主要な文字体系(日本語含む)以外を除去
+    // ※ \u200D(ZWJ)と \uFE0F(異体字セレクタ)も許可し、家族・職業絵文字などの結合絵文字が分解されないようにする
+    .replace(/[^\p{L}\p{N}\p{Emoji_Presentation}\p{Extended_Pictographic}_\u200D\uFE0F-]/gu, "");
+}

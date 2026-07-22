@@ -45,6 +45,24 @@ export function topColorRole<T extends { name: string; color: string | null; pos
   return colored.reduce((top, r) => (r.position > top.position ? r : top), colored[0]);
 }
 
+// 非公開チャンネルを閲覧できるかどうかの判定。
+// - オーナー、または MANAGE_CHANNELS 権限を持つメンバーは常に閲覧・管理可能(設定のため)
+// - それ以外は「許可されたロールのいずれか」または「個別に許可されたメンバー」に該当する場合のみ閲覧可
+// - isPrivate が false の通常チャンネルは誰でも閲覧可
+export function canViewChannel(
+  channel: { isPrivate: boolean; allowedRoles?: { roleId: string }[]; allowedMembers?: { serverMemberId: string }[] },
+  opts: { isOwner: boolean; roles?: { id: string; permissions: string[] }[]; serverMemberId?: string | null }
+): boolean {
+  if (!channel.isPrivate) return true;
+  if (opts.isOwner) return true;
+  if (hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: opts.roles })) return true;
+  const allowedRoleIds = new Set((channel.allowedRoles || []).map((a) => a.roleId));
+  if ((opts.roles || []).some((r) => allowedRoleIds.has(r.id))) return true;
+  const allowedMemberIds = new Set((channel.allowedMembers || []).map((a) => a.serverMemberId));
+  if (opts.serverMemberId && allowedMemberIds.has(opts.serverMemberId)) return true;
+  return false;
+}
+
 // メンバーの表示用ロール(アイコン用)を、icon が設定されたロールの中で position が
 // 最も高いものとして決定する(色付けロールとは独立: 色なしロールでもアイコンだけ設定できる)
 export function topIconRole<T extends { icon?: string | null; position: number }>(
