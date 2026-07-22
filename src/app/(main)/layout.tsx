@@ -12,6 +12,7 @@ import DiscordToast from "@/components/DiscordToast";
 import VoiceStatusBar from "@/components/VoiceStatusBar";
 import QuickSwitcher from "@/components/QuickSwitcher";
 import ShortcutsHelp from "@/components/ShortcutsHelp";
+import ComposePostModal from "@/components/ComposePostModal";
 import { VoiceCallProvider } from "@/contexts/VoiceCallContext";
 
 export default async function MainLayout({ children }: { children: React.ReactNode }) {
@@ -43,6 +44,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
         <VoiceStatusBar />
         <QuickSwitcher />
         <ShortcutsHelp />
+        <ComposePostModal />
       </div>
     </VoiceCallProvider>
   );
