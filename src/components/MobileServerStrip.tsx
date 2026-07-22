@@ -7,7 +7,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
 import { useState } from "react";
-import { Plus, Compass, Settings } from "lucide-react";
+import { Plus, Compass, Settings, Sparkles } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -85,6 +85,13 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
             <Compass size={18} />
           </span>
           <span className="mobile-server-label">探す</span>
+        </Link>
+
+        <Link href="/studio" className="mobile-server-item">
+          <span className="mobile-server-avatar mobile-server-avatar-action">
+            <Sparkles size={18} />
+          </span>
+          <span className="mobile-server-label">AI Studio</span>
         </Link>
 
         <Link href="/settings" className="mobile-server-item">

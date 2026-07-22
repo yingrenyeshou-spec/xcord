@@ -1,43 +1,77 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Languages, Sparkles, Loader2 } from "lucide-react";
+import { isLikelyForeignPost } from "@/lib/lang";
 
 // ツイート詳細/フィードカードの本文下に置く、AI要約 + 自動翻訳のミニツールバー。
-// - 「翻訳」: 原文とAI翻訳(Gemini)をその場でトグル表示
-// - 「AI要約」: 本文・返信数・添付有無をまとめてGeminiに要約させ、その場に表示
-export default function PostAiTools({ postId, content }: { postId: string; content: string }) {
+// - 翻訳: 「外国語っぽい投稿」だけを対象に、表示領域に入ったタイミングで自動翻訳する
+//         (日本語の投稿には翻訳UI自体を出さない)
+// - AI要約: enableSummary=true のとき(=投稿を開いた詳細画面)だけボタンを表示する。
+//           フィード一覧(ホームなど)では表示しない。
+export default function PostAiTools({
+  postId,
+  content,
+  enableSummary = false,
+}: {
+  postId: string;
+  content: string;
+  enableSummary?: boolean;
+}) {
+  const isForeign = isLikelyForeignPost(content);
+
   const [translation, setTranslation] = useState<string | null>(null);
-  const [showTranslation, setShowTranslation] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState("");
+  const [triggered, setTriggered] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const [summary, setSummary] = useState<string | null>(null);
   const [showSummary, setShowSummary] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState("");
 
-  if (!content?.trim()) return null;
+  // 外国語の投稿が画面内に入ったら自動で翻訳を取得する(フィード内の全投稿を
+  // 一斉に翻訳しないよう、表示領域に入った投稿だけ順次リクエストする)
+  useEffect(() => {
+    if (!isForeign || triggered) return;
+    const el = rootRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) {
+          setTriggered(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isForeign, triggered]);
 
-  const handleTranslate = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (translation) {
-      setShowTranslation((v) => !v);
-      return;
-    }
-    setTranslating(true);
-    setTranslateError("");
-    try {
-      const res = await fetch(`/api/posts/${postId}/translate?lang=ja`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "翻訳に失敗しました");
-      setTranslation(data.translation);
-      setShowTranslation(true);
-    } catch (err) {
-      setTranslateError(err instanceof Error ? err.message : "翻訳に失敗しました");
-    } finally {
-      setTranslating(false);
-    }
-  };
+  useEffect(() => {
+    if (!triggered || translation || translating) return;
+    let cancelled = false;
+    (async () => {
+      setTranslating(true);
+      setTranslateError("");
+      try {
+        const res = await fetch(`/api/posts/${postId}/translate?lang=ja`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "翻訳に失敗しました");
+        if (!cancelled) setTranslation(data.translation);
+      } catch (err) {
+        if (!cancelled) setTranslateError(err instanceof Error ? err.message : "翻訳に失敗しました");
+      } finally {
+        if (!cancelled) setTranslating(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [triggered]);
 
   const handleSummary = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -64,31 +98,48 @@ export default function PostAiTools({ postId, content }: { postId: string; conte
     }
   };
 
-  return (
-    <div data-no-thread-link onClick={(e) => e.stopPropagation()}>
-      <div className="mt-1.5 flex items-center gap-3 text-xs">
-        <button
-          onClick={handleTranslate}
-          disabled={translating}
-          className="inline-flex items-center gap-1 text-muted hover:text-[var(--accent)] transition-colors"
-        >
-          {translating ? <Loader2 size={12} className="animate-spin" /> : <Languages size={12} />}
-          {translation ? (showTranslation ? "原文を表示" : "翻訳を表示") : "翻訳"}
-        </button>
-        <button
-          onClick={handleSummary}
-          disabled={summarizing}
-          className="inline-flex items-center gap-1 text-muted hover:text-[var(--accent)] transition-colors"
-        >
-          {summarizing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-          {summary ? (showSummary ? "要約を隠す" : "AI要約を表示") : "AI要約"}
-        </button>
-      </div>
+  if (!content?.trim()) return null;
+  if (!isForeign && !enableSummary) return null;
 
-      {translateError && <div className="mt-1 text-xs text-red-400">{translateError}</div>}
-      {showTranslation && translation && (
+  return (
+    <div ref={rootRef} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+      {(isForeign || enableSummary) && (
+        <div className="mt-1.5 flex items-center gap-3 text-xs">
+          {isForeign && (translating || translateError) && (
+            <span className="inline-flex items-center gap-1 text-muted">
+              {translating ? <Loader2 size={12} className="animate-spin" /> : <Languages size={12} />}
+              {translating ? "自動翻訳中…" : "翻訳エラー"}
+            </span>
+          )}
+          {isForeign && translation && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowOriginal((v) => !v);
+              }}
+              className="inline-flex items-center gap-1 text-muted hover:text-[var(--accent)] transition-colors"
+            >
+              <Languages size={12} />
+              {showOriginal ? "翻訳を表示" : "原文を表示"}
+            </button>
+          )}
+          {enableSummary && (
+            <button
+              onClick={handleSummary}
+              disabled={summarizing}
+              className="inline-flex items-center gap-1 text-muted hover:text-[var(--accent)] transition-colors"
+            >
+              {summarizing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+              {summary ? (showSummary ? "要約を隠す" : "AI要約を表示") : "AI要約"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {isForeign && translateError && <div className="mt-1 text-xs text-red-400">{translateError}</div>}
+      {isForeign && translation && !showOriginal && (
         <div className="mt-1.5 rounded-lg bg-tertiary/40 border border-app px-3 py-2 text-sm">
-          <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Languages size={11} /> AI翻訳(Gemini)</div>
+          <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Languages size={11} /> 自動翻訳(Gemini)</div>
           {translation}
         </div>
       )}

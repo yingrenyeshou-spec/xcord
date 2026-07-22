@@ -1,6 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
+import Link from "next/link";
+import { Sparkles } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import { getSocket } from "@/lib/socket";
@@ -83,7 +85,17 @@ export default function HomePage() {
     <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
       <div ref={scrollRef} className="timeline-shell flex-1 overflow-y-auto min-w-0">
         <header className="sticky top-0 bg-primary/85 backdrop-blur border-b border-app z-10">
-          <div className="px-4 pt-3 pb-1 font-bold text-xl">ホーム</div>
+          <div className="px-4 pt-3 pb-1 flex items-center justify-between">
+            <span className="font-bold text-xl">ホーム</span>
+            <Link
+              href="/studio"
+              className="md:hidden text-muted hover:text-[var(--accent)] transition-colors press-scale"
+              aria-label="Xcord AI Studio"
+              title="Xcord AI Studio"
+            >
+              <Sparkles size={22} />
+            </Link>
+          </div>
           <div className="flex relative">
             <TabBtn active={scope === "all"} onClick={() => setScope("all")}>おすすめ</TabBtn>
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>

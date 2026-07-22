@@ -365,7 +365,7 @@ export default function PostCard({
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
               <MentionText content={post.content} />
-              <PostAiTools postId={post.id} content={post.content} />
+              <PostAiTools postId={post.id} content={post.content} enableSummary={!linkToThread} />
             </div>
             {post.quotePost && !isImageOnlyQuote && (
               <div
