@@ -373,9 +373,10 @@ model ServerMember {
   role         String             @default("member")
   timeoutUntil DateTime?
   joinedAt     DateTime           @default(now())
-  server       Server             @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  server       Server                @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  user         User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   roles        ServerMemberRole[]
+  channelAccess ChannelMemberAccess[]
 
   @@unique([userId, serverId])
 }
@@ -403,9 +404,10 @@ model Role {
   icon            String?
   permissions     String[]           @default([])
   position        Int                @default(0)
-  server          Server             @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  server          Server              @relation(fields: [serverId], references: [id], onDelete: Cascade)
   members         ServerMemberRole[]
-  createdAt       DateTime           @default(now())
+  channelAccess   ChannelRoleAccess[]
+  createdAt       DateTime            @default(now())
 
   @@index([serverId, position])
 }
@@ -448,20 +450,47 @@ model Category {
 }
 
 model Channel {
-  id                String             @id @default(cuid())
+  id                String                @id @default(cuid())
   serverId          String
   name              String
   type              String
   categoryId        String?
-  position          Int                @default(0)
-  server            Server             @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  category          Category?          @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  position          Int                   @default(0)
+  isPrivate         Boolean               @default(false)
+  server            Server                @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  category          Category?             @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   messages          ChannelMessage[]
   readStates        ChannelReadState[]
-  welcomeForServers Server[]           @relation("ServerWelcomeChannel")
-  createdAt         DateTime           @default(now())
+  welcomeForServers Server[]              @relation("ServerWelcomeChannel")
+  allowedRoles      ChannelRoleAccess[]
+  allowedMembers    ChannelMemberAccess[]
+  createdAt         DateTime              @default(now())
 
   @@index([serverId, position])
+}
+
+// 非公開チャンネルの閲覧を許可するロール(isPrivate=trueのチャンネルにのみ意味を持つ)
+model ChannelRoleAccess {
+  id        String   @id @default(cuid())
+  channelId String
+  roleId    String
+  channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([channelId, roleId])
+}
+
+// 非公開チャンネルの閲覧を許可する個別メンバー(ロールを介さない個人単位の許可)
+model ChannelMemberAccess {
+  id             String       @id @default(cuid())
+  channelId      String
+  serverMemberId String
+  channel        Channel      @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  member         ServerMember @relation(fields: [serverMemberId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@unique([channelId, serverMemberId])
 }
 
 model ChannelMessage {

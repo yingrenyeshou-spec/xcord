@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
+import { canViewChannel } from "@/lib/permissions";
 
 // 参加中のサーバー一覧
 export async function GET() {
@@ -11,12 +12,23 @@ export async function GET() {
   const memberships = await prisma.serverMember.findMany({
     where: { userId: session.user.id },
     include: {
+      roles: { include: { role: true } },
       server: {
-        include: { channels: true, _count: { select: { members: true } } },
+        include: {
+          channels: { include: { allowedRoles: true, allowedMembers: true } },
+          _count: { select: { members: true } },
+        },
       },
     },
   });
-  return NextResponse.json(memberships.map((m) => ({ ...m.server, role: m.role })));
+  return NextResponse.json(
+    memberships.map((m) => {
+      const isOwner = m.server.ownerId === session.user.id;
+      const roles = m.roles.map((r) => r.role);
+      const channels = m.server.channels.filter((c) => canViewChannel(c, { isOwner, roles, serverMemberId: m.id }));
+      return { ...m.server, channels, role: m.role };
+    })
+  );
 }
 
 // サーバー作成 (テキストチャット1 + ボイスチャット1を自動生成)

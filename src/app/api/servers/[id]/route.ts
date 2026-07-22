@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasServerPermission } from "@/lib/permissions";
+import { hasServerPermission, canViewChannel } from "@/lib/permissions";
 
 export async function GET(_: Request, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions);
@@ -11,7 +11,10 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   const server = await prisma.server.findUnique({
     where: { id: params.id },
     include: {
-      channels: { orderBy: [{ position: "asc" }, { createdAt: "asc" }] },
+      channels: {
+        orderBy: [{ position: "asc" }, { createdAt: "asc" }],
+        include: { allowedRoles: true, allowedMembers: true },
+      },
       categories: { orderBy: { position: "asc" } },
       members: {
         include: {
@@ -24,12 +27,19 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const isMember = server.members.some((m) => m.userId === session.user.id);
-  if (!isMember) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
+  const me = server.members.find((m) => m.userId === session.user.id);
+  if (!me) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
 
   const shapedMembers = server.members.map((m) => ({ ...m, roles: m.roles.map((mr) => mr.role) }));
+  const isOwner = server.ownerId === session.user.id;
+  const myRoles = me.roles.map((r) => r.role);
 
-  return NextResponse.json({ ...server, members: shapedMembers });
+  // 非公開チャンネルは、閲覧権限のないメンバーには一覧にも出さない(存在自体を隠す)
+  const visibleChannels = server.channels.filter((c) =>
+    canViewChannel(c, { isOwner, roles: myRoles, serverMemberId: me.id })
+  );
+
+  return NextResponse.json({ ...server, channels: visibleChannels, members: shapedMembers });
 }
 
 // サーバー設定の変更(名前・アイコン・説明・公開設定。オーナー、またはMANAGE_SERVER権限を持つメンバー)

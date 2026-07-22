@@ -34,8 +34,37 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ch
   }
   if (body.categoryId === null || typeof body.categoryId === "string") data.categoryId = body.categoryId || null;
   if (typeof body.position === "number") data.position = body.position;
+  if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
 
-  const channel = await prisma.channel.update({ where: { id: params.channelId }, data });
+  const hasRoleList = Array.isArray(body.allowedRoleIds);
+  const hasMemberList = Array.isArray(body.allowedMemberIds);
+  const allowedRoleIds: string[] = hasRoleList ? body.allowedRoleIds.filter((x: unknown) => typeof x === "string") : [];
+  const allowedMemberIds: string[] = hasMemberList ? body.allowedMemberIds.filter((x: unknown) => typeof x === "string") : [];
+
+  const channel = await prisma.$transaction(async (tx) => {
+    const updated = await tx.channel.update({ where: { id: params.channelId }, data });
+    // 許可ロール・許可メンバーのリストが渡された場合は丸ごと入れ替える(差分計算はせずシンプルに)
+    if (hasRoleList) {
+      await tx.channelRoleAccess.deleteMany({ where: { channelId: params.channelId } });
+      if (allowedRoleIds.length) {
+        await tx.channelRoleAccess.createMany({
+          data: allowedRoleIds.map((roleId) => ({ channelId: params.channelId, roleId })),
+          skipDuplicates: true,
+        });
+      }
+    }
+    if (hasMemberList) {
+      await tx.channelMemberAccess.deleteMany({ where: { channelId: params.channelId } });
+      if (allowedMemberIds.length) {
+        await tx.channelMemberAccess.createMany({
+          data: allowedMemberIds.map((serverMemberId) => ({ channelId: params.channelId, serverMemberId })),
+          skipDuplicates: true,
+        });
+      }
+    }
+    return tx.channel.findUnique({ where: { id: params.channelId }, include: { allowedRoles: true, allowedMembers: true } });
+  });
+
   return NextResponse.json(channel);
 }
 

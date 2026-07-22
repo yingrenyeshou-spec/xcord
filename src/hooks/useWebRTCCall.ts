@@ -32,10 +32,14 @@ export function useWebRTCCall() {
     pcsRef.current.clear();
     setRemotePeers([]);
     setConnected(false);
-    localStream?.getTracks().forEach((t) => t.stop());
+    // localStream (state) ではなく localStreamRef を参照する。
+    // state はクロージャ経由で古い値(マウント時の null など)を掴んだままになりうるため、
+    // 「ボタンを押さず着信拒否/通話キャンセルでモーダルが消える」経路のアンマウント時クリーンアップで
+    // マイクが停止されないバグの原因になっていた。ref は常に最新のストリームを指す。
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     setLocalStream(null);
-  }, [localStream]);
+  }, []);
 
   const createPeerConnection = useCallback((targetSocketId: string, callId: string, stream: MediaStream) => {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });

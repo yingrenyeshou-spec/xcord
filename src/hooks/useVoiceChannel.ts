@@ -157,14 +157,17 @@ export function useVoiceChannel() {
     if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
     s.off("voice:audio-changed");
     s.off("voice:audio-level");
-    localStream?.getTracks().forEach((t) => t.stop());
+    // localStream (state) ではなく localStreamRef を参照する。state はクロージャ経由で
+    // 古い値を掴んだままになりうるため、明示的に leave() を呼ばない経路(アンマウント等)で
+    // マイクが停止されないバグの原因になっていた。ref は常に最新のストリームを指す。
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenTrackRef.current?.stop();
     screenTrackRef.current = null;
     setScreenSharing(false);
     localStreamRef.current = null;
     setLocalStream(null);
     cleanup();
-  }, [localStream, cleanup]);
+  }, [cleanup]);
 
   const toggleVideo = useCallback(async () => {
     const stream = localStreamRef.current;
@@ -253,7 +256,7 @@ export function useVoiceChannel() {
     }
   }, [stopScreenShare]);
 
-  useEffect(() => () => { localStream?.getTracks().forEach((t) => t.stop()); }, []); // eslint-disable-line
+  useEffect(() => () => { localStreamRef.current?.getTracks().forEach((t) => t.stop()); }, []); // eslint-disable-line
 
   // ジョイン中はローカルのマイクレベルを計測し ~10fps でサーバに転送、
   // サーバ側 room の speakingLevel を更新してブロードキャストする。

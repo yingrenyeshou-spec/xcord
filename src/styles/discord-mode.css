@@ -1,0 +1,299 @@
+/* ============================================================
+   Discord風 サーバーモード追加スタイル
+   - 既存の globals.css の末尾に @import するか、そのまま貼り付ける想定
+   - CSS変数(--bg-primary 等)は既存の設計トークンを再利用
+   ============================================================ */
+
+/* ---------- 最近使ったチャンネル ---------- */
+.recent-channels-section {
+  animation: fade-in-y 0.25s ease-out;
+}
+@keyframes fade-in-y {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- クイック絵文字バー ---------- */
+.quick-emoji-bar {
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+}
+.quick-emoji-bar::-webkit-scrollbar { display: none; }
+.quick-emoji-btn {
+  min-width: 32px;
+  min-height: 32px;
+}
+@media (max-width: 640px) {
+  .quick-emoji-btn { min-width: 36px; min-height: 36px; }
+}
+
+/* ---------- Discord風メッセージ行 ---------- */
+.discord-msg-row {
+  position: relative;
+  padding: 2px 16px 2px 72px;
+  min-height: 22px;
+  transition: background-color 0.06s ease-out;
+}
+.discord-msg-row:hover {
+  background: var(--bg-msg-hover, rgba(255, 255, 255, 0.02));
+}
+.discord-msg-row.is-mentioned {
+  background: color-mix(in srgb, var(--accent, #5865f2) 8%, transparent);
+  border-left: 2px solid var(--accent, #5865f2);
+  padding-left: 70px;
+}
+.discord-msg-row.is-mentioned:hover {
+  background: color-mix(in srgb, var(--accent, #5865f2) 14%, transparent);
+}
+
+/* 連続投稿の2件目以降(アバター非表示、間隔詰め) */
+.discord-msg-row.is-continuation {
+  padding-top: 0;
+  padding-bottom: 0;
+  min-height: 20px;
+}
+.discord-msg-row.is-continuation .discord-msg-avatar-slot {
+  visibility: hidden;
+}
+.discord-msg-row.is-continuation .discord-msg-header {
+  display: none;
+}
+/* ホバーで連続投稿の左側に時刻を表示 */
+.discord-msg-row.is-continuation .discord-msg-hover-time {
+  display: none;
+  position: absolute;
+  left: 0;
+  width: 56px;
+  top: 2px;
+  font-size: 10px;
+  color: var(--text-muted, #9ca3af);
+  text-align: right;
+  padding-right: 8px;
+}
+.discord-msg-row.is-continuation:hover .discord-msg-hover-time {
+  display: block;
+}
+
+/* アバター */
+.discord-msg-avatar-slot {
+  position: absolute;
+  left: 16px;
+  top: 4px;
+  width: 40px;
+  height: 40px;
+}
+
+/* ヘッダー(名前・ロールバッジ・時刻) */
+.discord-msg-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 2px;
+  flex-wrap: wrap;
+}
+.discord-msg-author {
+  font-weight: 600;
+  color: var(--text-primary, #f2f3f5);
+  font-size: 15px;
+  line-height: 1.2;
+}
+.discord-msg-time {
+  font-size: 11px;
+  color: var(--text-muted, #9ca3af);
+}
+
+/* 本文 */
+.discord-msg-content {
+  color: var(--text-primary, #dbdee1);
+  font-size: 15px;
+  line-height: 1.375;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+.discord-msg-edited {
+  font-size: 10px;
+  color: var(--text-muted, #9ca3af);
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+/* ホバーツールバー(右上に浮かぶアクションボタン群) */
+.discord-msg-toolbar {
+  position: absolute;
+  top: -14px;
+  right: 16px;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-secondary, #2b2d31);
+  border: 1px solid var(--border, rgba(255,255,255,0.06));
+  border-radius: 8px;
+  padding: 2px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.24);
+  z-index: 2;
+}
+.discord-msg-row:hover .discord-msg-toolbar,
+.discord-msg-row:focus-within .discord-msg-toolbar {
+  display: flex;
+}
+.discord-msg-toolbar button {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted, #b5bac1);
+  border-radius: 4px;
+  transition: background-color 0.08s ease, color 0.08s ease;
+}
+.discord-msg-toolbar button:hover {
+  background: var(--bg-tertiary, #383a40);
+  color: var(--text-primary, #f2f3f5);
+}
+.discord-msg-toolbar button.danger:hover {
+  color: #f23f42;
+}
+
+/* モバイルではホバーの代わりに常時薄く表示 → タップで拡大 */
+@media (max-width: 768px) {
+  .discord-msg-toolbar {
+    display: none;
+  }
+  .discord-msg-row.is-selected .discord-msg-toolbar {
+    display: flex;
+    position: static;
+    margin-top: 6px;
+    width: fit-content;
+  }
+  .discord-msg-row {
+    padding-left: 60px;
+  }
+  .discord-msg-avatar-slot {
+    left: 12px;
+    width: 36px;
+    height: 36px;
+  }
+}
+
+/* ---------- 日付区切りバー ---------- */
+.discord-date-divider {
+  position: relative;
+  margin: 8px 16px;
+  height: 0;
+  border-top: 1px solid var(--border, rgba(255,255,255,0.06));
+  text-align: center;
+  pointer-events: none;
+}
+.discord-date-divider span {
+  position: relative;
+  top: -0.7em;
+  background: var(--bg-primary, #313338);
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted, #9ca3af);
+}
+
+/* 新着メッセージバー */
+.discord-new-messages-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 16px;
+  color: #f23f42;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.discord-new-messages-bar::before,
+.discord-new-messages-bar::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+/* ---------- リアクションチップ強化 ---------- */
+.discord-reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  min-height: 22px;
+  border-radius: 8px;
+  background: var(--bg-secondary, #2b2d31);
+  border: 1px solid transparent;
+  color: var(--text-primary, #dbdee1);
+  font-size: 13px;
+  line-height: 1;
+  transition: background-color 0.08s, border-color 0.08s;
+  cursor: pointer;
+}
+.discord-reaction-chip:hover {
+  background: var(--bg-tertiary, #383a40);
+  border-color: var(--text-muted, #4b4d54);
+}
+.discord-reaction-chip.is-mine {
+  background: color-mix(in srgb, var(--accent, #5865f2) 20%, transparent);
+  border-color: var(--accent, #5865f2);
+  color: var(--accent-strong, #c9cdfb);
+}
+.discord-reaction-chip .count {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+/* ---------- 返信参照バナー ---------- */
+.discord-reply-ref {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 48px;
+  margin-bottom: 2px;
+  padding-top: 2px;
+  font-size: 13px;
+  color: var(--text-muted, #b5bac1);
+  position: relative;
+}
+.discord-reply-ref::before {
+  content: "";
+  position: absolute;
+  left: -24px;
+  top: 10px;
+  width: 18px;
+  height: 12px;
+  border-left: 2px solid var(--border, #4e5058);
+  border-top: 2px solid var(--border, #4e5058);
+  border-top-left-radius: 6px;
+}
+.discord-reply-ref .author {
+  color: var(--accent-strong, #c9cdfb);
+  font-weight: 600;
+}
+.discord-reply-ref .preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 480px;
+}
+.discord-reply-ref:hover .preview {
+  color: var(--text-primary, #f2f3f5);
+  cursor: pointer;
+}
+
+/* ---------- 絵文字ピッカー(改良版)の追加スタイル ---------- */
+.emoji-btn {
+  aspect-ratio: 1 / 1;
+  min-width: 34px;
+  min-height: 34px;
+}
+@media (max-width: 640px) {
+  .emoji-btn { min-width: 38px; min-height: 38px; }
+}
+
+/* スクロールバーを隠すユーティリティ(既存無ければ) */
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
