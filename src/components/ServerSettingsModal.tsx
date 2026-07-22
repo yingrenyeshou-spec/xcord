@@ -761,10 +761,10 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
         )}
         <div className="role-preview-card">
           <span className="inline-flex items-center gap-1.5">
-            <RoleIcon role={{ icon, name }} size={16} />
             <span className={`text-base font-bold ${gradientEnabled ? "role-gradient-text" : ""}`} style={gradientEnabled ? getRoleTextStyle({ color, secondaryColor, gradientEnabled }) : { color }}>
               {name || "Preview Role"}
             </span>
+            <RoleIcon role={{ icon, name }} size={16} />
           </span>
           <div className="text-xs text-muted mt-1">ロール名・メンバー一覧・メッセージ送信者名に反映されます。</div>
         </div>

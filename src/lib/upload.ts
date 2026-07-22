@@ -104,23 +104,29 @@ async function uploadRawFile(file: File, folder: string): Promise<string> {
 
 // メッセージ添付用: 画像は圧縮してから、動画・HTML等はそのままアップロードする。
 // 呼び出し側(ImageUploadButton)は種類を意識せず同じ関数を使える。
+//
+// 以前はここで失敗を握りつぶしていた(catch {} で無視)ため、本当は
+// 「ファイル形式と拡張子が一致しません」等の具体的な理由があっても、
+// 呼び出し側には常に「アップロードできませんでした」という汎用メッセージしか
+// 伝わらず、原因の切り分けができなかった。エラーは呼び出し側に返すようにする。
 export async function uploadAttachments(
   files: FileList | File[],
   folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts",
   max = 4
-): Promise<string[]> {
+): Promise<{ urls: string[]; errors: string[] }> {
   const arr = Array.from(files).slice(0, max);
-  const results: string[] = [];
+  const urls: string[] = [];
+  const errors: string[] = [];
   for (const f of arr) {
     try {
       if (f.type.startsWith("image/")) {
-        results.push(await compressImage(f, 2048, 0.92, folder));
+        urls.push(await compressImage(f, 2048, 0.92, folder));
       } else {
-        results.push(await uploadRawFile(f, folder));
+        urls.push(await uploadRawFile(f, folder));
       }
-    } catch {
-      /* skip */
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : "アップロードに失敗しました");
     }
   }
-  return results;
+  return { urls, errors };
 }

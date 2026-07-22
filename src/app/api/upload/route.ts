@@ -28,7 +28,12 @@ const ALLOWED_EXACT = new Set([
 ]);
 
 function isAllowedType(type: string): boolean {
-  if (!type) return true; // ブラウザがtypeを付けない場合は拡張子ベースの判定に委ねる
+  // 以前はここだけ空のMIMEタイプを素通りさせていたが、後段の validateUploadFile() は
+  // 空のMIMEタイプを拒否する実装になっており、2つのチェックの判定基準がずれていた。
+  // そのため一部の画像(ブラウザがtypeを付けずに送るケース)がここは通過するのに
+  // 後段で弾かれ、「ファイル形式を確認してください」という紛らわしい失敗になっていた。
+  // 両方とも「MIMEタイプ必須」に統一する。
+  if (!type) return false;
   if (ALLOWED_PREFIXES.some((p) => type.startsWith(p))) return true;
   return ALLOWED_EXACT.has(type);
 }

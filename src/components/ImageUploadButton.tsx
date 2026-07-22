@@ -16,8 +16,12 @@ export default function ImageUploadButton({ images, setImages, max = 4 }: { imag
     setLoading(true);
     setError(null);
     try {
-      const uploaded = await uploadAttachments(files, "posts", max - images.length);
-      if (uploaded.length === 0 && files.length > 0) {
+      const { urls: uploaded, errors } = await uploadAttachments(files, "posts", max - images.length);
+      if (errors.length > 0) {
+        // 実際のサーバー側エラー理由(ファイル形式不一致・サイズ超過・アップロード設定不備など)を
+        // そのまま表示する。以前は理由を握りつぶして汎用メッセージのみ出していた。
+        setError(errors[0]);
+      } else if (uploaded.length === 0 && files.length > 0) {
         setError("アップロードできませんでした(サイズやファイル形式を確認してください)");
       }
       setImages([...images, ...uploaded].slice(0, max));

@@ -368,7 +368,12 @@ export default function ChannelPage() {
 
       {/* メイン */}
       {isVoice ? (
-        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} />
+        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null}
+          members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
+          serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds}
+          canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
+          kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
+          assignRole={assignRole} unassignRole={unassignRole} />
       ) : (
         <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
@@ -745,8 +750,8 @@ function MemberRow({
         </div>
         <div className="truncate min-w-0 flex-1">
           <div className={`member-name truncate flex items-center gap-1 ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>
-            <RoleIcon role={iconRole} size={14} />
             {m.user.displayName}
+            <RoleIcon role={iconRole} size={14} />
             {isTimedOut && <Clock size={11} className="text-amber-400 shrink-0" />}
           </div>
           <div className="member-sub truncate">{m.user.customStatus || colorRole?.name || m.role}</div>
@@ -827,8 +832,8 @@ function ServerProfileCard({
         </div>
         <div className="min-w-0 mt-1.5">
           <div className={`font-bold truncate flex items-center gap-1 ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>
-            <RoleIcon role={iconRole} size={15} />
             {targetUser.displayName}
+            <RoleIcon role={iconRole} size={15} />
           </div>
           <div className="text-xs text-muted truncate">@{targetUser.username} ・ {statusLabel}</div>
           {targetUser.customStatus && <div className="custom-status-text truncate mt-1">{targetUser.customStatus}</div>}
@@ -1229,8 +1234,8 @@ function TextChannelPanel({
                     <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1`}
                         style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
-                        <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={15} />
                         {m.user.displayName}
+                        <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={15} />
                       </span>
                     </MessageAuthorPopover>
                     <span className="text-xs text-muted" title={formatClockTime(m.createdAt, true)}>{formatClockTime(m.createdAt)}</span>
@@ -1453,7 +1458,12 @@ function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => 
   );
 }
 
-function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels }: any) {
+function VoiceChannelPanel({
+  channelId, channelName, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels,
+  members, canManageMessages, serverRoles, ownerId, friendIds,
+  canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
+  kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
+}: any) {
   const {
     joined, channelId: activeChannelId, localStream, peers,
     videoEnabled, audioEnabled, screenSharing, deafened,
@@ -1463,6 +1473,8 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meD
   const isThisChannel = joined && activeChannelId === channelId;
   // 自分のアバターも、相手と同じく話している時だけ緑のリングを光らせる
   const myMicLevel = useMicLevel(isThisChannel ? localStream : null, isThisChannel && audioEnabled && !deafened);
+  // Discordのボイスチャンネル同様、通話画面の右側にこのチャンネル専用のテキストチャットを開閉できる
+  const [showChat, setShowChat] = useState(false);
 
   useEffect(() => {
     if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
@@ -1482,84 +1494,493 @@ function VoiceChannelPanel({ channelId, channelName, serverId, meId, meName, meD
   );
 
   return (
-    <section className="flex-1 flex flex-col bg-primary">
-      <header className="channel-header-safe border-b border-app p-2 md:p-3 flex items-center gap-2">
-        <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
-          <ChevronLeft size={22} />
-        </button>
-        <Volume2 size={20} className="text-muted shrink-0" />
-        <div className="font-bold truncate min-w-0">{channelName}</div>
-        <span className="text-muted text-sm ml-2 shrink-0">{peers.length + (isThisChannel ? 1 : 0)}人が参加中</span>
-      </header>
+    <section className="flex-1 flex min-w-0 bg-primary">
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="channel-header-safe border-b border-app p-2 md:p-3 flex items-center gap-2">
+          <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
+            <ChevronLeft size={22} />
+          </button>
+          <Volume2 size={20} className="text-muted shrink-0" />
+          <div className="font-bold truncate min-w-0">{channelName}</div>
+          <span className="text-muted text-sm ml-2 shrink-0">{peers.length + (isThisChannel ? 1 : 0)}人が参加中</span>
+          <button
+            onClick={() => setShowChat((v) => !v)}
+            className={`ml-auto shrink-0 text-muted hover:text-primary ${showChat ? "text-primary" : ""}`}
+            title={showChat ? "テキストチャットを閉じる" : "テキストチャットを開く"}
+            aria-label={showChat ? "テキストチャットを閉じる" : "テキストチャットを開く"}
+          >
+            <MessageCircle size={20} />
+          </button>
+        </header>
 
-      <div className="flex-1 overflow-y-auto p-6">
-        {joined && !isThisChannel && (
-          <div className="mb-4 text-sm text-muted bg-tertiary/40 rounded-lg p-3">
-            現在、別のボイスチャンネルに接続中です。このチャンネルに参加すると、そちらの接続は切断されます。
-          </div>
-        )}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          {isThisChannel && (
-            <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
-              {videoEnabled || screenSharing ? (
-                <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-              ) : (
-                <div
-                  className={`w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold voice-avatar-in-tile ${myMicLevel > 0 ? "is-speaking" : ""}`}
-                  style={speakingRingStyle(myMicLevel)}
-                >
-                  {meName?.[0]?.toUpperCase()}
-                </div>
-              )}
-              <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
-                {screenSharing && <ScreenShare size={11} />} {meName} (あなた)
-              </span>
-              {!audioEnabled && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
+        <div className="flex-1 overflow-y-auto p-6">
+          {joined && !isThisChannel && (
+            <div className="mb-4 text-sm text-muted bg-tertiary/40 rounded-lg p-3">
+              現在、別のボイスチャンネルに接続中です。このチャンネルに参加すると、そちらの接続は切断されます。
             </div>
           )}
-          {isThisChannel && peers.map((p) => (
-            <PeerTile key={p.socketId} peer={p} deafened={deafened} />
-          ))}
-        </div>
-        {!isThisChannel && !joined && (
-          <div className="text-center text-muted mt-10">
-            <Volume2 size={40} className="mx-auto mb-3 opacity-50" />
-            まだ誰もボイスチャンネルに参加していません
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+            {isThisChannel && (
+              <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
+                {videoEnabled || screenSharing ? (
+                  <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+                ) : (
+                  <div
+                    className={`w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold voice-avatar-in-tile ${myMicLevel > 0 ? "is-speaking" : ""}`}
+                    style={speakingRingStyle(myMicLevel)}
+                  >
+                    {meName?.[0]?.toUpperCase()}
+                  </div>
+                )}
+                <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
+                  {screenSharing && <ScreenShare size={11} />} {meName} (あなた)
+                </span>
+                {!audioEnabled && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
+              </div>
+            )}
+            {isThisChannel && peers.map((p) => (
+              <PeerTile key={p.socketId} peer={p} deafened={deafened} />
+            ))}
           </div>
-        )}
+          {!isThisChannel && !joined && (
+            <div className="text-center text-muted mt-10">
+              <Volume2 size={40} className="mx-auto mb-3 opacity-50" />
+              まだ誰もボイスチャンネルに参加していません
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 border-t border-app flex items-center justify-center gap-3">
+          {!isThisChannel ? (
+            <>
+              <button onClick={() => handleJoin(false)} className="btn flex items-center gap-2">
+                <Headphones size={16} /> 音声のみで参加
+              </button>
+              <button onClick={() => handleJoin(true)} className="btn flex items-center gap-2">
+                <Video size={16} /> ビデオ付きで参加
+              </button>
+            </>
+          ) : (
+            <>
+              <button onClick={toggleAudio} disabled={deafened} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${audioEnabled && !deafened ? "bg-secondary" : "bg-red-500 text-white"}`} title={audioEnabled && !deafened ? "マイクをミュート" : "ミュート解除"}>
+                {audioEnabled && !deafened ? <Mic size={18} /> : <MicOff size={18} />}
+              </button>
+              <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
+                <Headphones size={18} className={deafened ? "opacity-70" : ""} />
+              </button>
+              <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`}>
+                {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
+              </button>
+              <button onClick={toggleScreenShare} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有">
+                {screenSharing ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
+              </button>
+              <button onClick={leave} className="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600">
+                <PhoneOff size={18} />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      <div className="p-4 border-t border-app flex items-center justify-center gap-3">
-        {!isThisChannel ? (
-          <>
-            <button onClick={() => handleJoin(false)} className="btn flex items-center gap-2">
-              <Headphones size={16} /> 音声のみで参加
-            </button>
-            <button onClick={() => handleJoin(true)} className="btn flex items-center gap-2">
-              <Video size={16} /> ビデオ付きで参加
-            </button>
-          </>
-        ) : (
-          <>
-            <button onClick={toggleAudio} disabled={deafened} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${audioEnabled && !deafened ? "bg-secondary" : "bg-red-500 text-white"}`} title={audioEnabled && !deafened ? "マイクをミュート" : "ミュート解除"}>
-              {audioEnabled && !deafened ? <Mic size={18} /> : <MicOff size={18} />}
-            </button>
-            <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
-              <Headphones size={18} className={deafened ? "opacity-70" : ""} />
-            </button>
-            <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`}>
-              {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
-            </button>
-            <button onClick={toggleScreenShare} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有">
-              {screenSharing ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
-            </button>
-            <button onClick={leave} className="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600">
-              <PhoneOff size={18} />
-            </button>
-          </>
+      {showChat && (
+        <VoiceChatSidebar
+          channelId={channelId} channelName={channelName} onClose={() => setShowChat(false)}
+          members={members} canManageMessages={canManageMessages}
+          serverRoles={serverRoles} ownerId={ownerId} friendIds={friendIds}
+          canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
+          kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeoutProp}
+          assignRole={assignRole} unassignRole={unassignRole}
+        />
+      )}
+    </section>
+  );
+}
+
+// Discordのボイスチャンネル画面右側に開く、このチャンネル専用のテキストチャット。
+// テキストチャンネルのチャット機能(送信・編集・削除・返信・リアクション・画像添付・メンション)を
+// そのまま踏襲しつつ、常設サイドバーとして使えるようピン留め・検索・タイピング表示は省いた軽量版。
+function VoiceChatSidebar({
+  channelId, channelName, onClose, members, canManageMessages,
+  serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
+  kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
+}: any) {
+  const { data: session } = useSession();
+  const meId = (session?.user as any)?.id;
+  const meName = (session?.user as any)?.name || "";
+  const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
+  const [text, setText] = useState("");
+  const [images, setImages] = useState<string[]>([]);
+  const [showEmoji, setShowEmoji] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showPinned, setShowPinned] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+  const [replyTo, setReplyTo] = useState<any | null>(null);
+  const [typingNames, setTypingNames] = useState<string[]>([]);
+  const [messageContextMenu, setMessageContextMenu] = useState<{ x: number; y: number; message: any } | null>(null);
+  const [freshMessageId, setFreshMessageId] = useState<string | null>(null);
+  const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const lastTypingEmitRef = useRef(0);
+
+  const roleByUserId = new Map<string, any>(
+    (members || []).map((m: any) => [m.userId, topColorRole(m.roles) || null])
+  );
+  const iconRoleByUserId = new Map<string, any>(
+    (members || []).map((m: any) => [m.userId, topIconRole(m.roles) || null])
+  );
+
+  const { data: searchResults } = useSWR(
+    showSearch && searchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(searchQuery)}` : null,
+    fetcher
+  );
+
+  useEffect(() => {
+    if (!messageContextMenu) return;
+    const close = () => setMessageContextMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", close);
+    };
+  }, [messageContextMenu]);
+
+  useEffect(() => {
+    const s = getSocket();
+    s.emit("join:channel", channelId);
+    const onNew = (msg: any) => {
+      if (msg.channelId !== channelId) return;
+      mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
+      setFreshMessageId(msg.id);
+      const name = msg.user?.displayName;
+      if (name && typingTimers.current.has(name)) {
+        clearTimeout(typingTimers.current.get(name)!);
+        typingTimers.current.delete(name);
+      }
+      setTypingNames((prev) => (name ? prev.filter((n) => n !== name) : prev));
+    };
+    const onReaction = () => mutate();
+    const onTyping = (data: { channelId: string; name: string }) => {
+      if (data.channelId !== channelId || data.name === meName) return;
+      setTypingNames((prev) => (prev.includes(data.name) ? prev : [...prev, data.name]));
+      const timers = typingTimers.current;
+      if (timers.has(data.name)) clearTimeout(timers.get(data.name)!);
+      timers.set(data.name, setTimeout(() => {
+        setTypingNames((prev) => prev.filter((n) => n !== data.name));
+        timers.delete(data.name);
+      }, 4000));
+    };
+    s.on("channel:new", onNew);
+    s.on("channel:reaction", onReaction);
+    s.on("channel:typing", onTyping);
+    return () => {
+      s.emit("leave:channel", channelId);
+      s.off("channel:new", onNew);
+      s.off("channel:reaction", onReaction);
+      s.off("channel:typing", onTyping);
+      typingTimers.current.forEach((t) => clearTimeout(t));
+      typingTimers.current.clear();
+    };
+  }, [channelId, mutate, meName]);
+
+  useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
+
+  useEffect(() => {
+    fetch("/api/read-states", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channelId }),
+    });
+  }, [channelId]);
+
+  const handleTextChange = (v: string) => {
+    setText(v);
+    const now = Date.now();
+    // 連続入力のたびに送るとソケットが荒れるので、3秒に1回程度に間引く
+    if (v.trim() && now - lastTypingEmitRef.current > 3000) {
+      lastTypingEmitRef.current = now;
+      getSocket().emit("channel:typing", { channelId, name: meName });
+    }
+  };
+
+  const send = async () => {
+    if (!text.trim() && images.length === 0) return;
+    const finalText = runChatCommand(text) ?? text;
+    const res = await fetch(`/api/channels/${channelId}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setText(""); setImages([]); setReplyTo(null);
+      const { _notif, ...msg } = data;
+      mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
+      getSocket().emit("channel:send", { channelId, message: msg });
+      if (_notif?.recipients?.length) {
+        for (const uid of _notif.recipients) {
+          getSocket().emit("notify", {
+            to: uid,
+            notification: {
+              type: "mention",
+              actor: { id: msg.user.id, username: msg.user.username, displayName: msg.user.displayName, avatarUrl: msg.user.avatarUrl },
+              serverId: _notif.serverId,
+              entityId: _notif.channelId,
+              contextLabel: _notif.contextLabel,
+              preview: _notif.preview,
+              createdAt: new Date().toISOString(),
+              read: false,
+            },
+          });
+        }
+      }
+    } else if (res.status === 429) {
+      alert(data.error);
+    }
+  };
+
+  const react = async (messageId: string, emoji: string) => {
+    const res = await fetch(`/api/channels/${channelId}/messages/${messageId}/reaction`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji }),
+    });
+    const data = await res.json();
+    if (res.ok) { mutate(); getSocket().emit("channel:reaction", { channelId, data }); }
+  };
+
+  const insertEmoji = (name: string) => {
+    setText((t) => `${t}:${name}: `);
+    setShowEmoji(false);
+  };
+
+  const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
+  const saveEdit = async () => {
+    if (!editingId) return;
+    const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
+    });
+    if (res.ok) { setEditingId(null); mutate(); }
+  };
+  const deleteMessage = async (msgId: string, skipConfirm = false) => {
+    if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
+    const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
+    if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+  };
+  const copyMessageText = async (message: any) => {
+    if (!message?.content?.trim()) return;
+    try {
+      await navigator.clipboard.writeText(message.content);
+    } finally {
+      setMessageContextMenu(null);
+    }
+  };
+  const copyAttachmentUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+    } finally {
+      setMessageContextMenu(null);
+    }
+  };
+  const togglePin = async (m: any) => {
+    const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
+    });
+    if (res.ok) mutate();
+  };
+  const beginReply = (m: any) => { setReplyTo(m); setEditingId(null); };
+
+  const authorPopoverProps = {
+    meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
+    kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
+  };
+
+  const list = showSearch && searchQuery.trim() ? searchResults : messages;
+
+  return (
+    <aside className="w-[320px] max-w-[80vw] shrink-0 border-l border-app bg-secondary flex flex-col">
+      <div className="border-b border-app p-2 md:p-3 flex items-center gap-2">
+        <MessageCircle size={16} className="text-muted shrink-0" />
+        <div className="font-bold truncate min-w-0 text-sm flex-1">{channelName} — テキストチャット</div>
+        <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary shrink-0" title="ピン留めされたメッセージ" aria-label="ピン留めされたメッセージ">
+          <Pin size={15} />
+        </button>
+        <button onClick={() => setShowSearch((v) => !v)} className={`shrink-0 hover:text-primary ${showSearch ? "text-primary" : "text-muted"}`} title="検索" aria-label="検索">
+          <Search size={15} />
+        </button>
+        <button onClick={onClose} className="text-muted hover:text-primary shrink-0" title="閉じる" aria-label="テキストチャットを閉じる">
+          <X size={16} />
+        </button>
+      </div>
+      {showSearch && (
+        <div className="border-b border-app p-2 flex items-center gap-2">
+          <input autoFocus className="input flex-1 text-sm" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+          <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={14} /></button>
+        </div>
+      )}
+      <div className="flex-1 overflow-y-auto py-2">
+        {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center text-sm px-3">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {!showSearch && list?.length === 0 && <div className="text-muted text-center text-sm px-3">まだメッセージがありません。最初のメッセージを送信しよう</div>}
+        {list?.map((m: any, idx: number) => {
+          const reactions = aggregateReactions(m.reactions, meId);
+          const isMine = m.user.id === meId;
+          const isEditing = editingId === m.id;
+          const prevMsg = !(showSearch && searchQuery.trim()) ? list[idx - 1] : null;
+          const grouped = !!prevMsg && prevMsg.user.id === m.user.id &&
+            new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
+          return (
+            <div
+              key={m.id}
+              className={`message-row flex gap-2 px-2 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
+              onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
+              onClick={() => setActiveActionsId((prev) => (prev === m.id ? null : m.id))}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
+              }}
+            >
+              {grouped ? (
+                <div className="w-7 shrink-0 flex items-start justify-center">
+                  <span className="message-timestamp-hover mt-0.5 select-none text-[10px]">
+                    {formatClockTime(m.createdAt)}
+                  </span>
+                </div>
+              ) : (
+                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} decoration={m.user.avatarDecoration} />
+                </MessageAuthorPopover>
+              )}
+              <div className="flex-1 min-w-0">
+                {!grouped && (
+                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                      <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1 text-sm`}
+                        style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
+                        {m.user.displayName}
+                        <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={13} />
+                      </span>
+                    </MessageAuthorPopover>
+                    <span className="text-[10px] text-muted">{formatClockTime(m.createdAt)}</span>
+                    {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
+                    {m.pinned && <Pin size={10} className="text-muted" />}
+                  </div>
+                )}
+                {grouped && (m.pinned || m.editedAt) && (
+                  <div className="flex items-baseline gap-1.5">
+                    {m.pinned && <Pin size={10} className="text-muted" />}
+                    {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
+                  </div>
+                )}
+                {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
+                {isEditing ? (
+                  <div className="flex gap-1.5 mt-1">
+                    <input className="input flex-1 text-sm" value={editText} onChange={(e) => setEditText(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
+                    <button className="btn text-xs" onClick={saveEdit}>保存</button>
+                    <button className="btn-ghost text-xs" onClick={() => setEditingId(null)}>キャンセル</button>
+                  </div>
+                ) : (
+                  <div className="message-content break-words text-sm pr-8">
+                    <MentionText content={m.content} />
+                  </div>
+                )}
+                <AttachmentGrid urls={m.images} maxSize={180} />
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton addButtonHoverOnly />
+              </div>
+              {!isEditing && (
+                <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
+                  <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクションを追加" aria-label="リアクションを追加">
+                    <Smile size={14} />
+                  </button>
+                  <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={14} /></button>
+                  {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={14} /></button>}
+                  {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={14} /></button>}
+                  {(isMine || canManageMessages) && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="message-action-btn is-danger" title="削除(Shift+クリックで確認なしで削除)" aria-label="削除"><Trash2 size={14} /></button>}
+                  <button onClick={(e) => { e.stopPropagation(); setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m }); }} className="message-action-btn" title="その他" aria-label="その他の操作"><MoreVertical size={14} /></button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <div ref={bottomRef} />
+      </div>
+      {messageContextMenu && (
+        <>
+          <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="メッセージメニューを閉じる" />
+          <div
+            className="fixed z-50 min-w-[220px] overflow-hidden rounded-md border border-app bg-secondary shadow-2xl py-1"
+            style={{
+              left: Math.max(12, Math.min(messageContextMenu.x, typeof window !== "undefined" ? window.innerWidth - 232 : messageContextMenu.x)),
+              top: Math.max(12, Math.min(messageContextMenu.y, typeof window !== "undefined" ? window.innerHeight - 220 : messageContextMenu.y)),
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {messageContextMenu.message.content?.trim() && (
+              <button
+                type="button"
+                onClick={() => copyMessageText(messageContextMenu.message)}
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              >
+                <Copy size={14} /> メッセージをコピー
+              </button>
+            )}
+            {(messageContextMenu.message.images || []).map((url: string, index: number) => (
+              <button
+                key={`${url}-${index}`}
+                type="button"
+                onClick={() => copyAttachmentUrl(url)}
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              >
+                <ExternalLink size={14} /> 添付リンクをコピー{(messageContextMenu.message.images || []).length > 1 ? ` ${index + 1}` : ""}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="typing-strip" aria-live="polite">
+        {typingNames.length > 0 && (
+          <span className="typing-strip-pill">
+            <span className="typing-strip-dots">
+              <span /><span /><span />
+            </span>
+            <span>{formatTypingLabel(typingNames)}</span>
+          </span>
         )}
       </div>
-    </section>
+      <div className="chat-composer relative mobile-composer-shell">
+        {showEmoji && <ServerEmojiPicker onSelect={insertEmoji} onClose={() => setShowEmoji(false)} />}
+        {replyTo && (
+          <div className="chat-composer-reply">
+            <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
+          </div>
+        )}
+        {images.length > 0 && (
+          <div className="chat-composer-attachments">
+            <ImageUploadButton images={images} setImages={setImages} />
+          </div>
+        )}
+        <div className="chat-composer-row">
+          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} />}
+          <MentionInput
+            className="chat-composer-input"
+            placeholder={`${channelName} にメッセージを送信`}
+            value={text}
+            onChange={handleTextChange}
+            onSubmit={send}
+          />
+          <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
+            <Smile size={18} />
+          </button>
+          <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={14} /></button>
+        </div>
+      </div>
+      {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}
+    </aside>
   );
 }
 

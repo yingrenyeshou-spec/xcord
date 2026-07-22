@@ -1,9 +1,10 @@
 "use client";
 import Link from "next/link";
 import useSWR from "swr";
-import { tokenizeContent, parseInviteCode, SPECIAL_MENTIONS, analyzeEmojiOnlyContent } from "@/lib/mentions";
+import { tokenizeContent, parseInviteCode, SPECIAL_MENTIONS, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
 import ServerInviteEmbed from "./ServerInviteEmbed";
 import LinkChip from "./LinkChip";
+import HtmlSnippetCard from "./HtmlSnippetCard";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -25,6 +26,9 @@ export default function MentionText({ content }: { content: string }) {
   // Discordと同様、メッセージが絵文字(最大27個)だけで構成されている場合は大きく表示する
   const { isEmojiOnly, count: emojiCount } = analyzeEmojiOnlyContent(content);
   const isJumbo = isEmojiOnly && emojiCount <= 27;
+
+  // 投稿内容がHTMLコードらしい場合、プレビュー/ダウンロードできるカードを本文の下に表示する
+  const isHtml = looksLikeHtmlSnippet(content);
 
   return (
     <div>
@@ -85,6 +89,7 @@ export default function MentionText({ content }: { content: string }) {
         })}
       </span>
       {firstUrl && (inviteCode ? <ServerInviteEmbed code={inviteCode} /> : <LinkChip url={firstUrl} />)}
+      {isHtml && <HtmlSnippetCard code={content} />}
     </div>
   );
 }

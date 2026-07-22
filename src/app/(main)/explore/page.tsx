@@ -30,10 +30,13 @@ export default function ExplorePage() {
   };
 
   return (
-    <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-4">
-      <header className="font-bold text-xl">探索</header>
-      <input className="input" placeholder="ユーザー名・投稿を検索..." value={q} onChange={(e) => setQ(e.target.value)} />
+    <div ref={scrollRef} className="flex-1 overflow-y-auto">
+      <header className="sticky top-0 z-10 bg-primary/85 backdrop-blur border-b border-app px-4 pt-3 pb-3 space-y-3">
+        <div className="font-bold text-xl">探索</div>
+        <input className="input" placeholder="ユーザー名・投稿を検索..." value={q} onChange={(e) => setQ(e.target.value)} />
+      </header>
 
+      <div className="p-4 space-y-4">
       {q && users && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
@@ -143,6 +146,7 @@ export default function ExplorePage() {
           {posts?.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />)}
         </div>
       )}
+      </div>
     </div>
   );
 }

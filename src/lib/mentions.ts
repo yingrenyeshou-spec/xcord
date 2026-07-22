@@ -85,6 +85,30 @@ export function analyzeEmojiOnlyContent(content: string): { isEmojiOnly: boolean
   return { isEmojiOnly: true, count };
 }
 
+// 投稿本文がHTMLコードの断片らしいかどうかを判定する。
+// 「らしさ」の判定基準:
+//  - <html>/<!DOCTYPE>のような文書全体を示すタグがあれば即HTML扱い
+//  - それ以外は、開始/終了タグや自己終了タグを複数(2個以上)含み、
+//    かつ全体に占めるタグ文字の割合がある程度高い場合にHTMLとみなす
+//    (「<b>これ好き</b>」のような一言だけの装飾はプレビュー不要なので除外)
+const HTML_DOC_MARKER_RE = /<!doctype html|<html[\s>]|<head[\s>]|<body[\s>]/i;
+const HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g;
+
+export function looksLikeHtmlSnippet(content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+
+  if (HTML_DOC_MARKER_RE.test(trimmed)) return true;
+
+  const tags = trimmed.match(HTML_TAG_RE) || [];
+  if (tags.length < 2) return false;
+
+  const tagCharCount = tags.reduce((sum, t) => sum + t.length, 0);
+  // タグ以外にもある程度長い普通の文章が続くだけの投稿(リンクや強調程度)は除外し、
+  // タグらしい記述がメッセージの主要な部分を占めている場合のみHTMLとみなす
+  return tagCharCount / trimmed.length >= 0.3;
+}
+
 // URL がこのアプリのサーバー招待リンクかどうかを判定し、コードを取り出す。
 // 従来の /invite/{code} 形式に加え、discord.gg 風の短縮リンク /{code} にも対応。
 // (文字種・長さはバニティコードの設定ルール = 英数字とハイフンで3〜32文字に合わせている)
