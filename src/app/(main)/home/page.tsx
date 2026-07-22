@@ -38,18 +38,7 @@ export default function HomePage() {
     loadFirstPage();
   }, [loadFirstPage]);
 
-  // モバイルの投稿FAB(X風の丸い+ボタン)から /home#compose で来た時、
-  // 一番上までスクロールしてComposerのテキストエリアにフォーカスする
-  useEffect(() => {
-    if (typeof window === "undefined" || window.location.hash !== "#compose") return;
-    const el = document.getElementById("mobile-compose-anchor");
-    if (!el) return;
-    scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-    window.setTimeout(() => {
-      el.querySelector("textarea")?.focus();
-    }, 250);
-  }, []);
-
+  
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore || !cursor) return;
     setLoadingMore(true);
@@ -101,7 +90,7 @@ export default function HomePage() {
           </div>
         </header>
 
-        <div id="mobile-compose-anchor">
+        <div id="mobile-compose-anchor" className="hidden md:block">
           <PostComposer onPosted={() => loadFirstPage()} />
         </div>
 
@@ -187,4 +176,3 @@ function RightSidebar() {
     </aside>
   );
 }
-
