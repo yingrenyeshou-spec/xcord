@@ -1,0 +1,199 @@
+// Xcord AI機能の共通ライブラリ。
+// 各AI機能(メンション/チャンネル/要約/翻訳/検索/画像生成)はここを経由してAPIを呼ぶ。
+//
+// 必要な環境変数:
+//   OPENROUTER_API_KEY(S) … AIメンション/AIチャンネル/AI検索(無料枠モデルを使用)
+//   GEMINI_API_KEY(S)      … AI要約/AI翻訳
+// Pollinations AI(画像生成)はAPIキー不要。
+//
+// 複数キー対応:
+//   OPENROUTER_API_KEYS="key1,key2,key3" のようにカンマ区切りで複数登録すると、
+//   レート制限(429)やエラー発生時に自動で次のキーへフェイルオーバーする。
+//   単一キーのみの場合は従来通り OPENROUTER_API_KEY / GEMINI_API_KEY でも動作する
+//   (*_API_KEYS が設定されていればそちらを優先)。
+//   成功したキーの次の番号から次回の呼び出しを開始するので、キー間で負荷も分散される。
+//
+// キーが未設定の環境でも他機能が壊れないよう、呼び出し側は try/catch で握りつぶす想定。
+
+import { logger } from "./logger";
+
+export type AiProvider = "openrouter" | "gemini";
+
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+// OpenRouterの無料枠モデル。将来的にサーバー設定から切替できるようにモデル名だけここに集約する。
+const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "meta-llama/llama-3.1-8b-instruct:free";
+
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-1.5-flash";
+const GEMINI_URL = (key: string) =>
+  `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${key}`;
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+// ---- APIキーの複数登録 & フェイルオーバー共通処理 ----
+
+// "key1, key2,,key3" のようなカンマ区切り文字列をパースして配列にする。
+// *_API_KEYS が空/未設定なら単一キーの環境変数(*_API_KEY)にフォールバックする。
+function parseApiKeys(multi: string | undefined, single: string | undefined): string[] {
+  const raw = multi && multi.trim() ? multi : single;
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+const OPENROUTER_KEYS = parseApiKeys(process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY);
+const GEMINI_KEYS = parseApiKeys(process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY);
+
+// ラウンドロビン用のカーソル(プロセス内メモリ保持。再起動でリセットされるが問題ない)
+let openRouterCursor = 0;
+let geminiCursor = 0;
+
+interface Cursor {
+  get: () => number;
+  set: (n: number) => void;
+}
+
+// keys を先頭(カーソル位置)から順に試し、失敗したら次のキーにフェイルオーバーする。
+// 全キー失敗した場合は最後のエラーを投げる。
+async function callWithKeyFailover<T>(
+  label: string,
+  keys: string[],
+  cursor: Cursor,
+  attempt: (apiKey: string) => Promise<T>
+): Promise<T> {
+  if (keys.length === 0) throw new Error(`${label} のAPIキーが設定されていません`);
+
+  const start = cursor.get() % keys.length;
+  let lastErr: unknown;
+
+  for (let i = 0; i < keys.length; i++) {
+    const idx = (start + i) % keys.length;
+    const key = keys[idx];
+    try {
+      const result = await attempt(key);
+      // 次回はこのキーの次から開始する(負荷分散)
+      cursor.set((idx + 1) % keys.length);
+      return result;
+    } catch (err) {
+      lastErr = err;
+      const message = err instanceof Error ? err.message : String(err);
+      const isRateLimit = /\b429\b/.test(message);
+      logger.error(`${label} call failed (key ${idx + 1}/${keys.length})`, {
+        message,
+        isRateLimit,
+      });
+      // レート制限でもそれ以外のエラーでも、次のキーがあればフェイルオーバーして続行
+    }
+  }
+
+  // 全滅した場合もカーソルは進めておく(毎回同じキーから失敗し続けるのを避ける)
+  cursor.set((start + 1) % keys.length);
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+// ---- OpenRouter (AIメンション / AIチャンネル / AI検索) ----
+export async function callOpenRouter(messages: ChatMessage[], maxTokens = 500): Promise<string> {
+  return callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
+    get: () => openRouterCursor,
+    set: (n) => (openRouterCursor = n),
+  }, async (apiKey) => {
+    const res = await fetch(OPENROUTER_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": process.env.NEXTAUTH_URL || "https://xcord.app",
+        "X-Title": "Xcord AI",
+      },
+      body: JSON.stringify({
+        model: OPENROUTER_FREE_MODEL,
+        messages,
+        max_tokens: maxTokens,
+        temperature: 0.7,
+      }),
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`OpenRouter error ${res.status}: ${text.slice(0, 300)}`);
+    }
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content;
+    if (!content) throw new Error("OpenRouterから応答が得られませんでした");
+    return String(content).trim();
+  });
+}
+
+// ---- Gemini (AI要約 / AI翻訳) ----
+export async function callGemini(prompt: string, maxTokens = 500): Promise<string> {
+  return callWithKeyFailover("Gemini", GEMINI_KEYS, {
+    get: () => geminiCursor,
+    set: (n) => (geminiCursor = n),
+  }, async (apiKey) => {
+    const res = await fetch(GEMINI_URL(apiKey), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens: maxTokens, temperature: 0.4 },
+      }),
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Gemini error ${res.status}: ${text.slice(0, 300)}`);
+    }
+    const data = await res.json();
+    const content = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join("");
+    if (!content) throw new Error("Geminiから応答が得られませんでした");
+    return String(content).trim();
+  });
+}
+
+// ---- Pollinations AI (画像生成: AI Studio) ----
+// APIキー不要。プロンプトをURLエンコードしてGET一発で画像バイトが返る。
+export function buildPollinationsUrl(prompt: string, opts?: { width?: number; height?: number; seed?: number; model?: string }) {
+  const params = new URLSearchParams();
+  params.set("width", String(opts?.width ?? 768));
+  params.set("height", String(opts?.height ?? 768));
+  if (opts?.seed !== undefined) params.set("seed", String(opts.seed));
+  params.set("model", opts?.model || "flux");
+  params.set("nologo", "true");
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params.toString()}`;
+}
+
+export async function fetchPollinationsImage(
+  prompt: string,
+  opts?: { width?: number; height?: number; seed?: number; model?: string }
+): Promise<{ buffer: Buffer; contentType: string }> {
+  const url = buildPollinationsUrl(prompt, opts);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Pollinations error ${res.status}`);
+  const arrayBuffer = await res.arrayBuffer();
+  return { buffer: Buffer.from(arrayBuffer), contentType: res.headers.get("content-type") || "image/jpeg" };
+}
+
+// ---- 共通ヘルパー ----
+
+// AIチャット系(メンション/チャンネル)は現状OpenRouterのみサポート。
+// providerは将来Geminiにも切り替えられるよう分岐だけ用意しておく。
+export async function chatComplete(provider: AiProvider, messages: ChatMessage[], maxTokens = 500): Promise<string> {
+  if (provider === "gemini") {
+    const prompt = messages.map((m) => `[${m.role}]\n${m.content}`).join("\n\n");
+    return callGemini(prompt, maxTokens);
+  }
+  return callOpenRouter(messages, maxTokens);
+}
+
+export async function safeAiCall<T>(label: string, fn: () => Promise<T>): Promise<T | null> {
+  try {
+    return await fn();
+  } catch (err) {
+    logger.error(`AI call failed: ${label}`, { message: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
+}

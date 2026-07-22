@@ -1,0 +1,132 @@
+"use client";
+// 画像は「軽く」リサイズ・圧縮した後、サーバー経由でImageKitにアップロードし、
+// 返ってきたURL(文字列)だけをDBに保存する。
+// 以前のように base64 をDBに直接保存する方式はやめた
+// (画質を落とさないと入らない上に、DB容量をすぐ圧迫していたため)。
+
+// 画面表示に使わない超高解像度の元画像(スマホの元写真など)だけを
+// ある程度の大きさに抑える。見た目ではほぼ気づかないレベルの設定。
+function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = false): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        // forceExact: 絵文字などは元画像が小さくても常に一定サイズへ揃える
+        // (通常の投稿画像等は縮小のみ行い、小さい画像を無理に拡大してぼやけさせない)
+        if (forceExact || width > maxSize || height > maxSize) {
+          if (width >= height) { height = Math.round((height * maxSize) / width); width = maxSize; }
+          else { width = Math.round((width * maxSize) / height); height = maxSize; }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width; canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return reject(new Error("canvas unsupported"));
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => (blob ? resolve(blob) : reject(new Error("画像の変換に失敗しました"))),
+          "image/jpeg",
+          quality
+        );
+      };
+      img.onerror = reject;
+      img.src = reader.result as string;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+// GIF・アニメWebPはcanvasに描画すると1フレーム目だけの静止画になってしまい、
+// アニメーションが失われる。Nitroの「アニメアイコン/アニメ絵文字/アニメバナー」を
+// 無料開放するにあたり、これらの形式は圧縮をスキップして元ファイルのまま
+// アップロードすることでアニメーションを保持する(サイズ上限は/api/upload側で担保)。
+function isAnimatableType(type: string): boolean {
+  return type === "image/gif" || type === "image/webp";
+}
+
+async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise<string> {
+  const form = new FormData();
+  form.append("file", blob, fileName);
+  form.append("folder", folder);
+  const res = await fetch("/api/upload", { method: "POST", body: form });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || "アップロードに失敗しました");
+  }
+  const data = await res.json();
+  return data.url as string;
+}
+
+// 呼び出し側(ImageUploadButton, 設定画面など)は変更なしで使えるよう、
+// 関数名・引数の形は既存のまま維持している。戻り値は base64 ではなく
+// ImageKit上の画像URLになった。
+export async function compressImage(
+  file: File,
+  maxSize = 2048,
+  quality = 0.92,
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
+): Promise<string> {
+  if (isAnimatableType(file.type)) {
+    return uploadBlob(file, folder, file.name || "image.gif");
+  }
+  const blob = await resizeToBlob(file, maxSize, quality, folder === "emojis");
+  return uploadBlob(blob, folder, "image.jpg");
+}
+
+export async function compressImages(
+  files: FileList | File[],
+  maxSize = 2048,
+  quality = 0.92,
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
+): Promise<string[]> {
+  const arr = Array.from(files).slice(0, 4); // 一度に最大4枚
+  const results: string[] = [];
+  for (const f of arr) {
+    if (!f.type.startsWith("image/")) continue;
+    try {
+      results.push(await compressImage(f, maxSize, quality, folder));
+    } catch {
+      /* skip */
+    }
+  }
+  return results;
+}
+
+// 画像以外(動画・HTMLファイルなど)はcanvasで圧縮できないため、そのままアップロードする。
+// サーバー側(/api/upload)で許可されている種類・サイズかは改めてチェックされる。
+async function uploadRawFile(file: File, folder: string): Promise<string> {
+  return uploadBlob(file, folder, file.name || "file");
+}
+
+// メッセージ添付用: 画像は圧縮してから、動画・HTML等はそのままアップロードする。
+// 呼び出し側(ImageUploadButton)は種類を意識せず同じ関数を使える。
+//
+// 以前はここで失敗を握りつぶしていた(catch {} で無視)ため、本当は
+// 「ファイル形式と拡張子が一致しません」等の具体的な理由があっても、
+// 呼び出し側には常に「アップロードできませんでした」という汎用メッセージしか
+// 伝わらず、原因の切り分けができなかった。エラーは呼び出し側に返すようにする。
+export async function uploadAttachments(
+  files: FileList | File[],
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts",
+  max = 4
+): Promise<{ urls: string[]; errors: string[] }> {
+  const arr = Array.from(files).slice(0, max);
+  const urls: string[] = [];
+  const errors: string[] = [];
+  for (const f of arr) {
+    try {
+      if (f.type.startsWith("image/")) {
+        urls.push(await compressImage(f, 2048, 0.92, folder));
+      } else {
+        urls.push(await uploadRawFile(f, folder));
+      }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : "アップロードに失敗しました");
+    }
+  }
+  return { urls, errors };
+}

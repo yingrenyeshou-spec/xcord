@@ -1,0 +1,332 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getSocket } from "@/lib/socket";
+
+// Discordサーバーの ボイスチャンネル用 mesh WebRTC フック(複数人対応)
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
+
+export interface VoicePeer {
+  socketId: string;
+  userId: string;
+  name: string;
+  /** サーバ側に渡される表示名(プロフィール表示名)。無ければ username にフォールバック */
+  displayName?: string | null;
+  /** アバター画像の URL。ヘッダで許可されたホスト(Next.js images.remotePatterns=https://**)であればそのまま表示 */
+  avatarUrl?: string | null;
+  video: boolean;
+  audio?: boolean;
+  screenSharing?: boolean;
+  /** 0..1 のクライアント計測レベル。直近の声量でアバター枠の発光強度を上げる */
+  speakingLevel?: number;
+  stream?: MediaStream;
+}
+
+export function useVoiceChannel() {
+  const [joined, setJoined] = useState(false);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [peers, setPeers] = useState<VoicePeer[]>([]);
+  const [videoEnabled, setVideoEnabled] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState(true);
+  const [screenSharing, setScreenSharing] = useState(false);
+  const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const channelIdRef = useRef<string | null>(null);
+  const userIdRef = useRef<string | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const voiceStateHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const peerJoinedHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const signalHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const peerLeftHandlerRef = useRef<((payload: any) => void) | null>(null);
+
+  const cleanup = useCallback(() => {
+    pcsRef.current.forEach((pc) => pc.close());
+    pcsRef.current.clear();
+    setPeers([]);
+    setJoined(false);
+  }, []);
+
+  const createPC = useCallback((targetSocketId: string, channelId: string, stream: MediaStream, userId: string) => {
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        getSocket().emit("voice:signal", { channelId, targetSocketId, userId, signal: { type: "candidate", candidate: e.candidate } });
+      }
+    };
+    pc.ontrack = (e) => {
+      setPeers((prev) => prev.map((p) => p.socketId === targetSocketId ? { ...p, stream: e.streams[0] } : p));
+    };
+    pcsRef.current.set(targetSocketId, pc);
+    return pc;
+  }, []);
+
+  const join = useCallback(async (
+    channelId: string,
+    userId: string,
+    name: string,
+    video: boolean,
+    extras?: { displayName?: string; avatarUrl?: string }
+  ) => {
+    channelIdRef.current = channelId;
+    userIdRef.current = userId;
+    const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack) audioTrack.enabled = audioEnabled;
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    setVideoEnabled(video);
+    setJoined(true);
+
+    const s = getSocket();
+    s.emit("voice:join", {
+      channelId,
+      userId,
+      name,
+      video,
+      audio: audioEnabled,
+      displayName: extras?.displayName,
+      avatarUrl: extras?.avatarUrl,
+    });
+
+    const onVoiceState = ({ channelId: cid, participants }: any) => {
+      if (cid !== channelId) return;
+      setPeers((prev) => {
+        const selfSocketId = s.id;
+        return participants
+          .filter((p: any) => p.socketId !== selfSocketId)
+          .map((p: any) => {
+            const existing = prev.find((e) => e.socketId === p.socketId);
+            return { ...p, speakingLevel: existing?.speakingLevel ?? 0, stream: existing?.stream };
+          });
+      });
+    };
+    const onAudioChanged = ({ socketId, audio }: any) => {
+      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, audio: !!audio, speakingLevel: audio ? p.speakingLevel : 0 } : p)));
+    };
+    const onAudioLevel = ({ socketId, level }: any) => {
+      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, speakingLevel: Math.min(1, Math.max(0, Number(level) || 0)) } : p)));
+    };
+    const onPeerJoined = async ({ socketId, userId: peerUserId }: any) => {
+      const pc = createPC(socketId, channelId, stream, userId);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      s.emit("voice:signal", { channelId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+    };
+    const onSignal = async ({ fromSocketId, signal }: any) => {
+      let pc = pcsRef.current.get(fromSocketId);
+      if (!pc) pc = createPC(fromSocketId, channelId, stream, userId);
+      if (signal.type === "offer") {
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, userId, signal: { type: "answer", sdp: answer } });
+      } else if (signal.type === "answer") {
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+      } else if (signal.type === "candidate") {
+        try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+      }
+    };
+    const onPeerLeft = ({ socketId }: any) => {
+      pcsRef.current.get(socketId)?.close();
+      pcsRef.current.delete(socketId);
+      setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
+    };
+
+    voiceStateHandlerRef.current = onVoiceState;
+    peerJoinedHandlerRef.current = onPeerJoined;
+    signalHandlerRef.current = onSignal;
+    peerLeftHandlerRef.current = onPeerLeft;
+    s.on("voice:state", onVoiceState);
+    s.on("voice:peer-joined", onPeerJoined);
+    s.on("voice:signal", onSignal);
+    s.on("voice:peer-left", onPeerLeft);
+    s.on("voice:audio-changed", onAudioChanged);
+    s.on("voice:audio-level", onAudioLevel);
+  }, [createPC, audioEnabled]);
+
+  const leave = useCallback(() => {
+    const s = getSocket();
+    if (channelIdRef.current) s.emit("voice:leave", { channelId: channelIdRef.current });
+    if (voiceStateHandlerRef.current) s.off("voice:state", voiceStateHandlerRef.current);
+    if (peerJoinedHandlerRef.current) s.off("voice:peer-joined", peerJoinedHandlerRef.current);
+    if (signalHandlerRef.current) s.off("voice:signal", signalHandlerRef.current);
+    if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
+    s.off("voice:audio-changed");
+    s.off("voice:audio-level");
+    // localStream (state) ではなく localStreamRef を参照する。state はクロージャ経由で
+    // 古い値を掴んだままになりうるため、明示的に leave() を呼ばない経路(アンマウント等)で
+    // マイクが停止されないバグの原因になっていた。ref は常に最新のストリームを指す。
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    setScreenSharing(false);
+    localStreamRef.current = null;
+    setLocalStream(null);
+    cleanup();
+  }, [cleanup]);
+
+  const toggleVideo = useCallback(async () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const newState = !videoEnabled;
+    let track = stream.getVideoTracks()[0];
+
+    // 音声のみで参加した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
+    if (newState && !track) {
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        track = camStream.getVideoTracks()[0];
+        stream.addTrack(track);
+        setLocalStream(new MediaStream(stream.getTracks()));
+
+        const channelId = channelIdRef.current;
+        const userId = userIdRef.current;
+        if (channelId && userId) {
+          for (const [socketId, pc] of pcsRef.current.entries()) {
+            pc.addTrack(track, stream);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+          }
+        }
+      } catch {
+        return; // カメラへのアクセスを許可できなかった場合は何もしない
+      }
+    }
+
+    setVideoEnabled(newState);
+    if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: newState });
+    if (track) track.enabled = newState;
+  }, [videoEnabled]);
+
+  const toggleAudio = useCallback(() => {
+    const stream = localStreamRef.current;
+    const nextAudioEnabled = !audioEnabled;
+    const track = stream?.getAudioTracks()[0];
+    if (track) track.enabled = nextAudioEnabled;
+    setAudioEnabled(nextAudioEnabled);
+    if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: nextAudioEnabled });
+  }, [audioEnabled]);
+
+  // 画面共有: getDisplayMediaで取得したトラックに、送信中の映像トラックを差し替える(replaceTrack)
+  const stopScreenShare = useCallback(async () => {
+    const channelId = channelIdRef.current;
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    const camTrack = cameraTrackRef.current;
+    for (const pc of pcsRef.current.values()) {
+      const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+      await sender?.replaceTrack(camTrack || null);
+    }
+    setScreenSharing(false);
+    if (channelId) getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: false });
+  }, []);
+
+  const toggleScreenShare = useCallback(async () => {
+    const channelId = channelIdRef.current;
+    if (!channelId) return;
+
+    if (screenTrackRef.current) {
+      await stopScreenShare();
+      return;
+    }
+
+    try {
+      const display = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const screenTrack = display.getVideoTracks()[0];
+      screenTrackRef.current = screenTrack;
+      // 現在のカメラ映像トラックを覚えておく(共有終了時に戻すため)
+      cameraTrackRef.current = localStreamRef.current?.getVideoTracks()[0] || cameraTrackRef.current;
+
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender) await sender.replaceTrack(screenTrack);
+        else pc.addTrack(screenTrack);
+      }
+      // ブラウザ標準の「共有を停止」ボタンが押された場合にも追従する
+      screenTrack.onended = () => { stopScreenShare(); };
+      setScreenSharing(true);
+      getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: true });
+    } catch {
+      // 共有がキャンセルされた場合は何もしない
+    }
+  }, [stopScreenShare]);
+
+  useEffect(() => () => { localStreamRef.current?.getTracks().forEach((t) => t.stop()); }, []); // eslint-disable-line
+
+  // ジョイン中はローカルのマイクレベルを計測し ~10fps でサーバに転送、
+  // サーバ側 room の speakingLevel を更新してブロードキャストする。
+  // これで「ボイス未参加でサーバー画面を見ているブラウザ」でも参加者のアイコンが喋ると緑に光る。
+  const levelTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!joined) return;
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    let stream = localStreamRef.current;
+    let cancelled = false;
+    let ctx: AudioContext | null = null;
+    let analyser: AnalyserNode | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let buf: Uint8Array | null = null;
+    let lastNonZeroAt = performance.now();
+    let startedAt = performance.now();
+
+    try {
+      ctx = new AudioCtx();
+      // ブラウザの自動再生ポリシーにより、join() の非同期処理(getUserMedia待ち→
+      // state更新→この effect 発火)を経由すると AudioContext が "suspended" の
+      // まま生成されることがある。suspended のままだと解析結果が常に無音相当になり、
+      // 誰の speakingLevel も 0 のまま = アイコンが一切光らない不具合の原因になるため、
+      // 明示的に resume() する。
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      stream = localStreamRef.current || stream;
+      if (!stream) {
+        return;
+      }
+      source = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.6;
+      source.connect(analyser);
+      buf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      startedAt = performance.now();
+      const send = () => {
+        if (cancelled || !analyser || !buf) return;
+        analyser.getByteTimeDomainData(buf as any);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / buf.length);
+        const gated = rms < 0.01 ? 0 : Math.min(1, rms * 2.6);
+        if (gated > 0) lastNonZeroAt = performance.now();
+        const since = performance.now() - lastNonZeroAt;
+        const decayed = gated > 0 ? gated : Math.max(0, (350 - since) / 350);
+        const channelId = channelIdRef.current;
+        const uid = userIdRef.current;
+        if (channelId && uid && performance.now() - startedAt > 200) {
+          if (decayed > 0 || performance.now() - lastNonZeroAt < 600) {
+            getSocket().emit("voice:audio-level", { channelId, userId: uid, level: decayed });
+          }
+        }
+      };
+      levelTimerRef.current = window.setInterval(send, 100);
+      return () => {
+        cancelled = true;
+        if (levelTimerRef.current) window.clearInterval(levelTimerRef.current);
+        levelTimerRef.current = null;
+        try { source?.disconnect(); } catch {}
+        try { analyser?.disconnect(); } catch {}
+        if (ctx && ctx.state !== "closed") ctx.close().catch(() => {});
+      };
+    } catch {
+      return;
+    }
+  }, [joined]);
+
+  return { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare };
+}

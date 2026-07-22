@@ -1,0 +1,38 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+// メンバー招待は既定で全員可能。onlyAdminsInvite が有効な場合はオーナー/管理人のみ。
+export async function POST(req: Request, { params }: { params: { id: string } }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const [me, conversation] = await Promise.all([
+    prisma.groupMember.findUnique({
+      where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+    }),
+    prisma.groupConversation.findUnique({
+      where: { id: params.id },
+      select: { creatorId: true, onlyAdminsInvite: true },
+    }),
+  ]);
+  if (!me || !conversation) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+
+  const isOwner = conversation.creatorId === session.user.id;
+  const isAdmin = isOwner || me.isAdmin;
+  if (conversation.onlyAdminsInvite && !isAdmin) {
+    return NextResponse.json({ error: "このグループではメンバーの招待は管理人のみ行えます" }, { status: 403 });
+  }
+
+  const body = await req.json();
+  const userId = String(body.userId || "");
+  if (!userId) return NextResponse.json({ error: "userIdが必要です" }, { status: 400 });
+
+  await prisma.groupMember.upsert({
+    where: { conversationId_userId: { conversationId: params.id, userId } },
+    update: {},
+    create: { conversationId: params.id, userId },
+  });
+  return NextResponse.json({ ok: true });
+}

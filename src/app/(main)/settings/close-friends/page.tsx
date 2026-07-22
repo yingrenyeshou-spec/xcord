@@ -1,0 +1,170 @@
+"use client";
+// 親しい友達 (Close Friends) 管理ページ
+// - 現在指定中の相手を一覧・解除
+// - ユーザー名で検索して追加 (相手には通知されない)
+import useSWR from "swr";
+import Link from "next/link";
+import { useState } from "react";
+import { Star, X, Search, ArrowLeft } from "lucide-react";
+import Avatar from "@/components/Avatar";
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+export default function CloseFriendsSettingsPage() {
+  const { data, mutate, isLoading } = useSWR("/api/close-friends", fetcher);
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<any[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
+
+  const list: any[] = Array.isArray(data) ? data : [];
+  const closeIds = new Set(list.map((c) => c.user.id));
+
+  const search = async (value: string) => {
+    setQ(value);
+    if (!value.trim()) {
+      setResults([]);
+      return;
+    }
+    setSearching(true);
+    try {
+      const res = await fetch(`/api/users/search?q=${encodeURIComponent(value.trim())}`);
+      const data = await res.json();
+      setResults(Array.isArray(data) ? data.slice(0, 8) : []);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const add = async (username: string) => {
+    setAdding(username);
+    try {
+      await fetch("/api/close-friends", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username }),
+      });
+      mutate();
+      setQ("");
+      setResults([]);
+    } finally {
+      setAdding(null);
+    }
+  };
+
+  const remove = async (username: string) => {
+    await fetch(`/api/close-friends/${username}`, { method: "DELETE" });
+    mutate();
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full space-y-6">
+      <div>
+        <Link href="/settings" className="text-sm accent hover:underline inline-flex items-center gap-1">
+          <ArrowLeft size={13} /> 設定に戻る
+        </Link>
+      </div>
+
+      <div className="card">
+        <div className="flex items-start gap-3">
+          <span
+            className="mt-0.5 w-10 h-10 rounded-full inline-flex items-center justify-center shrink-0"
+            style={{ background: "rgba(76,195,138,.18)", color: "#4CC38A" }}
+          >
+            <Star size={18} fill="currentColor" />
+          </span>
+          <div>
+            <h1 className="text-lg font-bold">親しい友達</h1>
+            <p className="text-sm text-muted mt-1">
+              ここに追加した相手だけが、あなたの
+              <span className="mx-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-app text-[11px]" style={{ color: "#4CC38A" }}>
+                <Star size={11} fill="currentColor" /> 親しい友達
+              </span>
+              限定の投稿を見られます。追加や解除は相手に通知されません。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* 追加 */}
+      <div className="card">
+        <h2 className="text-sm font-bold mb-2 flex items-center gap-1.5">
+          <Search size={14} /> 追加する
+        </h2>
+        <input
+          className="input w-full"
+          placeholder="ユーザー名で検索 (例: yuki)"
+          value={q}
+          onChange={(e) => search(e.target.value)}
+        />
+        {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
+        {results.length > 0 && (
+          <div className="mt-3 rounded-xl border border-app divide-y divide-app overflow-hidden">
+            {results.map((u) => {
+              const already = closeIds.has(u.id);
+              return (
+                <div key={u.id} className="flex items-center gap-3 px-3 py-2">
+                  <Avatar src={u.image} name={u.displayName} size={36} />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-semibold text-sm truncate">{u.displayName}</div>
+                    <div className="text-xs text-muted truncate">@{u.username}</div>
+                  </div>
+                  {already ? (
+                    <span className="text-[11px] text-muted">追加済み</span>
+                  ) : (
+                    <button
+                      onClick={() => add(u.username)}
+                      disabled={adding === u.username}
+                      className="btn py-1 px-3 text-xs inline-flex items-center gap-1"
+                    >
+                      <Star size={12} /> 追加
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 現在の親しい友達 */}
+      <div className="card">
+        <h2 className="text-sm font-bold mb-2 flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5">
+            <Star size={14} style={{ color: "#4CC38A" }} fill="currentColor" />
+            親しい友達に指定中
+          </span>
+          <span className="text-xs text-muted tabular-nums">{list.length} 人</span>
+        </h2>
+        {isLoading && <div className="text-xs text-muted">読み込み中…</div>}
+        {!isLoading && list.length === 0 && (
+          <div className="text-sm text-muted py-4 text-center">
+            まだ誰も追加されていません。上の検索から追加してください。
+          </div>
+        )}
+        <div className="divide-y divide-app">
+          {list.map((c) => (
+            <div key={c.id} className="flex items-center gap-3 py-2">
+              <Link href={`/profile/${c.user.username}`} className="shrink-0">
+                <Avatar src={c.user.image} name={c.user.displayName} size={40} />
+              </Link>
+              <div className="flex-1 min-w-0">
+                <Link href={`/profile/${c.user.username}`} className="font-semibold text-sm hover:underline">
+                  {c.user.displayName}
+                </Link>
+                <div className="text-xs text-muted truncate">@{c.user.username}</div>
+              </div>
+              <button
+                onClick={() => remove(c.user.username)}
+                className="icon-action icon-action-round text-muted hover:text-red-400"
+                title="親しい友達から解除"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

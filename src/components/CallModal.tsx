@@ -1,0 +1,179 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { Phone, PhoneOff, Video, VideoOff, Mic, MicOff } from "lucide-react";
+import { useWebRTCCall } from "@/hooks/useWebRTCCall";
+import { getSocket } from "@/lib/socket";
+
+interface CallModalProps {
+  callId: string;
+  myUserId: string;
+  partnerName: string;
+  video: boolean;
+  isIncoming?: boolean;
+  onAccept?: () => void;
+  onDecline?: () => void;
+  onEnd: () => void;
+  autoStart?: boolean;
+  partnerUserId?: string;
+}
+
+// 通話時間を mm:ss で表示
+function formatDuration(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+// 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
+export default function CallModal({ callId, myUserId, partnerName, video, isIncoming, onAccept, onDecline, onEnd, autoStart, partnerUserId }: CallModalProps) {
+  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, startCall, endCall, toggleVideo, toggleAudio } = useWebRTCCall();
+  const localVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const started = useRef(false);
+  const answeredRef = useRef<boolean>(false);
+  const [elapsed, setElapsed] = useState(0);
+
+  useEffect(() => {
+    if (autoStart && !started.current) {
+      started.current = true;
+      answeredRef.current = true;
+      startCall(callId, myUserId, video);
+    }
+  }, [autoStart, callId, myUserId, video, startCall]);
+
+  useEffect(() => {
+    if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
+  }, [localStream]);
+  useEffect(() => {
+    if (remoteVideoRef.current && remotePeers[0]?.stream) remoteVideoRef.current.srcObject = remotePeers[0].stream;
+  }, [remotePeers]);
+
+  // WebRTC 接続が完了した時に "answeredAt" を記録
+  useEffect(() => {
+    if (connected && !answeredRef.current && partnerUserId) {
+      answeredRef.current = true;
+      fetch(`/api/dm/${partnerUserId}/call`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId, action: "answer" }),
+      }).catch(() => {});
+    }
+  }, [connected, callId, partnerUserId]);
+
+  // 通話タイマー
+  useEffect(() => {
+    if (!connected) return;
+    const t = setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [connected]);
+
+  const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed") => {
+    endCall();
+    if (partnerUserId) {
+      // 通話を切断したらサーバーに記録 (自分が発信側 = from, 着信側 = to)。
+      // ログは相互に作成しどちらの DM ページにも表示する。
+      try {
+        await fetch(`/api/dm/${partnerUserId}/call`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callId, action: "end", status, durationSec: elapsed }),
+        });
+      } catch {}
+    }
+    onEnd();
+  };
+
+  // 「どちらか切ったら両方切れる」: 私が受身で切っても、両方のメディアストリームを完全に閉じ、
+  // パートナー側にも call:leave を伝えて双方の通話を終了させる。
+  useEffect(() => {
+    if (!partnerUserId) return;
+    const s = getSocket();
+    const onEnded = ({ callId: id }: any) => {
+      if (id === callId) handleEnd("completed");
+    };
+    s.on("call:peer-left", onEnded);
+    return () => { s.off("call:peer-left", onEnded); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partnerUserId, callId]);
+
+  const handleDecline = async () => {
+    if (!isIncoming) { onDecline?.(); return; }
+    if (partnerUserId) {
+      try { await fetch(`/api/dm/${partnerUserId}/call`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId, action: "end", status: "declined" }) }); } catch {}
+    }
+    onDecline?.();
+  };
+
+  const handleAccept = async () => {
+    answeredRef.current = true;
+    if (partnerUserId) {
+      try { await fetch(`/api/dm/${partnerUserId}/call`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId, action: "answer" }) }); } catch {}
+    }
+    started.current = true;
+    startCall(callId, myUserId, video);
+    onAccept?.();
+  };
+
+  if (isIncoming && !started.current) {
+    return (
+      <div className="modal-overlay fixed inset-0 bg-black/70 flex items-center justify-center z-[100]">
+        <div className="modal-panel card w-80 text-center space-y-4">
+          <div className="w-20 h-20 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold mx-auto animate-pulse">
+            {partnerName?.[0]?.toUpperCase()}
+          </div>
+          <div>
+            <div className="font-bold text-lg">{partnerName}</div>
+            <div className="text-muted text-sm">{video ? "ビデオ通話" : "音声通話"}の着信...</div>
+          </div>
+          <div className="flex gap-3 justify-center">
+            <button onClick={handleDecline} className="w-12 h-12 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="拒否">
+              <PhoneOff size={20} />
+            </button>
+            <button onClick={handleAccept} className="w-12 h-12 rounded-full bg-green-500 text-white flex items-center justify-center hover:bg-green-600" title="応答">
+              <Phone size={20} />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100]">
+      <div className="relative w-full max-w-4xl aspect-video bg-black rounded-lg overflow-hidden mx-4">
+        {/* 接続確立後は通話時間カウンターを表示 (リクエスト: 「どのくらい電話したか」) */}
+        {connected && (
+          <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+            {formatDuration(elapsed)}
+          </div>
+        )}
+        {remotePeers[0]?.stream ? (
+          <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center text-white">
+            <div className="w-20 h-20 rounded-full accent-bg flex items-center justify-center text-2xl font-bold mb-3">
+              {partnerName?.[0]?.toUpperCase()}
+            </div>
+            <div>{connected ? partnerName : `${partnerName} を呼び出し中...`}</div>
+          </div>
+        )}
+        {videoEnabled && localStream && (
+          <video ref={localVideoRef} autoPlay playsInline muted
+            className="absolute bottom-3 right-3 w-32 h-24 rounded-lg object-cover border-2 border-white/20" />
+        )}
+      </div>
+      <div className="flex gap-4 mt-6">
+        <button onClick={toggleAudio} className={`w-12 h-12 rounded-full flex items-center justify-center ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
+          {audioEnabled ? <Mic size={20} /> : <MicOff size={20} />}
+        </button>
+        <button onClick={toggleVideo} className={`w-12 h-12 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={videoEnabled ? "カメラOFF" : "カメラON"}>
+          {videoEnabled ? <Video size={20} /> : <VideoOff size={20} />}
+        </button>
+        <button onClick={() => handleEnd("completed")} className="w-12 h-12 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="通話終了 (相手にも伝わります)">
+          <PhoneOff size={20} />
+        </button>
+      </div>
+    </div>
+  );
+}

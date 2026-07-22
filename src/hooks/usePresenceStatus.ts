@@ -1,0 +1,84 @@
+"use client";
+import { useEffect, useMemo, useState } from "react";
+import { getSocket } from "@/lib/socket";
+
+export type PresenceStatus = "online" | "idle" | "dnd";
+export type PresenceInfo = { online: boolean; status: PresenceStatus };
+
+const OFFLINE: PresenceInfo = { online: false, status: "online" };
+
+// usePresence(オンライン/オフラインの真偽値のみ)の詳細版。
+// サーバー画面のメンバーリストやプロフィールカードで「オンライン/退席中/取り込み中」の
+// 3状態を色分け表示するために使う。実装パターンは usePresence.ts に揃えている。
+export function usePresenceStatus(userIds: string[]) {
+  const idsKey = Array.from(new Set(userIds.filter(Boolean))).sort().join(",");
+  const stableIds = useMemo(() => (idsKey ? idsKey.split(",") : []), [idsKey]);
+  const [map, setMap] = useState<Record<string, PresenceInfo>>({});
+
+  useEffect(() => {
+    if (stableIds.length === 0) {
+      setMap({});
+      return;
+    }
+    const s = getSocket();
+
+    const applySnapshot = ({
+      userIds: onlineIds,
+      statuses,
+    }: {
+      userIds: string[];
+      statuses?: Record<string, PresenceStatus>;
+    }) => {
+      const next: Record<string, PresenceInfo> = {};
+      for (const id of stableIds) {
+        const online = onlineIds.includes(id);
+        next[id] = online ? { online: true, status: statuses?.[id] || "online" } : OFFLINE;
+      }
+      setMap(next);
+    };
+    const applyUpdate = ({
+      userId,
+      online,
+      status,
+    }: {
+      userId: string;
+      online: boolean;
+      status?: PresenceStatus;
+    }) => {
+      if (!stableIds.includes(userId)) return;
+      setMap((prev) => ({
+        ...prev,
+        [userId]: online ? { online: true, status: status || "online" } : OFFLINE,
+      }));
+    };
+
+    const subscribe = () => {
+      s.emit("presence:subscribe", { userIds: stableIds });
+    };
+
+    s.on("presence:snapshot", applySnapshot);
+    s.on("presence:update", applyUpdate);
+    s.on("connect", subscribe);
+    subscribe();
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      subscribe();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    const interval = window.setInterval(subscribe, 30000);
+
+    return () => {
+      s.off("presence:snapshot", applySnapshot);
+      s.off("presence:update", applyUpdate);
+      s.off("connect", subscribe);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.clearInterval(interval);
+      s.emit("presence:unsubscribe", { userIds: stableIds });
+    };
+  }, [stableIds]);
+
+  return map;
+}

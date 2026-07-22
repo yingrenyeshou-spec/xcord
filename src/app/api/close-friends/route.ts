@@ -1,0 +1,69 @@
+// 親しい友達 (Close Friends) の一覧取得 / 追加。
+// - GET  : 自分が「親しい友達」に指定した相手の一覧
+// - POST : { username } を親しい友達に追加
+//   ※ Instagram に倣い、相手にはこの指定は通知されない(サイレント)
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+const userBrief = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+  isVerified: true,
+  isAdmin: true,
+  isPrivate: true,
+} as const;
+
+export async function GET() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const rows = await prisma.closeFriend.findMany({
+    where: { ownerId: session.user.id },
+    orderBy: { createdAt: "desc" },
+    include: { target: { select: userBrief } },
+  });
+  return NextResponse.json(rows.map((r) => ({ id: r.id, createdAt: r.createdAt, user: r.target })));
+}
+
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const body = await req.json().catch(() => ({}));
+  const username = String(body.username || "").trim().toLowerCase();
+  const userId = typeof body.userId === "string" ? body.userId : null;
+  if (!username && !userId) return NextResponse.json({ error: "username か userId が必要です" }, { status: 400 });
+
+  const target = userId
+    ? await prisma.user.findUnique({ where: { id: userId }, select: userBrief })
+    : await prisma.user.findFirst({ where: { username }, select: userBrief });
+
+  if (!target) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  if (target.id === session.user.id) {
+    return NextResponse.json({ error: "自分自身は親しい友達に指定できません" }, { status: 400 });
+  }
+
+  // ブロック関係がある場合は追加不可
+  const blocked = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: target.id },
+        { blockerId: target.id, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocked) return NextResponse.json({ error: "この相手は追加できません" }, { status: 403 });
+
+  await prisma.closeFriend.upsert({
+    where: { ownerId_targetId: { ownerId: session.user.id, targetId: target.id } },
+    create: { ownerId: session.user.id, targetId: target.id },
+    update: {},
+  });
+
+  return NextResponse.json({ ok: true, user: target });
+}

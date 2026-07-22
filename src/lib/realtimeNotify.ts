@@ -1,0 +1,94 @@
+import { prisma } from "./prisma";
+
+/**
+ * これまで like / reaction / repost / follow / comment(返信) / mention(投稿本文でのメンション)
+ * の各通知は Prisma で DB に保存されるだけで、リアルタイムには一切プッシュされていなかった。
+ * (通知一覧を開いた時 or ポーリングでしか気づけず、DiscordやXに比べて反映が遅い原因になっていた)
+ *
+ * このプロジェクトは Next.js と Socket.IO を同一プロセス・同一ポートで動かすカスタムサーバー
+ * (server.js) 構成のため、API Route からも `global._io` 経由で直接ソケットへプッシュできる。
+ * DB保存と同じ場所で呼び出すことで、通知の種類を問わず確実に即時反映されるようにする。
+ */
+export async function pushNotification(params: {
+  recipientId: string;
+  type: string;
+  actorId?: string | null;
+  entityId?: string | null;
+  preview?: string | null;
+  serverId?: string | null;
+  contextLabel?: string | null;
+  actor?: { id: string; username: string; displayName: string; avatarUrl: string | null } | null;
+}) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return; // ローカルの `next dev` 単体起動時など、Socket.IOが無い環境では何もしない
+
+    // actor をあらかじめ持っている場合(例: 一斉配信で同じ送信者を何百人にも送る場合)は
+    // 呼び出し側から渡してもらい、受信者ごとにDB問い合わせが走らないようにする
+    let actor = params.actor ?? null;
+    if (actor === null && params.actorId) {
+      actor = await prisma.user.findUnique({
+        where: { id: params.actorId },
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+      });
+    }
+
+    io.to(`user:${params.recipientId}`).emit("notification:new", {
+      type: params.type,
+      actorId: params.actorId || null,
+      actor,
+      entityId: params.entityId || null,
+      preview: params.preview || null,
+      serverId: params.serverId || null,
+      contextLabel: params.contextLabel || null,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+  } catch (err) {
+    // 通知プッシュの失敗は本来のAPI処理(いいね自体など)を失敗させてはいけないため握りつぶす
+    console.error("[pushNotification] failed", err);
+  }
+}
+
+// AI(@Xcord)が自動生成した投稿/チャンネルメッセージを、投稿元と同じ経路でリアルタイム配信する。
+// 通常のクライアントは投稿後に自分でSocket.IOへ post:new / channel:new を emit しているが、
+// AIの返信はどのクライアントからも送信されないサーバー内部発生のイベントなので、
+// ここから直接 `global._io` へ流す必要がある。
+export function pushAiPost(post: any) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:new", post);
+  } catch (err) {
+    console.error("[pushAiPost] failed", err);
+  }
+}
+
+export function pushAiChannelMessage(message: any, channelId: string) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to(`channel:${channelId}`).emit("channel:new", message);
+  } catch (err) {
+    console.error("[pushAiChannelMessage] failed", err);
+  }
+}
+
+/**
+ * DM通話ログ(発信/不在着信/応答/終了)の作成・更新を、発信者・着信者の両方へ即時プッシュする。
+ * これまでDMページは60秒ポーリング (`refreshInterval: 60000`) でしか通話履歴を取得しておらず、
+ * かつ実際に再取得をトリガーする仕組み(`dm:call-ended` イベント)もどこからも発火されていなかった
+ * ため、「不在着信がDMに表示されるのが遅い」原因になっていた。DBへの書き込みと同じ場所で
+ * 呼び出すことで、双方の画面(DM一覧・DM会話)に即座に反映される。
+ */
+export function pushDmCallUpdate(params: { fromId: string; toId: string; callId: string }) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return; // ローカルの `next dev` 単体起動時など、Socket.IOが無い環境では何もしない
+    const payload = { callId: params.callId, fromId: params.fromId, toId: params.toId };
+    io.to(`user:${params.fromId}`).emit("dm:call-log", payload);
+    io.to(`user:${params.toId}`).emit("dm:call-log", payload);
+  } catch (err) {
+    console.error("[pushDmCallUpdate] failed", err);
+  }
+}

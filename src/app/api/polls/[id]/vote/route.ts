@@ -1,0 +1,67 @@
+// 投票エンドポイント
+// POST /api/polls/[id]/vote  body: { optionIds: string[] }
+//   - 単一選択の投票では、既存の自分の票をすべて削除してから1件だけ入れる
+//   - 複数選択の投票では、送られてきた optionIds をそのまま自分の投票集合として上書き
+//   - 期限切れの投票には投票不可
+// GET  /api/polls/[id]/vote  現時点の集計 (匿名) を返す
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { shapePoll } from "@/lib/pollTypes";
+
+export async function GET(_req: Request, { params }: { params: { id: string } }) {
+  const session = await getServerSession(authOptions);
+  const meId = session?.user?.id;
+  const poll = await prisma.poll.findUnique({
+    where: { id: params.id },
+    include: { options: true, votes: true },
+  });
+  if (!poll) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  return NextResponse.json(shapePoll(poll, meId));
+}
+
+export async function POST(req: Request, { params }: { params: { id: string } }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const body = await req.json().catch(() => ({}));
+  const optionIds: string[] = Array.isArray(body.optionIds) ? body.optionIds.filter((x: any) => typeof x === "string") : [];
+
+  const poll = await prisma.poll.findUnique({
+    where: { id: params.id },
+    include: { options: { select: { id: true } } },
+  });
+  if (!poll) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  if (poll.closesAt.getTime() <= Date.now()) {
+    return NextResponse.json({ error: "この投票は締め切られています" }, { status: 400 });
+  }
+
+  const validIds = new Set(poll.options.map((o) => o.id));
+  const requested = optionIds.filter((id) => validIds.has(id));
+  if (requested.length === 0) {
+    return NextResponse.json({ error: "有効な選択肢がありません" }, { status: 400 });
+  }
+  if (!poll.multiSelect && requested.length > 1) {
+    return NextResponse.json({ error: "この投票は単一選択です" }, { status: 400 });
+  }
+
+  // 自分の既存票を全削除 → 送られてきた optionIds を新規追加
+  await prisma.$transaction([
+    prisma.pollVote.deleteMany({ where: { pollId: poll.id, userId: session.user.id } }),
+    prisma.pollVote.createMany({
+      data: requested.map((oid) => ({
+        pollId: poll.id,
+        optionId: oid,
+        userId: session.user.id!,
+      })),
+      skipDuplicates: true,
+    }),
+  ]);
+
+  const updated = await prisma.poll.findUnique({
+    where: { id: poll.id },
+    include: { options: true, votes: true },
+  });
+  return NextResponse.json(shapePoll(updated, session.user.id));
+}

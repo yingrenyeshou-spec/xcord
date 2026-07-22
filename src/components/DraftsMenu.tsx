@@ -1,0 +1,135 @@
+"use client";
+// 保存済みの下書き一覧を開き、選んで復元 / 削除するメニュー。
+// PostComposer のヘッダに配置し、バッジで下書き件数を表示する。
+import { useEffect, useState } from "react";
+import { FileText, Trash2, RefreshCw, ChevronDown } from "lucide-react";
+import { formatClockTime } from "@/lib/utils";
+
+export type DraftRecord = {
+  id: string;
+  content: string;
+  images: string[];
+  visibility: string;
+  quotePostId: string | null;
+  quoteMode: string;
+  replyToId: string | null;
+  pollDraft: any;
+  isAuto: boolean;
+  updatedAt: string;
+  createdAt: string;
+};
+
+export default function DraftsMenu({
+  onRestore,
+}: {
+  onRestore: (d: DraftRecord) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [drafts, setDrafts] = useState<DraftRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/drafts");
+      const data = await res.json();
+      if (Array.isArray(data)) setDrafts(data);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 15_000); // 別タブでの更新を軽く同期
+    return () => clearInterval(t);
+  }, []);
+
+  const remove = async (id: string) => {
+    setDrafts((prev) => prev.filter((d) => d.id !== id));
+    await fetch(`/api/drafts/${id}`, { method: "DELETE" });
+  };
+
+  const manualCount = drafts.filter((d) => !d.isAuto).length;
+  const autoDraft = drafts.find((d) => d.isAuto);
+
+  return (
+    <div className="relative inline-block">
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); if (!open) load(); }}
+        className="inline-flex items-center gap-1.5 rounded-full border border-app px-3 py-1.5 text-xs font-medium hover:bg-tertiary transition-colors"
+        title="保存済みの下書きを開く"
+      >
+        <FileText size={13} />
+        下書き
+        {manualCount > 0 && (
+          <span className="ml-0.5 rounded-full bg-[var(--accent)] text-white px-1.5 py-[1px] text-[10px] tabular-nums font-bold">
+            {manualCount}
+          </span>
+        )}
+        <ChevronDown size={12} className="opacity-60" />
+      </button>
+      {open && (
+        <div className="absolute left-0 top-full mt-2 w-80 rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden z-50">
+          <div className="px-3 py-2 text-[11px] font-bold text-muted uppercase tracking-wider border-b border-app flex items-center">
+            <span>保存済み下書き</span>
+            <button type="button" onClick={load} className="ml-auto icon-action icon-action-round text-muted hover:text-primary" title="更新">
+              <RefreshCw size={12} />
+            </button>
+          </div>
+          <div className="max-h-80 overflow-y-auto scroll-thin">
+            {loading && <div className="px-3 py-4 text-xs text-muted">読み込み中...</div>}
+            {!loading && drafts.length === 0 && (
+              <div className="px-3 py-4 text-xs text-muted">保存された下書きはまだありません。</div>
+            )}
+            {autoDraft && (
+              <div className="border-b border-app/60 bg-tertiary/30">
+                <button
+                  type="button"
+                  onClick={() => { onRestore(autoDraft); setOpen(false); }}
+                  className="w-full text-left px-3 py-2.5"
+                >
+                  <div className="text-[10px] text-[var(--accent)] font-bold mb-0.5">自動保存された下書き</div>
+                  <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
+                    {autoDraft.content || <span className="text-muted italic">(本文なし)</span>}
+                  </div>
+                  <div className="mt-1 text-[10px] text-muted">
+                    {formatClockTime(autoDraft.updatedAt, true)}
+                  </div>
+                </button>
+              </div>
+            )}
+            {drafts.filter((d) => !d.isAuto).map((d) => (
+              <div key={d.id} className="border-b border-app/40 last:border-b-0 flex items-start gap-2 px-3 py-2.5 hover:bg-tertiary transition-colors">
+                <button
+                  type="button"
+                  onClick={() => { onRestore(d); setOpen(false); }}
+                  className="flex-1 text-left min-w-0"
+                >
+                  <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
+                    {d.content || <span className="text-muted italic">(本文なし)</span>}
+                  </div>
+                  <div className="mt-1 text-[10px] text-muted flex items-center gap-2 flex-wrap">
+                    {formatClockTime(d.updatedAt, true)}
+                    {d.images?.length > 0 && <span className="text-[10px]">🖼 {d.images.length}</span>}
+                    {d.pollDraft && <span className="text-[10px]">📊 投票</span>}
+                    {d.visibility === "close" && <span className="text-[10px] text-[#4CC38A]">親しい友達</span>}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => remove(d.id)}
+                  className="icon-action icon-action-round text-muted hover:text-red-400"
+                  title="この下書きを削除"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
