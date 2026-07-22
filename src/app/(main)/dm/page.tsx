@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Users, Plus, X, Search, MessageSquareText } from "lucide-react";
+import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
@@ -15,6 +15,7 @@ export default function DMListPage() {
   const [q, setQ] = useState("");
   const { data: users } = useSWR(q ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
   const [showNewGroup, setShowNewGroup] = useState(false);
+  const [pinBusy, setPinBusy] = useState<string | null>(null);
 
   useEffect(() => {
     const handler = () => {
@@ -27,6 +28,41 @@ export default function DMListPage() {
 
   const partnerIds = useMemo(() => (data || []).map((c: any) => c.partner.id), [data]);
   const presence = usePresenceStatus(partnerIds);
+
+  // DMとグループDMを1つのリストに統合し、ピン留め済み→更新日時の新しい順で並べる
+  const items = useMemo(() => {
+    const dmItems = (data || []).map((c: any) => ({
+      kind: "dm" as const,
+      key: `dm-${c.partner.id}`,
+      id: c.partner.id,
+      isPinned: !!c.isPinned,
+      time: c.lastMessage.createdAt,
+      data: c,
+    }));
+    const groupItems = (groups || []).map((g: any) => ({
+      kind: "group" as const,
+      key: `group-${g.id}`,
+      id: g.id,
+      isPinned: !!g.isPinned,
+      time: g.messages?.[0]?.createdAt ?? g.createdAt,
+      data: g,
+    }));
+    return [...dmItems, ...groupItems].sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      return new Date(b.time).getTime() - new Date(a.time).getTime();
+    });
+  }, [data, groups]);
+
+  const togglePin = async (kind: "dm" | "group", id: string) => {
+    if (pinBusy) return;
+    setPinBusy(id);
+    const url = kind === "dm" ? `/api/dm/${id}/pin` : `/api/groups/${id}/pin`;
+    const res = await fetch(url, { method: "POST" });
+    setPinBusy(null);
+    if (res.ok) {
+      kind === "dm" ? mutate() : mutateGroups();
+    }
+  };
 
   return (
     <div className="flex-1 flex overflow-hidden discord-dm-shell">
@@ -64,55 +100,61 @@ export default function DMListPage() {
             <div className="discord-dm-home-icon"><MessageSquareText size={18} /></div>
             <div className="min-w-0 flex-1">
               <div className="font-semibold truncate">フレンド</div>
-              <div className="text-xs text-muted truncate">DiscordホームみたいにDMを管理</div>
             </div>
           </Link>
         </div>
 
         <section className="discord-dm-section">
-          <div className="discord-dm-section-title">グループメッセージ</div>
-          {groups?.length ? (
-            groups.map((g: any) => {
-              const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ");
-              const preview = g.messages?.[0]?.content || "グループDM";
-              return (
-                <Link key={g.id} href={`/groups/${g.id}`} className="discord-dm-item">
-                  {g.iconUrl ? (
-                    <Avatar src={g.iconUrl} name={groupName} size={40} className="shrink-0" />
-                  ) : (
-                    <div className="discord-dm-group-fallback">
-                      <Users size={18} />
+          {items.length ? (
+            items.map((item) => {
+              if (item.kind === "group") {
+                const g = item.data;
+                const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ");
+                const preview = g.messages?.[0]?.content || "グループDM";
+                return (
+                  <Link key={item.key} href={`/groups/${g.id}`} className="discord-dm-item group/dmitem relative">
+                    {g.iconUrl ? (
+                      <Avatar src={g.iconUrl} name={groupName} size={40} className="shrink-0" />
+                    ) : (
+                      <div className="discord-dm-group-fallback">
+                        <Users size={18} />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold truncate flex items-center gap-1">
+                          {item.isPinned && <Pin size={11} className="text-muted shrink-0" />}
+                          {groupName}
+                        </span>
+                        <span className="text-[11px] text-muted shrink-0">{g.members?.length || 0}人</span>
+                      </div>
+                      <div className="text-sm text-muted truncate">{preview}</div>
                     </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold truncate">{groupName}</span>
-                      <span className="text-[11px] text-muted shrink-0">{g.members?.length || 0}人</span>
-                    </div>
-                    <div className="text-sm text-muted truncate">{preview}</div>
-                  </div>
-                </Link>
-              );
-            })
-          ) : (
-            <div className="discord-dm-empty-row">まだグループDMはありません</div>
-          )}
-        </section>
-
-        <section className="discord-dm-section">
-          <div className="discord-dm-section-title">ダイレクトメッセージ</div>
-          {data?.length ? (
-            data.map((c: any) => {
+                    <button
+                      onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePin("group", g.id); }}
+                      disabled={pinBusy === g.id}
+                      title={item.isPinned ? "ピン留めを解除" : "ピン留めする"}
+                      className="discord-dm-pin-btn opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
+                    >
+                      {item.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
+                    </button>
+                  </Link>
+                );
+              }
+              const c = item.data;
               const state = presence[c.partner.id];
               return (
-                <Link key={c.partner.id} href={`/dm/${c.partner.id}`} className="discord-dm-item">
+                <Link key={item.key} href={`/dm/${c.partner.id}`} className="discord-dm-item group/dmitem relative">
                   <div className="relative shrink-0">
                     <Avatar src={c.partner.avatarUrl} name={c.partner.displayName} size={40} />
                     <span className={`presence-dot ${state?.online ? state?.status || "online" : ""}`} />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold truncate">{c.partner.displayName}</span>
+                      <span className="font-semibold truncate flex items-center gap-1">
+                        {item.isPinned && <Pin size={11} className="text-muted shrink-0" />}
+                        {c.partner.displayName}
+                      </span>
                       <span className="text-[11px] text-muted shrink-0" title={new Date(c.lastMessage.createdAt).toLocaleString("ja-JP")}>{timeAgo(c.lastMessage.createdAt)}</span>
                     </div>
                     <div className="text-sm text-muted truncate">
@@ -120,6 +162,14 @@ export default function DMListPage() {
                     </div>
                   </div>
                   {c.unreadCount > 0 && <span className="discord-dm-unread">{c.unreadCount > 99 ? "99+" : c.unreadCount}</span>}
+                  <button
+                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePin("dm", c.partner.id); }}
+                    disabled={pinBusy === c.partner.id}
+                    title={item.isPinned ? "ピン留めを解除" : "ピン留めする"}
+                    className="discord-dm-pin-btn opacity-0 group-hover/dmitem:opacity-100 focus:opacity-100"
+                  >
+                    {item.isPinned ? <PinOff size={14} /> : <Pin size={14} />}
+                  </button>
                 </Link>
               );
             })

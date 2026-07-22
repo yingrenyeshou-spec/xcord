@@ -190,9 +190,7 @@ export default function ProfilePage() {
             {!isMe && isFriend && <div className="text-xs text-muted pb-2">{online ? "オンライン" : "オフライン"}</div>}
           </div>
           <div className={`profile-top-actions flex items-center gap-2 flex-wrap justify-end ${isMe ? "" : "w-full sm:w-auto"}`}>
-            {isMe ? (
-              <Link href="/settings" className="btn-ghost border border-app">プロフィール編集</Link>
-            ) : (
+            {isMe ? null : (
               <>
                 <Link href={`/dm/${user.id}`} className="btn-ghost border border-app p-2" title="DM"><MessageCircle size={16} /></Link>
                 <button
@@ -231,10 +229,15 @@ export default function ProfilePage() {
           </div>
         </div>
         <div className="mt-4">
-          <div className="text-xl font-bold inline-flex items-center gap-2 flex-wrap">
-            <span>{user.displayName}</span>
-            <UserBadge isPrivate={user.isPrivate} isVerified={user.isVerified} isAdmin={user.isAdmin} size={18} />
-            <ProfileBadgeShelf user={user} size={20} />
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-xl font-bold inline-flex items-center gap-2 flex-wrap">
+              <span>{user.displayName}</span>
+              <UserBadge isPrivate={user.isPrivate} isVerified={user.isVerified} isAdmin={user.isAdmin} size={18} />
+              <ProfileBadgeShelf user={user} size={20} />
+            </div>
+            {isMe && (
+              <Link href="/settings" className="btn-ghost border border-app text-sm shrink-0">プロフィール編集</Link>
+            )}
           </div>
           <div className="text-muted">@{user.username}</div>
           {isFriend && <div className="text-xs accent mt-1">✓ フレンド</div>}

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
@@ -172,9 +172,19 @@ export default function DMChatPage() {
         ? `@${partner.username}`
         : "オフライン";
 
-  let lastReadMineIdx = -1;
-  messages?.forEach((m: any, i: number) => {
-    if (m.senderId === meId && m.read) lastReadMineIdx = i;
+  const uiMode = meData?.uiMode || "discord";
+  const isXMode = uiMode === "x";
+
+  // メッセージと通話ログ(不在着信含む)を1つの時系列に統合して表示する
+  const timeline = useMemo(() => {
+    const msgItems = (messages || []).map((m: any) => ({ type: "message" as const, id: m.id, time: m.createdAt, data: m }));
+    const callItems = (callLogs || []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
+    return [...msgItems, ...callItems].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
+  }, [messages, callLogs]);
+
+  let lastReadMineId: string | null = null;
+  messages?.forEach((m: any) => {
+    if (m.senderId === meId && m.read) lastReadMineId = m.id;
   });
 
   // 通話時間の表示用 (Duration m:ss)
@@ -218,6 +228,12 @@ export default function DMChatPage() {
       ? { icon: "out", text: `${videoText}${durLabel}` }
       : { icon: "in", text: `${videoText} (着信)${durLabel}` };
   }
+  function callIconFor(icon: string, size: number) {
+    if (icon === "missed") return <PhoneMissed size={size} />;
+    if (icon === "in") return <PhoneIncoming size={size} />;
+    if (icon === "out") return <PhoneCall size={size} />;
+    return <PhoneOff size={size} />;
+  }
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden discord-chat-shell">
@@ -251,22 +267,71 @@ export default function DMChatPage() {
       </header>
 
       <div className="flex-1 overflow-y-auto discord-chat-scroll">
-        {!messages?.length ? (
+        {!timeline.length ? (
           <div className="discord-chat-empty">
             <Avatar src={partner?.avatarUrl} name={partner?.displayName} size={84} />
             <h2 className="discord-chat-empty-title">{partner?.displayName || "このユーザー"}との会話を始めよう</h2>
             <p className="discord-chat-empty-copy">メッセージ、画像、返信、通話、リアクション、既読表示はそのまま利用できます。</p>
           </div>
         ) : (
-          messages.map((m: any, i: number) => {
-            const prev = messages[i - 1];
-            const next = messages[i + 1];
+          timeline.map((item, idx) => {
+            const prevItem = timeline[idx - 1];
+            const nextItem = timeline[idx + 1];
+            const showDateDivider = !prevItem || !isSameDay(prevItem.time, item.time);
+
+            if (item.type === "call") {
+              const log = item.data;
+              const { icon, text } = describeCall(log);
+              const isMissed = log.status === "missed" && log.toId === meId;
+              return (
+                <div key={item.id}>
+                  {showDateDivider && (
+                    <div className="discord-day-divider">
+                      <span>{formatDayDivider(item.time)}</span>
+                    </div>
+                  )}
+                  {isXMode ? (
+                    <div className="dm-call-chip-wrap">
+                      <div className={`dm-call-chip ${isMissed ? "is-missed" : ""}`}>
+                        {callIconFor(icon, 13)}
+                        <span>{text}</span>
+                        <span className="dm-call-chip-time">{formatClockTime(item.time)}</span>
+                        {isMissed && (
+                          <button onClick={() => call(log.video)} className="dm-call-chip-action">かけ直す</button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="message-row discord-message-row is-spaced">
+                      <div className="discord-message-avatar-slot">
+                        <div className={`dm-call-icon-badge dm-call-icon-${icon}`}>{callIconFor(icon, 18)}</div>
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="discord-message-heading">
+                          <span className="discord-message-author">通話</span>
+                          <span className="discord-message-meta">{formatMetaDate(item.time)}</span>
+                        </div>
+                        <div className={`discord-message-surface dm-call-surface ${isMissed ? "is-missed" : ""}`}>
+                          <span>{text}</span>
+                          {isMissed && (
+                            <button onClick={() => call(log.video)} className="dm-call-callback-btn">かけ直す</button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            const m = item.data;
+            const prevMsg = prevItem?.type === "message" ? prevItem.data : null;
+            const nextMsg = nextItem?.type === "message" ? nextItem.data : null;
             const isMine = m.senderId === meId;
             const isEditing = editingId === m.id;
             const reactions = aggregateReactions(m.reactions, meId);
-            const showDateDivider = !prev || !isSameDay(prev.createdAt, m.createdAt);
-            const startsBlock = !prev || prev.senderId !== m.senderId || !isSameDay(prev.createdAt, m.createdAt) || timeDiff(prev.createdAt, m.createdAt) > GROUP_WINDOW_MS;
-            const endsBlock = !next || next.senderId !== m.senderId || !isSameDay(next.createdAt, m.createdAt) || timeDiff(m.createdAt, next.createdAt) > GROUP_WINDOW_MS;
+            const startsBlock = !prevMsg || prevItem?.type !== "message" || prevMsg.senderId !== m.senderId || !isSameDay(prevMsg.createdAt, m.createdAt) || timeDiff(prevMsg.createdAt, m.createdAt) > GROUP_WINDOW_MS;
+            const endsBlock = !nextMsg || nextItem?.type !== "message" || nextMsg.senderId !== m.senderId || !isSameDay(nextMsg.createdAt, m.createdAt) || timeDiff(m.createdAt, nextMsg.createdAt) > GROUP_WINDOW_MS;
             const authorName = isMine ? meData?.displayName || meName || "あなた" : m.sender?.displayName || partner?.displayName || "ユーザー";
             const authorAvatar = isMine ? meData?.avatarUrl || (session?.user as any)?.image || null : m.sender?.avatarUrl || partner?.avatarUrl || null;
 
@@ -341,7 +406,7 @@ export default function DMChatPage() {
                   </div>
                 </div>
 
-                {isMine && i === lastReadMineIdx && (
+                {isMine && m.id === lastReadMineId && (
                   <div className="text-[10px] text-muted text-right mt-0.5 mr-5 flex items-center justify-end gap-1">
                     <CheckCheck size={11} /> 既読
                   </div>

@@ -10,20 +10,24 @@ export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const memberships = await prisma.groupMember.findMany({
-    where: { userId: session.user.id },
-    include: {
-      conversation: {
-        include: {
-          members: { include: { user: { select: userSelect } } },
-          messages: { orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
+  const [memberships, me] = await Promise.all([
+    prisma.groupMember.findMany({
+      where: { userId: session.user.id },
+      include: {
+        conversation: {
+          include: {
+            members: { include: { user: { select: userSelect } } },
+            messages: { orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
+          },
         },
       },
-    },
-  });
+    }),
+    prisma.user.findUnique({ where: { id: session.user.id }, select: { pinnedGroupIds: true } }),
+  ]);
+  const pinnedGroupIds = me?.pinnedGroupIds || [];
 
   const groups = memberships
-    .map((m) => m.conversation)
+    .map((m) => ({ ...m.conversation, isPinned: pinnedGroupIds.includes(m.conversation.id) }))
     .sort((a, b) => {
       const at = a.messages[0]?.createdAt ?? a.createdAt;
       const bt = b.messages[0]?.createdAt ?? b.createdAt;

@@ -17,6 +17,8 @@ model User {
   avatarUrl        String?
   bannerUrl        String?
   pinnedPostIds    String[] @default([])
+  pinnedDmIds      String[] @default([])
+  pinnedGroupIds   String[] @default([])
   theme            String   @default("dark")
   accentColor      String   @default("#5865F2")
   // 既定は Discord 寄りのフルレイアウト。あとで設定で切替可能。

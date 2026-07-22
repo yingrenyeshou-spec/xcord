@@ -2023,6 +2023,21 @@ html[data-ui-mode="discord"] .member-row:hover {
   color: var(--text-muted);
   font-size: 13px;
 }
+.discord-dm-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  color: #dbdee1;
+  background: rgba(0,0,0,.25);
+  transition: background-color .12s ease, opacity .12s ease;
+}
+.discord-dm-pin-btn:hover {
+  background: rgba(255,255,255,.15);
+}
 .discord-dm-stage {
   background:
     radial-gradient(circle at top, rgba(88,101,242,.12), transparent 24%),
@@ -2227,6 +2242,75 @@ html[data-ui-mode="discord"] .member-row:hover {
   margin-top: 4px;
   margin-bottom: 18px;
   border-color: rgba(255,255,255,.06);
+}
+
+/* 通話ログ (Discordスタイル): 通常のメッセージ行と同じ並びで、アイコン+説明文で表示 */
+.dm-call-icon-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #b5bac1;
+  background: rgba(255,255,255,.06);
+}
+.dm-call-icon-badge.dm-call-icon-missed,
+.dm-call-icon-badge.dm-call-icon-declined,
+.dm-call-icon-badge.dm-call-icon-failed {
+  color: #f23f42;
+  background: rgba(242,63,66,.12);
+}
+.dm-call-surface {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0 8px;
+  font-size: 14px;
+  color: #dbdee1;
+}
+.dm-call-surface.is-missed {
+  color: #f23f42;
+  font-weight: 600;
+}
+.dm-call-callback-btn {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent, #5865F2);
+  color: #fff;
+}
+
+/* 通話ログ (Xスタイル): iMessage/Xのように中央寄せの小さなチップで表示 */
+.dm-call-chip-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 8px 20px;
+}
+.dm-call-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255,255,255,.06);
+  color: #8b98a5;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.dm-call-chip.is-missed {
+  color: #f4212e;
+  background: rgba(244,33,46,.1);
+}
+.dm-call-chip-time {
+  color: #71767b;
+  font-weight: 500;
+}
+.dm-call-chip-action {
+  color: var(--accent, #1d9bf0);
+  font-weight: 700;
+  margin-left: 2px;
 }
 
 @media (max-width: 900px) {
