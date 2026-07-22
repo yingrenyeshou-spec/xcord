@@ -22,8 +22,14 @@ export default function DMListPage() {
       mutate();
       mutateGroups();
     };
+    // 不在着信などの通話ログが更新されたら、DM一覧の「最新メッセージ」欄をすぐに更新する
+    const onCallLog = () => { mutate(); };
     window.addEventListener("app:notification", handler);
-    return () => window.removeEventListener("app:notification", handler);
+    window.addEventListener("app:dm-call-log", onCallLog);
+    return () => {
+      window.removeEventListener("app:notification", handler);
+      window.removeEventListener("app:dm-call-log", onCallLog);
+    };
   }, [mutate, mutateGroups]);
 
   const partnerIds = useMemo(() => (data || []).map((c: any) => c.partner.id), [data]);
@@ -157,7 +163,7 @@ export default function DMListPage() {
                       </span>
                       <span className="text-[11px] text-muted shrink-0" title={new Date(c.lastMessage.createdAt).toLocaleString("ja-JP")}>{timeAgo(c.lastMessage.createdAt)}</span>
                     </div>
-                    <div className="text-sm text-muted truncate">
+                    <div className={`text-sm truncate ${c.lastMessage.isCall && c.lastMessage.callStatus === "missed" ? "discord-dm-preview-missed" : "text-muted"}`}>
                       {c.lastMessage.content || (c.lastMessage.images?.length ? "画像を送信しました" : "メッセージ")}
                     </div>
                   </div>

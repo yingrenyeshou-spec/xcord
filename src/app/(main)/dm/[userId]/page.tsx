@@ -73,12 +73,18 @@ export default function DMChatPage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // 通話終了時に最新の履歴を取り直す
+  // 通話の発信/応答/終了(不在着信を含む)をリアルタイムに反映する。
+  // 以前は "dm:call-ended" イベントを購読していたが、どこからも発火されておらず、
+  // 60秒ポーリング (refreshInterval) が回ってくるまで不在着信がDMに表示されなかった。
+  // サーバー側 (pushDmCallUpdate) からのソケット通知を受けて即座に再取得する。
   useEffect(() => {
     if (!otherId) return;
-    const onCallEnd = () => { mutateCallLogs(); };
-    window.addEventListener("dm:call-ended", onCallEnd);
-    return () => window.removeEventListener("dm:call-ended", onCallEnd);
+    const onCallLog = (e: any) => {
+      const { fromId, toId } = e.detail || {};
+      if (fromId === otherId || toId === otherId) mutateCallLogs();
+    };
+    window.addEventListener("app:dm-call-log", onCallLog);
+    return () => window.removeEventListener("app:dm-call-log", onCallLog);
   }, [otherId, mutateCallLogs]);
 
   const send = async () => {
@@ -155,8 +161,9 @@ export default function DMChatPage() {
       alert(data.error || "通話を開始できませんでした");
       return;
     }
-    // data.callId は API 側で生成された DMCallLog の id。GlobalCallManager にこれを渡す。
-    startOutgoingCall(otherId, partnerName, video, meId, meName);
+    // data.callId は API 側で生成された DMCallLog の id。ここで生成済みなので
+    // GlobalCallManager 側では新たに作成させず、この id をそのまま使わせる。
+    startOutgoingCall(otherId, partnerName, video, meId, meName, data.callId);
   };
 
   const otherState = partnerPresence[otherId];

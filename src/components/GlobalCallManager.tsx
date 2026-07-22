@@ -10,7 +10,7 @@ export default function GlobalCallManager() {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const [incoming, setIncoming] = useState<{ from: string; fromName: string; callId: string; video: boolean } | null>(null);
-  const [activeCall, setActiveCall] = useState<{ callId: string; partnerName: string; video: boolean; autoStart: boolean } | null>(null);
+  const [activeCall, setActiveCall] = useState<{ callId: string; partnerUserId: string; partnerName: string; video: boolean; autoStart: boolean } | null>(null);
 
   useEffect(() => {
     if (!meId) return;
@@ -56,7 +56,7 @@ export default function GlobalCallManager() {
 
   const acceptCall = () => {
     if (!incoming) return;
-    setActiveCall({ callId: incoming.callId, partnerName: incoming.fromName, video: incoming.video, autoStart: true });
+    setActiveCall({ callId: incoming.callId, partnerUserId: incoming.from, partnerName: incoming.fromName, video: incoming.video, autoStart: true });
     setIncoming(null);
   };
   const declineCall = () => {
@@ -71,6 +71,7 @@ export default function GlobalCallManager() {
         <CallModal
           callId={incoming.callId}
           myUserId={meId}
+          partnerUserId={incoming.from}
           partnerName={incoming.fromName}
           video={incoming.video}
           isIncoming
@@ -83,6 +84,7 @@ export default function GlobalCallManager() {
         <CallModal
           callId={activeCall.callId}
           myUserId={meId}
+          partnerUserId={activeCall.partnerUserId}
           partnerName={activeCall.partnerName}
           video={activeCall.video}
           autoStart={activeCall.autoStart}
@@ -94,21 +96,26 @@ export default function GlobalCallManager() {
 }
 
 // DMページなどから通話開始をリクエストするヘルパー
-export async function startOutgoingCall(toUserId: string, toName: string, video: boolean, myUserId: string, myName: string) {
-  // サーバー側で DMCallLog を事前作成し、その id を callId として使う。
-  // これにより「不在着信」「通話時間」の集計が DM ページで確実に行えるようになる。
-  let callId = "";
-  try {
-    const res = await fetch(`/api/dm/${toUserId}/call`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ video }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (data?.callId) callId = data.callId;
-  } catch {}
+// existingCallId が渡された場合はそれを使う(呼び出し元が既に /api/dm/[userId]/call への POST で
+// DMCallLog を作成済みのケース)。ここで無条件にもう一度 POST してしまうと、1回の発信につき
+// DMCallLog が2件作成されてしまい、DM画面に「不在着信」が二重に表示される原因になっていた。
+export async function startOutgoingCall(toUserId: string, toName: string, video: boolean, myUserId: string, myName: string, existingCallId?: string) {
+  let callId = existingCallId || "";
+  if (!callId) {
+    // サーバー側で DMCallLog を事前作成し、その id を callId として使う。
+    // これにより「不在着信」「通話時間」の集計が DM ページで確実に行えるようになる。
+    try {
+      const res = await fetch(`/api/dm/${toUserId}/call`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.callId) callId = data.callId;
+    } catch {}
+  }
   if (!callId) callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();
   getSocket().emit("call:invite", { to: toUserId, from: myUserId, fromName: myName, callId, video });
-  window.dispatchEvent(new CustomEvent("app:start-call", { detail: { callId, partnerName: toName, video } }));
+  window.dispatchEvent(new CustomEvent("app:start-call", { detail: { callId, partnerUserId: toUserId, partnerName: toName, video } }));
   return callId;
 }

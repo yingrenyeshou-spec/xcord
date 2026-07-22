@@ -74,8 +74,17 @@ export default function RealtimeConnector({
       }
     };
 
+    // 通話ログ(不在着信・応答・終了)の更新をDM一覧/DM画面へ即時反映する。
+    // これまでは60秒ポーリングのみに頼っていたため、不在着信がDM欄の最新メッセージに
+    // 反映されるまで時間がかかっていた(相手側の画面にも即座に届く必要があるため
+    // window event ではなくソケット経由で全端末にプッシュする)。
+    const onCallLog = (detail: any) => {
+      window.dispatchEvent(new CustomEvent("app:dm-call-log", { detail }));
+    };
+
     s.on("connect", joinRealtimeRooms);
     s.on("notification:new", handler);
+    s.on("dm:call-log", onCallLog);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
     window.addEventListener("presence:status-changed", onStatusChanged as EventListener);
     window.addEventListener("focus", onPageShow);
@@ -88,6 +97,7 @@ export default function RealtimeConnector({
     return () => {
       s.off("connect", joinRealtimeRooms);
       s.off("notification:new", handler);
+      s.off("dm:call-log", onCallLog);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
       window.removeEventListener("focus", onPageShow);

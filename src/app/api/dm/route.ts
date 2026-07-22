@@ -3,13 +3,25 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
+// 通話ログをDM一覧の「最新メッセージ」欄に表示するためのプレビュー文言
+// (不在着信をDM欄で見逃さないようにするための表示。詳細なアイコンはDM画面側で描画する)
+function callPreviewText(c: { status: string; fromId: string; video: boolean }, uid: string) {
+  const isOutgoing = c.fromId === uid;
+  const kind = c.video ? "ビデオ通話" : "音声通話";
+  if (c.status === "missed") return isOutgoing ? `📞 ${kind}(相手に出られませんでした)` : `📞 不在着信(${kind})`;
+  if (c.status === "declined") return isOutgoing ? `📞 ${kind}(拒否されました)` : `📞 ${kind}を拒否しました`;
+  if (c.status === "cancelled") return `📞 ${kind}(キャンセル)`;
+  if (c.status === "failed") return `📞 ${kind}に失敗しました`;
+  return `📞 ${kind}`;
+}
+
 // DM会話リスト取得
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
   const uid = session.user.id;
-  const [messages, me] = await Promise.all([
+  const [messages, calls, me] = await Promise.all([
     prisma.directMessage.findMany({
       where: { OR: [{ senderId: uid }, { receiverId: uid }] },
       orderBy: { createdAt: "desc" },
@@ -17,6 +29,14 @@ export async function GET() {
         sender:   { select: { id: true, username: true, displayName: true, avatarUrl: true } },
         receiver: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       },
+    }),
+    // 不在着信などの通話ログもDM一覧の「最新メッセージ」に反映する(通話がテキストメッセージより
+    // 新しい場合のみ)。直近の会話相手分だけ見れば十分なので新しい順に一定件数取得する。
+    prisma.dMCallLog.findMany({
+      where: { OR: [{ fromId: uid }, { toId: uid }] },
+      orderBy: { startedAt: "desc" },
+      take: 100,
+      select: { id: true, fromId: true, toId: true, video: true, status: true, startedAt: true, endedAt: true },
     }),
     prisma.user.findUnique({ where: { id: uid }, select: { pinnedDmIds: true } }),
   ]);
@@ -32,5 +52,47 @@ export async function GET() {
       map.get(partner.id).unreadCount++;
     }
   }
-  return NextResponse.json(Array.from(map.values()));
+
+  // 通話ログは新しい順に並んでいるので、各相手について最初に出てきたものだけが
+  // 「その相手との最新の通話」になる。それがテキストメッセージより新しければ上書きする。
+  const partnerCache = new Map<string, any>();
+  for (const c of calls) {
+    const partnerId = c.fromId === uid ? c.toId : c.fromId;
+    const activityAt = c.endedAt || c.startedAt;
+    const existing = map.get(partnerId);
+    if (existing && new Date(existing.lastMessage.createdAt) >= new Date(activityAt)) continue;
+    if (existing?.__callSeen) continue; // この相手について、より新しい通話ログを既に採用済み
+
+    let partner = existing?.partner;
+    if (!partner) {
+      if (!partnerCache.has(partnerId)) {
+        partnerCache.set(
+          partnerId,
+          await prisma.user.findUnique({
+            where: { id: partnerId },
+            select: { id: true, username: true, displayName: true, avatarUrl: true },
+          })
+        );
+      }
+      partner = partnerCache.get(partnerId);
+      if (!partner) continue; // 相手ユーザーが削除済みなど
+    }
+
+    map.set(partnerId, {
+      partner,
+      lastMessage: {
+        id: `call-${c.id}`,
+        content: callPreviewText(c, uid),
+        images: [],
+        createdAt: activityAt,
+        isCall: true,
+        callStatus: c.status,
+      },
+      unreadCount: existing?.unreadCount || 0,
+      isPinned: pinnedDmIds.includes(partnerId),
+      __callSeen: true,
+    });
+  }
+  const result = Array.from(map.values()).map(({ __callSeen, ...rest }) => rest);
+  return NextResponse.json(result);
 }

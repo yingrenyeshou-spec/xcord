@@ -49,3 +49,22 @@ export async function pushNotification(params: {
     console.error("[pushNotification] failed", err);
   }
 }
+
+/**
+ * DM通話ログ(発信/不在着信/応答/終了)の作成・更新を、発信者・着信者の両方へ即時プッシュする。
+ * これまでDMページは60秒ポーリング (`refreshInterval: 60000`) でしか通話履歴を取得しておらず、
+ * かつ実際に再取得をトリガーする仕組み(`dm:call-ended` イベント)もどこからも発火されていなかった
+ * ため、「不在着信がDMに表示されるのが遅い」原因になっていた。DBへの書き込みと同じ場所で
+ * 呼び出すことで、双方の画面(DM一覧・DM会話)に即座に反映される。
+ */
+export function pushDmCallUpdate(params: { fromId: string; toId: string; callId: string }) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return; // ローカルの `next dev` 単体起動時など、Socket.IOが無い環境では何もしない
+    const payload = { callId: params.callId, fromId: params.fromId, toId: params.toId };
+    io.to(`user:${params.fromId}`).emit("dm:call-log", payload);
+    io.to(`user:${params.toId}`).emit("dm:call-log", payload);
+  } catch (err) {
+    console.error("[pushDmCallUpdate] failed", err);
+  }
+}

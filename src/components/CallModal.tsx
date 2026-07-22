@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Video, VideoOff, Mic, MicOff } from "lucide-react";
 import { useWebRTCCall } from "@/hooks/useWebRTCCall";
+import { getSocket } from "@/lib/socket";
 
 interface CallModalProps {
   callId: string;
@@ -86,8 +87,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   // パートナー側にも call:leave を伝えて双方の通話を終了させる。
   useEffect(() => {
     if (!partnerUserId) return;
-    const s = (window as any).__socket;
-    if (!s) return;
+    const s = getSocket();
     const onEnded = ({ callId: id }: any) => {
       if (id === callId) handleEnd("completed");
     };

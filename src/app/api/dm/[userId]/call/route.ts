@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { areFriends } from "@/lib/friends";
+import { pushDmCallUpdate } from "@/lib/realtimeNotify";
 
 // 通話ボタンが押された時の最終ゲート(プロフィール UI が Friend でない時のブロックをすり抜けても API 側で止める)
 export async function POST(req: Request, { params }: { params: { userId: string } }) {
@@ -30,6 +31,8 @@ export async function POST(req: Request, { params }: { params: { userId: string 
     },
     select: { id: true },
   });
+  // DM一覧・DM画面に即座に反映(発信直後にも「発信中」の履歴が両者の画面に出るように)
+  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id });
   return NextResponse.json({ ok: true, video, callId: log.id });
 }
 
@@ -89,5 +92,7 @@ export async function PATCH(req: Request, { params }: { params: { userId: string
       },
     });
   }
+  // 応答/終了のたびに両者へ即時プッシュ。「不在着信」がすぐDMに反映されない問題の対策。
+  pushDmCallUpdate({ fromId: record.fromId, toId: record.toId, callId: record.id });
   return NextResponse.json({ ok: true });
 }
