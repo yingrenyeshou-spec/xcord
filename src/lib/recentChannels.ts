@@ -20,16 +20,31 @@ export type RecentChannel = {
   visitedAt: number;
 };
 
+// useSyncExternalStore の getSnapshot は「変化していなければ同じ参照を返す」必要がある。
+// 以前は read()/getRecentChannels() 系が毎回 new array (slice/filter) を返しており、
+// React が「ストアが変化し続けている」と誤判定して無限レンダーループになっていた
+// (Minified React error #185: Maximum update depth exceeded の原因)。
+// → localStorage の生文字列が変わっていない限り、同じ配列参照をキャッシュして返す。
+let cachedRaw: string | null = null;
+let cachedList: RecentChannel[] = [];
+
 function read(): RecentChannel[] {
-  if (typeof window === "undefined") return [];
+  if (typeof window === "undefined") return cachedList;
+  let raw: string | null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
+    raw = window.localStorage.getItem(STORAGE_KEY);
   } catch {
-    return [];
+    return cachedList;
   }
+  if (raw === cachedRaw) return cachedList;
+  cachedRaw = raw;
+  try {
+    const arr = raw ? JSON.parse(raw) : [];
+    cachedList = Array.isArray(arr) ? arr : [];
+  } catch {
+    cachedList = [];
+  }
+  return cachedList;
 }
 
 function write(list: RecentChannel[]) {
@@ -68,6 +83,13 @@ export function getRecentChannelsForServer(
   return read()
     .filter((r) => r.serverId === serverId)
     .slice(0, limit);
+}
+
+/** 生の履歴配列(全サーバー横断、フィルタ・スライス無し)。
+ *  read() のキャッシュをそのまま返すため、中身が変わらない限り同じ配列参照になる。
+ *  useSyncExternalStore の getSnapshot はこちらを使うこと(filter/sliceは呼び出し側でuseMemoする)。 */
+export function getRecentChannelsRaw(): RecentChannel[] {
+  return read();
 }
 
 /** 削除されたチャンネルを履歴から取り除く */
