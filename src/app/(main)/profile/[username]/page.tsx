@@ -189,7 +189,7 @@ export default function ProfilePage() {
             </div>
             {!isMe && isFriend && <div className="text-xs text-muted pb-2">{online ? "オンライン" : "オフライン"}</div>}
           </div>
-          <div className="profile-top-actions flex items-center gap-2 flex-wrap justify-end w-full sm:w-auto">
+          <div className={`profile-top-actions flex items-center gap-2 flex-wrap justify-end ${isMe ? "" : "w-full sm:w-auto"}`}>
             {isMe ? (
               <Link href="/settings" className="btn-ghost border border-app">プロフィール編集</Link>
             ) : (
