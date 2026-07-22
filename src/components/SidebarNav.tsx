@@ -127,9 +127,14 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount }: { p
   return (
     <>
       {showComposeFab && (
-        <Link href="/home#compose" className="mobile-compose-fab md:hidden press-scale" aria-label="投稿する">
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("app:compose-open"))}
+          className="mobile-compose-fab md:hidden press-scale"
+          aria-label="投稿する"
+        >
           <Plus size={24} strokeWidth={2.5} />
-        </Link>
+        </button>
       )}
       <nav className="mobile-nav md:hidden" aria-label="モバイルナビゲーション">
         <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={23} />} label="ホーム" />
