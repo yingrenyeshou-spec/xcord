@@ -259,12 +259,6 @@ export default function ChannelPage() {
     if (res.ok) mutateServer();
   };
 
-  const deleteServer = async () => {
-    if (!confirm(`「${server?.name}」を削除しますか? この操作は取り消せません。`)) return;
-    const res = await fetch(`/api/servers/${serverId}`, { method: "DELETE" });
-    if (res.ok) router.push("/home");
-  };
-
   const kickMember = async (memberId: string) => {
     if (!confirm("このメンバーをキックしますか?")) return;
     const res = await fetch(`/api/servers/${serverId}/members/${memberId}`, { method: "DELETE" });
@@ -366,17 +360,12 @@ export default function ChannelPage() {
                 {serverMentions > 99 ? "99+" : serverMentions}
               </span>
             )}
-            <button onClick={() => setShowInvite(true)} className="text-muted hover:text-primary p-1 rounded hover:bg-white/5" title="友達を招待" aria-label="友達を招待">
-              <UserPlus size={14} />
+            <button onClick={() => setShowInvite(true)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="友達を招待" aria-label="友達を招待">
+              <UserPlus size={16} />
             </button>
             {isOwner && (
-              <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-1 rounded hover:bg-white/5" title="サーバー設定" aria-label="サーバー設定">
-                <Settings size={14} />
-              </button>
-            )}
-            {isOwner && (
-              <button onClick={deleteServer} className="text-muted hover:text-red-400 p-1 rounded hover:bg-white/5" title="サーバーを削除" aria-label="サーバーを削除">
-                <Trash2 size={14} />
+              <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="サーバー設定" aria-label="サーバー設定">
+                <Settings size={16} />
               </button>
             )}
           </div>

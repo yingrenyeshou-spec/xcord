@@ -1028,7 +1028,7 @@ html[data-ui-mode="x"] .profile-tabs {
    Discord風メンバーリスト
    ========================================================= */
 .member-panel {
-  padding: 16px 8px 24px;
+  padding: 16px 8px calc(24px + env(safe-area-inset-bottom));
 }
 .member-section-title {
   padding: 16px 8px 4px;
@@ -1360,6 +1360,7 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
 .chat-composer .chat-composer-input {
   flex: 1;
   width: 100%;
+  min-width: 0; /* flexアイテムの既定min-width:autoのせいで縮みきらず、送信ボタンが右にはみ出すのを防ぐ */
   background: transparent !important;
   border: 0 !important;
   padding: 8px 4px !important;
@@ -1372,6 +1373,7 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
 .chat-composer .chat-composer-input:focus { outline: none; }
 .chat-composer-icon-btn {
   width: 34px; height: 34px;
+  flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
   border-radius: 8px;
   color: var(--text-muted);
@@ -1381,12 +1383,22 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
 .chat-composer-icon-btn:active { transform: scale(.92); }
 .chat-composer-send {
   width: 36px; height: 36px;
+  flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
   border-radius: 9999px;
   background: var(--accent);
   color: white;
   transition: filter .15s ease, transform .1s ease, opacity .1s ease;
 }
+.quick-emoji-bar {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow-x: auto;
+  max-width: 132px; /* 送信ボタンを押し出さないよう、よく使う絵文字の表示幅に上限を設ける */
+  scrollbar-width: none;
+}
+.quick-emoji-bar::-webkit-scrollbar { display: none; }
+.quick-emoji-btn { flex-shrink: 0; }
 .chat-composer-send:hover { filter: brightness(1.08); }
 .chat-composer-send:active { transform: scale(.92); }
 .chat-composer-send:disabled { opacity: .5; cursor: not-allowed; }
@@ -1427,6 +1439,9 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
   .mobile-composer-shell .chat-composer-send {
     width: 36px;
     height: 36px;
+  }
+  .mobile-composer-shell .quick-emoji-bar {
+    display: none;
   }
   /* タイピング中でない時は高さを完全に潰し、入力欄をより下に寄せる */
   .typing-strip {
