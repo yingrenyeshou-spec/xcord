@@ -100,10 +100,10 @@ export function looksLikeHtmlSnippet(content: string): boolean {
 
   if (HTML_DOC_MARKER_RE.test(trimmed)) return true;
 
-  const tags = trimmed.match(HTML_TAG_RE) || [];
+  const tags = (trimmed.match(HTML_TAG_RE) || []) as string[];
   if (tags.length < 2) return false;
 
-  const tagCharCount = tags.reduce((sum, t) => sum + t.length, 0);
+  const tagCharCount = tags.reduce((sum: number, t: string) => sum + t.length, 0);
   // タグ以外にもある程度長い普通の文章が続くだけの投稿(リンクや強調程度)は除外し、
   // タグらしい記述がメッセージの主要な部分を占めている場合のみHTMLとみなす
   return tagCharCount / trimmed.length >= 0.3;
