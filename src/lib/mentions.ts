@@ -100,7 +100,7 @@ export function looksLikeHtmlSnippet(content: string): boolean {
 
   if (HTML_DOC_MARKER_RE.test(trimmed)) return true;
 
-  const tags = trimmed.match(HTML_TAG_RE) || [];
+  const tags = (trimmed.match(HTML_TAG_RE) || []) as string[];
   if (tags.length < 2) return false;
 
   const tagCharCount = tags.reduce((sum, t) => sum + t.length, 0);
