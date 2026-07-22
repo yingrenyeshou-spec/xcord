@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark, Keyboard } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark, Keyboard, Plus } from "lucide-react";
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
@@ -118,22 +118,34 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount }: { p
   // 入力欄を画面下端まで寄せられるようにする。サーバートップやDiscover等では従来通り表示。
   const inChannelDetail = /^\/servers\/[^/]+\/channels\//.test(pathname);
   if (inChannelDetail) return null;
+
+  // Xの実タブ数(5)に寄せてスリム化。サーバー一覧はMobileServerStrip(上部の横並び)に、
+  // 設定はそのストリップの末尾に移した。ここは「投稿・発見・通知・DM・自分」だけに絞り、
+  // Discordらしさは中央の投稿FABとバッジ・アクセントカラーで表現する。
+  const showComposeFab = pathname === "/home" || pathname.startsWith("/explore");
+
   return (
-    <nav className="mobile-nav md:hidden" aria-label="モバイルナビゲーション">
-      <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={22} />} label="ホーム" />
-      <MobileNavItem href="/explore" active={pathname.startsWith("/explore")} icon={<Compass size={22} />} label="検索" />
-      <MobileNavItem href="/notifications" active={pathname.startsWith("/notifications")} icon={<Bell size={22} />} label="通知" badge={notificationCount} />
-      <MobileNavItem href="/dm" active={pathname.startsWith("/dm")} icon={<Mail size={22} />} label="DM" />
-      <MobileNavItem href={serverHref} active={pathname.startsWith("/servers")} icon={<Hash size={22} />} label="サーバー" />
-      <MobileNavItem href={profileHref} active={pathname.startsWith("/profile")} icon={<User size={22} />} label="プロフィール" />
-      <MobileNavItem href="/settings" active={pathname.startsWith("/settings")} icon={<Settings size={22} />} label="設定" />
-    </nav>
+    <>
+      {showComposeFab && (
+        <Link href="/home#compose" className="mobile-compose-fab md:hidden press-scale" aria-label="投稿する">
+          <Plus size={24} strokeWidth={2.5} />
+        </Link>
+      )}
+      <nav className="mobile-nav md:hidden" aria-label="モバイルナビゲーション">
+        <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={23} />} label="ホーム" />
+        <MobileNavItem href="/explore" active={pathname.startsWith("/explore")} icon={<Compass size={23} />} label="検索" />
+        <MobileNavItem href="/notifications" active={pathname.startsWith("/notifications")} icon={<Bell size={23} />} label="通知" badge={notificationCount} />
+        <MobileNavItem href="/dm" active={pathname.startsWith("/dm")} icon={<Mail size={23} />} label="DM" />
+        <MobileNavItem href={profileHref} active={pathname.startsWith("/profile") || pathname.startsWith("/settings")} icon={<User size={23} />} label="自分" />
+      </nav>
+    </>
   );
 }
 
 function MobileNavItem({ href, icon, label, active, badge }: any) {
   return (
     <Link href={href} className={`mobile-nav-item ${active ? "is-active" : ""}`}>
+      <span className="mobile-nav-item-pill" />
       <span className="relative inline-flex">
         {icon}
         {badge > 0 && <span className="mobile-nav-badge">{badge > 99 ? "99+" : badge}</span>}

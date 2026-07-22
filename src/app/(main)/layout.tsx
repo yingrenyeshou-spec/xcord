@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import SidebarNav from "@/components/SidebarNav";
 import ServerRail from "@/components/ServerRail";
+import MobileServerStrip from "@/components/MobileServerStrip";
 import RealtimeConnector from "@/components/RealtimeConnector";
 import GlobalCallManager from "@/components/GlobalCallManager";
 import UiModeApplier from "@/components/UiModeApplier";
@@ -33,7 +34,10 @@ export default async function MainLayout({ children }: { children: React.ReactNo
             ここで先にマウントしておくことで自分の join:user (オンライン登録) が、
             メンバー一覧などの presence:subscribe より先に処理される */}
         <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} />
-        <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0 app-main">{children}</main>
+        <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0 app-main">
+          <MobileServerStrip uiMode={uiMode} />
+          {children}
+        </main>
         <GlobalCallManager />
         <DiscordToast />
         <VoiceStatusBar />

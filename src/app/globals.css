@@ -481,11 +481,12 @@ html[data-ui-mode="x"] textarea.input {
   bottom: 0;
   z-index: 45;
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  /* Xの実タブ数(5)に合わせてスリム化。サーバー/設定は上部のMobileServerStripへ移動 */
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-top: 1px solid rgba(255,255,255,.08);
   background: rgba(0,0,0,.92);
   backdrop-filter: blur(14px);
-  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
 }
 .mobile-nav-item {
   position: relative;
@@ -493,17 +494,36 @@ html[data-ui-mode="x"] textarea.input {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   min-height: 52px;
   color: var(--text-muted);
   border-radius: 16px;
-  transition: background-color .15s ease, color .15s ease;
+  transition: color .15s ease;
 }
 .mobile-nav-item.is-active {
   color: var(--text-primary);
 }
 .mobile-nav-item:active {
   background: rgba(255,255,255,.08);
+}
+/* Discord風: アクティブなタブの背後にアクセントカラーの丸みチップを敷く。
+   アイコン自体はXらしく塗りつぶし表現(is-active時にstroke幅で強調)にして
+   「Xの配置 + Discordの選択色」を1タブで両立させる。 */
+.mobile-nav-item-pill {
+  position: absolute;
+  inset: 2px 10px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  opacity: 0;
+  transform: scale(.88);
+  transition: opacity .15s ease, transform .18s cubic-bezier(.34,1.56,.64,1);
+}
+.mobile-nav-item.is-active .mobile-nav-item-pill {
+  opacity: 1;
+  transform: scale(1);
+}
+.mobile-nav-item.is-active svg {
+  stroke-width: 2.4;
 }
 .mobile-nav-badge {
   position: absolute;
@@ -519,6 +539,117 @@ html[data-ui-mode="x"] textarea.input {
   text-align: center;
   padding: 0 4px;
   font-weight: 700;
+  z-index: 1;
+}
+.mobile-nav-item > span:not(.mobile-nav-item-pill) {
+  position: relative;
+  z-index: 1;
+}
+
+/* =========================================================
+   投稿FAB(モバイル): Xの丸い+ボタンの位置取りに、
+   Discordのブランドカラー(ブループル系グラデーション)を組み合わせる
+   ========================================================= */
+.mobile-compose-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(78px + env(safe-area-inset-bottom));
+  z-index: 46;
+  width: 54px;
+  height: 54px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), #7289DA);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 55%, transparent), 0 2px 6px rgba(0,0,0,.3);
+}
+
+/* =========================================================
+   モバイル: Discord風サーバーストリップ(横並びサーバーアイコン列)
+   Xのタイムライン最上部に「サーバーレール」を横倒しで載せることで、
+   下部タブ(X)+上部サーバー列(Discord)が同一画面に同居する構成にする
+   ========================================================= */
+.mobile-server-strip {
+  border-bottom: 1px solid var(--bg-tertiary);
+  background: var(--bg-secondary);
+}
+.mobile-server-strip-scroll {
+  display: flex;
+  gap: 14px;
+  padding: 10px 14px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+.mobile-server-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  scroll-snap-align: start;
+  width: 52px;
+}
+.mobile-server-avatar {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  overflow: hidden;
+  transition: border-radius .15s ease;
+}
+.mobile-server-item:active .mobile-server-avatar {
+  border-radius: 22px;
+}
+.mobile-server-avatar.is-unread {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.mobile-server-avatar-action {
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+}
+.mobile-server-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid var(--bg-secondary);
+}
+.mobile-server-badge {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 3px;
+  border-radius: 9999px;
+  background: #f4212e;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  border: 2px solid var(--bg-secondary);
+}
+.mobile-server-label {
+  font-size: 10px;
+  line-height: 1.1;
+  color: var(--text-muted);
+  max-width: 52px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .timeline-shell {
@@ -998,298 +1129,1179 @@ html[data-ui-mode="x"] .profile-tabs {
 .avatar-deco-inferno { background: conic-gradient(from 0deg, #f97316, #ef4444, #facc15, #f97316); }
 .avatar-deco-bloom   { background: conic-gradient(from 0deg, #f472b6, #fb7185, #f0abfc, #f472b6); }
 .avatar-deco-circuit { background: conic-gradient(from 0deg, #38bdf8, #6366f1, #22d3ee, #38bdf8); }
-.avatar-deco-frost   { background: conic-gradient(from 0deg, #06b6d4, #0ea5e9, #06b6d4, #06b6d4); }
+.avatar-deco-frost   { background: conic-gradient(from 0deg, #a5f3fc, #e0f2fe, #67e8f9, #a5f3fc); }
+
+/* デコレーション選択グリッド(設定画面)用の静止プレビュー円 */
+.avatar-deco-swatch {
+  border-radius: 9999px;
+}
+.avatar-deco-swatch.avatar-deco-aurora  { background: conic-gradient(from 0deg, #22d3ee, #a78bfa, #f472b6, #22d3ee); }
+.avatar-deco-swatch.avatar-deco-inferno { background: conic-gradient(from 0deg, #f97316, #ef4444, #facc15, #f97316); }
+.avatar-deco-swatch.avatar-deco-bloom   { background: conic-gradient(from 0deg, #f472b6, #fb7185, #f0abfc, #f472b6); }
+.avatar-deco-swatch.avatar-deco-circuit { background: conic-gradient(from 0deg, #38bdf8, #6366f1, #22d3ee, #38bdf8); }
+.avatar-deco-swatch.avatar-deco-frost   { background: conic-gradient(from 0deg, #a5f3fc, #e0f2fe, #67e8f9, #a5f3fc); }
 
 /* =========================================================
-   Discord風チャットUI: メッセージ、反応、コンポーザー
+   Discord風プロフィールバッジ(ホバーでツールチップ表示)
    ========================================================= */
+.badge-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  position: relative;
+  cursor: default;
+  transition: transform .12s ease;
+  box-shadow: 0 1px 2px rgba(0,0,0,.25);
+}
+.badge-chip:hover, .badge-chip:focus-visible {
+  transform: translateY(-2px) scale(1.08);
+  outline: none;
+}
+.badge-tooltip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(2px);
+  background: #111214;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  padding: 5px 9px;
+  border-radius: 5px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease, transform .12s ease;
+  box-shadow: 0 4px 12px rgba(0,0,0,.35);
+  z-index: 30;
+}
+.badge-tooltip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #111214;
+}
+.badge-chip:hover .badge-tooltip,
+.badge-chip:focus-visible .badge-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
 
+/* チャンネル詳細ヘッダーの基本余白。ノッチ/インカメラ領域は app-shell 側で
+   アプリ全体として確保するため、ここではヘッダー内の見た目の余白だけを持つ。 */
+.channel-header-safe {
+  padding-top: 8px;
+}
+@media (min-width: 768px) {
+  .channel-header-safe {
+    padding-top: 12px;
+  }
+}
+
+/* =========================================================
+   Discord風メッセージホバーアクション
+   ========================================================= */
 .message-row {
-  display: flex;
-  gap: 12px;
-  padding: 2px 16px;
-  transition: background-color .12s ease;
+  position: relative;
+  padding: 2px 10px 2px 10px;
+  transition: background-color .06s ease;
+}
+@media (min-width: 768px) {
+  .message-row { padding: 2px 16px 2px 16px; }
+}
+/* スマホ: 縦の余白が詰まりすぎて全体がギチギチに見えていたので少し広げる */
+@media (max-width: 767px) {
+  .message-row { padding: 6px 12px 6px 12px; }
+  .message-row.grouped { padding-top: 2px; padding-bottom: 2px; }
+}
+.message-row.grouped { padding-top: 0; padding-bottom: 0; }
+.message-row:hover { background: rgba(4,4,5,.07); }
+html.light .message-row:hover { background: rgba(6,6,7,.04); }
+html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
+
+/* 新着メッセージがふわっと入ってくる演出(盛り上がり感の演出) */
+.message-row.msg-pop-in { animation: msgPopIn .22s ease both; }
+
+/* メッセージ本文: 可読性重視でひとまわり大きく・行間もゆったりめに */
+.message-content {
+  font-size: 16px;
+  line-height: 1.375;
+}
+.message-content .mention-special-chip {
+  font-weight: 700;
 }
 
-.message-row:hover {
-  background: rgba(255, 255, 255, 0.02);
+.message-actions-bar {
+  position: absolute;
+  top: -14px;
+  right: 16px;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-secondary);
+  border: 1px solid rgba(0,0,0,.2);
+  border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(0,0,0,.28);
+  backdrop-filter: blur(6px);
+  z-index: 5;
 }
-
-.message-row.grouped {
-  padding-top: 0;
-  padding-bottom: 0;
+.message-row:hover .message-actions-bar,
+.message-row:focus-within .message-actions-bar { display: inline-flex; animation: msgActionsIn .12s ease both; }
+@keyframes msgActionsIn {
+  from { opacity: 0; transform: translateY(2px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
-
-.message-row.msg-pop-in {
-  animation: msgPopIn .22s cubic-bezier(.34,1.56,.64,1);
+.message-action-btn {
+  width: 32px;
+  height: 32px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  color: var(--text-muted);
+  transition: background-color .1s ease, color .1s ease, transform .08s ease;
+}
+.message-action-btn:hover { background: rgba(255,255,255,.08); color: var(--text-primary); }
+.message-action-btn:active { transform: scale(.92); }
+.message-action-btn.is-danger:hover { color: #f23f42; }
+.message-action-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.message-actions-divider {
+  width: 1px; height: 20px;
+  background: rgba(255,255,255,.08);
+  margin: 0 2px;
 }
 
 .message-timestamp-hover {
   font-size: 11px;
+  line-height: 22px;
   color: var(--text-muted);
   opacity: 0;
-  transition: opacity .15s ease;
+  transition: opacity .1s ease;
+  width: 44px;
+  text-align: center;
+  user-select: none;
+}
+.message-row:hover .message-timestamp-hover { opacity: .7; }
+
+/* タッチ端末: 以前はここで全メッセージの操作バーを常時表示していたため、
+   触れてもいないメッセージにもピン留め・編集・削除ボタンがずっと出た状態になり、
+   一覧全体がボタンだらけでギチギチに見えていた。
+   タップしたメッセージ(.actions-tapped)だけ表示するようにする。 */
+@media (hover: none) {
+  .message-row.actions-tapped .message-actions-bar { display: inline-flex; }
+  .message-row.actions-tapped .message-timestamp-hover { opacity: .7; }
 }
 
-.message-row:hover .message-timestamp-hover {
-  opacity: 1;
-}
-
-.message-content {
-  font-size: 15px;
-  line-height: 1.375;
-  word-wrap: break-word;
-  overflow-wrap: break-word;
-  color: var(--text-primary);
-}
-
-.message-actions-bar {
-  display: flex;
-  gap: 4px;
-  opacity: 0;
-  transition: opacity .12s ease;
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
-.message-row:hover .message-actions-bar {
-  opacity: 1;
-}
-
-.message-row.actions-tapped .message-actions-bar {
-  opacity: 1;
-}
-
-.message-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  border: none;
-  cursor: pointer;
-  transition: background-color .12s ease, color .12s ease;
-  padding: 0;
-}
-
-.message-action-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-primary);
-}
-
-.message-action-btn.is-danger:hover {
-  background: rgba(244, 63, 94, 0.14);
-  color: #f43f5e;
-}
-
-.message-actions-divider {
-  width: 1px;
-  height: 20px;
-  background: rgba(255, 255, 255, 0.08);
-  margin: 0 4px;
-}
-
-.reaction-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-  align-items: center;
-}
-
-.reaction-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-  cursor: pointer;
-  font-size: 13px;
-  transition: background-color .12s ease, border-color .12s ease;
-}
-
-.reaction-pill:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.14);
-}
-
-.reaction-pill.is-reacted {
-  background: rgba(88, 101, 242, 0.16);
-  border-color: rgba(88, 101, 242, 0.4);
-}
-
-.reaction-add-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background-color .12s ease, color .12s ease;
-  font-size: 16px;
-  opacity: 0;
-}
-
-.reaction-bar:hover .reaction-add-btn {
-  opacity: 1;
-}
-
-.reaction-add-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-primary);
-}
-
-.typing-strip {
-  min-height: 24px;
-  padding: 4px 16px;
-  display: flex;
-  align-items: center;
-}
-
-.typing-strip-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  background: rgba(255, 255, 255, 0.04);
-  border-radius: 12px;
-  font-size: 13px;
-  color: var(--text-muted);
-}
-
-.typing-strip-dots {
-  display: inline-flex;
-  gap: 3px;
-}
-
-.typing-strip-dots span {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--text-muted);
-  animation: typingBounce .8s ease-in-out infinite;
-}
-
-.typing-strip-dots span:nth-child(1) { animation-delay: 0s; }
-.typing-strip-dots span:nth-child(2) { animation-delay: .1s; }
-.typing-strip-dots span:nth-child(3) { animation-delay: .2s; }
-
+/* =========================================================
+   Discord風入力欄(チャット/DM)
+   ========================================================= */
 .chat-composer {
-  padding: 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--bg-primary);
+  margin: 0 16px 24px;
+  padding: 0;
+  background: var(--bg-tertiary);
+  border-radius: 12px;
+  border: 1px solid transparent;
+  transition: border-color .15s ease, box-shadow .15s ease;
+  /* overflow:hidden だと、@メンション/絵文字/コマンドの入力補助ドロップダウン(入力欄の上下に
+     position:absoluteで表示される)がこの枠の外にはみ出た時点でクリップされて見えなくなってしまう。
+     添付画像などの子要素は個別にrounded-lgを持っているのでクリップに頼らなくても見た目は崩れない。 */
+  overflow: visible;
 }
-
+.chat-composer:focus-within {
+  border-color: rgba(255,255,255,.08);
+  box-shadow: 0 0 0 2px rgba(88,101,242,.14);
+}
+html[data-ui-mode="x"] .chat-composer { border-radius: 9999px; }
+html[data-ui-mode="x"] .chat-composer:has(.chat-composer-attachments),
+html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius: 20px; }
 .chat-composer-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px 6px 10px;
 }
-
-.chat-composer-input {
+.chat-composer .chat-composer-input {
   flex: 1;
-  min-height: 40px;
-  max-height: 200px;
-  padding: 10px 14px;
-  background: var(--bg-secondary);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 20px;
+  width: 100%;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 8px 4px !important;
+  box-shadow: none !important;
+  min-height: 24px;
   color: var(--text-primary);
   font-size: 15px;
-  line-height: 1.375;
-  resize: none;
-  font-family: inherit;
-  transition: border-color .12s ease, background-color .12s ease;
+  line-height: 20px;
 }
-
-.chat-composer-input:focus {
-  border-color: rgba(88, 101, 242, 0.4);
-  background: rgba(255, 255, 255, 0.02);
-  outline: none;
-}
-
-.chat-composer-input::placeholder {
-  color: var(--text-muted);
-}
-
+.chat-composer .chat-composer-input:focus { outline: none; }
 .chat-composer-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  background: transparent;
-  border: none;
-  border-radius: 4px;
+  width: 34px; height: 34px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 8px;
   color: var(--text-muted);
-  cursor: pointer;
-  transition: color .12s ease, background-color .12s ease;
+  transition: color .1s ease, background-color .1s ease, transform .08s ease;
 }
-
-.chat-composer-icon-btn:hover {
-  color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.04);
-}
-
+.chat-composer-icon-btn:hover { color: var(--text-primary); background: rgba(255,255,255,.06); }
+.chat-composer-icon-btn:active { transform: scale(.92); }
 .chat-composer-send {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
+  width: 36px; height: 36px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 9999px;
   background: var(--accent);
-  border: none;
+  color: white;
+  transition: filter .15s ease, transform .1s ease, opacity .1s ease;
+}
+.chat-composer-send:hover { filter: brightness(1.08); }
+.chat-composer-send:active { transform: scale(.92); }
+.chat-composer-send:disabled { opacity: .5; cursor: not-allowed; }
+.chat-composer-attachments,
+.chat-composer-reply {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255,255,255,.06);
+}
+
+/* スマホ: 送信欄の位置を可能な限り画面下に張り付ける。
+   従来は margin-bottom が 24px 固定 + safe-area-inset-bottom が重なり、
+   さらに typing-strip の高さ(min-height: 22px)分も加わって「入力欄が高い」
+   印象になっていた。ここで margin をゼロ近くまで詰め、typing-strip も
+   タイピング中でない時は高さを持たせないようにする。 */
+@media (max-width: 767px) {
+  .mobile-composer-shell {
+    margin: 0 6px calc(env(safe-area-inset-bottom) + 2px);
+    border-radius: 10px;
+  }
+  .mobile-composer-shell .chat-composer-row {
+    padding: 3px 6px 3px 8px;
+    gap: 4px;
+  }
+  .mobile-composer-shell .chat-composer .chat-composer-input,
+  .mobile-composer-shell .chat-composer-input {
+    font-size: 16px; /* iOS Safariの自動ズームを防ぐ */
+    padding: 6px 4px !important;
+    min-height: 22px;
+  }
+  .mobile-composer-shell .chat-composer-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .mobile-composer-shell .chat-composer-icon-btn svg {
+    width: 20px;
+    height: 20px;
+  }
+  .mobile-composer-shell .chat-composer-send {
+    width: 36px;
+    height: 36px;
+  }
+  /* タイピング中でない時は高さを完全に潰し、入力欄をより下に寄せる */
+  .typing-strip {
+    padding: 0 16px;
+    min-height: 0;
+  }
+  .typing-strip:has(.typing-strip-pill) {
+    padding: 2px 16px 4px;
+    min-height: 20px;
+  }
+}
+.typing-strip {
+  padding: 2px 20px 6px;
+  min-height: 22px;
+  display: flex; align-items: center;
+}
+.typing-strip-pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  background: var(--bg-tertiary);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  animation: fadeSlideUp .18s ease both;
+}
+.typing-strip-dots {
+  display: inline-flex; align-items: center; gap: 3px;
+}
+.typing-strip-dots span {
+  width: 5px; height: 5px;
   border-radius: 50%;
-  color: #fff;
+  background: var(--accent);
+  animation: typingBounce 1.1s ease-in-out infinite;
+}
+.typing-strip-dots span:nth-child(2) { animation-delay: .15s; }
+.typing-strip-dots span:nth-child(3) { animation-delay: .3s; }
+.typing-strip-name { color: var(--text-primary); font-weight: 700; }
+
+/* =========================================================
+   通知一覧: X風のトーン
+   ========================================================= */
+.notif-header {
+  position: sticky; top: 0; z-index: 10;
+  padding: 16px 20px;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  background: color-mix(in srgb, var(--bg-primary) 88%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255,255,255,.08);
+}
+html.light .notif-header { background: rgba(255,255,255,.88); }
+.notif-row {
+  position: relative;
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 14px 20px 14px 20px;
+  border-bottom: 1px solid rgba(255,255,255,.06);
+  transition: background-color .12s ease;
   cursor: pointer;
-  transition: opacity .12s ease, filter .12s ease, transform .1s ease;
+}
+html.light .notif-row { border-bottom-color: rgba(0,0,0,.06); }
+.notif-row:hover { background: rgba(255,255,255,.03); }
+html.light .notif-row:hover { background: rgba(0,0,0,.03); }
+.notif-row.is-unread { background: rgba(29,155,240,.06); }
+.notif-row.is-unread:hover { background: rgba(29,155,240,.09); }
+.notif-row.is-unread::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 3px;
+  background: var(--accent);
+}
+.notif-icon-chip {
+  width: 36px; height: 36px;
+  border-radius: 9999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+  background: rgba(255,255,255,.06);
+}
+.notif-icon-chip.like    { background: rgba(244, 33, 46, .12); color: #f4212e; }
+.notif-icon-chip.reaction{ background: rgba(250, 204, 21, .14); color: #facc15; }
+.notif-icon-chip.repost  { background: rgba(0, 186, 124, .14); color: #00ba7c; }
+.notif-icon-chip.follow  { background: rgba(29, 155, 240, .14); color: var(--accent); }
+.notif-icon-chip.comment { background: rgba(250, 204, 21, .14); color: #facc15; }
+.notif-icon-chip.mention { background: rgba(29, 155, 240, .14); color: var(--accent); }
+.notif-icon-chip.dm      { background: rgba(29, 155, 240, .14); color: var(--accent); }
+.notif-icon-chip.channel_message { background: rgba(88, 101, 242, .16); color: #7c8cff; }
+.notif-icon-chip.announcement    { background: rgba(245, 158, 11, .16); color: #f59e0b; }
+.notif-icon-chip.post    { background: rgba(168, 85, 247, .16); color: #c084fc; }
+.notif-actor-stack {
+  display: inline-flex;
+}
+.notif-actor-stack > * + * { margin-left: -8px; }
+.notif-actor-stack img,
+.notif-actor-stack .avatar-fallback {
+  border: 2px solid var(--bg-primary);
+  border-radius: 9999px;
+}
+.notif-body { flex: 1; min-width: 0; font-size: 15px; line-height: 20px; }
+.notif-body .actor-name { font-weight: 700; }
+.notif-preview {
+  margin-top: 6px;
+  padding: 8px 12px;
+  background: rgba(255,255,255,.03);
+  border: 1px solid rgba(255,255,255,.06);
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 18px;
+  color: var(--text-muted);
+}
+html.light .notif-preview { background: rgba(0,0,0,.03); border-color: rgba(0,0,0,.06); }
+.notif-context {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.notif-time {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
-.chat-composer-send:hover:not(:disabled) {
-  filter: brightness(1.1);
+/* =========================================================
+   共通: フォーカスリング / ツールチップ
+   ========================================================= */
+[data-tooltip] { position: relative; }
+[data-tooltip]:hover::after,
+[data-tooltip]:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(0,0,0,.9);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 60;
+  animation: fadeIn .12s ease both;
 }
 
-.chat-composer-send:active:not(:disabled) {
-  transform: scale(0.94);
+/* Xモードでの通知トーン微調整(既読は完全にフラット) */
+html[data-ui-mode="x"] .notif-row.is-unread { background: rgba(29,155,240,.08); }
+html[data-ui-mode="x"] .notif-row.is-unread::before { background: var(--accent); }
+
+
+
+html[data-ui-mode="discord"] .sidebar-shell {
+  background: linear-gradient(180deg, rgba(43,45,49,.98), rgba(35,36,40,.98));
+  border-right: 1px solid var(--panel-border);
+}
+html[data-ui-mode="discord"] .nav-item {
+  border-radius: 10px;
+  font-weight: 600;
+}
+html[data-ui-mode="discord"] .nav-item:hover {
+  transform: translateX(1px);
+}
+html[data-ui-mode="discord"] .card,
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="discord"] .message-actions-bar,
+html[data-ui-mode="discord"] .member-panel,
+html[data-ui-mode="discord"] .channel-sidebar-header {
+  box-shadow: 0 10px 30px rgba(0,0,0,.16);
+}
+html[data-ui-mode="discord"] .card {
+  border: 1px solid var(--panel-border);
+  background: linear-gradient(180deg, rgba(43,45,49,.94), rgba(34,35,38,.94));
+}
+html[data-ui-mode="discord"] .input {
+  background: rgba(30,31,34,.92);
+  border-color: rgba(255,255,255,.05);
+}
+html[data-ui-mode="discord"] .btn {
+  background: linear-gradient(135deg, #5865F2, #7289DA);
+  box-shadow: 0 10px 20px rgba(88,101,242,.22);
+}
+html[data-ui-mode="discord"] .btn-ghost:hover {
+  background: rgba(255,255,255,.06);
+}
+html[data-ui-mode="discord"] .server-rail {
+  background: #1e1f22;
+  border-right: 1px solid rgba(255,255,255,.04);
+}
+/* =========================================================
+   ハイブリッドモード寄せの見た目
+   方針: 構造(サーバーレール・チャンネル・DM)はDiscord基準のまま残し、
+   カード・ボタン・投稿まわりの質感はXの丸み/タイポを取り入れて
+   「2つのいいとこ取り」を1画面で成立させる。
+   ========================================================= */
+html[data-ui-mode="hybrid"] {
+  --action-reply: #1d9bf0;
+  --action-reply-bg: rgba(29,155,240,.1);
+  --action-repost: #00ba7c;
+  --action-repost-bg: rgba(0,186,124,.1);
+  --action-like: #f91880;
+  --action-like-bg: rgba(249,24,128,.1);
+  --action-share: #1d9bf0;
+  --action-share-bg: rgba(29,155,240,.1);
+}
+/* サイドナビ: Discordの並び密度 + Xの丸みのある選択インジケーター */
+html[data-ui-mode="hybrid"] .sidebar-shell {
+  background: linear-gradient(180deg, rgba(43,45,49,.98), rgba(35,36,40,.98));
+  border-right: 1px solid var(--panel-border);
+}
+html[data-ui-mode="hybrid"] .nav-item {
+  border-radius: 9999px;
+  font-weight: 600;
+}
+html[data-ui-mode="hybrid"] .nav-item:hover {
+  background: rgba(255,255,255,.06);
+}
+/* サーバーレールはDiscordのまま維持(ハイブリッドの核) */
+html[data-ui-mode="hybrid"] .server-rail {
+  background: #1e1f22;
+  border-right: 1px solid rgba(255,255,255,.04);
+}
+/* 投稿カード・タイムライン: Xの角丸カード + Discordのふんわり影 */
+html[data-ui-mode="hybrid"] .card {
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(43,45,49,.94), rgba(34,35,38,.94));
+  box-shadow: 0 10px 30px rgba(0,0,0,.14);
+}
+html[data-ui-mode="hybrid"] .post-enter {
+  border-color: rgba(255,255,255,.08);
+}
+/* 投稿本文はXの実寸(15px/tabular-nums)を踏襲して読みやすく */
+html[data-ui-mode="hybrid"] .post-shell .mt-1 { font-size: 15px; line-height: 20px; }
+html[data-ui-mode="hybrid"] .post-meta { font-size: 15px; line-height: 20px; }
+html[data-ui-mode="hybrid"] .post-meta a:first-child { font-weight: 700; font-size: 15px; }
+html[data-ui-mode="hybrid"] .post-actions .tabular-nums { font-size: 13px; font-weight: 400; }
+/* ボタン・入力欄: 形はXのピル、色とハリはDiscordのグラデーション感 */
+html[data-ui-mode="hybrid"] .btn {
+  border-radius: 9999px;
+  background: linear-gradient(135deg, var(--accent), #7289DA);
+  box-shadow: 0 10px 20px rgba(88,101,242,.18);
+}
+html[data-ui-mode="hybrid"] .btn-ghost {
+  border-radius: 9999px;
+}
+html[data-ui-mode="hybrid"] .btn-ghost:hover {
+  background: rgba(255,255,255,.06);
+}
+html[data-ui-mode="hybrid"] .input {
+  border-radius: 9999px;
+  background: rgba(30,31,34,.92);
+  border-color: rgba(255,255,255,.05);
+}
+html[data-ui-mode="hybrid"] textarea.input {
+  border-radius: 20px;
+}
+/* DMのチャット入力欄もXのピル型に寄せる */
+html[data-ui-mode="hybrid"] .chat-composer { border-radius: 9999px; }
+html[data-ui-mode="hybrid"] .chat-composer:has(.chat-composer-attachments),
+html[data-ui-mode="hybrid"] .chat-composer:has(.chat-composer-reply) { border-radius: 20px; }
+/* プロフィールのフォロー等アクションボタンはX実寸の36px */
+html[data-ui-mode="hybrid"] .profile-top-actions .btn,
+html[data-ui-mode="hybrid"] .profile-top-actions .btn-ghost,
+html[data-ui-mode="hybrid"] .profile-top-actions a {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-weight: 700;
+  font-size: 15px;
+}
+html[data-ui-mode="hybrid"] .notif-row.is-unread { background: rgba(29,155,240,.08); }
+html[data-ui-mode="hybrid"] .notif-row.is-unread::before { background: var(--accent); }
+html[data-ui-mode="hybrid"] .message-row:hover { background: rgba(255,255,255,.03); }
+
+.role-gradient-text {
+  background-image: linear-gradient(90deg, var(--role-color-a), var(--role-color-b));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent;
+}
+.role-gradient-swatch {
+  background: linear-gradient(135deg, var(--role-color-a), var(--role-color-b)) !important;
+}
+.role-gradient-pill {
+  background:
+    linear-gradient(var(--bg-secondary), var(--bg-secondary)) padding-box,
+    linear-gradient(90deg, var(--role-color-a), var(--role-color-b)) border-box !important;
+}
+.role-preview-card {
+  border-radius: 12px;
+  padding: 12px;
+  border: 1px solid rgba(255,255,255,.08);
+  background: linear-gradient(180deg, rgba(88,101,242,.08), rgba(255,255,255,.02));
+}
+.discord-hero-card {
+  border: 1px solid rgba(255,255,255,.08);
+  background: linear-gradient(180deg, rgba(88,101,242,.16), rgba(35,36,40,.92));
+  box-shadow: 0 20px 40px rgba(0,0,0,.22);
+}
+.nitro-panel {
+  border: 1px solid rgba(244,127,255,.25);
+  background: linear-gradient(135deg, rgba(244,127,255,.12), rgba(88,101,242,.12));
 }
 
-.chat-composer-send:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
+/* ============================================================
+   親しい友達 / 下書き / 投票 / 画像のみ引用 / 可読性強化 (2026-07 追加)
+   ------------------------------------------------------------
+   既存のトークン(--accent, --border, --bg-secondary 等)を尊重して、
+   Discord の階層感 (背景 → セカンダリ → ターシャリ) を強化するもの。
+   ============================================================ */
+
+/* Close Friends (親しい友達) 用のブランドカラー。
+   Instagram の緑星に近い彩度で、accent とぶつからないよう
+   少し明るめに調整している。 */
+:root {
+  --close-friends: #4CC38A;
+  --close-friends-soft: rgba(76,195,138,.14);
+  --close-friends-strong: rgba(76,195,138,.35);
+  --visibility-followers: #5865F2;
+  --visibility-self: #949BA4;
+
+  /* Discord のメッセージエリアで使われている行間感 */
+  --reading-line-height: 1.55;
+  --reading-letter-spacing: 0.005em;
 }
 
-.channel-header-safe {
-  background: var(--bg-primary);
+/* 本文の可読性を全体的に底上げ (Discord の Whitney/gg sans 風の落ち着き) */
+.post-shell .whitespace-pre-wrap,
+.post-shell p,
+article .prose,
+.mention-text {
+  line-height: var(--reading-line-height);
+  letter-spacing: var(--reading-letter-spacing);
+  word-break: break-word;
+}
+
+/* Composer の外枠を Discord の入力欄っぽくワンランク持ち上げる */
+.composer-shell {
+  background: linear-gradient(180deg, rgba(255,255,255,.015), transparent);
+}
+
+/* 公開範囲チップ (VisibilityPicker) の押下感 */
+.visibility-chip {
+  transition: transform .12s ease, background-color .18s ease, color .18s ease, border-color .18s ease;
+}
+.visibility-chip:active { transform: scale(.97); }
+
+/* 親しい友達バッジと投稿カードの左アクセント */
+.post-shell.close-friends-post,
+article[data-visibility="close"] {
+  background: linear-gradient(90deg, var(--close-friends-soft), transparent 220px);
+}
+
+/* 投票 (Poll) の結果バー: バーの伸長にちょっとしたイージング */
+.poll .poll-result > div:first-child {
+  transition: width .5s cubic-bezier(.2,.8,.2,1);
+}
+.poll button:disabled { cursor: default; }
+
+/* 投票 Composer 内の選択肢入力に少し柔らかい影 */
+.poll-composer .input {
+  background: rgba(255,255,255,.03);
+}
+
+/* 画像のみ引用のカードはテキストが無い分、
+   高さのバランスを取るために余白を詰め、境界を控えめに。 */
+.image-only-quote {
+  background: rgba(255,255,255,.02);
+}
+.image-only-quote:hover { background: rgba(88,101,242,.06); }
+
+/* 下書きの「自動保存しました」フラッシュ */
+@keyframes draft-flash {
+  0% { opacity: 0; transform: translateY(-2px); }
+  20% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-2px); }
+}
+.composer-shell .draft-flash {
+  animation: draft-flash 1.6s ease forwards;
+}
+
+/* Discord 風の細スクロールバー (下書きメニュー / ロングリストで使用) */
+.scroll-thin { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.14) transparent; }
+.scroll-thin::-webkit-scrollbar { width: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: rgba(255,255,255,.14);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.scroll-thin::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.22); background-clip: padding-box; }
+
+/* フローティングメニュー全般の見た目を Discord のポップアウトに寄せる */
+.rounded-2xl.border-app.bg-secondary.shadow-2xl {
+  backdrop-filter: blur(6px);
+}
+
+/* 大きめタップ領域: モバイル(タッチ)で誤タップを減らす */
+@media (hover: none) {
+  .icon-action, .icon-action-round { min-width: 36px; min-height: 36px; }
+}
+
+/* 高コントラスト時: 親しい友達バッジをより読ませる */
+@media (prefers-contrast: more) {
+  .post-shell[data-visibility="close"] {
+    outline: 1px solid var(--close-friends-strong);
+    outline-offset: -1px;
+  }
+}
+
+/* =========================================================
+   2026-07: Discord DM / server polish
+   既存機能を削らず、見た目と導線だけをDiscord寄りに引き上げる
+   ========================================================= */
+html[data-ui-mode="discord"] body,
+html[data-ui-mode="hybrid"] body {
+  background:
+    radial-gradient(circle at top, rgba(88,101,242,.16), transparent 26%),
+    linear-gradient(180deg, #313338 0%, #2b2d31 100%);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+html[data-ui-mode="discord"] .sidebar-shell,
+html[data-ui-mode="discord"] .server-rail,
+html[data-ui-mode="discord"] .member-panel,
+html[data-ui-mode="discord"] .channel-sidebar-header,
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="discord"] .discord-dm-sidebar,
+html[data-ui-mode="discord"] .discord-chat-header {
+  backdrop-filter: blur(14px);
+}
+
+html[data-ui-mode="discord"] .sidebar-brand {
+  min-height: 60px;
+  font-weight: 800;
+  letter-spacing: .01em;
+}
+
+html[data-ui-mode="discord"] .nav-item {
+  min-height: 44px;
+  color: #b5bac1;
+}
+html[data-ui-mode="discord"] .nav-item:hover {
+  background: rgba(255,255,255,.08);
+  color: #f2f3f5;
+}
+html[data-ui-mode="discord"] .nav-item.bg-tertiary {
+  background: rgba(255,255,255,.1);
+  color: #fff;
+}
+
+html[data-ui-mode="discord"] .server-rail {
+  background: linear-gradient(180deg, rgba(30,31,34,.98), rgba(22,23,25,.98));
+}
+html[data-ui-mode="discord"] .server-rail-item > a,
+html[data-ui-mode="discord"] .server-rail-item > button {
+  box-shadow: 0 8px 22px rgba(0,0,0,.16);
+}
+html[data-ui-mode="discord"] .channel-sidebar-header {
+  background-color: rgba(43,45,49,.88);
+}
+html[data-ui-mode="discord"] .channel-row.is-active {
+  background: rgba(255,255,255,.12);
+}
+html[data-ui-mode="discord"] .voice-participant-row,
+html[data-ui-mode="discord"] .member-row {
+  border: 1px solid transparent;
+}
+html[data-ui-mode="discord"] .voice-participant-row:hover,
+html[data-ui-mode="discord"] .member-row:hover {
+  border-color: rgba(255,255,255,.06);
+}
+
+.discord-dm-shell {
+  background: linear-gradient(180deg, rgba(49,51,56,.96), rgba(43,45,49,.98));
+}
+.discord-dm-sidebar {
+  background: linear-gradient(180deg, rgba(43,45,49,.98), rgba(35,36,40,.98));
+}
+.discord-dm-sidebar-top {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  padding: 12px 12px 10px;
+  background: linear-gradient(180deg, rgba(43,45,49,.98), rgba(43,45,49,.92));
+  border-bottom: 1px solid rgba(255,255,255,.06);
+}
+.discord-dm-search-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
+  background: rgba(30,31,34,.96);
+  border: 1px solid rgba(255,255,255,.06);
+  border-radius: 10px;
+  padding: 0 10px;
+  min-height: 42px;
 }
-
-.voice-participant-tile {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  background: var(--bg-tertiary);
-  border-radius: 12px;
-  overflow: hidden;
-  display: flex;
+.discord-dm-search {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.discord-dm-top-action {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: var(--text-muted);
+  transition: background-color .12s ease, color .12s ease;
+}
+.discord-dm-top-action:hover {
+  background: rgba(255,255,255,.08);
+  color: var(--text-primary);
+}
+.discord-dm-search-results {
+  margin-top: 10px;
+  border-radius: 12px;
+  background: rgba(30,31,34,.98);
+  border: 1px solid rgba(255,255,255,.06);
+  overflow: hidden;
+}
+.discord-dm-search-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  transition: background-color .12s ease;
+}
+.discord-dm-search-user:hover { background: rgba(255,255,255,.06); }
+.discord-dm-home-item,
+.discord-dm-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  margin: 0 8px 2px;
+  border-radius: 10px;
+  color: #dbdee1;
+  transition: background-color .12s ease, transform .12s ease;
+}
+.discord-dm-home-item:hover,
+.discord-dm-item:hover {
+  background: rgba(255,255,255,.08);
+}
+.discord-dm-home-item.is-active {
+  background: rgba(255,255,255,.12);
+}
+.discord-dm-home-icon,
+.discord-dm-group-fallback {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #fff;
+  background: linear-gradient(135deg, rgba(88,101,242,1), rgba(114,137,218,1));
+}
+.discord-dm-section {
+  padding: 6px 0 10px;
+}
+.discord-dm-section-title {
+  padding: 8px 16px 6px;
+  color: #949ba4;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.discord-dm-unread {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f23f42;
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  font-weight: 800;
+}
+.discord-dm-empty-row {
+  padding: 8px 16px 12px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.discord-dm-stage {
+  background:
+    radial-gradient(circle at top, rgba(88,101,242,.12), transparent 24%),
+    linear-gradient(180deg, rgba(49,51,56,.95), rgba(35,36,40,.98));
+}
+.discord-dm-empty-card {
+  width: min(760px, calc(100% - 48px));
+  border-radius: 28px;
+  border: 1px solid rgba(255,255,255,.08);
+  background: linear-gradient(180deg, rgba(43,45,49,.94), rgba(30,31,34,.98));
+  box-shadow: 0 28px 64px rgba(0,0,0,.28);
+  padding: 32px;
+}
+.discord-dm-empty-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: rgba(88,101,242,.14);
+  color: #c9d1ff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .03em;
+}
+.discord-dm-empty-title {
+  margin: 18px 0 10px;
+  font-size: clamp(28px, 4vw, 40px);
+  line-height: 1.05;
+  letter-spacing: -.03em;
+  font-weight: 900;
+}
+.discord-dm-empty-copy {
+  color: #b5bac1;
+  font-size: 15px;
+  line-height: 1.7;
+}
+.discord-dm-empty-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 22px;
+}
+.discord-dm-feature-card {
+  border-radius: 18px;
+  border: 1px solid rgba(255,255,255,.06);
+  background: rgba(255,255,255,.03);
+  padding: 16px;
+}
+.discord-dm-feature-title {
+  font-weight: 800;
+  margin-bottom: 6px;
+}
+.discord-dm-feature-copy {
+  color: #b5bac1;
+  font-size: 14px;
+  line-height: 1.6;
 }
 
-.voice-participant-tile video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+.discord-chat-shell {
+  background: linear-gradient(180deg, rgba(49,51,56,.96), rgba(43,45,49,.98));
+}
+.discord-chat-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(255,255,255,.06);
+  background: rgba(49,51,56,.88);
+}
+.discord-chat-back {
+  color: var(--text-muted);
+  font-size: 18px;
+  padding: 6px;
+  border-radius: 8px;
+}
+.discord-chat-back:hover,
+.discord-chat-header-btn:hover {
+  background: rgba(255,255,255,.08);
+  color: var(--text-primary);
+}
+.discord-chat-title {
+  font-size: 16px;
+  line-height: 1.2;
+  font-weight: 800;
+  color: #fff;
+}
+.discord-chat-subtitle {
+  font-size: 12px;
+  line-height: 1.2;
+  color: #b5bac1;
+  min-height: 15px;
+}
+.discord-chat-header-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: background-color .12s ease, color .12s ease;
+}
+.discord-chat-scroll {
+  padding: 20px 0 12px;
+}
+.discord-chat-empty {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 72px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.discord-chat-empty-title {
+  margin: 18px 0 8px;
+  font-size: 28px;
+  line-height: 1.1;
+  font-weight: 900;
+}
+.discord-chat-empty-copy {
+  color: #b5bac1;
+  max-width: 460px;
+  line-height: 1.7;
+}
+.discord-day-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px 8px;
+  color: #949ba4;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: none;
+}
+.discord-day-divider::before,
+.discord-day-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(255,255,255,.08);
+}
+.discord-day-divider span {
+  white-space: nowrap;
+}
+.discord-message-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 0;
+  padding: 0 20px;
+}
+.discord-message-row.is-spaced {
+  margin-top: 10px;
+}
+.discord-message-row.is-compact {
+  margin-top: 2px;
+}
+.discord-message-row:hover {
+  background: rgba(255,255,255,.02);
+}
+.discord-message-avatar-slot {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+.discord-message-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.discord-message-author {
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+}
+.discord-message-meta {
+  font-size: 12px;
+  color: #949ba4;
+}
+.discord-message-surface {
+  position: relative;
+  max-width: min(840px, 100%);
+  padding: 2px 0 8px;
+}
+.discord-message-text {
+  font-size: 15px;
+  line-height: 1.5;
+  color: #dbdee1;
+  word-break: break-word;
+}
+.discord-message-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  color: #949ba4;
+  font-size: 11px;
+}
+.discord-chat-composer {
+  margin-top: 4px;
+  margin-bottom: 18px;
+  border-color: rgba(255,255,255,.06);
+}
+
+@media (max-width: 900px) {
+  .discord-dm-empty-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 767px) {
+  .discord-dm-sidebar {
+    width: 100%;
+    max-width: none;
+  }
+  .discord-dm-stage {
+    display: none;
+  }
+  .discord-dm-empty-card {
+    width: calc(100% - 32px);
+    padding: 24px;
+  }
+  .discord-chat-header {
+    padding: 12px 14px;
+  }
+  .discord-message-row {
+    grid-template-columns: 44px minmax(0, 1fr);
+    padding: 0 12px;
+  }
+  .discord-chat-composer {
+    margin: 8px 12px 14px;
+  }
+}
+
+/* =========================================================
+   モバイル操作性向上 (2026-07 リビジョン)
+   - チャンネル詳細画面ではサーバーレール/モバイルナビを非表示にし、
+     入力欄を画面下端まで下げる
+   - サーバーアイコンを小さく、タップ領域は保つ
+   - ヘッダー・チャンネル行のタップ領域を最適化
+   ========================================================= */
+@media (max-width: 767px) {
+  /* サーバーレールの上下パディングを詰めて、小さくなったアイコンに合わせる */
+  .server-rail {
+    padding-top: 8px;
+    padding-bottom: 8px;
+    gap: 6px;
+  }
+  .server-rail-divider {
+    width: 24px;
+    margin: 2px auto;
+  }
+  .server-rail-pill {
+    left: -8px;
+    width: 3px;
+  }
+  .server-rail-item.is-active .server-rail-pill { height: 28px; }
+
+  /* チャンネル画面のヘッダーを少しコンパクトに */
+  .channel-sidebar-header {
+    height: 44px;
+    padding: 0 12px;
+  }
+  .channel-sidebar-header.has-banner {
+    height: 84px;
+  }
+
+  /* チャンネル行のタップ領域を確保 */
+  .channel-row {
+    min-height: 36px;
+    padding: 8px 8px;
+    font-size: 15px;
+  }
+  .channel-category-heading {
+    padding: 14px 4px 4px 6px;
+    font-size: 12px;
+  }
+
+  /* メインエリアの下部パディング: モバイルナビが非表示の時は詰める */
+  .app-main:has(.chat-composer.mobile-composer-shell) {
+    padding-bottom: 0 !important;
+  }
+
+  /* タップハイライトを抑制して押下感を統一 */
+  a, button {
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* アイコンボタンの最低タップ領域(44x44 推奨)を確保 */
+  .chat-composer-icon-btn,
+  .row-menu-btn {
+    touch-action: manipulation;
+  }
+}
+
+/* Safe-area 対応: iPhone のノッチ/ホームバー領域を尊重 */
+@supports (padding: max(0px)) {
+  @media (max-width: 767px) {
+    .mobile-composer-shell {
+      margin-bottom: max(env(safe-area-inset-bottom), 2px);
+    }
+  }
+}
+
+/* モバイルのチャンネル一覧ドロワー表示中は、チャンネル詳細で隠している
+   サーバーレールを一時的に戻し、Discord 風にサーバー一覧も並べて表示する。 */
+@media (max-width: 767px) {
+  body.mobile-channel-list-open .server-rail {
+    display: flex !important;
+  }
+
+  .mobile-channel-drawer-with-rail {
+    left: 56px;
+    width: min(calc(100vw - 56px), 320px);
+    max-width: calc(100vw - 56px);
+  }
 }
