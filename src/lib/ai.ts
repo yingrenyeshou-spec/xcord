@@ -21,7 +21,10 @@ export type AiProvider = "openrouter" | "gemini";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // OpenRouterの無料枠モデル。将来的にサーバー設定から切替できるようにモデル名だけここに集約する。
-const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free";
+// openrouter/free is OpenRouter's own auto-router: it always selects from whichever
+// free models are currently live, so this doesn't break every time a specific
+// ":free" model slug gets rotated out or moved to paid-only.
+const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_URL = (key: string) =>
