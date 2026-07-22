@@ -134,3 +134,20 @@ export function parseInviteCode(url: string): string | null {
     return null;
   }
 }
+
+// URL がこのアプリの投稿詳細ページ (/post/{id}) を指しているかどうかを判定し、投稿IDを取り出す。
+// DMやサーバーのチャンネルに貼られた投稿リンクを、埋め込みカード表示 & 同一タブでの
+// クライアントサイド遷移(すぐに投稿へ飛べる)に使う。
+const POST_PATH_RE = /^\/post\/([a-zA-Z0-9_-]+)$/;
+
+export function parsePostId(url: string): string | null {
+  try {
+    const parsed = new URL(url, typeof window !== "undefined" ? window.location.origin : "http://localhost");
+    if (typeof window !== "undefined" && parsed.origin !== window.location.origin) return null;
+
+    const match = parsed.pathname.match(POST_PATH_RE);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}

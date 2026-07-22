@@ -1,8 +1,9 @@
 "use client";
 import Link from "next/link";
 import useSWR from "swr";
-import { tokenizeContent, parseInviteCode, SPECIAL_MENTIONS, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
+import { tokenizeContent, parseInviteCode, parsePostId, SPECIAL_MENTIONS, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
 import ServerInviteEmbed from "./ServerInviteEmbed";
+import PostEmbed from "./PostEmbed";
 import LinkChip from "./LinkChip";
 import HtmlSnippetCard from "./HtmlSnippetCard";
 
@@ -19,9 +20,11 @@ export default function MentionText({ content }: { content: string }) {
     (emojis || []).map((e: any) => [e.name, { url: e.imageUrl, serverName: e.server?.name }])
   );
 
-  // 最初のURLだけ、下に埋め込みカードを表示する(招待リンクはサーバーカード、それ以外は簡易リンクカード)
+  // 最初のURLだけ、下に埋め込みカードを表示する
+  // (投稿リンクは投稿カード、招待リンクはサーバーカード、それ以外は簡易リンクカード)
   const firstUrl = tokens.find((t) => t.type === "url")?.value as string | undefined;
-  const inviteCode = firstUrl ? parseInviteCode(firstUrl) : null;
+  const firstPostId = firstUrl ? parsePostId(firstUrl) : null;
+  const inviteCode = firstUrl && !firstPostId ? parseInviteCode(firstUrl) : null;
 
   // Discordと同様、メッセージが絵文字(最大27個)だけで構成されている場合は大きく表示する
   const { isEmojiOnly, count: emojiCount } = analyzeEmojiOnlyContent(content);
@@ -65,6 +68,17 @@ export default function MentionText({ content }: { content: string }) {
             );
           }
           if (t.type === "url") {
+            // このアプリの投稿リンクは新規タブへ飛ばさず、その場でクライアントサイド遷移する
+            // (サーバー/DMに貼られたリンクからすぐ投稿を開けるようにするため)
+            const pid = parsePostId(t.value);
+            if (pid) {
+              return (
+                <Link key={i} href={`/post/${pid}`}
+                  onClick={(e) => e.stopPropagation()} className="accent hover:underline break-all">
+                  {t.value}
+                </Link>
+              );
+            }
             return (
               <a key={i} href={t.value} target="_blank" rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()} className="accent hover:underline break-all">
@@ -88,7 +102,11 @@ export default function MentionText({ content }: { content: string }) {
           return <span key={i}>{t.value}</span>;
         })}
       </span>
-      {firstUrl && (inviteCode ? <ServerInviteEmbed code={inviteCode} /> : <LinkChip url={firstUrl} />)}
+      {firstUrl && (
+        firstPostId ? <PostEmbed postId={firstPostId} /> :
+        inviteCode ? <ServerInviteEmbed code={inviteCode} /> :
+        <LinkChip url={firstUrl} />
+      )}
       {isHtml && <HtmlSnippetCard code={content} />}
     </div>
   );

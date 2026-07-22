@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatClockTime, formatCount } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
@@ -13,6 +13,7 @@ import MentionInput from "./MentionInput";
 import PostImages from "./PostImages";
 import CharCountRing from "./CharCountRing";
 import PollDisplay from "./PollDisplay";
+import SendPostModal from "./SendPostModal";
 
 // 公開範囲バッジの見た目定義
 const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any }> = {
@@ -52,6 +53,7 @@ export default function PostCard({
   const [justLiked, setJustLiked] = useState(false);
   const [showRepostMenu, setShowRepostMenu] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
+  const [showSendModal, setShowSendModal] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
@@ -459,6 +461,9 @@ export default function PostCard({
                 </button>
                 {showShareMenu && (
                   <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu(false); setShowSendModal(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                      <Send size={14} /> DM/サーバーに送信
+                    </button>
                     <button type="button" onClick={(e) => { e.stopPropagation(); copyLink(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
                     <button type="button" onClick={(e) => { e.stopPropagation(); nativeShare(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
                     <div className="px-3 py-2 text-xs text-muted border-t border-app">コピーしたリンクはDMやサーバーでそのまま共有できます。</div>
@@ -501,6 +506,13 @@ export default function PostCard({
             </div>
           </div>
         </div>
+      )}
+      {showSendModal && (
+        <SendPostModal
+          postUrl={postUrl}
+          postAuthorName={post.author.displayName}
+          onClose={() => setShowSendModal(false)}
+        />
       )}
     </>
   );
