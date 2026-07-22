@@ -276,7 +276,6 @@ export default function DMChatPage() {
         ) : (
           timeline.map((item, idx) => {
             const prevItem = timeline[idx - 1];
-            const nextItem = timeline[idx + 1];
             const showDateDivider = !prevItem || !isSameDay(prevItem.time, item.time);
 
             if (item.type === "call") {
@@ -326,12 +325,10 @@ export default function DMChatPage() {
 
             const m = item.data;
             const prevMsg = prevItem?.type === "message" ? prevItem.data : null;
-            const nextMsg = nextItem?.type === "message" ? nextItem.data : null;
             const isMine = m.senderId === meId;
             const isEditing = editingId === m.id;
             const reactions = aggregateReactions(m.reactions, meId);
             const startsBlock = !prevMsg || prevItem?.type !== "message" || prevMsg.senderId !== m.senderId || !isSameDay(prevMsg.createdAt, m.createdAt) || timeDiff(prevMsg.createdAt, m.createdAt) > GROUP_WINDOW_MS;
-            const endsBlock = !nextMsg || nextItem?.type !== "message" || nextMsg.senderId !== m.senderId || !isSameDay(nextMsg.createdAt, m.createdAt) || timeDiff(m.createdAt, nextMsg.createdAt) > GROUP_WINDOW_MS;
             const authorName = isMine ? meData?.displayName || meName || "あなた" : m.sender?.displayName || partner?.displayName || "ユーザー";
             const authorAvatar = isMine ? meData?.avatarUrl || (session?.user as any)?.image || null : m.sender?.avatarUrl || partner?.avatarUrl || null;
 
@@ -345,7 +342,7 @@ export default function DMChatPage() {
 
                 <div className={`message-row discord-message-row ${startsBlock ? "is-spaced" : "is-compact"}`}>
                   <div className="discord-message-avatar-slot">
-                    {endsBlock ? <Avatar src={authorAvatar} name={authorName} size={40} /> : <div className="w-10 h-10" />}
+                    {startsBlock ? <Avatar src={authorAvatar} name={authorName} size={40} /> : <div className="w-10 h-10" />}
                   </div>
 
                   <div className="flex-1 min-w-0">
@@ -394,10 +391,14 @@ export default function DMChatPage() {
                               </div>
                             )}
                             <AttachmentGrid urls={m.images} maxSize={220} />
-                            <div className="discord-message-foot">
-                              <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>
-                              {m.editedAt ? <span>編集済み</span> : null}
-                            </div>
+                            {(!startsBlock || m.editedAt) && (
+                              <div className="discord-message-foot">
+                                {!startsBlock && (
+                                  <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>
+                                )}
+                                {m.editedAt ? <span>編集済み</span> : null}
+                              </div>
+                            )}
                             <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
                           </>
                         )}

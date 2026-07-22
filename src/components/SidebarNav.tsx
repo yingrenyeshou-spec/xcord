@@ -114,10 +114,11 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
 }
 
 function MobileNav({ pathname, profileHref, serverHref, notificationCount }: { pathname: string; profileHref: string; serverHref: string; notificationCount: number }) {
-  // チャンネル詳細画面(=/servers/[id]/channels/...)ではモバイルナビを非表示にして、
-  // 入力欄を画面下端まで寄せられるようにする。サーバートップやDiscover等では従来通り表示。
+  // チャンネル詳細画面(=/servers/[id]/channels/...)や、DM/グループの個別会話画面では
+  // モバイルナビを非表示にして、固定ナビが入力欄と重なって隠れないようにする。
   const inChannelDetail = /^\/servers\/[^/]+\/channels\//.test(pathname);
-  if (inChannelDetail) return null;
+  const inDmOrGroupChat = /^\/dm\/[^/]+$/.test(pathname) || /^\/groups\/[^/]+$/.test(pathname);
+  if (inChannelDetail || inDmOrGroupChat) return null;
 
   // Xの実タブ数(5)に寄せてスリム化。サーバー一覧はMobileServerStrip(上部の横並び)に、
   // 設定はそのストリップの末尾に移した。ここは「投稿・発見・通知・DM・自分」だけに絞り、
