@@ -6,15 +6,21 @@ import PostCard from "@/components/PostCard";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
-import { Hash, TrendingUp } from "lucide-react";
+import { Hash, TrendingUp, Sparkles, Loader2 } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function ExplorePage() {
   const [q, setQ] = useState("");
-  const { data: users } = useSWR(q ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
+  const [aiMode, setAiMode] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiAnswer, setAiAnswer] = useState("");
+  const [aiPosts, setAiPosts] = useState<any[]>([]);
+  const [aiError, setAiError] = useState("");
+  const [aiQueried, setAiQueried] = useState(false);
+  const { data: users } = useSWR(q && !aiMode ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
   const { data: searchPosts, mutate: mutateSearchPosts } = useSWR(
-    q ? `/api/posts?scope=search&q=${encodeURIComponent(q)}` : null,
+    q && !aiMode ? `/api/posts?scope=search&q=${encodeURIComponent(q)}` : null,
     fetcher
   );
   const { data: posts, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher);
@@ -29,15 +35,84 @@ export default function ExplorePage() {
     if (res.ok) mutateSuggested();
   };
 
+  const runAiSearch = async () => {
+    if (!q.trim()) return;
+    setAiLoading(true);
+    setAiError("");
+    setAiQueried(true);
+    try {
+      const res = await fetch("/api/ai/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI検索に失敗しました");
+      setAiAnswer(data.answer);
+      setAiPosts(data.posts || []);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "AI検索に失敗しました");
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   return (
     <div ref={scrollRef} className="flex-1 overflow-y-auto">
       <header className="sticky top-0 z-10 bg-primary/85 backdrop-blur border-b border-app px-4 pt-3 pb-3 space-y-3">
         <div className="font-bold text-xl">探索</div>
-        <input className="input" placeholder="ユーザー名・投稿を検索..." value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="flex items-center gap-2">
+          <input
+            className="input flex-1"
+            placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索..."}
+            value={q}
+            onChange={(e) => { setQ(e.target.value); setAiQueried(false); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && aiMode) runAiSearch(); }}
+          />
+          <button
+            type="button"
+            onClick={() => { setAiMode((v) => !v); setAiQueried(false); }}
+            title="AI検索モード"
+            className={`shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-md text-sm font-medium transition-colors ${aiMode ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"}`}
+          >
+            <Sparkles size={14} /> AI検索
+          </button>
+        </div>
       </header>
 
       <div className="p-4 space-y-4">
-      {q && users && (
+      {aiMode && q && (
+        <div className="card modal-panel space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-bold flex items-center gap-1.5"><Sparkles size={16} className="text-accent" /> AI検索</div>
+            <button className="btn text-sm" onClick={runAiSearch} disabled={aiLoading}>
+              {aiLoading ? <Loader2 size={14} className="animate-spin" /> : "検索する"}
+            </button>
+          </div>
+          {aiError && <div className="text-sm text-red-400">{aiError}</div>}
+          {aiLoading && <div className="text-sm text-muted">投稿を集めてAIが整理しています...</div>}
+          {!aiLoading && aiQueried && aiAnswer && (
+            <div className="text-sm whitespace-pre-wrap rounded-lg bg-tertiary/40 border border-app px-3 py-2">{aiAnswer}</div>
+          )}
+          {!aiLoading && aiQueried && aiPosts.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs text-muted font-bold">参照した投稿</div>
+              {aiPosts.map((p: any, i: number) => (
+                <Link
+                  key={p.id}
+                  href={`/post/${p.id}`}
+                  className="block p-2 rounded hover:bg-tertiary transition-colors text-sm"
+                >
+                  <span className="text-muted">[{i + 1}]</span> <span className="font-medium">@{p.author.username}</span>{" "}
+                  <span className="text-muted">{p.content.slice(0, 80)}</span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!aiMode && q && users && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
           {users.length === 0 ? (
@@ -56,7 +131,7 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {q && (
+      {!aiMode && q && (
         <div>
           <div className="font-bold mb-2">ツイート</div>
           {!searchPosts && (

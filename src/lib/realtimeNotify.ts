@@ -50,6 +50,30 @@ export async function pushNotification(params: {
   }
 }
 
+// AI(@Xcord)が自動生成した投稿/チャンネルメッセージを、投稿元と同じ経路でリアルタイム配信する。
+// 通常のクライアントは投稿後に自分でSocket.IOへ post:new / channel:new を emit しているが、
+// AIの返信はどのクライアントからも送信されないサーバー内部発生のイベントなので、
+// ここから直接 `global._io` へ流す必要がある。
+export function pushAiPost(post: any) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:new", post);
+  } catch (err) {
+    console.error("[pushAiPost] failed", err);
+  }
+}
+
+export function pushAiChannelMessage(message: any, channelId: string) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to(`channel:${channelId}`).emit("channel:new", message);
+  } catch (err) {
+    console.error("[pushAiChannelMessage] failed", err);
+  }
+}
+
 /**
  * DM通話ログ(発信/不在着信/応答/終了)の作成・更新を、発信者・着信者の両方へ即時プッシュする。
  * これまでDMページは60秒ポーリング (`refreshInterval: 60000`) でしか通話履歴を取得しておらず、

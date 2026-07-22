@@ -14,6 +14,7 @@ import PostImages from "./PostImages";
 import CharCountRing from "./CharCountRing";
 import PollDisplay from "./PollDisplay";
 import SendPostModal from "./SendPostModal";
+import PostAiTools from "./PostAiTools";
 
 // 公開範囲バッジの見た目定義
 const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any }> = {
@@ -364,6 +365,7 @@ export default function PostCard({
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
               <MentionText content={post.content} />
+              <PostAiTools postId={post.id} content={post.content} />
             </div>
             {post.quotePost && !isImageOnlyQuote && (
               <div

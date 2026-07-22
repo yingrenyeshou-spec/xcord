@@ -16,6 +16,7 @@ import {
 import { shapePoll } from "@/lib/pollTypes";
 import { postCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { maybeGenerateAiPostReply } from "@/lib/aiPostReply";
 
 const authorSelect = {
   id: true,
@@ -632,6 +633,11 @@ export async function POST(req: Request) {
       );
     }
   }
+
+  // AIメンション(@Xcord): レスポンスを遅らせないよう fire-and-forget で生成する
+  maybeGenerateAiPostReply({ id: post.id, content, parentId: body.parentId || null }).catch((err) => {
+    console.error("[maybeGenerateAiPostReply] failed", err);
+  });
 
   return NextResponse.json({
     ...post,

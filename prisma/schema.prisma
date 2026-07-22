@@ -31,6 +31,7 @@ model User {
   badges           String[] @default([])
   isVerified       Boolean  @default(false)
   isAdmin          Boolean  @default(false)
+  isBot            Boolean  @default(false)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -153,8 +154,34 @@ model Post {
   pinnedTags          PinnedTag[]
   PostReplyNotifState PostReplyNotifState[]
 
+  // AI機能: 検出した投稿言語のキャッシュ(翻訳ボタンの要否判定に使う)
+  detectedLang String?
+  translations PostTranslation[]
+  aiSummary    PostAiSummary?
+
   @@index([authorId, createdAt])
   @@index([createdAt])
+}
+
+// AI翻訳結果のキャッシュ(同じ投稿・言語への再翻訳でGemini APIを呼ばないようにする)
+model PostTranslation {
+  id        String   @id @default(cuid())
+  postId    String
+  lang      String
+  content   String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([postId, lang])
+}
+
+// AI要約結果のキャッシュ(ツイート詳細の「AI要約」ボタン用)
+model PostAiSummary {
+  id        String   @id @default(cuid())
+  postId    String   @unique
+  summary   String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
 }
 
 model PostReaction {
@@ -359,6 +386,13 @@ model Server {
   welcomeMessage   String?
   createdAt        DateTime @default(now())
 
+  // AIチャンネル機能: 指定チャンネルでの自動応答設定
+  aiEnabled      Boolean  @default(false)
+  aiAutoReplyAll Boolean  @default(false)
+  aiProvider     String   @default("openrouter") // "openrouter" | "gemini"
+  aiChannelId    String?
+  aiChannel      Channel? @relation("ServerAiChannel", fields: [aiChannelId], references: [id], onDelete: SetNull)
+
   channels   Channel[]
   members    ServerMember[]
   emojis     ServerEmoji[]
@@ -465,6 +499,7 @@ model Channel {
   messages          ChannelMessage[]
   readStates        ChannelReadState[]
   welcomeForServers Server[]              @relation("ServerWelcomeChannel")
+  aiForServers      Server[]              @relation("ServerAiChannel")
   allowedRoles      ChannelRoleAccess[]
   allowedMembers    ChannelMemberAccess[]
   createdAt         DateTime              @default(now())

@@ -6,6 +6,7 @@ import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable } from "@/lib/notifyPrefs";
 import { canViewChannel } from "@/lib/permissions";
+import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 
 const replyInclude = {
   replyTo: {
@@ -139,6 +140,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       );
     }
   }
+
+  // AIチャンネル / AIメンション: レスポンスを遅らせないよう fire-and-forget で生成する
+  maybeGenerateAiChannelReply({
+    channelId: params.id,
+    serverId: access.serverId,
+    message: { id: msg.id, content, userId: session.user.id },
+  }).catch((err) => console.error("[maybeGenerateAiChannelReply] failed", err));
 
   const { channel, ...msgOut } = msg;
   const result = { ...msgOut, reactions: [] as any[] };

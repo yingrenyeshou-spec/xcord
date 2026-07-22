@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark, Keyboard, Plus } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark, Keyboard, Plus, Sparkles } from "lucide-react";
 import useSWR from "swr";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
@@ -60,6 +60,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           <NavItem href="/dm" icon={<Mail size={22} />} label="メッセージ" active={pathname?.startsWith("/dm")} compact={isX} />
           {isX && <NavItem href={serverHref} icon={<Hash size={22} />} label="サーバー" active={pathname?.startsWith("/servers")} compact={isX} />}
           {!isDiscord && <NavItem href="/bookmarks" icon={<Bookmark size={22} />} label="ブックマーク" active={pathname?.startsWith("/bookmarks")} compact={isX} />}
+          <NavItem href="/studio" icon={<Sparkles size={22} />} label="Xcord AI Studio" active={pathname?.startsWith("/studio")} compact={isX} />
           <NavItem href="/friends" icon={<Users size={22} />} label="フレンド" active={pathname?.startsWith("/friends")} compact={isX} />
           <NavItem href={profileHref} icon={<User size={22} />} label="プロフィール" active={pathname?.startsWith("/profile")} compact={isX} />
           <NavItem href="/settings" icon={<Settings size={22} />} label="設定" active={pathname?.startsWith("/settings")} compact={isX} />

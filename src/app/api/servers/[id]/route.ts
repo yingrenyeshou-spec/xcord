@@ -84,6 +84,23 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     data.welcomeChannelId = body.welcomeChannelId || null;
   }
 
+  // AIチャンネル設定
+  if (typeof body.aiEnabled === "boolean") data.aiEnabled = body.aiEnabled;
+  if (typeof body.aiAutoReplyAll === "boolean") data.aiAutoReplyAll = body.aiAutoReplyAll;
+  if (typeof body.aiProvider === "string" && ["openrouter", "gemini"].includes(body.aiProvider)) {
+    data.aiProvider = body.aiProvider;
+  }
+  if (typeof body.aiChannelId === "string" || body.aiChannelId === null) {
+    if (body.aiChannelId) {
+      const channel = await prisma.channel.findFirst({
+        where: { id: body.aiChannelId, serverId: params.id, type: "text" },
+        select: { id: true },
+      });
+      if (!channel) return NextResponse.json({ error: "AIチャンネルが見つかりません" }, { status: 400 });
+    }
+    data.aiChannelId = body.aiChannelId || null;
+  }
+
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
@@ -101,6 +118,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       welcomeEnabled: true,
       welcomeChannelId: true,
       welcomeMessage: true,
+      aiEnabled: true,
+      aiAutoReplyAll: true,
+      aiProvider: true,
+      aiChannelId: true,
     },
   });
   return NextResponse.json(updated);

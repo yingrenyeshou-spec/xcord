@@ -6,7 +6,7 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
   X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban,
-  Link2, Copy, Check, RefreshCcw, AlertTriangle, Upload, PartyPopper, Hash,
+  Link2, Copy, Check, RefreshCcw, AlertTriangle, Upload, PartyPopper, Hash, Sparkles,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
@@ -17,7 +17,7 @@ import EmojiPicker from "./EmojiPicker";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
-type Section = "overview" | "roles" | "emoji" | "members" | "invites" | "bans";
+type Section = "overview" | "roles" | "emoji" | "ai" | "members" | "invites" | "bans";
 
 const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; icon: ReactNode }[] }[] = [
   { header: null, items: [{ id: "overview", label: "概要", icon: <SettingsIcon size={16} /> }] },
@@ -26,6 +26,7 @@ const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; 
     items: [
       { id: "roles", label: "ロール", icon: <Shield size={16} /> },
       { id: "emoji", label: "絵文字", icon: <Smile size={16} /> },
+      { id: "ai", label: "AI設定", icon: <Sparkles size={16} /> },
     ],
   },
   {
@@ -39,7 +40,7 @@ const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; 
 ];
 
 const SECTION_LABEL: Record<Section, string> = {
-  overview: "概要", roles: "ロール", emoji: "絵文字", members: "メンバー", invites: "招待", bans: "BAN一覧",
+  overview: "概要", roles: "ロール", emoji: "絵文字", ai: "AI設定", members: "メンバー", invites: "招待", bans: "BAN一覧",
 };
 
 // Discord風のフルページ・サーバー設定画面。
@@ -103,6 +104,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
           {section === "overview" && <GeneralTab server={server} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
           {section === "roles" && <RolesTab server={server} onSaved={onSaved} isOwner={isOwner} canManage={canManageRoles} myTopPosition={myTopPosition} myRoles={myRoles} />}
           {section === "emoji" && <EmojiTab serverId={server.id} canManage={canManageEmojis} />}
+          {section === "ai" && <AiTab server={server} onSaved={onSaved} canEdit={canManageServer} />}
           {section === "members" && <MembersTab server={server} onSaved={onSaved} />}
           {section === "invites" && <InvitesTab serverId={server.id} isOwner={isOwner} />}
           {section === "bans" && <BansTab server={server} />}
@@ -280,6 +282,92 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
         </div>
       )}
       {confirmDelete && <DeleteServerConfirm server={server} onCancel={() => setConfirmDelete(false)} />}
+    </div>
+  );
+}
+
+// AIチャンネル設定タブ: 指定したテキストチャンネルで @Xcord への自動返信を有効にする。
+function AiTab({ server, onSaved, canEdit }: { server: any; onSaved?: () => void; canEdit: boolean }) {
+  const [aiEnabled, setAiEnabled] = useState(!!server.aiEnabled);
+  const [aiChannelId, setAiChannelId] = useState(server.aiChannelId || "");
+  const [aiAutoReplyAll, setAiAutoReplyAll] = useState(!!server.aiAutoReplyAll);
+  const [aiProvider, setAiProvider] = useState(server.aiProvider || "openrouter");
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState("");
+  const textChannels = (server.channels || []).filter((c: any) => c.type === "text");
+
+  const save = async () => {
+    setSaving(true);
+    setMsg("");
+    try {
+      const res = await fetch(`/api/servers/${server.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aiEnabled, aiChannelId: aiChannelId || null, aiAutoReplyAll, aiProvider }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "保存に失敗しました");
+      setMsg("保存しました");
+      onSaved?.();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "保存に失敗しました");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-sm font-medium flex items-center gap-1"><Sparkles size={14} /> AIチャンネルを有効にする</div>
+          <div className="text-xs text-muted">指定したチャンネルで @Xcord へのメンション、または全発言に自動返信します</div>
+        </div>
+        <button type="button" role="switch" aria-checked={aiEnabled} disabled={!canEdit} onClick={() => setAiEnabled(!aiEnabled)}
+          className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${aiEnabled ? "accent-bg" : "bg-tertiary"} ${!canEdit ? "opacity-50" : ""}`}>
+          <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${aiEnabled ? "translate-x-5" : ""}`} />
+        </button>
+      </div>
+
+      {aiEnabled && (
+        <div className="space-y-3 pl-1">
+          <div>
+            <label className="text-sm text-muted flex items-center gap-1"><Hash size={12} /> AIチャンネル</label>
+            <select className="input" value={aiChannelId} onChange={(e) => setAiChannelId(e.target.value)} disabled={!canEdit}>
+              <option value="">チャンネルを選択</option>
+              {textChannels.map((c: any) => (
+                <option key={c.id} value={c.id}>#{c.name}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium">全発言に自動返信</div>
+              <div className="text-xs text-muted">OFFの場合は @Xcord とメンションされた時だけ返信します</div>
+            </div>
+            <button type="button" role="switch" aria-checked={aiAutoReplyAll} disabled={!canEdit} onClick={() => setAiAutoReplyAll(!aiAutoReplyAll)}
+              className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${aiAutoReplyAll ? "accent-bg" : "bg-tertiary"} ${!canEdit ? "opacity-50" : ""}`}>
+              <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${aiAutoReplyAll ? "translate-x-5" : ""}`} />
+            </button>
+          </div>
+
+          <div>
+            <label className="text-sm text-muted">使用プロバイダ</label>
+            <select className="input" value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} disabled={!canEdit}>
+              <option value="openrouter">OpenRouter(無料モデル)</option>
+              <option value="gemini">Gemini</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {msg && <div className="text-sm text-muted">{msg}</div>}
+      {canEdit ? (
+        <button className="btn" onClick={save} disabled={saving}>{saving ? "保存中..." : "保存"}</button>
+      ) : (
+        <div className="text-xs text-muted">この項目を変更する権限がありません</div>
+      )}
     </div>
   );
 }

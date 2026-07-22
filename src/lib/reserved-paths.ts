@@ -19,6 +19,7 @@ export const RESERVED_TOP_LEVEL_PATHS = [
   "servers",
   "settings",
   "support",
+  "studio",
   "api",
 ];
 
