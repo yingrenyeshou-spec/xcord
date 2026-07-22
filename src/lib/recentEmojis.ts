@@ -20,16 +20,33 @@ export type EmojiUsage = {
 
 type Store = Record<string, { count: number; lastUsed: number }>;
 
+// useSyncExternalStore の getSnapshot は「変化していなければ同じ参照を返す」必要がある。
+// 以前は getRecentEmojis()/getQuickEmojis() が呼ばれるたびに map().sort().slice() で
+// 新しい配列を作って返しており、Reactが「ストアが変化し続けている」と誤判定して
+// 無限レンダーループになっていた(Minified React error #185: Maximum update depth exceeded)。
+// → localStorageの生文字列が変わっていない限り、計算結果をキャッシュして同じ配列参照を返す。
+let cachedRaw: string | null = null;
+let cachedStore: Store = {};
+let cachedSortedRaw: string | null = null;
+let cachedSorted: EmojiUsage[] = [];
+
 function readStore(): Store {
-  if (typeof window === "undefined") return {};
+  if (typeof window === "undefined") return cachedStore;
+  let raw: string | null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const obj = JSON.parse(raw);
-    return typeof obj === "object" && obj ? obj : {};
+    raw = window.localStorage.getItem(STORAGE_KEY);
   } catch {
-    return {};
+    return cachedStore;
   }
+  if (raw === cachedRaw) return cachedStore;
+  cachedRaw = raw;
+  try {
+    const obj = raw ? JSON.parse(raw) : {};
+    cachedStore = typeof obj === "object" && obj ? obj : {};
+  } catch {
+    cachedStore = {};
+  }
+  return cachedStore;
 }
 
 function writeStore(store: Store) {
@@ -57,10 +74,10 @@ export function recordEmojiUse(emoji: string) {
   if (!emoji) return;
   const store = readStore();
   const prev = store[emoji] || { count: 0, lastUsed: 0 };
-  store[emoji] = { count: prev.count + 1, lastUsed: Date.now() };
+  const next: Store = { ...store, [emoji]: { count: prev.count + 1, lastUsed: Date.now() } };
 
   // 保持数を超えたらスコアの低いものから捨てる
-  const entries = Object.entries(store);
+  const entries = Object.entries(next);
   if (entries.length > MAX_RECENT) {
     entries.sort(([, a], [, b]) => score(b) - score(a));
     const trimmed: Store = {};
@@ -68,21 +85,35 @@ export function recordEmojiUse(emoji: string) {
     writeStore(trimmed);
     return;
   }
-  writeStore(store);
+  writeStore(next);
+}
+
+// スコア順に並べた全件(キャッシュ済み・安定参照)。useSyncExternalStore の
+// getSnapshot はこちらを使い、件数制限は呼び出し側で useMemo する。
+function getSortedRaw(): EmojiUsage[] {
+  const store = readStore();
+  // readStore() 側のキャッシュキー(cachedRaw)がソート結果作成時から変わっていなければ再利用する
+  if (cachedSortedRaw === cachedRaw) return cachedSorted;
+  cachedSortedRaw = cachedRaw;
+  cachedSorted = Object.entries(store)
+    .map(([emoji, v]) => ({ emoji, count: v.count, lastUsed: v.lastUsed }))
+    .sort((a, b) => score(b) - score(a));
+  return cachedSorted;
 }
 
 /** 上位N件の「最近使った絵文字」を返す(スコア順) */
 export function getRecentEmojis(limit = MAX_RECENT): EmojiUsage[] {
-  const store = readStore();
-  return Object.entries(store)
-    .map(([emoji, v]) => ({ emoji, count: v.count, lastUsed: v.lastUsed }))
-    .sort((a, b) => score(b) - score(a))
-    .slice(0, limit);
+  return getSortedRaw().slice(0, limit);
 }
 
 /** 入力欄横に置くワンタップ絵文字(上位数個) */
 export function getQuickEmojis(): EmojiUsage[] {
   return getRecentEmojis(QUICK_ACCESS_COUNT);
+}
+
+/** 生のスコア順配列(全件、スライス無し)。useSyncExternalStore の getSnapshot 用。 */
+export function getRecentEmojisRaw(): EmojiUsage[] {
+  return getSortedRaw();
 }
 
 /** 一括削除(設定画面から呼び出す想定) */
