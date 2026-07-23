@@ -50,9 +50,33 @@ async function seedAiBot() {
   console.log(`[seed] AI bot created — username: ${username}`);
 }
 
+// 既存の xcord アカウントの表示名・パスワードを1回だけ更新するワンタイム移行。
+// displayName が "Xcord" になっていたら「既に適用済み」とみなしてスキップするので、
+// デプロイの度に毎回パスワードが上書きされる心配はない
+// (=このスクリプト適用後にユーザーがログインしてパスワードを変更しても、次回デプロイで戻らない)。
+async function migrateXcordAccount() {
+  const username = process.env.AI_BOT_USERNAME || "xcord";
+  const user = await prisma.user.findUnique({ where: { username } });
+  if (!user) {
+    console.log("[seed] migrateXcordAccount: xcord user not found, skip");
+    return;
+  }
+  if (user.displayName === "Xcord") {
+    console.log("[seed] migrateXcordAccount: already applied, skip");
+    return;
+  }
+  const passwordHash = await bcrypt.hash("shukuro0623", 10);
+  await prisma.user.update({
+    where: { username },
+    data: { displayName: "Xcord", passwordHash },
+  });
+  console.log("[seed] migrateXcordAccount: displayName -> Xcord, password updated");
+}
+
 async function main() {
   await seedAdmin();
   await seedAiBot();
+  await migrateXcordAccount();
 }
 
 main()
