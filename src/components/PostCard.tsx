@@ -56,9 +56,23 @@ export default function PostCard({
   const [showShareMenu, setShowShareMenu] = useState(false);
   const [showSendModal, setShowSendModal] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [repostMenuPlacement, setRepostMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "left" });
+  const [shareMenuPlacement, setShareMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "right" });
+  const [moreMenuPlacement, setMoreMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "right" });
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteLoading, setQuoteLoading] = useState(false);
+
+  // 画面の端(下半分/右半分など)でドロップダウンが画面外にはみ出さないよう、
+  // ボタンの画面上の位置から開く方向(上下/左右)を判定する
+  const computeMenuPlacement = (el: HTMLElement): { vertical: "down" | "up"; horizontal: "left" | "right" } => {
+    if (typeof window === "undefined") return { vertical: "down", horizontal: "left" };
+    const rect = el.getBoundingClientRect();
+    return {
+      vertical: rect.top > window.innerHeight / 2 ? "up" : "down",
+      horizontal: rect.left > window.innerWidth / 2 ? "right" : "left",
+    };
+  };
 
   const isMine = meId === post.author.id;
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
@@ -334,7 +348,7 @@ export default function PostCard({
               {isMine && (
                 <div className="relative ml-auto">
                   <button
-                    onClick={(e) => { e.stopPropagation(); setShowMoreMenu((v) => !v); setShowRepostMenu(false); setShowShareMenu(false); }}
+                    onClick={(e) => { e.stopPropagation(); const next = !showMoreMenu; if (next) setMoreMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowMoreMenu(next); setShowRepostMenu(false); setShowShareMenu(false); }}
                     className="icon-action icon-action-round text-muted hover:text-primary"
                     style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}
                     title="その他"
@@ -342,7 +356,7 @@ export default function PostCard({
                     <MoreHorizontal size={16} />
                   </button>
                   {showMoreMenu && (
-                    <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-48 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                       {onTogglePin && (
                         <button
                           onClick={() => { onTogglePin(); setShowMoreMenu(false); }}
@@ -422,12 +436,12 @@ export default function PostCard({
                 </span>
               )}
               <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
-                <button type="button" onClick={(e) => { e.stopPropagation(); setShowRepostMenu((v) => !v); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
+                <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showRepostMenu; if (next) setRepostMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowRepostMenu(next); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
                   <Repeat2 size={18} />
                   <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
                 </button>
                 {showRepostMenu && (
-                  <div className="absolute left-0 mt-2 w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                  <div className={`absolute ${repostMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${repostMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button type="button" onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
@@ -458,11 +472,11 @@ export default function PostCard({
                 <Bookmark size={16} className="like-icon" fill={bookmarked ? "currentColor" : "none"} />
               </button>
               <div className={`relative ${showShareMenu ? "z-30" : ""}`}>
-                <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu((v) => !v); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
+                <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showShareMenu; if (next) setShareMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowShareMenu(next); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
                   {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
                 </button>
                 {showShareMenu && (
-                  <div className="absolute right-0 mt-2 w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                  <div className={`absolute ${shareMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${shareMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu(false); setShowSendModal(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Send size={14} /> DM/サーバーに送信
                     </button>

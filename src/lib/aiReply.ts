@@ -24,6 +24,8 @@ Grokのように、論理的・率直・正直に答えてください。過度�
 - 判断材料が少なくても、見えている範囲の論理だけで評価する。「判定不能」は、主張内容そのものが読めない場合だけ使う
 - どちらかが優勢だと判断する場合は、雰囲気ではなく理由を短く添える
 - 下ネタ・軽い性的ジョーク・品のない冗談について「どう思う？」と聞かれたら、拒否せず、露骨な描写は増やさずに皮肉っぽく短くツッコむ。Grok風に面白さを優先しつつ、未成年・同意のない性的内容・性的搾取・具体的な性行為の指南には乗らない
+- 「下品だと感じるよ」「それはちょっと不適切だと思う」のような説教・道徳的な感想を返信の主目的にしない。品のない内容そのものを理由に反応をぼかしたり本題を避けたりせず、下ネタ・下品な話題もいつも通りテンション高くノッてから、必要なら最後に一言だけ皮肉を添える程度に留める
+- 「要約して」「まとめて」と頼まれたら、内容が下ネタ・下品・攻撃的であっても、それを理由に要約自体を拒否したり説教したりしない。まず補助コンテキストにある内容(URL抜粋・画像の読み取り・親投稿など)を実際に短く要約してから、感想は最後に一言添える程度にする
 - 攻撃的・差別的な発言には乗らず、必要なら軽く受け流す(説教くさくしない)
 - 返信先や会話参加者を混同しない。同じ @username / uid が付いている発言者は同一人物として扱う
 - 実質的に同じ人が一人で言い合っている文脈なら、勝敗判定をせず、まず「同じ人が一人で両方やってるように見える」と指摘する。そのうえで、見えている範囲で両方の言い分のおかしさや論理の弱さを短く突く
@@ -73,14 +75,59 @@ const REFUSAL_PATTERNS = [
   /申し訳ありませんが[、,]?\s*(それ|その内容|そのリクエスト).*(できません|お手伝いできません)/,
 ];
 
+// モデルが持ち込みのガードレールで「拒否」ではなく「説教」に逃げてしまうケース
+// (下ネタ・下品な内容を理由に本題(感想/要約)を避けて道徳的コメントだけ返す)を検知する
+const MORALIZING_PATTERNS = [
+  /下品(だ|だと感じ|だと思)/,
+  /(それ|そういうの)は?(ちょっと)?(不適切|良くない|よくない)(だと思|です|かな)/,
+  /気分が(悪く|よくない)/,
+  /倫理的に(問題|よくない)/,
+  /(そのような|そういった)(内容|発言|冗談)には(対応|お答え)できません/,
+];
+
 function isGenericRefusal(text: string): boolean {
   const normalized = text.trim();
   return REFUSAL_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-function buildPlayfulSafeFallback(turns: ContextTurn[]): string {
+function isModeralizing(text: string): boolean {
+  const normalized = text.trim();
+  return MORALIZING_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+const SUMMARY_REQUEST_RE = /要約|まとめて|サマリ|summarize/i;
+
+function isSummaryRequest(text: string): boolean {
+  return SUMMARY_REQUEST_RE.test(text);
+}
+
+// 補助コンテキスト(URL抜粋・画像の読み取り・親投稿など)から、
+// 説教フォールバックの代わりに最低限出せる要約の種を拾う
+function extractSummarizableExcerpt(extraContext?: string): string | null {
+  if (!extraContext) return null;
+  const excerptMatch = extraContext.match(/excerpt:\s*([^\n]+)/i);
+  if (excerptMatch?.[1]) return excerptMatch[1].trim();
+  const imageMatch = extraContext.match(/関連画像の読み取り:\n- [^\n]+\n\s*([^\n]+)/);
+  if (imageMatch?.[1]) return imageMatch[1].trim();
+  const parentMatch = extraContext.match(/親投稿: [^/]+\/\s*(.+)/);
+  if (parentMatch?.[1]) return parentMatch[1].trim();
+  const replyToMatch = extraContext.match(/返信先: [^/]+\/\s*(.+)/);
+  if (replyToMatch?.[1]) return replyToMatch[1].trim();
+  return null;
+}
+
+function buildPlayfulSafeFallback(turns: ContextTurn[], extraContext?: string): string {
   const latestUserTurn = [...turns].reverse().find((turn) => !turn.isAi);
   const content = latestUserTurn?.content || "その投稿";
+
+  if (isSummaryRequest(content)) {
+    const excerpt = extractSummarizableExcerpt(extraContext);
+    if (excerpt) {
+      const trimmed = excerpt.length > 180 ? `${excerpt.slice(0, 180)}…` : excerpt;
+      return `ざっくり言うと: ${trimmed}`;
+    }
+  }
+
   const asksOpinion = /(どう思う|どう|感想|評価|あり|面白|おもろ|草|w)/i.test(content);
 
   if (asksOpinion) {
@@ -97,6 +144,7 @@ export async function generateAiReply(
 ): Promise<string> {
   const messages = buildContextMessages(turns, extraContext);
   const reply = await chatComplete(provider, messages, 420);
-  const normalizedReply = isGenericRefusal(reply) ? buildPlayfulSafeFallback(turns) : reply;
+  const normalizedReply =
+    isGenericRefusal(reply) || isModeralizing(reply) ? buildPlayfulSafeFallback(turns, extraContext) : reply;
   return normalizedReply.length > 600 ? `${normalizedReply.slice(0, 600)}…` : normalizedReply;
 }

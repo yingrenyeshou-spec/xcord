@@ -6,7 +6,8 @@ import { getAiUser, isAiMentioned, stripAiMention, AI_USERNAME } from "./aiBot";
 import { generateAiReply, type ContextTurn } from "./aiReply";
 import { safeAiCall } from "./ai";
 import { logger } from "./logger";
-import { pushAiPost } from "./realtimeNotify";
+import { pushAiPost, pushNotification } from "./realtimeNotify";
+import { shouldNotify } from "./notifyPrefs";
 import { shapePoll } from "./pollTypes";
 import { buildAiPostExtraContext } from "./aiRichContext";
 
@@ -101,6 +102,42 @@ export async function maybeGenerateAiPostReply(post: { id: string; content: stri
     reposted: false,
     bookmarked: false,
   });
+
+  // AIの返信も通常のリプライと同じく「コメント通知」を出す
+  // (これまでpushAiPost/DB保存のみでnotificationが一切作られておらず、
+  //  メンションされた側にリプライ通知が届かない不具合になっていた)
+  const recipientId = target?.authorId;
+  if (recipientId && recipientId !== aiUser.id && (await safeAiCall("shouldNotify(aiReply)", () => shouldNotify(recipientId, "comment")))) {
+    await prisma.notification.create({
+      data: { type: "comment", recipientId, actorId: aiUser.id, entityId: created.id },
+    });
+    await pushNotification({
+      recipientId,
+      type: "comment",
+      actorId: aiUser.id,
+      entityId: created.id,
+      preview: replyText ? replyText.slice(0, 140) : null,
+    });
+    await prisma.postReplyNotifState.upsert({
+      where: { userId_postId: { userId: recipientId, postId: post.id } },
+      create: {
+        userId: recipientId,
+        postId: post.id,
+        count: 1,
+        lastActorId: aiUser.id,
+        lastActorName: aiUser.displayName,
+        read: false,
+        lastSeenAt: new Date(),
+      },
+      update: {
+        count: { increment: 1 },
+        lastActorId: aiUser.id,
+        lastActorName: aiUser.displayName,
+        read: false,
+        lastSeenAt: new Date(),
+      },
+    });
+  }
 }
 
 export { AI_USERNAME };

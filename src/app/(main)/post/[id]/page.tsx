@@ -111,7 +111,7 @@ export default function PostThreadPage() {
           <div className="reply-scroll-list">
             {post.replies.map((r: any, i: number) => (
               <div key={r.id} className="reply-scroll-item">
-                <PostCard post={r} onDelete={() => mutate()} index={i} linkToThread={false} />
+                <PostCard post={r} onDelete={() => mutate()} index={i} />
               </div>
             ))}
           </div>
