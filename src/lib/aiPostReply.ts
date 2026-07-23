@@ -5,6 +5,7 @@ import { prisma } from "./prisma";
 import { getAiUser, isAiMentioned, stripAiMention, AI_USERNAME } from "./aiBot";
 import { generateAiReply, type ContextTurn } from "./aiReply";
 import { safeAiCall } from "./ai";
+import { logger } from "./logger";
 import { pushAiPost } from "./realtimeNotify";
 import { shapePoll } from "./pollTypes";
 import { buildAiPostExtraContext } from "./aiRichContext";
@@ -64,7 +65,16 @@ export async function maybeGenerateAiPostReply(post: { id: string; content: stri
     safeAiCall("buildAiPostExtraContext", () => buildAiPostExtraContext({ postId: post.id, requesterUserId: target?.authorId || null })),
   ]);
 
-  const replyText = await safeAiCall("generateAiReply(post)", () => generateAiReply(turns, "openrouter", extraContext || ""));
+  let replyText: string | null = null;
+  try {
+    replyText = await generateAiReply(turns, "openrouter", extraContext || "");
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error("AI call failed: generateAiReply(post)", { message });
+    replyText = /\b429\b/.test(message)
+      ? "今AI側が混み合ってて返信生成に失敗した。少し待ってもう一回メンションして。"
+      : null;
+  }
   if (!replyText) return;
 
   const created = await prisma.post.create({
