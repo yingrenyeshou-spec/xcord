@@ -1,7 +1,8 @@
 "use client";
 import { useState } from "react";
 import useSWR from "swr";
-import { Sparkles, Loader2, RefreshCcw, Check, Image as ImageIcon } from "lucide-react";
+import { Sparkles, Loader2, RefreshCcw, Check, Image as ImageIcon, MessageSquare } from "lucide-react";
+import AiStudioChat from "@/components/AiStudioChat";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -19,7 +20,10 @@ const TEMPLATE_SUGGESTIONS: Record<Template, string[]> = {
   background: ["幾何学模様のグラデーション背景", "淡い雲と光のグラデーション", "和柄をモダンにした模様"],
 };
 
+type StudioTab = "image" | "chat";
+
 export default function StudioPage() {
+  const [tab, setTab] = useState<StudioTab>("image");
   const [template, setTemplate] = useState<Template>("icon");
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
@@ -74,9 +78,32 @@ export default function StudioPage() {
         <div className="font-bold text-xl flex items-center gap-2">
           <Sparkles size={20} className="text-accent" /> Xcord AI Studio
         </div>
-        <div className="text-xs text-muted mt-0.5">Pollinations AIでアイコン・バナー・背景を生成できます</div>
+        <div className="text-xs text-muted mt-0.5">
+          {tab === "image" ? "Pollinations AIでアイコン・バナー・背景を生成できます" : "モデルを選んでAIとチャットできます(画像生成も可能)"}
+        </div>
+        <div className="flex gap-2 mt-3">
+          <button
+            onClick={() => setTab("image")}
+            className={`flex-1 px-3 py-1.5 rounded-md text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${tab === "image" ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"}`}
+          >
+            <ImageIcon size={14} /> 画像生成
+          </button>
+          <button
+            onClick={() => setTab("chat")}
+            className={`flex-1 px-3 py-1.5 rounded-md text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${tab === "chat" ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"}`}
+          >
+            <MessageSquare size={14} /> AIチャット
+          </button>
+        </div>
       </header>
 
+      {tab === "chat" && (
+        <div className="p-4 max-w-2xl mx-auto">
+          <AiStudioChat />
+        </div>
+      )}
+
+      {tab === "image" && (
       <div className="p-4 max-w-2xl mx-auto space-y-4">
         <div className="flex gap-2">
           {TEMPLATES.map((t) => (
@@ -148,6 +175,7 @@ export default function StudioPage() {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

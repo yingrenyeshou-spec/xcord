@@ -40,6 +40,67 @@ export interface ChatMessage {
   content: string;
 }
 
+// ---- AI Studioチャット: 選択可能なモデル一覧 ----
+// id はUIから渡ってくる識別子。provider="openrouter" の場合は openRouterModel を
+// そのままOpenRouterへ渡す(サーバー側で許可リストとして検証するのに使う)。
+export interface ChatModelOption {
+  id: string;
+  label: string;
+  hint: string;
+  provider: AiProvider;
+  openRouterModel?: string;
+}
+
+export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
+  {
+    id: "auto",
+    label: "おまかせ(自動選択)",
+    hint: "無料モデルの中から自動で選ばれます",
+    provider: "openrouter",
+    openRouterModel: "openrouter/free",
+  },
+  {
+    id: "gpt-oss-20b",
+    label: "GPT-OSS 20B",
+    hint: "軽量・高速",
+    provider: "openrouter",
+    openRouterModel: "openai/gpt-oss-20b:free",
+  },
+  {
+    id: "gpt-oss-120b",
+    label: "GPT-OSS 120B",
+    hint: "高性能・やや低速",
+    provider: "openrouter",
+    openRouterModel: "openai/gpt-oss-120b:free",
+  },
+  {
+    id: "deepseek-v3",
+    label: "DeepSeek V3.1",
+    hint: "推論・長文が得意",
+    provider: "openrouter",
+    openRouterModel: "deepseek/deepseek-chat-v3.1:free",
+  },
+  {
+    id: "llama-3.3-70b",
+    label: "Llama 3.3 70B",
+    hint: "バランス型",
+    provider: "openrouter",
+    openRouterModel: "meta-llama/llama-3.3-70b-instruct:free",
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
+    hint: "要約/翻訳と同じモデル",
+    provider: "gemini",
+  },
+];
+
+export const DEFAULT_CHAT_MODEL_ID = "auto";
+
+export function findChatModelOption(id: string | undefined): ChatModelOption {
+  return CHAT_MODEL_OPTIONS.find((m) => m.id === id) || CHAT_MODEL_OPTIONS.find((m) => m.id === DEFAULT_CHAT_MODEL_ID)!;
+}
+
 // ---- APIキーの複数登録 & フェイルオーバー共通処理 ----
 
 // "key1, key2,,key3" のようなカンマ区切り文字列をパースして配列にする。
@@ -127,15 +188,22 @@ async function callWithKeyFailover<T>(
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
-// ---- OpenRouter (AIメンション / AIチャンネル / AI検索) ----
-export async function callOpenRouter(messages: ChatMessage[], maxTokens = 500): Promise<string> {
+// ---- OpenRouter (AIメンション / AIチャンネル / AI検索 / AI Studioチャット) ----
+// modelsOverride を渡すと、環境変数由来の OPENROUTER_MODELS の代わりにそのモデル(群)を使う。
+// (例: AI Studioチャットでユーザーが選んだモデル1つだけを試したい場合)
+export async function callOpenRouter(
+  messages: ChatMessage[],
+  maxTokens = 500,
+  modelsOverride?: string[]
+): Promise<string> {
+  const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : OPENROUTER_MODELS;
   return callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
     get: () => openRouterCursor,
     set: (n) => (openRouterCursor = n),
   }, async (apiKey, keyIndex) => {
     let lastErr: unknown;
 
-    for (const model of OPENROUTER_MODELS) {
+    for (const model of models) {
       try {
         const res = await fetchWithTimeout(OPENROUTER_URL, {
           method: "POST",
@@ -164,7 +232,7 @@ export async function callOpenRouter(messages: ChatMessage[], maxTokens = 500): 
       } catch (err) {
         lastErr = err;
         const message = err instanceof Error ? err.message : String(err);
-        if (OPENROUTER_MODELS.length > 1) {
+        if (models.length > 1) {
           logger.error(`OpenRouter model failed (key ${keyIndex + 1}/${OPENROUTER_KEYS.length}, model ${model})`, {
             message,
             isRateLimit: /\b429\b/.test(message),

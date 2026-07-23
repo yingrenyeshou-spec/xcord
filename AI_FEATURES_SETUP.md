@@ -50,7 +50,8 @@ npm run db:seed
 | AIチャンネル | サーバー設定 → 「AI設定」タブで有効化・チャンネル選択・全発言自動応答 | OpenRouter / Gemini |
 | AI要約 | 投稿本文下の「AI要約」ボタン | Gemini |
 | 自動翻訳 | 投稿本文下の「翻訳」ボタン(翻訳表示⇄原文表示) | Gemini |
-| Xcord AI Studio | サイドバー「Xcord AI Studio」→ アイコン/バナー/背景テンプレート生成 | Pollinations AI |
+| Xcord AI Studio(画像生成) | サイドバー「Xcord AI Studio」→「画像生成」タブ → アイコン/バナー/背景テンプレート生成 | Pollinations AI |
+| Xcord AI Studio(AIチャット) | サイドバー「Xcord AI Studio」→「AIチャット」タブ → モデルを選んで会話(画像生成モードで画像もチャット内生成可) | OpenRouter(無料枠・モデル選択式) / Gemini |
 | AI検索 | 探索ページの「AI検索」トグル | OpenRouter + 簡易RAG(投稿全文検索) |
 
 ## 5. 既知の制約・今後の改善候補
