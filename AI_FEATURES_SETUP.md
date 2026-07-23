@@ -56,4 +56,4 @@ npm run db:seed
 ## 5. 既知の制約・今後の改善候補
 - チャンネルメッセージ(Discord風チャンネル)の自動翻訳には未対応(投稿のみ)。
 - AI検索は埋め込みベクトルではなく `contains` によるキーワード全文検索です(簡易RAG)。精度を上げる場合はベクトルDB導入を検討してください。
-- OpenRouter無料枠モデルはレート制限が発生しやすいため、`OPENROUTER_MODEL` で別モデルに切り替え可能です。
+- OpenRouter無料枠モデルはレート制限が発生しやすいため、`OPENROUTER_MODEL` で単一モデルを切り替えるか、`OPENROUTER_MODELS="modelA,modelB"` のように複数モデルを指定してモデル単位でもフェイルオーバーできます。

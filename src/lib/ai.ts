@@ -29,6 +29,7 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // (nvidia/nemotron-3.5-content-safety)、画像入力用(nemotron-nano-12b-v2-vl)は
 // 雑談チャットには不向きなので除外。
 const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "openai/gpt-oss-20b:free";
+const OPENROUTER_MODELS = parseList(process.env.OPENROUTER_MODELS || OPENROUTER_FREE_MODEL);
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_URL = (key: string) =>
@@ -43,13 +44,17 @@ export interface ChatMessage {
 
 // "key1, key2,,key3" のようなカンマ区切り文字列をパースして配列にする。
 // *_API_KEYS が空/未設定なら単一キーの環境変数(*_API_KEY)にフォールバックする。
-function parseApiKeys(multi: string | undefined, single: string | undefined): string[] {
-  const raw = multi && multi.trim() ? multi : single;
+function parseList(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function parseApiKeys(multi: string | undefined, single: string | undefined): string[] {
+  const raw = multi && multi.trim() ? multi : single;
+  return parseList(raw);
 }
 
 const OPENROUTER_KEYS = parseApiKeys(process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY);
@@ -90,7 +95,7 @@ async function callWithKeyFailover<T>(
   label: string,
   keys: string[],
   cursor: Cursor,
-  attempt: (apiKey: string) => Promise<T>
+  attempt: (apiKey: string, keyIndex: number) => Promise<T>
 ): Promise<T> {
   if (keys.length === 0) throw new Error(`${label} のAPIキーが設定されていません`);
 
@@ -101,7 +106,7 @@ async function callWithKeyFailover<T>(
     const idx = (start + i) % keys.length;
     const key = keys[idx];
     try {
-      const result = await attempt(key);
+      const result = await attempt(key, idx);
       // 次回はこのキーの次から開始する(負荷分散)
       cursor.set((idx + 1) % keys.length);
       return result;
@@ -127,31 +132,48 @@ export async function callOpenRouter(messages: ChatMessage[], maxTokens = 500): 
   return callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
     get: () => openRouterCursor,
     set: (n) => (openRouterCursor = n),
-  }, async (apiKey) => {
-    const res = await fetchWithTimeout(OPENROUTER_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.NEXTAUTH_URL || "https://xcord.app",
-        "X-Title": "Xcord AI",
-      },
-      body: JSON.stringify({
-        model: OPENROUTER_FREE_MODEL,
-        messages,
-        max_tokens: maxTokens,
-        temperature: 0.7,
-      }),
-    });
+  }, async (apiKey, keyIndex) => {
+    let lastErr: unknown;
 
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(`OpenRouter error ${res.status}: ${text.slice(0, 300)}`);
+    for (const model of OPENROUTER_MODELS) {
+      try {
+        const res = await fetchWithTimeout(OPENROUTER_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": process.env.NEXTAUTH_URL || "https://xcord.app",
+            "X-Title": "Xcord AI",
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            max_tokens: maxTokens,
+            temperature: 0.7,
+          }),
+        });
+
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(`OpenRouter error ${res.status} (${model}): ${text.slice(0, 300)}`);
+        }
+        const data = await res.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (!content) throw new Error(`OpenRouterから応答が得られませんでした (${model})`);
+        return String(content).trim();
+      } catch (err) {
+        lastErr = err;
+        const message = err instanceof Error ? err.message : String(err);
+        if (OPENROUTER_MODELS.length > 1) {
+          logger.error(`OpenRouter model failed (key ${keyIndex + 1}/${OPENROUTER_KEYS.length}, model ${model})`, {
+            message,
+            isRateLimit: /\b429\b/.test(message),
+          });
+        }
+      }
     }
-    const data = await res.json();
-    const content = data?.choices?.[0]?.message?.content;
-    if (!content) throw new Error("OpenRouterから応答が得られませんでした");
-    return String(content).trim();
+
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   });
 }
 
