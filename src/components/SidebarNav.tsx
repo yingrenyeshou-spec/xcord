@@ -18,7 +18,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher, { refreshInterval: 30000 });
   const { data: notifs } = useSWR("/api/notifications", fetcher, { refreshInterval: 15000 });
   const { data: servers } = useSWR(session?.user ? "/api/servers" : null, fetcher, { refreshInterval: 30000 });
-  const unread = notifs?.filter((n: any) => !n.read && (n._kind !== undefined || n.type !== "comment")).length || 0;
+  const unread = notifs?.filter((n: any) => !n.read && n.type !== "comment").length || 0;
   const replyGroups = notifs?.filter((n: any) => n._kind === "reply-group" && !n.read) || [];
   const replyUnreadTotal = replyGroups.reduce((a: number, g: any) => a + (g.count || 1), 0);
 

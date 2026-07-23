@@ -223,7 +223,7 @@ export async function buildAiChannelExtraContext(params: {
     `会話場所: ${current.channel.server.name} / #${current.channel.name}`,
     `今回の呼び出し: ${current.user.displayName} (@${current.user.username}) uid=${current.user.id}`,
     current.replyTo
-      ? `返信先: ${current.replyTo.user.displayName} (@${current.replyTo.user.username}) uid=${current.replyTo.user.id} / ${truncate(current.replyTo.content, 220)}`
+      ? `返信先:\n  投稿者: ${current.replyTo.user.displayName} (@${current.replyTo.user.username}) uid=${current.replyTo.user.id}\n  本文: ${truncate(current.replyTo.content, 220) || "(本文なし)"}`
       : "返信先: なし",
     participantLines.length ? `参加者:\n- ${participantLines.join("\n- ")}` : "",
     profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
@@ -340,10 +340,10 @@ export async function buildAiPostExtraContext(params: {
   return [
     `スレッド呼び出し元: ${current.author.displayName} (@${current.author.username}) uid=${current.author.id}`,
     current.parent
-      ? `親投稿: ${current.parent.author.displayName} (@${current.parent.author.username}) uid=${current.parent.author.id} / ${truncate(current.parent.content, 220)}`
+      ? `親投稿:\n  投稿者: ${current.parent.author.displayName} (@${current.parent.author.username}) uid=${current.parent.author.id}\n  本文: ${truncate(current.parent.content, 220) || "(本文なし)"}`
       : "親投稿: なし",
     current.quotePost
-      ? `引用元投稿(引用リポストされている元ネタ): ${current.quotePost.author.displayName} (@${current.quotePost.author.username}) uid=${current.quotePost.author.id} / ${truncate(current.quotePost.content, 220)}${current.quotePost.images?.length ? ` (画像${current.quotePost.images.length}枚。詳細は下の「関連画像の読み取り」を参照)` : ""}`
+      ? `引用元投稿(引用リポストされている元ネタ):\n  投稿者: ${current.quotePost.author.displayName} (@${current.quotePost.author.username}) uid=${current.quotePost.author.id}\n  本文: ${truncate(current.quotePost.content, 220) || "(本文なし)"}${current.quotePost.images?.length ? ` (画像${current.quotePost.images.length}枚。詳細は下の「関連画像の読み取り」を参照)` : ""}`
       : "",
     participantLines.length ? `関係ユーザー:\n- ${participantLines.join("\n- ")}` : "",
     profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
