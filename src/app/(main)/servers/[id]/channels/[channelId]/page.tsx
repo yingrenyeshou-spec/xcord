@@ -1415,7 +1415,7 @@ function TextChannelPanel({
                   </div>
                 ) : (
                   <div className="message-content break-words pr-12">
-                    <MentionText content={m.content} />
+                    <MentionText content={m.content} allowSpecialMentions />
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={220} />
@@ -1502,6 +1502,7 @@ function TextChannelPanel({
             value={text}
             onChange={handleTextChange}
             onSubmit={send}
+            allowSpecialMentions
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={20} />
@@ -2047,7 +2048,7 @@ function VoiceChatSidebar({
                   </div>
                 ) : (
                   <div className="message-content break-words text-sm pr-8">
-                    <MentionText content={m.content} />
+                    <MentionText content={m.content} allowSpecialMentions />
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={180} />
@@ -2133,6 +2134,7 @@ function VoiceChatSidebar({
             value={text}
             onChange={handleTextChange}
             onSubmit={send}
+            allowSpecialMentions
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={18} />

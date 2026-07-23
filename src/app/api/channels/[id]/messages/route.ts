@@ -110,7 +110,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
 
   const contextLabel = `${msg.channel.server.name} ・ #${msg.channel.name}`;
   const preview = content.slice(0, 80);
-  const mentioned = extractMentions(content);
+  const mentioned = extractMentions(content, { specialMentionsEnabled: true });
   let mentionedTargets: { id: string }[] = [];
   if (mentioned.length > 0) {
     const users = await prisma.user.findMany({ where: { username: { in: mentioned } }, select: { id: true } });

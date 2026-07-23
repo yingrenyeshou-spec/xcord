@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import useSWR from "swr";
-import { tokenizeContent, parseInviteCode, parsePostId, SPECIAL_MENTIONS, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
+import { tokenizeContent, parseInviteCode, parsePostId, isSpecialMention, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
 import ServerInviteEmbed from "./ServerInviteEmbed";
 import PostEmbed from "./PostEmbed";
 import LinkChip from "./LinkChip";
@@ -9,9 +9,14 @@ import HtmlSnippetCard from "./HtmlSnippetCard";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
-export default function MentionText({ content }: { content: string }) {
+export default function MentionText({
+  content,
+  allowSpecialMentions = false,
+}: {
+  content: string;
+  allowSpecialMentions?: boolean;
+}) {
   const tokens = tokenizeContent(content);
-  // カスタム絵文字(:name:)表示用に、自分が参加している全サーバーの絵文字をまとめて取得(SWRでキャッシュ共有)
   const { data: emojis } = useSWR(
     tokens.some((t) => t.type === "emoji") ? "/api/emojis" : null,
     fetcher
@@ -20,17 +25,13 @@ export default function MentionText({ content }: { content: string }) {
     (emojis || []).map((e: any) => [e.name, { url: e.imageUrl, serverName: e.server?.name }])
   );
 
-  // 最初のURLだけ、下に埋め込みカードを表示する
-  // (投稿リンクは投稿カード、招待リンクはサーバーカード、それ以外は簡易リンクカード)
   const firstUrl = tokens.find((t) => t.type === "url")?.value as string | undefined;
   const firstPostId = firstUrl ? parsePostId(firstUrl) : null;
   const inviteCode = firstUrl && !firstPostId ? parseInviteCode(firstUrl) : null;
 
-  // Discordと同様、メッセージが絵文字(最大27個)だけで構成されている場合は大きく表示する
   const { isEmojiOnly, count: emojiCount } = analyzeEmojiOnlyContent(content);
   const isJumbo = isEmojiOnly && emojiCount <= 27;
 
-  // 投稿内容がHTMLコードらしい場合、プレビュー/ダウンロードできるカードを本文の下に表示する
   const isHtml = looksLikeHtmlSnippet(content);
 
   return (
@@ -38,9 +39,7 @@ export default function MentionText({ content }: { content: string }) {
       <span className={isJumbo ? "whitespace-pre-wrap break-words text-[2.75rem] leading-[1.15]" : "whitespace-pre-wrap break-words"}>
         {tokens.map((t, i) => {
           if (t.type === "mention") {
-            // @everyone / @here は実ユーザーが居ない特殊メンションなので、プロフィールページや、
-            // プロフィールを取りに行くAPIを発火させない。HTMLとしてもただのテキストとして描画する。
-            if (SPECIAL_MENTIONS.has(t.value.toLowerCase())) {
+            if (allowSpecialMentions && isSpecialMention(t.value)) {
               return (
                 <span
                   key={i}
@@ -68,8 +67,6 @@ export default function MentionText({ content }: { content: string }) {
             );
           }
           if (t.type === "url") {
-            // このアプリの投稿リンクは新規タブへ飛ばさず、その場でクライアントサイド遷移する
-            // (サーバー/DMに貼られたリンクからすぐ投稿を開けるようにするため)
             const pid = parsePostId(t.value);
             if (pid) {
               return (

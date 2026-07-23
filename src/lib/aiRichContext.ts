@@ -1,0 +1,321 @@
+import { prisma } from "./prisma";
+import { callGeminiParts, safeAiCall } from "./ai";
+import { extractMentions } from "./mentions";
+
+const URL_RE = /https?:\/\/[^\s<>"']+/gi;
+const MAX_URLS = 2;
+const MAX_IMAGE_DESCRIPTIONS = 2;
+const MAX_PROFILE_LOOKUPS = 3;
+
+function unique<T>(items: T[]): T[] {
+  return Array.from(new Set(items));
+}
+
+function truncate(text: string, max = 500): string {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractUrls(text: string): string[] {
+  return unique((text.match(URL_RE) || []).map((url) => url.replace(/[.,;:!?)\]}'"]+$/, "")));
+}
+
+async function fetchUrlContext(url: string): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, {
+      method: "GET",
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; XcordAI/1.0)",
+        Accept: "text/html, text/plain;q=0.9, application/xhtml+xml;q=0.8",
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return `- ${url}: 読み込み失敗 (${res.status})`;
+
+    const type = (res.headers.get("content-type") || "").toLowerCase();
+    if (!(type.includes("text/html") || type.includes("text/plain") || type.includes("application/xhtml+xml"))) {
+      return `- ${url}: テキストとして読めない形式 (${type || "unknown"})`;
+    }
+
+    const raw = await res.text();
+    const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = truncate(stripHtml(titleMatch?.[1] || ""), 120);
+    const body = truncate(stripHtml(raw), 1200);
+    return `- ${url}\n  title: ${title || "(なし)"}\n  excerpt: ${body || "(本文なし)"}`;
+  } catch (err) {
+    return `- ${url}: 読み込み失敗 (${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
+async function describeImageUrl(url: string): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; XcordAI/1.0)" },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return `- ${url}: 画像取得失敗 (${res.status})`;
+
+    const mime = (res.headers.get("content-type") || "").toLowerCase();
+    if (!mime.startsWith("image/")) return null;
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 4_000_000) return `- ${url}: 画像サイズが大きすぎるため解析を省略`;
+
+    const answer = await safeAiCall("describeImageUrl", () =>
+      callGeminiParts(
+        [
+          { text: "この画像に書かれている文字、誰が写っているか、何を示している画像かを日本語で2〜4行で要約して。読める文字はできるだけ拾い、読めない部分は推測しないこと。" },
+          { inline_data: { mime_type: mime || "image/jpeg", data: buf.toString("base64") } },
+        ],
+        300
+      )
+    );
+    if (!answer) return `- ${url}: 画像解析に失敗`;
+    return `- ${url}\n  ${truncate(answer, 500)}`;
+  } catch (err) {
+    return `- ${url}: 画像解析失敗 (${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
+async function buildUserProfileSummary(userId: string, full = false): Promise<string | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      username: true,
+      displayName: true,
+      bio: true,
+      avatarUrl: true,
+      avatarDecoration: true,
+      badges: true,
+      isVerified: true,
+      isAdmin: true,
+      isPrivate: true,
+      posts: {
+        orderBy: { createdAt: "desc" },
+        take: full ? 12 : 3,
+        select: { id: true, content: true, createdAt: true, images: true, visibility: true },
+      },
+    },
+  });
+  if (!user) return null;
+
+  const posts = user.posts.map((post, idx) => {
+    const imageNote = post.images?.length ? ` / 画像${post.images.length}枚` : "";
+    return `${idx + 1}. [${post.visibility}] ${truncate(post.content, full ? 220 : 120)}${imageNote}`;
+  });
+
+  return [
+    `- ${user.displayName} (@${user.username})`,
+    `  uid: ${user.id}`,
+    `  bio: ${truncate(user.bio || "", 220) || "(なし)"}`,
+    `  avatar: ${user.avatarUrl || "(なし)"}`,
+    `  avatarDecoration: ${user.avatarDecoration || "(なし)"}`,
+    `  badges: ${user.badges?.length ? user.badges.join(", ") : "(なし)"}`,
+    `  flags: ${[user.isPrivate ? "private" : null, user.isVerified ? "verified" : null, user.isAdmin ? "admin" : null].filter(Boolean).join(", ") || "(なし)"}`,
+    `  recentPosts: ${posts.length ? "\n    " + posts.join("\n    ") : "(なし)"}`,
+  ].join("\n");
+}
+
+function shouldFullAnalyze(text: string): boolean {
+  return /自分を解析|私を解析|俺を解析|ぼくを解析|僕を解析|プロフ見て|プロフィール見て|analyze me/i.test(text);
+}
+
+export async function buildAiChannelExtraContext(params: {
+  serverId: string;
+  channelId: string;
+  messageId: string;
+  requesterUserId: string;
+}): Promise<string> {
+  const current = await prisma.channelMessage.findUnique({
+    where: { id: params.messageId },
+    select: {
+      id: true,
+      content: true,
+      images: true,
+      createdAt: true,
+      userId: true,
+      user: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          bio: true,
+          avatarUrl: true,
+          avatarDecoration: true,
+          badges: true,
+          isVerified: true,
+          isAdmin: true,
+          isPrivate: true,
+        },
+      },
+      channel: { select: { name: true, server: { select: { name: true } } } },
+      replyTo: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          userId: true,
+          user: { select: { id: true, username: true, displayName: true, bio: true, avatarUrl: true } },
+        },
+      },
+    },
+  });
+  if (!current) return "";
+
+  const history = await prisma.channelMessage.findMany({
+    where: { channelId: params.channelId },
+    orderBy: { createdAt: "desc" },
+    take: 12,
+    select: {
+      id: true,
+      content: true,
+      images: true,
+      createdAt: true,
+      userId: true,
+      user: { select: { id: true, username: true, displayName: true } },
+    },
+  });
+
+  const fullAnalyze = shouldFullAnalyze(current.content);
+  const participantLines = unique(history.reverse().map((m) => `${m.user.displayName} (@${m.user.username}) uid=${m.userId}`));
+  const relatedUserIds = unique([
+    current.userId,
+    current.replyTo?.userId,
+    ...((await prisma.user.findMany({
+      where: {
+        username: {
+          in: extractMentions(current.content, { specialMentionsEnabled: true }).slice(0, MAX_PROFILE_LOOKUPS),
+        },
+      },
+      select: { id: true },
+    })).map((u) => u.id)),
+  ].filter(Boolean) as string[]).slice(0, MAX_PROFILE_LOOKUPS);
+
+  const [profileBlocks, urlBlocks, imageBlocks] = await Promise.all([
+    Promise.all(relatedUserIds.map((id) => buildUserProfileSummary(id, fullAnalyze))).then((items) => items.filter(Boolean) as string[]),
+    Promise.all(extractUrls(`${current.content}\n${current.replyTo?.content || ""}`).slice(0, MAX_URLS).map(fetchUrlContext)),
+    Promise.all(unique([...(current.images || []), ...((current.replyTo?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeImageUrl)),
+  ]);
+
+  return [
+    `会話場所: ${current.channel.server.name} / #${current.channel.name}`,
+    `今回の呼び出し: ${current.user.displayName} (@${current.user.username}) uid=${current.user.id}`,
+    current.replyTo
+      ? `返信先: ${current.replyTo.user.displayName} (@${current.replyTo.user.username}) uid=${current.replyTo.user.id} / ${truncate(current.replyTo.content, 220)}`
+      : "返信先: なし",
+    participantLines.length ? `参加者:\n- ${participantLines.join("\n- ")}` : "",
+    profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
+    urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
+    imageBlocks.filter(Boolean).length ? `関連画像の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+export async function buildAiPostExtraContext(params: {
+  postId: string;
+  requesterUserId?: string | null;
+}): Promise<string> {
+  const current = await prisma.post.findUnique({
+    where: { id: params.postId },
+    select: {
+      id: true,
+      content: true,
+      images: true,
+      createdAt: true,
+      authorId: true,
+      author: {
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          bio: true,
+          avatarUrl: true,
+          avatarDecoration: true,
+          badges: true,
+          isVerified: true,
+          isAdmin: true,
+          isPrivate: true,
+        },
+      },
+      parent: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          authorId: true,
+          author: { select: { id: true, username: true, displayName: true, bio: true, avatarUrl: true } },
+        },
+      },
+    },
+  });
+  if (!current) return "";
+
+  const fullAnalyze = shouldFullAnalyze(current.content);
+
+  const chain = await prisma.post.findMany({
+    where: { OR: [{ id: current.id }, { parentId: current.id }, ...(current.parent ? [{ id: current.parent.id }] : [])] },
+    orderBy: { createdAt: "asc" },
+    take: 12,
+    select: {
+      id: true,
+      content: true,
+      authorId: true,
+      images: true,
+      createdAt: true,
+      author: { select: { id: true, username: true, displayName: true } },
+    },
+  });
+
+  const relatedUserIds = unique([
+    current.authorId,
+    current.parent?.authorId,
+    ...((await prisma.user.findMany({
+      where: {
+        username: {
+          in: extractMentions(current.content).slice(0, MAX_PROFILE_LOOKUPS),
+        },
+      },
+      select: { id: true },
+    })).map((u) => u.id)),
+  ].filter(Boolean) as string[]).slice(0, MAX_PROFILE_LOOKUPS);
+
+  const [profileBlocks, urlBlocks, imageBlocks] = await Promise.all([
+    Promise.all(relatedUserIds.map((id) => buildUserProfileSummary(id, fullAnalyze))).then((items) => items.filter(Boolean) as string[]),
+    Promise.all(extractUrls(`${current.content}\n${current.parent?.content || ""}`).slice(0, MAX_URLS).map(fetchUrlContext)),
+    Promise.all(unique([...(current.images || []), ...((current.parent?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeImageUrl)),
+  ]);
+
+  const participantLines = unique(chain.map((p) => `${p.author.displayName} (@${p.author.username}) uid=${p.authorId}`));
+
+  return [
+    `スレッド呼び出し元: ${current.author.displayName} (@${current.author.username}) uid=${current.author.id}`,
+    current.parent
+      ? `親投稿: ${current.parent.author.displayName} (@${current.parent.author.username}) uid=${current.parent.author.id} / ${truncate(current.parent.content, 220)}`
+      : "親投稿: なし",
+    participantLines.length ? `関係ユーザー:\n- ${participantLines.join("\n- ")}` : "",
+    profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
+    urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
+    imageBlocks.filter(Boolean).length ? `関連画像の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
+  ].filter(Boolean).join("\n\n");
+}

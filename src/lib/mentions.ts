@@ -1,12 +1,21 @@
-// @everyone や @here のような特殊メンション(実ユーザーではないので通知対象のユーザー検索から除外する)
+// @everyone / @here のような特殊メンションは、Discord風のサーバー文脈でのみ
+// 「全員/オンライン参加者向けの通知」として扱う。DM/グループ/投稿では通常の
+// @username として扱いたいので、パーサは呼び出し側から明示的に切り替えられる設計にする。
 export const SPECIAL_MENTIONS = new Set(["everyone", "here"]);
 
-// @username 形式のメンションを抽出するユーティリティ
-export function extractMentions(content: string): string[] {
+export function isSpecialMention(username: string): boolean {
+  return SPECIAL_MENTIONS.has(String(username || "").toLowerCase());
+}
+
+export function extractMentions(
+  content: string,
+  options?: { specialMentionsEnabled?: boolean }
+): string[] {
+  const specialMentionsEnabled = !!options?.specialMentionsEnabled;
   const matches = content.match(/@([a-zA-Z0-9_]{3,20})/g) || [];
   const usernames = matches
     .map((m) => m.slice(1).toLowerCase())
-    .filter((name) => !SPECIAL_MENTIONS.has(name));
+    .filter((name) => !(specialMentionsEnabled && SPECIAL_MENTIONS.has(name)));
   return Array.from(new Set(usernames));
 }
 
@@ -75,7 +84,6 @@ export function analyzeEmojiOnlyContent(content: string): { isEmojiOnly: boolean
   let match: RegExpExecArray | null;
 
   while ((match = re.exec(trimmed))) {
-    // 絵文字と絵文字の間に空白以外の文字があれば「絵文字だけのメッセージ」ではない
     if (trimmed.slice(lastIndex, match.index).trim() !== "") return { isEmojiOnly: false, count: 0 };
     count++;
     lastIndex = match.index + match[0].length;
@@ -85,12 +93,6 @@ export function analyzeEmojiOnlyContent(content: string): { isEmojiOnly: boolean
   return { isEmojiOnly: true, count };
 }
 
-// 投稿本文がHTMLコードの断片らしいかどうかを判定する。
-// 「らしさ」の判定基準:
-//  - <html>/<!DOCTYPE>のような文書全体を示すタグがあれば即HTML扱い
-//  - それ以外は、開始/終了タグや自己終了タグを複数(2個以上)含み、
-//    かつ全体に占めるタグ文字の割合がある程度高い場合にHTMLとみなす
-//    (「<b>これ好き</b>」のような一言だけの装飾はプレビュー不要なので除外)
 const HTML_DOC_MARKER_RE = /<!doctype html|<html[\s>]|<head[\s>]|<body[\s>]/i;
 const HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g;
 
@@ -104,14 +106,9 @@ export function looksLikeHtmlSnippet(content: string): boolean {
   if (tags.length < 2) return false;
 
   const tagCharCount = tags.reduce((sum, t) => sum + t.length, 0);
-  // タグ以外にもある程度長い普通の文章が続くだけの投稿(リンクや強調程度)は除外し、
-  // タグらしい記述がメッセージの主要な部分を占めている場合のみHTMLとみなす
   return tagCharCount / trimmed.length >= 0.3;
 }
 
-// URL がこのアプリのサーバー招待リンクかどうかを判定し、コードを取り出す。
-// 従来の /invite/{code} 形式に加え、discord.gg 風の短縮リンク /{code} にも対応。
-// (文字種・長さはバニティコードの設定ルール = 英数字とハイフンで3〜32文字に合わせている)
 import { isReservedTopLevelPath } from "./reserved-paths";
 
 const CODE_PATTERN = "[a-zA-Z0-9-]{3,32}";
@@ -135,9 +132,6 @@ export function parseInviteCode(url: string): string | null {
   }
 }
 
-// URL がこのアプリの投稿詳細ページ (/post/{id}) を指しているかどうかを判定し、投稿IDを取り出す。
-// DMやサーバーのチャンネルに貼られた投稿リンクを、埋め込みカード表示 & 同一タブでの
-// クライアントサイド遷移(すぐに投稿へ飛べる)に使う。
 const POST_PATH_RE = /^\/post\/([a-zA-Z0-9_-]+)$/;
 
 export function parsePostId(url: string): string | null {

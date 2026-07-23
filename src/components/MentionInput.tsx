@@ -33,6 +33,7 @@ type MentionInputProps = {
   className?: string;
   autoFocus?: boolean;
   onSubmit?: () => void;
+  allowSpecialMentions?: boolean;
 };
 
 const emojiFetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -108,6 +109,7 @@ export default function MentionInput({
   className,
   autoFocus,
   onSubmit,
+  allowSpecialMentions = false,
 }: MentionInputProps) {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -213,9 +215,11 @@ export default function MentionInput({
         // 念のため: 検索 API が @everyone / @here を実ユーザーとして返してきた場合でも、
         // サーバー側でプロフィールを開こうとしてエラーになるのを防ぐため、ここで除外する。
         const lower = (s: string) => s.toLowerCase();
-        const safe = (Array.isArray(data) ? data : []).filter(
-          (u: any) => !["everyone", "here"].includes(lower(u?.username))
-        );
+        const safe = allowSpecialMentions
+          ? (Array.isArray(data) ? data : []).filter(
+              (u: any) => !["everyone", "here"].includes(lower(u?.username))
+            )
+          : (Array.isArray(data) ? data : []);
         setResults(safe.slice(0, 6));
       } catch (error) {
         if (!(error instanceof DOMException && error.name === "AbortError")) {
@@ -243,10 +247,10 @@ export default function MentionInput({
   // @ を打った瞬間に候補の先頭に並べておく。query が空のうちも両方表示する。
   // ユーザーが更に文字を入力した場合(username.startsWith)で前方一致に絞り込む。
   const specialResults = useMemo<Suggestion[]>(() => {
-    if (mode !== "mention" || query === null) return [];
+    if (!allowSpecialMentions || mode !== "mention" || query === null) return [];
     const q = query.toLowerCase();
     return SPECIAL_SUGGESTIONS.filter((s) => s.username.startsWith(q));
-  }, [mode, query]);
+  }, [allowSpecialMentions, mode, query]);
 
   // /コマンド 候補: ローカルの一覧を前方一致フィルタするだけ
   const commandResults = useMemo(() => {

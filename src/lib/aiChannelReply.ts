@@ -1,6 +1,4 @@
 // 「AIチャンネル」機能: Discord風チャンネル側のフック。
-// channels/[id]/messages/route.ts の POST から呼ばれる。
-// サーバー設定(Server.aiEnabled / aiChannelId / aiAutoReplyAll)に応じて、
 // 指定チャンネルでの全発言 or @Xcordメンション時にAIが自動返信する。
 
 import { prisma } from "./prisma";
@@ -8,6 +6,7 @@ import { getAiUser, isAiMentioned, stripAiMention } from "./aiBot";
 import { generateAiReply, type ContextTurn } from "./aiReply";
 import { safeAiCall, type AiProvider } from "./ai";
 import { pushAiChannelMessage } from "./realtimeNotify";
+import { buildAiChannelExtraContext } from "./aiRichContext";
 
 const MAX_HISTORY = 10;
 
@@ -27,20 +26,35 @@ export async function maybeGenerateAiChannelReply(params: {
 
   const aiUser = await safeAiCall("getAiUser", () => getAiUser());
   if (!aiUser) return;
-  if (params.message.userId === aiUser.id) return; // AI自身の発言には反応しない
+  if (params.message.userId === aiUser.id) return;
 
   const history = await prisma.channelMessage.findMany({
     where: { channelId: params.channelId },
     orderBy: { createdAt: "desc" },
     take: MAX_HISTORY,
-    select: { content: true, userId: true, user: { select: { displayName: true } } },
+    select: {
+      content: true,
+      userId: true,
+      user: { select: { id: true, username: true, displayName: true } },
+    },
   });
-  const turns: ContextTurn[] = history
-    .reverse()
-    .map((m) => ({ authorName: m.user.displayName, content: stripAiMention(m.content), isAi: m.userId === aiUser.id }));
+  const turns: ContextTurn[] = history.reverse().map((m) => ({
+    authorName: `${m.user.displayName} (@${m.user.username}) uid=${m.user.id}`,
+    content: stripAiMention(m.content),
+    isAi: m.userId === aiUser.id,
+  }));
 
   const provider = (server.aiProvider as AiProvider) === "gemini" ? "gemini" : "openrouter";
-  const replyText = await safeAiCall("generateAiReply(channel)", () => generateAiReply(turns, provider));
+  const extraContext = (await safeAiCall("buildAiChannelExtraContext", () =>
+    buildAiChannelExtraContext({
+      serverId: params.serverId,
+      channelId: params.channelId,
+      messageId: params.message.id,
+      requesterUserId: params.message.userId,
+    })
+  )) || "";
+
+  const replyText = await safeAiCall("generateAiReply(channel)", () => generateAiReply(turns, provider, extraContext));
   if (!replyText) return;
 
   const created = await prisma.channelMessage.create({

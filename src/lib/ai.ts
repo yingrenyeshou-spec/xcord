@@ -156,7 +156,7 @@ export async function callOpenRouter(messages: ChatMessage[], maxTokens = 500): 
 }
 
 // ---- Gemini (AI要約 / AI翻訳) ----
-export async function callGemini(prompt: string, maxTokens = 500): Promise<string> {
+export async function callGeminiParts(parts: any[], maxTokens = 500): Promise<string> {
   return callWithKeyFailover("Gemini", GEMINI_KEYS, {
     get: () => geminiCursor,
     set: (n) => (geminiCursor = n),
@@ -165,7 +165,7 @@ export async function callGemini(prompt: string, maxTokens = 500): Promise<strin
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        contents: [{ parts }],
         generationConfig: { maxOutputTokens: maxTokens, temperature: 0.4 },
       }),
     });
@@ -179,6 +179,10 @@ export async function callGemini(prompt: string, maxTokens = 500): Promise<strin
     if (!content) throw new Error("Geminiから応答が得られませんでした");
     return String(content).trim();
   });
+}
+
+export async function callGemini(prompt: string, maxTokens = 500): Promise<string> {
+  return callGeminiParts([{ text: prompt }], maxTokens);
 }
 
 // ---- Pollinations AI (画像生成: AI Studio) ----
