@@ -103,6 +103,29 @@ export const AGENT_TOOLS: ToolDef[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "xcord_user_posts",
+      description:
+        "指定した@ユーザー名(例: @taro123 → username は taro123)のXcord投稿を、そのユーザーの本文つきで一覧取得する" +
+        "(いいね・リポスト・返信数は参考情報として添えられる)。閲覧権限のある投稿のみ返す。" +
+        "ユーザーの質問文に「@ユーザー名」のメンションが含まれていて、そのユーザーの投稿について聞かれている場合" +
+        "(例:「@taro123 の投稿で一番面白いのは?」「@taro123 は最近何を投稿してる?」)は、" +
+        "xcord_search_posts や fetch_url ではなく必ずこのツールを使う" +
+        "(プロフィールページのURLをそのまま fetch_url しても投稿本文は取得できないため無意味)。",
+      parameters: {
+        type: "object",
+        properties: {
+          username: {
+            type: "string",
+            description: "@を除いたユーザー名(例: 「@taro123の投稿を教えて」なら taro123)",
+          },
+        },
+        required: ["username"],
+      },
+    },
+  },
 ];
 
 export interface ToolContext {
@@ -468,6 +491,69 @@ async function toolXcordRecentPosts(ctx: ToolContext): Promise<string> {
     .join("\n");
 }
 
+// ---- xcord_user_posts: @メンションで指定された特定ユーザーの投稿を取得 ----
+async function toolXcordUserPosts(username: string, ctx: ToolContext): Promise<string> {
+  const raw = String(username || "").trim();
+  const clean = raw.replace(/^@/, "").trim();
+  if (!clean) return "ユーザー名が空です";
+
+  const user = await prisma.user.findFirst({
+    where: { username: { equals: clean, mode: "insensitive" as const } },
+    select: { id: true, username: true, displayName: true, isPrivate: true },
+  });
+
+  if (!user) return `@${clean} というユーザーは見つかりませんでした。ユーザー名のスペルを確認してください。`;
+
+  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    getFollowingIds(ctx.userId),
+    getCloseFriendOwnerIds(ctx.userId),
+  ]);
+
+  if (user.isPrivate && !ctx.isAdmin && user.id !== ctx.userId && !followingIds.has(user.id)) {
+    return `@${user.username} は鍵アカウント(非公開)のため、投稿を閲覧する権限がありません。`;
+  }
+
+  const candidates = await prisma.post.findMany({
+    where: { authorId: user.id, parentId: null },
+    orderBy: { createdAt: "desc" },
+    take: 30,
+    select: {
+      id: true,
+      content: true,
+      authorId: true,
+      visibility: true,
+      createdAt: true,
+      _count: { select: { likes: true, reposts: true, replies: true } },
+    },
+  });
+
+  const visible = candidates
+    .filter((p) =>
+      ctx.isAdmin ||
+      canViewPost({
+        meId: ctx.userId,
+        isAdmin: !!ctx.isAdmin,
+        authorId: p.authorId,
+        visibility: p.visibility,
+        followingIds,
+        closeFriendOwnerIds,
+      })
+    )
+    .slice(0, 20);
+
+  if (visible.length === 0) return `@${user.username} の閲覧できる投稿は見つかりませんでした。`;
+
+  return (
+    `@${user.username}(${user.displayName})の投稿一覧:\n` +
+    visible
+      .map(
+        (p, i) =>
+          `[${i + 1}] (/post/${p.id}) (参考: いいね${p._count.likes}・リポスト${p._count.reposts}・返信${p._count.replies}): ${p.content.slice(0, 400)}`
+      )
+      .join("\n")
+  );
+}
+
 export async function executeTool(name: string, argsJson: string, ctx: ToolContext): Promise<string> {
   let args: any = {};
   try {
@@ -488,6 +574,8 @@ export async function executeTool(name: string, argsJson: string, ctx: ToolConte
         return await toolXcordSearchPosts(args.query, ctx);
       case "xcord_recent_posts":
         return await toolXcordRecentPosts(ctx);
+      case "xcord_user_posts":
+        return await toolXcordUserPosts(args.username, ctx);
       default:
         return `未知のツールです: ${name}`;
     }
