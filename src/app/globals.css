@@ -1370,6 +1370,10 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
   font-size: 15px;
   line-height: 20px;
 }
+.chat-composer textarea.chat-composer-input {
+  resize: none;
+  max-height: 112px;
+}
 .chat-composer .chat-composer-input:focus { outline: none; }
 .chat-composer-icon-btn {
   width: 34px; height: 34px;
