@@ -1,14 +1,13 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Send, Image as ImageIcon, Sparkles, Trash2, MessageSquare, Check } from "lucide-react";
+import { Loader2, Send, Image as ImageIcon, Sparkles, Trash2, MessageSquare, Check, Download, FileArchive, Copy } from "lucide-react";
 
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
+// 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
 const MODEL_OPTIONS = [
-  { id: "auto", label: "おまかせ(自動選択)", hint: "無料モデルから自動選択" },
-  { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速" },
-  { id: "gpt-oss-120b", label: "GPT-OSS 120B", hint: "高性能・やや低速" },
-  { id: "deepseek-v3", label: "DeepSeek V3.1", hint: "推論・長文が得意" },
-  { id: "llama-3.3-70b", label: "Llama 3.3 70B", hint: "バランス型" },
+  { id: "auto", label: "おまかせ(自動選択)", hint: "gpt-oss-20b / gemma-4-31bから自動選択" },
+  { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK" },
+  { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK" },
   { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル" },
 ];
 
@@ -24,7 +23,137 @@ interface ChatMsg {
   error?: boolean;
 }
 
+interface CodeFile {
+  lang: string;
+  filename: string | null;
+  code: string;
+}
+
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+// ```lang:path/to/file.ext\n...\n``` 形式(pathは省略可)のコードブロックを抽出する。
+// テキストと交互に並ぶ配列を返す。
+function parseContent(content: string): ({ type: "text"; text: string } | { type: "code"; file: CodeFile })[] {
+  const parts: ({ type: "text"; text: string } | { type: "code"; file: CodeFile })[] = [];
+  const re = /```([a-zA-Z0-9_+-]*)(?::([^\n`]+))?\n([\s\S]*?)```/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(content)) !== null) {
+    if (match.index > lastIndex) {
+      const text = content.slice(lastIndex, match.index);
+      if (text.trim()) parts.push({ type: "text", text });
+    }
+    parts.push({
+      type: "code",
+      file: { lang: match[1] || "", filename: match[2]?.trim() || null, code: match[3].replace(/\n$/, "") },
+    });
+    lastIndex = re.lastIndex;
+  }
+  if (lastIndex < content.length) {
+    const text = content.slice(lastIndex);
+    if (text.trim()) parts.push({ type: "text", text });
+  }
+  if (parts.length === 0 && content.trim()) parts.push({ type: "text", text: content });
+  return parts;
+}
+
+function extFromLang(lang: string): string {
+  const map: Record<string, string> = {
+    ts: "ts", tsx: "tsx", js: "js", jsx: "jsx", json: "json", py: "py", python: "py",
+    html: "html", css: "css", sh: "sh", bash: "sh", yaml: "yaml", yml: "yaml", md: "md",
+    java: "java", go: "go", rs: "rs", c: "c", cpp: "cpp", rb: "rb", php: "php", sql: "sql",
+  };
+  return map[lang.toLowerCase()] || "txt";
+}
+
+function downloadBlob(filename: string, content: string, mime = "text/plain") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function downloadZip(files: CodeFile[]) {
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+  files.forEach((f, i) => {
+    const name = f.filename || `file${i + 1}.${extFromLang(f.lang)}`;
+    zip.file(name, f.code);
+  });
+  const blob = await zip.generateAsync({ type: "blob" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "xcord-ai-code.zip";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function CodeBlock({ file }: { file: CodeFile }) {
+  const [copied, setCopied] = useState(false);
+  const name = file.filename || `無題.${extFromLang(file.lang)}`;
+  return (
+    <div className="rounded-lg overflow-hidden border border-app bg-primary/40 my-1.5">
+      <div className="flex items-center justify-between px-2.5 py-1.5 bg-tertiary text-xs text-muted">
+        <span className="truncate">{name}</span>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            className="p-1 rounded hover:text-primary"
+            title="コピー"
+            onClick={async () => {
+              await navigator.clipboard.writeText(file.code);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            }}
+          >
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+          <button
+            className="p-1 rounded hover:text-primary"
+            title="ダウンロード"
+            onClick={() => downloadBlob(file.filename || `file.${extFromLang(file.lang)}`, file.code)}
+          >
+            <Download size={13} />
+          </button>
+        </div>
+      </div>
+      <pre className="p-2.5 text-xs overflow-x-auto max-h-72"><code>{file.code}</code></pre>
+    </div>
+  );
+}
+
+function MessageContent({ content }: { content: string }) {
+  const parts = parseContent(content);
+  const files = parts.filter((p): p is { type: "code"; file: CodeFile } => p.type === "code").map((p) => p.file);
+  return (
+    <div>
+      {parts.map((p, i) =>
+        p.type === "text" ? (
+          <div key={i} className="whitespace-pre-wrap break-words">
+            {p.text.trim()}
+          </div>
+        ) : (
+          <CodeBlock key={i} file={p.file} />
+        )
+      )}
+      {files.length >= 2 && (
+        <button
+          onClick={() => downloadZip(files)}
+          className="mt-1.5 text-xs px-2.5 py-1.5 rounded-full bg-secondary/60 hover:bg-secondary text-primary inline-flex items-center gap-1.5 transition-colors"
+        >
+          <FileArchive size={13} /> {files.length}ファイルをzipでダウンロード
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function AiStudioChat() {
   const [model, setModel] = useState("auto");
@@ -132,6 +261,8 @@ export default function AiStudioChat() {
     }
   };
 
+  const isCodingModel = model !== "gemini";
+
   return (
     <div className="flex flex-col h-full">
       <div className="flex items-center gap-2 flex-wrap px-1">
@@ -155,6 +286,11 @@ export default function AiStudioChat() {
           <Trash2 size={13} /> 会話をクリア
         </button>
       </div>
+      {isCodingModel && (
+        <div className="px-1 mt-1 text-xs text-muted">
+          コード生成に対応。複数ファイルを頼むとファイルごとにダウンロード/まとめてzip化できます
+        </div>
+      )}
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto py-4 space-y-3 min-h-[280px] max-h-[55vh]">
         {messages.length === 0 && (
@@ -167,7 +303,7 @@ export default function AiStudioChat() {
         {messages.map((m) => (
           <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
             <div
-              className={`max-w-[85%] rounded-xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
+              className={`max-w-[85%] rounded-xl px-3 py-2 text-sm ${
                 m.role === "user"
                   ? "accent-bg text-white"
                   : m.error
@@ -206,8 +342,10 @@ export default function AiStudioChat() {
                     </div>
                   )}
                 </div>
+              ) : m.role === "assistant" && !m.error ? (
+                <MessageContent content={m.content} />
               ) : (
-                m.content
+                <div className="whitespace-pre-wrap break-words">{m.content}</div>
               )}
             </div>
           </div>
@@ -230,7 +368,7 @@ export default function AiStudioChat() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
-            maxLength={imageMode ? 400 : 4000}
+            maxLength={imageMode ? 400 : 6000}
           />
           <button
             onClick={() => setImageMode((v) => !v)}

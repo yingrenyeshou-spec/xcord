@@ -51,7 +51,7 @@ npm run db:seed
 | AI要約 | 投稿本文下の「AI要約」ボタン | Gemini |
 | 自動翻訳 | 投稿本文下の「翻訳」ボタン(翻訳表示⇄原文表示) | Gemini |
 | Xcord AI Studio(画像生成) | サイドバー「Xcord AI Studio」→「画像生成」タブ → アイコン/バナー/背景テンプレート生成 | Pollinations AI |
-| Xcord AI Studio(AIチャット) | サイドバー「Xcord AI Studio」→「AIチャット」タブ → モデルを選んで会話(画像生成モードで画像もチャット内生成可) | OpenRouter(無料枠・モデル選択式) / Gemini |
+| Xcord AI Studio(AIチャット) | サイドバー「Xcord AI Studio」→「AIチャット」タブ → モデルを選んで会話。gpt-oss-20b/gemma-3-27bはコード生成対応で、複数ファイルは個別ダウンロード/まとめてzipダウンロード可。画像生成モードで画像もチャット内生成可 | OpenRouter(gpt-oss-20b / gemma-3-27b) / Gemini |
 | AI検索 | 探索ページの「AI検索」トグル | OpenRouter + 簡易RAG(投稿全文検索) |
 
 ## 5. 既知の制約・今後の改善候補

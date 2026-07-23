@@ -21,15 +21,17 @@ export type AiProvider = "openrouter" | "gemini";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // OpenRouterの無料枠モデル。将来的にサーバー設定から切替できるようにモデル名だけここに集約する。
-// openrouter/free is OpenRouter's own auto-router: it always selects from whichever
-// free models are currently live, so this doesn't break every time a specific
-// ":free" model slug gets rotated out or moved to paid-only.
-// 雑談返信向け: 会話向けの汎用モデルで、このリストの中では軽量(20B)なぶん応答も速め。
+// 実運用で確認できている無料枠モデルは openai/gpt-oss-20b:free と
+// google/gemma-4-31b-it:free の2つ(他の無料モデルは提供終了/枠なしで使えないことが多い)。
+// 雑談返信向け: どちらも会話・簡単なコード生成に使える汎用モデル。
 // コード特化(poolside/laguna-*, cohere/north-mini-code)や安全性分類用
 // (nvidia/nemotron-3.5-content-safety)、画像入力用(nemotron-nano-12b-v2-vl)は
 // 雑談チャットには不向きなので除外。
 const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "openai/gpt-oss-20b:free";
-const OPENROUTER_MODELS = parseList(process.env.OPENROUTER_MODELS || OPENROUTER_FREE_MODEL);
+const OPENROUTER_FALLBACK_MODEL = "google/gemma-4-31b-it:free";
+const OPENROUTER_MODELS = parseList(
+  process.env.OPENROUTER_MODELS || `${OPENROUTER_FREE_MODEL},${OPENROUTER_FALLBACK_MODEL}`
+);
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_URL = (key: string) =>
@@ -43,49 +45,40 @@ export interface ChatMessage {
 // ---- AI Studioチャット: 選択可能なモデル一覧 ----
 // id はUIから渡ってくる識別子。provider="openrouter" の場合は openRouterModel を
 // そのままOpenRouterへ渡す(サーバー側で許可リストとして検証するのに使う)。
+// 無料枠で実際に動作確認できているモデルのみを載せる(gpt-oss-20b / gemma-4-31b)。
+// coding: true のモデルはコーディング用途(複数ファイル生成・zip化)に向く想定。
 export interface ChatModelOption {
   id: string;
   label: string;
   hint: string;
   provider: AiProvider;
   openRouterModel?: string;
+  coding?: boolean;
 }
 
 export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   {
     id: "auto",
     label: "おまかせ(自動選択)",
-    hint: "無料モデルの中から自動で選ばれます",
+    hint: "gpt-oss-20b / gemma-4-31bから自動選択",
     provider: "openrouter",
-    openRouterModel: "openrouter/free",
+    coding: true,
   },
   {
     id: "gpt-oss-20b",
     label: "GPT-OSS 20B",
-    hint: "軽量・高速",
+    hint: "軽量・高速・コード生成もOK",
     provider: "openrouter",
     openRouterModel: "openai/gpt-oss-20b:free",
+    coding: true,
   },
   {
-    id: "gpt-oss-120b",
-    label: "GPT-OSS 120B",
-    hint: "高性能・やや低速",
+    id: "gemma-4-31b",
+    label: "Gemma 4 31B",
+    hint: "やや高性能・コード生成もOK",
     provider: "openrouter",
-    openRouterModel: "openai/gpt-oss-120b:free",
-  },
-  {
-    id: "deepseek-v3",
-    label: "DeepSeek V3.1",
-    hint: "推論・長文が得意",
-    provider: "openrouter",
-    openRouterModel: "deepseek/deepseek-chat-v3.1:free",
-  },
-  {
-    id: "llama-3.3-70b",
-    label: "Llama 3.3 70B",
-    hint: "バランス型",
-    provider: "openrouter",
-    openRouterModel: "meta-llama/llama-3.3-70b-instruct:free",
+    openRouterModel: "google/gemma-4-31b-it:free",
+    coding: true,
   },
   {
     id: "gemini",
