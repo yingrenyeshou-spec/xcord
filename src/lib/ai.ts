@@ -55,6 +55,26 @@ function parseApiKeys(multi: string | undefined, single: string | undefined): st
 const OPENROUTER_KEYS = parseApiKeys(process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY);
 const GEMINI_KEYS = parseApiKeys(process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY);
 
+// 無料枠モデルは混雑時に応答がとても遅くなることがある。タイムアウト無しだと
+// Node側がいつまでも待ち続けてユーザー体感で「2分待たされる」状態になるため、
+// 1回の試行あたりの上限を決めて、超えたら次のキー/失敗として扱う。
+const AI_REQUEST_TIMEOUT_MS = Number(process.env.AI_REQUEST_TIMEOUT_MS || 20000);
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`timeout after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ラウンドロビン用のカーソル(プロセス内メモリ保持。再起動でリセットされるが問題ない)
 let openRouterCursor = 0;
 let geminiCursor = 0;
@@ -108,7 +128,7 @@ export async function callOpenRouter(messages: ChatMessage[], maxTokens = 500): 
     get: () => openRouterCursor,
     set: (n) => (openRouterCursor = n),
   }, async (apiKey) => {
-    const res = await fetch(OPENROUTER_URL, {
+    const res = await fetchWithTimeout(OPENROUTER_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -141,7 +161,7 @@ export async function callGemini(prompt: string, maxTokens = 500): Promise<strin
     get: () => geminiCursor,
     set: (n) => (geminiCursor = n),
   }, async (apiKey) => {
-    const res = await fetch(GEMINI_URL(apiKey), {
+    const res = await fetchWithTimeout(GEMINI_URL(apiKey), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
