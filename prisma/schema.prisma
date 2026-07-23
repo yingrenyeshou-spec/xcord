@@ -710,6 +710,15 @@ model SupportTicket {
   resolvedAt  DateTime?
 }
 
+// AIメンション/AIチャンネル用の「学習メモ」。gemma-4-31b(無料枠)が最近の投稿を
+// 定期的に要約したサイトの空気感(ノリ・スラング・話題傾向)を1行キャッシュしておき、
+// 返信のたびに再生成せず使い回す。id固定のシングルトン行。
+model AiKnowledge {
+  id        String   @id
+  content   String
+  updatedAt DateTime @updatedAt
+}
+
 model CloseFriend {
   id        String   @id @default(cuid())
   ownerId   String

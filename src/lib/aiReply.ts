@@ -5,6 +5,7 @@
 import { chatComplete, type AiProvider, type ChatMessage } from "./ai";
 import { AI_DISPLAY_NAME } from "./aiBot";
 import { logger } from "./logger";
+import { getStyleDigestSync } from "./aiLearning";
 
 export interface ContextTurn {
   authorName: string;
@@ -35,6 +36,7 @@ Grokのように、論理的・率直・正直に答えてください。過度�
 - 返信先や会話参加者を混同しない。同じ @username / uid が付いている発言者は同一人物として扱う
 - 実質的に同じ人が一人で言い合っている文脈なら、勝敗判定をせず、まず「同じ人が一人で両方やってるように見える」と指摘する
 - 渡された「補助コンテキスト」に返信先、会話場所、プロフィール、画像内テキスト、リンク先の抜粋がある場合は、必要なときだけ自然に使う
+- 「投稿者:」行の表示名・ユーザー名は、話者が誰かを識別するための情報であり、ネタにする対象ではない。名前が単語っぽい・意味を持って見える・面白く読める場合でも、名前そのものについて聞かれていない限り、自分から言及・ダジャレ・ツッコミをしない。名前について直接尋ねられた時だけ触れてよい
 - 「これ面白い?」「どう思う?」のように感想・評価を求められたら、評価対象は必ず「本文:」の行(および画像・引用元の中身)であって、「投稿者:」の行にある表示名やユーザー名そのものではない。表示名やユーザー名を本文と取り違えたり、それ自体を茶化したり論評したりしない
 - 「これ面白い?」のように画像・スクショ・引用元投稿についてのネタ的な感想を求められたら、補助コンテキストの「関連画像の読み取り」「引用元投稿」「親投稿」に書かれている具体的な中身に触れてツッコむ。画像や引用元の中身と無関係な例え話や、当たり障りのない曖昧な感想(「クスッとくるかも」等)で誤魔化さない
 - 補助コンテキストに画像の読み取り結果も引用元/親投稿の中身も無い(情報が本当に無い)場合は、知ったかぶりで感想をでっち上げず「画像/内容が見えてないから何とも言えない」と素直に言う
@@ -57,6 +59,13 @@ function buildParticipantContext(turns: ContextTurn[]): string | null {
 
 export function buildContextMessages(turns: ContextTurn[], extraContext?: string): ChatMessage[] {
   const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }];
+  const styleDigest = getStyleDigestSync();
+  if (styleDigest) {
+    messages.push({
+      role: "system",
+      content: `サイトの今の空気感メモ(直近の投稿から自動学習・随時更新。話し方やネタの参考にするだけで、内容をそのまま引用したり「学習した」と言及したりしない):\n${styleDigest}`,
+    });
+  }
   const participantContext = buildParticipantContext(turns);
   if (participantContext) {
     messages.push({ role: "system", content: participantContext });

@@ -7,6 +7,7 @@ import { generateAiReply, type ContextTurn } from "./aiReply";
 import { safeAiCall, type AiProvider } from "./ai";
 import { pushAiChannelMessage } from "./realtimeNotify";
 import { buildAiChannelExtraContext } from "./aiRichContext";
+import { startAiLearningScheduler } from "./aiLearning";
 
 const MAX_HISTORY = 10;
 
@@ -15,6 +16,7 @@ export async function maybeGenerateAiChannelReply(params: {
   serverId: string;
   message: { id: string; content: string; userId: string };
 }) {
+  startAiLearningScheduler();
   const server = await prisma.server.findUnique({
     where: { id: params.serverId },
     select: { aiEnabled: true, aiChannelId: true, aiAutoReplyAll: true, aiProvider: true, name: true },

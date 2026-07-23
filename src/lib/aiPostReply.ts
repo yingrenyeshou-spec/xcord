@@ -10,6 +10,7 @@ import { pushAiPost, pushNotification } from "./realtimeNotify";
 import { shouldNotify } from "./notifyPrefs";
 import { shapePoll } from "./pollTypes";
 import { buildAiPostExtraContext } from "./aiRichContext";
+import { startAiLearningScheduler } from "./aiLearning";
 
 const MAX_THREAD_DEPTH = 6;
 
@@ -50,6 +51,7 @@ async function buildThreadTurns(postId: string, aiUserId: string): Promise<Conte
 }
 
 export async function maybeGenerateAiPostReply(post: { id: string; content: string; parentId: string | null }) {
+  startAiLearningScheduler();
   if (!isAiMentioned(post.content)) return;
 
   const aiUser = await safeAiCall("getAiUser", () => getAiUser());
