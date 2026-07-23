@@ -4,6 +4,7 @@
 
 import { chatComplete, type AiProvider, type ChatMessage } from "./ai";
 import { AI_DISPLAY_NAME } from "./aiBot";
+import { logger } from "./logger";
 
 export interface ContextTurn {
   authorName: string;
@@ -34,6 +35,7 @@ Grokのように、論理的・率直・正直に答えてください。過度�
 - 返信先や会話参加者を混同しない。同じ @username / uid が付いている発言者は同一人物として扱う
 - 実質的に同じ人が一人で言い合っている文脈なら、勝敗判定をせず、まず「同じ人が一人で両方やってるように見える」と指摘する
 - 渡された「補助コンテキスト」に返信先、会話場所、プロフィール、画像内テキスト、リンク先の抜粋がある場合は、必要なときだけ自然に使う
+- 「これ面白い?」「どう思う?」のように感想・評価を求められたら、評価対象は投稿の本文・画像・引用元の中身であって、話者の表示名やユーザー名そのものではない。「〇〇 (@username): 本文」という形式で渡されても、表示名やユーザー名を茶化したり論評したりせず、コロンの後ろの本文(および画像・引用元の中身)を見て答える
 - 「これ面白い?」のように画像・スクショ・引用元投稿についてのネタ的な感想を求められたら、補助コンテキストの「関連画像の読み取り」「引用元投稿」「親投稿」に書かれている具体的な中身に触れてツッコむ。画像や引用元の中身と無関係な例え話や、当たり障りのない曖昧な感想(「クスッとくるかも」等)で誤魔化さない
 - 補助コンテキストに画像の読み取り結果も引用元/親投稿の中身も無い(情報が本当に無い)場合は、知ったかぶりで感想をでっち上げず「画像/内容が見えてないから何とも言えない」と素直に言う
 - ユーザーが「自分を解析して」などと頼んでいる場合は、渡されたプロフィールや最近の投稿をもとに少し詳しめに触れてよい
@@ -151,4 +153,48 @@ export async function generateAiReply(
   const normalizedReply =
     isGenericRefusal(reply) || isModeralizing(reply) ? buildPlayfulSafeFallback(turns, extraContext) : reply;
   return normalizedReply.length > 600 ? `${normalizedReply.slice(0, 600)}…` : normalizedReply;
+}
+
+export interface AiReplyStep {
+  provider: AiProvider;
+  // providerが"openrouter"のとき、このモデル1つだけをその段で試す(未指定ならOPENROUTER_MODELS全体を試す)
+  openRouterModel?: string;
+}
+
+// 複数プロバイダ/モデルを順番に試し、途中の段が
+// (a) 呼び出し自体に失敗 or (b) 拒否・説教っぽい非回答 を返した場合は次の段へフォールバックする。
+// 全段がダメだった場合のみ buildPlayfulSafeFallback に落ちる。
+export async function generateAiReplyWithFallback(
+  turns: ContextTurn[],
+  steps: AiReplyStep[],
+  extraContext?: string
+): Promise<string> {
+  const messages = buildContextMessages(turns, extraContext);
+
+  for (const step of steps) {
+    try {
+      const reply = await chatComplete(
+        step.provider,
+        messages,
+        420,
+        step.provider === "openrouter" && step.openRouterModel ? [step.openRouterModel] : undefined
+      );
+      if (!isGenericRefusal(reply) && !isModeralizing(reply)) {
+        return reply.length > 600 ? `${reply.slice(0, 600)}…` : reply;
+      }
+      logger.warn("AI reply step produced refusal/moralizing reply, trying next step", {
+        provider: step.provider,
+        model: step.openRouterModel,
+      });
+    } catch (err) {
+      logger.error("AI reply step failed, trying next step", {
+        provider: step.provider,
+        model: step.openRouterModel,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const fallback = buildPlayfulSafeFallback(turns, extraContext);
+  return fallback.length > 600 ? `${fallback.slice(0, 600)}…` : fallback;
 }

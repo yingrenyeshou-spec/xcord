@@ -3,7 +3,7 @@
 
 import { prisma } from "./prisma";
 import { getAiUser, isAiMentioned, stripAiMention, AI_USERNAME } from "./aiBot";
-import { generateAiReply, type ContextTurn } from "./aiReply";
+import { generateAiReplyWithFallback, type ContextTurn } from "./aiReply";
 import { safeAiCall } from "./ai";
 import { logger } from "./logger";
 import { pushAiPost, pushNotification } from "./realtimeNotify";
@@ -68,7 +68,17 @@ export async function maybeGenerateAiPostReply(post: { id: string; content: stri
 
   let replyText: string | null = null;
   try {
-    replyText = await generateAiReply(turns, "openrouter", extraContext || "");
+    // ツイート返信(@Xcordメンション)は、まずgemma-4-31b(Grok風のノリが一番自然)を試し、
+    // 失敗 or 拒否/説教っぽい返信だった場合はGemini、それも駄目ならgpt-oss-20bの順にフォールバックする。
+    replyText = await generateAiReplyWithFallback(
+      turns,
+      [
+        { provider: "openrouter", openRouterModel: "google/gemma-4-31b-it:free" },
+        { provider: "gemini" },
+        { provider: "openrouter", openRouterModel: "openai/gpt-oss-20b:free" },
+      ],
+      extraContext || ""
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("AI call failed: generateAiReply(post)", { message });

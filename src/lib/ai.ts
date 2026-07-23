@@ -21,14 +21,18 @@ export type AiProvider = "openrouter" | "gemini";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // OpenRouterの無料枠モデル。将来的にサーバー設定から切替できるようにモデル名だけここに集約する。
-// 実運用で確認できている無料枠モデルは openai/gpt-oss-20b:free と
-// google/gemma-4-31b-it:free の2つ(他の無料モデルは提供終了/枠なしで使えないことが多い)。
+// 実運用で確認できている無料枠モデルは google/gemma-4-31b-it:free と
+// openai/gpt-oss-20b:free の2つ(他の無料モデルは提供終了/枠なしで使えないことが多い)。
 // 雑談返信向け: どちらも会話・簡単なコード生成に使える汎用モデル。
 // コード特化(poolside/laguna-*, cohere/north-mini-code)や安全性分類用
 // (nvidia/nemotron-3.5-content-safety)、画像入力用(nemotron-nano-12b-v2-vl)は
 // 雑談チャットには不向きなので除外。
-const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "openai/gpt-oss-20b:free";
-const OPENROUTER_FALLBACK_MODEL = "google/gemma-4-31b-it:free";
+// ※ 呼び出し側(callOpenRouter/callOpenRouterWithTools)は配列の先頭から順に試し、
+//   「成功したらそこで確定」で以降のモデルは試さない(応答が来た時点で切替は起きず、
+//   HTTPエラー/タイムアウト/空応答など明確な失敗時のみ次のモデルへフォールバックする)。
+//   雑談・Grok風のノリはgemma-4-31bの方が自然なため、こちらを優先モデルにしている。
+const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "google/gemma-4-31b-it:free";
+const OPENROUTER_FALLBACK_MODEL = "openai/gpt-oss-20b:free";
 const OPENROUTER_MODELS = parseList(
   process.env.OPENROUTER_MODELS || `${OPENROUTER_FREE_MODEL},${OPENROUTER_FALLBACK_MODEL}`
 );
@@ -60,7 +64,7 @@ export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   {
     id: "auto",
     label: "おまかせ(自動選択)",
-    hint: "gpt-oss-20b / gemma-4-31bから自動選択",
+    hint: "gemma-4-31b / gpt-oss-20bから自動選択",
     provider: "openrouter",
     coding: true,
   },
@@ -367,12 +371,17 @@ export async function fetchPollinationsImage(
 
 // AIチャット系(メンション/チャンネル)は現状OpenRouterのみサポート。
 // providerは将来Geminiにも切り替えられるよう分岐だけ用意しておく。
-export async function chatComplete(provider: AiProvider, messages: ChatMessage[], maxTokens = 500): Promise<string> {
+export async function chatComplete(
+  provider: AiProvider,
+  messages: ChatMessage[],
+  maxTokens = 500,
+  openRouterModelsOverride?: string[]
+): Promise<string> {
   if (provider === "gemini") {
     const prompt = messages.map((m) => `[${m.role}]\n${m.content}`).join("\n\n");
     return callGemini(prompt, maxTokens);
   }
-  return callOpenRouter(messages, maxTokens);
+  return callOpenRouter(messages, maxTokens, openRouterModelsOverride);
 }
 
 export async function safeAiCall<T>(label: string, fn: () => Promise<T>): Promise<T | null> {
