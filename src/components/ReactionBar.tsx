@@ -86,8 +86,9 @@ export default function ReactionBar({
   const { data: serverEmojis } = useSWR(hasCustom ? "/api/emojis" : null, fetcher);
   const emojiMap = new Map<string, string>((serverEmojis || []).map((e: any) => [e.name, e.imageUrl]));
 
+  const hasReactions = reactions.some((r) => r.count > 0);
   return (
-    <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+    <div className={`flex items-center gap-1.5 flex-wrap ${hasReactions ? "mt-1.5" : ""}`}>
       {reactions.filter(r => r.count > 0).map((r) => {
         const customMatch = r.emoji.match(CUSTOM_EMOJI_RE);
         const customUrl = customMatch ? emojiMap.get(customMatch[1]) : undefined;
@@ -109,7 +110,7 @@ export default function ReactionBar({
         );
       })}
       {showAddButton && (
-        <span className={addButtonHoverOnly ? "opacity-0 group-hover:opacity-100 transition-opacity" : ""}>
+        <span className={addButtonHoverOnly ? "hidden group-hover:inline-flex" : ""}>
           <EmojiPicker onSelect={onToggle} />
         </span>
       )}

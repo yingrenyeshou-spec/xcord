@@ -5,7 +5,7 @@ import { prisma } from "./prisma";
 import { logger } from "./logger";
 
 export const AI_USERNAME = process.env.AI_BOT_USERNAME || "xcord";
-export const AI_DISPLAY_NAME = "Xcord AI";
+export const AI_DISPLAY_NAME = "Xcord";
 
 let cachedAiUserId: string | null = null;
 

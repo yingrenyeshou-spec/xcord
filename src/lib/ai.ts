@@ -24,7 +24,11 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // openrouter/free is OpenRouter's own auto-router: it always selects from whichever
 // free models are currently live, so this doesn't break every time a specific
 // ":free" model slug gets rotated out or moved to paid-only.
-const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
+// 雑談返信向け: 会話向けの汎用モデルで、このリストの中では軽量(20B)なぶん応答も速め。
+// コード特化(poolside/laguna-*, cohere/north-mini-code)や安全性分類用
+// (nvidia/nemotron-3.5-content-safety)、画像入力用(nemotron-nano-12b-v2-vl)は
+// 雑談チャットには不向きなので除外。
+const OPENROUTER_FREE_MODEL = process.env.OPENROUTER_MODEL || "openai/gpt-oss-20b:free";
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_URL = (key: string) =>
