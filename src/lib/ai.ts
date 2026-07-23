@@ -238,6 +238,78 @@ export async function callOpenRouter(
   });
 }
 
+// ---- OpenRouter tool calling (AI Studio エージェントモード用) ----
+// callOpenRouter() はテキストのみを返すが、エージェントモードでは
+// モデルが「ツールを呼びたい」と言ってきた場合(tool_calls)をハンドリングする必要があるため、
+// レスポンスメッセージ全体(content / tool_calls)を返す版を別に用意する。
+export interface OpenRouterToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export interface OpenRouterAgentMessage {
+  role: "assistant";
+  content: string | null;
+  tool_calls?: OpenRouterToolCall[];
+}
+
+export async function callOpenRouterWithTools(
+  messages: (ChatMessage | { role: "tool"; content: string; tool_call_id: string; name?: string })[],
+  tools: any[],
+  maxTokens = 800,
+  modelsOverride?: string[]
+): Promise<OpenRouterAgentMessage> {
+  const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : OPENROUTER_MODELS;
+  return callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
+    get: () => openRouterCursor,
+    set: (n) => (openRouterCursor = n),
+  }, async (apiKey, keyIndex) => {
+    let lastErr: unknown;
+
+    for (const model of models) {
+      try {
+        const res = await fetchWithTimeout(OPENROUTER_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": process.env.NEXTAUTH_URL || "https://xcord.app",
+            "X-Title": "Xcord AI",
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            max_tokens: maxTokens,
+            temperature: 0.5,
+            ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+          }),
+        });
+
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(`OpenRouter error ${res.status} (${model}): ${text.slice(0, 300)}`);
+        }
+        const data = await res.json();
+        const msg = data?.choices?.[0]?.message;
+        if (!msg || (msg.content == null && !msg.tool_calls)) {
+          throw new Error(`OpenRouterから応答が得られませんでした (${model})`);
+        }
+        return { role: "assistant", content: msg.content ?? null, tool_calls: msg.tool_calls };
+      } catch (err) {
+        lastErr = err;
+        const message = err instanceof Error ? err.message : String(err);
+        logger.error(`OpenRouter (tools) model failed (key ${keyIndex + 1}/${OPENROUTER_KEYS.length}, model ${model})`, {
+          message,
+          isRateLimit: /\b429\b/.test(message),
+        });
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  });
+}
+
 // ---- Gemini (AI要約 / AI翻訳) ----
 export async function callGeminiParts(parts: any[], maxTokens = 500): Promise<string> {
   return callWithKeyFailover("Gemini", GEMINI_KEYS, {

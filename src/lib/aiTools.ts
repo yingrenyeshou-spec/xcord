@@ -1,0 +1,431 @@
+// Xcord AI Studio「エージェントモード」用のツール定義 & 実行ロジック。
+//
+// OpenAI互換のtool calling形式(OpenRouter経由)でLLMに公開するツール一式。
+// 安全性のため、すべて「読み取り専用」の情報収集ツールに限定している
+// (投稿の自動送信・チャンネル作成などXcord内への書き込みは今回のスコープ外。
+//  必要であれば「実行前に必ずユーザーへ確認する」UIを別途設けたうえで追加すること)。
+
+import { prisma } from "./prisma";
+import { logger } from "./logger";
+import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "./visibility";
+
+export interface ToolDef {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: "object";
+      properties: Record<string, { type: string; description: string }>;
+      required?: string[];
+    };
+  };
+}
+
+export const AGENT_TOOLS: ToolDef[] = [
+  {
+    type: "function",
+    function: {
+      name: "web_search",
+      description:
+        "インターネットをキーワード検索し、上位の検索結果(タイトル・URL・抜粋)を返す。" +
+        "最新情報・一般知識・固有名詞の確認など、自分の知識だけでは答えられない/確信が持てない質問のときに使う。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "検索キーワード(日本語可)" },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "fetch_url",
+      description:
+        "指定したURLのWebページを取得し、本文をテキストとして抜き出して返す。" +
+        "web_searchで見つけたURLの詳細を読みたいときや、ユーザーが直接URLを貼った内容を確認したいときに使う。",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "取得したいページのURL(http/httpsのみ)" },
+        },
+        required: ["url"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "calculator",
+      description:
+        "四則演算・べき乗・平方根・三角関数などの数式を正確に計算する。桁数の多い計算や複雑な式は必ずこれを使い、暗算で答えない。",
+      parameters: {
+        type: "object",
+        properties: {
+          expression: {
+            type: "string",
+            description: "計算する数式。例: (12.5 + 3) * 2 ^ 3, sqrt(2), sin(pi/4)",
+          },
+        },
+        required: ["expression"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "xcord_search_posts",
+      description:
+        "Xcord内の投稿(SNS部分)をキーワードで全文検索する。閲覧権限のある投稿のみ返す。" +
+        "「Xcordで〜について投稿されてる?」のようにアプリ内の内容について聞かれたときに使う。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "検索キーワード" },
+        },
+        required: ["query"],
+      },
+    },
+  },
+];
+
+export interface ToolContext {
+  userId?: string;
+  isAdmin?: boolean;
+}
+
+const TOOL_TIMEOUT_MS = 8000;
+const MAX_RESULT_CHARS = 3500;
+
+function truncate(s: string, max = MAX_RESULT_CHARS): string {
+  return s.length > max ? s.slice(0, max) + "\n…(以下省略)" : s;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = TOOL_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---- web_search: DuckDuckGo HTML版をスクレイピング(APIキー不要) ----
+async function toolWebSearch(query: string): Promise<string> {
+  const q = String(query || "").trim().slice(0, 200);
+  if (!q) return "検索キーワードが空です";
+
+  const res = await fetchWithTimeout(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; XcordAgent/1.0)" },
+  });
+  if (!res.ok) throw new Error(`検索に失敗しました (status ${res.status})`);
+  const html = await res.text();
+
+  const results: { title: string; url: string; snippet: string }[] = [];
+  const blockRe = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
+  let m: RegExpExecArray | null;
+  const stripTags = (s: string) => s.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+  const decodeEntities = (s: string) =>
+    s
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+
+  while ((m = blockRe.exec(html)) !== null && results.length < 6) {
+    let url = m[1];
+    // DuckDuckGoのリダイレクトURL(//duckduckgo.com/l/?uddg=...)を実URLに戻す
+    const uddgMatch = url.match(/[?&]uddg=([^&]+)/);
+    if (uddgMatch) {
+      try {
+        url = decodeURIComponent(uddgMatch[1]);
+      } catch {
+        // decode失敗時はそのまま使う
+      }
+    }
+    if (url.startsWith("//")) url = "https:" + url;
+    results.push({
+      title: decodeEntities(stripTags(m[2])),
+      url,
+      snippet: decodeEntities(stripTags(m[3])),
+    });
+  }
+
+  if (results.length === 0) return `「${q}」の検索結果は見つかりませんでした。`;
+
+  return results.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join("\n\n");
+}
+
+// ---- fetch_url: SSRF対策をした上でページ本文をテキスト抽出 ----
+function isBlockedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h.endsWith(".local")) return true;
+  if (/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.test(h)) {
+    const [a, b] = h.split(".").map(Number);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  if (h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return true;
+  return false;
+}
+
+async function toolFetchUrl(rawUrl: string): Promise<string> {
+  let url: URL;
+  try {
+    url = new URL(String(rawUrl || "").trim());
+  } catch {
+    return "無効なURLです";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "http/https のURLのみ取得できます";
+  if (isBlockedHost(url.hostname)) return "このURLは取得できません(内部/ローカルアドレス)";
+
+  const res = await fetchWithTimeout(url.toString(), {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; XcordAgent/1.0)" },
+  });
+  if (!res.ok) throw new Error(`ページ取得に失敗しました (status ${res.status})`);
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.includes("text") && !contentType.includes("html") && !contentType.includes("json")) {
+    return `このページはテキストとして読み込めない形式です (content-type: ${contentType || "不明"})`;
+  }
+
+  const html = await res.text();
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : "";
+
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+
+  return truncate(`タイトル: ${title || "(不明)"}\nURL: ${url.toString()}\n\n${text}`);
+}
+
+// ---- calculator: evalを使わない安全な数式パーサ ----
+const CALC_FUNCS: Record<string, (x: number) => number> = {
+  sqrt: Math.sqrt,
+  sin: Math.sin,
+  cos: Math.cos,
+  tan: Math.tan,
+  log: Math.log10,
+  ln: Math.log,
+  abs: Math.abs,
+  floor: Math.floor,
+  ceil: Math.ceil,
+  round: Math.round,
+};
+const CALC_CONSTS: Record<string, number> = { pi: Math.PI, e: Math.E };
+
+function safeCalculate(expression: string): number {
+  const src = String(expression || "").trim();
+  if (!src) throw new Error("式が空です");
+  if (src.length > 200) throw new Error("式が長すぎます");
+  if (!/^[0-9a-zA-Z_+\-*/^().,\s]*$/.test(src)) throw new Error("使用できない文字が含まれています");
+
+  let i = 0;
+  const peek = () => src[i];
+  const skipWs = () => {
+    while (i < src.length && /\s/.test(src[i])) i++;
+  };
+
+  function parseExpr(): number {
+    let v = parseTerm();
+    for (;;) {
+      skipWs();
+      if (peek() === "+") {
+        i++;
+        v += parseTerm();
+      } else if (peek() === "-") {
+        i++;
+        v -= parseTerm();
+      } else break;
+    }
+    return v;
+  }
+  function parseTerm(): number {
+    let v = parseUnary();
+    for (;;) {
+      skipWs();
+      if (peek() === "*") {
+        i++;
+        v *= parseUnary();
+      } else if (peek() === "/") {
+        i++;
+        const d = parseUnary();
+        if (d === 0) throw new Error("ゼロ除算です");
+        v /= d;
+      } else break;
+    }
+    return v;
+  }
+  function parseUnary(): number {
+    skipWs();
+    if (peek() === "-") {
+      i++;
+      return -parseUnary();
+    }
+    if (peek() === "+") {
+      i++;
+      return parseUnary();
+    }
+    return parsePow();
+  }
+  function parsePow(): number {
+    const base = parseAtom();
+    skipWs();
+    if (peek() === "^") {
+      i++;
+      const exp = parseUnary();
+      return Math.pow(base, exp);
+    }
+    return base;
+  }
+  function parseAtom(): number {
+    skipWs();
+    if (peek() === "(") {
+      i++;
+      const v = parseExpr();
+      skipWs();
+      if (peek() !== ")") throw new Error("括弧が閉じられていません");
+      i++;
+      return v;
+    }
+    const start = i;
+    if (/[a-zA-Z_]/.test(peek() || "")) {
+      while (i < src.length && /[a-zA-Z_]/.test(src[i])) i++;
+      const name = src.slice(start, i).toLowerCase();
+      skipWs();
+      if (peek() === "(") {
+        i++;
+        const arg = parseExpr();
+        skipWs();
+        if (peek() !== ")") throw new Error("括弧が閉じられていません");
+        i++;
+        const fn = CALC_FUNCS[name];
+        if (!fn) throw new Error(`未対応の関数です: ${name}`);
+        return fn(arg);
+      }
+      const c = CALC_CONSTS[name];
+      if (c === undefined) throw new Error(`未対応の識別子です: ${name}`);
+      return c;
+    }
+    while (i < src.length && /[0-9.]/.test(src[i])) i++;
+    const numStr = src.slice(start, i);
+    if (!numStr) throw new Error("式を解析できませんでした");
+    const n = Number(numStr);
+    if (Number.isNaN(n)) throw new Error("式を解析できませんでした");
+    return n;
+  }
+
+  const result = parseExpr();
+  skipWs();
+  if (i < src.length) throw new Error("式を解析できませんでした");
+  if (!Number.isFinite(result)) throw new Error("計算結果が不正です");
+  return result;
+}
+
+async function toolCalculator(expression: string): Promise<string> {
+  const result = safeCalculate(expression);
+  return `${expression} = ${result}`;
+}
+
+// ---- xcord_search_posts: /api/ai/search と同じ簡易RAGのロジックを流用 ----
+function extractKeywords(query: string): string[] {
+  return Array.from(
+    new Set(
+      query
+        .split(/[\s　,、。]+/)
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 2)
+        .slice(0, 6)
+    )
+  );
+}
+
+async function toolXcordSearchPosts(query: string, ctx: ToolContext): Promise<string> {
+  const q = String(query || "").trim().slice(0, 200);
+  if (!q) return "検索キーワードが空です";
+  const keywords = extractKeywords(q);
+  const searchTerms = keywords.length > 0 ? keywords : [q];
+
+  const candidates = await prisma.post.findMany({
+    where: { OR: searchTerms.map((term) => ({ content: { contains: term, mode: "insensitive" as const } })) },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+    select: {
+      id: true,
+      content: true,
+      authorId: true,
+      visibility: true,
+      createdAt: true,
+      author: { select: { username: true, displayName: true, isPrivate: true } },
+    },
+  });
+
+  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    getFollowingIds(ctx.userId),
+    getCloseFriendOwnerIds(ctx.userId),
+  ]);
+
+  const visible = candidates
+    .filter((p) => {
+      if (p.author.isPrivate && !ctx.isAdmin && p.authorId !== ctx.userId && !followingIds.has(p.authorId)) return false;
+      return (
+        ctx.isAdmin ||
+        canViewPost({
+          meId: ctx.userId,
+          isAdmin: !!ctx.isAdmin,
+          authorId: p.authorId,
+          visibility: p.visibility,
+          followingIds,
+          closeFriendOwnerIds,
+        })
+      );
+    })
+    .slice(0, 10);
+
+  if (visible.length === 0) return "関連する投稿は見つかりませんでした。";
+  return visible.map((p, i) => `[${i + 1}] @${p.author.username}: ${p.content.slice(0, 300)}`).join("\n");
+}
+
+export async function executeTool(name: string, argsJson: string, ctx: ToolContext): Promise<string> {
+  let args: any = {};
+  try {
+    args = argsJson ? JSON.parse(argsJson) : {};
+  } catch {
+    return "ツール引数の解析に失敗しました";
+  }
+
+  try {
+    switch (name) {
+      case "web_search":
+        return await toolWebSearch(args.query);
+      case "fetch_url":
+        return await toolFetchUrl(args.url);
+      case "calculator":
+        return await toolCalculator(args.expression);
+      case "xcord_search_posts":
+        return await toolXcordSearchPosts(args.query, ctx);
+      default:
+        return `未知のツールです: ${name}`;
+    }
+  } catch (err) {
+    logger.error("AI agent tool failed", { tool: name, message: err instanceof Error ? err.message : String(err) });
+    return `ツール実行エラー: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}

@@ -350,6 +350,7 @@ html.rose {
   animation: shimmer 1.4s ease-in-out infinite;
 }
 
+
 /* アイコンボタン共通(返信/RT/いいね/共有など、ホバーで丸背景) */
 .icon-action {
   display: inline-flex; align-items: center; gap: 6px;
