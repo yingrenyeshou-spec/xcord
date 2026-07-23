@@ -34,6 +34,7 @@ type MentionInputProps = {
   autoFocus?: boolean;
   onSubmit?: () => void;
   allowSpecialMentions?: boolean;
+  mobileEnterCreatesNewLine?: boolean;
 };
 
 const emojiFetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -110,6 +111,7 @@ export default function MentionInput({
   autoFocus,
   onSubmit,
   allowSpecialMentions = false,
+  mobileEnterCreatesNewLine = false,
 }: MentionInputProps) {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -126,6 +128,7 @@ export default function MentionInput({
   // 候補一覧を入力欄の上/下どちらに開くか。デフォルトは上(SNS投稿欄など多くの場面で自然)だが、
   // 投稿欄が画面上部にあるなど上に十分な余白が無い場合は下に開く。
   const [dropUp, setDropUp] = useState(true);
+  const [isMobileInput, setIsMobileInput] = useState(false);
 
   // 自分が参加している全サーバーのカスタム絵文字。メッセージ入力のたびに取り直す必要はないのでSWRでキャッシュ共有。
   const { data: allEmojis } = useSWR<EmojiSuggestion[]>("/api/emojis", emojiFetcher);
@@ -194,6 +197,20 @@ export default function MentionInput({
     const target = event.currentTarget;
     updateSuggestions(target.value, target.selectionStart ?? target.value.length);
   };
+
+
+  useEffect(() => {
+    if (!mobileEnterCreatesNewLine) {
+      setIsMobileInput(false);
+      return;
+    }
+
+    const query = window.matchMedia("(max-width: 767px), (pointer: coarse)");
+    const update = () => setIsMobileInput(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, [mobileEnterCreatesNewLine]);
 
   // @メンション: サーバー検索(デバウンス付き)
   useEffect(() => {
@@ -358,7 +375,7 @@ export default function MentionInput({
       }
     }
 
-    if (!multiline && event.key === "Enter" && !event.shiftKey) {
+    if (!multiline && !isMobileInput && event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       onSubmit?.();
       return;
@@ -406,11 +423,12 @@ export default function MentionInput({
   };
 
   const dropdownPositionClass = dropUp ? "bottom-full mb-1" : "top-full mt-1";
+  const renderTextarea = multiline || isMobileInput;
 
   return (
     <div className="relative flex-1 min-w-0" ref={wrapperRef}>
-      {multiline ? (
-        <textarea ref={inputRef as React.RefObject<HTMLTextAreaElement>} rows={rows} {...sharedProps} />
+      {renderTextarea ? (
+        <textarea ref={inputRef as React.RefObject<HTMLTextAreaElement>} rows={multiline ? rows : 1} {...sharedProps} />
       ) : (
         <input ref={inputRef as React.RefObject<HTMLInputElement>} type="text" {...sharedProps} />
       )}

@@ -448,6 +448,7 @@ export default function DMChatPage() {
               getSocket().emit("dm:typing", { from: meId, to: otherId });
             }}
             onSubmit={send}
+            mobileEnterCreatesNewLine
           />
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>

@@ -1327,7 +1327,7 @@ function TextChannelPanel({
   };
 
   return (
-    <section className="flex-1 flex flex-col bg-primary">
+    <section className="flex-1 min-w-0 flex flex-col overflow-hidden bg-primary">
       <header className="channel-header-safe border-b border-app p-2 md:p-3 flex items-center gap-2">
         <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
           <ChevronLeft size={22} />
@@ -1503,6 +1503,7 @@ function TextChannelPanel({
             onChange={handleTextChange}
             onSubmit={send}
             allowSpecialMentions
+            mobileEnterCreatesNewLine
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={20} />
@@ -2135,6 +2136,7 @@ function VoiceChatSidebar({
             onChange={handleTextChange}
             onSubmit={send}
             allowSpecialMentions
+            mobileEnterCreatesNewLine
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={18} />
