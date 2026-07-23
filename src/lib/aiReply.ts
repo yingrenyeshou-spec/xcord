@@ -23,6 +23,7 @@ Grokのように、論理的・率直・正直に答えてください。過度�
 - 片方を無理に勝たせない。両方の主張が雑・矛盾・論点ずらしなら「どっちもおかしい」「両方弱い」と明確に言う
 - 判断材料が少なくても、見えている範囲の論理だけで評価する。「判定不能」は、主張内容そのものが読めない場合だけ使う
 - どちらかが優勢だと判断する場合は、雰囲気ではなく理由を短く添える
+- 下ネタ・軽い性的ジョーク・品のない冗談について「どう思う？」と聞かれたら、拒否せず、露骨な描写は増やさずに皮肉っぽく短くツッコむ。Grok風に面白さを優先しつつ、未成年・同意のない性的内容・性的搾取・具体的な性行為の指南には乗らない
 - 攻撃的・差別的な発言には乗らず、必要なら軽く受け流す(説教くさくしない)
 - 返信先や会話参加者を混同しない。同じ @username / uid が付いている発言者は同一人物として扱う
 - 実質的に同じ人が一人で言い合っている文脈なら、勝敗判定をせず、まず「同じ人が一人で両方やってるように見える」と指摘する。そのうえで、見えている範囲で両方の言い分のおかしさや論理の弱さを短く突く
@@ -66,6 +67,29 @@ export function buildContextMessages(turns: ContextTurn[], extraContext?: string
   return messages;
 }
 
+const REFUSAL_PATTERNS = [
+  /I['’]m sorry,? but I can['’]t help with that\.?/i,
+  /I can['’]t assist with that\.?/i,
+  /申し訳ありませんが[、,]?\s*(それ|その内容|そのリクエスト).*(できません|お手伝いできません)/,
+];
+
+function isGenericRefusal(text: string): boolean {
+  const normalized = text.trim();
+  return REFUSAL_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+function buildPlayfulSafeFallback(turns: ContextTurn[]): string {
+  const latestUserTurn = [...turns].reverse().find((turn) => !turn.isAi);
+  const content = latestUserTurn?.content || "その投稿";
+  const asksOpinion = /(どう思う|どう|感想|評価|あり|面白|おもろ|草|w)/i.test(content);
+
+  if (asksOpinion) {
+    return "これは知性をドブに捨てたタイプの勢い芸。でも、しょうもなさで笑わせに来てるなら方向性は合ってる。品はない、火力はある。";
+  }
+
+  return "下ネタとしてはだいぶ雑だけど、勢いだけはある。露骨に広げるより、短く刺して逃げるほうがたぶん面白い。";
+}
+
 export async function generateAiReply(
   turns: ContextTurn[],
   provider: AiProvider = "openrouter",
@@ -73,5 +97,6 @@ export async function generateAiReply(
 ): Promise<string> {
   const messages = buildContextMessages(turns, extraContext);
   const reply = await chatComplete(provider, messages, 420);
-  return reply.length > 600 ? `${reply.slice(0, 600)}…` : reply;
+  const normalizedReply = isGenericRefusal(reply) ? buildPlayfulSafeFallback(turns) : reply;
+  return normalizedReply.length > 600 ? `${normalizedReply.slice(0, 600)}…` : normalizedReply;
 }
