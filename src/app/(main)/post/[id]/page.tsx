@@ -105,10 +105,18 @@ export default function PostThreadPage() {
         </div>
       </div>
 
-      <div>
+      <section className="reply-scroll-section" aria-label="返信スレッド">
         {post.replies?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ返信がありません</div>}
-        {post.replies?.map((r: any, i: number) => <PostCard key={r.id} post={r} onDelete={() => mutate()} index={i} />)}
-      </div>
+        {post.replies?.length > 0 && (
+          <div className="reply-scroll-list">
+            {post.replies.map((r: any, i: number) => (
+              <div key={r.id} className="reply-scroll-item">
+                <PostCard post={r} onDelete={() => mutate()} index={i} linkToThread={false} />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
