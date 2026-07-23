@@ -2444,3 +2444,47 @@ html[data-ui-mode="discord"] .member-row:hover {
     max-width: calc(100vw - 56px);
   }
 }
+
+/* 投稿詳細内の返信はXの会話欄のように同一画面でスクロールして読む。
+   ここに表示している返信カード自体はスレッド遷移させない。 */
+.reply-scroll-section {
+  position: relative;
+}
+.reply-scroll-list {
+  position: relative;
+}
+.reply-scroll-list::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 40px;
+  width: 2px;
+  background: rgba(113, 118, 123, .28);
+  pointer-events: none;
+}
+.reply-scroll-item {
+  position: relative;
+}
+.reply-scroll-item:last-child::after {
+  content: "";
+  position: absolute;
+  left: 36px;
+  bottom: 0;
+  width: 10px;
+  height: calc(100% - 48px);
+  background: var(--bg-primary);
+  pointer-events: none;
+}
+.reply-scroll-item .post-shell {
+  cursor: default;
+}
+.reply-scroll-item .post-shell:hover {
+  background: transparent;
+}
+html[data-ui-mode="x"] .reply-scroll-list::before {
+  background: rgb(47, 51, 54);
+}
+html[data-ui-mode="x"] .reply-scroll-item:last-child::after {
+  background: #000;
+}
