@@ -4,8 +4,10 @@ import { authOptions } from "@/lib/auth";
 import {
   callOpenRouter,
   callGemini,
+  callGeminiParts,
   callOpenRouterWithTools,
   findChatModelOption,
+  safeAiCall,
   type ChatMessage,
 } from "@/lib/ai";
 import { AGENT_TOOLS, executeTool } from "@/lib/aiTools";
@@ -47,7 +49,12 @@ const AGENT_SYSTEM_PROMPT =
   "- 自分の知識だけでは不確かなこと、最新情報、固有名詞の確認が必要なときは web_search を使う\n" +
   "- web_searchの結果からさらに詳しく読みたいページがあれば fetch_url を使う\n" +
   "- 計算は必ず calculator を使い、暗算しない\n" +
-  "- Xcordアプリ内の投稿について聞かれたら xcord_search_posts を使う\n" +
+  "- 具体的なキーワード・話題についてXcord内の投稿を調べたいときは xcord_search_posts を使う\n" +
+  "- 「一番面白い投稿は?」「おすすめは?」のようにキーワードのない主観的な質問には xcord_search_posts ではなく xcord_recent_posts を使う\n" +
+  "- xcord_search_posts / xcord_recent_posts の結果からXcordの投稿を紹介するときは、本文を長々引用せず「/post/投稿ID」のリンクを提示することを基本とする。" +
+  "投稿を選んだ理由やどんな内容かの感想は、ユーザーが「感想」「どう思う」のように明示的に求めたときだけ短く添える\n" +
+  "- xcord_recent_postsで投稿を選ぶときは、いいね数などで機械的に1位を選ばず実際に本文を読んで選ぶ\n" +
+  "- 同じような言い換えのキーワードで xcord_search_posts を何度も呼び直さない。1〜2回試して結果が空なら、別のツール(xcord_recent_posts など)に切り替えるか、その旨を正直に伝える\n" +
   "- ツールの結果が期待外れでも、分かる範囲で正直に答える(存在しないと断定できるほど確認できていなければ「確認できませんでした」と伝える)\n" +
   "- 十分な情報が集まったら、それ以上ツールを呼ばずに日本語で最終回答をまとめる";
 
@@ -56,6 +63,107 @@ const MAX_MESSAGE_LENGTH = 6000;
 const MAX_REPLY_TOKENS = 2000;
 const MAX_AGENT_STEPS = 5;
 const MAX_TOOL_RESULT_CHARS = 3500;
+
+// ---- AI Studio: ファイル添付(テキスト/画像) ----
+// テキストファイルはそのまま本文に埋め込む。画像はGeminiで内容を説明文にしてから埋め込む
+// (無料枠のOpenRouterモデルは画像入力に対応していないため、常にテキスト化して渡す)。
+const MAX_ATTACHMENTS = 3;
+const MAX_ATTACHMENT_NAME_LENGTH = 100;
+const MAX_ATTACHMENT_TEXT_CHARS = 4000;
+const MAX_TOTAL_ATTACHMENT_TEXT_CHARS = 9000;
+const MAX_ATTACHMENT_IMAGES = 2;
+const MAX_IMAGE_BASE64_CHARS = 7_000_000; // 約5.25MB(base64換算)
+const ALLOWED_ATTACHMENT_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+
+interface RawAttachment {
+  kind?: string;
+  name?: string;
+  content?: string;
+  mimeType?: string;
+  dataBase64?: string;
+}
+
+interface AttachmentNote {
+  name: string;
+  kind: "text" | "image";
+  note: string;
+}
+
+function safeAttachmentName(name: unknown, fallback: string): string {
+  const s = typeof name === "string" && name.trim() ? name.trim() : fallback;
+  return s.length > MAX_ATTACHMENT_NAME_LENGTH ? s.slice(0, MAX_ATTACHMENT_NAME_LENGTH) + "…" : s;
+}
+
+function attachmentBlock(label: string, name: string, body: string): string {
+  return `\n\n--- ${label}: ${name} ---\n${body}\n--- ここまで ---`;
+}
+
+async function describeAttachmentImage(mimeType: string, dataBase64: string): Promise<string> {
+  const answer = await safeAiCall("describeAttachmentImage", () =>
+    callGeminiParts(
+      [
+        {
+          text:
+            "この画像の内容を日本語で詳しく説明してください。書かれている文字、図表やグラフの数値、" +
+            "コードのスクリーンショットならコード内容も、できるだけ正確に書き出してください。" +
+            "読み取れない部分は推測せず「読み取れません」と書いてください。",
+        },
+        { inline_data: { mime_type: mimeType, data: dataBase64 } },
+      ],
+      700
+    )
+  );
+  return answer || "(画像の解析に失敗しました)";
+}
+
+// 添付ファイル群を処理し、(a) モデルへの入力に追記するコンテキスト文字列と
+// (b) クライアントに返して会話履歴として保存してもらうノート、の2つを返す。
+async function processAttachments(
+  rawAttachments: unknown,
+  userId: string
+): Promise<{ context: string; notes: AttachmentNote[] }> {
+  const list: RawAttachment[] = Array.isArray(rawAttachments) ? rawAttachments.slice(0, MAX_ATTACHMENTS) : [];
+  const notes: AttachmentNote[] = [];
+  let context = "";
+  let totalTextChars = 0;
+  let imageCount = 0;
+
+  if (list.length === 0) return { context, notes };
+
+  if (isRateLimited(`ai-studio-attachment:${userId}`, 15, 60_000)) {
+    throw new Error("RATE_LIMITED");
+  }
+
+  for (const raw of list) {
+    if (raw && raw.kind === "text" && typeof raw.content === "string") {
+      if (totalTextChars >= MAX_TOTAL_ATTACHMENT_TEXT_CHARS) continue;
+      const name = safeAttachmentName(raw.name, "ファイル.txt");
+      const remaining = MAX_TOTAL_ATTACHMENT_TEXT_CHARS - totalTextChars;
+      const perFileLimit = Math.min(MAX_ATTACHMENT_TEXT_CHARS, remaining);
+      const trimmed = raw.content.trim();
+      let text = trimmed.slice(0, perFileLimit);
+      if (trimmed.length > perFileLimit) text += "\n…(以下省略)";
+      if (!text) continue;
+      totalTextChars += text.length;
+      context += attachmentBlock("添付ファイル", name, text);
+      notes.push({ name, kind: "text", note: text });
+    } else if (raw && raw.kind === "image" && typeof raw.dataBase64 === "string") {
+      if (imageCount >= MAX_ATTACHMENT_IMAGES) continue;
+      const name = safeAttachmentName(raw.name, "image.jpg");
+      if (raw.dataBase64.length > MAX_IMAGE_BASE64_CHARS) {
+        notes.push({ name, kind: "image", note: "(画像サイズが大きすぎるため解析を省略しました)" });
+        continue;
+      }
+      const mimeType = ALLOWED_ATTACHMENT_IMAGE_MIME.has(raw.mimeType || "") ? (raw.mimeType as string) : "image/jpeg";
+      imageCount++;
+      const description = await describeAttachmentImage(mimeType, raw.dataBase64);
+      context += attachmentBlock("添付画像", name, description);
+      notes.push({ name, kind: "image", note: description });
+    }
+  }
+
+  return { context, notes };
+}
 
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
@@ -83,6 +191,27 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "不正なメッセージ形式です" }, { status: 400 });
   }
 
+  let attachmentNotes: AttachmentNote[] = [];
+  try {
+    const processed = await processAttachments(body.attachments, session.user.id);
+    attachmentNotes = processed.notes;
+    if (processed.context) {
+      const last = history[history.length - 1];
+      history[history.length - 1] = { ...last, content: last.content + processed.context };
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === "RATE_LIMITED") {
+      return NextResponse.json(
+        { error: "添付ファイルの処理回数が多すぎます。しばらくしてからお試しください" },
+        { status: 429 }
+      );
+    }
+    logger.error("AI Studio attachment processing failed", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return NextResponse.json({ error: "添付ファイルの処理に失敗しました" }, { status: 502 });
+  }
+
   const agentMode = Boolean(body.agentMode) && modelOption.provider === "openrouter";
 
   if (agentMode) {
@@ -105,7 +234,12 @@ export async function POST(req: Request) {
 
         if (!msg.tool_calls || msg.tool_calls.length === 0) {
           const reply = (msg.content || "").trim() || "回答を生成できませんでした。もう一度お試しください";
-          return NextResponse.json({ reply, model: modelOption.id, steps });
+          return NextResponse.json({
+            reply,
+            model: modelOption.id,
+            steps,
+            ...(attachmentNotes.length ? { attachmentNotes } : {}),
+          });
         }
 
         // モデルの発話(ツール呼び出し指示)を会話に積む
@@ -140,6 +274,7 @@ export async function POST(req: Request) {
         reply: (finalMsg.content || "").trim() || "十分な情報が得られず、回答をまとめられませんでした",
         model: modelOption.id,
         steps,
+        ...(attachmentNotes.length ? { attachmentNotes } : {}),
       });
     } catch (err) {
       logger.error("AI Studio agent mode failed", {
@@ -166,7 +301,11 @@ export async function POST(req: Request) {
         modelOption.openRouterModel ? [modelOption.openRouterModel] : undefined
       );
     }
-    return NextResponse.json({ reply, model: modelOption.id });
+    return NextResponse.json({
+      reply,
+      model: modelOption.id,
+      ...(attachmentNotes.length ? { attachmentNotes } : {}),
+    });
   } catch (err) {
     logger.error("AI Studio chat failed", {
       message: err instanceof Error ? err.message : String(err),

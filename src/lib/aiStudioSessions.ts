@@ -12,6 +12,14 @@ export interface StudioToolStep {
   result: string;
 }
 
+export type StudioAttachmentKind = "text" | "image";
+
+export interface StudioAttachmentMeta {
+  name: string;
+  kind: StudioAttachmentKind;
+  thumbnail?: string; // 画像添付時のみ。表示用の小さいdata URL
+}
+
 export interface StudioMessage {
   id: string;
   role: StudioRole;
@@ -20,6 +28,8 @@ export interface StudioMessage {
   prompt?: string;
   error?: boolean;
   steps?: StudioToolStep[]; // エージェントモードのツール呼び出し履歴(assistantメッセージのみ)
+  displayText?: string; // ユーザーが実際に入力したテキスト(添付ファイルの中身を含まない表示用)
+  attachments?: StudioAttachmentMeta[]; // ユーザーが添付したファイルのメタ情報(表示用)
 }
 
 export interface StudioSession {

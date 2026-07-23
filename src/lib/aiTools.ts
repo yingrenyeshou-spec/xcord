@@ -78,14 +78,28 @@ export const AGENT_TOOLS: ToolDef[] = [
     function: {
       name: "xcord_search_posts",
       description:
-        "Xcord内の投稿(SNS部分)をキーワードで全文検索する。閲覧権限のある投稿のみ返す。" +
-        "「Xcordで〜について投稿されてる?」のようにアプリ内の内容について聞かれたときに使う。",
+        "Xcord内の投稿(SNS部分)を特定のキーワードで全文検索する(完全一致に近い部分一致検索)。閲覧権限のある投稿のみ返す。" +
+        "「〇〇について投稿されてる?」のように具体的なキーワード・話題が分かっているときに使う。" +
+        "「一番面白い投稿は?」「おすすめの投稿は?」のようにキーワードが存在しない主観的な質問には使わない(結果が0件になりやすい)。そうした質問には xcord_recent_posts を使う。",
       parameters: {
         type: "object",
         properties: {
           query: { type: "string", description: "検索キーワード" },
         },
         required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "xcord_recent_posts",
+      description:
+        "Xcordの最近の投稿本文を一覧取得する(いいね・リポスト・返信数は参考情報として添えられる)。閲覧権限のある投稿のみ返す。" +
+        "「一番面白い投稿は?」「おすすめの投稿は?」のようにキーワード検索では答えられない、投稿の中身を実際に読んで自分なりの感想・評価を述べる必要がある質問のときに使う。",
+      parameters: {
+        type: "object",
+        properties: {},
       },
     },
   },
@@ -400,7 +414,58 @@ async function toolXcordSearchPosts(query: string, ctx: ToolContext): Promise<st
     .slice(0, 10);
 
   if (visible.length === 0) return "関連する投稿は見つかりませんでした。";
-  return visible.map((p, i) => `[${i + 1}] @${p.author.username}: ${p.content.slice(0, 300)}`).join("\n");
+  return visible
+    .map((p, i) => `[${i + 1}] @${p.author.username} (/post/${p.id}): ${p.content.slice(0, 300)}`)
+    .join("\n");
+}
+
+// ---- xcord_recent_posts: キーワードがない主観的な質問向け。最近の投稿を本文つきで返し、
+// AI自身に内容を読んで感想・評価をさせる(いいね数などは参考情報として添える程度)。
+async function toolXcordRecentPosts(ctx: ToolContext): Promise<string> {
+  const candidates = await prisma.post.findMany({
+    where: { parentId: null },
+    orderBy: { createdAt: "desc" },
+    take: 60,
+    select: {
+      id: true,
+      content: true,
+      authorId: true,
+      visibility: true,
+      createdAt: true,
+      author: { select: { username: true, displayName: true, isPrivate: true } },
+      _count: { select: { likes: true, reposts: true, replies: true } },
+    },
+  });
+
+  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    getFollowingIds(ctx.userId),
+    getCloseFriendOwnerIds(ctx.userId),
+  ]);
+
+  const visible = candidates
+    .filter((p) => {
+      if (p.author.isPrivate && !ctx.isAdmin && p.authorId !== ctx.userId && !followingIds.has(p.authorId)) return false;
+      return (
+        ctx.isAdmin ||
+        canViewPost({
+          meId: ctx.userId,
+          isAdmin: !!ctx.isAdmin,
+          authorId: p.authorId,
+          visibility: p.visibility,
+          followingIds,
+          closeFriendOwnerIds,
+        })
+      );
+    })
+    .slice(0, 20);
+
+  if (visible.length === 0) return "閲覧できる投稿が見つかりませんでした。";
+  return visible
+    .map(
+      (p, i) =>
+        `[${i + 1}] @${p.author.username} (/post/${p.id}) (参考: いいね${p._count.likes}・リポスト${p._count.reposts}・返信${p._count.replies}): ${p.content.slice(0, 400)}`
+    )
+    .join("\n");
 }
 
 export async function executeTool(name: string, argsJson: string, ctx: ToolContext): Promise<string> {
@@ -421,6 +486,8 @@ export async function executeTool(name: string, argsJson: string, ctx: ToolConte
         return await toolCalculator(args.expression);
       case "xcord_search_posts":
         return await toolXcordSearchPosts(args.query, ctx);
+      case "xcord_recent_posts":
+        return await toolXcordRecentPosts(ctx);
       default:
         return `未知のツールです: ${name}`;
     }

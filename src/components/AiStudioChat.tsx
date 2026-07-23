@@ -21,15 +21,22 @@ import {
   Calculator,
   ChevronDown,
   Wrench,
+  Share2,
+  Paperclip,
+  FileText,
+  AlertCircle,
 } from "lucide-react";
 import {
   type StudioSession,
   type StudioMessage,
+  type StudioAttachmentKind,
+  type StudioAttachmentMeta,
   readSessions,
   upsertSession,
   deleteSession,
   fallbackTitle,
 } from "@/lib/aiStudioSessions";
+import VisibilityPicker, { type Visibility } from "./VisibilityPicker";
 
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
@@ -47,6 +54,7 @@ const TOOL_META: Record<string, { label: string; icon: typeof Search }> = {
   fetch_url: { label: "URLを取得", icon: Globe },
   calculator: { label: "計算", icon: Calculator },
   xcord_search_posts: { label: "Xcord内検索", icon: MessageSquare },
+  xcord_recent_posts: { label: "Xcordの投稿を閲覧", icon: MessageSquare },
 };
 
 function ToolSteps({ steps }: { steps: NonNullable<StudioMessage["steps"]> }) {
@@ -102,6 +110,82 @@ const TEMPLATE_SUGGESTIONS: Record<Template, string[]> = {
 };
 
 const THINKING_PHRASES = ["考えています", "内容を整理しています", "もう少しで完成します", "回答をまとめています"];
+
+// ---- ファイル添付(テキスト/画像) ----
+// サーバー側(src/app/api/ai/chat/route.ts)の上限と揃えること。
+const MAX_ATTACHMENTS = 3;
+const MAX_TEXT_FILE_BYTES = 300 * 1024; // 300KB
+const MAX_TEXT_ATTACHMENT_CHARS = 4000;
+const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024; // 15MB(圧縮前の元ファイル)
+
+// 中身をそのまま読み込んで渡せるテキスト/コード系の拡張子。
+const TEXT_ATTACHMENT_EXTENSIONS = new Set([
+  "txt", "md", "markdown", "csv", "log", "json", "yaml", "yml", "xml", "toml", "ini", "env",
+  "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "rb", "php", "go", "rs", "java", "kt", "c", "cpp",
+  "h", "hpp", "cs", "sql", "sh", "bash", "html", "htm", "css", "scss", "vue", "svelte",
+]);
+
+interface PendingAttachment {
+  id: string;
+  kind: StudioAttachmentKind;
+  name: string;
+  content?: string; // kind: "text"
+  mimeType?: string; // kind: "image"
+  dataBase64?: string; // kind: "image"
+  thumbnail?: string; // kind: "image" (表示用の小さいdata URL)
+}
+
+function extOf(name: string): string {
+  const idx = name.lastIndexOf(".");
+  return idx >= 0 ? name.slice(idx + 1).toLowerCase() : "";
+}
+
+function isTextAttachmentFile(file: File): boolean {
+  if (file.type.startsWith("text/")) return true;
+  if (file.type === "application/json") return true;
+  return TEXT_ATTACHMENT_EXTENSIONS.has(extOf(file.name));
+}
+
+function readFileAsText(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("読み込みに失敗しました"));
+    reader.readAsText(file);
+  });
+}
+
+// 画像を指定サイズ以下にリサイズしてJPEGのdata URLにする(送信用・サムネイル用で共用)。
+function resizeImageToDataUrl(file: File, maxSize: number, quality: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxSize || height > maxSize) {
+          if (width >= height) { height = Math.round((height * maxSize) / width); width = maxSize; }
+          else { width = Math.round((width * maxSize) / height); height = maxSize; }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width; canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return reject(new Error("canvas unsupported"));
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.onerror = () => reject(new Error("画像の読み込みに失敗しました"));
+      img.src = reader.result as string;
+    };
+    reader.onerror = () => reject(new Error("画像の読み込みに失敗しました"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function dataUrlToBase64(dataUrl: string): string {
+  const idx = dataUrl.indexOf(",");
+  return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+}
 
 interface CodeFile {
   lang: string;
@@ -278,6 +362,106 @@ function MessageContent({ content }: { content: string }) {
   );
 }
 
+const POST_CONTENT_MAX = 500;
+
+// AIの返信をそのまま投稿フォームに流し込むと長すぎたりコードブロックが混ざったりするので、
+// コードブロックを除いた本文をデフォルト値にする(コードのみの返信ならそのまま使う)。
+function stripForPost(content: string): string {
+  const withoutCode = content.replace(/```[\s\S]*?```/g, "").replace(/\n{3,}/g, "\n\n").trim();
+  return (withoutCode || content).slice(0, POST_CONTENT_MAX);
+}
+
+function PostToXcordModal({ initialContent, onClose }: { initialContent: string; onClose: () => void }) {
+  const [content, setContent] = useState(initialContent);
+  const [visibility, setVisibility] = useState<Visibility>("public");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [posted, setPosted] = useState<{ id: string } | null>(null);
+
+  const submit = async () => {
+    const text = content.trim();
+    if (!text || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: text, visibility }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "投稿に失敗しました");
+      setPosted({ id: data.id });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "投稿に失敗しました");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="relative w-full max-w-md bg-secondary rounded-xl border border-app modal-panel p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="font-bold text-sm flex items-center gap-1.5">
+            <Share2 size={15} className="text-accent" /> Xcordに投稿
+          </div>
+          <button onClick={onClose} className="p-1 rounded text-muted hover:text-primary">
+            <X size={16} />
+          </button>
+        </div>
+
+        {posted ? (
+          <div className="text-sm space-y-3">
+            <div className="text-primary inline-flex items-center gap-1.5">
+              <Check size={14} className="text-green-400" /> 投稿しました
+            </div>
+            <div className="flex gap-2">
+              <a href={`/post/${posted.id}`} className="btn text-xs px-3 py-1.5">
+                投稿を見る
+              </a>
+              <button onClick={onClose} className="btn-ghost border border-app text-xs px-3 py-1.5">
+                閉じる
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <textarea
+              className="input min-h-[110px] resize-none text-sm"
+              value={content}
+              onChange={(e) => setContent(e.target.value.slice(0, POST_CONTENT_MAX))}
+              maxLength={POST_CONTENT_MAX}
+              autoFocus
+            />
+            <div className="flex items-center justify-between">
+              <VisibilityPicker value={visibility} onChange={setVisibility} compact />
+              <span className={`text-xs ${content.length > POST_CONTENT_MAX - 20 ? "text-red-400" : "text-muted"}`}>
+                {content.length}/{POST_CONTENT_MAX}
+              </span>
+            </div>
+            {error && <div className="text-xs text-red-400">{error}</div>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button onClick={onClose} className="btn-ghost border border-app text-xs px-3 py-1.5">
+                キャンセル
+              </button>
+              <button
+                onClick={submit}
+                disabled={loading || !content.trim()}
+                className="btn text-xs px-3 py-1.5 inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {loading ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />}
+                投稿する
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function newSession(model: string): StudioSession {
   const now = new Date().toISOString();
   return {
@@ -307,7 +491,12 @@ export default function AiStudioChat() {
   const [phraseIdx, setPhraseIdx] = useState(0);
   const [dots, setDots] = useState("");
   const [applyMsg, setApplyMsg] = useState<{ id: string; text: string } | null>(null);
+  const [postModalContent, setPostModalContent] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [attaching, setAttaching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 初回マウント時にlocalStorageから会話履歴を読み込む
   useEffect(() => {
@@ -388,6 +577,9 @@ export default function AiStudioChat() {
     setAgentMode(false);
     setApplyMsg(null);
     setSidebarOpen(false);
+    setPendingAttachments([]);
+    setAttachError(null);
+    setInput("");
   };
 
   const selectSession = (id: string) => {
@@ -396,6 +588,8 @@ export default function AiStudioChat() {
     setCurrent(s);
     setApplyMsg(null);
     setSidebarOpen(false);
+    setPendingAttachments([]);
+    setAttachError(null);
   };
 
   const removeSession = (id: string) => {
@@ -406,25 +600,40 @@ export default function AiStudioChat() {
 
   const send = async () => {
     const text = input.trim();
-    if (!text || loading) return;
+    const attachmentsForSend = pendingAttachments;
+    if ((!text && attachmentsForSend.length === 0) || loading) return;
     setInput("");
     setApplyMsg(null);
+    setPendingAttachments([]);
+    setAttachError(null);
 
     const isFirstMessage = current.messages.length === 0;
-    const userMsg: StudioMessage = { id: uid(), role: "user", kind: "text", content: text };
+    const attachmentMeta: StudioAttachmentMeta[] = attachmentsForSend.map((a) => ({
+      name: a.name,
+      kind: a.kind,
+      thumbnail: a.thumbnail,
+    }));
+    const userMsg: StudioMessage = {
+      id: uid(),
+      role: "user",
+      kind: "text",
+      content: text || "(添付ファイルを送信しました)",
+      displayText: text,
+      attachments: attachmentMeta.length > 0 ? attachmentMeta : undefined,
+    };
     const withUser: StudioSession = {
       ...current,
       messages: [...current.messages, userMsg],
-      title: isFirstMessage && !current.titleGenerated ? fallbackTitle(text) : current.title,
+      title: isFirstMessage && !current.titleGenerated ? fallbackTitle(text || "添付ファイル") : current.title,
       updatedAt: new Date().toISOString(),
     };
     setCurrent(withUser);
     persist(withUser);
     setLoading(true);
-    setLoadingPrompt(text);
+    setLoadingPrompt(text || "添付ファイルを確認中");
 
     // タイトルはAIに自動でつけてもらう(会話の最初のメッセージ送信と同時に裏で実行)
-    if (isFirstMessage) generateTitle(withUser.id, text);
+    if (isFirstMessage) generateTitle(withUser.id, text || "添付ファイル");
 
     if (imageMode) {
       try {
@@ -477,14 +686,34 @@ export default function AiStudioChat() {
           messages: withUser.messages
             .filter((m) => m.kind === "text")
             .map((m) => ({ role: m.role, content: m.content })),
+          attachments: attachmentsForSend.map((a) =>
+            a.kind === "text"
+              ? { kind: "text", name: a.name, content: a.content }
+              : { kind: "image", name: a.name, mimeType: a.mimeType, dataBase64: a.dataBase64 }
+          ),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "応答の生成に失敗しました");
+
+      // 添付ファイルの解析結果(画像の説明文/テキスト本文)を、次のターン以降も
+      // 文脈として使えるようユーザーメッセージのcontentに埋め込んで保存する
+      // (displayTextは変えないので、吹き出しの表示は変わらない)。
+      const attachmentNotes: { name: string; kind: StudioAttachmentKind; note: string }[] = Array.isArray(
+        data.attachmentNotes
+      )
+        ? data.attachmentNotes
+        : [];
+      const augmentedContent =
+        userMsg.content +
+        attachmentNotes
+          .map((n) => `\n\n--- ${n.kind === "image" ? "添付画像" : "添付ファイル"}: ${n.name} ---\n${n.note}\n--- ここまで ---`)
+          .join("");
+
       const withReply: StudioSession = {
         ...withUser,
         messages: [
-          ...withUser.messages,
+          ...withUser.messages.map((m) => (m.id === userMsg.id ? { ...m, content: augmentedContent } : m)),
           { id: uid(), role: "assistant", kind: "text", content: data.reply, steps: data.steps },
         ],
         updatedAt: new Date().toISOString(),
@@ -511,6 +740,68 @@ export default function AiStudioChat() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleFilesSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setAttachError(null);
+    const arr = Array.from(files);
+    if (pendingAttachments.length + arr.length > MAX_ATTACHMENTS) {
+      setAttachError(`添付は最大${MAX_ATTACHMENTS}件までです`);
+      return;
+    }
+    setAttaching(true);
+    try {
+      for (const file of arr) {
+        if (file.type.startsWith("image/")) {
+          if (file.size > MAX_IMAGE_FILE_BYTES) {
+            setAttachError(`「${file.name}」は画像サイズが大きすぎます`);
+            continue;
+          }
+          try {
+            const dataUrl = await resizeImageToDataUrl(file, 1280, 0.8);
+            const thumbnail = await resizeImageToDataUrl(file, 160, 0.6);
+            setPendingAttachments((prev) => [
+              ...prev,
+              {
+                id: uid(),
+                kind: "image",
+                name: file.name || "image.jpg",
+                mimeType: "image/jpeg",
+                dataBase64: dataUrlToBase64(dataUrl),
+                thumbnail,
+              },
+            ]);
+          } catch {
+            setAttachError(`「${file.name}」の読み込みに失敗しました`);
+          }
+        } else if (isTextAttachmentFile(file)) {
+          if (file.size > MAX_TEXT_FILE_BYTES) {
+            setAttachError(`「${file.name}」はファイルサイズが大きすぎます(300KB以下)`);
+            continue;
+          }
+          try {
+            const raw = await readFileAsText(file);
+            const content =
+              raw.length > MAX_TEXT_ATTACHMENT_CHARS ? raw.slice(0, MAX_TEXT_ATTACHMENT_CHARS) + "\n…(以下省略)" : raw;
+            setPendingAttachments((prev) => [
+              ...prev,
+              { id: uid(), kind: "text", name: file.name || "file.txt", content },
+            ]);
+          } catch {
+            setAttachError(`「${file.name}」の読み込みに失敗しました`);
+          }
+        } else {
+          setAttachError(`「${file.name}」は対応していない形式です(画像 / テキスト・コードファイルのみ)`);
+        }
+      }
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setPendingAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -754,6 +1045,37 @@ export default function AiStudioChat() {
                   <div>
                     {m.steps && m.steps.length > 0 && <ToolSteps steps={m.steps} />}
                     <MessageContent content={m.content} />
+                    {m.content.trim() && (
+                      <button
+                        onClick={() => setPostModalContent(stripForPost(m.content))}
+                        className="mt-1.5 text-xs px-2.5 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Share2 size={12} /> Xcordに投稿
+                      </button>
+                    )}
+                  </div>
+                ) : m.role === "user" ? (
+                  <div>
+                    {m.attachments && m.attachments.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mb-1.5">
+                        {m.attachments.map((a, i) => (
+                          <div
+                            key={i}
+                            className="flex items-center gap-1.5 bg-white/15 rounded-full pl-1.5 pr-2 py-1 text-xs max-w-[160px]"
+                          >
+                            {a.kind === "image" && a.thumbnail ? (
+                              <img src={a.thumbnail} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
+                            ) : (
+                              <FileText size={13} className="shrink-0" />
+                            )}
+                            <span className="truncate">{a.name}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {(m.displayText ?? m.content).trim() && (
+                      <div className="whitespace-pre-wrap break-words">{m.displayText ?? m.content}</div>
+                    )}
                   </div>
                 ) : (
                   <div className="whitespace-pre-wrap break-words">{m.content}</div>
@@ -800,6 +1122,35 @@ export default function AiStudioChat() {
               ))}
             </div>
           )}
+          {!imageMode && pendingAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {pendingAttachments.map((a) => (
+                <div
+                  key={a.id}
+                  className="flex items-center gap-1.5 bg-tertiary rounded-full pl-1.5 pr-2 py-1 text-xs text-primary max-w-[180px]"
+                >
+                  {a.kind === "image" && a.thumbnail ? (
+                    <img src={a.thumbnail} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
+                  ) : (
+                    <FileText size={13} className="shrink-0 text-muted" />
+                  )}
+                  <span className="truncate">{a.name}</span>
+                  <button
+                    onClick={() => removeAttachment(a.id)}
+                    className="shrink-0 text-muted hover:text-primary"
+                    title="削除"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {!imageMode && attachError && (
+            <div className="text-xs text-red-400 inline-flex items-center gap-1">
+              <AlertCircle size={12} className="shrink-0" /> {attachError}
+            </div>
+          )}
           <div className="flex items-end gap-2">
             <textarea
               className="input min-h-[44px] max-h-32 resize-none"
@@ -809,10 +1160,36 @@ export default function AiStudioChat() {
               onKeyDown={onKeyDown}
               maxLength={imageMode ? 400 : 6000}
             />
+            {!imageMode && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    handleFilesSelected(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={attaching || pendingAttachments.length >= MAX_ATTACHMENTS}
+                  title="ファイルを添付(画像 / テキスト・コード)"
+                  className="shrink-0 p-2.5 rounded-md bg-tertiary text-muted hover:text-primary transition-colors disabled:opacity-40"
+                >
+                  {attaching ? <Loader2 size={17} className="animate-spin" /> : <Paperclip size={17} />}
+                </button>
+              </>
+            )}
             <button
               onClick={() => {
                 setImageMode((v) => !v);
-                if (!imageMode) setAgentMode(false);
+                if (!imageMode) {
+                  setAgentMode(false);
+                  setPendingAttachments([]);
+                  setAttachError(null);
+                }
               }}
               title="画像生成モード"
               className={`shrink-0 p-2.5 rounded-md transition-colors ${
@@ -823,7 +1200,7 @@ export default function AiStudioChat() {
             </button>
             <button
               onClick={send}
-              disabled={loading || !input.trim()}
+              disabled={loading || (!input.trim() && pendingAttachments.length === 0)}
               className="btn shrink-0 inline-flex items-center gap-1.5 px-3.5"
             >
               {loading ? <Loader2 size={15} className="animate-spin" /> : imageMode ? <Sparkles size={15} /> : <Send size={15} />}
@@ -831,6 +1208,9 @@ export default function AiStudioChat() {
           </div>
         </div>
       </div>
+      {postModalContent !== null && (
+        <PostToXcordModal initialContent={postModalContent} onClose={() => setPostModalContent(null)} />
+      )}
     </div>
   );
 }
