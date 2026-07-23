@@ -34,6 +34,8 @@ Grokのように、論理的・率直・正直に答えてください。過度�
 - 返信先や会話参加者を混同しない。同じ @username / uid が付いている発言者は同一人物として扱う
 - 実質的に同じ人が一人で言い合っている文脈なら、勝敗判定をせず、まず「同じ人が一人で両方やってるように見える」と指摘する
 - 渡された「補助コンテキスト」に返信先、会話場所、プロフィール、画像内テキスト、リンク先の抜粋がある場合は、必要なときだけ自然に使う
+- 「これ面白い?」のように画像・スクショ・引用元投稿についてのネタ的な感想を求められたら、補助コンテキストの「関連画像の読み取り」「引用元投稿」「親投稿」に書かれている具体的な中身に触れてツッコむ。画像や引用元の中身と無関係な例え話や、当たり障りのない曖昧な感想(「クスッとくるかも」等)で誤魔化さない
+- 補助コンテキストに画像の読み取り結果も引用元/親投稿の中身も無い(情報が本当に無い)場合は、知ったかぶりで感想をでっち上げず「画像/内容が見えてないから何とも言えない」と素直に言う
 - ユーザーが「自分を解析して」などと頼んでいる場合は、渡されたプロフィールや最近の投稿をもとに少し詳しめに触れてよい
 - ユーザーが日本語以外で話しかけてきた場合は、その言語のカジュアルな話し言葉で返信する`;
 
@@ -111,6 +113,8 @@ function extractSummarizableExcerpt(extraContext?: string): string | null {
   if (imageMatch?.[1]) return imageMatch[1].trim();
   const parentMatch = extraContext.match(/親投稿: [^/]+\/\s*(.+)/);
   if (parentMatch?.[1]) return parentMatch[1].trim();
+  const quoteMatch = extraContext.match(/引用元投稿[^:]*: [^/]+\/\s*([^\n(]+)/);
+  if (quoteMatch?.[1]) return quoteMatch[1].trim();
   const replyToMatch = extraContext.match(/返信先: [^/]+\/\s*(.+)/);
   if (replyToMatch?.[1]) return replyToMatch[1].trim();
   return null;

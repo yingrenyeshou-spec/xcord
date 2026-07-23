@@ -267,6 +267,15 @@ export async function buildAiPostExtraContext(params: {
           author: { select: { id: true, username: true, displayName: true, bio: true, avatarUrl: true } },
         },
       },
+      quotePost: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          authorId: true,
+          author: { select: { id: true, username: true, displayName: true, bio: true, avatarUrl: true } },
+        },
+      },
     },
   });
   if (!current) return "";
@@ -274,7 +283,14 @@ export async function buildAiPostExtraContext(params: {
   const fullAnalyze = shouldFullAnalyze(current.content);
 
   const chain = await prisma.post.findMany({
-    where: { OR: [{ id: current.id }, { parentId: current.id }, ...(current.parent ? [{ id: current.parent.id }] : [])] },
+    where: {
+      OR: [
+        { id: current.id },
+        { parentId: current.id },
+        ...(current.parent ? [{ id: current.parent.id }] : []),
+        ...(current.quotePost ? [{ id: current.quotePost.id }] : []),
+      ],
+    },
     orderBy: { createdAt: "asc" },
     take: 12,
     select: {
@@ -290,6 +306,7 @@ export async function buildAiPostExtraContext(params: {
   const relatedUserIds = unique([
     current.authorId,
     current.parent?.authorId,
+    current.quotePost?.authorId,
     ...((await prisma.user.findMany({
       where: {
         username: {
@@ -302,8 +319,20 @@ export async function buildAiPostExtraContext(params: {
 
   const [profileBlocks, urlBlocks, imageBlocks] = await Promise.all([
     Promise.all(relatedUserIds.map((id) => buildUserProfileSummary(id, fullAnalyze))).then((items) => items.filter(Boolean) as string[]),
-    Promise.all(extractUrls(`${current.content}\n${current.parent?.content || ""}`).slice(0, MAX_URLS).map(fetchUrlContext)),
-    Promise.all(unique([...(current.images || []), ...((current.parent?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeImageUrl)),
+    Promise.all(
+      extractUrls(`${current.content}\n${current.parent?.content || ""}\n${current.quotePost?.content || ""}`)
+        .slice(0, MAX_URLS)
+        .map(fetchUrlContext)
+    ),
+    Promise.all(
+      unique([
+        ...(current.images || []),
+        ...((current.parent?.images as string[]) || []),
+        ...((current.quotePost?.images as string[]) || []),
+      ])
+        .slice(0, MAX_IMAGE_DESCRIPTIONS)
+        .map(describeImageUrl)
+    ),
   ]);
 
   const participantLines = unique(chain.map((p) => `${p.author.displayName} (@${p.author.username}) uid=${p.authorId}`));
@@ -313,6 +342,9 @@ export async function buildAiPostExtraContext(params: {
     current.parent
       ? `親投稿: ${current.parent.author.displayName} (@${current.parent.author.username}) uid=${current.parent.author.id} / ${truncate(current.parent.content, 220)}`
       : "親投稿: なし",
+    current.quotePost
+      ? `引用元投稿(引用リポストされている元ネタ): ${current.quotePost.author.displayName} (@${current.quotePost.author.username}) uid=${current.quotePost.author.id} / ${truncate(current.quotePost.content, 220)}${current.quotePost.images?.length ? ` (画像${current.quotePost.images.length}枚。詳細は下の「関連画像の読み取り」を参照)` : ""}`
+      : "",
     participantLines.length ? `関係ユーザー:\n- ${participantLines.join("\n- ")}` : "",
     profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
     urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
