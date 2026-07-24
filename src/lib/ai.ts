@@ -486,7 +486,7 @@ export async function callGroqTranscription(audio: Buffer, filename: string): Pr
     set: (n) => (groqCursor = n),
   }, async (apiKey) => {
     const form = new FormData();
-    form.append("file", new Blob([audio]), filename || "audio.webm");
+    form.append("file", new Blob([new Uint8Array(audio)]), filename || "audio.webm");
     form.append("model", GROQ_WHISPER_MODEL);
     form.append("response_format", "text");
 
