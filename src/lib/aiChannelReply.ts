@@ -59,7 +59,8 @@ export async function maybeGenerateAiChannelReply(params: {
     isAi: m.userId === aiUser.id,
   }));
 
-  const provider = (server.aiProvider as AiProvider) === "gemini" ? "gemini" : "openrouter";
+  const rawProvider = server.aiProvider as AiProvider;
+  const provider: AiProvider = rawProvider === "gemini" || rawProvider === "groq" ? rawProvider : "openrouter";
   const extraContext = (await safeAiCall("buildAiChannelExtraContext", () =>
     buildAiChannelExtraContext({
       serverId: params.serverId,

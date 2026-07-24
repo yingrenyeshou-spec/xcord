@@ -1280,7 +1280,7 @@ export default function AiStudioChat() {
               <ImageIcon size={17} />
             </button>
             <button
-              onClick={send}
+              onClick={() => send()}
               disabled={loading || (!input.trim() && pendingAttachments.length === 0)}
               className="btn shrink-0 inline-flex items-center gap-1.5 px-3.5"
             >

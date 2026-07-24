@@ -5,9 +5,11 @@ import {
   callGemini,
   callGeminiParts,
   callOpenRouterWithTools,
+  callGroqWithTools,
   findChatModelOption,
   safeAiCall,
   type ChatMessage,
+  type OpenRouterAgentMessage,
 } from "@/lib/ai";
 import { AGENT_TOOLS, executeTool } from "@/lib/aiTools";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -271,9 +273,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "添付ファイルの処理に失敗しました" }, { status: 502 });
   }
 
-  // OpenRouter系モデルはtool callingに対応しているので、モード切り替えなしで常にツール(Web検索/URL取得/
+  // OpenRouter系・Groq系モデルはtool callingに対応しているので、モード切り替えなしで常にツール(Web検索/URL取得/
   // 計算/Xcord内検索/タスク管理/確認質問)を必要に応じて自律的に使わせる。Geminiはtool calling未対応のため対象外。
-  const useTools = modelOption.provider === "openrouter";
+  const useTools = modelOption.provider === "openrouter" || modelOption.provider === "groq";
+  const callWithTools = (
+    conversation: Parameters<typeof callOpenRouterWithTools>[0],
+    tools: Parameters<typeof callOpenRouterWithTools>[1],
+    maxTokens: number,
+    modelsOverride?: string[]
+  ): Promise<OpenRouterAgentMessage> =>
+    modelOption.provider === "groq"
+      ? callGroqWithTools(conversation, tools, maxTokens, modelsOverride)
+      : callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride);
 
   if (useTools) {
     if (isRateLimited(`ai-studio-agent:${session.user.id}`, 15, 60_000)) {
@@ -287,7 +298,7 @@ export async function POST(req: Request) {
 
     try {
       for (let step = 0; step < MAX_AGENT_STEPS; step++) {
-        const msg = await callOpenRouterWithTools(
+        const msg = await callWithTools(
           conversation,
           AGENT_TOOLS,
           MAX_REPLY_TOKENS,
@@ -356,7 +367,7 @@ export async function POST(req: Request) {
       }
 
       // 上限ステップに達しても最終回答が出なかった場合、ツール呼び出しなしで最後にもう一度だけ聞く
-      const finalMsg = await callOpenRouterWithTools(
+      const finalMsg = await callWithTools(
         [...conversation, { role: "user", content: "これまでの情報をもとに、これ以上ツールを使わずに今分かる範囲で最終回答をまとめてください。" }],
         [],
         MAX_REPLY_TOKENS,

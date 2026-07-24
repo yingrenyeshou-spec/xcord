@@ -86,12 +86,16 @@ export async function maybeGenerateAiPostReply(post: {
   let replyText: string | null = null;
   try {
     // ツイート返信(@Xcordメンション)は、まずgemma-4-31b(Grok風のノリが一番自然)を試し、
-    // 失敗 or 拒否/説教っぽい返信だった場合はGemini、それも駄目ならgpt-oss-20bの順にフォールバックする。
+    // 失敗 or 拒否/説教っぽい返信だった場合は Groq(LPU推論で高速・OpenRouter無料枠より429になりにくい)→
+    // Gemini → Groqの別モデル(レート制限はモデル単位なので、直前と別モデルにすることで枠を分散させる)→
+    // 最後にOpenRouterのgpt-oss-20bの順にフォールバックする。
     replyText = await generateAiReplyWithFallback(
       turns,
       [
         { provider: "openrouter", openRouterModel: "google/gemma-4-31b-it:free" },
+        { provider: "groq", groqModel: "openai/gpt-oss-20b" },
         { provider: "gemini" },
+        { provider: "groq", groqModel: "llama-3.3-70b-versatile" },
         { provider: "openrouter", openRouterModel: "openai/gpt-oss-20b:free" },
       ],
       extraContext || ""

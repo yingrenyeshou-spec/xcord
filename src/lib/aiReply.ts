@@ -120,7 +120,7 @@ function extractSummarizableExcerpt(extraContext?: string): string | null {
   if (!extraContext) return null;
   const excerptMatch = extraContext.match(/excerpt:\s*([^\n]+)/i);
   if (excerptMatch?.[1]) return excerptMatch[1].trim();
-  const imageMatch = extraContext.match(/関連画像の読み取り:\n- [^\n]+\n\s*([^\n]+)/);
+  const imageMatch = extraContext.match(/関連画像\/音声の読み取り:\n- [^\n]+\n\s*([^\n]+)/);
   if (imageMatch?.[1]) return imageMatch[1].trim();
   const parentMatch = extraContext.match(/親投稿: [^/]+\/\s*(.+)/);
   if (parentMatch?.[1]) return parentMatch[1].trim();
@@ -168,6 +168,8 @@ export interface AiReplyStep {
   provider: AiProvider;
   // providerが"openrouter"のとき、このモデル1つだけをその段で試す(未指定ならOPENROUTER_MODELS全体を試す)
   openRouterModel?: string;
+  // providerが"groq"のとき、このモデル1つだけをその段で試す(未指定ならGROQ_MODELS全体を試す)
+  groqModel?: string;
 }
 
 // 複数プロバイダ/モデルを順番に試し、途中の段が
@@ -182,23 +184,24 @@ export async function generateAiReplyWithFallback(
 
   for (const step of steps) {
     try {
-      const reply = await chatComplete(
-        step.provider,
-        messages,
-        420,
-        step.provider === "openrouter" && step.openRouterModel ? [step.openRouterModel] : undefined
-      );
+      const modelsOverride =
+        step.provider === "openrouter" && step.openRouterModel
+          ? [step.openRouterModel]
+          : step.provider === "groq" && step.groqModel
+          ? [step.groqModel]
+          : undefined;
+      const reply = await chatComplete(step.provider, messages, 420, modelsOverride);
       if (!isGenericRefusal(reply) && !isModeralizing(reply)) {
         return reply.length > 600 ? `${reply.slice(0, 600)}…` : reply;
       }
       logger.warn("AI reply step produced refusal/moralizing reply, trying next step", {
         provider: step.provider,
-        model: step.openRouterModel,
+        model: step.openRouterModel || step.groqModel,
       });
     } catch (err) {
       logger.error("AI reply step failed, trying next step", {
         provider: step.provider,
-        model: step.openRouterModel,
+        model: step.openRouterModel || step.groqModel,
         message: err instanceof Error ? err.message : String(err),
       });
     }

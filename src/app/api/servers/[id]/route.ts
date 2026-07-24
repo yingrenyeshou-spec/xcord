@@ -87,7 +87,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   // AIチャンネル設定
   if (typeof body.aiEnabled === "boolean") data.aiEnabled = body.aiEnabled;
   if (typeof body.aiAutoReplyAll === "boolean") data.aiAutoReplyAll = body.aiAutoReplyAll;
-  if (typeof body.aiProvider === "string" && ["openrouter", "gemini"].includes(body.aiProvider)) {
+  if (typeof body.aiProvider === "string" && ["openrouter", "gemini", "groq"].includes(body.aiProvider)) {
     data.aiProvider = body.aiProvider;
   }
   if (typeof body.aiChannelId === "string" || body.aiChannelId === null) {

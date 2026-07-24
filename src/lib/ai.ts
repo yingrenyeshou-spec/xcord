@@ -4,20 +4,23 @@
 // 必要な環境変数:
 //   OPENROUTER_API_KEY(S) … AIメンション/AIチャンネル/AI検索(無料枠モデルを使用)
 //   GEMINI_API_KEY(S)      … AI要約/AI翻訳
+//   GROQ_API_KEY(S)        … AIメンション/AIチャンネル/AI Studio(LPU推論の高速レスポンス・音声文字起こし・プロンプトインジェクション検知)
 // Pollinations AI(画像生成)はAPIキー不要。
 //
 // 複数キー対応:
-//   OPENROUTER_API_KEYS="key1,key2,key3" のようにカンマ区切りで複数登録すると、
+//   OPENROUTER_API_KEYS="key1,key2,key3" / GROQ_API_KEYS="key1,key2" のようにカンマ区切りで複数登録すると、
 //   レート制限(429)やエラー発生時に自動で次のキーへフェイルオーバーする。
-//   単一キーのみの場合は従来通り OPENROUTER_API_KEY / GEMINI_API_KEY でも動作する
+//   単一キーのみの場合は従来通り OPENROUTER_API_KEY / GEMINI_API_KEY / GROQ_API_KEY でも動作する
 //   (*_API_KEYS が設定されていればそちらを優先)。
 //   成功したキーの次の番号から次回の呼び出しを開始するので、キー間で負荷も分散される。
+//   ※ Groqのレート制限は「モデル単位・アカウント単位」なので、同一アカウント内で複数キーを
+//     発行しても上限は共有される。実質的に枠を増やしたい場合は別アカウントのキーを束ねること。
 //
 // キーが未設定の環境でも他機能が壊れないよう、呼び出し側は try/catch で握りつぶす想定。
 
 import { logger } from "./logger";
 
-export type AiProvider = "openrouter" | "gemini";
+export type AiProvider = "openrouter" | "gemini" | "groq";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 // OpenRouterの無料枠モデル。将来的にサーバー設定から切替できるようにモデル名だけここに集約する。
@@ -41,6 +44,40 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_URL = (key: string) =>
   `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${key}`;
 
+// ---- Groq (LPU推論。OpenAI互換エンドポイントで、無料枠かつOpenRouterの無料モデルより高速・安定しやすい) ----
+// console.groq.com で確認できる主なテキスト生成モデル:
+//   openai/gpt-oss-120b        … 一番賢い。要約/複雑な指示向け
+//   openai/gpt-oss-20b         … 軽量・高速。雑談返信のメインに向く
+//   llama-3.3-70b-versatile    … 汎用・バランス型
+//   llama-3.1-8b-instant       … 超高速・超低コスト。ルーティング/意図分類用の下働きモデルに最適
+//   groq/compound, groq/compound-mini … モデル自体がネイティブでWeb検索・コード実行ツールを内蔵した
+//                                         「エージェント特化モデル」。aiTools.tsの自前ツール呼び出しループを
+//                                         使わずに済ませたい場合の代替パスとして使える
+// このほかWhisper(音声認識)・Llama Prompt Guard(プロンプトインジェクション検知)は
+// チャット応答用ではなく専用ヘルパー(callGroqTranscription / checkPromptInjection)で個別に叩く。
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
+const GROQ_DEFAULT_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
+const GROQ_FALLBACK_MODEL = "llama-3.3-70b-versatile";
+const GROQ_MODELS = parseList(process.env.GROQ_MODELS || `${GROQ_DEFAULT_MODEL},${GROQ_FALLBACK_MODEL}`);
+const GROQ_PROMPT_GUARD_MODEL = process.env.GROQ_PROMPT_GUARD_MODEL || "meta-llama/llama-prompt-guard-2-86m";
+const GROQ_WHISPER_MODEL = process.env.GROQ_WHISPER_MODEL || "whisper-large-v3-turbo";
+
+// gpt-oss系(120b/20b)はGroq上で reasoning_effort (low/medium/high) を指定できる。
+// 「低いほど速い/高いほど賢いが遅い」なので、用途ごとにコード側で固定値を決め打ちする
+// (ユーザーやAPI呼び出し側が毎回意識しなくていいように)。gpt-oss以外(llama/qwen/compound等)は
+// このパラメータ自体に対応していないため、gpt-oss系のモデル名の時だけbodyに含める。
+function groqReasoningEffort(model: string): "low" | "medium" | "high" | null {
+  if (model === "openai/gpt-oss-20b") return "low"; // 雑談返信・チャンネル自動応答: 速度優先
+  if (model === "openai/gpt-oss-120b") return "high"; // AI Studio「賢いモード」・要約用途: 精度優先
+  return null;
+}
+
+function groqExtraBodyParams(model: string): Record<string, unknown> {
+  const effort = groqReasoningEffort(model);
+  return effort ? { reasoning_effort: effort } : {};
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -60,28 +97,42 @@ export interface ChatModelOption {
   coding?: boolean;
 }
 
+// 選択肢は迷わせすぎないよう用途別に厳選している(2024年〜の運用実績ベース):
+//  - auto: 従来通りOpenRouter無料枠(gemma-4-31b→gpt-oss-20bの順)。Groqキー未設定でも動く既定値
+//  - groq-fast: Groq gpt-oss-20b(reasoning_effort=low固定)。雑談・簡単な質問向けの体感最速オプション
+//  - groq-smart: Groq gpt-oss-120b(reasoning_effort=high固定)。複雑な指示・要約向けの精度優先オプション
+//  - groq-agent: groq/compound。モデル自身がWeb検索・コード実行を内蔵したエージェント特化モデル
+//  - gemini: 要約/翻訳と同じモデル(tool calling非対応)
 export const CHAT_MODEL_OPTIONS: ChatModelOption[] = [
   {
     id: "auto",
-    label: "おまかせ(自動選択)",
-    hint: "gemma-4-31b / gpt-oss-20bから自動選択",
+    label: "おまかせ(無料・標準)",
+    hint: "gemma-4-31b / gpt-oss-20bから自動選択(OpenRouter)",
     provider: "openrouter",
     coding: true,
   },
   {
-    id: "gpt-oss-20b",
-    label: "GPT-OSS 20B",
-    hint: "軽量・高速・コード生成もOK",
-    provider: "openrouter",
-    openRouterModel: "openai/gpt-oss-20b:free",
+    id: "groq-fast",
+    label: "高速モード(Groq)",
+    hint: "gpt-oss-20b・体感ほぼ一瞬。雑談・軽いコード生成向け",
+    provider: "groq",
+    openRouterModel: "openai/gpt-oss-20b",
     coding: true,
   },
   {
-    id: "gemma-4-31b",
-    label: "Gemma 4 31B",
-    hint: "やや高性能・コード生成もOK",
-    provider: "openrouter",
-    openRouterModel: "google/gemma-4-31b-it:free",
+    id: "groq-smart",
+    label: "高精度モード(Groq)",
+    hint: "gpt-oss-120b・reasoning高め。複雑な指示や要約向け",
+    provider: "groq",
+    openRouterModel: "openai/gpt-oss-120b",
+    coding: true,
+  },
+  {
+    id: "groq-agent",
+    label: "エージェントモード(Groq Compound)",
+    hint: "モデル自身がWeb検索・コード実行を内蔵",
+    provider: "groq",
+    openRouterModel: "groq/compound",
     coding: true,
   },
   {
@@ -117,6 +168,7 @@ function parseApiKeys(multi: string | undefined, single: string | undefined): st
 
 const OPENROUTER_KEYS = parseApiKeys(process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY);
 const GEMINI_KEYS = parseApiKeys(process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY);
+const GROQ_KEYS = parseApiKeys(process.env.GROQ_API_KEYS, process.env.GROQ_API_KEY);
 
 // 無料枠モデルは混雑時に応答がとても遅くなることがある。タイムアウト無しだと
 // Node側がいつまでも待ち続けてユーザー体感で「2分待たされる」状態になるため、
@@ -141,6 +193,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = AI_R
 // ラウンドロビン用のカーソル(プロセス内メモリ保持。再起動でリセットされるが問題ない)
 let openRouterCursor = 0;
 let geminiCursor = 0;
+let groqCursor = 0;
 
 interface Cursor {
   get: () => number;
@@ -314,6 +367,187 @@ export async function callOpenRouterWithTools(
   });
 }
 
+// ---- Groq (LPU推論。OpenAI互換なのでOpenRouterとほぼ同じ実装で叩ける) ----
+// modelsOverride を渡すと環境変数由来の GROQ_MODELS の代わりにそのモデル(群)を使う。
+export async function callGroq(
+  messages: ChatMessage[],
+  maxTokens = 500,
+  modelsOverride?: string[]
+): Promise<string> {
+  const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : GROQ_MODELS;
+  return callWithKeyFailover("Groq", GROQ_KEYS, {
+    get: () => groqCursor,
+    set: (n) => (groqCursor = n),
+  }, async (apiKey, keyIndex) => {
+    let lastErr: unknown;
+
+    for (const model of models) {
+      try {
+        const res = await fetchWithTimeout(GROQ_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            max_tokens: maxTokens,
+            temperature: 0.7,
+            ...groqExtraBodyParams(model),
+          }),
+        });
+
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(`Groq error ${res.status} (${model}): ${text.slice(0, 300)}`);
+        }
+        const data = await res.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (!content) throw new Error(`Groqから応答が得られませんでした (${model})`);
+        return String(content).trim();
+      } catch (err) {
+        lastErr = err;
+        const message = err instanceof Error ? err.message : String(err);
+        if (models.length > 1) {
+          logger.error(`Groq model failed (key ${keyIndex + 1}/${GROQ_KEYS.length}, model ${model})`, {
+            message,
+            isRateLimit: /\b429\b/.test(message),
+          });
+        }
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  });
+}
+
+// ---- Groq tool calling (AI Studio エージェントモード用。OpenAI互換のtool calling形式) ----
+export async function callGroqWithTools(
+  messages: (ChatMessage | { role: "tool"; content: string; tool_call_id: string; name?: string })[],
+  tools: any[],
+  maxTokens = 800,
+  modelsOverride?: string[]
+): Promise<OpenRouterAgentMessage> {
+  const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : GROQ_MODELS;
+  return callWithKeyFailover("Groq", GROQ_KEYS, {
+    get: () => groqCursor,
+    set: (n) => (groqCursor = n),
+  }, async (apiKey, keyIndex) => {
+    let lastErr: unknown;
+
+    for (const model of models) {
+      try {
+        const res = await fetchWithTimeout(GROQ_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            max_tokens: maxTokens,
+            temperature: 0.5,
+            ...groqExtraBodyParams(model),
+            ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+          }),
+        });
+
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(`Groq error ${res.status} (${model}): ${text.slice(0, 300)}`);
+        }
+        const data = await res.json();
+        const msg = data?.choices?.[0]?.message;
+        if (!msg || (msg.content == null && !msg.tool_calls)) {
+          throw new Error(`Groqから応答が得られませんでした (${model})`);
+        }
+        return { role: "assistant", content: msg.content ?? null, tool_calls: msg.tool_calls };
+      } catch (err) {
+        lastErr = err;
+        const message = err instanceof Error ? err.message : String(err);
+        logger.error(`Groq (tools) model failed (key ${keyIndex + 1}/${GROQ_KEYS.length}, model ${model})`, {
+          message,
+          isRateLimit: /\b429\b/.test(message),
+        });
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  });
+}
+
+// ---- Groq Whisper (音声添付の自動文字起こし) ----
+// multipart/form-dataで音声バイトを送る点だけ他のGroq呼び出しと異なる。
+export async function callGroqTranscription(audio: Buffer, filename: string): Promise<string> {
+  return callWithKeyFailover("Groq Whisper", GROQ_KEYS, {
+    get: () => groqCursor,
+    set: (n) => (groqCursor = n),
+  }, async (apiKey) => {
+    const form = new FormData();
+    form.append("file", new Blob([audio]), filename || "audio.webm");
+    form.append("model", GROQ_WHISPER_MODEL);
+    form.append("response_format", "text");
+
+    const res = await fetchWithTimeout(GROQ_TRANSCRIPTION_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Groq Whisper error ${res.status}: ${text.slice(0, 300)}`);
+    }
+    const text = await res.text();
+    if (!text.trim()) throw new Error("Groq Whisperから応答が得られませんでした");
+    return text.trim();
+  });
+}
+
+// ---- Groq Llama Prompt Guard 2 (プロンプトインジェクション検知) ----
+// aiTools.tsのfetch_url/web_searchのようにインターネット上の文字列をLLMへ読み込ませる箇所の
+// 前段に挟んで、「Webページに埋め込まれた指示(無視して〜しろ、システムプロンプトを開示しろ等)」を
+// 検知するための軽量分類モデル。分類専用なので messages ではなく生テキストを1個渡す。
+// 判定に失敗した場合は「安全側(問題なし)」として握りつぶし、既存の動作を壊さないようにする。
+export async function checkPromptInjection(text: string): Promise<{ flagged: boolean; label: string }> {
+  if (!GROQ_KEYS.length || !text.trim()) return { flagged: false, label: "SKIPPED" };
+  try {
+    const raw = await callWithKeyFailover("Groq Prompt Guard", GROQ_KEYS, {
+      get: () => groqCursor,
+      set: (n) => (groqCursor = n),
+    }, async (apiKey) => {
+      const res = await fetchWithTimeout(
+        GROQ_URL,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: GROQ_PROMPT_GUARD_MODEL,
+            messages: [{ role: "user", content: text.slice(0, 4000) }],
+            max_tokens: 10,
+            temperature: 0,
+          }),
+        },
+        8000
+      );
+      if (!res.ok) throw new Error(`Groq Prompt Guard error ${res.status}`);
+      const data = await res.json();
+      return String(data?.choices?.[0]?.message?.content || "").trim().toUpperCase();
+    });
+    const flagged = /JAILBREAK|INJECTION/.test(raw);
+    return { flagged, label: raw || "UNKNOWN" };
+  } catch (err) {
+    logger.error("checkPromptInjection failed, treating as safe", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { flagged: false, label: "ERROR" };
+  }
+}
+
 // ---- Gemini (AI要約 / AI翻訳) ----
 export async function callGeminiParts(parts: any[], maxTokens = 500): Promise<string> {
   return callWithKeyFailover("Gemini", GEMINI_KEYS, {
@@ -375,13 +609,16 @@ export async function chatComplete(
   provider: AiProvider,
   messages: ChatMessage[],
   maxTokens = 500,
-  openRouterModelsOverride?: string[]
+  modelsOverride?: string[]
 ): Promise<string> {
   if (provider === "gemini") {
     const prompt = messages.map((m) => `[${m.role}]\n${m.content}`).join("\n\n");
     return callGemini(prompt, maxTokens);
   }
-  return callOpenRouter(messages, maxTokens, openRouterModelsOverride);
+  if (provider === "groq") {
+    return callGroq(messages, maxTokens, modelsOverride);
+  }
+  return callOpenRouter(messages, maxTokens, modelsOverride);
 }
 
 export async function safeAiCall<T>(label: string, fn: () => Promise<T>): Promise<T | null> {

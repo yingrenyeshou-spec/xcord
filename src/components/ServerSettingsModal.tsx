@@ -357,6 +357,7 @@ function AiTab({ server, onSaved, canEdit }: { server: any; onSaved?: () => void
             <select className="input" value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} disabled={!canEdit}>
               <option value="openrouter">OpenRouter(無料モデル)</option>
               <option value="gemini">Gemini</option>
+              <option value="groq">Groq(高速・無料枠)</option>
             </select>
           </div>
         </div>

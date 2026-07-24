@@ -1,5 +1,5 @@
 import { prisma } from "./prisma";
-import { callGeminiParts, safeAiCall } from "./ai";
+import { callGeminiParts, callGroqTranscription, safeAiCall } from "./ai";
 import { extractMentions } from "./mentions";
 
 const URL_RE = /https?:\/\/[^\s<>"']+/gi;
@@ -65,7 +65,9 @@ async function fetchUrlContext(url: string): Promise<string | null> {
   }
 }
 
-async function describeImageUrl(url: string): Promise<string | null> {
+// 画像は従来通りGeminiで内容を説明し、音声(ボイスメッセージ添付)はGroq Whisperで文字起こしする。
+// 1回のfetchでcontent-typeを見てから振り分けるので、動画/ドキュメント等の非対応形式では単に null を返す。
+async function describeMediaUrl(url: string): Promise<string | null> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
@@ -74,27 +76,38 @@ async function describeImageUrl(url: string): Promise<string | null> {
       signal: controller.signal,
     });
     clearTimeout(timer);
-    if (!res.ok) return `- ${url}: 画像取得失敗 (${res.status})`;
+    if (!res.ok) return null;
 
     const mime = (res.headers.get("content-type") || "").toLowerCase();
-    if (!mime.startsWith("image/")) return null;
 
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 4_000_000) return `- ${url}: 画像サイズが大きすぎるため解析を省略`;
+    if (mime.startsWith("image/")) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 4_000_000) return `- ${url}: 画像サイズが大きすぎるため解析を省略`;
+      const answer = await safeAiCall("describeImageUrl", () =>
+        callGeminiParts(
+          [
+            { text: "この画像に書かれている文字、誰が写っているか、何を示している画像かを日本語で2〜4行で要約して。読める文字はできるだけ拾い、読めない部分は推測しないこと。" },
+            { inline_data: { mime_type: mime || "image/jpeg", data: buf.toString("base64") } },
+          ],
+          300
+        )
+      );
+      if (!answer) return `- ${url}: 画像解析に失敗`;
+      return `- ${url}\n  ${truncate(answer, 500)}`;
+    }
 
-    const answer = await safeAiCall("describeImageUrl", () =>
-      callGeminiParts(
-        [
-          { text: "この画像に書かれている文字、誰が写っているか、何を示している画像かを日本語で2〜4行で要約して。読める文字はできるだけ拾い、読めない部分は推測しないこと。" },
-          { inline_data: { mime_type: mime || "image/jpeg", data: buf.toString("base64") } },
-        ],
-        300
-      )
-    );
-    if (!answer) return `- ${url}: 画像解析に失敗`;
-    return `- ${url}\n  ${truncate(answer, 500)}`;
+    if (mime.startsWith("audio/")) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 15_000_000) return `- ${url}: 音声サイズが大きすぎるため文字起こしを省略`;
+      const filename = url.split("/").pop()?.split("?")[0] || "audio.webm";
+      const transcript = await safeAiCall("describeAudioUrl(groqWhisper)", () => callGroqTranscription(buf, filename));
+      if (!transcript) return `- ${url}: 音声の文字起こしに失敗(GROQ_API_KEY未設定の可能性)`;
+      return `- ${url} (音声メッセージの文字起こし・Groq Whisper)\n  ${truncate(transcript, 500)}`;
+    }
+
+    return null;
   } catch (err) {
-    return `- ${url}: 画像解析失敗 (${err instanceof Error ? err.message : String(err)})`;
+    return `- ${url}: メディア解析失敗 (${err instanceof Error ? err.message : String(err)})`;
   }
 }
 
@@ -216,7 +229,7 @@ export async function buildAiChannelExtraContext(params: {
   const [profileBlocks, urlBlocks, imageBlocks] = await Promise.all([
     Promise.all(relatedUserIds.map((id) => buildUserProfileSummary(id, fullAnalyze))).then((items) => items.filter(Boolean) as string[]),
     Promise.all(extractUrls(`${current.content}\n${current.replyTo?.content || ""}`).slice(0, MAX_URLS).map(fetchUrlContext)),
-    Promise.all(unique([...(current.images || []), ...((current.replyTo?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeImageUrl)),
+    Promise.all(unique([...(current.images || []), ...((current.replyTo?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeMediaUrl)),
   ]);
 
   return [
@@ -228,7 +241,7 @@ export async function buildAiChannelExtraContext(params: {
     participantLines.length ? `参加者:\n- ${participantLines.join("\n- ")}` : "",
     profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
     urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
-    imageBlocks.filter(Boolean).length ? `関連画像の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
+    imageBlocks.filter(Boolean).length ? `関連画像/音声の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
   ].filter(Boolean).join("\n\n");
 }
 
@@ -331,7 +344,7 @@ export async function buildAiPostExtraContext(params: {
         ...((current.quotePost?.images as string[]) || []),
       ])
         .slice(0, MAX_IMAGE_DESCRIPTIONS)
-        .map(describeImageUrl)
+        .map(describeMediaUrl)
     ),
   ]);
 
@@ -348,6 +361,6 @@ export async function buildAiPostExtraContext(params: {
     participantLines.length ? `関係ユーザー:\n- ${participantLines.join("\n- ")}` : "",
     profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
     urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
-    imageBlocks.filter(Boolean).length ? `関連画像の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
+    imageBlocks.filter(Boolean).length ? `関連画像/音声の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
   ].filter(Boolean).join("\n\n");
 }
