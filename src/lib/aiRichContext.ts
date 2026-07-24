@@ -111,6 +111,39 @@ async function describeMediaUrl(url: string): Promise<string | null> {
   }
 }
 
+// アイコン/バナーは「どんな人間か」の質問では中身(雰囲気・色使い・写っているもの)まで
+// 見て初めて意味のある材料になるので、投稿画像と同じくGeminiに実際に見てもらう。
+// full=falseの軽量パスでは呼ばない(通常の@メンション返信のたびにVision APIを叩くと
+// レイテンシ・コストが増えるため、「解析して」系のリクエスト時だけ使う)。
+async function describeProfileImage(url: string | null, kind: "アイコン画像" | "プロフィール背景画像"): Promise<string | null> {
+  if (!url) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const mime = (res.headers.get("content-type") || "image/jpeg").toLowerCase();
+    if (!mime.startsWith("image/")) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 4_000_000) return null;
+    const answer = await safeAiCall(`describeProfileImage(${kind})`, () =>
+      callGeminiParts(
+        [
+          {
+            text: `これはSNSユーザーの${kind}です。人物・モチーフ・色使い・雰囲気を、その人の性格や好みを推測する材料になるように日本語で1〜2文で説明して。過度な深読みはしない。`,
+          },
+          { inline_data: { mime_type: mime, data: buf.toString("base64") } },
+        ],
+        200
+      )
+    );
+    return answer ? truncate(answer, 300) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function buildUserProfileSummary(userId: string, full = false): Promise<string | null> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -120,6 +153,7 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
       displayName: true,
       bio: true,
       avatarUrl: true,
+      bannerUrl: true,
       avatarDecoration: true,
       badges: true,
       isVerified: true,
@@ -139,11 +173,19 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
     return `${idx + 1}. [${post.visibility}] ${truncate(post.content, full ? 220 : 120)}${imageNote}`;
   });
 
+  const [avatarDescription, bannerDescription] = full
+    ? await Promise.all([
+        describeProfileImage(user.avatarUrl, "アイコン画像"),
+        describeProfileImage(user.bannerUrl, "プロフィール背景画像"),
+      ])
+    : [null, null];
+
   return [
     `- ${user.displayName} (@${user.username})`,
     `  uid: ${user.id}`,
     `  bio: ${truncate(user.bio || "", 220) || "(なし)"}`,
-    `  avatar: ${user.avatarUrl || "(なし)"}`,
+    `  avatar: ${user.avatarUrl || "(なし)"}${avatarDescription ? `\n    見た目: ${avatarDescription}` : ""}`,
+    `  banner: ${user.bannerUrl || "(なし)"}${bannerDescription ? `\n    見た目: ${bannerDescription}` : ""}`,
     `  avatarDecoration: ${user.avatarDecoration || "(なし)"}`,
     `  badges: ${user.badges?.length ? user.badges.join(", ") : "(なし)"}`,
     `  flags: ${[user.isPrivate ? "private" : null, user.isVerified ? "verified" : null, user.isAdmin ? "admin" : null].filter(Boolean).join(", ") || "(なし)"}`,
@@ -151,8 +193,10 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
   ].join("\n");
 }
 
+// 「俺ってどんな人間?」のような素朴な聞き方でもプロフィール精読モードに入れるように、
+// 元々の「〜を解析して」系に加えて「どんな人間/性格/キャラ」系の質問文言も拾う。
 function shouldFullAnalyze(text: string): boolean {
-  return /自分を解析|私を解析|俺を解析|ぼくを解析|僕を解析|プロフ見て|プロフィール見て|analyze me/i.test(text);
+  return /自分を解析|私を解析|俺を解析|ぼくを解析|僕を解析|プロフ見て|プロフィール見て|analyze me|(俺|私|わたし|僕|ぼく|自分)って.{0,6}(どんな人|どういう人|何者)|俺(の)?(性格|キャラ)|私(の)?(性格|キャラ)|どんな人間|どんなやつ/i.test(text);
 }
 
 export async function buildAiChannelExtraContext(params: {
