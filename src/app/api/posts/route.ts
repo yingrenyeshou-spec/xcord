@@ -634,8 +634,13 @@ export async function POST(req: Request) {
     }
   }
 
-  // AIメンション(@Xcord): レスポンスを遅らせないよう fire-and-forget で生成する
-  maybeGenerateAiPostReply({ id: post.id, content, parentId: body.parentId || null }).catch((err) => {
+  // AIメンション(@Xcord)・AI投稿への無言リプライ・無言引用: レスポンスを遅らせないよう fire-and-forget で生成する
+  maybeGenerateAiPostReply({
+    id: post.id,
+    content,
+    parentId: body.parentId || null,
+    quotePostId: quotePostId || null,
+  }).catch((err) => {
     console.error("[maybeGenerateAiPostReply] failed", err);
   });
 

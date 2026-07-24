@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import {
-  callOpenRouter,
   callGemini,
   callGeminiParts,
   callOpenRouterWithTools,
@@ -45,7 +44,8 @@ const CODING_SYSTEM_PROMPT =
 // 対応はOpenRouter系モデルのみ(Geminiのtool calling形式は別実装が必要なため今回は非対応)。
 const AGENT_SYSTEM_PROMPT =
   BASE_SYSTEM_PROMPT +
-  "\nあなたは「エージェントモード」で動作しています。必要に応じて与えられたツールを使って調べてから答えてください。\n" +
+  "\nあなたはツール(Web検索・URL取得・計算・Xcord内検索・タスク管理・確認質問)を使えます。" +
+  "全ての依頼でツールを使う必要はなく、雑談や簡単な質問にはツールなしで直接答えてよい。以下の方針で、必要な時だけ自律的にツールを使うこと。\n" +
   "- 自分の知識だけでは不確かなこと、最新情報、固有名詞の確認が必要なときは web_search を使う\n" +
   "- web_searchの結果からさらに詳しく読みたいページがあれば fetch_url を使う\n" +
   "- 計算は必ず calculator を使い、暗算しない\n" +
@@ -62,13 +62,66 @@ const AGENT_SYSTEM_PROMPT =
   "- xcord_recent_posts / xcord_user_posts で投稿を選ぶときは、いいね数などで機械的に1位を選ばず実際に本文を読んで選ぶ\n" +
   "- 同じような言い換えのキーワードで xcord_search_posts を何度も呼び直さない。1〜2回試して結果が空なら、別のツール(xcord_recent_posts など)に切り替えるか、その旨を正直に伝える\n" +
   "- ツールの結果が期待外れでも、分かる範囲で正直に答える(存在しないと断定できるほど確認できていなければ「確認できませんでした」と伝える)\n" +
-  "- 十分な情報が集まったら、それ以上ツールを呼ばずに日本語で最終回答をまとめる";
+  "\nタスク管理(update_task_list)について:\n" +
+  "- 「サイトを一式作って」「複数の観点で調べて」のように手順が複数にまたがる複雑な依頼のときは、" +
+  "作業に取り掛かる前に update_task_list で必要なタスクを洗い出し、1つ完了するたびに全タスクの最新状態を渡し直して更新すること。" +
+  "手順が1つしかない単純な依頼では使わなくてよい\n" +
+  "- 立てたタスクは最後まで自律的にやり遂げる。ステップ数の許す限り、ユーザーに追加の指示を求めずどんどん進める\n" +
+  "\n確認質問(ask_clarifying_questions)について:\n" +
+  "- 依頼を実行するのに必須の情報が明らかに欠けていて、web_searchなどのツールでは埋められない場合だけ、" +
+  "ask_clarifying_questions で選択式の質問を投げる(常識的な仮定で進められるなら質問せず進める)\n" +
+  "- ask_clarifying_questions を呼ぶときは他のツールと同時に呼ばず、これ単体を呼ぶこと\n" +
+  "\n十分な情報が集まったら、それ以上ツールを呼ばずに日本語で最終回答をまとめる";
 
 const MAX_HISTORY_MESSAGES = 20;
 const MAX_MESSAGE_LENGTH = 6000;
 const MAX_REPLY_TOKENS = 2000;
-const MAX_AGENT_STEPS = 5;
+const MAX_AGENT_STEPS = 15;
 const MAX_TOOL_RESULT_CHARS = 3500;
+
+interface ParsedTask {
+  text: string;
+  done: boolean;
+}
+
+function parseChecklist(checklist: string): ParsedTask[] {
+  return checklist
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const doneMatch = l.match(/^\[x\]\s*(.*)$/i);
+      if (doneMatch) return { text: doneMatch[1].trim(), done: true };
+      const pendingMatch = l.match(/^\[\s?\]\s*(.*)$/);
+      if (pendingMatch) return { text: pendingMatch[1].trim(), done: false };
+      return { text: l, done: false };
+    })
+    .filter((t) => t.text);
+}
+
+interface ParsedQuestion {
+  question: string;
+  options: string[];
+}
+
+function parseQuestions(raw: string): ParsedQuestion[] {
+  return raw
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [q, opts] = line.split("|");
+      const question = (q || "").trim();
+      const options = (opts || "")
+        .split(",")
+        .map((o) => o.trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      return { question, options };
+    })
+    .filter((q) => q.question && q.options.length >= 2)
+    .slice(0, 3);
+}
 
 // ---- AI Studio: ファイル添付(テキスト/画像) ----
 // テキストファイルはそのまま本文に埋め込む。画像はGeminiで内容を説明文にしてから埋め込む
@@ -218,16 +271,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "添付ファイルの処理に失敗しました" }, { status: 502 });
   }
 
-  const agentMode = Boolean(body.agentMode) && modelOption.provider === "openrouter";
+  // OpenRouter系モデルはtool callingに対応しているので、モード切り替えなしで常にツール(Web検索/URL取得/
+  // 計算/Xcord内検索/タスク管理/確認質問)を必要に応じて自律的に使わせる。Geminiはtool calling未対応のため対象外。
+  const useTools = modelOption.provider === "openrouter";
 
-  if (agentMode) {
-    if (isRateLimited(`ai-studio-agent:${session.user.id}`, 8, 60_000)) {
-      return NextResponse.json({ error: "エージェントモードの実行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  if (useTools) {
+    if (isRateLimited(`ai-studio-agent:${session.user.id}`, 15, 60_000)) {
+      return NextResponse.json({ error: "実行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
     }
 
     type AgentMsg = ChatMessage | { role: "tool"; content: string; tool_call_id: string; name?: string };
     const conversation: AgentMsg[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT }, ...history];
     const steps: { tool: string; args: Record<string, unknown>; result: string }[] = [];
+    let latestChecklist: string | null = null;
 
     try {
       for (let step = 0; step < MAX_AGENT_STEPS; step++) {
@@ -244,8 +300,35 @@ export async function POST(req: Request) {
             reply,
             model: modelOption.id,
             steps,
+            ...(latestChecklist ? { tasks: parseChecklist(latestChecklist) } : {}),
             ...(attachmentNotes.length ? { attachmentNotes } : {}),
           });
+        }
+
+        // ask_clarifying_questions が呼ばれたら、他のツールは処理せずここでループを打ち切り、
+        // 選択式の質問としてそのままクライアントへ返す(ユーザーの回答を待つ)
+        const clarifyCall = msg.tool_calls.find((c) => c.function?.name === "ask_clarifying_questions");
+        if (clarifyCall) {
+          let cArgs: Record<string, unknown> = {};
+          try {
+            cArgs = clarifyCall.function?.arguments ? JSON.parse(clarifyCall.function.arguments) : {};
+          } catch {
+            // 解析失敗時は空引数のまま扱う
+          }
+          const questions = parseQuestions(String((cArgs as any).questions || ""));
+          const intro = String((cArgs as any).intro || "").trim();
+          if (questions.length > 0) {
+            steps.push({ tool: "ask_clarifying_questions", args: cArgs, result: `${questions.length}件の質問を提示` });
+            return NextResponse.json({
+              reply: intro || "進める前に、いくつか確認させてください。",
+              model: modelOption.id,
+              steps,
+              questions,
+              ...(latestChecklist ? { tasks: parseChecklist(latestChecklist) } : {}),
+              ...(attachmentNotes.length ? { attachmentNotes } : {}),
+            });
+          }
+          // 質問の解析に失敗した場合は通常のツールとして処理を続行する(下のループに委ねる)
         }
 
         // モデルの発話(ツール呼び出し指示)を会話に積む
@@ -262,6 +345,9 @@ export async function POST(req: Request) {
           const result = await executeTool(name, call.function?.arguments || "{}", {
             userId: session.user.id,
             isAdmin: !!(session.user as any).isAdmin,
+            onTaskListUpdate: (checklist) => {
+              latestChecklist = checklist;
+            },
           });
           const trimmedResult = result.length > MAX_TOOL_RESULT_CHARS ? result.slice(0, MAX_TOOL_RESULT_CHARS) + "…" : result;
           steps.push({ tool: name, args, result: trimmedResult });
@@ -280,6 +366,7 @@ export async function POST(req: Request) {
         reply: (finalMsg.content || "").trim() || "十分な情報が得られず、回答をまとめられませんでした",
         model: modelOption.id,
         steps,
+        ...(latestChecklist ? { tasks: parseChecklist(latestChecklist) } : {}),
         ...(attachmentNotes.length ? { attachmentNotes } : {}),
       });
     } catch (err) {
@@ -287,26 +374,14 @@ export async function POST(req: Request) {
         message: err instanceof Error ? err.message : String(err),
         model: modelOption.id,
       });
-      return NextResponse.json({ error: "エージェントの実行に失敗しました。モデルを変えて試してみてください" }, { status: 502 });
+      return NextResponse.json({ error: "応答の生成に失敗しました。モデルを変えて試してみてください" }, { status: 502 });
     }
   }
 
+  // ここに到達するのはGemini(tool calling未対応)のみ。OpenRouter系は上のuseToolsループで処理済み。
   try {
-    let reply: string;
-    if (modelOption.provider === "gemini") {
-      const transcript = [
-        `[system]\n${systemPrompt}`,
-        ...history.map((m) => `[${m.role}]\n${m.content}`),
-      ].join("\n\n");
-      reply = await callGemini(transcript, MAX_REPLY_TOKENS);
-    } else {
-      const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }, ...history];
-      reply = await callOpenRouter(
-        messages,
-        MAX_REPLY_TOKENS,
-        modelOption.openRouterModel ? [modelOption.openRouterModel] : undefined
-      );
-    }
+    const transcript = [`[system]\n${systemPrompt}`, ...history.map((m) => `[${m.role}]\n${m.content}`)].join("\n\n");
+    const reply = await callGemini(transcript, MAX_REPLY_TOKENS);
     return NextResponse.json({
       reply,
       model: modelOption.id,

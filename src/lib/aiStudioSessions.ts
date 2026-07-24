@@ -12,6 +12,16 @@ export interface StudioToolStep {
   result: string;
 }
 
+export interface StudioTask {
+  text: string;
+  done: boolean;
+}
+
+export interface StudioQuestion {
+  question: string;
+  options: string[];
+}
+
 export type StudioAttachmentKind = "text" | "image";
 
 export interface StudioAttachmentMeta {
@@ -27,7 +37,10 @@ export interface StudioMessage {
   content: string;
   prompt?: string;
   error?: boolean;
-  steps?: StudioToolStep[]; // エージェントモードのツール呼び出し履歴(assistantメッセージのみ)
+  steps?: StudioToolStep[]; // ツール呼び出し履歴(assistantメッセージのみ)
+  tasks?: StudioTask[]; // update_task_listで作られたチェックリスト(assistantメッセージのみ)
+  questions?: StudioQuestion[]; // ask_clarifying_questionsで提示された選択式の質問(assistantメッセージのみ)
+  answered?: boolean; // questionsのいずれかがタップ済みか(再タップ防止用)
   displayText?: string; // ユーザーが実際に入力したテキスト(添付ファイルの中身を含まない表示用)
   attachments?: StudioAttachmentMeta[]; // ユーザーが添付したファイルのメタ情報(表示用)
 }

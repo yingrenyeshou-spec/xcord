@@ -126,11 +126,64 @@ export const AGENT_TOOLS: ToolDef[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "update_task_list",
+      description:
+        "複数の手順が必要な複雑な依頼(例:サイト一式の作成、複数観点の調べ物、長い作業の遂行)に取り組むときに、" +
+        "やるべきタスクを洗い出してユーザーに進捗を見せるためのチェックリストを作成・更新する。" +
+        "最初にこのツールで全タスクを洗い出してから作業を始め、1つ完了させるたびに全タスクの最新状態(完了/未完了)を渡し直して呼び出す" +
+        "(過去の呼び出しは上書きされるので、毎回タスク一覧を丸ごと渡すこと)。" +
+        "単純な1問1答の質問や、手順が1つしかない依頼には使わない。",
+      parameters: {
+        type: "object",
+        properties: {
+          checklist: {
+            type: "string",
+            description:
+              "1行1タスクの改行区切りテキスト。各行は「[ ] タスク内容」(未完了)または「[x] タスク内容」(完了)の形式で書く。例:\n" +
+              "[x] 要件を整理する\n[ ] トップページのHTMLを作成する\n[ ] スタイルを整える",
+          },
+        },
+        required: ["checklist"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "ask_clarifying_questions",
+      description:
+        "ユーザーの依頼を実行するために必要な情報が明らかに不足していて、ツール(web_search等)で調べても解決できない場合に、" +
+        "ユーザーへ選択式の質問を1〜3個投げかけて要望を確認する。" +
+        "曖昧さがあっても常識的な仮定で進められる場合や、調べ物で解決できる場合は使わない。使う場合はこれ単体を呼び出し、他のツールと同時には呼ばない。",
+      parameters: {
+        type: "object",
+        properties: {
+          intro: {
+            type: "string",
+            description: "質問の前にユーザーへ伝える短い一言(日本語、1文程度。不要なら空文字でよい)",
+          },
+          questions: {
+            type: "string",
+            description:
+              "改行区切りの質問リスト(1〜3行)。各行は「質問文 | 選択肢1, 選択肢2, 選択肢3」の形式" +
+              "(選択肢は2〜4個、カンマ区切り)。例:\n" +
+              "どんな用途のサイトですか? | お店の紹介, ポートフォリオ, ブログ, その他\n" +
+              "配色の希望はありますか? | シンプルな白黒, 明るいカラフルな配色, おまかせ",
+          },
+        },
+        required: ["questions"],
+      },
+    },
+  },
 ];
 
 export interface ToolContext {
   userId?: string;
   isAdmin?: boolean;
+  onTaskListUpdate?: (checklist: string) => void;
 }
 
 const TOOL_TIMEOUT_MS = 8000;
@@ -554,6 +607,19 @@ async function toolXcordUserPosts(username: string, ctx: ToolContext): Promise<s
   );
 }
 
+// ---- update_task_list: チェックリスト文字列を保存するだけ(実際の描画はフロント側) ----
+async function toolUpdateTaskList(checklist: string, ctx: ToolContext): Promise<string> {
+  const text = String(checklist || "").trim();
+  if (!text) return "タスクリストが空です";
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const done = lines.filter((l) => /^\[x\]/i.test(l)).length;
+  ctx.onTaskListUpdate?.(text);
+  return `タスクリストを更新しました(全${lines.length}件中${done}件完了)`;
+}
+
 export async function executeTool(name: string, argsJson: string, ctx: ToolContext): Promise<string> {
   let args: any = {};
   try {
@@ -576,6 +642,11 @@ export async function executeTool(name: string, argsJson: string, ctx: ToolConte
         return await toolXcordRecentPosts(ctx);
       case "xcord_user_posts":
         return await toolXcordUserPosts(args.username, ctx);
+      case "update_task_list":
+        return await toolUpdateTaskList(args.checklist, ctx);
+      case "ask_clarifying_questions":
+        // 通常はroute.ts側でツール呼び出し前にインターセプトして処理する(ここには来ない想定)
+        return "この後、確認したい内容をユーザーに直接質問してください。";
       default:
         return `未知のツールです: ${name}`;
     }

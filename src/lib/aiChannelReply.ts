@@ -14,7 +14,7 @@ const MAX_HISTORY = 10;
 export async function maybeGenerateAiChannelReply(params: {
   channelId: string;
   serverId: string;
-  message: { id: string; content: string; userId: string };
+  message: { id: string; content: string; userId: string; replyToId?: string | null };
 }) {
   startAiLearningScheduler();
   const server = await prisma.server.findUnique({
@@ -23,12 +23,25 @@ export async function maybeGenerateAiChannelReply(params: {
   });
   if (!server?.aiEnabled || server.aiChannelId !== params.channelId) return;
 
-  const mentioned = isAiMentioned(params.message.content);
-  if (!server.aiAutoReplyAll && !mentioned) return;
-
   const aiUser = await safeAiCall("getAiUser", () => getAiUser());
   if (!aiUser) return;
   if (params.message.userId === aiUser.id) return;
+
+  const mentioned = isAiMentioned(params.message.content);
+
+  // メンションが無くても、AIの発言への「普通の返信」であれば反応する。
+  let repliedToAi = false;
+  if (params.message.replyToId) {
+    const replyTarget = await prisma.channelMessage.findUnique({
+      where: { id: params.message.replyToId },
+      select: { userId: true },
+    });
+    repliedToAi = replyTarget?.userId === aiUser.id;
+  }
+
+  if (!server.aiAutoReplyAll && !mentioned && !repliedToAi) return;
+
+  const shouldThreadReply = mentioned || repliedToAi;
 
   const history = await prisma.channelMessage.findMany({
     where: { channelId: params.channelId },
@@ -64,7 +77,7 @@ export async function maybeGenerateAiChannelReply(params: {
       content: replyText,
       channelId: params.channelId,
       userId: aiUser.id,
-      replyToId: mentioned ? params.message.id : null,
+      replyToId: shouldThreadReply ? params.message.id : null,
     },
     include: {
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },

@@ -141,11 +141,11 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     }
   }
 
-  // AIチャンネル / AIメンション: レスポンスを遅らせないよう fire-and-forget で生成する
+  // AIチャンネル / AIメンション / AI発言への返信: レスポンスを遅らせないよう fire-and-forget で生成する
   maybeGenerateAiChannelReply({
     channelId: params.id,
     serverId: access.serverId,
-    message: { id: msg.id, content, userId: session.user.id },
+    message: { id: msg.id, content, userId: session.user.id, replyToId: safeReplyToId },
   }).catch((err) => console.error("[maybeGenerateAiChannelReply] failed", err));
 
   const { channel, ...msgOut } = msg;

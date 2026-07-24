@@ -31,6 +31,8 @@ import {
   type StudioMessage,
   type StudioAttachmentKind,
   type StudioAttachmentMeta,
+  type StudioTask,
+  type StudioQuestion,
   readSessions,
   upsertSession,
   deleteSession,
@@ -91,6 +93,68 @@ function ToolSteps({ steps }: { steps: NonNullable<StudioMessage["steps"]> }) {
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+function TaskChecklist({ tasks }: { tasks: StudioTask[] }) {
+  if (!tasks || tasks.length === 0) return null;
+  const doneCount = tasks.filter((t) => t.done).length;
+  return (
+    <div className="mb-2 rounded-lg border border-app/70 bg-primary/30 overflow-hidden">
+      <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-muted border-b border-app/50">
+        <Check size={12} className="shrink-0" />
+        <span>
+          タスク進行状況({doneCount}/{tasks.length})
+        </span>
+      </div>
+      <div className="px-2.5 py-2 space-y-1">
+        {tasks.map((t, i) => (
+          <div key={i} className="flex items-start gap-1.5 text-xs">
+            <span
+              className={`shrink-0 mt-0.5 w-3.5 h-3.5 rounded-sm border flex items-center justify-center ${
+                t.done ? "accent-bg border-transparent text-white" : "border-muted"
+              }`}
+            >
+              {t.done && <Check size={10} />}
+            </span>
+            <span className={t.done ? "text-muted line-through" : "text-primary/90"}>{t.text}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function QuestionPrompt({
+  questions,
+  answered,
+  onAnswer,
+}: {
+  questions: StudioQuestion[];
+  answered?: boolean;
+  onAnswer: (question: string, option: string) => void;
+}) {
+  if (!questions || questions.length === 0) return null;
+  return (
+    <div className="mt-2 space-y-2.5">
+      {questions.map((q, i) => (
+        <div key={i} className="space-y-1.5">
+          <div className="text-xs font-medium text-primary/90">{q.question}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {q.options.map((opt, j) => (
+              <button
+                key={j}
+                disabled={answered}
+                onClick={() => onAnswer(q.question, opt)}
+                className="text-xs px-2.5 py-1.5 rounded-full bg-secondary/60 hover:bg-secondary text-primary transition-colors disabled:opacity-40 disabled:hover:bg-secondary/60"
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -482,7 +546,6 @@ export default function AiStudioChat() {
   const [hydrated, setHydrated] = useState(false);
 
   const [imageMode, setImageMode] = useState(false);
-  const [agentMode, setAgentMode] = useState(false);
   const [template, setTemplate] = useState<Template>("icon");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -510,13 +573,14 @@ export default function AiStudioChat() {
   }, [current.messages, loading]);
 
   // 「考え中」の表示をゆっくり切り替えて、生成中でも何か動いている感じを出す
+  // (gpt-oss-20b/gemma-4-31bはツールを自動で使いうるので、専用の言い回しにする)
   useEffect(() => {
     if (!loading || imageMode) return;
     setPhraseIdx(0);
-    const phrases = agentMode ? AGENT_THINKING_PHRASES : THINKING_PHRASES;
+    const phrases = current.model !== "gemini" ? AGENT_THINKING_PHRASES : THINKING_PHRASES;
     const t = setInterval(() => setPhraseIdx((i) => (i + 1) % phrases.length), 1800);
     return () => clearInterval(t);
-  }, [loading, imageMode, agentMode]);
+  }, [loading, imageMode, current.model]);
 
   // 生成中であることが視覚的に伝わるよう「...」を点滅させる
   useEffect(() => {
@@ -574,7 +638,6 @@ export default function AiStudioChat() {
   const startNewChat = () => {
     setCurrent(newSession(current.model));
     setImageMode(false);
-    setAgentMode(false);
     setApplyMsg(null);
     setSidebarOpen(false);
     setPendingAttachments([]);
@@ -598,9 +661,9 @@ export default function AiStudioChat() {
     if (current.id === id) startNewChat();
   };
 
-  const send = async () => {
-    const text = input.trim();
-    const attachmentsForSend = pendingAttachments;
+  const send = async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
+    const attachmentsForSend = overrideText !== undefined ? [] : pendingAttachments;
     if ((!text && attachmentsForSend.length === 0) || loading) return;
     setInput("");
     setApplyMsg(null);
@@ -682,7 +745,6 @@ export default function AiStudioChat() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: current.model,
-          agentMode: agentMode && isCodingModel,
           messages: withUser.messages
             .filter((m) => m.kind === "text")
             .map((m) => ({ role: m.role, content: m.content })),
@@ -714,7 +776,15 @@ export default function AiStudioChat() {
         ...withUser,
         messages: [
           ...withUser.messages.map((m) => (m.id === userMsg.id ? { ...m, content: augmentedContent } : m)),
-          { id: uid(), role: "assistant", kind: "text", content: data.reply, steps: data.steps },
+          {
+            id: uid(),
+            role: "assistant",
+            kind: "text",
+            content: data.reply,
+            steps: data.steps,
+            tasks: Array.isArray(data.tasks) ? data.tasks : undefined,
+            questions: Array.isArray(data.questions) && data.questions.length > 0 ? data.questions : undefined,
+          },
         ],
         updatedAt: new Date().toISOString(),
       };
@@ -740,6 +810,21 @@ export default function AiStudioChat() {
     } finally {
       setLoading(false);
     }
+  };
+
+  // ask_clarifying_questionsで提示された選択肢がタップされたときの処理。
+  // そのメッセージを再タップ不可にしつつ、回答をユーザー発言として送信する。
+  const answerQuestion = (msgId: string, question: string, option: string) => {
+    if (loading) return;
+    setCurrent((c) => ({
+      ...c,
+      messages: c.messages.map((m) => (m.id === msgId ? { ...m, answered: true } : m)),
+    }));
+    persist({
+      ...current,
+      messages: current.messages.map((m) => (m.id === msgId ? { ...m, answered: true } : m)),
+    });
+    send(`「${question}」への回答: ${option}`);
   };
 
   const handleFilesSelected = async (files: FileList | null) => {
@@ -930,23 +1015,17 @@ export default function AiStudioChat() {
             <span className="text-xs text-muted hidden sm:inline">
               {imageMode
                 ? "画像生成モード(Pollinations AI)"
-                : agentMode
-                ? "エージェントモード:Web検索・URL取得・計算・Xcord内検索を自律的に使用"
+                : isCodingModel
+                ? "必要に応じてWeb検索・URL取得・計算・Xcord内検索を自動で使用"
                 : MODEL_OPTIONS.find((m) => m.id === current.model)?.hint}
             </span>
-            {isCodingModel && (
-              <button
-                onClick={() => {
-                  setAgentMode((v) => !v);
-                  if (!agentMode) setImageMode(false);
-                }}
-                title="エージェントモード(ツールを使って自律的に調べる)"
-                className={`shrink-0 text-xs px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 transition-colors ${
-                  agentMode ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"
-                }`}
+            {isCodingModel && !imageMode && (
+              <span
+                title="ツールを必要に応じて自動で使用します"
+                className="shrink-0 text-xs px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 bg-tertiary text-muted"
               >
-                <Bot size={14} /> エージェント
-              </button>
+                <Bot size={14} /> 自動
+              </span>
             )}
             <button
               onClick={() => {
@@ -960,18 +1039,13 @@ export default function AiStudioChat() {
               <Trash2 size={13} /> クリア
             </button>
           </div>
-          {isCodingModel && !imageMode && !agentMode && (
-            <div className="text-xs text-muted">
-              コード生成/サイト作成に対応。「サイトを作って」のように頼むとHTMLファイルとしてプレビュー・ダウンロードできます
-            </div>
-          )}
-          {agentMode && !imageMode && (
+          {isCodingModel && !imageMode && (
             <div className="text-xs text-muted flex flex-wrap items-center gap-1">
               <Search size={11} className="shrink-0" /> Web検索
               <Globe size={11} className="shrink-0 ml-1.5" /> URL取得
               <Calculator size={11} className="shrink-0 ml-1.5" /> 計算
               <MessageSquare size={11} className="shrink-0 ml-1.5" /> Xcord内検索
-              <span className="ml-1">のツールを必要に応じて自動で使います</span>
+              <span className="ml-1">を自動で使用。「サイトを作って」のようにコード生成も依頼できます</span>
             </div>
           )}
           {imageMode && (
@@ -1044,8 +1118,16 @@ export default function AiStudioChat() {
                 ) : m.role === "assistant" && !m.error ? (
                   <div>
                     {m.steps && m.steps.length > 0 && <ToolSteps steps={m.steps} />}
+                    {m.tasks && m.tasks.length > 0 && <TaskChecklist tasks={m.tasks} />}
                     <MessageContent content={m.content} />
-                    {m.content.trim() && (
+                    {m.questions && m.questions.length > 0 && (
+                      <QuestionPrompt
+                        questions={m.questions}
+                        answered={m.answered}
+                        onAnswer={(q, opt) => answerQuestion(m.id, q, opt)}
+                      />
+                    )}
+                    {m.content.trim() && (!m.questions || m.questions.length === 0) && (
                       <button
                         onClick={() => setPostModalContent(stripForPost(m.content))}
                         className="mt-1.5 text-xs px-2.5 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary inline-flex items-center gap-1.5 transition-colors"
@@ -1091,7 +1173,7 @@ export default function AiStudioChat() {
                   <span>
                     {imageMode
                       ? `「${loadingPrompt}」を生成中`
-                      : (agentMode ? AGENT_THINKING_PHRASES : THINKING_PHRASES)[phraseIdx]}
+                      : (isCodingModel ? AGENT_THINKING_PHRASES : THINKING_PHRASES)[phraseIdx]}
                     {dots}
                   </span>
                 </div>
@@ -1186,7 +1268,6 @@ export default function AiStudioChat() {
               onClick={() => {
                 setImageMode((v) => !v);
                 if (!imageMode) {
-                  setAgentMode(false);
                   setPendingAttachments([]);
                   setAttachError(null);
                 }

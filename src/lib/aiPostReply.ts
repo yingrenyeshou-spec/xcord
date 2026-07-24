@@ -50,18 +50,33 @@ async function buildThreadTurns(postId: string, aiUserId: string): Promise<Conte
   return turns;
 }
 
-export async function maybeGenerateAiPostReply(post: { id: string; content: string; parentId: string | null }) {
+export async function maybeGenerateAiPostReply(post: {
+  id: string;
+  content: string;
+  parentId: string | null;
+  quotePostId?: string | null;
+}) {
   startAiLearningScheduler();
-  if (!isAiMentioned(post.content)) return;
 
   const aiUser = await safeAiCall("getAiUser", () => getAiUser());
   if (!aiUser) return;
 
-  const target = await prisma.post.findUnique({ where: { id: post.id }, select: { visibility: true, authorId: true } });
+  const mentioned = isAiMentioned(post.content);
+
+  // メンションが無くても、AIの投稿への「普通のリプライ」または「引用」であれば反応する。
+  let repliedToAi = false;
+  let quotedAi = false;
   if (post.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: post.parentId }, select: { authorId: true } });
-    if (parent?.authorId === aiUser.id) return;
+    repliedToAi = parent?.authorId === aiUser.id;
   }
+  if (post.quotePostId) {
+    const quoted = await prisma.post.findUnique({ where: { id: post.quotePostId }, select: { authorId: true } });
+    quotedAi = quoted?.authorId === aiUser.id;
+  }
+  if (!mentioned && !repliedToAi && !quotedAi) return;
+
+  const target = await prisma.post.findUnique({ where: { id: post.id }, select: { visibility: true, authorId: true } });
 
   const [turns, extraContext] = await Promise.all([
     buildThreadTurns(post.id, aiUser.id),
