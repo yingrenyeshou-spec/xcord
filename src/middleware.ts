@@ -6,7 +6,11 @@ import type { NextRequest } from "next/server";
 // 必ずログイン/新規登録画面に誘導する。ログアウト時も同様。
 // 公開してよいのは: ログイン/登録/パスワード復旧申請フォーム/認証API/ヘルスチェックのみ。
 const PUBLIC_PATHS = ["/login", "/register", "/support"];
-const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch"];
+// /api/internal/* は server.js (Next.jsの外側の素のNodeプロセス) が同一プロセス内の
+// 自分自身へ叩く内部専用エンドポイント。ブラウザのセッションCookieを持たないため、
+// ここでセッション必須にすると常に401になってしまう。認可は各ルート内の
+// x-internal-secret チェックで担保しているので、ミドルウェアの認証は素通りさせる。
+const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch", "/api/internal"];
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
