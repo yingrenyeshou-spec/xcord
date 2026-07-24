@@ -42,7 +42,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
       <aside className={`hidden md:flex flex-col ${isX ? "w-[88px] xl:w-[275px]" : "w-64"} bg-secondary sidebar-shell`}>
         <div className="px-4 py-3 border-b border-app font-bold text-lg flex items-center gap-3 sidebar-brand">
           <LogoMark size={40} rounded="rounded-full" />
-          <span className={isX ? "hidden xl:inline text-xl tracking-tight" : ""}>{isDiscord ? "ダイレクトメッセージ" : "Social Hub"}</span>
+          <span className={isX ? "hidden xl:inline text-xl tracking-tight" : ""}>{isDiscord ? "ダイレクトメッセージ" : "Xcord"}</span>
         </div>
 
 
@@ -67,7 +67,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           {session?.user?.isAdmin && <NavItem href="/admin" icon={<Settings size={22} />} label="管理画面" active={pathname === "/admin"} compact={isX} />}
         </nav>
 
-        <div className="p-3 border-t border-app flex items-center gap-3">
+        <div className="p-3 border-t border-app flex items-center gap-3 glass-panel rounded-t-2xl">
           <Avatar src={me?.avatarUrl || session?.user?.image} name={me?.displayName || session?.user?.name} size={40} />
           <div className={`flex-1 text-sm truncate ${isX ? "hidden xl:block" : ""}`}>
             <div className="font-medium text-primary truncate inline-flex items-center gap-1.5">
@@ -104,7 +104,7 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
     <Link
       href={href}
       className={`relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-sm transition-all press-scale nav-item
-      ${active ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary hover:text-primary hover:translate-x-0.5"}`}
+      ${active ? "bg-tertiary text-primary shadow-[0_10px_28px_rgba(0,0,0,.18)]" : "text-muted hover:bg-tertiary hover:text-primary hover:translate-x-0.5"}`}
     >
       {active && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-full accent-bg animate-scale-in" />}
       {icon}

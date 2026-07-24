@@ -1,7 +1,11 @@
 /* ============================================================
    Discord風 サーバーモード追加スタイル
-   - 既存の globals.css の末尾に @import するか、そのまま貼り付ける想定
-   - CSS変数(--bg-primary 等)は既存の設計トークンを再利用
+   - 余白・行間は globals.css の :root にある --msg-* / --suggest-* トークンに一本化。
+     ここではトークンの参照だけを行い、モバイル時の値は :root 側の
+     media query で自動的に切り替わる(=DM/サーバーチャット/メンション候補が
+     常に同じ基準線に揃う)。
+   - 追加/削除しても、他モード(default/hybrid/x)に影響しないよう
+     .discord-msg-* 名前空間で閉じる。
    ============================================================ */
 
 /* ---------- 最近使ったチャンネル ---------- */
@@ -28,12 +32,20 @@
   .quick-emoji-btn { min-width: 36px; min-height: 36px; }
 }
 
-/* ---------- Discord風メッセージ行 ---------- */
+/* ---------- Discord風メッセージ行 (DiscordMessageRow.tsx 用) ----------
+   ・アバター、名前、時刻、バッジをすべて同じベースライン(--msg-header-line)に揃える
+   ・本文の左端はアバター右端 + --msg-avatar-gap = --msg-content-offset で固定
+   ・連続投稿は上下パディングだけ潰し、左オフセットは維持(位置ズレを防ぐ)
+*/
 .discord-msg-row {
   position: relative;
-  padding: 2px 16px 2px 72px;
-  min-height: 22px;
+  padding: 2px var(--msg-gutter-x) 2px var(--msg-content-offset);
+  min-height: var(--msg-header-line);
   transition: background-color 0.06s ease-out;
+}
+.discord-msg-row:not(.is-continuation) {
+  padding-top: var(--msg-block-gap);
+  padding-bottom: 2px;
 }
 .discord-msg-row:hover {
   background: var(--bg-msg-hover, rgba(255, 255, 255, 0.02));
@@ -41,7 +53,8 @@
 .discord-msg-row.is-mentioned {
   background: color-mix(in srgb, var(--accent, #5865f2) 8%, transparent);
   border-left: 2px solid var(--accent, #5865f2);
-  padding-left: 70px;
+  /* 2px の左ボーダー分だけ内側の余白を詰め、本文位置がズレないようにする */
+  padding-left: calc(var(--msg-content-offset) - 2px);
 }
 .discord-msg-row.is-mentioned:hover {
   background: color-mix(in srgb, var(--accent, #5865f2) 14%, transparent);
@@ -59,36 +72,41 @@
 .discord-msg-row.is-continuation .discord-msg-header {
   display: none;
 }
-/* ホバーで連続投稿の左側に時刻を表示 */
+/* ホバーで連続投稿の左側に時刻を表示: 幅は アバター列(--msg-avatar-size)+ gap の範囲に収める */
 .discord-msg-row.is-continuation .discord-msg-hover-time {
   display: none;
   position: absolute;
   left: 0;
-  width: 56px;
+  width: calc(var(--msg-content-offset) - 8px);
   top: 2px;
   font-size: 10px;
   color: var(--text-muted, #9ca3af);
   text-align: right;
   padding-right: 8px;
+  line-height: var(--msg-header-line);
+  font-variant-numeric: tabular-nums;
 }
 .discord-msg-row.is-continuation:hover .discord-msg-hover-time {
   display: block;
 }
 
-/* アバター */
+/* アバター: 位置と大きさは共通トークンに揃える */
 .discord-msg-avatar-slot {
   position: absolute;
-  left: 16px;
-  top: 4px;
-  width: 40px;
-  height: 40px;
+  left: var(--msg-gutter-x);
+  top: var(--msg-block-gap);
+  width: var(--msg-avatar-size);
+  height: var(--msg-avatar-size);
 }
 
-/* ヘッダー(名前・ロールバッジ・時刻) */
+/* ヘッダー(名前・ロールバッジ・時刻)
+   すべて同じ line-height と baseline に統一 */
 .discord-msg-header {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  min-height: var(--msg-header-line);
+  line-height: var(--msg-header-line);
   margin-bottom: 2px;
   flex-wrap: wrap;
 }
@@ -96,20 +114,33 @@
   font-weight: 600;
   color: var(--text-primary, #f2f3f5);
   font-size: 15px;
-  line-height: 1.2;
+  line-height: var(--msg-header-line);
 }
 .discord-msg-time {
   font-size: 11px;
   color: var(--text-muted, #9ca3af);
+  line-height: var(--msg-header-line);
+  font-variant-numeric: tabular-nums;
+}
+/* ヘッダー内のバッジもベースラインに揃える(SVGアイコンが上に浮く問題対策) */
+.discord-msg-header > *,
+.discord-msg-header svg {
+  vertical-align: baseline;
+  align-self: baseline;
 }
 
 /* 本文 */
 .discord-msg-content {
   color: var(--text-primary, #dbdee1);
-  font-size: 15px;
-  line-height: 1.375;
+  font-size: var(--msg-body-size);
+  line-height: var(--msg-body-line);
   word-wrap: break-word;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+  /* 右上ツールバー分の安全余白 */
+  padding-right: var(--msg-toolbar-safe);
+}
+@media (max-width: 767px) {
+  .discord-msg-content { padding-right: 12px; }
 }
 .discord-msg-edited {
   font-size: 10px;
@@ -122,7 +153,7 @@
 .discord-msg-toolbar {
   position: absolute;
   top: -14px;
-  right: 16px;
+  right: var(--msg-gutter-x);
   display: none;
   align-items: center;
   gap: 2px;
@@ -166,20 +197,17 @@
     margin-top: 6px;
     width: fit-content;
   }
-  .discord-msg-row {
-    padding-left: 60px;
-  }
+  /* :root 側で --msg-* が既に縮小されているので、ここで padding を再指定しない
+     (二重指定で崩れるのを防ぐ) */
   .discord-msg-avatar-slot {
-    left: 12px;
-    width: 36px;
-    height: 36px;
+    top: 6px; /* block-gap が小さいので視覚バランスを微調整 */
   }
 }
 
 /* ---------- 日付区切りバー ---------- */
 .discord-date-divider {
   position: relative;
-  margin: 8px 16px;
+  margin: 8px var(--msg-gutter-x);
   height: 0;
   border-top: 1px solid var(--border, rgba(255,255,255,0.06));
   text-align: center;
@@ -200,7 +228,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 4px 16px;
+  margin: 4px var(--msg-gutter-x);
   color: #f23f42;
   font-size: 11px;
   font-weight: 700;
@@ -246,24 +274,27 @@
   font-size: 12px;
 }
 
-/* ---------- 返信参照バナー ---------- */
+/* ---------- 返信参照バナー ----------
+   本文と同じ左オフセット(--msg-content-offset)に自動で揃うよう調整。
+   従来は margin-left: 48px 固定だったため、モバイルで本文と縦線がズレていた。 */
 .discord-reply-ref {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-left: 48px;
+  margin-left: calc(var(--msg-content-offset) - var(--msg-gutter-x));
   margin-bottom: 2px;
   padding-top: 2px;
   font-size: 13px;
   color: var(--text-muted, #b5bac1);
   position: relative;
+  min-height: 18px;
 }
 .discord-reply-ref::before {
   content: "";
   position: absolute;
-  left: -24px;
+  left: calc(-1 * var(--msg-avatar-gap) - var(--msg-avatar-size) / 2);
   top: 10px;
-  width: 18px;
+  width: calc(var(--msg-avatar-size) / 2 + var(--msg-avatar-gap) - 6px);
   height: 12px;
   border-left: 2px solid var(--border, #4e5058);
   border-top: 2px solid var(--border, #4e5058);
@@ -292,6 +323,36 @@
 }
 @media (max-width: 640px) {
   .emoji-btn { min-width: 38px; min-height: 38px; }
+}
+
+/* ---------- メンション/絵文字/コマンド候補リスト(共通) ----------
+   MentionInput の Tailwind ユーティリティで組んだ行と併用できるよう、
+   .suggest-list / .suggest-row ラッパーがあれば高さ・行間・パディングを固定する。
+   これにより「候補が長文だと行高がバラつく」「モバイルで急にキツくなる」問題を防ぐ。 */
+.suggest-list {
+  max-height: var(--suggest-max-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+}
+.suggest-row {
+  min-height: var(--suggest-row-height);
+  padding: var(--suggest-row-padding-y) var(--suggest-row-padding-x);
+  gap: var(--suggest-row-gap);
+  line-height: var(--suggest-line-height);
+  display: flex;
+  align-items: center;
+}
+.suggest-row .suggest-primary,
+.suggest-row .suggest-secondary {
+  line-height: var(--suggest-line-height);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.suggest-row .suggest-secondary {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 /* スクロールバーを隠すユーティリティ(既存無ければ) */

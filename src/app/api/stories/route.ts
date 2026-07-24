@@ -1,0 +1,139 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
+import { storyCreateSchema } from "@/lib/validation";
+import { prismaErrorResponse } from "@/lib/apiErrors";
+
+const authorSelect = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+  isVerified: true,
+  isAdmin: true,
+} as const;
+
+// ストーリーは投稿と同じ visibility ルール(public/followers/close)を流用する
+function buildStoryVisibilityWhere({
+  meId,
+  followingIds,
+  closeFriendOwnerIds,
+}: {
+  meId?: string;
+  followingIds: Set<string>;
+  closeFriendOwnerIds: Set<string>;
+}) {
+  const followingArr = Array.from(followingIds);
+  const closeArr = Array.from(closeFriendOwnerIds);
+  const OR: any[] = [{ visibility: "public" }];
+  if (meId) {
+    OR.push({ authorId: meId });
+    if (followingArr.length > 0) OR.push({ visibility: "followers", authorId: { in: followingArr } });
+    if (closeArr.length > 0) OR.push({ visibility: "close", authorId: { in: closeArr } });
+  }
+  return { OR };
+}
+
+// GET: 自分が閲覧できる有効期限内のストーリーを、投稿者ごとにグループ化して返す。
+// 並び順: 自分 → 未読がある人(新しい順) → 全部既読の人
+export async function GET() {
+  const session = await getServerSession(authOptions);
+  const meId = session?.user?.id;
+
+  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    getFollowingIds(meId),
+    getCloseFriendOwnerIds(meId),
+  ]);
+
+  const stories = await prisma.story.findMany({
+    where: {
+      expiresAt: { gt: new Date() },
+      ...buildStoryVisibilityWhere({ meId, followingIds, closeFriendOwnerIds }),
+    },
+    include: {
+      author: { select: authorSelect },
+      views: meId ? { where: { viewerId: meId }, select: { id: true } } : false,
+      _count: { select: { views: true } },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+
+  const groups = new Map<string, { author: any; items: any[]; hasUnviewed: boolean; latestAt: Date }>();
+  for (const s of stories) {
+    const g = groups.get(s.authorId) || { author: s.author, items: [], hasUnviewed: false, latestAt: s.createdAt };
+    const viewed = meId ? (s as any).views?.length > 0 : false;
+    g.items.push({
+      id: s.id,
+      mediaUrl: s.mediaUrl,
+      mediaType: s.mediaType,
+      caption: s.caption,
+      bgColor: s.bgColor,
+      visibility: s.visibility,
+      createdAt: s.createdAt,
+      expiresAt: s.expiresAt,
+      viewCount: (s as any)._count.views,
+      viewed,
+      isMine: s.authorId === meId,
+    });
+    if (!viewed && s.authorId !== meId) g.hasUnviewed = true;
+    if (s.createdAt > g.latestAt) g.latestAt = s.createdAt;
+    groups.set(s.authorId, g);
+  }
+
+  const result = Array.from(groups.values()).sort((a, b) => {
+    if (meId && a.author.id === meId) return -1;
+    if (meId && b.author.id === meId) return 1;
+    if (a.hasUnviewed !== b.hasUnviewed) return a.hasUnviewed ? -1 : 1;
+    return new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime();
+  });
+
+  return NextResponse.json(result);
+}
+
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  if (isRateLimited(`story:create:${session.user.id}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "投稿が多すぎます。しばらくしてから再度お試しください" }, { status: 429 });
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  }
+
+  const parsed = storyCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "入力内容を確認してください" }, { status: 400 });
+  }
+  const { mediaUrl, mediaType, caption, bgColor, visibility } = parsed.data;
+
+  // メディア画像・動画 か、背景色+テキストのどちらかは必須
+  if (!mediaUrl && !(bgColor && caption)) {
+    return NextResponse.json({ error: "画像・動画かテキストのいずれかが必要です" }, { status: 400 });
+  }
+
+  try {
+    const story = await prisma.story.create({
+      data: {
+        authorId: session.user.id,
+        mediaUrl: mediaUrl || "",
+        mediaType,
+        caption: caption || null,
+        bgColor: bgColor || null,
+        visibility,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+      include: { author: { select: authorSelect } },
+    });
+    return NextResponse.json(story);
+  } catch (err) {
+    return prismaErrorResponse(err, "POST /api/stories");
+  }
+}

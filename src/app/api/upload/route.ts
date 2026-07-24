@@ -15,7 +15,7 @@ export const runtime = "nodejs";
 // 圧縮をスキップしてそのままアップロードされるアニメ画像にも十分な余裕を持たせる)
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_OTHER_BYTES = 40 * 1024 * 1024; // 40MB (動画・その他ファイル)
-const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis"]);
+const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis", "stories"]);
 
 // 画像に加えて、動画・HTMLファイルなどメッセージへの添付を許可する種類。
 // 実行可能ファイルやスクリプト等、危険なものは含めない。

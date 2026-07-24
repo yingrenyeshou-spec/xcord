@@ -36,6 +36,19 @@ export const postCreateSchema = z.object({
     .nullable(),
 });
 
+export const storyCreateSchema = z.object({
+  mediaUrl: imageUrlSchema.optional().nullable(),
+  mediaType: z.enum(["image", "video"]).default("image"),
+  caption: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
+  bgColor: z.string().trim().max(40).regex(forbiddenControlChars).optional().nullable(),
+  visibility: z.enum(["public", "followers", "close"]).default("public"),
+});
+
+export const noteCreateSchema = z.object({
+  text: safeText(60),
+  visibility: z.enum(["followers", "close"]).default("followers"),
+});
+
 export const dmCreateSchema = z.object({
   content: z.string().trim().max(2000).regex(forbiddenControlChars).default(""),
   images: imageUrlsSchema,

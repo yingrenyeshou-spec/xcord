@@ -287,7 +287,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell relative border-b border-app px-4 ${size === "large" ? "py-4 post-shell-featured" : "py-3"} hover:bg-secondary/50 transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} hover:bg-secondary/50 transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}

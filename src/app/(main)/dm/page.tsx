@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
+import NotesBar from "@/components/NotesBar";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -100,6 +101,8 @@ export default function DMListPage() {
             </div>
           )}
         </div>
+
+        <NotesBar />
 
         <div className="px-2 py-2">
           <Link href="/friends" className="discord-dm-home-item is-active">

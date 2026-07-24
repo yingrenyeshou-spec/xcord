@@ -72,8 +72,8 @@ export default function LoginForm() {
           <div className="mb-4 flex justify-center">
             <LogoMark size={64} />
           </div>
-          <h1 className="text-3xl font-bold text-primary">Social Hub</h1>
-          <p className="text-muted mt-2">Discordに近い空気感で、会話もサーバー運営もすぐ始められる</p>
+          <h1 className="text-3xl font-bold text-primary tracking-tight">Xcord</h1>
+          <p className="text-muted mt-2">上質なUIと軽快な会話体験を両立した、次世代コミュニティ空間</p>
         </div>
 
         {savedAccounts.length > 0 && (
@@ -86,7 +86,7 @@ export default function LoginForm() {
               {savedAccounts.map((account) => {
                 const isSwitching = switchingUsername === account.username;
                 return (
-                  <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
+                  <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3 border border-app shadow-[0_14px_36px_rgba(0,0,0,.18)]">
                     <button
                       type="button"
                       onClick={() => (account.sessionToken ? quickSwitch(account.username) : setUsername(account.username))}
@@ -118,7 +118,7 @@ export default function LoginForm() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="card space-y-4">
+        <form onSubmit={handleSubmit} className="card glass-panel space-y-4">
           <h2 className="text-xl font-semibold">ログイン</h2>
           {error && <div className="text-sm p-2 rounded bg-red-500/20 text-red-400">{error}</div>}
           <div>

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Sparkles } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
+import StoriesBar from "@/components/StoriesBar";
 import { getSocket } from "@/lib/socket";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -101,6 +102,8 @@ export default function HomePage() {
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
           </div>
         </header>
+
+        <StoriesBar />
 
         <div id="mobile-compose-anchor" className="hidden md:block">
           <PostComposer onPosted={() => loadFirstPage()} />

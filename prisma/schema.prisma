@@ -102,6 +102,10 @@ model User {
   drafts     PostDraft[]
   pollVotes  PollVote[]
   pinnedTags PinnedTag[]
+
+  stories    Story[]
+  storyViews StoryView[]
+  note       Note?
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
@@ -832,4 +836,51 @@ model PollVote {
   createdAt DateTime   @default(now())
 
   @@unique([pollId, userId])
+}
+
+// ストーリー(Instagram風): 24時間で自動的に見えなくなる投稿。
+// visibility: "public"(全員) | "followers"(フォロワーのみ) | "close"(親しい友達のみ)
+model Story {
+  id         String   @id @default(cuid())
+  authorId   String
+  author     User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  mediaUrl   String
+  mediaType  String   @default("image") // "image" | "video"
+  caption    String?
+  bgColor    String? // テキストのみストーリー(画像なし)用の背景グラデーション指定
+  visibility String   @default("public")
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+
+  views StoryView[]
+
+  @@index([authorId, createdAt])
+  @@index([expiresAt])
+}
+
+// ストーリーの既読/リアクション。誰がいつ見たかは投稿者のみ閲覧可能。
+model StoryView {
+  id       String   @id @default(cuid())
+  storyId  String
+  viewerId String
+  story    Story    @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  viewer   User     @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+  reaction String? // 任意の絵文字リアクション
+  viewedAt DateTime @default(now())
+
+  @@unique([storyId, viewerId])
+  @@index([storyId])
+}
+
+// ノート(Instagram風): DM一覧の上に出す一言ステータス。1ユーザーにつき常に最新の1件のみ。
+model Note {
+  id         String   @id @default(cuid())
+  authorId   String   @unique
+  author     User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  text       String
+  visibility String   @default("followers") // "followers" | "close"
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+
+  @@index([expiresAt])
 }

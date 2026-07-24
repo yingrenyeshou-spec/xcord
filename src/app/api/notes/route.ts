@@ -1,0 +1,95 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
+import { noteCreateSchema } from "@/lib/validation";
+import { prismaErrorResponse } from "@/lib/apiErrors";
+
+const authorSelect = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+} as const;
+
+// GET: フォロー中 + 親しい友達(自分をclose指定している人) + 自分自身のノートを返す。
+// DM一覧の上に出す想定なので、フォロー関係を軸にする(投稿のvisibilityとは向きが逆)。
+export async function GET() {
+  const session = await getServerSession(authOptions);
+  const meId = session?.user?.id;
+  if (!meId) return NextResponse.json([]);
+
+  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    getFollowingIds(meId),
+    getCloseFriendOwnerIds(meId),
+  ]);
+
+  const candidateIds = new Set<string>([meId, ...followingIds, ...closeFriendOwnerIds]);
+
+  const notes = await prisma.note.findMany({
+    where: {
+      authorId: { in: Array.from(candidateIds) },
+      expiresAt: { gt: new Date() },
+    },
+    include: { author: { select: authorSelect } },
+    orderBy: { createdAt: "desc" },
+  });
+
+  const visible = notes.filter((n) => {
+    if (n.authorId === meId) return true;
+    if (n.visibility === "close") return closeFriendOwnerIds.has(n.authorId);
+    return followingIds.has(n.authorId); // "followers"
+  });
+
+  return NextResponse.json(visible);
+}
+
+// POST: 自分のノートを作成/上書き(常に1件のみ。既存があれば置き換え、24時間で失効)
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  if (isRateLimited(`note:create:${session.user.id}`, 10, 10 * 60_000)) {
+    return NextResponse.json({ error: "投稿が多すぎます。しばらくしてから再度お試しください" }, { status: 429 });
+  }
+
+  let body: any;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  }
+
+  const parsed = noteCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "1〜60文字で入力してください" }, { status: 400 });
+  }
+  const { text, visibility } = parsed.data;
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+  try {
+    const note = await prisma.note.upsert({
+      where: { authorId: session.user.id },
+      create: { authorId: session.user.id, text, visibility, expiresAt },
+      update: { text, visibility, expiresAt, createdAt: new Date() },
+      include: { author: { select: authorSelect } },
+    });
+    return NextResponse.json(note);
+  } catch (err) {
+    return prismaErrorResponse(err, "POST /api/notes");
+  }
+}
+
+export async function DELETE() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  try {
+    await prisma.note.deleteMany({ where: { authorId: session.user.id } });
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return prismaErrorResponse(err, "DELETE /api/notes");
+  }
+}

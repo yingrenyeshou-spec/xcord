@@ -1,4 +1,4 @@
-export const LOGO_GRADIENT = "linear-gradient(135deg, #4E86FF 0%, #7B6EF6 55%, #9B5CF0 100%)";
+export const LOGO_GRADIENT = "linear-gradient(135deg, #6F7DFF 0%, #8B6CFF 52%, #C7A96B 100%)";
 
 type LogoMarkProps = {
   size?: number;
@@ -6,7 +6,7 @@ type LogoMarkProps = {
   className?: string;
 };
 
-/** The Social Hub glyph on its own (site icon, sidebar badge, auth screens). */
+/** Xcord glyph on its own (site icon, sidebar badge, auth screens). */
 export function LogoMark({ size = 40, rounded = "rounded-2xl", className = "" }: LogoMarkProps) {
   return (
     <div
@@ -31,12 +31,12 @@ type LogoProps = {
   className?: string;
 };
 
-/** Icon + wordmark lockup ("Social Hub"). */
+/** Icon + wordmark lockup ("Xcord"). */
 export default function Logo({ size = 40, textClassName = "text-xl", className = "" }: LogoProps) {
   return (
     <div className={`inline-flex items-center gap-3 ${className}`}>
       <LogoMark size={size} />
-      <span className={`font-bold tracking-tight ${textClassName}`}>Social Hub</span>
+      <span className={`font-bold tracking-tight ${textClassName}`}>Xcord</span>
     </div>
   );
 }

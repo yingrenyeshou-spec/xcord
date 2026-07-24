@@ -360,6 +360,8 @@ app.prepare().then(() => {
     socket.on("post:repost", (data) => io.to("timeline").emit("post:repost", data));
     socket.on("post:reaction", (data) => io.to("timeline").emit("post:reaction", data));
     socket.on("post:delete", (data) => io.to("timeline").emit("post:delete", data));
+    socket.on("story:new", (data) => io.to("timeline").emit("story:new", data));
+    socket.on("note:new", (data) => io.to("timeline").emit("note:new", data));
 
     socket.on("dm:send", ({ to, from, message }) => {
       const room = [to, from].sort().join(":");

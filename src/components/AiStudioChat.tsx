@@ -39,6 +39,7 @@ import {
   fallbackTitle,
 } from "@/lib/aiStudioSessions";
 import VisibilityPicker, { type Visibility } from "./VisibilityPicker";
+import { LogoMark } from "./Logo";
 
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
@@ -63,7 +64,7 @@ function ToolSteps({ steps }: { steps: NonNullable<StudioMessage["steps"]> }) {
   const [open, setOpen] = useState(false);
   if (!steps || steps.length === 0) return null;
   return (
-    <div className="mb-2 rounded-lg border border-app/70 bg-primary/30 overflow-hidden">
+    <div className="mb-2 rounded-xl border border-app/70 bg-primary/30 shadow-[0_16px_40px_rgba(0,0,0,.16)] backdrop-blur-sm overflow-hidden">
       <button
         onClick={() => setOpen((v) => !v)}
         className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-muted hover:text-primary transition-colors"
@@ -79,7 +80,7 @@ function ToolSteps({ steps }: { steps: NonNullable<StudioMessage["steps"]> }) {
             const Icon = meta.icon;
             const argSummary = Object.values(s.args || {})[0];
             return (
-              <div key={i} className="text-xs bg-tertiary/60 rounded-md p-2 space-y-1">
+              <div key={i} className="text-xs bg-tertiary/70 rounded-xl p-2.5 space-y-1 border border-app/60">
                 <div className="flex items-center gap-1.5 font-medium text-primary/90">
                   <Icon size={12} className="shrink-0 text-accent" />
                   <span>{meta.label}</span>
@@ -101,7 +102,7 @@ function TaskChecklist({ tasks }: { tasks: StudioTask[] }) {
   if (!tasks || tasks.length === 0) return null;
   const doneCount = tasks.filter((t) => t.done).length;
   return (
-    <div className="mb-2 rounded-lg border border-app/70 bg-primary/30 overflow-hidden">
+    <div className="mb-2 rounded-xl border border-app/70 bg-primary/30 shadow-[0_16px_40px_rgba(0,0,0,.16)] backdrop-blur-sm overflow-hidden">
       <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-muted border-b border-app/50">
         <Check size={12} className="shrink-0" />
         <span>
@@ -147,7 +148,7 @@ function QuestionPrompt({
                 key={j}
                 disabled={answered}
                 onClick={() => onAnswer(q.question, opt)}
-                className="text-xs px-2.5 py-1.5 rounded-full bg-secondary/60 hover:bg-secondary text-primary transition-colors disabled:opacity-40 disabled:hover:bg-secondary/60"
+                className="text-xs px-2.5 py-1.5 rounded-full bg-secondary/70 hover:bg-secondary text-primary border border-app/60 transition-colors disabled:opacity-40 disabled:hover:bg-secondary/60"
               >
                 {opt}
               </button>
@@ -935,7 +936,7 @@ export default function AiStudioChat() {
           <X size={16} />
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+      <div className="flex-1 overflow-y-auto p-1.5 space-y-1.5">
         {hydrated && sessions.length === 0 && (
           <div className="text-xs text-muted text-center py-8 px-3">
             まだ会話履歴がありません。
@@ -947,8 +948,10 @@ export default function AiStudioChat() {
           <div
             key={s.id}
             onClick={() => selectSession(s.id)}
-            className={`group flex items-center gap-1.5 rounded-md px-2.5 py-2 text-sm cursor-pointer transition-colors ${
-              s.id === current.id ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary/60 hover:text-primary"
+            className={`group flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm cursor-pointer transition-all border border-transparent ${
+              s.id === current.id
+                ? "bg-tertiary/90 text-primary border-app shadow-[0_12px_30px_rgba(0,0,0,.18)]"
+                : "text-muted hover:bg-tertiary/60 hover:text-primary hover:border-app/60"
             }`}
           >
             <MessageSquare size={13} className="shrink-0 opacity-60" />
@@ -970,24 +973,24 @@ export default function AiStudioChat() {
   );
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-h-0 bg-[radial-gradient(circle_at_top_left,rgba(124,137,255,.10),transparent_24%),radial-gradient(circle_at_top_right,rgba(199,169,107,.08),transparent_18%)]">
       {/* モバイル用オーバーレイ */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-40 md:hidden">
           <div className="absolute inset-0 bg-black/50" onClick={() => setSidebarOpen(false)} />
-          <div className="absolute left-0 top-0 bottom-0 w-72 bg-secondary border-r border-app modal-panel">
+          <div className="absolute left-0 top-0 bottom-0 w-72 bg-secondary/90 border-r border-app modal-panel backdrop-blur-xl">
             {sidebarContent}
           </div>
         </div>
       )}
       {/* デスクトップ用サイドバー */}
-      <aside className="hidden md:flex md:flex-col w-60 shrink-0 border-r border-app bg-secondary/40">
+      <aside className="hidden md:flex md:flex-col w-64 shrink-0 border-r border-app bg-secondary/45 backdrop-blur-xl">
         {sidebarContent}
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="border-b border-app px-3 py-2.5 space-y-2">
-          <div className="flex items-center gap-2">
+        <header className="border-b border-app px-4 py-3 space-y-3 glass-panel rounded-b-2xl">
+          <div className="flex items-center gap-3">
             <button
               onClick={() => setSidebarOpen(true)}
               className="md:hidden p-1.5 rounded-md text-muted hover:text-primary shrink-0"
@@ -995,9 +998,15 @@ export default function AiStudioChat() {
             >
               <History size={18} />
             </button>
-            <div className="font-bold text-lg flex items-center gap-1.5 truncate">
-              <Sparkles size={17} className="text-accent shrink-0" />
-              <span className="truncate">{current.title}</span>
+            <div className="min-w-0 flex items-center gap-3 truncate">
+              <LogoMark size={34} rounded="rounded-2xl" className="shadow-[0_10px_26px_rgba(76,90,255,.26)]" />
+              <div className="min-w-0">
+                <div className="font-bold text-lg flex items-center gap-1.5 truncate tracking-tight">
+                  <Sparkles size={16} className="text-accent shrink-0" />
+                  <span className="truncate">Xcord AI Studio</span>
+                </div>
+                <div className="text-[11px] text-muted truncate">{current.title}</div>
+              </div>
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -1022,7 +1031,7 @@ export default function AiStudioChat() {
             {isCodingModel && !imageMode && (
               <span
                 title="ツールを必要に応じて自動で使用します"
-                className="shrink-0 text-xs px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 bg-tertiary text-muted"
+                className="shrink-0 text-xs px-2.5 py-1.5 rounded-full inline-flex items-center gap-1.5 bg-tertiary/90 border border-app text-muted shadow-[0_8px_22px_rgba(0,0,0,.16)]"
               >
                 <Bot size={14} /> 自動
               </span>
@@ -1065,23 +1074,30 @@ export default function AiStudioChat() {
           )}
         </header>
 
-        <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-5 space-y-4 min-h-0">
           {messages.length === 0 && (
-            <div className="h-full flex flex-col items-center justify-center text-center text-muted gap-2 py-10">
-              <MessageSquare size={28} className="opacity-50" />
-              <div className="text-sm">モデルを選んでメッセージを送ってみましょう</div>
-              <div className="text-xs">画像アイコンをオンにすると、送った内容から画像を生成します</div>
+            <div className="h-full flex flex-col items-center justify-center text-center text-muted gap-3 py-12 glass-panel rounded-[28px] border border-app/70 max-w-2xl mx-auto px-6">
+              <LogoMark size={56} rounded="rounded-[22px]" className="shadow-[0_18px_40px_rgba(76,90,255,.24)]" />
+              <div className="space-y-1">
+                <div className="text-base font-semibold text-primary tracking-tight">Xcord AI Studioをすぐ使い始められます</div>
+                <div className="text-sm">調べもの、コード生成、要約、投稿文の下書きまで1つの画面で完結します</div>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2 text-xs">
+                <span className="px-3 py-1.5 rounded-full bg-tertiary/80 border border-app/70">洗練された会話UI</span>
+                <span className="px-3 py-1.5 rounded-full bg-tertiary/80 border border-app/70">ツール自動実行</span>
+                <span className="px-3 py-1.5 rounded-full bg-tertiary/80 border border-app/70">画像生成切替</span>
+              </div>
             </div>
           )}
           {messages.map((m) => (
-            <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+            <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"} animate-fade-up`}>
               <div
-                className={`max-w-[85%] rounded-xl px-3 py-2 text-sm ${
+                className={`max-w-[85%] rounded-[22px] px-3.5 py-3 text-sm border border-app/60 shadow-[0_18px_44px_rgba(0,0,0,.16)] backdrop-blur-sm ${
                   m.role === "user"
-                    ? "accent-bg text-white"
+                    ? "accent-bg text-white border-transparent"
                     : m.error
-                    ? "bg-tertiary text-red-400"
-                    : "bg-tertiary text-primary"
+                    ? "bg-tertiary/90 text-red-400"
+                    : "bg-tertiary/80 text-primary"
                 }`}
               >
                 {m.kind === "image" ? (
@@ -1167,7 +1183,7 @@ export default function AiStudioChat() {
           ))}
           {loading && (
             <div className="flex justify-start">
-              <div className="bg-tertiary rounded-xl px-3 py-2 max-w-[85%] text-sm text-muted space-y-1.5">
+              <div className="bg-tertiary/85 rounded-[20px] px-3.5 py-3 max-w-[85%] text-sm text-muted space-y-1.5 border border-app/60 shadow-[0_18px_44px_rgba(0,0,0,.16)] backdrop-blur-sm">
                 <div className="inline-flex items-center gap-2">
                   <Loader2 size={14} className="animate-spin shrink-0" />
                   <span>
@@ -1190,7 +1206,7 @@ export default function AiStudioChat() {
           )}
         </div>
 
-        <div className="border-t border-app p-3 space-y-2">
+        <div className="border-t border-app p-4 space-y-3 glass-panel rounded-t-3xl">
           {imageMode && (
             <div className="flex flex-wrap gap-1.5">
               {TEMPLATE_SUGGESTIONS[template].map((s) => (
@@ -1233,9 +1249,9 @@ export default function AiStudioChat() {
               <AlertCircle size={12} className="shrink-0" /> {attachError}
             </div>
           )}
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-2.5">
             <textarea
-              className="input min-h-[44px] max-h-32 resize-none"
+              className="input min-h-[52px] max-h-32 resize-none rounded-[18px]"
               placeholder={imageMode ? "生成したい画像を説明してください" : "メッセージを入力(Shift+Enterで改行)"}
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -1258,7 +1274,7 @@ export default function AiStudioChat() {
                   onClick={() => fileInputRef.current?.click()}
                   disabled={attaching || pendingAttachments.length >= MAX_ATTACHMENTS}
                   title="ファイルを添付(画像 / テキスト・コード)"
-                  className="shrink-0 p-2.5 rounded-md bg-tertiary text-muted hover:text-primary transition-colors disabled:opacity-40"
+                  className="shrink-0 p-3 rounded-2xl bg-tertiary/90 border border-app text-muted hover:text-primary transition-colors disabled:opacity-40 shadow-[0_10px_28px_rgba(0,0,0,.14)]"
                 >
                   {attaching ? <Loader2 size={17} className="animate-spin" /> : <Paperclip size={17} />}
                 </button>
@@ -1273,8 +1289,8 @@ export default function AiStudioChat() {
                 }
               }}
               title="画像生成モード"
-              className={`shrink-0 p-2.5 rounded-md transition-colors ${
-                imageMode ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"
+              className={`shrink-0 p-3 rounded-2xl border transition-colors shadow-[0_10px_28px_rgba(0,0,0,.14)] ${
+                imageMode ? "accent-bg text-white border-transparent" : "bg-tertiary/90 text-muted hover:text-primary border-app"
               }`}
             >
               <ImageIcon size={17} />

@@ -43,6 +43,7 @@ type MentionInputProps = {
 const emojiFetcher = (url: string) => fetch(url).then((r) => r.json());
 
 // 候補一覧のだいたいの最大高さ(上下どちらに開くか判定するための見積もり値)
+// CSS 側の --suggest-max-height と揃えておく。
 const DROPDOWN_HEIGHT_ESTIMATE = 320;
 
 // @everyone / @here はどのサーバーでも意味は同じなので、静的な候補として
@@ -439,7 +440,7 @@ export default function MentionInput({
         <div
           id={listboxId}
           role="listbox"
-          className={`absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] bg-secondary border border-app rounded-lg shadow-xl overflow-hidden z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] bg-secondary border border-app rounded-lg shadow-xl z-50`}
         >
           {/* 特殊メンション(@everyone / @here)を上に固定表示。
               ここにある項目はサーバ上に実ユーザーが居るわけではないので、
@@ -457,7 +458,7 @@ export default function MentionInput({
                 selectUser(user);
               }}
               onMouseEnter={() => setHighlight(index)}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm transition-colors border-b border-app/60 ${
+              className={`suggest-row w-full text-left text-sm transition-colors border-b border-app/60 ${
                 index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
               }`}
             >
@@ -469,15 +470,15 @@ export default function MentionInput({
                 📣
               </span>
               <div className="min-w-0 flex-1">
-                <div className="truncate font-medium leading-tight">@{user.displayName}</div>
+                <div className="suggest-primary font-medium">@{user.displayName}</div>
                 {user.description && (
-                  <div className="truncate text-[11px] text-muted leading-tight">{user.description}</div>
+                  <div className="suggest-secondary">{user.description}</div>
                 )}
               </div>
             </button>
           ))}
           {loading && results.length === 0 && specialResults.length === 0 && (
-            <div className="px-3 py-2 text-xs text-muted">検索中...</div>
+            <div className="suggest-row text-xs text-muted">検索中...</div>
           )}
           {results.map((user, offset) => {
             const index = mentionUserOffset + offset;
@@ -493,7 +494,7 @@ export default function MentionInput({
                   selectUser(user);
                 }}
                 onMouseEnter={() => setHighlight(index)}
-                className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
+                className={`suggest-row w-full text-left text-sm transition-colors ${
                   index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
                 }`}
               >
@@ -504,14 +505,14 @@ export default function MentionInput({
                     user.displayName?.[0]
                   )}
                 </div>
-                <div className="min-w-0">
-                  <div className="truncate font-medium leading-tight inline-flex items-center gap-1">
+                <div className="min-w-0 flex-1">
+                  <div className="suggest-primary font-medium inline-flex items-center gap-1">
                     {user.displayName}
                     {(user.isVerified || user.isAdmin) && (
                       <UserBadge isVerified={user.isVerified} isAdmin={user.isAdmin} size={12} />
                     )}
                   </div>
-                  <div className="truncate text-xs text-muted leading-tight">@{user.username}</div>
+                  <div className="suggest-secondary">@{user.username}</div>
                 </div>
               </button>
             );
@@ -522,7 +523,7 @@ export default function MentionInput({
         <div
           id={listboxId}
           role="listbox"
-          className={`absolute ${dropdownPositionClass} left-0 w-64 max-w-[90vw] bg-secondary border border-app rounded-lg shadow-xl overflow-hidden z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-64 max-w-[90vw] bg-secondary border border-app rounded-lg shadow-xl z-50`}
         >
           {emojiResults.map((emoji, index) => (
             <button
@@ -536,15 +537,15 @@ export default function MentionInput({
                 selectEmoji(emoji);
               }}
               onMouseEnter={() => setHighlight(index)}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
+              className={`suggest-row w-full text-left text-sm transition-colors ${
                 index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
               }`}
             >
               <img src={emoji.imageUrl} className="w-6 h-6 object-contain shrink-0" alt={emoji.name} />
-              <div className="min-w-0">
-                <div className="truncate font-medium leading-tight">:{emoji.name}:</div>
+              <div className="min-w-0 flex-1">
+                <div className="suggest-primary font-medium">:{emoji.name}:</div>
                 {emoji.server?.name && (
-                  <div className="truncate text-xs text-muted leading-tight">{emoji.server.name}</div>
+                  <div className="suggest-secondary">{emoji.server.name}</div>
                 )}
               </div>
             </button>
@@ -555,7 +556,7 @@ export default function MentionInput({
         <div
           id={listboxId}
           role="listbox"
-          className={`absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] bg-secondary border border-app rounded-lg shadow-xl overflow-hidden z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] bg-secondary border border-app rounded-lg shadow-xl z-50`}
         >
           {commandResults.map((cmd, index) => (
             <button
@@ -569,12 +570,12 @@ export default function MentionInput({
                 selectCommand(cmd);
               }}
               onMouseEnter={() => setHighlight(index)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors ${
+              className={`suggest-row w-full text-left text-sm transition-colors ${
                 index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
               }`}
             >
-              <span className="text-xs font-mono accent shrink-0 min-w-[6.5rem] truncate">{cmd.usage}</span>
-              <span className="text-xs text-muted truncate">{cmd.description}</span>
+              <span className="suggest-primary text-xs font-mono accent shrink-0 min-w-[6.5rem]">{cmd.usage}</span>
+              <span className="suggest-secondary text-xs flex-1">{cmd.description}</span>
             </button>
           ))}
         </div>

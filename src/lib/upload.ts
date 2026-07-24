@@ -68,7 +68,7 @@ export async function compressImage(
   file: File,
   maxSize = 2048,
   quality = 0.92,
-  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" = "posts"
 ): Promise<string> {
   if (isAnimatableType(file.type)) {
     return uploadBlob(file, folder, file.name || "image.gif");
@@ -81,7 +81,7 @@ export async function compressImages(
   files: FileList | File[],
   maxSize = 2048,
   quality = 0.92,
-  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts"
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" = "posts"
 ): Promise<string[]> {
   const arr = Array.from(files).slice(0, 4); // 一度に最大4枚
   const results: string[] = [];
@@ -111,7 +111,7 @@ async function uploadRawFile(file: File, folder: string): Promise<string> {
 // 伝わらず、原因の切り分けができなかった。エラーは呼び出し側に返すようにする。
 export async function uploadAttachments(
   files: FileList | File[],
-  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" = "posts",
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" = "posts",
   max = 4
 ): Promise<{ urls: string[]; errors: string[] }> {
   const arr = Array.from(files).slice(0, max);

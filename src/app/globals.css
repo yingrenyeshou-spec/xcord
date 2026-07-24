@@ -5,16 +5,19 @@
 @import "../styles/discord-mode.css";
 
 :root {
-  --bg-primary: #313338;
-  --bg-secondary: #2B2D31;
-  --bg-tertiary: #1E1F22;
-  --bg-floating: #111214;
-  --panel-border: rgba(255,255,255,.08);
-  --panel-strong: rgba(255,255,255,.14);
-  --text-primary: #F2F3F5;
-  --text-muted: #949BA4;
-  --accent: #5865F2;
-  --discord-blurple: #5865F2;
+  --bg-primary: #0a0d12;
+  --bg-secondary: #121720;
+  --bg-tertiary: #1a2230;
+  --bg-floating: #0f141c;
+  --surface-glass: rgba(18, 23, 32, 0.78);
+  --panel-border: rgba(255,255,255,.09);
+  --panel-strong: rgba(255,255,255,.16);
+  --text-primary: #f5f7fb;
+  --text-muted: #97a2b6;
+  --accent: #7c89ff;
+  --accent-soft: rgba(124,137,255,.18);
+  --accent-gold: #c7a96b;
+  --discord-blurple: #7c89ff;
   --discord-green: #23A55A;
   --discord-red: #F23F42;
   --discord-yellow: #F0B232;
@@ -28,6 +31,53 @@
   --action-like-bg: rgba(244,63,94,.1);
   --action-share: #60a5fa;
   --action-share-bg: rgba(96,165,250,.1);
+
+  /* ---------------------------------------------------------
+     チャット/投稿カード共通の基準線トークン
+     (メッセージ行・DM・サーバーチャット・投稿カードで統一使用)
+     -------------------------------------------------------- */
+  /* アバターの実サイズ (block-start行のみ表示) */
+  --msg-avatar-size: 40px;
+  /* アバター左端からのオフセット (行左パディング) */
+  --msg-gutter-x: 16px;
+  /* アバター右側の本文開始位置までの間隔 */
+  --msg-avatar-gap: 16px;
+  /* アバター列 + gap = 本文カラムの左オフセット */
+  --msg-content-offset: calc(var(--msg-gutter-x) + var(--msg-avatar-size) + var(--msg-avatar-gap));
+  /* 名前行 (author / badge / time) の基準行高 */
+  --msg-header-line: 22px;
+  /* 本文フォント/行間 (投稿カード・チャット共通) */
+  --msg-body-size: 15px;
+  --msg-body-line: 1.45;
+  /* block開始行の縦アキ / 連続投稿(compact)行の縦アキ */
+  --msg-block-gap: 10px;
+  --msg-compact-gap: 2px;
+  /* 右側ホバーツールバーが本文に被らないための余白 */
+  --msg-toolbar-safe: 96px;
+
+  /* メンション/絵文字/コマンド候補リスト共通 */
+  --suggest-row-height: 40px;
+  --suggest-row-padding-y: 8px;
+  --suggest-row-padding-x: 10px;
+  --suggest-row-gap: 8px;
+  --suggest-line-height: 1.25;
+  --suggest-max-height: 320px;
+}
+
+/* モバイル: 基準線を一段コンパクトに (ただし比率は保つ) */
+@media (max-width: 640px) {
+  :root {
+    --msg-avatar-size: 36px;
+    --msg-gutter-x: 12px;
+    --msg-avatar-gap: 12px;
+    --msg-header-line: 20px;
+    --msg-body-size: 14.5px;
+    --msg-block-gap: 8px;
+    --msg-toolbar-safe: 44px;
+    --suggest-row-height: 44px;
+    --suggest-row-padding-y: 10px;
+    --suggest-max-height: 260px;
+  }
 }
 
 html,
@@ -36,9 +86,10 @@ body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", var(--font-jp), var(--font-app), "Noto Sans JP", "gg sans", Helvetica, Arial, sans-serif;
   background:
-    radial-gradient(circle at top, rgba(88,101,242,.12), transparent 28%),
-    radial-gradient(circle at bottom right, rgba(235,69,158,.08), transparent 22%),
-    var(--bg-primary);
+    radial-gradient(circle at 16% 12%, rgba(124,137,255,.18), transparent 26%),
+    radial-gradient(circle at 84% 10%, rgba(199,169,107,.14), transparent 20%),
+    radial-gradient(circle at 50% 100%, rgba(88,101,242,.10), transparent 28%),
+    linear-gradient(180deg, #0f131b 0%, var(--bg-primary) 48%, #090b10 100%);
   color: var(--text-primary);
   height: 100%;
   min-height: 100dvh;
@@ -205,7 +256,7 @@ html.rose {
   color: var(--accent);
   background-color: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-.border-app   { border-color: var(--bg-tertiary); }
+.border-app   { border-color: var(--panel-border); }
 
 /* モバイルのノッチ/インカメラ領域に文字やアイコンが重ならないよう、
    viewport-fit=cover で広がった上端ぶんをアプリ全体で確保する。 */
@@ -218,29 +269,51 @@ html.rose {
 }
 
 .btn {
-  @apply px-4 py-2 rounded-md font-medium transition-colors;
-  background: var(--accent); color: white;
+  @apply px-4 py-2 rounded-md font-semibold transition-colors inline-flex items-center justify-center;
+  background: linear-gradient(135deg, var(--accent) 0%, #5c6bff 58%, #8f79ff 100%);
+  color: white;
+  border: 1px solid rgba(255,255,255,.08);
+  box-shadow: 0 14px 36px rgba(40, 53, 120, .34), 0 1px 0 rgba(255,255,255,.12) inset;
 }
-.btn:hover { filter: brightness(1.1); }
+.btn:hover { filter: brightness(1.05); box-shadow: 0 18px 44px rgba(40, 53, 120, .42), 0 1px 0 rgba(255,255,255,.14) inset; }
 .btn-ghost {
   @apply px-4 py-2 rounded-md font-medium transition-colors;
-  background: transparent; color: var(--text-primary);
+  background: color-mix(in srgb, var(--bg-secondary) 72%, transparent);
+  color: var(--text-primary);
+  border: 1px solid var(--panel-border);
+  box-shadow: 0 8px 24px rgba(0,0,0,.16);
 }
-.btn-ghost:hover { background: var(--bg-tertiary); }
+.btn-ghost:hover { background: color-mix(in srgb, var(--bg-tertiary) 84%, transparent); }
 
 .input {
   @apply w-full px-3 py-2 rounded-md outline-none transition-colors;
-  background: var(--bg-tertiary); color: var(--text-primary);
-  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--bg-tertiary) 78%, transparent);
+  color: var(--text-primary);
+  border: 1px solid var(--panel-border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
 }
-.input:focus { border-color: var(--accent); }
+.input:focus {
+  border-color: color-mix(in srgb, var(--accent) 76%, white 8%);
+  box-shadow: 0 0 0 3px rgba(124,137,255,.14), inset 0 1px 0 rgba(255,255,255,.04);
+}
 
 .card {
   @apply rounded-lg p-4;
-  background: var(--bg-secondary);
+  background: color-mix(in srgb, var(--bg-secondary) 86%, transparent);
+  border: 1px solid var(--panel-border);
+  box-shadow: 0 22px 50px rgba(0,0,0,.22);
+  backdrop-filter: blur(18px);
 }
 
-.btn, .btn-ghost { transform: translateZ(0); transition: filter .15s ease, background-color .15s ease, transform .15s cubic-bezier(.34,1.56,.64,1); }
+.glass-panel {
+  background: color-mix(in srgb, var(--bg-secondary) 84%, transparent);
+  border: 1px solid var(--panel-border);
+  box-shadow: 0 24px 64px rgba(0,0,0,.24);
+  backdrop-filter: blur(18px);
+}
+
+.btn, .btn-ghost { transform: translateZ(0); transition: filter .15s ease, background-color .15s ease, box-shadow .18s ease, transform .15s cubic-bezier(.34,1.56,.64,1); }
+.btn:hover, .btn-ghost:hover { transform: translateY(-1px); }
 .btn:active, .btn-ghost:active { transform: scale(.96); }
 
 /* =========================================================
@@ -669,18 +742,27 @@ html[data-ui-mode="x"] textarea.input {
 }
 .post-shell {
   background: transparent;
+  /* メッセージ行と同じ内側ガターを使い、チャットと投稿カードの左右余白を一致させる */
+  padding-left: var(--msg-gutter-x);
+  padding-right: var(--msg-gutter-x);
 }
 .post-shell .mt-1 {
-  font-size: 15px;
-  line-height: 20px;
+  /* 本文はチャットと同じトークンを参照して行間を揃える */
+  font-size: var(--msg-body-size);
+  line-height: calc(var(--msg-body-size) * var(--msg-body-line));
   letter-spacing: -0.01em;
   font-weight: 400;
 }
 .post-meta {
-  line-height: 20px;
+  /* アバター/名前/ハンドル/時刻/バッジのベースラインをメッセージ行と揃える */
+  line-height: var(--msg-header-line);
+  min-height: var(--msg-header-line);
   font-size: 15px;
   letter-spacing: -0.01em;
 }
+/* バッジやアイコンが行間を押し上げないようベースラインに揃える */
+.post-meta > * { align-self: baseline; }
+.post-meta svg { align-self: center; }
 .post-meta a:first-child {
   font-weight: 700;
 }
@@ -1241,21 +1323,22 @@ html[data-ui-mode="x"] .profile-tabs {
 
 /* =========================================================
    Discord風メッセージホバーアクション
+   -- 余白は :root の --msg-* トークンに一本化 --
    ========================================================= */
 .message-row {
   position: relative;
-  padding: 2px 10px 2px 10px;
+  /* 左右は共通の左ガター、上下は block/compact でランタイム切替 */
+  padding: var(--msg-compact-gap) var(--msg-gutter-x);
+  min-height: var(--msg-header-line);
   transition: background-color .06s ease;
 }
-@media (min-width: 768px) {
-  .message-row { padding: 2px 16px 2px 16px; }
+/* block開始行 (アバター表示行) は上下に余白を取り、名前・時刻・本文のベースラインを揃える */
+.message-row:not(.grouped):not(.is-compact) {
+  padding-top: var(--msg-block-gap);
+  padding-bottom: 2px;
 }
-/* スマホ: 縦の余白が詰まりすぎて全体がギチギチに見えていたので少し広げる */
-@media (max-width: 767px) {
-  .message-row { padding: 6px 12px 6px 12px; }
-  .message-row.grouped { padding-top: 2px; padding-bottom: 2px; }
-}
-.message-row.grouped { padding-top: 0; padding-bottom: 0; }
+.message-row.grouped,
+.message-row.is-compact { padding-top: 0; padding-bottom: 0; }
 .message-row:hover { background: rgba(4,4,5,.07); }
 html.light .message-row:hover { background: rgba(6,6,7,.04); }
 html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
@@ -1263,10 +1346,17 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
 /* 新着メッセージがふわっと入ってくる演出(盛り上がり感の演出) */
 .message-row.msg-pop-in { animation: msgPopIn .22s ease both; }
 
-/* メッセージ本文: 可読性重視でひとまわり大きく・行間もゆったりめに */
+/* メッセージ本文: サイズ・行間はトークンから引く。ツールバー分の右アキも共通で確保。 */
 .message-content {
-  font-size: 16px;
-  line-height: 1.375;
+  font-size: var(--msg-body-size);
+  line-height: var(--msg-body-line);
+  padding-right: var(--msg-toolbar-safe);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+@media (max-width: 767px) {
+  /* モバイルではホバーツールバーが常時出ないので右アキを縮める */
+  .message-content { padding-right: 12px; }
 }
 .message-content .mention-special-chip {
   font-weight: 700;
@@ -2188,7 +2278,8 @@ html[data-ui-mode="discord"] .member-row:hover {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 18px 20px 8px;
+  /* 左右パディングは行の共通ガターに揃える */
+  padding: 18px var(--msg-gutter-x) 8px;
   color: #949ba4;
   font-size: 12px;
   font-weight: 700;
@@ -2204,59 +2295,74 @@ html[data-ui-mode="discord"] .member-row:hover {
 .discord-day-divider span {
   white-space: nowrap;
 }
+/* --- DM 中心の Discord風メッセージ行 ---
+   メッセージ行(.message-row) と同じ左ガター・同じアバター列幅に使うことで
+   アバター/名前/時刻/本文の先頭位置を DMとサーバーチャットで完全に一致させる。 */
 .discord-message-row {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  gap: 0;
-  padding: 0 20px;
+  grid-template-columns: var(--msg-avatar-size) minmax(0, 1fr);
+  column-gap: var(--msg-avatar-gap);
+  padding: 0 var(--msg-gutter-x);
+  align-items: start;
 }
 .discord-message-row.is-spaced {
-  margin-top: 10px;
+  margin-top: var(--msg-block-gap);
 }
 .discord-message-row.is-compact {
-  margin-top: 2px;
+  margin-top: var(--msg-compact-gap);
 }
 .discord-message-row:hover {
   background: rgba(255,255,255,.02);
 }
 .discord-message-avatar-slot {
+  width: var(--msg-avatar-size);
+  height: var(--msg-avatar-size);
   display: flex;
+  align-items: flex-start;
   justify-content: center;
-  padding-top: 2px;
+  /* ヘッダー行のベースラインにアバター中心を合わせる微調整 */
+  padding-top: 0;
 }
 .discord-message-heading {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  min-height: var(--msg-header-line);
+  line-height: var(--msg-header-line);
   margin-bottom: 2px;
+  flex-wrap: wrap;
 }
 .discord-message-author {
   font-size: 15px;
   font-weight: 700;
   color: #fff;
+  line-height: var(--msg-header-line);
 }
 .discord-message-meta {
   font-size: 12px;
   color: #949ba4;
+  line-height: var(--msg-header-line);
 }
 .discord-message-surface {
   position: relative;
   max-width: min(840px, 100%);
-  padding: 2px 0 8px;
+  padding: 2px 0 4px;
 }
 .discord-message-text {
-  font-size: 15px;
-  line-height: 1.5;
+  font-size: var(--msg-body-size);
+  line-height: var(--msg-body-line);
   color: #dbdee1;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .discord-message-foot {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 4px;
   color: #949ba4;
   font-size: 11px;
+  line-height: 1.2;
 }
 .discord-chat-composer {
   margin-top: 4px;
@@ -2358,9 +2464,12 @@ html[data-ui-mode="discord"] .member-row:hover {
   .discord-chat-header {
     padding: 12px 14px;
   }
+  /* モバイルは :root の --msg-* が自動で小さくなるので
+     ここでは上書きせず、共通トークンをそのまま使って DM・サーバーの崩れを防ぐ。
+     grid-template-columns も --msg-avatar-size に連動するのでパディングのみ微調整。 */
   .discord-message-row {
-    grid-template-columns: 44px minmax(0, 1fr);
-    padding: 0 12px;
+    /* 本文の右余白を確保 (アクションボタンが嚺むのを防ぐ) */
+    padding-right: max(var(--msg-gutter-x), 12px);
   }
   .discord-chat-composer {
     margin: 8px 12px 14px;

@@ -19,8 +19,8 @@ const jpFont = Noto_Sans_JP({
 });
 
 export const metadata: Metadata = {
-  title: "Social Hub",
-  description: "Discordライクな会話体験を強化したリアルタイムコミュニティアプリ",
+  title: "Xcord",
+  description: "高級感のあるUIとリアルタイム体験を両立したコミュニティ & AI Studioアプリ",
   manifest: "/manifest.json",
   icons: {
     icon: [
@@ -32,7 +32,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "Social Hub",
+    title: "Xcord",
   },
 };
 
@@ -41,7 +41,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   viewportFit: "cover",
-  themeColor: "#0f1115",
+  themeColor: "#0b1018",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
