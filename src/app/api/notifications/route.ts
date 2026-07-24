@@ -121,6 +121,29 @@ export async function GET() {
     },
   });
 
+  // postReplyNotifState は lastActorName (文字列)しか持っておらず、これまで
+  // 通知一覧では最後にリプライしたユーザーのアイコン・認証マークが表示できていなかった
+  // (Xcordアカウントの返信通知でアイコン・認証マークが出ない不具合の原因)。
+  // lastActorId から実際のユーザー情報をまとめて引いて補完する。
+  const replyActorIds = Array.from(
+    new Set(replyGroups.map((r) => r.lastActorId).filter((id): id is string => !!id))
+  );
+  const replyActors = replyActorIds.length
+    ? await prisma.user.findMany({
+        where: { id: { in: replyActorIds } },
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+          isPrivate: true,
+          isVerified: true,
+          isAdmin: true,
+        },
+      })
+    : [];
+  const replyActorById = new Map(replyActors.map((a) => [a.id, a]));
+
   const groups: any[] = [];
   const groupIndex = new Map<string, number>();
 
@@ -141,6 +164,8 @@ export async function GET() {
   }
 
   for (const r of replyGroups) {
+    const fullActor = r.lastActorId ? replyActorById.get(r.lastActorId) : null;
+    const actor = fullActor || (r.lastActorName ? { displayName: r.lastActorName } : null);
     groups.push({
       _kind: "reply-group",
       type: "comment",
@@ -148,7 +173,7 @@ export async function GET() {
       entityId: r.postId,
       post: r.post,
       preview: r.post?.content ? r.post.content.slice(0, 140) : null,
-      actors: r.lastActorName ? [{ displayName: r.lastActorName }] : [],
+      actors: actor ? [actor] : [],
       count: r.count,
       lastSeenAt: r.lastSeenAt,
       read: r.read,

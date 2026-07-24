@@ -604,7 +604,10 @@ export async function POST(req: Request) {
     }
   }
 
-  const mentionedUsernames = extractMentions(content);
+  // 投稿(ツイート)では @everyone / @here を「全員宛て通知」として特別扱いしない
+  // (Discordのサーバーチャンネルとは違い、投稿のフォロワー全員に通知が飛ぶような
+  // 仕組みは存在しないため、通常メンションと同じ土俵に乗せない)
+  const mentionedUsernames = extractMentions(content, { specialMentionsEnabled: true });
   if (mentionedUsernames.length > 0) {
     const mentionedUsers = await prisma.user.findMany({
       where: { username: { in: mentionedUsernames }, id: { not: session.user.id } },

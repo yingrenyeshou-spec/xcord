@@ -323,7 +323,7 @@ export async function buildAiPostExtraContext(params: {
     ...((await prisma.user.findMany({
       where: {
         username: {
-          in: extractMentions(current.content).slice(0, MAX_PROFILE_LOOKUPS),
+          in: extractMentions(current.content, { specialMentionsEnabled: true }).slice(0, MAX_PROFILE_LOOKUPS),
         },
       },
       select: { id: true },

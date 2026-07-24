@@ -1,0 +1,161 @@
+"use client";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { X, ChevronLeft, ChevronRight, FileText, Download, Loader2 } from "lucide-react";
+import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+
+// 画像/動画を全画面表示するための共通ライトボックス。
+// タイムライン投稿(PostImages)・チャンネル/DM/グループの添付(AttachmentGrid)の
+// 両方から使い回す。
+//
+// 「保存」ボタンについて: 添付はImageKitなど別オリジンのCDN URLのため、
+// <a download> をそのまま付けてもcrossOriginリソースではブラウザに無視され、
+// ただ新しいタブで開くだけになって「保存できない」状態になりやすい。
+// そのため fetch → Blob化 → blob: URL に対して download することで、
+// オリジンに関わらず確実に保存ダイアログ/ダウンロードが走るようにする
+// (fetch自体が失敗した場合のみ、新しいタブで開く従来動作にフォールバックする)。
+async function saveAttachment(url: string, filename: string) {
+  try {
+    const res = await fetch(url, { mode: "cors" });
+    if (!res.ok) throw new Error(`failed to fetch (${res.status})`);
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+  } catch {
+    // CORSやネットワークエラーで取得できない場合は、せめて新しいタブで開いて
+    // 右クリック/長押しで保存できるようにする
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export default function Lightbox({
+  images,
+  index,
+  onClose,
+  onChangeIndex,
+}: {
+  images: string[];
+  index: number;
+  onClose: () => void;
+  onChangeIndex: (i: number) => void;
+}) {
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowRight" && images.length > 1) onChangeIndex((index + 1) % images.length);
+      if (e.key === "ArrowLeft" && images.length > 1) onChangeIndex((index - 1 + images.length) % images.length);
+    };
+    window.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [index, images.length, onClose, onChangeIndex]);
+
+  if (typeof document === "undefined") return null;
+
+  const url = images[index];
+  const kind = getAttachmentKind(url);
+
+  const handleSave = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (saving) return;
+    setSaving(true);
+    try {
+      await saveAttachment(url, getAttachmentFileName(url));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 bg-black/90 z-[100] flex items-center justify-center animate-fade-in"
+      onClick={onClose}
+    >
+      <div className="absolute top-4 right-4 flex items-center gap-2">
+        {kind !== "file" && (
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors disabled:opacity-60"
+            title="保存"
+          >
+            {saving ? <Loader2 size={22} className="animate-spin" /> : <Download size={22} />}
+          </button>
+        )}
+        <button
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+          className="text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
+          title="閉じる"
+        >
+          <X size={26} />
+        </button>
+      </div>
+      {images.length > 1 && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onChangeIndex((index - 1 + images.length) % images.length); }}
+          className="absolute left-2 sm:left-4 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
+          title="前の画像"
+        >
+          <ChevronLeft size={30} />
+        </button>
+      )}
+      {kind === "video" && (
+        <video
+          src={url}
+          controls
+          autoPlay
+          onClick={(e) => e.stopPropagation()}
+          className="max-w-[92vw] max-h-[92vh] select-none"
+        />
+      )}
+      {kind === "file" && (
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center gap-3 bg-secondary rounded-xl px-6 py-5 text-white"
+        >
+          <FileText size={24} />
+          <span>{getAttachmentFileName(url)}</span>
+        </a>
+      )}
+      {kind === "image" && (
+        <img
+          src={url}
+          alt=""
+          onClick={(e) => e.stopPropagation()}
+          className="max-w-[92vw] max-h-[92vh] object-contain select-none"
+          draggable={false}
+        />
+      )}
+      {images.length > 1 && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onChangeIndex((index + 1) % images.length); }}
+          className="absolute right-2 sm:right-4 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
+          title="次の画像"
+        >
+          <ChevronRight size={30} />
+        </button>
+      )}
+      {images.length > 1 && (
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/70 text-sm tabular-nums">
+          {index + 1} / {images.length}
+        </div>
+      )}
+    </div>,
+    document.body
+  );
+}

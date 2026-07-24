@@ -30,7 +30,33 @@ export default function AiUsagePanel() {
   const [form, setForm] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [posting, setPosting] = useState(false);
+  const [postMsg, setPostMsg] = useState("");
   const seeded = useRef(false);
+
+  const runAutoPostNow = async () => {
+    setPosting(true);
+    setPostMsg("");
+    try {
+      const res = await fetch("/api/admin/ai/autopost", { method: "POST" });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || "実行に失敗しました");
+      if (result.posted) {
+        setPostMsg("投稿しました");
+        mutate();
+      } else if (result.reason === "disabled") {
+        setPostMsg("自主投稿がOFFです。先に有効化してください");
+      } else if (result.reason === "generation-failed") {
+        setPostMsg("生成に失敗しました(時間をおいて再試行してください)");
+      } else {
+        setPostMsg("実行しましたが投稿されませんでした");
+      }
+    } catch (e) {
+      setPostMsg(e instanceof Error ? e.message : "実行に失敗しました");
+    } finally {
+      setPosting(false);
+    }
+  };
 
   // サーバーから取得した設定を、ユーザーが編集を始める前に一度だけフォームへ反映する
   // (ポーリングのたびに入力中の値を上書きしないため)
@@ -44,6 +70,8 @@ export default function AiUsagePanel() {
         geminiDailyLimit: data.settings.geminiDailyLimit,
         groqDailyLimit: data.settings.groqDailyLimit,
         openrouterDailyLimit: data.settings.openrouterDailyLimit,
+        autoPostEnabled: data.settings.autoPostEnabled,
+        autoPostIntervalMinutes: data.settings.autoPostIntervalMinutes,
       });
       seeded.current = true;
     }
@@ -197,6 +225,50 @@ export default function AiUsagePanel() {
               disabled={!form.autoFailoverEnabled}
             />
             <div className="text-xs text-muted mt-1">例: 50%のままなら、1日の目安上限の半分を使った時点で自動的にGroqなど別プロバイダへ切り替わります</div>
+          </div>
+
+          <div className="rounded-2xl border border-app p-3 space-y-3 bg-tertiary/20">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium">自主投稿(オートポスト)</div>
+                <div className="text-xs text-muted">誰にもメンションされなくても、AI自身が思ったことを一定間隔でタイムラインに投稿します(Grokのような自主的な投稿)</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={form.autoPostEnabled}
+                onClick={() => setForm({ ...form, autoPostEnabled: !form.autoPostEnabled })}
+                className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${form.autoPostEnabled ? "accent-bg" : "bg-tertiary"}`}
+              >
+                <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${form.autoPostEnabled ? "translate-x-5" : ""}`} />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 items-end">
+              <div>
+                <label className="text-sm text-muted">投稿間隔(分、最短15分)</label>
+                <input
+                  type="number"
+                  min={15}
+                  className="input"
+                  value={form.autoPostIntervalMinutes}
+                  onChange={(e) => setForm({ ...form, autoPostIntervalMinutes: Number(e.target.value) })}
+                  disabled={!form.autoPostEnabled}
+                />
+              </div>
+              <div className="text-xs text-muted">
+                {data.settings.autoPostLastAt
+                  ? `前回の自主投稿: ${new Date(data.settings.autoPostLastAt).toLocaleString("ja-JP")}`
+                  : "まだ自主投稿の実績はありません"}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 flex-wrap">
+              <button type="button" className="btn-ghost" onClick={runAutoPostNow} disabled={posting}>
+                {posting ? "投稿中..." : "今すぐ1件投稿させる(テスト用)"}
+              </button>
+              {postMsg && <div className="text-xs text-muted">{postMsg}</div>}
+            </div>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">

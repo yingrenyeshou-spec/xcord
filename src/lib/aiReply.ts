@@ -98,12 +98,12 @@ const MORALIZING_PATTERNS = [
   /(そのような|そういった)(内容|発言|冗談)には(対応|お答え)できません/,
 ];
 
-function isGenericRefusal(text: string): boolean {
+export function isGenericRefusal(text: string): boolean {
   const normalized = text.trim();
   return REFUSAL_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-function isModeralizing(text: string): boolean {
+export function isModeralizing(text: string): boolean {
   const normalized = text.trim();
   return MORALIZING_PATTERNS.some((pattern) => pattern.test(normalized));
 }
@@ -171,6 +171,25 @@ export interface AiReplyStep {
   openRouterModel?: string;
   // providerが"groq"のとき、このモデル1つだけをその段で試す(未指定ならGROQ_MODELS全体を試す)
   groqModel?: string;
+}
+
+// 「希望プロバイダ(管理画面のAI設定で決まった既定/手動切替プロバイダ)」を最優先で試しつつ、
+// それが失敗しても他プロバイダへ自動フォールバックできるよう、常に5段構成の候補列を組み立てる。
+// (以前はAIチャンネル側がこのフォールバックを持たず、Geminiだけを単発で呼んで失敗すると
+//  無反応になる不具合があったため、@メンション/AIチャンネルの両方でこのヘルパーを共有する)
+const AI_REPLY_BASE_STEPS: AiReplyStep[] = [
+  { provider: "gemini" },
+  { provider: "groq", groqModel: "openai/gpt-oss-20b" },
+  { provider: "openrouter", openRouterModel: "google/gemma-4-31b-it:free" },
+  { provider: "groq", groqModel: "llama-3.3-70b-versatile" },
+  { provider: "openrouter", openRouterModel: "openai/gpt-oss-20b:free" },
+];
+
+export function buildAiReplySteps(preferred: AiProvider): AiReplyStep[] {
+  return [
+    ...AI_REPLY_BASE_STEPS.filter((s) => s.provider === preferred),
+    ...AI_REPLY_BASE_STEPS.filter((s) => s.provider !== preferred),
+  ];
 }
 
 // 複数プロバイダ/モデルを順番に試し、途中の段が

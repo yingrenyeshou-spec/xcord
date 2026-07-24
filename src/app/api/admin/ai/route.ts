@@ -43,6 +43,10 @@ export async function PATCH(req: Request) {
   if (typeof body.geminiDailyLimit === "number" && body.geminiDailyLimit >= 0) patch.geminiDailyLimit = body.geminiDailyLimit;
   if (typeof body.groqDailyLimit === "number" && body.groqDailyLimit >= 0) patch.groqDailyLimit = body.groqDailyLimit;
   if (typeof body.openrouterDailyLimit === "number" && body.openrouterDailyLimit >= 0) patch.openrouterDailyLimit = body.openrouterDailyLimit;
+  if (typeof body.autoPostEnabled === "boolean") patch.autoPostEnabled = body.autoPostEnabled;
+  if (typeof body.autoPostIntervalMinutes === "number" && body.autoPostIntervalMinutes >= 15) {
+    patch.autoPostIntervalMinutes = body.autoPostIntervalMinutes;
+  }
 
   await saveAiSettings(patch);
   const overview = await getAiUsageOverview();

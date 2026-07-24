@@ -1,107 +1,12 @@
 "use client";
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
-import { X, ChevronLeft, ChevronRight, FileText } from "lucide-react";
+import { useState } from "react";
+import { FileText } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+import Lightbox from "./Lightbox";
 
 // 投稿の画像を「元の縦横比を保ったまま」タイムラインでいい感じに見せて、
 // クリックしたら元画像を拡大表示するためのコンポーネント。
-
-function Lightbox({ images, index, onClose, onChangeIndex }: { images: string[]; index: number; onClose: () => void; onChangeIndex: (i: number) => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      if (e.key === "ArrowRight" && images.length > 1) onChangeIndex((index + 1) % images.length);
-      if (e.key === "ArrowLeft" && images.length > 1) onChangeIndex((index - 1 + images.length) % images.length);
-    };
-    window.addEventListener("keydown", onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [index, images.length, onClose, onChangeIndex]);
-
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <div
-      className="fixed inset-0 bg-black/90 z-[100] flex items-center justify-center animate-fade-in"
-      onClick={onClose}
-    >
-      <button
-        onClick={(e) => { e.stopPropagation(); onClose(); }}
-        className="absolute top-4 right-4 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
-        title="閉じる"
-      >
-        <X size={26} />
-      </button>
-      {images.length > 1 && (
-        <button
-          onClick={(e) => { e.stopPropagation(); onChangeIndex((index - 1 + images.length) % images.length); }}
-          className="absolute left-2 sm:left-4 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
-          title="前の画像"
-        >
-          <ChevronLeft size={30} />
-        </button>
-      )}
-      {(() => {
-        const url = images[index];
-        const kind = getAttachmentKind(url);
-        if (kind === "video") {
-          return (
-            <video
-              src={url}
-              controls
-              autoPlay
-              onClick={(e) => e.stopPropagation()}
-              className="max-w-[92vw] max-h-[92vh] select-none"
-            />
-          );
-        }
-        if (kind === "file") {
-          return (
-            <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-3 bg-secondary rounded-xl px-6 py-5 text-white"
-            >
-              <FileText size={24} />
-              <span>{getAttachmentFileName(url)}</span>
-            </a>
-          );
-        }
-        return (
-          <img
-            src={url}
-            alt=""
-            onClick={(e) => e.stopPropagation()}
-            className="max-w-[92vw] max-h-[92vh] object-contain select-none"
-            draggable={false}
-          />
-        );
-      })()}
-      {images.length > 1 && (
-        <button
-          onClick={(e) => { e.stopPropagation(); onChangeIndex((index + 1) % images.length); }}
-          className="absolute right-2 sm:right-4 text-white/80 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
-          title="次の画像"
-        >
-          <ChevronRight size={30} />
-        </button>
-      )}
-      {images.length > 1 && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/70 text-sm tabular-nums">
-          {index + 1} / {images.length}
-        </div>
-      )}
-    </div>,
-    document.body
-  );
-}
+// 拡大表示自体(閉じる/前後移動/保存)は共通コンポーネント Lightbox に切り出し済み。
 
 export default function PostImages({ images, rounded = "rounded-lg" }: { images: string[]; rounded?: string }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);

@@ -1,9 +1,15 @@
 "use client";
+import { useState } from "react";
 import { FileText } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+import Lightbox from "./Lightbox";
 
 // チャンネル/DM/グループメッセージの添付(images配列)を、種類に応じて
 // 画像はサムネイル、動画は再生プレイヤー、それ以外(HTML等)はダウンロードリンクとして表示する。
+//
+// 画像・動画のサムネイルはクリックで共通のLightboxを開き、拡大表示・前後移動・
+// 保存ができるようにする(以前はサムネイルを開く/保存する手段が無く、
+// 縮小されたサムネイルを右クリック/長押しするしかなかった)。
 export default function AttachmentGrid({
   urls,
   maxSize = 220,
@@ -11,7 +17,10 @@ export default function AttachmentGrid({
   urls: string[];
   maxSize?: number;
 }) {
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
+
   if (!urls || urls.length === 0) return null;
+
   return (
     <div className="flex gap-1 flex-wrap mt-1">
       {urls.map((url, i) => {
@@ -22,8 +31,9 @@ export default function AttachmentGrid({
               key={i}
               src={url}
               style={{ maxWidth: maxSize, maxHeight: maxSize }}
-              className="rounded-lg object-cover"
+              className="rounded-lg object-cover cursor-zoom-in"
               alt=""
+              onClick={() => setOpenIndex(i)}
             />
           );
         }
@@ -54,6 +64,9 @@ export default function AttachmentGrid({
           </a>
         );
       })}
+      {openIndex !== null && (
+        <Lightbox images={urls} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
+      )}
     </div>
   );
 }

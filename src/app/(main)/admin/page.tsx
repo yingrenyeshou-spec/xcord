@@ -2,7 +2,7 @@
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import { useState } from "react";
-import { Megaphone, Search } from "lucide-react";
+import { Megaphone, Search, Sparkles, Trash2 } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import AiUsagePanel from "@/components/admin/AiUsagePanel";
@@ -19,6 +19,10 @@ export default function AdminPage() {
   const { data: users, mutate: mutateUsers } = useSWR(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, fetcher);
   const [broadcastText, setBroadcastText] = useState("");
   const [broadcasting, setBroadcasting] = useState(false);
+  const { data: updateNotes, mutate: mutateUpdateNotes } = useSWR("/api/admin/update-notes", fetcher);
+  const [updateNoteText, setUpdateNoteText] = useState("");
+  const [publishingNow, setPublishingNow] = useState(false);
+  const [addingNote, setAddingNote] = useState(false);
 
   if (!session?.user?.isAdmin) {
     return <div className="p-8 text-red-400">管理者専用ページです</div>;
@@ -75,6 +79,37 @@ export default function AdminPage() {
     setMsg("全ユーザー向け通知ツイートを送信しました");
   };
 
+  const addUpdateNote = async () => {
+    if (!updateNoteText.trim() || addingNote) return;
+    setAddingNote(true);
+    const res = await fetch("/api/admin/update-notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: updateNoteText.trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setAddingNote(false);
+    if (!res.ok) {
+      setMsg(data.error || "追加に失敗しました");
+      return;
+    }
+    setUpdateNoteText("");
+    mutateUpdateNotes();
+  };
+
+  const deleteUpdateNote = async (id: string) => {
+    const res = await fetch(`/api/admin/update-notes/${id}`, { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setMsg(data.error || "削除に失敗しました");
+      return;
+    }
+    mutateUpdateNotes();
+  };
+
+  const pendingUpdateNotes = (updateNotes || []).filter((n: any) => !n.postedAt);
+  const postedUpdateNotes = (updateNotes || []).filter((n: any) => n.postedAt).slice(0, 5);
+
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full space-y-6">
       <div>
@@ -92,6 +127,75 @@ export default function AdminPage() {
           <div className="text-xs text-muted">管理アカウントは金色バッジで表示され、この投稿は通知一覧にも届きます。</div>
           <button className="btn" onClick={broadcast} disabled={broadcasting || !broadcastText.trim()}>{broadcasting ? "送信中..." : "全体通知を送信"}</button>
         </div>
+      </section>
+
+      <section className="card space-y-3">
+        <div className="flex items-center gap-2 font-bold"><Sparkles size={18} className="text-sky-400" /> Xcordのアップデート告知キュー</div>
+        <div className="flex gap-2">
+          <input
+            className="input flex-1"
+            maxLength={300}
+            placeholder="今回のアップデート内容を入力(例: DM画面の既読表示を修正)"
+            value={updateNoteText}
+            onChange={(e) => setUpdateNoteText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") addUpdateNote(); }}
+          />
+          <button className="btn text-sm shrink-0" onClick={addUpdateNote} disabled={addingNote || !updateNoteText.trim()}>
+            {addingNote ? "追加中..." : "追加"}
+          </button>
+        </div>
+        <div className="text-xs text-muted">
+          毎日24:00(日本時間)に、ここに貯まっている未投稿の内容をもとに @Xcord が自分の言葉で1件のお知らせ投稿を書いて自動的に投稿します(内容の追加・省略はせず、文体だけAIが自然に整えます)。何も貯まっていない日は投稿されません。
+        </div>
+        {pendingUpdateNotes.length > 0 && (
+          <div className="flex justify-end">
+            <button
+              className="btn-ghost text-sm"
+              disabled={publishingNow}
+              onClick={async () => {
+                setPublishingNow(true);
+                setMsg("");
+                try {
+                  const res = await fetch("/api/admin/update-notes/publish", { method: "POST" });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) throw new Error(data.error || "投稿に失敗しました");
+                  setMsg(data.posted ? "お知らせを投稿しました" : "投稿対象がありませんでした");
+                  mutateUpdateNotes();
+                } catch (e) {
+                  setMsg(e instanceof Error ? e.message : "投稿に失敗しました");
+                } finally {
+                  setPublishingNow(false);
+                }
+              }}
+            >
+              {publishingNow ? "投稿中..." : "今すぐお知らせを投稿"}
+            </button>
+          </div>
+        )}
+        {pendingUpdateNotes.length > 0 && (
+          <div className="space-y-2">
+            <div className="text-xs text-muted font-medium">次回投稿予定({pendingUpdateNotes.length}件)</div>
+            {pendingUpdateNotes.map((n: any) => (
+              <div key={n.id} className="flex items-center gap-2 p-2.5 rounded-xl bg-tertiary/40">
+                <div className="flex-1 min-w-0 text-sm">{n.content}</div>
+                <button onClick={() => deleteUpdateNote(n.id)} className="btn-ghost p-1.5 text-red-400" title="削除">
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {postedUpdateNotes.length > 0 && (
+          <div className="space-y-2">
+            <div className="text-xs text-muted font-medium">投稿済み(最新5件)</div>
+            {postedUpdateNotes.map((n: any) => (
+              <div key={n.id} className="p-2.5 rounded-xl bg-tertiary/20 text-sm text-muted">
+                {n.content}
+                <span className="text-xs ml-2">({new Date(n.postedAt).toLocaleString("ja-JP")})</span>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="card space-y-3">

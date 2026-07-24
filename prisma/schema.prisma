@@ -397,6 +397,13 @@ model AiSetting {
   geminiDailyLimit     Int      @default(1000)
   groqDailyLimit       Int      @default(14400)
   openrouterDailyLimit Int      @default(1000)
+
+  // 「自主投稿(オートポスト)」: メンションを待たず、AIが自分の意思で
+  // タイムラインに独り言・感想・ネタなどを一定間隔でランダムに投稿する機能。
+  autoPostEnabled         Boolean   @default(false)
+  autoPostIntervalMinutes Int       @default(180)
+  autoPostLastAt          DateTime?
+
   updatedAt            DateTime @updatedAt
 }
 
@@ -748,6 +755,18 @@ model AiKnowledge {
   id        String   @id
   content   String
   updatedAt DateTime @updatedAt
+}
+
+// サイトのアップデート内容を貯めておくキュー。管理画面から追加し、
+// 1日1回(24:00)、その日にたまった分をまとめてXcordアカウントが投稿する。
+model SiteUpdateNote {
+  id        String    @id @default(cuid())
+  content   String
+  createdAt DateTime  @default(now())
+  postedAt  DateTime?
+  postId    String?
+
+  @@index([postedAt])
 }
 
 model CloseFriend {

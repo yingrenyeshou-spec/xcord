@@ -3,7 +3,7 @@
 
 import { prisma } from "./prisma";
 import { getAiUser, isAiMentioned, stripAiMention } from "./aiBot";
-import { generateAiReply, type ContextTurn } from "./aiReply";
+import { generateAiReplyWithFallback, buildAiReplySteps, type ContextTurn } from "./aiReply";
 import { safeAiCall, type AiProvider } from "./ai";
 import { resolveAiProvider } from "./aiProviderRouter";
 import { pushAiChannelMessage } from "./realtimeNotify";
@@ -63,7 +63,7 @@ export async function maybeGenerateAiChannelReply(params: {
   const rawProvider = server.aiProvider as AiProvider;
   const configuredProvider: AiProvider = rawProvider === "gemini" || rawProvider === "groq" || rawProvider === "openrouter" ? rawProvider : "gemini";
   // 管理画面のAI設定(手動切替 / 使用量に応じた自動フェイルオーバー)を反映した、実際に使うプロバイダ
-  const provider = await resolveAiProvider(configuredProvider);
+  const preferred = await resolveAiProvider(configuredProvider);
   const extraContext = (await safeAiCall("buildAiChannelExtraContext", () =>
     buildAiChannelExtraContext({
       serverId: params.serverId,
@@ -73,7 +73,13 @@ export async function maybeGenerateAiChannelReply(params: {
     })
   )) || "";
 
-  const replyText = await safeAiCall("generateAiReply(channel)", () => generateAiReply(turns, provider, extraContext));
+  // 以前は選択中の1プロバイダ(例: Gemini)だけを単発で呼び、それが失敗する(APIキー未設定・
+  // クォータ超過・一時的なエラーなど)と無反応のまま終わっていた。@メンション側と同じ
+  // 5段フォールバック(希望プロバイダ→他プロバイダ→最終的に定型文)を使い、常に何かしら返信する。
+  const steps = buildAiReplySteps(preferred);
+  const replyText = await safeAiCall("generateAiReplyWithFallback(channel)", () =>
+    generateAiReplyWithFallback(turns, steps, extraContext, "channel")
+  );
   if (!replyText) return;
 
   const created = await prisma.channelMessage.create({

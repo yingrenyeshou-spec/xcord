@@ -74,7 +74,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     where: { id: params.id },
     select: { name: true, members: { select: { userId: true, notifyLevel: true, user: { select: { username: true } } } } },
   });
-  const mentionedUsernames = new Set(extractMentions(content));
+  // グループDMには「全員へ通知」の特別な仕組みがないため、@everyone/@hereは通常のメンションと
+  // 同一視しない(Discordのサーバーチャンネルと同じ扱いに揃える)
+  const mentionedUsernames = new Set(extractMentions(content, { specialMentionsEnabled: true }));
   const recipients = (conversation?.members || []).filter((m) => m.userId !== session.user.id);
   await Promise.all(
     recipients

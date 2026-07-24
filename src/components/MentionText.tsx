@@ -6,6 +6,7 @@ import ServerInviteEmbed from "./ServerInviteEmbed";
 import PostEmbed from "./PostEmbed";
 import LinkChip from "./LinkChip";
 import HtmlSnippetCard from "./HtmlSnippetCard";
+import UserBadge from "./UserBadge";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -23,6 +24,23 @@ export default function MentionText({
   );
   const emojiMap = new Map<string, { url: string; serverName?: string }>(
     (emojis || []).map((e: any) => [e.name, { url: e.imageUrl, serverName: e.server?.name }])
+  );
+
+  // 本文中の @メンション先が認証済み/管理アカウントかどうかをまとめて取得し、
+  // メンションの隣に認証マークを出せるようにする。
+  const mentionUsernames = Array.from(
+    new Set(
+      tokens
+        .filter((t) => t.type === "mention" && !(allowSpecialMentions && isSpecialMention(t.value)))
+        .map((t) => t.value.toLowerCase())
+    )
+  );
+  const { data: mentionBadges } = useSWR(
+    mentionUsernames.length > 0 ? `/api/users/badges?usernames=${mentionUsernames.join(",")}` : null,
+    fetcher
+  );
+  const mentionBadgeMap = new Map<string, { isVerified?: boolean; isAdmin?: boolean }>(
+    (mentionBadges || []).map((u: any) => [u.username, u])
   );
 
   const firstUrl = tokens.find((t) => t.type === "url")?.value as string | undefined;
@@ -52,9 +70,18 @@ export default function MentionText({
                 </span>
               );
             }
+            const badge = mentionBadgeMap.get(t.value.toLowerCase());
             return (
-              <Link key={i} href={`/profile/${t.value}`} className="accent hover:underline font-medium">
+              <Link
+                key={i}
+                href={`/profile/${t.value}`}
+                className="accent hover:underline font-medium inline-flex items-center gap-0.5"
+                onClick={(e) => e.stopPropagation()}
+              >
                 @{t.value}
+                {(badge?.isVerified || badge?.isAdmin) && (
+                  <UserBadge isVerified={badge.isVerified} isAdmin={badge.isAdmin} size={13} />
+                )}
               </Link>
             );
           }

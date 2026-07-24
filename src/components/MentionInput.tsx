@@ -3,12 +3,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { CHAT_COMMANDS, type ChatCommandMeta } from "@/lib/chatCommands";
+import UserBadge from "./UserBadge";
 
 type Suggestion = {
   id: string;
   username: string;
   displayName: string;
   avatarUrl?: string | null;
+  isVerified?: boolean | null;
+  isAdmin?: boolean | null;
   /** Discord の @everyone / @here のような特殊メンション。
    *  実ユーザーが居るわけではないので、選択してもプロフィールなどは開かず、
    *  投稿にテキストとして挿入されるだけ。MentionText 側でチップ表示に切替わる。 */
@@ -502,7 +505,12 @@ export default function MentionInput({
                   )}
                 </div>
                 <div className="min-w-0">
-                  <div className="truncate font-medium leading-tight">{user.displayName}</div>
+                  <div className="truncate font-medium leading-tight inline-flex items-center gap-1">
+                    {user.displayName}
+                    {(user.isVerified || user.isAdmin) && (
+                      <UserBadge isVerified={user.isVerified} isAdmin={user.isAdmin} size={12} />
+                    )}
+                  </div>
                   <div className="truncate text-xs text-muted leading-tight">@{user.username}</div>
                 </div>
               </button>

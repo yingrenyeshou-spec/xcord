@@ -33,6 +33,9 @@ export interface AiSettingData {
   geminiDailyLimit: number;
   groqDailyLimit: number;
   openrouterDailyLimit: number;
+  autoPostEnabled: boolean;
+  autoPostIntervalMinutes: number;
+  autoPostLastAt: Date | null;
   updatedAt: Date;
 }
 
@@ -57,6 +60,9 @@ function toSettingData(row: any): AiSettingData {
     geminiDailyLimit: Math.max(0, Number(row.geminiDailyLimit) || 0),
     groqDailyLimit: Math.max(0, Number(row.groqDailyLimit) || 0),
     openrouterDailyLimit: Math.max(0, Number(row.openrouterDailyLimit) || 0),
+    autoPostEnabled: !!row.autoPostEnabled,
+    autoPostIntervalMinutes: Math.max(15, Number(row.autoPostIntervalMinutes) || 180),
+    autoPostLastAt: row.autoPostLastAt ?? null,
     updatedAt: row.updatedAt,
   };
 }
@@ -84,6 +90,9 @@ export async function saveAiSettings(patch: Partial<{
   geminiDailyLimit: number;
   groqDailyLimit: number;
   openrouterDailyLimit: number;
+  autoPostEnabled: boolean;
+  autoPostIntervalMinutes: number;
+  autoPostLastAt: Date;
 }>): Promise<AiSettingData> {
   const data: Record<string, unknown> = {};
   if (patch.defaultProvider) data.defaultProvider = patch.defaultProvider;
@@ -93,6 +102,9 @@ export async function saveAiSettings(patch: Partial<{
   if (typeof patch.geminiDailyLimit === "number") data.geminiDailyLimit = Math.round(patch.geminiDailyLimit);
   if (typeof patch.groqDailyLimit === "number") data.groqDailyLimit = Math.round(patch.groqDailyLimit);
   if (typeof patch.openrouterDailyLimit === "number") data.openrouterDailyLimit = Math.round(patch.openrouterDailyLimit);
+  if (typeof patch.autoPostEnabled === "boolean") data.autoPostEnabled = patch.autoPostEnabled;
+  if (typeof patch.autoPostIntervalMinutes === "number") data.autoPostIntervalMinutes = Math.max(15, Math.round(patch.autoPostIntervalMinutes));
+  if (patch.autoPostLastAt !== undefined) data.autoPostLastAt = patch.autoPostLastAt;
 
   const row = await prisma.aiSetting.upsert({
     where: { id: SETTINGS_ID },

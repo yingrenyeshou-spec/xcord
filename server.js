@@ -41,6 +41,102 @@ const userStatus = new Map();
 // になってしまう問題を防ぐ。
 const OFFLINE_GRACE_MS = 12000;
 
+// --- Xcordアカウントによる「アップデート内容」の毎日24:00(日本時間)自動投稿 ---
+// 管理画面(/admin)で貯めた SiteUpdateNote のうち未投稿の分をまとめて1件の投稿にし、
+// @Xcord アカウントから投稿する。貯まっている内容が無い日は何もしない。
+//
+// 実際の集計・AIによる告知文の作文・投稿・通知プッシュは src/lib/siteUpdates.ts
+// (Next.js側、TypeScript)で行う。server.js はNext.jsの外側にある素のNodeプロセスで
+// AI呼び出し用のTSモジュールを直接importできないため、同一プロセス内の自分自身へ
+// 内部APIエンドポイント(/api/internal/daily-digest)を叩くだけの薄いトリガーに留める。
+const crypto = require("crypto");
+// 外部から誰でも叩けると意図しないタイミングで投稿を発生させられてしまうため、
+// 起動のたびにプロセス内だけのシークレットを生成し、内部リクエストの認証に使う
+// (同一プロセスなので、このあと起動するNext.js API Route側からも同じ値を参照できる)。
+if (!process.env.INTERNAL_API_SECRET) {
+  process.env.INTERNAL_API_SECRET = crypto.randomBytes(24).toString("hex");
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+function msUntilNextJstMidnight() {
+  const now = new Date();
+  const jstNow = new Date(now.getTime() + JST_OFFSET_MS);
+  const nextJstMidnightUtcMs = Date.UTC(
+    jstNow.getUTCFullYear(),
+    jstNow.getUTCMonth(),
+    jstNow.getUTCDate() + 1,
+    0, 0, 0, 0
+  );
+  const nextMidnightRealMs = nextJstMidnightUtcMs - JST_OFFSET_MS;
+  return Math.max(1000, nextMidnightRealMs - now.getTime());
+}
+
+async function postDailyUpdateDigest() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/internal/daily-digest`, {
+      method: "POST",
+      headers: { "x-internal-secret": process.env.INTERNAL_API_SECRET },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      process.stderr.write(`[error] postDailyUpdateDigest: internal API returned ${res.status} ${JSON.stringify(body)}\n`);
+      return;
+    }
+    if (body?.posted) {
+      process.stdout.write(`[info] site update digest posted (${body.noteCount} notes)\n`);
+    }
+  } catch (err) {
+    process.stderr.write(`[error] postDailyUpdateDigest failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
+function scheduleDailyUpdateDigest() {
+  const delay = msUntilNextJstMidnight();
+  const timer = setTimeout(function run() {
+    postDailyUpdateDigest().finally(() => {
+      const timer2 = setInterval(() => postDailyUpdateDigest().catch(() => {}), DAY_MS);
+      if (typeof timer2.unref === "function") timer2.unref();
+    });
+  }, delay);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
+// --- Xcordアカウントによる自主投稿(オートポスト)の定期チェック ---
+// 管理画面(/admin)で有効化されている場合のみ、CHECK_INTERVAL_MSごとに
+// 「前回投稿からinterval分以上経っているか」を内部APIに判定・投稿させる。
+// 以前は GET /api/posts (タイムライン取得)にsetIntervalの起動を相乗りさせていたが、
+// 起動トリガーが分かりにくいため、daily-digestと同じ「server.jsから内部APIを叩く」
+// 方式に統一した。実際の判定・生成・投稿は src/lib/aiAutoPost.ts (Next.js側、TypeScript)で行う。
+const AUTOPOST_CHECK_INTERVAL_MS = 5 * 60 * 1000; // src/lib/aiAutoPost.ts の CHECK_INTERVAL_MS と揃える
+
+async function checkAutoPost() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/internal/autopost`, {
+      method: "POST",
+      headers: { "x-internal-secret": process.env.INTERNAL_API_SECRET },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      process.stderr.write(`[error] checkAutoPost: internal API returned ${res.status} ${JSON.stringify(body)}\n`);
+      return;
+    }
+    if (body?.posted) {
+      process.stdout.write(`[info] auto-post published (postId=${body.postId})\n`);
+    }
+  } catch (err) {
+    process.stderr.write(`[error] checkAutoPost failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
+function scheduleAutoPostCheck() {
+  const timer = setInterval(() => checkAutoPost().catch(() => {}), AUTOPOST_CHECK_INTERVAL_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  // 起動直後にも1回チェックしておく(前回投稿から十分な時間が経っていれば早めに投稿される)
+  checkAutoPost().catch(() => {});
+}
+
 app.prepare().then(() => {
   const httpServer = createServer((req, res) => {
     const parsedUrl = parse(req.url, true);
@@ -59,6 +155,9 @@ app.prepare().then(() => {
   // (このプロジェクトはNext.jsとSocket.IOを同一プロセス・同一ポートで動かすカスタムサーバー構成のため、
   //  API Route側から global._io 経由で安全に参照できる)
   global._io = io;
+
+  scheduleDailyUpdateDigest();
+  scheduleAutoPostCheck();
 
   function broadcastVoiceState(channelId) {
     const room = voiceRooms.get(channelId);

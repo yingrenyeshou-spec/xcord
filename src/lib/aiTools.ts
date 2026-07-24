@@ -205,7 +205,8 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
 }
 
 // ---- web_search: DuckDuckGo HTML版をスクレイピング(APIキー不要) ----
-async function toolWebSearch(query: string): Promise<string> {
+// aiAutoPost.ts(自主投稿)からも、実世界の話題を拾うために再利用する。
+export async function toolWebSearch(query: string): Promise<string> {
   const q = String(query || "").trim().slice(0, 200);
   if (!q) return "検索キーワードが空です";
 

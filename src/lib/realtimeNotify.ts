@@ -17,7 +17,7 @@ export async function pushNotification(params: {
   preview?: string | null;
   serverId?: string | null;
   contextLabel?: string | null;
-  actor?: { id: string; username: string; displayName: string; avatarUrl: string | null } | null;
+  actor?: { id: string; username: string; displayName: string; avatarUrl: string | null; isVerified?: boolean | null; isAdmin?: boolean | null } | null;
 }) {
   try {
     const io = (global as any)._io;
@@ -29,7 +29,7 @@ export async function pushNotification(params: {
     if (actor === null && params.actorId) {
       actor = await prisma.user.findUnique({
         where: { id: params.actorId },
-        select: { id: true, username: true, displayName: true, avatarUrl: true },
+        select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isAdmin: true },
       });
     }
 
