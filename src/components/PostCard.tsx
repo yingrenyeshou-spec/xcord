@@ -32,6 +32,7 @@ export default function PostCard({
   pinned = false,
   onTogglePin,
   pinDisabled = false,
+  size = "default",
 }: {
   post: any;
   onDelete?: () => void;
@@ -40,6 +41,8 @@ export default function PostCard({
   pinned?: boolean;
   onTogglePin?: () => void;
   pinDisabled?: boolean;
+  /** "large" = 投稿詳細で開いている本人のツイートを大きく見やすく表示する */
+  size?: "default" | "large";
 }) {
   const { data: session } = useSession();
   const router = useRouter();
@@ -284,7 +287,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell relative border-b border-app px-4 py-3 hover:bg-secondary/50 transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell relative border-b border-app px-4 ${size === "large" ? "py-4 post-shell-featured" : "py-3"} hover:bg-secondary/50 transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -323,12 +326,12 @@ export default function PostCard({
         )}
         <div className="flex gap-3">
           <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
-            <div className="w-10 h-10 rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden">
+            <div className={`${size === "large" ? "w-14 h-14 text-lg" : "w-10 h-10"} rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden`}>
               {post.author.avatarUrl ? <img src={post.author.avatarUrl} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
             </div>
           </Link>
           <div className="flex-1 min-w-0">
-            <div className="post-meta flex items-center gap-2 text-sm flex-wrap">
+            <div className={`post-meta flex items-center gap-2 text-sm flex-wrap ${!linkToThread ? "pr-9" : ""}`}>
               <Link href={`/profile/${post.author.username}`} className="font-bold hover:underline inline-flex items-center gap-1.5">
                 {post.author.displayName}
                 <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={15} />

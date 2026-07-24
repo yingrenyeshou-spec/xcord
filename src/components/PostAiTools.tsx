@@ -102,16 +102,35 @@ export default function PostAiTools({
   if (!isForeign && !enableSummary) return null;
 
   return (
-    <div ref={rootRef} data-no-thread-link onClick={(e) => e.stopPropagation()}>
-      {(isForeign || enableSummary) && (
-        <div className="mt-1.5 flex items-center gap-3 text-xs">
-          {isForeign && (translating || translateError) && (
+    <div ref={rootRef} data-no-thread-link>
+      {/* AI要約は本文の邪魔にならないよう、ツイートカード右上の丸バッジに集約する。
+          (親の .post-shell / article は relative なので、ここはその右上隅に張り付く) */}
+      {enableSummary && (
+        <button
+          type="button"
+          onClick={handleSummary}
+          disabled={summarizing}
+          title={summary ? (showSummary ? "AI要約を隠す" : "AI要約を表示") : "AI要約"}
+          aria-label="AI要約"
+          className={`absolute top-3 right-3 z-10 inline-flex items-center justify-center w-8 h-8 rounded-full border transition-colors ${
+            showSummary && summary
+              ? "bg-[var(--accent)]/15 border-[var(--accent)]/40 text-[var(--accent)]"
+              : "bg-tertiary/60 border-app text-muted hover:text-[var(--accent)] hover:bg-tertiary"
+          }`}
+        >
+          {summarizing ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+        </button>
+      )}
+
+      {isForeign && (translating || translateError || translation) && (
+        <div className="mt-1.5 flex items-center gap-3 text-xs" onClick={(e) => e.stopPropagation()}>
+          {(translating || translateError) && (
             <span className="inline-flex items-center gap-1 text-muted">
               {translating ? <Loader2 size={12} className="animate-spin" /> : <Languages size={12} />}
               {translating ? "自動翻訳中…" : "翻訳エラー"}
             </span>
           )}
-          {isForeign && translation && (
+          {translation && (
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -123,30 +142,20 @@ export default function PostAiTools({
               {showOriginal ? "翻訳を表示" : "原文を表示"}
             </button>
           )}
-          {enableSummary && (
-            <button
-              onClick={handleSummary}
-              disabled={summarizing}
-              className="inline-flex items-center gap-1 text-muted hover:text-[var(--accent)] transition-colors"
-            >
-              {summarizing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-              {summary ? (showSummary ? "要約を隠す" : "AI要約を表示") : "AI要約"}
-            </button>
-          )}
         </div>
       )}
 
       {isForeign && translateError && <div className="mt-1 text-xs text-red-400">{translateError}</div>}
       {isForeign && translation && !showOriginal && (
-        <div className="mt-1.5 rounded-lg bg-tertiary/40 border border-app px-3 py-2 text-sm">
+        <div className="mt-1.5 rounded-lg bg-tertiary/40 border border-app px-3 py-2 text-sm" onClick={(e) => e.stopPropagation()}>
           <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Languages size={11} /> 自動翻訳(Gemini)</div>
           {translation}
         </div>
       )}
 
-      {summaryError && <div className="mt-1 text-xs text-red-400">{summaryError}</div>}
+      {summaryError && <div className="mt-1 text-xs text-red-400" onClick={(e) => e.stopPropagation()}>{summaryError}</div>}
       {showSummary && summary && (
-        <div className="mt-1.5 rounded-lg bg-tertiary/40 border border-app px-3 py-2 text-sm">
+        <div className="mt-1.5 rounded-lg bg-tertiary/40 border border-app px-3 py-2 text-sm" onClick={(e) => e.stopPropagation()}>
           <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Sparkles size={11} /> AI要約(Gemini)</div>
           {summary}
         </div>

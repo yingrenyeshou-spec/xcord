@@ -2450,6 +2450,39 @@ html[data-ui-mode="discord"] .member-row:hover {
   }
 }
 
+/* 投稿詳細で「今開いているツイート」を一回り大きく、読みやすく見せる。 */
+.post-shell-featured .mt-1 {
+  font-size: 20px;
+  line-height: 28px;
+  letter-spacing: -0.01em;
+}
+.post-shell-featured .post-meta {
+  font-size: 16px;
+}
+
+/* 投稿詳細の上部: 返信元の投稿を、Xの会話欄のように縦のラインでつないで
+   同一画面でスクロールして遡れるようにする。カード自体はタップで
+   さらにその投稿のスレッドへ遷移できる。 */
+.ancestor-thread-list {
+  position: relative;
+}
+.ancestor-thread-list::before {
+  content: "";
+  position: absolute;
+  top: 20px;
+  bottom: 0;
+  left: 40px;
+  width: 2px;
+  background: rgba(113, 118, 123, .28);
+  pointer-events: none;
+}
+.ancestor-thread-item {
+  position: relative;
+}
+html[data-ui-mode="x"] .ancestor-thread-list::before {
+  background: rgb(47, 51, 54);
+}
+
 /* 投稿詳細内の返信はXの会話欄のように同一画面でスクロールして読む。
    ここに表示している返信カード自体はスレッド遷移させない。 */
 .reply-scroll-section {

@@ -155,10 +155,11 @@ function buildPlayfulSafeFallback(turns: ContextTurn[], extraContext?: string): 
 export async function generateAiReply(
   turns: ContextTurn[],
   provider: AiProvider = "openrouter",
-  extraContext?: string
+  extraContext?: string,
+  feature = "channel"
 ): Promise<string> {
   const messages = buildContextMessages(turns, extraContext);
-  const reply = await chatComplete(provider, messages, 420);
+  const reply = await chatComplete(provider, messages, 420, undefined, feature);
   const normalizedReply =
     isGenericRefusal(reply) || isModeralizing(reply) ? buildPlayfulSafeFallback(turns, extraContext) : reply;
   return normalizedReply.length > 600 ? `${normalizedReply.slice(0, 600)}…` : normalizedReply;
@@ -178,7 +179,8 @@ export interface AiReplyStep {
 export async function generateAiReplyWithFallback(
   turns: ContextTurn[],
   steps: AiReplyStep[],
-  extraContext?: string
+  extraContext?: string,
+  feature = "mention"
 ): Promise<string> {
   const messages = buildContextMessages(turns, extraContext);
 
@@ -190,7 +192,7 @@ export async function generateAiReplyWithFallback(
           : step.provider === "groq" && step.groqModel
           ? [step.groqModel]
           : undefined;
-      const reply = await chatComplete(step.provider, messages, 420, modelsOverride);
+      const reply = await chatComplete(step.provider, messages, 420, modelsOverride, feature);
       if (!isGenericRefusal(reply) && !isModeralizing(reply)) {
         return reply.length > 600 ? `${reply.slice(0, 600)}…` : reply;
       }

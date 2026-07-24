@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Megaphone, Search } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
+import AiUsagePanel from "@/components/admin/AiUsagePanel";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -78,9 +79,11 @@ export default function AdminPage() {
     <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full space-y-6">
       <div>
         <h1 className="text-2xl font-bold">管理画面</h1>
-        <p className="text-sm text-muted mt-1">認証バッジの付与、全体通知ツイート、サポート対応を行えます。</p>
+        <p className="text-sm text-muted mt-1">認証バッジの付与、全体通知ツイート、サポート対応、AIプロバイダの使用量・切替設定を行えます。</p>
       </div>
       {msg && <div className="p-2 rounded bg-yellow-500/20 text-yellow-300 text-sm">{msg}</div>}
+
+      <AiUsagePanel />
 
       <section className="card space-y-3">
         <div className="flex items-center gap-2 font-bold"><Megaphone size={18} className="text-amber-400" /> 全ユーザーへ通知するツイート</div>

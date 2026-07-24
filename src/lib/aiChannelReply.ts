@@ -5,6 +5,7 @@ import { prisma } from "./prisma";
 import { getAiUser, isAiMentioned, stripAiMention } from "./aiBot";
 import { generateAiReply, type ContextTurn } from "./aiReply";
 import { safeAiCall, type AiProvider } from "./ai";
+import { resolveAiProvider } from "./aiProviderRouter";
 import { pushAiChannelMessage } from "./realtimeNotify";
 import { buildAiChannelExtraContext } from "./aiRichContext";
 import { startAiLearningScheduler } from "./aiLearning";
@@ -60,7 +61,9 @@ export async function maybeGenerateAiChannelReply(params: {
   }));
 
   const rawProvider = server.aiProvider as AiProvider;
-  const provider: AiProvider = rawProvider === "gemini" || rawProvider === "groq" ? rawProvider : "openrouter";
+  const configuredProvider: AiProvider = rawProvider === "gemini" || rawProvider === "groq" || rawProvider === "openrouter" ? rawProvider : "gemini";
+  // 管理画面のAI設定(手動切替 / 使用量に応じた自動フェイルオーバー)を反映した、実際に使うプロバイダ
+  const provider = await resolveAiProvider(configuredProvider);
   const extraContext = (await safeAiCall("buildAiChannelExtraContext", () =>
     buildAiChannelExtraContext({
       serverId: params.serverId,

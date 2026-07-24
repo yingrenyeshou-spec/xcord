@@ -19,6 +19,7 @@
 // キーが未設定の環境でも他機能が壊れないよう、呼び出し側は try/catch で握りつぶす想定。
 
 import { logger } from "./logger";
+import { recordAiUsage } from "./aiProviderRouter";
 
 export type AiProvider = "openrouter" | "gemini" | "groq";
 
@@ -238,16 +239,36 @@ async function callWithKeyFailover<T>(
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
+// 管理画面のAI使用量アナリティクス用に、呼び出し全体の成否を1件だけAiUsageEventへ記録する
+// (キー/モデル単位のリトライは記録せず、最終的な成否のみを見る)。
+async function withUsageLogging<T>(
+  provider: AiProvider,
+  feature: string,
+  modelHint: string | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  try {
+    const result = await fn();
+    recordAiUsage({ provider, model: modelHint, feature, success: true });
+    return result;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    recordAiUsage({ provider, model: modelHint, feature, success: false, rateLimited: /\b429\b/.test(message) });
+    throw err;
+  }
+}
+
 // ---- OpenRouter (AIメンション / AIチャンネル / AI検索 / AI Studioチャット) ----
 // modelsOverride を渡すと、環境変数由来の OPENROUTER_MODELS の代わりにそのモデル(群)を使う。
 // (例: AI Studioチャットでユーザーが選んだモデル1つだけを試したい場合)
 export async function callOpenRouter(
   messages: ChatMessage[],
   maxTokens = 500,
-  modelsOverride?: string[]
+  modelsOverride?: string[],
+  feature = "chat"
 ): Promise<string> {
   const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : OPENROUTER_MODELS;
-  return callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
+  return withUsageLogging("openrouter", feature, models[0], () => callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
     get: () => openRouterCursor,
     set: (n) => (openRouterCursor = n),
   }, async (apiKey, keyIndex) => {
@@ -292,7 +313,7 @@ export async function callOpenRouter(
     }
 
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-  });
+  }));
 }
 
 // ---- OpenRouter tool calling (AI Studio エージェントモード用) ----
@@ -315,10 +336,11 @@ export async function callOpenRouterWithTools(
   messages: (ChatMessage | { role: "tool"; content: string; tool_call_id: string; name?: string })[],
   tools: any[],
   maxTokens = 800,
-  modelsOverride?: string[]
+  modelsOverride?: string[],
+  feature = "studio"
 ): Promise<OpenRouterAgentMessage> {
   const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : OPENROUTER_MODELS;
-  return callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
+  return withUsageLogging("openrouter", feature, models[0], () => callWithKeyFailover("OpenRouter", OPENROUTER_KEYS, {
     get: () => openRouterCursor,
     set: (n) => (openRouterCursor = n),
   }, async (apiKey, keyIndex) => {
@@ -364,7 +386,7 @@ export async function callOpenRouterWithTools(
     }
 
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-  });
+  }));
 }
 
 // ---- Groq (LPU推論。OpenAI互換なのでOpenRouterとほぼ同じ実装で叩ける) ----
@@ -372,10 +394,11 @@ export async function callOpenRouterWithTools(
 export async function callGroq(
   messages: ChatMessage[],
   maxTokens = 500,
-  modelsOverride?: string[]
+  modelsOverride?: string[],
+  feature = "chat"
 ): Promise<string> {
   const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : GROQ_MODELS;
-  return callWithKeyFailover("Groq", GROQ_KEYS, {
+  return withUsageLogging("groq", feature, models[0], () => callWithKeyFailover("Groq", GROQ_KEYS, {
     get: () => groqCursor,
     set: (n) => (groqCursor = n),
   }, async (apiKey, keyIndex) => {
@@ -419,7 +442,7 @@ export async function callGroq(
     }
 
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-  });
+  }));
 }
 
 // ---- Groq tool calling (AI Studio エージェントモード用。OpenAI互換のtool calling形式) ----
@@ -427,10 +450,11 @@ export async function callGroqWithTools(
   messages: (ChatMessage | { role: "tool"; content: string; tool_call_id: string; name?: string })[],
   tools: any[],
   maxTokens = 800,
-  modelsOverride?: string[]
+  modelsOverride?: string[],
+  feature = "studio"
 ): Promise<OpenRouterAgentMessage> {
   const models = modelsOverride && modelsOverride.length > 0 ? modelsOverride : GROQ_MODELS;
-  return callWithKeyFailover("Groq", GROQ_KEYS, {
+  return withUsageLogging("groq", feature, models[0], () => callWithKeyFailover("Groq", GROQ_KEYS, {
     get: () => groqCursor,
     set: (n) => (groqCursor = n),
   }, async (apiKey, keyIndex) => {
@@ -475,13 +499,13 @@ export async function callGroqWithTools(
     }
 
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-  });
+  }));
 }
 
 // ---- Groq Whisper (音声添付の自動文字起こし) ----
 // multipart/form-dataで音声バイトを送る点だけ他のGroq呼び出しと異なる。
-export async function callGroqTranscription(audio: Buffer, filename: string): Promise<string> {
-  return callWithKeyFailover("Groq Whisper", GROQ_KEYS, {
+export async function callGroqTranscription(audio: Buffer, filename: string, feature = "transcription"): Promise<string> {
+  return withUsageLogging("groq", feature, GROQ_WHISPER_MODEL, () => callWithKeyFailover("Groq Whisper", GROQ_KEYS, {
     get: () => groqCursor,
     set: (n) => (groqCursor = n),
   }, async (apiKey) => {
@@ -502,7 +526,7 @@ export async function callGroqTranscription(audio: Buffer, filename: string): Pr
     const text = await res.text();
     if (!text.trim()) throw new Error("Groq Whisperから応答が得られませんでした");
     return text.trim();
-  });
+  }));
 }
 
 // ---- Groq Llama Prompt Guard 2 (プロンプトインジェクション検知) ----
@@ -513,7 +537,7 @@ export async function callGroqTranscription(audio: Buffer, filename: string): Pr
 export async function checkPromptInjection(text: string): Promise<{ flagged: boolean; label: string }> {
   if (!GROQ_KEYS.length || !text.trim()) return { flagged: false, label: "SKIPPED" };
   try {
-    const raw = await callWithKeyFailover("Groq Prompt Guard", GROQ_KEYS, {
+    const raw = await withUsageLogging("groq", "prompt-guard", GROQ_PROMPT_GUARD_MODEL, () => callWithKeyFailover("Groq Prompt Guard", GROQ_KEYS, {
       get: () => groqCursor,
       set: (n) => (groqCursor = n),
     }, async (apiKey) => {
@@ -537,7 +561,7 @@ export async function checkPromptInjection(text: string): Promise<{ flagged: boo
       if (!res.ok) throw new Error(`Groq Prompt Guard error ${res.status}`);
       const data = await res.json();
       return String(data?.choices?.[0]?.message?.content || "").trim().toUpperCase();
-    });
+    }));
     const flagged = /JAILBREAK|INJECTION/.test(raw);
     return { flagged, label: raw || "UNKNOWN" };
   } catch (err) {
@@ -548,9 +572,9 @@ export async function checkPromptInjection(text: string): Promise<{ flagged: boo
   }
 }
 
-// ---- Gemini (AI要約 / AI翻訳) ----
-export async function callGeminiParts(parts: any[], maxTokens = 500): Promise<string> {
-  return callWithKeyFailover("Gemini", GEMINI_KEYS, {
+// ---- Gemini (AI要約 / AI翻訳 / AIメンション・チャンネルのデフォルトプロバイダ) ----
+export async function callGeminiParts(parts: any[], maxTokens = 500, feature = "chat"): Promise<string> {
+  return withUsageLogging("gemini", feature, GEMINI_MODEL, () => callWithKeyFailover("Gemini", GEMINI_KEYS, {
     get: () => geminiCursor,
     set: (n) => (geminiCursor = n),
   }, async (apiKey) => {
@@ -571,11 +595,11 @@ export async function callGeminiParts(parts: any[], maxTokens = 500): Promise<st
     const content = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join("");
     if (!content) throw new Error("Geminiから応答が得られませんでした");
     return String(content).trim();
-  });
+  }));
 }
 
-export async function callGemini(prompt: string, maxTokens = 500): Promise<string> {
-  return callGeminiParts([{ text: prompt }], maxTokens);
+export async function callGemini(prompt: string, maxTokens = 500, feature = "chat"): Promise<string> {
+  return callGeminiParts([{ text: prompt }], maxTokens, feature);
 }
 
 // ---- Pollinations AI (画像生成: AI Studio) ----
@@ -609,16 +633,17 @@ export async function chatComplete(
   provider: AiProvider,
   messages: ChatMessage[],
   maxTokens = 500,
-  modelsOverride?: string[]
+  modelsOverride?: string[],
+  feature = "chat"
 ): Promise<string> {
   if (provider === "gemini") {
     const prompt = messages.map((m) => `[${m.role}]\n${m.content}`).join("\n\n");
-    return callGemini(prompt, maxTokens);
+    return callGemini(prompt, maxTokens, feature);
   }
   if (provider === "groq") {
-    return callGroq(messages, maxTokens, modelsOverride);
+    return callGroq(messages, maxTokens, modelsOverride, feature);
   }
-  return callOpenRouter(messages, maxTokens, modelsOverride);
+  return callOpenRouter(messages, maxTokens, modelsOverride, feature);
 }
 
 export async function safeAiCall<T>(label: string, fn: () => Promise<T>): Promise<T | null> {

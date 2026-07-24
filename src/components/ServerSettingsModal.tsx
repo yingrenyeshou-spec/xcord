@@ -291,7 +291,7 @@ function AiTab({ server, onSaved, canEdit }: { server: any; onSaved?: () => void
   const [aiEnabled, setAiEnabled] = useState(!!server.aiEnabled);
   const [aiChannelId, setAiChannelId] = useState(server.aiChannelId || "");
   const [aiAutoReplyAll, setAiAutoReplyAll] = useState(!!server.aiAutoReplyAll);
-  const [aiProvider, setAiProvider] = useState(server.aiProvider || "openrouter");
+  const [aiProvider, setAiProvider] = useState(server.aiProvider || "gemini");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const textChannels = (server.channels || []).filter((c: any) => c.type === "text");
@@ -355,10 +355,11 @@ function AiTab({ server, onSaved, canEdit }: { server: any; onSaved?: () => void
           <div>
             <label className="text-sm text-muted">使用プロバイダ</label>
             <select className="input" value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} disabled={!canEdit}>
-              <option value="openrouter">OpenRouter(無料モデル)</option>
-              <option value="gemini">Gemini</option>
+              <option value="gemini">Gemini(既定)</option>
               <option value="groq">Groq(高速・無料枠)</option>
+              <option value="openrouter">OpenRouter(無料モデル)</option>
             </select>
+            <div className="text-xs text-muted mt-1">管理画面のAI設定で使用量が閾値を超えた場合、または管理者が手動切替した場合は自動的に別プロバイダへ切り替わります。</div>
           </div>
         </div>
       )}

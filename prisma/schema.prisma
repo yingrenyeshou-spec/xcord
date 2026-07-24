@@ -369,6 +369,37 @@ model Notification {
   @@index([recipientId, read, createdAt])
 }
 
+model AiUsageEvent {
+  id          String   @id @default(cuid())
+  provider    String // "openrouter" | "gemini" | "groq"
+  model       String?
+  feature     String // "mention" | "channel" | "summary" | "translate" | "studio" | "transcription" | "prompt-guard"
+  success     Boolean  @default(true)
+  rateLimited Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  @@index([provider, createdAt])
+  @@index([createdAt])
+}
+
+// サイト全体のAI設定(シングルトン。id は常に "global" 固定の1行だけを使う)。
+// - defaultProvider: 新規サーバー作成時のデフォルト、および@メンションAIが最初に試すプロバイダ
+// - autoFailoverEnabled + failoverThresholdPct: 使用量が閾値(%)を超えたら自動で次のプロバイダへ回す
+// - overrideProvider: 管理者が手動で強制切替したい場合に設定(nullなら自動判定)
+// - *DailyLimit: 管理画面で編集する「目安の1日あたり上限」。プロバイダ公式の正確な値ではなく、
+//   使用しているAPIキーの本数や契約プランに応じて管理者が調整する運用目安値。
+model AiSetting {
+  id                   String   @id @default("global")
+  defaultProvider      String   @default("gemini")
+  autoFailoverEnabled  Boolean  @default(true)
+  failoverThresholdPct Int      @default(50)
+  overrideProvider     String?
+  geminiDailyLimit     Int      @default(1000)
+  groqDailyLimit       Int      @default(14400)
+  openrouterDailyLimit Int      @default(1000)
+  updatedAt            DateTime @updatedAt
+}
+
 model Server {
   id               String   @id @default(cuid())
   name             String
@@ -389,7 +420,7 @@ model Server {
   // AIチャンネル機能: 指定チャンネルでの自動応答設定
   aiEnabled      Boolean  @default(false)
   aiAutoReplyAll Boolean  @default(false)
-  aiProvider     String   @default("openrouter") // "openrouter" | "gemini"
+  aiProvider     String   @default("gemini") // "gemini" | "groq" | "openrouter" (管理画面の既定/自動フェイルオーバーはAiSettingで別途制御)
   aiChannelId    String?
   aiChannel      Channel? @relation("ServerAiChannel", fields: [aiChannelId], references: [id], onDelete: SetNull)
 

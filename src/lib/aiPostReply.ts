@@ -5,6 +5,7 @@ import { prisma } from "./prisma";
 import { getAiUser, isAiMentioned, stripAiMention, AI_USERNAME } from "./aiBot";
 import { generateAiReplyWithFallback, type ContextTurn } from "./aiReply";
 import { safeAiCall } from "./ai";
+import { getAiSettings, resolveAiProvider } from "./aiProviderRouter";
 import { logger } from "./logger";
 import { pushAiPost, pushNotification } from "./realtimeNotify";
 import { shouldNotify } from "./notifyPrefs";
@@ -85,21 +86,24 @@ export async function maybeGenerateAiPostReply(post: {
 
   let replyText: string | null = null;
   try {
-    // ツイート返信(@Xcordメンション)は、まずgemma-4-31b(Grok風のノリが一番自然)を試し、
-    // 失敗 or 拒否/説教っぽい返信だった場合は Groq(LPU推論で高速・OpenRouter無料枠より429になりにくい)→
-    // Gemini → Groqの別モデル(レート制限はモデル単位なので、直前と別モデルにすることで枠を分散させる)→
-    // 最後にOpenRouterのgpt-oss-20bの順にフォールバックする。
-    replyText = await generateAiReplyWithFallback(
-      turns,
-      [
-        { provider: "openrouter", openRouterModel: "google/gemma-4-31b-it:free" },
-        { provider: "groq", groqModel: "openai/gpt-oss-20b" },
-        { provider: "gemini" },
-        { provider: "groq", groqModel: "llama-3.3-70b-versatile" },
-        { provider: "openrouter", openRouterModel: "openai/gpt-oss-20b:free" },
-      ],
-      extraContext || ""
-    );
+    // ツイート返信(@Xcordメンション)は、管理画面のAI設定(既定プロバイダ/手動切替/使用量による
+    // 自動フェイルオーバー)で決まったプロバイダを最優先で試す。それが失敗 or 拒否/説教っぽい
+    // 返信だった場合は、残りの候補(別プロバイダ・別モデル)へ順にフォールバックする
+    // (レート制限はモデル単位なので、直前と別モデルにすることで枠を分散させる)。
+    const baseSteps: Array<{ provider: "gemini" | "groq" | "openrouter"; openRouterModel?: string; groqModel?: string }> = [
+      { provider: "gemini" },
+      { provider: "groq", groqModel: "openai/gpt-oss-20b" },
+      { provider: "openrouter", openRouterModel: "google/gemma-4-31b-it:free" },
+      { provider: "groq", groqModel: "llama-3.3-70b-versatile" },
+      { provider: "openrouter", openRouterModel: "openai/gpt-oss-20b:free" },
+    ];
+    const settings = await getAiSettings();
+    const preferred = await resolveAiProvider(settings.defaultProvider);
+    const steps = [
+      ...baseSteps.filter((s) => s.provider === preferred),
+      ...baseSteps.filter((s) => s.provider !== preferred),
+    ];
+    replyText = await generateAiReplyWithFallback(turns, steps, extraContext || "");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("AI call failed: generateAiReply(post)", { message });

@@ -1,0 +1,301 @@
+// AIプロバイダの「使用量トラッキング」と「自動/手動フェイルオーバー」の共通ロジック。
+//
+// できること:
+//   - callXxx() の呼び出しごとに AiUsageEvent へ1行記録する(recordAiUsage。失敗しても本処理は止めない)
+//   - 管理画面向けに、当日/今月の使用数・目安上限に対する使用率(%)を集計する(getAiUsageOverview)
+//   - 「今どのプロバイダを使うべきか」を決定する(resolveAiProvider)。優先順位:
+//       1. 管理者による手動切替(overrideProvider)が設定されていれば常にそれを使う
+//       2. 自動フェイルオーバーが有効なら、希望プロバイダの当日使用率が閾値(%)を超えている場合、
+//          使用率がまだ閾値未満の別プロバイダへ自動的に回す(候補順: gemini → groq → openrouter)
+//       3. どのプロバイダも閾値を超えていれば、諦めて希望プロバイダのまま返す(呼び出し側の
+//          既存フォールバック機構に任せる)
+//
+// 設定(AiSetting)・当日使用数は呼び出し頻度が高いため、短いTTLでプロセス内キャッシュする。
+
+import { prisma } from "./prisma";
+import { logger } from "./logger";
+import type { AiProvider } from "./ai";
+
+export const AI_PROVIDERS: AiProvider[] = ["gemini", "groq", "openrouter"];
+
+export const AI_PROVIDER_LABELS: Record<AiProvider, string> = {
+  gemini: "Gemini",
+  groq: "Groq",
+  openrouter: "OpenRouter",
+};
+
+export interface AiSettingData {
+  id: string;
+  defaultProvider: AiProvider;
+  autoFailoverEnabled: boolean;
+  failoverThresholdPct: number;
+  overrideProvider: AiProvider | null;
+  geminiDailyLimit: number;
+  groqDailyLimit: number;
+  openrouterDailyLimit: number;
+  updatedAt: Date;
+}
+
+const SETTINGS_ID = "global";
+const SETTINGS_TTL_MS = 10_000;
+const USAGE_TTL_MS = 10_000;
+
+let settingsCache: { value: AiSettingData; expiresAt: number } | null = null;
+let usageCache: { value: Record<AiProvider, number>; expiresAt: number } | null = null;
+
+function normalizeProvider(v: unknown, fallback: AiProvider): AiProvider {
+  return v === "gemini" || v === "groq" || v === "openrouter" ? v : fallback;
+}
+
+function toSettingData(row: any): AiSettingData {
+  return {
+    id: row.id,
+    defaultProvider: normalizeProvider(row.defaultProvider, "gemini"),
+    autoFailoverEnabled: !!row.autoFailoverEnabled,
+    failoverThresholdPct: Math.min(100, Math.max(1, Number(row.failoverThresholdPct) || 50)),
+    overrideProvider: row.overrideProvider ? normalizeProvider(row.overrideProvider, "gemini") : null,
+    geminiDailyLimit: Math.max(0, Number(row.geminiDailyLimit) || 0),
+    groqDailyLimit: Math.max(0, Number(row.groqDailyLimit) || 0),
+    openrouterDailyLimit: Math.max(0, Number(row.openrouterDailyLimit) || 0),
+    updatedAt: row.updatedAt,
+  };
+}
+
+// シングルトン行を取得(無ければ作成)。管理画面の保存時は saveAiSettings 経由でキャッシュも更新する。
+export async function getAiSettings(forceRefresh = false): Promise<AiSettingData> {
+  if (!forceRefresh && settingsCache && settingsCache.expiresAt > Date.now()) {
+    return settingsCache.value;
+  }
+  const row = await prisma.aiSetting.upsert({
+    where: { id: SETTINGS_ID },
+    update: {},
+    create: { id: SETTINGS_ID },
+  });
+  const value = toSettingData(row);
+  settingsCache = { value, expiresAt: Date.now() + SETTINGS_TTL_MS };
+  return value;
+}
+
+export async function saveAiSettings(patch: Partial<{
+  defaultProvider: AiProvider;
+  autoFailoverEnabled: boolean;
+  failoverThresholdPct: number;
+  overrideProvider: AiProvider | null;
+  geminiDailyLimit: number;
+  groqDailyLimit: number;
+  openrouterDailyLimit: number;
+}>): Promise<AiSettingData> {
+  const data: Record<string, unknown> = {};
+  if (patch.defaultProvider) data.defaultProvider = patch.defaultProvider;
+  if (typeof patch.autoFailoverEnabled === "boolean") data.autoFailoverEnabled = patch.autoFailoverEnabled;
+  if (typeof patch.failoverThresholdPct === "number") data.failoverThresholdPct = Math.round(patch.failoverThresholdPct);
+  if (patch.overrideProvider !== undefined) data.overrideProvider = patch.overrideProvider;
+  if (typeof patch.geminiDailyLimit === "number") data.geminiDailyLimit = Math.round(patch.geminiDailyLimit);
+  if (typeof patch.groqDailyLimit === "number") data.groqDailyLimit = Math.round(patch.groqDailyLimit);
+  if (typeof patch.openrouterDailyLimit === "number") data.openrouterDailyLimit = Math.round(patch.openrouterDailyLimit);
+
+  const row = await prisma.aiSetting.upsert({
+    where: { id: SETTINGS_ID },
+    update: data,
+    create: { id: SETTINGS_ID, ...data },
+  });
+  const value = toSettingData(row);
+  settingsCache = { value, expiresAt: Date.now() + SETTINGS_TTL_MS };
+  usageCache = null; // 上限変更を即座にoverview反映させたいのでクリア
+  return value;
+}
+
+function startOfTodayUTC(): Date {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  return d;
+}
+
+function startOfMonthUTC(): Date {
+  const d = new Date();
+  d.setUTCDate(1);
+  d.setUTCHours(0, 0, 0, 0);
+  return d;
+}
+
+async function getTodayUsageCounts(forceRefresh = false): Promise<Record<AiProvider, number>> {
+  if (!forceRefresh && usageCache && usageCache.expiresAt > Date.now()) {
+    return usageCache.value;
+  }
+  const grouped = await prisma.aiUsageEvent.groupBy({
+    by: ["provider"],
+    where: { createdAt: { gte: startOfTodayUTC() } },
+    _count: { _all: true },
+  });
+  const counts: Record<AiProvider, number> = { gemini: 0, groq: 0, openrouter: 0 };
+  for (const g of grouped) {
+    if (g.provider === "gemini" || g.provider === "groq" || g.provider === "openrouter") {
+      counts[g.provider] = g._count._all;
+    }
+  }
+  usageCache = { value: counts, expiresAt: Date.now() + USAGE_TTL_MS };
+  return counts;
+}
+
+function limitForProvider(settings: AiSettingData, provider: AiProvider): number {
+  if (provider === "gemini") return settings.geminiDailyLimit;
+  if (provider === "groq") return settings.groqDailyLimit;
+  return settings.openrouterDailyLimit;
+}
+
+function pctUsed(count: number, limit: number): number {
+  if (limit <= 0) return 0;
+  return Math.min(999, Math.round((count / limit) * 1000) / 10);
+}
+
+// 「今このプロバイダを新規に使ってよいか(=閾値未満か)」の判定
+async function isUnderThreshold(provider: AiProvider): Promise<boolean> {
+  const [settings, counts] = await Promise.all([getAiSettings(), getTodayUsageCounts()]);
+  const limit = limitForProvider(settings, provider);
+  return pctUsed(counts[provider] || 0, limit) < settings.failoverThresholdPct;
+}
+
+// 呼び出し側(@メンション返信 / AIチャンネル)が「本来使いたいプロバイダ」を渡すと、
+// 手動切替 or 自動フェイルオーバーの結果として実際に使うべきプロバイダを返す。
+export async function resolveAiProvider(preferred: AiProvider): Promise<AiProvider> {
+  try {
+    const settings = await getAiSettings();
+    if (settings.overrideProvider) return settings.overrideProvider;
+    if (!settings.autoFailoverEnabled) return preferred;
+
+    const counts = await getTodayUsageCounts();
+    const preferredLimit = limitForProvider(settings, preferred);
+    if (pctUsed(counts[preferred] || 0, preferredLimit) < settings.failoverThresholdPct) {
+      return preferred;
+    }
+    // 希望プロバイダが閾値超え → gemini→groq→openrouterの順に、まだ余裕がある候補を探す
+    const cascade: AiProvider[] = ["gemini", "groq", "openrouter"];
+    for (const candidate of cascade) {
+      if (candidate === preferred) continue;
+      const limit = limitForProvider(settings, candidate);
+      if (pctUsed(counts[candidate] || 0, limit) < settings.failoverThresholdPct) {
+        logger.warn("AI auto-failover: switching provider due to usage threshold", {
+          from: preferred,
+          to: candidate,
+          thresholdPct: settings.failoverThresholdPct,
+        });
+        return candidate;
+      }
+    }
+    // 全プロバイダが閾値超え。これ以上は回避できないので希望のまま返す
+    // (呼び出し側の既存の複数モデル・複数キーのフォールバックに委ねる)
+    return preferred;
+  } catch (err) {
+    logger.error("resolveAiProvider failed, falling back to preferred provider", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return preferred;
+  }
+}
+
+// AI呼び出しの成否をログする。管理画面の集計用なので、失敗しても本処理には影響させない(fire-and-forget)。
+export function recordAiUsage(params: {
+  provider: AiProvider;
+  model?: string | null;
+  feature: string;
+  success: boolean;
+  rateLimited?: boolean;
+}): void {
+  prisma.aiUsageEvent
+    .create({
+      data: {
+        provider: params.provider,
+        model: params.model || null,
+        feature: params.feature,
+        success: params.success,
+        rateLimited: !!params.rateLimited,
+      },
+    })
+    .catch((err) => {
+      logger.error("recordAiUsage failed", { message: err instanceof Error ? err.message : String(err) });
+    });
+}
+
+export interface AiProviderOverviewItem {
+  provider: AiProvider;
+  label: string;
+  todayCount: number;
+  monthCount: number;
+  dailyLimit: number;
+  usedPct: number;
+  rateLimitedToday: number;
+  overThreshold: boolean;
+}
+
+export interface AiUsageOverview {
+  settings: AiSettingData;
+  effectiveProvider: AiProvider;
+  effectiveReason: "manual-override" | "auto-failover-disabled" | "within-threshold" | "all-over-threshold";
+  providers: AiProviderOverviewItem[];
+}
+
+// 管理画面のAI設定/アナリティクス画面向けに、設定・使用率・現在の実効プロバイダをまとめて返す。
+export async function getAiUsageOverview(): Promise<AiUsageOverview> {
+  const settings = await getAiSettings(true);
+  const [monthGrouped, todayGrouped, rateLimitedGrouped] = await Promise.all([
+    prisma.aiUsageEvent.groupBy({ by: ["provider"], where: { createdAt: { gte: startOfMonthUTC() } }, _count: { _all: true } }),
+    prisma.aiUsageEvent.groupBy({ by: ["provider"], where: { createdAt: { gte: startOfTodayUTC() } }, _count: { _all: true } }),
+    prisma.aiUsageEvent.groupBy({
+      by: ["provider"],
+      where: { createdAt: { gte: startOfTodayUTC() }, rateLimited: true },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const monthCounts: Record<string, number> = {};
+  for (const g of monthGrouped) monthCounts[g.provider] = g._count._all;
+  const todayCounts: Record<string, number> = {};
+  for (const g of todayGrouped) todayCounts[g.provider] = g._count._all;
+  const rateLimitedCounts: Record<string, number> = {};
+  for (const g of rateLimitedGrouped) rateLimitedCounts[g.provider] = g._count._all;
+
+  const providers: AiProviderOverviewItem[] = AI_PROVIDERS.map((provider) => {
+    const dailyLimit = limitForProvider(settings, provider);
+    const todayCount = todayCounts[provider] || 0;
+    const usedPct = pctUsed(todayCount, dailyLimit);
+    return {
+      provider,
+      label: AI_PROVIDER_LABELS[provider],
+      todayCount,
+      monthCount: monthCounts[provider] || 0,
+      dailyLimit,
+      usedPct,
+      rateLimitedToday: rateLimitedCounts[provider] || 0,
+      overThreshold: usedPct >= settings.failoverThresholdPct,
+    };
+  });
+
+  let effectiveProvider: AiProvider = settings.defaultProvider;
+  let effectiveReason: AiUsageOverview["effectiveReason"] = "within-threshold";
+  if (settings.overrideProvider) {
+    effectiveProvider = settings.overrideProvider;
+    effectiveReason = "manual-override";
+  } else if (!settings.autoFailoverEnabled) {
+    effectiveProvider = settings.defaultProvider;
+    effectiveReason = "auto-failover-disabled";
+  } else {
+    const defaultItem = providers.find((p) => p.provider === settings.defaultProvider);
+    if (!defaultItem || !defaultItem.overThreshold) {
+      effectiveProvider = settings.defaultProvider;
+      effectiveReason = "within-threshold";
+    } else {
+      const nextOk = ["gemini", "groq", "openrouter"]
+        .map((p) => providers.find((x) => x.provider === p)!)
+        .find((p) => p.provider !== settings.defaultProvider && !p.overThreshold);
+      if (nextOk) {
+        effectiveProvider = nextOk.provider;
+        effectiveReason = "within-threshold";
+      } else {
+        effectiveProvider = settings.defaultProvider;
+        effectiveReason = "all-over-threshold";
+      }
+    }
+  }
+
+  return { settings, effectiveProvider, effectiveReason, providers };
+}

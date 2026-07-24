@@ -1,7 +1,6 @@
 "use client";
 import { useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import Link from "next/link";
 import useSWR from "swr";
 import { ArrowLeft, Send } from "lucide-react";
 import { useSession } from "next-auth/react";
@@ -76,13 +75,17 @@ export default function PostThreadPage() {
         <span className="font-bold text-lg">投稿</span>
       </header>
 
-      {post.parent && (
-        <Link href={`/post/${post.parent.id}`} className="block px-4 py-2 text-xs text-muted hover:bg-secondary/40 transition-colors border-b border-app">
-          @{post.parent.author.username} への返信を表示
-        </Link>
+      {post.ancestors?.length > 0 && (
+        <section className="ancestor-thread-list" aria-label="返信元スレッド">
+          {post.ancestors.map((a: any) => (
+            <div key={a.id} className="ancestor-thread-item">
+              <PostCard post={a} />
+            </div>
+          ))}
+        </section>
       )}
 
-      <PostCard post={post} onDelete={() => router.push("/home")} linkToThread={false} />
+      <PostCard post={post} onDelete={() => router.push("/home")} linkToThread={false} size="large" />
 
       <div className="border-b border-app p-4">
         <MentionInput

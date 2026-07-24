@@ -103,6 +103,32 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   });
   if (!canView) return NextResponse.json({ error: "鍵アカウントの投稿です" }, { status: 403 });
 
+  // 祖先スレッド(この投稿が返信している元投稿を、遡れるところまで遡って取得)
+  // タイムライン上で「何に対する返信か」がひと目で分かるよう、本文付きで返す。
+  const ancestors: any[] = [];
+  {
+    let cursorParentId: string | null | undefined = post.parentId;
+    let guard = 0;
+    while (cursorParentId && guard < MAX_DEPTH) {
+      const anc = await prisma.post.findUnique({
+        where: { id: cursorParentId },
+        include: replyInclude,
+      });
+      if (!anc) break;
+      const canViewAnc = canViewPrivateContent({
+        meId,
+        isAdmin,
+        authorId: anc.authorId,
+        authorPrivate: anc.author?.isPrivate,
+        allowedAuthorIds,
+      });
+      if (!canViewAnc) break;
+      ancestors.unshift(anc);
+      cursorParentId = anc.parentId;
+      guard += 1;
+    }
+  }
+
   const allReplies: any[] = [];
   let parentIds = [params.id];
   for (let depth = 0; depth < MAX_DEPTH && parentIds.length > 0; depth += 1) {
@@ -150,7 +176,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
     return { ...shape(r), ...extra };
   });
 
-  return NextResponse.json({ ...shape(post), replies: shapedReplies });
+  return NextResponse.json({ ...shape(post), ancestors: ancestors.map(shape), replies: shapedReplies });
 }
 
 export async function DELETE(_: Request, { params }: { params: { id: string } }) {
