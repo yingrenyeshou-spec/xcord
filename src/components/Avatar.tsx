@@ -16,6 +16,7 @@ export default function Avatar({
   size = 36,
   className = "",
   decoration = null,
+  roleColor = null,
 }: {
   src?: string | null;
   name?: string | null;
@@ -23,6 +24,9 @@ export default function Avatar({
   className?: string;
   // Nitro風のアバターデコレーション(プリセットID)。未指定/nullなら従来通り装飾なし
   decoration?: string | null;
+  // Aurora Design System: Ambient Role Tint。ロールカラー(CSS色文字列)を
+  // アバター周辺にごく薄く滲ませる。未指定なら従来通り何も描画されない。
+  roleColor?: string | null;
 }) {
   const core = (
     <div
@@ -37,7 +41,23 @@ export default function Avatar({
     </div>
   );
 
-  if (!decoration) return core;
+  const tint = roleColor ? (
+    <span
+      aria-hidden
+      className="msg-role-tint absolute inset-[-6px] rounded-full pointer-events-none"
+      style={{ ["--role-color" as any]: roleColor }}
+    />
+  ) : null;
+
+  if (!decoration) {
+    if (!tint) return core;
+    return (
+      <div className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
+        {tint}
+        {core}
+      </div>
+    );
+  }
 
   const badgeSize = Math.max(13, Math.round(size * 0.34));
 

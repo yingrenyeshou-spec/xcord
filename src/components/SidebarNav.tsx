@@ -9,6 +9,7 @@ import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
 import { LogoMark } from "./Logo";
 import { cacheCurrentSessionToken } from "@/lib/savedAccounts";
+import { getUiModeSpec } from "@/lib/uiModeSpec";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -30,10 +31,11 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const inServer = pathname?.startsWith("/servers/");
   if (inServer) return null;
 
-  const isX = uiMode === "x";
+  const spec = getUiModeSpec(uiMode);
+  const isX = !spec.sidebarWide;
   // 「サーバーモード」= Discordのホーム画面寄り。タイムライン系(ホーム/話題を検索/ブックマーク)を
   // ナビから外し、DM・フレンド・通知・プロフィールだけを残した「セカンダリカラム」らしい見た目にする
-  const isDiscord = uiMode === "discord";
+  const isDiscord = spec.hideTimelineNav;
   const profileHref = `/profile/${me?.username || session?.user?.name || ""}`;
   const serverHref = servers?.[0]?.id ? `/servers/${servers[0].id}` : "/servers/discover";
 
@@ -106,7 +108,7 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
       className={`relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-sm transition-all press-scale nav-item
       ${active ? "bg-tertiary text-primary shadow-[0_10px_28px_rgba(0,0,0,.18)]" : "text-muted hover:bg-tertiary hover:text-primary hover:translate-x-0.5"}`}
     >
-      {active && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-full accent-bg animate-scale-in" />}
+      {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full accent-bg animate-scale-in" />}
       {icon}
       <span className={`flex-1 ${compact ? "hidden xl:inline" : ""}`}>{label}</span>
       {badge > 0 && <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full animate-scale-in">{badge > 99 ? "99+" : badge}</span>}

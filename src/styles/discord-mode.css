@@ -42,6 +42,33 @@
   padding: 2px var(--msg-gutter-x) 2px var(--msg-content-offset);
   min-height: var(--msg-header-line);
   transition: background-color 0.06s ease-out;
+  /* Aurora Design System: 新着メッセージがフワッと浮かび上がる
+     spring easing (質量を感じるマイクロフィジックス演出) */
+  animation: msg-arrive var(--p-dur-slow, 400ms) var(--p-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+@keyframes msg-arrive {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- Ambient Role Tint (Aurora Design System) ----------
+   ロールカラーを「名前色」だけでなく「空間色」として、アバター周辺に
+   ごく薄く滲ませる。--role-color 未指定(= transparent)の場合は完全に
+   無効化されるため、呼び出し側が対応するまで既存表示に一切影響しない。
+*/
+.msg-role-tint {
+  position: relative;
+}
+.msg-role-tint::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 999px;
+  background: var(--role-color, transparent);
+  opacity: 0.18;
+  filter: blur(6px);
+  pointer-events: none;
+  z-index: 0;
 }
 .discord-msg-row:not(.is-continuation) {
   padding-top: var(--msg-block-gap);

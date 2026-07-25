@@ -17,6 +17,8 @@ export type DiscordMessageRowProps = {
       name: string;
       avatarUrl?: string | null;
       badgeNode?: ReactNode;
+      /** Aurora Design System: Ambient Role Tint 用のロールカラー(CSS色文字列)。未指定なら従来通り */
+      roleColor?: string | null;
     };
     content: ReactNode; // 既存の MentionText などをそのまま渡す
     createdAt: string | number | Date;
@@ -102,6 +104,7 @@ export default function DiscordMessageRow({
             name={message.author.name}
             src={message.author.avatarUrl || undefined}
             size={40}
+            roleColor={message.author.roleColor || undefined}
           />
         )}
       </div>

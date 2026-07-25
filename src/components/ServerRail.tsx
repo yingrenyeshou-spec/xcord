@@ -4,10 +4,12 @@ import useSWR from "swr";
 import { usePathname } from "next/navigation";
 import { Home, Plus, Mail, Bell, Settings, Compass } from "lucide-react";
 import { useState } from "react";
+import { getUiModeSpec } from "@/lib/uiModeSpec";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
+  const spec = getUiModeSpec(uiMode);
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
   // read-states からサーバーごとの未読/メンション件数を取得(DIscord式の赤丸数字)
   const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
@@ -42,7 +44,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   // Discord 風に「サーバー一覧 + チャンネル一覧」を同時に見せる。
   const inChannelDetail = !!pathname?.match(/^\/servers\/[^/]+\/channels\//);
 
-  if (uiMode === "x" && !inServer) return null;
+  if (!spec.showServerRailAlways && !inServer) return null;
 
   return (
     <aside className={`server-rail relative z-[45] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>

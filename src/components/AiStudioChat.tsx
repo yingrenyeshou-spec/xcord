@@ -1061,13 +1061,15 @@ export default function AiStudioChat() {
                 </option>
               ))}
             </select>
-            <span className="text-xs text-muted hidden sm:inline">
-              {imageMode
-                ? "画像生成モード(Pollinations AI)"
-                : isCodingModel
-                ? "必要に応じてWeb検索・URL取得・計算・Xcord内検索を自動で使用"
-                : MODEL_OPTIONS.find((m) => m.id === current.model)?.hint}
-            </span>
+            {messages.length === 0 && (
+              <span className="text-xs text-muted hidden sm:inline">
+                {imageMode
+                  ? "画像生成モード(Pollinations AI)"
+                  : isCodingModel
+                  ? "必要に応じてWeb検索・URL取得・計算・Xcord内検索を自動で使用"
+                  : MODEL_OPTIONS.find((m) => m.id === current.model)?.hint}
+              </span>
+            )}
             {isCodingModel && !imageMode && (
               <span
                 title="ツールを必要に応じて自動で使用します"
@@ -1088,7 +1090,7 @@ export default function AiStudioChat() {
               <Trash2 size={13} /> クリア
             </button>
           </div>
-          {isCodingModel && !imageMode && (
+          {isCodingModel && !imageMode && messages.length === 0 && (
             <div className="text-xs text-muted flex flex-wrap items-center gap-1">
               <Search size={11} className="shrink-0" /> Web検索
               <Globe size={11} className="shrink-0 ml-1.5" /> URL取得

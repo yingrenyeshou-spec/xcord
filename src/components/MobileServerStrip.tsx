@@ -8,10 +8,12 @@ import { usePathname } from "next/navigation";
 import useSWR from "swr";
 import { useState } from "react";
 import { Plus, Compass, Settings, Sparkles } from "lucide-react";
+import { getUiModeSpec } from "@/lib/uiModeSpec";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: string }) {
+  const spec = getUiModeSpec(uiMode);
   const pathname = usePathname();
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
   const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
@@ -20,7 +22,7 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
   const [isPublic, setIsPublic] = useState(true);
 
   // Xモードでは意図的にDiscord要素(サーバー)を隠す設計を尊重し、ここでは出さない
-  if (uiMode === "x") return null;
+  if (!spec.showMobileServerStrip) return null;
   // サーバー詳細/チャンネル画面では縦のServerRailが主役になるため重複表示しない。
   // DM個別チャット・グループチャットもフルスクリーン表示が優先のため同様に隠す。
   const isFullScreenChat =

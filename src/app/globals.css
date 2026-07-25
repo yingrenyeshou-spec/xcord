@@ -62,6 +62,38 @@
   --suggest-row-gap: 8px;
   --suggest-line-height: 1.25;
   --suggest-max-height: 320px;
+
+  /* ---------------------------------------------------------
+     Aurora Design System 由来のプリミティブ層 (--p-*)
+     テーマ非依存の生の値。既存の --bg-* 等とは名前空間を分離し、
+     既存コンポーネントの見た目に影響を与えずに追加。
+     -------------------------------------------------------- */
+  --p-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --p-ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
+  --p-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --p-dur-fast: 160ms;
+  --p-dur-base: 240ms;
+  --p-dur-slow: 400ms;
+
+  /* Aurora 環境光背景 — テーマごとに色相を持たせるためのトークン化
+     (旧: body に直書きされていた紫/金の固定色を変数化) */
+  --aurora-1: 124, 137, 255; /* accent 相当 */
+  --aurora-2: 199, 169, 107; /* gold 相当 */
+  --aurora-3: 88, 101, 242;  /* blurple 相当 */
+  --aurora-opacity-1: 0.18;
+  --aurora-opacity-2: 0.14;
+  --aurora-opacity-3: 0.10;
+
+  /* Ambient Role Tint 用 (未指定時は無色 = 見た目に影響なし) */
+  --role-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --p-dur-fast: 0ms;
+    --p-dur-base: 0ms;
+    --p-dur-slow: 0ms;
+  }
 }
 
 /* モバイル: 基準線を一段コンパクトに (ただし比率は保つ) */
@@ -86,10 +118,11 @@ body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", var(--font-jp), var(--font-app), "Noto Sans JP", "gg sans", Helvetica, Arial, sans-serif;
   background:
-    radial-gradient(circle at 16% 12%, rgba(124,137,255,.18), transparent 26%),
-    radial-gradient(circle at 84% 10%, rgba(199,169,107,.14), transparent 20%),
-    radial-gradient(circle at 50% 100%, rgba(88,101,242,.10), transparent 28%),
-    linear-gradient(180deg, #0f131b 0%, var(--bg-primary) 48%, #090b10 100%);
+    radial-gradient(circle at 16% 12%, rgba(var(--aurora-1), var(--aurora-opacity-1)), transparent 26%),
+    radial-gradient(circle at 84% 10%, rgba(var(--aurora-2), var(--aurora-opacity-2)), transparent 20%),
+    radial-gradient(circle at 50% 100%, rgba(var(--aurora-3), var(--aurora-opacity-3)), transparent 28%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-primary) 92%, black) 0%, var(--bg-primary) 48%, color-mix(in srgb, var(--bg-primary) 96%, black) 100%);
+  transition: background-color var(--p-dur-base, 240ms) var(--p-ease-standard, ease);
   color: var(--text-primary);
   height: 100%;
   min-height: 100dvh;
@@ -100,48 +133,180 @@ body {
 * { box-sizing: border-box; }
 a { color: inherit; text-decoration: none; }
 
+/* ---------------------------------------------------------------
+   テーマスキン (Aurora Design System 方式)
+   「どのテーマも同じセマンティック変数の全集合を必ず上書きする」契約。
+   従来は各テーマが --bg-*/--text-*/--accent 等の一部しか上書きせず、
+   --panel-border(枠線が消える)・--surface-glass(暗色ガラスが白背景に
+   残る)・--action-*(投稿カードの配色が浮く)が dark 値のまま残留して
+   破綻していたため、47個の :root 変数のうち色に関わる全変数を
+   テーマごとに明示的に再定義する。
+   --------------------------------------------------------------- */
+
 /* テーマ: light */
 html.light {
   --bg-primary: #FFFFFF;
   --bg-secondary: #F2F3F5;
   --bg-tertiary: #E3E5E8;
+  --bg-floating: #FFFFFF;
+  --surface-glass: rgba(255, 255, 255, 0.86);
+  --panel-border: rgba(6, 6, 7, 0.10);
+  --panel-strong: rgba(6, 6, 7, 0.18);
   --text-primary: #060607;
   --text-muted: #4E5058;
+  --accent: #5865F2;
+  --accent-soft: rgba(88, 101, 242, 0.12);
+  --accent-gold: #8f7332;
+  --discord-blurple: #5865F2;
+  --discord-green: #1C8A46;
+  --discord-red: #D3323A;
+  --discord-yellow: #B8770F;
+  --action-reply: #3b7dd8;
+  --action-reply-bg: rgba(59, 125, 216, 0.10);
+  --action-repost: #1f9d57;
+  --action-repost-bg: rgba(31, 157, 87, 0.10);
+  --action-like: #d63054;
+  --action-like-bg: rgba(214, 48, 84, 0.10);
+  --action-share: #3b7dd8;
+  --action-share-bg: rgba(59, 125, 216, 0.10);
+  --aurora-1: 88, 101, 242;
+  --aurora-2: 143, 115, 50;
+  --aurora-3: 59, 125, 216;
+  --aurora-opacity-1: 0.08;
+  --aurora-opacity-2: 0.06;
+  --aurora-opacity-3: 0.05;
 }
 /* テーマ: midnight */
 html.midnight {
   --bg-primary: #000000;
   --bg-secondary: #0A0A0A;
   --bg-tertiary: #141414;
+  --bg-floating: #050505;
+  --surface-glass: rgba(10, 10, 10, 0.82);
+  --panel-border: rgba(255, 255, 255, 0.08);
+  --panel-strong: rgba(255, 255, 255, 0.15);
   --text-primary: #FFFFFF;
   --text-muted: #7A7A7A;
+  --accent: #7c89ff;
+  --accent-soft: rgba(124, 137, 255, 0.16);
+  --accent-gold: #c7a96b;
+  --discord-blurple: #7c89ff;
+  --discord-green: #23A55A;
+  --discord-red: #F23F42;
+  --discord-yellow: #F0B232;
+  --action-reply: #60a5fa;
+  --action-reply-bg: rgba(96, 165, 250, 0.10);
+  --action-repost: #4ade80;
+  --action-repost-bg: rgba(74, 222, 128, 0.10);
+  --action-like: #f43f5e;
+  --action-like-bg: rgba(244, 63, 94, 0.10);
+  --action-share: #60a5fa;
+  --action-share-bg: rgba(96, 165, 250, 0.10);
+  --aurora-1: 124, 137, 255;
+  --aurora-2: 199, 169, 107;
+  --aurora-3: 88, 101, 242;
+  --aurora-opacity-1: 0.16;
+  --aurora-opacity-2: 0.12;
+  --aurora-opacity-3: 0.08;
 }
 /* テーマ: ocean */
 html.ocean {
   --bg-primary: #0F1B2D;
   --bg-secondary: #142238;
   --bg-tertiary: #0A1220;
+  --bg-floating: #0B1524;
+  --surface-glass: rgba(15, 27, 45, 0.80);
+  --panel-border: rgba(224, 234, 255, 0.10);
+  --panel-strong: rgba(224, 234, 255, 0.18);
   --text-primary: #E0EAFF;
   --text-muted: #7A90B8;
   --accent: #00B0FF;
+  --accent-soft: rgba(0, 176, 255, 0.16);
+  --accent-gold: #c7a96b;
+  --discord-blurple: #00B0FF;
+  --discord-green: #23A55A;
+  --discord-red: #F23F42;
+  --discord-yellow: #F0B232;
+  --action-reply: #38bdf8;
+  --action-reply-bg: rgba(56, 189, 248, 0.10);
+  --action-repost: #4ade80;
+  --action-repost-bg: rgba(74, 222, 128, 0.10);
+  --action-like: #f43f5e;
+  --action-like-bg: rgba(244, 63, 94, 0.10);
+  --action-share: #38bdf8;
+  --action-share-bg: rgba(56, 189, 248, 0.10);
+  --aurora-1: 0, 176, 255;
+  --aurora-2: 199, 169, 107;
+  --aurora-3: 56, 189, 248;
+  --aurora-opacity-1: 0.16;
+  --aurora-opacity-2: 0.10;
+  --aurora-opacity-3: 0.08;
 }
 /* テーマ: forest */
 html.forest {
   --bg-primary: #1A2820;
   --bg-secondary: #223228;
   --bg-tertiary: #0F1A13;
+  --bg-floating: #16241C;
+  --surface-glass: rgba(24, 40, 32, 0.80);
+  --panel-border: rgba(228, 240, 232, 0.09);
+  --panel-strong: rgba(228, 240, 232, 0.16);
   --text-primary: #E4F0E8;
   --text-muted: #7FA090;
   --accent: #4CAF50;
+  --accent-soft: rgba(76, 175, 80, 0.16);
+  --accent-gold: #d1b878;
+  --discord-blurple: #4CAF50;
+  --discord-green: #23A55A;
+  --discord-red: #F23F42;
+  --discord-yellow: #F0B232;
+  --action-reply: #4fd18a;
+  --action-reply-bg: rgba(79, 209, 138, 0.10);
+  --action-repost: #d1b878;
+  --action-repost-bg: rgba(209, 184, 120, 0.10);
+  --action-like: #ff7a8a;
+  --action-like-bg: rgba(255, 122, 138, 0.10);
+  --action-share: #78c8d1;
+  --action-share-bg: rgba(120, 200, 209, 0.10);
+  --aurora-1: 76, 175, 80;
+  --aurora-2: 209, 184, 120;
+  --aurora-3: 120, 200, 209;
+  --aurora-opacity-1: 0.14;
+  --aurora-opacity-2: 0.10;
+  --aurora-opacity-3: 0.07;
 }
 /* テーマ: rose */
 html.rose {
   --bg-primary: #2D1B24;
   --bg-secondary: #38222E;
   --bg-tertiary: #1F1218;
+  --bg-floating: #271620;
+  --surface-glass: rgba(38, 24, 32, 0.80);
+  --panel-border: rgba(255, 220, 235, 0.10);
+  --panel-strong: rgba(255, 220, 235, 0.18);
   --text-primary: #FFE4EE;
   --text-muted: #B88090;
   --accent: #E91E63;
+  --accent-soft: rgba(233, 30, 99, 0.16);
+  --accent-gold: #d19b78;
+  --discord-blurple: #E91E63;
+  --discord-green: #23A55A;
+  --discord-red: #F23F42;
+  --discord-yellow: #F0B232;
+  --action-reply: #ff7aa8;
+  --action-reply-bg: rgba(255, 122, 168, 0.10);
+  --action-repost: #d19b78;
+  --action-repost-bg: rgba(209, 155, 120, 0.10);
+  --action-like: #ff5470;
+  --action-like-bg: rgba(255, 84, 112, 0.10);
+  --action-share: #b878d1;
+  --action-share-bg: rgba(184, 120, 209, 0.10);
+  --aurora-1: 233, 30, 99;
+  --aurora-2: 209, 155, 120;
+  --aurora-3: 184, 120, 209;
+  --aurora-opacity-1: 0.14;
+  --aurora-opacity-2: 0.10;
+  --aurora-opacity-3: 0.07;
 }
 
 ::-webkit-scrollbar { width: 8px; height: 8px; }
