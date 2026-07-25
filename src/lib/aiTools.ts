@@ -130,6 +130,20 @@ export const AGENT_TOOLS: ToolDef[] = [
   {
     type: "function",
     function: {
+      name: "xcord_trending",
+      description:
+        "直近48時間のXcord全体の投稿からエンゲージメント(いいね・リポスト・返信)上位の投稿と、頻出ワードを集計して返す。閲覧権限のある投稿のみ対象。" +
+        "「今何が話題?」「トレンドは?」「サイトの雰囲気どう?」のように、特定のキーワードやユーザーを指定せずサイト全体の傾向を聞かれたときに使う。" +
+        "特定の話題・ユーザーが分かっている場合は xcord_search_posts / xcord_user_posts を優先する。",
+      parameters: {
+        type: "object",
+        properties: {},
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "delegate_subtask",
       description:
         "大きな依頼(複数ファイルのアプリ制作、複数観点の調べ物など)のうち、独立して切り出せる一部分を別のAIに任せて分担したいときに使う。" +
@@ -651,6 +665,135 @@ async function toolXcordUserPosts(username: string, ctx: ToolContext): Promise<s
   );
 }
 
+// ---- xcord_trending: サイト全体の「今何が話題か」向け。直近48hをエンゲージメントで並べ替え、
+// 頻出ワードも簡易集計して返す(専用の集計テーブルは無いのでpost.contentから素朴に数える)。
+//
+// チャンネル返信・投稿返信のたびに毎回呼ばれるようになったため、素の実装のまま(毎回150件の
+// フルスキャン+単語頻度計算)だと呼び出し頻度に比例してDB負荷・CPU負荷が増えてしまう。
+// このアプリはRenderの単一Webサービス(カスタムNodeサーバー、常駐プロセス)としてデプロイされ、
+// インスタンスが1つで動く前提なので、プロセス内メモリキャッシュで十分機能する
+// (複数インスタンスに水平スケールする場合は、この場当たり的なin-memoryキャッシュではなく
+//  Redis等の共有キャッシュに置き換えること)。
+// 重い部分(DB取得)だけをキャッシュし、閲覧権限フィルタ・スコアリングはユーザーごとに
+// 変わりうるので毎回軽量に計算し直す。
+const TRENDING_STOPWORDS = new Set([
+  "こと", "これ", "それ", "あれ", "ため", "よう", "そう", "って", "けど", "でも", "から", "そして",
+  "また", "です", "ます", "する", "した", "して", "いる", "ある", "ない", "この", "その", "あの",
+  "the", "and", "for", "this", "that", "with", "you", "are", "was",
+]);
+
+const TRENDING_CACHE_TTL_MS = 5 * 60 * 1000; // 5分。トレンドは多少古くても実用上問題ないため
+
+type TrendingCandidate = {
+  id: string;
+  content: string;
+  authorId: string;
+  visibility: string;
+  createdAt: Date;
+  author: { username: string; displayName: string; isPrivate: boolean };
+  _count: { likes: number; reposts: number; replies: number };
+};
+
+let trendingCache: { data: TrendingCandidate[]; expiresAt: number } | null = null;
+let trendingCacheInflight: Promise<TrendingCandidate[]> | null = null;
+
+async function getTrendingCandidates(): Promise<TrendingCandidate[]> {
+  const now = Date.now();
+  if (trendingCache && trendingCache.expiresAt > now) return trendingCache.data;
+  // 複数リクエストが同時にキャッシュ切れを踏んでも、DB取得は1回だけにする
+  if (trendingCacheInflight) return trendingCacheInflight;
+
+  trendingCacheInflight = (async () => {
+    const since = new Date(now - 48 * 60 * 60 * 1000);
+    const rows = await prisma.post.findMany({
+      where: { parentId: null, createdAt: { gte: since } },
+      orderBy: { createdAt: "desc" },
+      take: 150,
+      select: {
+        id: true,
+        content: true,
+        authorId: true,
+        visibility: true,
+        createdAt: true,
+        author: { select: { username: true, displayName: true, isPrivate: true } },
+        _count: { select: { likes: true, reposts: true, replies: true } },
+      },
+    });
+    trendingCache = { data: rows, expiresAt: Date.now() + TRENDING_CACHE_TTL_MS };
+    return rows;
+  })();
+
+  try {
+    return await trendingCacheInflight;
+  } finally {
+    trendingCacheInflight = null;
+  }
+}
+
+function extractTrendingWords(contents: string[]): string[] {
+  const freq = new Map<string, number>();
+  for (const content of contents) {
+    const words = content
+      .replace(/https?:\/\/\S+/g, " ")
+      .split(/[\s\u3000、。！？!?,.:;()「」『』\[\]【】#@・~〜]+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 2 && !TRENDING_STOPWORDS.has(w.toLowerCase()));
+    for (const w of words) freq.set(w, (freq.get(w) || 0) + 1);
+  }
+  return [...freq.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([w, c]) => `${w}(${c}回)`);
+}
+
+export async function toolXcordTrending(ctx: ToolContext): Promise<string> {
+  const candidates = await getTrendingCandidates();
+
+  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    getFollowingIds(ctx.userId),
+    getCloseFriendOwnerIds(ctx.userId),
+  ]);
+
+  const visible = candidates.filter((p) => {
+    if (p.author.isPrivate && !ctx.isAdmin && p.authorId !== ctx.userId && !followingIds.has(p.authorId)) return false;
+    return (
+      ctx.isAdmin ||
+      canViewPost({
+        meId: ctx.userId,
+        isAdmin: !!ctx.isAdmin,
+        authorId: p.authorId,
+        visibility: p.visibility,
+        followingIds,
+        closeFriendOwnerIds,
+      })
+    );
+  });
+
+  if (visible.length === 0) return "直近48時間で閲覧できる投稿が見つかりませんでした。";
+
+  const scored = visible
+    .map((p) => ({ p, score: p._count.likes + p._count.reposts * 2 + p._count.replies * 1.5 }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12);
+
+  const topWords = extractTrendingWords(visible.map((p) => p.content));
+
+  const postLines = scored
+    .map(
+      (s, i) =>
+        `[${i + 1}] @${s.p.author.username} (/post/${s.p.id}) (スコア${Math.round(s.score * 10) / 10}: いいね${s.p._count.likes}・リポスト${s.p._count.reposts}・返信${s.p._count.replies}): ${s.p.content.slice(0, 300)}`
+    )
+    .join("\n");
+
+  return [
+    `直近48時間・閲覧可能な投稿${visible.length}件を集計(スコア = いいね + リポスト×2 + 返信×1.5、最大5分キャッシュ):`,
+    `頻出ワード: ${topWords.length ? topWords.join(", ") : "(目立った偏りなし)"}`,
+    `エンゲージメント上位の投稿:`,
+    postLines,
+  ].join("\n");
+}
+
 // ---- delegate_subtask: 独立したサブタスクを別のモデル呼び出しに丸ごと任せる(複数AIでの分担) ----
 const DELEGATE_SYSTEM_PROMPT =
   "あなたは、別のAIから作業の一部を任されたサブタスク担当のAIです。渡された指示の内容にだけ集中して取り組んでください。" +
@@ -714,6 +857,8 @@ export async function executeTool(name: string, argsJson: string, ctx: ToolConte
         return await toolXcordRecentPosts(ctx);
       case "xcord_user_posts":
         return await toolXcordUserPosts(args.username, ctx);
+      case "xcord_trending":
+        return await toolXcordTrending(ctx);
       case "update_task_list":
         return await toolUpdateTaskList(args.checklist, ctx);
       case "delegate_subtask":

@@ -1,6 +1,7 @@
 import { prisma } from "./prisma";
 import { callGeminiParts, callGroqTranscription, safeAiCall } from "./ai";
 import { extractMentions } from "./mentions";
+import { toolXcordTrending } from "./aiTools";
 
 const URL_RE = /https?:\/\/[^\s<>"']+/gi;
 const MAX_URLS = 2;
@@ -184,11 +185,24 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
       ])
     : [null, null];
 
+  // 「なんとなく活発そう」ではなく具体的な数字で言えるように、直近の投稿間隔から
+  // ざっくりの投稿頻度を出す(取得件数が少ない軽量パスでは参考程度に留まる)。
+  let activityNote = "(参考データ不足)";
+  if (user.posts.length >= 2) {
+    const newest = user.posts[0].createdAt.getTime();
+    const oldest = user.posts[user.posts.length - 1].createdAt.getTime();
+    const spanDays = Math.max((newest - oldest) / 86_400_000, 0.05);
+    const perDay = user.posts.length / spanDays;
+    const pace = perDay >= 1 ? `1日あたり約${perDay.toFixed(1)}件` : `約${(1 / perDay).toFixed(1)}日に1件`;
+    activityNote = `直近${user.posts.length}件は約${spanDays.toFixed(1)}日間に分散(${pace}ペース)`;
+  }
+
   return [
     `- ${user.displayName} (@${user.username})`,
     `  uid: ${user.id}`,
     `  bio: ${truncate(user.bio || "", 220) || "(なし)"}`,
     `  counts: 投稿${user._count.posts} / フォロー${user._count.following} / フォロワー${user._count.followers}`,
+    `  activity: ${activityNote}`,
     `  avatar: ${user.avatarUrl || "(なし)"}${avatarDescription ? `\n    見た目: ${avatarDescription}` : ""}`,
     `  banner: ${user.bannerUrl || "(なし)"}${bannerDescription ? `\n    見た目: ${bannerDescription}` : ""}`,
     `  avatarDecoration: ${user.avatarDecoration || "(なし)"}`,
@@ -201,15 +215,27 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
 
 export async function buildAiStudioSelfContext(userId: string, userMessages: string[]): Promise<string> {
   const shouldAnalyze = userMessages.some((t) => shouldFullAnalyze(t) || /覚えて|remember|プロフィール/i.test(t));
-  if (!shouldAnalyze) return "";
 
-  const summary = await buildUserProfileSummary(userId, true);
-  if (!summary) return "";
+  if (shouldAnalyze) {
+    const summary = await buildUserProfileSummary(userId, true);
+    if (!summary) return "";
+
+    return [
+      "現在ログイン中ユーザーの自己分析用コンテキスト:",
+      summary,
+      "重要: 人物像を語るときは、アイコンや背景の見た目だけで決めず、最近の投稿・bio・AIメモを優先して論理的に統合すること。見た目は補助材料に留める。",
+    ].join("\n\n");
+  }
+
+  // 「どんな人間?」系の明示トリガーが無くても、設定画面に登録された補足メモがあれば
+  // 投稿・アイコン解析などの重い処理はせず、メモ本文だけ軽量に前提情報として渡す。
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { aiPersonaNotes: true } });
+  const memo = truncate(user?.aiPersonaNotes || "", 400);
+  if (!memo) return "";
 
   return [
-    "現在ログイン中ユーザーの自己分析用コンテキスト:",
-    summary,
-    "重要: 人物像を語るときは、アイコンや背景の見た目だけで決めず、最近の投稿・bio・AIメモを優先して論理的に統合すること。見た目は補助材料に留める。",
+    "現在ログイン中ユーザーが事前に登録した自己紹介メモ(参考程度に。無理にこの話題を持ち出さないこと):",
+    memo,
   ].join("\n\n");
 }
 
@@ -290,10 +316,13 @@ export async function buildAiChannelExtraContext(params: {
     })).map((u) => u.id)),
   ].filter(Boolean) as string[]).slice(0, MAX_PROFILE_LOOKUPS);
 
-  const [profileBlocks, urlBlocks, imageBlocks] = await Promise.all([
+  const [profileBlocks, urlBlocks, imageBlocks, trendingBlock] = await Promise.all([
     Promise.all(relatedUserIds.map((id) => buildUserProfileSummary(id, fullAnalyze))).then((items) => items.filter(Boolean) as string[]),
     Promise.all(extractUrls(`${current.content}\n${current.replyTo?.content || ""}`).slice(0, MAX_URLS).map(fetchUrlContext)),
     Promise.all(unique([...(current.images || []), ...((current.replyTo?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeMediaUrl)),
+    // 「話題は?」等の明示的な言い方をされた時だけでなく、AI自身が必要と判断した時・雑談の流れで
+    // 触れたくなった時にいつでも参照できるよう、キーワードに関係なく毎回軽量に取得しておく。
+    safeAiCall("channelTrendingSummary", () => toolXcordTrending({ userId: params.requesterUserId, isAdmin: false })),
   ]);
 
   return [
@@ -306,6 +335,7 @@ export async function buildAiChannelExtraContext(params: {
     profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
     urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
     imageBlocks.filter(Boolean).length ? `関連画像/音声の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
+    trendingBlock ? `サイト全体のトレンド(参考情報。聞かれた時・話の流れで自然な時だけ使う。無理に毎回触れない):\n${trendingBlock}` : "",
   ].filter(Boolean).join("\n\n");
 }
 
@@ -394,7 +424,7 @@ export async function buildAiPostExtraContext(params: {
     })).map((u) => u.id)),
   ].filter(Boolean) as string[]).slice(0, MAX_PROFILE_LOOKUPS);
 
-  const [profileBlocks, urlBlocks, imageBlocks] = await Promise.all([
+  const [profileBlocks, urlBlocks, imageBlocks, trendingBlock] = await Promise.all([
     Promise.all(relatedUserIds.map((id) => buildUserProfileSummary(id, fullAnalyze))).then((items) => items.filter(Boolean) as string[]),
     Promise.all(
       extractUrls(`${current.content}\n${current.parent?.content || ""}\n${current.quotePost?.content || ""}`)
@@ -410,6 +440,7 @@ export async function buildAiPostExtraContext(params: {
         .slice(0, MAX_IMAGE_DESCRIPTIONS)
         .map(describeMediaUrl)
     ),
+    safeAiCall("postTrendingSummary", () => toolXcordTrending({ userId: params.requesterUserId || undefined, isAdmin: false })),
   ]);
 
   const participantLines = unique(chain.map((p) => `${p.author.displayName} (@${p.author.username}) uid=${p.authorId}`));
@@ -426,5 +457,6 @@ export async function buildAiPostExtraContext(params: {
     profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
     urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
     imageBlocks.filter(Boolean).length ? `関連画像/音声の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
+    trendingBlock ? `サイト全体のトレンド(参考情報。聞かれた時・話の流れで自然な時だけ使う。無理に毎回触れない):\n${trendingBlock}` : "",
   ].filter(Boolean).join("\n\n");
 }
