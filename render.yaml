@@ -5,7 +5,7 @@ services:
     name: socialhub-web
     env: node
     plan: free
-    buildCommand: npm ci && npm run build && npx prisma migrate deploy && node prisma/seed.js
+    buildCommand: npm ci && npx prisma generate && npx prisma migrate deploy && npm run build && node prisma/seed.js
     startCommand: npm run start
     envVars:
       - key: DATABASE_URL
