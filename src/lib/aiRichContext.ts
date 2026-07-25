@@ -6,6 +6,8 @@ const URL_RE = /https?:\/\/[^\s<>"']+/gi;
 const MAX_URLS = 2;
 const MAX_IMAGE_DESCRIPTIONS = 2;
 const MAX_PROFILE_LOOKUPS = 3;
+const MAX_PROFILE_POSTS_LIGHT = 4;
+const MAX_PROFILE_POSTS_FULL = 20;
 
 function unique<T>(items: T[]): T[] {
   return Array.from(new Set(items));
@@ -159,9 +161,11 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
       isVerified: true,
       isAdmin: true,
       isPrivate: true,
+      aiPersonaNotes: true,
+      _count: { select: { posts: true, followers: true, following: true } },
       posts: {
         orderBy: { createdAt: "desc" },
-        take: full ? 12 : 3,
+        take: full ? MAX_PROFILE_POSTS_FULL : MAX_PROFILE_POSTS_LIGHT,
         select: { id: true, content: true, createdAt: true, images: true, visibility: true },
       },
     },
@@ -184,18 +188,34 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
     `- ${user.displayName} (@${user.username})`,
     `  uid: ${user.id}`,
     `  bio: ${truncate(user.bio || "", 220) || "(なし)"}`,
+    `  counts: 投稿${user._count.posts} / フォロー${user._count.following} / フォロワー${user._count.followers}`,
     `  avatar: ${user.avatarUrl || "(なし)"}${avatarDescription ? `\n    見た目: ${avatarDescription}` : ""}`,
     `  banner: ${user.bannerUrl || "(なし)"}${bannerDescription ? `\n    見た目: ${bannerDescription}` : ""}`,
     `  avatarDecoration: ${user.avatarDecoration || "(なし)"}`,
     `  badges: ${user.badges?.length ? user.badges.join(", ") : "(なし)"}`,
     `  flags: ${[user.isPrivate ? "private" : null, user.isVerified ? "verified" : null, user.isAdmin ? "admin" : null].filter(Boolean).join(", ") || "(なし)"}`,
-    `  recentPosts: ${posts.length ? "\n    " + posts.join("\n    ") : "(なし)"}`,
+    `  aiMemo: ${truncate(user.aiPersonaNotes || "", full ? 2400 : 180) || "(なし)"}`,
+    `  recentPosts: ${posts.length ? "\n    " + posts.join("\n    ") : "(なし)"}(※この人がどんな人かを掴むための参考情報。今回のスレッド本文と話題が違う場合、この中身を自分から持ち出したり蒸し返したりしないこと)`,
   ].join("\n");
+}
+
+export async function buildAiStudioSelfContext(userId: string, promptText: string): Promise<string> {
+  const shouldAnalyze = shouldFullAnalyze(promptText) || /覚えて|remember|プロフィール/i.test(promptText);
+  if (!shouldAnalyze) return "";
+
+  const summary = await buildUserProfileSummary(userId, true);
+  if (!summary) return "";
+
+  return [
+    "現在ログイン中ユーザーの自己分析用コンテキスト:",
+    summary,
+    "重要: 人物像を語るときは、アイコンや背景の見た目だけで決めず、最近の投稿・bio・AIメモを優先して論理的に統合すること。見た目は補助材料に留める。",
+  ].join("\n\n");
 }
 
 // 「俺ってどんな人間?」のような素朴な聞き方でもプロフィール精読モードに入れるように、
 // 元々の「〜を解析して」系に加えて「どんな人間/性格/キャラ」系の質問文言も拾う。
-function shouldFullAnalyze(text: string): boolean {
+export function shouldFullAnalyze(text: string): boolean {
   return /自分を解析|私を解析|俺を解析|ぼくを解析|僕を解析|プロフ見て|プロフィール見て|analyze me|(俺|私|わたし|僕|ぼく|自分)って.{0,6}(どんな人|どういう人|何者)|俺(の)?(性格|キャラ)|私(の)?(性格|キャラ)|どんな人間|どんなやつ/i.test(text);
 }
 
