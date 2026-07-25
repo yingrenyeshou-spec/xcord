@@ -8,7 +8,7 @@
 import { prisma } from "./prisma";
 import { logger } from "./logger";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "./visibility";
-import { checkPromptInjection } from "./ai";
+import { checkPromptInjection, chatComplete } from "./ai";
 
 export interface ToolDef {
   type: "function";
@@ -124,6 +124,32 @@ export const AGENT_TOOLS: ToolDef[] = [
           },
         },
         required: ["username"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delegate_subtask",
+      description:
+        "大きな依頼(複数ファイルのアプリ制作、複数観点の調べ物など)のうち、独立して切り出せる一部分を別のAIに任せて分担したいときに使う。" +
+        "例: 「このモジュールのコードだけ書かせる」「この技術仕様だけ調べさせる」「片方の観点の分析だけやらせる」。" +
+        "任せた相手はこれまでの会話を一切見れないので、taskには必要な文脈・前提・出力形式の指定を全部含めること。" +
+        "結果はテキストで返るので、それを踏まえて自分の最終回答/コードに統合する。" +
+        "分担する意味のある独立した作業がある時だけ使い、分割の必要がない依頼では使わない。",
+      parameters: {
+        type: "object",
+        properties: {
+          task: {
+            type: "string",
+            description: "任せる作業の具体的な指示。前提・文脈・期待する出力形式まで自己完結する内容にする",
+          },
+          model: {
+            type: "string",
+            description: "speed(高速・軽い作業向け)またはquality(高精度・複雑な作業向け)のどちらか",
+          },
+        },
+        required: ["task"],
       },
     },
   },
@@ -624,6 +650,34 @@ async function toolXcordUserPosts(username: string, ctx: ToolContext): Promise<s
   );
 }
 
+// ---- delegate_subtask: 独立したサブタスクを別のモデル呼び出しに丸ごと任せる(複数AIでの分担) ----
+const DELEGATE_SYSTEM_PROMPT =
+  "あなたは、別のAIから作業の一部を任されたサブタスク担当のAIです。渡された指示の内容にだけ集中して取り組んでください。" +
+  "会話の前後関係は一切見えていないので、指示文の中に書かれている前提だけを頼りに進めてください。" +
+  "前置き・雑談・断り書きは不要で、成果物や結論をそのまま簡潔に返してください。";
+
+async function toolDelegateSubtask(task: string, model: string | undefined): Promise<string> {
+  const text = String(task || "").trim();
+  if (!text) return "委任するタスクの内容が空です";
+  const useQuality = model === "quality";
+  const modelName = useQuality ? "openai/gpt-oss-120b" : "openai/gpt-oss-20b";
+  try {
+    const result = await chatComplete(
+      "groq",
+      [
+        { role: "system", content: DELEGATE_SYSTEM_PROMPT },
+        { role: "user", content: text },
+      ],
+      1200,
+      [modelName],
+      "agent-delegate"
+    );
+    return truncate(result || "サブタスクの担当AIから応答がありませんでした");
+  } catch (err) {
+    return `サブタスクの委任に失敗しました: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 // ---- update_task_list: チェックリスト文字列を保存するだけ(実際の描画はフロント側) ----
 async function toolUpdateTaskList(checklist: string, ctx: ToolContext): Promise<string> {
   const text = String(checklist || "").trim();
@@ -661,6 +715,8 @@ export async function executeTool(name: string, argsJson: string, ctx: ToolConte
         return await toolXcordUserPosts(args.username, ctx);
       case "update_task_list":
         return await toolUpdateTaskList(args.checklist, ctx);
+      case "delegate_subtask":
+        return await toolDelegateSubtask(args.task, args.model);
       case "ask_clarifying_questions":
         // 通常はroute.ts側でツール呼び出し前にインターセプトして処理する(ここには来ない想定)
         return "この後、確認したい内容をユーザーに直接質問してください。";

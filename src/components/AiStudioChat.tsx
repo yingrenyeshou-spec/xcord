@@ -59,6 +59,7 @@ const TOOL_META: Record<string, { label: string; icon: typeof Search }> = {
   calculator: { label: "計算", icon: Calculator },
   xcord_search_posts: { label: "Xcord内検索", icon: MessageSquare },
   xcord_recent_posts: { label: "Xcordの投稿を閲覧", icon: MessageSquare },
+  delegate_subtask: { label: "別のAIに作業を分担", icon: Bot },
 };
 
 function ToolSteps({ steps }: { steps: NonNullable<StudioMessage["steps"]> }) {
