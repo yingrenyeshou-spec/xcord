@@ -101,7 +101,9 @@ const MAX_REPLY_TOKENS = 2000;
 const MAX_AGENT_STEPS = 15;
 const MAX_TOOL_RESULT_CHARS = 3500;
 const SELF_ANALYSIS_SYSTEM_PROMPT =
-  "現在ログイン中ユーザー本人についての分析依頼です。アイコンや背景の見た目だけで性格を決めつけず、最近の投稿・自己紹介・ユーザーが任意で渡したAIメモを最優先で読み、そこから論理的に人物像を統合してください。見た目は補助材料としてのみ扱ってください。";
+  "現在ログイン中ユーザー本人についての分析依頼です。アイコンや背景の見た目だけで性格を決めつけず、最近の投稿・自己紹介・ユーザーが任意で渡したAIメモを最優先で読み、そこから論理的に人物像を統合してください。見た目は補助材料としてのみ扱ってください。" +
+  "渡されているプロフィール情報(bio・recentPosts・aiMemoなど)は実データなので、それを使わずに「好きなことは何ですか」のような一般的な聞き取り質問で済ませない。" +
+  "投稿やbioが実質空でどうしても材料が足りない時だけ、確認質問ではなくその旨を正直に伝える。";
 
 interface ParsedTask {
   text: string;
@@ -283,7 +285,10 @@ export async function POST(req: Request) {
       const last = history[history.length - 1];
       history[history.length - 1] = { ...last, content: last.content + processed.context };
     }
-    selfContext = await buildAiStudioSelfContext(session.user.id, history[history.length - 1]?.content || "");
+    selfContext = await buildAiStudioSelfContext(
+      session.user.id,
+      history.filter((m) => m.role === "user").map((m) => m.content)
+    );
   } catch (err) {
     if (err instanceof Error && err.message === "RATE_LIMITED") {
       return NextResponse.json(

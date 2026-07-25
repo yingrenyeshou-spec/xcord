@@ -199,8 +199,8 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
   ].join("\n");
 }
 
-export async function buildAiStudioSelfContext(userId: string, promptText: string): Promise<string> {
-  const shouldAnalyze = shouldFullAnalyze(promptText) || /覚えて|remember|プロフィール/i.test(promptText);
+export async function buildAiStudioSelfContext(userId: string, userMessages: string[]): Promise<string> {
+  const shouldAnalyze = userMessages.some((t) => shouldFullAnalyze(t) || /覚えて|remember|プロフィール/i.test(t));
   if (!shouldAnalyze) return "";
 
   const summary = await buildUserProfileSummary(userId, true);
