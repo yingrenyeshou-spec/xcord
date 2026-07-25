@@ -103,9 +103,11 @@ model User {
   pollVotes  PollVote[]
   pinnedTags PinnedTag[]
 
-  stories    Story[]
-  storyViews StoryView[]
-  note       Note?
+  stories        Story[]
+  storyViews     StoryView[]
+  note           Note?
+  aiPersonaNotes String?
+  aiStudioSessions AiStudioSession[]
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
@@ -384,6 +386,20 @@ model AiUsageEvent {
 
   @@index([provider, createdAt])
   @@index([createdAt])
+}
+
+model AiStudioSession {
+  id             String   @id
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title          String   @default("新しい会話")
+  titleGenerated Boolean  @default(false)
+  model          String   @default("auto")
+  messages       Json
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([userId, updatedAt])
 }
 
 // サイト全体のAI設定(シングルトン。id は常に "global" 固定の1行だけを使う)。

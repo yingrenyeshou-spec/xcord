@@ -30,7 +30,7 @@ const UI_MODES = [
 
 export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
-  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts">("profile");
+  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai">("profile");
   const [msg, setMsg] = useState("");
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [switchUsername, setSwitchUsername] = useState("");
@@ -46,6 +46,7 @@ export default function SettingsPage() {
   const [theme, setTheme] = useState("dark");
   const [accentColor, setAccentColor] = useState("#5865F2");
   const [customStatus, setCustomStatus] = useState("");
+  const [aiPersonaNotes, setAiPersonaNotes] = useState("");
   const [avatarDecoration, setAvatarDecoration] = useState<string | null>(null);
   const [equippedBadges, setEquippedBadges] = useState<string[]>([]);
   const [uiMode, setUiMode] = useState("discord");
@@ -76,6 +77,7 @@ export default function SettingsPage() {
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
       setCustomStatus(me.customStatus || "");
+      setAiPersonaNotes(me.aiPersonaNotes || "");
       setAvatarDecoration(me.avatarDecoration || null);
       setEquippedBadges(me.badges || []);
       setUiMode(me.uiMode || "discord");
@@ -97,7 +99,7 @@ export default function SettingsPage() {
   }, [me]);
 
   const saveProfile = async () => {
-    const payload: any = { displayName, bio, avatarUrl, bannerUrl, customStatus, avatarDecoration, badges: equippedBadges };
+    const payload: any = { displayName, bio, avatarUrl, bannerUrl, customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
     if (username.trim() && username.trim() !== me?.username) {
       payload.username = username.trim();
       payload.currentPassword = currentPassword;
@@ -125,6 +127,26 @@ export default function SettingsPage() {
   const handleBannerFile = async (file: File) => {
     const url = await compressImage(file, 1600, 0.9, "posts");
     setBannerUrl(url);
+  };
+
+  const handleAiMemoFile = async (file: File) => {
+    const text = (await file.text()).slice(0, 12000);
+    setAiPersonaNotes((prev) => (prev ? `${prev}\n\n${text}`.slice(0, 12000) : text));
+    setMsg("AI向けデータを読み込みました");
+  };
+
+  const saveAiProfile = async () => {
+    const res = await fetch("/api/me", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ aiPersonaNotes }),
+    });
+    if (res.ok) {
+      setMsg("AI向けデータを保存しました");
+      mutate();
+    } else {
+      setMsg("AI向けデータの保存に失敗しました");
+    }
   };
 
   const toggleBadge = (id: string) => {
@@ -270,6 +292,7 @@ export default function SettingsPage() {
         <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
         <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
         <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
+        <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
         <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>ログイン中の端末</TabBtn>
         <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
         <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
@@ -466,6 +489,38 @@ export default function SettingsPage() {
             <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
           </div>
           <PostNotifySubscriptionsCard />
+        </div>
+      )}
+
+      {tab === "ai" && (
+        <div className="card space-y-4">
+          <div>
+            <div className="font-bold">AIに渡す補足データ</div>
+            <p className="text-sm text-muted mt-1">ここに書いた内容は、AI Studioや「俺ってどんな人間?」系の解析で参照されます。投稿だけでは伝わらない前提情報、性格、趣味、経歴、見てほしいメモなどを保存できます。</p>
+          </div>
+          <textarea
+            className="input min-h-[220px]"
+            value={aiPersonaNotes}
+            onChange={(e) => setAiPersonaNotes(e.target.value.slice(0, 12000))}
+            placeholder="例: 自分の趣味 / 仕事 / 価値観 / このアカウントでよく話すテーマ / AIに見てほしい補足資料の要約"
+          />
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <label className="btn-ghost border border-app inline-flex items-center gap-2 cursor-pointer">
+              <Upload size={14} /> テキストファイルを追加
+              <input
+                type="file"
+                accept=".txt,.md,.markdown,.json,.csv,.log,.yaml,.yml,.xml"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) await handleAiMemoFile(file);
+                  e.currentTarget.value = "";
+                }}
+              />
+            </label>
+            <div className="text-xs text-muted">{aiPersonaNotes.length}/12000文字</div>
+          </div>
+          <button className="btn" onClick={saveAiProfile}>AIデータを保存</button>
         </div>
       )}
 

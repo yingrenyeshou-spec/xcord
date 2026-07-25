@@ -12,6 +12,7 @@ import {
   type OpenRouterAgentMessage,
 } from "@/lib/ai";
 import { AGENT_TOOLS, executeTool } from "@/lib/aiTools";
+import { buildAiStudioSelfContext } from "@/lib/aiRichContext";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 
@@ -80,6 +81,8 @@ const MAX_MESSAGE_LENGTH = 6000;
 const MAX_REPLY_TOKENS = 2000;
 const MAX_AGENT_STEPS = 15;
 const MAX_TOOL_RESULT_CHARS = 3500;
+const SELF_ANALYSIS_SYSTEM_PROMPT =
+  "現在ログイン中ユーザー本人についての分析依頼です。アイコンや背景の見た目だけで性格を決めつけず、最近の投稿・自己紹介・ユーザーが任意で渡したAIメモを最優先で読み、そこから論理的に人物像を統合してください。見た目は補助材料としてのみ扱ってください。";
 
 interface ParsedTask {
   text: string;
@@ -253,6 +256,7 @@ export async function POST(req: Request) {
   }
 
   let attachmentNotes: AttachmentNote[] = [];
+  let selfContext = "";
   try {
     const processed = await processAttachments(body.attachments, session.user.id);
     attachmentNotes = processed.notes;
@@ -260,6 +264,7 @@ export async function POST(req: Request) {
       const last = history[history.length - 1];
       history[history.length - 1] = { ...last, content: last.content + processed.context };
     }
+    selfContext = await buildAiStudioSelfContext(session.user.id, history[history.length - 1]?.content || "");
   } catch (err) {
     if (err instanceof Error && err.message === "RATE_LIMITED") {
       return NextResponse.json(
@@ -292,7 +297,12 @@ export async function POST(req: Request) {
     }
 
     type AgentMsg = ChatMessage | { role: "tool"; content: string; tool_call_id: string; name?: string };
-    const conversation: AgentMsg[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT }, ...history];
+    const systemMessages: AgentMsg[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT }];
+    if (selfContext) {
+      systemMessages.push({ role: "system", content: SELF_ANALYSIS_SYSTEM_PROMPT });
+      systemMessages.push({ role: "system", content: selfContext });
+    }
+    const conversation: AgentMsg[] = [...systemMessages, ...history];
     const steps: { tool: string; args: Record<string, unknown>; result: string }[] = [];
     let latestChecklist: string | null = null;
 
@@ -391,7 +401,11 @@ export async function POST(req: Request) {
 
   // ここに到達するのはGemini(tool calling未対応)のみ。OpenRouter系は上のuseToolsループで処理済み。
   try {
-    const transcript = [`[system]\n${systemPrompt}`, ...history.map((m) => `[${m.role}]\n${m.content}`)].join("\n\n");
+    const transcript = [
+      `[system]\n${systemPrompt}`,
+      ...(selfContext ? [`[system]\n${SELF_ANALYSIS_SYSTEM_PROMPT}`, `[system]\n${selfContext}`] : []),
+      ...history.map((m) => `[${m.role}]\n${m.content}`),
+    ].join("\n\n");
     const reply = await callGemini(transcript, MAX_REPLY_TOKENS);
     return NextResponse.json({
       reply,

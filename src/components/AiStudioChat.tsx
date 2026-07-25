@@ -34,6 +34,7 @@ import {
   type StudioTask,
   type StudioQuestion,
   readSessions,
+  replaceSessions,
   upsertSession,
   deleteSession,
   fallbackTitle,
@@ -540,6 +541,29 @@ function newSession(model: string): StudioSession {
   };
 }
 
+function mergeSessions(localSessions: StudioSession[], remoteSessions: StudioSession[]): StudioSession[] {
+  const map = new Map<string, StudioSession>();
+  for (const session of [...localSessions, ...remoteSessions]) {
+    const existing = map.get(session.id);
+    if (!existing || +new Date(session.updatedAt) >= +new Date(existing.updatedAt)) {
+      map.set(session.id, session);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt));
+}
+
+async function saveSessionRemote(session: StudioSession) {
+  await fetch("/api/ai/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session }),
+  });
+}
+
+async function deleteSessionRemote(id: string) {
+  await fetch(`/api/ai/sessions/${id}`, { method: "DELETE" });
+}
+
 export default function AiStudioChat() {
   const [sessions, setSessions] = useState<StudioSession[]>([]);
   const [current, setCurrent] = useState<StudioSession>(() => newSession("auto"));
@@ -562,11 +586,24 @@ export default function AiStudioChat() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 初回マウント時にlocalStorageから会話履歴を読み込む
+  // 初回マウント時にlocalStorageを先に読み込み、その後サーバー保存分とマージする
   useEffect(() => {
     const saved = readSessions();
     setSessions(saved);
     setHydrated(true);
+    (async () => {
+      try {
+        const res = await fetch("/api/ai/sessions", { cache: "no-store" });
+        if (!res.ok) return;
+        const remote = await res.json();
+        if (!Array.isArray(remote)) return;
+        const resolved = remote.length > 0 ? remote : mergeSessions(saved, remote);
+        replaceSessions(resolved);
+        setSessions(resolved);
+      } catch {
+        // オフライン/未ログイン時はローカル履歴のみで継続
+      }
+    })();
   }, []);
 
   useEffect(() => {
@@ -611,6 +648,7 @@ export default function AiStudioChat() {
       const others = prev.filter((s) => s.id !== session.id);
       return [session, ...others].sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt));
     });
+    void saveSessionRemote(session);
   };
 
   const generateTitle = async (sessionId: string, userText: string) => {
@@ -659,6 +697,7 @@ export default function AiStudioChat() {
   const removeSession = (id: string) => {
     deleteSession(id);
     setSessions((prev) => prev.filter((s) => s.id !== id));
+    void deleteSessionRemote(id);
     if (current.id === id) startNewChat();
   };
 

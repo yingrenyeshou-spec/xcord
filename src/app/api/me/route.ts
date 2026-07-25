@@ -30,6 +30,7 @@ export async function GET() {
       customStatus: true,
       avatarDecoration: true,
       badges: true,
+      aiPersonaNotes: true,
       createdAt: true,
       isVerified: true,
       isAdmin: true,
@@ -59,6 +60,7 @@ export async function PATCH(req: Request) {
   if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;
   if (typeof body.status === "string" && ["online", "idle", "dnd"].includes(body.status)) data.status = body.status;
   if (typeof body.customStatus === "string") data.customStatus = body.customStatus.trim().slice(0, 100) || null;
+  if (typeof body.aiPersonaNotes === "string") data.aiPersonaNotes = body.aiPersonaNotes.slice(0, 12000);
   if (typeof body.avatarDecoration === "string" || body.avatarDecoration === null) {
     data.avatarDecoration = isValidDecorationId(body.avatarDecoration) ? body.avatarDecoration : null;
   }

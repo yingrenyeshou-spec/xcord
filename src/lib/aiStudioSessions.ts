@@ -97,6 +97,10 @@ export function writeSessions(sessions: StudioSession[]) {
   }
 }
 
+export function replaceSessions(sessions: StudioSession[]) {
+  writeSessions(sessions);
+}
+
 export function upsertSession(session: StudioSession) {
   const all = readSessions();
   const idx = all.findIndex((s) => s.id === session.id);
