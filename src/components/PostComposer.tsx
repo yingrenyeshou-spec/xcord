@@ -10,7 +10,6 @@
 // - quotePostId が入っている場合は引用モード (normal / image-only) を切替可能
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ImagePlus, Send, Vote, Sparkles, Save, X, Image as ImageIcon } from "lucide-react";
-import { getSocket } from "@/lib/socket";
 import ImageUploadButton from "./ImageUploadButton";
 import MentionInput from "./MentionInput";
 import CharCountRing from "./CharCountRing";
@@ -169,7 +168,6 @@ export default function PostComposer({
     lastSavedRef.current = "";
     const { _notif, ...post } = data;
     onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
-    getSocket().emit("post:new", post);
     // 「投稿の通知」対象者へのリアルタイム通知は /api/posts 側(サーバー)で
     // pushNotification() により送信済みのため、ここで重複して emit しない
     // (以前はここでクライアントから手動 emit しており、多重通知の原因になり得た)

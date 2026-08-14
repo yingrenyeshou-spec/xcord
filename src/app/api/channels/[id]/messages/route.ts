@@ -7,6 +7,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable } from "@/lib/notifyPrefs";
 import { canViewChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
+import { pushChannelMessage } from "@/lib/realtimeNotify";
 
 const replyInclude = {
   replyTo: {
@@ -148,9 +149,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     message: { id: msg.id, content, userId: session.user.id, replyToId: safeReplyToId },
   }).catch((err) => console.error("[maybeGenerateAiChannelReply] failed", err));
 
-  const { channel, ...msgOut } = msg;
+    const { channel, ...msgOut } = msg;
   const result = { ...msgOut, reactions: [] as any[] };
-
+  // DBに保存できたメッセージだけを配信し、送信者・他メンバー・別端末で同時に反映する。
+  pushChannelMessage(result, params.id);
   return NextResponse.json({
     ...result,
     _notif: {

@@ -138,8 +138,7 @@ export default function PostCard({
     }
     setQuoteOpen(false);
     setQuoteText("");
-    getSocket().emit("post:new", data);
-    // 通知は /api/posts 側(サーバー)で保存 + プッシュ済み(重複送信を避けるためここでは送らない)
+    // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
   };
 
   const toggleLike = async () => {

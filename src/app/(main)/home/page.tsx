@@ -42,6 +42,16 @@ export default function HomePage() {
   }, [loadFirstPage]);
 
   
+  const prependPost = useCallback((post: any) => {
+    if (!post?.id || post.parentId) return;
+    setPosts((prev) => {
+      // 初回読込中はAPIの正規レスポンスを優先し、完了済みの一覧だけを即時更新する。
+      if (!prev) return prev;
+      const postKey = post.repostId ? `rp-${post.repostId}` : post.id;
+      const withoutDuplicate = prev.filter((item: any) => (item.repostId ? `rp-${item.repostId}` : item.id) !== postKey);
+      return [post, ...withoutDuplicate];
+    });
+  }, []);
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore || !cursor) return;
     setLoadingMore(true);
@@ -75,12 +85,20 @@ export default function HomePage() {
 
   useEffect(() => {
     const s = getSocket();
-    const onNew = () => loadFirstPage();
+    const onNew = (post: any) => {
+      // フォロー中タブはサーバー側の可視性・フォロー条件で再判定する。
+      // おすすめタブでは受信した整形済み投稿を先頭へ即時挿入する。
+      if (scope === "following") {
+        loadFirstPage();
+        return;
+      }
+      prependPost(post);
+    };
     s.on("post:new", onNew);
     return () => {
       s.off("post:new", onNew);
     };
-  }, [loadFirstPage]);
+  }, [scope, loadFirstPage, prependPost]);
 
   return (
     <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
@@ -106,7 +124,7 @@ export default function HomePage() {
         <StoriesBar />
 
         <div id="mobile-compose-anchor" className="hidden md:block">
-          <PostComposer onPosted={() => loadFirstPage()} />
+          <PostComposer onPosted={prependPost} />
         </div>
 
         {!posts && <TimelineSkeleton />}

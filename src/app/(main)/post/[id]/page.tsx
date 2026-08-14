@@ -37,7 +37,6 @@ export default function PostThreadPage() {
     if (res.ok) {
       setReply(""); setImages([]);
       mutate();
-      getSocket().emit("post:new", data);
       if (post?.author?.id) {
         getSocket().emit("notify", { to: post.author.id, notification: { type: "comment", postId: data.id } });
       }

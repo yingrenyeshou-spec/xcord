@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost } from "@/lib/realtimeNotify";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -647,13 +647,19 @@ export async function POST(req: Request) {
     console.error("[maybeGenerateAiPostReply] failed", err);
   });
 
-  return NextResponse.json({
+  const result = {
     ...post,
     poll: (post as any).poll ? shapePoll((post as any).poll, session.user.id) : null,
     reactions: [],
     liked: false,
     reposted: false,
     bookmarked: false,
+  };
+  // タイムラインに載る新規投稿は、保存完了時点で全端末へ配信する。
+  // 返信はスレッド専用なので、ホームの再読み込みを不要に発生させない。
+  if (!body.parentId && visibility === "public") pushPost(result);
+  return NextResponse.json({
+    ...result,
     _notif: notifySubscriberIds.length
       ? { recipients: notifySubscriberIds, preview: content ? content.slice(0, 140) : null }
       : undefined,

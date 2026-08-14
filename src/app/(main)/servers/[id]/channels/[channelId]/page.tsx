@@ -1188,10 +1188,16 @@ function TextChannelPanel({
       setTypingNames((prev) => (name ? prev.filter((n) => n !== name) : prev));
     };
     const onReaction = () => mutate();
-    const onTyping = (data: { channelId: string; name: string }) => {
-      if (data.channelId !== channelId || data.name === meName) return;
-      setTypingNames((prev) => (prev.includes(data.name) ? prev : [...prev, data.name]));
+    const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
+      if (data.channelId !== channelId || data.userId === meId) return;
       const timers = typingTimers.current;
+      if (data.active === false) {
+        if (timers.has(data.name)) clearTimeout(timers.get(data.name)!);
+        timers.delete(data.name);
+        setTypingNames((prev) => prev.filter((n) => n !== data.name));
+        return;
+      }
+      setTypingNames((prev) => (prev.includes(data.name) ? prev : [...prev, data.name]));
       if (timers.has(data.name)) clearTimeout(timers.get(data.name)!);
       timers.set(data.name, setTimeout(() => {
         setTypingNames((prev) => prev.filter((n) => n !== data.name));
@@ -1209,17 +1215,22 @@ function TextChannelPanel({
       typingTimers.current.forEach((t) => clearTimeout(t));
       typingTimers.current.clear();
     };
-  }, [channelId, mutate, meName]);
+  }, [channelId, mutate, meId]);
 
   useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
 
   const handleTextChange = (v: string) => {
     setText(v);
+    if (!v.trim()) {
+      lastTypingEmitRef.current = 0;
+      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
+      return;
+    }
     const now = Date.now();
     // 連続入力のたびに送るとソケットが荒れるので、3秒に1回程度に間引く
-    if (v.trim() && now - lastTypingEmitRef.current > 3000) {
+    if (now - lastTypingEmitRef.current > 3000) {
       lastTypingEmitRef.current = now;
-      getSocket().emit("channel:typing", { channelId, name: meName });
+      getSocket().emit("channel:typing", { channelId, name: meName, active: true });
     }
   };
 
@@ -1237,9 +1248,10 @@ function TextChannelPanel({
       const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
       [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
+      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
+      lastTypingEmitRef.current = 0;
       const { _notif, ...msg } = data;
-      mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
-      getSocket().emit("channel:send", { channelId, message: msg });
+      mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       if (_notif?.recipients?.length) {
         for (const uid of _notif.recipients) {
           getSocket().emit("notify", {
@@ -1827,10 +1839,16 @@ function VoiceChatSidebar({
       setTypingNames((prev) => (name ? prev.filter((n) => n !== name) : prev));
     };
     const onReaction = () => mutate();
-    const onTyping = (data: { channelId: string; name: string }) => {
-      if (data.channelId !== channelId || data.name === meName) return;
-      setTypingNames((prev) => (prev.includes(data.name) ? prev : [...prev, data.name]));
+    const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
+      if (data.channelId !== channelId || data.userId === meId) return;
       const timers = typingTimers.current;
+      if (data.active === false) {
+        if (timers.has(data.name)) clearTimeout(timers.get(data.name)!);
+        timers.delete(data.name);
+        setTypingNames((prev) => prev.filter((n) => n !== data.name));
+        return;
+      }
+      setTypingNames((prev) => (prev.includes(data.name) ? prev : [...prev, data.name]));
       if (timers.has(data.name)) clearTimeout(timers.get(data.name)!);
       timers.set(data.name, setTimeout(() => {
         setTypingNames((prev) => prev.filter((n) => n !== data.name));
@@ -1848,7 +1866,7 @@ function VoiceChatSidebar({
       typingTimers.current.forEach((t) => clearTimeout(t));
       typingTimers.current.clear();
     };
-  }, [channelId, mutate, meName]);
+  }, [channelId, mutate, meId]);
 
   useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
 
@@ -1861,11 +1879,16 @@ function VoiceChatSidebar({
 
   const handleTextChange = (v: string) => {
     setText(v);
+    if (!v.trim()) {
+      lastTypingEmitRef.current = 0;
+      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
+      return;
+    }
     const now = Date.now();
     // 連続入力のたびに送るとソケットが荒れるので、3秒に1回程度に間引く
-    if (v.trim() && now - lastTypingEmitRef.current > 3000) {
+    if (now - lastTypingEmitRef.current > 3000) {
       lastTypingEmitRef.current = now;
-      getSocket().emit("channel:typing", { channelId, name: meName });
+      getSocket().emit("channel:typing", { channelId, name: meName, active: true });
     }
   };
 
@@ -1883,9 +1906,10 @@ function VoiceChatSidebar({
       const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
       [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
+      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
+      lastTypingEmitRef.current = 0;
       const { _notif, ...msg } = data;
-      mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
-      getSocket().emit("channel:send", { channelId, message: msg });
+      mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       if (_notif?.recipients?.length) {
         for (const uid of _notif.recipients) {
           getSocket().emit("notify", {

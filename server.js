@@ -380,14 +380,28 @@ app.prepare().then(() => {
       io.to(`user:${to}`).emit("dm:typing", { from });
     });
 
-    socket.on("channel:send", ({ channelId, message }) => {
-      io.to(`channel:${channelId}`).emit("channel:new", message);
+    socket.on("channel:send", async ({ channelId, message }) => {
+      if (!isSocketTokenValid(socket) || !channelId) return;
+      if (await canJoinChannel(socket.data.userId, channelId)) {
+        io.to(`channel:${channelId}`).emit("channel:new", message);
+      }
     });
-    socket.on("channel:reaction", ({ channelId, data }) => {
-      io.to(`channel:${channelId}`).emit("channel:reaction", data);
+    socket.on("channel:reaction", async ({ channelId, data }) => {
+      if (!isSocketTokenValid(socket) || !channelId) return;
+      if (await canJoinChannel(socket.data.userId, channelId)) {
+        io.to(`channel:${channelId}`).emit("channel:reaction", data);
+      }
     });
-    socket.on("channel:typing", ({ channelId, name }) => {
-      socket.to(`channel:${channelId}`).emit("channel:typing", { channelId, name });
+    socket.on("channel:typing", async ({ channelId, name, active = true }) => {
+      if (!isSocketTokenValid(socket) || !channelId) return;
+      if (!(await canJoinChannel(socket.data.userId, channelId))) return;
+      const displayName = typeof name === "string" && name.trim() ? name.trim().slice(0, 80) : "だれか";
+      socket.to(`channel:${channelId}`).emit("channel:typing", {
+        channelId,
+        userId: socket.data.userId,
+        name: displayName,
+        active: active !== false,
+      });
     });
 
     socket.on("notify", ({ to, notification }) => {

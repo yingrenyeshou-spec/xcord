@@ -165,9 +165,8 @@ export default function SendPostModal({
           body: JSON.stringify({ content, images: [] }),
         });
         if (!res.ok) throw new Error("send failed");
-        const data = await res.json();
-        const { _notif, ...msg } = data;
-        getSocket().emit("channel:send", { channelId: t.targetId, message: msg });
+        await res.json();
+        // チャンネルメッセージはAPIの保存成功時にサーバーから配信される。
       }
     });
 

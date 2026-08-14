@@ -50,28 +50,36 @@ export async function pushNotification(params: {
   }
 }
 
-// AI(@Xcord)が自動生成した投稿/チャンネルメッセージを、投稿元と同じ経路でリアルタイム配信する。
-// 通常のクライアントは投稿後に自分でSocket.IOへ post:new / channel:new を emit しているが、
-// AIの返信はどのクライアントからも送信されないサーバー内部発生のイベントなので、
-// ここから直接 `global._io` へ流す必要がある。
-export function pushAiPost(post: any) {
+// 投稿とチャンネルメッセージは、DBへの保存が成功したサーバー側から配信する。
+// クライアント起点の emit に依存しないため、複数端末・AI投稿・通信再接続時にも
+// 同じ経路で確実にリアルタイム反映できる。
+export function pushPost(post: any) {
   try {
     const io = (global as any)._io;
     if (!io) return;
     io.to("timeline").emit("post:new", post);
   } catch (err) {
-    console.error("[pushAiPost] failed", err);
+    console.error("[pushPost] failed", err);
   }
 }
 
-export function pushAiChannelMessage(message: any, channelId: string) {
+export function pushChannelMessage(message: any, channelId: string) {
   try {
     const io = (global as any)._io;
     if (!io) return;
     io.to(`channel:${channelId}`).emit("channel:new", message);
   } catch (err) {
-    console.error("[pushAiChannelMessage] failed", err);
+    console.error("[pushChannelMessage] failed", err);
   }
+}
+
+// AIが生成した投稿・チャンネルメッセージも通常投稿と同じ配信経路へ統一する。
+export function pushAiPost(post: any) {
+  pushPost(post);
+}
+
+export function pushAiChannelMessage(message: any, channelId: string) {
+  pushChannelMessage(message, channelId);
 }
 
 /**
