@@ -332,10 +332,19 @@ app.prepare().then(() => {
       }
     });
 
-    socket.on("join:channel", async (channelId) => {
-      if (!isSocketTokenValid(socket) || !channelId) return;
-      if (await canJoinChannel(socket.data.userId, channelId)) socket.join(`channel:${channelId}`);
-      else socket.emit("room:denied", { type: "channel", id: channelId });
+    socket.on("join:channel", async (channelId, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      if (!isSocketTokenValid(socket) || !channelId) {
+        reply({ ok: false, error: "unauthorized" });
+        return;
+      }
+      if (await canJoinChannel(socket.data.userId, channelId)) {
+        socket.join(`channel:${channelId}`);
+        reply({ ok: true });
+      } else {
+        socket.emit("room:denied", { type: "channel", id: channelId });
+        reply({ ok: false, error: "denied" });
+      }
     });
     socket.on("leave:channel", (channelId) => {
       if (channelId) socket.leave(`channel:${channelId}`);

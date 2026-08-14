@@ -1117,7 +1117,11 @@ function TextChannelPanel({
 }: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
-  const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
+  const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
+    // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
+    refreshInterval: 2500,
+    revalidateOnFocus: true,
+  });
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [showEmoji, setShowEmoji] = useState(false);
@@ -1175,7 +1179,14 @@ function TextChannelPanel({
 
   useEffect(() => {
     const s = getSocket();
-    s.emit("join:channel", channelId);
+    // ソケットは接続断のたびにルーム参加状態を失うため、connectのたびに再参加する。
+    // 参加完了後に再取得することで、切断中に取り逃したメッセージも補完する。
+    const joinChannel = () => {
+      s.emit("join:channel", channelId, (result?: { ok?: boolean }) => {
+        if (result?.ok) mutate();
+      });
+    };
+    joinChannel();
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
@@ -1204,11 +1215,13 @@ function TextChannelPanel({
         timers.delete(data.name);
       }, 4000));
     };
+    s.on("connect", joinChannel);
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
     s.on("channel:typing", onTyping);
     return () => {
       s.emit("leave:channel", channelId);
+      s.off("connect", joinChannel);
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
       s.off("channel:typing", onTyping);
@@ -1778,7 +1791,11 @@ function VoiceChatSidebar({
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const meName = (session?.user as any)?.name || "";
-  const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher);
+  const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
+    // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
+    refreshInterval: 2500,
+    revalidateOnFocus: true,
+  });
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [showEmoji, setShowEmoji] = useState(false);
@@ -1826,7 +1843,14 @@ function VoiceChatSidebar({
 
   useEffect(() => {
     const s = getSocket();
-    s.emit("join:channel", channelId);
+    // ソケットは接続断のたびにルーム参加状態を失うため、connectのたびに再参加する。
+    // 参加完了後に再取得することで、切断中に取り逃したメッセージも補完する。
+    const joinChannel = () => {
+      s.emit("join:channel", channelId, (result?: { ok?: boolean }) => {
+        if (result?.ok) mutate();
+      });
+    };
+    joinChannel();
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
@@ -1855,11 +1879,13 @@ function VoiceChatSidebar({
         timers.delete(data.name);
       }, 4000));
     };
+    s.on("connect", joinChannel);
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
     s.on("channel:typing", onTyping);
     return () => {
       s.emit("leave:channel", channelId);
+      s.off("connect", joinChannel);
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
       s.off("channel:typing", onTyping);
