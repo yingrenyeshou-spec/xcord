@@ -1,7 +1,7 @@
 "use client";
 import useSWR from "swr";
 import Link from "next/link";
-import { MessageCircle, Repeat2, Heart, Megaphone } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Megaphone, Sparkles } from "lucide-react";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
 import { timeAgo, formatCount } from "@/lib/utils";
@@ -41,8 +41,13 @@ export default function PostEmbed({ postId }: { postId: string }) {
         <span className="shrink-0">·</span>
         <span className="shrink-0">{timeAgo(data.createdAt)}</span>
       </div>
+      {data.aiAnswer && (
+        <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)]">
+          <Sparkles size={11} /> AI Studio の回答・全文を開く
+        </div>
+      )}
       {data.content && (
-        <div className="mt-1 text-sm line-clamp-3 whitespace-pre-wrap break-words">{data.content}</div>
+        <div className={`mt-1 text-sm whitespace-pre-wrap break-words ${data.aiAnswer ? "font-semibold line-clamp-2" : "line-clamp-3"}`}>{data.content}</div>
       )}
       {image && <img src={image} alt="" className="mt-2 max-h-52 w-full object-cover rounded-md" />}
       <div className="mt-2 flex items-center gap-4 text-[11px] text-muted">

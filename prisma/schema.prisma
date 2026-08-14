@@ -132,6 +132,8 @@ model DMCallLog {
 model Post {
   id             String   @id @default(cuid())
   content        String
+  // AI Studio由来の回答全文。通常投稿ではnullとし、タイムラインではカード表示・詳細で展開する。
+  aiAnswer       String?
   imageUrl       String?
   images         String[] @default([])
   authorId       String

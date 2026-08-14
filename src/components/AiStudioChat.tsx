@@ -51,8 +51,6 @@ const MODEL_OPTIONS = [
   { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル", agent: false },
 ];
 
-const AGENT_THINKING_PHRASES = ["考えています", "必要なツールを検討しています", "調べた内容を整理しています", "回答をまとめています"];
-
 const TOOL_META: Record<string, { label: string; icon: typeof Search }> = {
   web_search: { label: "Web検索", icon: Search },
   fetch_url: { label: "URLを取得", icon: Globe },
@@ -175,8 +173,6 @@ const TEMPLATE_SUGGESTIONS: Record<Template, string[]> = {
   banner: ["夕焼けの都市の空撮", "パステルカラーの抽象グラデーション", "星空と山のシルエット"],
   background: ["幾何学模様のグラデーション背景", "淡い雲と光のグラデーション", "和柄をモダンにした模様"],
 };
-
-const THINKING_PHRASES = ["考えています", "内容を整理しています", "もう少しで完成します", "回答をまとめています"];
 
 // ---- ファイル添付(テキスト/画像) ----
 // サーバー側(src/app/api/ai/chat/route.ts)の上限と揃えること。
@@ -429,32 +425,35 @@ function MessageContent({ content }: { content: string }) {
   );
 }
 
-const POST_CONTENT_MAX = 500;
+const AI_ANSWER_TITLE_MAX = 120;
+const AI_ANSWER_MAX = 8000;
 
-// AIの返信をそのまま投稿フォームに流し込むと長すぎたりコードブロックが混ざったりするので、
-// コードブロックを除いた本文をデフォルト値にする(コードのみの返信ならそのまま使う)。
-function stripForPost(content: string): string {
-  const withoutCode = content.replace(/```[\s\S]*?```/g, "").replace(/\n{3,}/g, "\n\n").trim();
-  return (withoutCode || content).slice(0, POST_CONTENT_MAX);
+function makeAiAnswerTitle(answer: string): string {
+  const firstLine = answer
+    .split("\n")
+    .map((line) => line.replace(/^#{1,6}\s*/, "").trim())
+    .find(Boolean);
+  return (firstLine || "AI Studio の回答").slice(0, AI_ANSWER_TITLE_MAX);
 }
 
-function PostToXcordModal({ initialContent, onClose }: { initialContent: string; onClose: () => void }) {
-  const [content, setContent] = useState(initialContent);
+function PostToXcordModal({ answer, onClose }: { answer: string; onClose: () => void }) {
+  const [title, setTitle] = useState(() => makeAiAnswerTitle(answer));
   const [visibility, setVisibility] = useState<Visibility>("public");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [posted, setPosted] = useState<{ id: string } | null>(null);
+  const answerForPost = answer.trim().slice(0, AI_ANSWER_MAX);
 
   const submit = async () => {
-    const text = content.trim();
-    if (!text || loading) return;
+    const header = title.trim() || "AI Studio の回答";
+    if (!answerForPost || loading) return;
     setLoading(true);
     setError(null);
     try {
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: text, visibility }),
+        body: JSON.stringify({ content: header, aiAnswer: answerForPost, visibility }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "投稿に失敗しました");
@@ -472,7 +471,7 @@ function PostToXcordModal({ initialContent, onClose }: { initialContent: string;
       <div className="relative w-full max-w-md bg-secondary rounded-xl border border-app modal-panel p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div className="font-bold text-sm flex items-center gap-1.5">
-            <Share2 size={15} className="text-accent" /> Xcordに投稿
+            <Sparkles size={15} className="text-accent" /> AI Studio の回答を投稿
           </div>
           <button onClick={onClose} className="p-1 rounded text-muted hover:text-primary">
             <X size={16} />
@@ -482,7 +481,7 @@ function PostToXcordModal({ initialContent, onClose }: { initialContent: string;
         {posted ? (
           <div className="text-sm space-y-3">
             <div className="text-primary inline-flex items-center gap-1.5">
-              <Check size={14} className="text-green-400" /> 投稿しました
+              <Check size={14} className="text-green-400" /> 回答カードを投稿しました
             </div>
             <div className="flex gap-2">
               <a href={`/post/${posted.id}`} className="btn text-xs px-3 py-1.5">
@@ -495,17 +494,32 @@ function PostToXcordModal({ initialContent, onClose }: { initialContent: string;
           </div>
         ) : (
           <>
-            <textarea
-              className="input min-h-[110px] resize-none text-sm"
-              value={content}
-              onChange={(e) => setContent(e.target.value.slice(0, POST_CONTENT_MAX))}
-              maxLength={POST_CONTENT_MAX}
-              autoFocus
-            />
+            <p className="text-xs leading-5 text-muted">
+              タイムラインにはヘッダーだけを表示し、回答全文は投稿を開くと読めるカードとして保存されます。
+            </p>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-muted">投稿ヘッダー</span>
+              <input
+                className="input h-10 text-sm"
+                value={title}
+                onChange={(e) => setTitle(e.target.value.slice(0, AI_ANSWER_TITLE_MAX))}
+                maxLength={AI_ANSWER_TITLE_MAX}
+                autoFocus
+              />
+            </label>
+            <div className="rounded-xl border border-app bg-primary/35 p-3">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted">
+                <span className="inline-flex items-center gap-1"><Sparkles size={12} /> 回答全文のプレビュー</span>
+                <span>{answerForPost.length}/{AI_ANSWER_MAX}</span>
+              </div>
+              <div className="mt-2 max-h-44 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-primary/90">
+                {answerForPost}
+              </div>
+            </div>
             <div className="flex items-center justify-between">
               <VisibilityPicker value={visibility} onChange={setVisibility} compact />
-              <span className={`text-xs ${content.length > POST_CONTENT_MAX - 20 ? "text-red-400" : "text-muted"}`}>
-                {content.length}/{POST_CONTENT_MAX}
+              <span className={`text-xs ${title.length > AI_ANSWER_TITLE_MAX - 15 ? "text-red-400" : "text-muted"}`}>
+                {title.length}/{AI_ANSWER_TITLE_MAX}
               </span>
             </div>
             {error && <div className="text-xs text-red-400">{error}</div>}
@@ -515,11 +529,11 @@ function PostToXcordModal({ initialContent, onClose }: { initialContent: string;
               </button>
               <button
                 onClick={submit}
-                disabled={loading || !content.trim()}
+                disabled={loading || !answerForPost}
                 className="btn text-xs px-3 py-1.5 inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 {loading ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />}
-                投稿する
+                回答カードを投稿
               </button>
             </div>
           </>
@@ -577,10 +591,9 @@ export default function AiStudioChat() {
   const [loading, setLoading] = useState(false);
   const [loadingPrompt, setLoadingPrompt] = useState("");
   const [imgProgress, setImgProgress] = useState(0);
-  const [phraseIdx, setPhraseIdx] = useState(0);
   const [dots, setDots] = useState("");
   const [applyMsg, setApplyMsg] = useState<{ id: string; text: string } | null>(null);
-  const [postModalContent, setPostModalContent] = useState<string | null>(null);
+  const [postModalAnswer, setPostModalAnswer] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
@@ -610,16 +623,6 @@ export default function AiStudioChat() {
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [current.messages, loading]);
-
-  // 「考え中」の表示をゆっくり切り替えて、生成中でも何か動いている感じを出す
-  // (gpt-oss-20b/gemma-4-31bはツールを自動で使いうるので、専用の言い回しにする)
-  useEffect(() => {
-    if (!loading || imageMode) return;
-    setPhraseIdx(0);
-    const phrases = current.model !== "gemini" ? AGENT_THINKING_PHRASES : THINKING_PHRASES;
-    const t = setInterval(() => setPhraseIdx((i) => (i + 1) % phrases.length), 1800);
-    return () => clearInterval(t);
-  }, [loading, imageMode, current.model]);
 
   // 生成中であることが視覚的に伝わるよう「...」を点滅させる
   useEffect(() => {
@@ -734,7 +737,14 @@ export default function AiStudioChat() {
     setCurrent(withUser);
     persist(withUser);
     setLoading(true);
-    setLoadingPrompt(text || "添付ファイルを確認中");
+    // ストリーミングの進行イベントは無いため、実際に開始した処理だけを表示する。
+    setLoadingPrompt(
+      imageMode
+        ? text || "画像"
+        : attachmentsForSend.length > 0
+        ? "添付ファイルを解析し、回答を生成中"
+        : "AIが回答を生成中"
+    );
 
     // タイトルはAIに自動でつけてもらう(会話の最初のメッセージ送信と同時に裏で実行)
     if (isFirstMessage) generateTitle(withUser.id, text || "添付ファイル");
@@ -957,7 +967,7 @@ export default function AiStudioChat() {
     if (updated.messages.length > 0) persist(updated);
   };
 
-  const isCodingModel = current.model !== "gemini";
+  const isAgentModel = current.model !== "gemini";
   const messages = current.messages;
 
   const sidebarContent = (
@@ -1065,12 +1075,12 @@ export default function AiStudioChat() {
               <span className="text-xs text-muted hidden sm:inline">
                 {imageMode
                   ? "画像生成モード(Pollinations AI)"
-                  : isCodingModel
+                  : isAgentModel
                   ? "必要に応じてWeb検索・URL取得・計算・Xcord内検索を自動で使用"
                   : MODEL_OPTIONS.find((m) => m.id === current.model)?.hint}
               </span>
             )}
-            {isCodingModel && !imageMode && (
+            {isAgentModel && !imageMode && (
               <span
                 title="ツールを必要に応じて自動で使用します"
                 className="shrink-0 text-xs px-2.5 py-1.5 rounded-full inline-flex items-center gap-1.5 bg-tertiary/90 border border-app text-muted shadow-[0_8px_22px_rgba(0,0,0,.16)]"
@@ -1090,7 +1100,7 @@ export default function AiStudioChat() {
               <Trash2 size={13} /> クリア
             </button>
           </div>
-          {isCodingModel && !imageMode && messages.length === 0 && (
+          {isAgentModel && !imageMode && messages.length === 0 && (
             <div className="text-xs text-muted flex flex-wrap items-center gap-1">
               <Search size={11} className="shrink-0" /> Web検索
               <Globe size={11} className="shrink-0 ml-1.5" /> URL取得
@@ -1187,7 +1197,7 @@ export default function AiStudioChat() {
                     )}
                     {m.content.trim() && (!m.questions || m.questions.length === 0) && (
                       <button
-                        onClick={() => setPostModalContent(stripForPost(m.content))}
+                        onClick={() => setPostModalAnswer(m.content)}
                         className="mt-1.5 text-xs px-2.5 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary inline-flex items-center gap-1.5 transition-colors"
                       >
                         <Share2 size={12} /> Xcordに投稿
@@ -1231,7 +1241,7 @@ export default function AiStudioChat() {
                   <span>
                     {imageMode
                       ? `「${loadingPrompt}」を生成中`
-                      : (isCodingModel ? AGENT_THINKING_PHRASES : THINKING_PHRASES)[phraseIdx]}
+                      : loadingPrompt || "AIが回答を生成中"}
                     {dots}
                   </span>
                 </div>
@@ -1347,8 +1357,8 @@ export default function AiStudioChat() {
           </div>
         </div>
       </div>
-      {postModalContent !== null && (
-        <PostToXcordModal initialContent={postModalContent} onClose={() => setPostModalContent(null)} />
+      {postModalAnswer !== null && (
+        <PostToXcordModal answer={postModalAnswer} onClose={() => setPostModalAnswer(null)} />
       )}
     </div>
   );

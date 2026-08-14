@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { timeAgo, formatClockTime, formatCount } from "@/lib/utils";
 import { getSocket } from "@/lib/socket";
@@ -79,6 +79,7 @@ export default function PostCard({
 
   const isMine = meId === post.author.id;
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
+  const isAiAnswerPost = typeof post.aiAnswer === "string" && post.aiAnswer.trim().length > 0;
 
   // 引用モードの判定: quoteMode="image-only" のときは元投稿の画像だけを見せる
   const quoteMode: string = post.quoteMode || "normal";
@@ -380,8 +381,40 @@ export default function PostCard({
             <div className="mt-1">
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
-              <MentionText content={post.content} />
-              <PostAiTools postId={post.id} content={post.content} enableSummary={!linkToThread} />
+              {isAiAnswerPost ? (
+                linkToThread ? (
+                  <button
+                    type="button"
+                    data-no-thread-link
+                    onClick={(event) => { event.stopPropagation(); openThread(); }}
+                    className="mt-2 w-full max-w-2xl rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent)]/[0.07] p-3 text-left transition-colors hover:bg-[var(--accent)]/[0.13]"
+                    aria-label="AI Studioの回答全文を開く"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
+                      <Sparkles size={13} /> AI Studio の回答
+                    </div>
+                    <div className="mt-1.5 text-sm font-semibold text-primary whitespace-pre-wrap break-words">{post.content}</div>
+                    <div className="mt-2 inline-flex items-center gap-1 text-xs text-muted">
+                      回答全文を開く <ChevronRight size={13} />
+                    </div>
+                  </button>
+                ) : (
+                  <section className="mt-3 rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent)]/[0.07] p-4">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
+                      <Sparkles size={13} /> AI Studio の回答
+                    </div>
+                    <h1 className="mt-1.5 text-base font-semibold text-primary whitespace-pre-wrap break-words">{post.content}</h1>
+                    <div className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-7">
+                      <MentionText content={post.aiAnswer} />
+                    </div>
+                  </section>
+                )
+              ) : (
+                <>
+                  <MentionText content={post.content} />
+                  <PostAiTools postId={post.id} content={post.content} enableSummary={!linkToThread} />
+                </>
+              )}
             </div>
             {post.quotePost && !isImageOnlyQuote && (
               <div

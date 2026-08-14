@@ -423,6 +423,7 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
   const content = body.content;
+  const aiAnswer = body.aiAnswer || null;
   const images = body.images;
   const quotePostId = body.quotePostId || null;
   const quoteMode = body.quoteMode;
@@ -457,7 +458,7 @@ export async function POST(req: Request) {
     };
   }
 
-  if (!content.trim() && images.length === 0 && !quotePostId && !pollCreate) {
+  if (!content.trim() && !aiAnswer && images.length === 0 && !quotePostId && !pollCreate) {
     return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   }
 
@@ -485,6 +486,7 @@ export async function POST(req: Request) {
       const created = await tx.post.create({
     data: {
       content,
+      aiAnswer,
       imageUrl: images[0] || body.imageUrl || null,
       images,
       authorId: session.user.id,
@@ -637,15 +639,17 @@ export async function POST(req: Request) {
     }
   }
 
-  // AIメンション(@Xcord)・AI投稿への無言リプライ・無言引用: レスポンスを遅らせないよう fire-and-forget で生成する
-  maybeGenerateAiPostReply({
-    id: post.id,
-    content,
-    parentId: body.parentId || null,
-    quotePostId: quotePostId || null,
-  }).catch((err) => {
-    console.error("[maybeGenerateAiPostReply] failed", err);
-  });
+  // AI Studioの回答カードはすでにAI生成済みなので、自動AI返信の対象から外す。
+  if (!aiAnswer) {
+    maybeGenerateAiPostReply({
+      id: post.id,
+      content,
+      parentId: body.parentId || null,
+      quotePostId: quotePostId || null,
+    }).catch((err) => {
+      console.error("[maybeGenerateAiPostReply] failed", err);
+    });
+  }
 
   const result = {
     ...post,

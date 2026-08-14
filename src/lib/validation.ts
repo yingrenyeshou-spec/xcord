@@ -17,6 +17,8 @@ export const imageUrlsSchema = z.array(imageUrlSchema).max(4).default([]);
 
 export const postCreateSchema = z.object({
   content: z.string().trim().max(500).regex(forbiddenControlChars).default(""),
+  // AI Studio回答カード用の全文。一般投稿の本文とは別に保存する。
+  aiAnswer: z.string().trim().min(1).max(8000).regex(forbiddenControlChars).optional().nullable(),
   images: imageUrlsSchema,
   imageUrl: imageUrlSchema.optional().nullable(),
   quotePostId: z.string().cuid().optional().nullable(),

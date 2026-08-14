@@ -25,6 +25,7 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
     select: {
       id: true,
       content: true,
+      aiAnswer: true,
       images: true,
       imageUrl: true,
       createdAt: true,
