@@ -23,7 +23,8 @@ async function ensureMember(conversationId: string, userId: string) {
   return !!member;
 }
 
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (!(await ensureMember(params.id, session.user.id))) {
@@ -38,7 +39,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   return NextResponse.json(messages);
 }
 
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (!(await ensureMember(params.id, session.user.id))) {

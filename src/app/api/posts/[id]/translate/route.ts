@@ -15,7 +15,8 @@ import {
 // 「翻訳表示 / 原文表示」切替のため、原文は常にクライアント側(post.content)を使い、
 // ここでは訳文とオリジナルの言語判定結果だけを返す。同じ(投稿,言語)への再翻訳は
 // PostTranslation テーブルにキャッシュして節約する。
-export async function GET(req: Request, { params }: { params: { id: string } }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;

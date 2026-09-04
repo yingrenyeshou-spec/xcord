@@ -31,7 +31,8 @@ async function ensureCanAssign(serverId: string, roleId: string, userId: string)
 }
 
 // メンバーにロールを付与
-export async function POST(req: Request, { params }: { params: { id: string; memberId: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -54,7 +55,8 @@ export async function POST(req: Request, { params }: { params: { id: string; mem
 }
 
 // メンバーからロールを外す
-export async function DELETE(req: Request, { params }: { params: { id: string; memberId: string } }) {
+export async function DELETE(req: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

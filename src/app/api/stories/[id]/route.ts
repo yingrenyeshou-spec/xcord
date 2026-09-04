@@ -7,7 +7,8 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 
 // GET: ストーリー1件を取得し、閲覧権限があれば既読を記録する。
 // 本人が見た場合は、既読者(視聴履歴)一覧もあわせて返す。
-export async function GET(req: Request, { params }: { params: { id: string } }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
 
@@ -56,7 +57,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   return NextResponse.json({ ...story, isMine: isOwner, viewers });
 }
 
-export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+export async function DELETE(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -75,7 +77,8 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 }
 
 // PATCH: 絵文字リアクションを付ける(自分自身の既読レコードに保存)
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

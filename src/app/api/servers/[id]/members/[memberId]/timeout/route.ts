@@ -20,7 +20,8 @@ async function ensureCanModerate(serverId: string, userId: string) {
 }
 
 // メンバーをタイムアウト(指定した分数の間、送信等を制限)
-export async function PATCH(req: Request, { params }: { params: { id: string; memberId: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanModerate(params.id, session.user.id);
@@ -44,7 +45,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string; me
 }
 
 // タイムアウトを解除
-export async function DELETE(_: Request, { params }: { params: { id: string; memberId: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanModerate(params.id, session.user.id);

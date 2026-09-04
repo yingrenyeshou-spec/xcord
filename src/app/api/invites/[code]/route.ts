@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendWelcomeMessage } from "@/lib/welcomeMessage";
 
-export async function GET(_: Request, { params }: { params: { code: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ code: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -34,7 +35,8 @@ export async function GET(_: Request, { params }: { params: { code: string } }) 
   return NextResponse.json({ ...preview, alreadyMember: members.length > 0 });
 }
 
-export async function POST(_: Request, { params }: { params: { code: string } }) {
+export async function POST(_: Request, context: { params: Promise<{ code: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });

@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
 // DM欄でこの相手とのDMをピン留め/解除する
-export async function POST(_: Request, { params }: { params: { userId: string } }) {
+export async function POST(_: Request, context: { params: Promise<{ userId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

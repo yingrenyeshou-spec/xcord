@@ -6,7 +6,8 @@ import { pairIds } from "@/lib/friends";
 
 // PATCH /api/friends/request/by-id/[id] → 申請に対する承認/却下
 // body.action = "accept" | "reject" | "cancel"
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;

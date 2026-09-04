@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
 // 「このユーザーが投稿したら通知してほしい」という購読のON/OFFを切り替える
-export async function POST(_: Request, { params }: { params: { username: string } }) {
+export async function POST(_: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { areFriends } from "@/lib/friends";
 
-export async function GET(_: Request, { params }: { params: { username: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
 

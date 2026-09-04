@@ -5,7 +5,8 @@ import { prisma } from "@/lib/prisma";
 
 // ロールの並び替え(サーバーを作成した本人のみ)。
 // roleIds は上位から下位への順で渡し、position を降順(先頭が最大)で振り直す。
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

@@ -19,7 +19,8 @@ async function ensureCanManage(serverId: string, userId: string) {
   return { ok: true as const };
 }
 
-export async function PATCH(req: Request, { params }: { params: { id: string; channelId: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string; channelId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManage(params.id, session.user.id);
@@ -68,7 +69,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ch
   return NextResponse.json(channel);
 }
 
-export async function DELETE(_: Request, { params }: { params: { id: string; channelId: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string; channelId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManage(params.id, session.user.id);

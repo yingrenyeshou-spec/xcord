@@ -30,7 +30,8 @@ async function ensureCanManageEmojis(serverId: string, userId: string) {
   return { ok: true as const };
 }
 
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (!(await ensureMember(params.id, session.user.id))) {
@@ -41,7 +42,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
 }
 
 // 絵文字の追加(オーナー、またはMANAGE_EMOJIS権限を持つメンバー。1サーバー最大50個)
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

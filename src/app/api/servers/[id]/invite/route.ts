@@ -5,7 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { isReservedTopLevelPath } from "@/lib/reserved-paths";
 
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -36,7 +37,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   });
 }
 
-export async function POST(_: Request, { params }: { params: { id: string } }) {
+export async function POST(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -65,7 +67,8 @@ export async function POST(_: Request, { params }: { params: { id: string } }) {
 // オーナーであれば誰でも設定できるようにしている。
 const VANITY_CODE_RE = /^[a-zA-Z0-9-]{3,32}$/;
 
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });

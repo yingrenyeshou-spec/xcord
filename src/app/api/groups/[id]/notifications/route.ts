@@ -6,7 +6,8 @@ import { prisma } from "@/lib/prisma";
 const VALID_LEVELS = new Set(["all", "mentions", "none"]);
 
 // 自分のこのグループでの通知レベルを取得
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -19,7 +20,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
 }
 
 // 自分のこのグループでの通知レベルを変更(all: すべて通知 / mentions: メンションのみ / none: 通知しない)
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

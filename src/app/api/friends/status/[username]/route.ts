@@ -6,7 +6,8 @@ import { areFriends, ensureMutualFollowFriendship } from "@/lib/friends";
 
 // ある相手との関係(follow / friend / pending request)の状態を返す
 // プロフィールの「フレンド申請ボタン」のラベル/アクションを切替えるのに使う
-export async function GET(_: Request, { params }: { params: { username: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
     return NextResponse.json({ state: "self", isFollowing: false, isFriend: false, request: null });

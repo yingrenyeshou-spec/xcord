@@ -6,7 +6,8 @@ import { prisma } from "@/lib/prisma";
 // 自分の投稿のピン留め/解除(プロフィール上部に表示するため)
 const MAX_PINNED = 5;
 
-export async function POST(_: Request, { params }: { params: { id: string } }) {
+export async function POST(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

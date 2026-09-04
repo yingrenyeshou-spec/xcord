@@ -23,7 +23,8 @@ async function loadContext(conversationId: string, requesterId: string, targetUs
 }
 
 // 管理人の任命 / 解任(オーナーのみ)
-export async function PATCH(req: Request, { params }: { params: { id: string; userId: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string; userId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -51,7 +52,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string; us
 }
 
 // メンバーをグループから削除(キック)
-export async function DELETE(_: Request, { params }: { params: { id: string; userId: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string; userId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (session.user.id === params.userId) {

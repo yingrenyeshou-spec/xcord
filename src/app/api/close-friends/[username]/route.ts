@@ -4,7 +4,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-export async function GET(_req: Request, { params }: { params: { username: string } }) {
+export async function GET(_req: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ isClose: false });
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() }, select: { id: true } });
@@ -16,7 +17,8 @@ export async function GET(_req: Request, { params }: { params: { username: strin
   return NextResponse.json({ isClose: !!rel });
 }
 
-export async function DELETE(_req: Request, { params }: { params: { username: string } }) {
+export async function DELETE(_req: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() }, select: { id: true } });

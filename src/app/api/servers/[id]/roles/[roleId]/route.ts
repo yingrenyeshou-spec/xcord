@@ -36,7 +36,8 @@ async function ensureCanManageRole(serverId: string, roleId: string, userId: str
   return { ok: true as const, isOwner: false as const, myRoles };
 }
 
-export async function PATCH(req: Request, { params }: { params: { id: string; roleId: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string; roleId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManageRole(params.id, params.roleId, session.user.id);
@@ -82,7 +83,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ro
   return NextResponse.json(role);
 }
 
-export async function DELETE(_: Request, { params }: { params: { id: string; roleId: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string; roleId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManageRole(params.id, params.roleId, session.user.id);

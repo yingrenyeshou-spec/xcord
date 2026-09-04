@@ -30,8 +30,12 @@ export async function GET() {
     select: { id: true, serverId: true, createdAt: true },
   });
 
-  const channelLastRead = new Map(channelStates.map((c) => [c.channelId, new Date(c.lastReadAt).getTime()]));
-  const serverLastRead = new Map(serverStates.map((s) => [s.serverId, new Date(s.lastReadAt).getTime()]));
+  const channelLastRead = new Map<string, number>(
+    channelStates.map((c) => [c.channelId, new Date(c.lastReadAt as Date).getTime()]),
+  );
+  const serverLastRead = new Map<string, number>(
+    serverStates.map((s) => [s.serverId, new Date(s.lastReadAt as Date).getTime()]),
+  );
 
   // サーバー×最終既読以降のメッセージ件数を 1 クエリで集計(severity計算)
   const unreadPerServer = new Map<string, number>();
@@ -43,18 +47,19 @@ export async function GET() {
       where: { channelId: { in: channelsByServer.map((c) => c.id) } },
     });
     for (const c of counts) {
-      const channelMeta = channelsByServer.find((x) => x.id === c.channelId);
+      const channelId = c.channelId as string;
+      const channelMeta = channelsByServer.find((x) => x.id === channelId);
       if (!channelMeta) continue;
-      const lastRead = channelLastRead.get(c.channelId) ?? 0;
+      const lastRead = channelLastRead.get(channelId) ?? 0;
       // 既読以降の件数を取りたいので、最終既読以降の createdAt を別途集計
       const afterLast = await prisma.channelMessage.count({
-        where: { channelId: c.channelId, createdAt: { gt: new Date(lastRead) } },
+        where: { channelId, createdAt: { gt: new Date(lastRead) } },
       });
-      unreadPerChannel.set(c.channelId, afterLast);
+      unreadPerChannel.set(channelId, afterLast);
       const serverLast = serverLastRead.get(channelMeta.serverId) ?? 0;
       // 既読以降のメッセージだけサーバーレベルで合算(チャンネル既読は含めない)
       const sinceServerLast = await prisma.channelMessage.count({
-        where: { channelId: c.channelId, createdAt: { gt: new Date(serverLast) } },
+        where: { channelId, createdAt: { gt: new Date(serverLast) } },
       });
       unreadPerServer.set(channelMeta.serverId, (unreadPerServer.get(channelMeta.serverId) ?? 0) + sinceServerLast);
     }

@@ -5,7 +5,8 @@ import { prisma } from "@/lib/prisma";
 
 // POST /api/friends/request/[username] → 自分→相手へのフレンド申請を作成
 // 既に Friendship がある場合は 200 + 既存状態を返す(冪等)
-export async function POST(req: Request, { params }: { params: { username: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;

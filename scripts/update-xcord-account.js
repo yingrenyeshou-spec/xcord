@@ -23,7 +23,10 @@ const prisma = new PrismaClient();
 
 const USERNAME = process.env.TARGET_USERNAME || "xcord";
 const NEW_DISPLAY_NAME = "Xcord";
-const NEW_PASSWORD = "shukuro0623";
+const NEW_PASSWORD = process.env.NEW_PASSWORD;
+if (!NEW_PASSWORD || NEW_PASSWORD.length < 16) {
+  throw new Error("NEW_PASSWORD must be supplied and contain at least 16 characters");
+}
 
 async function main() {
   const user = await prisma.user.findUnique({ where: { username: USERNAME } });
@@ -44,7 +47,6 @@ async function main() {
 
   console.log(`[update] "${USERNAME}" を更新しました`);
   console.log(`[update]   表示名: ${NEW_DISPLAY_NAME}`);
-  console.log(`[update]   パスワード: ${NEW_PASSWORD}`);
   console.log("[update] ⚠️ ログイン後は設定画面からアバター画像をアップロードしてください");
 }
 

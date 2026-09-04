@@ -13,7 +13,7 @@ export async function GET() {
   if (!session?.user) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });
   }
-  const token = cookies().get(COOKIE_NAME)?.value;
+  const token = (await cookies()).get(COOKIE_NAME)?.value;
   if (!token) {
     return NextResponse.json({ error: "セッションが見つかりません" }, { status: 401 });
   }

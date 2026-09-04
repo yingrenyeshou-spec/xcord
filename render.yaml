@@ -5,7 +5,10 @@ services:
     name: socialhub-web
     env: node
     plan: free
-    buildCommand: npm ci && npx prisma generate && npx prisma migrate deploy && npm run build && node prisma/seed.js
+    # npm ciのpostinstallでPrisma Clientを生成するため、生成処理を二重実行しない。
+    buildCommand: npm ci && npm run build
+    # DB変更と初期データ投入はビルドではなくデプロイ直前に実行する。
+    preDeployCommand: npx prisma migrate deploy && node prisma/seed.js
     startCommand: npm run start
     envVars:
       - key: DATABASE_URL
@@ -14,10 +17,14 @@ services:
           property: connectionString
       - key: NEXTAUTH_SECRET
         generateValue: true
+      - key: INTERNAL_API_SECRET
+        generateValue: true
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false          # 本番Web URLをカンマ区切りで設定
       - key: NEXTAUTH_URL
         sync: false            # Render UI で自ドメインを設定
       - key: ADMIN_INITIAL_PASSWORD
-        generateValue: true    # デプロイごとにランダム生成。初期パスワードはビルドログのseed出力で確認し、初回ログイン後すぐ変更すること
+        generateValue: true    # RenderのSecretとして保持。seedやビルドログには出力しない
       - key: NODE_VERSION
         value: "20"
       - key: IMAGEKIT_PUBLIC_KEY
@@ -26,6 +33,36 @@ services:
         sync: false          # 同上(秘密鍵。絶対にコードに書かない)
       - key: IMAGEKIT_URL_ENDPOINT
         sync: false          # 例: https://ik.imagekit.io/xxxxxxx
+
+  # Render Postgresとは別のS3互換ストレージへ毎日バックアップする。
+  # AWS_*には対象バケットだけを書き込める最小権限の認証情報を設定する。
+  - type: cron
+    name: socialhub-db-backup
+    runtime: docker
+    region: oregon
+    plan: free
+    schedule: "0 3 * * *"
+    dockerfilePath: ./backup/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: socialhub-db
+          property: connectionString
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_PREFIX
+        value: postgresql/socialhub
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_SERVER_SIDE_ENCRYPTION
+        sync: false          # AWS S3ならAES256、R2などは空欄でも可
 
 databases:
   - name: socialhub-db

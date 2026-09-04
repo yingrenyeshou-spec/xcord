@@ -15,7 +15,8 @@ const userSelect = {
   _count: { select: { followers: true, following: true, posts: true } },
 };
 
-export async function GET(request: Request, { params }: { params: { username: string } }) {
+export async function GET(request: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const url = new URL(request.url);
   const type = (url.searchParams.get("type") || "following") as FollowListType;
 

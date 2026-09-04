@@ -32,13 +32,14 @@ export async function GET() {
   const postLinked = notifs.filter((n) => POST_LINKED_TYPES.has(n.type) && n.entityId);
   const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
 
-  const existingPosts = entityIds.length
+  type NotificationPost = { id: string; authorId: string; quotePostId: string | null };
+  const existingPosts: NotificationPost[] = entityIds.length
     ? await prisma.post.findMany({
         where: { id: { in: entityIds } },
         select: { id: true, authorId: true, quotePostId: true },
       })
     : [];
-  const postById = new Map(existingPosts.map((p) => [p.id, p]));
+  const postById = new Map<string, NotificationPost>(existingPosts.map((p) => [p.id, p]));
 
   const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
   const reactionRows = likeReactionNotifs.length

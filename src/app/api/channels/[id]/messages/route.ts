@@ -45,7 +45,8 @@ async function ensureMember(channelId: string, userId: string) {
   return { ok: canView, serverId: channel.serverId, member };
 }
 
-export async function GET(req: Request, { params }: { params: { id: string } }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const access = await ensureMember(params.id, session.user.id);
@@ -67,7 +68,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   return NextResponse.json(messages);
 }
 
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const access = await ensureMember(params.id, session.user.id);

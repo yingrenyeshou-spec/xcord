@@ -6,7 +6,8 @@ import { shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
 
-export async function POST(_: Request, { params }: { params: { username: string } }) {
+export async function POST(_: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

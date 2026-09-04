@@ -10,7 +10,8 @@ async function ensureMember(conversationId: string, userId: string) {
   return !!member;
 }
 
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (!(await ensureMember(params.id, session.user.id))) {
@@ -25,7 +26,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
 }
 
 // onlyAdminsInvite の変更はオーナーのみ
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (!(await ensureMember(params.id, session.user.id))) {
@@ -50,7 +52,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 }
 
 // グループを退出する
-export async function DELETE(_: Request, { params }: { params: { id: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   await prisma.groupMember.deleteMany({ where: { conversationId: params.id, userId: session.user.id } });

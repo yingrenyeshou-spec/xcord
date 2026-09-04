@@ -19,7 +19,8 @@ async function ensureCanBan(serverId: string, userId: string) {
   return { ok: true as const, server };
 }
 
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanBan(params.id, session.user.id);
@@ -37,7 +38,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
 }
 
 // メンバーをBAN(サーバーから削除し、再参加・招待リンクの利用を拒否する)
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanBan(params.id, session.user.id);

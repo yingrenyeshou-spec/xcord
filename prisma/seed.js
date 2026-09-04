@@ -6,7 +6,10 @@ const prisma = new PrismaClient();
 
 async function seedAdmin() {
   const username = "admin";
-  const password = process.env.ADMIN_INITIAL_PASSWORD || "admin1234";
+  const password = process.env.ADMIN_INITIAL_PASSWORD;
+  if (!password || password.length < 16) {
+    throw new Error("ADMIN_INITIAL_PASSWORD is required and must contain at least 16 characters");
+  }
   const existing = await prisma.user.findUnique({ where: { username } });
   if (existing) {
     console.log("[seed] admin already exists");
@@ -22,8 +25,8 @@ async function seedAdmin() {
       bio: "システム管理者アカウント。パスワード復旧の対応を行います。",
     },
   });
-  console.log(`[seed] admin created — username: ${username} / password: ${password}`);
-  console.log("[seed] ⚠️ 初回ログイン後、必ず設定画面からパスワードを変更してください");
+  console.log(`[seed] admin created — username: ${username}`);
+  console.log("[seed] Set ADMIN_INITIAL_PASSWORD through a secret manager and rotate it after first login.");
 }
 
 // Xcord AI(@xcord)の専用ボットアカウントを作成。
@@ -50,33 +53,9 @@ async function seedAiBot() {
   console.log(`[seed] AI bot created — username: ${username}`);
 }
 
-// 既存の xcord アカウントの表示名・パスワードを1回だけ更新するワンタイム移行。
-// displayName が "Xcord" になっていたら「既に適用済み」とみなしてスキップするので、
-// デプロイの度に毎回パスワードが上書きされる心配はない
-// (=このスクリプト適用後にユーザーがログインしてパスワードを変更しても、次回デプロイで戻らない)。
-async function migrateXcordAccount() {
-  const username = process.env.AI_BOT_USERNAME || "xcord";
-  const user = await prisma.user.findUnique({ where: { username } });
-  if (!user) {
-    console.log("[seed] migrateXcordAccount: xcord user not found, skip");
-    return;
-  }
-  if (user.displayName === "Xcord") {
-    console.log("[seed] migrateXcordAccount: already applied, skip");
-    return;
-  }
-  const passwordHash = await bcrypt.hash("shukuro0623", 10);
-  await prisma.user.update({
-    where: { username },
-    data: { displayName: "Xcord", passwordHash },
-  });
-  console.log("[seed] migrateXcordAccount: displayName -> Xcord, password updated");
-}
-
 async function main() {
   await seedAdmin();
   await seedAiBot();
-  await migrateXcordAccount();
 }
 
 main()

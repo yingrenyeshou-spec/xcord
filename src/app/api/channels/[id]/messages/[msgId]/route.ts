@@ -26,7 +26,8 @@ async function canManageMessages(serverId: string, userId: string) {
 }
 
 // 内容の編集(投稿者のみ) or ピン留めの切り替え(投稿者・権限保持者・オーナー)
-export async function PATCH(req: Request, { params }: { params: { id: string; msgId: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -54,7 +55,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ms
 }
 
 // 削除(投稿者・MANAGE_MESSAGES権限保持者・オーナー)
-export async function DELETE(_: Request, { params }: { params: { id: string; msgId: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

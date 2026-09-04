@@ -6,7 +6,8 @@ import { areFriends } from "@/lib/friends";
 import { pushDmCallUpdate } from "@/lib/realtimeNotify";
 
 // 通話ボタンが押された時の最終ゲート(プロフィール UI が Friend でない時のブロックをすり抜けても API 側で止める)
-export async function POST(req: Request, { params }: { params: { userId: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -37,7 +38,8 @@ export async function POST(req: Request, { params }: { params: { userId: string 
 }
 
 // 通話ログ一覧取得: DM 画面で通話履歴(不在着信 / 何分電話したか)を表示するために使う
-export async function GET(_req: Request, { params }: { params: { userId: string } }) {
+export async function GET(_req: Request, context: { params: Promise<{ userId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
@@ -56,7 +58,8 @@ export async function GET(_req: Request, { params }: { params: { userId: string 
 
 // 通話状態の更新 (answer / end) を DB に記録して、両者の DM に「不在着信」「何分電話したか」を表示できるようにする。
 // status: "answer" / "end"
-export async function PATCH(req: Request, { params }: { params: { userId: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ userId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

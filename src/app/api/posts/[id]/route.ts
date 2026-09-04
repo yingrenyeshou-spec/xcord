@@ -39,10 +39,11 @@ async function getAllowedAuthorIds(meId?: string) {
     where: { followerId: meId },
     select: { followingId: true },
   });
-  return new Set(follows.map((f) => f.followingId));
+  return new Set<string>(follows.map((f) => f.followingId));
 }
 
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
@@ -179,7 +180,8 @@ export async function GET(_: Request, { params }: { params: { id: string } }) {
   return NextResponse.json({ ...shape(post), ancestors: ancestors.map(shape), replies: shapedReplies });
 }
 
-export async function DELETE(_: Request, { params }: { params: { id: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const post = await prisma.post.findUnique({ where: { id: params.id } });

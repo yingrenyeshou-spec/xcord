@@ -5,7 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 
 // メンバーをキック(サーバーから削除。再参加は可能)
-export async function DELETE(_: Request, { params }: { params: { id: string; memberId: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

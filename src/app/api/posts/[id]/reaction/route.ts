@@ -5,7 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const body = await req.json();

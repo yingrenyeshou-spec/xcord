@@ -13,7 +13,8 @@ import {
 // ツイート詳細の「AI要約」ボタン。本文・返信数・添付有無をまとめてGeminiに投げて要約する。
 // 同じ投稿への2回目以降のリクエストはDBキャッシュ(PostAiSummary)を返すだけにして、
 // 無駄にGemini APIを呼ばないようにする。force=true で再生成できる。
-export async function POST(req: Request, { params }: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;

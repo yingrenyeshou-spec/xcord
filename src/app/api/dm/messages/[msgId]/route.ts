@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-export async function PATCH(req: Request, { params }: { params: { msgId: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ msgId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
@@ -22,7 +23,8 @@ export async function PATCH(req: Request, { params }: { params: { msgId: string 
   return NextResponse.json(updated);
 }
 
-export async function DELETE(_: Request, { params }: { params: { msgId: string } }) {
+export async function DELETE(_: Request, context: { params: Promise<{ msgId: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

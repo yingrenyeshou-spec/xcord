@@ -6,7 +6,8 @@ import { areFriends } from "@/lib/friends";
 
 // あるユーザーが通話可能か(Friendship 有無)を返す
 // DM音声/ビデオ通話、ボイスチャンネル参加の前にクライアント/サーバーが確認する
-export async function GET(_: Request, { params }: { params: { username: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;

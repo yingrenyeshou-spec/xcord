@@ -56,7 +56,7 @@ git push -u origin main
 | `DATABASE_URL` | ステップ2でコピーしたInternal URL |
 | `NEXTAUTH_SECRET` | (Generate をクリックしてランダム生成) |
 | `NEXTAUTH_URL` | `https://socialhub-web.onrender.com` ※あとで実際のURLに書き換え |
-| `ADMIN_INITIAL_PASSWORD` | `admin1234` (任意の初期PW) |
+| `ADMIN_INITIAL_PASSWORD` | RenderのGenerate Valueで生成した強力な値（ログへ出さない） |
 
 ※ Socket.IOはNext.jsと同じサーバー・同じポートで動くため、`NEXT_PUBLIC_SOCKET_URL` や `SOCKET_PORT` を設定する必要はありません(空のままで同一オリジンに自動接続されます)。
 | `NODE_VERSION` | `20` |
@@ -80,9 +80,9 @@ git push -u origin main
 
 ## ステップ6: 管理者ログイン
 
-1. `admin` / `admin1234` (ステップ3で設定した値) でログイン
+1. `admin` / `ADMIN_INITIAL_PASSWORD`に設定した値でログイン
 2. サイドバーに「管理画面」が表示される
-3. **必ず** 設定 → パスワード から変更
+3. ログイン後、**必ず** 設定 → パスワード から変更
 
 ## ステップ7: プロキシサイトから開く
 

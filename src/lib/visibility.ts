@@ -17,22 +17,22 @@ export function normalizeVisibility(v: any): PostVisibility {
 
 // 自分を「親しい友達」に登録している人のID一覧 = close 投稿が見えるオーナーの集合
 export async function getCloseFriendOwnerIds(meId?: string): Promise<Set<string>> {
-  if (!meId) return new Set();
+  if (!meId) return new Set<string>();
   const rows = await prisma.closeFriend.findMany({
     where: { targetId: meId },
     select: { ownerId: true },
   });
-  return new Set(rows.map((r) => r.ownerId));
+  return new Set<string>(rows.map((r) => r.ownerId));
 }
 
 // 自分がフォローしている相手ID
 export async function getFollowingIds(meId?: string): Promise<Set<string>> {
-  if (!meId) return new Set();
+  if (!meId) return new Set<string>();
   const rows = await prisma.follow.findMany({
     where: { followerId: meId },
     select: { followingId: true },
   });
-  return new Set(rows.map((r) => r.followingId));
+  return new Set<string>(rows.map((r) => r.followingId));
 }
 
 // 投稿1件について、閲覧者が中身を見て良いかを判定。

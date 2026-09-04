@@ -70,7 +70,7 @@ npm run dev
 ```
 
 http://localhost:3000 でアクセスできます。
-初期管理者: `admin` / `admin1234` (必ず変更してください)
+初期管理者: `admin` / Renderの`ADMIN_INITIAL_PASSWORD`に設定した値（値はログへ出力されません）
 
 ## 🚢 Renderへのデプロイ手順
 
@@ -94,14 +94,15 @@ http://localhost:3000 でアクセスできます。
 1. New + → Web Service → GitHubリポジトリを接続
 2. 設定:
    - Environment: `Node`
-   - Build Command: `npm ci && npm run build && npx prisma db push --accept-data-loss && node prisma/seed.js`
+   - Build Command: `npm ci && npm run build`
+   - Pre-Deploy Command: `npx prisma migrate deploy && node prisma/seed.js`
    - Start Command: `npm run start`
 3. Environment Variables に以下を追加:
    ```
    DATABASE_URL       = (上でコピーしたInternal URL)
    NEXTAUTH_SECRET    = (openssl rand -base64 32 で生成)
    NEXTAUTH_URL       = https://<自分のサービス>.onrender.com
-   ADMIN_INITIAL_PASSWORD = admin1234
+   ADMIN_INITIAL_PASSWORD = (強力なランダム値。RenderのSecret Environment Variableで設定)
    NODE_VERSION       = 20
    ```
    ※ Socket.IOはNext.jsと同じポートで動くため `NEXT_PUBLIC_SOCKET_URL` / `SOCKET_PORT` の設定は不要です

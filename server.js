@@ -49,12 +49,13 @@ const OFFLINE_GRACE_MS = 12000;
 // (Next.js側、TypeScript)で行う。server.js はNext.jsの外側にある素のNodeプロセスで
 // AI呼び出し用のTSモジュールを直接importできないため、同一プロセス内の自分自身へ
 // 内部APIエンドポイント(/api/internal/daily-digest)を叩くだけの薄いトリガーに留める。
-const crypto = require("crypto");
-// 外部から誰でも叩けると意図しないタイミングで投稿を発生させられてしまうため、
-// 起動のたびにプロセス内だけのシークレットを生成し、内部リクエストの認証に使う
-// (同一プロセスなので、このあと起動するNext.js API Route側からも同じ値を参照できる)。
+// 外部から内部APIを呼び出されないよう、RenderのSecret Environment Variableで
+// 固定管理したシークレットを使用する。本番で未設定の場合は安全側に倒して起動を止める。
+if (process.env.NODE_ENV === "production" && !process.env.INTERNAL_API_SECRET) {
+  throw new Error("INTERNAL_API_SECRET is required in production");
+}
 if (!process.env.INTERNAL_API_SECRET) {
-  process.env.INTERNAL_API_SECRET = crypto.randomBytes(24).toString("hex");
+  process.env.INTERNAL_API_SECRET = require("crypto").randomBytes(24).toString("hex");
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -143,8 +144,18 @@ app.prepare().then(() => {
     handle(req, res, parsedUrl);
   });
 
+  const allowedOrigins = [
+    process.env.NEXTAUTH_URL,
+    ...(process.env.CORS_ALLOWED_ORIGINS || "").split(","),
+  ]
+    .map((origin) => origin.trim().replace(/\/$/, ""))
+    .filter(Boolean);
+  const socketCorsOrigin = process.env.NODE_ENV === "production" ? allowedOrigins : true;
+  if (process.env.NODE_ENV === "production" && allowedOrigins.length === 0) {
+    throw new Error("NEXTAUTH_URL or CORS_ALLOWED_ORIGINS is required in production");
+  }
   const io = new Server(httpServer, {
-    cors: { origin: "*", methods: ["GET", "POST"] },
+    cors: { origin: socketCorsOrigin, methods: ["GET", "POST"] },
     maxHttpBufferSize: 5e6,
     pingInterval: 25000,
     pingTimeout: 60000,

@@ -53,7 +53,7 @@ function shapePost(
   isAdmin: boolean | undefined,
   allowedAuthorIds: Set<string>,
   closeFriendOwnerIds: Set<string>,
-  bookmarkedIds: Set<string> = new Set()
+  bookmarkedIds: Set<string> = new Set<string>()
 ) {
   const canViewQuotedByAccount = p.quotePost
     ? canViewPrivateAccount({
@@ -91,7 +91,7 @@ function shapePost(
 async function getBookmarkedIds(meId?: string) {
   if (!meId) return new Set<string>();
   const bookmarks = await prisma.bookmark.findMany({ where: { userId: meId }, select: { postId: true } });
-  return new Set(bookmarks.map((b) => b.postId));
+  return new Set<string>(bookmarks.map((b) => b.postId));
 }
 
 const postInclude = {

@@ -15,7 +15,8 @@ const authorSelect = {
   isAdmin: true,
 } as const;
 
-export async function GET(_: Request, { params }: { params: { id: string } }) {
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
