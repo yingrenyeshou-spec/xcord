@@ -1182,10 +1182,14 @@ function TextChannelPanel({
     // ソケットは接続断のたびにルーム参加状態を失うため、connectのたびに再参加する。
     // 参加完了後に再取得することで、切断中に取り逃したメッセージも補完する。
     const joinChannel = () => {
+      // 接続前のemitはバッファされるため、再接続時の古い購読要求や
+      // leave要求との競合を避け、connected後だけ現在のroomへ参加する。
+      if (!s.connected) return;
       s.emit("join:channel", channelId, (result?: { ok?: boolean }) => {
         if (result?.ok) mutate();
       });
     };
+    s.on("connect", joinChannel);
     joinChannel();
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
@@ -1215,12 +1219,11 @@ function TextChannelPanel({
         timers.delete(data.name);
       }, 4000));
     };
-    s.on("connect", joinChannel);
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
     s.on("channel:typing", onTyping);
     return () => {
-      s.emit("leave:channel", channelId);
+      if (s.connected) s.emit("leave:channel", channelId);
       s.off("connect", joinChannel);
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
@@ -1846,10 +1849,14 @@ function VoiceChatSidebar({
     // ソケットは接続断のたびにルーム参加状態を失うため、connectのたびに再参加する。
     // 参加完了後に再取得することで、切断中に取り逃したメッセージも補完する。
     const joinChannel = () => {
+      // 接続前のemitはバッファされるため、再接続時の古い購読要求や
+      // leave要求との競合を避け、connected後だけ現在のroomへ参加する。
+      if (!s.connected) return;
       s.emit("join:channel", channelId, (result?: { ok?: boolean }) => {
         if (result?.ok) mutate();
       });
     };
+    s.on("connect", joinChannel);
     joinChannel();
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
@@ -1879,12 +1886,11 @@ function VoiceChatSidebar({
         timers.delete(data.name);
       }, 4000));
     };
-    s.on("connect", joinChannel);
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
     s.on("channel:typing", onTyping);
     return () => {
-      s.emit("leave:channel", channelId);
+      if (s.connected) s.emit("leave:channel", channelId);
       s.off("connect", joinChannel);
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
