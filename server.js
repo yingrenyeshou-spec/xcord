@@ -148,11 +148,16 @@ app.prepare().then(() => {
     process.env.NEXTAUTH_URL,
     ...(process.env.CORS_ALLOWED_ORIGINS || "").split(","),
   ]
+    .filter((origin) => typeof origin === "string" && origin.length > 0)
     .map((origin) => origin.trim().replace(/\/$/, ""))
     .filter(Boolean);
-  const socketCorsOrigin = process.env.NODE_ENV === "production" ? allowedOrigins : true;
+  // 未設定でも同一オリジンのアプリは起動できるようにする。外部オリジンを許可する場合は
+  // NEXTAUTH_URLまたはCORS_ALLOWED_ORIGINSをRenderのSecret Environment Variableへ設定する。
+  const socketCorsOrigin = process.env.NODE_ENV === "production"
+    ? (allowedOrigins.length > 0 ? allowedOrigins : false)
+    : true;
   if (process.env.NODE_ENV === "production" && allowedOrigins.length === 0) {
-    throw new Error("NEXTAUTH_URL or CORS_ALLOWED_ORIGINS is required in production");
+    console.warn("NEXTAUTH_URL/CORS_ALLOWED_ORIGINS is not set; Socket.IO CORS is disabled");
   }
   const io = new Server(httpServer, {
     cors: { origin: socketCorsOrigin, methods: ["GET", "POST"] },
