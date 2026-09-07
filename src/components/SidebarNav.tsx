@@ -69,7 +69,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           {session?.user?.isAdmin && <NavItem href="/admin" icon={<Settings size={22} />} label="管理画面" active={pathname === "/admin"} compact={isX} />}
         </nav>
 
-        <div className="p-3 border-t border-app flex items-center gap-3 glass-panel rounded-t-2xl">
+        <div className="p-3 border-t border-app flex items-center gap-3 glass-panel rounded-t-2xl sidebar-account">
           <Avatar src={me?.avatarUrl || session?.user?.image} name={me?.displayName || session?.user?.name} size={40} />
           <div className={`flex-1 text-sm truncate ${isX ? "hidden xl:block" : ""}`}>
             <div className="font-medium text-primary truncate inline-flex items-center gap-1.5">
@@ -80,12 +80,13 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           </div>
           <button
             onClick={() => window.dispatchEvent(new CustomEvent("app:shortcuts-open"))}
-            className="text-muted hover:text-primary shrink-0"
+            className="text-muted hover:text-primary shrink-0 rounded-xl p-2 hover:bg-tertiary transition-colors"
             title="ショートカット一覧 (Shift+/)"
+            aria-label="ショートカット一覧"
           >
             <Keyboard size={18} />
           </button>
-          <button onClick={() => signOut({ callbackUrl: "/login" })} className="text-muted hover:text-red-400 shrink-0" title="ログアウト">
+          <button onClick={() => signOut({ callbackUrl: "/login" })} className="text-muted hover:text-red-400 shrink-0 rounded-xl p-2 hover:bg-red-500/10 transition-colors" title="ログアウト" aria-label="ログアウト">
             <LogOut size={18} />
           </button>
         </div>

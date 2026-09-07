@@ -2800,3 +2800,38 @@ html[data-ui-mode="x"] .reply-scroll-list::before {
 html[data-ui-mode="x"] .reply-scroll-item:last-child::after {
   background: #000;
 }
+
+/* Header actions are deliberately generous on touch devices while staying compact on desktop. */
+.channel-header-safe > button,
+.channel-header-safe > div button {
+  min-width: 38px;
+  min-height: 38px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color .15s ease, color .15s ease, transform .12s ease;
+}
+.channel-header-safe > button:hover,
+.channel-header-safe > div button:hover {
+  background: color-mix(in srgb, var(--bg-tertiary) 78%, transparent);
+}
+.channel-header-safe > button:active,
+.channel-header-safe > div button:active {
+  transform: scale(.94);
+}
+
+.mobile-nav {
+  padding-left: max(6px, env(safe-area-inset-left));
+  padding-right: max(6px, env(safe-area-inset-right));
+}
+
+@media (max-width: 767px) {
+  .mobile-server-strip-scroll {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .mobile-nav-item {
+    min-height: 54px;
+  }
+}

@@ -182,8 +182,16 @@ function RightSidebar() {
   return (
     <aside className="right-rail hidden xl:block w-[360px] p-4 overflow-y-auto">
       <div className="card right-rail-card">
-        <div className="font-bold mb-3 text-lg">おすすめユーザー</div>
-        <input className="input" placeholder="ユーザーを検索" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div>
+            <div className="font-bold text-lg">ユーザー検索</div>
+            <div className="text-xs text-muted mt-0.5">名前や @ユーザー名で探せます</div>
+          </div>
+        </div>
+        <input className="input" aria-label="ユーザーを検索" placeholder="ユーザーを検索" value={q} onChange={(e) => setQ(e.target.value)} />
+        {data && data.length === 0 && q.trim() && (
+          <div className="mt-3 p-3 rounded-2xl bg-tertiary text-sm text-muted text-center">ユーザーが見つかりません</div>
+        )}
         {data && data.length > 0 && (
           <div className="mt-3 space-y-1">
             {data.map((u: any, i: number) => (
