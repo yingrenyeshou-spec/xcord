@@ -41,12 +41,7 @@ ALTER TABLE "Notification" ADD COLUMN IF NOT EXISTS "preview" TEXT;
 -- inviteCode は schema.prisma 上 NOT NULL + unique。新規デプロイ時点ではServerテーブルは
 -- 空(migrate deploy はアプリ利用開始前に走る)なので、デフォルト値なしのNOT NULLでも安全に追加できる。
 ALTER TABLE "Server" ADD COLUMN IF NOT EXISTS "inviteCode" TEXT NOT NULL;
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Server_inviteCode_key') THEN
-    CREATE UNIQUE INDEX "Server_inviteCode_key" ON "Server"("inviteCode");
-  END IF;
-END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS "Server_inviteCode_key" ON "Server"("inviteCode");
 
 -- ---- Role ----
 ALTER TABLE "Role" ADD COLUMN IF NOT EXISTS "gradientEnabled" BOOLEAN NOT NULL DEFAULT false;
