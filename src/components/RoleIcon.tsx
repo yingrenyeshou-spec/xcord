@@ -22,12 +22,19 @@ export default function RoleIcon({
   size = 16,
   className = "",
 }: {
-  role?: { icon?: string | null; name?: string } | null;
+  role?: { icon?: string | null; name?: string; color?: string | null; secondaryColor?: string | null; gradientEnabled?: boolean } | null;
   size?: number;
   className?: string;
 }) {
   const icon = role?.icon;
   const customUrl = useCustomEmojiUrl(icon);
+  const roleColor = role?.color || "#5865F2";
+  const roleSecondary = role?.secondaryColor || roleColor;
+  const cssVars = {
+    "--role-icon-a": roleColor,
+    "--role-icon-b": roleSecondary,
+    "--role-icon-color": roleColor,
+  } as Record<string, string>;
 
   if (!icon) return null;
 
@@ -38,16 +45,16 @@ export default function RoleIcon({
         src={customUrl}
         alt={icon}
         title={role?.name}
-        className={`inline-block object-contain shrink-0 align-middle ${className}`}
-        style={{ width: size, height: size }}
+        className={`role-icon-chip role-icon-chip-image inline-flex object-contain shrink-0 align-middle ${className}`}
+        style={{ ...cssVars, width: size + 8, height: size + 8 }}
       />
     );
   }
 
   return (
     <span
-      className={`inline-block leading-none shrink-0 align-middle ${className}`}
-      style={{ fontSize: size }}
+      className={`role-icon-chip inline-flex leading-none shrink-0 align-middle ${className}`}
+      style={{ ...cssVars, fontSize: size, width: size + 8, height: size + 8 }}
       title={role?.name}
     >
       {icon}
