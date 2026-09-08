@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import {
   callGemini,
   callGeminiParts,
+  callOpenRouterVision,
   callOpenRouterWithTools,
   callGroqWithTools,
   findChatModelOption,
@@ -11,7 +12,7 @@ import {
   type ChatMessage,
   type OpenRouterAgentMessage,
 } from "@/lib/ai";
-import { AGENT_TOOLS, executeTool } from "@/lib/aiTools";
+import { AGENT_TOOLS, executeTool, toolXcordSearchPosts } from "@/lib/aiTools";
 import { buildAiStudioSelfContext } from "@/lib/aiRichContext";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
@@ -64,7 +65,9 @@ const AGENT_SYSTEM_PROMPT =
   "- 自分の知識だけでは不確かなこと、最新情報、固有名詞の確認が必要なときは web_search を使う\n" +
   "- web_searchの結果からさらに詳しく読みたいページがあれば fetch_url を使う\n" +
   "- 計算は必ず calculator を使い、暗算しない\n" +
-  "- 具体的なキーワード・話題についてXcord内の投稿を調べたいときは xcord_search_posts を使う\n" +
+  "- 『Xcordで』『Xcordにある投稿』『Xcordでhelloが使われている投稿』『最新の投稿を3個まで』など、Xcord内の投稿を探す依頼は、必ず xcord_search_posts を使う。『アクセスできない』『最新投稿を直接取得できない』と自己判断で断らない\n" +
+  "- 『最新』『新しい順』『3個以内』など条件があるときは xcord_search_posts の limit と結果の時刻を使って条件どおりに絞る\n" +
+  "- Xcord内検索はWeb検索ではなく xcord_search_posts を優先する。検索結果が0件なら、その事実を伝える\n" +
   "- 「一番面白い投稿は?」「おすすめは?」のようにキーワードのない主観的な質問には xcord_search_posts ではなく xcord_recent_posts を使う\n" +
   "- 「今何が話題?」「トレンドは?」「サイトの空気どう?」のように特定のキーワード・ユーザーを指定しないサイト全体の傾向を聞かれたら xcord_trending を使う" +
   "(エンゲージメント順の投稿と頻出ワードが返るので、それを根拠に答える。特定の話題やユーザーが分かっている場合は xcord_search_posts / xcord_user_posts を優先)\n" +
@@ -191,21 +194,34 @@ function attachmentBlock(label: string, name: string, body: string): string {
 }
 
 async function describeAttachmentImage(mimeType: string, dataBase64: string): Promise<string> {
-  const answer = await safeAiCall("describeAttachmentImage", () =>
-    callGeminiParts(
-      [
-        {
-          text:
-            "この画像の内容を日本語で詳しく説明してください。書かれている文字、図表やグラフの数値、" +
-            "コードのスクリーンショットならコード内容も、できるだけ正確に書き出してください。" +
-            "読み取れない部分は推測せず「読み取れません」と書いてください。",
-        },
-        { inline_data: { mime_type: mimeType, data: dataBase64 } },
-      ],
-      700
-    )
-  );
-  return answer || "(画像の解析に失敗しました)";
+  const prompt =
+    "この画像の内容を日本語で詳しく説明してください。写真なら何が写っているか、" +
+    "スクリーンショットなら画面上の文字・ボタン・エラー・数値をできるだけ正確に読み取ってください。" +
+    "ファイル名から内容を推測せず、実際に画像を見て答えてください。読み取れない部分は推測せず『読み取れません』と書いてください。";
+
+  try {
+    const answer = await callGeminiParts(
+      [{ text: prompt }, { inline_data: { mime_type: mimeType, data: dataBase64 } }],
+      900,
+      "studio-vision"
+    );
+    if (answer?.trim()) return answer.trim();
+  } catch (err) {
+    logger.warn("Gemini vision failed; trying OpenRouter vision fallback", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const answer = await callOpenRouterVision(prompt, mimeType, dataBase64, 900, "studio-vision-fallback");
+    if (answer?.trim()) return answer.trim();
+  } catch (err) {
+    logger.error("OpenRouter vision fallback failed", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  return "(画像の解析に失敗しました。画像対応のGeminiまたはOpenRouterキー/モデルを確認してください)";
 }
 
 // 添付ファイル群を処理し、(a) モデルへの入力に追記するコンテキスト文字列と
@@ -281,6 +297,29 @@ export async function POST(req: Request) {
   }
   if (history[history.length - 1].role !== "user") {
     return NextResponse.json({ error: "不正なメッセージ形式です" }, { status: 400 });
+  }
+
+  // モデルがtool calling非対応でも、明白なXcord内検索依頼だけはサーバー側で先に検索して
+  // 最終回答に実データを必ず渡す。これにより「XcordのDB/リアルタイム検索APIにアクセスできない」
+  // と誤って回答する退行を防ぐ。
+  const latestUserText = history[history.length - 1].content;
+  const looksLikeXcordSearch =
+    /xcord/i.test(latestUserText) &&
+    /(投稿|ツイート|ポスト|最新|検索|使われている|ある)/.test(latestUserText);
+  let xcordPreflight = "";
+  if (looksLikeXcordSearch) {
+    try {
+      const limitMatch = latestUserText.match(/(?:上位|最大|以内|まで)\s*(\d+)\s*(?:個|件|つ)?/);
+      const requestedLimit = limitMatch ? Math.min(Number(limitMatch[1]), 10) : 3;
+      const preflight = await toolXcordSearchPosts(latestUserText, {
+        userId: session.user.id,
+        isAdmin: !!(session.user as any).isAdmin,
+      }, requestedLimit);
+      xcordPreflight = `\n\n--- Xcord内検索の実データ ---\n${preflight}\n--- 検索データここまで ---`;
+      history[history.length - 1] = { ...history[history.length - 1], content: latestUserText + xcordPreflight };
+    } catch (err) {
+      logger.warn("Xcord search preflight failed", { message: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   let attachmentNotes: AttachmentNote[] = [];
