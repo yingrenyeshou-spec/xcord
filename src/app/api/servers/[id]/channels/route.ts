@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -44,5 +45,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     },
     include: { allowedRoles: true, allowedMembers: true },
   });
+  pushServerEvent(params.id, "server:channel-update", { action: "created", channel });
   return NextResponse.json(channel);
 }

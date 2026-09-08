@@ -86,7 +86,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
                 <button
                   key={item.id}
                   onClick={() => setSection(item.id)}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors shrink-0 min-h-10
+                  className={`server-settings-nav-btn flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors shrink-0 min-h-10
                     ${section === item.id ? "accent-bg text-white shadow-sm" : "text-muted hover:bg-tertiary hover:text-primary"}`}
                 >
                   {item.icon} <span>{item.label}</span>
@@ -99,7 +99,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
 
       {/* コンテンツ */}
       <div className="flex-1 overflow-y-auto">
-        <div className="max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
+        <div className="server-settings-content max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
           <h2 className="text-2xl md:text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
           {section === "overview" && <GeneralTab server={server} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
           {section === "roles" && <RolesTab server={server} onSaved={onSaved} isOwner={isOwner} canManage={canManageRoles} myTopPosition={myTopPosition} myRoles={myRoles} />}

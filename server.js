@@ -303,6 +303,9 @@ app.prepare().then(() => {
 
   io.on("connection", (socket) => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
+    // 認証済みソケットは接続直後から本人のuser roomへ参加し、
+    // サーバー一覧変更通知をjoin:user前でも受信できるようにする。
+    if (isSocketTokenValid(socket) && socket.data.userId) socket.join(`user:${socket.data.userId}`);
 
     socket.on("join:user", (payload) => {
       if (!isSocketTokenValid(socket)) return;
@@ -370,6 +373,24 @@ app.prepare().then(() => {
     });
 
     socket.on("join:timeline", () => socket.join("timeline"));
+    socket.on("join:server", async (serverId, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!serverId || !isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const member = await prisma.serverMember.findUnique({
+          where: { userId_serverId: { userId: socket.data.userId, serverId } },
+          select: { id: true },
+        });
+        if (!member) return reply({ ok: false, error: "denied" });
+        socket.join(`server:${serverId}`);
+        reply({ ok: true });
+      } catch {
+        reply({ ok: false, error: "failed" });
+      }
+    });
+    socket.on("leave:server", (serverId) => {
+      if (serverId) socket.leave(`server:${serverId}`);
+    });
 
     socket.on("join:group", async (conversationId) => {
       if (!isSocketTokenValid(socket) || !conversationId) return;
@@ -420,14 +441,15 @@ app.prepare().then(() => {
         io.to(`channel:${channelId}`).emit("channel:reaction", data);
       }
     });
-    socket.on("channel:typing", async ({ channelId, name, active = true }) => {
+    socket.on("channel:typing", async ({ channelId, name, displayName, active = true }) => {
       if (!isSocketTokenValid(socket) || !channelId) return;
       if (!(await canJoinChannel(socket.data.userId, channelId))) return;
-      const displayName = typeof name === "string" && name.trim() ? name.trim().slice(0, 80) : "だれか";
+      const candidate = typeof displayName === "string" && displayName.trim() ? displayName : name;
+      const safeName = typeof candidate === "string" && candidate.trim() ? candidate.trim().slice(0, 80) : "だれか";
       socket.to(`channel:${channelId}`).emit("channel:typing", {
         channelId,
         userId: socket.data.userId,
-        name: displayName,
+        name: safeName,
         active: active !== false,
       });
     });

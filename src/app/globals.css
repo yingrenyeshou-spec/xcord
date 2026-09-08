@@ -2837,3 +2837,183 @@ html[data-ui-mode="x"] .reply-scroll-item:last-child::after {
     min-height: 54px;
   }
 }
+
+/* =========================================================
+   Xcord Aurora UI polish — Xのタイムライン密度 × Discordのチャット階層
+   ========================================================= */
+:root {
+  --ui-radius-card: 16px;
+  --ui-radius-control: 10px;
+  --ui-motion-fast: 120ms;
+  --ui-motion: 180ms;
+  --ui-motion-spring: cubic-bezier(.22,1,.36,1);
+}
+
+button, a, input, textarea, select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 78%, white);
+  outline-offset: 2px;
+}
+
+.post-shell, .message-row, .channel-row, .member-row, .nav-item {
+  transition: background-color var(--ui-motion) ease, transform var(--ui-motion) var(--ui-motion-spring), border-color var(--ui-motion) ease, opacity var(--ui-motion) ease;
+}
+
+.post-shell:hover { background: color-mix(in srgb, var(--bg-secondary) 65%, transparent); }
+
+.post-shell:active, .channel-row:active, .member-row:active { transform: translateY(0.5px); }
+
+.message-row.msg-pop-in, .post-shell.post-live-in {
+  animation: xcordLiveIn 420ms var(--ui-motion-spring) both;
+}
+
+@keyframes xcordLiveIn {
+  0% { opacity: 0; transform: translateY(-10px) scale(.985); filter: saturate(.8); }
+  60% { opacity: 1; transform: translateY(1px) scale(1.002); }
+  100% { opacity: 1; transform: translateY(0) scale(1); filter: saturate(1); }
+}
+
+.live-post-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 7px; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent); font-size: 11px; font-weight: 700;
+  letter-spacing: .01em;
+}
+.live-post-badge::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; animation: liveDot 1.1s ease-in-out infinite;
+}
+@keyframes liveDot { 0%,100%{opacity:.45;transform:scale(.85)} 50%{opacity:1;transform:scale(1.15)} }
+
+/* Discord寄りのサーバーUI: 密度は保ちつつ、フォーカス状態を明確に */
+.channel-sidebar { scrollbar-gutter: stable; }
+.channel-row { min-height: 36px; border-radius: 7px; padding-left: 9px; padding-right: 9px; }
+.channel-row.is-active { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent); }
+
+.server-settings-nav-btn {
+  border-radius: 8px; min-height: 40px;
+  transition: background-color var(--ui-motion-fast) ease, color var(--ui-motion-fast) ease, transform var(--ui-motion-fast) ease;
+}
+.server-settings-nav-btn:hover { transform: translateX(1px); }
+
+.server-settings-content { animation: fadeSlideUp 220ms var(--ui-motion-spring) both; }
+
+.ai-studio-shell {
+  background: radial-gradient(circle at 50% -20%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 38%), var(--bg-primary);
+}
+.ai-studio-composer {
+  box-shadow: 0 -12px 40px rgba(0,0,0,.12);
+}
+.ai-studio-message {
+  transition: transform var(--ui-motion) var(--ui-motion-spring), box-shadow var(--ui-motion) ease;
+}
+.ai-studio-message:hover { transform: translateY(-1px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .post-shell, .message-row, .channel-row, .member-row, .nav-item, .ai-studio-message { transition: none !important; }
+  .message-row.msg-pop-in, .post-shell.post-live-in { animation: none !important; }
+}
+
+
+/* =========================================================
+   Aurora Chat Motion — Discord-inspired live conversation layer
+   ========================================================= */
+.chat-message-scroll {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-behavior: smooth;
+}
+.message-row.msg-pop-in {
+  animation: discordMessageArrive .22s cubic-bezier(.2,.8,.25,1) both;
+  transform-origin: left center;
+}
+@keyframes discordMessageArrive {
+  0% { opacity: 0; transform: translateY(6px) scale(.985); filter: saturate(.86); }
+  70% { opacity: 1; transform: translateY(-1px) scale(1.002); }
+  100% { opacity: 1; transform: translateY(0) scale(1); filter: saturate(1); }
+}
+.typing-strip {
+  position: relative;
+  padding: 3px 20px 7px;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+}
+.typing-strip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  padding: 2px 9px 2px 2px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  animation: typingReveal .16s cubic-bezier(.2,.8,.25,1) both;
+}
+@keyframes typingReveal {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.typing-strip-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.typing-strip-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: typingBounce 1s ease-in-out infinite;
+}
+.typing-strip-dots span:nth-child(2) { animation-delay: .12s; }
+.typing-strip-dots span:nth-child(3) { animation-delay: .24s; }
+.new-message-jump {
+  position: sticky;
+  top: 8px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: max-content;
+  max-width: calc(100% - 28px);
+  margin: 0 auto 8px;
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border-color));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-secondary) 92%, var(--accent));
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(0,0,0,.24);
+  backdrop-filter: blur(14px);
+  font-size: 12px;
+  font-weight: 700;
+  transition: transform .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+.new-message-jump:hover { transform: translateY(-1px); box-shadow: 0 10px 28px rgba(0,0,0,.28); }
+.new-message-jump:active { transform: scale(.97); }
+.new-message-jump-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 13%, transparent);
+}
+html[data-ui-mode="x"] .typing-strip-pill {
+  background: transparent;
+}
+html[data-ui-mode="x"] .new-message-jump {
+  border-radius: 999px;
+}
+@media (max-width: 767px) {
+  .typing-strip { padding: 2px 14px 4px; }
+  .new-message-jump { top: 6px; max-width: calc(100% - 20px); }
+}

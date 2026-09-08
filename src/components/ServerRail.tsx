@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
+import { getSocket } from "@/lib/socket";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -23,6 +24,18 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const [creating, setCreating] = useState(false);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+
+  useEffect(() => {
+    const socket = getSocket();
+    const refresh = () => { void mutate(); };
+    socket.on("server:list-changed", refresh);
+    socket.on("connect", refresh);
+    if (socket.connected) refresh();
+    return () => {
+      socket.off("server:list-changed", refresh);
+      socket.off("connect", refresh);
+    };
+  }, [mutate]);
 
   const createServer = async () => {
     if (!name.trim() || creating) return;

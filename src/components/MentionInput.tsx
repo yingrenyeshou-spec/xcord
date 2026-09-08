@@ -38,6 +38,10 @@ type MentionInputProps = {
   onSubmit?: () => void;
   allowSpecialMentions?: boolean;
   mobileEnterCreatesNewLine?: boolean;
+  /** Discord風: multilineでもEnterで送信し、Shift+Enterで改行する。 */
+  submitOnEnter?: boolean;
+  onBlur?: React.FocusEventHandler<HTMLTextAreaElement | HTMLInputElement>;
+  onFocus?: React.FocusEventHandler<HTMLTextAreaElement | HTMLInputElement>;
 };
 
 const emojiFetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -116,6 +120,9 @@ export default function MentionInput({
   onSubmit,
   allowSpecialMentions = false,
   mobileEnterCreatesNewLine = false,
+  submitOnEnter = false,
+  onBlur,
+  onFocus,
 }: MentionInputProps) {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -379,7 +386,7 @@ export default function MentionInput({
       }
     }
 
-    if (!multiline && !isMobileInput && event.key === "Enter" && !event.shiftKey) {
+    if ((submitOnEnter || !multiline) && event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       onSubmit?.();
       return;
@@ -412,6 +419,8 @@ export default function MentionInput({
     onClick: handleCursorChange,
     onKeyUp: handleCursorChange,
     onKeyDown: handleKeyDown,
+    onBlur,
+    onFocus,
     role: "combobox",
     "aria-autocomplete": "list" as const,
     "aria-expanded": open,

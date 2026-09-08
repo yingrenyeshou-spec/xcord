@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission, canViewChannel } from "@/lib/permissions";
+import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -112,6 +113,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data,
     select: {
       id: true,
+      ownerId: true,
       isPublic: true,
       name: true,
       description: true,
@@ -126,6 +128,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       aiChannelId: true,
     },
   });
+  pushServerEvent(updated.id, "server:update", { server: updated });
+  pushUserEvent(updated.ownerId, "server:list-changed", { action: "updated", server: updated });
   return NextResponse.json(updated);
 }
 
@@ -138,5 +142,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (server.ownerId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   await prisma.server.delete({ where: { id: params.id } });
+  pushServerEvent(params.id, "server:deleted", {});
+  pushUserEvent(server.ownerId, "server:list-changed", { action: "deleted", serverId: server.id });
   return NextResponse.json({ ok: true });
 }

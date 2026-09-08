@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
 // ロールアイコン: 通常のUnicode絵文字、または ":絵文字名:" 形式のサーバーカスタム絵文字。
@@ -72,5 +73,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const role = await prisma.role.create({
     data: { serverId: params.id, name, color, secondaryColor, gradientEnabled, icon, permissions, position },
   });
+  pushServerEvent(params.id, "server:role-update", { action: "created", role });
   return NextResponse.json(role);
 }

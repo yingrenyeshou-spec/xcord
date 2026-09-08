@@ -45,7 +45,7 @@ import { LogoMark } from "./Logo";
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
 const MODEL_OPTIONS = [
-  { id: "auto", label: "おまかせ(自動選択)", hint: "gpt-oss-20b / gemma-4-31bから自動選択", agent: true },
+  { id: "auto", label: "おまかせ(自動フォールバック)", hint: "OpenRouter → Groqへ自動切替。失敗時も会話を継続", agent: true },
   { id: "gpt-oss-20b", label: "GPT-OSS 20B", hint: "軽量・高速・コード生成もOK", agent: true },
   { id: "gemma-4-31b", label: "Gemma 4 31B", hint: "やや高性能・コード生成もOK", agent: true },
   { id: "gemini", label: "Gemini", hint: "要約/翻訳と同じモデル", agent: false },
@@ -586,6 +586,7 @@ export default function AiStudioChat() {
   const [hydrated, setHydrated] = useState(false);
 
   const [imageMode, setImageMode] = useState(false);
+  const [imageEditMode, setImageEditMode] = useState(false);
   const [template, setTemplate] = useState<Template>("icon");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -751,10 +752,18 @@ export default function AiStudioChat() {
 
     if (imageMode) {
       try {
+        const editAttachment = imageEditMode ? attachmentsForSend.find((a) => a.kind === "image") : undefined;
+        if (imageEditMode && !editAttachment?.dataBase64) {
+          throw new Error("編集する画像を1枚添付してください");
+        }
         const res = await fetch("/api/ai/image", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: text, template }),
+          body: JSON.stringify({
+            prompt: text,
+            template,
+            editImage: editAttachment ? `data:${editAttachment.mimeType || "image/jpeg"};base64,${editAttachment.dataBase64}` : undefined,
+          }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "画像の生成に失敗しました");
@@ -1144,7 +1153,7 @@ export default function AiStudioChat() {
           {messages.map((m) => (
             <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"} animate-fade-up`}>
               <div
-                className={`max-w-[85%] rounded-[22px] px-3.5 py-3 text-sm border border-app/60 shadow-[0_18px_44px_rgba(0,0,0,.16)] backdrop-blur-sm ${
+                className={`ai-studio-message max-w-[85%] rounded-[22px] px-3.5 py-3 text-sm border border-app/60 shadow-[0_18px_44px_rgba(0,0,0,.16)] backdrop-blur-sm ${
                   m.role === "user"
                     ? "accent-bg text-white border-transparent"
                     : m.error
@@ -1258,10 +1267,35 @@ export default function AiStudioChat() {
           )}
         </div>
 
-        <div className="border-t border-app p-4 space-y-3 glass-panel rounded-t-3xl">
+        <div className="border-t border-app p-4 space-y-3 glass-panel rounded-t-3xl ai-studio-composer">
+          {imageMode && imageEditMode && pendingAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {pendingAttachments.filter((a) => a.kind === "image").map((a) => (
+                <div key={a.id} className="relative rounded-2xl overflow-hidden border border-app bg-tertiary">
+                  {a.thumbnail && <img src={a.thumbnail} alt={a.name} className="w-24 h-24 object-cover" />}
+                  <button onClick={() => removeAttachment(a.id)} className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center" title="削除"><X size={12} /></button>
+                </div>
+              ))}
+            </div>
+          )}
           {imageMode && (
-            <div className="flex flex-wrap gap-1.5">
-              {TEMPLATE_SUGGESTIONS[template].map((s) => (
+            <div className="flex flex-wrap gap-1.5 items-center">
+              <button
+                onClick={() => { setImageEditMode(false); setPendingAttachments([]); }}
+                className={`text-xs px-2.5 py-1 rounded-full ${!imageEditMode ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"}`}
+              >
+                生成
+              </button>
+              <button
+                onClick={() => setImageEditMode(true)}
+                className={`text-xs px-2.5 py-1 rounded-full ${imageEditMode ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"}`}
+              >
+                AI編集
+              </button>
+              {imageEditMode && (
+                <span className="text-[11px] text-muted">画像を1枚添付 → 「背景を夜に」「色味を暖色に」などと指示</span>
+              )}
+              {!imageEditMode && TEMPLATE_SUGGESTIONS[template].map((s) => (
                 <button
                   key={s}
                   onClick={() => setInput(s)}
@@ -1304,13 +1338,13 @@ export default function AiStudioChat() {
           <div className="flex items-end gap-2.5">
             <textarea
               className="input min-h-[52px] max-h-32 resize-none rounded-[18px]"
-              placeholder={imageMode ? "生成したい画像を説明してください" : "メッセージを入力(Shift+Enterで改行)"}
+              placeholder={imageMode ? (imageEditMode ? "画像をどう編集するか指示してください" : "生成したい画像を説明してください") : "メッセージを入力(Shift+Enterで改行)"}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               maxLength={imageMode ? 400 : 6000}
             />
-            {!imageMode && (
+            {(imageMode && imageEditMode || !imageMode) && (
               <>
                 <input
                   ref={fileInputRef}
@@ -1325,7 +1359,7 @@ export default function AiStudioChat() {
                 <button
                   onClick={() => fileInputRef.current?.click()}
                   disabled={attaching || pendingAttachments.length >= MAX_ATTACHMENTS}
-                  title="ファイルを添付(画像 / テキスト・コード)"
+                  title={imageMode && imageEditMode ? "編集する画像を選択" : "ファイルを添付(画像 / テキスト・コード)"}
                   className="shrink-0 p-3 rounded-2xl bg-tertiary/90 border border-app text-muted hover:text-primary transition-colors disabled:opacity-40 shadow-[0_10px_28px_rgba(0,0,0,.14)]"
                 >
                   {attaching ? <Loader2 size={17} className="animate-spin" /> : <Paperclip size={17} />}
@@ -1338,6 +1372,7 @@ export default function AiStudioChat() {
                 if (!imageMode) {
                   setPendingAttachments([]);
                   setAttachError(null);
+                  setImageEditMode(false);
                 }
               }}
               title="画像生成モード"

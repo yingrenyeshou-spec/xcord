@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { canViewChannel } from "@/lib/permissions";
+import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
 // 参加中のサーバー一覧
 export async function GET() {
@@ -58,5 +59,7 @@ export async function POST(req: Request) {
     },
     include: { channels: true },
   });
+  pushServerEvent(server.id, "server:created", { server });
+  pushUserEvent(session.user.id, "server:list-changed", { action: "created", server });
   return NextResponse.json(server);
 }

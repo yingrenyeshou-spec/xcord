@@ -13,6 +13,7 @@ import { getSocket } from "@/lib/socket";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
+import LiveTimeAgo from "@/components/LiveTimeAgo";
 import ServerInviteModal from "@/components/ServerInviteModal";
 import ServerSettingsModal from "@/components/ServerSettingsModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
@@ -424,6 +425,7 @@ export default function ChannelPage() {
         <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
           onSeen={() => mutateReadStates()}
+          mutateServer={mutateServer}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
@@ -1104,22 +1106,23 @@ function ServerProfileCard({
 // 「Aさんが入力中」「Aさんと Bさんが入力中」「Aさん、Bさん、他2名が入力中」のように
 // 同時に入力中の人数に応じて表示を切り替える
 function formatTypingLabel(names: string[]): string {
-  if (names.length === 0) return "";
-  if (names.length === 1) return `${names[0]} さんが入力中...`;
-  if (names.length === 2) return `${names[0]}さんと${names[1]}さんが入力中...`;
-  return `${names[0]}さん、${names[1]}さん、他${names.length - 2}名が入力中...`;
+  const safe = names.filter(Boolean).slice(0, 3);
+  if (safe.length === 0) return "";
+  if (safe.length === 1) return `${safe[0]}が入力中...`;
+  if (safe.length === 2) return `${safe[0]}、${safe[1]}が入力中...`;
+  return `${safe[0]}、${safe[1]}、他${Math.max(1, names.length - 2)}人が入力中...`;
 }
 
 function TextChannelPanel({
-  channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen,
+  channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateServer,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
-    refreshInterval: 2500,
+    // Socket.IOを主経路にし、HTTPはフォールバック同期にする。
+    refreshInterval: 15000,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");
@@ -1134,8 +1137,14 @@ function TextChannelPanel({
   const [typingNames, setTypingNames] = useState<string[]>([]);
   const [messageContextMenu, setMessageContextMenu] = useState<{ x: number; y: number; message: any } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesViewportRef = useRef<HTMLDivElement>(null);
   const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const lastTypingEmitRef = useRef(0);
+  const typingStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingHeartbeatTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const typingActiveRef = useRef(false);
+  const [newMessageCount, setNewMessageCount] = useState(0);
+  const [isNearBottom, setIsNearBottom] = useState(true);
+  const isNearBottomRef = useRef(true);
   const meName = (session?.user as any)?.name || "";
   // 直近で届いたメッセージだけポップインさせるための目印(全件に毎回アニメーションを付けると
   // スクロールで再表示するたびにチカチカしてしまうため)
@@ -1189,18 +1198,27 @@ function TextChannelPanel({
         if (result?.ok) mutate();
       });
     };
+    const joinServer = () => { if (s.connected) s.emit("join:server", serverId); };
+    s.on("connect", joinServer);
+    joinServer();
+    const onServerUpdate = () => mutateServer();
+    s.on("server:update", onServerUpdate);
+    s.on("server:channel-update", onServerUpdate);
+    s.on("server:role-update", onServerUpdate);
     s.on("connect", joinChannel);
     joinChannel();
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
+      const wasNearBottom = isNearBottomRef.current;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       setFreshMessageId(msg.id);
       const name = msg.user?.displayName;
-      if (name && typingTimers.current.has(name)) {
-        clearTimeout(typingTimers.current.get(name)!);
-        typingTimers.current.delete(name);
+      if (name) setTypingNames((prev) => prev.filter((n) => n !== name));
+      if (wasNearBottom) {
+        requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+      } else {
+        setNewMessageCount((count) => count + 1);
       }
-      setTypingNames((prev) => (name ? prev.filter((n) => n !== name) : prev));
     };
     const onReaction = () => mutate();
     const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
@@ -1233,22 +1251,67 @@ function TextChannelPanel({
     };
   }, [channelId, mutate, meId]);
 
-  useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
+  useEffect(() => {
+    const viewport = messagesViewportRef.current;
+    if (!viewport) return;
+    const update = () => {
+      const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      const near = distance < 96;
+      isNearBottomRef.current = near;
+      setIsNearBottom(near);
+      if (near) setNewMessageCount(0);
+    };
+    update();
+    viewport.addEventListener("scroll", update, { passive: true });
+    return () => viewport.removeEventListener("scroll", update);
+  }, [channelId]);
+
+  useEffect(() => {
+    if (!showSearch && messages?.length && isNearBottomRef.current) {
+      requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" }));
+    }
+  }, [channelId, messages?.length, showSearch]);
+
+  const jumpToLatest = () => {
+    setNewMessageCount(0);
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  };
+
+  const stopTyping = () => {
+    typingActiveRef.current = false;
+    if (typingStopTimer.current) { clearTimeout(typingStopTimer.current); typingStopTimer.current = null; }
+    if (typingHeartbeatTimer.current) { clearInterval(typingHeartbeatTimer.current); typingHeartbeatTimer.current = null; }
+    const s = getSocket();
+    if (s.connected) s.emit("channel:typing", { channelId, name: meName, displayName: (session?.user as any)?.name || meName, active: false });
+  };
+
+  const startTyping = () => {
+    const s = getSocket();
+    if (!s.connected || !meId) return;
+    if (!typingActiveRef.current) {
+      typingActiveRef.current = true;
+      s.emit("channel:typing", { channelId, name: meName, displayName: (session?.user as any)?.name || meName, active: true });
+    }
+    if (typingStopTimer.current) clearTimeout(typingStopTimer.current);
+    typingStopTimer.current = setTimeout(stopTyping, 3500);
+    if (!typingHeartbeatTimer.current) {
+      typingHeartbeatTimer.current = setInterval(() => {
+        if (!typingActiveRef.current || !text.trim()) return;
+        const socket = getSocket();
+        if (socket.connected) socket.emit("channel:typing", { channelId, name: meName, displayName: (session?.user as any)?.name || meName, active: true });
+      }, 2500);
+    }
+  };
 
   const handleTextChange = (v: string) => {
     setText(v);
-    if (!v.trim()) {
-      lastTypingEmitRef.current = 0;
-      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
-      return;
-    }
-    const now = Date.now();
-    // 連続入力のたびに送るとソケットが荒れるので、3秒に1回程度に間引く
-    if (now - lastTypingEmitRef.current > 3000) {
-      lastTypingEmitRef.current = now;
-      getSocket().emit("channel:typing", { channelId, name: meName, active: true });
-    }
+    if (!v.trim()) stopTyping();
+    else startTyping();
   };
+
+  useEffect(() => () => { stopTyping(); }, [channelId]);
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
@@ -1264,8 +1327,7 @@ function TextChannelPanel({
       const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
       [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
-      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
-      lastTypingEmitRef.current = 0;
+      stopTyping();
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       if (_notif?.recipients?.length) {
@@ -1380,9 +1442,16 @@ function TextChannelPanel({
           <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={16} /></button>
         </div>
       )}
-      <div className="flex-1 overflow-y-auto py-2 md:py-4">
+      <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 md:py-4 chat-message-scroll">
         {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {!showSearch && list?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
+        {!showSearch && newMessageCount > 0 && !isNearBottom && (
+          <button type="button" className="new-message-jump" onClick={jumpToLatest}>
+            <span className="new-message-jump-dot" />
+            {newMessageCount > 99 ? "99+" : newMessageCount}件の新着メッセージ
+            <ChevronDown size={16} />
+          </button>
+        )}
         {list?.map((m: any, idx: number) => {
           const reactions = aggregateReactions(m.reactions, meId);
           const isMine = m.user.id === meId;
@@ -1404,7 +1473,7 @@ function TextChannelPanel({
               {grouped ? (
                 <div className="w-9 shrink-0 flex items-start justify-center">
                   <span className="message-timestamp-hover mt-0.5 select-none">
-                    {formatClockTime(m.createdAt)}
+                    <LiveTimeAgo className="message-timestamp-hover mt-0.5 select-none" date={m.createdAt} />
                   </span>
                 </div>
               ) : (
@@ -1422,7 +1491,7 @@ function TextChannelPanel({
                         <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={15} />
                       </span>
                     </MessageAuthorPopover>
-                    <span className="text-xs text-muted" title={formatClockTime(m.createdAt, true)}>{formatClockTime(m.createdAt)}</span>
+                    <LiveTimeAgo className="text-xs text-muted" date={m.createdAt} />
                     {m.editedAt && <span className="text-xs text-muted">(編集済み)</span>}
                     {m.pinned && <Pin size={11} className="text-muted" />}
                   </div>
@@ -1500,7 +1569,7 @@ function TextChannelPanel({
           </div>
         </>
       )}
-      <div className="typing-strip" aria-live="polite">
+      <div className="typing-strip" aria-live="polite" aria-atomic="true">
         {typingNames.length > 0 && (
           <span className="typing-strip-pill">
             <span className="typing-strip-dots">
@@ -1530,8 +1599,11 @@ function TextChannelPanel({
             value={text}
             onChange={handleTextChange}
             onSubmit={send}
+            onFocus={() => { if (text.trim()) startTyping(); }}
+            onBlur={() => { setTimeout(() => { if (!text.trim()) stopTyping(); }, 120); }}
             allowSpecialMentions
             mobileEnterCreatesNewLine
+            submitOnEnter
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={20} />
@@ -1613,7 +1685,7 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
             <div key={m.id} className="flex gap-2">
               <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
               <div className="min-w-0">
-                <div className="text-sm font-medium">{m.user.displayName} <span className="text-xs text-muted font-normal" title={formatClockTime(m.createdAt, true)}>{formatClockTime(m.createdAt)}</span></div>
+                <div className="text-sm font-medium">{m.user.displayName} <LiveTimeAgo className="text-xs text-muted font-normal" date={m.createdAt} /></div>
                 {m.replyTo && <ReplyReference message={m.replyTo} className="mb-2" />}
                 <div className="text-sm break-words">{m.content}</div>
               </div>
@@ -2066,7 +2138,7 @@ function VoiceChatSidebar({
               {grouped ? (
                 <div className="w-7 shrink-0 flex items-start justify-center">
                   <span className="message-timestamp-hover mt-0.5 select-none text-[10px]">
-                    {formatClockTime(m.createdAt)}
+                    <LiveTimeAgo className="message-timestamp-hover mt-0.5 select-none" date={m.createdAt} />
                   </span>
                 </div>
               ) : (
@@ -2084,7 +2156,7 @@ function VoiceChatSidebar({
                         <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={13} />
                       </span>
                     </MessageAuthorPopover>
-                    <span className="text-[10px] text-muted">{formatClockTime(m.createdAt)}</span>
+                    <LiveTimeAgo className="text-[10px] text-muted" date={m.createdAt} />
                     {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
                     {m.pinned && <Pin size={10} className="text-muted" />}
                   </div>

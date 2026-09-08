@@ -312,15 +312,30 @@ export async function POST(req: Request) {
   // OpenRouter系・Groq系モデルはtool callingに対応しているので、モード切り替えなしで常にツール(Web検索/URL取得/
   // 計算/Xcord内検索/タスク管理/確認質問)を必要に応じて自律的に使わせる。Geminiはtool calling未対応のため対象外。
   const useTools = modelOption.provider === "openrouter" || modelOption.provider === "groq";
-  const callWithTools = (
+  const callWithTools = async (
     conversation: Parameters<typeof callOpenRouterWithTools>[0],
     tools: Parameters<typeof callOpenRouterWithTools>[1],
     maxTokens: number,
     modelsOverride?: string[]
-  ): Promise<OpenRouterAgentMessage> =>
-    modelOption.provider === "groq"
-      ? callGroqWithTools(conversation, tools, maxTokens, modelsOverride)
-      : callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride);
+  ): Promise<OpenRouterAgentMessage> => {
+    const isAuto = modelOption.id === "auto";
+    if (!isAuto) {
+      return modelOption.provider === "groq"
+        ? callGroqWithTools(conversation, tools, maxTokens, modelsOverride)
+        : callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride);
+    }
+    try {
+      return await callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride);
+    } catch (primaryError) {
+      logger.warn("AI Studio auto fallback: OpenRouter failed; trying Groq", { message: primaryError instanceof Error ? primaryError.message : String(primaryError) });
+      try {
+        return await callGroqWithTools(conversation, tools, maxTokens, ["openai/gpt-oss-20b", "llama-3.3-70b-versatile"]);
+      } catch (secondaryError) {
+        logger.error("AI Studio auto fallback exhausted", { message: secondaryError instanceof Error ? secondaryError.message : String(secondaryError) });
+        throw secondaryError;
+      }
+    }
+  };
 
   if (useTools) {
     if (isRateLimited(`ai-studio-agent:${session.user.id}`, 15, 60_000)) {

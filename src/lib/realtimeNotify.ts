@@ -100,3 +100,22 @@ export function pushDmCallUpdate(params: { fromId: string; toId: string; callId:
     console.error("[pushDmCallUpdate] failed", err);
   }
 }
+
+export function pushServerEvent(serverId: string, event: string, payload: any = {}) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !serverId) return;
+    io.to(`server:${serverId}`).emit(event, { serverId, ...payload });
+  } catch (err) {
+    console.error(`[pushServerEvent] failed`, err);
+  }
+}
+export function pushUserEvent(userId: string, event: string, payload: any = {}) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !userId) return;
+    io.to(`user:${userId}`).emit(event, payload);
+  } catch (err) {
+    console.error(`[pushUserEvent] failed`, err);
+  }
+}

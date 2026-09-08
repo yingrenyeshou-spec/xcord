@@ -10,6 +10,7 @@ import { getSocket } from "@/lib/socket";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
+import { useSession } from "next-auth/react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const PAGE_SIZE = 50;
@@ -20,6 +21,8 @@ export default function HomePage() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const { data: session } = useSession();
+  const [livePostId, setLivePostId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
@@ -93,6 +96,8 @@ export default function HomePage() {
         return;
       }
       prependPost(post);
+      setLivePostId(post.id);
+      window.setTimeout(() => setLivePostId((id) => (id === post.id ? null : id)), 5200);
     };
     s.on("post:new", onNew);
     return () => {
@@ -130,7 +135,12 @@ export default function HomePage() {
         {!posts && <TimelineSkeleton />}
         {posts?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ投稿がありません</div>}
         {posts?.map((p: any, i: number) => (
-          <PostCard key={p.repostId ? `rp-${p.repostId}` : p.id} post={p} onDelete={() => loadFirstPage()} index={i} />
+          <div key={p.repostId ? `rp-${p.repostId}` : p.id} className={livePostId === p.id ? "post-live-in" : ""}>
+            {livePostId === p.id && p.author?.id === session?.user?.id && (
+              <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
+            )}
+            <PostCard post={p} onDelete={() => loadFirstPage()} index={i} />
+          </div>
         ))}
 
         {posts && posts.length > 0 && (

@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight } from "lucide-react";
 import { useSession } from "next-auth/react";
-import { timeAgo, formatClockTime, formatCount } from "@/lib/utils";
+import { formatClockTime, formatCount } from "@/lib/utils";
+import LiveTimeAgo from "@/components/LiveTimeAgo";
 import { getSocket } from "@/lib/socket";
 import MentionText from "./MentionText";
 import { aggregateReactions, ReactionItem } from "./ReactionBar";
@@ -221,8 +222,8 @@ export default function PostCard({
   const closeTone = post.visibility === "close" ? "border-l-[3px] border-l-[#4CC38A]" : "";
   const selfTone  = post.visibility === "self"  ? "border-l-[3px] border-l-[#949BA4] opacity-90" : "";
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
-  const mainPostTimeLabel = linkToThread ? timeAgo(post.createdAt) : formatClockTime(post.createdAt);
-  const quotePostTimeLabel = post.quotePost ? (linkToThread ? timeAgo(post.quotePost.createdAt) : formatClockTime(post.quotePost.createdAt)) : "";
+  const mainPostTimeLabel = linkToThread ? null : formatClockTime(post.createdAt);
+  const quotePostTimeLabel = post.quotePost ? (linkToThread ? null : formatClockTime(post.quotePost.createdAt)) : "";
   const actionMenuOpen = showRepostMenu || showShareMenu || showMoreMenu;
 
   const getEventElement = (target: EventTarget | null) => {
@@ -338,7 +339,7 @@ export default function PostCard({
               </Link>
               <span className="text-muted">@{post.author.username}</span>
               <span className="text-muted">·</span>
-              <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel}</span>
+              <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel ?? <LiveTimeAgo date={post.createdAt} />}</span>
               {vMeta && post.visibility !== "public" && (
                 <span
                   className="inline-flex items-center gap-1 text-[10px] font-semibold rounded-full px-1.5 py-[1px] border"
@@ -431,7 +432,7 @@ export default function PostCard({
                   <UserBadge isPrivate={post.quotePost.author.isPrivate} isVerified={post.quotePost.author.isVerified} isAdmin={post.quotePost.author.isAdmin} size={13} />
                   <span>@{post.quotePost.author.username}</span>
                   <span>·</span>
-                  <span title={formatClockTime(post.quotePost.createdAt, true)}>{quotePostTimeLabel}</span>
+                  <span title={formatClockTime(post.quotePost.createdAt, true)}>{quotePostTimeLabel ?? <LiveTimeAgo date={post.quotePost.createdAt} />}</span>
                   {post.quotePost.isAnnouncement && <span className="text-amber-300">お知らせ</span>}
                 </div>
                 <div className="mt-1 text-sm">
