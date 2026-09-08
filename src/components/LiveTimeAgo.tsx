@@ -12,10 +12,21 @@ export default function LiveTimeAgo({ date, className = "", title = true }: { da
 
   useEffect(() => {
     if (!Number.isFinite(ts)) return;
-    const tick = () => setNow(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+    let timer = 0;
+
+    const schedule = () => {
+      const current = Date.now();
+      setNow(current);
+      const age = Math.max(0, current - ts);
+      // 新着直後は毎秒、それ以降は「次の分」に合わせて更新。
+      const delay = age < 60_000
+        ? 1000
+        : Math.max(1000, 60_000 - (age % 60_000) + 30);
+      timer = window.setTimeout(schedule, delay);
+    };
+
+    schedule();
+    return () => window.clearTimeout(timer);
   }, [ts]);
 
   const safeTs = Number.isFinite(ts) ? ts : now;
