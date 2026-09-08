@@ -738,7 +738,7 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
         {roles?.map((r: any, i: number) => {
           const canTouch = isOwner || (canManage && r.position < myTopPosition);
           return (
-            <div key={r.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-tertiary/40">
+            <div key={r.id} className="role-list-row flex items-center justify-between gap-2 bg-tertiary/40">
               <div className="flex items-center gap-2 min-w-0">
                 <span className={`w-3 h-3 rounded-full shrink-0 ${isGradientRole(r) ? "role-gradient-swatch" : ""}`} style={getRoleSwatchStyle(r) || { background: "#99AAB5" }} />
                 <RoleIcon role={r} size={14} />
@@ -949,7 +949,7 @@ function BansTab({ server }: { server: any }) {
     <div className="space-y-1.5">
       {bans?.length === 0 && <div className="text-sm text-muted">BANされたユーザーはいません</div>}
       {bans?.map((b: any) => (
-        <div key={b.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-tertiary/40">
+        <div key={b.id} className="role-list-row flex items-center justify-between gap-2 bg-tertiary/40">
           <div className="min-w-0">
             <div className="text-sm truncate">{b.user.displayName}</div>
             {b.reason && <div className="text-xs text-muted truncate">理由: {b.reason}</div>}
