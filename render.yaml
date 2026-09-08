@@ -47,8 +47,9 @@ services:
         value: xcord
       - key: B2_BACKUP_POLL_MS
         value: "5000"
+      # 差分イベントは約5秒ごと、全量スナップショットは1日ごと。
       - key: B2_BACKUP_SNAPSHOT_MS
-        value: "600000"
+        value: "86400000"
       - key: B2_BACKUP_BATCH_SIZE
         value: "250"
 

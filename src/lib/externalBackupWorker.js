@@ -13,7 +13,7 @@ const { PrismaClient } = require("@prisma/client");
 
 const prisma = new PrismaClient();
 const POLL_MS = Math.max(2000, Number(process.env.B2_BACKUP_POLL_MS || 5000));
-const SNAPSHOT_MS = Math.max(60000, Number(process.env.B2_BACKUP_SNAPSHOT_MS || 10 * 60 * 1000));
+const SNAPSHOT_MS = Math.max(60000, Number(process.env.B2_BACKUP_SNAPSHOT_MS || 24 * 60 * 60 * 1000));
 const BATCH_SIZE = Math.max(1, Math.min(1000, Number(process.env.B2_BACKUP_BATCH_SIZE || 250)));
 const PREFIX = (process.env.B2_BACKUP_PREFIX || "xcord").replace(/^\/+|\/+$/g, "");
 const BUCKET = process.env.B2_BUCKET_NAME;
