@@ -497,7 +497,7 @@ async function toolCalculator(expression: string): Promise<string> {
 function extractKeywords(query: string): string[] {
   const q = String(query || "").trim();
   const quoted = Array.from(q.matchAll(/["「『“”](.{1,80})["」』“”]/g)).map((m) => m[1].trim()).filter(Boolean);
-  const latin = q.match(/[A-Za-z0-9_@#][A-Za-z0-9_@#.-]{1,79}/g) || [];
+  const latin: string[] = q.match(/[A-Za-z0-9_@#][A-Za-z0-9_@#.-]{1,79}/g) ?? [];
   const japanese = q
     .replace(/https?:\/\/\S+/g, " ")
     .split(/[\s　,、。!?！？:：()（）\[\]{}]+/)
