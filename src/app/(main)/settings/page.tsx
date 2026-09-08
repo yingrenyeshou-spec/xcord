@@ -42,6 +42,8 @@ export default function SettingsPage() {
   const [bio, setBio] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [bannerUrl, setBannerUrl] = useState("");
+  const [xHandle, setXHandle] = useState("");
+  const [instagramHandle, setInstagramHandle] = useState("");
   const [username, setUsername] = useState("");
   const [theme, setTheme] = useState("dark");
   const [accentColor, setAccentColor] = useState("#5865F2");
@@ -73,6 +75,8 @@ export default function SettingsPage() {
       setBio(me.bio || "");
       setAvatarUrl(me.avatarUrl || "");
       setBannerUrl(me.bannerUrl || "");
+      setXHandle(me.xHandle || "");
+      setInstagramHandle(me.instagramHandle || "");
       setUsername(me.username || "");
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
@@ -99,7 +103,7 @@ export default function SettingsPage() {
   }, [me]);
 
   const saveProfile = async () => {
-    const payload: any = { displayName, bio, avatarUrl, bannerUrl, customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
+    const payload: any = { displayName, bio, avatarUrl, bannerUrl, xHandle, instagramHandle, customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
     if (username.trim() && username.trim() !== me?.username) {
       payload.username = username.trim();
       payload.currentPassword = currentPassword;
@@ -407,6 +411,22 @@ export default function SettingsPage() {
           <div>
             <label className="text-sm text-muted">プロフィールヘッダー画像</label>
             <ProfileImagePicker preview={bannerUrl} fallbackText="ヘッダー未設定" onFileSelect={handleBannerFile} rounded="rounded-2xl" buttonLabel="ヘッダーを選択" helperText="白いファイル選択UIは表示しません" wide />
+          </div>
+          <div className="rounded-2xl border border-app p-4 space-y-3 bg-tertiary/20">
+            <div>
+              <div className="font-bold">SNSアカウント</div>
+              <div className="text-xs text-muted mt-0.5">プロフィールに公開するX / Instagramのアカウントを設定できます。連携ログインではなく、プロフィールへのリンクとして保存します。</div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="text-sm text-muted">X ユーザー名</label>
+                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input pl-7" value={xHandle} onChange={(e) => setXHandle(e.target.value.replace(/^@+/, "").replace(/\s/g, "").slice(0, 50))} placeholder="example" /></div>
+              </div>
+              <div>
+                <label className="text-sm text-muted">Instagram ユーザー名</label>
+                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input pl-7" value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value.replace(/^@+/, "").replace(/\s/g, "").slice(0, 50))} placeholder="example" /></div>
+              </div>
+            </div>
           </div>
           <button className="btn" onClick={saveProfile}>保存</button>
         </div>

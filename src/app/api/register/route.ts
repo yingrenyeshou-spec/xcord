@@ -10,6 +10,9 @@ const schema = z.object({
   username: usernameSchema,
   password: passwordSchema,
   displayName: z.string().min(1).max(30).optional(),
+  bio: z.string().max(300).optional(),
+  xHandle: z.string().max(50).optional(),
+  instagramHandle: z.string().max(50).optional(),
 });
 
 export async function POST(req: Request) {
@@ -23,7 +26,7 @@ export async function POST(req: Request) {
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.errors[0].message }, { status: 400 });
     }
-    const { username, password, displayName } = parsed.data;
+    const { username, password, displayName, bio, xHandle, instagramHandle } = parsed.data;
     const uname = username.toLowerCase();
 
     const exists = await prisma.user.findUnique({ where: { username: uname } });
@@ -34,6 +37,10 @@ export async function POST(req: Request) {
       data: {
         username: uname,
         displayName: displayName || username,
+        bio: bio?.trim() || null,
+        xHandle: xHandle?.trim().replace(/^@+/, "") || null,
+        instagramHandle: instagramHandle?.trim().replace(/^@+/, "") || null,
+        onboardingDone: true,
         passwordHash,
       },
     });

@@ -14,6 +14,7 @@ const next = require("next");
 const { Server } = require("socket.io");
 const { getToken } = require("next-auth/jwt");
 const { PrismaClient } = require("@prisma/client");
+const { startExternalBackupWorker } = require("./src/lib/externalBackupWorker");
 
 const prisma = new PrismaClient();
 
@@ -174,6 +175,8 @@ app.prepare().then(() => {
 
   scheduleDailyUpdateDigest();
   scheduleAutoPostCheck();
+  // DBへの全INSERT/UPDATE/DELETEをPostgreSQL triggerで検知し、Cloudflare R2へ外部退避。
+  startExternalBackupWorker();
 
   function broadcastVoiceState(channelId) {
     const room = voiceRooms.get(channelId);

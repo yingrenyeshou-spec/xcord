@@ -18,6 +18,8 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
       bio: true,
       avatarUrl: true,
       bannerUrl: true,
+      xHandle: true,
+      instagramHandle: true,
       createdAt: true,
       pinnedPostIds: true,
       isPrivate: true,

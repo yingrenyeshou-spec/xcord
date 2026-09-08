@@ -6,7 +6,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import { Plus, Compass, Settings, Sparkles } from "lucide-react";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 
@@ -15,11 +17,15 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: string }) {
   const spec = getUiModeSpec(uiMode);
   const pathname = usePathname();
+  const router = useRouter();
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
   const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [isPublic, setIsPublic] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
   // Xモードでは意図的にDiscord要素(サーバー)を隠す設計を尊重し、ここでは出さない
   if (!spec.showMobileServerStrip) return null;
@@ -37,16 +43,16 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
   }
 
   const createServer = async () => {
-    if (!name.trim()) return;
-    await fetch("/api/servers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, isPublic }),
-    });
-    setName("");
-    setIsPublic(true);
-    setShowCreate(false);
-    mutate();
+    if (!name.trim() || creating) return;
+    setCreating(true);
+    try {
+      const res = await fetch("/api/servers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, isPublic }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "サーバーを作成できませんでした");
+      setName(""); setIsPublic(true); setShowCreate(false); await mutate();
+      if (data?.id) router.push(`/servers/${data.id}`);
+    } catch (e) { window.alert(e instanceof Error ? e.message : "サーバーを作成できませんでした"); }
+    finally { setCreating(false); }
   };
 
   return (
@@ -104,21 +110,20 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
         </Link>
       </div>
 
-      {showCreate && (
-        <div className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
-          <div className="modal-panel card w-[calc(100%-32px)] max-w-sm" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-lg font-bold mb-3">新しいサーバーを作成</h3>
-            <input className="input mb-3" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-            <label className="flex items-center gap-2 text-sm text-muted mb-3 cursor-pointer">
-              <input type="checkbox" className="toggle-switch" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
-              公開サーバーにする(「サーバーを探す」に表示されます)
+      {showCreate && mounted && createPortal(
+        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/65 p-4" onMouseDown={() => setShowCreate(false)}>
+          <div className="modal-panel card w-full max-w-sm shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+            <h3 className="text-lg font-bold">新しいサーバーを作成</h3>
+            <p className="text-xs text-muted mt-1 mb-4">作成後、そのサーバーへ自動的に移動します。</p>
+            <input className="input mb-4" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value.slice(0, 50))} autoFocus />
+            <label className="flex items-start gap-3 text-sm text-muted mb-5 cursor-pointer rounded-xl border border-app p-3">
+              <input type="checkbox" className="toggle-switch mt-0.5" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              <span><span className="block text-primary font-medium">公開サーバー</span><span className="text-xs">「サーバーを探す」に表示されます。</span></span>
             </label>
-            <div className="flex gap-2 justify-end">
-              <button className="btn-ghost" onClick={() => setShowCreate(false)}>キャンセル</button>
-              <button className="btn" onClick={createServer}>作成</button>
-            </div>
+            <div className="flex gap-2 justify-end"><button className="btn-ghost" onClick={() => setShowCreate(false)} disabled={creating}>キャンセル</button><button className="btn" onClick={createServer} disabled={!name.trim() || creating}>{creating ? "作成中…" : "作成"}</button></div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

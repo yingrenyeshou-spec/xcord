@@ -33,36 +33,27 @@ services:
         sync: false          # 同上(秘密鍵。絶対にコードに書かない)
       - key: IMAGEKIT_URL_ENDPOINT
         sync: false          # 例: https://ik.imagekit.io/xxxxxxx
+      - key: B2_BUCKET_NAME
+        sync: false
+      - key: B2_KEY_ID
+        sync: false
+      - key: B2_APPLICATION_KEY
+        sync: false
+      - key: B2_ENDPOINT
+        sync: false
+      - key: B2_REGION
+        sync: false
+      - key: B2_BACKUP_PREFIX
+        value: xcord
+      - key: B2_BACKUP_POLL_MS
+        value: "5000"
+      - key: B2_BACKUP_SNAPSHOT_MS
+        value: "600000"
+      - key: B2_BACKUP_BATCH_SIZE
+        value: "250"
 
-  # Render Postgresとは別のS3互換ストレージへ毎日バックアップする。
-  # AWS_*には対象バケットだけを書き込める最小権限の認証情報を設定する。
-  - type: cron
-    name: socialhub-db-backup
-    runtime: docker
-    region: oregon
-    plan: free
-    schedule: "0 3 * * *"
-    dockerfilePath: ./backup/Dockerfile
-    dockerContext: .
-    envVars:
-      - key: DATABASE_URL
-        fromDatabase:
-          name: socialhub-db
-          property: connectionString
-      - key: AWS_REGION
-        sync: false
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
-      - key: S3_BUCKET_NAME
-        sync: false
-      - key: S3_PREFIX
-        value: postgresql/socialhub
-      - key: S3_ENDPOINT_URL
-        sync: false
-      - key: S3_SERVER_SIDE_ENCRYPTION
-        sync: false          # AWS S3ならAES256、R2などは空欄でも可
+  # DB変更検知とBackblaze B2への外部バックアップはWebプロセス自身が実行する。
+  # GitHub Actionsや別Cronは不要。B2の認証情報はRender Secretとして設定する。
 
 databases:
   - name: socialhub-db

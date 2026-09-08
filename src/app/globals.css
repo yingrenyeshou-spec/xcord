@@ -1096,6 +1096,8 @@ html[data-ui-mode="x"] .profile-tabs {
    非選択=8px, ホバー=20px, 選択中=40px(アイコンと同じ高さ)
    ========================================================= */
 .server-rail {
+  position: relative;
+  z-index: 20;
   /* サーバーアイコン間隔をDiscord実寸(8px)に */
   padding-top: 12px;
   padding-bottom: 12px;

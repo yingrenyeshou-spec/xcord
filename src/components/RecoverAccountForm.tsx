@@ -1,0 +1,140 @@
+"use client";
+import { useEffect, useState } from "react";
+import { signIn } from "next-auth/react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { AlertTriangle, Check, LockKeyhole, UserRound } from "lucide-react";
+import { readSavedAccounts } from "@/lib/savedAccounts";
+import { LogoMark } from "@/components/Logo";
+
+export default function RecoverAccountForm() {
+  const router = useRouter();
+  const [candidate, setCandidate] = useState<any>(null);
+  const [displayName, setDisplayName] = useState("");
+  const [bio, setBio] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [xHandle, setXHandle] = useState("");
+  const [instagramHandle, setInstagramHandle] = useState("");
+  const [password, setPassword] = useState("");
+  const [password2, setPassword2] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/account-recovery/status", { cache: "no-store" });
+        const data = await res.json();
+        if (!data.recoverable) {
+          setError("このブラウザには復旧できるXCORDアカウントが見つかりません。");
+          return;
+        }
+        setCandidate(data.user);
+        const saved = readSavedAccounts().find((a) => a.username === data.user.username);
+        setDisplayName(saved?.displayName || data.user.username);
+        setBio(saved?.bio || "");
+        setAvatarUrl(saved?.avatarUrl || data.user.image || null);
+        setXHandle(saved?.xHandle || "");
+        setInstagramHandle(saved?.instagramHandle || "");
+      } catch {
+        setError("復旧情報の確認に失敗しました。");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  const restore = async () => {
+    setError("");
+    if (!candidate) return;
+    if (password.length < 6) return setError("新しいパスワードは6文字以上にしてください");
+    if (password !== password2) return setError("パスワードが一致しません");
+    setSaving(true);
+    try {
+      const res = await fetch("/api/account-recovery/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          password,
+          displayName: displayName.trim() || candidate.username,
+          bio: bio.trim() || undefined,
+          avatarUrl: avatarUrl || undefined,
+          xHandle: xHandle.trim() || undefined,
+          instagramHandle: instagramHandle.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "復旧に失敗しました");
+        setSaving(false);
+        return;
+      }
+
+      const login = await signIn("credentials", { username: candidate.username, password, redirect: false });
+      if (login?.error) {
+        setError("復旧は完了しましたが、自動ログインに失敗しました。ログイン画面から新しいパスワードで入ってください。");
+        setSaving(false);
+        return;
+      }
+      setDone(true);
+      setTimeout(() => router.replace("/home"), 800);
+    } catch {
+      setError("通信に失敗しました。");
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-primary p-4">
+      <div className="w-full max-w-lg">
+        <div className="text-center mb-7">
+          <div className="mb-4 flex justify-center"><LogoMark size={58} /></div>
+          <h1 className="text-3xl font-bold text-primary">アカウントを復旧</h1>
+          <p className="text-muted mt-2">このブラウザに残っているXCORDのログイン情報から、アカウントを再作成します。</p>
+        </div>
+
+        <div className="card space-y-5">
+          {loading ? <div className="py-10 text-center text-muted">復旧できるアカウントを確認中…</div> : !candidate ? (
+            <div className="py-8 text-center space-y-3">
+              <AlertTriangle className="mx-auto text-amber-400" size={34} />
+              <div className="font-semibold">復旧情報がありません</div>
+              <div className="text-sm text-muted">古いセッションCookieが残っているブラウザで開いてください。</div>
+              <Link href="/login" className="btn inline-flex">ログイン画面へ</Link>
+            </div>
+          ) : done ? (
+            <div className="py-10 text-center"><div className="w-14 h-14 rounded-full bg-green-500/20 text-green-400 mx-auto flex items-center justify-center"><Check /></div><div className="font-bold text-xl mt-4">復旧完了</div><div className="text-muted mt-1">ホームへ移動しています…</div></div>
+          ) : (
+            <>
+              <div className="rounded-2xl border border-amber-400/20 bg-amber-400/10 p-4 text-sm">
+                <div className="font-semibold flex items-center gap-2"><LockKeyhole size={16} />検出されたアカウント</div>
+                <div className="mt-1 text-muted">@{candidate.username}</div>
+                <div className="mt-2 text-xs text-muted">パスワード自体はCookieから復元できないため、ここで新しいパスワードを設定します。</div>
+              </div>
+
+              <div className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
+                <div className="w-14 h-14 rounded-full overflow-hidden accent-bg flex items-center justify-center text-white font-bold shrink-0">
+                  {avatarUrl ? <img src={avatarUrl} alt="" className="w-full h-full object-cover" /> : <UserRound />}
+                </div>
+                <div className="min-w-0"><div className="font-semibold truncate">{displayName || candidate.username}</div><div className="text-xs text-muted">@{candidate.username}</div></div>
+              </div>
+
+              {error && <div className="text-sm p-3 rounded-xl bg-red-500/20 text-red-400">{error}</div>}
+              <div><label className="block text-sm text-muted mb-1">表示名</label><input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value.slice(0, 30))} /></div>
+              <div><label className="block text-sm text-muted mb-1">自己紹介</label><textarea className="input min-h-24 resize-none" value={bio} onChange={(e) => setBio(e.target.value.slice(0, 300))} /></div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div><label className="block text-sm text-muted mb-1">X</label><input className="input" value={xHandle} onChange={(e) => setXHandle(e.target.value.replace(/^@+/, "").slice(0, 50))} placeholder="ユーザー名（任意）" /></div>
+                <div><label className="block text-sm text-muted mb-1">Instagram</label><input className="input" value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value.replace(/^@+/, "").slice(0, 50))} placeholder="ユーザー名（任意）" /></div>
+              </div>
+              <div><label className="block text-sm text-muted mb-1">新しいパスワード</label><input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+              <div><label className="block text-sm text-muted mb-1">新しいパスワード（確認）</label><input type="password" className="input" value={password2} onChange={(e) => setPassword2(e.target.value)} /></div>
+              <button type="button" className="btn w-full" disabled={saving} onClick={restore}>{saving ? "復旧中…" : "このアカウントを復旧する"}</button>
+              <Link href="/login" className="btn-ghost w-full justify-center">ログイン画面へ戻る</Link>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

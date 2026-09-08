@@ -4,7 +4,7 @@
 
 ## Required environment variables
 
-`DATABASE_URL`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_BUCKET_NAME`をRender Cron JobのSecret Environment Variablesとして設定します。`S3_ENDPOINT_URL`を設定すれば、Amazon S3以外のS3互換ストレージ（例: Cloudflare R2）も利用できます。バケットはアプリDBとは別のアカウントまたは別リージョンに置き、バージョニングとObject Lock（可能な場合）を有効にしてください。
+`DATABASE_URL`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_BUCKET_NAME`をRender Cron JobのSecret Environment Variablesとして設定します。`S3_ENDPOINT_URL`を設定すれば、Amazon S3以外のS3互換ストレージ（例: Backblaze B2）も利用できます。バケットはアプリDBとは別のアカウントまたは別リージョンに置き、バージョニングとObject Lock（可能な場合）を有効にしてください。
 
 `S3_PREFIX`は任意で、既定値は`postgresql/socialhub`です。バックアップ用のIAMユーザーには、対象バケットの`PutObject`, `GetObject`, `HeadObject`, `ListBucket`だけを許可し、アプリ本体の認証情報とは分離してください。
 

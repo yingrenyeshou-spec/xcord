@@ -21,6 +21,9 @@ export async function GET() {
       bio: true,
       avatarUrl: true,
       bannerUrl: true,
+      xHandle: true,
+      instagramHandle: true,
+      onboardingDone: true,
       theme: true,
       accentColor: true,
       uiMode: true,
@@ -53,6 +56,8 @@ export async function PATCH(req: Request) {
   if (typeof body.bio === "string") data.bio = body.bio.slice(0, 300);
   if (typeof body.avatarUrl === "string") data.avatarUrl = body.avatarUrl;
   if (typeof body.bannerUrl === "string") data.bannerUrl = body.bannerUrl;
+  if (typeof body.xHandle === "string" || body.xHandle === null) data.xHandle = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
+  if (typeof body.instagramHandle === "string" || body.instagramHandle === null) data.instagramHandle = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
   if (typeof body.theme === "string") data.theme = body.theme;
   if (typeof body.accentColor === "string") data.accentColor = body.accentColor;
   if (typeof body.uiMode === "string" && ["discord", "x", "hybrid"].includes(body.uiMode)) data.uiMode = body.uiMode;

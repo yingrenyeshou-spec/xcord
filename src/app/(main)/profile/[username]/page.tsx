@@ -11,6 +11,7 @@ import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
 import LoadingScreen from "@/components/LoadingScreen";
+import ProfileSocialLinks from "@/components/ProfileSocialLinks";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -249,6 +250,7 @@ export default function ProfilePage() {
             </div>
           )}
           {user.bio && <div className="mt-2"><MentionText content={user.bio} /></div>}
+          <ProfileSocialLinks xHandle={user.xHandle} instagramHandle={user.instagramHandle} />
           <div className="profile-stats flex gap-4 mt-4 text-sm flex-wrap">
             <Link href={`/profile/${user.username}/following`} className="hover:underline"><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></Link>
             <Link href={`/profile/${user.username}/followers`} className="hover:underline"><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></Link>

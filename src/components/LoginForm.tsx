@@ -13,6 +13,7 @@ export default function LoginForm() {
   const [loading, setLoading] = useState(false);
   const [switchingUsername, setSwitchingUsername] = useState("");
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
+  const [recoveryCandidate, setRecoveryCandidate] = useState<{ username: string; image?: string | null } | null>(null);
   const router = useRouter();
 
   useEffect(() => {
@@ -23,6 +24,18 @@ export default function LoginForm() {
     if (typeof window === "undefined") return;
     const preset = new URLSearchParams(window.location.search).get("username");
     if (preset) setUsername(preset);
+
+    // DBが消えていても、署名済みのXCORDセッションCookieが残っていれば
+    // 「復旧可能なアカウント」として検出する。パスワード自体は取得しない。
+    fetch("/api/account-recovery/status", { cache: "no-store" })
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => {
+        if (data?.recoverable && data.user?.username) {
+          setRecoveryCandidate(data.user);
+          setUsername((current) => current || data.user.username);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -75,6 +88,16 @@ export default function LoginForm() {
           <h1 className="text-3xl font-bold text-primary tracking-tight">Xcord</h1>
           <p className="text-muted mt-2">上質なUIと軽快な会話体験を両立した、次世代コミュニティ空間</p>
         </div>
+
+        {recoveryCandidate && (
+          <div className="card border-amber-400/30 bg-amber-400/10 space-y-3">
+            <div>
+              <h2 className="text-sm font-semibold">以前のアカウントを検出しました</h2>
+              <p className="text-xs text-muted mt-1">このブラウザに残っている安全なログイン情報から、@{recoveryCandidate.username} を復旧できます。</p>
+            </div>
+            <Link href="/recover" className="btn w-full">アカウントを復旧する</Link>
+          </div>
+        )}
 
         {savedAccounts.length > 0 && (
           <div className="card space-y-3">

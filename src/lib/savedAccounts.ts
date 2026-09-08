@@ -1,11 +1,16 @@
 export type SavedAccount = {
   username: string;
   displayName?: string | null;
+  bio?: string | null;
   avatarUrl?: string | null;
+  bannerUrl?: string | null;
+  xHandle?: string | null;
+  instagramHandle?: string | null;
+  theme?: string | null;
+  accentColor?: string | null;
+  uiMode?: string | null;
   lastUsedAt: string;
-  // 前回ログイン時のセッションを暗号化したトークン。これがあれば
-  // パスワード無しで即座にこのアカウントへ切り替えられる。期限切れなら
-  // activate API側で弾かれ、通常のパスワードログインにフォールバックする。
+  // 旧セッションの署名済みトークン。期限切れならサーバー側で弾く。
   sessionToken?: string;
 };
 
@@ -23,7 +28,14 @@ export function readSavedAccounts(): SavedAccount[] {
       .map((item) => ({
         username: String(item.username),
         displayName: typeof item.displayName === "string" ? item.displayName : "",
+        bio: typeof item.bio === "string" ? item.bio : "",
         avatarUrl: typeof item.avatarUrl === "string" ? item.avatarUrl : "",
+        bannerUrl: typeof item.bannerUrl === "string" ? item.bannerUrl : "",
+        xHandle: typeof item.xHandle === "string" ? item.xHandle : "",
+        instagramHandle: typeof item.instagramHandle === "string" ? item.instagramHandle : "",
+        theme: typeof item.theme === "string" ? item.theme : "",
+        accentColor: typeof item.accentColor === "string" ? item.accentColor : "",
+        uiMode: typeof item.uiMode === "string" ? item.uiMode : "",
         lastUsedAt: typeof item.lastUsedAt === "string" ? item.lastUsedAt : new Date(0).toISOString(),
         sessionToken: typeof item.sessionToken === "string" ? item.sessionToken : "",
       }))
@@ -45,8 +57,14 @@ export function saveAccount(account: Omit<SavedAccount, "lastUsedAt"> & { lastUs
   const nextAccount: SavedAccount = {
     username: trimmedUsername,
     displayName: account.displayName ?? existing?.displayName ?? "",
+    bio: account.bio ?? existing?.bio ?? "",
     avatarUrl: account.avatarUrl ?? existing?.avatarUrl ?? "",
-    // sessionToken を渡さない呼び出し(表示名の更新など)では、既存のキャッシュ済みトークンを保持する
+    bannerUrl: account.bannerUrl ?? existing?.bannerUrl ?? "",
+    xHandle: account.xHandle ?? existing?.xHandle ?? "",
+    instagramHandle: account.instagramHandle ?? existing?.instagramHandle ?? "",
+    theme: account.theme ?? existing?.theme ?? "",
+    accentColor: account.accentColor ?? existing?.accentColor ?? "",
+    uiMode: account.uiMode ?? existing?.uiMode ?? "",
     sessionToken: account.sessionToken ?? existing?.sessionToken ?? "",
     lastUsedAt: account.lastUsedAt || new Date().toISOString(),
   };
@@ -58,24 +76,32 @@ export function removeSavedAccount(username: string) {
   writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== username));
 }
 
-// ログイン成功直後に呼ぶ: 今のセッションを暗号化トークンごとキャッシュし、
-// 次回からはパスワード無しでこのアカウントに切り替えられるようにする。
 export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }) {
   try {
-    const res = await fetch("/api/account-switch/token");
-    if (!res.ok) {
-      // トークン取得に失敗しても、表示名などは保存しておく(パスワード入力へのフォールバックは維持)
-      saveAccount(account);
-      return;
-    }
-    const data = await res.json();
-    saveAccount({ ...account, sessionToken: data.token || "" });
+    const [tokenRes, meRes] = await Promise.all([
+      fetch("/api/account-switch/token", { cache: "no-store" }),
+      fetch("/api/me", { cache: "no-store" }),
+    ]);
+    const tokenData = tokenRes.ok ? await tokenRes.json() : null;
+    const me = meRes.ok ? await meRes.json() : null;
+    saveAccount({
+      ...account,
+      displayName: me?.displayName ?? account.displayName,
+      avatarUrl: me?.avatarUrl ?? account.avatarUrl,
+      bio: me?.bio ?? null,
+      bannerUrl: me?.bannerUrl ?? null,
+      xHandle: me?.xHandle ?? null,
+      instagramHandle: me?.instagramHandle ?? null,
+      theme: me?.theme ?? null,
+      accentColor: me?.accentColor ?? null,
+      uiMode: me?.uiMode ?? null,
+      sessionToken: tokenData?.token || "",
+    });
   } catch {
     saveAccount(account);
   }
 }
 
-// 保存済みアカウントのキャッシュ済みトークンで、パスワード無しに即座に切り替える。
 export async function activateSavedAccount(username: string): Promise<{ ok: boolean; error?: string }> {
   const account = readSavedAccounts().find((a) => a.username === username);
   if (!account?.sessionToken) {
@@ -89,11 +115,22 @@ export async function activateSavedAccount(username: string): Promise<{ ok: bool
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      // 期限切れトークンはこの端末から消しておく(次回から素直にパスワード入力へ)
-      saveAccount({ username: account.username, displayName: account.displayName, avatarUrl: account.avatarUrl, sessionToken: "" });
+      saveAccount({
+        username: account.username,
+        displayName: account.displayName,
+        bio: account.bio,
+        avatarUrl: account.avatarUrl,
+        bannerUrl: account.bannerUrl,
+        xHandle: account.xHandle,
+        instagramHandle: account.instagramHandle,
+        theme: account.theme,
+        accentColor: account.accentColor,
+        uiMode: account.uiMode,
+        sessionToken: "",
+      });
       return { ok: false, error: data.error || "切り替えに失敗しました。パスワードを入力してください" };
     }
-    saveAccount({ username: account.username, displayName: account.displayName, avatarUrl: account.avatarUrl, sessionToken: account.sessionToken, lastUsedAt: new Date().toISOString() });
+    saveAccount({ ...account, lastUsedAt: new Date().toISOString() });
     return { ok: true };
   } catch {
     return { ok: false, error: "通信に失敗しました" };

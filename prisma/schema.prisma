@@ -16,6 +16,9 @@ model User {
   bio              String?
   avatarUrl        String?
   bannerUrl        String?
+  xHandle          String?
+  instagramHandle  String?
+  onboardingDone   Boolean  @default(true)
   pinnedPostIds    String[] @default([])
   pinnedDmIds      String[] @default([])
   pinnedGroupIds   String[] @default([])
@@ -901,4 +904,22 @@ model Note {
   expiresAt  DateTime
 
   @@index([expiresAt])
+}
+
+
+// PostgreSQL trigger が記録する全DB変更の外部バックアップキュー。
+// INSERT/UPDATE/DELETE の行データを監査ログとして保持し、Render本体から
+// Cloudflare R2へ自動退避する。復元時は event id で重複排除できる。
+model BackupEvent {
+  id          BigInt    @id @default(autoincrement())
+  tableName   String
+  operation   String
+  rowData     Json?
+  oldData     Json?
+  changedAt   DateTime  @default(now())
+  uploadedAt  DateTime?
+  uploadKey   String?
+
+  @@index([uploadedAt, id])
+  @@index([changedAt])
 }

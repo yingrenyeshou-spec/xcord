@@ -40,3 +40,11 @@ Socket.IO CORS is restricted in production to `NEXTAUTH_URL` and the optional co
 ## Verification schedule
 
 Run a backup job manually after setup, verify the object in the bucket, and perform a restore drill monthly. Alert on a missing backup for more than 25 hours, a failed upload, or a restore validation failure.
+
+## Browser-session account recovery
+
+When PostgreSQL data is lost but a user's XCORD session cookie is still present in their browser, `/recover` can detect the signed session JWT and identify the original user ID/username. The recovery flow does not attempt to recover or expose the old password: the user sets a new password while the signed cookie proves possession of the previous session.
+
+Only information actually present in the signed session or the same browser's local account cache can be restored automatically (for example username, cached display name, and cached avatar URL). Posts, DMs, servers, memberships, reactions, and other relational data cannot be reconstructed from the session cookie itself; those require a database backup or another persisted export.
+
+By default, `ACCOUNT_RECOVERY_ALLOW_ROLE_RESTORE` is false, so stale cookies cannot recreate administrator/verified privileges. Restore those flags only as an explicitly configured operational decision after reviewing the incident.

@@ -3,7 +3,9 @@ import Link from "next/link";
 import useSWR from "swr";
 import { usePathname } from "next/navigation";
 import { Home, Plus, Mail, Bell, Settings, Compass } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -14,21 +16,31 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   // read-states からサーバーごとの未読/メンション件数を取得(DIscord式の赤丸数字)
   const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
   const pathname = usePathname();
+  const router = useRouter();
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [isPublic, setIsPublic] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
   const createServer = async () => {
-    if (!name.trim()) return;
-    await fetch("/api/servers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, isPublic }),
-    });
-    setName("");
-    setIsPublic(true);
-    setShowCreate(false);
-    mutate();
+    if (!name.trim() || creating) return;
+    setCreating(true);
+    try {
+      const res = await fetch("/api/servers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, isPublic }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "サーバーを作成できませんでした");
+      setName(""); setIsPublic(true); setShowCreate(false);
+      await mutate();
+      if (data?.id) router.push(`/servers/${data.id}`);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : "サーバーを作成できませんでした");
+    } finally { setCreating(false); }
   };
 
   // サーバーID → { count, mentions } のマップ
@@ -47,7 +59,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   if (!spec.showServerRailAlways && !inServer) return null;
 
   return (
-    <aside className={`server-rail relative z-[45] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>
+    <aside className={`server-rail relative z-[20] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] bg-tertiary flex-col items-center overflow-y-auto shrink-0`}>
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
       <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
       <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />
@@ -92,21 +104,26 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
         <RailButton active={pathname?.startsWith("/settings")} href="/settings" icon={<Settings size={22} />} title="設定" />
       </div>
 
-      {showCreate && (
-        <div className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
-          <div className="modal-panel card w-96" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-lg font-bold mb-3">新しいサーバーを作成</h3>
-            <input className="input mb-3" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-            <label className="flex items-center gap-2 text-sm text-muted mb-3 cursor-pointer">
-              <input type="checkbox" className="toggle-switch" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
-              公開サーバーにする(「サーバーを探す」に表示されます)
+      {showCreate && mounted && createPortal(
+        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/65 p-4" onMouseDown={() => setShowCreate(false)}>
+          <div className="modal-panel card w-full max-w-md shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-4 mb-5">
+              <div><h3 className="text-xl font-bold">新しいサーバーを作成</h3><p className="text-sm text-muted mt-1">作成後、そのサーバーへ自動的に移動します。</p></div>
+              <button className="btn-ghost px-2" onClick={() => setShowCreate(false)} aria-label="閉じる">×</button>
+            </div>
+            <label className="block text-sm text-muted mb-1">サーバー名</label>
+            <input className="input mb-4" placeholder="例: ILLITファンコミュニティ" value={name} onChange={(e) => setName(e.target.value.slice(0, 50))} autoFocus onKeyDown={(e) => { if (e.key === "Enter") createServer(); }} />
+            <label className="flex items-start gap-3 text-sm text-muted mb-5 cursor-pointer rounded-xl border border-app p-3 hover:bg-tertiary/50">
+              <input type="checkbox" className="toggle-switch mt-0.5" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              <span><span className="block text-primary font-medium">公開サーバー</span><span className="text-xs">「サーバーを探す」に表示され、他のユーザーが参加できます。</span></span>
             </label>
             <div className="flex gap-2 justify-end">
-              <button className="btn-ghost" onClick={() => setShowCreate(false)}>キャンセル</button>
-              <button className="btn" onClick={createServer}>作成</button>
+              <button className="btn-ghost" onClick={() => setShowCreate(false)} disabled={creating}>キャンセル</button>
+              <button className="btn min-w-20" onClick={createServer} disabled={!name.trim() || creating}>{creating ? "作成中…" : "作成"}</button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </aside>
   );
