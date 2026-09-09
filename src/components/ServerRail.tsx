@@ -125,7 +125,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
               <button className="btn-ghost px-2" onClick={() => setShowCreate(false)} aria-label="閉じる">×</button>
             </div>
             <label className="block text-sm text-muted mb-1">サーバー名</label>
-            <input className="input mb-4" placeholder="例: ILLITファンコミュニティ" value={name} onChange={(e) => setName(e.target.value.slice(0, 50))} autoFocus onKeyDown={(e) => { if (e.key === "Enter") createServer(); }} />
+            <input className="input mb-4" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value.slice(0, 50))} autoFocus onKeyDown={(e) => { if (e.key === "Enter") createServer(); }} />
             <label className="flex items-start gap-3 text-sm text-muted mb-5 cursor-pointer rounded-xl border border-app p-3 hover:bg-tertiary/50">
               <input type="checkbox" className="toggle-switch mt-0.5" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
               <span><span className="block text-primary font-medium">公開サーバー</span><span className="text-xs">「サーバーを探す」に表示され、他のユーザーが参加できます。</span></span>
@@ -144,7 +144,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
 
 function RailButton({ href, icon, title, active }: any) {
   return (
-    <div className={`server-rail-item ${active ? "is-active" : ""}`} data-tooltip={title}>
+    <div className={`server-rail-item ${active ? "is-active" : ""}`}>
       <span className="server-rail-pill" />
       <Link href={href} title={title} aria-label={title}
         className={`w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all rail-btn-icon

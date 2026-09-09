@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
@@ -22,7 +22,6 @@ import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
-import RecentChannels from "@/components/RecentChannels";
 import QuickEmojiBar from "@/components/QuickEmojiBar";
 import { recordChannelVisit } from "@/lib/recentChannels";
 import { recordEmojiUse } from "@/lib/recentEmojis";
@@ -379,12 +378,6 @@ export default function ChannelPage() {
             setCtxMenu({ x: e.clientX, y: e.clientY });
           }}
         >
-          <RecentChannels
-            serverId={serverId}
-            channels={server?.channels || []}
-            currentChannelId={channelId}
-            onNavigate={() => setShowChannels(false)}
-          />
           <UncategorizedChannels channels={uncategorized} serverId={serverId} channelId={channelId}
             canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
             onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
@@ -422,7 +415,7 @@ export default function ChannelPage() {
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
           assignRole={assignRole} unassignRole={unassignRole} />
       ) : (
-        <TextChannelPanel channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
+        <TextChannelPanel initialReadAt={readStates?.channels?.find((c: any) => c.channelId === channelId)?.lastReadAt || null} channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
           onSeen={() => mutateReadStates()}
           mutateServer={mutateServer}
@@ -1114,7 +1107,7 @@ function formatTypingLabel(names: string[]): string {
 }
 
 function TextChannelPanel({
-  channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateServer,
+  initialReadAt = null, channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateServer,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -1145,18 +1138,17 @@ function TextChannelPanel({
   const [newMessageCount, setNewMessageCount] = useState(0);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const isNearBottomRef = useRef(true);
+  const initialReadAtRef = useRef<string | null>(initialReadAt);
+  const restoredScrollKeyRef = useRef<string | null>(null);
+  const hasMarkedReadRef = useRef(false);
+  const [channelReadCommitted, setChannelReadCommitted] = useState(false);
+  const scrollSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const meName = (session?.user as any)?.name || "";
   // 直近で届いたメッセージだけポップインさせるための目印(全件に毎回アニメーションを付けると
   // スクロールで再表示するたびにチカチカしてしまうため)
   const [freshMessageId, setFreshMessageId] = useState<string | null>(null);
 
-  // チャンネルを開いたらサーバー/チャンネルの既読を進めて赤丸/新着ハイライトを消す
-  useEffect(() => {
-    fetch("/api/read-states", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channelId }),
-    }).then(() => onSeen?.());
-  }, [channelId, onSeen]);
+
 
   const roleByUserId = new Map<string, any>(
     (members || []).map((m: any) => [m.userId, topColorRole(m.roles) || null])
@@ -1185,6 +1177,26 @@ function TextChannelPanel({
       window.removeEventListener("resize", close);
     };
   }, [messageContextMenu]);
+
+  const markChannelRead = () => {
+    if (hasMarkedReadRef.current || !channelId) return;
+    hasMarkedReadRef.current = true;
+    setChannelReadCommitted(true);
+    fetch("/api/read-states", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channelId }),
+    }).then(() => onSeen?.()).catch(() => { hasMarkedReadRef.current = false; });
+  };
+
+  useEffect(() => {
+    initialReadAtRef.current = initialReadAt || null;
+    hasMarkedReadRef.current = false;
+    setChannelReadCommitted(false);
+    restoredScrollKeyRef.current = null;
+    setNewMessageCount(0);
+    setIsNearBottom(true);
+    isNearBottomRef.current = true;
+  }, [channelId, initialReadAt]);
 
   useEffect(() => {
     const s = getSocket();
@@ -1259,17 +1271,46 @@ function TextChannelPanel({
       const near = distance < 96;
       isNearBottomRef.current = near;
       setIsNearBottom(near);
-      if (near) setNewMessageCount(0);
+      if (near) {
+        setNewMessageCount(0);
+        if (messages?.length) markChannelRead();
+      }
+      if (scrollSaveTimer.current) clearTimeout(scrollSaveTimer.current);
+      scrollSaveTimer.current = setTimeout(() => {
+        try { localStorage.setItem(`xcord:channel-scroll:${channelId}`, String(viewport.scrollTop)); } catch {}
+      }, 180);
     };
     update();
     viewport.addEventListener("scroll", update, { passive: true });
-    return () => viewport.removeEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("scroll", update);
+      if (scrollSaveTimer.current) clearTimeout(scrollSaveTimer.current);
+    };
   }, [channelId]);
 
   useEffect(() => {
-    if (!showSearch && messages?.length && isNearBottomRef.current) {
-      requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" }));
-    }
+    if (showSearch || !messages?.length) return;
+    requestAnimationFrame(() => {
+      const viewport = messagesViewportRef.current;
+      if (!viewport) return;
+      if (restoredScrollKeyRef.current === channelId) return;
+      restoredScrollKeyRef.current = channelId;
+      let saved: number | null = null;
+      try { const raw = localStorage.getItem(`xcord:channel-scroll:${channelId}`); if (raw !== null) saved = Number(raw); } catch {}
+      const hasUnread = !!initialReadAtRef.current && messages.some((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime());
+      if (saved !== null && Number.isFinite(saved)) {
+        viewport.scrollTop = Math.max(0, Math.min(saved, viewport.scrollHeight - viewport.clientHeight));
+      } else if (hasUnread) {
+        const firstUnread = messages.find((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime());
+        const target = firstUnread ? viewport.querySelector(`[data-message-id="${firstUnread.id}"]`) as HTMLElement | null : null;
+        target?.scrollIntoView({ block: "start" });
+      } else {
+        bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+      }
+      const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      const near = distance < 96;
+      isNearBottomRef.current = near; setIsNearBottom(near);
+    });
   }, [channelId, messages?.length, showSearch]);
 
   const jumpToLatest = () => {
@@ -1277,6 +1318,17 @@ function TextChannelPanel({
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    markChannelRead();
+  };
+
+  const jumpToFirstUnread = () => {
+    const viewport = messagesViewportRef.current;
+    if (!viewport || !initialReadAtRef.current || !messages?.length) return jumpToLatest();
+    const firstUnread = messages.find((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime());
+    if (!firstUnread) return jumpToLatest();
+    const target = viewport.querySelector(`[data-message-id="${firstUnread.id}"]`) as HTMLElement | null;
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setNewMessageCount(0);
   };
 
   const stopTyping = () => {
@@ -1328,6 +1380,7 @@ function TextChannelPanel({
       [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
       stopTyping();
+      markChannelRead();
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       if (_notif?.recipients?.length) {
@@ -1445,10 +1498,10 @@ function TextChannelPanel({
       <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 md:py-4 chat-message-scroll">
         {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {!showSearch && list?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
-        {!showSearch && newMessageCount > 0 && !isNearBottom && (
-          <button type="button" className="new-message-jump" onClick={jumpToLatest}>
+        {!showSearch && !channelReadCommitted && initialReadAtRef.current && messages?.some((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime()) && !isNearBottom && (
+          <button type="button" className="new-message-jump" onClick={jumpToFirstUnread}>
             <span className="new-message-jump-dot" />
-            {newMessageCount > 99 ? "99+" : newMessageCount}件の新着メッセージ
+            {messages?.filter((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime()).length || 0}件の新着メッセージ
             <ChevronDown size={16} />
           </button>
         )}
@@ -1459,9 +1512,12 @@ function TextChannelPanel({
           const prevMsg = !(showSearch && searchQuery.trim()) ? list[idx - 1] : null;
           const grouped = !!prevMsg && prevMsg.user.id === m.user.id &&
             new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
+          const firstUnread = !showSearch && !!initialReadAtRef.current && !!list?.length && new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current).getTime() && (idx === 0 || new Date(list[idx - 1]?.createdAt || 0).getTime() <= new Date(initialReadAtRef.current).getTime());
           return (
+            <Fragment key={m.id}>
+            {firstUnread && <div className="discord-new-divider"><span>新着メッセージ</span></div>}
             <div
-              key={m.id}
+              data-message-id={m.id}
               className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onClick={() => setActiveActionsId((prev) => (prev === m.id ? null : m.id))}
@@ -1470,19 +1526,17 @@ function TextChannelPanel({
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
               }}
             >
-              {grouped ? (
-                <div className="w-9 shrink-0 flex items-start justify-center">
-                  <span className="message-timestamp-hover mt-0.5 select-none">
-                    <LiveTimeAgo className="message-timestamp-hover mt-0.5 select-none" date={m.createdAt} />
-                  </span>
-                </div>
+              {m.isSystem ? (
+                <div className="w-9 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
+              ) : grouped ? (
+                <div className="w-9 shrink-0" aria-hidden />
               ) : (
                 <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                   <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
               <div className="flex-1 min-w-0">
-                {!grouped && (
+                {!grouped && !m.isSystem && (
                   <div className="flex items-baseline gap-2">
                     <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1`}
@@ -1511,14 +1565,14 @@ function TextChannelPanel({
                     <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
                 ) : (
-                  <div className="message-content break-words pr-12">
+                  <div className={`message-content break-words pr-12 ${m.isSystem ? "system-message-content" : ""}`}>
                     <MentionText content={m.content} allowSpecialMentions />
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={220} />
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton addButtonHoverOnly />
               </div>
-              {!isEditing && (
+              {!isEditing && !m.isSystem && (
                 <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
                   <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクションを追加" aria-label="リアクションを追加">
                     <Smile size={16} />
@@ -1532,6 +1586,7 @@ function TextChannelPanel({
                 </div>
               )}
             </div>
+            </Fragment>
           );
         })}
         <div ref={bottomRef} />
@@ -1569,7 +1624,7 @@ function TextChannelPanel({
           </div>
         </>
       )}
-      <div className="typing-strip" aria-live="polite" aria-atomic="true">
+      <div className="typing-strip min-h-[24px] px-1" aria-live="polite" aria-atomic="true">
         {typingNames.length > 0 && (
           <span className="typing-strip-pill">
             <span className="typing-strip-dots">
@@ -1916,6 +1971,7 @@ function VoiceChatSidebar({
     };
   }, [messageContextMenu]);
 
+
   useEffect(() => {
     const s = getSocket();
     // ソケットは接続断のたびにルーム参加状態を失うため、connectのたびに再参加する。
@@ -1973,13 +2029,6 @@ function VoiceChatSidebar({
   }, [channelId, mutate, meId]);
 
   useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
-
-  useEffect(() => {
-    fetch("/api/read-states", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channelId }),
-    });
-  }, [channelId]);
 
   const handleTextChange = (v: string) => {
     setText(v);
@@ -2127,6 +2176,7 @@ function VoiceChatSidebar({
           return (
             <div
               key={m.id}
+              data-message-id={m.id}
               className={`message-row flex gap-2 px-2 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onClick={() => setActiveActionsId((prev) => (prev === m.id ? null : m.id))}
@@ -2135,19 +2185,17 @@ function VoiceChatSidebar({
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
               }}
             >
-              {grouped ? (
-                <div className="w-7 shrink-0 flex items-start justify-center">
-                  <span className="message-timestamp-hover mt-0.5 select-none text-[10px]">
-                    <LiveTimeAgo className="message-timestamp-hover mt-0.5 select-none" date={m.createdAt} />
-                  </span>
-                </div>
+              {m.isSystem ? (
+                <div className="w-7 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
+              ) : grouped ? (
+                <div className="w-7 shrink-0" aria-hidden />
               ) : (
                 <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                   <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
               <div className="flex-1 min-w-0">
-                {!grouped && (
+                {!grouped && !m.isSystem && (
                   <div className="flex items-baseline gap-1.5 flex-wrap">
                     <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1 text-sm`}
@@ -2156,7 +2204,7 @@ function VoiceChatSidebar({
                         <RoleIcon role={iconRoleByUserId.get(m.user.id)} size={13} />
                       </span>
                     </MessageAuthorPopover>
-                    <LiveTimeAgo className="text-[10px] text-muted" date={m.createdAt} />
+
                     {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
                     {m.pinned && <Pin size={10} className="text-muted" />}
                   </div>
@@ -2183,7 +2231,7 @@ function VoiceChatSidebar({
                 <AttachmentGrid urls={m.images} maxSize={180} />
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton addButtonHoverOnly />
               </div>
-              {!isEditing && (
+              {!isEditing && !m.isSystem && (
                 <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
                   <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクションを追加" aria-label="リアクションを追加">
                     <Smile size={14} />

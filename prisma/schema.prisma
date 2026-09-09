@@ -602,6 +602,7 @@ model ChannelMessage {
   imageUrl  String?
   images    String[]          @default([])
   pinned    Boolean           @default(false)
+  isSystem  Boolean           @default(false)
   editedAt  DateTime?
   replyToId String?
   replyTo   ChannelMessage?   @relation("ChannelReplies", fields: [replyToId], references: [id], onDelete: SetNull)
@@ -734,13 +735,16 @@ model GroupMessage {
 }
 
 model LoginSession {
-  id        String   @id @default(cuid())
-  userId    String
-  userAgent String?
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  userId     String
+  deviceId   String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([deviceId])
 }
 
 // Web Push (PWA) 用の購読情報。ブラウザの pushManager.subscribe() が返す

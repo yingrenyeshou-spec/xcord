@@ -4,7 +4,7 @@ import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, Check, LockKeyhole, UserRound } from "lucide-react";
-import { readSavedAccounts } from "@/lib/savedAccounts";
+import { readSavedAccounts, ensureDeviceId } from "@/lib/savedAccounts";
 import { LogoMark } from "@/components/Logo";
 
 export default function RecoverAccountForm() {
@@ -72,7 +72,8 @@ export default function RecoverAccountForm() {
         return;
       }
 
-      const login = await signIn("credentials", { username: candidate.username, password, redirect: false });
+      ensureDeviceId();
+    const login = await signIn("credentials", { username: candidate.username, password, redirect: false });
       if (login?.error) {
         setError("復旧は完了しましたが、自動ログインに失敗しました。ログイン画面から新しいパスワードで入ってください。");
         setSaving(false);

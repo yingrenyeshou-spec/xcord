@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
+import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount, ensureDeviceId } from "@/lib/savedAccounts";
 import { LogoMark } from "@/components/Logo";
 
 export default function LoginForm() {
@@ -42,6 +42,7 @@ export default function LoginForm() {
     e.preventDefault();
     setError("");
     setLoading(true);
+    ensureDeviceId();
     const res = await signIn("credentials", {
       username: username.trim(),
       password,

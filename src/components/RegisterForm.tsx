@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, Instagram, UserRound } from "lucide-react";
 import { LogoMark } from "@/components/Logo";
 import { compressImage } from "@/lib/upload";
+import { ensureDeviceId } from "@/lib/savedAccounts";
 
 const steps = ["アカウント", "プロフィール", "SNS", "完了"];
 
@@ -67,6 +68,7 @@ export default function RegisterForm() {
       const data = await res.json();
       if (!res.ok) { setError(data.error || "登録に失敗しました"); setLoading(false); return; }
 
+      ensureDeviceId();
       const login = await signIn("credentials", { username: username.trim(), password, redirect: false });
       if (login?.error) { setError("登録は完了しましたが、自動ログインに失敗しました。ログイン画面から入り直してください"); setLoading(false); return; }
 

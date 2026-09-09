@@ -30,6 +30,9 @@ export const authOptions: NextAuthOptions = {
         const ok = await bcrypt.compare(credentials.password, user.passwordHash);
         if (!ok) return null;
         const userAgent = (req as any)?.headers?.["user-agent"] || null;
+        const cookieHeader = String((req as any)?.headers?.cookie || "");
+        const deviceCookie = cookieHeader.split(";").map((v: string) => v.trim()).find((v: string) => v.startsWith("xcord.device="));
+        const deviceId = deviceCookie ? decodeURIComponent(deviceCookie.slice("xcord.device=".length)) : null;
         return {
           id: user.id,
           name: user.username,
@@ -38,6 +41,7 @@ export const authOptions: NextAuthOptions = {
           isAdmin: user.isAdmin,
           isVerified: user.isVerified,
           userAgent,
+          deviceId,
         } as any;
       },
     }),
@@ -50,9 +54,18 @@ export const authOptions: NextAuthOptions = {
         token.isVerified = (user as any).isVerified;
         const sid = randomUUID();
         token.sid = sid;
-        await prisma.loginSession.create({
-          data: { id: sid, userId: (user as any).id, userAgent: (user as any).userAgent || null },
-        }).catch(() => {});
+        const deviceId = (user as any).deviceId || null;
+        if (deviceId) {
+          const existing = await prisma.loginSession.findFirst({ where: { userId: (user as any).id, deviceId }, orderBy: { lastSeenAt: "desc" } }).catch(() => null);
+          if (existing) {
+            token.sid = existing.id;
+            await prisma.loginSession.update({ where: { id: existing.id }, data: { userAgent: (user as any).userAgent || existing.userAgent || null, lastSeenAt: new Date() } }).catch(() => {});
+          } else {
+            await prisma.loginSession.create({ data: { id: sid, userId: (user as any).id, deviceId, userAgent: (user as any).userAgent || null } }).catch(() => {});
+          }
+        } else {
+          await prisma.loginSession.create({ data: { id: sid, userId: (user as any).id, userAgent: (user as any).userAgent || null } }).catch(() => {});
+        }
       }
       return token;
     },
@@ -61,6 +74,9 @@ export const authOptions: NextAuthOptions = {
         const sid = token.sid as string | undefined;
         if (sid) {
           const stillValid = await prisma.loginSession.findUnique({ where: { id: sid } }).catch(() => null);
+          if (stillValid) {
+            await prisma.loginSession.update({ where: { id: sid }, data: { lastSeenAt: new Date() } }).catch(() => {});
+          }
           if (!stillValid) {
             return { ...session, user: undefined } as any;
           }

@@ -26,15 +26,26 @@ export async function ensureMutualFollowFriendship(userId: string, otherId: stri
   const existing = await prisma.friendship.findUnique({
     where: { userAId_userBId: { userAId: a, userBId: b } },
   });
-  if (existing) return existing;
   const [fwd, rev] = await Promise.all([
     prisma.follow.findUnique({ where: { followerId_followingId: { followerId: userId, followingId: otherId } } }),
     prisma.follow.findUnique({ where: { followerId_followingId: { followerId: otherId, followingId: userId } } }),
   ]);
-  if (!fwd || !rev) return null;
-  return prisma.friendship.create({
+  if (!fwd || !rev) return existing || null;
+  const friendship = existing || await prisma.friendship.create({
     data: { userAId: a, userBId: b, source: "auto-mutual-follow" },
   });
+  // 相互フォローなら Friendship の有無に関係なく、残っている申請を「承認済み」に同期する。
+  await prisma.friendRequest.updateMany({
+    where: {
+      OR: [
+        { senderId: userId, receiverId: otherId },
+        { senderId: otherId, receiverId: userId },
+      ],
+      status: "pending",
+    },
+    data: { status: "accepted", resolvedAt: new Date() },
+  });
+  return friendship;
 }
 
 // 既存データのうち「相互フォローなのにまだ Friendship が無い相手」をまとめて自動フレンド化する。
