@@ -737,14 +737,13 @@ model GroupMessage {
 model LoginSession {
   id         String   @id @default(cuid())
   userId     String
-  deviceId   String?
+  deviceId   String?  @unique
   userAgent  String?
   createdAt  DateTime @default(now())
   lastSeenAt DateTime @default(now())
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([deviceId])
 }
 
 // Web Push (PWA) 用の購読情報。ブラウザの pushManager.subscribe() が返す
