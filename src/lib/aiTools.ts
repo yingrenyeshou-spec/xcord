@@ -86,6 +86,7 @@ export const AGENT_TOOLS: ToolDef[] = [
         type: "object",
         properties: {
           query: { type: "string", description: "検索キーワード" },
+          limit: { type: "integer", description: "返す投稿数(1〜10)。『3個以内』など指定があればその数" },
         },
         required: ["query"],
       },
@@ -494,27 +495,42 @@ async function toolCalculator(expression: string): Promise<string> {
 
 // ---- xcord_search_posts: /api/ai/search と同じ簡易RAGのロジックを流用 ----
 function extractKeywords(query: string): string[] {
-  return Array.from(
-    new Set(
-      query
-        .split(/[\s　,、。]+/)
-        .map((w) => w.trim())
-        .filter((w) => w.length >= 2)
-        .slice(0, 6)
-    )
-  );
+  const q = String(query || "").trim();
+  const quoted = Array.from(q.matchAll(/["「『“”](.{1,80})["」』“”]/g)).map((m) => m[1].trim()).filter(Boolean);
+  const latin: string[] = q.match(/[A-Za-z0-9_@#][A-Za-z0-9_@#.-]{1,79}/g) ?? [];
+  const japanese = q
+    .replace(/https?:\/\/\S+/g, " ")
+    .split(/[\s　,、。!?！？:：()（）\[\]{}]+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2);
+  const stop = new Set([
+    "xcord", "投稿", "ツイート", "ポスト", "最新", "結果", "検索", "使われている", "使われる", "について", "して", "ください",
+    "個以内", "まで", "出して", "ある", "いる", "教えて", "探して", "見せて", "最近", "最新の", "投稿された",
+  ]);
+  return Array.from(new Set([
+    ...quoted,
+    ...latin.filter((w) => !stop.has(w.toLowerCase())),
+    ...japanese.filter((w) => !stop.has(w.toLowerCase()) && !/^\d+$/.test(w)),
+  ])).slice(0, 8);
 }
 
-async function toolXcordSearchPosts(query: string, ctx: ToolContext): Promise<string> {
+export async function toolXcordSearchPosts(query: string, ctx: ToolContext, requestedLimit?: number): Promise<string> {
   const q = String(query || "").trim().slice(0, 200);
   if (!q) return "検索キーワードが空です";
+  const limit = Math.min(Math.max(Number(requestedLimit) || 3, 1), 10);
   const keywords = extractKeywords(q);
   const searchTerms = keywords.length > 0 ? keywords : [q];
 
+  // まず検索語そのものを部分一致で探し、複数語クエリでも「関係ない語」が混ざりすぎないようにする。
   const candidates = await prisma.post.findMany({
-    where: { OR: searchTerms.map((term) => ({ content: { contains: term, mode: "insensitive" as const } })) },
+    where: {
+      OR: [
+        { content: { contains: q, mode: "insensitive" as const } },
+        ...searchTerms.map((term) => ({ content: { contains: term, mode: "insensitive" as const } })),
+      ],
+    },
     orderBy: { createdAt: "desc" },
-    take: 20,
+    take: 40,
     select: {
       id: true,
       content: true,
@@ -545,11 +561,15 @@ async function toolXcordSearchPosts(query: string, ctx: ToolContext): Promise<st
         })
       );
     })
-    .slice(0, 10);
+    .slice(0, limit);
 
-  if (visible.length === 0) return "関連する投稿は見つかりませんでした。";
+  if (visible.length === 0) return `「${q}」に一致する閲覧可能な投稿は見つかりませんでした。`;
   return visible
-    .map((p, i) => `[${i + 1}] @${p.author.username} (/post/${p.id}): ${p.content.slice(0, 300)}`)
+    .map((p, i) => {
+      const seconds = Math.max(0, Math.floor((Date.now() - p.createdAt.getTime()) / 1000));
+      const age = seconds < 60 ? `${seconds}秒前` : seconds < 3600 ? `${Math.floor(seconds / 60)}分前` : `${Math.floor(seconds / 3600)}時間前`;
+      return `[${i + 1}] @${p.author.username} /post/${p.id} / ${age}: ${p.content.slice(0, 400)}`;
+    })
     .join("\n");
 }
 
@@ -852,7 +872,7 @@ export async function executeTool(name: string, argsJson: string, ctx: ToolConte
       case "calculator":
         return await toolCalculator(args.expression);
       case "xcord_search_posts":
-        return await toolXcordSearchPosts(args.query, ctx);
+        return await toolXcordSearchPosts(args.query, ctx, args.limit);
       case "xcord_recent_posts":
         return await toolXcordRecentPosts(ctx);
       case "xcord_user_posts":

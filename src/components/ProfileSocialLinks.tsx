@@ -18,7 +18,7 @@ export default function ProfileSocialLinks({ xHandle, instagramHandle, compact =
           href={`https://x.com/${encodeURIComponent(x)}`}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-full border border-app bg-tertiary/50 px-2.5 py-1 text-xs text-muted hover:text-primary hover:border-[var(--accent)] transition-colors"
+          className="profile-social-link profile-social-x inline-flex items-center gap-1.5 rounded-full border border-app bg-tertiary/50 px-3 py-1.5 text-[13px] text-muted hover:text-primary hover:border-[var(--accent)] transition-colors"
           title={`X @${x}`}
         >
           <span className="font-bold text-primary">𝕏</span> @{x}
@@ -30,7 +30,7 @@ export default function ProfileSocialLinks({ xHandle, instagramHandle, compact =
           href={`https://www.instagram.com/${encodeURIComponent(instagram)}/`}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-full border border-app bg-tertiary/50 px-2.5 py-1 text-xs text-muted hover:text-primary hover:border-[var(--accent)] transition-colors"
+          className="profile-social-link profile-social-instagram inline-flex items-center gap-1.5 rounded-full border border-app bg-tertiary/50 px-3 py-1.5 text-[13px] text-muted hover:text-primary hover:border-[var(--accent)] transition-colors"
           title={`Instagram @${instagram}`}
         >
           <Instagram size={13} /> @{instagram}

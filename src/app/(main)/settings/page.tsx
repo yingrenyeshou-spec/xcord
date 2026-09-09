@@ -646,7 +646,7 @@ export default function SettingsPage() {
 
 function TabBtn({ active, children, onClick }: any) {
   return (
-    <button onClick={onClick} className={`px-4 py-2 text-sm border-b-2 transition-colors whitespace-nowrap ${active ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+    <button onClick={onClick} className={`settings-tab px-3 py-2.5 text-sm border-b-2 transition-colors whitespace-nowrap ${active ? "is-active border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
       {children}
     </button>
   );

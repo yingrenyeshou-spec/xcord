@@ -261,6 +261,60 @@ async function withUsageLogging<T>(
 // ---- OpenRouter (AIメンション / AIチャンネル / AI検索 / AI Studioチャット) ----
 // modelsOverride を渡すと、環境変数由来の OPENROUTER_MODELS の代わりにそのモデル(群)を使う。
 // (例: AI Studioチャットでユーザーが選んだモデル1つだけを試したい場合)
+export async function callOpenRouterVision(
+  text: string,
+  mimeType: string,
+  dataBase64: string,
+  maxTokens = 700,
+  feature = "vision"
+): Promise<string> {
+  const models = parseList(process.env.OPENROUTER_VISION_MODELS || "nvidia/nemotron-nano-12b-v2-vl:free,google/gemma-3-27b-it:free");
+  if (!OPENROUTER_KEYS.length) throw new Error("OPENROUTER_API_KEYが設定されていません");
+  return withUsageLogging("openrouter", feature, models[0], () => callWithKeyFailover("OpenRouter Vision", OPENROUTER_KEYS, {
+    get: () => openRouterCursor,
+    set: (n) => (openRouterCursor = n),
+  }, async (apiKey) => {
+    let lastErr: unknown;
+    for (const model of models) {
+      try {
+        const res = await fetchWithTimeout(OPENROUTER_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": process.env.NEXTAUTH_URL || "https://xcord.local",
+            "X-Title": "Xcord AI Studio",
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{
+              role: "user",
+              content: [
+                { type: "text", text },
+                { type: "image_url", image_url: { url: `data:${mimeType};base64,${dataBase64}` } },
+              ],
+            }],
+            max_tokens: maxTokens,
+            temperature: 0.2,
+          }),
+        });
+        if (!res.ok) {
+          const body = await res.text().catch(() => "");
+          throw new Error(`OpenRouter Vision error ${res.status} (${model}): ${body.slice(0, 300)}`);
+        }
+        const data = await res.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (!content) throw new Error(`OpenRouter Visionから応答が得られませんでした (${model})`);
+        return String(content).trim();
+      } catch (err) {
+        lastErr = err;
+        logger.warn("OpenRouter vision model failed", { model, message: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  }));
+}
+
 export async function callOpenRouter(
   messages: ChatMessage[],
   maxTokens = 500,

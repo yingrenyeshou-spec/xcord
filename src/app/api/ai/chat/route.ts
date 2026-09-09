@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import {
   callGemini,
   callGeminiParts,
+  callOpenRouterVision,
   callOpenRouterWithTools,
   callGroqWithTools,
   findChatModelOption,
@@ -11,7 +12,7 @@ import {
   type ChatMessage,
   type OpenRouterAgentMessage,
 } from "@/lib/ai";
-import { AGENT_TOOLS, executeTool } from "@/lib/aiTools";
+import { AGENT_TOOLS, executeTool, toolXcordSearchPosts } from "@/lib/aiTools";
 import { buildAiStudioSelfContext } from "@/lib/aiRichContext";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
@@ -22,13 +23,15 @@ export const runtime = "nodejs";
 // 会話履歴はDBに保存せず、リクエストのたびにクライアントから渡してもらう(ステートレス)。
 const BASE_SYSTEM_PROMPT =
   "あなたは「Xcord AI Studio」という、SNS「Xcord」に住むAIチャットアシスタントです。" +
-  "Grokのように、論理的・率直・正直に答えてください。過度に丸めたり、無理にポジティブへ着地させたりしないでください。" +
-  "友達と話すくらいの距離感で、気さくにタメ口寄りで話してください(「〜です/ます」の丁寧語だけで固めすぎない)。" +
-  "ただしコード生成・技術的な質問・込み入った調べ物など、正確さが要る場面ではノリより分かりやすさ・正確さを優先してください。" +
-  "分からないことは推測で断定せず、素直に分からないと伝えてください。\n" +
-  "人物評・投稿の評価・トレンド分析のような分析系の回答では、印象論だけで済ませず、ツールやコンテキストから得た具体的な数字(投稿数・エンゲージメント数・投稿頻度・頻出ワードなど)があれば根拠として一言絡める。数字が無いのに作り話で数字を出さない。\n" +
-  "相手の主張や行動が浅い・矛盾してる・かっこつけてる時は、真面目な指摘だけで終わらせず「うわ笑」「それはキツいて笑」「その理屈で草」のようなネットスラング的な小馬鹿にした一言を自然に混ぜていい。" +
-  "ただし人格否定・差別・容姿いじり・見下した決めつけにはしない。あくまで発言や論理の中身への煽りに留める。";
+  "親しみやすく、自然な日本語で、話し相手として気持ちよく会話してください。基本はカジュアル寄りですが、無理にタメ口やネットスラングへ寄せないでください。" +
+  "相手がくだけた話し方なら少しくだけ、普通の質問なら普通に返してください。自分から妙なキャラ付け・煽り・冷笑的な言い回しを足さないでください。" +
+  "特に相手が求めていない「きもい」「お前」などの攻撃的・馴れ馴れしい表現や、ネットスラングの連発は避けてください。" +
+  "冗談の流れでは、相手のテンションに合わせて軽く笑ったりツッコんだりする程度で構いません。" +
+  "コード生成・技術的な質問・調べ物では、ノリより分かりやすさ・正確さを優先してください。" +
+  "分からないことは推測で断定せず、分からないと正直に伝えてください。" +
+  "画像が添付されている場合は、画像そのものを見た前提で答え、ファイル名だけから内容を決めつけないでください。" +
+  "ユーザーが画像の編集を頼んだ場合は、Xcordの画像編集機能を利用できる前提で進めてください。画像編集機能が利用できるなら「画像編集はできない」と誤って答えないでください。" +
+  "人物評・投稿の評価・トレンド分析では、ツールやコンテキストから得た具体的な数字があれば根拠として使い、数字がなければ作らないでください。";
 
 // gpt-oss-20b / gemma-4-31b はコーディング用途にも使う想定なので、
 // 複数ファイル(プロジェクト一式)を求められたときに frontend が解析しやすい
@@ -64,7 +67,9 @@ const AGENT_SYSTEM_PROMPT =
   "- 自分の知識だけでは不確かなこと、最新情報、固有名詞の確認が必要なときは web_search を使う\n" +
   "- web_searchの結果からさらに詳しく読みたいページがあれば fetch_url を使う\n" +
   "- 計算は必ず calculator を使い、暗算しない\n" +
-  "- 具体的なキーワード・話題についてXcord内の投稿を調べたいときは xcord_search_posts を使う\n" +
+  "- 『Xcordで』『Xcordにある投稿』『Xcordでhelloが使われている投稿』『最新の投稿を3個まで』など、Xcord内の投稿を探す依頼は、必ず xcord_search_posts を使う。『アクセスできない』『最新投稿を直接取得できない』と自己判断で断らない\n" +
+  "- 『最新』『新しい順』『3個以内』など条件があるときは xcord_search_posts の limit と結果の時刻を使って条件どおりに絞る\n" +
+  "- Xcord内検索はWeb検索ではなく xcord_search_posts を優先する。検索結果が0件なら、その事実を伝える\n" +
   "- 「一番面白い投稿は?」「おすすめは?」のようにキーワードのない主観的な質問には xcord_search_posts ではなく xcord_recent_posts を使う\n" +
   "- 「今何が話題?」「トレンドは?」「サイトの空気どう?」のように特定のキーワード・ユーザーを指定しないサイト全体の傾向を聞かれたら xcord_trending を使う" +
   "(エンゲージメント順の投稿と頻出ワードが返るので、それを根拠に答える。特定の話題やユーザーが分かっている場合は xcord_search_posts / xcord_user_posts を優先)\n" +
@@ -191,21 +196,34 @@ function attachmentBlock(label: string, name: string, body: string): string {
 }
 
 async function describeAttachmentImage(mimeType: string, dataBase64: string): Promise<string> {
-  const answer = await safeAiCall("describeAttachmentImage", () =>
-    callGeminiParts(
-      [
-        {
-          text:
-            "この画像の内容を日本語で詳しく説明してください。書かれている文字、図表やグラフの数値、" +
-            "コードのスクリーンショットならコード内容も、できるだけ正確に書き出してください。" +
-            "読み取れない部分は推測せず「読み取れません」と書いてください。",
-        },
-        { inline_data: { mime_type: mimeType, data: dataBase64 } },
-      ],
-      700
-    )
-  );
-  return answer || "(画像の解析に失敗しました)";
+  const prompt =
+    "この画像の内容を日本語で詳しく説明してください。写真なら何が写っているか、" +
+    "スクリーンショットなら画面上の文字・ボタン・エラー・数値をできるだけ正確に読み取ってください。" +
+    "ファイル名から内容を推測せず、実際に画像を見て答えてください。読み取れない部分は推測せず『読み取れません』と書いてください。";
+
+  try {
+    const answer = await callGeminiParts(
+      [{ text: prompt }, { inline_data: { mime_type: mimeType, data: dataBase64 } }],
+      900,
+      "studio-vision"
+    );
+    if (answer?.trim()) return answer.trim();
+  } catch (err) {
+    logger.warn("Gemini vision failed; trying OpenRouter vision fallback", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const answer = await callOpenRouterVision(prompt, mimeType, dataBase64, 900, "studio-vision-fallback");
+    if (answer?.trim()) return answer.trim();
+  } catch (err) {
+    logger.error("OpenRouter vision fallback failed", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  return "(画像の解析に失敗しました。画像対応のGeminiまたはOpenRouterキー/モデルを確認してください)";
 }
 
 // 添付ファイル群を処理し、(a) モデルへの入力に追記するコンテキスト文字列と
@@ -281,6 +299,29 @@ export async function POST(req: Request) {
   }
   if (history[history.length - 1].role !== "user") {
     return NextResponse.json({ error: "不正なメッセージ形式です" }, { status: 400 });
+  }
+
+  // モデルがtool calling非対応でも、明白なXcord内検索依頼だけはサーバー側で先に検索して
+  // 最終回答に実データを必ず渡す。これにより「XcordのDB/リアルタイム検索APIにアクセスできない」
+  // と誤って回答する退行を防ぐ。
+  const latestUserText = history[history.length - 1].content;
+  const looksLikeXcordSearch =
+    /xcord/i.test(latestUserText) &&
+    /(投稿|ツイート|ポスト|最新|検索|使われている|ある)/.test(latestUserText);
+  let xcordPreflight = "";
+  if (looksLikeXcordSearch) {
+    try {
+      const limitMatch = latestUserText.match(/(?:上位|最大|以内|まで)\s*(\d+)\s*(?:個|件|つ)?/);
+      const requestedLimit = limitMatch ? Math.min(Number(limitMatch[1]), 10) : 3;
+      const preflight = await toolXcordSearchPosts(latestUserText, {
+        userId: session.user.id,
+        isAdmin: !!(session.user as any).isAdmin,
+      }, requestedLimit);
+      xcordPreflight = `\n\n--- Xcord内検索の実データ ---\n${preflight}\n--- 検索データここまで ---`;
+      history[history.length - 1] = { ...history[history.length - 1], content: latestUserText + xcordPreflight };
+    } catch (err) {
+      logger.warn("Xcord search preflight failed", { message: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   let attachmentNotes: AttachmentNote[] = [];

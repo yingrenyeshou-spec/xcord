@@ -543,6 +543,41 @@ function PostToXcordModal({ answer, onClose }: { answer: string; onClose: () => 
   );
 }
 
+const IMAGE_EDIT_INTENT_RE = /(編集|加工|修正|変えて|変換|消して|追加して|入れて|書き換えて|背景を|色味を|明るく|暗く|ぼかして|切り抜いて|透過|レタッチ|すかし|透かし|watermark|remove|replace|change|edit)/i;
+
+function isImageEditRequest(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  if (IMAGE_EDIT_INTENT_RE.test(normalized)) return true;
+  // 「さっきの写真なに？」のような単なる画像質問まで編集扱いにしない。
+  const referencesPreviousImage = /この画像|この写真|さっきの画像|さっきの写真|前の画像|前の写真|添付画像|このイラスト/i.test(normalized);
+  return referencesPreviousImage && /(編集|加工|修正|変えて|変換|消して|追加して|入れて|書き換えて|背景を|色味を|明るく|暗く|ぼかして|切り抜いて|透過|レタッチ|すかし|透かし|watermark|remove|replace|change|edit)/i.test(normalized);
+}
+
+const LAST_IMAGE_PREFIX = "xcord:ai-last-image:";
+function lastImageStorageKey(sessionId: string) {
+  return `${LAST_IMAGE_PREFIX}${sessionId}`;
+}
+function readLastImage(sessionId: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const value = window.sessionStorage.getItem(lastImageStorageKey(sessionId));
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+function writeLastImage(sessionId: string, source: string) {
+  if (typeof window === "undefined" || !source) return;
+  // data URLは大きくなりやすいので、保存できる範囲だけ保持。生成画像のURLは常に保存。
+  try {
+    if (source.startsWith("data:") && source.length > 5_500_000) return;
+    window.sessionStorage.setItem(lastImageStorageKey(sessionId), source);
+  } catch {
+    // 容量超過やprivate modeでは、同一ページ内のReact stateだけで継続する。
+  }
+}
+
 function newSession(model: string): StudioSession {
   const now = new Date().toISOString();
   return {
@@ -596,6 +631,7 @@ export default function AiStudioChat() {
   const [applyMsg, setApplyMsg] = useState<{ id: string; text: string } | null>(null);
   const [postModalAnswer, setPostModalAnswer] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [lastImageForEdit, setLastImageForEdit] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -620,6 +656,10 @@ export default function AiStudioChat() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    setLastImageForEdit(readLastImage(current.id));
+  }, [current.id]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -687,6 +727,7 @@ export default function AiStudioChat() {
     setPendingAttachments([]);
     setAttachError(null);
     setInput("");
+    setLastImageForEdit(null);
   };
 
   const selectSession = (id: string) => {
@@ -715,6 +756,17 @@ export default function AiStudioChat() {
     setPendingAttachments([]);
     setAttachError(null);
 
+    const editAttachment = attachmentsForSend.find((a) => a.kind === "image" && a.dataBase64);
+    const currentAttachmentImage = editAttachment?.dataBase64
+      ? `data:${editAttachment.mimeType || "image/jpeg"};base64,${editAttachment.dataBase64}`
+      : null;
+    const imageEditSource = currentAttachmentImage || lastImageForEdit;
+    const autoEdit = !imageMode && isImageEditRequest(text) && !!imageEditSource;
+    if (currentAttachmentImage) {
+      setLastImageForEdit(currentAttachmentImage);
+      writeLastImage(current.id, currentAttachmentImage);
+    }
+
     const isFirstMessage = current.messages.length === 0;
     const attachmentMeta: StudioAttachmentMeta[] = attachmentsForSend.map((a) => ({
       name: a.name,
@@ -740,8 +792,10 @@ export default function AiStudioChat() {
     setLoading(true);
     // ストリーミングの進行イベントは無いため、実際に開始した処理だけを表示する。
     setLoadingPrompt(
-      imageMode
-        ? text || "画像"
+      imageMode || autoEdit
+        ? autoEdit
+          ? "画像を編集しています"
+          : text || "画像"
         : attachmentsForSend.length > 0
         ? "添付ファイルを解析し、回答を生成中"
         : "AIが回答を生成中"
@@ -750,11 +804,17 @@ export default function AiStudioChat() {
     // タイトルはAIに自動でつけてもらう(会話の最初のメッセージ送信と同時に裏で実行)
     if (isFirstMessage) generateTitle(withUser.id, text || "添付ファイル");
 
-    if (imageMode) {
+    if (imageMode || autoEdit) {
       try {
-        const editAttachment = imageEditMode ? attachmentsForSend.find((a) => a.kind === "image") : undefined;
-        if (imageEditMode && !editAttachment?.dataBase64) {
-          throw new Error("編集する画像を1枚添付してください");
+        const editSource = autoEdit
+          ? imageEditSource
+          : imageEditMode
+          ? (editAttachment?.dataBase64
+              ? `data:${editAttachment.mimeType || "image/jpeg"};base64,${editAttachment.dataBase64}`
+              : lastImageForEdit || undefined)
+          : undefined;
+        if ((autoEdit || imageEditMode) && !editSource) {
+          throw new Error("編集する画像が見つかりません。画像を添付してから、もう一度試してください。");
         }
         const res = await fetch("/api/ai/image", {
           method: "POST",
@@ -762,12 +822,17 @@ export default function AiStudioChat() {
           body: JSON.stringify({
             prompt: text,
             template,
-            editImage: editAttachment ? `data:${editAttachment.mimeType || "image/jpeg"};base64,${editAttachment.dataBase64}` : undefined,
+            editImage: editSource && editSource.startsWith("data:") ? editSource : undefined,
+            editImageUrl: editSource && !editSource.startsWith("data:") ? editSource : undefined,
           }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "画像の生成に失敗しました");
         setImgProgress(100);
+        if (typeof data.url === "string" && data.url) {
+          setLastImageForEdit(data.url);
+          writeLastImage(withUser.id, data.url);
+        }
         const withReply: StudioSession = {
           ...withUser,
           messages: [...withUser.messages, { id: uid(), role: "assistant", kind: "image", content: data.url, prompt: text }],
@@ -784,7 +849,7 @@ export default function AiStudioChat() {
               id: uid(),
               role: "assistant",
               kind: "text",
-              content: err instanceof Error ? err.message : "画像の生成に失敗しました",
+              content: err instanceof Error ? err.message : "画像を処理できませんでした。少し待ってから、もう一度試してください。",
               error: true,
             },
           ],
@@ -1185,6 +1250,18 @@ export default function AiStudioChat() {
                       >
                         開く
                       </a>
+                      <button
+                        className="text-xs px-2 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary transition-colors"
+                        onClick={() => {
+                          setLastImageForEdit(m.content);
+                          writeLastImage(current.id, m.content);
+                          setImageMode(true);
+                          setImageEditMode(true);
+                          setInput("");
+                        }}
+                      >
+                        この画像を編集
+                      </button>
                     </div>
                     {applyMsg?.id === m.id && (
                       <div className="text-xs text-muted inline-flex items-center gap-1">
@@ -1304,6 +1381,14 @@ export default function AiStudioChat() {
                   {s}
                 </button>
               ))}
+            </div>
+          )}
+          {!imageMode && lastImageForEdit && pendingAttachments.length === 0 && (
+            <div className="flex items-center gap-2 rounded-xl border border-app/70 bg-tertiary/55 px-3 py-2 text-xs text-muted">
+              <ImageIcon size={13} className="shrink-0 text-accent" />
+              <span className="truncate">前回の画像を保持中。
+                「背景を夜にして」「discord.gg/masuを薄く入れて」など、そのまま指示できます。
+              </span>
             </div>
           )}
           {!imageMode && pendingAttachments.length > 0 && (
