@@ -1,0 +1,71 @@
+"use client";
+import { useEffect, useState } from "react";
+import useSWR from "swr";
+import { Heart, Quote, Repeat2, X } from "lucide-react";
+import Avatar from "@/components/Avatar";
+import UserBadge from "@/components/UserBadge";
+import { normalizeHandle } from "@/lib/displayName";
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+type Tab = "likes" | "reposts" | "quotes";
+
+type Props = { postId: string; initialTab?: Tab; count: number; className?: string };
+
+export default function PostEngagementDetails({ postId, initialTab = "likes", count, className = "" }: Props) {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const { data, isLoading } = useSWR(open ? `/api/posts/${postId}/engagements` : null, fetcher, { revalidateOnFocus: false });
+
+  useEffect(() => { setTab(initialTab); }, [initialTab]);
+  const users = (data?.[tab] || []) as any[];
+
+  return (
+    <>
+      <span
+        role="button"
+        tabIndex={0}
+        className={`count-bump tabular-nums hover:underline underline-offset-2 cursor-pointer ${className}`}
+        onClick={(e) => { e.stopPropagation(); setTab(initialTab); setOpen(true); }}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); setTab(initialTab); setOpen(true); } }}
+        title={`${labelFor(initialTab)}したユーザーを見る`}
+        aria-label={`${count}件の${labelFor(initialTab)}。ユーザー一覧を開く`}
+      >
+        {count}
+      </span>
+      {open && (
+        <div className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setOpen(false)}>
+          <div className="w-full sm:max-w-lg max-h-[78vh] bg-secondary border border-app rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-4 py-3 border-b border-app">
+              <div className="font-bold">エンゲージメント</div>
+              <button type="button" className="text-muted hover:text-primary p-1.5 rounded-lg hover:bg-tertiary" onClick={() => setOpen(false)} aria-label="閉じる"><X size={18} /></button>
+            </div>
+            <div className="flex border-b border-app px-2">
+              <TabButton active={tab === "likes"} onClick={() => setTab("likes")} icon={<Heart size={15} />}>いいね {data ? `(${data.likes?.length || 0})` : ""}</TabButton>
+              <TabButton active={tab === "reposts"} onClick={() => setTab("reposts")} icon={<Repeat2 size={15} />}>リポスト {data ? `(${data.reposts?.length || 0})` : ""}</TabButton>
+              <TabButton active={tab === "quotes"} onClick={() => setTab("quotes")} icon={<Quote size={15} />}>引用 {data ? `(${data.quotes?.length || 0})` : ""}</TabButton>
+            </div>
+            <div className="p-3 overflow-y-auto max-h-[60vh] space-y-1.5">
+              {isLoading && <div className="py-10 text-center text-sm text-muted">読み込み中...</div>}
+              {!isLoading && users.length === 0 && <div className="py-10 text-center text-sm text-muted">まだありません</div>}
+              {!isLoading && users.map((u: any) => (
+                <div key={`${tab}-${u.id}`} className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-tertiary">
+                  <Avatar src={u.avatarUrl} name={u.displayName} size={38} />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold truncate inline-flex items-center gap-1">{u.displayName}<UserBadge isPrivate={u.isPrivate} isVerified={u.isVerified} isAdmin={u.isAdmin} size={12} /></div>
+                    <div className="text-xs text-muted truncate">@{normalizeHandle(u.username)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function TabButton({ active, onClick, children, icon }: any) {
+  return <button type="button" onClick={(e) => { e.stopPropagation(); onClick(); }} className={`flex-1 px-3 py-2.5 text-sm font-semibold border-b-2 inline-flex items-center justify-center gap-1.5 ${active ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>{icon}{children}</button>;
+}
+
+function labelFor(tab: Tab) { return tab === "likes" ? "いいね" : tab === "reposts" ? "リポスト" : "引用ポスト"; }

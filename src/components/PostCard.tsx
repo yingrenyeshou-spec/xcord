@@ -16,6 +16,8 @@ import CharCountRing from "./CharCountRing";
 import PollDisplay from "./PollDisplay";
 import SendPostModal from "./SendPostModal";
 import PostAiTools from "./PostAiTools";
+import PostEngagementDetails from "./PostEngagementDetails";
+import { normalizeHandle } from "@/lib/displayName";
 
 // 公開範囲バッジの見た目定義
 const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any }> = {
@@ -334,7 +336,7 @@ export default function PostCard({
                 {post.author.displayName}
                 <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={15} />
               </Link>
-              <span className="text-muted">@{post.author.username}</span>
+              <span className="text-muted">@{normalizeHandle(post.author.username)}</span>
               <span className="text-muted">·</span>
               <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel ?? <LiveTimeAgo date={post.createdAt} />}</span>
               {vMeta && post.visibility !== "public" && (
@@ -427,7 +429,7 @@ export default function PostCard({
                 <div className="text-xs text-muted inline-flex items-center gap-1.5 flex-wrap">
                   <span className="font-medium text-primary">{post.quotePost.author.displayName}</span>
                   <UserBadge isPrivate={post.quotePost.author.isPrivate} isVerified={post.quotePost.author.isVerified} isAdmin={post.quotePost.author.isAdmin} size={13} />
-                  <span>@{post.quotePost.author.username}</span>
+                  <span>@{normalizeHandle(post.quotePost.author.username)}</span>
                   <span>·</span>
                   <span title={formatClockTime(post.quotePost.createdAt, true)}>{quotePostTimeLabel ?? <LiveTimeAgo date={post.quotePost.createdAt} />}</span>
                   {post.quotePost.isAnnouncement && <span className="text-amber-300">お知らせ</span>}
@@ -451,7 +453,7 @@ export default function PostCard({
                 <div className="mb-1.5 flex items-center gap-1.5 text-[10px] text-muted">
                   <ImageIcon size={11} /> 画像を引用
                   <span>·</span>
-                  <span className="font-medium text-primary">@{post.quotePost.author.username}</span>
+                  <span className="font-medium text-primary">@{normalizeHandle(post.quotePost.author.username)}</span>
                 </div>
                 <PostImages images={quotedImages} rounded="rounded-xl" />
               </div>
@@ -471,7 +473,7 @@ export default function PostCard({
               <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
                 <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showRepostMenu; if (next) setRepostMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowRepostMenu(next); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
                   <Repeat2 size={18} />
-                  <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
+                  <PostEngagementDetails postId={post.id} initialTab="reposts" count={rpCount} />
                 </button>
                 {showRepostMenu && (
                   <div className={`absolute ${repostMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${repostMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-48 dropdown-menu z-50`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
@@ -493,7 +495,7 @@ export default function PostCard({
                   <span className="spark" style={{ "--sx": "-10px", "--sy": "8px" } as React.CSSProperties} />
                   <span className="spark" style={{ "--sx": "10px", "--sy": "8px" } as React.CSSProperties} />
                 </span>
-                <span key={likeCount} className="count-bump tabular-nums">{formatCount(likeCount)}</span>
+                <PostEngagementDetails postId={post.id} initialTab="likes" count={likeCount} />
               </button>
               <button
                 type="button"
@@ -542,7 +544,7 @@ export default function PostCard({
               <div className="text-xs text-muted inline-flex items-center gap-1.5">
                 <span className="font-medium text-primary">{post.author.displayName}</span>
                 <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={13} />
-                <span>@{post.author.username}</span>
+                <span>@{normalizeHandle(post.author.username)}</span>
               </div>
               <div className="mt-1 text-sm"><MentionText content={post.content} /></div>
             </div>

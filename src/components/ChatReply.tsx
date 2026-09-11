@@ -14,17 +14,22 @@ function getPreview(message: any) {
   return "メッセージ";
 }
 
-export function ReplyReference({ message, mine = false, className = "" }: { message: any; mine?: boolean; className?: string }) {
+export function ReplyReference({ message, mine = false, className = "", onClick }: { message: any; mine?: boolean; className?: string; onClick?: () => void }) {
   if (!message) return null;
   const author = getAuthor(message);
   return (
-    <div className={`mb-1.5 rounded-xl border-l-2 px-2 py-1 text-xs ${mine ? "border-white/50 bg-white/10 text-white/90" : "border-[var(--accent)] bg-tertiary/60 text-muted"} ${className}`}>
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); onClick?.(); }}
+      className={`mb-1.5 w-full text-left rounded-xl border-l-2 px-2 py-1 text-xs transition-colors ${onClick ? "cursor-pointer hover:bg-tertiary" : "cursor-default"} ${mine ? "border-white/50 bg-white/10 text-white/90" : "border-[var(--accent)] bg-tertiary/60 text-muted"} ${className}`}
+      aria-label={onClick ? "返信元のメッセージへ移動" : undefined}
+    >
       <div className={`flex items-center gap-1 font-medium ${mine ? "text-white" : "text-primary"}`}>
         <CornerUpLeft size={12} />
         <span className="truncate">{author?.displayName || author?.username || "返信先"}</span>
       </div>
       <div className={`truncate ${mine ? "text-white/80" : "text-muted"}`}>{getPreview(message)}</div>
-    </div>
+    </button>
   );
 }
 

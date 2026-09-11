@@ -1,4 +1,5 @@
 "use client";
+import { normalizeHandle } from "@/lib/displayName";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
@@ -240,7 +241,7 @@ export default function ProfilePage() {
               <Link href="/settings" className="btn-ghost border border-app text-sm shrink-0">プロフィール編集</Link>
             )}
           </div>
-          <div className="text-muted">@{user.username}</div>
+          <div className="text-muted">@{normalizeHandle(user.username)}</div>
           {isFriend && <div className="text-xs accent mt-1">✓ フレンド</div>}
           {user.isBlocked && <div className="text-xs text-red-400 mt-1">このユーザーをブロック中です</div>}
           {user.blockedByThem && <div className="text-xs text-red-400 mt-1">このユーザーからブロックされています</div>}

@@ -66,7 +66,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
   return (
     <div className="fixed inset-0 z-50 bg-primary flex flex-col md:flex-row" style={{ animation: "fadeIn .15s ease" }}>
       {/* サイドバー */}
-      <div className="md:w-60 w-full bg-secondary shrink-0 md:h-full flex md:flex-col border-b md:border-b-0 md:border-r border-app">
+      <div className="md:w-56 lg:w-60 w-full bg-secondary shrink-0 md:h-full flex md:flex-col border-b md:border-b-0 md:border-r border-app">
         <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-2 md:block md:pt-5 md:pb-2">
           <div className="min-w-0">
             <div className="text-[11px] font-bold text-muted uppercase tracking-wide">サーバー設定</div>
@@ -76,7 +76,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
             <X size={20} />
           </button>
         </div>
-        <div className="flex md:flex-col gap-1 md:gap-0.5 px-3 pb-3 md:pb-0 md:flex-1 overflow-x-auto md:overflow-x-visible md:overflow-y-auto no-scrollbar">
+        <div className="flex md:flex-col gap-1 md:gap-1 px-3 pb-3 md:pb-0 md:flex-1 overflow-x-auto md:overflow-x-visible md:overflow-y-auto no-scrollbar">
           {NAV_GROUPS.map((group, gi) => (
             <div key={gi} className="flex md:block gap-1 md:gap-0 md:mb-3 shrink-0">
               {group.header && (
@@ -86,7 +86,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
                 <button
                   key={item.id}
                   onClick={() => setSection(item.id)}
-                  className={`server-settings-nav-btn flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors shrink-0 min-h-10
+                  className={`server-settings-nav-btn w-full flex items-center gap-2 px-3 py-2.5 rounded-md text-[13px] font-medium whitespace-nowrap transition-colors shrink-0 min-h-10
                     ${section === item.id ? "accent-bg text-white shadow-sm" : "text-muted hover:bg-tertiary hover:text-primary"}`}
                 >
                   {item.icon} <span>{item.label}</span>

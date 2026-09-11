@@ -28,18 +28,35 @@ export function useScrollMemory(
 
     const storageKey = `scrollpos:${key}`;
 
+    let restoreObserver: ResizeObserver | null = null;
+    let restoreFrames = 0;
     if (ready && !restoredRef.current) {
       const saved = sessionStorage.getItem(storageKey);
-      if (saved) {
-        const y = parseInt(saved, 10);
-        if (!Number.isNaN(y) && y > 0) {
-          // レイアウト確定後に反映(画像等の読み込みで高さが伸びる前でもズレを最小化)
-          requestAnimationFrame(() => {
-            el.scrollTop = y;
-          });
+      const y = saved ? parseInt(saved, 10) : 0;
+      const restore = () => {
+        if (restoredRef.current || Number.isNaN(y) || y <= 0) {
+          restoredRef.current = true;
+          return;
         }
+        // 画像・フォント・非同期カードの高さ変化を吸収して、戻る操作時の位置ズレを抑える。
+        el.scrollTop = y;
+        restoreFrames += 1;
+        if (restoreFrames >= 5) {
+          restoredRef.current = true;
+          restoreObserver?.disconnect();
+        }
+      };
+      requestAnimationFrame(restore);
+      requestAnimationFrame(() => requestAnimationFrame(restore));
+      if (typeof ResizeObserver !== "undefined") {
+        restoreObserver = new ResizeObserver(() => restore());
+        restoreObserver.observe(el);
       }
-      restoredRef.current = true;
+      window.setTimeout(() => {
+        restore();
+        restoreObserver?.disconnect();
+        restoredRef.current = true;
+      }, 900);
     }
 
     let frame = 0;
@@ -54,6 +71,7 @@ export function useScrollMemory(
     return () => {
       el.removeEventListener("scroll", onScroll);
       if (frame) cancelAnimationFrame(frame);
+      restoreObserver?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, ready]);

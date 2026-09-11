@@ -7,12 +7,13 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Lock,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
+import EmojiPicker from "@/components/EmojiPicker";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
 import ServerInviteModal from "@/components/ServerInviteModal";
 import ServerSettingsModal from "@/components/ServerSettingsModal";
@@ -22,7 +23,6 @@ import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
-import QuickEmojiBar from "@/components/QuickEmojiBar";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
@@ -738,6 +738,12 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
           <button onClick={rename} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>
           <button onClick={() => { setMenuOpen(false); setShowPermModal(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Lock size={13} /> 非公開設定</button>
           <div className="px-3 py-1 text-xs text-muted">カテゴリへ移動</div>
+          {index > 0 && (
+            <button onClick={() => { setMenuOpen(false); onMoveChannel(channel.id, channel.categoryId ?? null, Math.max(0, (siblings[index - 1]?.position ?? index - 1))); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><ChevronUp size={13} /> 上へ移動</button>
+          )}
+          {index < siblings.length - 1 && (
+            <button onClick={() => { setMenuOpen(false); onMoveChannel(channel.id, channel.categoryId ?? null, (siblings[index + 1]?.position ?? index + 1)); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><ChevronDown size={13} /> 下へ移動</button>
+          )}
           <button onClick={() => moveTo(null)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary">未分類</button>
           {categories.map((cat: any) => (
             <button key={cat.id} onClick={() => moveTo(cat.id)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary truncate">{cat.name}</button>
@@ -1133,6 +1139,7 @@ function TextChannelPanel({
   // 直近で届いたメッセージだけポップインさせるための目印(全件に毎回アニメーションを付けると
   // スクロールで再表示するたびにチカチカしてしまうため)
   const [freshMessageId, setFreshMessageId] = useState<string | null>(null);
+  const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
 
 
 
@@ -1428,6 +1435,14 @@ function TextChannelPanel({
     setEditingId(null);
   };
 
+  const jumpToReply = (replyId: string) => {
+    const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setReplyHighlightId(replyId);
+    window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+  };
+
   // スマホ(hover非対応端末)では、常時表示だとメッセージ一覧が操作ボタンだらけでギチギチに
   // なってしまうため、タップしたメッセージだけピン留め・編集などのバーを開く。
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
@@ -1487,7 +1502,7 @@ function TextChannelPanel({
             {firstUnread && <div className="discord-new-divider"><span>新着メッセージ</span></div>}
             <div
               data-message-id={m.id}
-              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
+              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onClick={() => setActiveActionsId((prev) => (prev === m.id ? null : m.id))}
               onContextMenu={(e) => {
@@ -1526,7 +1541,7 @@ function TextChannelPanel({
                     {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
                   </div>
                 )}
-                {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
+                {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />}
                 {isEditing ? (
                   <div className="flex gap-2 mt-1">
                     <input className="input flex-1" value={editText} onChange={(e) => setEditText(e.target.value)}
@@ -1605,7 +1620,7 @@ function TextChannelPanel({
         )}
       </div>
       <div className="chat-composer relative mobile-composer-shell">
-        {showEmoji && <ServerEmojiPicker onSelect={insertEmoji} onClose={() => setShowEmoji(false)} />}
+        {showEmoji && <EmojiPicker onSelect={insertEmoji} />}
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
@@ -1633,8 +1648,7 @@ function TextChannelPanel({
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={20} />
           </button>
-          <QuickEmojiBar onInsert={(token) => setText((t) => t + token)} max={4} />
-          <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
+                    <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
       </div>
       {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}
@@ -1718,26 +1732,6 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
           ))}
         </div>
       </div>
-    </div>
-  );
-}
-
-function ServerEmojiPicker({ onSelect, onClose }: { onSelect: (name: string) => void; onClose: () => void }) {
-  const { data: emojis } = useSWR("/api/emojis", fetcher);
-  return (
-    <div className="absolute bottom-full mb-2 left-3 bg-secondary border border-app rounded-lg shadow-xl p-2 w-72 max-h-80 overflow-y-auto z-20">
-      {(!emojis || emojis.length === 0) && (
-        <div className="text-xs text-muted p-2">利用できるサーバー絵文字がありません(サーバー設定から追加できます)</div>
-      )}
-      <div className="grid grid-cols-6 gap-1">
-        {emojis?.map((e: any) => (
-          <button key={e.id} onClick={() => onSelect(e.name)} title={`:${e.name}: (${e.server?.name || "不明なサーバー"})`}
-            className="aspect-square rounded hover:bg-tertiary flex items-center justify-center">
-            <img src={e.imageUrl} className="w-6 h-6 object-contain" alt={e.name} />
-          </button>
-        ))}
-      </div>
-      <button onClick={onClose} className="text-xs text-muted hover:text-primary mt-1">閉じる</button>
     </div>
   );
 }
@@ -1908,6 +1902,7 @@ function VoiceChatSidebar({
   const [typingNames, setTypingNames] = useState<string[]>([]);
   const [messageContextMenu, setMessageContextMenu] = useState<{ x: number; y: number; message: any } | null>(null);
   const [freshMessageId, setFreshMessageId] = useState<string | null>(null);
+  const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -2245,7 +2240,7 @@ function VoiceChatSidebar({
         )}
       </div>
       <div className="chat-composer relative mobile-composer-shell">
-        {showEmoji && <ServerEmojiPicker onSelect={insertEmoji} onClose={() => setShowEmoji(false)} />}
+        {showEmoji && <EmojiPicker onSelect={insertEmoji} />}
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
@@ -2270,8 +2265,7 @@ function VoiceChatSidebar({
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
             <Smile size={18} />
           </button>
-          <QuickEmojiBar onInsert={(token) => setText((t) => t + token)} max={4} />
-          <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={14} /></button>
+                    <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={14} /></button>
         </div>
       </div>
       {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}

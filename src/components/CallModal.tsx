@@ -32,12 +32,14 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   const started = useRef(false);
   const answeredRef = useRef<boolean>(false);
   const [elapsed, setElapsed] = useState(0);
+  const [callError, setCallError] = useState("");
+  const endingRef = useRef(false);
 
   useEffect(() => {
     if (autoStart && !started.current) {
       started.current = true;
       answeredRef.current = true;
-      startCall(callId, myUserId, video);
+      startCall(callId, myUserId, video).catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
     }
   }, [autoStart, callId, myUserId, video, startCall]);
 
@@ -68,6 +70,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   }, [connected]);
 
   const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed") => {
+    if (endingRef.current) return;
+    endingRef.current = true;
     endCall();
     if (partnerUserId) {
       // 通話を切断したらサーバーに記録 (自分が発信側 = from, 着信側 = to)。
@@ -110,7 +114,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
       try { await fetch(`/api/dm/${partnerUserId}/call`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId, action: "answer" }) }); } catch {}
     }
     started.current = true;
-    startCall(callId, myUserId, video);
+    startCall(callId, myUserId, video).catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
     onAccept?.();
   };
 
@@ -142,6 +146,9 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100]">
       <div className="relative w-full max-w-4xl aspect-video bg-black rounded-lg overflow-hidden mx-4">
         {/* 接続確立後は通話時間カウンターを表示 (リクエスト: 「どのくらい電話したか」) */}
+        {callError && !connected && (
+          <div className="absolute top-3 left-3 right-3 z-10 bg-red-500/90 text-white px-3 py-2 rounded-xl text-xs text-center">{callError}</div>
+        )}
         {connected && (
           <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />

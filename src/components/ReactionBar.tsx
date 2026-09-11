@@ -4,6 +4,7 @@ import useSWR from "swr";
 import EmojiPicker from "./EmojiPicker";
 import { timeAgo } from "@/lib/utils";
 import UserBadge from "./UserBadge";
+import { normalizeHandle } from "@/lib/displayName";
 
 export interface ReactionItem { emoji: string; count: number; reacted: boolean; }
 
@@ -47,7 +48,7 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId }: { emo
                     {u.displayName}
                     <UserBadge isPrivate={u.isPrivate} isVerified={u.isVerified} isAdmin={u.isAdmin} size={11} />
                   </div>
-                  <div className="text-[10px] text-muted">@{u.username}</div>
+                  <div className="text-[10px] text-muted">@{normalizeHandle(u.username)}</div>
                 </div>
                 {u.reactedAt && <span className="text-[10px] text-muted">{timeAgo(u.reactedAt)}</span>}
               </div>

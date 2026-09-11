@@ -6,6 +6,7 @@ import useSWR from "swr";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import LoadingScreen from "@/components/LoadingScreen";
+import { normalizeHandle } from "@/lib/displayName";
 
 type FollowListType = "followers" | "following";
 
@@ -75,7 +76,7 @@ function FollowUserRow({ item }: { item: any }) {
           <span className="truncate">{item.displayName}</span>
           <UserBadge isVerified={item.isVerified} isAdmin={item.isAdmin} isPrivate={item.isPrivate} size={14} />
         </div>
-        <div className="text-sm text-muted truncate">@{item.username}</div>
+        <div className="text-sm text-muted truncate">@{normalizeHandle(item.username)}</div>
         {item.bio && <div className="text-sm mt-1 line-clamp-2 break-words">{item.bio}</div>}
         <div className="text-xs text-muted mt-2">
           投稿 {item._count?.posts || 0} · フォロー中 {item._count?.following || 0} · フォロワー {item._count?.followers || 0}

@@ -5,9 +5,16 @@ import { getSocket } from "@/lib/socket";
 // DM用 1対1 WebRTC通話フック
 // callId をルームキーとしてP2P接続を確立する(2人専用のシンプルなmesh)
 
+const TURN_URL = process.env.NEXT_PUBLIC_TURN_URL?.trim();
+const TURN_USERNAME = process.env.NEXT_PUBLIC_TURN_USERNAME?.trim();
+const TURN_CREDENTIAL = process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim();
+
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
+  ...(TURN_URL
+    ? [{ urls: TURN_URL, username: TURN_USERNAME || undefined, credential: TURN_CREDENTIAL || undefined }]
+    : []),
 ];
 
 export interface RemotePeer {
@@ -26,10 +33,12 @@ export function useWebRTCCall() {
   const callIdRef = useRef<string | null>(null);
   const myUserIdRef = useRef<string | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
 
   const cleanup = useCallback(() => {
     pcsRef.current.forEach((pc) => pc.close());
     pcsRef.current.clear();
+    pendingCandidatesRef.current.clear();
     setRemotePeers([]);
     setConnected(false);
     // localStream (state) ではなく localStreamRef を参照する。
@@ -99,13 +108,32 @@ export function useWebRTCCall() {
       if (!pc) pc = createPeerConnection(fromSocketId, callId, stream);
       if (signal.type === "offer") {
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+        for (const candidate of pending) {
+          try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
+        }
+        pendingCandidatesRef.current.delete(fromSocketId);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         s.emit("call:signal", { callId, targetSocketId: fromSocketId, userId: myUserId, signal: { type: "answer", sdp: answer } });
       } else if (signal.type === "answer") {
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+        for (const candidate of pending) {
+          try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
+        }
+        pendingCandidatesRef.current.delete(fromSocketId);
       } else if (signal.type === "candidate") {
-        try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+        // ICE candidates can arrive before the remote SDP. Queue them until the
+        // remote description is installed; otherwise some networks fail with an
+        // intermittent "remote description is null" error.
+        if (!pc.remoteDescription) {
+          const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+          pending.push(signal.candidate);
+          pendingCandidatesRef.current.set(fromSocketId, pending);
+        } else {
+          try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+        }
       }
     };
 

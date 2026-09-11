@@ -44,6 +44,11 @@ export default function DMChatPage() {
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesViewportRef = useRef<HTMLDivElement>(null);
+  const didRestoreScrollRef = useRef(false);
+  const wasNearBottomRef = useRef(true);
+  const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
+  const lastOtherIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!meId || !otherId) return;
@@ -72,8 +77,34 @@ export default function DMChatPage() {
   }, [meId, otherId, mutate]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    if (lastOtherIdRef.current !== otherId) {
+      lastOtherIdRef.current = otherId;
+      didRestoreScrollRef.current = false;
+    }
+    const el = messagesViewportRef.current;
+    if (!el || !otherId) return;
+    const key = `scrollpos:dm:${otherId}`;
+    const onScroll = () => {
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      wasNearBottomRef.current = distance < 120;
+      sessionStorage.setItem(key, String(el.scrollTop));
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    if (!didRestoreScrollRef.current && Array.isArray(messages)) {
+      const saved = Number.parseInt(sessionStorage.getItem(key) || "0", 10);
+      requestAnimationFrame(() => {
+        if (saved > 0) el.scrollTop = saved;
+        else el.scrollTop = el.scrollHeight;
+        didRestoreScrollRef.current = true;
+      });
+    }
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [messages, otherId]);
+
+  useEffect(() => {
+    if (!didRestoreScrollRef.current) return;
+    if (wasNearBottomRef.current) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages?.length]);
 
   // 通話の発信/応答/終了(不在着信を含む)をリアルタイムに反映する。
   // 以前は "dm:call-ended" イベントを購読していたが、どこからも発火されておらず、
@@ -149,6 +180,14 @@ export default function DMChatPage() {
     setEditingId(null);
   };
 
+  const jumpToReply = (replyId: string) => {
+    const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setReplyHighlightId(replyId);
+    window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+  };
+
   const call = async (video: boolean) => {
     const partnerName = partnerUser?.displayName || messages?.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
     const res = await fetch(`/api/dm/${otherId}/call`, {
@@ -176,7 +215,7 @@ export default function DMChatPage() {
           ? "取り込み中"
           : "オンライン"
       : partnerUser?.username
-        ? `@${partner.username}`
+        ? `@${String(partnerUser.username).replace(/^@+/, "")}`
         : "オフライン";
 
   const uiMode = meData?.uiMode || "discord";
@@ -273,7 +312,7 @@ export default function DMChatPage() {
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto discord-chat-scroll">
+      <div ref={messagesViewportRef} className="flex-1 overflow-y-auto discord-chat-scroll">
         {!timeline.length ? (
           <div className="discord-chat-empty">
             <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={84} />
@@ -347,7 +386,7 @@ export default function DMChatPage() {
                   </div>
                 )}
 
-                <div className={`message-row discord-message-row ${startsBlock ? "is-spaced" : "is-compact"}`}>
+                <div data-message-id={m.id} className={`message-row discord-message-row ${startsBlock ? "is-spaced" : "is-compact"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""}`}>
                   <div className="discord-message-avatar-slot">
                     {startsBlock ? <Avatar src={authorAvatar} name={authorName} size={40} /> : <div className="w-10 h-10" />}
                   </div>
@@ -391,7 +430,7 @@ export default function DMChatPage() {
                           </div>
                         ) : (
                           <>
-                            {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
+                            {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />}
                             {m.content && (
                               <div className="discord-message-text">
                                 <MentionText content={m.content} />

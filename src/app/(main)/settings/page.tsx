@@ -164,7 +164,25 @@ export default function SettingsPage() {
     });
   };
 
+  const applyAppearancePreview = (nextTheme: string, nextAccent: string) => {
+    document.documentElement.className = nextTheme;
+    document.documentElement.style.setProperty("--accent", nextAccent);
+    document.documentElement.style.setProperty("--accent-soft", /^#[0-9a-fA-F]{6}$/.test(nextAccent) ? `${nextAccent}22` : nextAccent);
+    localStorage.setItem("theme", nextTheme);
+  };
+
+  const changeTheme = (nextTheme: string) => {
+    setTheme(nextTheme);
+    applyAppearancePreview(nextTheme, accentColor);
+  };
+
+  const changeAccentColor = (nextAccent: string) => {
+    setAccentColor(nextAccent);
+    applyAppearancePreview(theme, nextAccent);
+  };
+
   const saveAppearance = async () => {
+    applyAppearancePreview(theme, accentColor);
     const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -172,10 +190,9 @@ export default function SettingsPage() {
     });
     if (res.ok) {
       setMsg("外観を保存しました");
-      document.documentElement.className = theme;
-      document.documentElement.style.setProperty("--accent", accentColor);
-      localStorage.setItem("theme", theme);
       mutate();
+    } else {
+      setMsg("外観の保存に失敗しました");
     }
   };
 
@@ -438,7 +455,7 @@ export default function SettingsPage() {
             <div className="font-bold mb-2">テーマ</div>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {THEMES.map((t) => (
-                <button key={t.id} onClick={() => setTheme(t.id)} className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`} style={{ background: t.color }}>
+                <button key={t.id} onClick={() => changeTheme(t.id)} className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`} style={{ background: t.color }}>
                   <div className="w-full h-16 rounded mb-2" style={{ background: t.color, border: "1px solid rgba(255,255,255,0.1)" }} />
                   <div className={`text-sm font-medium ${t.id === "light" ? "text-black" : "text-white"}`}>{t.name}</div>
                 </button>
@@ -448,16 +465,16 @@ export default function SettingsPage() {
           <div>
             <div className="font-bold mb-2">アクセントカラー</div>
             <div className="flex items-center gap-3 flex-wrap">
-              <input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} className="w-12 h-12 rounded cursor-pointer" />
-              <input className="input flex-1 min-w-[180px]" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} />
+              <input type="color" value={accentColor} onChange={(e) => changeAccentColor(e.target.value)} className="w-12 h-12 rounded cursor-pointer" />
+              <input className="input flex-1 min-w-[180px]" value={accentColor} onChange={(e) => changeAccentColor(e.target.value)} />
               <div className="flex gap-2">
                 {["#5865F2", "#EB459E", "#57F287", "#FEE75C", "#ED4245", "#00B0FF"].map((c) => (
-                  <button key={c} onClick={() => setAccentColor(c)} className="w-8 h-8 rounded-full border-2 border-app" style={{ background: c }} />
+                  <button key={c} onClick={() => changeAccentColor(c)} className="w-8 h-8 rounded-full border-2 border-app" style={{ background: c }} />
                 ))}
               </div>
             </div>
           </div>
-          <button className="btn" onClick={saveAppearance}>外観を保存</button>
+          <div className="flex items-center justify-between gap-3 pt-2"><span className="text-xs text-muted">変更は画面に即時プレビューされます。保存すると次回起動後も維持されます。</span><button className="btn shrink-0" onClick={saveAppearance}>外観を保存</button></div>
         </div>
       )}
 

@@ -5,6 +5,7 @@ import { MessageCircle, Repeat2, Heart, Megaphone, Sparkles } from "lucide-react
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
 import { timeAgo, formatCount } from "@/lib/utils";
+import { normalizeHandle } from "@/lib/displayName";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -37,7 +38,7 @@ export default function PostEmbed({ postId }: { postId: string }) {
         <Avatar src={data.author.avatarUrl} name={data.author.displayName} size={20} />
         <span className="font-semibold text-primary truncate">{data.author.displayName}</span>
         <UserBadge isPrivate={data.author.isPrivate} isVerified={data.author.isVerified} isAdmin={data.author.isAdmin} size={12} />
-        <span className="truncate">@{data.author.username}</span>
+        <span className="truncate">@{normalizeHandle(data.author.username)}</span>
         <span className="shrink-0">·</span>
         <span className="shrink-0">{timeAgo(data.createdAt)}</span>
       </div>
