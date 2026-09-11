@@ -35,7 +35,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
             ここで先にマウントしておくことで自分の join:user (オンライン登録) が、
             メンバー一覧などの presence:subscribe より先に処理される */}
         <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} />
-        <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-20 md:pb-0 app-main">
+        <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-[env(safe-area-inset-bottom,0px)] md:pb-0 app-main">
           <MobileServerStrip uiMode={uiMode} />
           {children}
         </main>

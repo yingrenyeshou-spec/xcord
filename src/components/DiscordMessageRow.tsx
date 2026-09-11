@@ -5,7 +5,7 @@
 // - モバイルではタップで .is-selected を付与しツールバーを下段に展開する運用を想定
 // - 「新着メッセージ」バーと日付区切りバーもここでエクスポート
 import { ReactNode, useMemo } from "react";
-import { Smile, CornerUpLeft, Pencil, Pin, Trash2, MoreHorizontal, Reply } from "lucide-react";
+import { Smile, Reply, Pencil, Pin, Trash2 } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { formatClockTime } from "@/lib/utils";
 
@@ -17,13 +17,14 @@ export type DiscordMessageRowProps = {
       name: string;
       avatarUrl?: string | null;
       badgeNode?: ReactNode;
-      /** Aurora Design System: Ambient Role Tint 用のロールカラー(CSS色文字列)。未指定なら従来通り */
+      /** Ambient Role Tint 用のロールカラー(CSS色文字列)。未指定なら従来通り */
       roleColor?: string | null;
     };
-    content: ReactNode; // 既存の MentionText などをそのまま渡す
+    content: ReactNode;
     createdAt: string | number | Date;
     editedAt?: string | number | Date | null;
     isMentioned?: boolean;
+    isPinned?: boolean;
   };
   /** 直前のメッセージ(連続投稿判定用) */
   previous?: {
@@ -77,17 +78,24 @@ export default function DiscordMessageRow({
     "discord-msg-row",
     isContinuation ? "is-continuation" : "",
     message.isMentioned ? "is-mentioned" : "",
+    message.isPinned ? "is-pinned" : "",
     selected ? "is-selected" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
+  const roleColorStyle = message.author.roleColor
+    ? ({ "--role-color": message.author.roleColor } as React.CSSProperties)
+    : undefined;
+
   return (
     <div
       className={classes}
+      style={roleColorStyle}
       onClick={() => onSelect?.(message.id)}
       data-msg-id={message.id}
     >
+      {/* 返信元バナー(block-start行の場合のみ上に表示) */}
       {replyRef && !isContinuation && replyRef}
 
       {/* 連続投稿時にホバーで出す時刻ラベル */}
@@ -97,8 +105,8 @@ export default function DiscordMessageRow({
         </span>
       )}
 
-      {/* アバター(連続投稿でも領域は確保して visibility:hidden にする) */}
-      <div className="discord-msg-avatar-slot">
+      {/* アバター: 連続投稿でも領域は確保して visibility:hidden */}
+      <div className={`discord-msg-avatar-slot ${message.author.roleColor ? "msg-role-tint" : ""}`}>
         {!isContinuation && (
           <Avatar
             name={message.author.name}
@@ -109,10 +117,15 @@ export default function DiscordMessageRow({
         )}
       </div>
 
-      {/* ヘッダー */}
+      {/* ヘッダー: 名前・バッジ・時刻 */}
       {!isContinuation && (
         <div className="discord-msg-header">
-          <span className="discord-msg-author">{message.author.name}</span>
+          <span
+            className="discord-msg-author"
+            style={message.author.roleColor ? { color: message.author.roleColor } : undefined}
+          >
+            {message.author.name}
+          </span>
           {message.author.badgeNode}
           <span className="discord-msg-time">{formatFullTime(created)}</span>
         </div>
@@ -122,7 +135,10 @@ export default function DiscordMessageRow({
       <div className="discord-msg-content">
         {message.content}
         {message.editedAt && (
-          <span className="discord-msg-edited" title={new Date(message.editedAt).toLocaleString()}>
+          <span
+            className="discord-msg-edited"
+            title={new Date(message.editedAt).toLocaleString("ja-JP")}
+          >
             (編集済み)
           </span>
         )}
@@ -133,28 +149,54 @@ export default function DiscordMessageRow({
       {/* ホバーツールバー */}
       <div className="discord-msg-toolbar" role="toolbar" aria-label="メッセージ操作">
         {onReact && (
-          <button type="button" onClick={(e) => { e.stopPropagation(); onReact(message.id); }} title="リアクションを追加" aria-label="リアクションを追加">
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onReact(message.id); }}
+            title="リアクションを追加"
+            aria-label="リアクションを追加"
+          >
             <Smile size={18} />
           </button>
         )}
         {onReply && (
-          <button type="button" onClick={(e) => { e.stopPropagation(); onReply(message.id); }} title="返信" aria-label="返信">
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onReply(message.id); }}
+            title="返信"
+            aria-label="返信"
+          >
             <Reply size={18} />
           </button>
         )}
         {canEdit && onEdit && (
-          <button type="button" onClick={(e) => { e.stopPropagation(); onEdit(message.id); }} title="編集" aria-label="編集">
-            <Pencil size={16} />
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onEdit(message.id); }}
+            title="編集"
+            aria-label="編集"
+          >
+            <Pencil size={17} />
           </button>
         )}
         {canPin && onPin && (
-          <button type="button" onClick={(e) => { e.stopPropagation(); onPin(message.id); }} title="ピン留め" aria-label="ピン留め">
-            <Pin size={16} />
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onPin(message.id); }}
+            title="ピン留め"
+            aria-label="ピン留め"
+          >
+            <Pin size={17} />
           </button>
         )}
         {canDelete && onDelete && (
-          <button type="button" className="danger" onClick={(e) => { e.stopPropagation(); onDelete(message.id); }} title="削除" aria-label="削除">
-            <Trash2 size={16} />
+          <button
+            type="button"
+            className="danger"
+            onClick={(e) => { e.stopPropagation(); onDelete(message.id); }}
+            title="削除"
+            aria-label="削除"
+          >
+            <Trash2 size={17} />
           </button>
         )}
       </div>
@@ -163,17 +205,18 @@ export default function DiscordMessageRow({
 }
 
 function formatFullTime(d: Date): string {
-  const today = new Date();
+  const now = new Date();
   const isToday =
-    d.getFullYear() === today.getFullYear() &&
-    d.getMonth() === today.getMonth() &&
-    d.getDate() === today.getDate();
-  const yest = new Date();
-  yest.setDate(today.getDate() - 1);
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
   const isYesterday =
-    d.getFullYear() === yest.getFullYear() &&
-    d.getMonth() === yest.getMonth() &&
-    d.getDate() === yest.getDate();
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate();
 
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   if (isToday) return `今日 ${hm}`;

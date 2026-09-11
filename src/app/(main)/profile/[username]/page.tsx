@@ -177,7 +177,7 @@ export default function ProfilePage() {
 
   return (
     <div ref={scrollRef} className="profile-shell flex-1 overflow-y-auto">
-      <div className="profile-banner h-40 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: user.bannerUrl ? `url(${user.bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="profile-banner h-48 bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" style={{ backgroundImage: user.bannerUrl ? `url(${user.bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
       <div className="px-4 md:px-5">
         <div className="profile-header-row flex items-end justify-between -mt-14 gap-4 flex-wrap">
           <div className="flex items-end gap-4">
@@ -231,7 +231,7 @@ export default function ProfilePage() {
         </div>
         <div className="mt-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="text-xl font-bold inline-flex items-center gap-2 flex-wrap">
+            <div className="text-xl font-black tracking-tight inline-flex items-center gap-2 flex-wrap">
               <span>{user.displayName}</span>
               <UserBadge isPrivate={user.isPrivate} isVerified={user.isVerified} isAdmin={user.isAdmin} size={18} />
               <ProfileBadgeShelf user={user} size={20} />

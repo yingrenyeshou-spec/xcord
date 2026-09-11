@@ -80,14 +80,14 @@ export default function LoginForm() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-primary p-4">
-      <div className="w-full max-w-md space-y-4">
+    <div className="min-h-screen flex items-center justify-center bg-primary p-4 relative overflow-hidden">
+      <div className="w-full max-w-[400px] space-y-4">
         <div className="text-center mb-8">
-          <div className="mb-4 flex justify-center">
-            <LogoMark size={64} />
+          <div className="mb-5 flex justify-center">
+            <LogoMark size={72} rounded="rounded-[20px]" />
           </div>
-          <h1 className="text-3xl font-bold text-primary tracking-tight">Xcord</h1>
-          <p className="text-muted mt-2">上質なUIと軽快な会話体験を両立した、次世代コミュニティ空間</p>
+          <h1 className="text-[28px] font-black text-primary tracking-tight">Xcord へようこそ</h1>
+          <p className="text-muted text-sm mt-2">アカウントにログインしてください</p>
         </div>
 
         {recoveryCandidate && (

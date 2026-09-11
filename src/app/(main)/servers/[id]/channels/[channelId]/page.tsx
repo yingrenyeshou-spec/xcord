@@ -1471,20 +1471,20 @@ function TextChannelPanel({
 
   return (
     <section className="flex-1 min-w-0 flex flex-col overflow-hidden bg-primary">
-      <header className="channel-header-safe border-b border-app p-2 md:p-3 flex items-center gap-2">
+      <header className="channel-header-safe border-b border-app px-3 flex items-center gap-2 min-h-[48px]">
         <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
           <ChevronLeft size={22} />
         </button>
-        <Hash size={20} className="text-muted shrink-0" />
-        <div className="font-bold truncate min-w-0 flex-1">{channelName}</div>
+        <Hash size={18} className="text-muted shrink-0" />
+        <div className="font-bold truncate min-w-0 flex-1 text-[15px]">{channelName}</div>
         <div className="ml-auto flex items-center gap-3 shrink-0">
-          <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary" title="ピン留めされたメッセージ">
+          <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="ピン留めされたメッセージ">
             <Pin size={18} />
           </button>
           <button onClick={() => setShowSearch((v) => !v)} className={`hover:text-primary ${showSearch ? "text-primary" : "text-muted"}`} title="検索">
             <Search size={18} />
           </button>
-          <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary" title="メンバー">
+          <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="メンバー">
             <Users size={18} />
           </button>
         </div>
@@ -1810,7 +1810,7 @@ function VoiceChannelPanel({
   return (
     <section className="flex-1 flex min-w-0 bg-primary">
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="channel-header-safe border-b border-app p-2 md:p-3 flex items-center gap-2">
+        <header className="channel-header-safe border-b border-app px-3 flex items-center gap-2 min-h-[48px]">
           <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
             <ChevronLeft size={22} />
           </button>

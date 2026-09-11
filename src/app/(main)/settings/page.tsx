@@ -288,8 +288,8 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
-      <h1 className="text-2xl font-bold mb-6">設定</h1>
+    <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full">
+      <h1 className="text-2xl font-black tracking-tight mb-6">設定</h1>
       <div className="flex gap-2 border-b border-app mb-6 flex-wrap">
         <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
         <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>

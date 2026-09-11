@@ -39,17 +39,31 @@ export default function ComposePostModal() {
 
   return (
     <div
-      className="modal-overlay fixed inset-0 bg-black/60 flex items-start justify-center z-[70] p-4 pt-[8vh] md:hidden"
+      className="modal-overlay fixed inset-0 flex items-end md:items-start justify-center z-[70] p-0 md:p-4 md:pt-[8vh]"
       onClick={() => setOpen(false)}
     >
-      <div ref={panelRef} className="modal-panel card w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-1 pb-2">
-          <h3 className="text-lg font-bold">投稿する</h3>
-          <button onClick={() => setOpen(false)} className="text-muted hover:text-primary" aria-label="閉じる">
-            <X size={20} />
+      <div
+        ref={panelRef}
+        className="modal-panel card w-full md:max-w-lg rounded-t-2xl md:rounded-2xl pb-safe animate-slide-up md:animate-fade-in"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* ドラッグハンドル (モバイルのみ) */}
+        <div className="flex justify-center pt-3 pb-1 md:hidden">
+          <div className="w-10 h-1 rounded-full bg-muted/40" />
+        </div>
+        <div className="flex items-center justify-between px-4 py-2">
+          <h3 className="text-base font-bold tracking-tight">投稿する</h3>
+          <button
+            onClick={() => setOpen(false)}
+            className="text-muted hover:text-primary p-1.5 rounded-full hover:bg-tertiary transition-colors"
+            aria-label="閉じる"
+          >
+            <X size={18} />
           </button>
         </div>
-        <PostComposer onPosted={() => setOpen(false)} />
+        <div className="border-t border-app">
+          <PostComposer onPosted={() => setOpen(false)} />
+        </div>
       </div>
     </div>
   );

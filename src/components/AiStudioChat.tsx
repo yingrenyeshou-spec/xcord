@@ -1113,7 +1113,7 @@ export default function AiStudioChat() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="border-b border-app px-4 py-3 space-y-3 glass-panel rounded-b-2xl">
+        <header className="border-b border-app px-4 py-2.5 space-y-2.5 bg-secondary/60 backdrop-blur-xl">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setSidebarOpen(true)}

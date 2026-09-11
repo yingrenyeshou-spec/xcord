@@ -1,8 +1,8 @@
 "use client";
 import { useMemo } from "react";
+import { LogoMark } from "./Logo";
 
-// Discordの起動画面にある小ネタメッセージ("Wumpusと友達になっています…"等)を意識した、
-// ソーシャルハブ版のロード中メッセージ集。ページを開くたびにランダムで1つ選ばれる。
+// Discord の起動画面にある小ネタメッセージを意識した、Xcord 版のロード中メッセージ集。
 const LOADING_MESSAGES = [
   "ソシャってる?",
   "サーバーの空気を読み込んでいます…",
@@ -12,14 +12,31 @@ const LOADING_MESSAGES = [
   "今日のノリを準備中…",
   "誰かのタイピングを検知しました…",
   "ボイスチャンネルを温めています…",
+  "タイムラインを最適化しています…",
+  "Xcord AIを起動中…",
 ];
 
-export default function LoadingScreen({ className = "" }: { className?: string }) {
-  // レンダーの度に変わってチラつくと落ち着かないので、マウント時に1つだけ選んで固定する
+export default function LoadingScreen({ className = "", fullPage = false }: { className?: string; fullPage?: boolean }) {
   const message = useMemo(
     () => LOADING_MESSAGES[Math.floor(Math.random() * LOADING_MESSAGES.length)],
     []
   );
+
+  if (fullPage) {
+    return (
+      <div className={`min-h-screen flex flex-col items-center justify-center gap-5 bg-primary animate-fade-in ${className}`}>
+        <div className="relative">
+          <LogoMark size={64} rounded="rounded-[18px]" />
+          {/* ローディングリング */}
+          <span
+            className="absolute inset-[-6px] rounded-[24px] border-2 border-transparent border-t-[var(--accent)] animate-spin"
+            style={{ animationDuration: "1.1s" }}
+          />
+        </div>
+        <span className="text-sm text-muted">{message}</span>
+      </div>
+    );
+  }
 
   return (
     <div className={`flex flex-col items-center justify-center gap-3 p-8 text-muted animate-fade-in ${className}`}>

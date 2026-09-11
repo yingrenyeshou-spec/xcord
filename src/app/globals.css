@@ -935,9 +935,11 @@ html[data-ui-mode="x"] textarea.input {
   font-weight: 400;
 }
 .post-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto auto;
+  display: flex;
   align-items: center;
+  gap: 0;
+  /* 返信・RT・いいね は flex:1 で均等に広げ、
+     ブックマーク・共有は末尾に詰める */
 }
 .post-actions > * {
   min-width: 0;
@@ -1098,10 +1100,16 @@ html[data-ui-mode="x"] .profile-tabs {
 .server-rail {
   position: relative;
   z-index: 20;
-  /* サーバーアイコン間隔をDiscord実寸(8px)に */
+  /* サーバーアイコン間隔をDiscord実寸 */
   padding-top: 12px;
   padding-bottom: 12px;
   gap: 8px;
+  /* Discord本家の左レールは #1e1f22 */
+  background: var(--bg-tertiary);
+}
+html[data-ui-mode="discord"] .server-rail,
+html[data-ui-mode="hybrid"] .server-rail {
+  background: #1e1f22;
 }
 .server-rail-divider {
   width: 32px;
@@ -1113,7 +1121,7 @@ html[data-ui-mode="x"] .profile-tabs {
 .server-rail-item { position: relative; }
 .server-rail-pill {
   position: absolute;
-  left: -12px;
+  left: -4px;
   top: 50%;
   width: 4px;
   height: 8px;
@@ -1121,7 +1129,7 @@ html[data-ui-mode="x"] .profile-tabs {
   background: #fff;
   transform: translateY(-50%);
   opacity: 0;
-  transition: height .2s cubic-bezier(.22,1,.36,1), opacity .15s ease;
+  transition: height .2s cubic-bezier(.22,1,.36,1), opacity .15s ease, border-radius .1s ease;
 }
 .server-rail-item:hover .server-rail-pill { height: 20px; opacity: 1; }
 .server-rail-item.is-unread .server-rail-pill { height: 8px; opacity: 1; }
@@ -1137,14 +1145,20 @@ html[data-ui-mode="x"] .profile-tabs {
 .channel-sidebar-header {
   position: relative;
   min-height: 48px;
-  padding: 8px 16px;
-  border-bottom: 1px solid rgba(0,0,0,.2);
-  box-shadow: 0 1px 0 rgba(255,255,255,.04);
+  padding: 0 12px;
+  border-bottom: 1px solid rgba(0,0,0,0.22);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.06);
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.01em;
   background-size: cover;
   background-position: center;
   transition: height .15s ease;
+  cursor: pointer;
+}
+.channel-sidebar-header:hover {
+  background-color: rgba(255,255,255,0.04);
 }
 .channel-sidebar-header-sub {
   font-size: 11px;
@@ -1167,9 +1181,11 @@ html[data-ui-mode="x"] .profile-tabs {
 }
 .channel-category-heading {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 16px 4px 4px 6px;
+  padding: 16px 6px 2px 6px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--text-muted);
@@ -1595,18 +1611,26 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
 .chat-composer {
   margin: 0 16px 24px;
   padding: 0;
-  background: var(--bg-tertiary);
+  background: #383a40;
   border-radius: 12px;
-  border: 1px solid transparent;
-  transition: border-color .15s ease, box-shadow .15s ease;
-  /* overflow:hidden だと、@メンション/絵文字/コマンドの入力補助ドロップダウン(入力欄の上下に
-     position:absoluteで表示される)がこの枠の外にはみ出た時点でクリップされて見えなくなってしまう。
-     添付画像などの子要素は個別にrounded-lgを持っているのでクリップに頼らなくても見た目は崩れない。 */
+  border: none;
+  transition: background-color .1s ease;
+  /* overflow:hidden だと補助ドロップダウンがクリップされるため visible を維持 */
   overflow: visible;
 }
+html.light .chat-composer {
+  background: rgba(0,0,0,0.07);
+}
+html[data-ui-mode="x"] .chat-composer {
+  background: var(--bg-secondary);
+  border: 1px solid rgba(255,255,255,0.14);
+}
 .chat-composer:focus-within {
-  border-color: rgba(255,255,255,.08);
-  box-shadow: 0 0 0 2px rgba(88,101,242,.14);
+  background: #404249;
+}
+html[data-ui-mode="x"] .chat-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 html[data-ui-mode="x"] .chat-composer { border-radius: 9999px; }
 html[data-ui-mode="x"] .chat-composer:has(.chat-composer-attachments),
@@ -1748,22 +1772,29 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
    ========================================================= */
 .notif-header {
   position: sticky; top: 0; z-index: 10;
-  padding: 16px 20px;
+  padding: 14px 20px;
   font-size: 20px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-  background: color-mix(in srgb, var(--bg-primary) 88%, transparent);
-  backdrop-filter: blur(12px);
+  font-weight: 900;
+  letter-spacing: -0.025em;
+  background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
   border-bottom: 1px solid rgba(255,255,255,.08);
 }
 html.light .notif-header { background: rgba(255,255,255,.88); }
 .notif-row {
   position: relative;
   display: flex; align-items: flex-start; gap: 12px;
-  padding: 14px 20px 14px 20px;
-  border-bottom: 1px solid rgba(255,255,255,.06);
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--panel-border);
   transition: background-color .12s ease;
   cursor: pointer;
+}
+.notif-row:hover {
+  background: rgba(255,255,255,0.025);
+}
+html.light .notif-row:hover {
+  background: rgba(0,0,0,0.03);
 }
 html.light .notif-row { border-bottom-color: rgba(0,0,0,.06); }
 .notif-row:hover { background: rgba(255,255,255,.03); }
@@ -2246,19 +2277,23 @@ html[data-ui-mode="discord"] .member-row:hover {
 .discord-dm-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  margin: 0 8px 2px;
-  border-radius: 10px;
-  color: #dbdee1;
-  transition: background-color .12s ease, transform .12s ease;
+  gap: 10px;
+  padding: 8px 10px;
+  margin: 1px 6px;
+  border-radius: 8px;
+  color: #94a3b8;
+  font-size: 15px;
+  font-weight: 500;
+  transition: background-color .12s ease, color .12s ease;
 }
 .discord-dm-home-item:hover,
 .discord-dm-item:hover {
   background: rgba(255,255,255,.08);
 }
-.discord-dm-home-item.is-active {
+.discord-dm-home-item.is-active,
+.discord-dm-item.is-active {
   background: rgba(255,255,255,.12);
+  color: #fff;
 }
 .discord-dm-home-icon,
 .discord-dm-group-fallback {
@@ -2375,21 +2410,30 @@ html[data-ui-mode="discord"] .member-row:hover {
 }
 
 .discord-chat-shell {
-  background: linear-gradient(180deg, rgba(49,51,56,.96), rgba(43,45,49,.98));
+  background: var(--bg-primary, #313338);
+}
+html[data-ui-mode="discord"] .discord-chat-shell,
+html[data-ui-mode="hybrid"] .discord-chat-shell {
+  background: #313338;
 }
 .discord-chat-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 18px;
-  border-bottom: 1px solid rgba(255,255,255,.06);
-  background: rgba(49,51,56,.88);
+  padding: 0 16px;
+  height: 48px;
+  min-height: 48px;
+  border-bottom: 1px solid rgba(0,0,0,0.18);
+  background: var(--bg-secondary, #2b2d31);
+  flex-shrink: 0;
 }
 .discord-chat-back {
   color: var(--text-muted);
   font-size: 18px;
-  padding: 6px;
-  border-radius: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  transition: background 0.12s ease, color 0.12s ease;
+  line-height: 1;
 }
 .discord-chat-back:hover,
 .discord-chat-header-btn:hover {
@@ -3313,4 +3357,697 @@ img[class*="rounded-full"] {
 /* 1文字ずつ詰めすぎない日本語の主要ラベル */
 main .font-bold, main .font-semibold, main .font-medium {
   text-wrap: pretty;
+}
+
+/* ============================================================
+   XCORD UI POLISH v2 — 追加・修正スタイル
+   既存のクラスを強化し、Discord/X本家の精度に近づける
+   ============================================================ */
+
+/* ------- サイドバー投稿ボタン (X スタイル) ------- */
+.sidebar-compose-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  font-size: 15px;
+  border: none;
+  cursor: pointer;
+  transition: background-color 0.18s ease, transform 0.12s cubic-bezier(0.34,1.56,0.64,1);
+}
+.sidebar-compose-btn:hover {
+  filter: brightness(1.08);
+}
+.sidebar-compose-btn:active {
+  transform: scale(0.96);
+}
+/* X モード: 青ボタン */
+html[data-ui-mode="x"] .sidebar-compose-btn {
+  background: #1d9bf0;
+  border-radius: 9999px;
+}
+/* Discord/hybrid: ブループル */
+html[data-ui-mode="discord"] .sidebar-compose-btn,
+html[data-ui-mode="hybrid"] .sidebar-compose-btn {
+  background: linear-gradient(135deg, var(--accent) 0%, #5c6bff 100%);
+  border-radius: 9999px;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* ------- サイドバー shell 強化 ------- */
+/* デフォルト / hybrid モード */
+.sidebar-shell {
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--panel-border);
+}
+/* nav-item: アクティブ時の左ライン + ホバー改善 */
+.nav-item {
+  position: relative;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.nav-item.active,
+.nav-item[class*="font-bold"] {
+  font-weight: 700;
+}
+
+/* ------- Discord モード サイドバー --- */
+html[data-ui-mode="discord"] .sidebar-shell {
+  background: #2b2d31;
+  border-right: 1px solid rgba(0,0,0,0.28);
+}
+html[data-ui-mode="discord"] .sidebar-brand {
+  background: #2b2d31;
+  border-bottom: 1px solid rgba(0,0,0,0.22);
+  padding: 14px 16px;
+}
+html[data-ui-mode="discord"] .nav-item {
+  border-radius: 6px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #94a3b8;
+  padding: 6px 10px;
+}
+html[data-ui-mode="discord"] .nav-item:hover {
+  background: rgba(255,255,255,0.06);
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .nav-item[class*="bg-accent"],
+html[data-ui-mode="discord"] .nav-item[class*="text-primary"] {
+  background: rgba(255,255,255,0.08);
+  color: #fff;
+}
+html[data-ui-mode="discord"] .sidebar-account {
+  background: #1e2024;
+  border-top-color: rgba(0,0,0,0.32);
+  padding: 10px 8px;
+  margin: 0;
+  border-radius: 0;
+}
+
+/* ------- X モード サイドバー 強化 ------- */
+html[data-ui-mode="x"] .sidebar-shell {
+  background: #000;
+  border-right: 1px solid rgba(255,255,255,0.08);
+}
+html[data-ui-mode="x"] .sidebar-brand {
+  border-bottom-color: transparent;
+  background: transparent;
+  padding-top: 12px;
+  padding-bottom: 8px;
+}
+html[data-ui-mode="x"] .nav-item {
+  border-radius: 9999px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  padding: 12px 16px;
+  gap: 20px;
+}
+html[data-ui-mode="x"] .nav-item:hover {
+  background: rgba(255,255,255,0.08);
+}
+html[data-ui-mode="x"] .sidebar-account {
+  background: transparent;
+  border-top-color: transparent;
+  padding: 12px 12px;
+  border-radius: 9999px;
+  margin: 4px;
+  transition: background 0.15s;
+}
+html[data-ui-mode="x"] .sidebar-account:hover {
+  background: rgba(255,255,255,0.08);
+}
+
+/* ------- 投稿カード強化 ------- */
+/* Xモード: ホバー時の背景を薄く */
+html[data-ui-mode="x"] .post-shell:hover {
+  background: rgba(255,255,255,0.025);
+}
+/* Discordモード: 投稿カードはより間隔詰め */
+html[data-ui-mode="discord"] .post-shell {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+/* post-actions: X本家の5つボタン均等配置 */
+.post-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0;
+}
+.post-actions .icon-action {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+}
+.post-actions .icon-action.icon-action-round {
+  flex: none;
+  justify-content: center;
+}
+
+/* ------- DropDown メニュー共通 ------- */
+.dropdown-menu {
+  background: var(--bg-secondary);
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.36), 0 2px 8px rgba(0,0,0,0.18);
+  overflow: hidden;
+  animation: fadeSlideUp 0.18s cubic-bezier(0.22,1,0.36,1) both;
+}
+.dropdown-menu button,
+.dropdown-menu a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background 0.1s ease;
+  width: 100%;
+  text-align: left;
+}
+.dropdown-menu button:hover,
+.dropdown-menu a:hover {
+  background: var(--bg-tertiary);
+}
+
+/* ------- モバイル FAB 強化 ------- */
+.mobile-compose-fab {
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--accent) 50%, transparent),
+              0 2px 6px rgba(0,0,0,0.3);
+  transition: transform 0.18s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.18s ease;
+}
+.mobile-compose-fab:hover {
+  box-shadow: 0 6px 28px color-mix(in srgb, var(--accent) 60%, transparent),
+              0 2px 8px rgba(0,0,0,0.35);
+}
+
+/* ------- Discord: チャンネルヘッダー ------- */
+.channel-header {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  border-bottom: 1px solid rgba(0,0,0,0.18);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+  background: var(--bg-secondary);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.08);
+}
+
+/* ------- 引用ツイート枠強化 ------- */
+.quote-post-frame {
+  border-radius: 16px;
+  border: 1px solid var(--panel-border);
+  padding: 12px;
+  margin-top: 10px;
+  transition: background 0.15s ease;
+  cursor: pointer;
+}
+.quote-post-frame:hover {
+  background: var(--bg-secondary);
+}
+html[data-ui-mode="x"] .quote-post-frame {
+  border-radius: 12px;
+  border-color: rgba(255,255,255,0.14);
+}
+
+/* ------- フォーカスリング統一 ------- */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ------- 読み込みスケルトン強化 ------- */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-tertiary) 0%,
+    color-mix(in srgb, var(--bg-tertiary) 60%, var(--bg-secondary)) 50%,
+    var(--bg-tertiary) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+  border-radius: 8px;
+}
+
+/* ------- スクロールバー洗礼 ------- */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 30%, transparent);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-muted) 50%, transparent);
+}
+
+/* ------- テキスト選択カラー ------- */
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--text-primary);
+}
+
+/* ------- DiscordモードでのServer Rail 強化 ------- */
+html[data-ui-mode="discord"] .server-rail,
+html[data-ui-mode="hybrid"] .server-rail {
+  background: #1e1f22;
+}
+
+/* ------- 投稿詳細ページの「もっと見る」チェーン線 ------- */
+.thread-line {
+  position: absolute;
+  left: calc(var(--msg-gutter-x) + var(--msg-avatar-size) / 2 - 1px);
+  top: calc(40px + var(--msg-block-gap));
+  bottom: 0;
+  width: 2px;
+  background: var(--panel-border);
+  border-radius: 1px;
+}
+
+/* ------- ベースラインフォントチューニング ------- */
+html[data-ui-mode="discord"] {
+  font-family: "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+html[data-ui-mode="x"] {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* ------- アニメーション: Xcordロゴ shimmer ------- */
+@keyframes logo-shimmer {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.18) saturate(1.2); }
+}
+
+/* ------- Modal overlay: 確実にダーク ------- */
+.modal-overlay {
+  background: rgba(0,0,0,0.72) !important;
+  backdrop-filter: blur(4px);
+}
+html.light .modal-overlay {
+  background: rgba(0,0,0,0.52) !important;
+}
+
+/* ------- ライトモード: border-app 強化 ------- */
+html.light .border-app {
+  border-color: rgba(0,0,0,0.12);
+}
+html.light .post-shell:hover {
+  background: rgba(0,0,0,0.018);
+}
+html.light .sidebar-shell {
+  border-right-color: rgba(0,0,0,0.1);
+}
+html.light .sidebar-compose-btn {
+  color: #fff;
+}
+
+/* ------- X モード: タイムライン左右線をシャープに ------- */
+html[data-ui-mode="x"] .timeline-shell {
+  border-left-color: rgba(255,255,255,0.08);
+  border-right-color: rgba(255,255,255,0.08);
+}
+html[data-ui-mode="x"] .post-shell {
+  border-bottom-color: rgba(255,255,255,0.08);
+}
+
+
+/* ------- Discord / X スタイル トースト通知 ------- */
+.discord-toast {
+  background: var(--bg-secondary);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  box-shadow:
+    0 8px 24px rgba(0,0,0,0.36),
+    0 2px 6px rgba(0,0,0,0.20);
+  cursor: default;
+  max-width: 360px;
+  width: 100%;
+  /* ホバーで少し持ち上がる */
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+.discord-toast:hover {
+  box-shadow:
+    0 12px 32px rgba(0,0,0,0.42),
+    0 2px 8px rgba(0,0,0,0.22);
+  transform: translateY(-1px);
+}
+/* Discord モード: さらにダーク */
+html[data-ui-mode="discord"] .discord-toast,
+html[data-ui-mode="hybrid"] .discord-toast {
+  background: #2b2d31;
+  border-color: rgba(0,0,0,0.28);
+  border-radius: 8px;
+}
+/* X モード: より角丸に */
+html[data-ui-mode="x"] .discord-toast {
+  border-radius: 16px;
+  border-color: rgba(255,255,255,0.1);
+  background: #1e2732;
+}
+
+/* プログレスバー(フェードアウト前のタイマー表示) */
+.discord-toast::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  width: 100%;
+  border-radius: 0 0 12px 12px;
+  background: var(--accent);
+  animation: toastTimer 5.8s linear forwards;
+  transform-origin: left;
+}
+@keyframes toastTimer {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
+}
+
+/* ------- no-scrollbar ユーティリティ ------- */
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* ------- ライトモード・discord-toast ------- */
+html.light .discord-toast {
+  background: #ffffff;
+  border-color: rgba(0,0,0,0.1);
+}
+
+/* ------- モバイルボトムシート: スライドアップアニメーション ------- */
+@keyframes slideUp {
+  from { transform: translateY(100%); opacity: 0.8; }
+  to   { transform: translateY(0);    opacity: 1; }
+}
+.animate-slide-up {
+  animation: slideUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ------- iOS セーフエリア対応パディング ------- */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 16px);
+}
+
+/* ------- モバイルナビゲーション: セーフエリア対応 ------- */
+.mobile-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* ------- カード共通: よりシャープなシャドウ ------- */
+.card {
+  box-shadow:
+    0 4px 16px rgba(0,0,0,0.24),
+    0 1px 4px rgba(0,0,0,0.12);
+}
+.modal-panel {
+  box-shadow:
+    0 24px 64px rgba(0,0,0,0.42),
+    0 4px 16px rgba(0,0,0,0.22);
+}
+
+/* ------- ボタン: activeプレス感 ------- */
+.btn:active, .btn-ghost:active {
+  transform: scale(0.97);
+  transition: transform 0.08s ease;
+}
+
+/* ------- X モード: ポスト区切り線を薄く ------- */
+html[data-ui-mode="x"] .border-app {
+  border-color: rgba(255,255,255,0.08);
+}
+
+/* ------- フォーム入力: focus ringをアクセントカラーに ------- */
+.input:focus, .input:focus-visible,
+textarea:focus, select:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
+  border-color: var(--accent);
+}
+
+/* ------- タイムライン: フォーカス状態のpost-shell ------- */
+.post-shell:focus-within {
+  outline: none;
+}
+
+/* ------- アバター: よりなめらかな fallback ------- */
+.avatar-fallback {
+  font-weight: 700;
+  font-size: 0.8em;
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+
+/* ------- @mention ハイライト ------- */
+.mention-highlight {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background 0.12s ease;
+}
+.mention-highlight:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* ------- Discord: テキストスタイル(太字・斜体・コード) ------- */
+html[data-ui-mode="discord"] strong,
+html[data-ui-mode="hybrid"] strong {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+html[data-ui-mode="discord"] code,
+html[data-ui-mode="hybrid"] code {
+  font-family: "Consolas", "Menlo", "Courier New", monospace;
+  font-size: 0.875em;
+  background: rgba(0,0,0,0.25);
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+}
+
+/* ------- グラスモーフィズム強化 ------- */
+.glass-panel {
+  background: color-mix(in srgb, var(--bg-secondary) 80%, transparent) !important;
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+}
+
+/* ------- Xcord ランディング: ヒーロー背景グラデーション ------- */
+.hero-gradient {
+  background:
+    radial-gradient(ellipse 60% 40% at 30% 20%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 60%),
+    radial-gradient(ellipse 40% 30% at 80% 70%, rgba(88,101,242,0.12), transparent 50%);
+}
+
+/* ============================================================
+   XCORD FINAL POLISH — 最終仕上げスタイル
+   ============================================================ */
+
+/* ------- Discord チャンネルサイドバーの正確な色 ------- */
+html[data-ui-mode="discord"] .channel-sidebar,
+html[data-ui-mode="hybrid"] .channel-sidebar {
+  background: #2b2d31;
+}
+html[data-ui-mode="discord"] .channel-sidebar-header,
+html[data-ui-mode="hybrid"] .channel-sidebar-header {
+  background: #2b2d31;
+}
+
+/* ------- Discord: チャット入力エリアのラッパー ------- */
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  background: #383a40;
+  border-radius: 8px;
+  margin: 0 16px 24px;
+}
+html[data-ui-mode="discord"] .chat-composer:focus-within,
+html[data-ui-mode="hybrid"] .chat-composer:focus-within {
+  background: #40444b;
+}
+
+/* ------- member-list: Discordスタイル ------- */
+.member-list {
+  overflow-y: auto;
+  padding: 8px 8px 16px;
+}
+html[data-ui-mode="discord"] .member-list,
+html[data-ui-mode="hybrid"] .member-list {
+  background: #2b2d31;
+}
+.member-list-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #94a3b8;
+  padding: 16px 8px 4px;
+}
+.member-list-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+.member-list-item:hover {
+  background: rgba(255,255,255,0.06);
+}
+
+/* ------- ステータスドット: Discordより正確 ------- */
+.presence-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2.5px solid var(--bg-secondary);
+  background: #747f8d; /* デフォルト: オフライン */
+  transition: background-color 0.2s ease;
+}
+.presence-dot.online   { background: #23a55a; }
+.presence-dot.idle     { background: #f0b232; }
+.presence-dot.dnd      { background: #f23f42; }
+.presence-dot.offline  { background: #80848e; }
+
+/* ------- 新規メッセージジャンプボタン ------- */
+.new-message-jump {
+  position: sticky;
+  top: 8px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.32);
+  margin: 8px auto;
+  left: 50%;
+  transform: translateX(-50%);
+  animation: fadeSlideDown 0.2s ease both;
+}
+.new-message-jump-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.8);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 0.6; transform: scale(0.9); }
+  50%       { opacity: 1;   transform: scale(1.1); }
+}
+
+/* ------- X モード: 投稿詳細ページのスレッド表示 ------- */
+html[data-ui-mode="x"] .thread-connector {
+  width: 2px;
+  background: rgba(255,255,255,0.14);
+  border-radius: 1px;
+  margin: 0 auto;
+}
+
+/* ------- フォロー/フォロー解除ボタン ------- */
+.follow-btn {
+  font-size: 14px;
+  font-weight: 700;
+  padding: 6px 18px;
+  border-radius: 9999px;
+  transition: background 0.15s ease, transform 0.1s ease, filter 0.15s ease;
+  border: 1.5px solid transparent;
+}
+.follow-btn.is-following {
+  background: transparent;
+  border-color: rgba(255,255,255,0.28);
+  color: var(--text-primary);
+}
+.follow-btn.is-following:hover {
+  background: rgba(242,63,66,0.1);
+  border-color: #f23f42;
+  color: #f23f42;
+}
+.follow-btn.is-not-following {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+}
+.follow-btn.is-not-following:hover {
+  filter: brightness(0.92);
+}
+
+/* ------- タイムライン: オプティミスティック更新のライブバッジ ------- */
+.live-post-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.live-post-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+/* ------- ライトモード: Discord風カラー ------- */
+html.light[data-ui-mode="discord"] .server-rail,
+html.light[data-ui-mode="hybrid"] .server-rail {
+  background: #e3e5e8;
+}
+html.light[data-ui-mode="discord"] .sidebar-shell,
+html.light[data-ui-mode="hybrid"] .sidebar-shell,
+html.light[data-ui-mode="discord"] .channel-sidebar,
+html.light[data-ui-mode="hybrid"] .channel-sidebar {
+  background: #f2f3f5;
+}
+html.light[data-ui-mode="discord"] .discord-chat-shell {
+  background: #ffffff;
+}
+html.light[data-ui-mode="discord"] .chat-composer,
+html.light[data-ui-mode="hybrid"] .chat-composer {
+  background: rgba(0,0,0,0.07);
+}
+html.light[data-ui-mode="discord"] .discord-msg-row:hover {
+  background: rgba(0,0,0,0.04);
+}
+html.light .discord-toast {
+  background: #fff;
+  border-color: rgba(0,0,0,0.1);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.12), 0 2px 6px rgba(0,0,0,0.06);
+}
+html.light .notif-header {
+  background: rgba(255,255,255,.92);
+}
+
+/* ------- ページトランジション ------- */
+@keyframes pageIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.page-enter {
+  animation: pageIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

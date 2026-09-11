@@ -184,7 +184,7 @@ export default function PostComposer({
   const showQuotePreview = !!quote;
 
   return (
-    <div className={`composer-shell border-b border-app px-4 py-3 ${compact ? "py-2" : ""}`}>
+    <div className={`composer-shell border-b border-app ${compact ? "px-3 py-2" : "px-4 py-4"}`}>
       {/* 下書き/投票ヘッダ */}
       <div className="flex items-center gap-2 flex-wrap mb-2">
         <VisibilityPicker value={visibility} onChange={setVisibility} />

@@ -385,3 +385,214 @@
 /* スクロールバーを隠すユーティリティ(既存無ければ) */
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* ============================================================
+   Discord-mode v2 — 精度向上パッチ
+   Discord本家の見た目・操作感にさらに近づける
+   ============================================================ */
+
+/* ---------- メッセージ行: Discord本家カラー強化 ---------- */
+html[data-ui-mode="discord"] .discord-msg-row,
+html[data-ui-mode="hybrid"] .discord-msg-row {
+  padding-left: var(--msg-content-offset);
+  padding-right: var(--msg-gutter-x);
+}
+html[data-ui-mode="discord"] .discord-msg-row:hover,
+html[data-ui-mode="hybrid"] .discord-msg-row:hover {
+  background: rgba(0,0,0,0.12);
+}
+
+/* ---------- Discord本家のメッセージホバー背景 ---------- */
+html[data-ui-mode="discord"] .discord-msg-row.is-mentioned,
+html[data-ui-mode="hybrid"] .discord-msg-row.is-mentioned {
+  background: color-mix(in srgb, #f0b232 8%, transparent);
+  border-left-color: #f0b232;
+}
+
+/* ---------- ツールバーボタン強化 ---------- */
+.discord-msg-toolbar {
+  background: var(--bg-secondary, #2b2d31);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 8px;
+  padding: 2px 4px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.32), 0 1px 4px rgba(0,0,0,0.18);
+}
+.discord-msg-toolbar button {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.discord-msg-toolbar button:hover {
+  background: rgba(255,255,255,0.08);
+  color: #f2f3f5;
+}
+.discord-msg-toolbar button.danger:hover {
+  background: rgba(242,63,66,0.14);
+  color: #f23f42;
+}
+
+/* ---------- 著者名: ロールカラー対応 ---------- */
+.discord-msg-author[style*="color"] {
+  font-weight: 700;
+}
+
+/* ---------- 日付区切りバー: Discordの正確な見た目 ---------- */
+.discord-date-divider {
+  margin: 16px 16px;
+  color: var(--text-muted, #949ba4);
+}
+.discord-date-divider span {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  background: var(--bg-primary, #313338);
+  padding: 0 12px;
+  color: var(--text-muted, #949ba4);
+}
+
+/* ---------- 新着メッセージバー: Discord の赤ライン ---------- */
+.discord-new-messages-bar {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #ed4245;
+  margin: 8px 16px;
+}
+.discord-new-messages-bar::before,
+.discord-new-messages-bar::after {
+  height: 1px;
+  opacity: 0.72;
+}
+
+/* ---------- リアクションチップ: Discord精度 ---------- */
+.discord-reaction-chip {
+  background: var(--bg-secondary, #2b2d31);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 3px 8px;
+  min-height: 24px;
+  font-size: 13px;
+  transition: background 0.1s ease, border-color 0.1s ease, transform 0.1s ease;
+}
+.discord-reaction-chip:hover {
+  background: var(--bg-tertiary, #383a40);
+  border-color: rgba(255,255,255,0.1);
+  transform: scale(1.05);
+}
+.discord-reaction-chip.is-mine {
+  background: color-mix(in srgb, var(--accent, #5865f2) 24%, transparent);
+  border-color: var(--accent, #5865f2);
+  color: #c9cdfb;
+}
+.discord-reaction-chip.is-mine:hover {
+  background: color-mix(in srgb, var(--accent, #5865f2) 32%, transparent);
+}
+.discord-reaction-chip .count {
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 14px;
+}
+
+/* ---------- 入力欄: Discord のテキスト入力エリア ---------- */
+html[data-ui-mode="discord"] .mention-input-wrapper,
+html[data-ui-mode="hybrid"] .mention-input-wrapper {
+  background: #383a40;
+  border-radius: 8px;
+  border: none;
+  padding: 11px 16px;
+  font-size: 15px;
+  line-height: 22px;
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .mention-input-wrapper:focus-within,
+html[data-ui-mode="hybrid"] .mention-input-wrapper:focus-within {
+  background: #404249;
+}
+
+/* ---------- チャンネルリスト: Discord の左サイドバー感 ---------- */
+.channel-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #949ba4;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+  margin: 1px 4px;
+}
+.channel-list-item:hover {
+  background: rgba(255,255,255,0.06);
+  color: #dbdee1;
+}
+.channel-list-item.is-active {
+  background: rgba(255,255,255,0.1);
+  color: #fff;
+  font-weight: 600;
+}
+.channel-list-item.has-unread {
+  color: #fff;
+  font-weight: 700;
+}
+
+/* ---------- フォームのツールバー(投稿フォームの下部) ---------- */
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+}
+.composer-toolbar button {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.composer-toolbar button:hover {
+  background: rgba(255,255,255,0.08);
+  color: var(--text-primary);
+}
+
+/* ---------- モバイル: タップ選択時のアクション表示 ---------- */
+@media (max-width: 768px) {
+  .discord-msg-row.is-selected {
+    background: rgba(255,255,255,0.04);
+  }
+  .discord-msg-row.is-selected .discord-msg-toolbar {
+    display: flex;
+    position: static;
+    margin: 6px 0 4px;
+    padding: 2px 4px;
+    width: fit-content;
+    border-radius: 8px;
+  }
+}
+
+/* ---------- 連続投稿の時刻: より読みやすく ---------- */
+.discord-msg-row.is-continuation:hover .discord-msg-hover-time {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted, #949ba4);
+  line-height: var(--msg-header-line);
+}
+
+/* ---------- Ambient Role Tint: より自然なグロー ---------- */
+.msg-role-tint::before {
+  opacity: 0.12;
+  filter: blur(10px);
+  border-radius: 50%;
+}
+
+/* ---------- ピン留めメッセージの色帯 ---------- */
+.discord-msg-row.is-pinned {
+  border-left: 2px solid var(--accent-gold, #c7a96b);
+  padding-left: calc(var(--msg-content-offset) - 2px);
+}

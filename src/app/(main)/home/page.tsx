@@ -108,9 +108,9 @@ export default function HomePage() {
   return (
     <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
       <div ref={scrollRef} className="timeline-shell flex-1 overflow-y-auto min-w-0">
-        <header className="sticky top-0 bg-primary/85 backdrop-blur border-b border-app z-10">
-          <div className="px-4 pt-3 pb-1 flex items-center justify-between">
-            <span className="font-bold text-xl">ホーム</span>
+        <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">
+          <div className="px-4 pt-3.5 pb-1 flex items-center justify-between">
+            <span className="font-black text-xl tracking-tight">ホーム</span>
             <Link
               href="/studio"
               className="md:hidden text-muted hover:text-[var(--accent)] transition-colors press-scale"
@@ -177,10 +177,13 @@ function TabBtn({ active, children, onClick }: any) {
   return (
     <button
       onClick={onClick}
-      className={`flex-1 py-4 text-sm font-medium hover:bg-secondary/60 transition-colors relative ${active ? "text-primary" : "text-muted"}`}
+      className={`flex-1 py-4 text-[15px] font-medium hover:bg-secondary/50 transition-colors relative focus-visible:outline-none
+        ${active ? "text-primary font-bold" : "text-muted"}`}
     >
       {children}
-      {active && <span className="animate-scale-in absolute bottom-0 left-1/2 -translate-x-1/2 w-14 h-1 accent-bg rounded-full" />}
+      {active && (
+        <span className="absolute bottom-0 left-1/2 -translate-x-1/2 h-[3px] w-16 accent-bg rounded-full animate-scale-in" />
+      )}
     </button>
   );
 }
@@ -190,15 +193,15 @@ function RightSidebar() {
   const { data } = useSWR(q.length > 0 ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
 
   return (
-    <aside className="right-rail hidden xl:block w-[360px] p-4 overflow-y-auto">
+    <aside className="right-rail hidden xl:block w-[360px] p-4 space-y-3 overflow-y-auto">
       <div className="card right-rail-card">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
-            <div className="font-bold text-lg">ユーザー検索</div>
-            <div className="text-xs text-muted mt-0.5">名前や @ユーザー名で探せます</div>
+            <div className="font-black text-lg tracking-tight">ユーザーを探す</div>
+            <div className="text-xs text-muted mt-0.5">名前や @ユーザー名で検索</div>
           </div>
         </div>
-        <input className="input" aria-label="ユーザーを検索" placeholder="ユーザーを検索" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="input" aria-label="ユーザーを検索" placeholder="ユーザーを検索…" value={q} onChange={(e) => setQ(e.target.value)} />
         {data && data.length === 0 && q.trim() && (
           <div className="mt-3 p-3 rounded-2xl bg-tertiary text-sm text-muted text-center">ユーザーが見つかりません</div>
         )}

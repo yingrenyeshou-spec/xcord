@@ -90,11 +90,11 @@ export default function RegisterForm() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-primary p-4">
-      <div className="w-full max-w-lg">
+    <div className="min-h-screen flex items-center justify-center bg-primary p-4 relative overflow-hidden">
+      <div className="w-full max-w-[440px]">
         <div className="text-center mb-7">
-          <div className="mb-4 flex justify-center"><LogoMark size={58} /></div>
-          <h1 className="text-3xl font-bold text-primary">XCORDをはじめよう</h1>
+          <div className="mb-5 flex justify-center"><LogoMark size={72} rounded="rounded-[20px]" /></div>
+          <h1 className="text-[28px] font-black text-primary tracking-tight">Xcord をはじめよう</h1>
           <p className="text-muted mt-2">最初にプロフィールを整えて、すぐ使える状態にします</p>
         </div>
 

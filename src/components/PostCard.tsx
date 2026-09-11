@@ -288,7 +288,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} hover:bg-secondary/50 transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40 relative" : "z-0"} ${linkToThread ? "cursor-pointer hover:bg-[rgba(255,255,255,0.025)]" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -360,7 +360,7 @@ export default function PostCard({
                     <MoreHorizontal size={16} />
                   </button>
                   {showMoreMenu && (
-                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-48 rounded-2xl border border-app bg-secondary shadow-2xl z-20 overflow-hidden`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-52 dropdown-menu z-20`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                       {onTogglePin && (
                         <button
                           onClick={() => { onTogglePin(); setShowMoreMenu(false); }}
@@ -419,7 +419,7 @@ export default function PostCard({
             </div>
             {post.quotePost && !isImageOnlyQuote && (
               <div
-                className="mt-3 rounded-2xl border border-app p-3 hover:bg-secondary/40 transition-colors cursor-pointer"
+                className="mt-3 quote-post-frame"
                 data-no-thread-link
                 role="link"
                 tabIndex={0}
@@ -477,7 +477,7 @@ export default function PostCard({
                   <span key={rpCount} className="count-bump tabular-nums">{formatCount(rpCount)}</span>
                 </button>
                 {showRepostMenu && (
-                  <div className={`absolute ${repostMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${repostMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-44 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                  <div className={`absolute ${repostMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${repostMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-48 dropdown-menu z-50`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button type="button" onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
@@ -512,7 +512,7 @@ export default function PostCard({
                   {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
                 </button>
                 {showShareMenu && (
-                  <div className={`absolute ${shareMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${shareMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-52 rounded-2xl border border-app bg-secondary shadow-2xl z-50 overflow-hidden`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                  <div className={`absolute ${shareMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${shareMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-56 dropdown-menu z-50`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                     <button type="button" onClick={(e) => { e.stopPropagation(); setShowShareMenu(false); setShowSendModal(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Send size={14} /> DM/サーバーに送信
                     </button>

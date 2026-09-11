@@ -449,7 +449,7 @@ export default function MentionInput({
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] bg-secondary border border-app rounded-lg shadow-xl z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
         >
           {/* 特殊メンション(@everyone / @here)を上に固定表示。
               ここにある項目はサーバ上に実ユーザーが居るわけではないので、
@@ -532,7 +532,7 @@ export default function MentionInput({
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-64 max-w-[90vw] bg-secondary border border-app rounded-lg shadow-xl z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-64 max-w-[90vw] dropdown-menu z-50`}
         >
           {emojiResults.map((emoji, index) => (
             <button
@@ -565,7 +565,7 @@ export default function MentionInput({
         <div
           id={listboxId}
           role="listbox"
-          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] bg-secondary border border-app rounded-lg shadow-xl z-50`}
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
         >
           {commandResults.map((cmd, index) => (
             <button
