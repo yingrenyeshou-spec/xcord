@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { pushNotification } from "@/lib/realtimeNotify";
+import { pushNotification, pushGroupMessage } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
@@ -99,5 +99,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       )
   );
 
+  pushGroupMessage(params.id, msg);
   return NextResponse.json(msg);
 }

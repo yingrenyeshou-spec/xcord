@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -35,7 +36,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   if (typeof body.position === "number") data.position = body.position;
 
-  const category = await prisma.category.update({ where: { id: params.categoryId }, data });
+  const category = await prisma.$transaction(async (tx) => {
+    const current = await tx.category.findUnique({ where: { id: params.categoryId }, select: { id: true, serverId: true, position: true } });
+    if (!current || current.serverId !== params.id) throw new Error("CATEGORY_NOT_FOUND");
+    const nextPosition = typeof data.position === "number" ? Math.max(0, Math.floor(data.position)) : current.position;
+    const updated = await tx.category.update({ where: { id: params.categoryId }, data: { ...data, position: nextPosition } });
+    const siblings = await tx.category.findMany({ where: { serverId: params.id, id: { not: params.categoryId } }, orderBy: [{ position: "asc" }, { createdAt: "asc" }], select: { id: true } });
+    const clamped = Math.min(nextPosition, siblings.length);
+    const ordered = [...siblings]; ordered.splice(clamped, 0, { id: params.categoryId });
+    await Promise.all(ordered.map((item, idx) => tx.category.update({ where: { id: item.id }, data: { position: idx } })));
+    return tx.category.findUnique({ where: { id: params.categoryId } });
+  });
+  pushServerEvent(params.id, "server:category-update", { action: "updated", category });
   return NextResponse.json(category);
 }
 
@@ -49,5 +61,6 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // カテゴリ削除時、所属チャンネルは未分類に戻す(チャンネル自体は削除しない)
   await prisma.channel.updateMany({ where: { categoryId: params.categoryId }, data: { categoryId: null } });
   await prisma.category.delete({ where: { id: params.categoryId } });
+  pushServerEvent(params.id, "server:category-update", { action: "deleted", categoryId: params.categoryId });
   return NextResponse.json({ ok: true });
 }

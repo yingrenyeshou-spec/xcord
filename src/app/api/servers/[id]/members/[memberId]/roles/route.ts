@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 // オーナー、またはMANAGE_ROLES権限を持ち、対象ロールより自分の最高ロールが上位のメンバーのみ許可
 async function ensureCanAssign(serverId: string, roleId: string, userId: string) {
@@ -51,6 +52,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     update: {},
     create: { serverMemberId: params.memberId, roleId },
   });
+  pushServerEvent(params.id, "server:member-update", { action: "role-assigned", memberId: params.memberId, roleId });
   return NextResponse.json({ ok: true });
 }
 
@@ -68,5 +70,6 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   await prisma.serverMemberRole.deleteMany({ where: { serverMemberId: params.memberId, roleId } });
+  pushServerEvent(params.id, "server:member-update", { action: "role-unassigned", memberId: params.memberId, roleId });
   return NextResponse.json({ ok: true });
 }

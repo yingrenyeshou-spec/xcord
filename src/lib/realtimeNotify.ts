@@ -119,3 +119,37 @@ export function pushUserEvent(userId: string, event: string, payload: any = {}) 
     console.error(`[pushUserEvent] failed`, err);
   }
 }
+
+
+export function pushDmMessage(message: any) {
+  const io = (global as any)._io;
+  if (!io || !message?.senderId || !message?.receiverId) return;
+  const room = [message.senderId, message.receiverId].sort().join(":");
+  io.to(`dm:${room}`).emit("dm:new", message);
+  io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message });
+}
+
+export function pushDmReaction(senderId: string, receiverId: string, data: any) {
+  const io = (global as any)._io;
+  if (!io) return;
+  io.to(`dm:${[senderId, receiverId].sort().join(":")}`).emit("dm:reaction", data);
+}
+
+export function pushGroupMessage(conversationId: string, message: any) { (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message }); }
+export function pushChannelReaction(channelId: string, data: any) { (global as any)._io?.to(`channel:${channelId}`).emit("channel:reaction", data); }
+
+export function pushNoteUpdate(authorId: string, note: any | null) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !authorId) return;
+    io.emit("note:new", { authorId, note });
+  } catch (err) { console.error("[pushNoteUpdate] failed", err); }
+}
+
+export function pushStoryUpdate(authorId: string, story: any | null) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !authorId) return;
+    io.emit("story:new", { authorId, story });
+  } catch (err) { console.error("[pushStoryUpdate] failed", err); }
+}

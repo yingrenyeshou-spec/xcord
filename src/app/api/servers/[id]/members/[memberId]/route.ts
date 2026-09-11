@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 // メンバーをキック(サーバーから削除。再参加は可能)
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
@@ -32,5 +33,6 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
 
   await prisma.serverMember.delete({ where: { id: params.memberId } });
+  pushServerEvent(params.id, "server:member-update", { action: "removed", memberId: params.memberId, userId: target.userId });
   return NextResponse.json({ ok: true });
 }

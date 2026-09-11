@@ -40,19 +40,21 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
   const theyFollowYou = !!rev;
   const mutual = isFollowing && theyFollowYou;
   let isFriend = existingFriend;
+  let effectiveRequest = request;
 
-  if (mutual && !isFriend) {
+  if (mutual) {
     const autoFriend = await ensureMutualFollowFriendship(me, target.id);
     isFriend = !!autoFriend;
+    effectiveRequest = null;
   }
 
   const state = isFriend
     ? mutual
       ? "friend-auto"
       : "friend-manual"
-    : request?.senderId === me
+    : effectiveRequest?.senderId === me
     ? "request-sent"
-    : request?.receiverId === me
+    : effectiveRequest?.receiverId === me
     ? "request-received"
     : "none";
 
@@ -62,7 +64,7 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
     theyFollowYou,
     mutual,
     isFriend,
-    request: request ? { id: request.id, direction: request.senderId === me ? "out" : "in", message: request.message } : null,
+    request: effectiveRequest ? { id: effectiveRequest.id, direction: effectiveRequest.senderId === me ? "out" : "in", message: effectiveRequest.message } : null,
     // 相互フォロー中フラグをクライアントに返し、フレンド解除ボタン無効化の判定に使う
   });
 }

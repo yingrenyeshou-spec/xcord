@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { pushChannelReaction } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
@@ -23,5 +24,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     await prisma.channelReaction.create({ data: { userId, messageId, emoji } });
     reacted = true;
   }
+  pushChannelReaction(params.id, { messageId, emoji, reacted, userId });
   return NextResponse.json({ messageId, emoji, reacted, userId });
 }

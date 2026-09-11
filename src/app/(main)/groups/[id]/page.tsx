@@ -80,7 +80,6 @@ export default function GroupChatPage() {
     if (res.ok) {
       setText(""); setImages([]); setReplyTo(null);
       mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
-      getSocket().emit("group:send", { conversationId: groupId, message: msg });
     } else if (res.status === 429) {
       alert(msg.error);
     }

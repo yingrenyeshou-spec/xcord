@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -42,5 +43,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const category = await prisma.category.create({
     data: { serverId: params.id, name, position: (maxPos._max.position ?? 0) + 1 },
   });
+  pushServerEvent(params.id, "server:category-update", { action: "created", category });
   return NextResponse.json(category);
 }

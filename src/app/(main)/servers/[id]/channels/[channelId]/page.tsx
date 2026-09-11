@@ -23,7 +23,6 @@ import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import QuickEmojiBar from "@/components/QuickEmojiBar";
-import { recordChannelVisit } from "@/lib/recentChannels";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
@@ -106,19 +105,6 @@ export default function ChannelPage() {
       localStorage.setItem(`lastChannel:${serverId}`, channelId);
     } catch {}
   }, [serverId, channelId, currentChannel, isVoice]);
-
-  // 「最近のチャンネル」サイドバー用に訪問履歴を記録する
-  useEffect(() => {
-    if (!currentChannel || isVoice) return;
-    recordChannelVisit({
-      serverId,
-      channelId,
-      channelName: currentChannel.name,
-      channelType: currentChannel.type,
-      serverName: server?.name,
-      serverIconUrl: server?.iconUrl,
-    });
-  }, [serverId, channelId, currentChannel, isVoice, server?.name, server?.iconUrl]);
 
   // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
   const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
@@ -1217,6 +1203,7 @@ function TextChannelPanel({
     s.on("server:update", onServerUpdate);
     s.on("server:channel-update", onServerUpdate);
     s.on("server:role-update", onServerUpdate);
+    s.on("server:category-update", onServerUpdate);
     s.on("connect", joinChannel);
     joinChannel();
     const onNew = (msg: any) => {
@@ -1336,7 +1323,7 @@ function TextChannelPanel({
     if (typingStopTimer.current) { clearTimeout(typingStopTimer.current); typingStopTimer.current = null; }
     if (typingHeartbeatTimer.current) { clearInterval(typingHeartbeatTimer.current); typingHeartbeatTimer.current = null; }
     const s = getSocket();
-    if (s.connected) s.emit("channel:typing", { channelId, name: meName, displayName: (session?.user as any)?.name || meName, active: false });
+    if (s.connected) s.emit("channel:typing", { channelId, active: false });
   };
 
   const startTyping = () => {
@@ -1344,7 +1331,7 @@ function TextChannelPanel({
     if (!s.connected || !meId) return;
     if (!typingActiveRef.current) {
       typingActiveRef.current = true;
-      s.emit("channel:typing", { channelId, name: meName, displayName: (session?.user as any)?.name || meName, active: true });
+      s.emit("channel:typing", { channelId, active: true });
     }
     if (typingStopTimer.current) clearTimeout(typingStopTimer.current);
     typingStopTimer.current = setTimeout(stopTyping, 3500);
@@ -1352,7 +1339,7 @@ function TextChannelPanel({
       typingHeartbeatTimer.current = setInterval(() => {
         if (!typingActiveRef.current || !text.trim()) return;
         const socket = getSocket();
-        if (socket.connected) socket.emit("channel:typing", { channelId, name: meName, displayName: (session?.user as any)?.name || meName, active: true });
+        if (socket.connected) socket.emit("channel:typing", { channelId, active: true });
       }, 2500);
     }
   };
@@ -1383,23 +1370,6 @@ function TextChannelPanel({
       markChannelRead();
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
-      if (_notif?.recipients?.length) {
-        for (const uid of _notif.recipients) {
-          getSocket().emit("notify", {
-            to: uid,
-            notification: {
-              type: "mention",
-              actor: { id: msg.user.id, username: msg.user.username, displayName: msg.user.displayName, avatarUrl: msg.user.avatarUrl },
-              serverId: _notif.serverId,
-              entityId: _notif.channelId,
-              contextLabel: _notif.contextLabel,
-              preview: _notif.preview,
-              createdAt: new Date().toISOString(),
-              read: false,
-            },
-          });
-        }
-      }
     } else if (res.status === 429) {
       alert(data.error);
     }
@@ -1410,8 +1380,7 @@ function TextChannelPanel({
     const res = await fetch(`/api/channels/${channelId}/messages/${messageId}/reaction`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji }),
     });
-    const data = await res.json();
-    if (res.ok) { mutate(); getSocket().emit("channel:reaction", { channelId, data }); }
+    const data = await res.json();    if (res.ok) { mutate(); }
   };
 
   const insertEmoji = (name: string) => {
@@ -1526,6 +1495,7 @@ function TextChannelPanel({
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
               }}
             >
+              {grouped && !m.isSystem && <span className="message-timestamp-hover absolute -left-1 top-0 -translate-x-full pointer-events-none"><LiveTimeAgo date={m.createdAt} title /></span>}
               {m.isSystem ? (
                 <div className="w-9 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
               ) : grouped ? (
@@ -2034,14 +2004,14 @@ function VoiceChatSidebar({
     setText(v);
     if (!v.trim()) {
       lastTypingEmitRef.current = 0;
-      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
+      getSocket().emit("channel:typing", { channelId, active: false });
       return;
     }
     const now = Date.now();
     // 連続入力のたびに送るとソケットが荒れるので、3秒に1回程度に間引く
     if (now - lastTypingEmitRef.current > 3000) {
       lastTypingEmitRef.current = now;
-      getSocket().emit("channel:typing", { channelId, name: meName, active: true });
+      getSocket().emit("channel:typing", { channelId, active: true });
     }
   };
 
@@ -2059,27 +2029,10 @@ function VoiceChatSidebar({
       const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
       [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
-      getSocket().emit("channel:typing", { channelId, name: meName, active: false });
+      getSocket().emit("channel:typing", { channelId, active: false });
       lastTypingEmitRef.current = 0;
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
-      if (_notif?.recipients?.length) {
-        for (const uid of _notif.recipients) {
-          getSocket().emit("notify", {
-            to: uid,
-            notification: {
-              type: "mention",
-              actor: { id: msg.user.id, username: msg.user.username, displayName: msg.user.displayName, avatarUrl: msg.user.avatarUrl },
-              serverId: _notif.serverId,
-              entityId: _notif.channelId,
-              contextLabel: _notif.contextLabel,
-              preview: _notif.preview,
-              createdAt: new Date().toISOString(),
-              read: false,
-            },
-          });
-        }
-      }
     } else if (res.status === 429) {
       alert(data.error);
     }
@@ -2090,8 +2043,7 @@ function VoiceChatSidebar({
     const res = await fetch(`/api/channels/${channelId}/messages/${messageId}/reaction`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji }),
     });
-    const data = await res.json();
-    if (res.ok) { mutate(); getSocket().emit("channel:reaction", { channelId, data }); }
+    const data = await res.json();    if (res.ok) { mutate(); }
   };
 
   const insertEmoji = (name: string) => {
@@ -2185,6 +2137,7 @@ function VoiceChatSidebar({
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
               }}
             >
+              {grouped && !m.isSystem && <span className="message-timestamp-hover absolute -left-1 top-0 -translate-x-full pointer-events-none"><LiveTimeAgo date={m.createdAt} title /></span>}
               {m.isSystem ? (
                 <div className="w-7 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
               ) : grouped ? (

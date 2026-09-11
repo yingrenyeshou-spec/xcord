@@ -13,6 +13,7 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function StoriesBar() {
   const { data: session } = useSession();
   const meId = session?.user?.id;
+  const { data: meProfile } = useSWR(meId ? "/api/me" : null, fetcher, { refreshInterval: 60000 });
   const { data, mutate } = useSWR("/api/stories", fetcher, { refreshInterval: 30000 });
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewerGroupIndex, setViewerGroupIndex] = useState<number | null>(null);
@@ -42,16 +43,16 @@ export default function StoriesBar() {
           else setComposerOpen(true);
         }}
       >
-        <div className="relative">
+        <div className="relative stories-avatar-wrap">
           <div
             className="w-14 h-14 rounded-full p-[2px]"
             style={{ background: myGroup ? "linear-gradient(135deg,#F58529,#DD2A7B,#8134AF,#515BD4)" : "transparent" }}
           >
-            <Avatar src={session?.user?.image} name={session?.user?.name} size={52} className="ring-2 ring-app" />
+            <Avatar src={meProfile?.avatarUrl || session?.user?.image} name={meProfile?.displayName || session?.user?.name} size={52} className="ring-2 ring-app" />
           </div>
           <button
             onClick={(e) => { e.stopPropagation(); setComposerOpen(true); }}
-            className="absolute -bottom-0.5 -right-0.5 accent-bg text-white rounded-full w-5 h-5 flex items-center justify-center border-2 border-app"
+            className="stories-add-button absolute -bottom-1 -right-1 z-20 accent-bg text-white rounded-full w-6 h-6 flex items-center justify-center border-2 border-app shadow-md"
             title="ストーリーを追加"
           >
             <Plus size={12} />

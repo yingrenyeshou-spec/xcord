@@ -27,7 +27,7 @@ export async function sendWelcomeMessage(serverId: string, userId: string) {
     const content = template.replaceAll("{user}", `@${user.username}`).slice(0, 2000);
 
     const msg = await prisma.channelMessage.create({
-      data: { content, channelId: server.welcomeChannelId, userId },
+      data: { content, channelId: server.welcomeChannelId, userId, isSystem: true },
       include: { user: { select: messageUserSelect } },
     });
 

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendWelcomeMessage } from "@/lib/welcomeMessage";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 export async function POST(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -28,9 +29,10 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     return NextResponse.json({ error: "このサーバーへの参加には招待リンクが必要です" }, { status: 403 });
   }
 
-  await prisma.serverMember.create({
+  const member = await prisma.serverMember.create({
     data: { userId: session.user.id, serverId: params.id, role: "member" },
   });
   await sendWelcomeMessage(params.id, session.user.id);
+  pushServerEvent(params.id, "server:member-update", { action: "joined", memberId: member.id, userId: session.user.id });
   return NextResponse.json({ ok: true });
 }

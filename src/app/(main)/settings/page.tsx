@@ -613,7 +613,7 @@ export default function SettingsPage() {
                   <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
                     <button
                       type="button"
-                      onClick={() => (account.sessionToken ? quickSwitchAccount(account.username) : setSwitchUsername(account.username))}
+                      onClick={() => (account.switchToken ? quickSwitchAccount(account.username) : setSwitchUsername(account.username))}
                       disabled={isSwitching}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
                     >
@@ -624,7 +624,7 @@ export default function SettingsPage() {
                         <div className="font-medium truncate">{account.displayName || account.username}</div>
                         <div className="text-xs text-muted truncate">
                           @{account.username}
-                          {account.sessionToken ? (
+                          {account.switchToken ? (
                             <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップで切り替え"}</span>
                           ) : (
                             <span className="ml-1.5">・パスワードが必要</span>

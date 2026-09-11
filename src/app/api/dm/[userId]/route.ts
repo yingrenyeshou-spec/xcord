@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { dmCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { pushDmMessage } from "@/lib/realtimeNotify";
 
 const replyInclude = {
   replyTo: {
@@ -118,6 +119,7 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
       })
     );
 
+    pushDmMessage({ ...dm, reactions: [] });
     return NextResponse.json({ ...dm, reactions: [] });
   } catch (error) {
     return prismaErrorResponse(error, "dm.create");

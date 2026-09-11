@@ -1387,7 +1387,7 @@ export default function AiStudioChat() {
             <div className="flex items-center gap-2 rounded-xl border border-app/70 bg-tertiary/55 px-3 py-2 text-xs text-muted">
               <ImageIcon size={13} className="shrink-0 text-accent" />
               <span className="truncate">前回の画像を保持中。
-                「背景を夜にして」「discord.gg/masuを薄く入れて」など、そのまま指示できます。
+                画像の変更内容をそのまま文章で指示できます。
               </span>
             </div>
           )}

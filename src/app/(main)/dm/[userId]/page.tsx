@@ -30,9 +30,11 @@ export default function DMChatPage() {
 
   const { data: messages, mutate } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher);
   const { data: conversations } = useSWR("/api/dm", fetcher);
+  const { data: targetUser } = useSWR(otherId ? `/api/users/id/${otherId}` : null, fetcher);
   const { data: meData } = useSWR(session?.user ? "/api/me" : null, fetcher);
   const { data: callLogs, mutate: mutateCallLogs } = useSWR(otherId ? `/api/dm/${otherId}/call` : null, fetcher, { refreshInterval: 60000 });
   const partner = conversations?.find((c: any) => c.partner.id === otherId)?.partner;
+  const partnerUser = partner || targetUser;
   const partnerPresence = usePresenceStatus(otherId ? [otherId] : []);
 
   const [text, setText] = useState("");
@@ -101,7 +103,6 @@ export default function DMChatPage() {
       setImages([]);
       setReplyTo(null);
       mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
-      getSocket().emit("dm:send", { from: meId, to: otherId, message: msg });
     } else if (res.status === 429) {
       alert(msg.error);
     }
@@ -140,7 +141,6 @@ export default function DMChatPage() {
     const data = await res.json();
     if (res.ok) {
       mutate();
-      getSocket().emit("dm:reaction", { from: meId, to: otherId, data });
     }
   };
 
@@ -150,7 +150,7 @@ export default function DMChatPage() {
   };
 
   const call = async (video: boolean) => {
-    const partnerName = partner?.displayName || messages?.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
+    const partnerName = partnerUser?.displayName || messages?.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
     const res = await fetch(`/api/dm/${otherId}/call`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -175,7 +175,7 @@ export default function DMChatPage() {
         : otherState.status === "dnd"
           ? "取り込み中"
           : "オンライン"
-      : partner?.username
+      : partnerUser?.username
         ? `@${partner.username}`
         : "オフライン";
 
@@ -247,11 +247,11 @@ export default function DMChatPage() {
       <header className="discord-chat-header">
         <Link href="/dm" className="discord-chat-back">←</Link>
         <div className="relative shrink-0">
-          <Avatar src={partner?.avatarUrl} name={partner?.displayName} size={40} />
+          <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={40} />
           <span className={`presence-dot ${otherState?.online ? otherState.status || "online" : ""}`} />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="discord-chat-title">{partner?.displayName || "会話"}</div>
+          <div className="discord-chat-title">{partnerUser?.displayName || "会話"}</div>
           <div className="discord-chat-subtitle">
             {typing ? (
               <span className="inline-flex items-center gap-1.5 accent font-medium">
@@ -276,8 +276,8 @@ export default function DMChatPage() {
       <div className="flex-1 overflow-y-auto discord-chat-scroll">
         {!timeline.length ? (
           <div className="discord-chat-empty">
-            <Avatar src={partner?.avatarUrl} name={partner?.displayName} size={84} />
-            <h2 className="discord-chat-empty-title">{partner?.displayName || "このユーザー"}との会話を始めよう</h2>
+            <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={84} />
+            <h2 className="discord-chat-empty-title">{partnerUser?.displayName || "このユーザー"}との会話を始めよう</h2>
             <p className="discord-chat-empty-copy">メッセージ、画像、返信、通話、リアクション、既読表示はそのまま利用できます。</p>
           </div>
         ) : (
@@ -336,8 +336,8 @@ export default function DMChatPage() {
             const isEditing = editingId === m.id;
             const reactions = aggregateReactions(m.reactions, meId);
             const startsBlock = !prevMsg || prevItem?.type !== "message" || prevMsg.senderId !== m.senderId || !isSameDay(prevMsg.createdAt, m.createdAt) || timeDiff(prevMsg.createdAt, m.createdAt) > GROUP_WINDOW_MS;
-            const authorName = isMine ? meData?.displayName || meName || "あなた" : m.sender?.displayName || partner?.displayName || "ユーザー";
-            const authorAvatar = isMine ? meData?.avatarUrl || (session?.user as any)?.image || null : m.sender?.avatarUrl || partner?.avatarUrl || null;
+            const authorName = isMine ? meData?.displayName || meName || "あなた" : m.sender?.displayName || partnerUser?.displayName || "ユーザー";
+            const authorAvatar = isMine ? meData?.avatarUrl || (session?.user as any)?.image || null : m.sender?.avatarUrl || partnerUser?.avatarUrl || null;
 
             return (
               <div key={m.id}>
@@ -441,7 +441,7 @@ export default function DMChatPage() {
           {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} />}
           <MentionInput
             className="chat-composer-input"
-            placeholder={`@${partner?.username || "相手"} にメッセージを送信`}
+            placeholder={`@${partnerUser?.username || "相手"} にメッセージを送信`}
             value={text}
             onChange={(value) => {
               setText(value);

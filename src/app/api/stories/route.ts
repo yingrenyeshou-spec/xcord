@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { storyCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { pushStoryUpdate } from "@/lib/realtimeNotify";
 
 const authorSelect = {
   id: true,
@@ -132,6 +133,7 @@ export async function POST(req: Request) {
       },
       include: { author: { select: authorSelect } },
     });
+    pushStoryUpdate(session.user.id, story);
     return NextResponse.json(story);
   } catch (err) {
     return prismaErrorResponse(err, "POST /api/stories");

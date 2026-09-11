@@ -47,11 +47,16 @@ services:
         value: xcord
       - key: B2_BACKUP_POLL_MS
         value: "5000"
-      # 差分イベントは約5秒ごと、全量スナップショットは1日ごと。
+      # 差分イベントは約5秒ごと、全量スナップショットは10分ごと。
       - key: B2_BACKUP_SNAPSHOT_MS
-        value: "86400000"
+        value: "600000"
       - key: B2_BACKUP_BATCH_SIZE
         value: "250"
+      # B2に送信済みのDB変更キューは1時間でRender DBから削除（B2側は保持）
+      - key: B2_BACKUP_EVENT_RETENTION_MS
+        value: "3600000"
+      - key: B2_BACKUP_CLEANUP_MS
+        value: "600000"
 
   # DB変更検知とBackblaze B2への外部バックアップはWebプロセス自身が実行する。
   # GitHub Actionsや別Cronは不要。B2の認証情報はRender Secretとして設定する。

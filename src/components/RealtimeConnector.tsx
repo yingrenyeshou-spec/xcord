@@ -22,7 +22,7 @@ export default function RealtimeConnector({
     let currentStatus = initialStatus;
 
     const joinRealtimeRooms = () => {
-      s.emit("join:user", { userId, hidden: resolveHidden(), status: currentStatus });
+      s.emit("join:user", { hidden: resolveHidden(), status: currentStatus });
       s.emit("join:timeline");
     };
 

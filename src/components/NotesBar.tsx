@@ -12,6 +12,7 @@ const MAX_LEN = 60;
 export default function NotesBar() {
   const { data: session } = useSession();
   const meId = session?.user?.id;
+  const { data: meProfile } = useSWR(meId ? "/api/me" : null, fetcher, { refreshInterval: 60000 });
   const { data, mutate } = useSWR("/api/notes", fetcher, { refreshInterval: 30000 });
   const [composerOpen, setComposerOpen] = useState(false);
   const [text, setText] = useState("");
@@ -60,7 +61,6 @@ export default function NotesBar() {
       if (res.ok) {
         setComposerOpen(false);
         mutate();
-        getSocket().emit("note:new", { authorId: meId });
       }
     } finally {
       setBusy(false);
@@ -84,13 +84,13 @@ export default function NotesBar() {
       <div ref={rootRef} className="relative shrink-0">
         <button className="flex flex-col items-center gap-1 w-16" onClick={() => setComposerOpen((v) => !v)}>
           <div className="relative">
-            <Avatar src={session?.user?.image} name={session?.user?.name} size={48} />
-            {myNote && (
-              <span className="absolute -top-2 left-1/2 -translate-x-1/2 max-w-[76px] truncate bg-tertiary border border-app rounded-full px-2 py-0.5 text-[10px] shadow">
-                {myNote.text}
-              </span>
-            )}
+            <Avatar src={meProfile?.avatarUrl || session?.user?.image} name={meProfile?.displayName || session?.user?.name} size={48} />
           </div>
+          {myNote && (
+            <span className="note-preview-bubble max-w-[92px] truncate bg-tertiary border border-app rounded-full px-2 py-0.5 text-[10px] shadow-sm">
+              {myNote.text}
+            </span>
+          )}
           <span className="text-[11px] text-muted truncate w-full text-center">{myNote ? "自分のノート" : "ノートを作成"}</span>
         </button>
 
@@ -143,10 +143,10 @@ export default function NotesBar() {
         <a key={n.id} href={`/dm/${n.authorId}`} className="flex flex-col items-center gap-1 shrink-0 w-16">
           <div className="relative">
             <Avatar src={n.author.avatarUrl} name={n.author.displayName} size={48} />
-            <span className="absolute -top-2 left-1/2 -translate-x-1/2 max-w-[76px] truncate bg-tertiary border border-app rounded-full px-2 py-0.5 text-[10px] shadow">
-              {n.text}
-            </span>
           </div>
+          <span className="note-preview-bubble max-w-[92px] truncate bg-tertiary border border-app rounded-full px-2 py-0.5 text-[10px] shadow-sm">
+            {n.text}
+          </span>
           <span className="text-[11px] truncate w-full text-center">{n.author.displayName}</span>
         </a>
       ))}

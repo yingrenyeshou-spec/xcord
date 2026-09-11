@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
 // ロールアイコン: 通常のUnicode絵文字、または ":絵文字名:" 形式のサーバーカスタム絵文字
@@ -80,6 +81,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
 
   const role = await prisma.role.update({ where: { id: params.roleId }, data });
+  pushServerEvent(params.id, "server:role-update", { action: "updated", role });
   return NextResponse.json(role);
 }
 
@@ -91,5 +93,6 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   await prisma.role.delete({ where: { id: params.roleId } });
+  pushServerEvent(params.id, "server:role-update", { action: "deleted", roleId: params.roleId });
   return NextResponse.json({ ok: true });
 }

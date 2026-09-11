@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 // ロールの並び替え(サーバーを作成した本人のみ)。
 // roleIds は上位から下位への順で渡し、position を降順(先頭が最大)で振り直す。
@@ -27,5 +28,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   await prisma.$transaction(
     roleIds.map((id, idx) => prisma.role.update({ where: { id }, data: { position: total - idx } }))
   );
+  pushServerEvent(params.id, "server:role-update", { action: "reordered", roleIds });
   return NextResponse.json({ ok: true });
 }

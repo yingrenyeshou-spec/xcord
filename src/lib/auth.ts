@@ -56,7 +56,7 @@ export const authOptions: NextAuthOptions = {
         token.sid = sid;
         const deviceId = (user as any).deviceId || null;
         if (deviceId) {
-          const existing = await prisma.loginSession.findFirst({ where: { userId: (user as any).id, deviceId }, orderBy: { lastSeenAt: "desc" } }).catch(() => null);
+          const existing = await prisma.loginSession.findUnique({ where: { userId_deviceId: { userId: (user as any).id, deviceId } } }).catch(() => null);
           if (existing) {
             token.sid = existing.id;
             await prisma.loginSession.update({ where: { id: existing.id }, data: { userAgent: (user as any).userAgent || existing.userAgent || null, lastSeenAt: new Date() } }).catch(() => {});

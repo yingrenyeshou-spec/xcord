@@ -44,7 +44,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const allowedMemberIds: string[] = hasMemberList ? body.allowedMemberIds.filter((x: unknown) => typeof x === "string") : [];
 
   const channel = await prisma.$transaction(async (tx) => {
+    const current = await tx.channel.findUnique({ where: { id: params.channelId }, select: { id: true, categoryId: true, position: true, serverId: true } });
+    if (!current || current.serverId !== params.id) throw new Error("CHANNEL_NOT_FOUND");
+    const nextCategoryId = Object.prototype.hasOwnProperty.call(data, "categoryId") ? data.categoryId : current.categoryId;
+    const nextPosition = typeof data.position === "number" ? Math.max(0, Math.floor(data.position)) : current.position;
+    data.position = nextPosition;
     const updated = await tx.channel.update({ where: { id: params.channelId }, data });
+    const siblings = await tx.channel.findMany({ where: { serverId: params.id, categoryId: nextCategoryId, id: { not: params.channelId } }, orderBy: [{ position: "asc" }, { createdAt: "asc" }], select: { id: true } });
+    const clamped = Math.min(nextPosition, siblings.length);
+    const ordered = [...siblings]; ordered.splice(clamped, 0, { id: params.channelId });
+    await Promise.all(ordered.map((item, idx) => tx.channel.update({ where: { id: item.id }, data: { position: idx } })));
     // 許可ロール・許可メンバーのリストが渡された場合は丸ごと入れ替える(差分計算はせずシンプルに)
     if (hasRoleList) {
       await tx.channelRoleAccess.deleteMany({ where: { channelId: params.channelId } });
@@ -67,6 +76,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return tx.channel.findUnique({ where: { id: params.channelId }, include: { allowedRoles: true, allowedMembers: true } });
   });
 
+  pushServerEvent(params.id, "server:channel-update", { action: "updated", channel });
   return NextResponse.json(channel);
 }
 
@@ -81,5 +91,6 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
 
   await prisma.channel.delete({ where: { id: params.channelId } });
+  pushServerEvent(params.id, "server:channel-update", { action: "deleted", channelId: params.channelId });
   return NextResponse.json({ ok: true });
 }

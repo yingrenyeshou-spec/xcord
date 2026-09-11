@@ -148,7 +148,6 @@ export default function SendPostModal({
         });
         if (!res.ok) throw new Error("send failed");
         const msg = await res.json();
-        getSocket().emit("dm:send", { from: meId, to: t.targetId, message: msg });
       } else if (t.kind === "group") {
         const res = await fetch(`/api/groups/${t.targetId}/messages`, {
           method: "POST",
@@ -157,7 +156,6 @@ export default function SendPostModal({
         });
         if (!res.ok) throw new Error("send failed");
         const msg = await res.json();
-        getSocket().emit("group:send", { conversationId: t.targetId, message: msg });
       } else {
         const res = await fetch(`/api/channels/${t.targetId}/messages`, {
           method: "POST",

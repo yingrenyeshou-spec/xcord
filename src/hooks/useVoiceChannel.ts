@@ -54,7 +54,7 @@ export function useVoiceChannel() {
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
     pc.onicecandidate = (e) => {
       if (e.candidate) {
-        getSocket().emit("voice:signal", { channelId, targetSocketId, userId, signal: { type: "candidate", candidate: e.candidate } });
+        getSocket().emit("voice:signal", { channelId, targetSocketId, signal: { type: "candidate", candidate: e.candidate } });
       }
     };
     pc.ontrack = (e) => {
@@ -114,7 +114,7 @@ export function useVoiceChannel() {
       const pc = createPC(socketId, channelId, stream, userId);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      s.emit("voice:signal", { channelId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+      s.emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
     };
     const onSignal = async ({ fromSocketId, signal }: any) => {
       let pc = pcsRef.current.get(fromSocketId);
@@ -123,7 +123,7 @@ export function useVoiceChannel() {
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
-        s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, userId, signal: { type: "answer", sdp: answer } });
+        s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, signal: { type: "answer", sdp: answer } });
       } else if (signal.type === "answer") {
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
       } else if (signal.type === "candidate") {
@@ -190,7 +190,7 @@ export function useVoiceChannel() {
             pc.addTrack(track, stream);
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
-            getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
+            getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
           }
         }
       } catch {

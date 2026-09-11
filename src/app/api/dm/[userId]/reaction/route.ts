@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { pushDmReaction } from "@/lib/realtimeNotify";
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -23,5 +24,6 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     await prisma.dMReaction.create({ data: { userId, messageId, emoji } });
     reacted = true;
   }
+  pushDmReaction(userId, params.userId, { messageId, emoji, reacted, userId });
   return NextResponse.json({ messageId, emoji, reacted, userId });
 }

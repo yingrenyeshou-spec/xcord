@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { noteCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { pushNoteUpdate } from "@/lib/realtimeNotify";
 
 const authorSelect = {
   id: true,
@@ -76,6 +77,7 @@ export async function POST(req: Request) {
       update: { text, visibility, expiresAt, createdAt: new Date() },
       include: { author: { select: authorSelect } },
     });
+    pushNoteUpdate(session.user.id, note);
     return NextResponse.json(note);
   } catch (err) {
     return prismaErrorResponse(err, "POST /api/notes");

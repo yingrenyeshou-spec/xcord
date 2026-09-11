@@ -33,3 +33,7 @@ For long-term storage control, use an R2 lifecycle rule to expire old event/snap
 Do not delete the backup objects when the database is deleted. Restore the latest baseline snapshot for every table first, then replay event objects in chronological order, de-duplicating by event id.
 
 This is an application-level logical backup, not PostgreSQL WAL/PITR. It is designed specifically to preserve XCORD data outside Render and to continue working even when the application itself is redeployed.
+
+
+## DB内バックアップキューの保持
+送信済みのBackupEventは1時間後にRender側DBから自動削除し、外部B2のイベントファイルは保持します。`B2_BACKUP_EVENT_RETENTION_MS` と `B2_BACKUP_CLEANUP_MS` で調整できます。

@@ -15,7 +15,7 @@ export default function GlobalCallManager() {
   useEffect(() => {
     if (!meId) return;
     const s = getSocket();
-    s.emit("join:user", { userId: meId });
+    s.emit("join:user");
 
     const onIncoming = (data: any) => {
       setIncoming(data);
@@ -115,7 +115,7 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
     } catch {}
   }
   if (!callId) callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();
-  getSocket().emit("call:invite", { to: toUserId, from: myUserId, fromName: myName, callId, video });
+  getSocket().emit("call:invite", { to: toUserId, callId, video });
   window.dispatchEvent(new CustomEvent("app:start-call", { detail: { callId, partnerUserId: toUserId, partnerName: toName, video } }));
   return callId;
 }

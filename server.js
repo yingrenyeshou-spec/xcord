@@ -37,6 +37,7 @@ const onlineUsers = new Map();
 const visibleUsers = new Map();
 // 在席状況(online/idle/dnd)。「オフラインとして表示」は visibleUsers 側で扱う。
 const userStatus = new Map();
+const presenceSockets = new Map(); // userId -> Map(socketId, { hidden })
 // 切断してもすぐには「オフライン」にせず、再接続の猶予を与えるための保留時間。
 // 電波の弱いモバイル回線やスリープ復帰による瞬断で「オンラインなのにオフライン表示」
 // になってしまう問題を防ぐ。
@@ -173,9 +174,9 @@ app.prepare().then(() => {
   //  API Route側から global._io 経由で安全に参照できる)
   global._io = io;
 
-  scheduleDailyUpdateDigest();
-  scheduleAutoPostCheck();
-  // DBへの全INSERT/UPDATE/DELETEをPostgreSQL triggerで検知し、Cloudflare R2へ外部退避。
+  // HTTPサーバーがlistenした後に内部APIを叩く。起動直後はNext.jsがまだ受け付けられず
+  // checkAutoPost/daily-digest の一時的な fetch failed を発生させることがあるため、
+  // スケジューラはlisten完了後に開始する。DBバックアップはHTTPに依存しないため別途即時開始。
   startExternalBackupWorker();
 
   function broadcastVoiceState(channelId) {
@@ -185,59 +186,40 @@ app.prepare().then(() => {
     io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
   }
 
-  function getStatus(userId) {
-    return userStatus.get(userId) || "online";
+  function getStatus(userId) { return userStatus.get(userId) || "online"; }
+
+  function emitPresence(userId) {
+    const sockets = presenceSockets.get(userId);
+    if (!sockets || sockets.size === 0) return io.emit("presence:update", { userId, online: false, status: getStatus(userId) });
+    const online = Array.from(sockets.values()).some((state) => !state.hidden);
+    io.emit("presence:update", { userId, online, status: getStatus(userId) });
   }
 
-  function changeVisibleCount(userId, delta) {
-    const next = (visibleUsers.get(userId) || 0) + delta;
-    if (next <= 0) {
-      const wasVisible = visibleUsers.has(userId);
-      visibleUsers.delete(userId);
-      if (wasVisible) io.emit("presence:update", { userId, online: false, status: getStatus(userId) });
-      return;
-    }
-    const wasInvisible = !visibleUsers.has(userId);
-    visibleUsers.set(userId, next);
-    if (wasInvisible) io.emit("presence:update", { userId, online: true, status: getStatus(userId) });
-  }
-
-  function markUserOnline(userId, hidden = false, status = "online") {
-    const next = (onlineUsers.get(userId) || 0) + 1;
-    onlineUsers.set(userId, next);
-    if (!userStatus.has(userId)) {
-      userStatus.set(userId, ["online", "idle", "dnd"].includes(status) ? status : "online");
-    }
-    if (!hidden) changeVisibleCount(userId, 1);
-  }
-
-  function markUserOffline(userId, hidden = false) {
-    const current = onlineUsers.get(userId) || 0;
-    if (current <= 1) {
-      onlineUsers.delete(userId);
-      userStatus.delete(userId);
-    } else {
-      onlineUsers.set(userId, current - 1);
-    }
-    if (!hidden) changeVisibleCount(userId, -1);
-  }
-
-  // ステータス手動変更(オンライン/退席中/取り込み中)。可視状態のユーザーにのみ配信する。
-  function setUserStatus(userId, status) {
-    const next = ["online", "idle", "dnd"].includes(status) ? status : "online";
-    userStatus.set(userId, next);
-    if (visibleUsers.has(userId)) {
-      io.emit("presence:update", { userId, online: true, status: next });
-    }
+  function registerPresenceSocket(socket, userId, hidden, status) {
+    let sockets = presenceSockets.get(userId);
+    if (!sockets) { sockets = new Map(); presenceSockets.set(userId, sockets); }
+    sockets.set(socket.id, { hidden: !!hidden });
+    socket.data.initialJoin = true; socket.data.hidden = !!hidden;
+    if (!userStatus.has(userId)) userStatus.set(userId, ["online","idle","dnd"].includes(status) ? status : "online");
+    emitPresence(userId);
   }
 
   function setSocketVisibility(socket, hidden) {
-    if (!socket.data.userId) return;
-    const nextHidden = !!hidden;
-    const prevHidden = !!socket.data.hidden;
-    if (prevHidden === nextHidden) return;
-    socket.data.hidden = nextHidden;
-    changeVisibleCount(socket.data.userId, nextHidden ? -1 : 1);
+    const userId = socket.data.userId; const sockets = userId && presenceSockets.get(userId);
+    if (!sockets?.has(socket.id)) return;
+    sockets.get(socket.id).hidden = !!hidden; socket.data.hidden = !!hidden; emitPresence(userId);
+  }
+
+  function setUserStatus(userId, status) {
+    const next = ["online","idle","dnd"].includes(status) ? status : "online";
+    userStatus.set(userId,next); emitPresence(userId);
+  }
+
+  function removePresenceSocket(socket) {
+    const userId = socket.data.userId; if (!userId) return;
+    const sockets = presenceSockets.get(userId); if (!sockets) return;
+    sockets.delete(socket.id); if (sockets.size === 0) presenceSockets.delete(userId);
+    setTimeout(() => { const current = presenceSockets.get(userId); if (!current || current.size === 0) emitPresence(userId); }, OFFLINE_GRACE_MS).unref?.();
   }
 
   io.use(async (socket, next) => {
@@ -308,22 +290,13 @@ app.prepare().then(() => {
     if (isSocketTokenValid(socket) && socket.data.userId) socket.join(`user:${socket.data.userId}`);
 
     socket.on("join:user", (payload) => {
-      if (!isSocketTokenValid(socket)) return;
+      if (!isSocketTokenValid(socket) || !socket.data.userId) return;
       const userId = socket.data.userId;
-      const hidden = !!(typeof payload === "object" && payload?.hidden);
-      const status = typeof payload === "object" && typeof payload?.status === "string" ? payload.status : "online";
-      if (!userId) return;
+      const hidden = !!payload?.hidden;
+      const status = typeof payload?.status === "string" ? payload.status : "online";
       socket.join(`user:${userId}`);
-      // ソケットには middleware で data.userId が既に入っているため、初回登録かどうかを data.initialJoin で判定する。
-      // 旧来の `!socket.data.userId` 判定だと常に false になり、初回 markUserOnline が呼ばれずに
-      // visibleUsers に登録されない -> メンバー一覧で自分だけオフライン表示、という致命的なバグがあった。
-      if (!socket.data.initialJoin) {
-        socket.data.initialJoin = true;
-        socket.data.hidden = hidden;
-        markUserOnline(userId, hidden, status);
-      } else {
-        setSocketVisibility(socket, hidden);
-      }
+      if (!socket.data.initialJoin) registerPresenceSocket(socket, userId, hidden, status);
+      else setSocketVisibility(socket, hidden);
     });
 
     socket.on("presence:visibility", ({ hidden }) => {
@@ -337,11 +310,15 @@ app.prepare().then(() => {
     });
 
     socket.on("presence:subscribe", ({ userIds }) => {
-      const ids = Array.isArray(userIds) ? userIds.filter(Boolean) : [];
-      const visibleIds = ids.filter((id) => visibleUsers.has(id));
+      if (!isSocketTokenValid(socket)) return;
+      const ids = Array.isArray(userIds) ? [...new Set(userIds.filter(Boolean))] : [];
+      const visibleIds = ids.filter((id) => {
+        const sockets = presenceSockets.get(id);
+        return !!sockets && Array.from(sockets.values()).some((state) => !state.hidden);
+      });
       socket.emit("presence:snapshot", {
         userIds: visibleIds,
-        statuses: Object.fromEntries(visibleIds.map((id) => [id, getStatus(id)])),
+        statuses: Object.fromEntries(ids.map((id) => [id, getStatus(id)])),
       });
     });
     socket.on("presence:unsubscribe", () => {});
@@ -400,81 +377,51 @@ app.prepare().then(() => {
     socket.on("leave:group", (conversationId) => {
       if (conversationId) socket.leave(`group:${conversationId}`);
     });
-    socket.on("group:send", ({ conversationId, message }) => {
-      io.to(`group:${conversationId}`).emit("group:new", { conversationId, message });
+    socket.on("dm:typing", async ({ to, active = true }) => {
+      if (!isSocketTokenValid(socket) || !to) return;
+      const target = await prisma.user.findUnique({ where: { id: to }, select: { id: true } }).catch(() => null);
+      if (!target) return;
+      io.to(`user:${to}`).emit("dm:typing", { from: socket.data.userId, active: active !== false });
     });
 
-    socket.on("post:new", (data) => io.to("timeline").emit("post:new", data));
-    socket.on("post:like", (data) => io.to("timeline").emit("post:like", data));
-    socket.on("post:repost", (data) => io.to("timeline").emit("post:repost", data));
-    socket.on("post:reaction", (data) => io.to("timeline").emit("post:reaction", data));
-    socket.on("post:delete", (data) => io.to("timeline").emit("post:delete", data));
-    socket.on("story:new", (data) => io.to("timeline").emit("story:new", data));
-    socket.on("note:new", (data) => io.to("timeline").emit("note:new", data));
-
-    socket.on("dm:send", ({ to, from, message }) => {
-      const room = [to, from].sort().join(":");
-      io.to(`dm:${room}`).emit("dm:new", message);
-      io.to(`user:${to}`).emit("notification:new", {
-        type: "dm",
-        from,
-        message,
-      });
-    });
-    socket.on("dm:reaction", ({ to, from, data }) => {
-      const room = [to, from].sort().join(":");
-      io.to(`dm:${room}`).emit("dm:reaction", data);
-    });
-    socket.on("dm:typing", ({ to, from }) => {
-      io.to(`user:${to}`).emit("dm:typing", { from });
+    socket.on("channel:typing", async ({ channelId, active = true }) => {
+      if (!isSocketTokenValid(socket) || !channelId || !(await canJoinChannel(socket.data.userId, channelId))) return;
+      const actor = await prisma.user.findUnique({ where: { id: socket.data.userId }, select: { username: true, displayName: true } }).catch(() => null);
+      const name = actor?.displayName || actor?.username || "ユーザー";
+      socket.to(`channel:${channelId}`).emit("channel:typing", { channelId, userId: socket.data.userId, name, active: active !== false });
     });
 
-    socket.on("channel:send", async ({ channelId, message }) => {
-      if (!isSocketTokenValid(socket) || !channelId) return;
-      if (await canJoinChannel(socket.data.userId, channelId)) {
-        io.to(`channel:${channelId}`).emit("channel:new", message);
-      }
+    socket.on("call:invite", async ({ to, callId, video }) => {
+      if (!isSocketTokenValid(socket) || !to || !callId) return;
+      const caller = socket.data.userId;
+      const user = await prisma.user.findUnique({ where: { id: caller }, select: { username: true, displayName: true } });
+      io.to(`user:${to}`).emit("call:incoming", { from: caller, fromName: user?.displayName || user?.username || "通話", callId, video: !!video });
     });
-    socket.on("channel:reaction", async ({ channelId, data }) => {
-      if (!isSocketTokenValid(socket) || !channelId) return;
-      if (await canJoinChannel(socket.data.userId, channelId)) {
-        io.to(`channel:${channelId}`).emit("channel:reaction", data);
-      }
-    });
-    socket.on("channel:typing", async ({ channelId, name, displayName, active = true }) => {
-      if (!isSocketTokenValid(socket) || !channelId) return;
-      if (!(await canJoinChannel(socket.data.userId, channelId))) return;
-      const candidate = typeof displayName === "string" && displayName.trim() ? displayName : name;
-      const safeName = typeof candidate === "string" && candidate.trim() ? candidate.trim().slice(0, 80) : "だれか";
-      socket.to(`channel:${channelId}`).emit("channel:typing", {
-        channelId,
-        userId: socket.data.userId,
-        name: safeName,
-        active: active !== false,
-      });
-    });
-
-    socket.on("notify", ({ to, notification }) => {
-      io.to(`user:${to}`).emit("notification:new", notification);
-    });
-
-    socket.on("call:invite", ({ to, from, fromName, callId, video }) => {
-      io.to(`user:${to}`).emit("call:incoming", { from, fromName, callId, video });
-    });
-    socket.on("call:cancel", ({ to, callId }) => {
+    socket.on("call:cancel", async ({ to, callId }) => {
+      if (!isSocketTokenValid(socket) || !to || !callId) return;
+      const record = await prisma.dMCallLog.findFirst({ where: { id: callId, fromId: socket.data.userId, toId: to }, select: { id: true } }).catch(() => null);
+      if (!record) return;
       io.to(`user:${to}`).emit("call:cancelled", { callId });
     });
-    socket.on("call:decline", ({ to, callId }) => {
+    socket.on("call:decline", async ({ to, callId }) => {
+      if (!isSocketTokenValid(socket) || !to || !callId) return;
+      const record = await prisma.dMCallLog.findFirst({ where: { id: callId, fromId: to, toId: socket.data.userId }, select: { id: true } }).catch(() => null);
+      if (!record) return;
       io.to(`user:${to}`).emit("call:declined", { callId });
     });
-    socket.on("call:join", ({ callId, userId }) => {
+    socket.on("call:join", ({ callId }) => {
+      if (!isSocketTokenValid(socket) || !callId) return;
+      const userId = socket.data.userId;
       socket.join(`call:${callId}`);
       if (!callRooms.has(callId)) callRooms.set(callId, new Map());
       callRooms.get(callId).set(socket.id, userId);
       socket.to(`call:${callId}`).emit("call:peer-joined", { socketId: socket.id, userId });
     });
-    socket.on("call:signal", ({ callId, targetSocketId, signal, userId }) => {
-      io.to(targetSocketId).emit("call:signal", { fromSocketId: socket.id, signal, userId });
+    socket.on("call:signal", ({ callId, targetSocketId, signal }) => {
+      if (!isSocketTokenValid(socket) || !callId || !targetSocketId) return;
+      const room = callRooms.get(callId);
+      if (!room?.has(socket.id) || !room.has(targetSocketId)) return;
+      io.to(targetSocketId).emit("call:signal", { fromSocketId: socket.id, signal, userId: socket.data.userId });
     });
     socket.on("call:leave", ({ callId }) => {
       socket.leave(`call:${callId}`);
@@ -498,16 +445,22 @@ app.prepare().then(() => {
       ids.forEach((channelId) => socket.leave(`voice-list:${channelId}`));
     });
 
-    socket.on("voice:join", ({ channelId, userId, name, video, audio = true, displayName, avatarUrl }) => {
+    socket.on("voice:join", async ({ channelId, name, video, audio = true, displayName, avatarUrl }) => {
+      if (!isSocketTokenValid(socket) || !channelId || !(await canJoinChannel(socket.data.userId, channelId))) return;
+      const userId = socket.data.userId;
+      const actor = await prisma.user.findUnique({ where: { id: userId }, select: { username: true, displayName: true, avatarUrl: true } });
+      const resolvedName = actor?.username || "user";
+      const resolvedDisplayName = actor?.displayName || resolvedName;
+      const resolvedAvatarUrl = actor?.avatarUrl || null;
       socket.join(`voice:${channelId}`);
       socket.data.voiceChannelId = channelId;
       if (!voiceRooms.has(channelId)) voiceRooms.set(channelId, new Map());
       voiceRooms.get(channelId).set(socket.id, {
         socketId: socket.id,
         userId,
-        name,
-        displayName: typeof displayName === "string" && displayName.trim() ? displayName : name,
-        avatarUrl: typeof avatarUrl === "string" ? avatarUrl : null,
+        name: resolvedName,
+        displayName: resolvedDisplayName,
+        avatarUrl: resolvedAvatarUrl,
         video: !!video,
         audio: audio !== false,
         screenSharing: false,
@@ -515,17 +468,20 @@ app.prepare().then(() => {
       socket.to(`voice:${channelId}`).emit("voice:peer-joined", {
         socketId: socket.id,
         userId,
-        name,
-        displayName: typeof displayName === "string" && displayName.trim() ? displayName : name,
-        avatarUrl: typeof avatarUrl === "string" ? avatarUrl : null,
+        name: resolvedName,
+        displayName: resolvedDisplayName,
+        avatarUrl: resolvedAvatarUrl,
         video: !!video,
         audio: audio !== false,
         screenSharing: false,
       });
       broadcastVoiceState(channelId);
     });
-    socket.on("voice:signal", ({ channelId, targetSocketId, signal, userId }) => {
-      io.to(targetSocketId).emit("voice:signal", { fromSocketId: socket.id, signal, userId });
+    socket.on("voice:signal", async ({ channelId, targetSocketId, signal }) => {
+      if (!isSocketTokenValid(socket) || !channelId || !targetSocketId || !signal) return;
+      const room = voiceRooms.get(channelId);
+      if (!room?.has(socket.id) || !room.has(targetSocketId)) return;
+      io.to(targetSocketId).emit("voice:signal", { fromSocketId: socket.id, signal });
     });
     socket.on("voice:toggle-video", ({ channelId, video }) => {
       const room = voiceRooms.get(channelId);
@@ -613,16 +569,14 @@ app.prepare().then(() => {
           if (room.size === 0) callRooms.delete(callId);
         }
       }
-      if (socket.data.userId) {
-        const userId = socket.data.userId;
-        const hidden = !!socket.data.hidden;
-        setTimeout(() => markUserOffline(userId, hidden), OFFLINE_GRACE_MS);
-      }
+      removePresenceSocket(socket);
       process.stdout.write(`[info] socket disconnected ${socket.id}\n`);
     });
   });
 
   httpServer.listen(port, hostname, () => {
     process.stdout.write(`[info] Ready on http://${hostname}:${port} (Next.js + Socket.IO, dev=${dev})\n`);
+    scheduleDailyUpdateDigest();
+    scheduleAutoPostCheck();
   });
 });

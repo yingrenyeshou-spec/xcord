@@ -1,24 +1,17 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getServerSession } from "next-auth";
+import { randomBytes, createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 
-// クッキー名は auth.ts の cookies.sessionToken.name と揃える(本番は __Secure- 接頭辞)
-const COOKIE_NAME = `${process.env.NODE_ENV === "production" ? "__Secure-" : ""}next-auth.session-token`;
-
-// ログイン中のユーザーが「今のセッション」をこの端末にキャッシュして、
-// 後でパスワード無しで同じアカウントに戻れるようにするためのトークン取得API。
-export async function GET() {
+export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return NextResponse.json({ error: "未認証" }, { status: 401 });
-  }
-  const token = (await cookies()).get(COOKIE_NAME)?.value;
-  if (!token) {
-    return NextResponse.json({ error: "セッションが見つかりません" }, { status: 401 });
-  }
-  return NextResponse.json({
-    token,
-    username: (session.user as any).name || null,
-  });
+  const userId = session?.user?.id;
+  if (!userId) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const raw = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(raw).digest("hex");
+  const deviceId = req.headers.get("x-xcord-device-id")?.slice(0, 120) || null;
+  await prisma.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + 14 * 86400000) } });
+  await prisma.accountSwitchToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } }).catch(() => {});
+  return NextResponse.json({ switchToken: raw, username: (session.user as any).name || null });
 }

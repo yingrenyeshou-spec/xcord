@@ -13,8 +13,12 @@ const { PrismaClient } = require("@prisma/client");
 
 const prisma = new PrismaClient();
 const POLL_MS = Math.max(2000, Number(process.env.B2_BACKUP_POLL_MS || 5000));
-const SNAPSHOT_MS = Math.max(60000, Number(process.env.B2_BACKUP_SNAPSHOT_MS || 24 * 60 * 60 * 1000));
+const SNAPSHOT_MS = Math.max(60000, Number(process.env.B2_BACKUP_SNAPSHOT_MS || 10 * 60 * 1000));
 const BATCH_SIZE = Math.max(1, Math.min(1000, Number(process.env.B2_BACKUP_BATCH_SIZE || 250)));
+// DB側のBackupEventは「外部B2へ未送信の一時キュー」として使う。
+// B2への保存に成功したイベントを長期間DBに残す必要はないので、自動削除する。
+const EVENT_RETENTION_MS = Math.max(10 * 60 * 1000, Number(process.env.B2_BACKUP_EVENT_RETENTION_MS || 60 * 60 * 1000));
+const CLEANUP_INTERVAL_MS = Math.max(60 * 1000, Number(process.env.B2_BACKUP_CLEANUP_MS || 10 * 60 * 1000));
 const PREFIX = (process.env.B2_BACKUP_PREFIX || "xcord").replace(/^\/+|\/+$/g, "");
 const BUCKET = process.env.B2_BUCKET_NAME;
 const ACCESS_KEY = process.env.B2_KEY_ID;
@@ -23,6 +27,7 @@ const ENDPOINT = (process.env.B2_ENDPOINT || "").replace(/\/+$/, "");
 
 let running = false;
 let lastSnapshotAt = 0;
+let lastCleanupAt = 0;
 
 function enabled() {
   return !!(BUCKET && ACCESS_KEY && SECRET_KEY && ENDPOINT);
@@ -112,6 +117,17 @@ async function uploadPendingEvents() {
     data: { uploadedAt: new Date(), uploadKey: key },
   });
   return events.length;
+}
+
+async function cleanupUploadedEvents(force = false) {
+  if (!force && Date.now() - lastCleanupAt < CLEANUP_INTERVAL_MS) return 0;
+  const cutoff = new Date(Date.now() - EVENT_RETENTION_MS);
+  const result = await prisma.backupEvent.deleteMany({
+    where: { uploadedAt: { not: null, lt: cutoff } },
+  });
+  lastCleanupAt = Date.now();
+  if (result.count) console.log(`[backup] cleaned ${result.count} uploaded change events from local queue`);
+  return result.count;
 }
 
 async function ensureBackupInfrastructure() {
@@ -224,6 +240,7 @@ async function loop() {
 
     const uploaded = await uploadPendingEvents();
     if (uploaded) console.log(`[backup] uploaded ${uploaded} database change events to B2`);
+    await cleanupUploadedEvents();
 
     if (Date.now() - lastSnapshotAt >= SNAPSHOT_MS) {
       try {

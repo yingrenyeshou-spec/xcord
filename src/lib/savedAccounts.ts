@@ -10,8 +10,8 @@ export type SavedAccount = {
   accentColor?: string | null;
   uiMode?: string | null;
   lastUsedAt: string;
-  // 旧セッションの署名済みトークン。期限切れならサーバー側で弾く。
-  sessionToken?: string;
+  // アカウント切替専用の短命なopaque token。NextAuth本体のsession tokenは保存しない。
+  switchToken?: string;
 };
 
 const STORAGE_KEY = "xcord:saved-accounts";
@@ -23,7 +23,21 @@ export function readSavedAccounts(): SavedAccount[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
+    // 旧バージョンがlocalStorageへ保存した本物のsessionTokenを即時破棄し、
+    // アカウント切替用のswitchTokenだけを残す。
+    let changed = false;
+    const sanitized = parsed.map((item) => {
+      if (item && typeof item === "object" && "sessionToken" in item) {
+        const { sessionToken: _discarded, ...safe } = item as Record<string, unknown>;
+        changed = true;
+        return safe;
+      }
+      return item;
+    });
+    if (changed) {
+      try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized.slice(0, 12))); } catch {}
+    }
+    return sanitized
       .filter((item) => item && typeof item.username === "string")
       .map((item) => ({
         username: String(item.username),
@@ -37,7 +51,7 @@ export function readSavedAccounts(): SavedAccount[] {
         accentColor: typeof item.accentColor === "string" ? item.accentColor : "",
         uiMode: typeof item.uiMode === "string" ? item.uiMode : "",
         lastUsedAt: typeof item.lastUsedAt === "string" ? item.lastUsedAt : new Date(0).toISOString(),
-        sessionToken: typeof item.sessionToken === "string" ? item.sessionToken : "",
+        switchToken: typeof item.switchToken === "string" ? item.switchToken : "",
       }))
       .sort((a, b) => +new Date(b.lastUsedAt) - +new Date(a.lastUsedAt));
   } catch {
@@ -65,7 +79,7 @@ export function saveAccount(account: Omit<SavedAccount, "lastUsedAt"> & { lastUs
     theme: account.theme ?? existing?.theme ?? "",
     accentColor: account.accentColor ?? existing?.accentColor ?? "",
     uiMode: account.uiMode ?? existing?.uiMode ?? "",
-    sessionToken: account.sessionToken ?? existing?.sessionToken ?? "",
+    switchToken: account.switchToken ?? existing?.switchToken ?? "",
     lastUsedAt: account.lastUsedAt || new Date().toISOString(),
   };
   const rest = readSavedAccounts().filter((item) => item.username !== trimmedUsername);
@@ -79,7 +93,7 @@ export function removeSavedAccount(username: string) {
 export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }) {
   try {
     const [tokenRes, meRes] = await Promise.all([
-      fetch("/api/account-switch/token", { cache: "no-store" }),
+      fetch("/api/account-switch/token", { cache: "no-store", headers: { "x-xcord-device-id": ensureDeviceId() } }),
       fetch("/api/me", { cache: "no-store" }),
     ]);
     const tokenData = tokenRes.ok ? await tokenRes.json() : null;
@@ -95,7 +109,7 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
       theme: me?.theme ?? null,
       accentColor: me?.accentColor ?? null,
       uiMode: me?.uiMode ?? null,
-      sessionToken: tokenData?.token || "",
+      switchToken: tokenData?.switchToken || "",
     });
   } catch {
     saveAccount(account);
@@ -104,14 +118,14 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
 
 export async function activateSavedAccount(username: string): Promise<{ ok: boolean; error?: string }> {
   const account = readSavedAccounts().find((a) => a.username === username);
-  if (!account?.sessionToken) {
+  if (!account?.switchToken) {
     return { ok: false, error: "この端末に保存されたログインがありません。パスワードを入力してください" };
   }
   try {
     const res = await fetch("/api/account-switch/activate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: account.sessionToken }),
+      body: JSON.stringify({ switchToken: account.switchToken, deviceId: ensureDeviceId() }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -126,11 +140,12 @@ export async function activateSavedAccount(username: string): Promise<{ ok: bool
         theme: account.theme,
         accentColor: account.accentColor,
         uiMode: account.uiMode,
-        sessionToken: "",
+        switchToken: "",
       });
       return { ok: false, error: data.error || "切り替えに失敗しました。パスワードを入力してください" };
     }
-    saveAccount({ ...account, lastUsedAt: new Date().toISOString() });
+    const data = await res.json().catch(() => ({}));
+    saveAccount({ ...account, switchToken: typeof data.switchToken === "string" ? data.switchToken : account.switchToken, lastUsedAt: new Date().toISOString() });
     return { ok: true };
   } catch {
     return { ok: false, error: "通信に失敗しました" };

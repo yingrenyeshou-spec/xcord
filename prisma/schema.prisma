@@ -91,6 +91,7 @@ model User {
   createdGroups    GroupConversation[]
 
   loginSessions  LoginSession[]
+  accountSwitchTokens AccountSwitchToken[]
   supportTickets SupportTicket[]
   pushSubscriptions PushSubscription[]
 
@@ -737,13 +738,27 @@ model GroupMessage {
 model LoginSession {
   id         String   @id @default(cuid())
   userId     String
-  deviceId   String?  @unique
+  deviceId   String?
   userAgent  String?
   createdAt  DateTime @default(now())
   lastSeenAt DateTime @default(now())
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@unique([userId, deviceId])
+}
+
+model AccountSwitchToken {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique
+  deviceId   String?
+  expiresAt  DateTime
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
 }
 
 // Web Push (PWA) 用の購読情報。ブラウザの pushManager.subscribe() が返す

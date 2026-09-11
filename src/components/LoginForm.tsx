@@ -113,7 +113,7 @@ export default function LoginForm() {
                   <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3 border border-app shadow-[0_14px_36px_rgba(0,0,0,.18)]">
                     <button
                       type="button"
-                      onClick={() => (account.sessionToken ? quickSwitch(account.username) : setUsername(account.username))}
+                      onClick={() => (account.switchToken ? quickSwitch(account.username) : setUsername(account.username))}
                       disabled={isSwitching}
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
@@ -124,7 +124,7 @@ export default function LoginForm() {
                         <div className="font-medium truncate">{account.displayName || account.username}</div>
                         <div className="text-xs text-muted truncate">
                           @{account.username}
-                          {account.sessionToken ? (
+                          {account.switchToken ? (
                             <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップでログイン"}</span>
                           ) : (
                             <span className="ml-1.5">・パスワードが必要</span>

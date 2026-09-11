@@ -118,7 +118,6 @@ export default function PostCard({
       setRpCount((c: number) => c + (prev ? 1 : -1));
       return;
     }
-    getSocket().emit("post:repost", { postId: post.id, reposted: !prev });
     // 通知は /api/posts/[id]/repost 側(サーバー)で保存 + プッシュ済み。
     // 以前はここでも emit しており、二重に通知が届くことがあった。
   };
@@ -167,7 +166,6 @@ export default function PostCard({
       });
       if (!res.ok) throw new Error("failed");
       const data = await res.json();
-      getSocket().emit("post:reaction", { postId: post.id, emoji: "❤️", reacted: data.reacted });
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch {
       setReactions((prev) => {
@@ -195,7 +193,6 @@ export default function PostCard({
     if (!confirm("この投稿を削除しますか?")) return;
     const res = await fetch(`/api/posts/${post.id}`, { method: "DELETE" });
     if (res.ok) {
-      getSocket().emit("post:delete", { postId: post.id });
       onDelete?.();
     }
   };
