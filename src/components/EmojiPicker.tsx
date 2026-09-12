@@ -182,7 +182,7 @@ const CATEGORIES: Category[] = [
 
 const ALL_EMOJIS: EmojiEntry[] = CATEGORIES.flatMap((c) => c.emojis);
 
-export default function EmojiPicker({ onSelect }: { onSelect: (emoji: string) => void }) {
+export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (emoji: string) => void; align?: "left" | "right" }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<string>("recent");
   const [query, setQuery] = useState("");
@@ -240,7 +240,7 @@ export default function EmojiPicker({ onSelect }: { onSelect: (emoji: string) =>
   const currentCategory = CATEGORIES.find((c) => c.id === tab);
 
   return (
-    <div className="relative inline-block" ref={ref}>
+    <div className="relative inline-flex" ref={ref}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -253,7 +253,7 @@ export default function EmojiPicker({ onSelect }: { onSelect: (emoji: string) =>
 
       {open && (
         <div
-          className="modal-panel absolute bottom-full mb-2 left-0 bg-secondary border border-app rounded-lg shadow-2xl z-50 w-[340px] max-w-[92vw] flex flex-col overflow-hidden"
+          className={`modal-panel absolute bottom-[calc(100%+8px)] ${align === "right" ? "right-0" : "left-0"} bg-secondary border border-app rounded-xl shadow-2xl z-[80] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden`}
           style={{ maxHeight: 420 }}
         >
           {/* 検索バー */}

@@ -4344,3 +4344,246 @@ html[data-ui-mode="hybrid"] .chat-composer {
   .profile-inner { width: calc(100% - 20px); }
   .message-actions-bar { top: -8px; right: 4px; }
 }
+
+/* =========================================================
+   XCORD DISCORD UI PASS v3 — 2026-09-12
+   「会話が主役」を最優先。狭いカード感をやめ、画面全体を使う。
+   ========================================================= */
+html[data-ui-mode="discord"], html[data-ui-mode="hybrid"] {
+  --discord-surface: #1e1f22;
+  --discord-surface-2: #2b2d31;
+  --discord-surface-3: #313338;
+  --discord-text: #dbdee1;
+  --discord-muted: #949ba4;
+}
+
+/* 画面全体の横はみ出しを根本から止める。スクロールはメッセージ欄だけ。 */
+html[data-ui-mode="discord"] .app-shell,
+html[data-ui-mode="hybrid"] .app-shell,
+html[data-ui-mode="discord"] .app-main,
+html[data-ui-mode="hybrid"] .app-main,
+html[data-ui-mode="discord"] .app-main > *,
+html[data-ui-mode="hybrid"] .app-main > * {
+  min-width: 0;
+  max-width: 100vw;
+}
+
+html[data-ui-mode="discord"] .chat-message-scroll,
+html[data-ui-mode="hybrid"] .chat-message-scroll,
+html[data-ui-mode="discord"] .discord-chat-scroll,
+html[data-ui-mode="hybrid"] .discord-chat-scroll {
+  min-width: 0;
+  overflow-x: hidden !important;
+  overscroll-behavior-x: none;
+}
+
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row,
+html[data-ui-mode="discord"] .message-row > *,
+html[data-ui-mode="hybrid"] .message-row > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+html[data-ui-mode="discord"] .message-content,
+html[data-ui-mode="hybrid"] .message-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-actions-bar {
+  right: 12px;
+  top: -10px;
+}
+
+/* メッセージはカードではなく「Discordの会話面」。ホバーもかなり薄く。 */
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 16px;
+  padding-right: 16px;
+  border-radius: 0;
+}
+html[data-ui-mode="discord"] .message-row:hover,
+html[data-ui-mode="hybrid"] .message-row:hover {
+  background: rgba(255,255,255,.035);
+}
+html[data-ui-mode="discord"] .message-row.grouped,
+html[data-ui-mode="hybrid"] .message-row.grouped {
+  padding-top: 1px;
+}
+
+/* サーバー左サイドバーを本家らしく「静かに」。 */
+html[data-ui-mode="discord"] .channel-sidebar,
+html[data-ui-mode="hybrid"] .channel-sidebar {
+  background: #2b2d31;
+}
+html[data-ui-mode="discord"] .channel-sidebar-header,
+html[data-ui-mode="hybrid"] .channel-sidebar-header {
+  min-height: 52px;
+  padding: 0 14px;
+}
+html[data-ui-mode="discord"] .channel-row,
+html[data-ui-mode="hybrid"] .channel-row {
+  min-height: 34px;
+  margin: 1px 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-radius: 6px;
+  color: #b5bac1;
+}
+html[data-ui-mode="discord"] .channel-row:hover,
+html[data-ui-mode="hybrid"] .channel-row:hover {
+  background: rgba(255,255,255,.06);
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .channel-row.is-active,
+html[data-ui-mode="hybrid"] .channel-row.is-active {
+  background: rgba(255,255,255,.10);
+  color: #f2f3f5;
+  box-shadow: none;
+}
+html[data-ui-mode="discord"] .channel-category-heading,
+html[data-ui-mode="hybrid"] .channel-category-heading {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  color: #949ba4;
+}
+
+/* ヘッダーは48px固定。アイコンの密度も本家寄り。 */
+html[data-ui-mode="discord"] .channel-header-safe,
+html[data-ui-mode="hybrid"] .channel-header-safe {
+  min-height: 48px;
+  height: 48px;
+  padding: 0 14px;
+  background: #313338;
+  border-bottom-color: rgba(0,0,0,.35);
+}
+
+/* Composer: 横いっぱい、上下に余計な余白を作らない。 */
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  margin: 0 16px 16px;
+  border-radius: 8px;
+  background: #383a40;
+  box-shadow: none;
+}
+html[data-ui-mode="discord"] .chat-composer-row,
+html[data-ui-mode="hybrid"] .chat-composer-row {
+  min-height: 52px;
+}
+html[data-ui-mode="discord"] .chat-composer-send,
+html[data-ui-mode="hybrid"] .chat-composer-send {
+  width: 36px;
+  height: 36px;
+}
+
+/* 設定: 文字量が増えても広いデスクトップを積極的に使う。 */
+html[data-ui-mode="discord"] .settings-page-shell,
+html[data-ui-mode="hybrid"] .settings-page-shell {
+  grid-template-columns: 286px minmax(0, 1fr);
+}
+.settings-page-main-inner {
+  width: min(1400px, calc(100% - 96px)) !important;
+  max-width: none !important;
+  padding: 44px 0 88px;
+}
+.settings-page-main-inner > .card,
+.settings-page-main-inner > .space-y-4,
+.settings-page-main-inner > .rounded-2xl {
+  width: 100%;
+  max-width: none !important;
+}
+.settings-page-title-row {
+  margin-bottom: 28px;
+}
+.settings-page-sidebar {
+  padding: 30px 16px 28px;
+}
+.settings-page-sidebar-title {
+  font-size: 13px;
+  padding-left: 10px;
+}
+.settings-page-sidebar .settings-tab {
+  min-height: 42px;
+  font-size: 14px;
+  padding: 0 12px;
+}
+
+/* SNSの@は装飾要素と入力値を完全に分離。 */
+.social-handle-field {
+  position: relative;
+}
+.social-handle-prefix {
+  position: absolute;
+  z-index: 2;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+}
+.social-handle-input {
+  width: 100% !important;
+  padding-left: 42px !important;
+  padding-right: 14px !important;
+  position: relative;
+  z-index: 1;
+}
+
+/* プロフィールページも「左右の余白だけ残し、中央固定しすぎない」。 */
+.profile-inner {
+  width: min(1500px, calc(100% - 64px)) !important;
+  max-width: none !important;
+}
+.profile-shell .profile-banner {
+  height: clamp(210px, 22vw, 320px);
+}
+.profile-header-row {
+  min-height: 104px;
+}
+
+/* Emoji picker: メッセージ操作バーの右端を基準に出す。 */
+.message-action-emoji-picker .modal-panel {
+  right: 0 !important;
+  left: auto !important;
+  bottom: calc(100% + 8px) !important;
+  transform-origin: bottom right;
+}
+
+/* Reaction detailsも中央寄せで画面を押し広げない。 */
+.reaction-detail-popover {
+  max-width: min(280px, calc(100vw - 24px));
+}
+
+/* reduced motionにも対応。 */
+@media (prefers-reduced-motion: reduce) {
+  .settings-page-main-inner,
+  .profile-shell,
+  .message-actions-bar,
+  .modal-panel { animation: none !important; transition: none !important; }
+}
+
+@media (max-width: 900px) {
+  .settings-page-main-inner {
+    width: calc(100% - 32px) !important;
+    padding-top: 28px;
+  }
+  .profile-inner {
+    width: calc(100% - 24px) !important;
+  }
+}
+
+@media (max-width: 767px) {
+  .message-row { padding-left: 10px !important; padding-right: 10px !important; }
+  .chat-composer { margin-left: 8px !important; margin-right: 8px !important; }
+  .settings-page-main-inner { width: calc(100% - 20px) !important; }
+  .profile-shell .profile-banner { height: 170px; min-height: 150px; }
+  .profile-inner { width: calc(100% - 16px) !important; }
+}

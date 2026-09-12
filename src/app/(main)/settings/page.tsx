@@ -168,7 +168,11 @@ export default function SettingsPage() {
     document.documentElement.className = nextTheme;
     document.documentElement.style.setProperty("--accent", nextAccent);
     document.documentElement.style.setProperty("--accent-soft", /^#[0-9a-fA-F]{6}$/.test(nextAccent) ? `${nextAccent}22` : nextAccent);
-    localStorage.setItem("theme", nextTheme);
+    try {
+      sessionStorage.setItem("xcord:preview:theme", nextTheme);
+      sessionStorage.setItem("xcord:preview:accent", nextAccent);
+    } catch {}
+    window.dispatchEvent(new Event("xcord:appearance-preview"));
   };
 
   const changeTheme = (nextTheme: string) => {
@@ -189,6 +193,10 @@ export default function SettingsPage() {
       body: JSON.stringify({ theme, accentColor }),
     });
     if (res.ok) {
+      try {
+        sessionStorage.removeItem("xcord:preview:theme");
+        sessionStorage.removeItem("xcord:preview:accent");
+      } catch {}
       setMsg("外観を保存しました");
       mutate();
     } else {
@@ -454,11 +462,11 @@ export default function SettingsPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="text-sm text-muted">X ユーザー名</label>
-                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input social-handle-input" value={xHandle} onChange={(e) => setXHandle(normalizeSocialHandle(e.target.value))} placeholder="example" /></div>
+                <div className="relative mt-1 social-handle-field"><span className="social-handle-prefix" aria-hidden>@</span><input className="input social-handle-input" value={normalizeSocialHandle(xHandle)} onChange={(e) => setXHandle(normalizeSocialHandle(e.target.value))} placeholder="example" autoComplete="off" spellCheck={false} /></div>
               </div>
               <div>
                 <label className="text-sm text-muted">Instagram ユーザー名</label>
-                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input social-handle-input" value={instagramHandle} onChange={(e) => setInstagramHandle(normalizeSocialHandle(e.target.value))} placeholder="example" /></div>
+                <div className="relative mt-1 social-handle-field"><span className="social-handle-prefix" aria-hidden>@</span><input className="input social-handle-input" value={normalizeSocialHandle(instagramHandle)} onChange={(e) => setInstagramHandle(normalizeSocialHandle(e.target.value))} placeholder="example" autoComplete="off" spellCheck={false} /></div>
               </div>
             </div>
           </div>
@@ -681,7 +689,15 @@ export default function SettingsPage() {
 }
 
 function normalizeSocialHandle(value?: string | null) {
-  return String(value || "").trim().replace(/^@+/, "").replace(/\s/g, "").slice(0, 50);
+  return String(value || "")
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|instagram\.com)\//i, "")
+    .replace(/^@+/, "")
+    .replace(/\s/g, "")
+    .replace(/[?#].*$/, "")
+    .replace(/\/$/, "")
+    .slice(0, 50);
 }
 
 function TabBtn({ active, children, onClick }: any) {

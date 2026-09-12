@@ -1460,8 +1460,11 @@ function TextChannelPanel({
           <ChevronLeft size={22} />
         </button>
         <Hash size={18} className="text-muted shrink-0" />
-        <div className="font-bold truncate min-w-0 flex-1 text-[15px]">{channelName}</div>
-        <div className="ml-auto flex items-center gap-3 shrink-0">
+        <div className="min-w-0 flex-1 flex items-center gap-2">
+          <div className="font-bold truncate text-[15px]">{channelName}</div>
+          <span className="hidden lg:inline text-xs text-muted truncate">ここで自由に会話しましょう</span>
+        </div>
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
           <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="ピン留めされたメッセージ">
             <Pin size={18} />
           </button>
@@ -1560,7 +1563,7 @@ function TextChannelPanel({
               {!isEditing && !m.isSystem && (
                 <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
                   <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
-                    <EmojiPicker onSelect={(emoji) => react(m.id, emoji)} />
+                    <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
                   </span>
                   <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
                   {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={16} /></button>}
@@ -1645,7 +1648,7 @@ function TextChannelPanel({
             mobileEnterCreatesNewLine
             submitOnEnter
           />
-          <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
+          <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="絵文字" aria-label="絵文字">
             <Smile size={20} />
           </button>
                     <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
@@ -2182,7 +2185,7 @@ function VoiceChatSidebar({
               {!isEditing && !m.isSystem && (
                 <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
                   <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
-                    <EmojiPicker onSelect={(emoji) => react(m.id, emoji)} />
+                    <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
                   </span>
                   <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={14} /></button>
                   {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={14} /></button>}
@@ -2262,7 +2265,7 @@ function VoiceChatSidebar({
             allowSpecialMentions
             mobileEnterCreatesNewLine
           />
-          <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="サーバー絵文字" aria-label="サーバー絵文字">
+          <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="絵文字" aria-label="絵文字">
             <Smile size={18} />
           </button>
                     <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={14} /></button>
