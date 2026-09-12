@@ -88,10 +88,9 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
             <span className="server-rail-pill" />
             <Link href={`/servers/${s.id}`}
               className={`relative w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base
-                ${isActive ? "accent-bg text-white rounded-2xl"
-                  : hasUnread
-                    ? "bg-white/95 text-secondary hover:accent-bg hover:text-white hover:rounded-2xl"
-                    : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"}`}
+                ${isActive
+                  ? "accent-bg text-white rounded-2xl"
+                  : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"}`}
               title={s.name}>
               {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
               {mentionCount > 0 && (

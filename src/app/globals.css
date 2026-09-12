@@ -4587,3 +4587,575 @@ html[data-ui-mode="hybrid"] .settings-page-shell {
   .profile-shell .profile-banner { height: 170px; min-height: 150px; }
   .profile-inner { width: calc(100% - 16px) !important; }
 }
+
+
+/* =========================================================
+   XCORD V4 — conversation-first interaction corrections
+   ========================================================= */
+html[data-ui-mode="discord"], html[data-ui-mode="hybrid"] {
+  --msg-toolbar-safe: 0px;
+}
+
+html[data-ui-mode="discord"] .chat-message-scroll,
+html[data-ui-mode="hybrid"] .chat-message-scroll {
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scroll-behavior: smooth;
+}
+
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row {
+  width: 100%;
+  padding-left: 18px;
+  padding-right: 18px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  border-radius: 0;
+  align-items: flex-start;
+}
+
+html[data-ui-mode="discord"] .message-row:not(.grouped):not(.is-compact),
+html[data-ui-mode="hybrid"] .message-row:not(.grouped):not(.is-compact) {
+  padding-top: 10px;
+  padding-bottom: 3px;
+}
+
+html[data-ui-mode="discord"] .message-row.grouped,
+html[data-ui-mode="hybrid"] .message-row.grouped {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+html[data-ui-mode="discord"] .message-content,
+html[data-ui-mode="hybrid"] .message-content {
+  position: relative;
+  display: block;
+  width: min(100%, 980px);
+  max-width: 980px;
+  padding-right: 0;
+  overflow-wrap: anywhere;
+}
+
+html[data-ui-mode="discord"] .message-row > .flex-1.min-w-0,
+html[data-ui-mode="hybrid"] .message-row > .flex-1.min-w-0 {
+  min-width: 0;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-actions-bar {
+  top: -18px;
+  right: 6px;
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px) scale(.98);
+  transform-origin: bottom right;
+  transition: opacity 100ms ease, transform 100ms ease;
+  border-radius: 7px;
+  padding: 3px;
+  background: #111214;
+  border: 1px solid rgba(0,0,0,.28);
+  box-shadow: 0 8px 22px rgba(0,0,0,.3);
+}
+
+html[data-ui-mode="discord"] .message-row:hover .message-actions-bar,
+html[data-ui-mode="discord"] .message-row:focus-within .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-row:hover .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-row:focus-within .message-actions-bar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  display: inline-flex;
+}
+
+html[data-ui-mode="discord"] .message-action-btn,
+html[data-ui-mode="hybrid"] .message-action-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+}
+
+html[data-ui-mode="discord"] .message-action-btn:hover,
+html[data-ui-mode="hybrid"] .message-action-btn:hover {
+  background: rgba(255,255,255,.085);
+}
+
+html[data-ui-mode="discord"] .message-actions-divider,
+html[data-ui-mode="hybrid"] .message-actions-divider { height: 18px; }
+
+html[data-ui-mode="discord"] .message-row:hover,
+html[data-ui-mode="hybrid"] .message-row:hover {
+  background: rgba(4,4,5,.18);
+}
+
+html[data-ui-mode="discord"] .message-row.is-reply-highlight,
+html[data-ui-mode="hybrid"] .message-row.is-reply-highlight {
+  background: rgba(250, 211, 58, .07);
+  box-shadow: inset 2px 0 0 rgba(250, 211, 58, .9);
+}
+
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  margin: 4px 16px 18px;
+  border-radius: 8px;
+}
+
+html[data-ui-mode="discord"] .typing-strip,
+html[data-ui-mode="hybrid"] .typing-strip {
+  padding-left: 18px;
+}
+
+/* プロフィール/設定は「中央の小箱」ではなく、画面を作業領域として使う */
+html[data-ui-mode="discord"] .profile-inner,
+html[data-ui-mode="hybrid"] .profile-inner {
+  width: min(1680px, calc(100% - 48px)) !important;
+}
+
+html[data-ui-mode="discord"] .settings-page-main-inner,
+html[data-ui-mode="hybrid"] .settings-page-main-inner {
+  width: min(1520px, calc(100% - 72px)) !important;
+}
+
+@media (min-width: 1100px) {
+  html[data-ui-mode="discord"] .message-content,
+  html[data-ui-mode="hybrid"] .message-content {
+    width: min(100%, 1100px);
+    max-width: 1100px;
+  }
+}
+
+@media (max-width: 767px) {
+  html[data-ui-mode="discord"] .message-row,
+  html[data-ui-mode="hybrid"] .message-row {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  html[data-ui-mode="discord"] .message-actions-bar,
+  html[data-ui-mode="hybrid"] .message-actions-bar {
+    top: -8px;
+    right: 0;
+  }
+}
+
+
+/* =========================================================
+   V4.1 hardening: no toolbar drift / no accidental mobile toggle
+   ========================================================= */
+html[data-ui-mode="discord"] .message-row,
+html[data-ui-mode="hybrid"] .message-row {
+  overflow: visible;
+}
+
+html[data-ui-mode="discord"] .message-row > .flex-1,
+html[data-ui-mode="hybrid"] .message-row > .flex-1 {
+  overflow: visible;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar,
+html[data-ui-mode="hybrid"] .message-actions-bar {
+  z-index: 30;
+}
+
+html[data-ui-mode="discord"] .message-actions-bar .modal-panel,
+html[data-ui-mode="hybrid"] .message-actions-bar .modal-panel {
+  z-index: 60;
+}
+
+/* メッセージ本文・添付はコンテンツ幅の中で自然に止める */
+html[data-ui-mode="discord"] .message-content + .attachment-grid,
+html[data-ui-mode="hybrid"] .message-content + .attachment-grid {
+  max-width: min(100%, 560px);
+}
+
+/* 設定ページは「余白のある中央カード」ではなくOSの設定画面のように使う */
+html[data-ui-mode="discord"] .settings-page-main,
+html[data-ui-mode="hybrid"] .settings-page-main {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+html[data-ui-mode="discord"] .settings-page-sidebar,
+html[data-ui-mode="hybrid"] .settings-page-sidebar {
+  min-height: 0;
+}
+
+/* プロフィールのバナーとコンテンツは別レイヤーとして扱う */
+html[data-ui-mode="discord"] .profile-banner,
+html[data-ui-mode="hybrid"] .profile-banner {
+  width: 100%;
+}
+html[data-ui-mode="discord"] .profile-inner,
+html[data-ui-mode="hybrid"] .profile-inner {
+  position: relative;
+}
+
+@media (hover: hover) {
+  html[data-ui-mode="discord"] .message-row,
+  html[data-ui-mode="hybrid"] .message-row { cursor: default; }
+}
+
+
+/* ========================================================================
+   XCORD DISCORD-FIRST REBUILD V5
+   Goal: conversation-first UI, not a collection of Discord-looking cards.
+   These overrides intentionally remove gradients/pills/shadows from the
+   server chat path and make the 3-column desktop layout the primary canvas.
+   ======================================================================== */
+html[data-ui-mode="discord"] .app-shell {
+  background: #1e1f22;
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] body {
+  background: #1e1f22;
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .server-rail {
+  width: 72px !important;
+  min-width: 72px !important;
+  flex: 0 0 72px !important;
+  background: #1e1f22 !important;
+  border-right: 1px solid rgba(255,255,255,.035);
+  padding-top: 12px;
+}
+html[data-ui-mode="discord"] .server-rail-item > a {
+  width: 48px;
+  height: 48px;
+  background: #313338;
+  color: #dbdee1;
+  box-shadow: none;
+  border-radius: 16px;
+}
+html[data-ui-mode="discord"] .server-rail-item > a:hover {
+  background: #5865f2;
+  border-radius: 16px;
+}
+html[data-ui-mode="discord"] .server-rail-item.is-active > a {
+  background: #5865f2;
+  border-radius: 16px;
+}
+html[data-ui-mode="discord"] .server-rail-item.is-unread > a {
+  background: #313338;
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .server-rail-item.is-unread > a:hover {
+  background: #5865f2;
+  color: #fff;
+}
+html[data-ui-mode="discord"] .server-rail-item.is-unread .server-rail-pill {
+  height: 8px;
+  width: 4px;
+  background: #fff;
+  opacity: 1;
+}
+html[data-ui-mode="discord"] .server-rail-item.is-active .server-rail-pill {
+  height: 40px;
+}
+
+html[data-ui-mode="discord"] .channel-sidebar {
+  width: 240px !important;
+  min-width: 240px !important;
+  flex: 0 0 240px !important;
+  background: #2b2d31 !important;
+  padding: 8px 8px 0;
+}
+html[data-ui-mode="discord"] .channel-sidebar-header {
+  min-height: 48px;
+  margin: -8px -8px 4px;
+  padding: 0 12px;
+  background: #2b2d31 !important;
+  box-shadow: 0 1px 0 rgba(0,0,0,.24);
+  border-bottom-color: rgba(0,0,0,.2);
+}
+html[data-ui-mode="discord"] .channel-sidebar-header.has-banner {
+  min-height: 72px;
+  padding-bottom: 8px;
+}
+html[data-ui-mode="discord"] .channel-row {
+  min-height: 34px;
+  border-radius: 4px;
+  padding: 0 8px;
+  color: #949ba4;
+  font-size: 15px;
+  font-weight: 500;
+}
+html[data-ui-mode="discord"] .channel-row:hover {
+  background: rgba(255,255,255,.055);
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .channel-row.is-active {
+  background: rgba(255,255,255,.10);
+  color: #f2f3f5;
+  font-weight: 600;
+}
+html[data-ui-mode="discord"] .channel-category {
+  color: #969da6;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .02em;
+}
+
+/* Conversation canvas */
+html[data-ui-mode="discord"] .channel-header-safe {
+  min-height: 48px;
+  height: 48px;
+  padding: 0 16px;
+  background: #313338;
+  border-bottom: 1px solid rgba(0,0,0,.25);
+  box-shadow: none;
+}
+html[data-ui-mode="discord"] .channel-header-safe .font-bold {
+  font-size: 16px;
+  font-weight: 700;
+}
+html[data-ui-mode="discord"] .channel-header-safe .text-muted {
+  color: #949ba4;
+}
+html[data-ui-mode="discord"] section.flex-1.min-w-0.flex.flex-col.overflow-hidden.bg-primary {
+  background: #313338 !important;
+}
+html[data-ui-mode="discord"] .chat-message-scroll {
+  background: #313338;
+  padding: 8px 0 18px;
+  overscroll-behavior: contain;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+html[data-ui-mode="discord"] .chat-message-scroll > * {
+  max-width: 100%;
+}
+
+/* Native Discord-like message density */
+html[data-ui-mode="discord"] .message-row {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  gap: 16px;
+  padding: 2px 16px;
+  margin: 0 !important;
+  min-height: 24px;
+  border-radius: 0;
+  align-items: flex-start;
+  color: #dbdee1;
+}
+html[data-ui-mode="discord"] .message-row:not(.grouped) {
+  padding-top: 8px;
+  padding-bottom: 2px;
+}
+html[data-ui-mode="discord"] .message-row.grouped {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+html[data-ui-mode="discord"] .message-row:hover,
+html[data-ui-mode="discord"] .message-row.actions-tapped {
+  background: rgba(4,4,5,.07);
+}
+html[data-ui-mode="discord"] .message-row > .flex-1 {
+  min-width: 0;
+}
+html[data-ui-mode="discord"] .message-row .message-content {
+  max-width: min(100%, 1100px);
+  padding-right: 8px !important;
+  font-size: 15px;
+  line-height: 22px;
+  color: #dbdee1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+html[data-ui-mode="discord"] .message-row .message-content a {
+  overflow-wrap: anywhere;
+}
+html[data-ui-mode="discord"] .message-row .message-content img {
+  max-width: 100%;
+}
+html[data-ui-mode="discord"] .message-row .text-xs {
+  font-size: 12px;
+}
+html[data-ui-mode="discord"] .message-row .font-medium {
+  color: #f2f3f5;
+  font-weight: 650;
+}
+html[data-ui-mode="discord"] .message-row .message-timestamp-hover {
+  color: #949ba4;
+}
+
+/* Never show the old extra reaction affordance below every message. */
+html[data-ui-mode="discord"] .message-row .reaction-bar-add,
+html[data-ui-mode="discord"] .message-row .quick-emoji-bar,
+html[data-ui-mode="discord"] .message-row .reaction-bar .reaction-add {
+  display: none !important;
+}
+
+/* Message hover controls: one compact toolbar, anchored to the row, never a separate bottom panel. */
+html[data-ui-mode="discord"] .message-actions-bar {
+  position: absolute !important;
+  top: -14px !important;
+  right: 16px !important;
+  z-index: 20;
+  display: none;
+  align-items: center;
+  gap: 1px;
+  padding: 3px;
+  background: #2b2d31;
+  border: 1px solid #1f2023;
+  border-radius: 8px;
+  box-shadow: 0 8px 18px rgba(0,0,0,.28);
+}
+html[data-ui-mode="discord"] .message-row:hover .message-actions-bar,
+html[data-ui-mode="discord"] .message-row:focus-within .message-actions-bar,
+html[data-ui-mode="discord"] .message-row.actions-tapped .message-actions-bar {
+  display: inline-flex;
+}
+html[data-ui-mode="discord"] .message-action-btn,
+html[data-ui-mode="discord"] .message-action-emoji-picker > button {
+  width: 32px;
+  height: 32px;
+  border-radius: 5px;
+  color: #b5bac1;
+}
+html[data-ui-mode="discord"] .message-action-btn:hover,
+html[data-ui-mode="discord"] .message-action-emoji-picker > button:hover {
+  color: #f2f3f5;
+  background: #383a40;
+}
+
+/* Composer = part of the canvas, not a floating grey card. */
+html[data-ui-mode="discord"] .typing-strip:not(:has(.typing-strip-pill)) {
+  height: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+html[data-ui-mode="discord"] .typing-strip {
+  padding: 0 16px;
+  background: #313338;
+}
+html[data-ui-mode="discord"] .chat-composer {
+  margin: 8px 16px 24px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+html[data-ui-mode="discord"] .chat-composer-row {
+  min-height: 44px;
+  padding: 0 8px;
+  background: #383a40;
+  border-radius: 8px;
+  border: 1px solid rgba(0,0,0,.16);
+}
+html[data-ui-mode="discord"] .chat-composer .chat-composer-input,
+html[data-ui-mode="discord"] .chat-composer textarea.chat-composer-input {
+  min-height: 44px;
+  padding: 11px 8px;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  color: #dbdee1;
+  font-size: 15px;
+}
+html[data-ui-mode="discord"] .chat-composer .chat-composer-input::placeholder {
+  color: #949ba4;
+}
+html[data-ui-mode="discord"] .chat-composer-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+}
+html[data-ui-mode="discord"] .chat-composer-send {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 7px !important;
+  background: #5865f2;
+  box-shadow: none;
+}
+
+/* Attachments and reactions should look like message content, not cards. */
+html[data-ui-mode="discord"] .message-row .attachment-grid,
+html[data-ui-mode="discord"] .message-row .reaction-bar {
+  margin-top: 4px;
+}
+html[data-ui-mode="discord"] .message-row .reaction-bar {
+  gap: 4px;
+}
+html[data-ui-mode="discord"] .discord-reaction-chip {
+  min-height: 22px;
+  padding: 2px 7px;
+  border-radius: 8px;
+  background: #2b2d31;
+  border-color: #1f2023;
+}
+
+/* Server member panel / secondary surfaces */
+html[data-ui-mode="discord"] .member-panel {
+  width: 240px !important;
+  min-width: 240px !important;
+  background: #2b2d31 !important;
+  border-left-color: rgba(0,0,0,.2) !important;
+}
+html[data-ui-mode="discord"] .member-row {
+  border-radius: 4px;
+}
+
+/* Settings is a workspace, not a centered modal. */
+html[data-ui-mode="discord"] .settings-page-shell {
+  position: fixed !important;
+  inset: 0 !important;
+  grid-template-columns: 270px minmax(0, 1fr) !important;
+  background: #313338 !important;
+  z-index: 200 !important;
+}
+html[data-ui-mode="discord"] .settings-page-sidebar {
+  background: #2b2d31 !important;
+  padding: 24px 14px 28px !important;
+}
+html[data-ui-mode="discord"] .settings-page-main {
+  background: #313338;
+}
+html[data-ui-mode="discord"] .settings-page-main-inner {
+  width: min(1320px, calc(100% - 80px)) !important;
+  max-width: none !important;
+  padding: 40px 0 72px !important;
+}
+html[data-ui-mode="discord"] .settings-page-main-inner > .card,
+html[data-ui-mode="discord"] .settings-page-main-inner > .rounded-2xl,
+html[data-ui-mode="discord"] .settings-page-main-inner > .rounded-3xl {
+  max-width: none !important;
+  width: 100% !important;
+  border-radius: 8px !important;
+  background: #2b2d31 !important;
+  border: 1px solid rgba(255,255,255,.045) !important;
+  box-shadow: none !important;
+}
+
+/* Profile workspace: full canvas, clean header, no oversized card framing. */
+html[data-ui-mode="discord"] .profile-inner {
+  width: min(1500px, calc(100% - 48px)) !important;
+  max-width: none !important;
+}
+html[data-ui-mode="discord"] .profile-shell {
+  background: #313338 !important;
+  border: 1px solid rgba(255,255,255,.05);
+  border-radius: 8px;
+  overflow: hidden;
+}
+html[data-ui-mode="discord"] .profile-shell .profile-banner {
+  height: clamp(180px, 20vw, 280px);
+}
+
+/* Kill decorative gradient cards/buttons in the Discord workspace. */
+html[data-ui-mode="discord"] .card {
+  box-shadow: none !important;
+  background: #2b2d31;
+  border-color: rgba(255,255,255,.05);
+}
+html[data-ui-mode="discord"] .btn {
+  background: #5865f2 !important;
+  box-shadow: none !important;
+  border-radius: 4px !important;
+}
+html[data-ui-mode="discord"] .btn-ghost {
+  border-radius: 4px !important;
+}

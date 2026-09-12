@@ -302,40 +302,33 @@ export async function buildAiChannelExtraContext(params: {
   });
 
   const fullAnalyze = shouldFullAnalyze(current.content);
-  const participantLines = unique(history.reverse().map((m) => `${m.user.displayName} (@${m.user.username}) uid=${m.userId}`));
-  const relatedUserIds = unique([
-    current.userId,
-    current.replyTo?.userId,
-    ...((await prisma.user.findMany({
-      where: {
-        username: {
-          in: extractMentions(current.content, { specialMentionsEnabled: true }).slice(0, MAX_PROFILE_LOOKUPS),
-        },
-      },
-      select: { id: true },
-    })).map((u) => u.id)),
-  ].filter(Boolean) as string[]).slice(0, MAX_PROFILE_LOOKUPS);
+  const asksExternalContext = /(検索|ニュース|トレンド|画像|写真|動画|音声|URL|リンク|プロフィール|どんな人|解析|調べて)/i.test(current.content);
 
+  // 通常の会話では「他人のプロフィール・参加者一覧・サイト全体トレンド」を注入しない。
+  // これらがあるとAIがユーザーの一言ではなく、周囲の人の投稿へ話題を横滑りさせやすい。
+  const profileIds = fullAnalyze ? [current.userId, current.replyTo?.userId].filter(Boolean) as string[] : [];
   const [profileBlocks, urlBlocks, imageBlocks, trendingBlock] = await Promise.all([
-    Promise.all(relatedUserIds.map((id) => buildUserProfileSummary(id, fullAnalyze))).then((items) => items.filter(Boolean) as string[]),
-    Promise.all(extractUrls(`${current.content}\n${current.replyTo?.content || ""}`).slice(0, MAX_URLS).map(fetchUrlContext)),
-    Promise.all(unique([...(current.images || []), ...((current.replyTo?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeMediaUrl)),
-    // 「話題は?」等の明示的な言い方をされた時だけでなく、AI自身が必要と判断した時・雑談の流れで
-    // 触れたくなった時にいつでも参照できるよう、キーワードに関係なく毎回軽量に取得しておく。
-    safeAiCall("channelTrendingSummary", () => toolXcordTrending({ userId: params.requesterUserId, isAdmin: false })),
+    Promise.all(unique(profileIds).map((id) => buildUserProfileSummary(id, true))).then((items) => items.filter(Boolean) as string[]),
+    asksExternalContext ? Promise.all(extractUrls(`${current.content}\n${current.replyTo?.content || ""}`).slice(0, MAX_URLS).map(fetchUrlContext)) : Promise.resolve([]),
+    asksExternalContext
+      ? Promise.all(unique([...(current.images || []), ...((current.replyTo?.images as string[]) || [])]).slice(0, MAX_IMAGE_DESCRIPTIONS).map(describeMediaUrl))
+      : Promise.resolve([]),
+    /(今何が話題|ニュース|トレンド)/i.test(current.content)
+      ? safeAiCall("channelTrendingSummary", () => toolXcordTrending({ userId: params.requesterUserId, isAdmin: false }))
+      : Promise.resolve(null),
   ]);
 
   return [
     `会話場所: ${current.channel.server.name} / #${current.channel.name}`,
-    `今回の呼び出し: ${current.user.displayName} (@${current.user.username}) uid=${current.user.id}`,
+    `今回の呼び出し対象: ${current.user.displayName} (@${current.user.username}) uid=${current.user.id}`,
+    `現在の投稿本文(最重要): ${truncate(current.content, 800) || "(本文なし)"}`,
     current.replyTo
-      ? `返信先:\n  投稿者: ${current.replyTo.user.displayName} (@${current.replyTo.user.username}) uid=${current.replyTo.user.id}\n  本文: ${truncate(current.replyTo.content, 220) || "(本文なし)"}`
+      ? `返信先(補助情報): ${current.replyTo.user.displayName} (@${current.replyTo.user.username}) uid=${current.replyTo.user.id}\n本文: ${truncate(current.replyTo.content, 300) || "(本文なし)"}`
       : "返信先: なし",
-    participantLines.length ? `参加者:\n- ${participantLines.join("\n- ")}` : "",
-    profileBlocks.length ? `関連プロフィール:\n${profileBlocks.join("\n")}` : "",
-    urlBlocks.filter(Boolean).length ? `関連URL抜粋:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
-    imageBlocks.filter(Boolean).length ? `関連画像/音声の読み取り:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
-    trendingBlock ? `サイト全体のトレンド(参考情報。聞かれた時・話の流れで自然な時だけ使う。無理に毎回触れない):\n${trendingBlock}` : "",
+    profileBlocks.length ? `プロフィール解析要求のための情報:\n${profileBlocks.join("\n")}` : "",
+    urlBlocks.filter(Boolean).length ? `要求されたURL情報:\n${urlBlocks.filter(Boolean).join("\n")}` : "",
+    imageBlocks.filter(Boolean).length ? `要求された画像/音声情報:\n${imageBlocks.filter(Boolean).join("\n")}` : "",
+    trendingBlock ? `要求されたトレンド情報:\n${trendingBlock}` : "",
   ].filter(Boolean).join("\n\n");
 }
 

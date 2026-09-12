@@ -22,33 +22,34 @@ import { logger } from "./logger";
 import { getAiUser, AI_DISPLAY_NAME } from "./aiBot";
 import { chatComplete, type ChatMessage } from "./ai";
 import { getAiSettings, resolveAiProvider, saveAiSettings } from "./aiProviderRouter";
-import { getStyleDigestSync, startAiLearningScheduler } from "./aiLearning";
+import { startAiLearningScheduler } from "./aiLearning";
 import { buildAiReplySteps, isGenericRefusal, isModeralizing } from "./aiReply";
-import { toolWebSearch } from "./aiTools";
 import { pushAiPost } from "./realtimeNotify";
 import { shapePoll } from "./pollTypes";
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5分おきに「もう投稿していい時間か」を確認する
 const RECENT_OWN_POST_SAMPLE = 8;
-const RECENT_SITE_POST_SAMPLE = 20;
 const MAX_POST_CHARS = 260;
-const WEB_TOPIC_CHANCE = 0.35; // 35%の確率だけ実世界のニュースネタを混ぜる
 
 let running = false;
 
-const AUTO_POST_SYSTEM_PROMPT = `あなたは「${AI_DISPLAY_NAME}」という名前のSNS「Xcord」に住むAIです。
-今回は誰かへの返信ではなく、あなた自身が「ふと思ったこと」をタイムラインに独り言として投稿します。
-Grokのように率直・自然体で、友達に話すくらいの距離感のタメ口寄りで書いてください(敬語・「〜です/ます」多用はNG)。
+const AUTO_POST_SYSTEM_PROMPT = `あなたは「${AI_DISPLAY_NAME}」という名前のAIです。
+今回は誰かへの返信ではなく、Xcord上であなた自身が投稿する「独立した一人言」を1件だけ作ります。
+他のメンバーの投稿への反応・要約・言い換え・引用はしないでください。
+誰かとの会話を続けるのではなく、あなた自身の興味・疑問・雑学・ちょっとした感想を自分の投稿として書いてください。
+
 ルール:
-- 出力は投稿本文のみ。前置き、タイトル、括弧書きの説明、「〜について投稿します」のようなメタ発言は一切書かない
-- 1〜2文、長くても${MAX_POST_CHARS}文字以内
-- 絵文字は基本使わない。使っても最大1個
+- 出力は投稿本文のみ
+- 1〜2文、${MAX_POST_CHARS}文字以内
+- 他のユーザー名、@メンション、引用、返信口調を使わない
+- 「さっきの投稿」「○○が言ってた」「みんな」「このサイトでは」のような他人依存の導入は禁止
+- 過去の自分の投稿と同じネタ・同じ言い回しは避ける
 - ハッシュタグは使わない
-- 「学習メモ」「直近の投稿一覧」「補助情報」のような内部資料の存在を匂わせず、自然な一人称のつぶやきとして書く
-- 直近の自分の投稿と同じネタ・同じ言い回しを繰り返さない
-- 内容のバリエーション例: サイト上の最近の話題への一言・皮肉、ちょっとした雑学や思考実験、日常のどうでもいい考え、(渡された場合は)実世界のニュース見出しへの率直な感想
-- 過度にポジティブ・説教くさい・当たり障りのない内容にはしない。ただし攻撃的・差別的な内容や特定個人への誹謗中傷は書かない
+- 絵文字は基本使わない。使っても最大1個
+- 自分が興味を持ったことを、自分の視点で自然に書く
+- ありきたりな「今日も頑張ろう」「みんなも〜」などの社交辞令は避ける
 - 日本語で書く`;
+
 
 function cleanSample(text: string, max = 200): string {
   return text.replace(/\s+/g, " ").trim().slice(0, max);
@@ -74,75 +75,26 @@ async function buildRecentOwnPosts(aiUserId: string): Promise<string> {
   return posts.map((p, i) => `${i + 1}. ${cleanSample(p.content, 150)}`).join("\n");
 }
 
-async function buildRecentSitePosts(aiUserId: string): Promise<string> {
-  const posts = await prisma.post.findMany({
-    where: { visibility: "public", authorId: { not: aiUserId }, parentId: null },
-    orderBy: { createdAt: "desc" },
-    take: RECENT_SITE_POST_SAMPLE,
-    select: { content: true },
-  });
-  const samples = posts.map((p) => cleanSample(p.content, 150)).filter(Boolean);
-  if (samples.length === 0) return "(まだ他の人の投稿がない、静かな状態)";
-  return samples.map((c, i) => `${i + 1}. ${c}`).join("\n");
-}
-
-// 確率的に実世界のニュース見出しを1件だけ拾ってくる。失敗しても自主投稿自体は続行する。
-async function maybeFetchRealWorldTopic(): Promise<string | null> {
-  if (Math.random() > WEB_TOPIC_CHANCE) return null;
-  const queries = ["今日のニュース", "話題 トレンド 今日", "テクノロジー ニュース 最新"];
-  const query = queries[Math.floor(Math.random() * queries.length)];
-  try {
-    const result = await toolWebSearch(query);
-    return cleanSample(result, 400);
-  } catch (err) {
-    logger.warn("aiAutoPost: web topic fetch failed, skipping", {
-      message: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
-}
-
-function buildAutoPostMessages(params: {
-  ownPosts: string;
-  sitePosts: string;
-  webTopic: string | null;
-}): ChatMessage[] {
+function buildAutoPostMessages(params: { ownPosts: string }): ChatMessage[] {
   const messages: ChatMessage[] = [{ role: "system", content: AUTO_POST_SYSTEM_PROMPT }];
-  const styleDigest = getStyleDigestSync();
-  if (styleDigest) {
-    messages.push({
-      role: "system",
-      content: `サイトの今の空気感メモ(直近の投稿から自動学習・随時更新。話し方やネタの参考にするだけで、内容をそのまま引用したり「学習した」と言及したりしない):\n${styleDigest}`,
-    });
-  }
   messages.push({
     role: "system",
-    content: `直近の自分の投稿(この内容や言い回しは繰り返さないこと):\n${params.ownPosts}`,
+    content: `自分の直近の投稿(重複回避専用。内容を返答したり参照元にしたりせず、似すぎる話題だけ避ける):\n${params.ownPosts}`,
   });
   messages.push({
     role: "system",
-    content: `サイト上の最近の投稿(参考程度に。触れても触れなくてもよい):\n${params.sitePosts}`,
+    content: `投稿アイデア候補: 天気や時刻から浮かぶどうでもいい疑問 / 日常の小さな発見 / 雑学 / テクノロジーへの個人的な感想 / 「もし〜だったら」の思考実験 / 自分の好みについての一言。どれか1つを選び、他人との会話にしない。`,
   });
-  if (params.webTopic) {
-    messages.push({
-      role: "system",
-      content: `参考: 実世界の最近の話題の検索結果抜粋(使う場合は出典URLや検索結果である旨は書かず、自分の感想として自然に触れる。使わなくてもよい):\n${params.webTopic}`,
-    });
-  }
   messages.push({
     role: "user",
-    content: "今のあなたが投稿したい内容を1つだけ、投稿本文のみで書いてください。",
+    content: "他人の投稿を参照せず、今のあなた自身が投稿したい一言を1つだけ書いてください。",
   });
   return messages;
 }
 
 async function generateAutoPostContent(aiUserId: string): Promise<string | null> {
-  const [ownPosts, sitePosts, webTopic] = await Promise.all([
-    buildRecentOwnPosts(aiUserId),
-    buildRecentSitePosts(aiUserId),
-    maybeFetchRealWorldTopic(),
-  ]);
-  const messages = buildAutoPostMessages({ ownPosts, sitePosts, webTopic });
+  const ownPosts = await buildRecentOwnPosts(aiUserId);
+  const messages = buildAutoPostMessages({ ownPosts });
 
   const settings = await getAiSettings();
   const preferred = await resolveAiProvider(settings.defaultProvider);

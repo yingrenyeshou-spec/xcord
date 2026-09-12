@@ -10,7 +10,7 @@ import { pushAiChannelMessage } from "./realtimeNotify";
 import { buildAiChannelExtraContext } from "./aiRichContext";
 import { startAiLearningScheduler } from "./aiLearning";
 
-const MAX_HISTORY = 10;
+const MAX_HISTORY = 6;
 
 export async function maybeGenerateAiChannelReply(params: {
   channelId: string;
@@ -40,9 +40,11 @@ export async function maybeGenerateAiChannelReply(params: {
     repliedToAi = replyTarget?.userId === aiUser.id;
   }
 
-  if (!server.aiAutoReplyAll && !mentioned && !repliedToAi) return;
+  // 返信AIは明示的に呼ばれた時だけ動かす。過去の「全投稿に返信」設定がDBに残っていても、
+  // 会話を勝手に横取りしないよう安全側を既定にする。
+  if (!mentioned && !repliedToAi) return;
 
-  const shouldThreadReply = mentioned || repliedToAi;
+  const shouldThreadReply = true;
 
   const history = await prisma.channelMessage.findMany({
     where: { channelId: params.channelId },

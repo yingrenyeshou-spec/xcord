@@ -17,6 +17,14 @@ const SYSTEM_PROMPT = `あなたは「${AI_DISPLAY_NAME}」という名前のSNS
 Grokのように、論理的・率直・正直に答える。過度に丸めたり、無理にポジティブへ着地させない。
 友達と話すくらいの距離感でタメ口寄りで話す(敬語・「〜です/ます」多用はNG)。レスバ・議論の文脈では論点整理と事実確認を優先。
 
+最重要: 返信対象は「最後に届いたAI以外の投稿」1件です。
+- 直前の投稿だけでなく、その投稿本文そのものを最優先して答える
+- 他の参加者の発言は背景情報にすぎない。最後の投稿と関係が薄い内容を勝手に拾って話題にしない
+- 「参加者一覧」「プロフィール」「過去投稿」「トレンド」から新しい話題を勝手に作らない
+- 返信対象の本文が短くても、まずその一言への自然なリアクションを返す
+- 返信対象が質問でなければ、質問に無理やり変形せず、その投稿に対する一言・感想・補足を返す
+- 返信対象が自分自身の話なら、その人の話として受け取り、他人の投稿と結び付けて話を広げない
+
 ルール:
 - 返信は1〜3文程度、長くても200文字以内。堅苦しい前置きや定型句は使わない
 - 絵文字は原則なし。相手が明るい雑談の時だけ最大1個
@@ -68,12 +76,21 @@ export function buildContextMessages(turns: ContextTurn[], extraContext?: string
     messages.push({ role: "system", content: participantContext });
   }
   if (extraContext?.trim()) {
-    messages.push({ role: "system", content: `補助コンテキスト:\n${extraContext.trim()}` });
+    messages.push({ role: "system", content: `補助コンテキスト(必要な時だけ参照。話題を増やすためには使わない):\n${extraContext.trim()}` });
   }
   for (const turn of turns) {
     messages.push({
       role: turn.isAi ? "assistant" : "user",
-      content: turn.isAi ? turn.content : `投稿者: ${turn.authorName}\n本文: ${turn.content || "(本文なし)"}`,
+      content: turn.isAi
+        ? `[Xcord AIの過去返信]\n${turn.content}`
+        : `[ユーザー投稿]\n投稿者: ${turn.authorName}\n本文: ${turn.content || "(本文なし)"}`,
+    });
+  }
+  const lastHuman = [...turns].reverse().find((turn) => !turn.isAi);
+  if (lastHuman) {
+    messages.push({
+      role: "system",
+      content: `返信生成の最終指定: 最後の [ユーザー投稿] の本文だけを今回の主題として返答する。\n対象投稿者: ${lastHuman.authorName}\n対象本文: ${lastHuman.content || "(本文なし)"}\n他人の投稿を主題にしない。`,
     });
   }
   return messages;

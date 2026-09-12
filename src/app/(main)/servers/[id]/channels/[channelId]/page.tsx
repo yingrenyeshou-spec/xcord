@@ -1507,7 +1507,11 @@ function TextChannelPanel({
               data-message-id={m.id}
               className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
-              onClick={() => setActiveActionsId((prev) => (prev === m.id ? null : m.id))}
+              onClick={() => {
+                if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) {
+                  setActiveActionsId((prev) => (prev === m.id ? null : m.id));
+                }
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
@@ -1557,22 +1561,22 @@ function TextChannelPanel({
                     <MentionText content={m.content} allowSpecialMentions />
                   </div>
                 )}
-                <AttachmentGrid urls={m.images} maxSize={220} />
+                <AttachmentGrid urls={m.images} maxSize={360} />
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
+                {!isEditing && !m.isSystem && (
+                  <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
+                    <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
+                      <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
+                    </span>
+                    <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
+                    {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={16} /></button>}
+                    {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
+                    {(isMine || canManageMessages) && <span className="message-actions-divider" aria-hidden />}
+                    {(isMine || canManageMessages) && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="message-action-btn is-danger" title="削除(Shift+クリックで確認なしで削除)" aria-label="削除"><Trash2 size={16} /></button>}
+                    <button onClick={(e) => { e.stopPropagation(); setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m }); }} className="message-action-btn" title="その他" aria-label="その他の操作"><MoreVertical size={16} /></button>
+                  </div>
+                )}
               </div>
-              {!isEditing && !m.isSystem && (
-                <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
-                  <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
-                    <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
-                  </span>
-                  <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
-                  {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={16} /></button>}
-                  {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
-                  {((isMine || canManageMessages) || isMine) && <span className="message-actions-divider" aria-hidden />}
-                  {(isMine || canManageMessages) && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="message-action-btn is-danger" title="削除(Shift+クリックで確認なしで削除)" aria-label="削除"><Trash2 size={16} /></button>}
-                  <button onClick={(e) => { e.stopPropagation(); setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m }); }} className="message-action-btn" title="その他" aria-label="その他の操作"><MoreVertical size={16} /></button>
-                </div>
-              )}
             </div>
             </Fragment>
           );
@@ -2129,7 +2133,11 @@ function VoiceChatSidebar({
               data-message-id={m.id}
               className={`message-row flex gap-2 px-2 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
-              onClick={() => setActiveActionsId((prev) => (prev === m.id ? null : m.id))}
+              onClick={() => {
+                if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) {
+                  setActiveActionsId((prev) => (prev === m.id ? null : m.id));
+                }
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
@@ -2179,21 +2187,21 @@ function VoiceChatSidebar({
                     <MentionText content={m.content} allowSpecialMentions />
                   </div>
                 )}
-                <AttachmentGrid urls={m.images} maxSize={180} />
+                <AttachmentGrid urls={m.images} maxSize={280} />
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
+                {!isEditing && !m.isSystem && (
+                  <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
+                    <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
+                      <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
+                    </span>
+                    <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={14} /></button>
+                    {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={14} /></button>}
+                    {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={14} /></button>}
+                    {(isMine || canManageMessages) && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="message-action-btn is-danger" title="削除(Shift+クリックで確認なしで削除)" aria-label="削除"><Trash2 size={14} /></button>}
+                    <button onClick={(e) => { e.stopPropagation(); setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m }); }} className="message-action-btn" title="その他" aria-label="その他の操作"><MoreVertical size={14} /></button>
+                  </div>
+                )}
               </div>
-              {!isEditing && !m.isSystem && (
-                <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
-                  <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
-                    <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
-                  </span>
-                  <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={14} /></button>
-                  {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={14} /></button>}
-                  {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={14} /></button>}
-                  {(isMine || canManageMessages) && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="message-action-btn is-danger" title="削除(Shift+クリックで確認なしで削除)" aria-label="削除"><Trash2 size={14} /></button>}
-                  <button onClick={(e) => { e.stopPropagation(); setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m }); }} className="message-action-btn" title="その他" aria-label="その他の操作"><MoreVertical size={14} /></button>
-                </div>
-              )}
             </div>
           );
         })}

@@ -141,13 +141,19 @@ function scheduleAutoPostCheck() {
 }
 
 app.prepare().then(() => {
+  // Renderでは自動でRENDER_EXTERNAL_URLが提供されるため、手動で
+  // NEXTAUTH_URLを設定し忘れても同一オリジンのAuth/Socket.IOが壊れないようにする。
+  if (!process.env.NEXTAUTH_URL && process.env.RENDER_EXTERNAL_URL) {
+    process.env.NEXTAUTH_URL = String(process.env.RENDER_EXTERNAL_URL).replace(/\/$/, "");
+  }
+
   const httpServer = createServer((req, res) => {
     const parsedUrl = parse(req.url, true);
     handle(req, res, parsedUrl);
   });
 
   const allowedOrigins = [
-    process.env.NEXTAUTH_URL,
+    process.env.NEXTAUTH_URL || process.env.RENDER_EXTERNAL_URL,
     ...(process.env.CORS_ALLOWED_ORIGINS || "").split(","),
   ]
     .filter((origin) => typeof origin === "string" && origin.length > 0)
