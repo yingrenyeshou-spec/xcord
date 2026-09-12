@@ -293,7 +293,13 @@ app.prepare().then(() => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
     // 認証済みソケットは接続直後から本人のuser roomへ参加し、
     // サーバー一覧変更通知をjoin:user前でも受信できるようにする。
-    if (isSocketTokenValid(socket) && socket.data.userId) socket.join(`user:${socket.data.userId}`);
+    // presenceもここで先に登録する。Reactの子コンポーネントが
+    // presence:subscribeを親のRealtimeConnectorより先に送る場合があり、
+    // join:user待ちだと自分を含むオンライン一覧が一時的に0になる。
+    if (isSocketTokenValid(socket) && socket.data.userId) {
+      socket.join(`user:${socket.data.userId}`);
+      registerPresenceSocket(socket, socket.data.userId, false, "online");
+    }
 
     socket.on("join:user", (payload) => {
       if (!isSocketTokenValid(socket) || !socket.data.userId) return;
@@ -302,7 +308,10 @@ app.prepare().then(() => {
       const status = typeof payload?.status === "string" ? payload.status : "online";
       socket.join(`user:${userId}`);
       if (!socket.data.initialJoin) registerPresenceSocket(socket, userId, hidden, status);
-      else setSocketVisibility(socket, hidden);
+      else {
+        setSocketVisibility(socket, hidden);
+        setUserStatus(userId, status);
+      }
     });
 
     socket.on("presence:visibility", ({ hidden }) => {
