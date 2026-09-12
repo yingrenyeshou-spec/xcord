@@ -75,8 +75,8 @@ export default function SettingsPage() {
       setBio(me.bio || "");
       setAvatarUrl(me.avatarUrl || "");
       setBannerUrl(me.bannerUrl || "");
-      setXHandle(me.xHandle || "");
-      setInstagramHandle(me.instagramHandle || "");
+      setXHandle(normalizeSocialHandle(me.xHandle));
+      setInstagramHandle(normalizeSocialHandle(me.instagramHandle));
       setUsername(me.username || "");
       setTheme(me.theme || "dark");
       setAccentColor(me.accentColor || "#5865F2");
@@ -103,7 +103,7 @@ export default function SettingsPage() {
   }, [me]);
 
   const saveProfile = async () => {
-    const payload: any = { displayName, bio, avatarUrl, bannerUrl, xHandle, instagramHandle, customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
+    const payload: any = { displayName, bio, avatarUrl, bannerUrl, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
     if (username.trim() && username.trim() !== me?.username) {
       payload.username = username.trim();
       payload.currentPassword = currentPassword;
@@ -305,23 +305,40 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full">
-      <h1 className="text-2xl font-black tracking-tight mb-6">設定</h1>
-      <div className="flex gap-2 border-b border-app mb-6 flex-wrap">
-        <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
-        <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
-        <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
-        <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
-        <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
-        <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
-        <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>ログイン中の端末</TabBtn>
-        <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
-        <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
-      </div>
+    <div className="settings-page-shell">
+      <aside className="settings-page-sidebar">
+        <div className="settings-page-sidebar-title">ユーザー設定</div>
+        <div className="settings-page-sidebar-group">
+          <div className="settings-page-sidebar-label">アカウント</div>
+          <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
+          <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
+          <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
+          <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
+        </div>
+        <div className="settings-page-sidebar-group">
+          <div className="settings-page-sidebar-label">アプリ設定</div>
+          <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
+          <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
+          <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>端末</TabBtn>
+          <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
+          <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
+        </div>
+      </aside>
+      <section className="settings-page-main">
+        <div className="settings-page-main-inner">
+          <div className="settings-page-title-row">
+            <div>
+              <div className="settings-page-kicker">Xcord</div>
+              <h1 className="text-2xl md:text-3xl font-black tracking-tight">設定</h1>
+            </div>
+            <Link href="/home" className="settings-back-btn" aria-label="設定を閉じる">
+              <span>ESC</span>
+              <span>×</span>
+            </Link>
+          </div>
+          {msg && <div className="settings-toast mb-4">{msg}</div>}
 
-      {msg && <div className="mb-4 p-2 rounded bg-green-500/20 text-green-400 text-sm">{msg}</div>}
-
-      {tab === "profile" && (
+          {tab === "profile" && (
         <div className="card space-y-4">
           <div className="overflow-hidden rounded-3xl border border-app bg-tertiary/40">
             <div className="h-36 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: bannerUrl ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
@@ -437,11 +454,11 @@ export default function SettingsPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="text-sm text-muted">X ユーザー名</label>
-                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input pl-7" value={xHandle} onChange={(e) => setXHandle(e.target.value.replace(/^@+/, "").replace(/\s/g, "").slice(0, 50))} placeholder="example" /></div>
+                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input social-handle-input" value={xHandle} onChange={(e) => setXHandle(normalizeSocialHandle(e.target.value))} placeholder="example" /></div>
               </div>
               <div>
                 <label className="text-sm text-muted">Instagram ユーザー名</label>
-                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input pl-7" value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value.replace(/^@+/, "").replace(/\s/g, "").slice(0, 50))} placeholder="example" /></div>
+                <div className="relative mt-1"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted">@</span><input className="input social-handle-input" value={instagramHandle} onChange={(e) => setInstagramHandle(normalizeSocialHandle(e.target.value))} placeholder="example" /></div>
               </div>
             </div>
           </div>
@@ -656,9 +673,15 @@ export default function SettingsPage() {
             </div>
           </div>
         </div>
-      )}
+          )}
+        </div>
+      </section>
     </div>
   );
+}
+
+function normalizeSocialHandle(value?: string | null) {
+  return String(value || "").trim().replace(/^@+/, "").replace(/\s/g, "").slice(0, 50);
 }
 
 function TabBtn({ active, children, onClick }: any) {

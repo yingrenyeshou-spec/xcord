@@ -179,7 +179,7 @@ export default function ProfilePage() {
   return (
     <div ref={scrollRef} className="profile-shell flex-1 overflow-y-auto">
       <div className="profile-banner h-48 bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" style={{ backgroundImage: user.bannerUrl ? `url(${user.bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
-      <div className="px-4 md:px-5">
+      <div className="profile-inner px-4 md:px-5">
         <div className="profile-header-row flex items-end justify-between -mt-14 gap-4 flex-wrap">
           <div className="flex items-end gap-4">
             <div className="relative w-24 h-24 md:w-32 md:h-32 shrink-0">

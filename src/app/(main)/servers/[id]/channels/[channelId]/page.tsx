@@ -1555,13 +1555,13 @@ function TextChannelPanel({
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={220} />
-                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton addButtonHoverOnly />
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
               </div>
               {!isEditing && !m.isSystem && (
                 <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
-                  <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクションを追加" aria-label="リアクションを追加">
-                    <Smile size={16} />
-                  </button>
+                  <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
+                    <EmojiPicker onSelect={(emoji) => react(m.id, emoji)} />
+                  </span>
                   <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
                   {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={16} /></button>}
                   {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
@@ -2177,13 +2177,13 @@ function VoiceChatSidebar({
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={180} />
-                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton addButtonHoverOnly />
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
               </div>
               {!isEditing && !m.isSystem && (
                 <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作">
-                  <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクションを追加" aria-label="リアクションを追加">
-                    <Smile size={14} />
-                  </button>
+                  <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
+                    <EmojiPicker onSelect={(emoji) => react(m.id, emoji)} />
+                  </span>
                   <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={14} /></button>
                   {(isMine || canManageMessages) && <button onClick={() => togglePin(m)} className="message-action-btn" title={m.pinned ? "ピン留めを外す" : "ピン留め"} aria-label={m.pinned ? "ピン留めを外す" : "ピン留め"}><Pin size={14} /></button>}
                   {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={14} /></button>}

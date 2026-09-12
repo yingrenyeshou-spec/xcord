@@ -4096,3 +4096,251 @@ button,a{-webkit-tap-highlight-color:transparent}
 @media (prefers-reduced-motion: reduce) {
   .message-row.is-reply-highlight { transition: none; }
 }
+
+
+/* =========================================================
+   XCORD DISCORD-STYLE UI PASS — 2026-09-12
+   会話を主役にする: 画面占有率、余白、ホバー操作、設定UIを統一。
+   ========================================================= */
+html[data-ui-mode="discord"], html[data-ui-mode="hybrid"] {
+  --discord-blurple: #5865f2;
+  --discord-bg-1: #1e1f22;
+  --discord-bg-2: #2b2d31;
+  --discord-bg-3: #313338;
+  --discord-hover: rgba(255,255,255,.055);
+}
+
+/* プロフィール: バナーは全幅、本文だけ読みやすい最大幅にする */
+.profile-shell {
+  max-width: none !important;
+  width: 100%;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  background: var(--bg-primary);
+}
+.profile-shell .profile-banner {
+  height: clamp(190px, 24vw, 300px);
+  min-height: 180px;
+}
+.profile-inner {
+  width: min(1180px, calc(100% - 32px));
+  margin: 0 auto;
+  padding-bottom: 48px;
+}
+.profile-header-row {
+  min-height: 92px;
+}
+.profile-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: color-mix(in srgb, var(--bg-primary) 94%, transparent);
+  backdrop-filter: blur(14px);
+}
+
+/* 設定: Discordのような全画面ワークスペース */
+.settings-page-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+.settings-page-sidebar {
+  background: #2b2d31;
+  border-right: 1px solid rgba(255,255,255,.055);
+  padding: 28px 14px 24px;
+  overflow-y: auto;
+}
+.settings-page-sidebar-title {
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: rgba(255,255,255,.55);
+  padding: 4px 10px 12px;
+}
+.settings-page-sidebar-group { margin-bottom: 18px; }
+.settings-page-sidebar-label {
+  padding: 8px 10px 5px;
+  color: rgba(255,255,255,.42);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.settings-page-sidebar .settings-tab {
+  width: 100%;
+  min-height: 40px;
+  border: 0 !important;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 10px;
+  margin: 2px 0;
+  text-align: left;
+  color: rgba(255,255,255,.62);
+  font-size: 14px;
+  font-weight: 600;
+}
+.settings-page-sidebar .settings-tab:hover {
+  background: rgba(255,255,255,.06);
+  color: #fff;
+}
+.settings-page-sidebar .settings-tab.is-active {
+  background: rgba(255,255,255,.09);
+  color: #fff;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.settings-page-main {
+  min-width: 0;
+  overflow-y: auto;
+}
+.settings-page-main-inner {
+  width: min(1180px, calc(100% - 72px));
+  margin: 0 auto;
+  padding: 36px 0 72px;
+}
+.settings-page-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 22px;
+}
+.settings-page-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+.settings-back-btn {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  border: 2px solid rgba(255,255,255,.32);
+  border-radius: 50%;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  text-decoration: none;
+}
+.settings-back-btn span:first-child { font-size: 8px; font-weight: 800; margin-top: -1px; }
+.settings-back-btn span:last-child { font-size: 23px; line-height: 19px; }
+.settings-back-btn:hover { color: var(--text-primary); border-color: var(--text-primary); }
+.settings-mobile-tabs { display: none; }
+.settings-page-main-inner > .card,
+.settings-page-main-inner > .rounded-2xl,
+.settings-page-main-inner > .rounded-3xl {
+  max-width: 920px;
+}
+.settings-toast {
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text-primary);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.social-handle-input {
+  width: 100%;
+  padding-left: 2.5rem !important;
+}
+
+/* 会話: Discord同様「メッセージ本文 + 右上ツールバー」だけを見せる */
+.message-row {
+  position: relative;
+  padding: 2px 8px 2px 4px;
+  border-radius: 4px;
+  transition: background-color .1s ease;
+}
+html[data-ui-mode="discord"] .message-row:hover,
+html[data-ui-mode="hybrid"] .message-row:hover {
+  background: rgba(255,255,255,.035);
+}
+.message-actions-bar {
+  position: absolute !important;
+  right: 8px;
+  top: -14px;
+  z-index: 16;
+  border: 1px solid rgba(0,0,0,.22);
+  background: #2b2d31;
+  box-shadow: 0 3px 12px rgba(0,0,0,.28);
+  border-radius: 8px;
+  padding: 3px;
+  display: none;
+}
+.message-row:hover .message-actions-bar,
+.message-row:focus-within .message-actions-bar,
+.message-row.actions-tapped .message-actions-bar { display: inline-flex; }
+.message-action-btn,
+.message-action-emoji-picker > button {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #b5bac1;
+}
+.message-action-btn:hover,
+.message-action-emoji-picker > button:hover {
+  color: #fff;
+  background: rgba(255,255,255,.08);
+}
+.message-action-emoji-picker {
+  display: inline-flex;
+  position: relative;
+}
+.message-action-emoji-picker .relative.inline-block > button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+/* ReactionBarの「メッセージ下に常設する追加絵文字」導線は無効化。
+   追加操作は右上ツールバーだけに集約する。 */
+.message-row .reaction-bar-add,
+.message-row .quick-emoji-bar { display: none !important; }
+
+/* 入力欄: 純正Unicode絵文字ピッカーを右側に置き、余計な常設バーを表示しない */
+html[data-ui-mode="discord"] .chat-composer,
+html[data-ui-mode="hybrid"] .chat-composer {
+  margin: 0 16px 14px;
+  border: 1px solid rgba(0,0,0,.16);
+}
+.quick-emoji-bar { display: none !important; }
+
+/* サーバー設定: ナビの幅・行高・余白を揃える */
+.server-settings-nav-btn { min-height: 38px; padding: 0 12px; }
+.server-settings-nav-btn + .server-settings-nav-btn { margin-top: 2px; }
+.server-settings-content {
+  width: min(920px, calc(100% - 48px));
+  max-width: none !important;
+  margin: 0 auto;
+}
+
+@media (max-width: 900px) {
+  .settings-page-shell { grid-template-columns: 1fr; }
+  .settings-page-sidebar { display: none; }
+  .settings-mobile-tabs { display: flex; }
+  .settings-page-main-inner { width: min(100% - 28px, 760px); padding-top: 22px; }
+  .profile-inner { width: min(100% - 20px, 780px); }
+}
+
+@media (max-width: 767px) {
+  .settings-page-shell { position: fixed; }
+  .settings-page-main-inner { width: calc(100% - 20px); padding-bottom: 36px; }
+  .settings-page-title-row { margin-bottom: 14px; }
+  .profile-shell .profile-banner { height: 165px; min-height: 150px; }
+  .profile-inner { width: calc(100% - 20px); }
+  .message-actions-bar { top: -8px; right: 4px; }
+}
