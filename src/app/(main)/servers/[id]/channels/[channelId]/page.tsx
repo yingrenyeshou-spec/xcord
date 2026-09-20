@@ -403,7 +403,7 @@ export default function ChannelPage() {
       ) : (
         <TextChannelPanel initialReadAt={readStates?.channels?.find((c: any) => c.channelId === channelId)?.lastReadAt || null} channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
-          onSeen={() => mutateReadStates()}
+          onSeen={() => mutateReadStates()} mutateReadStates={mutateReadStates}
           mutateServer={mutateServer}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
@@ -1099,7 +1099,7 @@ function formatTypingLabel(names: string[]): string {
 }
 
 function TextChannelPanel({
-  initialReadAt = null, channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateServer,
+  initialReadAt = null, channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateReadStates, mutateServer,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -1175,10 +1175,23 @@ function TextChannelPanel({
     if (hasMarkedReadRef.current || !channelId) return;
     hasMarkedReadRef.current = true;
     setChannelReadCommitted(true);
+    // クライアント側キャッシュを即時更新して未読バッジを消す(8秒ポーリング待ち不要)
+    mutateReadStates((prev: any) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        channels: (prev.channels || []).map((c: any) =>
+          c.channelId === channelId ? { ...c, count: 0 } : c
+        ),
+      };
+    }, { revalidate: false });
     fetch("/api/read-states", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ channelId }),
-    }).then(() => onSeen?.()).catch(() => { hasMarkedReadRef.current = false; });
+    }).then(() => {
+      onSeen?.();
+      mutateReadStates(); // サーバー確定値で再同期
+    }).catch(() => { hasMarkedReadRef.current = false; });
   };
 
   useEffect(() => {
@@ -1220,8 +1233,17 @@ function TextChannelPanel({
       setFreshMessageId(msg.id);
       const name = msg.user?.displayName;
       if (name) setTypingNames((prev) => prev.filter((n) => n !== name));
-      if (wasNearBottom) {
-        requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+      const isMyMessage = msg.user?.id === meId;
+      if (wasNearBottom || isMyMessage) {
+        // 自分のメッセージは常に最下部へスクロール
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+        });
+        // 自分のメッセージが届いたら未読カウントも消す
+        if (isMyMessage) {
+          hasMarkedReadRef.current = false;
+          markChannelRead();
+        }
       } else {
         setNewMessageCount((count) => count + 1);
       }
@@ -1374,9 +1396,15 @@ function TextChannelPanel({
       [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
       setText(""); setImages([]); setReplyTo(null);
       stopTyping();
+      // 送信後は既読リセット(送信前ガードをリセットし、次の既読更新を通す)
+      hasMarkedReadRef.current = false;
       markChannelRead();
       const { _notif, ...msg } = data;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
+      // 自分が送ったメッセージは必ず最下部へスクロール
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+      });
     } else if (res.status === 429) {
       alert(data.error);
     }
@@ -1482,7 +1510,7 @@ function TextChannelPanel({
           <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={16} /></button>
         </div>
       )}
-      <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 md:py-4 chat-message-scroll">
+      <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
         {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {!showSearch && list?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
         {!showSearch && !channelReadCommitted && initialReadAtRef.current && messages?.some((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime()) && !isNearBottom && (

@@ -225,7 +225,20 @@ app.prepare().then(() => {
     const userId = socket.data.userId; if (!userId) return;
     const sockets = presenceSockets.get(userId); if (!sockets) return;
     sockets.delete(socket.id); if (sockets.size === 0) presenceSockets.delete(userId);
-    setTimeout(() => { const current = presenceSockets.get(userId); if (!current || current.size === 0) emitPresence(userId); }, OFFLINE_GRACE_MS).unref?.();
+    // 切断したsocket.idを記録し、grace period後もそのIDが残っていない場合のみofflineにする。
+    // reconnect時に別のsocketがすでに登録されている場合はofflineにしない(race condition修正)。
+    const disconnectedId = socket.id;
+    setTimeout(() => {
+      const current = presenceSockets.get(userId);
+      // 新しいソケットがいれば何もしない、0なら確定でoffline
+      if (!current || current.size === 0) emitPresence(userId);
+      else if (current.has(disconnectedId)) {
+        // あり得ないはずだが念のため削除してoffline判定
+        current.delete(disconnectedId);
+        if (current.size === 0) { presenceSockets.delete(userId); emitPresence(userId); }
+      }
+      // 別のソケットがいる場合はonlineのままなので何もしない
+    }, OFFLINE_GRACE_MS).unref?.();
   }
 
   io.use(async (socket, next) => {
@@ -329,12 +342,22 @@ app.prepare().then(() => {
       const ids = Array.isArray(userIds) ? [...new Set(userIds.filter(Boolean))] : [];
       const visibleIds = ids.filter((id) => {
         const sockets = presenceSockets.get(id);
-        return !!sockets && Array.from(sockets.values()).some((state) => !state.hidden);
+        return !!sockets && sockets.size > 0 && Array.from(sockets.values()).some((state) => !state.hidden);
       });
       socket.emit("presence:snapshot", {
         userIds: visibleIds,
         statuses: Object.fromEntries(ids.map((id) => [id, getStatus(id)])),
       });
+      // 購読したユーザー自身がオンラインなら、自分を含む全員へpresence:updateを再送
+      // (タブ切り替え・再接続後の表示ズレを防ぐ)
+      const selfId = socket.data.userId;
+      if (selfId && ids.includes(selfId)) {
+        const selfSockets = presenceSockets.get(selfId);
+        if (selfSockets && selfSockets.size > 0) {
+          const selfOnline = Array.from(selfSockets.values()).some((s) => !s.hidden);
+          if (selfOnline) io.emit("presence:update", { userId: selfId, online: true, status: getStatus(selfId) });
+        }
+      }
     });
     socket.on("presence:unsubscribe", () => {});
 

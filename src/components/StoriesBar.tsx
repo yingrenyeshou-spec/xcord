@@ -32,7 +32,8 @@ export default function StoriesBar() {
   if (!meId) return null;
 
   return (
-    <div className="flex gap-3 overflow-x-auto px-4 py-3 border-b border-app scrollbar-thin">
+    <div className="overflow-hidden border-b border-app">
+    <div className="flex gap-3 overflow-x-auto px-4 py-3 scrollbar-thin">
       {/* 自分 */}
       <div
         className="flex flex-col items-center gap-1 shrink-0 w-16 cursor-pointer"
@@ -52,7 +53,7 @@ export default function StoriesBar() {
           </div>
           <button
             onClick={(e) => { e.stopPropagation(); setComposerOpen(true); }}
-            className="stories-add-button absolute -bottom-1 -right-1 z-20 accent-bg text-white rounded-full w-6 h-6 flex items-center justify-center border-2 border-app shadow-md"
+            className="stories-add-button absolute bottom-0 right-0 z-20 accent-bg text-white rounded-full w-5 h-5 flex items-center justify-center border-2 border-primary shadow-md"
             title="ストーリーを追加"
           >
             <Plus size={12} />
@@ -86,6 +87,7 @@ export default function StoriesBar() {
           onClose={() => { setViewerGroupIndex(null); mutate(); }}
         />
       )}
+    </div>
     </div>
   );
 }

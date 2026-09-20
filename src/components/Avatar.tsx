@@ -1,9 +1,8 @@
 "use client";
 
-// デコレーションごとのワンポイントアイコン(リング演出だと崩れて見えるため、
-// 控えめなグロー + 角に添えるバッジ演出に変更)
+// デコレーションごとのワンポイントアイコン(Discord Nitro風のリング+小バッジ演出)
 const DECORATION_ICON: Record<string, string> = {
-  aurora: "✨",
+  aurora: "✦",
   inferno: "🔥",
   bloom: "🌸",
   circuit: "⚡",
@@ -59,16 +58,24 @@ export default function Avatar({
     );
   }
 
-  const badgeSize = Math.max(13, Math.round(size * 0.34));
+  const badgeSize = Math.max(12, Math.round(size * 0.32));
+  // リングのサイズ = アバター + リング幅(3px×2) + 隙間(2px×2)
+  const ringSize = size + 10;
 
   return (
-    <div className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
+    <div className="relative inline-flex shrink-0 items-center justify-center"
+         style={{ width: ringSize, height: ringSize }}>
+      {/* 薄いグロー(低opacity・小さめ) */}
       <span aria-hidden className={`avatar-deco-glow avatar-deco-${decoration}`} />
+      {/* Discord Nitro風の薄いリング */}
+      <span aria-hidden className={`avatar-deco-ring avatar-deco-${decoration}`}
+            style={{ width: ringSize, height: ringSize }} />
       {core}
+      {/* 右下の小バッジ */}
       <span
         aria-hidden
         className={`avatar-deco-badge avatar-deco-${decoration}`}
-        style={{ width: badgeSize, height: badgeSize, fontSize: Math.round(badgeSize * 0.62) }}
+        style={{ width: badgeSize, height: badgeSize, fontSize: Math.round(badgeSize * 0.65) }}
       >
         {DECORATION_ICON[decoration]}
       </span>
