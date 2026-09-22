@@ -5,6 +5,7 @@ import { fetchPollinationsImage } from "@/lib/ai";
 import { getImageKit } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
+import { fetchTrustedImage } from "@/lib/safeRemoteImage";
 
 export const runtime = "nodejs";
 
@@ -22,18 +23,14 @@ const IMAGE_EDIT_MODELS = [
 function cleanDataUrl(value: string) {
   const m = value.match(/^data:([^;]+);base64,(.+)$/);
   if (!m) return null;
-  return { mimeType: m[1], base64: m[2] };
+  const mimeType = m[1].toLowerCase();
+  if (!["image/jpeg", "image/png", "image/gif", "image/webp"].includes(mimeType)) return null;
+  return { mimeType, base64: m[2] };
 }
 
 async function imageFromUrl(url: string): Promise<{ mimeType: string; base64: string }> {
-  const parsed = new URL(url);
-  if (parsed.protocol !== "https:") throw new Error("編集元画像のURLはHTTPSのみ利用できます");
-  const response = await fetch(parsed.toString(), { redirect: "follow" });
-  if (!response.ok) throw new Error(`編集元画像の取得に失敗しました (${response.status})`);
-  const mimeType = response.headers.get("content-type")?.split(";")[0] || "image/jpeg";
-  if (!mimeType.startsWith("image/")) throw new Error("編集元URLが画像ではありません");
-  const bytes = Buffer.from(await response.arrayBuffer());
-  return { mimeType, base64: bytes.toString("base64") };
+  const source = await fetchTrustedImage(url);
+  return { mimeType: source.mimeType, base64: source.buffer.toString("base64") };
 }
 
 function extractOutputImage(data: any): { data: string; mimeType: string } | null {

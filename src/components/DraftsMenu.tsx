@@ -21,8 +21,10 @@ export type DraftRecord = {
 
 export default function DraftsMenu({
   onRestore,
+  compact = false,
 }: {
   onRestore: (d: DraftRecord) => void;
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [drafts, setDrafts] = useState<DraftRecord[]>([]);

@@ -1,15 +1,24 @@
 # Renderのブループリント: このファイルをリポジトリに置いたまま
 # Render Dashboard → New → Blueprint で指定すれば、Web ServiceとPostgreSQLが一括で作成されます
+#
+# ⚠️ HSTS/SSL警告が出る場合の対処:
+#   1. Render Dashboard → Service → Settings → Custom Domains → SSL証明書を確認
+#   2. 証明書が "Pending" なら手動で "Verify" ボタンを押す
+#   3. ブラウザキャッシュが原因の場合: chrome://net-internals/#hsts で対象ドメインを削除
+#   4. 環境変数 NEXTAUTH_URL を正しいhttps://ドメインに設定すること
 services:
   - type: web
     name: socialhub-web
     env: node
     plan: free
-    # npm ciのpostinstallでPrisma Clientを生成するため、生成処理を二重実行しない。
     buildCommand: npm ci && npm run build
-    # DB変更と初期データ投入はビルドではなくデプロイ直前に実行する。
     preDeployCommand: npx prisma migrate deploy && node prisma/seed.js
     startCommand: npm run start
+    # HTTPS強制リダイレクト + HSTSヘッダー正常化(Renderが自動管理)
+    headers:
+      - path: /*
+        name: Strict-Transport-Security
+        value: max-age=31536000
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -20,19 +29,19 @@ services:
       - key: INTERNAL_API_SECRET
         generateValue: true
       - key: CORS_ALLOWED_ORIGINS
-        sync: false          # 本番Web URLをカンマ区切りで設定
+        sync: false          # 本番WebURL(カンマ区切り)をRender UIで設定
       - key: NEXTAUTH_URL
-        sync: false            # Render UI で自ドメインを設定
+        sync: false          # 例: https://socialhub-web-xxxx.onrender.com
       - key: ADMIN_INITIAL_PASSWORD
-        generateValue: true    # RenderのSecretとして保持。seedやビルドログには出力しない
+        generateValue: true
       - key: NODE_VERSION
         value: "20"
       - key: IMAGEKIT_PUBLIC_KEY
-        sync: false          # imagekit.io ダッシュボードの値をRender UIで設定
+        sync: false
       - key: IMAGEKIT_PRIVATE_KEY
-        sync: false          # 同上(秘密鍵。絶対にコードに書かない)
+        sync: false
       - key: IMAGEKIT_URL_ENDPOINT
-        sync: false          # 例: https://ik.imagekit.io/xxxxxxx
+        sync: false
       - key: B2_BUCKET_NAME
         sync: false
       - key: B2_KEY_ID
@@ -47,19 +56,14 @@ services:
         value: xcord
       - key: B2_BACKUP_POLL_MS
         value: "5000"
-      # 差分イベントは約5秒ごと、全量スナップショットは10分ごと。
       - key: B2_BACKUP_SNAPSHOT_MS
         value: "600000"
       - key: B2_BACKUP_BATCH_SIZE
         value: "250"
-      # B2に送信済みのDB変更キューは1時間でRender DBから削除（B2側は保持）
       - key: B2_BACKUP_EVENT_RETENTION_MS
         value: "3600000"
       - key: B2_BACKUP_CLEANUP_MS
         value: "600000"
-
-  # DB変更検知とBackblaze B2への外部バックアップはWebプロセス自身が実行する。
-  # GitHub Actionsや別Cronは不要。B2の認証情報はRender Secretとして設定する。
 
 databases:
   - name: socialhub-db

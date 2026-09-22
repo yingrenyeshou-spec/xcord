@@ -591,18 +591,20 @@ html.rose {
 
 /* アイコンボタン共通(返信/RT/いいね/共有など、ホバーで丸背景) */
 .icon-action {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 6px 10px; margin: -6px -10px; border-radius: 9999px;
+  display: inline-flex; align-items: center; gap: 5px;
+  /* 負のmarginは当たり判定が広がり、隣ボタンと重なる原因になるため廃止。
+     当たり判定=視覚範囲とし、paddingのみで調整する */
+  padding: 6px 8px;
+  margin: 0;
+  border-radius: 9999px;
   transition: background-color .15s ease, color .15s ease, transform .1s ease;
 }
 .icon-action:hover { background-color: var(--hover-bg, rgba(255,255,255,.08)); }
-.icon-action:active { transform: scale(.92); }
+.icon-action:active { transform: scale(.9); }
 
-/* アイコンのみのボタン(テキストや件数を伴わないもの)は上下左右のパディングを
-   揃えて正円のホバー範囲にする。件数付き(返信/RT/いいね)はピル型のままでよい */
 .icon-action-round {
-  padding: 8px;
-  margin: -8px;
+  padding: 7px;
+  margin: 0;
 }
 
 .hover-lift { transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease; }
@@ -947,14 +949,14 @@ html[data-ui-mode="x"] textarea.input {
 .post-actions .icon-action {
   width: fit-content;
   margin: 0;
-  padding: 8px 10px;
+  padding: 6px 8px;
   opacity: .84;
 }
 .post-actions .icon-action:hover {
   opacity: 1;
 }
 .post-actions .icon-action.icon-action-round {
-  padding: 8px;
+  padding: 7px;
 }
 .post-actions .tabular-nums {
   font-weight: 400;
@@ -962,7 +964,7 @@ html[data-ui-mode="x"] textarea.input {
 /* 返信ボタンは投稿本文の1文字目の真下にアイコンが来るよう、
    ピルのパディング分だけ左に引き戻す(Xと同じ見た目の開始位置) */
 .post-actions > :first-child.icon-action {
-  margin-left: -10px;
+  margin-left: -8px;
 }
 .post-actions .tabular-nums {
   font-size: 13px;
@@ -5504,4 +5506,304 @@ html[data-ui-mode="hybrid"] .chat-composer:focus-within {
   -webkit-mask: linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: destination-out;
   mask-composite: exclude;
+}
+
+
+/* ============================================================
+   XCORD v4 — PostComposer X スタイル + NotesBar モーダル化
+   ============================================================ */
+
+/* ===== X スタイル PostComposer ===== */
+.x-composer {
+  display: flex;
+  gap: 12px;
+  padding: 16px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.x-composer-compact {
+  padding: 12px;
+  gap: 10px;
+}
+.x-composer-avatar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+}
+/* 返信スレッドのとき縦線 */
+.x-composer-thread-line {
+  flex: 1;
+  width: 2px;
+  background: var(--panel-border);
+  border-radius: 1px;
+  margin-top: 6px;
+  min-height: 24px;
+}
+.x-composer-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+/* 公開範囲ピル行 */
+.x-composer-audience {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  animation: fadeSlideDown 0.15s ease both;
+}
+/* テキスト入力 */
+.x-composer-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  font-size: 18px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  font-family: inherit;
+  padding: 0;
+  min-height: 52px;
+  max-height: 40vh;
+}
+.x-composer-input::placeholder {
+  color: var(--text-muted);
+  font-size: 18px;
+}
+html[data-ui-mode="discord"] .x-composer-input,
+html[data-ui-mode="hybrid"] .x-composer-input {
+  font-size: 15px;
+  min-height: 44px;
+}
+.x-composer-input:focus { outline: none; box-shadow: none; }
+/* 画像グリッド */
+.x-composer-images { max-width: 460px; }
+/* ツールバー */
+.x-composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--panel-border);
+}
+.x-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+/* ツールボタン */
+.x-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 9999px;
+  color: var(--accent, #1d9bf0);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 0.15s ease, color 0.15s ease;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.x-tool-btn:hover {
+  background: color-mix(in srgb, var(--accent, #1d9bf0) 12%, transparent);
+}
+.x-tool-btn:disabled { opacity: 0.35; pointer-events: none; }
+.x-tool-btn.active { color: var(--accent); }
+/* 投票ボタン: ラベル付き */
+.x-tool-poll { font-size: 13px; }
+.x-tool-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+@media (max-width: 480px) {
+  .x-tool-label { display: none; }
+}
+/* 送信エリア */
+.x-composer-send {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* 投稿ボタン: X本家の青い pill */
+.x-post-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--accent, #1d9bf0);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 8px 20px;
+  border-radius: 9999px;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 0.15s ease, transform 0.1s ease;
+}
+.x-post-btn:hover { filter: brightness(1.08); }
+.x-post-btn:active { transform: scale(0.96); }
+.x-post-btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+html[data-ui-mode="discord"] .x-post-btn,
+html[data-ui-mode="hybrid"] .x-post-btn {
+  background: linear-gradient(135deg, var(--accent) 0%, #5c6bff 100%);
+}
+
+/* ===== NotesBar ===== */
+.notes-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  /* 横スクロール — コンテンツがはみ出してもピル/バッジが切れないように overflow: visible */
+  overflow-x: auto;
+  overflow-y: visible;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--panel-border);
+  scrollbar-width: none;
+}
+.notes-bar::-webkit-scrollbar { display: none; }
+
+.notes-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  width: 68px;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform 0.15s ease;
+}
+.notes-item:hover { transform: translateY(-2px); }
+.notes-item-self { background: none; border: none; padding: 0; }
+
+.notes-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+}
+/* 作成/編集ボタン(右下の青丸) */
+.notes-add-btn {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--accent, #1d9bf0);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg-primary);
+  font-size: 10px;
+  z-index: 3;
+}
+/* 他人ノートのアクセントリング */
+.notes-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  border: 2.5px solid var(--accent, #1d9bf0);
+  pointer-events: none;
+  opacity: 0.7;
+}
+/* テキストバブル */
+.notes-bubble {
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--bg-secondary);
+  border: 1px solid var(--panel-border);
+  border-radius: 9999px;
+  padding: 2px 8px;
+  font-size: 10px;
+  color: var(--text-primary);
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.18);
+  display: block;
+}
+.notes-bubble-other { color: var(--text-muted); }
+.notes-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* ===== Notes モーダル ===== */
+.notes-modal {
+  background: var(--bg-secondary);
+  border: 1px solid var(--panel-border);
+  border-radius: 20px;
+  width: 100%;
+  max-width: 440px;
+  box-shadow: 0 24px 64px rgba(0,0,0,0.5);
+  overflow: hidden;
+  animation: fadeSlideUp 0.2s cubic-bezier(0.22,1,0.36,1) both;
+}
+.notes-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.notes-modal-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.notes-modal-close:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+.notes-modal-body { padding: 16px; }
+.notes-modal-textarea {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  font-family: inherit;
+}
+.notes-modal-textarea::placeholder { color: var(--text-muted); }
+.notes-modal-footer {
+  display: flex;
+  align-items: center;
+  padding: 10px 16px;
+  border-top: 1px solid var(--panel-border);
+  gap: 8px;
+}
+
+/* ===== VisibilityPicker compact モード ===== */
+.visibility-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent, #1d9bf0);
+  padding: 3px 10px;
+  border-radius: 9999px;
+  border: 1.5px solid color-mix(in srgb, var(--accent,#1d9bf0) 40%, transparent);
+  background: color-mix(in srgb, var(--accent,#1d9bf0) 8%, transparent);
+  transition: background 0.12s ease;
+  cursor: pointer;
+}
+.visibility-compact:hover {
+  background: color-mix(in srgb, var(--accent,#1d9bf0) 16%, transparent);
 }

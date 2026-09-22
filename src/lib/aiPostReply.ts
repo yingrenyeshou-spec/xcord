@@ -79,10 +79,11 @@ export async function maybeGenerateAiPostReply(post: {
 
   const target = await prisma.post.findUnique({ where: { id: post.id }, select: { visibility: true, authorId: true } });
 
-  const [turns, extraContext] = await Promise.all([
-    buildThreadTurns(post.id, aiUser.id),
-    safeAiCall("buildAiPostExtraContext", () => buildAiPostExtraContext({ postId: post.id, requesterUserId: target?.authorId || null })),
-  ]);
+  const turns = await buildThreadTurns(post.id, aiUser.id);
+  const wantsAuxiliaryContext = /(要約|まとめ|画像|写真|スクショ|引用|リンク|URL|これ何|どう思う|感想)/i.test(post.content);
+  const extraContext = wantsAuxiliaryContext
+    ? await safeAiCall("buildAiPostExtraContext", () => buildAiPostExtraContext({ postId: post.id, requesterUserId: target?.authorId || null }))
+    : "";
 
   let replyText: string | null = null;
   try {

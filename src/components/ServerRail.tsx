@@ -6,13 +6,11 @@ import { Home, Plus, Mail, Bell, Settings, Compass } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { getSocket } from "@/lib/socket";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
-  const spec = getUiModeSpec(uiMode);
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
   // read-states からサーバーごとの未読/メンション件数を取得(DIscord式の赤丸数字)
   const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
@@ -69,7 +67,6 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   // Discord 風に「サーバー一覧 + チャンネル一覧」を同時に見せる。
   const inChannelDetail = !!pathname?.match(/^\/servers\/[^/]+\/channels\//);
 
-  if (!spec.showServerRailAlways && !inServer) return null;
 
   return (
     <aside className={`server-rail relative z-[20] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] flex-col items-center overflow-y-auto shrink-0 no-scrollbar`}>
@@ -79,7 +76,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
       <div className="server-rail-divider" />
       {servers?.map((s: any) => {
         const unread = serverUnread.get(s.id) || { count: 0, mentions: 0 };
-        // Discord式: 新着があればサーバーアイコンを少し白くし、メンションがあれば赤丸に数字
+        // Unread is represented by a rail indicator/badge only. Never recolor the server icon itself.
         const hasUnread = unread.count > 0;
         const mentionCount = unread.mentions;
         const isActive = !!pathname?.startsWith(`/servers/${s.id}`);
@@ -100,7 +97,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
               )}
               {/* 新着だけ・メンションなしの場合は白い丸バッジ(数字なし) */}
               {mentionCount === 0 && hasUnread && (
-                <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-white border border-app animate-scale-in" />
+                <span className="server-unread-dot absolute -right-0.5 bottom-0.5" aria-label="未読あり" />
               )}
             </Link>
           </div>

@@ -4,9 +4,9 @@ import { Paperclip, FileText, X } from "lucide-react";
 import { uploadAttachments } from "@/lib/upload";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 
-// 画像だけでなく、動画・HTMLファイルなど任意のファイルを添付できるようにしたアップロードボタン。
+// 画像だけでなく、動画・音声・ドキュメントなどの添付ファイルを扱うアップロードボタン。
 // (呼び出し側のprops名は images/setImages のままにして、既存の呼び出し箇所を変更せずに済むようにしている)
-export default function ImageUploadButton({ images, setImages, max = 4 }: { images: string[]; setImages: (imgs: string[]) => void; max?: number }) {
+export default function ImageUploadButton({ images, setImages, max = 4, className = "" }: { images: string[]; setImages: (imgs: string[]) => void; max?: number; className?: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,13 +35,13 @@ export default function ImageUploadButton({ images, setImages, max = 4 }: { imag
       <input
         ref={inputRef}
         type="file"
-        accept="image/*,video/*,audio/*,text/html,.html,application/pdf,.pdf,application/zip,.zip"
+        accept="image/*,video/*,audio/*,application/pdf,.pdf,application/zip,.zip"
         multiple
         hidden
         onChange={(e) => handleFiles(e.target.files)}
       />
       <button type="button" onClick={() => inputRef.current?.click()} disabled={loading || images.length >= max}
-        className="text-muted hover:accent transition-colors disabled:opacity-40" title="ファイルを添付(画像・動画・HTMLなど)">
+        className={`text-muted hover:accent transition-colors disabled:opacity-40 ${className}`} title="ファイルを添付(画像・動画・音声・PDF・ZIPなど)">
         <Paperclip size={18} />
       </button>
       {images.length > 0 && (

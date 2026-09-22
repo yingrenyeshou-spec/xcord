@@ -1,4 +1,5 @@
 import "./globals.css";
+import "./discord-first.css";
 import type { Metadata, Viewport } from "next";
 import { Inter, Noto_Sans_JP } from "next/font/google";
 import Providers from "@/components/Providers";

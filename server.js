@@ -11,6 +11,9 @@
 const { createServer } = require("http");
 const { parse } = require("url");
 const next = require("next");
+
+// HTTPSリダイレクト: Render.comはリバースプロキシ経由でHTTPS終端するため
+// x-forwarded-proto ヘッダーで判定する
 const { Server } = require("socket.io");
 const { getToken } = require("next-auth/jwt");
 const { PrismaClient } = require("@prisma/client");
@@ -148,6 +151,27 @@ app.prepare().then(() => {
   }
 
   const httpServer = createServer((req, res) => {
+    // Render.com 経由のHTTPアクセスをHTTPSへ301リダイレクト
+    // (x-forwarded-proto = http の場合のみ。localhostは除外)
+    const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+    if (process.env.NODE_ENV === "production" && forwardedProto === "http") {
+      const configuredOrigin = process.env.NEXTAUTH_URL || process.env.RENDER_EXTERNAL_URL || "";
+      try {
+        const trustedOrigin = new URL(configuredOrigin);
+        if (trustedOrigin.protocol !== "https:") throw new Error("trusted origin must be https");
+        const incoming = new URL(req.url || "/", "http://xcord.invalid");
+        const location = new URL(`${incoming.pathname}${incoming.search}`, trustedOrigin).toString();
+        res.writeHead(301, { Location: location, "Content-Length": "0" });
+        res.end();
+        return;
+      } catch {
+        // Fail closed: never construct a redirect from Host/X-Forwarded-Host.
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.end("Invalid HTTPS redirect configuration");
+        return;
+      }
+    }
     const parsedUrl = parse(req.url, true);
     handle(req, res, parsedUrl);
   });

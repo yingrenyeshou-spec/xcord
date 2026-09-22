@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, ImageIcon, EyeOff, Upload, AtSign, BellRing } from "lucide-react";
+import { Monitor, Smartphone, LogOut, Lock, ImageIcon, EyeOff, Upload, AtSign, BellRing } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
@@ -22,15 +22,11 @@ const THEMES = [
   { id: "rose", name: "ローズ", color: "#2D1B24" },
 ];
 
-const UI_MODES = [
-  { id: "discord", name: "Discordモード(推奨)", desc: "Discordに最も近い、サーバー・チャンネル・ボイス中心の没入レイアウト", icon: MessageSquare },
-  { id: "x", name: "Xモード", desc: "Xに近いタイムライン体験。丸みや余白もX寄りに調整", icon: Rss },
-  { id: "hybrid", name: "ハイブリッドモード", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
-];
+
 
 export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
-  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai">("profile");
+  const [tab, setTab] = useState<"profile" | "appearance" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai">("profile");
   const [msg, setMsg] = useState("");
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [switchUsername, setSwitchUsername] = useState("");
@@ -51,7 +47,6 @@ export default function SettingsPage() {
   const [aiPersonaNotes, setAiPersonaNotes] = useState("");
   const [avatarDecoration, setAvatarDecoration] = useState<string | null>(null);
   const [equippedBadges, setEquippedBadges] = useState<string[]>([]);
-  const [uiMode, setUiMode] = useState("discord");
   const [isPrivate, setIsPrivate] = useState(false);
   const [hideOnlineStatus, setHideOnlineStatus] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -84,7 +79,6 @@ export default function SettingsPage() {
       setAiPersonaNotes(me.aiPersonaNotes || "");
       setAvatarDecoration(me.avatarDecoration || null);
       setEquippedBadges(me.badges || []);
-      setUiMode(me.uiMode || "discord");
       setIsPrivate(!!me.isPrivate);
       setHideOnlineStatus(!!me.hideOnlineStatus);
       setNotifyPrefs({
@@ -204,19 +198,6 @@ export default function SettingsPage() {
     }
   };
 
-  const saveUiMode = async (mode: string) => {
-    setUiMode(mode);
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uiMode: mode }),
-    });
-    if (res.ok) {
-      setMsg("UIモードを変更しました。反映のため画面をリロードします");
-      mutate();
-      setTimeout(() => location.reload(), 800);
-    }
-  };
 
   const patchPrivacy = async (patch: { isPrivate?: boolean; hideOnlineStatus?: boolean }, successMessage: string) => {
     const res = await fetch("/api/me", {
@@ -320,7 +301,6 @@ export default function SettingsPage() {
           <div className="settings-page-sidebar-label">アカウント</div>
           <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
           <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
-          <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
           <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
         </div>
         <div className="settings-page-sidebar-group">
@@ -500,24 +480,6 @@ export default function SettingsPage() {
             </div>
           </div>
           <div className="flex items-center justify-between gap-3 pt-2"><span className="text-xs text-muted">変更は画面に即時プレビューされます。保存すると次回起動後も維持されます。</span><button className="btn shrink-0" onClick={saveAppearance}>外観を保存</button></div>
-        </div>
-      )}
-
-      {tab === "uimode" && (
-        <div className="card space-y-3">
-          <p className="text-sm text-muted mb-2">アプリ全体のレイアウトと体験を切り替えます。Discordモードを基準に、会話の没入感を最大化する方向で調整しています。切替後は自動でリロードされます。</p>
-          {UI_MODES.map((m) => {
-            const Icon = m.icon;
-            return (
-              <button key={m.id} onClick={() => saveUiMode(m.id)} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
-                <Icon size={24} className={uiMode === m.id ? "accent" : "text-muted"} />
-                <div>
-                  <div className="font-bold">{m.name}</div>
-                  <div className="text-sm text-muted">{m.desc}</div>
-                </div>
-              </button>
-            );
-          })}
         </div>
       )}
 

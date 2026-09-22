@@ -15,13 +15,58 @@ export const runtime = "nodejs";
 // 圧縮をスキップしてそのままアップロードされるアニメ画像にも十分な余裕を持たせる)
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_OTHER_BYTES = 40 * 1024 * 1024; // 40MB (動画・その他ファイル)
+const MAX_REQUEST_BYTES = MAX_OTHER_BYTES + 512 * 1024;
+const MAX_CONCURRENT_UPLOADS = 2;
+const MAX_CONCURRENT_PER_USER = 1;
+const activeUploadsByUser = new Map<string, number>();
+let activeUploads = 0;
+
+function acquireUploadSlot(userId: string): boolean {
+  const userActive = activeUploadsByUser.get(userId) || 0;
+  if (activeUploads >= MAX_CONCURRENT_UPLOADS || userActive >= MAX_CONCURRENT_PER_USER) return false;
+  activeUploads += 1;
+  activeUploadsByUser.set(userId, userActive + 1);
+  return true;
+}
+
+function releaseUploadSlot(userId: string): void {
+  activeUploads = Math.max(0, activeUploads - 1);
+  const userActive = activeUploadsByUser.get(userId) || 0;
+  if (userActive <= 1) activeUploadsByUser.delete(userId);
+  else activeUploadsByUser.set(userId, userActive - 1);
+}
+
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super("アップロードリクエストが大きすぎます");
+    this.name = "RequestBodyTooLargeError";
+  }
+}
+
+function withRequestBodyLimit(req: Request, maxBytes: number): Request {
+  if (!req.body) return req;
+  let received = 0;
+  const limiter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      if (received > maxBytes) {
+        controller.error(new RequestBodyTooLargeError());
+        return;
+      }
+      controller.enqueue(chunk);
+    },
+  });
+  return new Request(req, {
+    body: req.body.pipeThrough(limiter),
+    duplex: "half",
+  } as RequestInit & { duplex: "half" });
+}
 const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis", "stories"]);
 
-// 画像に加えて、動画・HTMLファイルなどメッセージへの添付を許可する種類。
-// 実行可能ファイルやスクリプト等、危険なものは含めない。
+// 画像に加えて、動画・音声・一般的なドキュメント/アーカイブを添付できる。
+// 実行可能ファイルやHTMLなど、ブラウザ実行につながりやすい形式は許可しない。
 const ALLOWED_PREFIXES = ["image/", "video/", "audio/"];
 const ALLOWED_EXACT = new Set([
-  "text/html",
   "text/plain",
   "application/pdf",
   "application/zip",
@@ -51,7 +96,6 @@ function resolveExtension(originalName: string, mimeType: string): string {
     "video/mp4": "mp4",
     "video/webm": "webm",
     "video/quicktime": "mov",
-    "text/html": "html",
     "text/plain": "txt",
     "application/pdf": "pdf",
     "application/zip": "zip",
@@ -70,56 +114,72 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "アップロード回数が多すぎます" }, { status: 429 });
   }
 
-  let formData: FormData;
-  try {
-    formData = await req.formData();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  const contentLength = Number(req.headers.get("content-length") || 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
+    return NextResponse.json({ error: "アップロード容量が大きすぎます" }, { status: 413 });
   }
-
-  const file = formData.get("file");
-  const folderRaw = String(formData.get("folder") || "posts");
-  const folder = ALLOWED_FOLDERS.has(folderRaw) ? folderRaw : "posts";
-
-  if (!(file instanceof Blob)) {
-    return NextResponse.json({ error: "ファイルがありません" }, { status: 400 });
+  if (!acquireUploadSlot(session.user.id)) {
+    return NextResponse.json({ error: "現在アップロードが混み合っています。少し待ってからお試しください" }, { status: 429 });
   }
-
-  const mimeType = "type" in file ? (file as File).type : "";
-  const originalName = "name" in file ? (file as File).name : "";
-  const isImage = mimeType.startsWith("image/");
-  const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_OTHER_BYTES;
-
-  if (file.size > maxBytes) {
-    return NextResponse.json(
-      { error: `ファイルが大きすぎます(${Math.floor(maxBytes / (1024 * 1024))}MBまで)` },
-      { status: 400 }
-    );
-  }
-  if (!isAllowedType(mimeType)) {
-    return NextResponse.json(
-      { error: "この種類のファイルはアップロードできません(画像・動画・音声・PDF・ZIPのみ)" },
-      { status: 400 }
-    );
-  }
-  const validation = validateUploadFile(file, originalName, mimeType, folder);
-  if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
 
   try {
-    const arrayBuffer = await file.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    const ext = resolveExtension(originalName, mimeType);
+    let formData: FormData;
+    try {
+      const limitedRequest = withRequestBodyLimit(req, MAX_REQUEST_BYTES);
+      formData = await limitedRequest.formData();
+    } catch (err) {
+      if (err instanceof RequestBodyTooLargeError) {
+        return NextResponse.json({ error: "アップロード容量が大きすぎます" }, { status: 413 });
+      }
+      return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    }
 
-    const result = await getImageKit().upload({
-      file: buffer,
-      fileName: `${session.user.id}-${Date.now()}.${ext}`,
-      folder: `/${folder}`,
-      useUniqueFileName: true,
-    });
+    const file = formData.get("file");
+    const folderRaw = String(formData.get("folder") || "posts");
+    const folder = ALLOWED_FOLDERS.has(folderRaw) ? folderRaw : "posts";
 
-    return NextResponse.json({ url: result.url });
-  } catch (err) {
-    logger.error("ImageKit upload error", { message: err instanceof Error ? err.message : String(err) });
-    return NextResponse.json({ error: "アップロードに失敗しました" }, { status: 400 });
+    if (!(file instanceof Blob)) {
+      return NextResponse.json({ error: "ファイルがありません" }, { status: 400 });
+    }
+
+    const mimeType = "type" in file ? (file as File).type : "";
+    const originalName = "name" in file ? (file as File).name : "";
+    const isImage = mimeType.startsWith("image/");
+    const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_OTHER_BYTES;
+
+    if (file.size > maxBytes) {
+      return NextResponse.json(
+        { error: `ファイルが大きすぎます(${Math.floor(maxBytes / (1024 * 1024))}MBまで)` },
+        { status: 400 }
+      );
+    }
+    if (!isAllowedType(mimeType)) {
+      return NextResponse.json(
+        { error: "この種類のファイルはアップロードできません(画像・動画・音声・PDF・ZIPのみ)" },
+        { status: 400 }
+      );
+    }
+    const validation = validateUploadFile(file, originalName, mimeType, folder);
+    if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
+
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      const ext = resolveExtension(originalName, mimeType);
+
+      const result = await getImageKit().upload({
+        file: buffer,
+        fileName: `${session.user.id}-${Date.now()}.${ext}`,
+        folder: `/${folder}`,
+        useUniqueFileName: true,
+      });
+
+      return NextResponse.json({ url: result.url });
+    } catch (err) {
+      logger.error("ImageKit upload error", { message: err instanceof Error ? err.message : String(err) });
+      return NextResponse.json({ error: "アップロードに失敗しました" }, { status: 400 });
+    }
+  } finally {
+    releaseUploadSlot(session.user.id);
   }
 }

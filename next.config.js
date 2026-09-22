@@ -1,3 +1,27 @@
+function configuredImageHosts() {
+  const hosts = new Set();
+  const addUrlHost = (raw) => {
+    if (!raw) return;
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "https:" && (!url.port || url.port === "443")) {
+        hosts.add(url.hostname.toLowerCase().replace(/\.$/, ""));
+      }
+    } catch {
+      // Ignore malformed optional image-host configuration.
+    }
+  };
+
+  addUrlHost(process.env.IMAGEKIT_URL_ENDPOINT);
+  for (const raw of (process.env.AI_IMAGE_ALLOWED_HOSTS || "").split(",")) {
+    const value = raw.trim();
+    if (!value) continue;
+    addUrlHost(value.includes("://") ? value : `https://${value}`);
+  }
+
+  return [...hosts].map((hostname) => ({ protocol: "https", hostname }));
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -26,11 +50,11 @@ const nextConfig = {
             value: "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()",
           },
           // Renderは常時HTTPS配信のため、今後もHTTPへ格下げされないようブラウザに強制する
-          { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+          { key: "Strict-Transport-Security", value: "max-age=31536000" },
         ],
       },
     ];
   },
-  images: { remotePatterns: [{ protocol: "https", hostname: "**" }] },
+  images: { remotePatterns: configuredImageHosts() },
 };
 module.exports = nextConfig;

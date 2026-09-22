@@ -25,6 +25,7 @@ export default function VisibilityPicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const current = OPTIONS.find((o) => o.key === value) || OPTIONS[0];
   const Icon = current.icon;
+  // compact=true のとき: X スタイルの細いピルボタン
 
   useEffect(() => {
     if (!open) return;
@@ -40,7 +41,9 @@ export default function VisibilityPicker({
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
-        className="visibility-chip inline-flex items-center gap-1.5 rounded-full border border-app px-3 py-1.5 text-xs font-medium hover:bg-tertiary transition-colors"
+        className={compact
+          ? "visibility-compact"
+          : "visibility-chip inline-flex items-center gap-1.5 rounded-full border border-app px-3 py-1.5 text-xs font-medium hover:bg-tertiary transition-colors"}
         style={{ color: current.color }}
         title="公開範囲を変更"
       >

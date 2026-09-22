@@ -1,8 +1,11 @@
 "use client";
+// ノートバー: Instagramのストーリーズ風の横スクロール。
+// 問題点だった「コンポーザーがドロップダウンで崩れる」を修正し、
+// ノート作成はモーダルダイアログとして表示する。
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
-import { Plus, Send, Trash2, UsersRound, X } from "lucide-react";
+import { Plus, Send, Trash2, UsersRound, X, PenLine } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { getSocket } from "@/lib/socket";
 
@@ -14,31 +17,17 @@ export default function NotesBar() {
   const meId = session?.user?.id;
   const { data: meProfile } = useSWR(meId ? "/api/me" : null, fetcher, { refreshInterval: 60000 });
   const { data, mutate } = useSWR("/api/notes", fetcher, { refreshInterval: 30000 });
-  const [composerOpen, setComposerOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
   const [text, setText] = useState("");
   const [visibility, setVisibility] = useState<"followers" | "close">("followers");
   const [busy, setBusy] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
 
   const notes: any[] = Array.isArray(data) ? data : [];
   const myNote = notes.find((n) => n.authorId === meId);
   const otherNotes = notes.filter((n) => n.authorId !== meId);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!composerOpen) return;
-    const onClick = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setComposerOpen(false);
-    };
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
-  }, [composerOpen]);
-
-  useEffect(() => {
-    if (myNote) {
-      setText(myNote.text);
-      setVisibility(myNote.visibility);
-    }
+    if (myNote) { setText(myNote.text); setVisibility(myNote.visibility); }
   }, [myNote?.id]);
 
   useEffect(() => {
@@ -48,6 +37,13 @@ export default function NotesBar() {
     return () => { s.off("note:new", onNew); };
   }, [mutate]);
 
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setModalOpen(false); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [modalOpen]);
+
   if (!meId) return null;
 
   const post = async () => {
@@ -55,104 +51,147 @@ export default function NotesBar() {
     setBusy(true);
     try {
       const res = await fetch("/api/notes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: text.trim(), visibility }),
       });
-      if (res.ok) {
-        setComposerOpen(false);
-        mutate();
-      }
-    } finally {
-      setBusy(false);
-    }
+      if (res.ok) { setModalOpen(false); mutate(); }
+    } finally { setBusy(false); }
   };
 
   const remove = async () => {
     setBusy(true);
     try {
       await fetch("/api/notes", { method: "DELETE" });
-      setText("");
-      setComposerOpen(false);
-      mutate();
-    } finally {
-      setBusy(false);
-    }
+      setText(""); setModalOpen(false); mutate();
+    } finally { setBusy(false); }
   };
 
   return (
-    <div className="flex gap-3 overflow-x-auto px-3 py-3 border-b border-app scrollbar-thin notes-bar" role="region" aria-label="ノート">
-      <div ref={rootRef} className="relative shrink-0">
-        <button className="flex flex-col items-center gap-1 w-16" onClick={() => setComposerOpen((v) => !v)}>
-          <div className="relative">
-            <Avatar src={meProfile?.avatarUrl || session?.user?.image} name={meProfile?.displayName || session?.user?.name} size={48} />
-            {!myNote && <span className="absolute -right-0.5 -bottom-0.5 w-5 h-5 rounded-full accent-bg text-white flex items-center justify-center border-2 border-secondary"><Plus size={11} /></span>}
-          </div>
-          {myNote && (
-            <span className="note-preview-bubble max-w-[92px] truncate bg-tertiary border border-app rounded-full px-2 py-0.5 text-[10px] shadow-sm">
-              {myNote.text}
+    <>
+      {/* ===== ノートスクロールバー ===== */}
+      <div className="notes-bar" role="region" aria-label="ノート">
+        {/* 自分のノート/作成ボタン */}
+        <button
+          type="button"
+          className="notes-item notes-item-self"
+          onClick={() => setModalOpen(true)}
+          aria-label={myNote ? "ノートを編集" : "ノートを作成"}
+        >
+          <div className="notes-avatar-wrap">
+            <Avatar
+              src={meProfile?.avatarUrl || session?.user?.image}
+              name={meProfile?.displayName || session?.user?.name}
+              size={52}
+            />
+            <span className="notes-add-btn" aria-hidden>
+              {myNote ? <PenLine size={11} /> : <Plus size={11} />}
             </span>
+          </div>
+          {myNote ? (
+            <span className="notes-bubble">{myNote.text}</span>
+          ) : (
+            <span className="notes-label">ノートを作成</span>
           )}
-          <span className="text-[11px] text-muted truncate w-full text-center">{myNote ? "自分のノート" : "ノートを作成"}</span>
         </button>
 
-        {composerOpen && (
-          <div className="absolute top-full left-0 mt-2 w-64 rounded-2xl border border-app bg-secondary shadow-2xl p-3 z-30">
-            <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value.slice(0, MAX_LEN))}
-              placeholder="今なにしてる?"
-              rows={2}
-              autoFocus
-              className="w-full bg-tertiary rounded-xl px-3 py-2 text-sm outline-none resize-none"
-            />
-            <div className="flex items-center justify-between mt-2">
-              <div className="flex gap-1">
-                <button
-                  onClick={() => setVisibility("followers")}
-                  className={`text-[11px] px-2 py-1 rounded-full border inline-flex items-center gap-1 ${visibility === "followers" ? "border-[var(--accent)] accent bg-[var(--accent)]/10" : "border-app text-muted"}`}
-                >
-                  <UsersRound size={11} /> フォロワー
-                </button>
-                <button
-                  onClick={() => setVisibility("close")}
-                  className={`text-[11px] px-2 py-1 rounded-full border ${visibility === "close" ? "border-[var(--accent)] accent bg-[var(--accent)]/10" : "border-app text-muted"}`}
-                >
-                  親しい友達
-                </button>
-              </div>
-              <span className="text-[10px] text-muted">{text.length}/{MAX_LEN}</span>
+        {/* 他人のノート */}
+        {otherNotes.map((n) => (
+          <a key={n.id} href={`/dm/${n.authorId}`} className="notes-item">
+            <div className="notes-avatar-wrap">
+              <Avatar src={n.author.avatarUrl} name={n.author.displayName} size={52} />
+              {/* オンライン感のあるリングを表示 */}
+              <span className="notes-ring" aria-hidden />
             </div>
-            <div className="flex items-center gap-2 mt-2">
+            <span className="notes-bubble notes-bubble-other">{n.text}</span>
+          </a>
+        ))}
+      </div>
+
+      {/* ===== ノート作成モーダル ===== */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: "rgba(0,0,0,0.72)" }}
+          onClick={(e) => e.target === e.currentTarget && setModalOpen(false)}
+        >
+          <div className="notes-modal" role="dialog" aria-modal aria-label="ノートを作成">
+            {/* ヘッダー */}
+            <div className="notes-modal-header">
+              <button
+                onClick={() => setModalOpen(false)}
+                className="notes-modal-close"
+                aria-label="閉じる"
+              >
+                <X size={18} />
+              </button>
+              <span className="font-bold text-[15px]">ノートを作成</span>
+              <div style={{ width: 32 }} />
+            </div>
+
+            {/* 入力エリア */}
+            <div className="notes-modal-body">
+              <div className="flex items-start gap-3">
+                <Avatar
+                  src={meProfile?.avatarUrl || session?.user?.image}
+                  name={meProfile?.displayName || session?.user?.name}
+                  size={40}
+                />
+                <div className="flex-1">
+                  <textarea
+                    value={text}
+                    onChange={(e) => setText(e.target.value.slice(0, MAX_LEN))}
+                    placeholder="今なにしてる？(60文字まで)"
+                    rows={3}
+                    autoFocus
+                    className="notes-modal-textarea"
+                  />
+                  <div className="flex items-center justify-between mt-2">
+                    <span className={`text-xs tabular-nums ${text.length > MAX_LEN * 0.8 ? "text-orange-400" : "text-muted"}`}>
+                      {text.length}/{MAX_LEN}
+                    </span>
+                    {/* 公開範囲 */}
+                    <div className="flex items-center gap-1.5">
+                      {(["followers","close"] as const).map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setVisibility(v)}
+                          className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition-colors
+                            ${visibility === v
+                              ? "border-[var(--accent)] text-[var(--accent)] bg-[var(--accent)]/10"
+                              : "border-app text-muted hover:text-primary"}`}
+                        >
+                          {v === "followers" ? <><UsersRound size={10} /> フォロワー</> : "親しい友達"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* フッター */}
+            <div className="notes-modal-footer">
               {myNote && (
-                <button onClick={remove} disabled={busy} className="text-muted hover:text-red-400 p-1.5" title="削除">
-                  <Trash2 size={16} />
+                <button
+                  onClick={remove}
+                  disabled={busy}
+                  className="btn-ghost text-sm text-red-400 hover:bg-red-400/10 flex items-center gap-1.5"
+                >
+                  <Trash2 size={15} /> 削除
                 </button>
               )}
               <button
                 onClick={post}
                 disabled={busy || !text.trim()}
-                className="flex-1 accent-bg text-white rounded-full py-1.5 text-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className="x-post-btn ml-auto"
               >
                 <Send size={14} /> {myNote ? "更新" : "シェア"}
               </button>
-              <button onClick={() => setComposerOpen(false)} className="text-muted hover:text-primary p-1.5 rounded-lg hover:bg-tertiary" aria-label="閉じる"><X size={15} /></button>
             </div>
           </div>
-        )}
-      </div>
-
-      {otherNotes.map((n) => (
-        <a key={n.id} href={`/dm/${n.authorId}`} onMouseEnter={() => setHoveredId(n.id)} onMouseLeave={() => setHoveredId(null)} className={`flex flex-col items-center gap-1 shrink-0 w-16 transition-transform ${hoveredId === n.id ? "-translate-y-0.5" : ""}`}>
-          <div className="relative">
-            <Avatar src={n.author.avatarUrl} name={n.author.displayName} size={48} />
-          </div>
-          <span className="note-preview-bubble max-w-[92px] truncate bg-tertiary border border-app rounded-full px-2 py-0.5 text-[10px] shadow-sm">
-            {n.text}
-          </span>
-          <span className="text-[11px] truncate w-full text-center">{n.author.displayName}</span>
-        </a>
-      ))}
-    </div>
+        </div>
+      )}
+    </>
   );
 }

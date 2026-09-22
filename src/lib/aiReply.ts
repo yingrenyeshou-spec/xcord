@@ -5,7 +5,6 @@
 import { chatComplete, type AiProvider, type ChatMessage } from "./ai";
 import { AI_DISPLAY_NAME } from "./aiBot";
 import { logger } from "./logger";
-import { getStyleDigestSync } from "./aiLearning";
 
 export interface ContextTurn {
   authorName: string;
@@ -48,49 +47,43 @@ Grokのように、論理的・率直・正直に答える。過度に丸めた�
 - 自分から冷笑的・攻撃的なノリを作らない。明確に冗談を振られた場合のみ、軽いツッコミを1文返す
 - ユーザーが日本語以外で話しかけてきたら、その言語のカジュアルな話し言葉で返す`;
 
-function uidFromAuthorName(authorName: string): string | null {
-  return authorName.match(/uid=([^\s]+)/)?.[1] || null;
-}
-
-function buildParticipantContext(turns: ContextTurn[]): string | null {
-  const userTurns = turns.filter((turn) => !turn.isAi);
-  const uidSet = new Set(userTurns.map((turn) => uidFromAuthorName(turn.authorName)).filter(Boolean));
-  if (userTurns.length >= 2 && uidSet.size === 1) {
-    const uid = [...uidSet][0];
-    return `会話参加者メモ: AI以外の発言者はuid=${uid}の1人だけです。対立・口論に見えても、同一人物が一人で複数の立場を書いている可能性が高いです。`;
-  }
-  return null;
-}
-
 export function buildContextMessages(turns: ContextTurn[], extraContext?: string): ChatMessage[] {
   const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }];
-  const styleDigest = getStyleDigestSync();
-  if (styleDigest) {
-    messages.push({
-      role: "system",
-      content: `サイトの今の空気感メモ(直近の投稿から自動学習・随時更新。話し方やネタの参考にするだけで、内容をそのまま引用したり「学習した」と言及したりしない):\n${styleDigest}`,
-    });
-  }
-  const participantContext = buildParticipantContext(turns);
-  if (participantContext) {
-    messages.push({ role: "system", content: participantContext });
-  }
-  if (extraContext?.trim()) {
-    messages.push({ role: "system", content: `補助コンテキスト(必要な時だけ参照。話題を増やすためには使わない):\n${extraContext.trim()}` });
-  }
-  for (const turn of turns) {
+
+  // Keep the default conversation context intentionally small. The current target owns
+  // the reply; unrelated history, learning digests and participant profiles are not
+  // allowed to become hidden topics.
+  const immediate = turns.slice(-3);
+  for (const turn of immediate) {
     messages.push({
       role: turn.isAi ? "assistant" : "user",
       content: turn.isAi
-        ? `[Xcord AIの過去返信]\n${turn.content}`
-        : `[ユーザー投稿]\n投稿者: ${turn.authorName}\n本文: ${turn.content || "(本文なし)"}`,
+        ? `[Xcord AIの直前返信]\n${turn.content}`
+        : `[今回の会話]\n投稿者: ${turn.authorName}\n本文: ${turn.content || "(本文なし)"}`,
     });
   }
-  const lastHuman = [...turns].reverse().find((turn) => !turn.isAi);
+
+  const lastHuman = [...immediate].reverse().find((turn) => !turn.isAi);
   if (lastHuman) {
     messages.push({
       role: "system",
-      content: `返信生成の最終指定: 最後の [ユーザー投稿] の本文だけを今回の主題として返答する。\n対象投稿者: ${lastHuman.authorName}\n対象本文: ${lastHuman.content || "(本文なし)"}\n他人の投稿を主題にしない。`,
+      content: [
+        "TARGET LOCK",
+        "今回必ず返答する対象は、最後の [今回の会話] にあるユーザー投稿1件だけ。",
+        `targetUser: ${lastHuman.authorName}`,
+        `targetText: ${lastHuman.content || "(本文なし)"}`,
+        "他の発言を主題にしない。過去の話題へ勝手に戻らない。",
+        "プロフィール、サイトの流行、学習メモを根拠に新しい話題を作らない。",
+      ].join("\n"),
+    });
+  }
+
+  if (extraContext?.trim()) {
+    // Tier 3 context is opt-in. The caller should only pass it when the user explicitly
+    // asks about an image, link, quote, summary, or another concrete auxiliary artifact.
+    messages.push({
+      role: "system",
+      content: `補助コンテキスト(Tier 3 / 明示要求時のみ):\n${extraContext.trim().slice(0, 6000)}\nこの補助情報はTARGETの理解に必要な範囲だけ使い、新しい話題を作らない。`,
     });
   }
   return messages;
