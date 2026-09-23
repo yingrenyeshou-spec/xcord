@@ -4,7 +4,7 @@ import { Paperclip, FileText, X } from "lucide-react";
 import { uploadAttachments } from "@/lib/upload";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 
-// 画像だけでなく、動画・音声・ドキュメントなどの添付ファイルを扱うアップロードボタン。
+// 画像・動画・音声・ドキュメントを扱うアップロードボタン。
 // (呼び出し側のprops名は images/setImages のままにして、既存の呼び出し箇所を変更せずに済むようにしている)
 export default function ImageUploadButton({ images, setImages, max = 4, className = "" }: { images: string[]; setImages: (imgs: string[]) => void; max?: number; className?: string }) {
   const inputRef = useRef<HTMLInputElement>(null);

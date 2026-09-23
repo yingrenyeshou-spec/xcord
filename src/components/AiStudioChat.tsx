@@ -634,6 +634,7 @@ export default function AiStudioChat() {
   const [lastImageForEdit, setLastImageForEdit] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1044,6 +1045,34 @@ export default function AiStudioChat() {
   const isAgentModel = current.model !== "gemini";
   const messages = current.messages;
 
+  const copyAnswer = async (messageId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMessageId(messageId);
+      window.setTimeout(() => setCopiedMessageId((id) => (id === messageId ? null : id)), 1400);
+    } catch {
+      setCopiedMessageId(null);
+    }
+  };
+
+  const useQuickStart = (kind: string) => {
+    if (kind === "web") {
+      setImageMode(false); setImageEditMode(false); setInput("調べたいことを教えて。必要ならWebで最新情報を確認して、重要なポイントと出典をわかりやすく整理して。");
+    } else if (kind === "write") {
+      setImageMode(false); setImageEditMode(false); setInput("この内容を、読みやすく自然な文章に整えて。必要なら見出しや箇条書きも使って。\n\n");
+    } else if (kind === "code") {
+      setImageMode(false); setImageEditMode(false); setInput("作りたいもの・使いたい技術・必要な機能を書いて。実装に必要なファイル構成まで考えて作って。\n\n");
+    } else if (kind === "image") {
+      setImageMode(true); setImageEditMode(false); setInput("");
+    } else if (kind === "edit") {
+      setImageMode(true); setImageEditMode(true); setInput("");
+    } else if (kind === "file") {
+      setImageMode(false); setImageEditMode(false); fileInputRef.current?.click();
+    } else if (kind === "post") {
+      setImageMode(false); setImageEditMode(false); setInput("Xcordに投稿したい内容をラフに書いて。短くてもいいので、自然で読みやすい投稿文に整えて。\n\n");
+    }
+  };
+
   const sidebarContent = (
     <div className="flex flex-col h-full">
       <div className="p-2.5 border-b border-app flex items-center gap-2">
@@ -1097,7 +1126,7 @@ export default function AiStudioChat() {
   );
 
   return (
-    <div className="flex h-full min-h-0 bg-[radial-gradient(circle_at_top_left,rgba(124,137,255,.10),transparent_24%),radial-gradient(circle_at_top_right,rgba(199,169,107,.08),transparent_18%)]">
+    <div className="ai-studio-shell flex h-full min-h-0">
       {/* モバイル用オーバーレイ */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-40 md:hidden">
@@ -1146,19 +1175,16 @@ export default function AiStudioChat() {
               ))}
             </select>
             {messages.length === 0 && (
-              <span className="text-xs text-muted hidden sm:inline">
+              <span className="text-xs text-muted hidden lg:inline">
                 {imageMode
-                  ? "画像生成モード(Pollinations AI)"
+                  ? "画像生成モード"
                   : isAgentModel
-                  ? "必要に応じてWeb検索・URL取得・計算・Xcord内検索を自動で使用"
+                  ? "必要なときだけWeb・計算・Xcord内検索を使用"
                   : MODEL_OPTIONS.find((m) => m.id === current.model)?.hint}
               </span>
             )}
             {isAgentModel && !imageMode && (
-              <span
-                title="ツールを必要に応じて自動で使用します"
-                className="shrink-0 text-xs px-2.5 py-1.5 rounded-full inline-flex items-center gap-1.5 bg-tertiary/90 border border-app text-muted shadow-[0_8px_22px_rgba(0,0,0,.16)]"
-              >
+              <span title="必要なときだけツールを使用します" className="shrink-0 text-xs px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 bg-tertiary/70 border border-app text-muted">
                 <Bot size={14} /> 自動
               </span>
             )}
@@ -1175,12 +1201,12 @@ export default function AiStudioChat() {
             </button>
           </div>
           {isAgentModel && !imageMode && messages.length === 0 && (
-            <div className="text-xs text-muted flex flex-wrap items-center gap-1">
+            <div className="text-xs text-muted flex flex-wrap items-center gap-1.5">
               <Search size={11} className="shrink-0" /> Web検索
-              <Globe size={11} className="shrink-0 ml-1.5" /> URL取得
-              <Calculator size={11} className="shrink-0 ml-1.5" /> 計算
-              <MessageSquare size={11} className="shrink-0 ml-1.5" /> Xcord内検索
-              <span className="ml-1">を自動で使用。「サイトを作って」のようにコード生成も依頼できます</span>
+              <Globe size={11} className="shrink-0 ml-1" /> URL取得
+              <Calculator size={11} className="shrink-0 ml-1" /> 計算
+              <MessageSquare size={11} className="shrink-0 ml-1" /> Xcord内検索
+              <span className="ml-1">必要な依頼のときだけ自動実行します</span>
             </div>
           )}
           {imageMode && (
@@ -1189,7 +1215,7 @@ export default function AiStudioChat() {
                 <button
                   key={t.id}
                   onClick={() => setTemplate(t.id)}
-                  className={`text-xs px-2.5 py-1 rounded-full transition-colors ${
+                  className={`text-xs px-2.5 py-1 rounded-md transition-colors ${
                     template === t.id ? "accent-bg text-white" : "bg-tertiary text-muted hover:text-primary"
                   }`}
                 >
@@ -1202,29 +1228,39 @@ export default function AiStudioChat() {
 
         <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-5 space-y-4 min-h-0">
           {messages.length === 0 && (
-            <div className="h-full flex flex-col items-center justify-center text-center text-muted gap-3 py-12 glass-panel rounded-[28px] border border-app/70 max-w-2xl mx-auto px-6">
-              <LogoMark size={56} rounded="rounded-[22px]" className="shadow-[0_18px_40px_rgba(76,90,255,.24)]" />
-              <div className="space-y-1">
-                <div className="text-base font-semibold text-primary tracking-tight">Xcord AI Studioをすぐ使い始められます</div>
-                <div className="text-sm">調べもの、コード生成、要約、投稿文の下書きまで1つの画面で完結します</div>
+            <div className="xc-ai-start">
+              <div className="xc-ai-start-intro">
+                <LogoMark size={42} rounded="rounded-[10px]" />
+                <div>
+                  <div className="xc-ai-start-title">何をしますか？</div>
+                  <div className="xc-ai-start-copy">調べる・作る・分析する・画像を扱う。目的から選べば、入力の形までAI Studioが整えます。</div>
+                </div>
               </div>
-              <div className="flex flex-wrap justify-center gap-2 text-xs">
-                <span className="px-3 py-1.5 rounded-full bg-tertiary/80 border border-app/70">洗練された会話UI</span>
-                <span className="px-3 py-1.5 rounded-full bg-tertiary/80 border border-app/70">ツール自動実行</span>
-                <span className="px-3 py-1.5 rounded-full bg-tertiary/80 border border-app/70">画像生成切替</span>
+              <div className="xc-ai-start-grid">
+                <button type="button" className="xc-ai-start-card" onClick={() => useQuickStart("web")}><span className="xc-ai-start-icon"><Search size={17} /></span><span className="xc-ai-start-card-title">Webで調べる</span><span className="xc-ai-start-card-copy">最新情報を確認して要点と出典を整理</span></button>
+                <button type="button" className="xc-ai-start-card" onClick={() => useQuickStart("write")}><span className="xc-ai-start-icon"><Sparkles size={17} /></span><span className="xc-ai-start-card-title">文章を作る</span><span className="xc-ai-start-card-copy">文章・要約・メール・投稿を自然に整える</span></button>
+                <button type="button" className="xc-ai-start-card" onClick={() => useQuickStart("code")}><span className="xc-ai-start-icon"><Bot size={17} /></span><span className="xc-ai-start-card-title">コードを作る</span><span className="xc-ai-start-card-copy">要件整理からファイル構成・実装まで</span></button>
+                <button type="button" className="xc-ai-start-card" onClick={() => useQuickStart("image")}><span className="xc-ai-start-icon"><ImageIcon size={17} /></span><span className="xc-ai-start-card-title">画像を生成</span><span className="xc-ai-start-card-copy">説明するだけで画像生成モードへ</span></button>
+                <button type="button" className="xc-ai-start-card" onClick={() => useQuickStart("edit")}><span className="xc-ai-start-icon"><Eye size={17} /></span><span className="xc-ai-start-card-title">画像を編集</span><span className="xc-ai-start-card-copy">画像と変更内容をまとめて指定</span></button>
+                <button type="button" className="xc-ai-start-card" onClick={() => useQuickStart("file")}><span className="xc-ai-start-icon"><Paperclip size={17} /></span><span className="xc-ai-start-card-title">ファイルを分析</span><span className="xc-ai-start-card-copy">資料やコードを添付して一緒に読む</span></button>
+                <button type="button" className="xc-ai-start-card" onClick={() => useQuickStart("post")}><span className="xc-ai-start-icon"><Share2 size={17} /></span><span className="xc-ai-start-card-title">投稿文を作る</span><span className="xc-ai-start-card-copy">メモからXcord向けの投稿へ整える</span></button>
               </div>
             </div>
           )}
           {messages.map((m) => (
             <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"} animate-fade-up`}>
               <div
-                className={`ai-studio-message max-w-[85%] rounded-[22px] px-3.5 py-3 text-sm border border-app/60 shadow-[0_18px_44px_rgba(0,0,0,.16)] backdrop-blur-sm ${
-                  m.role === "user"
-                    ? "accent-bg text-white border-transparent"
-                    : m.error
-                    ? "bg-tertiary/90 text-red-400"
-                    : "bg-tertiary/80 text-primary"
-                }`}
+                className={
+                  m.role === "assistant" && !m.error
+                    ? "xc-ai-block"
+                    : `ai-studio-message max-w-[85%] px-3.5 py-3 text-sm ${
+                        m.role === "user"
+                          ? "xc-ai-user"
+                          : m.error
+                          ? "bg-tertiary/90 text-red-400 border border-app/60"
+                          : "bg-tertiary/80 text-primary border border-app/60"
+                      }`
+                }
               >
                 {m.kind === "image" ? (
                   <div className="space-y-2">
@@ -1270,26 +1306,38 @@ export default function AiStudioChat() {
                     )}
                   </div>
                 ) : m.role === "assistant" && !m.error ? (
-                  <div>
-                    {m.steps && m.steps.length > 0 && <ToolSteps steps={m.steps} />}
-                    {m.tasks && m.tasks.length > 0 && <TaskChecklist tasks={m.tasks} />}
-                    <MessageContent content={m.content} />
-                    {m.questions && m.questions.length > 0 && (
-                      <QuestionPrompt
-                        questions={m.questions}
-                        answered={m.answered}
-                        onAnswer={(q, opt) => answerQuestion(m.id, q, opt)}
-                      />
-                    )}
+                  <>
+                    <div className="xc-ai-block-head">
+                      <span className="xc-ai-block-head-icon"><Sparkles size={14} /></span>
+                      <span>Xcord AI</span>
+                      <span className="xc-ai-block-head-meta">回答</span>
+                    </div>
+                    <div className="xc-ai-block-body">
+                      {m.steps && m.steps.length > 0 && <ToolSteps steps={m.steps} />}
+                      {m.tasks && m.tasks.length > 0 && <TaskChecklist tasks={m.tasks} />}
+                      <MessageContent content={m.content} />
+                      {m.questions && m.questions.length > 0 && (
+                        <QuestionPrompt
+                          questions={m.questions}
+                          answered={m.answered}
+                          onAnswer={(q, opt) => answerQuestion(m.id, q, opt)}
+                        />
+                      )}
+                    </div>
                     {m.content.trim() && (!m.questions || m.questions.length === 0) && (
-                      <button
-                        onClick={() => setPostModalAnswer(m.content)}
-                        className="mt-1.5 text-xs px-2.5 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary inline-flex items-center gap-1.5 transition-colors"
-                      >
-                        <Share2 size={12} /> Xcordに投稿
-                      </button>
+                      <div className="xc-ai-block-actions">
+                        <button onClick={() => copyAnswer(m.id, m.content)} className="xc-ai-action" title="回答をコピー">
+                          <Copy size={13} /> {copiedMessageId === m.id ? "コピーしました" : "コピー"}
+                        </button>
+                        <button onClick={() => setInput(m.content.slice(0, 6000))} className="xc-ai-action" title="回答を入力欄へコピー">
+                          <MessageSquare size={13} /> 編集して使う
+                        </button>
+                        <button onClick={() => setPostModalAnswer(m.content)} className="xc-ai-action" title="Xcordに投稿">
+                          <Share2 size={13} /> Xcordに投稿
+                        </button>
+                      </div>
                     )}
-                  </div>
+                  </>
                 ) : m.role === "user" ? (
                   <div>
                     {m.attachments && m.attachments.length > 0 && (

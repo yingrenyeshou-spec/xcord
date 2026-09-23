@@ -387,7 +387,7 @@ export default function PostCard({
                     type="button"
                     data-no-thread-link
                     onClick={(event) => { event.stopPropagation(); openThread(); }}
-                    className="mt-2 w-full max-w-2xl rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent)]/[0.07] p-3 text-left transition-colors hover:bg-[var(--accent)]/[0.13]"
+                    className="xc-ai-post-block mt-2 w-full max-w-2xl text-left transition-colors"
                     aria-label="AI Studioの回答全文を開く"
                   >
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
@@ -399,7 +399,7 @@ export default function PostCard({
                     </div>
                   </button>
                 ) : (
-                  <section className="mt-3 rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent)]/[0.07] p-4">
+                  <section className="xc-ai-post-block mt-3">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
                       <Sparkles size={13} /> AI Studio の回答
                     </div>

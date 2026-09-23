@@ -6,8 +6,7 @@ import { useEffect } from "react";
 export default function UiModeApplier({ uiMode, theme, accentColor }: { uiMode: string; theme?: string; accentColor?: string }) {
   useEffect(() => {
     const apply = () => {
-      // Canonical shell: Discord-first across the product.
-      document.documentElement.setAttribute("data-ui-mode", "discord");
+      document.documentElement.setAttribute("data-ui-mode", uiMode);
       let previewTheme = "";
       let previewAccent = "";
       try {

@@ -330,7 +330,7 @@ export default function ChannelPage() {
         onTouchEnd={closeSwipe.onTouchEnd}
         className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0 mobile-channel-drawer-with-rail" : "-translate-x-full md:translate-x-0"}`}>
         <div
-          className={`channel-sidebar-header ${serverUnread > 0 ? "bg-white/5" : ""} ${server.bannerUrl ? "has-banner" : ""}`}
+          className={`channel-sidebar-header ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
         >
           <div className="min-w-0 flex-1">
@@ -1537,7 +1537,7 @@ function TextChannelPanel({
               className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onClick={() => {
-                if (typeof window !== "undefined" && window.matchMedia("(hover: none), (pointer: coarse)").matches) {
+                if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) {
                   setActiveActionsId((prev) => (prev === m.id ? null : m.id));
                 }
               }}
@@ -1548,15 +1548,15 @@ function TextChannelPanel({
             >
               {grouped && !m.isSystem && <span className="message-timestamp-hover absolute -left-1 top-0 -translate-x-full pointer-events-none"><LiveTimeAgo date={m.createdAt} title /></span>}
               {m.isSystem ? (
-                <div className="w-10 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
+                <div className="w-9 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
               ) : grouped ? (
-                <div className="w-10 shrink-0" aria-hidden />
+                <div className="w-9 shrink-0" aria-hidden />
               ) : (
                 <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
-                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={40} decoration={m.user.avatarDecoration} />
+                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={36} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
-              <div className="message-body-wrapper flex-1 min-w-0 relative">
+              <div className="flex-1 min-w-0">
                 {!grouped && !m.isSystem && (
                   <div className="flex items-baseline gap-2">
                     <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
@@ -1586,7 +1586,7 @@ function TextChannelPanel({
                     <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
                 ) : (
-                  <div className={`message-content break-words ${m.isSystem ? "system-message-content" : ""}`}>
+                  <div className={`message-content break-words pr-12 ${m.isSystem ? "system-message-content" : ""}`}>
                     <MentionText content={m.content} allowSpecialMentions />
                   </div>
                 )}
@@ -1758,7 +1758,7 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
           {pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
           {pinned?.map((m: any) => (
             <div key={m.id} className="flex gap-2">
-              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={40} />
+              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
               <div className="min-w-0">
                 <div className="text-sm font-medium">{m.user.displayName} <LiveTimeAgo className="text-xs text-muted font-normal" date={m.createdAt} /></div>
                 {m.replyTo && <ReplyReference message={m.replyTo} className="mb-2" />}
@@ -2163,7 +2163,7 @@ function VoiceChatSidebar({
               className={`message-row flex gap-2 px-2 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onClick={() => {
-                if (typeof window !== "undefined" && window.matchMedia("(hover: none), (pointer: coarse)").matches) {
+                if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) {
                   setActiveActionsId((prev) => (prev === m.id ? null : m.id));
                 }
               }}
@@ -2179,10 +2179,10 @@ function VoiceChatSidebar({
                 <div className="w-7 shrink-0" aria-hidden />
               ) : (
                 <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
-                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={40} decoration={m.user.avatarDecoration} />
+                  <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
-              <div className="message-body-wrapper flex-1 min-w-0 relative">
+              <div className="flex-1 min-w-0">
                 {!grouped && !m.isSystem && (
                   <div className="flex items-baseline gap-1.5 flex-wrap">
                     <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
@@ -2212,7 +2212,7 @@ function VoiceChatSidebar({
                     <button className="btn-ghost text-xs" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
                 ) : (
-                  <div className="message-content break-words text-sm">
+                  <div className="message-content break-words text-sm pr-8">
                     <MentionText content={m.content} allowSpecialMentions />
                   </div>
                 )}

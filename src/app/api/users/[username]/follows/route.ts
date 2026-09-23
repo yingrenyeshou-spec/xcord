@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 
 type FollowListType = "followers" | "following";
 
@@ -33,6 +35,9 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   }
 
+  const session = await getServerSession(authOptions);
+  const viewerId = session?.user?.id || null;
+
   if (type === "following") {
     const rows = await prisma.follow.findMany({
       where: { followerId: profileUser.id },
@@ -43,10 +48,19 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
       },
     });
 
+    const items = rows.map((row) => ({ ...row.following, followedAt: row.createdAt }));
+    const followingIds = viewerId && items.length
+      ? new Set((await prisma.follow.findMany({
+          where: { followerId: viewerId, followingId: { in: items.map((item) => item.id) } },
+          select: { followingId: true },
+        })).map((row) => row.followingId))
+      : new Set<string>();
+
     return NextResponse.json({
       user: profileUser,
       type,
-      items: rows.map((row) => ({ ...row.following, followedAt: row.createdAt })),
+      viewerId,
+      items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id) })),
     });
   }
 
@@ -59,9 +73,18 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
     },
   });
 
+  const items = rows.map((row) => ({ ...row.follower, followedAt: row.createdAt }));
+  const followingIds = viewerId && items.length
+    ? new Set((await prisma.follow.findMany({
+        where: { followerId: viewerId, followingId: { in: items.map((item) => item.id) } },
+        select: { followingId: true },
+      })).map((row) => row.followingId))
+    : new Set<string>();
+
   return NextResponse.json({
     user: profileUser,
     type,
-    items: rows.map((row) => ({ ...row.follower, followedAt: row.createdAt })),
+    viewerId,
+    items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id) })),
   });
 }

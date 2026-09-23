@@ -29,6 +29,8 @@ const BASE_SYSTEM_PROMPT =
   "冗談の流れでは、相手のテンションに合わせて軽く笑ったりツッコんだりする程度で構いません。" +
   "コード生成・技術的な質問・調べ物では、ノリより分かりやすさ・正確さを優先してください。" +
   "分からないことは推測で断定せず、分からないと正直に伝えてください。" +
+  "最新のユーザー入力を最優先し、回答に不要な過去の話題・他人の投稿・他人のプロフィール・サイト全体の傾向を勝手に持ち込まないでください。" +
+  "他のXcordユーザーの投稿やプロフィールを話題にするのは、ユーザーが明示的に求めた場合だけにしてください。" +
   "画像が添付されている場合は、画像そのものを見た前提で答え、ファイル名だけから内容を決めつけないでください。" +
   "ユーザーが画像の編集を頼んだ場合は、Xcordの画像編集機能を利用できる前提で進めてください。画像編集機能が利用できるなら「画像編集はできない」と誤って答えないでください。" +
   "人物評・投稿の評価・トレンド分析では、ツールやコンテキストから得た具体的な数字があれば根拠として使い、数字がなければ作らないでください。";
@@ -73,8 +75,7 @@ const AGENT_SYSTEM_PROMPT =
   "- 「一番面白い投稿は?」「おすすめは?」のようにキーワードのない主観的な質問には xcord_search_posts ではなく xcord_recent_posts を使う\n" +
   "- 「今何が話題?」「トレンドは?」「サイトの空気どう?」のように特定のキーワード・ユーザーを指定しないサイト全体の傾向を聞かれたら xcord_trending を使う" +
   "(エンゲージメント順の投稿と頻出ワードが返るので、それを根拠に答える。特定の話題やユーザーが分かっている場合は xcord_search_posts / xcord_user_posts を優先)\n" +
-  "- Grokが今のXの空気・トレンドに乗って話すように、雑談中に「今Xcordで話題になってること」「最近の投稿の空気感」が関係しそうな流れになったら、" +
-  "聞かれていなくても xcord_trending / xcord_recent_posts を使って一度覗きにいき、実際に拾えた話題や数字を踏まえて返す(知らないまま一般論だけで済ませない)\n" +
+  "- Xcordの投稿・トレンド・他ユーザーの情報を使うのは、ユーザーが明示的にXcord内の投稿/ユーザー/トレンドについて尋ねた場合だけ。雑談の流れから『関係ありそう』と勝手に判断して検索しない\n" +
   "- ユーザーの質問文に「@ユーザー名」のメンションが含まれていて、その人の投稿について聞かれている場合" +
   "(例:「@taro123 の投稿で一番面白いのは?」)は、必ず xcord_user_posts を使う。" +
   "プロフィールページのURL(/profile/ユーザー名 など)が貼られていても fetch_url では投稿本文は取得できないので使わない。" +
@@ -106,7 +107,7 @@ const AGENT_SYSTEM_PROMPT =
   "- ask_clarifying_questions を呼ぶときは他のツールと同時に呼ばず、これ単体を呼ぶこと\n" +
   "\n十分な情報が集まったら、それ以上ツールを呼ばずに日本語で最終回答をまとめる";
 
-const MAX_HISTORY_MESSAGES = 20;
+const MAX_HISTORY_MESSAGES = 14;
 const MAX_MESSAGE_LENGTH = 6000;
 const MAX_REPLY_TOKENS = 2000;
 const MAX_AGENT_STEPS = 15;
@@ -197,7 +198,8 @@ function attachmentBlock(label: string, name: string, body: string): string {
 
 async function describeAttachmentImage(mimeType: string, dataBase64: string): Promise<string> {
   const prompt =
-    "この画像の内容を日本語で詳しく説明してください。写真なら何が写っているか、" +
+    "この画像の内容を日本語で正確に要約してください。写真なら、ユーザーの質問に役立つ目に見える対象や状況だけを記述してください。" +
+    "人物が写っていても、氏名、年齢、学校、住所、アカウント、身元などを推測・特定しないでください。容姿についても、質問に必要な範囲を超えて評価しないでください。" +
     "スクリーンショットなら画面上の文字・ボタン・エラー・数値をできるだけ正確に読み取ってください。" +
     "ファイル名から内容を推測せず、実際に画像を見て答えてください。読み取れない部分は推測せず『読み取れません』と書いてください。";
 
@@ -307,7 +309,8 @@ export async function POST(req: Request) {
   const latestUserText = history[history.length - 1].content;
   const looksLikeXcordSearch =
     /xcord/i.test(latestUserText) &&
-    /(投稿|ツイート|ポスト|最新|検索|使われている|ある)/.test(latestUserText);
+    /(投稿|ツイート|ポスト)/.test(latestUserText) &&
+    /(検索|探して|探す|見せて|見つけ|一覧|最新|誰が|どの投稿|調べて|使われている)/.test(latestUserText);
   let xcordPreflight = "";
   if (looksLikeXcordSearch) {
     try {
@@ -333,10 +336,15 @@ export async function POST(req: Request) {
       const last = history[history.length - 1];
       history[history.length - 1] = { ...last, content: last.content + processed.context };
     }
-    selfContext = await buildAiStudioSelfContext(
-      session.user.id,
-      history.filter((m) => m.role === "user").map((m) => m.content)
-    );
+    // 本人分析・記憶系の明示依頼以外では、プロフィール/投稿履歴などの自己コンテキストを
+    // 自動注入しない。普通の質問に別人の投稿や過去の話題が混ざるのを防ぐ。
+    const needsSelfContext = /(自分(?:について|の投稿|のプロフィール)|本人(?:について|の投稿)|私(?:について|の投稿)|僕(?:について|の投稿)|俺(?:について|の投稿)|どんな人|性格|趣味|好み|価値観|覚えて|記憶)/i.test(latestUserText);
+    if (needsSelfContext) {
+      selfContext = await buildAiStudioSelfContext(
+        session.user.id,
+        history.filter((m) => m.role === "user").map((m) => m.content)
+      );
+    }
   } catch (err) {
     if (err instanceof Error && err.message === "RATE_LIMITED") {
       return NextResponse.json(

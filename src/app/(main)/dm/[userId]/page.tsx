@@ -12,7 +12,6 @@ import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
-import EmojiPicker from "@/components/EmojiPicker";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
@@ -402,10 +401,10 @@ export default function DMChatPage() {
 
                     <div className="relative group/message">
                       {!isEditing && (
-                        <div className="message-actions-bar" role="toolbar" aria-label="メッセージ操作">
-                          <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
-                            <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
-                          </span>
+                        <div className="message-actions-bar right-0 top-0">
+                          <button onClick={() => react(m.id, "👍")} className="message-action-btn" title="リアクション" aria-label="リアクション">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" y1="9" x2="9.01" y2="9" /><line x1="15" y1="9" x2="15.01" y2="9" /></svg>
+                          </button>
                           <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
                           {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
                           {isMine && <span className="message-actions-divider" aria-hidden />}

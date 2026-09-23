@@ -1,6 +1,5 @@
 "use client";
 import { useState, useRef, useEffect, useMemo } from "react";
-import { createPortal } from "react-dom";
 import { SmilePlus, Clock, Search, X } from "lucide-react";
 import useSWR from "swr";
 import { recordEmojiUse } from "@/lib/recentEmojis";
@@ -188,19 +187,14 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
   const [tab, setTab] = useState<string>("recent");
   const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
 
   const { data: serverEmojis } = useSWR("/api/emojis", fetcher);
   const recents = useRecentEmojis(40);
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
-      if (ref.current && ref.current.contains(e.target as Node)) return;
-      const target = e.target as Node | null;
-      if (document.querySelector("[data-xcord-emoji-picker]")?.contains(target)) return;
-      setOpen(false);
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
@@ -212,21 +206,6 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
       document.removeEventListener("keydown", onKey);
     };
   }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const update = () => {
-      const rect = buttonRef.current?.getBoundingClientRect();
-      if (rect) setAnchorRect(rect);
-    };
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [open]);
 
   // 開いた瞬間、最近使ったものが無ければ最初のカテゴリを既定タブにする
   useEffect(() => {
@@ -263,9 +242,8 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
   return (
     <div className="relative inline-flex" ref={ref}>
       <button
-        ref={buttonRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
         className="text-muted hover:text-yellow-400 transition-colors press-scale"
         title="リアクションを追加"
         aria-label="絵文字を追加"
@@ -273,18 +251,10 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
         <SmilePlus size={18} />
       </button>
 
-      {open && anchorRect && typeof document !== "undefined" && createPortal(
+      {open && (
         <div
-          data-xcord-emoji-picker
-          className="modal-panel fixed bg-secondary border border-app rounded-lg shadow-2xl z-[1200] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden"
-          style={{
-            maxHeight: 420,
-            left: Math.max(8, Math.min(
-              anchorRect.right - (align === "right" ? 360 : 0),
-              window.innerWidth - Math.min(360, window.innerWidth - 16)
-            )),
-            top: Math.max(8, anchorRect.top - 428),
-          }}
+          className={`modal-panel absolute bottom-[calc(100%+8px)] ${align === "right" ? "right-0" : "left-0"} bg-secondary border border-app rounded-xl shadow-2xl z-[80] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden`}
+          style={{ maxHeight: 420 }}
         >
           {/* 検索バー */}
           <div className="p-2 border-b border-app flex items-center gap-2">
@@ -408,8 +378,7 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
               </>
             ) : null}
           </div>
-        </div>,
-        document.body
+        </div>
       )}
     </div>
   );

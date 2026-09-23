@@ -35,7 +35,7 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId }: { emo
         >
           <div className="font-bold mb-1.5 flex items-center gap-1.5">
             <span className="text-base leading-none">{emoji}</span>
-            <span className="text-muted">{data?.users?.length ?? isLoading ? "読み込み中..." : ""}</span>
+            <span className="text-muted">{isLoading ? "読み込み中..." : `${data?.users?.length ?? 0}人`}</span>
           </div>
           <div className="space-y-1 max-h-48 overflow-y-auto">
             {(data?.users || []).slice(0, 12).map((u: any) => (
