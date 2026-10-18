@@ -110,6 +110,9 @@ async function deleteRow(table, row, pk) {
   const values = pk.map(k => row[k]);
   await prisma.$executeRawUnsafe(`DELETE FROM ${quoteIdent(table)} WHERE ${where}`, ...values);
 }
+function isForeignKeyError(error) {
+  return error?.meta?.code === "23503" || String(error?.message || "").includes("violates foreign key constraint");
+}
 
 async function main() {
   if (!enabled()) {
@@ -134,14 +137,34 @@ async function main() {
   }
   const snapshotAt = new Map();
   const pkCache = new Map();
+  const snapshotTasks = [];
   for (const [table, key] of latest) {
     if (table === MARKER_TABLE || table === "_prisma_migrations" || table === "BackupEvent") continue;
     const pack = await downloadJsonlGz(key);
     snapshotAt.set(table, new Date(pack.header.createdAt));
     const pk = await getPrimaryKey(table);
     pkCache.set(table, pk);
-    for (const row of pack.rows) await restoreRow(table, row, pk);
-    console.log(`[restore] snapshot restored: ${table} (${pack.rows.length} rows)`);
+    snapshotTasks.push({ table, pk, rows: pack.rows });
+  }
+  let pending = snapshotTasks;
+  for (let pass = 1; pending.length && pass <= pending.length + 2; pass++) {
+    const deferred = [];
+    let restoredTables = 0;
+    for (const task of pending) {
+      try {
+        for (const row of task.rows) await restoreRow(task.table, row, task.pk);
+        console.log(`[restore] snapshot restored: ${task.table} (${task.rows.length} rows)`);
+        restoredTables++;
+      } catch (error) {
+        if (isForeignKeyError(error)) deferred.push(task);
+        else throw error;
+      }
+    }
+    if (!deferred.length) break;
+    if (!restoredTables && deferred.length === pending.length) {
+      throw new Error(`Unable to resolve foreign-key dependencies for: ${deferred.map(t => t.table).join(", ")}`);
+    }
+    pending = deferred;
   }
 
   const seen = new Set();
