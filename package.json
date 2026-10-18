@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node server.js",
     "build": "next build",
-    "start": "npx prisma migrate deploy && node server.js --prod",
+    "start": "npx prisma migrate deploy && node scripts/restoreFromB2.js && node server.js --prod",
     "postinstall": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",

@@ -32,6 +32,10 @@ For long-term storage control, use an R2 lifecycle rule to expire old event/snap
 
 Do not delete the backup objects when the database is deleted. Restore the latest baseline snapshot for every table first, then replay event objects in chronological order, de-duplicating by event id.
 
+XCORD includes an idempotent startup restore script at `scripts/restoreFromB2.js`. Set `XCORD_AUTO_RESTORE=true` on the Render Web Service and keep the B2 variables unchanged. On a newly created database, the normal `start` command runs migrations, restores the newest per-table snapshots, replays newer events, and writes a marker so later restarts do not restore repeatedly.
+
+The restore brings back users, password hashes, application data, and `LoginSession` rows when those rows exist in the backup. Keep the same `NEXTAUTH_SECRET` in Render. Existing browser cookies can remain valid only when the cookie, secret, and restored session data all match; no secure system can silently recreate a user's login without credentials if the cookie or session is missing. Users may therefore need to sign in once after a full database replacement.
+
 This is an application-level logical backup, not PostgreSQL WAL/PITR. It is designed specifically to preserve XCORD data outside Render and to continue working even when the application itself is redeployed.
 
 

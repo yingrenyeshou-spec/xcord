@@ -1,0 +1,156 @@
+/*
+ * Restore Xcord's logical backup before the app starts.
+ *
+ * The restore is intentionally opt-in: XCORD_AUTO_RESTORE=true.
+ * It restores the newest per-table snapshot, then replays newer change events.
+ * A marker table makes the operation idempotent across Render restarts.
+ */
+const crypto = require("crypto");
+const { gunzipSync } = require("zlib");
+const { PrismaClient } = require("@prisma/client");
+
+const prisma = new PrismaClient();
+const BUCKET = process.env.B2_BUCKET_NAME;
+const ACCESS_KEY = process.env.B2_KEY_ID;
+const SECRET_KEY = process.env.B2_APPLICATION_KEY;
+const ENDPOINT = String(process.env.B2_ENDPOINT || "").replace(/\/+$/, "");
+const REGION = process.env.B2_REGION || "us-west-004";
+const PREFIX = String(process.env.B2_BACKUP_PREFIX || "xcord").replace(/^\/+|\/+$/g, "");
+const MARKER_TABLE = "XcordRestoreRun";
+
+function enabled() {
+  return process.env.XCORD_AUTO_RESTORE === "true" && BUCKET && ACCESS_KEY && SECRET_KEY && ENDPOINT;
+}
+function hmac(key, data) { return crypto.createHmac("sha256", key).update(data).digest(); }
+function sha256(data) { return crypto.createHash("sha256").update(data).digest("hex"); }
+function enc(value, slash = true) {
+  return encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/%2F/gi, slash ? "%2F" : "/");
+}
+function signedRequest(method, url, body = undefined, contentType = undefined) {
+  const u = new URL(url);
+  const payloadHash = sha256(body || Buffer.alloc(0));
+  const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  const dateStamp = amzDate.slice(0, 8);
+  const headers = { host: u.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate };
+  if (contentType) headers["content-type"] = contentType;
+  const signedHeaders = Object.keys(headers).sort().join(";");
+  const canonicalHeaders = Object.keys(headers).sort().map(k => `${k}:${String(headers[k]).trim().replace(/\\s+/g, " ")}\n`).join("");
+  const canonicalRequest = [method, u.pathname, u.searchParams.toString(), canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const scope = `${dateStamp}/${REGION}/s3/aws4_request`;
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)].join("\n");
+  const signing = hmac(hmac(hmac(hmac(`AWS4${SECRET_KEY}`, dateStamp), REGION), "s3"), "aws4_request");
+  headers.authorization = `AWS4-HMAC-SHA256 Credential=${ACCESS_KEY}/${scope}, SignedHeaders=${signedHeaders}, Signature=${crypto.createHmac("sha256", signing).update(stringToSign).digest("hex")}`;
+  return { headers, body };
+}
+function objectUrl(key) { return `${ENDPOINT}/${enc(BUCKET)}/${key.split("/").map(p => enc(p)).join("/")}`; }
+
+async function listObjects() {
+  const out = [];
+  let token = "";
+  do {
+    const u = new URL(`${ENDPOINT}/${enc(BUCKET)}`);
+    u.searchParams.set("list-type", "2");
+    u.searchParams.set("prefix", `${PREFIX}/`);
+    u.searchParams.set("max-keys", "1000");
+    if (token) u.searchParams.set("continuation-token", token);
+    const req = signedRequest("GET", u.toString());
+    const res = await fetch(u, req);
+    if (!res.ok) throw new Error(`B2 list failed: HTTP ${res.status}`);
+    const xml = await res.text();
+    for (const m of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)) out.push(m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+    const next = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/);
+    token = next ? next[1] : "";
+  } while (token);
+  return out;
+}
+async function downloadJsonlGz(key) {
+  const u = objectUrl(key);
+  const req = signedRequest("GET", u);
+  const res = await fetch(u, req);
+  if (!res.ok) throw new Error(`B2 download failed for ${key}: HTTP ${res.status}`);
+  const text = gunzipSync(Buffer.from(await res.arrayBuffer())).toString("utf8");
+  const lines = text.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  return { header: lines[0], rows: lines.slice(1) };
+}
+function quoteIdent(value) { return `"${String(value).replace(/"/g, '""')}"`; }
+function tableNameFromSnapshot(key) { return key.slice(key.lastIndexOf("/") + 1).replace(/\.jsonl\.gz$/, ""); }
+function tableNameFromEvent(row) { return row.tableName; }
+
+async function getPrimaryKey(table) {
+  const rows = await prisma.$queryRawUnsafe(`
+    SELECT kcu.column_name AS name
+    FROM information_schema.table_constraints tc
+    JOIN information_schema.key_column_usage kcu
+      ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+    WHERE tc.table_schema = 'public' AND tc.table_name = $1 AND tc.constraint_type = 'PRIMARY KEY'
+    ORDER BY kcu.ordinal_position`, table);
+  return rows.map(r => r.name);
+}
+async function restoreRow(table, row, pk) {
+  if (!pk.length || !row || typeof row !== "object") return;
+  const tableSql = quoteIdent(table);
+  const excluded = Object.keys(row).filter(k => !pk.includes(k)).map(k => `${quoteIdent(k)} = EXCLUDED.${quoteIdent(k)}`).join(", ");
+  const sql = `INSERT INTO ${tableSql} SELECT * FROM jsonb_populate_record(NULL::${tableSql}, $1::jsonb) ON CONFLICT DO ${excluded ? `UPDATE SET ${excluded}` : "NOTHING"}`;
+  await prisma.$executeRawUnsafe(sql, JSON.stringify(row));
+}
+async function deleteRow(table, row, pk) {
+  if (!pk.length || !row || typeof row !== "object") return;
+  const where = pk.map((k, i) => `${quoteIdent(k)} = $${i + 1}`).join(" AND ");
+  const values = pk.map(k => row[k]);
+  await prisma.$executeRawUnsafe(`DELETE FROM ${quoteIdent(table)} WHERE ${where}`, ...values);
+}
+
+async function main() {
+  if (!enabled()) {
+    if (process.env.XCORD_AUTO_RESTORE === "true") console.log("[restore] enabled but B2 credentials are incomplete; skipping");
+    return;
+  }
+  await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS ${quoteIdent(MARKER_TABLE)} ("id" TEXT PRIMARY KEY, "completedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+  const marker = await prisma.$queryRawUnsafe(`SELECT 1 FROM ${quoteIdent(MARKER_TABLE)} WHERE "id" = 'b2-logical-restore-v1' LIMIT 1`);
+  if (marker.length) {
+    console.log("[restore] already completed; skipping");
+    return;
+  }
+  const keys = await listObjects();
+  const snapshotKeys = keys.filter(k => k.includes(`/${"snapshots"}/`) && k.endsWith(".jsonl.gz"));
+  const eventKeys = keys.filter(k => k.includes(`/${"events"}/`) && k.endsWith(".jsonl.gz")).sort();
+  if (!snapshotKeys.length) throw new Error("No snapshot objects found in the configured B2 prefix");
+
+  const latest = new Map();
+  for (const key of snapshotKeys) {
+    const table = tableNameFromSnapshot(key);
+    if (!latest.has(table) || key > latest.get(table)) latest.set(table, key);
+  }
+  const snapshotAt = new Map();
+  const pkCache = new Map();
+  for (const [table, key] of latest) {
+    if (table === MARKER_TABLE || table === "_prisma_migrations" || table === "BackupEvent") continue;
+    const pack = await downloadJsonlGz(key);
+    snapshotAt.set(table, new Date(pack.header.createdAt));
+    const pk = await getPrimaryKey(table);
+    pkCache.set(table, pk);
+    for (const row of pack.rows) await restoreRow(table, row, pk);
+    console.log(`[restore] snapshot restored: ${table} (${pack.rows.length} rows)`);
+  }
+
+  const seen = new Set();
+  for (const key of eventKeys) {
+    const pack = await downloadJsonlGz(key);
+    for (const event of pack.rows.sort((a, b) => String(a.changedAt).localeCompare(String(b.changedAt)))) {
+      if (!event.id || seen.has(String(event.id))) continue;
+      seen.add(String(event.id));
+      const table = tableNameFromEvent(event);
+      if (table === MARKER_TABLE || table === "_prisma_migrations" || table === "BackupEvent") continue;
+      const at = snapshotAt.get(table);
+      if (at && new Date(event.changedAt) <= at) continue;
+      const pk = pkCache.get(table) || await getPrimaryKey(table);
+      pkCache.set(table, pk);
+      if (event.operation === "DELETE") await deleteRow(table, event.oldData, pk);
+      else await restoreRow(table, event.rowData, pk);
+    }
+  }
+  await prisma.$executeRawUnsafe(`INSERT INTO ${quoteIdent(MARKER_TABLE)} ("id") VALUES ('b2-logical-restore-v1') ON CONFLICT ("id") DO NOTHING`);
+  console.log(`[restore] completed: ${latest.size} tables, ${seen.size} events scanned`);
+}
+
+main().catch(err => { console.error(`[restore] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`); process.exitCode = 1; }).finally(() => prisma.$disconnect());
