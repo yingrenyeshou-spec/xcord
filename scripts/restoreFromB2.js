@@ -100,7 +100,8 @@ async function restoreRow(table, row, pk) {
   if (!pk.length || !row || typeof row !== "object") return;
   const tableSql = quoteIdent(table);
   const excluded = Object.keys(row).filter(k => !pk.includes(k)).map(k => `${quoteIdent(k)} = EXCLUDED.${quoteIdent(k)}`).join(", ");
-  const sql = `INSERT INTO ${tableSql} SELECT * FROM jsonb_populate_record(NULL::${tableSql}, $1::jsonb) ON CONFLICT DO ${excluded ? `UPDATE SET ${excluded}` : "NOTHING"}`;
+  const conflictTarget = pk.map(quoteIdent).join(", ");
+  const sql = `INSERT INTO ${tableSql} SELECT * FROM jsonb_populate_record(NULL::${tableSql}, $1::jsonb) ON CONFLICT (${conflictTarget}) DO ${excluded ? `UPDATE SET ${excluded}` : "NOTHING"}`;
   await prisma.$executeRawUnsafe(sql, JSON.stringify(row));
 }
 async function deleteRow(table, row, pk) {
