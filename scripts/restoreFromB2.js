@@ -26,6 +26,13 @@ function sha256(data) { return crypto.createHash("sha256").update(data).digest("
 function enc(value, slash = true) {
   return encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/%2F/gi, slash ? "%2F" : "/");
 }
+function canonicalQuery(url) {
+  return [...url.searchParams.entries()]
+    .map(([key, value]) => [enc(key), enc(value)])
+    .sort(([ak, av], [bk, bv]) => ak.localeCompare(bk) || av.localeCompare(bv))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("&");
+}
 function signedRequest(method, url, body = undefined, contentType = undefined) {
   const u = new URL(url);
   const payloadHash = sha256(body || Buffer.alloc(0));
@@ -35,7 +42,10 @@ function signedRequest(method, url, body = undefined, contentType = undefined) {
   if (contentType) headers["content-type"] = contentType;
   const signedHeaders = Object.keys(headers).sort().join(";");
   const canonicalHeaders = Object.keys(headers).sort().map(k => `${k}:${String(headers[k]).trim().replace(/\\s+/g, " ")}\n`).join("");
-  const canonicalRequest = [method, u.pathname, u.searchParams.toString(), canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  // SigV4 requires an RFC3986-encoded, byte-sorted canonical query string.
+  // URLSearchParams.toString() uses application/x-www-form-urlencoded rules
+  // and produces a different signature for the B2 ListObjects request.
+  const canonicalRequest = [method, u.pathname || "/", canonicalQuery(u), canonicalHeaders, signedHeaders, payloadHash].join("\n");
   const scope = `${dateStamp}/${REGION}/s3/aws4_request`;
   const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)].join("\n");
   const signing = hmac(hmac(hmac(hmac(`AWS4${SECRET_KEY}`, dateStamp), REGION), "s3"), "aws4_request");
