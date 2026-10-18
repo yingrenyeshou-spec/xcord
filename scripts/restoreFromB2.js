@@ -110,6 +110,24 @@ async function deleteRow(table, row, pk) {
   const values = pk.map(k => row[k]);
   await prisma.$executeRawUnsafe(`DELETE FROM ${quoteIdent(table)} WHERE ${where}`, ...values);
 }
+async function restoreServerChannelLinks(serverRows) {
+  for (const row of serverRows) {
+    if (!row?.id) continue;
+    const channelIds = [row.welcomeChannelId, row.aiChannelId].filter(Boolean);
+    const found = channelIds.length
+      ? await prisma.$queryRawUnsafe(`SELECT "id" FROM "Channel" WHERE "id" = ANY($1::text[])`, channelIds)
+      : [];
+    const available = new Set(found.map(item => item.id));
+    const welcomeChannelId = row.welcomeChannelId && available.has(row.welcomeChannelId) ? row.welcomeChannelId : null;
+    const aiChannelId = row.aiChannelId && available.has(row.aiChannelId) ? row.aiChannelId : null;
+    await prisma.$executeRawUnsafe(
+      `UPDATE "Server" SET "welcomeChannelId" = $1, "aiChannelId" = $2 WHERE "id" = $3`,
+      welcomeChannelId,
+      aiChannelId,
+      row.id,
+    );
+  }
+}
 function isForeignKeyError(error) {
   return error?.meta?.code === "23503" || String(error?.message || "").includes("violates foreign key constraint");
 }
@@ -138,13 +156,23 @@ async function main() {
   const snapshotAt = new Map();
   const pkCache = new Map();
   const snapshotTasks = [];
+  let serverRowsForLinks = [];
   for (const [table, key] of latest) {
     if (table === MARKER_TABLE || table === "_prisma_migrations" || table === "BackupEvent") continue;
     const pack = await downloadJsonlGz(key);
     snapshotAt.set(table, new Date(pack.header.createdAt));
     const pk = await getPrimaryKey(table);
     pkCache.set(table, pk);
-    snapshotTasks.push({ table, pk, rows: pack.rows });
+    if (table === "Server") {
+      serverRowsForLinks = pack.rows.map(row => ({ ...row }));
+      snapshotTasks.push({
+        table,
+        pk,
+        rows: pack.rows.map(row => ({ ...row, welcomeChannelId: null, aiChannelId: null })),
+      });
+    } else {
+      snapshotTasks.push({ table, pk, rows: pack.rows });
+    }
   }
   let pending = snapshotTasks;
   for (let pass = 1; pending.length && pass <= pending.length + 2; pass++) {
@@ -166,6 +194,8 @@ async function main() {
     }
     pending = deferred;
   }
+
+  await restoreServerChannelLinks(serverRowsForLinks);
 
   const seen = new Set();
   for (const key of eventKeys) {
