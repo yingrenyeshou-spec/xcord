@@ -10,6 +10,7 @@ import UserBadge from "./UserBadge";
 import { LogoMark } from "./Logo";
 import { cacheCurrentSessionToken } from "@/lib/savedAccounts";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
+import { useUnread } from "@/hooks/useUnread";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -19,6 +20,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher, { refreshInterval: 30000 });
   const { data: notifs } = useSWR("/api/notifications", fetcher, { refreshInterval: 15000 });
   const { data: servers } = useSWR(session?.user ? "/api/servers" : null, fetcher, { refreshInterval: 30000 });
+  const { unread: msgUnread } = useUnread();
   const unread = notifs?.filter((n: any) => !n.read && n.type !== "comment").length || 0;
   const replyGroups = notifs?.filter((n: any) => n._kind === "reply-group" && !n.read) || [];
   const replyUnreadTotal = replyGroups.reduce((a: number, g: any) => a + (g.count || 1), 0);
@@ -65,7 +67,14 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             badge={totalNotifCount}
             compact={isX}
           />
-          <NavItem href="/dm" icon={<Mail size={22} />} label="メッセージ" active={pathname?.startsWith("/dm")} compact={isX} />
+          <NavItem
+            href="/dm"
+            icon={<Mail size={22} />}
+            label="メッセージ"
+            active={pathname?.startsWith("/dm") || pathname?.startsWith("/groups")}
+            badge={msgUnread.messageTotal}
+            compact={isX}
+          />
           {isX && (
             <NavItem href={serverHref} icon={<Hash size={22} />} label="サーバー" active={pathname?.startsWith("/servers")} compact={isX} />
           )}
@@ -132,6 +141,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
         serverHref={serverHref}
         pathname={pathname || ""}
         notificationCount={totalNotifCount}
+        messageCount={msgUnread.messageTotal}
       />
     </>
   );
@@ -167,11 +177,12 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
   );
 }
 
-function MobileNav({ pathname, profileHref, serverHref, notificationCount }: {
+function MobileNav({ pathname, profileHref, serverHref, notificationCount, messageCount = 0 }: {
   pathname: string;
   profileHref: string;
   serverHref: string;
   notificationCount: number;
+  messageCount?: number;
 }) {
   const inChannelDetail = /^\/servers\/[^/]+\/channels\//.test(pathname);
   const inDmOrGroupChat = /^\/dm\/[^/]+$/.test(pathname) || /^\/groups\/[^/]+$/.test(pathname);
@@ -195,7 +206,7 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount }: {
         <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={23} />} label="ホーム" />
         <MobileNavItem href="/explore" active={pathname.startsWith("/explore")} icon={<Compass size={23} />} label="検索" />
         <MobileNavItem href="/notifications" active={pathname.startsWith("/notifications")} icon={<Bell size={23} />} label="通知" badge={notificationCount} />
-        <MobileNavItem href="/dm" active={pathname.startsWith("/dm")} icon={<Mail size={23} />} label="DM" />
+        <MobileNavItem href="/dm" active={pathname.startsWith("/dm") || pathname.startsWith("/groups")} icon={<Mail size={23} />} label="DM" badge={messageCount} />
         <MobileNavItem href={profileHref} active={pathname.startsWith("/profile") || pathname.startsWith("/settings")} icon={<User size={23} />} label="自分" />
       </nav>
     </>

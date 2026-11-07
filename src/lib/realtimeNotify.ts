@@ -89,11 +89,28 @@ export function pushAiChannelMessage(message: any, channelId: string) {
  * ため、「不在着信がDMに表示されるのが遅い」原因になっていた。DBへの書き込みと同じ場所で
  * 呼び出すことで、双方の画面(DM一覧・DM会話)に即座に反映される。
  */
-export function pushDmCallUpdate(params: { fromId: string; toId: string; callId: string }) {
+export function pushDmCallUpdate(params: {
+  fromId: string;
+  toId: string;
+  callId: string;
+  // 通話の状態。"end" かつ status が missed の時、着信側に「不在着信」通知を出すために使う
+  phase?: "start" | "answer" | "end";
+  status?: string;
+  video?: boolean;
+  fromName?: string | null;
+}) {
   try {
     const io = (global as any)._io;
     if (!io) return; // ローカルの `next dev` 単体起動時など、Socket.IOが無い環境では何もしない
-    const payload = { callId: params.callId, fromId: params.fromId, toId: params.toId };
+    const payload = {
+      callId: params.callId,
+      fromId: params.fromId,
+      toId: params.toId,
+      phase: params.phase ?? null,
+      status: params.status ?? null,
+      video: !!params.video,
+      fromName: params.fromName ?? null,
+    };
     io.to(`user:${params.fromId}`).emit("dm:call-log", payload);
     io.to(`user:${params.toId}`).emit("dm:call-log", payload);
   } catch (err) {
@@ -127,6 +144,38 @@ export function pushDmMessage(message: any) {
   const room = [message.senderId, message.receiverId].sort().join(":");
   io.to(`dm:${room}`).emit("dm:new", message);
   io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message });
+  io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
+}
+
+/**
+ * 未読数が変わった可能性があることを、対象ユーザーの全端末へ知らせる。
+ * クライアントは受け取ると /api/unread などを再取得して、赤バッジを最新化する。
+ * 既読API(自分の他の端末のバッジを消す)や、チャンネル新着(メンバー全員のバッジを増やす)で使う。
+ */
+export function pushUnreadChanged(userIds: string[], payload: Record<string, any> = {}) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !userIds?.length) return;
+    const rooms = Array.from(new Set(userIds)).map((id) => `user:${id}`);
+    io.to(rooms).emit("unread:changed", payload);
+  } catch (err) {
+    console.error("[pushUnreadChanged] failed", err);
+  }
+}
+
+/**
+ * ステータス(オンライン/退席中/取り込み中)・オンライン非表示の設定変更を、
+ * Socket.IOサーバー側の在席情報へ直接反映する。クライアントのemitに頼ると、
+ * 古いタブの設定で上書きされたり、emit自体が欠落して表示がずれるため、APIが正とする。
+ */
+export function pushPresenceSettings(userId: string, settings: { hidden?: boolean; status?: string }) {
+  try {
+    const ctl = (global as any)._presenceControl;
+    if (!ctl || !userId) return;
+    ctl.apply(userId, settings);
+  } catch (err) {
+    console.error("[pushPresenceSettings] failed", err);
+  }
 }
 
 export function pushDmReaction(senderId: string, receiverId: string, data: any) {
@@ -135,7 +184,9 @@ export function pushDmReaction(senderId: string, receiverId: string, data: any) 
   io.to(`dm:${[senderId, receiverId].sort().join(":")}`).emit("dm:reaction", data);
 }
 
-export function pushGroupMessage(conversationId: string, message: any) { (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message }); }
+export function pushGroupMessage(conversationId: string, message: any) {
+  (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message });
+}
 export function pushChannelReaction(channelId: string, data: any) { (global as any)._io?.to(`channel:${channelId}`).emit("channel:reaction", data); }
 
 export function pushNoteUpdate(authorId: string, note: any | null) {

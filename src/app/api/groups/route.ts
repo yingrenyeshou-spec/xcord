@@ -26,8 +26,24 @@ export async function GET() {
   ]);
   const pinnedGroupIds = me?.pinnedGroupIds || [];
 
+  // グループごとの未読数(自分の発言は除く)。DM一覧の赤バッジ用
+  const unreadCounts = await Promise.all(
+    memberships.map((m) =>
+      prisma.groupMessage.count({
+        where: { conversationId: m.conversationId, createdAt: { gt: m.lastReadAt }, senderId: { not: session.user.id } },
+      })
+    )
+  );
+  const unreadByGroup = new Map(memberships.map((m, i) => [m.conversationId, unreadCounts[i]]));
+  const notifyByGroup = new Map(memberships.map((m) => [m.conversationId, m.notifyLevel]));
+
   const groups = memberships
-    .map((m) => ({ ...m.conversation, isPinned: pinnedGroupIds.includes(m.conversation.id) }))
+    .map((m) => ({
+      ...m.conversation,
+      isPinned: pinnedGroupIds.includes(m.conversation.id),
+      unreadCount: unreadByGroup.get(m.conversation.id) || 0,
+      notifyLevel: notifyByGroup.get(m.conversation.id) || "all",
+    }))
     .sort((a, b) => {
       const at = a.messages[0]?.createdAt ?? a.createdAt;
       const bt = b.messages[0]?.createdAt ?? b.createdAt;

@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { getSocket } from "@/lib/socket";
+import { useUnread, useNotificationCount } from "@/hooks/useUnread";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -15,7 +16,10 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const spec = getUiModeSpec(uiMode);
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
   // read-states からサーバーごとの未読/メンション件数を取得(DIscord式の赤丸数字)
-  const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
+  // ソケット(unread:changed)で即時更新されるので、ポーリングは取りこぼし対策の保険として長めにする
+  const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 30000, revalidateOnFocus: true });
+  const { unread: msgUnread } = useUnread();
+  const notifCount = useNotificationCount();
   const pathname = usePathname();
   const router = useRouter();
   const [showCreate, setShowCreate] = useState(false);
@@ -28,14 +32,22 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   useEffect(() => {
     const socket = getSocket();
     const refresh = () => { void mutate(); };
-    socket.on("server:list-changed", refresh);
+    // キックされた・サーバーが削除された場合、そのサーバーを開いたままだとエラー画面になるので一覧へ戻す
+    const onListChanged = (payload: any) => {
+      void mutate();
+      if ((payload?.action === "removed" || payload?.action === "deleted") && payload?.serverId
+        && window.location.pathname.startsWith(`/servers/${payload.serverId}`)) {
+        router.replace("/dm");
+      }
+    };
+    socket.on("server:list-changed", onListChanged);
     socket.on("connect", refresh);
     if (socket.connected) refresh();
     return () => {
-      socket.off("server:list-changed", refresh);
+      socket.off("server:list-changed", onListChanged);
       socket.off("connect", refresh);
     };
-  }, [mutate]);
+  }, [mutate, router]);
 
   const createServer = async () => {
     if (!name.trim() || creating) return;
@@ -74,8 +86,8 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   return (
     <aside className={`server-rail relative z-[20] ${inServer ? "flex" : "hidden md:flex"} ${inChannelDetail ? "hidden md:flex" : ""} w-[56px] md:w-[72px] flex-col items-center overflow-y-auto shrink-0 no-scrollbar`}>
       <RailButton active={pathname === "/home" || pathname?.startsWith("/profile")} href="/home" icon={<Home size={22} />} title="ホーム" />
-      <RailButton active={pathname?.startsWith("/dm")} href="/dm" icon={<Mail size={22} />} title="DM" />
-      <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" />
+      <RailButton active={pathname?.startsWith("/dm") || pathname?.startsWith("/groups")} href="/dm" icon={<Mail size={22} />} title="DM" badge={msgUnread.messageTotal} />
+      <RailButton active={pathname?.startsWith("/notifications")} href="/notifications" icon={<Bell size={22} />} title="通知" badge={notifCount} />
       <div className="server-rail-divider" />
       {servers?.map((s: any) => {
         const unread = serverUnread.get(s.id) || { count: 0, mentions: 0 };
@@ -139,14 +151,19 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   );
 }
 
-function RailButton({ href, icon, title, active }: any) {
+function RailButton({ href, icon, title, active, badge = 0 }: any) {
   return (
-    <div className={`server-rail-item ${active ? "is-active" : ""}`}>
+    <div className={`server-rail-item relative ${active ? "is-active" : ""}`}>
       <span className="server-rail-pill" />
-      <Link href={href} title={title} aria-label={title}
-        className={`w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all rail-btn-icon
+      <Link href={href} title={badge > 0 ? `${title}(未読 ${badge}件)` : title} aria-label={badge > 0 ? `${title} 未読${badge}件` : title}
+        className={`relative w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all rail-btn-icon
           ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
         {icon}
+        {badge > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center font-bold animate-scale-in">
+            {badge > 99 ? "99+" : badge}
+          </span>
+        )}
       </Link>
     </div>
   );

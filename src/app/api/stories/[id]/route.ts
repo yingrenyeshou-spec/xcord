@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { pushStoryUpdate } from "@/lib/realtimeNotify";
 
 // GET: ストーリー1件を取得し、閲覧権限があれば既読を記録する。
 // 本人が見た場合は、既読者(視聴履歴)一覧もあわせて返す。
@@ -15,7 +16,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const story = await prisma.story.findUnique({
     where: { id: params.id },
     include: {
-      author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isAdmin: true } },
+      author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
     },
   });
   if (!story || story.expiresAt < new Date()) {
@@ -23,16 +24,19 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   }
 
   const isOwner = meId === story.authorId;
-  if (!isOwner) {
-    if (story.visibility !== "public") {
-      const [followingIds, closeFriendOwnerIds] = await Promise.all([
-        getFollowingIds(meId),
-        getCloseFriendOwnerIds(meId),
-      ]);
-      const allowed =
-        (story.visibility === "followers" && meId && followingIds.has(story.authorId)) ||
-        (story.visibility === "close" && meId && closeFriendOwnerIds.has(story.authorId));
-      if (!allowed) return NextResponse.json({ error: "閲覧権限がありません" }, { status: 403 });
+  const isAdmin = !!session?.user?.isAdmin;
+  if (!isOwner && !isAdmin) {
+    const [followingIds, closeFriendOwnerIds] = await Promise.all([
+      getFollowingIds(meId),
+      getCloseFriendOwnerIds(meId),
+    ]);
+    const followsAuthor = !!meId && followingIds.has(story.authorId);
+    const canSeePrivateAccount = !story.author.isPrivate || followsAuthor;
+    const canSeeVisibility = story.visibility === "public"
+      || (story.visibility === "followers" && followsAuthor)
+      || (story.visibility === "close" && !!meId && closeFriendOwnerIds.has(story.authorId));
+    if (!canSeePrivateAccount || !canSeeVisibility) {
+      return NextResponse.json({ error: "閲覧権限がありません" }, { status: 403 });
     }
 
     if (meId) {
@@ -70,6 +74,8 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
 
   try {
     await prisma.story.delete({ where: { id: params.id } });
+    // 他の端末でも削除済みストーリーを一覧から即時に取り除く。
+    pushStoryUpdate(story.authorId, null);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return prismaErrorResponse(err, "DELETE /api/stories/[id]");
@@ -90,9 +96,27 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   const reaction = typeof body?.reaction === "string" ? body.reaction.slice(0, 8) : null;
 
-  const story = await prisma.story.findUnique({ where: { id: params.id } });
+  const story = await prisma.story.findUnique({
+    where: { id: params.id },
+    include: { author: { select: { isPrivate: true } } },
+  });
   if (!story || story.expiresAt < new Date()) {
     return NextResponse.json({ error: "ストーリーが見つかりません" }, { status: 404 });
+  }
+  if (story.authorId === session.user.id) {
+    return NextResponse.json({ error: "自分のストーリーにはリアクションできません" }, { status: 400 });
+  }
+  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    getFollowingIds(session.user.id),
+    getCloseFriendOwnerIds(session.user.id),
+  ]);
+  const followsAuthor = followingIds.has(story.authorId);
+  const canSeePrivateAccount = !story.author.isPrivate || followsAuthor;
+  const canSeeVisibility = story.visibility === "public"
+    || (story.visibility === "followers" && followsAuthor)
+    || (story.visibility === "close" && closeFriendOwnerIds.has(story.authorId));
+  if (!canSeePrivateAccount || !canSeeVisibility) {
+    return NextResponse.json({ error: "閲覧権限がありません" }, { status: 403 });
   }
 
   try {

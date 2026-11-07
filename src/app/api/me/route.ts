@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { pushPresenceSettings } from "@/lib/realtimeNotify";
 import bcrypt from "bcryptjs";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -105,5 +106,11 @@ export async function PATCH(req: Request) {
   }
 
   const updated = await prisma.user.update({ where: { id: session.user.id }, data });
-  return NextResponse.json({ ok: true, user: updated });
+  // 在席情報はAPI(DB)を正として、Socket.IOサーバー側へ直接反映する
+  if (typeof data.hideOnlineStatus === "boolean" || typeof data.status === "string") {
+    pushPresenceSettings(session.user.id, { hidden: data.hideOnlineStatus, status: data.status });
+  }
+  // パスワードハッシュなどの機密項目をレスポンスに含めない
+  const { passwordHash: _ph, ...safeUser } = updated as any;
+  return NextResponse.json({ ok: true, user: safeUser });
 }

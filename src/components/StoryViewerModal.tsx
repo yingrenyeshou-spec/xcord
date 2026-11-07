@@ -187,6 +187,7 @@ export default function StoryViewerModal({
           onMouseUp={() => setPaused(false)}
           onTouchStart={() => setPaused(true)}
           onTouchEnd={() => setPaused(false)}
+          onMouseLeave={() => setPaused(false)}
         >
           {item.mediaUrl ? (
             item.mediaType === "video" ? (

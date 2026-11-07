@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { areFriends } from "@/lib/friends";
-import { pushDmCallUpdate } from "@/lib/realtimeNotify";
+import { pushDmCallUpdate, pushUnreadChanged } from "@/lib/realtimeNotify";
 
 // 通話ボタンが押された時の最終ゲート(プロフィール UI が Friend でない時のブロックをすり抜けても API 側で止める)
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
@@ -33,7 +33,7 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   // DM一覧・DM画面に即座に反映(発信直後にも「発信中」の履歴が両者の画面に出るように)
-  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id });
+  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "missed", video });
   return NextResponse.json({ ok: true, video, callId: log.id });
 }
 
@@ -80,22 +80,40 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
   });
   if (!record) return NextResponse.json({ ok: false, notFound: true });
 
+  let resolvedStatus = finalStatus;
   if (action === "answer") {
     await prisma.dMCallLog.update({
       where: { id: record.id },
       data: { answeredAt: new Date(), status: "completed" },
     });
   } else if (action === "end") {
+    // 着信側が一度も応答していないまま発信者が切った/呼び出しを終えた場合は「不在着信」として残す。
+    // (以前は "completed"/"cancelled" で上書きされ、不在着信の履歴も赤バッジも付かなかった)
+    if (!record.answeredAt && meId === record.fromId && (finalStatus === "completed" || finalStatus === "cancelled")) {
+      resolvedStatus = "missed";
+    }
     await prisma.dMCallLog.update({
       where: { id: record.id },
       data: {
-        status: finalStatus,
+        status: resolvedStatus,
         endedAt: new Date(),
         durationSec: Math.max(0, Math.floor(durationSec)),
       },
     });
   }
   // 応答/終了のたびに両者へ即時プッシュ。「不在着信」がすぐDMに反映されない問題の対策。
-  pushDmCallUpdate({ fromId: record.fromId, toId: record.toId, callId: record.id });
+  // 不在着信は着信側に通知トースト+赤バッジを出すため、発信者名と最終状態も一緒に送る。
+  const caller = await prisma.user.findUnique({ where: { id: record.fromId }, select: { displayName: true } });
+  pushDmCallUpdate({
+    fromId: record.fromId,
+    toId: record.toId,
+    callId: record.id,
+    phase: action === "end" ? "end" : "answer",
+    status: action === "end" ? resolvedStatus : "completed",
+    video: record.video,
+    fromName: caller?.displayName ?? null,
+  });
+  // 着信側の未読バッジ(不在着信の件数)を更新させる
+  pushUnreadChanged([record.toId], { kind: "dm", partnerId: record.fromId });
   return NextResponse.json({ ok: true });
 }

@@ -7,7 +7,8 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable } from "@/lib/notifyPrefs";
 import { canViewChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
-import { pushChannelMessage } from "@/lib/realtimeNotify";
+import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
 
 const replyInclude = {
   replyTo: {
@@ -113,36 +114,79 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const contextLabel = `${msg.channel.server.name} ・ #${msg.channel.name}`;
   const preview = content.slice(0, 80);
-  const mentioned = extractMentions(content, { specialMentionsEnabled: true });
-  let mentionedTargets: { id: string }[] = [];
-  if (mentioned.length > 0) {
-    const users = await prisma.user.findMany({ where: { username: { in: mentioned } }, select: { id: true } });
-    const candidateIds = users.filter((u) => u.id !== session.user.id).map((u) => u.id);
-    const notifiableIds = await filterNotifiable(candidateIds, "mention");
-    mentionedTargets = notifiableIds.map((id) => ({ id }));
-    if (mentionedTargets.length > 0) {
-      await prisma.notification.createMany({
-        data: mentionedTargets.map((u) => ({
-          type: "mention",
+  const mentionedRaw = extractMentions(content, { specialMentionsEnabled: true });
+  const rawLower = content.toLowerCase();
+  const usesEveryone = /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(rawLower);
+  const usesHere = /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(rawLower);
+
+  // このチャンネルを閲覧できるメンバー(= 未読・通知の宛先)。非公開チャンネルの権限も考慮する。
+  const audience = await getChannelAudience(params.id);
+  const audienceIds = (audience?.memberUserIds ?? []).filter((id) => id !== session.user.id);
+  const audienceSet = new Set(audienceIds);
+
+  const candidateIds = new Set<string>();
+  if (mentionedRaw.length > 0) {
+    const users = await prisma.user.findMany({ where: { username: { in: mentionedRaw } }, select: { id: true } });
+    for (const u of users) candidateIds.add(u.id);
+  }
+  // 返信された相手にも通知する(Discordと同じ)
+  if (msg.replyTo?.user?.id) candidateIds.add(msg.replyTo.user.id);
+  // @everyone / @here は権限のある人のみ。@here はオンライン中のメンバーだけが対象
+  if ((usesEveryone || usesHere) && audience && (await canUseSpecialMention(access.serverId, session.user.id, audience.ownerId))) {
+    const isOnline = (id: string) => !!(global as any)._presenceControl?.isOnline?.(id);
+    for (const id of audienceIds) if (usesEveryone || isOnline(id)) candidateIds.add(id);
+  }
+  // サーバーに参加していない人・このチャンネルを見られない人には通知しない(情報漏えい防止)
+  const targetIds = Array.from(candidateIds).filter((id) => id !== session.user.id && audienceSet.has(id));
+  const notifiableIds = await filterNotifiable(targetIds, "mention");
+  const mentionedTargets = notifiableIds.map((id) => ({ id }));
+  if (mentionedTargets.length > 0) {
+    await prisma.notification.createMany({
+      data: mentionedTargets.map((u) => ({
+        type: "mention",
+        recipientId: u.id,
+        actorId: session.user.id,
+        entityId: params.id,
+        serverId: access.serverId,
+        contextLabel,
+        preview,
+      })),
+    });
+    await Promise.all(
+      mentionedTargets.map((u) =>
+        prisma.mentionReadState.upsert({
+          where: { userId_channelId: { userId: u.id, channelId: params.id } },
+          update: { count: { increment: 1 }, read: false, lastSeenAt: new Date(), serverId: access.serverId },
+          create: { userId: u.id, channelId: params.id, serverId: access.serverId, count: 1, read: false, lastSeenAt: new Date() },
+        })
+      )
+    );
+    // DBに保存するだけでなく、リアルタイムにもプッシュする(以前はここが抜けていて、
+    // メンションされても通知トーストも赤バッジも出なかった)
+    const actor = {
+      id: msg.user.id,
+      username: msg.user.username,
+      displayName: msg.user.displayName,
+      avatarUrl: msg.user.avatarUrl,
+      isAdmin: msg.user.isAdmin,
+    };
+    await Promise.all(
+      mentionedTargets.map((u) =>
+        pushNotification({
           recipientId: u.id,
+          type: "mention",
           actorId: session.user.id,
+          actor,
           entityId: params.id,
           serverId: access.serverId,
           contextLabel,
           preview,
-        })),
-      });
-      await Promise.all(
-        mentionedTargets.map((u) =>
-          prisma.mentionReadState.upsert({
-            where: { userId_channelId: { userId: u.id, channelId: params.id } },
-            update: { count: { increment: 1 }, read: false, lastSeenAt: new Date(), serverId: access.serverId },
-            create: { userId: u.id, channelId: params.id, serverId: access.serverId, count: 1, read: false, lastSeenAt: new Date() },
-          })
-        )
-      );
-    }
+        })
+      )
+    );
   }
+  // メンションの有無に関わらず、閲覧できるメンバー全員のサーバー/チャンネル未読バッジを更新させる
+  pushUnreadChanged(audienceIds, { kind: "channel", channelId: params.id, serverId: access.serverId });
 
   // AIチャンネル / AIメンション / AI発言への返信: レスポンスを遅らせないよう fire-and-forget で生成する
   maybeGenerateAiChannelReply({

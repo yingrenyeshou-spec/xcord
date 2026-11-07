@@ -7,7 +7,7 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Lock,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
@@ -107,7 +107,7 @@ export default function ChannelPage() {
   }, [serverId, channelId, currentChannel, isVoice]);
 
   // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
-  const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 8000 });
+  const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 30000, revalidateOnFocus: true });
   const unreadByChannel = new Map<string, number>(
     (readStates?.channels || []).map((c: any) => [c.channelId, c.count])
   );
@@ -153,6 +153,15 @@ export default function ChannelPage() {
   const isOwner = server?.ownerId === meId;
   const me = server?.members?.find((m: any) => m.userId === meId);
   const memberPresence = usePresenceStatus((server?.members || []).map((m: any) => m.userId));
+  const leaveServer = async () => {
+    if (!me?.id || !confirm(`「${server?.name}」から退出しますか?`)) return;
+    const res = await fetch(`/api/servers/${serverId}/members/${me.id}`, { method: "DELETE" });
+    if (res.ok) router.replace("/dm");
+    else {
+      const json = await res.json().catch(() => ({}));
+      alert(json.error || "退出できませんでした");
+    }
+  };
   const canManageChannels = isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] });
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
@@ -349,6 +358,11 @@ export default function ChannelPage() {
             <button onClick={() => setShowInvite(true)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="友達を招待" aria-label="友達を招待">
               <UserPlus size={16} />
             </button>
+            {!isOwner && me?.id && (
+              <button onClick={leaveServer} className="text-muted hover:text-red-400 p-2 rounded hover:bg-white/5" title="サーバーから退出" aria-label="サーバーから退出">
+                <LogOut size={16} />
+              </button>
+            )}
             {isOwner && (
               <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="サーバー設定" aria-label="サーバー設定">
                 <Settings size={16} />
@@ -1105,6 +1119,7 @@ function TextChannelPanel({
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
   const { data: session } = useSession();
+  const router = useRouter();
   const meId = (session?.user as any)?.id;
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOを主経路にし、HTTPはフォールバック同期にする。
@@ -1221,6 +1236,15 @@ function TextChannelPanel({
     s.on("connect", joinServer);
     joinServer();
     const onServerUpdate = () => mutateServer();
+    // メンバーの参加・退出・キックをリアルタイムにメンバー一覧へ反映する
+    const onMemberUpdate = () => mutateServer();
+    // サーバーが削除された/自分がキックされた時は、見られなくなった画面から退出させる
+    const onServerGone = (payload: any) => {
+      if (payload?.serverId && payload.serverId !== serverId) return;
+      router.replace("/dm");
+    };
+    s.on("server:member-update", onMemberUpdate);
+    s.on("server:deleted", onServerGone);
     s.on("server:update", onServerUpdate);
     s.on("server:channel-update", onServerUpdate);
     s.on("server:role-update", onServerUpdate);
@@ -1241,7 +1265,9 @@ function TextChannelPanel({
           requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
         });
         // 自分のメッセージが届いたら未読カウントも消す
-        if (isMyMessage) {
+        if (isMyMessage || document.visibilityState === "visible") {
+          // 末尾付近を見ている最中に届いた新着は、その場で既読にする。
+          // (以前は最初の1回しか既読にしなかったため、開いたままのチャンネルに未読が積み上がっていた)
           hasMarkedReadRef.current = false;
           markChannelRead();
         }
@@ -1272,6 +1298,8 @@ function TextChannelPanel({
     return () => {
       if (s.connected) s.emit("leave:channel", channelId);
       s.off("connect", joinChannel);
+      s.off("server:member-update", onMemberUpdate);
+      s.off("server:deleted", onServerGone);
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
       s.off("channel:typing", onTyping);

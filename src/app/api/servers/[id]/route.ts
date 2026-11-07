@@ -141,8 +141,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (server.ownerId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 削除前にメンバーを控えておき、全員のサーバーレールから消す(以前はオーナーにしか通知されず、
+  // 他のメンバーは再読み込みするまで削除済みサーバーが残り、開くとエラーになっていた)
+  const memberIds = (await prisma.serverMember.findMany({ where: { serverId: params.id }, select: { userId: true } })).map((m) => m.userId);
   await prisma.server.delete({ where: { id: params.id } });
   pushServerEvent(params.id, "server:deleted", {});
-  pushUserEvent(server.ownerId, "server:list-changed", { action: "deleted", serverId: server.id });
+  for (const userId of new Set([server.ownerId, ...memberIds])) {
+    pushUserEvent(userId, "server:list-changed", { action: "deleted", serverId: server.id });
+  }
   return NextResponse.json({ ok: true });
 }

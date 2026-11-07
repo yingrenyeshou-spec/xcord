@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { pushNotification, pushGroupMessage } from "@/lib/realtimeNotify";
+import { pushNotification, pushGroupMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
@@ -100,5 +100,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   );
 
   pushGroupMessage(params.id, msg);
+  // 通知設定に関わらず、メンバー全員の未読バッジを更新させる(通知のON/OFFと未読数は別物)
+  pushUnreadChanged(recipients.map((m) => m.userId), { kind: "group", conversationId: params.id });
   return NextResponse.json(msg);
 }

@@ -462,22 +462,60 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   }
 
+  const [followingIdsForWrite, closeFriendOwnerIdsForWrite] = await Promise.all([
+    getFollowingIds(session.user.id),
+    getCloseFriendOwnerIds(session.user.id),
+  ]);
+
+  if (body.parentId) {
+    const parent = await prisma.post.findUnique({
+      where: { id: body.parentId },
+      include: { author: { select: { id: true, isPrivate: true } } },
+    });
+    if (!parent) return NextResponse.json({ error: "返信先の投稿が見つかりません" }, { status: 404 });
+    const accountAllowed = canViewPrivateAccount({
+      meId: session.user.id,
+      isAdmin: !!session.user.isAdmin,
+      authorId: parent.authorId,
+      authorPrivate: parent.author.isPrivate,
+      allowedAuthorIds: followingIdsForWrite,
+    });
+    const visibilityAllowed = canViewPost({
+      meId: session.user.id,
+      isAdmin: !!session.user.isAdmin,
+      authorId: parent.authorId,
+      visibility: parent.visibility,
+      followingIds: followingIdsForWrite,
+      closeFriendOwnerIds: closeFriendOwnerIdsForWrite,
+    });
+    if (!accountAllowed || !visibilityAllowed) {
+      return NextResponse.json({ error: "この投稿に返信する権限がありません" }, { status: 403 });
+    }
+  }
+
   if (quotePostId) {
     const quoted = await prisma.post.findUnique({
       where: { id: quotePostId },
       include: { author: { select: { id: true, isPrivate: true } } },
     });
     if (!quoted) return NextResponse.json({ error: "引用元の投稿が見つかりません" }, { status: 404 });
-    if (!session.user.isAdmin && quoted.author.isPrivate) {
-      const follow = await prisma.follow.findUnique({
-        where: { followerId_followingId: { followerId: session.user.id, followingId: quoted.author.id } },
-      });
-      if (quoted.author.id !== session.user.id && !follow) {
-        return NextResponse.json({ error: "鍵アカウントの投稿は引用できません" }, { status: 403 });
-      }
-    }
-    if (["close", "self"].includes((quoted as any).visibility)) {
-      return NextResponse.json({ error: "限定公開の投稿は引用できません" }, { status: 403 });
+    const quoteAccountAllowed = canViewPrivateAccount({
+      meId: session.user.id,
+      isAdmin: !!session.user.isAdmin,
+      authorId: quoted.authorId,
+      authorPrivate: quoted.author.isPrivate,
+      allowedAuthorIds: followingIdsForWrite,
+    });
+    const quoteVisibilityAllowed = canViewPost({
+      meId: session.user.id,
+      isAdmin: !!session.user.isAdmin,
+      authorId: quoted.authorId,
+      visibility: quoted.visibility,
+      followingIds: followingIdsForWrite,
+      closeFriendOwnerIds: closeFriendOwnerIdsForWrite,
+    });
+    if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
+      return NextResponse.json({ error: "この投稿を引用する権限がありません" }, { status: 403 });
     }
   }
 

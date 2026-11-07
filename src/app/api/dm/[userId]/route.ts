@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { dmCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
-import { pushDmMessage } from "@/lib/realtimeNotify";
+import { pushDmMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 
 const replyInclude = {
   replyTo: {
@@ -41,10 +41,12 @@ export async function GET(_: Request, context: { params: Promise<{ userId: strin
     },
   });
 
-  await prisma.directMessage.updateMany({
+  const marked = await prisma.directMessage.updateMany({
     where: { senderId: other, receiverId: me, read: false },
     data: { read: true },
   });
+  // 既読にした分、自分の全端末のバッジを更新させる
+  if (marked.count > 0) pushUnreadChanged([me], { kind: "dm", partnerId: other });
 
   return NextResponse.json(messages);
 }

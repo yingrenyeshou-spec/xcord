@@ -216,54 +216,90 @@ app.prepare().then(() => {
     io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
   }
 
+  // ---- 在席情報 ----
+  // 「非表示」「ステータス」はユーザー単位の設定(タブ単位ではない)。DB(User.hideOnlineStatus / status)を正とし、
+  // 最初のソケット接続時にDBから読み込む。以前はタブごとに持っていたため、古いタブのSSR時の値で
+  // 非表示やステータスが勝手に元へ戻る問題があった。
+  const userHidden = new Map();
+  const offlineTimers = new Map(); // userId -> 切断猶予タイマー
+
   function getStatus(userId) { return userStatus.get(userId) || "online"; }
 
-  function emitPresence(userId) {
+  // 猶予期間中(切断直後)はオンライン扱い。再接続の瞬断で一瞬オフライン表示になるのを防ぐ
+  function isUserOnline(userId) {
+    if (userHidden.get(userId)) return false;
     const sockets = presenceSockets.get(userId);
-    if (!sockets || sockets.size === 0) return io.emit("presence:update", { userId, online: false, status: getStatus(userId) });
-    const online = Array.from(sockets.values()).some((state) => !state.hidden);
-    io.emit("presence:update", { userId, online, status: getStatus(userId) });
+    return (!!sockets && sockets.size > 0) || offlineTimers.has(userId);
   }
 
-  function registerPresenceSocket(socket, userId, hidden, status) {
+  function emitPresence(userId) {
+    io.emit("presence:update", { userId, online: isUserOnline(userId), status: getStatus(userId) });
+  }
+
+  function normalizeStatus(status) {
+    return ["online", "idle", "dnd"].includes(status) ? status : "online";
+  }
+
+  function registerPresenceSocket(socket, userId) {
+    const pending = offlineTimers.get(userId);
+    if (pending) { clearTimeout(pending); offlineTimers.delete(userId); }
     let sockets = presenceSockets.get(userId);
+    const isFirst = !sockets || sockets.size === 0;
     if (!sockets) { sockets = new Map(); presenceSockets.set(userId, sockets); }
-    sockets.set(socket.id, { hidden: !!hidden });
-    socket.data.initialJoin = true; socket.data.hidden = !!hidden;
-    if (!userStatus.has(userId)) userStatus.set(userId, ["online","idle","dnd"].includes(status) ? status : "online");
+    sockets.set(socket.id, {});
+    socket.data.initialJoin = true;
+    // 他のタブが既に接続中ならその設定(最新)を維持し、最初の接続の時だけDBの値を採用する
+    if (isFirst && !pending) {
+      userHidden.set(userId, !!socket.data.hidden);
+      userStatus.set(userId, normalizeStatus(socket.data.status));
+    }
     emitPresence(userId);
   }
 
-  function setSocketVisibility(socket, hidden) {
-    const userId = socket.data.userId; const sockets = userId && presenceSockets.get(userId);
-    if (!sockets?.has(socket.id)) return;
-    sockets.get(socket.id).hidden = !!hidden; socket.data.hidden = !!hidden; emitPresence(userId);
+  function setUserHidden(userId, hidden) {
+    userHidden.set(userId, !!hidden);
+    emitPresence(userId);
   }
 
   function setUserStatus(userId, status) {
-    const next = ["online","idle","dnd"].includes(status) ? status : "online";
-    userStatus.set(userId,next); emitPresence(userId);
+    userStatus.set(userId, normalizeStatus(status));
+    emitPresence(userId);
   }
 
   function removePresenceSocket(socket) {
     const userId = socket.data.userId; if (!userId) return;
     const sockets = presenceSockets.get(userId); if (!sockets) return;
-    sockets.delete(socket.id); if (sockets.size === 0) presenceSockets.delete(userId);
-    // 切断したsocket.idを記録し、grace period後もそのIDが残っていない場合のみofflineにする。
-    // reconnect時に別のsocketがすでに登録されている場合はofflineにしない(race condition修正)。
-    const disconnectedId = socket.id;
-    setTimeout(() => {
+    sockets.delete(socket.id);
+    if (sockets.size > 0) return; // 別のタブ/端末が残っていればオンラインのまま
+    presenceSockets.delete(userId);
+    // すぐにはオフラインにせず猶予を置く(猶予中はisUserOnlineがtrueを返すので、
+    // その間に取得したスナップショットでもオフラインに見えない)
+    const prev = offlineTimers.get(userId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      offlineTimers.delete(userId);
       const current = presenceSockets.get(userId);
-      // 新しいソケットがいれば何もしない、0なら確定でoffline
-      if (!current || current.size === 0) emitPresence(userId);
-      else if (current.has(disconnectedId)) {
-        // あり得ないはずだが念のため削除してoffline判定
-        current.delete(disconnectedId);
-        if (current.size === 0) { presenceSockets.delete(userId); emitPresence(userId); }
-      }
-      // 別のソケットがいる場合はonlineのままなので何もしない
-    }, OFFLINE_GRACE_MS).unref?.();
+      if (current && current.size > 0) return; // 再接続済み
+      emitPresence(userId);
+      // 次回接続時にDBから読み直すので、メモリ上の設定は破棄する
+      userHidden.delete(userId);
+      userStatus.delete(userId);
+    }, OFFLINE_GRACE_MS);
+    timer.unref?.();
+    offlineTimers.set(userId, timer);
   }
+
+  // API(/api/me)からの設定変更を直接反映するためのフック
+  global._presenceControl = {
+    apply(userId, settings) {
+      const connected = (presenceSockets.get(userId)?.size ?? 0) > 0 || offlineTimers.has(userId);
+      if (!connected) return; // 未接続なら次回接続時にDBから読むので不要
+      if (typeof settings.status === "string") userStatus.set(userId, normalizeStatus(settings.status));
+      if (typeof settings.hidden === "boolean") userHidden.set(userId, settings.hidden);
+      emitPresence(userId);
+    },
+    isOnline: (userId) => isUserOnline(userId),
+  };
 
   io.use(async (socket, next) => {
     try {
@@ -275,6 +311,15 @@ app.prepare().then(() => {
       });
       const expMs = typeof token?.exp === "number" ? token.exp * 1000 : 0;
       if (!token?.id || (expMs && expMs <= Date.now())) return next(new Error("unauthorized"));
+      // 在席情報の初期値はDBから取得する(非表示ユーザーが接続直後に一瞬オンラインに見えるのを防ぐ)。
+      // ユーザーが削除済みの場合は接続を拒否する。
+      const presenceUser = await prisma.user.findUnique({
+        where: { id: token.id },
+        select: { hideOnlineStatus: true, status: true },
+      });
+      if (!presenceUser) return next(new Error("unauthorized"));
+      socket.data.hidden = !!presenceUser.hideOnlineStatus;
+      socket.data.status = presenceUser.status;
       socket.data.userId = token.id;
       socket.data.isAdmin = !!token.isAdmin;
       socket.data.tokenExpiresAt = expMs;
@@ -335,53 +380,41 @@ app.prepare().then(() => {
     // join:user待ちだと自分を含むオンライン一覧が一時的に0になる。
     if (isSocketTokenValid(socket) && socket.data.userId) {
       socket.join(`user:${socket.data.userId}`);
-      registerPresenceSocket(socket, socket.data.userId, false, "online");
+      registerPresenceSocket(socket, socket.data.userId);
     }
 
-    socket.on("join:user", (payload) => {
+    // 在席情報(非表示/ステータス)はDBとサーバー側のユーザー設定が正。
+    // クライアントがSSR時の古い値を送ってきても上書きしない(接続・再接続のたびに
+    // 「非表示」や「取り込み中」が元に戻る原因だった)。
+    socket.on("join:user", () => {
       if (!isSocketTokenValid(socket) || !socket.data.userId) return;
-      const userId = socket.data.userId;
-      const hidden = !!payload?.hidden;
-      const status = typeof payload?.status === "string" ? payload.status : "online";
-      socket.join(`user:${userId}`);
-      if (!socket.data.initialJoin) registerPresenceSocket(socket, userId, hidden, status);
-      else {
-        setSocketVisibility(socket, hidden);
-        setUserStatus(userId, status);
-      }
+      socket.join(`user:${socket.data.userId}`);
+      if (!socket.data.initialJoin) registerPresenceSocket(socket, socket.data.userId);
     });
 
-    socket.on("presence:visibility", ({ hidden }) => {
-      setSocketVisibility(socket, hidden);
+    socket.on("presence:visibility", (payload) => {
+      if (!socket.data.userId || typeof payload?.hidden !== "boolean") return;
+      setUserHidden(socket.data.userId, payload.hidden);
     });
 
     // オンライン/退席中/取り込み中の切り替え(Discord風のステータスピッカーから送信)
-    socket.on("presence:set-status", ({ status }) => {
-      if (!socket.data.userId) return;
-      setUserStatus(socket.data.userId, status);
+    socket.on("presence:set-status", (payload) => {
+      if (!socket.data.userId || typeof payload?.status !== "string") return;
+      setUserStatus(socket.data.userId, payload.status);
     });
 
-    socket.on("presence:subscribe", ({ userIds }) => {
+    socket.on("presence:subscribe", (payload) => {
       if (!isSocketTokenValid(socket)) return;
-      const ids = Array.isArray(userIds) ? [...new Set(userIds.filter(Boolean))] : [];
-      const visibleIds = ids.filter((id) => {
-        const sockets = presenceSockets.get(id);
-        return !!sockets && sockets.size > 0 && Array.from(sockets.values()).some((state) => !state.hidden);
-      });
+      const ids = Array.isArray(payload?.userIds)
+        ? [...new Set(payload.userIds.filter((id) => typeof id === "string" && id))].slice(0, 2000)
+        : [];
+      // `queried` を付けて返す: 複数のフックが同じソケットのスナップショットを受け取るため、
+      // 受信側は「問い合わせた範囲のID」だけを更新する(他フックの結果で自分の一覧がオフラインに戻るのを防ぐ)
       socket.emit("presence:snapshot", {
-        userIds: visibleIds,
+        userIds: ids.filter(isUserOnline),
         statuses: Object.fromEntries(ids.map((id) => [id, getStatus(id)])),
+        queried: ids,
       });
-      // 購読したユーザー自身がオンラインなら、自分を含む全員へpresence:updateを再送
-      // (タブ切り替え・再接続後の表示ズレを防ぐ)
-      const selfId = socket.data.userId;
-      if (selfId && ids.includes(selfId)) {
-        const selfSockets = presenceSockets.get(selfId);
-        if (selfSockets && selfSockets.size > 0) {
-          const selfOnline = Array.from(selfSockets.values()).some((s) => !s.hidden);
-          if (selfOnline) io.emit("presence:update", { userId: selfId, online: true, status: getStatus(selfId) });
-        }
-      }
     });
     socket.on("presence:unsubscribe", () => {});
 

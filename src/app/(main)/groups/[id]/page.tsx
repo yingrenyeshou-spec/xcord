@@ -1,11 +1,12 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, ShieldCheck, MoreVertical, UserMinus, Settings, Lock } from "lucide-react";
 import { getSocket } from "@/lib/socket";
+import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
@@ -52,9 +53,32 @@ export default function GroupChatPage() {
     { value: "none", label: "通知しない" },
   ];
 
+  const memberIds = useMemo(() => (group?.members || []).map((m: any) => m.user.id), [group?.members]);
+  const presence = usePresenceStatus(memberIds);
+  const onlineCount = memberIds.filter((id: string) => presence[id]?.online).length;
+
   const isOwner = !!group && group.creatorId === meId;
   const myMembership = group?.members?.find((m: any) => m.user.id === meId);
   const isGroupAdmin = isOwner || !!myMembership?.isAdmin;
+
+  // このグループの未読を既読にする(開いた時・開いたまま新着を受けた時・タブに戻った時)。
+  // 以前はグループ画面から既読APIが一度も呼ばれず、赤バッジが消えなかった。
+  const markRead = useCallback(() => {
+    if (!groupId || typeof document === "undefined" || document.visibilityState !== "visible") return;
+    fetch(`/api/groups/${groupId}/read`, { method: "POST" }).catch(() => {});
+    window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `grp-${groupId}` } }));
+  }, [groupId]);
+
+  useEffect(() => {
+    markRead();
+    const onVisible = () => { if (document.visibilityState === "visible") markRead(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", markRead);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", markRead);
+    };
+  }, [markRead]);
 
   useEffect(() => {
     if (!groupId) return;
@@ -63,12 +87,25 @@ export default function GroupChatPage() {
     const onNew = ({ conversationId, message }: any) => {
       if (conversationId !== groupId) return;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]), { revalidate: false });
+      if (message?.senderId !== meId) markRead();
     };
     s.on("group:new", onNew);
     return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); };
-  }, [groupId, mutate]);
+  }, [groupId, mutate, markRead, meId]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  // 末尾へのスクロールは「メッセージが増えた時」だけ、かつ読んでいる位置が末尾付近の時だけ行う。
+  // (以前は編集・削除・再取得のたびに最下部へ飛び、過去ログを読んでいる途中で引き戻されていた)
+  const lastCountRef = useRef(0);
+  useEffect(() => {
+    const count = Array.isArray(messages) ? messages.length : 0;
+    const grew = count > lastCountRef.current;
+    const first = lastCountRef.current === 0;
+    lastCountRef.current = count;
+    if (!grew) return;
+    const el = bottomRef.current?.parentElement;
+    const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    if (first || nearBottom) bottomRef.current?.scrollIntoView({ behavior: first ? "auto" : "smooth" });
+  }, [messages]);
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
@@ -127,7 +164,7 @@ export default function GroupChatPage() {
           <div className="flex-1 min-w-0">
             <div className="font-bold truncate">{groupName}</div>
             <div className="text-xs text-muted flex items-center gap-1">
-              {group?.members?.length || 0}人のメンバー
+              {group?.members?.length || 0}人のメンバー{onlineCount > 0 ? ` ・ ${onlineCount}人オンライン` : ""}
               {group?.onlyAdminsInvite && <Lock size={10} aria-label="招待は管理人限定" />}
             </div>
           </div>
@@ -231,6 +268,7 @@ export default function GroupChatPage() {
               member={m}
               groupId={groupId}
               isSelf={m.user.id === meId}
+              presence={presence[m.user.id]}
               isTargetOwner={m.user.id === group.creatorId}
               viewerIsOwner={isOwner}
               viewerIsAdmin={isGroupAdmin}
@@ -261,9 +299,9 @@ export default function GroupChatPage() {
 }
 
 function GroupMemberRow({
-  member, groupId, isSelf, isTargetOwner, viewerIsOwner, viewerIsAdmin, onChanged,
+  member, groupId, isSelf, presence, isTargetOwner, viewerIsOwner, viewerIsAdmin, onChanged,
 }: {
-  member: any; groupId: string; isSelf: boolean; isTargetOwner: boolean;
+  member: any; groupId: string; isSelf: boolean; presence?: { online: boolean; status: string }; isTargetOwner: boolean;
   viewerIsOwner: boolean; viewerIsAdmin: boolean; onChanged: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -288,8 +326,11 @@ function GroupMemberRow({
 
   return (
     <div className="relative flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-sm group/member">
-      <Avatar src={member.user.avatarUrl} name={member.user.displayName} size={28} />
-      <span className="truncate flex-1 flex items-center gap-1">
+      <div className="relative shrink-0">
+        <Avatar src={member.user.avatarUrl} name={member.user.displayName} size={28} />
+        <span className={`presence-dot ${presence?.online ? presence.status || "online" : ""}`} />
+      </div>
+      <span className={`truncate flex-1 flex items-center gap-1 ${presence?.online ? "" : "text-muted"}`}>
         <span className="truncate">{member.user.displayName}</span>
         {isTargetOwner && <Crown size={12} className="text-amber-400 shrink-0" aria-label="オーナー" />}
         {!isTargetOwner && member.isAdmin && <ShieldCheck size={12} className="accent shrink-0" aria-label="管理人" />}

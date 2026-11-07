@@ -6,7 +6,7 @@
 // - 公開範囲は「全員」ピルとして控えめに表示
 // - 自動下書き(8秒ごと差分保存)継続
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ImagePlus, Vote, Sparkles, Save, X, Image as ImageIcon, ChevronDown, Send } from "lucide-react";
+import { Vote, Sparkles, Save, X, FileText } from "lucide-react";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import Avatar from "./Avatar";
@@ -17,6 +17,7 @@ import { runChatCommand } from "@/lib/chatCommands";
 import VisibilityPicker, { Visibility } from "./VisibilityPicker";
 import PollComposer, { DEFAULT_POLL, PollComposerValue } from "./PollComposer";
 import DraftsMenu, { DraftRecord } from "./DraftsMenu";
+import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 
 const fetcher = (u: string) => fetch(u).then(r => r.json());
 
@@ -52,31 +53,38 @@ export default function PostComposer({
   const [loading, setLoading] = useState(false);
   const [savedIndicator, setSavedIndicator] = useState<null | "auto" | "manual">(null);
   const [consumeDraftId, setConsumeDraftId] = useState<string | null>(null);
+  const [quoteDraft, setQuoteDraft] = useState<QuoteTarget | null>(quote ?? null);
+  const activeQuote = quoteDraft;
   const [focused, setFocused] = useState(false);
   const autoDraftIdRef = useRef<string | null>(null);
   const lastSavedRef = useRef<string>("");
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    setQuoteDraft(quote ?? null);
+  }, [quote?.id]);
 
   const quotedImages = useMemo(() => {
-    if (!quote) return [] as string[];
-    return quote.images?.length ? quote.images : (quote.imageUrl ? [quote.imageUrl] : []);
-  }, [quote]);
+    if (!activeQuote) return [] as string[];
+    return activeQuote.images?.length ? activeQuote.images : (activeQuote.imageUrl ? [activeQuote.imageUrl] : []);
+  }, [activeQuote]);
 
   const canSubmit =
     !loading &&
     content.length <= 500 &&
-    (content.trim().length > 0 || images.length > 0 || !!quote || !!poll);
+    (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll);
 
   // --------- 自動下書き ---------
   useEffect(() => {
-    const snapshot = JSON.stringify({ content, images, visibility, poll, quoteMode, quoteId: quote?.id ?? null, parentId: parentId ?? null });
+    const snapshot = JSON.stringify({ content, images, visibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null });
     if (snapshot === lastSavedRef.current) return;
-    if (!content.trim() && images.length === 0 && !poll) return;
+    if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
     const t = window.setTimeout(async () => {
       try {
         const res = await fetch("/api/drafts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content, images, visibility, quotePostId: quote?.id || null, quoteMode: quote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true }),
+          body: JSON.stringify({ content, images, visibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -88,50 +96,93 @@ export default function PostComposer({
       } catch { /* 無視 */ }
     }, 8000);
     return () => window.clearTimeout(t);
-  }, [content, images, visibility, poll, quoteMode, quote?.id, parentId]);
+  }, [content, images, visibility, poll, quoteMode, activeQuote?.id, parentId]);
 
   const saveManualDraft = async () => {
-    if (!content.trim() && images.length === 0 && !poll) return;
+    if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
     const res = await fetch("/api/drafts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, images, visibility, quotePostId: quote?.id || null, quoteMode: quote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false }),
+      body: JSON.stringify({ content, images, visibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false }),
     });
     if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
   };
 
-  const restoreDraft = (d: DraftRecord) => {
+  const restoreDraft = async (d: DraftRecord) => {
     setContent(d.content || "");
     setImages(d.images || []);
     setVisibility((d.visibility as Visibility) || "public");
     setQuoteMode(d.quoteMode === "image-only" ? "image-only" : "normal");
     setPoll(d.pollDraft && d.pollDraft.options ? d.pollDraft as PollComposerValue : null);
     setConsumeDraftId(d.id);
+    if (d.quotePostId) {
+      try {
+        const res = await fetch(`/api/posts?scope=ids&ids=${encodeURIComponent(d.quotePostId)}`);
+        const rows = await res.json();
+        const p = Array.isArray(rows) ? rows[0] : null;
+        if (res.ok && p) {
+          setQuoteDraft({
+            id: p.id,
+            content: p.content || "",
+            images: p.images || (p.imageUrl ? [p.imageUrl] : []),
+            imageUrl: p.imageUrl,
+            author: {
+              username: p.author?.username || "",
+              displayName: p.author?.displayName || "ユーザー",
+              avatarUrl: p.author?.avatarUrl || null,
+            },
+          });
+        } else {
+          setQuoteDraft(null);
+          alert("引用元の投稿を読み込めませんでした。公開範囲や削除状態を確認してください。");
+        }
+      } catch {
+        setQuoteDraft(null);
+        alert("引用元の投稿を読み込めませんでした。通信状態を確認してください。");
+      }
+    } else {
+      setQuoteDraft(null);
+    }
   };
 
   const submit = async () => {
-    if (!canSubmit) return;
+    // React stateの反映前に連打されても二重投稿しないようrefでもロックする。
+    if (!canSubmit || submittingRef.current) return;
+    submittingRef.current = true;
     setLoading(true);
-    const finalContent = runChatCommand(content) ?? content;
-    let pollPayload: any = null;
-    if (poll) {
-      const cleaned = poll.options.map((s) => s.trim()).filter(Boolean);
-      if (cleaned.length < 2) { alert("投票には選択肢が2つ以上必要です"); setLoading(false); return; }
-      pollPayload = { ...poll, options: cleaned };
+    try {
+      const finalContent = runChatCommand(content) ?? content;
+      let pollPayload: any = null;
+      if (poll) {
+        const cleaned = poll.options.map((s) => s.trim()).filter(Boolean);
+        if (cleaned.length < 2) {
+          alert("投票には選択肢が2つ以上必要です");
+          return;
+        }
+        pollPayload = { ...poll, options: cleaned };
+      }
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: finalContent, images, visibility, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
+        return;
+      }
+      setContent(""); setImages([]); setPoll(null); setQuoteMode("normal");
+      setVisibility(defaultVisibility); setConsumeDraftId(null);
+      autoDraftIdRef.current = null; lastSavedRef.current = "";
+      const { _notif, ...post } = data;
+      onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
+    } catch (error) {
+      console.error("[PostComposer] submit failed", error);
+      alert("通信に失敗しました。入力内容は残しているので、接続を確認して再度お試しください。");
+    } finally {
+      submittingRef.current = false;
+      setLoading(false);
     }
-    const res = await fetch("/api/posts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: finalContent, images, visibility, parentId: parentId || null, quotePostId: quote?.id || null, quoteMode: quote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current }),
-    });
-    const data = await res.json();
-    setLoading(false);
-    if (!res.ok) { alert(data.error || "投稿に失敗しました"); return; }
-    setContent(""); setImages([]); setPoll(null); setQuoteMode("normal");
-    setVisibility(defaultVisibility); setConsumeDraftId(null);
-    autoDraftIdRef.current = null; lastSavedRef.current = "";
-    const { _notif, ...post } = data;
-    onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
   };
 
   const placeholder = parentId
@@ -139,8 +190,6 @@ export default function PostComposer({
     : visibility === "close" ? "親しい友達だけに共有..."
     : visibility === "self" ? "自分だけのメモ..."
     : "いまどうしてる？";
-
-  const visibilityLabel = visibility === "close" ? "親しい友達" : visibility === "self" ? "自分のみ" : "全員";
 
   return (
     <div className={`x-composer ${compact ? "x-composer-compact" : ""}`}>
@@ -184,32 +233,44 @@ export default function PostComposer({
         {/* 画像プレビュー */}
         {images.length > 0 && (
           <div className={`x-composer-images grid gap-2 mt-2 ${images.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
-            {images.map((src, i) => (
-              <div key={i} className="relative group rounded-2xl overflow-hidden aspect-video bg-tertiary">
-                <img src={src} className="w-full h-full object-cover" alt="" />
-                <button
-                  type="button"
-                  onClick={() => setImages(prev => prev.filter((_, j) => j !== i))}
-                  className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                  aria-label="画像を削除"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
+            {images.map((src, i) => {
+              const kind = getAttachmentKind(src);
+              return (
+                <div key={`${src}-${i}`} className="relative group rounded-2xl overflow-hidden min-h-16 bg-tertiary">
+                  {kind === "image" ? (
+                    <img src={src} className="w-full max-h-64 object-contain" alt="添付画像" />
+                  ) : kind === "video" ? (
+                    <video src={src} controls preload="metadata" className="w-full max-h-64 bg-black" />
+                  ) : (
+                    <div className="flex items-center gap-2 p-3 text-sm text-primary">
+                      <FileText size={20} className="shrink-0" />
+                      <span className="truncate">{getAttachmentFileName(src)}</span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setImages(prev => prev.filter((_, j) => j !== i))}
+                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                    aria-label="添付ファイルを削除"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
         {/* 引用プレビュー */}
-        {quote && (
+        {activeQuote && (
           <div className="mt-2 rounded-2xl border border-app p-3 bg-tertiary/20 text-sm">
             <div className="flex items-center gap-1.5 text-muted text-xs mb-1">
-              <Avatar src={quote.author.avatarUrl} name={quote.author.displayName} size={16} />
-              <span className="font-semibold text-primary">{quote.author.displayName}</span>
-              <span>@{quote.author.username}</span>
+              <Avatar src={activeQuote.author.avatarUrl} name={activeQuote.author.displayName} size={16} />
+              <span className="font-semibold text-primary">{activeQuote.author.displayName}</span>
+              <span>@{activeQuote.author.username}</span>
             </div>
             {quoteMode === "normal" && (
-              <p className="line-clamp-2 text-primary/90">{quote.content}</p>
+              <p className="line-clamp-2 text-primary/90">{activeQuote.content}</p>
             )}
             {quotedImages.length > 0 && (
               <div className="mt-1.5 grid grid-cols-2 gap-1 max-w-[200px]">

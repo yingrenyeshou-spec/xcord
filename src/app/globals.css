@@ -3745,24 +3745,8 @@ html[data-ui-mode="x"] .discord-toast {
   background: #1e2732;
 }
 
-/* プログレスバー(フェードアウト前のタイマー表示) */
-.discord-toast::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  height: 2px;
-  width: 100%;
-  border-radius: 0 0 12px 12px;
-  background: var(--accent);
-  animation: toastTimer 5.8s linear forwards;
-  transform-origin: left;
-}
-@keyframes toastTimer {
-  from { transform: scaleX(1); }
-  to   { transform: scaleX(0); }
-}
-
+/* 通知の自動消去はホバー中の一時停止・sticky(不在着信)に対応するため、
+   固定時間のCSSタイマーバーは使わずJS側(DiscordToast)で制御する */
 /* ------- no-scrollbar ユーティリティ ------- */
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
@@ -5806,4 +5790,31 @@ html[data-ui-mode="hybrid"] .x-post-btn {
 }
 .visibility-compact:hover {
   background: color-mix(in srgb, var(--accent,#1d9bf0) 16%, transparent);
+}
+
+
+/* 「ここから新着」の区切り線(DM・グループ)。日付区切りより目立つ赤系で、未読の境目が一目で分かる */
+.discord-new-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 16px 4px;
+  color: #f23f42;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.discord-new-divider::before,
+.discord-new-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.55;
+}
+.discord-new-divider > span {
+  padding: 1px 8px;
+  border-radius: 9999px;
+  background: #f23f42;
+  color: #fff;
 }

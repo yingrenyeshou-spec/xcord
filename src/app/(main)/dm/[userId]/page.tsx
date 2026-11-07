@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
@@ -28,7 +28,7 @@ export default function DMChatPage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
 
-  const { data: messages, mutate } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher);
+  const { data: messages, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher);
   const { data: conversations } = useSWR("/api/dm", fetcher);
   const { data: targetUser } = useSWR(otherId ? `/api/users/id/${otherId}` : null, fetcher);
   const { data: meData } = useSWR(session?.user ? "/api/me" : null, fetcher);
@@ -50,6 +50,44 @@ export default function DMChatPage() {
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   const lastOtherIdRef = useRef<string | null>(null);
 
+  // この会話の未読(メッセージ・不在着信)を既読にする。画面を開いた時、開いたまま新着を受けた時、
+  // タブに戻った時に呼ぶ。サーバーが自分の全端末へ unread:changed を送り、赤バッジが消える。
+  // (以前は開いたまま届いたメッセージや不在着信が既読にならず、バッジが残り続けていた)
+  // 「ここから新着」の境界。画面を開いた時点で未読だった最初のメッセージを覚えておく。
+  // サーバー確定の最初のレスポンスでのみ判定する(キャッシュの古い既読状態では判定しない)。
+  const [firstUnreadId, setFirstUnreadId] = useState<string | null>(null);
+  const unreadCapturedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (unreadCapturedFor.current !== otherId) {
+      unreadCapturedFor.current = null;
+      setFirstUnreadId(null);
+    }
+  }, [otherId]);
+  useEffect(() => {
+    if (!otherId || !Array.isArray(messages) || isValidating || unreadCapturedFor.current === otherId) return;
+    unreadCapturedFor.current = otherId;
+    const first = messages.find((m: any) => m.senderId === otherId && !m.read);
+    setFirstUnreadId(first?.id ?? null);
+  }, [messages, otherId, isValidating]);
+
+  const markRead = useCallback(() => {
+    if (!otherId || typeof document === "undefined" || document.visibilityState !== "visible") return;
+    fetch(`/api/dm/${otherId}/read`, { method: "POST" }).catch(() => {});
+    window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `dm-${otherId}` } }));
+    window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `missed-${otherId}` } }));
+  }, [otherId]);
+
+  useEffect(() => {
+    markRead();
+    const onVisible = () => { if (document.visibilityState === "visible") markRead(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", markRead);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", markRead);
+    };
+  }, [markRead]);
+
   useEffect(() => {
     if (!meId || !otherId) return;
     const s = getSocket();
@@ -57,6 +95,7 @@ export default function DMChatPage() {
     const onNew = (msg: any) => {
       if ((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId)) {
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
+        if (msg.senderId === otherId) markRead();
       }
     };
     const onReaction = () => mutate();
@@ -74,7 +113,7 @@ export default function DMChatPage() {
       s.off("dm:reaction", onReaction);
       s.off("dm:typing", onTyping);
     };
-  }, [meId, otherId, mutate]);
+  }, [meId, otherId, mutate, markRead]);
 
   useEffect(() => {
     if (lastOtherIdRef.current !== otherId) {
@@ -114,11 +153,14 @@ export default function DMChatPage() {
     if (!otherId) return;
     const onCallLog = (e: any) => {
       const { fromId, toId } = e.detail || {};
-      if (fromId === otherId || toId === otherId) mutateCallLogs();
+      if (fromId === otherId || toId === otherId) {
+        mutateCallLogs();
+        if (fromId === otherId) markRead(); // 開いたまま不在着信を受けた場合も既読にする
+      }
     };
     window.addEventListener("app:dm-call-log", onCallLog);
     return () => window.removeEventListener("app:dm-call-log", onCallLog);
-  }, [otherId, mutateCallLogs]);
+  }, [otherId, mutateCallLogs, markRead]);
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
@@ -383,6 +425,11 @@ export default function DMChatPage() {
                 {showDateDivider && (
                   <div className="discord-day-divider">
                     <span>{formatDayDivider(m.createdAt)}</span>
+                  </div>
+                )}
+                {firstUnreadId === m.id && (
+                  <div className="discord-new-divider" role="separator" aria-label="ここから新着メッセージ">
+                    <span>新着メッセージ</span>
                   </div>
                 )}
 

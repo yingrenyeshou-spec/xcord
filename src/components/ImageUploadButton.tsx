@@ -1,18 +1,21 @@
 "use client";
 import { useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { Paperclip, FileText, X } from "lucide-react";
 import { uploadAttachments } from "@/lib/upload";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 
 // 画像・動画・音声・ドキュメントを扱うアップロードボタン。
 // (呼び出し側のprops名は images/setImages のままにして、既存の呼び出し箇所を変更せずに済むようにしている)
-export default function ImageUploadButton({ images, setImages, max = 4, className = "" }: { images: string[]; setImages: (imgs: string[]) => void; max?: number; className?: string }) {
+export default function ImageUploadButton({ images, setImages, max = 4, className = "" }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const uploadingRef = useRef(false);
 
   const handleFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || uploadingRef.current) return;
+    uploadingRef.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -24,9 +27,15 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
       } else if (uploaded.length === 0 && files.length > 0) {
         setError("アップロードできませんでした(サイズやファイル形式を確認してください)");
       }
-      setImages([...images, ...uploaded].slice(0, max));
+      if (uploaded.length > 0) {
+        setImages((current) => [...current, ...uploaded].slice(0, max));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "アップロードに失敗しました");
     } finally {
+      uploadingRef.current = false;
       setLoading(false);
+      if (inputRef.current) inputRef.current.value = "";
     }
   };
 
@@ -58,7 +67,7 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
                     <span className="text-[9px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
                   </div>
                 )}
-                <button type="button" onClick={() => setImages(images.filter((_, idx) => idx !== i))}
+                <button type="button" onClick={() => setImages((current) => current.filter((_, idx) => idx !== i))}
                   className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white">
                   <X size={12} />
                 </button>

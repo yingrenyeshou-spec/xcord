@@ -22,19 +22,27 @@ export function usePresenceStatus(userIds: string[]) {
     }
     const s = getSocket();
 
+    // スナップショットは同じソケットを購読している全フックに届く。別フックの問い合わせ結果で
+    // 自分の一覧が「オフライン」に上書きされないよう、`queried`(問い合わせ範囲)に含まれるIDだけ更新する。
     const applySnapshot = ({
       userIds: onlineIds,
       statuses,
+      queried,
     }: {
       userIds: string[];
       statuses?: Record<string, PresenceStatus>;
+      queried?: string[];
     }) => {
-      const next: Record<string, PresenceInfo> = {};
-      for (const id of stableIds) {
-        const online = onlineIds.includes(id);
-        next[id] = online ? { online: true, status: statuses?.[id] || "online" } : OFFLINE;
-      }
-      setMap(next);
+      const scope = queried ? new Set(queried) : null;
+      setMap((prev) => {
+        const next: Record<string, PresenceInfo> = { ...prev };
+        for (const id of stableIds) {
+          if (scope && !scope.has(id)) continue;
+          const online = onlineIds.includes(id);
+          next[id] = online ? { online: true, status: statuses?.[id] || "online" } : OFFLINE;
+        }
+        return next;
+      });
     };
     const applyUpdate = ({
       userId,

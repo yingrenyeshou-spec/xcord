@@ -18,10 +18,18 @@ export function usePresence(userIds: string[]) {
     }
     const s = getSocket();
 
-    const applySnapshot = ({ userIds: onlineIds }: { userIds: string[] }) => {
-      const next: Record<string, boolean> = {};
-      for (const id of stableIds) next[id] = onlineIds.includes(id);
-      setOnlineMap(next);
+    // スナップショットは同じソケットを購読している全フックに届く。別フックの問い合わせ結果で
+    // 自分の一覧が「オフライン」に上書きされないよう、`queried`(問い合わせ範囲)に含まれるIDだけ更新する。
+    const applySnapshot = ({ userIds: onlineIds, queried }: { userIds: string[]; queried?: string[] }) => {
+      const scope = queried ? new Set(queried) : null;
+      setOnlineMap((prev) => {
+        const next = { ...prev };
+        for (const id of stableIds) {
+          if (scope && !scope.has(id)) continue;
+          next[id] = onlineIds.includes(id);
+        }
+        return next;
+      });
     };
     const applyUpdate = ({ userId, online }: { userId: string; online: boolean }) => {
       if (!stableIds.includes(userId)) return;

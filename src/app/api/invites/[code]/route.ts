@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendWelcomeMessage } from "@/lib/welcomeMessage";
+import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
 export async function GET(_: Request, context: { params: Promise<{ code: string }> }) {
   const params = await context.params;
@@ -61,10 +62,13 @@ export async function POST(_: Request, context: { params: Promise<{ code: string
     where: { userId_serverId: { userId: session.user.id, serverId: server.id } },
   });
   if (!existing) {
-    await prisma.serverMember.create({
+    const created = await prisma.serverMember.create({
       data: { userId: session.user.id, serverId: server.id, role: "member" },
     });
     await sendWelcomeMessage(server.id, session.user.id);
+    // 既存メンバーの一覧と、参加者本人のサーバーレールにリアルタイム反映する
+    pushServerEvent(server.id, "server:member-update", { action: "joined", memberId: created.id, userId: session.user.id });
+    pushUserEvent(session.user.id, "server:list-changed", { action: "joined", serverId: server.id });
   }
 
   return NextResponse.json({ ok: true, serverId: server.id });

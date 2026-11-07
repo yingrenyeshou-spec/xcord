@@ -42,7 +42,9 @@ export const storyCreateSchema = z.object({
   mediaUrl: imageUrlSchema.optional().nullable(),
   mediaType: z.enum(["image", "video"]).default("image"),
   caption: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
-  bgColor: z.string().trim().max(40).regex(forbiddenControlChars).optional().nullable(),
+  // テキストストーリーの既定グラデーションは40文字を超えるため、
+  // 長さだけで弾かず、安全なhexカラーのlinear-gradient形式に限定する。
+  bgColor: z.string().trim().max(160).regex(/^linear-gradient\(135deg,(?:#[0-9a-fA-F]{6},){1,3}#[0-9a-fA-F]{6}\)$/).optional().nullable(),
   visibility: z.enum(["public", "followers", "close"]).default("public"),
 });
 

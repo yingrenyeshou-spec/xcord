@@ -54,10 +54,10 @@ export const config = {
     /*
      * 以下を除く全パスに適用:
      * - _next (Next.jsの内部アセット)
-     * - favicon.ico / manifest.json / PWAアイコンなどの静的ファイル
+     * - favicon.ico / manifest.json / manus-routes.json / PWAアイコンなどの静的ファイル
      *   (これらが未認証で/loginにリダイレクトされると、ホーム画面追加時の
      *    manifest取得やアイコン表示が壊れるため除外する)
      */
-    "/((?!_next/static|_next/image|favicon.ico|manifest.json|icon.svg|icon-192.png|icon-512.png|apple-touch-icon.png).*)",
+    "/((?!_next/static|_next/image|favicon.ico|manifest.json|manus-routes.json|icon.svg|icon-192.png|icon-512.png|apple-touch-icon.png).*)",
   ],
 };

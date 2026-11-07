@@ -196,10 +196,20 @@ async function ensureBackupInfrastructure() {
 }
 
 async function snapshotTable(tableName) {
+  // A plain SELECT plus a timestamp is not a safe snapshot boundary: a write
+  // can commit after the SELECT but carry an earlier transaction timestamp,
+  // causing restoreFromB2.js to discard its change event as "already in snapshot".
+  // SHARE blocks INSERT/UPDATE/DELETE while still allowing ordinary readers.
+  // Waiting for this lock also waits for earlier writers to commit, so the
+  // SELECT and createdAt form a reliable per-table replay boundary.
   const safeTable = String(tableName).replace(/"/g, '""');
-  const rows = await prisma.$queryRawUnsafe(`SELECT row_to_json(t) AS row FROM "public"."${safeTable}" t`);
-  const header = JSON.stringify({ format: "xcord-table-snapshot-v1", tableName, createdAt: new Date().toISOString() }) + "\n";
-  const body = header + rows.map(r => JSON.stringify(r.row)).join("\n") + (rows.length ? "\n" : "");
+  const snapshot = await prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`LOCK TABLE "public"."${safeTable}" IN SHARE MODE`);
+    const rows = await tx.$queryRawUnsafe(`SELECT row_to_json(t) AS row FROM "public"."${safeTable}" t`);
+    return { rows, createdAt: new Date().toISOString() };
+  }, { timeout: 120000, maxWait: 30000 });
+  const header = JSON.stringify({ format: "xcord-table-snapshot-v1", tableName, createdAt: snapshot.createdAt }) + "\n";
+  const body = header + snapshot.rows.map(r => JSON.stringify(r.row)).join("\n") + (snapshot.rows.length ? "\n" : "");
   const safeName = String(tableName).replace(/[^a-zA-Z0-9_-]/g, "_");
   const key = `${PREFIX}/snapshots/${new Date().toISOString().replace(/[:.]/g, "-")}/${safeName}.jsonl.gz`;
   await putB2Object(key, gzipSync(Buffer.from(body)), "application/gzip");

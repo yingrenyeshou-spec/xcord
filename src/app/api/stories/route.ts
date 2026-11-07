@@ -13,6 +13,7 @@ const authorSelect = {
   username: true,
   displayName: true,
   avatarUrl: true,
+  isPrivate: true,
   isVerified: true,
   isAdmin: true,
 } as const;
@@ -52,7 +53,13 @@ export async function GET() {
   const stories = await prisma.story.findMany({
     where: {
       expiresAt: { gt: new Date() },
-      ...buildStoryVisibilityWhere({ meId, followingIds, closeFriendOwnerIds }),
+      AND: [
+        buildStoryVisibilityWhere({ meId, followingIds, closeFriendOwnerIds }),
+        // 公開範囲がpublicでも、鍵アカウントのストーリーは承認済みフォロワーだけに表示する。
+        meId
+          ? { OR: [{ author: { isPrivate: false } }, { authorId: meId }, ...(followingIds.size ? [{ authorId: { in: Array.from(followingIds) } }] : [])] }
+          : { author: { isPrivate: false } },
+      ],
     },
     include: {
       author: { select: authorSelect },

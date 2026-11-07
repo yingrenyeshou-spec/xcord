@@ -2,10 +2,10 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasServerPermission } from "@/lib/permissions";
-import { pushServerEvent } from "@/lib/realtimeNotify";
+import { hasServerPermission, topRolePosition } from "@/lib/permissions";
+import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
-// メンバーをキック(サーバーから削除。再参加は可能)
+// メンバーをキック(サーバーから削除。再参加は可能)。自分自身を対象にした場合は「サーバーから退出」になる。
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
@@ -21,7 +21,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
 
   const isOwner = server.ownerId === session.user.id;
-  if (!isOwner) {
+  const isSelf = target.userId === session.user.id;
+  // 自分自身の退出には権限は不要(以前はKICK権限が無いと一般メンバーはサーバーから抜けられなかった)
+  if (!isOwner && !isSelf) {
     const me = await prisma.serverMember.findUnique({
       where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
       include: { roles: { include: { role: true } } },
@@ -30,9 +32,21 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     if (!hasServerPermission("KICK_MEMBERS", { isOwner: false, roles })) {
       return NextResponse.json({ error: "権限がありません" }, { status: 403 });
     }
+    // ロール階層: 自分と同じか上位のロールを持つメンバーはキックできない
+    const targetRoles = await prisma.serverMemberRole.findMany({
+      where: { serverMemberId: target.id },
+      include: { role: { select: { position: true } } },
+    });
+    const targetTop = topRolePosition(targetRoles.map((r) => r.role));
+    const myTop = topRolePosition(roles);
+    if (targetTop >= 0 && targetTop >= myTop) {
+      return NextResponse.json({ error: "自分と同等以上のロールを持つメンバーはキックできません" }, { status: 403 });
+    }
   }
 
   await prisma.serverMember.delete({ where: { id: params.memberId } });
-  pushServerEvent(params.id, "server:member-update", { action: "removed", memberId: params.memberId, userId: target.userId });
+  pushServerEvent(params.id, "server:member-update", { action: isSelf ? "left" : "removed", memberId: params.memberId, userId: target.userId });
+  // 本人のサーバー一覧(サーバーレール)を更新し、そのサーバーを開いていれば画面から退出させる
+  pushUserEvent(target.userId, "server:list-changed", { action: "removed", serverId: params.id });
   return NextResponse.json({ ok: true });
 }

@@ -2,9 +2,18 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { canViewChannel } from "@/lib/permissions";
+import { pushUnreadChanged } from "@/lib/realtimeNotify";
 
 // GET /api/read-states → 現在のサーバー/チャンネル/メンション/返信通知の未読集約を返す
 // SidebarNav / ServerRail / チャンネルリストで使う「新着あり」「赤丸数字」のソース
+//
+// 未読の数え方:
+// - 自分が送ったメッセージは数えない
+// - 閲覧権限のない非公開チャンネルは数えない(存在の漏えい防止)
+// - チャンネルの既読位置が未記録なら、サーバー既読位置(なければ参加日時)を起点にする
+//   (以前は起点が 1970 年になり、一度も開いていないチャンネルが全履歴ぶん未読になっていた)
+// - サーバーの未読数 = 閲覧可能なチャンネルの未読数の合計
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -19,16 +28,33 @@ export async function GET() {
       orderBy: { lastSeenAt: "desc" },
       select: { postId: true, count: true, lastActorName: true, lastSeenAt: true, read: true },
     }),
-    // 自分がメンバーになっているサーバー一覧(サーバーアイコンの未読判定対象を絞る)
-    prisma.serverMember.findMany({ where: { userId: me }, select: { serverId: true } }),
+    prisma.serverMember.findMany({
+      where: { userId: me },
+      select: {
+        id: true,
+        serverId: true,
+        joinedAt: true,
+        server: { select: { ownerId: true } },
+        roles: { select: { role: { select: { id: true, permissions: true } } } },
+      },
+    }),
   ]);
 
-  // サーバーごとの未読集計(全チャンネルの ChannelMessage の最終既読以降の件数)
+  const memberByServer = new Map(memberships.map((m) => [m.serverId, m]));
   const serverIds = memberships.map((m) => m.serverId);
-  const channelsByServer = await prisma.channel.findMany({
-    where: { serverId: { in: serverIds } },
-    select: { id: true, serverId: true, createdAt: true },
-  });
+  const channels = serverIds.length
+    ? await prisma.channel.findMany({
+        where: { serverId: { in: serverIds } },
+        select: {
+          id: true,
+          serverId: true,
+          type: true,
+          isPrivate: true,
+          allowedRoles: { select: { roleId: true } },
+          allowedMembers: { select: { serverMemberId: true } },
+        },
+      })
+    : [];
 
   const channelLastRead = new Map<string, number>(
     channelStates.map((c) => [c.channelId, new Date(c.lastReadAt as Date).getTime()]),
@@ -37,39 +63,40 @@ export async function GET() {
     serverStates.map((s) => [s.serverId, new Date(s.lastReadAt as Date).getTime()]),
   );
 
-  // サーバー×最終既読以降のメッセージ件数を 1 クエリで集計(severity計算)
-  const unreadPerServer = new Map<string, number>();
-  const unreadPerChannel = new Map<string, number>();
-  if (channelsByServer.length > 0) {
-    const counts = await prisma.channelMessage.groupBy({
-      by: ["channelId"],
-      _count: { _all: true },
-      where: { channelId: { in: channelsByServer.map((c) => c.id) } },
+  const viewable = channels.filter((ch) => {
+    if (ch.type === "voice") return false; // ボイスチャンネルにはテキストの未読がない
+    const m = memberByServer.get(ch.serverId);
+    if (!m) return false;
+    return canViewChannel(ch, {
+      isOwner: m.server.ownerId === me,
+      roles: m.roles.map((r) => r.role),
+      serverMemberId: m.id,
     });
-    for (const c of counts) {
-      const channelId = c.channelId as string;
-      const channelMeta = channelsByServer.find((x) => x.id === channelId);
-      if (!channelMeta) continue;
-      const lastRead = channelLastRead.get(channelId) ?? 0;
-      // 既読以降の件数を取りたいので、最終既読以降の createdAt を別途集計
-      const afterLast = await prisma.channelMessage.count({
-        where: { channelId, createdAt: { gt: new Date(lastRead) } },
-      });
-      unreadPerChannel.set(channelId, afterLast);
-      const serverLast = serverLastRead.get(channelMeta.serverId) ?? 0;
-      // 既読以降のメッセージだけサーバーレベルで合算(チャンネル既読は含めない)
-      const sinceServerLast = await prisma.channelMessage.count({
-        where: { channelId, createdAt: { gt: new Date(serverLast) } },
-      });
-      unreadPerServer.set(channelMeta.serverId, (unreadPerServer.get(channelMeta.serverId) ?? 0) + sinceServerLast);
-    }
-  }
+  });
+  const viewableIds = new Set(viewable.map((c) => c.id));
 
-  // サーバーごとの未読メンション件数(自分の宛先のみ)
+  const counts = await Promise.all(
+    viewable.map((ch) => {
+      const m = memberByServer.get(ch.serverId)!;
+      const since =
+        channelLastRead.get(ch.id) ?? serverLastRead.get(ch.serverId) ?? new Date(m.joinedAt as Date).getTime();
+      return prisma.channelMessage.count({
+        where: { channelId: ch.id, createdAt: { gt: new Date(since) }, userId: { not: me } },
+      });
+    }),
+  );
+
+  const unreadPerServer = new Map<string, number>(serverIds.map((id) => [id, 0]));
+  const unreadPerChannel = new Map<string, number>();
+  viewable.forEach((ch, i) => {
+    unreadPerChannel.set(ch.id, counts[i]);
+    unreadPerServer.set(ch.serverId, (unreadPerServer.get(ch.serverId) ?? 0) + counts[i]);
+  });
+
+  // サーバーごとの未読メンション件数(閲覧できるチャンネル宛のみ)
+  const visibleMentions = mentionStates.filter((m) => !m.read && viewableIds.has(m.channelId));
   const mentionByServer = new Map<string, number>();
-  for (const m of mentionStates) {
-    if (m.read) continue;
-    // 個別チャンネルの通知をサーバーレベルに合算
+  for (const m of visibleMentions) {
     mentionByServer.set(m.serverId, (mentionByServer.get(m.serverId) ?? 0) + m.count);
   }
 
@@ -80,7 +107,7 @@ export async function GET() {
       mentions: mentionByServer.get(serverId) ?? 0,
     })),
     channels: Array.from(unreadPerChannel.entries()).map(([channelId, count]) => ({ channelId, count })),
-    mentions: mentionStates,
+    mentions: mentionStates.filter((m) => viewableIds.has(m.channelId)),
     replyStates,
   });
 }
@@ -95,6 +122,25 @@ export async function POST(req: Request) {
   const now = new Date();
 
   const ops: any[] = [];
+  // サーバーだけが指定された場合は「サーバー全体を既読にする」。配下のチャンネルの既読位置も進める
+  // (チャンネルごとの既読位置が残っていると、サーバーを既読にしても赤バッジが消えないため)
+  if (body.serverId && !body.channelId) {
+    const member = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: me, serverId: String(body.serverId) } },
+      select: { id: true },
+    });
+    if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
+    const chs = await prisma.channel.findMany({ where: { serverId: String(body.serverId) }, select: { id: true } });
+    const ids = chs.map((c) => c.id);
+    if (ids.length) {
+      ops.push(prisma.channelReadState.updateMany({ where: { userId: me, channelId: { in: ids } }, data: { lastReadAt: now } }));
+      ops.push(prisma.channelReadState.createMany({
+        data: ids.map((channelId) => ({ userId: me, channelId, lastReadAt: now })),
+        skipDuplicates: true,
+      }));
+      ops.push(prisma.mentionReadState.updateMany({ where: { userId: me, channelId: { in: ids }, read: false }, data: { read: true } }));
+    }
+  }
   if (body.serverId) {
     ops.push(prisma.serverReadState.upsert({
       where: { userId_serverId: { userId: me, serverId: body.serverId } },
@@ -132,5 +178,7 @@ export async function POST(req: Request) {
 
   if (ops.length === 0) return NextResponse.json({ ok: true, applied: 0 });
   await Promise.all(ops);
+  // 自分の他の端末・他のタブのバッジも即座に消す
+  pushUnreadChanged([me], { kind: "channel" });
   return NextResponse.json({ ok: true, applied: ops.length });
 }

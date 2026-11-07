@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { pushServerEvent } from "@/lib/realtimeNotify";
 
 async function ensureCanModerate(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -39,8 +40,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "分数が不正です" }, { status: 400 });
   }
 
+  if (target.userId === session.user.id) {
+    return NextResponse.json({ error: "自分自身にはタイムアウトを設定できません" }, { status: 400 });
+  }
+
   const timeoutUntil = new Date(Date.now() + minutes * 60 * 1000);
   const member = await prisma.serverMember.update({ where: { id: params.memberId }, data: { timeoutUntil } });
+  pushServerEvent(params.id, "server:member-update", { action: "timeout", memberId: member.id, userId: member.userId });
   return NextResponse.json(member);
 }
 
@@ -52,6 +58,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const check = await ensureCanModerate(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
+  // 別サーバーのメンバーIDを指定して、他サーバーのタイムアウトを解除できないようにする
+  const target = await prisma.serverMember.findUnique({ where: { id: params.memberId } });
+  if (!target || target.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   const member = await prisma.serverMember.update({ where: { id: params.memberId }, data: { timeoutUntil: null } });
+  pushServerEvent(params.id, "server:member-update", { action: "timeout-cleared", memberId: member.id, userId: member.userId });
   return NextResponse.json(member);
 }

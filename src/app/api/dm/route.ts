@@ -42,6 +42,14 @@ export async function GET() {
   ]);
   const pinnedDmIds = me?.pinnedDmIds || [];
 
+  // 未確認の不在着信も未読件数に含める(/api/unread の集計と揃える)
+  const missedUnseen = await prisma.dMCallLog.groupBy({
+    by: ["fromId"],
+    where: { toId: uid, status: "missed", calleeSeenAt: null, endedAt: { not: null } },
+    _count: { _all: true },
+  });
+  const missedByPartner = new Map(missedUnseen.map((g) => [g.fromId, g._count._all]));
+
   const map = new Map<string, any>();
   for (const m of messages) {
     const partner = m.senderId === uid ? m.receiver : m.sender;
@@ -93,6 +101,9 @@ export async function GET() {
       __callSeen: true,
     });
   }
-  const result = Array.from(map.values()).map(({ __callSeen, ...rest }) => rest);
+  const result = Array.from(map.values()).map(({ __callSeen, ...rest }) => ({
+    ...rest,
+    unreadCount: (rest.unreadCount || 0) + (missedByPartner.get(rest.partner.id) || 0),
+  }));
   return NextResponse.json(result);
 }

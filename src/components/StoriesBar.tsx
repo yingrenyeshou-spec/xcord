@@ -39,6 +39,14 @@ export default function StoriesBar() {
         className="flex flex-col items-center gap-1 shrink-0 w-16 cursor-pointer"
         role="button"
         tabIndex={0}
+        aria-label={myGroup ? "自分のストーリーを見る" : "ストーリーを作成"}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (myGroup) setViewerGroupIndex(groups.indexOf(myGroup));
+            else setComposerOpen(true);
+          }
+        }}
         onClick={() => {
           if (myGroup) setViewerGroupIndex(groups.indexOf(myGroup));
           else setComposerOpen(true);

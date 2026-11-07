@@ -1,6 +1,7 @@
 "use client";
 import { useEffect } from "react";
 import { getSocket } from "@/lib/socket";
+import { refreshUnreadSoon } from "@/lib/unreadSync";
 
 // アプリ全体で1度だけソケット接続を確立、通知を受け取る
 // uiMode を渡すと、Xモードで見ている最中にDiscordモード(チャンネル)の
@@ -8,62 +9,85 @@ import { getSocket } from "@/lib/socket";
 export default function RealtimeConnector({
   userId,
   uiMode = "hybrid",
-  hiddenOnlineStatus = false,
   initialStatus = "online",
 }: {
   userId: string;
   uiMode?: string;
-  hiddenOnlineStatus?: boolean;
+  hiddenOnlineStatus?: boolean; // 互換のため受け取るが使わない(在席設定はサーバー側がDBを正として管理する)
   initialStatus?: string;
 }) {
   useEffect(() => {
     const s = getSocket();
-    const resolveHidden = (forcedHidden = hiddenOnlineStatus) => !!forcedHidden;
     let currentStatus = initialStatus;
 
+    // 在席設定(非表示/ステータス)はサーバーがDBから読むので、ここでは部屋への参加だけを行う。
+    // 以前はレイアウトのSSR時の古い値を接続・フォーカスのたびに送っていて、
+    // 「非表示」や「取り込み中」が勝手に元へ戻る原因になっていた。
     const joinRealtimeRooms = () => {
-      s.emit("join:user", { hidden: resolveHidden(), status: currentStatus });
+      s.emit("join:user");
       s.emit("join:timeline");
+      // 再接続の間に取りこぼした通知・未読を取り直す
+      refreshUnreadSoon();
     };
 
     joinRealtimeRooms();
 
-    const updatePresenceVisibility = (forcedHidden = hiddenOnlineStatus) => {
-      s.emit("presence:visibility", { hidden: resolveHidden(forcedHidden) });
-    };
-
+    // 設定画面・ステータスピッカーで変更した時のみサーバーへ即時通知(APIからも反映されるが二重で確実に)
     const onVisibilityChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ hidden: boolean }>).detail;
-      updatePresenceVisibility(!!detail?.hidden);
+      if (typeof detail?.hidden === "boolean") s.emit("presence:visibility", { hidden: detail.hidden });
     };
-
-    // ステータスピッカー(ボイスユーザーパネル)から発火する「オンライン/退席中/取り込み中」の切り替え
     const onStatusChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ status: string }>).detail;
       currentStatus = detail?.status || "online";
       s.emit("presence:set-status", { status: currentStatus });
     };
 
-    const onPageShow = () => {
-      updatePresenceVisibility(hiddenOnlineStatus);
+    // いまその通知の行き先を開いていて、画面もアクティブなら、通知は不要(二重に出さない)
+    const isViewing = (href?: string) => {
+      if (!href || typeof document === "undefined") return false;
+      return document.visibilityState === "visible" && document.hasFocus() && window.location.pathname === href;
+    };
+    // 「取り込み中」の間は、バナーとデスクトップ通知を出さない(赤バッジと未読は通常どおり更新する)
+    const muted = () => currentStatus === "dnd";
+
+    const showOsNotification = (title: string, body: string, tag?: string, href?: string) => {
+      if (typeof window === "undefined" || !("Notification" in window) || Notification.permission !== "granted") return;
+      // 画面を見ている時はバナーで十分。バックグラウンドの時だけOS通知を出す
+      if (document.visibilityState === "visible" && document.hasFocus()) return;
+      try {
+        const n = new Notification(title, { body, tag });
+        n.onclick = () => {
+          window.focus();
+          if (href) window.location.assign(href);
+          n.close();
+        };
+      } catch {}
     };
 
     const handler = (n: any) => {
-      const text = notifText(n);
-      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
-        const title = n?.type === "channel_message" ? `Social Hub通知 — ${n.contextLabel || ""}` : "Social Hub";
-        new Notification(title, { body: text, tag: n?.type === "channel_message" ? `ch-${n.entityId}` : n?.type === "group_message" ? `grp-${n.entityId}` : undefined });
-      }
+      // 通知が届いたら、赤バッジ(メッセージ・通知・サーバー)を即時に再取得する
+      refreshUnreadSoon();
       window.dispatchEvent(new CustomEvent("app:notification", { detail: n }));
+
+      const text = notifText(n);
+      const meta = toastMeta(n);
+      const tag = toastTag(n);
+      const viewing = isViewing(meta.href);
+
+      if (!viewing && !muted()) {
+        const title = n?.contextLabel ? `Xcord — ${n.contextLabel}` : "Xcord";
+        showOsNotification(title, text, tag, meta.href);
+      }
+
       // サーバーのメッセージ(メンション)・DM・通知ONにしているユーザーの投稿は、
-      // 見ている画面に関わらず常にバナーで表示する。クリックでその場に飛べるよう
-      // アバターと遷移先リンクも一緒に渡す。
+      // 見ている画面に関わらずバナーで表示する(行き先を開いている時と「取り込み中」は除く)。
       const bannerTypes = ["channel_message", "mention", "dm", "post", "group_message", "announcement"];
-      if (bannerTypes.includes(n?.type)) {
-        const meta = toastMeta(n);
+      if (bannerTypes.includes(n?.type) && !viewing && !muted()) {
         window.dispatchEvent(
           new CustomEvent("app:toast", {
             detail: {
+              tag,
               text,
               kind: n.type === "dm" ? "dm" : n.type === "post" ? "post" : n.type === "group_message" ? "dm" : "discord",
               avatarUrl: meta.avatarUrl,
@@ -74,38 +98,77 @@ export default function RealtimeConnector({
       }
     };
 
-    // 通話ログ(不在着信・応答・終了)の更新をDM一覧/DM画面へ即時反映する。
-    // これまでは60秒ポーリングのみに頼っていたため、不在着信がDM欄の最新メッセージに
-    // 反映されるまで時間がかかっていた(相手側の画面にも即座に届く必要があるため
-    // window event ではなくソケット経由で全端末にプッシュする)。
+    // 通話ログ(不在着信・応答・終了)の更新をDM一覧/DM画面へ即時反映し、
+    // 不在着信は着信側に消えない通知(sticky)として表示する。
     const onCallLog = (detail: any) => {
       window.dispatchEvent(new CustomEvent("app:dm-call-log", { detail }));
+      refreshUnreadSoon();
+      if (detail?.phase === "end" && detail?.status === "missed" && detail?.toId === userId) {
+        const href = `/dm/${detail.fromId}`;
+        const kind = detail.video ? "ビデオ通話" : "音声通話";
+        const text = `${detail.fromName || "だれか"}さんからの不在着信(${kind})`;
+        if (!isViewing(href) && !muted()) {
+          showOsNotification("不在着信", text, `missed-${detail.fromId}`, href);
+          window.dispatchEvent(
+            new CustomEvent("app:toast", {
+              detail: { tag: `missed-${detail.fromId}`, text, kind: "missed-call", href, sticky: true },
+            })
+          );
+        }
+      }
     };
+
+    // 既読・新着で未読数が変わった(自分の別端末での既読、チャンネルの新着など)
+    const onUnreadChanged = () => refreshUnreadSoon();
 
     s.on("connect", joinRealtimeRooms);
     s.on("notification:new", handler);
     s.on("dm:call-log", onCallLog);
+    s.on("unread:changed", onUnreadChanged);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
     window.addEventListener("presence:status-changed", onStatusChanged as EventListener);
-    window.addEventListener("focus", onPageShow);
-    window.addEventListener("pageshow", onPageShow);
+    // タブに戻った時は、スリープ中に取りこぼした未読を取り直す
+    const onVisible = () => { if (document.visibilityState === "visible") refreshUnreadSoon(); };
+    document.addEventListener("visibilitychange", onVisible);
 
-    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
-      Notification.requestPermission();
-    }
+    // 通知許可は、ページ読み込み直後ではなく最初のユーザー操作の時にお願いする
+    // (読み込み直後の自動リクエストはブラウザにブロックされやすく、一度拒否されると戻せない)
+    const askPermissionOnce = () => {
+      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+      window.removeEventListener("pointerdown", askPermissionOnce);
+    };
+    window.addEventListener("pointerdown", askPermissionOnce, { once: true });
 
     return () => {
       s.off("connect", joinRealtimeRooms);
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
+      s.off("unread:changed", onUnreadChanged);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
-      window.removeEventListener("focus", onPageShow);
-      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pointerdown", askPermissionOnce);
     };
-  }, [userId, uiMode, hiddenOnlineStatus, initialStatus]);
+  }, [userId, uiMode, initialStatus]);
 
   return null;
+}
+
+// 同じ会話からの通知を1枚のバナーにまとめるためのキー
+function toastTag(n: any): string {
+  switch (n?.type) {
+    case "dm":
+      return `dm-${n.from}`;
+    case "group_message":
+      return `grp-${n.entityId}`;
+    case "channel_message":
+    case "mention":
+      return `ch-${n.entityId}`;
+    default:
+      return `${n?.type || "n"}-${n?.entityId || n?.actorId || ""}`;
+  }
 }
 
 // バナー(トースト)をクリックした時の遷移先と、表示するアバター画像を組み立てる。

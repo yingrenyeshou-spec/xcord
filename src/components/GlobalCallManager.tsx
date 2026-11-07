@@ -15,7 +15,7 @@ export default function GlobalCallManager() {
   useEffect(() => {
     if (!meId) return;
     const s = getSocket();
-    s.emit("join:user");
+    // join:user は RealtimeConnector が担当する(ここで重複して送ると、在席情報の設定を巻き込む恐れがあった)
 
     const onIncoming = (data: any) => {
       setIncoming(data);

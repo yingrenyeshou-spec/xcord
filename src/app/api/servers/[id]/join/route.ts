@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendWelcomeMessage } from "@/lib/welcomeMessage";
-import { pushServerEvent } from "@/lib/realtimeNotify";
+import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
 export async function POST(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -34,5 +34,6 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   });
   await sendWelcomeMessage(params.id, session.user.id);
   pushServerEvent(params.id, "server:member-update", { action: "joined", memberId: member.id, userId: session.user.id });
+  pushUserEvent(session.user.id, "server:list-changed", { action: "joined", serverId: params.id });
   return NextResponse.json({ ok: true });
 }

@@ -4,14 +4,27 @@ import Link from "next/link";
 import { Check, Clock, UserPlus, X } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
-import { usePresence } from "@/hooks/usePresence";
+import { useMemo } from "react";
+import { usePresenceStatus } from "@/hooks/usePresenceStatus";
+
+const STATUS_LABEL: Record<string, string> = { online: "オンライン", idle: "退席中", dnd: "取り込み中" };
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function FriendsPage() {
   const { data, mutate } = useSWR("/api/friends", fetcher);
-  const friendIds = (data?.friends || []).map((f: any) => f.id);
-  const presence = usePresence(friendIds);
+  const friendIds = useMemo(() => (data?.friends || []).map((f: any) => f.id), [data?.friends]);
+  const presence = usePresenceStatus(friendIds);
+  // オンラインの人を上に並べる(同じ状態の中では名前順)
+  const sortedFriends = useMemo(() => {
+    return [...(data?.friends || [])].sort((a: any, b: any) => {
+      const ao = presence[a.id]?.online ? 0 : 1;
+      const bo = presence[b.id]?.online ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      return String(a.displayName).localeCompare(String(b.displayName), "ja");
+    });
+  }, [data?.friends, presence]);
+  const onlineCount = sortedFriends.filter((f: any) => presence[f.id]?.online).length;
 
   const act = async (id: string, action: "accept" | "reject" | "cancel") => {
     const res = await fetch(`/api/friends/request/by-id/${id}`, {
@@ -41,23 +54,24 @@ export default function FriendsPage() {
       </div>
 
       <section className="card">
-        <div className="font-bold mb-3">オンライン / オフライン</div>
+        <div className="font-bold mb-3">フレンド — オンライン {onlineCount} / {sortedFriends.length}</div>
         {data?.friends?.length === 0 && <div className="text-sm text-muted">まだフレンドがいません</div>}
         <div className="space-y-2">
-          {data?.friends?.map((f: any) => {
-            const online = !!presence[f.id];
+          {sortedFriends.map((f: any) => {
+            const info = presence[f.id];
+            const online = !!info?.online;
             return (
               <div key={f.id} className="flex items-center gap-3 p-3 rounded-2xl bg-tertiary/40">
                 <div className="relative">
                   <Avatar src={f.avatarUrl} name={f.displayName} size={44} />
-                  <span className={`absolute right-0 bottom-0 w-3.5 h-3.5 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />
+                  <span className={`presence-dot ${online ? info?.status || "online" : ""}`} />
                 </div>
                 <div className="flex-1 min-w-0">
                   <Link href={`/profile/${f.username}`} className="font-medium hover:underline inline-flex items-center gap-1.5 truncate max-w-full">
                     <span className="truncate">{f.displayName}</span>
                     <UserBadge isVerified={f.isVerified} isAdmin={f.isAdmin} isPrivate={f.isPrivate} size={14} />
                   </Link>
-                  <div className="text-sm text-muted truncate">@{f.username} · {online ? "オンライン" : "オフライン"}</div>
+                  <div className="text-sm text-muted truncate">@{f.username} · {online ? STATUS_LABEL[info?.status || "online"] : "オフライン"}</div>
                 </div>
                 <Link href={`/dm/${f.id}`} className="btn-ghost border border-app text-sm">DM</Link>
                 <button onClick={() => removeFriend(f.id)} className="btn-ghost border border-app text-sm">解除</button>

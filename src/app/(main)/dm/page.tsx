@@ -137,8 +137,13 @@ export default function DMListPage() {
                         </span>
                         <span className="text-[11px] text-muted shrink-0">{g.members?.length || 0}人</span>
                       </div>
-                      <div className="text-sm text-muted truncate">{preview}</div>
+                      <div className={`text-sm truncate ${g.unreadCount > 0 ? "text-primary font-medium" : "text-muted"}`}>{preview}</div>
                     </div>
+                    {g.unreadCount > 0 && (
+                      g.notifyLevel === "none"
+                        ? <span className="w-2 h-2 rounded-full bg-primary/70 shrink-0" title="新着あり(通知オフ)" />
+                        : <span className="discord-dm-unread">{g.unreadCount > 99 ? "99+" : g.unreadCount}</span>
+                    )}
                     <button
                       onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePin("group", g.id); }}
                       disabled={pinBusy === g.id}

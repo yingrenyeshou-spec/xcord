@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasServerPermission } from "@/lib/permissions";
+import { hasServerPermission, topRolePosition } from "@/lib/permissions";
+import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
 async function ensureCanBan(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -55,6 +56,24 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "サーバーを作成した本人はBANできません" }, { status: 400 });
   }
 
+  if (target.userId === session.user.id) {
+    return NextResponse.json({ error: "自分自身はBANできません" }, { status: 400 });
+  }
+  // ロール階層: オーナー以外は、自分と同じか上位のロールを持つメンバーをBANできない
+  if (check.server.ownerId !== session.user.id) {
+    const [mine, theirs] = await Promise.all([
+      prisma.serverMemberRole.findMany({
+        where: { member: { userId: session.user.id, serverId: params.id } },
+        include: { role: { select: { position: true } } },
+      }),
+      prisma.serverMemberRole.findMany({ where: { serverMemberId: target.id }, include: { role: { select: { position: true } } } }),
+    ]);
+    const targetTop = topRolePosition(theirs.map((r) => r.role));
+    if (targetTop >= 0 && targetTop >= topRolePosition(mine.map((r) => r.role))) {
+      return NextResponse.json({ error: "自分と同等以上のロールを持つメンバーはBANできません" }, { status: 403 });
+    }
+  }
+
   const reason = typeof body.reason === "string" ? body.reason.slice(0, 200) : null;
 
   await prisma.$transaction([
@@ -65,6 +84,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       create: { serverId: params.id, userId: target.userId, reason, issuedById: session.user.id },
     }),
   ]);
+
+  // メンバー一覧と、BANされた本人のサーバーレール/画面に反映する
+  pushServerEvent(params.id, "server:member-update", { action: "banned", memberId, userId: target.userId });
+  pushUserEvent(target.userId, "server:list-changed", { action: "removed", serverId: params.id });
 
   return NextResponse.json({ ok: true });
 }

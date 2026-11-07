@@ -1,9 +1,8 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, Image as ImageIcon, Type, Loader2, Globe, Users, Star } from "lucide-react";
 import { uploadAttachments } from "@/lib/upload";
-import { getSocket } from "@/lib/socket";
 
 const GRADIENTS = [
   "linear-gradient(135deg,#F58529,#DD2A7B,#8134AF,#515BD4)",
@@ -31,10 +30,28 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
   const handleFile = (f: File | null) => {
     if (!f) return;
+    if (!f.type.startsWith("image/") && !f.type.startsWith("video/")) {
+      setError("画像または動画ファイルを選択してください");
+      return;
+    }
+    if (f.size > 100 * 1024 * 1024) {
+      setError("ファイルは100MB以下にしてください");
+      return;
+    }
+    setError(null);
     setFile(f);
-    setPreviewUrl(URL.createObjectURL(f));
+    setPreviewUrl((previous) => {
+      if (previous) URL.revokeObjectURL(previous);
+      return URL.createObjectURL(f);
+    });
   };
 
   const submit = async () => {
@@ -58,7 +75,6 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
         const { urls, errors } = await uploadAttachments([file], "stories", 1);
         if (errors.length > 0 || urls.length === 0) {
           setError(errors[0] || "アップロードに失敗しました");
-          setBusy(false);
           return;
         }
         mediaUrl = urls[0];
@@ -79,13 +95,14 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setError(data.error || "投稿に失敗しました");
-        setBusy(false);
         return;
       }
-      const created = await res.json().catch(() => null);
-      getSocket().emit("story:new", created);
+      // サーバー側のpushStoryUpdateが全クライアントへ配信するため、
+      // クライアントから同じイベントを再送して二重通知しない。
       onCreated();
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "投稿に失敗しました。通信状態を確認してください");
     } finally {
       setBusy(false);
     }
@@ -94,14 +111,14 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4" onClick={() => { if (!busy) onClose(); }}>
       <div
         className="w-full max-w-sm rounded-2xl border border-app bg-secondary shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-app">
           <span className="font-bold">ストーリーを作成</span>
-          <button onClick={onClose} className="text-muted hover:accent"><X size={18} /></button>
+          <button onClick={onClose} disabled={busy} className="text-muted hover:accent disabled:opacity-40" aria-label="閉じる"><X size={18} /></button>
         </div>
 
         <div className="flex gap-2 px-4 pt-3">
@@ -122,7 +139,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
         <div className="px-4 pt-3">
           {mode === "media" ? (
             <>
-              <input ref={inputRef} type="file" accept="image/*,video/*" hidden onChange={(e) => handleFile(e.target.files?.[0] || null)} />
+              <input ref={inputRef} type="file" accept="image/*,video/mp4,video/webm,video/quicktime" hidden onChange={(e) => { handleFile(e.target.files?.[0] || null); e.currentTarget.value = ""; }} />
               {previewUrl ? (
                 <div className="relative w-full aspect-[9/16] max-h-[320px] rounded-xl overflow-hidden bg-black">
                   {file?.type.startsWith("video/") ? (
@@ -131,7 +148,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
                     <img src={previewUrl} className="w-full h-full object-contain" alt="" />
                   )}
                   <button
-                    onClick={() => { setFile(null); setPreviewUrl(null); }}
+                    onClick={() => { setFile(null); setPreviewUrl((previous) => { if (previous) URL.revokeObjectURL(previous); return null; }); }}
                     className="absolute top-2 right-2 bg-black/60 text-white rounded-full p-1"
                   >
                     <X size={14} />
