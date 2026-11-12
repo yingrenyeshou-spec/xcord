@@ -20,6 +20,9 @@ export async function GET() {
       username: true,
       displayName: true,
       bio: true,
+      location: true,
+      website: true,
+      birthday: true,
       avatarUrl: true,
       bannerUrl: true,
       xHandle: true,
@@ -55,6 +58,18 @@ export async function PATCH(req: Request) {
   const data: any = {};
   if (typeof body.displayName === "string") data.displayName = body.displayName.slice(0, 30);
   if (typeof body.bio === "string") data.bio = body.bio.slice(0, 300);
+  if (typeof body.location === "string") data.location = body.location.trim().slice(0, 50) || null;
+  if (typeof body.website === "string") {
+    const w = body.website.trim().slice(0, 100);
+    data.website = w ? (w.startsWith("http://") || w.startsWith("https://") ? w : `https://${w}`) : null;
+  }
+  if (typeof body.birthday === "string" || body.birthday === null) {
+    if (body.birthday === null) data.birthday = null;
+    else {
+      const d = new Date(body.birthday);
+      if (!Number.isNaN(d.getTime())) data.birthday = d;
+    }
+  }
   if (typeof body.avatarUrl === "string") data.avatarUrl = body.avatarUrl;
   if (typeof body.bannerUrl === "string") data.bannerUrl = body.bannerUrl;
   if (typeof body.xHandle === "string" || body.xHandle === null) data.xHandle = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;

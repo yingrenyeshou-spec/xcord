@@ -43,7 +43,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     where: { conversationId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}) },
     orderBy: { createdAt: "desc" },
     take: 50,
-    include: { sender: { select: userSelect }, ...replyInclude },
+    include: { sender: { select: userSelect }, reactions: { select: { userId: true, emoji: true } }, ...replyInclude },
   });
   return NextResponse.json(messages.reverse());
 }

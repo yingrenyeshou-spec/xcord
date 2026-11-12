@@ -1,0 +1,39 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { pushGroupReaction } from "@/lib/realtimeNotify";
+import { isRateLimited } from "@/lib/rateLimit";
+
+// POST /api/groups/[id]/reaction  body: { messageId, emoji }
+// 1:1 DM の /api/dm/[userId]/reaction と同じく、既存なら外し、無ければ付けるトグル。
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  if (isRateLimited(`group-reaction:${session.user.id}`, 40, 30_000)) {
+    return NextResponse.json({ error: "リアクションが多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const body = await req.json().catch(() => ({}));
+  const emoji = String(body.emoji || "").trim().slice(0, 16);
+  const messageId = String(body.messageId || "");
+  if (!emoji || !messageId) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });
+
+  const userId = session.user.id;
+  const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId: params.id, userId } } });
+  if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  const message = await prisma.groupMessage.findUnique({ where: { id: messageId }, select: { conversationId: true } });
+  if (!message || message.conversationId !== params.id) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+  const existing = await prisma.groupMessageReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
+
+  let reacted: boolean;
+  if (existing) {
+    await prisma.groupMessageReaction.delete({ where: { id: existing.id } });
+    reacted = false;
+  } else {
+    await prisma.groupMessageReaction.create({ data: { userId, messageId, emoji } });
+    reacted = true;
+  }
+  pushGroupReaction(params.id, { messageId, emoji, reacted, userId });
+  return NextResponse.json({ messageId, emoji, reacted, userId });
+}

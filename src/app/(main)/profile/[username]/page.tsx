@@ -6,7 +6,7 @@ import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing } from "lucide-react";
+import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing, MapPin, Link2, Cake, CalendarDays } from "lucide-react";
 import UserBadge from "@/components/UserBadge";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import MentionText from "@/components/MentionText";
@@ -265,6 +265,14 @@ export default function ProfilePage() {
           )}
           {user.bio && <div className="mt-2"><MentionText content={user.bio} /></div>}
           <ProfileSocialLinks xHandle={user.xHandle} instagramHandle={user.instagramHandle} />
+          {(user.location || user.website || user.birthday) && (
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
+              {user.location && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {user.location}</span>}
+              {user.website && <a href={user.website} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline"><Link2 size={14} /> {user.website.replace(/^https?:\/\//, "")}</a>}
+              {user.birthday && <span className="inline-flex items-center gap-1"><Cake size={14} /> 誕生日: {new Date(user.birthday).getMonth() + 1}月{new Date(user.birthday).getDate()}日</span>}
+            </div>
+          )}
+          <div className="mt-1 flex items-center gap-1 text-sm text-muted"><CalendarDays size={14} /> {new Date(user.createdAt).getFullYear()}年{new Date(user.createdAt).getMonth() + 1}月から利用しています</div>
           <div className="profile-stats flex gap-4 mt-4 text-sm flex-wrap">
             <Link href={`/profile/${user.username}/following`} className="hover:underline"><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></Link>
             <Link href={`/profile/${user.username}/followers`} className="hover:underline"><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></Link>

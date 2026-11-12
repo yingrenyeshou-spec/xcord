@@ -40,6 +40,9 @@ export default function SettingsPage() {
 
   const [displayName, setDisplayName] = useState("");
   const [bio, setBio] = useState("");
+  const [profileLocation, setProfileLocation] = useState("");
+  const [website, setWebsite] = useState("");
+  const [birthday, setBirthday] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [bannerUrl, setBannerUrl] = useState("");
   const [xHandle, setXHandle] = useState("");
@@ -73,6 +76,9 @@ export default function SettingsPage() {
     if (me) {
       setDisplayName(me.displayName || "");
       setBio(me.bio || "");
+      setProfileLocation(me.location || "");
+      setWebsite(me.website || "");
+      setBirthday(me.birthday ? new Date(me.birthday).toISOString().slice(0, 10) : "");
       setAvatarUrl(me.avatarUrl || "");
       setBannerUrl(me.bannerUrl || "");
       setXHandle(normalizeSocialHandle(me.xHandle));
@@ -103,7 +109,7 @@ export default function SettingsPage() {
   }, [me]);
 
   const saveProfile = async () => {
-    const payload: any = { displayName, bio, avatarUrl, bannerUrl, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
+    const payload: any = { displayName, bio, location: profileLocation, website, birthday: birthday || null, avatarUrl, bannerUrl, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
     if (username.trim() && username.trim() !== me?.username) {
       payload.username = username.trim();
       payload.currentPassword = currentPassword;
@@ -445,6 +451,19 @@ export default function SettingsPage() {
           <div>
             <label className="text-sm text-muted">自己紹介</label>
             <textarea className="input min-h-[100px]" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={300} />
+          </div>
+          <div>
+            <label className="text-sm text-muted">場所</label>
+            <input className="input" value={profileLocation} onChange={(e) => setProfileLocation(e.target.value)} maxLength={50} placeholder="例: 東京" />
+          </div>
+          <div>
+            <label className="text-sm text-muted">ウェブサイト</label>
+            <input className="input" value={website} onChange={(e) => setWebsite(e.target.value)} maxLength={100} placeholder="https://example.com" />
+          </div>
+          <div>
+            <label className="text-sm text-muted">誕生日</label>
+            <input type="date" className="input" value={birthday} onChange={(e) => setBirthday(e.target.value)} />
+            <div className="text-xs text-muted mt-1">プロフィールには月日のみ表示されます。</div>
           </div>
           <div>
             <label className="text-sm text-muted">アバター画像</label>

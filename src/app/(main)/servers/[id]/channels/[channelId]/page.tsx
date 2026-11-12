@@ -1,5 +1,5 @@
 "use client";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
@@ -118,6 +118,9 @@ export default function ChannelPage() {
 
   // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
   const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 30000, revalidateOnFocus: true });
+  // ブロックしたユーザーのメッセージはチャンネルで隠す。ブロック一覧は表示側で使うだけ。
+  const { data: blocksData } = useSWR("/api/me/blocks", fetcher);
+  const blockedUserIds = useMemo(() => new Set((blocksData?.blocked || []).map((u: any) => u.id)), [blocksData]);
   const unreadByChannel = new Map<string, number>(
     (readStates?.channels || []).map((c: any) => [c.channelId, c.count])
   );
@@ -515,7 +518,7 @@ export default function ChannelPage() {
       {isVoice ? (
         <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates}
           members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
-          serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds}
+          serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds} blockedUserIds={blockedUserIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
           assignRole={assignRole} unassignRole={unassignRole} />
@@ -1362,7 +1365,7 @@ function formatTypingLabel(names: string[]): string {
 }
 
 function TextChannelPanel({
-  initialReadAt = null, channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateReadStates, mutateServer,
+  initialReadAt = null, channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateReadStates, mutateServer, blockedUserIds,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
   onOpenGame,
@@ -1397,6 +1400,8 @@ function TextChannelPanel({
   // さらに古い50件を olderMessages にためる。SWR の再検証（15秒）は最新50件
   // だけを返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  // ブロックしたユーザーのメッセージのうち、表示するを選んだもの。
+  const [revealedBlockedIds, setRevealedBlockedIds] = useState<Set<string>>(new Set());
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isNearBottom, setIsNearBottom] = useState(true);
@@ -1941,6 +1946,21 @@ function TextChannelPanel({
           const firstUnread = !showSearch && !!initialReadAtRef.current && !!list?.length && new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current).getTime() && (idx === 0 || new Date(list[idx - 1]?.createdAt || 0).getTime() <= new Date(initialReadAtRef.current).getTime());
           // 日付区切り（Discord と同じく日が変わるたびに表示。検索時は出さない）。
           const showDateDivider = !showSearch && (idx === 0 || !isSameDay(list[idx - 1]?.createdAt, m.createdAt));
+          // ブロックしたユーザーのメッセージは内容を隠し、折りたたみ表示にする（Discord と同じ）。
+          const isBlockedMsg = blockedUserIds?.has(m.user.id) && !revealedBlockedIds.has(m.id);
+          const replyAuthorId = m.replyTo?.user?.id || m.replyTo?.sender?.id;
+          const isBlockedReply = !!replyAuthorId && blockedUserIds?.has(replyAuthorId) && !revealedBlockedIds.has(m.replyTo.id);
+          if (isBlockedMsg) {
+            return (
+              <Fragment key={m.id}>
+                {showDateDivider && <DiscordDateDivider date={m.createdAt} />}
+                <div className="flex items-center gap-2 px-3 py-1 text-xs text-muted">
+                  <Ban size={13} /> ブロックしたユーザーのメッセージ
+                  <button type="button" onClick={() => setRevealedBlockedIds((prev) => new Set(prev).add(m.id))} className="underline hover:text-primary">表示する</button>
+                </div>
+              </Fragment>
+            );
+          }
           return (
             <Fragment key={m.id}>
             {showDateDivider && <DiscordDateDivider date={m.createdAt} />}
@@ -1990,7 +2010,11 @@ function TextChannelPanel({
                     {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
                   </div>
                 )}
-                {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />}
+                {m.replyTo && (isBlockedReply ? (
+                  <div className="text-xs text-muted">ブロックしたユーザーのメッセージへの返信</div>
+                ) : (
+                  <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />
+                ))}
                 {isEditing ? (
                   <div className="flex gap-2 mt-1">
                     <input className="input flex-1" value={editText} onChange={(e) => setEditText(e.target.value)}
@@ -2269,7 +2293,7 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
 
 function VoiceChannelPanel({
   channelId, channelName, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels,
-  members, canManageMessages, serverRoles, ownerId, friendIds,
+  members, canManageMessages, serverRoles, ownerId, friendIds, blockedUserIds,
   canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, mutateReadStates,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -2393,7 +2417,7 @@ function VoiceChannelPanel({
 
       {showChat && (
         <VoiceChatSidebar
-          channelId={channelId} channelName={channelName} onClose={() => setShowChat(false)} mutateReadStates={mutateReadStates}
+          channelId={channelId} channelName={channelName} onClose={() => setShowChat(false)} mutateReadStates={mutateReadStates} blockedUserIds={blockedUserIds}
           members={members} canManageMessages={canManageMessages}
           serverRoles={serverRoles} ownerId={ownerId} friendIds={friendIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
@@ -2409,7 +2433,7 @@ function VoiceChannelPanel({
 // テキストチャンネルのチャット機能(送信・編集・削除・返信・リアクション・画像添付・メンション)を
 // そのまま踏襲しつつ、常設サイドバーとして使えるようピン留め・検索・タイピング表示は省いた軽量版。
 function VoiceChatSidebar({
-  channelId, channelName, onClose, members, canManageMessages, mutateReadStates,
+  channelId, channelName, onClose, members, canManageMessages, mutateReadStates, blockedUserIds,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -2447,6 +2471,8 @@ function VoiceChatSidebar({
   // markChannelRead と同じ POST。こちらは初期既読時刻の prop が無いため、
   // 3秒スロットルで重複送信を抑え、メッセージ到着のたびに呼ぶ。
   const lastMarkedAtRef = useRef(0);
+  // ブロックしたユーザーのメッセージのうち、表示するを選んだもの。
+  const [revealedBlockedIds, setRevealedBlockedIds] = useState<Set<string>>(new Set());
   const markChannelRead = () => {
     if (!channelId) return;
     if (suppressAutoMarkRef.current) return;
@@ -2726,6 +2752,18 @@ function VoiceChatSidebar({
           const prevMsg = !(showSearch && searchQuery.trim()) ? list[idx - 1] : null;
           const grouped = !!prevMsg && prevMsg.user.id === m.user.id &&
             new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
+          // ブロックしたユーザーのメッセージは内容を隠し、折りたたみ表示にする（Discord と同じ）。
+          const isBlockedMsg = blockedUserIds?.has(m.user.id) && !revealedBlockedIds.has(m.id);
+          const replyAuthorId = m.replyTo?.user?.id || m.replyTo?.sender?.id;
+          const isBlockedReply = !!replyAuthorId && blockedUserIds?.has(replyAuthorId) && !revealedBlockedIds.has(m.replyTo.id);
+          if (isBlockedMsg) {
+            return (
+              <div key={m.id} className="flex items-center gap-2 px-2 py-1 text-xs text-muted">
+                <Ban size={13} /> ブロックしたユーザーのメッセージ
+                <button type="button" onClick={() => setRevealedBlockedIds((prev) => new Set(prev).add(m.id))} className="underline hover:text-primary">表示する</button>
+              </div>
+            );
+          }
           return (
             <div
               key={m.id}
@@ -2773,7 +2811,11 @@ function VoiceChatSidebar({
                     {m.editedAt && <span className="text-[10px] text-muted">(編集済み)</span>}
                   </div>
                 )}
-                {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
+                {m.replyTo && (isBlockedReply ? (
+                  <div className="text-xs text-muted">ブロックしたユーザーのメッセージへの返信</div>
+                ) : (
+                  <ReplyReference message={m.replyTo} mine={isMine} />
+                ))}
                 {isEditing ? (
                   <div className="flex gap-1.5 mt-1">
                     <input className="input flex-1 text-sm" value={editText} onChange={(e) => setEditText(e.target.value)}

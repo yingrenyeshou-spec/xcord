@@ -187,6 +187,9 @@ export function pushDmReaction(senderId: string, receiverId: string, data: any) 
 export function pushGroupMessage(conversationId: string, message: any) {
   (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message });
 }
+export function pushGroupReaction(conversationId: string, data: any) {
+  (global as any)._io?.to(`group:${conversationId}`).emit("group:reaction", data);
+}
 export function pushChannelReaction(channelId: string, data: any) { (global as any)._io?.to(`channel:${channelId}`).emit("channel:reaction", data); }
 
 export function pushNoteUpdate(authorId: string, note: any | null) {

@@ -12,6 +12,7 @@ import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import AttachmentGrid from "@/components/AttachmentGrid";
+import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
 import GroupSettingsModal from "@/components/GroupSettingsModal";
@@ -89,9 +90,25 @@ export default function GroupChatPage() {
       mutate((prev: any[] = []) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]), { revalidate: false });
       if (message?.senderId !== meId) markRead();
     };
+    const onReaction = () => mutate();
     s.on("group:new", onNew);
-    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); };
+    s.on("group:reaction", onReaction);
+    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); };
   }, [groupId, mutate, markRead, meId]);
+
+  // グループDMのリアクション（1:1 DM と同じトグルAPI）。
+  const react = async (messageId: string, emoji: string) => {
+    const res = await fetch(`/api/groups/${groupId}/reaction`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messageId, emoji }),
+    });
+    if (res.ok) mutate();
+    else {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
+    }
+  };
 
   // 末尾へのスクロールは「メッセージが増えた時」だけ、かつ読んでいる位置が末尾付近の時だけ行う。
   // (以前は編集・削除・再取得のたびに最下部へ飛び、過去ログを読んでいる途中で引き戻されていた)
@@ -232,6 +249,7 @@ export default function GroupChatPage() {
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
                           </div>
+                          <ReactionBar reactions={aggregateReactions(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} />
                         </>
                       )}
                     </div>
