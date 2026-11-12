@@ -89,7 +89,7 @@ export default function GamePanel({
   const gameRef = useRef<any | null>(null);
   gameRef.current = game;
 
-  const fetchState = useCallback(async (id: string) => {
+  const fetchState = useCallback(async (id: string, quiet = false) => {
     try {
       const res = await fetch(`/api/games/${id}`);
       const data = await res.json().catch(() => ({}));
@@ -101,7 +101,7 @@ export default function GamePanel({
       }
       return data.game;
     } catch (e) {
-      setError(e instanceof Error ? e.message : "ゲームの取得に失敗しました");
+      if (!quiet) setError(e instanceof Error ? e.message : "ゲームの取得に失敗しました");
       return null;
     }
   }, []);
@@ -125,6 +125,16 @@ export default function GamePanel({
     };
   }, []);
 
+  // ソケットが切れている間は REST で 5 秒おきに取り直す。切断中は
+  // game:state が届かずロビーが古いままになる (参加者が増えても見えない)
+  // ため。復帰したら止める。失敗時は静かに無視する。
+  useEffect(() => {
+    if (!gameId || connected) return;
+    const t = setInterval(() => { void fetchState(gameId, true); }, 5000);
+    void fetchState(gameId, true);
+    return () => clearInterval(t);
+  }, [gameId, connected, fetchState]);
+
   // ソケット購読: state / 課題 / 発表 / 終了。
   useEffect(() => {
     if (!gameId) return;
@@ -147,7 +157,7 @@ export default function GamePanel({
       setRevealOpen(true);
     };
     const onEnded = (payload: any) => {
-      if (payload?.gameId === gameId) return;
+      if (payload?.gameId !== gameId) return;
       setRevealOpen(false);
       fetchState(gameId);
     };
@@ -386,9 +396,18 @@ export default function GamePanel({
               </span>
             )}
             {game && !connected && (
-              <span className="px-3 py-1.5 rounded-full font-black text-xs bg-amber-400 text-amber-900 shrink-0">
-                再接続中…
-              </span>
+              <>
+                <span className="px-3 py-1.5 rounded-full font-black text-xs bg-amber-400 text-amber-900 shrink-0">
+                  再接続中…
+                </span>
+                <button
+                  onClick={() => { const s = getSocket(); try { s.disconnect(); } catch { /* 再接続の邪魔をしない */ } s.connect(); }}
+                  className="px-3 py-1.5 rounded-full font-black text-xs bg-white text-gray-800 hover:bg-gray-100 shrink-0"
+                  title="ソケットを切断して繋ぎ直す"
+                >
+                  再接続する
+                </button>
+              </>
             )}
             <button onClick={onClose} className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="閉じる" aria-label="閉じる">
               <X size={20} />

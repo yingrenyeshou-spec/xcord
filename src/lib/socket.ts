@@ -7,12 +7,11 @@ export function getSocket(): Socket {
   if (!socket) {
     const url = process.env.NEXT_PUBLIC_SOCKET_URL || "";
     socket = io(url || undefined, {
-      // ゲームは1手ごとに往復するため、WebSocketを先に使う (polling優先だと
-      // 1メッセージごとにHTTP往復が入り、無料プランの遅いサーバーでは体感で
-      // 秒単位の遅れになる)。WebSocketがブロックされる回線では、接続が
-      // 失敗すれば自動で polling にフォールバックする。timeout を短めにし、
-      // 握手が宙ぶらりんのまま固まらないようにする。
-      transports: ["websocket", "polling"],
+      // websocket 優先は一部の回線で初回接続がそのまま失敗し、polling への
+      // フォールバックが働かず「再接続中…」のまま固まることがあったため、
+      // 互換性の高い polling 優先に戻す。接続後に engine.io が自動で
+      // websocket へアップグレードするため、定常時の速さは変わらない。
+      transports: ["polling", "websocket"],
       autoConnect: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
