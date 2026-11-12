@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
-import { isRateLimited } from "@/lib/rateLimit";
+import { isPostRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification, pushPost } from "@/lib/realtimeNotify";
 import {
@@ -574,8 +574,10 @@ export async function POST(req: Request) {
   }
 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  if (isRateLimited(`post:user:${session.user.id}`, 10, 30_000) || isRateLimited(`post:ip:${ip}`, 30, 30_000)) {
-    return NextResponse.json({ error: "投稿の間隔が短すぎます。少し時間をおいてお試しください" }, { status: 429 });
+  // 連投は2段構えで許可する: 1分に15件までのバースト + 1時間に100件まで。
+  // どちらかを超えた場合のみ 429 (旧ルールは 10 件/30 秒でスレッド投稿が詰まった)。
+  if (isPostRateLimited(session.user.id, ip)) {
+    return NextResponse.json({ error: `短時間に投稿しすぎです。1分に${POST_RATE_LIMITS.burst.limit}件まで、1時間に${POST_RATE_LIMITS.sustained.limit}件まで投稿できます。少し時間をおいてお試しください` }, { status: 429 });
   }
 
   const parsed = postCreateSchema.safeParse(await req.json().catch(() => null));

@@ -80,13 +80,19 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   // P2-4: 並び替え (↑↓ボタンで隣と入れ替え)。ドラッグ&ドロップではなく
   // ボタン方式にした: レールは 56px 幅でドラッグ操作が誤爆しやすく、
   // タッチ環境での実装リスクが高いため。挙動は PATCH /api/servers/order と同じ。
+  // 入れ替えは同じフォルダ内でのみ行う (レールはフォルダごとに表示されるため、
+  // 別フォルダのサーバーと交換しても表示が変わらず「効かない」ように見える)。
   const moveServer = async (serverId: string, dir: -1 | 1) => {
-    const ids = orderedServers.map((s: any) => s.id);
-    const i = ids.indexOf(serverId);
+    const group = sections.find((sec) => sec.items.some((s: any) => s.id === serverId));
+    if (!group) return;
+    const groupIds = group.items.map((s: any) => s.id);
+    const i = groupIds.indexOf(serverId);
     const j = i + dir;
-    if (i < 0 || j < 0 || j >= ids.length) return;
-    const next = [...ids];
-    [next[i], next[j]] = [next[j], next[i]];
+    if (i < 0 || j < 0 || j >= groupIds.length) return;
+    const next = orderedServers.map((s: any) => s.id);
+    const a = next.indexOf(serverId);
+    const b = next.indexOf(groupIds[j]);
+    [next[a], next[b]] = [next[b], next[a]];
     setOrderError(null);
     await mutate(next.map((id) => orderedServers.find((s: any) => s.id === id)), false);
     const res = await fetch("/api/servers/order", {
@@ -109,6 +115,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
     });
     if (!res.ok) setOrderError("フォルダの変更に失敗しました");
     await mutate();
+    await mutateFolders();
   };
 
   const createFolder = async () => {
@@ -209,29 +216,36 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
             <button onClick={() => setShowOrder(false)} className="text-muted hover:text-primary p-1" aria-label="閉じる"><X size={18} /></button>
           </div>
           {orderError && <div className="text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 mb-3">{orderError}</div>}
-          <p className="text-xs text-muted mb-3">↑↓ボタンで順番を変えられます。フォルダを選ぶと、そのフォルダにまとめて表示されます。</p>
-          <div className="space-y-2">
-            {orderedServers.map((s: any, i: number) => (
-              <div key={s.id} className="flex items-center gap-2 bg-tertiary rounded-xl px-2 py-1.5">
-                <span className="w-8 h-8 rounded-lg accent-bg text-white flex items-center justify-center text-xs font-bold shrink-0 overflow-hidden">
-                  {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
-                </span>
-                <span className="flex-1 min-w-0 text-sm font-medium truncate" title={s.name}>{s.name}</span>
-                <select
-                  className="input !py-1 !px-2 text-xs w-[92px] shrink-0"
-                  value={s.folderId || ""}
-                  onChange={(e) => assignFolder(s.id, e.target.value || null)}
-                  aria-label={`${s.name} のフォルダ`}
-                >
-                  <option value="">未分類</option>
-                  {folderList.map((f: any) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
+          <p className="text-xs text-muted mb-3">↑↓ボタンで、同じフォルダ内での順番を変えられます。フォルダを選ぶと、そのフォルダにまとめて表示されます。</p>
+          <div className="space-y-3">
+            {sections.map((sec) => (
+              <div key={sec.folderId ?? "none"}>
+                <div className="text-xs font-bold text-muted px-1 pb-1.5">{sec.label ?? "未分類"}</div>
+                <div className="space-y-2">
+                  {sec.items.map((s: any, i: number) => (
+                    <div key={s.id} className="flex items-center gap-2 bg-tertiary rounded-xl px-2 py-1.5">
+                      <span className="w-8 h-8 rounded-lg accent-bg text-white flex items-center justify-center text-xs font-bold shrink-0 overflow-hidden">
+                        {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+                      </span>
+                      <span className="flex-1 min-w-0 text-sm font-medium truncate" title={s.name}>{s.name}</span>
+                      <select
+                        className="input !py-1 !px-2 text-xs w-[92px] shrink-0"
+                        value={s.folderId || ""}
+                        onChange={(e) => assignFolder(s.id, e.target.value || null)}
+                        aria-label={`${s.name} のフォルダ`}
+                      >
+                        <option value="">未分類</option>
+                        {folderList.map((f: any) => (
+                          <option key={f.id} value={f.id}>{f.name}</option>
+                        ))}
+                      </select>
+                      <span className="flex flex-col shrink-0">
+                        <button onClick={() => moveServer(s.id, -1)} disabled={i === 0} className="text-muted hover:text-primary disabled:opacity-30 p-0.5" title="上に移動" aria-label="上に移動"><ArrowUp size={15} /></button>
+                        <button onClick={() => moveServer(s.id, 1)} disabled={i === sec.items.length - 1} className="text-muted hover:text-primary disabled:opacity-30 p-0.5" title="下に移動" aria-label="下に移動"><ArrowDown size={15} /></button>
+                      </span>
+                    </div>
                   ))}
-                </select>
-                <span className="flex flex-col shrink-0">
-                  <button onClick={() => moveServer(s.id, -1)} disabled={i === 0} className="text-muted hover:text-primary disabled:opacity-30 p-0.5" title="上に移動" aria-label="上に移動"><ArrowUp size={15} /></button>
-                  <button onClick={() => moveServer(s.id, 1)} disabled={i === orderedServers.length - 1} className="text-muted hover:text-primary disabled:opacity-30 p-0.5" title="下に移動" aria-label="下に移動"><ArrowDown size={15} /></button>
-                </span>
+                </div>
               </div>
             ))}
             {orderedServers.length === 0 && <div className="text-sm text-muted">参加中のサーバーがありません。</div>}

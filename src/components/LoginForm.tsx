@@ -6,7 +6,7 @@ import Link from "next/link";
 import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount, ensureDeviceId } from "@/lib/savedAccounts";
 import { LogoMark } from "@/components/Logo";
 
-export default function LoginForm() {
+export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -87,7 +87,14 @@ export default function LoginForm() {
             <LogoMark size={72} rounded="rounded-[20px]" />
           </div>
           <h1 className="text-[28px] font-black text-primary tracking-tight">Xcord へようこそ</h1>
-          <p className="text-muted text-sm mt-2">アカウントにログインしてください</p>
+          <p className="text-muted text-sm mt-2">
+            {isAddMode ? "別のアカウントでログインします。今のアカウントは保存されたまま残ります。" : "アカウントにログインしてください"}
+          </p>
+          {isAddMode && (
+            <p className="text-sm mt-3">
+              <Link href="/home" className="accent hover:underline">← キャンセルしてホームに戻る</Link>
+            </p>
+          )}
         </div>
 
         {recoveryCandidate && (

@@ -1,12 +1,11 @@
 "use client";
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { useSession, signOut } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, LogOut, Compass, User, Hash, Bookmark, Keyboard, Plus, Sparkles, Feather } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, Keyboard } from "lucide-react";
 import useSWR from "swr";
-import Avatar from "./Avatar";
-import UserBadge from "./UserBadge";
+import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
 import { cacheCurrentSessionToken } from "@/lib/savedAccounts";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
@@ -109,35 +108,8 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
           )}
         </nav>
 
-        {/* アカウントパネル */}
-        <div className={`sidebar-account border-t border-app p-3 flex items-center gap-2.5 ${isX ? "mx-0" : "mx-2 mb-2 rounded-2xl"}`}>
-          <Avatar src={me?.avatarUrl || session?.user?.image} name={me?.displayName || session?.user?.name} size={38} className="shrink-0" />
-          <div className={`flex-1 text-sm truncate min-w-0 ${isX ? "hidden xl:block" : ""}`}>
-            <div className="font-bold text-primary truncate inline-flex items-center gap-1">
-              {me?.displayName || session?.user?.name}
-              <UserBadge isVerified={me?.isVerified ?? (session?.user as any)?.isVerified} isAdmin={session?.user?.isAdmin} size={14} />
-            </div>
-            <div className="text-muted text-xs truncate">@{me?.username || session?.user?.name}</div>
-          </div>
-          <div className={`flex items-center gap-1 ${isX ? "hidden xl:flex" : ""}`}>
-            <button
-              onClick={() => window.dispatchEvent(new CustomEvent("app:shortcuts-open"))}
-              className="text-muted hover:text-primary p-1.5 rounded-lg hover:bg-tertiary transition-colors"
-              title="ショートカット一覧"
-              aria-label="ショートカット一覧"
-            >
-              <Keyboard size={17} />
-            </button>
-            <button
-              onClick={() => signOut({ callbackUrl: "/login" })}
-              className="text-muted hover:text-red-400 p-1.5 rounded-lg hover:bg-red-500/10 transition-colors"
-              title="ログアウト"
-              aria-label="ログアウト"
-            >
-              <LogOut size={17} />
-            </button>
-          </div>
-        </div>
+        {/* アカウントパネル (X風: 押すと切り替えメニューが開く) */}
+        <AccountSwitcher me={me} session={session} compact={isX} />
       </aside>
 
       <MobileNav

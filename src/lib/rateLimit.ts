@@ -29,3 +29,23 @@ export function isRateLimited(key: string, limit: number, windowMs: number): boo
   buckets.set(key, timestamps);
   return false;
 }
+
+// 投稿の連投ルール (2段構え)。旧ルールは「ユーザー 10 件/30 秒」で、
+// スレッドを一気に投稿すると 11 件目で弾かれてしまっていた。
+// バースト: 短時間にまとめて投稿できる (スレッドの一気投稿を想定)。
+// 持続: 長い時間での総数を抑えてスパムの大量投稿は防ぐ。
+// IP 枠は共有 IP での乱用防止用に別途設ける。
+export const POST_RATE_LIMITS = {
+  burst: { limit: 15, windowMs: 60_000 },
+  sustained: { limit: 100, windowMs: 60 * 60_000 },
+  ipBurst: { limit: 60, windowMs: 60_000 },
+} as const;
+
+/** 投稿のレート制限に引っかかる場合 true。返信・引用も同じ POST 経路のため対象。 */
+export function isPostRateLimited(userId: string, ip: string): boolean {
+  return (
+    isRateLimited(`post:user:burst:${userId}`, POST_RATE_LIMITS.burst.limit, POST_RATE_LIMITS.burst.windowMs) ||
+    isRateLimited(`post:user:sustained:${userId}`, POST_RATE_LIMITS.sustained.limit, POST_RATE_LIMITS.sustained.windowMs) ||
+    isRateLimited(`post:ip:burst:${ip}`, POST_RATE_LIMITS.ipBurst.limit, POST_RATE_LIMITS.ipBurst.windowMs)
+  );
+}

@@ -6,9 +6,12 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 
 // P2-4: サーバーレールの並び替え。
 // PATCH { order: string[] } — 参加中のサーバー id を希望の順番で渡す。
-// 渡された順に ServerMember.position を 0, 1, 2, ... と振り直す。
-// リストに無い参加中サーバーは後ろに詰める (position は既存値のまま残さず、
-// 末尾に連続番号を振る)。他人の membership は触れない。
+// position はフォルダごとの番号 (未分類も1グループ) で、渡された順に
+// 各フォルダ内で 0, 1, 2, ... と振り直す。全体通し番号にしないこと:
+// レールはフォルダごとに表示するため、全体通しだとフォルダをまたいだ
+// 入れ替えが表示に反映されず「↑↓が効かない」ように見える。
+// リストに無い参加中サーバーは各フォルダの末尾に詰める。
+// 他人の membership は触れない。
 export async function PATCH(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -28,20 +31,25 @@ export async function PATCH(req: Request) {
   }
   const memberships = await prisma.serverMember.findMany({
     where: { userId: meId },
-    select: { serverId: true },
+    orderBy: [{ position: "asc" }, { joinedAt: "asc" }],
+    select: { serverId: true, folderId: true },
   });
-  const myServerIds = new Set(memberships.map((m) => m.serverId));
-  const deduped = Array.from(new Set(order)).filter((id) => myServerIds.has(id));
+  const folderById = new Map(memberships.map((m) => [m.serverId, m.folderId as string | null]));
+  const deduped = Array.from(new Set(order)).filter((id) => folderById.has(id));
   const rest = memberships.map((m) => m.serverId).filter((id) => !deduped.includes(id));
   const finalOrder = [...deduped, ...rest];
   try {
+    const counters = new Map<string | null, number>();
     await prisma.$transaction(
-      finalOrder.map((serverId, i) =>
-        prisma.serverMember.update({
+      finalOrder.map((serverId) => {
+        const folderId = folderById.get(serverId) ?? null;
+        const pos = counters.get(folderId) ?? 0;
+        counters.set(folderId, pos + 1);
+        return prisma.serverMember.update({
           where: { userId_serverId: { userId: meId, serverId } },
-          data: { position: i },
-        })
-      )
+          data: { position: pos },
+        });
+      })
     );
   } catch (err) {
     return prismaErrorResponse(err, "PATCH /api/servers/order");

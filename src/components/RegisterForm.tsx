@@ -6,11 +6,11 @@ import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, Instagram, UserRound } from "lucide-react";
 import { LogoMark } from "@/components/Logo";
 import { compressImage } from "@/lib/upload";
-import { ensureDeviceId } from "@/lib/savedAccounts";
+import { cacheCurrentSessionToken, ensureDeviceId } from "@/lib/savedAccounts";
 
 const steps = ["アカウント", "プロフィール", "SNS", "完了"];
 
-export default function RegisterForm() {
+export default function RegisterForm({ isAddMode = false }: { isAddMode?: boolean }) {
   const [step, setStep] = useState(0);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -72,6 +72,10 @@ export default function RegisterForm() {
       const login = await signIn("credentials", { username: username.trim(), password, redirect: false });
       if (login?.error) { setError("登録は完了しましたが、自動ログインに失敗しました。ログイン画面から入り直してください"); setLoading(false); return; }
 
+      // 作ったばかりのアカウントもこの端末に保存しておく (元の
+      // アカウントへワンタップで戻れるようにするため)。
+      await cacheCurrentSessionToken({ username: username.trim(), displayName: displayName.trim() || undefined });
+
       if (avatarFile) {
         try {
           const avatarUrl = await compressImage(avatarFile, 1024, 0.92, "avatars");
@@ -95,7 +99,14 @@ export default function RegisterForm() {
         <div className="text-center mb-7">
           <div className="mb-5 flex justify-center"><LogoMark size={72} rounded="rounded-[20px]" /></div>
           <h1 className="text-[28px] font-black text-primary tracking-tight">Xcord をはじめよう</h1>
-          <p className="text-muted mt-2">最初にプロフィールを整えて、すぐ使える状態にします</p>
+          <p className="text-muted mt-2">
+            {isAddMode ? "新しいアカウントを作ります。今のアカウントは保存されたまま残ります。" : "最初にプロフィールを整えて、すぐ使える状態にします"}
+          </p>
+          {isAddMode && (
+            <p className="text-sm mt-3">
+              <Link href="/home" className="accent hover:underline">← キャンセルしてホームに戻る</Link>
+            </p>
+          )}
         </div>
 
         <div className="mb-5 grid grid-cols-4 gap-1.5">

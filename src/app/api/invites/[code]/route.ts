@@ -11,6 +11,7 @@ import { prisma } from "@/lib/prisma";
 import { sendWelcomeMessage } from "@/lib/welcomeMessage";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { nextServerPosition } from "@/lib/serverPosition";
 
 type ResolvedInvite = {
   serverId: string;
@@ -135,8 +136,10 @@ export async function POST(_: Request, context: { params: Promise<{ code: string
         data: { uses: { increment: 1 } },
       });
     }
+    // 新規参加は未分類の末尾に追加する (既定値 0 だと並び替え済みの
+    // レールで先頭に割り込んでしまう)。
     const created = await prisma.serverMember.create({
-      data: { userId: session.user.id, serverId: server.id, role: "member" },
+      data: { userId: session.user.id, serverId: server.id, role: "member", position: await nextServerPosition(session.user.id, null) },
     });
     await sendWelcomeMessage(server.id, session.user.id);
     // 既存メンバーの一覧と、参加者本人のサーバーレールにリアルタイム反映する

@@ -16,9 +16,9 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const PAGE_SIZE = 50;
 
 export default function HomePage() {
-  // P2-1: ホーム (純粋な時系列・既定) / おすすめ (重み付きランキング・オプトイン) /
-  // フォロー中 (時系列)。おすすめは初回 50 件のみで追加読み込みなし。
-  const [scope, setScope] = useState<"all" | "recommended" | "following">("all");
+  // ホーム (時系列・全投稿) タブは廃止。「おすすめ」(重み付きランキング) /
+  // 「フォロー中」 (時系列) の2タブだけ。既定はおすすめ。
+  const [scope, setScope] = useState<"recommended" | "following">("recommended");
   const [posts, setPosts] = useState<any[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
@@ -50,6 +50,11 @@ export default function HomePage() {
   
   const prependPost = useCallback((post: any) => {
     if (!post?.id || post.parentId) return;
+    // 自分の投稿は「新しい投稿」バッジ付きで先頭へ (投稿直後の即時反映用)。
+    if (post.author?.id === session?.user?.id) {
+      setLivePostId(post.id);
+      window.setTimeout(() => setLivePostId((id) => (id === post.id ? null : id)), 5200);
+    }
     setPosts((prev) => {
       // 初回読込中はAPIの正規レスポンスを優先し、完了済みの一覧だけを即時更新する。
       if (!prev) return prev;
@@ -57,7 +62,7 @@ export default function HomePage() {
       const withoutDuplicate = prev.filter((item: any) => (item.repostId ? `rp-${item.repostId}` : item.id) !== postKey);
       return [post, ...withoutDuplicate];
     });
-  }, []);
+  }, [session?.user?.id]);
   // P2-1: 「興味なし」を送り、表示からも即座に外す (解除は /api/feed/hide の
   // DELETE 経由で後から可能だが、ホーム画面に解除 UI は置かない)。
   const handleNotInterested = useCallback(async (kind: "post" | "author", post: any) => {
@@ -112,42 +117,32 @@ export default function HomePage() {
 
   useEffect(() => {
     const s = getSocket();
-    const onNew = (post: any) => {
-      // フォロー中・おすすめタブはサーバー側の条件で再判定する。
-      // ホーム (時系列) タブでは受信した整形済み投稿を先頭へ即時挿入する。
-      if (scope !== "all") {
-        loadFirstPage();
-        return;
-      }
-      prependPost(post);
-      setLivePostId(post.id);
-      window.setTimeout(() => setLivePostId((id) => (id === post.id ? null : id)), 5200);
+    const onNew = (_post: any) => {
+      // どちらのタブもサーバー側の条件で再判定するため、新着が来たら
+      // 先頭ページを読み直す (おすすめ・フォロー中とも即時反映)。
+      loadFirstPage();
     };
     s.on("post:new", onNew);
     return () => {
       s.off("post:new", onNew);
     };
-  }, [scope, loadFirstPage, prependPost]);
+  }, [scope, loadFirstPage]);
 
   return (
     <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
       <div ref={scrollRef} className="timeline-shell flex-1 overflow-y-auto min-w-0">
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">
-          <div className="px-4 pt-3.5 pb-1 flex items-center justify-between">
-            <span className="font-black text-xl tracking-tight">ホーム</span>
+          <div className="flex relative">
+            <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
+            <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
             <Link
               href="/studio"
-              className="md:hidden text-muted hover:text-[var(--accent)] transition-colors press-scale"
+              className="md:hidden absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-[var(--accent)] transition-colors press-scale"
               aria-label="Xcord AI Studio"
               title="Xcord AI Studio"
             >
               <Sparkles size={22} />
             </Link>
-          </div>
-          <div className="flex relative">
-            <TabBtn active={scope === "all"} onClick={() => setScope("all")}>ホーム</TabBtn>
-            <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
-            <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
           </div>
         </header>
 

@@ -6,6 +6,7 @@ import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
 import { canViewChannel } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { nextServerPosition } from "@/lib/serverPosition";
 
 // 参加中のサーバー一覧
 export async function GET() {
@@ -53,6 +54,9 @@ export async function POST(req: Request) {
   if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
 
   const inviteCode = await generateAvailableInviteCode();
+  // 作成したサーバーは未分類の末尾に追加する (既定値 0 だと
+  // 並び替え済みのレールで先頭に割り込んでしまう)。
+  const position = await nextServerPosition(session.user.id, null);
   const server = await prisma.server.create({
     data: {
       name,
@@ -61,7 +65,7 @@ export async function POST(req: Request) {
       isPublic: body.isPublic !== false,
       inviteCode,
       ownerId: session.user.id,
-      members: { create: { userId: session.user.id, role: "owner" } },
+      members: { create: { userId: session.user.id, role: "owner", position } },
       channels: {
         create: [
           { name: "テキストチャット", type: "text" },
