@@ -1,6 +1,7 @@
 "use client";
 
 import { CornerUpLeft, Paperclip, X } from "lucide-react";
+import Avatar from "@/components/Avatar";
 
 function getAuthor(message: any) {
   return message?.sender || message?.user || null;
@@ -17,18 +18,18 @@ function getPreview(message: any) {
 export function ReplyReference({ message, mine = false, className = "", onClick }: { message: any; mine?: boolean; className?: string; onClick?: () => void }) {
   if (!message) return null;
   const author = getAuthor(message);
+  // Discord風の1行表示：エルボー線 + 16pxアバター + 名前 + 本文（2行カードだったものを変更）。
   return (
     <button
       type="button"
       onClick={(e) => { e.stopPropagation(); onClick?.(); }}
-      className={`mb-1.5 w-full text-left rounded-xl border-l-2 px-2 py-1 text-xs transition-colors ${onClick ? "cursor-pointer hover:bg-tertiary" : "cursor-default"} ${mine ? "border-white/50 bg-white/10 text-white/90" : "border-[var(--accent)] bg-tertiary/60 text-muted"} ${className}`}
+      className={`reply-ref mb-0.5 flex w-full min-w-0 items-center gap-1.5 text-left text-xs ${onClick ? "cursor-pointer hover:opacity-80" : "cursor-default"} ${mine ? "text-white/80" : "text-muted"} ${className}`}
       aria-label={onClick ? "返信元のメッセージへ移動" : undefined}
     >
-      <div className={`flex items-center gap-1 font-medium ${mine ? "text-white" : "text-primary"}`}>
-        <CornerUpLeft size={12} />
-        <span className="truncate">{author?.displayName || author?.username || "返信先"}</span>
-      </div>
-      <div className={`truncate ${mine ? "text-white/80" : "text-muted"}`}>{getPreview(message)}</div>
+      <span className="reply-ref-elbow" aria-hidden />
+      <Avatar src={author?.avatarUrl} name={author?.displayName || author?.username} size={16} />
+      <span className={`shrink-0 font-medium ${mine ? "text-white" : "text-primary"}`}>{author?.displayName || author?.username || "返信先"}</span>
+      <span className="truncate">{getPreview(message)}</span>
     </button>
   );
 }

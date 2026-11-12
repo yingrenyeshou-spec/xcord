@@ -473,6 +473,12 @@ app.prepare().then(() => {
     if (stamps.length >= limit) { gameRateBuckets.set(key, stamps); return true; }
     stamps.push(now);
     gameRateBuckets.set(key, stamps);
+    // キーが無限に増えないよう、1000件を超えたら期限切れのキーを掃除する。
+    if (gameRateBuckets.size > 1000) {
+      for (const [k, v] of gameRateBuckets) {
+        if (!v.length || now - v[v.length - 1] >= windowMs) gameRateBuckets.delete(k);
+      }
+    }
     return false;
   }
   function gameStepKind(stepIndex) {
@@ -655,10 +661,13 @@ app.prepare().then(() => {
     if (await allSubmitted(game)) await advanceGameStep(gameId);
   }
   async function finishGame(gameId) {
+    // 二重実行ガード：reveal → finished への遷移を条件付き更新で1回だけ通す。
+    // game:next の並行呼び出しで「終わりました」メッセージが重複するのを防ぐ。
+    const updated = await prisma.game.updateMany({ where: { id: gameId, status: "reveal" }, data: { status: "finished", stepEndsAt: null } });
+    if (updated.count === 0) return;
     clearGameTimer(gameId);
     gameRevealIndex.delete(gameId);
     gameSpectators.delete(gameId); // P2-7: 終了したら観戦登録も消す
-    await prisma.game.update({ where: { id: gameId }, data: { status: "finished", stepEndsAt: null } }).catch(() => null);
     const fresh = await loadGameFull(gameId);
     if (fresh) {
       emitGameState(fresh);
@@ -884,8 +893,14 @@ app.prepare().then(() => {
         // 担当ステップはスキップ扱い (GameStep 無しで次へ進む)。
         const after = await transferGameHost(game);
         if (after) {
-          if (GAME_ACTIVE.has(after.status)) await maybeAdvanceGame(gameId);
-          else emitGameState(after);
+          if (GAME_ACTIVE.has(after.status)) {
+            await maybeAdvanceGame(gameId);
+            // ホスト交代だけでも画面に反映する（maybeAdvanceGame が
+            // 何も進めなかった場合、ここで送らないと王冠・進行権が
+            // 次の提出/タイマーまで古いままになる）。
+            const latest = await loadGameFull(gameId);
+            if (latest) emitGameState(latest);
+          } else emitGameState(after);
         }
         reply({ ok: true, gameId });
       } catch (e) {
@@ -920,8 +935,14 @@ app.prepare().then(() => {
         io.to(`user:${targetId}`).emit("game:kicked", { gameId });
         const after = await transferGameHost(game);
         if (after) {
-          if (GAME_ACTIVE.has(after.status)) await maybeAdvanceGame(gameId);
-          else emitGameState(after);
+          if (GAME_ACTIVE.has(after.status)) {
+            await maybeAdvanceGame(gameId);
+            // ホスト交代だけでも画面に反映する（maybeAdvanceGame が
+            // 何も進めなかった場合、ここで送らないと王冠・進行権が
+            // 次の提出/タイマーまで古いままになる）。
+            const latest = await loadGameFull(gameId);
+            if (latest) emitGameState(latest);
+          } else emitGameState(after);
         }
         reply({ ok: true, gameId });
       } catch (e) {
@@ -943,11 +964,17 @@ app.prepare().then(() => {
         const order = gameOrderOf(game).filter((p) => !p.leftAt);
         if (order.length < 2) return reply({ ok: false, error: "need-players" });
         // チェーンは開始時の人数分。position = 開始時のプレイヤー順序。
-        await prisma.gameChain.createMany({
-          data: order.map((p, i) => ({ gameId, originUserId: p.userId, position: i })),
-        });
+        // createMany と status 更新は1トランザクションにまとめる（途中で止まると
+        // チェーンだけ残った開始不能なゲームになる）。再試行で unique に当たらない
+        // よう skipDuplicates も付ける。
         const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
-        await prisma.game.update({ where: { id: gameId }, data: { status: "prompt", currentStep: 0, stepEndsAt } });
+        await prisma.$transaction([
+          prisma.gameChain.createMany({
+            data: order.map((p, i) => ({ gameId, originUserId: p.userId, position: i })),
+            skipDuplicates: true,
+          }),
+          prisma.game.update({ where: { id: gameId }, data: { status: "prompt", currentStep: 0, stepEndsAt } }),
+        ]);
         const fresh = await loadGameFull(gameId);
         if (!fresh) return reply({ ok: false, error: "failed" });
         emitGameState(fresh);
@@ -977,13 +1004,13 @@ app.prepare().then(() => {
         if (assignment.kind !== expectedKind) return reply({ ok: false, error: "wrong-step" });
         const existing = await prisma.gameStep.findFirst({ where: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } });
         if (existing && existing.authorId !== userId) return reply({ ok: false, error: "already-submitted" });
-        if (existing) {
-          await prisma.gameStep.update({ where: { id: existing.id }, data: { text } });
-        } else {
-          await prisma.gameStep.create({
-            data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex), authorId: userId, text },
-          });
-        }
+        // 並行する2つの提出で片方の create が unique 違反 (P2002) になり
+        // 「失敗しました」と誤表示されるのを防ぐため upsert にする。
+        await prisma.gameStep.upsert({
+          where: { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } },
+          update: { text },
+          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex), authorId: userId, text },
+        });
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
         reply({ ok: true, gameId, submitted: true });
@@ -1021,13 +1048,13 @@ app.prepare().then(() => {
         if (assignment.kind !== "drawing") return reply({ ok: false, error: "wrong-step" });
         const existing = await prisma.gameStep.findFirst({ where: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } });
         if (existing && existing.authorId !== userId) return reply({ ok: false, error: "already-submitted" });
-        if (existing) {
-          await prisma.gameStep.update({ where: { id: existing.id }, data: { imageUrl } });
-        } else {
-          await prisma.gameStep.create({
-            data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl },
-          });
-        }
+        // 並行する2つの提出で片方の create が unique 違反 (P2002) になり
+        // 「失敗しました」と誤表示されるのを防ぐため upsert にする。
+        await prisma.gameStep.upsert({
+          where: { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } },
+          update: { imageUrl },
+          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl },
+        });
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
         reply({ ok: true, gameId, submitted: true });

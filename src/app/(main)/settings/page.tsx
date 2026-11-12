@@ -611,6 +611,7 @@ export default function SettingsPage() {
           <div>
             <p className="text-sm text-muted">ブロック・ミュートしているユーザーの一覧を管理できます。</p>
             <Link href="/settings/blocked" className="btn-ghost border border-app inline-block mt-3">ブロック/ミュート一覧を見る</Link>
+            <Link href="/settings/muted" className="btn-ghost border border-app inline-block mt-3 ml-2">ミュート一覧を見る</Link>
           </div>
           <div>
             <div className="font-bold flex items-center gap-1.5">

@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil, VolumeX, Ban } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { formatClockTime, formatCount } from "@/lib/utils";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
@@ -76,6 +76,9 @@ export default function PostCard({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteLoading, setQuoteLoading] = useState(false);
+  // 「…」メニュー用のミュート/ブロック状態。投稿には含まれていないため、
+  // メニューを開いたときにだけ /api/users/[username] から取得する。
+  const [menuRelation, setMenuRelation] = useState<{ isMuted: boolean; isBlocked: boolean } | null>(null);
 
   // 画面の端(下半分/右半分など)でドロップダウンが画面外にはみ出さないよう、
   // ボタンの画面上の位置から開く方向(上下/左右)を判定する
@@ -93,7 +96,7 @@ export default function PostCard({
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
   const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
-  useEffect(() => { setEditOverride(null); }, [post.id]);
+  useEffect(() => { setEditOverride(null); setMenuRelation(null); }, [post.id]);
   const displayContent = editOverride?.content ?? post.content;
   const displayImages = editOverride?.images ?? images;
   const displayVisibility = editOverride?.visibility ?? post.visibility;
@@ -254,6 +257,35 @@ export default function PostCard({
     }
     const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
     if (!res.ok) setBookmarked(wasBookmarked);
+  };
+
+  // プロフィール画面の toggleMute / toggleBlock と同じ API を使う。
+  // メニューの表示は menuRelation が取れるまでは未設定扱い（=「する」表示）。
+  const loadMenuRelation = async () => {
+    if (menuRelation) return;
+    try {
+      const res = await fetch(`/api/users/${post.author.username}`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) setMenuRelation({ isMuted: !!data.isMuted, isBlocked: !!data.isBlocked });
+    } catch {}
+  };
+
+  const toggleMuteAuthor = async () => {
+    const res = await fetch(`/api/users/${post.author.username}/mute`, { method: "POST" });
+    if (res.ok) {
+      setMenuRelation((prev) => ({ isMuted: !(prev?.isMuted ?? false), isBlocked: prev?.isBlocked ?? false }));
+      setShowMoreMenu(false);
+    }
+  };
+
+  const toggleBlockAuthor = async () => {
+    // ブロックは誤タップの影響が大きいので、ブロックするときだけ確認する。
+    if (!menuRelation?.isBlocked && !confirm(`@${post.author.username} をブロックしますか？`)) return;
+    const res = await fetch(`/api/users/${post.author.username}/block`, { method: "POST" });
+    if (res.ok) {
+      setMenuRelation((prev) => ({ isMuted: prev?.isMuted ?? false, isBlocked: !(prev?.isBlocked ?? false) }));
+      setShowMoreMenu(false);
+    }
   };
 
   const del = async () => {
@@ -450,12 +482,14 @@ export default function PostCard({
                   )}
                 </div>
               )}
-              {/* P2-1: 他人の投稿の「…」メニュー。「興味なし」はおすすめから外すだけ
-                  で、ミュート・ブロックとは別 (フォローや DM には影響しない)。 */}
-              {!isMine && onNotInterested && (
+              {/* P2-1: 他人の投稿の「…」メニュー。ミュート/ブロックは
+                  自分の投稿では出さない。「興味なし」はおすすめで渡された
+                  ときだけ出す（興味なしはおすすめから外すだけで、ミュート・
+                  ブロックとは別。フォローや DM には影響しない）。 */}
+              {!isMine && (
                 <div className="relative ml-auto">
                   <button
-                    onClick={(e) => { e.stopPropagation(); const next = !showMoreMenu; if (next) setMoreMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowMoreMenu(next); setShowRepostMenu(false); setShowShareMenu(false); }}
+                    onClick={(e) => { e.stopPropagation(); const next = !showMoreMenu; if (next) { setMoreMenuPlacement(computeMenuPlacement(e.currentTarget)); loadMenuRelation(); } setShowMoreMenu(next); setShowRepostMenu(false); setShowShareMenu(false); }}
                     className="icon-action icon-action-round text-muted hover:text-primary"
                     style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}
                     title="その他"
@@ -464,11 +498,22 @@ export default function PostCard({
                   </button>
                   {showMoreMenu && (
                     <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-64 dropdown-menu z-20`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
-                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); onNotInterested("post", post); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
-                        <EyeOff size={15} /> この投稿に興味なし
+                      {onNotInterested && (
+                        <>
+                          <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); onNotInterested("post", post); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                            <EyeOff size={15} /> この投稿に興味なし
+                          </button>
+                          <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); onNotInterested("author", post); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                            <EyeOff size={15} /> @{post.author?.username} をおすすめに表示しない
+                          </button>
+                          <div className="border-t border-app" />
+                        </>
+                      )}
+                      <button onClick={(e) => { e.stopPropagation(); toggleMuteAuthor(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <VolumeX size={15} /> {menuRelation?.isMuted ? "ミュートを解除" : `@${post.author?.username} をミュート`}
                       </button>
-                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); onNotInterested("author", post); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
-                        <EyeOff size={15} /> @{post.author?.username} をおすすめに表示しない
+                      <button onClick={(e) => { e.stopPropagation(); toggleBlockAuthor(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
+                        <Ban size={15} /> {menuRelation?.isBlocked ? "ブロックを解除" : `@${post.author?.username} をブロック`}
                       </button>
                     </div>
                   )}

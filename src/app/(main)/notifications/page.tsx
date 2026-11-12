@@ -1,5 +1,5 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell } from "lucide-react";
@@ -9,8 +9,53 @@ import UserBadge from "@/components/UserBadge";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
+// タブごとの種別絞り込み（API の ?type= に渡すカンマ区切り）。
+const TYPE_PARAMS: Record<string, string> = {
+  mention: "mention",
+  like: "like,reaction",
+  comment: "comment",
+  follow: "follow,follow_request",
+};
+const TABS = [
+  { id: "all", label: "すべて" },
+  { id: "mention", label: "メンション" },
+  { id: "like", label: "いいね" },
+  { id: "comment", label: "返信" },
+  { id: "follow", label: "フォロー" },
+  { id: "unread", label: "未読のみ" },
+] as const;
+
+// 一覧の行を一意に識別するキー（描画の key と同じ考え方。返信グループは
+// id が無いので type:postId で代用する）。
+const rowKey = (n: any) => n.id || `${n.type}:${n.entityId}`;
+
 export default function NotificationsPage() {
-  const { data, mutate } = useSWR("/api/notifications", fetcher);
+  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("all");
+  const swrKey =
+    tab === "all" || tab === "unread"
+      ? "/api/notifications"
+      : `/api/notifications?type=${TYPE_PARAMS[tab]}`;
+  const { data, mutate } = useSWR(swrKey, fetcher);
+
+  // 「未読のみ」は、開いた瞬間の既読化 PATCH より前に SWR が取得した
+  // 最初の未絞り込み一覧から未読のキーを覚えておき、その場で絞る。
+  // （PATCH 後に ?unread=1 で取り直すと全て既読済みで空になってしまうため、
+  // 未読タブはサーバー絞り込みを使わずローカルで絞り込む。後から届いた
+  // 未読通知も拾えるよう、未読キーは和集合で増やしていく。）
+  const [unreadKeys, setUnreadKeys] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    if (!data || (tab !== "all" && tab !== "unread")) return;
+    const fresh = (data as any[]).filter((n: any) => !n.read).map(rowKey);
+    setUnreadKeys((prev) => {
+      const next = new Set(prev ?? []);
+      fresh.forEach((k) => next.add(k));
+      return next;
+    });
+  }, [data, tab]);
+
+  const list = tab === "unread"
+    ? (data || []).filter((n: any) => unreadKeys?.has(rowKey(n)))
+    : (data || []);
 
   useEffect(() => {
     fetch("/api/notifications", { method: "PATCH" });
@@ -22,6 +67,21 @@ export default function NotificationsPage() {
   return (
     <div className="flex-1 overflow-y-auto">
       <header className="notif-header">通知</header>
+      <div className="flex gap-1.5 px-3 pt-2 pb-2 border-b border-app overflow-x-auto">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={`shrink-0 rounded-full px-3 py-1.5 text-sm transition-colors ${
+              tab === t.id
+                ? "accent-bg text-white font-bold"
+                : "text-muted hover:bg-tertiary"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
       {!data && (
         <div className="p-5 space-y-4">
           {[0, 1, 2, 3].map((i) => (
@@ -35,14 +95,14 @@ export default function NotificationsPage() {
           ))}
         </div>
       )}
-      {data?.length === 0 && (
+      {data && list.length === 0 && (
         <div className="py-16 px-8 text-center animate-fade-in">
           <Bell size={40} className="mx-auto mb-3 text-muted opacity-50" />
-          <div className="font-bold text-lg mb-1">まだ通知はありません</div>
-          <div className="text-sm text-muted">新しいいいねやメンション、チャンネルへのメッセージはここに表示されます。</div>
+          <div className="font-bold text-lg mb-1">{tab === "unread" ? "未読の通知はありません" : "まだ通知はありません"}</div>
+          <div className="text-sm text-muted">{tab === "all" ? "新しいいいねやメンション、チャンネルへのメッセージはここに表示されます。" : "この種類の通知はまだありません。"}</div>
         </div>
       )}
-      {data?.map((n: any, i: number) => {
+      {list.map((n: any, i: number) => {
         const actors = n.actors || [n.actor];
         const primaryActor = n.actor || actors[0];
         const others = actors.length - 1;

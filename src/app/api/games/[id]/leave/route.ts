@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { loadGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+import { ensureChannelMember, loadGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
 
 // ゲームからの離脱。進行中の離脱は server.js の game:leave と同じ扱い:
 // そのプレイヤーのチェーンは残りのプレイヤーで回し続け、担当ステップはスキップされる。
@@ -16,6 +16,10 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const game = await loadGame(params.id);
   if (!game) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });
+  // チャンネルが見られない人には、終了済みゲームの発表内容（アルバム）も返さない。
+  // 同じ games 配下の GET / join は両方このチェックをしており、leave だけ漏れていた。
+  const access = await ensureChannelMember(game.channelId, userId);
+  if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
   const me = game.players?.find((p: any) => p.userId === userId);
   if (!me || me.leftAt) {
     return NextResponse.json({ game: serializeGameForViewer(game, userId) });

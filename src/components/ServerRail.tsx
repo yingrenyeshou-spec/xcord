@@ -163,7 +163,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
         >
           {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
           {mentionCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center font-bold animate-scale-in">
+            <span className="rail-mention-badge animate-scale-in">
               {mentionCount > 99 ? "99+" : mentionCount}
             </span>
           )}
@@ -293,7 +293,7 @@ function RailButton({ href, icon, title, active, badge = 0 }: any) {
           ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
         {icon}
         {badge > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center font-bold animate-scale-in">
+          <span className="rail-mention-badge animate-scale-in">
             {badge > 99 ? "99+" : badge}
           </span>
         )}

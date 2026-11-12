@@ -33,17 +33,29 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const allowedRoleIds: string[] = Array.isArray(body.allowedRoleIds) ? body.allowedRoleIds.filter((x: unknown) => typeof x === "string") : [];
   const allowedMemberIds: string[] = Array.isArray(body.allowedMemberIds) ? body.allowedMemberIds.filter((x: unknown) => typeof x === "string") : [];
 
-  const channel = await prisma.channel.create({
-    data: {
-      name,
-      serverId: params.id,
-      type,
-      categoryId,
-      isPrivate,
-      allowedRoles: isPrivate && allowedRoleIds.length ? { create: allowedRoleIds.map((roleId) => ({ roleId })) } : undefined,
-      allowedMembers: isPrivate && allowedMemberIds.length ? { create: allowedMemberIds.map((serverMemberId) => ({ serverMemberId })) } : undefined,
-    },
-    include: { allowedRoles: true, allowedMembers: true },
+  // 新規チャンネルはカテゴリの末尾へ。position を付けないと @default(0) になり
+  // 先頭に割り込む（サーバーの並びでは同じ問題を修正済み）。
+  // 同時作成で同じ position を採番しないよう、サーバー＋カテゴリ単位の
+  // アドバイザリロックで採番から作成までを1トランザクションで直列化する。
+  const channel = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`channel:${params.id}:${categoryId ?? "root"}`}))`;
+    const maxChannelPos = await tx.channel.aggregate({
+      where: { serverId: params.id, categoryId },
+      _max: { position: true },
+    });
+    return tx.channel.create({
+      data: {
+        name,
+        serverId: params.id,
+        type,
+        categoryId,
+        isPrivate,
+        position: (maxChannelPos._max.position ?? -1) + 1,
+        allowedRoles: isPrivate && allowedRoleIds.length ? { create: allowedRoleIds.map((roleId) => ({ roleId })) } : undefined,
+        allowedMembers: isPrivate && allowedMemberIds.length ? { create: allowedMemberIds.map((serverMemberId) => ({ serverMemberId })) } : undefined,
+      },
+      include: { allowedRoles: true, allowedMembers: true },
+    });
   });
   pushServerEvent(params.id, "server:channel-update", { action: "created", channel });
   return NextResponse.json(channel);

@@ -115,14 +115,19 @@ export async function GET() {
   });
 }
 
-// POST /api/read-states  body: { serverId?, channelId?, postIds?[] }
+// POST /api/read-states  body: { serverId?, channelId?, postIds?[], lastReadAt? }
 // それぞれの最終既読位置を now() に進める → 「新着あり」「赤丸」が消える
+// lastReadAt（ISO 時刻）を付けると、その時刻へ既読位置を巻き戻す
+// （メッセージの右クリックメニュー「未読にする」用）。自分自身の既読位置だけを
+// 動かすため権限上の問題はない。
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
   const body = await req.json().catch(() => ({}));
   const now = new Date();
+  const requestedAt = typeof body.lastReadAt === "string" && !Number.isNaN(Date.parse(body.lastReadAt)) ? new Date(body.lastReadAt) : null;
+  const channelReadAt = requestedAt ?? now;
 
   const ops: any[] = [];
   // サーバーだけが指定された場合は「サーバー全体を既読にする」。配下のチャンネルの既読位置も進める
@@ -154,22 +159,26 @@ export async function POST(req: Request) {
   if (body.channelId) {
     ops.push(prisma.channelReadState.upsert({
       where: { userId_channelId: { userId: me, channelId: body.channelId } },
-      update: { lastReadAt: now },
-      create: { userId: me, channelId: body.channelId, lastReadAt: now },
+      update: { lastReadAt: channelReadAt },
+      create: { userId: me, channelId: body.channelId, lastReadAt: channelReadAt },
     }));
-    // チャンネルを見たとき、そのチャンネル宛の自分宛メンションは既読化
-    ops.push(prisma.mentionReadState.updateMany({
-      where: { userId: me, channelId: body.channelId, read: false },
-      data: { read: true },
-    }));
-    // サーバー既読も一緒に進める
-    const ch = await prisma.channel.findUnique({ where: { id: body.channelId }, select: { serverId: true } });
-    if (ch) {
-      ops.push(prisma.serverReadState.upsert({
-        where: { userId_serverId: { userId: me, serverId: ch.serverId } },
-        update: { lastReadAt: now },
-        create: { userId: me, serverId: ch.serverId, lastReadAt: now },
+    // 既読位置を進める場合だけ、メンション既読化・サーバー既読の前進も行う。
+    // 巻き戻し（未読にする）時はチャンネル既読位置だけを動かす。
+    if (!requestedAt) {
+      // チャンネルを見たとき、そのチャンネル宛の自分宛メンションは既読化
+      ops.push(prisma.mentionReadState.updateMany({
+        where: { userId: me, channelId: body.channelId, read: false },
+        data: { read: true },
       }));
+      // サーバー既読も一緒に進める
+      const ch = await prisma.channel.findUnique({ where: { id: body.channelId }, select: { serverId: true } });
+      if (ch) {
+        ops.push(prisma.serverReadState.upsert({
+          where: { userId_serverId: { userId: me, serverId: ch.serverId } },
+          update: { lastReadAt: now },
+          create: { userId: me, serverId: ch.serverId, lastReadAt: now },
+        }));
+      }
     }
   }
   if (Array.isArray(body.postIds) && body.postIds.length > 0) {

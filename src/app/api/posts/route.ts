@@ -132,6 +132,7 @@ export async function GET(req: Request) {
   const userId = searchParams.get("userId");
   const cursorParam = searchParams.get("cursor");
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  const cursorIdParam = searchParams.get("cursorId");
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
   const [allowedAuthorIds, closeFriendOwnerIds] = await Promise.all([
@@ -535,10 +536,20 @@ export async function GET(req: Request) {
     // P0-9: 2ページ目以降は純粋な時系列（createdAt < cursor）で取る。
     // 従来の「120件取ってJSで管理者アナウンスを先頭に並べ替えて50件に切る」は、
     // 並べ替えがカーソル（createdAt）と矛盾し、ページをまたいで重複・欠落が起きていた。
-    where.createdAt = { lt: cursorDate };
+    // 複合カーソル (createdAt, id): 同一ミリ秒に複数投稿があると
+    // createdAt < cursor だけでは境界の投稿が欠落する。id を第2キーにして
+    // (createdAt, id) のタプルで辿る。orderBy も同じ2キーに揃える。
+    if (cursorIdParam) {
+      where.OR = [
+        { createdAt: { lt: cursorDate } },
+        { createdAt: cursorDate, id: { lt: cursorIdParam } },
+      ];
+    } else {
+      where.createdAt = { lt: cursorDate };
+    }
     posts = await prisma.post.findMany({
       where,
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: PAGE_SIZE,
       include: includeWithMe,
     });

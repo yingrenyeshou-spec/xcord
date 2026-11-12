@@ -1,8 +1,9 @@
 "use client";
+import { useEffect, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import useSWR from "swr";
 import Link from "next/link";
-import { Hash, Volume2, Users, MessageSquare, ArrowRight, Lock } from "lucide-react";
+import { Hash, Volume2, Users, MessageSquare, Lock } from "lucide-react";
 import { usePresence } from "@/hooks/usePresence";
 import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import Avatar from "@/components/Avatar";
@@ -10,14 +11,11 @@ import LoadingScreen from "@/components/LoadingScreen";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
-// P1-8: サーバーTOPは「前回開いていたチャンネル」へ即リダイレクトするだけだったため、
-// サーバーの概要(説明・人数・オンライン数) + チャンネル一覧 + メンバー一覧の
-// ホーム画面にした。チャンネルを「開く」ボタンは従来のリダイレクト先選択
+// サーバーを開いたら前回のテキストチャンネルへ直行する（Discord と同じ動き）。
+// 以前は概要画面を挟んでいたため「サーバーを開いたら変な画面が出る」状態だった。
+// チャンネルが1つも無い場合だけ概要（作成案内）を出す。
+// チャンネルを「開く」先の選択は、従来のリダイレクト先選択
 // (lastChannel → 先頭のテキストチャンネル → 先頭チャンネル) を再利用する。
-// チャンネルが1つも無い場合はリダイレクト先が存在しないため、
-// 自動リダイレクトはせず、チャンネル作成への案内を表示する
-// (従来の「bare redirect」を「フォールバック」として残す意図はここで満たす:
-//  チャンネルがある場合はボタン一発で従来と同じ場所へ遷移できる)。
 export default function ServerHome() {
   const params = useParams();
   const router = useRouter();
@@ -41,18 +39,25 @@ export default function ServerHome() {
     mentionsByChannel.set(m.channelId, (mentionsByChannel.get(m.channelId) || 0) + (m.count || 0));
   }
 
-  const openChannel = () => {
-    if (!channels.length) return;
+  const redirectedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!server || redirectedRef.current === server.id) return;
+    const list = server.channels || [];
+    if (!list.length) return;
+    redirectedRef.current = server.id;
     let target: any = null;
     try {
       const savedId = localStorage.getItem(`lastChannel:${server.id}`);
-      if (savedId) target = channels.find((c: any) => c.id === savedId && c.type !== "voice") || null;
+      if (savedId) target = list.find((c: any) => c.id === savedId && c.type !== "voice") || null;
     } catch {}
-    if (!target) target = channels.find((c: any) => c.type !== "voice") || channels[0];
-    if (target) router.push(`/servers/${server.id}/channels/${target.id}`);
-  };
+    if (!target) target = list.find((c: any) => c.type !== "voice") || list[0];
+    if (target) router.replace(`/servers/${server.id}/channels/${target.id}`);
+  }, [server, router]);
 
   if (!server) return <LoadingScreen />;
+
+  // チャンネルがある場合はリダイレクト直前のため概要は描かない（チラつき防止）。
+  if (channels.length > 0) return <LoadingScreen />;
 
   const membersSorted = [...(server.members || [])].sort(
     (a: any, b: any) => Number(!!onlineMap[b.user?.id]) - Number(!!onlineMap[a.user?.id])
@@ -101,15 +106,9 @@ export default function ServerHome() {
             </div>
           </div>
         </div>
-        {channels.length > 0 ? (
-          <button onClick={openChannel} className="btn w-full mt-4 inline-flex items-center justify-center gap-1.5">
-            チャンネルを開く <ArrowRight size={16} />
-          </button>
-        ) : (
-          <div className="mt-4 text-sm text-muted">
-            まだチャンネルがありません。チャンネル一覧の右クリックメニューから最初のチャンネルを作成してください。
-          </div>
-        )}
+        <div className="mt-4 text-sm text-muted">
+          まだチャンネルがありません。チャンネル一覧の右クリックメニューから最初のチャンネルを作成してください。
+        </div>
       </div>
 
       {/* チャンネル一覧 */}

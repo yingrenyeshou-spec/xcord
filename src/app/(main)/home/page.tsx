@@ -21,12 +21,20 @@ export default function HomePage() {
   const [scope, setScope] = useState<"recommended" | "following">("recommended");
   const [posts, setPosts] = useState<any[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [cursorId, setCursorId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const { data: session } = useSession();
   const [livePostId, setLivePostId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  // 新着ポストのお知らせピル：post:new で来た未表示の投稿の件数。
+  const [newCount, setNewCount] = useState(0);
+  // 表示済み判定用の id 集合（返信・自分の投稿・重複は数えない）。
+  const postIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    postIdsRef.current = new Set((posts || []).map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
+  }, [posts]);
 
   useScrollMemory(scrollRef, `home:${scope}`, !!posts);
 
@@ -41,9 +49,11 @@ export default function HomePage() {
   const loadFirstPage = useCallback(async () => {
     setPosts(null);
     setHasMore(true);
+    setNewCount(0);
     const list = await fetchFirstPage();
     setPosts(list);
     setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
+    setCursorId(list.length > 0 ? list[list.length - 1].id : null);
     setHasMore(list.length >= PAGE_SIZE);
   }, [scope, fetchFirstPage]);
 
@@ -52,10 +62,12 @@ export default function HomePage() {
   const refresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
+    setNewCount(0);
     try {
       const list = await fetchFirstPage();
       setPosts(list);
       setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
+      setCursorId(list.length > 0 ? list[list.length - 1].id : null);
       setHasMore(list.length >= PAGE_SIZE);
     } finally {
       setRefreshing(false);
@@ -119,7 +131,7 @@ export default function HomePage() {
         return;
       }
       if (!cursor) return;
-      const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}`);
+      const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       const list = Array.isArray(data) ? data : [];
       setPosts((prev) => {
         const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
@@ -127,6 +139,7 @@ export default function HomePage() {
         return [...(prev || []), ...fresh];
       });
       setCursor(list.length > 0 ? list[list.length - 1].createdAt : cursor);
+      setCursorId(list.length > 0 ? list[list.length - 1].id : cursorId);
       setHasMore(list.length >= PAGE_SIZE);
     } finally {
       setLoadingMore(false);
@@ -148,20 +161,40 @@ export default function HomePage() {
 
   useEffect(() => {
     const s = getSocket();
-    const onNew = (_post: any) => {
-      // どちらのタブもサーバー側の条件で再判定するため、新着が来たら
-      // 先頭ページを読み直す (おすすめ・フォロー中とも即時反映)。
-      loadFirstPage();
+    const onNew = (post: any) => {
+      // 新着が来ても一覧は読み直さない。件数だけ数えてピルを出し、
+      // タップしたときだけ先頭へ反映する（スクロール位置は飛ばさない）。
+      // 自分の投稿は PostComposer の onPosted → prependPost が即時反映
+      // するので数えず、返信と表示済みのものも数えない。
+      if (!post?.id || post.parentId) return;
+      if (post.author?.id === session?.user?.id) return;
+      const key = post.repostId ? `rp-${post.repostId}` : post.id;
+      if (postIdsRef.current.has(key)) return;
+      setNewCount((c) => c + 1);
     };
     s.on("post:new", onNew);
     return () => {
       s.off("post:new", onNew);
     };
-  }, [scope, loadFirstPage]);
+  }, [session?.user?.id]);
+
+  // ピルをタップしたときだけ新着を先頭へ反映し、最上部へスクロールする。
+  const showNewPosts = useCallback(async () => {
+    setNewCount(0);
+    await refresh();
+    scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [refresh]);
 
   return (
     <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
-      <div ref={scrollRef} className="timeline-shell flex-1 overflow-y-auto min-w-0">
+      <div
+        ref={scrollRef}
+        className="timeline-shell flex-1 overflow-y-auto min-w-0"
+        onScroll={() => {
+          // 自分で最上部まで戻ったらピルは消す（タップと同じ扱い）。
+          if ((scrollRef.current?.scrollTop ?? 0) < 40) setNewCount(0);
+        }}
+      >
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">
           <div className="flex relative">
             <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
@@ -186,6 +219,17 @@ export default function HomePage() {
           </div>
         </header>
 
+        {newCount > 0 && (
+          <div className="sticky top-14 z-20 h-0 flex justify-center pointer-events-none">
+            <button
+              onClick={showNewPosts}
+              className="pointer-events-auto mt-2 px-4 py-2 rounded-full accent-bg text-white text-sm font-bold shadow-lg press-scale animate-fade-in"
+            >
+              ↑ {newCount}件の新しいポストを表示
+            </button>
+          </div>
+        )}
+
         <StoriesBar />
 
         <div id="mobile-compose-anchor" className="hidden md:block">
@@ -199,7 +243,9 @@ export default function HomePage() {
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
             )}
-            {scope === "recommended" && p.recommendReason && (
+            {/* 理由ラベルは具体的なものだけ表示する。「おすすめ」は既に
+                おすすめタブの中にいるので冗長（デフォルトの理由）なため出さない。 */}
+            {scope === "recommended" && p.recommendReason && p.recommendReason !== "おすすめ" && (
               <div className="px-4 pt-3 flex items-center gap-1.5 text-xs text-muted">
                 <Sparkles size={12} className="text-[var(--accent)] shrink-0" />
                 <span>{p.recommendReason}</span>

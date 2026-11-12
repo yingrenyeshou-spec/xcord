@@ -582,8 +582,8 @@ export default function GamePanel({
                   {activePlayers.length === 0 && (
                     <div className="text-sm text-gray-400">まだ誰もいません。</div>
                   )}
-                  {/* 空き席 (本家のロビーと同じく EMPTY 行で見せる) */}
-                  {Array.from({ length: Math.max(0, Math.min(12, game.maxPlayers - activePlayers.length)) }).map((_, i) => (
+                  {/* 空き席 (本家のロビーと同じく EMPTY 行で見せる。数は maxPlayers に合わせる) */}
+                  {Array.from({ length: Math.max(0, game.maxPlayers - activePlayers.length) }).map((_, i) => (
                     <div key={`empty-${i}`} className="flex flex-col items-center w-[72px] opacity-50">
                       <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[10px]">
                         EMPTY

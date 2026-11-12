@@ -62,10 +62,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 従来の `asc + take: 200` は「最古の 200 件」しか返さず、長い
   // チャンネルでは最近の履歴が取得できなかった。
   // before 未指定の初回取得は最新 50 件。さらに古い分は
-  // before=<返却された最古メッセージの createdAt> で辿る。
+  // before=<返却された最古メッセージの createdAt>&beforeId=<同 id> で辿る。
+  // 同一ミリ秒のメッセージが複数あると createdAt だけでは境界が欠落するため、
+  // (createdAt, id) の複合カーソルにしている（下の findMany を参照）。
   const beforeParam = searchParams.get("before");
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
+  const beforeIdParam = searchParams.get("beforeId");
 
   if (q) {
     const messages = await prisma.channelMessage.findMany({
@@ -82,8 +85,15 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   }
 
   const messages = await prisma.channelMessage.findMany({
-    where: { channelId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}) },
-    orderBy: { createdAt: "desc" },
+    where: {
+      channelId: params.id,
+      ...(beforeDate
+        ? beforeIdParam
+          ? { OR: [{ createdAt: { lt: beforeDate } }, { createdAt: beforeDate, id: { lt: beforeIdParam } }] }
+          : { createdAt: { lt: beforeDate } }
+        : {}),
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
     include: {
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },

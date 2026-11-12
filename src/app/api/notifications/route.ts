@@ -3,10 +3,18 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-export async function GET() {
+export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 絞り込み: ?type=mention,like のようにカンマ区切りで種類を指定、
+  // ?unread=1 で未読のみ。グループ化・並び替えの後に適用する。
+  const { searchParams } = new URL(req.url);
+  const typeParam = searchParams.get("type");
+  const unreadOnly = searchParams.get("unread") === "1";
+  const types = typeParam
+    ? new Set(typeParam.split(",").map((t) => t.trim()).filter(Boolean))
+    : null;
 
   const notifs = await prisma.notification.findMany({
     where: { recipientId: me },
@@ -188,7 +196,10 @@ export async function GET() {
     return tb - ta;
   });
 
-  return NextResponse.json(groups.slice(0, 100));
+  let out = groups;
+  if (types) out = out.filter((g: any) => types.has(g.type));
+  if (unreadOnly) out = out.filter((g: any) => !g.read);
+  return NextResponse.json(out.slice(0, 100));
 }
 
 export async function PATCH() {

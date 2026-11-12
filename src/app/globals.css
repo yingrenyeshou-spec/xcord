@@ -1123,7 +1123,7 @@ html[data-ui-mode="hybrid"] .server-rail {
 .server-rail-item { position: relative; }
 .server-rail-pill {
   position: absolute;
-  left: -4px;
+  left: -12px;
   top: 50%;
   width: 4px;
   height: 8px;
@@ -1136,6 +1136,43 @@ html[data-ui-mode="hybrid"] .server-rail {
 .server-rail-item:hover .server-rail-pill { height: 20px; opacity: 1; }
 .server-rail-item.is-unread .server-rail-pill { height: 8px; opacity: 1; }
 .server-rail-item.is-active .server-rail-pill { height: 40px; opacity: 1; }
+
+/* メンションバッジ: Discord式に右下へ。レール背景色の縁取りで切り抜き感を出す。 */
+.rail-mention-badge {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 2px solid var(--bg-tertiary);
+  background: #ef4444;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+html[data-ui-mode="discord"] .rail-mention-badge,
+html[data-ui-mode="hybrid"] .rail-mention-badge {
+  border-color: #1e1f22;
+}
+
+/* 返信引用: Discord風の1行表示（エルボー線 + 16pxアバター + 名前 + 本文） */
+.reply-ref { position: relative; }
+.reply-ref-elbow {
+  flex: none;
+  width: 18px;
+  height: 12px;
+  margin-bottom: -2px;
+  border-left: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted);
+  border-bottom-left-radius: 6px;
+  opacity: 0.55;
+  align-self: flex-end;
+}
 
 /* =========================================================
    Discord風チャンネルリスト: 余白・階層・未読表現
@@ -1518,15 +1555,11 @@ html[data-ui-mode="hybrid"] .presence-dot {
   transform: translateX(-50%) translateY(0);
 }
 
-/* チャンネル詳細ヘッダーの基本余白。ノッチ/インカメラ領域は app-shell 側で
-   アプリ全体として確保するため、ここではヘッダー内の見た目の余白だけを持つ。 */
+/* チャンネル詳細ヘッダーの基本余白。Discord と同じ 48px にするため上余白は
+   付けない（min-h-[48px] が高さを決める）。
+   ノッチ/インカメラ領域は app-shell 側でアプリ全体として確保する。 */
 .channel-header-safe {
-  padding-top: 8px;
-}
-@media (min-width: 768px) {
-  .channel-header-safe {
-    padding-top: 12px;
-  }
+  padding-top: 0;
 }
 
 /* =========================================================
@@ -2731,7 +2764,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
     margin: 2px auto;
   }
   .server-rail-pill {
-    left: -8px;
+    left: -20px;
     width: 3px;
   }
   .server-rail-item.is-active .server-rail-pill { height: 28px; }
@@ -3075,6 +3108,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 13%, transparent);
+}
+/* 最新へジャンプバー：下部に吸着する版（新着が来て上にスクロールしている時だけ） */
+.new-message-jump-latest {
+  top: auto;
+  bottom: 8px;
 }
 html[data-ui-mode="x"] .typing-strip-pill {
   background: transparent;
@@ -5309,6 +5347,43 @@ html[data-ui-mode="hybrid"] .member-list-user-row:hover {
   letter-spacing: 0.04em;
   white-space: nowrap;
 }
+
+/* --------- 日付区切り: Discord本家の「─── 2026年11月12日 ───」 --------- */
+.discord-date-divider {
+  display: flex;
+  align-items: center;
+  margin: 16px 16px 6px;
+  color: var(--text-muted);
+}
+.discord-date-divider::before,
+.discord-date-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(128, 128, 128, 0.35);
+}
+.discord-date-divider span {
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* 過去メッセージの読み込みボタン */
+.load-more-history {
+  display: block;
+  margin: 4px auto 10px;
+  padding: 6px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.load-more-history:hover:not(:disabled) { color: var(--text-primary); border-color: var(--accent); }
+.load-more-history:disabled { opacity: 0.6; cursor: default; }
 
 /* --------- チャット入力エリア: より締まった印象 --------- */
 .chat-composer {
