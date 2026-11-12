@@ -31,11 +31,13 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   if (activeCount >= game.maxPlayers) {
     return NextResponse.json({ error: "定員に達しています" }, { status: 409 });
   }
-  if (existing) {
-    await prisma.gamePlayer.update({ where: { id: existing.id }, data: { leftAt: null } });
-  } else {
-    await prisma.gamePlayer.create({ data: { gameId: game.id, userId: userId } });
-  }
+  // 並行して呼ばれても安全なよう upsert にする (ソケット参加と同時実行される)。
+  // 既存なら復帰 (leftAt を消す)、無ければ新規作成。@@unique([gameId, userId])。
+  await prisma.gamePlayer.upsert({
+    where: { gameId_userId: { gameId: game.id, userId } },
+    update: { leftAt: null },
+    create: { gameId: game.id, userId },
+  });
   const fresh = await loadGame(game.id);
   if (fresh) pushGameState(fresh);
   return NextResponse.json({ game: serializeGameForViewer(fresh ?? game, userId) });

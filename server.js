@@ -851,11 +851,13 @@ app.prepare().then(() => {
         const existing = (game.players || []).find((p) => p.userId === userId);
         const activeCount = (game.players || []).filter((p) => !p.leftAt).length;
         if (!existing && activeCount >= game.maxPlayers) return reply({ ok: false, error: "full" });
-        if (existing && existing.leftAt) {
-          await prisma.gamePlayer.update({ where: { id: existing.id }, data: { leftAt: null } });
-        } else if (!existing) {
-          await prisma.gamePlayer.create({ data: { gameId, userId } });
-        }
+        // 並行して呼ばれても安全なよう upsert にする (REST 参加と同時実行される)。
+        // 既存なら復帰 (leftAt を消す)、無ければ新規作成。@@unique([gameId, userId])。
+        await prisma.gamePlayer.upsert({
+          where: { gameId_userId: { gameId, userId } },
+          update: { leftAt: null },
+          create: { gameId, userId },
+        });
         socket.join(`game:${gameId}`);
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);

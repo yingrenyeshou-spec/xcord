@@ -18,6 +18,17 @@ import GameRevealModal, { type RevealChain } from "@/components/GameRevealModal"
 
 const ROUND_LENGTHS = [30, 60, 90];
 const GAME_TEXT_MAX = 140;
+// 無料プランの寝起きなどでサーバー応答が遅いとき、画面を固まらせないための
+// タイムアウト付き fetch。失敗時は例外を投げる (呼び出し側で握りつぶす)。
+async function fetchWithTimeout(url: string, options: RequestInit = {}, ms = 15000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function statusLabel(status: string): string {
   switch (status) {
@@ -61,6 +72,12 @@ export default function GamePanel({
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [uploadingDrawing, setUploadingDrawing] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [starting, setStarting] = useState(false);
+  // ソケットの接続状態 (切れている間は参加・提出の応答も遅くなるため表示する)。
+  const [connected, setConnected] = useState(() => {
+    try { return getSocket().connected; } catch { return false; }
+  });
   const [now, setNow] = useState(() => Date.now());
   const [reveal, setReveal] = useState<{ index: number; total: number; chain: RevealChain | null; chains: RevealChain[] } | null>(null);
   const [revealOpen, setRevealOpen] = useState(false);
@@ -91,6 +108,19 @@ export default function GamePanel({
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
+  }, []);
+
+  // 接続状態の表示用。切断→再接続したら参加ルームへ入り直す。
+  useEffect(() => {
+    const socket = getSocket();
+    const update = () => setConnected(socket.connected);
+    update();
+    socket.on("connect", update);
+    socket.on("disconnect", update);
+    return () => {
+      socket.off("connect", update);
+      socket.off("disconnect", update);
+    };
   }, []);
 
   // ソケット購読: state / 課題 / 発表 / 終了。
@@ -125,11 +155,18 @@ export default function GamePanel({
         fetchState(gameId);
       }
     };
+    // 再接続したらルームへ入り直して最新状態を取り直す (切断中は
+    // game:state が届かないため、復帰後に一覧が古いままになるのを防ぐ)。
+    const onReconnect = () => {
+      socket.emit("game:sync", { gameId });
+      fetchState(gameId);
+    };
     socket.on("game:state", onState);
     socket.on("game:step-assigned", onAssigned);
     socket.on("game:reveal", onReveal);
     socket.on("game:ended", onEnded);
     socket.on("game:kicked", onKicked);
+    socket.on("connect", onReconnect);
     socket.emit("game:sync", { gameId });
     fetchState(gameId);
     return () => {
@@ -138,6 +175,7 @@ export default function GamePanel({
       socket.off("game:reveal", onReveal);
       socket.off("game:ended", onEnded);
       socket.off("game:kicked", onKicked);
+      socket.off("connect", onReconnect);
     };
   }, [gameId, fetchState]);
 
@@ -169,36 +207,61 @@ export default function GamePanel({
   };
 
   const joinGame = async () => {
-    if (!gameId) return;
+    if (!gameId || joining) return;
     setError(null);
+    setJoining(true);
     try {
-      const res = await fetch(`/api/games/${gameId}/join`, { method: "POST" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "参加に失敗しました");
-      await emitWithAck("game:join", { gameId });
-      await fetchState(gameId);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "参加に失敗しました");
+      // REST 参加とソケット参加を並行して送る (順番に待つと寝起きサーバーで
+      // 2 倍遅くなる)。どちらも upsert 化してあるので冪等で、どちらか一方が
+      // 通れば参加は成立する。両方ダメなときだけエラーにする。
+      const [rest, sock] = await Promise.allSettled([
+        fetchWithTimeout(`/api/games/${gameId}/join`, { method: "POST" }),
+        emitWithAck("game:join", { gameId }),
+      ]);
+      const restOk = rest.status === "fulfilled" && rest.value.ok;
+      const sockOk = sock.status === "fulfilled" && (sock.value as any)?.ok;
+      if (!restOk && !sockOk) {
+        const sockErr = sock.status === "fulfilled" ? (sock.value as any)?.error : null;
+        setError(
+          sockErr === "already-started" ? "ゲームは既に始まっています。次回から参加できます"
+          : sockErr === "full" ? "定員に達しています"
+          : "参加に失敗しました。通信が不安定なときはもう一度お試しください"
+        );
+        return;
+      }
+      // 状態の再取得は裏で (ソケット参加が通っていれば game:state 配信で
+      // 一覧は即更新される)。ボタンはここで解放する。
+      fetchState(gameId).catch(() => {});
+    } catch {
+      setError("参加に失敗しました。もう一度お試しください");
+    } finally {
+      setJoining(false);
     }
   };
 
-  const leaveGame = async () => {
+  const leaveGame = () => {
     if (!gameId) return;
-    try {
-      await fetch(`/api/games/${gameId}/leave`, { method: "POST" });
-      await emitWithAck("game:leave", { gameId });
-    } catch { /* 離脱の失敗は無視して閉じる */ }
+    // すぐ閉じる。離脱の連絡は裏で送る (サーバーが寝ていても、ソケットの
+    // 送信は再接続時に届くし、REST はタイムアウト付き。離脱は冪等で、
+    // 全員抜けならサーバー側で cancelled になる)。応答を待ってから閉じる
+    // 作りだと、寝起きのサーバーでボタンが死んだように見えていた。
+    const id = gameId;
     onClose();
+    getSocket().emit("game:leave", { gameId: id });
+    fetchWithTimeout(`/api/games/${id}/leave`, { method: "POST" }, 10000).catch(() => {});
   };
 
   const startGame = async () => {
-    if (!gameId) return;
+    if (!gameId || starting) return;
     setError(null);
+    setStarting(true);
     const res = await emitWithAck("game:start", { gameId });
+    setStarting(false);
     if (!res?.ok) {
       setError(res?.error === "need-players" ? "開始するには 2 人以上が必要です" : res?.error === "not-host" ? "ホストだけが開始できます" : "開始できませんでした");
     } else {
-      await fetchState(gameId);
+      // 状態の再取得は裏で (game:state 配信で開始は即反映される)。
+      fetchState(gameId).catch(() => {});
     }
   };
 
@@ -313,6 +376,11 @@ export default function GamePanel({
               <span className={`px-3 py-1.5 rounded-full font-black text-sm tabular-nums ${timerLow ? "bg-red-500 text-white game-wiggle" : "bg-white/15 text-white"}`}>
                 <Timer size={14} className="inline -mt-0.5 mr-1" />
                 {remainingSec}秒
+              </span>
+            )}
+            {game && !connected && (
+              <span className="px-3 py-1.5 rounded-full font-black text-xs bg-amber-400 text-amber-900 shrink-0">
+                再接続中…
               </span>
             )}
             <button onClick={onClose} className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="閉じる" aria-label="閉じる">
@@ -494,13 +562,13 @@ export default function GamePanel({
 
               <div className="flex flex-col sm:flex-row gap-2">
                 {!amActivePlayer && (
-                  <button onClick={joinGame} className="game-btn-primary flex-1 py-3.5 rounded-2xl font-black text-lg">
-                    参加する
+                  <button onClick={joinGame} disabled={joining} className="game-btn-primary flex-1 py-3.5 rounded-2xl font-black text-lg disabled:opacity-60">
+                    {joining ? "参加中…" : "参加する"}
                   </button>
                 )}
                 {amActivePlayer && isHost && (
-                  <button onClick={startGame} disabled={activePlayers.length < 2} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary ${activePlayers.length >= 2 ? "game-glow" : ""}`}>
-                    <Play size={20} /> ゲームスタート
+                  <button onClick={startGame} disabled={activePlayers.length < 2 || starting} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary disabled:opacity-60 ${activePlayers.length >= 2 && !starting ? "game-glow" : ""}`}>
+                    <Play size={20} /> {starting ? "開始中…" : "ゲームスタート"}
                   </button>
                 )}
                 {amActivePlayer && (
