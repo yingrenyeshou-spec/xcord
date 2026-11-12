@@ -72,6 +72,8 @@ export default function GamePanel({
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [uploadingDrawing, setUploadingDrawing] = useState(false);
+  // 作成しようとしたら既に進行中のゲームがあった場合 (409)、そのゲームの ID。
+  const [existingGameId, setExistingGameId] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [starting, setStarting] = useState(false);
   // ソケットの接続状態 (切れている間は参加・提出の応答も遅くなるため表示する)。
@@ -188,6 +190,7 @@ export default function GamePanel({
 
   const createGame = async () => {
     setError(null);
+    setExistingGameId(null);
     setLoading(true);
     try {
       const res = await fetch("/api/games", {
@@ -196,7 +199,11 @@ export default function GamePanel({
         body: JSON.stringify({ channelId, roundLength, maxPlayers }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "ゲームの作成に失敗しました");
+      if (!res.ok) {
+        // 進行中のゲームがある (409): エラーで終わらせず、そのゲームを開けるようにする。
+        if (res.status === 409 && typeof data.gameId === "string") setExistingGameId(data.gameId);
+        throw new Error(data.error || "ゲームの作成に失敗しました");
+      }
       setGameId(data.game.id);
       getSocket().emit("game:sync", { gameId: data.game.id });
     } catch (e) {
@@ -499,6 +506,14 @@ export default function GamePanel({
               <button onClick={createGame} disabled={loading} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg disabled:opacity-50">
                 {loading ? "作っているよ…" : "ゲームを作る 🎮"}
               </button>
+              {existingGameId && (
+                <button
+                  onClick={() => { setExistingGameId(null); setError(null); setGameId(existingGameId); }}
+                  className="w-full py-3.5 rounded-2xl font-black bg-gray-100 hover:bg-gray-200 text-gray-700"
+                >
+                  進行中のゲームを開く →
+                </button>
+              )}
               <p className="text-center text-xs text-gray-400">参加できるのはこのサーバーのメンバーだけ。作った人がホストになります。</p>
             </div>
           )}

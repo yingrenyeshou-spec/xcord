@@ -7,13 +7,15 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Lock,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut, Gamepad2,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { extractGameIdFromContent, stripGameMarker } from "@/lib/gameState";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
+import ChannelGameButton from "@/components/ChannelGameButton";
+import GameInviteCard from "@/components/GameInviteCard";
 import dynamic from "next/dynamic";
 // P1-6: 重い・まれにしか開かないコンポーネントは遅延読み込みにする。
 // ServerSettingsModal (49KB)・ServerInviteModal は開くときだけ、
@@ -1748,10 +1750,8 @@ function TextChannelPanel({
           <span className="hidden lg:inline text-xs text-muted truncate">ここで自由に会話しましょう</span>
         </div>
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
-          {/* 伝言ゲーム: テキストチャンネルから開始する。開始者がホストになる。 */}
-          <button onClick={() => onOpenGame?.(null)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-black text-white shadow transition-transform hover:scale-105 active:scale-95" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }} title="伝言ゲームを始める" aria-label="伝言ゲームを始める">
-            <Gamepad2 size={15} /> <span className="hidden sm:inline">伝言ゲーム</span>
-          </button>
+          {/* 伝言ゲーム: 進行中があればそれを開き、無ければ新規作成フォームを開く。 */}
+          <ChannelGameButton channelId={channelId} onOpenGame={onOpenGame} />
           <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="ピン留めされたメッセージ">
             <Pin size={18} />
           </button>
@@ -1850,24 +1850,7 @@ function TextChannelPanel({
                   <div className={`message-content break-words pr-12 ${m.isSystem ? "system-message-content" : ""}`}>
                     <MentionText content={gameIdFromMsg ? stripGameMarker(m.content) : m.content} allowSpecialMentions />
                     {gameIdFromMsg && (
-                      <button
-                        onClick={() => onOpenGame?.(gameIdFromMsg)}
-                        className="mt-2 w-full max-w-[320px] block text-left rounded-2xl p-[2px] transition-transform hover:scale-[1.02] active:scale-95"
-                        style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a,#ffd60a)" }}
-                      >
-                        <span className="block rounded-2xl bg-[#191637] px-4 py-3">
-                          <span className="flex items-center gap-2 text-white font-black text-sm">
-                            <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}>
-                              <Gamepad2 size={16} />
-                            </span>
-                            伝言ゲーム
-                            <span className="ml-auto text-[11px] font-black px-2 py-1 rounded-full text-white" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}>
-                              参加する →
-                            </span>
-                          </span>
-                          <span className="block text-white/60 text-xs mt-2">お題 → 絵 → 推測の伝言ゲーム。タップして開く！</span>
-                        </span>
-                      </button>
+                      <GameInviteCard gameId={gameIdFromMsg} onOpen={(id) => onOpenGame?.(id)} />
                     )}
                   </div>
                 )}

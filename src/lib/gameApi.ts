@@ -183,8 +183,8 @@ export async function createGameSystemMessage(
 ) {
   const content =
     kind === "invite"
-      ? `🎮 ${actorDisplayName}さんが伝言ゲームを始めました！ロビーから参加できます。${gameInviteMarker(game.id)}`
-      : `🎮 伝言ゲームが終わりました！結果を見ることができます。${gameInviteMarker(game.id)}`;
+      ? `🎮 ${actorDisplayName}さんが伝言ゲームを始めました！${gameInviteMarker(game.id)}`
+      : `🎮 伝言ゲームが終わりました！${gameInviteMarker(game.id)}`;
   const message = await prisma.channelMessage.create({
     data: { channelId: game.channelId, userId: game.hostId, content, isSystem: true },
     include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
