@@ -98,6 +98,10 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
     ]);
     const tokenData = tokenRes.ok ? await tokenRes.json() : null;
     const me = meRes.ok ? await meRes.json() : null;
+    // トークン発行に失敗しても、保存済みの有効なトークンを消してはいけない。
+    // 空文字で上書きすると (?? は空文字を上書きとみなすため) ワンタップ切り替えが
+    // 永久に壊れる。新しいトークンが取れたときだけ差し替え、取れなかったら
+    // 既存のトークンを残す (次回の読み込みで取り直す)。
     saveAccount({
       ...account,
       displayName: me?.displayName ?? account.displayName,
@@ -109,7 +113,9 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
       theme: me?.theme ?? null,
       accentColor: me?.accentColor ?? null,
       uiMode: me?.uiMode ?? null,
-      switchToken: tokenData?.switchToken || "",
+      ...(typeof tokenData?.switchToken === "string" && tokenData.switchToken
+        ? { switchToken: tokenData.switchToken }
+        : {}),
     });
   } catch {
     saveAccount(account);
@@ -129,20 +135,25 @@ export async function activateSavedAccount(username: string): Promise<{ ok: bool
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      saveAccount({
-        username: account.username,
-        displayName: account.displayName,
-        bio: account.bio,
-        avatarUrl: account.avatarUrl,
-        bannerUrl: account.bannerUrl,
-        xHandle: account.xHandle,
-        instagramHandle: account.instagramHandle,
-        theme: account.theme,
-        accentColor: account.accentColor,
-        uiMode: account.uiMode,
-        switchToken: "",
-      });
-      return { ok: false, error: data.error || "切り替えに失敗しました。パスワードを入力してください" };
+      // 期限切れ (401)・別端末 (403) のときだけ保存トークンを破棄する。
+      // 500 や一時的な通信エラーで消してしまうと、ワンタップ切り替えが
+      // 永久に壊れてパスワード必須になる (一度消えたトークンは戻らない)。
+      if (res.status === 401 || res.status === 403) {
+        saveAccount({
+          username: account.username,
+          displayName: account.displayName,
+          bio: account.bio,
+          avatarUrl: account.avatarUrl,
+          bannerUrl: account.bannerUrl,
+          xHandle: account.xHandle,
+          instagramHandle: account.instagramHandle,
+          theme: account.theme,
+          accentColor: account.accentColor,
+          uiMode: account.uiMode,
+          switchToken: "",
+        });
+      }
+      return { ok: false, error: data.error || "切り替えに失敗しました。もう一度お試しください" };
     }
     const data = await res.json().catch(() => ({}));
     saveAccount({ ...account, switchToken: typeof data.switchToken === "string" ? data.switchToken : account.switchToken, lastUsedAt: new Date().toISOString() });

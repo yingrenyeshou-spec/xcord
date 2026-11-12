@@ -127,7 +127,7 @@ export default function AccountSwitcher({
                   <span className="block font-bold text-primary truncate">{a.displayName || a.username}</span>
                   <span className="block text-muted text-xs truncate">
                     @{a.username}
-                    {a.switchToken ? (switching === a.username ? " ・切り替え中…" : " ・タップで切り替え") : " ・パスワードが必要"}
+                    {a.switchToken ? (switching === a.username ? " ・切り替え中…" : " ・タップで切り替え") : " ・タップしてパスワードでログイン"}
                   </span>
                 </span>
               </button>
