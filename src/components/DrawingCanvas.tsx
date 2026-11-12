@@ -1,20 +1,44 @@
-// 伝言ゲームの描画キャンバス。<canvas> + Pointer Events (マウス/タッチ/ペン)。
-// 途中経過のストロークはソケットで送らない (初期実装の方針。完成品だけを PNG で送る)。
+// 伝言ゲームの描画キャンバス。本家 Gartic Phone の描画ツール風。
+// <canvas> + Pointer Events (マウス/タッチ/ペン)。
+// ツール: ペン / 直線 / 四角 / 楕円 / 塗りつぶし ( flood fill ) / 消しゴム、
+// 本家の 18 色、太さ 5 段階、元に戻す / やり直す / クリア。
+// キャンバス中央には薄い透かしが入る。
+// 途中経過のストロークはソケットで送らない
+// (初期実装の方針。完成品だけを PNG で送る)。
 // touch-action: none でモバイルのスクロールと描画が競合しないようにする。
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Brush, Eraser, RotateCcw, Trash2 } from "lucide-react";
+import {
+  Brush, Eraser, PaintBucket, RotateCcw, RotateCw, Trash2,
+  Minus, Square, Circle,
+} from "lucide-react";
 
+// 本家のパレット 18 色 (black, white, pine, green, gold, yellow,
+// dark gray, silver, burgundy, red, plum, pink, blue, cyan, brown, orange, coral, beige)。
 const COLORS = [
-  "#000000", "#ffffff", "#e5484d", "#f76b15", "#f5d90a",
-  "#46a758", "#0090ff", "#8e4ec6", "#d6409f", "#7a4a21",
+  "#000000", "#ffffff", "#1f6f4a", "#2ea44f",
+  "#d4a017", "#ffd60a", "#555555", "#c0c0c0",
+  "#800020", "#e5484d", "#8e4ec6", "#ff8fb3",
+  "#0090ff", "#00b8d9", "#7a4a21", "#f76b15",
+  "#ff7f50", "#e8dcc4",
 ];
-const WIDTHS = [3, 7, 14];
-const CANVAS_W = 640;
-const CANVAS_H = 400;
+const WIDTHS = [2, 4, 7, 12, 18];
+const WIDTH_LABELS = ["極細", "細", "中", "太", "極太"];
+const CANVAS_W = 720;
+const CANVAS_H = 450;
 
 type Point = { x: number; y: number };
-type Stroke = { color: string; width: number; eraser: boolean; points: Point[] };
+type ShapeKind = "line" | "rect" | "ellipse";
+type Stroke = {
+  color: string;
+  width: number;
+  eraser: boolean;
+  shape?: ShapeKind;
+  points: Point[];
+};
+type Tool = "pen" | "fill" | "eraser" | ShapeKind;
+
+type HistoryEntry = { strokes: Stroke[]; fillSnapshot: string | null };
 
 export default function DrawingCanvas({
   onSubmit,
@@ -26,12 +50,58 @@ export default function DrawingCanvas({
   disabled?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fillLayerRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Stroke[]>([]);
   const currentRef = useRef<Stroke | null>(null);
+  const shapeStartRef = useRef<Point | null>(null);
+  const historyRef = useRef<HistoryEntry[]>([]);
+  const redoRef = useRef<HistoryEntry[]>([]);
   const [color, setColor] = useState(COLORS[0]);
-  const [width, setWidth] = useState(WIDTHS[1]);
-  const [tool, setTool] = useState<"pen" | "eraser">("pen");
+  const [width, setWidth] = useState(WIDTHS[2]);
+  const [tool, setTool] = useState<Tool>("pen");
   const [strokeCount, setStrokeCount] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  const getFillLayer = (): HTMLCanvasElement => {
+    if (!fillLayerRef.current) {
+      const c = document.createElement("canvas");
+      c.width = CANVAS_W;
+      c.height = CANVAS_H;
+      fillLayerRef.current = c;
+    }
+    return fillLayerRef.current;
+  };
+
+  const drawStrokePath = (ctx: CanvasRenderingContext2D, stroke: Stroke) => {
+    ctx.save();
+    ctx.globalCompositeOperation = stroke.eraser ? "destination-out" : "source-over";
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = stroke.width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    if (stroke.shape === "line" && stroke.points.length >= 2) {
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      ctx.lineTo(stroke.points[1].x, stroke.points[1].y);
+    } else if (stroke.shape === "rect" && stroke.points.length >= 2) {
+      const [a, b] = stroke.points;
+      ctx.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    } else if (stroke.shape === "ellipse" && stroke.points.length >= 2) {
+      const [a, b] = stroke.points;
+      ctx.ellipse(
+        (a.x + b.x) / 2, (a.y + b.y) / 2,
+        Math.abs(b.x - a.x) / 2, Math.abs(b.y - a.y) / 2,
+        0, 0, Math.PI * 2,
+      );
+    } else {
+      if (stroke.points.length === 0) { ctx.restore(); return; }
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      for (const p of stroke.points.slice(1)) ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  };
 
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -41,84 +111,202 @@ export default function DrawingCanvas({
     ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    // 中央の薄い透かし (本家のキャンバスと同じ趣向)。
+    ctx.save();
+    ctx.fillStyle = "rgba(0, 0, 0, 0.045)";
+    ctx.font = "900 54px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("伝言ゲーム", CANVAS_W / 2, CANVAS_H / 2);
+    ctx.restore();
+    // 塗りつぶしレイヤーは線の下に描く (仕上がりの PNG にも含まれる)。
+    const fillLayer = fillLayerRef.current;
+    if (fillLayer) ctx.drawImage(fillLayer, 0, 0);
     for (const stroke of strokesRef.current) {
       if (stroke.points.length === 0) continue;
-      ctx.save();
-      ctx.globalCompositeOperation = stroke.eraser ? "destination-out" : "source-over";
-      ctx.strokeStyle = stroke.color;
-      ctx.lineWidth = stroke.width;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
-      for (const p of stroke.points.slice(1)) ctx.lineTo(p.x, p.y);
-      ctx.stroke();
-      ctx.restore();
+      drawStrokePath(ctx, stroke);
     }
   }, []);
 
   useEffect(() => { redraw(); }, [redraw]);
+
+  const snapshot = useCallback((): HistoryEntry => {
+    const fillLayer = fillLayerRef.current;
+    return { strokes: [...strokesRef.current], fillSnapshot: fillLayer ? fillLayer.toDataURL("image/png") : null };
+  }, []);
+
+  const pushHistory = useCallback(() => {
+    historyRef.current = [...historyRef.current.slice(-29), snapshot()];
+    redoRef.current = [];
+    setCanUndo(true);
+    setCanRedo(false);
+  }, [snapshot]);
+
+  const restoreHistory = useCallback((entry: HistoryEntry) => {
+    strokesRef.current = [...entry.strokes];
+    setStrokeCount(strokesRef.current.length);
+    const fillLayer = getFillLayer();
+    const fctx = fillLayer.getContext("2d");
+    fctx?.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    if (entry.fillSnapshot) {
+      const img = new Image();
+      img.onload = () => {
+        fctx?.drawImage(img, 0, 0);
+        redraw();
+      };
+      img.src = entry.fillSnapshot;
+    } else {
+      redraw();
+    }
+  }, [redraw]);
+
+  const undo = useCallback(() => {
+    const prev = historyRef.current.pop();
+    if (!prev) {
+      setCanUndo(false);
+      return;
+    }
+    redoRef.current = [...redoRef.current.slice(-29), snapshot()];
+    restoreHistory(prev);
+    setCanUndo(historyRef.current.length > 0);
+    setCanRedo(true);
+  }, [restoreHistory, snapshot]);
+
+  const redo = useCallback(() => {
+    const next = redoRef.current.pop();
+    if (!next) {
+      setCanRedo(false);
+      return;
+    }
+    historyRef.current = [...historyRef.current.slice(-29), snapshot()];
+    restoreHistory(next);
+    setCanRedo(redoRef.current.length > 0);
+    setCanUndo(true);
+  }, [restoreHistory, snapshot]);
+
+  const clear = useCallback(() => {
+    pushHistory();
+    strokesRef.current = [];
+    setStrokeCount(0);
+    const fillLayer = getFillLayer();
+    fillLayer.getContext("2d")?.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    redraw();
+  }, [pushHistory, redraw]);
 
   const posFromEvent = (e: React.PointerEvent<HTMLCanvasElement>): Point | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / rect.width) * CANVAS_W,
-      y: ((e.clientY - rect.top) / rect.height) * CANVAS_H,
+      x: Math.floor(((e.clientX - rect.left) / rect.width) * CANVAS_W),
+      y: Math.floor(((e.clientY - rect.top) / rect.height) * CANVAS_H),
     };
   };
+
+  // 塗りつぶし (flood fill)。今の合成画像を境界として判定し、
+  // 結果だけを塗りレイヤーに載せる (線はその上に残る)。
+  const floodFill = useCallback((start: Point, fillColor: string) => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    redraw();
+    const image = ctx.getImageData(0, 0, CANVAS_W, CANVAS_H);
+    const data = image.data;
+    const startIdx = (start.y * CANVAS_W + start.x) * 4;
+    const target = [data[startIdx], data[startIdx + 1], data[startIdx + 2], data[startIdx + 3]];
+    const [fr, fg, fb] = [parseInt(fillColor.slice(1, 3), 16), parseInt(fillColor.slice(3, 5), 16), parseInt(fillColor.slice(5, 7), 16)];
+    if (target[0] === fr && target[1] === fg && target[2] === fb) return;
+    const tolerance = 32;
+    const matches = (idx: number) =>
+      Math.abs(data[idx] - target[0]) <= tolerance &&
+      Math.abs(data[idx + 1] - target[1]) <= tolerance &&
+      Math.abs(data[idx + 2] - target[2]) <= tolerance &&
+      Math.abs(data[idx + 3] - target[3]) <= tolerance;
+    const filled = new Uint8Array(CANVAS_W * CANVAS_H);
+    const stack: Point[] = [start];
+    while (stack.length > 0) {
+      const { x, y } = stack.pop()!;
+      if (x < 0 || x >= CANVAS_W || y < 0 || y >= CANVAS_H) continue;
+      if (filled[y * CANVAS_W + x]) continue;
+      const idx = (y * CANVAS_W + x) * 4;
+      if (!matches(idx)) continue;
+      filled[y * CANVAS_W + x] = 1;
+      stack.push({ x: x + 1, y }, { x: x - 1, y }, { x, y: y + 1 }, { x, y: y - 1 });
+    }
+    const mask = ctx.createImageData(CANVAS_W, CANVAS_H);
+    for (let i = 0; i < filled.length; i++) {
+      if (!filled[i]) continue;
+      const o = i * 4;
+      mask.data[o] = fr;
+      mask.data[o + 1] = fg;
+      mask.data[o + 2] = fb;
+      mask.data[o + 3] = 255;
+    }
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = CANVAS_W;
+    maskCanvas.height = CANVAS_H;
+    maskCanvas.getContext("2d")?.putImageData(mask, 0, 0);
+    const fillLayer = getFillLayer();
+    fillLayer.getContext("2d")?.drawImage(maskCanvas, 0, 0);
+    redraw();
+  }, [redraw]);
+
+  const drawShapePreview = useCallback((kind: ShapeKind, from: Point, to: Point) => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    redraw();
+    drawStrokePath(ctx, { color, width, eraser: false, shape: kind, points: [from, to] });
+  }, [color, width, redraw]);
+
+  const isShapeTool = (t: Tool): t is ShapeKind => t === "line" || t === "rect" || t === "ellipse";
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (disabled || submitting) return;
     const p = posFromEvent(e);
     if (!p) return;
+    if (tool === "fill") {
+      pushHistory();
+      floodFill(p, color);
+      return;
+    }
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    if (isShapeTool(tool)) {
+      shapeStartRef.current = p;
+      currentRef.current = { color, width, eraser: false, shape: tool, points: [p, p] };
+      return;
+    }
     currentRef.current = { color, width, eraser: tool === "eraser", points: [p] };
   };
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!currentRef.current) return;
     const p = posFromEvent(e);
     if (!p) return;
+    if (isShapeTool(tool) && shapeStartRef.current) {
+      currentRef.current.points = [shapeStartRef.current, p];
+      drawShapePreview(tool, shapeStartRef.current, p);
+      return;
+    }
     currentRef.current.points.push(p);
     redraw();
     // 未確定のストロークも描く (redraw 後に現在のストローク全体を重ねる)。
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (canvas && ctx && currentRef.current.points.length > 1) {
-      const s = currentRef.current;
-      ctx.save();
-      ctx.globalCompositeOperation = s.eraser ? "destination-out" : "source-over";
-      ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.width;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(s.points[0].x, s.points[0].y);
-      for (const pt of s.points.slice(1)) ctx.lineTo(pt.x, pt.y);
-      ctx.stroke();
-      ctx.restore();
+      drawStrokePath(ctx, currentRef.current);
     }
   };
   const onPointerUp = () => {
     if (currentRef.current) {
       if (currentRef.current.points.length > 0) {
+        pushHistory();
         strokesRef.current = [...strokesRef.current, currentRef.current];
         setStrokeCount(strokesRef.current.length);
       }
       currentRef.current = null;
+      shapeStartRef.current = null;
       redraw();
     }
-  };
-  const undo = () => {
-    strokesRef.current = strokesRef.current.slice(0, -1);
-    setStrokeCount(strokesRef.current.length);
-    redraw();
-  };
-  const clear = () => {
-    strokesRef.current = [];
-    setStrokeCount(0);
-    redraw();
   };
   const submit = () => {
     const canvas = canvasRef.current;
@@ -128,71 +316,16 @@ export default function DrawingCanvas({
     }, "image/png");
   };
 
+  const toolBtn = (active: boolean) =>
+    `p-2 rounded-xl transition-colors ${active ? "bg-[#7c5cff] text-white shadow" : "hover:bg-black/5 text-gray-600"}`;
+
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2 mb-2">
-        <button
-          type="button"
-          onClick={() => setTool("pen")}
-          disabled={disabled}
-          className={`p-1.5 rounded-md ${tool === "pen" ? "accent-bg text-white" : "hover:bg-tertiary text-muted"}`}
-          title="ペン"
-          aria-label="ペン"
-        >
-          <Brush size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setTool("eraser")}
-          disabled={disabled}
-          className={`p-1.5 rounded-md ${tool === "eraser" ? "accent-bg text-white" : "hover:bg-tertiary text-muted"}`}
-          title="消しゴム"
-          aria-label="消しゴム"
-        >
-          <Eraser size={16} />
-        </button>
-        <span className="flex items-center gap-1">
-          {COLORS.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => { setColor(c); setTool("pen"); }}
-              disabled={disabled}
-              className={`w-5 h-5 rounded-full border ${color === c && tool === "pen" ? "ring-2 ring-offset-1 ring-offset-transparent ring-blue-400" : "border-black/30"}`}
-              style={{ backgroundColor: c }}
-              title={c}
-              aria-label={`色 ${c}`}
-            />
-          ))}
-        </span>
-        <span className="flex items-center gap-1 ml-1">
-          {WIDTHS.map((w) => (
-            <button
-              key={w}
-              type="button"
-              onClick={() => setWidth(w)}
-              disabled={disabled}
-              className={`px-2 py-1 text-xs rounded-md ${width === w ? "accent-bg text-white" : "hover:bg-tertiary text-muted"}`}
-              title={`太さ ${w}`}
-            >
-              {w === WIDTHS[0] ? "細" : w === WIDTHS[1] ? "中" : "太"}
-            </button>
-          ))}
-        </span>
-        <span className="ml-auto flex items-center gap-1">
-          <button type="button" onClick={undo} disabled={disabled || strokeCount === 0} className="p-1.5 rounded-md hover:bg-tertiary text-muted disabled:opacity-40" title="元に戻す" aria-label="元に戻す">
-            <RotateCcw size={16} />
-          </button>
-          <button type="button" onClick={clear} disabled={disabled || strokeCount === 0} className="p-1.5 rounded-md hover:bg-tertiary text-muted disabled:opacity-40" title="クリア" aria-label="クリア">
-            <Trash2 size={16} />
-          </button>
-        </span>
-      </div>
       <canvas
         ref={canvasRef}
         width={CANVAS_W}
         height={CANVAS_H}
-        className="w-full rounded-lg border border-app cursor-crosshair bg-white"
+        className="w-full rounded-2xl border-4 border-white shadow-lg cursor-crosshair bg-white"
         style={{ touchAction: "none" }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -200,14 +333,89 @@ export default function DrawingCanvas({
         onPointerLeave={onPointerUp}
         onPointerCancel={onPointerUp}
       />
-      <p className="text-xs text-muted mt-1">白紙のままでも提出できます。描いた絵は PNG として保存され、発表まで他のプレイヤーには見えません。</p>
+
+      {/* ツールバー (本家風: 下部にツール・色・太さを並べる) */}
+      <div className="mt-3 rounded-2xl bg-white p-2.5 shadow-lg flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="flex items-center gap-1">
+          <button type="button" onClick={() => setTool("pen")} disabled={disabled} className={toolBtn(tool === "pen")} title="ペン" aria-label="ペン">
+            <Brush size={18} />
+          </button>
+          <button type="button" onClick={() => setTool("line")} disabled={disabled} className={toolBtn(tool === "line")} title="直線" aria-label="直線">
+            <Minus size={18} />
+          </button>
+          <button type="button" onClick={() => setTool("rect")} disabled={disabled} className={toolBtn(tool === "rect")} title="四角" aria-label="四角">
+            <Square size={18} />
+          </button>
+          <button type="button" onClick={() => setTool("ellipse")} disabled={disabled} className={toolBtn(tool === "ellipse")} title="楕円" aria-label="楕円">
+            <Circle size={18} />
+          </button>
+          <button type="button" onClick={() => setTool("fill")} disabled={disabled} className={toolBtn(tool === "fill")} title="塗りつぶし" aria-label="塗りつぶし">
+            <PaintBucket size={18} />
+          </button>
+          <button type="button" onClick={() => setTool("eraser")} disabled={disabled} className={toolBtn(tool === "eraser")} title="消しゴム" aria-label="消しゴム">
+            <Eraser size={18} />
+          </button>
+        </span>
+
+        <span className="w-px self-stretch bg-black/10 hidden sm:block" />
+
+        <span className="flex items-center gap-1.5 flex-wrap max-w-[300px]">
+          {COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => { setColor(c); if (tool === "eraser") setTool("pen"); }}
+              disabled={disabled}
+              className={`w-6 h-6 rounded-full border transition-transform hover:scale-110 ${color === c && tool !== "eraser" ? "ring-2 ring-offset-2 ring-[#7c5cff] scale-110" : "border-black/20"}`}
+              style={{ backgroundColor: c }}
+              title={c}
+              aria-label={`色 ${c}`}
+            />
+          ))}
+        </span>
+
+        <span className="w-px self-stretch bg-black/10 hidden sm:block" />
+
+        <span className="flex items-center gap-1">
+          {WIDTHS.map((w, i) => (
+            <button
+              key={w}
+              type="button"
+              onClick={() => setWidth(w)}
+              disabled={disabled}
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${width === w ? "bg-[#7c5cff]/15 ring-2 ring-[#7c5cff]" : "hover:bg-black/5"}`}
+              title={`太さ: ${WIDTH_LABELS[i]}`}
+              aria-label={`太さ ${WIDTH_LABELS[i]}`}
+            >
+              <span className="rounded-full bg-gray-800" style={{ width: Math.max(4, w), height: Math.max(4, w) }} />
+            </button>
+          ))}
+        </span>
+
+        <span className="ml-auto flex items-center gap-1">
+          <button type="button" onClick={undo} disabled={disabled || !canUndo} className="p-2 rounded-xl hover:bg-black/5 text-gray-600 disabled:opacity-40" title="元に戻す" aria-label="元に戻す">
+            <RotateCcw size={18} />
+          </button>
+          <button type="button" onClick={redo} disabled={disabled || !canRedo} className="p-2 rounded-xl hover:bg-black/5 text-gray-600 disabled:opacity-40" title="やり直す" aria-label="やり直す">
+            <RotateCw size={18} />
+          </button>
+          <button type="button" onClick={clear} disabled={disabled || (strokeCount === 0 && !canUndo)} className="p-2 rounded-xl hover:bg-black/5 text-gray-600 disabled:opacity-40" title="クリア" aria-label="クリア">
+            <Trash2 size={18} />
+          </button>
+        </span>
+      </div>
+
+      <p className="text-xs text-white/70 mt-2">
+        塗りつぶしは囲んだところに色がつきます。白紙のままでも提出できます。描いた絵は発表まで他のプレイヤーには見えません。
+      </p>
       <button
         type="button"
         onClick={submit}
         disabled={disabled || submitting}
-        className="btn w-full mt-2 accent-bg text-white disabled:opacity-50"
+        className="mt-3 w-full py-3.5 rounded-2xl font-black text-lg text-white shadow-lg transition-transform hover:scale-[1.01] active:scale-95 disabled:opacity-50"
+        style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}
       >
-        {submitting ? "アップロード中…" : "絵を提出する"}
+        {submitting ? "アップロード中…" : "絵を提出する ✓ DONE!"}
       </button>
     </div>
   );

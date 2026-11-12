@@ -1749,8 +1749,8 @@ function TextChannelPanel({
         </div>
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
           {/* 伝言ゲーム: テキストチャンネルから開始する。開始者がホストになる。 */}
-          <button onClick={() => onOpenGame?.(null)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="ゲームを始める" aria-label="ゲームを始める">
-            <Gamepad2 size={18} />
+          <button onClick={() => onOpenGame?.(null)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-black text-white shadow transition-transform hover:scale-105 active:scale-95" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }} title="伝言ゲームを始める" aria-label="伝言ゲームを始める">
+            <Gamepad2 size={15} /> <span className="hidden sm:inline">伝言ゲーム</span>
           </button>
           <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="ピン留めされたメッセージ">
             <Pin size={18} />
@@ -1852,9 +1852,21 @@ function TextChannelPanel({
                     {gameIdFromMsg && (
                       <button
                         onClick={() => onOpenGame?.(gameIdFromMsg)}
-                        className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1.5 rounded-lg accent-bg text-white"
+                        className="mt-2 w-full max-w-[320px] block text-left rounded-2xl p-[2px] transition-transform hover:scale-[1.02] active:scale-95"
+                        style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a,#ffd60a)" }}
                       >
-                        <Gamepad2 size={13} /> ゲームを開く
+                        <span className="block rounded-2xl bg-[#191637] px-4 py-3">
+                          <span className="flex items-center gap-2 text-white font-black text-sm">
+                            <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}>
+                              <Gamepad2 size={16} />
+                            </span>
+                            伝言ゲーム
+                            <span className="ml-auto text-[11px] font-black px-2 py-1 rounded-full text-white" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}>
+                              参加する →
+                            </span>
+                          </span>
+                          <span className="block text-white/60 text-xs mt-2">お題 → 絵 → 推測の伝言ゲーム。タップして開く！</span>
+                        </span>
                       </button>
                     )}
                   </div>

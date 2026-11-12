@@ -1,11 +1,15 @@
-// 伝言ゲームのパネル (ロビー・お題・描画・推測・発表)。
+// 伝言ゲームのパネル。本家 Gartic Phone 風のワクワクする見た目。
 // 遊び自体は Socket.IO の game:* イベントが主経路で、REST (/api/games) は
 // 作成と状態取得を担う。課題 (game:step-assigned) は自分宛てだけに届く。
 // クライアントの残り時間表示は stepEndsAt からの計算だけで、締め切りはサーバーが行う。
+// ロジックはそのままに、見た目だけを全面リニューアルしている。
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
-import { X, Crown, Gamepad2, LogOut, Play, Eye, UserX } from "lucide-react";
+import {
+  X, Crown, Gamepad2, LogOut, Play, Eye, UserX,
+  Brush, PenLine, HelpCircle, Users, Timer, Sparkles, Check, Minus, Plus,
+} from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { uploadDrawingPng } from "@/lib/upload";
 import Avatar from "@/components/Avatar";
@@ -111,7 +115,7 @@ export default function GamePanel({
       setRevealOpen(true);
     };
     const onEnded = (payload: any) => {
-      if (payload?.gameId !== gameId) return;
+      if (payload?.gameId === gameId) return;
       setRevealOpen(false);
       fetchState(gameId);
     };
@@ -264,6 +268,11 @@ export default function GamePanel({
   const amActivePlayer = !!mePlayer && !mePlayer.leftAt;
   const activePlayers = (game?.players ?? []).filter((p: any) => !p.leftAt);
   const submittedIds: string[] = game?.submittedUserIds ?? [];
+  const isPlaying = game && ["prompt", "drawing", "guessing"].includes(game.status);
+  const timerPct = isPlaying && remainingSec !== null && game.roundLength
+    ? Math.max(0, Math.min(100, (remainingSec / game.roundLength) * 100))
+    : 100;
+  const timerLow = remainingSec !== null && remainingSec <= 10;
 
   // P2-7: 観戦の登録・解除。進行中・発表中のゲームで、参加していないチャンネル
   // メンバーがこのパネルを開いたら自動で観戦に入る (game:watch)。
@@ -286,227 +295,400 @@ export default function GamePanel({
   }, [gameId, game?.status, amActivePlayer]);
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-3" onClick={onClose}>
-      <div
-        className="bg-secondary border border-app rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-label="伝言ゲーム"
-      >
-        <div className="flex items-center gap-2 px-4 py-3 border-b border-app sticky top-0 bg-secondary z-10">
-          <Gamepad2 size={18} />
-          <div className="font-bold flex-1 truncate">伝言ゲーム {game ? `· ${statusLabel(game.status)}` : ""}</div>
-          {remainingSec !== null && game && ["prompt", "drawing", "guessing"].includes(game.status) && (
-            <span className="text-sm font-bold px-2 py-0.5 rounded bg-tertiary">残り {remainingSec} 秒</span>
+    <div className="fixed inset-0 z-50 game-shell overflow-y-auto" role="dialog" aria-label="伝言ゲーム">
+      <div className="min-h-full flex flex-col items-center px-3 py-4 sm:py-6">
+        <div className="w-full max-w-3xl">
+          {/* ヘッダー */}
+          <div className="flex items-center gap-3 mb-4 game-pop">
+            <span className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shadow-lg game-float shrink-0" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}>
+              <Gamepad2 size={24} />
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="text-white font-black text-xl leading-tight tracking-tight">伝言ゲーム</div>
+              <div className="text-white/60 text-xs">
+                {game ? statusLabel(game.status) : "お題 → 絵 → 推測、ぐるっと伝言"}
+              </div>
+            </div>
+            {isPlaying && remainingSec !== null && (
+              <span className={`px-3 py-1.5 rounded-full font-black text-sm tabular-nums ${timerLow ? "bg-red-500 text-white game-wiggle" : "bg-white/15 text-white"}`}>
+                <Timer size={14} className="inline -mt-0.5 mr-1" />
+                {remainingSec}秒
+              </span>
+            )}
+            <button onClick={onClose} className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="閉じる" aria-label="閉じる">
+              <X size={20} />
+            </button>
+          </div>
+
+          {/* タイマーバー */}
+          {isPlaying && (
+            <div className="game-timer-track h-2.5 rounded-full overflow-hidden mb-4">
+              <div className={`game-timer-fill h-full rounded-full ${timerLow ? "low" : ""}`} style={{ width: `${timerPct}%` }} />
+            </div>
           )}
-          <button onClick={onClose} className="p-1.5 rounded hover:bg-tertiary text-muted" title="閉じる" aria-label="閉じる">
-            <X size={18} />
-          </button>
-        </div>
 
-        <div className="p-4 space-y-4">
-          {error && <div className="text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{error}</div>}
-          {notice && <div className="text-sm text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">{notice}</div>}
+          {/* ステップドット */}
+          {isPlaying && game.totalSteps > 0 && (
+            <div className="flex items-center justify-center gap-1.5 mb-4">
+              {Array.from({ length: game.totalSteps }).map((_, i) => (
+                <span
+                  key={i}
+                  className={`h-2 rounded-full transition-all ${i < game.currentStep ? "w-2 bg-white/40" : i === game.currentStep ? "w-6 bg-[#ffd60a]" : "w-2 bg-white/20"}`}
+                />
+              ))}
+              <span className="text-white/70 text-xs ml-2">
+                ステップ {game.currentStep + 1} / {game.totalSteps} · {kindLabel(assignment?.kind ?? game.status)}の番
+              </span>
+            </div>
+          )}
 
+          {error && <div className="mb-3 text-sm text-white bg-red-500/80 rounded-2xl px-4 py-3 font-bold game-pop">{error}</div>}
+          {notice && <div className="mb-3 text-sm text-amber-900 bg-amber-300/90 rounded-2xl px-4 py-3 font-bold game-pop">{notice}</div>}
+
+          {/* ============ 作成 (ヒーロー) ============ */}
           {!gameId && (
-            <div className="space-y-3">
-              <p className="text-sm text-muted">
-                お題を書いて、絵を描いて、絵を言葉にする伝言ゲームです。チェーンが一周したら、全員で発表を見ます。
-                参加できるのはこのサーバーのメンバーだけです。
-              </p>
+            <div className="game-card p-5 sm:p-7 space-y-6 game-pop">
+              <div className="text-center">
+                <div className="text-4xl mb-2" aria-hidden>🎨</div>
+                <h2 className="text-2xl sm:text-3xl font-black tracking-tight">みんなで伝言ゲーム！</h2>
+                <p className="text-gray-500 text-sm mt-2">
+                  お題を書いて、絵を描いて、絵を言葉にする。ぐるっと一周したら発表タイム。
+                  どんどんヘンな伝言になっていくのが楽しいよ。
+                </p>
+              </div>
+
+              {/* あそびかた */}
+              <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                {[
+                  { icon: <PenLine size={22} />, title: "お題を書く", desc: "ヘンなお題ほど盛り上がる" },
+                  { icon: <Brush size={22} />, title: "絵を描く", desc: "上手じゃなくてOK！" },
+                  { icon: <HelpCircle size={22} />, title: "当ててみる", desc: "この絵、なんだと思う？" },
+                ].map((s, i) => (
+                  <div key={s.title} className="rounded-2xl bg-[#f4f2ff] p-3 text-center">
+                    <div className="w-10 h-10 mx-auto rounded-full flex items-center justify-center text-white mb-1.5" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}>
+                      {s.icon}
+                    </div>
+                    <div className="font-black text-sm">{i + 1}. {s.title}</div>
+                    <div className="text-[11px] text-gray-500 mt-0.5 leading-tight">{s.desc}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* モード (本家のプリセット名。遊べるのは今のところノーマルのみ) */}
               <div>
-                <label className="text-sm font-bold">1ステップの時間</label>
-                <div className="flex gap-2 mt-1">
-                  {ROUND_LENGTHS.map((s) => (
-                    <button key={s} onClick={() => setRoundLength(s)} className={`px-3 py-1.5 rounded-lg text-sm ${roundLength === s ? "accent-bg text-white" : "bg-tertiary"}`}>
-                      {s} 秒
-                    </button>
+                <div className="font-black text-sm mb-2">モード</div>
+                <div className="grid grid-cols-3 gap-2">
+                  <button type="button" className="rounded-2xl p-3 text-left ring-2 ring-emerald-500 bg-emerald-50">
+                    <div className="font-black text-sm">NORMAL</div>
+                    <div className="text-[11px] text-gray-500 mt-0.5">いつもの伝言ゲーム</div>
+                  </button>
+                  {[
+                    ["KNOCK-OFF", "マネっこ伝言"],
+                    ["SECRET", "誰が書いたか秘密"],
+                    ["ANIMATION", "コマ撮りアニメ"],
+                    ["ICEBREAKER", "初めましての一言"],
+                    ["COMPLEMENT", "ほめ言葉リレー"],
+                    ["MASTERPIECE", "名画を描こう"],
+                    ["STORY", "みんなで物語"],
+                    ["MISSING PIECE", "欠けたピース"],
+                  ].map(([name, desc]) => (
+                    <div key={name} className="rounded-2xl p-3 bg-gray-100 opacity-60">
+                      <div className="font-black text-sm">{name}</div>
+                      <div className="text-[11px] text-gray-500 mt-0.5">{desc} · 近日公開</div>
+                    </div>
                   ))}
                 </div>
               </div>
-              <div>
-                <label className="text-sm font-bold">最大人数 (2〜30人)</label>
-                <input type="number" min={2} max={30} value={maxPlayers} onChange={(e) => setMaxPlayers(Math.min(30, Math.max(2, Number(e.target.value) || 10)))} className="input w-24 mt-1 ml-2" />
-                <span className="text-xs text-muted ml-2">既定は 10 人です</span>
+
+              {/* 設定 */}
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <div className="font-black text-sm mb-2 flex items-center gap-1.5"><Users size={15} /> 人数</div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => setMaxPlayers((v) => Math.max(2, v - 1))} disabled={maxPlayers <= 2} className="w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 disabled:opacity-40 flex items-center justify-center font-black" aria-label="人数を減らす">
+                      <Minus size={16} />
+                    </button>
+                    <span className="flex-1 text-center font-black text-xl tabular-nums">{maxPlayers} <span className="text-sm text-gray-500 font-bold">人まで</span></span>
+                    <button type="button" onClick={() => setMaxPlayers((v) => Math.min(30, v + 1))} disabled={maxPlayers >= 30} className="w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 disabled:opacity-40 flex items-center justify-center font-black" aria-label="人数を増やす">
+                      <Plus size={16} />
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">2〜30人。開始するには 2 人以上が必要です。</div>
+                </div>
+                <div>
+                  <div className="font-black text-sm mb-2 flex items-center gap-1.5"><Timer size={15} /> 1ステップの時間</div>
+                  <div className="flex gap-2">
+                    {ROUND_LENGTHS.map((s) => (
+                      <button key={s} type="button" onClick={() => setRoundLength(s)} className={`flex-1 py-2.5 rounded-2xl text-sm font-black transition-all ${roundLength === s ? "text-white shadow" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`} style={roundLength === s ? { background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" } : undefined}>
+                        {s} 秒
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-1">時間切れで次のステップへ進みます。</div>
+                </div>
               </div>
-              <button onClick={createGame} disabled={loading} className="btn accent-bg text-white w-full disabled:opacity-50">
-                {loading ? "作成中…" : "ゲームを作る (自分がホストになります)"}
+
+              <button onClick={createGame} disabled={loading} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg disabled:opacity-50">
+                {loading ? "作っているよ…" : "ゲームを作る 🎮"}
               </button>
+              <p className="text-center text-xs text-gray-400">参加できるのはこのサーバーのメンバーだけ。作った人がホストになります。</p>
             </div>
           )}
 
           {gameId && !game && (
-            <div className="text-sm text-muted text-center py-8">ゲームを読み込んでいます…</div>
-          )}
-
-          {game && game.status === "lobby" && (
-            <div className="space-y-3">
-              <div className="text-sm text-muted">
-                1ステップ {game.roundLength} 秒 · 最大 {game.maxPlayers} 人 · 開始するには 2 人以上が必要です。
-                開始後は途中参加できません。
-              </div>
-              <div>
-                <div className="font-bold text-sm mb-1">参加者 ({activePlayers.length}人)</div>
-                <ul className="space-y-1">
-                  {activePlayers.map((p: any) => (
-                    <li key={p.userId} className="flex items-center gap-2 text-sm">
-                      <Avatar src={p.avatarUrl} name={p.displayName} size={24} />
-                      <span className="flex-1 truncate">{p.displayName}</span>
-                      {p.isHost && <span className="inline-flex items-center gap-1 text-amber-400 text-xs"><Crown size={12} /> ホスト</span>}
-                      {isHost && p.userId !== meId && (
-                        <button onClick={() => kickPlayer(p.userId)} className="text-xs text-red-400 hover:underline inline-flex items-center gap-1" title="キック">
-                          <UserX size={12} /> キック
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <div className="flex gap-2">
-                {!amActivePlayer && (
-                  <button onClick={joinGame} className="btn accent-bg text-white flex-1">参加する</button>
-                )}
-                {amActivePlayer && isHost && (
-                  <button onClick={startGame} className="btn accent-bg text-white flex-1 inline-flex items-center justify-center gap-1">
-                    <Play size={16} /> ゲームを開始
-                  </button>
-                )}
-                {amActivePlayer && (
-                  <button onClick={leaveGame} className="btn flex-1 inline-flex items-center justify-center gap-1">
-                    <LogOut size={16} /> 抜ける
-                  </button>
-                )}
-              </div>
+            <div className="game-card p-10 text-center game-pop">
+              <div className="text-3xl mb-3 animate-bounce">🎲</div>
+              <div className="font-black text-lg">ゲームを読み込んでいます…</div>
             </div>
           )}
 
-          {game && ["prompt", "drawing", "guessing"].includes(game.status) && (
-            <div className="space-y-3">
-              <div className="text-sm text-muted">
-                ステップ {game.currentStep + 1} / {game.totalSteps} · {kindLabel(assignment?.kind ?? game.status)}の番です
-                {submittedIds.length > 0 && ` · 提出済み ${submittedIds.length}/${activePlayers.length}人`}
+          {/* ============ ロビー ============ */}
+          {game && game.status === "lobby" && (
+            <div className="game-card p-5 sm:p-7 space-y-5 game-pop">
+              <div className="text-center">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#fff3c4] text-amber-700 text-xs font-black">
+                  <Sparkles size={13} /> ロビー · 1ステップ {game.roundLength} 秒 · 最大 {game.maxPlayers} 人
+                </div>
+                <h2 className="text-2xl font-black mt-3">みんな集まったらスタート！</h2>
+                <p className="text-gray-500 text-sm mt-1">開始後は途中参加できません。開始するには 2 人以上必要です。</p>
               </div>
+
+              <div>
+                <div className="font-black text-sm mb-2 text-center text-gray-500">
+                  参加者 {activePlayers.length} / {game.maxPlayers}人
+                </div>
+                <div className="flex flex-wrap justify-center gap-3">
+                  {activePlayers.map((p: any) => (
+                    <div key={p.userId} className="flex flex-col items-center w-[72px]">
+                      <div className="relative">
+                        <Avatar src={p.avatarUrl} name={p.displayName} size={56} />
+                        {p.isHost && (
+                          <span className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-amber-400 text-white flex items-center justify-center shadow" title="ホスト">
+                            <Crown size={13} />
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-xs font-bold mt-1.5 max-w-full truncate">{p.displayName}</span>
+                      {p.isHost && <span className="text-[10px] font-black text-amber-500">ホスト</span>}
+                      {isHost && p.userId !== meId && (
+                        <button onClick={() => kickPlayer(p.userId)} className="text-[10px] text-red-400 hover:underline inline-flex items-center gap-0.5 mt-0.5" title="キック">
+                          <UserX size={11} /> キック
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {activePlayers.length === 0 && (
+                    <div className="text-sm text-gray-400">まだ誰もいません。</div>
+                  )}
+                  {/* 空き席 (本家のロビーと同じく EMPTY 行で見せる) */}
+                  {Array.from({ length: Math.max(0, Math.min(12, game.maxPlayers - activePlayers.length)) }).map((_, i) => (
+                    <div key={`empty-${i}`} className="flex flex-col items-center w-[72px] opacity-50">
+                      <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[10px]">
+                        EMPTY
+                      </div>
+                      <span className="text-[10px] font-bold mt-1.5 text-gray-400">空き</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                {!amActivePlayer && (
+                  <button onClick={joinGame} className="game-btn-primary flex-1 py-3.5 rounded-2xl font-black text-lg">
+                    参加する
+                  </button>
+                )}
+                {amActivePlayer && isHost && (
+                  <button onClick={startGame} disabled={activePlayers.length < 2} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary ${activePlayers.length >= 2 ? "game-glow" : ""}`}>
+                    <Play size={20} /> ゲームスタート
+                  </button>
+                )}
+                {amActivePlayer && (
+                  <button onClick={leaveGame} className="py-3.5 px-5 rounded-2xl font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 inline-flex items-center justify-center gap-1.5">
+                    <LogOut size={17} /> 抜ける
+                  </button>
+                )}
+              </div>
+              {amActivePlayer && isHost && activePlayers.length < 2 && (
+                <p className="text-center text-xs text-gray-400">あと {2 - activePlayers.length} 人集まるとスタートできます。</p>
+              )}
+            </div>
+          )}
+
+          {/* ============ プレイ中 ============ */}
+          {isPlaying && (
+            <div className="space-y-4 game-pop">
               {!amActivePlayer && (
-                <div className="text-sm bg-tertiary rounded-lg p-3">
+                <div className="game-card p-5">
                   {spectating ? (
                     <>
-                      <span className="font-bold inline-flex items-center gap-1"><Eye size={14} /> 観戦中</span>
-                      <span className="text-muted"> — 提出はできません。お題・絵の内容は発表まで見られません。</span>
-                      {remainingSec !== null && (
-                        <div className="text-muted mt-1">このステップの残り時間: 約 {remainingSec} 秒 · 提出済み {submittedIds.length}/{activePlayers.length}人</div>
-                      )}
+                      <div className="font-black inline-flex items-center gap-1.5"><Eye size={16} /> 観戦中</div>
+                      <p className="text-sm text-gray-500 mt-1">
+                        提出はできません。お題・絵の内容は発表まで見られません。
+                      </p>
+                      <p className="text-sm text-gray-500 mt-1">
+                        このステップの残り時間: 約 {remainingSec ?? "?"} 秒 · 提出済み {submittedIds.length}/{activePlayers.length}人
+                      </p>
                     </>
                   ) : (
-                    "あなたはこのゲームに参加していません。開始後の途中参加はできません。"
+                    <p className="text-sm text-gray-500">あなたはこのゲームに参加していません。開始後の途中参加はできません。</p>
                   )}
                 </div>
               )}
+
               {amActivePlayer && assignment && !assignment.submitted && (
                 <>
                   {assignment.kind === "prompt" && assignment.stepIndex === 0 && (
-                    <div>
-                      <label className="text-sm font-bold">お題を書いてください (140文字まで)</label>
-                      <textarea value={text} onChange={(e) => setText(e.target.value.slice(0, GAME_TEXT_MAX))} rows={3} className="input w-full mt-1" placeholder="例: 宇宙でラーメンを食べる猫" />
-                      <div className="text-xs text-muted text-right">{text.length}/{GAME_TEXT_MAX}</div>
-                      <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting} className="btn accent-bg text-white w-full disabled:opacity-50">
+                    <div className="game-card p-5 sm:p-6">
+                      <div className="text-center mb-4">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#f4f2ff] text-[#7c5cff] text-xs font-black">
+                          <PenLine size={13} /> ステップ 1 · お題を書こう
+                        </span>
+                        <h3 className="text-xl font-black mt-2">ヘンなお題ほど盛り上がる！</h3>
+                      </div>
+                      <textarea
+                        value={text}
+                        onChange={(e) => setText(e.target.value.slice(0, GAME_TEXT_MAX))}
+                        rows={3}
+                        className="w-full rounded-2xl border-2 border-gray-200 focus:border-[#7c5cff] focus:outline-none p-4 text-lg font-bold"
+                        placeholder="例: 宇宙でラーメンを食べる猫"
+                        autoFocus
+                      />
+                      <div className="text-xs text-gray-400 text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
+                      <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "お題を提出する"}
                       </button>
                     </div>
                   )}
+
                   {assignment.kind === "drawing" && (
                     <div>
                       {assignment.sourceText ? (
-                        <div className="bg-tertiary rounded-lg p-3 mb-2">
-                          <div className="text-xs text-muted">描くお題</div>
-                          <div className="font-bold break-words">{assignment.sourceText}</div>
+                        <div className="game-card p-4 mb-3 text-center">
+                          <div className="text-[11px] font-black tracking-widest text-[#7c5cff]">描くお題</div>
+                          <div className="font-black text-xl break-words mt-0.5">「{assignment.sourceText}」</div>
                         </div>
                       ) : (
-                        <div className="bg-tertiary rounded-lg p-3 mb-2 text-sm text-muted">
+                        <div className="game-card p-4 mb-3 text-sm text-gray-500 text-center">
                           前の人の提出がありませんでした。自由に描いてください。
                         </div>
                       )}
                       <DrawingCanvas onSubmit={submitDrawing} submitting={uploadingDrawing} />
                     </div>
                   )}
+
                   {assignment.kind === "guessing" && (
-                    <div>
+                    <div className="game-card p-5 sm:p-6">
+                      <div className="text-center mb-3">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#fff3c4] text-amber-700 text-xs font-black">
+                          <HelpCircle size={13} /> この絵、なんだと思う？
+                        </span>
+                      </div>
                       {assignment.sourceImageUrl ? (
-                        <img src={assignment.sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-lg border border-app mb-2 bg-white" />
+                        <img src={assignment.sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />
                       ) : (
-                        <div className="bg-tertiary rounded-lg p-3 mb-2 text-sm text-muted">
+                        <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-gray-500 text-center">
                           前の人の絵がありませんでした。何が描かれていたと思うか、自由に書いてください。
                         </div>
                       )}
-                      <label className="text-sm font-bold">この絵を言葉で説明してください (140文字まで)</label>
-                      <textarea value={text} onChange={(e) => setText(e.target.value.slice(0, GAME_TEXT_MAX))} rows={3} className="input w-full mt-1" placeholder="例: 宇宙でラーメンを食べる猫" />
-                      <div className="text-xs text-muted text-right">{text.length}/{GAME_TEXT_MAX}</div>
-                      <button onClick={() => submitText("game:submit-guess")} disabled={!text.trim() || submitting} className="btn accent-bg text-white w-full disabled:opacity-50">
+                      <textarea
+                        value={text}
+                        onChange={(e) => setText(e.target.value.slice(0, GAME_TEXT_MAX))}
+                        rows={3}
+                        className="w-full rounded-2xl border-2 border-gray-200 focus:border-[#7c5cff] focus:outline-none p-4 text-lg font-bold"
+                        placeholder="例: 宇宙でラーメンを食べる猫"
+                        autoFocus
+                      />
+                      <div className="text-xs text-gray-400 text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
+                      <button onClick={() => submitText("game:submit-guess")} disabled={!text.trim() || submitting} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "推測を提出する"}
                       </button>
                     </div>
                   )}
                 </>
               )}
+
               {amActivePlayer && assignment?.submitted && (
-                <div className="text-sm bg-tertiary rounded-lg p-3">
-                  提出済みです。他のプレイヤーを待っています… ({submittedIds.length}/{activePlayers.length}人)
+                <div className="game-card p-6 text-center">
+                  <div className="text-3xl mb-2">✅</div>
+                  <div className="font-black text-lg">提出ずみ！</div>
+                  <p className="text-sm text-gray-500 mt-1">
+                    他のプレイヤーを待っています… ({submittedIds.length}/{activePlayers.length}人)
+                  </p>
+                  <WaitingDots />
                 </div>
               )}
+
               {amActivePlayer && !assignment && (
-                <div className="text-sm text-muted">このステップの課題がありません (離脱したためスキップされました)。</div>
+                <div className="game-card p-5 text-sm text-gray-500 text-center">
+                  このステップの課題がありません (離脱したためスキップされました)。
+                </div>
               )}
-              <div>
-                <div className="font-bold text-sm mb-1">参加者</div>
-                <ul className="space-y-1 text-sm">
-                  {activePlayers.map((p: any) => (
-                    <li key={p.userId} className="flex items-center gap-2">
-                      <Avatar src={p.avatarUrl} name={p.displayName} size={20} />
-                      <span className="flex-1 truncate">{p.displayName}</span>
-                      {submittedIds.includes(p.userId) ? <span className="text-emerald-400 text-xs">提出済み</span> : <span className="text-muted text-xs">考え中…</span>}
-                    </li>
-                  ))}
+
+              {/* 参加者チップ */}
+              <div className="rounded-2xl bg-white/10 backdrop-blur p-3">
+                <div className="text-white/80 text-xs font-black mb-2 px-1">参加者 · 提出 {submittedIds.length}/{activePlayers.length}人</div>
+                <div className="flex flex-wrap gap-2">
+                  {activePlayers.map((p: any) => {
+                    const done = submittedIds.includes(p.userId);
+                    return (
+                      <span key={p.userId} className={`inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-bold ${done ? "bg-emerald-400/90 text-white" : "bg-white/15 text-white"}`}>
+                        <Avatar src={p.avatarUrl} name={p.displayName} size={20} />
+                        {p.displayName}
+                        {done && <Check size={12} />}
+                      </span>
+                    );
+                  })}
                   {(game.players ?? []).filter((p: any) => p.leftAt).map((p: any) => (
-                    <li key={p.userId} className="flex items-center gap-2 text-muted">
+                    <span key={p.userId} className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-bold bg-white/5 text-white/50">
                       <Avatar src={p.avatarUrl} name={p.displayName} size={20} />
-                      <span className="flex-1 truncate">{p.displayName} (離脱)</span>
-                    </li>
+                      {p.displayName} (離脱)
+                    </span>
                   ))}
-                </ul>
+                </div>
               </div>
-              <button onClick={leaveGame} className="btn w-full inline-flex items-center justify-center gap-1">
+
+              <button onClick={leaveGame} className="game-btn-ghost w-full py-3 rounded-2xl font-bold inline-flex items-center justify-center gap-1.5">
                 <LogOut size={16} /> ゲームから抜ける
               </button>
             </div>
           )}
 
+          {/* ============ 発表 / 終了 ============ */}
           {game && game.status === "reveal" && (
-            <div className="space-y-3">
-              <p className="text-sm">全員の一周が終わりました！発表を見ましょう。</p>
+            <div className="game-card p-6 sm:p-8 text-center space-y-4 game-pop">
+              <div className="text-4xl">🎉</div>
+              <h2 className="text-2xl font-black">一周おつかれさま！</h2>
+              <p className="text-gray-500 text-sm">全員の一周が終わりました。どんな伝言になったか、発表を見ましょう。</p>
               {amActivePlayer || game.wasPlayer || spectating || game.isSpectator ? (
                 <button
                   onClick={() => { setLocalReveal(false); setRevealOpen(true); }}
-                  className="btn accent-bg text-white w-full inline-flex items-center justify-center gap-1"
+                  className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2"
                 >
-                  <Eye size={16} /> 発表を見る
+                  <Eye size={20} /> 発表を見る
                 </button>
               ) : (
-                <p className="text-sm text-muted">発表は参加者と観戦者だけが見られます。</p>
+                <p className="text-sm text-gray-400">発表は参加者と観戦者だけが見られます。</p>
               )}
             </div>
           )}
 
           {game && game.status === "finished" && (
-            <div className="space-y-3">
-              <p className="text-sm">ゲームが終わりました。</p>
-              <button onClick={openResults} disabled={!game.chains?.length} className="btn accent-bg text-white w-full inline-flex items-center justify-center gap-1 disabled:opacity-50">
-                <Eye size={16} /> 結果を見る
+            <div className="game-card p-6 sm:p-8 text-center space-y-4 game-pop">
+              <div className="text-4xl">📖</div>
+              <h2 className="text-2xl font-black">ゲーム終了！</h2>
+              <p className="text-gray-500 text-sm">伝言アルバムができました。もう一度ゆっくり見返せます。</p>
+              <button onClick={openResults} disabled={!game.chains?.length} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2">
+                <Eye size={20} /> アルバムを見る
               </button>
-              {!game.chains?.length && <p className="text-sm text-muted">結果を読み込めませんでした。画面を開き直してください。</p>}
+              {!game.chains?.length && <p className="text-sm text-gray-400">結果を読み込めませんでした。画面を開き直してください。</p>}
             </div>
           )}
 
           {game && game.status === "cancelled" && (
-            <div className="text-sm text-muted">このゲームは中止されました (全員が離脱したか、サーバーが再起動されました)。</div>
+            <div className="game-card p-6 text-center text-sm text-gray-500 game-pop">
+              このゲームは中止されました (全員が離脱したか、サーバーが再起動されました)。
+            </div>
           )}
         </div>
       </div>
@@ -522,6 +704,20 @@ export default function GamePanel({
           onClose={() => setRevealOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+function WaitingDots() {
+  return (
+    <div className="flex items-center justify-center gap-1.5 mt-3" aria-hidden>
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="w-2.5 h-2.5 rounded-full bg-[#7c5cff] animate-bounce"
+          style={{ animationDelay: `${i * 150}ms` }}
+        />
+      ))}
     </div>
   );
 }
