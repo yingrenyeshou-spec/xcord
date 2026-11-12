@@ -1,0 +1,43 @@
+// C4: アカウント復旧コードの発行。ログイン中に一度だけ表示する使い捨て
+// コード (7 日有効・1 回限り) を作る。発行には有効なログインセッションが
+// 必要 (getServerSession が LoginSession の有効性を確認する) ため、
+// 失効済みセッションから新しいコードは発行できない。平文のコードは
+// このレスポンスでのみ返し、DB には SHA-256 ハッシュだけを保存する。
+// 復旧時に POST /api/account-recovery/restore へ JWT と一緒に送る。
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import crypto from "node:crypto";
+import { checkRateLimited } from "@/lib/rateLimitRedis";
+
+const CODE_TTL_MS = 7 * 24 * 60 * 60_000;
+
+export async function POST() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  if (await checkRateLimited(`recovery-code:user:${session.user.id}`, 3, 60 * 60_000)) {
+    return NextResponse.json({ error: "発行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, username: true },
+  });
+  if (!user) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+
+  // 既存の未使用コードは無効化してから新しいものを発行する (有効なコードは常に 1 本)。
+  await prisma.accountRecoveryToken
+    .deleteMany({ where: { userId: user.id, usedAt: null } })
+    .catch(() => null);
+
+  const code = crypto.randomBytes(24).toString("base64url");
+  const tokenHash = crypto.createHash("sha256").update(code).digest("hex");
+  const expiresAt = new Date(Date.now() + CODE_TTL_MS);
+  await prisma.accountRecoveryToken.create({
+    data: { userId: user.id, username: user.username, tokenHash, expiresAt },
+  });
+
+  return NextResponse.json({ recoveryCode: code, expiresAt: expiresAt.toISOString() });
+}

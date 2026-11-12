@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import bcrypt from "bcryptjs";
+import crypto from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 
 const bodySchema = z.object({
   password: z.string().min(6).max(200),
+  // C4: 使い捨ての復旧コード (設定画面でログイン中に発行したもの)。必須。
+  recoveryCode: z.string().trim().min(10).max(200),
   displayName: z.string().trim().min(1).max(30).optional(),
   bio: z.string().max(300).optional(),
   avatarUrl: z.string().url().max(2000).optional().nullable(),
@@ -35,7 +38,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.errors[0]?.message || "入力内容を確認してください" }, { status: 400 });
   }
 
+  // C4: JWT だけでは復旧させない。短命・使い捨ての復旧コードを必須にする。
+  // LoginSession 照合は選ばなかった。LoginSession は User 削除で FK 連鎖削除
+  // される (onDelete: Cascade) ため、削除済みアカウントの復旧では照合対象が
+  // 常に存在せず、復旧自体が不可能になる。アプリ内にユーザー削除エンドポイントは
+  // なく、削除は DB 直操作などで行われるため、この問題は必ず発生する。
+  // 代わりに、ログイン中に発行した復旧コード (ハッシュのみ保存・7 日有効・
+  // 1 回限り) を第二の鍵にする。発行には getServerSession が通る有効な
+  // ログインセッションが必要なため、失効済みセッションから新しいコードは
+  // 発行できない。JWT を盗んだだけの攻撃者はコードを持っていない。
   const username = token.name.trim().toLowerCase();
+  const tokenHash = crypto.createHash("sha256").update(parsed.data.recoveryCode.trim()).digest("hex");
+  const recoveryToken = await prisma.accountRecoveryToken
+    .findUnique({ where: { tokenHash }, select: { id: true, userId: true, username: true, expiresAt: true, usedAt: true } })
+    .catch(() => null);
+  if (
+    !recoveryToken ||
+    recoveryToken.userId !== token.id ||
+    recoveryToken.username !== username ||
+    recoveryToken.usedAt ||
+    new Date(recoveryToken.expiresAt) <= new Date()
+  ) {
+    return NextResponse.json({ error: "復旧コードが無効か、有効期限が切れています" }, { status: 401 });
+  }
+
   const existingById = await prisma.user.findUnique({ where: { id: token.id }, select: { id: true } }).catch(() => null);
   if (existingById) {
     return NextResponse.json({ error: "このアカウントはすでに復旧されています。通常のログインをお試しください" }, { status: 409 });
@@ -68,6 +94,11 @@ export async function POST(req: NextRequest) {
       },
       select: { id: true, username: true, displayName: true, avatarUrl: true },
     });
+
+    // 復旧コードは 1 回限り。ユーザー作成に成功したら使用済みにする。
+    await prisma.accountRecoveryToken
+      .update({ where: { id: recoveryToken.id }, data: { usedAt: new Date() } })
+      .catch(() => null);
 
     console.warn(`[account-recovery] restored account id=${user.id} username=${user.username}`);
     return NextResponse.json({ ok: true, user });

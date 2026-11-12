@@ -1,0 +1,83 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { gameCreateSchema } from "@/lib/validation";
+import { pushChannelMessage } from "@/lib/realtimeNotify";
+import {
+  createGameSystemMessage,
+  ensureChannelMember,
+  loadGame,
+  serializeGameForViewer,
+} from "@/lib/gameApi";
+
+// 伝言ゲームの作成とチャンネル内のゲーム一覧。遊び自体 (参加・開始・提出) は
+// Socket.IO の game:* イベントが主経路で、REST は作成と状態取得を担う。
+// 作成はチャンネルのメンバーのみ。1 チャンネルにつき進行中のゲームは 1 本まで。
+
+export async function GET(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const userId = (session.user as any).id as string;
+  const { searchParams } = new URL(req.url);
+  const channelId = searchParams.get("channelId") || "";
+  if (!channelId) return NextResponse.json({ error: "channelId が必要です" }, { status: 400 });
+  const access = await ensureChannelMember(channelId, userId);
+  if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+  const games = await prisma.game.findMany({
+    where: { channelId },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+    include: {
+      players: { include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } }, orderBy: { joinedAt: "asc" } },
+      chains: { include: { steps: true }, orderBy: { position: "asc" } },
+    },
+  });
+  return NextResponse.json({ games: games.map((g: any) => serializeGameForViewer(g, userId)) });
+}
+
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const userId = (session.user as any).id as string;
+  if (isRateLimited(`game:create:${userId}`, 5, 60 * 60 * 1000)) {
+    return NextResponse.json({ error: "ゲームの作成回数が多すぎます。しばらく待ってからお試しください" }, { status: 429 });
+  }
+  const body = await req.json().catch(() => ({}));
+  const parsed = gameCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "入力が不正です (チャンネル・1ステップの秒数 30/60/90・人数 2〜30 を確認してください)" }, { status: 400 });
+  }
+  const { channelId, roundLength, maxPlayers } = parsed.data;
+  const access = await ensureChannelMember(channelId, userId);
+  if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+  // 進行中のゲームが既にあるチャンネルでは新規作成しない (ロビーの分散を防ぐ)。
+  const existing = await prisma.game.findFirst({
+    where: { channelId, status: { in: ["lobby", "prompt", "drawing", "guessing", "reveal"] } },
+    select: { id: true, status: true },
+  });
+  if (existing) {
+    return NextResponse.json({ error: "このチャンネルでは既にゲームが進行中です", gameId: existing.id }, { status: 409 });
+  }
+  const me = await prisma.user.findUnique({ where: { id: userId }, select: { displayName: true } });
+  const game = await prisma.game.create({
+    data: {
+      serverId: access.serverId,
+      channelId,
+      hostId: userId,
+      status: "lobby",
+      roundLength,
+      maxPlayers,
+      players: { create: { userId: userId, isHost: true } },
+    },
+    include: {
+      players: { include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } },
+      chains: { include: { steps: true } },
+    },
+  });
+  const message = await createGameSystemMessage(game, "invite", me?.displayName ?? "誰か");
+  pushChannelMessage(message, channelId);
+  const fresh = await loadGame(game.id);
+  return NextResponse.json({ game: serializeGameForViewer(fresh ?? game, userId) }, { status: 201 });
+}

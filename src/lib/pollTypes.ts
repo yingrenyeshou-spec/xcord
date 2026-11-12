@@ -22,14 +22,22 @@ export type PollShape = {
 
 export function shapePoll(poll: any, meId?: string): PollShape | null {
   if (!poll) return null;
+  // P0-9: API は全投票行ではなく「選択肢ごとの件数（_count）＋自分の投票」
+  // だけを返すようになった。旧形式（votes 全件）もフォールバックで読める。
   const options = (poll.options || []).map((o: any) => ({
     id: o.id,
     label: o.label,
     position: o.position ?? 0,
-    count: (poll.votes || []).filter((v: any) => v.optionId === o.id).length,
+    count:
+      typeof o._count?.votes === "number"
+        ? o._count.votes
+        : (poll.votes || []).filter((v: any) => v.optionId === o.id).length,
   }));
   options.sort((a: any, b: any) => a.position - b.position);
-  const totalVotes = (poll.votes || []).length;
+  const totalVotes =
+    poll.options?.some((o: any) => typeof o._count?.votes === "number")
+      ? options.reduce((sum: number, o: any) => sum + o.count, 0)
+      : (poll.votes || []).length;
   const myVotes = meId ? (poll.votes || []).filter((v: any) => v.userId === meId).map((v: any) => v.optionId) : [];
   const closedByTime = new Date(poll.closesAt).getTime() <= Date.now();
   return {

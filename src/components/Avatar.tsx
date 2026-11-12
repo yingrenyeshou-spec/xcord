@@ -1,5 +1,7 @@
 "use client";
 
+import { optimizedAvatarUrl } from "@/lib/imagekitUrl";
+
 // デコレーションごとのワンポイントアイコン(Discord Nitro風のリング+小バッジ演出)
 const DECORATION_ICON: Record<string, string> = {
   aurora: "✦",
@@ -33,7 +35,7 @@ export default function Avatar({
       style={{ width: size, height: size, fontSize: Math.max(10, size * 0.4) }}
     >
       {src ? (
-        <img src={src} className="w-full h-full object-cover" alt="" />
+        <img src={optimizedAvatarUrl(src, size)} className="w-full h-full object-cover" alt="" />
       ) : (
         name?.[0]?.toUpperCase() || "?"
       )}

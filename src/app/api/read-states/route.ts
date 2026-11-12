@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { pushUnreadChanged } from "@/lib/realtimeNotify";
+import { countChannelUnread } from "@/lib/unreadCounts";
 
 // GET /api/read-states → 現在のサーバー/チャンネル/メンション/返信通知の未読集約を返す
 // SidebarNav / ServerRail / チャンネルリストで使う「新着あり」「赤丸数字」のソース
@@ -75,23 +76,25 @@ export async function GET() {
   });
   const viewableIds = new Set(viewable.map((c) => c.id));
 
-  const counts = await Promise.all(
+  // P0-10: 従来は閲覧可能チャンネルごとに count を 1 回ずつ発行していた（N+1）。
+  // しきい値（チャンネルごとの既読位置）付きの集計クエリ 1 回に置き換える。
+  const unreadByChannel = await countChannelUnread(
+    me,
     viewable.map((ch) => {
       const m = memberByServer.get(ch.serverId)!;
       const since =
         channelLastRead.get(ch.id) ?? serverLastRead.get(ch.serverId) ?? new Date(m.joinedAt as Date).getTime();
-      return prisma.channelMessage.count({
-        where: { channelId: ch.id, createdAt: { gt: new Date(since) }, userId: { not: me } },
-      });
-    }),
+      return { channelId: ch.id, since: new Date(since) };
+    })
   );
 
   const unreadPerServer = new Map<string, number>(serverIds.map((id) => [id, 0]));
   const unreadPerChannel = new Map<string, number>();
-  viewable.forEach((ch, i) => {
-    unreadPerChannel.set(ch.id, counts[i]);
-    unreadPerServer.set(ch.serverId, (unreadPerServer.get(ch.serverId) ?? 0) + counts[i]);
-  });
+  for (const ch of viewable) {
+    const count = unreadByChannel.get(ch.id) ?? 0;
+    unreadPerChannel.set(ch.id, count);
+    unreadPerServer.set(ch.serverId, (unreadPerServer.get(ch.serverId) ?? 0) + count);
+  }
 
   // サーバーごとの未読メンション件数(閲覧できるチャンネル宛のみ)
   const visibleMentions = mentionStates.filter((m) => !m.read && viewableIds.has(m.channelId));

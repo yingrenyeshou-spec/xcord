@@ -1,9 +1,47 @@
+// F6: 招待コードでの参加。まず期限付き・回数制限付きの ServerInvite を
+// 探し、なければ従来の Server.inviteCode (恒久コード) にフォールバックする。
+// 恒久コードは残す (移行パス: 既存リンクはそのまま使える。新規発行は
+// ServerInvite を使い、恒久コードの再生成は従来通り /api/servers/[id]/invite)。
+// 参加成功時に ServerInvite.uses を加算する (上限到達時は updateMany の
+// 件数で判定し、同時参加の競合でも上限を超えない)。
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendWelcomeMessage } from "@/lib/welcomeMessage";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { checkRateLimited } from "@/lib/rateLimitRedis";
+
+type ResolvedInvite = {
+  serverId: string;
+  inviteId: string | null;
+  expiresAt: Date | null;
+  maxUses: number | null;
+  uses: number;
+};
+
+function isInviteUsable(invite: { expiresAt: Date | null; maxUses: number | null; uses: number }): boolean {
+  if (invite.expiresAt && new Date(invite.expiresAt) <= new Date()) return false;
+  if (invite.maxUses !== null && invite.uses >= invite.maxUses) return false;
+  return true;
+}
+
+async function resolveInvite(code: string): Promise<ResolvedInvite | null> {
+  const extra = await prisma.serverInvite.findUnique({
+    where: { code },
+    select: { id: true, serverId: true, expiresAt: true, maxUses: true, uses: true },
+  });
+  if (extra) {
+    if (!isInviteUsable(extra)) return null;
+    return { serverId: extra.serverId, inviteId: extra.id, expiresAt: extra.expiresAt, maxUses: extra.maxUses, uses: extra.uses };
+  }
+  const legacy = await prisma.server.findUnique({
+    where: { inviteCode: code },
+    select: { id: true },
+  });
+  if (!legacy) return null;
+  return { serverId: legacy.id, inviteId: null, expiresAt: null, maxUses: null, uses: 0 };
+}
 
 export async function GET(_: Request, context: { params: Promise<{ code: string }> }) {
   const params = await context.params;
@@ -12,8 +50,13 @@ export async function GET(_: Request, context: { params: Promise<{ code: string 
     return NextResponse.json({ error: "未認証" }, { status: 401 });
   }
 
+  const resolved = await resolveInvite(params.code);
+  if (!resolved) {
+    return NextResponse.json({ error: "招待リンクが無効か、有効期限が切れています" }, { status: 404 });
+  }
+
   const server = await prisma.server.findUnique({
-    where: { inviteCode: params.code },
+    where: { id: resolved.serverId },
     select: {
       id: true,
       name: true,
@@ -33,7 +76,17 @@ export async function GET(_: Request, context: { params: Promise<{ code: string 
   }
 
   const { members, ...preview } = server;
-  return NextResponse.json({ ...preview, alreadyMember: members.length > 0 });
+  return NextResponse.json({
+    ...preview,
+    alreadyMember: members.length > 0,
+    // 期限付き招待の場合のみ有効期限・残り回数を返す
+    ...(resolved.inviteId
+      ? {
+          inviteExpiresAt: resolved.expiresAt,
+          inviteUsesLeft: resolved.maxUses === null ? null : Math.max(0, resolved.maxUses - resolved.uses),
+        }
+      : {}),
+  });
 }
 
 export async function POST(_: Request, context: { params: Promise<{ code: string }> }) {
@@ -43,13 +96,16 @@ export async function POST(_: Request, context: { params: Promise<{ code: string
     return NextResponse.json({ error: "未認証" }, { status: 401 });
   }
 
-  const server = await prisma.server.findUnique({
-    where: { inviteCode: params.code },
-    select: { id: true },
-  });
-  if (!server) {
+  // C6: 招待参加に制限がなかった。ユーザー単位 10 回/10 分。
+  if (await checkRateLimited(`invite:join:user:${session.user.id}`, 10, 10 * 60_000)) {
+    return NextResponse.json({ error: "参加の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+
+  const resolved = await resolveInvite(params.code);
+  if (!resolved) {
     return NextResponse.json({ error: "招待リンクが無効か、有効期限が切れています" }, { status: 404 });
   }
+  const server = { id: resolved.serverId };
 
   const banned = await prisma.serverBan.findUnique({
     where: { serverId_userId: { serverId: server.id, userId: session.user.id } },
@@ -62,6 +118,23 @@ export async function POST(_: Request, context: { params: Promise<{ code: string
     where: { userId_serverId: { userId: session.user.id, serverId: server.id } },
   });
   if (!existing) {
+    // 期限付き招待は uses を先に加算し、上限到達時は参加させない。
+    // updateMany の where に uses < maxUses を入れることで同時参加でも
+    // 上限を超えない。既にメンバーの場合は加算しない (再参加時の二重加算防止)。
+    if (resolved.inviteId && resolved.maxUses !== null) {
+      const claimed = await prisma.serverInvite.updateMany({
+        where: { id: resolved.inviteId, uses: { lt: resolved.maxUses } },
+        data: { uses: { increment: 1 } },
+      });
+      if (claimed.count === 0) {
+        return NextResponse.json({ error: "この招待の利用回数上限に達しました" }, { status: 410 });
+      }
+    } else if (resolved.inviteId) {
+      await prisma.serverInvite.update({
+        where: { id: resolved.inviteId },
+        data: { uses: { increment: 1 } },
+      });
+    }
     const created = await prisma.serverMember.create({
       data: { userId: session.user.id, serverId: server.id, role: "member" },
     });

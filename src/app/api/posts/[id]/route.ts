@@ -2,6 +2,28 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility } from "@/lib/visibility";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { applyReactionSummaries } from "@/lib/reactionSummary";
+import { postEditSchema } from "@/lib/validation";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { shapePoll } from "@/lib/pollTypes";
+
+// P1-13: 閲覧数の重複排除 (同一閲覧者・同一投稿・同一日は 1 回まで)。
+// 閲覧者の特定情報は保存しない。「誰が見たか」ではなく件数だけを数える。
+// 判定はこのプロセス内の Map だけで行う (Render 無料プランの単一インスタンス前提。
+// 再起動で Map は消え、その後の最初の閲覧で再度 +1 される — わずかな過大計上は許容する)。
+// ログイン中はユーザー ID、未ログインは IP を鍵にする。日付は JST ではなく UTC 日付で区切る
+// (日付の境界が多少ずれても件数の大勢に影響しないため、サーバー時刻に依存しない UTC を使う)。
+const viewDedup = new Map<string, number>();
+function shouldCountView(viewerKey: string, postId: string): boolean {
+  const day = new Date().toISOString().slice(0, 10);
+  const key = `${viewerKey}:${postId}:${day}`;
+  if (viewDedup.has(key)) return false;
+  if (viewDedup.size > 20000) viewDedup.clear();
+  viewDedup.set(key, Date.now());
+  return true;
+}
 
 const authorSelect = {
   id: true,
@@ -42,20 +64,41 @@ async function getAllowedAuthorIds(meId?: string) {
   return new Set<string>(follows.map((f) => f.followingId));
 }
 
-export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
   const allowedAuthorIds = await getAllowedAuthorIds(meId);
-  const bookmarkedIds = meId
-    ? new Set((await prisma.bookmark.findMany({ where: { userId: meId }, select: { postId: true } })).map((b) => b.postId))
-    : new Set<string>();
+  // visibility（followers/close/self）+ ブロック/ミュートの判定用
+  const [closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
+    getCloseFriendOwnerIds(meId),
+    getExcludedAuthorIds(meId),
+  ]);
+  // P0-1: 鍵アカウントだけでなく visibility とブロック/ミュートも見る。
+  // どれか一つでも見てはいけない投稿は、詳細・祖先・返信・引用のどこにも出さない。
+  const canView = (p: { authorId: string; author?: { isPrivate?: boolean | null } | null; visibility?: string | null }) =>
+    canViewPrivateContent({
+      meId,
+      isAdmin,
+      authorId: p.authorId,
+      authorPrivate: p.author?.isPrivate,
+      allowedAuthorIds,
+    }) &&
+    canViewPost({
+      meId,
+      isAdmin,
+      authorId: p.authorId,
+      visibility: p.visibility,
+      followingIds: allowedAuthorIds,
+      closeFriendOwnerIds,
+    }) &&
+    !excludedAuthorIds.has(p.authorId);
 
   const replyInclude = {
     author: { select: authorSelect },
     _count: { select: { reposts: true, replies: true } },
-    reactions: { select: { userId: true, emoji: true } },
+    // P0-9: reactions は全件取らず、後で applyReactionSummaries で集計する
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
     quotePost: {
       select: {
@@ -66,6 +109,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
         createdAt: true,
         authorId: true,
         isAnnouncement: true,
+        visibility: true,
         author: { select: authorSelect },
       },
     },
@@ -77,7 +121,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       author: { select: authorSelect },
       parent: { select: { id: true, author: { select: authorSelect } } },
       _count: { select: { reposts: true, replies: true } },
-      reactions: { select: { userId: true, emoji: true } },
+      // P0-9: reactions は全件取らず、後で applyReactionSummaries で集計する
       reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
       quotePost: {
         select: {
@@ -88,6 +132,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
           createdAt: true,
           authorId: true,
           isAnnouncement: true,
+          visibility: true,
           author: { select: authorSelect },
         },
       },
@@ -95,14 +140,22 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const canView = canViewPrivateContent({
-    meId,
-    isAdmin,
-    authorId: post.authorId,
-    authorPrivate: post.author?.isPrivate,
-    allowedAuthorIds,
-  });
-  if (!canView) return NextResponse.json({ error: "鍵アカウントの投稿です" }, { status: 403 });
+  if (!canView(post)) {
+    // 鍵アカウントと visibility 限定の区別を付けない（存在の推測を防ぐため文言は統一）
+    return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
+  }
+
+  // P1-13: 閲覧数。canView を通った (表示が許可された) 閲覧だけを数える。
+  // 見られない投稿の閲覧が件数に漏れることはない。同一閲覧者の連打・再読み込みは
+  // shouldCountView (同一ユーザー/同一日は 1 回) で弾く。
+  const viewerKey = meId || `ip:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"}`;
+  if (shouldCountView(viewerKey, params.id)) {
+    await prisma.post.update({
+      where: { id: params.id },
+      data: { viewCount: { increment: 1 } },
+    }).catch(() => {});
+    (post as any).viewCount = (post.viewCount ?? 0) + 1;
+  }
 
   // 祖先スレッド(この投稿が返信している元投稿を、遡れるところまで遡って取得)
   // タイムライン上で「何に対する返信か」がひと目で分かるよう、本文付きで返す。
@@ -116,14 +169,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
         include: replyInclude,
       });
       if (!anc) break;
-      const canViewAnc = canViewPrivateContent({
-        meId,
-        isAdmin,
-        authorId: anc.authorId,
-        authorPrivate: anc.author?.isPrivate,
-        allowedAuthorIds,
-      });
-      if (!canViewAnc) break;
+      // 見られない祖先が現れたら、そこでチェーンを止める
+      // （その先の投稿は見られない投稿への返信のため）
+      if (!canView(anc)) break;
       ancestors.unshift(anc);
       cursorParentId = anc.parentId;
       guard += 1;
@@ -139,32 +187,34 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       include: replyInclude,
     });
     if (level.length === 0) break;
-    const visibleLevel = level.filter((r) =>
-      canViewPrivateContent({
-        meId,
-        isAdmin,
-        authorId: r.authorId,
-        authorPrivate: r.author?.isPrivate,
-        allowedAuthorIds,
-      })
-    );
+    const visibleLevel = level.filter((r) => canView(r));
     allReplies.push(...visibleLevel);
     parentIds = visibleLevel.map((p) => p.id);
   }
   allReplies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
+  // P0-9: リアクションは集計（件数＋自分のリアクション）のみにする。
+  // ブックマークもこのページの投稿分だけ取得する（全件取得しない）。
+  await applyReactionSummaries([post, ...ancestors, ...allReplies], meId);
+  const detailIds = [post.id, ...ancestors.map((a) => a.id), ...allReplies.map((r) => r.id)];
+  const bookmarkedIds = meId
+    ? new Set(
+        (
+          await prisma.bookmark.findMany({
+            where: { userId: meId, postId: { in: detailIds } },
+            select: { postId: true },
+          })
+        ).map((b) => b.postId)
+      )
+    : new Set<string>();
+
   const shape = (p: any) => ({
     ...p,
-    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
+    // 集計済み reactions は {emoji, count, reacted}。旧形式のフォールバックも残す。
+    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
-    quotePost: p.quotePost && canViewPrivateContent({
-      meId,
-      isAdmin,
-      authorId: p.quotePost.authorId,
-      authorPrivate: p.quotePost.author?.isPrivate,
-      allowedAuthorIds,
-    }) ? p.quotePost : null,
+    quotePost: p.quotePost && canView(p.quotePost) ? p.quotePost : null,
   });
 
   const byId = new Map<string, any>([[post.id, post], ...allReplies.map((r) => [r.id, r] as const)]);
@@ -178,6 +228,78 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   });
 
   return NextResponse.json({ ...shape(post), ancestors: ancestors.map(shape), replies: shapedReplies });
+}
+
+// P1-9: 投稿の編集 (本文・画像・公開範囲)。投稿者本人または管理者のみ。
+// 引用・投票は編集対象外 (作成時のまま)。編集履歴はこのフェーズでは持たない
+// (editedAt だけを付け、「編集済み」表示に使う)。
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const post = await prisma.post.findUnique({
+    where: { id: params.id },
+    include: { author: { select: authorSelect } },
+  });
+  if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  // 削除と同じ権限 (投稿者本人 / 管理者)。他人の投稿は編集できない。
+  if (post.authorId !== session.user.id && !session.user.isAdmin) {
+    return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  }
+
+  // タイムアウト中は投稿作成と同様に編集もできない (F3 の適用範囲)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中は編集できません" }, { status: 403 });
+  }
+
+  const parsed = postEditSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  const body = parsed.data;
+
+  const content = body.content !== undefined ? body.content : post.content;
+  const images = body.images !== undefined ? body.images : post.images;
+  const visibility = body.visibility !== undefined ? normalizeVisibility(body.visibility) : post.visibility;
+  // 本文 + 画像が両方空になる編集は、引用・投票が付いている場合だけ許可する
+  // (それらが無い投稿が空になると「何もない投稿」になるため)。
+  const hasPoll = await prisma.poll.findUnique({ where: { postId: params.id }, select: { id: true } });
+  if (!content.trim() && images.length === 0 && !post.quotePostId && !hasPoll) {
+    return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  }
+  // 添付メタは images に含まれる URL のものだけ残す (指定が無ければ作成時のまま)。
+  const attachmentMeta =
+    body.attachmentMeta !== undefined
+      ? (body.attachmentMeta || []).filter((m: any) => images.includes(m.url))
+      : (post as any).attachmentMeta ?? null;
+
+  const updated = await prisma.post.update({
+    where: { id: params.id },
+    data: {
+      content,
+      images,
+      imageUrl: images[0] || null,
+      visibility,
+      attachmentMeta,
+      editedAt: new Date(),
+    },
+    include: {
+      author: { select: authorSelect },
+      _count: { select: { reposts: true, replies: true } },
+      poll: {
+        include: {
+          options: { include: { _count: { select: { votes: true } } } },
+          votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
+        },
+      },
+    },
+  });
+
+  // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
+  // (reactions / quotePost / bookmarked は含まない。再取得側の shape で補う)。
+  return NextResponse.json({
+    ...updated,
+    poll: updated.poll ? shapePoll(updated.poll, session.user.id) : null,
+  });
 }
 
 export async function DELETE(_: Request, context: { params: Promise<{ id: string }> }) {

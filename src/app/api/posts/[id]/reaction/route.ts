@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { canInteractWithPost } from "@/lib/postAccess";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -19,32 +21,48 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const userId = session.user.id;
   const postId = params.id;
-  const postAccess = await prisma.post.findUnique({ where: { id: postId }, select: { id: true } });
-  if (!postAccess) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
+  const post = await prisma.post.findUnique({
+    where: { id: postId },
+    include: { author: { select: { isPrivate: true } } },
+  });
+  if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
   const existing = await prisma.postReaction.findUnique({ where: { userId_postId_emoji: { userId, postId, emoji } } });
 
   let reacted: boolean;
   if (existing) {
+    // 解除は自分の既存データを消すだけで情報を漏らさないため、ゲートなしで許可する
     await prisma.postReaction.delete({ where: { id: existing.id } });
     reacted = false;
     // リアクションを取り消したら、それによって届いていた通知(いいね/リアクション)も消す
-    const post = await prisma.post.findUnique({ where: { id: postId }, select: { authorId: true } });
-    if (post) {
-      await prisma.notification.deleteMany({
-        where: {
-          type: emoji === "❤️" ? "like" : "reaction",
-          recipientId: post.authorId,
-          actorId: userId,
-          entityId: postId,
-        },
-      });
-    }
+    await prisma.notification.deleteMany({
+      where: {
+        type: emoji === "❤️" ? "like" : "reaction",
+        recipientId: post.authorId,
+        actorId: userId,
+        entityId: postId,
+      },
+    });
   } else {
+    // F3: タイムアウト中はリアクションできない (解除は自分の既存データの
+    // 削除なのでゲートなしで許可する。上記の if (existing) 分岐を参照)。
+    if (await hasActiveTimeout(userId)) {
+      return NextResponse.json({ error: "タイムアウト中はリアクションできません" }, { status: 403 });
+    }
+    // P0-2: 作成前に可視性（鍵アカ/visibility/ブロック/ミュート）を確認する。
+    // 従来は存在確認だけで、見られない投稿にリアクションでき、通知の
+    // preview で内容が漏れていた。
+    const allowed = await canInteractWithPost({
+      meId: userId,
+      isAdmin: !!session.user.isAdmin,
+      authorId: post.authorId,
+      visibility: post.visibility,
+      authorPrivate: post.author?.isPrivate,
+    });
+    if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
     await prisma.postReaction.create({ data: { userId, postId, emoji } });
     reacted = true;
-    const post = await prisma.post.findUnique({ where: { id: postId } });
     const notifType = emoji === "❤️" ? "like" : "reaction";
-    if (post && post.authorId !== userId && (await shouldNotify(post.authorId, notifType))) {
+    if (post.authorId !== userId && (await shouldNotify(post.authorId, notifType))) {
       await prisma.notification.create({
         data: {
           type: notifType,

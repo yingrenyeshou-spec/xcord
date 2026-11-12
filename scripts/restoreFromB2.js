@@ -217,4 +217,8 @@ async function main() {
   console.log(`[restore] completed: ${latest.size} tables, ${seen.size} events scanned`);
 }
 
-main().catch(err => { console.error(`[restore] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`); process.exitCode = 1; }).finally(() => prisma.$disconnect());
+// P0-8: 復元に失敗してもサーバーは起動する。従来は process.exitCode = 1 で
+// start チェーン全体が止まり、B2 の一時的な障害でサイト自体が上がらなかった。
+// 失敗はログに残し、終了コードは 0 にする (package.json の start でも
+// `|| echo ...` で継続するよう二重に保証している)。
+main().catch(err => { console.error(`[restore] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`); console.error("[restore] continuing without B2 restore; server will start with the current database state"); process.exitCode = 0; }).finally(() => prisma.$disconnect());

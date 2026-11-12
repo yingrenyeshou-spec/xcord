@@ -1,0 +1,60 @@
+// B5: フォロー申請の承認・拒否。承認時に初めて Follow 行を作る。
+// 申請中の相手はこの時点までフォロワーとして数えない。
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { shouldNotify } from "@/lib/notifyPrefs";
+import { pushNotification } from "@/lib/realtimeNotify";
+import { ensureMutualFollowFriendship } from "@/lib/friends";
+
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  const body = await req.json().catch(() => ({}));
+  const action = String(body.action || "");
+  if (action !== "approve" && action !== "reject") {
+    return NextResponse.json({ error: "action は approve / reject を指定してください" }, { status: 400 });
+  }
+
+  const request = await prisma.followRequest.findUnique({ where: { id: params.id } });
+  if (!request || request.targetId !== session.user.id || request.status !== "pending") {
+    return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
+
+  if (action === "reject") {
+    await prisma.followRequest.update({
+      where: { id: params.id },
+      data: { status: "rejected", resolvedAt: new Date() },
+    });
+    return NextResponse.json({ ok: true, action: "rejected" });
+  }
+
+  // 承認: Follow を作ってから申請を approved にする。既にフォロー済み
+  // (承認済みの別経路など) の場合は重複作成しない。
+  const existing = await prisma.follow.findUnique({
+    where: {
+      followerId_followingId: { followerId: request.requesterId, followingId: request.targetId },
+    },
+  });
+  if (!existing) {
+    await prisma.follow.create({
+      data: { followerId: request.requesterId, followingId: request.targetId },
+    });
+    await ensureMutualFollowFriendship(request.requesterId, request.targetId);
+  }
+  await prisma.followRequest.update({
+    where: { id: params.id },
+    data: { status: "approved", resolvedAt: new Date() },
+  });
+  // 申請者へは「フォローが承認された」ことを通知する (type は既存の follow)。
+  if (await shouldNotify(request.requesterId, "follow")) {
+    await prisma.notification.create({
+      data: { type: "follow", recipientId: request.requesterId, actorId: session.user.id },
+    });
+    await pushNotification({ recipientId: request.requesterId, type: "follow", actorId: session.user.id });
+  }
+  return NextResponse.json({ ok: true, action: "approved" });
+}

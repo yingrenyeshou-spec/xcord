@@ -1,12 +1,10 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { runAutoPostOnce } from "@/lib/aiAutoPost";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 async function requireAdmin() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id || !session.user.isAdmin) return null;
-  return session;
+  // C5: JWT クレームではなく DB の isAdmin を再確認する
+  return requireAdminSession();
 }
 
 // POST: 管理画面の「今すぐ投稿させる」ボタン用。間隔設定を無視して即座に1件だけ自主投稿させる。

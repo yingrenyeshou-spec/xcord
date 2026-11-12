@@ -12,8 +12,54 @@ export const titleSchema = safeText(120);
 export const contentSchema = safeText(500);
 export const commentSchema = safeText(500);
 export const dmSchema = safeText(2000);
+
+// 伝言ゲーム: お題・推測文は最大 140 文字 (監査 §8.6)。制御文字チェックは safeText と同じ。
+export const gameTextSchema = safeText(140);
+export const gameCreateSchema = z.object({
+  channelId: z.string().cuid(),
+  roundLength: z.union([z.literal(30), z.literal(60), z.literal(90)]).default(60),
+  maxPlayers: z.number().int().min(2).max(30).default(10),
+});
 export const imageUrlSchema = z.string().url().max(2048).refine((url) => /^https?:\/\//i.test(url));
 export const imageUrlsSchema = z.array(imageUrlSchema).max(4).default([]);
+
+export const attachmentMetaSchema = z
+  .array(
+    z.object({
+      url: imageUrlSchema,
+      kind: z.enum(["image", "video", "file"]),
+      mime: z.string().max(100).optional().nullable(),
+      sizeBytes: z.number().int().nonnegative().optional().nullable(),
+      durationSec: z.number().nonnegative().optional().nullable(),
+      width: z.number().int().positive().optional().nullable(),
+      height: z.number().int().positive().optional().nullable(),
+      posterUrl: imageUrlSchema.optional().nullable(),
+    })
+  )
+  .max(4)
+  .optional();
+
+// P1-2: 動画メタデータ (ストーリー用。投稿用は attachmentMetaSchema を使う)
+export const storyMetaSchema = z
+  .object({
+    durationSec: z.number().nonnegative().optional().nullable(),
+    width: z.number().int().positive().optional().nullable(),
+    height: z.number().int().positive().optional().nullable(),
+    mime: z.string().max(100).optional().nullable(),
+    sizeBytes: z.number().int().nonnegative().optional().nullable(),
+    // P2-2: 動画ポスター (ImageKit 変換 URL。無ければ null)。
+    posterUrl: imageUrlSchema.optional().nullable(),
+  })
+  .optional()
+  .nullable();
+
+// P1-9: 投稿の編集 (本文・画像・公開範囲)。引用・投票は編集対象外 (作成時のまま)。
+export const postEditSchema = z.object({
+  content: z.string().trim().max(500).regex(forbiddenControlChars).optional(),
+  images: imageUrlsSchema.optional(),
+  visibility: z.string().optional(),
+  attachmentMeta: attachmentMetaSchema,
+});
 
 export const postCreateSchema = z.object({
   content: z.string().trim().max(500).regex(forbiddenControlChars).default(""),
@@ -21,6 +67,8 @@ export const postCreateSchema = z.object({
   aiAnswer: z.string().trim().min(1).max(8000).regex(forbiddenControlChars).optional().nullable(),
   images: imageUrlsSchema,
   imageUrl: imageUrlSchema.optional().nullable(),
+  // P1-2: 添付メタデータ。images に含まれない URL のものはサーバー側で落とす。
+  attachmentMeta: attachmentMetaSchema,
   quotePostId: z.string().cuid().optional().nullable(),
   quoteMode: z.enum(["normal", "image-only", "none"]).default("normal"),
   isAnnouncement: z.boolean().optional(),
@@ -42,6 +90,8 @@ export const storyCreateSchema = z.object({
   mediaUrl: imageUrlSchema.optional().nullable(),
   mediaType: z.enum(["image", "video"]).default("image"),
   caption: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
+  // P1-2: 動画メタデータ (クライアントの事前チェックで取得したもの)
+  meta: storyMetaSchema,
   // テキストストーリーの既定グラデーションは40文字を超えるため、
   // 長さだけで弾かず、安全なhexカラーのlinear-gradient形式に限定する。
   bgColor: z.string().trim().max(160).regex(/^linear-gradient\(135deg,(?:#[0-9a-fA-F]{6},){1,3}#[0-9a-fA-F]{6}\)$/).optional().nullable(),
@@ -58,4 +108,26 @@ export const dmCreateSchema = z.object({
   images: imageUrlsSchema,
   imageUrl: imageUrlSchema.optional().nullable(),
   replyToId: z.string().cuid().optional().nullable(),
+});
+
+// P2-3: ユーザーリスト (名前・説明) とハイライト (タイトル)。
+// リストもハイライトも所有者だけが作成・編集・削除できる。
+export const userListCreateSchema = z.object({
+  name: z.string().trim().min(1).max(50).regex(forbiddenControlChars),
+  description: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
+});
+
+export const userListPatchSchema = z.object({
+  name: z.string().trim().min(1).max(50).regex(forbiddenControlChars).optional(),
+  description: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
+});
+
+export const highlightCreateSchema = z.object({
+  title: z.string().trim().min(1).max(30).regex(forbiddenControlChars),
+  storyIds: z.array(z.string().cuid()).min(1).max(50),
+});
+
+export const highlightPatchSchema = z.object({
+  title: z.string().trim().min(1).max(30).regex(forbiddenControlChars).optional(),
+  coverStoryId: z.string().cuid().optional().nullable(),
 });

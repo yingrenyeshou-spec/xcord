@@ -1,0 +1,47 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { userListCreateSchema } from "@/lib/validation";
+import { prismaErrorResponse } from "@/lib/apiErrors";
+
+// P2-3: ユーザーリスト (X のリスト相当)。
+// リストもメンバーも所有者だけが見られる (公開リストは作らない)。
+// GET: 自分のリスト一覧 (メンバー数 + 先頭 5 人の表示名付き)。
+// POST: 作成 { name, description? }。
+export async function GET() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const lists = await prisma.userList.findMany({
+    where: { ownerId: session.user.id },
+    orderBy: { createdAt: "desc" },
+    include: {
+      _count: { select: { members: true } },
+      members: {
+        orderBy: { addedAt: "desc" },
+        take: 5,
+        include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+      },
+    },
+  });
+  return NextResponse.json(lists);
+}
+
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const parsed = userListCreateSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  const count = await prisma.userList.count({ where: { ownerId: session.user.id } });
+  if (count >= 50) {
+    return NextResponse.json({ error: "リストは 50 個までです" }, { status: 400 });
+  }
+  try {
+    const list = await prisma.userList.create({
+      data: { ownerId: session.user.id, name: parsed.data.name, description: parsed.data.description ?? null },
+    });
+    return NextResponse.json(list, { status: 201 });
+  } catch (err) {
+    return prismaErrorResponse(err, "POST /api/lists");
+  }
+}

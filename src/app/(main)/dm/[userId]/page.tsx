@@ -520,11 +520,11 @@ export default function DMChatPage() {
         )}
         {images.length > 0 && (
           <div className="chat-composer-attachments">
-            <ImageUploadButton images={images} setImages={setImages} />
+            <ImageUploadButton images={images} setImages={setImages} folder="dm" />
           </div>
         )}
         <div className="chat-composer-row">
-          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} />}
+          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="dm" />}
           <MentionInput
             className="chat-composer-input"
             placeholder={`@${partnerUser?.username || "相手"} にメッセージを送信`}

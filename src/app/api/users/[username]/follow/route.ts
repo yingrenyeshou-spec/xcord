@@ -34,6 +34,31 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     // (相互フォロー継続中はフレンド解除制限が UI 側でかかるため普通は残る)
     return NextResponse.json({ following: false });
   }
+
+  // B5: 鍵アカウントは即フォローさせない。申請 (FollowRequest) を作り、
+  // 承認されるまで Follow 行は作らない。承認前はフォロワーとして数えず、
+  // canViewPrivateAccount / 可視性チェックでもフォロワー扱いしない。
+  // 申請済みの状態で再度叩くと申請を取り消す (トグル)。
+  if (target.isPrivate) {
+    const pending = await prisma.followRequest.findFirst({
+      where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+    });
+    if (pending) {
+      await prisma.followRequest.delete({ where: { id: pending.id } });
+      return NextResponse.json({ following: false, requested: false });
+    }
+    await prisma.followRequest.create({
+      data: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+    });
+    if (await shouldNotify(target.id, "follow")) {
+      await prisma.notification.create({
+        data: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
+      });
+      await pushNotification({ recipientId: target.id, type: "follow_request", actorId: session.user.id });
+    }
+    return NextResponse.json({ following: false, requested: true });
+  }
+
   await prisma.follow.create({
     data: { followerId: session.user.id, followingId: target.id },
   });

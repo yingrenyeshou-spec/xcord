@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.isAdmin) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  // C5: JWT クレームではなく DB の isAdmin を再確認する
+  if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
 
   const body = await req.json().catch(() => ({}));
   const value = !!body.value;

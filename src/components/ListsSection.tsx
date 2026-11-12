@@ -1,0 +1,87 @@
+"use client";
+import { useState } from "react";
+import useSWR from "swr";
+import Link from "next/link";
+import { ListPlus, Trash2 } from "lucide-react";
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+// P2-3: 自分のプロフィールに出すリスト管理 (所有者のみ)。
+// 作成・一覧・削除だけをここに置き、タイムラインとメンバー編集は /lists/[id] で行う。
+export default function ListsSection() {
+  const { data: lists, mutate } = useSWR("/api/lists", fetcher);
+  const [name, setName] = useState("");
+  const [showForm, setShowForm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const createList = async () => {
+    const trimmed = name.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setError(null);
+    const res = await fetch("/api/lists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: trimmed }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setError(data.error || "作成に失敗しました");
+      return;
+    }
+    setName("");
+    setShowForm(false);
+    await mutate();
+  };
+
+  const deleteList = async (id: string, listName: string) => {
+    if (!confirm(`リスト「${listName}」を削除しますか?`)) return;
+    const res = await fetch(`/api/lists/${id}`, { method: "DELETE" });
+    if (res.ok) await mutate();
+  };
+
+  return (
+    <section className="border-t border-app mt-5 pt-4">
+      <div className="flex items-center justify-between px-1 mb-2">
+        <h2 className="font-bold flex items-center gap-2"><ListPlus size={18} /> リスト</h2>
+        <button onClick={() => setShowForm((v) => !v)} className="text-sm text-[var(--accent)] hover:underline">
+          {showForm ? "閉じる" : "+ 新しいリスト"}
+        </button>
+      </div>
+      {showForm && (
+        <div className="flex items-center gap-2 mb-3 px-1">
+          <input
+            className="input flex-1"
+            placeholder="リスト名 (例: 仲のいい友達)"
+            value={name}
+            maxLength={50}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") createList(); }}
+          />
+          <button onClick={createList} disabled={busy || !name.trim()} className="btn disabled:opacity-50">作成</button>
+        </div>
+      )}
+      {error && <div className="text-sm text-red-400 px-1 mb-2">{error}</div>}
+      {!lists && <div className="text-sm text-muted px-1">読み込み中...</div>}
+      {lists?.length === 0 && <div className="text-sm text-muted px-1">まだリストがありません。気になるユーザーをまとめてタイムラインで見られます。</div>}
+      <div className="space-y-1">
+        {lists?.map((l: any) => (
+          <div key={l.id} className="flex items-center gap-3 px-3 py-2 rounded-2xl hover:bg-tertiary">
+            <Link href={`/lists/${l.id}`} className="flex-1 min-w-0">
+              <div className="font-medium truncate">{l.name}</div>
+              <div className="text-xs text-muted truncate">
+                メンバー {l._count?.members ?? 0}人
+                {l.members?.length > 0 && ` · ${l.members.map((m: any) => m.user?.displayName).filter(Boolean).join("、")}`}
+              </div>
+            </Link>
+            <button onClick={() => deleteList(l.id, l.name)} className="text-muted hover:text-red-400 p-1" title="リストを削除" aria-label="リストを削除">
+              <Trash2 size={16} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}

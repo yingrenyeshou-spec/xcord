@@ -15,6 +15,7 @@ import {
 import { AGENT_TOOLS, executeTool, toolXcordSearchPosts } from "@/lib/aiTools";
 import { buildAiStudioSelfContext } from "@/lib/aiRichContext";
 import { isRateLimited } from "@/lib/rateLimit";
+import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { logger } from "@/lib/logger";
 
 export const runtime = "nodejs";
@@ -196,7 +197,7 @@ function attachmentBlock(label: string, name: string, body: string): string {
   return `\n\n--- ${label}: ${name} ---\n${body}\n--- ここまで ---`;
 }
 
-async function describeAttachmentImage(mimeType: string, dataBase64: string): Promise<string> {
+async function describeAttachmentImage(mimeType: string, dataBase64: string, userId?: string | null): Promise<string> {
   const prompt =
     "この画像の内容を日本語で正確に要約してください。写真なら、ユーザーの質問に役立つ目に見える対象や状況だけを記述してください。" +
     "人物が写っていても、氏名、年齢、学校、住所、アカウント、身元などを推測・特定しないでください。容姿についても、質問に必要な範囲を超えて評価しないでください。" +
@@ -207,19 +208,23 @@ async function describeAttachmentImage(mimeType: string, dataBase64: string): Pr
     const answer = await callGeminiParts(
       [{ text: prompt }, { inline_data: { mime_type: mimeType, data: dataBase64 } }],
       900,
-      "studio-vision"
+      "studio-vision",
+      userId
     );
     if (answer?.trim()) return answer.trim();
   } catch (err) {
+    // P2-8: 上限超過は画像解析の失敗として握りつぶさず、呼び出し側へ返す。
+    if (err instanceof AiCapExceededError) throw err;
     logger.warn("Gemini vision failed; trying OpenRouter vision fallback", {
       message: err instanceof Error ? err.message : String(err),
     });
   }
 
   try {
-    const answer = await callOpenRouterVision(prompt, mimeType, dataBase64, 900, "studio-vision-fallback");
+    const answer = await callOpenRouterVision(prompt, mimeType, dataBase64, 900, "studio-vision-fallback", userId);
     if (answer?.trim()) return answer.trim();
   } catch (err) {
+    if (err instanceof AiCapExceededError) throw err;
     logger.error("OpenRouter vision fallback failed", {
       message: err instanceof Error ? err.message : String(err),
     });
@@ -268,7 +273,7 @@ async function processAttachments(
       }
       const mimeType = ALLOWED_ATTACHMENT_IMAGE_MIME.has(raw.mimeType || "") ? (raw.mimeType as string) : "image/jpeg";
       imageCount++;
-      const description = await describeAttachmentImage(mimeType, raw.dataBase64);
+      const description = await describeAttachmentImage(mimeType, raw.dataBase64, userId);
       context += attachmentBlock("添付画像", name, description);
       notes.push({ name, kind: "image", note: description });
     }
@@ -283,6 +288,13 @@ export async function POST(req: Request) {
 
   if (isRateLimited(`ai-studio-chat:${session.user.id}`, 20, 60_000)) {
     return NextResponse.json({ error: "送信回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+
+  // P2-8: ユーザー単位の AI 利用上限 (1日 50 回 / 1か月 500 回が既定)。
+  // 超過時はプロバイダを呼ばず、明確な 429 エラーを返す。
+  const cap = await checkAiUserCap(session.user.id);
+  if (!cap.allowed) {
+    return NextResponse.json({ error: new AiCapExceededError(cap).message }, { status: 429 });
   }
 
   const body = await req.json().catch(() => ({}));
@@ -346,6 +358,9 @@ export async function POST(req: Request) {
       );
     }
   } catch (err) {
+    if (err instanceof AiCapExceededError) {
+      return NextResponse.json({ error: err.message }, { status: 429 });
+    }
     if (err instanceof Error && err.message === "RATE_LIMITED") {
       return NextResponse.json(
         { error: "添付ファイルの処理回数が多すぎます。しばらくしてからお試しください" },
@@ -370,15 +385,15 @@ export async function POST(req: Request) {
     const isAuto = modelOption.id === "auto";
     if (!isAuto) {
       return modelOption.provider === "groq"
-        ? callGroqWithTools(conversation, tools, maxTokens, modelsOverride)
-        : callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride);
+        ? callGroqWithTools(conversation, tools, maxTokens, modelsOverride, "studio", session.user.id)
+        : callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride, "studio", session.user.id);
     }
     try {
-      return await callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride);
+      return await callOpenRouterWithTools(conversation, tools, maxTokens, modelsOverride, "studio", session.user.id);
     } catch (primaryError) {
       logger.warn("AI Studio auto fallback: OpenRouter failed; trying Groq", { message: primaryError instanceof Error ? primaryError.message : String(primaryError) });
       try {
-        return await callGroqWithTools(conversation, tools, maxTokens, ["openai/gpt-oss-20b", "llama-3.3-70b-versatile"]);
+        return await callGroqWithTools(conversation, tools, maxTokens, ["openai/gpt-oss-20b", "llama-3.3-70b-versatile"], "studio", session.user.id);
       } catch (secondaryError) {
         logger.error("AI Studio auto fallback exhausted", { message: secondaryError instanceof Error ? secondaryError.message : String(secondaryError) });
         throw secondaryError;
@@ -486,6 +501,10 @@ export async function POST(req: Request) {
         ...(attachmentNotes.length ? { attachmentNotes } : {}),
       });
     } catch (err) {
+      // P2-8: 上限超過 (競合で pre-check 後に到達した場合) は 429 で返す。
+      if (err instanceof AiCapExceededError) {
+        return NextResponse.json({ error: err.message }, { status: 429 });
+      }
       logger.error("AI Studio agent mode failed", {
         message: err instanceof Error ? err.message : String(err),
         model: modelOption.id,
@@ -501,13 +520,16 @@ export async function POST(req: Request) {
       ...(selfContext ? [`[system]\n${SELF_ANALYSIS_SYSTEM_PROMPT}`, `[system]\n${selfContext}`] : []),
       ...history.map((m) => `[${m.role}]\n${m.content}`),
     ].join("\n\n");
-    const reply = await callGemini(transcript, MAX_REPLY_TOKENS);
+    const reply = await callGemini(transcript, MAX_REPLY_TOKENS, "chat", session.user.id);
     return NextResponse.json({
       reply,
       model: modelOption.id,
       ...(attachmentNotes.length ? { attachmentNotes } : {}),
     });
   } catch (err) {
+    if (err instanceof AiCapExceededError) {
+      return NextResponse.json({ error: err.message }, { status: 429 });
+    }
     logger.error("AI Studio chat failed", {
       message: err instanceof Error ? err.message : String(err),
       model: modelOption.id,

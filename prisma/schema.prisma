@@ -76,6 +76,8 @@ model User {
   bansGiven       ServerBan[]      @relation("BanIssuer")
   bansReceived    ServerBan[]      @relation("BanTarget")
 
+  sentFollowRequests     FollowRequest[] @relation("FollowRequestSender")
+  receivedFollowRequests FollowRequest[] @relation("FollowRequestRecipient")
   sentFriendRequests     FriendRequest[] @relation("FriendRequestSender")
   receivedFriendRequests FriendRequest[] @relation("FriendRequestRecipient")
   friendshipsAsA         Friendship[]    @relation("FriendA")
@@ -93,6 +95,7 @@ model User {
   loginSessions  LoginSession[]
   accountSwitchTokens AccountSwitchToken[]
   supportTickets SupportTicket[]
+  createdInvites  ServerInvite[]
   pushSubscriptions PushSubscription[]
 
   blocking  Block[] @relation("Blocker")
@@ -112,6 +115,21 @@ model User {
   note           Note?
   aiPersonaNotes String?
   aiStudioSessions AiStudioSession[]
+
+  // 伝言ゲーム (Gartic Phone 風 / Normal モードのみ)。ホストしたゲーム、
+  // 参加したゲーム、描いた/書いたステップ。
+  hostedGames      Game[]
+  gamePlayers      GamePlayer[]
+  authoredGameSteps GameStep[]
+
+  // P2: リスト (所有者) / リスト参加 / ストーリーハイライト / サーバーフォルダ /
+  // おすすめフィードの「興味なし」。
+  lists           UserList[]          @relation("ListOwner")
+  listMemberships UserListMember[]
+  highlights      StoryHighlight[]    @relation("HighlightOwner")
+  serverFolders   ServerFolder[]
+  aiUsageEvents   AiUsageEvent[]      @relation("AiUsageUser")
+  feedHides       FeedHide[]
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
@@ -157,6 +175,14 @@ model Post {
   poll       Poll?
 
   createdAt DateTime @default(now())
+  // P1-9: 編集済みフラグ用 (null = 未編集)。編集履歴はこのフェーズでは持たない。
+  editedAt DateTime?
+  // P1-13: 閲覧数(件数のみ。誰が見たかは保存しない)。
+  // 詳細表示時に加算し、同一ユーザー/同一日は1回まで(重複排除はAPI側のインメモリ判定)。
+  viewCount Int @default(0)
+  // P1-2: 添付メタデータ [{url, kind, mime, sizeBytes, durationSec, width, height, posterUrl}]。
+  // 既存データは null (不明)。URLだけの旧データと混在するため、表示側は null を許容する。
+  attachmentMeta Json?
 
   likes               Like[]
   reposts             Repost[]
@@ -246,6 +272,25 @@ model Follow {
   @@index([followingId])
 }
 
+// 鍵アカウントへのフォロー申請 (B5)。承認されるまで Follow 行は作らないため、
+// canViewPrivateAccount / 可視性チェックは申請中の相手をフォロワーとして数えない。
+// status: "pending" / "approved" / "rejected" (承認・拒否したら行を削除する運用だが、
+// 監査用に status を残して更新する。重複申請は pending 1 件のみ)。
+model FollowRequest {
+  id         String    @id @default(cuid())
+  requesterId String
+  targetId   String
+  status     String    @default("pending")
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+  requester  User      @relation("FollowRequestSender", fields: [requesterId], references: [id], onDelete: Cascade)
+  target     User      @relation("FollowRequestRecipient", fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@unique([requesterId, targetId, status])
+  @@index([targetId, status])
+  @@index([requesterId, status])
+}
+
 model Block {
   id        String   @id @default(cuid())
   blockerId String
@@ -318,8 +363,12 @@ model Bookmark {
   post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+  // P1-13: ブックマークのフォルダ/コレクション名。既定は "default"(未分類)。
+  // 空フォルダは作らない (フォルダはブックマークが1件以上ある場合にだけ存在する)。
+  folder    String   @default("default")
 
   @@unique([userId, postId])
+  @@index([userId, folder])
 }
 
 model Comment {
@@ -389,10 +438,15 @@ model AiUsageEvent {
   feature     String // "mention" | "channel" | "summary" | "translate" | "studio" | "transcription" | "prompt-guard"
   success     Boolean  @default(true)
   rateLimited Boolean  @default(false)
+  // P2-8: 呼び出し元のユーザー。旧行は NULL のまま (バックフィル不可のため)。
+  // ユーザー削除時は SetNull で履歴だけ残す。未認証/システム経路の呼び出しも NULL。
+  userId      String?
+  user        User?    @relation("AiUsageUser", fields: [userId], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
 
   @@index([provider, createdAt])
   @@index([createdAt])
+  @@index([userId, createdAt])
 }
 
 model AiStudioSession {
@@ -424,6 +478,11 @@ model AiSetting {
   geminiDailyLimit     Int      @default(1000)
   groqDailyLimit       Int      @default(14400)
   openrouterDailyLimit Int      @default(1000)
+  // P2-8: ユーザー単位の実際の上限 (AiUsageEvent.userId で集計)。
+  // 既定は 1日 50 回 / 1か月 500 回。管理画面ではまだ編集できない
+  // (DB 直書きか、後続で管理画面への入力欄追加が必要)。
+  userDailyLimit       Int      @default(50)
+  userMonthlyLimit     Int      @default(500)
 
   // 「自主投稿(オートポスト)」: メンションを待たず、AIが自分の意思で
   // タイムラインに独り言・感想・ネタなどを一定間隔でランダムに投稿する機能。
@@ -465,6 +524,28 @@ model Server {
   bans       ServerBan[]
   categories Category[]
   readStates ServerReadState[]
+  invites    ServerInvite[]
+  games      Game[]
+}
+
+// 期限付き・回数制限付きの招待コード (F6)。Server.inviteCode は従来の
+// サーバー恒久コードとして残し、こちらは追加発行分。expiresAt / maxUses が
+// 両方 null なら無期限・無制限 (ただし発行時にどちらか一方の設定を推奨)。
+// uses は参加成功時に加算する。失効は削除ではなく expiresAt 過去化/削除のどちらでも良い。
+model ServerInvite {
+  id          String    @id @default(cuid())
+  serverId    String
+  code        String    @unique
+  createdById String
+  expiresAt   DateTime?
+  maxUses     Int?
+  uses        Int       @default(0)
+  createdAt   DateTime  @default(now())
+  server      Server    @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  createdBy   User      @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([serverId, createdAt])
+  @@index([code])
 }
 
 model ServerMember {
@@ -474,6 +555,12 @@ model ServerMember {
   nickname     String?
   role         String             @default("member")
   timeoutUntil DateTime?
+  // P2-4: レールでの並び順 (ユーザー単位。GET /api/servers は position 昇順で返す)。
+  // 既存行は全て 0 のため、並び替え前は joinedAt 昇順がタイブレークになる。
+  position     Int                @default(0)
+  // P2-4: 所属フォルダ (ユーザー単位の ServerFolder)。NULL なら未分類。
+  folderId     String?
+  folder       ServerFolder?      @relation(fields: [folderId], references: [id], onDelete: SetNull)
   joinedAt     DateTime           @default(now())
   server       Server                @relation(fields: [serverId], references: [id], onDelete: Cascade)
   user         User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -481,6 +568,22 @@ model ServerMember {
   channelAccess ChannelMemberAccess[]
 
   @@unique([userId, serverId])
+  @@index([userId, position])
+}
+
+// P2-4: サーバーフォルダ (ユーザー単位でサーバーをグループ化する)。
+// フォルダ自体は所有者のレール表示だけに使い、サーバーの権限・公開範囲には影響しない。
+model ServerFolder {
+  id        String         @id @default(cuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  createdAt DateTime       @default(now())
+
+  members   ServerMember[]
+
+  @@unique([userId, name])
+  @@index([userId, createdAt])
 }
 
 model ServerEmoji {
@@ -568,6 +671,7 @@ model Channel {
   allowedRoles      ChannelRoleAccess[]
   allowedMembers    ChannelMemberAccess[]
   createdAt         DateTime              @default(now())
+  games             Game[]
 
   @@index([serverId, position])
 }
@@ -615,6 +719,80 @@ model ChannelMessage {
   createdAt DateTime          @default(now())
 
   @@index([channelId, createdAt])
+}
+
+// 伝言ゲーム (Gartic Phone 風・Normal モードのみ)。ルールと機能の再現であり、
+// 元のゲームの名称・素材 (画像・音声・テキスト) は使わない。xcord 独自の文言で表示する。
+// 進行ルール (詳細は src/lib/gameState.ts のコメントと IMPLEMENTATION.md の
+// ゲーム章を参照):
+// - チェーンは開始時の人数 N 本。各プレイヤーが 1 チェーンの起点 (origin) になる。
+// - ステップ s (0-based) の種類: s=0 お題 (文)、s が奇数なら絵、s が偶数 (2以上) なら推測文。
+// - ステップ s で order[p] のプレイヤーはチェーン (p - s + N) % N を担当する
+//   (毎ステップ、担当チェーンが 1 つずつずれる)。全 N ステップで一周する。
+// - サーバー (server.js のゲームマネージャ) が唯一の時計を持つ。stepEndsAt +
+//   setTimeout で締め切り、未提出者はスキップして次へ進む (止めない)。
+model Game {
+  id          String   @id @default(cuid())
+  serverId    String
+  channelId   String
+  hostId      String
+  status      String   @default("lobby") // lobby | prompt | drawing | guessing | reveal | finished | cancelled
+  roundLength Int      @default(60) // 1ステップの秒数 (30 / 60 / 90)
+  maxPlayers  Int      @default(10)
+  currentStep Int      @default(0)
+  stepEndsAt  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  players     GamePlayer[]
+  chains      GameChain[]
+  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  channel     Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  host        User     @relation(fields: [hostId], references: [id], onDelete: Cascade)
+
+  @@index([channelId, status])
+  @@index([serverId, createdAt])
+}
+
+model GamePlayer {
+  id       String   @id @default(cuid())
+  gameId   String
+  userId   String
+  isHost   Boolean  @default(false)
+  joinedAt DateTime @default(now())
+  leftAt   DateTime?
+  game     Game     @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([gameId, userId])
+  @@index([gameId])
+}
+
+model GameChain {
+  id           String     @id @default(cuid())
+  gameId       String
+  originUserId String // 最初のお題を書いた人 (FK なし。開始時の順序を position で保持する)
+  position     Int // チェーン内の順序 (= 開始時のプレイヤー順序)
+  game         Game       @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  steps        GameStep[]
+
+  @@unique([gameId, originUserId])
+  @@index([gameId])
+}
+
+model GameStep {
+  id        String   @id @default(cuid())
+  chainId   String
+  stepIndex Int // 0=お題, 1=絵, 2=推測文, 3=絵, ...
+  kind      String // prompt | drawing (推測文も prompt として保存する。stepIndex の偶奇で区別する)
+  authorId  String
+  text      String? // prompt / 推測文 (最大 140 文字)
+  imageUrl  String? // drawing の PNG (/api/upload の "games" フォルダ経由)
+  createdAt DateTime @default(now())
+  chain     GameChain @relation(fields: [chainId], references: [id], onDelete: Cascade)
+  author    User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@unique([chainId, stepIndex])
+  @@index([chainId, stepIndex])
 }
 
 model FriendRequest {
@@ -737,6 +915,24 @@ model GroupMessage {
   @@index([conversationId, createdAt])
 }
 
+// C4: アカウント復旧用の使い捨てトークン。短命 (7 日)・1 回限り。
+// ハッシュのみ保存し、平文は発行時に一度だけ表示する。
+// userId には FK を張らない (ユーザー行が削除された後もトークンが
+// 残っていなければ復旧できないため。LoginSession はユーザー削除で
+// 連鎖削除されるので、復旧の鍵には使えない — 下記 restore 参照)。
+model AccountRecoveryToken {
+  id         String    @id @default(cuid())
+  userId     String
+  username   String
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@index([tokenHash])
+}
+
 model LoginSession {
   id         String   @id @default(cuid())
   userId     String
@@ -786,7 +982,10 @@ model SupportTicket {
   contactInfo String
   reason      String
   status      String    @default("open")
-  newPassword String?
+  // C1: 旧 newPassword カラムは DB には残るが (マイグレーションで NULL 化済み)、
+  // Prisma からは読めない・書けないようにフィールドを削除した。
+  // 平文パスワードは保存・返却しない。管理者は入力した一時パスワードを
+  // ユーザーへ別経路で伝える (API は { ok: true } のみ返す)。
   userId      String?
   user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   createdAt   DateTime  @default(now())
@@ -892,8 +1091,14 @@ model Story {
   visibility String   @default("public")
   createdAt  DateTime @default(now())
   expiresAt  DateTime
+  // P1-2: 動画メタデータ {durationSec, width, height, mime, sizeBytes}。
+  // 既存データは null (不明)。クライアントの loadedmetadata 事前チェックで取得した値を保存する。
+  meta       Json?
 
   views StoryView[]
+
+  // P2: ハイライトに入れられたストーリー (期限切れ後もハイライト経由で見られる)。
+  highlightItems StoryHighlightItem[]
 
   @@index([authorId, createdAt])
   @@index([expiresAt])
@@ -926,6 +1131,81 @@ model Note {
   @@index([expiresAt])
 }
 
+
+// P2-1: おすすめフィードの「興味なし」シグナル。
+// Mute の再利用はしなかった。Mute はフィード全体・通知・DM など全表面から
+// 相手を消す強い操作だが、ここで欲しいのは「おすすめに出さない」だけの弱い
+// シグナルだからである。authorId か postId のどちらか一方だけを入れる。
+// (両方 NULL の行は作らない。API 側で弾く)。
+model FeedHide {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  authorId  String?
+  postId    String?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, authorId])
+  @@unique([userId, postId])
+  @@index([userId, createdAt])
+}
+
+// P2-3: ユーザーリスト (X のリスト相当)。リスト自体もメンバーも所有者だけが
+// 見られる (公開リストは作らない)。メンバー追加は username 指定。
+model UserList {
+  id          String   @id @default(cuid())
+  ownerId     String
+  owner       User     @relation("ListOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members     UserListMember[]
+
+  @@index([ownerId, createdAt])
+}
+
+model UserListMember {
+  id        String   @id @default(cuid())
+  listId    String
+  list      UserList @relation(fields: [listId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addedAt   DateTime @default(now())
+
+  @@unique([listId, userId])
+  @@index([listId, addedAt])
+}
+
+// P2-3: ストーリーハイライト (Instagram のハイライト相当)。
+// 期限切れのストーリーを名前付きコレクションに残す。coverStoryId は
+// カバー表示用の 1 件 (NULL なら最新アイテムを使う)。
+model StoryHighlight {
+  id           String   @id @default(cuid())
+  ownerId      String
+  owner        User     @relation("HighlightOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  title        String
+  coverStoryId String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  items        StoryHighlightItem[]
+
+  @@index([ownerId, createdAt])
+}
+
+model StoryHighlightItem {
+  id          String         @id @default(cuid())
+  highlightId String
+  highlight   StoryHighlight @relation(fields: [highlightId], references: [id], onDelete: Cascade)
+  storyId     String
+  story       Story          @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  addedAt     DateTime       @default(now())
+
+  @@unique([highlightId, storyId])
+  @@index([highlightId, addedAt])
+}
 
 // PostgreSQL trigger が記録する全DB変更の外部バックアップキュー。
 // INSERT/UPDATE/DELETE の行データを監査ログとして保持し、Render本体から

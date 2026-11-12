@@ -7,16 +7,24 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Lock,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut, Gamepad2,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
+import { extractGameIdFromContent, stripGameMarker } from "@/lib/gameState";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
-import EmojiPicker from "@/components/EmojiPicker";
+import dynamic from "next/dynamic";
+// P1-6: 重い・まれにしか開かないコンポーネントは遅延読み込みにする。
+// ServerSettingsModal (49KB)・ServerInviteModal は開くときだけ、
+// EmojiPicker はピッカーを開くときだけ読み込む。チャンネルページの初期表示には
+// 含まれないため、初回バンドルが軽くなる。
+const EmojiPicker = dynamic(() => import("@/components/EmojiPicker"), { ssr: false });
+const ServerInviteModal = dynamic(() => import("@/components/ServerInviteModal"), { ssr: false });
+const ServerSettingsModal = dynamic(() => import("@/components/ServerSettingsModal"), { ssr: false });
+// 伝言ゲームのパネルは開くときだけ読み込む (チャンネルページの初期表示には含めない)。
+const GamePanel = dynamic(() => import("@/components/GamePanel"), { ssr: false });
 import LiveTimeAgo from "@/components/LiveTimeAgo";
-import ServerInviteModal from "@/components/ServerInviteModal";
-import ServerSettingsModal from "@/components/ServerSettingsModal";
 import ImageUploadButton from "@/components/ImageUploadButton";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import Avatar from "@/components/Avatar";
@@ -117,6 +125,13 @@ export default function ChannelPage() {
   const mentionsByServer = new Map<string, number>(
     (readStates?.servers || []).map((s: any) => [s.serverId, s.mentions])
   );
+  // P1-8: チャンネルごとの未読メンション件数 (/api/read-states の mentions は
+  // channelId 単位。read=false のものだけを合計する)。
+  const mentionsByChannel = new Map<string, number>();
+  for (const m of readStates?.mentions || []) {
+    if (m.read) continue;
+    mentionsByChannel.set(m.channelId, (mentionsByChannel.get(m.channelId) || 0) + (m.count || 0));
+  }
 
   const [showNewChannel, setShowNewChannel] = useState(false);
   const [newChannelName, setNewChannelName] = useState("");
@@ -127,6 +142,8 @@ export default function ChannelPage() {
   const [showChannels, setShowChannels] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  // 伝言ゲームのパネル。{ open, gameId } (gameId=null なら新規作成フォーム)。
+  const [gamePanel, setGamePanel] = useState<{ open: boolean; gameId: string | null }>({ open: false, gameId: null });
 
   // カテゴリの折りたたみ状態。本家Discordと同じくサーバーごとに端末側で記憶する
   // (サーバー設定の一部ではなく、あくまで自分のクライアント側の表示状態のため)。
@@ -153,16 +170,37 @@ export default function ChannelPage() {
   const isOwner = server?.ownerId === meId;
   const me = server?.members?.find((m: any) => m.userId === meId);
   const memberPresence = usePresenceStatus((server?.members || []).map((m: any) => m.userId));
+  // P1-8: 退出・キック・BAN の確認はネイティブ confirm() ではなく
+  // 確認モーダル (ConfirmModal) で行う。confirmState に確認内容と実行する
+  // 処理を入れ、モーダルの「実行」で呼ぶ。
+  const [confirmState, setConfirmState] = useState<null | { title: string; message: string; confirmLabel: string; onConfirm: () => void }>(null);
+  // P1-8: カテゴリ追加も prompt() ではなくインライン入力で行う。
+  const [showAddCategory, setShowAddCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  // P2-4: メンバー一覧の検索クエリ (他の state と同じ場所で宣言する。
+  // `if (!server) return` の後ろに置くと Hooks の順序が変わってしまうため)。
+  const [memberQuery, setMemberQuery] = useState("");
+
   const leaveServer = async () => {
-    if (!me?.id || !confirm(`「${server?.name}」から退出しますか?`)) return;
-    const res = await fetch(`/api/servers/${serverId}/members/${me.id}`, { method: "DELETE" });
-    if (res.ok) router.replace("/dm");
-    else {
-      const json = await res.json().catch(() => ({}));
-      alert(json.error || "退出できませんでした");
-    }
+    if (!me?.id) return;
+    setConfirmState({
+      title: "サーバーから退出",
+      message: `「${server?.name}」から退出しますか?`,
+      confirmLabel: "退出する",
+      onConfirm: async () => {
+        const res = await fetch(`/api/servers/${serverId}/members/${me.id}`, { method: "DELETE" });
+        if (res.ok) router.replace("/dm");
+        else {
+          const json = await res.json().catch(() => ({}));
+          alert(json.error || "退出できませんでした");
+        }
+      },
+    });
   };
   const canManageChannels = isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] });
+  // P1-8: 設定ボタンは API (PATCH /api/servers/[id] は MANAGE_SERVER 権限者も許可)
+  // と同じ条件で表示する。従来はオーナーのみに表示され、管理者は設定を開けなかった。
+  const canManageServer = isOwner || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles: me?.roles || [] });
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canTimeout = isOwner || hasServerPermission("TIMEOUT_MEMBERS", { isOwner: false, roles: me?.roles || [] });
@@ -247,17 +285,29 @@ export default function ChannelPage() {
     mutateServer();
   };
   const banMember = async (memberId: string) => {
-    if (!confirm("このメンバーをBANしますか? 再参加・招待リンクの利用ができなくなります。")) return;
-    const res = await fetch(`/api/servers/${serverId}/bans`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId }),
+    setConfirmState({
+      title: "メンバーをBAN",
+      message: "このメンバーをBANしますか? 再参加・招待リンクの利用ができなくなります。",
+      confirmLabel: "BANする",
+      onConfirm: async () => {
+        const res = await fetch(`/api/servers/${serverId}/bans`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId }),
+        });
+        if (res.ok) mutateServer();
+      },
     });
-    if (res.ok) mutateServer();
   };
 
   const kickMember = async (memberId: string) => {
-    if (!confirm("このメンバーをキックしますか?")) return;
-    const res = await fetch(`/api/servers/${serverId}/members/${memberId}`, { method: "DELETE" });
-    if (res.ok) mutateServer();
+    setConfirmState({
+      title: "メンバーをキック",
+      message: "このメンバーをキックしますか? 再参加は可能です。",
+      confirmLabel: "キックする",
+      onConfirm: async () => {
+        const res = await fetch(`/api/servers/${serverId}/members/${memberId}`, { method: "DELETE" });
+        if (res.ok) mutateServer();
+      },
+    });
   };
 
   const assignRole = async (memberId: string, roleId: string) => {
@@ -273,12 +323,16 @@ export default function ChannelPage() {
     else { const data = await res.json().catch(() => ({})); if (data.error) alert(data.error); }
   };
 
-  const addCategory = async () => {
-    const name = prompt("カテゴリ名を入力してください");
-    if (!name?.trim()) return;
+  // P1-8: カテゴリ追加は prompt() ではなくサイドバー内のインライン入力で行う
+  // (右クリックメニュー「カテゴリを追加」から開く)。
+  const submitAddCategory = async () => {
+    const name = newCategoryName.trim();
+    if (!name) return;
     await fetch(`/api/servers/${serverId}/categories`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
     });
+    setNewCategoryName("");
+    setShowAddCategory(false);
     mutateServer();
   };
 
@@ -327,8 +381,18 @@ export default function ChannelPage() {
   const uncategorized = server.channels.filter((c: any) => !c.categoryId);
   const serverUnread = unreadByServer.get(serverId) || 0;
   const serverMentions = mentionsByServer.get(serverId) || 0;
-  const onlineMembers = server.members.filter((m: any) => !!memberPresence[m.userId]?.online);
-  const offlineMembers = server.members.filter((m: any) => !memberPresence[m.userId]?.online);
+  // P2-4: メンバー一覧の検索 (表示名・ユーザー名の部分一致。大文字小文字不問)。
+  // 既存の server.members 取得を再利用し、追加のフェッチはしない。
+  const matchesMemberQuery = (m: any) => {
+    const q = memberQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (m.user?.displayName || "").toLowerCase().includes(q) ||
+      (m.user?.username || "").toLowerCase().includes(q)
+    );
+  };
+  const onlineMembers = server.members.filter((m: any) => !!memberPresence[m.userId]?.online && matchesMemberQuery(m));
+  const offlineMembers = server.members.filter((m: any) => !memberPresence[m.userId]?.online && matchesMemberQuery(m));
 
   return (
     <div className="flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
@@ -363,7 +427,7 @@ export default function ChannelPage() {
                 <LogOut size={16} />
               </button>
             )}
-            {isOwner && (
+            {canManageServer && (
               <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="サーバー設定" aria-label="サーバー設定">
                 <Settings size={16} />
               </button>
@@ -380,6 +444,7 @@ export default function ChannelPage() {
         >
           <UncategorizedChannels channels={uncategorized} serverId={serverId} channelId={channelId}
             canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
+            mentionsByChannel={mentionsByChannel}
             onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
             serverRoles={server.roles} serverMembers={server.members} />
           {categories.map((cat: any, i: number) => (
@@ -387,10 +452,27 @@ export default function ChannelPage() {
               serverId={serverId} channelId={channelId} canManage={canManageChannels}
               onAdd={() => { setNewChannelType("text"); setNewChannelCategory(cat.id); setShowNewChannel(true); }}
               categories={categories} onMutate={mutateServer} index={i} unreadByChannel={unreadByChannel}
+              mentionsByChannel={mentionsByChannel}
               onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
               collapsed={collapsedCategories.has(cat.id)} onToggleCollapsed={() => toggleCategoryCollapsed(cat.id)}
               serverRoles={server.roles} serverMembers={server.members} />
           ))}
+          {/* P1-8: カテゴリ追加のインライン入力 (右クリックメニューから開く) */}
+          {showAddCategory && canManageChannels && (
+            <div className="flex items-center gap-1.5 px-2 py-1.5" data-no-thread-link>
+              <FolderPlus size={14} className="text-muted shrink-0" />
+              <input
+                autoFocus
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value.slice(0, 50))}
+                onKeyDown={(e) => { if (e.key === "Enter") submitAddCategory(); if (e.key === "Escape") { setShowAddCategory(false); setNewCategoryName(""); } }}
+                placeholder="カテゴリ名"
+                className="input flex-1 min-w-0 py-1 text-sm"
+              />
+              <button onClick={submitAddCategory} disabled={!newCategoryName.trim()} className="text-xs px-2 py-1 rounded accent-bg text-white disabled:opacity-50 shrink-0">追加</button>
+              <button onClick={() => { setShowAddCategory(false); setNewCategoryName(""); }} className="text-muted hover:text-primary px-1 shrink-0" aria-label="キャンセル">✕</button>
+            </div>
+          )}
         </div>
         <VoiceUserPanel />
       </aside>
@@ -399,7 +481,7 @@ export default function ChannelPage() {
         <SidebarContextMenu
           x={ctxMenu.x} y={ctxMenu.y}
           onClose={() => setCtxMenu(null)}
-          onAddCategory={() => { setCtxMenu(null); addCategory(); }}
+          onAddCategory={() => { setCtxMenu(null); setShowAddCategory(true); }}
           onAddChannel={(type) => { setCtxMenu(null); setNewChannelType(type); setNewChannelCategory(null); setShowNewChannel(true); }}
         />
       )}
@@ -417,6 +499,7 @@ export default function ChannelPage() {
       ) : (
         <TextChannelPanel initialReadAt={readStates?.channels?.find((c: any) => c.channelId === channelId)?.lastReadAt || null} channelId={channelId} channelName={currentChannel?.name} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels}
           serverId={serverId} members={server.members} canManageMessages={isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] })}
+          onOpenGame={(gameId: string | null) => setGamePanel({ open: true, gameId })}
           onSeen={() => mutateReadStates()}
           mutateReadStates={mutateReadStates}
           mutateServer={mutateServer}
@@ -430,6 +513,16 @@ export default function ChannelPage() {
       {showMembers && !isVoice && (
         <aside className={`${showMembers ? "translate-x-0 md:block" : "translate-x-full md:hidden"} member-panel fixed inset-y-0 right-0 z-40 w-[88vw] max-w-[320px] bg-secondary border-l border-app overflow-y-auto transition-transform duration-200 md:static md:w-60`}>
           <div className="member-section-title">メンバー — {server.members.length}</div>
+          {/* P2-4: メンバー検索 (表示名・ユーザー名)。 */}
+          <div className="px-2 pb-2">
+            <input
+              className="input w-full !py-1.5 text-sm"
+              placeholder="メンバーを検索…"
+              value={memberQuery}
+              onChange={(e) => setMemberQuery(e.target.value)}
+              aria-label="メンバーを検索"
+            />
+          </div>
           <MemberSection
             title={`オンライン — ${onlineMembers.length}`}
             members={onlineMembers}
@@ -477,8 +570,23 @@ export default function ChannelPage() {
       {showMembers && <button className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setShowMembers(false)} aria-label="メンバー一覧を閉じる" />}
 
       {showInvite && <ServerInviteModal serverId={serverId} onClose={() => setShowInvite(false)} />}
+      {/* 伝言ゲームのパネル (作成・ロビー・進行・発表)。 */}
+      {gamePanel.open && (
+        <GamePanel channelId={channelId} gameId={gamePanel.gameId} onClose={() => setGamePanel({ open: false, gameId: null })} />
+      )}
       {showSettings && (
         <ServerSettingsModal server={server} onClose={() => setShowSettings(false)} onSaved={() => mutateServer()} />
+      )}
+
+      {/* P1-8: 退出・キック・BAN の確認モーダル (confirm() の置き換え) */}
+      {confirmState && (
+        <ConfirmModal
+          title={confirmState.title}
+          message={confirmState.message}
+          confirmLabel={confirmState.confirmLabel}
+          onConfirm={() => { const fn = confirmState.onConfirm; setConfirmState(null); fn(); }}
+          onCancel={() => setConfirmState(null)}
+        />
       )}
 
       {showNewChannel && (
@@ -548,7 +656,25 @@ function parseDragData(e: React.DragEvent): { kind: "channel" | "category"; id: 
 }
 
 // 未分類チャンネル: 見出しなしでトップレベルに表示
-function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, onMoveChannel, voiceParticipantsByChannel, serverRoles, serverMembers }: any) {
+// P1-8: ネイティブ confirm() / prompt() の置き換え用確認モーダル。
+// チャンネル・カテゴリの削除は各行コンポーネント内でこれを使う。
+// 退出・キック・BAN は親コンポーネントの confirmState 経由で同じモーダルを使う。
+function ConfirmModal({ title, message, confirmLabel = "削除", onConfirm, onCancel }: { title: string; message: string; confirmLabel?: string; onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <div className="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center p-4" onClick={onCancel}>
+      <div className="card w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+        <h3 className="font-bold mb-2">{title}</h3>
+        {message && <p className="text-sm text-muted mb-4">{message}</p>}
+        <div className="flex gap-2 justify-end">
+          <button className="btn-ghost" onClick={onCancel}>キャンセル</button>
+          <button className="btn bg-red-500 hover:bg-red-600" onClick={onConfirm}>{confirmLabel}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, mentionsByChannel, onMoveChannel, voiceParticipantsByChannel, serverRoles, serverMembers }: any) {
   const [dragOver, setDragOver] = useState(false);
   if (channels.length === 0) return null;
   return (
@@ -567,24 +693,29 @@ function UncategorizedChannels({ channels, serverId, channelId, canManage, categ
       }}
     >
       {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
       ))}
     </div>
   );
 }
 
-function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, onMoveChannel, onReorderCategory, voiceParticipantsByChannel, collapsed, onToggleCollapsed, serverRoles, serverMembers }: any) {
+function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, mentionsByChannel, onMoveChannel, onReorderCategory, voiceParticipantsByChannel, collapsed, onToggleCollapsed, serverRoles, serverMembers }: any) {
   const [dragOver, setDragOver] = useState(false);
-  const rename = async () => {
-    const name = prompt("新しいカテゴリ名", category.name);
-    if (!name?.trim()) return;
+  // P1-8: カテゴリ名の変更は prompt() ではなくインライン入力で行う。
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState(category.name);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const saveRename = async () => {
+    const name = renameValue.trim();
+    setRenaming(false);
+    if (!name || name === category.name) return;
     await fetch(`/api/servers/${serverId}/categories/${category.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
     });
     onMutate();
   };
   const remove = async () => {
-    if (!confirm(`カテゴリ「${category.name}」を削除しますか?(中のチャンネルは未分類に戻ります)`)) return;
+    setConfirmDelete(false);
     await fetch(`/api/servers/${serverId}/categories/${category.id}`, { method: "DELETE" });
     onMutate();
   };
@@ -625,37 +756,61 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
       >
         <span className="truncate flex items-center gap-1">
           <ChevronDown size={11} className="chev opacity-70" />
-          <span className="truncate">{category.name}</span>
+          {renaming ? (
+            <input
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value.slice(0, 50))}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") saveRename(); if (e.key === "Escape") { setRenaming(false); setRenameValue(category.name); } }}
+              onBlur={() => { setRenaming(false); setRenameValue(category.name); }}
+              className="input min-w-0 flex-1 py-0.5 px-1.5 text-xs"
+            />
+          ) : (
+            <span className="truncate">{category.name}</span>
+          )}
           {collapsed && categoryUnread && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />}
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
           {canManage && (
             <>
               <button onClick={(e) => { e.stopPropagation(); onAdd(); }} className="hover:text-primary" title="チャンネル追加" aria-label="チャンネル追加"><Plus size={14} /></button>
-              <button onClick={(e) => { e.stopPropagation(); rename(); }} className="hidden group-hover:inline hover:text-primary" title="名前変更" aria-label="名前変更"><Pencil size={11} /></button>
-              <button onClick={(e) => { e.stopPropagation(); remove(); }} className="hidden group-hover:inline hover:text-red-400" title="削除" aria-label="カテゴリ削除"><Trash2 size={11} /></button>
+              <button onClick={(e) => { e.stopPropagation(); setRenameValue(category.name); setRenaming(true); }} className="hidden group-hover:inline hover:text-primary" title="名前変更" aria-label="名前変更"><Pencil size={11} /></button>
+              <button onClick={(e) => { e.stopPropagation(); setConfirmDelete(true); }} className="hidden group-hover:inline hover:text-red-400" title="削除" aria-label="カテゴリ削除"><Trash2 size={11} /></button>
             </>
           )}
         </div>
       </div>
       {!collapsed && channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
       ))}
+      {confirmDelete && (
+        <ConfirmModal
+          title="カテゴリを削除"
+          message={`カテゴリ「${category.name}」を削除しますか? 中のチャンネルは未分類に戻ります。`}
+          onConfirm={remove}
+          onCancel={() => setConfirmDelete(false)}
+        />
+      )}
     </div>
   );
 }
 
-function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, onMoveChannel, voiceParticipants = [], serverRoles, serverMembers }: any) {
+function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, mentions = 0, onMoveChannel, voiceParticipants = [], serverRoles, serverMembers }: any) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [showPermModal, setShowPermModal] = useState(false);
   const voice = channel.type === "voice";
+  // P1-8: チャンネル名の変更は prompt() ではなくインライン入力で行う。
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState(channel.name);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const rename = async () => {
-    const input = prompt("新しいチャンネル名", channel.name);
-    setMenuOpen(false);
-    if (!input?.trim()) return;
-    const name = normalizeChannelName(input.trim(), voice ? "voice" : "text");
+  const saveRename = async () => {
+    const input = renameValue.trim();
+    setRenaming(false);
+    if (!input || input === channel.name) return;
+    const name = normalizeChannelName(input, voice ? "voice" : "text");
     if (!name) return;
     await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
@@ -671,7 +826,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
   };
   const remove = async () => {
     setMenuOpen(false);
-    if (!confirm(`#${channel.name} を削除しますか?`)) return;
+    setConfirmDelete(false);
     const res = await fetch(`/api/servers/${serverId}/channels/${channel.id}`, { method: "DELETE" });
     if (res.ok) onMutate();
   };
@@ -679,6 +834,26 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
   // Discord風: 背景を塗るのではなく「白いドット + 太字」で未読を表現し、選択中は strong 背景
   const isActive = channel.id === channelId;
   const isUnread = unread > 0 && !isActive;
+
+  // P1-8: 名前変更中はインライン入力行を出す (Lightbox を開くリンクとは別表示)。
+  if (renaming) {
+    return (
+      <div className="channel-row-wrap">
+        <div className="flex items-center gap-1.5 px-2 py-1">
+          {voice ? <Volume2 size={18} className="shrink-0 opacity-70" /> : <Hash size={18} className="shrink-0 opacity-70" />}
+          <input
+            autoFocus
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value.slice(0, 50))}
+            onKeyDown={(e) => { if (e.key === "Enter") saveRename(); if (e.key === "Escape") { setRenaming(false); setRenameValue(channel.name); } }}
+            className="input flex-1 min-w-0 py-1 text-sm"
+          />
+          <button onClick={saveRename} disabled={!renameValue.trim()} className="text-xs px-2 py-1 rounded accent-bg text-white disabled:opacity-50 shrink-0">保存</button>
+          <button onClick={() => { setRenaming(false); setRenameValue(channel.name); }} className="text-muted hover:text-primary px-1 shrink-0" aria-label="キャンセル">✕</button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -709,6 +884,12 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
         {unread > 0 && !isActive && (
           <span className="row-badge animate-scale-in">
             {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+        {/* P1-8: チャンネルごとの未読メンション件数 (サーバー単位の赤丸だけでなく各行に出す) */}
+        {mentions > 0 && !isActive && (
+          <span className="row-badge animate-scale-in" style={{ background: "#ef4444" }} title={`あなた宛のメンション ${mentions}件`}>
+            @{mentions > 99 ? "99+" : mentions}
           </span>
         )}
         {canManage && (
@@ -750,7 +931,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
       )}
       {menuOpen && (
         <div className="absolute right-0 top-full mt-0.5 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 py-1 text-sm">
-          <button onClick={rename} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>
+          <button onClick={() => { setMenuOpen(false); setRenameValue(channel.name); setRenaming(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>
           <button onClick={() => { setMenuOpen(false); setShowPermModal(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Lock size={13} /> 非公開設定</button>
           <div className="px-3 py-1 text-xs text-muted">カテゴリへ移動</div>
           {index > 0 && (
@@ -763,8 +944,16 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
           {categories.map((cat: any) => (
             <button key={cat.id} onClick={() => moveTo(cat.id)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary truncate">{cat.name}</button>
           ))}
-          <button onClick={remove} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2"><Trash2 size={13} /> 削除</button>
+          <button onClick={() => { setMenuOpen(false); setConfirmDelete(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2"><Trash2 size={13} /> 削除</button>
         </div>
+      )}
+      {confirmDelete && (
+        <ConfirmModal
+          title="チャンネルを削除"
+          message={`#${channel.name} を削除しますか? 中のメッセージもすべて削除されます。`}
+          onConfirm={remove}
+          onCancel={() => setConfirmDelete(false)}
+        />
       )}
       {showPermModal && (
         <ChannelPrivacyModal
@@ -854,18 +1043,54 @@ function MemberSection({
   title, members, memberPresence, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, friendIds,
   kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId, dimOffline = false,
 }: any) {
+  // P2-4: ロール別グループ表示。オーナー → position の高いロール順 → ロール無し
+  // (「メンバー」) の順に小見出しを出す。グループ内は渡された順序のまま。
+  const topRoleOf = (m: any) => {
+    const roles = (m.roles || []) as any[];
+    if (roles.length === 0) return null;
+    return roles.reduce((top: any, r: any) => (r.position > top.position ? r : top), roles[0]);
+  };
+  const groups: { key: string; label: string; sortKey: number; color: string | null; members: any[] }[] = [];
+  const groupByKey = new Map<string, (typeof groups)[number]>();
+  for (const m of members) {
+    const isOwner = m.userId === ownerId;
+    const top = isOwner ? null : topRoleOf(m);
+    const key = isOwner ? "owner" : top ? `role:${top.id}` : "none";
+    let g = groupByKey.get(key);
+    if (!g) {
+      g = {
+        key,
+        label: isOwner ? "オーナー" : top ? top.name : "メンバー",
+        sortKey: isOwner ? Number.POSITIVE_INFINITY : top ? top.position : -1,
+        color: isOwner ? null : top?.color ?? null,
+        members: [],
+      };
+      groupByKey.set(key, g);
+      groups.push(g);
+    }
+    g.members.push(m);
+  }
+  groups.sort((a, b) => b.sortKey - a.sortKey || a.label.localeCompare(b.label, "ja"));
+  const renderMember = (m: any) => (
+    <MemberRow key={m.id} member={m} presence={memberPresence[m.userId]} dimOffline={dimOffline}
+      canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles}
+      myTopRolePosition={myTopRolePosition} serverRoles={serverRoles} isFriend={friendIds?.has(m.userId)}
+      kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout}
+      assignRole={assignRole} unassignRole={unassignRole}
+      ownerId={ownerId} meId={meId} />
+  );
   return (
     <div>
       <div className="member-section-title">{title}</div>
       <div className="space-y-0.5">
         {members.length === 0 && <div className="text-xs text-muted px-2 py-1">該当ユーザーはいません</div>}
-        {members.map((m: any) => (
-          <MemberRow key={m.id} member={m} presence={memberPresence[m.userId]} dimOffline={dimOffline}
-            canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles}
-            myTopRolePosition={myTopRolePosition} serverRoles={serverRoles} isFriend={friendIds?.has(m.userId)}
-            kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout}
-            assignRole={assignRole} unassignRole={unassignRole}
-            ownerId={ownerId} meId={meId} />
+        {groups.map((g) => (
+          <div key={g.key}>
+            <div className="member-section-title !py-1" style={g.color ? { color: g.color } : undefined}>
+              {g.label} — {g.members.length}
+            </div>
+            {g.members.map(renderMember)}
+          </div>
         ))}
       </div>
     </div>
@@ -1117,6 +1342,7 @@ function TextChannelPanel({
   initialReadAt = null, channelId, channelName, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, onSeen, mutateReadStates, mutateServer,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
+  onOpenGame,
 }: any) {
   const { data: session } = useSession();
   const router = useRouter();
@@ -1522,6 +1748,10 @@ function TextChannelPanel({
           <span className="hidden lg:inline text-xs text-muted truncate">ここで自由に会話しましょう</span>
         </div>
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          {/* 伝言ゲーム: テキストチャンネルから開始する。開始者がホストになる。 */}
+          <button onClick={() => onOpenGame?.(null)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="ゲームを始める" aria-label="ゲームを始める">
+            <Gamepad2 size={18} />
+          </button>
           <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary p-1.5 rounded-md hover:bg-tertiary transition-colors" title="ピン留めされたメッセージ">
             <Pin size={18} />
           </button>
@@ -1553,6 +1783,9 @@ function TextChannelPanel({
           const reactions = aggregateReactions(m.reactions, meId);
           const isMine = m.user.id === meId;
           const isEditing = editingId === m.id;
+          // 伝言ゲームの案内・結果メッセージは content に 【game:<id>】の目印を持つ。
+          // 目印は表示から取り除き、代わりに「参加する / 結果を見る」ボタンを出す。
+          const gameIdFromMsg = m.isSystem ? extractGameIdFromContent(m.content) : null;
           const prevMsg = !(showSearch && searchQuery.trim()) ? list[idx - 1] : null;
           const grouped = !!prevMsg && prevMsg.user.id === m.user.id &&
             new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
@@ -1615,7 +1848,15 @@ function TextChannelPanel({
                   </div>
                 ) : (
                   <div className={`message-content break-words pr-12 ${m.isSystem ? "system-message-content" : ""}`}>
-                    <MentionText content={m.content} allowSpecialMentions />
+                    <MentionText content={gameIdFromMsg ? stripGameMarker(m.content) : m.content} allowSpecialMentions />
+                    {gameIdFromMsg && (
+                      <button
+                        onClick={() => onOpenGame?.(gameIdFromMsg)}
+                        className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1.5 rounded-lg accent-bg text-white"
+                      >
+                        <Gamepad2 size={13} /> ゲームを開く
+                      </button>
+                    )}
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={360} />
@@ -1692,11 +1933,11 @@ function TextChannelPanel({
         )}
         {images.length > 0 && (
           <div className="chat-composer-attachments">
-            <ImageUploadButton images={images} setImages={setImages} />
+            <ImageUploadButton images={images} setImages={setImages} folder="channels" />
           </div>
         )}
         <div className="chat-composer-row">
-          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} />}
+          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" />}
           <MentionInput
             className="chat-composer-input"
             placeholder={`#${channelName} にメッセージを送信`}
@@ -2241,7 +2482,8 @@ function VoiceChatSidebar({
                   </div>
                 ) : (
                   <div className="message-content break-words text-sm pr-8">
-                    <MentionText content={m.content} allowSpecialMentions />
+                    {/* 伝言ゲームの目印 【game:<id>】は表示から取り除く (ボタンはテキストチャンネル側だけに出す)。 */}
+                    <MentionText content={m.isSystem ? stripGameMarker(m.content) : m.content} allowSpecialMentions />
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={280} />
@@ -2316,11 +2558,11 @@ function VoiceChatSidebar({
         )}
         {images.length > 0 && (
           <div className="chat-composer-attachments">
-            <ImageUploadButton images={images} setImages={setImages} />
+            <ImageUploadButton images={images} setImages={setImages} folder="channels" />
           </div>
         )}
         <div className="chat-composer-row">
-          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} />}
+          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" />}
           <MentionInput
             className="chat-composer-input"
             placeholder={`${channelName} にメッセージを送信`}

@@ -108,6 +108,9 @@ function linkFor(n: any): string {
       return n.entityId ? `/post/${n.entityId}` : "/home";
     case "follow":
       return `/profile/${n.actor.username}`;
+    // B5: フォロー申請の通知は設定画面の申請一覧へ
+    case "follow_request":
+      return "/settings";
     default:
       return "/home";
   }
@@ -121,6 +124,7 @@ function icon(type: string) {
     case "reaction": return <Smile className={cls} />;
     case "repost": return <Repeat2 className={cls} />;
     case "follow": return <UserPlus className={cls} />;
+    case "follow_request": return <UserPlus className={cls} />;
     case "comment": return <MessageCircle className={cls} />;
     case "mention": return <AtSign className={cls} />;
     case "post": return <Bell className={cls} />;
@@ -137,6 +141,7 @@ function label(type: string) {
     case "reaction": return " があなたの投稿にリアクションしました";
     case "repost": return " があなたの投稿をリポストしました";
     case "follow": return " があなたをフォローしました";
+    case "follow_request": return " がフォローを申請しました";
     case "comment": return " があなたの投稿に返信しました";
     case "mention": return " があなたをメンションしました";
     case "post": return " が新しい投稿をしました";

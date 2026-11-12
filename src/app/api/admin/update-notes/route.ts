@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // サイトのアップデート内容のキュー管理。ここに貯めた内容を、
 // 1日1回(24:00・日本時間)にXcordアカウントがまとめて投稿する(src/lib/siteUpdates.ts)。
 export async function GET() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.isAdmin) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  // C5: JWT クレームではなく DB の isAdmin を再確認する
+  if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
 
   const notes = await prisma.siteUpdateNote.findMany({
     orderBy: { createdAt: "desc" },
@@ -17,8 +16,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.isAdmin) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  // C5: JWT クレームではなく DB の isAdmin を再確認する
+  if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
 
   const body = await req.json().catch(() => ({}));
   const content = String(body.content || "").trim().slice(0, 300);

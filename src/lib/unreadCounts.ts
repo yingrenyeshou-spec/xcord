@@ -1,0 +1,98 @@
+// 未読集計の N+1 解消（P0-10）。
+// 従来はチャンネル/グループごとに `count` を 1 回ずつ発行していた。
+// しきい値（チャンネルごとの既読位置）はチャンネルごとに違うため、
+// しきい値一覧を unnest して JOIN する生 SQL 1 回で集計する。
+// 生 SQL が何らかの理由で失敗した場合は従来の逐次 count にフォールバックし、
+// 未読数が表示されなくなる（500 エラーになる）事態だけは避ける。
+import { Prisma } from "@prisma/client";
+import { prisma } from "./prisma";
+
+export type UnreadThreshold = { key: string; since: Date };
+
+async function countUnreadByKey({
+  table,
+  me,
+  thresholds,
+}: {
+  table: "ChannelMessage" | "GroupMessage";
+  me: string;
+  thresholds: UnreadThreshold[];
+}): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (thresholds.length === 0) return result;
+  const keys = thresholds.map((t) => t.key);
+  const sinces = thresholds.map((t) => t.since.toISOString());
+  try {
+    // テーブル名・カラム名は呼び出し側の固定文字列のみ（ユーザー入力は含まない）。
+    // 値はすべてパラメータ化している。
+    const rows =
+      table === "ChannelMessage"
+        ? await prisma.$queryRaw<{ channelId: string; count: number }[]>(Prisma.sql`
+            SELECT m."channelId" AS "channelId", COUNT(*)::int AS "count"
+            FROM "ChannelMessage" AS m
+            JOIN unnest(
+              ARRAY[${Prisma.join(keys)}]::text[],
+              ARRAY[${Prisma.join(sinces)}]::timestamptz[]
+            ) AS t("channelId" text, "since" timestamptz)
+              ON t."channelId" = m."channelId"
+            WHERE m."userId" <> ${me}
+              AND m."createdAt" > t."since"
+            GROUP BY m."channelId"
+          `)
+        : await prisma.$queryRaw<{ conversationId: string; count: number }[]>(Prisma.sql`
+            SELECT m."conversationId" AS "conversationId", COUNT(*)::int AS "count"
+            FROM "GroupMessage" AS m
+            JOIN unnest(
+              ARRAY[${Prisma.join(keys)}]::text[],
+              ARRAY[${Prisma.join(sinces)}]::timestamptz[]
+            ) AS t("conversationId" text, "since" timestamptz)
+              ON t."conversationId" = m."conversationId"
+            WHERE m."senderId" <> ${me}
+              AND m."createdAt" > t."since"
+            GROUP BY m."conversationId"
+          `);
+    for (const row of rows as Array<{ channelId?: string; conversationId?: string; count: number }>) {
+      const key = row.channelId ?? row.conversationId;
+      if (key) result.set(key, Number(row.count) || 0);
+    }
+    return result;
+  } catch (err) {
+    console.error(`[unreadCounts] aggregate ${table} count failed, falling back to per-key counts`, err);
+  }
+  // フォールバック: 従来通りの逐次 count（遅いが正しい）
+  const counts = await Promise.all(
+    thresholds.map((t) =>
+      table === "ChannelMessage"
+        ? prisma.channelMessage.count({
+            where: { channelId: t.key, createdAt: { gt: t.since }, userId: { not: me } },
+          })
+        : prisma.groupMessage.count({
+            where: { conversationId: t.key, createdAt: { gt: t.since }, senderId: { not: me } },
+          })
+    )
+  );
+  thresholds.forEach((t, i) => result.set(t.key, counts[i]));
+  return result;
+}
+
+export function countChannelUnread(
+  me: string,
+  thresholds: { channelId: string; since: Date }[]
+): Promise<Map<string, number>> {
+  return countUnreadByKey({
+    table: "ChannelMessage",
+    me,
+    thresholds: thresholds.map((t) => ({ key: t.channelId, since: t.since })),
+  });
+}
+
+export function countGroupUnread(
+  me: string,
+  thresholds: { conversationId: string; since: Date }[]
+): Promise<Map<string, number>> {
+  return countUnreadByKey({
+    table: "GroupMessage",
+    me,
+    thresholds: thresholds.map((t) => ({ key: t.conversationId, since: t.since })),
+  });
+}

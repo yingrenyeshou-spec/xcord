@@ -9,6 +9,7 @@ import { canViewChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
+import { imageUrlSchema, imageUrlsSchema } from "@/lib/validation";
 
 const replyInclude = {
   replyTo: {
@@ -55,18 +56,42 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   const { searchParams } = new URL(req.url);
   const q = searchParams.get("q")?.trim();
+  // P0-7: カーソルページング。`before` は ISO 時刻で、その時刻より前の
+  // メッセージを新しい順に 50 件取る。検索（q）時は従来通り新しい順 50 件。
+  // 画面は時系列（古い→新しい）で表示するため、サーバー側で反転して返す。
+  // 従来の `asc + take: 200` は「最古の 200 件」しか返さず、長い
+  // チャンネルでは最近の履歴が取得できなかった。
+  // before 未指定の初回取得は最新 50 件。さらに古い分は
+  // before=<返却された最古メッセージの createdAt> で辿る。
+  const beforeParam = searchParams.get("before");
+  const beforeDate =
+    beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
+
+  if (q) {
+    const messages = await prisma.channelMessage.findMany({
+      where: { channelId: params.id, content: { contains: q, mode: "insensitive" } },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: {
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
+        reactions: { select: { userId: true, emoji: true } },
+        ...replyInclude,
+      },
+    });
+    return NextResponse.json(messages);
+  }
 
   const messages = await prisma.channelMessage.findMany({
-    where: { channelId: params.id, ...(q ? { content: { contains: q, mode: "insensitive" } } : {}) },
-    orderBy: { createdAt: q ? "desc" : "asc" },
-    take: q ? 50 : 200,
+    where: { channelId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}) },
+    orderBy: { createdAt: "desc" },
+    take: 50,
     include: {
       user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
       reactions: { select: { userId: true, emoji: true } },
       ...replyInclude,
     },
   });
-  return NextResponse.json(messages);
+  return NextResponse.json(messages.reverse());
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -85,9 +110,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const body = await req.json();
   const content = String(body.content || "").slice(0, 2000);
-  const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  // B7: 添付 URL を imageUrlsSchema で検証する（http(s)・最大 4 件）。
+  // 従来は文字列をそのまま受け入れ、任意の外部 URL が <img>/<video> として描画された。
+  const parsedImages = imageUrlsSchema.safeParse(body.images ?? []);
+  if (!parsedImages.success) return NextResponse.json({ error: "添付ファイルの指定が不正です" }, { status: 400 });
+  const images: string[] = parsedImages.data;
+  let singleImageUrl: string | null = null;
+  if (body.imageUrl !== undefined && body.imageUrl !== null && body.imageUrl !== "") {
+    const parsedSingle = imageUrlSchema.safeParse(body.imageUrl);
+    if (!parsedSingle.success) return NextResponse.json({ error: "添付ファイルの指定が不正です" }, { status: 400 });
+    singleImageUrl = parsedSingle.data;
+  }
   const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
-  if (!content.trim() && images.length === 0) return NextResponse.json({ error: "内容が空" }, { status: 400 });
+  if (!content.trim() && images.length === 0 && !singleImageUrl) return NextResponse.json({ error: "内容が空" }, { status: 400 });
 
   let safeReplyToId: string | null = null;
   if (replyToId) {
@@ -99,7 +134,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const msg = await prisma.channelMessage.create({
     data: {
       content,
-      imageUrl: images[0] || body.imageUrl || null,
+      imageUrl: images[0] || singleImageUrl || null,
       images,
       channelId: params.id,
       userId: session.user.id,

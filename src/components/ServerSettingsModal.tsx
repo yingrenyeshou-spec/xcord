@@ -6,14 +6,18 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
   X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban,
-  Link2, Copy, Check, RefreshCcw, AlertTriangle, Upload, PartyPopper, Hash, Sparkles,
+  Link2, AlertTriangle, Upload, PartyPopper, Hash, Sparkles,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, getRoleSwatchStyle, isGradientRole } from "@/lib/roleStyles";
 import Avatar from "./Avatar";
 import RoleIcon from "./RoleIcon";
-import EmojiPicker from "./EmojiPicker";
+// P2-6: 招待タブは ServerSettingsInvitesTab.tsx に抽出済み (挙動変更なし)。
+import ServerSettingsInvitesTab from "./ServerSettingsInvitesTab";
+import dynamic from "next/dynamic";
+// P1-6: 絵文字ピッカーは絵文字タブを開くときだけ読み込む。
+const EmojiPicker = dynamic(() => import("./EmojiPicker"), { ssr: false });
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -106,7 +110,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
           {section === "emoji" && <EmojiTab serverId={server.id} canManage={canManageEmojis} />}
           {section === "ai" && <AiTab server={server} onSaved={onSaved} canEdit={canManageServer} />}
           {section === "members" && <MembersTab server={server} onSaved={onSaved} />}
-          {section === "invites" && <InvitesTab serverId={server.id} isOwner={isOwner} />}
+          {section === "invites" && <ServerSettingsInvitesTab serverId={server.id} isOwner={isOwner} />}
           {section === "bans" && <BansTab server={server} />}
         </div>
       </div>
@@ -410,118 +414,6 @@ function DeleteServerConfirm({ server, onCancel }: { server: any; onCancel: () =
           </button>
         </div>
       </div>
-    </div>
-  );
-}
-
-function InvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean }) {
-  const { data, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher);
-  const [copied, setCopied] = useState(false);
-  const [regenerating, setRegenerating] = useState(false);
-  const [error, setError] = useState("");
-  const [vanity, setVanity] = useState("");
-  const [vanitySaving, setVanitySaving] = useState(false);
-  const [vanityError, setVanityError] = useState("");
-  const [vanityMsg, setVanityMsg] = useState("");
-
-  useEffect(() => {
-    setVanity(data?.code || "");
-  }, [data?.code]);
-
-  const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/${data.code}` : "";
-
-  const copy = async () => {
-    if (!link) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      alert(link);
-    }
-  };
-
-  const regenerate = async () => {
-    if (!confirm("招待リンクを再生成しますか?現在のリンクは使えなくなります。")) return;
-    setRegenerating(true);
-    setError("");
-    try {
-      const res = await fetch(`/api/servers/${serverId}/invite`, { method: "POST" });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error || "再生成に失敗しました");
-      mutate();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "再生成に失敗しました");
-    } finally {
-      setRegenerating(false);
-    }
-  };
-
-  const saveVanity = async () => {
-    setVanitySaving(true);
-    setVanityError("");
-    setVanityMsg("");
-    try {
-      const res = await fetch(`/api/servers/${serverId}/invite`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: vanity }),
-      });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error || "設定に失敗しました");
-      setVanityMsg("カスタム招待リンクを設定しました");
-      mutate();
-    } catch (e) {
-      setVanityError(e instanceof Error ? e.message : "設定に失敗しました");
-    } finally {
-      setVanitySaving(false);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <div className="rounded-xl border border-app bg-secondary/60 p-4 space-y-3">
-        <div>
-          <div className="text-sm font-semibold">招待リンク</div>
-          <div className="mt-1 text-sm text-muted">このリンクを知っている人は誰でもサーバーに参加できます。</div>
-        </div>
-        <div className="flex items-stretch gap-2">
-          <input className="input min-w-0 flex-1 font-mono text-sm" readOnly value={link || "読み込み中..."} />
-          <button onClick={copy} className="btn-ghost border border-app px-3 shrink-0" aria-label="招待リンクをコピー">
-            {copied ? <Check size={16} className="text-green-400" /> : <Copy size={16} />}
-          </button>
-        </div>
-      </div>
-      {isOwner && (
-        <button onClick={regenerate} disabled={regenerating} className="btn-ghost border border-app text-sm flex items-center gap-1.5">
-          <RefreshCcw size={14} className={regenerating ? "animate-spin" : ""} /> リンクを再生成
-        </button>
-      )}
-      {error && <div className="text-xs text-red-400">{error}</div>}
-
-      {isOwner && (
-        <div className="rounded-xl border border-app bg-secondary/60 p-4 space-y-3">
-          <label className="text-sm font-semibold flex items-center gap-1.5">カスタム招待リンク <span className="nitro-chip">Nitro解放</span></label>
-          <div className="space-y-2 sm:space-y-0 sm:flex sm:items-stretch sm:gap-2">
-            <div className="flex min-w-0 flex-1 rounded-md border border-app bg-tertiary overflow-hidden focus-within:ring-2 focus-within:ring-[var(--accent)]/40">
-              <span className="min-w-0 truncate px-3 py-2 text-sm text-muted border-r border-app">{typeof window !== "undefined" ? `${window.location.origin}/` : "/"}</span>
-              <input
-                className="min-w-[7rem] flex-1 bg-transparent px-3 py-2 text-sm outline-none"
-                value={vanity}
-                onChange={(e) => setVanity(e.target.value)}
-                maxLength={32}
-                placeholder="my-server"
-              />
-            </div>
-            <button onClick={saveVanity} disabled={vanitySaving || !vanity} className="btn-ghost border border-app px-4 shrink-0 text-sm w-full sm:w-auto">
-              {vanitySaving ? "設定中..." : "設定"}
-            </button>
-          </div>
-          <div className="text-xs text-muted leading-relaxed">英数字とハイフンで3〜32文字。既に使われているコードは設定できません。</div>
-          {vanityMsg && <div className="text-xs text-green-400">{vanityMsg}</div>}
-          {vanityError && <div className="text-xs text-red-400">{vanityError}</div>}
-        </div>
-      )}
     </div>
   );
 }
@@ -889,10 +781,20 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
 }
 
 function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
+  // P1-8: キック/BAN ボタンは権限のある人にだけ出す (従来は全員に表示し、API が 403 を返すだけだった)。
+  // 階層も見る: 自分と同等以上のロールのメンバーはキック/BAN できない (キック/BAN API と同じ基準)。
+  const { data: session } = useSession();
+  const isOwner = server.ownerId === session?.user?.id;
+  const me = (server.members || []).find((m: any) => m.userId === session?.user?.id);
+  const myRoles = me?.roles || [];
+  const myTopPosition = isOwner ? Infinity : topRolePosition(myRoles);
+  const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: myRoles });
+  const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: myRoles });
   const [banTarget, setBanTarget] = useState<any | null>(null);
+  const [kickTarget, setKickTarget] = useState<any | null>(null);
 
   const kick = async (memberId: string) => {
-    if (!confirm("このメンバーをキックしますか?(再参加は可能です)")) return;
+    setKickTarget(null);
     const res = await fetch(`/api/servers/${server.id}/members/${memberId}`, { method: "DELETE" });
     if (res.ok) onSaved?.();
   };
@@ -900,21 +802,40 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
   return (
     <div className="space-y-3">
       <div className="space-y-1.5">
-        {server.members?.map((m: any) => (
-          <div key={m.id} className="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-tertiary/40">
-            <div className="flex items-center gap-2 min-w-0">
-              <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
-              <span className="truncate text-sm">{m.user.displayName}</span>
-            </div>
-            {m.userId !== server.ownerId && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button onClick={() => kick(m.id)} className="text-xs text-muted hover:text-yellow-400">キック</button>
-                <button onClick={() => setBanTarget(m)} className="text-xs text-muted hover:text-red-400 flex items-center gap-1"><Ban size={12} /> BAN</button>
+        {server.members?.map((m: any) => {
+          const targetTop = topRolePosition(m.roles || []);
+          const canActOnTarget = m.userId !== server.ownerId && targetTop < myTopPosition;
+          return (
+            <div key={m.id} className="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-tertiary/40">
+              <div className="flex items-center gap-2 min-w-0">
+                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
+                <span className="truncate text-sm">{m.user.displayName}</span>
               </div>
-            )}
-          </div>
-        ))}
+              {canActOnTarget && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {canKick && (
+                    <button onClick={() => setKickTarget(m)} className="text-xs text-muted hover:text-yellow-400">キック</button>
+                  )}
+                  {canBan && (
+                    <button onClick={() => setBanTarget(m)} className="text-xs text-muted hover:text-red-400 flex items-center gap-1"><Ban size={12} /> BAN</button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
+
+      {/* P1-8: キックの確認も confirm() ではなく確認モーダルで行う */}
+      {kickTarget && (
+        <SimpleConfirmModal
+          title={`${kickTarget.user.displayName} さんをキックしますか?`}
+          message="再参加は可能です。"
+          confirmLabel="キックする"
+          onConfirm={() => kick(kickTarget.id)}
+          onCancel={() => setKickTarget(null)}
+        />
+      )}
 
       {banTarget && (
         <BanConfirmModal
@@ -938,6 +859,11 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
 }
 
 function BansTab({ server }: { server: any }) {
+  // P1-8: BAN 解除ボタンは BAN 権限のある人にだけ出す (従来は全員に表示されていた)。
+  const { data: session } = useSession();
+  const isOwner = server.ownerId === session?.user?.id;
+  const me = (server.members || []).find((m: any) => m.userId === session?.user?.id);
+  const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const { data: bans, mutate } = useSWR(`/api/servers/${server.id}/bans`, fetcher);
 
   const unban = async (banId: string) => {
@@ -954,9 +880,27 @@ function BansTab({ server }: { server: any }) {
             <div className="text-sm truncate">{b.user.displayName}</div>
             {b.reason && <div className="text-xs text-muted truncate">理由: {b.reason}</div>}
           </div>
-          <button onClick={() => unban(b.id)} className="text-xs text-muted hover:text-primary shrink-0">解除</button>
+          {canBan && (
+            <button onClick={() => unban(b.id)} className="text-xs text-muted hover:text-primary shrink-0">解除</button>
+          )}
         </div>
       ))}
+    </div>
+  );
+}
+
+// P1-8: キック確認用の小さな確認モーダル (BanConfirmModal と同じ見た目)。
+function SimpleConfirmModal({ title, message, confirmLabel = "実行", onConfirm, onCancel }: { title: string; message?: string; confirmLabel?: string; onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60]" onClick={onCancel}>
+      <div className="card w-80" onClick={(e) => e.stopPropagation()}>
+        <h4 className="font-bold mb-2">{title}</h4>
+        {message && <p className="text-xs text-muted mb-2">{message}</p>}
+        <div className="flex gap-2 justify-end">
+          <button className="btn-ghost" onClick={onCancel}>キャンセル</button>
+          <button className="btn bg-red-500 hover:bg-red-600" onClick={onConfirm}>{confirmLabel}</button>
+        </div>
+      </div>
     </div>
   );
 }

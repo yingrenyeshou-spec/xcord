@@ -1,0 +1,42 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { loadGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+
+// ゲームからの離脱。進行中の離脱は server.js の game:leave と同じ扱い:
+// そのプレイヤーのチェーンは残りのプレイヤーで回し続け、担当ステップはスキップされる。
+// ホストが離脱した場合は参加順で次の人がホストになる (ここでは DB だけ更新し、
+// タイマー進行・ルームへの通知は game:leave / 次の提出・タイムアウト時に server.js が行う)。
+// REST だけでの離脱でも、全員が離脱したらここで cancelled にする。
+export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const userId = (session.user as any).id as string;
+  const params = await context.params;
+  const game = await loadGame(params.id);
+  if (!game) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });
+  const me = game.players?.find((p: any) => p.userId === userId);
+  if (!me || me.leftAt) {
+    return NextResponse.json({ game: serializeGameForViewer(game, userId) });
+  }
+  await prisma.gamePlayer.update({ where: { id: me.id }, data: { leftAt: new Date() } });
+  let fresh = await loadGame(game.id);
+  if (!fresh) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });
+  const active = (fresh.players ?? []).filter((p: any) => !p.leftAt);
+  if (active.length === 0) {
+    await prisma.game.update({ where: { id: game.id }, data: { status: "cancelled", stepEndsAt: null } });
+    fresh = await loadGame(game.id);
+  } else if (me.isHost) {
+    // ホスト交代: 参加順で次の在籍プレイヤーへ。
+    const nextHost = [...active].sort(
+      (a: any, b: any) => new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime(),
+    )[0];
+    await prisma.game.update({ where: { id: game.id }, data: { hostId: nextHost.userId } });
+    await prisma.gamePlayer.updateMany({ where: { gameId: game.id }, data: { isHost: false } });
+    await prisma.gamePlayer.update({ where: { id: nextHost.id }, data: { isHost: true } });
+    fresh = await loadGame(game.id);
+  }
+  if (fresh) pushGameState(fresh);
+  return NextResponse.json({ game: serializeGameForViewer(fresh ?? game, userId) });
+}

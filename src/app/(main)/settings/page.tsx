@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, ImageIcon, EyeOff, Upload, AtSign, BellRing } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
@@ -619,6 +619,7 @@ export default function SettingsPage() {
             <p className="text-sm text-muted mt-1">「親しい友達」限定の投稿は、ここに追加した相手だけに表示されます。追加や解除は相手に通知されません。</p>
             <Link href="/settings/close-friends" className="btn-ghost border border-app inline-block mt-3">親しい友達を管理</Link>
           </div>
+          <FollowRequestsSection />
         </div>
       )}
 
@@ -680,6 +681,7 @@ export default function SettingsPage() {
               })}
             </div>
           </div>
+          <RecoveryCodeCard />
         </div>
           )}
         </div>
@@ -770,6 +772,108 @@ function ProfileImagePicker({
         </div>
       </button>
       {helperText && <div className="text-xs text-muted">{helperText}</div>}
+    </div>
+  );
+}
+
+function RecoveryCodeCard() {
+  // C4: アカウント復旧コードの発行。ログイン中に発行しておく使い捨てコード
+  // (7 日有効・1 回限り)。平文はこの画面でのみ一度だけ表示する。
+  const [code, setCode] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [issuing, setIssuing] = useState(false);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const issue = async () => {
+    if (!confirm("新しい復旧コードを発行しますか?以前のコードは使えなくなります。")) return;
+    setIssuing(true);
+    setError("");
+    try {
+      const res = await fetch("/api/account-recovery/token", { method: "POST" });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "発行に失敗しました");
+      setCode(d.recoveryCode);
+      setExpiresAt(d.expiresAt);
+      setCopied(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "発行に失敗しました");
+    } finally {
+      setIssuing(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      alert(code);
+    }
+  };
+
+  return (
+    <div className="card space-y-3">
+      <div>
+        <div className="font-bold inline-flex items-center gap-2"><LockKeyhole size={16} /> アカウント復旧コード</div>
+        <div className="text-sm text-muted mt-1">アカウントを削除した後に復旧するには、ログイン中に発行した使い捨てコードが必要です。コードは 7 日間有効で、1 回だけ使えます。この画面を閉じると二度と表示されないので、安全な場所に保管してください。</div>
+      </div>
+      {code && (
+        <div className="rounded-2xl bg-tertiary/40 p-3 space-y-2">
+          <div className="font-mono text-sm break-all select-all">{code}</div>
+          {expiresAt && <div className="text-xs text-muted">有効期限: {new Date(expiresAt).toLocaleString("ja-JP")}</div>}
+          <button className="btn-ghost border border-app text-sm" onClick={copy}>{copied ? "コピー済み" : "コードをコピー"}</button>
+        </div>
+      )}
+      {error && <div className="text-sm text-red-400">{error}</div>}
+      <button className="btn" onClick={issue} disabled={issuing}>{issuing ? "発行中..." : "復旧コードを発行"}</button>
+    </div>
+  );
+}
+
+function FollowRequestsSection() {
+  // B5: 鍵アカウントへのフォロー申請一覧。承認すると初めて Follow が作られる。
+  const { data: requests, mutate } = useSWR("/api/follow-requests", fetcher);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const decide = async (id: string, action: "approve" | "reject") => {
+    setBusyId(id);
+    const res = await fetch(`/api/follow-requests/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    setBusyId(null);
+    if (res.ok) mutate();
+    else alert((await res.json().catch(() => ({}))).error || "処理に失敗しました");
+  };
+
+  return (
+    <div className="card space-y-3">
+      <div>
+        <div className="font-bold inline-flex items-center gap-2"><UserPlus size={16} /> フォロー申請</div>
+        <div className="text-sm text-muted mt-1">鍵アカウントへのフォロー申請です。承認するまで相手はフォロワーにならず、投稿も見られません。</div>
+      </div>
+      {(!requests || requests.length === 0) && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
+      <div className="space-y-2">
+        {requests?.map((r: any) => (
+          <div key={r.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
+            <Link href={`/profile/${r.requester.username}`} className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
+                {r.requester.avatarUrl ? <img src={r.requester.avatarUrl} alt="" className="w-full h-full object-cover" /> : r.requester.displayName?.[0] || r.requester.username[0]?.toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <div className="font-medium truncate">{r.requester.displayName}</div>
+                <div className="text-xs text-muted truncate">@{r.requester.username}</div>
+              </div>
+            </Link>
+            <button className="btn text-sm shrink-0" disabled={busyId === r.id} onClick={() => decide(r.id, "approve")}>承認</button>
+            <button className="btn-ghost border border-app text-sm shrink-0" disabled={busyId === r.id} onClick={() => decide(r.id, "reject")}>拒否</button>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

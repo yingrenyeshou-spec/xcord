@@ -2,20 +2,51 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { canInteractWithPost } from "@/lib/postAccess";
 
 // ブックマークの追加/解除(Xと同様、通知は発生しない非公開の保存操作)
-export async function POST(_: Request, context: { params: Promise<{ id: string }> }) {
+// P1-13: { folder } を付けると、既存ブックマークのフォルダ移動だけを行う
+// (解除はしない)。新規作成時はそのフォルダに入れる。フォルダ名は最大 30 文字。
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
   const userId = session.user.id;
   const postId = params.id;
+  const body = await req.json().catch(() => null);
+  const folderRaw = typeof body?.folder === "string" ? body.folder.trim().slice(0, 30) : "";
+  const folder = folderRaw || "default";
   const existing = await prisma.bookmark.findUnique({ where: { userId_postId: { userId, postId } } });
   if (existing) {
+    // フォルダ指定付きの呼び出しは「フォルダ移動」で、解除はしない
+    if (typeof body?.folder === "string") {
+      if (existing.folder !== folder) {
+        await prisma.bookmark.update({ where: { id: existing.id }, data: { folder } });
+      }
+      return NextResponse.json({ bookmarked: true, folder });
+    }
+    // 解除は自分の既存データを消すだけで情報を漏らさないため、ゲートなしで許可する
     await prisma.bookmark.delete({ where: { id: existing.id } });
     return NextResponse.json({ bookmarked: false });
   }
-  await prisma.bookmark.create({ data: { userId, postId } });
-  return NextResponse.json({ bookmarked: true });
+
+  // P0-2: 作成前に投稿の存在・可視性（鍵アカ/visibility/ブロック/ミュート）を確認する。
+  // 従来は投稿の存在確認すらなく、見られないはずの投稿も保存できていた。
+  const post = await prisma.post.findUnique({
+    where: { id: postId },
+    include: { author: { select: { isPrivate: true } } },
+  });
+  if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
+  const allowed = await canInteractWithPost({
+    meId: userId,
+    isAdmin: !!session.user.isAdmin,
+    authorId: post.authorId,
+    visibility: post.visibility,
+    authorPrivate: post.author?.isPrivate,
+  });
+  if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
+
+  await prisma.bookmark.create({ data: { userId, postId, folder } });
+  return NextResponse.json({ bookmarked: true, folder });
 }

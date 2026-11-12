@@ -9,6 +9,7 @@ import { prisma } from "./prisma";
 import { logger } from "./logger";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "./visibility";
 import { checkPromptInjection, chatComplete } from "./ai";
+import { fetchPinnedText } from "./safeRemoteImage";
 
 export interface ToolDef {
   type: "function";
@@ -295,20 +296,12 @@ export async function toolWebSearch(query: string): Promise<string> {
 }
 
 // ---- fetch_url: SSRF対策をした上でページ本文をテキスト抽出 ----
-function isBlockedHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (h === "localhost" || h.endsWith(".local")) return true;
-  if (/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.test(h)) {
-    const [a, b] = h.split(".").map(Number);
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-  }
-  if (h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return true;
-  return false;
-}
-
+// C7: 従来の isBlockedHost はホスト名の文字列だけを見ており、DNS 解決先の
+// チェックもリダイレクト先の再検証もなかった。safeRemoteImage と同じ
+// パターン (解決先 IP のプライベート範囲遮断 + 解決 IP へのピン留め +
+// リダイレクト毎の再検証) を使う fetchPinnedText に置き換えた。
+// DNS リバインディング / リダイレクト経由の 169.254/127.0.0.0 等への
+// 到達は、解決・リダイレクトのどちらの経路でも遮断される。
 async function toolFetchUrl(rawUrl: string): Promise<string> {
   let url: URL;
   try {
@@ -317,18 +310,22 @@ async function toolFetchUrl(rawUrl: string): Promise<string> {
     return "無効なURLです";
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return "http/https のURLのみ取得できます";
-  if (isBlockedHost(url.hostname)) return "このURLは取得できません(内部/ローカルアドレス)";
 
-  const res = await fetchWithTimeout(url.toString(), {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; XcordAgent/1.0)" },
-  });
+  let fetched: { finalUrl: string; status: number; contentType: string; text: string };
+  try {
+    fetched = await fetchPinnedText(url.toString(), { timeoutMs: TOOL_TIMEOUT_MS });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return `このURLは取得できません(${msg})`;
+  }
+  const res = { ok: fetched.status >= 200 && fetched.status < 300, status: fetched.status };
   if (!res.ok) throw new Error(`ページ取得に失敗しました (status ${res.status})`);
-  const contentType = res.headers.get("content-type") || "";
+  const contentType = fetched.contentType || "";
   if (!contentType.includes("text") && !contentType.includes("html") && !contentType.includes("json")) {
     return `このページはテキストとして読み込めない形式です (content-type: ${contentType || "不明"})`;
   }
 
-  const html = await res.text();
+  const html = fetched.text;
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : "";
 

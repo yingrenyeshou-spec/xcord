@@ -1,0 +1,55 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { prismaErrorResponse } from "@/lib/apiErrors";
+
+// P2-3: ハイライトへのストーリー追加・削除。すべて所有者のみ。
+// POST { storyId } — 自分のストーリーだけ追加できる (期限切れでも可)。
+// DELETE ?storyId= — ハイライトから外す (ストーリー本体は消えない)。
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const { id } = await params;
+  let body: any = null;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  }
+  const storyId = typeof body?.storyId === "string" ? body.storyId.trim() : "";
+  if (!storyId) return NextResponse.json({ error: "storyId が必要です" }, { status: 400 });
+  const highlight = await prisma.storyHighlight.findUnique({ where: { id }, select: { ownerId: true } });
+  if (!highlight || highlight.ownerId !== session.user.id) {
+    return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
+  }
+  const story = await prisma.story.findUnique({ where: { id: storyId }, select: { authorId: true } });
+  if (!story || story.authorId !== session.user.id) {
+    return NextResponse.json({ error: "自分のストーリーだけ追加できます" }, { status: 400 });
+  }
+  try {
+    await prisma.storyHighlightItem.upsert({
+      where: { highlightId_storyId: { highlightId: id, storyId } },
+      create: { highlightId: id, storyId },
+      update: {},
+    });
+  } catch (err) {
+    return prismaErrorResponse(err, "POST /api/highlights/[id]/items");
+  }
+  return NextResponse.json({ ok: true }, { status: 201 });
+}
+
+export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const { id } = await params;
+  const { searchParams } = new URL(req.url);
+  const storyId = (searchParams.get("storyId") || "").trim();
+  if (!storyId) return NextResponse.json({ error: "storyId が必要です" }, { status: 400 });
+  const highlight = await prisma.storyHighlight.findUnique({ where: { id }, select: { ownerId: true } });
+  if (!highlight || highlight.ownerId !== session.user.id) {
+    return NextResponse.json({ error: "ハイライトが見つかりません" }, { status: 404 });
+  }
+  await prisma.storyHighlightItem.deleteMany({ where: { highlightId: id, storyId } });
+  return NextResponse.json({ ok: true });
+}

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { callOpenRouter } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
+import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { logger } from "@/lib/logger";
 
 export const runtime = "nodejs";
@@ -23,6 +24,12 @@ export async function POST(req: Request) {
 
   if (isRateLimited(`ai-studio-title:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "リクエストが多すぎます" }, { status: 429 });
+  }
+
+  // P2-8: ユーザー単位の AI 利用上限。超過時は明確な 429 エラーを返す。
+  const cap = await checkAiUserCap(session.user.id);
+  if (!cap.allowed) {
+    return NextResponse.json({ error: new AiCapExceededError(cap).message }, { status: 429 });
   }
 
   const body = await req.json().catch(() => ({}));
@@ -46,7 +53,10 @@ export async function POST(req: Request) {
         { role: "system", content: TITLE_SYSTEM_PROMPT },
         { role: "user", content: transcript },
       ],
-      30
+      30,
+      undefined,
+      "chat",
+      session.user.id
     );
 
     // 念のため引用符・改行・末尾句読点を除去し、長すぎる場合は切り詰める
@@ -56,6 +66,10 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ title });
   } catch (err) {
+    // P2-8: 上限超過だけは「タイトル無し」の黙ったフォールバックにせず、429 で返す。
+    if (err instanceof AiCapExceededError) {
+      return NextResponse.json({ error: err.message }, { status: 429 });
+    }
     logger.error("AI Studio title generation failed", {
       message: err instanceof Error ? err.message : String(err),
     });

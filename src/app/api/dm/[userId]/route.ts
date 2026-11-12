@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { dmCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const replyInclude = {
   replyTo: {
@@ -18,12 +19,32 @@ const replyInclude = {
   },
 } as const;
 
-export async function GET(_: Request, context: { params: Promise<{ userId: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
   const other = params.userId;
+
+  // B6: POST と同じく、ブロック関係がある相手の履歴は返さない。
+  // 従来の GET はブロック確認なしに最大 200 件返し、既読まで付けていた。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: me, blockedId: other },
+        { blockerId: other, blockedId: me },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため表示できません" }, { status: 403 });
+
+  // P0-7: カーソルページング（チャンネル/グループと同じ契約）。
+  // `before=<ISO時刻>` でそれより前の 50 件を新しい順に取り、時系列に反転して返す。
+  const { searchParams } = new URL(req.url);
+  const beforeParam = searchParams.get("before");
+  const beforeDate =
+    beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
 
   const messages = await prisma.directMessage.findMany({
     where: {
@@ -31,9 +52,10 @@ export async function GET(_: Request, context: { params: Promise<{ userId: strin
         { senderId: me, receiverId: other },
         { senderId: other, receiverId: me },
       ],
+      ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}),
     },
-    orderBy: { createdAt: "asc" },
-    take: 200,
+    orderBy: { createdAt: "desc" },
+    take: 50,
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       reactions: { select: { userId: true, emoji: true } },
@@ -41,14 +63,18 @@ export async function GET(_: Request, context: { params: Promise<{ userId: strin
     },
   });
 
-  const marked = await prisma.directMessage.updateMany({
-    where: { senderId: other, receiverId: me, read: false },
-    data: { read: true },
-  });
-  // 既読にした分、自分の全端末のバッジを更新させる
-  if (marked.count > 0) pushUnreadChanged([me], { kind: "dm", partnerId: other });
+  // 初回表示（before なし）のときだけ既読化する。過去分を辿る取得では
+  // すでに開いた会話の既読状態を変えない。
+  if (!beforeDate) {
+    const marked = await prisma.directMessage.updateMany({
+      where: { senderId: other, receiverId: me, read: false },
+      data: { read: true },
+    });
+    // 既読にした分、自分の全端末のバッジを更新させる
+    if (marked.count > 0) pushUnreadChanged([me], { kind: "dm", partnerId: other });
+  }
 
-  return NextResponse.json(messages);
+  return NextResponse.json(messages.reverse());
 }
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
@@ -74,6 +100,11 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のためDMを送信できません" }, { status: 403 });
+
+  // F3: タイムアウト中は DM を送信できない (従来はチャンネル投稿のみ制限されていた)
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
+  }
 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   if (isRateLimited(`dm:user:${session.user.id}`, 10, 10_000) || isRateLimited(`dm:ip:${ip}`, 30, 10_000)) {

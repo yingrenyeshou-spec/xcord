@@ -1,4 +1,5 @@
 import dns from "node:dns/promises";
+import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 
@@ -69,7 +70,7 @@ function ipv6InPrefix(value: string, prefixBytes: number[], prefixBits: number):
   return true;
 }
 
-function isForbiddenAddress(address: string): boolean {
+export function isForbiddenAddress(address: string): boolean {
   const family = net.isIP(address);
   if (family === 4) {
     return [
@@ -148,8 +149,12 @@ function isAllowedHost(hostname: string): boolean {
   return allowed.some((entry) => host === entry);
 }
 
-async function resolvePublicAddress(hostname: string): Promise<ResolvedAddress> {
-  if (!isAllowedHost(hostname)) throw new Error("編集元画像のホストは許可されていません");
+// C7: ホスト解決 + 解決先 IP のプライベート範囲チェック。
+// fetch_url (aiTools.ts) からも使うため、画像用の許可ホスト制限なし版を
+// 公開する。DNS リバインディング対策として、実際に接続する IP はこの
+// 解決結果にピン留めし (lookup コールバック)、リダイレクト先でも毎回
+// 解決し直す (fetchPinnedText 参照)。
+export async function resolvePublicAddressForHost(hostname: string): Promise<ResolvedAddress> {
   if (net.isIP(hostname)) {
     if (isForbiddenAddress(hostname)) throw new Error("内部ネットワークのアドレスは利用できません");
     return { address: hostname, family: net.isIP(hostname) as 4 | 6 };
@@ -157,9 +162,14 @@ async function resolvePublicAddress(hostname: string): Promise<ResolvedAddress> 
   const records = await dns.lookup(hostname, { all: true, verbatim: true });
   const addresses = records.map((r) => ({ address: r.address, family: r.family as 4 | 6 }));
   if (!addresses.length || addresses.some((r) => isForbiddenAddress(r.address))) {
-    throw new Error("編集元画像の宛先アドレスが安全ではありません");
+    throw new Error("宛先アドレスが安全ではありません");
   }
   return addresses[0];
+}
+
+async function resolvePublicAddress(hostname: string): Promise<ResolvedAddress> {
+  if (!isAllowedHost(hostname)) throw new Error("編集元画像のホストは許可されていません");
+  return resolvePublicAddressForHost(hostname);
 }
 
 function requestImage(url: URL, resolved: ResolvedAddress): Promise<{ status: number; contentType: string; location: string | null; body: Buffer }> {
@@ -241,4 +251,106 @@ export async function fetchTrustedImage(rawUrl: string): Promise<{ mimeType: str
     return { mimeType: response.contentType, buffer: response.body };
   }
   throw new Error("編集元画像のリダイレクト回数が多すぎます");
+}
+
+// ---- C7: fetch_url 用の汎用ピン留めフェッチ ----
+// 画像版と同じパターン: DNS 解決 → プライベート範囲を遮断 → 解決した IP に
+// ピン留めして接続 (lookup) → リダイレクト先は毎回解決し直して再検証。
+// http/https 両対応。本文は最大 1MB まで。許可ホストの制限はない
+// (AI が任意の公開ページを読むためのツールなので) が、内部アドレスへは
+// 解決・リダイレクトのどちらの経路でも到達できない。
+const MAX_FETCH_TEXT_BYTES = 1_000_000;
+
+function requestPinned(
+  url: URL,
+  resolved: ResolvedAddress,
+  maxBytes: number,
+  timeoutMs: number,
+): Promise<{ status: number; contentType: string; location: string | null; body: Buffer }> {
+  const isHttps = url.protocol === "https:";
+  const lib = isHttps ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = lib.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port ? Number(url.port) : isHttps ? 443 : 80,
+        path: `${url.pathname || "/"}${url.search}`,
+        method: "GET",
+        lookup: (_hostname, _options, callback) => callback(null, resolved.address, resolved.family),
+        ...(isHttps ? { servername: url.hostname } : {}),
+        headers: {
+          Accept: "text/html,application/json,text/*,*/*;q=0.1",
+          "User-Agent": "Xcord-SafeFetcher/1.0",
+        },
+        timeout: timeoutMs,
+      } as any,
+      (response) => {
+        const contentType = (response.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+        const location = typeof response.headers.location === "string" ? response.headers.location : null;
+        if ([301, 302, 303, 307, 308].includes(response.statusCode || 0)) {
+          response.resume();
+          resolve({ status: response.statusCode || 0, contentType, location, body: Buffer.alloc(0) });
+          return;
+        }
+        if (response.statusCode !== 200) {
+          response.resume();
+          resolve({ status: response.statusCode || 0, contentType, location, body: Buffer.alloc(0) });
+          return;
+        }
+        const length = Number(response.headers["content-length"] || 0);
+        if (Number.isFinite(length) && length > maxBytes) {
+          response.resume();
+          reject(new Error("取得対象が大きすぎます"));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        response.on("data", (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > maxBytes) {
+            response.destroy(new Error("取得対象が大きすぎます"));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on("end", () => resolve({ status: 200, contentType, location: null, body: Buffer.concat(chunks) }));
+        response.on("error", reject);
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("取得がタイムアウトしました")));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+export async function fetchPinnedText(
+  rawUrl: string,
+  opts: { maxBytes?: number; timeoutMs?: number; maxRedirects?: number } = {},
+): Promise<{ finalUrl: string; status: number; contentType: string; text: string }> {
+  const maxBytes = opts.maxBytes ?? MAX_FETCH_TEXT_BYTES;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
+  let current = new URL(rawUrl);
+  if (current.username || current.password) throw new Error("認証情報付きURLは利用できません");
+  for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
+    if (current.protocol !== "http:" && current.protocol !== "https:") {
+      throw new Error("http/https のURLのみ取得できます");
+    }
+    const resolved = await resolvePublicAddressForHost(current.hostname);
+    const response = await requestPinned(current, resolved, maxBytes, timeoutMs);
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      if (!response.location) throw new Error("リダイレクト先がありません");
+      current = new URL(response.location, current);
+      if (current.username || current.password) throw new Error("認証情報付きURLは利用できません");
+      continue;
+    }
+    return {
+      finalUrl: current.toString(),
+      status: response.status,
+      contentType: response.contentType,
+      text: response.body.toString("utf8"),
+    };
+  }
+  throw new Error("リダイレクト回数が多すぎます");
 }

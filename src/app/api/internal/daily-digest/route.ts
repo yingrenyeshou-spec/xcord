@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { publishPendingSiteUpdates } from "@/lib/siteUpdates";
 import { logger } from "@/lib/logger";
+import { secretsEqual } from "@/lib/internalAuth";
 
 // server.js(カスタムサーバー、Next.jsの外側の素のNodeプロセス)は
 // src/lib 配下のTypeScript(AI呼び出し・Socket.IOプッシュ)を直接importできないため、
@@ -10,7 +11,8 @@ import { logger } from "@/lib/logger";
 export async function POST(req: Request) {
   const expected = process.env.INTERNAL_API_SECRET;
   const provided = req.headers.get("x-internal-secret");
-  if (!expected || provided !== expected) {
+  // C8: 定数時間比較にする (従来の !== はタイミング攻撃の手がかりになる)
+  if (!secretsEqual(provided, expected)) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
 

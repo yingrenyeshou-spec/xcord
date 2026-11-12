@@ -1,12 +1,10 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { publishPendingSiteUpdates } from "@/lib/siteUpdates";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 async function requireAdmin() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id || !session.user.isAdmin) return null;
-  return session;
+  // C5: JWT クレームではなく DB の isAdmin を再確認する
+  return requireAdminSession();
 }
 
 // POST: 管理画面の「今すぐお知らせを投稿」ボタン用。

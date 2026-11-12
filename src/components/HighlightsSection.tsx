@@ -1,0 +1,168 @@
+"use client";
+import { useState } from "react";
+import useSWR from "swr";
+import { Plus, Trash2, Play } from "lucide-react";
+import StoryViewerModal from "@/components/StoryViewerModal";
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+// P2-3: プロフィールのハイライト行。
+// 丸いカバー + タイトルを並べ、タップで StoryViewerModal を開く。
+// 閲覧者に見られるストーリーだけが API から返ってくる (見られるものが無い
+// ハイライト自体も返ってこない)。自分のプロフィールでは作成・削除もできる。
+export default function HighlightsSection({ user, isMe }: { user: any; isMe: boolean }) {
+  const { data: highlights, mutate } = useSWR(
+    user?.id ? `/api/highlights?userId=${user.id}` : null,
+    fetcher
+  );
+  const [viewing, setViewing] = useState<any | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [title, setTitle] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { data: mine } = useSWR(showForm && isMe ? "/api/stories/mine" : null, fetcher);
+
+  const toggleSelect = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const createHighlight = async () => {
+    const t = title.trim();
+    if (!t || selected.size === 0 || busy) return;
+    setBusy(true);
+    setError(null);
+    const res = await fetch("/api/highlights", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: t, storyIds: Array.from(selected) }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setError(data.error || "作成に失敗しました");
+      return;
+    }
+    setTitle("");
+    setSelected(new Set());
+    setShowForm(false);
+    await mutate();
+  };
+
+  const deleteHighlight = async (id: string, hTitle: string) => {
+    if (!confirm(`ハイライト「${hTitle}」を削除しますか? 中のストーリー本体は消えません。`)) return;
+    const res = await fetch(`/api/highlights/${id}`, { method: "DELETE" });
+    if (res.ok) await mutate();
+  };
+
+  const coverOf = (h: any) => {
+    if (!h.items?.length) return null;
+    const cover = h.items.find((it: any) => it.id === h.coverStoryId) || h.items[0];
+    if (cover.mediaType === "video") return { kind: "video" as const, url: cover.posterUrl || null };
+    return { kind: "image" as const, url: cover.mediaUrl };
+  };
+
+  return (
+    <section className="border-t border-app mt-5 pt-4">
+      <div className="flex items-center justify-between px-1 mb-3">
+        <h2 className="font-bold">ハイライト</h2>
+        {isMe && (
+          <button onClick={() => setShowForm((v) => !v)} className="text-sm text-[var(--accent)] hover:underline">
+            {showForm ? "閉じる" : "+ 新しいハイライト"}
+          </button>
+        )}
+      </div>
+
+      {showForm && isMe && (
+        <div className="mb-4 px-1 space-y-3">
+          <input
+            className="input w-full"
+            placeholder="ハイライトのタイトル (例: 旅行)"
+            value={title}
+            maxLength={30}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+          {!mine && <div className="text-sm text-muted">ストーリーを読み込んでいます...</div>}
+          {mine?.length === 0 && <div className="text-sm text-muted">ストーリーがまだありません。先にストーリーを投稿してください。</div>}
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {mine?.map((s: any) => {
+              const isSelected = selected.has(s.id);
+              return (
+                <button
+                  key={s.id}
+                  onClick={() => toggleSelect(s.id)}
+                  className={`relative w-16 h-16 rounded-2xl overflow-hidden shrink-0 border-2 ${isSelected ? "border-[var(--accent)]" : "border-transparent"}`}
+                  title={s.expired ? "期限切れのストーリー" : "公開中のストーリー"}
+                >
+                  {s.mediaType === "video" ? (
+                    <span className="w-full h-full bg-tertiary flex items-center justify-center text-muted"><Play size={18} /></span>
+                  ) : s.mediaUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={s.mediaUrl} className="w-full h-full object-cover" alt="" />
+                  ) : (
+                    <span className="w-full h-full flex items-center justify-center text-xs p-1" style={{ background: s.bgColor || undefined }}>{s.caption || "テキスト"}</span>
+                  )}
+                  {s.expired && <span className="absolute bottom-0 inset-x-0 text-[10px] text-center bg-black/60 text-white">期限切れ</span>}
+                  {isSelected && <span className="absolute top-1 right-1 w-4 h-4 rounded-full accent-bg text-white text-[10px] flex items-center justify-center">✓</span>}
+                </button>
+              );
+            })}
+          </div>
+          {error && <div className="text-sm text-red-400">{error}</div>}
+          <button onClick={createHighlight} disabled={busy || !title.trim() || selected.size === 0} className="btn disabled:opacity-50">
+            ハイライトを作成 ({selected.size}件)
+          </button>
+        </div>
+      )}
+
+      {!highlights && <div className="text-sm text-muted px-1">読み込み中...</div>}
+      {highlights?.length === 0 && <div className="text-sm text-muted px-1">まだハイライトがありません。</div>}
+      <div className="flex gap-4 overflow-x-auto pb-1 px-1">
+        {highlights?.map((h: any) => {
+          const cover = coverOf(h);
+          return (
+            <div key={h.id} className="relative shrink-0 w-[72px] text-center">
+              <button
+                onClick={() => setViewing(h)}
+                className="w-16 h-16 rounded-full overflow-hidden border-2 border-[var(--accent)] mx-auto block bg-tertiary"
+                title={h.title}
+              >
+                {cover?.kind === "image" && cover.url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={cover.url} className="w-full h-full object-cover" alt="" />
+                ) : (
+                  <span className="w-full h-full flex items-center justify-center text-muted"><Play size={18} /></span>
+                )}
+              </button>
+              <div className="text-xs mt-1 truncate">{h.title}</div>
+              <div className="text-[11px] text-muted">{h.visibleCount}件</div>
+              {isMe && (
+                <button
+                  onClick={() => deleteHighlight(h.id, h.title)}
+                  className="absolute top-0 right-0 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center"
+                  title="ハイライトを削除"
+                  aria-label="ハイライトを削除"
+                >
+                  <Trash2 size={11} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {viewing && (
+        <StoryViewerModal
+          groups={[{ author: { id: user.id, username: user.username, displayName: user.displayName, avatarUrl: user.avatarUrl }, items: viewing.items }]}
+          startGroupIndex={0}
+          onClose={() => setViewing(null)}
+        />
+      )}
+    </section>
+  );
+}

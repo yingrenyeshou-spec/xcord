@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { callOpenRouter } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
+import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
 
 // サイト内AI検索(簡易RAG)。
@@ -32,6 +33,15 @@ export async function POST(req: Request) {
 
   if (isRateLimited(`ai-search:${meId || "anon"}`, 10, 60_000)) {
     return NextResponse.json({ error: "検索回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+
+  // P2-8: ログイン中のユーザーには利用上限を適用する (未ログインの検索は
+  // ユーザー単位で数えられないため対象外。利用は userId=NULL で記録される)。
+  if (meId) {
+    const cap = await checkAiUserCap(meId);
+    if (!cap.allowed) {
+      return NextResponse.json({ error: new AiCapExceededError(cap).message }, { status: 429 });
+    }
   }
 
   const body = await req.json().catch(() => ({}));
@@ -90,7 +100,7 @@ export async function POST(req: Request) {
   ];
 
   try {
-    const answer = await callOpenRouter(prompt, 500);
+    const answer = await callOpenRouter(prompt, 500, undefined, "chat", meId ?? null);
     return NextResponse.json({
       answer,
       posts: visible.map((p) => ({
@@ -103,6 +113,9 @@ export async function POST(req: Request) {
       })),
     });
   } catch (err) {
+    if (err instanceof AiCapExceededError) {
+      return NextResponse.json({ error: err.message }, { status: 429 });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "AI検索に失敗しました" },
       { status: 502 }

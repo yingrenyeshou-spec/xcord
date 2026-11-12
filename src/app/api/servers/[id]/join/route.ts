@@ -4,11 +4,16 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendWelcomeMessage } from "@/lib/welcomeMessage";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { checkRateLimited } from "@/lib/rateLimitRedis";
 
 export async function POST(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // C6: サーバー参加に制限がなかった。ユーザー単位 10 回/10 分。
+  if (await checkRateLimited(`server:join:user:${session.user.id}`, 10, 10 * 60_000)) {
+    return NextResponse.json({ error: "参加の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const server = await prisma.server.findUnique({
     where: { id: params.id },
     select: { id: true, isPublic: true },

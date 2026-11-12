@@ -159,12 +159,16 @@ export async function generateAiReply(
   turns: ContextTurn[],
   extraContext?: string,
   provider?: AiProvider,
-  model?: string
+  model?: string,
+  // P2-8: AI を呼びかけたユーザーの id。渡すと chatComplete 経由で
+  // ユーザー単位の上限チェックと使用量の記録 (AiUsageEvent.userId) が行われる。
+  // 未指定 (システム経路) の場合は上限チェックなし・userId=NULL のまま。
+  userId?: string | null
 ): Promise<string> {
   const messages = buildContextMessages(turns, extraContext);
 
   try {
-    const text = await chatComplete(provider || "openrouter", messages, 420, model ? [model] : undefined, "mention");
+    const text = await chatComplete(provider || "openrouter", messages, 420, model ? [model] : undefined, "mention", userId);
     if (!text?.trim()) throw new Error("empty response");
 
     if (isGenericRefusal(text) || isModeralizing(text)) {
@@ -204,13 +208,17 @@ export async function generateAiReplyWithFallback(
   turns: ContextTurn[],
   steps: AiReplyStep[],
   extraContext?: string,
-  _feature = "mention"
+  _feature = "mention",
+  // P2-8: generateAiReply と同じ (呼びかけたユーザーの id)。
+  // 上限超過時は各ステップが AiCapExceededError で即失敗し、最後の定型文に
+  // フォールバックする (エラー自体はログと rateLimited イベントに残る)。
+  userId?: string | null
 ): Promise<string> {
   const messages = buildContextMessages(turns, extraContext);
   for (const step of steps) {
     try {
       const model = step.openRouterModel || step.groqModel;
-      const reply = await chatComplete(step.provider, messages, 420, model ? [model] : undefined, _feature);
+      const reply = await chatComplete(step.provider, messages, 420, model ? [model] : undefined, _feature, userId);
       if (reply?.trim() && !isGenericRefusal(reply) && !isModeralizing(reply)) {
         return reply.trim().length > 600 ? `${reply.trim().slice(0, 600)}…` : reply.trim();
       }

@@ -203,6 +203,8 @@ function notifText(n: any) {
       return "投稿がリツイートされました";
     case "follow":
       return "新しいフォロワーがいます";
+    case "follow_request":
+      return "フォロー申請が届きました";
     case "announcement":
       return n.preview ? `管理アカウントからお知らせ: ${n.preview}` : "管理アカウントからお知らせが届きました";
     case "mention": {

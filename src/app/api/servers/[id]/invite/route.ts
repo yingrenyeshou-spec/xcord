@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { isReservedTopLevelPath } from "@/lib/reserved-paths";
+import { checkRateLimited } from "@/lib/rateLimitRedis";
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -53,6 +54,11 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
 
+  // C6: 招待リンクの再生成にも制限を付ける (オーナー単位 10 回/時)
+  if (await checkRateLimited(`invite:regenerate:user:${session.user.id}`, 10, 60 * 60_000)) {
+    return NextResponse.json({ error: "招待リンクの再生成回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+
   const inviteCode = await generateAvailableInviteCode();
   await prisma.server.update({
     where: { id: params.id },
@@ -81,6 +87,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (server.ownerId !== session.user.id) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  }
+
+  if (await checkRateLimited(`invite:vanity:user:${session.user.id}`, 10, 60 * 60_000)) {
+    return NextResponse.json({ error: "招待リンクの変更回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
   const body = await req.json();

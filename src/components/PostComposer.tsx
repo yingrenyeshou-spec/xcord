@@ -18,6 +18,7 @@ import VisibilityPicker, { Visibility } from "./VisibilityPicker";
 import PollComposer, { DEFAULT_POLL, PollComposerValue } from "./PollComposer";
 import DraftsMenu, { DraftRecord } from "./DraftsMenu";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+import { type AttachmentMeta } from "@/lib/videoLimits";
 
 const fetcher = (u: string) => fetch(u).then(r => r.json());
 
@@ -47,6 +48,11 @@ export default function PostComposer({
 
   const [content, setContent] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  // P1-2: 添付の動画メタデータ (アップロード時の事前チェックで取得)。
+  // 投稿作成時に attachmentMeta としてサーバーへ送る。画像を外したら対応する
+  // メタデータも一緒になくす (removeImage を参照)。
+  const [attachmentMeta, setAttachmentMeta] = useState<AttachmentMeta[]>([]);
+  const [videoWarning, setVideoWarning] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<Visibility>(defaultVisibility);
   const [poll, setPoll] = useState<PollComposerValue | null>(null);
   const [quoteMode, setQuoteMode] = useState<"normal" | "image-only">("normal");
@@ -164,14 +170,14 @@ export default function PostComposer({
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images, visibility, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current }),
+        body: JSON.stringify({ content: finalContent, images, visibility, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
         return;
       }
-      setContent(""); setImages([]); setPoll(null); setQuoteMode("normal");
+      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setQuoteMode("normal");
       setVisibility(defaultVisibility); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       const { _notif, ...post } = data;
@@ -249,7 +255,11 @@ export default function PostComposer({
                   )}
                   <button
                     type="button"
-                    onClick={() => setImages(prev => prev.filter((_, j) => j !== i))}
+                    onClick={() => {
+                      const removed = images[i];
+                      setImages(prev => prev.filter((_, j) => j !== i));
+                      setAttachmentMeta(prev => prev.filter((m) => m.url !== removed));
+                    }}
                     className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                     aria-label="添付ファイルを削除"
                   >
@@ -311,7 +321,14 @@ export default function PostComposer({
         <div className="x-composer-toolbar">
           <div className="x-composer-tools">
             {/* 画像 */}
-            <ImageUploadButton images={images} setImages={setImages} className="x-tool-btn" />
+            <ImageUploadButton
+              images={images}
+              setImages={setImages}
+              className="x-tool-btn"
+              onMeta={(meta) => setAttachmentMeta((prev) => [...prev, ...meta])}
+              onVideoWarning={(w) => setVideoWarning(w)}
+            />
+            {videoWarning && <span className="text-[11px] text-amber-300 self-center px-1">{videoWarning}</span>}
 
             {/* 投票 — アイコン+テキストで分かりやすく */}
             {!parentId && (

@@ -1,7 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
 import useSWR from "swr";
-import EmojiPicker from "./EmojiPicker";
+import dynamic from "next/dynamic";
+// P1-6: 絵文字ピッカーはリアクション追加ボタンを表示するときに読み込む
+// (タイムラインの初期バンドルから外す)。
+const EmojiPicker = dynamic(() => import("./EmojiPicker"), { ssr: false });
 import { timeAgo } from "@/lib/utils";
 import UserBadge from "./UserBadge";
 import { normalizeHandle } from "@/lib/displayName";
@@ -129,4 +132,15 @@ export function aggregateReactions(raw: { userId: string; emoji: string }[], meI
     if (r.userId === meId) item.reacted = true;
   }
   return Array.from(map.values());
+}
+
+// P0-9: サーバーは投稿の reactions を全件ではなく集計済み
+// [{emoji, count, reacted}] で返すようになった。集計済みならそのまま使い、
+// 旧形式（{userId, emoji} の羅列）の場合だけ aggregateReactions に回す。
+export function toReactionItems(raw: any, meId?: string): ReactionItem[] {
+  if (!Array.isArray(raw)) return [];
+  if (raw.length > 0 && typeof raw[0]?.count === "number") {
+    return raw.map((r: any) => ({ emoji: r.emoji, count: r.count || 0, reacted: !!r.reacted }));
+  }
+  return aggregateReactions(raw, meId);
 }

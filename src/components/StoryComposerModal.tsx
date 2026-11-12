@@ -3,6 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, Image as ImageIcon, Type, Loader2, Globe, Users, Star } from "lucide-react";
 import { uploadAttachments } from "@/lib/upload";
+import {
+  checkVideoFile,
+  STORY_VIDEO_MAX_SECONDS,
+  STORY_VIDEO_MAX_BYTES,
+  type AttachmentMeta,
+} from "@/lib/videoLimits";
 
 const GRADIENTS = [
   "linear-gradient(135deg,#F58529,#DD2A7B,#8134AF,#515BD4)",
@@ -28,6 +34,10 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
   const [visibility, setVisibility] = useState<"public" | "followers" | "close">("public");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // P1-2: 動画の事前チェック結果。警告 (.mov) は受け入れるが表示し、
+  // メタデータ (長さ・解像度) は投稿時にサーバーへ送る (Story.meta に保存)。
+  const [videoWarning, setVideoWarning] = useState<string | null>(null);
+  const [videoMeta, setVideoMeta] = useState<AttachmentMeta | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -36,15 +46,38 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
     };
   }, [previewUrl]);
 
-  const handleFile = (f: File | null) => {
+  const handleFile = async (f: File | null) => {
     if (!f) return;
     if (!f.type.startsWith("image/") && !f.type.startsWith("video/")) {
       setError("画像または動画ファイルを選択してください");
       return;
     }
-    if (f.size > 100 * 1024 * 1024) {
-      setError("ファイルは100MB以下にしてください");
+    // P1-2: 上限はサーバー側 (/api/upload) と統一して 40MB。
+    // 従来クライアントは 100MB まで通し、41〜100MB はサーバーで弾かれて汎用エラーになっていた。
+    if (f.size > STORY_VIDEO_MAX_BYTES) {
+      setError("ファイルは40MB以下にしてください");
       return;
+    }
+    setVideoWarning(null);
+    setVideoMeta(null);
+    if (f.type.startsWith("video/")) {
+      // 長さは loadedmetadata で事前チェックする (ストーリー動画は 60 秒まで)。
+      const check = await checkVideoFile(f, { maxSeconds: STORY_VIDEO_MAX_SECONDS, maxBytes: STORY_VIDEO_MAX_BYTES });
+      if (!check.ok) {
+        setError(check.error || "動画を確認できませんでした");
+        return;
+      }
+      if (check.warning) setVideoWarning(check.warning);
+      setVideoMeta({
+        url: "",
+        kind: "video",
+        mime: f.type || null,
+        sizeBytes: f.size ?? null,
+        durationSec: check.probe?.durationSec ?? null,
+        width: check.probe?.width ?? null,
+        height: check.probe?.height ?? null,
+        posterUrl: null,
+      });
     }
     setError(null);
     setFile(f);
@@ -71,14 +104,25 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
     try {
       let mediaUrl: string | null = null;
       let mediaType: "image" | "video" = "image";
+      let meta: { durationSec?: number | null; width?: number | null; height?: number | null; mime?: string | null; sizeBytes?: number | null } | null = null;
       if (mode === "media" && file) {
-        const { urls, errors } = await uploadAttachments([file], "stories", 1);
+        // P1-2: ストーリー動画の上限 (60 秒 / 40MB) はアップロード時にも適用する。
+        const { urls, errors, warnings } = await uploadAttachments([file], "stories", 1, {
+          maxSeconds: STORY_VIDEO_MAX_SECONDS,
+          maxBytes: STORY_VIDEO_MAX_BYTES,
+        });
+        if (warnings.length > 0) setVideoWarning(warnings[0]);
         if (errors.length > 0 || urls.length === 0) {
           setError(errors[0] || "アップロードに失敗しました");
           return;
         }
         mediaUrl = urls[0];
         mediaType = file.type.startsWith("video/") ? "video" : "image";
+        // 選択時に取得したメタデータを送る (URL はここで確定するため url は含めない)。
+        if (mediaType === "video" && videoMeta) {
+          const { url: _url, kind: _kind, posterUrl: _poster, ...rest } = videoMeta as any;
+          meta = rest;
+        }
       }
 
       const res = await fetch("/api/stories", {
@@ -90,6 +134,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
           caption: mode === "media" ? caption.trim() || null : text.trim(),
           bgColor: mode === "text" ? bgColor : null,
           visibility,
+          meta,
         }),
       });
       if (!res.ok) {
@@ -219,6 +264,7 @@ export default function StoryComposerModal({ onClose, onCreated }: { onClose: ()
         </div>
 
         {error && <div className="px-4 pt-3 text-xs text-red-400">{error}</div>}
+        {videoWarning && <div className="px-4 pt-3 text-xs text-amber-300">{videoWarning}</div>}
 
         <div className="p-4">
           <button

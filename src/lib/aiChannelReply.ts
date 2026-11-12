@@ -70,7 +70,7 @@ export async function maybeGenerateAiChannelReply(params: {
   // 5段フォールバック(希望プロバイダ→他プロバイダ→最終的に定型文)を使い、常に何かしら返信する。
   const steps = buildAiReplySteps(preferred);
   const replyText = await safeAiCall("generateAiReplyWithFallback(channel)", () =>
-    generateAiReplyWithFallback(turns, steps, undefined, "channel")
+    generateAiReplyWithFallback(turns, steps, undefined, "channel", params.message.userId)
   );
   if (!replyText) return;
 

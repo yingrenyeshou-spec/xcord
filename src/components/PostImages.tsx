@@ -1,14 +1,77 @@
 "use client";
 import { useState } from "react";
-import { FileText } from "lucide-react";
+import { FileText, Maximize2 } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { findAttachmentMeta, type AttachmentMeta } from "@/lib/videoLimits";
 import Lightbox from "./Lightbox";
 
 // 投稿の画像を「元の縦横比を保ったまま」タイムラインでいい感じに見せて、
 // クリックしたら元画像を拡大表示するためのコンポーネント。
 // 拡大表示自体(閉じる/前後移動/保存)は共通コンポーネント Lightbox に切り出し済み。
 
-export default function PostImages({ images, rounded = "rounded-lg" }: { images: string[]; rounded?: string }) {
+function formatDuration(sec: number | null | undefined): string | null {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return null;
+  const s = Math.round(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// P1-1: タイムラインの動画は従来 `<video muted>` だけで、再生 UI・長さ・
+// サムネイルが無く「無音の静止画」扱いだった。Lightbox と同じ扱いにする:
+// controls + playsInline + preload="metadata" + 長さバッジ。
+// poster は attachmentMeta.posterUrl があれば使い、無ければ preload="metadata" で
+// ブラウザが先頭フレームを出す (ポスター生成は P2 のトランスコードと一緒に検討)。
+// 動画本体のクリックは Lightbox を開かない (コントロール操作と競合するため)。
+// 拡大は右上のボタンで行う。
+function TimelineVideo({
+  src,
+  meta,
+  className,
+  onExpand,
+}: {
+  src: string;
+  meta?: AttachmentMeta;
+  className: string;
+  onExpand: () => void;
+}) {
+  const [duration, setDuration] = useState<number | null>(meta?.durationSec ?? null);
+  const label = formatDuration(duration);
+  return (
+    <div className="relative" onClick={(e) => e.stopPropagation()}>
+      <video
+        src={src}
+        className={className}
+        controls
+        playsInline
+        preload="metadata"
+        poster={meta?.posterUrl || undefined}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d)) setDuration(d);
+        }}
+      />
+      {label && (
+        <span className="absolute bottom-2 right-2 bg-black/70 text-white text-[11px] px-1.5 py-0.5 rounded tabular-nums pointer-events-none">
+          {label}
+        </span>
+      )}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onExpand();
+        }}
+        className="absolute top-2 right-2 bg-black/60 hover:bg-black/80 text-white p-1.5 rounded-full"
+        title="拡大表示"
+        aria-label="動画を拡大表示"
+      >
+        <Maximize2 size={14} />
+      </button>
+    </div>
+  );
+}
+
+export default function PostImages({ images, rounded = "rounded-lg", meta }: { images: string[]; rounded?: string; meta?: AttachmentMeta[] | null }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   // 画像1枚のときは元の縦横比を計測して、クロップせず自然なサイズで表示する
   const [singleRatio, setSingleRatio] = useState<number | null>(null);
@@ -32,7 +95,7 @@ export default function PostImages({ images, rounded = "rounded-lg" }: { images:
         >
           {kind === "image" && (
             <img
-              src={images[0]}
+              src={optimizedImageUrl(images[0], 1200)}
               className="w-full h-full object-contain transition-transform duration-300 hover:scale-[1.02]"
               alt=""
               onLoad={(e) => {
@@ -46,7 +109,12 @@ export default function PostImages({ images, rounded = "rounded-lg" }: { images:
             />
           )}
           {kind === "video" && (
-            <video src={images[0]} className="w-full max-h-[500px] object-contain" muted />
+            <TimelineVideo
+              src={images[0]}
+              meta={findAttachmentMeta(meta, images[0])}
+              className="w-full max-h-[500px] object-contain bg-black"
+              onExpand={() => setOpenIndex(0)}
+            />
           )}
           {kind === "file" && (
             <div className="flex items-center gap-2 text-muted py-8">
@@ -75,10 +143,20 @@ export default function PostImages({ images, rounded = "rounded-lg" }: { images:
             onClick={openAt(i)}
           >
             {getAttachmentKind(img) === "image" && (
-              <img src={img} className="w-full h-full object-cover transition-transform duration-300 hover:scale-[1.03]" alt="" />
+              <img
+                src={optimizedImageUrl(img, 800)}
+                loading="lazy"
+                className="w-full h-full object-cover transition-transform duration-300 hover:scale-[1.03]"
+                alt=""
+              />
             )}
             {getAttachmentKind(img) === "video" && (
-              <video src={img} className="w-full h-full object-cover" muted />
+              <TimelineVideo
+                src={img}
+                meta={findAttachmentMeta(meta, img)}
+                className="w-full h-full object-cover bg-black"
+                onExpand={() => setOpenIndex(i)}
+              />
             )}
             {getAttachmentKind(img) === "file" && (
               <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted px-2">

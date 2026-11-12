@@ -25,21 +25,17 @@ function configuredImageHosts() {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // プロキシサイトからの iframe 埋め込みを許可(ユーザー判断により維持。
-  // ただしクリックジャッキング対策が効かなくなる点は要注意 —
-  // 見えないiframeに重ねられて「フレンド追加」「アカウント削除」等のボタンを
-  // 気づかず踏まされる攻撃が理論上可能。プロキシ経由での利用をやめたら
-  // "frame-ancestors 'self'" 等に絞ることを推奨)
-  //
-  // 以前あった Access-Control-Allow-Origin: * 等のCORSヘッダーは削除した。
-  // iframe埋め込み自体にCORSは不要(CORSはfetch/XHRの話で、frame-ancestorsとは無関係)で、
-  // これがあると外部サイトのJSからAPIレスポンスを自由に読み取られる余地を広げるだけだった。
+  // C2: クリックジャッキング対策のため、iframe 埋め込みは自サイトのみ許可する。
+  // 従来の `frame-ancestors *` は、見えない iframe に重ねて「フレンド追加」
+  // 「アカウント削除」等のボタンを気づかず踏まされる攻撃を理論上可能にしていた。
+  // 注意: プロキシサイト経由の iframe 埋め込みはこれで使えなくなる。
+  // プロキシ経由で利用したい場合は、この設定を戻す前に別途の対策が必要。
   async headers() {
     return [
       {
         source: "/(.*)",
         headers: [
-          { key: "Content-Security-Policy", value: "frame-ancestors *;" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'self';" },
           // MIMEスニッフィングによるXSSの糸口を防ぐ
           { key: "X-Content-Type-Options", value: "nosniff" },
           // 他サイトへ遷移する際にフルURL(トークン付きURL等)を渡さない

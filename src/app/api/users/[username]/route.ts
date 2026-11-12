@@ -38,15 +38,18 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
   let blockedByThem = false;
   let isFriend = false;
   let postNotifySubscribed = false;
+  let followRequested = false;
 
   if (meId && meId !== user.id) {
-    const [f, b, m, bb, friend, notifySub] = await Promise.all([
+    const [f, b, m, bb, friend, notifySub, fr] = await Promise.all([
       prisma.follow.findUnique({ where: { followerId_followingId: { followerId: meId, followingId: user.id } } }),
       prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: meId, blockedId: user.id } } }),
       prisma.mute.findUnique({ where: { muterId_mutedId: { muterId: meId, mutedId: user.id } } }),
       prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: user.id, blockedId: meId } } }),
       areFriends(meId, user.id),
       prisma.postNotifySubscription.findUnique({ where: { subscriberId_targetId: { subscriberId: meId, targetId: user.id } } }),
+      // B5: 鍵アカウントへの申請中かどうか (申請中はフォロワーではない)
+      prisma.followRequest.findFirst({ where: { requesterId: meId, targetId: user.id, status: "pending" } }),
     ]);
     isFollowing = !!f;
     isBlocked = !!b;
@@ -54,6 +57,7 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
     blockedByThem = !!bb;
     isFriend = !!friend;
     postNotifySubscribed = !!notifySub;
+    followRequested = !!fr;
   }
 
   const canViewPosts = !user.isPrivate || !!session?.user?.isAdmin || meId === user.id || isFollowing;
@@ -61,6 +65,7 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
   return NextResponse.json({
     ...user,
     isFollowing,
+    followRequested,
     isBlocked,
     isMuted,
     blockedByThem,

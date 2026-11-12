@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getImageKit } from "@/lib/imagekit-server";
+import { videoPosterUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 import { validateUploadFile } from "@/lib/uploadValidation";
@@ -61,7 +62,7 @@ function withRequestBodyLimit(req: Request, maxBytes: number): Request {
     duplex: "half",
   } as RequestInit & { duplex: "half" });
 }
-const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis", "stories"]);
+const ALLOWED_FOLDERS = new Set(["posts", "avatars", "dm", "channels", "emojis", "stories", "servers", "games"]);
 
 // 画像に加えて、動画・音声・一般的なドキュメント/アーカイブを添付できる。
 // 実行可能ファイルやHTMLなど、ブラウザ実行につながりやすい形式は許可しない。
@@ -174,7 +175,12 @@ export async function POST(req: Request) {
         useUniqueFileName: true,
       });
 
-      return NextResponse.json({ url: result.url });
+      // P2-2: 動画は ImageKit の変換でポスター URL を派生させる (URL の組み立てだけ。
+      // 変換がプラン/設定で無効な場合はポスター無しと同じ扱いになるため、
+      // クライアントは posterUrl があっても無くても表示を壊さない)。
+      const posterUrl =
+        !isImage && mimeType.startsWith("video/") ? videoPosterUrl(result.url) : null;
+      return NextResponse.json({ url: result.url, posterUrl });
     } catch (err) {
       logger.error("ImageKit upload error", { message: err instanceof Error ? err.message : String(err) });
       return NextResponse.json({ error: "アップロードに失敗しました" }, { status: 400 });

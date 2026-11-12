@@ -17,6 +17,8 @@ export default function RecoverAccountForm() {
   const [instagramHandle, setInstagramHandle] = useState("");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
+  // C4: 使い捨ての復旧コード (設定画面でログイン中に発行したもの)。必須。
+  const [recoveryCode, setRecoveryCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -49,6 +51,7 @@ export default function RecoverAccountForm() {
   const restore = async () => {
     setError("");
     if (!candidate) return;
+    if (!recoveryCode.trim()) return setError("復旧コードを入力してください (設定 → アカウント管理でログイン中に発行したもの)");
     if (password.length < 6) return setError("新しいパスワードは6文字以上にしてください");
     if (password !== password2) return setError("パスワードが一致しません");
     setSaving(true);
@@ -58,6 +61,7 @@ export default function RecoverAccountForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           password,
+          recoveryCode: recoveryCode.trim(),
           displayName: displayName.trim() || candidate.username,
           bio: bio.trim() || undefined,
           avatarUrl: avatarUrl || undefined,
@@ -130,6 +134,11 @@ export default function RecoverAccountForm() {
               </div>
               <div><label className="block text-sm text-muted mb-1">新しいパスワード</label><input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
               <div><label className="block text-sm text-muted mb-1">新しいパスワード（確認）</label><input type="password" className="input" value={password2} onChange={(e) => setPassword2(e.target.value)} /></div>
+              <div>
+                <label className="block text-sm text-muted mb-1">復旧コード</label>
+                <input className="input font-mono" value={recoveryCode} onChange={(e) => setRecoveryCode(e.target.value)} placeholder="設定画面で発行したコード" autoComplete="off" />
+                <p className="text-xs text-muted mt-1">ログイン中に設定 → アカウント管理で発行した使い捨てコードです。コードがない場合は復旧できません。アカウント削除の前に発行しておいてください。</p>
+              </div>
               <button type="button" className="btn w-full" disabled={saving} onClick={restore}>{saving ? "復旧中…" : "このアカウントを復旧する"}</button>
               <Link href="/login" className="btn-ghost w-full justify-center">ログイン画面へ戻る</Link>
             </>

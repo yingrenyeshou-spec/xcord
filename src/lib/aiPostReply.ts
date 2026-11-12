@@ -94,7 +94,7 @@ export async function maybeGenerateAiPostReply(post: {
     const settings = await getAiSettings();
     const preferred = await resolveAiProvider(settings.defaultProvider);
     const steps = buildAiReplySteps(preferred);
-    replyText = await generateAiReplyWithFallback(turns, steps, extraContext || "");
+    replyText = await generateAiReplyWithFallback(turns, steps, extraContext || "", "mention", target?.authorId ?? null);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("AI call failed: generateAiReply(post)", { message });

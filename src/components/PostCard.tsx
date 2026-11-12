@@ -2,16 +2,19 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { formatClockTime, formatCount } from "@/lib/utils";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
 import { getSocket } from "@/lib/socket";
 import MentionText from "./MentionText";
-import { aggregateReactions, ReactionItem } from "./ReactionBar";
+import { toReactionItems, ReactionItem } from "./ReactionBar";
 import UserBadge from "./UserBadge";
 import MentionInput from "./MentionInput";
 import PostImages from "./PostImages";
+import ImageUploadButton from "./ImageUploadButton";
+import { optimizedAvatarUrl } from "@/lib/imagekitUrl";
+import { type AttachmentMeta } from "@/lib/videoLimits";
 import CharCountRing from "./CharCountRing";
 import PollDisplay from "./PollDisplay";
 import SendPostModal from "./SendPostModal";
@@ -36,6 +39,10 @@ export default function PostCard({
   onTogglePin,
   pinDisabled = false,
   size = "default",
+  // P2-1: おすすめフィードの「興味なし」。渡された場合だけ、他人の投稿の
+  // 「…」メニューに「この投稿に興味なし」「このユーザーをおすすめに表示しない」
+  // を出す (自分の投稿には出さない)。一覧側は API 呼び出し後に表示から外す。
+  onNotInterested,
 }: {
   post: any;
   onDelete?: () => void;
@@ -46,6 +53,7 @@ export default function PostCard({
   pinDisabled?: boolean;
   /** "large" = 投稿詳細で開いている本人のツイートを大きく見やすく表示する */
   size?: "default" | "large";
+  onNotInterested?: (kind: "post" | "author", post: any) => void;
 }) {
   const { data: session } = useSession();
   const router = useRouter();
@@ -55,7 +63,7 @@ export default function PostCard({
   const [rpCount, setRpCount] = useState<number>(post._count?.reposts || 0);
   const [bookmarked, setBookmarked] = useState<boolean>(!!post.bookmarked);
   const [justBookmarked, setJustBookmarked] = useState(false);
-  const [reactions, setReactions] = useState<ReactionItem[]>(() => aggregateReactions(post.reactions, meId));
+  const [reactions, setReactions] = useState<ReactionItem[]>(() => toReactionItems(post.reactions, meId));
   const [copied, setCopied] = useState(false);
   const [justLiked, setJustLiked] = useState(false);
   const [showRepostMenu, setShowRepostMenu] = useState(false);
@@ -82,6 +90,63 @@ export default function PostCard({
 
   const isMine = meId === post.author.id;
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
+  // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
+  // 投稿が変わったら上書きを捨てる)。
+  const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
+  useEffect(() => { setEditOverride(null); }, [post.id]);
+  const displayContent = editOverride?.content ?? post.content;
+  const displayImages = editOverride?.images ?? images;
+  const displayVisibility = editOverride?.visibility ?? post.visibility;
+  const displayEditedAt = editOverride?.editedAt !== undefined ? editOverride.editedAt : post.editedAt;
+  const displayMeta = editOverride?.attachmentMeta ?? post.attachmentMeta;
+  // P1-9: 編集モードの作業用 state
+  const [editing, setEditing] = useState(false);
+  const [editContent, setEditContent] = useState("");
+  const [editImages, setEditImages] = useState<string[]>([]);
+  const [editMeta, setEditMeta] = useState<AttachmentMeta[]>([]);
+  const [editVisibility, setEditVisibility] = useState("public");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const startEdit = () => {
+    setEditContent(displayContent || "");
+    setEditImages([...displayImages]);
+    setEditMeta(Array.isArray(displayMeta) ? [...displayMeta] : []);
+    setEditVisibility(displayVisibility || "public");
+    setEditError(null);
+    setEditing(true);
+    setShowMoreMenu(false);
+  };
+
+  const saveEdit = async () => {
+    if (editSaving) return;
+    setEditSaving(true);
+    setEditError(null);
+    const res = await fetch(`/api/posts/${post.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: editContent,
+        images: editImages,
+        visibility: editVisibility,
+        attachmentMeta: editMeta.filter((m) => editImages.includes(m.url)),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setEditSaving(false);
+    if (!res.ok) {
+      setEditError(data.error || "編集に失敗しました");
+      return;
+    }
+    setEditOverride({
+      content: data.content ?? editContent,
+      images: data.images ?? editImages,
+      visibility: data.visibility ?? editVisibility,
+      editedAt: data.editedAt ?? new Date().toISOString(),
+      attachmentMeta: data.attachmentMeta ?? editMeta.filter((m) => editImages.includes(m.url)),
+    });
+    setEditing(false);
+  };
   const isAiAnswerPost = typeof post.aiAnswer === "string" && post.aiAnswer.trim().length > 0;
 
   // 引用モードの判定: quoteMode="image-only" のときは元投稿の画像だけを見せる
@@ -89,10 +154,10 @@ export default function PostCard({
   const isImageOnlyQuote = quoteMode === "image-only" && !!post.quotePost;
 
   // 公開範囲バッジ (自分の投稿 / リビジョンでは他人にも見える)
-  const vMeta = VISIBILITY_META[post.visibility] || null;
+  const vMeta = VISIBILITY_META[displayVisibility] || null;
 
   useEffect(() => {
-    setReactions(aggregateReactions(post.reactions, meId));
+    setReactions(toReactionItems(post.reactions, meId));
   }, [post.id, post.reactions, meId]);
 
   useEffect(() => {
@@ -218,8 +283,8 @@ export default function PostCard({
 
   const enterDelay = Math.min(index, 8) * 35;
   const quotedImages: string[] = post.quotePost?.images?.length ? post.quotePost.images : (post.quotePost?.imageUrl ? [post.quotePost.imageUrl] : []);
-  const closeTone = post.visibility === "close" ? "border-l-[3px] border-l-[#4CC38A]" : "";
-  const selfTone  = post.visibility === "self"  ? "border-l-[3px] border-l-[#949BA4] opacity-90" : "";
+  const closeTone = displayVisibility === "close" ? "border-l-[3px] border-l-[#4CC38A]" : "";
+  const selfTone  = displayVisibility === "self"  ? "border-l-[3px] border-l-[#949BA4] opacity-90" : "";
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
   const mainPostTimeLabel = linkToThread ? null : formatClockTime(post.createdAt);
   const quotePostTimeLabel = post.quotePost ? (linkToThread ? null : formatClockTime(post.quotePost.createdAt)) : "";
@@ -309,17 +374,17 @@ export default function PostCard({
             <Megaphone size={14} /> 管理アカウントからの全体通知
           </div>
         )}
-        {post.visibility === "close" && (
+        {displayVisibility === "close" && (
           <div className="flex items-center gap-2 text-xs mb-2 ml-10" style={{ color: "#4CC38A" }}>
             <Star size={13} fill="currentColor" /> 親しい友達のみに公開
           </div>
         )}
-        {post.visibility === "self" && (
+        {displayVisibility === "self" && (
           <div className="flex items-center gap-2 text-xs mb-2 ml-10 text-muted">
             <EyeOff size={13} /> 自分だけに見えるメモ
           </div>
         )}
-        {post.visibility === "followers" && (
+        {displayVisibility === "followers" && (
           <div className="flex items-center gap-2 text-xs mb-2 ml-10" style={{ color: "#5865F2" }}>
             <Users size={13} /> フォロワー限定の投稿
           </div>
@@ -327,7 +392,7 @@ export default function PostCard({
         <div className="flex gap-3">
           <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
             <div className={`${size === "large" ? "w-14 h-14 text-lg" : "w-10 h-10"} rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden`}>
-              {post.author.avatarUrl ? <img src={post.author.avatarUrl} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
+              {post.author.avatarUrl ? <img src={optimizedAvatarUrl(post.author.avatarUrl, size === "large" ? 56 : 40)} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
             </div>
           </Link>
           <div className="flex-1 min-w-0">
@@ -339,7 +404,11 @@ export default function PostCard({
               <span className="text-muted">@{normalizeHandle(post.author.username)}</span>
               <span className="text-muted">·</span>
               <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel ?? <LiveTimeAgo date={post.createdAt} />}</span>
-              {vMeta && post.visibility !== "public" && (
+              {/* P1-9: 編集済み表示。履歴は持たないため時刻ではなく「編集済み」のみ。 */}
+              {displayEditedAt && (
+                <span className="text-muted text-xs" title={formatClockTime(displayEditedAt, true)}>· 編集済み</span>
+              )}
+              {vMeta && displayVisibility !== "public" && (
                 <span
                   className="inline-flex items-center gap-1 text-[10px] font-semibold rounded-full px-1.5 py-[1px] border"
                   style={{ color: vMeta.color, borderColor: `${vMeta.color}55`, background: `${vMeta.color}12` }}
@@ -370,8 +439,36 @@ export default function PostCard({
                           {pinned ? "ピン留めを解除" : "プロフィールに固定"}
                         </button>
                       )}
+                      {/* P1-9: 投稿の編集 (本文・画像・公開範囲) */}
+                      <button onClick={(e) => { e.stopPropagation(); startEdit(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <Pencil size={15} /> 編集
+                      </button>
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); del(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
                         <Trash2 size={15} /> 削除
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              {/* P2-1: 他人の投稿の「…」メニュー。「興味なし」はおすすめから外すだけ
+                  で、ミュート・ブロックとは別 (フォローや DM には影響しない)。 */}
+              {!isMine && onNotInterested && (
+                <div className="relative ml-auto">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); const next = !showMoreMenu; if (next) setMoreMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowMoreMenu(next); setShowRepostMenu(false); setShowShareMenu(false); }}
+                    className="icon-action icon-action-round text-muted hover:text-primary"
+                    style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}
+                    title="その他"
+                  >
+                    <MoreHorizontal size={16} />
+                  </button>
+                  {showMoreMenu && (
+                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-64 dropdown-menu z-20`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); onNotInterested("post", post); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <EyeOff size={15} /> この投稿に興味なし
+                      </button>
+                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); onNotInterested("author", post); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <EyeOff size={15} /> @{post.author?.username} をおすすめに表示しない
                       </button>
                     </div>
                   )}
@@ -381,7 +478,18 @@ export default function PostCard({
             <div className="mt-1">
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
-              {isAiAnswerPost ? (
+              {editing ? (
+                <div data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                  <textarea
+                    value={editContent}
+                    onChange={(e) => setEditContent(e.target.value.slice(0, 500))}
+                    rows={4}
+                    className="input w-full min-h-[90px] resize-y text-[15px] leading-6"
+                    placeholder="投稿内容"
+                  />
+                  <div className="mt-1 text-right text-xs text-muted">{editContent.length} / 500</div>
+                </div>
+              ) : isAiAnswerPost ? (
                 linkToThread ? (
                   <button
                     type="button"
@@ -393,7 +501,7 @@ export default function PostCard({
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
                       <Sparkles size={13} /> AI Studio の回答
                     </div>
-                    <div className="mt-1.5 text-sm font-semibold text-primary whitespace-pre-wrap break-words">{post.content}</div>
+                    <div className="mt-1.5 text-sm font-semibold text-primary whitespace-pre-wrap break-words">{displayContent}</div>
                     <div className="mt-2 inline-flex items-center gap-1 text-xs text-muted">
                       回答全文を開く <ChevronRight size={13} />
                     </div>
@@ -403,7 +511,7 @@ export default function PostCard({
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
                       <Sparkles size={13} /> AI Studio の回答
                     </div>
-                    <h1 className="mt-1.5 text-base font-semibold text-primary whitespace-pre-wrap break-words">{post.content}</h1>
+                    <h1 className="mt-1.5 text-base font-semibold text-primary whitespace-pre-wrap break-words">{displayContent}</h1>
                     <div className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-7">
                       <MentionText content={post.aiAnswer} />
                     </div>
@@ -411,8 +519,8 @@ export default function PostCard({
                 )
               ) : (
                 <>
-                  <MentionText content={post.content} />
-                  <PostAiTools postId={post.id} content={post.content} enableSummary={!linkToThread} />
+                  <MentionText content={displayContent} />
+                  <PostAiTools postId={post.id} content={displayContent} enableSummary={!linkToThread} />
                 </>
               )}
             </div>
@@ -459,7 +567,43 @@ export default function PostCard({
               </div>
             )}
             {post.poll && <PollDisplay poll={post.poll} />}
-            {images.length > 0 && <PostImages images={images} />}
+            {displayImages.length > 0 && <PostImages images={displayImages} meta={displayMeta} />}
+            {/* P1-9: 編集中は画像の追加/削除と公開範囲の変更、保存/キャンセルをここに出す */}
+            {editing && (
+              <div className="mt-3 rounded-2xl border border-app p-3 bg-tertiary/20 space-y-3" data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                <div>
+                  <div className="text-xs text-muted mb-1">画像 (最大4枚)</div>
+                  <ImageUploadButton
+                    images={editImages}
+                    setImages={(updater) => {
+                      const next = typeof updater === "function" ? (updater as (prev: string[]) => string[])(editImages) : updater;
+                      setEditImages(next);
+                      // 外した画像のメタデータも一緒に落とす
+                      setEditMeta((m) => m.filter((x) => next.includes(x.url)));
+                    }}
+                    onMeta={(meta) => setEditMeta((prev) => [...prev, ...meta])}
+                  />
+                </div>
+                <div>
+                  <div className="text-xs text-muted mb-1">公開範囲</div>
+                  <select
+                    value={editVisibility}
+                    onChange={(e) => setEditVisibility(e.target.value)}
+                    className="input text-sm"
+                  >
+                    <option value="public">全体公開</option>
+                    <option value="followers">フォロワーのみ</option>
+                    <option value="close">親しい友達のみ</option>
+                    <option value="self">自分だけ</option>
+                  </select>
+                </div>
+                {editError && <div className="text-xs text-red-400">{editError}</div>}
+                <div className="flex gap-2 justify-end">
+                  <button className="btn-ghost" onClick={() => setEditing(false)} disabled={editSaving}>キャンセル</button>
+                  <button className="btn" onClick={saveEdit} disabled={editSaving || editContent.length > 500}>{editSaving ? "保存中…" : "保存"}</button>
+                </div>
+              </div>
+            )}
             <div className="post-actions mt-3 text-muted text-sm" data-no-thread-link onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               {linkToThread ? (
                 <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
@@ -521,6 +665,12 @@ export default function PostCard({
                   </div>
                 )}
               </div>
+              {/* P1-13: 閲覧数 (件数のみ)。詳細表示時に加算される。0 件のときは表示しない。 */}
+              {(post.viewCount ?? 0) > 0 && (
+                <span className="icon-action" title="閲覧数">
+                  <Eye size={16} /> <span className="tabular-nums">{formatCount(post.viewCount)}</span>
+                </span>
+              )}
             </div>
           </div>
         </div>

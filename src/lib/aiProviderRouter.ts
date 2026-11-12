@@ -33,6 +33,9 @@ export interface AiSettingData {
   geminiDailyLimit: number;
   groqDailyLimit: number;
   openrouterDailyLimit: number;
+  // P2-8: ユーザー単位の実際の上限。既定は 1日 50 回 / 1か月 500 回。
+  userDailyLimit: number;
+  userMonthlyLimit: number;
   autoPostEnabled: boolean;
   autoPostIntervalMinutes: number;
   autoPostLastAt: Date | null;
@@ -60,6 +63,14 @@ function toSettingData(row: any): AiSettingData {
     geminiDailyLimit: Math.max(0, Number(row.geminiDailyLimit) || 0),
     groqDailyLimit: Math.max(0, Number(row.groqDailyLimit) || 0),
     openrouterDailyLimit: Math.max(0, Number(row.openrouterDailyLimit) || 0),
+    // P2-8: 0 は「ユーザーに AI を使わせない」という明示設定として扱う
+    // (|| でのフォールバックだと 0 が既定値に化けてしまうため Number.isFinite で判定)。
+    userDailyLimit: Number.isFinite(Number(row.userDailyLimit))
+      ? Math.max(0, Math.round(Number(row.userDailyLimit)))
+      : 50,
+    userMonthlyLimit: Number.isFinite(Number(row.userMonthlyLimit))
+      ? Math.max(0, Math.round(Number(row.userMonthlyLimit)))
+      : 500,
     autoPostEnabled: !!row.autoPostEnabled,
     autoPostIntervalMinutes: Math.max(15, Number(row.autoPostIntervalMinutes) || 180),
     autoPostLastAt: row.autoPostLastAt ?? null,
@@ -90,6 +101,8 @@ export async function saveAiSettings(patch: Partial<{
   geminiDailyLimit: number;
   groqDailyLimit: number;
   openrouterDailyLimit: number;
+  userDailyLimit: number;
+  userMonthlyLimit: number;
   autoPostEnabled: boolean;
   autoPostIntervalMinutes: number;
   autoPostLastAt: Date;
@@ -102,6 +115,8 @@ export async function saveAiSettings(patch: Partial<{
   if (typeof patch.geminiDailyLimit === "number") data.geminiDailyLimit = Math.round(patch.geminiDailyLimit);
   if (typeof patch.groqDailyLimit === "number") data.groqDailyLimit = Math.round(patch.groqDailyLimit);
   if (typeof patch.openrouterDailyLimit === "number") data.openrouterDailyLimit = Math.round(patch.openrouterDailyLimit);
+  if (typeof patch.userDailyLimit === "number") data.userDailyLimit = Math.max(0, Math.round(patch.userDailyLimit));
+  if (typeof patch.userMonthlyLimit === "number") data.userMonthlyLimit = Math.max(0, Math.round(patch.userMonthlyLimit));
   if (typeof patch.autoPostEnabled === "boolean") data.autoPostEnabled = patch.autoPostEnabled;
   if (typeof patch.autoPostIntervalMinutes === "number") data.autoPostIntervalMinutes = Math.max(15, Math.round(patch.autoPostIntervalMinutes));
   if (patch.autoPostLastAt !== undefined) data.autoPostLastAt = patch.autoPostLastAt;
@@ -205,6 +220,67 @@ export async function resolveAiProvider(preferred: AiProvider): Promise<AiProvid
   }
 }
 
+// P2-8: ユーザー単位の上限超過エラー。AI 呼び出し側はこれを 429 として返す。
+// メッセージはそのままユーザーに表示できる文言にする。
+export class AiCapExceededError extends Error {
+  readonly dailyUsed: number;
+  readonly dailyLimit: number;
+  readonly monthlyUsed: number;
+  readonly monthlyLimit: number;
+  readonly period: "daily" | "monthly";
+  constructor(status: AiUserCapStatus) {
+    super(
+      status.period === "monthly"
+        ? `AI の今月の利用上限 (${status.monthlyLimit} 回) に達しました。来月になるとまた使えます。`
+        : `AI の今日の利用上限 (${status.dailyLimit} 回) に達しました。明日になるとまた使えます。`
+    );
+    this.name = "AiCapExceededError";
+    this.dailyUsed = status.dailyUsed;
+    this.dailyLimit = status.dailyLimit;
+    this.monthlyUsed = status.monthlyUsed;
+    this.monthlyLimit = status.monthlyLimit;
+    this.period = status.period ?? "daily";
+  }
+}
+
+export interface AiUserCapStatus {
+  allowed: boolean;
+  dailyUsed: number;
+  dailyLimit: number;
+  monthlyUsed: number;
+  monthlyLimit: number;
+  period?: "daily" | "monthly";
+}
+
+// P2-8: ユーザー単位の利用上限チェック。
+// 集計は AiUsageEvent の userId 別・成功分 (success=true) だけを見る。
+// 失敗・上限で弾いた分 (success=false) は回数に含めない (弾かれた試行が
+// さらに回数を食って永久に回復しなくなるのを防ぐため)。
+// 上限は AiSetting の userDailyLimit / userMonthlyLimit。未設定 (旧行) の
+// 場合は既定の 1日 50 回 / 1か月 500 回。旧 AiUsageEvent 行 (userId=NULL) は
+// どのユーザーの回数にも入らない (バックフィル不可のため、導入直後の数日は
+// 実質ゆるめの判定になる)。
+// 管理者は上限の対象外にしない (管理者も同じ上限。運用で上限を上げる場合は
+// AiSetting の値を変更する)。
+export async function checkAiUserCap(userId: string): Promise<AiUserCapStatus> {
+  const settings = await getAiSettings();
+  const [dailyUsed, monthlyUsed] = await Promise.all([
+    prisma.aiUsageEvent.count({
+      where: { userId, success: true, createdAt: { gte: startOfTodayUTC() } },
+    }),
+    prisma.aiUsageEvent.count({
+      where: { userId, success: true, createdAt: { gte: startOfMonthUTC() } },
+    }),
+  ]);
+  if (dailyUsed >= settings.userDailyLimit) {
+    return { allowed: false, dailyUsed, dailyLimit: settings.userDailyLimit, monthlyUsed, monthlyLimit: settings.userMonthlyLimit, period: "daily" };
+  }
+  if (monthlyUsed >= settings.userMonthlyLimit) {
+    return { allowed: false, dailyUsed, dailyLimit: settings.userDailyLimit, monthlyUsed, monthlyLimit: settings.userMonthlyLimit, period: "monthly" };
+  }
+  return { allowed: true, dailyUsed, dailyLimit: settings.userDailyLimit, monthlyUsed, monthlyLimit: settings.userMonthlyLimit };
+}
+
 // AI呼び出しの成否をログする。管理画面の集計用なので、失敗しても本処理には影響させない(fire-and-forget)。
 export function recordAiUsage(params: {
   provider: AiProvider;
@@ -212,6 +288,8 @@ export function recordAiUsage(params: {
   feature: string;
   success: boolean;
   rateLimited?: boolean;
+  // P2-8: 呼び出し元のユーザー。システム経路 (自動投稿・学習など) は未指定のまま。
+  userId?: string | null;
 }): void {
   prisma.aiUsageEvent
     .create({
@@ -221,6 +299,7 @@ export function recordAiUsage(params: {
         feature: params.feature,
         success: params.success,
         rateLimited: !!params.rateLimited,
+        userId: params.userId ?? null,
       },
     })
     .catch((err) => {

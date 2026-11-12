@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, ChevronLeft, ChevronRight, Trash2, Eye } from "lucide-react";
+import { X, ChevronLeft, ChevronRight, Trash2, Eye, Volume2, VolumeX } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { timeAgo } from "@/lib/utils";
 
@@ -39,6 +39,15 @@ export default function StoryViewerModal({
   const [paused, setPaused] = useState(false);
   const [viewers, setViewers] = useState<any[] | null>(null);
   const [showViewers, setShowViewers] = useState(false);
+  // P1-1: ストーリー動画は従来 autoPlay のみで muted・controls・ミュート切替が無く、
+  // 音声付き自動再生はブラウザにブロックされやすかった。既定はミュートで自動再生し、
+  // タップでミュート解除する。自動再生に失敗した場合はネイティブ controls を出す。
+  const [muted, setMuted] = useState(true);
+  const [showControls, setShowControls] = useState(false);
+  // duration が NaN / 無限 (ライブ・破損メタデータ等) の場合は進捗が進まないため、
+  // 15 秒のフォールバックタイマーで次へ進む。
+  const [videoUnbounded, setVideoUnbounded] = useState(false);
+  const FALLBACK_VIDEO_MS = 15000;
   const rafRef = useRef<number | null>(null);
   const startRef = useRef<number>(0);
   const elapsedRef = useRef<number>(0);
@@ -84,6 +93,14 @@ export default function StoryViewerModal({
       .catch(() => {});
   }, [item?.id]);
 
+  // アイテムが変わったら動画の状態を初期化する (前の動画のミュート解除・
+  // controls フォールバック・NaN 判定を引き継がない)。
+  useEffect(() => {
+    setMuted(true);
+    setShowControls(false);
+    setVideoUnbounded(false);
+  }, [item?.id]);
+
   // 進捗タイマー(画像は固定5秒、動画は再生時間に追従)
   useEffect(() => {
     if (!item || paused || showViewers) return;
@@ -108,10 +125,45 @@ export default function StoryViewerModal({
     };
   }, [item?.id, paused, showViewers, goNextItem]);
 
+  // duration が読めない動画 (NaN / 無限) は onTimeUpdate が進まないため、
+  // 画像と同じ 15 秒のタイマーで次へ進む。有限の duration が取れた動画は
+  // onTimeUpdate 側で進捗を更新する (この effect は何もしない)。
+  useEffect(() => {
+    if (!item || item.mediaType !== "video" || !videoUnbounded || paused || showViewers) return;
+    elapsedRef.current = 0;
+    setProgress(0);
+    startRef.current = performance.now();
+    const tick = (now: number) => {
+      const elapsed = elapsedRef.current + (now - startRef.current);
+      const pct = Math.min(100, (elapsed / FALLBACK_VIDEO_MS) * 100);
+      setProgress(pct);
+      if (pct >= 100) {
+        goNextItem();
+        return;
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      elapsedRef.current += performance.now() - startRef.current;
+    };
+  }, [item?.id, videoUnbounded, paused, showViewers, goNextItem]);
+
   useEffect(() => {
     if (paused && videoRef.current) videoRef.current.pause();
-    else if (!paused && videoRef.current) videoRef.current.play().catch(() => {});
+    else if (!paused && videoRef.current) videoRef.current.play().catch(() => setShowControls(true));
   }, [paused]);
+
+  // ミュート解除時は音声付き再生を試みる。ブラウザにブロックされた場合は
+  // controls フォールバックを出し、ユーザーが再生ボタンを押せるようにする。
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    if (!next && videoRef.current) {
+      videoRef.current.play().catch(() => setShowControls(true));
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -197,9 +249,15 @@ export default function StoryViewerModal({
                 className="max-w-full max-h-full object-contain"
                 autoPlay
                 playsInline
+                muted={muted}
+                controls={showControls}
+                onLoadedMetadata={(e) => {
+                  // duration が NaN / 無限の場合はフォールバックタイマーに任せる
+                  setVideoUnbounded(!Number.isFinite(e.currentTarget.duration));
+                }}
                 onTimeUpdate={(e) => {
                   const v = e.currentTarget;
-                  if (v.duration) setProgress((v.currentTime / v.duration) * 100);
+                  if (Number.isFinite(v.duration) && v.duration > 0) setProgress((v.currentTime / v.duration) * 100);
                 }}
                 onEnded={goNextItem}
               />
@@ -245,6 +303,17 @@ export default function StoryViewerModal({
 
         {/* footer */}
         <div className="absolute bottom-3 left-3 right-3 flex items-center gap-2 z-20">
+          {item.mediaType === "video" && (
+            <button
+              onClick={(e) => { e.stopPropagation(); toggleMute(); }}
+              className="flex items-center gap-1.5 text-white/90 text-xs bg-black/40 hover:bg-black/60 rounded-full px-3 py-1.5 shrink-0"
+              title={muted ? "ミュート解除" : "ミュート"}
+              aria-label={muted ? "ミュート解除" : "ミュート"}
+            >
+              {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+              {muted ? "ミュート中" : "音声オン"}
+            </button>
+          )}
           {item.isMine ? (
             <button
               onClick={(e) => { e.stopPropagation(); setPaused(true); setShowViewers((v) => !v); }}

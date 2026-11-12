@@ -22,7 +22,9 @@ const fetcher = async (url: string): Promise<UnreadSummary> => {
 // RealtimeConnector がソケットイベントで再取得すると全部の赤バッジが同時に更新される。
 export function useUnread() {
   const { data, mutate } = useSWR<UnreadSummary>("/api/unread", fetcher, {
-    refreshInterval: 30000,
+    // P0-10: 30秒→60秒に延ばす。ソケットイベントで RealtimeConnector が
+    // mutate するため、リアルタイム性はソケットが担い、ポーリングは保険のみ。
+    refreshInterval: 60000,
     revalidateOnFocus: true,
     dedupingInterval: 1000,
     keepPreviousData: true,
@@ -40,7 +42,8 @@ const notifFetcher = async (url: string) => {
 // SidebarNav と同じ SWR キー("/api/notifications")・同じ数え方なので、どこで表示しても件数が一致する。
 export function useNotificationCount() {
   const { data } = useSWR<any[]>("/api/notifications", notifFetcher, {
-    refreshInterval: 30000,
+    // P0-10: 30秒→60秒に延ばす（useUnread と同じ理由）。
+    refreshInterval: 60000,
     revalidateOnFocus: true,
     dedupingInterval: 1000,
     keepPreviousData: true,

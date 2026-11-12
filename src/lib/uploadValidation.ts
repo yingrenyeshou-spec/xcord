@@ -28,8 +28,8 @@ export function validateUploadFile(file: File | Blob, originalName: string, mime
   if (!ext || DANGEROUS_EXTENSIONS.has(ext)) return { ok: false as const, error: "危険な拡張子のファイルはアップロードできません" };
   if (!(EXTENSIONS_BY_MIME[mimeType] || []).includes(ext)) return { ok: false as const, error: "ファイル形式と拡張子が一致しません" };
   // 投稿とDMは動画・音声・PDF・ZIPなどの添付を許可する。
-  // プロフィール画像/チャンネル画像/カスタム絵文字だけ画像に限定する。
-  if (["avatars", "channels", "emojis"].includes(folder) && !mimeType.startsWith("image/")) {
+  // プロフィール画像/チャンネル画像/カスタム絵文字/サーバーアイコンだけ画像に限定する。
+  if (["avatars", "channels", "emojis", "servers"].includes(folder) && !mimeType.startsWith("image/")) {
     return { ok: false as const, error: "この場所には画像のみアップロードできます" };
   }
   return { ok: true as const, ext };

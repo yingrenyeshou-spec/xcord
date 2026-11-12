@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushNotification, pushGroupMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
+import { imageUrlsSchema } from "@/lib/validation";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 const replyInclude = {
@@ -23,20 +25,27 @@ async function ensureMember(conversationId: string, userId: string) {
   return !!member;
 }
 
-export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
+  // P0-7: カーソルページング（チャンネルと同じ契約）。
+  // `before=<ISO時刻>` でそれより前の 50 件を新しい順に取り、時系列に反転して返す。
+  // 従来の `asc + take: 200` は最古の 200 件しか返さなかった。
+  const { searchParams } = new URL(req.url);
+  const beforeParam = searchParams.get("before");
+  const beforeDate =
+    beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const messages = await prisma.groupMessage.findMany({
-    where: { conversationId: params.id },
-    orderBy: { createdAt: "asc" },
-    take: 200,
+    where: { conversationId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}) },
+    orderBy: { createdAt: "desc" },
+    take: 50,
     include: { sender: { select: userSelect }, ...replyInclude },
   });
-  return NextResponse.json(messages);
+  return NextResponse.json(messages.reverse());
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -47,13 +56,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
 
+  // F3: タイムアウト中はグループメッセージを送信できない
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
+  }
+
   if (isRateLimited(`group-msg:${session.user.id}`, 10, 10_000)) {
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
 
   const body = await req.json();
   const content = String(body.content || "").slice(0, 2000);
-  const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  // B7: 添付 URL を imageUrlsSchema で検証する（http(s)・最大 4 件）。
+  const parsedImages = imageUrlsSchema.safeParse(body.images ?? []);
+  if (!parsedImages.success) return NextResponse.json({ error: "添付ファイルの指定が不正です" }, { status: 400 });
+  const images: string[] = parsedImages.data;
   const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
   if (!content.trim() && images.length === 0) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 

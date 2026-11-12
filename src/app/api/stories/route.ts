@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { storyCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushStoryUpdate } from "@/lib/realtimeNotify";
@@ -45,14 +46,17 @@ export async function GET() {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
 
-  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+  const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
     getFollowingIds(meId),
     getCloseFriendOwnerIds(meId),
+    // B6: ミュート/ブロックした相手のストーリーは一覧に出さない
+    getExcludedAuthorIds(meId),
   ]);
 
   const stories = await prisma.story.findMany({
     where: {
       expiresAt: { gt: new Date() },
+      ...(excludedAuthorIds.size > 0 ? { authorId: { notIn: Array.from(excludedAuthorIds) } } : {}),
       AND: [
         buildStoryVisibilityWhere({ meId, followingIds, closeFriendOwnerIds }),
         // 公開範囲がpublicでも、鍵アカウントのストーリーは承認済みフォロワーだけに表示する。
@@ -120,7 +124,7 @@ export async function POST(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: "入力内容を確認してください" }, { status: 400 });
   }
-  const { mediaUrl, mediaType, caption, bgColor, visibility } = parsed.data;
+  const { mediaUrl, mediaType, caption, bgColor, visibility, meta } = parsed.data;
 
   // メディア画像・動画 か、背景色+テキストのどちらかは必須
   if (!mediaUrl && !(bgColor && caption)) {
@@ -137,6 +141,9 @@ export async function POST(req: Request) {
         bgColor: bgColor || null,
         visibility,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        // P1-2: 動画メタデータ (クライアントの事前チェックで取得した durationSec 等)。
+        // 未指定は null (既存のストーリーも null)。
+        meta: meta ?? null,
       },
       include: { author: { select: authorSelect } },
     });

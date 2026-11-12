@@ -21,14 +21,26 @@ export async function GET() {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
   const uid = session.user.id;
-  const [messages, calls, me] = await Promise.all([
-    prisma.directMessage.findMany({
-      where: { OR: [{ senderId: uid }, { receiverId: uid }] },
-      orderBy: { createdAt: "desc" },
-      include: {
-        sender:   { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        receiver: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      },
+
+  // P0-7 (F2): 従来は DM 全履歴を無制限に取得して JS で相手ごとに重複除去していた。
+  // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
+  // 未読件数も groupBy 集計で取る。レスポンスの形は従来通り
+  // [{ partner, lastMessage, unreadCount, isPinned }]。
+  const [sentPartners, receivedPartners, unreadGroups, calls, me] = await Promise.all([
+    prisma.directMessage.groupBy({
+      by: ["receiverId"],
+      where: { senderId: uid },
+      _max: { createdAt: true },
+    }),
+    prisma.directMessage.groupBy({
+      by: ["senderId"],
+      where: { receiverId: uid },
+      _max: { createdAt: true },
+    }),
+    prisma.directMessage.groupBy({
+      by: ["senderId"],
+      where: { receiverId: uid, read: false },
+      _count: { _all: true },
     }),
     // 不在着信などの通話ログもDM一覧の「最新メッセージ」に反映する(通話がテキストメッセージより
     // 新しい場合のみ)。直近の会話相手分だけ見れば十分なので新しい順に一定件数取得する。
@@ -41,6 +53,28 @@ export async function GET() {
     prisma.user.findUnique({ where: { id: uid }, select: { pinnedDmIds: true } }),
   ]);
   const pinnedDmIds = me?.pinnedDmIds || [];
+  const unreadByPartner = new Map(unreadGroups.map((g) => [g.senderId, g._count._all]));
+
+  const partnerIds = Array.from(
+    new Set([...sentPartners.map((g) => g.receiverId), ...receivedPartners.map((g) => g.senderId)])
+  );
+  const latestMessages = await Promise.all(
+    partnerIds.map((partnerId) =>
+      prisma.directMessage.findFirst({
+        where: {
+          OR: [
+            { senderId: uid, receiverId: partnerId },
+            { senderId: partnerId, receiverId: uid },
+          ],
+        },
+        orderBy: { createdAt: "desc" },
+        include: {
+          sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+          receiver: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+        },
+      })
+    )
+  );
 
   // 未確認の不在着信も未読件数に含める(/api/unread の集計と揃える)
   const missedUnseen = await prisma.dMCallLog.groupBy({
@@ -51,14 +85,15 @@ export async function GET() {
   const missedByPartner = new Map(missedUnseen.map((g) => [g.fromId, g._count._all]));
 
   const map = new Map<string, any>();
-  for (const m of messages) {
+  for (const m of latestMessages) {
+    if (!m) continue;
     const partner = m.senderId === uid ? m.receiver : m.sender;
-    if (!map.has(partner.id)) {
-      map.set(partner.id, { partner, lastMessage: m, unreadCount: 0, isPinned: pinnedDmIds.includes(partner.id) });
-    }
-    if (m.receiverId === uid && !m.read) {
-      map.get(partner.id).unreadCount++;
-    }
+    map.set(partner.id, {
+      partner,
+      lastMessage: m,
+      unreadCount: unreadByPartner.get(partner.id) || 0,
+      isPinned: pinnedDmIds.includes(partner.id),
+    });
   }
 
   // 通話ログは新しい順に並んでいるので、各相手について最初に出てきたものだけが
@@ -101,9 +136,12 @@ export async function GET() {
       __callSeen: true,
     });
   }
-  const result = Array.from(map.values()).map(({ __callSeen, ...rest }) => ({
-    ...rest,
-    unreadCount: (rest.unreadCount || 0) + (missedByPartner.get(rest.partner.id) || 0),
-  }));
+  const result = Array.from(map.values())
+    .map(({ __callSeen, ...rest }) => ({
+      ...rest,
+      unreadCount: (rest.unreadCount || 0) + (missedByPartner.get(rest.partner.id) || 0),
+    }))
+    // 従来は最新メッセージ順に並んでいたため、その並びを保つ
+    .sort((a, b) => new Date(b.lastMessage.createdAt).getTime() - new Date(a.lastMessage.createdAt).getTime());
   return NextResponse.json(result);
 }

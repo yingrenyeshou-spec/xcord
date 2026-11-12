@@ -1,14 +1,13 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // 管理者: パスワードリセット実行
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.isAdmin) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  // C5: JWT クレームではなく DB の isAdmin を再確認する
+  if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
   const body = await req.json();
   const newPassword = String(body.newPassword || "");
   if (newPassword.length < 6) return NextResponse.json({ error: "6文字以上" }, { status: 400 });
@@ -23,9 +22,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const hash = await bcrypt.hash(newPassword, 10);
   await prisma.user.update({ where: { id: user.id }, data: { passwordHash: hash } });
+  // C1: 平文パスワードは DB に保存しない・レスポンスでも返さない。
+  // ハッシュのみをユーザー行に書き、チケットは解決済みにする。
+  // 入力した一時パスワードは管理者の画面にしか存在しないため、管理者が
+  // ユーザーへ別経路 (連絡先情報に記載の手段) で伝える。
   await prisma.supportTicket.update({
     where: { id: params.id },
-    data: { status: "resolved", newPassword, resolvedAt: new Date() },
+    data: { status: "resolved", resolvedAt: new Date() },
   });
-  return NextResponse.json({ ok: true, newPassword });
+  return NextResponse.json({ ok: true });
 }

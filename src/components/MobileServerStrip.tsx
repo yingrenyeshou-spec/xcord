@@ -6,11 +6,11 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
-import { useState, useEffect } from "react";
-import { createPortal } from "react-dom";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Compass, Settings, Sparkles } from "lucide-react";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
+import CreateServerModal from "@/components/CreateServerModal";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -21,11 +21,6 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
   const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 30000, revalidateOnFocus: true });
   const [showCreate, setShowCreate] = useState(false);
-  const [name, setName] = useState("");
-  const [isPublic, setIsPublic] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
 
   // Xモードでは意図的にDiscord要素(サーバー)を隠す設計を尊重し、ここでは出さない
   if (!spec.showMobileServerStrip) return null;
@@ -42,19 +37,8 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
     serverUnread.set(s.serverId, { count: s.count || 0, mentions: s.mentions || 0 });
   }
 
-  const createServer = async () => {
-    if (!name.trim() || creating) return;
-    setCreating(true);
-    try {
-      const res = await fetch("/api/servers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, isPublic }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "サーバーを作成できませんでした");
-      setName(""); setIsPublic(true); setShowCreate(false); await mutate();
-      if (data?.id) router.push(`/servers/${data.id}`);
-    } catch (e) { window.alert(e instanceof Error ? e.message : "サーバーを作成できませんでした"); }
-    finally { setCreating(false); }
-  };
-
+  // P1-8: サーバー作成は共通コンポーネント CreateServerModal に集約した
+  // (従来ここにあった名前 + 公開トグルのみのモーダルは削除)。
   return (
     <div className="mobile-server-strip md:hidden">
       <div className="mobile-server-strip-scroll no-scrollbar">
@@ -110,20 +94,14 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
         </Link>
       </div>
 
-      {showCreate && mounted && createPortal(
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/65 p-4" onMouseDown={() => setShowCreate(false)}>
-          <div className="modal-panel card w-full max-w-sm shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
-            <h3 className="text-lg font-bold">新しいサーバーを作成</h3>
-            <p className="text-xs text-muted mt-1 mb-4">作成後、そのサーバーへ自動的に移動します。</p>
-            <input className="input mb-4" placeholder="サーバー名" value={name} onChange={(e) => setName(e.target.value.slice(0, 50))} autoFocus />
-            <label className="flex items-start gap-3 text-sm text-muted mb-5 cursor-pointer rounded-xl border border-app p-3">
-              <input type="checkbox" className="toggle-switch mt-0.5" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
-              <span><span className="block text-primary font-medium">公開サーバー</span><span className="text-xs">「サーバーを探す」に表示されます。</span></span>
-            </label>
-            <div className="flex gap-2 justify-end"><button className="btn-ghost" onClick={() => setShowCreate(false)} disabled={creating}>キャンセル</button><button className="btn" onClick={createServer} disabled={!name.trim() || creating}>{creating ? "作成中…" : "作成"}</button></div>
-          </div>
-        </div>,
-        document.body
+      {showCreate && (
+        <CreateServerModal
+          onClose={() => setShowCreate(false)}
+          onCreated={async (data) => {
+            await mutate();
+            if (data?.id) router.push(`/servers/${data.id}`);
+          }}
+        />
       )}
     </div>
   );

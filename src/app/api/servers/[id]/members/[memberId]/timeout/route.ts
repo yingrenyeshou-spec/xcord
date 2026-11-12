@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasServerPermission } from "@/lib/permissions";
+import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 
 async function ensureCanModerate(serverId: string, userId: string) {
@@ -42,6 +42,26 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   if (target.userId === session.user.id) {
     return NextResponse.json({ error: "自分自身にはタイムアウトを設定できません" }, { status: 400 });
+  }
+
+  // F3: キック/BAN と同じロール階層チェック。オーナー以外は、自分と同等以上の
+  // ロールを持つメンバーにタイムアウトを設定できない。従来は TIMEOUT_MEMBERS
+  // 権限さえあれば下位モデレーターが上位をタイムアウトできた。
+  if (check.server.ownerId !== session.user.id) {
+    const me = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+      include: { roles: { include: { role: true } } },
+    });
+    const myRoles = me?.roles.map((r) => r.role) || [];
+    const targetRoles = await prisma.serverMemberRole.findMany({
+      where: { serverMemberId: target.id },
+      include: { role: { select: { position: true } } },
+    });
+    const targetTop = topRolePosition(targetRoles.map((r) => r.role));
+    const myTop = topRolePosition(myRoles);
+    if (targetTop >= 0 && targetTop >= myTop) {
+      return NextResponse.json({ error: "自分と同等以上のロールを持つメンバーはタイムアウトできません" }, { status: 403 });
+    }
   }
 
   const timeoutUntil = new Date(Date.now() + minutes * 60 * 1000);

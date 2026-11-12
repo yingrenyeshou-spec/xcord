@@ -16,7 +16,9 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const PAGE_SIZE = 50;
 
 export default function HomePage() {
-  const [scope, setScope] = useState<"all" | "following">("all");
+  // P2-1: ホーム (純粋な時系列・既定) / おすすめ (重み付きランキング・オプトイン) /
+  // フォロー中 (時系列)。おすすめは初回 50 件のみで追加読み込みなし。
+  const [scope, setScope] = useState<"all" | "recommended" | "following">("all");
   const [posts, setPosts] = useState<any[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
@@ -37,7 +39,8 @@ export default function HomePage() {
     const list = Array.isArray(data) ? data : [];
     setPosts(list);
     setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
-    setHasMore(list.length >= PAGE_SIZE);
+    // P2-1: おすすめはスコア順の初回 50 件のみ (カーソルでの追加読み込みなし)。
+    setHasMore(scope === "recommended" ? false : list.length >= PAGE_SIZE);
   }, [scope]);
 
   useEffect(() => {
@@ -55,7 +58,28 @@ export default function HomePage() {
       return [post, ...withoutDuplicate];
     });
   }, []);
+  // P2-1: 「興味なし」を送り、表示からも即座に外す (解除は /api/feed/hide の
+  // DELETE 経由で後から可能だが、ホーム画面に解除 UI は置かない)。
+  const handleNotInterested = useCallback(async (kind: "post" | "author", post: any) => {
+    try {
+      await fetch("/api/feed/hide", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(kind === "post" ? { postId: post.id } : { authorId: post.author?.id }),
+      });
+    } catch {
+      // 送信に失敗しても表示からは外す (次回読み込みで復活する可能性あり)。
+    }
+    setPosts((prev) =>
+      (prev || []).filter((p: any) =>
+        kind === "post" ? p.id !== post.id : p.author?.id !== post.author?.id
+      )
+    );
+  }, []);
+
   const loadMore = useCallback(async () => {
+    // P2-1: おすすめは初回のみのため追加読み込みしない。
+    if (scope === "recommended") return;
     if (loadingMore || !hasMore || !cursor) return;
     setLoadingMore(true);
     try {
@@ -89,9 +113,9 @@ export default function HomePage() {
   useEffect(() => {
     const s = getSocket();
     const onNew = (post: any) => {
-      // フォロー中タブはサーバー側の可視性・フォロー条件で再判定する。
-      // おすすめタブでは受信した整形済み投稿を先頭へ即時挿入する。
-      if (scope === "following") {
+      // フォロー中・おすすめタブはサーバー側の条件で再判定する。
+      // ホーム (時系列) タブでは受信した整形済み投稿を先頭へ即時挿入する。
+      if (scope !== "all") {
         loadFirstPage();
         return;
       }
@@ -121,7 +145,8 @@ export default function HomePage() {
             </Link>
           </div>
           <div className="flex relative">
-            <TabBtn active={scope === "all"} onClick={() => setScope("all")}>おすすめ</TabBtn>
+            <TabBtn active={scope === "all"} onClick={() => setScope("all")}>ホーム</TabBtn>
+            <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
           </div>
         </header>
@@ -139,7 +164,7 @@ export default function HomePage() {
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
             )}
-            <PostCard post={p} onDelete={() => loadFirstPage()} index={i} />
+            <PostCard post={p} onDelete={() => loadFirstPage()} index={i} onNotInterested={handleNotInterested} />
           </div>
         ))}
 

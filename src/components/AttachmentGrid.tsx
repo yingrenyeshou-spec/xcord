@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { FileText } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import Lightbox from "./Lightbox";
 
 // チャンネル/DM/グループメッセージの添付(images配列)を、種類に応じて
@@ -29,7 +30,8 @@ export default function AttachmentGrid({
           return (
             <img
               key={i}
-              src={url}
+              src={optimizedImageUrl(url, 800)}
+              loading="lazy"
               style={{ maxWidth: maxSize, maxHeight: maxSize }}
               className="rounded-lg object-cover cursor-zoom-in"
               alt=""
@@ -43,6 +45,7 @@ export default function AttachmentGrid({
               key={i}
               src={url}
               controls
+              playsInline
               preload="metadata"
               style={{ maxWidth: maxSize, maxHeight: maxSize }}
               className="rounded-lg bg-black"

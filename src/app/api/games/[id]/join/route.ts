@@ -1,0 +1,42 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { ensureChannelMember, loadGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+
+// ロビーへの参加。開始後の参加はできない (409)。定員に達していたら 409。
+// 既に在籍中のプレイヤーが呼んだ場合は冪等に現在の状態を返す。
+// ロビーで一度離脱したプレイヤーの再参加は leftAt を消して復帰させる。
+export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const userId = (session.user as any).id as string;
+  if (isRateLimited(`game:join:${userId}`, 10, 10 * 60 * 1000)) {
+    return NextResponse.json({ error: "参加の試行回数が多すぎます" }, { status: 429 });
+  }
+  const params = await context.params;
+  const game = await loadGame(params.id);
+  if (!game) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });
+  const access = await ensureChannelMember(game.channelId, userId);
+  if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+  if (game.status !== "lobby") {
+    return NextResponse.json({ error: "ゲームは既に始まっています。次回から参加できます" }, { status: 409 });
+  }
+  const existing = game.players?.find((p: any) => p.userId === userId);
+  if (existing && !existing.leftAt) {
+    return NextResponse.json({ game: serializeGameForViewer(game, userId) });
+  }
+  const activeCount = game.players?.filter((p: any) => !p.leftAt).length ?? 0;
+  if (activeCount >= game.maxPlayers) {
+    return NextResponse.json({ error: "定員に達しています" }, { status: 409 });
+  }
+  if (existing) {
+    await prisma.gamePlayer.update({ where: { id: existing.id }, data: { leftAt: null } });
+  } else {
+    await prisma.gamePlayer.create({ data: { gameId: game.id, userId: userId } });
+  }
+  const fresh = await loadGame(game.id);
+  if (fresh) pushGameState(fresh);
+  return NextResponse.json({ game: serializeGameForViewer(fresh ?? game, userId) });
+}

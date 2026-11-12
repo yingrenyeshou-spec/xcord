@@ -7,7 +7,12 @@ import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 
 // 画像・動画・音声・ドキュメントを扱うアップロードボタン。
 // (呼び出し側のprops名は images/setImages のままにして、既存の呼び出し箇所を変更せずに済むようにしている)
-export default function ImageUploadButton({ images, setImages, max = 4, className = "" }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string }) {
+// P1-2: folder で ImageKit の格納先を出し分ける (既定 "posts"。DM は "dm"、
+// チャンネルは "channels" を渡す。従来は全て "posts" に入っていた)。
+// 動画の事前チェック結果 (メタデータ/警告) は onMeta / onVideoWarning で呼び出し側へ返す。
+import { type AttachmentMeta } from "@/lib/videoLimits";
+
+export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +24,9 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
     setLoading(true);
     setError(null);
     try {
-      const { urls: uploaded, errors } = await uploadAttachments(files, "posts", max - images.length);
+      const { urls: uploaded, errors, meta, warnings } = await uploadAttachments(files, folder, max - images.length, videoLimits || {});
+      if (warnings.length > 0) onVideoWarning?.(warnings[0]);
+      if (meta.length > 0) onMeta?.(meta);
       if (errors.length > 0) {
         // 実際のサーバー側エラー理由(ファイル形式不一致・サイズ超過・アップロード設定不備など)を
         // そのまま表示する。以前は理由を握りつぶして汎用メッセージのみ出していた。

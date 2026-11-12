@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { countGroupUnread } from "@/lib/unreadCounts";
 
 // GET /api/unread
 // サイドバー/サーバーレール/モバイルナビの「メッセージ」赤バッジ用の未読集計。
@@ -32,18 +33,18 @@ export async function GET() {
   for (const g of dmGroups) dmByUser[g.senderId] = (dmByUser[g.senderId] || 0) + g._count._all;
   for (const c of missedCalls) dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + c._count._all;
 
-  const groupCounts = await Promise.all(
-    memberships.map((m) =>
-      prisma.groupMessage.count({
-        where: { conversationId: m.conversationId, createdAt: { gt: m.lastReadAt }, senderId: { not: me } },
-      })
-    )
+  // P0-10: 従来はグループごとに count を 1 回ずつ発行していた（N+1）。
+  // しきい値（グループごとの既読位置）付きの集計クエリ 1 回に置き換える。
+  const groupCountsById = await countGroupUnread(
+    me,
+    memberships.map((m) => ({ conversationId: m.conversationId, since: new Date(m.lastReadAt as Date) }))
   );
   const groupById: Record<string, number> = {};
-  memberships.forEach((m, i) => {
+  for (const m of memberships) {
     // 通知OFFのグループは数字バッジに含めない(Discordのミュートと同じ扱い。一覧側では太字表示される)
-    if (groupCounts[i] > 0 && m.notifyLevel !== "none") groupById[m.conversationId] = groupCounts[i];
-  });
+    const count = groupCountsById.get(m.conversationId) ?? 0;
+    if (count > 0 && m.notifyLevel !== "none") groupById[m.conversationId] = count;
+  }
 
   const dmTotal = Object.values(dmByUser).reduce((a, b) => a + b, 0);
   const groupTotal = Object.values(groupById).reduce((a, b) => a + b, 0);

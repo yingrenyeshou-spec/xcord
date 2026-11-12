@@ -13,6 +13,9 @@ import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
 import LoadingScreen from "@/components/LoadingScreen";
 import ProfileSocialLinks from "@/components/ProfileSocialLinks";
+import ListsSection from "@/components/ListsSection";
+import HighlightsSection from "@/components/HighlightsSection";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -23,8 +26,10 @@ export default function ProfilePage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
   const { data: user, mutate } = useSWR(`/api/users/${username}`, fetcher);
-  const [tab, setTab] = useState<"posts" | "replies" | "likes">("posts");
+  const [tab, setTab] = useState<"posts" | "replies" | "likes" | "media">("posts");
   const [following, setFollowing] = useState<boolean | null>(null);
+  // B5: 鍵アカウントへのフォロー申請中かどうか
+  const [followRequested, setFollowRequested] = useState<boolean | null>(null);
   const [postNotifySubscribed, setPostNotifySubscribed] = useState<boolean | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
@@ -34,7 +39,12 @@ export default function ProfilePage() {
   const canViewPosts = !!user?.canViewPosts;
   const pinnedIds: string[] = canViewPosts ? user?.pinnedPostIds || [] : [];
   const { data: posts, mutate: mutatePosts } = useSWR(
-    user && canViewPosts ? `/api/posts?scope=${tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user"}&userId=${user.id}` : null,
+    user && canViewPosts && tab !== "media" ? `/api/posts?scope=${tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user"}&userId=${user.id}` : null,
+    fetcher
+  );
+  // P1-13: メディアタブ用 (画像付きの投稿だけ。グリッド表示)。
+  const { data: mediaPosts } = useSWR(
+    user && canViewPosts && tab === "media" ? `/api/posts?scope=media&userId=${user.id}` : null,
     fetcher
   );
   const { data: pinnedPosts, mutate: mutatePinned } = useSWR(
@@ -66,6 +76,7 @@ export default function ProfilePage() {
 
   const isMe = meId === user?.id;
   const isFollowing = following ?? user?.isFollowing;
+  const isFollowRequested = followRequested ?? user?.followRequested;
   const isPostNotifySubscribed = postNotifySubscribed ?? user?.postNotifySubscribed;
   const isFriend = !!friendStatus?.isFriend;
   const hasMutualFollow = !!friendStatus?.mutual;
@@ -76,6 +87,8 @@ export default function ProfilePage() {
     const data = await res.json();
     if (res.ok) {
       setFollowing(data.following);
+      // B5: 鍵アカウントは申請制。申請中は「申請中」表示にし、再度叩くと取消。
+      setFollowRequested(!!data.requested);
       // 通知は /api/users/[username]/follow 側(サーバー)で保存 + プッシュ済み
       mutate();
       mutateFriend();
@@ -178,14 +191,14 @@ export default function ProfilePage() {
 
   return (
     <div ref={scrollRef} className="profile-shell flex-1 overflow-y-auto">
-      <div className="profile-banner h-48 bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" style={{ backgroundImage: user.bannerUrl ? `url(${user.bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="profile-banner h-48 bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" style={{ backgroundImage: user.bannerUrl ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
       <div className="profile-inner px-4 md:px-5">
         <div className="profile-header-row flex items-end justify-between -mt-14 gap-4 flex-wrap">
           <div className="flex items-end gap-4">
             <div className="relative w-24 h-24 md:w-32 md:h-32 shrink-0">
               {user.avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${user.avatarDecoration}`} />}
               <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-32 md:h-32 md:text-4xl">
-                {user.avatarUrl ? <img src={user.avatarUrl} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
+                {user.avatarUrl ? <img src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
                 {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
               </div>
             </div>
@@ -204,7 +217,7 @@ export default function ProfilePage() {
                 </button>
                 <div className="flex items-center gap-1.5">
                   <button onClick={toggleFollow} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
-                    {isFollowing ? "フォロー中" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
+                    {isFollowing ? "フォロー中" : isFollowRequested ? "申請中 (タップで取消)" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
                   </button>
                   {friendStatus?.theyFollowYou && (
                     <span className="text-[11px] text-muted bg-tertiary/60 border border-app rounded-full px-2 py-1 whitespace-nowrap">
@@ -247,7 +260,7 @@ export default function ProfilePage() {
           {user.blockedByThem && <div className="text-xs text-red-400 mt-1">このユーザーからブロックされています</div>}
           {user.isPrivate && !canViewPosts && (
             <div className="mt-2 text-sm text-muted inline-flex items-center gap-2 bg-tertiary/50 rounded-xl px-3 py-2">
-              <Lock size={14} /> このアカウントは鍵アカウントです。フォローすると投稿を閲覧できます。
+              <Lock size={14} /> {isFollowRequested ? "フォロー申請中です。承認されると投稿を閲覧できます。" : "このアカウントは鍵アカウントです。フォローすると投稿を閲覧できます。"}
             </div>
           )}
           {user.bio && <div className="mt-2"><MentionText content={user.bio} /></div>}
@@ -259,6 +272,10 @@ export default function ProfilePage() {
           </div>
         </div>
       </div>
+      {/* P2-3: ハイライトは誰のプロフィールでも表示する (中身は閲覧者の可視性で
+          フィルタ済み)。リスト管理は自分のプロフィールだけに出す。 */}
+      <HighlightsSection user={user} isMe={isMe} />
+      {isMe && <ListsSection />}
       <div className="profile-tabs border-t border-app mt-5">
         <div className="flex border-b border-app">
           <button onClick={() => setTab("posts")}
@@ -273,9 +290,47 @@ export default function ProfilePage() {
             className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "likes" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
             いいね
           </button>
+          <button onClick={() => setTab("media")}
+            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "media" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+            メディア
+          </button>
         </div>
         {!canViewPosts ? (
           <div className="p-10 text-center text-muted">このアカウントの投稿は非公開です。</div>
+        ) : tab === "media" ? (
+          <div key="media" className="animate-fade-in p-1.5">
+            {!mediaPosts && (
+              <div className="p-4 grid grid-cols-3 gap-1.5">
+                {[0, 1, 2, 3, 4, 5].map((i) => (
+                  <div key={i} className="aspect-square rounded-lg skeleton" />
+                ))}
+              </div>
+            )}
+            {mediaPosts?.length === 0 && (
+              <div className="p-8 text-center text-muted">画像付きの投稿がまだありません</div>
+            )}
+            {mediaPosts?.length > 0 && (
+              <div className="grid grid-cols-3 gap-1.5">
+                {mediaPosts.map((p: any) => {
+                  const src = p.images?.[0] || p.imageUrl;
+                  if (!src) return null;
+                  const isVideo = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i.test(src);
+                  return (
+                    <Link key={p.id} href={`/post/${p.id}`} className="relative aspect-square rounded-lg overflow-hidden bg-tertiary/30 block group">
+                      {isVideo ? (
+                        <video src={src} preload="metadata" className="w-full h-full object-cover" />
+                      ) : (
+                        <img src={optimizedImageUrl(src, 600)} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform" alt="" />
+                      )}
+                      {isVideo && (
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded">動画</span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         ) : (
           <div key={tab} className="animate-fade-in">
             {!posts && (

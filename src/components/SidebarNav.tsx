@@ -18,7 +18,11 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: session } = useSession();
   const pathname = usePathname();
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher, { refreshInterval: 30000 });
-  const { data: notifs } = useSWR("/api/notifications", fetcher, { refreshInterval: 15000 });
+  const { data: notifs } = useSWR("/api/notifications", fetcher, {
+    // P0-10: 15秒→30秒に延ばす。通知バッジはソケットでも更新されるため、
+    // ポーリングは保険のみ。重い全件取得の頻度を下げる。
+    refreshInterval: 30000,
+  });
   const { data: servers } = useSWR(session?.user ? "/api/servers" : null, fetcher, { refreshInterval: 30000 });
   const { unread: msgUnread } = useUnread();
   const unread = notifs?.filter((n: any) => !n.read && n.type !== "comment").length || 0;

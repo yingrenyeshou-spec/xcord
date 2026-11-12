@@ -13,6 +13,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ recoverable: false });
   }
 
+  // C4: ここは JWT の存在だけを見る事前チェック (復旧コードの有無は
+  // restore 側で検証する)。LoginSession による判定は入れない。
+  // ユーザー削除で LoginSession は連鎖削除されるため、この時点で
+  // セッション行が残っていることは期待できない。
+
   const username = typeof token.name === "string" ? token.name : "";
   if (!username) return NextResponse.json({ recoverable: false });
 

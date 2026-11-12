@@ -40,7 +40,9 @@ export default function AdminPage() {
     });
     const data = await res.json();
     if (res.ok) {
-      setMsg(`パスワードをリセットしました: ${data.newPassword}`);
+      // C1: API は平文パスワードを返さなくなった。入力した一時パスワードは
+      // この画面にしかないため、チケットの連絡先情報の手段でユーザーへ伝える。
+      setMsg("パスワードをリセットしました。入力した一時パスワードをユーザーへお伝えください。");
       setNewPw("");
       mutate();
     } else setMsg(data.error);
@@ -261,7 +263,7 @@ export default function AdminPage() {
                     <button className="btn" onClick={() => resolve(t.id)}>リセット実行</button>
                   </div>
                 ) : (
-                  <div className="text-sm text-green-400">解決済み: 一時PW = {t.newPassword}</div>
+                  <div className="text-sm text-green-400">解決済み</div>
                 )}
               </div>
             )}

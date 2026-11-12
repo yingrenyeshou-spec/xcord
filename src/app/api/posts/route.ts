@@ -17,6 +17,10 @@ import { shapePoll } from "@/lib/pollTypes";
 import { postCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { maybeGenerateAiPostReply } from "@/lib/aiPostReply";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { applyReactionSummaries } from "@/lib/reactionSummary";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { rankRecommendedPosts, RECOMMEND_CANDIDATE_DAYS, RECOMMEND_PAGE_SIZE } from "@/lib/recommendedFeed";
 
 const authorSelect = {
   id: true,
@@ -80,7 +84,8 @@ function shapePost(
 
   return {
     ...p,
-    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && r.userId === meId),
+    // 集計済み reactions は {emoji, count, reacted}。旧形式のフォールバックも残す。
+    liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
     quotePost: canViewQuoted ? p.quotePost : null,
@@ -88,17 +93,23 @@ function shapePost(
   };
 }
 
-async function getBookmarkedIds(meId?: string) {
-  if (!meId) return new Set<string>();
-  const bookmarks = await prisma.bookmark.findMany({ where: { userId: meId }, select: { postId: true } });
+// P0-9: ブックマークは「返却する投稿分」だけ取得する。
+// 従来は全 GET でユーザーのブックマーク全件を取得していた。
+async function getBookmarkedIdsFor(meId: string | undefined, postIds: string[]) {
+  if (!meId || postIds.length === 0) return new Set<string>();
+  const bookmarks = await prisma.bookmark.findMany({
+    where: { userId: meId, postId: { in: postIds } },
+    select: { postId: true },
+  });
   return new Set<string>(bookmarks.map((b) => b.postId));
 }
 
 const postInclude = {
   author: { select: authorSelect },
   _count: { select: { reposts: true, replies: true } },
-  reactions: { select: { userId: true, emoji: true } },
-  poll: { include: { options: true, votes: true } },
+  // P0-9: reactions（全件）・poll.votes（全件）はここでは取らない。
+  // reactions は applyReactionSummaries で集計し、poll は includeWithMe で
+  // 「選択肢ごとの件数（_count）＋自分の投票だけ」を取る。
   quotePost: {
     select: {
       id: true,
@@ -123,16 +134,40 @@ export async function GET(req: Request) {
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
-  const [allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds] = await Promise.all([
+  const [allowedAuthorIds, closeFriendOwnerIds] = await Promise.all([
     getFollowingIds(meId),
     getCloseFriendOwnerIds(meId),
-    getBookmarkedIds(meId),
   ]);
 
+  // P0-9: 投票は「選択肢ごとの件数（_count）＋自分の投票」だけ取得する。
   const includeWithMe = {
     ...postInclude,
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
+    poll: {
+      include: {
+        options: { include: { _count: { select: { votes: true } } } },
+        votes: meId
+          ? { where: { userId: meId }, select: { optionId: true, userId: true } }
+          : false,
+      },
+    },
   } as const;
+
+  // B4: ミュート/ブロック除外は必要なスコープでだけ取得する（遅延・キャッシュ付き）。
+  let excludeIdsCache: Set<string> | null = null;
+  const getExcludeIds = async () => {
+    if (!excludeIdsCache) excludeIdsCache = await getExcludedAuthorIds(meId);
+    return excludeIdsCache;
+  };
+  // P0-9: bookmarked フラグ用の集合はスコープごとに「返す投稿分」だけ作る。
+  // shape はクロージャでこの変数を参照するため、返す直前に差し替える。
+  let bookmarkedIds = new Set<string>();
+  const loadBookmarksFor = async (posts: any[]) => {
+    bookmarkedIds = await getBookmarkedIdsFor(
+      meId,
+      posts.map((p: any) => p.id).filter(Boolean)
+    );
+  };
 
   // 鍵アカ判定
   const privateAccountFilter = isAdmin
@@ -161,18 +196,7 @@ export async function GET(req: Request) {
   if (scope === "search") {
     const q = (searchParams.get("q") || "").trim();
     if (!q) return NextResponse.json([]);
-    const [mutes, blocks, blockedBy] = meId
-      ? await Promise.all([
-          prisma.mute.findMany({ where: { muterId: meId }, select: { mutedId: true } }),
-          prisma.block.findMany({ where: { blockerId: meId }, select: { blockedId: true } }),
-          prisma.block.findMany({ where: { blockedId: meId }, select: { blockerId: true } }),
-        ])
-      : [[], [], []];
-    const excludeIds = [
-      ...mutes.map((m: any) => m.mutedId),
-      ...blocks.map((b: any) => b.blockedId),
-      ...blockedBy.map((b: any) => b.blockerId),
-    ];
+    const excludeIds = Array.from(await getExcludeIds());
     const found = await prisma.post.findMany({
       where: {
         content: { contains: q, mode: "insensitive" },
@@ -183,24 +207,15 @@ export async function GET(req: Request) {
       take: 50,
       include: includeWithMe,
     });
+    await applyReactionSummaries(found, meId);
+    await loadBookmarksFor(found);
     return NextResponse.json(found.map(shape));
   }
 
   if (scope === "hashtag") {
     const tag = (searchParams.get("tag") || "").trim().replace(/^#/, "").toLowerCase();
     if (!tag) return NextResponse.json([]);
-    const [mutes, blocks, blockedBy] = meId
-      ? await Promise.all([
-          prisma.mute.findMany({ where: { muterId: meId }, select: { mutedId: true } }),
-          prisma.block.findMany({ where: { blockerId: meId }, select: { blockedId: true } }),
-          prisma.block.findMany({ where: { blockedId: meId }, select: { blockerId: true } }),
-        ])
-      : [[], [], []];
-    const excludeIds = [
-      ...mutes.map((m: any) => m.mutedId),
-      ...blocks.map((b: any) => b.blockedId),
-      ...blockedBy.map((b: any) => b.blockerId),
-    ];
+    const excludeIds = Array.from(await getExcludeIds());
     const found = await prisma.post.findMany({
       where: {
         content: { contains: `#${tag}`, mode: "insensitive" },
@@ -213,6 +228,8 @@ export async function GET(req: Request) {
     });
     const tagRe = new RegExp(`#${tag}(?![\\p{L}\\p{N}_])`, "iu");
     const filtered = found.filter((p) => tagRe.test(p.content));
+    await applyReactionSummaries(filtered, meId);
+    await loadBookmarksFor(filtered);
     return NextResponse.json(filtered.map(shape));
   }
 
@@ -220,9 +237,26 @@ export async function GET(req: Request) {
     const idsParam = searchParams.get("ids") || "";
     const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
     if (ids.length === 0) return NextResponse.json([]);
-    const found = await prisma.post.findMany({ where: { id: { in: ids }, ...visibleRootFilter }, include: includeWithMe });
+    // F5: 件数制限。無制限の IN クエリを防ぐため 100 件まで。
+    // 400 にした理由: 黙って切り捨てると呼び出し側が欠落に気づかず
+    // ピン留め等が一部表示されないため、明示的なエラーで分割を促す。
+    if (ids.length > 100) {
+      return NextResponse.json({ error: "ids は 100 件までです" }, { status: 400 });
+    }
+    // B4: 従来はミュート/ブロック除外がなく、ブロックした相手のピン留め投稿が返っていた
+    const excludeIds = Array.from(await getExcludeIds());
+    const found = await prisma.post.findMany({
+      where: {
+        id: { in: ids },
+        ...visibleRootFilter,
+        ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
+      },
+      include: includeWithMe,
+    });
     const byId = new Map(found.map((p) => [p.id, p]));
     const ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
+    await applyReactionSummaries(ordered, meId);
+    await loadBookmarksFor(ordered);
     return NextResponse.json(ordered.map(shape));
   }
 
@@ -232,6 +266,8 @@ export async function GET(req: Request) {
     if (!target) return NextResponse.json([]);
     const canView = canViewPrivateAccount({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
     if (!canView) return NextResponse.json([]);
+    // B4: ミュート/ブロックした相手の返信一覧は返さない
+    if ((await getExcludeIds()).has(userId)) return NextResponse.json([]);
     const replies = await prisma.post.findMany({
       where: { authorId: userId, parentId: { not: null }, ...visibilityWhere },
       orderBy: { createdAt: "desc" },
@@ -241,6 +277,8 @@ export async function GET(req: Request) {
         parent: { select: { id: true, author: { select: authorSelect } } },
       },
     });
+    await applyReactionSummaries(replies, meId);
+    await loadBookmarksFor(replies);
     const shaped = replies.map((p: any) => ({
       ...shape(p),
       replyToUsername: p.parent?.author?.username,
@@ -250,8 +288,15 @@ export async function GET(req: Request) {
 
   if (scope === "bookmarks") {
     if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
+    // P1-13: フォルダ (folder=未指定/All なら全フォルダ) と本文検索 (q) での絞り込み。
+    const folderParam = (searchParams.get("folder") || "").trim();
+    const q = (searchParams.get("q") || "").trim();
     const bookmarks = await prisma.bookmark.findMany({
-      where: { userId: meId },
+      where: {
+        userId: meId,
+        ...(folderParam && folderParam !== "all" ? { folder: folderParam } : {}),
+        ...(q ? { post: { content: { contains: q, mode: "insensitive" } } } : {}),
+      },
       orderBy: { createdAt: "desc" },
       take: 50,
       include: { post: { include: includeWithMe } },
@@ -269,9 +314,13 @@ export async function GET(req: Request) {
           followingIds: allowedAuthorIds,
           closeFriendOwnerIds,
         })
-      )
-      .map(shape);
-    return NextResponse.json(posts);
+      );
+    await applyReactionSummaries(posts, meId);
+    // ブックマーク一覧の投稿はすべて自分が保存済みのため、全件取得なしでフラグを立てる
+    bookmarkedIds = new Set(posts.map((p: any) => p.id));
+    // P1-13: フォルダ移動 UI 用に、各投稿のフォルダも返す
+    const folderByPost = new Map(bookmarks.map((b) => [b.postId, (b as any).folder ?? "default"]));
+    return NextResponse.json(posts.map((p) => ({ ...shape(p), bookmarkFolder: folderByPost.get(p.id) ?? "default" })));
   }
 
   if (scope === "likes") {
@@ -282,9 +331,12 @@ export async function GET(req: Request) {
       take: 50,
       include: { post: { include: includeWithMe } },
     });
+    // B4: ミュート/ブロックした相手の投稿は「いいね」一覧にも出さない
+    const excludeIds = await getExcludeIds();
     const posts = likeReactions
       .filter((r) => r.post)
       .map((r) => r.post)
+      .filter((p) => !excludeIds.has(p.authorId))
       .filter((p) => canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
       .filter((p) =>
         canViewPost({
@@ -295,9 +347,93 @@ export async function GET(req: Request) {
           followingIds: allowedAuthorIds,
           closeFriendOwnerIds,
         })
-      )
-      .map(shape);
-    return NextResponse.json(posts);
+      );
+    await applyReactionSummaries(posts, meId);
+    await loadBookmarksFor(posts);
+    return NextResponse.json(posts.map(shape));
+  }
+
+  // P1-13: プロフィールのメディアタブ用。画像付きの投稿だけを返す。
+  if (scope === "media") {
+    if (!userId) return NextResponse.json([]);
+    const target = await prisma.user.findUnique({ where: { id: userId }, select: { isPrivate: true } });
+    if (!target) return NextResponse.json([]);
+    const canView = canViewPrivateAccount({ meId, isAdmin, authorId: userId, authorPrivate: target.isPrivate, allowedAuthorIds });
+    if (!canView) return NextResponse.json([]);
+    // B4: ミュート/ブロックした相手のメディア一覧は返さない
+    if (userId !== meId && (await getExcludeIds()).has(userId)) return NextResponse.json([]);
+    const media = await prisma.post.findMany({
+      where: {
+        authorId: userId,
+        // 注意: buildVisibilityWhere は { OR: [...] } を返すため、画像条件の OR と
+        // 直接マージすると可視性条件が上書きされて限定投稿が漏れる。AND で包む。
+        AND: [
+          visibilityWhere,
+          { OR: [{ images: { isEmpty: false } }, { imageUrl: { not: null } }] },
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: includeWithMe,
+    });
+    await applyReactionSummaries(media, meId);
+    await loadBookmarksFor(media);
+    return NextResponse.json(media.map(shape));
+  }
+
+  // P2-1: おすすめフィード (機械学習なしの重み付きランキング)。
+  // 直近 7 日の「見られる投稿」だけを候補にし、フォロー/親しい友達・
+  // エンゲージメント (いいね/リポスト/返信)・新しさの減衰でスコア化する
+  // (重みは src/lib/recommendedFeed.ts を参照)。
+  // 可視性は通常フィードと同じ: buildVisibilityWhere + 鍵アカウント判定 +
+  // ミュート/ブロック除外が候補取得の時点で効く。さらに FeedHide
+  // (「興味なし」: その投稿・その作者) と自分の投稿を候補から外す。
+  // ページネーションは初回 50 件のみ (スコア順のカーソルは createdAt だけでは
+  // 表せないため。cursor パラメータが付いても無視して初回を返す)。
+  if (scope === "recommended") {
+    if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
+    const excludeIds = await getExcludeIds();
+    const hides = await prisma.feedHide.findMany({
+      where: { userId: meId },
+      select: { postId: true, authorId: true },
+    });
+    const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((id): id is string => !!id));
+    const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((id): id is string => !!id));
+    // (スタブ Prisma では findMany の戻り値が unknown 扱いになり、配列リテラル
+    // へのスプレッドで Set<string> の推論が壊れるため、命令的に組み立てる。
+    // 生成クライアントでは各 id は常に string。)
+    const excludedAuthors = new Set<string>();
+    for (const id of excludeIds) if (typeof id === "string") excludedAuthors.add(id);
+    for (const id of hiddenAuthorIds) if (typeof id === "string") excludedAuthors.add(id);
+    if (typeof meId === "string") excludedAuthors.add(meId);
+    const since = new Date(Date.now() - RECOMMEND_CANDIDATE_DAYS * 24 * 60 * 60 * 1000);
+    const candidates = await prisma.post.findMany({
+      where: {
+        parentId: null,
+        createdAt: { gte: since },
+        ...visibleRootFilter,
+        authorId: { notIn: Array.from(excludedAuthors) },
+        ...(hiddenPostIds.size > 0 ? { id: { notIn: Array.from(hiddenPostIds) } } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: 200,
+      include: includeWithMe,
+    });
+    const likeGroups = await prisma.postReaction.groupBy({
+      by: ["postId"],
+      where: { postId: { in: candidates.map((p) => p.id) }, emoji: "❤️" },
+      _count: { _all: true },
+    });
+    const likeCounts = new Map<string, number>(likeGroups.map((g) => [g.postId, g._count._all]));
+    const ranked = rankRecommendedPosts(candidates, {
+      meId,
+      followingIds: allowedAuthorIds,
+      closeFriendOwnerIds,
+      likeCounts,
+    }, RECOMMEND_PAGE_SIZE);
+    await applyReactionSummaries(ranked, meId);
+    await loadBookmarksFor(ranked);
+    return NextResponse.json(ranked.map(shape));
   }
 
   let where: any = { parentId: null, ...visibleRootFilter };
@@ -324,16 +460,7 @@ export async function GET(req: Request) {
   }
 
   if (meId && scope !== "user") {
-    const [mutes, blocks, blockedBy] = await Promise.all([
-      prisma.mute.findMany({ where: { muterId: meId }, select: { mutedId: true } }),
-      prisma.block.findMany({ where: { blockerId: meId }, select: { blockedId: true } }),
-      prisma.block.findMany({ where: { blockedId: meId }, select: { blockerId: true } }),
-    ]);
-    const excludeIds = [
-      ...mutes.map((m) => m.mutedId),
-      ...blocks.map((b) => b.blockedId),
-      ...blockedBy.map((b) => b.blockerId),
-    ];
+    const excludeIds = Array.from(await getExcludeIds());
     if (excludeIds.length > 0) {
       where.authorId = where.authorId
         ? { in: (where.authorId.in || []).filter((id: string) => !excludeIds.includes(id)) }
@@ -342,6 +469,10 @@ export async function GET(req: Request) {
   }
 
   if (scope === "user" && userId) {
+    // B4: ミュート/ブロックした相手のプロフィール投稿は返さない
+    if (userId !== meId && (await getExcludeIds()).has(userId)) {
+      return NextResponse.json([]);
+    }
     const [authored, reposts, reposter] = await Promise.all([
       prisma.post.findMany({ where, orderBy: { createdAt: "desc" }, take: 50, include: includeWithMe }),
       prisma.repost.findMany({
@@ -353,9 +484,16 @@ export async function GET(req: Request) {
       prisma.user.findUnique({ where: { id: userId }, select: authorSelect }),
     ]);
 
+    const allPosts = [...authored, ...reposts.map((r) => r.post).filter(Boolean)];
+    await applyReactionSummaries(allPosts, meId);
+    await loadBookmarksFor(allPosts);
+    const excludeIds = await getExcludeIds();
+
     const authoredShaped = authored.map((p) => ({ ...shape(p), _sortAt: p.createdAt }));
     const repostShaped = reposts
       .filter((r) => r.post)
+      // B4: リポスト元の投稿の作者がミュート/ブロック対象なら出さない
+      .filter((r) => !excludeIds.has(r.post.authorId))
       .filter((r) => canViewPrivateAccount({ meId, isAdmin, authorId: r.post.authorId, authorPrivate: r.post.author?.isPrivate, allowedAuthorIds }))
       .filter((r) =>
         canViewPost({
@@ -382,37 +520,58 @@ export async function GET(req: Request) {
     return NextResponse.json(merged);
   }
 
+  const PAGE_SIZE = 50;
+  let posts: any[];
   if (cursorDate) {
+    // P0-9: 2ページ目以降は純粋な時系列（createdAt < cursor）で取る。
+    // 従来の「120件取ってJSで管理者アナウンスを先頭に並べ替えて50件に切る」は、
+    // 並べ替えがカーソル（createdAt）と矛盾し、ページをまたいで重複・欠落が起きていた。
     where.createdAt = { lt: cursorDate };
+    posts = await prisma.post.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: PAGE_SIZE,
+      include: includeWithMe,
+    });
+  } else {
+    // 初回ページのみ、管理者の新着アナウンス（1時間以内）を先頭にブーストする。
+    // Prisma の orderBy では「1時間以内のアナウンスだけ先頭に」という
+    // 計算フィールドでの並べ替えができないため、2クエリで再現する。
+    // 2ページ目以降はアナウンスも時系列に混ざる（cursor と矛盾しない）。
+    const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
+    const [announcements, fill] = await Promise.all([
+      prisma.post.findMany({
+        where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
+        orderBy: { createdAt: "desc" },
+        take: PAGE_SIZE,
+        include: includeWithMe,
+      }),
+      prisma.post.findMany({
+        // 先頭ブースト済みの新着アナウンス以外をすべて時系列で取る。
+        // （古いアナウンスはここで時系列位置に入る。isAnnouncement: false
+        // だけにすると古いアナウンスがどのページにも出なくなるため NOT で除外する）
+        where: { ...where, NOT: { isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } } },
+        orderBy: { createdAt: "desc" },
+        take: PAGE_SIZE,
+        include: includeWithMe,
+      }),
+    ]);
+    posts = [...announcements, ...fill].slice(0, PAGE_SIZE);
   }
 
-  const posts = await prisma.post.findMany({
-    where,
-    orderBy: { createdAt: "desc" },
-    take: 120,
-    include: includeWithMe,
-  });
-
-  const announcementBoostCutoff = Date.now() - 60 * 60 * 1000;
-  const sortedPosts = posts
-    .map((p) => {
-      const createdAtMs = new Date(p.createdAt).getTime();
-      return {
-        post: p,
-        createdAtMs,
-        announcementBoost: p.isAnnouncement && createdAtMs >= announcementBoostCutoff ? 1 : 0,
-      };
-    })
-    .sort((a, b) => b.announcementBoost - a.announcementBoost || b.createdAtMs - a.createdAtMs)
-    .slice(0, 50)
-    .map(({ post }) => post);
-
-  return NextResponse.json(sortedPosts.map(shape));
+  await applyReactionSummaries(posts, meId);
+  await loadBookmarksFor(posts);
+  return NextResponse.json(posts.map(shape));
 }
 
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // F3: タイムアウト中は投稿できない (従来はチャンネル投稿のみ制限されていた)
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中は投稿できません" }, { status: 403 });
+  }
 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   if (isRateLimited(`post:user:${session.user.id}`, 10, 30_000) || isRateLimited(`post:ip:${ip}`, 30, 30_000)) {
@@ -527,6 +686,12 @@ export async function POST(req: Request) {
       aiAnswer,
       imageUrl: images[0] || body.imageUrl || null,
       images,
+      // P1-2: 添付メタデータ。images に含まれない URL のものは保存しない
+      // (他人の URL をメタ付きで紛れ込ませるのを防ぐ)。
+      attachmentMeta:
+        body.attachmentMeta && body.attachmentMeta.length > 0
+          ? body.attachmentMeta.filter((m: any) => images.includes(m.url))
+          : null,
       authorId: session.user.id,
       parentId: body.parentId || null,
       quotePostId,
@@ -538,7 +703,12 @@ export async function POST(req: Request) {
     include: {
       author: { select: authorSelect },
       _count: { select: { reposts: true, replies: true } },
-      poll: { include: { options: true, votes: true } },
+      poll: {
+        include: {
+          options: { include: { _count: { select: { votes: true } } } },
+          votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
+        },
+      },
       quotePost: {
         select: {
           id: true,

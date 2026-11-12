@@ -319,14 +319,11 @@ function downloadBlob(filename: string, content: string, mime = "text/plain") {
   URL.revokeObjectURL(url);
 }
 
-function previewHtml(content: string) {
-  const blob = new Blob([content], { type: "text/html" });
-  const url = URL.createObjectURL(blob);
-  window.open(url, "_blank", "noopener,noreferrer");
-  // タブを開くまで少し猶予を持たせてからURLを解放する
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
-
+// C3: 以前は Blob URL を window.open していたが、Blob URL は作成元の
+// オリジンを継承するため、AI 出力中の <script> が xcord オリジンで実行され
+// Cookie / localStorage に触れた。HtmlSnippetCard と同じく、
+// sandbox="allow-scripts allow-popups" (allow-same-origin なし) の iframe
+// に srcDoc で流し込む方式に限定する。新しいタブは開かない。
 async function downloadZip(files: CodeFile[]) {
   const JSZip = (await import("jszip")).default;
   const zip = new JSZip();
@@ -347,6 +344,7 @@ async function downloadZip(files: CodeFile[]) {
 
 function CodeBlock({ file }: { file: CodeFile }) {
   const [copied, setCopied] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const ext = extFromLang(file.lang);
   const name = file.filename || `無題.${ext}`;
   const html = isHtmlFile(file);
@@ -358,8 +356,8 @@ function CodeBlock({ file }: { file: CodeFile }) {
           {html && (
             <button
               className="p-1 rounded hover:text-primary"
-              title="プレビューを開く"
-              onClick={() => previewHtml(file.code)}
+              title={previewOpen ? "プレビューを閉じる" : "プレビューを開く"}
+              onClick={() => setPreviewOpen((v) => !v)}
             >
               <Eye size={13} />
             </button>
@@ -385,13 +383,21 @@ function CodeBlock({ file }: { file: CodeFile }) {
         </div>
       </div>
       <pre className="p-2.5 text-xs overflow-x-auto max-h-72"><code>{file.code}</code></pre>
+      {html && previewOpen && (
+        <iframe
+          title="HTMLプレビュー"
+          sandbox="allow-scripts allow-popups"
+          srcDoc={file.code}
+          className="w-full h-72 bg-white border-t border-app"
+        />
+      )}
       {html && (
         <div className="px-2.5 py-1.5 border-t border-app">
           <button
-            onClick={() => previewHtml(file.code)}
+            onClick={() => setPreviewOpen((v) => !v)}
             className="text-xs px-2.5 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary inline-flex items-center gap-1.5 transition-colors"
           >
-            <Eye size={12} /> サイトをプレビュー
+            <Eye size={12} /> {previewOpen ? "プレビューを閉じる" : "サイトをプレビュー"}
           </button>
         </div>
       )}

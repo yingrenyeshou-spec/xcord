@@ -48,6 +48,14 @@ function isAnimatableType(type: string): boolean {
   return type === "image/gif" || type === "image/webp";
 }
 
+import {
+  checkVideoFile,
+  toAttachmentMeta,
+  POST_VIDEO_MAX_SECONDS,
+  POST_VIDEO_MAX_BYTES,
+  type AttachmentMeta,
+} from "./videoLimits";
+
 async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise<string> {
   const form = new FormData();
   form.append("file", blob, fileName);
@@ -61,6 +69,12 @@ async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise
   return data.url as string;
 }
 
+// 伝言ゲーム: 描いた絵 (canvas の PNG) を /api/upload の "games" フォルダへ送る。
+// 完成品だけを HTTP で送る (描画中のストロークはソケットで送らない)。
+export async function uploadDrawingPng(blob: Blob): Promise<string> {
+  return uploadBlob(blob, "games", `drawing-${Date.now()}.png`);
+}
+
 // 呼び出し側(ImageUploadButton, 設定画面など)は変更なしで使えるよう、
 // 関数名・引数の形は既存のまま維持している。戻り値は base64 ではなく
 // ImageKit上の画像URLになった。
@@ -68,7 +82,7 @@ export async function compressImage(
   file: File,
   maxSize = 2048,
   quality = 0.92,
-  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" = "posts"
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers" = "posts"
 ): Promise<string> {
   if (isAnimatableType(file.type)) {
     return uploadBlob(file, folder, file.name || "image.gif");
@@ -81,7 +95,7 @@ export async function compressImages(
   files: FileList | File[],
   maxSize = 2048,
   quality = 0.92,
-  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" = "posts"
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers" = "posts"
 ): Promise<string[]> {
   const arr = Array.from(files).slice(0, 4); // 一度に最大4枚
   const results: string[] = [];
@@ -102,6 +116,24 @@ async function uploadRawFile(file: File, folder: string): Promise<string> {
   return uploadBlob(file, folder, file.name || "file");
 }
 
+// P2-2: 動画用。/api/upload が動画の場合に返す posterUrl (ImageKit 変換 URL)
+// も一緒に受け取る。ポスターが無い場合 (非 ImageKit 等) は posterUrl=null。
+async function uploadRawFileWithPoster(
+  file: File,
+  folder: string
+): Promise<{ url: string; posterUrl: string | null }> {
+  const form = new FormData();
+  form.append("file", file, file.name || "file");
+  form.append("folder", folder);
+  const res = await fetch("/api/upload", { method: "POST", body: form });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || "アップロードに失敗しました");
+  }
+  const data = await res.json();
+  return { url: data.url as string, posterUrl: (data.posterUrl as string | null) ?? null };
+}
+
 // メッセージ添付用: 画像は圧縮してから、動画・HTML等はそのままアップロードする。
 // 呼び出し側(ImageUploadButton)は種類を意識せず同じ関数を使える。
 //
@@ -109,24 +141,55 @@ async function uploadRawFile(file: File, folder: string): Promise<string> {
 // 「ファイル形式と拡張子が一致しません」等の具体的な理由があっても、
 // 呼び出し側には常に「アップロードできませんでした」という汎用メッセージしか
 // 伝わらず、原因の切り分けができなかった。エラーは呼び出し側に返すようにする。
+//
+// P1-2: 動画は送信前に loadedmetadata で長さ・解像度を事前チェックする
+// (長さ超過はエラー、.mov/HEVC は警告として受け入れる)。チェック結果の
+// メタデータ (durationSec/width/height/mime/sizeBytes) は meta として返し、
+// 呼び出し側が投稿作成時にサーバーへ送る (Post.attachmentMeta に保存)。
+// 既定の上限は投稿用 140 秒 / 40MB (サーバー側と同一)。ストーリー等は
+// opts で上書きする (ストーリー動画は 60 秒 / 40MB)。
 export async function uploadAttachments(
   files: FileList | File[],
-  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" = "posts",
-  max = 4
-): Promise<{ urls: string[]; errors: string[] }> {
+  folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers" = "posts",
+  max = 4,
+  opts: { maxSeconds?: number; maxBytes?: number } = {}
+): Promise<{ urls: string[]; errors: string[]; meta: AttachmentMeta[]; warnings: string[] }> {
   const arr = Array.from(files).slice(0, max);
   const urls: string[] = [];
   const errors: string[] = [];
+  const meta: AttachmentMeta[] = [];
+  const warnings: string[] = [];
+  // P1-2: キー名は checkVideoFile と統一 (maxSeconds / maxBytes)。従来は
+  // uploadAttachments だけ maxVideoSeconds/maxVideoBytes で、StoryComposerModal
+  // からの上書きが型エラー (tsc) かつ実行時に無視されていた。
+  const maxVideoSeconds = opts.maxSeconds ?? POST_VIDEO_MAX_SECONDS;
+  const maxVideoBytes = opts.maxBytes ?? POST_VIDEO_MAX_BYTES;
   for (const f of arr) {
     try {
       if (f.type.startsWith("image/")) {
-        urls.push(await compressImage(f, 2048, 0.92, folder));
+        const url = await compressImage(f, 2048, 0.92, folder);
+        urls.push(url);
+        meta.push({ url, kind: "image", mime: f.type || null, sizeBytes: f.size ?? null, durationSec: null, width: null, height: null, posterUrl: null });
+      } else if (f.type.startsWith("video/")) {
+        // P1-2: アップロード前に長さ・サイズをチェックする (超過はここで弾く)。
+        const check = await checkVideoFile(f, { maxSeconds: maxVideoSeconds, maxBytes: maxVideoBytes });
+        if (!check.ok) {
+          errors.push(check.error || "動画を確認できませんでした");
+          continue;
+        }
+        if (check.warning) warnings.push(check.warning);
+        // P2-2: アップロード時にポスター URL も受け取り、メタに保存する。
+        const uploaded = await uploadRawFileWithPoster(f, folder);
+        urls.push(uploaded.url);
+        meta.push(toAttachmentMeta(uploaded.url, f, "video", check.probe, uploaded.posterUrl));
       } else {
-        urls.push(await uploadRawFile(f, folder));
+        const url = await uploadRawFile(f, folder);
+        urls.push(url);
+        meta.push({ url, kind: "file", mime: f.type || null, sizeBytes: f.size ?? null, durationSec: null, width: null, height: null, posterUrl: null });
       }
     } catch (e) {
       errors.push(e instanceof Error ? e.message : "アップロードに失敗しました");
     }
   }
-  return { urls, errors };
+  return { urls, errors, meta, warnings };
 }
