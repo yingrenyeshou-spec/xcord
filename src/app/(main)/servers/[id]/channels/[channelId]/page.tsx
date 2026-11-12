@@ -2294,7 +2294,17 @@ function VoiceChatSidebar({
     };
   }, [channelId, mutate, meId]);
 
-  useEffect(() => { if (!showSearch) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, showSearch]);
+  // 初回読み込み時だけ最下部へ（チャンネルを開いた直後のみ）。
+  // 履歴を読んでいる最中の新着で飛ばないよう、以後の messages 変化では
+  // スクロールしない。新着時のスクロールは onNew の wasNearBottom /
+  // isMyMessage 分岐が担う。
+  const initialScrolledChannelRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (showSearch) return;
+    if (!messages?.length || initialScrolledChannelRef.current === channelId) return;
+    initialScrolledChannelRef.current = channelId;
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, channelId, showSearch]);
 
   const handleTextChange = (v: string) => {
     setText(v);

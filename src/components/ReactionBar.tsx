@@ -14,8 +14,10 @@ export interface ReactionItem { emoji: string; count: number; reacted: boolean; 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const CUSTOM_EMOJI_RE = /^:([a-zA-Z0-9_]+):$/;
 
-// 「誰がリアクションしたか」チップ: ホバー/タップで詳細ポップオーバーを出す。
-function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId }: { emoji: string; postId?: string; channelMessageId?: string; dmMessageId?: string }) {
+// 「誰がリアクションしたか」チップ: ホバーで詳細ポップオーバーを出す。
+// トリガーはチップボタン自体（以前はポップオーバーだけの空の span が
+// トリガーで、閉じている時は幅・高さ 0 のためホバーが発火しなかった）。
+function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, children }: { emoji: string; postId?: string; channelMessageId?: string; dmMessageId?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   let url = "";
   if (postId) url = `/api/posts/${postId}/reactions?emoji=${encodeURIComponent(emoji)}`;
@@ -28,8 +30,8 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId }: { emo
       className="relative inline-block"
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
-      onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen((v) => !v); }}
     >
+      {children}
       {open && (
         <span
           className="reaction-detail-popover absolute bottom-full left-1/2 -translate-x-1/2 mb-2 bg-secondary border border-app rounded-xl shadow-xl px-3 py-2 text-xs min-w-[180px] z-50 text-primary"
@@ -98,18 +100,18 @@ export default function ReactionBar({
         const customUrl = customMatch ? emojiMap.get(customMatch[1]) : undefined;
         return (
           <span key={r.emoji} className="inline-flex items-center">
-            <button onClick={() => onToggle(r.emoji)}
-              className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-all press-scale
-                ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
-              {customUrl ? (
-                <img src={customUrl} alt={r.emoji} title={r.emoji} className="emoji-btn-img" />
-              ) : (
-                <span className="text-base leading-none">{r.emoji}</span>
-              )}
-              <span key={r.count} className="count-bump text-muted">{r.count}</span>
-            </button>
-            {/* 「誰がリアクションしたか」ホバーポップオーバー */}
-            <ReactionDetails emoji={r.emoji} postId={postId} channelMessageId={channelMessageId} dmMessageId={dmMessageId} />
+            <ReactionDetails emoji={r.emoji} postId={postId} channelMessageId={channelMessageId} dmMessageId={dmMessageId}>
+              <button onClick={() => onToggle(r.emoji)}
+                className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-md border transition-all press-scale
+                  ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+                {customUrl ? (
+                  <img src={customUrl} alt={r.emoji} title={r.emoji} className="emoji-btn-img" />
+                ) : (
+                  <span className="text-base leading-none">{r.emoji}</span>
+                )}
+                <span key={r.count} className={`count-bump ${r.reacted ? "text-[var(--accent)] font-bold" : "text-muted"}`}>{r.count}</span>
+              </button>
+            </ReactionDetails>
           </span>
         );
       })}
