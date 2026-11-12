@@ -4864,7 +4864,6 @@ html[data-ui-mode="discord"] .server-rail-item.is-active .server-rail-pill {
 html[data-ui-mode="discord"] .channel-sidebar {
   width: 240px !important;
   min-width: 240px !important;
-  flex: 0 0 240px !important;
   background: #2b2d31 !important;
   padding: 8px 8px 0;
 }

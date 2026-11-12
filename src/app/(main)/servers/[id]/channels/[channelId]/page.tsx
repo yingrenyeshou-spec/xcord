@@ -437,7 +437,7 @@ export default function ChannelPage() {
           </div>
         </div>
         <div
-          className="channel-sidebar flex-1 overflow-y-auto"
+          className="channel-sidebar flex-1 min-h-0 overflow-y-auto"
           onContextMenu={(e) => {
             if (!canManageChannels) return;
             e.preventDefault();
