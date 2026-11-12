@@ -2187,7 +2187,8 @@ function VoiceChatSidebar({
   const meName = (session?.user as any)?.name || "";
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
-    refreshInterval: 2500,
+    // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒に緩めた。
+    refreshInterval: 10000,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");

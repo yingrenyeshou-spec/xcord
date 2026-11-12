@@ -7,17 +7,18 @@ export function getSocket(): Socket {
   if (!socket) {
     const url = process.env.NEXT_PUBLIC_SOCKET_URL || "";
     socket = io(url || undefined, {
-      // "websocket" を先頭にすると、WebSocketがブロックされる回線(社内プロキシ・一部モバイル回線・
-      // 一部のアプリ内ブラウザなど)で初回接続がそのまま失敗し、pollingへのフォールバックが
-      // うまく働かないことがある。端末によってオンライン表示(presence)が出ない不具合の原因だったため、
-      // 互換性の高い「pollingで確立 → websocketへアップグレード」の順に変更。
-      transports: ["polling", "websocket"],
+      // ゲームは1手ごとに往復するため、WebSocketを先に使う (polling優先だと
+      // 1メッセージごとにHTTP往復が入り、無料プランの遅いサーバーでは体感で
+      // 秒単位の遅れになる)。WebSocketがブロックされる回線では、接続が
+      // 失敗すれば自動で polling にフォールバックする。timeout を短めにし、
+      // 握手が宙ぶらりんのまま固まらないようにする。
+      transports: ["websocket", "polling"],
       autoConnect: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 500,
       reconnectionDelayMax: 5000,
-      timeout: 20000,
+      timeout: 10000,
     });
   }
   return socket;

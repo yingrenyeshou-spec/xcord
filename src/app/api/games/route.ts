@@ -10,6 +10,7 @@ import {
   ensureChannelMember,
   loadGame,
   serializeGameForViewer,
+  serializeGamePublic,
 } from "@/lib/gameApi";
 
 // 伝言ゲームの作成とチャンネル内のゲーム一覧。遊び自体 (参加・開始・提出) は
@@ -25,6 +26,19 @@ export async function GET(req: Request) {
   if (!channelId) return NextResponse.json({ error: "channelId が必要です" }, { status: 400 });
   const access = await ensureChannelMember(channelId, userId);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+  // ?active=1: 進行中のゲームだけを軽く返す (ヘッダーのボタン用)。鎖と全ステップを
+  // 含めないので、過去の終了ゲームが増えても重くならない。
+  if (searchParams.get("active") === "1") {
+    const activeGames = await prisma.game.findMany({
+      where: { channelId, status: { in: ["lobby", "prompt", "drawing", "guessing", "reveal"] } },
+      orderBy: { createdAt: "desc" },
+      take: 1,
+      include: {
+        players: { include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } }, orderBy: { joinedAt: "asc" } },
+      },
+    });
+    return NextResponse.json({ games: activeGames.map((g: any) => serializeGamePublic(g)) });
+  }
   const games = await prisma.game.findMany({
     where: { channelId },
     orderBy: { createdAt: "desc" },

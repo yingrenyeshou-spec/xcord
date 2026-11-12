@@ -19,7 +19,7 @@ export default function ChannelGameButton({
   channelId: string;
   onOpenGame: (gameId: string | null) => void;
 }) {
-  const { data, mutate } = useSWR(`/api/games?channelId=${channelId}`, fetcher);
+  const { data, mutate } = useSWR(`/api/games?channelId=${channelId}&active=1`, fetcher);
   const games: any[] = data?.games ?? [];
   const active = games.find((g: any) => ACTIVE_STATUSES.includes(g.status)) ?? null;
 
