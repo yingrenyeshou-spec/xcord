@@ -20,7 +20,7 @@ import { maybeGenerateAiPostReply } from "@/lib/aiPostReply";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { rankRecommendedPosts, RECOMMEND_CANDIDATE_DAYS, RECOMMEND_PAGE_SIZE } from "@/lib/recommendedFeed";
+import { rankRecommendedPosts, recommendReasonFor, RECOMMEND_CANDIDATE_DAYS, RECOMMEND_PAGE_SIZE } from "@/lib/recommendedFeed";
 
 const authorSelect = {
   id: true,
@@ -384,14 +384,18 @@ export async function GET(req: Request) {
   // P2-1: おすすめフィード (機械学習なしの重み付きランキング)。
   // 直近 7 日の「見られる投稿」だけを候補にし、フォロー/親しい友達・
   // エンゲージメント (いいね/リポスト/返信)・新しさの減衰でスコア化する
-  // (重みは src/lib/recommendedFeed.ts を参照)。
+  // (重みは src/lib/recommendedFeed.ts を参照)。12 時間で半減する減衰 +
+  // 日替わりジッターで、古いバズ投稿が何日も上に居座らず、日替わりで
+  // 並びが少し入れ替わる。1 人の作者は 1 ページ 3 件まで。
   // 可視性は通常フィードと同じ: buildVisibilityWhere + 鍵アカウント判定 +
   // ミュート/ブロック除外が候補取得の時点で効く。さらに FeedHide
   // (「興味なし」: その投稿・その作者) と自分の投稿を候補から外す。
-  // ページネーションは初回 50 件のみ (スコア順のカーソルは createdAt だけでは
-  // 表せないため。cursor パラメータが付いても無視して初回を返す)。
+  // ページネーションは offset (追加読み込み用)。並びは日中は安定するので
+  // offset でも大きく崩れない。候補は最新 200 件なので最大 4 ページ。
   if (scope === "recommended") {
     if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
+    const offsetParam = Number(searchParams.get("offset"));
+    const offset = Number.isFinite(offsetParam) ? Math.min(150, Math.max(0, Math.floor(offsetParam))) : 0;
     const excludeIds = await getExcludeIds();
     const hides = await prisma.feedHide.findMany({
       where: { userId: meId },
@@ -425,15 +429,20 @@ export async function GET(req: Request) {
       _count: { _all: true },
     });
     const likeCounts = new Map<string, number>(likeGroups.map((g) => [g.postId, g._count._all]));
-    const ranked = rankRecommendedPosts(candidates, {
+    const ctx = {
       meId,
       followingIds: allowedAuthorIds,
       closeFriendOwnerIds,
       likeCounts,
-    }, RECOMMEND_PAGE_SIZE);
+    };
+    const ranked = rankRecommendedPosts(candidates, ctx, RECOMMEND_PAGE_SIZE, offset);
     await applyReactionSummaries(ranked, meId);
     await loadBookmarksFor(ranked);
-    return NextResponse.json(ranked.map(shape));
+    return NextResponse.json(ranked.map((p) => {
+      const shaped: any = shape(p);
+      shaped.recommendReason = recommendReasonFor(p, ctx);
+      return shaped;
+    }));
   }
 
   let where: any = { parentId: null, ...visibleRootFilter };

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Sparkles } from "lucide-react";
+import { Sparkles, RefreshCw } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
@@ -31,17 +31,36 @@ export default function HomePage() {
   useScrollMemory(scrollRef, `home:${scope}`, !!posts);
 
   // scope(タブ)ごとに最初のページを読み込む。以後は下端に到達するたびに
-  // 追加ページをカーソルページネーションで読み込み、際限なく遡れるようにする。
+  // 追加ページを読み込み、際限なく遡れるようにする。
+  // おすすめも offset で追加読み込みできる (並びは日中は安定するので崩れない)。
+  const fetchFirstPage = useCallback(async () => {
+    const data = await fetcher(`/api/posts?scope=${scope}`);
+    return Array.isArray(data) ? data : [];
+  }, [scope]);
+
   const loadFirstPage = useCallback(async () => {
     setPosts(null);
     setHasMore(true);
-    const data = await fetcher(`/api/posts?scope=${scope}`);
-    const list = Array.isArray(data) ? data : [];
+    const list = await fetchFirstPage();
     setPosts(list);
     setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
-    // P2-1: おすすめはスコア順の初回 50 件のみ (カーソルでの追加読み込みなし)。
-    setHasMore(scope === "recommended" ? false : list.length >= PAGE_SIZE);
-  }, [scope]);
+    setHasMore(list.length >= PAGE_SIZE);
+  }, [scope, fetchFirstPage]);
+
+  // 手動更新 (今の一覧を消さずに読み直す)。
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const list = await fetchFirstPage();
+      setPosts(list);
+      setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
+      setHasMore(list.length >= PAGE_SIZE);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [fetchFirstPage, refreshing]);
 
   useEffect(() => {
     loadFirstPage();
@@ -83,11 +102,23 @@ export default function HomePage() {
   }, []);
 
   const loadMore = useCallback(async () => {
-    // P2-1: おすすめは初回のみのため追加読み込みしない。
-    if (scope === "recommended") return;
-    if (loadingMore || !hasMore || !cursor) return;
+    if (loadingMore || !hasMore) return;
     setLoadingMore(true);
     try {
+      if (scope === "recommended") {
+        // おすすめは offset で次の 50 件を足す (初回と同じ並び)。
+        const off = posts?.length ?? 0;
+        const data = await fetcher(`/api/posts?scope=recommended&offset=${off}`);
+        const list = Array.isArray(data) ? data : [];
+        setPosts((prev) => {
+          const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
+          const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
+          return [...(prev || []), ...fresh];
+        });
+        setHasMore(list.length >= PAGE_SIZE);
+        return;
+      }
+      if (!cursor) return;
       const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}`);
       const list = Array.isArray(data) ? data : [];
       setPosts((prev) => {
@@ -100,7 +131,7 @@ export default function HomePage() {
     } finally {
       setLoadingMore(false);
     }
-  }, [scope, cursor, hasMore, loadingMore]);
+  }, [scope, cursor, hasMore, loadingMore, posts]);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -135,9 +166,18 @@ export default function HomePage() {
           <div className="flex relative">
             <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
+            <button
+              onClick={refresh}
+              disabled={refreshing}
+              className="shrink-0 px-3 text-muted hover:text-primary transition-colors disabled:opacity-50"
+              title="フィードを更新"
+              aria-label="フィードを更新"
+            >
+              <RefreshCw size={18} className={refreshing ? "animate-spin" : ""} />
+            </button>
             <Link
               href="/studio"
-              className="md:hidden absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-[var(--accent)] transition-colors press-scale"
+              className="md:hidden absolute right-12 top-1/2 -translate-y-1/2 text-muted hover:text-[var(--accent)] transition-colors press-scale"
               aria-label="Xcord AI Studio"
               title="Xcord AI Studio"
             >
@@ -158,6 +198,12 @@ export default function HomePage() {
           <div key={p.repostId ? `rp-${p.repostId}` : p.id} className={livePostId === p.id ? "post-live-in" : ""}>
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
+            )}
+            {scope === "recommended" && p.recommendReason && (
+              <div className="px-4 pt-3 flex items-center gap-1.5 text-xs text-muted">
+                <Sparkles size={12} className="text-[var(--accent)] shrink-0" />
+                <span>{p.recommendReason}</span>
+              </div>
             )}
             <PostCard post={p} onDelete={() => loadFirstPage()} index={i} onNotInterested={handleNotInterested} />
           </div>
