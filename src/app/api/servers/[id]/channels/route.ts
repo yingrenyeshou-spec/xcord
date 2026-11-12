@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 
@@ -26,7 +27,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const body = await req.json();
   const name = String(body.name || "").slice(0, 40).trim();
-  const type = body.type === "voice" ? "voice" : "text";
+  // B-51: フォーラムチャンネルも作れる（type: "forum"）。
+  const type = body.type === "voice" ? "voice" : body.type === "forum" ? "forum" : "text";
   if (!name) return NextResponse.json({ error: "名前が必要" }, { status: 400 });
   const categoryId = typeof body.categoryId === "string" ? body.categoryId : null;
   const isPrivate = body.isPrivate === true;
@@ -58,5 +60,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     });
   });
   pushServerEvent(params.id, "server:channel-update", { action: "created", channel });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.create", targetType: "channel", targetId: channel.id, targetName: channel.name });
   return NextResponse.json(channel);
 }

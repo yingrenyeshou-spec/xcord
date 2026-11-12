@@ -6,7 +6,7 @@ import PostCard from "@/components/PostCard";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
-import { Hash, TrendingUp, Sparkles, Loader2 } from "lucide-react";
+import { Hash, TrendingUp, Sparkles, Loader2, BookmarkPlus, X } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -26,9 +26,22 @@ export default function ExplorePage() {
   const { data: posts, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher);
   const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher);
   const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher);
+  const { data: savedData, mutate: mutateSaved } = useSWR("/api/me/saved-searches", fetcher);
+  const savedSearches: any[] = savedData?.saved || [];
+  const isSaved = q.trim() ? savedSearches.some((sv: any) => sv.query === q.trim()) : false;
   const trending = trendingData?.trending || [];
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollMemory(scrollRef, "explore", !!posts);
+
+  const saveSearch = async () => {
+    if (!q.trim()) return;
+    const res = await fetch("/api/me/saved-searches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q.trim() }) });
+    if (res.ok) mutateSaved();
+  };
+  const deleteSaved = async (id: string) => {
+    await fetch(`/api/me/saved-searches/${id}`, { method: "DELETE" });
+    mutateSaved();
+  };
 
   const follow = async (username: string) => {
     const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
@@ -64,7 +77,7 @@ export default function ExplorePage() {
         <div className="flex items-center gap-2">
           <input
             className="input flex-1"
-            placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索..."}
+            placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索...（from:名前 has:image since:2026-01-01）"}
             value={q}
             onChange={(e) => { setQ(e.target.value); setAiQueried(false); }}
             onKeyDown={(e) => { if (e.key === "Enter" && aiMode) runAiSearch(); }}
@@ -77,6 +90,16 @@ export default function ExplorePage() {
           >
             <Sparkles size={14} /> AI検索
           </button>
+          {q.trim() && !aiMode && !isSaved && (
+            <button
+              type="button"
+              onClick={saveSearch}
+              title="この検索を保存"
+              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-sm font-semibold transition-colors bg-tertiary text-muted hover:text-primary hover:bg-secondary"
+            >
+              <BookmarkPlus size={14} /> 保存
+            </button>
+          )}
         </div>
       </header>
 
@@ -149,6 +172,22 @@ export default function ExplorePage() {
           )}
           {searchPosts?.length === 0 && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
           {searchPosts?.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
+        </div>
+      )}
+
+      {!q && savedSearches.length > 0 && (
+        <div className="card modal-panel">
+          <div className="font-bold mb-2 flex items-center gap-1.5">
+            <BookmarkPlus size={16} className="text-accent" /> 保存した検索
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {savedSearches.map((sv: any) => (
+              <span key={sv.id} className="inline-flex items-center gap-1 bg-tertiary rounded-full pl-3 pr-1 py-1 text-sm">
+                <button onClick={() => setQ(sv.query)} className="hover:underline">{sv.query}</button>
+                <button onClick={() => deleteSaved(sv.id)} className="text-muted hover:text-primary p-0.5" title="保存を削除" aria-label="保存を削除"><X size={13} /></button>
+              </span>
+            ))}
+          </div>
         </div>
       )}
 

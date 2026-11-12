@@ -4,7 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, ShieldCheck, MoreVertical, UserMinus, Settings, Lock } from "lucide-react";
+import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, ShieldCheck, MoreVertical, UserMinus, Settings, Lock, Phone, Video } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { formatClockTime } from "@/lib/utils";
@@ -16,6 +16,7 @@ import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
 import GroupSettingsModal from "@/components/GroupSettingsModal";
+import GroupCallPanel from "@/components/GroupCallPanel";
 import { runChatCommand } from "@/lib/chatCommands";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -36,6 +37,9 @@ export default function GroupChatPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // グループ通話 (B-32)。callVideo: null = 通話に参加していない。
+  const [callVideo, setCallVideo] = useState<boolean | null>(null);
+  const [callParticipants, setCallParticipants] = useState<any[]>([]);
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -91,9 +95,14 @@ export default function GroupChatPage() {
       if (message?.senderId !== meId) markRead();
     };
     const onReaction = () => mutate();
+    const onCallState = (payload: any) => {
+      if (payload?.groupId !== groupId) return;
+      setCallParticipants(payload.participants || []);
+    };
     s.on("group:new", onNew);
     s.on("group:reaction", onReaction);
-    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); };
+    s.on("group:call-state", onCallState);
+    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); s.off("group:call-state", onCallState); };
   }, [groupId, mutate, markRead, meId]);
 
   // グループDMのリアクション（1:1 DM と同じトグルAPI）。
@@ -185,10 +194,12 @@ export default function GroupChatPage() {
               {group?.onlyAdminsInvite && <Lock size={10} aria-label="招待は管理人限定" />}
             </div>
           </div>
+          <button onClick={() => setCallVideo(false)} className="text-muted hover:text-primary p-2" title="音声通話を開始"><Phone size={18} /></button>
+          <button onClick={() => setCallVideo(true)} className="text-muted hover:text-primary p-2" title="ビデオ通話を開始"><Video size={18} /></button>
           <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2" title="グループ設定"><Settings size={18} /></button>
           <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary p-2" title="メンバー"><Users size={18} /></button>
           <div className="relative">
-            <button onClick={() => setShowNotifMenu((v) => !v)} className="text-muted hover:text-primary p-2" title="通知設定">
+            <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} title="通知設定">
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
             </button>
             {showNotifMenu && (
@@ -211,6 +222,15 @@ export default function GroupChatPage() {
             )}
           </div>
         </header>
+        {callParticipants.length > 0 && callVideo === null && (
+          <div className="px-4 py-2 border-b border-app bg-tertiary/40 flex items-center gap-3">
+            <span className="text-sm">
+              📞 通話中 · {callParticipants.length}人
+              {callParticipants.length > 0 && `（${callParticipants.map((p: any) => p.displayName).filter(Boolean).join("、")}）`}
+            </span>
+            <button onClick={() => setCallVideo(false)} className="btn text-sm ml-auto">参加する</button>
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto p-4">
           {messages?.length === 0 && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
           {messages?.map((m: any, idx: number) => {
@@ -244,10 +264,10 @@ export default function GroupChatPage() {
                       ) : (
                         <>
                           {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
-                          {m.content && <div className="message-content"><MentionText content={m.content} /></div>}
+                          {m.content && <div className="message-content"><MentionText content={m.content} edited={!!m.editedAt} /></div>}
                           <AttachmentGrid urls={m.images} maxSize={180} />
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
-                            {formatClockTime(m.createdAt)}{m.editedAt ? " (編集済み)" : ""}
+                            {formatClockTime(m.createdAt)}
                           </div>
                           <ReactionBar reactions={aggregateReactions(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} />
                         </>
@@ -310,6 +330,19 @@ export default function GroupChatPage() {
           isOwner={isOwner}
           onClose={() => setShowSettings(false)}
           onSaved={(updated) => mutateGroup({ ...group, ...updated }, { revalidate: false })}
+        />
+      )}
+
+      {callVideo !== null && (
+        <GroupCallPanel
+          groupId={groupId}
+          groupName={group?.name || "グループ"}
+          meId={meId}
+          meName={session?.user?.name || ""}
+          meDisplayName={group?.members?.find((m: any) => m.user.id === meId)?.user?.displayName || session?.user?.name || ""}
+          meAvatarUrl={group?.members?.find((m: any) => m.user.id === meId)?.user?.avatarUrl || (session?.user as any)?.image || null}
+          video={callVideo}
+          onClose={() => setCallVideo(null)}
         />
       )}
     </div>

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
-import { Mic, MicOff, Headphones, Settings } from "lucide-react";
+import { Mic, MicOff, Headphones, Settings, PhoneOff } from "lucide-react";
 import Avatar from "./Avatar";
 import FloatingPanel from "./FloatingPanel";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
@@ -25,7 +25,7 @@ const STATUS_OPTIONS: { value: Status; label: string }[] = [
 export default function VoiceUserPanel() {
   const { data: session } = useSession();
   const { data: me, mutate } = useSWR(session?.user ? "/api/me" : null, fetcher);
-  const { joined, audioEnabled, deafened, channelName, toggleAudio, toggleDeafen } = useVoiceCall();
+  const { joined, audioEnabled, deafened, channelName, toggleAudio, toggleDeafen, leave } = useVoiceCall();
   const displayName = me?.displayName || session?.user?.name || "";
   const username = me?.username || session?.user?.name || "";
 
@@ -69,6 +69,21 @@ export default function VoiceUserPanel() {
   };
 
   return (
+    <>
+      {/* ボイス接続パネル（Discord と同じくユーザーパネルの上に表示）。 */}
+      {joined && (
+        <div className="shrink-0 bg-secondary border-t border-app px-2 py-1.5">
+          <div className="flex items-center gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400 shrink-0">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> ボイス接続中
+            </span>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted" title={channelName}>{channelName}</span>
+            <button onClick={leave} title="ボイスチャンネルから切断" aria-label="ボイスチャンネルから切断" className="w-7 h-7 rounded-full flex items-center justify-center text-muted hover:bg-tertiary hover:text-red-400 shrink-0">
+              <PhoneOff size={14} />
+            </button>
+          </div>
+        </div>
+      )}
     <div className="shrink-0 bg-tertiary/70 border-t border-app px-2 py-1.5 flex items-center gap-2">
       <button ref={anchorRef} onClick={() => setOpen((v) => !v)} className="flex items-center gap-2 min-w-0 flex-1 rounded hover:bg-secondary/60 transition-colors py-0.5 pr-1 text-left">
         <div className="relative shrink-0">
@@ -136,5 +151,6 @@ export default function VoiceUserPanel() {
         </button>
       </FloatingPanel>
     </div>
+    </>
   );
 }

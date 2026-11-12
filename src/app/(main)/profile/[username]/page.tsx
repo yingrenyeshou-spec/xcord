@@ -6,8 +6,9 @@ import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing, MapPin, Link2, Cake, CalendarDays } from "lucide-react";
+import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing, MapPin, Link2, Cake, CalendarDays, Flag } from "lucide-react";
 import UserBadge from "@/components/UserBadge";
+import ReportModal from "@/components/ReportModal";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
@@ -32,6 +33,7 @@ export default function ProfilePage() {
   const [followRequested, setFollowRequested] = useState<boolean | null>(null);
   const [postNotifySubscribed, setPostNotifySubscribed] = useState<boolean | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [showReport, setShowReport] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
   const [friendBusy, setFriendBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -236,8 +238,12 @@ export default function ProfilePage() {
                       <button onClick={toggleBlock} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary text-red-400">
                         {user.isBlocked ? "ブロック解除" : "ブロックする"}
                       </button>
+                      <button onClick={() => { setMenuOpen(false); setShowReport(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <Flag size={15} /> ユーザーを通報する
+                      </button>
                     </div>
                   )}
+                  {showReport && <ReportModal targetType="user" targetId={user.id} targetLabel={`@${user.username}`} onClose={() => setShowReport(false)} />}
                 </div>
               </>
             )}

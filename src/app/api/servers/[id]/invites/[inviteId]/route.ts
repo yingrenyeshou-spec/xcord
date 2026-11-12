@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; inviteId: string }> }) {
   const params = await context.params;
@@ -11,7 +12,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
 
   const invite = await prisma.serverInvite.findUnique({
     where: { id: params.inviteId },
-    select: { id: true, serverId: true, server: { select: { ownerId: true } } },
+    select: { id: true, serverId: true, code: true, server: { select: { ownerId: true } } },
   });
   if (!invite || invite.serverId !== params.id) {
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -21,5 +22,6 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
 
   await prisma.serverInvite.delete({ where: { id: params.inviteId } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "invite.delete", targetType: "invite", targetId: params.inviteId, targetName: invite.code });
   return NextResponse.json({ ok: true });
 }

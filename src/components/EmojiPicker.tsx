@@ -12,6 +12,35 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 type EmojiEntry = { char: string; keywords: string[] };
 type Category = { id: string; label: string; icon: string; emojis: EmojiEntry[] };
 
+// B-55: 肌の色（スキントーン）。手・腕などに Fitzpatrick 修飾子を付ける。
+export const SKIN_TONES = [
+  { id: "", label: "デフォルト", sample: "👋" },
+  { id: "🏻", label: "明るい", sample: "👋🏻" },
+  { id: "🏼", label: "やや明るい", sample: "👋🏼" },
+  { id: "🏽", label: "中間", sample: "👋🏽" },
+  { id: "🏾", label: "やや濃い", sample: "👋🏾" },
+  { id: "🏿", label: "濃い", sample: "👋🏿" },
+] as const;
+
+const TONEABLE = new Set([
+  "👍", "👎", "👌", "✌", "🤞", "🤝", "🙏", "👏", "🙌", "💪", "🫶",
+  "👋", "🤚", "🖐", "✋", "🖖", "🤏", "🫰", "🤟", "🤘", "👊", "✊",
+  "🤛", "🤜", "👐", "🤲", "🫳", "🫴", "🤙", "👇", "☝", "👆", "👉", "👈",
+]);
+
+export function stripSkinTone(char: string) {
+  return char.replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "");
+}
+
+export function applySkinTone(char: string, tone: string) {
+  if (!tone) return char;
+  const base = stripSkinTone(char);
+  const vs = base.endsWith("\uFE0F") ? "\uFE0F" : "";
+  const core = vs ? base.slice(0, -1) : base;
+  if (!TONEABLE.has(core)) return char;
+  return core + tone + vs;
+}
+
 const CATEGORIES: Category[] = [
   {
     id: "smileys",
@@ -55,6 +84,21 @@ const CATEGORIES: Category[] = [
       { char: "🥳", keywords: ["party", "パーティ"] },
       { char: "😴", keywords: ["sleep", "寝る"] },
       { char: "🤯", keywords: ["mind blown", "衝撃"] },
+      { char: "😜", keywords: ["wink tongue", "ベロ"] },
+      { char: "🤪", keywords: ["zany", "変顔"] },
+      { char: "😝", keywords: ["squint tongue"] },
+      { char: "😛", keywords: ["tongue"] },
+      { char: "🤑", keywords: ["money", "金"] },
+      { char: "🤗", keywords: ["hug", "ハグ"] },
+      { char: "🤭", keywords: ["giggle", "クスッ"] },
+      { char: "🤫", keywords: ["shush", "シーッ"] },
+      { char: "🤓", keywords: ["nerd", "メガネ"] },
+      { char: "🧐", keywords: ["monocle"] },
+      { char: "😵‍💫", keywords: ["dizzy", "めまい"] },
+      { char: "🥹", keywords: ["teary", "涙目"] },
+      { char: "😮‍💨", keywords: ["sigh", "ため息"] },
+      { char: "😬", keywords: ["grimace"] },
+      { char: "🤠", keywords: ["cowboy"] },
     ],
   },
   {
@@ -74,6 +118,17 @@ const CATEGORIES: Category[] = [
       { char: "💪", keywords: ["muscle", "筋肉"] },
       { char: "🫡", keywords: ["salute", "敬礼"] },
       { char: "🫶", keywords: ["heart hands"] },
+      { char: "👋", keywords: ["wave", "手"] },
+      { char: "🤟", keywords: ["love you"] },
+      { char: "🤙", keywords: ["call me"] },
+      { char: "🖖", keywords: ["vulcan"] },
+      { char: "🤏", keywords: ["pinch"] },
+      { char: "🫰", keywords: ["fingers crossed"] },
+      { char: "👊", keywords: ["punch"] },
+      { char: "✊", keywords: ["fist"] },
+      { char: "✋", keywords: ["hand", "手のひら"] },
+      { char: "🖐️", keywords: ["raised hand"] },
+      { char: "🤚", keywords: ["raised back of hand"] },
     ],
   },
   {
@@ -101,6 +156,25 @@ const CATEGORIES: Category[] = [
       { char: "❌", keywords: ["cross", "NG"] },
       { char: "❓", keywords: ["question", "はてな"] },
       { char: "❗", keywords: ["excl"] },
+      { char: "💔", keywords: ["broken heart", "失恋"] },
+      { char: "💕", keywords: ["two hearts"] },
+      { char: "💗", keywords: ["growing heart"] },
+      { char: "💓", keywords: ["beating heart"] },
+      { char: "💞", keywords: ["revolving hearts"] },
+      { char: "💘", keywords: ["heart arrow"] },
+      { char: "💝", keywords: ["heart ribbon"] },
+      { char: "💟", keywords: ["heart decoration"] },
+      { char: "☮️", keywords: ["peace", "平和"] },
+      { char: "💢", keywords: ["anger", "怒りマーク"] },
+      { char: "💤", keywords: ["sleep", "zzz"] },
+      { char: "💫", keywords: ["dizzy star"] },
+      { char: "💦", keywords: ["sweat drops", "汗"] },
+      { char: "❣️", keywords: ["heart exclamation"] },
+      { char: "⭕", keywords: ["circle", "マル"] },
+      { char: "🛑", keywords: ["stop"] },
+      { char: "⛔", keywords: ["no entry", "禁止"] },
+      { char: "🚫", keywords: ["prohibited"] },
+      { char: "💸", keywords: ["money wings"] },
     ],
   },
   {
@@ -128,6 +202,26 @@ const CATEGORIES: Category[] = [
       { char: "☀️", keywords: ["sun", "太陽"] },
       { char: "🌙", keywords: ["moon", "月"] },
       { char: "🌊", keywords: ["wave", "波"] },
+      { char: "🐕", keywords: ["dog", "犬"] },
+      { char: "🐈", keywords: ["cat", "猫"] },
+      { char: "🐰", keywords: ["rabbit", "うさぎ"] },
+      { char: "🐢", keywords: ["turtle", "カメ"] },
+      { char: "🐍", keywords: ["snake", "ヘビ"] },
+      { char: "🐝", keywords: ["bee", "ハチ"] },
+      { char: "🦋", keywords: ["butterfly", "チョウ"] },
+      { char: "🐳", keywords: ["whale", "クジラ"] },
+      { char: "🦖", keywords: ["dinosaur", "恐竜"] },
+      { char: "🦕", keywords: ["sauropod"] },
+      { char: "🌷", keywords: ["tulip", "チューリップ"] },
+      { char: "🌻", keywords: ["sunflower", "ひまわり"] },
+      { char: "🍀", keywords: ["clover", "四つ葉"] },
+      { char: "🌵", keywords: ["cactus", "サボテン"] },
+      { char: "🌋", keywords: ["volcano", "火山"] },
+      { char: "🌠", keywords: ["shooting star", "流れ星"] },
+      { char: "🌌", keywords: ["milky way", "天の川"] },
+      { char: "🌍", keywords: ["earth", "地球"] },
+      { char: "❄️", keywords: ["snow", "雪"] },
+      { char: "💧", keywords: ["water", "水"] },
     ],
   },
   {
@@ -151,6 +245,38 @@ const CATEGORIES: Category[] = [
       { char: "🍹", keywords: ["cocktail"] },
       { char: "☕", keywords: ["coffee", "コーヒー"] },
       { char: "🍵", keywords: ["tea", "お茶"] },
+      { char: "🍎", keywords: ["apple", "りんご"] },
+      { char: "🍓", keywords: ["strawberry", "いちご"] },
+      { char: "🍇", keywords: ["grapes", "ぶどう"] },
+      { char: "🍉", keywords: ["watermelon", "スイカ"] },
+      { char: "🍦", keywords: ["ice cream", "アイス"] },
+      { char: "🍿", keywords: ["popcorn", "ポップコーン"] },
+      { char: "🍪", keywords: ["cookie", "クッキー"] },
+      { char: "🍮", keywords: ["pudding", "プリン"] },
+      { char: "🥤", keywords: ["cup straw", "ジュース"] },
+      { char: "🧋", keywords: ["bubble tea", "タピオカ"] },
+      { char: "🥐", keywords: ["croissant"] },
+      { char: "🥞", keywords: ["pancakes"] },
+      { char: "🍳", keywords: ["fried egg", "目玉焼き"] },
+      { char: "🥟", keywords: ["dumpling", "餃子"] },
+      { char: "🍛", keywords: ["curry", "カレー"] },
+      { char: "🍲", keywords: ["hot pot", "鍋"] },
+      { char: "🍯", keywords: ["honey", "はちみつ"] },
+      { char: "🥜", keywords: ["peanuts"] },
+      { char: "🍆", keywords: ["eggplant", "ナス"] },
+      { char: "🥑", keywords: ["avocado"] },
+      { char: "🌶️", keywords: ["pepper", "唐辛子"] },
+      { char: "🧂", keywords: ["salt", "塩"] },
+      { char: "🍽️", keywords: ["plate", "皿"] },
+      { char: "🥢", keywords: ["chopsticks", "箸"] },
+      { char: "🍴", keywords: ["fork knife"] },
+      { char: "🥄", keywords: ["spoon", "スプーン"] },
+      { char: "🍾", keywords: ["champagne"] },
+      { char: "🥂", keywords: ["cheers", "乾杯"] },
+      { char: "🥃", keywords: ["whiskey"] },
+      { char: "🍼", keywords: ["baby bottle"] },
+      { char: "🧃", keywords: ["juice box"] },
+      { char: "🥛", keywords: ["milk", "牛乳"] },
     ],
   },
   {
@@ -176,6 +302,85 @@ const CATEGORIES: Category[] = [
       { char: "💡", keywords: ["idea"] },
       { char: "💰", keywords: ["money"] },
       { char: "📚", keywords: ["books"] },
+      { char: "⚽", keywords: ["soccer", "サッカー"] },
+      { char: "🏀", keywords: ["basketball"] },
+      { char: "🎸", keywords: ["guitar", "ギター"] },
+      { char: "🎊", keywords: ["confetti"] },
+      { char: "🎄", keywords: ["christmas tree", "ツリー"] },
+      { char: "🎃", keywords: ["pumpkin", "ハロウィン"] },
+      { char: "🎆", keywords: ["fireworks", "花火"] },
+      { char: "🎇", keywords: ["sparkler", "線香花火"] },
+      { char: "🎈", keywords: ["balloon", "風船"] },
+      { char: "🎀", keywords: ["ribbon", "リボン"] },
+      { char: "🎟️", keywords: ["ticket", "チケット"] },
+      { char: "🥇", keywords: ["gold medal"] },
+      { char: "🥈", keywords: ["silver medal"] },
+      { char: "🥉", keywords: ["bronze medal"] },
+      { char: "⚾", keywords: ["baseball"] },
+      { char: "🏈", keywords: ["football"] },
+      { char: "🎾", keywords: ["tennis"] },
+      { char: "🏓", keywords: ["ping pong", "卓球"] },
+      { char: "🏸", keywords: ["badminton"] },
+      { char: "⛷️", keywords: ["ski"] },
+      { char: "🏄", keywords: ["surf"] },
+      { char: "🚴", keywords: ["cycling"] },
+      { char: "🧘", keywords: ["yoga", "ヨガ"] },
+      { char: "🛒", keywords: ["cart", "買い物"] },
+      { char: "💎", keywords: ["gem", "宝石"] },
+      { char: "🔮", keywords: ["crystal ball"] },
+      { char: "🎩", keywords: ["top hat"] },
+      { char: "👑", keywords: ["crown", "王冠"] },
+      { char: "💍", keywords: ["ring", "指輪"] },
+      { char: "👜", keywords: ["handbag"] },
+      { char: "👓", keywords: ["glasses", "メガネ"] },
+      { char: "🕶️", keywords: ["sunglasses", "サングラス"] },
+      { char: "📷", keywords: ["camera", "カメラ"] },
+      { char: "🎥", keywords: ["video camera"] },
+      { char: "🖨️", keywords: ["printer"] },
+      { char: "⌨️", keywords: ["keyboard"] },
+      { char: "🖱️", keywords: ["mouse"] },
+      { char: "📺", keywords: ["tv"] },
+      { char: "📻", keywords: ["radio"] },
+      { char: "⏰", keywords: ["alarm", "目覚まし"] },
+      { char: "🕰️", keywords: ["clock"] },
+      { char: "🔑", keywords: ["key", "鍵"] },
+      { char: "🔒", keywords: ["lock"] },
+      { char: "🔓", keywords: ["unlock"] },
+      { char: "✂️", keywords: ["scissors", "はさみ"] },
+      { char: "📌", keywords: ["pin", "ピン"] },
+      { char: "📎", keywords: ["paperclip"] },
+      { char: "✏️", keywords: ["pencil", "鉛筆"] },
+      { char: "🖊️", keywords: ["pen", "ペン"] },
+      { char: "📝", keywords: ["memo", "メモ"] },
+      { char: "📖", keywords: ["book", "本"] },
+      { char: "📰", keywords: ["news", "新聞"] },
+      { char: "🧸", keywords: ["teddy", "クマ"] },
+      { char: "🪀", keywords: ["yo-yo"] },
+      { char: "🧩", keywords: ["puzzle", "パズル"] },
+      { char: "♟️", keywords: ["chess"] },
+      { char: "🎰", keywords: ["slot machine"] },
+      { char: "🎳", keywords: ["bowling"] },
+      { char: "🎱", keywords: ["billiards"] },
+      { char: "🃏", keywords: ["joker"] },
+      { char: "🀄", keywords: ["mahjong"] },
+      { char: "🎴", keywords: ["flower cards"] },
+      { char: "🚲", keywords: ["bicycle", "自転車"] },
+      { char: "🏍️", keywords: ["motorbike"] },
+      { char: "🚗", keywords: ["car", "車"] },
+      { char: "🚢", keywords: ["ship", "船"] },
+      { char: "🛸", keywords: ["ufo"] },
+      { char: "🗽", keywords: ["statue of liberty"] },
+      { char: "🗼", keywords: ["tokyo tower"] },
+      { char: "🏰", keywords: ["castle", "城"] },
+      { char: "⛩️", keywords: ["shrine", "神社"] },
+      { char: "🎡", keywords: ["ferris wheel", "観覧車"] },
+      { char: "🎢", keywords: ["roller coaster"] },
+      { char: "🎠", keywords: ["carousel"] },
+      { char: "🧲", keywords: ["magnet", "磁石"] },
+      { char: "⚗️", keywords: ["alembic"] },
+      { char: "🔬", keywords: ["microscope", "顕微鏡"] },
+      { char: "🔭", keywords: ["telescope", "望遠鏡"] },
+      { char: "📡", keywords: ["satellite"] },
     ],
   },
 ];
@@ -186,6 +391,15 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<string>("recent");
   const [query, setQuery] = useState("");
+  // B-55: 肌の色の選択（localStorage に保存。手・腕の絵文字に適用）。
+  const [tone, setTone] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    return localStorage.getItem("xcord.emojiTone") || "";
+  });
+  const changeTone = (next: string) => {
+    setTone(next);
+    try { localStorage.setItem("xcord.emojiTone", next); } catch {}
+  };
   const ref = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -217,8 +431,9 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = (emoji: string) => {
-    onSelect(emoji);
-    recordEmojiUse(emoji);
+    const toned = applySkinTone(emoji, tone);
+    onSelect(toned);
+    recordEmojiUse(toned);
     setOpen(false);
   };
 
@@ -310,6 +525,24 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
             </div>
           )}
 
+          {/* 肌の色（スキントーン） */}
+          <div className="flex items-center gap-1 px-2 py-1.5 border-b border-app overflow-x-auto no-scrollbar">
+            <span className="text-[11px] text-muted shrink-0 mr-1">肌の色</span>
+            {SKIN_TONES.map((t) => (
+              <button
+                key={t.id || "default"}
+                type="button"
+                onClick={() => changeTone(t.id)}
+                title={t.label}
+                aria-label={`肌の色：${t.label}`}
+                aria-pressed={tone === t.id}
+                className={`min-w-[28px] h-7 px-1 rounded-md flex items-center justify-center text-base leading-none transition-colors ${tone === t.id ? "accent-bg" : "hover:bg-tertiary"}`}
+              >
+                {t.sample}
+              </button>
+            ))}
+          </div>
+
           {/* 本体 */}
           <div className="overflow-y-auto p-2 flex-1">
             {searchResults ? (
@@ -320,7 +553,7 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
                     「{query}」に一致する絵文字はありません
                   </div>
                 ) : (
-                  <EmojiGrid emojis={searchResults.uni.map((e) => e.char)} onPick={pick} />
+                  <EmojiGrid emojis={searchResults.uni.map((e) => applySkinTone(e.char, tone))} onPick={pick} />
                 )}
                 {searchResults.custom.length > 0 && (
                   <>
@@ -372,7 +605,7 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
               <>
                 <SectionLabel>{currentCategory.label}</SectionLabel>
                 <EmojiGrid
-                  emojis={currentCategory.emojis.map((e) => e.char)}
+                  emojis={currentCategory.emojis.map((e) => applySkinTone(e.char, tone))}
                   onPick={pick}
                 />
               </>
@@ -464,7 +697,12 @@ function CustomEmojiGrid({
           className="hover:bg-tertiary rounded p-1 transition-colors press-scale"
           title={`${e.name} (${e.server?.name || "不明なサーバー"})`}
         >
-          <img src={e.imageUrl} className="w-9 h-9 object-contain" alt={e.name} />
+          <span className="relative inline-block">
+            <img src={e.imageUrl} className="w-9 h-9 object-contain" alt={e.name} />
+            {e.animated && (
+              <span className="absolute -top-1 -right-1 text-[8px] font-bold bg-black/60 text-white rounded px-0.5">GIF</span>
+            )}
+          </span>
         </button>
       ))}
     </div>

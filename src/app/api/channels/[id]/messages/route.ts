@@ -5,11 +5,25 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable } from "@/lib/notifyPrefs";
-import { canViewChannel } from "@/lib/permissions";
+import { canViewChannel, canSendInChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
+import { hasServerPermission } from "@/lib/permissions";
 import { imageUrlSchema, imageUrlsSchema } from "@/lib/validation";
+import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
+
+const forwardedFromInclude = {
+  forwardedFrom: {
+    select: {
+      id: true,
+      content: true,
+      channelId: true,
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      channel: { select: { id: true, name: true } },
+    },
+  },
+} as const;
 
 const replyInclude = {
   replyTo: {
@@ -28,6 +42,7 @@ async function ensureMember(channelId: string, userId: string) {
     select: {
       serverId: true,
       isPrivate: true,
+      archivedAt: true,
       allowedRoles: true,
       allowedMembers: true,
       server: { select: { ownerId: true } },
@@ -44,7 +59,7 @@ async function ensureMember(channelId: string, userId: string) {
   const roles = member.roles.map((r) => r.role);
   const canView = canViewChannel(channel, { isOwner, roles, serverMemberId: member.id });
 
-  return { ok: canView, serverId: channel.serverId, member };
+  return { ok: canView, serverId: channel.serverId, member, archivedAt: channel.archivedAt, isOwner, allowedRoles: channel.allowedRoles, allowedMembers: channel.allowedMembers };
 }
 
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -76,12 +91,42 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       orderBy: { createdAt: "desc" },
       take: 50,
       include: {
-        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
         reactions: { select: { userId: true, emoji: true } },
         ...replyInclude,
+        ...forwardedFromInclude,
       },
     });
     return NextResponse.json(messages);
+  }
+
+  // B-36: around — 指定メッセージを含む前後 25 件（対象＋前 24 件）。
+  // ?message= ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため。
+  const aroundParam = searchParams.get("around");
+  if (aroundParam) {
+    const target = await prisma.channelMessage.findUnique({
+      where: { id: aroundParam },
+      select: { id: true, channelId: true, createdAt: true },
+    });
+    if (!target || target.channelId !== params.id) return NextResponse.json([]);
+    const around = await prisma.channelMessage.findMany({
+      where: {
+        channelId: params.id,
+        OR: [
+          { createdAt: { lt: target.createdAt } },
+          { createdAt: target.createdAt, id: { lte: target.id } },
+        ],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 25,
+      include: {
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+        reactions: { select: { userId: true, emoji: true } },
+        ...replyInclude,
+        ...forwardedFromInclude,
+      },
+    });
+    return NextResponse.json(around.reverse());
   }
 
   const messages = await prisma.channelMessage.findMany({
@@ -96,9 +141,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
     include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
       reactions: { select: { userId: true, emoji: true } },
       ...replyInclude,
+      ...forwardedFromInclude,
     },
   });
   return NextResponse.json(messages.reverse());
@@ -110,12 +156,48 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const access = await ensureMember(params.id, session.user.id);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+  // B-49: アーカイブ済みスレッドには投稿できない（読むだけ）。
+  if (access.archivedAt) {
+    return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
+  }
+  // B-52: チャンネルごとの送信上書き（拒否されると投稿できない）。
+  if (!canSendInChannel(
+    { allowedRoles: access.allowedRoles, allowedMembers: access.allowedMembers },
+    { isOwner: access.isOwner, roles: (access.member?.roles || []).map((r: any) => r.role), serverMemberId: access.member?.id }
+  )) {
+    return NextResponse.json({ error: "このチャンネルではメッセージを送信できません" }, { status: 403 });
+  }
   if (access.member?.timeoutUntil && new Date(access.member.timeoutUntil) > new Date()) {
     return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
   }
 
+  // 安全設定: 認証レベル (B-14)。オーナーとサイト管理者は免除。
+  const [safetyServer, account] = await Promise.all([
+    prisma.server.findUnique({ where: { id: access.serverId }, select: { verificationLevel: true, blockedWords: true, ownerId: true } }),
+    prisma.user.findUnique({ where: { id: session.user.id }, select: { createdAt: true, isAdmin: true } }),
+  ]);
+  if (safetyServer && account && safetyServer.ownerId !== session.user.id && !account.isAdmin && access.member?.joinedAt) {
+    const check = checkVerificationLevel(safetyServer.verificationLevel, account.createdAt, access.member.joinedAt);
+    if (!check.ok) return NextResponse.json({ error: check.reason }, { status: 403 });
+  }
+
   if (isRateLimited(`channel-msg:${session.user.id}`, 8, 10_000)) {
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
+  }
+
+  // スローモード：このチャンネルで設定された間隔より早く連投できない
+  // （サーバーオーナー・メッセージ管理権限は対象外）。
+  const ch = await prisma.channel.findUnique({ where: { id: params.id }, select: { slowmodeSeconds: true, server: { select: { ownerId: true } } } });
+  if (ch && ch.slowmodeSeconds > 0) {
+    const roles = (access.member?.roles || []).map((r: any) => r.role);
+    const bypass = ch.server.ownerId === session.user.id || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
+    if (!bypass) {
+      const last = await prisma.channelMessage.findFirst({ where: { channelId: params.id, userId: session.user.id }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+      if (last) {
+        const remain = Math.ceil(ch.slowmodeSeconds - (Date.now() - new Date(last.createdAt).getTime()) / 1000);
+        if (remain > 0) return NextResponse.json({ error: `スローモード中です。あと${remain}秒待ってください` }, { status: 429 });
+      }
+    }
   }
 
   const body = await req.json();
@@ -134,6 +216,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
   if (!content.trim() && images.length === 0 && !singleImageUrl) return NextResponse.json({ error: "内容が空" }, { status: 400 });
 
+  // 安全設定: ブロックワード (B-14)。オーナーとメッセージ管理権限者は免除。
+  if (safetyServer?.blockedWords?.length && content.trim()) {
+    const roles = (access.member?.roles || []).map((r: any) => r.role);
+    const bypass = safetyServer.ownerId === session.user.id || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
+    if (!bypass && findBlockedWord(content, safetyServer.blockedWords)) {
+      return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
+    }
+  }
+
   let safeReplyToId: string | null = null;
   if (replyToId) {
     const replyTarget = await prisma.channelMessage.findFirst({ where: { id: replyToId, channelId: params.id } });
@@ -151,7 +242,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       replyToId: safeReplyToId,
     },
     include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
       channel: { select: { name: true, server: { select: { id: true, name: true } } } },
       ...replyInclude,
     },
@@ -173,6 +264,28 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (mentionedRaw.length > 0) {
     const users = await prisma.user.findMany({ where: { username: { in: mentionedRaw } }, select: { id: true } });
     for (const u of users) candidateIds.add(u.id);
+  }
+  // B-50: @ロール名のメンション（mentionable なロールのみ）。@everyone は
+  // 下の usesEveryone 経路で扱うためここでは除外する。
+  {
+    const tokens = Array.from(content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((m) => m[1].toLowerCase());
+    const uniqueTokens = Array.from(new Set(tokens)).filter((t) => t !== "everyone" && t !== "here");
+    if (uniqueTokens.length > 0) {
+      const mentionableRoles = await prisma.role.findMany({
+        where: { serverId: access.serverId, mentionable: true, isEveryone: false },
+        select: { id: true, name: true },
+      });
+      const matchedRoleIds = mentionableRoles
+        .filter((r) => uniqueTokens.includes(r.name.toLowerCase()))
+        .map((r) => r.id);
+      if (matchedRoleIds.length > 0) {
+        const roleMembers = await prisma.serverMemberRole.findMany({
+          where: { roleId: { in: matchedRoleIds } },
+          include: { member: { select: { userId: true } } },
+        });
+        for (const rm of roleMembers) candidateIds.add(rm.member.userId);
+      }
+    }
   }
   // 返信された相手にも通知する(Discordと同じ)
   if (msg.replyTo?.user?.id) candidateIds.add(msg.replyTo.user.id);

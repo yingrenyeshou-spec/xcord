@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "Channel" ADD COLUMN "topic" TEXT,
+ADD COLUMN "slowmodeSeconds" INTEGER NOT NULL DEFAULT 0,
+ADD COLUMN "isNsfw" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN "isAnnouncement" BOOLEAN NOT NULL DEFAULT false;

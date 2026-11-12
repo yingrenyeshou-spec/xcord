@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming } from "lucide-react";
+import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
 import Link from "next/link";
@@ -31,6 +31,32 @@ export default function DMChatPage() {
   const { data: messages, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher);
   const { data: conversations } = useSWR("/api/dm", fetcher);
   const { data: targetUser } = useSWR(otherId ? `/api/users/id/${otherId}` : null, fetcher);
+  const { data: dmRequest, mutate: mutateDmRequest } = useSWR(otherId ? `/api/dm/${otherId}/request` : null, fetcher);
+  // 通知レベル (B-26)。グループ DM のベルと同じ考え方。
+  const { data: notif, mutate: mutateNotif } = useSWR(otherId ? `/api/dm/${otherId}/notifications` : null, fetcher);
+  const notifyLevel = notif?.level ?? "all";
+  const [showNotifMenu, setShowNotifMenu] = useState(false);
+  const NOTIFY_OPTIONS: { value: "all" | "none"; label: string }[] = [
+    { value: "all", label: "すべて通知" },
+    { value: "none", label: "通知しない" },
+  ];
+  const setNotifyLevel = async (level: "all" | "none") => {
+    mutateNotif({ level }, { revalidate: false });
+    setShowNotifMenu(false);
+    await fetch(`/api/dm/${otherId}/notifications`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }),
+    });
+  };
+  const isIncomingPending = dmRequest?.status === "pending" && dmRequest?.direction === "incoming";
+  const isOutgoingPending = dmRequest?.status === "pending" && dmRequest?.direction === "outgoing";
+  const respondRequest = async (action: "accept" | "decline") => {
+    const res = await fetch("/api/dm/requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fromUserId: otherId, action }),
+    });
+    if (res.ok) mutateDmRequest();
+  };
   const { data: meData } = useSWR(session?.user ? "/api/me" : null, fetcher);
   const { data: callLogs, mutate: mutateCallLogs } = useSWR(otherId ? `/api/dm/${otherId}/call` : null, fetcher, { refreshInterval: 60000 });
   const partner = conversations?.find((c: any) => c.partner.id === otherId)?.partner;
@@ -184,6 +210,13 @@ export default function DMChatPage() {
   const startEdit = (m: any) => {
     setEditingId(m.id);
     setEditText(m.content);
+  };
+
+  // ↑キーで直前の自分のメッセージを編集する（チャンネルと同じ）。
+  const editLastOwnMessage = () => {
+    if (text.trim() || images.length > 0) return;
+    const mine = [...(messages || [])].reverse().find((m: any) => m.senderId === meId);
+    if (mine) startEdit(mine);
   };
 
   const saveEdit = async () => {
@@ -351,8 +384,43 @@ export default function DMChatPage() {
         <div className="flex items-center gap-1">
           <button onClick={() => call(false)} className="discord-chat-header-btn" title="音声通話"><Phone size={18} /></button>
           <button onClick={() => call(true)} className="discord-chat-header-btn" title="ビデオ通話"><Video size={18} /></button>
+          <div className="relative">
+            <button onClick={() => setShowNotifMenu((v) => !v)} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""}`} title="通知設定">
+              {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
+            </button>
+            {showNotifMenu && (
+              <div className="absolute right-0 top-full mt-2 w-44 rounded-xl border border-app bg-secondary shadow-2xl z-50 py-1">
+                {NOTIFY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => void setNotifyLevel(opt.value)}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                  >
+                    <span>{opt.label}</span>
+                    {notifyLevel === opt.value && <Check size={14} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </header>
+
+      {isIncomingPending && (
+        <div className="px-4 py-3 border-b border-app bg-tertiary/40 flex items-center gap-3 flex-wrap">
+          <div className="flex-1 min-w-0 text-sm">
+            <span className="font-bold">{partnerUser?.displayName || "このユーザー"}</span> からのメッセージ申請です。承認すると返信できます。
+          </div>
+          <button className="btn text-sm" onClick={() => respondRequest("accept")}>承認する</button>
+          <button className="btn-ghost border border-app text-sm text-red-400" onClick={() => respondRequest("decline")}>削除する</button>
+        </div>
+      )}
+      {isOutgoingPending && (
+        <div className="px-4 py-2 border-b border-app text-sm text-muted">
+          承認待ちです。{partnerUser?.displayName || "相手"} が承認するまでメッセージは表示されません。
+        </div>
+      )}
 
       <div ref={messagesViewportRef} className="flex-1 overflow-y-auto discord-chat-scroll">
         {!timeline.length ? (
@@ -480,16 +548,13 @@ export default function DMChatPage() {
                             {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />}
                             {m.content && (
                               <div className="discord-message-text">
-                                <MentionText content={m.content} />
+                                <MentionText content={m.content} edited={!!m.editedAt} />
                               </div>
                             )}
                             <AttachmentGrid urls={m.images} maxSize={220} />
-                            {(!startsBlock || m.editedAt) && (
+                            {!startsBlock && (
                               <div className="discord-message-foot">
-                                {!startsBlock && (
-                                  <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>
-                                )}
-                                {m.editedAt ? <span>編集済み</span> : null}
+                                <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>
                               </div>
                             )}
                             <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
@@ -513,6 +578,10 @@ export default function DMChatPage() {
       </div>
 
       <div className="chat-composer discord-chat-composer mobile-composer-shell">
+        {isIncomingPending ? (
+          <div className="text-sm text-muted px-2 py-3">承認するとメッセージを送信できます。</div>
+        ) : (
+          <>
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
@@ -535,9 +604,12 @@ export default function DMChatPage() {
             }}
             onSubmit={send}
             mobileEnterCreatesNewLine
+            onArrowUp={editLastOwnMessage}
           />
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -89,6 +89,25 @@ export default function GamePanel({
   const gameRef = useRef<any | null>(null);
   gameRef.current = game;
 
+  // 親から渡される gameId が変わったら（開いている最中に別の招待カードを
+  // 開いた等）、そのゲームに切り替える。パネル内で作成したゲームの ID は
+  // prop ではないため、lastPropGameIdRef で prop の変化だけを拾う。
+  const lastPropGameIdRef = useRef<string | null>(initialGameId);
+  useEffect(() => {
+    if (initialGameId === lastPropGameIdRef.current) return;
+    lastPropGameIdRef.current = initialGameId;
+    setGameId(initialGameId);
+    setGame(null);
+    setAssignment(null);
+    setReveal(null);
+    setRevealOpen(false);
+    setLocalReveal(false);
+    setSpectating(false);
+    setExistingGameId(null);
+    setError(null);
+    setNotice(null);
+  }, [initialGameId]);
+
   const fetchState = useCallback(async (id: string, quiet = false) => {
     try {
       const res = await fetch(`/api/games/${id}`);

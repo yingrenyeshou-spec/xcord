@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
@@ -44,7 +45,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     }
   }
 
+  const targetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });
   await prisma.serverMember.delete({ where: { id: params.memberId } });
+  if (!isSelf) await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.kick", targetType: "user", targetId: target.userId, targetName: targetUser ? `@${targetUser.username}` : null });
   pushServerEvent(params.id, "server:member-update", { action: isSelf ? "left" : "removed", memberId: params.memberId, userId: target.userId });
   // 本人のサーバー一覧(サーバーレール)を更新し、そのサーバーを開いていれば画面から退出させる
   pushUserEvent(target.userId, "server:list-changed", { action: "removed", serverId: params.id });

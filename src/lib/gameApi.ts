@@ -146,6 +146,19 @@ export function pushGameState(game: LoadedGame) {
   }
 }
 
+/** REST 経由の離脱後にゲームを進める (D-7)。server.js が global._maybeAdvanceGame を
+ * 公開している（game:leave と同じ maybeAdvanceGame）。未公開なら何もしない。
+ * 進行した場合は server.js 側が state / 課題 / タイマーを更新する。 */
+export async function maybeAdvanceGame(gameId: string) {
+  const fn = (globalThis as any)._maybeAdvanceGame;
+  if (typeof fn !== "function") return;
+  try {
+    await fn(gameId);
+  } catch (err) {
+    console.error("[game] maybeAdvanceGame failed", err);
+  }
+}
+
 export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
   const isPlayer = game.players?.some((p: any) => p.userId === viewerId && !p.leftAt);
   const wasPlayer = game.players?.some((p: any) => p.userId === viewerId);

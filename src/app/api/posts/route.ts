@@ -18,6 +18,7 @@ import { postCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { maybeGenerateAiPostReply } from "@/lib/aiPostReply";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { getAttachmentKind } from "@/lib/attachments";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { rankRecommendedPosts, recommendReasonFor, RECOMMEND_CANDIDATE_DAYS, RECOMMEND_PAGE_SIZE } from "@/lib/recommendedFeed";
@@ -195,22 +196,70 @@ export async function GET(req: Request) {
   const shape = (p: any) => shapePost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds);
 
   if (scope === "search") {
-    const q = (searchParams.get("q") || "").trim();
-    if (!q) return NextResponse.json([]);
+    const raw = (searchParams.get("q") || "").trim();
+    if (!raw) return NextResponse.json([]);
     const excludeIds = Array.from(await getExcludeIds());
+    // 高度な検索の演算子: from:ユーザー名 / has:image|video|link|poll / since:YYYY-MM-DD /
+    // until:YYYY-MM-DD / #ハッシュタグ。残りは本文の部分一致。
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    const text: string[] = [];
+    let from: string | null = null;
+    let has: string | null = null;
+    let since: Date | null = null;
+    let until: Date | null = null;
+    const tags: string[] = [];
+    for (const t of tokens) {
+      const fm = t.match(/^from:(.+)$/i);
+      if (fm) { from = fm[1]; continue; }
+      const hm = t.match(/^has:(image|video|link|poll)$/i);
+      if (hm) { has = hm[1].toLowerCase(); continue; }
+      const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
+      if (sm) { const d = new Date(`${sm[1]}T00:00:00.000Z`); if (!Number.isNaN(d.getTime())) since = d; continue; }
+      const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
+      if (um) { const d = new Date(`${um[1]}T23:59:59.999Z`); if (!Number.isNaN(d.getTime())) until = d; continue; }
+      if (t.startsWith("#") && t.length > 1) { tags.push(t.slice(1)); continue; }
+      text.push(t);
+    }
+    const textQuery = text.join(" ") || null;
+    // visibleRootFilter は非管理者向けに AND を含むため、タグ条件と合成する。
+    const rootAnd: any[] = Array.isArray((visibleRootFilter as any).AND) ? [...(visibleRootFilter as any).AND] : [];
+    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ content: { contains: `#${tag}`, mode: "insensitive" } }))];
     const found = await prisma.post.findMany({
       where: {
-        content: { contains: q, mode: "insensitive" },
-        ...visibleRootFilter,
+        ...(and.length ? { AND: and } : {}),
         ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
+        ...(textQuery ? { content: { contains: textQuery, mode: "insensitive" } } : {}),
+        ...(from
+          ? {
+              author: {
+                OR: [
+                  { username: { contains: from, mode: "insensitive" } },
+                  { displayName: { contains: from, mode: "insensitive" } },
+                ],
+              },
+            }
+          : {}),
+        ...(since || until ? { createdAt: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } } : {}),
+        ...(has === "poll" ? { poll: { isNot: null } } : {}),
       },
       orderBy: { createdAt: "desc" },
-      take: 50,
+      take: 200,
       include: includeWithMe,
     });
-    await applyReactionSummaries(found, meId);
-    await loadBookmarksFor(found);
-    return NextResponse.json(found.map(shape));
+    // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で後処理する。
+    const URL_RE = /https?:\/\/\S+/;
+    const filtered = found.filter((p) => {
+      if (!has || has === "poll") return true;
+      const urls = [...(p.images || []), ...(p.imageUrl ? [p.imageUrl] : [])];
+      if (has === "image") return urls.some((u) => getAttachmentKind(u) === "image");
+      if (has === "video") return urls.some((u) => getAttachmentKind(u) === "video");
+      if (has === "link") return URL_RE.test(p.content);
+      return true;
+    });
+    const page = filtered.slice(0, 50);
+    await applyReactionSummaries(page, meId);
+    await loadBookmarksFor(page);
+    return NextResponse.json(page.map(shape));
   }
 
   if (scope === "hashtag") {
@@ -672,6 +721,18 @@ export async function POST(req: Request) {
     if (!accountAllowed || !visibilityAllowed) {
       return NextResponse.json({ error: "この投稿に返信する権限がありません" }, { status: 403 });
     }
+
+    // 返信制限：親投稿の replyPolicy に従う（投稿者本人は常に可）。
+    if (parent.authorId !== session.user.id) {
+      const policy = (parent as any).replyPolicy || "everyone";
+      if (policy === "following") {
+        const authorFollowsMe = await prisma.follow.findUnique({ where: { followerId_followingId: { followerId: parent.authorId, followingId: session.user.id } } });
+        if (!authorFollowsMe) return NextResponse.json({ error: "この投稿への返信は、投稿者がフォローしているアカウントのみ可能です" }, { status: 403 });
+      } else if (policy === "mentioned") {
+        const mentioned = await prisma.postMention.findUnique({ where: { postId_userId: { postId: parent.id, userId: session.user.id } } });
+        if (!mentioned) return NextResponse.json({ error: "この投稿への返信は、メンションされたアカウントのみ可能です" }, { status: 403 });
+      }
+    }
   }
 
   if (quotePostId) {
@@ -720,6 +781,7 @@ export async function POST(req: Request) {
       quoteMode: quotePostId ? quoteMode : "none",
       isAnnouncement,
       visibility,
+      replyPolicy: ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone",
       ...(pollCreate ? { poll: { create: pollCreate } } : {}),
     },
     include: {
@@ -845,6 +907,13 @@ export async function POST(req: Request) {
       where: { username: { in: mentionedUsernames }, id: { not: session.user.id } },
       select: { id: true },
     });
+    // PostMention 行を作る（返信制限「メンションされたアカウントのみ」の判定に使う）。
+    if (mentionedUsers.length > 0) {
+      await prisma.postMention.createMany({
+        data: mentionedUsers.map((u) => ({ postId: post.id, userId: u.id })),
+        skipDuplicates: true,
+      });
+    }
     const targets = await filterNotifiable(mentionedUsers.map((u) => u.id), "mention");
     if (targets.length > 0) {
       await prisma.notification.createMany({

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 
@@ -20,7 +21,7 @@ async function ensureCanManageRole(serverId: string, roleId: string, userId: str
   }
 
   if (server.ownerId === userId) {
-    return { ok: true as const, isOwner: true as const, myRoles: [] as any[] };
+    return { ok: true as const, isOwner: true as const, myRoles: [] as any[], role: targetRole };
   }
 
   const member = await prisma.serverMember.findUnique({
@@ -34,7 +35,7 @@ async function ensureCanManageRole(serverId: string, roleId: string, userId: str
   if (targetRole.position >= topRolePosition(myRoles)) {
     return { ok: false as const, status: 403, error: "自分より上位、または同じ順位のロールは編集できません" };
   }
-  return { ok: true as const, isOwner: false as const, myRoles };
+  return { ok: true as const, isOwner: false as const, myRoles, role: targetRole };
 }
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string; roleId: string }> }) {
@@ -49,6 +50,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (typeof body.name === "string") {
     const name = body.name.slice(0, 30).trim();
     if (!name) return NextResponse.json({ error: "ロール名は必須です" }, { status: 400 });
+    // @everyone ロールは名前を変えられない。
+    if (check.role.isEveryone && name !== "@everyone") {
+      return NextResponse.json({ error: "@everyone の名前は変えられません" }, { status: 400 });
+    }
     data.name = name;
   }
   if (body.color === null || (typeof body.color === "string" && /^#[0-9a-fA-F]{6}$/.test(body.color))) {
@@ -59,6 +64,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   if (typeof body.gradientEnabled === "boolean") {
     data.gradientEnabled = body.gradientEnabled;
+  }
+  if (typeof body.hoist === "boolean") {
+    data.hoist = body.hoist;
+  }
+  if (typeof body.mentionable === "boolean") {
+    data.mentionable = body.mentionable;
   }
   if (body.icon === null) {
     data.icon = null;
@@ -82,6 +93,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   const role = await prisma.role.update({ where: { id: params.roleId }, data });
   pushServerEvent(params.id, "server:role-update", { action: "updated", role });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "role.update", targetType: "role", targetId: role.id, targetName: role.name });
   return NextResponse.json(role);
 }
 
@@ -92,7 +104,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const check = await ensureCanManageRole(params.id, params.roleId, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
+  const deletedRole = await prisma.role.findUnique({ where: { id: params.roleId }, select: { name: true, isEveryone: true } });
+  if (deletedRole?.isEveryone) {
+    return NextResponse.json({ error: "@everyone は削除できません" }, { status: 400 });
+  }
   await prisma.role.delete({ where: { id: params.roleId } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "role.delete", targetType: "role", targetId: params.roleId, targetName: deletedRole?.name || null });
   pushServerEvent(params.id, "server:role-update", { action: "deleted", roleId: params.roleId });
   return NextResponse.json({ ok: true });
 }

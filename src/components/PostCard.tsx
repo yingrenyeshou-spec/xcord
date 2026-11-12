@@ -2,10 +2,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil, VolumeX, Ban } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { formatClockTime, formatCount } from "@/lib/utils";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
+import ReportModal from "@/components/ReportModal";
+import EditHistoryModal from "@/components/EditHistoryModal";
+import PostAnalyticsModal from "@/components/PostAnalyticsModal";
 import { getSocket } from "@/lib/socket";
 import MentionText from "./MentionText";
 import { toReactionItems, ReactionItem } from "./ReactionBar";
@@ -70,6 +73,9 @@ export default function PostCard({
   const [showShareMenu, setShowShareMenu] = useState(false);
   const [showSendModal, setShowSendModal] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showReport, setShowReport] = useState(false);
+  const [showEditHistory, setShowEditHistory] = useState(false);
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const [repostMenuPlacement, setRepostMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "left" });
   const [shareMenuPlacement, setShareMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "right" });
   const [moreMenuPlacement, setMoreMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "right" });
@@ -92,6 +98,10 @@ export default function PostCard({
   };
 
   const isMine = meId === post.author.id;
+  // 返信制限：メンション限定で自分がメンションされていない場合は返信ボタンを出さない。
+  // 「フォロー中のアカウント」はクライアント側で判定できないため、サーバー側で弾く。
+  const myUsername = (session?.user as any)?.username || "";
+  const replyBlocked = !isMine && post.replyPolicy === "mentioned" && myUsername !== "" && !(post.content || "").toLowerCase().includes(`@${myUsername.toLowerCase()}`);
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
@@ -436,9 +446,9 @@ export default function PostCard({
               <span className="text-muted">@{normalizeHandle(post.author.username)}</span>
               <span className="text-muted">·</span>
               <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel ?? <LiveTimeAgo date={post.createdAt} />}</span>
-              {/* P1-9: 編集済み表示。履歴は持たないため時刻ではなく「編集済み」のみ。 */}
+              {/* B-46: 編集済み表示。タップすると編集履歴モーダルを開く。 */}
               {displayEditedAt && (
-                <span className="text-muted text-xs" title={formatClockTime(displayEditedAt, true)}>· 編集済み</span>
+                <button type="button" className="text-muted text-xs hover:underline" title={formatClockTime(displayEditedAt, true)} onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowEditHistory(true); }}>· 編集済み</button>
               )}
               {vMeta && displayVisibility !== "public" && (
                 <span
@@ -474,6 +484,10 @@ export default function PostCard({
                       {/* P1-9: 投稿の編集 (本文・画像・公開範囲) */}
                       <button onClick={(e) => { e.stopPropagation(); startEdit(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                         <Pencil size={15} /> 編集
+                      </button>
+                      {/* B-47: 投稿の分析（投稿者だけ） */}
+                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); setShowAnalytics(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <BarChart3 size={15} /> 投稿の分析を見る
                       </button>
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); del(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
                         <Trash2 size={15} /> 削除
@@ -515,11 +529,17 @@ export default function PostCard({
                       <button onClick={(e) => { e.stopPropagation(); toggleBlockAuthor(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
                         <Ban size={15} /> {menuRelation?.isBlocked ? "ブロックを解除" : `@${post.author?.username} をブロック`}
                       </button>
+                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); setShowReport(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <Flag size={15} /> 投稿を通報する
+                      </button>
                     </div>
                   )}
                 </div>
               )}
             </div>
+            {showReport && <ReportModal targetType="post" targetId={post.id} targetLabel={`@${post.author?.username} の投稿`} onClose={() => setShowReport(false)} />}
+            {showEditHistory && <EditHistoryModal postId={post.id} currentContent={post.content} currentImages={post.images} onClose={() => setShowEditHistory(false)} />}
+            {showAnalytics && <PostAnalyticsModal postId={post.id} onClose={() => setShowAnalytics(false)} />}
             <div className="mt-1">
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
@@ -649,13 +669,19 @@ export default function PostCard({
                 </div>
               </div>
             )}
+            {post.replyPolicy && post.replyPolicy !== "everyone" && (
+              <div className="mt-2 text-xs text-muted inline-flex items-center gap-1">
+                <Lock size={12} />
+                {post.replyPolicy === "following" ? "返信：フォロー中のアカウントのみ" : "返信：メンションされたアカウントのみ"}
+              </div>
+            )}
             <div className="post-actions mt-3 text-muted text-sm" data-no-thread-link onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-              {linkToThread ? (
+              {linkToThread && !replyBlocked ? (
                 <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
                   <MessageCircle size={18} /> <span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>
                 </Link>
               ) : (
-                <span className="icon-action">
+                <span className="icon-action" title={replyBlocked ? "メンションされたアカウントのみ返信できます" : undefined}>
                   <MessageCircle size={18} /> <span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>
                 </span>
               )}

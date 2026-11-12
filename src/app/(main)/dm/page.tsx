@@ -13,6 +13,19 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function DMListPage() {
   const { data, mutate } = useSWR("/api/dm", fetcher, { refreshInterval: 10000 });
   const { data: groups, mutate: mutateGroups } = useSWR("/api/groups", fetcher, { refreshInterval: 10000 });
+  const { data: requestsData, mutate: mutateRequests } = useSWR("/api/dm/requests", fetcher, { refreshInterval: 10000 });
+  const requests: any[] = requestsData?.requests || [];
+  const respondRequest = async (fromUserId: string, action: "accept" | "decline") => {
+    const res = await fetch("/api/dm/requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fromUserId, action }),
+    });
+    if (res.ok) {
+      mutateRequests();
+      mutate();
+    }
+  };
   const [q, setQ] = useState("");
   const { data: users } = useSWR(q ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
   const [showNewGroup, setShowNewGroup] = useState(false);
@@ -112,6 +125,28 @@ export default function DMListPage() {
             </div>
           </Link>
         </div>
+
+        {requests.length > 0 && (
+          <section className="discord-dm-section">
+            <div className="px-3 py-1.5 text-xs font-bold text-muted uppercase">メッセージ申請 ({requests.length})</div>
+            {requests.map((r: any) => (
+              <div key={r.fromUser.id} className="discord-dm-item">
+                <Avatar src={r.fromUser.avatarUrl} name={r.fromUser.displayName} size={40} className="shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <Link href={`/dm/${r.fromUser.id}`} className="font-semibold truncate hover:underline">{r.fromUser.displayName}</Link>
+                    <span className="text-[11px] text-muted shrink-0">@{r.fromUser.username}</span>
+                  </div>
+                  <div className="text-sm truncate text-muted">{r.preview || "メッセージ申請"}</div>
+                </div>
+                <div className="flex gap-1 shrink-0">
+                  <button className="btn text-xs" onClick={() => respondRequest(r.fromUser.id, "accept")}>承認する</button>
+                  <button className="btn-ghost border border-app text-xs text-red-400" onClick={() => respondRequest(r.fromUser.id, "decline")}>削除する</button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
 
         <section className="discord-dm-section">
           {items.length ? (

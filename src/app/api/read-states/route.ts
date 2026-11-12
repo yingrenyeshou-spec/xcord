@@ -22,7 +22,7 @@ export async function GET() {
 
   const [serverStates, channelStates, mentionStates, replyStates, memberships] = await Promise.all([
     prisma.serverReadState.findMany({ where: { userId: me }, select: { serverId: true, lastReadAt: true } }),
-    prisma.channelReadState.findMany({ where: { userId: me }, select: { channelId: true, lastReadAt: true } }),
+    prisma.channelReadState.findMany({ where: { userId: me }, select: { channelId: true, lastReadAt: true, muted: true, notifyLevel: true } }),
     prisma.mentionReadState.findMany({ where: { userId: me }, select: { channelId: true, serverId: true, count: true, read: true, lastSeenAt: true } }),
     prisma.postReplyNotifState.findMany({
       where: { userId: me, read: false },
@@ -35,6 +35,8 @@ export async function GET() {
         id: true,
         serverId: true,
         joinedAt: true,
+        muted: true,
+        notifyLevel: true,
         server: { select: { ownerId: true } },
         roles: { select: { role: { select: { id: true, permissions: true } } } },
       },
@@ -88,16 +90,26 @@ export async function GET() {
     })
   );
 
+  // ミュート/通知レベル：チャンネル設定が優先、無ければサーバー設定。
+  // ミュート中・「通知しない」のチャンネルは未読数もメンションも出さない。
+  // サーバーをミュートしてもメンションの赤バッジは残す（Discord と同じ）。
+  const channelMute = new Map(channelStates.map((c: any) => [c.channelId, { muted: c.muted, level: c.notifyLevel as string | null }]));
+  const serverMute = new Map(memberships.map((m: any) => [m.serverId, { muted: m.muted, level: m.notifyLevel as string }]));
+  const effectiveLevel = (channelId: string, serverId: string) => channelMute.get(channelId)?.level ?? serverMute.get(serverId)?.level ?? "all";
+  const isChannelSilenced = (channelId: string, serverId: string) => channelMute.get(channelId)?.muted || serverMute.get(serverId)?.muted || effectiveLevel(channelId, serverId) === "none";
+  const isChannelMentionHidden = (channelId: string, serverId: string) => channelMute.get(channelId)?.muted || effectiveLevel(channelId, serverId) === "none";
+
   const unreadPerServer = new Map<string, number>(serverIds.map((id) => [id, 0]));
   const unreadPerChannel = new Map<string, number>();
   for (const ch of viewable) {
-    const count = unreadByChannel.get(ch.id) ?? 0;
+    // ミュート中は未読を数えない。「メンションのみ」はメンションだけが残る。
+    const count = isChannelSilenced(ch.id, ch.serverId) || effectiveLevel(ch.id, ch.serverId) === "mentions" ? 0 : (unreadByChannel.get(ch.id) ?? 0);
     unreadPerChannel.set(ch.id, count);
     unreadPerServer.set(ch.serverId, (unreadPerServer.get(ch.serverId) ?? 0) + count);
   }
 
   // サーバーごとの未読メンション件数(閲覧できるチャンネル宛のみ)
-  const visibleMentions = mentionStates.filter((m) => !m.read && viewableIds.has(m.channelId));
+  const visibleMentions = mentionStates.filter((m) => !m.read && viewableIds.has(m.channelId) && !isChannelMentionHidden(m.channelId, m.serverId));
   const mentionByServer = new Map<string, number>();
   for (const m of visibleMentions) {
     mentionByServer.set(m.serverId, (mentionByServer.get(m.serverId) ?? 0) + m.count);
@@ -112,6 +124,11 @@ export async function GET() {
     channels: Array.from(unreadPerChannel.entries()).map(([channelId, count]) => ({ channelId, count })),
     mentions: mentionStates.filter((m) => viewableIds.has(m.channelId)),
     replyStates,
+    // ミュート状態（レールのアイコン表示と通知メニューの初期値に使う）。
+    mutes: {
+      servers: Array.from(serverMute.entries()).map(([serverId, v]) => ({ serverId, muted: v.muted, notifyLevel: v.level })),
+      channels: Array.from(channelMute.entries()).map(([channelId, v]) => ({ channelId, muted: v.muted, notifyLevel: v.level })),
+    },
   });
 }
 

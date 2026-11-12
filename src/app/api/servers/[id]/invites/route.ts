@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { generateAvailableServerInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
 
@@ -76,5 +77,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     data: { serverId: params.id, code, createdById: session.user.id, expiresAt, maxUses },
     select: inviteSelect,
   });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "invite.create", targetType: "invite", targetId: invite.id, targetName: code });
   return NextResponse.json(invite);
 }

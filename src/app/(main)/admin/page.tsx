@@ -2,7 +2,7 @@
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import { useState } from "react";
-import { Megaphone, Search, Sparkles, Trash2 } from "lucide-react";
+import { Megaphone, Search, Sparkles, Trash2, Flag, BadgeCheck } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import AiUsagePanel from "@/components/admin/AiUsagePanel";
@@ -20,6 +20,35 @@ export default function AdminPage() {
   const [broadcastText, setBroadcastText] = useState("");
   const [broadcasting, setBroadcasting] = useState(false);
   const { data: updateNotes, mutate: mutateUpdateNotes } = useSWR("/api/admin/update-notes", fetcher);
+  const { data: reportsData, mutate: mutateReports } = useSWR("/api/admin/reports", fetcher);
+  const openReports: any[] = reportsData?.reports || [];
+  const { data: verificationRequests, mutate: mutateVerification } = useSWR("/api/admin/verification-requests", fetcher);
+  const pendingVerification: any[] = (verificationRequests || []).filter((r: any) => r.status === "pending");
+  const reviewedVerification: any[] = (verificationRequests || []).filter((r: any) => r.status !== "pending");
+  const reviewVerification = async (id: string, action: "approve" | "reject") => {
+    const res = await fetch(`/api/admin/verification-requests/${id}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setMsg(action === "approve" ? "認証バッジを付与しました。" : "申請を却下しました。");
+      mutateVerification();
+    } else setMsg(data.error || "審査に失敗しました");
+  };
+  const resolveReport = async (id: string, action: "dismiss" | "remove") => {
+    const res = await fetch(`/api/admin/reports/${id}/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setMsg(action === "remove" ? "通報対象を削除しました。" : "通報を対応済みにしました。");
+      mutateReports();
+    } else setMsg(data.error || "対応に失敗しました");
+  };
   const [updateNoteText, setUpdateNoteText] = useState("");
   const [publishingNow, setPublishingNow] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
@@ -121,6 +150,68 @@ export default function AdminPage() {
       {msg && <div className="p-2 rounded bg-yellow-500/20 text-yellow-300 text-sm">{msg}</div>}
 
       <AiUsagePanel />
+
+      <section className="card space-y-3">
+        <div className="flex items-center gap-2 font-bold"><Flag size={18} className="text-red-400" /> 通報 ({openReports.length}件)</div>
+        {openReports.length === 0 ? (
+          <div className="text-sm text-muted">対応中の通報はありません。</div>
+        ) : (
+          openReports.map((r: any) => (
+            <div key={r.id} className="border border-app rounded-lg p-3 space-y-1">
+              <div className="flex items-center gap-2 text-sm flex-wrap">
+                <span className="font-medium">{r.target?.label || r.targetType}</span>
+                <span className="text-xs text-muted">{r.reason}</span>
+                <span className="text-xs text-muted ml-auto">{new Date(r.createdAt).toLocaleString("ja-JP")}</span>
+              </div>
+              {r.target?.snippet && <div className="text-sm text-muted break-words">{r.target.snippet}</div>}
+              {r.details && <div className="text-sm break-words">{r.details}</div>}
+              <div className="text-xs text-muted">通報者: @{r.reporter?.username}</div>
+              <div className="flex gap-2 pt-1">
+                {(r.targetType === "post" || r.targetType === "channel_message") && (
+                  <button className="btn-ghost border border-app text-sm text-red-400" onClick={() => { if (confirm("通報対象を削除しますか？")) resolveReport(r.id, "remove"); }}>対象を削除</button>
+                )}
+                <button className="btn-ghost border border-app text-sm" onClick={() => resolveReport(r.id, "dismiss")}>問題なしとして閉じる</button>
+              </div>
+            </div>
+          ))
+        )}
+      </section>
+
+      <section className="card space-y-3">
+        <div className="flex items-center gap-2 font-bold"><BadgeCheck size={18} className="text-sky-400" /> 認証バッジの申請 ({pendingVerification.length}件)</div>
+        {pendingVerification.length === 0 ? (
+          <div className="text-sm text-muted">審査中の申請はありません。</div>
+        ) : (
+          pendingVerification.map((r: any) => (
+            <div key={r.id} className="border border-app rounded-lg p-3 space-y-1">
+              <div className="flex items-center gap-2 text-sm flex-wrap">
+                <Avatar src={r.user?.avatarUrl} name={r.user?.displayName} size={24} />
+                <span className="font-medium">{r.user?.displayName}</span>
+                <span className="text-xs text-muted">@{r.user?.username}</span>
+                <span className="text-xs text-muted ml-auto">{new Date(r.createdAt).toLocaleString("ja-JP")}</span>
+              </div>
+              {r.user?.bio && <div className="text-sm text-muted break-words">{r.user.bio}</div>}
+              <div className="text-sm break-words">申請理由：{r.reason}</div>
+              <div className="flex gap-2 pt-1">
+                <button className="btn text-sm" onClick={() => reviewVerification(r.id, "approve")}>承認する</button>
+                <button className="btn-ghost border border-app text-sm text-red-400" onClick={() => { if (confirm("この申請を却下しますか？")) reviewVerification(r.id, "reject"); }}>却下する</button>
+              </div>
+            </div>
+          ))
+        )}
+        {reviewedVerification.length > 0 && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-muted">審査済み（{reviewedVerification.length}件）</summary>
+            <div className="space-y-2 mt-2">
+              {reviewedVerification.slice(0, 10).map((r: any) => (
+                <div key={r.id} className="text-muted">
+                  @{r.user?.username} — {r.status === "approved" ? "承認" : "却下"} ({new Date(r.reviewedAt || r.createdAt).toLocaleString("ja-JP")})
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </section>
 
       <section className="card space-y-3">
         <div className="flex items-center gap-2 font-bold"><Megaphone size={18} className="text-amber-400" /> 全ユーザーへ通知するツイート</div>

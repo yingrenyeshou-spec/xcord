@@ -143,6 +143,37 @@ function scheduleAutoPostCheck() {
   checkAutoPost().catch(() => {});
 }
 
+// --- 予約投稿の定期公開チェック ---
+// /api/internal/autopost と同じ「server.jsから内部APIを叩く」方式。
+// 60秒ごとに予約時刻を過ぎた予約投稿を公開させる。
+const SCHEDULED_POST_CHECK_INTERVAL_MS = 60 * 1000;
+
+async function publishDueScheduledPosts() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/internal/scheduled-posts`, {
+      method: "POST",
+      headers: { "x-internal-secret": process.env.INTERNAL_API_SECRET },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      process.stderr.write(`[error] publishDueScheduledPosts: internal API returned ${res.status} ${JSON.stringify(body)}\n`);
+      return;
+    }
+    if (body?.published > 0) {
+      process.stdout.write(`[info] scheduled posts published: ${body.published}\n`);
+    }
+  } catch (err) {
+    process.stderr.write(`[error] publishDueScheduledPosts failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
+function scheduleScheduledPostPublish() {
+  const timer = setInterval(() => publishDueScheduledPosts().catch(() => {}), SCHEDULED_POST_CHECK_INTERVAL_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  // 起動直後にも1回チェックしておく(再起動中に時刻を迎えた予約を遅れず公開する)
+  publishDueScheduledPosts().catch(() => {});
+}
+
 app.prepare().then(() => {
   // Renderでは自動でRENDER_EXTERNAL_URLが提供されるため、手動で
   // NEXTAUTH_URLを設定し忘れても同一オリジンのAuth/Socket.IOが壊れないようにする。
@@ -222,6 +253,17 @@ app.prepare().then(() => {
     const participants = room ? Array.from(room.values()) : [];
     io.to(`voice:${channelId}`).emit("voice:state", { channelId, participants });
     io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
+  }
+
+  // グループ通話の参加状態をグループの部屋へ知らせる（通話中バナー用）。
+  function broadcastGroupCallState(channelId) {
+    if (!channelId.startsWith("group:")) return;
+    const groupId = channelId.slice(6);
+    const room = voiceRooms.get(channelId);
+    const participants = room
+      ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
+      : [];
+    io.to(`group:${groupId}`).emit("group:call-state", { groupId, participants });
   }
 
   // ---- 在席情報 ----
@@ -660,6 +702,10 @@ app.prepare().then(() => {
     if (!game || !GAME_ACTIVE.has(game.status)) return;
     if (await allSubmitted(game)) await advanceGameStep(gameId);
   }
+  // REST ルート（Next.js API）からも呼べるよう global に出す（D-7）。
+  // game:leave はソケット側で maybeAdvanceGame を呼ぶが、REST 離脱は server.js の
+  // クロージャに届かず、次の提出かタイマーまで進行が止まっていた。
+  global._maybeAdvanceGame = maybeAdvanceGame;
   async function finishGame(gameId) {
     // 二重実行ガード：reveal → finished への遷移を条件付き更新で1回だけ通す。
     // game:next の並行呼び出しで「終わりました」メッセージが重複するのを防ぐ。
@@ -800,8 +846,17 @@ app.prepare().then(() => {
 
     socket.on("join:group", async (conversationId) => {
       if (!isSocketTokenValid(socket) || !conversationId) return;
-      if (await canJoinGroup(socket.data.userId, conversationId)) socket.join(`group:${conversationId}`);
-      else socket.emit("room:denied", { type: "group", id: conversationId });
+      if (await canJoinGroup(socket.data.userId, conversationId)) {
+        socket.join(`group:${conversationId}`);
+        // 既に通話中なら、開いた直後からバナーが出るよう今の参加状態を1回送る。
+        const room = voiceRooms.get(`group:${conversationId}`);
+        if (room && room.size > 0) {
+          socket.emit("group:call-state", {
+            groupId: conversationId,
+            participants: Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl })),
+          });
+        }
+      } else socket.emit("room:denied", { type: "group", id: conversationId });
     });
     socket.on("leave:group", (conversationId) => {
       if (conversationId) socket.leave(`group:${conversationId}`);
@@ -1246,13 +1301,19 @@ app.prepare().then(() => {
     });
 
     socket.on("voice:join", async ({ channelId, name, video, audio = true, displayName, avatarUrl }) => {
-      if (!isSocketTokenValid(socket) || !channelId || !(await canJoinChannel(socket.data.userId, channelId))) return;
+      if (!isSocketTokenValid(socket) || !channelId) return;
+      // グループ通話 (B-32): group:<groupId> はチャンネルではなくグループ会話の
+      // 音声ルーム。参加チェックはグループのメンバーシップで行う。
+      const isGroupCall = channelId.startsWith("group:");
+      if (isGroupCall) {
+        if (!(await canJoinGroup(socket.data.userId, channelId.slice(6)))) return;
+      } else if (!(await canJoinChannel(socket.data.userId, channelId))) return;
       const userId = socket.data.userId;
       // F3: タイムアウト中はそのサーバーのボイスに参加できない。
       // (テキスト投稿は既にチャンネル側で制限されていたが、ボイスは無制限だった)
       const voiceChannel = await prisma.channel.findUnique({
         where: { id: channelId },
-        select: { serverId: true },
+        select: { serverId: true, userLimit: true },
       }).catch(() => null);
       if (voiceChannel) {
         const voiceMember = await prisma.serverMember.findUnique({
@@ -1262,6 +1323,15 @@ app.prepare().then(() => {
         if (voiceMember?.timeoutUntil && new Date(voiceMember.timeoutUntil) > new Date()) {
           socket.emit("voice:join-denied", { channelId, reason: "timeout", timeoutUntil: voiceMember.timeoutUntil });
           return;
+        }
+        // B-39: 人数制限（0 = 無制限）。同じユーザーの再参加は数えない。
+        if (voiceChannel.userLimit > 0) {
+          const room = voiceRooms.get(channelId);
+          const distinctUsers = room ? new Set(Array.from(room.values()).map((p) => p.userId)) : new Set();
+          if (!distinctUsers.has(userId) && distinctUsers.size >= voiceChannel.userLimit) {
+            socket.emit("voice:join-denied", { channelId, reason: "full", userLimit: voiceChannel.userLimit });
+            return;
+          }
         }
       }
       const actor = await prisma.user.findUnique({ where: { id: userId }, select: { username: true, displayName: true, avatarUrl: true } });
@@ -1292,6 +1362,7 @@ app.prepare().then(() => {
         screenSharing: false,
       });
       broadcastVoiceState(channelId);
+      broadcastGroupCallState(channelId);
     });
     socket.on("voice:signal", async ({ channelId, targetSocketId, signal }) => {
       if (!isSocketTokenValid(socket) || !channelId || !targetSocketId || !signal) return;
@@ -1374,6 +1445,7 @@ app.prepare().then(() => {
       }
       socket.to(`voice:${channelId}`).emit("voice:peer-left", { socketId: socket.id });
       broadcastVoiceState(channelId);
+      broadcastGroupCallState(channelId);
     });
 
     socket.on("disconnect", () => {
@@ -1386,6 +1458,7 @@ app.prepare().then(() => {
         }
         socket.to(`voice:${vc}`).emit("voice:peer-left", { socketId: socket.id });
         broadcastVoiceState(vc);
+        broadcastGroupCallState(vc);
       }
       for (const [callId, room] of callRooms.entries()) {
         if (room.has(socket.id)) {
@@ -1404,5 +1477,6 @@ app.prepare().then(() => {
     process.stdout.write(`[info] Ready on http://${hostname}:${port} (Next.js + Socket.IO, dev=${dev})\n`);
     scheduleDailyUpdateDigest();
     scheduleAutoPostCheck();
+    scheduleScheduledPostPublish();
   });
 });

@@ -1,0 +1,55 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { getChannelAudience } from "@/lib/channelAudience";
+
+// Webhook 実行エンドポイント（B-12、公開）。
+// POST /api/webhooks/:id/:token  { content, username?, avatar_url? }
+// 認証は token 自体。token は管理画面でのみ確認でき、URL を知っている
+// 人だけが投稿できる（Discord の Webhook と同じ考え方）。
+export async function POST(req: Request, context: { params: Promise<{ id: string; token: string }> }) {
+  const params = await context.params;
+  const webhook = await prisma.webhook.findUnique({
+    where: { id: params.id },
+    include: { channel: { select: { id: true, serverId: true, name: true, type: true } } },
+  });
+  if (!webhook || webhook.token !== params.token) {
+    return NextResponse.json({ error: "Webhook が見つかりません" }, { status: 404 });
+  }
+  if (webhook.channel.type !== "text") {
+    return NextResponse.json({ error: "テキストチャンネルではありません" }, { status: 400 });
+  }
+  if (await isRateLimited(`webhook:${webhook.id}`, 5, 10)) {
+    return NextResponse.json({ error: "送信が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const body = await req.json().catch(() => ({}));
+  const content = String(body.content || "").trim().slice(0, 2000);
+  if (!content) return NextResponse.json({ error: "content は必須です" }, { status: 400 });
+  const overrideName = typeof body.username === "string" ? body.username.trim().slice(0, 80) : "";
+  const overrideAvatar = typeof body.avatar_url === "string" && body.avatar_url.startsWith("http") ? body.avatar_url.slice(0, 500) : "";
+  const msg = await prisma.channelMessage.create({
+    data: {
+      content,
+      images: [],
+      channelId: webhook.channelId,
+      // userId は作成者（表示は webhookName／webhookAvatarUrl を使う）。
+      userId: webhook.creatorId,
+      webhookId: webhook.id,
+      webhookName: overrideName || webhook.name,
+      webhookAvatarUrl: overrideAvatar || webhook.avatarUrl,
+    },
+    include: {
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+      channel: { select: { name: true, server: { select: { id: true, name: true } } } },
+    },
+  });
+  const audience = await getChannelAudience(webhook.channelId);
+  const audienceIds = audience?.memberUserIds || [];
+  if (audience) {
+    pushUnreadChanged(audienceIds, { kind: "channel", channelId: webhook.channelId, serverId: audience.serverId });
+  }
+  const { channel, ...msgOut } = msg;
+  pushChannelMessage({ ...msgOut, reactions: [] as any[] }, webhook.channelId);
+  return NextResponse.json({ id: msg.id, channel_id: webhook.channelId, created_at: msg.createdAt });
+}

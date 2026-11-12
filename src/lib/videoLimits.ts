@@ -84,6 +84,8 @@ export type AttachmentMeta = {
   width?: number | null;
   height?: number | null;
   posterUrl?: string | null;
+  // 画像のaltテキスト（投稿作成時に任意で入力。未入力なら空文字）。
+  alt?: string | null;
 };
 
 // ポスター生成 (ImageKit の動画サムネイル抽出) は P2 で導入した。

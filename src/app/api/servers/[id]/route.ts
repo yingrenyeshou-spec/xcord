@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, canViewChannel } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
@@ -20,7 +21,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       categories: { orderBy: { position: "asc" } },
       members: {
         include: {
-          user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true } },
+          user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true, bio: true } },
           roles: { include: { role: true } },
         },
       },
@@ -37,11 +38,29 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const myRoles = me.roles.map((r) => r.role);
 
   // 非公開チャンネルは、閲覧権限のないメンバーには一覧にも出さない(存在自体を隠す)
+  // スレッド（B-49）はサイドバーの一覧には出さない。別キー threads で返す。
   const visibleChannels = server.channels.filter((c) =>
+    !c.threadOfId && canViewChannel(c, { isOwner, roles: myRoles, serverMemberId: me.id })
+  );
+  const threads = await prisma.channel.findMany({
+    where: { serverId: params.id, threadOfId: { not: null } },
+    orderBy: [{ archivedAt: "asc" }, { createdAt: "desc" }],
+    include: {
+      allowedRoles: true,
+      allowedMembers: true,
+      rootMessage: {
+        select: {
+          id: true, content: true, createdAt: true,
+          user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+        },
+      },
+    },
+  });
+  const visibleThreads = threads.filter((c) =>
     canViewChannel(c, { isOwner, roles: myRoles, serverMemberId: me.id })
   );
 
-  return NextResponse.json({ ...server, channels: visibleChannels, members: shapedMembers });
+  return NextResponse.json({ ...server, channels: visibleChannels, threads: visibleThreads, members: shapedMembers });
 }
 
 // サーバー設定の変更(名前・アイコン・説明・公開設定。オーナー、またはMANAGE_SERVER権限を持つメンバー)
@@ -66,6 +85,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const body = await req.json();
   const data: any = {};
   if (typeof body.isPublic === "boolean") data.isPublic = body.isPublic;
+  if (typeof body.verificationLevel === "string" && ["none", "low", "medium", "high", "very_high"].includes(body.verificationLevel)) {
+    data.verificationLevel = body.verificationLevel;
+  }
+  if (Array.isArray(body.blockedWords)) {
+    data.blockedWords = body.blockedWords
+      .filter((w: unknown) => typeof w === "string")
+      .map((w: string) => w.trim().slice(0, 100))
+      .filter(Boolean)
+      .slice(0, 50);
+  }
   if (typeof body.name === "string") {
     const name = body.name.slice(0, 50).trim();
     if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
@@ -129,6 +158,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     },
   });
   pushServerEvent(updated.id, "server:update", { server: updated });
+  await logAudit({ serverId: updated.id, actorId: session.user.id, action: "server.update", targetType: "server", targetId: updated.id, targetName: updated.name, details: { changedFields: Object.keys(data) } });
   pushUserEvent(updated.ownerId, "server:list-changed", { action: "updated", server: updated });
   return NextResponse.json(updated);
 }

@@ -1,0 +1,64 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { getChannelAudience } from "@/lib/channelAudience";
+
+// Bot 実行エンドポイント（B-53、公開）。
+// POST /api/bot/channels/:channelId/messages
+//   Authorization: Bearer <bot token>
+//   { content }
+// Bot のトークンで、その Bot が所属するサーバーのテキストチャンネルに投稿する。
+export async function POST(req: Request, context: { params: Promise<{ channelId: string }> }) {
+  const params = await context.params;
+  const auth = req.headers.get("authorization") || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token) return NextResponse.json({ error: "トークンが必要です" }, { status: 401 });
+  const bot = await prisma.botToken.findUnique({
+    where: { token },
+    include: {
+      botUser: { select: { id: true, displayName: true } },
+      server: { select: { id: true } },
+    },
+  });
+  if (!bot) return NextResponse.json({ error: "Bot が見つかりません" }, { status: 404 });
+  const channel = await prisma.channel.findUnique({
+    where: { id: params.channelId },
+    select: { id: true, serverId: true, name: true, type: true, archivedAt: true },
+  });
+  if (!channel || channel.serverId !== bot.serverId) {
+    return NextResponse.json({ error: "チャンネルが見つかりません" }, { status: 404 });
+  }
+  if (channel.type !== "text") {
+    return NextResponse.json({ error: "テキストチャンネルではありません" }, { status: 400 });
+  }
+  if (channel.archivedAt) {
+    return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
+  }
+  if (await isRateLimited(`bot:${bot.id}`, 5, 10)) {
+    return NextResponse.json({ error: "送信が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const body = await req.json().catch(() => ({}));
+  const content = String(body.content || "").trim().slice(0, 2000);
+  if (!content) return NextResponse.json({ error: "content は必須です" }, { status: 400 });
+  const msg = await prisma.channelMessage.create({
+    data: {
+      content,
+      images: [],
+      channelId: channel.id,
+      userId: bot.botUserId,
+    },
+    include: {
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+      channel: { select: { name: true, server: { select: { id: true, name: true } } } },
+    },
+  });
+  const audience = await getChannelAudience(channel.id);
+  const audienceIds = audience?.memberUserIds || [];
+  if (audience) {
+    pushUnreadChanged(audienceIds, { kind: "channel", channelId: channel.id, serverId: audience.serverId });
+  }
+  const { channel: _ch, ...msgOut } = msg;
+  pushChannelMessage({ ...msgOut, reactions: [] as any[] }, channel.id);
+  return NextResponse.json({ id: msg.id, channel_id: channel.id, created_at: msg.createdAt });
+}

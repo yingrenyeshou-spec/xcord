@@ -1,0 +1,156 @@
+"use client";
+// グループ DM の通話パネル（B-32）。サーバーのボイスチャンネルと同じ
+// WebRTC メッシュ（useVoiceChannel）を group:<groupId> の仮想ルームで使う。
+import { useEffect, useRef } from "react";
+import { Mic, MicOff, PhoneOff, ScreenShare, ScreenShareOff, Video, VideoOff, X, AudioLines, Keyboard, Volume2 } from "lucide-react";
+import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import type { VoicePeer } from "@/hooks/useVoiceChannel";
+import Avatar from "@/components/Avatar";
+import { usePeerVolume } from "@/hooks/usePeerVolume";
+
+function PeerTile({ peer }: { peer: VoicePeer }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [volume, setVolume] = usePeerVolume(peer.userId);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = peer.stream || null;
+  }, [peer.stream]);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.volume = volume;
+  }, [volume, peer.stream]);
+  const showVideo = peer.video && peer.stream;
+  return (
+    <div className="group relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        className="w-full h-full object-cover"
+        style={{ display: showVideo ? "block" : "none" }}
+      />
+      {!showVideo && (
+        <Avatar src={peer.avatarUrl} name={peer.displayName || peer.name} size={72} />
+      )}
+      <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
+        {peer.screenSharing && <ScreenShare size={11} />}
+        {peer.displayName || peer.name}
+      </span>
+      {peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
+      <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+        <Volume2 size={12} className="text-white shrink-0" />
+        <input type="range" min={0} max={100} step={10} value={Math.round(volume * 100)} onChange={(e) => setVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label={`${peer.displayName || peer.name} の音量`} />
+      </div>
+    </div>
+  );
+}
+
+function LocalTile({ stream, video, audio, name }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream;
+  }, [stream]);
+  const showVideo = video && stream;
+  return (
+    <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        className="w-full h-full object-cover"
+        style={{ display: showVideo ? "block" : "none" }}
+      />
+      {!showVideo && <Avatar src={null} name={name} size={72} />}
+      <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded">{name} (あなた)</span>
+      {!audio && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
+    </div>
+  );
+}
+
+export default function GroupCallPanel({
+  groupId,
+  groupName,
+  meId,
+  meName,
+  meDisplayName,
+  meAvatarUrl,
+  video: initialVideo,
+  onClose,
+}: {
+  groupId: string;
+  groupName: string;
+  meId: string;
+  meName: string;
+  meDisplayName: string;
+  meAvatarUrl?: string | null;
+  video: boolean;
+  onClose: () => void;
+}) {
+  // B-41: 独自の useVoiceChannel ではなくレイアウト全体で共有する
+  // VoiceCallContext を使う。こうして初めて、グループ通話中も
+  // ページ移動後に VoiceStatusBar が接続を表示できる。
+  const {
+    joined, localStream, peers, videoEnabled, audioEnabled, screenSharing,
+    join, leave, toggleVideo, toggleAudio, toggleScreenShare,
+    noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
+    channelId: activeChannelId,
+  } = useVoiceCall();
+
+  useEffect(() => {
+    let cancelled = false;
+    // 既にこのグループの通話に参加済み（別ページから戻ってきた等）の場合は
+    // 参加し直さない。ページを離れても切断しない（close() だけが切断する）。
+    if (!(joined && activeChannelId === `group:${groupId}`)) {
+      void join({ channelId: `group:${groupId}`, channelName: groupName, serverId: null }, meId, meName, initialVideo, { displayName: meDisplayName, avatarUrl: meAvatarUrl })
+        .catch(() => {
+          if (!cancelled) onClose();
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupId]);
+
+  const close = () => {
+    leave();
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 flex flex-col" role="dialog" aria-modal="true">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-app bg-primary">
+        <div className="font-bold">📞 {groupName} の通話中</div>
+        <button onClick={close} className="text-muted hover:text-primary p-1" aria-label="通話を切る"><X size={20} /></button>
+      </div>
+      <div className="flex-1 overflow-y-auto p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-w-5xl mx-auto">
+          <LocalTile stream={localStream} video={videoEnabled} audio={audioEnabled} name={meDisplayName || meName} />
+          {peers.map((p) => <PeerTile key={p.socketId} peer={p} />)}
+          {joined && peers.length === 0 && (
+            <div className="text-center text-muted col-span-full mt-8">他のメンバーの参加を待っています…</div>
+          )}
+        </div>
+      </div>
+      <div className="p-4 border-t border-app bg-primary flex items-center justify-center gap-3">
+        <button onClick={toggleAudio} disabled={pttEnabled} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${pttEnabled ? (pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (audioEnabled ? "bg-secondary" : "bg-red-500 text-white")}`} title={pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (audioEnabled ? "マイクをミュート" : "ミュート解除")}>
+          {pttEnabled ? (pttActive ? <Mic size={18} /> : <MicOff size={18} />) : (audioEnabled ? <Mic size={18} /> : <MicOff size={18} />)}
+        </button>
+        <button onClick={() => void toggleNoiseSuppression()} className={`w-11 h-11 rounded-full flex items-center justify-center ${noiseSuppression ? "bg-secondary" : "bg-tertiary text-muted"}`} title={noiseSuppression ? "ノイズ抑制：オン" : "ノイズ抑制：オフ"}>
+          <AudioLines size={18} />
+        </button>
+        <button onClick={() => setPttEnabled(!pttEnabled)} className={`w-11 h-11 rounded-full flex items-center justify-center ${pttEnabled ? "accent-bg text-white" : "bg-secondary"}`} title="プッシュトゥトーク（Vキーを押している間だけ話す）">
+          <Keyboard size={18} />
+        </button>
+        <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`} title={videoEnabled ? "カメラをオフ" : "カメラをオン"}>
+          {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
+        </button>
+        <button onClick={toggleScreenShare} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有">
+          {screenSharing ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
+        </button>
+        <button onClick={close} className="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center" title="通話を切る">
+          <PhoneOff size={18} />
+        </button>
+      </div>
+    </div>
+  );
+}

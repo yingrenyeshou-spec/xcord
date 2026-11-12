@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; banId: string }> }) {
@@ -24,6 +25,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     }
   }
 
+  const ban = await prisma.serverBan.findUnique({ where: { id: params.banId }, include: { user: { select: { username: true } } } });
   await prisma.serverBan.delete({ where: { id: params.banId } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.unban", targetType: "user", targetId: ban?.userId || null, targetName: ban?.user ? `@${ban.user.username}` : null });
   return NextResponse.json({ ok: true });
 }

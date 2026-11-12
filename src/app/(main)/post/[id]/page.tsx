@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowLeft, Send } from "lucide-react";
@@ -18,6 +18,23 @@ export default function PostThreadPage() {
   const postId = params?.id as string;
   const { data: session } = useSession();
   const { data: post, mutate } = useSWR(postId ? `/api/posts/${postId}` : null, fetcher);
+  // 返信の並び替え（B-44）。X と同じ3種：新しい順・古い順・話題の順。
+  const [replySort, setReplySort] = useState<"latest" | "oldest" | "top">("oldest");
+  const sortedReplies = useMemo(() => {
+    const list = [...(post?.replies || [])];
+    const engagement = (r: any) => {
+      const likes = (r.reactions || []).find((x: any) => x.emoji === "❤️")?.count || 0;
+      return likes + (r._count?.reposts || 0) + (r._count?.replies || 0);
+    };
+    if (replySort === "latest") return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    if (replySort === "top") {
+      return list.sort((a, b) => {
+        const d = engagement(b) - engagement(a);
+        return d !== 0 ? d : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+    }
+    return list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  }, [post?.replies, replySort]);
   const [reply, setReply] = useState("");
   const autoFocusReply = searchParams?.get("reply") === "1";
   const [images, setImages] = useState<string[]>([]);
@@ -36,8 +53,17 @@ export default function PostThreadPage() {
     if (res.ok) {
       setReply(""); setImages([]);
       mutate();
+    } else {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "返信できませんでした。", kind: "discord" } }));
     }
   };
+
+  // 返信制限：メンション限定で自分がメンションされていない場合は返信欄を出さない。
+  // 「フォロー中のアカウント」はサーバー側で判定するため、ここでは開いたまま失敗時にトーストを出す。
+  const myUsername = (session?.user as any)?.username || "";
+  const myId = session?.user?.id;
+  const replyPolicy = post?.replyPolicy || "everyone";
+  const canReply = !post || post.authorId === myId || replyPolicy === "everyone" || (replyPolicy === "mentioned" && myUsername !== "" && (post.content || "").toLowerCase().includes(`@${myUsername.toLowerCase()}`));
 
   if (!post) {
     return (
@@ -82,6 +108,7 @@ export default function PostThreadPage() {
 
       <PostCard post={post} onDelete={() => router.push("/home")} linkToThread={false} size="large" />
 
+      {canReply ? (
       <div className="border-b border-app p-4">
         <MentionInput
           multiline
@@ -102,12 +129,32 @@ export default function PostThreadPage() {
           </button>
         </div>
       </div>
+      ) : (
+      <div className="border-b border-app p-4 text-sm text-muted">
+        この投稿への返信は制限されています{replyPolicy === "following" ? "（投稿者がフォローしているアカウントのみ）" : "（メンションされたアカウントのみ）"}。
+      </div>
+      )}
 
       <section className="reply-scroll-section" aria-label="返信スレッド">
-        {post.replies?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ返信がありません</div>}
         {post.replies?.length > 0 && (
+          <div className="flex items-center gap-1 px-4 pt-3 pb-1" role="tablist" aria-label="返信の並び替え">
+            {(["oldest", "latest", "top"] as const).map((v) => (
+              <button
+                key={v}
+                role="tab"
+                aria-selected={replySort === v}
+                onClick={() => setReplySort(v)}
+                className={`text-xs px-2.5 py-1 rounded-full border ${replySort === v ? "accent-bg text-white border-transparent" : "border-app text-muted hover:text-primary"}`}
+              >
+                {v === "oldest" ? "古い順" : v === "latest" ? "新しい順" : "話題の順"}
+              </button>
+            ))}
+          </div>
+        )}
+        {post.replies?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ返信がありません</div>}
+        {sortedReplies.length > 0 && (
           <div className="reply-scroll-list">
-            {post.replies.map((r: any, i: number) => (
+            {sortedReplies.map((r: any, i: number) => (
               <div key={r.id} className="reply-scroll-item">
                 <PostCard post={r} onDelete={() => mutate()} index={i} />
               </div>

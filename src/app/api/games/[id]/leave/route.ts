@@ -2,12 +2,11 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { ensureChannelMember, loadGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+import { ensureChannelMember, loadGame, maybeAdvanceGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
 
 // ゲームからの離脱。進行中の離脱は server.js の game:leave と同じ扱い:
 // そのプレイヤーのチェーンは残りのプレイヤーで回し続け、担当ステップはスキップされる。
-// ホストが離脱した場合は参加順で次の人がホストになる (ここでは DB だけ更新し、
-// タイマー進行・ルームへの通知は game:leave / 次の提出・タイムアウト時に server.js が行う)。
+// ホストが離脱した場合は参加順で次の人がホストになる。
 // REST だけでの離脱でも、全員が離脱したらここで cancelled にする。
 export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
@@ -42,5 +41,8 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
     fresh = await loadGame(game.id);
   }
   if (fresh) pushGameState(fresh);
+  // D-7: REST 経由の離脱でも、残り全員が提出済みなら即座に次へ進める。
+  // 従来は次の提出かステップのタイマーまで進行が止まっていた。
+  await maybeAdvanceGame(game.id);
   return NextResponse.json({ game: serializeGameForViewer(fresh ?? game, userId) });
 }

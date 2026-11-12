@@ -25,6 +25,7 @@ model User {
   pinnedPostIds    String[] @default([])
   pinnedDmIds      String[] @default([])
   pinnedGroupIds   String[] @default([])
+  pinnedListIds    String[] @default([])
   theme            String   @default("dark")
   accentColor      String   @default("#5865F2")
   // 既定は Discord 寄りのフルレイアウト。あとで設定で切替可能。
@@ -56,6 +57,26 @@ model User {
   channelReactions ChannelReaction[]
   dmReactions      DMReaction[]
   groupMessageReactions GroupMessageReaction[]
+  mutedWords       MutedWord[]
+  reportsMade      Report[]           @relation("ReportReporter")
+  reportsResolved  Report[]           @relation("ReportResolver")
+  scheduledPosts   ScheduledPost[]
+  eventsCreated    ScheduledEvent[]   @relation("EventCreator")
+  eventRsvps       EventRsvp[]
+  dmRequestsSent     DMRequest[] @relation("DMRequestFrom")
+  dmRequestsReceived DMRequest[] @relation("DMRequestTo")
+  // 1:1 DM の通知設定（B-26）。グループDMの notifyLevel と同じ考え方。
+  // level: "all"（すべて通知）/ "none"（通知しない＝ミュート）。
+  dmNotifySettings    DMNotifySetting[] @relation("DMNotifyUser")
+  dmNotifySettingsFor DMNotifySetting[] @relation("DMNotifyPartner")
+  auditLogsCreated   AuditLog[]
+  webhooksCreated    Webhook[] @relation("WebhookCreator")
+  postEdits          PostEdit[] @relation("PostEditEditor")
+  verificationRequests VerificationRequest[] @relation("VerificationRequester")
+  verificationReviews  VerificationRequest[] @relation("VerificationReviewer")
+  botTokens          BotToken[] @relation("BotTokenUser")
+  botTokensCreated   BotToken[] @relation("BotTokenCreator")
+  savedSearches      SavedSearch[]
 
   followers Follow[] @relation("Following")
   following Follow[] @relation("Follower")
@@ -175,12 +196,16 @@ model Post {
 
   // 公開範囲: "public" | "followers" | "close" | "self"
   visibility String @default("public")
+  // 返信を許可する範囲: "everyone" | "following" | "mentioned"
+  replyPolicy String @default("everyone")
   quoteMode  String @default("normal")
   poll       Poll?
 
   createdAt DateTime @default(now())
-  // P1-9: 編集済みフラグ用 (null = 未編集)。編集履歴はこのフェーズでは持たない。
+  // P1-9: 編集済みフラグ用 (null = 未編集)。
   editedAt DateTime?
+  // 編集履歴（B-46）。編集するたびに編集前の本文・画像を1件残す。
+  edits    PostEdit[]
   // P1-13: 閲覧数(件数のみ。誰が見たかは保存しない)。
   // 詳細表示時に加算し、同一ユーザー/同一日は1回まで(重複排除はAPI側のインメモリ判定)。
   viewCount Int @default(0)
@@ -514,6 +539,11 @@ model Server {
   welcomeMessage   String?
   createdAt        DateTime @default(now())
 
+  // 安全設定 (B-14): 認証レベル ("none"|"low"|"medium"|"high"|"very_high") と
+  // サーバー共通のブロックワード。メッセージ送信時に強制する。
+  verificationLevel String   @default("none")
+  blockedWords     String[] @default([])
+
   // AIチャンネル機能: 指定チャンネルでの自動応答設定
   aiEnabled      Boolean  @default(false)
   aiAutoReplyAll Boolean  @default(false)
@@ -528,7 +558,11 @@ model Server {
   bans       ServerBan[]
   categories Category[]
   readStates ServerReadState[]
+  scheduledEvents ScheduledEvent[]
+  auditLogs       AuditLog[]
   invites    ServerInvite[]
+  webhooks   Webhook[]
+  botTokens  BotToken[]
   games      Game[]
 }
 
@@ -559,6 +593,10 @@ model ServerMember {
   nickname     String?
   role         String             @default("member")
   timeoutUntil DateTime?
+  // サーバーのミュートと通知レベル（"all" | "mentions" | "none"）。ミュート中は
+  // 未読数が表示されないが、メンションの赤バッジは残る（Discord と同じ）。
+  muted        Boolean            @default(false)
+  notifyLevel  String             @default("all")
   // P2-4: レールでの並び順 (ユーザー単位。GET /api/servers は position 昇順で返す)。
   // 既存行は全て 0 のため、並び替え前は joinedAt 昇順がタイブレークになる。
   position     Int                @default(0)
@@ -595,6 +633,8 @@ model ServerEmoji {
   serverId  String
   name      String
   imageUrl  String
+  // アニメーション絵文字（GIF）。アップロード時に判定して保存する。
+  animated  Boolean  @default(false)
   creatorId String?
   server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
   creator   User?    @relation(fields: [creatorId], references: [id], onDelete: SetNull)
@@ -613,6 +653,11 @@ model Role {
   icon            String?
   permissions     String[]           @default([])
   position        Int                @default(0)
+  // B-50: hoist = メンバー一覧で別枠表示、mentionable = @ロール名で
+  // メンション可能、isEveryone = サーバー作成時に作られる全員ロール。
+  hoist           Boolean            @default(false)
+  mentionable     Boolean            @default(true)
+  isEveryone      Boolean            @default(false)
   server          Server              @relation(fields: [serverId], references: [id], onDelete: Cascade)
   members         ServerMemberRole[]
   channelAccess   ChannelRoleAccess[]
@@ -666,6 +711,19 @@ model Channel {
   categoryId        String?
   position          Int                   @default(0)
   isPrivate         Boolean               @default(false)
+  topic             String?
+  slowmodeSeconds   Int                   @default(0)
+  isNsfw            Boolean               @default(false)
+  isAnnouncement    Boolean               @default(false)
+  userLimit         Int                   @default(0)
+  // スレッド（B-49）。threadOfId が設定されているチャンネルは親チャンネルの
+  // スレッドで、サイドバーのチャンネル一覧には出ない。メッセージ基盤は
+  // チャンネルと共通（ChannelMessage は channelId で紐付く）。
+  threadOfId        String?
+  rootMessageId     String?
+  rootMessage       ChannelMessage?       @relation("ThreadRootMessage", fields: [rootMessageId], references: [id], onDelete: SetNull)
+  archivedAt        DateTime?
+  createdById       String?
   server            Server                @relation(fields: [serverId], references: [id], onDelete: Cascade)
   category          Category?             @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   messages          ChannelMessage[]
@@ -676,15 +734,22 @@ model Channel {
   allowedMembers    ChannelMemberAccess[]
   createdAt         DateTime              @default(now())
   games             Game[]
+  scheduledEvents   ScheduledEvent[]
+  webhooks            Webhook[]
 
   @@index([serverId, position])
+  @@index([threadOfId])
 }
 
 // 非公開チャンネルの閲覧を許可するロール(isPrivate=trueのチャンネルにのみ意味を持つ)
+// チャンネルごとの権限上書き（B-52）。行の存在自体が「閲覧を許可するロール」。
+// allow/deny はチャンネル単位で上書きできる権限（送信・管理）のみ。
 model ChannelRoleAccess {
   id        String   @id @default(cuid())
   channelId String
   roleId    String
+  allow     String[] @default([])
+  deny      String[] @default([])
   channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
   role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
@@ -697,6 +762,8 @@ model ChannelMemberAccess {
   id             String       @id @default(cuid())
   channelId      String
   serverMemberId String
+  allow          String[]     @default([])
+  deny           String[]     @default([])
   channel        Channel      @relation(fields: [channelId], references: [id], onDelete: Cascade)
   member         ServerMember @relation(fields: [serverMemberId], references: [id], onDelete: Cascade)
   createdAt      DateTime     @default(now())
@@ -717,6 +784,17 @@ model ChannelMessage {
   replyToId String?
   replyTo   ChannelMessage?   @relation("ChannelReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies   ChannelMessage[]  @relation("ChannelReplies")
+  // 転送元（転送されたコピーは元の本文・添付を複写し、ここで元のメッセージを指す）。
+  forwardedFromId String?
+  forwardedFrom   ChannelMessage?  @relation("MessageForwards", fields: [forwardedFromId], references: [id], onDelete: SetNull)
+  forwards        ChannelMessage[] @relation("MessageForwards")
+  threadRoots     Channel[]        @relation("ThreadRootMessage")
+  // Webhook からの投稿（B-43）。userId は Webhook の作成者だが、表示は
+  // webhookName／webhookAvatarUrl を使う。Webhook 削除後も残す。
+  webhookId       String?
+  webhook         Webhook?         @relation("WebhookMessages", fields: [webhookId], references: [id], onDelete: SetNull)
+  webhookName     String?
+  webhookAvatarUrl String?
   user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel   Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
   reactions ChannelReaction[]
@@ -843,6 +921,9 @@ model ChannelReadState {
   userId     String
   channelId  String
   lastReadAt DateTime @default(now())
+  // チャンネルのミュートと通知レベル（NULL ならサーバー設定を継承）。
+  muted      Boolean  @default(false)
+  notifyLevel String?
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
@@ -918,6 +999,206 @@ model GroupMessage {
   createdAt      DateTime          @default(now())
 
   @@index([conversationId, createdAt])
+}
+
+// サーバーの監査ログ（管理操作の記録）。
+model AuditLog {
+  id         String   @id @default(cuid())
+  serverId   String
+  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  actorId    String
+  actor      User     @relation(fields: [actorId], references: [id], onDelete: Cascade)
+  action     String
+  targetType String?
+  targetId   String?
+  targetName String?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([serverId, createdAt])
+}
+
+// 保存した検索（X の高度な検索の保存版）。
+model SavedSearch {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  query     String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, query])
+  @@index([userId, createdAt])
+}
+
+// DM のメッセージ申請（フォロー外からの DM は承認制）。
+model DMRequest {
+  id         String   @id @default(cuid())
+  fromUserId String
+  fromUser   User     @relation("DMRequestFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUserId   String
+  toUser     User     @relation("DMRequestTo", fields: [toUserId], references: [id], onDelete: Cascade)
+  status     String   @default("pending") // "pending" | "accepted" | "declined"
+  createdAt  DateTime @default(now())
+
+  @@unique([fromUserId, toUserId])
+  @@index([toUserId, status])
+}
+
+// 1:1 DM の通知設定（B-26）。ペアごとに持つ（DM 会話レコードが無いため）。
+model DMNotifySetting {
+  id        String   @id @default(cuid())
+  userId    String
+  partnerId String
+  level     String   @default("all") // "all" | "none"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation("DMNotifyUser", fields: [userId], references: [id], onDelete: Cascade)
+  partner   User     @relation("DMNotifyPartner", fields: [partnerId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, partnerId])
+  @@index([userId])
+}
+
+// サーバーの予定イベント（Discord のスケジュールイベント）。
+model ScheduledEvent {
+  id          String   @id @default(cuid())
+  serverId    String
+  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  channelId   String?
+  channel     Channel? @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  name        String
+  description String?
+  startsAt    DateTime
+  endsAt      DateTime?
+  createdById String
+  createdBy   User     @relation("EventCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  rsvps       EventRsvp[]
+
+  @@index([serverId, startsAt])
+}
+
+model EventRsvp {
+  id        String         @id @default(cuid())
+  eventId   String
+  event     ScheduledEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status    String // "going" | "interested"
+  createdAt DateTime       @default(now())
+
+  @@unique([eventId, userId])
+  @@index([eventId])
+}
+
+// 予約投稿（指定時刻に自動で投稿される）。
+model ScheduledPost {
+  id             String   @id @default(cuid())
+  authorId       String
+  author         User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  content        String
+  images         String[]
+  attachmentMeta Json?
+  visibility     String   @default("public")
+  replyPolicy    String   @default("everyone")
+  scheduledAt    DateTime
+  createdAt      DateTime @default(now())
+
+  @@index([scheduledAt])
+  @@index([authorId, scheduledAt])
+}
+
+// 通報（投稿・ユーザー・チャンネルメッセージ）。
+model VerificationRequest {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation("VerificationRequester", fields: [userId], references: [id], onDelete: Cascade)
+  reason     String
+  status     String   @default("pending") // pending | approved | rejected
+  adminNote  String?
+  reviewedBy String?
+  reviewer   User?    @relation("VerificationReviewer", fields: [reviewedBy], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+  reviewedAt DateTime?
+
+  @@index([userId, status])
+}
+
+// Bot アカウント（B-53）。サーバーごとに Bot を作り、トークンで投稿する。
+// Bot は専用の User 行（isBot=true）を持ち、サーバーのメンバーでもある。
+model BotToken {
+  id         String   @id @default(cuid())
+  serverId   String
+  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  botUserId  String   @unique
+  botUser    User     @relation("BotTokenUser", fields: [botUserId], references: [id], onDelete: Cascade)
+  name       String
+  token      String   @unique
+  creatorId  String
+  creator    User     @relation("BotTokenCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@index([serverId])
+}
+
+model PostEdit {
+  id        String   @id @default(cuid())
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  content   String
+  images    String[] @default([])
+  editorId  String
+  editor    User     @relation("PostEditEditor", fields: [editorId], references: [id], onDelete: Cascade)
+  editedAt  DateTime @default(now())
+
+  @@index([postId, editedAt])
+}
+
+model Webhook {
+  id         String           @id @default(cuid())
+  serverId   String
+  channelId  String
+  name       String
+  avatarUrl  String?
+  token      String           @unique
+  creatorId  String
+  channel    Channel          @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  server     Server           @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  creator    User             @relation("WebhookCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  messages   ChannelMessage[] @relation("WebhookMessages")
+  createdAt  DateTime         @default(now())
+
+  @@index([channelId])
+}
+
+model Report {
+  id           String   @id @default(cuid())
+  reporterId   String
+  reporter     User     @relation("ReportReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  targetType   String // "post" | "user" | "channel_message"
+  targetId     String
+  reason       String
+  details      String?
+  status       String   @default("open") // "open" | "dismissed" | "removed"
+  resolvedById String?
+  resolvedBy   User?    @relation("ReportResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+  resolvedAt   DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([reporterId])
+  @@index([status, createdAt])
+}
+
+// 自分のタイムラインから隠す単語（X のミュートワード）。
+model MutedWord {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  word      String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, word])
+  @@index([userId])
 }
 
 // グループDMのメッセージリアクション（DMReaction と同じ形）。
@@ -1176,6 +1457,9 @@ model UserList {
   owner       User     @relation("ListOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   name        String
   description String?
+  // 公開リスト (C-11): 公開にすると誰でもタイムラインとメンバーを見られる。
+  isPublic    Boolean  @default(false)
+  bannerUrl   String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

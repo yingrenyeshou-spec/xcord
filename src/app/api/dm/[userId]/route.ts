@@ -7,6 +7,7 @@ import { dmCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { ensureDMRequest } from "@/lib/dmRequests";
 
 const replyInclude = {
   replyTo: {
@@ -153,6 +154,8 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     );
 
     pushDmMessage({ ...dm, reactions: [] });
+    // フォロー外からの DM はメッセージ申請になる（承認されるまで相手の一覧に出ない）。
+    await ensureDMRequest(session.user.id, params.userId);
     return NextResponse.json({ ...dm, reactions: [] });
   } catch (error) {
     return prismaErrorResponse(error, "dm.create");

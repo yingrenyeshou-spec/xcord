@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 
@@ -88,6 +89,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // メンバー一覧と、BANされた本人のサーバーレール/画面に反映する
   pushServerEvent(params.id, "server:member-update", { action: "banned", memberId, userId: target.userId });
   pushUserEvent(target.userId, "server:list-changed", { action: "removed", serverId: params.id });
+
+  const banTargetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.ban", targetType: "user", targetId: target.userId, targetName: banTargetUser ? `@${banTargetUser.username}` : null, details: reason ? { reason } : null });
 
   return NextResponse.json({ ok: true });
 }

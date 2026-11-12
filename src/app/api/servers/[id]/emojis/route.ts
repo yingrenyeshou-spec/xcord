@@ -66,8 +66,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const existing = await prisma.serverEmoji.findUnique({ where: { serverId_name: { serverId: params.id, name } } });
   if (existing) return NextResponse.json({ error: "同名の絵文字が既にあります" }, { status: 400 });
 
+  const animated = body.animated === true || /\.gif(\?|$)/i.test(imageUrl);
   const emoji = await prisma.serverEmoji.create({
-    data: { name, imageUrl, serverId: params.id, creatorId: session.user.id },
+    data: { name, imageUrl, serverId: params.id, creatorId: session.user.id, animated },
   });
   return NextResponse.json(emoji);
 }

@@ -1,0 +1,95 @@
+"use client";
+import useSWR from "swr";
+import Link from "next/link";
+import { ArrowLeft, Globe, ListPlus } from "lucide-react";
+import { useState } from "react";
+import ListsSection from "@/components/ListsSection";
+import Avatar from "@/components/Avatar";
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+// リストのトップ: 自分のリスト（作成・管理）と公開リストの発見。
+export default function ListsPage() {
+  const { data: publicLists } = useSWR("/api/lists/public", fetcher);
+  const [name, setName] = useState("");
+  const [isPublic, setIsPublic] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const createList = async () => {
+    const trimmed = name.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setError(null);
+    const res = await fetch("/api/lists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: trimmed, isPublic }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setError(data.error || "作成に失敗しました");
+      return;
+    }
+    setName("");
+    setIsPublic(false);
+    window.location.href = `/lists/${data.id}`;
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto min-w-0">
+      <div className="max-w-2xl mx-auto w-full">
+        <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10 px-4 py-3 flex items-center gap-3">
+          <Link href="/home" className="text-muted hover:text-primary"><ArrowLeft size={20} /></Link>
+          <ListPlus size={20} className="text-muted shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="font-bold">リスト</div>
+            <div className="text-xs text-muted">気になるユーザーをまとめてタイムラインで見られます</div>
+          </div>
+        </header>
+
+        <section className="px-4 py-3 border-b border-app">
+          <div className="flex items-center gap-2">
+            <input
+              className="input flex-1"
+              placeholder="リスト名 (例: 仲のいい友達)"
+              value={name}
+              maxLength={50}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void createList(); }}
+            />
+            <label className="inline-flex items-center gap-1.5 text-sm shrink-0 cursor-pointer">
+              <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              公開
+            </label>
+            <button onClick={() => void createList()} disabled={busy || !name.trim()} className="btn disabled:opacity-50">作成</button>
+          </div>
+          {error && <div className="text-sm text-red-400 mt-2">{error}</div>}
+        </section>
+
+        <ListsSection hideForm />
+
+        <section className="px-4 py-4">
+          <h2 className="font-bold flex items-center gap-1.5 mb-3"><Globe size={16} /> 公開リスト</h2>
+          {!publicLists && <div className="text-sm text-muted">読み込み中...</div>}
+          {publicLists?.length === 0 && <div className="text-sm text-muted">公開リストはまだありません。</div>}
+          <div className="space-y-1">
+            {publicLists?.map((l: any) => (
+              <Link key={l.id} href={`/lists/${l.id}`} className="flex items-center gap-3 px-3 py-2 rounded-2xl hover:bg-tertiary">
+                <Avatar src={l.owner?.avatarUrl} name={l.owner?.displayName} size={36} className="shrink-0" />
+                <span className="flex-1 min-w-0">
+                  <span className="font-medium truncate block">{l.name}</span>
+                  <span className="text-xs text-muted truncate block">
+                    @{l.owner?.username} · メンバー {l._count?.members ?? 0}人
+                    {l.description ? ` · ${l.description}` : ""}
+                  </span>
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

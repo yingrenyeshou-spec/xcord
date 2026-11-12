@@ -36,6 +36,8 @@ type MentionInputProps = {
   className?: string;
   autoFocus?: boolean;
   onSubmit?: () => void;
+  /** 入力が空の状態で ↑ キーを押したとき（直前の自分のメッセージ編集用）。 */ 
+  onArrowUp?: () => void;
   allowSpecialMentions?: boolean;
   mobileEnterCreatesNewLine?: boolean;
   /** Discord風: multilineでもEnterで送信し、Shift+Enterで改行する。 */
@@ -118,6 +120,7 @@ export default function MentionInput({
   className,
   autoFocus,
   onSubmit,
+  onArrowUp,
   allowSpecialMentions = false,
   mobileEnterCreatesNewLine = false,
   submitOnEnter = false,
@@ -384,6 +387,14 @@ export default function MentionInput({
         closeDropdown();
         return;
       }
+    }
+
+    // ↑キー: 入力が空なら直前の自分のメッセージ編集へ（Discordと同じ）。
+    // サジェスト表示中は ↑ が候補移動に使われるため、ここには来ない。
+    if (event.key === "ArrowUp" && onArrowUp && value.trim() === "") {
+      event.preventDefault();
+      onArrowUp();
+      return;
     }
 
     if ((submitOnEnter || !multiline) && event.key === "Enter" && !event.shiftKey) {

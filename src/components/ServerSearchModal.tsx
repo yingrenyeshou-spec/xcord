@@ -1,0 +1,102 @@
+"use client";
+// サーバー内メッセージ検索モーダル（Discord の検索ボックス相当）。
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Search, X, Hash, Volume2 } from "lucide-react";
+import Avatar from "@/components/Avatar";
+
+type Props = {
+  serverId: string;
+  initialQuery?: string;
+  onClose: () => void;
+};
+
+export default function ServerSearchModal({ serverId, initialQuery = "", onClose }: Props) {
+  const router = useRouter();
+  const [query, setQuery] = useState(initialQuery);
+  const [debounced, setDebounced] = useState(initialQuery);
+  const [results, setResults] = useState<any[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [searched, setSearched] = useState(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebounced(query), 300);
+    return () => window.clearTimeout(t);
+  }, [query]);
+
+  const load = async (before?: string | null, beforeId?: string | null) => {
+    const q = debounced.trim();
+    if (!q) { setResults([]); setHasMore(false); setSearched(false); return; }
+    setLoading(true);
+    const url = `/api/servers/${serverId}/messages/search?q=${encodeURIComponent(q)}${before ? `&before=${encodeURIComponent(before)}&beforeId=${encodeURIComponent(beforeId || "")}` : ""}`;
+    const res = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    setResults((prev) => (before ? [...prev, ...(data.results || [])] : data.results || []));
+    setHasMore(!!data.hasMore);
+    setSearched(true);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    load(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debounced]);
+
+  const openResult = (r: any) => {
+    onClose();
+    router.push(`/servers/${serverId}/channels/${r.channel.id}?message=${r.id}`);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 px-3" role="dialog" aria-modal="true">
+      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
+      <div className="relative w-full max-w-2xl bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden">
+        <div className="flex items-center gap-2 p-3 border-b border-app">
+          <Search size={18} className="text-muted shrink-0" />
+          <input
+            autoFocus
+            className="input flex-1"
+            placeholder="サーバー内を検索...（from:名前 has:image before:2026-01-01）"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}
+          />
+          <button onClick={onClose} className="text-muted hover:text-primary" aria-label="閉じる"><X size={18} /></button>
+        </div>
+        <div className="px-4 py-2 text-xs text-muted border-b border-app">
+          演算子: <code>from:ユーザー名</code> <code>has:image / video / file / link</code> <code>before:YYYY-MM-DD</code> <code>after:YYYY-MM-DD</code>
+        </div>
+        <div className="max-h-[55vh] overflow-y-auto p-2">
+          {loading && results.length === 0 && <div className="text-sm text-muted text-center py-6">検索中…</div>}
+          {!loading && searched && results.length === 0 && (
+            <div className="text-sm text-muted text-center py-6">「{debounced}」に一致するメッセージは見つかりませんでした</div>
+          )}
+          {results.map((r: any) => (
+            <button key={r.id} onClick={() => openResult(r)} className="w-full text-left flex items-start gap-3 px-2 py-2 rounded-lg hover:bg-tertiary">
+              <Avatar src={r.user?.avatarUrl} name={r.user?.displayName || r.user?.username} size={32} className="shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-sm">
+                  <span className="font-semibold truncate">{r.user?.displayName || r.user?.username}</span>
+                  <span className="text-muted shrink-0 flex items-center gap-0.5 text-xs">
+                    {r.channel?.type === "voice" ? <Volume2 size={12} /> : <Hash size={12} />}
+                    {r.channel?.name}
+                  </span>
+                  <span className="text-muted text-xs shrink-0 ml-auto">{new Date(r.createdAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+                </div>
+                <div className="text-sm break-words line-clamp-2">{r.content || (r.images?.length ? `添付ファイル ${r.images.length}件` : "（内容なし）")}</div>
+              </div>
+            </button>
+          ))}
+          {hasMore && (
+            <button
+              className="btn-ghost border border-app text-sm w-full mt-2"
+              onClick={() => load(results[results.length - 1].createdAt, results[results.length - 1].id)}
+              disabled={loading}
+            >さらに読み込む</button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -97,7 +97,7 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
             <img
               src={optimizedImageUrl(images[0], 1200)}
               className="w-full h-full object-contain transition-transform duration-300 hover:scale-[1.02]"
-              alt=""
+              alt={findAttachmentMeta(meta, images[0])?.alt || ""}
               onLoad={(e) => {
                 const img = e.currentTarget;
                 if (img.naturalWidth && img.naturalHeight) {
@@ -147,7 +147,7 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
                 src={optimizedImageUrl(img, 800)}
                 loading="lazy"
                 className="w-full h-full object-cover transition-transform duration-300 hover:scale-[1.03]"
-                alt=""
+                alt={findAttachmentMeta(meta, img)?.alt || ""}
               />
             )}
             {getAttachmentKind(img) === "video" && (

@@ -4,7 +4,7 @@ import useSWR from "swr";
 import { tokenizeContent, parseInviteCode, parsePostId, isSpecialMention, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
 import ServerInviteEmbed from "./ServerInviteEmbed";
 import PostEmbed from "./PostEmbed";
-import LinkChip from "./LinkChip";
+import OgpCard from "./OgpCard";
 import HtmlSnippetCard from "./HtmlSnippetCard";
 import UserBadge from "./UserBadge";
 
@@ -13,9 +13,12 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function MentionText({
   content,
   allowSpecialMentions = false,
+  edited = false,
 }: {
   content: string;
   allowSpecialMentions?: boolean;
+  /** 編集済みマークを本文の直後に（Discord と同じ位置）出す。 */
+  edited?: boolean;
 }) {
   const tokens = tokenizeContent(content);
   const { data: emojis } = useSWR(
@@ -49,6 +52,8 @@ export default function MentionText({
 
   const { isEmojiOnly, count: emojiCount } = analyzeEmojiOnlyContent(content);
   const isJumbo = isEmojiOnly && emojiCount <= 27;
+  // カスタム絵文字1つだけのメッセージはステッカーのように大きく出す（Discordと同じ）。
+  const isSticker = tokens.length === 1 && tokens[0]?.type === "emoji";
 
   const isHtml = looksLikeHtmlSnippet(content);
 
@@ -116,9 +121,11 @@ export default function MentionText({
               return (
                 <img key={i} src={emojiData.url} alt={`:${t.value}:`} 
                   title={`:${t.value}:${emojiData.serverName ? ` (${emojiData.serverName})` : ""}`}
-                  className={isJumbo
-                    ? "inline-block w-11 h-11 align-text-bottom object-contain"
-                    : "inline-block w-8 h-8 align-text-bottom object-contain"} />
+                  className={isSticker
+                    ? "inline-block w-40 h-40 align-text-bottom object-contain"
+                    : isJumbo
+                      ? "inline-block w-11 h-11 align-text-bottom object-contain"
+                      : "inline-block w-8 h-8 align-text-bottom object-contain"} />
               );
             }
             return <span key={i}>:{t.value}:</span>;
@@ -126,10 +133,11 @@ export default function MentionText({
           return <span key={i}>{t.value}</span>;
         })}
       </span>
+      {edited && <span className="text-[10px] text-muted"> (編集済み)</span>}
       {firstUrl && (
         firstPostId ? <PostEmbed postId={firstPostId} /> :
         inviteCode ? <ServerInviteEmbed code={inviteCode} /> :
-        <LinkChip url={firstUrl} />
+        <OgpCard url={firstUrl} />
       )}
       {isHtml && <HtmlSnippetCard code={content} />}
     </div>

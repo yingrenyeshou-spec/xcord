@@ -3,7 +3,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasServerPermission } from "@/lib/permissions";
+import { logAudit } from "@/lib/auditLog";
+import { hasServerPermission, isChannelOverridablePermission } from "@/lib/permissions";
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -37,11 +38,35 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (body.categoryId === null || typeof body.categoryId === "string") data.categoryId = body.categoryId || null;
   if (typeof body.position === "number") data.position = body.position;
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
+  if (typeof body.topic === "string") data.topic = body.topic.slice(0, 120).trim() || null;
+  if (typeof body.slowmodeSeconds === "number") data.slowmodeSeconds = Math.max(0, Math.min(21600, Math.floor(body.slowmodeSeconds)));
+  if (typeof body.isNsfw === "boolean") data.isNsfw = body.isNsfw;
+  if (typeof body.isAnnouncement === "boolean") data.isAnnouncement = body.isAnnouncement;
+  if (typeof body.userLimit === "number") data.userLimit = Math.max(0, Math.min(99, Math.floor(body.userLimit)));
 
   const hasRoleList = Array.isArray(body.allowedRoleIds);
   const hasMemberList = Array.isArray(body.allowedMemberIds);
   const allowedRoleIds: string[] = hasRoleList ? body.allowedRoleIds.filter((x: unknown) => typeof x === "string") : [];
   const allowedMemberIds: string[] = hasMemberList ? body.allowedMemberIds.filter((x: unknown) => typeof x === "string") : [];
+  // B-52: 権限の上書き（[{ roleId, allow: [], deny: [] }]）。許可される権限は
+  // SEND_MESSAGES / MANAGE_MESSAGES のみ。
+  const parseOverrides = (list: unknown) => {
+    const out = new Map<string, { allow: string[]; deny: string[] }>();
+    if (!Array.isArray(list)) return out;
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const id = (item as any).roleId || (item as any).serverMemberId;
+      if (typeof id !== "string") continue;
+      const clean = (v: unknown) =>
+        Array.isArray(v) ? Array.from(new Set(v.filter((x) => typeof x === "string" && isChannelOverridablePermission(x)))) : [];
+      out.set(id, { allow: clean((item as any).allow), deny: clean((item as any).deny) });
+    }
+    return out;
+  };
+  const hasRoleOverrides = Array.isArray(body.roleOverrides);
+  const hasMemberOverrides = Array.isArray(body.memberOverrides);
+  const roleOverrides = parseOverrides(body.roleOverrides);
+  const memberOverrides = parseOverrides(body.memberOverrides);
 
   const channel = await prisma.$transaction(async (tx) => {
     const current = await tx.channel.findUnique({ where: { id: params.channelId }, select: { id: true, categoryId: true, position: true, serverId: true } });
@@ -54,29 +79,51 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const clamped = Math.min(nextPosition, siblings.length);
     const ordered = [...siblings]; ordered.splice(clamped, 0, { id: params.channelId });
     await Promise.all(ordered.map((item, idx) => tx.channel.update({ where: { id: item.id }, data: { position: idx } })));
-    // 許可ロール・許可メンバーのリストが渡された場合は丸ごと入れ替える(差分計算はせずシンプルに)
-    if (hasRoleList) {
+    // 許可ロール・許可メンバーのリストが渡された場合は丸ごと入れ替える(差分計算はせずシンプルに)。
+    // B-52: 上書きも同じ行に載る。行は「閲覧許可」または「上書きあり」の
+    // どちらかがあれば残し、どちらも無ければ作らない。
+    if (hasRoleList || hasRoleOverrides) {
+      // 上書きだけ送られた場合は、既存の閲覧許可ロールを温存する。
+      const existingRoleRows = await tx.channelRoleAccess.findMany({ where: { channelId: params.channelId }, select: { roleId: true } });
+      const viewRoleIds = hasRoleList ? allowedRoleIds : existingRoleRows.map((r) => r.roleId);
       await tx.channelRoleAccess.deleteMany({ where: { channelId: params.channelId } });
-      if (allowedRoleIds.length) {
-        await tx.channelRoleAccess.createMany({
-          data: allowedRoleIds.map((roleId) => ({ channelId: params.channelId, roleId })),
-          skipDuplicates: true,
-        });
+      const roleRows = new Map<string, { allow: string[]; deny: string[] }>();
+      for (const roleId of viewRoleIds) roleRows.set(roleId, { allow: [], deny: [] });
+      for (const [roleId, ov] of roleOverrides) {
+        const cur = roleRows.get(roleId) || { allow: [], deny: [] };
+        cur.allow = ov.allow; cur.deny = ov.deny;
+        roleRows.set(roleId, cur);
+      }
+      const createData = [...roleRows.entries()]
+        .filter(([roleId, ov]) => ov.allow.length > 0 || ov.deny.length > 0 || viewRoleIds.includes(roleId))
+        .map(([roleId, ov]) => ({ channelId: params.channelId, roleId, allow: ov.allow, deny: ov.deny }));
+      if (createData.length) {
+        await tx.channelRoleAccess.createMany({ data: createData, skipDuplicates: true });
       }
     }
-    if (hasMemberList) {
+    if (hasMemberList || hasMemberOverrides) {
+      const existingMemberRows = await tx.channelMemberAccess.findMany({ where: { channelId: params.channelId }, select: { serverMemberId: true } });
+      const viewMemberIds = hasMemberList ? allowedMemberIds : existingMemberRows.map((r) => r.serverMemberId);
       await tx.channelMemberAccess.deleteMany({ where: { channelId: params.channelId } });
-      if (allowedMemberIds.length) {
-        await tx.channelMemberAccess.createMany({
-          data: allowedMemberIds.map((serverMemberId) => ({ channelId: params.channelId, serverMemberId })),
-          skipDuplicates: true,
-        });
+      const memberRows = new Map<string, { allow: string[]; deny: string[] }>();
+      for (const serverMemberId of viewMemberIds) memberRows.set(serverMemberId, { allow: [], deny: [] });
+      for (const [serverMemberId, ov] of memberOverrides) {
+        const cur = memberRows.get(serverMemberId) || { allow: [], deny: [] };
+        cur.allow = ov.allow; cur.deny = ov.deny;
+        memberRows.set(serverMemberId, cur);
+      }
+      const createData = [...memberRows.entries()]
+        .filter(([serverMemberId, ov]) => ov.allow.length > 0 || ov.deny.length > 0 || viewMemberIds.includes(serverMemberId))
+        .map(([serverMemberId, ov]) => ({ channelId: params.channelId, serverMemberId, allow: ov.allow, deny: ov.deny }));
+      if (createData.length) {
+        await tx.channelMemberAccess.createMany({ data: createData, skipDuplicates: true });
       }
     }
     return tx.channel.findUnique({ where: { id: params.channelId }, include: { allowedRoles: true, allowedMembers: true } });
   });
 
   pushServerEvent(params.id, "server:channel-update", { action: "updated", channel });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.update", targetType: "channel", targetId: channel.id, targetName: channel.name });
   return NextResponse.json(channel);
 }
 
@@ -90,7 +137,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const remaining = await prisma.channel.count({ where: { serverId: params.id } });
   if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
 
+  const deletedChannel = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { name: true } });
   await prisma.channel.delete({ where: { id: params.channelId } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.delete", targetType: "channel", targetId: params.channelId, targetName: deletedChannel?.name || null });
   pushServerEvent(params.id, "server:channel-update", { action: "deleted", channelId: params.channelId });
   return NextResponse.json({ ok: true });
 }

@@ -20,5 +20,9 @@ export async function GET() {
     include: { server: { select: { name: true } } },
     orderBy: { createdAt: "asc" },
   });
-  return NextResponse.json(emojis);
+  // 既存分はフラグが無くても URL が .gif ならアニメーション絵文字として扱う。
+  return NextResponse.json(emojis.map((e) => ({
+    ...e,
+    animated: e.animated || /\.gif(\?|$)/i.test(e.imageUrl),
+  })));
 }

@@ -34,6 +34,7 @@ export const attachmentMetaSchema = z
       width: z.number().int().positive().optional().nullable(),
       height: z.number().int().positive().optional().nullable(),
       posterUrl: imageUrlSchema.optional().nullable(),
+      alt: z.string().max(200).optional().nullable(),
     })
   )
   .max(4)
@@ -73,6 +74,8 @@ export const postCreateSchema = z.object({
   quoteMode: z.enum(["normal", "image-only", "none"]).default("normal"),
   isAnnouncement: z.boolean().optional(),
   visibility: z.string().optional(),
+  // 返信を許可する範囲（"everyone" | "following" | "mentioned"）。
+  replyPolicy: z.enum(["everyone", "following", "mentioned"]).optional().default("everyone"),
   consumeDraftId: z.string().cuid().optional().nullable(),
   parentId: z.string().cuid().optional().nullable(),
   poll: z
@@ -115,11 +118,15 @@ export const dmCreateSchema = z.object({
 export const userListCreateSchema = z.object({
   name: z.string().trim().min(1).max(50).regex(forbiddenControlChars),
   description: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
+  isPublic: z.boolean().optional(),
+  bannerUrl: z.string().trim().max(500).optional().nullable(),
 });
 
 export const userListPatchSchema = z.object({
   name: z.string().trim().min(1).max(50).regex(forbiddenControlChars).optional(),
   description: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
+  isPublic: z.boolean().optional(),
+  bannerUrl: z.string().trim().max(500).optional().nullable(),
 });
 
 export const highlightCreateSchema = z.object({

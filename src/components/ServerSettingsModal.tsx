@@ -6,22 +6,26 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
   X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban,
-  Link2, AlertTriangle, Upload, PartyPopper, Hash, Sparkles,
+  Link2, AlertTriangle, Upload, PartyPopper, Hash, Sparkles, ScrollText, Webhook as WebhookIcon, Bot,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, getRoleSwatchStyle, isGradientRole } from "@/lib/roleStyles";
+import { VERIFICATION_LEVELS } from "@/lib/serverSafety";
 import Avatar from "./Avatar";
 import RoleIcon from "./RoleIcon";
 // P2-6: 招待タブは ServerSettingsInvitesTab.tsx に抽出済み (挙動変更なし)。
 import ServerSettingsInvitesTab from "./ServerSettingsInvitesTab";
+import AuditLogTab from "./AuditLogTab";
+import WebhookTab from "./WebhookTab";
+import BotTab from "./BotTab";
 import dynamic from "next/dynamic";
 // P1-6: 絵文字ピッカーは絵文字タブを開くときだけ読み込む。
 const EmojiPicker = dynamic(() => import("./EmojiPicker"), { ssr: false });
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
-type Section = "overview" | "roles" | "emoji" | "ai" | "members" | "invites" | "bans";
+type Section = "overview" | "roles" | "emoji" | "ai" | "members" | "invites" | "bans" | "audit" | "webhooks" | "bots";
 
 const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; icon: ReactNode }[] }[] = [
   { header: null, items: [{ id: "overview", label: "概要", icon: <SettingsIcon size={16} /> }] },
@@ -41,10 +45,18 @@ const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; 
       { id: "bans", label: "BAN", icon: <Ban size={16} /> },
     ],
   },
+  {
+    header: "サーバー管理",
+    items: [
+      { id: "audit", label: "監査ログ", icon: <ScrollText size={16} /> },
+      { id: "webhooks", label: "Webhook", icon: <WebhookIcon size={16} /> },
+      { id: "bots", label: "Bot", icon: <Bot size={16} /> },
+    ],
+  },
 ];
 
 const SECTION_LABEL: Record<Section, string> = {
-  overview: "概要", roles: "ロール", emoji: "絵文字", ai: "AI設定", members: "メンバー", invites: "招待", bans: "BAN一覧",
+  overview: "概要", roles: "ロール", emoji: "絵文字", ai: "AI設定", members: "メンバー", invites: "招待", bans: "BAN一覧", audit: "監査ログ", webhooks: "Webhook", bots: "Bot",
 };
 
 // Discord風のフルページ・サーバー設定画面。
@@ -112,6 +124,9 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
           {section === "members" && <MembersTab server={server} onSaved={onSaved} />}
           {section === "invites" && <ServerSettingsInvitesTab serverId={server.id} isOwner={isOwner} />}
           {section === "bans" && <BansTab server={server} />}
+          {section === "audit" && <AuditLogTab serverId={server.id} />}
+          {section === "webhooks" && <WebhookTab server={server} />}
+          {section === "bots" && <BotTab server={server} />}
         </div>
       </div>
 
@@ -135,6 +150,8 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
   const [welcomeEnabled, setWelcomeEnabled] = useState(!!server.welcomeEnabled);
   const [welcomeChannelId, setWelcomeChannelId] = useState(server.welcomeChannelId || "");
   const [welcomeMessage, setWelcomeMessage] = useState(server.welcomeMessage || "");
+  const [verificationLevel, setVerificationLevel] = useState(server.verificationLevel || "none");
+  const [blockedWordsText, setBlockedWordsText] = useState((server.blockedWords || []).join("\n"));
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -168,6 +185,7 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
         body: JSON.stringify({
           name, description, iconUrl, bannerUrl, isPublic,
           welcomeEnabled, welcomeChannelId: welcomeChannelId || null, welcomeMessage: welcomeMessage || null,
+          verificationLevel, blockedWords: blockedWordsText.split("\n").map((w) => w.trim()).filter(Boolean),
         }),
       });
       const data = await res.json();
@@ -269,6 +287,30 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
             </div>
           </div>
         )}
+      </div>
+
+      <div className="border-t border-app pt-4 space-y-3">
+        <div className="text-sm font-bold">安全設定</div>
+        <div>
+          <label className="text-sm text-muted">認証レベル</label>
+          <select className="input" value={verificationLevel} onChange={(e) => setVerificationLevel(e.target.value)} disabled={!canEdit}>
+            {VERIFICATION_LEVELS.map((lv) => (
+              <option key={lv.value} value={lv.value}>{lv.label} — {lv.desc}</option>
+            ))}
+          </select>
+          <div className="text-xs text-muted mt-1">条件を満たさないメンバーはメッセージを送信できません（オーナーとサイト管理者は免除）。</div>
+        </div>
+        <div>
+          <label className="text-sm text-muted">ブロックワード（1行に1語）</label>
+          <textarea
+            className="input min-h-[60px]"
+            value={blockedWordsText}
+            onChange={(e) => setBlockedWordsText(e.target.value)}
+            placeholder={"例:\n荒らしに使う言葉\n宣伝したい単語"}
+            disabled={!canEdit}
+          />
+          <div className="text-xs text-muted mt-1">ここに含まれる言葉が入ったメッセージは送信できません（オーナーとメッセージ管理権限者は免除。どの言葉に引っかかったかは送信者には表示されません）。</div>
+        </div>
       </div>
 
       {msg && <div className="text-sm text-muted">{msg}</div>}
@@ -422,6 +464,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
   const { data: emojis, mutate } = useSWR(`/api/servers/${serverId}/emojis`, fetcher);
   const [name, setName] = useState("");
   const [pendingImageUrl, setPendingImageUrl] = useState("");
+  const [pendingAnimated, setPendingAnimated] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -433,6 +476,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
     try {
       const imageUrl = await compressImage(file, 128, 0.9, "emojis");
       setPendingImageUrl(imageUrl);
+      setPendingAnimated(file.type === "image/gif");
     } catch (e) {
       setError(e instanceof Error ? e.message : "画像の準備に失敗しました");
     } finally {
@@ -449,12 +493,13 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
       const res = await fetch(`/api/servers/${serverId}/emojis`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), imageUrl: pendingImageUrl }),
+        body: JSON.stringify({ name: name.trim(), imageUrl: pendingImageUrl, animated: pendingAnimated }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "追加に失敗しました");
       setName("");
       setPendingImageUrl("");
+      setPendingAnimated(false);
       mutate();
     } catch (e) {
       setError(e instanceof Error ? e.message : "追加に失敗しました");
@@ -471,12 +516,15 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
 
   return (
     <div className="space-y-3">
-      <div className="text-xs text-muted">{count}/50 個使用中 <span className="nitro-chip ml-1">Nitro解放</span></div>
+      <div className="text-xs text-muted">{count}/50 個使用中 <span className="nitro-chip ml-1">Nitro解放</span> <span className="ml-1">GIF（アニメーション）も使えます</span></div>
       <div className="grid grid-cols-6 gap-2">
         {emojis?.map((e: any) => (
           <div key={e.id} className="relative group">
-            <div className="w-full aspect-square rounded-lg bg-tertiary flex items-center justify-center overflow-hidden" title={`:${e.name}:`}>
+            <div className="w-full aspect-square rounded-lg bg-tertiary flex items-center justify-center overflow-hidden relative" title={`:${e.name}:`}>
               <img src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
+              {(e.animated || /\.gif(\?|$)/i.test(e.imageUrl)) && (
+                <span className="absolute top-0.5 left-0.5 text-[9px] font-bold bg-black/60 text-white rounded px-1 py-px">アニメ</span>
+              )}
             </div>
             {canManage && (
               <button onClick={() => remove(e.id)}
@@ -644,7 +692,7 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
                   </div>
                 )}
                 {canTouch && <button onClick={() => setEditing(r)} className="text-xs text-muted hover:text-primary">編集</button>}
-                {canTouch && <button onClick={() => del(r.id)} className="text-muted hover:text-red-400"><Trash2 size={14} /></button>}
+                {canTouch && !r.isEveryone && <button onClick={() => del(r.id)} className="text-muted hover:text-red-400"><Trash2 size={14} /></button>}
               </div>
             </div>
           );
@@ -667,6 +715,8 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
   const [gradientEnabled, setGradientEnabled] = useState(!!role?.gradientEnabled);
   const [icon, setIcon] = useState<string | null>(role?.icon || null);
   const [permissions, setPermissions] = useState<string[]>(role?.permissions || []);
+  const [hoist, setHoist] = useState(!!role?.hoist);
+  const [mentionable, setMentionable] = useState(role?.mentionable !== false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -685,7 +735,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
       const res = await fetch(url, {
         method: role ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, color, secondaryColor: gradientEnabled ? secondaryColor : null, gradientEnabled, icon, permissions }),
+        body: JSON.stringify({ name, color, secondaryColor: gradientEnabled ? secondaryColor : null, gradientEnabled, icon, permissions, hoist, mentionable }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存に失敗しました");
@@ -728,6 +778,16 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
         <div className="text-[11px] text-muted mt-1">設定すると、このロールを持つメンバーの名前の横にアイコンが表示されます。</div>
       </div>
       <div className="rounded-xl border border-app bg-tertiary/30 p-3 space-y-3">
+        <label className="flex items-center justify-between gap-3 text-sm">
+          <span className="font-medium">メンバー一覧で別枠表示する</span>
+          <input type="checkbox" className="toggle-switch" checked={hoist} onChange={(e) => setHoist(e.target.checked)} />
+        </label>
+        <div className="text-[11px] text-muted -mt-1">オンにすると、このロールを持つメンバーがメンバー一覧で「{name || "ロール名"}」の枠にまとめて表示されます。</div>
+        <label className="flex items-center justify-between gap-3 text-sm">
+          <span className="font-medium">このロールをメンション可能にする</span>
+          <input type="checkbox" className="toggle-switch" checked={mentionable} onChange={(e) => setMentionable(e.target.checked)} />
+        </label>
+        <div className="text-[11px] text-muted -mt-1">オフにすると、@{name || "ロール名"} と書いてもメンバーに通知が届きません。</div>
         <label className="flex items-center justify-between gap-3 text-sm">
           <span className="font-medium">Nitro風グラデーション</span>
           <input type="checkbox" className="toggle-switch" checked={gradientEnabled} onChange={(e) => setGradientEnabled(e.target.checked)} />

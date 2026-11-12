@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { countGroupUnread } from "@/lib/unreadCounts";
+import { pendingRequestSenderIds } from "@/lib/dmRequests";
 
 // GET /api/unread
 // サイドバー/サーバーレール/モバイルナビの「メッセージ」赤バッジ用の未読集計。
@@ -29,9 +30,14 @@ export async function GET() {
     }),
   ]);
 
+  // メッセージ申請中（自分宛て・未承認）の相手からの未読・不在着信はバッジに出さない。
+  // 通知を切った相手（DMNotifySetting level "none"）の未読・不在着信も出さない。
+  const pendingSenders = await pendingRequestSenderIds(me);
+  const mutedSettings = await prisma.dMNotifySetting.findMany({ where: { userId: me, level: "none" }, select: { partnerId: true } });
+  const mutedPartnerIds = new Set(mutedSettings.map((r) => r.partnerId));
   const dmByUser: Record<string, number> = {};
-  for (const g of dmGroups) dmByUser[g.senderId] = (dmByUser[g.senderId] || 0) + g._count._all;
-  for (const c of missedCalls) dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + c._count._all;
+  for (const g of dmGroups) { if (pendingSenders.includes(g.senderId) || mutedPartnerIds.has(g.senderId)) continue; dmByUser[g.senderId] = (dmByUser[g.senderId] || 0) + g._count._all; }
+  for (const c of missedCalls) { if (pendingSenders.includes(c.fromId) || mutedPartnerIds.has(c.fromId)) continue; dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + c._count._all; }
 
   // P0-10: 従来はグループごとに count を 1 回ずつ発行していた（N+1）。
   // しきい値（グループごとの既読位置）付きの集計クエリ 1 回に置き換える。

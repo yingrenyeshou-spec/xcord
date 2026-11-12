@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { pendingRequestSenderIds } from "@/lib/dmRequests";
 
 // 通話ログをDM一覧の「最新メッセージ」欄に表示するためのプレビュー文言
 // (不在着信をDM欄で見逃さないようにするための表示。詳細なアイコンはDM画面側で描画する)
@@ -26,7 +27,7 @@ export async function GET() {
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
   // 未読件数も groupBy 集計で取る。レスポンスの形は従来通り
   // [{ partner, lastMessage, unreadCount, isPinned }]。
-  const [sentPartners, receivedPartners, unreadGroups, calls, me] = await Promise.all([
+  const [sentPartners, receivedPartners, unreadGroups, calls, me, mutedSettings] = await Promise.all([
     prisma.directMessage.groupBy({
       by: ["receiverId"],
       where: { senderId: uid },
@@ -51,15 +52,21 @@ export async function GET() {
       select: { id: true, fromId: true, toId: true, video: true, status: true, startedAt: true, endedAt: true },
     }),
     prisma.user.findUnique({ where: { id: uid }, select: { pinnedDmIds: true } }),
+    prisma.dMNotifySetting.findMany({ where: { userId: uid, level: "none" }, select: { partnerId: true } }),
   ]);
   const pinnedDmIds = me?.pinnedDmIds || [];
+  // 通知を切った相手の未読は 0 として返す（バッジ・太字表示を出さない）。
+  const mutedPartnerIds = new Set(mutedSettings.map((r: any) => r.partnerId));
   const unreadByPartner = new Map(unreadGroups.map((g) => [g.senderId, g._count._all]));
 
   const partnerIds = Array.from(
     new Set([...sentPartners.map((g) => g.receiverId), ...receivedPartners.map((g) => g.senderId)])
   );
+  // メッセージ申請中（自分宛て・未承認）の相手は一覧に出さない。
+  const pendingSenders = await pendingRequestSenderIds(uid);
+  const visiblePartnerIds = partnerIds.filter((id) => !pendingSenders.includes(id));
   const latestMessages = await Promise.all(
-    partnerIds.map((partnerId) =>
+    visiblePartnerIds.map((partnerId) =>
       prisma.directMessage.findFirst({
         where: {
           OR: [
@@ -139,7 +146,9 @@ export async function GET() {
   const result = Array.from(map.values())
     .map(({ __callSeen, ...rest }) => ({
       ...rest,
-      unreadCount: (rest.unreadCount || 0) + (missedByPartner.get(rest.partner.id) || 0),
+      unreadCount: mutedPartnerIds.has(rest.partner.id)
+        ? 0
+        : (rest.unreadCount || 0) + (missedByPartner.get(rest.partner.id) || 0),
     }))
     // 従来は最新メッセージ順に並んでいたため、その並びを保つ
     .sort((a, b) => new Date(b.lastMessage.createdAt).getTime() - new Date(a.lastMessage.createdAt).getTime());

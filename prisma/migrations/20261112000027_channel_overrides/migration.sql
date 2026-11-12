@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "ChannelRoleAccess" ADD COLUMN "allow" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "ChannelRoleAccess" ADD COLUMN "deny" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "ChannelMemberAccess" ADD COLUMN "allow" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "ChannelMemberAccess" ADD COLUMN "deny" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

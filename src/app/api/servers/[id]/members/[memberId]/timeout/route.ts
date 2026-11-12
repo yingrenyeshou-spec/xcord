@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 
@@ -65,7 +66,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
 
   const timeoutUntil = new Date(Date.now() + minutes * 60 * 1000);
+  const timeoutTargetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });
   const member = await prisma.serverMember.update({ where: { id: params.memberId }, data: { timeoutUntil } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.timeout", targetType: "user", targetId: target.userId, targetName: timeoutTargetUser ? `@${timeoutTargetUser.username}` : null, details: { minutes } });
   pushServerEvent(params.id, "server:member-update", { action: "timeout", memberId: member.id, userId: member.userId });
   return NextResponse.json(member);
 }
@@ -81,7 +84,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 別サーバーのメンバーIDを指定して、他サーバーのタイムアウトを解除できないようにする
   const target = await prisma.serverMember.findUnique({ where: { id: params.memberId } });
   if (!target || target.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  const untimeoutTargetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });
   const member = await prisma.serverMember.update({ where: { id: params.memberId }, data: { timeoutUntil: null } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.untimeout", targetType: "user", targetId: target.userId, targetName: untimeoutTargetUser ? `@${untimeoutTargetUser.username}` : null });
   pushServerEvent(params.id, "server:member-update", { action: "timeout-cleared", memberId: member.id, userId: member.userId });
   return NextResponse.json(member);
 }

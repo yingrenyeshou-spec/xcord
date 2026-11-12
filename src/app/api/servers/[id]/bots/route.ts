@@ -1,0 +1,83 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { randomBytes } from "crypto";
+import bcrypt from "bcryptjs";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { hasServerPermission } from "@/lib/permissions";
+
+// Bot 管理 API（B-53）。サーバーごとに Bot を作る。Bot は専用の User 行
+// （isBot=true、ログイン不可のランダムパスワード）を持ち、サーバーの
+// メンバーとして自動追加される。トークンで /api/bot/... から投稿する。
+async function ensureCanManage(serverId: string, userId: string) {
+  const server = await prisma.server.findUnique({ where: { id: serverId } });
+  if (!server) return { ok: false as const, status: 404, error: "見つかりません" };
+  if (server.ownerId === userId) return { ok: true as const };
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId, serverId } },
+    include: { roles: { include: { role: true } } },
+  });
+  const roles = member?.roles.map((r) => r.role) || [];
+  if (!hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles })) {
+    return { ok: false as const, status: 403, error: "権限がありません" };
+  }
+  return { ok: true as const };
+}
+
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const check = await ensureCanManage(params.id, session.user.id);
+  if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  const bots = await prisma.botToken.findMany({
+    where: { serverId: params.id },
+    orderBy: { createdAt: "desc" },
+    include: {
+      botUser: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      creator: { select: { id: true, username: true, displayName: true } },
+    },
+  });
+  return NextResponse.json(bots);
+}
+
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const check = await ensureCanManage(params.id, session.user.id);
+  if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  const body = await req.json().catch(() => ({}));
+  const name = String(body.name || "").trim().slice(0, 80);
+  if (!name) return NextResponse.json({ error: "Bot の名前は必須です" }, { status: 400 });
+  const count = await prisma.botToken.count({ where: { serverId: params.id } });
+  if (count >= 5) {
+    return NextResponse.json({ error: "Bot は1サーバーにつき5つまでです" }, { status: 400 });
+  }
+  const username = `bot_${randomBytes(6).toString("hex")}`;
+  const botUser = await prisma.user.create({
+    data: {
+      username,
+      displayName: name,
+      passwordHash: await bcrypt.hash(randomBytes(32).toString("hex"), 10),
+      isBot: true,
+    },
+  });
+  await prisma.serverMember.create({
+    data: { serverId: params.id, userId: botUser.id, role: "member" },
+  });
+  const bot = await prisma.botToken.create({
+    data: {
+      serverId: params.id,
+      botUserId: botUser.id,
+      name,
+      token: randomBytes(24).toString("hex"),
+      creatorId: session.user.id,
+    },
+    include: {
+      botUser: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      creator: { select: { id: true, username: true, displayName: true } },
+    },
+  });
+  return NextResponse.json(bot, { status: 201 });
+}

@@ -1,0 +1,50 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+// 投稿の分析（B-47）。X の「アクティビティを表示」と同じく、
+// 投稿者本人（または管理者）だけが見られる。
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const post = await prisma.post.findUnique({
+    where: { id: params.id },
+    select: {
+      id: true,
+      authorId: true,
+      createdAt: true,
+      viewCount: true,
+      _count: { select: { reposts: true, replies: true } },
+    },
+  });
+  if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  const isAdmin = !!(session?.user as any)?.isAdmin;
+  if (post.authorId !== session.user.id && !isAdmin) {
+    return NextResponse.json({ error: "この投稿の分析は投稿者だけが見られます" }, { status: 403 });
+  }
+  const [likes, bookmarks, reactionGroups] = await Promise.all([
+    prisma.postReaction.count({ where: { postId: params.id, emoji: "❤️" } }),
+    prisma.bookmark.count({ where: { postId: params.id } }),
+    prisma.postReaction.groupBy({
+      by: ["emoji"],
+      where: { postId: params.id },
+      _count: { emoji: true },
+      orderBy: { _count: { emoji: "desc" } },
+      take: 5,
+    }),
+  ]);
+  const engagements = likes + post._count.reposts + post._count.replies + bookmarks;
+  return NextResponse.json({
+    viewCount: post.viewCount || 0,
+    likes,
+    reposts: post._count.reposts,
+    replies: post._count.replies,
+    bookmarks,
+    engagements,
+    engagementRate: post.viewCount > 0 ? Math.round((engagements / post.viewCount) * 1000) / 10 : 0,
+    topReactions: reactionGroups.map((g) => ({ emoji: g.emoji, count: g._count.emoji })),
+    createdAt: post.createdAt,
+  });
+}

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 
@@ -48,6 +49,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return tx.category.findUnique({ where: { id: params.categoryId } });
   });
   pushServerEvent(params.id, "server:category-update", { action: "updated", category });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "category.update", targetType: "category", targetId: category.id, targetName: category.name });
   return NextResponse.json(category);
 }
 
@@ -58,9 +60,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
+  const deletedCategory = await prisma.category.findUnique({ where: { id: params.categoryId }, select: { name: true } });
   // カテゴリ削除時、所属チャンネルは未分類に戻す(チャンネル自体は削除しない)
   await prisma.channel.updateMany({ where: { categoryId: params.categoryId }, data: { categoryId: null } });
   await prisma.category.delete({ where: { id: params.categoryId } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "category.delete", targetType: "category", targetId: params.categoryId, targetName: deletedCategory?.name || null });
   pushServerEvent(params.id, "server:category-update", { action: "deleted", categoryId: params.categoryId });
   return NextResponse.json({ ok: true });
 }

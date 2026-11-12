@@ -1636,6 +1636,63 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
 .message-action-btn:active { transform: scale(.92); }
 .message-action-btn.is-danger:hover { color: #f23f42; }
 .message-action-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* チャンネルヘッダーのアイコンボタン（Discord風：開いているパネルがあるときは
+   アクティブ表示にする）。ベル／ピン／検索／メンバー／チャット切替で共用。 */
+.header-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 6px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  transition: background-color .1s ease, color .1s ease;
+  flex-shrink: 0;
+}
+.header-icon-btn:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+.header-icon-btn.is-active { color: var(--text-primary); background: var(--bg-tertiary); }
+.discord-chat-header-btn.is-active { color: var(--text-primary); background: rgba(255,255,255,.08); }
+
+/* Discord風のカスタムツールチップ（Tooltip.tsx）。ホバー後 350ms 遅れて出す。
+   外れるときはすぐ消える。矢印は ::after の三角形。 */
+.tooltip-bubble {
+  position: absolute;
+  z-index: 60;
+  pointer-events: none;
+  white-space: nowrap;
+  background: #111214;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 6px 10px;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0,0,0,.35);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .12s ease, visibility 0s linear .12s;
+}
+.tooltip-wrap:hover .tooltip-bubble,
+.tooltip-wrap:focus-within .tooltip-bubble {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity .12s ease .35s, visibility 0s linear .35s;
+}
+.tooltip-bubble::after {
+  content: "";
+  position: absolute;
+  border: 5px solid transparent;
+}
+.tooltip-bubble[data-side="top"]::after {
+  top: 100%; left: 50%; transform: translateX(-50%);
+  border-top-color: #111214;
+}
+.tooltip-bubble[data-side="bottom"]::after {
+  bottom: 100%; left: 50%; transform: translateX(-50%);
+  border-bottom-color: #111214;
+}
+.tooltip-bubble[data-side="right"]::after {
+  right: 100%; top: 50%; transform: translateY(-50%);
+  border-right-color: #111214;
+}
+
 .message-actions-divider {
   width: 1px; height: 20px;
   background: rgba(255,255,255,.08);

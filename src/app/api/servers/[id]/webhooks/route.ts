@@ -1,0 +1,92 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { randomBytes } from "crypto";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { hasServerPermission } from "@/lib/permissions";
+
+// Webhook の管理（B-12）。作成・一覧・削除はサーバーオーナーまたは
+// MANAGE_CHANNELS 権限のメンバーだけ。1サーバー最大10個。
+const MAX_WEBHOOKS_PER_SERVER = 10;
+
+async function ensureCanManage(serverId: string, userId: string) {
+  const server = await prisma.server.findUnique({ where: { id: serverId } });
+  if (!server) return { ok: false as const, status: 404, error: "見つかりません" };
+  if (server.ownerId === userId) return { ok: true as const };
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId, serverId } },
+    include: { roles: { include: { role: true } } },
+  });
+  const roles = member?.roles.map((r) => r.role) || [];
+  if (!hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles })) {
+    return { ok: false as const, status: 403, error: "権限がありません" };
+  }
+  return { ok: true as const };
+}
+
+export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const check = await ensureCanManage(params.id, session.user.id);
+  if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  const webhooks = await prisma.webhook.findMany({
+    where: { serverId: params.id },
+    orderBy: { createdAt: "asc" },
+    include: {
+      channel: { select: { id: true, name: true, type: true } },
+      creator: { select: { id: true, username: true, displayName: true } },
+    },
+  });
+  return NextResponse.json(webhooks.map((w) => ({
+    id: w.id,
+    name: w.name,
+    avatarUrl: w.avatarUrl,
+    token: w.token,
+    channelId: w.channelId,
+    channel: w.channel,
+    creator: w.creator,
+    createdAt: w.createdAt,
+  })));
+}
+
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const check = await ensureCanManage(params.id, session.user.id);
+  if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  const body = await req.json().catch(() => ({}));
+  const name = String(body.name || "").trim().slice(0, 80);
+  const channelId = String(body.channelId || "");
+  if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
+  const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { id: true, serverId: true, type: true } });
+  if (!channel || channel.serverId !== params.id) {
+    return NextResponse.json({ error: "チャンネルが見つかりません" }, { status: 404 });
+  }
+  if (channel.type !== "text") {
+    return NextResponse.json({ error: "テキストチャンネルにのみ作成できます" }, { status: 400 });
+  }
+  const count = await prisma.webhook.count({ where: { serverId: params.id } });
+  if (count >= MAX_WEBHOOKS_PER_SERVER) {
+    return NextResponse.json({ error: "Webhook は1サーバー10個までです" }, { status: 400 });
+  }
+  const webhook = await prisma.webhook.create({
+    data: {
+      serverId: params.id,
+      channelId,
+      name,
+      avatarUrl: typeof body.avatarUrl === "string" && body.avatarUrl.startsWith("http") ? body.avatarUrl.slice(0, 500) : null,
+      token: randomBytes(24).toString("hex"),
+      creatorId: session.user.id,
+    },
+  });
+  return NextResponse.json({
+    id: webhook.id,
+    name: webhook.name,
+    avatarUrl: webhook.avatarUrl,
+    token: webhook.token,
+    channelId: webhook.channelId,
+    createdAt: webhook.createdAt,
+  }, { status: 201 });
+}

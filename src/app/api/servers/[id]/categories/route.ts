@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 
@@ -44,5 +45,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     data: { serverId: params.id, name, position: (maxPos._max.position ?? 0) + 1 },
   });
   pushServerEvent(params.id, "server:category-update", { action: "created", category });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "category.create", targetType: "category", targetId: category.id, targetName: category.name });
   return NextResponse.json(category);
 }

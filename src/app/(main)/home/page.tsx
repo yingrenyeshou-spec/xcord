@@ -1,8 +1,8 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Sparkles, RefreshCw } from "lucide-react";
+import { Sparkles, RefreshCw, Pin, TrendingUp, Hash } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
@@ -18,8 +18,21 @@ const PAGE_SIZE = 50;
 export default function HomePage() {
   // ホーム (時系列・全投稿) タブは廃止。「おすすめ」(重み付きランキング) /
   // 「フォロー中」 (時系列) の2タブだけ。既定はおすすめ。
-  const [scope, setScope] = useState<"recommended" | "following">("recommended");
+  // 固定したリストは list:<id> としてタブに追加される (C-11)。
+  const [scope, setScope] = useState<string>("recommended");
+  const { data: pinnedLists } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
   const [posts, setPosts] = useState<any[] | null>(null);
+  // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
+  const { data: mutedWordsData } = useSWR("/api/me/muted-words", fetcher);
+  const mutedWords: string[] = (mutedWordsData?.words || []).map((w: any) => w.word);
+  const visiblePosts = useMemo(() => {
+    if (!posts || mutedWords.length === 0) return posts;
+    const lower = mutedWords.map((w) => w.toLowerCase());
+    return posts.filter((p) => {
+      const text = `${p.content || ""} ${p.quotePost?.content || ""}`.toLowerCase();
+      return !lower.some((w) => w && text.includes(w));
+    });
+  }, [posts, mutedWords]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [cursorId, setCursorId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
@@ -42,6 +55,10 @@ export default function HomePage() {
   // 追加ページを読み込み、際限なく遡れるようにする。
   // おすすめも offset で追加読み込みできる (並びは日中は安定するので崩れない)。
   const fetchFirstPage = useCallback(async () => {
+    if (scope.startsWith("list:")) {
+      const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline`);
+      return Array.isArray(data) ? data : [];
+    }
     const data = await fetcher(`/api/posts?scope=${scope}`);
     return Array.isArray(data) ? data : [];
   }, [scope]);
@@ -117,6 +134,20 @@ export default function HomePage() {
     if (loadingMore || !hasMore) return;
     setLoadingMore(true);
     try {
+      if (scope.startsWith("list:")) {
+        // 固定リストはタイムライン API の cursor で次の 50 件を足す。
+        if (!cursor) return;
+        const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline?cursor=${encodeURIComponent(cursor)}`);
+        const list = Array.isArray(data) ? data : [];
+        setPosts((prev) => {
+          const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
+          const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
+          return [...(prev || []), ...fresh];
+        });
+        setCursor(list.length > 0 ? list[list.length - 1].createdAt : cursor);
+        setHasMore(list.length >= PAGE_SIZE);
+        return;
+      }
       if (scope === "recommended") {
         // おすすめは offset で次の 50 件を足す (初回と同じ並び)。
         const off = posts?.length ?? 0;
@@ -196,9 +227,14 @@ export default function HomePage() {
         }}
       >
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">
-          <div className="flex relative">
+          <div className="flex relative overflow-x-auto">
             <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
+            {(pinnedLists || []).map((l: any) => (
+              <TabBtn key={l.id} active={scope === `list:${l.id}`} onClick={() => setScope(`list:${l.id}`)}>
+                <span className="inline-flex items-center gap-1"><Pin size={12} className="opacity-70" />{l.name}</span>
+              </TabBtn>
+            ))}
             <button
               onClick={refresh}
               disabled={refreshing}
@@ -237,8 +273,8 @@ export default function HomePage() {
         </div>
 
         {!posts && <TimelineSkeleton />}
-        {posts?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ投稿がありません</div>}
-        {posts?.map((p: any, i: number) => (
+        {visiblePosts?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ投稿がありません</div>}
+        {visiblePosts?.map((p: any, i: number) => (
           <div key={p.repostId ? `rp-${p.repostId}` : p.id} className={livePostId === p.id ? "post-live-in" : ""}>
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
@@ -289,7 +325,7 @@ function TabBtn({ active, children, onClick }: any) {
   return (
     <button
       onClick={onClick}
-      className={`flex-1 py-4 text-[15px] font-medium hover:bg-secondary/50 transition-colors relative focus-visible:outline-none
+      className={`flex-1 min-w-[96px] shrink-0 py-4 text-[15px] font-medium hover:bg-secondary/50 transition-colors relative focus-visible:outline-none
         ${active ? "text-primary font-bold" : "text-muted"}`}
     >
       {children}
@@ -303,6 +339,9 @@ function TabBtn({ active, children, onClick }: any) {
 function RightSidebar() {
   const [q, setQ] = useState("");
   const { data } = useSWR(q.length > 0 ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
+  // B-45: ホーム右レールにもトレンド（話題の検索ページと同じ API）。
+  const { data: trendingData } = useSWR("/api/trending/hashtags?limit=8", fetcher);
+  const trending = trendingData?.trending || [];
 
   return (
     <aside className="right-rail hidden xl:block w-[360px] p-4 space-y-3 overflow-y-auto">
@@ -339,6 +378,31 @@ function RightSidebar() {
           </div>
         )}
       </div>
+      {trending.length > 0 && (
+        <div className="card right-rail-card">
+          <div className="font-bold mb-2 flex items-center gap-1.5">
+            <TrendingUp size={16} className="text-accent" /> トレンド
+          </div>
+          <div className="space-y-0.5">
+            {trending.map((t: any, i: number) => (
+              <Link
+                key={t.tag}
+                href={`/explore/tag/${encodeURIComponent(t.tag)}`}
+                className="flex items-center gap-3 p-2 rounded hover:bg-tertiary transition-colors"
+              >
+                <div className="text-muted text-sm w-4 shrink-0 text-right">{i + 1}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium truncate flex items-center gap-0.5">
+                    <Hash size={13} className="text-accent shrink-0" />
+                    {t.tag}
+                  </div>
+                  <div className="text-muted text-xs">{t.postCount}件の投稿</div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

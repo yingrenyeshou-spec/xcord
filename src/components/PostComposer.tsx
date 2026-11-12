@@ -6,7 +6,7 @@
 // - 公開範囲は「全員」ピルとして控えめに表示
 // - 自動下書き(8秒ごと差分保存)継続
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Vote, Sparkles, Save, X, FileText } from "lucide-react";
+import { Vote, Sparkles, Save, X, FileText, CalendarClock, Plus } from "lucide-react";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import Avatar from "./Avatar";
@@ -15,6 +15,7 @@ import MentionInput from "./MentionInput";
 import CharCountRing from "./CharCountRing";
 import { runChatCommand } from "@/lib/chatCommands";
 import VisibilityPicker, { Visibility } from "./VisibilityPicker";
+import ReplyPolicyPicker, { ReplyPolicy } from "./ReplyPolicyPicker";
 import PollComposer, { DEFAULT_POLL, PollComposerValue } from "./PollComposer";
 import DraftsMenu, { DraftRecord } from "./DraftsMenu";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
@@ -52,8 +53,19 @@ export default function PostComposer({
   // 投稿作成時に attachmentMeta としてサーバーへ送る。画像を外したら対応する
   // メタデータも一緒になくす (removeImage を参照)。
   const [attachmentMeta, setAttachmentMeta] = useState<AttachmentMeta[]>([]);
+  // 画像ごとのaltテキスト（url → alt）。投稿時に attachmentMeta へ混ぜる。
+  const [altByUrl, setAltByUrl] = useState<Record<string, string>>({});
   const [videoWarning, setVideoWarning] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<Visibility>(defaultVisibility);
+  const [replyPolicy, setReplyPolicy] = useState<ReplyPolicy>("everyone");
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState("");
+  // スレッド追加：2件目以降の投稿（最大5件まで追加、合計6件）。
+  // 下書きには含まれない（メイン投稿だけが下書き保存の対象）。
+  const [extras, setExtras] = useState<{ content: string; images: string[] }[]>([]);
+  const updateExtra = (i: number, patch: Partial<{ content: string; images: string[] }>) => {
+    setExtras((prev) => prev.map((ex, j) => (j === i ? { ...ex, ...patch } : ex)));
+  };
   const [poll, setPoll] = useState<PollComposerValue | null>(null);
   const [quoteMode, setQuoteMode] = useState<"normal" | "image-only">("normal");
   const [loading, setLoading] = useState(false);
@@ -170,7 +182,7 @@ export default function PostComposer({
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images, visibility, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)) }),
+        body: JSON.stringify({ content: finalContent, images, visibility, replyPolicy, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -181,12 +193,62 @@ export default function PostComposer({
       setVisibility(defaultVisibility); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       const { _notif, ...post } = data;
+      // スレッド追加：2件目以降を前の投稿への返信として順に投稿する。
+      // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、トーストで知らせる。
+      let threadParentId: string | null = (post as any)?.id || null;
+      for (const ex of extras) {
+        if ((!ex.content.trim() && ex.images.length === 0) || !threadParentId) continue;
+        try {
+          const r = await fetch("/api/posts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content: ex.content.trim(), images: ex.images, visibility, replyPolicy, parentId: threadParentId }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: d.error || "スレッドの続きの投稿に失敗しました。", kind: "discord" } }));
+            break;
+          }
+          threadParentId = d.id;
+        } catch {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "スレッドの続きの投稿に失敗しました。", kind: "discord" } }));
+          break;
+        }
+      }
+      setExtras([]);
       onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
     } catch (error) {
       console.error("[PostComposer] submit failed", error);
       alert("通信に失敗しました。入力内容は残しているので、接続を確認して再度お試しください。");
     } finally {
       submittingRef.current = false;
+      setLoading(false);
+    }
+  };
+
+  const schedulePost = async () => {
+    if (!scheduledAt || loading) return;
+    setLoading(true);
+    try {
+      const res = await fetch("/api/scheduled-posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content, images, visibility, replyPolicy, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "予約に失敗しました。", kind: "discord" } }));
+        return;
+      }
+      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setQuoteMode("normal");
+      setVisibility(defaultVisibility); setConsumeDraftId(null);
+      autoDraftIdRef.current = null; lastSavedRef.current = "";
+      setShowSchedule(false); setScheduledAt("");
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `予約しました（${new Date(scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`, kind: "discord" } }));
+    } catch (error) {
+      console.error("[PostComposer] schedule failed", error);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通信に失敗しました。", kind: "discord" } }));
+    } finally {
       setLoading(false);
     }
   };
@@ -217,6 +279,7 @@ export default function PostComposer({
         {(focused || content || visibility !== "public") && (
           <div className="x-composer-audience">
             <VisibilityPicker value={visibility} onChange={setVisibility} compact />
+            <ReplyPolicyPicker value={replyPolicy} onChange={setReplyPolicy} compact />
             {!parentId && (
               <DraftsMenu onRestore={restoreDraft} compact />
             )}
@@ -242,7 +305,8 @@ export default function PostComposer({
             {images.map((src, i) => {
               const kind = getAttachmentKind(src);
               return (
-                <div key={`${src}-${i}`} className="relative group rounded-2xl overflow-hidden min-h-16 bg-tertiary">
+                <div key={`${src}-${i}`} className="space-y-1">
+                <div className="relative group rounded-2xl overflow-hidden min-h-16 bg-tertiary">
                   {kind === "image" ? (
                     <img src={src} className="w-full max-h-64 object-contain" alt="添付画像" />
                   ) : kind === "video" ? (
@@ -259,12 +323,24 @@ export default function PostComposer({
                       const removed = images[i];
                       setImages(prev => prev.filter((_, j) => j !== i));
                       setAttachmentMeta(prev => prev.filter((m) => m.url !== removed));
+                      setAltByUrl((prev) => { const next = { ...prev }; delete next[removed]; return next; });
                     }}
                     className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                     aria-label="添付ファイルを削除"
                   >
                     <X size={14} />
                   </button>
+                </div>
+                {kind === "image" && (
+                  <input
+                    value={altByUrl[src] || ""}
+                    onChange={(e) => setAltByUrl((prev) => ({ ...prev, [src]: e.target.value }))}
+                    maxLength={200}
+                    placeholder="altテキスト（画像の説明・任意）"
+                    className="w-full bg-tertiary rounded px-2 py-1 text-xs outline-none"
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                )}
                 </div>
               );
             })}
@@ -309,6 +385,30 @@ export default function PostComposer({
           </div>
         )}
 
+        {/* スレッド追加の投稿（2件目以降） */}
+        {extras.map((ex, i) => (
+          <div key={i} className="mt-2 rounded-2xl border border-app p-3">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs text-muted">{i + 2}件目</span>
+              <button type="button" onClick={() => setExtras((prev) => prev.filter((_, j) => j !== i))} className="text-muted hover:text-primary" title="この投稿を削除">
+                <X size={14} />
+              </button>
+            </div>
+            <MentionInput
+              multiline
+              rows={2}
+              className="input min-h-[50px] resize-none"
+              placeholder="つづきを書く"
+              value={ex.content}
+              onChange={(v) => updateExtra(i, { content: v })}
+              maxLength={500}
+            />
+            <div className="mt-2">
+              <ImageUploadButton images={ex.images} setImages={(action: any) => updateExtra(i, { images: typeof action === "function" ? action(ex.images) : action })} />
+            </div>
+          </div>
+        ))}
+
         {/* 自動保存インジケーター */}
         {savedIndicator && (
           <p className={`text-[11px] mt-1 flex items-center gap-1 ${savedIndicator === "auto" ? "text-muted" : "text-[var(--accent)]"}`}>
@@ -343,6 +443,19 @@ export default function PostComposer({
               </button>
             )}
 
+            {/* スレッド追加 — X の投稿欄の「+」。返信には使えない */}
+            {!parentId && extras.length < 5 && (
+              <button
+                type="button"
+                onClick={() => setExtras((prev) => [...prev, { content: "", images: [] }])}
+                className="x-tool-btn"
+                title="スレッドに追加"
+              >
+                <Plus size={18} />
+                <span className="x-tool-label">追加</span>
+              </button>
+            )}
+
             {/* 下書き手動保存 */}
             <button
               type="button"
@@ -353,6 +466,39 @@ export default function PostComposer({
             >
               <Save size={17} />
             </button>
+
+            {/* 予約投稿（トップレベルの投稿のみ。投票付きは予約できない） */}
+            {!parentId && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowSchedule((v) => !v)}
+                  disabled={(!content.trim() && images.length === 0) || !!poll || extras.length > 0}
+                  className="x-tool-btn"
+                  title={poll ? "投票付きの投稿は予約できません" : extras.length > 0 ? "スレッド追加中は予約できません" : "予約投稿"}
+                >
+                  <CalendarClock size={17} />
+                </button>
+                {showSchedule && (
+                  <div className="absolute left-0 top-full mt-2 w-72 rounded-2xl border border-app bg-secondary shadow-2xl p-3 z-50 space-y-2" onClick={(e) => e.stopPropagation()}>
+                    <div className="text-sm font-bold">予約投稿</div>
+                    <input
+                      type="datetime-local"
+                      className="input w-full"
+                      value={scheduledAt}
+                      min={new Date(Date.now() + 60_000).toISOString().slice(0, 16)}
+                      max={new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16)}
+                      onChange={(e) => setScheduledAt(e.target.value)}
+                    />
+                    <div className="text-xs text-muted">30日先まで予約できます。指定時刻になると自動で投稿されます。</div>
+                    <div className="flex justify-end gap-2">
+                      <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
+                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduledAt || loading} onClick={schedulePost}>予約する</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 右: 文字カウント + 投稿ボタン */}
@@ -365,7 +511,7 @@ export default function PostComposer({
               disabled={!canSubmit}
               className="x-post-btn press-scale"
             >
-              {loading ? "送信中…" : parentId ? "返信" : "投稿する"}
+              {loading ? "送信中…" : parentId ? "返信" : extras.length > 0 ? "すべて投稿" : "投稿する"}
             </button>
           </div>
         </div>

@@ -6,6 +6,8 @@ import { signIn } from "next-auth/react";
 import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
+import MutedWordsManager from "@/components/MutedWordsManager";
+import VerificationRequestCard from "@/components/VerificationRequestCard";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import { BADGE_ICONS } from "@/components/badgeIcons";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
@@ -639,6 +641,8 @@ export default function SettingsPage() {
             <p className="text-sm text-muted mt-1">「親しい友達」限定の投稿は、ここに追加した相手だけに表示されます。追加や解除は相手に通知されません。</p>
             <Link href="/settings/close-friends" className="btn-ghost border border-app inline-block mt-3">親しい友達を管理</Link>
           </div>
+          <MutedWordsManager />
+          <VerificationRequestCard />
           <FollowRequestsSection />
         </div>
       )}

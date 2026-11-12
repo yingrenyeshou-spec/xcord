@@ -1,0 +1,84 @@
+"use client";
+import useSWR from "swr";
+import { X, MessagesSquare, Archive, ArchiveRestore } from "lucide-react";
+import { formatClockTime } from "@/lib/utils";
+
+const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+// チャンネルのスレッド一覧モーダル（B-49）。名前・元メッセージの投稿者・
+// 件数・最終活動・アーカイブ状態を出す。行をタップするとスレッドへ移動。
+export default function ThreadListModal({ serverId, channelId, channelName, meId, canManage, onOpen, onClose }: {
+  serverId: string;
+  channelId: string;
+  channelName: string;
+  meId?: string;
+  canManage?: boolean;
+  onOpen: (threadId: string) => void;
+  onClose: () => void;
+}) {
+  const { data, mutate } = useSWR<any[]>(`/api/servers/${serverId}/channels/${channelId}/threads`, fetcher);
+  const threads = Array.isArray(data) ? data : [];
+
+  const toggleArchive = async (t: any) => {
+    await fetch(`/api/servers/${serverId}/channels/${channelId}/threads/${t.id}/archive`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archived: !t.archivedAt }),
+    });
+    void mutate();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="card w-full max-w-lg max-h-[80vh] overflow-y-auto p-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="font-bold text-lg flex items-center gap-2">
+            <MessagesSquare size={18} /> #{channelName} のスレッド
+          </h2>
+          <button className="text-muted hover:text-primary p-1" onClick={onClose} aria-label="閉じる"><X size={18} /></button>
+        </div>
+        {threads.length === 0 ? (
+          <div className="text-sm text-muted">
+            まだスレッドがありません。メッセージを右クリックして「スレッドを作成」から作れます。
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {threads.map((t: any) => (
+              <div
+                key={t.id}
+                className={`border border-app rounded-lg p-3 cursor-pointer hover:bg-tertiary ${t.archivedAt ? "opacity-60" : ""}`}
+                onClick={() => { onOpen(t.id); onClose(); }}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-medium truncate">{t.name}</span>
+                  {t.archivedAt && (
+                    <span className="text-[10px] font-bold bg-tertiary text-muted rounded px-1.5 py-px shrink-0 flex items-center gap-1">
+                      <Archive size={10} /> アーカイブ済み
+                    </span>
+                  )}
+                  {(t.createdById === meId || canManage) && (
+                    <button
+                      className="ml-auto text-xs text-muted hover:text-primary shrink-0 flex items-center gap-1"
+                      title={t.archivedAt ? "アーカイブを解除" : "アーカイブする"}
+                      onClick={(e) => { e.stopPropagation(); void toggleArchive(t); }}
+                    >
+                      {t.archivedAt ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                      {t.archivedAt ? "復活" : "アーカイブ"}
+                    </button>
+                  )}
+                </div>
+                <div className="text-xs text-muted mt-1 truncate">
+                  {t.rootMessage ? `${t.rootMessage.user?.displayName || "ユーザー"}：${t.rootMessage.content}` : ""}
+                </div>
+                <div className="text-xs text-muted mt-0.5">
+                  {t.messageCount}件のメッセージ
+                  {t.lastMessageAt ? ` · 最終活動 ${formatClockTime(t.lastMessageAt)}` : ""}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
