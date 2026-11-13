@@ -22,6 +22,7 @@ import dynamic from "next/dynamic";
 // EmojiPicker はピッカーを開くときだけ読み込む。チャンネルページの初期表示には
 // 含まれないため、初回バンドルが軽くなる。
 const EmojiPicker = dynamic(() => import("@/components/EmojiPicker"), { ssr: false });
+const GifPicker = dynamic(() => import("@/components/GifPicker"), { ssr: false });
 const ServerInviteModal = dynamic(() => import("@/components/ServerInviteModal"), { ssr: false });
 const ServerSettingsModal = dynamic(() => import("@/components/ServerSettingsModal"), { ssr: false });
 // 伝言ゲームのパネルは開くときだけ読み込む (チャンネルページの初期表示には含めない)。
@@ -1670,6 +1671,7 @@ function TextChannelPanel({
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [showGif, setShowGif] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showServerSearch, setShowServerSearch] = useState(false);
   const [showPinned, setShowPinned] = useState(false);
@@ -2075,6 +2077,12 @@ function TextChannelPanel({
   const insertEmoji = (name: string) => {
     setText((t) => `${t}:${name}: `);
     setShowEmoji(false);
+  };
+
+  // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
+  const addGif = (gif: { url: string; title: string }) => {
+    setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
+    setShowGif(false);
   };
 
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
@@ -2625,6 +2633,7 @@ function TextChannelPanel({
       ) : (
       <div className="chat-composer relative mobile-composer-shell">
         {showEmoji && <EmojiPicker onSelect={insertEmoji} />}
+        {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
@@ -2652,6 +2661,9 @@ function TextChannelPanel({
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="絵文字" aria-label="絵文字">
             <Smile size={20} />
+          </button>
+          <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
+            <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
                     <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
@@ -2953,6 +2965,7 @@ function VoiceChatSidebar({
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [showGif, setShowGif] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showServerSearch, setShowServerSearch] = useState(false);
   const [showPinned, setShowPinned] = useState(false);
@@ -3257,6 +3270,12 @@ function VoiceChatSidebar({
   const insertEmoji = (name: string) => {
     setText((t) => `${t}:${name}: `);
     setShowEmoji(false);
+  };
+
+  // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
+  const addGif = (gif: { url: string; title: string }) => {
+    setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
+    setShowGif(false);
   };
 
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
@@ -3646,6 +3665,7 @@ function VoiceChatSidebar({
       ) : (
       <div className="chat-composer relative mobile-composer-shell">
         {showEmoji && <EmojiPicker onSelect={insertEmoji} />}
+        {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
@@ -3670,6 +3690,9 @@ function VoiceChatSidebar({
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="絵文字" aria-label="絵文字">
             <Smile size={18} />
+          </button>
+          <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
+            <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
                     <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={14} /></button>
         </div>

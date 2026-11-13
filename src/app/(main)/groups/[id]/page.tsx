@@ -11,6 +11,7 @@ import { formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
@@ -33,6 +34,13 @@ export default function GroupChatPage() {
   const { data: notifData, mutate: mutateNotif } = useSWR(groupId ? `/api/groups/${groupId}/notifications` : null, fetcher);
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  const [showGif, setShowGif] = useState(false);
+
+  // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
+  const addGif = (gif: { url: string; title: string }) => {
+    setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
+    setShowGif(false);
+  };
   const [showMembers, setShowMembers] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
@@ -287,11 +295,15 @@ export default function GroupChatPage() {
           })}
           <div ref={bottomRef} />
         </div>
-        <div className="border-t border-app p-3 space-y-2">
+        <div className="border-t border-app p-3 space-y-2 relative">
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
           <ImageUploadButton images={images} setImages={setImages} />
+          {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
           <div className="flex gap-2">
             <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={setText} onSubmit={send} />
+            <button type="button" onClick={() => setShowGif((v) => !v)} className="btn" title="GIF" aria-label="GIF">
+              <span className="text-[11px] font-extrabold leading-none">GIF</span>
+            </button>
             <button className="btn" onClick={send}><Send size={16} /></button>
           </div>
         </div>

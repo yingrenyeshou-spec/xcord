@@ -1,0 +1,188 @@
+"use client";
+// GIF/ステッカーピッカー (Giphy)。コンポーザーの上に開くポップオーバー。
+// 検索は /api/gifs へサーバー経由で行う。API キーはクライアントに一切出ない。
+import { useEffect, useRef, useState } from "react";
+import { Search, X } from "lucide-react";
+
+export type GifItem = { id: string; title: string; url: string; thumb: string };
+
+const LIMIT = 25;
+
+export default function GifPicker({
+  onSelect,
+  onClose,
+}: {
+  onSelect: (gif: { url: string; title: string }) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [type, setType] = useState<"gif" | "sticker">("gif");
+  const [gifs, setGifs] = useState<GifItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [loading, setLoading] = useState(true); // 初回はトレンド読み込み中
+  const [error, setError] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const load = async (q: string, t: "gif" | "sticker", off: number, append: boolean) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams({ q, type: t, limit: String(LIMIT), offset: String(off) });
+      const res = await fetch(`/api/gifs?${params}`);
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 503) {
+        setUnavailable(true);
+        setGifs([]);
+        setTotal(0);
+        return;
+      }
+      if (!res.ok) {
+        setError((data as any)?.error || "GIFを取得できませんでした");
+        return;
+      }
+      setUnavailable(false);
+      const rows = Array.isArray((data as any)?.gifs) ? (data as any).gifs : [];
+      setGifs((prev) => (append ? [...prev, ...rows] : rows));
+      setTotal(typeof (data as any)?.total === "number" ? (data as any).total : rows.length);
+      setOffset(off);
+    } catch {
+      setError("通信に失敗しました");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 検索語・種類が変わったら 300ms デバウンスで取り直す（空文字 = トレンド）。
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void load(query.trim(), type, 0, false);
+    }, 300);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, type]);
+
+  // Esc / パネル外クリックで閉じる。外側クリックは click で拾う
+  // （mousedown だと開くボタンの onClick と競合してすぐ開き直すため）。
+  // クリックリスナーの登録は 1 フレーム遅らせる。開くボタンのクリックが
+  // document までバブリングする前に登録されると、開いた瞬間にその
+  // クリックで閉じてしまうため。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const onClick = (e: MouseEvent) => {
+      if (panelRef.current && !panelRef.current.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    const timer = window.setTimeout(() => document.addEventListener("click", onClick), 0);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("click", onClick);
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    setTimeout(() => searchRef.current?.focus(), 30);
+  }, []);
+
+  const loadMore = () => {
+    void load(query.trim(), type, offset + LIMIT, true);
+  };
+
+  return (
+    <div
+      ref={panelRef}
+      className="modal-panel absolute bottom-[calc(100%+8px)] left-0 bg-secondary border border-app rounded-xl shadow-2xl z-[80] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden"
+      style={{ maxHeight: 420 }}
+      role="dialog"
+      aria-label="GIFピッカー"
+    >
+      {/* 検索バー */}
+      <div className="p-2 border-b border-app flex items-center gap-2">
+        <Search size={14} className="text-muted shrink-0" />
+        <input
+          ref={searchRef}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="GIFを検索"
+          className="flex-1 bg-transparent outline-none text-sm text-primary placeholder:text-muted"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery("")}
+            className="text-muted hover:text-primary"
+            aria-label="検索をクリア"
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+
+      {/* GIF / ステッカー タブ */}
+      <div className="flex items-center gap-1 px-2 py-1 border-b border-app">
+        {(["gif", "sticker"] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setType(t)}
+            className={`text-xs font-bold px-3 py-1.5 rounded-full transition-colors ${
+              type === t ? "bg-tertiary text-primary" : "text-muted hover:text-primary"
+            }`}
+          >
+            {t === "gif" ? "GIF" : "ステッカー"}
+          </button>
+        ))}
+      </div>
+
+      {/* 結果 */}
+      <div className="flex-1 overflow-y-auto p-2">
+        {unavailable ? (
+          <p className="text-sm text-muted text-center py-8">GIF検索は現在利用できません</p>
+        ) : error ? (
+          <p className="text-sm text-muted text-center py-8">{error}</p>
+        ) : gifs.length === 0 && !loading ? (
+          <p className="text-sm text-muted text-center py-8">
+            {query ? "見つかりませんでした" : "トレンドのGIFがありません"}
+          </p>
+        ) : (
+          <>
+            <div className="grid grid-cols-3 gap-1">
+              {gifs.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => onSelect({ url: g.url, title: g.title })}
+                  className="rounded-lg overflow-hidden bg-tertiary hover:opacity-80 transition-opacity"
+                  title={g.title || "GIF"}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={g.thumb} alt={g.title || "GIF"} className="w-full aspect-square object-cover" loading="lazy" />
+                </button>
+              ))}
+            </div>
+            {loading && <p className="text-xs text-muted text-center py-3">読み込み中…</p>}
+            {!loading && gifs.length < total && (
+              <button
+                type="button"
+                onClick={loadMore}
+                className="w-full mt-2 py-2 text-sm font-bold rounded-lg bg-tertiary hover:bg-tertiary/70 text-primary"
+              >
+                もっと見る
+              </button>
+            )}
+          </>
+        )}
+        {loading && gifs.length === 0 && !error && !unavailable && (
+          <p className="text-sm text-muted text-center py-8">読み込み中…</p>
+        )}
+      </div>
+
+      <div className="px-3 py-1.5 border-t border-app text-[10px] text-muted">Powered by GIPHY</div>
+    </div>
+  );
+}

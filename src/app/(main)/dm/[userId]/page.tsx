@@ -10,6 +10,7 @@ import Link from "next/link";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
@@ -65,6 +66,13 @@ export default function DMChatPage() {
 
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  const [showGif, setShowGif] = useState(false);
+
+  // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
+  const addGif = (gif: { url: string; title: string }) => {
+    setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
+    setShowGif(false);
+  };
   const [typing, setTyping] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -577,7 +585,7 @@ export default function DMChatPage() {
         <div ref={bottomRef} />
       </div>
 
-      <div className="chat-composer discord-chat-composer mobile-composer-shell">
+      <div className="chat-composer discord-chat-composer mobile-composer-shell relative">
         {isIncomingPending ? (
           <div className="text-sm text-muted px-2 py-3">承認するとメッセージを送信できます。</div>
         ) : (
@@ -592,6 +600,7 @@ export default function DMChatPage() {
             <ImageUploadButton images={images} setImages={setImages} folder="dm" />
           </div>
         )}
+        {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         <div className="chat-composer-row">
           {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="dm" />}
           <MentionInput
@@ -606,6 +615,9 @@ export default function DMChatPage() {
             mobileEnterCreatesNewLine
             onArrowUp={editLastOwnMessage}
           />
+          <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
+            <span className="text-[11px] font-extrabold leading-none">GIF</span>
+          </button>
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
           </>

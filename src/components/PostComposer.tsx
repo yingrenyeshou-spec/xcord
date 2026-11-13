@@ -11,6 +11,7 @@ import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import Avatar from "./Avatar";
 import ImageUploadButton from "./ImageUploadButton";
+import GifPicker from "./GifPicker";
 import MentionInput from "./MentionInput";
 import CharCountRing from "./CharCountRing";
 import { runChatCommand } from "@/lib/chatCommands";
@@ -59,6 +60,7 @@ export default function PostComposer({
   const [visibility, setVisibility] = useState<Visibility>(defaultVisibility);
   const [replyPolicy, setReplyPolicy] = useState<ReplyPolicy>("everyone");
   const [showSchedule, setShowSchedule] = useState(false);
+  const [showGif, setShowGif] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
   // スレッド追加：2件目以降の投稿（最大5件まで追加、合計6件）。
   // 下書きには含まれない（メイン投稿だけが下書き保存の対象）。
@@ -91,6 +93,12 @@ export default function PostComposer({
     !loading &&
     content.length <= 500 &&
     (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll);
+
+  // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
+  const addGif = (gif: { url: string; title: string }) => {
+    setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
+    setShowGif(false);
+  };
 
   // --------- 自動下書き ---------
   useEffect(() => {
@@ -429,6 +437,20 @@ export default function PostComposer({
               onVideoWarning={(w) => setVideoWarning(w)}
             />
             {videoWarning && <span className="text-[11px] text-amber-300 self-center px-1">{videoWarning}</span>}
+
+            {/* GIF ピッカー */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowGif((v) => !v)}
+                className="x-tool-btn"
+                title="GIFを追加"
+                aria-label="GIFを追加"
+              >
+                <span className="text-[11px] font-extrabold leading-none">GIF</span>
+              </button>
+              {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
+            </div>
 
             {/* 投票 — アイコン+テキストで分かりやすく */}
             {!parentId && (
