@@ -1029,19 +1029,39 @@ export default function ClickerGame() {
         <div className="game-chip rounded-2xl p-3 text-xs font-bold text-amber-200 game-pop">{toast.text}</div>
       )}
 
+      {/* 遊び方 */}
+      <div className="rounded-2xl px-3 py-2.5 bg-amber-400/10 border border-amber-400/25 text-xs text-amber-100/90 leading-relaxed">
+        <span className="font-bold text-amber-200">遊び方：</span>
+        ① コインをクリックして稼ぐ → ② 施設を買うと自動で稼げる → ③ 貯まったら「転生」して、さらに速く稼げる
+      </div>
+
+      {/* 左: コインと数字 / 右: ショップ (クッキークリッカー風 2 カラム) */}
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start">
+        <div className="space-y-3 lg:sticky lg:top-3">
       {/* スコア */}
-      <div className="game-chip rounded-3xl p-4 text-center space-y-1">
-        <div className="text-[11px] uppercase tracking-widest text-white/50">コイン</div>
+      <div className="game-chip rounded-3xl p-4 text-center space-y-2">
+        <div className="text-[11px] uppercase tracking-widest text-white/50">今の所持金</div>
         <div className="text-4xl font-black tabular-nums text-amber-300 flex items-center justify-center gap-2">
           <Coins size={26} className="text-amber-300" />
           {formatNumber(state.coins)}
         </div>
-        <div className="text-xs text-white/60 tabular-nums">
-          毎秒 {formatNumber(effPerSecond)} ・ クリック +{formatNumber(clickPower)}
-          {state.prestiges > 0 && <span className="text-violet-300"> ・ 転生ボーナス +{state.prestiges * 25}%</span>}
-          {state.ascensions > 0 && <span className="text-amber-300"> ・ 覚醒ボーナス +{state.ascensions * 100}%</span>}
-          {mults.clickSyncRate > 0 && <span className="text-cyan-300"> ・ 生産連動 +{formatNumber(perSecond * mults.clickSyncRate)}</span>}
+        <div className="grid grid-cols-2 gap-2 pt-1">
+          <div className="rounded-2xl bg-white/5 px-2 py-2.5">
+            <div className="text-[10px] text-white/50">1クリックで稼げる</div>
+            <div className="text-lg font-black text-white tabular-nums">+{formatNumber(clickPower)}</div>
+          </div>
+          <div className="rounded-2xl bg-white/5 px-2 py-2.5">
+            <div className="text-[10px] text-white/50">毎秒 自動で稼げる</div>
+            <div className="text-lg font-black text-white tabular-nums">+{formatNumber(effPerSecond)}</div>
+          </div>
         </div>
+        {(state.prestiges > 0 || state.ascensions > 0 || mults.clickSyncRate > 0) && (
+          <div className="text-xs text-white/60 tabular-nums">
+            {state.prestiges > 0 && <span className="text-violet-300">転生ボーナス +{state.prestiges * 25}%</span>}
+            {state.ascensions > 0 && <span className="text-amber-300"> ・ 覚醒ボーナス +{state.ascensions * 100}%</span>}
+            {mults.clickSyncRate > 0 && <span className="text-cyan-300"> ・ 生産連動 +{formatNumber(perSecond * mults.clickSyncRate)}</span>}
+          </div>
+        )}
         {frenzyActive && (
           <div className="text-xs font-black text-orange-300 animate-pulse">
             🔥 フィーバー中！ 生産 x{FRENZY_MULT} 残り {Math.ceil((frenzyUntil - now) / 1000)} 秒
@@ -1060,25 +1080,31 @@ export default function ClickerGame() {
       </div>
 
       {/* クリック対象 + 金のボーナス */}
-      <div className="relative">
+      <div className="relative flex justify-center py-1">
         <button
           type="button"
           onClick={click}
-          className={`relative w-full h-44 sm:h-52 rounded-3xl overflow-hidden game-btn-primary font-black text-lg press-scale active:scale-[0.99] ${
-            combo >= 100 ? "shadow-[0_0_45px_rgba(255,140,0,0.65)]" : combo >= 30 ? "shadow-[0_0_28px_rgba(255,120,0,0.4)]" : ""
+          aria-label="コインをクリックして稼ぐ"
+          className={`relative w-52 h-52 sm:w-60 sm:h-60 rounded-full press-scale select-none ${
+            combo >= 100 ? "shadow-[0_0_45px_rgba(255,140,0,0.65)]" : combo >= 30 ? "shadow-[0_0_28px_rgba(255,120,0,0.4)]" : "shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
           }`}
         >
-          <span className="relative z-10 flex flex-col items-center gap-1">
-            <Zap size={34} />
-            クリック！
-            {comboTier && <span className="text-xs font-black text-amber-200">{comboTier}</span>}
+          <span className="absolute inset-0 rounded-full bg-gradient-to-br from-yellow-200 via-amber-400 to-yellow-600" aria-hidden />
+          <span className="absolute inset-[10px] rounded-full border-4 border-yellow-100/60" aria-hidden />
+          <span className="absolute inset-[22px] rounded-full border-2 border-dashed border-yellow-100/40" aria-hidden />
+          <span className="relative z-10 flex flex-col items-center gap-0.5">
+            <span className="text-5xl leading-none" aria-hidden>
+              🪙
+            </span>
+            <span className="text-xl font-black text-amber-900">クリック！</span>
+            <span className="text-[11px] font-bold text-amber-800/80 tabular-nums">1回で +{formatNumber(clickPower)}</span>
+            {comboTier && <span className="text-xs font-black text-amber-900">{comboTier}</span>}
           </span>
-          <span className="absolute inset-0 opacity-25" style={{ background: "radial-gradient(circle at 50% 120%, #fff, transparent 60%)" }} />
           {pops.map((p) => (
             <span
               key={p.id}
-              className={`absolute pointer-events-none font-black ${p.crit ? "text-amber-200 text-xl" : "text-white text-lg"}`}
-              style={{ left: p.x, top: p.y, transform: "translate(-50%,-50%)", animation: "clickerFloat 0.7s ease-out forwards" }}
+              className={`absolute z-20 pointer-events-none font-black ${p.crit ? "text-amber-200 text-xl" : "text-white text-lg"}`}
+              style={{ left: p.x, top: p.y, transform: "translate(-50%,-50%)", animation: "clickerFloat 0.7s ease-out forwards", textShadow: "0 1px 6px rgba(0,0,0,0.6)" }}
             >
               {p.text}
             </span>
@@ -1130,12 +1156,12 @@ export default function ClickerGame() {
         </div>
       </div>
 
-      {/* 統計クイック */}
+      {/* これまでの記録 */}
       <div className="grid grid-cols-3 gap-2 text-center">
         {[
-          { label: "総クリック", value: formatNumber(state.totalClicks) },
-          { label: "総獲得", value: formatNumber(state.totalEarned) },
-          { label: "施設", value: formatNumber(ownedTotal) },
+          { label: "総クリック数", value: formatNumber(state.totalClicks) },
+          { label: "今までの合計", value: formatNumber(state.totalEarned) },
+          { label: "施設の数", value: formatNumber(ownedTotal) },
         ].map((s) => (
           <div key={s.label} className="game-chip rounded-xl py-2">
             <div className="text-[10px] text-white/50">{s.label}</div>
@@ -1160,6 +1186,9 @@ export default function ClickerGame() {
         </div>
       )}
 
+        </div>
+        {/* 右カラム: ショップ */}
+        <div className="space-y-3 min-w-0">
       {/* タブ */}
       <div className="flex gap-1.5 overflow-x-auto pb-0.5">
         {TABS.map((t) => (
@@ -1182,9 +1211,12 @@ export default function ClickerGame() {
 
       {tab === "play" && (
         <>
+          <p className="text-xs text-white/60 leading-relaxed">
+            施設を買うと、クリックしなくても毎秒コインが増えるよ。買える施設は明るく表示されるよ。
+          </p>
           {/* 一括購入 */}
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-white/60">購入数</span>
+            <span className="text-xs text-white/60">まとめて買う数</span>
             {([1, 10, 100] as const).map((n) => (
               <button
                 key={n}
@@ -1200,7 +1232,7 @@ export default function ClickerGame() {
           {/* 施設 */}
           <div className="space-y-2">
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
-              <TrendingUp size={15} /> 施設（自動生産）
+              <TrendingUp size={15} /> 施設（買うと毎秒自動で稼げる）
             </h3>
             {GENERATORS.map((g) => {
               const owned = state.gens[g.id] ?? 0;
@@ -1216,6 +1248,7 @@ export default function ClickerGame() {
                 );
               }
               const affordProgress = Number.isFinite(c) && c > 0 ? Math.min(1, state.coins / c) : 0;
+              const perUnit = g.rate * genMult(g.id, state) * mults.prodMult * (buildingFrenzyActive && buildingFrenzy!.genId === g.id ? BUILDING_FRENZY_MULT : 1);
               return (
                 <button
                   key={g.id}
@@ -1236,7 +1269,8 @@ export default function ClickerGame() {
                       </span>
                       <span className="block text-[11px] text-white/55 truncate">{g.desc}</span>
                       <span className="block text-[11px] text-white/70 tabular-nums mt-0.5">
-                        毎秒 +{formatNumber(g.rate * genMult(g.id, state) * mults.prodMult * (buildingFrenzyActive && buildingFrenzy!.genId === g.id ? BUILDING_FRENZY_MULT : 1))} / 個
+                        1個あたり 毎秒 +{formatNumber(perUnit)}
+                        {owned > 0 && ` ・ 合計 毎秒 +${formatNumber(perUnit * owned)}`}
                       </span>
                     </span>
                     <span className="text-right shrink-0">
@@ -1244,6 +1278,7 @@ export default function ClickerGame() {
                         {n > 0 ? formatNumber(c) : "―"}
                       </span>
                       <span className="block text-[10px] text-white/45">{buyAmount === 100 ? `×${n}` : `×${buyAmount}`}</span>
+                      {!canBuy && n > 0 && <span className="block text-[10px] text-white/45">あと {formatNumber(c - state.coins)}</span>}
                     </span>
                   </span>
                   <span className="block mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
@@ -1259,7 +1294,7 @@ export default function ClickerGame() {
 
           {/* クリック強化 */}
           <div className="space-y-2">
-            <h3 className="text-sm font-bold text-white/90">クリック強化</h3>
+            <h3 className="text-sm font-bold text-white/90">クリック強化（1回のクリックを強くする）</h3>
             {CLICK_UPGRADES.map((u) => {
               const owned = state.clickUps[u.id] ?? 0;
               const c = u.baseCost * Math.pow(u.growth, owned);
@@ -1297,7 +1332,8 @@ export default function ClickerGame() {
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
               <Wrench size={15} /> 施設強化（その施設の生産量が 2 倍）
             </h3>
-            {FACILITY_UPGRADES.filter((u) => (state.gens[u.genId] ?? 0) > 0 || state.totalEarned >= (GENERATORS.find((g) => g.id === u.genId)?.unlockAt ?? 0)).map(
+            <p className="text-xs text-white/55">持っている施設を2倍強くするよ。施設を10個・30個持つと買えるようになるよ。</p>
+            {visibleGenUps.map(
               (u) => {
                 const owned = (state.genUps[u.id] ?? 0) > 0;
                 const genOwned = state.gens[u.genId] ?? 0;
@@ -1336,6 +1372,15 @@ export default function ClickerGame() {
                 );
               },
             )}
+            {FACILITY_UPGRADES.length > visibleGenUps.length && (
+              <button
+                type="button"
+                onClick={() => setShowAllGenUps((v) => !v)}
+                className="w-full text-center text-xs text-white/60 underline py-1"
+              >
+                {showAllGenUps ? "関係ない強化を隠す" : `まだ持っていない施設の強化 ${FACILITY_UPGRADES.length - visibleGenUps.length}件を表示`}
+              </button>
+            )}
           </div>
 
           {/* 相乗強化 */}
@@ -1343,7 +1388,8 @@ export default function ClickerGame() {
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
               <Sparkles size={15} /> 相乗強化（ある施設の数が別の施設を強くする）
             </h3>
-            {SYNERGY_UPGRADES.filter((u) => (state.gens[u.sourceGenId] ?? 0) > 0 || state.totalEarned >= (GENERATORS.find((g) => g.id === u.sourceGenId)?.unlockAt ?? 0)).map(
+            <p className="text-xs text-white/55">ある施設の数が増えると、別の施設が強くなるよ。関係する施設を持っているときだけ表示されるよ。</p>
+            {visibleSynergyUps.map(
               (u) => {
                 const owned = (state.synergyUps[u.id] ?? 0) > 0;
                 const sourceOwned = state.gens[u.sourceGenId] ?? 0;
@@ -1388,6 +1434,15 @@ export default function ClickerGame() {
                 );
               },
             )}
+            {SYNERGY_UPGRADES.length > visibleSynergyUps.length && (
+              <button
+                type="button"
+                onClick={() => setShowAllSynergyUps((v) => !v)}
+                className="w-full text-center text-xs text-white/60 underline py-1"
+              >
+                {showAllSynergyUps ? "関係ない強化を隠す" : `まだ持っていない施設の強化 ${SYNERGY_UPGRADES.length - visibleSynergyUps.length}件を表示`}
+              </button>
+            )}
           </div>
 
           {/* 全体強化 */}
@@ -1395,6 +1450,7 @@ export default function ClickerGame() {
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
               <Star size={15} /> 全体強化（永続・1 回買い切り）
             </h3>
+            <p className="text-xs text-white/55">クリックや生産など、ゲーム全体をずっと強くするよ。1回買うとずっとのこるよ。</p>
             {GLOBAL_UPGRADES.map((u) => {
               const owned = (state.globalUps[u.id] ?? 0) > 0;
               const prereq = u.requires ? GLOBAL_UPGRADES.find((x) => x.id === u.requires) : undefined;
@@ -1437,6 +1493,9 @@ export default function ClickerGame() {
 
       {tab === "prestige" && (
         <>
+          <p className="text-xs text-white/60 leading-relaxed">
+            転生は、稼ぎが遅くなってきたときにやる「やり直し」。コインや施設はリセットされるけど、ずっと残るボーナスがもらえて、次はもっと速く稼げるようになるよ。
+          </p>
           <div className="game-chip rounded-3xl p-4 space-y-2 text-center">
             <div className="text-[11px] uppercase tracking-widest text-white/50">転生</div>
             <div className="text-2xl font-black text-violet-300 flex items-center justify-center gap-2">
@@ -1507,6 +1566,9 @@ export default function ClickerGame() {
           </div>
 
           {/* 覚醒 */}
+          <p className="text-xs text-white/60 leading-relaxed">
+            覚醒は転生のさらに上。転生を5回して、今回の転生でたくさん稼いだらできるよ。
+          </p>
           <div className="game-chip rounded-3xl p-4 space-y-2 text-center border-amber-400/30">
             <div className="text-[11px] uppercase tracking-widest text-white/50">覚醒（転生のさらに上）</div>
             <div className="text-2xl font-black text-amber-300 flex items-center justify-center gap-2">
@@ -1593,6 +1655,7 @@ export default function ClickerGame() {
           <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
             <Trophy size={15} /> 目標（累計獲得で自動達成・永続ボーナス）
           </h3>
+          <p className="text-xs text-white/55">コインを貯めると自動でもらえるごほうび。達成するとずっと残るボーナスがつくよ。</p>
           {MILESTONES.map((m) => {
             const achieved = state.milestones.includes(m.id);
             const progress = Math.min(1, state.totalEarned / m.target);
@@ -1633,6 +1696,7 @@ export default function ClickerGame() {
           <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
             <Target size={15} /> 挑戦（条件達成で永続ボーナス）
           </h3>
+          <p className="text-xs text-white/55">条件をクリアするとずっと残るボーナスがもらえるよ。進み具合はここで見られるよ。</p>
           {CHALLENGES.map((c) => {
             const achieved = state.challenges.includes(c.id);
             const clicksPerMinute = clickTimesRef.current.filter((t) => Date.now() - t <= 60_000).length;
@@ -1687,7 +1751,7 @@ export default function ClickerGame() {
       {tab === "stats" && (
         <div className="space-y-2">
           <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
-            <BarChart3 size={15} /> 統計
+            <BarChart3 size={15} /> 記録（これまでの成績）
           </h3>
           <div className="grid grid-cols-2 gap-2">
             {[
@@ -1698,8 +1762,8 @@ export default function ClickerGame() {
               { label: "最高毎秒生産", value: `${formatNumber(state.bestPerSecond)} / 秒` },
               { label: "最高クリック威力", value: `+${formatNumber(state.bestClickPower)}` },
               { label: "最高コンボ", value: `x${state.bestCombo}` },
-              { label: "現在の毎秒生産", value: `${formatNumber(effPerSecond)} / 秒` },
-              { label: "現在のクリック威力", value: `+${formatNumber(clickPower)}` },
+              { label: "今の毎秒生産", value: `${formatNumber(effPerSecond)} / 秒` },
+              { label: "今のクリック威力", value: `+${formatNumber(clickPower)}` },
               { label: "オフライン収入上限", value: `${mults.offlineCapHours} 時間` },
               { label: "転生回数", value: `${state.prestiges} 回` },
               { label: "転生ポイント", value: `${formatNumber(state.prestigePoints)} pt` },
@@ -1714,10 +1778,10 @@ export default function ClickerGame() {
               { label: "施設総数", value: `${formatNumber(ownedTotal)} 個` },
               { label: "目標達成", value: `${achievedCount} / ${MILESTONES.length}` },
               { label: "挑戦達成", value: `${challengeCount} / ${CHALLENGES.length}` },
-              { label: "クリック倍率", value: `x${mults.clickMult.toFixed(2)}` },
-              { label: "生産倍率", value: `x${mults.prodMult.toFixed(2)}` },
-              { label: "金の出現率", value: `x${mults.goldenRate.toFixed(2)}` },
-              { label: "コンボ上限", value: `x${mults.comboCap}` },
+              { label: "クリックの倍率", value: `x${mults.clickMult.toFixed(2)}` },
+              { label: "生産の倍率", value: `x${mults.prodMult.toFixed(2)}` },
+              { label: "金のボーナスの出やすさ", value: `x${mults.goldenRate.toFixed(2)}` },
+              { label: "コンボの上限", value: `x${mults.comboCap}` },
             ].map((s) => (
               <div key={s.label} className="game-chip rounded-xl p-3">
                 <div className="text-[10px] text-white/50">{s.label}</div>
@@ -1731,6 +1795,9 @@ export default function ClickerGame() {
           </div>
         </div>
       )}
+
+        </div>
+      </div>
 
       <div className="flex items-center justify-between text-[11px] text-white/40 pt-1">
         <span className="inline-flex items-center gap-1">
