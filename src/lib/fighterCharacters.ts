@@ -5,7 +5,7 @@
 // 数値は SMASH_SPEC_2026-11-13.md (SmashWiki / Ultimate Frame Data 調べ) に準拠。
 // 本家のゲーム内単位をこちらの px/秒スケールへ換算したもの。
 // (ジャンプ高さ: 1単位 ≒ 5.83px。走行速度はマリオ 1.76 を 1.0 とした相対値)
-import type { AttackDef, AttackKind } from "./fighterEngine";
+import type { AttackDef, AttackKind, MultiHit } from "./fighterEngine";
 
 export type CharacterId = "mario" | "link" | "pikachu" | "kirby" | "donkeyKong" | "fox" | "krool" | "steve" | "kazuya" | "bowser" | "ganondorf";
 
@@ -26,7 +26,10 @@ export type SpecialBehavior =
   | "inhale" | "stone" | "hammer" | "chargePunch" | "headbutt"
   | "handSlap" | "thunder" | "tornado" | "finalCutter"
   | "blaster" | "firefox" | "spinningKong"
-  | "cannonball"; // キングクルールのブランダーバス (砲弾は engine の bomb 挙動で飛ぶ)
+  | "spinAttack" | "fortress" | "elytra" | "devilWings" | "darkDive"
+  | "cannonball" // キングクルールのブランダーバス (砲弾は engine の bomb 挙動で飛ぶ)
+  // コマンドつかみ (本家 §14-4)。つかみ→運び→投げの 3 段で動く。
+  | "flyingSlam" | "flameChoke" | "heavensDoor";
 
 export type SpecialDef = {
   name: string;
@@ -47,9 +50,13 @@ export type SpecialDef = {
   projectile?: ProjectileKind;
   projSpeed?: number;
   projGravity?: number;
+  /** 多段ヒット (本家 §14-2): 必殺ワザの多段版 (DK 上B など)。 */
+  hits?: MultiHit[];
 };
 
-/** 回避のフレームデータ [総フレーム, 無敵開始フレーム, 無敵終了フレーム] (本家準拠)。 */
+/** 回避のフレームデータ [総フレーム, 無敵開始フレーム, 無敵終了フレーム] (本家準拠)。
+    その場回避の総Fは UFD の2数表記 (例: マリオ「20/25」) のうち後者を総Fとして
+    採用した。どちらが FAF でどちらが総Fかはテキストでは未確認のため、要再確認 (§14-7)。 */
 export type DodgeFrames = [number, number, number];
 
 export type CharacterDef = {
@@ -82,10 +89,20 @@ export type CharacterDef = {
   gravity: number;
   /** 空中ジャンプの回数 (カービィは 5) */
   jumps: number;
+  /** ジャンプスクワット (フレーム)。既定 3F。カズヤだけ 7F (UFD) */
+  jumpSquatF?: number;
+  /** ヒットラグ倍率 h (本家 §1: 技ごとの倍率。既定 1.0)。
+      カズヤは 0.2〜0.6 倍 (SmashWiki ヒットラグ)。技ごとの値は未公表のため
+      範囲の中間値 0.4 倍を全ワザに使う */
+  hitlagMult?: number;
   /** 壁ジャンプができるか (本家: マリオ・ピカチュウ・フォックスのみ可) */
   canWallJump: boolean;
   /** 回避のフレームデータ (本家準拠) */
   dodges: { spot: DodgeFrames; rollFwd: DodgeFrames; rollBack: DodgeFrames; air: DodgeFrames };
+  /** 方向別空中回避の総フレーム (本家 UFD 準拠。単位 F)。方向によって総Fが大きく
+      違う (マリオ: 下 71F / 上 116F、無方向 52F)。未指定のキャラ (DK: UFD の
+      該当行が取得できず未検証) は無方向の値を使う。 */
+  airDodgeDirTotals?: { down: number; diagDown: number; side: number; diagUp: number; up: number };
   /** 回避の陳腐化 (本家 §5): 2 秒以内に回避を繰り返したときの総フレーム。
       空中回避の本家数値は未調査のため基礎値 +5F。無敵窓は前後 2F ずつ短くなる
       (エンジン側で計算)。 */
@@ -103,7 +120,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
     weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 2140, airSpeed: 1.0, fallSpeed: 1.0, jumpVel: -1050, doubleJumpVel: -1050, gravity: 1.0, jumps: 1,
     canWallJump: true,
-    dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
+    dodges: { spot: [25, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
+    airDodgeDirTotals: { down: 71, diagDown: 77, side: 87, diagUp: 102, up: 116 },
     dodgeStale: { spot: 25, rollFwd: 35, rollBack: 41, air: 57 },
     w: 54, h: 78,
     colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
@@ -121,15 +139,17 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 空前は 16F 発生・14%、空後は 6F 発生・10.5%、空上は 4F 発生・7%、
       // 空下は多段ヒット (メテオではない)。オートキャンセル窓あり。
       nair: { damage: 8, startup: fr(3), active: fr(10), recovery: fr(32), landingLagF: 6, autocancel: [[1, 2], [39, Infinity]] },
-      fair: { damage: 14, reach: 40, startup: fr(16), active: fr(4), recovery: fr(39), landingLagF: 17, autocancel: [[1, 2], [43, Infinity]] },
+      // 空前: クリーンヒット 16-20F がメテオ 280° (本家 UFD)。判定窓がそのまま
+      // クリーンヒットと一致するため全判定に spike を載せる。
+      fair: { damage: 14, reach: 40, startup: fr(16), active: fr(4), recovery: fr(39), landingLagF: 17, autocancel: [[1, 2], [43, Infinity]], spike: true },
       bair: { damage: 10.5, startup: fr(6), active: fr(4), recovery: fr(23), landingLagF: 6, autocancel: [[1, 5], [19, Infinity]] },
       uair: { damage: 7, lift: 220, startup: fr(4), active: fr(5), recovery: fr(21), landingLagF: 6, autocancel: [[17, Infinity]] },
-      dair: { damage: 9, startup: fr(5), active: fr(12), recovery: fr(20), landingLagF: 15, autocancel: [[1, 4], [33, Infinity]] },
+      dair: { damage: 12.5, startup: fr(5), active: fr(18), recovery: fr(14), landingLagF: 15, autocancel: [[1, 4], [33, Infinity]], hits: [{ damage: 1.4, startupF: 5, activeF: 3 }, { damage: 1.4, startupF: 8, activeF: 3 }, { damage: 1.4, startupF: 11, activeF: 3 }, { damage: 1.4, startupF: 14, activeF: 3 }, { damage: 1.4, startupF: 17, activeF: 3 }, { damage: 5.5, startupF: 20, activeF: 3 }], landingHit: { damage: 2.0, radius: 60 } },
     },
     specials: {
       neutral: { name: "ファイアボール", desc: "炎の玉を飛ばす", behavior: "fireball", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(13), active: fr(4), recovery: fr(20), reach: 34, radius: 26, projectile: "fireball", projSpeed: 540, projGravity: 120 },
       side: { name: "スーパーケープ", desc: "飛び道具を跳ね返す", behavior: "cape", damage: 8, baseKb: 260, growthKb: 2.6, lift: 120, startup: fr(8), active: fr(10), recovery: fr(20), reach: 46, radius: 40 },
-      up: { name: "スーパージャンプパンチ", desc: "上昇しながらコイン連打", behavior: "punchRise", damage: 12, baseKb: 300, growthKb: 3.4, lift: 320, startup: fr(4), active: fr(18), recovery: fr(24), landingLagF: 15, reach: 30, radius: 44 },
+      up: { name: "スーパージャンプパンチ", desc: "上昇しながらコイン連打", behavior: "punchRise", damage: 12, baseKb: 300, growthKb: 3.4, lift: 320, startup: fr(3), active: fr(18), recovery: fr(24), landingLagF: 15, reach: 30, radius: 44 },
       down: { name: "マリオトルネード", desc: "回転して周囲を巻き込む", behavior: "tornado", damage: 11, baseKb: 280, growthKb: 3.0, lift: 140, startup: fr(5), active: fr(18), recovery: fr(22), reach: 34, radius: 58 },
     },
   },
@@ -137,7 +157,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
     weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.765, fallSpeed: 1.067, jumpVel: -963, doubleJumpVel: -983, gravity: 1.1, jumps: 1,
     canWallJump: false,
-    dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [50, 3, 27] },
+    dodges: { spot: [26, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [50, 3, 27] },
+    airDodgeDirTotals: { down: 69, diagDown: 74, side: 82, diagUp: 95, up: 108 },
     dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 55 },
     w: 56, h: 84,
     colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
@@ -153,7 +174,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 空中攻撃 (本家フレームデータ準拠): 空Nはセックスキック、下空中は剣を下へ
       // 突き刺すメテオ (18%)。ジャンプが低く落下が速い = 復帰は弱め (本家通り)。
       nair: { damage: 11, startup: fr(7), active: fr(10), recovery: fr(21), landingLagF: 6, autocancel: [[1, 3], [36, Infinity]] },
-      fair: { damage: 14, reach: 56, startup: fr(16), active: fr(5), recovery: fr(24), landingLagF: 12 },
+      fair: { damage: 18, reach: 56, startup: fr(16), active: fr(11), recovery: fr(24), landingLagF: 11, hits: [{ damage: 8.0, startupF: 16, activeF: 4 }, { damage: 10.0, startupF: 24, activeF: 3 }] },
       bair: { damage: 12, reach: 52, startup: fr(6), active: fr(4), recovery: fr(20), landingLagF: 6, autocancel: [[29, Infinity]] },
       uair: { damage: 13, lift: 220, startup: fr(15), active: fr(5), recovery: fr(12) },
       dair: { damage: 18, startup: fr(14), active: fr(4), recovery: fr(61), landingLagF: 19, autocancel: [[1, 9], [65, Infinity]], spike: true },
@@ -161,7 +182,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     specials: {
       neutral: { name: "弓矢", desc: "速い矢を放つ", behavior: "arrow", damage: 8, baseKb: 220, growthKb: 2.4, lift: 80, startup: fr(12), active: fr(3), recovery: fr(20), reach: 34, radius: 24, projectile: "arrow", projSpeed: 950, projGravity: 60 },
       side: { name: "ブーメラン", desc: "投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 240, growthKb: 2.6, lift: 100, startup: fr(14), active: fr(4), recovery: fr(26), reach: 34, radius: 30, projectile: "boomerang", projSpeed: 640, projGravity: 0 },
-      up: { name: "回転斬り", desc: "上昇しながら斬りつける", behavior: "spinRise", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(5), active: fr(19), recovery: fr(25), landingLagF: 15, reach: 32, radius: 48 },
+      up: { name: "回転斬り", desc: "地上はその場で回転、空中は上昇斬り", behavior: "spinAttack", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(5), active: fr(19), recovery: fr(25), landingLagF: 15, reach: 32, radius: 48 },
       down: { name: "爆弾", desc: "爆弾を投げる。触れると爆発", behavior: "bomb", damage: 12, baseKb: 300, growthKb: 3.2, lift: 200, startup: fr(12), active: fr(4), recovery: fr(24), reach: 34, radius: 30, projectile: "bomb", projSpeed: 420, projGravity: 900 },
     },
   },
@@ -169,7 +190,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
     weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.792, fallSpeed: 1.033, jumpVel: -1083, doubleJumpVel: -1083, gravity: 1.09, jumps: 1,
     canWallJump: true,
-    dodges: { spot: [19, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
+    dodges: { spot: [24, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
+    airDodgeDirTotals: { down: 69, diagDown: 76, side: 85, diagUp: 97, up: 109 },
     dodgeStale: { spot: 24, rollFwd: 34, rollBack: 40, air: 55 },
     w: 48, h: 60,
     colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
@@ -184,7 +206,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dsmash: { damage: 11, startup: fr(9), active: fr(4), recovery: fr(22) },
       // 空中攻撃 (本家フレームデータ準拠): 下空中は 13% メテオ。
       // ピカチュウの空中攻撃は電気属性 (ヒットラグ 1.5 倍)。
-      nair: { damage: 9, startup: fr(3), active: fr(10), recovery: fr(25), landingLagF: 9, autocancel: [[37, Infinity]], electric: true },
+      nair: { damage: 8.9, startup: fr(3), active: fr(12), recovery: fr(23), landingLagF: 9, autocancel: [[37, Infinity]], electric: true, hits: [{ damage: 1.8, startupF: 3, activeF: 3 }, { damage: 1.8, startupF: 6, activeF: 3 }, { damage: 1.8, startupF: 9, activeF: 3 }, { damage: 3.5, startupF: 12, activeF: 3 }] },
       fair: { damage: 5, startup: fr(7), active: fr(4), recovery: fr(22), landingLagF: 9, autocancel: [[1, 2], [30, Infinity]], electric: true },
       bair: { damage: 13, startup: fr(9), active: fr(4), recovery: fr(21), landingLagF: 9, autocancel: [[1, 2], [28, Infinity]], electric: true },
       uair: { damage: 11, lift: 230, startup: fr(6), active: fr(5), recovery: fr(12), electric: true },
@@ -206,6 +228,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     gravity: 0.74, jumps: 5,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [62, 3, 29] },
+    airDodgeDirTotals: { down: 82, diagDown: 91, side: 102, diagUp: 134, up: 141 },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 67 },
     w: 50, h: 56,
     colors: { main: "#ff8fb3", dark: "#d6336c", light: "#ffc2d4", accent: "#4dabf7", skin: "#ff8fb3" },
@@ -221,7 +244,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 空中攻撃 (本家フレームデータ準拠): 空Nは 8F 発生・10%、空後は 6F 発生・13%、
       // 空下は多段ドリル (メテオではない)。5 回ジャンプは回を追うごとに低くなる (本家通り)。
       nair: { damage: 10, startup: fr(8), active: fr(10), recovery: fr(34), landingLagF: 6, autocancel: [[1, 3], [49, Infinity]] },
-      fair: { damage: 11, startup: fr(8), active: fr(4), recovery: fr(14) },
+      fair: { damage: 14, startup: fr(10), active: fr(18), recovery: fr(19), landingLagF: 8, hits: [{ damage: 4.0, startupF: 10, activeF: 3 }, { damage: 4.0, startupF: 17, activeF: 3 }, { damage: 6.0, startupF: 25, activeF: 3 }] },
       bair: { damage: 13, startup: fr(6), active: fr(4), recovery: fr(30), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]] },
       uair: { damage: 10, lift: 220, startup: fr(6), active: fr(5), recovery: fr(12) },
       dair: { damage: 7, startup: fr(18), active: fr(12), recovery: fr(24), landingLagF: 16, autocancel: [[1, 17], [48, Infinity]] },
@@ -258,12 +281,13 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fair: { damage: 16, reach: 48, startup: fr(18), active: fr(4), recovery: fr(33), landingLagF: 17, autocancel: [[1, 7], [49, Infinity]], spike: true },
       bair: { damage: 13, reach: 48, startup: fr(7), active: fr(4), recovery: fr(20), landingLagF: 11 },
       uair: { damage: 15, lift: 230, startup: fr(6), active: fr(5), recovery: fr(26), landingLagF: 15 },
-      dair: { damage: 13, startup: fr(14), active: fr(5), recovery: fr(35), landingLagF: 14 },
+      // 空下: メテオ 270° (本家 UFD 14-54F)。判定窓 14-19F はその範囲内。
+      dair: { damage: 13, startup: fr(14), active: fr(5), recovery: fr(35), landingLagF: 14, spike: true },
     },
     specials: {
       neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 26, baseKb: 420, growthKb: 4.4, lift: 200, startup: fr(10), active: fr(5), recovery: fr(26), reach: 52, radius: 44 },
       side: { name: "ヘッドバット", desc: "当てると相手を地面に埋める", behavior: "headbutt", damage: 10, baseKb: 200, growthKb: 2.2, lift: 100, startup: fr(8), active: fr(8), recovery: fr(22), reach: 48, radius: 40 },
-      up: { name: "スピニングコング", desc: "回転しながら上昇する", behavior: "spinningKong", damage: 13, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(6), active: fr(20), recovery: fr(26), landingLagF: 15, reach: 34, radius: 50 },
+      up: { name: "スピニングコング", desc: "回転しながら上昇する", behavior: "spinningKong", damage: 15.5, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(6), active: fr(59), recovery: fr(39), landingLagF: 15, reach: 34, radius: 50, hits: [{ damage: 5.0, startupF: 19, activeF: 3 }, { damage: 1.3, startupF: 25, activeF: 3 }, { damage: 1.3, startupF: 32, activeF: 3 }, { damage: 1.3, startupF: 40, activeF: 3 }, { damage: 1.3, startupF: 49, activeF: 3 }, { damage: 1.3, startupF: 55, activeF: 3 }, { damage: 4.0, startupF: 62, activeF: 3 }] },
       down: { name: "ハンドスラップ", desc: "両手で地面を叩く衝撃波", behavior: "handSlap", damage: 9, baseKb: 260, growthKb: 2.8, lift: 160, startup: fr(10), active: fr(6), recovery: fr(22), reach: 60, radius: 60 },
     },
   },
@@ -272,6 +296,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2410, airSpeed: 0.919, fallSpeed: 1.4, jumpVel: -1674, doubleJumpVel: -1722, gravity: 2.64, jumps: 1,
     canWallJump: true,
     dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
+    airDodgeDirTotals: { down: 54, diagDown: 59, side: 64, diagUp: 70, up: 75 },
     dodgeStale: { spot: 23, rollFwd: 32, rollBack: 39, air: 43 },
     w: 52, h: 74,
     colors: { main: "#f08c21", dark: "#9c5510", light: "#ffc078", accent: "#ffffff", skin: "#f8f9fa" },
@@ -287,7 +312,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 空中攻撃 (本家フレームデータ準拠): 空Nは 4F 発生・9%、空後は 9F 発生・13%、
       // 空下は多段ドリル (メテオではない)。落下速度は全キャラ最速。
       nair: { damage: 9, startup: fr(4), active: fr(8), recovery: fr(26), landingLagF: 7, autocancel: [[1, 3], [32, Infinity]] },
-      fair: { damage: 11, startup: fr(8), active: fr(4), recovery: fr(14) },
+      fair: { damage: 12.2, startup: fr(7), active: fr(22), recovery: fr(14), landingLagF: 18, hits: [{ damage: 1.8, startupF: 7, activeF: 3 }, { damage: 1.2, startupF: 11, activeF: 3 }, { damage: 1.7, startupF: 16, activeF: 3 }, { damage: 2.7, startupF: 21, activeF: 3 }, { damage: 4.8, startupF: 26, activeF: 3 }], landingHit: { damage: 2.0, radius: 60 } },
       bair: { damage: 13, startup: fr(9), active: fr(4), recovery: fr(35), landingLagF: 9, autocancel: [[1, 6], [18, Infinity]] },
       uair: { damage: 12, startup: fr(6), active: fr(5), recovery: fr(12) },
       dair: { damage: 12, startup: fr(5), active: fr(12), recovery: fr(32), landingLagF: 17, autocancel: [[1, 4], [28, Infinity]] },
@@ -309,7 +334,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 133, walkSpeed: 0.69, runSpeed: 1.39, dashSpeed: 1.56, traction: 2400, airSpeed: 0.93, fallSpeed: 1.17, jumpVel: -1160, doubleJumpVel: -1150, gravity: 1.3, jumps: 1,
     canWallJump: false,
     // 回避 (本家 UFD 準拠): その場 22F (無敵 3-16)、前転 31F (4-15)、後転 36F (5-16)、空中 54F (3-29)。
-    dodges: { spot: [22, 3, 16], rollFwd: [31, 4, 15], rollBack: [36, 5, 16], air: [54, 3, 29] },
+    dodges: { spot: [23, 3, 18], rollFwd: [31, 4, 15], rollBack: [36, 5, 16], air: [54, 3, 29] },
+    airDodgeDirTotals: { down: 64, diagDown: 74, side: 78, diagUp: 88, up: 102 },
     dodgeStale: { spot: 27, rollFwd: 36, rollBack: 41, air: 59 },
     w: 68, h: 92,
     colors: { main: "#4da53f", dark: "#2c6b24", light: "#9ed98e", accent: "#ffd60a", skin: "#5cb84a" },
@@ -325,7 +351,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // スマッシュ: 前スマッシュは大パンチ 19F・20% (最重量級らしい撃墜力)、
       // 上スマッシュはアッパーカット 12F・18%、下スマッシュは腹ドン 15F・16% (両側判定)。
       fsmash: { damage: 20, baseKb: 380, growthKb: 4.5, reach: 58, radius: 40, startup: fr(19), active: fr(4), recovery: fr(38) },
-      usmash: { damage: 18, baseKb: 360, lift: 280, startup: fr(12), active: fr(5), recovery: fr(30), reach: 32, radius: 48 },
+      // 上スマ: 2段目がメテオ (小)。エンジンに多段の仕組みがないため全判定窓に
+      // spike を載せる (近似)。
+      usmash: { damage: 18, baseKb: 360, lift: 280, startup: fr(12), active: fr(5), recovery: fr(30), reach: 32, radius: 48, spike: true },
       dsmash: { damage: 16, baseKb: 350, startup: fr(15), active: fr(4), recovery: fr(30), reach: 52, radius: 40 },
       // 空中攻撃 (本家フレームデータ準拠): 空Nは腹スピン 8F・10%、空前は王冠の薙ぎ払い 11F・13%、
       // 空後は後ろ蹴り 8F・13%、空上はアッパーカット 7F・12%、空下は踏みつけ 14F・14% メテオ。
@@ -361,6 +389,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 92, walkSpeed: 0.55, runSpeed: 1.30, dashSpeed: 1.55, traction: 2200, airSpeed: 0.90, fallSpeed: 1.03, jumpVel: -1050, doubleJumpVel: -1000, gravity: 1.03, jumps: 1,
     canWallJump: false,
     dodges: { spot: [20, 3, 16], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [50, 3, 27] },
+    airDodgeDirTotals: { down: 75, diagDown: 82, side: 92, diagUp: 108, up: 121 },
     dodgeStale: { spot: 25, rollFwd: 35, rollBack: 41, air: 55 },
     w: 54, h: 78,
     colors: { main: "#3fa7d6", dark: "#2b6a8a", light: "#8ed0f0", accent: "#8b5a2b", skin: "#f0c08a" },
@@ -376,7 +405,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dsmash: { damage: 14, baseKb: 340, startup: fr(11), active: fr(4), recovery: fr(26) },
       // 空中攻撃: ツルハシの振り回し。空下は下向きの振り (メテオではない)。
       nair: { damage: 9, startup: fr(5), active: fr(8), recovery: fr(22), landingLagF: 8 },
-      fair: { damage: 11, startup: fr(9), active: fr(4), recovery: fr(20), landingLagF: 10, reach: 48 },
+      // 空前: 後半の判定 (本家 18-20F) がメテオ 270°。エンジンに
+      // 判定窓の仕組みがないため全判定窓に spike を載せる (近似)。
+      fair: { damage: 11, startup: fr(9), active: fr(4), recovery: fr(20), landingLagF: 10, reach: 48, spike: true },
       bair: { damage: 11, startup: fr(8), active: fr(4), recovery: fr(20), landingLagF: 10, reach: 48 },
       uair: { damage: 10, startup: fr(7), active: fr(5), recovery: fr(18), landingLagF: 9, lift: 220 },
       dair: { damage: 12, startup: fr(12), active: fr(4), recovery: fr(26), landingLagF: 14 },
@@ -387,19 +418,22 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       neutral: { name: "採掘", desc: "ツルハシで大きく振り下ろす", behavior: "hammer", damage: 14, baseKb: 300, growthKb: 3.4, lift: 150, startup: fr(14), active: fr(4), recovery: fr(24), reach: 52, radius: 40 },
       // 横必殺: トロッコ (dashHit の突進。乗って走るのではなく突進攻撃に簡略化)。
       side: { name: "トロッコ", desc: "トロッコで高速突進する", behavior: "dashHit", damage: 12, baseKb: 280, growthKb: 3.2, lift: 140, startup: fr(10), active: fr(16), recovery: fr(24), reach: 40, radius: 42 },
-      // 上必殺: エリトラ (上昇系 spinRise。滑空はエンジンに仕組みがないため上昇のみ)。
-      up: { name: "エリトラ", desc: "翼で大きく上昇する", behavior: "spinRise", damage: 12, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(6), active: fr(24), recovery: fr(26), landingLagF: 15, reach: 32, radius: 48 },
+      // 上必殺: エリトラ (滑空。最初に跳ね上がり、落下が遅く横への操縦が強い。ブロック/素材は使わない)。
+      up: { name: "エリトラ", desc: "翼で滑空する", behavior: "elytra", damage: 0, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(6), active: fr(24), recovery: fr(26), landingLagF: 15, reach: 32, radius: 48 },
       // 下必殺: 金床 (重い叩きつけ。hammer の近接ヒット)。
       down: { name: "金床", desc: "重い金床で叩きつける", behavior: "hammer", damage: 18, baseKb: 360, growthKb: 4.0, lift: 180, startup: fr(18), active: fr(4), recovery: fr(30), reach: 50, radius: 44 },
     },
   },
   kazuya: {
     id: "kazuya", name: "カズヤ", nameEn: "Kazuya", desc: "鉄拳の格闘家。デビルブラスターのレーザーと地獄門の回転蹴り、ヘヴンズドアの上昇拳を持つ。レイジ (100% 以上の強化) はエンジン対応が必要なため未実装。",
-    // 本家数値 (SmashWiki / UFD): 体重 114、走行 1.55、歩行 0.95、空中速度 1.0、
+    // 本家数値 (SmashWiki / UFD): 体重 113、走行 1.55、歩行 0.95、空中速度 1.0、
     // 落下速度 1.55、重力 0.11、フルジャンプ 33。engine 換算は既存キャラと同じ式。
-    weight: 114, walkSpeed: 0.54, runSpeed: 1.32, dashSpeed: 1.60, traction: 2300, airSpeed: 0.83, fallSpeed: 1.03, jumpVel: -1120, doubleJumpVel: -1070, gravity: 1.26, jumps: 1,
+    weight: 113, walkSpeed: 0.54, runSpeed: 1.32, dashSpeed: 1.60, traction: 2300, airSpeed: 0.83, fallSpeed: 1.03, jumpVel: -1120, doubleJumpVel: -1070, gravity: 1.26, jumps: 1,
+    // ジャンプスクワット 7F (UFD。カズヤだけ全キャラ中最遅) / ヒットラグ 0.4 倍 (本家 §1)。
+    jumpSquatF: 7, hitlagMult: 0.4,
     canWallJump: false,
-    dodges: { spot: [21, 3, 16], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [50, 3, 27] },
+    dodges: { spot: [20, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [50, 3, 27] },
+    airDodgeDirTotals: { down: 64, diagDown: 72, side: 78, diagUp: 90, up: 100 },
     dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 55 },
     w: 56, h: 86,
     colors: { main: "#5c2d91", dark: "#3a1c5c", light: "#9b7ed9", accent: "#e52521", skin: "#e8c39e" },
@@ -414,7 +448,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       usmash: { damage: 18, baseKb: 360, lift: 270, startup: fr(13), active: fr(5), recovery: fr(30) },
       dsmash: { damage: 16, baseKb: 350, startup: fr(12), active: fr(4), recovery: fr(28) },
       // 空中攻撃: 蹴り中心。空下は下向きの蹴り (メテオではない)。
-      nair: { damage: 10, startup: fr(6), active: fr(8), recovery: fr(22), landingLagF: 8 },
+      // 空N: 前半のクリーンヒット (本家 6-10F) がメテオ 270°。エンジンに
+      // クリーンヒット窓の仕組みがないため全判定窓に spike を載せる (近似)。
+      nair: { damage: 10, startup: fr(6), active: fr(8), recovery: fr(22), landingLagF: 8, spike: true },
       fair: { damage: 13, startup: fr(10), active: fr(4), recovery: fr(22), landingLagF: 10, reach: 50 },
       bair: { damage: 12, startup: fr(8), active: fr(4), recovery: fr(20), landingLagF: 10, reach: 50 },
       uair: { damage: 12, startup: fr(7), active: fr(5), recovery: fr(18), landingLagF: 9, lift: 220 },
@@ -423,12 +459,14 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     specials: {
       // 通常必殺: デビルブラスター (レーザー飛び道具。フォックスのブラスターと同じ経路)。
       neutral: { name: "デビルブラスター", desc: "デビルアイからレーザーを放つ", behavior: "blaster", damage: 9, baseKb: 260, growthKb: 2.6, lift: 100, startup: fr(12), active: fr(3), recovery: fr(20), reach: 34, radius: 24, projectile: "blaster", projSpeed: 1100, projGravity: 0 },
-      // 横必殺: 地獄門 (dashHit の突進 + 打ち上げ。回転蹴りの連撃ではなく単発の打ち上げに簡略化)。
-      side: { name: "地獄門", desc: "回転蹴りで突進し打ち上げる", behavior: "dashHit", damage: 14, baseKb: 330, growthKb: 3.6, lift: 260, startup: fr(10), active: fr(12), recovery: fr(26), reach: 42, radius: 44 },
-      // 上必殺: ヘヴンズドア (上昇アッパーカット。punchRise で上昇しながら多段ヒット)。
-      up: { name: "ヘヴンズドア", desc: "上昇アッパーカット", behavior: "punchRise", damage: 13, baseKb: 310, growthKb: 3.5, lift: 300, startup: fr(5), active: fr(18), recovery: fr(24), landingLagF: 15, reach: 30, radius: 46 },
-      // 下必殺: 風神ステップ (dashHit の低く構えた突進 + 回転蹴り)。
-      down: { name: "風神ステップ", desc: "低く構えて回転蹴りで薙ぎ払う", behavior: "dashHit", damage: 11, baseKb: 280, growthKb: 3.0, lift: 200, startup: fr(8), active: fr(10), recovery: fr(22), reach: 44, radius: 38 },
+      // 横必殺: 地獄門 (コマンドつかみ)。ボタン版もコマンド版 (↘↓↘ + つかみ) も同じワザ。
+      // 10% + 13% + 1% = 24%、発生 7F / 総 36F、後ろへ投げる。
+      side: { name: "地獄門", desc: "掴んで膝蹴りと蹴り飛ばしで後ろへ投げる", behavior: "dashHit", damage: 24, baseKb: 330, growthKb: 3.6, lift: 260, startup: fr(7), active: fr(10), recovery: fr(19), reach: 42, radius: 44 },
+      // 上必殺: デビルウィングス (天上天下。上昇しながら多段ヒットし、頂点で 18% の〆。発生 12F・総 66F は本家と同じ)。
+      up: { name: "デビルウィングス", desc: "上昇アッパーと頂点の〆", behavior: "devilWings", damage: 18, baseKb: 420, growthKb: 3.5, lift: 300, startup: fr(12), active: fr(18), recovery: fr(36), landingLagF: 24, reach: 30, radius: 46 },
+      // 下必殺: ヘヴンズドア (コマンドつかみ)。掴んで運び、頂点から叩きつける。投げ 17%。
+      // 「風神ステップ」は本家ではクロウチダッシュ (→↓↘) の名前 (コマンド入力で出す)。
+      down: { name: "ヘヴンズドア", desc: "掴んで運び、頂点から叩きつける", behavior: "heavensDoor", damage: 17, baseKb: 280, growthKb: 3.0, lift: 200, startup: fr(14), active: fr(10), recovery: fr(25), reach: 44, radius: 38 },
     },
   },
   bowser: {
@@ -438,7 +476,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 135, walkSpeed: 0.44, runSpeed: 1.51, dashSpeed: 1.70, traction: 2600, airSpeed: 0.83, fallSpeed: 1.08, jumpVel: -1160, doubleJumpVel: -1100, gravity: 1.32, jumps: 1,
     canWallJump: false,
     // 回避 (本家 UFD 準拠の概算): 重い分だけ遅め。
-    dodges: { spot: [24, 3, 17], rollFwd: [32, 4, 15], rollBack: [37, 5, 16], air: [54, 3, 29] },
+    dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 15], rollBack: [37, 5, 16], air: [54, 3, 29] },
+    airDodgeDirTotals: { down: 63, diagDown: 67, side: 75, diagUp: 88, up: 95 },
     dodgeStale: { spot: 29, rollFwd: 38, rollBack: 43, air: 59 },
     w: 72, h: 100,
     colors: { main: "#d9822b", dark: "#8a5a1a", light: "#f5c04e", accent: "#2f9e44", skin: "#f2c14e" },
@@ -454,33 +493,38 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dsmash: { damage: 20, baseKb: 360, startup: fr(14), active: fr(4), recovery: fr(30) },
       // 空中攻撃 (本家フレームデータ準拠の概算): 空Nは甲羅スピン 8F・12%、空前は 12F・15%、
       // 空下は尻もち 16F・16% (メテオではない)。威力は最大級だが発生が遅い。
-      nair: { damage: 12, startup: fr(8), active: fr(10), recovery: fr(24), landingLagF: 10, autocancel: [[1, 4], [34, Infinity]] },
+      nair: { damage: 18, startup: fr(8), active: fr(11), recovery: fr(22), landingLagF: 12, autocancel: [[1, 4], [34, Infinity]], hits: [{ damage: 6.0, startupF: 8, activeF: 3 }, { damage: 6.0, startupF: 12, activeF: 3 }, { damage: 6.0, startupF: 16, activeF: 3 }] },
       fair: { damage: 15, startup: fr(12), active: fr(4), recovery: fr(26), landingLagF: 12, reach: 54 },
       bair: { damage: 14, startup: fr(9), active: fr(4), recovery: fr(22), landingLagF: 10, reach: 52 },
       uair: { damage: 14, startup: fr(8), active: fr(5), recovery: fr(20), landingLagF: 10, lift: 230 },
-      dair: { damage: 16, startup: fr(16), active: fr(4), recovery: fr(30), landingLagF: 18 },
+      // 空下: 前半のクリーンヒット (本家 14-18F) がメテオ 275°。エンジンに
+      // クリーンヒット窓の仕組みがないため全判定窓に spike を載せる (近似)。
+      dair: { damage: 16, startup: fr(16), active: fr(4), recovery: fr(30), landingLagF: 18, spike: true },
     },
     specials: {
       // 通常必殺: ファイアブレス。炎の流れはエンジンに仕組みがないため、近距離
       // 多段ヒットの炎バースト (tornado 挙動) に簡略化。
-      neutral: { name: "ファイアブレス", desc: "近距離に炎を吐く", behavior: "tornado", damage: 4, baseKb: 200, growthKb: 2.0, lift: 80, startup: fr(10), active: fr(20), recovery: fr(26), reach: 60, radius: 56 },
-      // 横必殺: フライングスラム。コマンドつかみはエンジンに仕組みがないため、
-      // dashHit の突進攻撃に簡略化 (つかんで上へ運んで叩きつける動きは再現できない)。
-      side: { name: "フライングスラム", desc: "突進して相手を叩きつける", behavior: "dashHit", damage: 16, baseKb: 340, growthKb: 3.8, lift: 220, startup: fr(12), active: fr(10), recovery: fr(30), reach: 44, radius: 44 },
-      // 上必殺: ワーリングフォートレス (spinRise で甲羅回転しながら上昇)。
-      up: { name: "ワーリングフォートレス", desc: "甲羅で回転しながら上昇", behavior: "spinRise", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(6), active: fr(22), recovery: fr(26), landingLagF: 15, reach: 34, radius: 52 },
+      // ファイアブレス: 総F 77F (最小。本家 UFD)。持続を 20F → 41F に延ばす
+      // (発生 10F + 持続 41F + 後隙 26F = 77F)。角度は engine 側で入力から傾ける。
+      neutral: { name: "ファイアブレス", desc: "近距離に炎を吐く", behavior: "tornado", damage: 4, baseKb: 200, growthKb: 2.0, lift: 80, startup: fr(10), active: fr(41), recovery: fr(26), reach: 60, radius: 56 },
+      // 横必殺: フライングスラム (コマンドつかみ)。運び 0.35 秒で上昇し、
+      // 着地で投げる。投げのダメージは落下距離で 18.0〜23.4%。
+      side: { name: "フライングスラム", desc: "突進して掴み、上へ運んで叩きつける", behavior: "flyingSlam", damage: 18, baseKb: 340, growthKb: 3.8, lift: 220, startup: fr(6), active: fr(10), recovery: fr(36), reach: 44, radius: 44 },
+      // 上必殺: ワーリングフォートレス (地上はその場で回転、空中は上昇。空中で B 連打するとさらに上昇)。
+      up: { name: "ワーリングフォートレス", desc: "甲羅で回転 (地上はその場、空中は上昇)", behavior: "fortress", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(6), active: fr(22), recovery: fr(26), landingLagF: 15, reach: 34, radius: 52 },
       // 下必殺: クッパボム (stone 挙動: 空中では急降下、着地で衝撃波。地上では即衝撃波)。
       down: { name: "クッパボム", desc: "急降下して着地で衝撃波", behavior: "stone", damage: 20, baseKb: 380, growthKb: 4.2, lift: 200, startup: fr(10), active: fr(24), recovery: fr(28), reach: 30, radius: 56 },
     },
   },
   ganondorf: {
-    id: "ganondorf", name: "ガノンドロフ", nameEn: "Ganondorf", desc: "最重量級の魔王。魔王拳の一撃は全キャラ最大級。炎の獄衣とダークダイブ、ウィザードフットの踏みつけを持つ。炎の獄衣はコマンドつかみではなく突進攻撃に簡略化。",
-    // 本家数値 (SmashWiki / UFD): 体重 135 (クルール・クッパと並び最重)、走行 1.22、
+    id: "ganondorf", name: "ガノンドロフ", nameEn: "Ganondorf", desc: "重量級の魔王。魔王拳の一撃は全キャラ最大級。炎の獄衣とダークダイブ、ウィザードフットの踏みつけを持つ。炎の獄衣はコマンドつかみではなく突進攻撃に簡略化。",
+    // 本家数値 (SmashWiki / UFD): 体重 118 (旧 135 は誤り。クッパ 135・クルール 133 より軽い)、走行 1.22、
     // 歩行 0.73、空中速度 0.87、落下速度 1.55、重力 0.099、フルジャンプ 31.5。
     // engine 換算は既存キャラと同じ式。
-    weight: 135, walkSpeed: 0.41, runSpeed: 1.04, dashSpeed: 1.30, traction: 2500, airSpeed: 0.72, fallSpeed: 1.03, jumpVel: -1040, doubleJumpVel: -980, gravity: 1.14, jumps: 1,
+    weight: 118, walkSpeed: 0.41, runSpeed: 1.04, dashSpeed: 1.30, traction: 2500, airSpeed: 0.72, fallSpeed: 1.03, jumpVel: -1040, doubleJumpVel: -980, gravity: 1.14, jumps: 1,
     canWallJump: false,
-    dodges: { spot: [24, 3, 17], rollFwd: [33, 4, 15], rollBack: [38, 5, 16], air: [55, 3, 29] },
+    dodges: { spot: [23, 3, 18], rollFwd: [33, 4, 15], rollBack: [38, 5, 16], air: [55, 3, 29] },
+    airDodgeDirTotals: { down: 66, diagDown: 73, side: 79, diagUp: 91, up: 103 },
     dodgeStale: { spot: 29, rollFwd: 39, rollBack: 44, air: 60 },
     w: 66, h: 98,
     colors: { main: "#3d3d5c", dark: "#232338", light: "#6b6b9e", accent: "#e52521", skin: "#d8b48f" },
@@ -506,14 +550,13 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 通常必殺: 魔王拳。ためはせず、大きく振りかぶる一撃 (hammer はエンジン側で
       // 特別な分岐がなく、通常の近接ヒットになる)。反転もエンジン側の対応なし。
       neutral: { name: "魔王拳", desc: "大きく振りかぶる必殺パンチ", behavior: "hammer", damage: 30, baseKb: 440, growthKb: 4.8, lift: 220, startup: fr(28), active: fr(4), recovery: fr(40), reach: 56, radius: 44 },
-      // 横必殺: 炎の獄衣。コマンドつかみはエンジンに仕組みがないため、dashHit の
-      // 突進 + 叩きつけに簡略化 (つかんで引きずり落とす動きは再現できない)。
-      side: { name: "炎の獄衣", desc: "突進して相手を地面に叩きつける", behavior: "dashHit", damage: 15, baseKb: 330, growthKb: 3.6, lift: 240, startup: fr(10), active: fr(10), recovery: fr(28), reach: 44, radius: 42 },
-      // 上必殺: ダークダイブ (punchRise で上昇しながら拳を突き上げる)。
-      up: { name: "ダークダイブ", desc: "闇の拳で上昇する", behavior: "punchRise", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(6), active: fr(20), recovery: fr(26), landingLagF: 15, reach: 32, radius: 48 },
+      // 横必殺: 炎の獄衣 (コマンドつかみ)。地上版はもがき不可・投げ 12% (受け身可)、
+      // 空中版はもがき可・投げ 15% (受け身不可)。
+      side: { name: "炎の獄衣", desc: "突進して掴み、地面に叩きつける", behavior: "flameChoke", damage: 12, baseKb: 330, growthKb: 3.6, lift: 240, startup: fr(16), active: fr(10), recovery: fr(33), reach: 44, radius: 42 },
+      // 上必殺: ダークダイブ (コマンドつかみ。近くの相手を掴んで運び、頂点で爆発させる)。
+      up: { name: "ダークダイブ", desc: "相手を掴んで運び頂点で爆発", behavior: "darkDive", damage: 9, baseKb: 440, growthKb: 3.6, lift: 300, startup: fr(14), active: fr(22), recovery: fr(30), landingLagF: 30, reach: 32, radius: 48 },
       // 下必殺: ウィザードフット (stone 挙動: 空中では急降下の踏みつけ + 着地衝撃波、
-      // 地上では即衝撃波。必殺ワザの AttackDef には spike を載せられないため、
-      // 空中版のメテオ判定は再現できない — 要 engine 対応)。
+      // 地上では即衝撃波。空中版の早いヒットはメテオ 290° (engine で体当たり判定を実装済み))。
       down: { name: "ウィザードフット", desc: "空中では急降下の踏みつけ、地上では衝撃波", behavior: "stone", damage: 16, baseKb: 340, growthKb: 3.6, lift: 160, startup: fr(10), active: fr(24), recovery: fr(26), reach: 30, radius: 56 },
     },
   },
