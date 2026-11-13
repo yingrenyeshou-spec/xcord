@@ -2307,6 +2307,8 @@ type ThrowDir = "up" | "down" | "fwd" | "back";
 const spinStateById = new Map<number, { lastT: number; angle: number }>();
 const prevGrabById = new Map<number, number | null>();
 const throwFlashById = new Map<number, { at: number; dir: ThrowDir }>();
+// 直近のヒット (被弾フラッシュの大きさ用。ダメージが大きいほど白い閃光を大きく・濃くする)。
+const hitFlashById = new Map<number, { at: number; damage: number }>();
 
 // タンブル回転角 (360°スピン)。吹っ飛びが強いほど速く回る。吹っ飛びが終われば
 // 一番近い真上 (2π の倍数) に戻して、着地で急に回転が戻らないようにする。
@@ -2372,6 +2374,10 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   if (f.invuln > 0) ctx.globalAlpha = 0.45 + Math.sin(t * 30) * 0.25;
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
+  // ヒットストップの揺れ (桜井動画 B-2: 受ける側を大きく・与える側を小さく揺らす。
+  // エンジンが f.hitShake に入れる (被弾側 ~1.0、攻撃側 ~0.35)。影や地面の土には付けず、体だけ揺らす)。
+  const hitShx = f.hitShake > 0 ? Math.sin(t * 90) * f.hitShake * 6 : 0;
+  const hitShy = f.hitShake > 0 ? Math.cos(t * 90) * f.hitShake * 3 : 0;
   // 埋まっている (DK ヘッドバット): 地面に沈める量と、もがきの横揺れ
   const buried = f.buried > 0;
   const burySink = buried ? f.h * 0.72 : 0;
@@ -2419,10 +2425,10 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.beginPath();
     ctx.rect(-10000, -10000, 20000, (f.y + f.h) + 10000);
     ctx.clip();
-    drawCharacter(ctx, f.charId, cx + buryWiggle, cy + burySink, f.h * 1.25, f.facing, t, pose, anim);
+    drawCharacter(ctx, f.charId, cx + buryWiggle + hitShx, cy + burySink + hitShy, f.h * 1.25, f.facing, t, pose, anim);
     ctx.restore();
   } else {
-    drawCharacter(ctx, f.charId, cx, cy, f.h * 1.25, f.facing, t, pose, anim);
+    drawCharacter(ctx, f.charId, cx + hitShx, cy + hitShy, f.h * 1.25, f.facing, t, pose, anim);
   }
   ctx.restore();
   // 埋まった土の盛り上がり (地面のラインに茶色の土)
@@ -2442,13 +2448,17 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.restore();
   }
 
-  // 被弾フラッシュ
+  // 被弾フラッシュ (白い閃光だけ。ダメージが大きいほど大きく・濃くする)。
   if (f.flashing > 0) {
+    const lastHit = hitFlashById.get(f.id);
+    const hitAge = lastHit ? t - lastHit.at : 99;
+    const flashScale = lastHit && hitAge < 0.3 ? 0.8 + Math.min(0.8, lastHit.damage * 0.03) : 1;
+    const flashAlpha = lastHit && hitAge < 0.3 ? Math.min(0.8, 0.3 + lastHit.damage * 0.02) : 0.45;
     ctx.save();
-    ctx.globalAlpha = 0.45;
+    ctx.globalAlpha = flashAlpha;
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.ellipse(cx, cy, f.w * 0.75, f.h * 0.69, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + hitShx, cy + hitShy, f.w * 0.75 * flashScale, f.h * 0.69 * flashScale, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -3213,9 +3223,14 @@ export default function FighterGame() {
           } else {
             popRef.current.push({ x: h.x, y: h.y - 10, text: `${h.damage}%`, life: 60, big: h.heavy });
             sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy });
+            // 被弾フラッシュの大きさ用に直近のヒットを記録 (drawFighter が読む)。
+            hitFlashById.set(h.victim, { at: m.time, damage: h.damage });
+            // 重い一撃ほど画面フラッシュを大きく (本家式: 白い閃光だけ。画面の揺れは
+            // エンジンがノックバック量で決めているため、ここでは足さない)。
+            const flash = h.heavy ? Math.min(0.85, 0.2 + h.damage * 0.02) : Math.min(0.2, 0.04 + h.damage * 0.008);
+            flashRef.current = Math.max(flashRef.current, flash);
             if (h.heavy) {
               ringRef.current.push({ x: h.x, y: h.y, life: 26, max: 26 });
-              flashRef.current = Math.max(flashRef.current, 0.35);
             }
             // メテオ (下向きの大ノックバック): 受けた側が着地したら土ぼこりを出す。
             const victim = m.fighters[h.victim - 1];

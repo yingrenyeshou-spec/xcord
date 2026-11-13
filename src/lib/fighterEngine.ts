@@ -390,6 +390,10 @@ export type FighterState = {
   hitstun: number;
   /** ヒットラグ (両者とも一瞬止まる) */
   hitlag: number;
+  /** ヒットストップ中の揺れの大きさ (UI が描画に使う。0 = 揺れない)。
+      本家 B-2: 受ける側を大きく (~1.0・ダメージで増減)、与える側を小さく (~0.35)。
+      ヒットラグが明けたら 0 に戻る。 */
+  hitShake: number;
   invuln: number;
   shield: number;
   /** シールドブレイク中の気絶タイマー */
@@ -637,6 +641,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     attackCooldown: 0,
     hitstun: 0,
     hitlag: 0,
+    hitShake: 0,
     invuln: 0,
     shield: 100,
     shieldBreak: 0,
@@ -1023,6 +1028,9 @@ type HitOpts = {
   spike?: boolean;
   /** 電気属性 (ヒットラグ 1.5 倍) */
   electric?: boolean;
+  /** 運び (上必殺ワザの多段ヒット): 相手を固定ふっとびで上に運ぶ (本家 B-1)。
+      蓄積%によらずほぼ同じ上昇で、攻撃者にくっついて上がる。 */
+  carry?: boolean;
   /** 技の陳腐化の対象ワザ (指定するとダメージ・KB が陳腐化倍率で下がり、
       キューに記録される)。投げ・パンメル・多段の小ダメージは指定しない */
   staleKind?: AttackKind;
@@ -1045,6 +1053,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.flashing = 0.08;
     // 攻撃側にもヒットラグ (シールドに当てた感触。シールド時 0.67 倍)
     attacker.hitlag = Math.max(attacker.hitlag, hitlagSeconds(d, !!o.electric, true, false));
+    // シールドに当てた側も小さく揺れる (本家 B-2 の非対称性)。
+    attacker.hitShake = Math.max(attacker.hitShake, 0.35);
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
     });
@@ -1056,6 +1066,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     // シールド解除の 11F も無くなるため即反撃できる (本家と同じ)。
     const d = o.damage;
     attacker.hitlag = Math.max(attacker.hitlag, hitlagSeconds(d, !!o.electric, false, true));
+    attacker.hitShake = Math.max(attacker.hitShake, 0.35);
     victim.shieldDrop = 0;
     victim.parryWindow = 0;
     state.hitEvents.push({
@@ -1119,10 +1130,23 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.vy = -Math.max(60, kb * 0.6 * (o.vyMult ?? 1)) - o.lift * 0.5 + (o.diUp ? 120 : 0) - (o.diDown ? 80 : 0);
   }
   if (!o.spike) victim.meteorSlam = false;
+  if (o.carry) {
+    // 運び (本家 B-1: マリオのスーパージャンプパンチ)。多段ヒットの小ダメージは
+    // ふっとびを完全固定にし、相手の蓄積%によらず同じように上に運ぶ。
+    // 弱い%依存だけ残す (高%ほどほんの少しだけ速く上がる) が、相手が攻撃者より
+    // 速く上がることはない (0.95〜1.00 倍) ため判定からすっぽ抜けない。
+    // 横は攻撃者の中心へ吸着させ、縦は攻撃者の上昇速度に合わせる。
+    const pct = 0.95 + Math.min(0.05, victim.damage * 0.00025);
+    const acx = attacker.x + attacker.w / 2;
+    const vcx = victim.x + victim.w / 2;
+    victim.vx = Math.max(-140, Math.min(140, (acx - vcx) * 4));
+    victim.vy = attacker.vy * pct;
+  }
   // タンブル (本家 §1): 発射速度が 380px/s を超えるとタンブル状態になる。
   // 閾値は UI のタンブル描画 (空中 + ヒットストゥン + 速度 > 380) と同じ値。
   const launchSpeed = Math.hypot(victim.vx, victim.vy);
-  if (launchSpeed > 380) { victim.tumble = true; victim.tumbleT = 0; }
+  if (o.carry) { victim.tumble = false; victim.tumbleT = 0; }
+  else if (launchSpeed > 380) { victim.tumble = true; victim.tumbleT = 0; }
   else { victim.tumble = false; victim.tumbleT = 0; }
   victim.grounded = false;
   victim.groundPlatform = -1;
@@ -1142,9 +1166,16 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.lastHitBy = attacker.id;
   victim.flashing = 0.1;
   // ヒットラグ (本家式)。攻撃側と被弾側で同じフレーム数だけ凍結する。
+  // 電気属性は 1.5 倍 (hitlagSeconds 内で計算済み。本家 B-2)。
   const hitlag = hitlagSeconds(dmg, !!o.electric, false, false);
   victim.hitlag = Math.max(victim.hitlag, hitlag);
   attacker.hitlag = Math.max(attacker.hitlag, hitlag);
+  // ヒットストップの揺れ (本家 B-2): 受ける側を大きく・与える側を小さく。
+  // 受ける側はダメージで揺れが大きくなる (~1.0 前後)、与える側は ~0.35。
+  if (hitlag > 0) {
+    victim.hitShake = Math.max(victim.hitShake, Math.min(1.5, 0.75 + dmg * 0.02));
+    attacker.hitShake = Math.max(attacker.hitShake, 0.35);
+  }
   state.hitEvents.push({
     attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
     kb: Math.round(kb), heavy: o.heavy,
@@ -1393,6 +1424,12 @@ function climbFromLedge(f: FighterState, state: MatchState) {
   f.grabStartup = 0;
 }
 
+/** 後ろ投げの吹っ飛び倍率 (キャラ別。本家 A-4: マリオの後ろ投げは撃墜技。
+    他キャラは既定 1.0 で従来の固定吹っ飛びのまま)。 */
+const THROW_BACK_KB: Partial<Record<CharacterId, number>> = {
+  mario: 1.3,
+};
+
 function releaseThrow(grabber: FighterState, victim: FighterState, vx: number, vy: number, dmg: number, stun: number) {
   victim.grabbedBy = null;
   grabber.grabbing = null;
@@ -1513,9 +1550,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     const input = inputs[f.id - 1] ?? EMPTY_INPUT;
     const char = getCharacter(f.charId);
     f.attackCooldown = Math.max(0, f.attackCooldown - STEP);
-    f.hitstun = Math.max(0, f.hitstun - STEP);
+    // やられポーズの保持 (本家 B-2 の 6 つ目): ヒットストップ中は
+    // ヒットストゥンを減らさない (止まっている間は姿勢が変わらない)。
+    if (f.hitlag <= 0) f.hitstun = Math.max(0, f.hitstun - STEP);
     f.invuln = Math.max(0, f.invuln - STEP);
-    f.flashing = Math.max(0, f.flashing - STEP);
+    // 被弾フラッシュもヒットストップ中は減らさない (同上)。
+    if (f.hitlag <= 0) f.flashing = Math.max(0, f.flashing - STEP);
     f.jumpBuffer = Math.max(0, f.jumpBuffer - STEP);
     f.grabCooldown = Math.max(0, f.grabCooldown - STEP);
     f.pummelCd = Math.max(0, f.pummelCd - STEP);
@@ -1550,6 +1590,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     }
     if (f.hitlag > 0) {
       f.hitlag = Math.max(0, f.hitlag - STEP);
+      // ヒットストップが明けたら揺れも止める。
+      if (f.hitlag <= 0) f.hitShake = 0;
       syncEdges(f, input);
       continue;
     }
@@ -1785,7 +1827,15 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           releaseThrow(f, victim, f.facing * 80, -820, 8, 0.6);
         } else if (dir !== 0) {
           const fwd = dir === f.facing;
-          releaseThrow(f, victim, (fwd ? f.facing : -f.facing) * (fwd ? 720 : 680), -260, 9, 0.55);
+          if (fwd) {
+            releaseThrow(f, victim, f.facing * 720, -260, 9, 0.55);
+          } else {
+            // 後ろ投げ (本家 A-4: マリオの後ろ投げは試合を決める撃墜技)。
+            // 蓄積%で伸びる吹っ飛び + キャラ別倍率。前投げ・上下投げは固定のまま。
+            const mult = THROW_BACK_KB[f.charId] ?? 1;
+            const k = mult * (1 + victim.damage * 0.0035);
+            releaseThrow(f, victim, -f.facing * 680 * k, -260 * k, 9, 0.55);
+          }
         } else if (f.pummelCd <= 0) {
           f.pummelCd = 0.3;
           // パンメル 1.3% (本家 §5: マリオ。キャラ別の数値がないため全キャラ同じ)
@@ -1794,6 +1844,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           victim.taken += 1.3;
           victim.hitlag = Math.max(victim.hitlag, 0.05);
           f.hitlag = Math.max(f.hitlag, 0.03);
+          // パンメルも小さなヒットストップ + 非対称の揺れ。
+          victim.hitShake = Math.max(victim.hitShake, 0.8);
+          f.hitShake = Math.max(f.hitShake, 0.35);
           state.hitEvents.push({
             attacker: f.id, victim: victim.id, damage: 1,
             x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
@@ -2290,6 +2343,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               applyHit(state, f, victim, {
                 damage: 3, baseKb: 120, growthKb: 1.2, lift: 60,
                 dir: f.facing, x: center.x, y: center.y, heavy: false, noInterrupt: true,
+                // 上昇系の多段ヒットは相手を運ぶ (本家 B-1)。トルネード等は従来通り。
+                carry: isRise,
               });
             }
           }

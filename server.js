@@ -1656,6 +1656,7 @@ app.prepare().then(() => {
           attackCooldown: 0,
           hitstun: 0,
           hitlag: 0,
+          hitShake: 0,
           invuln: 0,
           shield: 100,
           shieldBreak: 0,
@@ -2027,6 +2028,8 @@ app.prepare().then(() => {
           victim.flashing = 0.08;
           // 攻撃側にもヒットラグ (シールドに当てた感触。シールド時 0.67 倍)
           attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(d, !!o.electric, true, false));
+          // シールドに当てた側も小さく揺れる (本家 B-2 の非対称性)。
+          attacker.hitShake = Math.max(attacker.hitShake, 0.35);
           state.hitEvents.push({
               attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
           });
@@ -2039,6 +2042,7 @@ app.prepare().then(() => {
           // シールド解除の 11F も無くなるため即反撃できる (本家と同じ)。
           const d = o.damage;
           attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(d, !!o.electric, false, true));
+          attacker.hitShake = Math.max(attacker.hitShake, 0.35);
           victim.shieldDrop = 0;
           victim.parryWindow = 0;
           state.hitEvents.push({
@@ -2106,10 +2110,26 @@ app.prepare().then(() => {
       }
       if (!o.spike)
           victim.meteorSlam = false;
+      if (o.carry) {
+          // 運び (本家 B-1: マリオのスーパージャンプパンチ)。多段ヒットの小ダメージは
+          // ふっとびを完全固定にし、相手の蓄積%によらず同じように上に運ぶ。
+          // 弱い%依存だけ残す (高%ほどほんの少しだけ速く上がる) が、相手が攻撃者より
+          // 速く上がることはない (0.95〜1.00 倍) ため判定からすっぽ抜けない。
+          // 横は攻撃者の中心へ吸着させ、縦は攻撃者の上昇速度に合わせる。
+          const pct = 0.95 + Math.min(0.05, victim.damage * 0.00025);
+          const acx = attacker.x + attacker.w / 2;
+          const vcx = victim.x + victim.w / 2;
+          victim.vx = Math.max(-140, Math.min(140, (acx - vcx) * 4));
+          victim.vy = attacker.vy * pct;
+      }
       // タンブル (本家 §1): 発射速度が 380px/s を超えるとタンブル状態になる。
       // 閾値は UI のタンブル描画 (空中 + ヒットストゥン + 速度 > 380) と同じ値。
       const launchSpeed = Math.hypot(victim.vx, victim.vy);
-      if (launchSpeed > 380) {
+      if (o.carry) {
+          victim.tumble = false;
+          victim.tumbleT = 0;
+      }
+      else if (launchSpeed > 380) {
           victim.tumble = true;
           victim.tumbleT = 0;
       }
@@ -2135,9 +2155,16 @@ app.prepare().then(() => {
       victim.lastHitBy = attacker.id;
       victim.flashing = 0.1;
       // ヒットラグ (本家式)。攻撃側と被弾側で同じフレーム数だけ凍結する。
+      // 電気属性は 1.5 倍 (fighterHitlagSeconds 内で計算済み。本家 B-2)。
       const hitlag = fighterHitlagSeconds(dmg, !!o.electric, false, false);
       victim.hitlag = Math.max(victim.hitlag, hitlag);
       attacker.hitlag = Math.max(attacker.hitlag, hitlag);
+      // ヒットストップの揺れ (本家 B-2): 受ける側を大きく・与える側を小さく。
+      // 受ける側はダメージで揺れが大きくなる (~1.0 前後)、与える側は ~0.35。
+      if (hitlag > 0) {
+          victim.hitShake = Math.max(victim.hitShake, Math.min(1.5, 0.75 + dmg * 0.02));
+          attacker.hitShake = Math.max(attacker.hitShake, 0.35);
+      }
       state.hitEvents.push({
           attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
           kb: Math.round(kb), heavy: o.heavy,
@@ -2396,6 +2423,11 @@ app.prepare().then(() => {
       f.tumbleT = 0;
       f.grabStartup = 0;
   }
+  /** 後ろ投げの吹っ飛び倍率 (キャラ別。本家 A-4: マリオの後ろ投げは撃墜技。
+      他キャラは既定 1.0 で従来の固定吹っ飛びのまま)。 */
+  const THROW_BACK_KB = {
+      mario: 1.3,
+  };
   function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun) {
       victim.grabbedBy = null;
       grabber.grabbing = null;
@@ -2526,9 +2558,14 @@ app.prepare().then(() => {
           const input = inputs[f.id - 1] ?? FIGHTER_EMPTY_INPUT;
           const char = (0, fighterGetCharacter)(f.charId);
           f.attackCooldown = Math.max(0, f.attackCooldown - FIGHTER_STEP);
-          f.hitstun = Math.max(0, f.hitstun - FIGHTER_STEP);
+          // やられポーズの保持 (本家 B-2 の 6 つ目): ヒットストップ中は
+          // ヒットストゥンを減らさない (止まっている間は姿勢が変わらない)。
+          if (f.hitlag <= 0)
+              f.hitstun = Math.max(0, f.hitstun - FIGHTER_STEP);
           f.invuln = Math.max(0, f.invuln - FIGHTER_STEP);
-          f.flashing = Math.max(0, f.flashing - FIGHTER_STEP);
+          // 被弾フラッシュもヒットストップ中は減らさない (同上)。
+          if (f.hitlag <= 0)
+              f.flashing = Math.max(0, f.flashing - FIGHTER_STEP);
           f.jumpBuffer = Math.max(0, f.jumpBuffer - FIGHTER_STEP);
           f.grabCooldown = Math.max(0, f.grabCooldown - FIGHTER_STEP);
           f.pummelCd = Math.max(0, f.pummelCd - FIGHTER_STEP);
@@ -2570,6 +2607,9 @@ app.prepare().then(() => {
           }
           if (f.hitlag > 0) {
               f.hitlag = Math.max(0, f.hitlag - FIGHTER_STEP);
+              // ヒットストップが明けたら揺れも止める。
+              if (f.hitlag <= 0)
+                  f.hitShake = 0;
               fighterSyncEdges(f, input);
               continue;
           }
@@ -2812,7 +2852,16 @@ app.prepare().then(() => {
                   }
                   else if (dir !== 0) {
                       const fwd = dir === f.facing;
-                      fighterReleaseThrow(f, victim, (fwd ? f.facing : -f.facing) * (fwd ? 720 : 680), -260, 9, 0.55);
+                      if (fwd) {
+                          fighterReleaseThrow(f, victim, f.facing * 720, -260, 9, 0.55);
+                      }
+                      else {
+                          // 後ろ投げ (本家 A-4: マリオの後ろ投げは試合を決める撃墜技)。
+                          // 蓄積%で伸びる吹っ飛び + キャラ別倍率。前投げ・上下投げは固定のまま。
+                          const mult = THROW_BACK_KB[f.charId] ?? 1;
+                          const k = mult * (1 + victim.damage * 0.0035);
+                          fighterReleaseThrow(f, victim, -f.facing * 680 * k, -260 * k, 9, 0.55);
+                      }
                   }
                   else if (f.pummelCd <= 0) {
                       f.pummelCd = 0.3;
@@ -2822,6 +2871,9 @@ app.prepare().then(() => {
                       victim.taken += 1.3;
                       victim.hitlag = Math.max(victim.hitlag, 0.05);
                       f.hitlag = Math.max(f.hitlag, 0.03);
+                      // パンメルも小さなヒットストップ + 非対称の揺れ。
+                      victim.hitShake = Math.max(victim.hitShake, 0.8);
+                      f.hitShake = Math.max(f.hitShake, 0.35);
                       state.hitEvents.push({
                           attacker: f.id, victim: victim.id, damage: 1,
                           x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
@@ -3339,6 +3391,8 @@ app.prepare().then(() => {
                               fighterApplyHit(state, f, victim, {
                                   damage: 3, baseKb: 120, growthKb: 1.2, lift: 60,
                                   dir: f.facing, x: center.x, y: center.y, heavy: false, noInterrupt: true,
+                                  // 上昇系の多段ヒットは相手を運ぶ (本家 B-1)。トルネード等は従来通り。
+                                  carry: isRise,
                               });
                           }
                       }
