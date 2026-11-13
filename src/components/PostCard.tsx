@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
 import { useSession } from "next-auth/react";
+import useSWR from "swr";
 import { formatClockTime, formatCount } from "@/lib/utils";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
 import ReportModal from "@/components/ReportModal";
@@ -25,6 +26,8 @@ import PostAiTools from "./PostAiTools";
 import PostTranslation from "./PostTranslation";
 import PostEngagementDetails from "./PostEngagementDetails";
 import { normalizeHandle } from "@/lib/displayName";
+
+const fetcher = (u: string) => fetch(u).then((r) => r.json());
 
 // 公開範囲バッジの見た目定義
 const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any }> = {
@@ -99,6 +102,15 @@ export default function PostCard({
   };
 
   const isMine = meId === post.author.id;
+  // センシティブ表示設定（閲覧者側）。センシティブな投稿のときだけ /api/me を読む。
+  // SWR はキーで共有されるため一覧で何度呼ばれても取得は1回だけ。未取得時は既定の blur。
+  const { data: meData } = useSWR((post as any)?.isSensitive ? "/api/me" : null, fetcher);
+  const sensitiveVisibility = ["show", "blur", "hide"].includes(meData?.sensitiveVisibility) ? meData.sensitiveVisibility : "blur";
+  // 自分の投稿は常にそのまま表示する。
+  const isSensitivePost = !!(post as any)?.isSensitive && !isMine;
+  const [sensitiveRevealed, setSensitiveRevealed] = useState(false);
+  const sensitiveBlurred = isSensitivePost && sensitiveVisibility === "blur" && !sensitiveRevealed;
+  const hideSensitivePost = isSensitivePost && sensitiveVisibility === "hide";
   // 返信制限：メンション限定で自分がメンションされていない場合は返信ボタンを出さない。
   // 「フォロー中のアカウント」はクライアント側で判定できないため、サーバー側で弾く。
   const myUsername = (session?.user as any)?.username || "";
@@ -107,7 +119,7 @@ export default function PostCard({
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
   const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
-  useEffect(() => { setEditOverride(null); setMenuRelation(null); }, [post.id]);
+  useEffect(() => { setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); }, [post.id]);
   const displayContent = editOverride?.content ?? post.content;
   const displayImages = editOverride?.images ?? images;
   const displayVisibility = editOverride?.visibility ?? post.visibility;
@@ -392,6 +404,19 @@ export default function PostCard({
     }
   };
 
+  // 「表示しない」設定のセンシティブ投稿は一覧から隠す。
+  // 詳細ページの主投稿は、存在だけ伝える文言を出す（真っ白なページにしないため）。
+  if (hideSensitivePost) {
+    if (size === "large") {
+      return (
+        <article className="post-shell py-6 px-4 text-center text-sm text-muted border-b border-app">
+          センシティブな内容を含む投稿のため、表示設定により表示していません
+        </article>
+      );
+    }
+    return null;
+  }
+
   return (
     <>
       <article
@@ -541,6 +566,8 @@ export default function PostCard({
             {showReport && <ReportModal targetType="post" targetId={post.id} targetLabel={`@${post.author?.username} の投稿`} onClose={() => setShowReport(false)} />}
             {showEditHistory && <EditHistoryModal postId={post.id} currentContent={post.content} currentImages={post.images} onClose={() => setShowEditHistory(false)} />}
             {showAnalytics && <PostAnalyticsModal postId={post.id} onClose={() => setShowAnalytics(false)} />}
+            <div className="relative">
+              <div className={sensitiveBlurred ? "blur-md select-none pointer-events-none" : undefined}>
             <div className="mt-1">
               {post.replyToUsername && <div className="text-xs text-muted mb-0.5">@{post.replyToUsername} への返信</div>}
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
@@ -677,6 +704,21 @@ export default function PostCard({
                 {post.replyPolicy === "following" ? "返信：フォロー中のアカウントのみ" : "返信：メンションされたアカウントのみ"}
               </div>
             )}
+              </div>
+              {sensitiveBlurred && (
+                <button
+                  type="button"
+                  data-no-thread-link
+                  onClick={(e) => { e.stopPropagation(); setSensitiveRevealed(true); }}
+                  className="absolute inset-0 flex flex-col items-center justify-center gap-2"
+                >
+                  <span className="inline-flex flex-col items-center gap-2 px-4 py-3 rounded-2xl bg-tertiary border border-app text-sm font-bold">
+                    <EyeOff size={20} />
+                    センシティブな内容を表示
+                  </span>
+                </button>
+              )}
+            </div>
             <div className="post-actions mt-3 text-muted text-sm" data-no-thread-link onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               {linkToThread && !replyBlocked ? (
                 <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>

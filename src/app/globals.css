@@ -2832,7 +2832,11 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
     margin: 2px auto;
   }
   .server-rail-pill {
-    left: -20px;
+    /* 56px幅のレールで32pxアイコンが中央に来ると、アイテム左端は12px。
+       以前の left: -20px だとピルがレールの左端（＝画面左端）より外に出て
+       overflow-y-auto でクリップされ、モバイルでは未読・選択中の白ピルが
+       見えなくなっていた。レール内に収まる位置に直す。 */
+    left: -4px;
     width: 3px;
   }
   .server-rail-item.is-active .server-rail-pill { height: 28px; }
@@ -2857,8 +2861,15 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
     font-size: 12px;
   }
 
-  /* メインエリアの下部パディング: モバイルナビが非表示の時は詰める */
-  .app-main:has(.chat-composer.mobile-composer-shell) {
+  /* 固定モバイルナビ（高さ約70px＋セーフエリア）の下にコンテンツが隠れないよう、
+     メインエリアの下部に余白を足す。ホーム・通知・DM一覧など、ナビが表示される
+     全ページの最下部（最後の投稿・フッター等）がナビに覆われていた問題の対策。
+     チャット画面はナビが非表示でコンポーザーが下端まで来るため、
+     コンポーザーがある場合は余白を付けない。 */
+  .app-main {
+    padding-bottom: calc(78px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .app-main:has(.mobile-composer-shell) {
     padding-bottom: 0 !important;
   }
 

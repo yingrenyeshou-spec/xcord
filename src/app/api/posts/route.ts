@@ -21,7 +21,6 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getAttachmentKind } from "@/lib/attachments";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { rankRecommendedPosts, recommendReasonFor, RECOMMEND_CANDIDATE_DAYS, RECOMMEND_PAGE_SIZE } from "@/lib/recommendedFeed";
 
 const authorSelect = {
   id: true,
@@ -437,15 +436,14 @@ export async function GET(req: Request) {
   // (重みは src/lib/recommendedFeed.ts を参照)。12 時間で半減する減衰 +
   // 日替わりジッターで、古いバズ投稿が何日も上に居座らず、日替わりで
   // 並びが少し入れ替わる。1 人の作者は 1 ページ 3 件まで。
-  // 可視性は通常フィードと同じ: buildVisibilityWhere + 鍵アカウント判定 +
-  // ミュート/ブロック除外が候補取得の時点で効く。さらに FeedHide
-  // (「興味なし」: その投稿・その作者) と自分の投稿を候補から外す。
-  // ページネーションは offset (追加読み込み用)。並びは日中は安定するので
-  // offset でも大きく崩れない。候補は最新 200 件なので最大 4 ページ。
+  // おすすめは基本的に最新の投稿が流れる時系列フィード (2026-11-13 の要望)。
+  // 従来は直近 200 件をエンゲージメント×減衰×ジッターで並べ替え、offset で
+  // 切り出していたが、スコアが刻々と変わるため offset ページネーションが不安定で、
+  // 投稿がページをまたいで欠落・重複していた (「数件で消える」原因)。
+  // フォロー中タブと同じ複合カーソル (createdAt, id) の純粋な時系列にし、
+  // 7日窓・作者キャップ・自分の投稿の除外もやめた。重複・欠落が起きない。
   if (scope === "recommended") {
     if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
-    const offsetParam = Number(searchParams.get("offset"));
-    const offset = Number.isFinite(offsetParam) ? Math.min(150, Math.max(0, Math.floor(offsetParam))) : 0;
     const excludeIds = await getExcludeIds();
     const hides = await prisma.feedHide.findMany({
       where: { userId: meId },
@@ -459,40 +457,31 @@ export async function GET(req: Request) {
     const excludedAuthors = new Set<string>();
     for (const id of excludeIds) if (typeof id === "string") excludedAuthors.add(id);
     for (const id of hiddenAuthorIds) if (typeof id === "string") excludedAuthors.add(id);
-    if (typeof meId === "string") excludedAuthors.add(meId);
-    const since = new Date(Date.now() - RECOMMEND_CANDIDATE_DAYS * 24 * 60 * 60 * 1000);
-    const candidates = await prisma.post.findMany({
-      where: {
-        parentId: null,
-        createdAt: { gte: since },
-        ...visibleRootFilter,
-        authorId: { notIn: Array.from(excludedAuthors) },
-        ...(hiddenPostIds.size > 0 ? { id: { notIn: Array.from(hiddenPostIds) } } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take: 200,
+    const where: any = {
+      parentId: null,
+      ...visibleRootFilter,
+      authorId: { notIn: Array.from(excludedAuthors) },
+      ...(hiddenPostIds.size > 0 ? { id: { notIn: Array.from(hiddenPostIds) } } : {}),
+    };
+    if (cursorDate) {
+      if (cursorIdParam) {
+        where.OR = [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: cursorIdParam } },
+        ];
+      } else {
+        where.createdAt = { lt: cursorDate };
+      }
+    }
+    const posts = await prisma.post.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 50,
       include: includeWithMe,
     });
-    const likeGroups = await prisma.postReaction.groupBy({
-      by: ["postId"],
-      where: { postId: { in: candidates.map((p) => p.id) }, emoji: "❤️" },
-      _count: { _all: true },
-    });
-    const likeCounts = new Map<string, number>(likeGroups.map((g) => [g.postId, g._count._all]));
-    const ctx = {
-      meId,
-      followingIds: allowedAuthorIds,
-      closeFriendOwnerIds,
-      likeCounts,
-    };
-    const ranked = rankRecommendedPosts(candidates, ctx, RECOMMEND_PAGE_SIZE, offset);
-    await applyReactionSummaries(ranked, meId);
-    await loadBookmarksFor(ranked);
-    return NextResponse.json(ranked.map((p) => {
-      const shaped: any = shape(p);
-      shaped.recommendReason = recommendReasonFor(p, ctx);
-      return shaped;
-    }));
+    await applyReactionSummaries(posts, meId);
+    await loadBookmarksFor(posts);
+    return NextResponse.json(posts.map((p) => shape(p)));
   }
 
   let where: any = { parentId: null, ...visibleRootFilter };
@@ -780,6 +769,7 @@ export async function POST(req: Request) {
       quotePostId,
       quoteMode: quotePostId ? quoteMode : "none",
       isAnnouncement,
+      isSensitive: !!body.isSensitive,
       visibility,
       replyPolicy: ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone",
       ...(pollCreate ? { poll: { create: pollCreate } } : {}),

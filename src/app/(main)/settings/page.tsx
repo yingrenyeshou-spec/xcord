@@ -69,6 +69,8 @@ export default function SettingsPage() {
     notifyMentions: true,
     notifyFollows: true,
   });
+  // センシティブな投稿の表示方法: "show" | "blur" | "hide"（既定は blur）
+  const [sensitiveVisibility, setSensitiveVisibility] = useState<"show" | "blur" | "hide">("blur");
 
   useEffect(() => {
     setSavedAccounts(readSavedAccounts());
@@ -102,6 +104,7 @@ export default function SettingsPage() {
         notifyMentions: me.notifyMentions !== false,
         notifyFollows: me.notifyFollows !== false,
       });
+      setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
       document.documentElement.className = me.theme || "dark";
       document.documentElement.style.setProperty("--accent", me.accentColor || "#5865F2");
       saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
@@ -274,6 +277,15 @@ export default function SettingsPage() {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ [key]: next[key] }),
+    });
+  };
+
+  const changeSensitiveVisibility = async (next: "show" | "blur" | "hide") => {
+    setSensitiveVisibility(next);
+    await fetch("/api/me", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sensitiveVisibility: next }),
     });
   };
 
@@ -570,6 +582,25 @@ export default function SettingsPage() {
             <NotifyToggle label="返信・コメント" checked={notifyPrefs.notifyReplies} onChange={() => toggleNotifyPref("notifyReplies")} />
             <NotifyToggle label="@メンション" checked={notifyPrefs.notifyMentions} onChange={() => toggleNotifyPref("notifyMentions")} />
             <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
+          </div>
+          <div className="card space-y-1">
+            <div className="font-bold">センシティブな投稿</div>
+            <p className="text-sm text-muted mb-2">「センシティブな内容を含む」とされた投稿の表示方法を選べます。</p>
+            {([
+              { value: "show", label: "表示する", desc: "そのまま表示します" },
+              { value: "blur", label: "タップして表示", desc: "ぼかして表示し、タップで解除します" },
+              { value: "hide", label: "表示しない", desc: "一覧に表示しません" },
+            ] as const).map((opt) => (
+              <button key={opt.value} type="button" onClick={() => changeSensitiveVisibility(opt.value)} className="w-full flex items-center gap-3 py-2 border-b border-app last:border-b-0 text-left">
+                <span className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${sensitiveVisibility === opt.value ? "border-[var(--accent)]" : "border-app"}`}>
+                  {sensitiveVisibility === opt.value && <span className="w-3 h-3 rounded-full accent-bg" />}
+                </span>
+                <span>
+                  <span className="block text-sm font-medium">{opt.label}</span>
+                  <span className="block text-xs text-muted">{opt.desc}</span>
+                </span>
+              </button>
+            ))}
           </div>
           <PostNotifySubscriptionsCard />
         </div>

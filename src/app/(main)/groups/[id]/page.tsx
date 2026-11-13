@@ -295,7 +295,7 @@ export default function GroupChatPage() {
           })}
           <div ref={bottomRef} />
         </div>
-        <div className="border-t border-app p-3 space-y-2 relative">
+        <div className="border-t border-app p-3 space-y-2 relative mobile-composer-shell">
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
           <ImageUploadButton images={images} setImages={setImages} />
           {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}

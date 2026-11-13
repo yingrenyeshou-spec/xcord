@@ -222,7 +222,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
           <Link
             href={`/servers/${s.id}`}
             data-unread={hasUnread ? "true" : "false"}
-            className={`relative w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base ${isActive
+            className={`relative w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base ${isActive
               ? "accent-bg text-white rounded-2xl"
               : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"} ${isMuted ? "opacity-50 grayscale" : ""}`}
             aria-label={s.name}
@@ -272,12 +272,12 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
                 <button
                   type="button"
                   onClick={() => toggleFolder(sec.folderId!)}
-                  className={`relative w-8 h-8 md:w-12 md:h-12 rounded-2xl flex items-center justify-center overflow-hidden transition-all ${collapsed ? "bg-secondary hover:accent-bg" : "accent-bg"}`}
+                  className={`relative w-11 h-11 md:w-12 md:h-12 rounded-2xl flex items-center justify-center overflow-hidden transition-all ${collapsed ? "bg-secondary hover:accent-bg" : "accent-bg"}`}
                   title={`${sec.label}（${collapsed ? "展開" : "折りたたみ"}）`}
                   aria-expanded={!collapsed}
                   aria-label={`${sec.label}フォルダを${collapsed ? "展開" : "折りたたみ"}`}
                 >
-                  <span className="grid grid-cols-2 gap-[2px] w-6 h-6 md:w-9 md:h-9">
+                  <span className="grid grid-cols-2 gap-[2px] w-8 h-8 md:w-9 md:h-9">
                     {miniIcons.map((s: any) => (
                       s.iconUrl ? (
                         <img key={s.id} src={s.iconUrl} className="w-full h-full rounded-[3px] object-cover" alt="" />
@@ -306,9 +306,9 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
       })}
       <Tooltip label="サーバーを作成" side="right">
         <button onClick={() => setShowCreate(true)}
-          className="w-8 h-8 md:w-12 md:h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
+          className="w-11 h-11 md:w-12 md:h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
           aria-label="サーバーを作成">
-          <Plus className="w-4 h-4 md:w-[22px] md:h-[22px]" />
+          <Plus className="w-5 h-5 md:w-[22px] md:h-[22px]" />
         </button>
       </Tooltip>
       <RailButton active={pathname === "/servers/discover"} href="/servers/discover" icon={<Compass size={22} />} title="サーバーを探す" />
@@ -316,7 +316,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
         <Tooltip label="サーバーの並べ替え・フォルダ" side="right">
           <button
             onClick={() => setShowOrder((v) => !v)}
-            className={`w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all ${showOrder ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}
+            className={`w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all ${showOrder ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}
             aria-label="サーバーの並べ替え・フォルダ"
           >
             <ListOrdered size={22} />
@@ -451,7 +451,7 @@ function RailButton({ href, icon, title, active, badge = 0 }: any) {
       <span className="server-rail-pill" />
       <Tooltip label={badge > 0 ? `${title}(未読 ${badge}件)` : title} side="right">
         <Link href={href} aria-label={badge > 0 ? `${title} 未読${badge}件` : title}
-          className={`relative w-8 h-8 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all rail-btn-icon
+          className={`relative w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all rail-btn-icon
             ${active ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}>
           {icon}
           {badge > 0 && (

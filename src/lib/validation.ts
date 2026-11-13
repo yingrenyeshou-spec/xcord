@@ -73,6 +73,8 @@ export const postCreateSchema = z.object({
   quotePostId: z.string().cuid().optional().nullable(),
   quoteMode: z.enum(["normal", "image-only", "none"]).default("normal"),
   isAnnouncement: z.boolean().optional(),
+  // センシティブな内容を含む投稿（投稿者が指定）。返信・引用・予約では無指定（false）。
+  isSensitive: z.boolean().optional().default(false),
   visibility: z.string().optional(),
   // 返信を許可する範囲（"everyone" | "following" | "mentioned"）。
   replyPolicy: z.enum(["everyone", "following", "mentioned"]).optional().default("everyone"),

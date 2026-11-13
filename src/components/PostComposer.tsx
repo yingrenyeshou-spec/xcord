@@ -59,6 +59,8 @@ export default function PostComposer({
   const [videoWarning, setVideoWarning] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<Visibility>(defaultVisibility);
   const [replyPolicy, setReplyPolicy] = useState<ReplyPolicy>("everyone");
+  // センシティブな内容を含む投稿（通常投稿のみ。返信・引用では出さない）。
+  const [isSensitive, setIsSensitive] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [showGif, setShowGif] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
@@ -190,14 +192,14 @@ export default function PostComposer({
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images, visibility, replyPolicy, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content: finalContent, images, visibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
         return;
       }
-      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setQuoteMode("normal");
+      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
       setVisibility(defaultVisibility); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       const { _notif, ...post } = data;
@@ -248,7 +250,7 @@ export default function PostComposer({
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "予約に失敗しました。", kind: "discord" } }));
         return;
       }
-      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setQuoteMode("normal");
+      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
       setVisibility(defaultVisibility); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       setShowSchedule(false); setScheduledAt("");
@@ -288,6 +290,12 @@ export default function PostComposer({
           <div className="x-composer-audience">
             <VisibilityPicker value={visibility} onChange={setVisibility} compact />
             <ReplyPolicyPicker value={replyPolicy} onChange={setReplyPolicy} compact />
+            {!parentId && !activeQuote && (
+              <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
+                <input type="checkbox" checked={isSensitive} onChange={(e) => setIsSensitive(e.target.checked)} className="accent-[var(--accent)]" />
+                センシティブな内容を含む
+              </label>
+            )}
             {!parentId && (
               <DraftsMenu onRestore={restoreDraft} compact />
             )}

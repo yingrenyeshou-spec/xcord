@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { SmilePlus, Clock, Search, X } from "lucide-react";
 import useSWR from "swr";
 import { recordEmojiUse } from "@/lib/recentEmojis";
@@ -402,6 +402,38 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
   };
   const ref = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // GifPicker と同じ手法：アンカー（このラッパー）の rect を測って、パネルが
+  // ビューポートからはみ出さない位置を決める。left-0 固定だとボタンが右寄りの
+  // ときに右端をはみ出すし、bottom 固定だと画面上部では上端が切れるため、
+  // 横はクランプ、縦は下に反転＋maxHeight を余白に合わせる。
+  const [pos, setPos] = useState<{ left: number; width: number; maxHeight: number; below: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const update = () => {
+      const anchor = panelRef.current?.parentElement;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const width = Math.min(360, Math.floor(vw * 0.92));
+      // 既定の横位置：align=right なら右端合わせ、それ以外は左端合わせ。
+      // そこから左右 8px のマージンを残してクランプする。
+      const naturalLeft = align === "right" ? rect.width - width : 0;
+      const minLeft = 8 - rect.left;
+      const maxLeft = vw - 8 - width - rect.left;
+      const left = Math.max(minLeft, Math.min(naturalLeft, maxLeft));
+      const above = rect.top - 16;
+      const below = vh - rect.bottom - 16;
+      const openBelow = below > above;
+      const space = openBelow ? below : above;
+      setPos({ left, width, maxHeight: Math.min(420, Math.max(160, space)), below: openBelow });
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [open, align]);
 
   const { data: serverEmojis } = useSWR("/api/emojis", fetcher);
   const recents = useRecentEmojis(40);
@@ -468,8 +500,9 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
 
       {open && (
         <div
-          className={`modal-panel absolute bottom-[calc(100%+8px)] ${align === "right" ? "right-0" : "left-0"} bg-secondary border border-app rounded-xl shadow-2xl z-[80] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden`}
-          style={{ maxHeight: 420 }}
+          ref={panelRef}
+          className={`modal-panel absolute ${pos?.below ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"} bg-secondary border border-app rounded-xl shadow-2xl z-[80] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden`}
+          style={pos ? { left: pos.left, width: pos.width, maxHeight: pos.maxHeight } : { maxHeight: 420 }}
         >
           {/* 検索バー */}
           <div className="p-2 border-b border-app flex items-center gap-2">

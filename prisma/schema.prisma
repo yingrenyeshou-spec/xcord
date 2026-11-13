@@ -47,6 +47,8 @@ model User {
   notifyReplies  Boolean @default(true)
   notifyMentions Boolean @default(true)
   notifyFollows  Boolean @default(true)
+  // センシティブな投稿の表示方法: "show"（表示する）| "blur"（タップして表示）| "hide"（表示しない）
+  sensitiveVisibility String @default("blur")
 
   posts            Post[]
   likes            Like[]
@@ -193,6 +195,8 @@ model Post {
   quotePost      Post?    @relation("QuotedPost", fields: [quotePostId], references: [id], onDelete: SetNull)
   quotedBy       Post[]   @relation("QuotedPost")
   isAnnouncement Boolean  @default(false)
+  // センシティブな内容を含む投稿（投稿時に投稿者が指定）。閲覧者側の設定で表示方法を変える。
+  isSensitive    Boolean   @default(false)
 
   // 公開範囲: "public" | "followers" | "close" | "self"
   visibility String @default("public")

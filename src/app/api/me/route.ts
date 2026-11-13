@@ -46,6 +46,7 @@ export async function GET() {
       notifyReplies: true,
       notifyMentions: true,
       notifyFollows: true,
+      sensitiveVisibility: true,
     },
   });
   return NextResponse.json(user);
@@ -88,6 +89,9 @@ export async function PATCH(req: Request) {
   if (Array.isArray(body.badges)) data.badges = sanitizeBadgeIds(body.badges);
   for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows"] as const) {
     if (typeof body[key] === "boolean") data[key] = body[key];
+  }
+  if (typeof body.sensitiveVisibility === "string" && ["show", "blur", "hide"].includes(body.sensitiveVisibility)) {
+    data.sensitiveVisibility = body.sensitiveVisibility;
   }
 
   const requestedUsername = typeof body.username === "string" ? body.username.trim().toLowerCase() : null;

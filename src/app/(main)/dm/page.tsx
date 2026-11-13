@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff, CheckCheck, Bell, BellOff, Check, LogOut } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import NotesBar from "@/components/NotesBar";
@@ -84,6 +85,97 @@ export default function DMListPage() {
     }
   };
 
+  // 右クリックメニュー（ServerRail のサーバーメニューと同じパターン:
+  // fixed 配置＋ビューポート内クランプ、外側クリック／Esc で閉じる）。
+  // グループ一覧はこのページ内に統合されているため、DM・グループ両方の行が対象。
+  const router = useRouter();
+  const [menu, setMenu] = useState<{ x: number; y: number; item: any } | null>(null);
+  const [menuDmLevel, setMenuDmLevel] = useState<string | null>(null);
+  const menuDmLevelCache = useRef(new Map<string, string>());
+  const longPressTimer = useRef<any>(null);
+  const suppressClickUntilRef = useRef(0);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(null); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [menu]);
+
+  const openMenu = (x: number, y: number, item: any) => {
+    setMenu({ x, y, item });
+    if (item.kind === "dm") {
+      // DM のミュート状態は一覧のレスポンスに含まれないため、開くときに取得する。
+      const cached = menuDmLevelCache.current.get(item.id);
+      setMenuDmLevel(cached ?? null);
+      fetch(`/api/dm/${item.id}/notifications`).then((r) => r.json()).then((d) => {
+        const level = typeof d?.level === "string" ? d.level : "all";
+        menuDmLevelCache.current.set(item.id, level);
+        setMenuDmLevel(level);
+      }).catch(() => {});
+    }
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimer.current) { window.clearTimeout(longPressTimer.current); longPressTimer.current = null; }
+  };
+  const startLongPress = (e: React.TouchEvent, item: any) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    const { clientX: x, clientY: y } = touch;
+    cancelLongPress();
+    longPressTimer.current = window.setTimeout(() => {
+      // 長押し後に発生する合成クリックで会話が開かないようにする
+      suppressClickUntilRef.current = Date.now() + 700;
+      openMenu(x, y, item);
+    }, 500);
+  };
+
+  const markItemRead = async (item: any) => {
+    const url = item.kind === "dm" ? `/api/dm/${item.id}/read` : `/api/groups/${item.id}/read`;
+    await fetch(url, { method: "POST" }).catch(() => {});
+    item.kind === "dm" ? mutate() : mutateGroups();
+  };
+
+  const toggleDmMute = async (item: any) => {
+    const current = menuDmLevelCache.current.get(item.id) ?? menuDmLevel ?? "all";
+    const next = current === "none" ? "all" : "none";
+    const res = await fetch(`/api/dm/${item.id}/notifications`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ level: next }),
+    });
+    if (res.ok) {
+      menuDmLevelCache.current.set(item.id, next);
+      setMenuDmLevel(next);
+      mutate();
+    }
+  };
+
+  const setGroupNotify = async (item: any, level: string) => {
+    const res = await fetch(`/api/groups/${item.id}/notifications`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ level }),
+    });
+    if (res.ok) mutateGroups();
+  };
+
+  const leaveGroup = async (item: any) => {
+    if (!window.confirm("このグループを退出しますか?")) return;
+    const res = await fetch(`/api/groups/${item.id}`, { method: "DELETE" });
+    if (res.ok) mutateGroups();
+  };
+
+  const menuItem = menu?.item;
+  const menuTitle = menuItem
+    ? menuItem.kind === "dm"
+      ? menuItem.data.partner.displayName
+      : menuItem.data.name || menuItem.data.members?.map((m: any) => m.user.displayName).join(", ")
+    : "";
+  const menuGroupLevel = menuItem?.kind === "group" ? (menuItem.data.notifyLevel || "all") : null;
+  const menuDmMuted = menuDmLevel === "none";
+
   return (
     <div className="flex-1 flex overflow-hidden discord-dm-shell">
       <aside className="discord-dm-sidebar w-[320px] shrink-0 border-r border-app overflow-y-auto">
@@ -156,7 +248,13 @@ export default function DMListPage() {
                 const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ");
                 const preview = g.messages?.[0]?.content || "グループDM";
                 return (
-                  <Link key={item.key} href={`/groups/${g.id}`} className="discord-dm-item group/dmitem relative">
+                  <Link key={item.key} href={`/groups/${g.id}`} className="discord-dm-item group/dmitem relative"
+                    onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
+                    onTouchStart={(e) => startLongPress(e, item)}
+                    onTouchMove={cancelLongPress}
+                    onTouchEnd={cancelLongPress}
+                    onClick={(e) => { if (Date.now() < suppressClickUntilRef.current) e.preventDefault(); }}
+                  >
                     {g.iconUrl ? (
                       <Avatar src={g.iconUrl} name={groupName} size={40} className="shrink-0" />
                     ) : (
@@ -193,7 +291,13 @@ export default function DMListPage() {
               const c = item.data;
               const state = presence[c.partner.id];
               return (
-                <Link key={item.key} href={`/dm/${c.partner.id}`} className="discord-dm-item group/dmitem relative">
+                <Link key={item.key} href={`/dm/${c.partner.id}`} className="discord-dm-item group/dmitem relative"
+                  onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
+                  onTouchStart={(e) => startLongPress(e, item)}
+                  onTouchMove={cancelLongPress}
+                  onTouchEnd={cancelLongPress}
+                  onClick={(e) => { if (Date.now() < suppressClickUntilRef.current) e.preventDefault(); }}
+                >
                   <div className="relative shrink-0">
                     <Avatar src={c.partner.avatarUrl} name={c.partner.displayName} size={40} />
                     <span className={`presence-dot ${state?.online ? state?.status || "online" : ""}`} />
@@ -248,6 +352,51 @@ export default function DMListPage() {
       </div>
 
       {showNewGroup && <NewGroupModal onClose={() => setShowNewGroup(false)} onCreated={() => mutateGroups()} />}
+
+      {menu && menuItem && (
+        <>
+          <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="メニューを閉じる" onClick={() => setMenu(null)} />
+          <div
+            className="fixed z-50 min-w-[220px] overflow-hidden rounded-md border border-app bg-secondary shadow-2xl py-1 text-sm"
+            style={{
+              left: Math.max(12, Math.min(menu.x, typeof window !== "undefined" ? window.innerWidth - 232 : menu.x)),
+              top: Math.max(12, Math.min(menu.y, typeof window !== "undefined" ? window.innerHeight - 320 : menu.y)),
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3 py-1.5 text-xs text-muted truncate">{menuTitle}</div>
+            <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { void markItemRead(menuItem); setMenu(null); }}>
+              <CheckCheck size={14} /> すべて既読にする
+            </button>
+            <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { const href = menuItem.kind === "dm" ? `/dm/${menuItem.id}` : `/groups/${menuItem.id}`; setMenu(null); router.push(href); }}>
+              <MessageSquareText size={14} /> 会話を開く
+            </button>
+            <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { void togglePin(menuItem.kind, menuItem.id); setMenu(null); }}>
+              {menuItem.isPinned ? <PinOff size={14} /> : <Pin size={14} />} {menuItem.isPinned ? "ピン留めを解除" : "ピン留めする"}
+            </button>
+            {menuItem.kind === "dm" ? (
+              <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { void toggleDmMute(menuItem); setMenu(null); }}>
+                {menuDmMuted ? <Bell size={14} /> : <BellOff size={14} />} {menuDmMuted ? "ミュートを解除" : "ミュートする"}
+              </button>
+            ) : (
+              <>
+                <div className="my-1 border-t border-app" />
+                <div className="px-3 py-1 text-xs text-muted uppercase">通知</div>
+                {([["all", "すべて通知"], ["mentions", "メンションのみ"], ["none", "通知しない"]] as const).map(([value, label]) => (
+                  <button key={value} className={`w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${menuGroupLevel === value ? "text-primary font-medium" : ""}`} onClick={() => { void setGroupNotify(menuItem, value); setMenu(null); }}>
+                    {label}
+                    {menuGroupLevel === value && <Check size={14} />}
+                  </button>
+                ))}
+                <div className="my-1 border-t border-app" />
+                <button className="w-full text-left px-3 py-1.5 hover:bg-red-500/10 text-red-400 flex items-center gap-2" onClick={() => { setMenu(null); void leaveGroup(menuItem); }}>
+                  <LogOut size={14} /> グループから退出
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

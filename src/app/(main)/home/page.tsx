@@ -53,7 +53,7 @@ export default function HomePage() {
 
   // scope(タブ)ごとに最初のページを読み込む。以後は下端に到達するたびに
   // 追加ページを読み込み、際限なく遡れるようにする。
-  // おすすめも offset で追加読み込みできる (並びは日中は安定するので崩れない)。
+  // 全タブが複合カーソル (createdAt, id) の時系列で、追加読み込みが崩れない。
   const fetchFirstPage = useCallback(async () => {
     if (scope.startsWith("list:")) {
       const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline`);
@@ -148,19 +148,6 @@ export default function HomePage() {
         setHasMore(list.length >= PAGE_SIZE);
         return;
       }
-      if (scope === "recommended") {
-        // おすすめは offset で次の 50 件を足す (初回と同じ並び)。
-        const off = posts?.length ?? 0;
-        const data = await fetcher(`/api/posts?scope=recommended&offset=${off}`);
-        const list = Array.isArray(data) ? data : [];
-        setPosts((prev) => {
-          const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
-          const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
-          return [...(prev || []), ...fresh];
-        });
-        setHasMore(list.length >= PAGE_SIZE);
-        return;
-      }
       if (!cursor) return;
       const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       const list = Array.isArray(data) ? data : [];
@@ -175,7 +162,7 @@ export default function HomePage() {
     } finally {
       setLoadingMore(false);
     }
-  }, [scope, cursor, hasMore, loadingMore, posts]);
+  }, [scope, cursor, hasMore, loadingMore]);
 
   useEffect(() => {
     const el = sentinelRef.current;
