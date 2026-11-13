@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { decrypt } from "@/lib/dmCrypto";
+import { notExpiredWhere } from "@/lib/dmPrivacy";
 
 // GET /api/dm/requests → 自分宛てのメッセージ申請一覧（pending のみ）
 export async function GET() {
@@ -17,14 +19,14 @@ export async function GET() {
   const previews = await Promise.all(
     reqs.map((r) =>
       prisma.directMessage.findFirst({
-        where: { senderId: r.fromUserId, receiverId: me },
+        where: { senderId: r.fromUserId, receiverId: me, AND: [notExpiredWhere()] },
         orderBy: { createdAt: "asc" },
         select: { content: true, createdAt: true },
       })
     )
   );
   return NextResponse.json({
-    requests: reqs.map((r, i) => ({ fromUser: r.fromUser, preview: previews[i]?.content || "", createdAt: r.createdAt })),
+    requests: reqs.map((r, i) => ({ fromUser: r.fromUser, preview: decrypt(previews[i]?.content || ""), createdAt: r.createdAt })),
   });
 }
 

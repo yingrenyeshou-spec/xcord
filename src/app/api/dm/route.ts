@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pendingRequestSenderIds } from "@/lib/dmRequests";
+import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
 
 // 通話ログをDM一覧の「最新メッセージ」欄に表示するためのプレビュー文言
 // (不在着信をDM欄で見逃さないようにするための表示。詳細なアイコンはDM画面側で描画する)
@@ -41,7 +42,7 @@ export async function GET() {
     }),
     prisma.directMessage.groupBy({
       by: ["senderId"],
-      where: { receiverId: uid, read: false },
+      where: { receiverId: uid, read: false, AND: [notExpiredWhere()] },
       _count: { _all: true },
     }),
     // 不在着信などの通話ログもDM一覧の「最新メッセージ」に反映する(通話がテキストメッセージより
@@ -74,6 +75,8 @@ export async function GET() {
             { senderId: uid, receiverId: partnerId },
             { senderId: partnerId, receiverId: uid },
           ],
+          // 消えるメッセージ: 期限切れのものは最新メッセージとして表示しない
+          AND: [notExpiredWhere()],
         },
         orderBy: { createdAt: "desc" },
         include: {
@@ -98,7 +101,7 @@ export async function GET() {
     const partner = m.senderId === uid ? m.receiver : m.sender;
     map.set(partner.id, {
       partner,
-      lastMessage: m,
+      lastMessage: decryptMessage(m),
       unreadCount: unreadByPartner.get(partner.id) || 0,
       isPinned: pinnedDmIds.includes(partner.id),
     });

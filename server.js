@@ -174,6 +174,34 @@ function scheduleScheduledPostPublish() {
   publishDueScheduledPosts().catch(() => {});
 }
 
+// --- 消えるメッセージの定期削除 ---
+// expiresAt を過ぎた DM / グループDM を DB から削除する。
+// 表示側の API は期限切れをフィルタしているが、削除しないと DB に残り続けるため
+// 5 分ごとに掃除する (他のスケジューラと同じ setInterval + unref 方式)。
+const EXPIRED_DM_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
+
+async function cleanupExpiredDmMessages() {
+  try {
+    const now = new Date();
+    const [dm, gm] = await Promise.all([
+      prisma.directMessage.deleteMany({ where: { expiresAt: { lte: now } } }),
+      prisma.groupMessage.deleteMany({ where: { expiresAt: { lte: now } } }),
+    ]);
+    if (dm.count + gm.count > 0) {
+      process.stdout.write(`[info] expired DM cleanup: ${dm.count} dm + ${gm.count} group messages deleted\n`);
+    }
+  } catch (err) {
+    process.stderr.write(`[error] cleanupExpiredDmMessages failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
+function scheduleExpiredDmCleanup() {
+  const timer = setInterval(() => cleanupExpiredDmMessages().catch(() => {}), EXPIRED_DM_CLEANUP_INTERVAL_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  // 起動直後にも1回掃除しておく(スリープ中に期限を迎えたものを遅れず消す)
+  cleanupExpiredDmMessages().catch(() => {});
+}
+
 app.prepare().then(() => {
   // Renderでは自動でRENDER_EXTERNAL_URLが提供されるため、手動で
   // NEXTAUTH_URLを設定し忘れても同一オリジンのAuth/Socket.IOが壊れないようにする。
@@ -1509,5 +1537,6 @@ app.prepare().then(() => {
     scheduleDailyUpdateDigest();
     scheduleAutoPostCheck();
     scheduleScheduledPostPublish();
+    scheduleExpiredDmCleanup();
   });
 });

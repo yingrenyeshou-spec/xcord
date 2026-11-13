@@ -7,6 +7,8 @@ import { pushNotification, pushGroupMessage, pushUnreadChanged } from "@/lib/rea
 import { extractMentions } from "@/lib/mentions";
 import { imageUrlsSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { encrypt } from "@/lib/dmCrypto";
+import { decryptMessages, getGroupExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 const replyInclude = {
@@ -40,12 +42,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const messages = await prisma.groupMessage.findMany({
-    where: { conversationId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}) },
+    where: { conversationId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}), AND: [notExpiredWhere()] },
     orderBy: { createdAt: "desc" },
     take: 50,
     include: { sender: { select: userSelect }, reactions: { select: { userId: true, emoji: true } }, ...replyInclude },
   });
-  return NextResponse.json(messages.reverse());
+  return NextResponse.json(decryptMessages(messages.reverse()));
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -81,8 +83,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     safeReplyToId = replyTarget.id;
   }
 
+  // 消えるメッセージ: 送信者のこのグループでの設定が > 0 なら expiresAt を付ける。
+  // 本文は保存時に暗号化する (空文字は画像のみメッセージのため暗号化しない)。
+  // メンション抽出と通知プレビューは暗号化前の平文で行う。
+  const expiresAt = await getGroupExpiresAt(session.user.id, params.id);
+  const storedContent = content ? encrypt(content) : content;
   const msg = await prisma.groupMessage.create({
-    data: { conversationId: params.id, senderId: session.user.id, content, images, replyToId: safeReplyToId },
+    data: { conversationId: params.id, senderId: session.user.id, content: storedContent, expiresAt, images, replyToId: safeReplyToId },
     include: { sender: { select: userSelect }, ...replyInclude },
   });
 
@@ -116,8 +123,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       )
   );
 
-  pushGroupMessage(params.id, msg);
+  // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
+  const view = decryptMessages([msg])[0];
+  pushGroupMessage(params.id, view);
   // 通知設定に関わらず、メンバー全員の未読バッジを更新させる(通知のON/OFFと未読数は別物)
   pushUnreadChanged(recipients.map((m) => m.userId), { kind: "group", conversationId: params.id });
-  return NextResponse.json(msg);
+  return NextResponse.json(view);
 }

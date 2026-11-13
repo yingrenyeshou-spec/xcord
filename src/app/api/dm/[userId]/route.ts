@@ -8,6 +8,8 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { ensureDMRequest } from "@/lib/dmRequests";
+import { encrypt } from "@/lib/dmCrypto";
+import { decryptMessage, decryptMessages, getDmExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
 
 const replyInclude = {
   replyTo: {
@@ -54,6 +56,8 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
         { senderId: other, receiverId: me },
       ],
       ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}),
+      // 消えるメッセージ: 期限切れのものは表示しない
+      AND: [notExpiredWhere()],
     },
     orderBy: { createdAt: "desc" },
     take: 50,
@@ -65,17 +69,17 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   });
 
   // 初回表示（before なし）のときだけ既読化する。過去分を辿る取得では
-  // すでに開いた会話の既読状態を変えない。
+  // すでに開いた会話の既読状態を変えない。期限切れのものは既読化しない。
   if (!beforeDate) {
     const marked = await prisma.directMessage.updateMany({
-      where: { senderId: other, receiverId: me, read: false },
+      where: { senderId: other, receiverId: me, read: false, AND: [notExpiredWhere()] },
       data: { read: true },
     });
     // 既読にした分、自分の全端末のバッジを更新させる
     if (marked.count > 0) pushUnreadChanged([me], { kind: "dm", partnerId: other });
   }
 
-  return NextResponse.json(messages.reverse());
+  return NextResponse.json(decryptMessages(messages.reverse()));
 }
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
@@ -136,12 +140,17 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   }
 
   try {
+    // 消えるメッセージ: 送信者のこの会話での設定が > 0 なら expiresAt を付ける。
+    // 本文は保存時に暗号化する (空文字は画像のみメッセージのため暗号化しない)。
+    const expiresAt = await getDmExpiresAt(session.user.id, params.userId);
+    const storedContent = content ? encrypt(content) : content;
     const dm = await prisma.$transaction(async (tx) =>
       tx.directMessage.create({
         data: {
           senderId: session.user.id,
           receiverId: params.userId,
-          content,
+          content: storedContent,
+          expiresAt,
           imageUrl: images[0] || body.imageUrl || null,
           images,
           replyToId: safeReplyToId,
@@ -153,10 +162,12 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
       })
     );
 
-    pushDmMessage({ ...dm, reactions: [] });
+    // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
+    const view = decryptMessage({ ...dm, reactions: [] });
+    pushDmMessage(view);
     // フォロー外からの DM はメッセージ申請になる（承認されるまで相手の一覧に出ない）。
     await ensureDMRequest(session.user.id, params.userId);
-    return NextResponse.json({ ...dm, reactions: [] });
+    return NextResponse.json(view);
   } catch (error) {
     return prismaErrorResponse(error, "dm.create");
   }

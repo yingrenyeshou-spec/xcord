@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { decrypt, encrypt } from "@/lib/dmCrypto";
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
@@ -18,9 +19,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   const updated = await prisma.groupMessage.update({
     where: { id: params.msgId },
-    data: { content, editedAt: new Date() },
+    data: { content: encrypt(content), editedAt: new Date() },
   });
-  return NextResponse.json(updated);
+  return NextResponse.json({ ...updated, content: decrypt(updated.content) });
 }
 
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; msgId: string }> }) {

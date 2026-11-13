@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -17,7 +18,8 @@ export async function GET() {
         conversation: {
           include: {
             members: { include: { user: { select: userSelect } } },
-            messages: { orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
+            // 消えるメッセージ: 期限切れのものは最新メッセージとして表示しない
+            messages: { where: notExpiredWhere(), orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
           },
         },
       },
@@ -26,11 +28,12 @@ export async function GET() {
   ]);
   const pinnedGroupIds = me?.pinnedGroupIds || [];
 
-  // グループごとの未読数(自分の発言は除く)。DM一覧の赤バッジ用
+  // グループごとの未読数(自分の発言は除く)。DM一覧の赤バッジ用。
+  // 期限切れのメッセージは未読に数えない。
   const unreadCounts = await Promise.all(
     memberships.map((m) =>
       prisma.groupMessage.count({
-        where: { conversationId: m.conversationId, createdAt: { gt: m.lastReadAt }, senderId: { not: session.user.id } },
+        where: { conversationId: m.conversationId, createdAt: { gt: m.lastReadAt }, senderId: { not: session.user.id }, AND: [notExpiredWhere()] },
       })
     )
   );
@@ -40,6 +43,8 @@ export async function GET() {
   const groups = memberships
     .map((m) => ({
       ...m.conversation,
+      // 最新メッセージの本文は復号して返す (暗号文をクライアントに返さない)
+      messages: m.conversation.messages.map((msg: any) => decryptMessage(msg)),
       isPinned: pinnedGroupIds.includes(m.conversation.id),
       unreadCount: unreadByGroup.get(m.conversation.id) || 0,
       notifyLevel: notifyByGroup.get(m.conversation.id) || "all",

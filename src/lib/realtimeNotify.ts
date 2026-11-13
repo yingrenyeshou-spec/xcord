@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { decrypt } from "./dmCrypto";
 
 /**
  * これまで like / reaction / repost / follow / comment(返信) / mention(投稿本文でのメンション)
@@ -141,9 +142,16 @@ export function pushUserEvent(userId: string, event: string, payload: any = {}) 
 export function pushDmMessage(message: any) {
   const io = (global as any)._io;
   if (!io || !message?.senderId || !message?.receiverId) return;
+  // 本文は保存時に暗号化されているため、ソケット配信では復号したものを送る
+  // (decrypt は平文をそのまま返すので、呼び出し側で復号済みでも安全)。
+  const view = {
+    ...message,
+    content: decrypt(message.content ?? ""),
+    replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+  };
   const room = [message.senderId, message.receiverId].sort().join(":");
-  io.to(`dm:${room}`).emit("dm:new", message);
-  io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message });
+  io.to(`dm:${room}`).emit("dm:new", view);
+  io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message: view });
   io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
 }
 
@@ -185,7 +193,16 @@ export function pushDmReaction(senderId: string, receiverId: string, data: any) 
 }
 
 export function pushGroupMessage(conversationId: string, message: any) {
-  (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message });
+  // 本文は保存時に暗号化されているため、ソケット配信では復号したものを送る
+  // (decrypt は平文をそのまま返すので、呼び出し側で復号済みでも安全)。
+  const view = message
+    ? {
+        ...message,
+        content: decrypt(message.content ?? ""),
+        replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+      }
+    : message;
+  (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message: view });
 }
 export function pushGroupReaction(conversationId: string, data: any) {
   (global as any)._io?.to(`group:${conversationId}`).emit("group:reaction", data);

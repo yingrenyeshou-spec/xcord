@@ -4,7 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, ShieldCheck, MoreVertical, UserMinus, Settings, Lock, Phone, Video } from "lucide-react";
+import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, Shield, ShieldCheck, Timer, MoreVertical, UserMinus, Settings, Lock, Phone, Video } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { formatClockTime } from "@/lib/utils";
@@ -28,6 +28,7 @@ export default function GroupChatPage() {
   const groupId = params?.id as string;
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
+  const meName = session?.user?.name || "";
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
   const { data: messages, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher);
@@ -65,6 +66,49 @@ export default function GroupChatPage() {
     { value: "mentions", label: "メンションのみ" },
     { value: "none", label: "通知しない" },
   ];
+
+  // プライバシー設定 (消えるメッセージ + スクショ防止)。サーバー側
+  // (/api/groups/[id]/privacy) と { disappearSeconds, screenshotProtection } で共有する。
+  const { data: privacy, mutate: mutatePrivacy } = useSWR(groupId ? `/api/groups/${groupId}/privacy` : null, fetcher);
+  const disappearSeconds: number = privacy?.disappearSeconds ?? 0;
+  const screenshotProtection: boolean = !!privacy?.screenshotProtection;
+  const [showPrivacyMenu, setShowPrivacyMenu] = useState(false);
+  const DISAPPEAR_OPTIONS: { value: number; label: string }[] = [
+    { value: 0, label: "オフ" },
+    { value: 10, label: "10秒" },
+    { value: 60, label: "1分" },
+    { value: 3600, label: "1時間" },
+    { value: 86400, label: "24時間" },
+    { value: 604800, label: "7日" },
+  ];
+  const disappearLabel = (sec: number) => DISAPPEAR_OPTIONS.find((o) => o.value === sec)?.label ?? "オフ";
+  const savePrivacy = async (patch: { disappearSeconds?: number; screenshotProtection?: boolean }) => {
+    const next = { disappearSeconds, screenshotProtection, ...patch };
+    mutatePrivacy(next, { revalidate: false });
+    await fetch(`/api/groups/${groupId}/privacy`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+    }).catch(() => {});
+    mutatePrivacy();
+  };
+
+  // スクショ防止がオンの間は、ウィンドウからフォーカスが外れたりタブが
+  // 隠れたりしたらメッセージ一覧をぼかして隠す。フォーカスが戻れば解除。
+  const [windowHidden, setWindowHidden] = useState(false);
+  useEffect(() => {
+    if (!screenshotProtection) { setWindowHidden(false); return; }
+    const update = () => setWindowHidden(document.hidden || !document.hasFocus());
+    update();
+    window.addEventListener("blur", update);
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.removeEventListener("blur", update);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [screenshotProtection]);
+  // 透かし用の表示名と日付 (自分の名前がスクショに残る抑止)。
+  const watermarkText = `${meName || "あなた"} · ${new Date().toLocaleDateString("ja-JP")}`;
 
   const memberIds = useMemo(() => (group?.members || []).map((m: any) => m.user.id), [group?.members]);
   const presence = usePresenceStatus(memberIds);
@@ -202,9 +246,63 @@ export default function GroupChatPage() {
               {group?.onlyAdminsInvite && <Lock size={10} aria-label="招待は管理人限定" />}
             </div>
           </div>
+          {(disappearSeconds > 0 || screenshotProtection) && (
+            <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+              {disappearSeconds > 0 && (
+                <span className="flex items-center gap-1 rounded-full bg-tertiary px-2 py-1 text-xs text-muted" title={`消えるメッセージ: ${disappearLabel(disappearSeconds)}`}>
+                  <Timer size={13} />{disappearLabel(disappearSeconds)}
+                </span>
+              )}
+              {screenshotProtection && (
+                <span className="flex items-center gap-1 rounded-full bg-tertiary px-2 py-1 text-xs text-muted" title="スクショ防止オン">
+                  <ShieldCheck size={13} />防止
+                </span>
+              )}
+            </div>
+          )}
           <button onClick={() => setCallVideo(false)} className="text-muted hover:text-primary p-2" title="音声通話を開始"><Phone size={18} /></button>
           <button onClick={() => setCallVideo(true)} className="text-muted hover:text-primary p-2" title="ビデオ通話を開始"><Video size={18} /></button>
           <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2" title="グループ設定"><Settings size={18} /></button>
+          <div className="relative">
+            <button onClick={() => setShowPrivacyMenu((v) => !v)} className="text-muted hover:text-primary p-2" title="プライバシー設定"><Shield size={18} /></button>
+            {showPrivacyMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowPrivacyMenu(false)} />
+                <div className="absolute right-0 top-full mt-1 z-50 w-72 bg-secondary border border-app rounded-lg shadow-xl p-3">
+                  <div className="text-xs text-muted uppercase mb-2">プライバシー設定</div>
+                  <div className="text-sm font-bold mb-1.5">消えるメッセージ</div>
+                  <div className="flex flex-wrap gap-1.5 mb-3">
+                    {DISAPPEAR_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => void savePrivacy({ disappearSeconds: opt.value })}
+                        className={`px-2.5 py-1.5 rounded-full text-xs border ${disappearSeconds === opt.value ? "accent-bg text-white border-transparent" : "border-app hover:bg-tertiary"}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-sm font-bold">スクショ防止</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={screenshotProtection}
+                      aria-label="スクショ防止"
+                      onClick={() => void savePrivacy({ screenshotProtection: !screenshotProtection })}
+                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors ${screenshotProtection ? "accent-bg" : "bg-tertiary"}`}
+                    >
+                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${screenshotProtection ? "left-[22px]" : "left-0.5"}`} />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-muted leading-relaxed">
+                    スクショ防止は抑止のための機能です。画面から離れると内容が隠れ、透かしが入りますが、スクショを完全に防ぐことはできません。
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
           <button onClick={() => setShowMembers(!showMembers)} className="text-muted hover:text-primary p-2" title="メンバー"><Users size={18} /></button>
           <div className="relative">
             <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} title="通知設定">
@@ -230,6 +328,12 @@ export default function GroupChatPage() {
             )}
           </div>
         </header>
+        {screenshotProtection && (
+          <div className="px-4 py-2 border-b border-app bg-tertiary/40 text-xs text-muted flex items-center gap-2">
+            <Shield size={13} className="shrink-0" />
+            スクショ防止モード：画面から離れると内容が隠れます。スクショはお控えください。
+          </div>
+        )}
         {callParticipants.length > 0 && callVideo === null && (
           <div className="px-4 py-2 border-b border-app bg-tertiary/40 flex items-center gap-3">
             <span className="text-sm">
@@ -239,7 +343,9 @@ export default function GroupChatPage() {
             <button onClick={() => setCallVideo(false)} className="btn text-sm ml-auto">参加する</button>
           </div>
         )}
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="flex-1 relative overflow-hidden">
+          <div className="h-full overflow-y-auto p-4" onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
+            <div className={screenshotProtection ? "select-none" : undefined} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
           {messages?.length === 0 && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
           {messages?.map((m: any, idx: number) => {
             const isMine = m.senderId === meId;
@@ -293,7 +399,25 @@ export default function GroupChatPage() {
               </div>
             );
           })}
-          <div ref={bottomRef} />
+            </div>
+            <div ref={bottomRef} />
+          </div>
+          {screenshotProtection && (
+            <div className="absolute inset-0 z-10 overflow-hidden pointer-events-none select-none" aria-hidden="true">
+              <div className="absolute -inset-8 flex flex-col justify-around -rotate-12 opacity-[0.06]">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i} className="whitespace-nowrap text-center text-sm font-bold tracking-wide">
+                    {`${watermarkText}　　`.repeat(4)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {screenshotProtection && windowHidden && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 pointer-events-none">
+              <span className="text-white/90 text-sm font-bold px-4 py-2 rounded-full bg-black/50">非表示にしています</span>
+            </div>
+          )}
         </div>
         <div className="border-t border-app p-3 space-y-2 relative mobile-composer-shell">
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}

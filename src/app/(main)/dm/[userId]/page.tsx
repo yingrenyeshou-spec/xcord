@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff } from "lucide-react";
+import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff, Shield, ShieldCheck, Timer } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
 import Link from "next/link";
@@ -48,6 +48,49 @@ export default function DMChatPage() {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }),
     });
   };
+
+  // プライバシー設定 (消えるメッセージ + スクショ防止)。サーバー側
+  // (/api/dm/[userId]/privacy) と { disappearSeconds, screenshotProtection } で共有する。
+  const { data: privacy, mutate: mutatePrivacy } = useSWR(otherId ? `/api/dm/${otherId}/privacy` : null, fetcher);
+  const disappearSeconds: number = privacy?.disappearSeconds ?? 0;
+  const screenshotProtection: boolean = !!privacy?.screenshotProtection;
+  const [showPrivacyMenu, setShowPrivacyMenu] = useState(false);
+  const DISAPPEAR_OPTIONS: { value: number; label: string }[] = [
+    { value: 0, label: "オフ" },
+    { value: 10, label: "10秒" },
+    { value: 60, label: "1分" },
+    { value: 3600, label: "1時間" },
+    { value: 86400, label: "24時間" },
+    { value: 604800, label: "7日" },
+  ];
+  const disappearLabel = (sec: number) => DISAPPEAR_OPTIONS.find((o) => o.value === sec)?.label ?? "オフ";
+  const savePrivacy = async (patch: { disappearSeconds?: number; screenshotProtection?: boolean }) => {
+    const next = { disappearSeconds, screenshotProtection, ...patch };
+    mutatePrivacy(next, { revalidate: false });
+    await fetch(`/api/dm/${otherId}/privacy`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+    }).catch(() => {});
+    mutatePrivacy();
+  };
+
+  // スクショ防止がオンの間は、ウィンドウからフォーカスが外れたりタブが
+  // 隠れたりしたらメッセージ一覧をぼかして隠す。フォーカスが戻れば解除。
+  const [windowHidden, setWindowHidden] = useState(false);
+  useEffect(() => {
+    if (!screenshotProtection) { setWindowHidden(false); return; }
+    const update = () => setWindowHidden(document.hidden || !document.hasFocus());
+    update();
+    window.addEventListener("blur", update);
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.removeEventListener("blur", update);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [screenshotProtection]);
+  // 透かし用の表示名と日付 (自分の名前がスクショに残る抑止)。
+  const watermarkText = `${meName || "あなた"} · ${new Date().toLocaleDateString("ja-JP")}`;
   const isIncomingPending = dmRequest?.status === "pending" && dmRequest?.direction === "incoming";
   const isOutgoingPending = dmRequest?.status === "pending" && dmRequest?.direction === "outgoing";
   const respondRequest = async (action: "accept" | "decline") => {
@@ -413,6 +456,20 @@ export default function DMChatPage() {
             )}
           </div>
         </div>
+        {(disappearSeconds > 0 || screenshotProtection) && (
+          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+            {disappearSeconds > 0 && (
+              <span className="flex items-center gap-1 rounded-full bg-tertiary px-2 py-1 text-xs text-muted" title={`消えるメッセージ: ${disappearLabel(disappearSeconds)}`}>
+                <Timer size={13} />{disappearLabel(disappearSeconds)}
+              </span>
+            )}
+            {screenshotProtection && (
+              <span className="flex items-center gap-1 rounded-full bg-tertiary px-2 py-1 text-xs text-muted" title="スクショ防止オン">
+                <ShieldCheck size={13} />防止
+              </span>
+            )}
+          </div>
+        )}
         <div className="flex items-center gap-1">
           <button onClick={() => call(false)} className="discord-chat-header-btn" title="音声通話"><Phone size={18} /></button>
           <button onClick={() => call(true)} className="discord-chat-header-btn" title="ビデオ通話"><Video size={18} /></button>
@@ -436,9 +493,57 @@ export default function DMChatPage() {
               </div>
             )}
           </div>
+          <div className="relative">
+            <button onClick={() => setShowPrivacyMenu((v) => !v)} className={`discord-chat-header-btn ${showPrivacyMenu ? "is-active" : ""}`} title="プライバシー設定">
+              <Shield size={18} />
+            </button>
+            {showPrivacyMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowPrivacyMenu(false)} />
+                <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-app bg-secondary shadow-2xl z-50 p-3">
+                  <div className="text-xs text-muted uppercase mb-2">プライバシー設定</div>
+                  <div className="text-sm font-bold mb-1.5">消えるメッセージ</div>
+                  <div className="flex flex-wrap gap-1.5 mb-3">
+                    {DISAPPEAR_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => void savePrivacy({ disappearSeconds: opt.value })}
+                        className={`px-2.5 py-1.5 rounded-full text-xs border ${disappearSeconds === opt.value ? "accent-bg text-white border-transparent" : "border-app hover:bg-tertiary"}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-sm font-bold">スクショ防止</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={screenshotProtection}
+                      aria-label="スクショ防止"
+                      onClick={() => void savePrivacy({ screenshotProtection: !screenshotProtection })}
+                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors ${screenshotProtection ? "accent-bg" : "bg-tertiary"}`}
+                    >
+                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${screenshotProtection ? "left-[22px]" : "left-0.5"}`} />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-muted leading-relaxed">
+                    スクショ防止は抑止のための機能です。画面から離れると内容が隠れ、透かしが入りますが、スクショを完全に防ぐことはできません。
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
+      {screenshotProtection && (
+        <div className="px-4 py-2 border-b border-app bg-tertiary/40 text-xs text-muted flex items-center gap-2">
+          <Shield size={13} className="shrink-0" />
+          スクショ防止モード：画面から離れると内容が隠れます。スクショはお控えください。
+        </div>
+      )}
       {isIncomingPending && (
         <div className="px-4 py-3 border-b border-app bg-tertiary/40 flex items-center gap-3 flex-wrap">
           <div className="flex-1 min-w-0 text-sm">
@@ -454,7 +559,9 @@ export default function DMChatPage() {
         </div>
       )}
 
-      <div ref={messagesViewportRef} className="flex-1 overflow-y-auto discord-chat-scroll">
+      <div className="flex-1 relative overflow-hidden">
+        <div ref={messagesViewportRef} className="h-full overflow-y-auto discord-chat-scroll" onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
+          <div className={screenshotProtection ? "select-none" : undefined} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
         {!timeline.length ? (
           <div className="discord-chat-empty">
             <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={84} />
@@ -606,7 +713,25 @@ export default function DMChatPage() {
             );
           })
         )}
-        <div ref={bottomRef} />
+          </div>
+          <div ref={bottomRef} />
+        </div>
+        {screenshotProtection && (
+          <div className="absolute inset-0 z-10 overflow-hidden pointer-events-none select-none" aria-hidden="true">
+            <div className="absolute -inset-8 flex flex-col justify-around -rotate-12 opacity-[0.06]">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="whitespace-nowrap text-center text-sm font-bold tracking-wide">
+                  {`${watermarkText}　　`.repeat(4)}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {screenshotProtection && windowHidden && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 pointer-events-none">
+            <span className="text-white/90 text-sm font-bold px-4 py-2 rounded-full bg-black/50">非表示にしています</span>
+          </div>
+        )}
       </div>
 
       <div className="chat-composer discord-chat-composer mobile-composer-shell relative">

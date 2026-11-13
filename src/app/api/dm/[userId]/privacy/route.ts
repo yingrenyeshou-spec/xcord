@@ -1,0 +1,73 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { DISAPPEAR_SECONDS_OPTIONS } from "@/lib/dmPrivacy";
+
+// GET /api/dm/[userId]/privacy — この相手との DM のプライバシー設定。
+// POST /api/dm/[userId]/privacy { disappearSeconds?, screenshotProtection? } — 変更。
+// disappearSeconds は送信者が送るメッセージの消去までの秒数 (0 = 消えない)。
+// screenshotProtection はスクショ防止 (サーバーは保存・返却のみで、制御はクライアント側)。
+export async function GET(_req: Request, context: { params: Promise<{ userId: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const me = session.user.id;
+  const partner = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
+  if (!partner) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  const setting = await prisma.dMNotifySetting.findUnique({
+    where: { userId_partnerId: { userId: me, partnerId: params.userId } },
+  });
+  return NextResponse.json({
+    level: setting?.level ?? "all",
+    disappearSeconds: setting?.disappearSeconds ?? 0,
+    screenshotProtection: setting?.screenshotProtection ?? false,
+  });
+}
+
+export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const me = session.user.id;
+  if (params.userId === me) return NextResponse.json({ error: "自分自身には設定できません" }, { status: 400 });
+  const body = await req.json().catch(() => ({}));
+  const data: { disappearSeconds?: number; screenshotProtection?: boolean } = {};
+  if (body.disappearSeconds !== undefined) {
+    const seconds = Number(body.disappearSeconds);
+    if (!Number.isInteger(seconds) || !(DISAPPEAR_SECONDS_OPTIONS as readonly number[]).includes(seconds)) {
+      return NextResponse.json(
+        { error: "disappearSeconds は 0 / 10 / 60 / 3600 / 86400 / 604800 のいずれかです" },
+        { status: 400 }
+      );
+    }
+    data.disappearSeconds = seconds;
+  }
+  if (body.screenshotProtection !== undefined) {
+    if (typeof body.screenshotProtection !== "boolean") {
+      return NextResponse.json({ error: "screenshotProtection は boolean です" }, { status: 400 });
+    }
+    data.screenshotProtection = body.screenshotProtection;
+  }
+  const partner = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
+  if (!partner) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  const blocked = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: me, blockedId: params.userId },
+        { blockerId: params.userId, blockedId: me },
+      ],
+    },
+  });
+  if (blocked) return NextResponse.json({ error: "このユーザーとの DM は利用できません" }, { status: 403 });
+  const setting = await prisma.dMNotifySetting.upsert({
+    where: { userId_partnerId: { userId: me, partnerId: params.userId } },
+    update: data,
+    create: { userId: me, partnerId: params.userId, ...data },
+  });
+  return NextResponse.json({
+    level: setting.level,
+    disappearSeconds: setting.disappearSeconds,
+    screenshotProtection: setting.screenshotProtection,
+  });
+}
