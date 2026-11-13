@@ -724,7 +724,9 @@ export default function ClickerGame() {
   }, [buildingFrenzy]);
 
   const click = useCallback(
-    (e: React.MouseEvent<HTMLButtonElement>) => {
+    (e: React.MouseEvent<HTMLButtonElement> | React.PointerEvent<HTMLButtonElement>) => {
+      // 右クリックなど左ボタン以外は無視 (pointerdown は右ボタンでも発火するため)
+      if (e.button !== 0) return;
       const nowMs = Date.now();
       setPressCount((n) => n + 1);
       const newCombo = nowMs - lastClickRef.current <= COMBO_WINDOW_MS ? comboRef.current + 1 : 1;
@@ -1031,7 +1033,7 @@ export default function ClickerGame() {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 select-none">
       {/* フィーバー中の画面端グロー */}
       {(frenzyActive || clickStormActive || buildingFrenzyActive) && (
         <div
@@ -1184,9 +1186,19 @@ export default function ClickerGame() {
       <div className="relative flex justify-center py-1">
         <button
           type="button"
-          onClick={click}
+          onPointerDown={click}
+          onKeyDown={(e) => {
+            // キーボード操作 (Enter / Space) でもクリックできるようにする。連打防止の repeat は無視。
+            if ((e.key === "Enter" || e.key === " ") && !e.repeat) {
+              e.preventDefault();
+              const rect = e.currentTarget.getBoundingClientRect();
+              click({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, currentTarget: e.currentTarget, button: 0 } as React.MouseEvent<HTMLButtonElement>);
+            }
+          }}
+          onDoubleClick={(e) => e.preventDefault()}
           aria-label="コインをクリックして稼ぐ"
-          className={`relative w-52 h-52 sm:w-60 sm:h-60 xl:w-72 xl:h-72 rounded-full press-scale select-none ${
+          style={{ WebkitTapHighlightColor: "transparent" }}
+          className={`relative w-52 h-52 sm:w-60 sm:h-60 xl:w-72 xl:h-72 rounded-full press-scale select-none touch-none ${
             combo >= 100 ? "shadow-[0_0_45px_rgba(255,140,0,0.65)]" : combo >= 30 ? "shadow-[0_0_28px_rgba(255,120,0,0.4)]" : "shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
           }`}
         >
