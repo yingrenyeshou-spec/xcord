@@ -22,6 +22,13 @@ const LINES: number[][] = [
 
 const EMPTY_BOARD: Cell[] = Array(9).fill(null);
 
+/** CPU の強さの説明 (1行ずつ)。 */
+const LEVEL_DESC: Record<CpuLevel, string> = {
+  easy: "よわい：たまにミスするよ。気軽にどうぞ",
+  normal: "ふつう：バランスよく打つよ",
+  hard: "つよい：完全読み。引き分けが最善",
+};
+
 /** 勝敗判定。勝者がいれば勝ちラインも返す。 */
 function getWinner(board: Cell[]): { winner: Mark | "draw" | null; line: number[] } {
   for (const line of LINES) {
@@ -34,16 +41,35 @@ function getWinner(board: Cell[]): { winner: Mark | "draw" | null; line: number[
   return { winner: null, line: [] };
 }
 
+/** 「考え中…」の跳ねる3点リーダー。 */
+function ThinkingDots() {
+  return (
+    <span className="inline-flex items-end gap-1" aria-hidden="true">
+      {[0, 1, 2].map((d) => (
+        <span
+          key={d}
+          className="inline-block h-1.5 w-1.5 animate-bounce rounded-full bg-current"
+          style={{ animationDelay: `${d * 0.15}s` }}
+        />
+      ))}
+    </span>
+  );
+}
+
 export default function TicTacToe() {
   const [mode, setMode] = useState<Mode>("cpu");
   const [level, setLevel] = useState<CpuLevel>("normal");
   const [board, setBoard] = useState<Cell[]>(EMPTY_BOARD);
   const [turn, setTurn] = useState<Mark>("○");
   const [scores, setScores] = useState({ first: 0, second: 0, draws: 0 });
+  // 直前に置かれたマス (ポップインアニメーション用) とホバー中のマス (ゴースト表示用)。
+  const [lastPlaced, setLastPlaced] = useState<number | null>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const { winner, line } = getWinner(board);
   const over = winner !== null;
   const winSet = new Set(line);
+  const cpuThinking = mode === "cpu" && !over && turn === "×";
 
   // CPU の番：少し待ってから打つ（考えている感を出す）。
   useEffect(() => {
@@ -55,6 +81,7 @@ export default function TicTacToe() {
       next[i] = "×";
       const r = getWinner(next);
       setBoard(next);
+      setLastPlaced(i);
       if (r.winner) {
         setScores((s) =>
           r.winner === "draw" ? { ...s, draws: s.draws + 1 } : { ...s, second: s.second + 1 },
@@ -74,6 +101,7 @@ export default function TicTacToe() {
     next[i] = turn;
     const r = getWinner(next);
     setBoard(next);
+    setLastPlaced(i);
     if (r.winner) {
       setScores((s) =>
         r.winner === "draw"
@@ -94,12 +122,16 @@ export default function TicTacToe() {
   const restart = () => {
     setBoard(EMPTY_BOARD);
     setTurn("○");
+    setLastPlaced(null);
+    setHoverIdx(null);
   };
 
   const changeLevel = (l: CpuLevel) => {
     setLevel(l);
     setBoard(EMPTY_BOARD);
     setTurn("○");
+    setLastPlaced(null);
+    setHoverIdx(null);
   };
 
   const changeMode = (m: Mode) => {
@@ -107,6 +139,8 @@ export default function TicTacToe() {
     setBoard(EMPTY_BOARD);
     setTurn("○");
     setScores({ first: 0, second: 0, draws: 0 });
+    setLastPlaced(null);
+    setHoverIdx(null);
   };
 
   const resultText =
@@ -120,19 +154,43 @@ export default function TicTacToe() {
           ? "CPUの勝ち"
           : "後手（×）の勝ち！";
 
+  const resultEmoji =
+    winner === "draw" ? "🤝" : winner === "○" ? "🏆" : mode === "cpu" ? "😢" : "🏆";
+  const resultSub =
+    winner === "draw"
+      ? "互角の勝負だったね"
+      : winner === "○"
+        ? mode === "cpu"
+          ? "お見事！CPUに勝ったよ"
+          : "おつかれさま！"
+        : mode === "cpu"
+          ? "次は勝てるよ！もう一度挑戦"
+          : "おつかれさま！";
+
   const statusText = over
     ? resultText
     : mode === "cpu"
       ? turn === "○"
         ? "あなたの番（○）"
-        : "CPUが考え中…"
+        : "CPUが考え中"
       : `「${turn}」の番です`;
 
   const firstLabel = mode === "cpu" ? "あなた（○）" : "先手（○）";
   const secondLabel = mode === "cpu" ? "CPU（×）" : "後手（×）";
+  const leading =
+    scores.first > scores.second ? "first" : scores.second > scores.first ? "second" : null;
 
   return (
     <div className="w-full max-w-sm mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white">
+      <style>{`
+        @keyframes ttt-pop { 0% { transform: scale(.2); opacity: 0; } 60% { transform: scale(1.18); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+        .ttt-pop { display: inline-block; animation: ttt-pop .28s cubic-bezier(.2,.9,.3,1.4) both; }
+        @keyframes ttt-win-pulse { 0%,100% { transform: scale(1); filter: brightness(1); } 50% { transform: scale(1.05); filter: brightness(1.3); } }
+        .ttt-win { animation: ttt-win-pulse .9s ease-in-out infinite; }
+        @keyframes ttt-card-in { from { transform: scale(.92) translateY(6px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
+        .ttt-card-in { animation: ttt-card-in .3s ease-out both; }
+      `}</style>
+
       <h2 className="text-center text-2xl font-black tracking-tight">三目並べ</h2>
       <p className="mt-1 text-center text-xs text-white/60">○が先手です。3つ並べたら勝ち！</p>
 
@@ -159,50 +217,100 @@ export default function TicTacToe() {
       </div>
 
       {mode === "cpu" && <CpuLevelPicker level={level} onChange={changeLevel} />}
-      {mode === "cpu" && level === "hard" && (
-        <p className="mt-1 text-center text-[11px] text-white/50">「つよい」は完全読み。引き分けが最善です</p>
+      {mode === "cpu" && (
+        <p className="mt-1 text-center text-[11px] text-white/50">{LEVEL_DESC[level]}</p>
       )}
 
       {/* 状態表示 */}
-      <p
-        className={`mt-4 text-center text-lg font-black ${
-          over ? "text-amber-300" : "text-white/90"
+      <div
+        aria-live="polite"
+        className={`mt-4 flex items-center justify-center gap-2 rounded-full px-4 py-2 text-base font-black ${
+          over
+            ? "bg-amber-400/20 text-amber-300"
+            : turn === "○"
+              ? "bg-sky-400/15 text-sky-200"
+              : "bg-rose-400/15 text-rose-200"
         }`}
       >
-        {statusText}
-      </p>
+        {!over && (
+          <span
+            className={`inline-block h-3.5 w-3.5 rounded-full ${
+              turn === "○"
+                ? "bg-gradient-to-br from-sky-300 to-sky-500"
+                : "bg-gradient-to-br from-rose-300 to-rose-500"
+            }`}
+          />
+        )}
+        <span>{statusText}</span>
+        {cpuThinking && <ThinkingDots />}
+      </div>
 
       {/* 盤面 */}
-      <div className="mt-3 grid grid-cols-3 gap-2">
+      <div
+        className={`mt-3 grid grid-cols-3 gap-2 transition-opacity ${
+          cpuThinking ? "opacity-80" : ""
+        }`}
+      >
         {board.map((cell, i) => {
           const isWinCell = winSet.has(i);
           const playable = !cell && !over && (mode === "two" || turn === "○");
+          const showGhost = playable && hoverIdx === i;
           return (
             <button
               key={i}
               type="button"
               onClick={() => place(i)}
+              onMouseEnter={() => setHoverIdx(i)}
+              onMouseLeave={() => setHoverIdx(null)}
+              onFocus={() => setHoverIdx(i)}
+              onBlur={() => setHoverIdx(null)}
               disabled={!playable}
               aria-label={`マス ${i + 1}${cell ? `（${cell}）` : ""}`}
               className={`flex aspect-square items-center justify-center rounded-2xl text-5xl font-black transition-colors sm:text-6xl ${
                 isWinCell
-                  ? "bg-gradient-to-br from-violet-500 to-pink-500 text-white shadow-lg shadow-violet-500/40"
+                  ? "ttt-win bg-gradient-to-br from-violet-500 to-pink-500 text-white shadow-lg shadow-violet-500/40"
                   : cell === "○"
                     ? "bg-white/10 text-sky-300"
                     : cell === "×"
                       ? "bg-white/10 text-rose-300"
                       : "bg-white/10 text-white hover:bg-white/20 active:bg-white/25"
-              }`}
+              } ${playable ? "cursor-pointer" : "cursor-default"}`}
             >
-              {cell ?? ""}
+              {cell ? (
+                <span className={i === lastPlaced ? "ttt-pop" : undefined}>{cell}</span>
+              ) : showGhost ? (
+                <span className="opacity-25">{turn}</span>
+              ) : (
+                ""
+              )}
             </button>
           );
         })}
       </div>
 
+      {/* 結果セレブレーション */}
+      {over && (
+        <div className="ttt-card-in mt-3 rounded-3xl border border-amber-300/30 bg-gradient-to-br from-violet-500/25 to-pink-500/25 p-4 text-center">
+          <div className="text-4xl leading-none">{resultEmoji}</div>
+          <div className="mt-2 text-xl font-black">{resultText}</div>
+          <p className="mt-1 text-xs text-white/60">{resultSub}</p>
+          <button
+            type="button"
+            onClick={restart}
+            className="game-btn-primary mt-3 w-full rounded-2xl px-4 py-3 text-base font-black"
+          >
+            もう一度遊ぶ
+          </button>
+        </div>
+      )}
+
       {/* スコア */}
       <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-        <div className="rounded-2xl bg-white/10 px-2 py-2">
+        <div
+          className={`rounded-2xl bg-white/10 px-2 py-2 ${
+            leading === "first" ? "ring-2 ring-amber-300/70" : ""
+          }`}
+        >
           <div className="text-xs text-white/60">{firstLabel}</div>
           <div className="text-xl font-black tabular-nums">{scores.first}</div>
         </div>
@@ -210,7 +318,11 @@ export default function TicTacToe() {
           <div className="text-xs text-white/60">引き分け</div>
           <div className="text-xl font-black tabular-nums">{scores.draws}</div>
         </div>
-        <div className="rounded-2xl bg-white/10 px-2 py-2">
+        <div
+          className={`rounded-2xl bg-white/10 px-2 py-2 ${
+            leading === "second" ? "ring-2 ring-amber-300/70" : ""
+          }`}
+        >
           <div className="text-xs text-white/60">{secondLabel}</div>
           <div className="text-xl font-black tabular-nums">{scores.second}</div>
         </div>

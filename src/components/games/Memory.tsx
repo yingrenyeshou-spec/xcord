@@ -8,10 +8,10 @@ import { loadStats, reportGameResult } from "@/lib/gameStats";
 
 type Difficulty = "easy" | "normal" | "hard";
 
-const LEVELS: Record<Difficulty, { label: string; pairs: number; cols: number }> = {
-  easy: { label: "かんたん", pairs: 6, cols: 4 },
-  normal: { label: "ふつう", pairs: 8, cols: 4 },
-  hard: { label: "むずかしい", pairs: 12, cols: 6 },
+const LEVELS: Record<Difficulty, { label: string; desc: string; pairs: number; cols: number }> = {
+  easy: { label: "かんたん", desc: "6ペア・4列。サクッと遊べる", pairs: 6, cols: 4 },
+  normal: { label: "ふつう", desc: "8ペア・4列。ほどよい歯ごたえ", pairs: 8, cols: 4 },
+  hard: { label: "むずかしい", desc: "12ペア・6列。本気の記憶力勝負", pairs: 12, cols: 6 },
 };
 
 const SYMBOLS = ["🎮", "🕹️", "👾", "🎲", "🃏", "🧩", "♟️", "🎯", "🏆", "⚔️", "🛡️", "🐉", "🦄", "🍄", "⭐", "💎"];
@@ -33,6 +33,11 @@ function buildDeck(pairs: number): Card[] {
   return deck.map((c, i) => ({ ...c, id: i }));
 }
 
+/** 秒を m:ss 形式にする。 */
+function fmtTime(s: number): string {
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 export default function Memory() {
   const [difficulty, setDifficulty] = useState<Difficulty>("easy");
   const level = LEVELS[difficulty];
@@ -44,6 +49,11 @@ export default function Memory() {
   const [done, setDone] = useState(false);
   const [bestTime, setBestTime] = useState<number | null>(null);
   const [bestMoves, setBestMoves] = useState<number | null>(null);
+  // 演出用ステート
+  const [justMatched, setJustMatched] = useState<number[]>([]);
+  const [shakePair, setShakePair] = useState<number[]>([]);
+  const [newRecord, setNewRecord] = useState<{ time: boolean; moves: boolean } | null>(null);
+  const [overlayHidden, setOverlayHidden] = useState(false);
   const startedAt = useRef<number | null>(null);
   const lock = useRef(false);
   const timeouts = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -71,6 +81,11 @@ export default function Memory() {
     return () => clearInterval(t);
   }, [started, done]);
 
+  // クリアしたら結果オーバーレイを出す
+  useEffect(() => {
+    if (done) setOverlayHidden(false);
+  }, [done]);
+
   const reset = useCallback((d: Difficulty) => {
     clearTimeouts();
     lock.current = false;
@@ -80,6 +95,10 @@ export default function Memory() {
     setSeconds(0);
     setStarted(false);
     setDone(false);
+    setJustMatched([]);
+    setShakePair([]);
+    setNewRecord(null);
+    setOverlayHidden(false);
     startedAt.current = null;
   }, []);
 
@@ -106,6 +125,10 @@ export default function Memory() {
     setMoves(newMoves);
     const [a, b] = nextFlipped;
     if (deck[a].symbol === deck[b].symbol) {
+      // ペア成立: 光って弾む
+      setJustMatched([a, b]);
+      const pop = setTimeout(() => setJustMatched([]), 600);
+      timeouts.current.push(pop);
       const t = setTimeout(() => {
         const nextDeck = deck.map((c) => (c.id === a || c.id === b ? { ...c, matched: true } : c));
         setDeck(nextDeck);
@@ -115,6 +138,10 @@ export default function Memory() {
           const final = startedAt.current ? Math.floor((Date.now() - startedAt.current) / 1000) : seconds;
           setSeconds(final);
           setDone(true);
+          setNewRecord({
+            time: bestTime === null || final < bestTime,
+            moves: bestMoves === null || newMoves < bestMoves,
+          });
           reportGameResult("memory", "win", {
             record: { key: `memory:${difficulty}:time`, value: Math.max(1, final), lowerIsBetter: true },
             extraRecords: [{ key: `memory:${difficulty}:moves`, value: newMoves, lowerIsBetter: true }],
@@ -123,16 +150,22 @@ export default function Memory() {
       }, 350);
       timeouts.current.push(t);
     } else {
+      // ハズレ: 2 枚ともブルッと震えてから裏返す
+      setShakePair([a, b]);
       const t = setTimeout(() => {
         setFlipped([]);
+        setShakePair([]);
         lock.current = false;
-      }, 750);
+      }, 800);
       timeouts.current.push(t);
     }
   };
 
+  const matchedPairs = deck.filter((c) => c.matched).length / 2;
+
   return (
     <div className="w-full max-w-md mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white select-none">
+      <style>{`@keyframes memshake{0%,100%{transform:translateX(0)}20%{transform:translateX(-5px)}40%{transform:translateX(5px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}`}</style>
       <h2 className="text-center text-2xl font-black tracking-tight">神経衰弱</h2>
       <p className="mt-1 text-center text-xs text-white/60">同じ絵柄のペアを全部見つけよう</p>
 
@@ -150,6 +183,7 @@ export default function Memory() {
           </button>
         ))}
       </div>
+      <p className="mt-2 text-center text-xs text-white/60">{level.desc}</p>
 
       <div className="mt-3 grid grid-cols-4 gap-2 text-center">
         <div className="rounded-2xl bg-white/10 px-1 py-2">
@@ -158,11 +192,11 @@ export default function Memory() {
         </div>
         <div className="rounded-2xl bg-white/10 px-1 py-2">
           <div className="text-[10px] text-white/60">タイム</div>
-          <div className="text-lg font-black tabular-nums">{seconds}</div>
+          <div className="text-lg font-black tabular-nums">{fmtTime(seconds)}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-1 py-2">
           <div className="text-[10px] text-white/60">ベスト秒</div>
-          <div className="text-lg font-black tabular-nums">{bestTime ?? "-"}</div>
+          <div className="text-lg font-black tabular-nums">{bestTime !== null ? fmtTime(bestTime) : "-"}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-1 py-2">
           <div className="text-[10px] text-white/60">最少手数</div>
@@ -170,34 +204,90 @@ export default function Memory() {
         </div>
       </div>
 
-      {done && (
+      <div className="mt-3 flex items-center gap-2">
+        <span className="whitespace-nowrap text-[11px] font-bold text-white/60">ペア</span>
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-violet-400 to-pink-400 transition-all duration-300"
+            style={{ width: `${level.pairs > 0 ? (matchedPairs / level.pairs) * 100 : 0}%` }}
+          />
+        </div>
+        <span className="text-[11px] font-bold text-white/60 tabular-nums">
+          {matchedPairs}/{level.pairs}
+        </span>
+      </div>
+
+      {done && overlayHidden && (
         <p className="mt-3 text-center text-sm font-black text-amber-300">
-          クリア！ {moves} 手 / {seconds} 秒 🎉
+          クリア！ {moves} 手 / {fmtTime(seconds)} 🎉
         </p>
       )}
 
-      <div className="mt-3 grid gap-2" style={{ gridTemplateColumns: `repeat(${level.cols}, minmax(0, 1fr))` }}>
-        {deck.map((card) => {
-          const open = card.matched || flipped.includes(card.id);
-          return (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => flip(card.id)}
-              aria-label={open ? card.symbol : "伏せたカード"}
-              aria-pressed={open}
-              className={`aspect-square rounded-2xl flex items-center justify-center text-2xl sm:text-3xl transition-colors touch-manipulation ${
-                card.matched
-                  ? "bg-emerald-500/30"
-                  : open
-                    ? "bg-white/25"
-                    : "bg-gradient-to-br from-violet-500/70 to-pink-500/70 hover:brightness-110 active:brightness-95"
-              }`}
-            >
-              {open ? card.symbol : "?"}
-            </button>
-          );
-        })}
+      <div className="relative mt-3">
+        <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${level.cols}, minmax(0, 1fr))` }}>
+          {deck.map((card) => {
+            const open = card.matched || flipped.includes(card.id);
+            const shaking = shakePair.includes(card.id);
+            const popping = justMatched.includes(card.id);
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => flip(card.id)}
+                aria-label={open ? card.symbol : "伏せたカード"}
+                aria-pressed={open}
+                className={`aspect-square touch-manipulation [perspective:600px] ${shaking ? "animate-[memshake_.4s_ease]" : ""}`}
+              >
+                <span
+                  className={`relative block h-full w-full [transform-style:preserve-3d] transition-transform duration-500 ease-out ${
+                    open ? "[transform:rotateY(180deg)]" : ""
+                  } ${popping ? "animate-scale-in" : ""}`}
+                >
+                  {/* 表面 (裏向き) */}
+                  <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500/70 to-pink-500/70 text-2xl font-black text-white/80 [backface-visibility:hidden] hover:brightness-110 active:brightness-95">
+                    ?
+                  </span>
+                  {/* 裏面 (絵柄) */}
+                  <span
+                    className={`absolute inset-0 flex items-center justify-center rounded-2xl text-2xl sm:text-3xl [backface-visibility:hidden] [transform:rotateY(180deg)] ${
+                      card.matched
+                        ? "bg-emerald-500/40 ring-2 ring-emerald-300 shadow-[0_0_18px_rgba(52,211,153,.45)]"
+                        : "bg-white/25"
+                    }`}
+                  >
+                    {card.symbol}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {done && !overlayHidden && (
+          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px]">
+            <div className="text-4xl">🎉</div>
+            <p className="text-xl font-black text-amber-300">クリア！</p>
+            <p className="text-sm font-bold text-white/90 tabular-nums">
+              {LEVELS[difficulty].label} ・ {moves} 手 / {fmtTime(seconds)}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {newRecord?.time && <span className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-black">🏆 タイム新記録！</span>}
+              {newRecord?.moves && <span className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-black">🏆 手数新記録！</span>}
+            </div>
+            <div className="mt-1 flex gap-2">
+              <button type="button" onClick={() => reset(difficulty)} className="game-btn-primary rounded-2xl px-4 py-2.5 text-sm font-black">
+                もう一度遊ぶ
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverlayHidden(true)}
+                className="rounded-2xl bg-white/10 px-4 py-2.5 text-sm font-black text-white/80 hover:bg-white/20"
+              >
+                盤面を見る
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <button type="button" onClick={() => reset(difficulty)} className="game-btn-primary mt-4 w-full rounded-2xl px-4 py-3 text-base font-black">

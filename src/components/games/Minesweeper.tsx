@@ -11,10 +11,10 @@ import { loadStats, reportGameResult } from "@/lib/gameStats";
 
 type Difficulty = "easy" | "normal" | "hard";
 
-const LEVELS: Record<Difficulty, { label: string; rows: number; cols: number; mines: number }> = {
-  easy: { label: "かんたん", rows: 9, cols: 9, mines: 10 },
-  normal: { label: "ふつう", rows: 12, cols: 12, mines: 24 },
-  hard: { label: "むずかしい", rows: 16, cols: 16, mines: 40 },
+const LEVELS: Record<Difficulty, { label: string; desc: string; rows: number; cols: number; mines: number }> = {
+  easy: { label: "かんたん", desc: "9×9・地雷10個。まずはここから", rows: 9, cols: 9, mines: 10 },
+  normal: { label: "ふつう", desc: "12×12・地雷24個。慣れてきたら", rows: 12, cols: 12, mines: 24 },
+  hard: { label: "むずかしい", desc: "16×16・地雷40個。上級者向け", rows: 16, cols: 16, mines: 40 },
 };
 
 type Cell = { mine: boolean; adj: number; open: boolean; flag: boolean };
@@ -76,6 +76,11 @@ function floodOpen(board: Cell[], start: number, rows: number, cols: number): Ce
   return next;
 }
 
+/** 秒を m:ss 形式にする。 */
+function fmtTime(s: number): string {
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 export default function Minesweeper() {
   const [difficulty, setDifficulty] = useState<Difficulty>("easy");
   const level = LEVELS[difficulty];
@@ -84,9 +89,18 @@ export default function Minesweeper() {
   const [flagMode, setFlagMode] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [best, setBest] = useState<number | null>(null);
+  // 演出用ステート
+  const [blownMine, setBlownMine] = useState<number | null>(null);
+  const [popCells, setPopCells] = useState<number[]>([]);
+  const [shakeCell, setShakeCell] = useState<number | null>(null);
+  const [pressing, setPressing] = useState<number | null>(null);
+  const [overlayHidden, setOverlayHidden] = useState(false);
+  const [newBest, setNewBest] = useState(false);
   const startedAt = useRef<number | null>(null);
   const reported = useRef(false);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const popTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shakeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressed = useRef(false);
 
   // 難易度ごとのベストタイムを読み込む
@@ -100,14 +114,27 @@ export default function Minesweeper() {
     setBoard(emptyBoard(l.rows, l.cols));
     setPhase("ready");
     setSeconds(0);
+    setBlownMine(null);
+    setPopCells([]);
+    setShakeCell(null);
+    setPressing(null);
+    setOverlayHidden(false);
+    setNewBest(false);
     startedAt.current = null;
     reported.current = false;
+    if (popTimer.current) clearTimeout(popTimer.current);
+    if (shakeTimer.current) clearTimeout(shakeTimer.current);
   }, []);
 
   const changeDifficulty = (d: Difficulty) => {
     setDifficulty(d);
     reset(d);
   };
+
+  // 勝敗が決まったら結果オーバーレイを出す
+  useEffect(() => {
+    if (phase === "won" || phase === "lost") setOverlayHidden(false);
+  }, [phase]);
 
   // タイマー (プレイ中だけ動かす。アンマウント時に必ず解除)
   useEffect(() => {
@@ -121,7 +148,24 @@ export default function Minesweeper() {
   useEffect(() => {
     return () => {
       if (pressTimer.current) clearTimeout(pressTimer.current);
+      if (popTimer.current) clearTimeout(popTimer.current);
+      if (shakeTimer.current) clearTimeout(shakeTimer.current);
     };
+  }, []);
+
+  /** 開いたばかりのマスをポンっと弾ませる。 */
+  const flashPop = useCallback((cells: number[]) => {
+    if (!cells.length) return;
+    setPopCells(cells);
+    if (popTimer.current) clearTimeout(popTimer.current);
+    popTimer.current = setTimeout(() => setPopCells([]), 380);
+  }, []);
+
+  /** チョーディング失敗時にマスをブルッと震わせる。 */
+  const flashShake = useCallback((i: number) => {
+    setShakeCell(i);
+    if (shakeTimer.current) clearTimeout(shakeTimer.current);
+    shakeTimer.current = setTimeout(() => setShakeCell(null), 400);
   }, []);
 
   const finish = useCallback(
@@ -151,23 +195,33 @@ export default function Minesweeper() {
     }
     const cell = working[i];
     if (cell.flag || cell.open) {
-      if (cell.open && cell.adj > 0) chord(i, working);
+      if (cell.open && cell.adj > 0) {
+        // 旗の数が合わなければ震わせて教えて、合えばチョーディング
+        const ns = neighbors(i, level.rows, level.cols);
+        const flags = ns.filter((n) => working[n].flag).length;
+        if (flags !== cell.adj) flashShake(i);
+        else chord(i, working);
+      }
       return;
     }
     if (cell.mine) {
-      // 地雷を全部見せて負け
+      // 地雷を全部見せて負け (踏んだ地雷は目立たせる)
       const shown = working.map((c) => (c.mine ? { ...c, open: true } : c));
       setBoard(shown);
+      setBlownMine(i);
       setPhase("lost");
       finish("lose", seconds);
       return;
     }
     const next = floodOpen(working, i, level.rows, level.cols);
+    const newly = next.map((c, idx) => (c.open && !working[idx].open ? idx : -1)).filter((idx) => idx >= 0);
+    flashPop(newly);
     setBoard(next);
     if (checkWin(next)) {
       const final = startedAt.current ? Math.min(999, Math.floor((Date.now() - startedAt.current) / 1000)) : seconds;
       setSeconds(final);
       setPhase("won");
+      setNewBest(best === null || final < best);
       // 勝ったら地雷に自動で旗を立てる
       setBoard(next.map((c) => (c.mine ? { ...c, flag: true } : c)));
       finish("win", final);
@@ -181,25 +235,31 @@ export default function Minesweeper() {
     if (flags !== working[i].adj) return;
     let next = working;
     let hitMine = false;
+    let blown: number | null = null;
     for (const n of ns) {
       if (next[n].flag || next[n].open) continue;
       if (next[n].mine) {
         hitMine = true;
+        blown = n;
         continue;
       }
       next = floodOpen(next, n, level.rows, level.cols);
     }
     if (hitMine) {
       setBoard(next.map((c) => (c.mine ? { ...c, open: true } : c)));
+      setBlownMine(blown);
       setPhase("lost");
       finish("lose", seconds);
       return;
     }
+    const newly = next.map((c, idx) => (c.open && !working[idx].open ? idx : -1)).filter((idx) => idx >= 0);
+    flashPop(newly);
     setBoard(next);
     if (checkWin(next)) {
       const final = startedAt.current ? Math.min(999, Math.floor((Date.now() - startedAt.current) / 1000)) : seconds;
       setSeconds(final);
       setPhase("won");
+      setNewBest(best === null || final < best);
       setBoard(next.map((c) => (c.mine ? { ...c, flag: true } : c)));
       finish("win", final);
     }
@@ -213,6 +273,9 @@ export default function Minesweeper() {
   };
 
   const flagsUsed = useMemo(() => board.filter((c) => c.flag).length, [board]);
+  const minesLeft = level.mines - flagsUsed;
+  const openedSafe = useMemo(() => board.filter((c) => c.open && !c.mine).length, [board]);
+  const safeTotal = level.rows * level.cols - level.mines;
 
   const onCellClick = (i: number) => {
     if (longPressed.current) {
@@ -225,6 +288,7 @@ export default function Minesweeper() {
 
   const startPress = (i: number) => {
     longPressed.current = false;
+    setPressing(i);
     if (pressTimer.current) clearTimeout(pressTimer.current);
     pressTimer.current = setTimeout(() => {
       longPressed.current = true;
@@ -239,6 +303,7 @@ export default function Minesweeper() {
     }, 380);
   };
   const endPress = () => {
+    setPressing(null);
     if (pressTimer.current) {
       clearTimeout(pressTimer.current);
       pressTimer.current = null;
@@ -250,6 +315,7 @@ export default function Minesweeper() {
 
   return (
     <div className="w-full max-w-md mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white select-none">
+      <style>{`@keyframes ms-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}`}</style>
       <h2 className="text-center text-2xl font-black tracking-tight">マインスイーパー</h2>
       <p className="mt-1 text-center text-xs text-white/60">右クリック / 長押し / 旗モードで旗を立てられます</p>
 
@@ -267,34 +333,55 @@ export default function Minesweeper() {
           </button>
         ))}
       </div>
+      <p className="mt-2 text-center text-xs text-white/60">{level.desc}</p>
 
       <div className="mt-3 grid grid-cols-3 gap-2 text-center">
         <div className="rounded-2xl bg-white/10 px-2 py-2">
           <div className="text-[10px] text-white/60">残り地雷</div>
-          <div className="text-lg font-black tabular-nums">{level.mines - flagsUsed}</div>
+          <div className={`text-lg font-black tabular-nums ${phase === "playing" && minesLeft <= 3 ? "text-rose-300 animate-pulse" : ""}`}>
+            {minesLeft}
+          </div>
         </div>
         <div className="rounded-2xl bg-white/10 px-2 py-2">
           <div className="text-[10px] text-white/60">タイム</div>
-          <div className="text-lg font-black tabular-nums">{seconds}</div>
+          <div className="text-lg font-black tabular-nums">{fmtTime(seconds)}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-2 py-2">
           <div className="text-[10px] text-white/60">ベスト</div>
-          <div className="text-lg font-black tabular-nums">{best ?? "-"}</div>
+          <div className="text-lg font-black tabular-nums">{best !== null ? fmtTime(best) : "-"}</div>
         </div>
       </div>
 
-      <p className={`mt-3 text-center text-sm font-black ${phase === "won" ? "text-amber-300" : phase === "lost" ? "text-rose-300" : "text-white/80"}`}>
+      <p className={`mt-3 flex items-center justify-center gap-1.5 text-center text-sm font-black ${phase === "won" ? "text-amber-300" : phase === "lost" ? "text-rose-300" : "text-white/80"}`}>
+        {phase === "playing" && <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />}
         {status}
       </p>
+      <div className="mt-2 flex items-center gap-2">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-all duration-300"
+            style={{ width: `${safeTotal > 0 ? (openedSafe / safeTotal) * 100 : 0}%` }}
+          />
+        </div>
+        <span className="text-[11px] font-bold text-white/60 tabular-nums">
+          {openedSafe}/{safeTotal}
+        </span>
+      </div>
 
-      <div className="mt-3 overflow-x-auto pb-1">
-        <div
-          className="mx-auto grid gap-[3px] w-max"
-          style={{ gridTemplateColumns: `repeat(${level.cols}, 1.75rem)` }}
-          onContextMenu={(e) => e.preventDefault()}
-        >
+      {flagMode && phase !== "won" && phase !== "lost" && (
+        <p className="mt-3 animate-fade-in rounded-full bg-amber-400/20 px-3 py-1.5 text-center text-xs font-black text-amber-200 ring-1 ring-amber-300/50">
+          🚩 旗モード中 — タップで旗を立てる・外す
+        </p>
+      )}
+
+      <div className="relative mt-3" onContextMenu={(e) => e.preventDefault()}>
+        <div className="grid w-full gap-[3px]" style={{ gridTemplateColumns: `repeat(${level.cols}, minmax(0, 1fr))` }}>
           {board.map((c, i) => {
             const revealedMine = c.open && c.mine;
+            const isBlown = revealedMine && i === blownMine;
+            const wrongFlag = phase === "lost" && c.flag && !c.mine;
+            const popping = popCells.includes(i);
+            const popDelay = popping ? Math.min(popCells.indexOf(i) * 12, 120) : 0;
             return (
               <button
                 key={i}
@@ -312,27 +399,77 @@ export default function Minesweeper() {
                 onPointerUp={endPress}
                 onPointerLeave={endPress}
                 onPointerCancel={endPress}
-                className={`h-7 w-7 rounded-md text-sm font-black leading-none flex items-center justify-center touch-manipulation ${
-                  revealedMine
-                    ? "bg-rose-500/70"
-                    : c.open
-                      ? "bg-white/5"
-                      : "bg-white/20 hover:bg-white/30 active:bg-white/35"
-                }`}
-                style={c.open && !c.mine && c.adj > 0 ? { color: NUM_COLORS[c.adj] } : undefined}
+                className={`flex aspect-square w-full touch-manipulation items-center justify-center rounded-md font-black leading-none transition-transform duration-100 active:scale-90 ${
+                  level.cols >= 16 ? "text-xs" : "text-sm"
+                } ${isBlown ? "z-10 scale-110 bg-rose-600 ring-2 ring-rose-300" : revealedMine ? "bg-rose-500/70" : c.open ? "bg-white/5" : "bg-white/20 hover:bg-white/30 active:bg-white/35"} ${
+                  popping ? "animate-scale-in" : ""
+                } ${shakeCell === i ? "animate-[ms-shake_.35s_ease]" : ""} ${pressing === i ? "scale-90 ring-2 ring-amber-300" : ""}`}
+                style={{
+                  ...(c.open && !c.mine && c.adj > 0 ? { color: NUM_COLORS[c.adj] } : undefined),
+                  ...(popping ? { animationDelay: `${popDelay}ms` } : undefined),
+                }}
               >
-                {c.open ? (c.mine ? "💣" : c.adj > 0 ? c.adj : "") : c.flag ? "🚩" : ""}
+                {wrongFlag ? (
+                  <span className="text-rose-400">✕</span>
+                ) : c.open ? (
+                  c.mine ? (
+                    "💣"
+                  ) : c.adj > 0 ? (
+                    c.adj
+                  ) : (
+                    ""
+                  )
+                ) : c.flag ? (
+                  "🚩"
+                ) : (
+                  ""
+                )}
               </button>
             );
           })}
         </div>
+
+        {(phase === "won" || phase === "lost") && !overlayHidden && (
+          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px]">
+            {phase === "won" ? (
+              <>
+                <div className="text-4xl">🎉</div>
+                <p className="text-xl font-black text-amber-300">クリア！</p>
+                <p className="text-sm font-bold text-white/90 tabular-nums">
+                  {LEVELS[difficulty].label} ・ {fmtTime(seconds)}
+                </p>
+                {newBest && <span className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-black">🏆 新記録！</span>}
+              </>
+            ) : (
+              <>
+                <div className="text-4xl">💥</div>
+                <p className="text-xl font-black text-rose-300">ドカーン…</p>
+                <p className="text-sm font-bold text-white/90">
+                  {LEVELS[difficulty].label} ・ {openedSafe}/{safeTotal} マス開いたよ
+                </p>
+              </>
+            )}
+            <div className="mt-1 flex gap-2">
+              <button type="button" onClick={() => reset(difficulty)} className="game-btn-primary rounded-2xl px-4 py-2.5 text-sm font-black">
+                もう一度
+              </button>
+              <button
+                type="button"
+                onClick={() => setOverlayHidden(true)}
+                className="rounded-2xl bg-white/10 px-4 py-2.5 text-sm font-black text-white/80 hover:bg-white/20"
+              >
+                盤面を見る
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => setFlagMode((v) => !v)}
-          className={`rounded-2xl px-3 py-2.5 text-sm font-black ${flagMode ? "game-btn-primary" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+          className={`rounded-2xl px-3 py-2.5 text-sm font-black ${flagMode ? "game-btn-primary ring-2 ring-amber-300" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
         >
           🚩 旗モード {flagMode ? "ON" : "OFF"}
         </button>

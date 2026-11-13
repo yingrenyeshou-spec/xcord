@@ -5,110 +5,124 @@ import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 
 // 2048 (ソロ)。サーバー通信なし・ローカルのみ。
 // ベストスコアは localStorage (xcord.2048.best) に保存する。
+// タイルは id 付きオブジェクトで管理し、同じ id のタイルは
+// CSS transition でスライドして見える。合体・出現はポップアニメーション。
 
 const SIZE = 4;
 const BEST_KEY = "xcord.2048.best";
 
-type Grid = number[][];
 type Direction = "up" | "down" | "left" | "right";
 
-function emptyGrid(): Grid {
-  return Array.from({ length: SIZE }, () => Array(SIZE).fill(0));
-}
+type Tile = {
+  id: number;
+  value: number;
+  row: number;
+  col: number;
+  /** 出現したばかり (ポップイン) */
+  isNew: boolean;
+  /** 合体して生まれた (ポップ) */
+  isMerged: boolean;
+};
 
-function randomEmptyCell(grid: Grid): [number, number] | null {
+type Popup = { id: number; value: number; row: number; col: number };
+
+function emptyCells(tiles: Tile[]): [number, number][] {
+  const occupied = new Set(tiles.map((t) => t.row * SIZE + t.col));
   const cells: [number, number][] = [];
   for (let r = 0; r < SIZE; r++) {
     for (let c = 0; c < SIZE; c++) {
-      if (grid[r][c] === 0) cells.push([r, c]);
+      if (!occupied.has(r * SIZE + c)) cells.push([r, c]);
     }
   }
-  if (cells.length === 0) return null;
-  return cells[Math.floor(Math.random() * cells.length)];
+  return cells;
 }
 
-function spawnTile(grid: Grid): Grid {
-  const next = grid.map((row) => [...row]);
-  const cell = randomEmptyCell(next);
-  if (!cell) return next;
+function spawnTile(tiles: Tile[], newId: () => number): Tile[] {
+  const cells = emptyCells(tiles);
+  if (cells.length === 0) return tiles;
+  const [r, c] = cells[Math.floor(Math.random() * cells.length)];
   // 2 が 90%、4 が 10%
-  next[cell[0]][cell[1]] = Math.random() < 0.9 ? 2 : 4;
-  return next;
+  return [...tiles, { id: newId(), value: Math.random() < 0.9 ? 2 : 4, row: r, col: c, isNew: true, isMerged: false }];
 }
 
-function startGrid(): Grid {
-  return spawnTile(spawnTile(emptyGrid()));
+function startTiles(newId: () => number): Tile[] {
+  return spawnTile(spawnTile([], newId), newId);
 }
 
-/** 1 行を左へスライド＆合体。合体は 1 移動につき 1 回まで。 */
-function slideRow(row: number[]): { row: number[]; gained: number } {
-  const tiles = row.filter((v) => v !== 0);
-  const merged: number[] = [];
+type MoveResult = {
+  tiles: Tile[];
+  gained: number;
+  moved: boolean;
+  merges: { row: number; col: number; value: number }[];
+};
+
+/** タイルを dir 方向へスライド＆合体。合体は 1 移動につき 1 回まで。 */
+function moveTiles(tiles: Tile[], dir: Direction, newId: () => number): MoveResult {
+  const grid: (Tile | null)[][] = Array.from({ length: SIZE }, () => Array<Tile | null>(SIZE).fill(null));
+  for (const t of tiles) grid[t.row][t.col] = t;
+
+  const result: Tile[] = [];
+  const merges: { row: number; col: number; value: number }[] = [];
   let gained = 0;
-  for (let i = 0; i < tiles.length; i++) {
-    if (i + 1 < tiles.length && tiles[i] === tiles[i + 1]) {
-      const v = tiles[i] * 2;
-      merged.push(v);
-      gained += v;
-      i++;
-    } else {
-      merged.push(tiles[i]);
+  let moved = false;
+
+  // 移動方向へ向かう順に並べたライン (行 or 列)
+  const lines: { r: number; c: number }[][] = [];
+  if (dir === "left" || dir === "right") {
+    for (let r = 0; r < SIZE; r++) {
+      const line = [0, 1, 2, 3].map((c) => ({ r, c }));
+      lines.push(dir === "left" ? line : [...line].reverse());
+    }
+  } else {
+    for (let c = 0; c < SIZE; c++) {
+      const line = [0, 1, 2, 3].map((r) => ({ r, c }));
+      lines.push(dir === "up" ? line : [...line].reverse());
     }
   }
-  while (merged.length < SIZE) merged.push(0);
-  return { row: merged, gained };
-}
 
-function gridsEqual(a: Grid, b: Grid): boolean {
-  for (let r = 0; r < SIZE; r++) {
-    for (let c = 0; c < SIZE; c++) {
-      if (a[r][c] !== b[r][c]) return false;
+  for (const line of lines) {
+    const lineTiles = line.map(({ r, c }) => grid[r][c]).filter((t): t is Tile => t !== null);
+    let targetIdx = 0;
+    let i = 0;
+    while (i < lineTiles.length) {
+      const cur = lineTiles[i];
+      const target = line[targetIdx];
+      const next = lineTiles[i + 1];
+      if (next && next.value === cur.value) {
+        // 合体: 新しいタイルが目標マスにポップする
+        const value = cur.value * 2;
+        gained += value;
+        merges.push({ row: target.r, col: target.c, value });
+        result.push({ id: newId(), value, row: target.r, col: target.c, isNew: false, isMerged: true });
+        moved = true; // 合体は必ず盤面を変える
+        i += 2;
+      } else {
+        result.push({ ...cur, row: target.r, col: target.c, isNew: false, isMerged: false });
+        if (cur.row !== target.r || cur.col !== target.c) moved = true;
+        i += 1;
+      }
+      targetIdx += 1;
     }
   }
-  return true;
+  return { tiles: result, gained, moved, merges };
 }
 
-function hasWon(grid: Grid): boolean {
-  return grid.some((row) => row.includes(2048));
+function hasWon(tiles: Tile[]): boolean {
+  return tiles.some((t) => t.value >= 2048);
 }
 
-function canMove(grid: Grid): boolean {
+function canMove(tiles: Tile[]): boolean {
+  if (tiles.length < SIZE * SIZE) return true;
+  const byPos = new Map<number, number>();
+  for (const t of tiles) byPos.set(t.row * SIZE + t.col, t.value);
   for (let r = 0; r < SIZE; r++) {
     for (let c = 0; c < SIZE; c++) {
-      if (grid[r][c] === 0) return true;
-      if (c + 1 < SIZE && grid[r][c] === grid[r][c + 1]) return true;
-      if (r + 1 < SIZE && grid[r][c] === grid[r + 1][c]) return true;
+      const v = byPos.get(r * SIZE + c)!;
+      if (c + 1 < SIZE && byPos.get(r * SIZE + c + 1) === v) return true;
+      if (r + 1 < SIZE && byPos.get((r + 1) * SIZE + c) === v) return true;
     }
   }
   return false;
-}
-
-function moveGrid(grid: Grid, dir: Direction): { grid: Grid; gained: number; moved: boolean } {
-  let gained = 0;
-  let next: Grid;
-  if (dir === "left") {
-    next = grid.map((row) => {
-      const s = slideRow(row);
-      gained += s.gained;
-      return s.row;
-    });
-  } else if (dir === "right") {
-    next = grid.map((row) => {
-      const s = slideRow([...row].reverse());
-      gained += s.gained;
-      return s.row.reverse();
-    });
-  } else {
-    // up / down は転置して行方向に処理する
-    const transposed: Grid = Array.from({ length: SIZE }, (_, c) => grid.map((row) => row[c]));
-    const slid = transposed.map((row) => {
-      const s = dir === "up" ? slideRow(row) : slideRow([...row].reverse());
-      gained += s.gained;
-      return dir === "up" ? s.row : s.row.reverse();
-    });
-    next = Array.from({ length: SIZE }, (_, r) => slid.map((row) => row[r]));
-  }
-  return { grid: next, gained, moved: !gridsEqual(grid, next) };
 }
 
 function tileStyle(value: number): { bg: string; fg: string } {
@@ -162,21 +176,29 @@ const KEY_TO_DIR: Record<string, Direction> = {
 };
 
 export default function Game2048() {
-  const [grid, setGrid] = useState<Grid>(() => startGrid());
+  const idRef = useRef(1);
+  const newId = useCallback(() => idRef.current++, []);
+  const [tiles, setTiles] = useState<Tile[]>(() => startTiles(() => idRef.current++));
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(0);
+  const [newBest, setNewBest] = useState(false);
   const [won, setWon] = useState(false);
   const [keepPlaying, setKeepPlaying] = useState(false);
   const [over, setOver] = useState(false);
+  const [popups, setPopups] = useState<Popup[]>([]);
+  // 動けない方向への入力フィードバック (ボードを揺らす + ヒント)
+  const [shake, setShake] = useState(false);
+  const [invalidHint, setInvalidHint] = useState(false);
+  const invalidTimer = useRef<number | null>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   // 連打でも最新の盤面で判定できるよう、盤面を ref でも持つ
-  const gridRef = useRef<Grid>(grid);
+  const tilesRef = useRef<Tile[]>(tiles);
   const scoreRef = useRef(0);
   const winReported = useRef(false); // 2048 達成の勝利は 1 ゲームに 1 回だけ記録する
   const overReported = useRef(false);
   useEffect(() => {
-    gridRef.current = grid;
-  }, [grid]);
+    tilesRef.current = tiles;
+  }, [tiles]);
 
   // ベストスコアを読み込む
   useEffect(() => {
@@ -191,6 +213,7 @@ export default function Game2048() {
   // スコアがベストを超えたら保存する
   useEffect(() => {
     if (score > best) {
+      setNewBest(true);
       setBest(score);
       try {
         localStorage.setItem(BEST_KEY, String(score));
@@ -200,17 +223,43 @@ export default function Game2048() {
     }
   }, [score, best]);
 
+  // 動けない方向に入力されたときのフィードバック
+  const flashInvalid = useCallback(() => {
+    setInvalidHint(true);
+    // アニメーションを一度外してから付け直すことで、連打でも毎回揺れる
+    setShake(false);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => setShake(true));
+    });
+    if (invalidTimer.current) window.clearTimeout(invalidTimer.current);
+    invalidTimer.current = window.setTimeout(() => {
+      setShake(false);
+      setInvalidHint(false);
+    }, 700);
+  }, []);
+
   const doMove = useCallback(
     (dir: Direction) => {
       // 勝利メッセージが出ている間は、続ける/やめるを選ぶまで動かさない
       if (over || won) return;
-      const { grid: next, gained, moved } = moveGrid(gridRef.current, dir);
-      if (!moved) return;
-      const withTile = spawnTile(next);
-      setGrid(withTile);
+      const { tiles: next, gained, moved, merges } = moveTiles(tilesRef.current, dir, newId);
+      if (!moved) {
+        flashInvalid();
+        return;
+      }
+      const withTile = spawnTile(next, newId);
+      setTiles(withTile);
       const newScore = scoreRef.current + gained;
       scoreRef.current = newScore;
       setScore(newScore);
+      // 合体した場所に +N のポップアップを出す
+      if (merges.length > 0) {
+        const fresh: Popup[] = merges.map((m) => ({ id: newId(), value: m.value, row: m.row, col: m.col }));
+        setPopups((prev) => [...prev, ...fresh]);
+        window.setTimeout(() => {
+          setPopups((prev) => prev.filter((p) => !fresh.some((f) => f.id === p.id)));
+        }, 800);
+      }
       if (!keepPlaying && hasWon(withTile)) setWon(true);
       if (hasWon(withTile) && !winReported.current) {
         winReported.current = true;
@@ -225,7 +274,7 @@ export default function Game2048() {
         }
       }
     },
-    [over, won, keepPlaying]
+    [over, won, keepPlaying, newId, flashInvalid]
   );
 
   const newGame = useCallback(() => {
@@ -234,12 +283,16 @@ export default function Game2048() {
     scoreRef.current = 0;
     winReported.current = false;
     overReported.current = false;
-    setGrid(startGrid());
+    setTiles(startTiles(newId));
+    setPopups([]);
     setScore(0);
+    setNewBest(false);
     setWon(false);
     setKeepPlaying(false);
     setOver(false);
-  }, []);
+    setShake(false);
+    setInvalidHint(false);
+  }, [newId]);
 
   // キーボード操作 (矢印キー + WASD)
   useEffect(() => {
@@ -271,9 +324,19 @@ export default function Game2048() {
     doMove(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up");
   };
 
+  const maxTile = tiles.reduce((m, t) => Math.max(m, t.value), 0);
+
   return (
     <div className="w-full max-w-md mx-auto select-none">
-      <style>{`@keyframes tile-pop-2048 { 0% { transform: scale(0.6); opacity: 0.4; } 100% { transform: scale(1); opacity: 1; } }`}</style>
+      <style>{`
+        @keyframes spawn-pop-2048 { 0% { transform: scale(0.3); opacity: 0.3; } 100% { transform: scale(1); opacity: 1; } }
+        @keyframes merge-pop-2048 { 0% { transform: scale(1); } 40% { transform: scale(1.2); } 100% { transform: scale(1); } }
+        @keyframes float-up-2048 { 0% { opacity: 0; transform: translate(-50%, -50%) translateY(8px); } 15% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -50%) translateY(-30px); } }
+        @keyframes shake-2048 { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-7px); } 40% { transform: translateX(7px); } 60% { transform: translateX(-5px); } 80% { transform: translateX(4px); } }
+        @keyframes score-pop-2048 { 0% { transform: scale(1.4); } 100% { transform: scale(1); } }
+        @keyframes sparkle-2048 { 0%, 100% { transform: translateY(0) scale(1); opacity: 0.5; } 50% { transform: translateY(-12px) scale(1.25); opacity: 1; } }
+        @keyframes win-glow-2048 { 0%, 100% { text-shadow: 0 0 18px rgba(250, 204, 21, 0.9); } 50% { text-shadow: 0 0 34px rgba(250, 204, 21, 1), 0 0 60px rgba(250, 204, 21, 0.6); } }
+      `}</style>
 
       {/* ヘッダー: タイトル + スコア */}
       <div className="flex items-end justify-between gap-3 mb-3">
@@ -282,9 +345,18 @@ export default function Game2048() {
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5">同じ数字を合体させて 2048 を作ろう</p>
         </div>
         <div className="flex gap-2 shrink-0">
-          <div className="rounded-xl bg-gray-100 dark:bg-white/10 px-3 py-1.5 text-center min-w-[72px]">
+          <div className="rounded-xl bg-gray-100 dark:bg-white/10 px-3 py-1.5 text-center min-w-[72px] relative">
             <div className="text-[10px] font-bold tracking-wider text-gray-500 dark:text-gray-400">スコア</div>
-            <div className="text-lg font-black leading-tight tabular-nums text-gray-800 dark:text-white">{score}</div>
+            <div className="text-lg font-black leading-tight tabular-nums text-gray-800 dark:text-white">
+              <span key={score} className="inline-block" style={{ animation: "score-pop-2048 200ms ease-out" }}>
+                {score}
+              </span>
+            </div>
+            {newBest && score > 0 && (
+              <div className="absolute -top-2.5 -right-1 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-amber-900 shadow">
+                新記録！
+              </div>
+            )}
           </div>
           <div className="rounded-xl bg-gray-100 dark:bg-white/10 px-3 py-1.5 text-center min-w-[72px]">
             <div className="text-[10px] font-bold tracking-wider text-gray-500 dark:text-gray-400">ベスト</div>
@@ -303,68 +375,163 @@ export default function Game2048() {
       {/* ボード */}
       <div
         className="relative rounded-2xl bg-[#bbada0] dark:bg-[#3a3a3a] p-2 sm:p-2.5 touch-none"
+        style={shake ? { animation: "shake-2048 300ms ease-in-out" } : undefined}
         onTouchStart={onTouchStart}
         onTouchEnd={onTouchEnd}
       >
-        <div className="grid grid-cols-4 gap-2 sm:gap-2.5">
-          {grid.map((row, r) =>
-            row.map((value, c) => {
-              const style = value === 0 ? null : tileStyle(value);
+        <div className="relative aspect-square w-full">
+          {/* 空マス */}
+          <div className="absolute inset-0 grid grid-cols-4 gap-2 sm:gap-2.5">
+            {Array.from({ length: 16 }, (_, i) => (
+              <div key={i} className="rounded-xl" style={{ backgroundColor: "rgba(238, 228, 218, 0.35)" }} />
+            ))}
+          </div>
+
+          {/* タイル: 同じ id は transform の transition でスライドする */}
+          <div className="absolute inset-0">
+            {tiles.map((t) => {
+              const style = tileStyle(t.value);
               return (
                 <div
-                  key={value === 0 ? `empty-${r}-${c}` : `tile-${r}-${c}-${value}`}
-                  className="aspect-square rounded-xl flex items-center justify-center font-black tabular-nums"
-                  style={
-                    value === 0
-                      ? { backgroundColor: "rgba(238, 228, 218, 0.35)" }
-                      : {
-                          backgroundColor: style!.bg,
-                          color: style!.fg,
-                          boxShadow: value === 2048 ? "0 0 24px rgba(237, 194, 46, 0.7)" : undefined,
-                          animation: "tile-pop-2048 120ms ease-out",
-                        }
-                  }
+                  key={t.id}
+                  className="absolute left-0 top-0 h-1/4 w-1/4 p-1 sm:p-[5px]"
+                  style={{
+                    transform: `translate(${t.col * 100}%, ${t.row * 100}%)`,
+                    transition: "transform 110ms ease-in-out",
+                    zIndex: t.isMerged ? 3 : 2,
+                  }}
                 >
-                  {value !== 0 && <span className={tileFontSize(value)}>{value}</span>}
+                  <div
+                    className="flex h-full w-full items-center justify-center rounded-xl font-black tabular-nums"
+                    style={{
+                      backgroundColor: style.bg,
+                      color: style.fg,
+                      boxShadow:
+                        t.value === 2048
+                          ? "0 0 24px rgba(237, 194, 46, 0.8), 0 0 48px rgba(237, 194, 46, 0.4)"
+                          : t.value >= 1024
+                            ? "0 0 16px rgba(237, 197, 63, 0.5)"
+                            : undefined,
+                      animation: t.isMerged
+                        ? "merge-pop-2048 180ms ease-out"
+                        : t.isNew
+                          ? "spawn-pop-2048 150ms ease-out"
+                          : undefined,
+                    }}
+                  >
+                    <span className={tileFontSize(t.value)}>{t.value}</span>
+                  </div>
                 </div>
               );
-            })
+            })}
+          </div>
+
+          {/* 合体時の +N ポップアップ */}
+          <div className="pointer-events-none absolute inset-0 z-20">
+            {popups.map((p) => (
+              <div
+                key={p.id}
+                className="absolute text-xl font-black text-amber-500 dark:text-amber-300 tabular-nums"
+                style={{
+                  left: `${(p.col + 0.5) * 25}%`,
+                  top: `${(p.row + 0.5) * 25}%`,
+                  animation: "float-up-2048 750ms ease-out forwards",
+                }}
+              >
+                +{p.value}
+              </div>
+            ))}
+          </div>
+
+          {/* 勝利・ゲームオーバーのオーバーレイ */}
+          {(won || over) && (
+            <div className="absolute inset-0 z-30 rounded-2xl bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 text-center">
+              {won && !over && (
+                <>
+                  <div className="relative">
+                    <span className="absolute -left-9 top-0 text-2xl" style={{ animation: "sparkle-2048 1.2s ease-in-out infinite" }}>
+                      ✨
+                    </span>
+                    <span
+                      className="absolute -right-9 top-2 text-2xl"
+                      style={{ animation: "sparkle-2048 1.2s ease-in-out infinite", animationDelay: "0.4s" }}
+                    >
+                      ✨
+                    </span>
+                    <span
+                      className="absolute -left-7 bottom-0 text-xl"
+                      style={{ animation: "sparkle-2048 1.2s ease-in-out infinite", animationDelay: "0.8s" }}
+                    >
+                      🎉
+                    </span>
+                    <div
+                      className="text-4xl font-black text-yellow-300"
+                      style={{ animation: "win-glow-2048 1.6s ease-in-out infinite" }}
+                    >
+                      2048達成！
+                    </div>
+                  </div>
+                  <p className="text-sm text-white/85">おめでとう！2048 を作れたよ</p>
+                  <p className="text-sm text-white/85">
+                    スコア <span className="font-black tabular-nums text-white">{score}</span>
+                    {newBest && " ・ 新記録！"}
+                  </p>
+                  <div className="flex gap-2 mt-1">
+                    <button
+                      onClick={() => {
+                        setWon(false);
+                        setKeepPlaying(true);
+                      }}
+                      className="game-btn-primary px-5 py-2.5 rounded-xl font-black text-sm"
+                    >
+                      このまま続ける
+                    </button>
+                    <button
+                      onClick={newGame}
+                      className="px-5 py-2.5 rounded-xl font-black text-sm bg-white/15 text-white hover:bg-white/25 active:scale-95 transition"
+                    >
+                      新しいゲーム
+                    </button>
+                  </div>
+                </>
+              )}
+              {over && (
+                <>
+                  <div className="text-3xl font-black text-white">ゲームオーバー</div>
+                  {newBest && (
+                    <div className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-amber-900 shadow">🎉 新記録達成！</div>
+                  )}
+                  <div className="flex gap-2">
+                    <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
+                      <div className="text-[10px] font-bold tracking-wider text-white/60">スコア</div>
+                      <div className="text-xl font-black tabular-nums text-white">{score}</div>
+                    </div>
+                    <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
+                      <div className="text-[10px] font-bold tracking-wider text-white/60">ベスト</div>
+                      <div className="text-xl font-black tabular-nums text-white">{best}</div>
+                    </div>
+                    <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
+                      <div className="text-[10px] font-bold tracking-wider text-white/60">最大タイル</div>
+                      <div className="text-xl font-black tabular-nums text-white">{maxTile}</div>
+                    </div>
+                  </div>
+                  <button onClick={newGame} className="game-btn-primary px-6 py-2.5 rounded-xl font-black text-sm mt-1">
+                    もう一度
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
+      </div>
 
-        {/* 勝利・ゲームオーバーのオーバーレイ */}
-        {(won || over) && (
-          <div className="absolute inset-0 rounded-2xl bg-black/55 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 text-center">
-            {won && !over && (
-              <>
-                <div className="text-3xl font-black text-white">2048達成！</div>
-                <p className="text-sm text-white/80">おめでとう！このまま続けられるよ</p>
-                <button
-                  onClick={() => {
-                    setWon(false);
-                    setKeepPlaying(true);
-                  }}
-                  className="game-btn-primary px-5 py-2.5 rounded-xl font-black text-sm"
-                >
-                  続ける
-                </button>
-              </>
-            )}
-            {over && (
-              <>
-                <div className="text-3xl font-black text-white">ゲームオーバー</div>
-                <p className="text-sm text-white/80">スコア: {score}</p>
-                <button onClick={newGame} className="game-btn-primary px-5 py-2.5 rounded-xl font-black text-sm">
-                  もう一度
-                </button>
-              </>
-            )}
-          </div>
-        )}
+      {/* 動けない方向へのヒント (高さ固定でレイアウトが揺れない) */}
+      <div className="h-5 mt-2 text-center text-xs font-bold text-amber-600 dark:text-amber-400">
+        {invalidHint ? "その方向には動けないよ" : ""}
       </div>
 
       {/* 画面上の矢印ボタン (モバイル / タッチ用) */}
-      <div className="mt-4 flex flex-col items-center gap-2">
+      <div className="mt-1 flex flex-col items-center gap-2">
         <button
           onClick={() => doMove("up")}
           aria-label="上へ"

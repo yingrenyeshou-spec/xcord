@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crown, Flame, Gamepad2, Hash, LayoutGrid, MousePointerClick,
+  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crown, Flame, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
   Newspaper, Play, RefreshCw, Swords, Trophy, User, Users, Wifi, type LucideIcon,
 } from "lucide-react";
 import {
@@ -14,7 +14,13 @@ import {
   subscribeGameResult, subscribeGameStats, type GameKey, type GameStats,
 } from "@/lib/gameStats";
 
-const GameLoading = () => <div className="py-16 text-center text-sm text-muted animate-pulse">読み込み中…</div>;
+const GameLoading = () => (
+  <div className="py-16 flex flex-col items-center gap-3 text-sm text-muted">
+    <Loader2 size={28} className="animate-spin accent" />
+    <span className="animate-pulse font-bold">読み込み中…</span>
+    <div className="w-full max-w-md h-40 rounded-2xl bg-white/5 animate-pulse" />
+  </div>
+);
 
 const TicTacToe = dynamic(() => import("./TicTacToe"), { ssr: false, loading: GameLoading });
 const ConnectFour = dynamic(() => import("./ConnectFour"), { ssr: false, loading: GameLoading });
@@ -30,17 +36,17 @@ const ClickerGame = dynamic(() => import("./ClickerGame"), { ssr: false, loading
 const FighterOnline = dynamic(() => import("./FighterOnline"), { ssr: false, loading: GameLoading });
 const Leaderboard = dynamic(() => import("./Leaderboard"), { ssr: false, loading: GameLoading });
 
-type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean };
+type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
 
 const GAMES: GameInfo[] = [
-  { id: "tictactoe", title: "三目並べ", desc: "3×3のマスに ○× を並べる、定番の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Hash },
-  { id: "connectfour", title: "四目並べ", desc: "コマを落として4つ並べる、頭脳戦の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: CircleDot },
-  { id: "reversi", title: "リバーシ", desc: "石をひっくり返して陣地を奪う、奥深い対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: RefreshCw },
-  { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", solo: true, icon: LayoutGrid, light: true },
-  { id: "minesweeper", title: "マインスイーパー", desc: "地雷を避けて全部のマスを開く、定番の推理パズル", players: "ひとり用・3難易度", solo: true, icon: Bomb },
-  { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを最短で見つける、記憶力ゲーム", players: "ひとり用・3難易度", solo: true, icon: Brain },
-  { id: "fighter", title: "スマッシュ対戦", desc: "ダメージを蓄積させてふっとばせ。ストック制の対戦アクション", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Swords },
-  { id: "clicker", title: "クリッカー", desc: "クリックで稼いで施設を増やす、放置もできる生産ゲーム", players: "ひとり用・自動保存", solo: true, icon: MousePointerClick },
+  { id: "tictactoe", title: "三目並べ", desc: "3×3のマスに ○× を並べる、定番の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Hash, tile: "bg-violet-500/20 text-violet-400" },
+  { id: "connectfour", title: "四目並べ", desc: "コマを落として4つ並べる、頭脳戦の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: CircleDot, tile: "bg-sky-500/20 text-sky-400" },
+  { id: "reversi", title: "リバーシ", desc: "石をひっくり返して陣地を奪う、奥深い対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: RefreshCw, tile: "bg-emerald-500/20 text-emerald-400" },
+  { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", solo: true, icon: LayoutGrid, light: true, tile: "bg-amber-500/20 text-amber-400" },
+  { id: "minesweeper", title: "マインスイーパー", desc: "地雷を避けて全部のマスを開く、定番の推理パズル", players: "ひとり用・3難易度", solo: true, icon: Bomb, tile: "bg-rose-500/20 text-rose-400" },
+  { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを最短で見つける、記憶力ゲーム", players: "ひとり用・3難易度", solo: true, icon: Brain, tile: "bg-pink-500/20 text-pink-400" },
+  { id: "fighter", title: "スマッシュ対戦", desc: "ダメージを蓄積させてふっとばせ。ストック制の対戦アクション", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Swords, tile: "bg-red-500/20 text-red-400" },
+  { id: "clicker", title: "クリッカー", desc: "クリックで稼いで施設を増やす、放置もできる生産ゲーム", players: "ひとり用・自動保存", solo: true, icon: MousePointerClick, tile: "bg-yellow-500/20 text-yellow-300" },
 ];
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
@@ -125,6 +131,7 @@ export default function GamesHub() {
     setActiveId(id);
     setFighterOnline(id === "fighter" && online);
     setHash(online ? "fighter-online" : id);
+    if (typeof window !== "undefined") window.scrollTo(0, 0);
   };
   const closeGame = () => {
     setActiveId(null);
@@ -147,7 +154,7 @@ export default function GamesHub() {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`px-4 py-2 rounded-full text-sm font-bold shadow-lg text-white ${
+          className={`game-pop px-4 py-2 rounded-full text-sm font-bold shadow-lg text-white ${
             t.tone === "xp" ? "bg-violet-600/95" : t.tone === "level" ? "bg-pink-600/95" : t.tone === "daily" ? "bg-emerald-600/95" : "bg-amber-600/95"
           }`}
         >
@@ -161,7 +168,7 @@ export default function GamesHub() {
   if (active) {
     return (
       <div className="space-y-4">
-        <button type="button" onClick={closeGame} className="btn-ghost border border-app text-sm inline-flex items-center gap-1.5">
+        <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">
           <ArrowLeft size={16} /> 一覧に戻る
         </button>
         <div className="flex items-center gap-2 flex-wrap">
@@ -200,7 +207,7 @@ export default function GamesHub() {
           )}
         </div>
         {/* 2048 は明るい配色、他のゲームは暗い配色で作られているため、背景を出し分ける */}
-        <div className={active.light ? "game-card p-4" : "game-shell rounded-3xl p-3 sm:p-4"}>
+        <div className={`${active.light ? "game-card p-4" : "game-shell rounded-3xl p-3 sm:p-4"} game-pop`}>
           {activeId === "tictactoe" && <TicTacToe />}
           {activeId === "connectfour" && <ConnectFour />}
           {activeId === "reversi" && <Reversi />}
@@ -209,6 +216,11 @@ export default function GamesHub() {
           {activeId === "memory" && <Memory />}
           {activeId === "fighter" && (fighterOnline ? <FighterOnline /> : <FighterGame />)}
           {activeId === "clicker" && <ClickerGame />}
+        </div>
+        <div className="flex justify-center pt-1">
+          <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">
+            <ArrowLeft size={16} /> 一覧に戻る
+          </button>
         </div>
         {toastLayer}
       </div>
@@ -232,8 +244,8 @@ export default function GamesHub() {
             role="tab"
             aria-selected={tab === t.id}
             onClick={() => switchTab(t.id)}
-            className={`py-2 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-1.5 border border-app transition-colors ${
-              tab === t.id ? "bg-accent/15 border-accent" : "hover:border-accent"
+            className={`py-2.5 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-1.5 border transition-all duration-200 active:scale-[0.97] ${
+              tab === t.id ? "game-btn-primary border-transparent shadow-lg" : "border-app hover:border-accent hover:bg-accent/5"
             }`}
           >
             <t.icon size={15} /> {t.label}
@@ -242,7 +254,7 @@ export default function GamesHub() {
       </div>
 
       {tab === "play" && (
-        <>
+        <div key="play" className="game-pop space-y-4">
           {/* プレイヤーカード */}
           {stats && lv && (
             <div className="card space-y-2">
@@ -255,7 +267,7 @@ export default function GamesHub() {
                 </div>
               </div>
               <div className="h-2 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
-                <div className="h-full rounded-full game-btn-primary" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
+                <div className="h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
               </div>
             </div>
           )}
@@ -264,7 +276,7 @@ export default function GamesHub() {
           <button
             type="button"
             onClick={() => openGame(daily)}
-            className="card w-full text-left flex items-center gap-3 hover:border-accent transition-colors press-scale"
+            className="card w-full text-left flex items-center gap-3 hover:border-accent transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98]"
           >
             <span className="w-11 h-11 rounded-2xl bg-emerald-500/15 flex items-center justify-center shrink-0">
               <CalendarCheck size={22} className="text-emerald-400" />
@@ -283,19 +295,18 @@ export default function GamesHub() {
             <Play size={18} className="text-muted shrink-0" />
           </button>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {GAMES.map((g) => {
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+            {GAMES.map((g, i) => {
               const rec = stats?.games[g.id];
               const card = (
                 <button
-                  key={g.id}
                   type="button"
                   onClick={() => openGame(g.id)}
-                  className="card text-left space-y-3 hover:border-accent transition-colors press-scale w-full"
+                  className="card group text-left space-y-3 w-full transition-all duration-200 hover:-translate-y-1 hover:border-accent/70 hover:shadow-[0_20px_44px_rgba(124,92,255,0.28)] active:scale-[0.98]"
                 >
                   <div className="flex items-center gap-3">
-                    <span className="w-12 h-12 rounded-2xl bg-accent/15 flex items-center justify-center shrink-0">
-                      <g.icon size={26} className="accent" />
+                    <span className={`w-12 h-12 rounded-2xl ${g.tile} flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6`}>
+                      <g.icon size={26} />
                     </span>
                     <span className="min-w-0">
                       <span className="block font-bold text-base">{g.title}</span>
@@ -311,23 +322,30 @@ export default function GamesHub() {
                       {rec.played}戦 {rec.wins}勝{rec.bestStreak >= 2 ? ` ・ 最高${rec.bestStreak}連勝` : ""}
                     </span>
                   )}
-                  <span className="game-btn-primary w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5">
+                  <span className="game-btn-primary w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 group-hover:brightness-110">
                     <Play size={16} /> 遊ぶ
                   </span>
                 </button>
               );
               // スマッシュ対戦だけオンライン対戦の入口を別ボタンで出す
-              if (g.id !== "fighter") return card;
+              if (g.id !== "fighter")
+                return (
+                  <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
+                    {card}
+                  </div>
+                );
               return (
-                <div key={g.id} className="space-y-2">
-                  {card}
-                  <button
-                    type="button"
-                    onClick={() => openGame("fighter", true)}
-                    className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 transition-colors"
-                  >
-                    <Wifi size={16} /> オンライン対戦
-                  </button>
+                <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
+                  <div className="space-y-2">
+                    {card}
+                    <button
+                      type="button"
+                      onClick={() => openGame("fighter", true)}
+                      className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 hover:-translate-y-0.5 active:scale-[0.98] transition-all"
+                    >
+                      <Wifi size={16} /> オンライン対戦
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -335,18 +353,44 @@ export default function GamesHub() {
           <p className="text-xs text-muted inline-flex items-center gap-1.5">
             <Gamepad2 size={14} /> 伝言ゲームはサーバー内のチャンネルから遊べます。戦績は CPU 対戦とひとり用ゲームのみ記録されます。
           </p>
-        </>
+        </div>
       )}
 
       {tab === "ranking" && stats && lv && (
-        <div className="space-y-4">
-          <div className="card space-y-1">
-            <div className="text-lg font-bold">
-              Lv.{lv.level} {rankTitle(lv.level)}
+        <div className="space-y-4 game-pop">
+          <div className="card space-y-2">
+            <div className="flex items-baseline gap-2">
+              <span className="text-2xl font-black bg-gradient-to-r from-violet-400 to-pink-400 bg-clip-text text-transparent">Lv.{lv.level}</span>
+              <span className="font-bold">{rankTitle(lv.level)}</span>
+            </div>
+            <div className="h-2.5 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
+              <div className="h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
             </div>
             <div className="text-xs text-muted tabular-nums">
               合計 {stats.xp} XP ・ 次のレベルまで {lv.next - lv.current} XP
             </div>
+          </div>
+
+          <div className="card flex items-center gap-3">
+            <span className="w-11 h-11 rounded-2xl bg-emerald-500/15 flex items-center justify-center shrink-0">
+              <CalendarCheck size={22} className="text-emerald-400" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-bold text-sm">今日のデイリーチャレンジ: {GAME_LABELS[daily]}</span>
+              <span className="block text-xs text-muted">
+                {stats.daily.done ? "達成済み！また明日挑戦しよう" : "勝つ (クリアする) とボーナス +50 XP"}
+                {stats.daily.streak > 0 && (
+                  <span className="ml-2 inline-flex items-center gap-0.5 text-orange-400">
+                    <Flame size={12} /> {stats.daily.streak}日連続
+                  </span>
+                )}
+              </span>
+            </span>
+            {!stats.daily.done && (
+              <button type="button" onClick={() => openGame(daily)} className="game-btn-primary px-3.5 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1 shrink-0">
+                <Play size={15} /> 挑戦する
+              </button>
+            )}
           </div>
 
           <div className="card space-y-2">
@@ -401,21 +445,38 @@ export default function GamesHub() {
           </div>
 
           <div className="card space-y-2">
-            <h3 className="font-bold text-sm">
-              実績 {Object.keys(stats.achievements).length} / {ACHIEVEMENTS.length}
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-sm">
+                実績 {Object.keys(stats.achievements).length} / {ACHIEVEMENTS.length}
+              </h3>
+              <span className="text-xs font-bold text-amber-400 tabular-nums">
+                {Math.round((Object.keys(stats.achievements).length / ACHIEVEMENTS.length) * 100)}%
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-black/20 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 transition-[width] duration-700 ease-out"
+                style={{ width: `${Math.round((Object.keys(stats.achievements).length / ACHIEVEMENTS.length) * 100)}%` }}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
               {ACHIEVEMENTS.map((a) => {
                 const unlocked = !!stats.achievements[a.id];
                 return (
-                  <div key={a.id} className={`flex items-center gap-3 rounded-xl border border-app p-2.5 ${unlocked ? "" : "opacity-50"}`}>
+                  <div
+                    key={a.id}
+                    className={`flex items-center gap-3 rounded-xl border p-2.5 transition-all duration-200 ${
+                      unlocked ? "border-amber-400/50 bg-amber-400/10 shadow-[0_0_18px_rgba(251,191,36,0.12)]" : "border-app opacity-50"
+                    }`}
+                  >
                     <span className="text-2xl w-8 text-center shrink-0" aria-hidden>
                       {unlocked ? a.icon : "🔒"}
                     </span>
-                    <span className="min-w-0">
+                    <span className="min-w-0 flex-1">
                       <span className="block text-sm font-bold">{a.title}</span>
                       <span className="block text-xs text-muted">{a.desc}</span>
                     </span>
+                    {unlocked && <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 shrink-0">解除済み</span>}
                   </div>
                 );
               })}
@@ -434,9 +495,17 @@ export default function GamesHub() {
         </div>
       )}
 
-      {tab === "leaderboard" && <Leaderboard />}
+      {tab === "leaderboard" && (
+        <div className="game-pop">
+          <Leaderboard />
+        </div>
+      )}
 
-      {tab === "matome" && <GameMatome />}
+      {tab === "matome" && (
+        <div className="game-pop">
+          <GameMatome />
+        </div>
+      )}
 
       {toastLayer}
     </div>

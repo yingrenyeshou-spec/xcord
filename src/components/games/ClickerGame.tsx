@@ -457,7 +457,16 @@ export default function ClickerGame() {
   const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(1);
   const [tab, setTab] = useState<Tab>("play");
   const [offline, setOffline] = useState<{ seconds: number; coins: number } | null>(null);
-  const [pops, setPops] = useState<{ id: number; x: number; y: number; text: string; crit: boolean }[]>([]);
+  const [pops, setPops] = useState<{ id: number; x: number; y: number; dx: number; text: string; crit: boolean }[]>([]);
+  /** コインを押すたびに増える (押し込みアニメーションの再発火用) */
+  const [pressCount, setPressCount] = useState(0);
+  /** クリティカル時の画面端フラッシュ (タイムスタンプ) */
+  const [critFlash, setCritFlash] = useState<number | null>(null);
+  /** 達成・転生時の紙吹雪 */
+  const [confetti, setConfetti] = useState<{ id: number; left: number; delay: number; dur: number; color: string; size: number }[]>([]);
+  /** 毎秒生産・クリック威力が上がったときの数字ポップ用キー */
+  const [perSecBumpKey, setPerSecBumpKey] = useState(0);
+  const [clickPowBumpKey, setClickPowBumpKey] = useState(0);
   const [combo, setCombo] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [frenzyUntil, setFrenzyUntil] = useState(0);
@@ -483,6 +492,8 @@ export default function ClickerGame() {
   const nextGoldenAtRef = useRef(0);
   const multsRef = useRef<Mults>(computeMults(emptySave()));
   const perSecondRef = useRef(0);
+  const prevPerSecRef = useRef(0);
+  const prevClickPowRef = useRef(0);
 
   useEffect(() => {
     stateRef.current = state;
@@ -518,6 +529,21 @@ export default function ClickerGame() {
   const effPerSecond = frenzyActive ? perSecond * FRENZY_MULT : perSecond;
   const comboLeft = combo > 0 ? Math.max(0, (COMBO_WINDOW_MS - (now - lastClickRef.current)) / COMBO_WINDOW_MS) : 0;
   const comboTier = combo >= 100 ? "🔥 爆発的コンボ！" : combo >= 30 ? "🔥 燃えてる！" : combo >= 10 ? "✨ 熱い！" : combo > 0 ? "コンボ中" : "";
+
+  /** 達成・転生・デイリー受け取り時の紙吹雪 (演出のみ) */
+  const spawnConfetti = useCallback(() => {
+    const colors = ["#fbbf24", "#f59e0b", "#a78bfa", "#34d399", "#f472b6", "#38bdf8", "#facc15"];
+    const pieces = Array.from({ length: 26 }, (_, i) => ({
+      id: ++popId.current,
+      left: Math.random() * 100,
+      delay: Math.random() * 0.3,
+      dur: 0.9 + Math.random() * 0.8,
+      color: colors[i % colors.length],
+      size: 6 + Math.random() * 8,
+    }));
+    setConfetti(pieces);
+    setTimeout(() => setConfetti([]), 2000);
+  }, []);
 
   // 読み込み + オフライン収入 + デイリーボーナスの確認
   useEffect(() => {
@@ -612,6 +638,7 @@ export default function ClickerGame() {
     });
     const last = reached[reached.length - 1];
     setToast({ id: Date.now(), text: `🎉 目標達成「${last.title}」: ${last.desc}` });
+    spawnConfetti();
     updateScoreRecord("clicker:total", state.totalEarned);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.totalEarned, loaded]);
@@ -626,7 +653,8 @@ export default function ClickerGame() {
     });
     const last = fresh[fresh.length - 1];
     setToast({ id: Date.now(), text: `🏅 挑戦達成「${last.title}」: ${last.desc}` });
-  }, []);
+    spawnConfetti();
+  }, [spawnConfetti]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -669,12 +697,23 @@ export default function ClickerGame() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // 転生・覚醒の演出オーバーレイの自動消去
+  // 転生・覚醒の演出オーバーレイの自動消去 (+ 紙吹雪)
   useEffect(() => {
     if (!celebrate) return;
+    spawnConfetti();
     const t = setTimeout(() => setCelebrate(null), 1800);
     return () => clearTimeout(t);
-  }, [celebrate]);
+  }, [celebrate, spawnConfetti]);
+
+  // 毎秒生産・クリック威力が上がったら数字をポップさせる (演出のみ)
+  useEffect(() => {
+    if (effPerSecond > prevPerSecRef.current + 0.0001) setPerSecBumpKey(Date.now());
+    prevPerSecRef.current = effPerSecond;
+  }, [effPerSecond]);
+  useEffect(() => {
+    if (clickPower > prevClickPowRef.current + 0.0001) setClickPowBumpKey(Date.now());
+    prevClickPowRef.current = clickPower;
+  }, [clickPower]);
 
   // ref の同期 (ループ側から読むため)
   useEffect(() => {
@@ -687,6 +726,7 @@ export default function ClickerGame() {
   const click = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
       const nowMs = Date.now();
+      setPressCount((n) => n + 1);
       const newCombo = nowMs - lastClickRef.current <= COMBO_WINDOW_MS ? comboRef.current + 1 : 1;
       lastClickRef.current = nowMs;
       comboRef.current = newCombo;
@@ -696,12 +736,17 @@ export default function ClickerGame() {
       const stormMult = nowMs < clickStormUntilRef.current ? CLICK_STORM_MULT : 1;
       const isCrit = Math.random() < CRIT_CHANCE;
       let power = (baseClickPower + perSecondRef.current * multsRef.current.clickSyncRate) * comboMultNow * stormMult;
-      if (isCrit) power *= CRIT_MULT;
+      if (isCrit) {
+        power *= CRIT_MULT;
+        const flashId = Date.now();
+        setCritFlash(flashId);
+        setTimeout(() => setCritFlash((f) => (f === flashId ? null : f)), 500);
+      }
       const rect = e.currentTarget.getBoundingClientRect();
       const id = ++popId.current;
       setPops((p) => [
-        ...p.slice(-6),
-        { id, x: e.clientX - rect.left, y: e.clientY - rect.top, text: isCrit ? `+${formatNumber(power)} クリティカル！` : `+${formatNumber(power)}`, crit: isCrit },
+        ...p.slice(-8),
+        { id, x: e.clientX - rect.left, y: e.clientY - rect.top, dx: Math.random() * 56 - 28, text: isCrit ? `+${formatNumber(power)} クリティカル！` : `+${formatNumber(power)}`, crit: isCrit },
       ]);
       setTimeout(() => setPops((p) => p.filter((x) => x.id !== id)), 700);
       setState((s) => ({
@@ -952,6 +997,7 @@ export default function ClickerGame() {
       id: Date.now(),
       text: `🎁 デイリーボーナス！ +${formatNumber(reward.coins)} コイン${reward.prestigeBonus > 0 ? " + 転生ポイント 1" : ""}（${newStreak}日連続）`,
     });
+    spawnConfetti();
   };
 
   const reset = () => {
@@ -986,6 +1032,29 @@ export default function ClickerGame() {
 
   return (
     <div className="space-y-3">
+      {/* フィーバー中の画面端グロー */}
+      {(frenzyActive || clickStormActive || buildingFrenzyActive) && (
+        <div
+          className="pointer-events-none fixed inset-0 z-40 animate-pulse"
+          style={{
+            boxShadow: frenzyActive
+              ? "inset 0 0 70px rgba(249,115,22,0.45)"
+              : clickStormActive
+                ? "inset 0 0 70px rgba(56,189,248,0.45)"
+                : "inset 0 0 70px rgba(192,132,252,0.45)",
+          }}
+          aria-hidden
+        />
+      )}
+      {/* クリティカル時の画面端フラッシュ */}
+      {critFlash !== null && (
+        <div
+          key={critFlash}
+          className="pointer-events-none fixed inset-0 z-40"
+          style={{ boxShadow: "inset 0 0 90px rgba(251,191,36,0.6)", animation: "critEdge 0.5s ease-out forwards" }}
+          aria-hidden
+        />
+      )}
       {dailyAvailable ? (
         <div className="game-chip rounded-2xl p-3 flex items-center gap-3 game-pop">
           <Gift size={18} className="text-amber-300 shrink-0" />
@@ -1026,7 +1095,13 @@ export default function ClickerGame() {
       )}
 
       {toast && (
-        <div className="game-chip rounded-2xl p-3 text-xs font-bold text-amber-200 game-pop">{toast.text}</div>
+        <div
+          key={toast.id}
+          className="rounded-2xl p-3 text-sm font-black text-amber-100 border border-amber-300/60 bg-gradient-to-r from-amber-500/30 via-yellow-500/25 to-amber-500/30 shadow-[0_0_25px_rgba(251,191,36,0.35)]"
+          style={{ animation: "toastPop 0.35s ease-out" }}
+        >
+          {toast.text}
+        </div>
       )}
 
       {/* 遊び方 */}
@@ -1035,24 +1110,50 @@ export default function ClickerGame() {
         ① コインをクリックして稼ぐ → ② 施設を買うと自動で稼げる → ③ 貯まったら「転生」して、さらに速く稼げる
       </div>
 
+      {/* 金のボーナス出現中バナー (見逃さないように) */}
+      {golden && (
+        <div className="rounded-2xl px-3 py-2.5 bg-gradient-to-r from-amber-500/30 via-yellow-400/30 to-amber-500/30 border border-amber-300/60 text-xs font-black text-amber-100 flex items-center justify-center gap-2 animate-pulse">
+          ✨ {GOLDEN_META[golden.type].label}が出現中！タップしてゲット！ 残り {Math.ceil((golden.expiresAt - now) / 1000)} 秒
+        </div>
+      )}
+
+      {/* フィーバー状態バナー */}
+      {(frenzyActive || clickStormActive || buildingFrenzyActive) && (
+        <div
+          className={`rounded-2xl px-3 py-2.5 text-xs font-black text-white flex items-center justify-center gap-2 animate-pulse border ${
+            frenzyActive
+              ? "bg-gradient-to-r from-red-500/40 via-orange-500/40 to-rose-500/40 border-orange-300/60"
+              : clickStormActive
+                ? "bg-gradient-to-r from-cyan-500/40 via-sky-500/40 to-blue-500/40 border-sky-300/60"
+                : "bg-gradient-to-r from-violet-500/40 via-purple-500/40 to-fuchsia-500/40 border-purple-300/60"
+          }`}
+        >
+          {frenzyActive
+            ? `🔥 フィーバー中！ 生産 x${FRENZY_MULT} 残り ${Math.ceil((frenzyUntil - now) / 1000)} 秒`
+            : clickStormActive
+              ? `⚡ クリックスストーム中！ クリック x${CLICK_STORM_MULT} 残り ${Math.ceil((clickStormUntil - now) / 1000)} 秒`
+              : `🏭 ${buildingFrenzyGen?.name ?? ""}フィーバー中！ 生産 x${BUILDING_FRENZY_MULT} 残り ${Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒`}
+        </div>
+      )}
+
       {/* 左: コインと数字 / 右: ショップ (クッキークリッカー風 2 カラム) */}
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start">
+      <div className="grid gap-3 lg:gap-4 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] items-start">
         <div className="space-y-3 lg:sticky lg:top-3">
       {/* スコア */}
       <div className="game-chip rounded-3xl p-4 text-center space-y-2">
         <div className="text-[11px] uppercase tracking-widest text-white/50">今の所持金</div>
-        <div className="text-4xl font-black tabular-nums text-amber-300 flex items-center justify-center gap-2">
+        <div className="text-4xl xl:text-5xl font-black tabular-nums text-amber-300 flex items-center justify-center gap-2">
           <Coins size={26} className="text-amber-300" />
           {formatNumber(state.coins)}
         </div>
         <div className="grid grid-cols-2 gap-2 pt-1">
           <div className="rounded-2xl bg-white/5 px-2 py-2.5">
             <div className="text-[10px] text-white/50">1クリックで稼げる</div>
-            <div className="text-lg font-black text-white tabular-nums">+{formatNumber(clickPower)}</div>
+            <div key={clickPowBumpKey} className="text-lg font-black text-white tabular-nums" style={{ animation: clickPowBumpKey ? "numBump 0.45s ease-out" : undefined }}>+{formatNumber(clickPower)}</div>
           </div>
           <div className="rounded-2xl bg-white/5 px-2 py-2.5">
             <div className="text-[10px] text-white/50">毎秒 自動で稼げる</div>
-            <div className="text-lg font-black text-white tabular-nums">+{formatNumber(effPerSecond)}</div>
+            <div key={perSecBumpKey} className="text-lg font-black text-white tabular-nums" style={{ animation: perSecBumpKey ? "numBump 0.45s ease-out" : undefined }}>+{formatNumber(effPerSecond)}</div>
           </div>
         </div>
         {(state.prestiges > 0 || state.ascensions > 0 || mults.clickSyncRate > 0) && (
@@ -1063,17 +1164,17 @@ export default function ClickerGame() {
           </div>
         )}
         {frenzyActive && (
-          <div className="text-xs font-black text-orange-300 animate-pulse">
+          <div className="text-xs font-black text-orange-200 bg-orange-500/25 border border-orange-300/40 rounded-lg px-2 py-1 animate-pulse">
             🔥 フィーバー中！ 生産 x{FRENZY_MULT} 残り {Math.ceil((frenzyUntil - now) / 1000)} 秒
           </div>
         )}
         {clickStormActive && (
-          <div className="text-xs font-black text-cyan-300 animate-pulse">
+          <div className="text-xs font-black text-cyan-200 bg-sky-500/25 border border-sky-300/40 rounded-lg px-2 py-1 animate-pulse">
             ⚡ クリックスストーム中！ クリック x{CLICK_STORM_MULT} 残り {Math.ceil((clickStormUntil - now) / 1000)} 秒
           </div>
         )}
         {buildingFrenzyActive && buildingFrenzyGen && (
-          <div className="text-xs font-black text-purple-300 animate-pulse">
+          <div className="text-xs font-black text-purple-200 bg-purple-500/25 border border-purple-300/40 rounded-lg px-2 py-1 animate-pulse">
             🏭 {buildingFrenzyGen.name}フィーバー中！ 生産 x{BUILDING_FRENZY_MULT} 残り {Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒
           </div>
         )}
@@ -1085,26 +1186,60 @@ export default function ClickerGame() {
           type="button"
           onClick={click}
           aria-label="コインをクリックして稼ぐ"
-          className={`relative w-52 h-52 sm:w-60 sm:h-60 rounded-full press-scale select-none ${
+          className={`relative w-52 h-52 sm:w-60 sm:h-60 xl:w-72 xl:h-72 rounded-full press-scale select-none ${
             combo >= 100 ? "shadow-[0_0_45px_rgba(255,140,0,0.65)]" : combo >= 30 ? "shadow-[0_0_28px_rgba(255,120,0,0.4)]" : "shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
           }`}
         >
-          <span className="absolute inset-0 rounded-full bg-gradient-to-br from-yellow-200 via-amber-400 to-yellow-600" aria-hidden />
-          <span className="absolute inset-[10px] rounded-full border-4 border-yellow-100/60" aria-hidden />
-          <span className="absolute inset-[22px] rounded-full border-2 border-dashed border-yellow-100/40" aria-hidden />
-          <span className="relative z-10 flex flex-col items-center gap-0.5">
-            <span className="text-5xl leading-none" aria-hidden>
-              🪙
+          {/* 押し込みでつぶれて跳ね返るコイン (pressCount を key にして毎回アニメーションを再発火) */}
+          <span key={pressCount} className="absolute inset-0 flex items-center justify-center" style={{ animation: "coinSquash 0.22s ease-out" }}>
+            <span className="absolute inset-0 rounded-full bg-gradient-to-br from-yellow-200 via-amber-400 to-yellow-600" aria-hidden />
+            <span className="absolute inset-[10px] rounded-full border-4 border-yellow-100/60" aria-hidden />
+            <span className="absolute inset-[22px] rounded-full border-2 border-dashed border-yellow-100/40" aria-hidden />
+            <span className="relative z-10 flex flex-col items-center gap-0.5">
+              <span className="text-5xl xl:text-6xl leading-none" aria-hidden>
+                🪙
+              </span>
+              <span className="text-xl xl:text-2xl font-black text-amber-900">クリック！</span>
+              <span className="text-[11px] font-bold text-amber-800/80 tabular-nums">1回で +{formatNumber(clickPower)}</span>
+              {comboTier && <span className="text-xs font-black text-amber-900">{comboTier}</span>}
             </span>
-            <span className="text-xl font-black text-amber-900">クリック！</span>
-            <span className="text-[11px] font-bold text-amber-800/80 tabular-nums">1回で +{formatNumber(clickPower)}</span>
-            {comboTier && <span className="text-xs font-black text-amber-900">{comboTier}</span>}
           </span>
+          {/* コンボの熱さリング (上限までの進み具合) */}
+          {combo > 0 && (
+            <svg className="absolute -inset-2 z-10 pointer-events-none" viewBox="0 0 100 100" aria-hidden>
+              <circle cx="50" cy="50" r="48" fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth="3" />
+              <circle
+                cx="50"
+                cy="50"
+                r="48"
+                fill="none"
+                stroke={combo >= 100 ? "#fbbf24" : "#fb923c"}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray="301.6"
+                strokeDashoffset={301.6 * (1 - Math.min(combo, mults.comboCap) / mults.comboCap)}
+                style={{ transform: "rotate(-90deg)", transformOrigin: "50% 50%", transition: "stroke-dashoffset 0.12s linear" }}
+              />
+            </svg>
+          )}
+          {/* クリティカル時の金色フラッシュリング */}
+          {critFlash !== null && (
+            <span key={critFlash} className="absolute -inset-2 z-10 rounded-full pointer-events-none" style={{ boxShadow: "0 0 40px rgba(251,191,36,0.9)", animation: "critEdge 0.5s ease-out forwards" }} aria-hidden />
+          )}
           {pops.map((p) => (
             <span
               key={p.id}
-              className={`absolute z-20 pointer-events-none font-black ${p.crit ? "text-amber-200 text-xl" : "text-white text-lg"}`}
-              style={{ left: p.x, top: p.y, transform: "translate(-50%,-50%)", animation: "clickerFloat 0.7s ease-out forwards", textShadow: "0 1px 6px rgba(0,0,0,0.6)" }}
+              className={`absolute z-20 pointer-events-none font-black ${p.crit ? "text-2xl bg-gradient-to-r from-yellow-100 via-amber-300 to-orange-400 bg-clip-text text-transparent" : "text-lg text-white"}`}
+              style={
+                {
+                  left: p.x,
+                  top: p.y,
+                  "--dx": `${p.dx}px`,
+                  animation: p.crit ? "clickerFloatCrit 0.8s ease-out forwards" : "clickerFloat 0.7s ease-out forwards",
+                  textShadow: p.crit ? undefined : "0 1px 6px rgba(0,0,0,0.6)",
+                  filter: p.crit ? "drop-shadow(0 2px 4px rgba(0,0,0,0.5))" : undefined,
+                } as React.CSSProperties
+              }
             >
               {p.text}
             </span>
@@ -1118,15 +1253,78 @@ export default function ClickerGame() {
             style={{ left: `${golden.x}%`, top: `${golden.y}%`, transform: "translate(-50%,-50%)" }}
             aria-label={GOLDEN_META[golden.type].label}
           >
-            <span className="text-2xl leading-none">{GOLDEN_META[golden.type].icon}</span>
-            <span className="text-[9px] font-black leading-tight">{GOLDEN_META[golden.type].label}</span>
+            <span className="text-2xl leading-none relative z-10">{GOLDEN_META[golden.type].icon}</span>
+            <span className="text-[9px] font-black leading-tight relative z-10">{GOLDEN_META[golden.type].label}</span>
+            {/* 残り時間リング */}
+            <svg className="absolute inset-0 w-full h-full" viewBox="0 0 64 64" aria-hidden>
+              <circle cx="32" cy="32" r="29" fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth="3" />
+              <circle
+                cx="32"
+                cy="32"
+                r="29"
+                fill="none"
+                stroke="#fef3c7"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray="182.2"
+                strokeDashoffset={182.2 * (1 - Math.max(0, golden.expiresAt - now) / GOLDEN_VISIBLE_MS)}
+                style={{ transform: "rotate(-90deg)", transformOrigin: "50% 50%" }}
+              />
+            </svg>
+            <span className="absolute -top-1 -left-1 text-xs" style={{ animation: "sparkleTwinkle 0.9s ease-in-out infinite" }} aria-hidden>
+              ✨
+            </span>
+            <span className="absolute top-1 -right-2 text-[10px]" style={{ animation: "sparkleTwinkle 0.9s ease-in-out 0.3s infinite" }} aria-hidden>
+              ✨
+            </span>
+            <span className="absolute -bottom-1 right-2 text-xs" style={{ animation: "sparkleTwinkle 0.9s ease-in-out 0.6s infinite" }} aria-hidden>
+              ✨
+            </span>
           </button>
         )}
       </div>
       <style jsx>{`
         @keyframes clickerFloat {
-          from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-          to { opacity: 0; transform: translate(-50%, -160%) scale(1.35); }
+          from { opacity: 1; transform: translate(calc(-50% + var(--dx, 0px)), -50%) scale(1); }
+          to { opacity: 0; transform: translate(calc(-50% + var(--dx, 0px)), -170%) scale(1.3); }
+        }
+        @keyframes clickerFloatCrit {
+          0% { opacity: 1; transform: translate(calc(-50% + var(--dx, 0px)), -50%) scale(1); }
+          40% { opacity: 1; transform: translate(calc(-50% + var(--dx, 0px)), -120%) scale(1.5); }
+          100% { opacity: 0; transform: translate(calc(-50% + var(--dx, 0px)), -220%) scale(1.7); }
+        }
+        @keyframes coinSquash {
+          0% { transform: scale(1, 1); }
+          35% { transform: scale(0.9, 0.86); }
+          70% { transform: scale(1.06, 1.05); }
+          100% { transform: scale(1, 1); }
+        }
+        @keyframes numBump {
+          0% { transform: scale(1); }
+          40% { transform: scale(1.28); color: #fcd34d; }
+          100% { transform: scale(1); }
+        }
+        @keyframes buyPop {
+          0% { transform: scale(1); }
+          45% { transform: scale(1.45); }
+          100% { transform: scale(1); }
+        }
+        @keyframes toastPop {
+          0% { opacity: 0; transform: scale(0.85) translateY(6px); }
+          60% { opacity: 1; transform: scale(1.04) translateY(0); }
+          100% { opacity: 1; transform: scale(1) translateY(0); }
+        }
+        @keyframes confettiFall {
+          0% { opacity: 1; transform: translateY(-4vh) rotate(0deg); }
+          100% { opacity: 0.9; transform: translateY(105vh) rotate(720deg); }
+        }
+        @keyframes sparkleTwinkle {
+          0%, 100% { opacity: 0.25; transform: scale(0.7); }
+          50% { opacity: 1; transform: scale(1.25); }
+        }
+        @keyframes critEdge {
+          0% { opacity: 1; }
+          100% { opacity: 0; }
         }
         @keyframes celebratePop {
           0% { opacity: 0; transform: scale(0.5); }
@@ -1141,7 +1339,10 @@ export default function ClickerGame() {
         <div className="flex items-center justify-between text-xs">
           <span className="inline-flex items-center gap-1 font-bold text-white/90">
             <Flame size={14} className={combo > 0 ? "text-orange-400" : "text-white/40"} />
-            コンボ {combo > 0 ? `x${combo}` : "―"}
+            コンボ{" "}
+            <span key={combo} className="inline-block tabular-nums" style={{ animation: combo > 0 ? "buyPop 0.25s ease-out" : undefined }}>
+              {combo > 0 ? `x${combo}` : "―"}
+            </span>
             {comboTier && <span className="text-amber-300">{comboTier}</span>}
           </span>
           <span className="text-white/60 tabular-nums">
@@ -1150,7 +1351,13 @@ export default function ClickerGame() {
         </div>
         <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-orange-400 to-amber-300 transition-[width] duration-100"
+            className={`h-full rounded-full transition-[width] duration-100 ${
+              combo >= 100
+                ? "bg-gradient-to-r from-red-400 via-orange-400 to-amber-300 animate-pulse shadow-[0_0_12px_rgba(251,146,60,0.8)]"
+                : combo >= 30
+                  ? "bg-gradient-to-r from-orange-500 to-amber-300 shadow-[0_0_8px_rgba(251,146,60,0.6)]"
+                  : "bg-gradient-to-r from-orange-400 to-amber-300"
+            }`}
             style={{ width: `${Math.round(comboLeft * 100)}%` }}
           />
         </div>
@@ -1256,7 +1463,7 @@ export default function ClickerGame() {
                   disabled={!canBuy}
                   onClick={() => buyGen(g, buyAmount)}
                   className={`w-full text-left rounded-2xl p-3 border transition-colors ${
-                    flashGen === g.id ? "ring-2 ring-amber-300" : ""
+                    flashGen === g.id ? "ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.45)]" : ""
                   } ${canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"}`}
                 >
                   <span className="flex items-center gap-3">
@@ -1265,7 +1472,10 @@ export default function ClickerGame() {
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-bold text-white truncate">
-                        {g.name} <span className="text-white/50 font-normal tabular-nums">×{owned}</span>
+                        {g.name}{" "}
+                        <span key={owned} className="inline-block text-white/50 font-normal tabular-nums" style={flashGen === g.id ? { animation: "buyPop 0.4s ease-out" } : undefined}>
+                          ×{owned}
+                        </span>
                       </span>
                       <span className="block text-[11px] text-white/55 truncate">{g.desc}</span>
                       <span className="block text-[11px] text-white/70 tabular-nums mt-0.5">
@@ -1278,7 +1488,15 @@ export default function ClickerGame() {
                         {n > 0 ? formatNumber(c) : "―"}
                       </span>
                       <span className="block text-[10px] text-white/45">{buyAmount === 100 ? `×${n}` : `×${buyAmount}`}</span>
-                      {!canBuy && n > 0 && <span className="block text-[10px] text-white/45">あと {formatNumber(c - state.coins)}</span>}
+                      {flashGen === g.id && (
+                        <span className="block text-[10px] font-black text-amber-300" style={{ animation: "buyPop 0.4s ease-out" }}>
+                          購入！🎉
+                        </span>
+                      )}
+                      {!canBuy && n > 0 && affordProgress >= 0.8 && (
+                        <span className="block text-[10px] font-bold text-amber-300 animate-pulse">もう少し！ あと {formatNumber(c - state.coins)}</span>
+                      )}
+                      {!canBuy && n > 0 && affordProgress < 0.8 && <span className="block text-[10px] text-white/45">あと {formatNumber(c - state.coins)}</span>}
                     </span>
                   </span>
                   <span className="block mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
@@ -1753,7 +1971,7 @@ export default function ClickerGame() {
           <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
             <BarChart3 size={15} /> 記録（これまでの成績）
           </h3>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 xl:grid-cols-3 gap-2">
             {[
               { label: "総クリック数", value: formatNumber(state.totalClicks) },
               { label: "累計獲得", value: `${formatNumber(state.totalEarned)} コイン` },
@@ -1808,6 +2026,19 @@ export default function ClickerGame() {
           リセット
         </button>
       </div>
+
+      {/* 達成・転生時の紙吹雪 */}
+      {confetti.length > 0 && (
+        <div className="pointer-events-none fixed inset-0 z-[60] overflow-hidden" aria-hidden>
+          {confetti.map((c) => (
+            <span
+              key={c.id}
+              className="absolute block rounded-[2px]"
+              style={{ left: `${c.left}%`, top: -16, width: c.size, height: c.size * 0.6, backgroundColor: c.color, animation: `confettiFall ${c.dur}s ${c.delay}s linear forwards` }}
+            />
+          ))}
+        </div>
+      )}
 
       {/* 転生・覚醒の演出オーバーレイ */}
       {celebrate && (

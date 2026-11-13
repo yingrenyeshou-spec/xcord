@@ -855,11 +855,14 @@ function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id
           key={s.id}
           type="button"
           onClick={() => onSelect(s.id)}
-          className={`rounded-2xl overflow-hidden text-left ring-2 transition ${
-            stageId === s.id ? "ring-yellow-300" : "ring-transparent hover:ring-white/40"
+          className={`relative rounded-2xl overflow-hidden text-left ring-2 transition active:scale-[0.98] ${
+            stageId === s.id ? "ring-4 ring-yellow-300 scale-[1.03] shadow-[0_0_24px_rgba(255,214,10,0.45)]" : "ring-transparent hover:ring-white/40 hover:scale-[1.02]"
           }`}
         >
           <StagePreview stageId={s.id} />
+          {stageId === s.id && (
+            <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900 shadow">選択中</span>
+          )}
           <div className="bg-black/40 px-3 py-2">
             <div className="text-white font-black text-sm leading-tight">{s.name}</div>
             <div className="text-white/70 text-[11px]">{stageDesc(s)}</div>
@@ -995,8 +998,12 @@ export default function FighterGame() {
   const modeRef = useRef<Mode>("cpu");
   const pausedRef = useRef(false);
   const phaseRef = useRef<Phase>("select");
-  const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean }[]>([]);
+  const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean; color?: string }[]>([]);
   const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
+  // KO スプラッシュ・衝撃波・画面フラッシュ (演出用。エンジンには触らない)。
+  const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; text: string; sub?: string }[]>([]);
+  const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
+  const flashRef = useRef(0);
   // カメラ (本家風: 2人の中心を追い、離れるほど引く)。描画ループでなめらかに追従する。
   const camRef = useRef({ scale: 1.2, x: STAGE_W / 2, y: 340 });
 
@@ -1039,6 +1046,9 @@ export default function FighterGame() {
     reportedRef.current = false;
     popRef.current = [];
     sparkRef.current = [];
+    koSplashRef.current = [];
+    ringRef.current = [];
+    flashRef.current = 0;
     camRef.current = { scale: 1.2, x: STAGE_W / 2, y: 340 };
     setHud(snapshot(matchRef.current));
     setPhase("fight");
@@ -1124,8 +1134,11 @@ export default function FighterGame() {
     canvas.height = STAGE_H * dpr;
     ctx.scale(dpr, dpr);
 
-    const drawBigText = (text: string, sub?: string) => {
+    const drawBigText = (text: string, sub?: string, scale = 1) => {
       ctx.save();
+      ctx.translate(STAGE_W / 2, STAGE_H / 2);
+      ctx.scale(scale, scale);
+      ctx.translate(-STAGE_W / 2, -STAGE_H / 2);
       ctx.textAlign = "center";
       ctx.font = "900 120px system-ui, sans-serif";
       ctx.lineWidth = 12;
@@ -1142,6 +1155,62 @@ export default function FighterGame() {
         ctx.fillText(sub, STAGE_W / 2, STAGE_H / 2 + 70);
       }
       ctx.restore();
+    };
+
+    // KO スプラッシュと衝撃波リングを描く (カメラ座標系の中で呼ぶ)。
+    const drawFx = () => {
+      ringRef.current = ringRef.current.filter((r) => r.life > 0);
+      for (const r of ringRef.current) {
+        r.life -= 1;
+        const p = 1 - r.life / r.max;
+        ctx.save();
+        ctx.globalAlpha = (1 - p) * 0.9;
+        ctx.strokeStyle = "#ffd60a";
+        ctx.lineWidth = 10 * (1 - p) + 2;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 24 + p * 220, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      koSplashRef.current = koSplashRef.current.filter((s) => s.life > 0);
+      for (const s of koSplashRef.current) {
+        s.life -= 1;
+        const p = 1 - s.life / s.max;
+        const pop = p < 0.18 ? 0.55 + (p / 0.18) * 0.75 : 1.3 - 0.3 * ((p - 0.18) / 0.82);
+        const alpha = p > 0.7 ? Math.max(0, 1 - (p - 0.7) / 0.3) : 1;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(s.x, s.y);
+        ctx.scale(pop, pop);
+        ctx.textAlign = "center";
+        ctx.font = `900 ${s.final ? 170 : 130}px system-ui, sans-serif`;
+        ctx.lineWidth = 16;
+        ctx.strokeStyle = "rgba(0,0,0,0.75)";
+        ctx.strokeText(s.text, 0, 0);
+        const g = ctx.createLinearGradient(0, -90, 0, 40);
+        g.addColorStop(0, "#ffffff");
+        g.addColorStop(0.55, "#ffd60a");
+        g.addColorStop(1, "#ff2e63");
+        ctx.fillStyle = g;
+        ctx.fillText(s.text, 0, 0);
+        if (s.sub) {
+          ctx.font = "700 40px system-ui, sans-serif";
+          ctx.lineWidth = 8;
+          ctx.strokeText(s.sub, 0, 66);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(s.sub, 0, 66);
+        }
+        ctx.restore();
+        // スプラッシュと一緒に広がる衝撃波
+        ctx.save();
+        ctx.globalAlpha = alpha * (1 - p) * 0.9;
+        ctx.strokeStyle = "#ffd60a";
+        ctx.lineWidth = 10 * (1 - p) + 2;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 30 + p * 300, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     };
 
     const render = () => {
@@ -1166,7 +1235,8 @@ export default function FighterGame() {
       let cy = cam.y;
       if (kz && kz.t > 0) {
         const w = Math.min(1, kz.t);
-        scale *= 1 + 0.16 * w;
+        // 決着 KO (finishing 中) はさらに大きくズームする。
+        scale *= 1 + (m.finishing > 0 ? 0.38 : 0.22) * w;
         cx += (kz.x - cx) * w;
         cy += (kz.y - cy) * w;
       }
@@ -1185,12 +1255,12 @@ export default function FighterGame() {
         p.y -= 1.6;
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.life / 60);
-        ctx.font = `900 ${p.big ? 56 : 36}px system-ui, sans-serif`;
+        ctx.font = `900 ${p.big ? 68 : 44}px system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.lineWidth = 7;
         ctx.strokeStyle = "rgba(0,0,0,0.65)";
         ctx.strokeText(p.text, p.x, p.y);
-        ctx.fillStyle = p.big ? "#ffd60a" : "#ffffff";
+        ctx.fillStyle = p.color ?? (p.big ? "#ffd60a" : "#ffffff");
         ctx.fillText(p.text, p.x, p.y);
         ctx.restore();
       }
@@ -1201,28 +1271,42 @@ export default function FighterGame() {
         ctx.save();
         ctx.globalAlpha = Math.max(0, s.life / s.max);
         ctx.strokeStyle = s.big ? "#ffd60a" : "#ffffff";
-        ctx.lineWidth = s.big ? 7 : 4;
+        ctx.lineWidth = s.big ? 8 : 4;
         for (let i = 0; i < 8; i++) {
           const a = (i / 8) * Math.PI * 2;
           const r0 = 8 + prog * 14;
-          const r1 = (s.big ? 48 : 32) + prog * 20;
+          const r1 = (s.big ? 56 : 36) + prog * 20;
           ctx.beginPath();
           ctx.moveTo(s.x + Math.cos(a) * r0, s.y + Math.sin(a) * r0);
           ctx.lineTo(s.x + Math.cos(a) * r1, s.y + Math.sin(a) * r1);
           ctx.stroke();
         }
         ctx.fillStyle = "#ffffff";
-        circle(ctx, s.x, s.y, s.big ? 14 : 9);
+        circle(ctx, s.x, s.y, s.big ? 16 : 10);
         ctx.restore();
       }
+      drawFx();
       ctx.restore();
 
-      // カウントダウン / GO! / サドンデス (画面固定)
+      // 画面フラッシュ (KO・強ヒット時の白い閃光。画面固定)。
+      if (flashRef.current > 0.02) {
+        const a = flashRef.current * 0.5;
+        const g = ctx.createRadialGradient(STAGE_W / 2, STAGE_H / 2, 80, STAGE_W / 2, STAGE_H / 2, 900);
+        g.addColorStop(0, `rgba(255,255,255,${a})`);
+        g.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+        flashRef.current *= 0.86;
+      }
+
+      // カウントダウン / GO! / サドンデス (画面固定)。数字は出た瞬間に大きく、落ち着くポップ演出。
       if (m.countdown > 0) {
         const n = m.countdown > 2.2 ? "3" : m.countdown > 1.2 ? "2" : "1";
-        drawBigText(n);
+        const winStart = n === "3" ? 3.2 : n === "2" ? 2.2 : 1.2;
+        const p = Math.min(1, Math.max(0, (winStart - m.countdown) / 1.0));
+        drawBigText(n, undefined, 1 + 0.55 * Math.pow(1 - p, 2));
       } else if (m.goTimer > 0) {
-        drawBigText("GO!");
+        drawBigText("GO!", undefined, 1 + 0.35 * Math.min(1, m.goTimer));
       }
       if (m.suddenDeath && !m.over) {
         ctx.save();
@@ -1252,16 +1336,34 @@ export default function FighterGame() {
         stepMatch(m, dt, inputs);
         const ev = drainEvents(m);
         for (const h of ev.hits) {
-          popRef.current.push({ x: h.x, y: h.y - 10, text: `${h.damage}%`, life: 60, big: h.heavy });
-          sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy });
+          if (h.parry) {
+            // パリィ成立 (ダメージ 0): 水色の「パリィ！」+ リング + フラッシュ。
+            popRef.current.push({ x: h.x, y: h.y - 30, text: "パリィ！", life: 60, big: true, color: "#67e8f9" });
+            ringRef.current.push({ x: h.x, y: h.y, life: 26, max: 26 });
+            flashRef.current = Math.max(flashRef.current, 0.5);
+          } else {
+            popRef.current.push({ x: h.x, y: h.y - 10, text: `${h.damage}%`, life: 60, big: h.heavy });
+            sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy });
+            if (h.heavy) {
+              ringRef.current.push({ x: h.x, y: h.y, life: 26, max: 26 });
+              flashRef.current = Math.max(flashRef.current, 0.35);
+            }
+          }
         }
         for (const k of ev.kos) {
-          popRef.current.push({ x: k.x, y: k.y, text: "KO!", life: 90, big: true });
+          const loser = m.fighters[k.fighter - 1];
+          koSplashRef.current.push({
+            x: k.x, y: k.y, text: "K.O.!", sub: loser ? loser.name : undefined,
+            life: 75, max: 75, final: loser ? loser.stocks === 0 : false,
+          });
           sparkRef.current.push({ x: k.x, y: k.y, life: 44, max: 44, big: true });
+          flashRef.current = 1;
         }
         for (const b of ev.breaks) {
           popRef.current.push({ x: b.x, y: b.y - 20, text: "シールドブレイク！", life: 80, big: true });
           sparkRef.current.push({ x: b.x, y: b.y, life: 44, max: 44, big: true });
+          ringRef.current.push({ x: b.x, y: b.y, life: 30, max: 30 });
+          flashRef.current = Math.max(flashRef.current, 0.45);
         }
         if (m.over && !reportedRef.current) {
           reportedRef.current = true;
@@ -1328,12 +1430,13 @@ export default function FighterGame() {
       key={ch.id}
       type="button"
       onClick={onPick}
-      className={`rounded-2xl p-2 flex flex-col items-center gap-1 ring-2 transition ${
-        selected ? "bg-white text-slate-900 ring-yellow-300" : "bg-white/10 text-white/85 ring-transparent hover:bg-white/20"
+      className={`rounded-2xl p-2 flex flex-col items-center gap-1 ring-2 transition active:scale-95 ${
+        selected ? "bg-white text-slate-900 ring-4 ring-yellow-300 scale-105 shadow-[0_0_28px_rgba(255,214,10,0.5)]" : "bg-white/10 text-white/85 ring-transparent hover:bg-white/20 hover:scale-[1.03]"
       }`}
     >
       <PortraitCanvas charId={ch.id} size={64} />
       <span className="text-xs font-black leading-none">{ch.name}</span>
+      {selected && <span className="rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>}
       <span className="text-[10px] opacity-70 leading-none">
         重さ {Math.round((ch.weight / 127) * 5)} ・ 速さ {Math.round(ch.walkSpeed * 5)}
       </span>
@@ -1342,8 +1445,20 @@ export default function FighterGame() {
 
   return (
     <div className="space-y-3 select-none">
+      <style>{`
+@keyframes fg-dmg-pop { 0% { transform: scale(1.6); } 55% { transform: scale(0.92); } 100% { transform: scale(1); } }
+@keyframes fg-game-in { 0% { transform: scale(0.35) rotate(-6deg); opacity: 0; } 55% { transform: scale(1.18) rotate(2deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }
+@keyframes fg-fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes fg-cd-pop { 0% { transform: scale(1.7); opacity: 0.5; } 30% { transform: scale(1); opacity: 1; } 100% { transform: scale(0.94); opacity: 1; } }
+@keyframes fg-start-glow { 0%, 100% { box-shadow: 0 0 22px rgba(255,214,10,0.35); } 50% { box-shadow: 0 0 36px rgba(255,214,10,0.65); } }
+.fg-dmg-pop { display: inline-block; animation: fg-dmg-pop 0.35s ease-out; }
+.fg-game-in { animation: fg-game-in 0.55s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+.fg-fade-up { animation: fg-fade-up 0.4s ease-out both; }
+.fg-cd-pop { display: inline-block; animation: fg-cd-pop 0.9s ease-out both; }
+.fg-start-glow { animation: fg-start-glow 1.8s ease-in-out infinite; }
+`}</style>
       {phase === "select" && (
-        <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 space-y-4">
+        <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 space-y-4 fg-fade-up">
           <div className="text-center">
             <div className="text-white font-black text-2xl tracking-wide">スマッシュ対戦</div>
             <p className="text-white/60 text-xs mt-1">キャラクターとステージを選んでたたかおう。ダメージ % が高いほど、ふっとびが大きくなる。</p>
@@ -1496,7 +1611,7 @@ export default function FighterGame() {
           </div>
 
           <div className="text-center">
-            <button type="button" onClick={start} className="game-btn-primary px-8 py-3 rounded-xl font-black text-base">
+            <button type="button" onClick={start} className="game-btn-primary fg-start-glow px-8 py-3 rounded-xl font-black text-base transition-transform hover:scale-105 active:scale-95">
               たたかう！
             </button>
             <div className="text-white/40 text-[11px] mt-2">ステージ: {arena.name}</div>
@@ -1516,10 +1631,13 @@ export default function FighterGame() {
                 <span className="text-sm font-bold truncate">
                   {s.label} ・ {getCharacter(s.data.charId).name}
                 </span>
-                <span className="text-sm tabular-nums opacity-80">{"★".repeat(Math.max(0, s.data.stocks)) || "―"}</span>
+                <span className="text-sm tabular-nums">
+                  {"★".repeat(Math.max(0, s.data.stocks))}
+                  <span className="opacity-25">{"☆".repeat(Math.max(0, stocks - s.data.stocks))}</span>
+                </span>
               </div>
               <div className="text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor(s.data.damage) }}>
-                {s.data.damage}
+                <span key={s.data.damage} className="fg-dmg-pop">{s.data.damage}</span>
                 <span className="text-sm font-bold opacity-70">%</span>
               </div>
               <div className="h-2 rounded-full mt-1 overflow-hidden bg-black/30">
@@ -1532,7 +1650,7 @@ export default function FighterGame() {
           ))}
           <div className="game-chip rounded-2xl px-3 py-2 flex flex-col items-center justify-center min-w-[76px]">
             <span className="text-[10px] text-white/60 font-bold">{hud.suddenDeath ? "サドンデス" : "タイマー"}</span>
-            <span className={`text-2xl font-black tabular-nums ${hud.suddenDeath ? "text-rose-400" : ""}`}>
+            <span className={`text-2xl font-black tabular-nums ${hud.suddenDeath ? "text-rose-400" : hud.timeLeft != null && hud.timeLeft <= 10 ? "text-rose-400 animate-pulse" : ""}`}>
               {hud.suddenDeath ? "SD" : hud.timeLeft == null ? "∞" : fmtTime(hud.timeLeft)}
             </span>
           </div>
@@ -1566,8 +1684,8 @@ export default function FighterGame() {
 
           {phase === "result" && (
             <div className="absolute inset-0 bg-black/65 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-4 text-center">
-              <div className="text-yellow-300 font-black text-4xl tracking-widest">GAME!</div>
-              <div className="text-white font-black text-2xl">
+              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME!</div>
+              <div className="fg-fade-up text-white font-black text-2xl">
                 {mode === "cpu"
                   ? hud.winner === 1
                     ? `${getCharacter(hud.p1.charId).name} の勝ち！`

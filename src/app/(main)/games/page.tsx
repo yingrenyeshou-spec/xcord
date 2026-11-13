@@ -10,7 +10,7 @@ export default function GamesPage() {
         <Gamepad2 size={18} />
         <h1 className="font-bold text-lg">ゲーム</h1>
       </div>
-      <div className="p-4 max-w-2xl">
+      <div className="p-4 sm:p-6 w-full max-w-7xl">
         <GamesHub />
       </div>
     </div>

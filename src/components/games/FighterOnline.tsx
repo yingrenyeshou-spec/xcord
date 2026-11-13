@@ -298,11 +298,14 @@ function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id
           key={s.id}
           type="button"
           onClick={() => onSelect(s.id)}
-          className={`rounded-2xl overflow-hidden text-left ring-2 transition ${
-            stageId === s.id ? "ring-yellow-300" : "ring-transparent hover:ring-white/40"
+          className={`relative rounded-2xl overflow-hidden text-left ring-2 transition active:scale-[0.98] ${
+            stageId === s.id ? "ring-4 ring-yellow-300 scale-[1.03] shadow-[0_0_24px_rgba(255,214,10,0.45)]" : "ring-transparent hover:ring-white/40 hover:scale-[1.02]"
           }`}
         >
           <StagePreview stageId={s.id} />
+          {stageId === s.id && (
+            <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900 shadow">選択中</span>
+          )}
           <div className="bg-black/40 px-3 py-2">
             <div className="text-white font-black text-sm leading-tight">{s.name}</div>
             <div className="text-white/70 text-[11px]">{stageDesc(s)}</div>
@@ -426,6 +429,7 @@ export default function FighterOnline() {
   const [stageId, setStageId] = useState<string>(STAGES[0].id);
   const [charId, setCharId] = useState<CharacterId>("mario");
   const [countdownNum, setCountdownNum] = useState<string | null>(null);
+  const [goFlash, setGoFlash] = useState(false);
   const [joinCode, setJoinCode] = useState("");
   const [mySlot, setMySlot] = useState<number | null>(null);
   const [opponentName, setOpponentName] = useState("");
@@ -451,6 +455,13 @@ export default function FighterOnline() {
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean }[]>([]);
   const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
   const prevDamageRef = useRef<[number, number]>([0, 0]);
+  // KO 演出 (ストック変化から作る)。maxStocks は失った分を ○ で出すため。
+  const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; text: string; sub?: string }[]>([]);
+  const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
+  const flashRef = useRef(0);
+  const prevStocksRef = useRef<[number, number]>([3, 3]);
+  const maxStocksRef = useRef(3);
+  const stocksInitRef = useRef(false);
   const autoJoinedRef = useRef(false);
   const phaseRef = useRef<Phase>("lobby");
   phaseRef.current = phase;
@@ -466,6 +477,7 @@ export default function FighterOnline() {
     setError(null);
     setHud(null);
     setCountdownNum(null);
+    setGoFlash(false);
     stateRef.current = null;
     setInviteQuery("");
     setInviteResults([]);
@@ -488,6 +500,11 @@ export default function FighterOnline() {
         ? state.countdown > 2.2 ? "3" : state.countdown > 1.2 ? "2" : "1"
         : null;
       setCountdownNum((prev) => (prev === n ? prev : n));
+      setGoFlash((prev) => {
+        const go = state.goTimer > 0;
+        return prev === go ? prev : go;
+      });
+      maxStocksRef.current = Math.max(maxStocksRef.current, state.fighters[0].stocks, state.fighters[1].stocks);
       setHud((prev) => {
         const next = {
           p1: { name: state.fighters[0].name, damage: Math.round(state.fighters[0].damage), stocks: state.fighters[0].stocks },
@@ -506,6 +523,13 @@ export default function FighterOnline() {
       prevDamageRef.current = [0, 0];
       popRef.current = [];
       sparkRef.current = [];
+      koSplashRef.current = [];
+      ringRef.current = [];
+      flashRef.current = 0;
+      prevStocksRef.current = [3, 3];
+      maxStocksRef.current = 3;
+      stocksInitRef.current = false;
+      setGoFlash(false);
       setPhase("fight");
       setError(null);
     });
@@ -572,6 +596,60 @@ export default function FighterOnline() {
     canvas.height = STAGE_H * dpr;
     ctx.scale(dpr, dpr);
     let raf = 0;
+    // KO スプラッシュと衝撃波リングを描く (カメラ座標系の中で呼ぶ)。
+    const drawFx = () => {
+      ringRef.current = ringRef.current.filter((r) => r.life > 0);
+      for (const r of ringRef.current) {
+        r.life -= 1;
+        const p = 1 - r.life / r.max;
+        ctx.save();
+        ctx.globalAlpha = (1 - p) * 0.9;
+        ctx.strokeStyle = "#ffd60a";
+        ctx.lineWidth = 10 * (1 - p) + 2;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 24 + p * 220, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      koSplashRef.current = koSplashRef.current.filter((s) => s.life > 0);
+      for (const s of koSplashRef.current) {
+        s.life -= 1;
+        const p = 1 - s.life / s.max;
+        const pop = p < 0.18 ? 0.55 + (p / 0.18) * 0.75 : 1.3 - 0.3 * ((p - 0.18) / 0.82);
+        const alpha = p > 0.7 ? Math.max(0, 1 - (p - 0.7) / 0.3) : 1;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(s.x, s.y);
+        ctx.scale(pop, pop);
+        ctx.textAlign = "center";
+        ctx.font = `900 ${s.final ? 170 : 130}px system-ui, sans-serif`;
+        ctx.lineWidth = 16;
+        ctx.strokeStyle = "rgba(0,0,0,0.75)";
+        ctx.strokeText(s.text, 0, 0);
+        const g = ctx.createLinearGradient(0, -90, 0, 40);
+        g.addColorStop(0, "#ffffff");
+        g.addColorStop(0.55, "#ffd60a");
+        g.addColorStop(1, "#ff2e63");
+        ctx.fillStyle = g;
+        ctx.fillText(s.text, 0, 0);
+        if (s.sub) {
+          ctx.font = "700 40px system-ui, sans-serif";
+          ctx.lineWidth = 8;
+          ctx.strokeText(s.sub, 0, 66);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(s.sub, 0, 66);
+        }
+        ctx.restore();
+        ctx.save();
+        ctx.globalAlpha = alpha * (1 - p) * 0.9;
+        ctx.strokeStyle = "#ffd60a";
+        ctx.lineWidth = 10 * (1 - p) + 2;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 30 + p * 300, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
     const render = () => {
       raf = requestAnimationFrame(render);
       const m = stateRef.current;
@@ -604,7 +682,8 @@ export default function FighterOnline() {
       let cy = cam.y;
       if (kz && kz.t > 0) {
         const w = Math.min(1, kz.t);
-        scale *= 1 + 0.16 * w;
+        // 決着 KO (finishing 中) はさらに大きくズームする。
+        scale *= 1 + (m.finishing > 0 ? 0.38 : 0.22) * w;
         cx += (kz.x - cx) * w;
         cy += (kz.y - cy) * w;
       }
@@ -626,13 +705,30 @@ export default function FighterOnline() {
         }
         prevDamageRef.current[i] = dmg;
       });
+      // ストックが減ったら KO スプラッシュ (ヒットイベントがないためストック変化から作る)。
+      // KO 位置はスナップショットでは分からないため、2人の中心に出す。
+      if (!stocksInitRef.current) {
+        prevStocksRef.current = [m.fighters[0].stocks, m.fighters[1].stocks];
+        stocksInitRef.current = true;
+      } else {
+        m.fighters.forEach((f, i) => {
+          if (f.stocks < prevStocksRef.current[i]) {
+            const cx = (f0.x + f0.w / 2 + f1.x + f1.w / 2) / 2;
+            const cy = (f0.y + f0.h / 2 + f1.y + f1.h / 2) / 2;
+            koSplashRef.current.push({ x: cx, y: cy, life: 75, max: 75, final: f.stocks === 0, text: "K.O.!", sub: f.name });
+            ringRef.current.push({ x: cx, y: cy, life: 26, max: 26 });
+            flashRef.current = 1;
+          }
+          prevStocksRef.current[i] = f.stocks;
+        });
+      }
       popRef.current = popRef.current.filter((p) => p.life > 0);
       for (const p of popRef.current) {
         p.life -= 1;
         p.y -= 1.6;
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.life / 50);
-        ctx.font = `900 ${p.big ? 56 : 36}px system-ui, sans-serif`;
+        ctx.font = `900 ${p.big ? 68 : 44}px system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.lineWidth = 7;
         ctx.strokeStyle = "rgba(0,0,0,0.65)";
@@ -648,11 +744,11 @@ export default function FighterOnline() {
         ctx.save();
         ctx.globalAlpha = Math.max(0, sp.life / sp.max);
         ctx.strokeStyle = sp.big ? "#ffd60a" : "#ffffff";
-        ctx.lineWidth = sp.big ? 7 : 4;
+        ctx.lineWidth = sp.big ? 8 : 4;
         for (let i = 0; i < 8; i++) {
           const a = (i / 8) * Math.PI * 2;
           const r0 = 8 + prog * 14;
-          const r1 = (sp.big ? 48 : 32) + prog * 20;
+          const r1 = (sp.big ? 56 : 36) + prog * 20;
           ctx.beginPath();
           ctx.moveTo(sp.x + Math.cos(a) * r0, sp.y + Math.sin(a) * r0);
           ctx.lineTo(sp.x + Math.cos(a) * r1, sp.y + Math.sin(a) * r1);
@@ -660,10 +756,11 @@ export default function FighterOnline() {
         }
         ctx.fillStyle = "#ffffff";
         ctx.beginPath();
-        ctx.arc(sp.x, sp.y, sp.big ? 14 : 9, 0, Math.PI * 2);
+        ctx.arc(sp.x, sp.y, sp.big ? 16 : 10, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
+      drawFx();
       // 名前と「あなた」表示
       ctx.font = "bold 20px system-ui, sans-serif";
       ctx.textAlign = "center";
@@ -677,6 +774,16 @@ export default function FighterOnline() {
         ctx.fillText(label, f.x + f.w / 2, f.y - 10);
       });
       ctx.restore();
+      // 画面フラッシュ (KO 時の白い閃光。画面固定)。
+      if (flashRef.current > 0.02) {
+        const a = flashRef.current * 0.5;
+        const g = ctx.createRadialGradient(STAGE_W / 2, STAGE_H / 2, 80, STAGE_W / 2, STAGE_H / 2, 900);
+        g.addColorStop(0, `rgba(255,255,255,${a})`);
+        g.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+        flashRef.current *= 0.86;
+      }
     };
     raf = requestAnimationFrame(render);
     return () => cancelAnimationFrame(raf);
@@ -730,7 +837,7 @@ export default function FighterOnline() {
       edges.clear();
       // 押した瞬間だけの入力はここで消す。攻撃は押し続けてスマッシュをためるため
       // ホールドのまま残す (キーボードと同じ挙動)。
-      touch.jump = false;
+      // ジャンプはホールド式 (押し続けるとフルホップ、3F以内に離すと小ジャンプ)。
       touch.special = false;
       touch.grab = false;
       touch.taunt = false;
@@ -822,14 +929,14 @@ export default function FighterOnline() {
     }
   };
 
-  const touchHold = (key: "left" | "right" | "shield" | "up" | "down" | "attack", on: boolean) => {
+  const touchHold = (key: "left" | "right" | "shield" | "up" | "down" | "attack" | "jump", on: boolean) => {
     touchRef.current[key] = on;
   };
-  const touchTap = (key: "jump" | "special" | "grab" | "taunt") => {
+  const touchTap = (key: "special" | "grab" | "taunt") => {
     touchRef.current[key] = true;
   };
   /** ホールド系ボタン (押し続けている間 true) のポインター操作。 */
-  const holdProps = (key: "left" | "right" | "shield" | "up" | "down" | "attack") => ({
+  const holdProps = (key: "left" | "right" | "shield" | "up" | "down" | "attack" | "jump") => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.preventDefault();
       touchHold(key, true);
@@ -847,6 +954,18 @@ export default function FighterOnline() {
 
   return (
     <div className="game-shell">
+      <style>{`
+@keyframes fg-dmg-pop { 0% { transform: scale(1.6); } 55% { transform: scale(0.92); } 100% { transform: scale(1); } }
+@keyframes fg-game-in { 0% { transform: scale(0.35) rotate(-6deg); opacity: 0; } 55% { transform: scale(1.18) rotate(2deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }
+@keyframes fg-fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes fg-cd-pop { 0% { transform: scale(1.7); opacity: 0.5; } 30% { transform: scale(1); opacity: 1; } 100% { transform: scale(0.94); opacity: 1; } }
+@keyframes fg-start-glow { 0%, 100% { box-shadow: 0 0 22px rgba(255,214,10,0.35); } 50% { box-shadow: 0 0 36px rgba(255,214,10,0.65); } }
+.fg-dmg-pop { display: inline-block; animation: fg-dmg-pop 0.35s ease-out; }
+.fg-game-in { animation: fg-game-in 0.55s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+.fg-fade-up { animation: fg-fade-up 0.4s ease-out both; }
+.fg-cd-pop { display: inline-block; animation: fg-cd-pop 0.9s ease-out both; }
+.fg-start-glow { animation: fg-start-glow 1.8s ease-in-out infinite; }
+`}</style>
       <div className="mb-3 flex items-center justify-between gap-2">
         <h3 className="text-lg font-bold text-white">オンライン対戦</h3>
         {!connected && (
@@ -882,8 +1001,11 @@ export default function FighterOnline() {
                   key={c.id}
                   type="button"
                   onClick={() => setCharId(c.id)}
-                  className={`rounded-xl border px-3 py-2 text-left ${charId === c.id ? "border-white bg-white/20" : "border-white/15 bg-white/5 hover:bg-white/10"}`}
+                  className={`relative rounded-xl border px-3 py-2 text-left transition active:scale-95 ${charId === c.id ? "border-yellow-300 bg-white/20 ring-2 ring-yellow-300 scale-[1.03] shadow-[0_0_20px_rgba(255,214,10,0.4)]" : "border-white/15 bg-white/5 hover:bg-white/10 hover:scale-[1.02]"}`}
                 >
+                  {charId === c.id && (
+                    <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>
+                  )}
                   <div className="flex items-center gap-2">
                     <span className="h-4 w-4 shrink-0 rounded-full border border-white/40" style={{ backgroundColor: c.colors.main }} />
                     <span className="text-sm font-bold text-white">{c.name}</span>
@@ -910,7 +1032,7 @@ export default function FighterOnline() {
             type="button"
             onClick={handleCreate}
             disabled={busy || !connected}
-            className="game-btn-primary w-full disabled:opacity-50"
+            className="game-btn-primary w-full transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50"
           >
             {busy ? "作成中…" : "対戦を作る"}
           </button>
@@ -998,10 +1120,11 @@ export default function FighterOnline() {
               </div>
               <div className="flex items-end gap-2">
                 <span className="text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
-                  {hud?.p1.damage ?? 0}%
+                  <span key={hud?.p1.damage ?? 0} className="fg-dmg-pop">{hud?.p1.damage ?? 0}</span>%
                 </span>
-                <span className="pb-1 text-base text-white/80">
-                  {"●".repeat(Math.max(0, hud?.p1.stocks ?? 3))}
+                <span className="pb-1 text-base">
+                  <span style={{ color: COLORS[0] }}>{"●".repeat(Math.max(0, hud?.p1.stocks ?? 3))}</span>
+                  <span className="text-white/25">{"○".repeat(Math.max(0, maxStocksRef.current - (hud?.p1.stocks ?? 3)))}</span>
                 </span>
               </div>
             </div>
@@ -1014,11 +1137,12 @@ export default function FighterOnline() {
                 {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
               </div>
               <div className="flex items-end justify-end gap-2">
-                <span className="pb-1 text-base text-white/80">
-                  {"●".repeat(Math.max(0, hud?.p2.stocks ?? 3))}
+                <span className="pb-1 text-base">
+                  <span className="text-white/25">{"○".repeat(Math.max(0, maxStocksRef.current - (hud?.p2.stocks ?? 3)))}</span>
+                  <span style={{ color: COLORS[1] }}>{"●".repeat(Math.max(0, hud?.p2.stocks ?? 3))}</span>
                 </span>
                 <span className="text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
-                  {hud?.p2.damage ?? 0}%
+                  <span key={hud?.p2.damage ?? 0} className="fg-dmg-pop">{hud?.p2.damage ?? 0}</span>%
                 </span>
               </div>
             </div>
@@ -1040,7 +1164,7 @@ export default function FighterOnline() {
                 <div className="pointer-events-auto relative h-[196px] w-[232px]">
                   <button type="button" {...holdProps("shield")} aria-label="シールド" className="absolute right-0 bottom-[88px] h-16 w-16 rounded-full border border-white/30 bg-slate-400/55 text-xs font-black text-white active:bg-slate-300/70 touch-none">シールド</button>
                   <button type="button" onPointerDown={() => touchTap("special")} aria-label="必殺" className="absolute right-[88px] bottom-[76px] h-16 w-16 rounded-full border border-white/30 bg-red-500/60 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
-                  <button type="button" onPointerDown={() => touchTap("jump")} aria-label="ジャンプ" className="absolute right-[88px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
+                  <button type="button" {...holdProps("jump")} aria-label="ジャンプ" className="absolute right-[88px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
                   <button type="button" {...holdProps("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-[84px] w-[84px] rounded-full border-2 border-white/40 bg-emerald-500/65 text-xl font-black text-white active:bg-emerald-400/85 touch-none">攻撃</button>
                   <button type="button" onPointerDown={() => touchTap("grab")} aria-label="つかみ" className="absolute right-[152px] bottom-0 h-[60px] w-[60px] rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
                   <button type="button" onPointerDown={() => touchTap("taunt")} aria-label="アピール" className="absolute right-[152px] bottom-[68px] h-14 w-14 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
@@ -1048,9 +1172,9 @@ export default function FighterOnline() {
               </div>
             )}
 
-            {phase === "fight" && countdownNum && (
+            {phase === "fight" && (countdownNum || goFlash) && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <span className="text-8xl font-black text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{countdownNum}</span>
+                <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop text-8xl font-black text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
               </div>
             )}
           </div>
@@ -1090,7 +1214,8 @@ export default function FighterOnline() {
 
           {phase === "result" && endInfo && (
             <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
-              <div className="text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
+              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME!</div>
+              <div className="fg-fade-up mt-1 text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
               {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
               {hud && (
                 <p className="mt-2 text-sm text-white/80">
