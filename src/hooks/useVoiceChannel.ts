@@ -24,6 +24,15 @@ export interface VoicePeer {
   stream?: MediaStream;
 }
 
+function loadVoicePref(key: string, fallback: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v === "1";
+  } catch {
+    return fallback;
+  }
+}
+
 export function useVoiceChannel() {
   const [joined, setJoined] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -31,6 +40,12 @@ export function useVoiceChannel() {
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [screenSharing, setScreenSharing] = useState(false);
+  // B-38: ノイズ抑制（既定オン）とプッシュトゥトーク（既定オフ）。localStorage に保存。
+  const [noiseSuppression, setNoiseSuppressionState] = useState(() => loadVoicePref("xcord.voice.noiseSuppression", true));
+  const noiseSuppressionRef = useRef(loadVoicePref("xcord.voice.noiseSuppression", true));
+  const [pttEnabled, setPttEnabledState] = useState(() => loadVoicePref("xcord.voice.ptt", false));
+  const pttEnabledRef = useRef(loadVoicePref("xcord.voice.ptt", false));
+  const [pttActive, setPttActive] = useState(false);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const channelIdRef = useRef<string | null>(null);
   const userIdRef = useRef<string | null>(null);
@@ -38,6 +53,7 @@ export function useVoiceChannel() {
   const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   const voiceStateHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const joinDeniedHandlerRef = useRef<((payload: any) => void) | null>(null);
   const peerJoinedHandlerRef = useRef<((payload: any) => void) | null>(null);
   const signalHandlerRef = useRef<((payload: any) => void) | null>(null);
   const peerLeftHandlerRef = useRef<((payload: any) => void) | null>(null);
@@ -73,9 +89,14 @@ export function useVoiceChannel() {
   ) => {
     channelIdRef.current = channelId;
     userIdRef.current = userId;
-    const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video,
+      audio: { echoCancellation: true, noiseSuppression: noiseSuppressionRef.current, autoGainControl: true },
+    });
     const audioTrack = stream.getAudioTracks()[0];
-    if (audioTrack) audioTrack.enabled = audioEnabled;
+    // PTT 中は参加直後から無音（Vキーを押すまで話せない）。
+    const initialAudio = pttEnabledRef.current ? false : audioEnabled;
+    if (audioTrack) audioTrack.enabled = initialAudio;
     localStreamRef.current = stream;
     setLocalStream(stream);
     setVideoEnabled(video);
@@ -87,7 +108,7 @@ export function useVoiceChannel() {
       userId,
       name,
       video,
-      audio: audioEnabled,
+      audio: initialAudio,
       displayName: extras?.displayName,
       avatarUrl: extras?.avatarUrl,
     });
@@ -135,13 +156,31 @@ export function useVoiceChannel() {
       pcsRef.current.delete(socketId);
       setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
     };
+    // B-39: 参加を拒否された（満員・タイムアウト）。取得済みのマイク／カメラを止め、
+    // 参加前の状態に戻す。leave() は voice:leave を送るので使わない
+    // （サーバー側は一度も部屋に入れていないため）。
+    const onJoinDenied = ({ channelId: cid, reason }: any) => {
+      if (cid !== channelId) return;
+      localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+      setLocalStream(null);
+      cleanup();
+      const text = reason === "full"
+        ? "このボイスチャンネルは満員です"
+        : reason === "timeout"
+          ? "タイムアウト中はボイスチャンネルに参加できません"
+          : "ボイスチャンネルに参加できませんでした";
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text } }));
+    };
 
     voiceStateHandlerRef.current = onVoiceState;
     peerJoinedHandlerRef.current = onPeerJoined;
     signalHandlerRef.current = onSignal;
     peerLeftHandlerRef.current = onPeerLeft;
+    joinDeniedHandlerRef.current = onJoinDenied;
     s.on("voice:state", onVoiceState);
     s.on("voice:peer-joined", onPeerJoined);
+    s.on("voice:join-denied", onJoinDenied);
     s.on("voice:signal", onSignal);
     s.on("voice:peer-left", onPeerLeft);
     s.on("voice:audio-changed", onAudioChanged);
@@ -155,6 +194,7 @@ export function useVoiceChannel() {
     if (peerJoinedHandlerRef.current) s.off("voice:peer-joined", peerJoinedHandlerRef.current);
     if (signalHandlerRef.current) s.off("voice:signal", signalHandlerRef.current);
     if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
+    if (joinDeniedHandlerRef.current) s.off("voice:join-denied", joinDeniedHandlerRef.current);
     s.off("voice:audio-changed");
     s.off("voice:audio-level");
     // localStream (state) ではなく localStreamRef を参照する。state はクロージャ経由で
@@ -204,6 +244,8 @@ export function useVoiceChannel() {
   }, [videoEnabled]);
 
   const toggleAudio = useCallback(() => {
+    // PTT 中はボタン操作を無視し、Vキーだけがマイクを制御する。
+    if (pttEnabledRef.current) return;
     const stream = localStreamRef.current;
     const nextAudioEnabled = !audioEnabled;
     const track = stream?.getAudioTracks()[0];
@@ -328,5 +370,84 @@ export function useVoiceChannel() {
     }
   }, [joined]);
 
-  return { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare };
+  // ノイズ抑制の切替。通話中は音声トラックだけ取り直して差し替える
+  // （replaceTrack。映像や接続はそのまま）。
+  const toggleNoiseSuppression = useCallback(async () => {
+    const next = !noiseSuppressionRef.current;
+    noiseSuppressionRef.current = next;
+    setNoiseSuppressionState(next);
+    try { localStorage.setItem("xcord.voice.noiseSuppression", next ? "1" : "0"); } catch {}
+    const stream = localStreamRef.current;
+    const oldTrack = stream?.getAudioTracks()[0];
+    if (!stream || !oldTrack) return;
+    try {
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: next, autoGainControl: true },
+      });
+      const newTrack = newStream.getAudioTracks()[0];
+      if (!newTrack) return;
+      newTrack.enabled = oldTrack.enabled;
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
+        await sender?.replaceTrack(newTrack);
+      }
+      oldTrack.stop();
+      stream.removeTrack(oldTrack);
+      stream.addTrack(newTrack);
+    } catch {
+      // 取得に失敗した場合は元のトラックのまま（設定だけ次回参加時に反映）。
+    }
+  }, []);
+
+  // プッシュトゥトークの切替。オンにするとキーが押されるまで無音になる。
+  const setPttEnabled = useCallback((next: boolean) => {
+    setPttEnabledState(next);
+    pttEnabledRef.current = next;
+    try { localStorage.setItem("xcord.voice.ptt", next ? "1" : "0"); } catch {}
+    const track = localStreamRef.current?.getAudioTracks()[0];
+    if (!track) {
+      setPttActive(false);
+      return;
+    }
+    if (next) {
+      track.enabled = false;
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
+    } else {
+      track.enabled = audioEnabled;
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: audioEnabled });
+    }
+    setPttActive(false);
+  }, [audioEnabled]);
+
+  // PTT: V キーを押している間だけマイクをオンにする（入力欄では発火しない）。
+  useEffect(() => {
+    if (!joined || !pttEnabled) return;
+    const isTypingTarget = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null;
+      return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+    };
+    const down = (e: KeyboardEvent) => {
+      if (e.code !== "KeyV" || e.repeat || isTypingTarget(e.target)) return;
+      const track = localStreamRef.current?.getAudioTracks()[0];
+      if (track) track.enabled = true;
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: true });
+      setPttActive(true);
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code !== "KeyV") return;
+      const track = localStreamRef.current?.getAudioTracks()[0];
+      if (track) track.enabled = false;
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
+      setPttActive(false);
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      setPttActive(false);
+    };
+  }, [joined, pttEnabled]);
+
+  return { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive };
 }

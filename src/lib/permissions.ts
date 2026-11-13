@@ -45,6 +45,71 @@ export function topColorRole<T extends { name: string; color: string | null; pos
   return colored.reduce((top, r) => (r.position > top.position ? r : top), colored[0]);
 }
 
+// チャンネル単位で上書きできる権限（B-52）。閲覧は従来どおり
+// isPrivate＋許可リストで制御し、ここでは扱わない。
+export const CHANNEL_OVERRIDABLE_PERMISSIONS = [
+  { id: "SEND_MESSAGES", label: "メッセージの送信" },
+  { id: "MANAGE_MESSAGES", label: "メッセージの管理（削除・ピン留め）" },
+] as const;
+
+export type ChannelOverridePermission = (typeof CHANNEL_OVERRIDABLE_PERMISSIONS)[number]["id"];
+
+const CHANNEL_OVERRIDE_IDS: Set<string> = new Set(CHANNEL_OVERRIDABLE_PERMISSIONS.map((p) => p.id));
+
+export function isChannelOverridablePermission(id: string): id is ChannelOverridePermission {
+  return CHANNEL_OVERRIDE_IDS.has(id);
+}
+
+type ChannelOverrideRow = { roleId?: string; serverMemberId?: string; allow?: string[]; deny?: string[] };
+
+// メンバーの当該チャンネルでの権限上書きを「拒否＞許可＞未設定」で判定する。
+// 個人の上書きとロールの上書きは同格で、拒否が1つでもあれば拒否。
+export function channelOverrideValue(
+  channel: { allowedRoles?: ChannelOverrideRow[]; allowedMembers?: ChannelOverrideRow[] },
+  perm: ChannelOverridePermission,
+  opts: { roles?: { id: string }[]; serverMemberId?: string | null }
+): "allow" | "deny" | null {
+  const roleIds = new Set((opts.roles || []).map((r) => r.id));
+  let allow = false;
+  for (const row of channel.allowedRoles || []) {
+    if (!roleIds.has(row.roleId || "")) continue;
+    if ((row.deny || []).includes(perm)) return "deny";
+    if ((row.allow || []).includes(perm)) allow = true;
+  }
+  for (const row of channel.allowedMembers || []) {
+    if (!opts.serverMemberId || row.serverMemberId !== opts.serverMemberId) continue;
+    if ((row.deny || []).includes(perm)) return "deny";
+    if ((row.allow || []).includes(perm)) allow = true;
+  }
+  return allow ? "allow" : null;
+}
+
+// このチャンネルでメッセージを送信できるか。オーナーは常に可。
+// 上書きが無ければ既定で可（送信はサーバー権限ではなく既定許可）。
+export function canSendInChannel(
+  channel: { allowedRoles?: ChannelOverrideRow[]; allowedMembers?: ChannelOverrideRow[] },
+  opts: { isOwner: boolean; roles?: { id: string }[]; serverMemberId?: string | null }
+): boolean {
+  if (opts.isOwner) return true;
+  const value = channelOverrideValue(channel, "SEND_MESSAGES", opts);
+  if (value === "deny") return false;
+  return true;
+}
+
+// このチャンネルで他人のメッセージを管理できるか。オーナーと
+// MANAGE_CHANNELS 持ちは常に可。上書きが無ければサーバー権限にフォールバック。
+export function canManageMessagesInChannel(
+  channel: { allowedRoles?: ChannelOverrideRow[]; allowedMembers?: ChannelOverrideRow[] },
+  opts: { isOwner: boolean; roles?: { id: string; permissions: string[] }[]; serverMemberId?: string | null }
+): boolean {
+  if (opts.isOwner) return true;
+  if (hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: opts.roles })) return true;
+  const value = channelOverrideValue(channel, "MANAGE_MESSAGES", opts);
+  if (value === "deny") return false;
+  if (value === "allow") return true;
+  return hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: opts.roles });
+}
+
 // 非公開チャンネルを閲覧できるかどうかの判定。
 // - オーナー、または MANAGE_CHANNELS 権限を持つメンバーは常に閲覧・管理可能(設定のため)
 // - それ以外は「許可されたロールのいずれか」または「個別に許可されたメンバー」に該当する場合のみ閲覧可

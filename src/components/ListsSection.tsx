@@ -2,13 +2,13 @@
 import { useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { ListPlus, Trash2 } from "lucide-react";
+import { ListPlus, Trash2, Globe, Lock } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 // P2-3: 自分のプロフィールに出すリスト管理 (所有者のみ)。
 // 作成・一覧・削除だけをここに置き、タイムラインとメンバー編集は /lists/[id] で行う。
-export default function ListsSection() {
+export default function ListsSection({ hideForm = false }: { hideForm?: boolean } = {}) {
   const { data: lists, mutate } = useSWR("/api/lists", fetcher);
   const [name, setName] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -46,11 +46,13 @@ export default function ListsSection() {
     <section className="border-t border-app mt-5 pt-4">
       <div className="flex items-center justify-between px-1 mb-2">
         <h2 className="font-bold flex items-center gap-2"><ListPlus size={18} /> リスト</h2>
-        <button onClick={() => setShowForm((v) => !v)} className="text-sm text-[var(--accent)] hover:underline">
-          {showForm ? "閉じる" : "+ 新しいリスト"}
-        </button>
+        {!hideForm && (
+          <button onClick={() => setShowForm((v) => !v)} className="text-sm text-[var(--accent)] hover:underline">
+            {showForm ? "閉じる" : "+ 新しいリスト"}
+          </button>
+        )}
       </div>
-      {showForm && (
+      {showForm && !hideForm && (
         <div className="flex items-center gap-2 mb-3 px-1">
           <input
             className="input flex-1"
@@ -70,7 +72,14 @@ export default function ListsSection() {
         {lists?.map((l: any) => (
           <div key={l.id} className="flex items-center gap-3 px-3 py-2 rounded-2xl hover:bg-tertiary">
             <Link href={`/lists/${l.id}`} className="flex-1 min-w-0">
-              <div className="font-medium truncate">{l.name}</div>
+              <div className="font-medium truncate flex items-center gap-1.5">
+                {l.name}
+                {l.isPublic ? (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-muted shrink-0" title="公開リスト"><Globe size={11} /> 公開</span>
+                ) : (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-muted shrink-0" title="非公開リスト"><Lock size={11} /> 非公開</span>
+                )}
+              </div>
               <div className="text-xs text-muted truncate">
                 メンバー {l._count?.members ?? 0}人
                 {l.members?.length > 0 && ` · ${l.members.map((m: any) => m.user?.displayName).filter(Boolean).join("、")}`}

@@ -13,16 +13,29 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const list = await prisma.userList.findUnique({
     where: { id },
     include: {
+      owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       members: {
         orderBy: { addedAt: "desc" },
         include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
       },
     },
   });
-  if (!list || list.ownerId !== session.user.id) {
+  // 公開リストは誰でも見られる（所有者とブロック関係にある場合は隠す）。
+  if (!list || (list.ownerId !== session.user.id && !list.isPublic)) {
     return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
-  return NextResponse.json(list);
+  if (list.ownerId !== session.user.id) {
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: list.ownerId, blockedId: session.user.id },
+          { blockerId: session.user.id, blockedId: list.ownerId },
+        ],
+      },
+    });
+    if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+  }
+  return NextResponse.json({ ...list, isMine: list.ownerId === session.user.id });
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -41,6 +54,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       data: {
         ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
         ...(parsed.data.description !== undefined ? { description: parsed.data.description } : {}),
+        ...(parsed.data.isPublic !== undefined ? { isPublic: parsed.data.isPublic } : {}),
+        ...(parsed.data.bannerUrl !== undefined ? { bannerUrl: parsed.data.bannerUrl } : {}),
       },
     });
     return NextResponse.json(updated);

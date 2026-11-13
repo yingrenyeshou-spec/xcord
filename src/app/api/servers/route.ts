@@ -66,6 +66,8 @@ export async function POST(req: Request) {
       inviteCode,
       ownerId: session.user.id,
       members: { create: { userId: session.user.id, role: "owner", position } },
+      // B-50: サーバー作成時に @everyone ロールを作る（全員の基本ロール）。
+      roles: { create: { name: "@everyone", position: 0, isEveryone: true } },
       channels: {
         create: [
           { name: "テキストチャット", type: "text" },

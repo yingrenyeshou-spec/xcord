@@ -6,12 +6,15 @@ import { useVoiceCall } from "@/contexts/VoiceCallContext";
 
 // Discordのように、別のページに移動してもボイスチャット接続中であることが分かるフローティングバー
 export default function VoiceStatusBar() {
-  const { joined, channelId, channelName, serverId, audioEnabled, videoEnabled, toggleAudio, toggleVideo, leave } = useVoiceCall();
+  const { joined, channelId, channelName, serverId, audioEnabled, videoEnabled, toggleAudio, toggleVideo, leave, pttEnabled, pttActive } = useVoiceCall();
   const pathname = usePathname();
 
-  if (!joined || !channelId || !serverId) return null;
+  if (!joined || !channelId) return null;
+  // B-41: グループ通話（group:<id>）も表示する。サーバー通話は従来通り。
+  const isGroup = channelId.startsWith("group:");
+  if (!isGroup && !serverId) return null;
 
-  const channelHref = `/servers/${serverId}/channels/${channelId}`;
+  const channelHref = isGroup ? `/groups/${channelId.slice(6)}` : `/servers/${serverId}/channels/${channelId}`;
   if (pathname === channelHref) return null; // 該当チャンネル表示中はチャンネル画面側のコントロールと重複するため非表示
 
   return (
@@ -22,8 +25,8 @@ export default function VoiceStatusBar() {
           <div className="text-[10px] text-muted leading-none">ボイス接続中</div>
           <div className="text-sm font-medium truncate max-w-[120px]">{channelName}</div>
         </div>
-        <button onClick={toggleAudio} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${audioEnabled ? "bg-tertiary" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
-          {audioEnabled ? <Mic size={14} /> : <MicOff size={14} />}
+        <button onClick={toggleAudio} disabled={pttEnabled} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-60 ${pttEnabled ? (pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (audioEnabled ? "bg-tertiary" : "bg-red-500 text-white")}`} title={pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (audioEnabled ? "ミュート" : "ミュート解除")}>
+          {pttEnabled ? (pttActive ? <Mic size={14} /> : <MicOff size={14} />) : (audioEnabled ? <Mic size={14} /> : <MicOff size={14} />)}
         </button>
         <button onClick={toggleVideo} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${videoEnabled ? "accent-bg text-white" : "bg-tertiary text-muted"}`} title={videoEnabled ? "カメラをオフ" : "カメラをオン"}>
           {videoEnabled ? <Video size={14} /> : <VideoOff size={14} />}

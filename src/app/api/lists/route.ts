@@ -38,7 +38,13 @@ export async function POST(req: Request) {
   }
   try {
     const list = await prisma.userList.create({
-      data: { ownerId: session.user.id, name: parsed.data.name, description: parsed.data.description ?? null },
+      data: {
+        ownerId: session.user.id,
+        name: parsed.data.name,
+        description: parsed.data.description ?? null,
+        isPublic: parsed.data.isPublic ?? false,
+        bannerUrl: parsed.data.bannerUrl ?? null,
+      },
     });
     return NextResponse.json(list, { status: 201 });
   } catch (err) {

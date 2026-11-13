@@ -3,7 +3,8 @@ import { useParams } from "next/navigation";
 import useSWR from "swr";
 import { useCallback, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ListPlus, UserPlus, X } from "lucide-react";
+import { ArrowLeft, ListPlus, UserPlus, X, Globe, Lock, ImagePlus, Pin } from "lucide-react";
+import { compressImage } from "@/lib/upload";
 import PostCard from "@/components/PostCard";
 import Avatar from "@/components/Avatar";
 
@@ -16,6 +17,22 @@ export default function ListTimelinePage() {
   const id = params?.id as string;
   const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}` : null, fetcher);
   const { data: posts, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
+  // ホーム固定 (C-11)。固定中かどうかは /api/me/lists/pinned で見る。
+  const { data: pinnedLists, mutate: mutatePinned } = useSWR("/api/me/lists/pinned", fetcher);
+  const isPinned = (pinnedLists || []).some((l: any) => l.id === id);
+  const togglePin = useCallback(async () => {
+    const res = await fetch(`/api/lists/${id}/pin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned: !isPinned }),
+    });
+    if (res.ok) {
+      await mutatePinned();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || "固定に失敗しました");
+    }
+  }, [id, isPinned, mutatePinned]);
   const [username, setUsername] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +66,39 @@ export default function ListTimelinePage() {
     }
   }, [id, mutateList, mutatePosts]);
 
+  const togglePublic = useCallback(async () => {
+    if (!list) return;
+    const res = await fetch(`/api/lists/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isPublic: !list.isPublic }),
+    });
+    if (res.ok) await mutateList();
+  }, [id, list, mutateList]);
+
+  const pickBanner = useCallback(async (file: File) => {
+    try {
+      const url = await compressImage(file, 1600, 0.9, "posts");
+      const res = await fetch(`/api/lists/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bannerUrl: url }),
+      });
+      if (res.ok) await mutateList();
+    } catch {
+      setError("バナー画像のアップロードに失敗しました");
+    }
+  }, [id, mutateList]);
+
+  const removeBanner = useCallback(async () => {
+    const res = await fetch(`/api/lists/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bannerUrl: null }),
+    });
+    if (res.ok) await mutateList();
+  }, [id, mutateList]);
+
   if (list?.error) {
     return (
       <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full">
@@ -66,33 +116,81 @@ export default function ListTimelinePage() {
           <ListPlus size={20} className="text-muted shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="font-bold truncate">{list?.name ?? "リスト"}</div>
-            <div className="text-xs text-muted truncate">{list?.description || `メンバー ${list?.members?.length ?? 0}人 · 所有者のみ閲覧可能`}</div>
+            <div className="text-xs text-muted truncate">
+              {list?.description || `メンバー ${list?.members?.length ?? 0}人`}
+              {list && (list.isPublic ? " · 公開リスト" : " · 非公開リスト")}
+              {list?.owner && !list.isMine && ` · 作成者 @${list.owner.username}`}
+            </div>
           </div>
+          <button
+            onClick={togglePin}
+            className="text-muted hover:text-primary p-1.5 shrink-0"
+            title={isPinned ? "ホームの固定を外す" : "ホームに固定する"}
+            aria-label={isPinned ? "ホームの固定を外す" : "ホームに固定する"}
+          >
+            <Pin size={18} className={isPinned ? "text-[var(--accent)] fill-[var(--accent)]" : ""} />
+          </button>
         </header>
+
+        {list?.bannerUrl && (
+          <div className="relative h-32 md:h-40 overflow-hidden border-b border-app">
+            <img src={list.bannerUrl} className="w-full h-full object-cover" alt="" />
+          </div>
+        )}
+        {list?.isMine && (
+          <section className="border-b border-app px-4 py-3 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={togglePublic}
+              className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-full bg-tertiary hover:bg-tertiary/70"
+              title={list.isPublic ? "非公開にする" : "公開する"}
+            >
+              {list.isPublic ? <Globe size={14} /> : <Lock size={14} />}
+              {list.isPublic ? "公開リスト" : "非公開リスト"}
+            </button>
+            <label className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-full bg-tertiary hover:bg-tertiary/70 cursor-pointer">
+              <ImagePlus size={14} /> バナー画像
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickBanner(f); e.target.value = ""; }}
+              />
+            </label>
+            {list.bannerUrl && (
+              <button type="button" onClick={removeBanner} className="text-sm text-muted hover:text-red-400">バナーを外す</button>
+            )}
+            <span className="text-xs text-muted">公開にすると、誰でもこのリストのタイムラインとメンバーを見られます。</span>
+          </section>
+        )}
 
         {list && (
           <section className="border-b border-app px-4 py-3">
-            <div className="flex items-center gap-2 mb-2">
-              <input
-                className="input flex-1"
-                placeholder="@ユーザー名でメンバーを追加"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") addMember(); }}
-              />
-              <button onClick={addMember} disabled={busy || !username.trim()} className="btn inline-flex items-center gap-1 disabled:opacity-50">
-                <UserPlus size={16} /> 追加
-              </button>
-            </div>
+            {list.isMine && (
+              <div className="flex items-center gap-2 mb-2">
+                <input
+                  className="input flex-1"
+                  placeholder="@ユーザー名でメンバーを追加"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") addMember(); }}
+                />
+                <button onClick={addMember} disabled={busy || !username.trim()} className="btn inline-flex items-center gap-1 disabled:opacity-50">
+                  <UserPlus size={16} /> 追加
+                </button>
+              </div>
+            )}
             {error && <div className="text-sm text-red-400 mb-2">{error}</div>}
             <div className="flex flex-wrap gap-2">
               {list.members?.map((m: any) => (
                 <span key={m.userId} className="inline-flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-full bg-tertiary text-sm">
                   <Avatar src={m.user?.avatarUrl} name={m.user?.displayName} size={20} />
                   <Link href={`/profile/${m.user?.username}`} className="hover:underline">@{m.user?.username}</Link>
-                  <button onClick={() => removeMember(m.userId)} className="text-muted hover:text-red-400" title="リストから外す" aria-label="リストから外す">
-                    <X size={14} />
-                  </button>
+                  {list.isMine && (
+                    <button onClick={() => removeMember(m.userId)} className="text-muted hover:text-red-400" title="リストから外す" aria-label="リストから外す">
+                      <X size={14} />
+                    </button>
+                  )}
                 </span>
               ))}
               {list.members?.length === 0 && <div className="text-sm text-muted">まだメンバーがいません。上の入力欄から追加してください。</div>}

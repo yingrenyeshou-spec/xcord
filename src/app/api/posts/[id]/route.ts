@@ -272,6 +272,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       ? (body.attachmentMeta || []).filter((m: any) => images.includes(m.url))
       : (post as any).attachmentMeta ?? null;
 
+  // B-46: 編集履歴。内容が変わった場合だけ、編集前の本文・画像を残す。
+  const contentChanged = content !== post.content || JSON.stringify(images) !== JSON.stringify(post.images);
+  if (contentChanged) {
+    await prisma.postEdit.create({
+      data: { postId: params.id, content: post.content, images: post.images, editorId: session.user.id },
+    }).catch(() => {});
+  }
+
   const updated = await prisma.post.update({
     where: { id: params.id },
     data: {

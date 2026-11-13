@@ -5,7 +5,8 @@ import { useVoiceChannel, VoicePeer } from "@/hooks/useVoiceChannel";
 interface VoiceCallTarget {
   channelId: string;
   channelName: string;
-  serverId: string;
+  // グループ通話では null（仮想ルーム group:<id>）。
+  serverId: string | null;
 }
 
 interface VoiceCallContextValue {
@@ -16,6 +17,11 @@ interface VoiceCallContextValue {
   audioEnabled: boolean;
   screenSharing: boolean;
   deafened: boolean;
+  noiseSuppression: boolean;
+  toggleNoiseSuppression: () => void;
+  pttEnabled: boolean;
+  setPttEnabled: (next: boolean) => void;
+  pttActive: boolean;
   channelId: string | null;
   channelName: string | null;
   serverId: string | null;
@@ -100,6 +106,11 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         toggleAudio: voice.toggleAudio,
         toggleScreenShare: voice.toggleScreenShare,
         toggleDeafen,
+        noiseSuppression: voice.noiseSuppression,
+        toggleNoiseSuppression: voice.toggleNoiseSuppression,
+        pttEnabled: voice.pttEnabled,
+        setPttEnabled: voice.setPttEnabled,
+        pttActive: voice.pttActive,
       }}
     >
       {children}
