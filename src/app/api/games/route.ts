@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { gameCreateSchema } from "@/lib/validation";
 import { pushChannelMessage } from "@/lib/realtimeNotify";
 import {
+  cancelEmptyLobby,
   createGameSystemMessage,
   ensureChannelMember,
   loadGame,
@@ -67,10 +68,18 @@ export async function POST(req: Request) {
   const access = await ensureChannelMember(channelId, userId);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
   // 進行中のゲームが既にあるチャンネルでは新規作成しない (ロビーの分散を防ぐ)。
-  const existing = await prisma.game.findFirst({
+  // ただし 0 人のロビーはゾンビなので、その場で畳んで新規作成を続ける。
+  let existing = await prisma.game.findFirst({
     where: { channelId, status: { in: ["lobby", "prompt", "drawing", "guessing", "reveal"] } },
     select: { id: true, status: true },
   });
+  if (existing?.status === "lobby") {
+    const full = await loadGame(existing.id);
+    if (full) {
+      const healed = await cancelEmptyLobby(full);
+      if (healed.status === "cancelled") existing = null;
+    }
+  }
   if (existing) {
     return NextResponse.json({ error: "このチャンネルでは既にゲームが進行中です", gameId: existing.id }, { status: 409 });
   }

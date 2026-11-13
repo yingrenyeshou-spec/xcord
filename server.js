@@ -1032,6 +1032,10 @@ app.prepare().then(() => {
         if (game.status !== "lobby") return reply({ ok: false, error: "already-started" });
         const order = gameOrderOf(game).filter((p) => !p.leftAt);
         if (order.length < 2) return reply({ ok: false, error: "need-players" });
+        // ロビーのメンバーに「開始中…」を見せる (ホストの開始ボタンと同じ
+        // タイミング)。game:state が届くか失敗して state が送られるまで表示する。
+        io.to(`game:${gameId}`).emit("game:starting", { gameId });
+        if (game.channelId) io.to(`channel:${game.channelId}`).emit("game:starting", { gameId });
         // チェーンは開始時の人数分。position = 開始時のプレイヤー順序。
         // createMany と status 更新は1トランザクションにまとめる（途中で止まると
         // チェーンだけ残った開始不能なゲームになる）。再試行で unique に当たらない
@@ -1052,6 +1056,10 @@ app.prepare().then(() => {
         reply({ ok: true, gameId });
       } catch (e) {
         process.stderr.write(`[error] game:start failed: ${e instanceof Error ? e.message : String(e)}\n`);
+        // 開始中の表示を今の状態で消す (失敗してもロビーに戻る。成功して
+        // いた場合は prompt の state が届く)。
+        const f = await loadGameFull(gameId).catch(() => null);
+        if (f) emitGameState(f);
         reply({ ok: false, error: "failed" });
       }
     });

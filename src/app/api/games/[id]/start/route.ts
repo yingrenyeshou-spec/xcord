@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { gameOrder, loadGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+import { gameOrder, loadGame, pushGameStarting, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
 
 // ゲームの開始 (REST 版)。開始はソケット (game:start) 専用だったが、
 // ソケットが切れている・遅いときに開始が永久にできなくなるため、
@@ -21,6 +21,8 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   if (game.status !== "lobby") return NextResponse.json({ error: "already-started" }, { status: 409 });
   const order = gameOrder(game).filter((p: any) => !p.leftAt);
   if (order.length < 2) return NextResponse.json({ error: "need-players" }, { status: 409 });
+  // ロビーのメンバーに「開始中…」を見せる (ホストの開始ボタンと同じタイミング)。
+  pushGameStarting(game);
   try {
     const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
     await prisma.$transaction([
@@ -32,6 +34,8 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
     ]);
   } catch (e) {
     console.error("[error] game start (REST) failed", e);
+    // 開始中の表示を今の状態で消す (失敗してもロビーに戻る)。
+    pushGameState(game);
     return NextResponse.json({ error: "failed" }, { status: 500 });
   }
   const fresh = await loadGame(game.id);

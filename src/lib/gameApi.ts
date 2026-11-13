@@ -149,6 +149,31 @@ export function pushGameState(game: LoadedGame) {
   }
 }
 
+/** 開始中であることを game / channel 両ルームへ知らせる。ホストが開始ボタンを
+ * 押した瞬間に送り、ロビーにいるメンバー全員に「開始中…」を見せる。 */
+export function pushGameStarting(game: LoadedGame) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to(`game:${game.id}`).emit("game:starting", { gameId: game.id });
+    if (game.channelId) io.to(`channel:${game.channelId}`).emit("game:starting", { gameId: game.id });
+  } catch (err) {
+    console.error("[pushGameStarting] failed", err);
+  }
+}
+
+/** 0 人のロビーはゾンビ (誰もいないのに生きて見える) なので、その場で
+ * cancelled にして返す。読み取り時の自己修復。ロビー以外は触らない。 */
+export async function cancelEmptyLobby(game: LoadedGame): Promise<LoadedGame> {
+  if (game.status !== "lobby") return game;
+  const active = (game.players ?? []).filter((p: any) => !p.leftAt);
+  if (active.length > 0) return game;
+  await prisma.game.update({ where: { id: game.id }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+  const fresh = await loadGame(game.id);
+  if (fresh) pushGameState(fresh);
+  return fresh ?? game;
+}
+
 /** REST 経由の離脱後にゲームを進める (D-7)。server.js が global._maybeAdvanceGame を
  * 公開している（game:leave と同じ maybeAdvanceGame）。未公開なら何もしない。
  * 進行した場合は server.js 側が state / 課題 / タイマーを更新する。 */

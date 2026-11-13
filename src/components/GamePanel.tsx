@@ -76,6 +76,9 @@ export default function GamePanel({
   const [existingGameId, setExistingGameId] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [starting, setStarting] = useState(false);
+  // 他のメンバーが開始ボタンを押したときの「開始中…」表示用。
+  // game:starting を受け取ったら立ち、game:state / 終了か 35 秒で消える。
+  const [remoteStarting, setRemoteStarting] = useState(false);
   // ソケットの接続状態 (切れている間は参加・提出の応答も遅くなるため表示する)。
   const [connected, setConnected] = useState(() => {
     try { return getSocket().connected; } catch { return false; }
@@ -106,6 +109,7 @@ export default function GamePanel({
     setExistingGameId(null);
     setError(null);
     setNotice(null);
+    setRemoteStarting(false);
   }, [initialGameId]);
 
   const fetchState = useCallback(async (id: string, quiet = false) => {
@@ -160,11 +164,16 @@ export default function GamePanel({
     const socket = getSocket();
     const onState = (state: any) => {
       if (!state || state.id !== gameId) return;
+      setRemoteStarting(false);
       const prev = gameRef.current;
       setGame((cur: any) => (cur ? { ...cur, ...state, chains: cur.chains, myAssignment: cur.myAssignment } : state));
       if (!prev || prev.status !== state.status || prev.currentStep !== state.currentStep) {
         fetchState(gameId);
       }
+    };
+    // ホストが開始ボタンを押した合図。自分以外のメンバーにも「開始中…」を見せる。
+    const onStarting = (payload: any) => {
+      if (payload?.gameId === gameId) setRemoteStarting(true);
     };
     const onAssigned = (payload: any) => {
       if (payload?.gameId === gameId && payload?.assignment) setAssignment(payload.assignment);
@@ -177,6 +186,7 @@ export default function GamePanel({
     };
     const onEnded = (payload: any) => {
       if (payload?.gameId !== gameId) return;
+      setRemoteStarting(false);
       setRevealOpen(false);
       fetchState(gameId);
     };
@@ -193,6 +203,7 @@ export default function GamePanel({
       fetchState(gameId);
     };
     socket.on("game:state", onState);
+    socket.on("game:starting", onStarting);
     socket.on("game:step-assigned", onAssigned);
     socket.on("game:reveal", onReveal);
     socket.on("game:ended", onEnded);
@@ -202,6 +213,7 @@ export default function GamePanel({
     fetchState(gameId);
     return () => {
       socket.off("game:state", onState);
+      socket.off("game:starting", onStarting);
       socket.off("game:step-assigned", onAssigned);
       socket.off("game:reveal", onReveal);
       socket.off("game:ended", onEnded);
@@ -209,6 +221,14 @@ export default function GamePanel({
       socket.off("connect", onReconnect);
     };
   }, [gameId, fetchState]);
+
+  // 「開始中…」が残り続けないよう、35 秒で自動的に消す (state が届けば
+  // それより先に消える)。開始が 30 秒でタイムアウトする設計に合わせる。
+  useEffect(() => {
+    if (!remoteStarting) return;
+    const t = setTimeout(() => setRemoteStarting(false), 35000);
+    return () => clearTimeout(t);
+  }, [remoteStarting]);
 
   const emitWithAck = (event: string, payload: any, timeoutMs = 8000): Promise<any> =>
     new Promise((resolve) => {
@@ -655,9 +675,9 @@ export default function GamePanel({
                     {joining ? "参加中…" : "参加する"}
                   </button>
                 )}
-                {amActivePlayer && isHost && (
-                  <button onClick={startGame} disabled={activePlayers.length < 2 || starting} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary disabled:opacity-60 ${activePlayers.length >= 2 && !starting ? "game-glow" : ""}`}>
-                    <Play size={20} /> {starting ? "開始中…" : "ゲームスタート"}
+                {amActivePlayer && (
+                  <button onClick={isHost ? startGame : undefined} disabled={!isHost || activePlayers.length < 2 || starting || remoteStarting} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary disabled:opacity-60 ${isHost && activePlayers.length >= 2 && !starting && !remoteStarting ? "game-glow" : ""}`}>
+                    <Play size={20} /> {starting || remoteStarting ? "開始中…" : "ゲームスタート"}
                   </button>
                 )}
                 {amActivePlayer && (
@@ -666,7 +686,7 @@ export default function GamePanel({
                   </button>
                 )}
               </div>
-              {amActivePlayer && isHost && activePlayers.length < 2 && (
+              {amActivePlayer && activePlayers.length < 2 && (
                 <p className="text-center text-xs text-gray-400">あと {2 - activePlayers.length} 人集まるとスタートできます。</p>
               )}
             </div>
