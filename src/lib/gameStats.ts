@@ -1,0 +1,359 @@
+// ミニゲーム共通の戦績・経験値・実績・デイリーチャレンジ。
+// すべて localStorage のみ (サーバー通信・DB マイグレーションなし)。
+// localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
+// すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
+
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory";
+export type GameResult = "win" | "lose" | "draw";
+
+export type GameRecord = {
+  played: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  streak: number; // 現在の連勝
+  bestStreak: number;
+};
+
+export type GameStats = {
+  v: 1;
+  xp: number;
+  games: Record<GameKey, GameRecord>;
+  /** 小さいほど良い記録 (タイム・手数) は lowerIsBetter、大きいほど良い記録 (スコア) はそのまま保存。 */
+  records: Record<string, number>;
+  achievements: Record<string, number>; // id -> 解除時刻 (epoch ms)
+  daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
+};
+
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory"];
+
+export const GAME_LABELS: Record<GameKey, string> = {
+  tictactoe: "三目並べ",
+  connectfour: "四目並べ",
+  reversi: "リバーシ",
+  game2048: "2048",
+  minesweeper: "マインスイーパー",
+  memory: "神経衰弱",
+};
+
+const STORAGE_KEY = "xcord.gamestats.v1";
+const EVENT_NAME = "xcord:gamestats";
+
+function emptyRecord(): GameRecord {
+  return { played: 0, wins: 0, losses: 0, draws: 0, streak: 0, bestStreak: 0 };
+}
+
+/** 端末のローカル日付 (YYYY-MM-DD)。 */
+export function todayKey(d: Date = new Date()): string {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function yesterdayKey(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return todayKey(d);
+}
+
+export function defaultStats(): GameStats {
+  const games = {} as Record<GameKey, GameRecord>;
+  for (const k of GAME_KEYS) games[k] = emptyRecord();
+  return {
+    v: 1,
+    xp: 0,
+    games,
+    records: {},
+    achievements: {},
+    daily: { date: todayKey(), done: false, streak: 0, lastDoneDate: null },
+  };
+}
+
+let memoryFallback: GameStats | null = null;
+
+function sanitizeNumber(n: unknown): number {
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+/** 壊れた保存データでも落ちないよう、1 項目ずつ検証して復元する。 */
+function normalize(raw: unknown): GameStats {
+  const base = defaultStats();
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw as Partial<GameStats>;
+  base.xp = sanitizeNumber(r.xp);
+  if (r.games && typeof r.games === "object") {
+    for (const k of GAME_KEYS) {
+      const g = (r.games as Record<string, Partial<GameRecord>>)[k];
+      if (g && typeof g === "object") {
+        base.games[k] = {
+          played: sanitizeNumber(g.played),
+          wins: sanitizeNumber(g.wins),
+          losses: sanitizeNumber(g.losses),
+          draws: sanitizeNumber(g.draws),
+          streak: sanitizeNumber(g.streak),
+          bestStreak: sanitizeNumber(g.bestStreak),
+        };
+      }
+    }
+  }
+  if (r.records && typeof r.records === "object") {
+    for (const [k, v] of Object.entries(r.records)) {
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) base.records[k] = v;
+    }
+  }
+  if (r.achievements && typeof r.achievements === "object") {
+    for (const [k, v] of Object.entries(r.achievements)) {
+      if (typeof v === "number" && Number.isFinite(v)) base.achievements[k] = v;
+    }
+  }
+  if (r.daily && typeof r.daily === "object") {
+    const d = r.daily as Partial<GameStats["daily"]>;
+    base.daily = {
+      date: typeof d.date === "string" ? d.date : todayKey(),
+      done: !!d.done,
+      streak: sanitizeNumber(d.streak),
+      lastDoneDate: typeof d.lastDoneDate === "string" ? d.lastDoneDate : null,
+    };
+  }
+  // 日付が変わっていたらデイリーをリセット (連続日数は維持するか、途切れていれば 0)
+  const today = todayKey();
+  if (base.daily.date !== today) {
+    const keep = base.daily.lastDoneDate === yesterdayKey();
+    base.daily = { date: today, done: false, streak: keep ? base.daily.streak : 0, lastDoneDate: base.daily.lastDoneDate };
+  }
+  return base;
+}
+
+export function loadStats(): GameStats {
+  if (typeof window === "undefined") return defaultStats();
+  try {
+    const text = window.localStorage.getItem(STORAGE_KEY);
+    if (!text) return memoryFallback ?? defaultStats();
+    return normalize(JSON.parse(text));
+  } catch {
+    return memoryFallback ?? defaultStats();
+  }
+}
+
+function saveStats(stats: GameStats) {
+  memoryFallback = stats;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stats));
+  } catch {
+    /* 保存できなくても遊べる */
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(EVENT_NAME));
+  } catch {
+    /* noop */
+  }
+}
+
+export function resetStats() {
+  saveStats(defaultStats());
+}
+
+// ---- レベル ----
+
+/** 必要経験値: レベル L に到達するのに 50 * (L-1)^2 XP。 */
+export function levelFromXp(xp: number): { level: number; current: number; next: number; progress: number } {
+  const level = Math.floor(Math.sqrt(Math.max(0, xp) / 50)) + 1;
+  const base = 50 * (level - 1) ** 2;
+  const next = 50 * level ** 2;
+  return { level, current: xp - base, next: next - base, progress: Math.min(1, (xp - base) / (next - base)) };
+}
+
+export function rankTitle(level: number): string {
+  if (level >= 20) return "伝説";
+  if (level >= 15) return "マスター";
+  if (level >= 10) return "エキスパート";
+  if (level >= 6) return "ベテラン";
+  if (level >= 3) return "プレイヤー";
+  return "ルーキー";
+}
+
+// ---- 実績 ----
+
+export type Achievement = {
+  id: string;
+  title: string;
+  desc: string;
+  icon: string;
+  check: (s: GameStats) => boolean;
+};
+
+const totalWins = (s: GameStats) => GAME_KEYS.reduce((a, k) => a + s.games[k].wins, 0);
+const totalPlayed = (s: GameStats) => GAME_KEYS.reduce((a, k) => a + s.games[k].played, 0);
+
+export const ACHIEVEMENTS: Achievement[] = [
+  { id: "first_play", title: "はじめの一歩", desc: "ゲームを 1 回遊ぶ", icon: "🎮", check: (s) => totalPlayed(s) >= 1 },
+  { id: "first_win", title: "初勝利", desc: "ゲームで初めて勝つ", icon: "🏆", check: (s) => totalWins(s) >= 1 },
+  { id: "play_25", title: "やみつき", desc: "合計 25 回遊ぶ", icon: "🔥", check: (s) => totalPlayed(s) >= 25 },
+  { id: "play_100", title: "ゲーマー", desc: "合計 100 回遊ぶ", icon: "👾", check: (s) => totalPlayed(s) >= 100 },
+  { id: "win_25", title: "常勝", desc: "合計 25 勝する", icon: "⚔️", check: (s) => totalWins(s) >= 25 },
+  { id: "streak_3", title: "3 連勝", desc: "どれかのゲームで 3 連勝", icon: "✨", check: (s) => GAME_KEYS.some((k) => s.games[k].bestStreak >= 3) },
+  { id: "streak_7", title: "7 連勝", desc: "どれかのゲームで 7 連勝", icon: "🌟", check: (s) => GAME_KEYS.some((k) => s.games[k].bestStreak >= 7) },
+  { id: "all_games", title: "コンプリート", desc: "6 種類すべてのゲームを遊ぶ", icon: "🎯", check: (s) => GAME_KEYS.every((k) => s.games[k].played >= 1) },
+  { id: "g2048_512", title: "高得点", desc: "2048 でスコア 5000 以上", icon: "🔢", check: (s) => (s.records["game2048:score"] ?? 0) >= 5000 },
+  { id: "g2048_20k", title: "数字の達人", desc: "2048 でスコア 20000 以上", icon: "🧮", check: (s) => (s.records["game2048:score"] ?? 0) >= 20000 },
+  { id: "mine_hard", title: "地雷処理班", desc: "マインスイーパーの難しいをクリア", icon: "💣", check: (s) => (s.records["minesweeper:hard"] ?? 0) > 0 },
+  { id: "memory_fast", title: "記憶の鬼", desc: "神経衰弱 (ふつう) を 40 秒以内でクリア", icon: "🧠", check: (s) => (s.records["memory:normal:time"] ?? Infinity) <= 40 && "memory:normal:time" in s.records },
+  { id: "hard_cpu", title: "CPU 撃破", desc: "四目並べ・リバーシの「つよい」CPU に勝つ", icon: "🤖", check: (s) => (s.records["cpu_hard_wins"] ?? 0) >= 1 },
+  { id: "daily_3", title: "習慣化", desc: "デイリーチャレンジを 3 日連続でクリア", icon: "📅", check: (s) => s.daily.streak >= 3 },
+  { id: "level_5", title: "レベル 5", desc: "プレイヤーレベル 5 に到達", icon: "⭐", check: (s) => levelFromXp(s.xp).level >= 5 },
+  { id: "level_10", title: "レベル 10", desc: "プレイヤーレベル 10 に到達", icon: "👑", check: (s) => levelFromXp(s.xp).level >= 10 },
+];
+
+// ---- デイリーチャレンジ ----
+
+/** 日付から決まる「今日のゲーム」。端末が違っても同じ日なら同じゲームになる。 */
+export function dailyGame(date: string = todayKey()): GameKey {
+  let h = 0;
+  for (let i = 0; i < date.length; i++) h = (h * 31 + date.charCodeAt(i)) >>> 0;
+  return GAME_KEYS[h % GAME_KEYS.length];
+}
+
+const XP_BY_RESULT: Record<GameResult, number> = { win: 30, draw: 10, lose: 5 };
+const DAILY_BONUS_XP = 50;
+
+export type RecordOutcome = {
+  xpGained: number;
+  levelUp: number | null;
+  newAchievements: Achievement[];
+  dailyCompleted: boolean;
+  /** options.record が更新された場合 true */
+  newRecord: boolean;
+};
+
+export type RecordOptions = {
+  /** 記録名と値。例: { key: "minesweeper:easy", value: 83, lowerIsBetter: true } */
+  record?: { key: string; value: number; lowerIsBetter?: boolean };
+  /** 追加で更新したい記録 (例: タイムと手数の両方)。 */
+  extraRecords?: { key: string; value: number; lowerIsBetter?: boolean }[];
+  /** CPU の「つよい」に勝った場合 true (実績用)。 */
+  cpuHard?: boolean;
+};
+
+/** 1 ゲームの結果を記録する。XP 加算・実績解除・デイリー達成までまとめて行う。 */
+export function recordGameResult(game: GameKey, result: GameResult, options: RecordOptions = {}): RecordOutcome {
+  const stats = loadStats();
+  const beforeLevel = levelFromXp(stats.xp).level;
+  const g = stats.games[game];
+  g.played += 1;
+  if (result === "win") {
+    g.wins += 1;
+    g.streak += 1;
+    g.bestStreak = Math.max(g.bestStreak, g.streak);
+  } else if (result === "lose") {
+    g.losses += 1;
+    g.streak = 0;
+  } else {
+    g.draws += 1;
+  }
+
+  let xpGained = XP_BY_RESULT[result];
+  let newRecord = false;
+  const recordList = [...(options.record ? [options.record] : []), ...(options.extraRecords ?? [])];
+  for (const rec of recordList) {
+    if (!Number.isFinite(rec.value) || rec.value < 0) continue;
+    const prev = stats.records[rec.key];
+    const better = prev === undefined || (rec.lowerIsBetter ? rec.value < prev : rec.value > prev);
+    if (better) {
+      stats.records[rec.key] = rec.value;
+      if (prev !== undefined) newRecord = true; // 初回は「新記録」演出にしない
+    }
+  }
+  if (options.cpuHard && result === "win") {
+    stats.records["cpu_hard_wins"] = (stats.records["cpu_hard_wins"] ?? 0) + 1;
+  }
+
+  // デイリー: 今日のゲームで勝利 (または 2048 / 神経衰弱 / マインのクリア) したら達成
+  let dailyCompleted = false;
+  const today = todayKey();
+  if (stats.daily.date !== today) stats.daily = { date: today, done: false, streak: stats.daily.streak, lastDoneDate: stats.daily.lastDoneDate };
+  if (!stats.daily.done && game === dailyGame(today) && result === "win") {
+    stats.daily.done = true;
+    stats.daily.streak = stats.daily.lastDoneDate === yesterdayKey() ? stats.daily.streak + 1 : 1;
+    stats.daily.lastDoneDate = today;
+    xpGained += DAILY_BONUS_XP;
+    dailyCompleted = true;
+  }
+
+  stats.xp += xpGained;
+
+  const newAchievements: Achievement[] = [];
+  for (const a of ACHIEVEMENTS) {
+    if (stats.achievements[a.id]) continue;
+    let ok = false;
+    try {
+      ok = a.check(stats);
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      stats.achievements[a.id] = Date.now();
+      newAchievements.push(a);
+    }
+  }
+  const afterLevel = levelFromXp(stats.xp).level;
+  saveStats(stats);
+  return {
+    xpGained,
+    levelUp: afterLevel > beforeLevel ? afterLevel : null,
+    newAchievements,
+    dailyCompleted,
+    newRecord,
+  };
+}
+
+/** 2048 のようにスコアを競うゲームの最高記録だけを更新する (勝敗は付けない)。 */
+export function updateScoreRecord(key: string, value: number) {
+  const stats = loadStats();
+  if (value > (stats.records[key] ?? 0)) {
+    stats.records[key] = value;
+    for (const a of ACHIEVEMENTS) {
+      if (!stats.achievements[a.id] && a.check(stats)) stats.achievements[a.id] = Date.now();
+    }
+    saveStats(stats);
+  }
+}
+
+// ---- React 用: 変更購読 ----
+
+export function subscribeGameStats(cb: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(EVENT_NAME, cb);
+  window.addEventListener("storage", cb); // 別タブでの更新も反映
+  return () => {
+    window.removeEventListener(EVENT_NAME, cb);
+    window.removeEventListener("storage", cb);
+  };
+}
+
+// ---- 結果の通知 (トースト用) ----
+// 各ゲームは reportGameResult を呼ぶだけ。ハブ側が購読して「+30 XP」「実績解除」を表示する。
+
+const RESULT_EVENT = "xcord:gameresult";
+
+export function reportGameResult(game: GameKey, result: GameResult, options: RecordOptions = {}): RecordOutcome {
+  const outcome = recordGameResult(game, result, options);
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent<RecordOutcome & { game: GameKey; result: GameResult }>(RESULT_EVENT, { detail: { ...outcome, game, result } }));
+    } catch {
+      /* noop */
+    }
+  }
+  return outcome;
+}
+
+export function subscribeGameResult(cb: (o: RecordOutcome & { game: GameKey; result: GameResult }) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = (e: Event) => {
+    const detail = (e as CustomEvent<RecordOutcome & { game: GameKey; result: GameResult }>).detail;
+    if (detail) cb(detail);
+  };
+  window.addEventListener(RESULT_EVENT, handler);
+  return () => window.removeEventListener(RESULT_EVENT, handler);
+}

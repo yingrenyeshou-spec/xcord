@@ -1,91 +1,384 @@
 "use client";
-// ゲームハブ（/games）。ひとりでも、同じ画面でふたりでも遊べるミニゲーム集。
-// 各ゲームは src/components/games/ のローカル対戦コンポーネントで、
-// サーバー通信・ソケットは使わない。オンライン対戦は今後の拡張。
-import { useState } from "react";
-import { ArrowLeft, CircleDot, Gamepad2, Hash, LayoutGrid, Play, RefreshCw, User, Users, type LucideIcon } from "lucide-react";
-import TicTacToe from "./TicTacToe";
-import ConnectFour from "./ConnectFour";
-import Reversi from "./Reversi";
-import Game2048 from "./Game2048";
+// ゲームハブ (/games)。ミニゲーム集 + 戦績・実績 + デイリーチャレンジ + ゲームまとめ。
+// - 各ゲームは next/dynamic で遊ぶときだけ読み込む (初期表示を軽く保つ)
+// - 戦績・XP・実績は localStorage のみ (src/lib/gameStats.ts)。サーバー通信なし
+// - 開いているタブ/ゲームは URL のハッシュ (#minesweeper, #ranking, #matome) に反映する
+import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import {
+  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Flame, Gamepad2, Hash, LayoutGrid, Newspaper,
+  Play, RefreshCw, Trophy, User, Users, type LucideIcon,
+} from "lucide-react";
+import {
+  ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetStats,
+  subscribeGameResult, subscribeGameStats, type GameKey, type GameStats,
+} from "@/lib/gameStats";
 
-type GameId = "tictactoe" | "connectfour" | "reversi" | "game2048";
+const GameLoading = () => <div className="py-16 text-center text-sm text-muted animate-pulse">読み込み中…</div>;
 
-const GAMES: { id: GameId; title: string; desc: string; players: string; icon: LucideIcon }[] = [
-  { id: "tictactoe", title: "三目並べ", desc: "3×3のマスに ○× を並べる、定番の対戦ゲーム", players: "CPU対戦・2人対戦", icon: Hash },
-  { id: "connectfour", title: "四目並べ", desc: "コマを落として4つ並べる、頭脳戦の対戦ゲーム", players: "CPU対戦・2人対戦", icon: CircleDot },
-  { id: "reversi", title: "リバーシ", desc: "石をひっくり返して陣地を奪う、奥深い対戦ゲーム", players: "CPU対戦・2人対戦", icon: RefreshCw },
-  { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", icon: LayoutGrid },
+const TicTacToe = dynamic(() => import("./TicTacToe"), { ssr: false, loading: GameLoading });
+const ConnectFour = dynamic(() => import("./ConnectFour"), { ssr: false, loading: GameLoading });
+const Reversi = dynamic(() => import("./Reversi"), { ssr: false, loading: GameLoading });
+const Game2048 = dynamic(() => import("./Game2048"), { ssr: false, loading: GameLoading });
+const Minesweeper = dynamic(() => import("./Minesweeper"), { ssr: false, loading: GameLoading });
+const Memory = dynamic(() => import("./Memory"), { ssr: false, loading: GameLoading });
+const GameMatome = dynamic(() => import("./GameMatome"), { ssr: false, loading: GameLoading });
+
+type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean };
+
+const GAMES: GameInfo[] = [
+  { id: "tictactoe", title: "三目並べ", desc: "3×3のマスに ○× を並べる、定番の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Hash },
+  { id: "connectfour", title: "四目並べ", desc: "コマを落として4つ並べる、頭脳戦の対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: CircleDot },
+  { id: "reversi", title: "リバーシ", desc: "石をひっくり返して陣地を奪う、奥深い対戦ゲーム", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: RefreshCw },
+  { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", solo: true, icon: LayoutGrid, light: true },
+  { id: "minesweeper", title: "マインスイーパー", desc: "地雷を避けて全部のマスを開く、定番の推理パズル", players: "ひとり用・3難易度", solo: true, icon: Bomb },
+  { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを最短で見つける、記憶力ゲーム", players: "ひとり用・3難易度", solo: true, icon: Brain },
 ];
 
+type Tab = "play" | "ranking" | "matome";
+
+function parseHash(): { tab: Tab; game: GameKey | null } {
+  if (typeof window === "undefined") return { tab: "play", game: null };
+  const h = window.location.hash.replace(/^#/, "");
+  if (h === "ranking" || h === "matome") return { tab: h, game: null };
+  if ((GAME_KEYS as string[]).includes(h)) return { tab: "play", game: h as GameKey };
+  return { tab: "play", game: null };
+}
+
+function setHash(value: string) {
+  if (typeof window === "undefined") return;
+  try {
+    const url = `${window.location.pathname}${window.location.search}${value ? `#${value}` : ""}`;
+    window.history.replaceState(null, "", url);
+  } catch {
+    /* noop */
+  }
+}
+
+type Toast = { id: number; text: string; tone: "xp" | "achievement" | "level" | "daily" };
+
+const DIFF_LABEL: Record<"easy" | "normal" | "hard", string> = { easy: "かんたん", normal: "ふつう", hard: "むずかしい" };
+
 export default function GamesHub() {
-  const [activeId, setActiveId] = useState<GameId | null>(null);
+  const [tab, setTab] = useState<Tab>("play");
+  const [activeId, setActiveId] = useState<GameKey | null>(null);
+  const [stats, setStats] = useState<GameStats | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const toastId = useRef(0);
+  const toastTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  // 初回: ハッシュから状態を復元、戦績を読み込む (SSR との不一致を避けるためマウント後に実行)
+  useEffect(() => {
+    const { tab: t, game } = parseHash();
+    setTab(t);
+    setActiveId(game);
+    setStats(loadStats());
+    const onHash = () => {
+      const p = parseHash();
+      setTab(p.tab);
+      setActiveId(p.game);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  useEffect(() => subscribeGameStats(() => setStats(loadStats())), []);
+
+  const pushToast = useCallback((text: string, tone: Toast["tone"]) => {
+    const id = ++toastId.current;
+    setToasts((t) => [...t.slice(-3), { id, text, tone }]);
+    const timer = setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
+    toastTimers.current.push(timer);
+  }, []);
+
+  useEffect(() => {
+    const timers = toastTimers.current;
+    return () => timers.forEach(clearTimeout);
+  }, []);
+
+  useEffect(
+    () =>
+      subscribeGameResult((o) => {
+        pushToast(`+${o.xpGained} XP`, "xp");
+        if (o.newRecord) pushToast("🏅 自己ベスト更新！", "achievement");
+        if (o.dailyCompleted) pushToast("📅 デイリーチャレンジ達成！ボーナス +50 XP", "daily");
+        if (o.levelUp) pushToast(`⬆️ レベル ${o.levelUp} になりました！`, "level");
+        for (const a of o.newAchievements) pushToast(`${a.icon} 実績解除: ${a.title}`, "achievement");
+      }),
+    [pushToast],
+  );
+
+  const openGame = (id: GameKey) => {
+    setTab("play");
+    setActiveId(id);
+    setHash(id);
+  };
+  const closeGame = () => {
+    setActiveId(null);
+    setHash("");
+  };
+  const switchTab = (t: Tab) => {
+    setTab(t);
+    setActiveId(null);
+    setHash(t === "play" ? "" : t);
+  };
+
   const active = GAMES.find((g) => g.id === activeId);
+  const daily = dailyGame();
+  const lv = stats ? levelFromXp(stats.xp) : null;
+
+  const toastLayer = (
+    <div className="fixed left-1/2 -translate-x-1/2 bottom-20 sm:bottom-6 z-50 flex flex-col items-center gap-2 pointer-events-none" aria-live="polite">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className={`px-4 py-2 rounded-full text-sm font-bold shadow-lg text-white ${
+            t.tone === "xp" ? "bg-violet-600/95" : t.tone === "level" ? "bg-pink-600/95" : t.tone === "daily" ? "bg-emerald-600/95" : "bg-amber-600/95"
+          }`}
+        >
+          {t.text}
+        </div>
+      ))}
+    </div>
+  );
 
   // ゲームを開いているときは一覧の代わりにゲーム本体を表示する。
   if (active) {
     return (
       <div className="space-y-4">
-        <button
-          type="button"
-          onClick={() => setActiveId(null)}
-          className="btn-ghost border border-app text-sm inline-flex items-center gap-1.5"
-        >
+        <button type="button" onClick={closeGame} className="btn-ghost border border-app text-sm inline-flex items-center gap-1.5">
           <ArrowLeft size={16} /> 一覧に戻る
         </button>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <active.icon size={22} className="accent" />
           <h2 className="font-bold text-lg">{active.title}</h2>
           <span className="text-xs text-muted inline-flex items-center gap-1">
-            {active.players.includes("ひとり") ? <User size={13} /> : <Users size={13} />}
+            {active.solo ? <User size={13} /> : <Users size={13} />}
             {active.players}
           </span>
+          {daily === active.id && stats && !stats.daily.done && (
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400">今日のお題 +50XP</span>
+          )}
         </div>
-        <div className="game-card">
+        {/* 2048 は明るい配色、他のゲームは暗い配色で作られているため、背景を出し分ける */}
+        <div className={active.light ? "game-card p-4" : "game-shell rounded-3xl p-3 sm:p-4"}>
           {activeId === "tictactoe" && <TicTacToe />}
           {activeId === "connectfour" && <ConnectFour />}
           {activeId === "reversi" && <Reversi />}
           {activeId === "game2048" && <Game2048 />}
+          {activeId === "minesweeper" && <Minesweeper />}
+          {activeId === "memory" && <Memory />}
         </div>
+        {toastLayer}
       </div>
     );
   }
 
+  const tabs: { id: Tab; label: string; icon: LucideIcon }[] = [
+    { id: "play", label: "遊ぶ", icon: Gamepad2 },
+    { id: "ranking", label: "戦績・実績", icon: Trophy },
+    { id: "matome", label: "まとめ", icon: Newspaper },
+  ];
+
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted">
-        ひとりでも、同じ画面でふたりでも遊べます。オンライン対戦はこれから追加予定です。
-      </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {GAMES.map((g) => (
+      <div className="grid grid-cols-3 gap-2" role="tablist">
+        {tabs.map((t) => (
           <button
-            key={g.id}
+            key={t.id}
             type="button"
-            onClick={() => setActiveId(g.id)}
-            className="card text-left space-y-3 hover:border-accent transition-colors press-scale"
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => switchTab(t.id)}
+            className={`py-2 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-1.5 border border-app transition-colors ${
+              tab === t.id ? "bg-accent/15 border-accent" : "hover:border-accent"
+            }`}
           >
-            <div className="flex items-center gap-3">
-              <span className="w-12 h-12 rounded-2xl bg-accent/15 flex items-center justify-center shrink-0">
-                <g.icon size={26} className="accent" />
-              </span>
-              <span className="min-w-0">
-                <span className="block font-bold text-base">{g.title}</span>
-                <span className="block text-xs text-muted inline-flex items-center gap-1">
-                  {g.players.includes("ひとり") ? <User size={12} /> : <Users size={12} />}
-                  {g.players}
-                </span>
-              </span>
-            </div>
-            <span className="block text-sm text-muted">{g.desc}</span>
-            <span className="game-btn-primary w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5">
-              <Play size={16} /> 遊ぶ
-            </span>
+            <t.icon size={15} /> {t.label}
           </button>
         ))}
       </div>
-      <p className="text-xs text-muted inline-flex items-center gap-1.5">
-        <Gamepad2 size={14} /> 伝言ゲームはサーバー内のチャンネルから遊べます。
-      </p>
+
+      {tab === "play" && (
+        <>
+          {/* プレイヤーカード */}
+          {stats && lv && (
+            <div className="card space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold">
+                  Lv.{lv.level} <span className="text-sm font-medium text-muted">{rankTitle(lv.level)}</span>
+                </div>
+                <div className="text-xs text-muted tabular-nums">
+                  {lv.current} / {lv.next} XP
+                </div>
+              </div>
+              <div className="h-2 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
+                <div className="h-full rounded-full game-btn-primary" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
+              </div>
+            </div>
+          )}
+
+          {/* デイリーチャレンジ */}
+          <button
+            type="button"
+            onClick={() => openGame(daily)}
+            className="card w-full text-left flex items-center gap-3 hover:border-accent transition-colors press-scale"
+          >
+            <span className="w-11 h-11 rounded-2xl bg-emerald-500/15 flex items-center justify-center shrink-0">
+              <CalendarCheck size={22} className="text-emerald-400" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-bold text-sm">今日のデイリーチャレンジ: {GAME_LABELS[daily]}</span>
+              <span className="block text-xs text-muted">
+                {stats?.daily.done ? "達成済み！また明日挑戦しよう" : "勝つ (クリアする) とボーナス +50 XP"}
+                {stats && stats.daily.streak > 0 && (
+                  <span className="ml-2 inline-flex items-center gap-0.5 text-orange-400">
+                    <Flame size={12} /> {stats.daily.streak}日連続
+                  </span>
+                )}
+              </span>
+            </span>
+            <Play size={18} className="text-muted shrink-0" />
+          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {GAMES.map((g) => {
+              const rec = stats?.games[g.id];
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => openGame(g.id)}
+                  className="card text-left space-y-3 hover:border-accent transition-colors press-scale"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="w-12 h-12 rounded-2xl bg-accent/15 flex items-center justify-center shrink-0">
+                      <g.icon size={26} className="accent" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block font-bold text-base">{g.title}</span>
+                      <span className="block text-xs text-muted inline-flex items-center gap-1">
+                        {g.solo ? <User size={12} /> : <Users size={12} />}
+                        {g.players}
+                      </span>
+                    </span>
+                  </div>
+                  <span className="block text-sm text-muted">{g.desc}</span>
+                  {rec && rec.played > 0 && (
+                    <span className="block text-xs text-muted tabular-nums">
+                      {rec.played}戦 {rec.wins}勝{rec.bestStreak >= 2 ? ` ・ 最高${rec.bestStreak}連勝` : ""}
+                    </span>
+                  )}
+                  <span className="game-btn-primary w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5">
+                    <Play size={16} /> 遊ぶ
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-xs text-muted inline-flex items-center gap-1.5">
+            <Gamepad2 size={14} /> 伝言ゲームはサーバー内のチャンネルから遊べます。戦績は CPU 対戦とひとり用ゲームのみ記録されます。
+          </p>
+        </>
+      )}
+
+      {tab === "ranking" && stats && lv && (
+        <div className="space-y-4">
+          <div className="card space-y-1">
+            <div className="text-lg font-bold">
+              Lv.{lv.level} {rankTitle(lv.level)}
+            </div>
+            <div className="text-xs text-muted tabular-nums">
+              合計 {stats.xp} XP ・ 次のレベルまで {lv.next - lv.current} XP
+            </div>
+          </div>
+
+          <div className="card space-y-2">
+            <h3 className="font-bold text-sm">ゲーム別の戦績</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm tabular-nums">
+                <thead>
+                  <tr className="text-xs text-muted text-left">
+                    <th className="py-1 pr-2 font-medium">ゲーム</th>
+                    <th className="py-1 px-2 font-medium">プレイ</th>
+                    <th className="py-1 px-2 font-medium">勝</th>
+                    <th className="py-1 px-2 font-medium">負</th>
+                    <th className="py-1 px-2 font-medium">分</th>
+                    <th className="py-1 pl-2 font-medium">最高連勝</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {GAME_KEYS.map((k) => {
+                    const r = stats.games[k];
+                    return (
+                      <tr key={k} className="border-t border-app">
+                        <td className="py-1.5 pr-2 font-medium whitespace-nowrap">{GAME_LABELS[k]}</td>
+                        <td className="py-1.5 px-2">{r.played}</td>
+                        <td className="py-1.5 px-2">{r.wins}</td>
+                        <td className="py-1.5 px-2">{r.losses}</td>
+                        <td className="py-1.5 px-2">{r.draws}</td>
+                        <td className="py-1.5 pl-2">{r.bestStreak}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="text-xs text-muted space-y-0.5 pt-1">
+              {stats.records["game2048:score"] !== undefined && <div>2048 最高スコア: {stats.records["game2048:score"]}</div>}
+              {(["easy", "normal", "hard"] as const).map((d) =>
+                stats.records[`minesweeper:${d}`] !== undefined ? (
+                  <div key={`ms-${d}`}>マインスイーパー({DIFF_LABEL[d]}) ベスト: {stats.records[`minesweeper:${d}`]}秒</div>
+                ) : null,
+              )}
+              {(["easy", "normal", "hard"] as const).map((d) =>
+                stats.records[`memory:${d}:time`] !== undefined ? (
+                  <div key={`mem-${d}`}>
+                    神経衰弱({DIFF_LABEL[d]}) ベスト: {stats.records[`memory:${d}:time`]}秒
+                    {stats.records[`memory:${d}:moves`] !== undefined ? ` / ${stats.records[`memory:${d}:moves`]}手` : ""}
+                  </div>
+                ) : null,
+              )}
+            </div>
+          </div>
+
+          <div className="card space-y-2">
+            <h3 className="font-bold text-sm">
+              実績 {Object.keys(stats.achievements).length} / {ACHIEVEMENTS.length}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {ACHIEVEMENTS.map((a) => {
+                const unlocked = !!stats.achievements[a.id];
+                return (
+                  <div key={a.id} className={`flex items-center gap-3 rounded-xl border border-app p-2.5 ${unlocked ? "" : "opacity-50"}`}>
+                    <span className="text-2xl w-8 text-center shrink-0" aria-hidden>
+                      {unlocked ? a.icon : "🔒"}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold">{a.title}</span>
+                      <span className="block text-xs text-muted">{a.desc}</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (window.confirm("戦績・XP・実績をすべてリセットします。よろしいですか？")) resetStats();
+            }}
+            className="text-xs text-muted hover:text-red-400 underline"
+          >
+            戦績をリセットする
+          </button>
+        </div>
+      )}
+
+      {tab === "matome" && <GameMatome />}
+
+      {toastLayer}
     </div>
   );
 }

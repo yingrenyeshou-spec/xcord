@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { pickTicTacToeMove, type CpuLevel } from "@/lib/gameAi";
+import { reportGameResult } from "@/lib/gameStats";
+import CpuLevelPicker from "./CpuLevelPicker";
 
 type Mark = "○" | "×";
 type Cell = Mark | null;
@@ -31,25 +34,9 @@ function getWinner(board: Cell[]): { winner: Mark | "draw" | null; line: number[
   return { winner: null, line: [] };
 }
 
-/** CPU の手。勝てる手があれば取り、次に相手の即勝ちをブロックし、
- * それ以外はランダムな空きマス。 */
-function pickCpuMove(board: Cell[], cpu: Mark, human: Mark): number {
-  const empty = board.map((c, i) => (c === null ? i : -1)).filter((i) => i >= 0);
-  for (const i of empty) {
-    const next = [...board];
-    next[i] = cpu;
-    if (getWinner(next).winner === cpu) return i;
-  }
-  for (const i of empty) {
-    const next = [...board];
-    next[i] = human;
-    if (getWinner(next).winner === human) return i;
-  }
-  return empty[Math.floor(Math.random() * empty.length)];
-}
-
 export default function TicTacToe() {
   const [mode, setMode] = useState<Mode>("cpu");
+  const [level, setLevel] = useState<CpuLevel>("normal");
   const [board, setBoard] = useState<Cell[]>(EMPTY_BOARD);
   const [turn, setTurn] = useState<Mark>("○");
   const [scores, setScores] = useState({ first: 0, second: 0, draws: 0 });
@@ -62,7 +49,7 @@ export default function TicTacToe() {
   useEffect(() => {
     if (mode !== "cpu" || over || turn !== "×") return;
     const t = setTimeout(() => {
-      const i = pickCpuMove(board, "×", "○");
+      const i = pickTicTacToeMove(board, "×", "○", level);
       if (i < 0) return;
       const next = [...board];
       next[i] = "×";
@@ -72,12 +59,13 @@ export default function TicTacToe() {
         setScores((s) =>
           r.winner === "draw" ? { ...s, draws: s.draws + 1 } : { ...s, second: s.second + 1 },
         );
+        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "lose");
       } else {
         setTurn("○");
       }
     }, 450);
     return () => clearTimeout(t);
-  }, [mode, over, turn, board]);
+  }, [mode, over, turn, board, level]);
 
   const place = (i: number) => {
     if (board[i] || over) return;
@@ -94,12 +82,22 @@ export default function TicTacToe() {
             ? { ...s, first: s.first + 1 }
             : { ...s, second: s.second + 1 },
       );
+      // CPU 対戦のときだけ戦績に記録する (2人対戦は XP 稼ぎに使えないよう記録しない)
+      if (mode === "cpu") {
+        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "win", { cpuHard: level === "hard" });
+      }
     } else {
       setTurn(turn === "○" ? "×" : "○");
     }
   };
 
   const restart = () => {
+    setBoard(EMPTY_BOARD);
+    setTurn("○");
+  };
+
+  const changeLevel = (l: CpuLevel) => {
+    setLevel(l);
     setBoard(EMPTY_BOARD);
     setTurn("○");
   };
@@ -159,6 +157,11 @@ export default function TicTacToe() {
           2人で遊ぶ
         </button>
       </div>
+
+      {mode === "cpu" && <CpuLevelPicker level={level} onChange={changeLevel} />}
+      {mode === "cpu" && level === "hard" && (
+        <p className="mt-1 text-center text-[11px] text-white/50">「つよい」は完全読み。引き分けが最善です</p>
+      )}
 
       {/* 状態表示 */}
       <p

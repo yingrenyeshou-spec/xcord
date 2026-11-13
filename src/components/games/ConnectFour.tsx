@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { pickConnectFourColumn, type CpuLevel } from "@/lib/gameAi";
+import { reportGameResult } from "@/lib/gameStats";
+import CpuLevelPicker from "./CpuLevelPicker";
 
 // 四目並べ (Connect Four) — 7列 x 6行。ローカル専用 (サーバー通信なし)。
 // CPU対戦 (デフォルト) / 2人対戦 (同じ画面で交互) を切り替えられる。
@@ -55,25 +58,6 @@ function findWin(board: Cell[]): number[] | null {
   return null;
 }
 
-/** その列に落としたときに勝つかどうか (シミュレーション用)。 */
-function wouldWin(board: Cell[], col: number, player: Cell): boolean {
-  const r = lowestEmptyRow(board, col);
-  if (r < 0) return false;
-  const next = board.slice();
-  next[idx(r, col)] = player;
-  return findWin(next) !== null;
-}
-
-/** CPU の手: 勝てる手 > 相手の勝ちを防ぐ手 > ランダム。 */
-function pickCpuColumn(board: Cell[]): number {
-  const open: number[] = [];
-  for (let c = 0; c < COLS; c++) if (lowestEmptyRow(board, c) >= 0) open.push(c);
-  if (open.length === 0) return -1;
-  for (const c of open) if (wouldWin(board, c, P2)) return c;
-  for (const c of open) if (wouldWin(board, c, P1)) return c;
-  return open[Math.floor(Math.random() * open.length)];
-}
-
 function discClass(v: Cell, highlighted: boolean): string {
   const base = "w-full aspect-square rounded-full transition-transform";
   const ring = highlighted ? " ring-4 ring-white/90 scale-110 z-10" : "";
@@ -84,6 +68,7 @@ function discClass(v: Cell, highlighted: boolean): string {
 
 export default function ConnectFour() {
   const [mode, setMode] = useState<Mode>("cpu");
+  const [level, setLevel] = useState<CpuLevel>("normal");
   const [board, setBoard] = useState<Cell[]>(emptyBoard);
   const [turn, setTurn] = useState<Cell>(P1);
   const [hoverCol, setHoverCol] = useState<number | null>(null);
@@ -112,17 +97,20 @@ export default function ConnectFour() {
   useEffect(() => {
     if (!gameOver || scoredRef.current) return;
     scoredRef.current = true;
+    if (mode === "cpu") {
+      reportGameResult("connectfour", winner === P1 ? "win" : winner === P2 ? "lose" : "draw", { cpuHard: level === "hard" });
+    }
     setScore((s) =>
       winner === P1 ? { ...s, p1: s.p1 + 1 } : winner === P2 ? { ...s, p2: s.p2 + 1 } : { ...s, draws: s.draws + 1 }
     );
-  }, [gameOver, winner]);
+  }, [gameOver, winner, mode, level]);
 
   // CPU の番: 少し待ってから打つ。
   useEffect(() => {
     if (mode !== "cpu" || turn !== P2 || gameOver) return;
     cpuTimer.current = setTimeout(() => {
       setBoard((cur) => {
-        const col = pickCpuColumn(cur);
+        const col = pickConnectFourColumn(cur, P2, level);
         if (col < 0) return cur;
         const r = lowestEmptyRow(cur, col);
         if (r < 0) return cur;
@@ -135,11 +123,20 @@ export default function ConnectFour() {
     return () => {
       if (cpuTimer.current) clearTimeout(cpuTimer.current);
     };
-  }, [mode, turn, gameOver, board]);
+  }, [mode, turn, gameOver, board, level]);
 
   const restart = () => {
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     scoredRef.current = false;
+    setBoard(emptyBoard());
+    setTurn(P1);
+    setHoverCol(null);
+  };
+
+  const changeLevel = (l: CpuLevel) => {
+    if (cpuTimer.current) clearTimeout(cpuTimer.current);
+    scoredRef.current = false;
+    setLevel(l);
     setBoard(emptyBoard());
     setTurn(P1);
     setHoverCol(null);
@@ -199,6 +196,11 @@ export default function ConnectFour() {
           👥 2人で遊ぶ
         </button>
       </div>
+      {mode === "cpu" && (
+        <div className="mb-3">
+          <CpuLevelPicker level={level} onChange={changeLevel} />
+        </div>
+      )}
 
       {/* スコア */}
       <div className="grid grid-cols-3 gap-2 mb-3 text-center">

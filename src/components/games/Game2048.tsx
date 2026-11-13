@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 
 // 2048 (ソロ)。サーバー通信なし・ローカルのみ。
 // ベストスコアは localStorage (xcord.2048.best) に保存する。
@@ -170,6 +171,9 @@ export default function Game2048() {
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   // 連打でも最新の盤面で判定できるよう、盤面を ref でも持つ
   const gridRef = useRef<Grid>(grid);
+  const scoreRef = useRef(0);
+  const winReported = useRef(false); // 2048 達成の勝利は 1 ゲームに 1 回だけ記録する
+  const overReported = useRef(false);
   useEffect(() => {
     gridRef.current = grid;
   }, [grid]);
@@ -204,14 +208,32 @@ export default function Game2048() {
       if (!moved) return;
       const withTile = spawnTile(next);
       setGrid(withTile);
-      setScore((s) => s + gained);
+      const newScore = scoreRef.current + gained;
+      scoreRef.current = newScore;
+      setScore(newScore);
       if (!keepPlaying && hasWon(withTile)) setWon(true);
-      if (!canMove(withTile)) setOver(true);
+      if (hasWon(withTile) && !winReported.current) {
+        winReported.current = true;
+        reportGameResult("game2048", "win", { record: { key: "game2048:score", value: newScore } });
+      }
+      if (!canMove(withTile)) {
+        setOver(true);
+        if (!overReported.current) {
+          overReported.current = true;
+          if (winReported.current) updateScoreRecord("game2048:score", newScore);
+          else reportGameResult("game2048", "lose", { record: { key: "game2048:score", value: newScore } });
+        }
+      }
     },
     [over, won, keepPlaying]
   );
 
   const newGame = useCallback(() => {
+    // 途中でやめた場合も、これまでのスコアは最高記録に反映しておく
+    if (scoreRef.current > 0) updateScoreRecord("game2048:score", scoreRef.current);
+    scoreRef.current = 0;
+    winReported.current = false;
+    overReported.current = false;
     setGrid(startGrid());
     setScore(0);
     setWon(false);

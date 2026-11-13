@@ -1,0 +1,345 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { loadStats, reportGameResult } from "@/lib/gameStats";
+
+// マインスイーパー (ソロ)。ローカルのみ。
+// - 最初のクリックと周囲 8 マスは必ず安全 (最初のクリックで地雷を配置)
+// - 数字マスをクリックすると、周囲の旗の数が一致していれば残りを一括で開く (チョーディング)
+// - タッチ操作向けに「旗モード」と、長押しで旗を立てる操作に対応
+// - タイムはゲームを始めた最初のクリックから計測。クリア時に難易度別ベストを保存
+
+type Difficulty = "easy" | "normal" | "hard";
+
+const LEVELS: Record<Difficulty, { label: string; rows: number; cols: number; mines: number }> = {
+  easy: { label: "かんたん", rows: 9, cols: 9, mines: 10 },
+  normal: { label: "ふつう", rows: 12, cols: 12, mines: 24 },
+  hard: { label: "むずかしい", rows: 16, cols: 16, mines: 40 },
+};
+
+type Cell = { mine: boolean; adj: number; open: boolean; flag: boolean };
+type Phase = "ready" | "playing" | "won" | "lost";
+
+const NUM_COLORS = ["", "#60a5fa", "#4ade80", "#f87171", "#a78bfa", "#fb923c", "#2dd4bf", "#e5e7eb", "#9ca3af"];
+
+function emptyBoard(rows: number, cols: number): Cell[] {
+  return Array.from({ length: rows * cols }, () => ({ mine: false, adj: 0, open: false, flag: false }));
+}
+
+function neighbors(i: number, rows: number, cols: number): number[] {
+  const r = Math.floor(i / cols);
+  const c = i % cols;
+  const out: number[] = [];
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      if (dr === 0 && dc === 0) continue;
+      const nr = r + dr;
+      const nc = c + dc;
+      if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) out.push(nr * cols + nc);
+    }
+  }
+  return out;
+}
+
+/** 最初に開くマス (safe) とその周囲を避けて地雷を配置し、隣接数を計算する。 */
+function placeMines(rows: number, cols: number, mines: number, safe: number): Cell[] {
+  const board = emptyBoard(rows, cols);
+  const forbidden = new Set<number>([safe, ...neighbors(safe, rows, cols)]);
+  const candidates: number[] = [];
+  for (let i = 0; i < rows * cols; i++) if (!forbidden.has(i)) candidates.push(i);
+  // Fisher-Yates で先頭 mines 個を地雷にする
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  for (const idx of candidates.slice(0, mines)) board[idx].mine = true;
+  for (let i = 0; i < board.length; i++) {
+    if (board[i].mine) continue;
+    board[i].adj = neighbors(i, rows, cols).filter((n) => board[n].mine).length;
+  }
+  return board;
+}
+
+/** 0 のマスから連鎖して開く (キューで処理するので再帰の深さ制限に当たらない)。 */
+function floodOpen(board: Cell[], start: number, rows: number, cols: number): Cell[] {
+  const next = board.map((c) => ({ ...c }));
+  const queue = [start];
+  while (queue.length) {
+    const i = queue.pop()!;
+    const cell = next[i];
+    if (cell.open || cell.flag) continue;
+    cell.open = true;
+    if (cell.adj === 0 && !cell.mine) {
+      for (const n of neighbors(i, rows, cols)) if (!next[n].open && !next[n].flag) queue.push(n);
+    }
+  }
+  return next;
+}
+
+export default function Minesweeper() {
+  const [difficulty, setDifficulty] = useState<Difficulty>("easy");
+  const level = LEVELS[difficulty];
+  const [board, setBoard] = useState<Cell[]>(() => emptyBoard(level.rows, level.cols));
+  const [phase, setPhase] = useState<Phase>("ready");
+  const [flagMode, setFlagMode] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [best, setBest] = useState<number | null>(null);
+  const startedAt = useRef<number | null>(null);
+  const reported = useRef(false);
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressed = useRef(false);
+
+  // 難易度ごとのベストタイムを読み込む
+  useEffect(() => {
+    const v = loadStats().records[`minesweeper:${difficulty}`];
+    setBest(typeof v === "number" ? v : null);
+  }, [difficulty, phase]);
+
+  const reset = useCallback((d: Difficulty) => {
+    const l = LEVELS[d];
+    setBoard(emptyBoard(l.rows, l.cols));
+    setPhase("ready");
+    setSeconds(0);
+    startedAt.current = null;
+    reported.current = false;
+  }, []);
+
+  const changeDifficulty = (d: Difficulty) => {
+    setDifficulty(d);
+    reset(d);
+  };
+
+  // タイマー (プレイ中だけ動かす。アンマウント時に必ず解除)
+  useEffect(() => {
+    if (phase !== "playing") return;
+    const t = setInterval(() => {
+      if (startedAt.current) setSeconds(Math.min(999, Math.floor((Date.now() - startedAt.current) / 1000)));
+    }, 250);
+    return () => clearInterval(t);
+  }, [phase]);
+
+  useEffect(() => {
+    return () => {
+      if (pressTimer.current) clearTimeout(pressTimer.current);
+    };
+  }, []);
+
+  const finish = useCallback(
+    (result: "win" | "lose", finalSeconds: number) => {
+      if (reported.current) return;
+      reported.current = true;
+      if (result === "win") {
+        reportGameResult("minesweeper", "win", {
+          record: { key: `minesweeper:${difficulty}`, value: Math.max(1, finalSeconds), lowerIsBetter: true },
+        });
+      } else {
+        reportGameResult("minesweeper", "lose");
+      }
+    },
+    [difficulty],
+  );
+
+  const checkWin = (b: Cell[]) => b.every((c) => c.mine || c.open);
+
+  const openCell = (i: number) => {
+    if (phase === "won" || phase === "lost") return;
+    let working = board;
+    if (phase === "ready") {
+      working = placeMines(level.rows, level.cols, level.mines, i);
+      startedAt.current = Date.now();
+      setPhase("playing");
+    }
+    const cell = working[i];
+    if (cell.flag || cell.open) {
+      if (cell.open && cell.adj > 0) chord(i, working);
+      return;
+    }
+    if (cell.mine) {
+      // 地雷を全部見せて負け
+      const shown = working.map((c) => (c.mine ? { ...c, open: true } : c));
+      setBoard(shown);
+      setPhase("lost");
+      finish("lose", seconds);
+      return;
+    }
+    const next = floodOpen(working, i, level.rows, level.cols);
+    setBoard(next);
+    if (checkWin(next)) {
+      const final = startedAt.current ? Math.min(999, Math.floor((Date.now() - startedAt.current) / 1000)) : seconds;
+      setSeconds(final);
+      setPhase("won");
+      // 勝ったら地雷に自動で旗を立てる
+      setBoard(next.map((c) => (c.mine ? { ...c, flag: true } : c)));
+      finish("win", final);
+    }
+  };
+
+  /** 開いた数字マスの周囲の旗数が一致していれば、残りの隣接マスを一括で開く。 */
+  const chord = (i: number, working: Cell[]) => {
+    const ns = neighbors(i, level.rows, level.cols);
+    const flags = ns.filter((n) => working[n].flag).length;
+    if (flags !== working[i].adj) return;
+    let next = working;
+    let hitMine = false;
+    for (const n of ns) {
+      if (next[n].flag || next[n].open) continue;
+      if (next[n].mine) {
+        hitMine = true;
+        continue;
+      }
+      next = floodOpen(next, n, level.rows, level.cols);
+    }
+    if (hitMine) {
+      setBoard(next.map((c) => (c.mine ? { ...c, open: true } : c)));
+      setPhase("lost");
+      finish("lose", seconds);
+      return;
+    }
+    setBoard(next);
+    if (checkWin(next)) {
+      const final = startedAt.current ? Math.min(999, Math.floor((Date.now() - startedAt.current) / 1000)) : seconds;
+      setSeconds(final);
+      setPhase("won");
+      setBoard(next.map((c) => (c.mine ? { ...c, flag: true } : c)));
+      finish("win", final);
+    }
+  };
+
+  const toggleFlag = (i: number) => {
+    if (phase === "won" || phase === "lost" || phase === "ready") return;
+    const c = board[i];
+    if (c.open) return;
+    setBoard((b) => b.map((cell, idx) => (idx === i ? { ...cell, flag: !cell.flag } : cell)));
+  };
+
+  const flagsUsed = useMemo(() => board.filter((c) => c.flag).length, [board]);
+
+  const onCellClick = (i: number) => {
+    if (longPressed.current) {
+      longPressed.current = false;
+      return;
+    }
+    if (flagMode && phase !== "ready") toggleFlag(i);
+    else openCell(i);
+  };
+
+  const startPress = (i: number) => {
+    longPressed.current = false;
+    if (pressTimer.current) clearTimeout(pressTimer.current);
+    pressTimer.current = setTimeout(() => {
+      longPressed.current = true;
+      toggleFlag(i);
+      if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+        try {
+          navigator.vibrate(15);
+        } catch {
+          /* noop */
+        }
+      }
+    }, 380);
+  };
+  const endPress = () => {
+    if (pressTimer.current) {
+      clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+  };
+
+  const status =
+    phase === "won" ? "クリア！🎉" : phase === "lost" ? "ドカーン…💥" : phase === "ready" ? "好きなマスをクリックして開始" : "地雷を避けて全部開こう";
+
+  return (
+    <div className="w-full max-w-md mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white select-none">
+      <h2 className="text-center text-2xl font-black tracking-tight">マインスイーパー</h2>
+      <p className="mt-1 text-center text-xs text-white/60">右クリック / 長押し / 旗モードで旗を立てられます</p>
+
+      <div className="mt-4 grid grid-cols-3 gap-2">
+        {(Object.keys(LEVELS) as Difficulty[]).map((d) => (
+          <button
+            key={d}
+            type="button"
+            onClick={() => changeDifficulty(d)}
+            className={`rounded-2xl px-2 py-2 text-xs sm:text-sm font-black ${
+              difficulty === d ? "game-btn-primary" : "bg-white/10 text-white/80 hover:bg-white/20"
+            }`}
+          >
+            {LEVELS[d].label}
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+        <div className="rounded-2xl bg-white/10 px-2 py-2">
+          <div className="text-[10px] text-white/60">残り地雷</div>
+          <div className="text-lg font-black tabular-nums">{level.mines - flagsUsed}</div>
+        </div>
+        <div className="rounded-2xl bg-white/10 px-2 py-2">
+          <div className="text-[10px] text-white/60">タイム</div>
+          <div className="text-lg font-black tabular-nums">{seconds}</div>
+        </div>
+        <div className="rounded-2xl bg-white/10 px-2 py-2">
+          <div className="text-[10px] text-white/60">ベスト</div>
+          <div className="text-lg font-black tabular-nums">{best ?? "-"}</div>
+        </div>
+      </div>
+
+      <p className={`mt-3 text-center text-sm font-black ${phase === "won" ? "text-amber-300" : phase === "lost" ? "text-rose-300" : "text-white/80"}`}>
+        {status}
+      </p>
+
+      <div className="mt-3 overflow-x-auto pb-1">
+        <div
+          className="mx-auto grid gap-[3px] w-max"
+          style={{ gridTemplateColumns: `repeat(${level.cols}, 1.75rem)` }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {board.map((c, i) => {
+            const revealedMine = c.open && c.mine;
+            return (
+              <button
+                key={i}
+                type="button"
+                aria-label={c.open ? (c.mine ? "地雷" : `数字 ${c.adj}`) : c.flag ? "旗" : "未開封"}
+                onClick={() => onCellClick(i)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  toggleFlag(i);
+                }}
+                onPointerDown={(e) => {
+                  // 長押しで旗を立てるのはタッチ/ペンのみ (マウスは右クリックを使う)
+                  if (e.pointerType !== "mouse") startPress(i);
+                }}
+                onPointerUp={endPress}
+                onPointerLeave={endPress}
+                onPointerCancel={endPress}
+                className={`h-7 w-7 rounded-md text-sm font-black leading-none flex items-center justify-center touch-manipulation ${
+                  revealedMine
+                    ? "bg-rose-500/70"
+                    : c.open
+                      ? "bg-white/5"
+                      : "bg-white/20 hover:bg-white/30 active:bg-white/35"
+                }`}
+                style={c.open && !c.mine && c.adj > 0 ? { color: NUM_COLORS[c.adj] } : undefined}
+              >
+                {c.open ? (c.mine ? "💣" : c.adj > 0 ? c.adj : "") : c.flag ? "🚩" : ""}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setFlagMode((v) => !v)}
+          className={`rounded-2xl px-3 py-2.5 text-sm font-black ${flagMode ? "game-btn-primary" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+        >
+          🚩 旗モード {flagMode ? "ON" : "OFF"}
+        </button>
+        <button type="button" onClick={() => reset(difficulty)} className="game-btn-primary rounded-2xl px-3 py-2.5 text-sm font-black">
+          もう一度
+        </button>
+      </div>
+    </div>
+  );
+}

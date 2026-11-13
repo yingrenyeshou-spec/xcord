@@ -4,6 +4,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { pickReversiMove, type CpuLevel } from "@/lib/gameAi";
+import { reportGameResult } from "@/lib/gameStats";
+import CpuLevelPicker from "./CpuLevelPicker";
 
 const BLACK = 1 as const;
 const WHITE = 2 as const;
@@ -98,6 +101,7 @@ function DiscIcon({ player, size = "w-4 h-4" }: { player: Player; size?: string 
 
 export default function Reversi() {
   const [mode, setMode] = useState<Mode>("cpu");
+  const [level, setLevel] = useState<CpuLevel>("normal");
   const [board, setBoard] = useState<Board>(initialBoard);
   const [turn, setTurn] = useState<Player>(BLACK);
   const [over, setOver] = useState(false);
@@ -120,6 +124,9 @@ export default function Reversi() {
     setScores((s) =>
       w === BLACK ? { ...s, black: s.black + 1 } : w === WHITE ? { ...s, white: s.white + 1 } : { ...s, draws: s.draws + 1 },
     );
+    if (mode === "cpu") {
+      reportGameResult("reversi", w === BLACK ? "win" : w === WHITE ? "lose" : "draw", { cpuHard: level === "hard" });
+    }
     setNotice(w === 0 ? `引き分け！（黒 ${black} ・ 白 ${white}）` : `${playerName(w)}の勝ち！（黒 ${black} ・ 白 ${white}）`);
   };
 
@@ -152,15 +159,15 @@ export default function Reversi() {
     const m = validMoves(board, WHITE);
     if (m.size === 0) return; // パスは commitMove 側で処理済みのはず
     setCpuThinking(true);
-    const keys = [...m.keys()];
     const t = setTimeout(
       () => {
-        const pick = keys[Math.floor(Math.random() * keys.length)];
-        const [r, c] = pick.split(",").map(Number);
+        // 探索は重い場合があるので、考えている演出の後に 1 回だけ実行する
+        const pick = pickReversiMove(board, WHITE, level);
         setCpuThinking(false);
-        commitMove(r, c, WHITE);
+        if (!pick) return;
+        commitMove(pick[0], pick[1], WHITE);
       },
-      650 + Math.random() * 600,
+      450 + Math.random() * 350,
     );
     return () => {
       clearTimeout(t);
@@ -168,9 +175,20 @@ export default function Reversi() {
     };
     // commitMove は毎レンダー作り直されるため依存配列から外す
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [board, turn, mode, over]);
+  }, [board, turn, mode, over, level]);
 
   const restart = () => {
+    setBoard(initialBoard());
+    setTurn(BLACK);
+    setOver(false);
+    setWinner(null);
+    setNotice(null);
+    setLastMove(null);
+    setCpuThinking(false);
+  };
+
+  const changeLevel = (l: CpuLevel) => {
+    setLevel(l);
     setBoard(initialBoard());
     setTurn(BLACK);
     setOver(false);
@@ -242,6 +260,7 @@ export default function Reversi() {
           2人で遊ぶ
         </button>
       </div>
+      {mode === "cpu" && <CpuLevelPicker level={level} onChange={changeLevel} />}
 
       {/* 石の数 + 通算成績 */}
       <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
