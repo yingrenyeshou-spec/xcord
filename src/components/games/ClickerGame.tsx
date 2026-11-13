@@ -746,9 +746,11 @@ export default function ClickerGame() {
       }
       const rect = e.currentTarget.getBoundingClientRect();
       const id = ++popId.current;
+      // +N は毎回同じ位置（コイン上部の中央）から出す。クリック位置で出すと
+      // 数字の出る場所が毎回変わって見づらいため。横ブレも決定的な小さい値に。
       setPops((p) => [
         ...p.slice(-8),
-        { id, x: e.clientX - rect.left, y: e.clientY - rect.top, dx: Math.random() * 56 - 28, text: isCrit ? `+${formatNumber(power)} クリティカル！` : `+${formatNumber(power)}`, crit: isCrit },
+        { id, x: rect.width / 2, y: rect.height * 0.2, dx: ((id % 3) - 1) * 12, text: isCrit ? `+${formatNumber(power)} クリティカル！` : `+${formatNumber(power)}`, crit: isCrit },
       ]);
       setTimeout(() => setPops((p) => p.filter((x) => x.id !== id)), 700);
       setState((s) => ({
@@ -1112,31 +1114,35 @@ export default function ClickerGame() {
         ① コインをクリックして稼ぐ → ② 施設を買うと自動で稼げる → ③ 貯まったら「転生」して、さらに速く稼げる
       </div>
 
-      {/* 金のボーナス出現中バナー (見逃さないように) */}
-      {golden && (
-        <div className="rounded-2xl px-3 py-2.5 bg-gradient-to-r from-amber-500/30 via-yellow-400/30 to-amber-500/30 border border-amber-300/60 text-xs font-black text-amber-100 flex items-center justify-center gap-2 animate-pulse">
-          ✨ {GOLDEN_META[golden.type].label}が出現中！タップしてゲット！ 残り {Math.ceil((golden.expiresAt - now) / 1000)} 秒
-        </div>
-      )}
+      {/* 金のボーナス出現中バナー (見逃さないように) — 高さを予約しておき、出たり消えたりしても下のコインが上下に動かないようにする */}
+      <div className="min-h-[38px]">
+        {golden && (
+          <div className="rounded-2xl px-3 py-2.5 bg-gradient-to-r from-amber-500/30 via-yellow-400/30 to-amber-500/30 border border-amber-300/60 text-xs font-black text-amber-100 flex items-center justify-center gap-2 animate-pulse">
+            ✨ {GOLDEN_META[golden.type].label}が出現中！タップしてゲット！ 残り {Math.ceil((golden.expiresAt - now) / 1000)} 秒
+          </div>
+        )}
+      </div>
 
-      {/* フィーバー状態バナー */}
-      {(frenzyActive || clickStormActive || buildingFrenzyActive) && (
-        <div
-          className={`rounded-2xl px-3 py-2.5 text-xs font-black text-white flex items-center justify-center gap-2 animate-pulse border ${
-            frenzyActive
-              ? "bg-gradient-to-r from-red-500/40 via-orange-500/40 to-rose-500/40 border-orange-300/60"
+      {/* フィーバー状態バナー — 同じく高さを予約してコインの位置を固定する */}
+      <div className="min-h-[38px]">
+        {(frenzyActive || clickStormActive || buildingFrenzyActive) && (
+          <div
+            className={`rounded-2xl px-3 py-2.5 text-xs font-black text-white flex items-center justify-center gap-2 animate-pulse border ${
+              frenzyActive
+                ? "bg-gradient-to-r from-red-500/40 via-orange-500/40 to-rose-500/40 border-orange-300/60"
+                : clickStormActive
+                  ? "bg-gradient-to-r from-cyan-500/40 via-sky-500/40 to-blue-500/40 border-sky-300/60"
+                  : "bg-gradient-to-r from-violet-500/40 via-purple-500/40 to-fuchsia-500/40 border-purple-300/60"
+            }`}
+          >
+            {frenzyActive
+              ? `🔥 フィーバー中！ 生産 x${FRENZY_MULT} 残り ${Math.ceil((frenzyUntil - now) / 1000)} 秒`
               : clickStormActive
-                ? "bg-gradient-to-r from-cyan-500/40 via-sky-500/40 to-blue-500/40 border-sky-300/60"
-                : "bg-gradient-to-r from-violet-500/40 via-purple-500/40 to-fuchsia-500/40 border-purple-300/60"
-          }`}
-        >
-          {frenzyActive
-            ? `🔥 フィーバー中！ 生産 x${FRENZY_MULT} 残り ${Math.ceil((frenzyUntil - now) / 1000)} 秒`
-            : clickStormActive
-              ? `⚡ クリックスストーム中！ クリック x${CLICK_STORM_MULT} 残り ${Math.ceil((clickStormUntil - now) / 1000)} 秒`
-              : `🏭 ${buildingFrenzyGen?.name ?? ""}フィーバー中！ 生産 x${BUILDING_FRENZY_MULT} 残り ${Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒`}
-        </div>
-      )}
+                ? `⚡ クリックスストーム中！ クリック x${CLICK_STORM_MULT} 残り ${Math.ceil((clickStormUntil - now) / 1000)} 秒`
+                : `🏭 ${buildingFrenzyGen?.name ?? ""}フィーバー中！ 生産 x${BUILDING_FRENZY_MULT} 残り ${Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒`}
+          </div>
+        )}
+      </div>
 
       {/* 左: コインと数字 / 右: ショップ (クッキークリッカー風 2 カラム) */}
       <div className="grid gap-3 lg:gap-4 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] items-start">
