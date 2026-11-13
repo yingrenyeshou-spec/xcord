@@ -161,6 +161,21 @@ export default function Solitaire() {
     const v = loadStats().records["solitaire:time"];
     return typeof v === "number" ? v : null;
   });
+  // 勝敗記録 (localStorage)。クリア or 進行中の放棄で 1 戦として数える。
+  const [gameStats, setGameStats] = useState<{ played: number; won: number }>(() => {
+    try {
+      const raw = localStorage.getItem("xcord.solitaire.stats");
+      if (raw) {
+        const v = JSON.parse(raw) as { played?: number; won?: number };
+        return { played: Math.max(0, v.played ?? 0), won: Math.max(0, v.won ?? 0) };
+      }
+    } catch {
+      /* localStorage が使えなくても遊べる */
+    }
+    return { played: 0, won: 0 };
+  });
+  // ヒントで指し示している 1 手 (選択と一致しているときだけ目的地を強調する)。
+  const [hint, setHint] = useState<{ from: Selection; dest: Dest } | null>(null);
   const reportedRef = useRef(false);
   const dragSelRef = useRef<Selection | null>(null);
 
@@ -178,8 +193,22 @@ export default function Solitaire() {
     return () => clearTimeout(id);
   }, [notice]);
 
+  // 勝敗記録を保存
+  useEffect(() => {
+    try {
+      localStorage.setItem("xcord.solitaire.stats", JSON.stringify(gameStats));
+    } catch {
+      /* noop */
+    }
+  }, [gameStats]);
+
   const ensureStarted = () => {
     if (!started) setStarted(true);
+  };
+
+  /** 1 戦分の結果を記録する (勝ち: true)。 */
+  const recordEnd = (won: boolean) => {
+    setGameStats((s) => ({ played: s.played + 1, won: s.won + (won ? 1 : 0) }));
   };
 
   const pushHistory = () => {
@@ -187,6 +216,8 @@ export default function Solitaire() {
   };
 
   const newGame = (draw: DrawCount) => {
+    // 進行中のゲームをやめる場合は敗戦として 1 戦に数える (未着手・クリア済みは数えない)。
+    if (started && phase === "playing") recordEnd(false);
     setDrawCount(draw);
     setGame(dealGame());
     setScore(0);
@@ -194,6 +225,7 @@ export default function Solitaire() {
     setRedealsLeft(draw === 3 ? DRAW3_REDEALS : null);
     setHistory([]);
     setSel(null);
+    setHint(null);
     setPhase("playing");
     setSeconds(0);
     setStarted(false);
@@ -211,6 +243,7 @@ export default function Solitaire() {
     setMoves(snap.moves);
     setRedealsLeft(snap.redealsLeft);
     setSel(null);
+    setHint(null);
     setNotice("1 手戻しました");
   };
 
@@ -223,6 +256,18 @@ export default function Solitaire() {
       return pile.length ? [pile[pile.length - 1]] : null;
     }
     return game.tableau[s.col].slice(s.idx);
+  };
+
+  /** クリア時の共通処理 (戦績記録・ベスト更新は 1 回だけ)。 */
+  const onWin = () => {
+    setPhase("won");
+    if (!reportedRef.current) {
+      reportedRef.current = true;
+      recordEnd(true);
+      reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: seconds, lowerIsBetter: true } });
+      const v = loadStats().records["solitaire:time"];
+      if (typeof v === "number") setBestSec(v);
+    }
   };
 
   /** 選択中の移動を試みる。成功したら true。 */
@@ -270,15 +315,10 @@ export default function Solitaire() {
     setScore((s) => Math.max(0, s + delta));
     setMoves((m) => m + 1);
     setSel(null);
+    setHint(null);
     ensureStarted();
     if (next.foundations.every((f) => f.length === 13)) {
-      setPhase("won");
-      if (!reportedRef.current) {
-        reportedRef.current = true;
-        reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: seconds, lowerIsBetter: true } });
-        const v = loadStats().records["solitaire:time"];
-        if (typeof v === "number") setBestSec(v);
-      }
+      onWin();
     }
     return true;
   };
@@ -287,6 +327,7 @@ export default function Solitaire() {
   const draw = () => {
     if (phase === "won") return;
     setSel(null);
+    setHint(null);
     if (game.stock.length === 0) {
       if (game.waste.length === 0) {
         setNotice("山札も捨て札もありません");
@@ -333,6 +374,159 @@ export default function Solitaire() {
     if (!doMove(from, { type: "foundation", suit: card.suit })) {
       setNotice("組札に置けるカードではありません");
     }
+  };
+
+  /** 2 つの選択が同じカードを指しているか。 */
+  const sameSelection = (a: Selection | null, b: Selection | null): boolean => {
+    if (!a || !b) return false;
+    if (a.from !== b.from) return false;
+    if (a.from === "tableau" && b.from === "tableau") return a.col === b.col && a.idx === b.idx;
+    if (a.from === "foundation" && b.from === "foundation") return a.suit === b.suit;
+    return true;
+  };
+
+  /** 合法な 1 手を探す (組札優先)。見つからなければ null。 */
+  const findHintMove = (): { from: Selection; dest: Dest } | null => {
+    const waste = game.waste[game.waste.length - 1];
+    if (waste && canFoundation(waste, game.foundations[suitIndex(waste.suit)])) {
+      return { from: { from: "waste" }, dest: { type: "foundation", suit: waste.suit } };
+    }
+    for (let col = 0; col < 7; col++) {
+      const top = game.tableau[col][game.tableau[col].length - 1];
+      if (top?.faceUp && canFoundation(top, game.foundations[suitIndex(top.suit)])) {
+        return {
+          from: { from: "tableau", col, idx: game.tableau[col].length - 1 },
+          dest: { type: "foundation", suit: top.suit },
+        };
+      }
+    }
+    if (waste) {
+      for (let col = 0; col < 7; col++) {
+        const target = game.tableau[col];
+        if (canTableau(waste, target[target.length - 1])) {
+          return { from: { from: "waste" }, dest: { type: "tableau", col } };
+        }
+      }
+    }
+    let fallback: { from: Selection; dest: Dest } | null = null;
+    for (let col = 0; col < 7; col++) {
+      const c = game.tableau[col];
+      for (let idx = 0; idx < c.length; idx++) {
+        if (!c[idx].faceUp) continue;
+        const moving = c[idx];
+        for (let d = 0; d < 7; d++) {
+          if (d === col) continue;
+          const target = game.tableau[d];
+          if (!canTableau(moving, target[target.length - 1])) continue;
+          const mv: { from: Selection; dest: Dest } = {
+            from: { from: "tableau", col, idx },
+            dest: { type: "tableau", col: d },
+          };
+          // 並びを動かして裏向きカードがめくれるなら最優先
+          if (idx > 0 && !c[idx - 1].faceUp) return mv;
+          if (!fallback) fallback = mv;
+        }
+      }
+    }
+    if (fallback) return fallback;
+    for (let si = 0; si < 4; si++) {
+      const pile = game.foundations[si];
+      const top = pile[pile.length - 1];
+      if (!top) continue;
+      for (let col = 0; col < 7; col++) {
+        const target = game.tableau[col];
+        if (canTableau(top, target[target.length - 1])) {
+          return { from: { from: "foundation", suit: SUITS[si] }, dest: { type: "tableau", col } };
+        }
+      }
+    }
+    return null;
+  };
+
+  /** ヒントを表示する (動かせるカードと置き場所を光らせる)。 */
+  const showHint = () => {
+    if (phase === "won") return;
+    const mv = findHintMove();
+    if (!mv) {
+      setNotice("動かせるカードがありません。山札をめくってみてください");
+      return;
+    }
+    setHint(mv);
+    setSel(mv.from);
+    const card = selectedCards(mv.from)?.[0];
+    const destLabel =
+      mv.dest.type === "foundation" ? `${SUIT_LABEL[mv.dest.suit]}の組札` : `場の ${mv.dest.col + 1} 列目`;
+    setNotice(
+      card
+        ? `${RANK_LABEL[card.rank]}${SUIT_SYMBOL[card.suit]} → ${destLabel} に置けます`
+        : "置ける場所が光っています",
+    );
+  };
+
+  /** 組札へ送っても安全なカードか (反対色の組札が十分進んでいれば安全)。 */
+  const isSafeToCollect = (card: CardT, foundations: CardT[][]): boolean => {
+    if (!canFoundation(card, foundations[suitIndex(card.suit)])) return false;
+    if (card.rank <= 2) return true;
+    // 反対色の 2 つの組札が rank-1 以上進んでいれば、このカードの上に置くはずの
+    // カードはもう場に出ている (裏向きで埋もれていない) ので安全。
+    const opposite = SUITS.filter((s) => SUIT_RED[s] !== SUIT_RED[card.suit]);
+    return opposite.every((s) => foundations[suitIndex(s)].length >= card.rank - 1);
+  };
+
+  /** 安全なカードをまとめて組札へ送る (1 手分の履歴として記録)。 */
+  const collectAll = () => {
+    if (phase === "won") return;
+    const next = cloneGame(game);
+    let moved = 0;
+    let delta = 0;
+    let flips = 0;
+    for (;;) {
+      let didMove = false;
+      const waste = next.waste[next.waste.length - 1];
+      if (waste && isSafeToCollect(waste, next.foundations)) {
+        next.waste.pop();
+        next.foundations[suitIndex(waste.suit)].push(waste);
+        delta += 10;
+        moved++;
+        didMove = true;
+      }
+      if (!didMove) {
+        for (let col = 0; col < 7; col++) {
+          const c = next.tableau[col];
+          const top = c[c.length - 1];
+          if (top?.faceUp && isSafeToCollect(top, next.foundations)) {
+            c.pop();
+            next.foundations[suitIndex(top.suit)].push(top);
+            delta += 15;
+            moved++;
+            didMove = true;
+            const newTop = c[c.length - 1];
+            if (newTop && !newTop.faceUp) {
+              newTop.faceUp = true;
+              flips++;
+              delta += 5;
+            }
+            break;
+          }
+        }
+      }
+      if (!didMove) break;
+    }
+    if (moved === 0) {
+      setNotice("今は安全に組札へ送れるカードがありません");
+      return;
+    }
+    pushHistory();
+    setGame(next);
+    setScore((s) => Math.max(0, s + delta));
+    setMoves((m) => m + moved);
+    setSel(null);
+    setHint(null);
+    ensureStarted();
+    setNotice(
+      `${moved} 枚を組札へ送りました${flips > 0 ? ` (カードを ${flips} 枚めくりました)` : ""}`,
+    );
+    if (next.foundations.every((f) => f.length === 13)) onWin();
   };
 
   // ---- クリック操作 ----
@@ -417,6 +611,14 @@ export default function Solitaire() {
     return selTop.suit === s && canFoundation(selTop, game.foundations[suitIndex(s)]);
   });
 
+  // ヒントの目的地 (選択がヒントの元カードと一致しているときだけ強調する)。
+  const hintActive = hint != null && sameSelection(hint.from, sel);
+  const hintDest = hintActive ? hint.dest : null;
+  const isHintDestTableau = (col: number) =>
+    hintDest?.type === "tableau" && hintDest.col === col;
+  const isHintDestFoundation = (suit: Suit) =>
+    hintDest?.type === "foundation" && hintDest.suit === suit;
+
   const wasteTop = game.waste[game.waste.length - 1];
 
   const confetti = useMemo(() => {
@@ -440,6 +642,22 @@ export default function Solitaire() {
         <h2 className="text-lg sm:text-xl font-black">🃏 ソリティア</h2>
         <span className="text-xs text-emerald-100/70">クロンダイク</span>
         <div className="ml-auto flex gap-2">
+          <button
+            type="button"
+            onClick={showHint}
+            disabled={phase === "won"}
+            className="rounded-lg bg-white/10 px-3 py-1.5 text-xs sm:text-sm font-bold hover:bg-white/20 disabled:opacity-40"
+          >
+            💡 ヒント
+          </button>
+          <button
+            type="button"
+            onClick={collectAll}
+            disabled={phase === "won"}
+            className="rounded-lg bg-white/10 px-3 py-1.5 text-xs sm:text-sm font-bold hover:bg-white/20 disabled:opacity-40"
+          >
+            🃏 組札へまとめる
+          </button>
           <button
             type="button"
             onClick={undo}
@@ -470,6 +688,17 @@ export default function Solitaire() {
         </span>
         <span>
           ベスト <b>{bestSec != null ? fmtTime(bestSec) : "—"}</b>
+        </span>
+        <span className="whitespace-nowrap">
+          勝率{" "}
+          <b>
+            {gameStats.played > 0
+              ? `${Math.round((gameStats.won / gameStats.played) * 100)}%`
+              : "—"}
+          </b>{" "}
+          <span className="text-xs text-emerald-100/60">
+            ({gameStats.won}勝/{gameStats.played}戦)
+          </span>
         </span>
         <span className="ml-auto flex items-center gap-1">
           <button
@@ -530,21 +759,34 @@ export default function Solitaire() {
 
         <div className="relative">
           {wasteTop ? (
-            <>
-              <CardView
-                card={wasteTop}
-                selected={sel?.from === "waste"}
-                onClick={onWasteClick}
-                onDoubleClick={() => autoToFoundation({ from: "waste" })}
-                onDragStart={dragStart({ from: "waste" })}
-                onDragEnd={dragEnd}
-              />
-              {game.waste.length > 1 && (
+            // 捨て札は直近 3 枚まで扇形に並べる (一番上だけ操作できる)。
+            <div className="relative w-full aspect-[5/7]">
+              {game.waste.slice(-3).map((card, i, arr) => {
+                const isTop = i === arr.length - 1;
+                return (
+                  <div
+                    key={card.id}
+                    className="absolute inset-y-0"
+                    style={{ left: i * 14, right: -i * 14, zIndex: i + 1 }}
+                  >
+                    <CardView
+                      card={card}
+                      selected={isTop && sel?.from === "waste"}
+                      dimmed={!isTop}
+                      onClick={isTop ? onWasteClick : undefined}
+                      onDoubleClick={isTop ? () => autoToFoundation({ from: "waste" }) : undefined}
+                      onDragStart={isTop ? dragStart({ from: "waste" }) : undefined}
+                      onDragEnd={isTop ? dragEnd : undefined}
+                    />
+                  </div>
+                );
+              })}
+              {game.waste.length > 3 && (
                 <span className="absolute -bottom-1 -right-1 z-10 rounded-full bg-black/60 px-1.5 text-[10px] font-bold">
-                  ×{game.waste.length}
+                  ×{game.waste.length - 3}
                 </span>
               )}
-            </>
+            </div>
           ) : (
             <div className="w-full aspect-[5/7] rounded-md sm:rounded-lg border-2 border-dashed border-white/25" />
           )}
@@ -558,7 +800,7 @@ export default function Solitaire() {
           return (
             <div
               key={suit}
-              className="relative"
+              className={`relative ${isHintDestFoundation(suit) ? "rounded-lg ring-2 ring-yellow-300" : ""}`}
               onDragOver={(e) => {
                 const s = dragSelRef.current;
                 if (s && canDropOnFoundation(s, suit)) e.preventDefault();
@@ -602,6 +844,7 @@ export default function Solitaire() {
         {game.tableau.map((col, ci) => (
           <div
             key={ci}
+            className={isHintDestTableau(ci) ? "rounded-lg ring-2 ring-yellow-300" : undefined}
             onDragOver={(e) => {
               const s = dragSelRef.current;
               if (s && canDropOnTableau(s, ci)) e.preventDefault();
@@ -663,6 +906,8 @@ export default function Solitaire() {
         遊び方: カードをタップして選び、置きたい場所をタップします。選ぶと置ける場所が黄色く光ります。
         ドラッグ＆ドロップもできます。カードをダブルタップすると組札へ自動で送ります。
         場は赤黒交互に降順、組札は同じマークで A→K、空の列には K から置けます。
+        「ヒント」で次の一手を探せます。「組札へまとめる」で安全なカードを一気に送れます。
+        3 枚引きでは捨て札の直近 3 枚が扇形に並びます。
       </p>
 
       {phase === "won" && (

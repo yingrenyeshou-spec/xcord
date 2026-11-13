@@ -49,6 +49,13 @@ export const GENERATORS: Generator[] = [
   { id: "fateWheel", name: "運命の糸車", desc: "運命を紡いでコインに変える", baseCost: 12_000_000_000_000_000_000_000_000, rate: 1_600_000_000_000_000, growth: 1.08, icon: "🎡", unlockAt: 8_000_000_000_000_000_000_000_000 },
   { id: "infiniteCorridor", name: "無限回廊", desc: "終わりのない回廊の先にある富", baseCost: 200_000_000_000_000_000_000_000_000, rate: 9_000_000_000_000_000, growth: 1.08, icon: "♾️", unlockAt: 120_000_000_000_000_000_000_000_000 },
   { id: "omniscientArchive", name: "全知の書庫", desc: "すべての知識がコインになる場所", baseCost: 3_000_000_000_000_000_000_000_000_000, rate: 50_000_000_000_000_000, growth: 1.08, icon: "📚", unlockAt: 2_000_000_000_000_000_000_000_000_000 },
+  // 超終盤の施設 (v6・コストと生産の比はあえて悪化させて終盤を長持ちさせる)
+  { id: "parallelWorkshop", name: "並列宇宙工房", desc: "無数の宇宙で同時生産する工房", baseCost: 50_000_000_000_000_000_000_000_000_000, rate: 700_000_000_000_000_000, growth: 1.08, icon: "🪐", unlockAt: 30_000_000_000_000_000_000_000_000_000 },
+  { id: "causalityEditor", name: "因果律編集室", desc: "原因と結果を書き換えて稼ぐ", baseCost: 800_000_000_000_000_000_000_000_000_000, rate: 4_000_000_000_000_000_000, growth: 1.08, icon: "🧬", unlockAt: 500_000_000_000_000_000_000_000_000_000 },
+  { id: "conceptForge", name: "概念鍛冶場", desc: "アイデアそのものを鍛えてコインにする", baseCost: 12_000_000_000_000_000_000_000_000_000_000, rate: 22_000_000_000_000_000_000, growth: 1.08, icon: "⚒️", unlockAt: 8_000_000_000_000_000_000_000_000_000_000 },
+  { id: "dreamFarm", name: "夢境農園", desc: "夢の中で育てた富を収穫する", baseCost: 200_000_000_000_000_000_000_000_000_000_000, rate: 120_000_000_000_000_000_000, growth: 1.08, icon: "🌙", unlockAt: 120_000_000_000_000_000_000_000_000_000_000 },
+  { id: "primordialCradle", name: "始原のゆりかご", desc: "すべての始まりを育てるゆりかご", baseCost: 3_000_000_000_000_000_000_000_000_000_000_000, rate: 650_000_000_000_000_000_000, growth: 1.08, icon: "🐣", unlockAt: 2_000_000_000_000_000_000_000_000_000_000_000 },
+  { id: "altarOfTruth", name: "真理の祭壇", desc: "真理そのものを捧げてコインを得る", baseCost: 50_000_000_000_000_000_000_000_000_000_000_000, rate: 3_500_000_000_000_000_000_000, growth: 1.08, icon: "⛩️", unlockAt: 30_000_000_000_000_000_000_000_000_000_000_000 },
 ];
 
 // ---- クリック強化 (1 回あたりの威力を加算) ----
@@ -150,6 +157,10 @@ export const SYNERGY_UPGRADES: SynergyUpgrade[] = [
   { id: "syn_creation_egg", genId: "creationFurnace", sourceGenId: "cosmicEgg", name: "宇宙孵化", desc: "宇宙卵 1 個につき創造の炉 +5% (最大 5 倍)", cost: 1_000_000_000_000_000_000_000, perCount: 0.05, cap: 5, minOwned: 5 },
   { id: "syn_time_fate", genId: "timeCrystal", sourceGenId: "fateWheel", name: "運命の時", desc: "運命の糸車 1 個につき時の結晶 +3% (最大 6 倍)", cost: 300_000_000_000_000_000_000_000, perCount: 0.03, cap: 6, minOwned: 5 },
   { id: "syn_infinite_archive", genId: "infiniteCorridor", sourceGenId: "omniscientArchive", name: "全知の回廊", desc: "全知の書庫 1 個につき無限回廊 +4% (最大 6 倍)", cost: 70_000_000_000_000_000_000_000_000, perCount: 0.04, cap: 6, minOwned: 5 },
+  // v6: 新施設同士の組み合わせ
+  { id: "syn_parallel_concept", genId: "parallelWorkshop", sourceGenId: "conceptForge", name: "並列概念", desc: "概念鍛冶場 1 個につき並列宇宙工房 +3% (最大 5 倍)", cost: 5_000_000_000_000_000_000_000_000_000_000, perCount: 0.03, cap: 5, minOwned: 5 },
+  { id: "syn_causality_primordial", genId: "causalityEditor", sourceGenId: "primordialCradle", name: "始原の因果", desc: "始原のゆりかご 1 個につき因果律編集室 +3% (最大 5 倍)", cost: 50_000_000_000_000_000_000_000_000_000_000, perCount: 0.03, cap: 5, minOwned: 5 },
+  { id: "syn_dream_altar", genId: "dreamFarm", sourceGenId: "altarOfTruth", name: "夢の真理", desc: "真理の祭壇 1 個につき夢境農園 +4% (最大 5 倍)", cost: 5_000_000_000_000_000_000_000_000_000_000_000, perCount: 0.04, cap: 5, minOwned: 5 },
 ];
 
 // ---- 全体強化 (1 回買い切り) ----
@@ -217,6 +228,10 @@ export const PRESTIGE_SHOP: PrestigeShopItem[] = [
   { id: "p_click2", name: "銀の指", desc: "クリック威力 +25%/Lv", icon: "🥈", maxLevel: 10, baseCost: 1, costStep: 1, kind: "click", valuePerLevel: 0.25 },
   { id: "p_prod2", name: "銀の歯車", desc: "全生産 +25%/Lv", icon: "⚙️", maxLevel: 10, baseCost: 1, costStep: 1, kind: "prod", valuePerLevel: 0.25 },
   { id: "p_critMult", name: "会心の一撃", desc: "クリティカル倍率 +2倍/Lv", icon: "💥", maxLevel: 5, baseCost: 2, costStep: 1, kind: "critMult", valuePerLevel: 2 },
+  // v6
+  { id: "p_offline2", name: "時の大砂時計", desc: "オフライン収入の上限 +8時間/Lv", icon: "⏳", maxLevel: 5, baseCost: 3, costStep: 1, kind: "offline", valuePerLevel: 8 },
+  { id: "p_crit2", name: "銀の照準", desc: "クリティカル率 +1%/Lv", icon: "🎯", maxLevel: 10, baseCost: 1, costStep: 1, kind: "crit", valuePerLevel: 0.01 },
+  { id: "p_start2", name: "富豪の転生", desc: "転生後の初期コイン +100,000/Lv", icon: "💰", maxLevel: 5, baseCost: 2, costStep: 1, kind: "start", valuePerLevel: 100_000 },
 ];
 
 /** 転生ショップの Lv に対する価格。 */
@@ -266,6 +281,10 @@ export const MILESTONES: Milestone[] = [
   { id: "m_1oc", target: 1_000_000_000_000_000_000_000_000_000, title: "穣の富豪", desc: "クリック威力 +200%", reward: { kind: "click", value: 3 } },
   { id: "m_10oc", target: 10_000_000_000_000_000_000_000_000_000, title: "十穣の富豪", desc: "全生産 +200%", reward: { kind: "prod", value: 3 } },
   { id: "m_100oc", target: 100_000_000_000_000_000_000_000_000_000, title: "百穣の富豪", desc: "全生産 +200%", reward: { kind: "prod", value: 3 } },
+  // v6: さらに先の富豪 (1e30〜1e36)
+  { id: "m_1e30", target: 1_000_000_000_000_000_000_000_000_000_000, title: "千穣の富豪", desc: "全生産 +100%", reward: { kind: "prod", value: 2 } },
+  { id: "m_1e32", target: 100_000_000_000_000_000_000_000_000_000_000, title: "溝の富豪", desc: "全生産 +200%", reward: { kind: "prod", value: 3 } },
+  { id: "m_1e36", target: 1_000_000_000_000_000_000_000_000_000_000_000_000, title: "澗の富豪", desc: "クリック威力 +200%", reward: { kind: "click", value: 3 } },
 ];
 
 // ---- 転生 (プレステージ) ----
@@ -303,7 +322,7 @@ export function ascensionGain(totalEarnedRun: number): number {
 
 // ---- 覚醒ショップ (覚醒ポイントで買う永続ボーナス) ----
 
-export type AscensionShopKind = "click" | "prod" | "golden" | "offline" | "combo" | "start" | "critMult";
+export type AscensionShopKind = "click" | "prod" | "golden" | "offline" | "combo" | "start" | "crit" | "critMult";
 
 export type AscensionShopItem = {
   id: string;
@@ -327,6 +346,10 @@ export const ASCENSION_SHOP: AscensionShopItem[] = [
   { id: "a_critMult", name: "覚醒の一撃", desc: "クリティカル倍率 +5倍/Lv", icon: "💥", maxLevel: 5, baseCost: 2, costStep: 1, kind: "critMult", valuePerLevel: 5 },
   { id: "a_click2", name: "覚醒の銀指", desc: "クリック威力 +50%/Lv", icon: "🥈", maxLevel: 10, baseCost: 1, costStep: 1, kind: "click", valuePerLevel: 0.5 },
   { id: "a_prod2", name: "覚醒の銀歯車", desc: "全生産 +50%/Lv", icon: "⚙️", maxLevel: 10, baseCost: 1, costStep: 1, kind: "prod", valuePerLevel: 0.5 },
+  // v6
+  { id: "a_offline2", name: "永遠の時計", desc: "オフライン収入の上限 +16時間/Lv", icon: "⏳", maxLevel: 5, baseCost: 3, costStep: 1, kind: "offline", valuePerLevel: 16 },
+  { id: "a_crit", name: "覚醒の照準", desc: "クリティカル率 +2%/Lv", icon: "🎯", maxLevel: 5, baseCost: 2, costStep: 1, kind: "crit", valuePerLevel: 0.02 },
+  { id: "a_start2", name: "覚醒の富豪", desc: "覚醒後の初期コイン +10,000,000/Lv", icon: "💰", maxLevel: 5, baseCost: 2, costStep: 1, kind: "start", valuePerLevel: 10_000_000 },
 ];
 
 /** 覚醒ショップの Lv に対する価格。 */
@@ -380,6 +403,11 @@ export const CHALLENGES: Challenge[] = [
   { id: "c_lv20", title: "ティアアップ！", desc: "どれか1つの施設を Lv.20 (シルバー) にする", icon: "🥈", kind: "maxGenLevel", target: 20, reward: { kind: "prod", value: 2 } },
   { id: "c_allLv10", title: "全施設Lv.10", desc: "所持している全施設を Lv.10 にする", icon: "🏆", kind: "allGenLevel", target: 10, reward: { kind: "click", value: 2 } },
   { id: "c_lv30", title: "プラチナの境地", desc: "どれか1つの施設を Lv.30 (ゴールド) にする", icon: "🥇", kind: "maxGenLevel", target: 30, reward: { kind: "prod", value: 3 } },
+  // v6
+  { id: "c_gens500", title: "施設王", desc: "施設を合計500個買う", icon: "🏰", kind: "gens", target: 500, reward: { kind: "prod", value: 1.5 } },
+  { id: "c_golden20", title: "金の達人", desc: "金のボーナスを20回獲得する", icon: "🪙", kind: "golden", target: 20, reward: { kind: "golden", value: 1.5 } },
+  { id: "c_lv40", title: "ダイヤの境地", desc: "どれか1つの施設を Lv.40 (プラチナ) にする", icon: "🔱", kind: "maxGenLevel", target: 40, reward: { kind: "prod", value: 3 } },
+  { id: "c_allLv20", title: "全施設Lv.20", desc: "所持している全施設を Lv.20 にする", icon: "🎖️", kind: "allGenLevel", target: 20, reward: { kind: "click", value: 3 } },
 ];
 
 // ---- デイリーボーナス ----
@@ -475,6 +503,9 @@ export const COIN_SKINS: CoinSkin[] = [
   { id: "mythic", name: "神話のコイン", desc: "累計 1,000,000,000,000,000,000,000,000 コインで解放", emoji: "✨", unlockAt: 1_000_000_000_000_000_000_000_000, gradient: "from-amber-200 via-rose-300 to-violet-400", ring: "border-white/60", ringDashed: "border-white/40", text: "text-slate-900", subText: "text-slate-800/80" },
   { id: "craftsman", name: "匠のコイン", desc: "施設レベル 20 で解放", emoji: "🛠️", unlockLevel: 20, gradient: "from-orange-300 via-amber-400 to-yellow-600", ring: "border-white/60", ringDashed: "border-white/40", text: "text-slate-900", subText: "text-slate-800/80" },
   { id: "moon", name: "月のコイン", desc: "累計 1,000,000,000,000,000,000,000,000,000 コインで解放", emoji: "🌙", unlockAt: 1_000_000_000_000_000_000_000_000_000, gradient: "from-slate-200 via-indigo-300 to-slate-500", ring: "border-white/60", ringDashed: "border-white/40", text: "text-slate-900", subText: "text-slate-800/80" },
+  // v6
+  { id: "aurora", name: "オーロラのコイン", desc: "累計 1,000,000,000,000,000,000,000,000,000,000 コインで解放", emoji: "🎆", unlockAt: 1_000_000_000_000_000_000_000_000_000_000, gradient: "from-emerald-200 via-teal-300 to-violet-500", ring: "border-white/60", ringDashed: "border-white/40", text: "text-teal-900", subText: "text-teal-800/80" },
+  { id: "primordial", name: "始原のコイン", desc: "累計 1,000,000,000,000,000,000,000,000,000,000,000 コインで解放", emoji: "🌋", unlockAt: 1_000_000_000_000_000_000_000_000_000_000_000, gradient: "from-red-300 via-orange-400 to-amber-600", ring: "border-white/60", ringDashed: "border-white/40", text: "text-red-900", subText: "text-red-800/80" },
 ];
 
 // ---- 称号 (v4, 実績から計算・セーブ不要) ----
@@ -506,6 +537,10 @@ export const TITLES: Title[] = [
   { id: "t_creator", name: "創造主", desc: "累計 1,000,000,000,000,000,000,000,000,000 コインを稼いだ証", kind: "totalEarned", target: 1_000_000_000_000_000_000_000_000_000 },
   { id: "t_gold", name: "ゴールドの職人", desc: "施設レベル 30 に到達した証", kind: "maxGenLevel", target: 30 },
   { id: "t_eternal", name: "永遠の神", desc: "覚醒を 10 回した証", kind: "ascensions", target: 10 },
+  // v6
+  { id: "t_platinum", name: "プラチナの職人", desc: "施設レベル 40 に到達した証", kind: "maxGenLevel", target: 40 },
+  { id: "t_emperor", name: "覚醒の帝王", desc: "覚醒を 15 回した証", kind: "ascensions", target: 15 },
+  { id: "t_universe", name: "宇宙の創造主", desc: "累計 1,000,000,000,000,000,000,000,000,000,000,000 コインを稼いだ証", kind: "totalEarned", target: 1_000_000_000_000_000_000_000_000_000_000_000 },
 ];
 
 /** 称号の解放条件を満たしているか。 */
@@ -527,9 +562,9 @@ export function currentTitle(totalEarned: number, prestiges: number, ascensions:
 // 3つの系統があり、各系統は前の研究が前提条件になる。
 // 効果は computeMults (ClickerGame.tsx) で倍率に折り込まれる。
 
-export type ResearchKind = "click" | "prod" | "golden" | "combo" | "critChance";
+export type ResearchKind = "click" | "prod" | "golden" | "combo" | "critChance" | "synergy";
 
-export type ResearchGroup = "click" | "prod" | "special";
+export type ResearchGroup = "click" | "prod" | "special" | "synergy";
 
 export type ResearchItem = {
   id: string;
@@ -562,12 +597,23 @@ export const RESEARCH: ResearchItem[] = [
   { id: "r_crit1", name: "急所解析", desc: "クリティカル率 +5%", icon: "🎯", cost: 100_000_000_000, kind: "critChance", value: 0.05, group: "special", requires: "r_gold1", unlockAt: 100_000_000_000 },
   { id: "r_combo1", name: "連打理論", desc: "コンボ上限 2 倍", icon: "🔁", cost: 10_000_000_000_000, kind: "combo", value: 2, group: "special", requires: "r_crit1", unlockAt: 10_000_000_000_000 },
   { id: "r_gold2", name: "金の大雨", desc: "金の発生率 2 倍", icon: "🌧️", cost: 10_000_000_000_000_000, kind: "golden", value: 2, group: "special", requires: "r_combo1", unlockAt: 10_000_000_000_000_000, unlockPrestiges: 5 },
+  // 既存の系統の続き (v6)
+  { id: "r_click5", name: "神経共鳴", desc: "クリック威力 5 倍", icon: "🧬", cost: 1_000_000_000_000_000_000_000, kind: "click", value: 5, group: "click", requires: "r_click4", unlockAt: 1_000_000_000_000_000_000_000, unlockPrestiges: 5 },
+  { id: "r_prod5", name: "存在生産", desc: "全生産 5 倍", icon: "🌌", cost: 1_000_000_000_000_000_000_000_000, kind: "prod", value: 5, group: "prod", requires: "r_prod4", unlockAt: 1_000_000_000_000_000_000_000_000, unlockAscensions: 3 },
+  { id: "r_gold3", name: "金の嵐", desc: "金の発生率 2 倍", icon: "🌪️", cost: 100_000_000_000_000_000_000, kind: "golden", value: 2, group: "special", requires: "r_gold2", unlockAt: 100_000_000_000_000_000_000, unlockPrestiges: 7 },
+  { id: "r_crit2", name: "会心解析", desc: "クリティカル率 +5%", icon: "🔎", cost: 10_000_000_000_000_000_000_000, kind: "critChance", value: 0.05, group: "special", requires: "r_gold2", unlockAt: 10_000_000_000_000_000_000_000, unlockAscensions: 2 },
+  // 共鳴の系統 (v6 新設・施設同士のつながりを強める)
+  { id: "r_syn1", name: "施設共鳴", desc: "全生産 2 倍", icon: "🔗", cost: 1_000_000_000_000_000, kind: "synergy", value: 2, group: "synergy", unlockAt: 1_000_000_000_000_000, unlockPrestiges: 2 },
+  { id: "r_syn2", name: "共鳴増幅", desc: "全生産 2 倍", icon: "📡", cost: 1_000_000_000_000_000_000, kind: "synergy", value: 2, group: "synergy", requires: "r_syn1", unlockAt: 1_000_000_000_000_000_000, unlockPrestiges: 4 },
+  { id: "r_syn3", name: "施設交響曲", desc: "全生産 3 倍", icon: "🎼", cost: 1_000_000_000_000_000_000_000, kind: "synergy", value: 3, group: "synergy", requires: "r_syn2", unlockAt: 1_000_000_000_000_000_000_000, unlockAscensions: 1 },
+  { id: "r_syn4", name: "全施設調和", desc: "全生産 5 倍", icon: "🎵", cost: 1_000_000_000_000_000_000_000_000, kind: "synergy", value: 5, group: "synergy", requires: "r_syn3", unlockAt: 1_000_000_000_000_000_000_000_000, unlockAscensions: 3 },
 ];
 
 export const RESEARCH_GROUPS: { id: ResearchGroup; name: string; desc: string }[] = [
   { id: "click", name: "クリックの研究", desc: "クリック威力を上げる系統" },
   { id: "prod", name: "生産の研究", desc: "施設の生産量を上げる系統" },
   { id: "special", name: "黄金の研究", desc: "金・クリティカル・コンボを上げる系統" },
+  { id: "synergy", name: "共鳴の研究", desc: "施設同士のつながりを強めて生産を上げる系統" },
 ];
 
 // ---- コレクション (施設図鑑・v5) ----
@@ -626,7 +672,7 @@ export const COLLECTION_SETS: CollectionSet[] = [
   {
     id: "col_all",
     name: "全施設コンプリート",
-    desc: "全24施設を10個ずつ所持",
+    desc: "全30施設を10個ずつ所持",
     icon: "🏆",
     reqs: [
       { genId: "cursor", count: 10 },
@@ -641,8 +687,9 @@ export const COLLECTION_SETS: CollectionSet[] = [
       { genId: "blackHole", count: 10 },
       { genId: "galaxy", count: 10 },
       { genId: "dimension", count: 10 },
-      { genId: "nanobot", count: 10 },
-      { genId: "aiCore", count: 10 },
+      { genId: "quantumComputer", count: 10 },
+      { genId: "stellarEngine", count: 10 },
+      { genId: "antimatter", count: 10 },
       { genId: "planetMiner", count: 10 },
       { genId: "spaceStation", count: 10 },
       { genId: "godRealm", count: 10 },
@@ -652,11 +699,32 @@ export const COLLECTION_SETS: CollectionSet[] = [
       { genId: "fateWheel", count: 10 },
       { genId: "infiniteCorridor", count: 10 },
       { genId: "omniscientArchive", count: 10 },
+      { genId: "parallelWorkshop", count: 10 },
+      { genId: "causalityEditor", count: 10 },
+      { genId: "conceptForge", count: 10 },
+      { genId: "dreamFarm", count: 10 },
+      { genId: "primordialCradle", count: 10 },
+      { genId: "altarOfTruth", count: 10 },
     ],
     rewards: [
       { kind: "prod", value: 3 },
       { kind: "click", value: 3 },
     ],
+  },
+  {
+    id: "col_new",
+    name: "超終盤コンプリート",
+    desc: "新しい6施設を25個ずつ所持",
+    icon: "🌌",
+    reqs: [
+      { genId: "parallelWorkshop", count: 25 },
+      { genId: "causalityEditor", count: 25 },
+      { genId: "conceptForge", count: 25 },
+      { genId: "dreamFarm", count: 25 },
+      { genId: "primordialCradle", count: 25 },
+      { genId: "altarOfTruth", count: 25 },
+    ],
+    rewards: [{ kind: "prod", value: 2.5 }],
   },
 ];
 
@@ -704,4 +772,88 @@ export function dailyDeals(date: Date): { genId: string; discount: number }[] {
 /** その施設の今日の割引率 (1 = 通常、0.5 = 半額)。 */
 export function dailyDealDiscount(genId: string, date: Date): number {
   return dailyDeals(date).find((d) => d.genId === genId)?.discount ?? 1;
+}
+
+// ---- 庭園 (ガーデン: 種を植えて育てる・v6) ----
+// 区画は転生・覚醒でリセットされるが、力の種の永続ボーナス・クエスト・研究は残る。
+
+/** 庭園の区画数。 */
+export const GARDEN_PLOTS = 6;
+
+/** 力の種の永続ボーナスの上限 (+50%)。 */
+export const GARDEN_PROD_CAP = 0.5;
+
+export type GardenSeed = {
+  id: string;
+  name: string;
+  desc: string;
+  icon: string;
+  /** 植えるのに必要なコイン */
+  cost: number;
+  /** 育つまでの時間 (ミリ秒) */
+  growMs: number;
+  /** 収穫効果の種類 */
+  effect: "coins" | "golden" | "prod" | "prestige";
+  /** coins: 生産の何分ぶん / prod: 永続生産ボーナスの加算 / prestige: 転生ポイント */
+  value: number;
+  /** 累計獲得がこの額以上で解放 */
+  unlockAt: number;
+};
+
+export const GARDEN_SEEDS: GardenSeed[] = [
+  { id: "seed_coin", name: "コインの種", desc: "収穫で 10 分ぶんの生産を即獲得", icon: "🌱", cost: 1_000, growMs: 60_000, effect: "coins", value: 10, unlockAt: 0 },
+  { id: "seed_golden", name: "金の種", desc: "収穫ですぐに金のボーナスが出現", icon: "🌟", cost: 100_000, growMs: 5 * 60_000, effect: "golden", value: 1, unlockAt: 100_000 },
+  { id: "seed_power", name: "力の種", desc: "収穫で全生産が永続 +1% (最大 +50%)", icon: "💪", cost: 10_000_000, growMs: 30 * 60_000, effect: "prod", value: 0.01, unlockAt: 10_000_000 },
+  { id: "seed_rainbow", name: "虹の種", desc: "収穫で転生ポイント +1", icon: "🌈", cost: 1_000_000_000_000, growMs: 2 * 60 * 60_000, effect: "prestige", value: 1, unlockAt: 1_000_000_000_000 },
+];
+
+// ---- クエスト ( chained goals・v6) ----
+// 順番に1つずつ進む。報酬は請求したときに支払われる。転生・覚醒しても引き継がれる。
+
+export type QuestReward = { kind: "coins" | "prestige"; value: number };
+
+export type Quest = {
+  id: string;
+  title: string;
+  desc: string;
+  icon: string;
+  kind: "totalClicks" | "gens" | "golden" | "prestiges" | "totalEarned" | "perSecond" | "maxGenLevel";
+  target: number;
+  reward: QuestReward;
+};
+
+export const QUESTS: Quest[] = [
+  { id: "q1", title: "はじめてのクリック", desc: "コインを 10 回クリックする", icon: "👆", kind: "totalClicks", target: 10, reward: { kind: "coins", value: 100 } },
+  { id: "q2", title: "施設オーナー", desc: "施設を合計 5 個買う", icon: "🏭", kind: "gens", target: 5, reward: { kind: "coins", value: 500 } },
+  { id: "q3", title: "金の輝き", desc: "金のボーナスを 1 回獲得する", icon: "🌟", kind: "golden", target: 1, reward: { kind: "coins", value: 2_000 } },
+  { id: "q4", title: "量産のはじまり", desc: "毎秒生産 100 を達成する", icon: "🚀", kind: "perSecond", target: 100, reward: { kind: "coins", value: 10_000 } },
+  { id: "q5", title: "百連打", desc: "総クリック数 500 回", icon: "🥊", kind: "totalClicks", target: 500, reward: { kind: "coins", value: 50_000 } },
+  { id: "q6", title: "産業の拡大", desc: "施設を合計 100 個買う", icon: "🏗️", kind: "gens", target: 100, reward: { kind: "coins", value: 200_000 } },
+  { id: "q7", title: "転生への道", desc: "累計 100,000 コイン稼ぐ", icon: "🔄", kind: "totalEarned", target: 100_000, reward: { kind: "prestige", value: 1 } },
+  { id: "q8", title: "秒速の富", desc: "毎秒生産 100,000 を達成する", icon: "💰", kind: "perSecond", target: 100_000, reward: { kind: "coins", value: 1_000_000 } },
+  { id: "q9", title: "転生者への挑戦", desc: "転生を 2 回する", icon: "👑", kind: "prestiges", target: 2, reward: { kind: "prestige", value: 3 } },
+  { id: "q10", title: "伝説のはじまり", desc: "累計 1,000,000,000 コイン稼ぐ", icon: "✨", kind: "totalEarned", target: 1_000_000_000, reward: { kind: "prestige", value: 5 } },
+];
+
+/** クエストの進み具合 (現在値) を返す。 */
+export function questProgress(
+  q: Quest,
+  s: { totalClicks: number; gens: Record<string, number>; goldenClicked: number; prestiges: number; totalEarned: number; bestPerSecond: number; genLevels: Record<string, number> },
+): number {
+  switch (q.kind) {
+    case "totalClicks":
+      return s.totalClicks;
+    case "gens":
+      return Object.values(s.gens).reduce((a, n) => a + n, 0);
+    case "golden":
+      return s.goldenClicked;
+    case "prestiges":
+      return s.prestiges;
+    case "totalEarned":
+      return s.totalEarned;
+    case "perSecond":
+      return s.bestPerSecond;
+    case "maxGenLevel":
+      return Math.max(0, ...Object.values(s.genLevels));
+  }
 }

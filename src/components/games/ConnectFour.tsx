@@ -95,6 +95,9 @@ export default function ConnectFour() {
   const [turn, setTurn] = useState<Cell>(P1);
   const [hoverCol, setHoverCol] = useState<number | null>(null);
   const [score, setScore] = useState({ p1: 0, p2: 0, draws: 0 });
+  // もどる用の履歴 (人間の手の直前の盤面・手番・スコアを積む。CPUの返しは積まないので、
+  // CPU戦では1回の「もどる」で自分の手＋CPUの返しをまとめて取り消す)。
+  const [history, setHistory] = useState<{ board: Cell[]; turn: Cell; score: { p1: number; p2: number; draws: number } }[]>([]);
   // 直前に落としたコマ (落下アニメーション用)。
   const [lastMove, setLastMove] = useState<number | null>(null);
   const cpuTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -112,11 +115,25 @@ export default function ConnectFour() {
     if (mode === "cpu" && turn === P2) return; // CPU の番は操作できない
     const r = lowestEmptyRow(board, col);
     if (r < 0) return;
+    setHistory((h) => [...h, { board, turn, score }]);
     const next = board.slice();
     next[idx(r, col)] = turn;
     setBoard(next);
     setLastMove(idx(r, col));
     setTurn(turn === P1 ? P2 : P1);
+  };
+
+  /** 1手もどる。CPU戦では自分の手＋CPUの返しをまとめて取り消す。終局後は使えない。 */
+  const undo = () => {
+    if (gameOver || history.length === 0) return;
+    if (cpuTimer.current) clearTimeout(cpuTimer.current);
+    const prev = history[history.length - 1];
+    setHistory(history.slice(0, -1));
+    setBoard(prev.board);
+    setTurn(prev.turn);
+    setScore(prev.score);
+    setLastMove(null);
+    setHoverCol(null);
   };
 
   // 決着がついたらスコアに加算する (board が変わるたびに 1 回だけ)。
@@ -158,6 +175,7 @@ export default function ConnectFour() {
     setTurn(P1);
     setHoverCol(null);
     setLastMove(null);
+    setHistory([]);
   };
 
   const changeLevel = (l: CpuLevel) => {
@@ -168,6 +186,7 @@ export default function ConnectFour() {
     setTurn(P1);
     setHoverCol(null);
     setLastMove(null);
+    setHistory([]);
   };
 
   const switchMode = (m: Mode) => {
@@ -179,6 +198,7 @@ export default function ConnectFour() {
     setTurn(P1);
     setHoverCol(null);
     setLastMove(null);
+    setHistory([]);
   };
 
   const p1Label = mode === "cpu" ? "あなた" : "先手";
@@ -211,6 +231,7 @@ export default function ConnectFour() {
 
   const previewCol = !gameOver && hoverCol !== null && lowestEmptyRow(board, hoverCol) >= 0 ? hoverCol : null;
   const leading = score.p1 > score.p2 ? "p1" : score.p2 > score.p1 ? "p2" : null;
+  const moveCount = board.filter((v) => v !== EMPTY).length;
 
   return (
     <div className="w-full max-w-md mx-auto select-none">
@@ -297,6 +318,7 @@ export default function ConnectFour() {
         )}
         {statusText}
         {cpuTurn && <ThinkingDots />}
+        <span className="text-sm font-bold text-white/50">手数 {moveCount}</span>
       </div>
 
       {/* プレビュー (ホバー中の列の上に今の番のコマを表示) */}
@@ -385,13 +407,21 @@ export default function ConnectFour() {
 
       {/* 操作ボタン */}
       <div className="flex items-center gap-2 mt-4">
-        <button type="button" onClick={restart} className="flex-1 py-3 rounded-2xl font-black text-base game-btn-primary">
+        <button type="button" onClick={restart} className="flex-1 min-h-[44px] py-3 rounded-2xl font-black text-base game-btn-primary">
           🔄 もう一度
         </button>
         <button
           type="button"
+          onClick={undo}
+          disabled={gameOver || history.length === 0}
+          className="px-4 min-h-[44px] py-3 rounded-2xl font-bold text-sm bg-white/10 text-white/80 hover:bg-white/15 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          ↩️ もどる
+        </button>
+        <button
+          type="button"
           onClick={() => setScore({ p1: 0, p2: 0, draws: 0 })}
-          className="px-4 py-3 rounded-2xl font-bold text-sm bg-white/10 text-white/80 hover:bg-white/15 transition-colors"
+          className="px-4 min-h-[44px] py-3 rounded-2xl font-bold text-sm bg-white/10 text-white/80 hover:bg-white/15 transition-colors"
         >
           スコアリセット
         </button>

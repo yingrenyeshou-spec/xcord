@@ -919,6 +919,7 @@ app.prepare().then(() => {
           weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 2140, airSpeed: 1.0, fallSpeed: 1.0, jumpVel: -1050, doubleJumpVel: -1050, gravity: 1.0, jumps: 1,
           canWallJump: true,
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
+          dodgeStale: { spot: 25, rollFwd: 35, rollBack: 41, air: 57 },
           w: 54, h: 78,
           colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
           moves: {
@@ -952,6 +953,7 @@ app.prepare().then(() => {
           weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.765, fallSpeed: 1.067, jumpVel: -963, doubleJumpVel: -983, gravity: 1.1, jumps: 1,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [50, 3, 27] },
+          dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 55 },
           w: 56, h: 84,
           colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
           moves: {
@@ -983,6 +985,7 @@ app.prepare().then(() => {
           weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.792, fallSpeed: 1.033, jumpVel: -1083, doubleJumpVel: -1083, gravity: 1.09, jumps: 1,
           canWallJump: true,
           dodges: { spot: [19, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
+          dodgeStale: { spot: 24, rollFwd: 34, rollBack: 40, air: 55 },
           w: 48, h: 60,
           colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
           moves: {
@@ -1019,6 +1022,7 @@ app.prepare().then(() => {
           gravity: 0.74, jumps: 5,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [62, 3, 29] },
+          dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 67 },
           w: 50, h: 56,
           colors: { main: "#ff8fb3", dark: "#d6336c", light: "#ffc2d4", accent: "#4dabf7", skin: "#ff8fb3" },
           moves: {
@@ -1050,6 +1054,7 @@ app.prepare().then(() => {
           weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2580, airSpeed: 1.0, fallSpeed: 1.087, jumpVel: -1004, doubleJumpVel: -1027, gravity: 0.98, jumps: 1,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [48, 4, 32] },
+          dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 53 },
           w: 66, h: 96,
           colors: { main: "#8d5524", dark: "#5c3a1a", light: "#c08a4e", accent: "#e52521", skin: "#e8c39e" },
           moves: {
@@ -1083,6 +1088,7 @@ app.prepare().then(() => {
           weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2410, airSpeed: 0.919, fallSpeed: 1.4, jumpVel: -1674, doubleJumpVel: -1722, gravity: 2.64, jumps: 1,
           canWallJump: true,
           dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
+          dodgeStale: { spot: 23, rollFwd: 32, rollBack: 39, air: 43 },
           w: 52, h: 74,
           colors: { main: "#f08c21", dark: "#9c5510", light: "#ffc078", accent: "#ffffff", skin: "#f8f9fa" },
           moves: {
@@ -1437,6 +1443,16 @@ app.prepare().then(() => {
           shielding: false,
           dodge: null,
           airDodgeUsed: false,
+          dodgeStreak: 0,
+          dodgeLastT: -999,
+          techBuffer: 0,
+          techLockout: 0,
+          techFlash: 0,
+          techKind: null,
+          meteorSlam: false,
+          tumble: false,
+          tumbleT: 0,
+          staleQueue: [],
           ledge: null,
           ledgeCooldown: 0,
           ledgeGrabs: 0,
@@ -1449,9 +1465,11 @@ app.prepare().then(() => {
           grabTimer: 0,
           grabbing: null,
           grabCooldown: 0,
+          grabStartup: 0,
           pummelCd: 0,
           upBUsed: false,
           wallJumpUsed: false,
+          wallJumps: 0,
           punchCharge: 0,
           punchCharging: false,
           swallowed: null,
@@ -1500,6 +1518,7 @@ app.prepare().then(() => {
           hitEvents: [],
           koEvents: [],
           shieldBreaks: [],
+          techEvents: [],
           projectiles: [],
           shake: 0,
           countdown: 3.2,
@@ -1508,6 +1527,9 @@ app.prepare().then(() => {
           timeLimit: Math.max(0, Math.min(600, opts.timeLimit ?? 0)),
           suddenDeath: false,
           blastScale: 1,
+          suddenDeathT: 0,
+          bobOmb: null,
+          bobOmbSpawned: false,
           slowmoT: 0,
           koZoom: null,
           finishing: 0,
@@ -1637,6 +1659,104 @@ app.prepare().then(() => {
       const frames = 0.4 * (kb / 5.4) - 1;
       return Math.max(4 / 60, Math.min(1.0, frames / 60));
   }
+  /** 技の陳腐化 (本家 §8)。直近 9 回のヒットしたワザをキューに入れ、同じワザの
+      繰り返しでダメージとノックバックを下げる。SmashWiki の Ultimate の陳腐化倍率:
+      キュー内の出現回数 n 回につきダメージ ×(1 − 0.09n)、下限 0.55。
+      0 回 (キューに無い) → 1.00、1 回 → 0.91、2 回 → 0.82、3 回 → 0.73、
+      4 回 → 0.64、5 回以上 → 0.55。KB は陳腐化後のダメージで計算する
+      ため自動的に下がり、さらに KB 自体にも同じ倍率を掛ける。
+      (1.05 倍の「新鮮さボーナス」はスマブラ for の仕様で、Ultimate には無い。
+      初回ヒットを 1.00 倍にしないと全ワザの撃墜%が 5% ほど下がってしまう。) */
+  const FIGHTER_STALE_QUEUE_MAX = 9;
+  function fighterStaleDamageMult(f, kind) {
+      const n = f.staleQueue.filter((k) => k === kind).length;
+      if (n === 0)
+          return 1;
+      return Math.max(0.55, 1 - 0.09 * n);
+  }
+  function fighterPushStale(f, kind) {
+      f.staleQueue.unshift(kind);
+      if (f.staleQueue.length > FIGHTER_STALE_QUEUE_MAX)
+          f.staleQueue.length = FIGHTER_STALE_QUEUE_MAX;
+  }
+  /** 回避の陳腐化 (本家 §5)。2 秒以内に回避を繰り返すと総フレームが増え、
+      無敵窓が前後 2F ずつ短くなる。総フレームはキャラ別データ (dodgeStale)。
+      呼び出し時に連打回数を更新する。 */
+  function fighterDodgeFramesFor(f, state, kind, back) {
+      const char = (0, fighterGetCharacter)(f.charId);
+      const base = kind === "spot" ? char.dodges.spot : kind === "roll" ? (back ? char.dodges.rollBack : char.dodges.rollFwd) : char.dodges.air;
+      const staleTotal = kind === "spot" ? char.dodgeStale.spot : kind === "roll" ? (back ? char.dodgeStale.rollBack : char.dodgeStale.rollFwd) : char.dodgeStale.air;
+      const stale = f.dodgeStreak > 0 && state.fightTime - f.dodgeLastT < 2;
+      f.dodgeLastT = state.fightTime;
+      if (stale) {
+          f.dodgeStreak += 1;
+          const invStart = base[1] + 2;
+          return { total: staleTotal, invStart, invEnd: Math.max(invStart, base[2] - 2) };
+      }
+      f.dodgeStreak = 1;
+      return { total: base[0], invStart: base[1], invEnd: base[2] };
+  }
+  /** つかみ保持時間 (本家 §5): 相手の蓄積%が上がるほど短くなる。0% で 1.4 秒、
+      100% で 0.8 秒、175% 以上で下限 0.35 秒。 */
+  function fighterGrabHoldTime(victimDamage) {
+      return Math.max(0.35, 1.4 - victimDamage * 0.006);
+  }
+  /** つかみ判定 (地上の相手に 96px 以内)。成功時はつかみ状態にする。 */
+  function fighterTryGrabConnect(f, state) {
+      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded);
+      if (!victim)
+          return false;
+      const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
+      const dy = victim.y - f.y;
+      const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
+      if (Math.abs(dx) < 96 && Math.abs(dy) < 60 && inFront) {
+          f.grabbing = victim.id;
+          victim.grabbedBy = f.id;
+          victim.grabTimer = fighterGrabHoldTime(victim.damage);
+          victim.attack = null;
+          victim.smashCharge = null;
+          victim.grabStartup = 0;
+          victim.tumble = false;
+          victim.tumbleT = 0;
+          victim.vx = 0;
+          victim.vy = 0;
+          return true;
+      }
+      return false;
+  }
+  /** 地上受け身 (本家 §5)。11F 以内にシールドを押していた & 40F ロックアウト中でない
+      & メテオの叩きつけでない & 空中回避着地でない & 吹っ飛ばされている、の全てを
+      満たすときのみ成立。方向を押していれば前転・後転受け身、それ以外はその場受け身。 */
+  function fighterTryGroundTech(f, state, input) {
+      const airDodgeLanding = f.dodge != null && f.dodge.kind === "air";
+      if (f.techBuffer <= 0 || f.techLockout > 0 || f.meteorSlam || airDodgeLanding)
+          return false;
+      if (!(f.hitstun > 0 || f.tumble))
+          return false;
+      const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      f.techBuffer = 0;
+      f.techLockout = 40 / 60;
+      f.techFlash = 0.4;
+      f.hitstun = 0;
+      f.tumble = false;
+      f.tumbleT = 0;
+      f.meteorSlam = false;
+      f.attack = null;
+      f.dodge = null;
+      if (dir !== 0) {
+          const back = dir !== f.facing;
+          const fr = fighterDodgeFramesFor(f, state, "roll", back);
+          f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [fr.invStart, fr.invEnd] };
+          f.vx = dir * 640;
+          f.techKind = "roll";
+      }
+      else {
+          f.invuln = Math.max(f.invuln, 0.35);
+          f.techKind = "inplace";
+      }
+      state.techEvents.push({ fighter: f.id, kind: f.techKind, x: f.x + f.w / 2, y: f.y + f.h });
+      return true;
+  }
   /** オートキャンセル判定: 技の経過フレームが AC 窓の中なら true。 */
   function fighterIsAutocancel(def, frame) {
       if (!def.autocancel)
@@ -1720,18 +1840,34 @@ app.prepare().then(() => {
       }
       const char = (0, fighterGetCharacter)(victim.charId);
       const weightScale = Math.sqrt(100 / Math.max(50, char.weight));
-      const dmg = o.damage;
+      // 技の陳腐化 (本家 §8): 同じワザの繰り返しでダメージ・KB が下がる。
+      // キューはヒット直前の状態で計算し、このヒットを記録する。
+      const staleMult = o.staleKind ? fighterStaleDamageMult(attacker, o.staleKind) : 1;
+      if (o.staleKind)
+          fighterPushStale(attacker, o.staleKind);
+      const dmg = o.damage * staleMult;
       victim.damage = Math.min(999, victim.damage + dmg);
       attacker.dealt += dmg;
       victim.taken += dmg;
       // 怒り (本家と同じ): 蓄積 50% から発生し、150% で最大 1.1 倍。ノックバックにのみ乗算。
       const rage = 1 + Math.min(0.1, Math.max(0, (attacker.damage - 50) / 100) * 0.1);
-      const kb = (o.baseKb + victim.damage * o.growthKb) * weightScale * rage;
+      const kb = (o.baseKb + victim.damage * o.growthKb) * weightScale * rage * staleMult;
       const diX = o.diX ?? 0;
       if (o.spike) {
-          // メテオ: 横への吹っ飛びは小さく、真下へ強く叩き落とす (本家の下空中攻撃と同じ)。
-          victim.vx = o.dir * kb * 0.25 + diX * 80;
-          victim.vy = Math.max(380, kb * 0.9);
+          if (victim.grounded) {
+              // メテオの地上バウンド (本家 §2): 地上の相手は真下へは吹っ飛ばず、
+              // その場で上へ跳ね返る。メテオ叩きつけにはならない。
+              victim.vx = o.dir * kb * 0.15 + diX * 80;
+              victim.vy = -Math.max(120, kb * 0.45);
+              victim.meteorSlam = false;
+          }
+          else {
+              // メテオ: 横への吹っ飛びは小さく、真下へ強く叩き落とす (本家の下空中攻撃と同じ)。
+              // 地面への叩きつけは受け身できない (本家 §5)。
+              victim.vx = o.dir * kb * 0.25 + diX * 80;
+              victim.vy = Math.max(380, kb * 0.9);
+              victim.meteorSlam = true;
+          }
       }
       else {
           // 吹っ飛び速度は本家並みに大きく取る。旧係数 (横 0.62・縦 0.4) では
@@ -1741,6 +1877,19 @@ app.prepare().then(() => {
           victim.vx = o.dir * kb * 0.7 + diX * 150;
           victim.vy = -Math.max(60, kb * 0.6 * (o.vyMult ?? 1)) - o.lift * 0.5 + (o.diUp ? 120 : 0) - (o.diDown ? 80 : 0);
       }
+      if (!o.spike)
+          victim.meteorSlam = false;
+      // タンブル (本家 §1): 発射速度が 380px/s を超えるとタンブル状態になる。
+      // 閾値は UI のタンブル描画 (空中 + ヒットストゥン + 速度 > 380) と同じ値。
+      const launchSpeed = Math.hypot(victim.vx, victim.vy);
+      if (launchSpeed > 380) {
+          victim.tumble = true;
+          victim.tumbleT = 0;
+      }
+      else {
+          victim.tumble = false;
+          victim.tumbleT = 0;
+      }
       victim.grounded = false;
       victim.groundPlatform = -1;
       victim.fastFall = false;
@@ -1749,6 +1898,7 @@ app.prepare().then(() => {
       victim.ledgeGrabs = 0;
       victim.pendingAerial = null;
       victim.jumpSquat = 0;
+      victim.grabStartup = 0;
       if (!o.noInterrupt) {
           victim.attack = null;
           victim.smashCharge = null;
@@ -1767,7 +1917,16 @@ app.prepare().then(() => {
       });
       state.shake = Math.min(1, state.shake + Math.min(0.9, kb / 700));
   }
+  /** 飛び道具の数制限 (本家 §7)。マリオのファイアボールは画面に最大 2 つまで。
+      他の飛び道具は本家に数の指定がないため制限しない。 */
+  const FIGHTER_PROJECTILE_CAPS = { fireball: 2 };
   function fighterSpawnProjectile(state, owner, kind, spec) {
+      const cap = FIGHTER_PROJECTILE_CAPS[kind];
+      if (cap != null) {
+          const n = state.projectiles.filter((p) => p.owner === owner.id && p.kind === kind).length;
+          if (n >= cap)
+              return;
+      }
       const cx = owner.x + owner.w / 2;
       const cy = owner.y + owner.h * 0.42;
       state.projectiles.push({
@@ -1776,6 +1935,7 @@ app.prepare().then(() => {
           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
           radius: spec.radius, life: spec.life ?? 2.2, gravity: spec.gravity ?? 0,
           fuse: spec.fuse, hitsOwner: spec.hitsOwner, electric: spec.electric ?? false, reflectable: true,
+          staleKind: spec.staleKind,
       });
   }
   function fighterExplodeBomb(state, p) {
@@ -1791,11 +1951,30 @@ app.prepare().then(() => {
           if (fighterCircleHitsBox(p.x, p.y, 110, f)) {
               fighterApplyHit(state, owner, f, {
                   damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
-                  dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: true,
+                  dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: true, staleKind: p.staleKind,
               });
           }
       }
       state.shake = Math.min(1, state.shake + 0.4);
+  }
+  /** ボブ-omb の爆発 (サドンデス)。通常のヒットパイプライン (fighterApplyHit) で
+      半径内の両ファイターに大ダメージ・大ノックバックを与える。攻撃者は
+      中立 (id 0) のため KO の功績は誰にも付かない。 */
+  const bobOmbAttacker = { id: 0, damage: 0, dealt: 0, hitlag: 0 };
+  function fighterExplodeBobOmb(state, b) {
+      for (const f of state.fighters) {
+          if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge)
+              continue;
+          const dx = f.x + f.w / 2 - b.x;
+          const dy = f.y + f.h / 2 - b.y;
+          if (Math.abs(dx) < 220 && Math.abs(dy) < 180) {
+              fighterApplyHit(state, bobOmbAttacker, f, {
+                  damage: 25, baseKb: 520, growthKb: 4.0, lift: 320,
+                  dir: dx >= 0 ? 1 : -1, x: b.x, y: b.y, heavy: true,
+              });
+          }
+      }
+      state.shake = 1;
   }
   function fighterUpdateProjectiles(state) {
       const stage = fighterGetStage(state.stageId);
@@ -1875,6 +2054,7 @@ app.prepare().then(() => {
                   fighterApplyHit(state, owner, f, {
                       damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
                       dir: p.vx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: p.damage >= 12, electric: !!p.electric,
+                      staleKind: p.staleKind,
                   });
                   p.life = 0;
                   break;
@@ -1960,7 +2140,11 @@ app.prepare().then(() => {
       f.jumpsLeft = (0, fighterGetCharacter)(f.charId).jumps;
       f.upBUsed = false;
       f.wallJumpUsed = false;
+      f.wallJumps = 0;
       f.airDodgeUsed = false;
+      f.tumble = false;
+      f.tumbleT = 0;
+      f.grabStartup = 0;
   }
   function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun) {
       victim.grabbedBy = null;
@@ -1987,6 +2171,57 @@ app.prepare().then(() => {
       f.prevLeft = !!input.left;
       f.prevRight = !!input.right;
       f.prevUp = !!input.up;
+  }
+  /** 受け身が成立するまでの時間 (秒)。ファイターが 11F 以内に地面・壁・天井に
+      当たる場合、その時間を返す。当たらない場合は Infinity。
+      シールドを押したとき、受け身が成立しそうなら空中回避より受け身を優先する
+      (本家と同じく、着地直前のシールドは受け身になる。空中回避のヒットストゥン
+      キャンセルが 13F から出せるため、優先順位を付けないとタンブル中の受け身が
+      ほぼ不可能になってしまう)。 */
+  function fighterTimeToSurface(f, state) {
+      let best = Infinity;
+      const g = FIGHTER_GRAVITY * (0, fighterGetCharacter)(f.charId).gravity;
+      for (const p of state.platforms) {
+          if (p.oneWay)
+              continue;
+          const overlapX = f.x + f.w > p.x && f.x < p.x + p.w;
+          const overlapY = f.y + f.h > p.y && f.y < p.y + p.h;
+          if (overlapX && overlapY)
+              return 0; // すでに壁・天井に接している
+          // 地面 (上から乗る): 横が重なっていて、下へ向かっている (上昇中は戻ってくる時間も含む)
+          if (overlapX && f.y + f.h <= p.y) {
+              const dist = p.y - (f.y + f.h);
+              const disc = f.vy * f.vy + 2 * g * dist;
+              const t = (-f.vy + Math.sqrt(Math.max(0, disc))) / g;
+              if (t >= 0)
+                  best = Math.min(best, t);
+          }
+          // 壁 (横から当たる): 縦が重なっていて、壁へ向かっている
+          if (overlapY) {
+              if (f.vx > 0 && f.x + f.w <= p.x) {
+                  const t = (p.x - (f.x + f.w)) / f.vx;
+                  if (t >= 0)
+                      best = Math.min(best, t);
+              }
+              else if (f.vx < 0 && f.x >= p.x + p.w) {
+                  const t = ((p.x + p.w) - f.x) / -f.vx;
+                  if (t >= 0)
+                      best = Math.min(best, t);
+              }
+          }
+          // 天井 (下から当たる): 横が重なっていて、上へ向かっている。
+          // 重力で止まる前に届かない場合は当たらない。
+          if (overlapX && f.y >= p.y + p.h && f.vy < 0) {
+              const dist = f.y - (p.y + p.h);
+              const rise = (f.vy * f.vy) / (2 * g);
+              if (dist <= rise) {
+                  const t = (-f.vy - Math.sqrt(Math.max(0, f.vy * f.vy - 2 * g * dist))) / g;
+                  if (t >= 0)
+                      best = Math.min(best, t);
+              }
+          }
+      }
+      return best;
   }
   //** 壁に接しているか。戻り値は壁ジャンプで押し出す方向 (壁が右側なら -1、左側なら +1)。
   //    本家の壁ジャンプと同じく、壁に張り付いた状態でジャンプすると壁から離れる方向へ跳ぶ。 */
@@ -2055,6 +2290,16 @@ app.prepare().then(() => {
           f.tauntT = Math.max(0, f.tauntT - FIGHTER_STEP);
           f.landingLag = Math.max(0, f.landingLag - FIGHTER_STEP);
           f.dropThrough = Math.max(0, f.dropThrough - FIGHTER_STEP);
+          f.techBuffer = Math.max(0, f.techBuffer - FIGHTER_STEP);
+          f.techLockout = Math.max(0, f.techLockout - FIGHTER_STEP);
+          f.techFlash = Math.max(0, f.techFlash - FIGHTER_STEP);
+          if (f.tumble)
+              f.tumbleT += FIGHTER_STEP;
+          if (f.grounded) {
+              f.tumble = false;
+              f.tumbleT = 0;
+              f.techBuffer = 0;
+          }
           if (f.stocks <= 0)
               continue;
           if (f.respawn > 0) {
@@ -2075,7 +2320,8 @@ app.prepare().then(() => {
               }
               else {
                   f.grabTimer -= FIGHTER_STEP;
-                  if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial)) {
+                  // もがき (本家 §5): 攻撃・ジャンプ・必殺ワザ・シールドの連打で保持時間が短くなる。
+                  if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield)) {
                       f.grabTimer -= 0.12;
                   }
                   f.x = grabber.x + grabber.w / 2 + grabber.facing * 34 - f.w / 2;
@@ -2131,6 +2377,11 @@ app.prepare().then(() => {
               continue;
           }
           const wasGrounded = f.grounded;
+          // 受け身の入力バッファ (本家 §5): 空中で吹っ飛ばされている間にシールドを
+          // 押すと、着地・壁・天井に当たる 11F 前までの受け身が予約される。
+          if (!f.grounded && (f.hitstun > 0 || f.tumble) && input.shield && !f.prevShield && f.techLockout <= 0) {
+              f.techBuffer = 11 / 60;
+          }
           // ---- がけつかまり ----
           if (f.ledge) {
               f.ledge.t += FIGHTER_STEP;
@@ -2149,7 +2400,11 @@ app.prepare().then(() => {
               }
               else if (wantAttack) {
                   fighterClimbFromLedge(f, state);
-                  f.attack = { kind: "jab", t: 0, hits: false };
+                  // 崖上がり攻撃 (本家 §3): 100% 以上では発生が遅く (+5F)、無敵が短い。
+                  const slow = f.damage >= 100;
+                  f.attack = { kind: "jab", t: slow ? -5 / 60 : 0, hits: false };
+                  if (slow)
+                      f.invuln = Math.min(f.invuln, 0.2);
               }
               else if (towardStage) {
                   fighterClimbFromLedge(f, state);
@@ -2170,7 +2425,7 @@ app.prepare().then(() => {
           const grabbing = f.grabbing != null;
           // canActBase: シールド解除の硬直を除いた行動可否。ジャンプ・つかみ・回避は
           // シールド解除中でも出せる (本家と同じ)。
-          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.landingLag <= 0 && f.jumpSquat <= 0;
+          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0;
           let canAct = canActBase && f.shieldDrop <= 0;
           const attacking = !!f.attack;
           const def = f.attack ? fighterAttackDefOf(f, f.attack.kind) : null;
@@ -2178,31 +2433,41 @@ app.prepare().then(() => {
           // ---- 回避 (シールドを押した瞬間の入力で決まる) ----
           // フレームデータはキャラ別 (本家準拠)。無敵は開始数F後から付くため、
           // 進行中に窓の間だけ invuln を更新する。方向空中回避は入力方向へ勢いがつく。
-          if (canActBase && input.shield && !f.prevShield && !attacking && !f.smashCharge && !f.dodge) {
+          // タンブル中の空中回避 (本家 §1): タンブル開始 13F 後から、ヒットストゥン中でも
+          // 空中回避が出せる (ヒットストゥンキャンセル)。出したら硬直とタンブルが消える。
+          // ただし 11F 以内に地面・壁・天井に当たる場合は受け身が優先される
+          // (このティックに押されたシールドで受け身の予約が入っているため)。
+          const tumbleDodgeCancel = f.tumble && f.tumbleT >= 13 / 60 && !f.grounded && !f.airDodgeUsed && fighterTimeToSurface(f, state) > 11 / 60;
+          if ((canActBase || tumbleDodgeCancel) && input.shield && !f.prevShield && !attacking && !f.smashCharge && !f.dodge) {
               const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
               if (f.grounded) {
                   if (dir !== 0) {
                       const back = dir !== f.facing;
-                      const dd = back ? char.dodges.rollBack : char.dodges.rollFwd;
-                      f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: dd[0] / 60, back };
+                      const fr = fighterDodgeFramesFor(f, state, "roll", back);
+                      f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [fr.invStart, fr.invEnd] };
                       f.vx = dir * 640;
                   }
                   else if (input.down) {
-                      const dd = char.dodges.spot;
-                      f.dodge = { kind: "spot", dir: f.facing, t: 0, dur: dd[0] / 60 };
+                      const fr = fighterDodgeFramesFor(f, state, "spot", false);
+                      f.dodge = { kind: "spot", dir: f.facing, t: 0, dur: fr.total / 60, inv: [fr.invStart, fr.invEnd] };
                   }
               }
               else if (!f.airDodgeUsed) {
                   const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
                   const dirY = (input.down ? 1 : 0) - (input.up ? 1 : 0);
                   const len = Math.hypot(dirX, dirY) || 1;
-                  const dd = char.dodges.air;
+                  const fr = fighterDodgeFramesFor(f, state, "air", false);
                   f.dodge = {
-                      kind: "air", dir: dirX !== 0 ? (dirX > 0 ? 1 : -1) : f.facing, t: 0, dur: dd[0] / 60,
-                      mvx: (dirX / len) * 720, mvy: (dirY / len) * 720,
+                      kind: "air", dir: dirX !== 0 ? (dirX > 0 ? 1 : -1) : f.facing, t: 0, dur: fr.total / 60,
+                      mvx: (dirX / len) * 720, mvy: (dirY / len) * 720, inv: [fr.invStart, fr.invEnd],
                   };
                   f.airDodgeUsed = true;
                   f.fastFall = false;
+              }
+              if (f.tumble && f.dodge) {
+                  f.hitstun = 0;
+                  f.tumble = false;
+                  f.tumbleT = 0;
               }
           }
           const busy = !!f.dodge;
@@ -2234,25 +2499,21 @@ app.prepare().then(() => {
               const d = f.dodge;
               d.t += FIGHTER_STEP;
               const dur = d.dur;
+              // 無敵窓は dodge.inv (陳腐化後の値)。未指定の場合はキャラ基礎値 (崖上がりロールなど)。
+              const dd = d.kind === "roll" ? (d.back ? char.dodges.rollBack : char.dodges.rollFwd) : d.kind === "spot" ? char.dodges.spot : char.dodges.air;
+              const inv = d.inv ?? [dd[1], dd[2]];
               if (d.kind === "roll") {
                   f.vx = d.dir * 640 * Math.max(0, 1 - d.t / dur);
-                  const dd = d.back ? char.dodges.rollBack : char.dodges.rollFwd;
-                  if (d.t * 60 >= dd[1] && d.t * 60 <= dd[2])
-                      f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
               }
               else if (d.kind === "spot") {
                   f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
-                  const dd = char.dodges.spot;
-                  if (d.t * 60 >= dd[1] && d.t * 60 <= dd[2])
-                      f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
               }
               else {
                   const k = Math.max(0, 1 - (d.t / dur) * 0.4);
                   f.vx = (d.mvx ?? 0) * k;
-                  const dd = char.dodges.air;
-                  if (d.t * 60 >= dd[1] && d.t * 60 <= dd[2])
-                      f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
               }
+              if (d.t * 60 >= inv[0] && d.t * 60 <= inv[1])
+                  f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
               if (d.t >= dur)
                   f.dodge = null;
           }
@@ -2276,13 +2537,14 @@ app.prepare().then(() => {
                   }
                   else if (f.pummelCd <= 0) {
                       f.pummelCd = 0.3;
-                      victim.damage = Math.min(999, victim.damage + 1.6);
-                      f.dealt += 1.6;
-                      victim.taken += 1.6;
+                      // パンメル 1.3% (本家 §5: マリオ。キャラ別の数値がないため全キャラ同じ)
+                      victim.damage = Math.min(999, victim.damage + 1.3);
+                      f.dealt += 1.3;
+                      victim.taken += 1.3;
                       victim.hitlag = Math.max(victim.hitlag, 0.05);
                       f.hitlag = Math.max(f.hitlag, 0.03);
                       state.hitEvents.push({
-                          attacker: f.id, victim: victim.id, damage: 2,
+                          attacker: f.id, victim: victim.id, damage: 1,
                           x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
                       });
                   }
@@ -2421,10 +2683,15 @@ app.prepare().then(() => {
                   // 壁ジャンプ: 壁に張り付いた状態でジャンプすると壁から離れる方向へ跳ぶ
                   // (二段ジャンプを消費しない)。本家ではマリオ・ピカチュウ・フォックスのみ可。
                   const wdir = fighterWallSide(f, state);
-                  if (wdir !== 0 && !f.wallJumpUsed && char.canWallJump) {
-                      f.vy = char.jumpVel * 0.95;
-                      f.vx = wdir * 420;
+                  if (wdir !== 0 && char.canWallJump) {
+                      // 壁ジャンプの減衰 (本家 §3): 空中での連続壁ジャンプは初速が 0.96 倍ずつ減衰する。
+                      // 1 回の制限は設けない (本家も壁ジャンプ自体は繰り返せる)。壁から離れるため
+                      // 連続するには壁へ戻る必要があり、減衰と合わせて無限滞空にはならない。
+                      const decay = Math.pow(0.96, f.wallJumps);
+                      f.vy = char.jumpVel * 0.95 * decay;
+                      f.vx = wdir * 420 * decay;
                       f.facing = wdir > 0 ? 1 : -1;
+                      f.wallJumps += 1;
                       f.wallJumpUsed = true;
                       f.jumpBuffer = 0;
                       f.fastFall = false;
@@ -2513,36 +2780,38 @@ app.prepare().then(() => {
               }
           }
           // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
+          // シールドつかみは発生 +4F (本家 §4)。4F 後に判定し、相手が離れていれば空振りになる。
           const grabEdge = (input.grab && !f.prevGrab) || (input.attack && !f.prevAttack && f.shielding);
-          if (canActBase && !busy && grabEdge && f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0) {
-              // 本家と同じく、つかみは地上の相手にしか当たらない (空中の相手はすり抜ける)。
-              const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded);
-              if (victim) {
-                  const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
-                  const dy = victim.y - f.y;
-                  const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
-                  if (Math.abs(dx) < 96 && Math.abs(dy) < 60 && inFront) {
-                      f.grabbing = victim.id;
-                      victim.grabbedBy = f.id;
-                      victim.grabTimer = 1.4;
-                      victim.attack = null;
-                      victim.smashCharge = null;
-                      victim.vx = 0;
-                      victim.vy = 0;
-                  }
-                  else {
-                      // つかみ空振りは後隙 30f (本家と同じく反撃される)
-                      f.grabCooldown = 0.5;
-                  }
+          if (canActBase && !busy && grabEdge && f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0 && f.grabStartup <= 0) {
+              if (f.shielding) {
+                  f.grabStartup = 4 / 60;
               }
-              else {
+              else if (!fighterTryGrabConnect(f, state)) {
+                  // つかみ空振りは後隙 30f (本家と同じく反撃される)
                   f.grabCooldown = 0.5;
               }
           }
+          // シールドつかみの発生待ち (判定は fighterTryGrabConnect で行う)
+          if (f.grabStartup > 0) {
+              f.grabStartup -= FIGHTER_STEP;
+              if (f.grabStartup <= 0) {
+                  f.grabStartup = 0;
+                  if (!fighterTryGrabConnect(f, state))
+                      f.grabCooldown = 0.5;
+              }
+          }
           // ---- 通常攻撃の開始 ----
-          if (canAct && !busy && input.attack && !f.prevAttack && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
+          // タンブル中の空中攻撃 (本家 §1): タンブル開始 25F 後から、ヒットストゥン中でも
+          // 空中攻撃が出せる (ヒットストゥンキャンセル)。出したら硬直とタンブルが消える。
+          const tumbleAerialCancel = f.tumble && f.tumbleT >= 25 / 60 && !f.grounded;
+          if ((canAct || tumbleAerialCancel) && !busy && input.attack && !f.prevAttack && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
               if (!f.grounded) {
                   f.attack = { kind: fighterAerialKindFromInput(f, input), t: 0, hits: false };
+                  if (tumbleAerialCancel) {
+                      f.hitstun = 0;
+                      f.tumble = false;
+                      f.tumbleT = 0;
+                  }
               }
               else if (f.runT > 0.25 && Math.abs(f.vx) > FIGHTER_WALK_SPEED * char.walkSpeed) {
                   // ダッシュ攻撃: 走行中に攻撃。方向を押してから 0.25 秒 (15F) 以内なら
@@ -2663,6 +2932,7 @@ app.prepare().then(() => {
                           x: f.x + f.w / 2, y: f.y - 430, vx: 0, vy: 1500,
                           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
                           radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: false,
+                          staleKind: "downB",
                       });
                   }
                   else if (spec.projectile) {
@@ -2676,6 +2946,7 @@ app.prepare().then(() => {
                           gravity: spec.projGravity ?? 0,
                           fuse: spec.projectile === "bomb" ? 1.8 : undefined,
                           electric: spec.projectile === "thunderJolt",
+                          staleKind: atk.kind,
                       });
                   }
                   else if (spec.behavior === "handSlap") {
@@ -2688,6 +2959,7 @@ app.prepare().then(() => {
                               fighterApplyHit(state, f, o, {
                                   damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
                                   dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, vyMult: d.vyMult,
+                                  staleKind: atk.kind,
                               });
                           }
                       }
@@ -2718,6 +2990,7 @@ app.prepare().then(() => {
                           fighterApplyHit(state, f, o, {
                               damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
                               dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true, vyMult: d.vyMult,
+                              staleKind: atk.kind,
                           });
                       }
                   }
@@ -2754,6 +3027,7 @@ app.prepare().then(() => {
                               diX: (vInput.right ? 1 : 0) - (vInput.left ? 1 : 0),
                               diUp: !!vInput.up, diDown: !!vInput.down,
                               vyMult: d.vyMult,
+                              staleKind: atk.kind,
                           });
                       }
                   }
@@ -2794,6 +3068,7 @@ app.prepare().then(() => {
                           spike: !!d.spike,
                           electric: !!d.electric,
                           vyMult: d.vyMult,
+                          staleKind: atk.kind,
                       });
                       if (isCape)
                           victim.facing = (f.facing * -1);
@@ -2808,6 +3083,7 @@ app.prepare().then(() => {
                       fighterSpawnProjectile(state, f, "wave", {
                           damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
                           vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
+                          staleKind: "upB",
                       });
                   }
               }
@@ -2846,6 +3122,7 @@ app.prepare().then(() => {
                   f.jumpsLeft = char.jumps;
                   f.upBUsed = false;
                   f.wallJumpUsed = false;
+                  f.wallJumps = 0;
                   f.airDodgeUsed = false;
                   continue;
               }
@@ -2856,6 +3133,37 @@ app.prepare().then(() => {
               // ステージ端までテレポートして投げの速度が消えてしまう)。
               if (f.y + f.h <= p.y + 8)
                   continue;
+              // 壁・天井受け身 (本家 §5): 吹っ飛ばされている間に壁・天井に当たる 11F 前に
+              // シールドを押していたら受け身が成立。受け身後は 40F ロックアウト。
+              // ジャンプを押していれば壁受け身ジャンプ (壁ジャンプと同じ速度で壁から離れる)。
+              // 上向きに当たった場合は天井受け身 (下へ跳ね返る)。
+              if ((f.hitstun > 0 || f.tumble) && f.techBuffer > 0 && f.techLockout <= 0) {
+                  const away = f.x + f.w / 2 < p.x + p.w / 2 ? -1 : 1;
+                  f.techBuffer = 0;
+                  f.techLockout = 40 / 60;
+                  f.techFlash = 0.4;
+                  f.hitstun = 0;
+                  f.tumble = false;
+                  f.tumbleT = 0;
+                  f.invuln = Math.max(f.invuln, 0.35);
+                  if (f.vy < 0) {
+                      f.vy = 180;
+                      f.vx = away * 200;
+                      f.techKind = "ceiling";
+                  }
+                  else if (input.jump && !f.prevJump) {
+                      f.vy = char.jumpVel * 0.95;
+                      f.vx = away * 420;
+                      f.facing = away > 0 ? 1 : -1;
+                      f.techKind = "wall";
+                  }
+                  else {
+                      f.vy = -260;
+                      f.vx = away * 300;
+                      f.techKind = "wall";
+                  }
+                  state.techEvents.push({ fighter: f.id, kind: f.techKind, x: f.x + f.w / 2, y: f.y + f.h / 2 });
+              }
               // 横から入った場合は押し出す
               if (f.x + f.w / 2 < p.x + p.w / 2) {
                   f.x = p.x - f.w;
@@ -2885,6 +3193,7 @@ app.prepare().then(() => {
                       f.jumpsLeft = char.jumps;
                       f.upBUsed = false;
                       f.wallJumpUsed = false;
+                      f.wallJumps = 0;
                       f.airDodgeUsed = false;
                   }
               }
@@ -2907,13 +3216,22 @@ app.prepare().then(() => {
               f.fastFall = false;
               // 着地・被弾せずに崖をつかんだ回数をリセット (本家と同じ)
               f.ledgeGrabs = 0;
-              if (f.dodge && f.dodge.kind === "air") {
+              // 受け身 (本家 §5): 予約が成立すれば着地隙なしで受け身を取る。
+              // タンブル着地 (受け身失敗) は通常より長い着地隙 (8F)。
+              const teched = fighterTryGroundTech(f, state, input);
+              if (!teched && f.tumble) {
+                  f.landingLag = Math.max(f.landingLag, 8 / 60);
+              }
+              f.tumble = false;
+              f.tumbleT = 0;
+              f.meteorSlam = false;
+              if (!teched && f.dodge && f.dodge.kind === "air") {
                   // 空中回避中に着地すると着地隙 (本家と同じ)。方向回避は 15F、無方向は 10F。
                   const directional = (f.dodge.mvx ?? 0) !== 0 || (f.dodge.mvy ?? 0) !== 0;
                   f.dodge = null;
                   f.landingLag = Math.max(f.landingLag, directional ? 15 / 60 : 10 / 60);
               }
-              if (f.attack) {
+              if (!teched && f.attack) {
                   // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
                   // オートキャンセル窓で着地すると通常着地 (4F) になる (本家と同じ)。
                   // 着地隙の間は移動も含めて行動できない (本家と同じ)。
@@ -2927,7 +3245,7 @@ app.prepare().then(() => {
                   f.attack = null;
                   f.attackCooldown = Math.max(f.attackCooldown, 0.03);
               }
-              else {
+              else if (!teched) {
                   // 空振り着地も硬着地 4F の隙がある (本家と同じ)
                   f.landingLag = Math.max(f.landingLag, 4 / 60);
               }
@@ -2969,6 +3287,10 @@ app.prepare().then(() => {
                       f.jumpsLeft = char.jumps;
                       f.upBUsed = false;
                       f.wallJumpUsed = false;
+                      f.wallJumps = 0;
+                      f.tumble = false;
+                      f.tumbleT = 0;
+                      f.grabStartup = 0;
                       f.attack = null;
                       f.smashCharge = null;
                       f.punchCharging = false;
@@ -3017,6 +3339,7 @@ app.prepare().then(() => {
                   f.jumpsLeft = char.jumps;
                   f.upBUsed = false;
                   f.wallJumpUsed = false;
+                  f.wallJumps = 0;
                   f.airDodgeUsed = false;
                   f.hitstun = 0;
                   f.attack = null;
@@ -3028,6 +3351,17 @@ app.prepare().then(() => {
                   f.jumpSquat = 0;
                   f.pendingAerial = null;
                   f.dodge = null;
+                  f.staleQueue = [];
+                  f.techBuffer = 0;
+                  f.techLockout = 0;
+                  f.techFlash = 0;
+                  f.techKind = null;
+                  f.meteorSlam = false;
+                  f.tumble = false;
+                  f.tumbleT = 0;
+                  f.dodgeStreak = 0;
+                  f.dodgeLastT = -999;
+                  f.grabStartup = 0;
                   f.grabbedBy = null;
                   f.grabbing = null;
                   f.swallowed = null;
@@ -3047,12 +3381,41 @@ app.prepare().then(() => {
       // ---- サドンデス (制限時間切れ) ----
       if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && state.fightTime >= state.timeLimit) {
           state.suddenDeath = true;
-          state.blastScale = 0.72;
+          state.suddenDeathT = 0;
+          // ブラストゾーンはここから徐々に縮む (下のスクリーンシュリンクで 1.0 → 0.72)。
+          state.blastScale = 1;
           for (const f of state.fighters) {
               if (f.stocks > 0)
                   f.damage = 300;
           }
           state.shake = 1;
+      }
+      // サドンデスの進行: スクリーンシュリンク + ボブ-omb (本家 §3)。
+      if (state.suddenDeath && !state.over && state.finishing <= 0) {
+          state.suddenDeathT += FIGHTER_STEP;
+          // スクリーンシュリンク: ブラストゾーンが 30 秒かけて 1.0 → 0.72 まで縮む。
+          state.blastScale = Math.max(0.72, 1 - 0.28 * Math.min(1, state.suddenDeathT / 30));
+          // ボブ-omb: サドンデス開始 14 秒後に 1 回だけ落下してくる。
+          if (!state.bobOmbSpawned && state.suddenDeathT >= 14) {
+              state.bobOmbSpawned = true;
+              const main = fighterMainPlatform(state);
+              const bx = main.x + 80 + ((state.frame * 7919) % Math.max(1, main.w - 160));
+              state.bobOmb = { x: bx, y: -60, vy: 0 };
+          }
+          if (state.bobOmb) {
+              const b = state.bobOmb;
+              b.vy += FIGHTER_GRAVITY * FIGHTER_STEP;
+              b.y += b.vy * FIGHTER_STEP;
+              const main = fighterMainPlatform(state);
+              if (b.y >= main.y && b.x >= main.x && b.x <= main.x + main.w) {
+                  fighterExplodeBobOmb(state, b);
+                  state.bobOmb = null;
+              }
+              else if (b.y > 1200) {
+                  // ステージを外れて落下した (爆発しない)
+                  state.bobOmb = null;
+              }
+          }
       }
       state.hitEvents.length = Math.min(state.hitEvents.length, 12);
   }
@@ -3079,15 +3442,19 @@ app.prepare().then(() => {
       }
       return steps;
   }
-  /** 描画側でイベントを消費する (多重表示を防ぐ)。 */
+  /** 描画側でイベントを消費する (多重表示を防ぐ)。受け身 (techs) もここで返す。
+      UI は ev.techs を読んで受け身の演出 (フラッシュ等) を描く。f.techFlash /
+      f.techKind でも同じ情報が読める。 */
   function fighterDrainEvents(state) {
       const hits = state.hitEvents.slice();
       const kos = state.koEvents.slice();
       const breaks = state.shieldBreaks.slice();
+      const techs = state.techEvents.slice();
       state.hitEvents.length = 0;
       state.koEvents.length = 0;
       state.shieldBreaks.length = 0;
-      return { hits, kos, breaks };
+      state.techEvents.length = 0;
+      return { hits, kos, breaks, techs };
   }
   const FIGHTER_CPU_PROFILE = {
       easy: { react: 0.28, aggro: 0.35, jumpChance: 0.2, shieldChance: 0.05 },

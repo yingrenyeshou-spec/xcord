@@ -149,6 +149,9 @@ interface World {
   stageIdx: number;
   cameraX: number;
   flagPx: number; // 旗の x (px)。level.flagPx のコピー (毎フレーム参照するため)
+  respawnX: number; // チェックポイント (未通過ならスタート地点) の x (px)
+  respawnY: number; // チェックポイント (未通過ならスタート地点) の y (px)
+  checkpointHit: boolean; // チェックポイントを通過したか
   time: number;
   stageT: number;
   clearing: boolean;
@@ -291,10 +294,14 @@ function makePlayer(spawnX: number, spawnY: number): Player {
   };
 }
 
+/** クリア済みステージの保存キー (ワールドマップ用)。 */
+const CLEARED_KEY = "xcord.mario.cleared";
+
 function createWorld(
   stageIdx: number,
   carry: { score: number; coins: number; lives: number },
   muted: boolean,
+  respawn?: { x: number; y: number },
 ): World {
   const level = buildLevel(MARIO_LEVELS[stageIdx]);
   const enemies: Enemy[] = level.enemies.map((e) => {
@@ -319,7 +326,7 @@ function createWorld(
   return {
     level,
     grid: [...level.grid],
-    player: makePlayer(level.spawnX, level.spawnY),
+    player: makePlayer(respawn ? respawn.x : level.spawnX, respawn ? respawn.y : level.spawnY),
     enemies,
     mushrooms: [],
     coins,
@@ -333,10 +340,18 @@ function createWorld(
     lives: carry.lives,
     timeLeft: level.spec.timeLimit,
     stageIdx,
-    cameraX: 0,
+    cameraX: respawn
+      ? Math.max(
+          0,
+          Math.min(respawn.x + PLAYER_W / 2 - VIEW_W * 0.42, level.width * TILE - VIEW_W),
+        )
+      : 0,
     flagPx: level.flagPx,
+    respawnX: respawn ? respawn.x : level.spawnX,
+    respawnY: respawn ? respawn.y : level.spawnY,
+    checkpointHit: !!respawn,
     time: 0,
-    stageT: 0,
+    stageT: respawn ? 2 : 0, // チェックポイント復活では開始バナーを出さない
     clearing: false,
     clearT: 0,
     clearPhase: 0,
@@ -407,6 +422,14 @@ function moveX(w: World, e: Movable, dt: number): boolean {
       const tx = Math.floor((e.x + e.w) / TILE);
       for (let ty = top; ty <= bottom; ty++) {
         if (isSolid(tileAt(w, tx, ty))) {
+          // 土管の角に足先が少しだけかかった場合は、上に乗り上げる (角で引っかからない)。
+          // 12px 以下の段差だけ対象なので、土管の側面や 1 マス分の段差には影響しない。
+          const tileTop = ty * TILE;
+          const overlapBelow = e.y + e.h - tileTop;
+          if (overlapBelow > 0 && overlapBelow <= 12) {
+            e.y = tileTop - e.h;
+            break;
+          }
           e.x = tx * TILE - e.w - 0.01;
           hit = true;
           break;
@@ -416,6 +439,12 @@ function moveX(w: World, e: Movable, dt: number): boolean {
       const tx = Math.floor(e.x / TILE);
       for (let ty = top; ty <= bottom; ty++) {
         if (isSolid(tileAt(w, tx, ty))) {
+          const tileTop = ty * TILE;
+          const overlapBelow = e.y + e.h - tileTop;
+          if (overlapBelow > 0 && overlapBelow <= 12) {
+            e.y = tileTop - e.h;
+            break;
+          }
           e.x = (tx + 1) * TILE + 0.01;
           hit = true;
           break;
@@ -922,6 +951,35 @@ function update(
   // ゴール
   if (!w.clearing && p.x + p.w >= w.flagPx + 10) startClear(w);
 
+  // チェックポイント (中間の旗を越えると、やられたときここから復活する)
+  const cp = w.level.checkpointPx;
+  if (cp != null && !w.checkpointHit && p.x + p.w >= cp) {
+    w.checkpointHit = true;
+    w.respawnX = cp;
+    w.respawnY = GROUND_ROW * TILE - SMALL_H;
+    w.texts.push({
+      x: cp,
+      y: GROUND_ROW * TILE - 110,
+      text: "チェックポイント！",
+      life: 1.4,
+      color: "#7CFC00",
+    });
+    for (let i = 0; i < 12; i++) {
+      w.particles.push({
+        x: cp + (Math.random() - 0.5) * 24,
+        y: GROUND_ROW * TILE - 60 - Math.random() * 60,
+        vx: (Math.random() - 0.5) * 80,
+        vy: -Math.random() * 120 - 20,
+        life: 0.6,
+        maxLife: 0.6,
+        size: 3,
+        color: "#4ade80",
+        grav: 200,
+      });
+    }
+    playSfx(w.muted, "power");
+  }
+
   // 穴に落ちた
   if (p.y > LEVEL_ROWS * TILE + 40) die(w);
 
@@ -1176,6 +1234,34 @@ function drawFlagAndCastle(ctx: CanvasRenderingContext2D, w: World) {
   }
   const castleX = w.flagPx + 4 * TILE - cam;
   if (castleX > -140 && castleX < VIEW_W + 40) drawCastle(ctx, castleX, groundY);
+}
+
+function drawCheckpoint(ctx: CanvasRenderingContext2D, w: World) {
+  const cp = w.level.checkpointPx;
+  if (cp == null) return;
+  const cam = w.cameraX;
+  const poleX = cp - cam;
+  const topY = GROUND_ROW * TILE - 3 * TILE;
+  const groundY = GROUND_ROW * TILE;
+  if (poleX < -60 || poleX > VIEW_W + 60) return;
+  const hit = w.checkpointHit;
+  // 旗竿 (ゴール旗より 1 マス低い)
+  ctx.fillStyle = "#9aa5b1";
+  ctx.fillRect(poleX - 2, topY, 4, groundY - topY);
+  ctx.fillStyle = "#ffd94a";
+  ctx.beginPath();
+  ctx.arc(poleX, topY - 4, 5, 0, Math.PI * 2);
+  ctx.fill();
+  // 旗 (通過前はグレー、通過後は緑)
+  ctx.fillStyle = hit ? "#22c55e" : "#94a3b8";
+  ctx.beginPath();
+  ctx.moveTo(poleX + 2, topY + 8);
+  ctx.lineTo(poleX + 2, topY + 26);
+  ctx.lineTo(poleX + 24, topY + 17);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#5a3a1a";
+  ctx.fillRect(poleX - 8, groundY - 6, 16, 6);
 }
 
 function drawCoin(ctx: CanvasRenderingContext2D, x: number, y: number, nowSec: number, phase: number) {
@@ -1448,6 +1534,7 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
   drawClouds(ctx, w, nowSec);
   drawHills(ctx, w);
   drawFlagAndCastle(ctx, w);
+  drawCheckpoint(ctx, w);
   drawTiles(ctx, w, nowSec);
   // コイン
   for (const c of w.coins) {
@@ -1579,6 +1666,28 @@ export default function MarioBros() {
   const [gameOverScore, setGameOverScore] = useState(0);
   const [startStage, setStartStage] = useState(0);
   const startStageRef = useRef(0);
+  const [cleared, setCleared] = useState<string[]>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(CLEARED_KEY) ?? "[]");
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+
+  /** ステージをクリア済みとして記録する (ワールドマップ用)。 */
+  const markCleared = useCallback((id: string) => {
+    setCleared((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      try {
+        localStorage.setItem(CLEARED_KEY, JSON.stringify(next));
+      } catch {
+        /* 保存できなくても遊べる */
+      }
+      return next;
+    });
+  }, []);
 
   const changePhase = useCallback((p: Phase) => {
     phaseRef.current = p;
@@ -1635,6 +1744,12 @@ export default function MarioBros() {
     else if (phaseRef.current === "paused") changePhase("playing");
   }, [changePhase]);
 
+  /** ステージを最初からやり直す (スコア・コイン・残機はリセット)。 */
+  const restartStage = useCallback(() => {
+    const w = worldRef.current;
+    startGame(w ? w.stageIdx : 0);
+  }, [startGame]);
+
   const quitToTitle = useCallback(() => {
     worldRef.current = createWorld(
       0,
@@ -1689,6 +1804,7 @@ export default function MarioBros() {
             // ステージクリア
             const total = w.score;
             const lastStage = w.stageIdx >= MARIO_LEVELS.length - 1;
+            markCleared(MARIO_LEVELS[w.stageIdx].id);
             setClearInfo({ ...info, total, last: lastStage });
             if (total > 0) {
               reportGameResult("mario", "win", {
@@ -1709,10 +1825,12 @@ export default function MarioBros() {
               setGameOverScore(w.score);
               changePhase("gameover");
             } else {
+              // チェックポイントを通過していればそこから復活する
               worldRef.current = createWorld(
                 w.stageIdx,
                 { score: w.score, coins: w.coinCount, lives: w.lives },
                 w.muted,
+                w.checkpointHit ? { x: w.respawnX, y: w.respawnY } : undefined,
               );
             }
           },
@@ -1826,7 +1944,7 @@ export default function MarioBros() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [changePhase, startGame, nextStage, togglePause]);
+  }, [changePhase, startGame, nextStage, togglePause, markCleared]);
 
   const blurButton = (e: ReactMouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
@@ -1835,16 +1953,28 @@ export default function MarioBros() {
   return (
     <div className="mx-auto w-full max-w-3xl">
       <div className="rounded-2xl border border-white/10 bg-slate-900/80 p-3 text-white shadow-lg">
-        {/* HUD */}
+        {/* HUD (数値は幅を固定して、増減してもレイアウトが動かない) */}
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
           <div className="flex items-center gap-3 font-bold">
-            <span>スコア {String(hud.score).padStart(6, "0")}</span>
-            <span>🪙×{hud.coins}</span>
-            <span>❤️×{hud.lives}</span>
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              スコア
+              <span className="inline-block min-w-[6ch] tabular-nums">
+                {String(hud.score).padStart(6, "0")}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              🪙×<span className="inline-block min-w-[2ch] tabular-nums">{hud.coins}</span>
+            </span>
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              ❤️×<span className="inline-block min-w-[2ch] tabular-nums">{hud.lives}</span>
+            </span>
           </div>
           <div className="flex items-center gap-3">
-            <span>タイム {hud.time}</span>
-            <span>ステージ 1-{hud.stage}</span>
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              タイム
+              <span className="inline-block min-w-[3ch] tabular-nums">{hud.time}</span>
+            </span>
+            <span className="whitespace-nowrap">ステージ 1-{hud.stage}</span>
             <button
               type="button"
               onClick={(e) => {
@@ -1894,24 +2024,40 @@ export default function MarioBros() {
               <p className="text-sm text-white/85">
                 3つのステージを駆け抜けよう！敵を踏んで、コインを集めて、旗を目指せ。
               </p>
-              <div className="flex gap-2">
+              {/* ワールドマップ (クリア済みステージには ✓) */}
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {MARIO_LEVELS.map((lv, i) => (
-                  <button
-                    key={lv.id}
-                    type="button"
-                    onClick={(e) => {
-                      setStartStage(i);
-                      startStageRef.current = i;
-                      blurButton(e);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-sm font-bold ${
-                      startStage === i ? "bg-yellow-400 text-black" : "bg-white/15 hover:bg-white/25"
-                    }`}
-                  >
-                    {lv.name}
-                  </button>
+                  <span key={lv.id} className="flex items-center gap-1.5">
+                    {i > 0 && <span className="text-white/50" aria-hidden>———</span>}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        setStartStage(i);
+                        startStageRef.current = i;
+                        blurButton(e);
+                      }}
+                      className={`relative rounded-lg px-3 py-1.5 text-sm font-bold ${
+                        startStage === i ? "bg-yellow-400 text-black" : "bg-white/15 hover:bg-white/25"
+                      }`}
+                    >
+                      {lv.name}
+                      {cleared.includes(lv.id) && (
+                        <span
+                          className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-green-500 text-[11px] font-black text-white"
+                          title="クリア済み"
+                        >
+                          ✓
+                        </span>
+                      )}
+                    </button>
+                  </span>
                 ))}
               </div>
+              <p className="text-xs text-white/60">
+                {cleared.length > 0
+                  ? `クリア済み: ${cleared.join("・")} (${cleared.length}/3)`
+                  : "まだクリアしたステージはありません"}
+              </p>
               <button
                 type="button"
                 onClick={(e) => {
@@ -1946,6 +2092,37 @@ export default function MarioBros() {
               >
                 ▶ 再開する
               </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  restartStage();
+                  blurButton(e);
+                }}
+                className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
+              >
+                🔁 ステージを最初から
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  quitToTitle();
+                  blurButton(e);
+                }}
+                className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
+              >
+                🗺 ステージ選択
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  setMuted(!muted);
+                  blurButton(e);
+                }}
+                className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
+              >
+                {muted ? "🔇 音オフ" : "🔊 音オン"}
+              </button>
+              <p className="text-xs text-white/60">Pキーでも再開できます</p>
             </div>
           )}
 
@@ -2014,8 +2191,10 @@ export default function MarioBros() {
           </div>
         </div>
 
-        <p className="mt-2 text-center text-xs text-white/60">
+        <p className="mt-2 text-center text-xs leading-relaxed text-white/60">
           ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　Shift: ダッシュ　P: 一時停止
+          <br />
+          緑の旗のチェックポイントを越えると、やられてもそこから再開できるよ。
         </p>
       </div>
     </div>

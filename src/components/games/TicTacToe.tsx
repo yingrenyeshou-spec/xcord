@@ -22,6 +22,9 @@ const LINES: number[][] = [
 
 const EMPTY_BOARD: Cell[] = Array(9).fill(null);
 
+/** CPU レベルの短い名前 (スコア欄の見出し用)。 */
+const LEVEL_LABEL: Record<CpuLevel, string> = { easy: "よわい", normal: "ふつう", hard: "つよい" };
+
 /** CPU の強さの説明 (1行ずつ)。 */
 const LEVEL_DESC: Record<CpuLevel, string> = {
   easy: "よわい：たまにミスするよ。気軽にどうぞ",
@@ -62,6 +65,10 @@ export default function TicTacToe() {
   const [board, setBoard] = useState<Cell[]>(EMPTY_BOARD);
   const [turn, setTurn] = useState<Mark>("○");
   const [scores, setScores] = useState({ first: 0, second: 0, draws: 0 });
+  // もどる用の履歴 (人間の手の直前の盤面・手番・スコアを積む。CPUの返しは積まないので、
+  // CPU戦では1回の「もどる」で自分の手＋CPUの返しをまとめて取り消す)。
+  const [history, setHistory] = useState<{ board: Cell[]; turn: Mark; scores: { first: number; second: number; draws: number } }[]>([]);
+  const [hint, setHint] = useState<number | null>(null);
   // 直前に置かれたマス (ポップインアニメーション用) とホバー中のマス (ゴースト表示用)。
   const [lastPlaced, setLastPlaced] = useState<number | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -97,6 +104,8 @@ export default function TicTacToe() {
   const place = (i: number) => {
     if (board[i] || over) return;
     if (mode === "cpu" && turn !== "○") return; // CPU の番は触れない
+    setHistory((h) => [...h, { board, turn, scores }]);
+    setHint(null);
     const next = [...board];
     next[i] = turn;
     const r = getWinner(next);
@@ -124,14 +133,40 @@ export default function TicTacToe() {
     setTurn("○");
     setLastPlaced(null);
     setHoverIdx(null);
+    setHistory([]);
+    setHint(null);
+  };
+
+  /** 1手もどる。CPU戦では自分の手＋CPUの返しをまとめて取り消す。終局後は使えない。 */
+  const undo = () => {
+    if (over || history.length === 0) return;
+    const prev = history[history.length - 1];
+    setHistory(history.slice(0, -1));
+    setBoard(prev.board);
+    setTurn(prev.turn);
+    setScores(prev.scores);
+    setLastPlaced(null);
+    setHoverIdx(null);
+    setHint(null);
+  };
+
+  /** 今の手番の最善手（完全読み）をハイライトする。 */
+  const showHint = () => {
+    if (over) return;
+    if (mode === "cpu" && turn !== "○") return;
+    const i = pickTicTacToeMove(board, turn, turn === "○" ? "×" : "○", "hard");
+    if (i >= 0) setHint(i);
   };
 
   const changeLevel = (l: CpuLevel) => {
     setLevel(l);
     setBoard(EMPTY_BOARD);
     setTurn("○");
+    setScores({ first: 0, second: 0, draws: 0 });
     setLastPlaced(null);
     setHoverIdx(null);
+    setHistory([]);
+    setHint(null);
   };
 
   const changeMode = (m: Mode) => {
@@ -141,6 +176,8 @@ export default function TicTacToe() {
     setScores({ first: 0, second: 0, draws: 0 });
     setLastPlaced(null);
     setHoverIdx(null);
+    setHistory([]);
+    setHint(null);
   };
 
   const resultText =
@@ -187,6 +224,10 @@ export default function TicTacToe() {
         .ttt-pop { display: inline-block; animation: ttt-pop .28s cubic-bezier(.2,.9,.3,1.4) both; }
         @keyframes ttt-win-pulse { 0%,100% { transform: scale(1); filter: brightness(1); } 50% { transform: scale(1.05); filter: brightness(1.3); } }
         .ttt-win { animation: ttt-win-pulse .9s ease-in-out infinite; }
+        @keyframes ttt-hint { 0%,100% { box-shadow: 0 0 0 0 rgba(250,204,21,.75); } 50% { box-shadow: 0 0 0 7px rgba(250,204,21,0); } }
+        .ttt-hint { animation: ttt-hint 1s ease-in-out infinite; }
+        @keyframes ttt-draw { 0%,100% { opacity: 1; } 50% { opacity: .7; } }
+        .ttt-draw { animation: ttt-draw 1.2s ease-in-out infinite; }
         @keyframes ttt-card-in { from { transform: scale(.92) translateY(6px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
         .ttt-card-in { animation: ttt-card-in .3s ease-out both; }
       `}</style>
@@ -249,7 +290,7 @@ export default function TicTacToe() {
       <div
         className={`mt-3 grid grid-cols-3 gap-2 transition-opacity ${
           cpuThinking ? "opacity-80" : ""
-        }`}
+        } ${winner === "draw" ? "ttt-draw" : ""}`}
       >
         {board.map((cell, i) => {
           const isWinCell = winSet.has(i);
@@ -274,7 +315,7 @@ export default function TicTacToe() {
                     : cell === "×"
                       ? "bg-white/10 text-rose-300"
                       : "bg-white/10 text-white hover:bg-white/20 active:bg-white/25"
-              } ${playable ? "cursor-pointer" : "cursor-default"}`}
+              } ${hint === i && !isWinCell ? "ttt-hint ring-2 ring-amber-300" : ""} ${playable ? "cursor-pointer" : "cursor-default"}`}
             >
               {cell ? (
                 <span className={i === lastPlaced ? "ttt-pop" : undefined}>{cell}</span>
@@ -287,6 +328,11 @@ export default function TicTacToe() {
           );
         })}
       </div>
+
+      {/* ヒント表示 (高さを確保してレイアウトが動かないようにする) */}
+      <p className="mt-2 flex min-h-[1.25rem] items-center justify-center text-center text-xs font-bold text-amber-300" aria-live="polite">
+        {hint !== null && !over ? `💡 ヒント：${hint + 1}番目のマスが最善手だよ` : ""}
+      </p>
 
       {/* 結果セレブレーション */}
       {over && (
@@ -304,8 +350,11 @@ export default function TicTacToe() {
         </div>
       )}
 
-      {/* スコア */}
-      <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+      {/* スコア (CPU戦は今のレベルとの対戦成績) */}
+      <p className="mt-4 text-center text-[11px] font-bold text-white/50">
+        {mode === "cpu" ? `${LEVEL_LABEL[level]}との対戦成績` : "このセッションの成績"}
+      </p>
+      <div className="mt-1.5 grid grid-cols-3 gap-2 text-center">
         <div
           className={`rounded-2xl bg-white/10 px-2 py-2 ${
             leading === "first" ? "ring-2 ring-amber-300/70" : ""
@@ -326,6 +375,26 @@ export default function TicTacToe() {
           <div className="text-xs text-white/60">{secondLabel}</div>
           <div className="text-xl font-black tabular-nums">{scores.second}</div>
         </div>
+      </div>
+
+      {/* もどる・ヒント */}
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={undo}
+          disabled={over || history.length === 0}
+          className="min-h-[44px] rounded-2xl bg-white/10 px-3 py-2.5 text-sm font-black text-white/90 transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          ↩️ もどる
+        </button>
+        <button
+          type="button"
+          onClick={showHint}
+          disabled={over || (mode === "cpu" && turn !== "○")}
+          className="min-h-[44px] rounded-2xl bg-white/10 px-3 py-2.5 text-sm font-black text-white/90 transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          💡 ヒント
+        </button>
       </div>
 
       {/* もう一度 */}

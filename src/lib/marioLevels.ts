@@ -43,6 +43,8 @@ export interface LevelSpec {
   coins: CoinSpec[];
   enemies: EnemySpec[];
   flagX: number; // ゴールの旗のタイル x
+  /** チェックポイント旗のタイル x (ここを越えると死んだときにここから復活する)。 */
+  checkpointX?: number;
 }
 
 /** 階段ブロックを生成する。up=true なら上り、false なら下り。 */
@@ -135,6 +137,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { kind: "goomba", x: 148, y: 12 },
     ],
     flagX: 168,
+    checkpointX: 86,
   },
   {
     id: "1-2",
@@ -206,6 +209,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { kind: "turtle", x: 146, y: 12 },
     ],
     flagX: 188,
+    checkpointX: 98,
   },
   {
     id: "1-3",
@@ -294,6 +298,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { kind: "flyer", x: 175, y: 6 },
     ],
     flagX: 208,
+    checkpointX: 112,
   },
 ];
 
@@ -320,6 +325,8 @@ export interface BuiltLevel {
   enemies: BuiltEnemy[];
   coins: { x: number; y: number }[]; // px (中心)
   flagPx: number; // 旗の x (px)
+  /** チェックポイント旗の x 座標 (px)。ないステージは null。 */
+  checkpointPx: number | null;
   spawnX: number; // px
   spawnY: number; // px (小さい状態の左上 y)
 }
@@ -380,6 +387,7 @@ export function buildLevel(spec: LevelSpec): BuiltLevel {
     enemies,
     coins,
     flagPx: spec.flagX * TILE,
+    checkpointPx: spec.checkpointX != null ? spec.checkpointX * TILE : null,
     spawnX: 2 * TILE,
     spawnY: GROUND_ROW * TILE - 28,
   };

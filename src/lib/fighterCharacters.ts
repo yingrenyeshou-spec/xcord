@@ -85,6 +85,10 @@ export type CharacterDef = {
   canWallJump: boolean;
   /** 回避のフレームデータ (本家準拠) */
   dodges: { spot: DodgeFrames; rollFwd: DodgeFrames; rollBack: DodgeFrames; air: DodgeFrames };
+  /** 回避の陳腐化 (本家 §5): 2 秒以内に回避を繰り返したときの総フレーム。
+      空中回避の本家数値は未調査のため基礎値 +5F。無敵窓は前後 2F ずつ短くなる
+      (エンジン側で計算)。 */
+  dodgeStale: { spot: number; rollFwd: number; rollBack: number; air: number };
   w: number;
   h: number;
   colors: { main: string; dark: string; light: string; accent: string; skin: string };
@@ -99,6 +103,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 2140, airSpeed: 1.0, fallSpeed: 1.0, jumpVel: -1050, doubleJumpVel: -1050, gravity: 1.0, jumps: 1,
     canWallJump: true,
     dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
+    dodgeStale: { spot: 25, rollFwd: 35, rollBack: 41, air: 57 },
     w: 54, h: 78,
     colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
     moves: {
@@ -132,6 +137,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.765, fallSpeed: 1.067, jumpVel: -963, doubleJumpVel: -983, gravity: 1.1, jumps: 1,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [50, 3, 27] },
+    dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 55 },
     w: 56, h: 84,
     colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
     moves: {
@@ -163,6 +169,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.792, fallSpeed: 1.033, jumpVel: -1083, doubleJumpVel: -1083, gravity: 1.09, jumps: 1,
     canWallJump: true,
     dodges: { spot: [19, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
+    dodgeStale: { spot: 24, rollFwd: 34, rollBack: 40, air: 55 },
     w: 48, h: 60,
     colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
     moves: {
@@ -199,6 +206,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     gravity: 0.74, jumps: 5,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [62, 3, 29] },
+    dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 67 },
     w: 50, h: 56,
     colors: { main: "#ff8fb3", dark: "#d6336c", light: "#ffc2d4", accent: "#4dabf7", skin: "#ff8fb3" },
     moves: {
@@ -230,6 +238,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2580, airSpeed: 1.0, fallSpeed: 1.087, jumpVel: -1004, doubleJumpVel: -1027, gravity: 0.98, jumps: 1,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [48, 4, 32] },
+    dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 53 },
     w: 66, h: 96,
     colors: { main: "#8d5524", dark: "#5c3a1a", light: "#c08a4e", accent: "#e52521", skin: "#e8c39e" },
     moves: {
@@ -263,6 +272,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2410, airSpeed: 0.919, fallSpeed: 1.4, jumpVel: -1674, doubleJumpVel: -1722, gravity: 2.64, jumps: 1,
     canWallJump: true,
     dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
+    dodgeStale: { spot: 23, rollFwd: 32, rollBack: 39, air: 43 },
     w: 52, h: 74,
     colors: { main: "#f08c21", dark: "#9c5510", light: "#ffc078", accent: "#ffffff", skin: "#f8f9fa" },
     moves: {

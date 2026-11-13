@@ -136,6 +136,11 @@ export default function Reversi() {
   const [showResult, setShowResult] = useState(false);
   // ホバー中の置けるマス (ひっくり返る枚数のプレビュー用)
   const [hoverCell, setHoverCell] = useState<string | null>(null);
+  // もどる用の履歴 (人間の手の直前の盤面・手番・手数・最終手を積む。CPUの返しは積まないので
+  // CPU戦では1回の「もどる」で自分の手＋CPUの返しをまとめて取り消す) とヒント・ドット表示切替。
+  const [history, setHistory] = useState<{ board: Board; turn: Player; moveSeq: number; lastMove: [number, number] | null }[]>([]);
+  const [showHints, setShowHints] = useState(true);
+  const [hint, setHint] = useState<{ key: string; flips: number } | null>(null);
 
   const counts = useMemo(() => countDiscs(board), [board]);
   const moves = useMemo(() => (over ? new Map<string, Array<[number, number]>>() : validMoves(board, turn)), [board, turn, over]);
@@ -227,6 +232,8 @@ export default function Reversi() {
     setPassInfo(null);
     setShowResult(false);
     setHoverCell(null);
+    setHistory([]);
+    setHint(null);
   };
 
   const restart = () => {
@@ -247,8 +254,52 @@ export default function Reversi() {
   const onCell = (r: number, c: number) => {
     if (over || cpuThinking || !humanTurn) return;
     if (!moves.has(`${r},${c}`)) return;
+    setHistory((h) => [...h, { board: board.map((row) => [...row]), turn, moveSeq, lastMove }]);
+    setHint(null);
     commitMove(r, c, turn);
   };
+
+  /** 1手もどる。CPU戦では自分の手＋CPUの返しをまとめて取り消す。終局後・CPU思考中は使えない。 */
+  const undo = () => {
+    if (over || cpuThinking || history.length === 0) return;
+    const prev = history[history.length - 1];
+    setHistory(history.slice(0, -1));
+    setBoard(prev.board);
+    setTurn(prev.turn);
+    setMoveSeq(prev.moveSeq);
+    setLastMove(prev.lastMove);
+    setFlipAnim(null);
+    setNotice(null);
+    setPassInfo(null);
+    setHint(null);
+    setHoverCell(null);
+  };
+
+  /** 今の手番の最善手（置いた後の自分の石−相手の石が最大になる手）をハイライトする。 */
+  const showHint = () => {
+    if (over || cpuThinking || !humanTurn || moves.size === 0) return;
+    let best: { key: string; diff: number; flips: number } | null = null;
+    for (const [key, flips] of moves) {
+      const [r, c] = key.split(",").map(Number);
+      const sim: Board = board.map((row) => [...row]);
+      sim[r][c] = turn;
+      for (const [fr, fc] of flips) sim[fr][fc] = turn;
+      const { black, white } = countDiscs(sim);
+      const mine = turn === BLACK ? black : white;
+      const theirs = turn === BLACK ? white : black;
+      const diff = mine - theirs;
+      if (!best || diff > best.diff || (diff === best.diff && flips.length > best.flips)) {
+        best = { key, diff, flips: flips.length };
+      }
+    }
+    if (best) setHint(best);
+  };
+
+  const hintLabel = useMemo(() => {
+    if (!hint) return null;
+    const [r, c] = hint.key.split(",").map(Number);
+    return `${COLS[c]}${r + 1} に置くと ${hint.flips}枚返せるよ`;
+  }, [hint]);
 
   const statusText = over
     ? winner === 0
@@ -403,6 +454,18 @@ export default function Reversi() {
         </div>
       )}
 
+      {/* 置ける場所ドットの表示切替 */}
+      <div className="mt-2 flex justify-center">
+        <button
+          type="button"
+          onClick={() => setShowHints((v) => !v)}
+          aria-pressed={showHints}
+          className="min-h-[36px] rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/80 transition-colors hover:bg-white/20"
+        >
+          {showHints ? "● 置ける場所：表示中" : "○ 置ける場所：非表示"}
+        </button>
+      </div>
+
       {/* 盤面 (座標付き) */}
       <div className="relative mt-3 rounded-2xl bg-emerald-800 p-1.5 sm:p-2 shadow-inner">
         <div className="grid" style={{ gridTemplateColumns: "20px 1fr", gridTemplateRows: "20px 1fr" }}>
@@ -440,7 +503,9 @@ export default function Reversi() {
                     onBlur={() => setHoverCell(null)}
                     className={`group relative flex items-center justify-center rounded-[4px] ${
                       (r + c) % 2 === 0 ? "bg-emerald-600" : "bg-emerald-500/80"
-                    } ${isValid ? "cursor-pointer active:scale-[0.94]" : "cursor-default"} transition-transform`}
+                    } ${isValid ? "cursor-pointer active:scale-[0.94]" : "cursor-default"} transition-transform ${
+                      hint?.key === key ? "ring-2 ring-amber-300" : ""
+                    }`}
                   >
                     {disc !== EMPTY ? (
                       <span
@@ -458,7 +523,7 @@ export default function Reversi() {
                               : undefined
                         }
                       />
-                    ) : isValid ? (
+                    ) : isValid && showHints ? (
                       <>
                         <span
                           className="block h-[30%] w-[30%] rounded-full bg-white/70 ring-2 ring-white/40 transition-opacity group-hover:opacity-0"
@@ -532,14 +597,38 @@ export default function Reversi() {
       <div className="mt-3 min-h-[1.75rem] text-center text-sm">
         {notice ? (
           <span className={over ? "font-black text-base" : "text-amber-200"}>{notice}</span>
+        ) : hintLabel ? (
+          <span className="font-bold text-amber-300">💡 ヒント：{hintLabel}</span>
         ) : (
-          <span className="text-white/50">{mode === "cpu" ? "置ける場所にドットが表示されます。ホバーすると何枚返るか見えます" : "同じ画面で交互に置いてください"}</span>
+          <span className="text-white/50">
+            {mode === "cpu"
+              ? showHints
+                ? "置ける場所にドットが表示されます。ホバーすると何枚返るか見えます"
+                : "ヒントボタンでおすすめの手が見られます"
+              : "同じ画面で交互に置いてください"}
+          </span>
         )}
       </div>
 
-      {/* もう一度 */}
-      <div className="mt-2 flex justify-center">
-        <button type="button" onClick={restart} className="game-btn-primary rounded-2xl px-8 py-3 text-base font-black">
+      {/* もどる・ヒント・もう一度 */}
+      <div className="mt-2 flex items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={undo}
+          disabled={over || cpuThinking || history.length === 0}
+          className="min-h-[44px] shrink-0 rounded-2xl bg-white/10 px-4 py-2.5 text-sm font-black text-white/90 transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          ↩️ もどる
+        </button>
+        <button
+          type="button"
+          onClick={showHint}
+          disabled={over || cpuThinking || !humanTurn || moves.size === 0}
+          className="min-h-[44px] shrink-0 rounded-2xl bg-white/10 px-4 py-2.5 text-sm font-black text-white/90 transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          💡 ヒント
+        </button>
+        <button type="button" onClick={restart} className="game-btn-primary min-h-[44px] flex-1 rounded-2xl px-8 py-2.5 text-base font-black">
           もう一度
         </button>
       </div>

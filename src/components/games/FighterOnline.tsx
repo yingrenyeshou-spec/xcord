@@ -369,7 +369,16 @@ const GAME_KEYS = [...KEY_LEFT, ...KEY_RIGHT, ...KEY_DOWN, ...KEY_JUMP, ...KEY_S
 
 type SearchedUser = { id: string; username: string; displayName: string | null; avatarUrl: string | null };
 
-function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, shake: number, platforms?: StagePlatform[]) {
+// ===== Stage visuals — shared block (BYTE-IDENTICAL in FighterGame.tsx and FighterOnline.tsx) =====
+// drawStage + drawStageBackdrop + loupe / fast-fall stars / sudden-death vignette / landing dust.
+// Original canvas art only. No Nintendo/Smash artwork, sprites, or background images.
+
+function bgHash(i: number, salt: number): number {
+  const v = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, shake: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340) {
   const stage = getStage(stageId);
   // 動く足場は state.platforms (ライブ位置) を描く。未対応の古い状態では静的レイアウトにフォールバック。
   const live = platforms ?? stage.platforms;
@@ -377,39 +386,62 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, sh
   if (shake > 0.01) {
     ctx.translate((Math.random() - 0.5) * 22 * shake, (Math.random() - 0.5) * 22 * shake);
   }
+  // ステージごとの空グラデーション (テーマ3種では足りないため id で分ける)。
   const grad = ctx.createLinearGradient(0, 0, 0, STAGE_H);
-  if (stage.theme === "dusk") {
-    grad.addColorStop(0, "#1b1740");
-    grad.addColorStop(0.45, "#3b2a63");
-    grad.addColorStop(0.75, "#7a4a74");
-    grad.addColorStop(1, "#241b3c");
-  } else if (stage.theme === "sky") {
+  if (stageId === "harbor") {
+    grad.addColorStop(0, "#2a1740");
+    grad.addColorStop(0.45, "#7a3a5e");
+    grad.addColorStop(0.75, "#e8734a");
+    grad.addColorStop(1, "#3a1f3c");
+  } else if (stageId === "skyline") {
+    grad.addColorStop(0, "#060a24");
+    grad.addColorStop(0.55, "#0e2a52");
+    grad.addColorStop(1, "#123a5e");
+  } else if (stageId === "forge") {
+    grad.addColorStop(0, "#1a0805");
+    grad.addColorStop(0.55, "#4a1408");
+    grad.addColorStop(1, "#8a2a10");
+  } else if (stageId === "battlefield") {
+    grad.addColorStop(0, "#3f8fd2");
+    grad.addColorStop(0.5, "#7cc0ee");
+    grad.addColorStop(1, "#cfeaff");
+  } else if (stageId === "final") {
+    grad.addColorStop(0, "#050308");
+    grad.addColorStop(0.55, "#160a2e");
+    grad.addColorStop(1, "#2a1048");
+  } else if (stageId === "smallbattle") {
+    grad.addColorStop(0, "#1c1445");
+    grad.addColorStop(0.4, "#5a2d63");
+    grad.addColorStop(0.75, "#c96a4a");
+    grad.addColorStop(1, "#2a1740");
+  } else if (stageId === "village") {
+    grad.addColorStop(0, "#5aa9e6");
+    grad.addColorStop(0.55, "#a8d8f0");
+    grad.addColorStop(1, "#ffe9b8");
+  } else if (stageId === "stadium") {
+    grad.addColorStop(0, "#0a0f26");
+    grad.addColorStop(0.55, "#16224d");
+    grad.addColorStop(1, "#0a0f26");
+  } else if (stageId === "steps") {
+    grad.addColorStop(0, "#2f7fc4");
+    grad.addColorStop(0.55, "#7cc4ee");
+    grad.addColorStop(1, "#e8f6ff");
+  } else {
     grad.addColorStop(0, "#0d2a4a");
     grad.addColorStop(0.5, "#1c5b86");
     grad.addColorStop(1, "#0b1b2e");
-  } else {
-    grad.addColorStop(0, "#2a0e12");
-    grad.addColorStop(0.5, "#7a2413");
-    grad.addColorStop(1, "#180708");
   }
   ctx.fillStyle = grad;
   // カメラが引いたときにも画面端が透けないよう、ステージより広く塗る
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
-  // 背景の光は控えめに (ファイターが埋もれないよう数を減らし暗くする)。
-  for (let i = 0; i < 3; i++) {
-    const x = ((i * 397 + t * (10 + i * 4)) % (STAGE_W + 400)) - 200;
-    const y = 90 + i * 90;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, 170);
-    g.addColorStop(0, "rgba(255,255,255,0.05)");
-    g.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, 170, 0, Math.PI * 2);
-    ctx.fill();
-  }
+
+  // ステージごとの背景画 (視差つきの遠景・中景)。
+  drawStageBackdrop(ctx, stageId, t, camX, camY);
+
   // 背景全体を少し暗くしてファイターを浮かせる (足場はこの後に描くので影響しない)。
   ctx.fillStyle = "rgba(8,6,20,0.22)";
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
+
   for (const p of live) {
     const r = 14;
     ctx.beginPath();
@@ -439,6 +471,764 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, sh
   }
   ctx.restore();
 }
+
+function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: number, camX: number, camY: number) {
+  // 視差: カメラの動きに対し、遠い層ほどゆっくり動く (0.15=遠景、0.35=中景、0.6=近景)。
+  // 描画はワールド座標なので、base + (cam - 基準) * (1 - f) と置くと画面上では f 倍の速さで動く。
+  const px = (base: number, f: number) => base + (camX - STAGE_W / 2) * (1 - f);
+  const py = (base: number, f: number) => base + (camY - 340) * (1 - f) * 0.6;
+  const wrap = (v: number, lo: number, hi: number) => {
+    const w = hi - lo;
+    return ((((v - lo) % w) + w) % w) + lo;
+  };
+  // 雲: 3つの楕円を重ねたふわっとした塊。
+  const cloud = (x: number, y: number, s: number, alpha: number) => {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.ellipse(x, y, 52 * s, 18 * s, 0, 0, Math.PI * 2);
+    ctx.ellipse(x - 30 * s, y + 6 * s, 34 * s, 13 * s, 0, 0, Math.PI * 2);
+    ctx.ellipse(x + 32 * s, y + 5 * s, 36 * s, 14 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+  // 星空: きらめく点。yMax より上に散らす。
+  const stars = (n: number, yMax: number, alpha: number) => {
+    ctx.save();
+    for (let i = 0; i < n; i++) {
+      const x = bgHash(i, 3) * 1500 - 110;
+      const y = bgHash(i, 7) * yMax;
+      const tw = 0.55 + 0.45 * Math.sin(t * 2 + i * 1.3);
+      ctx.globalAlpha = alpha * tw;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(x, y, 0.8 + bgHash(i, 11) * 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+  // 鳥: 小さな「く」の字を2羽分。
+  const birds = (n: number, yBase: number, speed: number) => {
+    ctx.save();
+    ctx.strokeStyle = "rgba(20,18,38,0.7)";
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    for (let i = 0; i < n; i++) {
+      const x = wrap(120 + i * 430 + t * speed, -80, 1400);
+      const y = yBase + Math.sin(t * 0.7 + i * 2.1) * 14 + i * 26;
+      const flap = Math.sin(t * 7 + i * 3) * 4;
+      ctx.beginPath();
+      ctx.moveTo(x - 10, y + flap);
+      ctx.quadraticCurveTo(x - 3, y - 5, x, y);
+      ctx.quadraticCurveTo(x + 3, y - 5, x + 10, y + flap);
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+  // 丘のシルエット: サイン波のうねりで2層。
+  const hills = (baseY: number, amp: number, color: string, f: number, phase: number) => {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(-500, 720);
+    for (let x = -500; x <= 1800; x += 40) {
+      const wx = px(x, f);
+      ctx.lineTo(wx, py(baseY, f) + Math.sin((x + phase) * 0.004) * amp + Math.sin((x + phase) * 0.011) * amp * 0.4);
+    }
+    ctx.lineTo(1800, 720);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  };
+
+  if (stageId === "battlefield") {
+    // 戦場: 明るい青空、オーロラ、漂う雲、遠くの浮遊遺跡。
+    // オーロラ (緑と紫の帯。ゆっくりうねる)。
+    for (let b = 0; b < 2; b++) {
+      const col = b === 0 ? "124,252,154" : "192,132,252";
+      ctx.save();
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = `rgb(${col})`;
+      ctx.beginPath();
+      const y0 = 60 + b * 55;
+      ctx.moveTo(-500, y0 + 70);
+      for (let x = -500; x <= 1800; x += 60) {
+        ctx.lineTo(px(x, 0.15), py(y0 + Math.sin(x * 0.006 + t * 0.25 + b * 2) * 26, 0.15));
+      }
+      for (let x = 1800; x >= -500; x -= 60) {
+        ctx.lineTo(px(x, 0.15), py(y0 + 46 + Math.sin(x * 0.006 + t * 0.25 + b * 2) * 26, 0.15));
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    cloud(wrap(200 + t * 12, -260, 1560), 150, 1.1, 0.85);
+    cloud(wrap(700 + t * 9, -260, 1560), 90, 0.9, 0.75);
+    cloud(wrap(1150 + t * 14, -260, 1560), 210, 1.3, 0.8);
+    // 浮遊遺跡: 欠けた柱の立つ浮き岩 (遠景)。
+    for (let i = 0; i < 3; i++) {
+      const bx = px(180 + i * 480, 0.15);
+      const by = py(250 + (i % 2) * 90, 0.15) + Math.sin(t * 0.5 + i * 2) * 6;
+      ctx.save();
+      ctx.fillStyle = "rgba(88,78,130,0.85)";
+      ctx.beginPath();
+      ctx.moveTo(bx - 70, by);
+      ctx.lineTo(bx + 70, by);
+      ctx.lineTo(bx + 46, by + 26);
+      ctx.lineTo(bx - 46, by + 26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(120,110,160,0.9)";
+      ctx.fillRect(bx - 34, by - 52, 14, 52);
+      ctx.fillRect(bx + 8, by - 34, 14, 34);
+      ctx.fillRect(bx - 40, by - 60, 26, 10);
+      ctx.restore();
+    }
+    birds(2, 120, 10);
+  } else if (stageId === "final") {
+    // 終点: 暗い虚空、縦の光の柱、はるか下の光るグリッド、漂う粒子。
+    stars(50, 300, 0.8);
+    for (let i = 0; i < 3; i++) {
+      const bx = px(320 + i * 320, 0.2);
+      const sway = Math.sin(t * 0.4 + i * 2.2) * 14;
+      const g = ctx.createLinearGradient(bx + sway, -100, bx + sway, 720);
+      g.addColorStop(0, "rgba(180,160,255,0.16)");
+      g.addColorStop(1, "rgba(180,160,255,0)");
+      ctx.save();
+      ctx.fillStyle = g;
+      ctx.fillRect(bx + sway - 26, -100, 52, 820);
+      ctx.restore();
+    }
+    // グリッドの床: 消失点 (640, 560) から放射状に広がる線 + 横線。
+    ctx.save();
+    ctx.strokeStyle = "rgba(103,232,249,0.20)";
+    ctx.lineWidth = 2;
+    const vx = px(640, 0.6);
+    const vy = py(560, 0.6);
+    for (let i = -6; i <= 6; i++) {
+      ctx.beginPath();
+      ctx.moveTo(vx + i * 26, vy);
+      ctx.lineTo(vx + i * 190, 760);
+      ctx.stroke();
+    }
+    for (let j = 0; j < 5; j++) {
+      const y = vy + 22 + j * j * 14;
+      ctx.globalAlpha = 0.22 - j * 0.03;
+      ctx.beginPath();
+      ctx.moveTo(-500, y);
+      ctx.lineTo(1800, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+    // 漂う粒子 (ゆっくり上昇)。
+    ctx.save();
+    for (let i = 0; i < 24; i++) {
+      const x = bgHash(i, 5) * 1500 - 110;
+      const y = wrap(700 - ((t * 22 + i * 61) % 700), -40, 720);
+      ctx.globalAlpha = 0.25 + 0.35 * bgHash(i, 9);
+      ctx.fillStyle = "#c4b5fd";
+      ctx.beginPath();
+      ctx.arc(px(x, 0.35), y, 1.5 + bgHash(i, 13) * 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (stageId === "smallbattle") {
+    // 小さな戦場: 夕暮れ、低い太陽、丘のシルエット。
+    const sx = px(1000, 0.2);
+    const sy = py(400, 0.2);
+    const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 260);
+    glow.addColorStop(0, "rgba(255,190,90,0.75)");
+    glow.addColorStop(0.4, "rgba(255,120,60,0.28)");
+    glow.addColorStop(1, "rgba(255,120,60,0)");
+    ctx.save();
+    ctx.fillStyle = glow;
+    ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
+    ctx.fillStyle = "#ffb84d";
+    ctx.beginPath();
+    ctx.arc(sx, sy, 46, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffe9b8";
+    ctx.beginPath();
+    ctx.arc(sx, sy, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    cloud(wrap(150 + t * 8, -260, 1560), 130, 1, 0.5);
+    cloud(wrap(900 + t * 6, -260, 1560), 90, 0.8, 0.4);
+    hills(560, 60, "#2c2148", 0.25, 0);
+    hills(610, 46, "#17122b", 0.5, 300);
+    birds(3, 150, 9);
+  } else if (stageId === "harbor") {
+    // 夕暮れの波止場: 沈む夕日、海のきらめき、桟橋のシルエット、カモメ。
+    const sx = px(320, 0.2);
+    const sy = py(430, 0.2);
+    const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 300);
+    glow.addColorStop(0, "rgba(255,170,80,0.8)");
+    glow.addColorStop(0.45, "rgba(255,110,60,0.3)");
+    glow.addColorStop(1, "rgba(255,110,60,0)");
+    ctx.save();
+    ctx.fillStyle = glow;
+    ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
+    ctx.fillStyle = "#ff9a3d";
+    ctx.beginPath();
+    ctx.arc(sx, sy, 52, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffd9a0";
+    ctx.beginPath();
+    ctx.arc(sx, sy, 38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // 海: 下部に横のきらめき。
+    ctx.save();
+    ctx.fillStyle = "rgba(16,24,64,0.55)";
+    ctx.fillRect(-500, 640, STAGE_W + 1000, 480);
+    for (let i = 0; i < 14; i++) {
+      const y = 652 + bgHash(i, 21) * 90;
+      const w = 60 + bgHash(i, 25) * 160;
+      const x = wrap(bgHash(i, 29) * 1400 - 100 + t * (6 + i % 3), -260, 1560);
+      ctx.globalAlpha = 0.25 + 0.2 * Math.sin(t * 2 + i);
+      ctx.fillStyle = "#ff9a3d";
+      ctx.fillRect(x, y, w, 3);
+    }
+    ctx.restore();
+    // 桟橋のシルエット (左右)。
+    ctx.save();
+    ctx.fillStyle = "rgba(12,10,26,0.9)";
+    for (const side of [0, 1]) {
+      const bx = px(side === 0 ? -60 : 1180, 0.5);
+      ctx.fillRect(bx, 520, 160, 16);
+      for (let k = 0; k < 4; k++) ctx.fillRect(bx + 12 + k * 38, 536, 10, 90);
+    }
+    // 桟橋の灯り。
+    ctx.fillStyle = "#ffb84d";
+    ctx.beginPath();
+    ctx.arc(px(20, 0.5), 512, 5, 0, Math.PI * 2);
+    ctx.arc(px(1260, 0.5), 512, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    birds(3, 110, 12);
+  } else if (stageId === "skyline") {
+    // 空中庭園: 夜空、月、星、浮かぶ庭園の島々。
+    stars(60, 420, 0.9);
+    const mx = px(1050, 0.15);
+    const my = py(120, 0.15);
+    const glow = ctx.createRadialGradient(mx, my, 0, mx, my, 150);
+    glow.addColorStop(0, "rgba(220,230,255,0.5)");
+    glow.addColorStop(1, "rgba(220,230,255,0)");
+    ctx.save();
+    ctx.fillStyle = glow;
+    ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
+    ctx.fillStyle = "#e8eefc";
+    ctx.beginPath();
+    ctx.arc(mx, my, 42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(160,170,200,0.5)";
+    ctx.beginPath();
+    ctx.arc(mx - 12, my - 8, 8, 0, Math.PI * 2);
+    ctx.arc(mx + 10, my + 12, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // 浮遊する庭園の島 (ゆらゆら浮く)。
+    for (let i = 0; i < 3; i++) {
+      const bx = px(220 + i * 420, 0.2);
+      const by = py(240 + (i % 2) * 110, 0.2) + Math.sin(t * 0.6 + i * 2.4) * 7;
+      ctx.save();
+      ctx.fillStyle = "rgba(90,70,50,0.9)";
+      ctx.beginPath();
+      ctx.moveTo(bx - 64, by);
+      ctx.lineTo(bx + 64, by);
+      ctx.lineTo(bx + 34, by + 34);
+      ctx.lineTo(bx - 30, by + 34);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(46,139,74,0.9)";
+      ctx.beginPath();
+      ctx.ellipse(bx, by - 4, 66, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(30,90,50,0.9)";
+      ctx.beginPath();
+      ctx.arc(bx - 18, by - 26, 12, 0, Math.PI * 2);
+      ctx.arc(bx + 22, by - 20, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(120,72,40,0.95)";
+      ctx.fillRect(bx - 20, by - 16, 4, 16);
+      ctx.fillRect(bx + 20, by - 12, 4, 12);
+      ctx.restore();
+    }
+    cloud(wrap(300 + t * 7, -260, 1560), 480, 1.2, 0.35);
+    cloud(wrap(950 + t * 5, -260, 1560), 540, 1, 0.3);
+  } else if (stageId === "forge") {
+    // 溶鉱炉: 溶岩の光、煙突のシルエット、舞い上がる火の粉。
+    const gx = px(640, 0.3);
+    const glow = ctx.createRadialGradient(gx, 760, 0, gx, 760, 560);
+    glow.addColorStop(0, "rgba(255,120,30,0.5)");
+    glow.addColorStop(0.6, "rgba(255,80,20,0.18)");
+    glow.addColorStop(1, "rgba(255,80,20,0)");
+    ctx.save();
+    ctx.fillStyle = glow;
+    ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
+    ctx.restore();
+    // 煙突 (光るスリット付き)。
+    ctx.save();
+    for (let i = 0; i < 3; i++) {
+      const bx = px(150 + i * 480, 0.35);
+      const bh = 200 + (i % 2) * 70;
+      ctx.fillStyle = "rgba(14,8,8,0.92)";
+      ctx.fillRect(bx, 640 - bh, 64, bh + 80);
+      ctx.fillRect(bx - 8, 640 - bh - 16, 80, 16);
+      ctx.fillStyle = "rgba(255,140,40,0.85)";
+      ctx.fillRect(bx + 22, 640 - bh + 30, 20, 8);
+      ctx.fillRect(bx + 22, 640 - bh + 60, 20, 8);
+    }
+    ctx.restore();
+    // 火の粉 (上昇して消える)。
+    ctx.save();
+    for (let i = 0; i < 26; i++) {
+      const x = bgHash(i, 31) * 1500 - 110;
+      const y = wrap(700 - ((t * (40 + (i % 4) * 14) + i * 83) % 700), -40, 720);
+      const flick = 0.4 + 0.6 * Math.abs(Math.sin(t * 5 + i));
+      ctx.globalAlpha = flick * (0.35 + 0.45 * bgHash(i, 33));
+      ctx.fillStyle = i % 3 === 0 ? "#ffd60a" : "#ff7b24";
+      ctx.beginPath();
+      ctx.arc(px(x, 0.5), y, 1.5 + bgHash(i, 35) * 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (stageId === "village") {
+    // すま村: 昼の空、雲、屋根の並び、風車、木々。
+    cloud(wrap(180 + t * 10, -260, 1560), 120, 1.2, 0.9);
+    cloud(wrap(750 + t * 8, -260, 1560), 80, 0.9, 0.85);
+    cloud(wrap(1180 + t * 12, -260, 1560), 170, 1, 0.8);
+    // 村の屋根 (カラフルな三角屋根 + 煙突)。
+    const roofCols = ["#c65d4e", "#4e7ec6", "#c6a44e", "#6a4ec6"];
+    ctx.save();
+    for (let i = 0; i < 4; i++) {
+      const bx = px(60 + i * 320, 0.4);
+      const by = py(600, 0.4);
+      ctx.fillStyle = "rgba(240,230,210,0.9)";
+      ctx.fillRect(bx, by - 44, 150, 44);
+      ctx.fillStyle = roofCols[i % roofCols.length];
+      ctx.beginPath();
+      ctx.moveTo(bx - 12, by - 44);
+      ctx.lineTo(bx + 75, by - 96);
+      ctx.lineTo(bx + 162, by - 44);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(90,60,40,0.9)";
+      ctx.fillRect(bx + 110, by - 78, 14, 36);
+    }
+    // 風車 (羽根がゆっくり回る)。
+    const wx = px(1120, 0.35);
+    const wy = py(520, 0.35);
+    ctx.fillStyle = "rgba(240,230,210,0.95)";
+    ctx.beginPath();
+    ctx.moveTo(wx - 26, 640);
+    ctx.lineTo(wx - 12, wy);
+    ctx.lineTo(wx + 12, wy);
+    ctx.lineTo(wx + 26, 640);
+    ctx.closePath();
+    ctx.fill();
+    ctx.save();
+    ctx.translate(wx, wy);
+    ctx.rotate(t * 0.5);
+    ctx.fillStyle = "rgba(200,90,70,0.95)";
+    for (let k = 0; k < 4; k++) {
+      ctx.rotate(Math.PI / 2);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(10, -58);
+      ctx.lineTo(22, -52);
+      ctx.lineTo(6, 0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    // 木々。
+    for (let i = 0; i < 3; i++) {
+      const tx = px(300 + i * 380, 0.5);
+      ctx.fillStyle = "rgba(90,60,40,0.95)";
+      ctx.fillRect(tx - 4, 596, 8, 44);
+      ctx.fillStyle = "rgba(46,139,74,0.95)";
+      ctx.beginPath();
+      ctx.arc(tx, 580, 26, 0, Math.PI * 2);
+      ctx.arc(tx - 18, 596, 18, 0, Math.PI * 2);
+      ctx.arc(tx + 18, 596, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    birds(2, 100, 11);
+  } else if (stageId === "stadium") {
+    // ポケモンスタジアム: 夜の照明、観客席の明かり、大きなスクリーン。
+    // サーチライト (4本の光の柱)。
+    for (let i = 0; i < 4; i++) {
+      const bx = px(140 + i * 340, 0.2);
+      const sway = Math.sin(t * 0.5 + i * 1.8) * 40;
+      const g = ctx.createLinearGradient(bx, -100, bx + sway, 720);
+      g.addColorStop(0, "rgba(255,255,220,0.14)");
+      g.addColorStop(1, "rgba(255,255,220,0)");
+      ctx.save();
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(bx - 24, -100);
+      ctx.lineTo(bx + 24, -100);
+      ctx.lineTo(bx + sway + 90, 720);
+      ctx.lineTo(bx + sway - 90, 720);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    // 大きなスクリーン (色がゆっくり変わる)。
+    ctx.save();
+    const sx = px(640, 0.3);
+    const sy = py(180, 0.3);
+    const hue = (Math.sin(t * 0.2) * 0.5 + 0.5) * 60 + 200;
+    ctx.fillStyle = "rgba(10,12,30,0.9)";
+    ctx.fillRect(sx - 130, sy - 70, 260, 140);
+    ctx.fillStyle = `hsla(${hue}, 80%, 60%, 0.85)`;
+    ctx.fillRect(sx - 118, sy - 58, 236, 116);
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.font = "900 34px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("VS", sx, sy + 12);
+    ctx.restore();
+    // 観客席: 下部に光る点々 (きらめく)。
+    ctx.save();
+    for (let i = 0; i < 90; i++) {
+      const x = bgHash(i, 41) * 1500 - 110;
+      const y = 600 + bgHash(i, 43) * 90;
+      const tw = 0.3 + 0.7 * Math.abs(Math.sin(t * 1.5 + i * 0.7));
+      ctx.globalAlpha = tw * 0.8;
+      ctx.fillStyle = i % 5 === 0 ? "#ffd60a" : i % 5 === 1 ? "#67e8f9" : "#ffffff";
+      ctx.fillRect(px(x, 0.55), y, 3, 3);
+    }
+    ctx.restore();
+  } else if (stageId === "steps") {
+    // 段差: 明るい空、山々、雲、鳥。
+    // 山 (2層)。
+    ctx.save();
+    ctx.fillStyle = "rgba(120,160,210,0.75)";
+    ctx.beginPath();
+    ctx.moveTo(-500, 640);
+    for (let i = 0; i <= 6; i++) {
+      const bx = px(-100 + i * 260, 0.2);
+      ctx.lineTo(bx, py(330 + (i % 2) * 60, 0.2));
+      ctx.lineTo(bx + 130, 640);
+    }
+    ctx.lineTo(1800, 640);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(70,110,170,0.85)";
+    ctx.beginPath();
+    ctx.moveTo(-500, 640);
+    for (let i = 0; i <= 5; i++) {
+      const bx = px(40 + i * 300, 0.45);
+      ctx.lineTo(bx, py(430 + (i % 2) * 50, 0.45));
+      ctx.lineTo(bx + 150, 640);
+    }
+    ctx.lineTo(1800, 640);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    cloud(wrap(200 + t * 11, -260, 1560), 110, 1.1, 0.9);
+    cloud(wrap(800 + t * 9, -260, 1560), 170, 1.3, 0.85);
+    cloud(wrap(1250 + t * 13, -260, 1560), 80, 0.8, 0.8);
+    birds(3, 130, 10);
+  } else {
+    cloud(wrap(200 + t * 12, -260, 1560), 150, 1.1, 0.8);
+    cloud(wrap(900 + t * 9, -260, 1560), 90, 0.9, 0.7);
+    stars(30, 260, 0.7);
+  }
+}
+
+// 画面外ルーペ用の簡易ミニファイター (キャラ色の体 + 目 + 足。1.25 倍表示と同じ大きさで描く)。
+function drawMiniFighter(ctx: CanvasRenderingContext2D, charId: string, cx: number, feetY: number, h: number, facing: number) {
+  const ch = getCharacter(charId);
+  const w = h * 0.62;
+  const x = cx - w / 2;
+  const y = feetY - h;
+  const g = ctx.createLinearGradient(x, y, x + w, y + h);
+  g.addColorStop(0, ch.colors.main);
+  g.addColorStop(1, "#ffffff");
+  ctx.save();
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x + 10, y);
+  ctx.lineTo(x + w - 10, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + 10);
+  ctx.lineTo(x + w, y + h - 10);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - 10, y + h);
+  ctx.lineTo(x + 10, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - 10);
+  ctx.lineTo(x, y + 10);
+  ctx.quadraticCurveTo(x, y, x + 10, y);
+  ctx.closePath();
+  ctx.fill();
+  // 目 (向いている方向に寄せる)。
+  ctx.fillStyle = "#141226";
+  const eyeY = y + h * 0.32;
+  ctx.beginPath();
+  ctx.arc(cx + facing * 4, eyeY, 3.5, 0, Math.PI * 2);
+  ctx.arc(cx + facing * 14, eyeY, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  // 足。
+  ctx.strokeStyle = "#141226";
+  ctx.lineWidth = 5;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(cx - w * 0.16, y + h * 0.8);
+  ctx.lineTo(cx - w * 0.22, feetY);
+  ctx.moveTo(cx + w * 0.16, y + h * 0.8);
+  ctx.lineTo(cx + w * 0.22, feetY);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// 150% 以上のファイターが画面外にいるとき、画面端に円形ルーペで居場所と % を出す。
+// (従来の画面外マーカーは無かったため新規。カメラの scale / 中心から画面位置を計算する)。
+function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], color: string, t: number, scale: number, camX: number, camY: number) {
+  if (f.stocks <= 0 || f.respawn > 0 || f.damage < 150) return;
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  const sx = (cx - camX) * scale + STAGE_W / 2;
+  const sy = (cy - camY) * scale + STAGE_H / 2;
+  const M = 30;
+  if (sx >= -M && sx <= STAGE_W + M && sy >= -M && sy <= STAGE_H + M) return;
+  const lx = Math.max(70, Math.min(STAGE_W - 70, sx));
+  const ly = Math.max(96, Math.min(STAGE_H - 70, sy));
+  const R = 56;
+  // ルーペの円 (プレイヤー色のリング + 暗い内側)。
+  ctx.save();
+  ctx.fillStyle = "rgba(10,8,24,0.85)";
+  ctx.beginPath();
+  ctx.arc(lx, ly, R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  // 中のミニファイター (1.25 倍表示と同じ大きさ。円でクリップする)。
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(lx, ly, R - 3, 0, Math.PI * 2);
+  ctx.clip();
+  drawMiniFighter(ctx, f.charId, lx, ly + R * 0.62, f.h * 1.25, f.facing);
+  ctx.restore();
+  // 向いている方向の小さな三角 (画面外の居場所を指す)。
+  const ang = Math.atan2(sy - ly, sx - lx);
+  const tx = lx + Math.cos(ang) * (R + 10);
+  const ty = ly + Math.sin(ang) * (R + 10);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(tx + Math.cos(ang) * 12, ty + Math.sin(ang) * 12);
+  ctx.lineTo(tx + Math.cos(ang + 2.5) * 9, ty + Math.sin(ang + 2.5) * 9);
+  ctx.lineTo(tx + Math.cos(ang - 2.5) * 9, ty + Math.sin(ang - 2.5) * 9);
+  ctx.closePath();
+  ctx.fill();
+  // % (円の下。見やすいよう太字 + 影)。
+  ctx.font = "900 30px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = "rgba(0,0,0,0.75)";
+  const pct = `${Math.round(f.damage)}%`;
+  ctx.strokeText(pct, lx, ly + R + 34);
+  ctx.fillStyle = damageColor(f.damage);
+  ctx.fillText(pct, lx, ly + R + 34);
+  ctx.restore();
+}
+
+// 急降下中の星の軌跡 (青紫の4点星が体の後ろに流れる)。
+function drawFastFallStars(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], t: number) {
+  if (!f.fastFall || f.grounded || f.stocks <= 0) return;
+  const cx = f.x + f.w / 2;
+  const colors = ["#a78bfa", "#818cf8", "#c4b5fd", "#e0e7ff"];
+  for (let i = 0; i < 5; i++) {
+    const seed = bgHash(i, 7);
+    const trail = (t * 260 + i * 37) % 110;
+    const x = cx + (seed - 0.5) * 64 + Math.sin(t * 6 + i * 1.7) * 6;
+    const y = f.y - 14 - trail;
+    const r = 5 + seed * 4;
+    const a = Math.max(0, 0.9 - trail / 130);
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.quadraticCurveTo(x, y, x, y + r);
+    ctx.quadraticCurveTo(x, y, x - r, y);
+    ctx.quadraticCurveTo(x, y, x, y - r);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// サドンデス: ブラストゾーンの縮み (1 - blastScale) に比例して画面端が暗く迫る + 赤枠 + 告知。
+// エンジンは blastScale を 0.72 に一度だけ変える (段階的な縮み値は無い) ため、
+// ヴィネットの幅は (1 - blastScale) に比例させ、脈動で「迫る」感じを出す。
+function drawSuddenDeathVignette(ctx: CanvasRenderingContext2D, suddenDeath: boolean, blastScale: number, over: boolean, t: number) {
+  if (!suddenDeath || over) return;
+  const shrink = Math.max(0, Math.min(1, 1 - blastScale));
+  const pulse = 1 + 0.06 * Math.sin(t * 3);
+  const band = shrink * 300 * pulse;
+  if (band > 1) {
+    // 4辺それぞれ: 矩形は画面内、グラデーションは外側が濃く内側が透明。
+    const edge = (x: number, y: number, w: number, h: number, gx0: number, gy0: number, gx1: number, gy1: number) => {
+      const g = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
+      g.addColorStop(0, "rgba(0,0,0,0.62)");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.save();
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y, w, h);
+      ctx.restore();
+    };
+    edge(0, 0, band, STAGE_H, 0, 0, band, 0);
+    edge(STAGE_W - band, 0, band, STAGE_H, STAGE_W, 0, STAGE_W - band, 0);
+    edge(0, 0, STAGE_W, band, 0, 0, 0, band);
+    edge(0, STAGE_H - band, STAGE_W, band, 0, STAGE_H, 0, STAGE_H - band);
+  }
+  ctx.save();
+  ctx.strokeStyle = `rgba(255,46,99,${0.35 + 0.45 * shrink})`;
+  ctx.lineWidth = 14;
+  ctx.strokeRect(7, 7, STAGE_W - 14, STAGE_H - 14);
+  ctx.fillStyle = "#ff2e63";
+  ctx.font = "900 44px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = "rgba(0,0,0,0.7)";
+  ctx.strokeText("サドンデス！", STAGE_W / 2, 90);
+  ctx.fillText("サドンデス！", STAGE_W / 2, 90);
+  ctx.restore();
+}
+
+// ボブ-omb (サドンデス 14 秒後に 1 回だけ落下してくる爆弾。黒い球体 + 導火線の火花)。
+function drawBobOmb(ctx: CanvasRenderingContext2D, b: { x: number; y: number }, t: number) {
+  const r = 17;
+  const wob = Math.sin(t * 6) * 0.06;
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.rotate(wob);
+  // 危険を知らせる赤い脈動リング。
+  ctx.globalAlpha = 0.35 + 0.2 * Math.sin(t * 8);
+  ctx.strokeStyle = "#ff2e63";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(0, 0, r + 7, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  // 体 (黒い球体 + 輪郭 + ハイライト)。
+  ctx.fillStyle = "#1a1a22";
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#4a4a5e";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = "rgba(255,255,255,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(-6, -7, 5, 3.5, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+  // 目 (白目 + 黒瞳、怒り顔)。
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.ellipse(-6, -2, 4.5, 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(6, -2, 4.5, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#111118";
+  ctx.beginPath();
+  ctx.arc(-5, 0, 2.2, 0, Math.PI * 2);
+  ctx.arc(7, 0, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+  // 足。
+  ctx.fillStyle = "#1a1a22";
+  ctx.beginPath();
+  ctx.ellipse(-8, r - 1, 6, 4, 0, 0, Math.PI * 2);
+  ctx.ellipse(8, r - 1, 6, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 導火線 + 火花 (t でチラつく)。
+  ctx.strokeStyle = "#8a6d3b";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, -r + 2);
+  ctx.quadraticCurveTo(6, -r - 8, 10, -r - 10);
+  ctx.stroke();
+  const fl = 0.7 + 0.3 * Math.sin(t * 23);
+  ctx.fillStyle = `rgba(255,${Math.round(180 * fl + 40)},20,1)`;
+  ctx.beginPath();
+  ctx.arc(11, -r - 11, 4 + 1.5 * fl, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// 着地の土ぼこり (メテオ着地 / タンブル着地)。
+type DustPuff = { x: number; y: number; vx: number; vy: number; r: number; life: number; max: number };
+
+function spawnDustBurst(dust: DustPuff[], x: number, y: number, n: number) {
+  for (let i = 0; i < n; i++) {
+    const a = -Math.PI / 2 + (bgHash(i, 13) - 0.5) * 2.2;
+    const sp = 40 + bgHash(i, 17) * 90;
+    dust.push({
+      x: x + (bgHash(i, 19) - 0.5) * 36,
+      y: y - 2,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp * 0.5 - 30,
+      r: 5 + bgHash(i, 23) * 7,
+      life: 26,
+      max: 26,
+    });
+  }
+  if (dust.length > 60) dust.splice(0, dust.length - 60);
+}
+
+function drawDust(ctx: CanvasRenderingContext2D, dust: DustPuff[]) {
+  for (let i = dust.length - 1; i >= 0; i--) {
+    const p = dust[i];
+    p.life -= 1;
+    p.x += p.vx * 0.016;
+    p.y += p.vy * 0.016;
+    p.vx *= 0.96;
+    p.vy = p.vy * 0.96 - 6;
+    if (p.life <= 0) {
+      dust.splice(i, 1);
+      continue;
+    }
+    const k = p.life / p.max;
+    ctx.save();
+    ctx.globalAlpha = k * 0.55;
+    ctx.fillStyle = "#d8cfc0";
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * (1.6 - k * 0.6), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// 着地判定: メテオ被弾 (vy>300 のヒット) から 0.5 秒以内の着地、
+// または前フレームまでタンブル/ヒットストゥン中で速く落ちて着地したときに土ぼこりを出す。
+// (HitEvent にメテオの印は無いため、ヒット直後の vy>300 をメテオの目印に使う。
+//  タンブルは着地フレームでは既に 0 になるため、前フレームの値を保持して判定する)。
+function updateLandingDust(
+  dust: DustPuff[],
+  prev: { grounded: boolean; vy: number; tumble: number; hitstun: number }[],
+  meteor: (number | null)[],
+  fighters: MatchState["fighters"],
+  time: number,
+) {
+  fighters.forEach((f, i) => {
+    const p = prev[i];
+    const landed = !p.grounded && f.grounded;
+    const meteorBounce = meteor[i] != null && f.grounded && time - (meteor[i] as number) < 0.5;
+    const hardTumble = landed && p.vy > 650 && (Math.abs(p.tumble) > 0.05 || p.hitstun > 0);
+    if (meteorBounce || hardTumble) {
+      spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, meteorBounce ? 14 : 10);
+    }
+    if (f.grounded) meteor[i] = null;
+    else if (meteor[i] != null && time - (meteor[i] as number) >= 0.5) meteor[i] = null;
+    p.grounded = f.grounded;
+    p.vy = f.vy;
+    p.tumble = computeFighterAnim(f, time).tumble;
+    p.hitstun = f.hitstun;
+  });
+}
+
 
 function drawFighter(
   ctx: CanvasRenderingContext2D,
@@ -661,6 +1451,8 @@ function drawFighter(
     }
     ctx.restore();
   }
+  // 急降下中の星の軌跡。
+  drawFastFallStars(ctx, f, t);
   ctx.restore();
 }
 
@@ -863,7 +1655,7 @@ export default function FighterOnline() {
   const [copied, setCopied] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
   const [showMovesFight, setShowMovesFight] = useState(false);
-  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number }; p2: { name: string; damage: number; stocks: number }; time: number; over: boolean } | null>(null);
+  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number }; p2: { name: string; damage: number; stocks: number }; time: number; over: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
   // DM 招待
   const [inviteQuery, setInviteQuery] = useState("");
   const [inviteResults, setInviteResults] = useState<SearchedUser[]>([]);
@@ -885,6 +1677,14 @@ export default function FighterOnline() {
   const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; text: string; sub?: string }[]>([]);
   const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
   const flashRef = useRef(0);
+  // 着地の土ぼこり・メテオ着地・KO 演出用の状態 (描画のみ。エンジンには触らない)。
+  const dustRef = useRef<DustPuff[]>([]);
+  const landPrevRef = useRef([
+    { grounded: true, vy: 0, tumble: 0, hitstun: 0 },
+    { grounded: true, vy: 0, tumble: 0, hitstun: 0 },
+  ]);
+  const meteorRef = useRef<(number | null)[]>([null, null]);
+  const koBurstRef = useRef<{ loser: number; seq: number; at: number } | null>(null);
   const prevStocksRef = useRef<[number, number]>([3, 3]);
   const maxStocksRef = useRef(3);
   const stocksInitRef = useRef(false);
@@ -936,9 +1736,15 @@ export default function FighterOnline() {
           p1: { name: state.fighters[0].name, damage: Math.round(state.fighters[0].damage), stocks: state.fighters[0].stocks },
           p2: { name: state.fighters[1].name, damage: Math.round(state.fighters[1].damage), stocks: state.fighters[1].stocks },
           time: state.time, over: state.over,
+          // 直近の KO (HUD の % バースト / 勝者の炎用。age は秒)。
+          ko: koBurstRef.current
+            ? { loser: koBurstRef.current.loser, seq: koBurstRef.current.seq, age: state.time - koBurstRef.current.at }
+            : null,
         };
         if (prev && prev.p1.damage === next.p1.damage && prev.p2.damage === next.p2.damage
-          && prev.p1.stocks === next.p1.stocks && prev.p2.stocks === next.p2.stocks && prev.over === next.over) return prev;
+          && prev.p1.stocks === next.p1.stocks && prev.p2.stocks === next.p2.stocks && prev.over === next.over
+          && (prev.ko?.seq ?? null) === (next.ko?.seq ?? null)
+          && (prev.ko ? prev.ko.age < 1.2 : false) === (next.ko ? next.ko.age < 1.2 : false)) return prev;
         return next;
       });
     });
@@ -952,6 +1758,9 @@ export default function FighterOnline() {
       koSplashRef.current = [];
       ringRef.current = [];
       flashRef.current = 0;
+      dustRef.current = [];
+      meteorRef.current = [null, null];
+      koBurstRef.current = null;
       prevStocksRef.current = [3, 3];
       maxStocksRef.current = 3;
       stocksInitRef.current = false;
@@ -1116,8 +1925,12 @@ export default function FighterOnline() {
       ctx.translate(STAGE_W / 2, STAGE_H / 2);
       ctx.scale(scale, scale);
       ctx.translate(-cx, -cy);
-      drawStage(ctx, m.stageId, m.time, m.shake, m.platforms);
+      drawStage(ctx, m.stageId, m.time, m.shake, m.platforms, cam.x, cam.y);
       m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time));
+      if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
+      // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
+      updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time);
+      drawDust(ctx, dustRef.current);
       // ダメージが増えたら数字と火花を出す (ヒットイベントがないためダメージ変化から作る)。
       m.fighters.forEach((f, i) => {
         const prev = prevDamageRef.current[i];
@@ -1128,6 +1941,10 @@ export default function FighterOnline() {
           const py = f.y - 10;
           popRef.current.push({ x: px, y: py, text: `+${delta}%`, life: 50, big: delta >= 10 });
           sparkRef.current.push({ x: px, y: f.y + f.h / 2, life: 26, max: 26, big: delta >= 10 });
+          // メテオ (下向きの大ノックバック): 受けた側が着地したら土ぼこりを出す。
+          if (f.vy > 300 && !f.shielding) {
+            meteorRef.current[i] = m.time;
+          }
         }
         prevDamageRef.current[i] = dmg;
       });
@@ -1144,6 +1961,8 @@ export default function FighterOnline() {
             koSplashRef.current.push({ x: cx, y: cy, life: 75, max: 75, final: f.stocks === 0, text: "K.O.!", sub: f.name });
             ringRef.current.push({ x: cx, y: cy, life: 26, max: 26 });
             flashRef.current = 1;
+            // HUD の % バースト / 勝者の炎用。
+            koBurstRef.current = { loser: i + 1, seq: (koBurstRef.current?.seq ?? 0) + 1, at: m.time };
           }
           prevStocksRef.current[i] = f.stocks;
         });
@@ -1200,6 +2019,8 @@ export default function FighterOnline() {
         ctx.fillText(label, f.x + f.w / 2, f.y - 10);
       });
       ctx.restore();
+      // 画面外ルーペ (150% 以上で画面外のファイター。画面固定)。
+      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, COLORS[i], m.time, scale, cx, cy));
       // 画面フラッシュ (KO 時の白い閃光。画面固定)。
       if (flashRef.current > 0.02) {
         const a = flashRef.current * 0.5;
@@ -1210,6 +2031,8 @@ export default function FighterOnline() {
         ctx.fillRect(0, 0, STAGE_W, STAGE_H);
         flashRef.current *= 0.86;
       }
+      // サドンデス: ブラスト縮小に比例して画面の四辺が閉じていく + バナー (画面固定)。
+      drawSuddenDeathVignette(ctx, m.suddenDeath, m.blastScale, m.over, m.time);
     };
     raf = requestAnimationFrame(render);
     return () => cancelAnimationFrame(raf);
@@ -1399,6 +2222,10 @@ export default function FighterOnline() {
 .fg-fade-up { animation: fg-fade-up 0.4s ease-out both; }
 .fg-cd-pop { display: inline-block; animation: fg-cd-pop 0.9s ease-out both; }
 .fg-start-glow { animation: fg-start-glow 1.8s ease-in-out infinite; }
+@keyframes fg-ko-burst { 0% { transform: scale(1); filter: brightness(1); } 25% { transform: scale(1.8); filter: brightness(1.7) drop-shadow(0 0 14px rgba(255,46,99,0.9)); } 100% { transform: scale(1.15); filter: brightness(1.1); } }
+@keyframes fg-winner-flame { 0%, 100% { filter: brightness(1.05) drop-shadow(0 0 4px rgba(255,140,0,0.7)); } 50% { filter: brightness(1.5) drop-shadow(0 0 14px rgba(255,110,0,0.95)); } }
+.fg-ko-burst { display: inline-block; animation: fg-ko-burst 0.9s ease-out; }
+.fg-winner-flame { display: inline-block; animation: fg-winner-flame 0.35s ease-in-out infinite; }
 `}</style>
       <div className="mb-3 flex items-center justify-between gap-2">
         <h3 className="text-lg font-bold text-white">オンライン対戦</h3>
@@ -1554,7 +2381,7 @@ export default function FighterOnline() {
               </div>
               <div className="flex items-end gap-2">
                 <span className="text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
-                  <span key={hud?.p1.damage ?? 0} className="fg-dmg-pop">{hud?.p1.damage ?? 0}</span>%
+                  <span key={`${hud?.p1.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 1 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{hud?.p1.damage ?? 0}</span>%
                 </span>
                 <span className="pb-1 text-base">
                   <span style={{ color: COLORS[0] }}>{"●".repeat(Math.max(0, hud?.p1.stocks ?? 3))}</span>
@@ -1576,7 +2403,7 @@ export default function FighterOnline() {
                   <span style={{ color: COLORS[1] }}>{"●".repeat(Math.max(0, hud?.p2.stocks ?? 3))}</span>
                 </span>
                 <span className="text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
-                  <span key={hud?.p2.damage ?? 0} className="fg-dmg-pop">{hud?.p2.damage ?? 0}</span>%
+                  <span key={`${hud?.p2.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 2 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{hud?.p2.damage ?? 0}</span>%
                 </span>
               </div>
             </div>
@@ -1586,7 +2413,7 @@ export default function FighterOnline() {
             <canvas ref={canvasRef} className="block h-auto w-full" style={{ aspectRatio: "16 / 9" }} />
             {/* タッチ操作 (キャンバス上のオーバーレイ: 左下が移動、右下がアクション。半透明でゲームが見える) */}
             {phase === "fight" && (
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between p-2 md:hidden" aria-label="タッチ操作">
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex origin-bottom scale-[0.68] items-end justify-between p-2 min-[480px]:scale-[0.8] sm:scale-100 [@media(pointer:fine)]:hidden" aria-label="タッチ操作">
                 {/* 左: 移動 Dパッド */}
                 <div className="pointer-events-auto relative h-[200px] w-[192px]">
                   <button type="button" {...holdProps("up")} aria-label="上" className="absolute left-[64px] top-0 h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↑</button>

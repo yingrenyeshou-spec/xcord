@@ -38,6 +38,25 @@ function fmtTime(s: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** カードの裏柄テーマ (3 色)。裏向きのカードのグラデーションに使う。 */
+const CARD_BACKS = {
+  violet: { label: "バイオレット", back: "from-violet-500/70 to-pink-500/70", chip: "bg-gradient-to-br from-violet-500 to-pink-500" },
+  ocean: { label: "オーシャン", back: "from-sky-500/70 to-cyan-400/70", chip: "bg-gradient-to-br from-sky-500 to-cyan-400" },
+  forest: { label: "フォレスト", back: "from-emerald-500/70 to-lime-400/70", chip: "bg-gradient-to-br from-emerald-500 to-lime-400" },
+} as const;
+type CardBack = keyof typeof CARD_BACKS;
+const CARD_BACK_KEY = "xcord.memory.cardback";
+
+function loadCardBack(): CardBack {
+  try {
+    const v = localStorage.getItem(CARD_BACK_KEY);
+    if (v === "ocean" || v === "forest" || v === "violet") return v;
+  } catch {
+    /* localStorage が使えなくても遊べる */
+  }
+  return "violet";
+}
+
 export default function Memory() {
   const [difficulty, setDifficulty] = useState<Difficulty>("easy");
   const level = LEVELS[difficulty];
@@ -54,6 +73,7 @@ export default function Memory() {
   const [shakePair, setShakePair] = useState<number[]>([]);
   const [newRecord, setNewRecord] = useState<{ time: boolean; moves: boolean } | null>(null);
   const [overlayHidden, setOverlayHidden] = useState(false);
+  const [cardBack, setCardBack] = useState<CardBack>(loadCardBack);
   const startedAt = useRef<number | null>(null);
   const lock = useRef(false);
   const timeouts = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -105,6 +125,15 @@ export default function Memory() {
   const changeDifficulty = (d: Difficulty) => {
     setDifficulty(d);
     reset(d);
+  };
+
+  const changeCardBack = (b: CardBack) => {
+    setCardBack(b);
+    try {
+      localStorage.setItem(CARD_BACK_KEY, b);
+    } catch {
+      /* 保存できなくても遊べる */
+    }
   };
 
   const flip = (id: number) => {
@@ -185,6 +214,23 @@ export default function Memory() {
       </div>
       <p className="mt-2 text-center text-xs text-white/60">{level.desc}</p>
 
+      <div className="mt-3 flex items-center justify-center gap-2">
+        <span className="text-[11px] font-bold text-white/60">カードの裏柄</span>
+        {(Object.keys(CARD_BACKS) as CardBack[]).map((b) => (
+          <button
+            key={b}
+            type="button"
+            onClick={() => changeCardBack(b)}
+            aria-label={`裏柄: ${CARD_BACKS[b].label}`}
+            title={CARD_BACKS[b].label}
+            className={`h-9 w-9 rounded-full transition active:scale-90 ${CARD_BACKS[b].chip} ${
+              cardBack === b ? "scale-110 ring-2 ring-white" : "ring-2 ring-white/20 hover:ring-white/50"
+            }`}
+          />
+        ))}
+        <span className="min-w-[72px] text-left text-[11px] font-bold text-white/60 tabular-nums">{CARD_BACKS[cardBack].label}</span>
+      </div>
+
       <div className="mt-3 grid grid-cols-4 gap-2 text-center">
         <div className="rounded-2xl bg-white/10 px-1 py-2">
           <div className="text-[10px] text-white/60">手数</div>
@@ -244,7 +290,9 @@ export default function Memory() {
                   } ${popping ? "animate-scale-in" : ""}`}
                 >
                   {/* 表面 (裏向き) */}
-                  <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500/70 to-pink-500/70 text-2xl font-black text-white/80 [backface-visibility:hidden] hover:brightness-110 active:brightness-95">
+                  <span
+                    className={`absolute inset-0 flex items-center justify-center rounded-2xl bg-gradient-to-br ${CARD_BACKS[cardBack].back} text-2xl font-black text-white/80 [backface-visibility:hidden] hover:brightness-110 active:brightness-95`}
+                  >
                     ?
                   </span>
                   {/* 裏面 (絵柄) */}

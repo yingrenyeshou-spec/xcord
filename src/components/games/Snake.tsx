@@ -8,15 +8,17 @@ import { reportGameResult } from "@/lib/gameStats";
 
 type Vec = { x: number; y: number };
 type Speed = "slow" | "normal" | "fast";
-type Phase = "idle" | "playing" | "paused" | "over";
+type Phase = "idle" | "countdown" | "playing" | "paused" | "over";
 
 const COLS = 20;
 const ROWS = 20;
 const SIZE = 480;
 const CELL = SIZE / COLS;
 const BEST_KEY = "xcord.snake.best";
+const WRAP_KEY = "xcord.snake.wrap";
 const BONUS_MS = 5000;
 const BONUS_CHANCE = 0.3;
+const COUNTDOWN_MS = 650; // 3・2・1 の 1 拍の長さ
 
 const SPEEDS: Record<Speed, { label: string; ms: number; desc: string }> = {
   slow: { label: "ゆっくり", ms: 180, desc: "のんびり練習に" },
@@ -73,11 +75,20 @@ function lerpColor(a: [number, number, number], b: [number, number, number], t: 
 export default function Snake() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
+  const [count, setCount] = useState(3); // カウントダウンの残り
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(0);
   const [speed, setSpeed] = useState<Speed>("normal");
   const [newBest, setNewBest] = useState(false);
   const [bonusLeft, setBonusLeft] = useState(0); // ボーナスエサの残り秒 (表示用)
+  const [finalLength, setFinalLength] = useState(3); // ゲームオーバー時の長さ
+  const [wrap, setWrap] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(WRAP_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const phaseRef = useRef<Phase>("idle");
   const snakeRef = useRef<Vec[]>(initialSnake());
@@ -92,6 +103,9 @@ export default function Snake() {
 
   phaseRef.current = phase;
 
+  const wrapRef = useRef(wrap);
+  wrapRef.current = wrap;
+
   useEffect(() => {
     try {
       const v = Number(localStorage.getItem(BEST_KEY));
@@ -104,6 +118,25 @@ export default function Snake() {
     }
   }, []);
 
+  // 壁モードを保存
+  useEffect(() => {
+    try {
+      localStorage.setItem(WRAP_KEY, wrap ? "1" : "0");
+    } catch {
+      /* noop */
+    }
+  }, [wrap]);
+
+  // カウントダウン (3・2・1 のあとスタート)
+  useEffect(() => {
+    if (phase !== "countdown") return;
+    const id = setTimeout(() => {
+      if (count <= 1) setPhase("playing");
+      else setCount(count - 1);
+    }, COUNTDOWN_MS);
+    return () => clearTimeout(id);
+  }, [phase, count]);
+
   const reset = useCallback(() => {
     snakeRef.current = initialSnake();
     dirRef.current = DIRS.right;
@@ -115,11 +148,13 @@ export default function Snake() {
     setScore(0);
     setNewBest(false);
     setBonusLeft(0);
-    setPhase("playing");
+    setCount(3);
+    setPhase("countdown");
   }, []);
 
   const gameOver = useCallback(() => {
     const s = scoreRef.current;
+    setFinalLength(snakeRef.current.length);
     setPhase("over");
     if (s > bestRef.current) {
       bestRef.current = s;
@@ -144,10 +179,14 @@ export default function Snake() {
     if (next) dirRef.current = next;
     const dir = dirRef.current;
     const head = snakeRef.current[0];
-    const nx = head.x + dir.x;
-    const ny = head.y + dir.y;
-    // 壁に当たったら終了
-    if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) {
+    let nx = head.x + dir.x;
+    let ny = head.y + dir.y;
+    if (wrapRef.current) {
+      // 壁すり抜けモード: 反対側の端から出てくる
+      nx = (nx + COLS) % COLS;
+      ny = (ny + ROWS) % ROWS;
+    } else if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) {
+      // 壁に当たったら終了
       gameOver();
       return;
     }
@@ -207,15 +246,17 @@ export default function Snake() {
     return () => clearInterval(id);
   }, [phase]);
 
+  // 方向キー入力。待機中なら方向指定でそのままスタートする。
+  // カウントダウン中はキューに積むだけ (スタートを遅らせない)。
   const steer = useCallback((d: keyof typeof DIRS) => {
+    if (phaseRef.current === "idle") reset();
+    if (phaseRef.current !== "playing" && phaseRef.current !== "countdown") return;
     const next = DIRS[d];
     const last = queueRef.current.length > 0 ? queueRef.current[queueRef.current.length - 1] : dirRef.current;
     // 同じ向き・180度反転は無視
     if ((next.x === last.x && next.y === last.y) || (next.x === -last.x && next.y === -last.y)) return;
     if (queueRef.current.length < 3) queueRef.current.push(next);
-    // 待機中なら方向だけ決めておく
-    if (phaseRef.current === "idle") setPhase("playing");
-  }, []);
+  }, [reset]);
 
   const togglePause = useCallback(() => {
     if (phaseRef.current === "playing") setPhase("paused");
@@ -366,18 +407,30 @@ export default function Snake() {
         <div>
           <h2 className="text-lg font-black">🐍 蛇ゲーム</h2>
           <p className="mt-0.5 text-xs text-white/55">
-            矢印キー / WASD で操作・P で一時停止・壁と自分の体に当たると終了
+            矢印キー / WASD で操作・P で一時停止・
+            {wrap ? "壁はすり抜ける・" : "壁に当たると終了・"}自分の体に当たると終了
           </p>
         </div>
-        {isNewBestLive && (
-          <span className="shrink-0 rounded-full bg-amber-400 px-2.5 py-1 text-xs font-black text-amber-950">
-            NEW BEST!
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-2">
+          {isNewBestLive && (
+            <span className="rounded-full bg-amber-400 px-2.5 py-1 text-xs font-black text-amber-950">
+              NEW BEST!
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={togglePause}
+            disabled={phase !== "playing" && phase !== "paused"}
+            aria-label={phase === "paused" ? "つづける" : "一時停止"}
+            className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20 disabled:opacity-40"
+          >
+            {phase === "paused" ? "▶ つづける" : "⏸ 一時停止"}
+          </button>
+        </div>
       </div>
 
       {/* スコア */}
-      <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+      <div className="mt-3 grid grid-cols-4 gap-2 text-center">
         <div className="rounded-xl bg-white/5 px-2 py-2">
           <div className="text-[11px] text-white/50">スコア</div>
           <div className="text-2xl font-black tabular-nums">{score}</div>
@@ -390,6 +443,13 @@ export default function Snake() {
           <div className="text-[11px] text-white/50">ボーナス</div>
           <div className="text-2xl font-black tabular-nums text-amber-300">
             {bonusRef.current ? `${bonusLeft}秒` : "—"}
+          </div>
+        </div>
+        <div className="rounded-xl bg-white/5 px-2 py-2">
+          <div className="text-[11px] text-white/50">速さ</div>
+          <div className="text-2xl font-black tabular-nums text-emerald-300">
+            {SPEEDS[speed].ms}
+            <span className="text-xs font-bold text-white/50">ms</span>
           </div>
         </div>
       </div>
@@ -410,7 +470,21 @@ export default function Snake() {
             {SPEEDS[s].label}
           </button>
         ))}
-        <span className="text-[11px] text-white/40">{SPEEDS[speed].desc}</span>
+        <span className="text-[11px] text-white/40">
+          {SPEEDS[speed].desc}・{SPEEDS[speed].ms}ms/マス
+        </span>
+        <span className="ml-auto text-xs text-white/55">壁</span>
+        <button
+          type="button"
+          onClick={() => setWrap(!wrap)}
+          aria-pressed={wrap}
+          title={wrap ? "壁に当たると反対側から出てくる" : "壁に当たると終了する"}
+          className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+            wrap ? "bg-emerald-500 text-white" : "bg-white/10 text-white/70 hover:bg-white/20"
+          }`}
+        >
+          {wrap ? "すり抜ける" : "当たると終了"}
+        </button>
       </div>
 
       {/* キャンバス */}
@@ -439,6 +513,14 @@ export default function Snake() {
           className="block h-auto w-full touch-none rounded-xl border border-white/10"
           aria-label="蛇ゲームの画面"
         />
+        {phase === "countdown" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/60">
+            <div key={count} className="text-7xl font-black text-emerald-300 tabular-nums">
+              {count}
+            </div>
+            <p className="text-sm font-bold text-white/80">まもなくスタート</p>
+          </div>
+        )}
         {phase === "idle" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
             <div className="text-4xl">🐍</div>
@@ -473,6 +555,10 @@ export default function Snake() {
               {newBest && <span className="ml-2 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-amber-950">NEW BEST!</span>}
             </p>
             <p className="text-xs text-white/55">ベスト: {best}</p>
+            <p className="text-xs text-white/55">
+              長さ: <span className="font-bold text-white">{finalLength}マス</span>
+              （エサ {Math.max(0, finalLength - 3)}個分）
+            </p>
             <button
               type="button"
               onClick={reset}
@@ -553,6 +639,7 @@ export default function Snake() {
 
       <p className="mt-3 text-center text-[11px] leading-relaxed text-white/40">
         通常エサは +10・金の星は +50 (5秒で消える)。速さはプレイ中でも変えられるよ。
+        スタート前に 3・2・1 のカウントダウンがあるよ。「壁: すり抜ける」にすると反対側から出てくるよ。
       </p>
     </div>
   );

@@ -102,12 +102,22 @@ export default function Minesweeper() {
   const popTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shakeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressed = useRef(false);
+  // 長押しタイマーのコールバックから最新の盤面・進行状態を読むための ref
+  const phaseRef = useRef<Phase>(phase);
+  const boardRef = useRef<Cell[]>(board);
 
   // 難易度ごとのベストタイムを読み込む
   useEffect(() => {
     const v = loadStats().records[`minesweeper:${difficulty}`];
     setBest(typeof v === "number" ? v : null);
   }, [difficulty, phase]);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+  useEffect(() => {
+    boardRef.current = board;
+  }, [board]);
 
   const reset = useCallback((d: Difficulty) => {
     const l = LEVELS[d];
@@ -266,9 +276,9 @@ export default function Minesweeper() {
   };
 
   const toggleFlag = (i: number) => {
-    if (phase === "won" || phase === "lost" || phase === "ready") return;
-    const c = board[i];
-    if (c.open) return;
+    // ref 経由で最新の状態を見る (長押しタイマーからの呼び出しでも正しく判定できる)
+    if (phaseRef.current === "won" || phaseRef.current === "lost" || phaseRef.current === "ready") return;
+    if (boardRef.current[i].open) return;
     setBoard((b) => b.map((cell, idx) => (idx === i ? { ...cell, flag: !cell.flag } : cell)));
   };
 
@@ -291,6 +301,12 @@ export default function Minesweeper() {
     setPressing(i);
     if (pressTimer.current) clearTimeout(pressTimer.current);
     pressTimer.current = setTimeout(() => {
+      // 長押しで旗を立てるのは、旗が実際に立てられるときだけ。
+      // まだ始まっていない盤面 (最初のタップ) では旗を立てず、タップを通して
+      // 必ずマスを開く。開いたマスも旗を立てられないので、タップ
+      // (数字マスのチョーディング) を通す。
+      if (phaseRef.current !== "playing") return;
+      if (boardRef.current[i].open) return;
       longPressed.current = true;
       toggleFlag(i);
       if (typeof navigator !== "undefined" && "vibrate" in navigator) {
@@ -317,7 +333,7 @@ export default function Minesweeper() {
     <div className="w-full max-w-md mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white select-none">
       <style>{`@keyframes ms-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}`}</style>
       <h2 className="text-center text-2xl font-black tracking-tight">マインスイーパー</h2>
-      <p className="mt-1 text-center text-xs text-white/60">右クリック / 長押し / 旗モードで旗を立てられます</p>
+      <p className="mt-1 text-center text-xs text-white/60">右クリック / 長押し / 旗モードで旗を立てる ・ 最初のタップは必ず安全</p>
 
       <div className="mt-4 grid grid-cols-3 gap-2">
         {(Object.keys(LEVELS) as Difficulty[]).map((d) => (

@@ -190,6 +190,12 @@ export default function Game2048() {
   const [shake, setShake] = useState(false);
   const [invalidHint, setInvalidHint] = useState(false);
   const invalidTimer = useRef<number | null>(null);
+  // アンドゥ: 1 手前の盤面とスコアを最大 3 手分だけ残す (1 ゲーム 3 回まで)
+  const [undoStack, setUndoStack] = useState<{ tiles: Tile[]; score: number }[]>([]);
+  const [undosUsed, setUndosUsed] = useState(0);
+  // 「新しいゲーム」の誤タップ防止: 進行中のゲームでは 1 回目で確認状態にする
+  const [confirmNew, setConfirmNew] = useState(false);
+  const confirmTimer = useRef<number | null>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   // 連打でも最新の盤面で判定できるよう、盤面を ref でも持つ
   const tilesRef = useRef<Tile[]>(tiles);
@@ -223,6 +229,13 @@ export default function Game2048() {
     }
   }, [score, best]);
 
+  // アンマウント時に確認タイマーを解除
+  useEffect(() => {
+    return () => {
+      if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
+    };
+  }, []);
+
   // 動けない方向に入力されたときのフィードバック
   const flashInvalid = useCallback(() => {
     setInvalidHint(true);
@@ -247,6 +260,8 @@ export default function Game2048() {
         flashInvalid();
         return;
       }
+      // アンドゥ用に 1 手前の盤面とスコアを残す (最大 3 手分)
+      setUndoStack((prev) => [...prev.slice(-2), { tiles: tilesRef.current, score: scoreRef.current }]);
       const withTile = spawnTile(next, newId);
       setTiles(withTile);
       const newScore = scoreRef.current + gained;
@@ -277,6 +292,24 @@ export default function Game2048() {
     [over, won, keepPlaying, newId, flashInvalid]
   );
 
+  /** 1 手前に戻る (1 ゲーム 3 回まで)。ゲームオーバー直後からの復帰にも使える。 */
+  const undo = useCallback(() => {
+    if (undosUsed >= 3) return;
+    const snap = undoStack[undoStack.length - 1];
+    if (!snap) return;
+    setUndoStack((prev) => prev.slice(0, -1));
+    setUndosUsed((n) => n + 1);
+    tilesRef.current = snap.tiles;
+    scoreRef.current = snap.score;
+    setTiles(snap.tiles);
+    setScore(snap.score);
+    setPopups([]);
+    setWon(false);
+    setOver(false);
+    setShake(false);
+    setInvalidHint(false);
+  }, [undoStack, undosUsed]);
+
   const newGame = useCallback(() => {
     // 途中でやめた場合も、これまでのスコアは最高記録に反映しておく
     if (scoreRef.current > 0) updateScoreRecord("game2048:score", scoreRef.current);
@@ -292,7 +325,26 @@ export default function Game2048() {
     setOver(false);
     setShake(false);
     setInvalidHint(false);
+    setUndoStack([]);
+    setUndosUsed(0);
+    setConfirmNew(false);
+    if (confirmTimer.current) {
+      window.clearTimeout(confirmTimer.current);
+      confirmTimer.current = null;
+    }
   }, [newId]);
+
+  /** 進行中のゲームで「新しいゲーム」を押したら、1 回目は確認状態にする。 */
+  const requestNewGame = useCallback(() => {
+    const inProgress = !over && !won && (scoreRef.current > 0 || tilesRef.current.length > 2);
+    if (inProgress && !confirmNew) {
+      setConfirmNew(true);
+      if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
+      confirmTimer.current = window.setTimeout(() => setConfirmNew(false), 3000);
+      return;
+    }
+    newGame();
+  }, [confirmNew, over, won, newGame]);
 
   // キーボード操作 (矢印キー + WASD)
   useEffect(() => {
@@ -367,9 +419,23 @@ export default function Game2048() {
 
       <div className="flex items-center justify-between gap-2 mb-3">
         <p className="text-xs text-gray-500 dark:text-gray-400">矢印キー / WASD / スワイプで操作</p>
-        <button onClick={newGame} className="game-btn-primary px-4 py-2 rounded-xl font-black text-sm shrink-0">
-          新しいゲーム
-        </button>
+        <div className="flex gap-2 shrink-0">
+          <button
+            onClick={undo}
+            disabled={undoStack.length === 0 || undosUsed >= 3}
+            className="min-w-[104px] rounded-xl bg-gray-200 px-3 py-2 text-sm font-black text-gray-700 transition hover:bg-gray-300 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+          >
+            ↩ もどる <span className="tabular-nums">あと{3 - undosUsed}</span>
+          </button>
+          <button
+            onClick={requestNewGame}
+            className={`rounded-xl px-4 py-2 text-sm font-black shrink-0 transition ${
+              confirmNew ? "bg-rose-500 text-white hover:bg-rose-600" : "game-btn-primary"
+            }`}
+          >
+            {confirmNew ? "ほんとうに最初から？" : "新しいゲーム"}
+          </button>
+        </div>
       </div>
 
       {/* ボード */}
