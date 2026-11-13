@@ -1016,6 +1016,11 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       hitlagMult: getCharacter(f.charId).hitlagMult ?? 1,
       // 多段ヒット (本家 §14-2): DK 上B など。UI は hits の長さで多段を判定する。
       hits: spec.hits,
+      // 必殺ワザのメテオ / 電気属性も SpecialDef から伝播させる。
+      // (以前はここで落としていたため DK ハンドスラップのメテオや
+      //  ピカチュウ ボルテッカーの電気属性がゲーム内で発火しなかった。)
+      spike: spec.spike ?? false,
+      electric: spec.electric ?? false,
     };
     if (spec.behavior === "chargePunch") {
       // ジャイアントパンチ (UFD): フルチャージは地上 28% / 空中 25%。
@@ -1804,16 +1809,26 @@ function explodeBobOmb(state: MatchState, b: { x: number; y: number }) {
   state.shake = 1;
 }
 
-/** ストーン着地の衝撃波 (カービィのストーン / クッパボム / ウィザードフット)。
-    着地した瞬間に近くの相手へダメージ。攻撃処理側のチェックと着地処理側の
-    両方から呼ぶ (着地ティックは攻撃が消えるため、片方だけでは発火しない)。 */
+/** ストーン着地の衝撃波 (クッパボム 11% / ウィザードフット 8%。本家通り。
+    カービィのストーンには衝撃波がないため SpecialDef.shockwave のない技は
+    何もしない)。着地した瞬間に近くの相手へダメージ。攻撃処理側のチェックと
+    着地処理側の両方から呼ぶ (着地ティックは攻撃が消えるため、片方だけでは
+    発火しない)。 */
 function fireStoneShockwave(state: MatchState, f: FighterState, def: AttackDef, kind: AttackKind) {
+  // 本家で着地衝撃波があるのはクッパボム 11% とウィザードフット 8% のみ。
+  // カービィのストーンには衝撃波がない (UFD)。SpecialDef.shockwave が
+  // ない技はここで何もしない。
+  const spec = (kind === "neutralB" || kind === "sideB" || kind === "upB" || kind === "downB")
+    ? specialDefOf(f, kind)
+    : null;
+  const shockDmg = spec?.shockwave;
+  if (shockDmg == null) return;
   for (const o of state.fighters) {
     if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
     const dx = o.x + o.w / 2 - (f.x + f.w / 2);
     if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
       applyHit(state, f, o, {
-        damage: def.damage, baseKb: def.baseKb, growthKb: def.growthKb, lift: def.lift,
+        damage: shockDmg, baseKb: def.baseKb, growthKb: def.growthKb, lift: def.lift,
         dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true, vyMult: def.vyMult,
         staleKind: kind,
       });
@@ -3503,6 +3518,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               applyHit(state, f, o, {
                 damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
                 dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, vyMult: d.vyMult,
+                // DK ハンドスラップは本家でメテオ (SpecialDef.spike を伝播)。
+                spike: !!d.spike,
+                electric: !!d.electric,
                 staleKind: atk.kind,
               });
             }

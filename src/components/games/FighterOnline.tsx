@@ -3409,11 +3409,9 @@ function MoveList({ charId }: { charId: CharacterId }) {
   const ch = getCharacter(charId);
   const row = (label: string, def: { startup: number; active: number; recovery: number; damage: number }) => (
     <tr key={label} className="border-t border-white/10">
-      <td className="py-1 pr-2 font-bold text-white/90">{label}</td>
-      <td className="py-1 text-center tabular-nums">{toFrames(def.startup)}</td>
-      <td className="py-1 text-center tabular-nums">{toFrames(def.active)}</td>
-      <td className="py-1 text-center tabular-nums">{toFrames(def.recovery)}</td>
-      <td className="py-1 text-center tabular-nums">{Math.round(def.damage)}%</td>
+      <td className="py-0.5 pr-2 font-bold text-white/90">{label}</td>
+      <td className="py-0.5 text-center tabular-nums">{Math.round(def.damage)}%</td>
+      <td className="py-0.5 text-center tabular-nums">{toFrames(def.startup)}F</td>
     </tr>
   );
   return (
@@ -3421,11 +3419,9 @@ function MoveList({ charId }: { charId: CharacterId }) {
       <table className="w-full border-collapse">
         <thead>
           <tr className="text-white/50">
-            <th className="py-1 pr-2 text-left">わざ</th>
-            <th className="py-1 text-center">発生</th>
-            <th className="py-1 text-center">持続</th>
-            <th className="py-1 text-center">硬直</th>
-            <th className="py-1 text-center">威力</th>
+            <th className="py-0.5 pr-2 text-left">わざ</th>
+            <th className="py-0.5 text-center">威力</th>
+            <th className="py-0.5 text-center">発生</th>
           </tr>
         </thead>
         <tbody>
@@ -3437,20 +3433,15 @@ function MoveList({ charId }: { charId: CharacterId }) {
           })}
         </tbody>
       </table>
-      <p className="mt-1 text-[11px] text-white/45">フレームは 60fps 換算。発生 = 攻撃が出るまでのフレーム、持続 = 判定があるフレーム、硬直 = 攻撃後のスキ。</p>
-      <p className="mt-1 text-[11px] text-white/45">投げ：つかみ中に方向＋J（前・後・上・下投げ）。パンメル：つかみ中に J で 1.3%。空中攻撃は攻撃ボタンを押した瞬間の方向で決まる（無方向＝空N、前＝空前、後ろ＝空後、上＝空上、下＝空下）。ダッシュ攻撃は走りながら J。</p>
+      <p className="mt-1 text-[11px] text-white/45">発生は60fps換算。投げ：つかみ中に方向＋J／パンメル：J。受け身：倒れた瞬間に方向キー／起き上がり攻撃：倒れた状態でJ。がけ受け身：壁・天井に当たる直前にL。</p>
       {charId === "donkeyKong" && (
-        <p className="mt-1 text-[11px] text-white/45">DK：ためパンチは K 長押しでためて離して放つ（最大ためは 26%）。横Bヘッドバットは当てると相手を地面に埋める（約 1.4 秒、連打で抜ける）。つかみ運びは DK でつかんだまま歩く・ジャンプできる。</p>
+        <p className="mt-1 text-[11px] text-white/45">DK：K長押しでためパンチ（最大26%）。横Bで埋め、つかみ中は運べる。</p>
       )}
       {charId === "krool" && (
-        <p className="mt-1 text-[11px] text-white/45">クルール：空後はメテオで相手を叩き落とす。空下もメテオ。上Bプロペラパックは上昇しながら巻き込んだ相手を上へ運ぶ。</p>
+        <p className="mt-1 text-[11px] text-white/45">クルール：空後・空下はメテオ。上Bは相手を運んで上昇。</p>
       )}
-      <p className="mt-1 text-[11px] text-white/45">がけ受け身：吹っ飛ばされている間にシールドを押すと、壁・天井・着地の直前（11F 前まで）に受け身が取れる。</p>
-      <p className="mt-1 text-[11px] text-white/45">フットストゥール：空中で相手の頭上に乗ると跳ね返る（相手を少し押し下げる。地上の相手は短時間固まり、空中の相手は落下する）。</p>
-      <p className="mt-1 text-[11px] text-white/45">受け身：倒れた瞬間に方向を押すとその場・前転・後転。</p>
-      <p className="mt-1 text-[11px] text-white/45">起き上がり攻撃：倒れた状態で攻撃。</p>
       {charId === "kazuya" && (
-        <p className="mt-1 text-[11px] text-white/45">カズヤ：コマンド入力で強化版（風神拳など）。怒り100%+でダメージ1.1倍、下Bがレイジドライブに。</p>
+        <p className="mt-1 text-[11px] text-white/45">カズヤ：コマンド入力で強化版。100%+でダメージ1.1倍、下Bがレイジドライブ。</p>
       )}
     </div>
   );
@@ -3466,49 +3457,33 @@ function KeyCap({ label }: { label: string }) {
   );
 }
 
-function ControlsLegend() {
+function ControlsLegend({ twoPlayer }: { twoPlayer?: boolean }) {
   const rows: { action: string; keys: string[] }[] = [
     { action: "移動", keys: ["A", "D"] },
     { action: "ジャンプ", keys: ["Space"] },
-    { action: "上 (上スマッシュ・上必殺)", keys: ["W"] },
-    { action: "下 (急降下・下強 / 空中で下＋攻撃で空下)", keys: ["S"] },
-    { action: "シールド", keys: ["L"] },
-    { action: "攻撃 (タップで強攻撃、長押しでスマッシュため)", keys: ["J"] },
+    { action: "上", keys: ["W"] },
+    { action: "下", keys: ["S"] },
+    { action: "攻撃", keys: ["J"] },
     { action: "必殺", keys: ["K"] },
+    { action: "シールド", keys: ["L"] },
     { action: "つかみ", keys: ["U"] },
-    { action: "空上：空中で W＋J", keys: ["W", "J"] },
-    { action: "空前：空中で前＋J", keys: ["J"] },
-    { action: "空後：空中で後ろ＋J", keys: ["J"] },
-    { action: "空N：空中で無方向＋J", keys: ["J"] },
-    { action: "空下：空中で S＋J", keys: ["S", "J"] },
-    { action: "ダッシュ攻撃：走りながら J", keys: ["J"] },
-    { action: "投げ：つかみ中に方向＋J", keys: ["J"] },
-    { action: "パンメル：つかみ中に J", keys: ["J"] },
-    { action: "回避：方向を先に押してから L", keys: ["L"] },
-    { action: "空中回避：空中で L＋方向", keys: ["L"] },
-    { action: "DKためパンチ：Kを長押しでため、離して放つ（最大ためは白く点滅する）", keys: ["K"] },
-    { action: "DK横Bヘッドバット：横＋K、当たると相手を地面に埋める", keys: ["K"] },
-    { action: "DKつかみ運び：DKでつかんだまま歩く・ジャンプ（相手を背負う）", keys: ["U"] },
-    { action: "がけ受け身：壁・がけ際・天井に当たる直前に L", keys: ["L"] },
-    { action: "受け身：倒れた瞬間に方向を押すとその場・前転・後転", keys: ["L"] },
-    { action: "起き上がり攻撃：倒れた状態で攻撃", keys: ["J"] },
-    { action: "フットストゥール：空中で相手の頭上に乗ると跳ね返る（相手を少し押し下げる）", keys: ["Space"] },
-    { action: "クルール空後メテオ：空中で後ろ＋J", keys: ["J"] },
-    { action: "クルール上Bプロペラ運び：上＋Kで上昇、巻き込んだ相手も上へ", keys: ["K"] },
-    { action: "カズヤ：コマンド入力で強化版（風神拳など）。怒り100%+でダメージ1.1倍、下Bがレイジドライブに", keys: ["K"] },
+    { action: "回避（方向→L）", keys: ["L"] },
     { action: "アピール", keys: ["I"] },
   ];
   return (
     <div className="space-y-1">
       {rows.map((r) => (
         <div key={r.action} className="flex items-center gap-2 text-xs">
-          <span className="w-64 shrink-0 text-white/75">{r.action}</span>
+          <span className="w-32 shrink-0 text-white/75">{r.action}</span>
           <span className="flex items-center gap-1">
             {r.keys.map((k) => <KeyCap key={k} label={k} />)}
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、Space でジャンプ、右手 J/K/L/U/I でアクション。W を押しながら J/K で上強・上スマッシュ・上必殺。回避は方向を先に押してから L をタップ（シールドを張ったまま方向を押しても回避にならない）。シールド中に攻撃でつかみ。つかんだあとは方向＋Jで投げる、Jだけだとパンメル。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45 pt-1">空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上スマッシュ・上必殺。長押しJでスマッシュため。</p>
+      {twoPlayer && (
+        <p className="text-[11px] text-white/45">2人対戦：1Pは A/D/W/E/S/F/G/R/T（シールドは左Shift）、2Pは矢印キー（シールドはEnter）。</p>
+      )}
     </div>
   );
 }

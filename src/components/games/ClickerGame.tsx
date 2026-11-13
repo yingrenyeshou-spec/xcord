@@ -6,7 +6,7 @@
 // - 転生 (プレステージ) / 覚醒 (アセンション: 転生のさらに上のリセット)
 // - 転生ショップ 13 種 / 覚醒ショップ 12 種 / 施設専用強化 / 相乗強化 / 全体強化
 // - マイルストーン 30 種 / 挑戦 20 種 / クエスト 10 件 (順番に進む・報酬はボタンで受け取る) / デイリーボーナス (連続ログイン)
-// - 施設 30 個 / 施設レベルはティア制で上限なし (10Lv ごとにティアアップ・+15%→+25%→+40%→+50%/Lv)
+// - 施設 40 個 / 施設レベルはティア制で上限なし (10Lv ごとにティアアップ・+15%→+25%→+40%→+50%/Lv)
 // - 研究ツリー 20 件 (永続・共鳴の系統あり) / コレクション 5 セット (施設図鑑・自動) / 日替わりセール (毎日 3 施設が半額)
 // - 庭園: 種を植えて育てる (コインの種・金の種・力の種・虹の種)。作物は転生・覚醒でリセット、力の種の永続ボーナスは残る
 // - コインスキン 12 種 (見た目のみ) / 称号 18 個 (実績から計算)
@@ -124,6 +124,42 @@ const GOLDEN_META: Record<GoldenType, { icon: string; label: string; chip: strin
   luckyCoin: { icon: "🪙", label: "ラッキーコイン", chip: "bg-gradient-to-br from-yellow-100 via-amber-300 to-yellow-500 shadow-yellow-400/60" },
 };
 
+/** 金のボーナスの出現率上限 (P0-2: 無限に積み上がると 0.1〜0.3 秒間隔で常駐化するため)。 */
+const GOLDEN_RATE_CAP = 25;
+/** スキル型ゴールデンのタイミング周期。リングの光 (animate-ping = 1秒) と同じ周期で、光が一番強い瞬間が周期の始まり。 */
+const GOLDEN_TIMING_CYCLE_MS = 1000;
+/** 周期のうち最初の 20% がジャスト (×3)、45% までがグッド (×2)。外しても通常報酬。 */
+const GOLDEN_TIMING_PERFECT = 0.2;
+const GOLDEN_TIMING_GOOD = 0.45;
+
+/** 勝負：賭け金は所持金の最大 10% まで。60 秒間クリックして結果を決める (運だけではない)。 */
+const WAGER_SECONDS = 60;
+const WAGER_MAX_RATE = 0.1 as const;
+const WAGER_CLICKS_SMALL = 15; // 小成功 (元金が戻る) のしきい値
+const WAGER_CLICKS_WIN = 30; // 成功 (賭け金×1.2 + 生産×1.2) のしきい値
+const WAGER_CLICKS_BIG = 60; // 大成功 (賭け金×1.5 + 生産×1.5) のしきい値
+const WAGER_BIG_RETURN = 1.5;
+const WAGER_WIN_RETURN = 1.2;
+const WAGER_BIG_BOOST = 1.5;
+const WAGER_WIN_BOOST = 1.2;
+const WAGER_BOOST_SECONDS = 60;
+/** 復帰ブースト：4 時間以上ぶりの復帰で 5 分間 生産×1.5 (ハンデ)。 */
+const RETURN_BOOST_HOURS = 4;
+const RETURN_BOOST_MULT = 1.5;
+const RETURN_BOOST_SECONDS = 300;
+/** 再出発ブースト：転生直後は 3 分間、覚醒直後は 5 分間 生産×2 (立ち上がりを速く)。 */
+const REBIRTH_BOOST_MULT = 2;
+const PRESTIGE_BOOST_SECONDS = 180;
+const ASCENSION_BOOST_SECONDS = 300;
+
+/** プレイスタイル (型)。長所を伸ばし、短所も伸ばす。転生時のみ切り替え可。 */
+type ClickerStyle = "click" | "idle" | "event";
+const CLICKER_STYLES: Record<ClickerStyle, { name: string; desc: string; click: number; prod: number; golden: number }> = {
+  click: { name: "連打型", desc: "クリック ×2・生産 ×0.8", click: 2, prod: 0.8, golden: 1 },
+  idle: { name: "放置型", desc: "生産 ×2・クリック ×0.8", click: 0.8, prod: 2, golden: 1 },
+  event: { name: "イベント型", desc: "金のボーナス ×2・クリック/生産 ×0.9", click: 0.9, prod: 0.9, golden: 2 },
+};
+
 type Save = {
   v: number;
   coins: number;
@@ -137,6 +173,8 @@ type Save = {
   genLevels: Record<string, number>;
   /** 選んでいるコインスキンの id (v4)。見た目のみ。 */
   coinSkin: string;
+  /** プレイスタイル (v5 追加・転生時のみ変更可)。 */
+  style: ClickerStyle;
   /** 研究ツリーの取得状況 (v5・1 = 取得済み)。永続で、転生・覚醒でも消えない。 */
   research: Record<string, number>;
   clickUps: Record<string, number>;
@@ -179,6 +217,11 @@ type Save = {
   jackpots: number;
   goldRushes: number;
   luckyCoins: number;
+  /** スキル型ゴールデンのジャスト回数 (v5 追加)。 */
+  perfectGoldens: number;
+  /** 勝負の戦績 (v5 追加・転生・覚醒でも引き継がれる)。 */
+  wagersPlayed: number;
+  wagersWon: number;
   playSeconds: number;
   lastSeen: number;
 };
@@ -193,6 +236,7 @@ function emptySave(): Save {
     gens: {},
     genLevels: {},
     coinSkin: "gold",
+    style: "click",
     research: {},
     clickUps: {},
     genUps: {},
@@ -222,6 +266,9 @@ function emptySave(): Save {
     jackpots: 0,
     goldRushes: 0,
     luckyCoins: 0,
+    perfectGoldens: 0,
+    wagersPlayed: 0,
+    wagersWon: 0,
     playSeconds: 0,
     lastSeen: Date.now(),
   };
@@ -251,12 +298,15 @@ function load(): Save {
     }
     base.coinSkin =
       typeof p.coinSkin === "string" && COIN_SKINS.some((s) => s.id === p.coinSkin) ? p.coinSkin : "gold";
+    base.style =
+      p.style === "click" || p.style === "idle" || p.style === "event" ? p.style : "click";
     if (p.research && typeof p.research === "object") {
       for (const r of RESEARCH) {
         if ((p.research as Record<string, unknown>)[r.id] === 1) base.research[r.id] = 1;
       }
     }
-    base.coins = Math.min(num(p.coins), 1e30);
+    // P0-1: 終盤施設の価格は 1.2e31〜5e37 のため、クランプは formatNumber の表示上限 1e42 にする。
+    base.coins = Math.min(num(p.coins), 1e42);
     base.totalClicks = Math.floor(num(p.totalClicks));
     base.totalEarned = num(p.totalEarned);
     // v1 セーブには無い項目: 今までの累計獲得をそのまま引き継ぎ、
@@ -349,6 +399,9 @@ function load(): Save {
     base.jackpots = Math.floor(num(p.jackpots));
     base.goldRushes = Math.floor(num(p.goldRushes));
     base.luckyCoins = Math.floor(num(p.luckyCoins));
+    base.perfectGoldens = Math.floor(num(p.perfectGoldens));
+    base.wagersPlayed = Math.floor(num(p.wagersPlayed));
+    base.wagersWon = Math.floor(num(p.wagersWon));
     return base;
   } catch {
     return base;
@@ -435,6 +488,7 @@ function computeMults(
     | "gens"
     | "research"
     | "gardenProdBonus"
+    | "style"
   >,
 ): Mults {
   let mClick = 1;
@@ -489,11 +543,14 @@ function computeMults(
   };
   const prestigeMult = 1 + s.prestiges * PRESTIGE_BONUS_PER_COUNT;
   const ascensionMult = 1 + s.ascensions * ASCENSION_BONUS_PER_COUNT;
+  // プレイスタイル (型): 得意を伸ばし、苦手を少し弱くする。
+  const sty = CLICKER_STYLES[s.style ?? "click"];
   const clickMult =
     prestigeMult *
     ascensionMult *
     mClick *
     shopFactor("click") *
+    sty.click *
     (s.globalUps["g_click2"] ? 2 : 1) *
     (s.globalUps["g_click5"] ? 5 : 1) *
     (s.globalUps["g_click10"] ? 10 : 1);
@@ -502,16 +559,17 @@ function computeMults(
     ascensionMult *
     mProd *
     shopFactor("prod") *
+    sty.prod *
     (1 + s.gardenProdBonus) *
     (s.globalUps["g_prod2"] ? 2 : 1) *
     (s.globalUps["g_prod2b"] ? 2 : 1) *
     (s.globalUps["g_prod3"] ? 3 : 1) *
     (s.globalUps["g_prod4"] ? 3 : 1);
-  const goldenRate =
-    mGolden *
-    shopFactor("golden") *
-    (s.globalUps["g_luck"] ? 2 : 1) *
-    (s.globalUps["g_luck2"] ? 2 : 1);
+  // P0-2: 出現率に上限を設ける (無限に積み上がると 0.1〜0.3 秒間隔で常駐化するため)。
+  const goldenRate = Math.min(
+    mGolden * shopFactor("golden") * sty.golden * (s.globalUps["g_luck"] ? 2 : 1) * (s.globalUps["g_luck2"] ? 2 : 1),
+    GOLDEN_RATE_CAP,
+  );
   const comboCap =
     Math.floor(COMBO_BASE_CAP * mCombo * shopFactor("combo")) +
     (s.globalUps["g_combo"] ? 100 : 0) +
@@ -1104,6 +1162,8 @@ export default function ClickerGame() {
   const [loaded, setLoaded] = useState(false);
   const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(1);
   const [tab, setTab] = useState<Tab>("play");
+  /** 転生時に切り替えるプレイスタイルの予約 (null = 変更なし)。 */
+  const [pendingStyle, setPendingStyle] = useState<ClickerStyle | null>(null);
   /** ショップ表示用のコイン・累計 (500ms 間引き。行の再描画を 2Hz に抑えるため) */
   const [shopSnap, setShopSnap] = useState({ coins: 0, totalEarned: 0 });
   const [pops, setPops] = useState<{ id: number; x: number; y: number; dx: number; text: string; crit: boolean }[]>([]);
@@ -1122,7 +1182,15 @@ export default function ClickerGame() {
   const [goldRushUntil, setGoldRushUntil] = useState(0);
   const [clickStormUntil, setClickStormUntil] = useState(0);
   const [buildingFrenzy, setBuildingFrenzy] = useState<{ genId: string; until: number } | null>(null);
-  const [golden, setGolden] = useState<{ id: number; x: number; y: number; expiresAt: number; type: GoldenType } | null>(null);
+  const [golden, setGolden] = useState<{ id: number; x: number; y: number; expiresAt: number; spawnedAt: number; type: GoldenType } | null>(null);
+  /** 勝負 (60 秒間クリックしてゲージをためる。運だけではなく行動で結果が決まる)。 */
+  const [wager, setWager] = useState<{ bet: number; endsAt: number; clicks: number; rate: number } | null>(null);
+  /** 勝負で選んだ賭け率 (所持金の 1% / 5% / 10%)。 */
+  const [wagerRate, setWagerRate] = useState<0.01 | 0.05 | 0.1>(0.05);
+  /** 生産ブースト (勝負の成功報酬・おかえりブースト・再出発ブーストで共通利用。セッション限定)。 */
+  const [boost, setBoost] = useState<{ until: number; mult: number; label: string } | null>(null);
+  /** 復帰時の「おかえり」表示 (読み込み直後に一度だけ出す)。 */
+  const [welcomeBack, setWelcomeBack] = useState<{ gained: number; minutes: number; boosted: boolean } | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [dailyAvailable, setDailyAvailable] = useState(false);
   const [celebrate, setCelebrate] = useState<{ kind: "prestige" | "ascension"; text: string; sub: string } | null>(null);
@@ -1148,7 +1216,9 @@ export default function ClickerGame() {
   const goldRushUntilRef = useRef(0);
   const clickStormUntilRef = useRef(0);
   const buildingFrenzyRef = useRef<{ genId: string; until: number } | null>(null);
-  const goldenRef = useRef<{ id: number; x: number; y: number; expiresAt: number; type: GoldenType } | null>(null);
+  const goldenRef = useRef<{ id: number; x: number; y: number; expiresAt: number; spawnedAt: number; type: GoldenType } | null>(null);
+  const wagerRef = useRef<{ bet: number; endsAt: number; clicks: number; rate: number } | null>(null);
+  const boostRef = useRef<{ until: number; mult: number; label: string } | null>(null);
   const nextGoldenAtRef = useRef(0);
   const multsRef = useRef<Mults>(computeMults(emptySave()));
   const perSecondRef = useRef(0);
@@ -1230,7 +1300,9 @@ export default function ClickerGame() {
 
   const frenzyActive = now < frenzyUntil;
   const goldRushActive = now < goldRushUntil;
-  const effPerSecond = perSecond * (frenzyActive ? FRENZY_MULT : 1) * (goldRushActive ? GOLD_RUSH_MULT : 1);
+  const boostActive = boost !== null && now < boost.until;
+  const boostMult = boostActive ? boost!.mult : 1;
+  const effPerSecond = perSecond * (frenzyActive ? FRENZY_MULT : 1) * (goldRushActive ? GOLD_RUSH_MULT : 1) * boostMult;
   const comboLeft = combo > 0 ? Math.max(0, (COMBO_WINDOW_MS - (now - lastClickRef.current)) / COMBO_WINDOW_MS) : 0;
   const comboTier = combo >= 100 ? "🔥 爆発的コンボ！" : combo >= 30 ? "🔥 燃えてる！" : combo >= 10 ? "✨ 熱い！" : combo > 0 ? "コンボ中" : "";
 
@@ -1250,6 +1322,15 @@ export default function ClickerGame() {
     setTimeout(() => setConfetti([]), 2000);
   }, []);
 
+  /** 生産ブーストを付ける (既により強いブーストが残っているときはそちらを優先する)。 */
+  const applyBoost = useCallback((mult: number, seconds: number, label: string) => {
+    const cur = boostRef.current;
+    if (cur && cur.until > Date.now() && cur.mult >= mult) return;
+    const b = { until: Date.now() + seconds * 1000, mult, label };
+    boostRef.current = b;
+    setBoost(b);
+  }, []);
+
   // 読み込み + オフライン収入 + デイリーボーナスの確認
   useEffect(() => {
     const s = load();
@@ -1262,6 +1343,10 @@ export default function ClickerGame() {
       s.coins += gained;
       s.totalEarned += gained;
       s.totalEarnedRun += gained;
+      // 復帰時の「おかえり」表示 (カードで分かりやすく)。4 時間以上ぶりならおかえりブースト付き。
+      const boosted = elapsed >= RETURN_BOOST_HOURS * 3600;
+      setWelcomeBack({ gained, minutes: Math.floor(capped / 60), boosted });
+      if (boosted) applyBoost(RETURN_BOOST_MULT, RETURN_BOOST_SECONDS, "おかえりブースト");
       // オフライン収入はトーストで知らせる (バナーはコインの位置を動かしてしまうため)。
       // ただしオフライン分で目標が達成される場合は、そちらのトーストを優先する。
       const hitMilestone = MILESTONES.some(
@@ -1370,7 +1455,7 @@ export default function ClickerGame() {
                         ? "goldRush"
                         : "luckyCoin";
         const visibleMs = type === "luckyCoin" ? LUCKY_COIN_VISIBLE_MS : GOLDEN_VISIBLE_MS;
-        const ng = { id: ++popId.current, x: 8 + Math.random() * 68, y: 10 + Math.random() * 55, expiresAt: nowMs + visibleMs, type };
+        const ng = { id: ++popId.current, x: 8 + Math.random() * 68, y: 10 + Math.random() * 55, expiresAt: nowMs + visibleMs, spawnedAt: nowMs, type };
         goldenRef.current = ng;
         setGolden(ng);
       } else if (g && nowMs > g.expiresAt) {
@@ -1378,9 +1463,12 @@ export default function ClickerGame() {
         setGolden(null);
         nextGoldenAtRef.current = nowMs + ((60 + Math.random() * 120) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
       }
+      // 勝負の時間切れ (クリック数で結果が決まる)。
+      const w = wagerRef.current;
+      if (w && nowMs >= w.endsAt) resolveWager();
       // 生産は ref に溜め、500ms ごとにまとめて state へ反映する (10Hz の再描画を 2Hz に)。
       const rate = computePerSecond(stateRef.current, multsRef.current.prodMult, buildingFrenzyRef.current && buildingFrenzyRef.current.until > nowMs ? buildingFrenzyRef.current.genId : null);
-      const effRate = rate * (frenzyUntilRef.current > nowMs ? FRENZY_MULT : 1) * (goldRushUntilRef.current > nowMs ? GOLD_RUSH_MULT : 1);
+      const effRate = rate * (frenzyUntilRef.current > nowMs ? FRENZY_MULT : 1) * (goldRushUntilRef.current > nowMs ? GOLD_RUSH_MULT : 1) * (boostRef.current && boostRef.current.until > nowMs ? boostRef.current.mult : 1);
       const gain = effRate * dt;
       const pd = pendingRef.current;
       pd.coins += gain;
@@ -1471,11 +1559,18 @@ export default function ClickerGame() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // 転生・覚醒の演出オーバーレイの自動消去 (+ 紙吹雪)
+  // 「おかえり」表示の自動消去 (閉じるボタンでも消せる)
+  useEffect(() => {
+    if (!welcomeBack) return;
+    const t = setTimeout(() => setWelcomeBack(null), 20000);
+    return () => clearTimeout(t);
+  }, [welcomeBack]);
+
+  // 転生・覚醒の演出オーバーレイの自動消去 (+ 紙吹雪)。短く気持ちよく (1.5 秒)。
   useEffect(() => {
     if (!celebrate) return;
     spawnConfetti();
-    const t = setTimeout(() => setCelebrate(null), 1800);
+    const t = setTimeout(() => setCelebrate(null), 1500);
     return () => clearTimeout(t);
   }, [celebrate, spawnConfetti]);
 
@@ -1508,6 +1603,12 @@ export default function ClickerGame() {
       comboRef.current = newCombo;
       setCombo(newCombo);
       clickTimesRef.current = [...clickTimesRef.current.filter((t) => nowMs - t <= 60_000), nowMs];
+      // 勝負中はクリックがゲージになる (行動で結果が決まる)。
+      if (wagerRef.current) {
+        const w = wagerRef.current;
+        wagerRef.current = { ...w, clicks: w.clicks + 1 };
+        setWager(wagerRef.current);
+      }
       const comboMultNow = 1 + Math.min(newCombo, mults.comboCap) * COMBO_PER_CLICK;
       const stormMult = nowMs < clickStormUntilRef.current ? CLICK_STORM_MULT : 1;
       const isCrit = Math.random() < multsRef.current.critChance;
@@ -1556,51 +1657,107 @@ export default function ClickerGame() {
     goldenRef.current = null;
     setGolden(null);
     nextGoldenAtRef.current = Date.now() + ((60 + Math.random() * 120) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
+    // スキル型ゴールデン: 光るリング (1秒周期) が一番強い瞬間に押すと報酬アップ。外しても通常報酬。
+    const phase = ((Date.now() - g.spawnedAt) % GOLDEN_TIMING_CYCLE_MS) / GOLDEN_TIMING_CYCLE_MS;
+    const timingMult = phase < GOLDEN_TIMING_PERFECT ? 3 : phase < GOLDEN_TIMING_GOOD ? 2 : 1;
+    const durMult = timingMult === 3 ? 1.5 : timingMult === 2 ? 1.25 : 1;
+    const timingLabel = timingMult === 3 ? "🎯 ジャスト！" : timingMult === 2 ? "👍 グッド！" : "";
     if (g.type === "lucky") {
       // ラッキー: 15 分ぶんの生産か所持金の 15% の小さい方 (最低 +100)
-      const reward = Math.max(100, Math.min(perSecond * 900, stateRef.current.coins * 0.15));
-      setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1 }));
-      setToast({ id: Date.now(), text: `🌟 ラッキー！ +${formatNumber(reward)} コイン` });
+      const reward = Math.max(100, Math.min(perSecond * 900, stateRef.current.coins * 0.15)) * timingMult;
+      setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}🌟 ラッキー！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
     } else if (g.type === "frenzy") {
-      // フィーバー: 30 秒間 生産 x7
-      frenzyUntilRef.current = Date.now() + FRENZY_SECONDS * 1000;
+      // フィーバー: 30 秒間 生産 x7 (タイミングが良いと持続時間が伸びる)
+      const secs = Math.round(FRENZY_SECONDS * durMult);
+      frenzyUntilRef.current = Date.now() + secs * 1000;
       setFrenzyUntil(frenzyUntilRef.current);
-      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, frenzies: s.frenzies + 1 }));
-      setToast({ id: Date.now(), text: `🔥 フィーバー！ ${FRENZY_SECONDS}秒間 生産 x${FRENZY_MULT}` });
+      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, frenzies: s.frenzies + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}🔥 フィーバー！ ${secs}秒間 生産 x${FRENZY_MULT}` });
     } else if (g.type === "clickStorm") {
-      // クリックスストーム: 15 秒間 クリック威力 x10
-      clickStormUntilRef.current = Date.now() + CLICK_STORM_SECONDS * 1000;
+      // クリックスストーム: 15 秒間 クリック威力 x10 (タイミングが良いと持続時間が伸びる)
+      const secs = Math.round(CLICK_STORM_SECONDS * durMult);
+      clickStormUntilRef.current = Date.now() + secs * 1000;
       setClickStormUntil(clickStormUntilRef.current);
-      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, clickStorms: s.clickStorms + 1 }));
-      setToast({ id: Date.now(), text: `⚡ クリックスストーム！ ${CLICK_STORM_SECONDS}秒間 クリック威力 x${CLICK_STORM_MULT}` });
+      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, clickStorms: s.clickStorms + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}⚡ クリックスストーム！ ${secs}秒間 クリック威力 x${CLICK_STORM_MULT}` });
     } else if (g.type === "jackpot") {
       // ジャックポット: 3 時間ぶんの生産か所持金の 25% の小さい方 (最低 +1,000)
-      const reward = Math.max(1_000, Math.min(perSecond * 60 * JACKPOT_MINUTES, stateRef.current.coins * 0.25));
-      setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, jackpots: s.jackpots + 1 }));
-      setToast({ id: Date.now(), text: `🎰 ジャックポット！ +${formatNumber(reward)} コイン` });
+      const reward = Math.max(1_000, Math.min(perSecond * 60 * JACKPOT_MINUTES, stateRef.current.coins * 0.25)) * timingMult;
+      setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, jackpots: s.jackpots + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}🎰 ジャックポット！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
     } else if (g.type === "goldRush") {
-      // ゴールドラッシュ: 60 秒間 生産 x3
-      goldRushUntilRef.current = Date.now() + GOLD_RUSH_SECONDS * 1000;
+      // ゴールドラッシュ: 60 秒間 生産 x3 (タイミングが良いと持続時間が伸びる)
+      const secs = Math.round(GOLD_RUSH_SECONDS * durMult);
+      goldRushUntilRef.current = Date.now() + secs * 1000;
       setGoldRushUntil(goldRushUntilRef.current);
-      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, goldRushes: s.goldRushes + 1 }));
-      setToast({ id: Date.now(), text: `💰 ゴールドラッシュ！ ${GOLD_RUSH_SECONDS}秒間 生産 x${GOLD_RUSH_MULT}` });
+      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, goldRushes: s.goldRushes + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}💰 ゴールドラッシュ！ ${secs}秒間 生産 x${GOLD_RUSH_MULT}` });
     } else if (g.type === "luckyCoin") {
       // ラッキーコイン: 30 分ぶんの生産か所持金の 10% の小さい方 (最低 +500)
-      const reward = Math.max(500, Math.min(perSecond * 1800, stateRef.current.coins * 0.1));
-      setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, luckyCoins: s.luckyCoins + 1 }));
-      setToast({ id: Date.now(), text: `🪙 ラッキーコイン！ +${formatNumber(reward)} コイン` });
+      const reward = Math.max(500, Math.min(perSecond * 1800, stateRef.current.coins * 0.1)) * timingMult;
+      setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, luckyCoins: s.luckyCoins + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}🪙 ラッキーコイン！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
     } else {
-      // 施設フィーバー: ランダムな所持施設 1 種が 30 秒間 生産 x10
+      // 施設フィーバー: ランダムな所持施設 1 種が 30 秒間 生産 x10 (タイミングが良いと持続時間が伸びる)
       const owned = GENERATORS.filter((gen) => (stateRef.current.gens[gen.id] ?? 0) > 0);
       const target = owned.length > 0 ? owned[Math.floor(Math.random() * owned.length)] : null;
       if (!target) return;
-      const bf = { genId: target.id, until: Date.now() + BUILDING_FRENZY_SECONDS * 1000 };
+      const secs = Math.round(BUILDING_FRENZY_SECONDS * durMult);
+      const bf = { genId: target.id, until: Date.now() + secs * 1000 };
       buildingFrenzyRef.current = bf;
       setBuildingFrenzy(bf);
-      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, buildingFrenzies: s.buildingFrenzies + 1 }));
-      setToast({ id: Date.now(), text: `🏭 ${target.name}フィーバー！ ${BUILDING_FRENZY_SECONDS}秒間 生産 x${BUILDING_FRENZY_MULT}` });
+      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, buildingFrenzies: s.buildingFrenzies + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}🏭 ${target.name}フィーバー！ ${secs}秒間 生産 x${BUILDING_FRENZY_MULT}` });
     }
   };
+
+  /** 勝負を始める (賭け金は所持金の一部。失敗しても生産は止まらない)。 */
+  const startWager = () => {
+    if (wagerRef.current) return;
+    const coins = stateRef.current.coins;
+    const bet = Math.floor(coins * wagerRate);
+    if (bet < 10) return;
+    const w = { bet, endsAt: Date.now() + WAGER_SECONDS * 1000, clicks: 0, rate: wagerRate };
+    wagerRef.current = w;
+    setWager(w);
+    setState((s) => ({ ...s, coins: s.coins - bet }));
+    setToast({ id: Date.now(), text: `🎲 勝負スタート！ ${formatNumber(bet)} コインを賭けたよ。60秒間たくさんクリックしてね（60回で大成功！）` });
+  };
+
+  /** 勝負の結果を確定する (クリック数で決まる。運だけではない)。 */
+  const resolveWager = useCallback(() => {
+    const w = wagerRef.current;
+    if (!w) return;
+    wagerRef.current = null;
+    setWager(null);
+    const clicks = w.clicks;
+    let ret = 0;
+    let label = "";
+    if (clicks >= WAGER_CLICKS_BIG) {
+      ret = Math.floor(w.bet * WAGER_BIG_RETURN);
+      applyBoost(WAGER_BIG_BOOST, WAGER_BOOST_SECONDS, "勝負ボーナス");
+      label = `🎉 勝負大成功！ ${clicks}回クリック！ +${formatNumber(ret)} コイン＆60秒間 生産×${WAGER_BIG_BOOST}`;
+    } else if (clicks >= WAGER_CLICKS_WIN) {
+      ret = Math.floor(w.bet * WAGER_WIN_RETURN);
+      applyBoost(WAGER_WIN_BOOST, WAGER_BOOST_SECONDS, "勝負ボーナス");
+      label = `🎉 勝負成功！ ${clicks}回クリック！ +${formatNumber(ret)} コイン＆60秒間 生産×${WAGER_WIN_BOOST}`;
+    } else if (clicks >= WAGER_CLICKS_SMALL) {
+      ret = w.bet;
+      label = `🙂 勝負小成功（${clicks}回）。賭け金 ${formatNumber(w.bet)} コインが戻ってきたよ`;
+    } else {
+      label = `💦 勝負失敗…（${clicks}回）。賭け金 ${formatNumber(w.bet)} コインは没収。生産は止まらないから大丈夫！`;
+    }
+    setState((s) => ({
+      ...s,
+      coins: s.coins + ret,
+      totalEarned: s.totalEarned + ret,
+      totalEarnedRun: s.totalEarnedRun + ret,
+      wagersPlayed: s.wagersPlayed + 1,
+      wagersWon: s.wagersWon + (clicks >= WAGER_CLICKS_WIN ? 1 : 0),
+    }));
+    setToast({ id: Date.now(), text: label });
+  }, [applyBoost]);
 
   const buyGen = useCallback((g: Generator, amount: 1 | 10 | 100) => {
     // 日替わりセール対象は半額 (行の表示と同じ割引)。
@@ -1799,7 +1956,7 @@ export default function ClickerGame() {
     if (gain <= 0) return;
     if (
       !window.confirm(
-        `転生しますか？\nコイン・施設・強化・庭園の作物がリセットされます（全体強化・研究は永続のため引き継ぎ）。\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 25}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・ショップ・研究・クエスト・庭園の永続ボーナスは引き継がれます）`,
+        `転生しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・転生ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 25}%）が永続します。転生直後は3分間 生産×2 の再出発ブースト付き。`,
       )
     )
       return;
@@ -1814,6 +1971,11 @@ export default function ClickerGame() {
     setClickStormUntil(0);
     buildingFrenzyRef.current = null;
     setBuildingFrenzy(null);
+    // 勝負・ブーストもリセット (賭け金はコインと一緒に消える)。
+    wagerRef.current = null;
+    setWager(null);
+    boostRef.current = null;
+    setBoost(null);
     setState((s) => {
       const fresh = emptySave();
       return {
@@ -1832,6 +1994,10 @@ export default function ClickerGame() {
         jackpots: s.jackpots,
         goldRushes: s.goldRushes,
         luckyCoins: s.luckyCoins,
+        perfectGoldens: s.perfectGoldens,
+        wagersPlayed: s.wagersPlayed,
+        wagersWon: s.wagersWon,
+        style: pendingStyle ?? s.style,
         ascensions: s.ascensions,
         ascensionPoints: s.ascensionPoints,
         ascensionShop: s.ascensionShop,
@@ -1852,9 +2018,12 @@ export default function ClickerGame() {
         lastSeen: Date.now(),
       };
     });
+    setPendingStyle(null);
+    applyBoost(REBIRTH_BOOST_MULT, PRESTIGE_BOOST_SECONDS, "再出発ブースト");
     setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
     updateScoreRecord("clicker:total", state.totalEarned);
-    setCelebrate({ kind: "prestige", text: "転生！", sub: `転生ポイント +${gain}` });
+    // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
+    if (effectsRef.current !== "calm") setCelebrate({ kind: "prestige", text: "転生！", sub: `転生ポイント +${gain} ・ 3分間 生産×2` });
     setToast({ id: Date.now(), text: `🔄 転生完了！ 転生ポイント +${gain}` });
   };
 
@@ -1862,7 +2031,7 @@ export default function ClickerGame() {
     if (!canAscend) return;
     if (
       !window.confirm(
-        `覚醒しますか？\nコイン・施設・強化・転生回数・転生ポイント・庭園の作物がリセットされます（全体強化・研究は永続のため引き継ぎ）。\n代わりに覚醒ポイント +${aGain} を獲得し、覚醒ボーナス（生産・クリック +${(state.ascensions + 1) * 100}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップ・研究・クエスト・庭園の永続ボーナスは引き継がれます）`,
+        `覚醒しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・転生回数・転生ポイント・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・覚醒ショップ・覚醒ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに覚醒ポイント +${aGain} を獲得し、覚醒ボーナス（生産・クリック +${(state.ascensions + 1) * 100}%）が永続します。覚醒直後は5分間 生産×2 の再出発ブースト付き。`,
       )
     )
       return;
@@ -1877,6 +2046,11 @@ export default function ClickerGame() {
     setClickStormUntil(0);
     buildingFrenzyRef.current = null;
     setBuildingFrenzy(null);
+    // 勝負・ブーストもリセット (賭け金はコインと一緒に消える)。
+    wagerRef.current = null;
+    setWager(null);
+    boostRef.current = null;
+    setBoost(null);
     setState((s) => {
       const fresh = emptySave();
       return {
@@ -1895,6 +2069,10 @@ export default function ClickerGame() {
         jackpots: s.jackpots,
         goldRushes: s.goldRushes,
         luckyCoins: s.luckyCoins,
+        perfectGoldens: s.perfectGoldens,
+        wagersPlayed: s.wagersPlayed,
+        wagersWon: s.wagersWon,
+        style: s.style,
         ascensions: s.ascensions + 1,
         ascensionPoints: s.ascensionPoints + aGain,
         ascensionShop: s.ascensionShop,
@@ -1915,9 +2093,11 @@ export default function ClickerGame() {
         lastSeen: Date.now(),
       };
     });
+    applyBoost(REBIRTH_BOOST_MULT, ASCENSION_BOOST_SECONDS, "再出発ブースト");
     setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
     updateScoreRecord("clicker:total", state.totalEarned);
-    setCelebrate({ kind: "ascension", text: "覚醒！", sub: `覚醒ポイント +${aGain}` });
+    // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
+    if (effectsRef.current !== "calm") setCelebrate({ kind: "ascension", text: "覚醒！", sub: `覚醒ポイント +${aGain} ・ 5分間 生産×2` });
     setToast({ id: Date.now(), text: `✨ 覚醒完了！ 覚醒ポイント +${aGain}` });
   };
 
@@ -1960,6 +2140,11 @@ export default function ClickerGame() {
     setClickStormUntil(0);
     buildingFrenzyRef.current = null;
     setBuildingFrenzy(null);
+    wagerRef.current = null;
+    setWager(null);
+    boostRef.current = null;
+    setBoost(null);
+    setWelcomeBack(null);
   };
 
   const ownedTotal = GENERATORS.reduce((a, g) => a + (state.gens[g.id] ?? 0), 0);
@@ -2122,14 +2307,14 @@ export default function ClickerGame() {
       <div className="min-h-[38px]">
         {golden && (
           <div className="rounded-2xl px-3 py-2.5 bg-gradient-to-r from-amber-500/30 via-yellow-400/30 to-amber-500/30 border border-amber-300/60 text-xs font-black text-amber-100 flex items-center justify-center gap-2">
-            ✨ {GOLDEN_META[golden.type].label}が出現中！タップしてゲット！ 残り {Math.ceil((golden.expiresAt - now) / 1000)} 秒
+            ✨ {GOLDEN_META[golden.type].label}が出現中！タップしてゲット！ 残り {Math.ceil((golden.expiresAt - now) / 1000)} 秒（光る瞬間は2〜3倍！）
           </div>
         )}
       </div>
 
       {/* フィーバー状態バナー — 同じく高さを予約してコインの位置を固定する */}
       <div className="min-h-[38px]">
-        {(frenzyActive || goldRushActive || clickStormActive || buildingFrenzyActive) && (
+        {(frenzyActive || goldRushActive || clickStormActive || buildingFrenzyActive || boostActive) && (
           <div
             className={`rounded-2xl px-3 py-2.5 text-xs font-black text-white flex items-center justify-center gap-2 border ${
               frenzyActive
@@ -2138,7 +2323,9 @@ export default function ClickerGame() {
                   ? "bg-gradient-to-r from-amber-500/40 via-yellow-500/40 to-orange-500/40 border-amber-300/60"
                   : clickStormActive
                     ? "bg-gradient-to-r from-cyan-500/40 via-sky-500/40 to-blue-500/40 border-sky-300/60"
-                    : "bg-gradient-to-r from-violet-500/40 via-purple-500/40 to-fuchsia-500/40 border-purple-300/60"
+                    : buildingFrenzyActive
+                      ? "bg-gradient-to-r from-violet-500/40 via-purple-500/40 to-fuchsia-500/40 border-purple-300/60"
+                      : "bg-gradient-to-r from-emerald-500/40 via-teal-500/40 to-sky-500/40 border-emerald-300/60"
             }`}
           >
             {frenzyActive
@@ -2147,7 +2334,9 @@ export default function ClickerGame() {
                 ? `💰 ゴールドラッシュ中！ 生産 x${GOLD_RUSH_MULT} 残り ${Math.ceil((goldRushUntil - now) / 1000)} 秒`
                 : clickStormActive
                   ? `⚡ クリックスストーム中！ クリック x${CLICK_STORM_MULT} 残り ${Math.ceil((clickStormUntil - now) / 1000)} 秒`
-                  : `🏭 ${buildingFrenzyGen?.name ?? ""}フィーバー中！ 生産 x${BUILDING_FRENZY_MULT} 残り ${Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒`}
+                  : buildingFrenzyActive
+                    ? `🏭 ${buildingFrenzyGen?.name ?? ""}フィーバー中！ 生産 x${BUILDING_FRENZY_MULT} 残り ${Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒`
+                    : `🚀 ${boost!.label}中！ 生産 x${boost!.mult} 残り ${Math.ceil((boost!.until - now) / 1000)} 秒`}
           </div>
         )}
       </div>
@@ -2155,6 +2344,22 @@ export default function ClickerGame() {
       {/* 左: コインと数字 / 右: ショップ (クッキークリッカー風 2 カラム) */}
       <div className="grid gap-3 lg:gap-4 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] items-start">
         <div className="space-y-3 lg:sticky lg:top-3">
+      {/* おかえり表示 (復帰直後に一度だけ。閉じるか20秒で消える) */}
+      {welcomeBack && (
+        <div className="rounded-2xl px-3 py-2.5 bg-gradient-to-r from-sky-500/25 via-indigo-500/25 to-sky-500/25 border border-sky-300/50 text-xs text-sky-100 leading-relaxed">
+          <div className="flex items-start justify-between gap-2">
+            <span className="font-black">🌙 おかえりなさい！</span>
+            <button type="button" onClick={() => setWelcomeBack(null)} className="text-white/60 hover:text-white shrink-0" aria-label="閉じる">
+              ✕
+            </button>
+          </div>
+          <div className="mt-1">
+            留守のあいだに +{formatNumber(welcomeBack.gained)} コイン（{welcomeBack.minutes}分ぶん）が貯まってたよ。
+            {welcomeBack.boosted && <span className="font-bold text-amber-200"> 4時間以上ぶりの復帰で、5分間 生産×1.5 のおかえりブースト付き！</span>}
+          </div>
+        </div>
+      )}
+
       {/* スコア */}
       <div className="game-chip rounded-3xl p-4 text-center space-y-2">
         <div className="text-[11px] uppercase tracking-widest text-white/70">今の所持金</div>
@@ -2267,6 +2472,8 @@ export default function ClickerGame() {
             style={{ left: `${golden.x}%`, top: `${golden.y}%`, transform: "translate(-50%,-50%)" }}
             aria-label={GOLDEN_META[golden.type].label}
           >
+            {/* タイミングの光リング (1秒周期・光が一番強い瞬間がジャスト) */}
+            <span className="absolute inset-0 rounded-full bg-amber-300/60 animate-ping" aria-hidden />
             <span className="text-2xl leading-none relative z-10">{GOLDEN_META[golden.type].icon}</span>
             <span className="text-[9px] font-black leading-tight relative z-10">{GOLDEN_META[golden.type].label}</span>
             {/* 残り時間リング */}
@@ -2417,6 +2624,65 @@ export default function ClickerGame() {
           ))}
         </div>
       )}
+
+      {/* 勝負 (リスクとリターン：行動で結果が決まる。賭け金は所持金の最大10%まで) */}
+      <div className="game-chip rounded-2xl px-3 py-2.5 space-y-2">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-black text-white/90">🎲 勝負チャレンジ</span>
+          {state.wagersPlayed > 0 && (
+            <span className="text-white/60 tabular-nums">
+              戦績 {state.wagersWon}勝 / {state.wagersPlayed}戦
+            </span>
+          )}
+        </div>
+        {wager ? (
+          <>
+            <div className="text-xs text-white/70">
+              あと <span className="font-black text-amber-300 tabular-nums">{Math.ceil((wager.endsAt - now) / 1000)}秒</span> ・
+              クリック <span className="font-black text-amber-300 tabular-nums">{wager.clicks}回</span>
+              <span className="text-white/50">（15回で元金・30回で成功・60回で大成功）</span>
+            </div>
+            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-rose-400 to-amber-300"
+                style={{ width: `${Math.min(100, (wager.clicks / WAGER_CLICKS_BIG) * 100)}%` }}
+              />
+            </div>
+            <div className="text-[11px] text-white/50 leading-relaxed">
+              コインをクリックしてゲージをためよう！大成功で賭け金×1.5＋60秒間 生産×1.5、成功で×1.2＋生産×1.2、15回で元金が戻るよ。
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs text-white/60">賭け金</span>
+              {([0.01, 0.05, WAGER_MAX_RATE] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setWagerRate(r)}
+                  className={`px-3 py-1 rounded-full text-xs font-bold ${wagerRate === r ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                >
+                  {Math.round(r * 100)}%（{formatNumber(Math.floor(state.coins * r))}）
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={state.coins < 1000}
+              onClick={startWager}
+              className={`w-full rounded-2xl py-2 font-black text-sm ${
+                state.coins >= 1000 ? "game-btn-primary press-scale active:scale-[0.99]" : "bg-white/10 text-white/40 cursor-not-allowed"
+              }`}
+            >
+              {state.coins >= 1000 ? `🎲 勝負する（${formatNumber(Math.floor(state.coins * wagerRate))} コイン）` : "勝負するにはコインが1,000必要"}
+            </button>
+            <div className="text-[11px] text-white/50 leading-relaxed">
+              60秒間クリックして結果を決めるよ。失敗しても賭け金だけの損失で、生産は止まらないから安心してね。
+            </div>
+          </>
+        )}
+      </div>
 
         </div>
         {/* 右カラム: ショップ */}
@@ -2795,7 +3061,40 @@ export default function ClickerGame() {
               {gain > 0 ? `🔄 転生する（+${gain} pt）` : `転生するにはあと ${formatNumber(PRESTIGE_MIN_TOTAL - state.totalEarnedRun)} コイン`}
             </button>
             <p className="text-[11px] text-white/45 leading-relaxed">
-              転生するとコイン・施設・強化・庭園の作物がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +25% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・ショップ・クエスト・庭園の永続ボーナスは引き継がれます。
+              転生するとコイン・施設・強化・庭園の作物がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +25% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・ショップ・クエスト・庭園の永続ボーナスは引き継がれます。転生直後は3分間 生産×2 の「再出発ブースト」がつくよ。
+            </p>
+          </div>
+
+          {/* プレイスタイル (型) — 転生時にのみ切り替え可 */}
+          <div className="game-chip rounded-3xl p-4 space-y-2">
+            <div className="text-[11px] uppercase tracking-widest text-white/70">型（プレイスタイル）</div>
+            <div className="text-xs text-white/70">
+              今の型：<span className="font-black text-amber-300">{CLICKER_STYLES[state.style].name}</span>
+              {pendingStyle && pendingStyle !== state.style && (
+                <span> → 次の転生から「{CLICKER_STYLES[pendingStyle].name}」に切り替わる</span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(Object.keys(CLICKER_STYLES) as ClickerStyle[]).map((key) => {
+                const st = CLICKER_STYLES[key];
+                const selected = (pendingStyle ?? state.style) === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setPendingStyle(key)}
+                    className={`rounded-2xl border px-2 py-2 text-left ${
+                      selected ? "border-amber-300 bg-amber-400/15 ring-1 ring-amber-300" : "border-white/15 bg-white/5"
+                    }`}
+                  >
+                    <div className="text-xs font-black text-white">{st.name}</div>
+                    <div className="text-[11px] text-white/60 leading-snug">{st.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-white/45 leading-relaxed">
+              型は転生するときだけ変えられるよ。得意な稼ぎ方を伸ばす代わりに、苦手な稼ぎ方は少し弱くなるよ。
             </p>
           </div>
 
@@ -2865,7 +3164,7 @@ export default function ClickerGame() {
                   : `覚醒するにはあと ${formatNumber(ASCENSION_MIN_TOTAL - state.totalEarnedRun)} コイン`}
             </button>
             <p className="text-[11px] text-white/45 leading-relaxed">
-              覚醒するとコイン・施設・強化・転生回数・転生ポイント・庭園の作物がリセットされます。代わりに覚醒ポイントを獲得し、覚醒するたびに生産とクリックが永続で +100% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップ・クエスト・庭園の永続ボーナスは引き継がれます。
+              覚醒するとコイン・施設・強化・転生回数・転生ポイント・庭園の作物がリセットされます。代わりに覚醒ポイントを獲得し、覚醒するたびに生産とクリックが永続で +100% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップ・クエスト・庭園の永続ボーナスは引き継がれます。覚醒直後は5分間 生産×2 の「再出発ブースト」がつくよ。
             </p>
           </div>
 
@@ -3188,11 +3487,11 @@ export default function ClickerGame() {
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center pointer-events-none">
           <div
             className={`text-5xl font-black ${celebrate.kind === "ascension" ? "text-amber-300" : "text-violet-300"}`}
-            style={{ animation: "celebratePop 1.8s ease-out forwards", textShadow: "0 0 30px rgba(255,255,255,0.5)" }}
+            style={{ animation: "celebratePop 1.5s ease-out forwards", textShadow: "0 0 30px rgba(255,255,255,0.5)" }}
           >
             {celebrate.text}
           </div>
-          <div className="mt-2 text-lg font-bold text-white" style={{ animation: "celebratePop 1.8s ease-out forwards" }}>
+          <div className="mt-2 text-lg font-bold text-white" style={{ animation: "celebratePop 1.5s ease-out forwards" }}>
             {celebrate.sub}
           </div>
         </div>
