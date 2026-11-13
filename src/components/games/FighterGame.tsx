@@ -11,8 +11,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EMPTY_INPUT, STAGES, attackDefOf, cpuInputByLevel, createMatch, damageColor, drainEvents,
-  getStage, hitboxCenter, stepMatch,
-  type FighterInput, type MatchState,
+  getMoveDef, getStage, hitboxCenter, stepMatch,
+  type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import {
   CHARACTER_LIST, cpuNumberLabel, getCharacter, type CharacterId,
@@ -460,8 +460,10 @@ function drawStar(ctx: Ctx, x: number, y: number, rOuter: number, rInner: number
   ctx.fill();
 }
 
-function drawStage(ctx: Ctx, stageId: string, t: number, shake: number) {
+function drawStage(ctx: Ctx, stageId: string, t: number, shake: number, platforms?: StagePlatform[]) {
   const stage = getStage(stageId);
+  // 動く足場は state.platforms (ライブ位置) を描く。未対応の古い状態では静的レイアウトにフォールバック。
+  const live = platforms ?? stage.platforms;
   ctx.save();
   if (shake > 0.01) {
     ctx.translate((Math.random() - 0.5) * 22 * shake, (Math.random() - 0.5) * 22 * shake);
@@ -482,7 +484,8 @@ function drawStage(ctx: Ctx, stageId: string, t: number, shake: number) {
     grad.addColorStop(1, "#180708");
   }
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+  // カメラが引いたときにも画面端が透けないよう、ステージより広く塗る
+  ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
 
   for (let i = 0; i < 5; i++) {
     const x = ((i * 293 + t * (12 + i * 5)) % (STAGE_W + 400)) - 200;
@@ -496,7 +499,7 @@ function drawStage(ctx: Ctx, stageId: string, t: number, shake: number) {
     ctx.fill();
   }
 
-  for (const p of stage.platforms) {
+  for (const p of live) {
     const r = 14;
     ctx.beginPath();
     ctx.moveTo(p.x + r, p.y);
@@ -757,6 +760,185 @@ function fmtTime(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+// ---- ステージ選択 (エンジンの STAGES をそのまま読む。増えたら自動で出る) ----
+
+/** 足場の構成から短い説明を作る (例: 広い足場・すり抜け足場3つ / 平ら)。 */
+function stageDesc(stage: StageDef): string {
+  const oneWay = stage.platforms.filter((p) => p.oneWay).length;
+  const main = stage.platforms.find((p) => !p.oneWay);
+  const widthLabel = !main ? "足場なし" : main.w >= 950 ? "広い足場" : main.w <= 600 ? "狭い足場" : "標準の足場";
+  const platLabel = oneWay === 0 ? "平ら" : `すり抜け足場${oneWay}つ`;
+  return `${widthLabel}・${platLabel}`;
+}
+
+/** ステージの足場レイアウトを小さく描くプレビュー。 */
+function StagePreview({ stageId }: { stageId: string }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    const stage = getStage(stageId);
+    const W = 220;
+    const H = 124;
+    const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+    c.width = W * dpr;
+    c.height = H * dpr;
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = stage.theme === "dusk" ? "#3b2a63" : stage.theme === "sky" ? "#1c5b86" : "#7a2413";
+    ctx.fillRect(0, 0, W, H);
+    const sx = W / stage.width;
+    const sy = H / stage.height;
+    for (const p of stage.platforms) {
+      ctx.fillStyle = p.oneWay ? "rgba(190,225,255,0.9)" : "rgba(18,16,40,0.95)";
+      ctx.fillRect(p.x * sx, p.y * sy, Math.max(2, p.w * sx), Math.max(3, p.h * sy));
+    }
+    ctx.fillStyle = "#ffd60a";
+    for (const s of stage.spawns) {
+      ctx.beginPath();
+      ctx.arc(s.x * sx, (s.y + 24) * sy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }, [stageId]);
+  return <canvas ref={ref} className="block w-full h-auto" style={{ aspectRatio: "220 / 124" }} />;
+}
+
+function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id: string) => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      {STAGES.map((s) => (
+        <button
+          key={s.id}
+          type="button"
+          onClick={() => onSelect(s.id)}
+          className={`rounded-2xl overflow-hidden text-left ring-2 transition ${
+            stageId === s.id ? "ring-yellow-300" : "ring-transparent hover:ring-white/40"
+          }`}
+        >
+          <StagePreview stageId={s.id} />
+          <div className="bg-black/40 px-3 py-2">
+            <div className="text-white font-black text-sm leading-tight">{s.name}</div>
+            <div className="text-white/70 text-[11px]">{stageDesc(s)}</div>
+          </div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ---- わざリスト (エンジンのフレームデータを 60fps 換算で表示) ----
+
+const toFrames = (sec: number) => Math.max(1, Math.round(sec * 60));
+
+const NORMAL_MOVES: { label: string; kind: AttackKind }[] = [
+  { label: "弱攻撃", kind: "jab" },
+  { label: "ダッシュ攻撃", kind: "dash" },
+  { label: "空中攻撃", kind: "air" },
+  { label: "横強攻撃", kind: "ftilt" },
+  { label: "上強攻撃", kind: "utilt" },
+  { label: "下強攻撃", kind: "dtilt" },
+  { label: "空中N", kind: "nair" },
+  { label: "前空中", kind: "fair" },
+  { label: "後空中", kind: "bair" },
+  { label: "上空中", kind: "uair" },
+  { label: "下空中", kind: "dair" },
+];
+const SMASH_MOVES: { label: string; kind: AttackKind }[] = [
+  { label: "横スマッシュ", kind: "fsmash" },
+  { label: "上スマッシュ", kind: "usmash" },
+  { label: "下スマッシュ", kind: "dsmash" },
+];
+const SPECIAL_KEYS = ["neutral", "side", "up", "down"] as const;
+const SPECIAL_LABELS: Record<(typeof SPECIAL_KEYS)[number], string> = {
+  neutral: "通常必殺",
+  side: "横必殺",
+  up: "上必殺",
+  down: "下必殺",
+};
+
+function MoveList({ charId }: { charId: CharacterId }) {
+  const ch = getCharacter(charId);
+  const row = (label: string, def: { startup: number; active: number; recovery: number; damage: number }) => (
+    <tr key={label} className="border-t border-white/10">
+      <td className="py-1 pr-2 font-bold text-white/90">{label}</td>
+      <td className="py-1 text-center tabular-nums">{toFrames(def.startup)}</td>
+      <td className="py-1 text-center tabular-nums">{toFrames(def.active)}</td>
+      <td className="py-1 text-center tabular-nums">{toFrames(def.recovery)}</td>
+      <td className="py-1 text-center tabular-nums">{Math.round(def.damage)}%</td>
+    </tr>
+  );
+  return (
+    <div className="text-xs text-white/80">
+      <table className="w-full border-collapse">
+        <thead>
+          <tr className="text-white/50">
+            <th className="py-1 pr-2 text-left">わざ</th>
+            <th className="py-1 text-center">発生</th>
+            <th className="py-1 text-center">持続</th>
+            <th className="py-1 text-center">硬直</th>
+            <th className="py-1 text-center">威力</th>
+          </tr>
+        </thead>
+        <tbody>
+          {NORMAL_MOVES.map((m) => row(m.label, getMoveDef(charId, m.kind)))}
+          {SMASH_MOVES.map((m) => row(`${m.label}（ため可）`, getMoveDef(charId, m.kind)))}
+          {SPECIAL_KEYS.map((k) => {
+            const s = ch.specials[k];
+            return row(`${SPECIAL_LABELS[k]}「${s.name}」`, s);
+          })}
+        </tbody>
+      </table>
+      <p className="mt-1 text-[11px] text-white/45">フレームは 60fps 換算。発生 = 攻撃が出るまでのフレーム、持続 = 判定があるフレーム、硬直 = 攻撃後のスキ。</p>
+    </div>
+  );
+}
+
+// ---- 操作ガイド (キーボードの配置をはっきり示す) ----
+
+function KeyCap({ label }: { label: string }) {
+  return (
+    <span className="inline-block min-w-[22px] rounded-md border border-white/25 bg-white/15 px-1.5 py-0.5 text-center font-black text-white">
+      {label}
+    </span>
+  );
+}
+
+function ControlsLegend() {
+  const rows: { action: string; p1: string[]; p2: string[] }[] = [
+    { action: "移動", p1: ["A", "D"], p2: ["←", "→"] },
+    { action: "ジャンプ", p1: ["W"], p2: ["↑"] },
+    { action: "上 (上スマッシュ・上必殺)", p1: ["E"], p2: ["右Shift"] },
+    { action: "シールド / 下 (急降下)", p1: ["S"], p2: ["↓"] },
+    { action: "攻撃 (長押しでスマッシュため)", p1: ["F"], p2: ["/"] },
+    { action: "必殺", p1: ["G"], p2: ["."] },
+    { action: "つかみ", p1: ["R"], p2: [","] },
+    { action: "アピール", p1: ["T"], p2: ["M"] },
+  ];
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-2 text-[11px] text-white/50">
+        <span className="w-36 shrink-0">操作</span>
+        <span className="w-[74px] font-bold">1P</span>
+        <span className="font-bold">2P</span>
+      </div>
+      {rows.map((r) => (
+        <div key={r.action} className="flex items-center gap-2 text-xs">
+          <span className="w-36 shrink-0 text-white/75">{r.action}</span>
+          <span className="flex w-[74px] items-center gap-1">
+            {r.p1.map((k) => <KeyCap key={k} label={k} />)}
+          </span>
+          <span className="flex items-center gap-1">
+            {r.p2.map((k) => <KeyCap key={k} label={k} />)}
+          </span>
+        </div>
+      ))}
+      <p className="text-[11px] text-white/45 pt-1">シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+    </div>
+  );
+}
+
 export default function FighterGame() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const matchRef = useRef<MatchState>(createMatch({ stageId: STAGES[0].id }));
@@ -773,6 +955,8 @@ export default function FighterGame() {
   const phaseRef = useRef<Phase>("select");
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean }[]>([]);
   const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
+  // カメラ (本家風: 2人の中心を追い、離れるほど引く)。描画ループでなめらかに追従する。
+  const camRef = useRef({ scale: 1, x: STAGE_W / 2, y: 340 });
 
   const [mode, setMode] = useState<Mode>("cpu");
   const [cpuLevelNum, setCpuLevelNum] = useState(5);
@@ -783,6 +967,8 @@ export default function FighterGame() {
   const [selP2, setSelP2] = useState<CharacterId>("link");
   const [phase, setPhase] = useState<Phase>("select");
   const [paused, setPaused] = useState(false);
+  const [showMoves, setShowMoves] = useState(false);
+  const [showMovesFight, setShowMovesFight] = useState(false);
   const [hud, setHud] = useState(() => snapshot(createMatch({ stageId: STAGES[0].id })));
 
   function snapshot(m: MatchState) {
@@ -811,6 +997,7 @@ export default function FighterGame() {
     reportedRef.current = false;
     popRef.current = [];
     sparkRef.current = [];
+    camRef.current = { scale: 1, x: STAGE_W / 2, y: 340 };
     setHud(snapshot(matchRef.current));
     setPhase("fight");
     phaseRef.current = "fight";
@@ -862,7 +1049,7 @@ export default function FighterGame() {
       special: keys.has(P1_KEYS.special) || t.special,
       grab: keys.has(P1_KEYS.grab) || t.grab,
       taunt: keys.has(P1_KEYS.taunt) || t.taunt,
-      down: keys.has(P1_KEYS.down),
+      down: keys.has(P1_KEYS.down) || t.down,
       shield: keys.has(P1_KEYS.shield) || t.shield,
     };
     const m = matchRef.current;
@@ -918,15 +1105,32 @@ export default function FighterGame() {
     const render = () => {
       const m = matchRef.current;
       ctx.clearRect(0, 0, STAGE_W, STAGE_H);
+      // カメラ: 2人の中心を追い、離れるほど引く (本家風)。KO ズームと合成する。
+      const f0 = m.fighters[0];
+      const f1 = m.fighters[1];
+      const mx = (f0.x + f0.w / 2 + f1.x + f1.w / 2) / 2;
+      const my = (f0.y + f0.h / 2 + f1.y + f1.h / 2) / 2;
+      const dist = Math.hypot(f0.x - f1.x, (f0.y - f1.y) * 0.7);
+      const cam = camRef.current;
+      const targetScale = Math.min(1.15, Math.max(0.82, 1.18 - dist * 0.00035));
+      cam.scale += (targetScale - cam.scale) * 0.08;
+      cam.x += (Math.min(960, Math.max(320, mx)) - cam.x) * 0.1;
+      cam.y += (Math.min(460, Math.max(280, my)) - cam.y) * 0.1;
       ctx.save();
       const kz = m.koZoom;
+      let scale = cam.scale;
+      let cx = cam.x;
+      let cy = cam.y;
       if (kz && kz.t > 0) {
-        const s = 1 + 0.16 * Math.min(1, kz.t);
-        ctx.translate(STAGE_W / 2, STAGE_H / 2);
-        ctx.scale(s, s);
-        ctx.translate(-kz.x, -kz.y);
+        const w = Math.min(1, kz.t);
+        scale *= 1 + 0.16 * w;
+        cx += (kz.x - cx) * w;
+        cy += (kz.y - cy) * w;
       }
-      drawStage(ctx, m.stageId, m.time, m.shake);
+      ctx.translate(STAGE_W / 2, STAGE_H / 2);
+      ctx.scale(scale, scale);
+      ctx.translate(-cx, -cy);
+      drawStage(ctx, m.stageId, m.time, m.shake, m.platforms);
       m.shake = Math.max(0, m.shake - 0.08);
       drawProjectiles(ctx, m);
       m.fighters.forEach((f) => drawFighter(ctx, f, m.time));
@@ -1147,29 +1351,7 @@ export default function FighterGame() {
 
           <div className="space-y-2">
             <div className="text-white/90 font-bold text-sm">ステージ</div>
-            <div className="grid grid-cols-3 gap-2">
-              {STAGES.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setStageId(s.id)}
-                  className={`rounded-2xl p-3 text-left ring-2 transition ${
-                    stageId === s.id ? "ring-yellow-300" : "ring-transparent"
-                  }`}
-                  style={{
-                    background:
-                      s.theme === "dusk"
-                        ? "linear-gradient(135deg,#3b2a63,#7a4a74)"
-                        : s.theme === "sky"
-                          ? "linear-gradient(135deg,#1c5b86,#0d2a4a)"
-                          : "linear-gradient(135deg,#7a2413,#2a0e12)",
-                  }}
-                >
-                  <div className="text-white font-black text-sm">{s.name}</div>
-                  <div className="text-white/70 text-[11px]">すり抜け足場あり</div>
-                </button>
-              ))}
-            </div>
+            <StageSelectGrid stageId={stageId} onSelect={setStageId} />
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -1245,11 +1427,28 @@ export default function FighterGame() {
                 ))}
               </div>
             </div>
-            <div className="game-chip rounded-2xl p-3 text-xs space-y-1">
+            <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
               <div className="font-bold text-white/90">操作</div>
-              <div className="text-white/75">P1: A / D 移動 ・ W ジャンプ ・ E 上 ・ S シールド/下 ・ F 攻撃 ・ G 必殺 ・ R つかみ ・ T アピール</div>
-              <div className="text-white/75">P2: ← → 移動 ・ ↑ ジャンプ ・ 右Shift 上 ・ ↓ シールド/下 ・ / 攻撃 ・ . 必殺 ・ , つかみ ・ M アピール</div>
-              <div className="text-white/50">攻撃を押し続けるとスマッシュをためる (離すと発射・短く押すと弱攻撃)。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</div>
+              <ControlsLegend />
+              <button
+                type="button"
+                onClick={() => setShowMoves((v) => !v)}
+                className="mt-1 rounded-full bg-white/10 px-3 py-1 font-bold text-white/85 hover:bg-white/20"
+              >
+                {showMoves ? "わざリストを閉じる" : "わざリストを見る (発生フレーム付き)"}
+              </button>
+              {showMoves && (
+                <div className="grid gap-3 md:grid-cols-2 pt-1">
+                  <div>
+                    <div className="font-bold text-white mb-1">{selChar1.name} のわざ</div>
+                    <MoveList charId={selP1} />
+                  </div>
+                  <div>
+                    <div className="font-bold text-white mb-1">{selChar2.name} のわざ</div>
+                    <MoveList charId={selP2} />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1340,11 +1539,22 @@ export default function FighterGame() {
 
         {/* 操作説明 & 設定 */}
         <div className="grid gap-2 sm:grid-cols-2 mt-3">
-          <div className="game-chip rounded-2xl p-3 text-xs space-y-1">
+          <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
             <div className="font-bold text-white/90">操作</div>
-            <div className="text-white/75">P1: A / D 移動 ・ W ジャンプ ・ E 上 ・ S シールド/下 ・ F 攻撃 ・ G 必殺 ・ R つかみ ・ T アピール</div>
-            <div className="text-white/75">P2: ← → 移動 ・ ↑ ジャンプ ・ 右Shift 上 ・ ↓ シールド/下 ・ / 攻撃 ・ . 必殺 ・ , つかみ ・ M アピール</div>
-            <div className="text-white/50">攻撃長押しでスマッシュため。シールド押した瞬間の方向で回避。シールド中に攻撃でつかみ。</div>
+            <ControlsLegend />
+            <button
+              type="button"
+              onClick={() => setShowMovesFight((v) => !v)}
+              className="mt-1 rounded-full bg-white/10 px-3 py-1 font-bold text-white/85 hover:bg-white/20"
+            >
+              {showMovesFight ? "わざリストを閉じる" : "わざリストを見る"}
+            </button>
+            {showMovesFight && (
+              <div className="pt-1">
+                <div className="font-bold text-white mb-1">{getCharacter(hud.p1.charId).name} のわざ</div>
+                <MoveList charId={hud.p1.charId} />
+              </div>
+            )}
           </div>
           <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1379,25 +1589,24 @@ export default function FighterGame() {
           </div>
         </div>
 
-        {/* タッチ操作 (P1) */}
-        <div className="grid grid-cols-3 gap-2 sm:hidden mt-3">
-          {[
-            { key: "left" as const, label: "◀" },
-            { key: "right" as const, label: "▶" },
-            { key: "jump" as const, label: "ジャンプ" },
-            { key: "attack" as const, label: "攻撃" },
-            { key: "special" as const, label: "必殺" },
-            { key: "shield" as const, label: "シールド" },
-          ].map((b) => (
-            <button
-              key={b.key}
-              type="button"
-              {...touchBtn(b.key)}
-              className="game-btn-ghost rounded-xl py-3 font-bold text-sm touch-none"
-            >
-              {b.label}
-            </button>
-          ))}
+        {/* タッチ操作 (GameCube 風クラスター: 左に移動 Dパッド、右にアクション) */}
+        <div className="relative mt-3 h-[190px] sm:hidden" aria-label="タッチ操作">
+          {/* 左: 移動 Dパッド */}
+          <div className="absolute left-0 top-0 h-[172px] w-[168px]">
+            <button type="button" {...touchBtn("up")} aria-label="上" className="absolute left-[56px] top-0 h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">↑</button>
+            <button type="button" {...touchBtn("left")} aria-label="左" className="absolute left-0 top-[58px] h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">◀</button>
+            <button type="button" {...touchBtn("right")} aria-label="右" className="absolute left-[112px] top-[58px] h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">▶</button>
+            <button type="button" {...touchBtn("down")} aria-label="下" className="absolute left-[56px] top-[116px] h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">↓</button>
+          </div>
+          {/* 右: アクションクラスター (攻撃が大きい Aボタン配置) */}
+          <div className="absolute right-0 top-0 h-[190px] w-[200px]">
+            <button type="button" {...touchBtn("shield")} aria-label="シールド" className="absolute right-0 bottom-[80px] h-14 w-14 rounded-full bg-slate-400/40 text-xs font-black text-white active:bg-slate-300/50 touch-none">シールド</button>
+            <button type="button" {...touchBtn("special")} aria-label="必殺" className="absolute right-[80px] bottom-[66px] h-14 w-14 rounded-full bg-red-500/70 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
+            <button type="button" {...touchBtn("jump")} aria-label="ジャンプ" className="absolute right-[80px] bottom-0 h-14 w-14 rounded-full bg-sky-500/70 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
+            <button type="button" {...touchBtn("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-[72px] w-[72px] rounded-full bg-emerald-500/80 text-base font-black text-white active:bg-emerald-400/90 touch-none">攻撃</button>
+            <button type="button" {...touchBtn("grab")} aria-label="つかみ" className="absolute right-[136px] bottom-0 h-14 w-14 rounded-full bg-purple-500/70 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
+            <button type="button" {...touchBtn("taunt")} aria-label="アピール" className="absolute right-[136px] bottom-[64px] h-14 w-14 rounded-full bg-amber-500/70 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
+          </div>
         </div>
       </div>
     </div>

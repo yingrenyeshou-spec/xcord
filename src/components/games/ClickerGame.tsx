@@ -1,35 +1,50 @@
 "use client";
-// クリッカーゲーム (作り込み版 v2)。
+// クリッカーゲーム (作り込み版 v3)。
 // - 手動クリック / 施設による自動生産 (アイドル収入)
-// - コンボ (連打で威力アップ) / 金のボーナス (ランダム出現・フィーバー x7)
-// - 転生 (プレステージ): 進行をリセットして転生ポイント + 永続ボーナスを獲得
-// - 転生ショップ / 施設専用強化 / 全体強化 / マイルストーン / 統計
+// - コンボ (連打で威力アップ) / クリティカル (5% で 10 倍) / 金のボーナス 4 種
+//   (ラッキー / フィーバー x7 / クリックスストーム / 施設フィーバー)
+// - 転生 (プレステージ) / 覚醒 (アセンション: 転生のさらに上のリセット)
+// - 転生ショップ / 覚醒ショップ / 施設専用強化 / 相乗強化 / 全体強化
+// - マイルストーン 20 種 / 挑戦 12 種 / デイリーボーナス (連続ログイン)
 // - コストの指数的スケーリング・一括購入 (×1 / ×10 / 最大)
 // - 実時間ベースのオフライン収入 (タブを閉じていた時間ぶんを上限つきで回収)
-// - バージョン付きセーブ (v2) + 破損データからの安全な復元 (v1 からの移行あり)
+// - バージョン付きセーブ (v3) + 破損データからの安全な復元 (v1/v2 からの移行あり)
 // サーバー通信は一切なし。localStorage のみ。
 // 累計獲得は gameStats の updateScoreRecord("clicker:total") にも同期し、
 // 既存の実績「小金持ち」「成金」を解除できるようにしている。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { updateScoreRecord } from "@/lib/gameStats";
 import {
+  ASCENSION_BONUS_PER_COUNT,
+  ASCENSION_MIN_PRESTIGES,
+  ASCENSION_MIN_TOTAL,
+  ASCENSION_SHOP,
+  CHALLENGES,
   CLICK_UPGRADES,
+  DAILY_BASE_MIN,
   FACILITY_UPGRADES,
   GENERATORS,
   GLOBAL_UPGRADES,
   MILESTONES,
   PRESTIGE_MIN_TOTAL,
   PRESTIGE_SHOP,
+  SYNERGY_UPGRADES,
+  ascensionGain,
+  ascensionShopCost,
+  dailyReward,
   prestigeGain,
   prestigeShopCost,
+  type AscensionShopItem,
+  type Challenge,
   type Generator,
   type GlobalUpgrade,
   type PrestigeShopItem,
+  type SynergyUpgrade,
 } from "@/lib/clickerContent";
-import { BarChart3, Coins, Crown, Flame, Gift, Lock, RotateCcw, Sparkles, Star, Timer, TrendingUp, Trophy, Wrench, Zap } from "lucide-react";
+import { BarChart3, Coins, Crown, Flame, Gift, Lock, RotateCcw, Sparkles, Star, Target, Timer, TrendingUp, Trophy, Wrench, Zap } from "lucide-react";
 
 const SAVE_KEY = "xcord.clicker.save";
-const SAVE_VERSION = 2;
+const SAVE_VERSION = 3;
 const TICK_MS = 100;
 /** コンボが続く猶予 (この間隔以内にクリックするとコンボ継続) */
 const COMBO_WINDOW_MS = 1500;
@@ -46,6 +61,24 @@ const GOLDEN_VISIBLE_MS = 13_000;
 /** フィーバーの持続時間 (秒) と生産倍率 */
 const FRENZY_SECONDS = 30;
 const FRENZY_MULT = 7;
+/** クリティカル: 5% の確率でクリック威力 10 倍 */
+const CRIT_CHANCE = 0.05;
+const CRIT_MULT = 10;
+/** クリックスストーム: 15 秒間クリック威力 10 倍 */
+const CLICK_STORM_SECONDS = 15;
+const CLICK_STORM_MULT = 10;
+/** 施設フィーバー: 30 秒間その施設の生産 10 倍 */
+const BUILDING_FRENZY_SECONDS = 30;
+const BUILDING_FRENZY_MULT = 10;
+
+type GoldenType = "lucky" | "frenzy" | "clickStorm" | "buildingFrenzy";
+
+const GOLDEN_META: Record<GoldenType, { icon: string; label: string; chip: string }> = {
+  lucky: { icon: "🌟", label: "金のボーナス", chip: "bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-500 shadow-amber-500/50" },
+  frenzy: { icon: "🔥", label: "フィーバー", chip: "bg-gradient-to-br from-red-300 via-orange-500 to-rose-600 shadow-orange-500/50" },
+  clickStorm: { icon: "⚡", label: "クリックスストーム", chip: "bg-gradient-to-br from-cyan-200 via-sky-400 to-blue-600 shadow-sky-500/50" },
+  buildingFrenzy: { icon: "🏭", label: "施設フィーバー", chip: "bg-gradient-to-br from-violet-300 via-purple-500 to-fuchsia-600 shadow-purple-500/50" },
+};
 
 type Save = {
   v: number;
@@ -53,22 +86,36 @@ type Save = {
   totalClicks: number;
   /** 累計獲得 (転生しても残る) */
   totalEarned: number;
-  /** 今回の転生での累計獲得 (転生ポイント計算用・転生でリセット) */
+  /** 今回の転生での累計獲得 (転生・覚醒ポイント計算用・転生でリセット) */
   totalEarnedRun: number;
   gens: Record<string, number>;
   clickUps: Record<string, number>;
   /** 施設専用強化 (0/1) */
   genUps: Record<string, number>;
+  /** 相乗強化 (0/1) */
+  synergyUps: Record<string, number>;
   /** 全体強化 (0/1) */
   globalUps: Record<string, number>;
   /** 転生ショップのレベル */
   prestigeShop: Record<string, number>;
   /** 達成済みマイルストーン id */
   milestones: string[];
+  /** 達成済み挑戦 id */
+  challenges: string[];
   prestiges: number;
   prestigePoints: number;
+  ascensions: number;
+  ascensionPoints: number;
+  /** 覚醒ショップのレベル */
+  ascensionShop: Record<string, number>;
+  /** デイリーボーナス: 最後に受け取った日 (toDateString) */
+  lastDaily: string;
+  dailyStreak: number;
   goldenClicked: number;
   frenzies: number;
+  clickStorms: number;
+  buildingFrenzies: number;
+  crits: number;
   bestCombo: number;
   bestPerSecond: number;
   bestClickPower: number;
@@ -86,13 +133,23 @@ function emptySave(): Save {
     gens: {},
     clickUps: {},
     genUps: {},
+    synergyUps: {},
     globalUps: {},
     prestigeShop: {},
     milestones: [],
+    challenges: [],
     prestiges: 0,
     prestigePoints: 0,
+    ascensions: 0,
+    ascensionPoints: 0,
+    ascensionShop: {},
+    lastDaily: "",
+    dailyStreak: 0,
     goldenClicked: 0,
     frenzies: 0,
+    clickStorms: 0,
+    buildingFrenzies: 0,
+    crits: 0,
     bestCombo: 0,
     bestPerSecond: 0,
     bestClickPower: 0,
@@ -105,7 +162,7 @@ function num(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
 }
 
-/** 破損・改ざんされたセーブでも落ちないよう 1 項目ずつ検証して復元する。 */
+/** 破損・改ざんされたセーブでも落ちないよう 1 項目ずつ検証して復元する。v1/v2 からの移行あり。 */
 function load(): Save {
   const base = emptySave();
   if (typeof window === "undefined") return base;
@@ -114,7 +171,7 @@ function load(): Save {
     if (!raw) return base;
     const p = JSON.parse(raw) as Partial<Save>;
     if (!p || typeof p !== "object") return base;
-    base.coins = Math.min(num(p.coins), 1e15);
+    base.coins = Math.min(num(p.coins), 1e30);
     base.totalClicks = Math.floor(num(p.totalClicks));
     base.totalEarned = num(p.totalEarned);
     // v1 セーブには無い項目: 今までの累計獲得をそのまま引き継ぎ、
@@ -122,13 +179,20 @@ function load(): Save {
     base.totalEarnedRun = num(p.totalEarnedRun, base.totalEarned);
     base.prestiges = Math.floor(num(p.prestiges));
     base.prestigePoints = Math.floor(num(p.prestigePoints));
+    base.ascensions = Math.floor(num(p.ascensions));
+    base.ascensionPoints = Math.floor(num(p.ascensionPoints));
     base.goldenClicked = Math.floor(num(p.goldenClicked));
     base.frenzies = Math.floor(num(p.frenzies));
+    base.clickStorms = Math.floor(num(p.clickStorms));
+    base.buildingFrenzies = Math.floor(num(p.buildingFrenzies));
+    base.crits = Math.floor(num(p.crits));
     base.bestCombo = Math.floor(num(p.bestCombo));
     base.bestPerSecond = num(p.bestPerSecond);
     base.bestClickPower = num(p.bestClickPower);
     base.playSeconds = Math.min(num(p.playSeconds), 1e9);
     base.lastSeen = num(p.lastSeen, Date.now());
+    base.lastDaily = typeof p.lastDaily === "string" ? p.lastDaily : "";
+    base.dailyStreak = Math.floor(num(p.dailyStreak));
     if (p.gens && typeof p.gens === "object") {
       for (const g of GENERATORS) {
         const n = (p.gens as Record<string, unknown>)[g.id];
@@ -146,6 +210,11 @@ function load(): Save {
         if ((p.genUps as Record<string, unknown>)[u.id] === 1) base.genUps[u.id] = 1;
       }
     }
+    if (p.synergyUps && typeof p.synergyUps === "object") {
+      for (const u of SYNERGY_UPGRADES) {
+        if ((p.synergyUps as Record<string, unknown>)[u.id] === 1) base.synergyUps[u.id] = 1;
+      }
+    }
     if (p.globalUps && typeof p.globalUps === "object") {
       for (const u of GLOBAL_UPGRADES) {
         if ((p.globalUps as Record<string, unknown>)[u.id] === 1) base.globalUps[u.id] = 1;
@@ -159,9 +228,21 @@ function load(): Save {
         }
       }
     }
+    if (p.ascensionShop && typeof p.ascensionShop === "object") {
+      for (const item of ASCENSION_SHOP) {
+        const n = (p.ascensionShop as Record<string, unknown>)[item.id];
+        if (typeof n === "number" && Number.isFinite(n) && n > 0) {
+          base.ascensionShop[item.id] = Math.min(item.maxLevel, Math.floor(n));
+        }
+      }
+    }
     if (Array.isArray(p.milestones)) {
       const valid = new Set(MILESTONES.map((m) => m.id));
       base.milestones = p.milestones.filter((id): id is string => typeof id === "string" && valid.has(id));
+    }
+    if (Array.isArray(p.challenges)) {
+      const valid = new Set(CHALLENGES.map((c) => c.id));
+      base.challenges = p.challenges.filter((id): id is string => typeof id === "string" && valid.has(id));
     }
     return base;
   } catch {
@@ -202,7 +283,7 @@ function maxAffordable(base: number, growth: number, owned: number, coins: numbe
 export function formatNumber(n: number): string {
   if (!Number.isFinite(n)) return "0";
   if (n < 1000) return n < 10 ? n.toFixed(n % 1 === 0 ? 0 : 1) : Math.floor(n).toString();
-  const units = ["", "K", "M", "B", "T", "Qa", "Qi"];
+  const units = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No"];
   let i = 0;
   let v = n;
   while (v >= 1000 && i < units.length - 1) {
@@ -227,69 +308,146 @@ type Mults = {
   goldenRate: number;
   comboCap: number;
   offlineCapHours: number;
+  /** クリック威力に加算する毎秒生産の割合 (0 = なし) */
+  clickSyncRate: number;
 };
 
-/** 転生・マイルストーン・ショップ・全体強化から倍率をまとめて計算する。 */
-function computeMults(s: Pick<Save, "prestiges" | "milestones" | "prestigeShop" | "globalUps">): Mults {
+/** 転生・覚醒・マイルストーン・挑戦・ショップ・全体強化から倍率をまとめて計算する。 */
+function computeMults(
+  s: Pick<Save, "prestiges" | "milestones" | "challenges" | "prestigeShop" | "globalUps" | "ascensions" | "ascensionShop">,
+): Mults {
   let mClick = 1;
   let mProd = 1;
   let mGolden = 1;
   let mCombo = 1;
   let mOffline = 0;
+  const applyReward = (kind: string, value: number) => {
+    if (kind === "click") mClick *= value;
+    else if (kind === "prod") mProd *= value;
+    else if (kind === "golden") mGolden *= value;
+    else if (kind === "combo") mCombo *= value;
+    else if (kind === "offline") mOffline += value;
+  };
   for (const id of s.milestones) {
     const m = MILESTONES.find((x) => x.id === id);
-    if (!m) continue;
-    if (m.reward.kind === "click") mClick *= m.reward.value;
-    else if (m.reward.kind === "prod") mProd *= m.reward.value;
-    else if (m.reward.kind === "golden") mGolden *= m.reward.value;
-    else if (m.reward.kind === "combo") mCombo *= m.reward.value;
-    else if (m.reward.kind === "offline") mOffline += m.reward.value;
+    if (m) applyReward(m.reward.kind, m.reward.value);
+  }
+  for (const id of s.challenges) {
+    const c = CHALLENGES.find((x) => x.id === id);
+    if (c) applyReward(c.reward.kind, c.reward.value);
   }
   const shop = (id: string) => s.prestigeShop[id] ?? 0;
+  const aShop = (id: string) => s.ascensionShop[id] ?? 0;
   const prestigeMult = 1 + s.prestiges * PRESTIGE_BONUS_PER_COUNT;
+  const ascensionMult = 1 + s.ascensions * ASCENSION_BONUS_PER_COUNT;
   const clickMult =
     prestigeMult *
+    ascensionMult *
     mClick *
     (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_click")?.valuePerLevel ?? 0.5) * shop("p_click")) *
+    (1 + (ASCENSION_SHOP.find((x) => x.id === "a_click")?.valuePerLevel ?? 1) * aShop("a_click")) *
     (s.globalUps["g_click2"] ? 2 : 1) *
     (s.globalUps["g_click5"] ? 5 : 1);
   const prodMult =
     prestigeMult *
+    ascensionMult *
     mProd *
     (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_prod")?.valuePerLevel ?? 0.5) * shop("p_prod")) *
+    (1 + (ASCENSION_SHOP.find((x) => x.id === "a_prod")?.valuePerLevel ?? 1) * aShop("a_prod")) *
     (s.globalUps["g_prod2"] ? 2 : 1) *
-    (s.globalUps["g_prod2b"] ? 2 : 1);
+    (s.globalUps["g_prod2b"] ? 2 : 1) *
+    (s.globalUps["g_prod3"] ? 3 : 1);
   const goldenRate =
     mGolden *
     (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_golden")?.valuePerLevel ?? 0.25) * shop("p_golden")) *
-    (s.globalUps["g_luck"] ? 2 : 1);
+    (1 + (ASCENSION_SHOP.find((x) => x.id === "a_golden")?.valuePerLevel ?? 0.5) * aShop("a_golden")) *
+    (s.globalUps["g_luck"] ? 2 : 1) *
+    (s.globalUps["g_luck2"] ? 2 : 1);
   const comboCap =
-    Math.floor(COMBO_BASE_CAP * mCombo * (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_combo")?.valuePerLevel ?? 0.5) * shop("p_combo"))) +
-    (s.globalUps["g_combo"] ? 100 : 0);
+    Math.floor(
+      COMBO_BASE_CAP *
+        mCombo *
+        (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_combo")?.valuePerLevel ?? 0.5) * shop("p_combo")) *
+        (1 + (ASCENSION_SHOP.find((x) => x.id === "a_combo")?.valuePerLevel ?? 1) * aShop("a_combo")),
+    ) +
+    (s.globalUps["g_combo"] ? 100 : 0) +
+    (s.globalUps["g_combo2"] ? 200 : 0);
   const offlineCapHours =
     OFFLINE_BASE_HOURS +
     mOffline +
     (PRESTIGE_SHOP.find((x) => x.id === "p_offline")?.valuePerLevel ?? 4) * shop("p_offline") +
+    (ASCENSION_SHOP.find((x) => x.id === "a_offline")?.valuePerLevel ?? 8) * aShop("a_offline") +
     (s.globalUps["g_off12"] ? 4 : 0) +
-    (s.globalUps["g_off24"] ? 4 : 0);
-  return { clickMult, prodMult, goldenRate, comboCap, offlineCapHours };
+    (s.globalUps["g_off24"] ? 4 : 0) +
+    (s.globalUps["g_off48"] ? 8 : 0);
+  const clickSyncRate = s.globalUps["g_clickSync"] ? 0.01 : 0;
+  return { clickMult, prodMult, goldenRate, comboCap, offlineCapHours, clickSyncRate };
 }
 
-function genMult(genId: string, genUps: Record<string, number>): number {
+/** 施設 1 個あたりの倍率 (専用強化 ×2 と相乗強化)。 */
+function genMult(genId: string, s: Pick<Save, "genUps" | "synergyUps" | "gens">): number {
   let m = 1;
   for (const u of FACILITY_UPGRADES) {
-    if (u.genId === genId && (genUps[u.id] ?? 0) > 0) m *= u.mult;
+    if (u.genId === genId && (s.genUps[u.id] ?? 0) > 0) m *= u.mult;
+  }
+  for (const u of SYNERGY_UPGRADES) {
+    if (u.genId === genId && (s.synergyUps[u.id] ?? 0) > 0) {
+      const source = s.gens[u.sourceGenId] ?? 0;
+      m *= Math.min(1 + u.perCount * source, u.cap);
+    }
   }
   return m;
 }
 
-type Tab = "play" | "upgrade" | "prestige" | "milestone" | "stats";
+/** 毎秒生産 (施設フィーバー中の施設は 10 倍)。 */
+function computePerSecond(
+  s: Pick<Save, "gens" | "genUps" | "synergyUps">,
+  prodMult: number,
+  buildingFrenzyGenId: string | null,
+): number {
+  let rate = 0;
+  for (const g of GENERATORS) {
+    let r = (s.gens[g.id] ?? 0) * g.rate * genMult(g.id, s);
+    if (buildingFrenzyGenId === g.id) r *= BUILDING_FRENZY_MULT;
+    rate += r;
+  }
+  return rate * prodMult;
+}
+
+/** 「次の目標」: いちばん近い未達成の目標を 1 つだけ返す。 */
+function nextGoal(s: Save): { label: string; remaining: number; total: number } | null {
+  const candidates: { label: string; remaining: number; total: number }[] = [];
+  const locked = GENERATORS.find((g) => (s.gens[g.id] ?? 0) === 0 && s.totalEarned < g.unlockAt);
+  if (locked) candidates.push({ label: `${locked.name}の解放`, remaining: locked.unlockAt - s.totalEarned, total: locked.unlockAt });
+  let bestGen: { label: string; remaining: number; total: number } | null = null;
+  for (const g of GENERATORS) {
+    const owned = s.gens[g.id] ?? 0;
+    if (s.totalEarned < g.unlockAt && owned === 0) continue;
+    const c = cost(g.baseCost, g.growth, owned, 1);
+    if (c > s.coins) {
+      const r = c - s.coins;
+      if (!bestGen || r < bestGen.remaining) bestGen = { label: `${g.name}を買う`, remaining: r, total: c };
+    }
+  }
+  if (bestGen) candidates.push(bestGen);
+  const ms = MILESTONES.find((m) => !s.milestones.includes(m.id));
+  if (ms) candidates.push({ label: `目標「${ms.title}」`, remaining: ms.target - s.totalEarned, total: ms.target });
+  if (prestigeGain(s.totalEarnedRun) <= 0) {
+    candidates.push({ label: "転生", remaining: PRESTIGE_MIN_TOTAL - s.totalEarnedRun, total: PRESTIGE_MIN_TOTAL });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.remaining - b.remaining);
+  return candidates[0];
+}
+
+type Tab = "play" | "upgrade" | "prestige" | "milestone" | "challenge" | "stats";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "play", label: "施設", icon: <TrendingUp size={13} /> },
   { id: "upgrade", label: "強化", icon: <Wrench size={13} /> },
   { id: "prestige", label: "転生", icon: <RotateCcw size={13} /> },
   { id: "milestone", label: "目標", icon: <Trophy size={13} /> },
+  { id: "challenge", label: "挑戦", icon: <Target size={13} /> },
   { id: "stats", label: "統計", icon: <BarChart3 size={13} /> },
 ];
 
@@ -299,20 +457,29 @@ export default function ClickerGame() {
   const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(1);
   const [tab, setTab] = useState<Tab>("play");
   const [offline, setOffline] = useState<{ seconds: number; coins: number } | null>(null);
-  const [pops, setPops] = useState<{ id: number; x: number; y: number; text: string }[]>([]);
+  const [pops, setPops] = useState<{ id: number; x: number; y: number; text: string; crit: boolean }[]>([]);
   const [combo, setCombo] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [frenzyUntil, setFrenzyUntil] = useState(0);
-  const [golden, setGolden] = useState<{ id: number; x: number; y: number; expiresAt: number } | null>(null);
+  const [clickStormUntil, setClickStormUntil] = useState(0);
+  const [buildingFrenzy, setBuildingFrenzy] = useState<{ genId: string; until: number } | null>(null);
+  const [golden, setGolden] = useState<{ id: number; x: number; y: number; expiresAt: number; type: GoldenType } | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [dailyAvailable, setDailyAvailable] = useState(false);
+  const [celebrate, setCelebrate] = useState<{ kind: "prestige" | "ascension"; text: string; sub: string } | null>(null);
+  const [flashGen, setFlashGen] = useState<string | null>(null);
   const popId = useRef(0);
   const stateRef = useRef<Save>(state);
   const comboRef = useRef(0);
   const lastClickRef = useRef(0);
+  const clickTimesRef = useRef<number[]>([]);
   const frenzyUntilRef = useRef(0);
-  const goldenRef = useRef<{ id: number; x: number; y: number; expiresAt: number } | null>(null);
+  const clickStormUntilRef = useRef(0);
+  const buildingFrenzyRef = useRef<{ genId: string; until: number } | null>(null);
+  const goldenRef = useRef<{ id: number; x: number; y: number; expiresAt: number; type: GoldenType } | null>(null);
   const nextGoldenAtRef = useRef(0);
   const multsRef = useRef<Mults>(computeMults(emptySave()));
+  const perSecondRef = useRef(0);
 
   useEffect(() => {
     stateRef.current = state;
@@ -330,25 +497,30 @@ export default function ClickerGame() {
     return power * mults.clickMult;
   }, [state.clickUps, mults.clickMult]);
 
-  const clickPower = baseClickPower * (1 + Math.min(combo, mults.comboCap) * COMBO_PER_CLICK);
+  const clickStormActive = now < clickStormUntil;
+  const buildingFrenzyActive = buildingFrenzy !== null && now < buildingFrenzy.until;
+  const perSecond = useMemo(
+    () => computePerSecond(state, mults.prodMult, buildingFrenzyActive ? buildingFrenzy!.genId : null),
+    [state, mults.prodMult, buildingFrenzyActive, buildingFrenzy],
+  );
 
-  const perSecond = useMemo(() => {
-    let rate = 0;
-    for (const g of GENERATORS) rate += (state.gens[g.id] ?? 0) * g.rate * genMult(g.id, state.genUps);
-    return rate * mults.prodMult;
-  }, [state.gens, state.genUps, mults.prodMult]);
+  useEffect(() => {
+    perSecondRef.current = perSecond;
+  }, [perSecond]);
+
+  const comboMult = 1 + Math.min(combo, mults.comboCap) * COMBO_PER_CLICK;
+  const clickPower = (baseClickPower + perSecond * mults.clickSyncRate) * comboMult * (clickStormActive ? CLICK_STORM_MULT : 1);
 
   const frenzyActive = now < frenzyUntil;
   const effPerSecond = frenzyActive ? perSecond * FRENZY_MULT : perSecond;
   const comboLeft = combo > 0 ? Math.max(0, (COMBO_WINDOW_MS - (now - lastClickRef.current)) / COMBO_WINDOW_MS) : 0;
+  const comboTier = combo >= 100 ? "🔥 爆発的コンボ！" : combo >= 30 ? "🔥 燃えてる！" : combo >= 10 ? "✨ 熱い！" : combo > 0 ? "コンボ中" : "";
 
-  // 読み込み + オフライン収入
+  // 読み込み + オフライン収入 + デイリーボーナスの確認
   useEffect(() => {
     const s = load();
     const m = computeMults(s);
-    let rate = 0;
-    for (const g of GENERATORS) rate += (s.gens[g.id] ?? 0) * g.rate * genMult(g.id, s.genUps);
-    rate *= m.prodMult;
+    const rate = computePerSecond(s, m.prodMult, null);
     const elapsed = Math.max(0, (Date.now() - s.lastSeen) / 1000);
     if (elapsed > 60 && rate > 0) {
       const capped = Math.min(elapsed, m.offlineCapHours * 3600);
@@ -358,6 +530,7 @@ export default function ClickerGame() {
       s.totalEarnedRun += gained;
       setOffline({ seconds: Math.floor(capped), coins: gained });
     }
+    if (s.lastDaily !== new Date().toDateString()) setDailyAvailable(true);
     setState(s);
     setLoaded(true);
     nextGoldenAtRef.current = Date.now() + (60 + Math.random() * 60) * 1000;
@@ -395,7 +568,11 @@ export default function ClickerGame() {
       }
       const g = goldenRef.current;
       if (!g && nowMs >= nextGoldenAtRef.current) {
-        const ng = { id: ++popId.current, x: 8 + Math.random() * 68, y: 10 + Math.random() * 55, expiresAt: nowMs + GOLDEN_VISIBLE_MS };
+        const ownedTotal = GENERATORS.reduce((a, gen) => a + (stateRef.current.gens[gen.id] ?? 0), 0);
+        const roll = Math.random();
+        const type: GoldenType =
+          ownedTotal === 0 ? (roll < 0.5 ? "lucky" : "frenzy") : roll < 0.3 ? "lucky" : roll < 0.6 ? "frenzy" : roll < 0.8 ? "clickStorm" : "buildingFrenzy";
+        const ng = { id: ++popId.current, x: 8 + Math.random() * 68, y: 10 + Math.random() * 55, expiresAt: nowMs + GOLDEN_VISIBLE_MS, type };
         goldenRef.current = ng;
         setGolden(ng);
       } else if (g && nowMs > g.expiresAt) {
@@ -404,18 +581,16 @@ export default function ClickerGame() {
         nextGoldenAtRef.current = nowMs + ((60 + Math.random() * 120) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
       }
       setState((s) => {
-        let rate = 0;
-        for (const gen of GENERATORS) rate += (s.gens[gen.id] ?? 0) * gen.rate * genMult(gen.id, s.genUps);
-        rate *= multsRef.current.prodMult;
-        if (frenzyUntilRef.current > nowMs) rate *= FRENZY_MULT;
-        const gain = rate * dt;
+        const rate = computePerSecond(s, multsRef.current.prodMult, buildingFrenzyRef.current && buildingFrenzyRef.current.until > nowMs ? buildingFrenzyRef.current.genId : null);
+        const effRate = frenzyUntilRef.current > nowMs ? rate * FRENZY_MULT : rate;
+        const gain = effRate * dt;
         return {
           ...s,
           coins: s.coins + gain,
           totalEarned: s.totalEarned + gain,
           totalEarnedRun: s.totalEarnedRun + gain,
           playSeconds: s.playSeconds + dt,
-          bestPerSecond: Math.max(s.bestPerSecond, rate),
+          bestPerSecond: Math.max(s.bestPerSecond, effRate),
         };
       });
     }, TICK_MS);
@@ -438,12 +613,73 @@ export default function ClickerGame() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.totalEarned, loaded]);
 
+  // 挑戦の自動達成
+  const awardChallenges = useCallback((fresh: Challenge[]) => {
+    if (fresh.length === 0) return;
+    setState((s) => {
+      const add = fresh.filter((c) => !s.challenges.includes(c.id));
+      if (add.length === 0) return s;
+      return { ...s, challenges: [...s.challenges, ...add.map((c) => c.id)] };
+    });
+    const last = fresh[fresh.length - 1];
+    setToast({ id: Date.now(), text: `🏅 挑戦達成「${last.title}」: ${last.desc}` });
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const s = stateRef.current;
+    const clicksPerMinute = clickTimesRef.current.filter((t) => Date.now() - t <= 60_000).length;
+    const ownedTotal = GENERATORS.reduce((a, g) => a + (s.gens[g.id] ?? 0), 0);
+    const fresh = CHALLENGES.filter((c) => {
+      if (s.challenges.includes(c.id)) return false;
+      switch (c.kind) {
+        case "clicksInMinute":
+          return clicksPerMinute >= c.target;
+        case "totalClicks":
+          return s.totalClicks >= c.target;
+        case "gens":
+          return ownedTotal >= c.target;
+        case "golden":
+          return s.goldenClicked >= c.target;
+        case "combo":
+          return s.bestCombo >= c.target;
+        case "prestiges":
+          return s.prestiges >= c.target;
+        case "perSecond":
+          return s.bestPerSecond >= c.target;
+        case "clickPower":
+          return s.bestClickPower >= c.target;
+        case "totalEarned":
+          return s.totalEarned >= c.target;
+        default:
+          return false;
+      }
+    });
+    awardChallenges(fresh);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.totalClicks, state.totalEarned, state.goldenClicked, state.bestCombo, state.prestiges, state.bestPerSecond, state.bestClickPower, state.gens, loaded]);
+
   // トーストの自動消去
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // 転生・覚醒の演出オーバーレイの自動消去
+  useEffect(() => {
+    if (!celebrate) return;
+    const t = setTimeout(() => setCelebrate(null), 1800);
+    return () => clearTimeout(t);
+  }, [celebrate]);
+
+  // ref の同期 (ループ側から読むため)
+  useEffect(() => {
+    clickStormUntilRef.current = clickStormUntil;
+  }, [clickStormUntil]);
+  useEffect(() => {
+    buildingFrenzyRef.current = buildingFrenzy;
+  }, [buildingFrenzy]);
 
   const click = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -452,10 +688,18 @@ export default function ClickerGame() {
       lastClickRef.current = nowMs;
       comboRef.current = newCombo;
       setCombo(newCombo);
-      const power = baseClickPower * (1 + Math.min(newCombo, mults.comboCap) * COMBO_PER_CLICK);
+      clickTimesRef.current = [...clickTimesRef.current.filter((t) => nowMs - t <= 60_000), nowMs];
+      const comboMultNow = 1 + Math.min(newCombo, mults.comboCap) * COMBO_PER_CLICK;
+      const stormMult = nowMs < clickStormUntilRef.current ? CLICK_STORM_MULT : 1;
+      const isCrit = Math.random() < CRIT_CHANCE;
+      let power = (baseClickPower + perSecondRef.current * multsRef.current.clickSyncRate) * comboMultNow * stormMult;
+      if (isCrit) power *= CRIT_MULT;
       const rect = e.currentTarget.getBoundingClientRect();
       const id = ++popId.current;
-      setPops((p) => [...p.slice(-6), { id, x: e.clientX - rect.left, y: e.clientY - rect.top, text: `+${formatNumber(power)}` }]);
+      setPops((p) => [
+        ...p.slice(-6),
+        { id, x: e.clientX - rect.left, y: e.clientY - rect.top, text: isCrit ? `+${formatNumber(power)} クリティカル！` : `+${formatNumber(power)}`, crit: isCrit },
+      ]);
       setTimeout(() => setPops((p) => p.filter((x) => x.id !== id)), 700);
       setState((s) => ({
         ...s,
@@ -465,9 +709,16 @@ export default function ClickerGame() {
         totalEarnedRun: s.totalEarnedRun + power,
         bestCombo: Math.max(s.bestCombo, newCombo),
         bestClickPower: Math.max(s.bestClickPower, power),
+        crits: s.crits + (isCrit ? 1 : 0),
       }));
+      // 1分間の連打チャレンジはクリック時に即判定する
+      const perMinute = clickTimesRef.current.length;
+      const fresh = CHALLENGES.filter(
+        (c) => c.kind === "clicksInMinute" && !stateRef.current.challenges.includes(c.id) && perMinute >= c.target,
+      );
+      awardChallenges(fresh);
     },
-    [baseClickPower, mults.comboCap],
+    [baseClickPower, mults.comboCap, awardChallenges],
   );
 
   const clickGolden = () => {
@@ -476,17 +727,33 @@ export default function ClickerGame() {
     goldenRef.current = null;
     setGolden(null);
     nextGoldenAtRef.current = Date.now() + ((60 + Math.random() * 120) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
-    if (Math.random() < 0.5) {
+    if (g.type === "lucky") {
       // ラッキー: 15 分ぶんの生産か所持金の 15% の小さい方 (最低 +100)
       const reward = Math.max(100, Math.min(perSecond * 900, stateRef.current.coins * 0.15));
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1 }));
-      setToast({ id: Date.now(), text: `🌟 金のボーナス！ +${formatNumber(reward)} コイン` });
-    } else {
+      setToast({ id: Date.now(), text: `🌟 ラッキー！ +${formatNumber(reward)} コイン` });
+    } else if (g.type === "frenzy") {
       // フィーバー: 30 秒間 生産 x7
       frenzyUntilRef.current = Date.now() + FRENZY_SECONDS * 1000;
       setFrenzyUntil(frenzyUntilRef.current);
       setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, frenzies: s.frenzies + 1 }));
       setToast({ id: Date.now(), text: `🔥 フィーバー！ ${FRENZY_SECONDS}秒間 生産 x${FRENZY_MULT}` });
+    } else if (g.type === "clickStorm") {
+      // クリックスストーム: 15 秒間 クリック威力 x10
+      clickStormUntilRef.current = Date.now() + CLICK_STORM_SECONDS * 1000;
+      setClickStormUntil(clickStormUntilRef.current);
+      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, clickStorms: s.clickStorms + 1 }));
+      setToast({ id: Date.now(), text: `⚡ クリックスストーム！ ${CLICK_STORM_SECONDS}秒間 クリック威力 x${CLICK_STORM_MULT}` });
+    } else {
+      // 施設フィーバー: ランダムな所持施設 1 種が 30 秒間 生産 x10
+      const owned = GENERATORS.filter((gen) => (stateRef.current.gens[gen.id] ?? 0) > 0);
+      const target = owned.length > 0 ? owned[Math.floor(Math.random() * owned.length)] : null;
+      if (!target) return;
+      const bf = { genId: target.id, until: Date.now() + BUILDING_FRENZY_SECONDS * 1000 };
+      buildingFrenzyRef.current = bf;
+      setBuildingFrenzy(bf);
+      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, buildingFrenzies: s.buildingFrenzies + 1 }));
+      setToast({ id: Date.now(), text: `🏭 ${target.name}フィーバー！ ${BUILDING_FRENZY_SECONDS}秒間 生産 x${BUILDING_FRENZY_MULT}` });
     }
   };
 
@@ -498,6 +765,8 @@ export default function ClickerGame() {
       if (n <= 0 || c > s.coins) return s;
       return { ...s, coins: s.coins - c, gens: { ...s.gens, [g.id]: owned + n } };
     });
+    setFlashGen(g.id);
+    setTimeout(() => setFlashGen((f) => (f === g.id ? null : f)), 600);
   };
 
   const buyClickUp = (u: (typeof CLICK_UPGRADES)[number]) => {
@@ -513,6 +782,14 @@ export default function ClickerGame() {
     setState((s) => {
       if ((s.genUps[id] ?? 0) > 0 || c > s.coins) return s;
       return { ...s, coins: s.coins - c, genUps: { ...s.genUps, [id]: 1 } };
+    });
+  };
+
+  const buySynergyUp = (u: SynergyUpgrade) => {
+    setState((s) => {
+      if ((s.synergyUps[u.id] ?? 0) > 0 || u.cost > s.coins) return s;
+      if ((s.gens[u.sourceGenId] ?? 0) < u.minOwned) return s;
+      return { ...s, coins: s.coins - u.cost, synergyUps: { ...s.synergyUps, [u.id]: 1 } };
     });
   };
 
@@ -534,13 +811,25 @@ export default function ClickerGame() {
     });
   };
 
+  const buyAscensionShop = (item: AscensionShopItem) => {
+    setState((s) => {
+      const lv = s.ascensionShop[item.id] ?? 0;
+      if (lv >= item.maxLevel) return s;
+      const c = ascensionShopCost(item, lv);
+      if (s.ascensionPoints < c) return s;
+      return { ...s, ascensionPoints: s.ascensionPoints - c, ascensionShop: { ...s.ascensionShop, [item.id]: lv + 1 } };
+    });
+  };
+
   const gain = prestigeGain(state.totalEarnedRun);
+  const aGain = ascensionGain(state.totalEarnedRun);
+  const canAscend = state.prestiges >= ASCENSION_MIN_PRESTIGES && aGain > 0;
 
   const doPrestige = () => {
     if (gain <= 0) return;
     if (
       !window.confirm(
-        `転生しますか？\nコイン・施設・強化がリセットされます。\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 25}%）が永続します。\n（総クリック・累計獲得・目標・ショップは引き継がれます）`,
+        `転生しますか？\nコイン・施設・強化がリセットされます。\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 25}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・ショップは引き継がれます）`,
       )
     )
       return;
@@ -549,6 +838,10 @@ export default function ClickerGame() {
     comboRef.current = 0;
     frenzyUntilRef.current = 0;
     setFrenzyUntil(0);
+    clickStormUntilRef.current = 0;
+    setClickStormUntil(0);
+    buildingFrenzyRef.current = null;
+    setBuildingFrenzy(null);
     setState((s) => {
       const fresh = emptySave();
       return {
@@ -561,8 +854,17 @@ export default function ClickerGame() {
         prestigePoints: s.prestigePoints + gain,
         prestigeShop: s.prestigeShop,
         milestones: s.milestones,
+        challenges: s.challenges,
+        ascensions: s.ascensions,
+        ascensionPoints: s.ascensionPoints,
+        ascensionShop: s.ascensionShop,
+        lastDaily: s.lastDaily,
+        dailyStreak: s.dailyStreak,
         goldenClicked: s.goldenClicked,
         frenzies: s.frenzies,
+        clickStorms: s.clickStorms,
+        buildingFrenzies: s.buildingFrenzies,
+        crits: s.crits,
         bestCombo: s.bestCombo,
         bestPerSecond: s.bestPerSecond,
         bestClickPower: s.bestClickPower,
@@ -571,7 +873,82 @@ export default function ClickerGame() {
       };
     });
     updateScoreRecord("clicker:total", state.totalEarned);
+    setCelebrate({ kind: "prestige", text: "転生！", sub: `転生ポイント +${gain}` });
     setToast({ id: Date.now(), text: `🔄 転生完了！ 転生ポイント +${gain}` });
+  };
+
+  const doAscension = () => {
+    if (!canAscend) return;
+    if (
+      !window.confirm(
+        `覚醒しますか？\nコイン・施設・強化・転生回数・転生ポイントがリセットされます。\n代わりに覚醒ポイント +${aGain} を獲得し、覚醒ボーナス（生産・クリック +${(state.ascensions + 1) * 100}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップは引き継がれます）`,
+      )
+    )
+      return;
+    const startCoins = 1_000_000 * (state.ascensionShop["a_start"] ?? 0);
+    setCombo(0);
+    comboRef.current = 0;
+    frenzyUntilRef.current = 0;
+    setFrenzyUntil(0);
+    clickStormUntilRef.current = 0;
+    setClickStormUntil(0);
+    buildingFrenzyRef.current = null;
+    setBuildingFrenzy(null);
+    setState((s) => {
+      const fresh = emptySave();
+      return {
+        ...fresh,
+        coins: startCoins,
+        totalClicks: s.totalClicks,
+        totalEarned: s.totalEarned,
+        totalEarnedRun: 0,
+        prestiges: 0,
+        prestigePoints: 0,
+        prestigeShop: s.prestigeShop,
+        milestones: s.milestones,
+        challenges: s.challenges,
+        ascensions: s.ascensions + 1,
+        ascensionPoints: s.ascensionPoints + aGain,
+        ascensionShop: s.ascensionShop,
+        lastDaily: s.lastDaily,
+        dailyStreak: s.dailyStreak,
+        goldenClicked: s.goldenClicked,
+        frenzies: s.frenzies,
+        clickStorms: s.clickStorms,
+        buildingFrenzies: s.buildingFrenzies,
+        crits: s.crits,
+        bestCombo: s.bestCombo,
+        bestPerSecond: s.bestPerSecond,
+        bestClickPower: s.bestClickPower,
+        playSeconds: s.playSeconds,
+        lastSeen: Date.now(),
+      };
+    });
+    updateScoreRecord("clicker:total", state.totalEarned);
+    setCelebrate({ kind: "ascension", text: "覚醒！", sub: `覚醒ポイント +${aGain}` });
+    setToast({ id: Date.now(), text: `✨ 覚醒完了！ 覚醒ポイント +${aGain}` });
+  };
+
+  const claimDaily = () => {
+    if (!dailyAvailable) return;
+    const today = new Date().toDateString();
+    const yesterday = new Date(Date.now() - 86_400_000).toDateString();
+    const newStreak = state.lastDaily === yesterday ? state.dailyStreak + 1 : 1;
+    const reward = dailyReward(perSecond, newStreak);
+    setState((s) => ({
+      ...s,
+      coins: s.coins + reward.coins,
+      totalEarned: s.totalEarned + reward.coins,
+      totalEarnedRun: s.totalEarnedRun + reward.coins,
+      prestigePoints: s.prestigePoints + reward.prestigeBonus,
+      lastDaily: today,
+      dailyStreak: newStreak,
+    }));
+    setDailyAvailable(false);
+    setToast({
+      id: Date.now(),
+      text: `🎁 デイリーボーナス！ +${formatNumber(reward.coins)} コイン${reward.prestigeBonus > 0 ? " + 転生ポイント 1" : ""}（${newStreak}日連続）`,
+    });
   };
 
   const reset = () => {
@@ -580,12 +957,22 @@ export default function ClickerGame() {
     setState(fresh);
     save(fresh);
     setOffline(null);
+    setDailyAvailable(true);
     setCombo(0);
     comboRef.current = 0;
+    frenzyUntilRef.current = 0;
+    setFrenzyUntil(0);
+    clickStormUntilRef.current = 0;
+    setClickStormUntil(0);
+    buildingFrenzyRef.current = null;
+    setBuildingFrenzy(null);
   };
 
   const ownedTotal = GENERATORS.reduce((a, g) => a + (state.gens[g.id] ?? 0), 0);
   const achievedCount = state.milestones.length;
+  const challengeCount = state.challenges.length;
+  const goal = useMemo(() => nextGoal(state), [state]);
+  const buildingFrenzyGen = buildingFrenzyActive ? GENERATORS.find((g) => g.id === buildingFrenzy!.genId) : undefined;
 
   if (!loaded) {
     return <div className="py-16 text-center text-sm text-white/60 animate-pulse">読み込み中…</div>;
@@ -593,6 +980,29 @@ export default function ClickerGame() {
 
   return (
     <div className="space-y-3">
+      {dailyAvailable ? (
+        <div className="game-chip rounded-2xl p-3 flex items-center gap-3 game-pop">
+          <Gift size={18} className="text-amber-300 shrink-0" />
+          <div className="text-xs min-w-0 flex-1">
+            <div className="font-bold text-white">🎁 デイリーボーナス（{state.dailyStreak > 0 ? `連続 ${state.dailyStreak} 日` : "初回"}）</div>
+            <div className="text-white/70">
+              1時間ぶんの生産 +{formatNumber(Math.max(perSecond * 3600, DAILY_BASE_MIN))} コイン以上がもらえるよ
+              {state.dailyStreak + 1 >= 7 && (state.dailyStreak + 1) % 7 === 0 ? " ・ 7日連続で転生ポイント +1！" : ""}
+            </div>
+          </div>
+          <button type="button" onClick={claimDaily} className="game-btn-primary rounded-full px-4 py-1.5 text-xs font-black shrink-0 press-scale">
+            受け取る
+          </button>
+        </div>
+      ) : (
+        state.dailyStreak > 0 && (
+          <div className="rounded-2xl px-3 py-2 text-[11px] text-white/50 bg-white/5 flex items-center gap-1.5">
+            <Gift size={12} />
+            デイリーボーナス受け取り済み（連続 {state.dailyStreak} 日）・明日また来てね
+          </div>
+        )
+      )}
+
       {offline && offline.coins > 0 && (
         <div className="game-chip rounded-2xl p-3 flex items-center gap-3 game-pop">
           <Sparkles size={18} className="text-amber-300 shrink-0" />
@@ -623,10 +1033,22 @@ export default function ClickerGame() {
         <div className="text-xs text-white/60 tabular-nums">
           毎秒 {formatNumber(effPerSecond)} ・ クリック +{formatNumber(clickPower)}
           {state.prestiges > 0 && <span className="text-violet-300"> ・ 転生ボーナス +{state.prestiges * 25}%</span>}
+          {state.ascensions > 0 && <span className="text-amber-300"> ・ 覚醒ボーナス +{state.ascensions * 100}%</span>}
+          {mults.clickSyncRate > 0 && <span className="text-cyan-300"> ・ 生産連動 +{formatNumber(perSecond * mults.clickSyncRate)}</span>}
         </div>
         {frenzyActive && (
           <div className="text-xs font-black text-orange-300 animate-pulse">
             🔥 フィーバー中！ 生産 x{FRENZY_MULT} 残り {Math.ceil((frenzyUntil - now) / 1000)} 秒
+          </div>
+        )}
+        {clickStormActive && (
+          <div className="text-xs font-black text-cyan-300 animate-pulse">
+            ⚡ クリックスストーム中！ クリック x{CLICK_STORM_MULT} 残り {Math.ceil((clickStormUntil - now) / 1000)} 秒
+          </div>
+        )}
+        {buildingFrenzyActive && buildingFrenzyGen && (
+          <div className="text-xs font-black text-purple-300 animate-pulse">
+            🏭 {buildingFrenzyGen.name}フィーバー中！ 生産 x{BUILDING_FRENZY_MULT} 残り {Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒
           </div>
         )}
       </div>
@@ -636,17 +1058,20 @@ export default function ClickerGame() {
         <button
           type="button"
           onClick={click}
-          className="relative w-full h-44 sm:h-52 rounded-3xl overflow-hidden game-btn-primary font-black text-lg press-scale active:scale-[0.99]"
+          className={`relative w-full h-44 sm:h-52 rounded-3xl overflow-hidden game-btn-primary font-black text-lg press-scale active:scale-[0.99] ${
+            combo >= 100 ? "shadow-[0_0_45px_rgba(255,140,0,0.65)]" : combo >= 30 ? "shadow-[0_0_28px_rgba(255,120,0,0.4)]" : ""
+          }`}
         >
           <span className="relative z-10 flex flex-col items-center gap-1">
             <Zap size={34} />
             クリック！
+            {comboTier && <span className="text-xs font-black text-amber-200">{comboTier}</span>}
           </span>
           <span className="absolute inset-0 opacity-25" style={{ background: "radial-gradient(circle at 50% 120%, #fff, transparent 60%)" }} />
           {pops.map((p) => (
             <span
               key={p.id}
-              className="absolute text-white font-black text-lg pointer-events-none"
+              className={`absolute pointer-events-none font-black ${p.crit ? "text-amber-200 text-xl" : "text-white text-lg"}`}
               style={{ left: p.x, top: p.y, transform: "translate(-50%,-50%)", animation: "clickerFloat 0.7s ease-out forwards" }}
             >
               {p.text}
@@ -657,12 +1082,12 @@ export default function ClickerGame() {
           <button
             type="button"
             onClick={clickGolden}
-            className="absolute z-20 flex flex-col items-center justify-center w-16 h-16 rounded-full bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-500 text-white shadow-lg shadow-amber-500/50 animate-bounce"
+            className={`absolute z-20 flex flex-col items-center justify-center w-16 h-16 rounded-full text-white shadow-lg animate-bounce ${GOLDEN_META[golden.type].chip}`}
             style={{ left: `${golden.x}%`, top: `${golden.y}%`, transform: "translate(-50%,-50%)" }}
-            aria-label="金のボーナス"
+            aria-label={GOLDEN_META[golden.type].label}
           >
-            <span className="text-2xl leading-none">🌟</span>
-            <span className="text-[9px] font-black leading-tight">金のボーナス</span>
+            <span className="text-2xl leading-none">{GOLDEN_META[golden.type].icon}</span>
+            <span className="text-[9px] font-black leading-tight">{GOLDEN_META[golden.type].label}</span>
           </button>
         )}
       </div>
@@ -670,6 +1095,12 @@ export default function ClickerGame() {
         @keyframes clickerFloat {
           from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
           to { opacity: 0; transform: translate(-50%, -160%) scale(1.35); }
+        }
+        @keyframes celebratePop {
+          0% { opacity: 0; transform: scale(0.5); }
+          25% { opacity: 1; transform: scale(1.1); }
+          70% { opacity: 1; transform: scale(1); }
+          100% { opacity: 0; transform: scale(1.05); }
         }
       `}</style>
 
@@ -679,9 +1110,10 @@ export default function ClickerGame() {
           <span className="inline-flex items-center gap-1 font-bold text-white/90">
             <Flame size={14} className={combo > 0 ? "text-orange-400" : "text-white/40"} />
             コンボ {combo > 0 ? `x${combo}` : "―"}
+            {comboTier && <span className="text-amber-300">{comboTier}</span>}
           </span>
           <span className="text-white/60 tabular-nums">
-            {combo > 0 ? `クリック威力 x${(1 + Math.min(combo, mults.comboCap) * COMBO_PER_CLICK).toFixed(2)}` : `連打で威力アップ (上限 x${(1 + mults.comboCap * COMBO_PER_CLICK).toFixed(1)})`}
+            {combo > 0 ? `クリック威力 x${comboMult.toFixed(2)}` : `連打で威力アップ (上限 x${(1 + mults.comboCap * COMBO_PER_CLICK).toFixed(1)})`}
           </span>
         </div>
         <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -706,6 +1138,22 @@ export default function ClickerGame() {
         ))}
       </div>
 
+      {/* 次の目標 */}
+      {goal && (
+        <div className="rounded-2xl px-3 py-2.5 bg-amber-400/10 border border-amber-400/25">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-amber-200 truncate">🎯 次の目標：{goal.label}</span>
+            <span className="text-white/60 tabular-nums shrink-0">あと {formatNumber(goal.remaining)}</span>
+          </div>
+          <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-400"
+              style={{ width: `${Math.round(Math.max(0, Math.min(1, 1 - goal.remaining / goal.total)) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* タブ */}
       <div className="flex gap-1.5 overflow-x-auto pb-0.5">
         {TABS.map((t) => (
@@ -720,6 +1168,7 @@ export default function ClickerGame() {
             {t.icon}
             {t.label}
             {t.id === "milestone" && <span className="tabular-nums opacity-70">{achievedCount}/{MILESTONES.length}</span>}
+            {t.id === "challenge" && <span className="tabular-nums opacity-70">{challengeCount}/{CHALLENGES.length}</span>}
             {t.id === "prestige" && state.prestigePoints > 0 && <span className="tabular-nums opacity-70">{state.prestigePoints}pt</span>}
           </button>
         ))}
@@ -760,33 +1209,42 @@ export default function ClickerGame() {
                   </div>
                 );
               }
+              const affordProgress = Number.isFinite(c) && c > 0 ? Math.min(1, state.coins / c) : 0;
               return (
                 <button
                   key={g.id}
                   type="button"
                   disabled={!canBuy}
                   onClick={() => buyGen(g, buyAmount)}
-                  className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
-                    canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"
-                  }`}
+                  className={`w-full text-left rounded-2xl p-3 border transition-colors ${
+                    flashGen === g.id ? "ring-2 ring-amber-300" : ""
+                  } ${canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"}`}
                 >
-                  <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
-                    {g.icon}
+                  <span className="flex items-center gap-3">
+                    <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+                      {g.icon}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-bold text-white truncate">
+                        {g.name} <span className="text-white/50 font-normal tabular-nums">×{owned}</span>
+                      </span>
+                      <span className="block text-[11px] text-white/55 truncate">{g.desc}</span>
+                      <span className="block text-[11px] text-white/70 tabular-nums mt-0.5">
+                        毎秒 +{formatNumber(g.rate * genMult(g.id, state) * mults.prodMult * (buildingFrenzyActive && buildingFrenzy!.genId === g.id ? BUILDING_FRENZY_MULT : 1))} / 個
+                      </span>
+                    </span>
+                    <span className="text-right shrink-0">
+                      <span className={`block text-sm font-black tabular-nums ${canBuy ? "text-amber-300" : "text-white/40"}`}>
+                        {n > 0 ? formatNumber(c) : "―"}
+                      </span>
+                      <span className="block text-[10px] text-white/45">{buyAmount === 100 ? `×${n}` : `×${buyAmount}`}</span>
+                    </span>
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-bold text-white truncate">
-                      {g.name} <span className="text-white/50 font-normal tabular-nums">×{owned}</span>
-                    </span>
-                    <span className="block text-[11px] text-white/55 truncate">{g.desc}</span>
-                    <span className="block text-[11px] text-white/70 tabular-nums mt-0.5">
-                      毎秒 +{formatNumber(g.rate * genMult(g.id, state.genUps) * mults.prodMult)} / 個
-                    </span>
-                  </span>
-                  <span className="text-right shrink-0">
-                    <span className={`block text-sm font-black tabular-nums ${canBuy ? "text-amber-300" : "text-white/40"}`}>
-                      {n > 0 ? formatNumber(c) : "―"}
-                    </span>
-                    <span className="block text-[10px] text-white/45">{buyAmount === 100 ? `×${n}` : `×${buyAmount}`}</span>
+                  <span className="block mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
+                    <span
+                      className={`block h-full rounded-full ${canBuy ? "bg-amber-400" : "bg-white/30"}`}
+                      style={{ width: `${Math.round(affordProgress * 100)}%` }}
+                    />
                   </span>
                 </button>
               );
@@ -874,6 +1332,58 @@ export default function ClickerGame() {
             )}
           </div>
 
+          {/* 相乗強化 */}
+          <div className="space-y-2">
+            <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
+              <Sparkles size={15} /> 相乗強化（ある施設の数が別の施設を強くする）
+            </h3>
+            {SYNERGY_UPGRADES.filter((u) => (state.gens[u.sourceGenId] ?? 0) > 0 || state.totalEarned >= (GENERATORS.find((g) => g.id === u.sourceGenId)?.unlockAt ?? 0)).map(
+              (u) => {
+                const owned = (state.synergyUps[u.id] ?? 0) > 0;
+                const sourceOwned = state.gens[u.sourceGenId] ?? 0;
+                const canAfford = u.cost <= state.coins;
+                const unlocked = sourceOwned >= u.minOwned;
+                const target = GENERATORS.find((g) => g.id === u.genId);
+                const source = GENERATORS.find((g) => g.id === u.sourceGenId);
+                const currentMult = owned ? Math.min(1 + u.perCount * sourceOwned, u.cap) : 1;
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    disabled={owned || !unlocked || !canAfford}
+                    onClick={() => buySynergyUp(u)}
+                    className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+                      owned
+                        ? "bg-emerald-500/10 border-emerald-400/30"
+                        : unlocked && canAfford
+                          ? "game-chip hover:border-white/50"
+                          : "bg-white/5 border-white/10 opacity-60"
+                    }`}
+                  >
+                    <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+                      {target?.icon ?? "🔗"}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-bold text-white truncate">
+                        {u.name} {owned && <span className="text-emerald-300 text-xs">購入済み ✓</span>}
+                      </span>
+                      <span className="block text-[11px] text-white/55">
+                        {owned
+                          ? `${u.desc}（現在 x${currentMult.toFixed(2)}）`
+                          : unlocked
+                            ? u.desc
+                            : `🔒 ${source?.name ?? ""}を ${u.minOwned} 個所持で解放（現在 ${sourceOwned} 個）`}
+                      </span>
+                    </span>
+                    <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && unlocked && canAfford ? "text-amber-300" : "text-white/40"}`}>
+                      {owned ? "―" : formatNumber(u.cost)}
+                    </span>
+                  </button>
+                );
+              },
+            )}
+          </div>
+
           {/* 全体強化 */}
           <div className="space-y-2">
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
@@ -950,7 +1460,7 @@ export default function ClickerGame() {
               {gain > 0 ? `🔄 転生する（+${gain} pt）` : `転生するにはあと ${formatNumber(PRESTIGE_MIN_TOTAL - state.totalEarnedRun)} コイン`}
             </button>
             <p className="text-[11px] text-white/45 leading-relaxed">
-              転生するとコイン・施設・強化がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +25% されます。総クリック・累計獲得・目標・ショップは引き継がれます。
+              転生するとコイン・施設・強化がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +25% されます。総クリック・累計獲得・目標・挑戦・ショップは引き継がれます。
             </p>
           </div>
 
@@ -983,6 +1493,86 @@ export default function ClickerGame() {
                     <span className="block text-[11px] text-white/55">{item.desc}</span>
                   </span>
                   <span className={`text-sm font-black tabular-nums shrink-0 ${canBuy ? "text-violet-300" : "text-white/40"}`}>
+                    {maxed ? "MAX" : `${formatNumber(c)} pt`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 覚醒 */}
+          <div className="game-chip rounded-3xl p-4 space-y-2 text-center border-amber-400/30">
+            <div className="text-[11px] uppercase tracking-widest text-white/50">覚醒（転生のさらに上）</div>
+            <div className="text-2xl font-black text-amber-300 flex items-center justify-center gap-2">
+              <Sparkles size={22} /> {state.ascensions} 回覚醒済み
+            </div>
+            <div className="text-xs text-white/70">
+              覚醒ポイント <span className="font-black text-amber-300 tabular-nums">{formatNumber(state.ascensionPoints)} pt</span>
+              {state.ascensions > 0 && <span> ・ 永続ボーナス 生産・クリック +{state.ascensions * 100}%</span>}
+            </div>
+            <div className="text-xs text-white/60 space-y-0.5">
+              <div>
+                転生回数 {state.prestiges} / {ASCENSION_MIN_PRESTIGES} 回
+                {state.prestiges < ASCENSION_MIN_PRESTIGES && <span>（あと {ASCENSION_MIN_PRESTIGES - state.prestiges} 回）</span>}
+              </div>
+              <div>
+                今回の転生での累計獲得 {formatNumber(state.totalEarnedRun)} / {formatNumber(ASCENSION_MIN_TOTAL)} コイン
+              </div>
+            </div>
+            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-300 to-yellow-500"
+                style={{ width: `${Math.min(100, (state.totalEarnedRun / ASCENSION_MIN_TOTAL) * 100)}%` }}
+              />
+            </div>
+            <button
+              type="button"
+              disabled={!canAscend}
+              onClick={doAscension}
+              className={`w-full rounded-2xl py-3 font-black text-sm ${
+                canAscend ? "game-btn-primary press-scale active:scale-[0.99]" : "bg-white/10 text-white/40 cursor-not-allowed"
+              }`}
+            >
+              {canAscend
+                ? `✨ 覚醒する（+${aGain} pt）`
+                : state.prestiges < ASCENSION_MIN_PRESTIGES
+                  ? `覚醒するには転生をあと ${ASCENSION_MIN_PRESTIGES - state.prestiges} 回`
+                  : `覚醒するにはあと ${formatNumber(ASCENSION_MIN_TOTAL - state.totalEarnedRun)} コイン`}
+            </button>
+            <p className="text-[11px] text-white/45 leading-relaxed">
+              覚醒するとコイン・施設・強化・転生回数・転生ポイントがリセットされます。代わりに覚醒ポイントを獲得し、覚醒するたびに生産とクリックが永続で +100% されます。総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップは引き継がれます。
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
+              <Sparkles size={15} /> 覚醒ショップ（永続ボーナス）
+            </h3>
+            {ASCENSION_SHOP.map((item) => {
+              const lv = state.ascensionShop[item.id] ?? 0;
+              const maxed = lv >= item.maxLevel;
+              const c = ascensionShopCost(item, lv);
+              const canBuy = !maxed && state.ascensionPoints >= c;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!canBuy}
+                  onClick={() => buyAscensionShop(item)}
+                  className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+                    canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"
+                  }`}
+                >
+                  <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+                    {item.icon}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-bold text-white truncate">
+                      {item.name} <span className="text-white/50 font-normal tabular-nums">Lv.{lv}/{item.maxLevel}</span>
+                    </span>
+                    <span className="block text-[11px] text-white/55">{item.desc}</span>
+                  </span>
+                  <span className={`text-sm font-black tabular-nums shrink-0 ${canBuy ? "text-amber-300" : "text-white/40"}`}>
                     {maxed ? "MAX" : `${formatNumber(c)} pt`}
                   </span>
                 </button>
@@ -1032,6 +1622,62 @@ export default function ClickerGame() {
         </div>
       )}
 
+      {tab === "challenge" && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
+            <Target size={15} /> 挑戦（条件達成で永続ボーナス）
+          </h3>
+          {CHALLENGES.map((c) => {
+            const achieved = state.challenges.includes(c.id);
+            const clicksPerMinute = clickTimesRef.current.filter((t) => Date.now() - t <= 60_000).length;
+            const current =
+              c.kind === "clicksInMinute"
+                ? clicksPerMinute
+                : c.kind === "totalClicks"
+                  ? state.totalClicks
+                  : c.kind === "gens"
+                    ? ownedTotal
+                    : c.kind === "golden"
+                      ? state.goldenClicked
+                      : c.kind === "combo"
+                        ? state.bestCombo
+                        : c.kind === "prestiges"
+                          ? state.prestiges
+                          : c.kind === "perSecond"
+                            ? state.bestPerSecond
+                            : c.kind === "clickPower"
+                              ? state.bestClickPower
+                              : state.totalEarned;
+            const progress = Math.min(1, current / c.target);
+            return (
+              <div
+                key={c.id}
+                className={`rounded-2xl p-3 border ${
+                  achieved ? "bg-emerald-500/10 border-emerald-400/30" : "bg-white/5 border-white/10"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-white truncate">
+                    {c.icon} {c.title}
+                  </span>
+                  <span className={`text-xs font-bold shrink-0 ${achieved ? "text-emerald-300" : "text-white/50"}`}>
+                    {achieved ? "達成済み ✓" : `${formatNumber(current)} / ${formatNumber(c.target)}`}
+                  </span>
+                </div>
+                <div className="text-[11px] text-white/55 mt-0.5">{c.desc}</div>
+                <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${achieved ? "bg-emerald-400" : "bg-gradient-to-r from-cyan-400 to-sky-400"}`}
+                    style={{ width: `${Math.round(progress * 100)}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-white/40 tabular-nums mt-1">報酬: {c.reward.kind === "click" ? "クリック威力" : c.reward.kind === "prod" ? "全生産" : c.reward.kind === "golden" ? "金のボーナス出現率" : c.reward.kind === "combo" ? "コンボ上限" : "オフライン上限"} x{c.reward.value} 倍</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {tab === "stats" && (
         <div className="space-y-2">
           <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
@@ -1051,10 +1697,21 @@ export default function ClickerGame() {
               { label: "オフライン収入上限", value: `${mults.offlineCapHours} 時間` },
               { label: "転生回数", value: `${state.prestiges} 回` },
               { label: "転生ポイント", value: `${formatNumber(state.prestigePoints)} pt` },
+              { label: "覚醒回数", value: `${state.ascensions} 回` },
+              { label: "覚醒ポイント", value: `${formatNumber(state.ascensionPoints)} pt` },
+              { label: "デイリー連続", value: `${state.dailyStreak} 日` },
+              { label: "クリティカル回数", value: `${state.crits} 回` },
               { label: "金のボーナス獲得", value: `${state.goldenClicked} 回` },
               { label: "フィーバー回数", value: `${state.frenzies} 回` },
+              { label: "クリックスストーム回数", value: `${state.clickStorms} 回` },
+              { label: "施設フィーバー回数", value: `${state.buildingFrenzies} 回` },
               { label: "施設総数", value: `${formatNumber(ownedTotal)} 個` },
               { label: "目標達成", value: `${achievedCount} / ${MILESTONES.length}` },
+              { label: "挑戦達成", value: `${challengeCount} / ${CHALLENGES.length}` },
+              { label: "クリック倍率", value: `x${mults.clickMult.toFixed(2)}` },
+              { label: "生産倍率", value: `x${mults.prodMult.toFixed(2)}` },
+              { label: "金の出現率", value: `x${mults.goldenRate.toFixed(2)}` },
+              { label: "コンボ上限", value: `x${mults.comboCap}` },
             ].map((s) => (
               <div key={s.label} className="game-chip rounded-xl p-3">
                 <div className="text-[10px] text-white/50">{s.label}</div>
@@ -1064,7 +1721,7 @@ export default function ClickerGame() {
           </div>
           <div className="flex items-center gap-1.5 text-[11px] text-white/40 pt-1">
             <Timer size={12} />
-            <span>オフライン収入は最大 {mults.offlineCapHours} 時間ぶんまで貯まります（強化・転生・目標で上限アップ）</span>
+            <span>オフライン収入は最大 {mults.offlineCapHours} 時間ぶんまで貯まります（強化・転生・覚醒・目標で上限アップ）</span>
           </div>
         </div>
       )}
@@ -1078,6 +1735,21 @@ export default function ClickerGame() {
           リセット
         </button>
       </div>
+
+      {/* 転生・覚醒の演出オーバーレイ */}
+      {celebrate && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center pointer-events-none">
+          <div
+            className={`text-5xl font-black ${celebrate.kind === "ascension" ? "text-amber-300" : "text-violet-300"}`}
+            style={{ animation: "celebratePop 1.8s ease-out forwards", textShadow: "0 0 30px rgba(255,255,255,0.5)" }}
+          >
+            {celebrate.text}
+          </div>
+          <div className="mt-2 text-lg font-bold text-white" style={{ animation: "celebratePop 1.8s ease-out forwards" }}>
+            {celebrate.sub}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

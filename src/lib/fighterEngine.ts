@@ -16,6 +16,18 @@
 // - スマッシュ攻撃はため可能 (押し続けるとため、離すと発射。短く押すと弱攻撃)。
 // - シールド・回避 (横回避/その場回避/空中回避)・つかみ・投げ・がけつかまり・
 //   ヒットラグ・ベクトル変更 (DI)・飛び道具・反射など、本家の細部を再現する。
+//
+// スケール (本家準拠の比率で設計):
+// - ワールド 1280x720。メイン足場の上面 y=560 が全ステージ共通の基準。
+// - ファイターの高さはマリオ 78px 基準 (カービィ 56 〜 DK 96)。メイン足場は
+//   約 11 マリオ身長分 (本家の終点は約 16 身長だが、撃墜が起きやすいよう少し狭め)。
+// - 横の足場はメインから 130px 上 (フルジャンプ約 195px で届く)、上の足場は
+//   250px 上 (二段ジャンプ/上必殺ワザ圏内)。
+// - ブラストゾーンはメイン足場の端から横 210〜230px、上 300px、下 340px。
+//   旧版は横 410px・上 880px と遠すぎて撃墜が起きなかったため大幅に寄せた。
+// - フレームデータはすべて 60fps 換算 (1f = 2 ティック)。発生/判定/硬直の
+//   秒数はフレーム数から導く。後隙は recovery に含め、別途の cooldown は
+//   再攻撃の誤爆防止 (0.03秒) のみにした。
 import {
   CHARACTERS, getCharacter,
   type CharacterId, type ProjectileKind, type SpecialBehavior,
@@ -28,6 +40,9 @@ export type Vec2 = { x: number; y: number };
 export type StagePlatform = {
   /** 左上の座標とサイズ */ x: number; y: number; w: number; h: number;
   /** true = 上から乗れる足場 (すり抜け)。false = 壁としても機能する */ oneWay: boolean;
+  /** 動く足場 (x/y は振動の中心)。fightTime の純粋関数で動くため決定的。
+      描画側は state.platforms (ライブ位置) を読むこと */
+  move?: { axis: "x" | "y"; amp: number; period: number; phase?: number };
 };
 
 export type StageDef = {
@@ -50,16 +65,16 @@ export const STAGES: StageDef[] = [
     width: 1280,
     height: 720,
     platforms: [
-      { x: 150, y: 560, w: 980, h: 160, oneWay: false },
-      { x: 300, y: 420, w: 220, h: 18, oneWay: true },
-      { x: 760, y: 420, w: 220, h: 18, oneWay: true },
-      { x: 545, y: 300, w: 190, h: 18, oneWay: true },
+      { x: 210, y: 560, w: 860, h: 160, oneWay: false },
+      { x: 300, y: 430, w: 220, h: 18, oneWay: true },
+      { x: 760, y: 430, w: 220, h: 18, oneWay: true },
+      { x: 545, y: 310, w: 190, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -260, right: 1540, top: -320, bottom: 980 },
+    blast: { left: -20, right: 1300, top: 260, bottom: 900 },
     theme: "dusk",
   },
   {
@@ -68,16 +83,16 @@ export const STAGES: StageDef[] = [
     width: 1280,
     height: 720,
     platforms: [
-      { x: 240, y: 570, w: 800, h: 150, oneWay: false },
-      { x: 150, y: 400, w: 180, h: 18, oneWay: true },
-      { x: 950, y: 400, w: 180, h: 18, oneWay: true },
-      { x: 545, y: 330, w: 190, h: 18, oneWay: true },
+      { x: 240, y: 560, w: 800, h: 160, oneWay: false },
+      { x: 150, y: 430, w: 180, h: 18, oneWay: true },
+      { x: 950, y: 430, w: 180, h: 18, oneWay: true },
+      { x: 545, y: 310, w: 190, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 430, y: 490 },
       { x: 850, y: 490 },
     ],
-    blast: { left: -240, right: 1520, top: -340, bottom: 1000 },
+    blast: { left: 10, right: 1270, top: 260, bottom: 900 },
     theme: "sky",
   },
   {
@@ -86,17 +101,119 @@ export const STAGES: StageDef[] = [
     width: 1280,
     height: 720,
     platforms: [
-      { x: 120, y: 550, w: 1040, h: 170, oneWay: false },
-      { x: 250, y: 390, w: 190, h: 18, oneWay: true },
-      { x: 840, y: 390, w: 190, h: 18, oneWay: true },
-      { x: 520, y: 260, w: 240, h: 18, oneWay: true },
+      { x: 170, y: 560, w: 940, h: 160, oneWay: false },
+      { x: 250, y: 430, w: 190, h: 18, oneWay: true },
+      { x: 840, y: 430, w: 190, h: 18, oneWay: true },
+      { x: 520, y: 310, w: 240, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 360, y: 470 },
       { x: 920, y: 470 },
     ],
-    blast: { left: -250, right: 1530, top: -300, bottom: 1010 },
+    blast: { left: -40, right: 1320, top: 260, bottom: 900 },
     theme: "ember",
+  },
+  {
+    id: "battlefield",
+    name: "戦場",
+    width: 1280,
+    height: 720,
+    platforms: [
+      { x: 210, y: 560, w: 860, h: 160, oneWay: false },
+      { x: 290, y: 430, w: 210, h: 18, oneWay: true },
+      { x: 780, y: 430, w: 210, h: 18, oneWay: true },
+      { x: 545, y: 310, w: 190, h: 18, oneWay: true },
+    ],
+    spawns: [
+      { x: 380, y: 480 },
+      { x: 900, y: 480 },
+    ],
+    blast: { left: -20, right: 1300, top: 260, bottom: 900 },
+    theme: "sky",
+  },
+  {
+    id: "final",
+    name: "終点",
+    width: 1280,
+    height: 720,
+    platforms: [
+      { x: 170, y: 560, w: 940, h: 160, oneWay: false },
+    ],
+    spawns: [
+      { x: 380, y: 480 },
+      { x: 900, y: 480 },
+    ],
+    blast: { left: -40, right: 1320, top: 260, bottom: 900 },
+    theme: "dusk",
+  },
+  {
+    id: "smallbattle",
+    name: "小さな戦場",
+    width: 1280,
+    height: 720,
+    platforms: [
+      { x: 260, y: 560, w: 760, h: 160, oneWay: false },
+      { x: 330, y: 430, w: 200, h: 18, oneWay: true },
+      { x: 750, y: 430, w: 200, h: 18, oneWay: true },
+    ],
+    spawns: [
+      { x: 440, y: 480 },
+      { x: 840, y: 480 },
+    ],
+    blast: { left: 30, right: 1250, top: 260, bottom: 900 },
+    theme: "sky",
+  },
+  {
+    id: "village",
+    name: "すま村",
+    width: 1280,
+    height: 720,
+    platforms: [
+      { x: 210, y: 560, w: 860, h: 160, oneWay: false },
+      // 横にゆっくり移動する足場 (7秒周期で ±150px)
+      { x: 545, y: 400, w: 190, h: 18, oneWay: true, move: { axis: "x", amp: 150, period: 7 } },
+    ],
+    spawns: [
+      { x: 380, y: 480 },
+      { x: 900, y: 480 },
+    ],
+    blast: { left: -20, right: 1300, top: 260, bottom: 900 },
+    theme: "dusk",
+  },
+  {
+    id: "stadium",
+    name: "ポケモンスタジアム",
+    width: 1280,
+    height: 720,
+    platforms: [
+      { x: 190, y: 560, w: 900, h: 160, oneWay: false },
+      // 高さが周期的に変わる足場 (2つは逆位相で上下する)
+      { x: 300, y: 430, w: 210, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 0 } },
+      { x: 770, y: 430, w: 210, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 4.5 } },
+    ],
+    spawns: [
+      { x: 400, y: 480 },
+      { x: 880, y: 480 },
+    ],
+    blast: { left: -30, right: 1310, top: 260, bottom: 900 },
+    theme: "ember",
+  },
+  {
+    id: "steps",
+    name: "段差",
+    width: 1280,
+    height: 720,
+    platforms: [
+      { x: 200, y: 560, w: 880, h: 160, oneWay: false },
+      { x: 300, y: 330, w: 200, h: 18, oneWay: true },
+      { x: 780, y: 470, w: 200, h: 18, oneWay: true },
+    ],
+    spawns: [
+      { x: 400, y: 480 },
+      { x: 880, y: 480 },
+    ],
+    blast: { left: -20, right: 1300, top: 260, bottom: 900 },
+    theme: "sky",
   },
 ];
 
@@ -138,36 +255,71 @@ export type AttackKind =
 
 export type AttackDef = {
   kind: AttackKind;
-  /** 発生・判定・硬直 (秒) */
+  /** 発生・判定・硬直 (秒)。60fps換算のフレーム数と対応する (秒 = フレーム / 60) */
   startup: number; active: number; recovery: number;
+  /** 60fps換算のフレーム数。UI が読むための正規のフレームデータ */
+  startupF: number; activeF: number; recoveryF: number;
+  /** 着地隙 (フレーム)。空中攻撃のみ */
+  landingLagF: number;
   damage: number; baseKb: number; growthKb: number; lift: number;
   /** 判定の広さ (攻撃者の中心からの前方オフセット, 半径) */
   reach: number; radius: number;
+  /** 攻撃終了直後の再攻撃までの猶予 (秒)。本家の後隙は recovery に含めるため
+      ここは再攻撃の誤爆防止 (0.03秒) のみ */
   cooldown: number;
   /** 溜め中の移動速度の倍率 */
   moveScale: number;
 };
 
+/** フレーム数 (60fps) から攻撃定義を作る。1f = 2 ティック (120Hz)。 */
+function mkDef(
+  kind: AttackKind,
+  startupF: number, activeF: number, recoveryF: number,
+  o: {
+    damage: number; baseKb: number; growthKb: number; lift: number;
+    reach: number; radius: number; moveScale: number; landingLagF?: number; cooldown?: number;
+  },
+): AttackDef {
+  return {
+    kind,
+    startup: startupF / 60, active: activeF / 60, recovery: recoveryF / 60,
+    startupF, activeF, recoveryF,
+    landingLagF: o.landingLagF ?? 0,
+    damage: o.damage, baseKb: o.baseKb, growthKb: o.growthKb, lift: o.lift,
+    reach: o.reach, radius: o.radius,
+    cooldown: o.cooldown ?? 0.03,
+    moveScale: o.moveScale,
+  };
+}
+
 export const ATTACKS: Record<AttackKind, AttackDef> = {
-  jab: { kind: "jab", startup: 0.045, active: 0.075, recovery: 0.16, damage: 7, baseKb: 190, growthKb: 2.4, lift: 130, reach: 34, radius: 30, cooldown: 0.1, moveScale: 0 },
-  dash: { kind: "dash", startup: 0.07, active: 0.1, recovery: 0.22, damage: 11, baseKb: 260, growthKb: 3.1, lift: 160, reach: 46, radius: 34, cooldown: 0.2, moveScale: 0.55 },
-  air: { kind: "air", startup: 0.05, active: 0.11, recovery: 0.19, damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 26, radius: 36, cooldown: 0.12, moveScale: 0.9 },
-  special: { kind: "special", startup: 0.16, active: 0.09, recovery: 0.3, damage: 17, baseKb: 340, growthKb: 3.8, lift: 210, reach: 52, radius: 52, cooldown: 1.1, moveScale: 0.35 },
-  fsmash: { kind: "fsmash", startup: 0.14, active: 0.08, recovery: 0.3, damage: 15, baseKb: 330, growthKb: 4.0, lift: 200, reach: 48, radius: 36, cooldown: 0.32, moveScale: 0 },
-  usmash: { kind: "usmash", startup: 0.13, active: 0.08, recovery: 0.3, damage: 14, baseKb: 320, growthKb: 4.0, lift: 280, reach: 30, radius: 40, cooldown: 0.32, moveScale: 0 },
-  dsmash: { kind: "dsmash", startup: 0.12, active: 0.08, recovery: 0.3, damage: 13, baseKb: 310, growthKb: 3.8, lift: 180, reach: 44, radius: 38, cooldown: 0.32, moveScale: 0 },
-  ftilt: { kind: "ftilt", startup: 0.06, active: 0.07, recovery: 0.16, damage: 8, baseKb: 220, growthKb: 2.6, lift: 120, reach: 42, radius: 32, cooldown: 0.12, moveScale: 0.2 },
-  utilt: { kind: "utilt", startup: 0.06, active: 0.07, recovery: 0.16, damage: 8, baseKb: 220, growthKb: 2.6, lift: 200, reach: 30, radius: 38, cooldown: 0.12, moveScale: 0.2 },
-  dtilt: { kind: "dtilt", startup: 0.05, active: 0.07, recovery: 0.15, damage: 7, baseKb: 200, growthKb: 2.4, lift: 100, reach: 40, radius: 30, cooldown: 0.12, moveScale: 0.2 },
-  nair: { kind: "nair", startup: 0.05, active: 0.1, recovery: 0.18, damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 26, radius: 38, cooldown: 0.12, moveScale: 0.9 },
-  fair: { kind: "fair", startup: 0.07, active: 0.09, recovery: 0.2, damage: 11, baseKb: 250, growthKb: 3.0, lift: 120, reach: 40, radius: 34, cooldown: 0.14, moveScale: 0.9 },
-  bair: { kind: "bair", startup: 0.07, active: 0.09, recovery: 0.2, damage: 11, baseKb: 260, growthKb: 3.0, lift: 110, reach: 40, radius: 34, cooldown: 0.14, moveScale: 0.9 },
-  uair: { kind: "uair", startup: 0.06, active: 0.09, recovery: 0.19, damage: 10, baseKb: 230, growthKb: 2.8, lift: 200, reach: 28, radius: 38, cooldown: 0.12, moveScale: 0.9 },
-  dair: { kind: "dair", startup: 0.08, active: 0.1, recovery: 0.22, damage: 11, baseKb: 240, growthKb: 3.0, lift: 60, reach: 28, radius: 38, cooldown: 0.14, moveScale: 0.9 },
-  neutralB: { kind: "neutralB", startup: 0.12, active: 0.08, recovery: 0.26, damage: 8, baseKb: 220, growthKb: 2.4, lift: 100, reach: 36, radius: 36, cooldown: 0.3, moveScale: 0.35 },
-  sideB: { kind: "sideB", startup: 0.1, active: 0.1, recovery: 0.28, damage: 9, baseKb: 240, growthKb: 2.6, lift: 120, reach: 40, radius: 38, cooldown: 0.3, moveScale: 0.35 },
-  upB: { kind: "upB", startup: 0.08, active: 0.3, recovery: 0.4, damage: 12, baseKb: 300, growthKb: 3.4, lift: 300, reach: 30, radius: 44, cooldown: 0.4, moveScale: 0.2 },
-  downB: { kind: "downB", startup: 0.1, active: 0.12, recovery: 0.3, damage: 10, baseKb: 260, growthKb: 2.8, lift: 140, reach: 34, radius: 44, cooldown: 0.3, moveScale: 0.3 },
+  // 弱攻撃: 発生 3f。ジャブは連打できる軽いワザ
+  jab: mkDef("jab", 3, 3, 9, { damage: 7, baseKb: 190, growthKb: 2.4, lift: 130, reach: 34, radius: 30, moveScale: 0 }),
+  // ダッシュ攻撃: 発生 7f、後隙 18f
+  dash: mkDef("dash", 7, 5, 18, { damage: 11, baseKb: 260, growthKb: 3.1, lift: 160, reach: 46, radius: 34, moveScale: 0.55 }),
+  // 空中弱攻撃 (汎用): 発生 5f、着地隙 8f
+  air: mkDef("air", 5, 6, 10, { damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 26, radius: 36, landingLagF: 8, moveScale: 0.9 }),
+  // 汎用スマッシュ (旧 special 種別。実質未使用だが念のため本家並みの後隙を付ける)
+  special: mkDef("special", 16, 4, 30, { damage: 17, baseKb: 350, growthKb: 3.8, lift: 210, reach: 52, radius: 52, moveScale: 0.35 }),
+  // スマッシュ攻撃: 発生 14/11/9f、後隙 30/28/26f。空振りは確実に反撃される
+  fsmash: mkDef("fsmash", 14, 4, 30, { damage: 15, baseKb: 350, growthKb: 4.3, lift: 200, reach: 48, radius: 36, moveScale: 0 }),
+  usmash: mkDef("usmash", 11, 5, 28, { damage: 14, baseKb: 340, growthKb: 4.3, lift: 280, reach: 30, radius: 40, moveScale: 0 }),
+  dsmash: mkDef("dsmash", 9, 4, 26, { damage: 13, baseKb: 330, growthKb: 4.2, lift: 180, reach: 44, radius: 38, moveScale: 0 }),
+  // 強攻撃 (チルト): 発生 5-6f、後隙 12-13f
+  ftilt: mkDef("ftilt", 6, 3, 13, { damage: 8, baseKb: 220, growthKb: 2.6, lift: 120, reach: 42, radius: 32, moveScale: 0.2 }),
+  utilt: mkDef("utilt", 6, 4, 13, { damage: 8, baseKb: 220, growthKb: 2.6, lift: 200, reach: 30, radius: 38, moveScale: 0.2 }),
+  dtilt: mkDef("dtilt", 5, 3, 12, { damage: 7, baseKb: 200, growthKb: 2.4, lift: 100, reach: 40, radius: 30, moveScale: 0.2 }),
+  // 空中攻撃: 発生 6-12f + 着地隙 (本家と同じく空中攻撃は着地で隙をさらす)
+  nair: mkDef("nair", 6, 8, 10, { damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 26, radius: 38, landingLagF: 8, moveScale: 0.9 }),
+  fair: mkDef("fair", 9, 4, 14, { damage: 11, baseKb: 250, growthKb: 3.0, lift: 120, reach: 40, radius: 34, landingLagF: 11, moveScale: 0.9 }),
+  bair: mkDef("bair", 9, 4, 14, { damage: 11, baseKb: 260, growthKb: 3.0, lift: 110, reach: 40, radius: 34, landingLagF: 11, moveScale: 0.9 }),
+  uair: mkDef("uair", 7, 5, 12, { damage: 10, baseKb: 230, growthKb: 2.8, lift: 200, reach: 28, radius: 38, landingLagF: 9, moveScale: 0.9 }),
+  dair: mkDef("dair", 12, 5, 16, { damage: 11, baseKb: 240, growthKb: 3.0, lift: 60, reach: 28, radius: 38, landingLagF: 14, moveScale: 0.9 }),
+  // 必殺ワザの既定値 (実際はキャラの SpecialDef から組み立てる)
+  neutralB: mkDef("neutralB", 12, 5, 22, { damage: 8, baseKb: 220, growthKb: 2.4, lift: 100, reach: 36, radius: 36, moveScale: 0.35 }),
+  sideB: mkDef("sideB", 10, 6, 24, { damage: 9, baseKb: 240, growthKb: 2.6, lift: 120, reach: 40, radius: 38, moveScale: 0.35 }),
+  upB: mkDef("upB", 6, 18, 24, { damage: 12, baseKb: 300, growthKb: 3.4, lift: 300, reach: 30, radius: 44, landingLagF: 15, moveScale: 0.2 }),
+  downB: mkDef("downB", 10, 7, 24, { damage: 10, baseKb: 260, growthKb: 2.8, lift: 140, reach: 34, radius: 44, moveScale: 0.3 }),
 };
 
 /** 進行中の攻撃 (1 フレーム単位で進む)。 */
@@ -237,6 +389,16 @@ export type FighterState = {
   buried: number;
   /** アピール中のタイマー */
   tauntT: number;
+  /** 急降下中 (下入力で発動。着地・ジャンプ・必殺ワザ・被弾で解除) */
+  fastFall: boolean;
+  /** このフレームで下を押したか (急降下・足場すり抜けのエッジ検出用) */
+  prevDown: boolean;
+  /** 着地隙 (秒)。着地時に攻撃中だった場合に設定され、行動を封じる */
+  landingLag: number;
+  /** すり抜け足場を降りる猶予 (秒)。この間はすり抜け足場に乗らない */
+  dropThrough: number;
+  /** 立っている足場の state.platforms での添字 (-1 = なし) */
+  groundPlatform: number;
   respawn: number;
   flashing: number;
   lastHitBy: number | null;
@@ -291,6 +453,9 @@ export type Projectile = {
 
 export type MatchState = {
   stageId: string;
+  /** ライブの足場一覧 (動く足場の現在位置を含む)。描画側は getStage() の
+      静的な足場ではなくこちらを読むこと (動く足場の見た目と判定が一致する) */
+  platforms: StagePlatform[];
   fighters: FighterState[];
   time: number;
   frame: number;
@@ -325,20 +490,21 @@ export type MatchState = {
 const STEP = 1 / 120;
 const GRAVITY = 2600;
 const MAX_FALL = 1250;
-const WALK_SPEED = 330;
+/** 急降下の速度 = 通常の最大落下速度の 1.6 倍 (本家と同じ) */
+const FAST_FALL_VY = 2000;
+const WALK_SPEED = 380;
 const RUN_ACCEL = 2600;
 const AIR_ACCEL = 1500;
 const GROUND_FRICTION = 3000;
 const AIR_FRICTION = 380;
-const FAST_FALL_VY = 1500;
 const MAX_HORIZONTAL = 700;
 const RESPAWN_INVULN = 1.6;
 const SHIELD_DAMAGE_SCALE = 0.55;
 const SHIELD_DRAIN = 1.1;
 const SHIELD_REGEN = 0.6;
 
-export const FIGHTER_W = 46;
-export const FIGHTER_H = 66;
+export const FIGHTER_W = 54;
+export const FIGHTER_H = 78;
 
 export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 | -1, stocks = 3, charId: CharacterId = "mario"): FighterState {
   const char = getCharacter(charId);
@@ -377,6 +543,11 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     swallowing: null,
     buried: 0,
     tauntT: 0,
+    fastFall: false,
+    prevDown: false,
+    landingLag: 0,
+    dropThrough: 0,
+    groundPlatform: -1,
     respawn: 0,
     flashing: 0,
     lastHitBy: null,
@@ -407,6 +578,7 @@ export function createMatch(opts: {
   const stocks = Math.max(1, Math.min(5, opts.stocks ?? 3));
   return {
     stageId: stage.id,
+    platforms: stage.platforms.map((p) => ({ ...p })),
     fighters: [
       createFighter(1, opts.p1Name ?? "プレイヤー1", stage.spawns[0], 1, stocks, opts.p1Char ?? "mario"),
       createFighter(2, opts.p2Name ?? "プレイヤー2", stage.spawns[1], -1, stocks, opts.p2Char ?? "link"),
@@ -460,11 +632,17 @@ export function hitboxCenter(f: FighterState, def: AttackDef): Vec2 {
   return { x: f.x + f.w / 2 + f.facing * def.reach, y: f.y + f.h * 0.42 };
 }
 
-/** キャラのワザ上書きを反映した攻撃定義。 */
+/** キャラのワザ上書きを反映した攻撃定義。
+    上書きで秒数が変わった場合はフレーム数も秒数から再計算する。 */
 export function getMoveDef(charId: CharacterId, kind: AttackKind): AttackDef {
   const base = ATTACKS[kind];
   const over = CHARACTERS[charId]?.moves?.[kind];
-  return over ? { ...base, ...over } : base;
+  if (!over) return base;
+  const merged: AttackDef = { ...base, ...over };
+  if (over.startup != null && over.startupF == null) merged.startupF = Math.round(over.startup * 60);
+  if (over.active != null && over.activeF == null) merged.activeF = Math.round(over.active * 60);
+  if (over.recovery != null && over.recoveryF == null) merged.recoveryF = Math.round(over.recovery * 60);
+  return merged;
 }
 
 function specialDefOf(f: FighterState, kind: "neutralB" | "sideB" | "upB" | "downB") {
@@ -485,8 +663,12 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     const spec = specialDefOf(f, kind);
     const d: AttackDef = {
       kind, startup: spec.startup, active: spec.active, recovery: spec.recovery,
+      startupF: Math.round(spec.startup * 60),
+      activeF: Math.round(spec.active * 60),
+      recoveryF: Math.round(spec.recovery * 60),
+      landingLagF: spec.landingLagF ?? 0,
       damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
-      reach: spec.reach, radius: spec.radius, cooldown: 0.35, moveScale: 0.3,
+      reach: spec.reach, radius: spec.radius, cooldown: 0.03, moveScale: 0.3,
     };
     if (spec.behavior === "chargePunch") {
       const c = f.attack?.charge ?? 0;
@@ -495,6 +677,23 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     return d;
   }
   return getMoveDef(f.charId, kind);
+}
+
+/** UI 用のフレームデータ (60fps換算)。キャラ上書き・必殺ワザ込みの確定値。 */
+export function getMoveFrameData(charId: CharacterId, kind: AttackKind): {
+  kind: AttackKind; startupF: number; activeF: number; recoveryF: number; landingLagF: number;
+  totalF: number; damage: number; baseKb: number; growthKb: number;
+} {
+  // attackDefOf は FighterState を取るが、フレームデータの計算に必要なのは
+  // charId と (ためパンチの) charge だけなので最小限のオブジェクトで十分。
+  const d = attackDefOf({ charId, attack: null } as FighterState, kind);
+  return {
+    kind,
+    startupF: d.startupF, activeF: d.activeF, recoveryF: d.recoveryF,
+    landingLagF: d.landingLagF,
+    totalF: d.startupF + d.activeF + d.recoveryF,
+    damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb,
+  };
 }
 
 function triggerShieldBreak(state: MatchState, victim: FighterState) {
@@ -530,8 +729,13 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.shield = Math.max(0, victim.shield - dmg * 2.4);
     victim.vx = o.dir * 120;
     victim.vy = 0;
-    victim.hitstun = 0.06;
+    // シールド硬直はダメージ依存 (本家と同じく強い攻撃ほど長く固まる)。
+    // シールドが有利すぎないよう、弱い攻撃でも最低 4f は固まる。
+    victim.hitstun = Math.min(0.35, (dmg * 0.65 + 2) / 60);
+    victim.fastFall = false;
     victim.flashing = 0.08;
+    // 攻撃側にも小さなヒットラグ (シールドに当てた感触)
+    attacker.hitlag = Math.max(attacker.hitlag, 0.02 + dmg * 0.002);
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
     });
@@ -565,7 +769,10 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.vx = o.dir * kb * 0.62 + diX * 150;
   victim.vy = -Math.max(60, kb * 0.4) - o.lift * 0.35 + (o.diUp ? 120 : 0) - (o.diDown ? 80 : 0);
   victim.grounded = false;
-  victim.hitstun = Math.min(0.9, 0.1 + kb * 0.0016);
+  victim.groundPlatform = -1;
+  victim.fastFall = false;
+  // ヒットストップは吹っ飛びに比例 (最大 36f)。旧版の 0.9秒 (54f) は長すぎた
+  victim.hitstun = Math.min(0.6, 0.08 + kb * 0.0009);
   if (!o.noInterrupt) {
     victim.attack = null;
     victim.smashCharge = null;
@@ -694,7 +901,7 @@ function updateProjectiles(state: MatchState) {
     if (p.life <= 0) continue;
     // 壁に当たる (サンダーボルトはすり抜ける)
     if (p.kind !== "thunderBolt") {
-      for (const pl of stage.platforms) {
+      for (const pl of state.platforms) {
         if (pl.oneWay) continue;
         if (p.x > pl.x && p.x < pl.x + pl.w && p.y > pl.y && p.y < pl.y + pl.h) {
           if (p.kind === "bomb") explodeBomb(state, p);
@@ -709,23 +916,54 @@ function updateProjectiles(state: MatchState) {
   state.projectiles = state.projectiles.filter((p) => p.life > 0);
 }
 
-function mainPlatform(stage: StageDef): StagePlatform {
-  let best = stage.platforms[0];
-  for (const p of stage.platforms) {
+function mainPlatform(state: MatchState): StagePlatform {
+  let best = state.platforms[0];
+  for (const p of state.platforms) {
     if (!p.oneWay && p.w > best.w) best = p;
   }
   return best;
 }
 
+/** 動く足場の現在位置を計算する (fightTime の純粋関数なので決定的)。 */
+function platformPosAt(base: StagePlatform, t: number): { x: number; y: number } {
+  if (!base.move) return { x: base.x, y: base.y };
+  const phase = ((t + (base.move.phase ?? 0)) / base.move.period) * Math.PI * 2;
+  const off = Math.sin(phase) * base.move.amp;
+  return base.move.axis === "x" ? { x: base.x + off, y: base.y } : { x: base.x, y: base.y + off };
+}
+
+/** 動く足場を進め、乗っているファイターを一緒に運ぶ。
+    描画側は state.platforms を読むため、見た目と判定は一致する。 */
+function updateMovingPlatforms(state: MatchState) {
+  const base = getStage(state.stageId).platforms;
+  for (let i = 0; i < state.platforms.length; i++) {
+    const p = state.platforms[i];
+    if (!p.move) continue;
+    const pos = platformPosAt(base[i], state.fightTime);
+    const dx = pos.x - p.x;
+    const dy = pos.y - p.y;
+    if (dx === 0 && dy === 0) continue;
+    p.x = pos.x;
+    p.y = pos.y;
+    for (const f of state.fighters) {
+      if (f.grounded && f.groundPlatform === i) {
+        f.x += dx;
+        f.y += dy;
+      }
+    }
+  }
+}
+
 /** がけからステージ上へ上がる (無敵付き)。 */
-function climbFromLedge(f: FighterState, stage: StageDef) {
-  const main = mainPlatform(stage);
+function climbFromLedge(f: FighterState, state: MatchState) {
+  const main = mainPlatform(state);
   const side = f.ledge?.side ?? 1;
   const inward = side === -1 ? 1 : -1;
   const edgeX = side === -1 ? main.x : main.x + main.w;
   f.x = edgeX + inward * 12 - f.w / 2;
   f.y = main.y - f.h;
   f.grounded = true;
+  f.groundPlatform = state.platforms.indexOf(main);
   f.ledge = null;
   f.ledgeCooldown = 0.6;
   f.invuln = Math.max(f.invuln, 0.4);
@@ -758,6 +996,7 @@ function syncEdges(f: FighterState, input: FighterInput) {
   f.prevSpecial = !!input.special;
   f.prevGrab = !!input.grab;
   f.prevTaunt = !!input.taunt;
+  f.prevDown = !!input.down;
 }
 
 /** 1 フレームぶん進める。外部からは stepMatch() を推奨。 */
@@ -765,6 +1004,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
   const stage = getStage(state.stageId);
   state.frame += 1;
   state.time += STEP;
+  // 動く足場を進める (カウントダウン中は fightTime が止まるため静止)
+  updateMovingPlatforms(state);
   if (state.koZoom) {
     state.koZoom.t -= STEP;
     if (state.koZoom.t <= 0) state.koZoom = null;
@@ -799,6 +1040,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     f.shieldBreak = Math.max(0, f.shieldBreak - STEP);
     f.buried = Math.max(0, f.buried - STEP);
     f.tauntT = Math.max(0, f.tauntT - STEP);
+    f.landingLag = Math.max(0, f.landingLag - STEP);
+    f.dropThrough = Math.max(0, f.dropThrough - STEP);
 
     if (f.stocks <= 0) continue;
 
@@ -892,17 +1135,17 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.invuln = Math.max(f.invuln, 0.35);
         f.jumpsLeft = char.jumps;
       } else if (wantAttack) {
-        climbFromLedge(f, stage);
+        climbFromLedge(f, state);
         f.attack = { kind: "jab", t: 0, hits: false };
       } else if (towardStage) {
-        climbFromLedge(f, stage);
+        climbFromLedge(f, state);
       } else if (wantRoll) {
-        climbFromLedge(f, stage);
+        climbFromLedge(f, state);
         f.dodge = { kind: "roll", dir: inward, t: 0 };
         f.invuln = Math.max(f.invuln, 0.3);
         f.vx = inward * 640;
       } else if (f.ledge.t > 3) {
-        climbFromLedge(f, stage);
+        climbFromLedge(f, state);
       }
       syncEdges(f, input);
       continue;
@@ -910,7 +1153,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
 
     const dizzy = f.shieldBreak > 0;
     const grabbing = f.grabbing != null;
-    const canAct = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging;
+    const canAct = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.landingLag <= 0;
     const attacking = !!f.attack;
     const def = f.attack ? attackDefOf(f, f.attack.kind) : null;
     const moveScale = f.punchCharging || f.smashCharge ? 0 : def && f.attack ? def.moveScale : 1;
@@ -925,7 +1168,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.vx = dir * 640;
         } else if (input.down) {
           f.dodge = { kind: "spot", dir: f.facing, t: 0 };
-          f.invuln = Math.max(f.invuln, 0.24);
+          f.invuln = Math.max(f.invuln, 0.22);
         }
       } else if (!f.airDodgeUsed) {
         f.dodge = { kind: "air", dir: dir !== 0 ? (dir > 0 ? 1 : -1) : f.facing, t: 0 };
@@ -948,9 +1191,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     if (shielding && f.shield <= 0 && f.shieldBreak <= 0) triggerShieldBreak(state, f);
 
     // ---- 回避の進行 ----
+    // 回避は無敵が切れた後に後隙がある (本家と同じ)。横回避は全 30f (無敵 18f)、
+    // その場回避は全 25f (無敵 13f)、空中回避は全 30f (無敵 17f)。
     if (f.dodge) {
       f.dodge.t += STEP;
-      const dur = f.dodge.kind === "roll" ? 0.32 : f.dodge.kind === "spot" ? 0.24 : 0.3;
+      const dur = f.dodge.kind === "roll" ? 0.5 : f.dodge.kind === "spot" ? 0.42 : 0.5;
       if (f.dodge.kind === "roll") {
         f.vx = f.dodge.dir * 640 * Math.max(0, 1 - f.dodge.t / dur);
       } else {
@@ -1044,17 +1289,38 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       if (f.grounded) {
         f.vy = char.jumpVel;
         f.grounded = false;
+        f.groundPlatform = -1;
         f.jumpsLeft = char.jumps;
         f.jumpBuffer = 0;
+        f.fastFall = false;
       } else if (f.jumpsLeft > 0) {
         f.vy = char.doubleJumpVel;
         f.jumpsLeft -= 1;
         f.jumpBuffer = 0;
         f.flashing = 0.12;
+        f.fastFall = false;
       }
     }
-    if (input.down && !f.grounded && f.vy > -200) {
-      f.vy = Math.min(FAST_FALL_VY, f.vy + GRAVITY * char.gravity * 1.6 * STEP);
+    // ---- 急降下 (ファストフォール) ----
+    // 空中で落下中に下を押した瞬間、落下速度を即座に 1.6 倍にする (本家と同じ)。
+    // 押しっぱなしでは発動しない (頂点より前から下を押していても落ちない)。
+    // 空中攻撃中は急降下を維持できる (本家の急降下空中攻撃と同じ)。
+    if (canAct && !busy && !f.grounded && input.down && !f.prevDown && f.vy >= 0 && !f.fastFall) {
+      f.fastFall = true;
+      f.vy = Math.max(f.vy, FAST_FALL_VY);
+    }
+    // ---- すり抜け足場から降りる ----
+    // 地上で下を押した瞬間、乗っているすり抜け足場をすり抜けて降りる (本家と同じ)。
+    // シールド+下はその場回避なので、回避中は発動しない。
+    if (canAct && !busy && f.grounded && input.down && !f.prevDown && f.groundPlatform >= 0) {
+      const gp = state.platforms[f.groundPlatform];
+      if (gp && gp.oneWay) {
+        f.grounded = false;
+        f.groundPlatform = -1;
+        f.dropThrough = 0.25;
+        f.y += 4;
+        f.vy = Math.max(f.vy, 60);
+      }
     }
 
     // ---- アピール ----
@@ -1115,10 +1381,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           victim.vx = 0;
           victim.vy = 0;
         } else {
-          f.grabCooldown = 0.28;
+          // つかみ空振りは後隙 30f (本家と同じく反撃される)
+          f.grabCooldown = 0.5;
         }
       } else {
-        f.grabCooldown = 0.28;
+        f.grabCooldown = 0.5;
       }
     }
 
@@ -1161,11 +1428,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (f.punchCharge >= 1) {
             f.attack = { kind, t: 0, hits: false, behavior: "chargePunch", charge: 1 };
             f.punchCharge = 0;
+            f.fastFall = false;
           } else {
             f.punchCharging = true;
           }
         } else {
           f.attack = { kind, t: 0, hits: false, behavior: spec.behavior };
+          f.fastFall = false;
           if (kind === "upB") f.upBUsed = true;
         }
       }
@@ -1361,14 +1630,16 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     }
 
     // ---- 物理 ----
-    f.vy = Math.min(MAX_FALL, f.vy + GRAVITY * char.gravity * STEP);
+    // 急降下中は落下速度の上限が 1.6 倍になる
+    f.vy = Math.min(f.fastFall ? FAST_FALL_VY : MAX_FALL, f.vy + GRAVITY * char.gravity * STEP);
     f.vx = Math.max(-MAX_HORIZONTAL, Math.min(MAX_HORIZONTAL, f.vx));
     const prevBottom = f.y + f.h;
     f.x += f.vx * STEP;
     f.y += f.vy * STEP;
 
     // 壁 (oneWay=false の足場は横からも当たる)
-    for (const p of stage.platforms) {
+    for (let pi = 0; pi < state.platforms.length; pi++) {
+      const p = state.platforms[pi];
       if (p.oneWay) continue;
       const overlapX = f.x + f.w > p.x && f.x < p.x + p.w;
       const overlapY = f.y + f.h > p.y && f.y < p.y + p.h;
@@ -1378,6 +1649,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.y = p.y - f.h;
         f.vy = 0;
         f.grounded = true;
+        f.groundPlatform = pi;
         f.jumpsLeft = char.jumps;
         f.upBUsed = false;
         f.airDodgeUsed = false;
@@ -1394,9 +1666,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       }
     }
 
-    // すり抜け足場 (下からは通れる)
-    if (f.vy >= 0) {
-      for (const p of stage.platforms) {
+    // すり抜け足場 (下からは通れる。降りる猶予中は乗らない)
+    if (f.vy >= 0 && f.dropThrough <= 0) {
+      for (let pi = 0; pi < state.platforms.length; pi++) {
+        const p = state.platforms[pi];
         if (!p.oneWay) continue;
         const overlapX = f.x + f.w > p.x + 4 && f.x < p.x + p.w - 4;
         if (!overlapX) continue;
@@ -1404,6 +1677,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.y = p.y - f.h;
           f.vy = 0;
           f.grounded = true;
+          f.groundPlatform = pi;
           f.jumpsLeft = char.jumps;
           f.upBUsed = false;
           f.airDodgeUsed = false;
@@ -1411,26 +1685,47 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       }
     }
     if (f.grounded) {
-      const supported = stage.platforms.some(
+      const supported = state.platforms.some(
         (p) => f.x + f.w > p.x + 2 && f.x < p.x + p.w - 2 && Math.abs(f.y + f.h - p.y) < 3,
       );
-      if (!supported) f.grounded = false;
+      if (!supported) {
+        f.grounded = false;
+        f.groundPlatform = -1;
+      }
     }
     // 地面を離れた直後はがけをつかめない (本家と同じルール)
     if (wasGrounded && !f.grounded) {
       f.ledgeCooldown = Math.max(f.ledgeCooldown, 0.3);
     }
     const justLanded = !wasGrounded && f.grounded;
-    // 着地で攻撃をキャンセル (着地隙)
-    if (justLanded && f.attack) {
-      const wasUpB = f.attack.kind === "upB";
-      f.attack = null;
-      f.attackCooldown = Math.max(f.attackCooldown, wasUpB ? 0.15 : 0.12);
+    // ---- 着地 ----
+    if (justLanded) {
+      f.fastFall = false;
+      if (f.dodge && f.dodge.kind === "air") {
+        // 空中回避中に着地すると着地隙 (本家と同じ)
+        f.dodge = null;
+        f.landingLag = Math.max(f.landingLag, 0.18);
+      }
+      if (f.attack) {
+        // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
+        // 着地隙の間は移動も含めて行動できない (本家と同じ)。
+        const wasUpB = f.attack.kind === "upB";
+        const isAerial =
+          f.attack.kind === "nair" || f.attack.kind === "fair" || f.attack.kind === "bair" ||
+          f.attack.kind === "uair" || f.attack.kind === "dair";
+        const def = attackDefOf(f, f.attack.kind);
+        f.landingLag = Math.max(
+          f.landingLag,
+          wasUpB ? 0.25 : isAerial ? def.landingLagF / 60 : 0.07,
+        );
+        f.attack = null;
+        f.attackCooldown = Math.max(f.attackCooldown, 0.03);
+      }
     }
 
     // ---- がけつかまり判定 ----
     if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0) {
-      const main = mainPlatform(stage);
+      const main = mainPlatform(state);
       const cx = f.x + f.w / 2;
       const topY = main.y;
       if (f.y > topY - 14 && f.y < topY + 80) {
@@ -1444,6 +1739,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.vx = 0;
           f.vy = 0;
           f.grounded = false;
+          f.groundPlatform = -1;
+          f.fastFall = false;
           f.ledge = { side: side as 1 | -1, t: 0 };
           f.invuln = Math.max(f.invuln, 0.6);
           f.jumpsLeft = char.jumps;
@@ -1487,6 +1784,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.respawn = 0.9;
         f.invuln = RESPAWN_INVULN;
         f.grounded = false;
+        f.groundPlatform = -1;
+        f.fastFall = false;
+        f.landingLag = 0;
+        f.dropThrough = 0;
         f.jumpsLeft = char.jumps;
         f.upBUsed = false;
         f.airDodgeUsed = false;
