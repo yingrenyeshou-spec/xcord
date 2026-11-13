@@ -301,41 +301,40 @@ export default function GamePanel({
     if (!gameId || starting) return;
     setError(null);
     setStarting(true);
-    // 無料プランの寝起きではサーバー応答が 8 秒を超えることがあるため、
-    // 開始だけ 30 秒まで待つ。ack が返らなくても裏で開始が通っていることが
-    // あるので、その場合は REST で状態を確認してから失敗と判定する。
-    const res = await emitWithAck("game:start", { gameId }, 30000);
-    setStarting(false);
-    if (res?.ok) {
-      // 状態の再取得は裏で (game:state 配信で開始は即反映される)。
-      fetchState(gameId).catch(() => {});
-      return;
-    }
-    if (res?.error === "need-players") {
-      setError("開始するには 2 人以上が必要です");
-      return;
-    }
-    if (res?.error === "not-host") {
-      setError("ホストだけが開始できます");
-      return;
-    }
-    if (res?.error === "already-started") {
-      // 既に始まっている（再試行や別タブでの開始）。失敗ではなく進行中の
-      // ゲームを表示する。従来はここでも「開始できませんでした」になっていた。
-      setError(null);
-      fetchState(gameId).catch(() => {});
-      return;
-    }
-    if (res?.error === "timeout" || res?.error === "no-ack") {
-      // ack が届かなくてもサーバー側で開始が通っていることがある。
-      // REST で確認し、始まっていればエラーにしない。
-      const fresh = await fetchState(gameId, true);
-      if (fresh && fresh.status !== "lobby") {
-        setError(null);
+    // 開始はソケット (game:start) を先に試す。無料プランの寝起きでは
+    // サーバー応答が遅いため 30 秒まで待つ。
+    // ソケットがダメなら REST (POST /api/games/[id]/start) で開始する。
+    // 参加と同じ二重化で、ソケットが死んでいても開始できるようにする。
+    // 裏で始まっている場合は already-started が返るので成功扱いにする。
+    // 失敗時はエラーコードを画面に出す（原因の切り分け用）。
+    const showKnownError = (code: string | undefined): boolean => {
+      if (code === "need-players") { setError("開始するには 2 人以上が必要です"); return true; }
+      if (code === "not-host") { setError("ホストだけが開始できます"); return true; }
+      if (code === "already-started") { setError(null); fetchState(gameId).catch(() => {}); return true; }
+      return false;
+    };
+    try {
+      const res = await emitWithAck("game:start", { gameId }, 30000);
+      if (res?.ok) { fetchState(gameId).catch(() => {}); return; }
+      if (showKnownError(res?.error)) return;
+      const sockCode = res?.error as string | undefined;
+      try {
+        const restRes = await fetchWithTimeout(`/api/games/${gameId}/start`, { method: "POST" }, 30000);
+        const restData = await restRes.json().catch(() => ({}));
+        if (restRes.ok) { setError(null); fetchState(gameId).catch(() => {}); return; }
+        if (showKnownError(restData.error)) return;
+        setError(`開始できませんでした（${restData.error || "failed"}）`);
+        return;
+      } catch {
+        // REST も届かない: 裏で始まっていないか最終確認する。
+        const fresh = await fetchState(gameId, true);
+        if (fresh && fresh.status !== "lobby") { setError(null); return; }
+        setError(`開始できませんでした（${sockCode || "timeout"}）`);
         return;
       }
+    } finally {
+      setStarting(false);
     }
-    setError("開始できませんでした");
   };
 
   const kickPlayer = async (userId: string) => {

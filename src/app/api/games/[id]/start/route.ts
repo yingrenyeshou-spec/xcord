@@ -1,0 +1,46 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { gameOrder, loadGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+
+// ゲームの開始 (REST 版)。開始はソケット (game:start) 専用だったが、
+// ソケットが切れている・遅いときに開始が永久にできなくなるため、
+// 参加と同じく REST でも開始できるようにする。開始トランザクションは
+// ソケット側と同一 (チェーン作成 + prompt 化を 1 トランザクションに)。
+// 開始後は公開 state を game / channel 両ルームへ送り、ステップタイマーも
+// server.js の global 経由で登録する (未公開ならタイマー無しで進む)。
+export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const userId = (session.user as any).id as string;
+  const params = await context.params;
+  const game = await loadGame(params.id);
+  if (!game) return NextResponse.json({ error: "not-found" }, { status: 404 });
+  if (game.hostId !== userId) return NextResponse.json({ error: "not-host" }, { status: 403 });
+  if (game.status !== "lobby") return NextResponse.json({ error: "already-started" }, { status: 409 });
+  const order = gameOrder(game).filter((p: any) => !p.leftAt);
+  if (order.length < 2) return NextResponse.json({ error: "need-players" }, { status: 409 });
+  try {
+    const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
+    await prisma.$transaction([
+      prisma.gameChain.createMany({
+        data: order.map((p: any, i: number) => ({ gameId: game.id, originUserId: p.userId, position: i })),
+        skipDuplicates: true,
+      }),
+      prisma.game.update({ where: { id: game.id }, data: { status: "prompt", currentStep: 0, stepEndsAt } }),
+    ]);
+  } catch (e) {
+    console.error("[error] game start (REST) failed", e);
+    return NextResponse.json({ error: "failed" }, { status: 500 });
+  }
+  const fresh = await loadGame(game.id);
+  if (!fresh) return NextResponse.json({ error: "failed" }, { status: 500 });
+  pushGameState(fresh);
+  try {
+    (global as any)._scheduleGameStepTimer?.(fresh);
+  } catch {
+    // タイマー登録の失敗は開始自体を壊さない (提出で進行はする)。
+  }
+  return NextResponse.json({ game: serializeGameForViewer(fresh, userId) });
+}

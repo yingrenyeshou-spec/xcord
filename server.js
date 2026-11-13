@@ -712,6 +712,9 @@ app.prepare().then(() => {
   // game:leave はソケット側で maybeAdvanceGame を呼ぶが、REST 離脱は server.js の
   // クロージャに届かず、次の提出かタイマーまで進行が止まっていた。
   global._maybeAdvanceGame = maybeAdvanceGame;
+  // REST 開始 (POST /api/games/[id]/start) からも呼べるようタイマー登録を
+  // global に出す。REST 経由で開始したゲームも時間切れで進むようにするため。
+  global._scheduleGameStepTimer = scheduleGameStepTimer;
   async function finishGame(gameId) {
     // 二重実行ガード：reveal → finished への遷移を条件付き更新で1回だけ通す。
     // game:next の並行呼び出しで「終わりました」メッセージが重複するのを防ぐ。
