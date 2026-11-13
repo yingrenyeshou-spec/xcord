@@ -2,11 +2,14 @@
 // 別実装だが、進行ルールは src/lib/gameState.ts を共通の正とする。
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
+import { isRateLimited } from "@/lib/rateLimit";
 import {
   GAME_ACTIVE_STATUSES,
+  GAME_TEXT_MAX,
   buildGameChainViews,
   gameChainIndexForPlayer,
   gameInviteMarker,
+  gameStepDbKind,
   gameStepKind,
   type GameAssignment,
   type GameChainView,
@@ -172,6 +175,90 @@ export async function cancelEmptyLobby(game: LoadedGame): Promise<LoadedGame> {
   const fresh = await loadGame(game.id);
   if (fresh) pushGameState(fresh);
   return fresh ?? game;
+}
+
+// 提出テキストの制御文字チェック (server.js の GAME_TEXT_RE と同じ)。
+const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
+
+/** そのプレイヤーが今このステップで担当するチェーン。server.js の
+ * assignmentOf と同じ規則 (gameState.ts が正)。担当外なら null。 */
+export function getGameAssignment(game: LoadedGame, userId: string): GameAssignment | null {
+  if (!GAME_ACTIVE_STATUSES.includes(game.status)) return null;
+  const order = gameOrder(game);
+  const myIndex = order.findIndex((p: any) => p.userId === userId);
+  if (myIndex < 0 || order[myIndex].leftAt) return null;
+  const n = order.length;
+  if (n === 0) return null;
+  const stepIndex = game.currentStep;
+  const chainPosition = gameChainIndexForPlayer(myIndex, stepIndex, n);
+  const chain = (game.chains || []).find((c: any) => c.position === chainPosition);
+  if (!chain) return null;
+  let sourceText: string | null = null;
+  let sourceImageUrl: string | null = null;
+  if (stepIndex > 0) {
+    const prev = (chain.steps || []).find((s: any) => s.stepIndex === stepIndex - 1);
+    if (gameStepKind(stepIndex) === "drawing") sourceText = prev?.text ?? null;
+    else sourceImageUrl = prev?.imageUrl ?? null;
+  }
+  const submitted = (chain.steps || []).some((s: any) => s.stepIndex === stepIndex && s.authorId === userId);
+  return { chainId: chain.id, chainPosition, stepIndex, kind: gameStepKind(stepIndex), sourceText, sourceImageUrl, submitted };
+}
+
+/** REST 経由の提出 (お題・推測文・絵)。server.js の submitGameText /
+ * submit-drawing と同じ検証・upsert をする。ソケットが死んでいても
+ * 提出できるようにするための REST 版。エラー文字列はソケットと同じ語彙。 */
+export async function submitGameStep(opts: {
+  gameId: string;
+  userId: string;
+  kind: "prompt" | "guessing" | "drawing";
+  text?: string;
+  imageUrl?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const { gameId, userId, kind } = opts;
+  if (isRateLimited(`game:submit:${userId}`, 20, 60 * 1000)) return { ok: false, error: "rate-limited" };
+  let text = "";
+  let imageUrl = "";
+  if (kind === "drawing") {
+    // 描画は /api/upload ("games") 経由の PNG のみ。ImageKit の URL が
+    // 設定済みならそのホストに限定し、外部 URL の差し替えを防ぐ。
+    imageUrl = typeof opts.imageUrl === "string" ? opts.imageUrl : "";
+    let urlOk = /^https:\/\//i.test(imageUrl) && imageUrl.length <= 2048;
+    if (urlOk && process.env.IMAGEKIT_URL_ENDPOINT) {
+      try {
+        const expected = new URL(String(process.env.IMAGEKIT_URL_ENDPOINT).replace(/\/$/, ""));
+        urlOk = new URL(imageUrl).hostname === expected.hostname;
+      } catch { urlOk = false; }
+    }
+    if (!urlOk) return { ok: false, error: "invalid-image" };
+  } else {
+    text = typeof opts.text === "string" ? opts.text.trim() : "";
+    if (!text || text.length > GAME_TEXT_MAX || !GAME_TEXT_RE.test(text)) return { ok: false, error: "invalid-text" };
+  }
+  const game = await loadGame(gameId);
+  if (!game) return { ok: false, error: "not-found" };
+  const assignment = getGameAssignment(game, userId);
+  if (!assignment) return { ok: false, error: "not-player" };
+  if (assignment.kind !== kind) return { ok: false, error: "wrong-step" };
+  const existing = await prisma.gameStep.findFirst({ where: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } });
+  if (existing && existing.authorId !== userId) return { ok: false, error: "already-submitted" };
+  const where = { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } };
+  if (kind === "drawing") {
+    await prisma.gameStep.upsert({
+      where,
+      update: { imageUrl },
+      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl },
+    });
+  } else {
+    await prisma.gameStep.upsert({
+      where,
+      update: { text },
+      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex), authorId: userId, text },
+    });
+  }
+  const fresh = await loadGame(gameId);
+  if (fresh) pushGameState(fresh);
+  await maybeAdvanceGame(gameId);
+  return { ok: true };
 }
 
 /** REST 経由の離脱後にゲームを進める (D-7)。server.js が global._maybeAdvanceGame を

@@ -322,7 +322,9 @@ export default function GamePanel({
     setError(null);
     setStarting(true);
     // 開始はソケット (game:start) を先に試す。無料プランの寝起きでは
-    // サーバー応答が遅いため 30 秒まで待つ。
+    // サーバー応答が遅いため 30 秒まで待つ。ただしソケットが切れて
+    // いる場合は待っても届かないので、REST へ直行する（切断中の開始が
+    // 30 秒も待たされて「遅い」と感じる原因だった）。
     // ソケットがダメなら REST (POST /api/games/[id]/start) で開始する。
     // 参加と同じ二重化で、ソケットが死んでいても開始できるようにする。
     // 裏で始まっている場合は already-started が返るので成功扱いにする。
@@ -334,10 +336,14 @@ export default function GamePanel({
       return false;
     };
     try {
-      const res = await emitWithAck("game:start", { gameId }, 30000);
-      if (res?.ok) { fetchState(gameId).catch(() => {}); return; }
-      if (showKnownError(res?.error)) return;
-      const sockCode = res?.error as string | undefined;
+      let sockCode: string | undefined;
+      const socket = getSocket();
+      if (socket.connected) {
+        const res = await emitWithAck("game:start", { gameId }, 30000);
+        if (res?.ok) { fetchState(gameId).catch(() => {}); return; }
+        if (showKnownError(res?.error)) return;
+        sockCode = res?.error as string | undefined;
+      }
       try {
         const restRes = await fetchWithTimeout(`/api/games/${gameId}/start`, { method: "POST" }, 30000);
         const restData = await restRes.json().catch(() => ({}));
@@ -370,15 +376,36 @@ export default function GamePanel({
     if (!value || value.length > GAME_TEXT_MAX) return;
     setSubmitting(true);
     setError(null);
-    const res = await emitWithAck(event, { gameId, text: value });
-    setSubmitting(false);
-    if (!res?.ok) {
-      setError(res?.error === "wrong-step" ? "今はその提出はできません" : res?.error === "rate-limited" ? "提出が多すぎます。少し待ってください" : "提出に失敗しました");
-      return;
+    // ソケットが生きていればソケットで提出し、ダメなら REST へ。
+    // 切断中はソケットを待たず REST へ直行する。検証エラー
+    // (wrong-step 等) は REST でも同じ結果なので、そこで止める。
+    const endpoint = event === "game:submit-prompt" ? "submit-prompt" : "submit-guess";
+    const showSubmitError = (code: string | undefined) => {
+      setError(code === "wrong-step" ? "今はその提出はできません" : code === "rate-limited" ? "提出が多すぎます。少し待ってください" : "提出に失敗しました");
+    };
+    const markSubmitted = async () => {
+      setText("");
+      setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
+      await fetchState(gameId);
+    };
+    try {
+      const socket = getSocket();
+      if (socket.connected) {
+        const res = await emitWithAck(event, { gameId, text: value });
+        if (res?.ok) { await markSubmitted(); return; }
+        if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") { showSubmitError(res.error); return; }
+      }
+      try {
+        const restRes = await fetchWithTimeout(`/api/games/${gameId}/${endpoint}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: value }) }, 30000);
+        const restData = await restRes.json().catch(() => ({}));
+        if (restRes.ok) { await markSubmitted(); return; }
+        showSubmitError(restData.error);
+      } catch {
+        showSubmitError(undefined);
+      }
+    } finally {
+      setSubmitting(false);
     }
-    setText("");
-    setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
-    await fetchState(gameId);
   };
 
   const submitDrawing = async (blob: Blob) => {
@@ -387,13 +414,29 @@ export default function GamePanel({
     setError(null);
     try {
       const url = await uploadDrawingPng(blob);
-      const res = await emitWithAck("game:submit-drawing", { gameId, imageUrl: url });
-      if (!res?.ok) {
-        setError(res?.error === "invalid-image" ? "絵のアップロードURLが不正です" : res?.error === "wrong-step" ? "今は絵の提出はできません" : "提出に失敗しました");
-        return;
+      // ソケットが生きていればソケットで提出し、ダメなら REST へ。
+      // 切断中はソケットを待たず REST へ直行する。
+      const showDrawError = (code: string | undefined) => {
+        setError(code === "invalid-image" ? "絵のアップロードURLが不正です" : code === "wrong-step" ? "今は絵の提出はできません" : "提出に失敗しました");
+      };
+      const markSubmitted = async () => {
+        setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
+        await fetchState(gameId);
+      };
+      const socket = getSocket();
+      if (socket.connected) {
+        const res = await emitWithAck("game:submit-drawing", { gameId, imageUrl: url });
+        if (res?.ok) { await markSubmitted(); return; }
+        if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") { showDrawError(res.error); return; }
       }
-      setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
-      await fetchState(gameId);
+      try {
+        const restRes = await fetchWithTimeout(`/api/games/${gameId}/submit-drawing`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ imageUrl: url }) }, 30000);
+        const restData = await restRes.json().catch(() => ({}));
+        if (restRes.ok) { await markSubmitted(); return; }
+        showDrawError(restData.error);
+      } catch {
+        showDrawError(undefined);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "絵のアップロードに失敗しました。もう一度お試しください");
     } finally {

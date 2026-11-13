@@ -1,0 +1,21 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { submitGameStep } from "@/lib/gameApi";
+
+// 提出の REST 版 (推測文)。ソケット (game:submit-guess) が切れている・遅いときでも提出できるようにする。検証・upsert は
+// gameApi.ts の submitGameStep (ソケット側と同一)。
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const { id } = await context.params;
+  let body: any = {};
+  try { body = await req.json(); } catch { body = {}; }
+  const res = await submitGameStep({ gameId: id, userId: session.user.id, kind: "guessing", text: body.text });
+  if (res.ok) return NextResponse.json({ ok: true, gameId: id, submitted: true });
+  const status = res.error === "not-found" ? 404
+    : res.error === "rate-limited" ? 429
+    : res.error === "invalid-text" ? 400
+    : 409;
+  return NextResponse.json({ error: res.error }, { status });
+}
