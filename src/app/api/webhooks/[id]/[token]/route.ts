@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
+import { secretsEqual } from "@/lib/internalAuth";
 
 // Webhook 実行エンドポイント（B-12、公開）。
 // POST /api/webhooks/:id/:token  { content, username?, avatar_url? }
@@ -14,7 +15,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     where: { id: params.id },
     include: { channel: { select: { id: true, serverId: true, name: true, type: true } } },
   });
-  if (!webhook || webhook.token !== params.token) {
+  // セキュリティ: トークン比較は定数時間で行う (タイミング攻撃の手がかりを与えない)
+  if (!webhook || !secretsEqual(params.token, webhook.token)) {
     return NextResponse.json({ error: "Webhook が見つかりません" }, { status: 404 });
   }
   if (webhook.channel.type !== "text") {

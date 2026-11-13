@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { X, ChevronLeft, ChevronRight, FileText, Download, Loader2 } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { safeHref } from "@/lib/safeHref";
 
 // 画像/動画を全画面表示するための共通ライトボックス。
 // タイムライン投稿(PostImages)・チャンネル/DM/グループの添付(AttachmentGrid)の
@@ -123,9 +124,9 @@ export default function Lightbox({
           className="max-w-[92vw] max-h-[92vh] select-none"
         />
       )}
-      {kind === "file" && (
+      {kind === "file" && safeHref(url) && (
         <a
-          href={url}
+          href={safeHref(url) as string}
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}

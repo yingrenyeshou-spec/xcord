@@ -3,6 +3,7 @@
 import useSWR from "swr";
 import { ExternalLink } from "lucide-react";
 import LinkChip from "./LinkChip";
+import { SAFE_LINK_ATTRS, safeHref } from "@/lib/safeHref";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -20,18 +21,21 @@ export default function OgpCard({ url }: { url: string }) {
     dedupingInterval: 60_000,
   });
   const ogp = data && !data.error ? data : null;
-  if (!ogp || (!ogp.title && !ogp.description && !ogp.image)) {
+  const href = safeHref(url);
+  // セキュリティ: OGP の og:image は外部サイトが自由に指定できる値なので、
+  // http(s) 以外や壊れた URL は捨てる (Next Image へ渡す前に検証する)。
+  const image = ogp?.image ? safeHref(ogp.image) : null;
+  if (!href || !ogp || (!ogp.title && !ogp.description && !image)) {
     return <LinkChip url={url} />;
   }
   return (
     <a
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
+      href={href}
+      {...SAFE_LINK_ATTRS}
       onClick={(e) => e.stopPropagation()}
       className="mt-2 flex max-w-[520px] items-stretch gap-3 overflow-hidden rounded-xl border border-app bg-secondary hover:bg-tertiary/60 transition-colors"
     >
-      {ogp.image && (
+      {image && (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={ogp.image} alt="" className="w-28 shrink-0 object-cover bg-tertiary" />
       )}

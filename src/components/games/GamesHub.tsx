@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Flame, Gamepad2, Hash, LayoutGrid, Newspaper,
-  Play, RefreshCw, Trophy, User, Users, type LucideIcon,
+  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Flame, Gamepad2, Hash, LayoutGrid, MousePointerClick,
+  Newspaper, Play, RefreshCw, Swords, Trophy, User, Users, type LucideIcon,
 } from "lucide-react";
 import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetStats,
@@ -23,6 +23,9 @@ const Game2048 = dynamic(() => import("./Game2048"), { ssr: false, loading: Game
 const Minesweeper = dynamic(() => import("./Minesweeper"), { ssr: false, loading: GameLoading });
 const Memory = dynamic(() => import("./Memory"), { ssr: false, loading: GameLoading });
 const GameMatome = dynamic(() => import("./GameMatome"), { ssr: false, loading: GameLoading });
+// 新規: スマブラ風対戦の基盤 / クリッカー (どちらも重いので必要時のみ読む)
+const FighterGame = dynamic(() => import("./FighterGame"), { ssr: false, loading: GameLoading });
+const ClickerGame = dynamic(() => import("./ClickerGame"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean };
 
@@ -33,6 +36,8 @@ const GAMES: GameInfo[] = [
   { id: "game2048", title: "2048", desc: "数字を合体させて2048を目指す、ひとり用パズル", players: "ひとり用", solo: true, icon: LayoutGrid, light: true },
   { id: "minesweeper", title: "マインスイーパー", desc: "地雷を避けて全部のマスを開く、定番の推理パズル", players: "ひとり用・3難易度", solo: true, icon: Bomb },
   { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを最短で見つける、記憶力ゲーム", players: "ひとり用・3難易度", solo: true, icon: Brain },
+  { id: "fighter", title: "スマッシュ対戦", desc: "ダメージを蓄積させてふっとばせ。ストック制の対戦アクション", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Swords },
+  { id: "clicker", title: "クリッカー", desc: "クリックで稼いで施設を増やす、放置もできる生産ゲーム", players: "ひとり用・自動保存", solo: true, icon: MousePointerClick },
 ];
 
 type Tab = "play" | "ranking" | "matome";
@@ -168,6 +173,8 @@ export default function GamesHub() {
           {activeId === "game2048" && <Game2048 />}
           {activeId === "minesweeper" && <Minesweeper />}
           {activeId === "memory" && <Memory />}
+          {activeId === "fighter" && <FighterGame />}
+          {activeId === "clicker" && <ClickerGame />}
         </div>
         {toastLayer}
       </div>
@@ -331,6 +338,8 @@ export default function GamesHub() {
                   <div key={`ms-${d}`}>マインスイーパー({DIFF_LABEL[d]}) ベスト: {stats.records[`minesweeper:${d}`]}秒</div>
                 ) : null,
               )}
+              {stats.records["fighter:best_damage"] !== undefined && <div>スマッシュ対戦 最多与ダメージ: {stats.records["fighter:best_damage"]}%</div>}
+              {stats.records["clicker:total"] !== undefined && <div>クリッカー 累計獲得: {stats.records["clicker:total"]} コイン</div>}
               {(["easy", "normal", "hard"] as const).map((d) =>
                 stats.records[`memory:${d}:time`] !== undefined ? (
                   <div key={`mem-${d}`}>

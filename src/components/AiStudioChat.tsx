@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { safeHref } from "@/lib/safeHref";
 import {
   Loader2,
   Send,
@@ -1285,9 +1286,9 @@ export default function AiStudioChat() {
                         バナーに設定
                       </button>
                       <a
-                        href={m.content}
+                        href={safeHref(m.content) ?? undefined}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noreferrer noopener"
                         className="text-xs px-2 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary transition-colors"
                       >
                         開く

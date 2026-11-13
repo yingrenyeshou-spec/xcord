@@ -1,5 +1,6 @@
 "use client";
 import { normalizeHandle } from "@/lib/displayName";
+import { SAFE_LINK_ATTRS, safeHref } from "@/lib/safeHref";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
@@ -336,7 +337,11 @@ export default function ProfilePage() {
           {(user.location || user.website || user.birthday) && (
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
               {user.location && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {user.location}</span>}
-              {user.website && <a href={user.website} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline"><Link2 size={14} /> {user.website.replace(/^https?:\/\//, "")}</a>}
+              {user.website && safeHref(user.website) && (
+                <a href={safeHref(user.website) as string} {...SAFE_LINK_ATTRS} className="inline-flex items-center gap-1 hover:underline">
+                  <Link2 size={14} /> {user.website.replace(/^https?:\/\//, "")}
+                </a>
+              )}
               {user.birthday && <span className="inline-flex items-center gap-1"><Cake size={14} /> 誕生日: {new Date(user.birthday).getMonth() + 1}月{new Date(user.birthday).getDate()}日</span>}
             </div>
           )}

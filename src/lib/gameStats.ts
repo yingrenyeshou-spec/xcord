@@ -3,7 +3,7 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker";
 export type GameResult = "win" | "lose" | "draw";
 
 export type GameRecord = {
@@ -25,7 +25,7 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -34,6 +34,8 @@ export const GAME_LABELS: Record<GameKey, string> = {
   game2048: "2048",
   minesweeper: "マインスイーパー",
   memory: "神経衰弱",
+  fighter: "スマッシュ対戦",
+  clicker: "クリッカー",
 };
 
 const STORAGE_KEY = "xcord.gamestats.v1";
@@ -194,7 +196,11 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "win_25", title: "常勝", desc: "合計 25 勝する", icon: "⚔️", check: (s) => totalWins(s) >= 25 },
   { id: "streak_3", title: "3 連勝", desc: "どれかのゲームで 3 連勝", icon: "✨", check: (s) => GAME_KEYS.some((k) => s.games[k].bestStreak >= 3) },
   { id: "streak_7", title: "7 連勝", desc: "どれかのゲームで 7 連勝", icon: "🌟", check: (s) => GAME_KEYS.some((k) => s.games[k].bestStreak >= 7) },
-  { id: "all_games", title: "コンプリート", desc: "6 種類すべてのゲームを遊ぶ", icon: "🎯", check: (s) => GAME_KEYS.every((k) => s.games[k].played >= 1) },
+  { id: "all_games", title: "コンプリート", desc: "すべてのゲームを遊ぶ", icon: "🎯", check: (s) => GAME_KEYS.every((k) => s.games[k].played >= 1) },
+  { id: "fighter_first", title: "はじめてのKO", desc: "スマッシュ対戦で 1 勝する", icon: "🥊", check: (s) => s.games.fighter.wins >= 1 },
+  { id: "fighter_hard", title: "最強の挑戦者", desc: "スマッシュ対戦の「つよい」CPU に勝つ", icon: "🔥", check: (s) => (s.records["cpu_hard_wins"] ?? 0) >= 1 },
+  { id: "clicker_1k", title: "小金持ち", desc: "クリッカーで累計 10,000 コイン稼ぐ", icon: "💰", check: (s) => (s.records["clicker:total"] ?? 0) >= 10_000 },
+  { id: "clicker_1m", title: "成金", desc: "クリッカーで累計 1,000,000 コイン稼ぐ", icon: "🤑", check: (s) => (s.records["clicker:total"] ?? 0) >= 1_000_000 },
   { id: "g2048_512", title: "高得点", desc: "2048 でスコア 5000 以上", icon: "🔢", check: (s) => (s.records["game2048:score"] ?? 0) >= 5000 },
   { id: "g2048_20k", title: "数字の達人", desc: "2048 でスコア 20000 以上", icon: "🧮", check: (s) => (s.records["game2048:score"] ?? 0) >= 20000 },
   { id: "mine_hard", title: "地雷処理班", desc: "マインスイーパーの難しいをクリア", icon: "💣", check: (s) => (s.records["minesweeper:hard"] ?? 0) > 0 },
@@ -207,11 +213,15 @@ export const ACHIEVEMENTS: Achievement[] = [
 
 // ---- デイリーチャレンジ ----
 
+/** デイリーチャレンジの対象。勝敗 (またはクリア) を記録できるゲームのみ。
+ * クリッカーは「勝ち」が無いため対象から外す (達成不能な日を作らない)。 */
+export const DAILY_GAMES: GameKey[] = GAME_KEYS.filter((k) => k !== "clicker");
+
 /** 日付から決まる「今日のゲーム」。端末が違っても同じ日なら同じゲームになる。 */
 export function dailyGame(date: string = todayKey()): GameKey {
   let h = 0;
   for (let i = 0; i < date.length; i++) h = (h * 31 + date.charCodeAt(i)) >>> 0;
-  return GAME_KEYS[h % GAME_KEYS.length];
+  return DAILY_GAMES[h % DAILY_GAMES.length];
 }
 
 const XP_BY_RESULT: Record<GameResult, number> = { win: 30, draw: 10, lose: 5 };

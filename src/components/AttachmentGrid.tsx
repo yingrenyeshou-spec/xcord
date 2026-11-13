@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { FileText } from "lucide-react";
+import { safeHref } from "@/lib/safeHref";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import Lightbox from "./Lightbox";
@@ -55,10 +56,12 @@ export default function AttachmentGrid({
           );
         }
         const name = getAttachmentFileName(url);
+        const href = safeHref(url);
+        if (!href) return null;
         return (
           <a
             key={i}
-            href={url}
+            href={href}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 px-3 py-2 rounded-lg border border-app bg-tertiary/50 hover:bg-tertiary text-xs max-w-[220px]"
