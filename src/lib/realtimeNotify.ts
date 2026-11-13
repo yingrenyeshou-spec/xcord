@@ -209,18 +209,56 @@ export function pushGroupReaction(conversationId: string, data: any) {
 }
 export function pushChannelReaction(channelId: string, data: any) { (global as any)._io?.to(`channel:${channelId}`).emit("channel:reaction", data); }
 
-export function pushNoteUpdate(authorId: string, note: any | null) {
-  try {
-    const io = (global as any)._io;
-    if (!io || !authorId) return;
-    io.emit("note:new", { authorId, note });
-  } catch (err) { console.error("[pushNoteUpdate] failed", err); }
+/**
+ * ストーリー/ノートの配信先 (user:<id> ルーム) を可視範囲から決める。
+ * 返り値 null = 全員 (public)。それ以外は配信先ユーザー ID の一覧
+ * (本人を含む)。DB 取得に失敗した場合はフォロワーのみに絞る
+ * (fail-closed: 漏らすより届かない方を選ぶ)。
+ */
+async function storyAudienceIds(authorId: string, visibility: string | undefined): Promise<string[] | null> {
+  const v = visibility || "followers";
+  if (v === "public") return null;
+  if (v === "close") {
+    const rows = await prisma.closeFriend
+      .findMany({ where: { ownerId: authorId }, select: { targetId: true } })
+      .catch(() => []);
+    return [authorId, ...rows.map((r) => r.targetId)];
+  }
+  // "followers" (および未知の値) はフォロワーのみ。
+  const rows = await prisma.follow
+    .findMany({ where: { followingId: authorId }, select: { followerId: true } })
+    .catch(() => []);
+  return [authorId, ...rows.map((r) => r.followerId)];
 }
 
-export function pushStoryUpdate(authorId: string, story: any | null) {
+export async function pushNoteUpdate(authorId: string, note: any | null) {
+  const io = (global as any)._io;
+  if (!io || !authorId) return;
   try {
-    const io = (global as any)._io;
-    if (!io || !authorId) return;
-    io.emit("story:new", { authorId, story });
-  } catch (err) { console.error("[pushStoryUpdate] failed", err); }
+    // 削除通知 (note: null) は内容を含まないため全員へ。
+    if (!note) { io.emit("note:new", { authorId, note }); return; }
+    const audience = await storyAudienceIds(authorId, note?.visibility);
+    if (!audience) { io.emit("note:new", { authorId, note }); return; }
+    io.to(audience.map((id) => `user:${id}`)).emit("note:new", { authorId, note });
+  } catch (err) {
+    console.error("[pushNoteUpdate] failed", err);
+    // 配信先の決定に失敗したら本人にだけ送る (fail-closed)。
+    try { io.to(`user:${authorId}`).emit("note:new", { authorId, note }); } catch {}
+  }
+}
+
+export async function pushStoryUpdate(authorId: string, story: any | null) {
+  const io = (global as any)._io;
+  if (!io || !authorId) return;
+  try {
+    // 削除通知 (story: null) は内容を含まないため全員へ。
+    if (!story) { io.emit("story:new", { authorId, story }); return; }
+    const audience = await storyAudienceIds(authorId, story?.visibility);
+    if (!audience) { io.emit("story:new", { authorId, story }); return; }
+    io.to(audience.map((id) => `user:${id}`)).emit("story:new", { authorId, story });
+  } catch (err) {
+    console.error("[pushStoryUpdate] failed", err);
+    // 配信先の決定に失敗したら本人にだけ送る (fail-closed)。
+    try { io.to(`user:${authorId}`).emit("story:new", { authorId, story }); } catch {}
+  }
 }

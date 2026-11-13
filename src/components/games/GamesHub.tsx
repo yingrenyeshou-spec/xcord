@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crown, Flame, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
-  Newspaper, Play, RefreshCw, Swords, Trophy, User, Users, Wifi, type LucideIcon,
+  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
+  Newspaper, Play, RefreshCw, Spade, Swords, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetStats,
@@ -35,6 +35,10 @@ const ClickerGame = dynamic(() => import("./ClickerGame"), { ssr: false, loading
 // オンライン対戦 (別エージェントが作成する FighterOnline.tsx) / 全体ランキング
 const FighterOnline = dynamic(() => import("./FighterOnline"), { ssr: false, loading: GameLoading });
 const Leaderboard = dynamic(() => import("./Leaderboard"), { ssr: false, loading: GameLoading });
+// 新規 3 本: ソリティア / 蛇ゲーム / マリオブラザーズ
+const Solitaire = dynamic(() => import("./Solitaire"), { ssr: false, loading: GameLoading });
+const Snake = dynamic(() => import("./Snake"), { ssr: false, loading: GameLoading });
+const MarioBros = dynamic(() => import("./MarioBros"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
 
@@ -47,6 +51,9 @@ const GAMES: GameInfo[] = [
   { id: "memory", title: "神経衰弱", desc: "同じ絵柄のペアを最短で見つける、記憶力ゲーム", players: "ひとり用・3難易度", solo: true, icon: Brain, tile: "bg-pink-500/20 text-pink-400" },
   { id: "fighter", title: "スマッシュ対戦", desc: "ダメージを蓄積させてふっとばせ。ストック制の対戦アクション", players: "CPU対戦(3段階)・2人対戦", solo: false, icon: Swords, tile: "bg-red-500/20 text-red-400" },
   { id: "clicker", title: "クリッカー", desc: "クリックで稼いで施設を増やす、放置もできる生産ゲーム", players: "ひとり用・自動保存", solo: true, icon: MousePointerClick, tile: "bg-yellow-500/20 text-yellow-300" },
+  { id: "solitaire", title: "ソリティア", desc: "カードを並び替えて4つの組札を完成させる、定番のひとり用カードゲーム", players: "ひとり用", solo: true, icon: Spade, tile: "bg-teal-500/20 text-teal-400" },
+  { id: "snake", title: "蛇ゲーム", desc: "エサを食べて長くなれ。壁と自分の体に気をつけて", players: "ひとり用・3段階の速さ", solo: true, icon: Worm, tile: "bg-lime-500/20 text-lime-400" },
+  { id: "mario", title: "マリオブラザーズ", desc: "走って跳んで敵を踏んで、旗を目指す横スクロールアクション", players: "ひとり用・3ステージ", solo: true, icon: Flag, tile: "bg-orange-500/20 text-orange-400" },
 ];
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
@@ -216,6 +223,9 @@ export default function GamesHub() {
           {activeId === "memory" && <Memory />}
           {activeId === "fighter" && (fighterOnline ? <FighterOnline /> : <FighterGame />)}
           {activeId === "clicker" && <ClickerGame />}
+          {activeId === "solitaire" && <Solitaire />}
+          {activeId === "snake" && <Snake />}
+          {activeId === "mario" && <MarioBros />}
         </div>
         <div className="flex justify-center pt-1">
           <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">

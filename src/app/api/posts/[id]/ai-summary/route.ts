@@ -4,11 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { callGemini } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
-import {
-  canViewPost,
-  getCloseFriendOwnerIds,
-  getFollowingIds,
-} from "@/lib/visibility";
+import { canInteractWithPost } from "@/lib/postAccess";
 
 // ツイート詳細の「AI要約」ボタン。本文・返信数・添付有無をまとめてGeminiに投げて要約する。
 // 同じ投稿への2回目以降のリクエストはDBキャッシュ(PostAiSummary)を返すだけにして、
@@ -35,14 +31,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   });
   if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
 
-  const [followingIds, closeFriendOwnerIds] = await Promise.all([
-    getFollowingIds(meId),
-    getCloseFriendOwnerIds(meId),
-  ]);
-  const canView =
-    isAdmin ||
-    canViewPost({ meId, isAdmin, authorId: post.authorId, visibility: post.visibility, followingIds, closeFriendOwnerIds });
-  if (!canView) return NextResponse.json({ error: "この投稿は閲覧できません" }, { status: 403 });
+  // V-H5: canViewPost だけでは鍵アカウントの public 投稿が通るため、
+  // preview / engagements と同じ canInteractWithPost でゲートする。
+  const allowed = await canInteractWithPost({
+    meId,
+    isAdmin,
+    authorId: post.authorId,
+    visibility: post.visibility,
+    authorPrivate: post.author?.isPrivate,
+  });
+  if (!allowed) return NextResponse.json({ error: "この投稿は閲覧できません" }, { status: 403 });
 
   const body = await req.json().catch(() => ({}));
   const force = !!body?.force;

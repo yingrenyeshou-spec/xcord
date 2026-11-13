@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { areFriends } from "@/lib/friends";
 import { pushDmCallUpdate, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 通話ボタンが押された時の最終ゲート(プロフィール UI が Friend でない時のブロックをすり抜けても API 側で止める)
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
@@ -17,6 +18,11 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
 
   if (!(await areFriends(session.user.id, target.id))) {
     return NextResponse.json({ error: "フレンド同士のみ通話できます" }, { status: 403 });
+  }
+  // 通話開始の連打で相手の着信モーダルを埋めたり DMCallLog を増やしたり
+  // できないよう、発信者ごとに 5 回/分に制限する。
+  if (await isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {
+    return NextResponse.json({ error: "通話の開始が多すぎます。少し待ってください" }, { status: 429 });
   }
   const body = await req.json().catch(() => ({}));
   const video = !!body.video;

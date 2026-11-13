@@ -1,21 +1,24 @@
 "use client";
-// クリッカーゲーム (作り込み版 v4)。
+// クリッカーゲーム (作り込み版 v5)。
 // - 手動クリック / 施設による自動生産 (アイドル収入)
-// - コンボ (連打で威力アップ) / クリティカル (5% で 10 倍) / 金のボーナス 4 種
+// - コンボ (連打で威力アップ) / クリティカル / 金のボーナス 4 種
 //   (ラッキー / フィーバー x7 / クリックスストーム / 施設フィーバー)
 // - 転生 (プレステージ) / 覚醒 (アセンション: 転生のさらに上のリセット)
-// - 転生ショップ / 覚醒ショップ / 施設専用強化 / 相乗強化 / 全体強化
-// - マイルストーン 20 種 / 挑戦 12 種 / デイリーボーナス (連続ログイン)
-// - 施設レベル (Lv.1〜10・各施設の生産 +15%/Lv) / コインスキン 6 種 (見た目のみ) / 称号 (実績から計算)
-// - コストの指数的スケーリング・一括購入 (×1 / ×10 / 最大)
+// - 転生ショップ 10 種 / 覚醒ショップ 9 種 / 施設専用強化 / 相乗強化 / 全体強化
+// - マイルストーン 27 種 / 挑戦 16 種 / デイリーボーナス (連続ログイン)
+// - 施設 24 個 / 施設レベルはティア制で上限なし (10Lv ごとにティアアップ・+15%→+25%→+40%→+50%/Lv)
+// - 研究ツリー 12 件 (永続) / コレクション 4 セット (施設図鑑・自動) / 日替わりセール (毎日 3 施設が半額)
+// - コインスキン 10 種 (見た目のみ) / 称号 15 個 (実績から計算)
+// - コストの指数的スケーリング・一括購入 (×1 / ×10 / 最大) / 買える施設をまとめて買う
 // - 実時間ベースのオフライン収入 (タブを閉じていた時間ぶんを上限つきで回収)
-// - バージョン付きセーブ (v4) + 破損データからの安全な復元 (v1/v2/v3 からの移行あり)
+// - バージョン付きセーブ (v5) + 破損データからの安全な復元 (v1/v2/v3/v4 からの移行あり)
 // - 演出は控えめに: 全画面フラッシュなし・紙吹雪は転生/覚醒のみ・演出トグル (しっかり/控えめ)
-// サーバー通信は一切なし。localStorage のみ。
+// - パフォーマンス: 生産は 100ms ごとに溜めて 500ms ごとに反映、ショップの行は memo 化、
+//   行の買い物の可否は 500ms 間引きした表示用コイン (shopSnap) で判定する
 // サーバー通信は一切なし。localStorage のみ。
 // 累計獲得は gameStats の updateScoreRecord("clicker:total") にも同期し、
 // 既存の実績「小金持ち」「成金」を解除できるようにしている。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { updateScoreRecord } from "@/lib/gameStats";
 import {
   ASCENSION_BONUS_PER_COUNT,
@@ -25,37 +28,47 @@ import {
   CHALLENGES,
   CLICK_UPGRADES,
   COIN_SKINS,
+  COLLECTION_SETS,
   DAILY_BASE_MIN,
   FACILITY_UPGRADES,
   GENERATORS,
-  GEN_LEVEL_BONUS,
   GEN_LEVEL_MAX,
+  GEN_LEVEL_TIER_NAMES,
   GLOBAL_UPGRADES,
   MILESTONES,
   PRESTIGE_MIN_TOTAL,
   PRESTIGE_SHOP,
+  RESEARCH,
+  RESEARCH_GROUPS,
   SYNERGY_UPGRADES,
   TITLES,
   ascensionGain,
   ascensionShopCost,
+  collectionProgress,
   currentTitle,
+  dailyDeals,
+  dailyDealDiscount,
   dailyReward,
+  genLevelBonus,
   genLevelCost,
+  genLevelTier,
   prestigeGain,
   prestigeShopCost,
   titleUnlocked,
   type AscensionShopItem,
   type Challenge,
   type CoinSkin,
+  type CollectionSet,
   type Generator,
   type GlobalUpgrade,
   type PrestigeShopItem,
+  type ResearchItem,
   type SynergyUpgrade,
 } from "@/lib/clickerContent";
-import { BarChart3, Coins, Crown, Flame, Gift, Lock, Maximize, Minimize, RotateCcw, Sparkles, Star, Target, Timer, TrendingUp, Trophy, Wrench } from "lucide-react";
+import { BarChart3, Coins, Crown, FlaskConical, Flame, Gift, Lock, Maximize, Minimize, RotateCcw, Sparkles, Star, Target, Timer, TrendingUp, Trophy, Wrench } from "lucide-react";
 
 const SAVE_KEY = "xcord.clicker.save";
-const SAVE_VERSION = 4;
+const SAVE_VERSION = 5;
 /** 演出設定 (しっかり/控えめ) の保存キー。ゲームのセーブとは別キー。 */
 const EFFECTS_KEY = "xcord.clicker.effects";
 const TICK_MS = 100;
@@ -106,6 +119,8 @@ type Save = {
   genLevels: Record<string, number>;
   /** 選んでいるコインスキンの id (v4)。見た目のみ。 */
   coinSkin: string;
+  /** 研究ツリーの取得状況 (v5・1 = 取得済み)。永続で、転生・覚醒でも消えない。 */
+  research: Record<string, number>;
   clickUps: Record<string, number>;
   /** 施設専用強化 (0/1) */
   genUps: Record<string, number>;
@@ -150,6 +165,7 @@ function emptySave(): Save {
     gens: {},
     genLevels: {},
     coinSkin: "gold",
+    research: {},
     clickUps: {},
     genUps: {},
     synergyUps: {},
@@ -181,7 +197,7 @@ function num(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
 }
 
-/** 破損・改ざんされたセーブでも落ちないよう 1 項目ずつ検証して復元する。v1/v2/v3 からの移行あり。 */
+/** 破損・改ざんされたセーブでも落ちないよう 1 項目ずつ検証して復元する。v1/v2/v3/v4 からの移行あり。 */
 function load(): Save {
   const base = emptySave();
   if (typeof window === "undefined") return base;
@@ -192,6 +208,7 @@ function load(): Save {
     if (!p || typeof p !== "object") return base;
     // v3 までのセーブには genLevels / coinSkin が無い。genLevels は空から、
     // coinSkin は今までと同じ金のコイン ("gold") で始める。
+    // 研究は v5 から。v3/v4 のセーブには無いので空から始める。
     if (p.genLevels && typeof p.genLevels === "object") {
       for (const g of GENERATORS) {
         const n = (p.genLevels as Record<string, unknown>)[g.id];
@@ -200,6 +217,11 @@ function load(): Save {
     }
     base.coinSkin =
       typeof p.coinSkin === "string" && COIN_SKINS.some((s) => s.id === p.coinSkin) ? p.coinSkin : "gold";
+    if (p.research && typeof p.research === "object") {
+      for (const r of RESEARCH) {
+        if ((p.research as Record<string, unknown>)[r.id] === 1) base.research[r.id] = 1;
+      }
+    }
     base.coins = Math.min(num(p.coins), 1e30);
     base.totalClicks = Math.floor(num(p.totalClicks));
     base.totalEarned = num(p.totalEarned);
@@ -339,17 +361,33 @@ type Mults = {
   offlineCapHours: number;
   /** クリック威力に加算する毎秒生産の割合 (0 = なし) */
   clickSyncRate: number;
+  /** クリティカル率 (転生ショップ p_crit・研究 r_crit1 で上がる)。 */
+  critChance: number;
+  /** クリティカル倍率 (転生ショップ p_critMult・覚醒ショップ a_critMult で上がる)。 */
+  critMult: number;
 };
 
 /** 転生・覚醒・マイルストーン・挑戦・ショップ・全体強化から倍率をまとめて計算する。 */
 function computeMults(
-  s: Pick<Save, "prestiges" | "milestones" | "challenges" | "prestigeShop" | "globalUps" | "ascensions" | "ascensionShop">,
+  s: Pick<
+    Save,
+    | "prestiges"
+    | "milestones"
+    | "challenges"
+    | "prestigeShop"
+    | "globalUps"
+    | "ascensions"
+    | "ascensionShop"
+    | "gens"
+    | "research"
+  >,
 ): Mults {
   let mClick = 1;
   let mProd = 1;
   let mGolden = 1;
   let mCombo = 1;
   let mOffline = 0;
+  let critChanceBonus = 0;
   const applyReward = (kind: string, value: number) => {
     if (kind === "click") mClick *= value;
     else if (kind === "prod") mProd *= value;
@@ -365,6 +403,18 @@ function computeMults(
     const c = CHALLENGES.find((x) => x.id === id);
     if (c) applyReward(c.reward.kind, c.reward.value);
   }
+  // コレクション (施設図鑑): 施設をそろえると自動で永続ボーナス。セーブ項目は不要。
+  for (const set of COLLECTION_SETS) {
+    if (collectionProgress(set, s.gens).done) {
+      for (const rw of set.rewards) applyReward(rw.kind, rw.value);
+    }
+  }
+  // 研究ツリー: 永続ボーナス。転生・覚醒でも消えない。
+  for (const r of RESEARCH) {
+    if (!s.research?.[r.id]) continue;
+    if (r.kind === "critChance") critChanceBonus += r.value;
+    else applyReward(r.kind, r.value);
+  }
   const shop = (id: string) => s.prestigeShop[id] ?? 0;
   const aShop = (id: string) => s.ascensionShop[id] ?? 0;
   const prestigeMult = 1 + s.prestiges * PRESTIGE_BONUS_PER_COUNT;
@@ -374,18 +424,24 @@ function computeMults(
     ascensionMult *
     mClick *
     (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_click")?.valuePerLevel ?? 0.5) * shop("p_click")) *
+    (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_click2")?.valuePerLevel ?? 0.25) * shop("p_click2")) *
     (1 + (ASCENSION_SHOP.find((x) => x.id === "a_click")?.valuePerLevel ?? 1) * aShop("a_click")) *
+    (1 + (ASCENSION_SHOP.find((x) => x.id === "a_click2")?.valuePerLevel ?? 0.5) * aShop("a_click2")) *
     (s.globalUps["g_click2"] ? 2 : 1) *
-    (s.globalUps["g_click5"] ? 5 : 1);
+    (s.globalUps["g_click5"] ? 5 : 1) *
+    (s.globalUps["g_click10"] ? 10 : 1);
   const prodMult =
     prestigeMult *
     ascensionMult *
     mProd *
     (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_prod")?.valuePerLevel ?? 0.5) * shop("p_prod")) *
+    (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_prod2")?.valuePerLevel ?? 0.25) * shop("p_prod2")) *
     (1 + (ASCENSION_SHOP.find((x) => x.id === "a_prod")?.valuePerLevel ?? 1) * aShop("a_prod")) *
+    (1 + (ASCENSION_SHOP.find((x) => x.id === "a_prod2")?.valuePerLevel ?? 0.5) * aShop("a_prod2")) *
     (s.globalUps["g_prod2"] ? 2 : 1) *
     (s.globalUps["g_prod2b"] ? 2 : 1) *
-    (s.globalUps["g_prod3"] ? 3 : 1);
+    (s.globalUps["g_prod3"] ? 3 : 1) *
+    (s.globalUps["g_prod4"] ? 3 : 1);
   const goldenRate =
     mGolden *
     (1 + (PRESTIGE_SHOP.find((x) => x.id === "p_golden")?.valuePerLevel ?? 0.25) * shop("p_golden")) *
@@ -408,14 +464,22 @@ function computeMults(
     (ASCENSION_SHOP.find((x) => x.id === "a_offline")?.valuePerLevel ?? 8) * aShop("a_offline") +
     (s.globalUps["g_off12"] ? 4 : 0) +
     (s.globalUps["g_off24"] ? 4 : 0) +
-    (s.globalUps["g_off48"] ? 8 : 0);
-  const clickSyncRate = s.globalUps["g_clickSync"] ? 0.01 : 0;
-  return { clickMult, prodMult, goldenRate, comboCap, offlineCapHours, clickSyncRate };
+    (s.globalUps["g_off48"] ? 8 : 0) +
+    (s.globalUps["g_off96"] ? 16 : 0);
+  const clickSyncRate = (s.globalUps["g_clickSync"] ? 0.01 : 0) + (s.globalUps["g_clickSync2"] ? 0.02 : 0);
+  const critChance =
+    CRIT_CHANCE + (PRESTIGE_SHOP.find((x) => x.id === "p_crit")?.valuePerLevel ?? 0.02) * shop("p_crit") + critChanceBonus;
+  const critMult =
+    CRIT_MULT +
+    (PRESTIGE_SHOP.find((x) => x.id === "p_critMult")?.valuePerLevel ?? 2) * shop("p_critMult") +
+    (ASCENSION_SHOP.find((x) => x.id === "a_critMult")?.valuePerLevel ?? 5) * aShop("a_critMult");
+  return { clickMult, prodMult, goldenRate, comboCap, offlineCapHours, clickSyncRate, critChance, critMult };
 }
 
 /** 施設 1 個あたりの倍率 (施設レベル +15%/Lv・専用強化 ×2 と相乗強化)。 */
 function genMult(genId: string, s: Pick<Save, "genUps" | "synergyUps" | "gens" | "genLevels">): number {
-  let m = 1 + GEN_LEVEL_BONUS * ((s.genLevels ?? {})[genId] ?? 0);
+  // 施設レベルはティア制 (Lv.1〜10: +15%/Lv、11〜20: +25%/Lv、21〜30: +40%/Lv、31〜: +50%/Lv)。
+  let m = 1 + genLevelBonus((s.genLevels ?? {})[genId] ?? 0);
   for (const u of FACILITY_UPGRADES) {
     if (u.genId === genId && (s.genUps[u.id] ?? 0) > 0) m *= u.mult;
   }
@@ -443,49 +507,550 @@ function computePerSecond(
   return rate * prodMult;
 }
 
-/** 「次の目標」: いちばん近い未達成の目標を 1 つだけ返す。 */
-function nextGoal(s: Save): { label: string; remaining: number; total: number } | null {
-  const candidates: { label: string; remaining: number; total: number }[] = [];
+/** 「次の目標」: いちばん近い未達成の目標を最大 3 つ返す (タップで該当タブに移動できる)。 */
+function nextGoals(s: Save): { label: string; remaining: number; total: number; tab: Tab }[] {
+  const candidates: { label: string; remaining: number; total: number; tab: Tab }[] = [];
   const locked = GENERATORS.find((g) => (s.gens[g.id] ?? 0) === 0 && s.totalEarned < g.unlockAt);
-  if (locked) candidates.push({ label: `${locked.name}の解放`, remaining: locked.unlockAt - s.totalEarned, total: locked.unlockAt });
-  let bestGen: { label: string; remaining: number; total: number } | null = null;
+  if (locked) candidates.push({ label: `${locked.name}の解放`, remaining: locked.unlockAt - s.totalEarned, total: locked.unlockAt, tab: "play" });
+  let bestGen: { label: string; remaining: number; total: number; tab: Tab } | null = null;
   for (const g of GENERATORS) {
     const owned = s.gens[g.id] ?? 0;
     if (s.totalEarned < g.unlockAt && owned === 0) continue;
     const c = cost(g.baseCost, g.growth, owned, 1);
     if (c > s.coins) {
       const r = c - s.coins;
-      if (!bestGen || r < bestGen.remaining) bestGen = { label: `${g.name}を買う`, remaining: r, total: c };
+      if (!bestGen || r < bestGen.remaining) bestGen = { label: `${g.name}を買う`, remaining: r, total: c, tab: "play" };
     }
   }
   if (bestGen) candidates.push(bestGen);
   const ms = MILESTONES.find((m) => !s.milestones.includes(m.id));
-  if (ms) candidates.push({ label: `目標「${ms.title}」`, remaining: ms.target - s.totalEarned, total: ms.target });
+  if (ms) candidates.push({ label: `目標「${ms.title}」`, remaining: ms.target - s.totalEarned, total: ms.target, tab: "milestone" });
   if (prestigeGain(s.totalEarnedRun) <= 0) {
-    candidates.push({ label: "転生", remaining: PRESTIGE_MIN_TOTAL - s.totalEarnedRun, total: PRESTIGE_MIN_TOTAL });
+    candidates.push({ label: "転生", remaining: PRESTIGE_MIN_TOTAL - s.totalEarnedRun, total: PRESTIGE_MIN_TOTAL, tab: "prestige" });
   }
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) return [];
   candidates.sort((a, b) => a.remaining - b.remaining);
-  return candidates[0];
+  return candidates.slice(0, 3);
 }
 
-type Tab = "play" | "upgrade" | "prestige" | "milestone" | "challenge" | "stats";
+type Tab = "play" | "upgrade" | "research" | "prestige" | "milestone" | "challenge" | "stats";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "play", label: "施設", icon: <TrendingUp size={13} /> },
   { id: "upgrade", label: "強化", icon: <Wrench size={13} /> },
+  { id: "research", label: "研究", icon: <FlaskConical size={13} /> },
   { id: "prestige", label: "転生", icon: <RotateCcw size={13} /> },
   { id: "milestone", label: "目標", icon: <Trophy size={13} /> },
   { id: "challenge", label: "挑戦", icon: <Target size={13} /> },
   { id: "stats", label: "記録", icon: <BarChart3 size={13} /> },
 ];
 
+// ---- ショップの行 (memo 化) ----
+// 親が 100ms ごとに再描画されても、行の props が変わらなければ再描画しない。
+// 行が見るコインは 500ms 間引きした shopSnap なので、クリックや生産ティックでは
+// 行は再描画されず、フラッシュ (500ms ごと) か買い物・タブ切替のときだけ描画される。
+
+type FacilityRowProps = {
+  g: Generator;
+  owned: number;
+  shopSnap: { coins: number; totalEarned: number };
+  buyAmount: 1 | 10 | 100;
+  genUps: Record<string, number>;
+  synergyUps: Record<string, number>;
+  gens: Record<string, number>;
+  genLevels: Record<string, number>;
+  prodMult: number;
+  effPerSecond: number;
+  discount: number;
+  buildingFrenzyGenId: string | null;
+  flash: boolean;
+  onBuy: (g: Generator, amount: 1 | 10 | 100) => void;
+  onLevelUp: (g: Generator) => void;
+};
+
+const FacilityRow = memo(function FacilityRow({
+  g,
+  owned,
+  shopSnap,
+  buyAmount,
+  genUps,
+  synergyUps,
+  gens,
+  genLevels,
+  prodMult,
+  effPerSecond,
+  discount,
+  buildingFrenzyGenId,
+  flash,
+  onBuy,
+  onLevelUp,
+}: FacilityRowProps) {
+  const n = buyAmount === 100 ? maxAffordable(g.baseCost, g.growth, owned, shopSnap.coins / discount) : buyAmount;
+  const c = cost(g.baseCost, g.growth, owned, n) * discount;
+  const canBuy = n > 0 && c <= shopSnap.coins;
+  const affordProgress = Number.isFinite(c) && c > 0 ? Math.min(1, shopSnap.coins / c) : 0;
+  const perUnit = g.rate * genMult(g.id, { genUps, synergyUps, gens, genLevels }) * prodMult * (buildingFrenzyGenId === g.id ? BUILDING_FRENZY_MULT : 1);
+  const level = genLevels[g.id] ?? 0;
+  const levelCost = genLevelCost(g, level);
+  const canLevelUp = owned > 0 && levelCost <= shopSnap.coins;
+  const tier = genLevelTier(level);
+  const tierName = GEN_LEVEL_TIER_NAMES[tier];
+  const nextTier = genLevelTier(level + 1);
+  const tierUpNext = nextTier > tier;
+  const timeToAfford = !canBuy && n > 0 && effPerSecond > 0 ? (c - shopSnap.coins) / effPerSecond : null;
+  return (
+    <div
+      className={`rounded-2xl border transition-colors ${
+        flash ? "ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.45)]" : ""
+      } ${canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"}`}
+    >
+      <button type="button" disabled={!canBuy} onClick={() => onBuy(g, buyAmount)} className="w-full text-left p-3 pb-2">
+        <span className="flex items-center gap-3">
+          <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+            {g.icon}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-bold text-white truncate">
+              {g.name}{" "}
+              <span key={owned} className="inline-block text-white/70 font-normal tabular-nums" style={flash ? { animation: "buyPop 0.4s ease-out" } : undefined}>
+                ×{owned}
+              </span>
+              {discount < 1 && <span className="ml-1 rounded-full bg-amber-400 text-amber-950 text-[10px] font-black px-1.5 py-0.5">本日半額！</span>}
+            </span>
+            <span className="block text-[11px] text-white/70 truncate">{g.desc}</span>
+            <span className="block text-[11px] text-white/70 tabular-nums mt-0.5">
+              1個あたり 毎秒 +{formatNumber(perUnit)}
+              {owned > 0 && ` ・ 合計 毎秒 +${formatNumber(perUnit * owned)}`}
+            </span>
+          </span>
+          <span className="text-right shrink-0">
+            <span className={`block text-sm font-black tabular-nums ${canBuy ? "text-amber-300" : "text-white/40"}`}>
+              {n > 0 ? formatNumber(c) : "―"}
+            </span>
+            <span className="block text-[10px] text-white/45">{buyAmount === 100 ? `×${n}` : `×${buyAmount}`}</span>
+            {flash && (
+              <span className="block text-[10px] font-black text-amber-300" style={{ animation: "buyPop 0.4s ease-out" }}>
+                購入！🎉
+              </span>
+            )}
+            {!canBuy && n > 0 && affordProgress >= 0.8 && (
+              <span className="block text-[10px] font-bold text-amber-300 animate-pulse">もう少し！ あと {formatNumber(c - shopSnap.coins)}</span>
+            )}
+            {!canBuy && n > 0 && affordProgress < 0.8 && (
+              <span className="block text-[10px] text-white/45">
+                あと {formatNumber(c - shopSnap.coins)}
+                {timeToAfford !== null && timeToAfford < 86400 * 30 ? `（約${formatDuration(timeToAfford)}）` : ""}
+              </span>
+            )}
+          </span>
+        </span>
+        <span className="block mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
+          <span className={`block h-full rounded-full ${canBuy ? "bg-amber-400" : "bg-white/30"}`} style={{ width: `${Math.round(affordProgress * 100)}%` }} />
+        </span>
+      </button>
+      {/* 施設レベル (ティア制で上限なし) */}
+      <div className="flex items-center justify-between gap-2 px-3 pb-3">
+        <span className="text-[11px] font-bold text-white/70 tabular-nums">
+          施設レベル Lv.{level}（{tierName}・生産 +{Math.round(genLevelBonus(level) * 100)}%）
+          {tierUpNext && <span className="font-normal text-amber-300"> 次で{GEN_LEVEL_TIER_NAMES[nextTier]}にティアアップ！</span>}
+        </span>
+        {owned === 0 ? (
+          <span className="text-[11px] text-white/60">施設を買うとレベルアップできるよ</span>
+        ) : (
+          <button
+            type="button"
+            disabled={!canLevelUp}
+            onClick={() => onLevelUp(g)}
+            className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-black tabular-nums ${
+              canLevelUp ? "bg-amber-400 text-amber-950" : "bg-white/10 text-white/50"
+            }`}
+          >
+            ⬆ レベルアップ {formatNumber(levelCost)}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+type ClickUpgradeRowProps = {
+  u: (typeof CLICK_UPGRADES)[number];
+  owned: number;
+  shopCoins: number;
+  onBuy: (u: (typeof CLICK_UPGRADES)[number]) => void;
+};
+
+const ClickUpgradeRow = memo(function ClickUpgradeRow({ u, owned, shopCoins, onBuy }: ClickUpgradeRowProps) {
+  const c = u.baseCost * Math.pow(u.growth, owned);
+  const canBuy = c <= shopCoins;
+  return (
+    <button
+      type="button"
+      disabled={!canBuy}
+      onClick={() => onBuy(u)}
+      className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+        canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"
+      }`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold text-white truncate">
+          {u.name} <span className="text-white/70 font-normal tabular-nums">Lv.{owned}</span>
+        </span>
+        <span className="block text-[11px] text-white/70">{u.desc}</span>
+      </span>
+      <span className={`text-sm font-black tabular-nums shrink-0 ${canBuy ? "text-amber-300" : "text-white/40"}`}>{formatNumber(c)}</span>
+    </button>
+  );
+});
+
+type GenUpRowProps = {
+  u: (typeof FACILITY_UPGRADES)[number];
+  owned: boolean;
+  genOwned: number;
+  shopCoins: number;
+  onBuy: (id: string, cost: number) => void;
+};
+
+const GenUpRow = memo(function GenUpRow({ u, owned, genOwned, shopCoins, onBuy }: GenUpRowProps) {
+  const canAfford = u.cost <= shopCoins;
+  const unlocked = genOwned >= u.minOwned;
+  const gen = GENERATORS.find((g) => g.id === u.genId);
+  return (
+    <button
+      type="button"
+      disabled={owned || !unlocked || !canAfford}
+      onClick={() => onBuy(u.id, u.cost)}
+      className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+        owned
+          ? "bg-emerald-500/10 border-emerald-400/30"
+          : unlocked && canAfford
+            ? "game-chip hover:border-white/50"
+            : "bg-white/5 border-white/10 opacity-60"
+      }`}
+    >
+      <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+        {gen?.icon ?? "🔧"}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold text-white truncate">
+          {u.name} {owned && <span className="text-emerald-300 text-xs">購入済み ✓</span>}
+        </span>
+        <span className="block text-[11px] text-white/70">
+          {owned ? u.desc : unlocked ? u.desc : `🔒 ${gen?.name ?? ""}を ${u.minOwned} 個所持で解放（現在 ${genOwned} 個）`}
+        </span>
+      </span>
+      <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && unlocked && canAfford ? "text-amber-300" : "text-white/40"}`}>
+        {owned ? "―" : formatNumber(u.cost)}
+      </span>
+    </button>
+  );
+});
+
+type SynergyUpRowProps = {
+  u: SynergyUpgrade;
+  owned: boolean;
+  sourceOwned: number;
+  shopCoins: number;
+  onBuy: (u: SynergyUpgrade) => void;
+};
+
+const SynergyUpRow = memo(function SynergyUpRow({ u, owned, sourceOwned, shopCoins, onBuy }: SynergyUpRowProps) {
+  const canAfford = u.cost <= shopCoins;
+  const unlocked = sourceOwned >= u.minOwned;
+  const target = GENERATORS.find((g) => g.id === u.genId);
+  const source = GENERATORS.find((g) => g.id === u.sourceGenId);
+  const currentMult = owned ? Math.min(1 + u.perCount * sourceOwned, u.cap) : 1;
+  return (
+    <button
+      type="button"
+      disabled={owned || !unlocked || !canAfford}
+      onClick={() => onBuy(u)}
+      className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+        owned
+          ? "bg-emerald-500/10 border-emerald-400/30"
+          : unlocked && canAfford
+            ? "game-chip hover:border-white/50"
+            : "bg-white/5 border-white/10 opacity-60"
+      }`}
+    >
+      <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+        {target?.icon ?? "🔗"}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold text-white truncate">
+          {u.name} {owned && <span className="text-emerald-300 text-xs">購入済み ✓</span>}
+        </span>
+        <span className="block text-[11px] text-white/70">
+          {owned
+            ? `${u.desc}（現在 x${currentMult.toFixed(2)}）`
+            : unlocked
+              ? u.desc
+              : `🔒 ${source?.name ?? ""}を ${u.minOwned} 個所持で解放（現在 ${sourceOwned} 個）`}
+        </span>
+      </span>
+      <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && unlocked && canAfford ? "text-amber-300" : "text-white/40"}`}>
+        {owned ? "―" : formatNumber(u.cost)}
+      </span>
+    </button>
+  );
+});
+
+type GlobalUpRowProps = {
+  u: GlobalUpgrade;
+  owned: boolean;
+  prereqOk: boolean;
+  prereqName?: string;
+  shopCoins: number;
+  onBuy: (u: GlobalUpgrade) => void;
+};
+
+const GlobalUpRow = memo(function GlobalUpRow({ u, owned, prereqOk, prereqName, shopCoins, onBuy }: GlobalUpRowProps) {
+  const canAfford = u.cost <= shopCoins;
+  return (
+    <button
+      type="button"
+      disabled={owned || !prereqOk || !canAfford}
+      onClick={() => onBuy(u)}
+      className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+        owned
+          ? "bg-emerald-500/10 border-emerald-400/30"
+          : prereqOk && canAfford
+            ? "game-chip hover:border-white/50"
+            : "bg-white/5 border-white/10 opacity-60"
+      }`}
+    >
+      <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+        {u.icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold text-white truncate">
+          {u.name} {owned && <span className="text-emerald-300 text-xs">購入済み ✓</span>}
+        </span>
+        <span className="block text-[11px] text-white/70">
+          {owned ? u.desc : !prereqOk ? `🔒 「${prereqName ?? ""}」の購入が必要です` : u.desc}
+        </span>
+      </span>
+      <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && prereqOk && canAfford ? "text-amber-300" : "text-white/40"}`}>
+        {owned ? "―" : formatNumber(u.cost)}
+      </span>
+    </button>
+  );
+});
+
+type ShopItemRowProps = {
+  item: PrestigeShopItem | AscensionShopItem;
+  lv: number;
+  cost: number;
+  maxed: boolean;
+  canBuy: boolean;
+  accent: "violet" | "amber";
+  onBuy: (item: PrestigeShopItem | AscensionShopItem) => void;
+};
+
+const ShopItemRow = memo(function ShopItemRow({ item, lv, cost, maxed, canBuy, accent, onBuy }: ShopItemRowProps) {
+  return (
+    <button
+      type="button"
+      disabled={!canBuy}
+      onClick={() => onBuy(item)}
+      className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+        canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"
+      }`}
+    >
+      <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+        {item.icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold text-white truncate">
+          {item.name} <span className="text-white/70 font-normal tabular-nums">Lv.{lv}/{item.maxLevel}</span>
+        </span>
+        <span className="block text-[11px] text-white/70">{item.desc}</span>
+      </span>
+      <span
+        className={`text-sm font-black tabular-nums shrink-0 ${
+          canBuy ? (accent === "violet" ? "text-violet-300" : "text-amber-300") : "text-white/40"
+        }`}
+      >
+        {maxed ? "MAX" : `${formatNumber(cost)} pt`}
+      </span>
+    </button>
+  );
+});
+
+type MilestoneRowProps = {
+  m: (typeof MILESTONES)[number];
+  achieved: boolean;
+  totalEarned: number;
+};
+
+const MilestoneRow = memo(function MilestoneRow({ m, achieved, totalEarned }: MilestoneRowProps) {
+  const progress = Math.min(1, totalEarned / m.target);
+  return (
+    <div className={`rounded-2xl p-3 border ${achieved ? "bg-emerald-500/10 border-emerald-400/30" : "bg-white/5 border-white/10"}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold text-white truncate">
+          {achieved ? "🏆 " : "🎯 "}
+          {m.title}
+        </span>
+        <span className={`text-xs font-bold shrink-0 ${achieved ? "text-emerald-300" : "text-white/70"}`}>
+          {achieved ? "達成済み ✓" : `あと ${formatNumber(m.target - totalEarned)}`}
+        </span>
+      </div>
+      <div className="text-[11px] text-white/70 mt-0.5">{m.desc}</div>
+      <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className={`h-full rounded-full ${achieved ? "bg-emerald-400" : "bg-gradient-to-r from-amber-400 to-orange-400"}`}
+          style={{ width: `${Math.round(progress * 100)}%` }}
+        />
+      </div>
+      <div className="text-[10px] text-white/60 tabular-nums mt-1">累計 {formatNumber(m.target)} コイン</div>
+    </div>
+  );
+});
+
+type ChallengeRowProps = {
+  c: Challenge;
+  achieved: boolean;
+  current: number;
+};
+
+const ChallengeRow = memo(function ChallengeRow({ c, achieved, current }: ChallengeRowProps) {
+  const progress = Math.min(1, current / c.target);
+  return (
+    <div className={`rounded-2xl p-3 border ${achieved ? "bg-emerald-500/10 border-emerald-400/30" : "bg-white/5 border-white/10"}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold text-white truncate">
+          {c.icon} {c.title}
+        </span>
+        <span className={`text-xs font-bold shrink-0 ${achieved ? "text-emerald-300" : "text-white/70"}`}>
+          {achieved ? "達成済み ✓" : `${formatNumber(current)} / ${formatNumber(c.target)}`}
+        </span>
+      </div>
+      <div className="text-[11px] text-white/70 mt-0.5">{c.desc}</div>
+      <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className={`h-full rounded-full ${achieved ? "bg-emerald-400" : "bg-gradient-to-r from-cyan-400 to-sky-400"}`}
+          style={{ width: `${Math.round(progress * 100)}%` }}
+        />
+      </div>
+      <div className="text-[10px] text-white/60 tabular-nums mt-1">
+        報酬:{" "}
+        {c.reward.kind === "click"
+          ? "クリック威力"
+          : c.reward.kind === "prod"
+            ? "全生産"
+            : c.reward.kind === "golden"
+              ? "金のボーナス出現率"
+              : c.reward.kind === "combo"
+                ? "コンボ上限"
+                : "オフライン上限"}{" "}
+        x{c.reward.value} 倍
+      </div>
+    </div>
+  );
+});
+
+type ResearchRowProps = {
+  item: ResearchItem;
+  owned: boolean;
+  research: Record<string, number>;
+  shopCoins: number;
+  totalEarned: number;
+  prestiges: number;
+  ascensions: number;
+  onBuy: (item: ResearchItem) => void;
+};
+
+const ResearchRow = memo(function ResearchRow({ item, owned, research, shopCoins, totalEarned, prestiges, ascensions, onBuy }: ResearchRowProps) {
+  const prereq = item.requires ? RESEARCH.find((r) => r.id === item.requires) : undefined;
+  const prereqOk = !prereq || (research[prereq.id] ?? 0) > 0;
+  const unlocked =
+    totalEarned >= item.unlockAt &&
+    (item.unlockPrestiges == null || prestiges >= item.unlockPrestiges) &&
+    (item.unlockAscensions == null || ascensions >= item.unlockAscensions);
+  const canAfford = item.cost <= shopCoins;
+  return (
+    <button
+      type="button"
+      disabled={owned || !prereqOk || !unlocked || !canAfford}
+      onClick={() => onBuy(item)}
+      className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
+        owned
+          ? "bg-emerald-500/10 border-emerald-400/30"
+          : prereqOk && unlocked && canAfford
+            ? "game-chip hover:border-white/50"
+            : "bg-white/5 border-white/10 opacity-60"
+      }`}
+    >
+      <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
+        {item.icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold text-white truncate">
+          {item.name} {owned && <span className="text-emerald-300 text-xs">研究済み ✓</span>}
+        </span>
+        <span className="block text-[11px] text-white/70">
+          {owned
+            ? item.desc
+            : !prereqOk
+              ? `🔒 「${prereq?.name ?? ""}」の研究が必要です`
+              : !unlocked
+                ? item.unlockPrestiges != null
+                  ? `🔒 転生 ${item.unlockPrestiges} 回で解放`
+                  : item.unlockAscensions != null
+                    ? `🔒 覚醒 ${item.unlockAscensions} 回で解放`
+                    : `🔒 累計 ${formatNumber(item.unlockAt)} コインで解放`
+                : item.desc}
+        </span>
+      </span>
+      <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && prereqOk && unlocked && canAfford ? "text-amber-300" : "text-white/40"}`}>
+        {owned ? "―" : formatNumber(item.cost)}
+      </span>
+    </button>
+  );
+});
+
+type CollectionSetRowProps = {
+  set: CollectionSet;
+  gens: Record<string, number>;
+};
+
+const CollectionSetRow = memo(function CollectionSetRow({ set, gens }: CollectionSetRowProps) {
+  const { done, progress } = collectionProgress(set, gens);
+  return (
+    <div className={`rounded-2xl p-3 border ${done ? "bg-emerald-500/10 border-emerald-400/30" : "bg-white/5 border-white/10"}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold text-white truncate">
+          {set.icon} {set.name}
+        </span>
+        <span className={`text-xs font-bold shrink-0 ${done ? "text-emerald-300" : "text-white/70"}`}>
+          {done ? "コンプリート ✓" : `${Math.round(progress * 100)}%`}
+        </span>
+      </div>
+      <div className="text-[11px] text-white/70 mt-0.5">{set.desc}</div>
+      <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className={`h-full rounded-full ${done ? "bg-emerald-400" : "bg-gradient-to-r from-amber-400 to-orange-400"}`}
+          style={{ width: `${Math.round(progress * 100)}%` }}
+        />
+      </div>
+      <div className="text-[10px] text-white/60 tabular-nums mt-1">
+        報酬:{" "}
+        {set.rewards.map((rw) => `${rw.kind === "click" ? "クリック威力" : "全生産"} x${rw.value} 倍`).join(" + ")}
+        {" ・ "}
+        {set.reqs.map((req) => `${GENERATORS.find((g) => g.id === req.genId)?.name ?? req.genId} ${gens[req.genId] ?? 0}/${req.count}`).join(" ・ ")}
+      </div>
+    </div>
+  );
+});
+
 export default function ClickerGame() {
   const [state, setState] = useState<Save>(emptySave);
   const [loaded, setLoaded] = useState(false);
   const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(1);
   const [tab, setTab] = useState<Tab>("play");
-  const [offline, setOffline] = useState<{ seconds: number; coins: number } | null>(null);
+  /** ショップ表示用のコイン・累計 (500ms 間引き。行の再描画を 2Hz に抑えるため) */
+  const [shopSnap, setShopSnap] = useState({ coins: 0, totalEarned: 0 });
   const [pops, setPops] = useState<{ id: number; x: number; y: number; dx: number; text: string; crit: boolean }[]>([]);
   /** コインを押すたびに増える (押し込みアニメーションの再発火用) */
   const [pressCount, setPressCount] = useState(0);
@@ -509,6 +1074,9 @@ export default function ClickerGame() {
   /** 強化タブ: 関係ない強化をすべて表示するか (初期は関係あるものだけ) */
   const [showAllGenUps, setShowAllGenUps] = useState(false);
   const [showAllSynergyUps, setShowAllSynergyUps] = useState(false);
+  /** 施設タブの絞り込み・並び替え */
+  const [genFilter, setGenFilter] = useState<"all" | "affordable">("all");
+  const [genSort, setGenSort] = useState<"default" | "efficiency" | "cheap">("default");
   /** 演出設定 (しっかり/控えめ)。ゲームのセーブとは別キーで保存する。 */
   const [effects, setEffects] = useState<"full" | "calm">("full");
   /** 全画面モード */
@@ -529,6 +1097,9 @@ export default function ClickerGame() {
   const perSecondRef = useRef(0);
   const prevPerSecRef = useRef(0);
   const prevClickPowRef = useRef(0);
+  /** 生産ループで溜めた未反映の生産 (500ms ごとに state へ反映) */
+  const pendingRef = useRef({ coins: 0, earned: 0, earnedRun: 0, playSeconds: 0, bestPerSecond: 0 });
+  const tickCountRef = useRef(0);
 
   useEffect(() => {
     stateRef.current = state;
@@ -633,29 +1204,71 @@ export default function ClickerGame() {
       s.coins += gained;
       s.totalEarned += gained;
       s.totalEarnedRun += gained;
-      setOffline({ seconds: Math.floor(capped), coins: gained });
+      // オフライン収入はトーストで知らせる (バナーはコインの位置を動かしてしまうため)。
+      // ただしオフライン分で目標が達成される場合は、そちらのトーストを優先する。
+      const hitMilestone = MILESTONES.some(
+        (mi) => s.totalEarned - gained < mi.target && s.totalEarned >= mi.target && !s.milestones.includes(mi.id),
+      );
+      if (!hitMilestone) {
+        setToast({
+          id: Date.now(),
+          text: `🌙 おかえり！ オフライン収入 +${formatNumber(gained)} コイン（${Math.floor(capped / 60)}分ぶん）`,
+        });
+      }
     }
     if (s.lastDaily !== new Date().toDateString()) setDailyAvailable(true);
     setState(s);
+    setShopSnap({ coins: s.coins, totalEarned: s.totalEarned });
     setLoaded(true);
     nextGoldenAtRef.current = Date.now() + (60 + Math.random() * 60) * 1000;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** 溜めた生産を state に反映し、ショップ表示用スナップショットも更新する (500ms ごと)。 */
+  const flushPending = useCallback(() => {
+    const p = pendingRef.current;
+    if (p.coins === 0 && p.earned === 0 && p.playSeconds === 0) return;
+    pendingRef.current = { coins: 0, earned: 0, earnedRun: 0, playSeconds: 0, bestPerSecond: 0 };
+    setState((s) => ({
+      ...s,
+      coins: s.coins + p.coins,
+      totalEarned: s.totalEarned + p.earned,
+      totalEarnedRun: s.totalEarnedRun + p.earnedRun,
+      playSeconds: s.playSeconds + p.playSeconds,
+      bestPerSecond: Math.max(s.bestPerSecond, p.bestPerSecond),
+    }));
+    const cur = stateRef.current;
+    setShopSnap({ coins: cur.coins + p.coins, totalEarned: cur.totalEarned + p.earned });
+  }, []);
+
+  /** 未反映の生産も含めて今すぐ保存する (離脱時用)。 */
+  const saveNow = useCallback(() => {
+    const s = stateRef.current;
+    const p = pendingRef.current;
+    save({
+      ...s,
+      coins: s.coins + p.coins,
+      totalEarned: s.totalEarned + p.earned,
+      totalEarnedRun: s.totalEarnedRun + p.earnedRun,
+      playSeconds: s.playSeconds + p.playSeconds,
+      bestPerSecond: Math.max(s.bestPerSecond, p.bestPerSecond),
+    });
+  }, []);
+
   // セーブ (操作のたびに書き込むと重いので 1 秒間隔 + 離脱時)
   useEffect(() => {
     if (!loaded) return;
-    const t = setInterval(() => save(stateRef.current), 1000);
-    const onHide = () => save(stateRef.current);
+    const t = setInterval(() => saveNow(), 1000);
+    const onHide = () => saveNow();
     window.addEventListener("beforeunload", onHide);
     document.addEventListener("visibilitychange", onHide);
     return () => {
       clearInterval(t);
       window.removeEventListener("beforeunload", onHide);
       document.removeEventListener("visibilitychange", onHide);
-      save(stateRef.current);
+      saveNow();
     };
-  }, [loaded]);
+  }, [loaded, saveNow]);
 
   // 生産ループ (100ms): 生産・コンボ減衰・金のボーナスの出現/消滅
   useEffect(() => {
@@ -685,22 +1298,21 @@ export default function ClickerGame() {
         setGolden(null);
         nextGoldenAtRef.current = nowMs + ((60 + Math.random() * 120) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
       }
-      setState((s) => {
-        const rate = computePerSecond(s, multsRef.current.prodMult, buildingFrenzyRef.current && buildingFrenzyRef.current.until > nowMs ? buildingFrenzyRef.current.genId : null);
-        const effRate = frenzyUntilRef.current > nowMs ? rate * FRENZY_MULT : rate;
-        const gain = effRate * dt;
-        return {
-          ...s,
-          coins: s.coins + gain,
-          totalEarned: s.totalEarned + gain,
-          totalEarnedRun: s.totalEarnedRun + gain,
-          playSeconds: s.playSeconds + dt,
-          bestPerSecond: Math.max(s.bestPerSecond, effRate),
-        };
-      });
+      // 生産は ref に溜め、500ms ごとにまとめて state へ反映する (10Hz の再描画を 2Hz に)。
+      const rate = computePerSecond(stateRef.current, multsRef.current.prodMult, buildingFrenzyRef.current && buildingFrenzyRef.current.until > nowMs ? buildingFrenzyRef.current.genId : null);
+      const effRate = frenzyUntilRef.current > nowMs ? rate * FRENZY_MULT : rate;
+      const gain = effRate * dt;
+      const pd = pendingRef.current;
+      pd.coins += gain;
+      pd.earned += gain;
+      pd.earnedRun += gain;
+      pd.playSeconds += dt;
+      if (effRate > pd.bestPerSecond) pd.bestPerSecond = effRate;
+      tickCountRef.current += 1;
+      if (tickCountRef.current % 5 === 0) flushPending();
     }, TICK_MS);
     return () => clearInterval(t);
-  }, [loaded]);
+  }, [loaded, flushPending]);
 
   // マイルストーンの自動達成 (累計獲得が目標を超えたら即座に付与)
   useEffect(() => {
@@ -735,6 +1347,10 @@ export default function ClickerGame() {
     const s = stateRef.current;
     const clicksPerMinute = clickTimesRef.current.filter((t) => Date.now() - t <= 60_000).length;
     const ownedTotal = GENERATORS.reduce((a, g) => a + (s.gens[g.id] ?? 0), 0);
+    const levels = GENERATORS.map((g) => s.genLevels[g.id] ?? 0);
+    const maxGenLevel = Math.max(0, ...levels);
+    const ownedLevels = GENERATORS.filter((g) => (s.gens[g.id] ?? 0) > 0).map((g) => s.genLevels[g.id] ?? 0);
+    const allGenLevel = ownedLevels.length > 0 ? Math.min(...ownedLevels) : 0;
     const fresh = CHALLENGES.filter((c) => {
       if (s.challenges.includes(c.id)) return false;
       switch (c.kind) {
@@ -756,13 +1372,17 @@ export default function ClickerGame() {
           return s.bestClickPower >= c.target;
         case "totalEarned":
           return s.totalEarned >= c.target;
+        case "maxGenLevel":
+          return maxGenLevel >= c.target;
+        case "allGenLevel":
+          return allGenLevel >= c.target;
         default:
           return false;
       }
     });
     awardChallenges(fresh);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.totalClicks, state.totalEarned, state.goldenClicked, state.bestCombo, state.prestiges, state.bestPerSecond, state.bestClickPower, state.gens, loaded]);
+  }, [state.totalClicks, state.totalEarned, state.goldenClicked, state.bestCombo, state.prestiges, state.bestPerSecond, state.bestClickPower, state.gens, state.genLevels, loaded]);
 
   // トーストの自動消去
   useEffect(() => {
@@ -810,10 +1430,10 @@ export default function ClickerGame() {
       clickTimesRef.current = [...clickTimesRef.current.filter((t) => nowMs - t <= 60_000), nowMs];
       const comboMultNow = 1 + Math.min(newCombo, mults.comboCap) * COMBO_PER_CLICK;
       const stormMult = nowMs < clickStormUntilRef.current ? CLICK_STORM_MULT : 1;
-      const isCrit = Math.random() < CRIT_CHANCE;
+      const isCrit = Math.random() < multsRef.current.critChance;
       let power = (baseClickPower + perSecondRef.current * multsRef.current.clickSyncRate) * comboMultNow * stormMult;
       if (isCrit) {
-        power *= CRIT_MULT;
+        power *= multsRef.current.critMult;
         // クリティカル時の金色フラッシュリング (控えめモードでは出さない)
         if (effectsRef.current !== "calm") {
           const flashId = Date.now();
@@ -886,64 +1506,65 @@ export default function ClickerGame() {
     }
   };
 
-  const buyGen = (g: Generator, amount: 1 | 10 | 100) => {
+  const buyGen = useCallback((g: Generator, amount: 1 | 10 | 100) => {
+    // 日替わりセール対象は半額 (行の表示と同じ割引)。
+    const discount = dailyDealDiscount(g.id, new Date());
     setState((s) => {
       const owned = s.gens[g.id] ?? 0;
-      const n = amount === 100 ? maxAffordable(g.baseCost, g.growth, owned, s.coins) : amount;
-      const c = cost(g.baseCost, g.growth, owned, n);
+      const n = amount === 100 ? maxAffordable(g.baseCost, g.growth, owned, s.coins / discount) : amount;
+      const c = cost(g.baseCost, g.growth, owned, n) * discount;
       if (n <= 0 || c > s.coins) return s;
       return { ...s, coins: s.coins - c, gens: { ...s.gens, [g.id]: owned + n } };
     });
     setFlashGen(g.id);
     setTimeout(() => setFlashGen((f) => (f === g.id ? null : f)), 600);
-  };
+  }, []);
 
-  /** 施設レベルアップ (Lv.1〜10・その施設の生産 +15%/Lv)。 */
-  const buyGenLevel = (g: Generator) => {
+  /** 施設レベルアップ (ティア制で上限なし。10Lv ごとにティアが上がり、1Lv あたりのボーナスも増える)。 */
+  const buyGenLevel = useCallback((g: Generator) => {
     setState((s) => {
       const lv = s.genLevels[g.id] ?? 0;
-      if (lv >= GEN_LEVEL_MAX) return s;
       const c = genLevelCost(g, lv);
       if (c > s.coins) return s;
       return { ...s, coins: s.coins - c, genLevels: { ...s.genLevels, [g.id]: lv + 1 } };
     });
     setFlashGen(g.id);
     setTimeout(() => setFlashGen((f) => (f === g.id ? null : f)), 600);
-  };
+  }, []);
 
-  const buyClickUp = (u: (typeof CLICK_UPGRADES)[number]) => {
+  const buyClickUp = useCallback((u: (typeof CLICK_UPGRADES)[number]) => {
     setState((s) => {
       const owned = s.clickUps[u.id] ?? 0;
       const c = u.baseCost * Math.pow(u.growth, owned);
       if (c > s.coins) return s;
       return { ...s, coins: s.coins - c, clickUps: { ...s.clickUps, [u.id]: owned + 1 } };
     });
-  };
+  }, []);
 
-  const buyGenUp = (id: string, c: number) => {
+  const buyGenUp = useCallback((id: string, c: number) => {
     setState((s) => {
       if ((s.genUps[id] ?? 0) > 0 || c > s.coins) return s;
       return { ...s, coins: s.coins - c, genUps: { ...s.genUps, [id]: 1 } };
     });
-  };
+  }, []);
 
-  const buySynergyUp = (u: SynergyUpgrade) => {
+  const buySynergyUp = useCallback((u: SynergyUpgrade) => {
     setState((s) => {
       if ((s.synergyUps[u.id] ?? 0) > 0 || u.cost > s.coins) return s;
       if ((s.gens[u.sourceGenId] ?? 0) < u.minOwned) return s;
       return { ...s, coins: s.coins - u.cost, synergyUps: { ...s.synergyUps, [u.id]: 1 } };
     });
-  };
+  }, []);
 
-  const buyGlobalUp = (u: GlobalUpgrade) => {
+  const buyGlobalUp = useCallback((u: GlobalUpgrade) => {
     setState((s) => {
       if ((s.globalUps[u.id] ?? 0) > 0 || u.cost > s.coins) return s;
       if (u.requires && !(s.globalUps[u.requires] ?? 0)) return s;
       return { ...s, coins: s.coins - u.cost, globalUps: { ...s.globalUps, [u.id]: 1 } };
     });
-  };
+  }, []);
 
-  const buyShop = (item: PrestigeShopItem) => {
+  const buyShop = useCallback((item: PrestigeShopItem) => {
     setState((s) => {
       const lv = s.prestigeShop[item.id] ?? 0;
       if (lv >= item.maxLevel) return s;
@@ -951,9 +1572,9 @@ export default function ClickerGame() {
       if (s.prestigePoints < c) return s;
       return { ...s, prestigePoints: s.prestigePoints - c, prestigeShop: { ...s.prestigeShop, [item.id]: lv + 1 } };
     });
-  };
+  }, []);
 
-  const buyAscensionShop = (item: AscensionShopItem) => {
+  const buyAscensionShop = useCallback((item: AscensionShopItem) => {
     setState((s) => {
       const lv = s.ascensionShop[item.id] ?? 0;
       if (lv >= item.maxLevel) return s;
@@ -961,7 +1582,45 @@ export default function ClickerGame() {
       if (s.ascensionPoints < c) return s;
       return { ...s, ascensionPoints: s.ascensionPoints - c, ascensionShop: { ...s.ascensionShop, [item.id]: lv + 1 } };
     });
-  };
+  }, []);
+
+  /** 研究を買う (永続・転生/覚醒でも消えない)。 */
+  const buyResearch = useCallback((item: ResearchItem) => {
+    setState((s) => {
+      if (s.research[item.id]) return s;
+      if (item.requires && !s.research[item.requires]) return s;
+      if (s.totalEarned < item.unlockAt) return s;
+      if (item.unlockPrestiges != null && s.prestiges < item.unlockPrestiges) return s;
+      if (item.unlockAscensions != null && s.ascensions < item.unlockAscensions) return s;
+      if (item.cost > s.coins) return s;
+      return { ...s, coins: s.coins - item.cost, research: { ...s.research, [item.id]: 1 } };
+    });
+  }, []);
+
+  /** 買える施設をまとめて買う (安い施設から順に最大数ずつ)。 */
+  const buyAllAffordable = useCallback(() => {
+    let bought = false;
+    setState((s) => {
+      let coins = s.coins;
+      const gens = { ...s.gens };
+      const today = new Date();
+      for (const g of GENERATORS) {
+        const owned = gens[g.id] ?? 0;
+        if (s.totalEarned < g.unlockAt && owned === 0) continue;
+        const discount = dailyDealDiscount(g.id, today);
+        const n = maxAffordable(g.baseCost, g.growth, owned, coins / discount);
+        if (n <= 0) continue;
+        const c = cost(g.baseCost, g.growth, owned, n) * discount;
+        if (c > coins) continue;
+        coins -= c;
+        gens[g.id] = owned + n;
+        bought = true;
+      }
+      if (coins === s.coins) return s;
+      return { ...s, coins, gens };
+    });
+    if (bought) setToast({ id: Date.now(), text: "🛒 買える施設をまとめて買ったよ" });
+  }, []);
 
   const gain = prestigeGain(state.totalEarnedRun);
   const aGain = ascensionGain(state.totalEarnedRun);
@@ -971,7 +1630,7 @@ export default function ClickerGame() {
     if (gain <= 0) return;
     if (
       !window.confirm(
-        `転生しますか？\nコイン・施設・強化がリセットされます（全体強化は永続のため引き継ぎ）。\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 25}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・ショップは引き継がれます）`,
+        `転生しますか？\nコイン・施設・強化がリセットされます（全体強化・研究は永続のため引き継ぎ）。\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 25}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・ショップ・研究は引き継がれます）`,
       )
     )
       return;
@@ -1001,6 +1660,7 @@ export default function ClickerGame() {
         ascensionPoints: s.ascensionPoints,
         ascensionShop: s.ascensionShop,
         globalUps: s.globalUps,
+        research: s.research,
         coinSkin: s.coinSkin,
         lastDaily: s.lastDaily,
         dailyStreak: s.dailyStreak,
@@ -1016,6 +1676,7 @@ export default function ClickerGame() {
         lastSeen: Date.now(),
       };
     });
+    setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
     updateScoreRecord("clicker:total", state.totalEarned);
     setCelebrate({ kind: "prestige", text: "転生！", sub: `転生ポイント +${gain}` });
     setToast({ id: Date.now(), text: `🔄 転生完了！ 転生ポイント +${gain}` });
@@ -1025,7 +1686,7 @@ export default function ClickerGame() {
     if (!canAscend) return;
     if (
       !window.confirm(
-        `覚醒しますか？\nコイン・施設・強化・転生回数・転生ポイントがリセットされます（全体強化は永続のため引き継ぎ）。\n代わりに覚醒ポイント +${aGain} を獲得し、覚醒ボーナス（生産・クリック +${(state.ascensions + 1) * 100}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップは引き継がれます）`,
+        `覚醒しますか？\nコイン・施設・強化・転生回数・転生ポイントがリセットされます（全体強化・研究は永続のため引き継ぎ）。\n代わりに覚醒ポイント +${aGain} を獲得し、覚醒ボーナス（生産・クリック +${(state.ascensions + 1) * 100}%）が永続します。\n（総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップ・研究は引き継がれます）`,
       )
     )
       return;
@@ -1055,6 +1716,7 @@ export default function ClickerGame() {
         ascensionPoints: s.ascensionPoints + aGain,
         ascensionShop: s.ascensionShop,
         globalUps: s.globalUps,
+        research: s.research,
         coinSkin: s.coinSkin,
         lastDaily: s.lastDaily,
         dailyStreak: s.dailyStreak,
@@ -1070,6 +1732,7 @@ export default function ClickerGame() {
         lastSeen: Date.now(),
       };
     });
+    setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
     updateScoreRecord("clicker:total", state.totalEarned);
     setCelebrate({ kind: "ascension", text: "覚醒！", sub: `覚醒ポイント +${aGain}` });
     setToast({ id: Date.now(), text: `✨ 覚醒完了！ 覚醒ポイント +${aGain}` });
@@ -1101,8 +1764,8 @@ export default function ClickerGame() {
     if (!window.confirm("この端末のクリッカーの進行状況をすべて消します。よろしいですか？")) return;
     const fresh = emptySave();
     setState(fresh);
+    setShopSnap({ coins: 0, totalEarned: 0 });
     save(fresh);
-    setOffline(null);
     setDailyAvailable(true);
     setCombo(0);
     comboRef.current = 0;
@@ -1117,14 +1780,58 @@ export default function ClickerGame() {
   const ownedTotal = GENERATORS.reduce((a, g) => a + (state.gens[g.id] ?? 0), 0);
   const achievedCount = state.milestones.length;
   const challengeCount = state.challenges.length;
-  const goal = useMemo(() => nextGoal(state), [state]);
+  const goals = useMemo(() => nextGoals(state), [state]);
+  /** 施設の最高レベルと、所持している全施設の最低レベル (称号・スキン・挑戦の判定用) */
+  const maxGenLevel = useMemo(() => Math.max(0, ...GENERATORS.map((g) => state.genLevels[g.id] ?? 0)), [state.genLevels]);
+  const allGenLevel = useMemo(() => {
+    const owned = GENERATORS.filter((g) => (state.gens[g.id] ?? 0) > 0);
+    return owned.length > 0 ? Math.min(...owned.map((g) => state.genLevels[g.id] ?? 0)) : 0;
+  }, [state.gens, state.genLevels]);
+  /** 1分間のクリック数 (挑戦タブの進み具合用。描画ごとに 1 回だけ計算する) */
+  const clicksPerMinute = clickTimesRef.current.filter((t) => Date.now() - t <= 60_000).length;
+  /** 研究の取得数 */
+  const researchCount = useMemo(() => RESEARCH.filter((r) => state.research[r.id]).length, [state.research]);
+  /** 本日の日替わりセール (日付から決まる・半額 3 施設) */
+  const deals = useMemo(() => dailyDeals(new Date()), []);
+  const dealMap = useMemo(() => new Map(deals.map((d) => [d.genId, d.discount])), [deals]);
+  /** 施設一覧の絞り込み・並び替え */
+  const visibleGens = useMemo(() => {
+    const list = GENERATORS.filter((g) => {
+      const owned = state.gens[g.id] ?? 0;
+      const locked = shopSnap.totalEarned < g.unlockAt && owned === 0;
+      if (locked) return genFilter === "all";
+      if (genFilter === "affordable") {
+        const discount = dealMap.get(g.id) ?? 1;
+        return cost(g.baseCost, g.growth, owned, 1) * discount <= shopSnap.coins;
+      }
+      return true;
+    });
+    if (genSort === "cheap") {
+      return [...list].sort((a, b) => {
+        const da = dealMap.get(a.id) ?? 1;
+        const db = dealMap.get(b.id) ?? 1;
+        return cost(a.baseCost, a.growth, state.gens[a.id] ?? 0, 1) * da - cost(b.baseCost, b.growth, state.gens[b.id] ?? 0, 1) * db;
+      });
+    }
+    if (genSort === "efficiency") {
+      // 1秒あたりの生産 1 に対する次の 1 個の値段が安い順 (コスパ順)
+      const effKey = (g: Generator) => {
+        const perUnit = g.rate * genMult(g.id, state) * mults.prodMult;
+        const discount = dealMap.get(g.id) ?? 1;
+        const c = cost(g.baseCost, g.growth, state.gens[g.id] ?? 0, 1) * discount;
+        return perUnit > 0 ? c / perUnit : Infinity;
+      };
+      return [...list].sort((a, b) => effKey(a) - effKey(b));
+    }
+    return list;
+  }, [genFilter, genSort, shopSnap, state, mults.prodMult, dealMap]);
   /** 強化タブの表示: 関係あるもの (持っている施設の強化 + 購入済み) だけ出す */
   const visibleGenUps = FACILITY_UPGRADES.filter((u) => (state.genUps[u.id] ?? 0) > 0 || (state.gens[u.genId] ?? 0) > 0 || showAllGenUps);
   const visibleSynergyUps = SYNERGY_UPGRADES.filter((u) => (state.synergyUps[u.id] ?? 0) > 0 || (state.gens[u.sourceGenId] ?? 0) > 0 || showAllSynergyUps);
   const buildingFrenzyGen = buildingFrenzyActive ? GENERATORS.find((g) => g.id === buildingFrenzy!.genId) : undefined;
   /** 今のコインスキン (見つからなければ金のコイン) と今の称号 */
   const skin: CoinSkin = COIN_SKINS.find((s) => s.id === state.coinSkin) ?? COIN_SKINS[2];
-  const title = currentTitle(state.totalEarned, state.prestiges, state.ascensions);
+  const title = currentTitle(state.totalEarned, state.prestiges, state.ascensions, maxGenLevel);
 
   if (!loaded) {
     return <div className="py-16 text-center text-sm text-white/60 animate-pulse">読み込み中…</div>;
@@ -1153,6 +1860,7 @@ export default function ClickerGame() {
               控えめ
             </button>
           </span>
+          {isFullscreen && <span className="text-[11px] text-white/70">Escキーで終了</span>}
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -1164,50 +1872,40 @@ export default function ClickerGame() {
           </button>
         </span>
       </div>
-      {isFullscreen && <p className="text-[11px] text-white/70 text-right -mt-1">Escキーで全画面を終了できます</p>}
-      {dailyAvailable ? (
-        <div className="game-chip rounded-2xl p-3 flex items-center gap-3 game-pop">
-          <Gift size={18} className="text-amber-300 shrink-0" />
-          <div className="text-xs min-w-0 flex-1">
-            <div className="font-bold text-white">🎁 デイリーボーナス（{state.dailyStreak > 0 ? `連続 ${state.dailyStreak} 日` : "初回"}）</div>
-            <div className="text-white/70">
-              1時間ぶんの生産 +{formatNumber(Math.max(perSecond * 3600, DAILY_BASE_MIN))} コイン以上がもらえるよ
-              {state.dailyStreak + 1 >= 7 && (state.dailyStreak + 1) % 7 === 0 ? " ・ 7日連続で転生ポイント +1！" : ""}
+      {/* デイリーボーナス — 高さを予約してコインの位置を固定する (受け取り済みの表示も同じ高さ) */}
+      <div className="flex min-h-[88px] flex-col justify-center">
+        {dailyAvailable ? (
+          <div className="game-chip rounded-2xl p-3 flex items-center gap-3 game-pop">
+            <Gift size={18} className="text-amber-300 shrink-0" />
+            <div className="text-xs min-w-0 flex-1">
+              <div className="font-bold text-white">🎁 デイリーボーナス（{state.dailyStreak > 0 ? `連続 ${state.dailyStreak} 日` : "初回"}）</div>
+              <div className="text-white/70">
+                1時間ぶんの生産 +{formatNumber(Math.max(perSecond * 3600, DAILY_BASE_MIN))} コイン以上がもらえるよ
+                {state.dailyStreak + 1 >= 7 && (state.dailyStreak + 1) % 7 === 0 ? " ・ 7日連続で転生ポイント +1！" : ""}
+              </div>
             </div>
+            <button type="button" onClick={claimDaily} className="game-btn-primary rounded-full px-4 py-1.5 text-xs font-black shrink-0 press-scale">
+              受け取る
+            </button>
           </div>
-          <button type="button" onClick={claimDaily} className="game-btn-primary rounded-full px-4 py-1.5 text-xs font-black shrink-0 press-scale">
-            受け取る
-          </button>
-        </div>
-      ) : (
-        state.dailyStreak > 0 && (
-          <div className="rounded-2xl px-3 py-2 text-[11px] text-white/50 bg-white/5 flex items-center gap-1.5">
-            <Gift size={12} />
-            デイリーボーナス受け取り済み（連続 {state.dailyStreak} 日）・明日また来てね
-          </div>
-        )
-      )}
-
-      {offline && offline.coins > 0 && (
-        <div className="game-chip rounded-2xl p-3 flex items-center gap-3 game-pop">
-          <Sparkles size={18} className="text-amber-300 shrink-0" />
-          <div className="text-xs min-w-0 flex-1">
-            <div className="font-bold text-white">オフライン収入</div>
-            <div className="text-white/70">
-              {Math.floor(offline.seconds / 3600) > 0 ? `${Math.floor(offline.seconds / 3600)}時間` : ""}
-              {Math.floor((offline.seconds % 3600) / 60)}分ぶん +{formatNumber(offline.coins)} コイン
+        ) : (
+          state.dailyStreak > 0 && (
+            <div className="rounded-2xl p-3 bg-white/5 border border-white/10 flex items-center gap-3">
+              <Gift size={18} className="text-white/40 shrink-0" />
+              <div className="text-xs min-w-0 flex-1">
+                <div className="font-bold text-white/80">デイリーボーナス受け取り済み（連続 {state.dailyStreak} 日）</div>
+                <div className="text-white/50">明日また来てね</div>
+              </div>
             </div>
-          </div>
-          <button type="button" onClick={() => setOffline(null)} className="text-white/60 text-xs shrink-0">
-            閉じる
-          </button>
-        </div>
-      )}
+          )
+        )}
+      </div>
 
+      {/* トーストは画面上部の固定表示 (出たり消えたりしても下のコインが動かない) */}
       {toast && (
         <div
           key={toast.id}
-          className="rounded-2xl p-3 text-sm font-black text-amber-100 border border-amber-300/60 bg-gradient-to-r from-amber-500/30 via-yellow-500/25 to-amber-500/30 shadow-[0_0_25px_rgba(251,191,36,0.35)]"
+          className="fixed left-0 right-0 top-4 z-50 mx-auto w-[min(92vw,480px)] rounded-2xl p-3 text-sm font-black text-amber-100 border border-amber-300/60 bg-gradient-to-r from-amber-500/30 via-yellow-500/25 to-amber-500/30 shadow-[0_0_25px_rgba(251,191,36,0.35)]"
           style={{ animation: "toastPop 0.35s ease-out" }}
         >
           {toast.text}
@@ -1270,28 +1968,16 @@ export default function ClickerGame() {
             <div key={perSecBumpKey} className="text-lg font-black text-white tabular-nums" style={{ animation: perSecBumpKey ? "numBump 0.45s ease-out" : undefined }}>+{formatNumber(effPerSecond)}</div>
           </div>
         </div>
-        {(state.prestiges > 0 || state.ascensions > 0 || mults.clickSyncRate > 0) && (
-          <div className="text-xs text-white/60 tabular-nums">
-            {state.prestiges > 0 && <span className="text-violet-300">転生ボーナス +{state.prestiges * 25}%</span>}
-            {state.ascensions > 0 && <span className="text-amber-300"> ・ 覚醒ボーナス +{state.ascensions * 100}%</span>}
-            {mults.clickSyncRate > 0 && <span className="text-cyan-300"> ・ 生産連動 +{formatNumber(perSecond * mults.clickSyncRate)}</span>}
-          </div>
-        )}
-        {frenzyActive && (
-          <div className="text-xs font-black text-orange-200 bg-orange-500/25 border border-orange-300/40 rounded-lg px-2 py-1">
-            🔥 フィーバー中！ 生産 x{FRENZY_MULT} 残り {Math.ceil((frenzyUntil - now) / 1000)} 秒
-          </div>
-        )}
-        {clickStormActive && (
-          <div className="text-xs font-black text-cyan-200 bg-sky-500/25 border border-sky-300/40 rounded-lg px-2 py-1">
-            ⚡ クリックスストーム中！ クリック x{CLICK_STORM_MULT} 残り {Math.ceil((clickStormUntil - now) / 1000)} 秒
-          </div>
-        )}
-        {buildingFrenzyActive && buildingFrenzyGen && (
-          <div className="text-xs font-black text-purple-200 bg-purple-500/25 border border-purple-300/40 rounded-lg px-2 py-1">
-            🏭 {buildingFrenzyGen.name}フィーバー中！ 生産 x{BUILDING_FRENZY_MULT} 残り {Math.ceil((buildingFrenzy!.until - now) / 1000)} 秒
-          </div>
-        )}
+        {/* 転生・覚醒ボーナス行 — 高さを予約してコインの位置を固定する (フィーバー表示は上のバナーに集約) */}
+        <div className="min-h-[16px] text-xs text-white/60 tabular-nums">
+          {(state.prestiges > 0 || state.ascensions > 0 || mults.clickSyncRate > 0) && (
+            <>
+              {state.prestiges > 0 && <span className="text-violet-300">転生ボーナス +{state.prestiges * 25}%</span>}
+              {state.ascensions > 0 && <span className="text-amber-300"> ・ 覚醒ボーナス +{state.ascensions * 100}%</span>}
+              {mults.clickSyncRate > 0 && <span className="text-cyan-300"> ・ 生産連動 +{formatNumber(perSecond * mults.clickSyncRate)}</span>}
+            </>
+          )}
+        </div>
       </div>
 
       {/* クリック対象 + 金のボーナス */}
@@ -1508,19 +2194,23 @@ export default function ClickerGame() {
         ))}
       </div>
 
-      {/* 次の目標 */}
-      {goal && (
-        <div className="rounded-2xl px-3 py-2.5 bg-amber-400/10 border border-amber-400/25">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-amber-200 truncate">🎯 次の目標：{goal.label}</span>
-            <span className="text-white/60 tabular-nums shrink-0">あと {formatNumber(goal.remaining)}</span>
-          </div>
-          <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-400"
-              style={{ width: `${Math.round(Math.max(0, Math.min(1, 1 - goal.remaining / goal.total)) * 100)}%` }}
-            />
-          </div>
+      {/* 次の目標 (最大 3 つ・タップで該当タブに移動) */}
+      {goals.length > 0 && (
+        <div className="rounded-2xl px-3 py-2.5 bg-amber-400/10 border border-amber-400/25 space-y-2">
+          {goals.map((g) => (
+            <button key={g.label} type="button" onClick={() => setTab(g.tab)} className="block w-full text-left">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-amber-200 truncate">🎯 次の目標：{g.label}</span>
+                <span className="text-white/60 tabular-nums shrink-0">あと {formatNumber(g.remaining)}</span>
+              </div>
+              <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-400"
+                  style={{ width: `${Math.round(Math.max(0, Math.min(1, 1 - g.remaining / g.total)) * 100)}%` }}
+                />
+              </div>
+            </button>
+          ))}
         </div>
       )}
 
@@ -1543,6 +2233,7 @@ export default function ClickerGame() {
             {t.id === "milestone" && <span className="tabular-nums opacity-70">{achievedCount}/{MILESTONES.length}</span>}
             {t.id === "challenge" && <span className="tabular-nums opacity-70">{challengeCount}/{CHALLENGES.length}</span>}
             {t.id === "prestige" && state.prestigePoints > 0 && <span className="tabular-nums opacity-70">{state.prestigePoints}pt</span>}
+            {t.id === "research" && <span className="tabular-nums opacity-70">{researchCount}/{RESEARCH.length}</span>}
           </button>
         ))}
       </div>
@@ -1552,8 +2243,13 @@ export default function ClickerGame() {
           <p className="text-xs text-white/60 leading-relaxed">
             施設を買うと、クリックしなくても毎秒コインが増えるよ。買える施設は明るく表示されるよ。
           </p>
+          {deals.length > 0 && (
+            <p className="text-xs text-amber-200/90 leading-relaxed">
+              🛒 本日のセール：{deals.map((d) => GENERATORS.find((g) => g.id === d.genId)?.name).filter(Boolean).join("・")} が半額！
+            </p>
+          )}
           {/* 一括購入 */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-xs text-white/60">まとめて買う数</span>
             {([1, 10, 100] as const).map((n) => (
               <button
@@ -1565,6 +2261,48 @@ export default function ClickerGame() {
                 {n === 100 ? "最大" : `×${n}`}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={buyAllAffordable}
+              className="ml-auto px-3 py-1 rounded-full text-xs font-black bg-amber-400 text-amber-950"
+            >
+              🛒 買える施設を全部買う
+            </button>
+          </div>
+          {/* 絞り込み・並び替え */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs text-white/60">表示</span>
+            <button
+              type="button"
+              onClick={() => setGenFilter("all")}
+              className={`px-3 py-1 rounded-full text-xs font-bold ${genFilter === "all" ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              onClick={() => setGenFilter("affordable")}
+              className={`px-3 py-1 rounded-full text-xs font-bold ${genFilter === "affordable" ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+            >
+              買えるものだけ
+            </button>
+            <span className="text-xs text-white/60 ml-1">並び替え</span>
+            {(
+              [
+                ["default", "おすすめ順"],
+                ["efficiency", "効率順"],
+                ["cheap", "安い順"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setGenSort(id)}
+                className={`px-3 py-1 rounded-full text-xs font-bold ${genSort === id ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
           {/* 施設 */}
@@ -1572,12 +2310,9 @@ export default function ClickerGame() {
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
               <TrendingUp size={15} /> 施設（買うと毎秒自動で稼げる）
             </h3>
-            {GENERATORS.map((g) => {
+            {visibleGens.map((g) => {
               const owned = state.gens[g.id] ?? 0;
-              const n = buyAmount === 100 ? maxAffordable(g.baseCost, g.growth, owned, state.coins) : buyAmount;
-              const c = cost(g.baseCost, g.growth, owned, n);
-              const canBuy = n > 0 && c <= state.coins;
-              const locked = state.totalEarned < g.unlockAt && owned === 0;
+              const locked = shopSnap.totalEarned < g.unlockAt && owned === 0;
               if (locked) {
                 return (
                   <div key={g.id} className="game-chip rounded-2xl p-3 opacity-50 text-xs text-white/60">
@@ -1585,122 +2320,38 @@ export default function ClickerGame() {
                   </div>
                 );
               }
-              const affordProgress = Number.isFinite(c) && c > 0 ? Math.min(1, state.coins / c) : 0;
-              const perUnit = g.rate * genMult(g.id, state) * mults.prodMult * (buildingFrenzyActive && buildingFrenzy!.genId === g.id ? BUILDING_FRENZY_MULT : 1);
-              const level = state.genLevels[g.id] ?? 0;
-              const levelCost = genLevelCost(g, level);
-              const maxedLevel = level >= GEN_LEVEL_MAX;
-              const canLevelUp = owned > 0 && !maxedLevel && levelCost <= state.coins;
               return (
-                <div
+                <FacilityRow
                   key={g.id}
-                  className={`rounded-2xl border transition-colors ${
-                    flashGen === g.id ? "ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.45)]" : ""
-                  } ${canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"}`}
-                >
-                  <button
-                    type="button"
-                    disabled={!canBuy}
-                    onClick={() => buyGen(g, buyAmount)}
-                    className="w-full text-left p-3 pb-2"
-                  >
-                  <span className="flex items-center gap-3">
-                    <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
-                      {g.icon}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-bold text-white truncate">
-                        {g.name}{" "}
-                        <span key={owned} className="inline-block text-white/70 font-normal tabular-nums" style={flashGen === g.id ? { animation: "buyPop 0.4s ease-out" } : undefined}>
-                          ×{owned}
-                        </span>
-                      </span>
-                      <span className="block text-[11px] text-white/70 truncate">{g.desc}</span>
-                      <span className="block text-[11px] text-white/70 tabular-nums mt-0.5">
-                        1個あたり 毎秒 +{formatNumber(perUnit)}
-                        {owned > 0 && ` ・ 合計 毎秒 +${formatNumber(perUnit * owned)}`}
-                      </span>
-                    </span>
-                    <span className="text-right shrink-0">
-                      <span className={`block text-sm font-black tabular-nums ${canBuy ? "text-amber-300" : "text-white/40"}`}>
-                        {n > 0 ? formatNumber(c) : "―"}
-                      </span>
-                      <span className="block text-[10px] text-white/45">{buyAmount === 100 ? `×${n}` : `×${buyAmount}`}</span>
-                      {flashGen === g.id && (
-                        <span className="block text-[10px] font-black text-amber-300" style={{ animation: "buyPop 0.4s ease-out" }}>
-                          購入！🎉
-                        </span>
-                      )}
-                      {!canBuy && n > 0 && affordProgress >= 0.8 && (
-                        <span className="block text-[10px] font-bold text-amber-300 animate-pulse">もう少し！ あと {formatNumber(c - state.coins)}</span>
-                      )}
-                      {!canBuy && n > 0 && affordProgress < 0.8 && <span className="block text-[10px] text-white/45">あと {formatNumber(c - state.coins)}</span>}
-                    </span>
-                  </span>
-                  <span className="block mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
-                    <span
-                      className={`block h-full rounded-full ${canBuy ? "bg-amber-400" : "bg-white/30"}`}
-                      style={{ width: `${Math.round(affordProgress * 100)}%` }}
-                    />
-                  </span>
-                  </button>
-                  {/* 施設レベル (Lv.1〜10・その施設の生産 +15%/Lv) */}
-                  <div className="flex items-center justify-between gap-2 px-3 pb-3">
-                    <span className="text-[11px] font-bold text-white/70 tabular-nums">
-                      施設レベル Lv.{level}/{GEN_LEVEL_MAX}
-                      <span className="font-normal text-white/60">（生産 +{level * 15}%）</span>
-                    </span>
-                    {owned === 0 ? (
-                      <span className="text-[11px] text-white/60">施設を買うとレベルアップできるよ</span>
-                    ) : maxedLevel ? (
-                      <span className="text-[11px] font-black text-amber-300">Lv.MAX</span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!canLevelUp}
-                        onClick={() => buyGenLevel(g)}
-                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-black tabular-nums ${
-                          canLevelUp ? "bg-amber-400 text-amber-950" : "bg-white/10 text-white/50"
-                        }`}
-                      >
-                        ⬆ レベルアップ {formatNumber(levelCost)}
-                      </button>
-                    )}
-                  </div>
-                </div>
+                  g={g}
+                  owned={owned}
+                  shopSnap={shopSnap}
+                  buyAmount={buyAmount}
+                  genUps={state.genUps}
+                  synergyUps={state.synergyUps}
+                  gens={state.gens}
+                  genLevels={state.genLevels}
+                  prodMult={mults.prodMult}
+                  effPerSecond={effPerSecond}
+                  discount={dealMap.get(g.id) ?? 1}
+                  buildingFrenzyGenId={buildingFrenzyActive ? buildingFrenzy!.genId : null}
+                  flash={flashGen === g.id}
+                  onBuy={buyGen}
+                  onLevelUp={buyGenLevel}
+                />
               );
             })}
+            {visibleGens.length === 0 && (
+              <div className="text-xs text-white/60">今買える施設はないよ。コインをクリックして貯めよう！</div>
+            )}
           </div>
 
           {/* クリック強化 */}
           <div className="space-y-2">
             <h3 className="text-sm font-bold text-white/90">クリック強化（1回のクリックを強くする）</h3>
-            {CLICK_UPGRADES.map((u) => {
-              const owned = state.clickUps[u.id] ?? 0;
-              const c = u.baseCost * Math.pow(u.growth, owned);
-              const canBuy = c <= state.coins;
-              return (
-                <button
-                  key={u.id}
-                  type="button"
-                  disabled={!canBuy}
-                  onClick={() => buyClickUp(u)}
-                  className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
-                    canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"
-                  }`}
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-bold text-white truncate">
-                      {u.name} <span className="text-white/70 font-normal tabular-nums">Lv.{owned}</span>
-                    </span>
-                    <span className="block text-[11px] text-white/70">{u.desc}</span>
-                  </span>
-                  <span className={`text-sm font-black tabular-nums shrink-0 ${canBuy ? "text-amber-300" : "text-white/40"}`}>
-                    {formatNumber(c)}
-                  </span>
-                </button>
-              );
-            })}
+            {CLICK_UPGRADES.map((u) => (
+              <ClickUpgradeRow key={u.id} u={u} owned={state.clickUps[u.id] ?? 0} shopCoins={shopSnap.coins} onBuy={buyClickUp} />
+            ))}
           </div>
         </>
       )}
@@ -1713,45 +2364,16 @@ export default function ClickerGame() {
               <Wrench size={15} /> 施設強化（その施設の生産量が 2 倍）
             </h3>
             <p className="text-xs text-white/70">持っている施設を2倍強くするよ。施設を10個・30個持つと買えるようになるよ。</p>
-            {visibleGenUps.map(
-              (u) => {
-                const owned = (state.genUps[u.id] ?? 0) > 0;
-                const genOwned = state.gens[u.genId] ?? 0;
-                const canAfford = u.cost <= state.coins;
-                const unlocked = genOwned >= u.minOwned;
-                const gen = GENERATORS.find((g) => g.id === u.genId);
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    disabled={owned || !unlocked || !canAfford}
-                    onClick={() => buyGenUp(u.id, u.cost)}
-                    className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
-                      owned
-                        ? "bg-emerald-500/10 border-emerald-400/30"
-                        : unlocked && canAfford
-                          ? "game-chip hover:border-white/50"
-                          : "bg-white/5 border-white/10 opacity-60"
-                    }`}
-                  >
-                    <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
-                      {gen?.icon ?? "🔧"}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-bold text-white truncate">
-                        {u.name} {owned && <span className="text-emerald-300 text-xs">購入済み ✓</span>}
-                      </span>
-                      <span className="block text-[11px] text-white/70">
-                        {owned ? u.desc : unlocked ? u.desc : `🔒 ${gen?.name ?? ""}を ${u.minOwned} 個所持で解放（現在 ${genOwned} 個）`}
-                      </span>
-                    </span>
-                    <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && unlocked && canAfford ? "text-amber-300" : "text-white/40"}`}>
-                      {owned ? "―" : formatNumber(u.cost)}
-                    </span>
-                  </button>
-                );
-              },
-            )}
+            {visibleGenUps.map((u) => (
+              <GenUpRow
+                key={u.id}
+                u={u}
+                owned={(state.genUps[u.id] ?? 0) > 0}
+                genOwned={state.gens[u.genId] ?? 0}
+                shopCoins={shopSnap.coins}
+                onBuy={buyGenUp}
+              />
+            ))}
             {FACILITY_UPGRADES.length > visibleGenUps.length && (
               <button
                 type="button"
@@ -1769,51 +2391,16 @@ export default function ClickerGame() {
               <Sparkles size={15} /> 相乗強化（ある施設の数が別の施設を強くする）
             </h3>
             <p className="text-xs text-white/70">ある施設の数が増えると、別の施設が強くなるよ。関係する施設を持っているときだけ表示されるよ。</p>
-            {visibleSynergyUps.map(
-              (u) => {
-                const owned = (state.synergyUps[u.id] ?? 0) > 0;
-                const sourceOwned = state.gens[u.sourceGenId] ?? 0;
-                const canAfford = u.cost <= state.coins;
-                const unlocked = sourceOwned >= u.minOwned;
-                const target = GENERATORS.find((g) => g.id === u.genId);
-                const source = GENERATORS.find((g) => g.id === u.sourceGenId);
-                const currentMult = owned ? Math.min(1 + u.perCount * sourceOwned, u.cap) : 1;
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    disabled={owned || !unlocked || !canAfford}
-                    onClick={() => buySynergyUp(u)}
-                    className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
-                      owned
-                        ? "bg-emerald-500/10 border-emerald-400/30"
-                        : unlocked && canAfford
-                          ? "game-chip hover:border-white/50"
-                          : "bg-white/5 border-white/10 opacity-60"
-                    }`}
-                  >
-                    <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
-                      {target?.icon ?? "🔗"}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-bold text-white truncate">
-                        {u.name} {owned && <span className="text-emerald-300 text-xs">購入済み ✓</span>}
-                      </span>
-                      <span className="block text-[11px] text-white/70">
-                        {owned
-                          ? `${u.desc}（現在 x${currentMult.toFixed(2)}）`
-                          : unlocked
-                            ? u.desc
-                            : `🔒 ${source?.name ?? ""}を ${u.minOwned} 個所持で解放（現在 ${sourceOwned} 個）`}
-                      </span>
-                    </span>
-                    <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && unlocked && canAfford ? "text-amber-300" : "text-white/40"}`}>
-                      {owned ? "―" : formatNumber(u.cost)}
-                    </span>
-                  </button>
-                );
-              },
-            )}
+            {visibleSynergyUps.map((u) => (
+              <SynergyUpRow
+                key={u.id}
+                u={u}
+                owned={(state.synergyUps[u.id] ?? 0) > 0}
+                sourceOwned={state.gens[u.sourceGenId] ?? 0}
+                shopCoins={shopSnap.coins}
+                onBuy={buySynergyUp}
+              />
+            ))}
             {SYNERGY_UPGRADES.length > visibleSynergyUps.length && (
               <button
                 type="button"
@@ -1835,39 +2422,48 @@ export default function ClickerGame() {
               const owned = (state.globalUps[u.id] ?? 0) > 0;
               const prereq = u.requires ? GLOBAL_UPGRADES.find((x) => x.id === u.requires) : undefined;
               const prereqOk = !prereq || (state.globalUps[prereq.id] ?? 0) > 0;
-              const canAfford = u.cost <= state.coins;
               return (
-                <button
+                <GlobalUpRow
                   key={u.id}
-                  type="button"
-                  disabled={owned || !prereqOk || !canAfford}
-                  onClick={() => buyGlobalUp(u)}
-                  className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
-                    owned
-                      ? "bg-emerald-500/10 border-emerald-400/30"
-                      : prereqOk && canAfford
-                        ? "game-chip hover:border-white/50"
-                        : "bg-white/5 border-white/10 opacity-60"
-                  }`}
-                >
-                  <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
-                    {u.icon}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-bold text-white truncate">
-                      {u.name} {owned && <span className="text-emerald-300 text-xs">購入済み ✓</span>}
-                    </span>
-                    <span className="block text-[11px] text-white/70">
-                      {owned ? u.desc : !prereqOk ? `🔒 「${prereq?.name ?? ""}」の購入が必要です` : u.desc}
-                    </span>
-                  </span>
-                  <span className={`text-sm font-black tabular-nums shrink-0 ${!owned && prereqOk && canAfford ? "text-amber-300" : "text-white/40"}`}>
-                    {owned ? "―" : formatNumber(u.cost)}
-                  </span>
-                </button>
+                  u={u}
+                  owned={owned}
+                  prereqOk={prereqOk}
+                  prereqName={prereq?.name}
+                  shopCoins={shopSnap.coins}
+                  onBuy={buyGlobalUp}
+                />
               );
             })}
           </div>
+        </>
+      )}
+
+      {tab === "research" && (
+        <>
+          <p className="text-xs text-white/60 leading-relaxed">
+            研究はコインで買う永続強化。転生・覚醒をしても消えないよ。系統ごとに前の研究が前提になるよ。
+          </p>
+          {RESEARCH_GROUPS.map((group) => (
+            <div key={group.id} className="space-y-2">
+              <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
+                <FlaskConical size={15} /> {group.name}
+              </h3>
+              <p className="text-xs text-white/70">{group.desc}</p>
+              {RESEARCH.filter((r) => r.group === group.id).map((item) => (
+                <ResearchRow
+                  key={item.id}
+                  item={item}
+                  owned={(state.research[item.id] ?? 0) > 0}
+                  research={state.research}
+                  shopCoins={shopSnap.coins}
+                  totalEarned={shopSnap.totalEarned}
+                  prestiges={state.prestiges}
+                  ascensions={state.ascensions}
+                  onBuy={buyResearch}
+                />
+              ))}
+            </div>
+          ))}
         </>
       )}
 
@@ -1905,7 +2501,7 @@ export default function ClickerGame() {
               {gain > 0 ? `🔄 転生する（+${gain} pt）` : `転生するにはあと ${formatNumber(PRESTIGE_MIN_TOTAL - state.totalEarnedRun)} コイン`}
             </button>
             <p className="text-[11px] text-white/45 leading-relaxed">
-              転生するとコイン・施設・強化がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +25% されます。全体強化・総クリック・累計獲得・目標・挑戦・ショップは引き継がれます。
+              転生するとコイン・施設・強化がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +25% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・ショップは引き継がれます。
             </p>
           </div>
 
@@ -1917,30 +2513,17 @@ export default function ClickerGame() {
               const lv = state.prestigeShop[item.id] ?? 0;
               const maxed = lv >= item.maxLevel;
               const c = prestigeShopCost(item, lv);
-              const canBuy = !maxed && state.prestigePoints >= c;
               return (
-                <button
+                <ShopItemRow
                   key={item.id}
-                  type="button"
-                  disabled={!canBuy}
-                  onClick={() => buyShop(item)}
-                  className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
-                    canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"
-                  }`}
-                >
-                  <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
-                    {item.icon}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-bold text-white truncate">
-                      {item.name} <span className="text-white/70 font-normal tabular-nums">Lv.{lv}/{item.maxLevel}</span>
-                    </span>
-                    <span className="block text-[11px] text-white/70">{item.desc}</span>
-                  </span>
-                  <span className={`text-sm font-black tabular-nums shrink-0 ${canBuy ? "text-violet-300" : "text-white/40"}`}>
-                    {maxed ? "MAX" : `${formatNumber(c)} pt`}
-                  </span>
-                </button>
+                  item={item}
+                  lv={lv}
+                  cost={c}
+                  maxed={maxed}
+                  canBuy={!maxed && state.prestigePoints >= c}
+                  accent="violet"
+                  onBuy={buyShop}
+                />
               );
             })}
           </div>
@@ -1988,7 +2571,7 @@ export default function ClickerGame() {
                   : `覚醒するにはあと ${formatNumber(ASCENSION_MIN_TOTAL - state.totalEarnedRun)} コイン`}
             </button>
             <p className="text-[11px] text-white/45 leading-relaxed">
-              覚醒するとコイン・施設・強化・転生回数・転生ポイントがリセットされます。代わりに覚醒ポイントを獲得し、覚醒するたびに生産とクリックが永続で +100% されます。全体強化・総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップは引き継がれます。
+              覚醒するとコイン・施設・強化・転生回数・転生ポイントがリセットされます。代わりに覚醒ポイントを獲得し、覚醒するたびに生産とクリックが永続で +100% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・転生ショップ・覚醒ショップは引き継がれます。
             </p>
           </div>
 
@@ -2000,30 +2583,17 @@ export default function ClickerGame() {
               const lv = state.ascensionShop[item.id] ?? 0;
               const maxed = lv >= item.maxLevel;
               const c = ascensionShopCost(item, lv);
-              const canBuy = !maxed && state.ascensionPoints >= c;
               return (
-                <button
+                <ShopItemRow
                   key={item.id}
-                  type="button"
-                  disabled={!canBuy}
-                  onClick={() => buyAscensionShop(item)}
-                  className={`w-full text-left rounded-2xl p-3 flex items-center gap-3 border transition-colors ${
-                    canBuy ? "game-chip hover:border-white/50" : "bg-white/5 border-white/10 opacity-60"
-                  }`}
-                >
-                  <span className="text-2xl w-9 text-center shrink-0" aria-hidden>
-                    {item.icon}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-bold text-white truncate">
-                      {item.name} <span className="text-white/70 font-normal tabular-nums">Lv.{lv}/{item.maxLevel}</span>
-                    </span>
-                    <span className="block text-[11px] text-white/70">{item.desc}</span>
-                  </span>
-                  <span className={`text-sm font-black tabular-nums shrink-0 ${canBuy ? "text-amber-300" : "text-white/40"}`}>
-                    {maxed ? "MAX" : `${formatNumber(c)} pt`}
-                  </span>
-                </button>
+                  item={item}
+                  lv={lv}
+                  cost={c}
+                  maxed={maxed}
+                  canBuy={!maxed && state.ascensionPoints >= c}
+                  accent="amber"
+                  onBuy={buyAscensionShop}
+                />
               );
             })}
           </div>
@@ -2036,38 +2606,16 @@ export default function ClickerGame() {
             <Trophy size={15} /> 目標（累計獲得で自動達成・永続ボーナス）
           </h3>
           <p className="text-xs text-white/70">コインを貯めると自動でもらえるごほうび。達成するとずっと残るボーナスがつくよ。</p>
-          {MILESTONES.map((m) => {
-            const achieved = state.milestones.includes(m.id);
-            const progress = Math.min(1, state.totalEarned / m.target);
-            return (
-              <div
-                key={m.id}
-                className={`rounded-2xl p-3 border ${
-                  achieved ? "bg-emerald-500/10 border-emerald-400/30" : "bg-white/5 border-white/10"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-white truncate">
-                    {achieved ? "🏆 " : "🎯 "}
-                    {m.title}
-                  </span>
-                  <span className={`text-xs font-bold shrink-0 ${achieved ? "text-emerald-300" : "text-white/70"}`}>
-                    {achieved ? "達成済み ✓" : `あと ${formatNumber(m.target - state.totalEarned)}`}
-                  </span>
-                </div>
-                <div className="text-[11px] text-white/70 mt-0.5">{m.desc}</div>
-                <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${achieved ? "bg-emerald-400" : "bg-gradient-to-r from-amber-400 to-orange-400"}`}
-                    style={{ width: `${Math.round(progress * 100)}%` }}
-                  />
-                </div>
-                <div className="text-[10px] text-white/60 tabular-nums mt-1">
-                  累計 {formatNumber(m.target)} コイン
-                </div>
-              </div>
-            );
-          })}
+          <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5 pt-1">
+            <Sparkles size={15} /> コレクション（施設図鑑）
+          </h3>
+          <p className="text-xs text-white/70">施設を指定数そろえると自動で永続ボーナスがつくよ。弱い施設も終盤で買う意味があるよ。</p>
+          {COLLECTION_SETS.map((set) => (
+            <CollectionSetRow key={set.id} set={set} gens={state.gens} />
+          ))}
+          {MILESTONES.map((m) => (
+            <MilestoneRow key={m.id} m={m} achieved={state.milestones.includes(m.id)} totalEarned={shopSnap.totalEarned} />
+          ))}
         </div>
       )}
 
@@ -2079,7 +2627,6 @@ export default function ClickerGame() {
           <p className="text-xs text-white/70">条件をクリアするとずっと残るボーナスがもらえるよ。進み具合はここで見られるよ。</p>
           {CHALLENGES.map((c) => {
             const achieved = state.challenges.includes(c.id);
-            const clicksPerMinute = clickTimesRef.current.filter((t) => Date.now() - t <= 60_000).length;
             const current =
               c.kind === "clicksInMinute"
                 ? clicksPerMinute
@@ -2097,33 +2644,12 @@ export default function ClickerGame() {
                             ? state.bestPerSecond
                             : c.kind === "clickPower"
                               ? state.bestClickPower
-                              : state.totalEarned;
-            const progress = Math.min(1, current / c.target);
-            return (
-              <div
-                key={c.id}
-                className={`rounded-2xl p-3 border ${
-                  achieved ? "bg-emerald-500/10 border-emerald-400/30" : "bg-white/5 border-white/10"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-white truncate">
-                    {c.icon} {c.title}
-                  </span>
-                  <span className={`text-xs font-bold shrink-0 ${achieved ? "text-emerald-300" : "text-white/70"}`}>
-                    {achieved ? "達成済み ✓" : `${formatNumber(current)} / ${formatNumber(c.target)}`}
-                  </span>
-                </div>
-                <div className="text-[11px] text-white/70 mt-0.5">{c.desc}</div>
-                <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${achieved ? "bg-emerald-400" : "bg-gradient-to-r from-cyan-400 to-sky-400"}`}
-                    style={{ width: `${Math.round(progress * 100)}%` }}
-                  />
-                </div>
-                <div className="text-[10px] text-white/60 tabular-nums mt-1">報酬: {c.reward.kind === "click" ? "クリック威力" : c.reward.kind === "prod" ? "全生産" : c.reward.kind === "golden" ? "金のボーナス出現率" : c.reward.kind === "combo" ? "コンボ上限" : "オフライン上限"} x{c.reward.value} 倍</div>
-              </div>
-            );
+                              : c.kind === "maxGenLevel"
+                                ? maxGenLevel
+                                : c.kind === "allGenLevel"
+                                  ? allGenLevel
+                                  : state.totalEarned;
+            return <ChallengeRow key={c.id} c={c} achieved={achieved} current={current} />;
           })}
         </div>
       )}
@@ -2143,7 +2669,10 @@ export default function ClickerGame() {
             <div className="grid grid-cols-3 gap-2 mt-2">
               {COIN_SKINS.map((s) => {
                 // 今使っているスキンは、解放条件を満たしていなくても選んだまま使える
-                const unlocked = state.totalEarned >= s.unlockAt || state.coinSkin === s.id;
+                const unlocked =
+                  (s.unlockAt != null && state.totalEarned >= s.unlockAt) ||
+                  (s.unlockLevel != null && maxGenLevel >= s.unlockLevel) ||
+                  state.coinSkin === s.id;
                 const selected = state.coinSkin === s.id;
                 return (
                   <button
@@ -2164,7 +2693,13 @@ export default function ClickerGame() {
                     </span>
                     <span className="block text-xs font-black text-white mt-1">{s.name}</span>
                     <span className="block text-[11px] text-white/70 tabular-nums">
-                      {unlocked ? (selected ? "使用中" : "使える") : `累計 ${formatNumber(s.unlockAt)} で解放`}
+                      {unlocked
+                        ? selected
+                          ? "使用中"
+                          : "使える"
+                        : s.unlockLevel != null
+                          ? `施設Lv.${s.unlockLevel}で解放`
+                          : `累計 ${formatNumber(s.unlockAt ?? 0)} で解放`}
                     </span>
                   </button>
                 );
@@ -2180,7 +2715,7 @@ export default function ClickerGame() {
             <p className="text-xs text-white/70 mt-0.5">稼いだコインや転生・覚醒の回数で決まります。今の称号：{title.name}</p>
             <div className="mt-2 space-y-1">
               {TITLES.map((t) => {
-                const got = titleUnlocked(t, state.totalEarned, state.prestiges, state.ascensions);
+                const got = titleUnlocked(t, state.totalEarned, state.prestiges, state.ascensions, maxGenLevel);
                 const current = title.id === t.id;
                 return (
                   <div
@@ -2211,6 +2746,8 @@ export default function ClickerGame() {
               { label: "最高コンボ", value: `x${state.bestCombo}` },
               { label: "今の毎秒生産", value: `${formatNumber(effPerSecond)} / 秒` },
               { label: "今のクリック威力", value: `+${formatNumber(clickPower)}` },
+              { label: "クリティカル率", value: `${Math.round(mults.critChance * 100)}%（${mults.critMult}倍）` },
+              { label: "研究", value: `${researchCount} / ${RESEARCH.length}` },
               { label: "オフライン収入上限", value: `${mults.offlineCapHours} 時間` },
               { label: "転生回数", value: `${state.prestiges} 回` },
               { label: "転生ポイント", value: `${formatNumber(state.prestigePoints)} pt` },

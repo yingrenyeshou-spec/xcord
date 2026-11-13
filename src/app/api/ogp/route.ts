@@ -11,28 +11,88 @@ const MAX_BYTES = 1024 * 1024;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const cache = new Map<string, { at: number; data: Record<string, string | null> }>();
 
+// IPv4 のプライベート / 特殊レンジ判定 (a.b.c.d の各オクテット)。
+function isPrivateIpv4(a: number, b: number, c: number): boolean {
+  return (
+    a === 10 || // 10.0.0.0/8
+    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
+    (a === 192 && b === 168) || // 192.168.0.0/16
+    a === 127 || // 127.0.0.0/8 loopback
+    (a === 169 && b === 254) || // 169.254.0.0/16 link-local
+    a === 0 || // 0.0.0.0/8
+    (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 CGNAT
+    (a === 192 && b === 0 && c === 0) || // 192.0.0.0/24
+    (a === 198 && (b === 18 || b === 19)) // 198.18.0.0/15 benchmarking
+  );
+}
+
+// IPv6 を 8 グループ (各 0〜0xffff) に展開する。:: の圧縮と埋め込み IPv4
+// (例: ::ffff:127.0.0.1) に対応する。展開できない不正な形式は null
+// (呼び出し側は private 扱い＝フェイルクローズ)。
+function expandIpv6(ip: string): number[] | null {
+  let s = ip.toLowerCase();
+  const dotIdx = s.lastIndexOf(".");
+  if (dotIdx !== -1) {
+    const lastColon = s.lastIndexOf(":", dotIdx);
+    if (lastColon === -1) return null;
+    const oct = s.slice(lastColon + 1).split(".");
+    if (oct.length !== 4) return null;
+    const nums = oct.map((x) => (/^\d+$/.test(x) ? Number(x) : NaN));
+    if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    s =
+      s.slice(0, lastColon + 1) +
+      (((nums[0] << 8) | nums[1]).toString(16)) +
+      ":" +
+      (((nums[2] << 8) | nums[3]).toString(16));
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const parse = (part: string): number[] | null => {
+    if (part === "") return [];
+    const out: number[] = [];
+    for (const g of part.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  if (halves.length === 1) {
+    const g = parse(halves[0]);
+    return g && g.length === 8 ? g : null;
+  }
+  const head = parse(halves[0]);
+  const tail = parse(halves[1]);
+  if (!head || !tail) return null;
+  if (head.length + tail.length > 7) return null;
+  return [...head, ...new Array(8 - head.length - tail.length).fill(0), ...tail];
+}
+
 function isPrivateIp(ip: string): boolean {
   if (ip.includes(":")) {
-    if (ip === "::1") return true;
-    const first = parseInt(ip.split(":")[0] || "0", 16);
-    if (Number.isNaN(first)) return true;
-    // fe80::/10 リンクローカル、fc00::/7 ユニークローカル
-    if ((first & 0xffc0) === 0xfe80) return true;
-    if ((first & 0xfe00) === 0xfc00) return true;
+    const g = expandIpv6(ip);
+    if (!g) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = g;
+    if (g.every((x) => x === 0)) return true; // ::/128 unspecified
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) return true; // ::1/128 loopback
+    if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+    if (g0 === 0x2001 && g1 === 0x0db8) return true; // 2001:db8::/32 documentation
+    // ::ffff:0:0/96 IPv4-mapped: 埋め込み IPv4 で判定する
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+      return isPrivateIpv4((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff);
+    }
     return false;
   }
   const parts = ip.split(".").map(Number);
   if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-  const [a, b] = parts;
-  return (
-    a === 10 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    a === 0
-  );
+  const [a, b, c] = parts;
+  return isPrivateIpv4(a, b, c);
 }
+
+// 注: 検証 (lookup) と fetch で別々に名前解決するため、TTL=0 の DNS
+// リバインディング (TOCTOU) は完全には防げていない。解決済み IP への
+// fetch 固定にはカスタム dispatcher が必要で、現状の依存関係には無い
+// (undici はトップレベル依存でなく、next 内蔵版の直輸入は脆い) ため未対応。
 
 async function assertPublicHost(url: URL): Promise<string | null> {
   const host = url.hostname;

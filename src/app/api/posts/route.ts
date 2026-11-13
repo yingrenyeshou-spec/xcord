@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
-import { isPostRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
+import { isPostRateLimited, isRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification, pushPost } from "@/lib/realtimeNotify";
 import {
@@ -21,6 +21,7 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getAttachmentKind } from "@/lib/attachments";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 const authorSelect = {
   id: true,
@@ -134,7 +135,9 @@ export async function GET(req: Request) {
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const cursorIdParam = searchParams.get("cursorId");
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // JWT の isAdmin クレームは降格後も最大 30 日残るため、閲覧の迂回に使う
+  // 場合は DB で再確認する (通常ユーザーは JWT が false のまま短絡し、余計なクエリは走らない)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   const [allowedAuthorIds, closeFriendOwnerIds] = await Promise.all([
     getFollowingIds(meId),
     getCloseFriendOwnerIds(meId),
@@ -197,6 +200,10 @@ export async function GET(req: Request) {
   if (scope === "search") {
     const raw = (searchParams.get("q") || "").trim();
     if (!raw) return NextResponse.json([]);
+    // 検索は最大 5 バッチ×200 件の重いクエリのため、ユーザーごとに 30 回/分に制限する。
+    if (isRateLimited(`post-search:${meId ?? "anon"}`, 30, 60_000)) {
+      return NextResponse.json({ error: "検索が多すぎます。少し待ってください" }, { status: 429 });
+    }
     const excludeIds = Array.from(await getExcludeIds());
     // 高度な検索の演算子: from:ユーザー名 / has:image|video|link|poll / since:YYYY-MM-DD /
     // until:YYYY-MM-DD / #ハッシュタグ。残りは本文の部分一致。
@@ -290,6 +297,9 @@ export async function GET(req: Request) {
   if (scope === "hashtag") {
     const tag = (searchParams.get("tag") || "").trim().replace(/^#/, "").toLowerCase();
     if (!tag) return NextResponse.json([]);
+    // ReDoS 対策: tag を正規表現に補間するため、文字種を限定する。
+    // 文字・数字・_ 以外（量指定子や括弧など）は [] を返す。
+    if (!/^[\p{L}\p{N}_]+$/u.test(tag)) return NextResponse.json([]);
     const excludeIds = Array.from(await getExcludeIds());
     const where: any = {
       content: { contains: `#${tag}`, mode: "insensitive" },
@@ -816,7 +826,10 @@ export async function POST(req: Request) {
   const images = body.images;
   const quotePostId = body.quotePostId || null;
   const quoteMode = body.quoteMode;
-  const isAnnouncement = !!body.isAnnouncement && !!session.user.isAdmin;
+  // JWT の isAdmin クレームは降格後も最大 30 日残るため、権限判定に使う場合は DB で再確認する
+  // (通常ユーザーは JWT が false のまま短絡し、余計なクエリは走らない)。
+  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
+  const isAnnouncement = !!body.isAnnouncement && isAdmin;
   const visibility = normalizeVisibility(body.visibility);
   const consumeDraftId = body.consumeDraftId || null;
 
@@ -864,14 +877,14 @@ export async function POST(req: Request) {
     if (!parent) return NextResponse.json({ error: "返信先の投稿が見つかりません" }, { status: 404 });
     const accountAllowed = canViewPrivateAccount({
       meId: session.user.id,
-      isAdmin: !!session.user.isAdmin,
+      isAdmin,
       authorId: parent.authorId,
       authorPrivate: parent.author.isPrivate,
       allowedAuthorIds: followingIdsForWrite,
     });
     const visibilityAllowed = canViewPost({
       meId: session.user.id,
-      isAdmin: !!session.user.isAdmin,
+      isAdmin,
       authorId: parent.authorId,
       visibility: parent.visibility,
       followingIds: followingIdsForWrite,
@@ -902,14 +915,14 @@ export async function POST(req: Request) {
     if (!quoted) return NextResponse.json({ error: "引用元の投稿が見つかりません" }, { status: 404 });
     const quoteAccountAllowed = canViewPrivateAccount({
       meId: session.user.id,
-      isAdmin: !!session.user.isAdmin,
+      isAdmin,
       authorId: quoted.authorId,
       authorPrivate: quoted.author.isPrivate,
       allowedAuthorIds: followingIdsForWrite,
     });
     const quoteVisibilityAllowed = canViewPost({
       meId: session.user.id,
-      isAdmin: !!session.user.isAdmin,
+      isAdmin,
       authorId: quoted.authorId,
       visibility: quoted.visibility,
       followingIds: followingIdsForWrite,

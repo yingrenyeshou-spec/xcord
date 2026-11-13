@@ -8,6 +8,7 @@ import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { shapePoll } from "@/lib/pollTypes";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // P1-13: 閲覧数の重複排除 (同一閲覧者・同一投稿・同一日は 1 回まで)。
 // 閲覧者の特定情報は保存しない。「誰が見たか」ではなく件数だけを数える。
@@ -68,7 +69,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // JWT の isAdmin クレームは降格後も最大 30 日残るため、閲覧の迂回に使う
+  // 管理者判定は DB で再確認する (クレームが管理者のときだけ照会)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   const allowedAuthorIds = await getAllowedAuthorIds(meId);
   // visibility（followers/close/self）+ ブロック/ミュートの判定用
   const [closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
@@ -282,7 +285,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   // 削除と同じ権限 (投稿者本人 / 管理者)。他人の投稿は編集できない。
-  if (post.authorId !== session.user.id && !session.user.isAdmin) {
+  // 管理者かどうかは DB で再確認する (JWT クレームは降格後も最大 30 日残る)。
+  if (post.authorId !== session.user.id && !(await requireAdminSession())) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
 
@@ -354,7 +358,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const post = await prisma.post.findUnique({ where: { id: params.id } });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  if (post.authorId !== session.user.id && !session.user.isAdmin) {
+  // 管理者かどうかは DB で再確認する (JWT クレームは降格後も最大 30 日残る)。
+  if (post.authorId !== session.user.id && !(await requireAdminSession())) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
   await prisma.post.delete({ where: { id: params.id } });

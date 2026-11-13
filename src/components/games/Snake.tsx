@@ -1,0 +1,559 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { reportGameResult } from "@/lib/gameStats";
+
+// 蛇ゲーム (ソロ)。クラシックな壁あり・自己衝突ありのルール。
+// 通常エサ +10、ボーナスエサ (約5秒限定) +50。ベストは localStorage に保存。
+
+type Vec = { x: number; y: number };
+type Speed = "slow" | "normal" | "fast";
+type Phase = "idle" | "playing" | "paused" | "over";
+
+const COLS = 20;
+const ROWS = 20;
+const SIZE = 480;
+const CELL = SIZE / COLS;
+const BEST_KEY = "xcord.snake.best";
+const BONUS_MS = 5000;
+const BONUS_CHANCE = 0.3;
+
+const SPEEDS: Record<Speed, { label: string; ms: number; desc: string }> = {
+  slow: { label: "ゆっくり", ms: 180, desc: "のんびり練習に" },
+  normal: { label: "ふつう", ms: 130, desc: "ほどよい速さ" },
+  fast: { label: "はやい", ms: 90, desc: "反射神経勝負" },
+};
+
+const DIRS: Record<string, Vec> = {
+  up: { x: 0, y: -1 },
+  down: { x: 0, y: 1 },
+  left: { x: -1, y: 0 },
+  right: { x: 1, y: 0 },
+};
+
+const KEY_TO_DIR: Record<string, keyof typeof DIRS> = {
+  ArrowUp: "up",
+  KeyW: "up",
+  ArrowDown: "down",
+  KeyS: "down",
+  ArrowLeft: "left",
+  KeyA: "left",
+  ArrowRight: "right",
+  KeyD: "right",
+};
+
+function initialSnake(): Vec[] {
+  const cy = Math.floor(ROWS / 2);
+  return [
+    { x: 10, y: cy },
+    { x: 9, y: cy },
+    { x: 8, y: cy },
+  ];
+}
+
+function randomEmptyCell(snake: Vec[], food: Vec | null, bonus: Vec | null): Vec {
+  const taken = new Set(snake.map((s) => `${s.x},${s.y}`));
+  if (food) taken.add(`${food.x},${food.y}`);
+  if (bonus) taken.add(`${bonus.x},${bonus.y}`);
+  const free: Vec[] = [];
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (!taken.has(`${x},${y}`)) free.push({ x, y });
+    }
+  }
+  if (free.length === 0) return { x: 0, y: 0 };
+  return free[Math.floor(Math.random() * free.length)];
+}
+
+function lerpColor(a: [number, number, number], b: [number, number, number], t: number): string {
+  const c = a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+export default function Snake() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [score, setScore] = useState(0);
+  const [best, setBest] = useState(0);
+  const [speed, setSpeed] = useState<Speed>("normal");
+  const [newBest, setNewBest] = useState(false);
+  const [bonusLeft, setBonusLeft] = useState(0); // ボーナスエサの残り秒 (表示用)
+
+  const phaseRef = useRef<Phase>("idle");
+  const snakeRef = useRef<Vec[]>(initialSnake());
+  const dirRef = useRef<Vec>(DIRS.right);
+  const queueRef = useRef<Vec[]>([]);
+  const foodRef = useRef<Vec>({ x: 14, y: Math.floor(ROWS / 2) });
+  const bonusRef = useRef<{ pos: Vec; expiresAt: number } | null>(null);
+  const scoreRef = useRef(0);
+  const bestRef = useRef(0);
+  const reportedRef = useRef(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  phaseRef.current = phase;
+
+  useEffect(() => {
+    try {
+      const v = Number(localStorage.getItem(BEST_KEY));
+      if (Number.isFinite(v) && v > 0) {
+        bestRef.current = v;
+        setBest(v);
+      }
+    } catch {
+      // localStorage が使えなくても遊べる
+    }
+  }, []);
+
+  const reset = useCallback(() => {
+    snakeRef.current = initialSnake();
+    dirRef.current = DIRS.right;
+    queueRef.current = [];
+    foodRef.current = randomEmptyCell(snakeRef.current, null, null);
+    bonusRef.current = null;
+    scoreRef.current = 0;
+    reportedRef.current = false;
+    setScore(0);
+    setNewBest(false);
+    setBonusLeft(0);
+    setPhase("playing");
+  }, []);
+
+  const gameOver = useCallback(() => {
+    const s = scoreRef.current;
+    setPhase("over");
+    if (s > bestRef.current) {
+      bestRef.current = s;
+      setBest(s);
+      setNewBest(true);
+      try {
+        localStorage.setItem(BEST_KEY, String(s));
+      } catch {
+        // 保存できなくても続行
+      }
+    }
+    if (s > 0 && !reportedRef.current) {
+      reportedRef.current = true;
+      reportGameResult("snake", "lose", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
+    }
+  }, []);
+
+  const tick = useCallback(() => {
+    if (phaseRef.current !== "playing") return;
+    // キューから次の向きを1つ取り出す (180度反転は steer 側で弾いている)
+    const next = queueRef.current.shift();
+    if (next) dirRef.current = next;
+    const dir = dirRef.current;
+    const head = snakeRef.current[0];
+    const nx = head.x + dir.x;
+    const ny = head.y + dir.y;
+    // 壁に当たったら終了
+    if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) {
+      gameOver();
+      return;
+    }
+    const eatingFood = foodRef.current.x === nx && foodRef.current.y === ny;
+    const bonus = bonusRef.current;
+    const eatingBonus = bonus !== null && bonus.pos.x === nx && bonus.pos.y === ny;
+    // 自分の体に当たったら終了 (尻尾は動くので、エサを食べないときは尻尾を除く)
+    const body = eatingFood || eatingBonus ? snakeRef.current : snakeRef.current.slice(0, -1);
+    if (body.some((s) => s.x === nx && s.y === ny)) {
+      gameOver();
+      return;
+    }
+    const nextSnake = [{ x: nx, y: ny }, ...snakeRef.current];
+    if (!eatingFood && !eatingBonus) nextSnake.pop();
+    snakeRef.current = nextSnake;
+    if (eatingFood) {
+      scoreRef.current += 10;
+      setScore(scoreRef.current);
+      foodRef.current = randomEmptyCell(snakeRef.current, null, bonusRef.current?.pos ?? null);
+      // たまにボーナスエサを出す
+      if (!bonusRef.current && Math.random() < BONUS_CHANCE) {
+        bonusRef.current = {
+          pos: randomEmptyCell(snakeRef.current, foodRef.current, null),
+          expiresAt: Date.now() + BONUS_MS,
+        };
+      }
+    }
+    if (eatingBonus) {
+      scoreRef.current += 50;
+      setScore(scoreRef.current);
+      bonusRef.current = null;
+      setBonusLeft(0);
+    }
+  }, [gameOver]);
+
+  // ゲームループ (速度はプレイ中でも変えられる)
+  useEffect(() => {
+    if (phase !== "playing") return;
+    const id = setInterval(tick, SPEEDS[speed].ms);
+    return () => clearInterval(id);
+  }, [phase, speed, tick]);
+
+  // ボーナスエサの期限切れ + 残り秒表示
+  useEffect(() => {
+    if (phase !== "playing") return;
+    const id = setInterval(() => {
+      const b = bonusRef.current;
+      if (!b) return;
+      const left = b.expiresAt - Date.now();
+      if (left <= 0) {
+        bonusRef.current = null;
+        setBonusLeft(0);
+      } else {
+        setBonusLeft(Math.ceil(left / 1000));
+      }
+    }, 200);
+    return () => clearInterval(id);
+  }, [phase]);
+
+  const steer = useCallback((d: keyof typeof DIRS) => {
+    const next = DIRS[d];
+    const last = queueRef.current.length > 0 ? queueRef.current[queueRef.current.length - 1] : dirRef.current;
+    // 同じ向き・180度反転は無視
+    if ((next.x === last.x && next.y === last.y) || (next.x === -last.x && next.y === -last.y)) return;
+    if (queueRef.current.length < 3) queueRef.current.push(next);
+    // 待機中なら方向だけ決めておく
+    if (phaseRef.current === "idle") setPhase("playing");
+  }, []);
+
+  const togglePause = useCallback(() => {
+    if (phaseRef.current === "playing") setPhase("paused");
+    else if (phaseRef.current === "paused") setPhase("playing");
+  }, []);
+
+  // キーボード操作
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
+      if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
+      if (e.code === "Enter") {
+        if (phaseRef.current === "idle" || phaseRef.current === "over") reset();
+        return;
+      }
+      if (e.code === "KeyP" || e.code === "Space") {
+        if (phaseRef.current === "playing" || phaseRef.current === "paused") togglePause();
+        return;
+      }
+      const d = KEY_TO_DIR[e.code];
+      if (d) steer(d);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [reset, steer, togglePause]);
+
+  // 描画ループ (エサの脈動・ボーナスのカウントダウンリングをなめらかにする)
+  useEffect(() => {
+    let raf = 0;
+    const draw = () => {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (canvas && ctx) {
+        const t = Date.now() / 1000;
+        ctx.clearRect(0, 0, SIZE, SIZE);
+        // 背景
+        ctx.fillStyle = "#0f172a";
+        ctx.fillRect(0, 0, SIZE, SIZE);
+        // グリッド
+        ctx.strokeStyle = "rgba(255,255,255,0.045)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let i = 1; i < COLS; i++) {
+          ctx.moveTo(i * CELL, 0);
+          ctx.lineTo(i * CELL, SIZE);
+        }
+        for (let j = 1; j < ROWS; j++) {
+          ctx.moveTo(0, j * CELL);
+          ctx.lineTo(SIZE, j * CELL);
+        }
+        ctx.stroke();
+
+        // 通常エサ (脈動する赤い実)
+        const f = foodRef.current;
+        const pulse = 1 + Math.sin(t * 4) * 0.12;
+        const fx = f.x * CELL + CELL / 2;
+        const fy = f.y * CELL + CELL / 2;
+        ctx.save();
+        ctx.shadowColor = "rgba(244,63,94,0.8)";
+        ctx.shadowBlur = 14;
+        ctx.fillStyle = "#f43f5e";
+        ctx.beginPath();
+        ctx.arc(fx, fy, (CELL / 2 - 4) * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        ctx.fillStyle = "rgba(255,255,255,0.85)";
+        ctx.beginPath();
+        ctx.arc(fx - 3, fy - 3, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // ボーナスエサ (金の星 + 残り時間リング)
+        const b = bonusRef.current;
+        if (b) {
+          const left = Math.max(0, (b.expiresAt - Date.now()) / BONUS_MS);
+          const bx = b.pos.x * CELL + CELL / 2;
+          const by = b.pos.y * CELL + CELL / 2;
+          ctx.save();
+          ctx.shadowColor = "rgba(250,204,21,0.9)";
+          ctx.shadowBlur = 16;
+          ctx.fillStyle = "#facc15";
+          ctx.beginPath();
+          ctx.arc(bx, by, CELL / 2 - 3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          ctx.fillStyle = "#78350f";
+          ctx.font = `bold ${CELL - 8}px sans-serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("★", bx, by + 1);
+          // カウントダウンリング
+          ctx.strokeStyle = "rgba(250,204,21,0.9)";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(bx, by, CELL / 2 + 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left);
+          ctx.stroke();
+        }
+
+        // ヘビ (頭から尻尾へグラデーション、角丸)
+        const snake = snakeRef.current;
+        const dir = dirRef.current;
+        for (let i = snake.length - 1; i >= 0; i--) {
+          const s = snake[i];
+          const frac = snake.length <= 1 ? 0 : i / (snake.length - 1);
+          ctx.fillStyle = lerpColor([74, 222, 128], [21, 101, 52], frac);
+          const px = s.x * CELL + 2;
+          const py = s.y * CELL + 2;
+          const sz = CELL - 4;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === "function") ctx.roundRect(px, py, sz, sz, i === 0 ? 9 : 7);
+          else ctx.rect(px, py, sz, sz);
+          ctx.fill();
+        }
+        // 頭の目 (向きに合わせる)
+        const head = snake[0];
+        const hx = head.x * CELL + CELL / 2;
+        const hy = head.y * CELL + CELL / 2;
+        const ex = dir.x;
+        const ey = dir.y;
+        // 進行方向に垂直な軸
+        const px = -ey;
+        const py = ex;
+        for (const side of [-1, 1]) {
+          const cx = hx + ex * 4 + px * 6 * side;
+          const cy = hy + ey * 4 + py * 6 * side;
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#111827";
+          ctx.beginPath();
+          ctx.arc(cx + ex * 2, cy + ey * 2, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const changeSpeed = (s: Speed) => setSpeed(s);
+  const isNewBestLive = score > 0 && score > best;
+
+  return (
+    <div className="mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-black">🐍 蛇ゲーム</h2>
+          <p className="mt-0.5 text-xs text-white/55">
+            矢印キー / WASD で操作・P で一時停止・壁と自分の体に当たると終了
+          </p>
+        </div>
+        {isNewBestLive && (
+          <span className="shrink-0 rounded-full bg-amber-400 px-2.5 py-1 text-xs font-black text-amber-950">
+            NEW BEST!
+          </span>
+        )}
+      </div>
+
+      {/* スコア */}
+      <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+        <div className="rounded-xl bg-white/5 px-2 py-2">
+          <div className="text-[11px] text-white/50">スコア</div>
+          <div className="text-2xl font-black tabular-nums">{score}</div>
+        </div>
+        <div className="rounded-xl bg-white/5 px-2 py-2">
+          <div className="text-[11px] text-white/50">ベスト</div>
+          <div className="text-2xl font-black tabular-nums">{best}</div>
+        </div>
+        <div className="rounded-xl bg-white/5 px-2 py-2">
+          <div className="text-[11px] text-white/50">ボーナス</div>
+          <div className="text-2xl font-black tabular-nums text-amber-300">
+            {bonusRef.current ? `${bonusLeft}秒` : "—"}
+          </div>
+        </div>
+      </div>
+
+      {/* 速度 */}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span className="text-xs text-white/55">速さ</span>
+        {(Object.keys(SPEEDS) as Speed[]).map((s) => (
+          <button
+            key={s}
+            type="button"
+            onClick={() => changeSpeed(s)}
+            title={SPEEDS[s].desc}
+            className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+              speed === s ? "bg-emerald-500 text-white" : "bg-white/10 text-white/70 hover:bg-white/20"
+            }`}
+          >
+            {SPEEDS[s].label}
+          </button>
+        ))}
+        <span className="text-[11px] text-white/40">{SPEEDS[speed].desc}</span>
+      </div>
+
+      {/* キャンバス */}
+      <div
+        className="relative mx-auto mt-3 w-full max-w-[480px]"
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          touchStartRef.current = { x: t.clientX, y: t.clientY };
+        }}
+        onTouchEnd={(e) => {
+          const start = touchStartRef.current;
+          touchStartRef.current = null;
+          if (!start) return;
+          const t = e.changedTouches[0];
+          const dx = t.clientX - start.x;
+          const dy = t.clientY - start.y;
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+          if (Math.abs(dx) > Math.abs(dy)) steer(dx > 0 ? "right" : "left");
+          else steer(dy > 0 ? "down" : "up");
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          width={SIZE}
+          height={SIZE}
+          className="block h-auto w-full touch-none rounded-xl border border-white/10"
+          aria-label="蛇ゲームの画面"
+        />
+        {phase === "idle" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
+            <div className="text-4xl">🐍</div>
+            <p className="text-sm font-bold">エサを食べてどんどん長くなろう！</p>
+            <p className="text-xs text-white/60">金の星は +50・5秒限定</p>
+            <button
+              type="button"
+              onClick={reset}
+              className="rounded-full bg-emerald-500 px-6 py-2 text-sm font-black text-white hover:bg-emerald-400"
+            >
+              スタート
+            </button>
+          </div>
+        )}
+        {phase === "paused" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
+            <p className="text-lg font-black">一時停止中</p>
+            <button
+              type="button"
+              onClick={togglePause}
+              className="rounded-full bg-emerald-500 px-6 py-2 text-sm font-black text-white hover:bg-emerald-400"
+            >
+              つづける
+            </button>
+          </div>
+        )}
+        {phase === "over" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70">
+            <p className="text-lg font-black">ゲームオーバー</p>
+            <p className="text-sm text-white/80">
+              スコア <span className="text-xl font-black text-white">{score}</span>
+              {newBest && <span className="ml-2 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-amber-950">NEW BEST!</span>}
+            </p>
+            <p className="text-xs text-white/55">ベスト: {best}</p>
+            <button
+              type="button"
+              onClick={reset}
+              className="mt-2 rounded-full bg-emerald-500 px-6 py-2 text-sm font-black text-white hover:bg-emerald-400"
+            >
+              もう一度 (Enter)
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 操作ボタン */}
+      <div className="mt-3 flex items-center justify-center gap-2">
+        {phase === "playing" ? (
+          <button
+            type="button"
+            onClick={togglePause}
+            className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
+          >
+            ⏸ 一時停止 (P)
+          </button>
+        ) : phase === "paused" ? (
+          <button
+            type="button"
+            onClick={togglePause}
+            className="rounded-full bg-emerald-500 px-5 py-2 text-sm font-black text-white hover:bg-emerald-400"
+          >
+            ▶ つづける (P)
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={reset}
+            className="rounded-full bg-emerald-500 px-5 py-2 text-sm font-black text-white hover:bg-emerald-400"
+          >
+            ▶ スタート
+          </button>
+        )}
+      </div>
+
+      {/* スマホ用 Dパッド */}
+      <div className="mx-auto mt-4 grid w-40 grid-cols-3 gap-1.5 sm:hidden" aria-label="方向パッド">
+        <span />
+        <button
+          type="button"
+          aria-label="上"
+          onClick={() => steer("up")}
+          className="flex h-12 items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-emerald-500"
+        >
+          ▲
+        </button>
+        <span />
+        <button
+          type="button"
+          aria-label="左"
+          onClick={() => steer("left")}
+          className="flex h-12 items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-emerald-500"
+        >
+          ◀
+        </button>
+        <button
+          type="button"
+          aria-label="下"
+          onClick={() => steer("down")}
+          className="flex h-12 items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-emerald-500"
+        >
+          ▼
+        </button>
+        <button
+          type="button"
+          aria-label="右"
+          onClick={() => steer("right")}
+          className="flex h-12 items-center justify-center rounded-xl bg-white/10 text-lg font-black active:bg-emerald-500"
+        >
+          ▶
+        </button>
+      </div>
+
+      <p className="mt-3 text-center text-[11px] leading-relaxed text-white/40">
+        通常エサは +10・金の星は +50 (5秒で消える)。速さはプレイ中でも変えられるよ。
+      </p>
+    </div>
+  );
+}

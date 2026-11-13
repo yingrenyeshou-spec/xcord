@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { ensureChannelMember, loadGame, maybeAdvanceGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
 
 // ゲームからの離脱。進行中の離脱は server.js の game:leave と同じ扱い:
@@ -12,6 +13,8 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const userId = (session.user as any).id as string;
+  // INPUT #12: 離脱の連打防止 (10回/分)。
+  if (isRateLimited(`game:leave:${userId}`, 10, 60_000)) return NextResponse.json({ error: "離脱回数が多すぎます" }, { status: 429 });
   const params = await context.params;
   const game = await loadGame(params.id);
   if (!game) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });

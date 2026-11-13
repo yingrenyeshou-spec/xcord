@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { gameOrder, loadGame, pushGameStarting, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
 
 // ゲームの開始 (REST 版)。開始はソケット (game:start) 専用だったが、
@@ -18,6 +19,8 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   const game = await loadGame(params.id);
   if (!game) return NextResponse.json({ error: "not-found" }, { status: 404 });
   if (game.hostId !== userId) return NextResponse.json({ error: "not-host" }, { status: 403 });
+  // INPUT #12: 開始の連打防止 (ホスト単位 10回/分)。
+  if (isRateLimited(`game:start:${userId}`, 10, 60_000)) return NextResponse.json({ error: "開始回数が多すぎます" }, { status: 429 });
   if (game.status !== "lobby") return NextResponse.json({ error: "already-started" }, { status: 409 });
   const order = gameOrder(game).filter((p: any) => !p.leftAt);
   if (order.length < 2) return NextResponse.json({ error: "need-players" }, { status: 409 });

@@ -705,7 +705,13 @@ function circleHitsBox(cx: number, cy: number, r: number, f: FighterState): bool
     全方位 = 中心、上空中は頭上、下空中は足元)。未指定のワザは従来通りワザ種別で決める。 */
 export function hitboxCenter(f: FighterState, def: AttackDef): Vec2 {
   const dir = def.hitDir;
-  if (dir === "up" || def.kind === "usmash" || def.kind === "utilt" || def.kind === "uair") {
+  if (def.kind === "usmash" || def.kind === "utilt") {
+    // 地上上ワザ: 頭上中心だけだと、背の高い攻撃側の頭部より背の低い相手の頭が
+    // 下にあり、横に隣接しても円が届かなかった (ドンキー utilt vs カービィ等)。
+    // 前方の弧も覆うよう少し前に、短い相手にも当たるよう少し低めに置く。
+    return { x: f.x + f.w / 2 + f.facing * def.reach * 0.1, y: f.y + f.h * 0.3 };
+  }
+  if (dir === "up" || def.kind === "uair") {
     // 頭上中心。y - 6 だと頭の真上だけで、背の低い相手 (カービィ) に隣接しても
     // 当たらなかったため、頭部〜上半身を覆う位置にした。
     return { x: f.x + f.w / 2, y: f.y + f.h * 0.15 };
@@ -977,8 +983,9 @@ function explodeBomb(state: MatchState, p: Projectile) {
   for (const f of state.fighters) {
     if (f.id === p.owner || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge) continue;
     const dx = f.x + f.w / 2 - p.x;
-    const dy = f.y + f.h / 2 - p.y;
-    if (dx * dx + dy * dy < 110 * 110) {
+    // 爆風の判定は円 vs 判定ボックス。中心間距離だと爆風半径 110px に体の半幅が
+    // 届かず、届くはずの端が当たらなかった。
+    if (circleHitsBox(p.x, p.y, 110, f)) {
       applyHit(state, owner, f, {
         damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
         dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: true,
@@ -1027,6 +1034,8 @@ function updateProjectiles(state: MatchState) {
       const cy = f.y + f.h * 0.42;
       const dx = p.x - cx;
       const dy = p.y - cy;
+      // マリオのケープは前方のみ (本家と同じ)。フォックスのリフレクターは全方位。
+      if (beh === "cape" && Math.sign(dx) !== f.facing) continue;
       if (dx * dx + dy * dy < 90 * 90) {
         p.owner = f.id;
         p.vx = -p.vx * 1.3;
@@ -1046,12 +1055,9 @@ function updateProjectiles(state: MatchState) {
         p.life = 0;
         break;
       }
-      const cx = f.x + f.w / 2;
-      const cy = f.y + f.h / 2;
-      const dx = p.x - cx;
-      const dy = p.y - cy;
-      const rr = p.radius + Math.max(f.w, f.h) / 2;
-      if (dx * dx + dy * dy < rr * rr) {
+      // 飛び道具の判定は円 vs 判定ボックス。中心間距離だと横方向に 12px ほど
+      // 早く当たる (体の半幅 27px の代わりに身長の半分 39px を使っていた)。
+      if (circleHitsBox(p.x, p.y, p.radius, f)) {
         const owner = state.fighters.find((o) => o.id === p.owner) ?? f;
         applyHit(state, owner, f, {
           damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
@@ -1253,7 +1259,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.grabTimer -= 0.12;
         }
         f.x = grabber.x + grabber.w / 2 + grabber.facing * 34 - f.w / 2;
-        f.y = grabber.y + 4;
+        // つかまれた相手の足を掴んだ側の足に合わせる (同じ地面に立たせる)。
+        // 以前は grabber.y + 4 だったため、背の高い相手ほど足場に深く食い込み、
+        // 投げ解放時の横からの押し出しでステージ端までテレポートしていた。
+        f.y = grabber.y + grabber.h - f.h;
         f.vx = 0;
         f.vy = 0;
         if (f.grabTimer <= 0) {
@@ -1665,8 +1674,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
     const grabEdge = (input.grab && !f.prevGrab) || (input.attack && !f.prevAttack && f.shielding);
     if (canActBase && !busy && grabEdge && f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0) {
+      // 本家と同じく、つかみは地上の相手にしか当たらない (空中の相手はすり抜ける)。
       const victim = state.fighters.find(
-        (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null,
+        (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded,
       );
       if (victim) {
         const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
@@ -1907,7 +1917,15 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       if (hasMelee && !atk.hits && inActive) {
         const center = hitboxCenter(f, d);
         const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
-        if (victim && victim.invuln <= 0 && !victim.ledge && circleHitsBox(center.x, center.y, d.radius, victim)) {
+        // 下スマッシュは本家と同じく後方にも判定がある (前方円だけだと後ろの相手に空振りする)。
+        let hitCenter = center;
+        let hitBack = false;
+        let hit = !!victim && victim.invuln <= 0 && !victim.ledge && circleHitsBox(center.x, center.y, d.radius, victim);
+        if (!hit && d.kind === "dsmash" && victim && victim.invuln <= 0 && !victim.ledge) {
+          const back = { x: f.x + f.w / 2 - f.facing * d.reach, y: f.y + f.h - 6 };
+          if (circleHitsBox(back.x, back.y, d.radius, victim)) { hit = true; hitBack = true; hitCenter = back; }
+        }
+        if (hit && victim) {
           const chargeScale = 1 + 0.5 * (atk.charge ?? 0);
           // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
           const dmg = d.damage * chargeScale * (atk.dmgScale ?? 1);
@@ -1915,10 +1933,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           const vInput = inputs[victim.id - 1] ?? EMPTY_INPUT;
           const isCape = beh === "cape";
           // 後ろ空中は後方へ吹っ飛ばす (前方向に吹っ飛ばす旧仕様は誤り)。
-          const hitDirSign = (d.hitDir === "back" ? -f.facing : f.facing) as 1 | -1;
+          // 後方ヒット (下スマッシュの後ろ側・後ろ空中) は外側へ吹っ飛ばす。
+          const hitDirSign = (d.hitDir === "back" || hitBack ? -f.facing : f.facing) as 1 | -1;
           applyHit(state, f, victim, {
             damage: dmg, baseKb: d.baseKb * kbScale, growthKb: d.growthKb, lift: d.lift,
-            dir: hitDirSign, x: center.x, y: center.y,
+            dir: hitDirSign, x: hitCenter.x, y: hitCenter.y,
             heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
             diX: (vInput.right ? 1 : 0) - (vInput.left ? 1 : 0),
             diUp: !!vInput.up, diDown: !!vInput.down,
@@ -1980,6 +1999,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         continue;
       }
       if (!overlapX) continue;
+      // 上面から数 px しか食い込んでいない場合は横からの押し出しをしない
+      // (つかみ解放直後など、上面に立っているものとして扱う。押し出すと
+      // ステージ端までテレポートして投げの速度が消えてしまう)。
+      if (f.y + f.h <= p.y + 8) continue;
       // 横から入った場合は押し出す
       if (f.x + f.w / 2 < p.x + p.w / 2) {
         f.x = p.x - f.w;

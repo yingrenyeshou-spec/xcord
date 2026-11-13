@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { areFriends } from "@/lib/friends";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 export async function GET(_: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -63,7 +64,10 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
     followRequested = !!fr;
   }
 
-  const canViewPosts = !user.isPrivate || !!session?.user?.isAdmin || meId === user.id || isFollowing;
+  // JWT の isAdmin クレームは降格後も最大 30 日残るため、鍵アカウントの閲覧可否に
+  // 使う管理者判定は DB で再確認する (クレームが管理者のときだけ照会)。
+  const isLiveAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
+  const canViewPosts = !user.isPrivate || isLiveAdmin || meId === user.id || isFollowing;
 
   return NextResponse.json({
     ...user,

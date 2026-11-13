@@ -60,7 +60,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const deletedCategory = await prisma.category.findUnique({ where: { id: params.categoryId }, select: { name: true } });
+  const deletedCategory = await prisma.category.findUnique({ where: { id: params.categoryId }, select: { name: true, serverId: true } });
+  if (!deletedCategory || deletedCategory.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   // カテゴリ削除時、所属チャンネルは未分類に戻す(チャンネル自体は削除しない)
   await prisma.channel.updateMany({ where: { categoryId: params.categoryId }, data: { categoryId: null } });
   await prisma.category.delete({ where: { id: params.categoryId } });

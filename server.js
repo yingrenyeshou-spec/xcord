@@ -454,6 +454,17 @@ app.prepare().then(() => {
       socket.data.userId = token.id;
       socket.data.isAdmin = !!token.isAdmin;
       socket.data.tokenExpiresAt = expMs;
+      // V-H4: ログアウトで LoginSession 行が消えるため、sid 付きトークンは行の
+      // 存在も確認する (REST の session コールバックと同じ判定)。sid が無い
+      // 古いトークンは exp のみで判定する (REST と同じく)。
+      const sid = typeof token?.sid === "string" ? token.sid : null;
+      if (sid) {
+        const sessionRow = await prisma.loginSession
+          .findUnique({ where: { id: sid }, select: { id: true } })
+          .catch(() => null);
+        if (!sessionRow) return next(new Error("unauthorized"));
+        socket.data.sessionId = sid;
+      }
       return next();
     } catch (error) {
       process.stderr.write(`[error] socket auth failed ${error instanceof Error ? error.message : String(error)}\n`);
@@ -468,8 +479,40 @@ app.prepare().then(() => {
       socket.disconnect(true);
       return false;
     }
+    // V-H4: 定期チェックで失効が判明したセッション (ログアウト済み)。
+    if (socket.data.sessionRevoked) return false;
     return !!socket.data.userId;
   }
+
+  // V-H4: ログアウト後の既存ソケットを回収する定期チェック。
+  // isSocketTokenValid は同期関数 (全イベントのホットパス) のため DB を見られない。
+  // その代わり 5 分ごとに全接続ソケットの LoginSession 行を一括で確認し、
+  // 行が消えた (ログアウト済み) ソケットを切断する。ログアウトから最大 5 分で
+  // ソケットも失効する (従来は JWT の maxAge 30 日まで生き続けた)。
+  // DB エラー時は切断しない (誤切断防止)。
+  setInterval(() => {
+    (async () => {
+      try {
+        const sockets = [...io.sockets.sockets.values()];
+        const withSession = sockets.filter((s) => typeof s.data?.sessionId === "string");
+        if (withSession.length === 0) return;
+        const rows = await prisma.loginSession
+          .findMany({ where: { id: { in: withSession.map((s) => s.data.sessionId) } }, select: { id: true } })
+          .catch(() => null);
+        if (!rows) return;
+        const alive = new Set(rows.map((r) => r.id));
+        for (const s of withSession) {
+          if (!alive.has(s.data.sessionId)) {
+            s.data.sessionRevoked = true;
+            try { s.emit("auth:expired"); } catch {}
+            s.disconnect(true);
+          }
+        }
+      } catch (err) {
+        process.stderr.write(`[error] session sweep failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    })();
+  }, 5 * 60 * 1000).unref();
 
   async function canJoinChannel(userId, channelId) {
     const channel = await prisma.channel.findUnique({
@@ -1491,7 +1534,13 @@ app.prepare().then(() => {
       全方位 = 中心、上空中は頭上、下空中は足元)。未指定のワザは従来通りワザ種別で決める。 */
   function fighterHitboxCenter(f, def) {
       const dir = def.hitDir;
-      if (dir === "up" || def.kind === "usmash" || def.kind === "utilt" || def.kind === "uair") {
+      if (def.kind === "usmash" || def.kind === "utilt") {
+          // 地上上ワザ: 頭上中心だけだと、背の高い攻撃側の頭部より背の低い相手の頭が
+          // 下にあり、横に隣接しても円が届かなかった (ドンキー utilt vs カービィ等)。
+          // 前方の弧も覆うよう少し前に、短い相手にも当たるよう少し低めに置く。
+          return { x: f.x + f.w / 2 + f.facing * def.reach * 0.1, y: f.y + f.h * 0.3 };
+      }
+      if (dir === "up" || def.kind === "uair") {
           // 頭上中心。y - 6 だと頭の真上だけで、背の低い相手 (カービィ) に隣接しても
           // 当たらなかったため、頭部〜上半身を覆う位置にした。
           return { x: f.x + f.w / 2, y: f.y + f.h * 0.15 };
@@ -1737,8 +1786,9 @@ app.prepare().then(() => {
           if (f.id === p.owner || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge)
               continue;
           const dx = f.x + f.w / 2 - p.x;
-          const dy = f.y + f.h / 2 - p.y;
-          if (dx * dx + dy * dy < 110 * 110) {
+          // 爆風の判定は円 vs 判定ボックス。中心間距離だと爆風半径 110px に体の半幅が
+          // 届かず、届くはずの端が当たらなかった。
+          if (fighterCircleHitsBox(p.x, p.y, 110, f)) {
               fighterApplyHit(state, owner, f, {
                   damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
                   dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: true,
@@ -1793,6 +1843,9 @@ app.prepare().then(() => {
               const cy = f.y + f.h * 0.42;
               const dx = p.x - cx;
               const dy = p.y - cy;
+              // マリオのケープは前方のみ (本家と同じ)。フォックスのリフレクターは全方位。
+              if (beh === "cape" && Math.sign(dx) !== f.facing)
+                  continue;
               if (dx * dx + dy * dy < 90 * 90) {
                   p.owner = f.id;
                   p.vx = -p.vx * 1.3;
@@ -1815,12 +1868,9 @@ app.prepare().then(() => {
                   p.life = 0;
                   break;
               }
-              const cx = f.x + f.w / 2;
-              const cy = f.y + f.h / 2;
-              const dx = p.x - cx;
-              const dy = p.y - cy;
-              const rr = p.radius + Math.max(f.w, f.h) / 2;
-              if (dx * dx + dy * dy < rr * rr) {
+              // 飛び道具の判定は円 vs 判定ボックス。中心間距離だと横方向に 12px ほど
+              // 早く当たる (体の半幅 27px の代わりに身長の半分 39px を使っていた)。
+              if (fighterCircleHitsBox(p.x, p.y, p.radius, f)) {
                   const owner = state.fighters.find((o) => o.id === p.owner) ?? f;
                   fighterApplyHit(state, owner, f, {
                       damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
@@ -2029,7 +2079,10 @@ app.prepare().then(() => {
                       f.grabTimer -= 0.12;
                   }
                   f.x = grabber.x + grabber.w / 2 + grabber.facing * 34 - f.w / 2;
-                  f.y = grabber.y + 4;
+                  // つかまれた相手の足を掴んだ側の足に合わせる (同じ地面に立たせる)。
+                  // 以前は grabber.y + 4 だったため、背の高い相手ほど足場に深く食い込み、
+                  // 投げ解放時の横からの押し出しでステージ端までテレポートしていた。
+                  f.y = grabber.y + grabber.h - f.h;
                   f.vx = 0;
                   f.vy = 0;
                   if (f.grabTimer <= 0) {
@@ -2462,7 +2515,8 @@ app.prepare().then(() => {
           // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
           const grabEdge = (input.grab && !f.prevGrab) || (input.attack && !f.prevAttack && f.shielding);
           if (canActBase && !busy && grabEdge && f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0) {
-              const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null);
+              // 本家と同じく、つかみは地上の相手にしか当たらない (空中の相手はすり抜ける)。
+              const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded);
               if (victim) {
                   const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
                   const dy = victim.y - f.y;
@@ -2708,7 +2762,19 @@ app.prepare().then(() => {
               if (hasMelee && !atk.hits && inActive) {
                   const center = fighterHitboxCenter(f, d);
                   const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
-                  if (victim && victim.invuln <= 0 && !victim.ledge && fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+                  // 下スマッシュは本家と同じく後方にも判定がある (前方円だけだと後ろの相手に空振りする)。
+                  let hitCenter = center;
+                  let hitBack = false;
+                  let hit = !!victim && victim.invuln <= 0 && !victim.ledge && fighterCircleHitsBox(center.x, center.y, d.radius, victim);
+                  if (!hit && d.kind === "dsmash" && victim && victim.invuln <= 0 && !victim.ledge) {
+                      const back = { x: f.x + f.w / 2 - f.facing * d.reach, y: f.y + f.h - 6 };
+                      if (fighterCircleHitsBox(back.x, back.y, d.radius, victim)) {
+                          hit = true;
+                          hitBack = true;
+                          hitCenter = back;
+                      }
+                  }
+                  if (hit && victim) {
                       const chargeScale = 1 + 0.5 * (atk.charge ?? 0);
                       // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
                       const dmg = d.damage * chargeScale * (atk.dmgScale ?? 1);
@@ -2716,10 +2782,11 @@ app.prepare().then(() => {
                       const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
                       const isCape = beh === "cape";
                       // 後ろ空中は後方へ吹っ飛ばす (前方向に吹っ飛ばす旧仕様は誤り)。
-                      const hitDirSign = (d.hitDir === "back" ? -f.facing : f.facing);
+                      // 後方ヒット (下スマッシュの後ろ側・後ろ空中) は外側へ吹っ飛ばす。
+                      const hitDirSign = (d.hitDir === "back" || hitBack ? -f.facing : f.facing);
                       fighterApplyHit(state, f, victim, {
                           damage: dmg, baseKb: d.baseKb * kbScale, growthKb: d.growthKb, lift: d.lift,
-                          dir: hitDirSign, x: center.x, y: center.y,
+                          dir: hitDirSign, x: hitCenter.x, y: hitCenter.y,
                           heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
                           diX: (vInput.right ? 1 : 0) - (vInput.left ? 1 : 0),
                           diUp: !!vInput.up, diDown: !!vInput.down,
@@ -2783,6 +2850,11 @@ app.prepare().then(() => {
                   continue;
               }
               if (!overlapX)
+                  continue;
+              // 上面から数 px しか食い込んでいない場合は横からの押し出しをしない
+              // (つかみ解放直後など、上面に立っているものとして扱う。押し出すと
+              // ステージ端までテレポートして投げの速度が消えてしまう)。
+              if (f.y + f.h <= p.y + 8)
                   continue;
               // 横から入った場合は押し出す
               if (f.x + f.w / 2 < p.x + p.w / 2) {
@@ -3132,7 +3204,6 @@ app.prepare().then(() => {
       return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
   }
 
-
   // ---- 対戦の管理 (インメモリ) ----
   const fighterMatches = new Map();
   const FIGHTER_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -3434,6 +3505,7 @@ app.prepare().then(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
         const userId = socket.data.userId;
+        if (gameRateLimited(`game:leave:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         const me = (game.players || []).find((p) => p.userId === userId);
@@ -3508,6 +3580,7 @@ app.prepare().then(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
         const userId = socket.data.userId;
+        if (gameRateLimited(`game:start:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         if (game.hostId !== userId) return reply({ ok: false, error: "not-host" });
@@ -3629,6 +3702,7 @@ app.prepare().then(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (gameRateLimited(`game:next:${socket.data.userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
         reply(await advanceGameReveal(gameId, socket.data.userId));
       } catch (e) {

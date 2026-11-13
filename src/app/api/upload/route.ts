@@ -160,7 +160,7 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-    const validation = validateUploadFile(file, originalName, mimeType, folder);
+    const validation = await validateUploadFile(file, originalName, mimeType, folder);
     if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
 
     try {

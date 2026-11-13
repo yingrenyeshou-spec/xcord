@@ -2,11 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHash, randomUUID } from "crypto";
 import { encode } from "next-auth/jwt";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 const COOKIE_NAME = `${process.env.NODE_ENV === "production" ? "__Secure-" : ""}next-auth.session-token`;
 const MAX_AGE = 60 * 60 * 24 * 30;
 
 export async function POST(req: NextRequest) {
+  // トークン総当たり防止 (IP 単位・1分に10回まで)。
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  if (isRateLimited(`account-switch-activate:${ip}`, 10, 60_000)) {
+    return NextResponse.json({ error: "試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => null);
   const raw = body?.switchToken;
   if (typeof raw !== "string" || raw.length < 20) return NextResponse.json({ error: "復帰トークンが必要です" }, { status: 400 });

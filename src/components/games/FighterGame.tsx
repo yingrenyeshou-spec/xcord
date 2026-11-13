@@ -55,12 +55,21 @@ type FighterAnim = {
   crouch: number;
   /** 攻撃の段階 (ため・振り・後隙)。攻撃中でなければ null */
   attackPhase: "windup" | "active" | "recovery" | null;
+  /** 走行度 0..1 (0=歩行速度以下、1=全力疾走)。歩幅・前傾・腕振りの強さに使う */
+  runFrac: number;
+  /** 吹っ飛びの回転 (ラジアン)。タンブル中に揺れる。描画で lean に加算する */
+  tumble: number;
+  /** スマッシュのため量 0..1 (離した技の charge / ため中の経過) */
+  charge: number;
+  /** シールドブレイクの星 0..1 (描画で頭上に星を出す) */
+  stars: number;
 };
 
 const IDLE_ANIM: FighterAnim = {
   walkPhase: 0, walkAmp: 0, lean: 0, bobY: 0, scaleY: 1, scaleX: 1,
   legFwdX: 0, legFwdLift: 0, legBackX: 0, legBackLift: 0,
   armReach: 0, armUp: 0, armBackReach: 0, crouch: 0, attackPhase: null,
+  runFrac: 0, tumble: 0, charge: 0, stars: 0,
 };
 
 function computeFighterAnim(f: MatchState["fighters"][number], t: number): FighterAnim {
@@ -68,25 +77,34 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   const dizzy = f.shieldBreak > 0;
   const speed = Math.abs(f.vx);
   const canAct = f.hitstun <= 0 && !dizzy && f.tauntT <= 0;
+  // 歩行と走行の境目: キャラごとの歩行速度・走行速度 (410 × 倍率) で分ける。
+  const ch = getCharacter(f.charId);
+  const walkMax = 410 * ch.walkSpeed;
+  const runMax = 410 * ch.runSpeed;
+  const runFrac = Math.min(1, Math.max(0, (speed - walkMax) / Math.max(1, runMax - walkMax)));
+  a.runFrac = runFrac;
 
   // --- 待機: 呼吸の上下 ---
   a.bobY = Math.sin(t * 5) * 1.5;
 
   // --- 歩行 / 走行: 移動距離から位相を取る (止まれば足も止まる) ---
+  // 歩行と走行で見た目を変える: 走行 (runFrac→1) は歩幅・足の上げ幅・前傾・腕振り
+  // が大きくなる。位相の進み自体は速度に比例するので、走れば足の回転も速くなる。
   if (f.grounded && canAct && !f.attack && !f.dodge && !f.shielding && speed > 30) {
     a.walkAmp = Math.min(1, speed / 650);
     a.walkPhase = f.x * 0.045;
     const s1 = Math.sin(a.walkPhase);
     const s2 = Math.sin(a.walkPhase + Math.PI);
-    // 走るほど足を大きく・高く上げる
-    a.legFwdX = s1 * 7 * a.walkAmp;
-    a.legFwdLift = Math.max(0, s2) * 6 * a.walkAmp;
-    a.legBackX = s2 * 7 * a.walkAmp;
-    a.legBackLift = Math.max(0, s1) * 6 * a.walkAmp;
-    a.lean = 0.05 + 0.08 * a.walkAmp; // 走るほど前傾
-    a.bobY = Math.abs(s1) * 2 * a.walkAmp;
-    a.armReach = 0.15 * a.walkAmp;
-    a.armBackReach = -0.15 * a.walkAmp;
+    const stride = 7 + 5 * runFrac;
+    const lift = 6 + 4 * runFrac;
+    a.legFwdX = s1 * stride * a.walkAmp;
+    a.legFwdLift = Math.max(0, s2) * lift * a.walkAmp;
+    a.legBackX = s2 * stride * a.walkAmp;
+    a.legBackLift = Math.max(0, s1) * lift * a.walkAmp;
+    a.lean = 0.05 + 0.08 * a.walkAmp + 0.1 * runFrac; // 走るほど前傾
+    a.bobY = Math.abs(s1) * 2 * a.walkAmp * (1 + 0.3 * runFrac);
+    a.armReach = (0.15 + 0.45 * runFrac) * a.walkAmp;
+    a.armBackReach = -(0.15 + 0.45 * runFrac) * a.walkAmp;
   }
 
   // --- ジャンプスクワット: しゃがんでから伸びる ---
@@ -121,18 +139,39 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   }
 
   // --- 着地: 潰れる (着地隙が長いほど大きく潰れる) ---
+  // 復帰直後の着地 (無敵が残っている) はさらに深く潰れて着地ポーズが読める。
   if (f.grounded && f.landingLag > 0) {
-    const sq = Math.min(0.16, f.landingLag * 0.6);
+    const sq = Math.min(0.16, f.landingLag * 0.6) + (f.invuln > 0 ? 0.04 : 0);
     a.scaleY = 1 - sq;
     a.scaleX = 1 + sq * 0.7;
     a.legFwdLift = 0; a.legBackLift = 0;
-    a.crouch = Math.max(a.crouch, 0.4);
+    a.crouch = Math.max(a.crouch, f.invuln > 0 ? 0.5 : 0.4);
   }
 
   // --- しゃがみ: 下を押して地上にいるとき (エンジンにしゃがみ状態はないので入力から導く) ---
   if (f.grounded && f.prevDown && canAct && !f.attack && !f.dodge && !f.shielding && speed < 30) {
     a.crouch = 1;
     a.lean = 0.06;
+  }
+
+  // --- スマッシュのため中 (攻撃が始まる前): ためるほど深く構える ---
+  // ため中のポーズは攻撃ブランチでは出せない (f.attack がまだ null のため)。
+  if (f.smashCharge && !f.attack) {
+    const chg = Math.min(1, f.smashCharge.t);
+    a.charge = chg;
+    if (f.smashCharge.kind === "fsmash") {
+      a.armReach = -0.3 - chg * 0.4;
+      a.lean = -0.16 - chg * 0.06;
+      a.crouch = 0.3 + chg * 0.2;
+    } else if (f.smashCharge.kind === "usmash") {
+      a.crouch = 0.35 + chg * 0.35;
+      a.armUp = 0.2 + chg * 0.5;
+      a.lean = -0.05;
+    } else {
+      a.crouch = 0.5 + chg * 0.25;
+      a.armReach = 0.2 + chg * 0.5;
+      a.armBackReach = 0.2 + chg * 0.5;
+    }
   }
 
   // --- 攻撃: ため→振り→後隙をフレーム進行から補間 ---
@@ -142,21 +181,24 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     const phase: "windup" | "active" | "recovery" =
       at < def.startup ? "windup" : at < def.startup + def.active ? "active" : "recovery";
     a.attackPhase = phase;
+    // 離した瞬間のため量 (0..1)。ためスマッシュの振りの大きさに使う。
+    a.charge = f.attack.charge ?? 0;
     const k = f.attack.kind;
     const reach = (w: number, ac: number, r: number) => (phase === "windup" ? w : phase === "active" ? ac : r);
     if (k === "fsmash") {
-      // ため中は後ろに引く。振りで大きく前に。
-      const charge = f.smashCharge ? Math.min(1, f.smashCharge.t) : 0;
+      // ため中は後ろに引く。振りで大きく前に。charge は離した瞬間のため量
+      // (f.smashCharge は離した時点で null になるため attack.charge を見る)。
+      const charge = a.charge;
       a.armReach = phase === "windup" ? -0.3 - charge * 0.4 : reach(-0.3, 1, 0.3);
       a.lean = phase === "windup" ? -0.16 - charge * 0.06 : reach(-0.16, 0.18, 0.05);
       a.crouch = phase === "windup" ? 0.3 : 0;
     } else if (k === "usmash") {
-      a.crouch = phase === "windup" ? 0.55 : 0.1;
-      a.armUp = reach(0.2, 1, 0.4);
+      a.crouch = phase === "windup" ? 0.4 + a.charge * 0.3 : 0.1;
+      a.armUp = reach(0.2 + a.charge * 0.4, 1, 0.4);
       a.armReach = 0;
       a.lean = -0.05;
     } else if (k === "dsmash") {
-      a.crouch = 0.7;
+      a.crouch = phase === "windup" ? 0.55 + a.charge * 0.25 : 0.7;
       a.armReach = reach(0.2, 0.9, 0.3);
       a.armBackReach = reach(0.2, 0.9, 0.3);
       a.lean = 0;
@@ -226,6 +268,25 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     }
   }
 
+  // --- 吹っ飛び (タンブル): 空中でヒットストゥン中かつ速度が大きいとき回転してもがく ---
+  // 本家は発射速度が一定以上でタンブルに移行する。弱い攻撃 (速度 380px/s 以下) は
+  // 今まで通りのけぞるだけ。回転は sin で往復させ、ヒットストゥンが切れると収まる。
+  if (!f.grounded && f.hitstun > 0 && f.respawn <= 0) {
+    const spd = Math.hypot(f.vx, f.vy);
+    const tumbleAmt = Math.min(1, Math.max(0, (spd - 380) / 220));
+    if (tumbleAmt > 0) {
+      a.tumble = Math.sin(t * 11) * 0.55 * tumbleAmt;
+      const flail = Math.sin(t * 22);
+      a.legFwdLift = 6 + Math.max(0, flail) * 5;
+      a.legBackLift = 6 + Math.max(0, -flail) * 5;
+      a.legFwdX = 4; a.legBackX = -4;
+      a.armUp = 1;
+      a.armReach = -0.3;
+      a.armBackReach = -0.3;
+      a.scaleY = 1.02;
+    }
+  }
+
   // --- シールド: ガード姿勢 (少ししゃがんで両腕を前に) ---
   if (f.shielding) {
     a.crouch = Math.max(a.crouch, 0.35);
@@ -261,11 +322,12 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     a.bobY = -3;
   }
 
-  // --- シールドブレイク (気絶): ふらふら ---
+  // --- シールドブレイク (気絶): ふらふら + 頭上に星 ---
   if (dizzy) {
     a.lean = Math.sin(t * 8) * 0.08 - 0.1;
     a.bobY = Math.sin(t * 8) * 1.5;
     a.armUp = 0.5;
+    a.stars = 0.75 + 0.25 * Math.sin(t * 6);
   }
 
   // --- つかまれている: もがく / つかんでいる: 腕を前に ---
@@ -286,15 +348,14 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 }
 
 
-// 1人用キーボード配置 (デフォルト)。左手 WASD で移動・ジャンプ、右手 J/K/L/U/I +
+// 1人用キーボード配置 (デフォルト)。左手 WASD で移動、右手 J/K/L/U/I +
 // Space でアクションに分ける両手配置: 攻撃 J は右手人差し指の一番押しやすい位置、
-// ジャンプは W (2人モードの 1P と同じ)。「上」は親指の Space に割り当て、
-// Space を押しながら J/K で上強・上スマッシュ・上必殺を出す。
-// W をジャンプと「上」の兼用 (タップジャンプ) にはしない: 兼用だと W を押した瞬間に
-// ジャンプが始まり、地上での上強・上スマッシュが出せなくなるため。
+// ジャンプは親指の Space。「上」は W に割り当て、W を押しながら J/K で
+// 上強・上スマッシュ・上必殺を出す (W はジャンプを兼ねないので、地上での
+// 上強・上スマッシュが確実に出る)。
 // 空中で下＋攻撃 (空下) を出すため、下 (S) とシールド (L) は必ず別のキーにする
 // (同じキーだとシールドが優先され空中回避が出て空下が出なくなる)。
-const SOLO_KEYS = { left: "KeyA", right: "KeyD", jump: "KeyW", up: "Space", shield: "KeyL", attack: "KeyJ", special: "KeyK", grab: "KeyU", taunt: "KeyI", down: "KeyS" };
+const SOLO_KEYS = { left: "KeyA", right: "KeyD", jump: "Space", up: "KeyW", shield: "KeyL", attack: "KeyJ", special: "KeyK", grab: "KeyU", taunt: "KeyI", down: "KeyS" };
 // 2人対戦モード専用の分割配置 (2人モードを選んだときだけ使う)。こちらも
 // 下とシールドは別キーにしている (1P: 下 S / シールド 左Shift、2P: 下 ↓ / シールド Enter)。
 const P1_KEYS = { left: "KeyA", right: "KeyD", jump: "KeyW", up: "KeyE", shield: "ShiftLeft", attack: "KeyF", special: "KeyG", grab: "KeyR", taunt: "KeyT", down: "KeyS" };
@@ -376,7 +437,7 @@ function drawCharacter(
   // しゃがみは縦を 0.86 倍まで潰す (以前の pose による scale と同じ量)。
   const squashY = anim.scaleY * (1 - 0.14 * anim.crouch);
   const squashX = anim.scaleX * (1 + 0.07 * anim.crouch);
-  ctx.rotate(anim.lean);
+  ctx.rotate(anim.lean + anim.tumble);
   ctx.translate(0, anim.bobY);
   ctx.scale(squashX, squashY);
 
@@ -721,6 +782,17 @@ function drawCharacter(
   if (pose === "taunt") {
     ctx.fillStyle = c.main;
     circle(ctx, 20, -38, 5.5);
+  }
+  // シールドブレイクの星 (頭上で回る。Online 側と同じ見た目)
+  if (anim.stars > 0) {
+    ctx.save();
+    ctx.globalAlpha = anim.stars;
+    ctx.fillStyle = "#ffd60a";
+    for (let i = 0; i < 3; i++) {
+      const sa = t * 6 + (i * Math.PI * 2) / 3;
+      drawStar(ctx, Math.cos(sa) * 16, -40 + Math.sin(sa) * 5, 4.5, 2, 5);
+    }
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -1235,8 +1307,8 @@ function ControlsLegend() {
   // 1人用配置をメイン表示。2人対戦モードのときだけ分割配置になる。
   const rows: { action: string; keys: string[] }[] = [
     { action: "移動", keys: ["A", "D"] },
-    { action: "ジャンプ", keys: ["W"] },
-    { action: "上 (上スマッシュ・上必殺)", keys: ["Space"] },
+    { action: "ジャンプ", keys: ["Space"] },
+    { action: "上 (上スマッシュ・上必殺)", keys: ["W"] },
     { action: "下 (急降下・下強 / 空中で下＋攻撃で空下)", keys: ["S"] },
     { action: "シールド", keys: ["L"] },
     { action: "攻撃 (タップで強攻撃、長押しでスマッシュため)", keys: ["J"] },
@@ -1258,7 +1330,7 @@ function ControlsLegend() {
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、W でジャンプ、右手 J/K/L/U/I でアクション。Space を押しながら J/K で上強・上スマッシュ・上必殺。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、Space でジャンプ、右手 J/K/L/U/I でアクション。W を押しながら J/K で上強・上スマッシュ・上必殺。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
       <p className="text-[11px] text-white/45">2人対戦を選ぶと 1P は A/D/W/E/S/F/G/R/T (シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>
     </div>
   );

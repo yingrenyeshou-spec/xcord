@@ -23,6 +23,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     }
   }
 
+  const emoji = await prisma.serverEmoji.findUnique({ where: { id: params.emojiId }, select: { serverId: true } });
+  if (!emoji || emoji.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+
   await prisma.serverEmoji.delete({ where: { id: params.emojiId } });
   return NextResponse.json({ ok: true });
 }

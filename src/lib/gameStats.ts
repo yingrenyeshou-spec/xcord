@@ -3,7 +3,7 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario";
 export type GameResult = "win" | "lose" | "draw";
 
 export type GameRecord = {
@@ -25,7 +25,7 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -36,6 +36,9 @@ export const GAME_LABELS: Record<GameKey, string> = {
   memory: "神経衰弱",
   fighter: "スマッシュ対戦",
   clicker: "クリッカー",
+  solitaire: "ソリティア",
+  snake: "蛇ゲーム",
+  mario: "マリオブラザーズ",
 };
 
 const STORAGE_KEY = "xcord.gamestats.v1";

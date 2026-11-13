@@ -139,7 +139,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const remaining = await prisma.channel.count({ where: { serverId: params.id, threadOfId: null } });
   if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
 
-  const deletedChannel = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { name: true } });
+  const deletedChannel = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { name: true, serverId: true } });
+  if (!deletedChannel || deletedChannel.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   await prisma.channel.delete({ where: { id: params.channelId } });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.delete", targetType: "channel", targetId: params.channelId, targetName: deletedChannel?.name || null });
   pushServerEvent(params.id, "server:channel-update", { action: "deleted", channelId: params.channelId });

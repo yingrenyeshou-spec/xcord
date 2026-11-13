@@ -4,11 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { callGemini } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
-import {
-  canViewPost,
-  getCloseFriendOwnerIds,
-  getFollowingIds,
-} from "@/lib/visibility";
+import { canInteractWithPost } from "@/lib/postAccess";
 
 // 外国語投稿の自動翻訳。
 // GET /api/posts/[id]/translate?lang=ja
@@ -26,19 +22,21 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   const post = await prisma.post.findUnique({
     where: { id: params.id },
-    select: { id: true, content: true, visibility: true, authorId: true, detectedLang: true },
+    select: { id: true, content: true, visibility: true, authorId: true, detectedLang: true, author: { select: { isPrivate: true } } },
   });
   if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
   if (!post.content?.trim()) return NextResponse.json({ error: "翻訳できるテキストがありません" }, { status: 400 });
 
-  const [followingIds, closeFriendOwnerIds] = await Promise.all([
-    getFollowingIds(meId),
-    getCloseFriendOwnerIds(meId),
-  ]);
-  const canView =
-    isAdmin ||
-    canViewPost({ meId, isAdmin, authorId: post.authorId, visibility: post.visibility, followingIds, closeFriendOwnerIds });
-  if (!canView) return NextResponse.json({ error: "この投稿は閲覧できません" }, { status: 403 });
+  // V-H5: canViewPost だけでは鍵アカウントの public 投稿が通るため、
+  // preview / engagements と同じ canInteractWithPost でゲートする。
+  const allowed = await canInteractWithPost({
+    meId,
+    isAdmin,
+    authorId: post.authorId,
+    visibility: post.visibility,
+    authorPrivate: post.author?.isPrivate,
+  });
+  if (!allowed) return NextResponse.json({ error: "この投稿は閲覧できません" }, { status: 403 });
 
   const cached = await prisma.postTranslation.findUnique({
     where: { postId_lang: { postId: post.id, lang: targetLang } },

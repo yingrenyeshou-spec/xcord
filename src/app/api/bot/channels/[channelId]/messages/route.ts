@@ -35,7 +35,7 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   if (channel.archivedAt) {
     return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
   }
-  if (await isRateLimited(`bot:${bot.id}`, 5, 10)) {
+  if (await isRateLimited(`bot:${bot.id}`, 5, 10_000)) {
     return NextResponse.json({ error: "送信が多すぎます。少し待ってください" }, { status: 429 });
   }
   const body = await req.json().catch(() => ({}));

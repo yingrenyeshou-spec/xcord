@@ -53,7 +53,7 @@ export default function HtmlSnippetCard({ code }: { code: string }) {
       {previewOpen && (
         <iframe
           title="HTMLプレビュー"
-          sandbox="allow-scripts allow-popups"
+          sandbox="allow-scripts"
           srcDoc={code}
           className="w-full h-72 bg-white border-t border-app"
         />

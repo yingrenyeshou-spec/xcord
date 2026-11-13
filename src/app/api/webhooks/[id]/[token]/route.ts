@@ -22,7 +22,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (webhook.channel.type !== "text") {
     return NextResponse.json({ error: "テキストチャンネルではありません" }, { status: 400 });
   }
-  if (await isRateLimited(`webhook:${webhook.id}`, 5, 10)) {
+  if (await isRateLimited(`webhook:${webhook.id}`, 5, 10_000)) {
     return NextResponse.json({ error: "送信が多すぎます。少し待ってください" }, { status: 429 });
   }
   const body = await req.json().catch(() => ({}));

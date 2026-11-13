@@ -12,14 +12,37 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypt
  * "xcord-dm-encryption-v1")。専用キーの設定が望ましいが、フォールバックでも
  * NEXTAUTH_SECRET が漏れない限り復号できない。
  * 注意: 鍵を変えると過去の暗号文は復号できなくなる (decrypt は入力をそのまま返す)。
+ *
+ * Fail-closed (V-H6): 両方の秘密が無い環境では、公開定数
+ * `SHA-256("xcord-dm-encryption-v1:")` を鍵にしてはいけないため、起動時
+ * (import 時) と getKey() の両方で例外を投げる。DM_ENCRYPTION_KEY の
+ * 設定自体は必須にしない (本番は render.yaml の generateValue で
+ * NEXTAUTH_SECRET が必ず設定されるため)。`next build` 中はルートモジュール
+ * の実行を伴わないので、ビルドを壊さないよう NEXT_PHASE で除外する。
  */
 const PREFIX = "dm1:";
+
+function requireConfiguredKey(): void {
+  const hex = process.env.DM_ENCRYPTION_KEY;
+  if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) return;
+  if (process.env.NEXTAUTH_SECRET) return;
+  throw new Error(
+    "DM encryption key is not configured: set DM_ENCRYPTION_KEY (64 hex chars) or NEXTAUTH_SECRET",
+  );
+}
+
+// 起動時チェック (ビルド中を除く)。
+if (process.env.NEXT_PHASE !== "phase-production-build") {
+  requireConfiguredKey();
+}
 
 function getKey(): Buffer {
   const hex = process.env.DM_ENCRYPTION_KEY;
   if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) return Buffer.from(hex, "hex");
   // フォールバック: NEXTAUTH_SECRET から派生。NEXTAUTH_SECRET 自体は鍵として使わず、
   // 用途別の固定ソルトを混ぜて SHA-256 で 32 バイトへ落とし込む。
+  // 両方とも無い場合はここでも fail-closed (公開定数を鍵にしない)。
+  requireConfiguredKey();
   return createHash("sha256")
     .update(`xcord-dm-encryption-v1:${process.env.NEXTAUTH_SECRET || ""}`)
     .digest();

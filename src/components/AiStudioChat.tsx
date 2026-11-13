@@ -323,7 +323,7 @@ function downloadBlob(filename: string, content: string, mime = "text/plain") {
 // C3: 以前は Blob URL を window.open していたが、Blob URL は作成元の
 // オリジンを継承するため、AI 出力中の <script> が xcord オリジンで実行され
 // Cookie / localStorage に触れた。HtmlSnippetCard と同じく、
-// sandbox="allow-scripts allow-popups" (allow-same-origin なし) の iframe
+// sandbox="allow-scripts" (allow-same-origin なし) の iframe
 // に srcDoc で流し込む方式に限定する。新しいタブは開かない。
 async function downloadZip(files: CodeFile[]) {
   const JSZip = (await import("jszip")).default;
@@ -387,7 +387,7 @@ function CodeBlock({ file }: { file: CodeFile }) {
       {html && previewOpen && (
         <iframe
           title="HTMLプレビュー"
-          sandbox="allow-scripts allow-popups"
+          sandbox="allow-scripts"
           srcDoc={file.code}
           className="w-full h-72 bg-white border-t border-app"
         />

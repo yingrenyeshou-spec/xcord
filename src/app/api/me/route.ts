@@ -5,6 +5,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
+import { isRateLimited } from "@/lib/rateLimit";
+import { safeHref } from "@/lib/safeHref";
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -71,8 +73,10 @@ export async function PATCH(req: Request) {
       if (!Number.isNaN(d.getTime())) data.birthday = d;
     }
   }
-  if (typeof body.avatarUrl === "string") data.avatarUrl = body.avatarUrl;
-  if (typeof body.bannerUrl === "string") data.bannerUrl = body.bannerUrl;
+  // avatarUrl / bannerUrl は http(s) のみ・1000文字まで。無効な値は null にする
+  // (website と同じく生の入力をそのまま保存しない)。
+  if (typeof body.avatarUrl === "string") data.avatarUrl = safeHref(body.avatarUrl.trim().slice(0, 1000));
+  if (typeof body.bannerUrl === "string") data.bannerUrl = safeHref(body.bannerUrl.trim().slice(0, 1000));
   if (typeof body.xHandle === "string" || body.xHandle === null) data.xHandle = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
   if (typeof body.instagramHandle === "string" || body.instagramHandle === null) data.instagramHandle = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
   if (typeof body.theme === "string") data.theme = body.theme;
@@ -97,6 +101,11 @@ export async function PATCH(req: Request) {
   const requestedUsername = typeof body.username === "string" ? body.username.trim().toLowerCase() : null;
   const wantsUsernameChange = !!requestedUsername;
   const wantsPasswordChange = !!body.newPassword;
+
+  // パスワード変更は currentPassword の総当たりを防ぐため、1時間に5回まで。
+  if (wantsPasswordChange && isRateLimited(`password-change:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "パスワード変更の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   let me: any = null;
   if (wantsUsernameChange || wantsPasswordChange) {

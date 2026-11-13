@@ -1,0 +1,706 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { loadStats, reportGameResult } from "@/lib/gameStats";
+
+// ソリティア (クロンダイク・ソロ)。ローカルのみ。
+// - 52 枚・場 7 列 (1〜7 枚・一番上だけ表向き)・組札 4 つ (同じマークで A→K)
+// - 場は赤黒交互に降順、空の列には K (K から始まる並び) だけ置ける
+// - 山札は 1 枚引き / 3 枚引きを切替可 (切り替えると新しいゲーム)。
+//   1 枚引きは配り直し無制限、3 枚引きは配り直し 2 回まで (3 パス分)
+// - 操作: タップで選んでタップで置く (タップ移動が基本・スマホ対応)、
+//   デスクトップはドラッグ＆ドロップ可、ダブルタップで組札へ自動送り
+// - スコア: 山札→場 +15 / 山札→組札 +10 / 場→組札 +15 /
+//   カードをめくる +5 / 組札→場 -15 (0 未満にはならない)
+// - クリアで reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: 秒数, lowerIsBetter: true } })
+
+const SUITS = ["spade", "heart", "diamond", "club"] as const;
+type Suit = (typeof SUITS)[number];
+
+const SUIT_SYMBOL: Record<Suit, string> = { spade: "♠", heart: "♥", diamond: "♦", club: "♣" };
+const SUIT_LABEL: Record<Suit, string> = { spade: "スペード", heart: "ハート", diamond: "ダイヤ", club: "クラブ" };
+const SUIT_RED: Record<Suit, boolean> = { spade: false, heart: true, diamond: true, club: false };
+const RANK_LABEL = ["", "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+
+type CardT = { id: number; suit: Suit; rank: number; faceUp: boolean };
+type GameState = { tableau: CardT[][]; foundations: CardT[][]; stock: CardT[]; waste: CardT[] };
+type Selection =
+  | { from: "waste" }
+  | { from: "tableau"; col: number; idx: number }
+  | { from: "foundation"; suit: Suit };
+type Dest = { type: "tableau"; col: number } | { type: "foundation"; suit: Suit };
+type Snapshot = { game: GameState; score: number; moves: number; redealsLeft: number | null };
+type DrawCount = 1 | 3;
+type Phase = "playing" | "won";
+
+const DRAW3_REDEALS = 2; // 3 枚引きの配り直し回数 (3 パス分)
+
+function suitIndex(s: Suit): number {
+  return SUITS.indexOf(s);
+}
+
+function makeDeck(): CardT[] {
+  const deck: CardT[] = [];
+  for (let s = 0; s < 4; s++) {
+    for (let r = 1; r <= 13; r++) {
+      deck.push({ id: s * 13 + (r - 1), suit: SUITS[s], rank: r, faceUp: false });
+    }
+  }
+  return deck;
+}
+
+function shuffled<T>(arr: T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function dealGame(): GameState {
+  const deck = shuffled(makeDeck());
+  const tableau: CardT[][] = Array.from({ length: 7 }, () => []);
+  for (let col = 0; col < 7; col++) {
+    for (let i = 0; i <= col; i++) {
+      const c = deck.pop()!;
+      tableau[col].push({ ...c, faceUp: i === col });
+    }
+  }
+  return { tableau, foundations: [[], [], [], []], stock: deck, waste: [] };
+}
+
+function cloneGame(g: GameState): GameState {
+  return {
+    tableau: g.tableau.map((col) => col.map((c) => ({ ...c }))),
+    foundations: g.foundations.map((pile) => pile.map((c) => ({ ...c }))),
+    stock: g.stock.map((c) => ({ ...c })),
+    waste: g.waste.map((c) => ({ ...c })),
+  };
+}
+
+/** 場の列の上にこのカードを置けるか。top が undefined = 空の列 (K のみ)。 */
+function canTableau(card: CardT, top: CardT | undefined): boolean {
+  if (!top) return card.rank === 13;
+  if (!top.faceUp) return false;
+  return SUIT_RED[card.suit] !== SUIT_RED[top.suit] && card.rank === top.rank - 1;
+}
+
+/** 組札にこのカードを置けるか (同じマークで A→K)。 */
+function canFoundation(card: CardT, pile: CardT[]): boolean {
+  if (pile.length === 0) return card.rank === 1;
+  return card.rank === pile[pile.length - 1].rank + 1;
+}
+
+function fmtTime(s: number): string {
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function CardView(props: {
+  card: CardT;
+  selected?: boolean;
+  dimmed?: boolean;
+  className?: string;
+  onClick?: () => void;
+  onDoubleClick?: () => void;
+  onDragStart?: (e: React.DragEvent) => void;
+  onDragEnd?: () => void;
+}) {
+  const { card } = props;
+  if (!card.faceUp) {
+    return (
+      <div
+        onClick={props.onClick}
+        className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-indigo-300/60 bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-700 shadow-md flex items-center justify-center select-none ${props.className ?? ""}`}
+      >
+        <span className="text-white/25 text-lg sm:text-2xl font-black">♠</span>
+      </div>
+    );
+  }
+  const red = SUIT_RED[card.suit];
+  const color = red ? "text-red-600" : "text-slate-800";
+  return (
+    <div
+      draggable={!!props.onDragStart}
+      onDragStart={props.onDragStart}
+      onDragEnd={props.onDragEnd}
+      onClick={props.onClick}
+      onDoubleClick={props.onDoubleClick}
+      className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-slate-300 bg-white shadow-md select-none cursor-pointer ${color} ${
+        props.selected ? "ring-4 ring-yellow-300 z-10" : ""
+      } ${props.dimmed ? "opacity-70" : ""} ${props.className ?? ""}`}
+    >
+      <div className="absolute top-0.5 left-1 sm:top-1 sm:left-1.5 flex flex-col items-center leading-none">
+        <span className="text-[11px] sm:text-base font-black">{RANK_LABEL[card.rank]}</span>
+        <span className="text-[11px] sm:text-base leading-none">{SUIT_SYMBOL[card.suit]}</span>
+      </div>
+      <div className="absolute inset-0 flex items-center justify-center">
+        <span className="text-xl sm:text-3xl">{SUIT_SYMBOL[card.suit]}</span>
+      </div>
+      <div className="absolute bottom-0.5 right-1 sm:bottom-1 sm:right-1.5 flex flex-col items-center leading-none rotate-180">
+        <span className="text-[11px] sm:text-base font-black">{RANK_LABEL[card.rank]}</span>
+        <span className="text-[11px] sm:text-base leading-none">{SUIT_SYMBOL[card.suit]}</span>
+      </div>
+    </div>
+  );
+}
+
+export default function Solitaire() {
+  const [game, setGame] = useState<GameState>(() => dealGame());
+  const [score, setScore] = useState(0);
+  const [moves, setMoves] = useState(0);
+  const [redealsLeft, setRedealsLeft] = useState<number | null>(null); // 1 枚引きは無制限 (null)
+  const [drawCount, setDrawCount] = useState<DrawCount>(1);
+  const [phase, setPhase] = useState<Phase>("playing");
+  const [seconds, setSeconds] = useState(0);
+  const [started, setStarted] = useState(false);
+  const [sel, setSel] = useState<Selection | null>(null);
+  const [notice, setNotice] = useState("");
+  const [history, setHistory] = useState<Snapshot[]>([]);
+  const [bestSec, setBestSec] = useState<number | null>(() => {
+    const v = loadStats().records["solitaire:time"];
+    return typeof v === "number" ? v : null;
+  });
+  const reportedRef = useRef(false);
+  const dragSelRef = useRef<Selection | null>(null);
+
+  // タイマー: 最初のアクションから計測
+  useEffect(() => {
+    if (!started || phase !== "playing") return;
+    const id = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [started, phase]);
+
+  // お知らせは数秒で消す
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(""), 3000);
+    return () => clearTimeout(id);
+  }, [notice]);
+
+  const ensureStarted = () => {
+    if (!started) setStarted(true);
+  };
+
+  const pushHistory = () => {
+    setHistory((h) => [...h.slice(-199), { game: cloneGame(game), score, moves, redealsLeft }]);
+  };
+
+  const newGame = (draw: DrawCount) => {
+    setDrawCount(draw);
+    setGame(dealGame());
+    setScore(0);
+    setMoves(0);
+    setRedealsLeft(draw === 3 ? DRAW3_REDEALS : null);
+    setHistory([]);
+    setSel(null);
+    setPhase("playing");
+    setSeconds(0);
+    setStarted(false);
+    reportedRef.current = false;
+    dragSelRef.current = null;
+    setNotice("");
+  };
+
+  const undo = () => {
+    if (history.length === 0 || phase === "won") return;
+    const snap = history[history.length - 1];
+    setHistory((h) => h.slice(0, -1));
+    setGame(snap.game);
+    setScore(snap.score);
+    setMoves(snap.moves);
+    setRedealsLeft(snap.redealsLeft);
+    setSel(null);
+    setNotice("1 手戻しました");
+  };
+
+  /** 選択中のカード (場の並びは先頭から末尾まで全部)。 */
+  const selectedCards = (s: Selection | null): CardT[] | null => {
+    if (!s) return null;
+    if (s.from === "waste") return game.waste.length ? [game.waste[game.waste.length - 1]] : null;
+    if (s.from === "foundation") {
+      const pile = game.foundations[suitIndex(s.suit)];
+      return pile.length ? [pile[pile.length - 1]] : null;
+    }
+    return game.tableau[s.col].slice(s.idx);
+  };
+
+  /** 選択中の移動を試みる。成功したら true。 */
+  const doMove = (from: Selection, dest: Dest): boolean => {
+    if (phase === "won") return false;
+    const cards = selectedCards(from);
+    if (!cards || cards.length === 0) return false;
+    const moving = cards[0];
+    if (dest.type === "tableau") {
+      if (from.from === "tableau" && from.col === dest.col) return false;
+      const col = game.tableau[dest.col];
+      if (!canTableau(moving, col[col.length - 1])) return false;
+    } else {
+      if (cards.length !== 1) return false;
+      if (moving.suit !== dest.suit) return false;
+      if (!canFoundation(moving, game.foundations[suitIndex(dest.suit)])) return false;
+    }
+    pushHistory();
+    const next = cloneGame(game);
+    let flipBonus = 0;
+    if (from.from === "waste") {
+      next.waste.pop();
+    } else if (from.from === "foundation") {
+      next.foundations[suitIndex(from.suit)].pop();
+    } else {
+      const src = next.tableau[from.col];
+      src.splice(from.idx);
+      const newTop = src[src.length - 1];
+      if (newTop && !newTop.faceUp) {
+        newTop.faceUp = true;
+        flipBonus = 5;
+      }
+    }
+    if (dest.type === "tableau") {
+      next.tableau[dest.col].push(...cards);
+    } else {
+      next.foundations[suitIndex(dest.suit)].push(...cards);
+    }
+    let delta = 0;
+    if (dest.type === "foundation") delta = from.from === "waste" ? 10 : 15;
+    else if (from.from === "waste") delta = 15;
+    else if (from.from === "foundation") delta = -15;
+    delta += flipBonus;
+    setGame(next);
+    setScore((s) => Math.max(0, s + delta));
+    setMoves((m) => m + 1);
+    setSel(null);
+    ensureStarted();
+    if (next.foundations.every((f) => f.length === 13)) {
+      setPhase("won");
+      if (!reportedRef.current) {
+        reportedRef.current = true;
+        reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: seconds, lowerIsBetter: true } });
+        const v = loadStats().records["solitaire:time"];
+        if (typeof v === "number") setBestSec(v);
+      }
+    }
+    return true;
+  };
+
+  /** 山札をめくる / 空なら配り直す。 */
+  const draw = () => {
+    if (phase === "won") return;
+    setSel(null);
+    if (game.stock.length === 0) {
+      if (game.waste.length === 0) {
+        setNotice("山札も捨て札もありません");
+        return;
+      }
+      if (drawCount === 3 && (redealsLeft ?? 0) <= 0) {
+        setNotice("配り直しの回数を使い切りました");
+        return;
+      }
+      pushHistory();
+      const next = cloneGame(game);
+      next.stock = next.waste
+        .slice()
+        .reverse()
+        .map((c) => ({ ...c, faceUp: false }));
+      next.waste = [];
+      setGame(next);
+      if (drawCount === 3) setRedealsLeft((r) => (r ?? 0) - 1);
+      setNotice(
+        drawCount === 3
+          ? `山札を配り直しました (残り ${(redealsLeft ?? 0) - 1} 回)`
+          : "山札を配り直しました",
+      );
+      ensureStarted();
+      return;
+    }
+    pushHistory();
+    const next = cloneGame(game);
+    const n = Math.min(drawCount, next.stock.length);
+    for (let i = 0; i < n; i++) {
+      const c = next.stock.pop()!;
+      next.waste.push({ ...c, faceUp: true });
+    }
+    setGame(next);
+    setMoves((m) => m + 1);
+    ensureStarted();
+  };
+
+  /** 選択中 (または指定) のカード 1 枚を組札へ自動で送る。 */
+  const autoToFoundation = (from: Selection) => {
+    const cards = selectedCards(from);
+    if (!cards || cards.length !== 1) return;
+    const card = cards[0];
+    if (!doMove(from, { type: "foundation", suit: card.suit })) {
+      setNotice("組札に置けるカードではありません");
+    }
+  };
+
+  // ---- クリック操作 ----
+  const onTableauCardClick = (col: number, idx: number) => {
+    const card = game.tableau[col][idx];
+    if (!card.faceUp) return;
+    if (sel) {
+      if (sel.from === "tableau" && sel.col === col && idx >= sel.idx) {
+        setSel(null); // 選択中の並びをもう一度タップ → 選択解除
+        return;
+      }
+      if (doMove(sel, { type: "tableau", col })) return;
+    }
+    setSel({ from: "tableau", col, idx });
+  };
+
+  const onWasteClick = () => {
+    if (game.waste.length === 0) return;
+    if (sel?.from === "waste") {
+      setSel(null);
+      return;
+    }
+    setSel({ from: "waste" });
+  };
+
+  const onFoundationClick = (suit: Suit) => {
+    const pile = game.foundations[suitIndex(suit)];
+    if (sel?.from === "foundation" && sel.suit === suit) {
+      setSel(null); // 選択中の組札をもう一度タップ → 選択解除
+      return;
+    }
+    if (sel) {
+      if (!doMove(sel, { type: "foundation", suit })) setNotice("組札には置けません");
+      return;
+    }
+    if (pile.length > 0) setSel({ from: "foundation", suit });
+  };
+
+  const onEmptyColumnClick = (col: number) => {
+    if (!sel) return;
+    if (!doMove(sel, { type: "tableau", col })) setNotice("空の列には K からしか置けません");
+  };
+
+  // ---- ドラッグ＆ドロップ (デスクトップ) ----
+  const dragStart = (s: Selection) => (e: React.DragEvent) => {
+    dragSelRef.current = s;
+    setSel(s);
+    e.dataTransfer.effectAllowed = "move";
+    try {
+      e.dataTransfer.setData("text/plain", "card");
+    } catch {
+      /* noop */
+    }
+  };
+  const dragEnd = () => {
+    dragSelRef.current = null;
+  };
+
+  const canDropOnTableau = (s: Selection, col: number): boolean => {
+    const cards = selectedCards(s);
+    if (!cards || cards.length === 0) return false;
+    if (s.from === "tableau" && s.col === col) return false;
+    const target = game.tableau[col];
+    return canTableau(cards[0], target[target.length - 1]);
+  };
+  const canDropOnFoundation = (s: Selection, suit: Suit): boolean => {
+    const cards = selectedCards(s);
+    if (!cards || cards.length !== 1) return false;
+    return cards[0].suit === suit && canFoundation(cards[0], game.foundations[suitIndex(suit)]);
+  };
+
+  // ---- 選択中の合法な置き場所 (ヒント表示用) ----
+  const selCards = selectedCards(sel);
+  const selTop = selCards?.[0] ?? null;
+  const hintTableau = game.tableau.map((col, i) => {
+    if (!selTop || !selCards) return false;
+    if (sel?.from === "tableau" && sel.col === i) return false;
+    return canTableau(selTop, col[col.length - 1]);
+  });
+  const hintFoundation = SUITS.map((s) => {
+    if (!selTop || !selCards || selCards.length !== 1) return false;
+    return selTop.suit === s && canFoundation(selTop, game.foundations[suitIndex(s)]);
+  });
+
+  const wasteTop = game.waste[game.waste.length - 1];
+
+  const confetti = useMemo(() => {
+    if (phase !== "won") return [];
+    const chars = ["🎉", "✨", "🃏", "⭐", "🎊", "♠", "♥"];
+    return Array.from({ length: 28 }, (_, i) => ({
+      id: i,
+      left: Math.random() * 100,
+      delay: Math.random() * 2,
+      dur: 2.5 + Math.random() * 2,
+      size: 14 + Math.random() * 18,
+      ch: chars[i % chars.length],
+    }));
+  }, [phase]);
+
+  return (
+    <div className="rounded-2xl bg-emerald-900 p-2 sm:p-4 text-white shadow-lg">
+      <style>{`@keyframes sol-fall { from { transform: translateY(-5vh) rotate(0deg); } to { transform: translateY(110vh) rotate(720deg); } }`}</style>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-lg sm:text-xl font-black">🃏 ソリティア</h2>
+        <span className="text-xs text-emerald-100/70">クロンダイク</span>
+        <div className="ml-auto flex gap-2">
+          <button
+            type="button"
+            onClick={undo}
+            disabled={history.length === 0 || phase === "won"}
+            className="rounded-lg bg-white/10 px-3 py-1.5 text-xs sm:text-sm font-bold hover:bg-white/20 disabled:opacity-40"
+          >
+            ↩ 元に戻す
+          </button>
+          <button
+            type="button"
+            onClick={() => newGame(drawCount)}
+            className="rounded-lg bg-white px-3 py-1.5 text-xs sm:text-sm font-bold text-emerald-900 hover:bg-emerald-100"
+          >
+            新しいゲーム
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+        <span>
+          スコア <b className="text-yellow-200">{score}</b>
+        </span>
+        <span>
+          手数 <b>{moves}</b>
+        </span>
+        <span>
+          タイム <b>{fmtTime(seconds)}</b>
+        </span>
+        <span>
+          ベスト <b>{bestSec != null ? fmtTime(bestSec) : "—"}</b>
+        </span>
+        <span className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => drawCount !== 1 && newGame(1)}
+            className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+              drawCount === 1 ? "bg-white text-emerald-900" : "bg-white/10 hover:bg-white/20"
+            }`}
+          >
+            1 枚引き
+          </button>
+          <button
+            type="button"
+            onClick={() => drawCount !== 3 && newGame(3)}
+            className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+              drawCount === 3 ? "bg-white text-emerald-900" : "bg-white/10 hover:bg-white/20"
+            }`}
+          >
+            3 枚引き
+          </button>
+        </span>
+      </div>
+      <p className="mt-1 text-[11px] leading-relaxed text-emerald-100/60">
+        スコア: 山札→場 +15 / 山札→組札 +10 / 場→組札 +15 / めくる +5 / 組札→場
+        −15。3 枚引きは配り直し 2 回まで (1 枚引きは無制限)。引き方を切り替えると新しいゲームになります。
+      </p>
+      <p className="mt-1 min-h-[16px] text-xs text-yellow-200">{notice}</p>
+
+      {/* 山札・捨て札・組札 */}
+      <div className="mt-1 grid grid-cols-7 gap-1 sm:gap-2">
+        <div className="relative">
+          {game.stock.length > 0 ? (
+            <button
+              type="button"
+              onClick={draw}
+              aria-label="山札をめくる"
+              className="relative block w-full aspect-[5/7] rounded-md sm:rounded-lg border border-indigo-300/60 bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-700 shadow-md hover:brightness-110"
+            >
+              <span className="text-white/25 text-lg sm:text-2xl font-black">♠</span>
+              <span className="absolute bottom-1 right-1 rounded bg-black/50 px-1 text-[10px] font-bold">
+                {game.stock.length}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={draw}
+              disabled={game.waste.length === 0 || (drawCount === 3 && (redealsLeft ?? 0) <= 0)}
+              className="flex w-full aspect-[5/7] flex-col items-center justify-center rounded-md sm:rounded-lg border-2 border-dashed border-white/40 text-white/70 hover:bg-white/5 disabled:opacity-40"
+            >
+              <span className="text-lg leading-none">↻</span>
+              <span className="mt-1 px-0.5 text-center text-[10px] leading-tight">
+                {drawCount === 3 ? `配り直し残り ${redealsLeft ?? 0} 回` : "配り直す"}
+              </span>
+            </button>
+          )}
+        </div>
+
+        <div className="relative">
+          {wasteTop ? (
+            <>
+              <CardView
+                card={wasteTop}
+                selected={sel?.from === "waste"}
+                onClick={onWasteClick}
+                onDoubleClick={() => autoToFoundation({ from: "waste" })}
+                onDragStart={dragStart({ from: "waste" })}
+                onDragEnd={dragEnd}
+              />
+              {game.waste.length > 1 && (
+                <span className="absolute -bottom-1 -right-1 z-10 rounded-full bg-black/60 px-1.5 text-[10px] font-bold">
+                  ×{game.waste.length}
+                </span>
+              )}
+            </>
+          ) : (
+            <div className="w-full aspect-[5/7] rounded-md sm:rounded-lg border-2 border-dashed border-white/25" />
+          )}
+        </div>
+
+        <div />
+
+        {SUITS.map((suit, si) => {
+          const pile = game.foundations[si];
+          const top = pile[pile.length - 1];
+          return (
+            <div
+              key={suit}
+              className="relative"
+              onDragOver={(e) => {
+                const s = dragSelRef.current;
+                if (s && canDropOnFoundation(s, suit)) e.preventDefault();
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const s = dragSelRef.current;
+                dragSelRef.current = null;
+                if (s) doMove(s, { type: "foundation", suit });
+              }}
+            >
+              {top ? (
+                <CardView
+                  card={top}
+                  selected={sel?.from === "foundation" && sel.suit === suit}
+                  onClick={() => onFoundationClick(suit)}
+                  onDragStart={dragStart({ from: "foundation", suit })}
+                  onDragEnd={dragEnd}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onFoundationClick(suit)}
+                  aria-label={`${SUIT_LABEL[suit]}の組札`}
+                  className={`flex w-full aspect-[5/7] items-center justify-center rounded-md sm:rounded-lg border-2 border-dashed text-xl sm:text-2xl ${
+                    hintFoundation[si]
+                      ? "border-yellow-300 bg-yellow-300/15 text-yellow-200"
+                      : "border-white/25 text-white/30"
+                  }`}
+                >
+                  {SUIT_SYMBOL[suit]}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 場 (7 列) */}
+      <div className="mt-2 grid grid-cols-7 gap-1 sm:gap-2 sm:mt-3">
+        {game.tableau.map((col, ci) => (
+          <div
+            key={ci}
+            onDragOver={(e) => {
+              const s = dragSelRef.current;
+              if (s && canDropOnTableau(s, ci)) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const s = dragSelRef.current;
+              dragSelRef.current = null;
+              if (s) doMove(s, { type: "tableau", col: ci });
+            }}
+          >
+            {col.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => onEmptyColumnClick(ci)}
+                aria-label={`空の列 ${ci + 1}`}
+                className={`flex w-full aspect-[5/7] items-center justify-center rounded-md sm:rounded-lg border-2 border-dashed text-lg sm:text-xl font-black ${
+                  hintTableau[ci]
+                    ? "border-yellow-300 bg-yellow-300/15 text-yellow-200"
+                    : "border-white/25 text-white/30"
+                }`}
+              >
+                K
+              </button>
+            ) : (
+              col.map((card, idx) => {
+                const inSelection =
+                  sel?.from === "tableau" && sel.col === ci && idx >= sel.idx;
+                const overlapClass =
+                  idx === 0
+                    ? ""
+                    : col[idx - 1].faceUp
+                      ? "mt-[-24px] sm:mt-[-32px]"
+                      : "mt-[-14px] sm:mt-[-18px]";
+                const isTop = idx === col.length - 1;
+                return (
+                  <CardView
+                    key={card.id}
+                    card={card}
+                    selected={inSelection}
+                    className={overlapClass}
+                    onClick={() => onTableauCardClick(ci, idx)}
+                    onDoubleClick={
+                      isTop ? () => autoToFoundation({ from: "tableau", col: ci, idx }) : undefined
+                    }
+                    onDragStart={
+                      card.faceUp ? dragStart({ from: "tableau", col: ci, idx }) : undefined
+                    }
+                    onDragEnd={card.faceUp ? dragEnd : undefined}
+                  />
+                );
+              })
+            )}
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-3 text-[11px] leading-relaxed text-emerald-100/60">
+        遊び方: カードをタップして選び、置きたい場所をタップします。選ぶと置ける場所が黄色く光ります。
+        ドラッグ＆ドロップもできます。カードをダブルタップすると組札へ自動で送ります。
+        場は赤黒交互に降順、組札は同じマークで A→K、空の列には K から置けます。
+      </p>
+
+      {phase === "won" && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden>
+            {confetti.map((p) => (
+              <span
+                key={p.id}
+                style={{
+                  left: `${p.left}%`,
+                  fontSize: p.size,
+                  animation: `sol-fall ${p.dur}s linear ${p.delay}s infinite`,
+                }}
+                className="absolute -top-8"
+              >
+                {p.ch}
+              </span>
+            ))}
+          </div>
+          <div className="relative w-full max-w-xs rounded-2xl bg-white p-6 text-center text-slate-900 shadow-2xl">
+            <div className="text-4xl">🎉</div>
+            <h3 className="mt-2 text-xl font-black">ソリティア クリア！</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              タイム {fmtTime(seconds)} ・ スコア {score} ・ 手数 {moves}
+            </p>
+            {bestSec != null && (
+              <p className="mt-1 text-xs text-slate-500">ベストタイム {fmtTime(bestSec)}</p>
+            )}
+            <button
+              type="button"
+              onClick={() => newGame(drawCount)}
+              className="mt-4 w-full rounded-xl bg-emerald-600 px-4 py-2.5 font-bold text-white hover:bg-emerald-500"
+            >
+              もう一度遊ぶ
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 未読バッジ用の軽量カウント。GET の一覧と同じ数え方にするため、
 // 対象は最新 200 件の通知に限り、陳腐化した通知（削除された投稿への
@@ -84,6 +85,11 @@ export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // INPUT #11: 一覧は最大 200 件＋追加クエリのため 30回/分。
+  // バッジ用 ?count=1 は 60 秒ポーリング (1回/分) なので余裕がある。
+  if (isRateLimited(`notifications:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 絞り込み: ?type=mention,like のようにカンマ区切りで種類を指定、
   // ?unread=1 で未読のみ。グループ化・並び替えの後に適用する。
   const { searchParams } = new URL(req.url);

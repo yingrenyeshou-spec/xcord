@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { loadGame, maybeAdvanceGame, pushGameState } from "@/lib/gameApi";
 
 // キックの REST 版。ソケット (game:kick) が切れているときでもロビーから
@@ -19,6 +20,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const game = await loadGame(id);
   if (!game) return NextResponse.json({ error: "not-found" }, { status: 404 });
   if (game.hostId !== userId) return NextResponse.json({ error: "not-host" }, { status: 403 });
+  // INPUT #12: キックの連打防止 (ホスト単位 10回/分)。
+  if (isRateLimited(`game:kick:${userId}`, 10, 60_000)) return NextResponse.json({ error: "キック回数が多すぎます" }, { status: 429 });
   if (game.status !== "lobby") return NextResponse.json({ error: "not-lobby" }, { status: 409 });
   const target = (game.players ?? []).find((p: any) => p.userId === targetId);
   if (!target || target.leftAt || targetId === userId) return NextResponse.json({ error: "invalid-target" }, { status: 409 });

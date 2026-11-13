@@ -7,6 +7,7 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { canViewStoryItem } from "@/lib/storyVisibility";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushStoryUpdate } from "@/lib/realtimeNotify";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // GET: ストーリー1件を取得し、閲覧権限があれば既読を記録する。
 // 本人が見た場合は、既読者(視聴履歴)一覧もあわせて返す。
@@ -26,7 +27,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   }
 
   const isOwner = meId === story.authorId;
-  const isAdmin = !!session?.user?.isAdmin;
+  // JWT の isAdmin クレームは降格後も最大 30 日残るため、閲覧の迂回に使う
+  // 管理者判定は DB で再確認する (クレームが管理者のときだけ照会)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   if (!isOwner && !isAdmin) {
     // 一覧と同じ可視性ルール (鍵アカウント・followers/close 限定)に加え、
     // ミュート/ブロックした相手のストーリーは ID 直打ちでも見られない。
@@ -69,7 +72,8 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
 
   const story = await prisma.story.findUnique({ where: { id: params.id } });
   if (!story) return NextResponse.json({ error: "ストーリーが見つかりません" }, { status: 404 });
-  if (story.authorId !== session.user.id && !(session.user as any).isAdmin) {
+  // 管理者かどうかは DB で再確認する (JWT クレームは降格後も最大 30 日残る)。
+  if (story.authorId !== session.user.id && !(await requireAdminSession())) {
     return NextResponse.json({ error: "削除権限がありません" }, { status: 403 });
   }
 
@@ -108,12 +112,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "自分のストーリーにはリアクションできません" }, { status: 400 });
   }
   // GET と同じ可視性ルール (ミュート/ブロックした相手にはリアクションもできない)。
+  // JWT の isAdmin クレームは降格後も残るため、管理者迂回は DB で再確認する。
+  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
     getFollowingIds(session.user.id),
     getCloseFriendOwnerIds(session.user.id),
     getExcludedAuthorIds(session.user.id),
   ]);
-  if (!canViewStoryItem({ viewerId: session.user.id, isAdmin: !!session.user.isAdmin, story, followingIds, closeFriendOwnerIds, excludedAuthorIds })) {
+  if (!canViewStoryItem({ viewerId: session.user.id, isAdmin, story, followingIds, closeFriendOwnerIds, excludedAuthorIds })) {
     return NextResponse.json({ error: "閲覧権限がありません" }, { status: 403 });
   }
 

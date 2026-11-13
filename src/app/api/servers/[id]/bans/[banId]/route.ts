@@ -26,6 +26,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
 
   const ban = await prisma.serverBan.findUnique({ where: { id: params.banId }, include: { user: { select: { username: true } } } });
+  if (!ban || ban.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   await prisma.serverBan.delete({ where: { id: params.banId } });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.unban", targetType: "user", targetId: ban?.userId || null, targetName: ban?.user ? `@${ban.user.username}` : null });
   return NextResponse.json({ ok: true });

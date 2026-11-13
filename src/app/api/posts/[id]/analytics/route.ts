@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // 投稿の分析（B-47）。X の「アクティビティを表示」と同じく、
 // 投稿者本人（または管理者）だけが見られる。
@@ -20,7 +21,8 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
     },
   });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  const isAdmin = !!(session?.user as any)?.isAdmin;
+  // JWT の isAdmin クレームは降格後も最大 30 日残るため、管理者判定は DB で再確認する。
+  const isAdmin = (session?.user as any)?.isAdmin ? !!(await requireAdminSession()) : false;
   if (post.authorId !== session.user.id && !isAdmin) {
     return NextResponse.json({ error: "この投稿の分析は投稿者だけが見られます" }, { status: 403 });
   }

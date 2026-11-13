@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { getAttachmentKind } from "@/lib/attachments";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/servers/[id]/messages/search?q=<検索語>&before=<ISO>&beforeId=<id>
 // サーバー内のメッセージを検索する（Discord の検索ボックス相当）。
@@ -43,6 +44,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (!q) return NextResponse.json({ results: [], hasMore: false });
   const { text, from, has, before, after } = parseQuery(q);
   if (!text && !from && !has && !before && !after) return NextResponse.json({ results: [], hasMore: false });
+
+  // INPUT #11: 重い検索 (最大 200 件取得＋JS フィルタ) に 30回/分。
+  if (isRateLimited(`msg-search:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "検索回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const beforeParam = searchParams.get("before");
   const beforeDate = beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;

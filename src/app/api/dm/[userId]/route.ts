@@ -11,16 +11,22 @@ import { ensureDMRequest } from "@/lib/dmRequests";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage, decryptMessages, getDmExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
 
-const replyInclude = {
-  replyTo: {
-    select: {
-      id: true,
-      content: true,
-      images: true,
-      sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+// 引用元 (replyTo) にも期限切れフィルタを付ける (V-M5)。notExpiredWhere() は
+// 呼び出し時の時刻で評価する必要があるため、include は関数化する。
+// 期限切れの引用元は replyTo: null として返る (親の全文が蘇らない)。
+function replyInclude() {
+  return {
+    replyTo: {
+      where: notExpiredWhere(),
+      select: {
+        id: true,
+        content: true,
+        images: true,
+        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      },
     },
-  },
-} as const;
+  };
+}
 
 export async function GET(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -77,7 +83,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       reactions: { select: { userId: true, emoji: true } },
-      ...replyInclude,
+      ...replyInclude(),
     },
   });
 
@@ -139,12 +145,18 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
 
   let safeReplyToId: string | null = null;
   if (replyToId) {
+    // V-M5: 期限切れメッセージへの返信自体も認めない。
     const replyTarget = await prisma.directMessage.findFirst({
       where: {
-        id: replyToId,
-        OR: [
-          { senderId: session.user.id, receiverId: params.userId },
-          { senderId: params.userId, receiverId: session.user.id },
+        AND: [
+          {
+            id: replyToId,
+            OR: [
+              { senderId: session.user.id, receiverId: params.userId },
+              { senderId: params.userId, receiverId: session.user.id },
+            ],
+          },
+          notExpiredWhere(),
         ],
       },
     });
@@ -170,7 +182,7 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
         },
         include: {
           sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-          ...replyInclude,
+          ...replyInclude(),
         },
       })
     );
