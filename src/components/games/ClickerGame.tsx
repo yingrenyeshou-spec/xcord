@@ -41,7 +41,7 @@ import {
   type PrestigeShopItem,
   type SynergyUpgrade,
 } from "@/lib/clickerContent";
-import { BarChart3, Coins, Crown, Flame, Gift, Lock, RotateCcw, Sparkles, Star, Target, Timer, TrendingUp, Trophy, Wrench, Zap } from "lucide-react";
+import { BarChart3, Coins, Crown, Flame, Gift, Lock, RotateCcw, Sparkles, Star, Target, Timer, TrendingUp, Trophy, Wrench } from "lucide-react";
 
 const SAVE_KEY = "xcord.clicker.save";
 const SAVE_VERSION = 3;
@@ -448,7 +448,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "prestige", label: "転生", icon: <RotateCcw size={13} /> },
   { id: "milestone", label: "目標", icon: <Trophy size={13} /> },
   { id: "challenge", label: "挑戦", icon: <Target size={13} /> },
-  { id: "stats", label: "統計", icon: <BarChart3 size={13} /> },
+  { id: "stats", label: "記録", icon: <BarChart3 size={13} /> },
 ];
 
 export default function ClickerGame() {
@@ -468,6 +468,9 @@ export default function ClickerGame() {
   const [dailyAvailable, setDailyAvailable] = useState(false);
   const [celebrate, setCelebrate] = useState<{ kind: "prestige" | "ascension"; text: string; sub: string } | null>(null);
   const [flashGen, setFlashGen] = useState<string | null>(null);
+  /** 強化タブ: 関係ない強化をすべて表示するか (初期は関係あるものだけ) */
+  const [showAllGenUps, setShowAllGenUps] = useState(false);
+  const [showAllSynergyUps, setShowAllSynergyUps] = useState(false);
   const popId = useRef(0);
   const stateRef = useRef<Save>(state);
   const comboRef = useRef(0);
@@ -972,6 +975,9 @@ export default function ClickerGame() {
   const achievedCount = state.milestones.length;
   const challengeCount = state.challenges.length;
   const goal = useMemo(() => nextGoal(state), [state]);
+  /** 強化タブの表示: 関係あるもの (持っている施設の強化 + 購入済み) だけ出す */
+  const visibleGenUps = FACILITY_UPGRADES.filter((u) => (state.genUps[u.id] ?? 0) > 0 || (state.gens[u.genId] ?? 0) > 0 || showAllGenUps);
+  const visibleSynergyUps = SYNERGY_UPGRADES.filter((u) => (state.synergyUps[u.id] ?? 0) > 0 || (state.gens[u.sourceGenId] ?? 0) > 0 || showAllSynergyUps);
   const buildingFrenzyGen = buildingFrenzyActive ? GENERATORS.find((g) => g.id === buildingFrenzy!.genId) : undefined;
 
   if (!loaded) {

@@ -822,7 +822,7 @@ app.prepare().then(() => {
   const FIGHTER_CHARACTERS = {
       mario: {
           id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
-          weight: 98, walkSpeed: 1.0, jumpVel: -1000, doubleJumpVel: -900, gravity: 1.0, jumps: 1,
+          weight: 98, walkSpeed: 1.0, jumpVel: -1050, doubleJumpVel: -1010, gravity: 1.0, jumps: 1,
           w: 54, h: 78,
           colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
           moves: {
@@ -830,8 +830,12 @@ app.prepare().then(() => {
               fsmash: { damage: 16, baseKb: 350, growthKb: 4.3, reach: 48, radius: 36, startup: fighterFr(15), active: fighterFr(4), recovery: fighterFr(32) },
               usmash: { damage: 14, baseKb: 340, lift: 260, startup: fighterFr(12), active: fighterFr(5), recovery: fighterFr(28) },
               dsmash: { damage: 13, baseKb: 330, startup: fighterFr(10), active: fighterFr(4), recovery: fighterFr(26) },
-              fair: { damage: 13, reach: 40, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(14) },
+              // 空中攻撃: 前空中はメテオ (相手を真下へ叩き落とす)、空中ニュートラルは判定が長く残るセックスキック
+              nair: { damage: 10, startup: fighterFr(5), active: fighterFr(10), recovery: fighterFr(10), landingLagF: 8 },
+              fair: { damage: 13, reach: 40, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(14), spike: true },
               bair: { damage: 12, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(14) },
+              uair: { damage: 10, lift: 220, startup: fighterFr(6), active: fighterFr(5), recovery: fighterFr(12) },
+              dair: { damage: 10, startup: fighterFr(8), active: fighterFr(8), recovery: fighterFr(14), landingLagF: 12 },
           },
           specials: {
               neutral: { name: "ファイアボール", desc: "炎の玉を飛ばす", behavior: "fireball", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: fighterFr(13), active: fighterFr(4), recovery: fighterFr(20), reach: 34, radius: 26, projectile: "fireball", projSpeed: 540, projGravity: 120 },
@@ -842,7 +846,7 @@ app.prepare().then(() => {
       },
       link: {
           id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
-          weight: 104, walkSpeed: 0.91, jumpVel: -1010, doubleJumpVel: -900, gravity: 1.05, jumps: 1,
+          weight: 104, walkSpeed: 0.91, jumpVel: -1060, doubleJumpVel: -1010, gravity: 1.05, jumps: 1,
           w: 56, h: 84,
           colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
           moves: {
@@ -850,8 +854,12 @@ app.prepare().then(() => {
               fsmash: { damage: 19, baseKb: 360, growthKb: 4.2, reach: 62, radius: 34, startup: fighterFr(18), active: fighterFr(4), recovery: fighterFr(36) },
               usmash: { damage: 17, baseKb: 350, lift: 260, startup: fighterFr(13), active: fighterFr(5), recovery: fighterFr(30) },
               dsmash: { damage: 15, baseKb: 340, startup: fighterFr(11), active: fighterFr(4), recovery: fighterFr(28) },
+              // 空中攻撃: 下空中は剣を下へ突き刺すメテオ。剣のリーチが長い
               fair: { damage: 14, reach: 56, startup: fighterFr(11), active: fighterFr(4), recovery: fighterFr(16) },
               nair: { damage: 11, startup: fighterFr(6), active: fighterFr(8), recovery: fighterFr(10) },
+              bair: { damage: 13, reach: 52, startup: fighterFr(10), active: fighterFr(4), recovery: fighterFr(14) },
+              uair: { damage: 11, lift: 220, startup: fighterFr(7), active: fighterFr(5), recovery: fighterFr(12) },
+              dair: { damage: 14, startup: fighterFr(14), active: fighterFr(4), recovery: fighterFr(18), landingLagF: 14, spike: true },
           },
           specials: {
               neutral: { name: "弓矢", desc: "速い矢を放つ", behavior: "arrow", damage: 8, baseKb: 220, growthKb: 2.4, lift: 80, startup: fighterFr(12), active: fighterFr(3), recovery: fighterFr(20), reach: 34, radius: 24, projectile: "arrow", projSpeed: 950, projGravity: 60 },
@@ -862,7 +870,7 @@ app.prepare().then(() => {
       },
       pikachu: {
           id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
-          weight: 79, walkSpeed: 1.09, jumpVel: -960, doubleJumpVel: -860, gravity: 0.95, jumps: 1,
+          weight: 79, walkSpeed: 1.09, jumpVel: -1010, doubleJumpVel: -960, gravity: 0.95, jumps: 1,
           w: 48, h: 60,
           colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
           moves: {
@@ -870,8 +878,12 @@ app.prepare().then(() => {
               fsmash: { damage: 13, baseKb: 340, growthKb: 4.2, startup: fighterFr(11), active: fighterFr(4), recovery: fighterFr(24) },
               usmash: { damage: 12, baseKb: 330, lift: 280, startup: fighterFr(10), active: fighterFr(5), recovery: fighterFr(24) },
               dsmash: { damage: 11, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(22) },
+              // 空中攻撃: 下空中は回転しながら下へ落とすメテオ (ドリル)
               fair: { damage: 10, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(14) },
               nair: { damage: 9, startup: fighterFr(5), active: fighterFr(8), recovery: fighterFr(10) },
+              bair: { damage: 10, startup: fighterFr(7), active: fighterFr(4), recovery: fighterFr(12) },
+              uair: { damage: 11, lift: 230, startup: fighterFr(6), active: fighterFr(5), recovery: fighterFr(12) },
+              dair: { damage: 10, startup: fighterFr(9), active: fighterFr(9), recovery: fighterFr(14), landingLagF: 12, spike: true },
           },
           specials: {
               neutral: { name: "でんきショック", desc: "地面を走る電気の玉", behavior: "thunderJolt", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(18), reach: 34, radius: 26, projectile: "thunderJolt", projSpeed: 500, projGravity: 500 },
@@ -882,7 +894,7 @@ app.prepare().then(() => {
       },
       kirby: {
           id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
-          weight: 79, walkSpeed: 0.91, jumpVel: -860, doubleJumpVel: -760, gravity: 0.8, jumps: 5,
+          weight: 79, walkSpeed: 0.91, jumpVel: -900, doubleJumpVel: -850, gravity: 0.8, jumps: 5,
           w: 50, h: 56,
           colors: { main: "#ff8fb3", dark: "#d6336c", light: "#ffc2d4", accent: "#4dabf7", skin: "#ff8fb3" },
           moves: {
@@ -890,8 +902,12 @@ app.prepare().then(() => {
               fsmash: { damage: 18, baseKb: 370, growthKb: 4.3, reach: 52, radius: 38, startup: fighterFr(16), active: fighterFr(4), recovery: fighterFr(34) },
               usmash: { damage: 15, baseKb: 350, lift: 280, startup: fighterFr(12), active: fighterFr(5), recovery: fighterFr(28) },
               dsmash: { damage: 14, baseKb: 340, startup: fighterFr(10), active: fighterFr(4), recovery: fighterFr(26) },
+              // 空中攻撃: 下空中はドリルで相手を真下へ落とすメテオ。5回ジャンプで復帰が強い
               fair: { damage: 11, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(14) },
               nair: { damage: 10, startup: fighterFr(5), active: fighterFr(8), recovery: fighterFr(10) },
+              bair: { damage: 11, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(14) },
+              uair: { damage: 10, lift: 220, startup: fighterFr(6), active: fighterFr(5), recovery: fighterFr(12) },
+              dair: { damage: 10, startup: fighterFr(8), active: fighterFr(10), recovery: fighterFr(14), landingLagF: 12, spike: true },
           },
           specials: {
               neutral: { name: "すいこみ", desc: "相手を吸い込んで星にして吐く", behavior: "inhale", damage: 0, baseKb: 0, growthKb: 0, lift: 0, startup: fighterFr(8), active: fighterFr(30), recovery: fighterFr(22), reach: 56, radius: 40 },
@@ -902,7 +918,7 @@ app.prepare().then(() => {
       },
       donkeyKong: {
           id: "donkeyKong", name: "ドンキーコング", nameEn: "Donkey Kong", desc: "最重量級のパワーファイター。ためパンチは溜めるほど強烈。",
-          weight: 127, walkSpeed: 0.91, jumpVel: -1020, doubleJumpVel: -920, gravity: 1.1, jumps: 1,
+          weight: 127, walkSpeed: 0.91, jumpVel: -1070, doubleJumpVel: -1030, gravity: 1.1, jumps: 1,
           w: 66, h: 96,
           colors: { main: "#8d5524", dark: "#5c3a1a", light: "#c08a4e", accent: "#e52521", skin: "#e8c39e" },
           moves: {
@@ -911,7 +927,12 @@ app.prepare().then(() => {
               fsmash: { damage: 24, baseKb: 400, growthKb: 4.6, reach: 56, radius: 40, startup: fighterFr(20), active: fighterFr(4), recovery: fighterFr(40) },
               usmash: { damage: 20, baseKb: 380, lift: 280, startup: fighterFr(14), active: fighterFr(5), recovery: fighterFr(32) },
               dsmash: { damage: 18, baseKb: 360, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(30) },
+              // 空中攻撃: 下空中は両足で踏みつけるメテオ。威力は全キャラ最大級だが発生が遅い
+              nair: { damage: 11, startup: fighterFr(6), active: fighterFr(8), recovery: fighterFr(12) },
               fair: { damage: 15, reach: 48, startup: fighterFr(10), active: fighterFr(4), recovery: fighterFr(16) },
+              bair: { damage: 14, reach: 48, startup: fighterFr(10), active: fighterFr(4), recovery: fighterFr(16) },
+              uair: { damage: 13, lift: 230, startup: fighterFr(7), active: fighterFr(5), recovery: fighterFr(14) },
+              dair: { damage: 14, startup: fighterFr(12), active: fighterFr(5), recovery: fighterFr(18), landingLagF: 14, spike: true },
           },
           specials: {
               neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 26, baseKb: 420, growthKb: 4.4, lift: 200, startup: fighterFr(10), active: fighterFr(5), recovery: fighterFr(26), reach: 52, radius: 44 },
@@ -922,7 +943,7 @@ app.prepare().then(() => {
       },
       fox: {
           id: "fox", name: "フォックス", nameEn: "Fox", desc: "最速クラスのスピードファイター。ブラスターで削り、ファイアフォックスで復帰。",
-          weight: 77, walkSpeed: 1.18, jumpVel: -1100, doubleJumpVel: -990, gravity: 1.25, jumps: 1,
+          weight: 77, walkSpeed: 1.18, jumpVel: -1150, doubleJumpVel: -1090, gravity: 1.25, jumps: 1,
           w: 52, h: 74,
           colors: { main: "#f08c21", dark: "#9c5510", light: "#ffc078", accent: "#ffffff", skin: "#f8f9fa" },
           moves: {
@@ -930,9 +951,12 @@ app.prepare().then(() => {
               fsmash: { damage: 14, baseKb: 350, growthKb: 4.3, startup: fighterFr(13), active: fighterFr(4), recovery: fighterFr(28) },
               usmash: { damage: 15, baseKb: 350, lift: 300, startup: fighterFr(11), active: fighterFr(5), recovery: fighterFr(26) },
               dsmash: { damage: 12, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(24) },
+              // 空中攻撃: 下空中はドリルで相手を真下へ落とすメテオ。上空中はコンボの起点
               uair: { damage: 12, startup: fighterFr(6), active: fighterFr(5), recovery: fighterFr(12) },
               fair: { damage: 11, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(14) },
               nair: { damage: 9, startup: fighterFr(4), active: fighterFr(8), recovery: fighterFr(10) },
+              bair: { damage: 12, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(14) },
+              dair: { damage: 11, startup: fighterFr(9), active: fighterFr(9), recovery: fighterFr(14), landingLagF: 12, spike: true },
           },
           specials: {
               neutral: { name: "ブラスター", desc: "速いレーザーを連射", behavior: "blaster", damage: 3, baseKb: 120, growthKb: 1.2, lift: 40, startup: fighterFr(7), active: fighterFr(3), recovery: fighterFr(14), reach: 34, radius: 22, projectile: "blaster", projSpeed: 1150, projGravity: 0 },
@@ -990,8 +1014,10 @@ app.prepare().then(() => {
   //   約 11 マリオ身長分 (本家の終点は約 16 身長だが、撃墜が起きやすいよう少し狭め)。
   // - 横の足場はメインから 130px 上 (フルジャンプ約 195px で届く)、上の足場は
   //   250px 上 (二段ジャンプ/上必殺ワザ圏内)。
-  // - ブラストゾーンはメイン足場の端から横 210〜230px、上 300px、下 340px。
-  //   旧版は横 410px・上 880px と遠すぎて撃墜が起きなかったため大幅に寄せた。
+  // - ブラストゾーンはメイン足場の端から横 300px、上 300px、下 520px。
+  //   旧版は横 210〜230px・下 340px と近すぎて、崖外に出た瞬間に即死していた
+  //   (落下速度 1250px/s に対し下まで 0.27 秒しかなく、横へ戻る暇がない)。
+  //   横 300px・下 520px なら 100% 前後でも二段ジャンプ+上必殺ワザで戻れる。
   // - フレームデータはすべて 60fps 換算 (1f = 2 ティック)。発生/判定/硬直の
   //   秒数はフレーム数から導く。後隙は recovery に含め、別途の cooldown は
   //   再攻撃の誤爆防止 (0.03秒) のみにした。
@@ -1011,7 +1037,7 @@ app.prepare().then(() => {
               { x: 380, y: 480 },
               { x: 900, y: 480 },
           ],
-          blast: { left: -20, right: 1300, top: 260, bottom: 900 },
+          blast: { left: -90, right: 1370, top: 260, bottom: 1080 },
           theme: "dusk",
       },
       {
@@ -1029,7 +1055,7 @@ app.prepare().then(() => {
               { x: 430, y: 490 },
               { x: 850, y: 490 },
           ],
-          blast: { left: 10, right: 1270, top: 260, bottom: 900 },
+          blast: { left: -60, right: 1340, top: 260, bottom: 1080 },
           theme: "sky",
       },
       {
@@ -1047,7 +1073,7 @@ app.prepare().then(() => {
               { x: 360, y: 470 },
               { x: 920, y: 470 },
           ],
-          blast: { left: -40, right: 1320, top: 260, bottom: 900 },
+          blast: { left: -130, right: 1410, top: 260, bottom: 1080 },
           theme: "ember",
       },
       {
@@ -1065,7 +1091,7 @@ app.prepare().then(() => {
               { x: 380, y: 480 },
               { x: 900, y: 480 },
           ],
-          blast: { left: -20, right: 1300, top: 260, bottom: 900 },
+          blast: { left: -90, right: 1370, top: 260, bottom: 1080 },
           theme: "sky",
       },
       {
@@ -1080,7 +1106,7 @@ app.prepare().then(() => {
               { x: 380, y: 480 },
               { x: 900, y: 480 },
           ],
-          blast: { left: -40, right: 1320, top: 260, bottom: 900 },
+          blast: { left: -130, right: 1410, top: 260, bottom: 1080 },
           theme: "dusk",
       },
       {
@@ -1097,7 +1123,7 @@ app.prepare().then(() => {
               { x: 440, y: 480 },
               { x: 840, y: 480 },
           ],
-          blast: { left: 30, right: 1250, top: 260, bottom: 900 },
+          blast: { left: -40, right: 1320, top: 260, bottom: 1080 },
           theme: "sky",
       },
       {
@@ -1114,7 +1140,7 @@ app.prepare().then(() => {
               { x: 380, y: 480 },
               { x: 900, y: 480 },
           ],
-          blast: { left: -20, right: 1300, top: 260, bottom: 900 },
+          blast: { left: -90, right: 1370, top: 260, bottom: 1080 },
           theme: "dusk",
       },
       {
@@ -1132,7 +1158,7 @@ app.prepare().then(() => {
               { x: 400, y: 480 },
               { x: 880, y: 480 },
           ],
-          blast: { left: -30, right: 1310, top: 260, bottom: 900 },
+          blast: { left: -110, right: 1390, top: 260, bottom: 1080 },
           theme: "ember",
       },
       {
@@ -1149,7 +1175,7 @@ app.prepare().then(() => {
               { x: 400, y: 480 },
               { x: 880, y: 480 },
           ],
-          blast: { left: -20, right: 1300, top: 260, bottom: 900 },
+          blast: { left: -100, right: 1380, top: 260, bottom: 1080 },
           theme: "sky",
       },
   ];
@@ -1169,6 +1195,7 @@ app.prepare().then(() => {
           landingLagF: o.landingLagF ?? 0,
           damage: o.damage, baseKb: o.baseKb, growthKb: o.growthKb, lift: o.lift,
           reach: o.reach, radius: o.radius,
+          hitDir: o.hitDir, spike: o.spike,
           cooldown: o.cooldown ?? 0.03,
           moveScale: o.moveScale,
       };
@@ -1190,12 +1217,14 @@ app.prepare().then(() => {
       ftilt: fighterMkDef("ftilt", 6, 3, 13, { damage: 8, baseKb: 220, growthKb: 2.6, lift: 120, reach: 42, radius: 32, moveScale: 0.2 }),
       utilt: fighterMkDef("utilt", 6, 4, 13, { damage: 8, baseKb: 220, growthKb: 2.6, lift: 200, reach: 30, radius: 38, moveScale: 0.2 }),
       dtilt: fighterMkDef("dtilt", 5, 3, 12, { damage: 7, baseKb: 200, growthKb: 2.4, lift: 100, reach: 40, radius: 30, moveScale: 0.2 }),
-      // 空中攻撃: 発生 6-12f + 着地隙 (本家と同じく空中攻撃は着地で隙をさらす)
-      nair: fighterMkDef("nair", 6, 8, 10, { damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 26, radius: 38, landingLagF: 8, moveScale: 0.9 }),
-      fair: fighterMkDef("fair", 9, 4, 14, { damage: 11, baseKb: 250, growthKb: 3.0, lift: 120, reach: 40, radius: 34, landingLagF: 11, moveScale: 0.9 }),
-      bair: fighterMkDef("bair", 9, 4, 14, { damage: 11, baseKb: 260, growthKb: 3.0, lift: 110, reach: 40, radius: 34, landingLagF: 11, moveScale: 0.9 }),
-      uair: fighterMkDef("uair", 7, 5, 12, { damage: 10, baseKb: 230, growthKb: 2.8, lift: 200, reach: 28, radius: 38, landingLagF: 9, moveScale: 0.9 }),
-      dair: fighterMkDef("dair", 12, 5, 16, { damage: 11, baseKb: 240, growthKb: 3.0, lift: 60, reach: 28, radius: 38, landingLagF: 14, moveScale: 0.9 }),
+      // 空中攻撃: 発生 6-12f + 着地隙 (本家と同じく空中攻撃は着地で隙をさらす)。
+      // それぞれ判定の方向が違う: 空中ニュートラルは全方位 (セックスキックで判定が長く残る)、
+      // 前空中は前方、後ろ空中は後方、上空中は上方、下空中は下方。
+      nair: fighterMkDef("nair", 6, 10, 10, { damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 0, radius: 40, landingLagF: 8, moveScale: 0.9, hitDir: "center" }),
+      fair: fighterMkDef("fair", 9, 4, 14, { damage: 11, baseKb: 250, growthKb: 3.0, lift: 120, reach: 40, radius: 34, landingLagF: 11, moveScale: 0.9, hitDir: "front" }),
+      bair: fighterMkDef("bair", 9, 4, 14, { damage: 11, baseKb: 260, growthKb: 3.0, lift: 110, reach: 40, radius: 34, landingLagF: 11, moveScale: 0.9, hitDir: "back" }),
+      uair: fighterMkDef("uair", 7, 5, 12, { damage: 10, baseKb: 230, growthKb: 2.8, lift: 200, reach: 28, radius: 38, landingLagF: 9, moveScale: 0.9, hitDir: "up" }),
+      dair: fighterMkDef("dair", 12, 5, 16, { damage: 11, baseKb: 240, growthKb: 3.0, lift: 60, reach: 28, radius: 38, landingLagF: 14, moveScale: 0.9, hitDir: "down" }),
       // 必殺ワザの既定値 (実際はキャラの SpecialDef から組み立てる)
       neutralB: fighterMkDef("neutralB", 12, 5, 22, { damage: 8, baseKb: 220, growthKb: 2.4, lift: 100, reach: 36, radius: 36, moveScale: 0.35 }),
       sideB: fighterMkDef("sideB", 10, 6, 24, { damage: 9, baseKb: 240, growthKb: 2.6, lift: 120, reach: 40, radius: 38, moveScale: 0.35 }),
@@ -1207,12 +1236,12 @@ app.prepare().then(() => {
   const FIGHTER_MAX_FALL = 1250;
   /** 急降下の速度 = 通常の最大落下速度の 1.6 倍 (本家と同じ) */
   const FIGHTER_FAST_FALL_VY = 2000;
-  const FIGHTER_WALK_SPEED = 380;
+  const FIGHTER_WALK_SPEED = 410;
   const FIGHTER_RUN_ACCEL = 2600;
   const FIGHTER_AIR_ACCEL = 1500;
   const FIGHTER_GROUND_FRICTION = 3000;
   const FIGHTER_AIR_FRICTION = 380;
-  const FIGHTER_MAX_HORIZONTAL = 700;
+  const FIGHTER_MAX_HORIZONTAL = 760;
   const FIGHTER_RESPAWN_INVULN = 1.6;
   const FIGHTER_SHIELD_DAMAGE_SCALE = 0.55;
   const FIGHTER_SHIELD_DRAIN = 1.1;
@@ -1250,6 +1279,7 @@ app.prepare().then(() => {
           grabCooldown: 0,
           pummelCd: 0,
           upBUsed: false,
+          wallJumpUsed: false,
           punchCharge: 0,
           punchCharging: false,
           swallowed: null,
@@ -1324,13 +1354,21 @@ app.prepare().then(() => {
       const dy = cy - ny;
       return dx * dx + dy * dy <= r * r;
   }
-  /** 攻撃の判定位置 (上スマッシュ/上攻撃は頭上、下スマッシュ/下攻撃は足元) */
+  /** 攻撃の判定位置。hitDir があればそれを優先する (後ろ空中は後方、空中ニュートラルは
+      全方位 = 中心、上空中は頭上、下空中は足元)。未指定のワザは従来通りワザ種別で決める。 */
   function fighterHitboxCenter(f, def) {
-      if (def.kind === "usmash" || def.kind === "utilt" || def.kind === "uair") {
+      const dir = def.hitDir;
+      if (dir === "up" || def.kind === "usmash" || def.kind === "utilt" || def.kind === "uair") {
           return { x: f.x + f.w / 2, y: f.y - 6 };
       }
-      if (def.kind === "dsmash" || def.kind === "dtilt" || def.kind === "dair") {
+      if (dir === "down" || def.kind === "dsmash" || def.kind === "dtilt" || def.kind === "dair") {
           return { x: f.x + f.w / 2, y: f.y + f.h - 6 };
+      }
+      if (dir === "back") {
+          return { x: f.x + f.w / 2 - f.facing * def.reach, y: f.y + f.h * 0.42 };
+      }
+      if (dir === "center") {
+          return { x: f.x + f.w / 2, y: f.y + f.h * 0.5 };
       }
       return { x: f.x + f.w / 2 + f.facing * def.reach, y: f.y + f.h * 0.42 };
   }
@@ -1371,7 +1409,9 @@ app.prepare().then(() => {
               recoveryF: Math.round(spec.recovery * 60),
               landingLagF: spec.landingLagF ?? 0,
               damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
-              reach: spec.reach, radius: spec.radius, cooldown: 0.03, moveScale: 0.3,
+              reach: spec.reach, radius: spec.radius, cooldown: 0.03,
+              // 上必殺ワザ中は横への操縦を残す (復帰でステージへ戻れるように)。他は 0.3。
+              moveScale: kind === "upB" ? 0.6 : 0.3,
           };
           if (spec.behavior === "chargePunch") {
               const c = f.attack?.charge ?? 0;
@@ -1455,8 +1495,15 @@ app.prepare().then(() => {
       victim.taken += dmg;
       const kb = (o.baseKb + victim.damage * o.growthKb) * weightScale;
       const diX = o.diX ?? 0;
-      victim.vx = o.dir * kb * 0.62 + diX * 150;
-      victim.vy = -Math.max(60, kb * 0.4) - o.lift * 0.35 + (o.diUp ? 120 : 0) - (o.diDown ? 80 : 0);
+      if (o.spike) {
+          // メテオ: 横への吹っ飛びは小さく、真下へ強く叩き落とす (本家の下空中攻撃と同じ)。
+          victim.vx = o.dir * kb * 0.2 + diX * 80;
+          victim.vy = Math.max(380, kb * 0.6);
+      }
+      else {
+          victim.vx = o.dir * kb * 0.62 + diX * 150;
+          victim.vy = -Math.max(60, kb * 0.4) - o.lift * 0.35 + (o.diUp ? 120 : 0) - (o.diDown ? 80 : 0);
+      }
       victim.grounded = false;
       victim.groundPlatform = -1;
       victim.fastFall = false;
@@ -1669,6 +1716,7 @@ app.prepare().then(() => {
       f.vy = 0;
       f.jumpsLeft = (0, fighterGetCharacter)(f.charId).jumps;
       f.upBUsed = false;
+      f.wallJumpUsed = false;
       f.airDodgeUsed = false;
   }
   function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun) {
@@ -1693,6 +1741,26 @@ app.prepare().then(() => {
       f.prevGrab = !!input.grab;
       f.prevTaunt = !!input.taunt;
       f.prevDown = !!input.down;
+  }
+  //** 壁に接しているか。戻り値は壁ジャンプで押し出す方向 (壁が右側なら -1、左側なら +1)。
+  //    本家の壁ジャンプと同じく、壁に張り付いた状態でジャンプすると壁から離れる方向へ跳ぶ。 */
+  function fighterWallSide(f, state) {
+      if (f.grounded)
+          return 0;
+      for (const p of state.platforms) {
+          if (p.oneWay)
+              continue;
+          const overlapY = f.y + f.h > p.y + 4 && f.y < p.y + p.h - 4;
+          if (!overlapY)
+              continue;
+          // ファイターの右側が壁に接している → 左へ跳ぶ
+          if (f.x + f.w >= p.x - 2 && f.x + f.w <= p.x + 10)
+              return -1;
+          // ファイターの左側が壁に接している → 右へ跳ぶ
+          if (f.x <= p.x + p.w + 2 && f.x >= p.x + p.w - 10)
+              return 1;
+      }
+      return 0;
   }
   /** 1 フレームぶん進める。外部からは fighterStepMatch() を推奨。 */
   function fighterTickOnce(state, inputs) {
@@ -1988,6 +2056,11 @@ app.prepare().then(() => {
           else if (f.grounded && !busy) {
               f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
           }
+          else if (!f.grounded) {
+              // 空中では操作不能時 (ヒットストップ中など) でも空気抵抗で吹っ飛び速度は減衰する。
+              // 旧仕様ではヒットストップ中に vx が一定のまま飛び続け、ブラストゾーンへ直行して即死していた。
+              f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
+          }
           // ---- ジャンプ ----
           if (input.jump && !f.prevJump)
               f.jumpBuffer = 0.11;
@@ -2000,12 +2073,25 @@ app.prepare().then(() => {
                   f.jumpBuffer = 0;
                   f.fastFall = false;
               }
-              else if (f.jumpsLeft > 0) {
-                  f.vy = char.doubleJumpVel;
-                  f.jumpsLeft -= 1;
-                  f.jumpBuffer = 0;
-                  f.flashing = 0.12;
-                  f.fastFall = false;
+              else {
+                  // 壁ジャンプ: 壁に張り付いた状態でジャンプすると壁から離れる方向へ跳ぶ
+                  // (二段ジャンプを消費しない。本家の壁ジャンプと同じ)。
+                  const wdir = fighterWallSide(f, state);
+                  if (wdir !== 0 && !f.wallJumpUsed) {
+                      f.vy = char.jumpVel * 0.95;
+                      f.vx = wdir * 420;
+                      f.facing = wdir > 0 ? 1 : -1;
+                      f.wallJumpUsed = true;
+                      f.jumpBuffer = 0;
+                      f.fastFall = false;
+                  }
+                  else if (f.jumpsLeft > 0) {
+                      f.vy = char.doubleJumpVel;
+                      f.jumpsLeft -= 1;
+                      f.jumpBuffer = 0;
+                      f.flashing = 0.12;
+                      f.fastFall = false;
+                  }
               }
           }
           // ---- 急降下 (ファストフォール) ----
@@ -2164,9 +2250,10 @@ app.prepare().then(() => {
               const isMulti = isRise || beh === "tornado";
               const isProjectileOnly = !!spec?.projectile || beh === "thunder";
               const hasMelee = !isMulti && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && !isProjectileOnly;
-              // 上昇系: 判定中は上昇し続ける
+              // 上昇系: 判定中は上昇し続ける。復帰を成立させるため上昇速度を上げる
+              // (旧 -640 だと上昇量が ~190px しかなく、下ブラストゾーンまで届かなかった)。
               if (isRise && inActive)
-                  f.vy = -640;
+                  f.vy = -800;
               // ファイアフォックス: ため中は静止、発射後は狙った方向へ
               if (beh === "firefox" && atk.t < d.startup) {
                   f.vx = 0;
@@ -2315,13 +2402,16 @@ app.prepare().then(() => {
                       const kbScale = 1 + 0.3 * (atk.charge ?? 0);
                       const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
                       const isCape = beh === "cape";
+                      // 後ろ空中は後方へ吹っ飛ばす (前方向に吹っ飛ばす旧仕様は誤り)。
+                      const hitDirSign = d.hitDir === "back" ? -f.facing : f.facing;
                       fighterApplyHit(state, f, victim, {
                           damage: dmg, baseKb: d.baseKb * kbScale, growthKb: d.growthKb, lift: d.lift,
-                          dir: f.facing, x: center.x, y: center.y,
+                          dir: hitDirSign, x: center.x, y: center.y,
                           heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
                           diX: (vInput.right ? 1 : 0) - (vInput.left ? 1 : 0),
                           diUp: !!vInput.up, diDown: !!vInput.down,
                           bury: beh === "headbutt",
+                          spike: !!d.spike,
                       });
                       if (isCape)
                           victim.facing = (f.facing * -1);
@@ -2364,6 +2454,7 @@ app.prepare().then(() => {
                   f.groundPlatform = pi;
                   f.jumpsLeft = char.jumps;
                   f.upBUsed = false;
+                  f.wallJumpUsed = false;
                   f.airDodgeUsed = false;
                   continue;
               }
@@ -2397,6 +2488,7 @@ app.prepare().then(() => {
                       f.groundPlatform = pi;
                       f.jumpsLeft = char.jumps;
                       f.upBUsed = false;
+                      f.wallJumpUsed = false;
                       f.airDodgeUsed = false;
                   }
               }
@@ -2408,9 +2500,10 @@ app.prepare().then(() => {
                   f.groundPlatform = -1;
               }
           }
-          // 地面を離れた直後はがけをつかめない (本家と同じルール)
+          // 地面を離れた直後はがけをつかめない (本家と同じルール)。
+          // 旧 0.3 秒は長すぎて、飛ばされた直後にがけへ届いてもつかめず即死していたため 0.15 秒に短縮。
           if (wasGrounded && !f.grounded) {
-              f.ledgeCooldown = Math.max(f.ledgeCooldown, 0.3);
+              f.ledgeCooldown = Math.max(f.ledgeCooldown, 0.15);
           }
           const justLanded = !wasGrounded && f.grounded;
           // ---- 着地 ----
@@ -2434,14 +2527,16 @@ app.prepare().then(() => {
               }
           }
           // ---- がけつかまり判定 ----
+          // がけのマグネット範囲は本家並みに広く取る (旧: 横 42px・縦 -14〜+80px では
+          // 落下速度 1250px/s だと 0.08 秒で通り過ぎてしまい、つかめず即死していた)。
           if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0) {
               const main = fighterMainPlatform(state);
               const cx = f.x + f.w / 2;
               const topY = main.y;
-              if (f.y > topY - 14 && f.y < topY + 80) {
+              if (f.y > topY - 24 && f.y < topY + 110) {
                   const dLeft = Math.abs(cx - main.x);
                   const dRight = Math.abs(cx - (main.x + main.w));
-                  if (dLeft < 42 || dRight < 42) {
+                  if (dLeft < 70 || dRight < 70) {
                       const side = dLeft <= dRight ? -1 : 1;
                       const edgeX = side === -1 ? main.x : main.x + main.w;
                       f.x = edgeX - f.w / 2;
@@ -2455,6 +2550,7 @@ app.prepare().then(() => {
                       f.invuln = Math.max(f.invuln, 0.6);
                       f.jumpsLeft = char.jumps;
                       f.upBUsed = false;
+                      f.wallJumpUsed = false;
                       f.attack = null;
                       f.smashCharge = null;
                       f.punchCharging = false;
@@ -2500,6 +2596,7 @@ app.prepare().then(() => {
                   f.dropThrough = 0;
                   f.jumpsLeft = char.jumps;
                   f.upBUsed = false;
+                  f.wallJumpUsed = false;
                   f.airDodgeUsed = false;
                   f.hitstun = 0;
                   f.attack = null;

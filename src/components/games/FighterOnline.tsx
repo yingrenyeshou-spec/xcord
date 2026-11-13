@@ -66,17 +66,21 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, sh
   ctx.fillStyle = grad;
   // カメラが引いたときにも画面端が透けないよう、ステージより広く塗る
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
-  for (let i = 0; i < 5; i++) {
-    const x = ((i * 293 + t * (12 + i * 5)) % (STAGE_W + 400)) - 200;
-    const y = 90 + i * 62;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, 210);
-    g.addColorStop(0, "rgba(255,255,255,0.09)");
+  // 背景の光は控えめに (ファイターが埋もれないよう数を減らし暗くする)。
+  for (let i = 0; i < 3; i++) {
+    const x = ((i * 397 + t * (10 + i * 4)) % (STAGE_W + 400)) - 200;
+    const y = 90 + i * 90;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, 170);
+    g.addColorStop(0, "rgba(255,255,255,0.05)");
     g.addColorStop(1, "rgba(255,255,255,0)");
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(x, y, 210, 0, Math.PI * 2);
+    ctx.arc(x, y, 170, 0, Math.PI * 2);
     ctx.fill();
   }
+  // 背景全体を少し暗くしてファイターを浮かせる (足場はこの後に描くので影響しない)。
+  ctx.fillStyle = "rgba(8,6,20,0.22)";
+  ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
   for (const p of live) {
     const r = 14;
     ctx.beginPath();
@@ -120,7 +124,7 @@ function drawFighter(
     ctx.strokeStyle = color;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(f.x + f.w / 2, f.y + f.h / 2, 30, 0, Math.PI * 2);
+    ctx.arc(f.x + f.w / 2, f.y + f.h / 2, f.h * 0.55, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
     return;
@@ -130,36 +134,74 @@ function drawFighter(
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
   const bob = f.grounded ? Math.sin(t * 9) * 1.5 : 0;
+  // 見やすく描くための拡大サイズ (表示のみ。判定は f.w/f.h のまま)。
+  const dw = f.w * 1.25;
+  const dh = f.h * 1.25;
+  const dx = cx - dw / 2;
+  const dy = cy - dh / 2 + bob;
+  const charColor = getCharacter(f.charId).colors.main;
   if (f.grounded) {
     ctx.fillStyle = "rgba(0,0,0,0.35)";
     ctx.beginPath();
-    ctx.ellipse(cx, f.y + f.h + 4, f.w * 0.55, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy + dh / 2 + 4, dw * 0.55, 8, 0, 0, Math.PI * 2);
     ctx.fill();
   }
-  const bodyGrad = ctx.createLinearGradient(cx - f.w / 2, f.y, cx + f.w / 2, f.y + f.h);
-  bodyGrad.addColorStop(0, color);
+  // 見やすく: キャラ色で体を描き、1.25 倍に大きくする。ドロップシャドウ付き。
+  const bodyGrad = ctx.createLinearGradient(dx, dy, dx + dw, dy + dh);
+  bodyGrad.addColorStop(0, charColor);
   bodyGrad.addColorStop(1, "#ffffff");
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.65)";
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 5;
   ctx.fillStyle = f.flashing > 0 ? "#ffffff" : bodyGrad;
   ctx.beginPath();
-  const r = 16;
-  const x = f.x;
-  const y = f.y + bob;
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + f.w - r, y);
-  ctx.quadraticCurveTo(x + f.w, y, x + f.w, y + r);
-  ctx.lineTo(x + f.w, y + f.h - r);
-  ctx.quadraticCurveTo(x + f.w, y + f.h, x + f.w - r, y + f.h);
-  ctx.lineTo(x + r, y + f.h);
-  ctx.quadraticCurveTo(x, y + f.h, x, y + f.h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
+  const r = 20;
+  ctx.moveTo(dx + r, dy);
+  ctx.lineTo(dx + dw - r, dy);
+  ctx.quadraticCurveTo(dx + dw, dy, dx + dw, dy + r);
+  ctx.lineTo(dx + dw, dy + dh - r);
+  ctx.quadraticCurveTo(dx + dw, dy + dh, dx + dw - r, dy + dh);
+  ctx.lineTo(dx + r, dy + dh);
+  ctx.quadraticCurveTo(dx, dy + dh, dx, dy + dh - r);
+  ctx.lineTo(dx, dy + r);
+  ctx.quadraticCurveTo(dx, dy, dx + r, dy);
   ctx.closePath();
   ctx.fill();
+  ctx.restore();
+  // 体の輪郭 (暗い縁取り) + プレイヤー色リング。
+  ctx.save();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = "rgba(0,0,0,0.5)";
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + bob, dw * 0.62, dh * 0.58, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = 0.9;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + bob, dw * 0.62 + 5, dh * 0.58 + 5, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  // 向きマーカー (体の前側の小さな三角。名前ラベルが頭上にあるため横に置く)。
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = "rgba(0,0,0,0.6)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  const triX = cx + f.facing * (dw * 0.62 + 12);
+  ctx.moveTo(triX + f.facing * 9, cy + bob);
+  ctx.lineTo(triX - f.facing * 6, cy + bob - 6);
+  ctx.lineTo(triX - f.facing * 6, cy + bob + 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
   ctx.fillStyle = "#141226";
-  const eyeY = y + f.h * 0.34;
+  const eyeY = dy + dh * 0.34;
   for (let i = 0; i < 2; i++) {
     ctx.beginPath();
-    ctx.arc(cx + f.facing * (6 + i * 11) - (f.facing > 0 ? 0 : 11), eyeY, 3.4, 0, Math.PI * 2);
+    ctx.arc(cx + f.facing * (4 + i * 12), eyeY, 4, 0, Math.PI * 2);
     ctx.fill();
   }
   if (f.attack) {
@@ -190,7 +232,7 @@ function drawFighter(
     ctx.globalAlpha = 0.16 + (100 - f.shield) / 320;
     ctx.fillStyle = "#67e8f9";
     ctx.beginPath();
-    ctx.ellipse(cx, cy, f.w * 0.85, f.h * 0.62, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, dw * 0.85, dh * 0.62, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -404,7 +446,11 @@ export default function FighterOnline() {
   const edgeRef = useRef<Set<string>>(new Set());
   const touchRef = useRef<{ left: boolean; right: boolean; jump: boolean; attack: boolean; shield: boolean; up: boolean; down: boolean; special: boolean; grab: boolean; taunt: boolean }>({ left: false, right: false, jump: false, attack: false, shield: false, up: false, down: false, special: false, grab: false, taunt: false });
   // カメラ (本家風: 2人の中心を追い、離れるほど引く)。描画ループでなめらかに追従する。
-  const camRef = useRef({ scale: 1, x: STAGE_W / 2, y: 340 });
+  const camRef = useRef({ scale: 1.2, x: STAGE_W / 2, y: 340 });
+  // ヒット表示 (オンラインはヒットイベントがないためダメージ変化から作る)。
+  const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean }[]>([]);
+  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
+  const prevDamageRef = useRef<[number, number]>([0, 0]);
   const autoJoinedRef = useRef(false);
   const phaseRef = useRef<Phase>("lobby");
   phaseRef.current = phase;
@@ -456,7 +502,10 @@ export default function FighterOnline() {
     onStart((info: FighterStartInfo) => {
       setMySlot(info.you);
       setOpponentName(info.opponentName);
-      camRef.current = { scale: 1, x: STAGE_W / 2, y: 340 };
+      camRef.current = { scale: 1.2, x: STAGE_W / 2, y: 340 };
+      prevDamageRef.current = [0, 0];
+      popRef.current = [];
+      sparkRef.current = [];
       setPhase("fight");
       setError(null);
     });
@@ -543,7 +592,8 @@ export default function FighterOnline() {
       const my = (f0.y + f0.h / 2 + f1.y + f1.h / 2) / 2;
       const dist = Math.hypot(f0.x - f1.x, (f0.y - f1.y) * 0.7);
       const cam = camRef.current;
-      const targetScale = Math.min(1.15, Math.max(0.82, 1.18 - dist * 0.00035));
+      // 見やすく: 寄り気味に (近づいたときはさらに大きく)。
+      const targetScale = Math.min(1.45, Math.max(0.95, 1.38 - dist * 0.0004));
       cam.scale += (targetScale - cam.scale) * 0.08;
       cam.x += (Math.min(960, Math.max(320, mx)) - cam.x) * 0.1;
       cam.y += (Math.min(460, Math.max(280, my)) - cam.y) * 0.1;
@@ -563,6 +613,57 @@ export default function FighterOnline() {
       ctx.translate(-cx, -cy);
       drawStage(ctx, m.stageId, m.time, m.shake, m.platforms);
       m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time));
+      // ダメージが増えたら数字と火花を出す (ヒットイベントがないためダメージ変化から作る)。
+      m.fighters.forEach((f, i) => {
+        const prev = prevDamageRef.current[i];
+        const dmg = Math.round(f.damage);
+        if (dmg > prev && f.stocks > 0) {
+          const delta = dmg - prev;
+          const px = f.x + f.w / 2;
+          const py = f.y - 10;
+          popRef.current.push({ x: px, y: py, text: `+${delta}%`, life: 50, big: delta >= 10 });
+          sparkRef.current.push({ x: px, y: f.y + f.h / 2, life: 26, max: 26, big: delta >= 10 });
+        }
+        prevDamageRef.current[i] = dmg;
+      });
+      popRef.current = popRef.current.filter((p) => p.life > 0);
+      for (const p of popRef.current) {
+        p.life -= 1;
+        p.y -= 1.6;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.life / 50);
+        ctx.font = `900 ${p.big ? 56 : 36}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = "rgba(0,0,0,0.65)";
+        ctx.strokeText(p.text, p.x, p.y);
+        ctx.fillStyle = p.big ? "#ffd60a" : "#ffffff";
+        ctx.fillText(p.text, p.x, p.y);
+        ctx.restore();
+      }
+      sparkRef.current = sparkRef.current.filter((sp) => sp.life > 0);
+      for (const sp of sparkRef.current) {
+        sp.life -= 1;
+        const prog = 1 - sp.life / sp.max;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, sp.life / sp.max);
+        ctx.strokeStyle = sp.big ? "#ffd60a" : "#ffffff";
+        ctx.lineWidth = sp.big ? 7 : 4;
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          const r0 = 8 + prog * 14;
+          const r1 = (sp.big ? 48 : 32) + prog * 20;
+          ctx.beginPath();
+          ctx.moveTo(sp.x + Math.cos(a) * r0, sp.y + Math.sin(a) * r0);
+          ctx.lineTo(sp.x + Math.cos(a) * r1, sp.y + Math.sin(a) * r1);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.big ? 14 : 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
       // 名前と「あなた」表示
       ctx.font = "bold 20px system-ui, sans-serif";
       ctx.textAlign = "center";
@@ -891,32 +992,32 @@ export default function FighterOnline() {
         <div className="space-y-3">
           {/* HUD */}
           <div className="flex items-stretch gap-2">
-            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2">
+            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2" style={{ borderTop: `3px solid ${COLORS[0]}` }}>
               <div className="truncate text-xs text-white/70">
                 {hud?.p1.name || "プレイヤー1"}{mySlot === 1 ? " (あなた)" : ""}
               </div>
               <div className="flex items-end gap-2">
-                <span className="text-2xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
+                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
                   {hud?.p1.damage ?? 0}%
                 </span>
-                <span className="pb-1 text-sm text-white/80">
+                <span className="pb-1 text-base text-white/80">
                   {"●".repeat(Math.max(0, hud?.p1.stocks ?? 3))}
                 </span>
               </div>
             </div>
             <div className="flex flex-col items-center justify-center rounded-xl bg-white/10 px-4 py-2">
-              <span className="text-lg font-black text-white">{hud ? formatTime(hud.time) : "0:00"}</span>
+              <span className="text-xl font-black text-white">{hud ? formatTime(hud.time) : "0:00"}</span>
               <span className="text-[11px] text-white/60">{getStage(stateRef.current?.stageId || stageId).name}</span>
             </div>
-            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2 text-right">
+            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2 text-right" style={{ borderTop: `3px solid ${COLORS[1]}` }}>
               <div className="truncate text-xs text-white/70">
                 {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
               </div>
               <div className="flex items-end justify-end gap-2">
-                <span className="pb-1 text-sm text-white/80">
+                <span className="pb-1 text-base text-white/80">
                   {"●".repeat(Math.max(0, hud?.p2.stocks ?? 3))}
                 </span>
-                <span className="text-2xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
+                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
                   {hud?.p2.damage ?? 0}%
                 </span>
               </div>
@@ -925,6 +1026,28 @@ export default function FighterOnline() {
 
           <div className="relative overflow-hidden rounded-2xl border border-white/15">
             <canvas ref={canvasRef} className="block h-auto w-full" style={{ aspectRatio: "16 / 9" }} />
+            {/* タッチ操作 (キャンバス上のオーバーレイ: 左下が移動、右下がアクション。半透明でゲームが見える) */}
+            {phase === "fight" && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between p-2 md:hidden" aria-label="タッチ操作">
+                {/* 左: 移動 Dパッド */}
+                <div className="pointer-events-auto relative h-[172px] w-[168px]">
+                  <button type="button" {...holdProps("up")} aria-label="上" className="absolute left-[56px] top-0 h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↑</button>
+                  <button type="button" {...holdProps("left")} aria-label="左" className="absolute left-0 top-[58px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">◀</button>
+                  <button type="button" {...holdProps("right")} aria-label="右" className="absolute left-[112px] top-[58px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">▶</button>
+                  <button type="button" {...holdProps("down")} aria-label="下" className="absolute left-[56px] top-[116px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↓</button>
+                </div>
+                {/* 右: アクションクラスター (攻撃が一番大きい) */}
+                <div className="pointer-events-auto relative h-[196px] w-[232px]">
+                  <button type="button" {...holdProps("shield")} aria-label="シールド" className="absolute right-0 bottom-[88px] h-16 w-16 rounded-full border border-white/30 bg-slate-400/55 text-xs font-black text-white active:bg-slate-300/70 touch-none">シールド</button>
+                  <button type="button" onPointerDown={() => touchTap("special")} aria-label="必殺" className="absolute right-[88px] bottom-[76px] h-16 w-16 rounded-full border border-white/30 bg-red-500/60 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
+                  <button type="button" onPointerDown={() => touchTap("jump")} aria-label="ジャンプ" className="absolute right-[88px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
+                  <button type="button" {...holdProps("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-[84px] w-[84px] rounded-full border-2 border-white/40 bg-emerald-500/65 text-xl font-black text-white active:bg-emerald-400/85 touch-none">攻撃</button>
+                  <button type="button" onPointerDown={() => touchTap("grab")} aria-label="つかみ" className="absolute right-[152px] bottom-0 h-[60px] w-[60px] rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
+                  <button type="button" onPointerDown={() => touchTap("taunt")} aria-label="アピール" className="absolute right-[152px] bottom-[68px] h-14 w-14 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
+                </div>
+              </div>
+            )}
+
             {phase === "fight" && countdownNum && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <span className="text-8xl font-black text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{countdownNum}</span>
@@ -932,25 +1055,6 @@ export default function FighterOnline() {
             )}
           </div>
 
-          {/* タッチ操作 (GameCube 風クラスター: 左に移動 Dパッド、右にアクション) */}
-          <div className="relative mt-3 h-[190px] md:hidden" aria-label="タッチ操作">
-            {/* 左: 移動 Dパッド */}
-            <div className="absolute left-0 top-0 h-[172px] w-[168px]">
-              <button type="button" {...holdProps("up")} aria-label="上" className="absolute left-[56px] top-0 h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">↑</button>
-              <button type="button" {...holdProps("left")} aria-label="左" className="absolute left-0 top-[58px] h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">◀</button>
-              <button type="button" {...holdProps("right")} aria-label="右" className="absolute left-[112px] top-[58px] h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">▶</button>
-              <button type="button" {...holdProps("down")} aria-label="下" className="absolute left-[56px] top-[116px] h-14 w-14 rounded-full bg-white/15 text-lg font-black text-white active:bg-white/30 touch-none">↓</button>
-            </div>
-            {/* 右: アクションクラスター (攻撃が大きい Aボタン配置) */}
-            <div className="absolute right-0 top-0 h-[190px] w-[200px]">
-              <button type="button" {...holdProps("shield")} aria-label="シールド" className="absolute right-0 bottom-[80px] h-14 w-14 rounded-full bg-slate-400/40 text-xs font-black text-white active:bg-slate-300/50 touch-none">シールド</button>
-              <button type="button" onPointerDown={() => touchTap("special")} aria-label="必殺" className="absolute right-[80px] bottom-[66px] h-14 w-14 rounded-full bg-red-500/70 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
-              <button type="button" onPointerDown={() => touchTap("jump")} aria-label="ジャンプ" className="absolute right-[80px] bottom-0 h-14 w-14 rounded-full bg-sky-500/70 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
-              <button type="button" {...holdProps("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-[72px] w-[72px] rounded-full bg-emerald-500/80 text-base font-black text-white active:bg-emerald-400/90 touch-none">攻撃</button>
-              <button type="button" onPointerDown={() => touchTap("grab")} aria-label="つかみ" className="absolute right-[136px] bottom-0 h-14 w-14 rounded-full bg-purple-500/70 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
-              <button type="button" onPointerDown={() => touchTap("taunt")} aria-label="アピール" className="absolute right-[136px] bottom-[64px] h-14 w-14 rounded-full bg-amber-500/70 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
-            </div>
-          </div>
 
           <div className="rounded-2xl border border-white/15 bg-white/5 p-3">
             <div className="flex items-center justify-between gap-2">

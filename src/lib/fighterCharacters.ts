@@ -71,7 +71,7 @@ export type CharacterDef = {
 export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   mario: {
     id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
-    weight: 98, walkSpeed: 1.0, jumpVel: -1000, doubleJumpVel: -900, gravity: 1.0, jumps: 1,
+    weight: 98, walkSpeed: 1.0, jumpVel: -1050, doubleJumpVel: -1010, gravity: 1.0, jumps: 1,
     w: 54, h: 78,
     colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
     moves: {
@@ -79,8 +79,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fsmash: { damage: 16, baseKb: 350, growthKb: 4.3, reach: 48, radius: 36, startup: fr(15), active: fr(4), recovery: fr(32) },
       usmash: { damage: 14, baseKb: 340, lift: 260, startup: fr(12), active: fr(5), recovery: fr(28) },
       dsmash: { damage: 13, baseKb: 330, startup: fr(10), active: fr(4), recovery: fr(26) },
-      fair: { damage: 13, reach: 40, startup: fr(9), active: fr(4), recovery: fr(14) },
+      // 空中攻撃: 前空中はメテオ (相手を真下へ叩き落とす)、空中ニュートラルは判定が長く残るセックスキック
+      nair: { damage: 10, startup: fr(5), active: fr(10), recovery: fr(10), landingLagF: 8 },
+      fair: { damage: 13, reach: 40, startup: fr(9), active: fr(4), recovery: fr(14), spike: true },
       bair: { damage: 12, startup: fr(9), active: fr(4), recovery: fr(14) },
+      uair: { damage: 10, lift: 220, startup: fr(6), active: fr(5), recovery: fr(12) },
+      dair: { damage: 10, startup: fr(8), active: fr(8), recovery: fr(14), landingLagF: 12 },
     },
     specials: {
       neutral: { name: "ファイアボール", desc: "炎の玉を飛ばす", behavior: "fireball", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(13), active: fr(4), recovery: fr(20), reach: 34, radius: 26, projectile: "fireball", projSpeed: 540, projGravity: 120 },
@@ -91,7 +95,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   link: {
     id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
-    weight: 104, walkSpeed: 0.91, jumpVel: -1010, doubleJumpVel: -900, gravity: 1.05, jumps: 1,
+    weight: 104, walkSpeed: 0.91, jumpVel: -1060, doubleJumpVel: -1010, gravity: 1.05, jumps: 1,
     w: 56, h: 84,
     colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
     moves: {
@@ -99,8 +103,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fsmash: { damage: 19, baseKb: 360, growthKb: 4.2, reach: 62, radius: 34, startup: fr(18), active: fr(4), recovery: fr(36) },
       usmash: { damage: 17, baseKb: 350, lift: 260, startup: fr(13), active: fr(5), recovery: fr(30) },
       dsmash: { damage: 15, baseKb: 340, startup: fr(11), active: fr(4), recovery: fr(28) },
+      // 空中攻撃: 下空中は剣を下へ突き刺すメテオ。剣のリーチが長い
       fair: { damage: 14, reach: 56, startup: fr(11), active: fr(4), recovery: fr(16) },
       nair: { damage: 11, startup: fr(6), active: fr(8), recovery: fr(10) },
+      bair: { damage: 13, reach: 52, startup: fr(10), active: fr(4), recovery: fr(14) },
+      uair: { damage: 11, lift: 220, startup: fr(7), active: fr(5), recovery: fr(12) },
+      dair: { damage: 14, startup: fr(14), active: fr(4), recovery: fr(18), landingLagF: 14, spike: true },
     },
     specials: {
       neutral: { name: "弓矢", desc: "速い矢を放つ", behavior: "arrow", damage: 8, baseKb: 220, growthKb: 2.4, lift: 80, startup: fr(12), active: fr(3), recovery: fr(20), reach: 34, radius: 24, projectile: "arrow", projSpeed: 950, projGravity: 60 },
@@ -111,7 +119,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   pikachu: {
     id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
-    weight: 79, walkSpeed: 1.09, jumpVel: -960, doubleJumpVel: -860, gravity: 0.95, jumps: 1,
+    weight: 79, walkSpeed: 1.09, jumpVel: -1010, doubleJumpVel: -960, gravity: 0.95, jumps: 1,
     w: 48, h: 60,
     colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
     moves: {
@@ -119,8 +127,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fsmash: { damage: 13, baseKb: 340, growthKb: 4.2, startup: fr(11), active: fr(4), recovery: fr(24) },
       usmash: { damage: 12, baseKb: 330, lift: 280, startup: fr(10), active: fr(5), recovery: fr(24) },
       dsmash: { damage: 11, startup: fr(9), active: fr(4), recovery: fr(22) },
+      // 空中攻撃: 下空中は回転しながら下へ落とすメテオ (ドリル)
       fair: { damage: 10, startup: fr(8), active: fr(4), recovery: fr(14) },
       nair: { damage: 9, startup: fr(5), active: fr(8), recovery: fr(10) },
+      bair: { damage: 10, startup: fr(7), active: fr(4), recovery: fr(12) },
+      uair: { damage: 11, lift: 230, startup: fr(6), active: fr(5), recovery: fr(12) },
+      dair: { damage: 10, startup: fr(9), active: fr(9), recovery: fr(14), landingLagF: 12, spike: true },
     },
     specials: {
       neutral: { name: "でんきショック", desc: "地面を走る電気の玉", behavior: "thunderJolt", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(8), active: fr(4), recovery: fr(18), reach: 34, radius: 26, projectile: "thunderJolt", projSpeed: 500, projGravity: 500 },
@@ -131,7 +143,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   kirby: {
     id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
-    weight: 79, walkSpeed: 0.91, jumpVel: -860, doubleJumpVel: -760, gravity: 0.8, jumps: 5,
+    weight: 79, walkSpeed: 0.91, jumpVel: -900, doubleJumpVel: -850, gravity: 0.8, jumps: 5,
     w: 50, h: 56,
     colors: { main: "#ff8fb3", dark: "#d6336c", light: "#ffc2d4", accent: "#4dabf7", skin: "#ff8fb3" },
     moves: {
@@ -139,8 +151,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fsmash: { damage: 18, baseKb: 370, growthKb: 4.3, reach: 52, radius: 38, startup: fr(16), active: fr(4), recovery: fr(34) },
       usmash: { damage: 15, baseKb: 350, lift: 280, startup: fr(12), active: fr(5), recovery: fr(28) },
       dsmash: { damage: 14, baseKb: 340, startup: fr(10), active: fr(4), recovery: fr(26) },
+      // 空中攻撃: 下空中はドリルで相手を真下へ落とすメテオ。5回ジャンプで復帰が強い
       fair: { damage: 11, startup: fr(8), active: fr(4), recovery: fr(14) },
       nair: { damage: 10, startup: fr(5), active: fr(8), recovery: fr(10) },
+      bair: { damage: 11, startup: fr(8), active: fr(4), recovery: fr(14) },
+      uair: { damage: 10, lift: 220, startup: fr(6), active: fr(5), recovery: fr(12) },
+      dair: { damage: 10, startup: fr(8), active: fr(10), recovery: fr(14), landingLagF: 12, spike: true },
     },
     specials: {
       neutral: { name: "すいこみ", desc: "相手を吸い込んで星にして吐く", behavior: "inhale", damage: 0, baseKb: 0, growthKb: 0, lift: 0, startup: fr(8), active: fr(30), recovery: fr(22), reach: 56, radius: 40 },
@@ -151,7 +167,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   donkeyKong: {
     id: "donkeyKong", name: "ドンキーコング", nameEn: "Donkey Kong", desc: "最重量級のパワーファイター。ためパンチは溜めるほど強烈。",
-    weight: 127, walkSpeed: 0.91, jumpVel: -1020, doubleJumpVel: -920, gravity: 1.1, jumps: 1,
+    weight: 127, walkSpeed: 0.91, jumpVel: -1070, doubleJumpVel: -1030, gravity: 1.1, jumps: 1,
     w: 66, h: 96,
     colors: { main: "#8d5524", dark: "#5c3a1a", light: "#c08a4e", accent: "#e52521", skin: "#e8c39e" },
     moves: {
@@ -160,7 +176,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fsmash: { damage: 24, baseKb: 400, growthKb: 4.6, reach: 56, radius: 40, startup: fr(20), active: fr(4), recovery: fr(40) },
       usmash: { damage: 20, baseKb: 380, lift: 280, startup: fr(14), active: fr(5), recovery: fr(32) },
       dsmash: { damage: 18, baseKb: 360, startup: fr(12), active: fr(4), recovery: fr(30) },
+      // 空中攻撃: 下空中は両足で踏みつけるメテオ。威力は全キャラ最大級だが発生が遅い
+      nair: { damage: 11, startup: fr(6), active: fr(8), recovery: fr(12) },
       fair: { damage: 15, reach: 48, startup: fr(10), active: fr(4), recovery: fr(16) },
+      bair: { damage: 14, reach: 48, startup: fr(10), active: fr(4), recovery: fr(16) },
+      uair: { damage: 13, lift: 230, startup: fr(7), active: fr(5), recovery: fr(14) },
+      dair: { damage: 14, startup: fr(12), active: fr(5), recovery: fr(18), landingLagF: 14, spike: true },
     },
     specials: {
       neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 26, baseKb: 420, growthKb: 4.4, lift: 200, startup: fr(10), active: fr(5), recovery: fr(26), reach: 52, radius: 44 },
@@ -171,7 +192,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   fox: {
     id: "fox", name: "フォックス", nameEn: "Fox", desc: "最速クラスのスピードファイター。ブラスターで削り、ファイアフォックスで復帰。",
-    weight: 77, walkSpeed: 1.18, jumpVel: -1100, doubleJumpVel: -990, gravity: 1.25, jumps: 1,
+    weight: 77, walkSpeed: 1.18, jumpVel: -1150, doubleJumpVel: -1090, gravity: 1.25, jumps: 1,
     w: 52, h: 74,
     colors: { main: "#f08c21", dark: "#9c5510", light: "#ffc078", accent: "#ffffff", skin: "#f8f9fa" },
     moves: {
@@ -179,9 +200,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fsmash: { damage: 14, baseKb: 350, growthKb: 4.3, startup: fr(13), active: fr(4), recovery: fr(28) },
       usmash: { damage: 15, baseKb: 350, lift: 300, startup: fr(11), active: fr(5), recovery: fr(26) },
       dsmash: { damage: 12, startup: fr(9), active: fr(4), recovery: fr(24) },
+      // 空中攻撃: 下空中はドリルで相手を真下へ落とすメテオ。上空中はコンボの起点
       uair: { damage: 12, startup: fr(6), active: fr(5), recovery: fr(12) },
       fair: { damage: 11, startup: fr(8), active: fr(4), recovery: fr(14) },
       nair: { damage: 9, startup: fr(4), active: fr(8), recovery: fr(10) },
+      bair: { damage: 12, startup: fr(8), active: fr(4), recovery: fr(14) },
+      dair: { damage: 11, startup: fr(9), active: fr(9), recovery: fr(14), landingLagF: 12, spike: true },
     },
     specials: {
       neutral: { name: "ブラスター", desc: "速いレーザーを連射", behavior: "blaster", damage: 3, baseKb: 120, growthKb: 1.2, lift: 40, startup: fr(7), active: fr(3), recovery: fr(14), reach: 34, radius: 22, projectile: "blaster", projSpeed: 1150, projGravity: 0 },
