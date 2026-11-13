@@ -459,6 +459,8 @@ export type FighterState = {
   swallowing: number | null;
   /** 埋まっている (DK ヘッドバット) */
   buried: number;
+  /** DK カーゴキャリー中 (つかみ中に動いている間だけ true。UI はこの間、相手を背中に描く) */
+  cargoCarry: boolean;
   /** アピール中のタイマー */
   tauntT: number;
   /** 急降下中 (下入力で発動。着地・ジャンプ・必殺ワザ・被弾で解除) */
@@ -673,6 +675,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     swallowed: null,
     swallowing: null,
     buried: 0,
+    cargoCarry: false,
     tauntT: 0,
     fastFall: false,
     prevDown: false,
@@ -1064,7 +1067,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.damage = Math.min(999, victim.damage + o.damage);
     attacker.dealt += o.damage;
     victim.taken += o.damage;
-    victim.buried = 1.4;
+    // 埋まり時間は相手の蓄積%で変わる (本家と同じ傾向): 0% で約 0.5 秒、150% で約 2 秒。
+    victim.buried = 0.5 + Math.min(1.5, victim.damage * 0.01);
     victim.vx = 0;
     victim.vy = 0;
     victim.hitstun = 0.15;
@@ -1082,7 +1086,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // キューはヒット直前の状態で計算し、このヒットを記録する。
   const staleMult = o.staleKind ? staleDamageMult(attacker, o.staleKind) : 1;
   if (o.staleKind) pushStale(attacker, o.staleKind);
-  const dmg = o.damage * staleMult;
+  // 埋まっている相手への攻撃は 1.2 倍 (本家と同じ)。
+  const buriedMult = victim.buried > 0 ? 1.2 : 1;
+  const dmg = o.damage * staleMult * buriedMult;
   victim.damage = Math.min(999, victim.damage + dmg);
   attacker.dealt += dmg;
   victim.taken += dmg;
@@ -1209,6 +1215,24 @@ function explodeBobOmb(state: MatchState, b: { x: number; y: number }) {
   state.shake = 1;
 }
 
+/** ストーン着地の衝撃波 (カービィのストーン / クッパボム / ウィザードフット)。
+    着地した瞬間に近くの相手へダメージ。攻撃処理側のチェックと着地処理側の
+    両方から呼ぶ (着地ティックは攻撃が消えるため、片方だけでは発火しない)。 */
+function fireStoneShockwave(state: MatchState, f: FighterState, def: AttackDef, kind: AttackKind) {
+  for (const o of state.fighters) {
+    if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
+    const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+    if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
+      applyHit(state, f, o, {
+        damage: def.damage, baseKb: def.baseKb, growthKb: def.growthKb, lift: def.lift,
+        dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true, vyMult: def.vyMult,
+        staleKind: kind,
+      });
+    }
+  }
+  state.shake = Math.min(1, state.shake + 0.4);
+}
+
 function updateProjectiles(state: MatchState) {
   const stage = getStage(state.stageId);
   const b = stage.blast;
@@ -1265,9 +1289,14 @@ function updateProjectiles(state: MatchState) {
       if (f.id === p.owner && !p.hitsOwner) continue;
       if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge) continue;
       if (p.kind === "bomb") {
-        explodeBomb(state, p);
-        p.life = 0;
-        break;
+        // 爆弾は接触したときにだけ爆発する。以前は距離チェックなしで即 explodeBomb
+        // していたため、リンクの下Bもクルールの砲弾も投げた瞬間にその場で爆発していた。
+        if (circleHitsBox(p.x, p.y, p.radius, f)) {
+          explodeBomb(state, p);
+          p.life = 0;
+          break;
+        }
+        continue;
       }
       // 飛び道具の判定は円 vs 判定ボックス。中心間距離だと横方向に 12px ほど
       // 早く当たる (体の半幅 27px の代わりに身長の半分 39px を使っていた)。
@@ -1537,6 +1566,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.grabTimer -= 0.12;
         }
         f.x = grabber.x + grabber.w / 2 + grabber.facing * 34 - f.w / 2;
+        // カーゴキャリー中は相手を背中に乗せる (本家と同じ)。それ以外は正面に抱える。
+        if (grabber.cargoCarry) {
+          f.x = grabber.x + grabber.w / 2 - grabber.facing * 34 - f.w / 2;
+        }
         // つかまれた相手の足を掴んだ側の足に合わせる (同じ地面に立たせる)。
         // 以前は grabber.y + 4 だったため、背の高い相手ほど足場に深く食い込み、
         // 投げ解放時の横からの押し出しでステージ端までテレポートしていた。
@@ -1582,7 +1615,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
 
     // ---- 埋まっている (連打で抜ける) ----
     if (f.buried > 0) {
-      if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump)) {
+      // もがき: 攻撃・ジャンプ・方向キーの連打で埋まり時間が短くなる (本家と同じ)。
+      if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump) ||
+        (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
+        (input.up && !f.prevUp) || (input.down && !f.prevDown)) {
         f.buried = Math.max(0, f.buried - 0.18);
       }
       f.vx = 0;
@@ -1635,6 +1671,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
 
     const dizzy = f.shieldBreak > 0;
     const grabbing = f.grabbing != null;
+    // DK カーゴキャリー: つかみ中に行動できる (歩行・ジャンプ)。攻撃・シールド・回避は出せない。
+    const cargoAct = f.charId === "donkeyKong" && f.grabbing != null && f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && f.landingLag <= 0 && f.grabStartup <= 0;
+    // DK カーゴキャリー: つかみ中に動いている間だけ true (UI はこの間、相手を背中に描く)。
+    f.cargoCarry = f.charId === "donkeyKong" && grabbing && (Math.abs(f.vx) > 30 || !f.grounded || f.jumpSquat > 0);
     // canActBase: シールド解除の硬直を除いた行動可否。ジャンプ・つかみ・回避は
     // シールド解除中でも出せる (本家と同じ)。
     let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0;
@@ -1843,16 +1883,37 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       } else {
         f.vx = approach(f.vx, 0, AIR_FRICTION * STEP);
       }
-    } else if (f.grounded && !busy) {
+    } else if (f.grounded && !busy && !cargoAct) {
       f.vx = approach(f.vx, 0, traction * STEP);
       f.runT = 0;
       f.dashing = false;
-    } else if (!f.grounded) {
+    } else if (!f.grounded && !cargoAct) {
       // 空中では操作不能時 (ヒットストップ中など) でも空気抵抗で吹っ飛び速度は減衰する。
       // 旧仕様ではヒットストップ中に vx が一定のまま飛び続け、ブラストゾーンへ直行して即死していた。
       f.vx = approach(f.vx, 0, AIR_FRICTION * STEP);
       f.runT = 0;
       f.dashing = false;
+    }
+
+    // ---- DK カーゴキャリー (本家 §5): ドンキーはつかみ中に歩いて運べる。
+    // 歩行のみ (走行なし) で速度は歩行の 0.55 倍。空中でも少し操縦できる。
+    // 攻撃・シールド・回避は出せない (つかみ中の投げ・パンメルはそのまま使える)。
+    if (cargoAct && !busy && f.jumpSquat <= 0) {
+      const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      if (dir !== 0) {
+        if (f.grounded) {
+          const spd = WALK_SPEED * char.walkSpeed * 0.55;
+          f.vx = approach(f.vx, dir * spd, RUN_ACCEL * STEP);
+          f.facing = dir > 0 ? 1 : -1;
+        } else {
+          const spd = WALK_SPEED * char.airSpeed * 0.7;
+          f.vx = approach(f.vx, dir * spd, AIR_ACCEL * STEP);
+        }
+      } else if (f.grounded) {
+        f.vx = approach(f.vx, 0, traction * STEP);
+      } else {
+        f.vx = approach(f.vx, 0, AIR_FRICTION * STEP);
+      }
     }
 
     // ---- ジャンプ (ジャンプスクワット 3F: 本家と同じ) ----
@@ -1888,7 +1949,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.pendingAerial = null;
         }
       }
-    } else if (canActBase && !busy && f.jumpBuffer > 0) {
+    } else if ((canActBase || cargoAct) && !busy && f.jumpBuffer > 0) {
       if (f.grounded) {
         f.jumpSquat = 0.05;
         f.jumpBuffer = 0;
@@ -2104,6 +2165,23 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       // 上昇系: 判定中は上昇し続ける。復帰を成立させるため上昇速度を上げる
       // (旧 -640 だと上昇量が ~190px しかなく、下ブラストゾーンまで届かなかった)。
       if (isRise && inActive) f.vy = -800;
+      // プロペラパックの巻き込み (クルールのみ): 判定中、近くにいる相手を上に運ぶ。
+      // 風の判定で巻き込まれた相手はプロペラと一緒に上昇し、高% なら上ブラストまで
+      // 運ばれて撃墜される (本家のプロペラパックと同じ)。
+      if (beh === "spinningKong" && f.charId === "krool" && inActive) {
+        const cx = f.x + f.w / 2;
+        const cy = f.y + f.h / 2;
+        for (const o of state.fighters) {
+          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
+          const ocx = o.x + o.w / 2;
+          const ocy = o.y + o.h / 2;
+          if (Math.abs(ocx - cx) < 90 && Math.abs(ocy - cy) < 90) {
+            o.vy = Math.min(o.vy, -800);
+            o.vx = approach(o.vx, (cx - ocx) * 2, 3000 * STEP);
+            if (o.grounded) { o.grounded = false; o.groundPlatform = -1; }
+          }
+        }
+      }
       // ファイアフォックス: ため中は静止、発射後は狙った方向へ
       if (beh === "firefox" && atk.t < d.startup) {
         f.vx = 0;
@@ -2195,21 +2273,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           }
         }
       }
-      // ストーン着地: 衝撃波
+      // ストーン着地: 衝撃波 (地上で使った場合)
       if (beh === "stone" && f.grounded && !atk.spawned) {
         atk.spawned = true;
-        for (const o of state.fighters) {
-          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
-          const dx = o.x + o.w / 2 - (f.x + f.w / 2);
-          if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
-            applyHit(state, f, o, {
-              damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
-              dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true, vyMult: d.vyMult,
-              staleKind: atk.kind,
-            });
-          }
-        }
-        state.shake = Math.min(1, state.shake + 0.4);
+        fireStoneShockwave(state, f, d, atk.kind);
       }
       // 多段ヒット (上昇系・トルネード): 0.09 秒ごとに小ダメージ
       if (isMulti && inActive) {
@@ -2260,7 +2327,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (circleHitsBox(back.x, back.y, d.radius, victim)) { hit = true; hitBack = true; hitCenter = back; }
         }
         if (hit && victim) {
-          const chargeScale = 1 + 0.5 * (atk.charge ?? 0);
+          // スマッシュのためは 1.5 倍までダメージが上がる (本家と同じ)。
+          // ジャイアントパンチは attackDefOf ですでにチャージ量がダメージに
+          // 織り込まれている (10 + 16c) ため、ここでは掛けない (二重計算になる)。
+          const chargeScale = beh === "chargePunch" ? 1 : 1 + 0.5 * (atk.charge ?? 0);
           // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
           const dmg = d.damage * chargeScale * (atk.dmgScale ?? 1);
           const kbScale = 1 + 0.3 * (atk.charge ?? 0);
@@ -2446,6 +2516,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         const frame = Math.floor(f.attack.t * 60) + 1;
         const lag = wasUpB ? 0.25 : isAerial ? (isAutocancel(def, frame) ? 4 / 60 : def.landingLagF / 60) : 0.07;
         f.landingLag = Math.max(f.landingLag, lag);
+        // ストーン着地: 衝撃波。空中から着地したティックはこの直後に攻撃が消えるため、
+        // 攻撃処理側の grounded チェックでは発火しない。着地処理で確実に発火させる
+        // (カービィのストーン / クッパボム / ウィザードフットの空中着地が 0 ダメージだったバグ)。
+        if (behaviorOf(f, f.attack.kind) === "stone" && !f.attack.spawned) {
+          f.attack.spawned = true;
+          fireStoneShockwave(state, f, def, f.attack.kind);
+        }
         f.attack = null;
         f.attackCooldown = Math.max(f.attackCooldown, 0.03);
       } else if (!teched) {

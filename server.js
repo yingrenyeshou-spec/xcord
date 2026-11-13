@@ -1114,10 +1114,230 @@ app.prepare().then(() => {
               down: { name: "リフレクター", desc: "飛び道具を跳ね返すバリア", behavior: "reflector", damage: 6, baseKb: 220, growthKb: 2.4, lift: 100, startup: fighterFr(5), active: fighterFr(12), recovery: fighterFr(16), reach: 40, radius: 52 },
           },
       },
+      krool: {
+          id: "krool", name: "キングクルール", nameEn: "King K. Rool", desc: "最重量級のワニの王。重い一撃と王冠・大砲の飛び道具、プロペラパックの復帰を持つ。",
+          // 本家数値 (SmashWiki / UFD): 体重 133 (全キャラ最重)、走行 1.63、歩行 1.218、
+          // 空中速度 1.122、落下速度 1.75、重力 0.115、フルジャンプ 34.35、2段ジャンプ 33.5。
+          // engine 換算は既存キャラと同じ式 (walk = 本家/1.76、run = 本家×0.852、
+          // airSpeed = 本家/1.208、fallSpeed = 本家/1.5、gravity = 本家/0.087、
+          // jumpVel = √(2×2600×gravity×(単位×5.83)))。
+          weight: 133, walkSpeed: 0.69, runSpeed: 1.39, dashSpeed: 1.56, traction: 2400, airSpeed: 0.93, fallSpeed: 1.17, jumpVel: -1160, doubleJumpVel: -1150, gravity: 1.3, jumps: 1,
+          canWallJump: false,
+          // 回避 (本家 UFD 準拠): その場 22F (無敵 3-16)、前転 31F (4-15)、後転 36F (5-16)、空中 54F (3-29)。
+          dodges: { spot: [22, 3, 16], rollFwd: [31, 4, 15], rollBack: [36, 5, 16], air: [54, 3, 29] },
+          dodgeStale: { spot: 27, rollFwd: 36, rollBack: 41, air: 59 },
+          w: 68, h: 92,
+          colors: { main: "#4da53f", dark: "#2c6b24", light: "#9ed98e", accent: "#ffd60a", skin: "#5cb84a" },
+          moves: {
+              jab: { damage: 8, startup: fighterFr(6), active: fighterFr(3), recovery: fighterFr(10), reach: 44, radius: 34 },
+              // 強攻撃 (本家フレームデータ準拠): 横強は王冠の薙ぎ払い 10F・11%、
+              // 上強はアッパーカット 9F・12%、下強は低い薙ぎ払い 8F・9%。
+              ftilt: { damage: 11, startup: fighterFr(10), active: fighterFr(3), recovery: fighterFr(16), baseKb: 250, growthKb: 2.9, lift: 120, reach: 52, radius: 34 },
+              utilt: { damage: 12, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(16), baseKb: 250, growthKb: 2.9, lift: 230, reach: 34, radius: 40 },
+              dtilt: { damage: 9, startup: fighterFr(8), active: fighterFr(3), recovery: fighterFr(14), baseKb: 230, growthKb: 2.7, lift: 90, reach: 48, radius: 32 },
+              // ダッシュ攻撃: 腹での体当たり (本家 11F・12%)。
+              dash: { damage: 12, startup: fighterFr(11), active: fighterFr(6), recovery: fighterFr(20), baseKb: 260, growthKb: 3.0, lift: 150, reach: 52, radius: 38 },
+              // スマッシュ: 前スマッシュは大パンチ 19F・20% (最重量級らしい撃墜力)、
+              // 上スマッシュはアッパーカット 12F・18%、下スマッシュは腹ドン 15F・16% (両側判定)。
+              fsmash: { damage: 20, baseKb: 380, growthKb: 4.5, reach: 58, radius: 40, startup: fighterFr(19), active: fighterFr(4), recovery: fighterFr(38) },
+              usmash: { damage: 18, baseKb: 360, lift: 280, startup: fighterFr(12), active: fighterFr(5), recovery: fighterFr(30), reach: 32, radius: 48 },
+              dsmash: { damage: 16, baseKb: 350, startup: fighterFr(15), active: fighterFr(4), recovery: fighterFr(30), reach: 52, radius: 40 },
+              // 空中攻撃 (本家フレームデータ準拠): 空Nは腹スピン 8F・10%、空前は王冠の薙ぎ払い 11F・13%、
+              // 空後は後ろ蹴り 8F・13%、空上はアッパーカット 7F・12%、空下は踏みつけ 14F・14% メテオ。
+              // メテオは本家でも空下のみだが、空後もメテオにするのはユーザーの要望
+              // (engine 内ではリンク・ピカチュウの空下、DK の空前に次ぐ 5 件目)。
+              nair: { damage: 10, startup: fighterFr(8), active: fighterFr(10), recovery: fighterFr(24), landingLagF: 10, autocancel: [[1, 4], [34, Infinity]] },
+              fair: { damage: 13, startup: fighterFr(11), active: fighterFr(4), recovery: fighterFr(26), landingLagF: 12, reach: 52, autocancel: [[1, 5], [32, Infinity]] },
+              bair: { damage: 13, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(22), landingLagF: 10, reach: 50, spike: true, autocancel: [[1, 5], [28, Infinity]] },
+              uair: { damage: 12, startup: fighterFr(7), active: fighterFr(5), recovery: fighterFr(20), landingLagF: 9, lift: 230 },
+              dair: { damage: 14, startup: fighterFr(14), active: fighterFr(4), recovery: fighterFr(30), landingLagF: 18, spike: true, autocancel: [[1, 9], [40, Infinity]] },
+          },
+          specials: {
+              // 通常必殺: ブランダーバス (砲弾)。engine には砲弾の種類がないため、
+              // projectile は "bomb" を使う (黒い弾丸の見た目 + 弧を描いて飛び、接触で爆発)。
+              // behavior "cannonball" は engine の汎用飛び道具経路を通る (追加の分岐なし)。
+              neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 15, baseKb: 300, growthKb: 3.4, lift: 120, startup: fighterFr(18), active: fighterFr(4), recovery: fighterFr(30), reach: 34, radius: 26, projectile: "bomb", projSpeed: 520, projGravity: 700 },
+              // 横必殺: クラウナーラン (王冠ブーメラン)。engine の boomerang 挙動をそのまま使い、
+              // 投げると戻ってくる (黄色く回転する描画も王冠の代用になる)。
+              side: { name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 10, baseKb: 250, growthKb: 2.8, lift: 110, startup: fighterFr(16), active: fighterFr(4), recovery: fighterFr(28), reach: 34, radius: 30, projectile: "boomerang", projSpeed: 660, projGravity: 0 },
+              // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-800)。
+              // active 28F で約 370px 上昇し、ジャンプ 2 回と合わせてマリオ以上の復帰距離になる。
+              up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 13, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(6), active: fighterFr(28), recovery: fighterFr(26), landingLagF: 15, reach: 32, radius: 50 },
+              // 下必殺: ガットチェック。engine にカウンターの仕組みはないため、既存の
+              // "reflector" 挙動で代用する (腹で飛び道具を跳ね返し、接触で腹ドン)。
+              // 近接攻撃へのカウンター反撃は再現できない (要 engine 対応)。
+              down: { name: "ガットチェック", desc: "腹で飛び道具を跳ね返す", behavior: "reflector", damage: 8, baseKb: 260, growthKb: 2.8, lift: 140, startup: fighterFr(8), active: fighterFr(14), recovery: fighterFr(24), reach: 40, radius: 52 },
+          },
+      },
+      steve: {
+          id: "steve", name: "スティーブ", nameEn: "Steve", desc: "マイクラの冒険者。ツルハシの重い一撃とトロッコ突進、エリトラの復帰を持つ。採掘・クラフト・素材システムは簡略化 (ツルハシの通常ワザ相当)。",
+          // 本家数値 (SmashWiki / UFD): 体重 92、走行 1.53、歩行 0.97、空中速度 1.09、
+          // 落下速度 1.55、重力 0.09、フルジャンプ 35.4。engine 換算は既存キャラと同じ式。
+          weight: 92, walkSpeed: 0.55, runSpeed: 1.30, dashSpeed: 1.55, traction: 2200, airSpeed: 0.90, fallSpeed: 1.03, jumpVel: -1050, doubleJumpVel: -1000, gravity: 1.03, jumps: 1,
+          canWallJump: false,
+          dodges: { spot: [20, 3, 16], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [50, 3, 27] },
+          dodgeStale: { spot: 25, rollFwd: 35, rollBack: 41, air: 55 },
+          w: 54, h: 78,
+          colors: { main: "#3fa7d6", dark: "#2b6a8a", light: "#8ed0f0", accent: "#8b5a2b", skin: "#f0c08a" },
+          moves: {
+              jab: { damage: 7, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(9), reach: 40, radius: 32 },
+              // 強攻撃: ツルハシの振り。発生は普通だがリーチは長め。
+              ftilt: { damage: 9, startup: fighterFr(7), active: fighterFr(3), recovery: fighterFr(13), baseKb: 230, growthKb: 2.7, lift: 120, reach: 46, radius: 32 },
+              utilt: { damage: 8, startup: fighterFr(6), active: fighterFr(4), recovery: fighterFr(13), baseKb: 230, growthKb: 2.7, lift: 220, reach: 32, radius: 36 },
+              dtilt: { damage: 7, startup: fighterFr(5), active: fighterFr(3), recovery: fighterFr(12), baseKb: 210, growthKb: 2.5, lift: 80, reach: 42, radius: 30 },
+              dash: { damage: 11, startup: fighterFr(8), active: fighterFr(6), recovery: fighterFr(18), baseKb: 250, growthKb: 2.9, lift: 140, reach: 46, radius: 34 },
+              fsmash: { damage: 17, baseKb: 360, growthKb: 4.3, reach: 54, radius: 36, startup: fighterFr(16), active: fighterFr(4), recovery: fighterFr(32) },
+              usmash: { damage: 15, baseKb: 350, lift: 270, startup: fighterFr(12), active: fighterFr(5), recovery: fighterFr(28) },
+              dsmash: { damage: 14, baseKb: 340, startup: fighterFr(11), active: fighterFr(4), recovery: fighterFr(26) },
+              // 空中攻撃: ツルハシの振り回し。空下は下向きの振り (メテオではない)。
+              nair: { damage: 9, startup: fighterFr(5), active: fighterFr(8), recovery: fighterFr(22), landingLagF: 8 },
+              fair: { damage: 11, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(20), landingLagF: 10, reach: 48 },
+              bair: { damage: 11, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(20), landingLagF: 10, reach: 48 },
+              uair: { damage: 10, startup: fighterFr(7), active: fighterFr(5), recovery: fighterFr(18), landingLagF: 9, lift: 220 },
+              dair: { damage: 12, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(26), landingLagF: 14 },
+          },
+          specials: {
+              // 通常必殺: 採掘 (ツルハシの大きな振り)。behavior "hammer" はエンジン側で
+              // 特別な分岐がなく、通常の近接ヒットになる (カービィのハンマーと同じ)。
+              neutral: { name: "採掘", desc: "ツルハシで大きく振り下ろす", behavior: "hammer", damage: 14, baseKb: 300, growthKb: 3.4, lift: 150, startup: fighterFr(14), active: fighterFr(4), recovery: fighterFr(24), reach: 52, radius: 40 },
+              // 横必殺: トロッコ (dashHit の突進。乗って走るのではなく突進攻撃に簡略化)。
+              side: { name: "トロッコ", desc: "トロッコで高速突進する", behavior: "dashHit", damage: 12, baseKb: 280, growthKb: 3.2, lift: 140, startup: fighterFr(10), active: fighterFr(16), recovery: fighterFr(24), reach: 40, radius: 42 },
+              // 上必殺: エリトラ (上昇系 spinRise。滑空はエンジンに仕組みがないため上昇のみ)。
+              up: { name: "エリトラ", desc: "翼で大きく上昇する", behavior: "spinRise", damage: 12, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(6), active: fighterFr(24), recovery: fighterFr(26), landingLagF: 15, reach: 32, radius: 48 },
+              // 下必殺: 金床 (重い叩きつけ。hammer の近接ヒット)。
+              down: { name: "金床", desc: "重い金床で叩きつける", behavior: "hammer", damage: 18, baseKb: 360, growthKb: 4.0, lift: 180, startup: fighterFr(18), active: fighterFr(4), recovery: fighterFr(30), reach: 50, radius: 44 },
+          },
+      },
+      kazuya: {
+          id: "kazuya", name: "カズヤ", nameEn: "Kazuya", desc: "鉄拳の格闘家。デビルブラスターのレーザーと地獄門の回転蹴り、ヘヴンズドアの上昇拳を持つ。レイジ (100% 以上の強化) はエンジン対応が必要なため未実装。",
+          // 本家数値 (SmashWiki / UFD): 体重 114、走行 1.55、歩行 0.95、空中速度 1.0、
+          // 落下速度 1.55、重力 0.11、フルジャンプ 33。engine 換算は既存キャラと同じ式。
+          weight: 114, walkSpeed: 0.54, runSpeed: 1.32, dashSpeed: 1.60, traction: 2300, airSpeed: 0.83, fallSpeed: 1.03, jumpVel: -1120, doubleJumpVel: -1070, gravity: 1.26, jumps: 1,
+          canWallJump: false,
+          dodges: { spot: [21, 3, 16], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [50, 3, 27] },
+          dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 55 },
+          w: 56, h: 86,
+          colors: { main: "#5c2d91", dark: "#3a1c5c", light: "#9b7ed9", accent: "#e52521", skin: "#e8c39e" },
+          moves: {
+              jab: { damage: 6, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(9), reach: 40, radius: 32 },
+              // 強攻撃: 鉄拳仕込みの打撃。発生は速め、威力は中堅。
+              ftilt: { damage: 10, startup: fighterFr(8), active: fighterFr(3), recovery: fighterFr(14), baseKb: 240, growthKb: 2.8, lift: 120, reach: 46, radius: 32 },
+              utilt: { damage: 9, startup: fighterFr(7), active: fighterFr(4), recovery: fighterFr(13), baseKb: 240, growthKb: 2.8, lift: 220, reach: 32, radius: 36 },
+              dtilt: { damage: 8, startup: fighterFr(6), active: fighterFr(3), recovery: fighterFr(12), baseKb: 220, growthKb: 2.6, lift: 80, reach: 42, radius: 30 },
+              dash: { damage: 12, startup: fighterFr(8), active: fighterFr(6), recovery: fighterFr(19), baseKb: 260, growthKb: 3.0, lift: 140, reach: 46, radius: 34 },
+              fsmash: { damage: 20, baseKb: 370, growthKb: 4.4, reach: 54, radius: 36, startup: fighterFr(17), active: fighterFr(4), recovery: fighterFr(34) },
+              usmash: { damage: 18, baseKb: 360, lift: 270, startup: fighterFr(13), active: fighterFr(5), recovery: fighterFr(30) },
+              dsmash: { damage: 16, baseKb: 350, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(28) },
+              // 空中攻撃: 蹴り中心。空下は下向きの蹴り (メテオではない)。
+              nair: { damage: 10, startup: fighterFr(6), active: fighterFr(8), recovery: fighterFr(22), landingLagF: 8 },
+              fair: { damage: 13, startup: fighterFr(10), active: fighterFr(4), recovery: fighterFr(22), landingLagF: 10, reach: 50 },
+              bair: { damage: 12, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(20), landingLagF: 10, reach: 50 },
+              uair: { damage: 12, startup: fighterFr(7), active: fighterFr(5), recovery: fighterFr(18), landingLagF: 9, lift: 220 },
+              dair: { damage: 13, startup: fighterFr(13), active: fighterFr(4), recovery: fighterFr(26), landingLagF: 14 },
+          },
+          specials: {
+              // 通常必殺: デビルブラスター (レーザー飛び道具。フォックスのブラスターと同じ経路)。
+              neutral: { name: "デビルブラスター", desc: "デビルアイからレーザーを放つ", behavior: "blaster", damage: 9, baseKb: 260, growthKb: 2.6, lift: 100, startup: fighterFr(12), active: fighterFr(3), recovery: fighterFr(20), reach: 34, radius: 24, projectile: "blaster", projSpeed: 1100, projGravity: 0 },
+              // 横必殺: 地獄門 (dashHit の突進 + 打ち上げ。回転蹴りの連撃ではなく単発の打ち上げに簡略化)。
+              side: { name: "地獄門", desc: "回転蹴りで突進し打ち上げる", behavior: "dashHit", damage: 14, baseKb: 330, growthKb: 3.6, lift: 260, startup: fighterFr(10), active: fighterFr(12), recovery: fighterFr(26), reach: 42, radius: 44 },
+              // 上必殺: ヘヴンズドア (上昇アッパーカット。punchRise で上昇しながら多段ヒット)。
+              up: { name: "ヘヴンズドア", desc: "上昇アッパーカット", behavior: "punchRise", damage: 13, baseKb: 310, growthKb: 3.5, lift: 300, startup: fighterFr(5), active: fighterFr(18), recovery: fighterFr(24), landingLagF: 15, reach: 30, radius: 46 },
+              // 下必殺: 風神ステップ (dashHit の低く構えた突進 + 回転蹴り)。
+              down: { name: "風神ステップ", desc: "低く構えて回転蹴りで薙ぎ払う", behavior: "dashHit", damage: 11, baseKb: 280, growthKb: 3.0, lift: 200, startup: fighterFr(8), active: fighterFr(10), recovery: fighterFr(22), reach: 44, radius: 38 },
+          },
+      },
+      bowser: {
+          id: "bowser", name: "クッパ", nameEn: "Bowser", desc: "最重量級の大魔王。甲羅の回転上昇とクッパボムの衝撃波、ファイアブレスの炎を持つ。フライングスラムはつかみではなく突進攻撃に簡略化 (コマンドつかみはエンジンに仕組みがない)。",
+          // 本家数値 (SmashWiki / UFD): 体重 135 (クルールと並び最重)、走行 1.77、歩行 0.781、
+          // 空中速度 1.002、落下速度 1.62、重力 0.115、フルジャンプ 33.5。engine 換算は既存キャラと同じ式。
+          weight: 135, walkSpeed: 0.44, runSpeed: 1.51, dashSpeed: 1.70, traction: 2600, airSpeed: 0.83, fallSpeed: 1.08, jumpVel: -1160, doubleJumpVel: -1100, gravity: 1.32, jumps: 1,
+          canWallJump: false,
+          // 回避 (本家 UFD 準拠の概算): 重い分だけ遅め。
+          dodges: { spot: [24, 3, 17], rollFwd: [32, 4, 15], rollBack: [37, 5, 16], air: [54, 3, 29] },
+          dodgeStale: { spot: 29, rollFwd: 38, rollBack: 43, air: 59 },
+          w: 72, h: 100,
+          colors: { main: "#d9822b", dark: "#8a5a1a", light: "#f5c04e", accent: "#2f9e44", skin: "#f2c14e" },
+          moves: {
+              jab: { damage: 9, startup: fighterFr(6), active: fighterFr(3), recovery: fighterFr(10), reach: 44, radius: 34 },
+              // 強攻撃: 爪の薙ぎ払い。発生は遅いが威力は最大級。
+              ftilt: { damage: 13, startup: fighterFr(10), active: fighterFr(3), recovery: fighterFr(16), baseKb: 260, growthKb: 3.0, lift: 120, reach: 52, radius: 36 },
+              utilt: { damage: 12, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(15), baseKb: 260, growthKb: 3.0, lift: 230, reach: 36, radius: 40 },
+              dtilt: { damage: 11, startup: fighterFr(8), active: fighterFr(3), recovery: fighterFr(14), baseKb: 240, growthKb: 2.8, lift: 90, reach: 48, radius: 32 },
+              dash: { damage: 14, startup: fighterFr(10), active: fighterFr(6), recovery: fighterFr(20), baseKb: 280, growthKb: 3.1, lift: 150, reach: 52, radius: 38 },
+              fsmash: { damage: 26, baseKb: 420, growthKb: 4.6, reach: 58, radius: 40, startup: fighterFr(22), active: fighterFr(4), recovery: fighterFr(40) },
+              usmash: { damage: 22, baseKb: 380, lift: 280, startup: fighterFr(15), active: fighterFr(5), recovery: fighterFr(32) },
+              dsmash: { damage: 20, baseKb: 360, startup: fighterFr(14), active: fighterFr(4), recovery: fighterFr(30) },
+              // 空中攻撃 (本家フレームデータ準拠の概算): 空Nは甲羅スピン 8F・12%、空前は 12F・15%、
+              // 空下は尻もち 16F・16% (メテオではない)。威力は最大級だが発生が遅い。
+              nair: { damage: 12, startup: fighterFr(8), active: fighterFr(10), recovery: fighterFr(24), landingLagF: 10, autocancel: [[1, 4], [34, Infinity]] },
+              fair: { damage: 15, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(26), landingLagF: 12, reach: 54 },
+              bair: { damage: 14, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(22), landingLagF: 10, reach: 52 },
+              uair: { damage: 14, startup: fighterFr(8), active: fighterFr(5), recovery: fighterFr(20), landingLagF: 10, lift: 230 },
+              dair: { damage: 16, startup: fighterFr(16), active: fighterFr(4), recovery: fighterFr(30), landingLagF: 18 },
+          },
+          specials: {
+              // 通常必殺: ファイアブレス。炎の流れはエンジンに仕組みがないため、近距離
+              // 多段ヒットの炎バースト (tornado 挙動) に簡略化。
+              neutral: { name: "ファイアブレス", desc: "近距離に炎を吐く", behavior: "tornado", damage: 4, baseKb: 200, growthKb: 2.0, lift: 80, startup: fighterFr(10), active: fighterFr(20), recovery: fighterFr(26), reach: 60, radius: 56 },
+              // 横必殺: フライングスラム。コマンドつかみはエンジンに仕組みがないため、
+              // dashHit の突進攻撃に簡略化 (つかんで上へ運んで叩きつける動きは再現できない)。
+              side: { name: "フライングスラム", desc: "突進して相手を叩きつける", behavior: "dashHit", damage: 16, baseKb: 340, growthKb: 3.8, lift: 220, startup: fighterFr(12), active: fighterFr(10), recovery: fighterFr(30), reach: 44, radius: 44 },
+              // 上必殺: ワーリングフォートレス (spinRise で甲羅回転しながら上昇)。
+              up: { name: "ワーリングフォートレス", desc: "甲羅で回転しながら上昇", behavior: "spinRise", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fighterFr(6), active: fighterFr(22), recovery: fighterFr(26), landingLagF: 15, reach: 34, radius: 52 },
+              // 下必殺: クッパボム (stone 挙動: 空中では急降下、着地で衝撃波。地上では即衝撃波)。
+              down: { name: "クッパボム", desc: "急降下して着地で衝撃波", behavior: "stone", damage: 20, baseKb: 380, growthKb: 4.2, lift: 200, startup: fighterFr(10), active: fighterFr(24), recovery: fighterFr(28), reach: 30, radius: 56 },
+          },
+      },
+      ganondorf: {
+          id: "ganondorf", name: "ガノンドロフ", nameEn: "Ganondorf", desc: "最重量級の魔王。魔王拳の一撃は全キャラ最大級。炎の獄衣とダークダイブ、ウィザードフットの踏みつけを持つ。炎の獄衣はコマンドつかみではなく突進攻撃に簡略化。",
+          // 本家数値 (SmashWiki / UFD): 体重 135 (クルール・クッパと並び最重)、走行 1.22、
+          // 歩行 0.73、空中速度 0.87、落下速度 1.55、重力 0.099、フルジャンプ 31.5。
+          // engine 換算は既存キャラと同じ式。
+          weight: 135, walkSpeed: 0.41, runSpeed: 1.04, dashSpeed: 1.30, traction: 2500, airSpeed: 0.72, fallSpeed: 1.03, jumpVel: -1040, doubleJumpVel: -980, gravity: 1.14, jumps: 1,
+          canWallJump: false,
+          dodges: { spot: [24, 3, 17], rollFwd: [33, 4, 15], rollBack: [38, 5, 16], air: [55, 3, 29] },
+          dodgeStale: { spot: 29, rollFwd: 39, rollBack: 44, air: 60 },
+          w: 66, h: 98,
+          colors: { main: "#3d3d5c", dark: "#232338", light: "#6b6b9e", accent: "#e52521", skin: "#d8b48f" },
+          moves: {
+              jab: { damage: 10, startup: fighterFr(7), active: fighterFr(3), recovery: fighterFr(11), reach: 44, radius: 34 },
+              // 強攻撃: 重い一撃。発生は全キャラ最遅級だが威力は最大級。
+              ftilt: { damage: 14, startup: fighterFr(11), active: fighterFr(3), recovery: fighterFr(17), baseKb: 270, growthKb: 3.1, lift: 120, reach: 52, radius: 36 },
+              utilt: { damage: 13, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(16), baseKb: 270, growthKb: 3.1, lift: 230, reach: 36, radius: 40 },
+              dtilt: { damage: 12, startup: fighterFr(9), active: fighterFr(3), recovery: fighterFr(15), baseKb: 250, growthKb: 2.9, lift: 90, reach: 48, radius: 32 },
+              dash: { damage: 15, startup: fighterFr(11), active: fighterFr(6), recovery: fighterFr(21), baseKb: 280, growthKb: 3.1, lift: 150, reach: 52, radius: 38 },
+              fsmash: { damage: 28, baseKb: 430, growthKb: 4.7, reach: 58, radius: 40, startup: fighterFr(24), active: fighterFr(4), recovery: fighterFr(42) },
+              usmash: { damage: 24, baseKb: 390, lift: 280, startup: fighterFr(16), active: fighterFr(5), recovery: fighterFr(34) },
+              dsmash: { damage: 22, baseKb: 370, startup: fighterFr(15), active: fighterFr(4), recovery: fighterFr(32) },
+              // 空中攻撃 (本家フレームデータ準拠の概算): 空前は 14F 発生・17%、空下は
+              // 踏みつけ 16F・17% メテオ (本家通り)。威力は最大級だが発生が遅い。
+              nair: { damage: 13, startup: fighterFr(9), active: fighterFr(8), recovery: fighterFr(24), landingLagF: 11 },
+              fair: { damage: 17, startup: fighterFr(14), active: fighterFr(4), recovery: fighterFr(28), landingLagF: 13, reach: 54 },
+              bair: { damage: 16, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(24), landingLagF: 11, reach: 52 },
+              uair: { damage: 16, startup: fighterFr(9), active: fighterFr(5), recovery: fighterFr(22), landingLagF: 11, lift: 230 },
+              dair: { damage: 17, startup: fighterFr(16), active: fighterFr(4), recovery: fighterFr(32), landingLagF: 18, spike: true },
+          },
+          specials: {
+              // 通常必殺: 魔王拳。ためはせず、大きく振りかぶる一撃 (hammer はエンジン側で
+              // 特別な分岐がなく、通常の近接ヒットになる)。反転もエンジン側の対応なし。
+              neutral: { name: "魔王拳", desc: "大きく振りかぶる必殺パンチ", behavior: "hammer", damage: 30, baseKb: 440, growthKb: 4.8, lift: 220, startup: fighterFr(28), active: fighterFr(4), recovery: fighterFr(40), reach: 56, radius: 44 },
+              // 横必殺: 炎の獄衣。コマンドつかみはエンジンに仕組みがないため、dashHit の
+              // 突進 + 叩きつけに簡略化 (つかんで引きずり落とす動きは再現できない)。
+              side: { name: "炎の獄衣", desc: "突進して相手を地面に叩きつける", behavior: "dashHit", damage: 15, baseKb: 330, growthKb: 3.6, lift: 240, startup: fighterFr(10), active: fighterFr(10), recovery: fighterFr(28), reach: 44, radius: 42 },
+              // 上必殺: ダークダイブ (punchRise で上昇しながら拳を突き上げる)。
+              up: { name: "ダークダイブ", desc: "闇の拳で上昇する", behavior: "punchRise", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fighterFr(6), active: fighterFr(20), recovery: fighterFr(26), landingLagF: 15, reach: 32, radius: 48 },
+              // 下必殺: ウィザードフット (stone 挙動: 空中では急降下の踏みつけ + 着地衝撃波、
+              // 地上では即衝撃波。必殺ワザの AttackDef には spike を載せられないため、
+              // 空中版のメテオ判定は再現できない — 要 engine 対応)。
+              down: { name: "ウィザードフット", desc: "空中では急降下の踏みつけ、地上では衝撃波", behavior: "stone", damage: 16, baseKb: 340, growthKb: 3.6, lift: 160, startup: fighterFr(10), active: fighterFr(24), recovery: fighterFr(26), reach: 30, radius: 56 },
+          },
+      },
   };
   const FIGHTER_CHARACTER_LIST = [
       FIGHTER_CHARACTERS.mario, FIGHTER_CHARACTERS.link, FIGHTER_CHARACTERS.pikachu,
       FIGHTER_CHARACTERS.kirby, FIGHTER_CHARACTERS.donkeyKong, FIGHTER_CHARACTERS.fox,
+      FIGHTER_CHARACTERS.krool, FIGHTER_CHARACTERS.steve, FIGHTER_CHARACTERS.kazuya,
+      FIGHTER_CHARACTERS.bowser, FIGHTER_CHARACTERS.ganondorf,
   ];
   function fighterGetCharacter(id) {
       return (id && FIGHTER_CHARACTERS[id]) ?? FIGHTER_CHARACTERS.mario;
@@ -1474,6 +1694,7 @@ app.prepare().then(() => {
           swallowed: null,
           swallowing: null,
           buried: 0,
+          cargoCarry: false,
           tauntT: 0,
           fastFall: false,
           prevDown: false,
@@ -1829,7 +2050,8 @@ app.prepare().then(() => {
           victim.damage = Math.min(999, victim.damage + o.damage);
           attacker.dealt += o.damage;
           victim.taken += o.damage;
-          victim.buried = 1.4;
+          // 埋まり時間は相手の蓄積%で変わる (本家と同じ傾向): 0% で約 0.5 秒、150% で約 2 秒。
+          victim.buried = 0.5 + Math.min(1.5, victim.damage * 0.01);
           victim.vx = 0;
           victim.vy = 0;
           victim.hitstun = 0.15;
@@ -1848,7 +2070,9 @@ app.prepare().then(() => {
       const staleMult = o.staleKind ? fighterStaleDamageMult(attacker, o.staleKind) : 1;
       if (o.staleKind)
           fighterPushStale(attacker, o.staleKind);
-      const dmg = o.damage * staleMult;
+      // 埋まっている相手への攻撃は 1.2 倍 (本家と同じ)。
+      const buriedMult = victim.buried > 0 ? 1.2 : 1;
+      const dmg = o.damage * staleMult * buriedMult;
       victim.damage = Math.min(999, victim.damage + dmg);
       attacker.dealt += dmg;
       victim.taken += dmg;
@@ -1979,6 +2203,24 @@ app.prepare().then(() => {
       }
       state.shake = 1;
   }
+  /** ストーン着地の衝撃波 (カービィのストーン / クッパボム / ウィザードフット)。
+      着地した瞬間に近くの相手へダメージ。攻撃処理側のチェックと着地処理側の
+      両方から呼ぶ (着地ティックは攻撃が消えるため、片方だけでは発火しない)。 */
+  function fighterFireStoneShockwave(state, f, def, kind) {
+      for (const o of state.fighters) {
+          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+              continue;
+          const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+          if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
+              fighterApplyHit(state, f, o, {
+                  damage: def.damage, baseKb: def.baseKb, growthKb: def.growthKb, lift: def.lift,
+                  dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true, vyMult: def.vyMult,
+                  staleKind: kind,
+              });
+          }
+      }
+      state.shake = Math.min(1, state.shake + 0.4);
+  }
   function fighterUpdateProjectiles(state) {
       const stage = fighterGetStage(state.stageId);
       const b = stage.blast;
@@ -2046,9 +2288,14 @@ app.prepare().then(() => {
               if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge)
                   continue;
               if (p.kind === "bomb") {
-                  fighterExplodeBomb(state, p);
-                  p.life = 0;
-                  break;
+                  // 爆弾は接触したときにだけ爆発する。以前は距離チェックなしで即 fighterExplodeBomb
+                  // していたため、リンクの下Bもクルールの砲弾も投げた瞬間にその場で爆発していた。
+                  if (fighterCircleHitsBox(p.x, p.y, p.radius, f)) {
+                      fighterExplodeBomb(state, p);
+                      p.life = 0;
+                      break;
+                  }
+                  continue;
               }
               // 飛び道具の判定は円 vs 判定ボックス。中心間距離だと横方向に 12px ほど
               // 早く当たる (体の半幅 27px の代わりに身長の半分 39px を使っていた)。
@@ -2339,6 +2586,10 @@ app.prepare().then(() => {
                       f.grabTimer -= 0.12;
                   }
                   f.x = grabber.x + grabber.w / 2 + grabber.facing * 34 - f.w / 2;
+                  // カーゴキャリー中は相手を背中に乗せる (本家と同じ)。それ以外は正面に抱える。
+                  if (grabber.cargoCarry) {
+                      f.x = grabber.x + grabber.w / 2 - grabber.facing * 34 - f.w / 2;
+                  }
                   // つかまれた相手の足を掴んだ側の足に合わせる (同じ地面に立たせる)。
                   // 以前は grabber.y + 4 だったため、背の高い相手ほど足場に深く食い込み、
                   // 投げ解放時の横からの押し出しでステージ端までテレポートしていた。
@@ -2383,7 +2634,10 @@ app.prepare().then(() => {
           }
           // ---- 埋まっている (連打で抜ける) ----
           if (f.buried > 0) {
-              if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump)) {
+              // もがき: 攻撃・ジャンプ・方向キーの連打で埋まり時間が短くなる (本家と同じ)。
+              if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump) ||
+                  (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
+                  (input.up && !f.prevUp) || (input.down && !f.prevDown)) {
                   f.buried = Math.max(0, f.buried - 0.18);
               }
               f.vx = 0;
@@ -2437,6 +2691,10 @@ app.prepare().then(() => {
           }
           const dizzy = f.shieldBreak > 0;
           const grabbing = f.grabbing != null;
+          // DK カーゴキャリー: つかみ中に行動できる (歩行・ジャンプ)。攻撃・シールド・回避は出せない。
+          const cargoAct = f.charId === "donkeyKong" && f.grabbing != null && f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && f.landingLag <= 0 && f.grabStartup <= 0;
+          // DK カーゴキャリー: つかみ中に動いている間だけ true (UI はこの間、相手を背中に描く)。
+          f.cargoCarry = f.charId === "donkeyKong" && grabbing && (Math.abs(f.vx) > 30 || !f.grounded || f.jumpSquat > 0);
           // canActBase: シールド解除の硬直を除いた行動可否。ジャンプ・つかみ・回避は
           // シールド解除中でも出せる (本家と同じ)。
           let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0;
@@ -2661,17 +2919,40 @@ app.prepare().then(() => {
                   f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
               }
           }
-          else if (f.grounded && !busy) {
+          else if (f.grounded && !busy && !cargoAct) {
               f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
               f.runT = 0;
               f.dashing = false;
           }
-          else if (!f.grounded) {
+          else if (!f.grounded && !cargoAct) {
               // 空中では操作不能時 (ヒットストップ中など) でも空気抵抗で吹っ飛び速度は減衰する。
               // 旧仕様ではヒットストップ中に vx が一定のまま飛び続け、ブラストゾーンへ直行して即死していた。
               f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
               f.runT = 0;
               f.dashing = false;
+          }
+          // ---- DK カーゴキャリー (本家 §5): ドンキーはつかみ中に歩いて運べる。
+          // 歩行のみ (走行なし) で速度は歩行の 0.55 倍。空中でも少し操縦できる。
+          // 攻撃・シールド・回避は出せない (つかみ中の投げ・パンメルはそのまま使える)。
+          if (cargoAct && !busy && f.jumpSquat <= 0) {
+              const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+              if (dir !== 0) {
+                  if (f.grounded) {
+                      const spd = FIGHTER_WALK_SPEED * char.walkSpeed * 0.55;
+                      f.vx = fighterApproach(f.vx, dir * spd, FIGHTER_RUN_ACCEL * FIGHTER_STEP);
+                      f.facing = dir > 0 ? 1 : -1;
+                  }
+                  else {
+                      const spd = FIGHTER_WALK_SPEED * char.airSpeed * 0.7;
+                      f.vx = fighterApproach(f.vx, dir * spd, FIGHTER_AIR_ACCEL * FIGHTER_STEP);
+                  }
+              }
+              else if (f.grounded) {
+                  f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
+              }
+              else {
+                  f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
+              }
           }
           // ---- ジャンプ (ジャンプスクワット 3F: 本家と同じ) ----
           // ジャンプを押すと 3F のスクワットに入り、その後跳ぶ。スクワット終了時に
@@ -2708,7 +2989,7 @@ app.prepare().then(() => {
                   }
               }
           }
-          else if (canActBase && !busy && f.jumpBuffer > 0) {
+          else if ((canActBase || cargoAct) && !busy && f.jumpBuffer > 0) {
               if (f.grounded) {
                   f.jumpSquat = 0.05;
                   f.jumpBuffer = 0;
@@ -2928,6 +3209,27 @@ app.prepare().then(() => {
               // (旧 -640 だと上昇量が ~190px しかなく、下ブラストゾーンまで届かなかった)。
               if (isRise && inActive)
                   f.vy = -800;
+              // プロペラパックの巻き込み (クルールのみ): 判定中、近くにいる相手を上に運ぶ。
+              // 風の判定で巻き込まれた相手はプロペラと一緒に上昇し、高% なら上ブラストまで
+              // 運ばれて撃墜される (本家のプロペラパックと同じ)。
+              if (beh === "spinningKong" && f.charId === "krool" && inActive) {
+                  const cx = f.x + f.w / 2;
+                  const cy = f.y + f.h / 2;
+                  for (const o of state.fighters) {
+                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                          continue;
+                      const ocx = o.x + o.w / 2;
+                      const ocy = o.y + o.h / 2;
+                      if (Math.abs(ocx - cx) < 90 && Math.abs(ocy - cy) < 90) {
+                          o.vy = Math.min(o.vy, -800);
+                          o.vx = fighterApproach(o.vx, (cx - ocx) * 2, 3000 * FIGHTER_STEP);
+                          if (o.grounded) {
+                              o.grounded = false;
+                              o.groundPlatform = -1;
+                          }
+                      }
+                  }
+              }
               // ファイアフォックス: ため中は静止、発射後は狙った方向へ
               if (beh === "firefox" && atk.t < d.startup) {
                   f.vx = 0;
@@ -3020,22 +3322,10 @@ app.prepare().then(() => {
                       }
                   }
               }
-              // ストーン着地: 衝撃波
+              // ストーン着地: 衝撃波 (地上で使った場合)
               if (beh === "stone" && f.grounded && !atk.spawned) {
                   atk.spawned = true;
-                  for (const o of state.fighters) {
-                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
-                          continue;
-                      const dx = o.x + o.w / 2 - (f.x + f.w / 2);
-                      if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
-                          fighterApplyHit(state, f, o, {
-                              damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
-                              dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true, vyMult: d.vyMult,
-                              staleKind: atk.kind,
-                          });
-                      }
-                  }
-                  state.shake = Math.min(1, state.shake + 0.4);
+                  fighterFireStoneShockwave(state, f, d, atk.kind);
               }
               // 多段ヒット (上昇系・トルネード): 0.09 秒ごとに小ダメージ
               if (isMulti && inActive) {
@@ -3090,7 +3380,10 @@ app.prepare().then(() => {
                       }
                   }
                   if (hit && victim) {
-                      const chargeScale = 1 + 0.5 * (atk.charge ?? 0);
+                      // スマッシュのためは 1.5 倍までダメージが上がる (本家と同じ)。
+                      // ジャイアントパンチは fighterAttackDefOf ですでにチャージ量がダメージに
+                      // 織り込まれている (10 + 16c) ため、ここでは掛けない (二重計算になる)。
+                      const chargeScale = beh === "chargePunch" ? 1 : 1 + 0.5 * (atk.charge ?? 0);
                       // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
                       const dmg = d.damage * chargeScale * (atk.dmgScale ?? 1);
                       const kbScale = 1 + 0.3 * (atk.charge ?? 0);
@@ -3283,6 +3576,13 @@ app.prepare().then(() => {
                   const frame = Math.floor(f.attack.t * 60) + 1;
                   const lag = wasUpB ? 0.25 : isAerial ? (fighterIsAutocancel(def, frame) ? 4 / 60 : def.landingLagF / 60) : 0.07;
                   f.landingLag = Math.max(f.landingLag, lag);
+                  // ストーン着地: 衝撃波。空中から着地したティックはこの直後に攻撃が消えるため、
+                  // 攻撃処理側の grounded チェックでは発火しない。着地処理で確実に発火させる
+                  // (カービィのストーン / クッパボム / ウィザードフットの空中着地が 0 ダメージだったバグ)。
+                  if (fighterBehaviorOf(f, f.attack.kind) === "stone" && !f.attack.spawned) {
+                      f.attack.spawned = true;
+                      fighterFireStoneShockwave(state, f, def, f.attack.kind);
+                  }
                   f.attack = null;
                   f.attackCooldown = Math.max(f.attackCooldown, 0.03);
               }
