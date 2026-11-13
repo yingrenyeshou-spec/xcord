@@ -3,6 +3,83 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
+// 未読バッジ用の軽量カウント。GET の一覧と同じ数え方にするため、
+// 対象は最新 200 件の通知に限り、陳腐化した通知（削除された投稿への
+// いいね/リアクション/リポスト、取り消されたいいね等）を除外し、
+// いいね/リアクションは (type, entityId) ごとに1グループとして数え、
+// 返信グループは件数合計を加える。アクター情報や投稿本文などの
+// 重い include は一切取得しない（純粋な読み取り。陳腐化した通知の
+// 削除は一覧を開いたときに行われる）。
+async function countUnreadNotifications(me: string): Promise<number> {
+  const recent = await prisma.notification.findMany({
+    where: { recipientId: me },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+    select: { id: true, type: true, entityId: true, actorId: true, read: true },
+  });
+  const unread = recent.filter((n) => !n.read);
+  const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
+  const postLinked = unread.filter((n) => POST_LINKED_TYPES.has(n.type) && n.entityId);
+  const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
+  const existingPosts = entityIds.length
+    ? await prisma.post.findMany({
+        where: { id: { in: entityIds } },
+        select: { id: true, authorId: true, quotePostId: true },
+      })
+    : [];
+  const postById = new Map(existingPosts.map((p) => [p.id, p]));
+  const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
+  const reactionRows = likeReactionNotifs.length
+    ? await prisma.postReaction.findMany({
+        where: {
+          postId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.entityId as string))) },
+          userId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.actorId as string))) },
+        },
+        select: { userId: true, postId: true, emoji: true },
+      })
+    : [];
+  const heartSet = new Set(reactionRows.filter((r) => r.emoji === "❤️").map((r) => `${r.userId}:${r.postId}`));
+  const otherReactionSet = new Set(reactionRows.filter((r) => r.emoji !== "❤️").map((r) => `${r.userId}:${r.postId}`));
+  const repostNotifs = postLinked.filter((n) => n.type === "repost" && n.actorId);
+  const repostRows = repostNotifs.length
+    ? await prisma.repost.findMany({
+        where: {
+          postId: { in: Array.from(new Set(repostNotifs.map((n) => n.entityId as string))) },
+          userId: { in: Array.from(new Set(repostNotifs.map((n) => n.actorId as string))) },
+        },
+        select: { userId: true, postId: true },
+      })
+    : [];
+  const repostSet = new Set(repostRows.map((r) => `${r.userId}:${r.postId}`));
+  const seen = new Set<string>();
+  let count = 0;
+  for (const n of unread) {
+    if (n.type === "comment") continue;
+    if (POST_LINKED_TYPES.has(n.type) && n.entityId) {
+      const post = postById.get(n.entityId);
+      if (!post) continue;
+      if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) continue;
+      if (n.type === "reaction" && n.actorId && !otherReactionSet.has(`${n.actorId}:${n.entityId}`)) continue;
+      if (n.type === "repost" && n.actorId) {
+        const isQuotePost = post.authorId === n.actorId && !!post.quotePostId;
+        if (!repostSet.has(`${n.actorId}:${n.entityId}`) && !isQuotePost) continue;
+      }
+    }
+    if (n.type === "like" || n.type === "reaction") {
+      const key = `${n.type}:${n.entityId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    count += 1;
+  }
+  const replyStates = await prisma.postReplyNotifState.findMany({
+    where: { userId: me, read: false },
+    select: { count: true },
+  });
+  count += replyStates.reduce((a, r) => a + (r.count || 0), 0);
+  return count;
+}
+
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -15,6 +92,13 @@ export async function GET(req: Request) {
   const types = typeParam
     ? new Set(typeParam.split(",").map((t) => t.trim()).filter(Boolean))
     : null;
+
+  // 軽量カウント: バッジ表示のためだけに未読件数を返す (?count=1)。
+  // 一覧の全文取得（200件＋アクター include＋追加4クエリ）を使わない。
+  if (searchParams.get("count") === "1") {
+    const count = await countUnreadNotifications(me);
+    return NextResponse.json({ count });
+  }
 
   const notifs = await prisma.notification.findMany({
     where: { recipientId: me },

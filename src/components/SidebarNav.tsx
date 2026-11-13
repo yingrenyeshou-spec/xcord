@@ -9,7 +9,7 @@ import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
 import { cacheCurrentSessionToken } from "@/lib/savedAccounts";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
-import { useUnread } from "@/hooks/useUnread";
+import { useUnread, useNotificationCount } from "@/hooks/useUnread";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -17,16 +17,11 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: session } = useSession();
   const pathname = usePathname();
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher, { refreshInterval: 30000 });
-  const { data: notifs } = useSWR("/api/notifications", fetcher, {
-    // P0-10: 15秒→30秒に延ばす。通知バッジはソケットでも更新されるため、
-    // ポーリングは保険のみ。重い全件取得の頻度を下げる。
-    refreshInterval: 30000,
-  });
   const { data: servers } = useSWR(session?.user ? "/api/servers" : null, fetcher, { refreshInterval: 30000 });
   const { unread: msgUnread } = useUnread();
-  const unread = notifs?.filter((n: any) => !n.read && n.type !== "comment").length || 0;
-  const replyGroups = notifs?.filter((n: any) => n._kind === "reply-group" && !n.read) || [];
-  const replyUnreadTotal = replyGroups.reduce((a: number, g: any) => a + (g.count || 1), 0);
+  // 通知バッジは軽量カウント (?count=1) を使う。全件取得はしない。
+  // 数え方は一覧と同じ（最新200件・陳腐化除外・いいね/リアクションのグループ化・返信グループの件数合計）。
+  const notifCount = useNotificationCount();
 
   useEffect(() => {
     if (!me?.username) return;
@@ -41,7 +36,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const isDiscord = spec.hideTimelineNav;   // Discord モード: タイムラインナビ非表示
   const profileHref = `/profile/${me?.username || session?.user?.name || ""}`;
   const serverHref = servers?.[0]?.id ? `/servers/${servers[0].id}` : "/servers/discover";
-  const totalNotifCount = unread + replyUnreadTotal;
+  const totalNotifCount = notifCount;
 
   return (
     <>

@@ -17,7 +17,10 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const spec = getUiModeSpec(uiMode);
-  const { data: servers, mutate } = useSWR("/api/servers", fetcher);
+  // レール表示は軽量エンドポイント /api/servers/rail を使う（全サーバー構造を返す
+  // /api/servers ではない）。変更はソケット (server:list-changed / connect) で即時
+  // 反映されるので、ポーリングは取りこぼし対策の保険として5分間隔にする。
+  const { data: servers, mutate } = useSWR("/api/servers/rail", fetcher, { refreshInterval: 300000 });
   const { data: folders, mutate: mutateFolders } = useSWR("/api/server-folders", fetcher);
   const [showOrder, setShowOrder] = useState(false);
   const [folderName, setFolderName] = useState("");

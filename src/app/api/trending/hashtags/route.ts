@@ -21,13 +21,26 @@ const BUCKETS: { hours: number; weight: number }[] = [
   { hours: 72, weight: 0.25 },
 ];
 
-export async function GET(req: Request) {
-  const session = await getServerSession(authOptions);
-  const meId = session?.user?.id;
-  const { searchParams } = new URL(req.url);
-  const limit = Math.min(Number(searchParams.get("limit")) || 10, 30);
+// 60 秒のインメモリキャッシュ。Render 無料プランは単一インスタンスのため
+// モジュールレベルの変数で十分。ホームを開くたびに 1000 件走査するのを防ぐ。
+// limit はリクエストごとに違うので、ソート済みの全件リストをキャッシュし、
+// slice はリクエスト時に行う (meId はユーザーごとに違うのでキャッシュ対象外)。
+const CACHE_TTL_MS = 60_000;
 
-  const now = Date.now();
+type TrendingEntry = {
+  tag: string;
+  postCount: number;
+  authorCount: number;
+  lastUsedAt: Date;
+  score: number;
+};
+
+let cache: { at: number; trending: TrendingEntry[] } | null = null;
+// キャッシュミス時に並行リクエストが DB を叩きにいかないよう、
+// 計算中の Promise を共有する (スタンピード防止)。
+let inflight: Promise<TrendingEntry[]> | null = null;
+
+async function computeTrending(now: number): Promise<TrendingEntry[]> {
   const since = new Date(now - 72 * 60 * 60 * 1000);
   const posts = await prisma.post.findMany({
     where: {
@@ -63,7 +76,7 @@ export async function GET(req: Request) {
     }
   }
 
-  const trending = Array.from(counts.entries())
+  return Array.from(counts.entries())
     .map(([tag, v]) => {
       const rawScore = v.hourly.reduce((sum, count, i) => sum + count * BUCKETS[i].weight, 0);
       const diversity = Math.min(1, v.authors.size / 3);
@@ -76,8 +89,30 @@ export async function GET(req: Request) {
         score: Math.round(rawScore * diversity * 100) / 100,
       };
     })
-    .sort((a, b) => b.score - a.score || b.authorCount - a.authorCount || b.lastUsedAt.getTime() - a.lastUsedAt.getTime())
-    .slice(0, limit);
+    .sort((a, b) => b.score - a.score || b.authorCount - a.authorCount || b.lastUsedAt.getTime() - a.lastUsedAt.getTime());
+}
 
-  return NextResponse.json({ trending, meId: meId || null });
+export async function GET(req: Request) {
+  const session = await getServerSession(authOptions);
+  const meId = session?.user?.id;
+  const { searchParams } = new URL(req.url);
+  const limit = Math.min(Number(searchParams.get("limit")) || 10, 30);
+
+  const now = Date.now();
+  let trending: TrendingEntry[];
+  if (cache && now - cache.at < CACHE_TTL_MS) {
+    trending = cache.trending;
+  } else if (inflight) {
+    trending = await inflight;
+  } else {
+    inflight = computeTrending(now);
+    try {
+      trending = await inflight;
+      cache = { at: Date.now(), trending };
+    } finally {
+      inflight = null;
+    }
+  }
+
+  return NextResponse.json({ trending: trending.slice(0, limit), meId: meId || null });
 }

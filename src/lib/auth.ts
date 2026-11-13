@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { prisma } from "./prisma";
 import { isRateLimited } from "./rateLimit";
+import { syncMutualFollowFriendships } from "./friends";
 
 export const authOptions: NextAuthOptions = {
   session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 30 },
@@ -52,6 +53,9 @@ export const authOptions: NextAuthOptions = {
         token.id = (user as any).id;
         token.isAdmin = (user as any).isAdmin;
         token.isVerified = (user as any).isVerified;
+        // ログイン時に1回だけ相互フォローを同期する（NextAuth は user を初回サインイン時のみ渡す）。
+        // GET /api/me の30秒ポーリングで毎回同期していたのをここへ移した。同期に失敗してもログインは止めない。
+        await syncMutualFollowFriendships((user as any).id).catch(() => {});
         const sid = randomUUID();
         token.sid = sid;
         const deviceId = (user as any).deviceId || null;

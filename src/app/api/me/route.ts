@@ -4,7 +4,6 @@ import bcrypt from "bcryptjs";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { syncMutualFollowFriendships } from "@/lib/friends";
 import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
@@ -12,7 +11,8 @@ const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  await syncMutualFollowFriendships(session.user.id);
+  // 相互フォロー同期はここでは行わない（30秒ポーリングの GET が毎回書き込むため）。
+  // 同期はログイン時（auth.ts の jwt コールバック）とフォロー成立時（follow ルート）で行う。
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: {
