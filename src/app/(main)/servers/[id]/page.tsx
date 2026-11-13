@@ -1,10 +1,12 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Hash, Volume2, Users, MessageSquare, Lock } from "lucide-react";
+import { Users, MessageSquare } from "lucide-react";
 import { usePresence } from "@/hooks/usePresence";
+import { hasServerPermission } from "@/lib/permissions";
 import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import Avatar from "@/components/Avatar";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -21,23 +23,41 @@ export default function ServerHome() {
   const router = useRouter();
   const serverId = params?.id as string;
   const { data: server } = useSWR(serverId ? `/api/servers/${serverId}` : null, fetcher);
-  const { data: readStates } = useSWR("/api/read-states", fetcher);
+  const { data: session } = useSession();
 
   const memberIds = (server?.members || []).map((m: any) => m.user?.id).filter(Boolean);
   const onlineMap = usePresence(memberIds);
   const onlineCount = (server?.members || []).filter((m: any) => onlineMap[m.user?.id]).length;
 
   const channels = server?.channels || [];
-  const categories = (server as any)?.categories || [];
-  const uncategorized = channels.filter((c: any) => !c.categoryId);
-  const unreadByChannel = new Map<string, number>(
-    (readStates?.channels || []).filter((c: any) => !c.read).map((c: any) => [c.channelId, c.unreadCount])
-  );
-  const mentionsByChannel = new Map<string, number>();
-  for (const m of readStates?.mentions || []) {
-    if (m.read) continue;
-    mentionsByChannel.set(m.channelId, (mentionsByChannel.get(m.channelId) || 0) + (m.count || 0));
-  }
+  const meId = (session?.user as any)?.id;
+  const me = (server?.members || []).find((m: any) => m.userId === meId);
+  const isOwner = server?.ownerId === meId;
+  const canManageChannels = !!server && (isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] }));
+  // 閲覧できるチャンネルが 0 件でも、チャンネル自体は存在する場合がある（非公開など）。
+  // サーバー GET は canViewChannel でフィルタ済みのため、総数（totalChannels）と見分ける。
+  const hasHiddenChannels = channels.length === 0 && (server?.totalChannels || 0) > 0;
+
+  const [newChannelName, setNewChannelName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const createChannel = async () => {
+    const name = newChannelName.trim();
+    if (!name || creating) return;
+    setCreating(true);
+    const res = await fetch(`/api/servers/${serverId}/channels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, type: "text" }),
+    });
+    setCreating(false);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "チャンネルの作成に失敗しました。", kind: "discord" } }));
+      return;
+    }
+    const created = await res.json().catch(() => null);
+    if (created?.id) router.replace(`/servers/${serverId}/channels/${created.id}`);
+  };
 
   const redirectedRef = useRef<string | null>(null);
   useEffect(() => {
@@ -56,33 +76,23 @@ export default function ServerHome() {
 
   if (!server) return <LoadingScreen />;
 
-  // チャンネルがある場合はリダイレクト直前のため概要は描かない（チラつき防止）。
-  if (channels.length > 0) return <LoadingScreen />;
+  // キックされた／削除されたサーバーの URL を開いた場合、API は { error } を返す。
+  // fetcher はエラーボディもそのまま返すため、ここで検出してエラー表示にする。
+  if ((server as any).error) {
+    return (
+      <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
+        <div className="card">
+          <h1 className="text-lg font-bold">サーバーを開けませんでした</h1>
+          <p className="text-sm text-muted mt-2">{(server as any).error || "このサーバーは見つからないか、アクセスできません。"}</p>
+          <Link href="/dm" className="btn mt-4 inline-block">DMに戻る</Link>
+        </div>
+      </div>
+    );
+  }
 
   const membersSorted = [...(server.members || [])].sort(
     (a: any, b: any) => Number(!!onlineMap[b.user?.id]) - Number(!!onlineMap[a.user?.id])
   );
-
-  const channelRow = (c: any) => {
-    const unread = unreadByChannel.get(c.id) || 0;
-    const mentions = mentionsByChannel.get(c.id) || 0;
-    return (
-      <Link key={c.id} href={`/servers/${server.id}/channels/${c.id}`}
-        className="flex items-center gap-2 px-3 py-1.5 rounded hover:bg-tertiary/40 text-sm">
-        {c.type === "voice" ? <Volume2 size={16} className="text-muted shrink-0" /> : <Hash size={16} className="text-muted shrink-0" />}
-        <span className={`truncate ${unread > 0 ? "font-bold" : "text-muted"}`}>{c.name}</span>
-        {c.isPrivate && <Lock size={12} className="text-muted shrink-0" />}
-        <span className="ml-auto flex items-center gap-1.5 shrink-0">
-          {mentions > 0 && (
-            <span className="text-xs px-1.5 py-0.5 rounded-full bg-red-500 text-white" title={`あなた宛のメンション ${mentions}件`}>@{mentions > 99 ? "99+" : mentions}</span>
-          )}
-          {unread > 0 && (
-            <span className="text-xs px-1.5 py-0.5 rounded-full bg-white text-black font-bold">{unread > 99 ? "99+" : unread}</span>
-          )}
-        </span>
-      </Link>
-    );
-  };
 
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
@@ -107,23 +117,24 @@ export default function ServerHome() {
           </div>
         </div>
         <div className="mt-4 text-sm text-muted">
-          まだチャンネルがありません。チャンネル一覧の右クリックメニューから最初のチャンネルを作成してください。
+          {hasHiddenChannels
+            ? "閲覧できるチャンネルがありません。非公開チャンネルは表示されません。"
+            : "まだチャンネルがありません。"}
         </div>
-      </div>
-
-      {/* チャンネル一覧 */}
-      <div className="card mb-4">
-        <h2 className="font-bold mb-2">チャンネル</h2>
-        {channels.length === 0 && <div className="text-sm text-muted">チャンネルがありません</div>}
-        <div className="space-y-0.5">
-          {uncategorized.map(channelRow)}
-          {categories.map((cat: any) => (
-            <div key={cat.id} className="pt-2">
-              <div className="text-xs font-bold text-muted px-3 pb-1 uppercase tracking-wide truncate">{cat.name}</div>
-              {channels.filter((c: any) => c.categoryId === cat.id).map(channelRow)}
-            </div>
-          ))}
-        </div>
+        {canManageChannels && !hasHiddenChannels && (
+          <div className="mt-3 flex gap-2">
+            <input
+              className="input flex-1 min-w-0"
+              placeholder="チャンネル名（例：一般）"
+              value={newChannelName}
+              onChange={(e) => setNewChannelName(e.target.value.slice(0, 40))}
+              onKeyDown={(e) => { if (e.key === "Enter") createChannel(); }}
+            />
+            <button className="btn shrink-0" onClick={createChannel} disabled={!newChannelName.trim() || creating}>
+              チャンネルを作成
+            </button>
+          </div>
+        )}
       </div>
 
       {/* メンバー一覧 (オンライン順) */}

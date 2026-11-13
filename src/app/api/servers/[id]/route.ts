@@ -60,7 +60,11 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
     canViewChannel(c, { isOwner, roles: myRoles, serverMemberId: me.id })
   );
 
-  return NextResponse.json({ ...server, channels: visibleChannels, threads: visibleThreads, members: shapedMembers });
+  // 閲覧できるチャンネルが 0 件でも、チャンネル自体は存在する場合がある。
+  // 概要ページで文言を分けるため、非スレッドの総数を返す（フィルタ前）。
+  const totalChannels = await prisma.channel.count({ where: { serverId: params.id, threadOfId: null } });
+
+  return NextResponse.json({ ...server, channels: visibleChannels, threads: visibleThreads, members: shapedMembers, totalChannels });
 }
 
 // サーバー設定の変更(名前・アイコン・説明・公開設定。オーナー、またはMANAGE_SERVER権限を持つメンバー)

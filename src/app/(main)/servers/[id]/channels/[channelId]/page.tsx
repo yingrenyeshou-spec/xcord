@@ -1,5 +1,6 @@
 "use client";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import useSWR from "swr";
@@ -136,6 +137,26 @@ export default function ChannelPage() {
     } catch {}
   }, [serverId, channelId, currentChannel, isVoice]);
 
+  // 開いているチャンネルが削除された／見えなくなった場合はサーバーホームへ。
+  // server 取得前（undefined）や別サーバーの古いキャッシュでは判定しない。
+  // サーバー自体が開けない場合（server.error）は /dm へ。
+  const ghostRedirectRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!server) return;
+    const key = `${serverId}:${channelId}`;
+    if (ghostRedirectRef.current === key) return;
+    if ((server as any).error) {
+      ghostRedirectRef.current = key;
+      router.replace("/dm");
+      return;
+    }
+    if (server.id !== serverId) return;
+    if (!currentChannel) {
+      ghostRedirectRef.current = key;
+      router.replace(`/servers/${serverId}`);
+    }
+  }, [server, currentChannel, serverId, channelId, router]);
+
   // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
   const { data: readStates, mutate: mutateReadStates } = useSWR("/api/read-states", fetcher, { refreshInterval: 30000, revalidateOnFocus: true });
   // ブロックしたユーザーのメッセージはチャンネルで隠す。ブロック一覧は表示側で使うだけ。
@@ -260,7 +281,9 @@ export default function ChannelPage() {
   // と同じ条件で表示する。従来はオーナーのみに表示され、管理者は設定を開けなかった。
   const canManageServer = isOwner || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles: me?.roles || [] });
   // B-52: チャンネルごとの権限上書きを反映した送信・管理可否。
-  const channelCanSend = currentChannel ? canSendInChannel(currentChannel, { isOwner, roles: me?.roles || [], serverMemberId: me?.id }) : true;
+  // チャンネルが見つからない（削除済み等）場合は送信不可にする。true にフォールバックすると
+  // ゴースト表示のまま送信できてしまうため、undefined のときは false。
+  const channelCanSend = currentChannel ? canSendInChannel(currentChannel, { isOwner, roles: me?.roles || [], serverMemberId: me?.id }) : false;
   const channelCanManageMessages = currentChannel ? canManageMessagesInChannel(currentChannel, { isOwner, roles: me?.roles || [], serverMemberId: me?.id }) : false;
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
@@ -459,6 +482,11 @@ export default function ChannelPage() {
 
   if (!server) return <LoadingScreen className="flex-1" />;
 
+  // サーバーが開けない場合や、開いているチャンネルが無くなった場合は描画せず
+  // リダイレクトを待つ（server.members などを触って落ちるのを防ぐ）。
+  if ((server as any).error) return <LoadingScreen className="flex-1" />;
+  if (server.id === serverId && !currentChannel) return <LoadingScreen className="flex-1" />;
+
   const categories = server.categories || [];
   const uncategorized = server.channels.filter((c: any) => !c.categoryId);
   const serverUnread = unreadByServer.get(serverId) || 0;
@@ -488,7 +516,7 @@ export default function ChannelPage() {
           className={`channel-sidebar-header ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
         >
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1" onClick={() => { if (canManageServer) setShowSettings(true); }} title={canManageServer ? "サーバー設定" : undefined} style={canManageServer ? undefined : { cursor: "default" }}>
             <div className="truncate">{server.name}</div>
             <div className="channel-sidebar-header-sub truncate">
               {server.members.length}人
@@ -511,7 +539,7 @@ export default function ChannelPage() {
               {showEvents && (
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setShowEvents(false)} />
-                  <div className="absolute right-0 top-full mt-1 z-50 w-80 max-h-[70vh] overflow-y-auto bg-secondary border border-app rounded-lg shadow-xl p-3 text-sm">
+                  <div className="absolute right-0 top-full mt-1 z-50 w-72 max-h-[70vh] overflow-y-auto bg-secondary border border-app rounded-lg shadow-xl p-3 text-sm">
                     <ServerEventsPanel serverId={server.id} voiceChannels={server.channels.filter((c: any) => c.type === "voice")} canCreate={canManageChannels} />
                   </div>
                 </>
@@ -744,13 +772,15 @@ function SidebarContextMenu({ x, y, onClose, onAddCategory, onAddChannel }: any)
     window.addEventListener("scroll", close, true);
     return () => { window.removeEventListener("click", close); window.removeEventListener("scroll", close, true); };
   }, [onClose]);
-  // メニューが画面外にはみ出さないよう軽く補正
+  // メニューが画面外にはみ出さないよう軽く補正（左右・上下とも）
   const menuW = 200;
+  const menuH = 180;
   const left = Math.min(x, (typeof window !== "undefined" ? window.innerWidth : 9999) - menuW - 8);
+  const top = Math.max(8, Math.min(y, (typeof window !== "undefined" ? window.innerHeight : 9999) - menuH - 8));
   return (
     <div
       className="fixed bg-secondary border border-app rounded-lg shadow-xl z-50 py-1 text-sm w-[200px]"
-      style={{ left, top: y }}
+      style={{ left, top }}
       onClick={(e) => e.stopPropagation()}
     >
       <button onClick={() => onAddChannel("text")} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Hash size={13} /> テキストチャンネルを追加</button>
@@ -826,9 +856,14 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
     const name = renameValue.trim();
     setRenaming(false);
     if (!name || name === category.name) return;
-    await fetch(`/api/servers/${serverId}/categories/${category.id}`, {
+    const res = await fetch(`/api/servers/${serverId}/categories/${category.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "カテゴリ名の変更に失敗しました。", kind: "discord" } }));
+      return;
+    }
     onMutate();
   };
   const remove = async () => {
@@ -892,8 +927,8 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
           {canManage && (
             <>
               <button onClick={(e) => { e.stopPropagation(); onAdd(); }} className="hover:text-primary" title="チャンネル追加" aria-label="チャンネル追加"><Plus size={14} /></button>
-              <button onClick={(e) => { e.stopPropagation(); setRenameValue(category.name); setRenaming(true); }} className="hidden group-hover:inline hover:text-primary" title="名前変更" aria-label="名前変更"><Pencil size={11} /></button>
-              <button onClick={(e) => { e.stopPropagation(); setConfirmDelete(true); }} className="hidden group-hover:inline hover:text-red-400" title="削除" aria-label="カテゴリ削除"><Trash2 size={11} /></button>
+              <button onClick={(e) => { e.stopPropagation(); setRenameValue(category.name); setRenaming(true); }} className="category-hover-btn hidden group-hover:inline hover:text-primary" title="名前変更" aria-label="名前変更"><Pencil size={11} /></button>
+              <button onClick={(e) => { e.stopPropagation(); setConfirmDelete(true); }} className="category-hover-btn hidden group-hover:inline hover:text-red-400" title="削除" aria-label="カテゴリ削除"><Trash2 size={11} /></button>
             </>
           )}
         </div>
@@ -923,6 +958,34 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(channel.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // チャンネル行「…」メニューの配置：サイドバー下部では absolute 配置だと
+  // スクロール領域の下端で切れるため、body へポータルして fixed 配置にする。
+  // 位置は「…」ボタンの矩形から測り、ビューポート内にクランプする。
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const update = () => {
+      const btn = menuBtnRef.current;
+      if (!btn) return;
+      const r = btn.getBoundingClientRect();
+      const h = menuRef.current?.offsetHeight || 360;
+      const top = Math.max(8, Math.min(r.bottom + 2, window.innerHeight - h - 8));
+      const left = Math.max(8, Math.min(r.right - 168, window.innerWidth - 176));
+      setMenuPos({ top, left });
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [menuOpen]);
+  // 外側クリック（透明オーバーレイ）と Esc で閉じる。
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
 
   const saveRename = async () => {
     const input = renameValue.trim();
@@ -930,9 +993,14 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
     if (!input || input === channel.name) return;
     const name = normalizeChannelName(input, voice ? "voice" : "text");
     if (!name) return;
-    await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
+    const res = await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "チャンネル名の変更に失敗しました。", kind: "discord" } }));
+      return;
+    }
     onMutate();
   };
   const moveTo = async (categoryId: string | null) => {
@@ -1011,7 +1079,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
           </span>
         )}
         {canManage && (
-          <button onClick={(e) => { e.preventDefault(); setMenuOpen((v) => !v); }}
+          <button ref={menuBtnRef} onClick={(e) => { e.preventDefault(); setMenuOpen((v) => !v); }}
             className="row-menu-btn shrink-0" title="チャンネル設定" aria-label="チャンネル設定">
             <MoreVertical size={14} />
           </button>
@@ -1047,8 +1115,11 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
           ))}
         </div>
       )}
-      {menuOpen && (
-        <div className="absolute right-0 top-full mt-0.5 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 py-1 text-sm">
+      {menuOpen && createPortal(
+        <>
+          <button className="fixed inset-0 z-40 cursor-default" onClick={() => setMenuOpen(false)} aria-label="メニューを閉じる" />
+          <div ref={menuRef} className="fixed z-50 w-40 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm"
+            style={menuPos ? { top: menuPos.top, left: menuPos.left } : { top: -9999, left: -9999 }}>
           <button onClick={() => { setMenuOpen(false); setRenameValue(channel.name); setRenaming(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>
           <button onClick={() => { setMenuOpen(false); setShowPermModal(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Lock size={13} /> 非公開設定</button>
           <button onClick={() => { setMenuOpen(false); setShowSettingsModal(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Settings size={13} /> チャンネル設定</button>
@@ -1064,7 +1135,9 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
             <button key={cat.id} onClick={() => moveTo(cat.id)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary truncate">{cat.name}</button>
           ))}
           <button onClick={() => { setMenuOpen(false); setConfirmDelete(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2"><Trash2 size={13} /> 削除</button>
-        </div>
+          </div>
+        </>,
+        document.body,
       )}
       {confirmDelete && (
         <ConfirmModal
@@ -1139,7 +1212,7 @@ function ChannelPrivacyModal({ channel, serverId, serverRoles, serverMembers, on
 
   const save = async () => {
     setSaving(true);
-    await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
+    const res = await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1150,6 +1223,11 @@ function ChannelPrivacyModal({ channel, serverId, serverRoles, serverMembers, on
       }),
     });
     setSaving(false);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "非公開設定の保存に失敗しました。", kind: "discord" } }));
+      return;
+    }
     onSaved();
   };
 
@@ -2310,7 +2388,6 @@ function TextChannelPanel({
       {showServerSearch && <ServerSearchModal serverId={serverId} onClose={() => setShowServerSearch(false)} />}
       <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
         {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
-        {!showSearch && list?.length === 0 && <div className="text-muted text-center">#{channelName} の最初のメッセージを送信しよう</div>}
         {!showSearch && messages?.length > 0 && hasMoreHistory && (
           <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
             {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}

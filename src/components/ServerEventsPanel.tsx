@@ -6,6 +6,13 @@ import { Calendar, MapPin, Trash2 } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
+// datetime-local 用のローカル時刻文字列（YYYY-MM-DDTHH:mm）。
+// toISOString() は UTC になるため、min に使うと日本時間で 9 時間ずれる。
+function toLocalInputValue(d: Date) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function isLive(ev: any) {
   const now = Date.now();
   const start = new Date(ev.startsAt).getTime();
@@ -75,7 +82,7 @@ export default function ServerEventsPanel({ serverId, voiceChannels, canCreate }
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="イベント名（例：ゲーム大会）" />
           <textarea className="input min-h-[60px]" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} placeholder="説明（任意）" />
           <label className="block text-xs text-muted">開始日時
-            <input type="datetime-local" className="input mt-1" value={startsAt} min={new Date(Date.now() + 60_000).toISOString().slice(0, 16)} onChange={(e) => setStartsAt(e.target.value)} />
+            <input type="datetime-local" className="input mt-1" value={startsAt} min={toLocalInputValue(new Date(Date.now() + 60_000))} onChange={(e) => setStartsAt(e.target.value)} />
           </label>
           <label className="block text-xs text-muted">終了日時（任意）
             <input type="datetime-local" className="input mt-1" value={endsAt} min={startsAt || undefined} onChange={(e) => setEndsAt(e.target.value)} />

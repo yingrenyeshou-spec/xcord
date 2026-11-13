@@ -2,14 +2,15 @@
 // そのまま移動。挙動の変更なし)。invites セクション専用で、serverId と isOwner
 // のみを受け取る自己完結コンポーネント。
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Copy, Check, RefreshCcw } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function ServerSettingsInvitesTab({ serverId, isOwner }: { serverId: string; isOwner: boolean }) {
-  const { data, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher);
+  // フォーカス復帰時の再検証で編集中のバニティ入力が上書きされないようにする。
+  const { data, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher, { revalidateOnFocus: false });
   const { data: extraInvites, mutate: mutateExtraInvites } = useSWR(`/api/servers/${serverId}/invites`, fetcher);
   const [copied, setCopied] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
@@ -65,8 +66,11 @@ export default function ServerSettingsInvitesTab({ serverId, isOwner }: { server
     }
   };
 
+  // ユーザーが編集中（入力を触った後）はサーバー値で上書きしない。
+  // 保存・再生成が成功したときにフラグを戻すことで、次回以降の取得値は反映される。
+  const vanityEditedRef = useRef(false);
   useEffect(() => {
-    setVanity(data?.code || "");
+    if (!vanityEditedRef.current) setVanity(data?.code || "");
   }, [data?.code]);
 
   const link = data?.code && typeof window !== "undefined" ? `${window.location.origin}/${data.code}` : "";
@@ -90,6 +94,7 @@ export default function ServerSettingsInvitesTab({ serverId, isOwner }: { server
       const res = await fetch(`/api/servers/${serverId}/invite`, { method: "POST" });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || "再生成に失敗しました");
+      vanityEditedRef.current = false;
       mutate();
     } catch (e) {
       setError(e instanceof Error ? e.message : "再生成に失敗しました");
@@ -111,6 +116,7 @@ export default function ServerSettingsInvitesTab({ serverId, isOwner }: { server
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || "設定に失敗しました");
       setVanityMsg("カスタム招待リンクを設定しました");
+      vanityEditedRef.current = false;
       mutate();
     } catch (e) {
       setVanityError(e instanceof Error ? e.message : "設定に失敗しました");
@@ -142,14 +148,14 @@ export default function ServerSettingsInvitesTab({ serverId, isOwner }: { server
 
       {isOwner && (
         <div className="rounded-xl border border-app bg-secondary/60 p-4 space-y-3">
-          <label className="text-sm font-semibold flex items-center gap-1.5">カスタム招待リンク <span className="nitro-chip">Nitro解放</span></label>
+          <label className="text-sm font-semibold flex items-center gap-1.5">カスタム招待リンク</label>
           <div className="space-y-2 sm:space-y-0 sm:flex sm:items-stretch sm:gap-2">
             <div className="flex min-w-0 flex-1 rounded-md border border-app bg-tertiary overflow-hidden focus-within:ring-2 focus-within:ring-[var(--accent)]/40">
               <span className="min-w-0 truncate px-3 py-2 text-sm text-muted border-r border-app">{typeof window !== "undefined" ? `${window.location.origin}/` : "/"}</span>
               <input
                 className="min-w-[7rem] flex-1 bg-transparent px-3 py-2 text-sm outline-none"
                 value={vanity}
-                onChange={(e) => setVanity(e.target.value)}
+                onChange={(e) => { vanityEditedRef.current = true; setVanity(e.target.value); }}
                 maxLength={32}
                 placeholder="my-server"
               />

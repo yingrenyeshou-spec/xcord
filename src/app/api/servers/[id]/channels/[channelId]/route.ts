@@ -134,7 +134,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const remaining = await prisma.channel.count({ where: { serverId: params.id } });
+  // 最後の1件は削除不可。スレッド（threadOfId 付き）はチャンネル数に含めない。
+  // 含めると、スレッドが残っているのに最後の通常チャンネルを削除できて 0 件になる。
+  const remaining = await prisma.channel.count({ where: { serverId: params.id, threadOfId: null } });
   if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
 
   const deletedChannel = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { name: true } });

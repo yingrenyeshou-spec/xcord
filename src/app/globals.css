@@ -1298,6 +1298,13 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
 .channel-row-wrap:hover .row-menu-btn { opacity: 1; }
 .channel-row .row-menu-btn:hover { color: var(--text-primary); background: rgba(255,255,255,.08); }
 
+/* タッチ端末ではホバーが無いため、ホバー限定で隠していた操作ボタンを常時表示する */
+@media (hover: none) {
+  .channel-row .row-menu-btn { opacity: 1; }
+  .emoji-delete-btn { opacity: 1 !important; }
+  .category-hover-btn { display: inline !important; }
+}
+
 .voice-participant-row {
   display: flex; align-items: center; gap: 6px;
   margin-left: 22px;
@@ -1668,6 +1675,10 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
   opacity: 0;
   visibility: hidden;
   transition: opacity .12s ease, visibility 0s linear .12s;
+}
+/* ポータル経由で body 直下に出す場合（スクロール領域内でもクリップされないよう fixed 配置）。 */
+.tooltip-bubble.tooltip-fixed {
+  position: fixed;
 }
 .tooltip-wrap:hover .tooltip-bubble,
 .tooltip-wrap:focus-within .tooltip-bubble {
@@ -4163,7 +4174,7 @@ html,body{font-family:var(--x-font);text-rendering:optimizeLegibility;-webkit-fo
 button,input,textarea,select{font:inherit}
 button,a{-webkit-tap-highlight-color:transparent}
 :focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 82%,white);outline-offset:2px}
-.server-rail{overflow:visible!important;isolation:isolate;z-index:30}.server-rail-item{z-index:1}.server-rail-item>a,.server-rail-item>button{position:relative;z-index:2}
+.server-rail{isolation:isolate;z-index:30}.server-rail-item{z-index:1}.server-rail-item>a,.server-rail-item>button{position:relative;z-index:2}
 [data-tooltip]::after{z-index:10000!important;pointer-events:none;white-space:nowrap}
 .stories-avatar-wrap{position:relative;overflow:visible;isolation:isolate}.stories-add-button{z-index:20;box-shadow:0 2px 9px rgb(0 0 0/.30)}
 .discord-message-row{transition:background var(--x-fast) ease,transform var(--x-fast) var(--x-emph)}.discord-message-row:hover{background:color-mix(in srgb,currentColor 4%,transparent)}

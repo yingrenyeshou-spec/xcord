@@ -79,7 +79,11 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
       const myMember = (detail?.members || []).find((m: any) => m.userId === meId);
       if (!myMember) return;
       const res = await fetch(`/api/servers/${server.id}/members/${myMember.id}`, { method: "DELETE" });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "サーバーからの退出に失敗しました。", kind: "discord" } }));
+        return;
+      }
       await mutate();
       if (pathname?.startsWith(`/servers/${server.id}`)) router.replace("/dm");
     } catch {}

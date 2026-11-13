@@ -202,7 +202,7 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
   return (
     <div className="space-y-3">
       <div>
-        <label className="text-sm text-muted flex items-center gap-1.5">サーバーバナー <span className="nitro-chip">Nitro解放</span></label>
+        <label className="text-sm text-muted flex items-center gap-1.5">サーバーバナー</label>
         <div className="mt-1.5">
           <ServerImagePicker
             preview={bannerUrl}
@@ -512,11 +512,15 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
     if (!confirm("この絵文字を削除しますか?")) return;
     const res = await fetch(`/api/servers/${serverId}/emojis/${emojiId}`, { method: "DELETE" });
     if (res.ok) mutate();
+    else {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "絵文字の削除に失敗しました。", kind: "discord" } }));
+    }
   };
 
   return (
     <div className="space-y-3">
-      <div className="text-xs text-muted">{count}/50 個使用中 <span className="nitro-chip ml-1">Nitro解放</span> <span className="ml-1">GIF（アニメーション）も使えます</span></div>
+      <div className="text-xs text-muted">{count}/50 個使用中 <span className="ml-1">GIF（アニメーション）も使えます</span></div>
       <div className="grid grid-cols-6 gap-2">
         {emojis?.map((e: any) => (
           <div key={e.id} className="relative group">
@@ -528,7 +532,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
             </div>
             {canManage && (
               <button onClick={() => remove(e.id)}
-                className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                className="emoji-delete-btn absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white opacity-0 group-hover:opacity-100 transition-opacity">
                 <Trash2 size={10} />
               </button>
             )}
@@ -789,7 +793,7 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
         </label>
         <div className="text-[11px] text-muted -mt-1">オフにすると、@{name || "ロール名"} と書いてもメンバーに通知が届きません。</div>
         <label className="flex items-center justify-between gap-3 text-sm">
-          <span className="font-medium">Nitro風グラデーション</span>
+          <span className="font-medium">グラデーション</span>
           <input type="checkbox" className="toggle-switch" checked={gradientEnabled} onChange={(e) => setGradientEnabled(e.target.checked)} />
         </label>
         {gradientEnabled && (
@@ -857,6 +861,10 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
     setKickTarget(null);
     const res = await fetch(`/api/servers/${server.id}/members/${memberId}`, { method: "DELETE" });
     if (res.ok) onSaved?.();
+    else {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "キックに失敗しました。", kind: "discord" } }));
+    }
   };
 
   return (
@@ -910,6 +918,9 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
               setBanTarget(null);
               globalMutate(`/api/servers/${server.id}/bans`);
               onSaved?.();
+            } else {
+              const data = await res.json().catch(() => ({}));
+              window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "BANに失敗しました。", kind: "discord" } }));
             }
           }}
         />
@@ -984,12 +995,15 @@ function BanConfirmModal({ member, onCancel, onConfirm }: { member: any; onCance
 
 function MemberRoleAssign({ server, roles, canManage, myTopPosition, onChanged }: { server: any; roles: any[]; canManage: boolean; myTopPosition: number; onChanged: () => void }) {
   const toggle = async (memberId: string, roleId: string, has: boolean) => {
-    if (has) {
-      await fetch(`/api/servers/${server.id}/members/${memberId}/roles?roleId=${roleId}`, { method: "DELETE" });
-    } else {
-      await fetch(`/api/servers/${server.id}/members/${memberId}/roles`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roleId }),
-      });
+    const res = has
+      ? await fetch(`/api/servers/${server.id}/members/${memberId}/roles?roleId=${roleId}`, { method: "DELETE" })
+      : await fetch(`/api/servers/${server.id}/members/${memberId}/roles`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roleId }),
+        });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "ロールの変更に失敗しました。", kind: "discord" } }));
+      return;
     }
     onChanged();
   };
