@@ -286,12 +286,15 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 }
 
 
-// 1人用キーボード配置 (デフォルト)。左手 WASD で移動、右手 J/K/L/U/I + Space で
-// アクションに分ける両手配置: 攻撃 J は右手人差し指の一番押しやすい位置、
-// ジャンプ Space は親指の一番大きいキー。空中で下＋攻撃 (空下) を出すため、
-// 下 (S) とシールド (L) は必ず別のキーにする (同じキーだとシールドが優先され
-// 空中回避が出て空下が出なくなる)。
-const SOLO_KEYS = { left: "KeyA", right: "KeyD", jump: "Space", up: "KeyW", shield: "KeyL", attack: "KeyJ", special: "KeyK", grab: "KeyU", taunt: "KeyI", down: "KeyS" };
+// 1人用キーボード配置 (デフォルト)。左手 WASD で移動・ジャンプ、右手 J/K/L/U/I +
+// Space でアクションに分ける両手配置: 攻撃 J は右手人差し指の一番押しやすい位置、
+// ジャンプは W (2人モードの 1P と同じ)。「上」は親指の Space に割り当て、
+// Space を押しながら J/K で上強・上スマッシュ・上必殺を出す。
+// W をジャンプと「上」の兼用 (タップジャンプ) にはしない: 兼用だと W を押した瞬間に
+// ジャンプが始まり、地上での上強・上スマッシュが出せなくなるため。
+// 空中で下＋攻撃 (空下) を出すため、下 (S) とシールド (L) は必ず別のキーにする
+// (同じキーだとシールドが優先され空中回避が出て空下が出なくなる)。
+const SOLO_KEYS = { left: "KeyA", right: "KeyD", jump: "KeyW", up: "Space", shield: "KeyL", attack: "KeyJ", special: "KeyK", grab: "KeyU", taunt: "KeyI", down: "KeyS" };
 // 2人対戦モード専用の分割配置 (2人モードを選んだときだけ使う)。こちらも
 // 下とシールドは別キーにしている (1P: 下 S / シールド 左Shift、2P: 下 ↓ / シールド Enter)。
 const P1_KEYS = { left: "KeyA", right: "KeyD", jump: "KeyW", up: "KeyE", shield: "ShiftLeft", attack: "KeyF", special: "KeyG", grab: "KeyR", taunt: "KeyT", down: "KeyS" };
@@ -1232,8 +1235,8 @@ function ControlsLegend() {
   // 1人用配置をメイン表示。2人対戦モードのときだけ分割配置になる。
   const rows: { action: string; keys: string[] }[] = [
     { action: "移動", keys: ["A", "D"] },
-    { action: "ジャンプ", keys: ["Space"] },
-    { action: "上 (上スマッシュ・上必殺)", keys: ["W"] },
+    { action: "ジャンプ", keys: ["W"] },
+    { action: "上 (上スマッシュ・上必殺)", keys: ["Space"] },
     { action: "下 (急降下・下強 / 空中で下＋攻撃で空下)", keys: ["S"] },
     { action: "シールド", keys: ["L"] },
     { action: "攻撃 (タップで強攻撃、長押しでスマッシュため)", keys: ["J"] },
@@ -1255,7 +1258,7 @@ function ControlsLegend() {
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、右手 J/K/L/U/I + Space でアクション。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、W でジャンプ、右手 J/K/L/U/I でアクション。Space を押しながら J/K で上強・上スマッシュ・上必殺。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
       <p className="text-[11px] text-white/45">2人対戦を選ぶと 1P は A/D/W/E/S/F/G/R/T (シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>
     </div>
   );

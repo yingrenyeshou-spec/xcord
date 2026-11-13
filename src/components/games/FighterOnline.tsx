@@ -290,15 +290,15 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 
 // A/D/W/S/F + 矢印キー。攻撃は F / / / L。
 // 上・必殺・つかみ・アピールは FighterGame の P1 キーと同じ (E/G/R/T)。
-// 1人用キーボード配置 (ローカルと同じ)。左手 WASD で移動、右手 J/K/L/U/I + Space
-// でアクション。攻撃 J は右手人差し指の一番押しやすい位置、ジャンプ Space は
-// 親指の一番大きいキー。下 (S) とシールド (L) は別キー (同じキーだと空中で
-// シールドが優先され、空下が出なくなる)。
+// 1人用キーボード配置 (ローカルと同じ)。左手 WASD で移動、W でジャンプ、
+// 右手 J/K/L/U/I でアクション。「上」は親指の Space。Space を押しながら
+// J/K で上強・上スマッシュ・上必殺。下 (S) とシールド (L) は別キー
+// (同じキーだと空中でシールドが優先され、空下が出なくなる)。
 const KEY_LEFT = ["KeyA"];
 const KEY_RIGHT = ["KeyD"];
 const KEY_DOWN = ["KeyS"];
-const KEY_UP = ["KeyW"];
-const KEY_JUMP = ["Space"];
+const KEY_UP = ["Space"];
+const KEY_JUMP = ["KeyW"];
 const KEY_ATTACK = ["KeyJ"];
 const KEY_SPECIAL = ["KeyK"];
 const KEY_SHIELD = ["KeyL"];
@@ -759,8 +759,8 @@ function KeyCap({ label }: { label: string }) {
 function ControlsLegend() {
   const rows: { action: string; keys: string[] }[] = [
     { action: "移動", keys: ["A", "D"] },
-    { action: "ジャンプ", keys: ["Space"] },
-    { action: "上 (上スマッシュ・上必殺)", keys: ["W"] },
+    { action: "ジャンプ", keys: ["W"] },
+    { action: "上 (上スマッシュ・上必殺)", keys: ["Space"] },
     { action: "下 (急降下・下強 / 空中で下＋攻撃で空下)", keys: ["S"] },
     { action: "シールド", keys: ["L"] },
     { action: "攻撃 (タップで強攻撃、長押しでスマッシュため)", keys: ["J"] },
@@ -778,7 +778,7 @@ function ControlsLegend() {
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、右手 J/K/L/U/I + Space でアクション。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、W でジャンプ、右手 J/K/L/U/I でアクション。Space を押しながら J/K で上強・上スマッシュ・上必殺。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
     </div>
   );
 }
