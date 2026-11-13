@@ -30,10 +30,10 @@ async function countUnreadByKey({
         ? await prisma.$queryRaw<{ channelId: string; count: number }[]>(Prisma.sql`
             SELECT m."channelId" AS "channelId", COUNT(*)::int AS "count"
             FROM "ChannelMessage" AS m
-            JOIN unnest(
-              ARRAY[${Prisma.join(keys)}]::text[],
-              ARRAY[${Prisma.join(sinces)}]::timestamptz[]
-            ) AS t("channelId" text, "since" timestamptz)
+            JOIN ROWS FROM (
+              unnest(ARRAY[${Prisma.join(keys)}]::text[]) AS k("channelId" text),
+              unnest(ARRAY[${Prisma.join(sinces)}]::timestamptz[]) AS s("since" timestamptz)
+            ) AS t
               ON t."channelId" = m."channelId"
             WHERE m."userId" <> ${me}
               AND m."createdAt" > t."since"
@@ -42,10 +42,10 @@ async function countUnreadByKey({
         : await prisma.$queryRaw<{ conversationId: string; count: number }[]>(Prisma.sql`
             SELECT m."conversationId" AS "conversationId", COUNT(*)::int AS "count"
             FROM "GroupMessage" AS m
-            JOIN unnest(
-              ARRAY[${Prisma.join(keys)}]::text[],
-              ARRAY[${Prisma.join(sinces)}]::timestamptz[]
-            ) AS t("conversationId" text, "since" timestamptz)
+            JOIN ROWS FROM (
+              unnest(ARRAY[${Prisma.join(keys)}]::text[]) AS k("conversationId" text),
+              unnest(ARRAY[${Prisma.join(sinces)}]::timestamptz[]) AS s("since" timestamptz)
+            ) AS t
               ON t."conversationId" = m."conversationId"
             WHERE m."senderId" <> ${me}
               AND m."createdAt" > t."since"
