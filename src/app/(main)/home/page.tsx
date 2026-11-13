@@ -43,6 +43,12 @@ export default function HomePage() {
   const sentinelRef = useRef<HTMLDivElement>(null);
   // 新着ポストのお知らせピル：post:new で来た未表示の投稿の件数。
   const [newCount, setNewCount] = useState(0);
+  // 先頭ページ読み込みの通し番号。タブ切替で先頭ページを読み直すたびに
+  // 増え、古いタブの fetch が遅れて返っても、その結果は破棄する
+  // (解決時に現在の番号と照合する)。AbortController ではなく番号で
+  // 守るのは、fetchFirstPage が共有の fetcher 経由で signal を
+  // 受け取れないため。
+  const requestIdRef = useRef(0);
   // 表示済み判定用の id 集合（返信・自分の投稿・重複は数えない）。
   const postIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -67,7 +73,10 @@ export default function HomePage() {
     setPosts(null);
     setHasMore(true);
     setNewCount(0);
+    const requestId = ++requestIdRef.current;
     const list = await fetchFirstPage();
+    // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
+    if (requestId !== requestIdRef.current) return;
     setPosts(list);
     setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
     setCursorId(list.length > 0 ? list[list.length - 1].id : null);
@@ -81,12 +90,17 @@ export default function HomePage() {
     setRefreshing(true);
     setNewCount(0);
     try {
+      const requestId = ++requestIdRef.current;
       const list = await fetchFirstPage();
+      // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
+      if (requestId !== requestIdRef.current) return;
       setPosts(list);
       setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
       setCursorId(list.length > 0 ? list[list.length - 1].id : null);
       setHasMore(list.length >= PAGE_SIZE);
     } finally {
+      // refreshing は常に解除する (loadFirstPage はこのフラグを使わないため、
+      // 古い refresh の finally が新しい読み込みを邪魔することはない)。
       setRefreshing(false);
     }
   }, [fetchFirstPage, refreshing]);
@@ -140,11 +154,15 @@ export default function HomePage() {
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore) return;
     setLoadingMore(true);
+    // 番号は増やさない (先頭ページの読み込みを無効化してはいけない) が、
+    // タブ切替で先頭ページが読み直されたらこの古い追加分は破棄する。
+    const requestId = requestIdRef.current;
     try {
       if (scope.startsWith("list:")) {
         // 固定リストはタイムライン API の cursor で次の 50 件を足す。
         if (!cursor) return;
         const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline?cursor=${encodeURIComponent(cursor)}`);
+        if (requestId !== requestIdRef.current) return;
         const list = Array.isArray(data) ? data : [];
         setPosts((prev) => {
           const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
@@ -157,6 +175,7 @@ export default function HomePage() {
       }
       if (!cursor) return;
       const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
+      if (requestId !== requestIdRef.current) return;
       const list = Array.isArray(data) ? data : [];
       setPosts((prev) => {
         const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));

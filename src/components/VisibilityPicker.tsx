@@ -12,18 +12,27 @@ const OPTIONS: { key: Visibility; label: string; desc: string; icon: any; color:
   { key: "self",      label: "自分だけ",       desc: "他の誰にも表示されません(メモ用途)",            icon: EyeOff,  color: "#949BA4" },
 ];
 
+// 広い順。maxVisibility より狭い（＝後ろの）ものだけを選択肢に出す。
+const VISIBILITY_ORDER: Visibility[] = ["public", "followers", "close", "self"];
+
 export default function VisibilityPicker({
   value,
   onChange,
   compact = false,
+  maxVisibility,
 }: {
   value: Visibility;
   onChange: (v: Visibility) => void;
   compact?: boolean;
+  // 返信モードなどで親投稿より広い公開範囲を選ばせないための上限。
+  maxVisibility?: Visibility;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const current = OPTIONS.find((o) => o.key === value) || OPTIONS[0];
+  const options = maxVisibility
+    ? OPTIONS.filter((o) => VISIBILITY_ORDER.indexOf(o.key) >= VISIBILITY_ORDER.indexOf(maxVisibility))
+    : OPTIONS;
+  const current = options.find((o) => o.key === value) || options[0];
   const Icon = current.icon;
   // compact=true のとき: X スタイルの細いピルボタン
 
@@ -56,7 +65,7 @@ export default function VisibilityPicker({
           <div className="px-3 py-2 text-[11px] font-bold text-muted uppercase tracking-wider border-b border-app">
             公開範囲を選択
           </div>
-          {OPTIONS.map((o) => {
+          {options.map((o) => {
             const OIcon = o.icon;
             const selected = o.key === value;
             return (

@@ -26,6 +26,7 @@ import PostAiTools from "./PostAiTools";
 import PostTranslation from "./PostTranslation";
 import PostEngagementDetails from "./PostEngagementDetails";
 import { normalizeHandle } from "@/lib/displayName";
+import { mentionsUser } from "@/lib/mentions";
 
 const fetcher = (u: string) => fetch(u).then((r) => r.json());
 
@@ -114,7 +115,7 @@ export default function PostCard({
   // 返信制限：メンション限定で自分がメンションされていない場合は返信ボタンを出さない。
   // 「フォロー中のアカウント」はクライアント側で判定できないため、サーバー側で弾く。
   const myUsername = (session?.user as any)?.username || "";
-  const replyBlocked = !isMine && post.replyPolicy === "mentioned" && myUsername !== "" && !(post.content || "").toLowerCase().includes(`@${myUsername.toLowerCase()}`);
+  const replyBlocked = !isMine && post.replyPolicy === "mentioned" && myUsername !== "" && !mentionsUser(post.content || "", myUsername);
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。

@@ -2,11 +2,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
-import { ArrowLeft, Send } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
-import MentionInput from "@/components/MentionInput";
-import ImageUploadButton from "@/components/ImageUploadButton";
+import PostComposer from "@/components/PostComposer";
+import { mentionsUser } from "@/lib/mentions";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -57,35 +57,14 @@ export default function PostThreadPage() {
     }
     return list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
   }, [allReplies, replySort]);
-  const [reply, setReply] = useState("");
   const autoFocusReply = searchParams?.get("reply") === "1";
-  const [images, setImages] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  const submitReply = async () => {
-    if ((!reply.trim() && images.length === 0) || loading) return;
-    setLoading(true);
-    const res = await fetch("/api/posts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: reply, images, parentId: postId }),
-    });
-    const data = await res.json();
-    setLoading(false);
-    if (res.ok) {
-      setReply(""); setImages([]);
-      mutate();
-    } else {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "返信できませんでした。", kind: "discord" } }));
-    }
-  };
 
   // 返信制限：メンション限定で自分がメンションされていない場合は返信欄を出さない。
   // 「フォロー中のアカウント」はサーバー側で判定するため、ここでは開いたまま失敗時にトーストを出す。
   const myUsername = (session?.user as any)?.username || "";
   const myId = session?.user?.id;
   const replyPolicy = post?.replyPolicy || "everyone";
-  const canReply = !post || post.authorId === myId || replyPolicy === "everyone" || (replyPolicy === "mentioned" && myUsername !== "" && (post.content || "").toLowerCase().includes(`@${myUsername.toLowerCase()}`));
+  const canReply = !post || post.authorId === myId || replyPolicy === "everyone" || (replyPolicy === "mentioned" && myUsername !== "" && mentionsUser(post.content || "", myUsername));
 
   if (!post) {
     return (
@@ -108,6 +87,11 @@ export default function PostThreadPage() {
     );
   }
   if (post.error) return <div className="p-8 text-muted animate-fade-in">投稿が見つかりません</div>;
+
+  // 返信の公開範囲は親投稿以下に限定する（親が followers/close/self のとき
+  // 返信が全体公開にならないようにする）。親の visibility が取れない場合は public。
+  const parentVisibility: "public" | "followers" | "close" | "self" =
+    post.visibility === "followers" || post.visibility === "close" || post.visibility === "self" ? post.visibility : "public";
 
   return (
     <div className="flex-1 overflow-y-auto animate-slide-in-right">
@@ -132,24 +116,17 @@ export default function PostThreadPage() {
 
       {canReply ? (
       <div className="border-b border-app p-4">
-        <MentionInput
-          multiline
-          rows={3}
-          className="input min-h-[70px] resize-none"
-          placeholder={`@${post.author.username} に返信`}
-          value={reply}
-          onChange={setReply}
-          maxLength={500}
+        {/* 返信は PostComposer を返信モードで再利用する。公開範囲ピッカー
+            （既定値＝親投稿の公開範囲、上限も親投稿まで）・alt 入力・
+            attachmentMeta・GIF ピッカーをすべて備える。 */}
+        <PostComposer
+          parentId={postId}
+          defaultVisibility={parentVisibility}
+          maxVisibility={parentVisibility}
+          onPosted={() => mutate()}
+          compact
           autoFocus={autoFocusReply}
-          onSubmit={submitReply}
         />
-        <div className="mt-2"><ImageUploadButton images={images} setImages={setImages} /></div>
-        <div className="flex items-center justify-between mt-2">
-          <span className="text-xs text-muted">{reply.length}/500</span>
-          <button onClick={submitReply} disabled={loading || (!reply.trim() && images.length === 0)} className="btn flex items-center gap-1">
-            <Send size={14} /> 返信
-          </button>
-        </div>
       </div>
       ) : (
       <div className="border-b border-app p-4 text-sm text-muted">

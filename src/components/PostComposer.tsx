@@ -24,6 +24,14 @@ import { type AttachmentMeta } from "@/lib/videoLimits";
 
 const fetcher = (u: string) => fetch(u).then(r => r.json());
 
+// 公開範囲の広い順。返信モードなどで親投稿より広い公開範囲にしないためのクランプ用。
+const VISIBILITY_ORDER: Visibility[] = ["public", "followers", "close", "self"];
+const clampVisibility = (v: Visibility, max?: Visibility): Visibility => {
+  if (!max) return v;
+  const i = Math.max(VISIBILITY_ORDER.indexOf(v), VISIBILITY_ORDER.indexOf(max));
+  return VISIBILITY_ORDER[i < 0 ? 0 : i];
+};
+
 type QuoteTarget = {
   id: string;
   content: string;
@@ -37,13 +45,18 @@ export default function PostComposer({
   parentId,
   quote,
   defaultVisibility = "public",
+  maxVisibility,
   compact = false,
+  autoFocus = false,
 }: {
   onPosted: (p: any) => void;
   parentId?: string;
   quote?: QuoteTarget | null;
   defaultVisibility?: Visibility;
+  // 返信モードで親投稿より広い公開範囲を選ばせないための上限。
+  maxVisibility?: Visibility;
   compact?: boolean;
+  autoFocus?: boolean;
 }) {
   const { data: session } = useSession();
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher);
@@ -58,6 +71,9 @@ export default function PostComposer({
   const [altByUrl, setAltByUrl] = useState<Record<string, string>>({});
   const [videoWarning, setVideoWarning] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<Visibility>(defaultVisibility);
+  // 返信モードでは親投稿より広い公開範囲にしない（親が followers/close/self
+  // なら返信もそれ以下にクランプする）。送信・下書き保存はこの値を使う。
+  const effectiveVisibility = clampVisibility(visibility, maxVisibility);
   const [replyPolicy, setReplyPolicy] = useState<ReplyPolicy>("everyone");
   // センシティブな内容を含む投稿（通常投稿のみ。返信・引用では出さない）。
   const [isSensitive, setIsSensitive] = useState(false);
@@ -104,7 +120,10 @@ export default function PostComposer({
 
   // --------- 自動下書き ---------
   useEffect(() => {
-    const snapshot = JSON.stringify({ content, images, visibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null });
+    // 返信モードでは下書きを作らない。復元時に返信先 (parentId) が戻らず
+    // トップレベルの投稿になってしまうため (restoreDraft は replyToId を戻さない)。
+    if (parentId) return;
+    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null });
     if (snapshot === lastSavedRef.current) return;
     if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
     const t = window.setTimeout(async () => {
@@ -112,7 +131,7 @@ export default function PostComposer({
         const res = await fetch("/api/drafts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content, images, visibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true }),
+          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -124,14 +143,14 @@ export default function PostComposer({
       } catch { /* 無視 */ }
     }, 8000);
     return () => window.clearTimeout(t);
-  }, [content, images, visibility, poll, quoteMode, activeQuote?.id, parentId]);
+  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId]);
 
   const saveManualDraft = async () => {
     if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
     const res = await fetch("/api/drafts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, images, visibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false }),
+      body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false }),
     });
     if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
   };
@@ -192,16 +211,22 @@ export default function PostComposer({
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images, visibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
         return;
       }
+      // 投稿APIは consumeDraftId 1件だけを削除する。復元した下書きを投稿した
+      // 場合、別行の自動下書きが残るため、異なるIDがあればここで一緒に消す。
+      const leftoverDraftId = consumeDraftId && autoDraftIdRef.current && consumeDraftId !== autoDraftIdRef.current ? autoDraftIdRef.current : null;
       setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
       setVisibility(defaultVisibility); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
+      if (leftoverDraftId) {
+        fetch(`/api/drafts?ids=${encodeURIComponent(leftoverDraftId)}`, { method: "DELETE" }).catch(() => {});
+      }
       const { _notif, ...post } = data;
       // スレッド追加：2件目以降を前の投稿への返信として順に投稿する。
       // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、投稿できな
@@ -215,7 +240,7 @@ export default function PostComposer({
           const r = await fetch("/api/posts", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: ex.content.trim(), images: ex.images, visibility, replyPolicy, parentId: threadParentId }),
+            body: JSON.stringify({ content: ex.content.trim(), images: ex.images, visibility: effectiveVisibility, replyPolicy, parentId: threadParentId }),
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) {
@@ -248,16 +273,21 @@ export default function PostComposer({
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility, replyPolicy, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "予約に失敗しました。", kind: "discord" } }));
         return;
       }
+      // 予約は consumeDraftId を送らないため、復元分・自動分とも残る。両方消す。
+      const draftIdsToDelete = [consumeDraftId, autoDraftIdRef.current].filter(Boolean) as string[];
       setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
       setVisibility(defaultVisibility); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
+      if (draftIdsToDelete.length > 0) {
+        fetch(`/api/drafts?ids=${encodeURIComponent(draftIdsToDelete.join(","))}`, { method: "DELETE" }).catch(() => {});
+      }
       setShowSchedule(false); setScheduledAt("");
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `予約しました（${new Date(scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`, kind: "discord" } }));
     } catch (error) {
@@ -293,7 +323,7 @@ export default function PostComposer({
         {/* 公開範囲ピル(Xの「全員が返信できます」相当。フォーカス時のみ表示) */}
         {(focused || content || visibility !== "public") && (
           <div className="x-composer-audience">
-            <VisibilityPicker value={visibility} onChange={setVisibility} compact />
+            <VisibilityPicker value={effectiveVisibility} onChange={setVisibility} compact maxVisibility={maxVisibility} />
             <ReplyPolicyPicker value={replyPolicy} onChange={setReplyPolicy} compact />
             {!parentId && !activeQuote && (
               <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
@@ -316,6 +346,7 @@ export default function PostComposer({
           value={content}
           onChange={setContent}
           maxLength={500}
+          autoFocus={autoFocus}
           onSubmit={submit}
           onFocus={() => setFocused(true)}
         />
@@ -491,16 +522,18 @@ export default function PostComposer({
               </button>
             )}
 
-            {/* 下書き手動保存 */}
-            <button
-              type="button"
-              onClick={saveManualDraft}
-              disabled={!content.trim() && images.length === 0 && !poll}
-              className="x-tool-btn"
-              title="下書きに保存"
-            >
-              <Save size={17} />
-            </button>
+            {/* 下書き手動保存（返信モードでは作らない。復元時に返信先が戻らないため） */}
+            {!parentId && (
+              <button
+                type="button"
+                onClick={saveManualDraft}
+                disabled={!content.trim() && images.length === 0 && !poll}
+                className="x-tool-btn"
+                title="下書きに保存"
+              >
+                <Save size={17} />
+              </button>
+            )}
 
             {/* 予約投稿（トップレベルの投稿のみ。投票付きは予約できない） */}
             {!parentId && (

@@ -9,6 +9,7 @@ import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { shapePoll } from "@/lib/pollTypes";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { extractMentions } from "@/lib/mentions";
 
 // P1-13: 閲覧数の重複排除 (同一閲覧者・同一投稿・同一日は 1 回まで)。
 // 閲覧者の特定情報は保存しない。「誰が見たか」ではなく件数だけを数える。
@@ -343,6 +344,28 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       },
     },
   });
+
+  // 本文が変わったら PostMention 行を作り直す (作成時と同じ抽出ロジック)。
+  // これがないと編集でメンションを追加/削除しても「メンション限定」の返信
+  // 判定 (POST /api/posts の replyPolicy チェック) が古い行のままになり、
+  // クライアントの表示とサーバーの 403 が食い違う。通知は作成時のみで、
+  // 編集では送らない (再通知を防ぐ)。
+  if (contentChanged) {
+    await prisma.postMention.deleteMany({ where: { postId: params.id } });
+    const mentionedUsernames = extractMentions(content, { specialMentionsEnabled: true });
+    if (mentionedUsernames.length > 0) {
+      const mentionedUsers = await prisma.user.findMany({
+        where: { username: { in: mentionedUsernames }, id: { not: post.authorId } },
+        select: { id: true },
+      });
+      if (mentionedUsers.length > 0) {
+        await prisma.postMention.createMany({
+          data: mentionedUsers.map((u) => ({ postId: params.id, userId: u.id })),
+          skipDuplicates: true,
+        });
+      }
+    }
+  }
 
   // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
   // (reactions / quotePost / bookmarked は含まない。再取得側の shape で補う)。

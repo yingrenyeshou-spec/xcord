@@ -19,6 +19,18 @@ export function extractMentions(
   return Array.from(new Set(usernames));
 }
 
+// サーバー側 (PostMention 行) と同じ抽出ロジックで「このユーザーが本文で
+// メンションされているか」を判定する。`content.includes('@' + username)` は
+// 前方一致の誤検出がある (例: 自分のユーザー名が tan で本文に @tanya があると
+// true になるが、サーバーは @tanya を別ユーザーとして抽出するため 403 を返す)
+// ので、返信可否のクライアント判定にはこれを使うこと。specialMentionsEnabled
+// は作成時 (POST /api/posts) と同じ true にし、@everyone / @here を除外する。
+export function mentionsUser(content: string, username: string): boolean {
+  const name = (username || "").toLowerCase();
+  if (!name) return false;
+  return extractMentions(content || "", { specialMentionsEnabled: true }).includes(name);
+}
+
 // #ハッシュタグ を抽出するユーティリティ(日本語・英数字・アンダースコアに対応)
 const HASHTAG_RE = /#([\p{L}\p{N}_]{1,50})/gu;
 export function extractHashtags(content: string): string[] {
