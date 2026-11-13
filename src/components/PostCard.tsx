@@ -22,6 +22,7 @@ import CharCountRing from "./CharCountRing";
 import PollDisplay from "./PollDisplay";
 import SendPostModal from "./SendPostModal";
 import PostAiTools from "./PostAiTools";
+import PostTranslation from "./PostTranslation";
 import PostEngagementDetails from "./PostEngagementDetails";
 import { normalizeHandle } from "@/lib/displayName";
 
@@ -585,6 +586,7 @@ export default function PostCard({
               ) : (
                 <>
                   <MentionText content={displayContent} />
+                  <PostTranslation content={displayContent} />
                   <PostAiTools postId={post.id} content={displayContent} enableSummary={!linkToThread} />
                 </>
               )}

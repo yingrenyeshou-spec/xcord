@@ -22,18 +22,20 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   const video = !!body.video;
   // クライアント側の startOutgoingCall は callId を自前で生成して Socket.IO に乗せるため、
   // その callId を DB の DMCallLog.id として事前作成しておく。これにより後の PATCH (answer / end) で
-  // 確実に対象レコードを upsert できる。start("missed") で作り、answer/end で更新する二段構え。
+  // 確実に対象レコードを upsert できる。start("ringing") で作り、answer/end で更新する二段構え。
+  // 以前は start 時点で status "missed" にしており、呼び出し中に相手の DM へ即座に
+  // 「不在着信」が表示されてしまっていた（本当の不在着信は end 時に決まる）。
   const log = await prisma.dMCallLog.create({
     data: {
       fromId: session.user.id,
       toId: target.id,
       video,
-      status: "missed",
+      status: "ringing",
     },
     select: { id: true },
   });
-  // DM一覧・DM画面に即座に反映(発信直後にも「発信中」の履歴が両者の画面に出るように)
-  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "missed", video });
+  // DM一覧・DM画面に即座に反映(発信直後にも「呼び出し中」の履歴が両者の画面に出るように)
+  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "ringing", video });
   return NextResponse.json({ ok: true, video, callId: log.id });
 }
 

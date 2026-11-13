@@ -9,6 +9,7 @@ import { pendingRequestSenderIds } from "@/lib/dmRequests";
 function callPreviewText(c: { status: string; fromId: string; video: boolean }, uid: string) {
   const isOutgoing = c.fromId === uid;
   const kind = c.video ? "ビデオ通話" : "音声通話";
+  if (c.status === "ringing") return `📞 ${kind} (呼び出し中…)`;
   if (c.status === "missed") return isOutgoing ? `📞 ${kind}(相手に出られませんでした)` : `📞 不在着信(${kind})`;
   if (c.status === "declined") return isOutgoing ? `📞 ${kind}(拒否されました)` : `📞 ${kind}を拒否しました`;
   if (c.status === "cancelled") return `📞 ${kind}(キャンセル)`;

@@ -121,10 +121,23 @@ export default function RealtimeConnector({
     // 既読・新着で未読数が変わった(自分の別端末での既読、チャンネルの新着など)
     const onUnreadChanged = () => refreshUnreadSoon();
 
+    // ソケットの JWT が切れるとサーバーが切断し、クライアントは再接続ループに入る。
+    // そのままでは着信を含む全てのリアルタイム通知が黙って届かなくなるため、
+    // 再接続を止めて再ログインを促す。
+    const onAuthExpired = () => {
+      s.disconnect();
+      window.dispatchEvent(
+        new CustomEvent("app:toast", {
+          detail: { text: "セッションの期限が切れました。再度ログインしてください。", kind: "discord", sticky: true },
+        })
+      );
+    };
+
     s.on("connect", joinRealtimeRooms);
     s.on("notification:new", handler);
     s.on("dm:call-log", onCallLog);
     s.on("unread:changed", onUnreadChanged);
+    s.on("auth:expired", onAuthExpired);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
     window.addEventListener("presence:status-changed", onStatusChanged as EventListener);
     // タブに戻った時は、スリープ中に取りこぼした未読を取り直す
@@ -146,6 +159,7 @@ export default function RealtimeConnector({
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
       s.off("unread:changed", onUnreadChanged);
+      s.off("auth:expired", onAuthExpired);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
       document.removeEventListener("visibilitychange", onVisible);

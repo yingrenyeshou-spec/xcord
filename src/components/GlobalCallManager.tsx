@@ -54,6 +54,18 @@ export default function GlobalCallManager() {
     return () => window.removeEventListener("app:start-call", handler);
   }, []);
 
+  // 着信表示の取りこぼし対策: 発信側がタブを閉じるなどして call:cancel が
+  // 届かなかった場合でも、着信画面が残り続けないよう70秒で消す
+  // （発信側の呼び出し上限は60秒のため、通常はそれより先に消える）。
+  useEffect(() => {
+    if (!incoming) return;
+    const id = incoming.callId;
+    const t = window.setTimeout(() => {
+      setIncoming((current) => (current?.callId === id ? null : current));
+    }, 70_000);
+    return () => window.clearTimeout(t);
+  }, [incoming]);
+
   const acceptCall = () => {
     if (!incoming) return;
     setActiveCall({ callId: incoming.callId, partnerUserId: incoming.from, partnerName: incoming.fromName, video: incoming.video, autoStart: true });

@@ -32,7 +32,9 @@ export default function AttachmentGrid({
               key={i}
               src={optimizedImageUrl(url, 800)}
               loading="lazy"
-              style={{ maxWidth: maxSize, maxHeight: maxSize }}
+              // maxSize(チャンネル 360px)固定だと、狭い画面のメッセージバブル
+              // より幅が広くなって右にはみ出す。コンテナ幅で頭打ちにする。
+              style={{ maxWidth: `min(100%, ${maxSize}px)`, maxHeight: maxSize }}
               className="rounded-lg object-cover cursor-zoom-in"
               alt=""
               onClick={() => setOpenIndex(i)}
@@ -47,7 +49,7 @@ export default function AttachmentGrid({
               controls
               playsInline
               preload="metadata"
-              style={{ maxWidth: maxSize, maxHeight: maxSize }}
+              style={{ maxWidth: `min(100%, ${maxSize}px)`, maxHeight: maxSize }}
               className="rounded-lg bg-black"
             />
           );

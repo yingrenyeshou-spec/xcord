@@ -34,6 +34,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   const [elapsed, setElapsed] = useState(0);
   const [callError, setCallError] = useState("");
   const endingRef = useRef(false);
+  // 呼び出しタイムアウト用の effect から最新の handleEnd を呼ぶための ref
+  const handleEndRef = useRef<(status?: "completed" | "cancelled" | "declined" | "failed") => Promise<void>>(() => Promise.resolve());
 
   useEffect(() => {
     if (autoStart && !started.current) {
@@ -72,6 +74,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed") => {
     if (endingRef.current) return;
     endingRef.current = true;
+    // まだ繋がっていない（呼び出し中）に切った場合、相手の着信画面を消す。
+    // call:leave は通話ルーム内の相手にしか届かず、未応答の相手には届かないため、
+    // ここで明示的に call:cancel を送る必要がある。繋がった後の切断は call:leave で十分。
+    if (!connected && partnerUserId) {
+      getSocket().emit("call:cancel", { to: partnerUserId, callId });
+    }
     endCall();
     if (partnerUserId) {
       // 通話を切断したらサーバーに記録 (自分が発信側 = from, 着信側 = to)。
@@ -99,6 +107,29 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     return () => { s.off("call:peer-left", onEnded); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partnerUserId, callId]);
+
+  handleEndRef.current = handleEnd;
+
+  // 発信側の呼び出し中: 招待を繰り返し送り、60秒応答がなければ自動で切る。
+  // call:incoming は一度きりの socket イベントで、相手の接続が一瞬切れていたり
+  // 画面の読み込み中だったりすると着信画面が一生出ないため、5秒おきに再送する。
+  // 以前は呼び出しに上限がなく、相手に届かないまま発信側が無限に呼び出し続けていた。
+  useEffect(() => {
+    if (!autoStart || connected || !partnerUserId) return;
+    const RING_TIMEOUT_MS = 60_000;
+    const startedAt = Date.now();
+    const sendInvite = () => getSocket().emit("call:invite", { to: partnerUserId, callId, video });
+    sendInvite();
+    const t = window.setInterval(() => {
+      if (Date.now() - startedAt >= RING_TIMEOUT_MS) {
+        window.clearInterval(t);
+        void handleEndRef.current("cancelled");
+        return;
+      }
+      sendInvite();
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [autoStart, connected, partnerUserId, callId, video]);
 
   const handleDecline = async () => {
     if (!isIncoming) { onDecline?.(); return; }

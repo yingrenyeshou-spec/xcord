@@ -1,7 +1,7 @@
 "use client";
 // GIF/ステッカーピッカー (Giphy)。コンポーザーの上に開くポップオーバー。
 // 検索は /api/gifs へサーバー経由で行う。API キーはクライアントに一切出ない。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 
 export type GifItem = { id: string; title: string; url: string; thumb: string };
@@ -25,6 +25,38 @@ export default function GifPicker({
   const [unavailable, setUnavailable] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+
+  // ポップオーバーがビューポートからはみ出さないよう、アンカー（= このパネルを
+  // 直接包む relative な親要素。PostComposer では GIF ボタン直上の小さなラッパー、
+  // チャンネル/DM/グループではコンポーザー全体）の rect を測って位置を決める。
+  // - 横: 幅は min(360, 92vw)。left-0 固定だとボタンが右寄りのとき右端をはみ出す
+  //   ので、右端がビューポート内に収まるよう left をクランプする。
+  // - 縦: 既定はアンカーの上に開くが、上の余白が足りないとき（ホーム上部の
+  //   PostComposer など）は下に反転する。maxHeight も開く方向の余白に合わせる。
+  // absolute 配置のままなのでスクロールには追従し、リサイズ時だけ測り直す。
+  const [pos, setPos] = useState<{ left: number; width: number; maxHeight: number; below: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const update = () => {
+      const anchor = panelRef.current?.parentElement;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const width = Math.min(360, Math.floor(vw * 0.92));
+      // left-0 を起点に、左右 8px のマージンを残してクランプする。
+      const minLeft = 8 - rect.left;
+      const maxLeft = vw - 8 - width - rect.left;
+      const left = Math.max(minLeft, Math.min(0, maxLeft));
+      const above = rect.top - 16;
+      const below = vh - rect.bottom - 16;
+      const openBelow = below > above;
+      const space = openBelow ? below : above;
+      setPos({ left, width, maxHeight: Math.min(420, Math.max(160, space)), below: openBelow });
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
 
   const load = async (q: string, t: "gif" | "sticker", off: number, append: boolean) => {
     setLoading(true);
@@ -97,7 +129,19 @@ export default function GifPicker({
     <div
       ref={panelRef}
       className="modal-panel absolute bottom-[calc(100%+8px)] left-0 bg-secondary border border-app rounded-xl shadow-2xl z-[80] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden"
-      style={{ maxHeight: 420 }}
+      style={
+        pos
+          ? {
+              left: pos.left,
+              width: pos.width,
+              maxHeight: pos.maxHeight,
+              // 下に開くときは bottom を auto にしないと top と両方指定され
+              // パネルが引き伸ばされるため、必ず片方だけを指定する。
+              top: pos.below ? "calc(100% + 8px)" : "auto",
+              bottom: pos.below ? "auto" : "calc(100% + 8px)",
+            }
+          : { maxHeight: 420 }
+      }
       role="dialog"
       aria-label="GIFピッカー"
     >

@@ -330,6 +330,12 @@ export default function DMChatPage() {
   function describeCall(log: CallLogLike): { icon: "missed" | "out" | "in" | "declined" | "cancelled" | "failed"; text: string } {
     const isOutgoing = log.fromId === meId;
     const videoText = log.video ? "ビデオ通話" : "音声通話";
+    if (log.status === "ringing") {
+      // 呼び出し中はまだ不在着信ではない。応答・切断の結果で missed / completed 等に更新される。
+      return isOutgoing
+        ? { icon: "out", text: `${videoText} (呼び出し中…)` }
+        : { icon: "in", text: `${videoText}の着信…` };
+    }
     if (log.status === "missed") {
       // 着信側は着信に出ていない = 「不在着信」
       // 発信側は相手が応答しなかった = 「不在着信 (相手に出られなかった)」

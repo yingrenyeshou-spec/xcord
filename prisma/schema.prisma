@@ -166,7 +166,7 @@ model DMCallLog {
   from        User      @relation("DMCallOutgoing", fields: [fromId], references: [id], onDelete: Cascade)
   to          User      @relation("DMCallIncoming", fields: [toId], references: [id], onDelete: Cascade)
   video       Boolean   @default(false)
-  status      String // "completed" | "missed" | "declined" | "cancelled" | "failed"
+  status      String // "ringing" | "completed" | "missed" | "declined" | "cancelled" | "failed"
   startedAt   DateTime  @default(now())
   answeredAt  DateTime?
   endedAt     DateTime?
