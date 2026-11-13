@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, Keyboard, CalendarClock , List} from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, Keyboard, CalendarClock , List, Gamepad2} from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -86,6 +86,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
               <NavItem href="/bookmarks" icon={<Bookmark size={22} />} label="ブックマーク" active={pathname?.startsWith("/bookmarks")} compact={isX} />
               <NavItem href="/scheduled" icon={<CalendarClock size={22} />} label="予約投稿" active={pathname?.startsWith("/scheduled")} compact={isX} />
               <NavItem href="/lists" icon={<List size={22} />} label="リスト" active={pathname?.startsWith("/lists")} compact={isX} />
+              <NavItem href="/games" icon={<Gamepad2 size={22} />} label="ゲーム" active={pathname?.startsWith("/games")} compact={isX} />
             </>
           )}
           <NavItem href="/studio" icon={<Sparkles size={22} />} label="AI Studio" active={pathname?.startsWith("/studio")} compact={isX} />
