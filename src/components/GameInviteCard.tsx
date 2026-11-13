@@ -20,7 +20,9 @@ export default function GameInviteCard({
   gameId: string;
   onOpen: (gameId: string) => void;
 }) {
-  const { data, mutate } = useSWR(`/api/games/${gameId}`, fetcher);
+  // ソケットが切れている間の取りこぼし対策として 30 秒おきに取り直す
+  // （チャンネル放送が届かないときでも開始中・終了が反映される）。
+  const { data, mutate } = useSWR(`/api/games/${gameId}`, fetcher, { refreshInterval: 30000 });
   // ライブの公開 state (参加人数・ステップ・提出数がリアルタイムで変わる)。
   const [live, setLive] = useState<any | null>(null);
   const game = live ?? data?.game ?? null;

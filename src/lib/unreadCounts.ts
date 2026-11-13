@@ -25,30 +25,31 @@ async function countUnreadByKey({
   try {
     // テーブル名・カラム名は呼び出し側の固定文字列のみ（ユーザー入力は含まない）。
     // 値はすべてパラメータ化している。
+    // しきい値のペア (key, since) は WITH ORDINALITY で位置を合わせて JOIN する。
+    // （以前の ROWS FROM 形式は Render の Postgres で構文エラーになったため使わない。
+    //  同様に、複数引数の UNNEST に列定義を付けた形式も Postgres が拒否する。）
     const rows =
       table === "ChannelMessage"
         ? await prisma.$queryRaw<{ channelId: string; count: number }[]>(Prisma.sql`
             SELECT m."channelId" AS "channelId", COUNT(*)::int AS "count"
             FROM "ChannelMessage" AS m
-            JOIN ROWS FROM (
-              unnest(ARRAY[${Prisma.join(keys)}]::text[]) AS k("channelId" text),
-              unnest(ARRAY[${Prisma.join(sinces)}]::timestamptz[]) AS s("since" timestamptz)
-            ) AS t
-              ON t."channelId" = m."channelId"
+            JOIN unnest(ARRAY[${Prisma.join(keys)}]::text[]) WITH ORDINALITY AS k("channelId", ord)
+              ON k."channelId" = m."channelId"
+            JOIN unnest(ARRAY[${Prisma.join(sinces)}]::timestamptz[]) WITH ORDINALITY AS s("since", ord)
+              ON s.ord = k.ord
             WHERE m."userId" <> ${me}
-              AND m."createdAt" > t."since"
+              AND m."createdAt" > s."since"
             GROUP BY m."channelId"
           `)
         : await prisma.$queryRaw<{ conversationId: string; count: number }[]>(Prisma.sql`
             SELECT m."conversationId" AS "conversationId", COUNT(*)::int AS "count"
             FROM "GroupMessage" AS m
-            JOIN ROWS FROM (
-              unnest(ARRAY[${Prisma.join(keys)}]::text[]) AS k("conversationId" text),
-              unnest(ARRAY[${Prisma.join(sinces)}]::timestamptz[]) AS s("since" timestamptz)
-            ) AS t
-              ON t."conversationId" = m."conversationId"
+            JOIN unnest(ARRAY[${Prisma.join(keys)}]::text[]) WITH ORDINALITY AS k("conversationId", ord)
+              ON k."conversationId" = m."conversationId"
+            JOIN unnest(ARRAY[${Prisma.join(sinces)}]::timestamptz[]) WITH ORDINALITY AS s("since", ord)
+              ON s.ord = k.ord
             WHERE m."senderId" <> ${me}
-              AND m."createdAt" > t."since"
+              AND m."createdAt" > s."since"
             GROUP BY m."conversationId"
           `);
     for (const row of rows as Array<{ channelId?: string; conversationId?: string; count: number }>) {

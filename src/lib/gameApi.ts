@@ -136,11 +136,14 @@ export function serializeGamePublic(game: LoadedGame) {
 }
 
 /** REST で状態を変えたときに game:<id> ルームへ公開 state を送る (課題は送らない)。 */
+/** チャンネルルームにも送り、参加していないメンバーの招待カード・ヘッダーボタンも更新する。 */
 export function pushGameState(game: LoadedGame) {
   try {
     const io = (global as any)._io;
     if (!io) return;
-    io.to(`game:${game.id}`).emit("game:state", serializeGamePublic(game));
+    const state = serializeGamePublic(game);
+    io.to(`game:${game.id}`).emit("game:state", state);
+    if (game.channelId) io.to(`channel:${game.channelId}`).emit("game:state", state);
   } catch (err) {
     console.error("[pushGameState] failed", err);
   }

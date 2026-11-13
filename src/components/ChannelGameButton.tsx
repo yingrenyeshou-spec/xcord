@@ -19,7 +19,9 @@ export default function ChannelGameButton({
   channelId: string;
   onOpenGame: (gameId: string | null) => void;
 }) {
-  const { data, mutate } = useSWR(`/api/games?channelId=${channelId}&active=1`, fetcher);
+  // ソケットが切れている間の取りこぼし対策として 30 秒おきに取り直す
+  // （チャンネル放送が届かないときでも進行中の表示が反映される）。
+  const { data, mutate } = useSWR(`/api/games?channelId=${channelId}&active=1`, fetcher, { refreshInterval: 30000 });
   const games: any[] = data?.games ?? [];
   const active = games.find((g: any) => ACTIVE_STATUSES.includes(g.status)) ?? null;
 

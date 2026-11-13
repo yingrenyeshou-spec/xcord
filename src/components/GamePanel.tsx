@@ -210,11 +210,21 @@ export default function GamePanel({
     };
   }, [gameId, fetchState]);
 
-  const emitWithAck = (event: string, payload: any): Promise<any> =>
+  const emitWithAck = (event: string, payload: any, timeoutMs = 8000): Promise<any> =>
     new Promise((resolve) => {
       const socket = getSocket();
-      socket.emit(event, payload, (res: any) => resolve(res ?? { ok: false, error: "no-ack" }));
-      setTimeout(() => resolve({ ok: false, error: "timeout" }), 8000);
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve({ ok: false, error: "timeout" });
+      }, timeoutMs);
+      socket.emit(event, payload, (res: any) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(res ?? { ok: false, error: "no-ack" });
+      });
     });
 
   const createGame = async () => {
@@ -291,14 +301,41 @@ export default function GamePanel({
     if (!gameId || starting) return;
     setError(null);
     setStarting(true);
-    const res = await emitWithAck("game:start", { gameId });
+    // 無料プランの寝起きではサーバー応答が 8 秒を超えることがあるため、
+    // 開始だけ 30 秒まで待つ。ack が返らなくても裏で開始が通っていることが
+    // あるので、その場合は REST で状態を確認してから失敗と判定する。
+    const res = await emitWithAck("game:start", { gameId }, 30000);
     setStarting(false);
-    if (!res?.ok) {
-      setError(res?.error === "need-players" ? "開始するには 2 人以上が必要です" : res?.error === "not-host" ? "ホストだけが開始できます" : "開始できませんでした");
-    } else {
+    if (res?.ok) {
       // 状態の再取得は裏で (game:state 配信で開始は即反映される)。
       fetchState(gameId).catch(() => {});
+      return;
     }
+    if (res?.error === "need-players") {
+      setError("開始するには 2 人以上が必要です");
+      return;
+    }
+    if (res?.error === "not-host") {
+      setError("ホストだけが開始できます");
+      return;
+    }
+    if (res?.error === "already-started") {
+      // 既に始まっている（再試行や別タブでの開始）。失敗ではなく進行中の
+      // ゲームを表示する。従来はここでも「開始できませんでした」になっていた。
+      setError(null);
+      fetchState(gameId).catch(() => {});
+      return;
+    }
+    if (res?.error === "timeout" || res?.error === "no-ack") {
+      // ack が届かなくてもサーバー側で開始が通っていることがある。
+      // REST で確認し、始まっていればエラーにしない。
+      const fresh = await fetchState(gameId, true);
+      if (fresh && fresh.status !== "lobby") {
+        setError(null);
+        return;
+      }
+    }
+    setError("開始できませんでした");
   };
 
   const kickPlayer = async (userId: string) => {

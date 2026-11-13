@@ -623,7 +623,13 @@ app.prepare().then(() => {
     });
   }
   function emitGameState(game) {
-    io.to(`game:${game.id}`).emit("game:state", serializeGamePublic(game));
+    // 公開 state はゲームルームだけでなく、チャンネルルームにも送る。
+    // 参加していないメンバーは game:<id> に入っていないため、従来は招待カード・
+    // ヘッダーボタンが「ロビー」のまま更新されず、開始中だと分からなかった。
+    // 課題 (game:step-assigned) は user 部屋への個別送信のままなので漏れない。
+    const state = serializeGamePublic(game);
+    io.to(`game:${game.id}`).emit("game:state", state);
+    if (game.channelId) io.to(`channel:${game.channelId}`).emit("game:state", state);
   }
   function emitGameAssignments(game) {
     // 課題は各プレイヤーの user 部屋へ個別に送る (ルーム全体には送らない)。
@@ -720,13 +726,18 @@ app.prepare().then(() => {
       await postGameSystemMessage(fresh, "results", fresh.players?.find((p) => p.isHost)?.user?.displayName || "ホスト");
     }
     io.to(`game:${gameId}`).emit("game:ended", { gameId, reason: "finished" });
+    if (fresh?.channelId) io.to(`channel:${fresh.channelId}`).emit("game:ended", { gameId, reason: "finished" });
   }
   async function cancelGame(gameId, reason) {
     clearGameTimer(gameId);
     gameRevealIndex.delete(gameId);
     gameSpectators.delete(gameId); // P2-7: 中止したら観戦登録も消す
     await prisma.game.update({ where: { id: gameId }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+    // 中止も state を送らないと招待カードが「ロビー／プレイ中」のまま残る。
+    const fresh = await loadGameFull(gameId).catch(() => null);
+    if (fresh) emitGameState(fresh);
     io.to(`game:${gameId}`).emit("game:ended", { gameId, reason });
+    if (fresh?.channelId) io.to(`channel:${fresh.channelId}`).emit("game:ended", { gameId, reason });
   }
   async function transferGameHost(game) {
     // ホストが離脱・キックされたら参加順で次の在籍プレイヤーへ。誰もいなければキャンセル。
