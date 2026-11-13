@@ -757,6 +757,24 @@ app.prepare().then(() => {
     return loadGameFull(game.id);
   }
 
+  // 発表を1つ進める (game:next の本体)。発表 index はこのプロセス内の
+  // gameRevealIndex にしかないため、REST ルートからも呼べるよう関数化し、
+  // global._gameRevealNext として公開する。
+  async function advanceGameReveal(gameId, userId) {
+    const game = await loadGameFull(gameId);
+    if (!game) return { ok: false, error: "not-found" };
+    if (game.hostId !== userId) return { ok: false, error: "not-host" };
+    if (game.status !== "reveal") return { ok: false, error: "not-reveal" };
+    const total = gameTotalStepsOf(game);
+    const next = (gameRevealIndex.get(gameId) || 0) + 1;
+    if (next >= total) { await finishGame(gameId); return { ok: true, gameId, finished: true }; }
+    gameRevealIndex.set(gameId, next);
+    emitGameReveal(game, next);
+    return { ok: true, gameId, index: next };
+  }
+  // REST ルート（Next.js API）からも呼べるよう global に出す（D-7 と同じ形）。
+  global._gameRevealNext = advanceGameReveal;
+
   io.on("connection", (socket) => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
     // 認証済みソケットは接続直後から本人のuser roomへ参加し、
@@ -1148,16 +1166,7 @@ app.prepare().then(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
-        const game = await loadGameFull(gameId);
-        if (!game) return reply({ ok: false, error: "not-found" });
-        if (game.hostId !== socket.data.userId) return reply({ ok: false, error: "not-host" });
-        if (game.status !== "reveal") return reply({ ok: false, error: "not-reveal" });
-        const total = gameTotalStepsOf(game);
-        const next = (gameRevealIndex.get(gameId) || 0) + 1;
-        if (next >= total) { await finishGame(gameId); return reply({ ok: true, gameId, finished: true }); }
-        gameRevealIndex.set(gameId, next);
-        emitGameReveal(game, next);
-        reply({ ok: true, gameId, index: next });
+        reply(await advanceGameReveal(gameId, socket.data.userId));
       } catch (e) {
         process.stderr.write(`[error] game:next failed: ${e instanceof Error ? e.message : String(e)}\n`);
         reply({ ok: false, error: "failed" });

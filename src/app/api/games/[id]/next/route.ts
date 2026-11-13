@@ -1,0 +1,21 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+
+// 発表を1つ進める (REST 版)。ソケット (game:next) が切れている・
+// 遅いときでも発表を進められるようにする。本体は server.js の
+// advanceGameReveal (発表 index は server.js 内のインメモリ Map に
+// しかないため global._gameRevealNext 経由で呼ぶ)。
+export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const { id } = await context.params;
+  const fn = (globalThis as any)._gameRevealNext;
+  if (typeof fn !== "function") return NextResponse.json({ error: "failed" }, { status: 500 });
+  const res = await fn(id, session.user.id);
+  if (res?.ok) return NextResponse.json(res);
+  const status = res?.error === "not-found" ? 404
+    : res?.error === "not-host" ? 403
+    : 409;
+  return NextResponse.json({ error: res?.error || "failed" }, { status });
+}

@@ -314,7 +314,13 @@ export default function GamePanel({
     const id = gameId;
     onClose();
     getSocket().emit("game:leave", { gameId: id });
-    fetchWithTimeout(`/api/games/${id}/leave`, { method: "POST" }, 10000).catch(() => {});
+    // REST 離脱が失敗したら一度だけ再試行する (サーバーの寝起き等で
+    // 1 回目がタイムアウトしても、2 回目で届くことが多い)。失敗しても
+    // 黙っておく (離脱の通知は出さない)。
+    const leaveOnce = () => fetchWithTimeout(`/api/games/${id}/leave`, { method: "POST" }, 10000);
+    leaveOnce().catch(() => {
+      setTimeout(() => { leaveOnce().catch(() => {}); }, 2000);
+    });
   };
 
   const startGame = async () => {
@@ -365,9 +371,27 @@ export default function GamePanel({
 
   const kickPlayer = async (userId: string) => {
     if (!gameId) return;
-    const res = await emitWithAck("game:kick", { gameId, userId });
-    if (!res?.ok) setError("キックできませんでした");
-    else await fetchState(gameId);
+    const target = activePlayers.find((p: any) => p.userId === userId);
+    if (!window.confirm(`${target?.displayName ?? "このプレイヤー"}をキックしますか？`)) return;
+    // ソケットが生きていればソケットでキックし、ダメなら REST へ。
+    // 切断中はソケットを待たず REST へ直行する。検証エラーは
+    // REST でも同じ結果なので、そこで止める。
+    const socket = getSocket();
+    if (socket.connected) {
+      const res = await emitWithAck("game:kick", { gameId, userId });
+      if (res?.ok) { await fetchState(gameId); return; }
+      if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") {
+        setError("キックできませんでした");
+        return;
+      }
+    }
+    try {
+      const restRes = await fetchWithTimeout(`/api/games/${gameId}/kick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId }) }, 30000);
+      if (restRes.ok) { await fetchState(gameId); return; }
+      setError("キックできませんでした");
+    } catch {
+      setError("キックできませんでした");
+    }
   };
 
   const submitText = async (event: "game:submit-prompt" | "game:submit-guess") => {
@@ -446,9 +470,56 @@ export default function GamePanel({
 
   const nextReveal = async () => {
     if (!gameId) return;
-    const res = await emitWithAck("game:next", { gameId });
-    if (!res?.ok) setError("発表を進められませんでした");
-    else if (res.finished) await fetchState(gameId);
+    // ソケットが生きていればソケットで進め、ダメなら REST へ。
+    // 切断中はソケットを待たず REST へ直行する。検証エラー
+    // (not-host / not-reveal) は REST でも同じ結果なので、そこで止める。
+    const socket = getSocket();
+    if (socket.connected) {
+      const res = await emitWithAck("game:next", { gameId });
+      if (res?.ok) {
+        if (res.finished) await fetchState(gameId);
+        return;
+      }
+      if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") {
+        setError("発表を進められませんでした");
+        return;
+      }
+    }
+    try {
+      const restRes = await fetchWithTimeout(`/api/games/${gameId}/next`, { method: "POST" }, 30000);
+      const restData = await restRes.json().catch(() => ({}));
+      if (restRes.ok) {
+        if (restData.finished) { await fetchState(gameId); return; }
+        // REST では game:reveal が自分のソケットには届かないため、
+        // 手元の chains から進んだ発表を自分で表示する。
+        if (typeof restData.index === "number" && reveal?.chains?.length) {
+          const chains = reveal.chains;
+          if (chains[restData.index]) {
+            setReveal({ index: restData.index, total: chains.length, chain: chains[restData.index], chains });
+          }
+        }
+        return;
+      }
+      setError("発表を進められませんでした");
+    } catch {
+      setError("発表を進められませんでした");
+    }
+  };
+
+  const openReveal = async () => {
+    setLocalReveal(false);
+    // ソケットが生きていれば game:reveal で reveal が届いているので
+    // そのまま開く。切れていると reveal が null のままボタンが死ぬため、
+    // 最新状態を REST で取り直し、chains があればローカルで開く。
+    if (reveal?.chains?.length) { setRevealOpen(true); return; }
+    const fresh = gameId ? await fetchState(gameId, true) : null;
+    const chains = fresh?.chains ?? gameRef.current?.chains;
+    if (chains?.length) {
+      setReveal({ index: 0, total: chains.length, chain: chains[0] ?? null, chains });
+      setRevealOpen(true);
+    } else {
+      setError("発表を読み込めませんでした。もう一度お試しください");
+    }
   };
 
   const openResults = () => {
@@ -465,6 +536,7 @@ export default function GamePanel({
   const mePlayer = game?.players?.find((p: any) => p.userId === meId);
   const amActivePlayer = !!mePlayer && !mePlayer.leftAt;
   const activePlayers = (game?.players ?? []).filter((p: any) => !p.leftAt);
+  const emptySeats = game ? Math.max(0, game.maxPlayers - activePlayers.length) : 0;
   const submittedIds: string[] = game?.submittedUserIds ?? [];
   const isPlaying = game && ["prompt", "drawing", "guessing"].includes(game.status);
   const timerPct = isPlaying && remainingSec !== null && game.roundLength
@@ -700,8 +772,10 @@ export default function GamePanel({
                   {activePlayers.length === 0 && (
                     <div className="text-sm text-gray-400">まだ誰もいません。</div>
                   )}
-                  {/* 空き席 (本家のロビーと同じく EMPTY 行で見せる。数は maxPlayers に合わせる) */}
-                  {Array.from({ length: Math.max(0, game.maxPlayers - activePlayers.length) }).map((_, i) => (
+                  {/* 空き席 (本家のロビーと同じく EMPTY 行で見せる。多いと
+                      開始ボタンが下へ押し出されるため、表示は 8 個までに
+                      して残りは文言で出す) */}
+                  {Array.from({ length: Math.min(8, emptySeats) }).map((_, i) => (
                     <div key={`empty-${i}`} className="flex flex-col items-center w-[72px] opacity-50">
                       <div className="w-14 h-14 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-300 font-black text-[10px]">
                         EMPTY
@@ -709,13 +783,16 @@ export default function GamePanel({
                       <span className="text-[10px] font-bold mt-1.5 text-gray-400">空き</span>
                     </div>
                   ))}
+                  {emptySeats > 8 && (
+                    <div className="w-full text-center text-xs font-bold text-gray-400">他 {emptySeats - 8} 席空き</div>
+                  )}
                 </div>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 {!amActivePlayer && (
-                  <button onClick={joinGame} disabled={joining} className="game-btn-primary flex-1 py-3.5 rounded-2xl font-black text-lg disabled:opacity-60">
-                    {joining ? "参加中…" : "参加する"}
+                  <button onClick={joinGame} disabled={joining || activePlayers.length >= game.maxPlayers} className="game-btn-primary flex-1 py-3.5 rounded-2xl font-black text-lg disabled:opacity-60">
+                    {joining ? "参加中…" : activePlayers.length >= game.maxPlayers ? "満員です" : "参加する"}
                   </button>
                 )}
                 {amActivePlayer && (
@@ -882,7 +959,7 @@ export default function GamePanel({
               <p className="text-gray-500 text-sm">全員の一周が終わりました。どんな伝言になったか、発表を見ましょう。</p>
               {amActivePlayer || game.wasPlayer || spectating || game.isSpectator ? (
                 <button
-                  onClick={() => { setLocalReveal(false); setRevealOpen(true); }}
+                  onClick={openReveal}
                   className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2"
                 >
                   <Eye size={20} /> 発表を見る

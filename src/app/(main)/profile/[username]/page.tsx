@@ -53,6 +53,68 @@ export default function ProfilePage() {
     tab === "posts" && canViewPosts && pinnedIds.length > 0 ? `/api/posts?scope=ids&ids=${pinnedIds.join(",")}` : null,
     fetcher
   );
+  // プロフィールタブのページング: 各タブは最新 50 件だけを SWR で取り、
+  // 「もっと見る」で複合カーソル (createdAt, id) の次ページを追加する
+  // (ホームと同じ方式。投稿タブは _sortAt、いいねタブは likedAt をカーソルにする)。
+  const [extraPosts, setExtraPosts] = useState<any[]>([]);
+  const [extraMedia, setExtraMedia] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMorePosts, setHasMorePosts] = useState(true);
+  const [hasMoreMedia, setHasMoreMedia] = useState(true);
+  useEffect(() => {
+    setExtraPosts([]);
+    setExtraMedia([]);
+    setHasMorePosts(true);
+    setHasMoreMedia(true);
+  }, [tab, username]);
+  useEffect(() => {
+    if (posts) setHasMorePosts(posts.length >= 50);
+  }, [posts]);
+  useEffect(() => {
+    if (mediaPosts) setHasMoreMedia(mediaPosts.length >= 50);
+  }, [mediaPosts]);
+
+  const loadMorePosts = async () => {
+    if (!user || loadingMore || !hasMorePosts) return;
+    const all = [...(posts || []), ...extraPosts];
+    const last = all[all.length - 1];
+    if (!last) return;
+    const cursor = tab === "posts" ? last._sortAt || last.createdAt : tab === "likes" ? last.likedAt || last.createdAt : last.createdAt;
+    const cursorId = tab === "posts" ? last.repostId || last.id : tab === "likes" ? last.likeReactionId || last.id : last.id;
+    if (!cursor) return;
+    setLoadingMore(true);
+    try {
+      const scope = tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user";
+      const data = await fetcher(`/api/posts?scope=${scope}&userId=${user.id}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraPosts((prev) => {
+        const existing = new Set([...(posts || []), ...prev].map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.repostId ? `rp-${p.repostId}` : p.id))];
+      });
+      setHasMorePosts(list.length >= 50);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const loadMoreMedia = async () => {
+    if (!user || loadingMore || !hasMoreMedia) return;
+    const all = [...(mediaPosts || []), ...extraMedia];
+    const last = all[all.length - 1];
+    if (!last?.createdAt) return;
+    setLoadingMore(true);
+    try {
+      const data = await fetcher(`/api/posts?scope=media&userId=${user.id}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraMedia((prev) => {
+        const existing = new Set([...(mediaPosts || []), ...prev].map((p: any) => p.id));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
+      });
+      setHasMoreMedia(list.length >= 50);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   const { data: friendStatus, mutate: mutateFriend } = useSWR(
     user && meId !== user.id ? `/api/friends/status/${username}` : null, fetcher
   );
@@ -325,7 +387,7 @@ export default function ProfilePage() {
             )}
             {mediaPosts?.length > 0 && (
               <div className="grid grid-cols-3 gap-1.5">
-                {mediaPosts.map((p: any) => {
+                {[...mediaPosts, ...extraMedia].map((p: any) => {
                   const src = p.images?.[0] || p.imageUrl;
                   if (!src) return null;
                   const isVideo = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i.test(src);
@@ -343,6 +405,11 @@ export default function ProfilePage() {
                   );
                 })}
               </div>
+            )}
+            {mediaPosts && mediaPosts.length >= 50 && hasMoreMedia && (
+              <button onClick={loadMoreMedia} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+                {loadingMore ? "読み込み中…" : "もっと見る"}
+              </button>
             )}
           </div>
         ) : (
@@ -380,8 +447,8 @@ export default function ProfilePage() {
                 {tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
               </div>
             )}
-            {posts
-              ?.filter((p: any) => tab !== "posts" || !pinnedIds.includes(p.id))
+            {[...(posts || []), ...extraPosts]
+              .filter((p: any) => tab !== "posts" || !pinnedIds.includes(p.id))
               .map((p: any, i: number) => (
                 <PostCard
                   key={p.repostId ? `rp-${p.repostId}` : p.id}
@@ -392,6 +459,11 @@ export default function ProfilePage() {
                   pinDisabled={pinLoading}
                 />
               ))}
+            {posts && posts.length >= 50 && hasMorePosts && (
+              <button onClick={loadMorePosts} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary border-t border-app disabled:opacity-50">
+                {loadingMore ? "読み込み中…" : "もっと見る"}
+              </button>
+            )}
           </div>
         )}
       </div>

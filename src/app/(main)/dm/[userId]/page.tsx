@@ -83,6 +83,10 @@ export default function DMChatPage() {
   const wasNearBottomRef = useRef(true);
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   const lastOtherIdRef = useRef<string | null>(null);
+  // 入力中表示の消去タイマー (新しい typing が来たら前のタイマーを消す) と
+  // 送信側のスロットル用 (チャンネルと同じ方式)。
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingEmitRef = useRef(0);
 
   // この会話の未読(メッセージ・不在着信)を既読にする。画面を開いた時、開いたまま新着を受けた時、
   // タブに戻った時に呼ぶ。サーバーが自分の全端末へ unread:changed を送り、赤バッジが消える。
@@ -136,7 +140,10 @@ export default function DMChatPage() {
     const onTyping = ({ from }: any) => {
       if (from === otherId) {
         setTyping(true);
-        setTimeout(() => setTyping(false), 2000);
+        // 古いタイマーを消してから 2 秒後に消す。消さないと、相手がまだ
+        // 入力中なのに古いタイマーで表示が消えてしまう。
+        if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = setTimeout(() => setTyping(false), 2000);
       }
     };
     s.on("dm:new", onNew);
@@ -146,6 +153,7 @@ export default function DMChatPage() {
       s.off("dm:new", onNew);
       s.off("dm:reaction", onReaction);
       s.off("dm:typing", onTyping);
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     };
   }, [meId, otherId, mutate, markRead]);
 
@@ -199,19 +207,29 @@ export default function DMChatPage() {
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
     const finalText = runChatCommand(text) ?? text;
-    const res = await fetch(`/api/dm/${otherId}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
-    });
-    const msg = await res.json();
-    if (res.ok) {
-      setText("");
-      setImages([]);
-      setReplyTo(null);
-      mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
-    } else if (res.status === 429) {
-      alert(msg.error);
+    const notifySendFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/dm/${otherId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
+      });
+      const msg = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setText("");
+        setImages([]);
+        setReplyTo(null);
+        mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
+      } else if (res.status === 429) {
+        alert(msg.error);
+      } else {
+        // 429 以外の失敗も無言にしない (入力は残し、再送できるようにする)。
+        notifySendFailed();
+      }
+    } catch {
+      notifySendFailed();
     }
   };
 
@@ -615,7 +633,12 @@ export default function DMChatPage() {
             value={text}
             onChange={(value) => {
               setText(value);
-              getSocket().emit("dm:typing", { from: meId, to: otherId });
+              // キーストロークごとの送信はやめ、2 秒に 1 回までにする。
+              const now = Date.now();
+              if (now - lastTypingEmitRef.current > 2000) {
+                lastTypingEmitRef.current = now;
+                getSocket().emit("dm:typing", { from: meId, to: otherId });
+              }
             }}
             onSubmit={send}
             mobileEnterCreatesNewLine

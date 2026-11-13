@@ -246,7 +246,7 @@ export default function DMListPage() {
               if (item.kind === "group") {
                 const g = item.data;
                 const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ");
-                const preview = g.messages?.[0]?.content || "グループDM";
+                const preview = g.messages?.[0]?.content || (g.messages?.[0]?.images?.length ? "画像を送信しました" : "グループDM");
                 return (
                   <Link key={item.key} href={`/groups/${g.id}`} className="discord-dm-item group/dmitem relative"
                     onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}

@@ -317,9 +317,19 @@ export async function GET(req: Request) {
     if (!canView) return NextResponse.json([]);
     // B4: ミュート/ブロックした相手の返信一覧は返さない
     if ((await getExcludeIds()).has(userId)) return NextResponse.json([]);
+    // 複合カーソル (createdAt, id)。visibilityWhere は { OR } を返すため、
+    // カーソル条件は AND で包んで合成する (where.OR を上書きしない)。
+    const where: any = { authorId: userId, parentId: { not: null }, ...visibilityWhere };
+    if (cursorDate) {
+      if (cursorIdParam) {
+        where.AND = [{ OR: [{ createdAt: { lt: cursorDate } }, { createdAt: cursorDate, id: { lt: cursorIdParam } }] }];
+      } else {
+        where.createdAt = { lt: cursorDate };
+      }
+    }
     const replies = await prisma.post.findMany({
-      where: { authorId: userId, parentId: { not: null }, ...visibilityWhere },
-      orderBy: { createdAt: "desc" },
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 50,
       include: {
         ...includeWithMe,
@@ -374,9 +384,22 @@ export async function GET(req: Request) {
 
   if (scope === "likes") {
     if (!userId) return NextResponse.json([]);
+    // 複合カーソル (createdAt, id)。並びは「いいねした日時」順のため、
+    // カーソルはリアクションの createdAt / id を使う (投稿の日時ではない)。
+    const where: any = { userId, emoji: "❤️" };
+    if (cursorDate) {
+      if (cursorIdParam) {
+        where.OR = [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: cursorIdParam } },
+        ];
+      } else {
+        where.createdAt = { lt: cursorDate };
+      }
+    }
     const likeReactions = await prisma.postReaction.findMany({
-      where: { userId, emoji: "❤️" },
-      orderBy: { createdAt: "desc" },
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 50,
       include: { post: { include: includeWithMe } },
     });
@@ -399,7 +422,16 @@ export async function GET(req: Request) {
       );
     await applyReactionSummaries(posts, meId);
     await loadBookmarksFor(posts);
-    return NextResponse.json(posts.map(shape));
+    // カーソル用に「いいねした日時」とリアクション id を付ける
+    // (PostReaction は (userId, postId, emoji) が unique のため 1 投稿 1 件)。
+    const reactionByPostId = new Map(likeReactions.filter((r) => r.post).map((r) => [r.postId, r]));
+    return NextResponse.json(
+      posts.map((p) => ({
+        ...shape(p),
+        likedAt: reactionByPostId.get(p.id)?.createdAt ?? null,
+        likeReactionId: reactionByPostId.get(p.id)?.id ?? null,
+      }))
+    );
   }
 
   // P1-13: プロフィールのメディアタブ用。画像付きの投稿だけを返す。
@@ -411,17 +443,26 @@ export async function GET(req: Request) {
     if (!canView) return NextResponse.json([]);
     // B4: ミュート/ブロックした相手のメディア一覧は返さない
     if (userId !== meId && (await getExcludeIds()).has(userId)) return NextResponse.json([]);
+    // 複合カーソル (createdAt, id)。
+    const where: any = {
+      authorId: userId,
+      // 注意: buildVisibilityWhere は { OR: [...] } を返すため、画像条件の OR と
+      // 直接マージすると可視性条件が上書きされて限定投稿が漏れる。AND で包む。
+      AND: [
+        visibilityWhere,
+        { OR: [{ images: { isEmpty: false } }, { imageUrl: { not: null } }] },
+      ],
+    };
+    if (cursorDate) {
+      if (cursorIdParam) {
+        where.AND.push({ OR: [{ createdAt: { lt: cursorDate } }, { createdAt: cursorDate, id: { lt: cursorIdParam } }] });
+      } else {
+        where.createdAt = { lt: cursorDate };
+      }
+    }
     const media = await prisma.post.findMany({
-      where: {
-        authorId: userId,
-        // 注意: buildVisibilityWhere は { OR: [...] } を返すため、画像条件の OR と
-        // 直接マージすると可視性条件が上書きされて限定投稿が漏れる。AND で包む。
-        AND: [
-          visibilityWhere,
-          { OR: [{ images: { isEmpty: false } }, { imageUrl: { not: null } }] },
-        ],
-      },
-      orderBy: { createdAt: "desc" },
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 50,
       include: includeWithMe,
     });
@@ -521,11 +562,25 @@ export async function GET(req: Request) {
     if (userId !== meId && (await getExcludeIds()).has(userId)) {
       return NextResponse.json([]);
     }
+    // 複合カーソル (createdAt, id)。投稿タブは自作投稿 (投稿日時順) と
+    // リポスト (リポスト日時順) を _sortAt で混ぜて並べるため、両方の
+    // クエリに同じカーソルを当てる (id は投稿 id / リポスト id)。
+    const cursorWhere: any = {};
+    if (cursorDate) {
+      if (cursorIdParam) {
+        cursorWhere.OR = [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: cursorIdParam } },
+        ];
+      } else {
+        cursorWhere.createdAt = { lt: cursorDate };
+      }
+    }
     const [authored, reposts, reposter] = await Promise.all([
-      prisma.post.findMany({ where, orderBy: { createdAt: "desc" }, take: 50, include: includeWithMe }),
+      prisma.post.findMany({ where: { ...where, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50, include: includeWithMe }),
       prisma.repost.findMany({
-        where: { userId },
-        orderBy: { createdAt: "desc" },
+        where: { userId, ...cursorWhere },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 50,
         include: { post: { include: includeWithMe } },
       }),
@@ -562,8 +617,9 @@ export async function GET(req: Request) {
 
     const merged = [...authoredShaped, ...repostShaped]
       .sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime())
-      .slice(0, 50)
-      .map(({ _sortAt, ...rest }) => rest);
+      .slice(0, 50);
+    // _sortAt は残す: リポストはリポスト日時で並ぶため、クライアントが
+    // 次ページのカーソルを作るのに投稿の createdAt では足りない。
 
     return NextResponse.json(merged);
   }

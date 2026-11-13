@@ -260,7 +260,7 @@ export default function SettingsPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ currentPassword, newPassword }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) setMsg(data.error || "変更失敗");
     else {
       setMsg("パスワードを変更しました");

@@ -1,0 +1,50 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { loadGame, maybeAdvanceGame, pushGameState } from "@/lib/gameApi";
+
+// キックの REST 版。ソケット (game:kick) が切れているときでもロビーから
+// 蹴れるようにする。離脱ルートと同じ扱い: 対象の leftAt を立て、ホストが
+// 蹴られた場合は参加順で次の人に交代し、誰もいなくなれば cancelled にする。
+// ロビー限定 (ゲーム進行中のキックはソケット側のみ)。
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const userId = session.user.id;
+  const { id } = await context.params;
+  let body: any = {};
+  try { body = await req.json(); } catch { body = {}; }
+  const targetId = typeof body.userId === "string" ? body.userId : "";
+  const game = await loadGame(id);
+  if (!game) return NextResponse.json({ error: "not-found" }, { status: 404 });
+  if (game.hostId !== userId) return NextResponse.json({ error: "not-host" }, { status: 403 });
+  if (game.status !== "lobby") return NextResponse.json({ error: "not-lobby" }, { status: 409 });
+  const target = (game.players ?? []).find((p: any) => p.userId === targetId);
+  if (!target || target.leftAt || targetId === userId) return NextResponse.json({ error: "invalid-target" }, { status: 409 });
+  await prisma.gamePlayer.update({ where: { id: target.id }, data: { leftAt: new Date() } });
+  // キックされた人に game:kicked を送る (ソケット側と同じ)。
+  try {
+    const io = (global as any)._io;
+    if (io) io.to(`user:${targetId}`).emit("game:kicked", { gameId: id });
+  } catch { /* 通知の失敗は致命傷ではない (次の state で弾かれる) */ }
+  let fresh = await loadGame(id);
+  if (!fresh) return NextResponse.json({ error: "not-found" }, { status: 404 });
+  const active = (fresh.players ?? []).filter((p: any) => !p.leftAt);
+  if (active.length === 0) {
+    await prisma.game.update({ where: { id }, data: { status: "cancelled", stepEndsAt: null } });
+    fresh = await loadGame(id);
+  } else if (target.isHost) {
+    // ホスト交代: 参加順で次の在籍プレイヤーへ (離脱ルートと同じ)。
+    const nextHost = [...active].sort(
+      (a: any, b: any) => new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime(),
+    )[0];
+    await prisma.game.update({ where: { id }, data: { hostId: nextHost.userId } });
+    await prisma.gamePlayer.updateMany({ where: { gameId: id }, data: { isHost: false } });
+    await prisma.gamePlayer.update({ where: { id: nextHost.id }, data: { isHost: true } });
+    fresh = await loadGame(id);
+  }
+  if (fresh) pushGameState(fresh);
+  await maybeAdvanceGame(id);
+  return NextResponse.json({ ok: true, gameId: id });
+}

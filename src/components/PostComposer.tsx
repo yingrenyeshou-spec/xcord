@@ -204,9 +204,12 @@ export default function PostComposer({
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       const { _notif, ...post } = data;
       // スレッド追加：2件目以降を前の投稿への返信として順に投稿する。
-      // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、トーストで知らせる。
+      // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、投稿できな
+      // かった分は入力欄に残して再試行できるようにする。成功した分だけ消す。
       let threadParentId: string | null = (post as any)?.id || null;
-      for (const ex of extras) {
+      let failedIndex = -1;
+      for (let i = 0; i < extras.length; i++) {
+        const ex = extras[i];
         if ((!ex.content.trim() && ex.images.length === 0) || !threadParentId) continue;
         try {
           const r = await fetch("/api/posts", {
@@ -217,15 +220,17 @@ export default function PostComposer({
           const d = await r.json().catch(() => ({}));
           if (!r.ok) {
             window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: d.error || "スレッドの続きの投稿に失敗しました。", kind: "discord" } }));
+            failedIndex = i;
             break;
           }
           threadParentId = d.id;
         } catch {
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "スレッドの続きの投稿に失敗しました。", kind: "discord" } }));
+          failedIndex = i;
           break;
         }
       }
-      setExtras([]);
+      setExtras(failedIndex === -1 ? [] : extras.slice(failedIndex));
       onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
     } catch (error) {
       console.error("[PostComposer] submit failed", error);

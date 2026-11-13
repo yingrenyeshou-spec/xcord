@@ -130,6 +130,13 @@ export default function HomePage() {
     );
   }, []);
 
+  // 投稿の削除：その投稿だけを一覧から外す。loadFirstPage() だと
+  // 先頭ページを読み直してスケルトン表示になり、スクロール位置も
+  // 先頭へ跳ぶため、削除では使わない (handleNotInterested と同じ方式)。
+  const handleDeletePost = useCallback((post: any) => {
+    setPosts((prev) => (prev || []).filter((p: any) => p.id !== post.id));
+  }, []);
+
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore) return;
     setLoadingMore(true);
@@ -266,7 +273,7 @@ export default function HomePage() {
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
             )}
-            <PostCard post={p} onDelete={() => loadFirstPage()} index={i} onNotInterested={handleNotInterested} />
+            <PostCard post={p} onDelete={() => handleDeletePost(p)} index={i} onNotInterested={handleNotInterested} />
           </div>
         ))}
 
@@ -317,7 +324,14 @@ function TabBtn({ active, children, onClick }: any) {
 
 function RightSidebar() {
   const [q, setQ] = useState("");
-  const { data } = useSWR(q.length > 0 ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
+  // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
+  // クエリを SWR のキーにする。
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQ(q), 300);
+    return () => window.clearTimeout(t);
+  }, [q]);
+  const { data } = useSWR(debouncedQ.length > 0 ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
   // B-45: ホーム右レールにもトレンド（話題の検索ページと同じ API）。
   const { data: trendingData } = useSWR("/api/trending/hashtags?limit=8", fetcher);
   const trending = trendingData?.trending || [];
