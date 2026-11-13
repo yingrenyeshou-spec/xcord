@@ -840,6 +840,22 @@ model Game {
   @@index([serverId, createdAt])
 }
 
+// ミニゲームの結果 (サーバー保存・全体ランキング用)。localStorage の戦績とは別に、
+// サーバーへ送られた結果だけを集計する。result は win | loss | draw。
+// score はソロゲームのベスト値 (大きいほど良いよう正規化済み。タイム系は負の秒数で送る)。
+model GameResult {
+  id         String   @id @default(cuid())
+  userId     String
+  game       String
+  result     String
+  score      Int?
+  opponentId String?
+  createdAt  DateTime @default(now())
+
+  @@index([game, createdAt])
+  @@index([userId, game])
+}
+
 model GamePlayer {
   id       String   @id @default(cuid())
   gameId   String

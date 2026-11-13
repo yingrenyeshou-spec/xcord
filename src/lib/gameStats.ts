@@ -326,6 +326,13 @@ export function updateScoreRecord(key: string, value: number) {
       if (!stats.achievements[a.id] && a.check(stats)) stats.achievements[a.id] = Date.now();
     }
     saveStats(stats);
+    // クリッカーの累計だけは reportGameResult を通らないので、ここでサーバーへも送る
+    // (全体ランキング用)。DB の score は INTEGER のため INT_MAX で丸める。
+    if (key === "clicker:total") {
+      syncResultToServer("clicker", "draw", {
+        record: { key, value: Math.min(value, 2147483647) },
+      });
+    }
   }
 }
 
@@ -346,8 +353,35 @@ export function subscribeGameStats(cb: () => void): () => void {
 
 const RESULT_EVENT = "xcord:gameresult";
 
+// ---- サーバー同期 (全体ランキング用) ----
+// 結果を /api/games/results へ fire-and-forget で送る。失敗してもローカルの
+// 戦績・XP・実績には一切影響しない (通信エラーは握りつぶす)。
+// - 対戦ゲーム: 勝敗だけ送る (score は付けない。ランキングは勝利数順)
+// - ソロゲーム: ベスト値も送る。タイム系 (lowerIsBetter) は負の秒数に変換する。
+//   サーバーは「最大値 = ベスト」で並べるため、負の秒数にしておくと最速が最大値になる。
+// - クライアント側の "lose" はサーバー側の "loss" に読み替える。
+function syncResultToServer(game: GameKey, result: GameResult, options: RecordOptions) {
+  if (typeof window === "undefined" || typeof fetch !== "function") return;
+  let score: number | undefined;
+  const rec = options.record;
+  if (rec && Number.isFinite(rec.value) && rec.value >= 0) {
+    score = rec.lowerIsBetter ? -Math.round(rec.value) : Math.round(rec.value);
+  }
+  const resultForServer = result === "lose" ? "loss" : result;
+  try {
+    fetch("/api/games/results", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game, result: resultForServer, ...(score !== undefined ? { score } : {}) }),
+    }).catch(() => {});
+  } catch {
+    /* 送信できなくてもローカル戦績には影響しない */
+  }
+}
+
 export function reportGameResult(game: GameKey, result: GameResult, options: RecordOptions = {}): RecordOutcome {
   const outcome = recordGameResult(game, result, options);
+  syncResultToServer(game, result, options);
   if (typeof window !== "undefined") {
     try {
       window.dispatchEvent(new CustomEvent<RecordOutcome & { game: GameKey; result: GameResult }>(RESULT_EVENT, { detail: { ...outcome, game, result } }));

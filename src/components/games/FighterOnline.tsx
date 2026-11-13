@@ -1,0 +1,841 @@
+// スマッシュ対戦 オンラインの UI。
+// ロジックはサーバー権威: 入力だけを送り、サーバーからのスナップショット
+// (30Hz) をそのまま Canvas に描画する。判定はサーバー側。
+// - ロビー: 対戦を作る / コードで参加する / ?fighter=<code> で自動参加
+// - 待機中: コードと招待リンク、DM での招待
+// - 対戦中: キーボード (A/D 移動・W ジャンプ・S シールド/急降下・F 攻撃、
+//   矢印キーでも可) + タッチボタン
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { getSocket } from "@/lib/socket";
+import {
+  ATTACKS, STAGES, damageColor, getStage, hitboxCenter,
+  type FighterInput, type MatchState,
+} from "@/lib/fighterEngine";
+import { CHARACTER_LIST, type CharacterId } from "@/lib/fighterCharacters";
+import {
+  createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
+  leaveMatch, onEnd, onError, onStart, onState, sendInput,
+  type FighterEndInfo, type FighterStartInfo,
+} from "@/lib/fighterNet";
+
+type Phase = "lobby" | "waiting" | "fight" | "result";
+
+const STAGE_W = 1280;
+const STAGE_H = 720;
+const COLORS = ["#7c5cff", "#ff5c8a"];
+
+// A/D/W/S/F + 矢印キー。攻撃は F / / / L。
+// 上・必殺・つかみ・アピールは FighterGame の P1 キーと同じ (E/G/R/T)。
+const KEY_LEFT = ["KeyA", "ArrowLeft"];
+const KEY_RIGHT = ["KeyD", "ArrowRight"];
+const KEY_JUMP = ["KeyW", "ArrowUp"];
+const KEY_SHIELD = ["KeyS", "ArrowDown"];
+const KEY_ATTACK = ["KeyF", "Slash", "KeyL"];
+const KEY_UP = ["KeyE"];
+const KEY_SPECIAL = ["KeyG"];
+const KEY_GRAB = ["KeyR"];
+const KEY_TAUNT = ["KeyT"];
+const GAME_KEYS = [...KEY_LEFT, ...KEY_RIGHT, ...KEY_JUMP, ...KEY_SHIELD, ...KEY_ATTACK, ...KEY_UP, ...KEY_SPECIAL, ...KEY_GRAB, ...KEY_TAUNT];
+
+type SearchedUser = { id: string; username: string; displayName: string | null; avatarUrl: string | null };
+
+function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, shake: number) {
+  const stage = getStage(stageId);
+  ctx.save();
+  if (shake > 0.01) {
+    ctx.translate((Math.random() - 0.5) * 22 * shake, (Math.random() - 0.5) * 22 * shake);
+  }
+  const grad = ctx.createLinearGradient(0, 0, 0, STAGE_H);
+  if (stage.theme === "dusk") {
+    grad.addColorStop(0, "#1b1740");
+    grad.addColorStop(0.45, "#3b2a63");
+    grad.addColorStop(0.75, "#7a4a74");
+    grad.addColorStop(1, "#241b3c");
+  } else if (stage.theme === "sky") {
+    grad.addColorStop(0, "#0d2a4a");
+    grad.addColorStop(0.5, "#1c5b86");
+    grad.addColorStop(1, "#0b1b2e");
+  } else {
+    grad.addColorStop(0, "#2a0e12");
+    grad.addColorStop(0.5, "#7a2413");
+    grad.addColorStop(1, "#180708");
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+  for (let i = 0; i < 5; i++) {
+    const x = ((i * 293 + t * (12 + i * 5)) % (STAGE_W + 400)) - 200;
+    const y = 90 + i * 62;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, 210);
+    g.addColorStop(0, "rgba(255,255,255,0.09)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, 210, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const p of stage.platforms) {
+    const r = 14;
+    ctx.beginPath();
+    ctx.moveTo(p.x + r, p.y);
+    ctx.lineTo(p.x + p.w - r, p.y);
+    ctx.quadraticCurveTo(p.x + p.w, p.y, p.x + p.w, p.y + r);
+    ctx.lineTo(p.x + p.w, p.y + p.h - r);
+    ctx.quadraticCurveTo(p.x + p.w, p.y + p.h, p.x + p.w - r, p.y + p.h);
+    ctx.lineTo(p.x + r, p.y + p.h);
+    ctx.quadraticCurveTo(p.x, p.y + p.h, p.x, p.y + p.h - r);
+    ctx.lineTo(p.x, p.y + r);
+    ctx.quadraticCurveTo(p.x, p.y, p.x + r, p.y);
+    ctx.closePath();
+    if (p.oneWay) {
+      ctx.fillStyle = "rgba(140,190,255,0.22)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(190,225,255,0.75)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = stage.theme === "ember" ? "rgba(60,22,18,0.95)" : "rgba(22,18,44,0.95)";
+      ctx.fill();
+      ctx.strokeStyle = stage.theme === "ember" ? "rgba(255,150,80,0.65)" : "rgba(150,170,255,0.5)";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawFighter(
+  ctx: CanvasRenderingContext2D,
+  f: MatchState["fighters"][number],
+  color: string,
+  t: number,
+) {
+  if (f.stocks <= 0) return;
+  if (f.respawn > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(f.x + f.w / 2, f.y + f.h / 2, 30, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+  ctx.save();
+  if (f.invuln > 0) ctx.globalAlpha = 0.45 + Math.sin(t * 30) * 0.25;
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  const bob = f.grounded ? Math.sin(t * 9) * 1.5 : 0;
+  if (f.grounded) {
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.beginPath();
+    ctx.ellipse(cx, f.y + f.h + 4, f.w * 0.55, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const bodyGrad = ctx.createLinearGradient(cx - f.w / 2, f.y, cx + f.w / 2, f.y + f.h);
+  bodyGrad.addColorStop(0, color);
+  bodyGrad.addColorStop(1, "#ffffff");
+  ctx.fillStyle = f.flashing > 0 ? "#ffffff" : bodyGrad;
+  ctx.beginPath();
+  const r = 16;
+  const x = f.x;
+  const y = f.y + bob;
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + f.w - r, y);
+  ctx.quadraticCurveTo(x + f.w, y, x + f.w, y + r);
+  ctx.lineTo(x + f.w, y + f.h - r);
+  ctx.quadraticCurveTo(x + f.w, y + f.h, x + f.w - r, y + f.h);
+  ctx.lineTo(x + r, y + f.h);
+  ctx.quadraticCurveTo(x, y + f.h, x, y + f.h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#141226";
+  const eyeY = y + f.h * 0.34;
+  for (let i = 0; i < 2; i++) {
+    ctx.beginPath();
+    ctx.arc(cx + f.facing * (6 + i * 11) - (f.facing > 0 ? 0 : 11), eyeY, 3.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (f.attack) {
+    const def = ATTACKS[f.attack.kind];
+    const hb = hitboxCenter(f, def);
+    const inActive = f.attack.t >= def.startup && f.attack.t <= def.startup + def.active;
+    const prog = Math.min(1, f.attack.t / (def.startup + def.active + def.recovery));
+    ctx.save();
+    ctx.globalAlpha = inActive ? 0.9 : 0.35;
+    ctx.strokeStyle = f.attack.kind === "special" ? "#ffd60a" : inActive ? "#ffffff" : "rgba(255,255,255,0.5)";
+    ctx.lineWidth = inActive ? 7 : 4;
+    ctx.beginPath();
+    ctx.arc(cx, hb.y, 22 + prog * 26, (-0.9 + f.facing) * 0.5, (0.9 + f.facing) * 0.5);
+    ctx.stroke();
+    if (inActive) {
+      const g = ctx.createRadialGradient(hb.x, hb.y, 0, hb.x, hb.y, def.radius);
+      g.addColorStop(0, "rgba(255,255,255,0.55)");
+      g.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(hb.x, hb.y, def.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  if (f.shield < 100 && f.grounded) {
+    ctx.save();
+    ctx.globalAlpha = 0.16 + (100 - f.shield) / 320;
+    ctx.fillStyle = "#67e8f9";
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, f.w * 0.85, f.h * 0.62, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function formatTime(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+export default function FighterOnline() {
+  const [phase, setPhase] = useState<Phase>("lobby");
+  const [connected, setConnected] = useState(() => isSocketConnected());
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [matchCode, setMatchCode] = useState("");
+  const [matchUrl, setMatchUrl] = useState("");
+  const [stageId, setStageId] = useState<string>(STAGES[0].id);
+  const [charId, setCharId] = useState<CharacterId>("mario");
+  const [countdownNum, setCountdownNum] = useState<string | null>(null);
+  const [joinCode, setJoinCode] = useState("");
+  const [mySlot, setMySlot] = useState<number | null>(null);
+  const [opponentName, setOpponentName] = useState("");
+  const [endInfo, setEndInfo] = useState<FighterEndInfo | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number }; p2: { name: string; damage: number; stocks: number }; time: number; over: boolean } | null>(null);
+  // DM 招待
+  const [inviteQuery, setInviteQuery] = useState("");
+  const [inviteResults, setInviteResults] = useState<SearchedUser[]>([]);
+  const [inviteSent, setInviteSent] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef<MatchState | null>(null);
+  const keysRef = useRef<Set<string>>(new Set());
+  const edgeRef = useRef<Set<string>>(new Set());
+  const touchRef = useRef<{ left: boolean; right: boolean; jump: boolean; attack: boolean; shield: boolean; up: boolean; special: boolean; grab: boolean; taunt: boolean }>({ left: false, right: false, jump: false, attack: false, shield: false, up: false, special: false, grab: false, taunt: false });
+  const autoJoinedRef = useRef(false);
+  const phaseRef = useRef<Phase>("lobby");
+  phaseRef.current = phase;
+
+  const resetToLobby = () => {
+    leaveMatch();
+    setPhase("lobby");
+    setMatchCode("");
+    setMatchUrl("");
+    setMySlot(null);
+    setOpponentName("");
+    setEndInfo(null);
+    setError(null);
+    setHud(null);
+    setCountdownNum(null);
+    stateRef.current = null;
+    setInviteQuery("");
+    setInviteResults([]);
+    setInviteSent(null);
+  };
+
+  // ソケット接続状態 + サーバーからのイベント登録。
+  useEffect(() => {
+    const socket = getSocket();
+    const onConnect = () => setConnected(true);
+    const onDisconnect = () => setConnected(false);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    setConnected(socket.connected);
+    onState((state) => {
+      stateRef.current = state;
+      // カウントダウン表示 (FighterGame と同じしきい値: 3.2秒 → 3・2・1)。
+      // 表示する数字が変わるときだけ更新する。
+      const n = state.countdown > 0
+        ? state.countdown > 2.2 ? "3" : state.countdown > 1.2 ? "2" : "1"
+        : null;
+      setCountdownNum((prev) => (prev === n ? prev : n));
+      setHud((prev) => {
+        const next = {
+          p1: { name: state.fighters[0].name, damage: Math.round(state.fighters[0].damage), stocks: state.fighters[0].stocks },
+          p2: { name: state.fighters[1].name, damage: Math.round(state.fighters[1].damage), stocks: state.fighters[1].stocks },
+          time: state.time, over: state.over,
+        };
+        if (prev && prev.p1.damage === next.p1.damage && prev.p2.damage === next.p2.damage
+          && prev.p1.stocks === next.p1.stocks && prev.p2.stocks === next.p2.stocks && prev.over === next.over) return prev;
+        return next;
+      });
+    });
+    onStart((info: FighterStartInfo) => {
+      setMySlot(info.you);
+      setOpponentName(info.opponentName);
+      setPhase("fight");
+      setError(null);
+    });
+    onEnd((info: FighterEndInfo) => {
+      setEndInfo(info);
+      setPhase("result");
+    });
+    onError((msg) => setError(msg));
+    return () => {
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+    };
+  }, []);
+
+  // ?fighter=<code> での自動参加。タブ切り替えで再マウントされた場合は
+  // 進行中の対戦に復帰する (fighterNet のモジュール状態が残っている)。
+  useEffect(() => {
+    if (autoJoinedRef.current) return;
+    autoJoinedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get("fighter") || "").trim().toUpperCase();
+    const existing = getMatchId();
+    if (code) {
+      if (existing === code) return;
+      setBusy(true);
+      joinMatch(code, charId).then((res) => {
+        setBusy(false);
+        if (res.ok && res.matchId) {
+          setMatchCode(res.matchId);
+          setMatchUrl(`${window.location.origin}/games?fighter=${res.matchId}`);
+          setMySlot(typeof res.you === "number" ? res.you : getMySlot());
+          setPhase(res.started ? "fight" : "waiting");
+        }
+      });
+      return;
+    }
+    if (existing) {
+      // 復帰: サーバーが同一ユーザーとして再参加させる。
+      // (復帰時はサーバー側が元のキャラクターを保持する。charId は無視される)
+      setBusy(true);
+      joinMatch(existing, charId).then((res) => {
+        setBusy(false);
+        if (res.ok && res.matchId) {
+          setMatchCode(res.matchId);
+          setMatchUrl(`${window.location.origin}/games?fighter=${res.matchId}`);
+          setMySlot(typeof res.you === "number" ? res.you : getMySlot());
+          setPhase(res.started ? "fight" : "waiting");
+        } else {
+          leaveMatch();
+        }
+      });
+    }
+  }, []);
+
+  // Canvas 描画ループ (最新スナップショットをそのまま描く)。
+  useEffect(() => {
+    if (phase !== "fight" && phase !== "result") return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = STAGE_W * dpr;
+    canvas.height = STAGE_H * dpr;
+    ctx.scale(dpr, dpr);
+    let raf = 0;
+    const render = () => {
+      raf = requestAnimationFrame(render);
+      const m = stateRef.current;
+      ctx.clearRect(0, 0, STAGE_W, STAGE_H);
+      if (!m) {
+        ctx.fillStyle = "#141226";
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "28px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("対戦情報を待っています…", STAGE_W / 2, STAGE_H / 2);
+        return;
+      }
+      drawStage(ctx, m.stageId, m.time, m.shake);
+      m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time));
+      // 名前と「あなた」表示
+      ctx.font = "bold 20px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      m.fighters.forEach((f, i) => {
+        if (f.stocks <= 0) return;
+        const label = f.name + (mySlot === i + 1 ? " (あなた)" : "");
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "rgba(0,0,0,0.7)";
+        ctx.strokeText(label, f.x + f.w / 2, f.y - 10);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(label, f.x + f.w / 2, f.y - 10);
+      });
+    };
+    raf = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(raf);
+  }, [phase, mySlot]);
+
+  // キーボード入力: 対戦中だけ有効。
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (phaseRef.current !== "fight") return;
+      if (!GAME_KEYS.includes(e.code)) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      e.preventDefault();
+      if (!e.repeat) {
+        if (KEY_JUMP.includes(e.code) || KEY_ATTACK.includes(e.code)
+          || KEY_SPECIAL.includes(e.code) || KEY_GRAB.includes(e.code) || KEY_TAUNT.includes(e.code)) edgeRef.current.add(e.code);
+        keysRef.current.add(e.code);
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      keysRef.current.delete(e.code);
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
+
+  // 入力送信ループ (60Hz)。押した瞬間だけの入力は edge で 1 回だけ送る。
+  useEffect(() => {
+    if (phase !== "fight") return;
+    const timer = setInterval(() => {
+      const keys = keysRef.current;
+      const edges = edgeRef.current;
+      const touch = touchRef.current;
+      const has = (list: string[]) => list.some((c) => keys.has(c) || edges.has(c));
+      const input: FighterInput = {
+        left: has(KEY_LEFT) || touch.left,
+        right: has(KEY_RIGHT) || touch.right,
+        jump: has(KEY_JUMP) || touch.jump,
+        attack: has(KEY_ATTACK) || touch.attack,
+        down: has(KEY_SHIELD) || touch.shield,
+        shield: has(KEY_SHIELD) || touch.shield,
+        up: has(KEY_UP) || touch.up,
+        special: has(KEY_SPECIAL) || touch.special,
+        grab: has(KEY_GRAB) || touch.grab,
+        taunt: has(KEY_TAUNT) || touch.taunt,
+      };
+      edges.clear();
+      touch.jump = false;
+      touch.attack = false;
+      touch.special = false;
+      touch.grab = false;
+      touch.taunt = false;
+      sendInput(input);
+    }, 1000 / 60);
+    return () => clearInterval(timer);
+  }, [phase]);
+
+  const handleCreate = async () => {
+    if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
+    setError(null);
+    setBusy(true);
+    const res = await createMatch(stageId, charId);
+    setBusy(false);
+    if (res.ok && res.matchId) {
+      setMatchCode(res.matchId);
+      setMatchUrl(`${window.location.origin}${res.url || `/games?fighter=${res.matchId}`}`);
+      setMySlot(1);
+      setPhase("waiting");
+    }
+  };
+
+  const handleJoin = async () => {
+    const code = joinCode.trim().toUpperCase();
+    if (!code) { setError("コードを入力してください。"); return; }
+    if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
+    setError(null);
+    setBusy(true);
+    const res = await joinMatch(code, charId);
+    setBusy(false);
+    if (res.ok && res.matchId) {
+      setMatchCode(res.matchId);
+      setMatchUrl(`${window.location.origin}/games?fighter=${res.matchId}`);
+      setMySlot(typeof res.you === "number" ? res.you : getMySlot());
+      setPhase(res.started ? "fight" : "waiting");
+    }
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(matchUrl);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = matchUrl;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  // DM 招待: ユーザー名で検索 → 選んで送信。
+  useEffect(() => {
+    if (!inviteQuery.trim() || phase !== "waiting") { setInviteResults([]); return; }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/users/search?q=${encodeURIComponent(inviteQuery.trim())}`);
+        if (!res.ok) return;
+        const users = (await res.json()) as SearchedUser[];
+        setInviteResults(Array.isArray(users) ? users.slice(0, 8) : []);
+      } catch { /* 検索失敗は無視 */ }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [inviteQuery, phase]);
+
+  const handleInviteDm = async (user: SearchedUser) => {
+    setInviteBusy(true);
+    setInviteSent(null);
+    try {
+      const res = await fetch(`/api/dm/${user.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: `スマッシュ対戦に招待します！\n${matchUrl}` }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(data?.error || "DM の送信に失敗しました。");
+      } else {
+        setInviteSent(`${user.displayName || user.username} さんに招待を送りました`);
+        setInviteResults([]);
+        setInviteQuery("");
+      }
+    } catch {
+      setError("DM の送信に失敗しました。");
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const touchHold = (key: "left" | "right" | "shield" | "up", on: boolean) => {
+    touchRef.current[key] = on;
+  };
+  const touchTap = (key: "jump" | "attack" | "special" | "grab" | "taunt") => {
+    touchRef.current[key] = true;
+  };
+
+  const iWon = endInfo && mySlot ? endInfo.winner === mySlot : false;
+  const endReasonText =
+    endInfo?.reason === "opponent-left" ? "相手が退出しました。"
+    : endInfo?.reason === "disconnect" ? "相手の接続が切れました（10秒間復帰がありませんでした）。"
+    : "";
+
+  return (
+    <div className="game-shell">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h3 className="text-lg font-bold text-white">オンライン対戦</h3>
+        {!connected && (
+          <span className="rounded-full bg-red-500/20 px-3 py-1 text-xs font-bold text-red-300">再接続中…</span>
+        )}
+      </div>
+
+      {!connected && (
+        <div className="mb-3 rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+          接続が必要です。ログアウト→ログインし直すと直ることがあります。
+        </div>
+      )}
+      {error && (
+        <div className="mb-3 rounded-xl border border-yellow-400/40 bg-yellow-500/10 px-4 py-3 text-sm text-yellow-200">
+          {error}
+        </div>
+      )}
+
+      {phase === "lobby" && (
+        <div className="space-y-4">
+          <p className="text-sm text-white/80">
+            対戦コードを作って相手に送るか、もらったコードで参加します。対戦はサーバーで進行するので、どちらかが遅れても判定はズレません。
+          </p>
+          <div>
+            <div className="mb-2 text-sm font-bold text-white">ステージ</div>
+            <div className="flex flex-wrap gap-2">
+              {STAGES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setStageId(s.id)}
+                  className={`rounded-full px-4 py-2 text-sm font-bold ${stageId === s.id ? "bg-white text-slate-900" : "bg-white/10 text-white hover:bg-white/20"}`}
+                >
+                  {s.name}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="mb-2 text-sm font-bold text-white">キャラクター</div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {CHARACTER_LIST.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setCharId(c.id)}
+                  className={`rounded-xl border px-3 py-2 text-left ${charId === c.id ? "border-white bg-white/20" : "border-white/15 bg-white/5 hover:bg-white/10"}`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="h-4 w-4 shrink-0 rounded-full border border-white/40" style={{ backgroundColor: c.colors.main }} />
+                    <span className="text-sm font-bold text-white">{c.name}</span>
+                  </div>
+                  <div className="mt-1 text-[11px] leading-snug text-white/60">{c.desc}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleCreate}
+            disabled={busy || !connected}
+            className="game-btn-primary w-full disabled:opacity-50"
+          >
+            {busy ? "作成中…" : "対戦を作る"}
+          </button>
+          <div className="flex gap-2">
+            <input
+              value={joinCode}
+              onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
+              placeholder="コードを入力 (例: K7Q2XA)"
+              className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-white placeholder:text-white/40"
+            />
+            <button
+              type="button"
+              onClick={handleJoin}
+              disabled={busy || !connected || !joinCode}
+              className="rounded-xl bg-white px-5 py-2 font-bold text-slate-900 disabled:opacity-50"
+            >
+              参加する
+            </button>
+          </div>
+          <p className="text-xs text-white/60">
+            操作: A/D or ←/→ 移動・W or ↑ ジャンプ・S or ↓ シールド/急降下・F or / or L 攻撃・E 上・G 必殺・R つかみ・T アピール
+          </p>
+        </div>
+      )}
+
+      {phase === "waiting" && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
+            <div className="text-sm text-white/70">対戦コード</div>
+            <div className="my-1 text-4xl font-black tracking-[0.3em] text-white">{matchCode}</div>
+            <div className="break-all text-xs text-white/60">{matchUrl}</div>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="mt-3 rounded-full bg-white px-5 py-2 text-sm font-bold text-slate-900"
+            >
+              {copied ? "コピーしました ✓" : "招待リンクをコピー"}
+            </button>
+          </div>
+          <div>
+            <div className="mb-2 text-sm font-bold text-white">DMで招待する</div>
+            <input
+              value={inviteQuery}
+              onChange={(e) => { setInviteQuery(e.target.value); setInviteSent(null); }}
+              placeholder="ユーザー名で検索"
+              className="w-full rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-white placeholder:text-white/40"
+            />
+            {inviteResults.length > 0 && (
+              <div className="mt-2 overflow-hidden rounded-xl border border-white/15 bg-slate-900">
+                {inviteResults.map((u) => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    disabled={inviteBusy}
+                    onClick={() => handleInviteDm(u)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-white hover:bg-white/10 disabled:opacity-50"
+                  >
+                    <span className="font-bold">{u.displayName || u.username}</span>
+                    <span className="text-white/50">@{u.username}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {inviteSent && <p className="mt-2 text-sm text-emerald-300">{inviteSent}</p>}
+          </div>
+          <p className="animate-pulse text-center text-sm text-white/80">相手を待っています…</p>
+          <button
+            type="button"
+            onClick={resetToLobby}
+            className="w-full rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+          >
+            キャンセルする
+          </button>
+        </div>
+      )}
+
+      {(phase === "fight" || phase === "result") && (
+        <div className="space-y-3">
+          {/* HUD */}
+          <div className="flex items-stretch gap-2">
+            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2">
+              <div className="truncate text-xs text-white/70">
+                {hud?.p1.name || "プレイヤー1"}{mySlot === 1 ? " (あなた)" : ""}
+              </div>
+              <div className="flex items-end gap-2">
+                <span className="text-2xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
+                  {hud?.p1.damage ?? 0}%
+                </span>
+                <span className="pb-1 text-sm text-white/80">
+                  {"●".repeat(Math.max(0, hud?.p1.stocks ?? 3))}
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-col items-center justify-center rounded-xl bg-white/10 px-4 py-2">
+              <span className="text-lg font-black text-white">{hud ? formatTime(hud.time) : "0:00"}</span>
+              <span className="text-[11px] text-white/60">{getStage(stateRef.current?.stageId || stageId).name}</span>
+            </div>
+            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2 text-right">
+              <div className="truncate text-xs text-white/70">
+                {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
+              </div>
+              <div className="flex items-end justify-end gap-2">
+                <span className="pb-1 text-sm text-white/80">
+                  {"●".repeat(Math.max(0, hud?.p2.stocks ?? 3))}
+                </span>
+                <span className="text-2xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
+                  {hud?.p2.damage ?? 0}%
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="relative overflow-hidden rounded-2xl border border-white/15">
+            <canvas ref={canvasRef} className="block h-auto w-full" style={{ aspectRatio: "16 / 9" }} />
+            {phase === "fight" && countdownNum && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span className="text-8xl font-black text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{countdownNum}</span>
+              </div>
+            )}
+          </div>
+
+          {/* タッチ操作 */}
+          <div className="grid grid-cols-5 gap-2 md:hidden">
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-xl font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchHold("left", true)}
+              onPointerUp={() => touchHold("left", false)}
+              onPointerLeave={() => touchHold("left", false)}
+              onPointerCancel={() => touchHold("left", false)}
+            >
+              ◀
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-xl font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchHold("right", true)}
+              onPointerUp={() => touchHold("right", false)}
+              onPointerLeave={() => touchHold("right", false)}
+              onPointerCancel={() => touchHold("right", false)}
+            >
+              ▶
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-sm font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchTap("jump")}
+            >
+              ジャンプ
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-sm font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchTap("attack")}
+            >
+              こうげき
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-sm font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchHold("shield", true)}
+              onPointerUp={() => touchHold("shield", false)}
+              onPointerLeave={() => touchHold("shield", false)}
+              onPointerCancel={() => touchHold("shield", false)}
+            >
+              シールド
+            </button>
+          </div>
+          <div className="mt-2 grid grid-cols-4 gap-2 md:hidden">
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-xl font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchHold("up", true)}
+              onPointerUp={() => touchHold("up", false)}
+              onPointerLeave={() => touchHold("up", false)}
+              onPointerCancel={() => touchHold("up", false)}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-sm font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchTap("special")}
+            >
+              必殺
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-sm font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchTap("grab")}
+            >
+              つかみ
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-white/15 py-3 text-sm font-bold text-white active:bg-white/30"
+              onPointerDown={() => touchTap("taunt")}
+            >
+              アピール
+            </button>
+          </div>
+
+          {phase === "fight" && (
+            <button
+              type="button"
+              onClick={resetToLobby}
+              className="w-full rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+            >
+              対戦を抜ける（不戦敗になります）
+            </button>
+          )}
+
+          {phase === "result" && endInfo && (
+            <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
+              <div className="text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
+              {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
+              {hud && (
+                <p className="mt-2 text-sm text-white/80">
+                  {hud.p1.name} {hud.p1.damage}% / {hud.p2.name} {hud.p2.damage}%
+                </p>
+              )}
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  onClick={resetToLobby}
+                  className="flex-1 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+                >
+                  ロビーに戻る
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    resetToLobby();
+                    await handleCreate();
+                  }}
+                  className="game-btn-primary flex-1"
+                >
+                  もう一度対戦する
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

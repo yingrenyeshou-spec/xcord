@@ -803,6 +803,1512 @@ app.prepare().then(() => {
   // REST ルート（Next.js API）からも呼べるよう global に出す（D-7 と同じ形）。
   global._gameRevealNext = advanceGameReveal;
 
+
+  // ---- スマッシュ対戦 オンライン (fighter:*) ----
+  // サーバー権威の 1v1 対戦。エンジンは src/lib/fighterEngine.ts +
+  // src/lib/fighterCharacters.ts の CommonJS 移植。server.js は
+  // plain JS しか require できないため、Gartic と同じくロジックを
+  // ここに持つ (ルール変更時は src/lib/fighterEngine.ts と
+  // src/lib/fighterCharacters.ts と server.js の 3 か所を直すこと)。
+  // クライアントは送られてくるスナップショットをそのまま描画するだけ
+  // (ロールバックネットコード無し。遅延時は表示が少し遅れるが、
+  // 判定は常にサーバー側なのでズレは生じない)。
+  const FIGHTER_STEP = 1 / 120;
+  const FIGHTER_GRAVITY = 2600;
+  const FIGHTER_MAX_FALL = 1250;
+  const FIGHTER_WALK_SPEED = 330;
+  const FIGHTER_RUN_ACCEL = 2600;
+  const FIGHTER_AIR_ACCEL = 1500;
+  const FIGHTER_GROUND_FRICTION = 3000;
+  const FIGHTER_AIR_FRICTION = 380;
+  const FIGHTER_FAST_FALL_VY = 1500;
+  const FIGHTER_MAX_HORIZONTAL = 700;
+  const FIGHTER_RESPAWN_INVULN = 1.6;
+  const FIGHTER_SHIELD_DAMAGE_SCALE = 0.55;
+  const FIGHTER_SHIELD_DRAIN = 1.1;
+  const FIGHTER_SHIELD_REGEN = 0.6;
+  const FIGHTER_W = 46;
+  const FIGHTER_H = 66;
+  const FIGHTER_EMPTY_INPUT = { left: false, right: false, jump: false, attack: false, down: false, shield: false, up: false, special: false, grab: false, taunt: false };
+
+  const FIGHTER_STAGES = [
+    {
+      id: "harbor", name: "夕暮れの波止場", width: 1280, height: 720,
+      platforms: [
+        { x: 150, y: 560, w: 980, h: 160, oneWay: false },
+        { x: 300, y: 420, w: 220, h: 18, oneWay: true },
+        { x: 760, y: 420, w: 220, h: 18, oneWay: true },
+        { x: 545, y: 300, w: 190, h: 18, oneWay: true },
+      ],
+      spawns: [{ x: 380, y: 480 }, { x: 900, y: 480 }],
+      blast: { left: -260, right: 1540, top: -320, bottom: 980 },
+      theme: "dusk",
+    },
+    {
+      id: "skyline", name: "空中庭園", width: 1280, height: 720,
+      platforms: [
+        { x: 240, y: 570, w: 800, h: 150, oneWay: false },
+        { x: 150, y: 400, w: 180, h: 18, oneWay: true },
+        { x: 950, y: 400, w: 180, h: 18, oneWay: true },
+        { x: 545, y: 330, w: 190, h: 18, oneWay: true },
+      ],
+      spawns: [{ x: 430, y: 490 }, { x: 850, y: 490 }],
+      blast: { left: -240, right: 1520, top: -340, bottom: 1000 },
+      theme: "sky",
+    },
+    {
+      id: "forge", name: "溶鉱炉", width: 1280, height: 720,
+      platforms: [
+        { x: 120, y: 550, w: 1040, h: 170, oneWay: false },
+        { x: 250, y: 390, w: 190, h: 18, oneWay: true },
+        { x: 840, y: 390, w: 190, h: 18, oneWay: true },
+        { x: 520, y: 260, w: 240, h: 18, oneWay: true },
+      ],
+      spawns: [{ x: 360, y: 470 }, { x: 920, y: 470 }],
+      blast: { left: -250, right: 1530, top: -300, bottom: 1010 },
+      theme: "ember",
+    },
+  ];
+
+  function fighterGetStage(id) {
+    return FIGHTER_STAGES.find((s) => s.id === id) || FIGHTER_STAGES[0];
+  }
+
+  // ---- キャラクターデータ (src/lib/fighterCharacters.ts の移植) ----
+  // 任天堂キャラクターの名前・技名を使用する (ユーザー承認済み 2026-11-13)。
+  // 描画アートはすべてオリジナルの Canvas ベクターアート (公式スプライトは使わない)。
+  const FIGHTER_CHARACTERS = {
+    mario: {
+      id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
+      weight: 98, walkSpeed: 1.0, jumpVel: -880, doubleJumpVel: -790, gravity: 1.0, jumps: 1,
+      w: 46, h: 66,
+      colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
+      moves: {
+        jab: { damage: 5 },
+        fsmash: { damage: 16, baseKb: 330, growthKb: 4.2, reach: 48, radius: 36, startup: 0.14, active: 0.08, recovery: 0.3 },
+        usmash: { damage: 14, baseKb: 320, lift: 260 },
+        dsmash: { damage: 13, baseKb: 300 },
+        fair: { damage: 13, reach: 40 },
+        bair: { damage: 12 },
+      },
+      specials: {
+        neutral: { name: "ファイアボール", desc: "炎の玉を飛ばす", behavior: "fireball", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: 0.12, active: 0.06, recovery: 0.25, reach: 34, radius: 26, projectile: "fireball", projSpeed: 540, projGravity: 120 },
+        side: { name: "スーパーケープ", desc: "飛び道具を跳ね返す", behavior: "cape", damage: 8, baseKb: 260, growthKb: 2.6, lift: 120, startup: 0.08, active: 0.16, recovery: 0.24, reach: 46, radius: 40 },
+        up: { name: "スーパージャンプパンチ", desc: "上昇しながらコイン連打", behavior: "punchRise", damage: 12, baseKb: 300, growthKb: 3.4, lift: 320, startup: 0.06, active: 0.3, recovery: 0.4, reach: 30, radius: 44 },
+        down: { name: "マリオトルネード", desc: "回転して周囲を巻き込む", behavior: "tornado", damage: 11, baseKb: 280, growthKb: 3.0, lift: 140, startup: 0.08, active: 0.3, recovery: 0.3, reach: 34, radius: 58 },
+      },
+    },
+    link: {
+      id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
+      weight: 104, walkSpeed: 0.91, jumpVel: -860, doubleJumpVel: -770, gravity: 1.05, jumps: 1,
+      w: 48, h: 70,
+      colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
+      moves: {
+        jab: { damage: 6, reach: 40 },
+        fsmash: { damage: 19, baseKb: 340, growthKb: 4.0, reach: 62, radius: 34, startup: 0.18, active: 0.08, recovery: 0.34 },
+        usmash: { damage: 17, baseKb: 330, lift: 260 },
+        dsmash: { damage: 15, baseKb: 310 },
+        fair: { damage: 14, reach: 56 },
+        nair: { damage: 11 },
+      },
+      specials: {
+        neutral: { name: "弓矢", desc: "速い矢を放つ", behavior: "arrow", damage: 8, baseKb: 220, growthKb: 2.4, lift: 80, startup: 0.14, active: 0.05, recovery: 0.28, reach: 34, radius: 24, projectile: "arrow", projSpeed: 950, projGravity: 60 },
+        side: { name: "ブーメラン", desc: "投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 240, growthKb: 2.6, lift: 100, startup: 0.12, active: 0.06, recovery: 0.3, reach: 34, radius: 30, projectile: "boomerang", projSpeed: 640, projGravity: 0 },
+        up: { name: "回転斬り", desc: "上昇しながら斬りつける", behavior: "spinRise", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: 0.08, active: 0.32, recovery: 0.42, reach: 32, radius: 48 },
+        down: { name: "爆弾", desc: "爆弾を投げる。触れると爆発", behavior: "bomb", damage: 12, baseKb: 300, growthKb: 3.2, lift: 200, startup: 0.14, active: 0.06, recovery: 0.3, reach: 34, radius: 30, projectile: "bomb", projSpeed: 420, projGravity: 900 },
+      },
+    },
+    pikachu: {
+      id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
+      weight: 79, walkSpeed: 1.09, jumpVel: -920, doubleJumpVel: -830, gravity: 0.95, jumps: 1,
+      w: 40, h: 52,
+      colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
+      moves: {
+        jab: { damage: 4, startup: 0.035, active: 0.06, recovery: 0.12 },
+        fsmash: { damage: 13, baseKb: 320, growthKb: 4.0, startup: 0.11, active: 0.08, recovery: 0.22 },
+        usmash: { damage: 12, baseKb: 310, lift: 280 },
+        dsmash: { damage: 11 },
+        fair: { damage: 10 },
+        nair: { damage: 9 },
+      },
+      specials: {
+        neutral: { name: "でんきショック", desc: "地面を走る電気の玉", behavior: "thunderJolt", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: 0.1, active: 0.06, recovery: 0.24, reach: 34, radius: 26, projectile: "thunderJolt", projSpeed: 500, projGravity: 500 },
+        side: { name: "ボルテッカー", desc: "体当たりで突進する", behavior: "dashHit", damage: 14, baseKb: 330, growthKb: 3.6, lift: 140, startup: 0.1, active: 0.22, recovery: 0.34, reach: 40, radius: 40 },
+        up: { name: "そらをとぶ", desc: "2回すばやく移動する", behavior: "teleport", damage: 7, baseKb: 240, growthKb: 2.4, lift: 120, startup: 0.06, active: 0.18, recovery: 0.3, reach: 30, radius: 46 },
+        down: { name: "かみなり", desc: "空から雷を落とす", behavior: "thunder", damage: 12, baseKb: 300, growthKb: 3.4, lift: 260, startup: 0.16, active: 0.1, recovery: 0.34, reach: 30, radius: 50 },
+      },
+    },
+    kirby: {
+      id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
+      weight: 74, walkSpeed: 0.91, jumpVel: -820, doubleJumpVel: -700, gravity: 0.8, jumps: 5,
+      w: 44, h: 48,
+      colors: { main: "#ff8fb3", dark: "#d6336c", light: "#ffc2d4", accent: "#4dabf7", skin: "#ff8fb3" },
+      moves: {
+        jab: { damage: 5 },
+        fsmash: { damage: 18, baseKb: 360, growthKb: 4.2, reach: 52, radius: 38, startup: 0.16, active: 0.08, recovery: 0.32 },
+        usmash: { damage: 15, baseKb: 330, lift: 280 },
+        dsmash: { damage: 14, baseKb: 310 },
+        fair: { damage: 11 },
+        nair: { damage: 10 },
+      },
+      specials: {
+        neutral: { name: "すいこみ", desc: "相手を吸い込んで星にして吐く", behavior: "inhale", damage: 0, baseKb: 0, growthKb: 0, lift: 0, startup: 0.1, active: 0.5, recovery: 0.3, reach: 56, radius: 40 },
+        side: { name: "ハンマー", desc: "大きなハンマーを振り下ろす", behavior: "hammer", damage: 17, baseKb: 350, growthKb: 4.0, lift: 180, startup: 0.16, active: 0.08, recovery: 0.36, reach: 50, radius: 42 },
+        up: { name: "ファイナルカッター", desc: "上昇斬りと衝撃波", behavior: "finalCutter", damage: 13, baseKb: 300, growthKb: 3.4, lift: 300, startup: 0.08, active: 0.3, recovery: 0.4, reach: 30, radius: 46 },
+        down: { name: "ストーン", desc: "岩になって落下。着地で衝撃波", behavior: "stone", damage: 15, baseKb: 330, growthKb: 3.6, lift: 160, startup: 0.1, active: 0.5, recovery: 0.36, reach: 30, radius: 56 },
+      },
+    },
+    donkeyKong: {
+      id: "donkeyKong", name: "ドンキーコング", nameEn: "Donkey Kong", desc: "最重量級のパワーファイター。ためパンチは溜めるほど強烈。",
+      weight: 127, walkSpeed: 0.91, jumpVel: -840, doubleJumpVel: -750, gravity: 1.1, jumps: 1,
+      w: 56, h: 78,
+      colors: { main: "#8d5524", dark: "#5c3a1a", light: "#c08a4e", accent: "#e52521", skin: "#e8c39e" },
+      moves: {
+        jab: { damage: 8 },
+        dash: { damage: 13 },
+        fsmash: { damage: 24, baseKb: 380, growthKb: 4.6, reach: 56, radius: 40, startup: 0.2, active: 0.08, recovery: 0.36 },
+        usmash: { damage: 20, baseKb: 360, lift: 280 },
+        dsmash: { damage: 18, baseKb: 340 },
+        fair: { damage: 15, reach: 48 },
+      },
+      specials: {
+        neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 26, baseKb: 420, growthKb: 4.4, lift: 200, startup: 0.12, active: 0.08, recovery: 0.34, reach: 52, radius: 44 },
+        side: { name: "ヘッドバット", desc: "当てると相手を地面に埋める", behavior: "headbutt", damage: 10, baseKb: 200, growthKb: 2.2, lift: 100, startup: 0.1, active: 0.14, recovery: 0.3, reach: 48, radius: 40 },
+        up: { name: "スピニングコング", desc: "回転しながら上昇する", behavior: "spinningKong", damage: 13, baseKb: 300, growthKb: 3.4, lift: 300, startup: 0.08, active: 0.34, recovery: 0.42, reach: 34, radius: 50 },
+        down: { name: "ハンドスラップ", desc: "両手で地面を叩く衝撃波", behavior: "handSlap", damage: 9, baseKb: 260, growthKb: 2.8, lift: 160, startup: 0.12, active: 0.1, recovery: 0.3, reach: 60, radius: 60 },
+      },
+    },
+    fox: {
+      id: "fox", name: "フォックス", nameEn: "Fox", desc: "最速クラスのスピードファイター。ブラスターで削り、ファイアフォックスで復帰。",
+      weight: 77, walkSpeed: 1.18, jumpVel: -940, doubleJumpVel: -850, gravity: 1.25, jumps: 1,
+      w: 44, h: 62,
+      colors: { main: "#f08c21", dark: "#9c5510", light: "#ffc078", accent: "#ffffff", skin: "#f8f9fa" },
+      moves: {
+        jab: { damage: 4, startup: 0.03, active: 0.06, recovery: 0.12 },
+        fsmash: { damage: 14, baseKb: 330, growthKb: 4.2, startup: 0.12, active: 0.08, recovery: 0.26 },
+        usmash: { damage: 15, baseKb: 330, lift: 300 },
+        dsmash: { damage: 12 },
+        uair: { damage: 12 },
+        fair: { damage: 11 },
+        nair: { damage: 9 },
+      },
+      specials: {
+        neutral: { name: "ブラスター", desc: "速いレーザーを連射", behavior: "blaster", damage: 3, baseKb: 120, growthKb: 1.2, lift: 40, startup: 0.08, active: 0.05, recovery: 0.2, reach: 34, radius: 22, projectile: "blaster", projSpeed: 1150, projGravity: 0 },
+        side: { name: "フォックスイリュージョン", desc: "幻影のダッシュ攻撃", behavior: "dashHit", damage: 8, baseKb: 260, growthKb: 2.8, lift: 120, startup: 0.08, active: 0.2, recovery: 0.3, reach: 40, radius: 40 },
+        up: { name: "ファイアフォックス", desc: "炎をまとって狙った方向へ", behavior: "firefox", damage: 12, baseKb: 320, growthKb: 3.6, lift: 300, startup: 0.36, active: 0.4, recovery: 0.4, reach: 30, radius: 46 },
+        down: { name: "リフレクター", desc: "飛び道具を跳ね返すバリア", behavior: "reflector", damage: 6, baseKb: 220, growthKb: 2.4, lift: 100, startup: 0.06, active: 0.2, recovery: 0.22, reach: 40, radius: 52 },
+      },
+    },
+  };
+
+  function fighterGetCharacter(id) {
+    return (id && FIGHTER_CHARACTERS[id]) || FIGHTER_CHARACTERS.mario;
+  }
+
+  const FIGHTER_ATTACKS = {
+    jab: { kind: "jab", startup: 0.045, active: 0.075, recovery: 0.16, damage: 7, baseKb: 190, growthKb: 2.4, lift: 130, reach: 34, radius: 30, cooldown: 0.1, moveScale: 0 },
+    dash: { kind: "dash", startup: 0.07, active: 0.1, recovery: 0.22, damage: 11, baseKb: 260, growthKb: 3.1, lift: 160, reach: 46, radius: 34, cooldown: 0.2, moveScale: 0.55 },
+    air: { kind: "air", startup: 0.05, active: 0.11, recovery: 0.19, damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 26, radius: 36, cooldown: 0.12, moveScale: 0.9 },
+    special: { kind: "special", startup: 0.16, active: 0.09, recovery: 0.3, damage: 17, baseKb: 340, growthKb: 3.8, lift: 210, reach: 52, radius: 52, cooldown: 1.1, moveScale: 0.35 },
+    fsmash: { kind: "fsmash", startup: 0.14, active: 0.08, recovery: 0.3, damage: 15, baseKb: 330, growthKb: 4.0, lift: 200, reach: 48, radius: 36, cooldown: 0.32, moveScale: 0 },
+    usmash: { kind: "usmash", startup: 0.13, active: 0.08, recovery: 0.3, damage: 14, baseKb: 320, growthKb: 4.0, lift: 280, reach: 30, radius: 40, cooldown: 0.32, moveScale: 0 },
+    dsmash: { kind: "dsmash", startup: 0.12, active: 0.08, recovery: 0.3, damage: 13, baseKb: 310, growthKb: 3.8, lift: 180, reach: 44, radius: 38, cooldown: 0.32, moveScale: 0 },
+    ftilt: { kind: "ftilt", startup: 0.06, active: 0.07, recovery: 0.16, damage: 8, baseKb: 220, growthKb: 2.6, lift: 120, reach: 42, radius: 32, cooldown: 0.12, moveScale: 0.2 },
+    utilt: { kind: "utilt", startup: 0.06, active: 0.07, recovery: 0.16, damage: 8, baseKb: 220, growthKb: 2.6, lift: 200, reach: 30, radius: 38, cooldown: 0.12, moveScale: 0.2 },
+    dtilt: { kind: "dtilt", startup: 0.05, active: 0.07, recovery: 0.15, damage: 7, baseKb: 200, growthKb: 2.4, lift: 100, reach: 40, radius: 30, cooldown: 0.12, moveScale: 0.2 },
+    nair: { kind: "nair", startup: 0.05, active: 0.1, recovery: 0.18, damage: 9, baseKb: 210, growthKb: 2.8, lift: 90, reach: 26, radius: 38, cooldown: 0.12, moveScale: 0.9 },
+    fair: { kind: "fair", startup: 0.07, active: 0.09, recovery: 0.2, damage: 11, baseKb: 250, growthKb: 3.0, lift: 120, reach: 40, radius: 34, cooldown: 0.14, moveScale: 0.9 },
+    bair: { kind: "bair", startup: 0.07, active: 0.09, recovery: 0.2, damage: 11, baseKb: 260, growthKb: 3.0, lift: 110, reach: 40, radius: 34, cooldown: 0.14, moveScale: 0.9 },
+    uair: { kind: "uair", startup: 0.06, active: 0.09, recovery: 0.19, damage: 10, baseKb: 230, growthKb: 2.8, lift: 200, reach: 28, radius: 38, cooldown: 0.12, moveScale: 0.9 },
+    dair: { kind: "dair", startup: 0.08, active: 0.1, recovery: 0.22, damage: 11, baseKb: 240, growthKb: 3.0, lift: 60, reach: 28, radius: 38, cooldown: 0.14, moveScale: 0.9 },
+    neutralB: { kind: "neutralB", startup: 0.12, active: 0.08, recovery: 0.26, damage: 8, baseKb: 220, growthKb: 2.4, lift: 100, reach: 36, radius: 36, cooldown: 0.3, moveScale: 0.35 },
+    sideB: { kind: "sideB", startup: 0.1, active: 0.1, recovery: 0.28, damage: 9, baseKb: 240, growthKb: 2.6, lift: 120, reach: 40, radius: 38, cooldown: 0.3, moveScale: 0.35 },
+    upB: { kind: "upB", startup: 0.08, active: 0.3, recovery: 0.4, damage: 12, baseKb: 300, growthKb: 3.4, lift: 300, reach: 30, radius: 44, cooldown: 0.4, moveScale: 0.2 },
+    downB: { kind: "downB", startup: 0.1, active: 0.12, recovery: 0.3, damage: 10, baseKb: 260, growthKb: 2.8, lift: 140, reach: 34, radius: 44, cooldown: 0.3, moveScale: 0.3 },
+  };
+
+  function fighterCreateFighter(id, name, spawn, facing, stocks, charId) {
+    const char = fighterGetCharacter(charId);
+    return {
+      id, name,
+      charId: char.id,
+      x: spawn.x, y: spawn.y - char.h,
+      vx: 0, vy: 0,
+      w: char.w, h: char.h,
+      facing,
+      damage: 0,
+      stocks,
+      grounded: false,
+      jumpsLeft: char.jumps,
+      attack: null,
+      attackCooldown: 0,
+      hitstun: 0,
+      hitlag: 0,
+      invuln: 0,
+      shield: 100,
+      shieldBreak: 0,
+      shielding: false,
+      dodge: null,
+      airDodgeUsed: false,
+      ledge: null,
+      ledgeCooldown: 0,
+      grabbedBy: null,
+      grabTimer: 0,
+      grabbing: null,
+      grabCooldown: 0,
+      pummelCd: 0,
+      upBUsed: false,
+      punchCharge: 0,
+      punchCharging: false,
+      swallowed: null,
+      swallowing: null,
+      buried: 0,
+      tauntT: 0,
+      respawn: 0,
+      flashing: 0,
+      lastHitBy: null,
+      jumpBuffer: 0,
+      prevAttack: false,
+      prevJump: false,
+      prevShield: false,
+      prevSpecial: false,
+      prevGrab: false,
+      prevTaunt: false,
+      smashCharge: null,
+      koCount: 0,
+      dealt: 0,
+      taken: 0,
+    };
+  }
+
+  function fighterCreateMatchState(opts) {
+    const stage = fighterGetStage(opts.stageId);
+    const stocks = Math.max(1, Math.min(5, opts.stocks || 3));
+    return {
+      stageId: stage.id,
+      fighters: [
+        fighterCreateFighter(1, opts.p1Name || "プレイヤー1", stage.spawns[0], 1, stocks, opts.p1Char || "mario"),
+        fighterCreateFighter(2, opts.p2Name || "プレイヤー2", stage.spawns[1], -1, stocks, opts.p2Char || "link"),
+      ],
+      time: 0, frame: 0, over: false, winner: null,
+      hitEvents: [], koEvents: [], shieldBreaks: [], projectiles: [],
+      shake: 0,
+      countdown: 3.2,
+      goTimer: 0,
+      fightTime: 0,
+      timeLimit: Math.max(0, Math.min(600, opts.timeLimit || 0)),
+      suddenDeath: false,
+      blastScale: 1,
+      slowmoT: 0,
+      koZoom: null,
+      finishing: 0,
+      projId: 1,
+    };
+  }
+
+  function fighterApproach(value, target, delta) {
+    if (value < target) return Math.min(target, value + delta);
+    if (value > target) return Math.max(target, value - delta);
+    return target;
+  }
+
+  function fighterCircleHitsBox(cx, cy, r, f) {
+    const box = { left: f.x, right: f.x + f.w, top: f.y, bottom: f.y + f.h };
+    const nx = Math.max(box.left, Math.min(cx, box.right));
+    const ny = Math.max(box.top, Math.min(cy, box.bottom));
+    const dx = cx - nx;
+    const dy = cy - ny;
+    return dx * dx + dy * dy <= r * r;
+  }
+
+  // 攻撃の判定位置 (上スマッシュ/上攻撃は頭上、下スマッシュ/下攻撃は足元)。
+  function fighterHitboxCenter(f, def) {
+    if (def.kind === "usmash" || def.kind === "utilt" || def.kind === "uair") {
+      return { x: f.x + f.w / 2, y: f.y - 6 };
+    }
+    if (def.kind === "dsmash" || def.kind === "dtilt" || def.kind === "dair") {
+      return { x: f.x + f.w / 2, y: f.y + f.h - 6 };
+    }
+    return { x: f.x + f.w / 2 + f.facing * def.reach, y: f.y + f.h * 0.42 };
+  }
+
+  // キャラのワザ上書きを反映した攻撃定義。
+  function fighterGetMoveDef(charId, kind) {
+    const base = FIGHTER_ATTACKS[kind];
+    const char = FIGHTER_CHARACTERS[charId];
+    const over = char && char.moves ? char.moves[kind] : null;
+    return over ? { ...base, ...over } : base;
+  }
+
+  function fighterSpecialDefOf(f, kind) {
+    const s = fighterGetCharacter(f.charId).specials;
+    return kind === "neutralB" ? s.neutral : kind === "sideB" ? s.side : kind === "upB" ? s.up : s.down;
+  }
+
+  function fighterBehaviorOf(f, kind) {
+    if (kind === "neutralB" || kind === "sideB" || kind === "upB" || kind === "downB") {
+      return fighterSpecialDefOf(f, kind).behavior;
+    }
+    return null;
+  }
+
+  // ファイターの攻撃定義 (必殺ワザはキャラの SpecialDef から組み立てる)。
+  function fighterAttackDefOf(f, kind) {
+    if (kind === "neutralB" || kind === "sideB" || kind === "upB" || kind === "downB") {
+      const spec = fighterSpecialDefOf(f, kind);
+      const d = {
+        kind, startup: spec.startup, active: spec.active, recovery: spec.recovery,
+        damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+        reach: spec.reach, radius: spec.radius, cooldown: 0.35, moveScale: 0.3,
+      };
+      if (spec.behavior === "chargePunch") {
+        const c = (f.attack && f.attack.charge) || 0;
+        d.damage = 10 + 16 * c;
+      }
+      return d;
+    }
+    return fighterGetMoveDef(f.charId, kind);
+  }
+
+  function fighterTriggerShieldBreak(state, victim) {
+    victim.shield = 0;
+    victim.shieldBreak = 2.4;
+    victim.attack = null;
+    victim.smashCharge = null;
+    victim.punchCharging = false;
+    victim.vx = 0;
+    state.shieldBreaks.push({ fighter: victim.id, x: victim.x + victim.w / 2, y: victim.y });
+    state.shake = Math.min(1, state.shake + 0.5);
+  }
+
+  // ダメージ・吹っ飛び・ヒットラグ・シールド判定をまとめて適用する。
+  function fighterApplyHit(state, attacker, victim, o) {
+    if (victim.respawn > 0 || victim.invuln > 0 || victim.stocks <= 0 || victim.ledge) return;
+    const victimShielding = victim.shielding && victim.shield > 0;
+    if (victimShielding) {
+      const dmg = o.damage * FIGHTER_SHIELD_DAMAGE_SCALE;
+      victim.damage = Math.min(999, victim.damage + dmg);
+      attacker.dealt += dmg;
+      victim.taken += dmg;
+      victim.shield = Math.max(0, victim.shield - dmg * 2.4);
+      victim.vx = o.dir * 120;
+      victim.vy = 0;
+      victim.hitstun = 0.06;
+      victim.flashing = 0.08;
+      state.hitEvents.push({
+        attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
+      });
+      if (victim.shield <= 0) fighterTriggerShieldBreak(state, victim);
+      return;
+    }
+    if (o.bury && victim.grounded) {
+      victim.damage = Math.min(999, victim.damage + o.damage);
+      attacker.dealt += o.damage;
+      victim.taken += o.damage;
+      victim.buried = 1.4;
+      victim.vx = 0;
+      victim.vy = 0;
+      victim.hitstun = 0.15;
+      victim.flashing = 0.1;
+      victim.smashCharge = null;
+      victim.punchCharging = false;
+      state.hitEvents.push({
+        attacker: attacker.id, victim: victim.id, damage: Math.round(o.damage), x: o.x, y: o.y, kb: 0, heavy: true,
+      });
+      return;
+    }
+    const char = fighterGetCharacter(victim.charId);
+    const weightScale = Math.sqrt(100 / Math.max(50, char.weight));
+    const dmg = o.damage;
+    victim.damage = Math.min(999, victim.damage + dmg);
+    attacker.dealt += dmg;
+    victim.taken += dmg;
+    const kb = (o.baseKb + victim.damage * o.growthKb) * weightScale;
+    const diX = o.diX != null ? o.diX : 0;
+    victim.vx = o.dir * kb * 0.62 + diX * 150;
+    victim.vy = -Math.max(60, kb * 0.4) - o.lift * 0.35 + (o.diUp ? 120 : 0) - (o.diDown ? 80 : 0);
+    victim.grounded = false;
+    victim.hitstun = Math.min(0.9, 0.1 + kb * 0.0016);
+    if (!o.noInterrupt) {
+      victim.attack = null;
+      victim.smashCharge = null;
+      victim.punchCharging = false;
+    }
+    victim.jumpsLeft = Math.max(victim.jumpsLeft, 1);
+    victim.lastHitBy = attacker.id;
+    victim.flashing = 0.1;
+    const hitlag = Math.min(0.14, 0.02 + dmg * 0.004);
+    victim.hitlag = Math.max(victim.hitlag, hitlag);
+    attacker.hitlag = Math.max(attacker.hitlag, hitlag * 0.6);
+    state.hitEvents.push({
+      attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
+      kb: Math.round(kb), heavy: o.heavy,
+    });
+    state.shake = Math.min(1, state.shake + Math.min(0.9, kb / 700));
+  }
+
+  function fighterSpawnProjectile(state, owner, kind, spec) {
+    const cx = owner.x + owner.w / 2;
+    const cy = owner.y + owner.h * 0.42;
+    state.projectiles.push({
+      id: state.projId++, owner: owner.id, kind,
+      x: cx, y: cy, vx: spec.vx, vy: spec.vy != null ? spec.vy : 0,
+      damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+      radius: spec.radius, life: spec.life != null ? spec.life : 2.2, gravity: spec.gravity != null ? spec.gravity : 0,
+      fuse: spec.fuse, hitsOwner: spec.hitsOwner, reflectable: true,
+    });
+  }
+
+  function fighterExplodeBomb(state, p) {
+    const owner = state.fighters.find((o) => o.id === p.owner);
+    if (!owner) return;
+    for (const f of state.fighters) {
+      if (f.id === p.owner || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge) continue;
+      const dx = f.x + f.w / 2 - p.x;
+      const dy = f.y + f.h / 2 - p.y;
+      if (dx * dx + dy * dy < 110 * 110) {
+        fighterApplyHit(state, owner, f, {
+          damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
+          dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: true,
+        });
+      }
+    }
+    state.shake = Math.min(1, state.shake + 0.4);
+  }
+
+  function fighterUpdateProjectiles(state) {
+    const stage = fighterGetStage(state.stageId);
+    const b = stage.blast;
+    for (const p of state.projectiles) {
+      p.life -= FIGHTER_STEP;
+      if (p.fuse != null) p.fuse -= FIGHTER_STEP;
+      if (p.kind === "boomerang" && !p.returning && p.life < 1.6) p.returning = true;
+      if (p.kind === "boomerang" && p.returning) {
+        const owner = state.fighters.find((f) => f.id === p.owner);
+        if (owner) {
+          const dx = owner.x + owner.w / 2 - p.x;
+          const dy = owner.y + owner.h / 2 - p.y;
+          const d = Math.hypot(dx, dy) || 1;
+          p.vx = (dx / d) * 640;
+          p.vy = (dy / d) * 640;
+          if (d < 44) p.life = 0;
+        }
+      }
+      p.vy += p.gravity * FIGHTER_STEP;
+      p.x += p.vx * FIGHTER_STEP;
+      p.y += p.vy * FIGHTER_STEP;
+      if (p.kind === "bomb" && p.fuse != null && p.fuse <= 0) {
+        fighterExplodeBomb(state, p);
+        p.life = 0;
+        continue;
+      }
+      if (p.life <= 0) continue;
+      // ケープ / リフレクターで跳ね返す
+      for (const f of state.fighters) {
+        if (f.id === p.owner || f.respawn > 0 || !f.attack || !p.reflectable) continue;
+        const beh = f.attack.behavior;
+        if (beh !== "cape" && beh !== "reflector") continue;
+        const def = fighterAttackDefOf(f, f.attack.kind);
+        const inActive = f.attack.t >= def.startup && f.attack.t <= def.startup + def.active;
+        if (!inActive) continue;
+        const cx = f.x + f.w / 2;
+        const cy = f.y + f.h * 0.42;
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        if (dx * dx + dy * dy < 90 * 90) {
+          p.owner = f.id;
+          p.vx = -p.vx * 1.3;
+          if (Math.abs(p.vx) < 200) p.vx = (p.x >= cx ? 1 : -1) * 400;
+          p.vy = -p.vy * 0.5;
+          p.damage *= 1.5;
+          p.life = Math.min(p.life, 2.5);
+          p.returning = false;
+        }
+      }
+      // ファイターに当たる
+      for (const f of state.fighters) {
+        if (f.id === p.owner && !p.hitsOwner) continue;
+        if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge) continue;
+        if (p.kind === "bomb") {
+          fighterExplodeBomb(state, p);
+          p.life = 0;
+          break;
+        }
+        const cx = f.x + f.w / 2;
+        const cy = f.y + f.h / 2;
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const rr = p.radius + Math.max(f.w, f.h) / 2;
+        if (dx * dx + dy * dy < rr * rr) {
+          const owner = state.fighters.find((o) => o.id === p.owner) || f;
+          fighterApplyHit(state, owner, f, {
+            damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
+            dir: p.vx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: p.damage >= 12,
+          });
+          p.life = 0;
+          break;
+        }
+      }
+      if (p.life <= 0) continue;
+      // 壁に当たる (サンダーボルトはすり抜ける)
+      if (p.kind !== "thunderBolt") {
+        for (const pl of stage.platforms) {
+          if (pl.oneWay) continue;
+          if (p.x > pl.x && p.x < pl.x + pl.w && p.y > pl.y && p.y < pl.y + pl.h) {
+            if (p.kind === "bomb") fighterExplodeBomb(state, p);
+            p.life = 0;
+            break;
+          }
+        }
+      }
+      if (p.life <= 0) continue;
+      if (p.x < b.left - 100 || p.x > b.right + 100 || p.y < b.top - 100 || p.y > b.bottom + 100) p.life = 0;
+    }
+    state.projectiles = state.projectiles.filter((p) => p.life > 0);
+  }
+
+  function fighterMainPlatform(stage) {
+    let best = stage.platforms[0];
+    for (const p of stage.platforms) {
+      if (!p.oneWay && p.w > best.w) best = p;
+    }
+    return best;
+  }
+
+  // がけからステージ上へ上がる (無敵付き)。
+  function fighterClimbFromLedge(f, stage) {
+    const main = fighterMainPlatform(stage);
+    const side = f.ledge && f.ledge.side != null ? f.ledge.side : 1;
+    const inward = side === -1 ? 1 : -1;
+    const edgeX = side === -1 ? main.x : main.x + main.w;
+    f.x = edgeX + inward * 12 - f.w / 2;
+    f.y = main.y - f.h;
+    f.grounded = true;
+    f.ledge = null;
+    f.ledgeCooldown = 0.6;
+    f.invuln = Math.max(f.invuln, 0.4);
+    f.vx = 0;
+    f.vy = 0;
+    f.jumpsLeft = fighterGetCharacter(f.charId).jumps;
+    f.upBUsed = false;
+    f.airDodgeUsed = false;
+  }
+
+  function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun) {
+    victim.grabbedBy = null;
+    grabber.grabbing = null;
+    grabber.grabCooldown = 0.3;
+    victim.damage = Math.min(999, victim.damage + dmg);
+    grabber.dealt += dmg;
+    victim.taken += dmg;
+    victim.vx = vx;
+    victim.vy = vy;
+    victim.grounded = false;
+    victim.hitstun = stun;
+    victim.lastHitBy = grabber.id;
+    victim.flashing = 0.1;
+  }
+
+  function fighterSyncEdges(f, input) {
+    f.prevAttack = !!input.attack;
+    f.prevJump = !!input.jump;
+    f.prevShield = !!input.shield;
+    f.prevSpecial = !!input.special;
+    f.prevGrab = !!input.grab;
+    f.prevTaunt = !!input.taunt;
+  }
+
+  // 1 フレームぶん進める (fighterEngine.ts の tickOnce と同じ計算)。
+  function fighterTickOnce(state, inputs) {
+    const stage = fighterGetStage(state.stageId);
+    state.frame += 1;
+    state.time += FIGHTER_STEP;
+    if (state.koZoom) {
+      state.koZoom.t -= FIGHTER_STEP;
+      if (state.koZoom.t <= 0) state.koZoom = null;
+    }
+    if (state.finishing > 0) {
+      state.finishing -= FIGHTER_STEP;
+      if (state.finishing <= 0) {
+        state.over = true;
+        state.finishing = 0;
+      }
+    }
+    // カウントダウン中はファイターを動かさない
+    if (state.countdown > 0) {
+      state.countdown = Math.max(0, state.countdown - FIGHTER_STEP);
+      if (state.countdown === 0) state.goTimer = 0.8;
+      return;
+    }
+    if (state.goTimer > 0) state.goTimer = Math.max(0, state.goTimer - FIGHTER_STEP);
+    state.fightTime += FIGHTER_STEP;
+
+    for (const f of state.fighters) {
+      const input = inputs[f.id - 1] || FIGHTER_EMPTY_INPUT;
+      const char = fighterGetCharacter(f.charId);
+      f.attackCooldown = Math.max(0, f.attackCooldown - FIGHTER_STEP);
+      f.hitstun = Math.max(0, f.hitstun - FIGHTER_STEP);
+      f.invuln = Math.max(0, f.invuln - FIGHTER_STEP);
+      f.flashing = Math.max(0, f.flashing - FIGHTER_STEP);
+      f.jumpBuffer = Math.max(0, f.jumpBuffer - FIGHTER_STEP);
+      f.grabCooldown = Math.max(0, f.grabCooldown - FIGHTER_STEP);
+      f.pummelCd = Math.max(0, f.pummelCd - FIGHTER_STEP);
+      f.ledgeCooldown = Math.max(0, f.ledgeCooldown - FIGHTER_STEP);
+      f.shieldBreak = Math.max(0, f.shieldBreak - FIGHTER_STEP);
+      f.buried = Math.max(0, f.buried - FIGHTER_STEP);
+      f.tauntT = Math.max(0, f.tauntT - FIGHTER_STEP);
+
+      if (f.stocks <= 0) continue;
+
+      if (f.respawn > 0) {
+        f.respawn = Math.max(0, f.respawn - FIGHTER_STEP);
+        fighterSyncEdges(f, input);
+        continue;
+      }
+      if (f.hitlag > 0) {
+        f.hitlag = Math.max(0, f.hitlag - FIGHTER_STEP);
+        fighterSyncEdges(f, input);
+        continue;
+      }
+
+      // ---- つかまれている ----
+      if (f.grabbedBy != null) {
+        const grabber = state.fighters.find((o) => o.id === f.grabbedBy);
+        if (!grabber || grabber.grabbing !== f.id) {
+          f.grabbedBy = null;
+        } else {
+          f.grabTimer -= FIGHTER_STEP;
+          if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial)) {
+            f.grabTimer -= 0.12;
+          }
+          f.x = grabber.x + grabber.w / 2 + grabber.facing * 34 - f.w / 2;
+          f.y = grabber.y + 4;
+          f.vx = 0;
+          f.vy = 0;
+          if (f.grabTimer <= 0) {
+            f.grabbedBy = null;
+            grabber.grabbing = null;
+            f.vx = -grabber.facing * 260;
+            f.vy = -160;
+            f.hitstun = 0.25;
+            f.invuln = 0.3;
+          }
+          fighterSyncEdges(f, input);
+          continue;
+        }
+      }
+
+      // ---- カービィに吸い込まれている ----
+      if (f.swallowed != null) {
+        const sw = f.swallowed;
+        const kirby = state.fighters.find((o) => o.id === sw.by);
+        if (!kirby || kirby.swallowing !== f.id) {
+          f.swallowed = null;
+        } else {
+          sw.t -= FIGHTER_STEP;
+          f.x = kirby.x + kirby.w / 2 - f.w / 2;
+          f.y = kirby.y + kirby.h * 0.2 - f.h / 2;
+          f.vx = 0;
+          f.vy = 0;
+          if (sw.t <= 0) {
+            f.swallowed = null;
+            kirby.swallowing = null;
+            f.vx = kirby.facing * 300;
+            f.vy = -240;
+            f.hitstun = 0.3;
+          }
+          fighterSyncEdges(f, input);
+          continue;
+        }
+      }
+
+      // ---- 埋まっている (連打で抜ける) ----
+      if (f.buried > 0) {
+        if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump)) {
+          f.buried = Math.max(0, f.buried - 0.18);
+        }
+        f.vx = 0;
+        fighterSyncEdges(f, input);
+        continue;
+      }
+
+      const wasGrounded = f.grounded;
+
+      // ---- がけつかまり ----
+      if (f.ledge) {
+        f.ledge.t += FIGHTER_STEP;
+        const inward = f.ledge.side === -1 ? 1 : -1;
+        const wantJump = input.jump && !f.prevJump;
+        const wantAttack = input.attack && !f.prevAttack;
+        const towardStage = (inward === 1 && input.right) || (inward === -1 && input.left);
+        const wantRoll = input.shield && !f.prevShield;
+        if (wantJump) {
+          f.ledge = null;
+          f.ledgeCooldown = 0.6;
+          f.vy = -780;
+          f.vx = inward * 200;
+          f.invuln = Math.max(f.invuln, 0.35);
+          f.jumpsLeft = char.jumps;
+        } else if (wantAttack) {
+          fighterClimbFromLedge(f, stage);
+          f.attack = { kind: "jab", t: 0, hits: false };
+        } else if (towardStage) {
+          fighterClimbFromLedge(f, stage);
+        } else if (wantRoll) {
+          fighterClimbFromLedge(f, stage);
+          f.dodge = { kind: "roll", dir: inward, t: 0 };
+          f.invuln = Math.max(f.invuln, 0.3);
+          f.vx = inward * 640;
+        } else if (f.ledge.t > 3) {
+          fighterClimbFromLedge(f, stage);
+        }
+        fighterSyncEdges(f, input);
+        continue;
+      }
+
+      const dizzy = f.shieldBreak > 0;
+      const grabbing = f.grabbing != null;
+      const canAct = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging;
+      const attacking = !!f.attack;
+      const def = f.attack ? fighterAttackDefOf(f, f.attack.kind) : null;
+      const moveScale = f.punchCharging || f.smashCharge ? 0 : def && f.attack ? def.moveScale : 1;
+
+      // ---- 回避 (シールドを押した瞬間の入力で決まる) ----
+      if (canAct && input.shield && !f.prevShield && !attacking && !f.smashCharge && !f.dodge) {
+        const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+        if (f.grounded) {
+          if (dir !== 0) {
+            f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0 };
+            f.invuln = Math.max(f.invuln, 0.3);
+            f.vx = dir * 640;
+          } else if (input.down) {
+            f.dodge = { kind: "spot", dir: f.facing, t: 0 };
+            f.invuln = Math.max(f.invuln, 0.24);
+          }
+        } else if (!f.airDodgeUsed) {
+          f.dodge = { kind: "air", dir: dir !== 0 ? (dir > 0 ? 1 : -1) : f.facing, t: 0 };
+          f.invuln = Math.max(f.invuln, 0.28);
+          f.airDodgeUsed = true;
+          f.vx += dir * 260;
+        }
+      }
+      const busy = !!f.dodge;
+
+      // ---- シールド ----
+      if (canAct && !busy && input.shield && f.grounded && !attacking && !f.smashCharge) {
+        f.shield = Math.max(0, f.shield - FIGHTER_SHIELD_DRAIN * 60 * FIGHTER_STEP);
+        f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
+      } else {
+        f.shield = Math.min(100, f.shield + FIGHTER_SHIELD_REGEN * 60 * FIGHTER_STEP);
+      }
+      const shielding = canAct && !busy && input.shield && f.shield > 0 && f.grounded && !attacking && !f.smashCharge;
+      f.shielding = shielding;
+      if (shielding && f.shield <= 0 && f.shieldBreak <= 0) fighterTriggerShieldBreak(state, f);
+
+      // ---- 回避の進行 ----
+      if (f.dodge) {
+        f.dodge.t += FIGHTER_STEP;
+        const dur = f.dodge.kind === "roll" ? 0.32 : f.dodge.kind === "spot" ? 0.24 : 0.3;
+        if (f.dodge.kind === "roll") {
+          f.vx = f.dodge.dir * 640 * Math.max(0, 1 - f.dodge.t / dur);
+        } else {
+          f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
+        }
+        if (f.dodge.t >= dur) f.dodge = null;
+      }
+
+      // ---- つかみ中 (パンメル / 投げ) ----
+      if (grabbing) {
+        const victim = state.fighters.find((o) => o.id === f.grabbing);
+        if (!victim || victim.grabbedBy !== f.id) {
+          f.grabbing = null;
+        } else if (input.attack && !f.prevAttack) {
+          const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+          if (input.down) {
+            fighterReleaseThrow(f, victim, 0, -350, 8, 0.5);
+          } else if (input.up) {
+            fighterReleaseThrow(f, victim, f.facing * 80, -820, 8, 0.6);
+          } else if (dir !== 0) {
+            const fwd = dir === f.facing;
+            fighterReleaseThrow(f, victim, (fwd ? f.facing : -f.facing) * (fwd ? 720 : 680), -260, 9, 0.55);
+          } else if (f.pummelCd <= 0) {
+            f.pummelCd = 0.3;
+            victim.damage = Math.min(999, victim.damage + 1.6);
+            f.dealt += 1.6;
+            victim.taken += 1.6;
+            victim.hitlag = Math.max(victim.hitlag, 0.05);
+            f.hitlag = Math.max(f.hitlag, 0.03);
+            state.hitEvents.push({
+              attacker: f.id, victim: victim.id, damage: 2,
+              x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
+            });
+          }
+        }
+      }
+
+      // ---- 吸い込み中 (吐く / 飲み込む) ----
+      if (f.swallowing != null) {
+        const victim = state.fighters.find((o) => o.id === f.swallowing);
+        if (!victim || victim.swallowed == null) {
+          f.swallowing = null;
+        } else if (input.attack && !f.prevAttack) {
+          victim.swallowed = null;
+          f.swallowing = null;
+          victim.vx = f.facing * 760;
+          victim.vy = -320;
+          victim.grounded = false;
+          victim.damage = Math.min(999, victim.damage + 10);
+          f.dealt += 10;
+          victim.taken += 10;
+          victim.hitstun = 0.7;
+          victim.lastHitBy = f.id;
+          victim.flashing = 0.1;
+          fighterSpawnProjectile(state, f, "star", {
+            damage: 8, baseKb: 260, growthKb: 2.6, lift: 120,
+            vx: f.facing * 700, radius: 26, life: 1.2, gravity: 0,
+          });
+        } else if (input.special && !f.prevSpecial) {
+          victim.swallowed = null;
+          f.swallowing = null;
+          victim.damage = Math.min(999, victim.damage + 8);
+          f.dealt += 8;
+          victim.taken += 8;
+          victim.vy = -620;
+          victim.vx = f.facing * 120;
+          victim.grounded = false;
+          victim.hitstun = 0.5;
+          victim.lastHitBy = f.id;
+        }
+      }
+
+      // ---- 移動 ----
+      if (canAct && !busy && !shielding) {
+        const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+        if (dir !== 0 && moveScale > 0) {
+          f.vx = fighterApproach(f.vx, dir * FIGHTER_WALK_SPEED * char.walkSpeed * moveScale, (f.grounded ? FIGHTER_RUN_ACCEL : FIGHTER_AIR_ACCEL) * FIGHTER_STEP);
+          if (!attacking) f.facing = dir > 0 ? 1 : -1;
+        } else if (f.grounded) {
+          f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
+        } else {
+          f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
+        }
+      } else if (f.grounded && !busy) {
+        f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
+      }
+
+      // ---- ジャンプ ----
+      if (input.jump && !f.prevJump) f.jumpBuffer = 0.11;
+      if (canAct && !busy && f.jumpBuffer > 0) {
+        if (f.grounded) {
+          f.vy = char.jumpVel;
+          f.grounded = false;
+          f.jumpsLeft = char.jumps;
+          f.jumpBuffer = 0;
+        } else if (f.jumpsLeft > 0) {
+          f.vy = char.doubleJumpVel;
+          f.jumpsLeft -= 1;
+          f.jumpBuffer = 0;
+          f.flashing = 0.12;
+        }
+      }
+      if (input.down && !f.grounded && f.vy > -200) {
+        f.vy = Math.min(FIGHTER_FAST_FALL_VY, f.vy + FIGHTER_GRAVITY * char.gravity * 1.6 * FIGHTER_STEP);
+      }
+
+      // ---- アピール ----
+      if (canAct && !busy && input.taunt && !f.prevTaunt && f.grounded && !attacking) {
+        f.tauntT = 1.1;
+      }
+
+      // ---- DK ためパンチのチャージ ----
+      if (f.punchCharging) {
+        if (input.special) {
+          f.punchCharge = Math.min(1, f.punchCharge + FIGHTER_STEP / 1.2);
+        } else {
+          f.punchCharging = false;
+          f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "chargePunch", charge: f.punchCharge };
+          f.punchCharge = 0;
+        }
+      }
+
+      // ---- スマッシュのため ----
+      if (f.smashCharge) {
+        const sc = f.smashCharge;
+        sc.t += FIGHTER_STEP;
+        f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
+        const released = !input.attack;
+        const cancel = input.shield && !f.prevShield;
+        if (cancel) {
+          f.smashCharge = null;
+        } else if (released) {
+          if (sc.t < 0.12) {
+            const tiltKind = sc.kind === "fsmash" ? "ftilt" : sc.kind === "usmash" ? "utilt" : "dtilt";
+            f.attack = { kind: tiltKind, t: 0, hits: false };
+          } else {
+            f.attack = { kind: sc.kind, t: 0, hits: false, charge: Math.min(1, sc.t) };
+          }
+          f.smashCharge = null;
+        } else if (sc.t >= 1.0) {
+          f.attack = { kind: sc.kind, t: 0, hits: false, charge: 1 };
+          f.smashCharge = null;
+        }
+      }
+
+      // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
+      const grabEdge = (input.grab && !f.prevGrab) || (input.attack && !f.prevAttack && f.shielding);
+      if (canAct && !busy && grabEdge && f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0) {
+        const victim = state.fighters.find(
+          (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null,
+        );
+        if (victim) {
+          const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
+          const dy = victim.y - f.y;
+          const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
+          if (Math.abs(dx) < 96 && Math.abs(dy) < 60 && inFront) {
+            f.grabbing = victim.id;
+            victim.grabbedBy = f.id;
+            victim.grabTimer = 1.4;
+            victim.attack = null;
+            victim.smashCharge = null;
+            victim.vx = 0;
+            victim.vy = 0;
+          } else {
+            f.grabCooldown = 0.28;
+          }
+        } else {
+          f.grabCooldown = 0.28;
+        }
+      }
+
+      // ---- 通常攻撃の開始 ----
+      if (canAct && !busy && input.attack && !f.prevAttack && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
+        if (!f.grounded) {
+          const dir = input.down
+            ? "dair"
+            : input.up
+              ? "uair"
+              : input.left || input.right
+                ? (input.left && f.facing === 1) || (input.right && f.facing === -1)
+                  ? "bair"
+                  : "fair"
+                : "nair";
+          f.attack = { kind: dir, t: 0, hits: false };
+        } else if (Math.abs(f.vx) > 240) {
+          f.attack = { kind: "dash", t: 0, hits: false };
+          f.vx = f.facing * 420;
+        } else {
+          const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : "neutral";
+          if (dir === "neutral") {
+            f.attack = { kind: "jab", t: 0, hits: false };
+          } else {
+            f.smashCharge = {
+              kind: dir === "side" ? "fsmash" : dir === "up" ? "usmash" : "dsmash",
+              t: 0,
+            };
+          }
+        }
+      }
+
+      // ---- 必殺ワザの開始 ----
+      if (canAct && !busy && input.special && !f.prevSpecial && !attacking && !shielding && !f.smashCharge) {
+        if (!(f.upBUsed && !f.grounded)) {
+          const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : "neutral";
+          const kind = dir === "neutral" ? "neutralB" : dir === "side" ? "sideB" : dir === "up" ? "upB" : "downB";
+          const spec = fighterSpecialDefOf(f, kind);
+          if (spec.behavior === "chargePunch") {
+            if (f.punchCharge >= 1) {
+              f.attack = { kind, t: 0, hits: false, behavior: "chargePunch", charge: 1 };
+              f.punchCharge = 0;
+            } else {
+              f.punchCharging = true;
+            }
+          } else {
+            f.attack = { kind, t: 0, hits: false, behavior: spec.behavior };
+            if (kind === "upB") f.upBUsed = true;
+          }
+        }
+      }
+
+      // ---- 攻撃の進行 ----
+      if (f.attack) {
+        const atk = f.attack;
+        const d = fighterAttackDefOf(f, atk.kind);
+        const beh = atk.behavior != null ? atk.behavior : fighterBehaviorOf(f, atk.kind);
+        const spec =
+          atk.kind === "neutralB" || atk.kind === "sideB" || atk.kind === "upB" || atk.kind === "downB"
+            ? fighterSpecialDefOf(f, atk.kind)
+            : null;
+        atk.t += FIGHTER_STEP;
+        const inActive = atk.t >= d.startup && atk.t <= d.startup + d.active;
+        const isRise = beh === "spinRise" || beh === "punchRise" || beh === "spinningKong" || beh === "finalCutter";
+        const isMulti = isRise || beh === "tornado";
+        const isProjectileOnly = !!(spec && spec.projectile) || beh === "thunder";
+        const hasMelee = !isMulti && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && !isProjectileOnly;
+
+        // 上昇系: 判定中は上昇し続ける
+        if (isRise && inActive) f.vy = -640;
+        // ファイアフォックス: ため中は静止、発射後は狙った方向へ
+        if (beh === "firefox" && atk.t < d.startup) {
+          f.vx = 0;
+          f.vy = 0;
+        }
+        if (beh === "firefox" && inActive) {
+          const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+          const dirY = input.down ? 1 : input.up ? -1 : 0;
+          const len = Math.hypot(dirX, dirY) || 1;
+          const dx = dirX / len;
+          const dy = dirY / len;
+          f.vx = (dx !== 0 ? dx : f.facing) * 950;
+          f.vy = dy * 950;
+        }
+        // ストーン: 急降下して無敵
+        if (beh === "stone" && inActive) {
+          f.vy = Math.min(1500, f.vy + FIGHTER_GRAVITY * 2 * FIGHTER_STEP);
+          f.invuln = Math.max(f.invuln, 0.05);
+        }
+        // 突進系: 判定中は前方へ
+        if (beh === "dashHit" && inActive) {
+          f.vx = f.facing * (f.charId === "pikachu" ? 880 : 780);
+        }
+        // そらをとぶ: 発生時に瞬間移動
+        if (beh === "teleport" && !atk.spawned && atk.t >= d.startup) {
+          atk.spawned = true;
+          const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+          const dirY = input.down ? 1 : input.up ? -1 : 0;
+          const dx = dirX !== 0 ? dirX : f.facing;
+          const dy = dirY !== 0 ? dirY : -1;
+          f.x += dx * 230;
+          f.y += dy * 150;
+          f.x = Math.max(-100, Math.min(stage.width + 100 - f.w, f.x));
+          f.vx = 0;
+          f.vy = 0;
+        }
+        // 飛び道具・かみなり・ハンドスラップの発生
+        if (!atk.spawned && atk.t >= d.startup && spec) {
+          if (spec.behavior === "thunder") {
+            atk.spawned = true;
+            state.projectiles.push({
+              id: state.projId++, owner: f.id, kind: "thunderBolt",
+              x: f.x + f.w / 2, y: f.y - 430, vx: 0, vy: 1500,
+              damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+              radius: 40, life: 1.2, gravity: 0, hitsOwner: true, reflectable: false,
+            });
+          } else if (spec.projectile) {
+            atk.spawned = true;
+            fighterSpawnProjectile(state, f, spec.projectile, {
+              damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+              vx: f.facing * (spec.projSpeed != null ? spec.projSpeed : 500),
+              vy: spec.projectile === "bomb" ? -260 : 0,
+              radius: spec.radius,
+              life: spec.projectile === "boomerang" ? 2.2 : 2.5,
+              gravity: spec.projGravity != null ? spec.projGravity : 0,
+              fuse: spec.projectile === "bomb" ? 1.8 : undefined,
+            });
+          } else if (spec.behavior === "handSlap") {
+            atk.spawned = true;
+            for (const o of state.fighters) {
+              if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
+              const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+              if (Math.abs(dx) < 150 && Math.abs(o.y - f.y) < 90) {
+                fighterApplyHit(state, f, o, {
+                  damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
+                  dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false,
+                });
+              }
+            }
+          }
+        }
+        // すいこみ: 前方の相手を吸い込む
+        if (beh === "inhale" && inActive && f.swallowing == null) {
+          const victim = state.fighters.find(
+            (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null,
+          );
+          if (victim) {
+            const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
+            const dy = victim.y - f.y;
+            if (Math.abs(dx) < 90 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing) {
+              victim.swallowed = { by: f.id, t: 1.6 };
+              f.swallowing = victim.id;
+              victim.attack = null;
+              victim.smashCharge = null;
+            }
+          }
+        }
+        // ストーン着地: 衝撃波
+        if (beh === "stone" && f.grounded && !atk.spawned) {
+          atk.spawned = true;
+          for (const o of state.fighters) {
+            if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
+            const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+            if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
+              fighterApplyHit(state, f, o, {
+                damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
+                dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true,
+              });
+            }
+          }
+          state.shake = Math.min(1, state.shake + 0.4);
+        }
+        // 多段ヒット (上昇系・トルネード): 0.09 秒ごとに小ダメージ
+        if (isMulti && inActive) {
+          const last = atk.lastHitAt != null ? atk.lastHitAt : -1;
+          if (atk.t - last >= 0.09) {
+            const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
+            if (victim && victim.invuln <= 0 && !victim.ledge) {
+              const center = fighterHitboxCenter(f, d);
+              if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+                atk.lastHitAt = atk.t;
+                fighterApplyHit(state, f, victim, {
+                  damage: 3, baseKb: 120, growthKb: 1.2, lift: 60,
+                  dir: f.facing, x: center.x, y: center.y, heavy: false, noInterrupt: true,
+                });
+              }
+            }
+          }
+        }
+        // 多段ヒットの〆 (判定終了時に本ダメージ)
+        if (isMulti && !atk.hits && atk.t >= d.startup + d.active && atk.t < d.startup + d.active + 0.12) {
+          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
+          if (victim && victim.invuln <= 0 && !victim.ledge) {
+            const center = fighterHitboxCenter(f, d);
+            if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+              atk.hits = true;
+              const vInput = inputs[victim.id - 1] || FIGHTER_EMPTY_INPUT;
+              fighterApplyHit(state, f, victim, {
+                damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
+                dir: f.facing, x: center.x, y: center.y, heavy: true,
+                diX: (vInput.right ? 1 : 0) - (vInput.left ? 1 : 0),
+                diUp: !!vInput.up, diDown: !!vInput.down,
+              });
+            }
+          }
+        }
+        // 通常の近接ヒット判定
+        if (hasMelee && !atk.hits && inActive) {
+          const center = fighterHitboxCenter(f, d);
+          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
+          if (victim && victim.invuln <= 0 && !victim.ledge && fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+            const chargeScale = 1 + 0.5 * (atk.charge != null ? atk.charge : 0);
+            const dmg = d.damage * chargeScale;
+            const kbScale = 1 + 0.3 * (atk.charge != null ? atk.charge : 0);
+            const vInput = inputs[victim.id - 1] || FIGHTER_EMPTY_INPUT;
+            const isCape = beh === "cape";
+            fighterApplyHit(state, f, victim, {
+              damage: dmg, baseKb: d.baseKb * kbScale, growthKb: d.growthKb, lift: d.lift,
+              dir: f.facing, x: center.x, y: center.y,
+              heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
+              diX: (vInput.right ? 1 : 0) - (vInput.left ? 1 : 0),
+              diUp: !!vInput.up, diDown: !!vInput.down,
+              bury: beh === "headbutt",
+            });
+            if (isCape) victim.facing = f.facing * -1;
+            atk.hits = true;
+          }
+        }
+        if (f.attack && f.attack.t >= d.startup + d.active + d.recovery) {
+          const wasFinalCutter = f.attack.behavior === "finalCutter";
+          f.attack = null;
+          f.attackCooldown = d.cooldown;
+          if (wasFinalCutter && f.grounded) {
+            fighterSpawnProjectile(state, f, "wave", {
+              damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
+              vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
+            });
+          }
+        }
+      }
+
+      // ---- 物理 ----
+      f.vy = Math.min(FIGHTER_MAX_FALL, f.vy + FIGHTER_GRAVITY * char.gravity * FIGHTER_STEP);
+      f.vx = Math.max(-FIGHTER_MAX_HORIZONTAL, Math.min(FIGHTER_MAX_HORIZONTAL, f.vx));
+      const prevBottom = f.y + f.h;
+      f.x += f.vx * FIGHTER_STEP;
+      f.y += f.vy * FIGHTER_STEP;
+
+      // 壁 (oneWay=false の足場は横からも当たる)
+      for (const p of stage.platforms) {
+        if (p.oneWay) continue;
+        const overlapX = f.x + f.w > p.x && f.x < p.x + p.w;
+        const overlapY = f.y + f.h > p.y && f.y < p.y + p.h;
+        if (!overlapY) continue;
+        // 上から乗る
+        if (f.vy >= 0 && prevBottom <= p.y + 6 && overlapX) {
+          f.y = p.y - f.h;
+          f.vy = 0;
+          f.grounded = true;
+          f.jumpsLeft = char.jumps;
+          f.upBUsed = false;
+          f.airDodgeUsed = false;
+          continue;
+        }
+        if (!overlapX) continue;
+        // 横から入った場合は押し出す
+        if (f.x + f.w / 2 < p.x + p.w / 2) {
+          f.x = p.x - f.w;
+          if (f.vx > 0) f.vx = 0;
+        } else {
+          f.x = p.x + p.w;
+          if (f.vx < 0) f.vx = 0;
+        }
+      }
+
+      // すり抜け足場 (下からは通れる)
+      if (f.vy >= 0) {
+        for (const p of stage.platforms) {
+          if (!p.oneWay) continue;
+          const overlapX = f.x + f.w > p.x + 4 && f.x < p.x + p.w - 4;
+          if (!overlapX) continue;
+          if (prevBottom <= p.y + 2 && f.y + f.h >= p.y) {
+            f.y = p.y - f.h;
+            f.vy = 0;
+            f.grounded = true;
+            f.jumpsLeft = char.jumps;
+            f.upBUsed = false;
+            f.airDodgeUsed = false;
+          }
+        }
+      }
+      if (f.grounded) {
+        const supported = stage.platforms.some(
+          (p) => f.x + f.w > p.x + 2 && f.x < p.x + p.w - 2 && Math.abs(f.y + f.h - p.y) < 3,
+        );
+        if (!supported) f.grounded = false;
+      }
+      // 地面を離れた直後はがけをつかめない (本家と同じルール)
+      if (wasGrounded && !f.grounded) {
+        f.ledgeCooldown = Math.max(f.ledgeCooldown, 0.3);
+      }
+      const justLanded = !wasGrounded && f.grounded;
+      // 着地で攻撃をキャンセル (着地隙)
+      if (justLanded && f.attack) {
+        const wasUpB = f.attack.kind === "upB";
+        f.attack = null;
+        f.attackCooldown = Math.max(f.attackCooldown, wasUpB ? 0.15 : 0.12);
+      }
+
+      // ---- がけつかまり判定 ----
+      if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0) {
+        const main = fighterMainPlatform(stage);
+        const cx = f.x + f.w / 2;
+        const topY = main.y;
+        if (f.y > topY - 14 && f.y < topY + 80) {
+          const dLeft = Math.abs(cx - main.x);
+          const dRight = Math.abs(cx - (main.x + main.w));
+          if (dLeft < 42 || dRight < 42) {
+            const side = dLeft <= dRight ? -1 : 1;
+            const edgeX = side === -1 ? main.x : main.x + main.w;
+            f.x = edgeX - f.w / 2;
+            f.y = topY - 2;
+            f.vx = 0;
+            f.vy = 0;
+            f.grounded = false;
+            f.ledge = { side, t: 0 };
+            f.invuln = Math.max(f.invuln, 0.6);
+            f.jumpsLeft = char.jumps;
+            f.upBUsed = false;
+            f.attack = null;
+            f.smashCharge = null;
+            f.punchCharging = false;
+          }
+        }
+      }
+
+      // ---- 場外 (KO) ----
+      const b = stage.blast;
+      const bs = state.blastScale;
+      const bcx = stage.width / 2;
+      const bcy = stage.height / 2;
+      const bl = bcx + (b.left - bcx) * bs;
+      const br = bcx + (b.right - bcx) * bs;
+      const bt = bcy + (b.top - bcy) * bs;
+      const bb = bcy + (b.bottom - bcy) * bs;
+      if (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt) {
+        f.stocks = Math.max(0, f.stocks - 1);
+        f.koCount += 1;
+        state.koEvents.push({ fighter: f.id, by: f.lastHitBy, x: f.x, y: f.y });
+        state.shake = 1;
+        state.koZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: f.stocks === 0 ? 1.0 : 0.6 };
+        if (f.stocks <= 0) {
+          f.respawn = 0;
+          if (state.finishing <= 0 && !state.over) {
+            state.finishing = 1.0;
+            state.slowmoT = 1.0;
+            state.winner = f.id === 1 ? 2 : 1;
+          }
+        } else {
+          const spawn = stage.spawns[f.id - 1];
+          f.x = spawn.x;
+          f.y = spawn.y - f.h;
+          f.vx = 0;
+          f.vy = 0;
+          f.damage = 0;
+          f.respawn = 0.9;
+          f.invuln = FIGHTER_RESPAWN_INVULN;
+          f.grounded = false;
+          f.jumpsLeft = char.jumps;
+          f.upBUsed = false;
+          f.airDodgeUsed = false;
+          f.hitstun = 0;
+          f.attack = null;
+          f.smashCharge = null;
+          f.punchCharging = false;
+          f.punchCharge = 0;
+          f.ledge = null;
+          f.dodge = null;
+          f.grabbedBy = null;
+          f.grabbing = null;
+          f.swallowed = null;
+          f.swallowing = null;
+          f.lastHitBy = null;
+          for (const o of state.fighters) {
+            if (o.grabbing === f.id) o.grabbing = null;
+            if (o.swallowing === f.id) o.swallowing = null;
+          }
+        }
+      }
+
+      fighterSyncEdges(f, input);
+    }
+
+    fighterUpdateProjectiles(state);
+
+    // ---- サドンデス (制限時間切れ) ----
+    if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && state.fightTime >= state.timeLimit) {
+      state.suddenDeath = true;
+      state.blastScale = 0.72;
+      for (const f of state.fighters) {
+        if (f.stocks > 0) f.damage = 300;
+      }
+      state.shake = 1;
+    }
+
+    state.hitEvents.length = Math.min(state.hitEvents.length, 12);
+  }
+
+  // 実時間を固定ステップに分割して進める (fighterEngine.ts の stepMatch と同じ)。
+  function fighterStepMatch(state, dtMs, inputs, maxSteps) {
+    if (state.over) return 0;
+    if (state.slowmoT > 0) state.slowmoT = Math.max(0, state.slowmoT - dtMs / 1000);
+    const scale = state.slowmoT > 0 ? 0.35 : 1;
+    const clamped = (Math.max(0, Math.min(120, dtMs)) / 1000) * scale;
+    let remaining = clamped;
+    let steps = 0;
+    const max = maxSteps || 6;
+    while (remaining >= FIGHTER_STEP && steps < max) {
+      fighterTickOnce(state, inputs);
+      remaining -= FIGHTER_STEP;
+      steps += 1;
+      if (state.over) break;
+    }
+    return steps;
+  }
+
+  // ---- 対戦の管理 (インメモリ) ----
+  const fighterMatches = new Map();
+  const FIGHTER_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const FIGHTER_DISCONNECT_GRACE_MS = 10000;
+  const FIGHTER_IDLE_MS = 5 * 60 * 1000;
+
+  function fighterMakeCode() {
+    let code = "";
+    do {
+      code = "";
+      for (let i = 0; i < 6; i++) code += FIGHTER_CODE_CHARS[Math.floor(Math.random() * FIGHTER_CODE_CHARS.length)];
+    } while (fighterMatches.has(code));
+    return code;
+  }
+
+  function fighterMatchOf(socket) {
+    const id = socket.data ? socket.data.fighterMatchId : null;
+    if (!id) return null;
+    return fighterMatches.get(id) || null;
+  }
+
+  function fighterCleanup(match) {
+    if (!match) return;
+    if (match.interval) clearInterval(match.interval);
+    match.interval = null;
+    if (match.disconnectTimers) match.disconnectTimers.forEach((t) => { if (t) clearTimeout(t); });
+    match.disconnectTimers = [null, null];
+    fighterMatches.delete(match.id);
+  }
+
+  function fighterBroadcast(match) {
+    io.to("fighter:" + match.id).emit("fighter:state", { matchId: match.id, state: match.state });
+  }
+
+  function fighterEndMatch(match, winner, reason) {
+    if (!match || match.status === "over") return;
+    match.status = "over";
+    if (match.interval) { clearInterval(match.interval); match.interval = null; }
+    match.state.over = true;
+    match.state.winner = winner;
+    match.lastActive = Date.now();
+    io.to("fighter:" + match.id).emit("fighter:end", { matchId: match.id, winner, reason: reason || "ko" });
+  }
+
+  function fighterStartLoop(match) {
+    if (match.interval) return;
+    match.lastTickAt = Date.now();
+    match.tickCount = 0;
+    match.interval = setInterval(() => {
+      const now = Date.now();
+      const dtMs = now - (match.lastTickAt || now);
+      match.lastTickAt = now;
+      if (match.status !== "fighting") return;
+      fighterStepMatch(match.state, dtMs, match.inputs);
+      match.lastActive = now;
+      match.tickCount = (match.tickCount || 0) + 1;
+      // スナップショットは 30Hz (120Hz の 4 ティックごと)。
+      if (match.tickCount % 4 === 0) fighterBroadcast(match);
+      if (match.state.over) {
+        fighterBroadcast(match);
+        fighterEndMatch(match, match.state.winner, "ko");
+      }
+    }, 8);
+    if (match.interval.unref) match.interval.unref();
+  }
+
+  // ソケットが対戦から抜ける。reason: "leave" (明示) / "disconnect" (切断)。
+  // - 待機中: 作成者の明示 leave でのみ部屋を消す (切断は 5 分の掃除に任せ、復帰できる)。
+  // - 対戦中: 明示 leave は即不戦敗。切断は 10 秒の猶予を置き、復帰しなければ不戦敗。
+  function fighterLeaveMatch(socket, match, reason) {
+    const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
+    if (slot < 0) return;
+    const player = match.players[slot];
+    if (player.socketId === socket.id) player.socketId = null;
+    if (socket.data.fighterMatchId === match.id) socket.data.fighterMatchId = null;
+    try { socket.leave("fighter:" + match.id); } catch { /* noop */ }
+    match.lastActive = Date.now();
+    if (match.status === "waiting") {
+      if (reason === "leave" && slot === 0) fighterCleanup(match);
+      return;
+    }
+    if (match.status !== "fighting") return;
+    const other = slot === 0 ? 1 : 0;
+    if (reason === "leave") {
+      fighterEndMatch(match, other + 1, "opponent-left");
+      return;
+    }
+    if (match.disconnectTimers[slot]) clearTimeout(match.disconnectTimers[slot]);
+    match.disconnectTimers[slot] = setTimeout(() => {
+      match.disconnectTimers[slot] = null;
+      const p = match.players[slot];
+      if (!p || p.socketId) return;
+      if (match.status === "fighting") fighterEndMatch(match, other + 1, "disconnect");
+    }, FIGHTER_DISCONNECT_GRACE_MS);
+    if (match.disconnectTimers[slot].unref) match.disconnectTimers[slot].unref();
+  }
+
+  // 5 分間動きのない対戦 (待機中・終了後) を掃除する。
+  setInterval(() => {
+    const now = Date.now();
+    for (const match of [...fighterMatches.values()]) {
+      const idleMs = now - match.lastActive;
+      if (match.status === "over" ? idleMs > 60 * 1000 : idleMs > FIGHTER_IDLE_MS) fighterCleanup(match);
+    }
+  }, 60 * 1000).unref();
+
   io.on("connection", (socket) => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
     // 認証済みソケットは接続直後から本人のuser roomへ参加し、
@@ -1288,6 +2794,137 @@ app.prepare().then(() => {
       } catch {
         reply({ ok: false, error: "failed" });
       }
+
+    // ---- スマッシュ対戦 オンライン (fighter:*) ----
+    // サーバー権威: エンジンはサーバー側だけで回し、30Hz でスナップショットを送る。
+    // クライアントは描画のみ (ロールバック無し)。
+    socket.on("fighter:create", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        if (gameRateLimited("fighter:create:" + userId, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        // 既存の対戦に参加中なら先に抜ける (途中なら不戦敗)。
+        const prev = fighterMatchOf(socket);
+        if (prev) fighterLeaveMatch(socket, prev, "leave");
+        const stageId = typeof payload?.stageId === "string" && fighterGetStage(payload.stageId).id === payload.stageId
+          ? payload.stageId
+          : FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+        // P1 のキャラクター (指定なし・不正値はマリオ)。
+        const p1Char = typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId]
+          ? payload.charId
+          : "mario";
+        const id = fighterMakeCode();
+        const name = socket.data.displayName || "プレイヤー1";
+        const match = {
+          id, status: "waiting", stageId,
+          state: fighterCreateMatchState({ stageId, p1Name: name, p2Name: "対戦相手", p1Char }),
+          players: [
+            { userId, socketId: socket.id, name, slot: 1 },
+            null,
+          ],
+          inputs: [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }],
+          seqs: [0, 0],
+          createdAt: Date.now(), lastActive: Date.now(),
+          interval: null, tickCount: 0, lastTickAt: 0,
+          disconnectTimers: [null, null],
+        };
+        fighterMatches.set(id, match);
+        socket.data.fighterMatchId = id;
+        socket.join("fighter:" + id);
+        reply({ ok: true, matchId: id, url: "/games?fighter=" + id });
+      } catch (e) {
+        process.stderr.write("[error] fighter:create failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("fighter:join", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const code = (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload === "string" ? payload : "")).trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const prev = fighterMatchOf(socket);
+        if (prev && prev !== match) fighterLeaveMatch(socket, prev, "leave");
+        const name = socket.data.displayName || "プレイヤー2";
+        const existingSlot = match.players.findIndex((p) => p && p.userId === userId);
+        if (existingSlot >= 0) {
+          // 切断からの復帰 (同じユーザー)。
+          const p = match.players[existingSlot];
+          if (match.disconnectTimers[existingSlot]) { clearTimeout(match.disconnectTimers[existingSlot]); match.disconnectTimers[existingSlot] = null; }
+          p.socketId = socket.id;
+          p.name = name;
+          match.state.fighters[existingSlot].name = name;
+          socket.data.fighterMatchId = match.id;
+          socket.join("fighter:" + match.id);
+          match.lastActive = Date.now();
+          io.to(socket.id).emit("fighter:state", { matchId: match.id, state: match.state });
+          return reply({ ok: true, matchId: match.id, you: existingSlot + 1, started: match.status !== "waiting", stageId: match.stageId });
+        }
+        if (match.status !== "waiting") return reply({ ok: false, error: "already-started" });
+        if (match.players[1]) return reply({ ok: false, error: "full" });
+        match.players[1] = { userId, socketId: socket.id, name, slot: 2 };
+        // P2 のキャラクター指定があれば反映する (指定なし・旧クライアントは
+        // 作成時の既定 (リンク) のまま)。まだ試合が始まっていないため、
+        // ファイターを作り直しても安全 (体格・ジャンプ回数もキャラ準拠)。
+        if (typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId]) {
+          const stage = fighterGetStage(match.stageId);
+          match.state.fighters[1] = fighterCreateFighter(2, name, stage.spawns[1], -1, match.state.fighters[1].stocks, payload.charId);
+        } else {
+          match.state.fighters[1].name = name;
+        }
+        match.status = "fighting";
+        match.lastActive = Date.now();
+        socket.data.fighterMatchId = match.id;
+        socket.join("fighter:" + match.id);
+        const p1 = match.players[0];
+        if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 1, opponentName: name });
+        io.to(socket.id).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 2, opponentName: p1 ? p1.name : "プレイヤー1" });
+        fighterStartLoop(match);
+        fighterBroadcast(match);
+        reply({ ok: true, matchId: match.id, you: 2, started: true, stageId: match.stageId });
+      } catch (e) {
+        process.stderr.write("[error] fighter:join failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("fighter:input", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const match = fighterMatchOf(socket);
+        if (!match || match.status !== "fighting") return;
+        const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
+        if (slot < 0 || match.players[slot].socketId !== socket.id) return;
+        const raw = payload && typeof payload.input === "object" ? payload.input : null;
+        if (!raw) return;
+        const seq = typeof payload.seq === "number" ? payload.seq : 0;
+        if (seq < match.seqs[slot]) return; // 古い入力は捨てる
+        match.seqs[slot] = seq;
+        // 入力は boolean 10 項目だけを採用し、未知のフィールドは無視する。
+        // 旧クライアントは 6 項目だけ送ってくる (残りは false 扱い)。
+        match.inputs[slot] = {
+          left: !!raw.left, right: !!raw.right, jump: !!raw.jump,
+          attack: !!raw.attack, down: !!raw.down, shield: !!raw.shield,
+          up: !!raw.up, special: !!raw.special, grab: !!raw.grab, taunt: !!raw.taunt,
+        };
+        match.lastActive = Date.now();
+      } catch { /* 入力の不正値は無視する */ }
+    });
+
+    socket.on("fighter:leave", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        const match = fighterMatchOf(socket);
+        if (match) fighterLeaveMatch(socket, match, "leave");
+        reply({ ok: true });
+      } catch {
+        reply({ ok: false, error: "failed" });
+      }
+    });
     });
     // P1-7: 従来はイベントごとに宛先ユーザーの存在確認で DB を叩いていた。
     // 宛先が存在しなければ `user:<to>` 部屋は空で emit はどこにも届かないため、
@@ -1508,6 +3145,11 @@ app.prepare().then(() => {
     });
 
     socket.on("disconnect", () => {
+      // スマッシュ対戦: 切断時は 10 秒の猶予付きで不戦敗扱いにする。
+      try {
+        const fMatch = fighterMatchOf(socket);
+        if (fMatch) fighterLeaveMatch(socket, fMatch, "disconnect");
+      } catch { /* noop */ }
       const vc = socket.data.voiceChannelId;
       if (vc) {
         const room = voiceRooms.get(vc);

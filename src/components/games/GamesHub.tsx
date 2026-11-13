@@ -1,13 +1,13 @@
 "use client";
-// ゲームハブ (/games)。ミニゲーム集 + 戦績・実績 + デイリーチャレンジ + ゲームまとめ。
+// ゲームハブ (/games)。ミニゲーム集 + 戦績・実績 + 全体ランキング + デイリーチャレンジ + ゲームまとめ + オンライン対戦。
 // - 各ゲームは next/dynamic で遊ぶときだけ読み込む (初期表示を軽く保つ)
-// - 戦績・XP・実績は localStorage のみ (src/lib/gameStats.ts)。サーバー通信なし
-// - 開いているタブ/ゲームは URL のハッシュ (#minesweeper, #ranking, #matome) に反映する
+// - 戦績・XP・実績は localStorage のみ (src/lib/gameStats.ts)。全体ランキングはサーバー保存 (GameResult)
+// - 開いているタブ/ゲームは URL のハッシュ (#minesweeper, #ranking, #leaderboard, #matome, #fighter-online) に反映する
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Flame, Gamepad2, Hash, LayoutGrid, MousePointerClick,
-  Newspaper, Play, RefreshCw, Swords, Trophy, User, Users, type LucideIcon,
+  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crown, Flame, Gamepad2, Hash, LayoutGrid, MousePointerClick,
+  Newspaper, Play, RefreshCw, Swords, Trophy, User, Users, Wifi, type LucideIcon,
 } from "lucide-react";
 import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetStats,
@@ -26,6 +26,9 @@ const GameMatome = dynamic(() => import("./GameMatome"), { ssr: false, loading: 
 // 新規: スマブラ風対戦の基盤 / クリッカー (どちらも重いので必要時のみ読む)
 const FighterGame = dynamic(() => import("./FighterGame"), { ssr: false, loading: GameLoading });
 const ClickerGame = dynamic(() => import("./ClickerGame"), { ssr: false, loading: GameLoading });
+// オンライン対戦 (別エージェントが作成する FighterOnline.tsx) / 全体ランキング
+const FighterOnline = dynamic(() => import("./FighterOnline"), { ssr: false, loading: GameLoading });
+const Leaderboard = dynamic(() => import("./Leaderboard"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean };
 
@@ -40,14 +43,15 @@ const GAMES: GameInfo[] = [
   { id: "clicker", title: "クリッカー", desc: "クリックで稼いで施設を増やす、放置もできる生産ゲーム", players: "ひとり用・自動保存", solo: true, icon: MousePointerClick },
 ];
 
-type Tab = "play" | "ranking" | "matome";
+type Tab = "play" | "ranking" | "leaderboard" | "matome";
 
-function parseHash(): { tab: Tab; game: GameKey | null } {
-  if (typeof window === "undefined") return { tab: "play", game: null };
+function parseHash(): { tab: Tab; game: GameKey | null; online: boolean } {
+  if (typeof window === "undefined") return { tab: "play", game: null, online: false };
   const h = window.location.hash.replace(/^#/, "");
-  if (h === "ranking" || h === "matome") return { tab: h, game: null };
-  if ((GAME_KEYS as string[]).includes(h)) return { tab: "play", game: h as GameKey };
-  return { tab: "play", game: null };
+  if (h === "ranking" || h === "matome" || h === "leaderboard") return { tab: h, game: null, online: false };
+  if (h === "fighter-online") return { tab: "play", game: "fighter", online: true };
+  if ((GAME_KEYS as string[]).includes(h)) return { tab: "play", game: h as GameKey, online: false };
+  return { tab: "play", game: null, online: false };
 }
 
 function setHash(value: string) {
@@ -67,6 +71,7 @@ const DIFF_LABEL: Record<"easy" | "normal" | "hard", string> = { easy: "かん�
 export default function GamesHub() {
   const [tab, setTab] = useState<Tab>("play");
   const [activeId, setActiveId] = useState<GameKey | null>(null);
+  const [fighterOnline, setFighterOnline] = useState(false);
   const [stats, setStats] = useState<GameStats | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
@@ -74,14 +79,16 @@ export default function GamesHub() {
 
   // 初回: ハッシュから状態を復元、戦績を読み込む (SSR との不一致を避けるためマウント後に実行)
   useEffect(() => {
-    const { tab: t, game } = parseHash();
+    const { tab: t, game, online } = parseHash();
     setTab(t);
     setActiveId(game);
+    setFighterOnline(online);
     setStats(loadStats());
     const onHash = () => {
       const p = parseHash();
       setTab(p.tab);
       setActiveId(p.game);
+      setFighterOnline(p.online);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -113,18 +120,21 @@ export default function GamesHub() {
     [pushToast],
   );
 
-  const openGame = (id: GameKey) => {
+  const openGame = (id: GameKey, online = false) => {
     setTab("play");
     setActiveId(id);
-    setHash(id);
+    setFighterOnline(id === "fighter" && online);
+    setHash(online ? "fighter-online" : id);
   };
   const closeGame = () => {
     setActiveId(null);
+    setFighterOnline(false);
     setHash("");
   };
   const switchTab = (t: Tab) => {
     setTab(t);
     setActiveId(null);
+    setFighterOnline(false);
     setHash(t === "play" ? "" : t);
   };
 
@@ -164,6 +174,30 @@ export default function GamesHub() {
           {daily === active.id && stats && !stats.daily.done && (
             <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400">今日のお題 +50XP</span>
           )}
+          {activeId === "fighter" && (
+            <span className="inline-flex rounded-xl border border-app overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setFighterOnline(false);
+                  setHash("fighter");
+                }}
+                className={`px-2.5 py-1 text-xs font-bold ${!fighterOnline ? "bg-accent/15" : "text-muted"}`}
+              >
+                CPU・2人対戦
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFighterOnline(true);
+                  setHash("fighter-online");
+                }}
+                className={`px-2.5 py-1 text-xs font-bold inline-flex items-center gap-1 ${fighterOnline ? "bg-accent/15" : "text-muted"}`}
+              >
+                <Wifi size={12} /> オンライン対戦
+              </button>
+            </span>
+          )}
         </div>
         {/* 2048 は明るい配色、他のゲームは暗い配色で作られているため、背景を出し分ける */}
         <div className={active.light ? "game-card p-4" : "game-shell rounded-3xl p-3 sm:p-4"}>
@@ -173,7 +207,7 @@ export default function GamesHub() {
           {activeId === "game2048" && <Game2048 />}
           {activeId === "minesweeper" && <Minesweeper />}
           {activeId === "memory" && <Memory />}
-          {activeId === "fighter" && <FighterGame />}
+          {activeId === "fighter" && (fighterOnline ? <FighterOnline /> : <FighterGame />)}
           {activeId === "clicker" && <ClickerGame />}
         </div>
         {toastLayer}
@@ -184,12 +218,13 @@ export default function GamesHub() {
   const tabs: { id: Tab; label: string; icon: LucideIcon }[] = [
     { id: "play", label: "遊ぶ", icon: Gamepad2 },
     { id: "ranking", label: "戦績・実績", icon: Trophy },
+    { id: "leaderboard", label: "ランキング", icon: Crown },
     { id: "matome", label: "まとめ", icon: Newspaper },
   ];
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-2" role="tablist">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="tablist">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -251,12 +286,12 @@ export default function GamesHub() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {GAMES.map((g) => {
               const rec = stats?.games[g.id];
-              return (
+              const card = (
                 <button
                   key={g.id}
                   type="button"
                   onClick={() => openGame(g.id)}
-                  className="card text-left space-y-3 hover:border-accent transition-colors press-scale"
+                  className="card text-left space-y-3 hover:border-accent transition-colors press-scale w-full"
                 >
                   <div className="flex items-center gap-3">
                     <span className="w-12 h-12 rounded-2xl bg-accent/15 flex items-center justify-center shrink-0">
@@ -280,6 +315,20 @@ export default function GamesHub() {
                     <Play size={16} /> 遊ぶ
                   </span>
                 </button>
+              );
+              // スマッシュ対戦だけオンライン対戦の入口を別ボタンで出す
+              if (g.id !== "fighter") return card;
+              return (
+                <div key={g.id} className="space-y-2">
+                  {card}
+                  <button
+                    type="button"
+                    onClick={() => openGame("fighter", true)}
+                    className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 transition-colors"
+                  >
+                    <Wifi size={16} /> オンライン対戦
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -384,6 +433,8 @@ export default function GamesHub() {
           </button>
         </div>
       )}
+
+      {tab === "leaderboard" && <Leaderboard />}
 
       {tab === "matome" && <GameMatome />}
 
