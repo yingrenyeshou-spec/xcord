@@ -359,3 +359,84 @@ export function dailyReward(perSecond: number, streak: number): { coins: number;
   const coins = Math.max(perSecond * 3600, DAILY_BASE_MIN) * (1 + 0.1 * Math.min(streak, 10));
   return { coins, prestigeBonus: streak > 0 && streak % 7 === 0 ? 1 : 0 };
 }
+
+// ---- 施設レベル (v4) ----
+// 施設ごとに Lv.1〜10 まで強化でき、1 Lv あたりその施設の生産 +15%。
+// レベルアップ費用は基本価格の 10 倍 × (次のレベル)。
+// 例: クリックアシスト (基本 15) は Lv.1 が 150、Lv.10 が 1,500。
+
+/** 施設レベルの上限。 */
+export const GEN_LEVEL_MAX = 10;
+
+/** 施設レベル 1 あたりのその施設の生産ボーナス (+15%/Lv)。 */
+export const GEN_LEVEL_BONUS = 0.15;
+
+/** 施設を level → level+1 に上げる費用。 */
+export function genLevelCost(g: Generator, level: number): number {
+  return g.baseCost * 10 * (level + 1);
+}
+
+// ---- コインスキン (v4, 見た目のみ・生産には影響しない) ----
+// 解放条件は累計獲得。解放状態は累計獲得から計算し、選んだスキンだけをセーブする。
+
+export type CoinSkin = {
+  id: string;
+  name: string;
+  desc: string;
+  emoji: string;
+  /** 累計獲得がこの値以上で解放 */
+  unlockAt: number;
+  /** コイン本体のグラデーション (Tailwind クラス) */
+  gradient: string;
+  ring: string;
+  ringDashed: string;
+  text: string;
+  subText: string;
+};
+
+export const COIN_SKINS: CoinSkin[] = [
+  { id: "copper", name: "銅のコイン", desc: "はじめから使える素朴なコイン", emoji: "🥉", unlockAt: 0, gradient: "from-amber-400 via-orange-600 to-amber-800", ring: "border-white/60", ringDashed: "border-white/40", text: "text-orange-900", subText: "text-orange-800/80" },
+  { id: "silver", name: "銀のコイン", desc: "累計 10,000 コインで解放", emoji: "🥈", unlockAt: 10_000, gradient: "from-slate-100 via-slate-300 to-slate-500", ring: "border-white/60", ringDashed: "border-white/40", text: "text-slate-800", subText: "text-slate-700/80" },
+  { id: "gold", name: "金のコイン", desc: "累計 1,000,000 コインで解放", emoji: "🥇", unlockAt: 1_000_000, gradient: "from-yellow-200 via-amber-400 to-yellow-600", ring: "border-white/60", ringDashed: "border-white/40", text: "text-amber-900", subText: "text-amber-800/80" },
+  { id: "platinum", name: "プラチナのコイン", desc: "累計 100,000,000 コインで解放", emoji: "💠", unlockAt: 100_000_000, gradient: "from-cyan-100 via-cyan-300 to-blue-500", ring: "border-white/60", ringDashed: "border-white/40", text: "text-cyan-900", subText: "text-cyan-800/80" },
+  { id: "diamond", name: "ダイヤのコイン", desc: "累計 10,000,000,000 コインで解放", emoji: "💎", unlockAt: 10_000_000_000, gradient: "from-sky-100 via-sky-300 to-indigo-500", ring: "border-white/60", ringDashed: "border-white/40", text: "text-indigo-900", subText: "text-indigo-800/80" },
+  { id: "rainbow", name: "虹のコイン", desc: "累計 1,000,000,000,000 コインで解放", emoji: "🌈", unlockAt: 1_000_000_000_000, gradient: "from-pink-400 via-amber-300 to-sky-400", ring: "border-white/60", ringDashed: "border-white/40", text: "text-slate-900", subText: "text-slate-800/80" },
+];
+
+// ---- 称号 (v4, 実績から計算・セーブ不要) ----
+// 配列は弱い順に並べる。現在の称号は、条件を満たすもののうち一番強いもの。
+
+export type TitleKind = "totalEarned" | "prestiges" | "ascensions";
+
+export type Title = {
+  id: string;
+  name: string;
+  desc: string;
+  kind: TitleKind;
+  target: number;
+};
+
+export const TITLES: Title[] = [
+  { id: "t_apprentice", name: "見習い", desc: "はじめたばかりの証", kind: "totalEarned", target: 0 },
+  { id: "t_collector", name: "コイン集め", desc: "累計 10,000 コインを稼いだ証", kind: "totalEarned", target: 10_000 },
+  { id: "t_craftsman", name: "職人", desc: "累計 1,000,000 コインを稼いだ証", kind: "totalEarned", target: 1_000_000 },
+  { id: "t_reborn", name: "転生者", desc: "初めて転生した証", kind: "prestiges", target: 1 },
+  { id: "t_millionaire", name: "億万長者", desc: "累計 100,000,000 コインを稼いだ証", kind: "totalEarned", target: 100_000_000 },
+  { id: "t_rebirth_master", name: "転生の達人", desc: "転生を 5 回した証", kind: "prestiges", target: 5 },
+  { id: "t_legend", name: "伝説の富豪", desc: "累計 10,000,000,000 コインを稼いだ証", kind: "totalEarned", target: 10_000_000_000 },
+  { id: "t_awakened", name: "覚醒者", desc: "初めて覚醒した証", kind: "ascensions", target: 1 },
+  { id: "t_god", name: "神", desc: "覚醒を 3 回した証", kind: "ascensions", target: 3 },
+];
+
+/** 称号の解放条件を満たしているか。 */
+export function titleUnlocked(t: Title, totalEarned: number, prestiges: number, ascensions: number): boolean {
+  const v = t.kind === "totalEarned" ? totalEarned : t.kind === "prestiges" ? prestiges : ascensions;
+  return v >= t.target;
+}
+
+/** 現在の称号 (条件を満たすもののうち一番強いもの)。 */
+export function currentTitle(totalEarned: number, prestiges: number, ascensions: number): Title {
+  let cur = TITLES[0];
+  for (const t of TITLES) if (titleUnlocked(t, totalEarned, prestiges, ascensions)) cur = t;
+  return cur;
+}

@@ -27,16 +27,21 @@ const COLORS = ["#7c5cff", "#ff5c8a"];
 
 // A/D/W/S/F + 矢印キー。攻撃は F / / / L。
 // 上・必殺・つかみ・アピールは FighterGame の P1 キーと同じ (E/G/R/T)。
-const KEY_LEFT = ["KeyA", "ArrowLeft"];
-const KEY_RIGHT = ["KeyD", "ArrowRight"];
-const KEY_JUMP = ["KeyW", "ArrowUp"];
-const KEY_SHIELD = ["KeyS", "ArrowDown"];
-const KEY_ATTACK = ["KeyF", "Slash", "KeyL"];
-const KEY_UP = ["KeyE"];
-const KEY_SPECIAL = ["KeyG"];
-const KEY_GRAB = ["KeyR"];
-const KEY_TAUNT = ["KeyT"];
-const GAME_KEYS = [...KEY_LEFT, ...KEY_RIGHT, ...KEY_JUMP, ...KEY_SHIELD, ...KEY_ATTACK, ...KEY_UP, ...KEY_SPECIAL, ...KEY_GRAB, ...KEY_TAUNT];
+// 1人用キーボード配置 (ローカルと同じ)。左手 WASD で移動、右手 J/K/L/U/I + Space
+// でアクション。攻撃 J は右手人差し指の一番押しやすい位置、ジャンプ Space は
+// 親指の一番大きいキー。下 (S) とシールド (L) は別キー (同じキーだと空中で
+// シールドが優先され、空下が出なくなる)。
+const KEY_LEFT = ["KeyA"];
+const KEY_RIGHT = ["KeyD"];
+const KEY_DOWN = ["KeyS"];
+const KEY_UP = ["KeyW"];
+const KEY_JUMP = ["Space"];
+const KEY_ATTACK = ["KeyJ"];
+const KEY_SPECIAL = ["KeyK"];
+const KEY_SHIELD = ["KeyL"];
+const KEY_GRAB = ["KeyU"];
+const KEY_TAUNT = ["KeyI"];
+const GAME_KEYS = [...KEY_LEFT, ...KEY_RIGHT, ...KEY_DOWN, ...KEY_JUMP, ...KEY_SHIELD, ...KEY_ATTACK, ...KEY_UP, ...KEY_SPECIAL, ...KEY_GRAB, ...KEY_TAUNT];
 
 type SearchedUser = { id: string; username: string; displayName: string | null; avatarUrl: string | null };
 
@@ -395,26 +400,27 @@ function KeyCap({ label }: { label: string }) {
 
 function ControlsLegend() {
   const rows: { action: string; keys: string[] }[] = [
-    { action: "移動", keys: ["A", "D", "←", "→"] },
-    { action: "ジャンプ", keys: ["W", "↑"] },
-    { action: "上 (上スマッシュ・上必殺)", keys: ["E"] },
-    { action: "シールド / 下 (急降下)", keys: ["S", "↓"] },
-    { action: "攻撃 (長押しでスマッシュため)", keys: ["F", "/", "L"] },
-    { action: "必殺", keys: ["G"] },
-    { action: "つかみ", keys: ["R"] },
-    { action: "アピール", keys: ["T"] },
+    { action: "移動", keys: ["A", "D"] },
+    { action: "ジャンプ", keys: ["Space"] },
+    { action: "上 (上スマッシュ・上必殺)", keys: ["W"] },
+    { action: "下 (急降下・下強 / 空中で下＋攻撃で空下)", keys: ["S"] },
+    { action: "シールド", keys: ["L"] },
+    { action: "攻撃 (タップで強攻撃、長押しでスマッシュため)", keys: ["J"] },
+    { action: "必殺", keys: ["K"] },
+    { action: "つかみ", keys: ["U"] },
+    { action: "アピール", keys: ["I"] },
   ];
   return (
     <div className="space-y-1">
       {rows.map((r) => (
         <div key={r.action} className="flex items-center gap-2 text-xs">
-          <span className="w-40 shrink-0 text-white/75">{r.action}</span>
+          <span className="w-64 shrink-0 text-white/75">{r.action}</span>
           <span className="flex items-center gap-1">
             {r.keys.map((k) => <KeyCap key={k} label={k} />)}
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、右手 J/K/L/U/I + Space でアクション。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
     </div>
   );
 }
@@ -827,7 +833,7 @@ export default function FighterOnline() {
         right: has(KEY_RIGHT) || touch.right,
         jump: has(KEY_JUMP) || touch.jump,
         attack: has(KEY_ATTACK) || touch.attack,
-        down: has(KEY_SHIELD) || touch.shield || touch.down,
+        down: has(KEY_DOWN) || touch.down,
         shield: has(KEY_SHIELD) || touch.shield,
         up: has(KEY_UP) || touch.up,
         special: has(KEY_SPECIAL) || touch.special,
@@ -1154,20 +1160,20 @@ export default function FighterOnline() {
             {phase === "fight" && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between p-2 md:hidden" aria-label="タッチ操作">
                 {/* 左: 移動 Dパッド */}
-                <div className="pointer-events-auto relative h-[172px] w-[168px]">
-                  <button type="button" {...holdProps("up")} aria-label="上" className="absolute left-[56px] top-0 h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↑</button>
-                  <button type="button" {...holdProps("left")} aria-label="左" className="absolute left-0 top-[58px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">◀</button>
-                  <button type="button" {...holdProps("right")} aria-label="右" className="absolute left-[112px] top-[58px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">▶</button>
-                  <button type="button" {...holdProps("down")} aria-label="下" className="absolute left-[56px] top-[116px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↓</button>
+                <div className="pointer-events-auto relative h-[200px] w-[192px]">
+                  <button type="button" {...holdProps("up")} aria-label="上" className="absolute left-[64px] top-0 h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↑</button>
+                  <button type="button" {...holdProps("left")} aria-label="左" className="absolute left-0 top-[68px] h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">◀</button>
+                  <button type="button" {...holdProps("right")} aria-label="右" className="absolute left-[128px] top-[68px] h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">▶</button>
+                  <button type="button" {...holdProps("down")} aria-label="下" className="absolute left-[64px] top-[136px] h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↓</button>
                 </div>
                 {/* 右: アクションクラスター (攻撃が一番大きい) */}
-                <div className="pointer-events-auto relative h-[196px] w-[232px]">
-                  <button type="button" {...holdProps("shield")} aria-label="シールド" className="absolute right-0 bottom-[88px] h-16 w-16 rounded-full border border-white/30 bg-slate-400/55 text-xs font-black text-white active:bg-slate-300/70 touch-none">シールド</button>
-                  <button type="button" onPointerDown={() => touchTap("special")} aria-label="必殺" className="absolute right-[88px] bottom-[76px] h-16 w-16 rounded-full border border-white/30 bg-red-500/60 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
-                  <button type="button" {...holdProps("jump")} aria-label="ジャンプ" className="absolute right-[88px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
-                  <button type="button" {...holdProps("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-[84px] w-[84px] rounded-full border-2 border-white/40 bg-emerald-500/65 text-xl font-black text-white active:bg-emerald-400/85 touch-none">攻撃</button>
-                  <button type="button" onPointerDown={() => touchTap("grab")} aria-label="つかみ" className="absolute right-[152px] bottom-0 h-[60px] w-[60px] rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
-                  <button type="button" onPointerDown={() => touchTap("taunt")} aria-label="アピール" className="absolute right-[152px] bottom-[68px] h-14 w-14 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
+                <div className="pointer-events-auto relative h-[200px] w-[304px]">
+                  <button type="button" {...holdProps("shield")} aria-label="シールド" className="absolute right-0 bottom-[128px] h-[72px] w-[72px] rounded-full border border-white/30 bg-slate-400/55 text-xs font-black text-white active:bg-slate-300/70 touch-none">シールド</button>
+                  <button type="button" onPointerDown={() => touchTap("special")} aria-label="必殺" className="absolute right-[128px] bottom-[112px] h-[72px] w-[72px] rounded-full border border-white/30 bg-red-500/60 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
+                  <button type="button" {...holdProps("jump")} aria-label="ジャンプ" className="absolute right-[128px] bottom-0 h-24 w-24 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
+                  <button type="button" {...holdProps("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-28 w-28 rounded-full border-2 border-white/40 bg-emerald-500/65 text-xl font-black text-white active:bg-emerald-400/85 touch-none">攻撃</button>
+                  <button type="button" onPointerDown={() => touchTap("grab")} aria-label="つかみ" className="absolute right-[240px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
+                  <button type="button" onPointerDown={() => touchTap("taunt")} aria-label="アピール" className="absolute right-[240px] bottom-[80px] h-14 w-14 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
                 </div>
               </div>
             )}

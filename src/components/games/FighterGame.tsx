@@ -23,8 +23,16 @@ type Mode = "cpu" | "two";
 type Phase = "select" | "fight" | "result";
 type FighterPose = "idle" | "attack" | "shield" | "dizzy" | "ledge" | "taunt" | "crouch";
 
-const P1_KEYS = { left: "KeyA", right: "KeyD", jump: "KeyW", up: "KeyE", shield: "KeyS", attack: "KeyF", special: "KeyG", grab: "KeyR", taunt: "KeyT", down: "KeyS" };
-const P2_KEYS = { left: "ArrowLeft", right: "ArrowRight", jump: "ArrowUp", up: "ShiftRight", shield: "ArrowDown", attack: "Slash", special: "Period", grab: "Comma", taunt: "KeyM", down: "ArrowDown" };
+// 1人用キーボード配置 (デフォルト)。左手 WASD で移動、右手 J/K/L/U/I + Space で
+// アクションに分ける両手配置: 攻撃 J は右手人差し指の一番押しやすい位置、
+// ジャンプ Space は親指の一番大きいキー。空中で下＋攻撃 (空下) を出すため、
+// 下 (S) とシールド (L) は必ず別のキーにする (同じキーだとシールドが優先され
+// 空中回避が出て空下が出なくなる)。
+const SOLO_KEYS = { left: "KeyA", right: "KeyD", jump: "Space", up: "KeyW", shield: "KeyL", attack: "KeyJ", special: "KeyK", grab: "KeyU", taunt: "KeyI", down: "KeyS" };
+// 2人対戦モード専用の分割配置 (2人モードを選んだときだけ使う)。こちらも
+// 下とシールドは別キーにしている (1P: 下 S / シールド 左Shift、2P: 下 ↓ / シールド Enter)。
+const P1_KEYS = { left: "KeyA", right: "KeyD", jump: "KeyW", up: "KeyE", shield: "ShiftLeft", attack: "KeyF", special: "KeyG", grab: "KeyR", taunt: "KeyT", down: "KeyS" };
+const P2_KEYS = { left: "ArrowLeft", right: "ArrowRight", jump: "ArrowUp", up: "ShiftRight", shield: "Enter", attack: "Slash", special: "Period", grab: "Comma", taunt: "KeyM", down: "ArrowDown" };
 
 const STAGE_W = 1280;
 const STAGE_H = 720;
@@ -951,35 +959,34 @@ function KeyCap({ label }: { label: string }) {
 }
 
 function ControlsLegend() {
-  const rows: { action: string; p1: string[]; p2: string[] }[] = [
-    { action: "移動", p1: ["A", "D"], p2: ["←", "→"] },
-    { action: "ジャンプ", p1: ["W"], p2: ["↑"] },
-    { action: "上 (上スマッシュ・上必殺)", p1: ["E"], p2: ["右Shift"] },
-    { action: "シールド / 下 (急降下)", p1: ["S"], p2: ["↓"] },
-    { action: "攻撃 (長押しでスマッシュため)", p1: ["F"], p2: ["/"] },
-    { action: "必殺", p1: ["G"], p2: ["."] },
-    { action: "つかみ", p1: ["R"], p2: [","] },
-    { action: "アピール", p1: ["T"], p2: ["M"] },
+  // 1人用配置をメイン表示。2人対戦モードのときだけ分割配置になる。
+  const rows: { action: string; keys: string[] }[] = [
+    { action: "移動", keys: ["A", "D"] },
+    { action: "ジャンプ", keys: ["Space"] },
+    { action: "上 (上スマッシュ・上必殺)", keys: ["W"] },
+    { action: "下 (急降下・下強 / 空中で下＋攻撃で空下)", keys: ["S"] },
+    { action: "シールド", keys: ["L"] },
+    { action: "攻撃 (タップで強攻撃、長押しでスマッシュため)", keys: ["J"] },
+    { action: "必殺", keys: ["K"] },
+    { action: "つかみ", keys: ["U"] },
+    { action: "アピール", keys: ["I"] },
   ];
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2 text-[11px] text-white/50">
-        <span className="w-36 shrink-0">操作</span>
-        <span className="w-[74px] font-bold">1P</span>
-        <span className="font-bold">2P</span>
+        <span className="w-64 shrink-0">操作 (1人用)</span>
+        <span className="font-bold">キー</span>
       </div>
       {rows.map((r) => (
         <div key={r.action} className="flex items-center gap-2 text-xs">
-          <span className="w-36 shrink-0 text-white/75">{r.action}</span>
-          <span className="flex w-[74px] items-center gap-1">
-            {r.p1.map((k) => <KeyCap key={k} label={k} />)}
-          </span>
+          <span className="w-64 shrink-0 text-white/75">{r.action}</span>
           <span className="flex items-center gap-1">
-            {r.p2.map((k) => <KeyCap key={k} label={k} />)}
+            {r.keys.map((k) => <KeyCap key={k} label={k} />)}
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、右手 J/K/L/U/I + Space でアクション。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45">2人対戦を選ぶと 1P は A/D/W/E/S/F/G/R/T (シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>
     </div>
   );
 }
@@ -1073,7 +1080,7 @@ export default function FighterGame() {
     const down = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const all = [...Object.values(P1_KEYS), ...Object.values(P2_KEYS)];
+      const all = [...Object.values(SOLO_KEYS), ...Object.values(P1_KEYS), ...Object.values(P2_KEYS)];
       if (all.includes(e.code)) e.preventDefault();
       keysRef.current.add(e.code);
     };
@@ -1092,17 +1099,19 @@ export default function FighterGame() {
   const readInputs = useCallback((): [FighterInput, FighterInput] => {
     const keys = keysRef.current;
     const t = touchRef.current;
+    // 1人用 (CPU対戦) は SOLO_KEYS、2人対戦のときだけ P1_KEYS を使う。
+    const KM = modeRef.current === "two" ? P1_KEYS : SOLO_KEYS;
     const p1: FighterInput = {
-      left: keys.has(P1_KEYS.left) || t.left,
-      right: keys.has(P1_KEYS.right) || t.right,
-      jump: keys.has(P1_KEYS.jump) || t.jump,
-      up: keys.has(P1_KEYS.up) || t.up,
-      attack: keys.has(P1_KEYS.attack) || t.attack,
-      special: keys.has(P1_KEYS.special) || t.special,
-      grab: keys.has(P1_KEYS.grab) || t.grab,
-      taunt: keys.has(P1_KEYS.taunt) || t.taunt,
-      down: keys.has(P1_KEYS.down) || t.down,
-      shield: keys.has(P1_KEYS.shield) || t.shield,
+      left: keys.has(KM.left) || t.left,
+      right: keys.has(KM.right) || t.right,
+      jump: keys.has(KM.jump) || t.jump,
+      up: keys.has(KM.up) || t.up,
+      attack: keys.has(KM.attack) || t.attack,
+      special: keys.has(KM.special) || t.special,
+      grab: keys.has(KM.grab) || t.grab,
+      taunt: keys.has(KM.taunt) || t.taunt,
+      down: keys.has(KM.down) || t.down,
+      shield: keys.has(KM.shield) || t.shield,
     };
     const m = matchRef.current;
     const p2: FighterInput =
@@ -1527,6 +1536,7 @@ export default function FighterGame() {
                   </button>
                 ))}
               </div>
+              {mode === "two" && <p className="text-[11px] text-white/50">2人対戦では 1P は左半分 (A/D/W/E/S/F/G/R/T・シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">CPU Lv.</span>
                 <input
@@ -1664,20 +1674,20 @@ export default function FighterGame() {
           {phase === "fight" && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between p-2 sm:hidden" aria-label="タッチ操作">
               {/* 左: 移動 Dパッド */}
-              <div className="pointer-events-auto relative h-[172px] w-[168px]">
-                <button type="button" {...touchBtn("up")} aria-label="上" className="absolute left-[56px] top-0 h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↑</button>
-                <button type="button" {...touchBtn("left")} aria-label="左" className="absolute left-0 top-[58px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">◀</button>
-                <button type="button" {...touchBtn("right")} aria-label="右" className="absolute left-[112px] top-[58px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">▶</button>
-                <button type="button" {...touchBtn("down")} aria-label="下" className="absolute left-[56px] top-[116px] h-14 w-14 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↓</button>
+              <div className="pointer-events-auto relative h-[200px] w-[192px]">
+                <button type="button" {...touchBtn("up")} aria-label="上" className="absolute left-[64px] top-0 h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↑</button>
+                <button type="button" {...touchBtn("left")} aria-label="左" className="absolute left-0 top-[68px] h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">◀</button>
+                <button type="button" {...touchBtn("right")} aria-label="右" className="absolute left-[128px] top-[68px] h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">▶</button>
+                <button type="button" {...touchBtn("down")} aria-label="下" className="absolute left-[64px] top-[136px] h-16 w-16 rounded-full border border-white/30 bg-slate-900/45 text-lg font-black text-white active:bg-slate-700/60 touch-none">↓</button>
               </div>
               {/* 右: アクションクラスター (攻撃が一番大きい) */}
-              <div className="pointer-events-auto relative h-[196px] w-[232px]">
-                <button type="button" {...touchBtn("shield")} aria-label="シールド" className="absolute right-0 bottom-[88px] h-16 w-16 rounded-full border border-white/30 bg-slate-400/55 text-xs font-black text-white active:bg-slate-300/70 touch-none">シールド</button>
-                <button type="button" {...touchBtn("special")} aria-label="必殺" className="absolute right-[88px] bottom-[76px] h-16 w-16 rounded-full border border-white/30 bg-red-500/60 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
-                <button type="button" {...touchBtn("jump")} aria-label="ジャンプ" className="absolute right-[88px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
-                <button type="button" {...touchBtn("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-[84px] w-[84px] rounded-full border-2 border-white/40 bg-emerald-500/65 text-xl font-black text-white active:bg-emerald-400/85 touch-none">攻撃</button>
-                <button type="button" {...touchBtn("grab")} aria-label="つかみ" className="absolute right-[152px] bottom-0 h-[60px] w-[60px] rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
-                <button type="button" {...touchBtn("taunt")} aria-label="アピール" className="absolute right-[152px] bottom-[68px] h-14 w-14 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
+              <div className="pointer-events-auto relative h-[200px] w-[304px]">
+                <button type="button" {...touchBtn("shield")} aria-label="シールド" className="absolute right-0 bottom-[128px] h-[72px] w-[72px] rounded-full border border-white/30 bg-slate-400/55 text-xs font-black text-white active:bg-slate-300/70 touch-none">シールド</button>
+                <button type="button" {...touchBtn("special")} aria-label="必殺" className="absolute right-[128px] bottom-[112px] h-[72px] w-[72px] rounded-full border border-white/30 bg-red-500/60 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
+                <button type="button" {...touchBtn("jump")} aria-label="ジャンプ" className="absolute right-[128px] bottom-0 h-24 w-24 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
+                <button type="button" {...touchBtn("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-28 w-28 rounded-full border-2 border-white/40 bg-emerald-500/65 text-xl font-black text-white active:bg-emerald-400/85 touch-none">攻撃</button>
+                <button type="button" {...touchBtn("grab")} aria-label="つかみ" className="absolute right-[240px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
+                <button type="button" {...touchBtn("taunt")} aria-label="アピール" className="absolute right-[240px] bottom-[80px] h-14 w-14 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
               </div>
             </div>
           )}
