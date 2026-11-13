@@ -279,14 +279,6 @@ export default function HomePage() {
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
             )}
-            {/* 理由ラベルは具体的なものだけ表示する。「おすすめ」は既に
-                おすすめタブの中にいるので冗長（デフォルトの理由）なため出さない。 */}
-            {scope === "recommended" && p.recommendReason && p.recommendReason !== "おすすめ" && (
-              <div className="px-4 pt-3 flex items-center gap-1.5 text-xs text-muted">
-                <Sparkles size={12} className="text-[var(--accent)] shrink-0" />
-                <span>{p.recommendReason}</span>
-              </div>
-            )}
             <PostCard post={p} onDelete={() => loadFirstPage()} index={i} onNotInterested={handleNotInterested} />
           </div>
         ))}
