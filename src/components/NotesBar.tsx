@@ -8,6 +8,7 @@ import { useSession } from "next-auth/react";
 import { Plus, Send, Trash2, UsersRound, X, PenLine } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { getSocket } from "@/lib/socket";
+import { useMeCached } from "@/hooks/useSharedData";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const MAX_LEN = 60;
@@ -15,7 +16,9 @@ const MAX_LEN = 60;
 export default function NotesBar() {
   const { data: session } = useSession();
   const meId = session?.user?.id;
-  const { data: meProfile } = useSWR(meId ? "/api/me" : null, fetcher, { refreshInterval: 60000 });
+  // /api/me は SidebarNav が 30 秒でポーリングしているため、ここは
+  // キャッシュ読み取りのみ (重複ポーリング防止)。
+  const { data: meProfile } = useMeCached();
   const { data, mutate } = useSWR("/api/notes", fetcher, { refreshInterval: 30000 });
   const [modalOpen, setModalOpen] = useState(false);
   const [text, setText] = useState("");

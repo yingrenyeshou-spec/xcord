@@ -7,11 +7,25 @@ import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import Lightbox from "./Lightbox";
 
 // チャンネル/DM/グループメッセージの添付(images配列)を、種類に応じて
-// 画像はサムネイル、動画は再生プレイヤー、それ以外(HTML等)はダウンロードリンクとして表示する。
+// 画像はサムネイル、動画は再生プレイヤー、音声は波形＋再生プレイヤー、
+// それ以外(HTML等)はダウンロードリンクとして表示する。
 //
 // 画像・動画のサムネイルはクリックで共通のLightboxを開き、拡大表示・前後移動・
 // 保存ができるようにする(以前はサムネイルを開く/保存する手段が無く、
 // 縮小されたサムネイルを右クリック/長押しするしかなかった)。
+// URL から決定的な疑似波形 (16 本) を作る。再描画しても同じ形になる
+// (実際の音声波形ではなく見た目の目安。録音データの波形解析はしない)。
+function waveformBars(url: string): number[] {
+  let h = 0;
+  for (let i = 0; i < url.length; i++) h = (h * 31 + url.charCodeAt(i)) >>> 0;
+  const bars: number[] = [];
+  for (let i = 0; i < 16; i++) {
+    h = (h * 1103515245 + 12345) >>> 0;
+    bars.push(5 + (h % 20));
+  }
+  return bars;
+}
+
 export default function AttachmentGrid({
   urls,
   maxSize = 220,
@@ -40,6 +54,19 @@ export default function AttachmentGrid({
               alt=""
               onClick={() => setOpenIndex(i)}
             />
+          );
+        }
+        if (kind === "audio") {
+          const bars = waveformBars(url);
+          return (
+            <div key={i} className="flex items-center gap-2 px-3 py-2 rounded-lg border border-app bg-tertiary/50 w-full max-w-[280px]">
+              <div className="flex items-end gap-[2px] h-6 shrink-0 text-muted" aria-hidden="true">
+                {bars.map((h, j) => (
+                  <span key={j} className="w-[3px] rounded-full bg-current opacity-60" style={{ height: `${h}px` }} />
+                ))}
+              </div>
+              <audio src={url} controls preload="metadata" className="h-8 min-w-0 flex-1" />
+            </div>
           );
         }
         if (kind === "video") {

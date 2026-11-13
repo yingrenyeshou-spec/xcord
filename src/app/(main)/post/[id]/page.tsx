@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowLeft, Send } from "lucide-react";
@@ -20,8 +20,30 @@ export default function PostThreadPage() {
   const { data: post, mutate } = useSWR(postId ? `/api/posts/${postId}` : null, fetcher);
   // 返信の並び替え（B-44）。X と同じ3種：新しい順・古い順・話題の順。
   const [replySort, setReplySort] = useState<"latest" | "oldest" | "top">("oldest");
+  // 返信の追加ページング（#5）。API は先頭ページに repliesNextCursor
+  // (`ISO|id`) を返す。追加分は extraReplies に貯めて並び替えに混ぜる。
+  const [extraReplies, setExtraReplies] = useState<any[]>([]);
+  const [extraCursor, setExtraCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMoreReplies, setLoadingMoreReplies] = useState(false);
+  useEffect(() => { setExtraReplies([]); setExtraCursor(undefined); }, [postId]);
+  const nextRepliesCursor = extraCursor === undefined ? (post?.repliesNextCursor ?? null) : extraCursor;
+  const loadMoreReplies = async () => {
+    if (!nextRepliesCursor || loadingMoreReplies) return;
+    setLoadingMoreReplies(true);
+    try {
+      const [iso, id] = String(nextRepliesCursor).split("|");
+      const data = await fetcher(`/api/posts/${postId}?repliesCursor=${encodeURIComponent(iso)}&repliesCursorId=${encodeURIComponent(id || "")}`);
+      const seen = new Set([...(post?.replies || []), ...extraReplies].map((x: any) => x.id));
+      const fresh = (data?.replies || []).filter((r: any) => !seen.has(r.id));
+      setExtraReplies((prev) => [...prev, ...fresh]);
+      setExtraCursor(data?.repliesNextCursor ?? null);
+    } finally {
+      setLoadingMoreReplies(false);
+    }
+  };
+  const allReplies = useMemo(() => [...(post?.replies || []), ...extraReplies], [post?.replies, extraReplies]);
   const sortedReplies = useMemo(() => {
-    const list = [...(post?.replies || [])];
+    const list = [...allReplies];
     const engagement = (r: any) => {
       const likes = (r.reactions || []).find((x: any) => x.emoji === "❤️")?.count || 0;
       return likes + (r._count?.reposts || 0) + (r._count?.replies || 0);
@@ -34,7 +56,7 @@ export default function PostThreadPage() {
       });
     }
     return list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-  }, [post?.replies, replySort]);
+  }, [allReplies, replySort]);
   const [reply, setReply] = useState("");
   const autoFocusReply = searchParams?.get("reply") === "1";
   const [images, setImages] = useState<string[]>([]);
@@ -159,6 +181,13 @@ export default function PostThreadPage() {
                 <PostCard post={r} onDelete={() => mutate()} index={i} />
               </div>
             ))}
+          </div>
+        )}
+        {nextRepliesCursor && (
+          <div className="p-4 text-center">
+            <button onClick={loadMoreReplies} disabled={loadingMoreReplies} className="btn">
+              {loadingMoreReplies ? "読み込み中..." : "もっと見る"}
+            </button>
           </div>
         )}
       </section>

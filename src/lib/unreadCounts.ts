@@ -6,6 +6,7 @@
 // 未読数が表示されなくなる（500 エラーになる）事態だけは避ける。
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
+import { notExpiredWhere } from "./dmPrivacy";
 
 export type UnreadThreshold = { key: string; since: Date };
 
@@ -50,6 +51,9 @@ async function countUnreadByKey({
               ON s.ord = k.ord
             WHERE m."senderId" <> ${me}
               AND m."createdAt" > s."since"
+              -- 消えるメッセージ: 期限切れ (expiresAt <= now) は未読に数えない。
+              -- GroupMessage にのみ expiresAt がある (ChannelMessage には無い)。
+              AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
             GROUP BY m."conversationId"
           `);
     for (const row of rows as Array<{ channelId?: string; conversationId?: string; count: number }>) {
@@ -68,7 +72,8 @@ async function countUnreadByKey({
             where: { channelId: t.key, createdAt: { gt: t.since }, userId: { not: me } },
           })
         : prisma.groupMessage.count({
-            where: { conversationId: t.key, createdAt: { gt: t.since }, senderId: { not: me } },
+            // 消えるメッセージ: 期限切れは未読に数えない (集計 SQL 分岐と同じ条件)。
+            where: { conversationId: t.key, createdAt: { gt: t.since }, senderId: { not: me }, ...notExpiredWhere() },
           })
     )
   );

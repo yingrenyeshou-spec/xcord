@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // 管理者用：認証バッジ申請の一覧（未審査＋直近の審査済み）。
 export async function GET() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.isAdmin) return NextResponse.json({ error: "管理者専用です" }, { status: 403 });
+  // C5: JWT クレームではなく DB の isAdmin を再確認する (降格したら即座に権限を失う)。
+  if (!(await requireAdminSession())) return NextResponse.json({ error: "管理者専用です" }, { status: 403 });
   const requests = await prisma.verificationRequest.findMany({
     orderBy: { createdAt: "desc" },
     take: 50,

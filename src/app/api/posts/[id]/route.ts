@@ -178,20 +178,58 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     }
   }
 
+  // 返信ツリーの BFS。バズ投稿で全返信を一度に取得しないよう、階層ごとに
+  // 上限 (100件・古い順) を付ける。1 段目 (直接の返信) はカーソルで
+  // ページングできる (?repliesCursor=<ISO>&repliesCursorId=<id>、50件ずつ
+  // 古い順)。既定の呼び出し (カーソル無し) は従来どおり全ツリー (上限付き)
+  // を replies に返すため、詳細ページはそのまま動く。次ページ用の
+  // カーソル (repliesNextCursor) は `ISO|id` 形式で返す。
+  const REPLY_LEVEL_TAKE = 100;
+  const REPLY_PAGE_TAKE = 50;
+  const replyParams = new URL(req.url).searchParams;
+  const cursorRaw = (replyParams.get("repliesCursor") || "").trim();
+  const cursorIdRaw = (replyParams.get("repliesCursorId") || "").trim();
+  const cursorDate = cursorRaw ? new Date(cursorRaw) : null;
+  const hasCursor = !!cursorDate && !Number.isNaN(cursorDate.getTime());
+  let replyCursorWhere: Record<string, any> = {};
+  if (hasCursor && cursorDate) {
+    replyCursorWhere = cursorIdRaw
+      ? { OR: [{ createdAt: { gt: cursorDate } }, { createdAt: cursorDate, id: { gt: cursorIdRaw } }] }
+      : { createdAt: { gt: cursorDate } };
+  }
+  const firstLevelTake = hasCursor ? REPLY_PAGE_TAKE : REPLY_LEVEL_TAKE;
+
   const allReplies: any[] = [];
   let parentIds = [params.id];
+  let firstLevelFetched: any[] = [];
+  let repliesHasMore = false;
   for (let depth = 0; depth < MAX_DEPTH && parentIds.length > 0; depth += 1) {
     const level = await prisma.post.findMany({
-      where: { parentId: { in: parentIds } },
+      where:
+        depth === 0
+          ? { parentId: { in: parentIds }, ...replyCursorWhere }
+          : { parentId: { in: parentIds } },
       orderBy: { createdAt: "asc" },
+      take: depth === 0 ? firstLevelTake : REPLY_LEVEL_TAKE,
       include: replyInclude,
     });
     if (level.length === 0) break;
+    if (depth === 0) {
+      firstLevelFetched = level;
+      repliesHasMore = level.length >= firstLevelTake;
+    }
     const visibleLevel = level.filter((r) => canView(r));
     allReplies.push(...visibleLevel);
     parentIds = visibleLevel.map((p) => p.id);
   }
   allReplies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+  // 次ページ用のカーソルは、取得した直接の返信のうち最後の1件から作る
+  // (見えない返信が混ざっていても位置がずれないよう、フィルタ前の行を使う)。
+  const repliesNextCursor =
+    repliesHasMore && firstLevelFetched.length > 0
+      ? `${new Date(firstLevelFetched[firstLevelFetched.length - 1].createdAt).toISOString()}|${firstLevelFetched[firstLevelFetched.length - 1].id}`
+      : null;
 
   // P0-9: リアクションは集計（件数＋自分のリアクション）のみにする。
   // ブックマークもこのページの投稿分だけ取得する（全件取得しない）。
@@ -227,7 +265,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     return { ...shape(r), ...extra };
   });
 
-  return NextResponse.json({ ...shape(post), ancestors: ancestors.map(shape), replies: shapedReplies });
+  return NextResponse.json({ ...shape(post), ancestors: ancestors.map(shape), replies: shapedReplies, repliesNextCursor, repliesHasMore });
 }
 
 // P1-9: 投稿の編集 (本文・画像・公開範囲)。投稿者本人または管理者のみ。

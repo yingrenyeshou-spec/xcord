@@ -69,15 +69,27 @@ export default function ProfilePage() {
     setHasMoreMedia(true);
   }, [tab, username]);
   useEffect(() => {
-    if (posts) setHasMorePosts(posts.length >= 50);
-  }, [posts]);
+    if (tab === "likes") {
+      // サーバー駆動の hasMore (件数では判定しない。#14 の行き止まり対策)。
+      if (posts && !Array.isArray(posts)) setHasMorePosts(!!posts.hasMore);
+    } else if (posts) {
+      setHasMorePosts(posts.length >= 50);
+    }
+  }, [posts, tab]);
   useEffect(() => {
     if (mediaPosts) setHasMoreMedia(mediaPosts.length >= 50);
   }, [mediaPosts]);
 
+  // いいねタブは { posts, hasMore } を返す (サーバー駆動の hasMore)。
+  // 他タブは配列のまま。表示・ページングでは postsList を使う。
+  const postsList = tab === "likes"
+    ? (Array.isArray(posts) ? posts : (posts?.posts ?? []))
+    : posts;
+  const showMorePosts = tab === "likes" ? hasMorePosts : !!postsList && postsList.length >= 50 && hasMorePosts;
+
   const loadMorePosts = async () => {
     if (!user || loadingMore || !hasMorePosts) return;
-    const all = [...(posts || []), ...extraPosts];
+    const all = [...(postsList || []), ...extraPosts];
     const last = all[all.length - 1];
     if (!last) return;
     const cursor = tab === "posts" ? last._sortAt || last.createdAt : tab === "likes" ? last.likedAt || last.createdAt : last.createdAt;
@@ -87,12 +99,13 @@ export default function ProfilePage() {
     try {
       const scope = tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user";
       const data = await fetcher(`/api/posts?scope=${scope}&userId=${user.id}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
-      const list = Array.isArray(data) ? data : [];
+      const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setExtraPosts((prev) => {
-        const existing = new Set([...(posts || []), ...prev].map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
+        const existing = new Set([...(postsList || []), ...prev].map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
         return [...prev, ...list.filter((p: any) => !existing.has(p.repostId ? `rp-${p.repostId}` : p.id))];
       });
-      setHasMorePosts(list.length >= 50);
+      // いいねタブはサーバー返却の hasMore を使う (件数では判定しない)。
+      setHasMorePosts(tab === "likes" && data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
     } finally {
       setLoadingMore(false);
     }
@@ -447,12 +460,12 @@ export default function ProfilePage() {
                 ))}
               </div>
             )}
-            {posts?.length === 0 && (
+            {postsList?.length === 0 && (
               <div className="p-8 text-center text-muted">
                 {tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
               </div>
             )}
-            {[...(posts || []), ...extraPosts]
+            {[...(postsList || []), ...extraPosts]
               .filter((p: any) => tab !== "posts" || !pinnedIds.includes(p.id))
               .map((p: any, i: number) => (
                 <PostCard
@@ -464,7 +477,7 @@ export default function ProfilePage() {
                   pinDisabled={pinLoading}
                 />
               ))}
-            {posts && posts.length >= 50 && hasMorePosts && (
+            {postsList && showMorePosts && (
               <button onClick={loadMorePosts} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary border-t border-app disabled:opacity-50">
                 {loadingMore ? "読み込み中…" : "もっと見る"}
               </button>

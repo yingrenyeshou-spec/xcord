@@ -57,6 +57,7 @@ export function useVoiceChannel() {
   const peerJoinedHandlerRef = useRef<((payload: any) => void) | null>(null);
   const signalHandlerRef = useRef<((payload: any) => void) | null>(null);
   const peerLeftHandlerRef = useRef<((payload: any) => void) | null>(null);
+  const soundboardHandlerRef = useRef<((payload: any) => void) | null>(null);
 
   const cleanup = useCallback(() => {
     pcsRef.current.forEach((pc) => pc.close());
@@ -185,6 +186,19 @@ export function useVoiceChannel() {
     s.on("voice:peer-left", onPeerLeft);
     s.on("voice:audio-changed", onAudioChanged);
     s.on("voice:audio-level", onAudioLevel);
+    // サウンドボード: 同じボイスチャンネルの誰かが効果音を鳴らした。
+    // <audio> 要素 (HTMLAudioElement) で再生する。ブラウザの自動再生制限で
+    // 弾かれた場合は無音でスキップする (参加時のクリック操作があれば通常は鳴る)。
+    const onSoundboardPlayed = ({ audioUrl }: any) => {
+      if (!audioUrl) return;
+      try {
+        const audio = new Audio(audioUrl);
+        audio.volume = 0.8;
+        void audio.play().catch(() => {});
+      } catch {}
+    };
+    soundboardHandlerRef.current = onSoundboardPlayed;
+    s.on("soundboard:played", onSoundboardPlayed);
   }, [createPC, audioEnabled]);
 
   const leave = useCallback(() => {
@@ -195,6 +209,7 @@ export function useVoiceChannel() {
     if (signalHandlerRef.current) s.off("voice:signal", signalHandlerRef.current);
     if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
     if (joinDeniedHandlerRef.current) s.off("voice:join-denied", joinDeniedHandlerRef.current);
+    if (soundboardHandlerRef.current) s.off("soundboard:played", soundboardHandlerRef.current);
     s.off("voice:audio-changed");
     s.off("voice:audio-level");
     // localStream (state) ではなく localStreamRef を参照する。state はクロージャ経由で

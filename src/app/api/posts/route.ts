@@ -223,8 +223,12 @@ export async function GET(req: Request) {
     // visibleRootFilter は非管理者向けに AND を含むため、タグ条件と合成する。
     const rootAnd: any[] = Array.isArray((visibleRootFilter as any).AND) ? [...(visibleRootFilter as any).AND] : [];
     const and: any[] = [...rootAnd, ...tags.map((tag) => ({ content: { contains: `#${tag}`, mode: "insensitive" } }))];
-    const found = await prisma.post.findMany({
-      where: {
+    // 複合カーソル (createdAt, id) + 50 件集まるまで繰り返し取得。
+    // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で
+    // 後処理する。1 バッチでは 50 件に届かないことがあるので、生の取得位置
+    // (最後の生ポスト) でカーソルを進めながら最大 5 バッチまで繰り返す。
+    const buildWhere = (cursor: { createdAt: Date; id: string } | null) => {
+      const w: any = {
         ...(and.length ? { AND: and } : {}),
         ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
         ...(textQuery ? { content: { contains: textQuery, mode: "insensitive" } } : {}),
@@ -240,22 +244,44 @@ export async function GET(req: Request) {
           : {}),
         ...(since || until ? { createdAt: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } } : {}),
         ...(has === "poll" ? { poll: { isNot: null } } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-      include: includeWithMe,
-    });
+      };
+      if (cursor) {
+        const cursorCond = cursor.id
+          ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }
+          : { createdAt: { lt: cursor.createdAt } };
+        w.AND = [...(Array.isArray(w.AND) ? w.AND : []), cursorCond];
+      }
+      return w;
+    };
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = 200;
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const collected: any[] = [];
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で後処理する。
     const URL_RE = /https?:\/\/\S+/;
-    const filtered = found.filter((p) => {
+    const hasFilter = (p: any) => {
       if (!has || has === "poll") return true;
       const urls = [...(p.images || []), ...(p.imageUrl ? [p.imageUrl] : [])];
       if (has === "image") return urls.some((u) => getAttachmentKind(u) === "image");
       if (has === "video") return urls.some((u) => getAttachmentKind(u) === "video");
       if (has === "link") return URL_RE.test(p.content);
       return true;
-    });
-    const page = filtered.slice(0, 50);
+    };
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const found = await prisma.post.findMany({
+        where: buildWhere(cursor),
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include: includeWithMe,
+      });
+      if (found.length === 0) break;
+      cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
+      collected.push(...found.filter(hasFilter));
+      if (found.length < BATCH_SIZE) break;
+    }
+    const page = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
     await loadBookmarksFor(page);
     return NextResponse.json(page.map(shape));
@@ -265,18 +291,40 @@ export async function GET(req: Request) {
     const tag = (searchParams.get("tag") || "").trim().replace(/^#/, "").toLowerCase();
     if (!tag) return NextResponse.json([]);
     const excludeIds = Array.from(await getExcludeIds());
-    const found = await prisma.post.findMany({
-      where: {
-        content: { contains: `#${tag}`, mode: "insensitive" },
-        ...visibleRootFilter,
-        ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      include: includeWithMe,
-    });
+    const where: any = {
+      content: { contains: `#${tag}`, mode: "insensitive" },
+      ...visibleRootFilter,
+      ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
+    };
     const tagRe = new RegExp(`#${tag}(?![\\p{L}\\p{N}_])`, "iu");
-    const filtered = found.filter((p) => tagRe.test(p.content));
+    // 複合カーソル (createdAt, id) + 正規表現フィルタで弾かれる分を補うため、
+    // 50 件集まるまで繰り返し取得する (生の取得位置でカーソルを進める)。
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = 50;
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const collected: any[] = [];
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const batchWhere: any = { ...where };
+      if (cursor) {
+        const cursorCond = cursor.id
+          ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }
+          : { createdAt: { lt: cursor.createdAt } };
+        batchWhere.AND = [...(Array.isArray(batchWhere.AND) ? batchWhere.AND : []), cursorCond];
+      }
+      const found = await prisma.post.findMany({
+        where: batchWhere,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include: includeWithMe,
+      });
+      if (found.length === 0) break;
+      cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
+      collected.push(...found.filter((p) => tagRe.test(p.content)));
+      if (found.length < BATCH_SIZE) break;
+    }
+    const filtered = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(filtered, meId);
     await loadBookmarksFor(filtered);
     return NextResponse.json(filtered.map(shape));
@@ -350,36 +398,59 @@ export async function GET(req: Request) {
     // P1-13: フォルダ (folder=未指定/All なら全フォルダ) と本文検索 (q) での絞り込み。
     const folderParam = (searchParams.get("folder") || "").trim();
     const q = (searchParams.get("q") || "").trim();
-    const bookmarks = await prisma.bookmark.findMany({
-      where: {
+    // 複合カーソルはブックマーク自体 (createdAt, id)。可視性フィルタで弾かれる分を
+    // 補うため、投稿 50 件集まるまで繰り返し取得する (生の取得位置でカーソルを進める)。
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = 50;
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const kept: { bookmark: any; post: any }[] = [];
+    for (let b = 0; b < MAX_BATCHES && kept.length < PAGE_SIZE; b++) {
+      const where: any = {
         userId: meId,
         ...(folderParam && folderParam !== "all" ? { folder: folderParam } : {}),
         ...(q ? { post: { content: { contains: q, mode: "insensitive" } } } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      include: { post: { include: includeWithMe } },
-    });
-    const posts = bookmarks
-      .filter((b) => b.post)
-      .map((b) => b.post)
-      .filter((p) => canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
-      .filter((p) =>
-        canViewPost({
-          meId,
-          isAdmin,
-          authorId: p.authorId,
-          visibility: (p as any).visibility,
-          followingIds: allowedAuthorIds,
-          closeFriendOwnerIds,
-        })
-      );
+      };
+      if (cursor) {
+        where.OR = cursor.id
+          ? [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }]
+          : [{ createdAt: { lt: cursor.createdAt } }];
+      }
+      const batch = await prisma.bookmark.findMany({
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include: { post: { include: includeWithMe } },
+      });
+      if (batch.length === 0) break;
+      cursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
+      for (const bm of batch) {
+        if (!bm.post) continue;
+        const p: any = bm.post;
+        if (!canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds })) continue;
+        if (!canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds: allowedAuthorIds, closeFriendOwnerIds })) continue;
+        kept.push({ bookmark: bm, post: p });
+        if (kept.length >= PAGE_SIZE) break;
+      }
+      if (batch.length < BATCH_SIZE) break;
+    }
+    const pairs = kept.slice(0, PAGE_SIZE);
+    const posts = pairs.map((x) => x.post);
     await applyReactionSummaries(posts, meId);
     // ブックマーク一覧の投稿はすべて自分が保存済みのため、全件取得なしでフラグを立てる
     bookmarkedIds = new Set(posts.map((p: any) => p.id));
     // P1-13: フォルダ移動 UI 用に、各投稿のフォルダも返す
-    const folderByPost = new Map(bookmarks.map((b) => [b.postId, (b as any).folder ?? "default"]));
-    return NextResponse.json(posts.map((p) => ({ ...shape(p), bookmarkFolder: folderByPost.get(p.id) ?? "default" })));
+    const metaByPost = new Map(pairs.map((x) => [x.post.id, x.bookmark]));
+    return NextResponse.json(
+      posts.map((p) => ({
+        ...shape(p),
+        bookmarkFolder: (metaByPost.get(p.id) as any)?.folder ?? "default",
+        // カーソル用: ブックマーク自体の日時・id (投稿の日時ではない)。
+        bookmarkCreatedAt: (metaByPost.get(p.id) as any)?.createdAt ?? null,
+        bookmarkId: (metaByPost.get(p.id) as any)?.id ?? null,
+      }))
+    );
   }
 
   if (scope === "likes") {
@@ -397,41 +468,41 @@ export async function GET(req: Request) {
         where.createdAt = { lt: cursorDate };
       }
     }
+    // B4 (修正): ミュート/ブロック・鍵アカ・可視性の除外を Prisma 側で行う。
+    // 従来は 50 件取ってから JS で除外していたため、除外が多いと 50 件未満しか
+    // 返らず「もっと見る」が出ない行き止まりになっていた。PostReaction.post は
+    // onDelete: Cascade のため、フィルタ済みの 50 件はそのまま可視 50 件になる。
+    const excludeIds = await getExcludeIds();
+    const postAnd: any[] = [];
+    if (!isAdmin) {
+      if (Object.keys(privateAccountFilter).length > 0) postAnd.push(privateAccountFilter);
+      if (Object.keys(visibilityWhere).length > 0) postAnd.push(visibilityWhere);
+    }
+    if (excludeIds.size > 0) postAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
+    if (postAnd.length > 0) where.post = { is: { AND: postAnd } };
+    // サーバー駆動の hasMore: 51 件取って 50 件返し、51 件目があれば次ページあり。
     const likeReactions = await prisma.postReaction.findMany({
       where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 50,
+      take: 51,
       include: { post: { include: includeWithMe } },
     });
-    // B4: ミュート/ブロックした相手の投稿は「いいね」一覧にも出さない
-    const excludeIds = await getExcludeIds();
-    const posts = likeReactions
-      .filter((r) => r.post)
-      .map((r) => r.post)
-      .filter((p) => !excludeIds.has(p.authorId))
-      .filter((p) => canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds }))
-      .filter((p) =>
-        canViewPost({
-          meId,
-          isAdmin,
-          authorId: p.authorId,
-          visibility: (p as any).visibility,
-          followingIds: allowedAuthorIds,
-          closeFriendOwnerIds,
-        })
-      );
+    const hasMore = likeReactions.length > 50;
+    const page = likeReactions.slice(0, 50);
+    const posts = page.filter((r) => r.post).map((r) => r.post);
     await applyReactionSummaries(posts, meId);
     await loadBookmarksFor(posts);
     // カーソル用に「いいねした日時」とリアクション id を付ける
     // (PostReaction は (userId, postId, emoji) が unique のため 1 投稿 1 件)。
-    const reactionByPostId = new Map(likeReactions.filter((r) => r.post).map((r) => [r.postId, r]));
-    return NextResponse.json(
-      posts.map((p) => ({
+    const reactionByPostId = new Map(page.filter((r) => r.post).map((r) => [r.postId, r]));
+    return NextResponse.json({
+      posts: posts.map((p) => ({
         ...shape(p),
         likedAt: reactionByPostId.get(p.id)?.createdAt ?? null,
         likeReactionId: reactionByPostId.get(p.id)?.id ?? null,
-      }))
-    );
+      })),
+      hasMore,
+    });
   }
 
   // P1-13: プロフィールのメディアタブ用。画像付きの投稿だけを返す。
@@ -469,6 +540,51 @@ export async function GET(req: Request) {
     await applyReactionSummaries(media, meId);
     await loadBookmarksFor(media);
     return NextResponse.json(media.map(shape));
+  }
+
+  // SNS-1: ショート動画フィード用。動画付きの投稿だけを返す。
+  // 動画判定は拡張子ベース (getAttachmentKind) のため Prisma 側では絞り込めず、
+  // JS でフィルタして 50 件集まるまでページを繰り返す (検索の has:video と同じ方式)。
+  // attachmentMeta に kind はあるが旧データは null のため、拡張子判定が唯一確実。
+  // 他スコープと同じ複合カーソル (createdAt, id)・可視性/ミュート/ブロック条件。
+  // レスポンスは他スコープと同じ投稿配列 (cursor + cursorId で次ページ)。
+  if (scope === "video") {
+    const excludeIds = await getExcludeIds();
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = 100;
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const collected: any[] = [];
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const where: any = { ...visibleRootFilter };
+      if (excludeIds.size > 0) where.authorId = { notIn: Array.from(excludeIds) };
+      if (cursor) {
+        const cursorCond = cursor.id
+          ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }
+          : { createdAt: { lt: cursor.createdAt } };
+        where.AND = [...(Array.isArray(where.AND) ? where.AND : []), cursorCond];
+      }
+      const found = await prisma.post.findMany({
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include: includeWithMe,
+      });
+      if (found.length === 0) break;
+      cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
+      collected.push(
+        ...found.filter((p) => {
+          const urls = [...(p.images || []), ...(p.imageUrl ? [p.imageUrl] : [])];
+          return urls.some((u) => getAttachmentKind(u) === "video");
+        })
+      );
+      if (found.length < BATCH_SIZE) break;
+    }
+    const page = collected.slice(0, PAGE_SIZE);
+    await applyReactionSummaries(page, meId);
+    await loadBookmarksFor(page);
+    return NextResponse.json(page.map(shape));
   }
 
   // P2-1: おすすめフィード (機械学習なしの重み付きランキング)。
@@ -576,10 +692,22 @@ export async function GET(req: Request) {
         cursorWhere.createdAt = { lt: cursorDate };
       }
     }
+    // B4 (修正): リポスト元の除外 (ミュート/ブロック・鍵アカ・可視性) を
+    // Prisma 側で行う。従来は 50 件取ってから JS で除外していたため、
+    // 除外が多いとマージ後の 50 件に届かず、次ページへ進めないことがあった。
+    const excludeIds = await getExcludeIds();
+    const repostPostAnd: any[] = [];
+    if (!isAdmin) {
+      if (Object.keys(privateAccountFilter).length > 0) repostPostAnd.push(privateAccountFilter);
+      if (Object.keys(visibilityWhere).length > 0) repostPostAnd.push(visibilityWhere);
+    }
+    if (excludeIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
+    const repostWhere: any = { userId, ...cursorWhere };
+    if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
     const [authored, reposts, reposter] = await Promise.all([
       prisma.post.findMany({ where: { ...where, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50, include: includeWithMe }),
       prisma.repost.findMany({
-        where: { userId, ...cursorWhere },
+        where: repostWhere,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 50,
         include: { post: { include: includeWithMe } },
@@ -590,24 +718,10 @@ export async function GET(req: Request) {
     const allPosts = [...authored, ...reposts.map((r) => r.post).filter(Boolean)];
     await applyReactionSummaries(allPosts, meId);
     await loadBookmarksFor(allPosts);
-    const excludeIds = await getExcludeIds();
 
     const authoredShaped = authored.map((p) => ({ ...shape(p), _sortAt: p.createdAt }));
     const repostShaped = reposts
       .filter((r) => r.post)
-      // B4: リポスト元の投稿の作者がミュート/ブロック対象なら出さない
-      .filter((r) => !excludeIds.has(r.post.authorId))
-      .filter((r) => canViewPrivateAccount({ meId, isAdmin, authorId: r.post.authorId, authorPrivate: r.post.author?.isPrivate, allowedAuthorIds }))
-      .filter((r) =>
-        canViewPost({
-          meId,
-          isAdmin,
-          authorId: r.post.authorId,
-          visibility: (r.post as any).visibility,
-          followingIds: allowedAuthorIds,
-          closeFriendOwnerIds,
-        })
-      )
       .map((r) => ({
         ...shape(r.post),
         repostedBy: reposter,

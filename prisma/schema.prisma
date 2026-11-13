@@ -1551,3 +1551,26 @@ model BackupEvent {
   @@index([uploadedAt, id])
   @@index([changedAt])
 }
+
+model StageSpeaker {
+  id           String   @id @default(cuid())
+  channelId    String
+  userId       String
+  promotedById String
+  createdAt    DateTime @default(now())
+
+  @@unique([channelId, userId])
+  @@index([channelId])
+}
+
+model ServerSound {
+  id          String   @id @default(cuid())
+  serverId    String
+  name        String
+  audioUrl    String
+  emoji       String?
+  createdById String
+  createdAt   DateTime @default(now())
+
+  @@index([serverId])
+}

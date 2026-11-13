@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { Plus, Compass, Settings, Sparkles } from "lucide-react";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import CreateServerModal from "@/components/CreateServerModal";
+import { useReadStatesCached } from "@/hooks/useSharedData";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -19,7 +20,9 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
   const pathname = usePathname();
   const router = useRouter();
   const { data: servers, mutate } = useSWR("/api/servers", fetcher);
-  const { data: rs } = useSWR("/api/read-states", fetcher, { refreshInterval: 30000, revalidateOnFocus: true });
+  // /api/read-states は ServerRail が 30 秒でポーリングしているため、ここは
+  // キャッシュ読み取りのみ (重複ポーリング防止)。
+  const { data: rs } = useReadStatesCached();
   const [showCreate, setShowCreate] = useState(false);
 
   // Xモードでは意図的にDiscord要素(サーバー)を隠す設計を尊重し、ここでは出さない

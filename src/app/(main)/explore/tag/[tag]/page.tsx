@@ -1,5 +1,5 @@
 "use client";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -19,6 +19,37 @@ export default function HashtagPage() {
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollMemory(scrollRef, `hashtag-${tag}`, !!posts);
 
+  // ハッシュタグのページング: 50 件ずつ「もっと見る」で追加する (複合カーソル)。
+  const [extraPosts, setExtraPosts] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  useEffect(() => {
+    setExtraPosts([]);
+    setHasMore(true);
+  }, [tag]);
+  useEffect(() => {
+    if (posts) setHasMore(posts.length >= 50);
+  }, [posts]);
+  const allPosts = [...(posts || []), ...extraPosts];
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const last = allPosts[allPosts.length - 1];
+    if (!last?.createdAt) return;
+    setLoadingMore(true);
+    try {
+      const data = await fetcher(`/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraPosts((prev) => {
+        const existing = new Set([...(posts || []), ...prev].map((p: any) => p.id));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
+      });
+      setHasMore(list.length >= 50);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   return (
     <div ref={scrollRef} className="flex-1 overflow-y-auto">
       <header className="sticky top-0 z-10 bg-primary/90 backdrop-blur border-b border-app p-3 flex items-center gap-3">
@@ -31,7 +62,7 @@ export default function HashtagPage() {
             {tag}
           </div>
           <div className="text-xs text-muted">
-            {posts ? `${posts.length}件の投稿` : "読み込み中..."}
+            {posts ? `${allPosts.length}件の投稿` : "読み込み中..."}
           </div>
         </div>
       </header>
@@ -55,9 +86,14 @@ export default function HashtagPage() {
             #{tag} を含む投稿はまだありません
           </div>
         )}
-        {posts?.map((p: any, i: number) => (
+        {allPosts.map((p: any, i: number) => (
           <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />
         ))}
+        {posts && posts.length >= 50 && hasMore && (
+          <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+            {loadingMore ? "読み込み中…" : "もっと見る"}
+          </button>
+        )}
       </div>
     </div>
   );

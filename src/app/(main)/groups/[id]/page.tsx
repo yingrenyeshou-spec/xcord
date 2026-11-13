@@ -11,6 +11,7 @@ import { formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
 import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
@@ -32,6 +33,9 @@ export default function GroupChatPage() {
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
   const { data: messages, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher);
+  // 403 等で {error} が返った場合（非メンバー）は一覧を空にして案内を出す。
+  const safeMessages = Array.isArray(messages) ? messages : [];
+  const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
   const { data: notifData, mutate: mutateNotif } = useSWR(groupId ? `/api/groups/${groupId}/notifications` : null, fetcher);
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
@@ -46,12 +50,19 @@ export default function GroupChatPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // 過去メッセージの読み込み（#10）: 初回は最新50件だけ取り、ボタンを押すたびに
+  // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
+  // 返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
+  const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   // グループ通話 (B-32)。callVideo: null = 通話に参加していない。
   const [callVideo, setCallVideo] = useState<boolean | null>(null);
   const [callParticipants, setCallParticipants] = useState<any[]>([]);
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesViewportRef = useRef<HTMLDivElement>(null);
 
   const notifyLevel: "all" | "mentions" | "none" = notifData?.level || "all";
   const setNotifyLevel = async (level: "all" | "mentions" | "none") => {
@@ -136,6 +147,58 @@ export default function GroupChatPage() {
       window.removeEventListener("focus", markRead);
     };
   }, [markRead]);
+
+  // グループ切替時は読み込んだ過去分を捨てる。
+  useEffect(() => {
+    setOlderMessages([]);
+    setHasMoreHistory(true);
+    setLoadingMore(false);
+  }, [groupId]);
+
+  // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
+  useEffect(() => {
+    if (Array.isArray(messages) && messages.length < 50) setHasMoreHistory(false);
+  }, [messages]);
+
+  // さらに古いメッセージを読み込む。追加した分だけスクロール位置を補正して、
+  // 読んでいた場所が飛ばないようにする（チャンネル画面と同じ仕組み）。
+  // 複合カーソル (createdAt, id) で辿る。境界の同一ミリ秒メッセージも
+  // id で重複除去する（安全のため残す）。
+  const loadMoreHistory = async () => {
+    if (!safeMessages.length || loadingMore || !hasMoreHistory) return;
+    setLoadingMore(true);
+    const viewport = messagesViewportRef.current;
+    const prevHeight = viewport?.scrollHeight || 0;
+    const prevTop = viewport?.scrollTop || 0;
+    try {
+      const merged = [...olderMessages, ...safeMessages];
+      const oldest = merged[0];
+      const older = await fetcher(`/api/groups/${groupId}/messages?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${encodeURIComponent(oldest.id)}`);
+      if (!Array.isArray(older)) return;
+      if (older.length < 50) setHasMoreHistory(false);
+      if (older.length === 0) return;
+      const prevIds = new Set(merged.map((m: any) => m.id));
+      const fresh = older.filter((m: any) => !prevIds.has(m.id));
+      if (fresh.length === 0) return;
+      setOlderMessages((prev) => [...fresh, ...prev]);
+      requestAnimationFrame(() => {
+        if (viewport) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  // 読み込んだ過去分 + 最新 50 件を id 重複なしでつなげる。
+  const displayMessages = useMemo(() => {
+    if (!olderMessages.length) return safeMessages;
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const m of [...olderMessages, ...safeMessages]) {
+      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
+    }
+    return out;
+  }, [olderMessages, safeMessages]);
 
   useEffect(() => {
     if (!groupId) return;
@@ -344,13 +407,21 @@ export default function GroupChatPage() {
           </div>
         )}
         <div className="flex-1 relative overflow-hidden">
-          <div className="h-full overflow-y-auto p-4" onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
+          <div ref={messagesViewportRef} className="h-full overflow-y-auto p-4" onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
             <div className={screenshotProtection ? "select-none" : undefined} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
-          {messages?.length === 0 && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
-          {messages?.map((m: any, idx: number) => {
+          {messagesError && (
+            <div className="px-4 py-6 text-center text-sm text-muted">{messagesError}</div>
+          )}
+          {!messagesError && safeMessages.length > 0 && hasMoreHistory && (
+            <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
+              {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}
+            </button>
+          )}
+          {displayMessages.length === 0 && !messagesError && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
+          {displayMessages.map((m: any, idx: number) => {
             const isMine = m.senderId === meId;
             const isEditing = editingId === m.id;
-            const prevMsg = messages[idx - 1];
+            const prevMsg = displayMessages[idx - 1];
             const grouped = !!prevMsg && prevMsg.senderId === m.senderId &&
               new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
             return (
@@ -428,6 +499,7 @@ export default function GroupChatPage() {
             <button type="button" onClick={() => setShowGif((v) => !v)} className="btn" title="GIF" aria-label="GIF">
               <span className="text-[11px] font-extrabold leading-none">GIF</span>
             </button>
+            <VoiceMessageRecorder folder="posts" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} className="btn" />
             <button className="btn" onClick={send}><Send size={16} /></button>
           </div>
         </div>

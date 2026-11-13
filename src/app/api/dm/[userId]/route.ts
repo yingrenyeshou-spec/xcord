@@ -48,18 +48,31 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   const beforeParam = searchParams.get("before");
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
+  const beforeIdParam = searchParams.get("beforeId");
 
   const messages = await prisma.directMessage.findMany({
     where: {
-      OR: [
-        { senderId: me, receiverId: other },
-        { senderId: other, receiverId: me },
+      AND: [
+        {
+          OR: [
+            { senderId: me, receiverId: other },
+            { senderId: other, receiverId: me },
+          ],
+        },
+        // 複合カーソル (createdAt, id)。同一ミリ秒のメッセージが複数あると
+        // createdAt だけでは境界が欠落するため、beforeId があれば第2キーにする。
+        ...(beforeDate
+          ? [
+              beforeIdParam
+                ? { OR: [{ createdAt: { lt: beforeDate } }, { createdAt: beforeDate, id: { lt: beforeIdParam } }] }
+                : { createdAt: { lt: beforeDate } },
+            ]
+          : []),
+        // 消えるメッセージ: 期限切れのものは表示しない
+        notExpiredWhere(),
       ],
-      ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}),
-      // 消えるメッセージ: 期限切れのものは表示しない
-      AND: [notExpiredWhere()],
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },

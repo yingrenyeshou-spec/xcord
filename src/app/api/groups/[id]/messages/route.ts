@@ -41,9 +41,20 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const beforeParam = searchParams.get("before");
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
+  const beforeIdParam = searchParams.get("beforeId");
   const messages = await prisma.groupMessage.findMany({
-    where: { conversationId: params.id, ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}), AND: [notExpiredWhere()] },
-    orderBy: { createdAt: "desc" },
+    where: {
+      conversationId: params.id,
+      // 複合カーソル (createdAt, id)。同一ミリ秒のメッセージが複数あると
+      // createdAt だけでは境界が欠落するため、beforeId があれば第2キーにする。
+      ...(beforeDate
+        ? beforeIdParam
+          ? { OR: [{ createdAt: { lt: beforeDate } }, { createdAt: beforeDate, id: { lt: beforeIdParam } }] }
+          : { createdAt: { lt: beforeDate } }
+        : {}),
+      AND: [notExpiredWhere()],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
     include: { sender: { select: userSelect }, reactions: { select: { userId: true, emoji: true } }, ...replyInclude },
   });

@@ -23,6 +23,269 @@ type Mode = "cpu" | "two";
 type Phase = "select" | "fight" | "result";
 type FighterPose = "idle" | "attack" | "shield" | "dizzy" | "ledge" | "taunt" | "crouch";
 
+// ---- 動き (アニメーション) ----
+// エンジンの状態 (vx / 接地 / 攻撃 / シールド / 被弾等) から、その瞬間のポーズを
+// 数値で決める。描画だけの話で、判定や勝敗には一切影響しない。両ファイルで同一。
+// 歩行の位相は移動距離 (f.x) から取る: 止まれば足も止まり、速く動けば足も速く回る。
+// 単位は drawCharacter のキャラ座標 (身長 66)。Online 側は u = dh / 66 で換算する。
+type FighterAnim = {
+  /** 歩行サイクルの位相 (ラジアン)。0=前足が前、π=後ろ足が前 */
+  walkPhase: number;
+  /** 歩行の振幅 0..1 (0=静止、1=全力疾走) */
+  walkAmp: number;
+  /** 体の前傾 (ラジアン。+ が前傾) */
+  lean: number;
+  /** 上下の揺れ (キャラ座標 px。呼吸・被弾の震え・待機の上下) */
+  bobY: number;
+  /** 縦の伸縮 (1=通常。>1=伸びる、<1=潰れる) */
+  scaleY: number;
+  /** 横の伸縮 (scaleY と逆方向に少し膨らむ/細る) */
+  scaleX: number;
+  /** 前足の前後オフセット (px、+が前) と持ち上げ (px) */
+  legFwdX: number; legFwdLift: number;
+  /** 後ろ足の前後オフセットと持ち上げ */
+  legBackX: number; legBackLift: number;
+  /** 前腕の伸び (0=通常、1=前にいっぱい、負=後ろに引く) */
+  armReach: number;
+  /** 前腕の上下 (-1=下、0=水平、1=上) */
+  armUp: number;
+  /** 後ろ腕の伸び */
+  armBackReach: number;
+  /** しゃがみ量 0..1 */
+  crouch: number;
+  /** 攻撃の段階 (ため・振り・後隙)。攻撃中でなければ null */
+  attackPhase: "windup" | "active" | "recovery" | null;
+};
+
+const IDLE_ANIM: FighterAnim = {
+  walkPhase: 0, walkAmp: 0, lean: 0, bobY: 0, scaleY: 1, scaleX: 1,
+  legFwdX: 0, legFwdLift: 0, legBackX: 0, legBackLift: 0,
+  armReach: 0, armUp: 0, armBackReach: 0, crouch: 0, attackPhase: null,
+};
+
+function computeFighterAnim(f: MatchState["fighters"][number], t: number): FighterAnim {
+  const a: FighterAnim = { ...IDLE_ANIM };
+  const dizzy = f.shieldBreak > 0;
+  const speed = Math.abs(f.vx);
+  const canAct = f.hitstun <= 0 && !dizzy && f.tauntT <= 0;
+
+  // --- 待機: 呼吸の上下 ---
+  a.bobY = Math.sin(t * 5) * 1.5;
+
+  // --- 歩行 / 走行: 移動距離から位相を取る (止まれば足も止まる) ---
+  if (f.grounded && canAct && !f.attack && !f.dodge && !f.shielding && speed > 30) {
+    a.walkAmp = Math.min(1, speed / 650);
+    a.walkPhase = f.x * 0.045;
+    const s1 = Math.sin(a.walkPhase);
+    const s2 = Math.sin(a.walkPhase + Math.PI);
+    // 走るほど足を大きく・高く上げる
+    a.legFwdX = s1 * 7 * a.walkAmp;
+    a.legFwdLift = Math.max(0, s2) * 6 * a.walkAmp;
+    a.legBackX = s2 * 7 * a.walkAmp;
+    a.legBackLift = Math.max(0, s1) * 6 * a.walkAmp;
+    a.lean = 0.05 + 0.08 * a.walkAmp; // 走るほど前傾
+    a.bobY = Math.abs(s1) * 2 * a.walkAmp;
+    a.armReach = 0.15 * a.walkAmp;
+    a.armBackReach = -0.15 * a.walkAmp;
+  }
+
+  // --- ジャンプスクワット: しゃがんでから伸びる ---
+  if (f.jumpSquat > 0) {
+    a.crouch = 0.5;
+    a.scaleY = 1.04;
+    a.scaleX = 0.97;
+  }
+
+  // --- 空中: 上昇は足をたたんで伸びる / 落下は足を伸ばす ---
+  if (!f.grounded && f.respawn <= 0) {
+    if (f.vy < -100) {
+      // 上昇
+      a.scaleY = 1.06; a.scaleX = 0.96;
+      a.legFwdLift = 7; a.legBackLift = 5;
+      a.legFwdX = 3; a.legBackX = -3;
+      a.armUp = 0.3;
+      a.bobY = 0;
+    } else if (f.vy > 100) {
+      // 落下 (急降下はさらに伸びて前に倒れる)
+      a.scaleY = f.fastFall ? 1.08 : 1.03; a.scaleX = f.fastFall ? 0.95 : 0.98;
+      a.legFwdLift = -3; a.legBackLift = -3;
+      a.legFwdX = 4; a.legBackX = -2;
+      a.lean = f.fastFall ? 0.14 : 0.05;
+      a.bobY = 0;
+    }
+    // 空中回避: 体を丸める
+    if (f.dodge && f.dodge.kind === "air") {
+      a.scaleY = 0.92; a.scaleX = 1.05;
+      a.legFwdLift = 8; a.legBackLift = 8;
+    }
+  }
+
+  // --- 着地: 潰れる (着地隙が長いほど大きく潰れる) ---
+  if (f.grounded && f.landingLag > 0) {
+    const sq = Math.min(0.16, f.landingLag * 0.6);
+    a.scaleY = 1 - sq;
+    a.scaleX = 1 + sq * 0.7;
+    a.legFwdLift = 0; a.legBackLift = 0;
+    a.crouch = Math.max(a.crouch, 0.4);
+  }
+
+  // --- しゃがみ: 下を押して地上にいるとき (エンジンにしゃがみ状態はないので入力から導く) ---
+  if (f.grounded && f.prevDown && canAct && !f.attack && !f.dodge && !f.shielding && speed < 30) {
+    a.crouch = 1;
+    a.lean = 0.06;
+  }
+
+  // --- 攻撃: ため→振り→後隙をフレーム進行から補間 ---
+  if (f.attack) {
+    const def = attackDefOf(f, f.attack.kind);
+    const at = f.attack.t;
+    const phase: "windup" | "active" | "recovery" =
+      at < def.startup ? "windup" : at < def.startup + def.active ? "active" : "recovery";
+    a.attackPhase = phase;
+    const k = f.attack.kind;
+    const reach = (w: number, ac: number, r: number) => (phase === "windup" ? w : phase === "active" ? ac : r);
+    if (k === "fsmash") {
+      // ため中は後ろに引く。振りで大きく前に。
+      const charge = f.smashCharge ? Math.min(1, f.smashCharge.t) : 0;
+      a.armReach = phase === "windup" ? -0.3 - charge * 0.4 : reach(-0.3, 1, 0.3);
+      a.lean = phase === "windup" ? -0.16 - charge * 0.06 : reach(-0.16, 0.18, 0.05);
+      a.crouch = phase === "windup" ? 0.3 : 0;
+    } else if (k === "usmash") {
+      a.crouch = phase === "windup" ? 0.55 : 0.1;
+      a.armUp = reach(0.2, 1, 0.4);
+      a.armReach = 0;
+      a.lean = -0.05;
+    } else if (k === "dsmash") {
+      a.crouch = 0.7;
+      a.armReach = reach(0.2, 0.9, 0.3);
+      a.armBackReach = reach(0.2, 0.9, 0.3);
+      a.lean = 0;
+    } else if (k === "utilt") {
+      a.armUp = reach(0.1, 0.9, 0.3);
+      a.lean = -0.04;
+    } else if (k === "dtilt") {
+      a.crouch = 0.6;
+      a.armReach = reach(0.1, 0.8, 0.3);
+      a.armUp = -0.7;
+    } else if (k === "ftilt" || k === "jab" || k === "dash") {
+      a.armReach = reach(0.1, 1, 0.3);
+      a.lean = reach(-0.05, k === "dash" ? 0.16 : 0.12, 0.02);
+      if (k === "dash") a.legFwdX = 8;
+    } else if (k === "nair" || k === "air") {
+      // 空中攻撃は体を丸める
+      a.legFwdLift = 7; a.legBackLift = 7;
+      a.armReach = 0.5; a.armBackReach = 0.5;
+      a.scaleY = 0.96; a.scaleX = 1.04;
+    } else if (k === "fair") {
+      a.legFwdX = reach(2, 16, 6); a.legFwdLift = reach(2, 6, 2);
+      a.armReach = 0.4;
+      a.lean = 0.1;
+    } else if (k === "bair") {
+      a.legBackX = reach(-2, -16, -6); a.legBackLift = reach(2, 6, 2);
+      a.armBackReach = 0.4;
+      a.lean = -0.08;
+    } else if (k === "uair") {
+      a.legFwdLift = reach(2, 11, 4);
+      a.armUp = reach(0.1, 0.9, 0.3);
+      a.scaleY = 1.04; a.scaleX = 0.97;
+    } else if (k === "dair") {
+      a.legFwdLift = -4; a.legBackLift = -4;
+      a.armUp = -0.6;
+      a.lean = 0.1;
+      a.scaleY = 1.05; a.scaleX = 0.96;
+    } else if (k === "upB") {
+      a.armUp = 1;
+      a.scaleY = 1.05; a.scaleX = 0.96;
+      a.legFwdLift = 6; a.legBackLift = 6;
+    } else if (k === "downB") {
+      a.crouch = 0.7;
+      a.armReach = 0.5;
+      a.armUp = -0.5;
+    } else if (k === "sideB") {
+      a.armReach = 0.7;
+      a.lean = 0.15;
+      a.legFwdX = 6;
+    } else {
+      // neutralB / special / grab 系: 前に手を出す
+      a.armReach = reach(0.1, 0.85, 0.3);
+      a.lean = 0.06;
+    }
+    // 振りの瞬間は少しだけ体を伸ばす
+    if (phase === "active") a.scaleY = Math.max(a.scaleY, 1.02);
+  }
+
+  // --- 被弾: のけぞる。ヒットストップ中 (flashing) は体を反らせて震える ---
+  if (f.flashing > 0 || f.hitstun > 0) {
+    a.lean = -0.16;
+    a.armUp = 0.4;
+    a.armReach = -0.2;
+    if (f.flashing > 0) a.bobY += Math.sin(t * 60) * 1.2;
+    if (f.hitstun > 0 && !f.grounded) {
+      a.legFwdLift = 5; a.legBackLift = 5; // 吹っ飛び中は足をたたむ
+      a.scaleY = 1.03;
+    }
+  }
+
+  // --- シールド: ガード姿勢 (少ししゃがんで両腕を前に) ---
+  if (f.shielding) {
+    a.crouch = Math.max(a.crouch, 0.35);
+    a.armReach = 0.45;
+    a.armBackReach = 0.45;
+    a.armUp = 0.25;
+    a.lean = 0.03;
+  }
+
+  // --- 回避: その場はしゃがむ / ロールは前に倒れる ---
+  if (f.dodge && f.dodge.kind !== "air") {
+    a.crouch = 0.65;
+    a.lean = f.dodge.kind === "roll" ? 0.2 * f.dodge.dir * f.facing : 0;
+    a.scaleY = 0.94; a.scaleX = 1.05;
+  }
+
+  // --- がけつかまり: ぶら下がり (両腕を上げ、足をたたむ) ---
+  if (f.ledge) {
+    a.armUp = 1;
+    a.armReach = 0.25;
+    a.armBackReach = 0.25;
+    a.legFwdLift = 8; a.legBackLift = 8;
+    a.lean = -0.08;
+    a.scaleY = 1.02;
+    a.bobY = Math.sin(t * 3) * 1.2; // ぶら下がってゆらゆら
+  }
+
+  // --- アピール: 片手を上げる ---
+  if (f.tauntT > 0) {
+    a.armUp = 1;
+    a.armReach = 0.3;
+    a.lean = -0.05;
+    a.bobY = -3;
+  }
+
+  // --- シールドブレイク (気絶): ふらふら ---
+  if (dizzy) {
+    a.lean = Math.sin(t * 8) * 0.08 - 0.1;
+    a.bobY = Math.sin(t * 8) * 1.5;
+    a.armUp = 0.5;
+  }
+
+  // --- つかまれている: もがく / つかんでいる: 腕を前に ---
+  if (f.grabbedBy != null) {
+    a.legFwdLift = 6; a.legBackLift = 6;
+    a.bobY += Math.sin(t * 25) * 1.5;
+    a.armUp = 0.6;
+  } else if (f.grabbing != null) {
+    a.armReach = 0.6;
+  }
+
+  // --- DK ジャイアントパンチため: 腕を後ろに引く ---
+  if (f.punchCharging) {
+    a.armReach = -0.3 - f.punchCharge * 0.4;
+    a.lean = -0.1;
+  }
+  return a;
+}
+
+
 // 1人用キーボード配置 (デフォルト)。左手 WASD で移動、右手 J/K/L/U/I + Space で
 // アクションに分ける両手配置: 攻撃 J は右手人差し指の一番押しやすい位置、
 // ジャンプ Space は親指の一番大きいキー。空中で下＋攻撃 (空下) を出すため、
@@ -96,7 +359,7 @@ function drawEyes(ctx: Ctx, x1: number, x2: number, y: number, dizzy: boolean, r
 
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
-  facing: 1 | -1, t: number, pose: FighterPose,
+  facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
@@ -106,17 +369,19 @@ function drawCharacter(
   ctx.scale(facing, 1);
   const u = size / 66;
   ctx.scale(u, u);
-  const bob = pose === "idle" ? Math.sin(t * 5) * 1.5 : pose === "taunt" ? -3 : 0;
-  const lean = pose === "attack" ? 0.08 : dizzy ? -0.14 : 0;
-  ctx.rotate(lean);
-  ctx.translate(0, bob);
-  if (pose === "shield" || pose === "crouch") ctx.scale(1, 0.86);
+  // 動き: 前傾・呼吸・スカッシュ&ストレッチ・しゃがみをアニメから取る。
+  // しゃがみは縦を 0.86 倍まで潰す (以前の pose による scale と同じ量)。
+  const squashY = anim.scaleY * (1 - 0.14 * anim.crouch);
+  const squashX = anim.scaleX * (1 + 0.07 * anim.crouch);
+  ctx.rotate(anim.lean);
+  ctx.translate(0, anim.bobY);
+  ctx.scale(squashX, squashY);
 
   if (charId === "mario") {
-    // 靴・足
+    // 靴・足 (歩行で交互に前後・持ち上がる)
     ctx.fillStyle = "#5b3a1a";
-    rr(ctx, -16, 24, 13, 8, 3);
-    rr(ctx, 3, 24, 13, 8, 3);
+    rr(ctx, -16 + anim.legBackX, 24 - anim.legBackLift, 13, 8, 3);
+    rr(ctx, 3 + anim.legFwdX, 24 - anim.legFwdLift, 13, 8, 3);
     // ズボン (オーバーオール)
     ctx.fillStyle = c.accent;
     rr(ctx, -14, 12, 28, 14, 4);
@@ -130,20 +395,20 @@ function drawCharacter(
     ctx.fillStyle = "#ffd60a";
     circle(ctx, -8, 2, 2.2);
     circle(ctx, 8, 2, 2.2);
-    // 腕 (攻撃時は前に伸ばす)
+    // 腕 (攻撃時は前に伸ばす。ため中は後ろに引く)
     ctx.fillStyle = c.main;
-    circle(ctx, -19, -2, 5);
+    circle(ctx, -19 + anim.armBackReach * 6, -2, 5);
     if (pose === "attack") {
       ctx.strokeStyle = c.main;
       ctx.lineWidth = 7;
       ctx.beginPath();
       ctx.moveTo(16, -2);
-      ctx.lineTo(32, -8);
+      ctx.lineTo(16 + anim.armReach * 16, -2 - anim.armUp * 12);
       ctx.stroke();
       ctx.fillStyle = c.skin;
-      circle(ctx, 34, -9, 6);
+      circle(ctx, 18 + anim.armReach * 16, -3 - anim.armUp * 12, 6);
     } else {
-      circle(ctx, 19, -2, 5);
+      circle(ctx, 19 + anim.armReach * 6, -2 - anim.armUp * 6, 5);
     }
     // 顔
     ctx.fillStyle = c.skin;
@@ -164,10 +429,10 @@ function drawCharacter(
     ctx.fillStyle = "#ffffff";
     circle(ctx, 0, -30, 3);
   } else if (charId === "link") {
-    // 靴
+    // 靴 (歩行で交互に前後・持ち上がる)
     ctx.fillStyle = "#6b4a2a";
-    rr(ctx, -16, 24, 13, 8, 3);
-    rr(ctx, 3, 24, 13, 8, 3);
+    rr(ctx, -16 + anim.legBackX, 24 - anim.legBackLift, 13, 8, 3);
+    rr(ctx, 3 + anim.legFwdX, 24 - anim.legFwdLift, 13, 8, 3);
     // チュニック
     ctx.fillStyle = c.main;
     ctx.beginPath();
@@ -180,15 +445,15 @@ function drawCharacter(
     // ベルト
     ctx.fillStyle = "#6b4a2a";
     ctx.fillRect(-14, 8, 28, 5);
-    // 腕・剣 (攻撃時は剣を振る)
+    // 腕・剣 (攻撃時は剣を振る。ため中は後ろに引く)
     ctx.fillStyle = c.main;
-    circle(ctx, -19, -2, 5);
+    circle(ctx, -19 + anim.armBackReach * 6, -2, 5);
     if (pose === "attack") {
       ctx.strokeStyle = "#dfe6f3";
       ctx.lineWidth = 4.5;
       ctx.beginPath();
       ctx.moveTo(16, -4);
-      ctx.lineTo(40, -28);
+      ctx.lineTo(16 + anim.armReach * 22, -4 - anim.armUp * 22);
       ctx.stroke();
       ctx.strokeStyle = "#ffd60a";
       ctx.lineWidth = 3;
@@ -197,9 +462,9 @@ function drawCharacter(
       ctx.lineTo(22, -2);
       ctx.stroke();
       ctx.fillStyle = c.skin;
-      circle(ctx, 16, -4, 5);
+      circle(ctx, 16 + anim.armReach * 8, -4 - anim.armUp * 8, 5);
     } else {
-      circle(ctx, 19, -2, 5);
+      circle(ctx, 19 + anim.armReach * 6, -2 - anim.armUp * 6, 5);
       // 背中の剣
       ctx.strokeStyle = "#b9c4d6";
       ctx.lineWidth = 3.5;
@@ -279,38 +544,38 @@ function drawCharacter(
     ctx.beginPath();
     ctx.arc(0, 1, 3, 0.15 * Math.PI, 0.85 * Math.PI);
     ctx.stroke();
-    // 足
+    // 足 (歩行で交互に前後・持ち上がる)
     ctx.fillStyle = c.main;
-    ellipse(ctx, -10, 21, 6.5, 4);
-    ellipse(ctx, 10, 21, 6.5, 4);
+    ellipse(ctx, -10 + anim.legBackX, 21 - anim.legBackLift, 6.5, 4);
+    ellipse(ctx, 10 + anim.legFwdX, 21 - anim.legFwdLift, 6.5, 4);
     // 腕
-    circle(ctx, -20, 4, 4);
+    circle(ctx, -20 + anim.armBackReach * 5, 4, 4);
     if (pose === "attack") {
-      circle(ctx, 24, -2, 5);
+      circle(ctx, 20 + anim.armReach * 10, -2 - anim.armUp * 8, 5);
       // 電気の火花
       ctx.fillStyle = "#fff3a3";
-      drawStar(ctx, 32, -6, 7, 3, 5);
+      drawStar(ctx, 28 + anim.armReach * 10, -6 - anim.armUp * 8, 7, 3, 5);
     } else {
-      circle(ctx, 20, 4, 4);
+      circle(ctx, 20 + anim.armReach * 5, 4 - anim.armUp * 5, 4);
     }
   } else if (charId === "kirby") {
     // 体 (まん丸)
     ctx.fillStyle = c.main;
     circle(ctx, 0, 0, 22);
-    // 足
+    // 足 (歩行で交互に前後・持ち上がる。攻撃時は前に蹴り出す)
     ctx.fillStyle = "#e64980";
-    ellipse(ctx, -11, 20, 7, 5);
+    ellipse(ctx, -11 + anim.legBackX, 20 - anim.legBackLift, 7, 5);
     if (pose === "attack") {
-      ellipse(ctx, 26, 14, 9, 6);
+      ellipse(ctx, 26 + anim.legFwdX, 14 - anim.legFwdLift, 9, 6);
     } else {
-      ellipse(ctx, 11, 20, 7, 5);
+      ellipse(ctx, 11 + anim.legFwdX, 20 - anim.legFwdLift, 7, 5);
     }
     // 腕
-    circle(ctx, -22, 2, 5);
+    circle(ctx, -22 + anim.armBackReach * 5, 2, 5);
     if (pose === "attack") {
-      circle(ctx, 24, -2, 5);
+      circle(ctx, 20 + anim.armReach * 10, -2 - anim.armUp * 8, 5);
     } else {
-      circle(ctx, 22, 2, 5);
+      circle(ctx, 22 + anim.armReach * 5, 2 - anim.armUp * 5, 5);
     }
     // 目
     if (dizzy) {
@@ -327,10 +592,10 @@ function drawCharacter(
     ctx.fillStyle = "#a61e4d";
     ellipse(ctx, 0, 3, 3, 4);
   } else if (charId === "donkeyKong") {
-    // 足
+    // 足 (歩行で交互に前後・持ち上がる)
     ctx.fillStyle = c.dark;
-    ellipse(ctx, -12, 28, 8, 5);
-    ellipse(ctx, 12, 28, 8, 5);
+    ellipse(ctx, -12 + anim.legBackX, 28 - anim.legBackLift, 8, 5);
+    ellipse(ctx, 12 + anim.legFwdX, 28 - anim.legFwdLift, 8, 5);
     // 体
     ctx.fillStyle = c.main;
     rr(ctx, -20, -6, 40, 34, 10);
@@ -347,17 +612,17 @@ function drawCharacter(
     ctx.fill();
     // 腕 (長い)
     ctx.fillStyle = c.main;
-    rr(ctx, -26, -2, 9, 22, 4);
+    rr(ctx, -26 + anim.armBackReach * 5, -2, 9, 22, 4);
     if (pose === "attack") {
       ctx.strokeStyle = c.main;
       ctx.lineWidth = 9;
       ctx.beginPath();
       ctx.moveTo(18, 0);
-      ctx.lineTo(34, 4);
+      ctx.lineTo(18 + anim.armReach * 16, 4 - anim.armUp * 10);
       ctx.stroke();
-      circle(ctx, 36, 5, 7);
+      circle(ctx, 18 + anim.armReach * 18, 5 - anim.armUp * 10, 7);
     } else {
-      rr(ctx, 17, -2, 9, 22, 4);
+      rr(ctx, 17 + anim.armReach * 5, -2 - anim.armUp * 4, 9, 22, 4);
     }
     // 頭
     ctx.fillStyle = c.main;
@@ -386,29 +651,29 @@ function drawCharacter(
     ellipse(ctx, -24, 10, 11, 6, -0.4);
     ctx.fillStyle = "#ffffff";
     circle(ctx, -33, 7, 4.5);
-    // 足
+    // 足 (歩行で交互に前後・持ち上がる)
     ctx.fillStyle = c.dark;
-    rr(ctx, -14, 24, 11, 8, 3);
-    rr(ctx, 3, 24, 11, 8, 3);
+    rr(ctx, -14 + anim.legBackX, 24 - anim.legBackLift, 11, 8, 3);
+    rr(ctx, 3 + anim.legFwdX, 24 - anim.legFwdLift, 11, 8, 3);
     // 体
     ctx.fillStyle = c.main;
     rr(ctx, -16, -4, 32, 32, 9);
     // 腕 (白い手袋)
     ctx.fillStyle = c.main;
-    circle(ctx, -18, 0, 5);
+    circle(ctx, -18 + anim.armBackReach * 5, 0, 5);
     if (pose === "attack") {
       ctx.strokeStyle = c.main;
       ctx.lineWidth = 7;
       ctx.beginPath();
       ctx.moveTo(14, 0);
-      ctx.lineTo(30, -4);
+      ctx.lineTo(14 + anim.armReach * 16, -4 - anim.armUp * 10);
       ctx.stroke();
       ctx.fillStyle = "#ffffff";
-      circle(ctx, 32, -5, 6);
+      circle(ctx, 14 + anim.armReach * 18, -5 - anim.armUp * 10, 6);
     } else {
-      circle(ctx, 18, 0, 5);
+      circle(ctx, 18 + anim.armReach * 5, 0 - anim.armUp * 5, 5);
       ctx.fillStyle = "#ffffff";
-      circle(ctx, 20, 4, 3.5);
+      circle(ctx, 20 + anim.armReach * 5, 4 - anim.armUp * 5, 3.5);
     }
     // 頭
     ctx.fillStyle = c.main;
@@ -663,19 +928,24 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.fill();
   }
 
+  // しゃがみ: 下を押して地上に静止しているとき (エンジンにしゃがみ状態はない)。
+  const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
   const pose: FighterPose =
     f.shieldBreak > 0 ? "dizzy"
     : f.ledge ? "ledge"
     : f.tauntT > 0 ? "taunt"
     : f.attack ? "attack"
     : f.shielding ? "shield"
+    : crouching ? "crouch"
     : "idle";
+  // 動き: エンジンの状態からその瞬間のポーズを決める。
+  const anim = computeFighterAnim(f, t);
   // 見やすく: 少し大きく描き、ドロップシャドウを付ける。
   ctx.save();
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 5;
-  drawCharacter(ctx, f.charId, cx, cy, f.h * 1.25, f.facing, t, pose);
+  drawCharacter(ctx, f.charId, cx, cy, f.h * 1.25, f.facing, t, pose, anim);
   ctx.restore();
 
   // 被弾フラッシュ
@@ -800,7 +1070,7 @@ function PortraitCanvas({ charId, size = 72 }: { charId: CharacterId; size?: num
     ctx.beginPath();
     ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
     ctx.fill();
-    drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle");
+    drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
   }, [charId, size]);
   return <canvas ref={ref} style={{ width: size, height: size }} />;
 }

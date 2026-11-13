@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { getSocket } from "@/lib/socket";
 import { useUnread, useNotificationCount } from "@/hooks/useUnread";
+import { useReadStates } from "@/hooks/useSharedData";
 import CreateServerModal from "@/components/CreateServerModal";
 import ServerInviteModal from "@/components/ServerInviteModal";
 import Tooltip from "@/components/Tooltip";
@@ -27,7 +28,8 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const [orderError, setOrderError] = useState<string | null>(null);
   // read-states からサーバーごとの未読/メンション件数を取得(DIscord式の赤丸数字)
   // ソケット(unread:changed)で即時更新されるので、ポーリングは取りこぼし対策の保険として長めにする
-  const { data: rs, mutate: mutateRs } = useSWR("/api/read-states", fetcher, { refreshInterval: 30000, revalidateOnFocus: true });
+  // /api/read-states はここが唯一のポーラー。MobileServerStrip はキャッシュ読み取りのみ。
+  const { data: rs, mutate: mutateRs } = useReadStates();
   const { unread: msgUnread } = useUnread();
   const notifCount = useNotificationCount();
   const pathname = usePathname();

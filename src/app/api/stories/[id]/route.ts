@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { canViewStoryItem } from "@/lib/storyVisibility";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushStoryUpdate } from "@/lib/realtimeNotify";
 
@@ -26,16 +28,15 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const isOwner = meId === story.authorId;
   const isAdmin = !!session?.user?.isAdmin;
   if (!isOwner && !isAdmin) {
-    const [followingIds, closeFriendOwnerIds] = await Promise.all([
+    // 一覧と同じ可視性ルール (鍵アカウント・followers/close 限定)に加え、
+    // ミュート/ブロックした相手のストーリーは ID 直打ちでも見られない。
+    // (canViewStoryItem が excludedAuthorIds も見る。ハイライトと同じ判定)
+    const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
       getFollowingIds(meId),
       getCloseFriendOwnerIds(meId),
+      getExcludedAuthorIds(meId),
     ]);
-    const followsAuthor = !!meId && followingIds.has(story.authorId);
-    const canSeePrivateAccount = !story.author.isPrivate || followsAuthor;
-    const canSeeVisibility = story.visibility === "public"
-      || (story.visibility === "followers" && followsAuthor)
-      || (story.visibility === "close" && !!meId && closeFriendOwnerIds.has(story.authorId));
-    if (!canSeePrivateAccount || !canSeeVisibility) {
+    if (!canViewStoryItem({ viewerId: meId, isAdmin, story, followingIds, closeFriendOwnerIds, excludedAuthorIds })) {
       return NextResponse.json({ error: "閲覧権限がありません" }, { status: 403 });
     }
 
@@ -106,16 +107,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (story.authorId === session.user.id) {
     return NextResponse.json({ error: "自分のストーリーにはリアクションできません" }, { status: 400 });
   }
-  const [followingIds, closeFriendOwnerIds] = await Promise.all([
+  // GET と同じ可視性ルール (ミュート/ブロックした相手にはリアクションもできない)。
+  const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
     getFollowingIds(session.user.id),
     getCloseFriendOwnerIds(session.user.id),
+    getExcludedAuthorIds(session.user.id),
   ]);
-  const followsAuthor = followingIds.has(story.authorId);
-  const canSeePrivateAccount = !story.author.isPrivate || followsAuthor;
-  const canSeeVisibility = story.visibility === "public"
-    || (story.visibility === "followers" && followsAuthor)
-    || (story.visibility === "close" && closeFriendOwnerIds.has(story.authorId));
-  if (!canSeePrivateAccount || !canSeeVisibility) {
+  if (!canViewStoryItem({ viewerId: session.user.id, isAdmin: !!session.user.isAdmin, story, followingIds, closeFriendOwnerIds, excludedAuthorIds })) {
     return NextResponse.json({ error: "閲覧権限がありません" }, { status: 403 });
   }
 

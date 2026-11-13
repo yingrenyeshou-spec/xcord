@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Sparkles, RefreshCw, Pin, TrendingUp, Hash } from "lucide-react";
+import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
@@ -224,6 +224,14 @@ export default function HomePage() {
           <div className="flex relative overflow-x-auto">
             <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
+            {/* ショート動画フィードは専用ページ (/videos) の縦スワイプ表示のため、
+                タブはリンクにする。既存タブの scope 切替は変えない。 */}
+            <Link
+              href="/videos"
+              className="flex min-w-[96px] flex-1 shrink-0 items-center justify-center py-4 text-[15px] font-medium text-muted transition-colors hover:bg-secondary/50 focus-visible:outline-none"
+            >
+              <span className="inline-flex items-center gap-1"><Clapperboard size={14} className="opacity-70" />動画</span>
+            </Link>
             {(pinnedLists || []).map((l: any) => (
               <TabBtn key={l.id} active={scope === `list:${l.id}`} onClick={() => setScope(`list:${l.id}`)}>
                 <span className="inline-flex items-center gap-1"><Pin size={12} className="opacity-70" />{l.name}</span>

@@ -27,8 +27,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const body = await req.json();
   const name = String(body.name || "").slice(0, 40).trim();
-  // B-51: フォーラムチャンネルも作れる（type: "forum"）。
-  const type = body.type === "voice" ? "voice" : body.type === "forum" ? "forum" : "text";
+  // B-51: フォーラムチャンネルも作れる（type: "forum"）。ステージも同様。
+  const type = body.type === "voice" ? "voice" : body.type === "forum" ? "forum" : body.type === "stage" ? "stage" : "text";
   if (!name) return NextResponse.json({ error: "名前が必要" }, { status: 400 });
   const categoryId = typeof body.categoryId === "string" ? body.categoryId : null;
   const isPrivate = body.isPrivate === true;

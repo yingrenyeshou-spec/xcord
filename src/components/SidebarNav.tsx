@@ -10,13 +10,16 @@ import { LogoMark } from "./Logo";
 import { cacheCurrentSessionToken } from "@/lib/savedAccounts";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { useUnread, useNotificationCount } from "@/hooks/useUnread";
+import { useMe } from "@/hooks/useSharedData";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: session } = useSession();
   const pathname = usePathname();
-  const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher, { refreshInterval: 30000 });
+  // /api/me はここが唯一のポーラー (30秒)。StoriesBar / NotesBar は
+  // 同じキーのキャッシュ読み取りのみ (useMeCached)。
+  const { data: me } = useMe();
   const { data: servers } = useSWR(session?.user ? "/api/servers" : null, fetcher, { refreshInterval: 30000 });
   const { unread: msgUnread } = useUnread();
   // 通知バッジは軽量カウント (?count=1) を使う。全件取得はしない。

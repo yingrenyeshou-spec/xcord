@@ -502,6 +502,41 @@ app.prepare().then(() => {
     return !!(await prisma.groupConversation.findFirst({ where: { id: conversationId, members: { some: { userId } } }, select: { id: true } }));
   }
 
+  // DM通話の発信可否 (ソケット側の call:invite / call:join 用)。REST の
+  // POST /api/dm/[userId]/call は areFriends のみを判定するが、ソケットは
+  // 直接叩けるためここでも同じゲートを掛ける。さらにブロック (どちら向きでも)
+  // があれば着信を鳴らさない。areFriends と違い書き込みはしない
+  // (相互フォローなら Friendship 行が無くても可とする)。
+  async function canCallBetween(a, b) {
+    if (!a || !b || a === b) return false;
+    const blocked = await prisma.block.findFirst({
+      where: { OR: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] },
+      select: { id: true },
+    }).catch(() => null);
+    if (blocked) return false;
+    const [userAId, userBId] = a < b ? [a, b] : [b, a];
+    const friendship = await prisma.friendship.findUnique({
+      where: { userAId_userBId: { userAId, userBId } },
+      select: { id: true },
+    }).catch(() => null);
+    if (friendship) return true;
+    const [fwd, rev] = await Promise.all([
+      prisma.follow.findUnique({ where: { followerId_followingId: { followerId: a, followingId: b } }, select: { followerId: true } }).catch(() => null),
+      prisma.follow.findUnique({ where: { followerId_followingId: { followerId: b, followingId: a } }, select: { followerId: true } }).catch(() => null),
+    ]);
+    return !!(fwd && rev);
+  }
+
+  // startOutgoingCall のフォールバック callId ([idA, idB].sort().join("-") + "-" + Date.now())
+  // から通話相手のペアを取り出す。DMCallLog が無い通話 (REST への POST が失敗した
+  // ときのフォールバック) の call:join 判定に使う。形式が違えば null。
+  function parseFallbackCallId(callId) {
+    if (typeof callId !== "string") return null;
+    const parts = callId.split("-");
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !/^\d+$/.test(parts[2])) return null;
+    return { a: parts[0], b: parts[1] };
+  }
+
   // ---- 伝言ゲーム (Gartic Phone 風・Normal モードのみ) ----
   // 進行ルールは src/lib/gameState.ts と同一。規則を変更する場合は両方を同時に
   // 変更すること。サーバー (このマネージャ) が唯一の時計を持つ。クライアントの
@@ -676,7 +711,11 @@ app.prepare().then(() => {
     clearGameTimer(game.id);
     if (!GAME_ACTIVE.has(game.status) || !game.stepEndsAt) return;
     const delay = Math.max(1000, new Date(game.stepEndsAt).getTime() - Date.now());
-    const timer = setTimeout(() => { advanceGameStep(game.id).catch((e) => process.stderr.write(`[error] advanceGameStep failed: ${e instanceof Error ? e.message : String(e)}\n`)); }, delay);
+    // タイマーが担当するステップを固定する。発火が遅れて loadGameFull を待つ間に
+    // 提出でステップが進んでいた場合、古いタイマーが新しいステップを即座に進めて
+    // 1ステップ飛ばすのを防ぐ (advanceGameStep の expectedStep チェック)。
+    const step = game.currentStep;
+    const timer = setTimeout(() => { advanceGameStep(game.id, step).catch((e) => process.stderr.write(`[error] advanceGameStep failed: ${e instanceof Error ? e.message : String(e)}\n`)); }, delay);
     timer.unref?.();
     gameTimers.set(game.id, timer);
   }
@@ -702,14 +741,25 @@ app.prepare().then(() => {
       return !!a?.submitted;
     });
   }
-  async function advanceGameStep(gameId) {
+  // ステップ進行。expectedStep が渡された場合 (ステップタイマーからの呼び出し) は
+  // そのステップのままのときだけ進める。タイマーが発火して loadGameFull を待つ間に
+  // 提出でステップが進んでいたら、古いタイマーは何もしない (1ステップ飛ばし防止)。
+  // さらに更新自体も条件付き (updateMany + count === 0 で中止) にし、タイマーと
+  // 提出 (maybeAdvanceGame) が同時に同じステップを進めようとした場合の二重進行も防ぐ
+  // (finishGame と同じパターン)。
+  async function advanceGameStep(gameId, expectedStep) {
     const game = await loadGameFull(gameId);
     if (!game || !GAME_ACTIVE.has(game.status)) return;
+    if (expectedStep !== undefined && game.currentStep !== expectedStep) return;
     const total = gameTotalStepsOf(game);
     if (game.currentStep + 1 >= total) {
       // 最終ステップが閉じた → 発表へ。未提出の分は欠けたまま (止めない)。
       clearGameTimer(gameId);
-      await prisma.game.update({ where: { id: gameId }, data: { status: "reveal", stepEndsAt: null } });
+      const updated = await prisma.game.updateMany({
+        where: { id: gameId, currentStep: game.currentStep, status: game.status },
+        data: { status: "reveal", stepEndsAt: null },
+      });
+      if (updated.count === 0) return;
       gameRevealIndex.set(gameId, 0);
       const fresh = await loadGameFull(gameId);
       if (!fresh) return;
@@ -720,10 +770,11 @@ app.prepare().then(() => {
     }
     const nextStep = game.currentStep + 1;
     const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
-    await prisma.game.update({
-      where: { id: gameId },
+    const updated = await prisma.game.updateMany({
+      where: { id: gameId, currentStep: game.currentStep, status: game.status },
       data: { currentStep: nextStep, status: gameStepKind(nextStep), stepEndsAt },
     });
+    if (updated.count === 0) return;
     const fresh = await loadGameFull(gameId);
     if (!fresh) return;
     io.to(`game:${gameId}`).emit("game:step-complete", { gameId, stepIndex: game.currentStep });
@@ -3821,9 +3872,14 @@ app.prepare().then(() => {
       socket.to(`channel:${channelId}`).emit("channel:typing", { channelId, userId: socket.data.userId, name, active: active !== false });
     });
 
-    socket.on("call:invite", ({ to, callId, video }) => {
+    socket.on("call:invite", async ({ to, callId, video }) => {
       if (!isSocketTokenValid(socket) || !to || !callId) return;
       const caller = socket.data.userId;
+      // ソケットは直接叩けるため REST と同じ発信ゲートを掛ける。DMCallLog の有無だけでは
+      // 不十分 (startOutgoingCall は POST 失敗時にクライアント生成の callId で
+      // フォールバック発信するため、ログが無くても正規の通話がありうる)。そのため
+      // フレンド関係＋ブロック無しで判定する (REST の areFriends と同条件＋ブロック)。
+      if (!(await canCallBetween(caller, to))) return;
       // P1-7: 表示名は接続時のキャッシュを使う (イベントごとの DB クエリをやめる)。
       io.to(`user:${to}`).emit("call:incoming", { from: caller, fromName: socket.data.displayName || "通話", callId, video: !!video });
     });
@@ -3839,9 +3895,25 @@ app.prepare().then(() => {
       if (!record) return;
       io.to(`user:${to}`).emit("call:declined", { callId });
     });
-    socket.on("call:join", ({ callId }) => {
+    socket.on("call:join", async ({ callId }) => {
       if (!isSocketTokenValid(socket) || !callId) return;
       const userId = socket.data.userId;
+      // 当事者以外はシグナリング部屋に入れない。DMCallLog がある通話は
+      // ログの from/to かつ応答前・通話中 (ringing/completed) のときだけ許可する。
+      // ログが無い通話は startOutgoingCall のフォールバック callId の場合のみで、
+      // callId に埋め込まれたペアの一方が自分で、もう一方がフレンド (ブロック無し)
+      // のときだけ許可する。予測可能なフォールバック id を他人が推測して入るのを防ぐ。
+      const log = await prisma.dMCallLog.findFirst({ where: { id: callId }, select: { fromId: true, toId: true, status: true } }).catch(() => null);
+      if (log) {
+        if (log.fromId !== userId && log.toId !== userId) return;
+        if (log.status !== "ringing" && log.status !== "completed") return;
+      } else {
+        const pair = parseFallbackCallId(callId);
+        if (!pair) return;
+        if (pair.a !== userId && pair.b !== userId) return;
+        const other = pair.a === userId ? pair.b : pair.a;
+        if (!(await canCallBetween(userId, other))) return;
+      }
       socket.join(`call:${callId}`);
       if (!callRooms.has(callId)) callRooms.set(callId, new Map());
       callRooms.get(callId).set(socket.id, userId);
@@ -3863,12 +3935,22 @@ app.prepare().then(() => {
       socket.to(`call:${callId}`).emit("call:peer-left", { socketId: socket.id });
     });
 
-    socket.on("voice:subscribe", ({ channelIds }) => {
+    socket.on("voice:subscribe", async ({ channelIds }) => {
+      if (!isSocketTokenValid(socket)) return;
       const ids = Array.isArray(channelIds) ? channelIds.filter(Boolean) : [];
-      ids.forEach((channelId) => {
+      for (const channelId of ids) {
+        if (typeof channelId !== "string") continue;
+        // 在席の購読も参加と同じ権限チェックが必要。チェック無しで join すると
+        // 非公開ボイスに誰がいるか (参加者一覧・マイク/カメラ状態) が漏れる。
+        // グループ通話 (group:<groupId>) はグループのメンバーシップで判定する
+        // (voice:join と同じ分岐)。
+        const allowed = channelId.startsWith("group:")
+          ? await canJoinGroup(socket.data.userId, channelId.slice(6))
+          : await canJoinChannel(socket.data.userId, channelId);
+        if (!allowed) continue;
         socket.join(`voice-list:${channelId}`);
         broadcastVoiceState(channelId);
-      });
+      }
     });
     socket.on("voice:unsubscribe", ({ channelIds }) => {
       const ids = Array.isArray(channelIds) ? channelIds.filter(Boolean) : [];

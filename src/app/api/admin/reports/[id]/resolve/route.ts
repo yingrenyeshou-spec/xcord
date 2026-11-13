@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // POST /api/admin/reports/[id]/resolve  body: { action: "dismiss" | "remove" }
 // "dismiss" = 問題なしとして閉じる。"remove" = 通報対象の投稿/メッセージを削除する。
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id || !session.user.isAdmin) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
+  // C5: JWT クレームではなく DB の isAdmin を再確認する (降格したら即座に権限を失う)。
+  const session = await requireAdminSession();
+  if (!session) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
 
   const body = await req.json().catch(() => ({}));
   const action = body.action;

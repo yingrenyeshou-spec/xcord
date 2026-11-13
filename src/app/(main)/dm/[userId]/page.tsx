@@ -10,6 +10,7 @@ import Link from "next/link";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ImageUploadButton from "@/components/ImageUploadButton";
+import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
 import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
@@ -30,6 +31,9 @@ export default function DMChatPage() {
   const meName = session?.user?.name || "";
 
   const { data: messages, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher);
+  // 403 等で {error} が返った場合（ブロック関係）は一覧を空にして案内を出す。
+  const safeMessages = Array.isArray(messages) ? messages : [];
+  const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
   const { data: conversations } = useSWR("/api/dm", fetcher);
   const { data: targetUser } = useSWR(otherId ? `/api/users/id/${otherId}` : null, fetcher);
   const { data: dmRequest, mutate: mutateDmRequest } = useSWR(otherId ? `/api/dm/${otherId}/request` : null, fetcher);
@@ -125,6 +129,12 @@ export default function DMChatPage() {
   const didRestoreScrollRef = useRef(false);
   const wasNearBottomRef = useRef(true);
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
+  // 過去メッセージの読み込み（#10）: 初回は最新50件だけ取り、ボタンを押すたびに
+  // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
+  // 返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
+  const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const lastOtherIdRef = useRef<string | null>(null);
   // 入力中表示の消去タイマー (新しい typing が来たら前のタイマーを消す) と
   // 送信側のスロットル用 (チャンネルと同じ方式)。
@@ -142,6 +152,9 @@ export default function DMChatPage() {
     if (unreadCapturedFor.current !== otherId) {
       unreadCapturedFor.current = null;
       setFirstUnreadId(null);
+      setOlderMessages([]);
+      setHasMoreHistory(true);
+      setLoadingMore(false);
     }
   }, [otherId]);
   useEffect(() => {
@@ -150,6 +163,40 @@ export default function DMChatPage() {
     const first = messages.find((m: any) => m.senderId === otherId && !m.read);
     setFirstUnreadId(first?.id ?? null);
   }, [messages, otherId, isValidating]);
+
+  // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
+  useEffect(() => {
+    if (Array.isArray(messages) && messages.length < 50) setHasMoreHistory(false);
+  }, [messages]);
+
+  // さらに古いメッセージを読み込む。追加した分だけスクロール位置を補正して、
+  // 読んでいた場所が飛ばないようにする（チャンネル画面と同じ仕組み）。
+  // 複合カーソル (createdAt, id) で辿る。境界の同一ミリ秒メッセージも
+  // id で重複除去する（安全のため残す）。
+  const loadMoreHistory = async () => {
+    if (!safeMessages.length || loadingMore || !hasMoreHistory) return;
+    setLoadingMore(true);
+    const viewport = messagesViewportRef.current;
+    const prevHeight = viewport?.scrollHeight || 0;
+    const prevTop = viewport?.scrollTop || 0;
+    try {
+      const merged = [...olderMessages, ...safeMessages];
+      const oldest = merged[0];
+      const older = await fetcher(`/api/dm/${otherId}?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${encodeURIComponent(oldest.id)}`);
+      if (!Array.isArray(older)) return;
+      if (older.length < 50) setHasMoreHistory(false);
+      if (older.length === 0) return;
+      const prevIds = new Set(merged.map((m: any) => m.id));
+      const fresh = older.filter((m: any) => !prevIds.has(m.id));
+      if (fresh.length === 0) return;
+      setOlderMessages((prev) => [...fresh, ...prev]);
+      requestAnimationFrame(() => {
+        if (viewport) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const markRead = useCallback(() => {
     if (!otherId || typeof document === "undefined" || document.visibilityState !== "visible") return;
@@ -284,7 +331,7 @@ export default function DMChatPage() {
   // ↑キーで直前の自分のメッセージを編集する（チャンネルと同じ）。
   const editLastOwnMessage = () => {
     if (text.trim() || images.length > 0) return;
-    const mine = [...(messages || [])].reverse().find((m: any) => m.senderId === meId);
+    const mine = [...allMessages].reverse().find((m: any) => m.senderId === meId);
     if (mine) startEdit(mine);
   };
 
@@ -333,7 +380,7 @@ export default function DMChatPage() {
   };
 
   const call = async (video: boolean) => {
-    const partnerName = partnerUser?.displayName || messages?.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
+    const partnerName = partnerUser?.displayName || allMessages.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
     const res = await fetch(`/api/dm/${otherId}/call`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -365,15 +412,26 @@ export default function DMChatPage() {
   const uiMode = meData?.uiMode || "discord";
   const isXMode = uiMode === "x";
 
+  // 読み込んだ過去分 + 最新 50 件を id 重複なしでつなげる。
+  const allMessages = useMemo(() => {
+    if (!olderMessages.length) return safeMessages;
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const m of [...olderMessages, ...safeMessages]) {
+      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
+    }
+    return out;
+  }, [olderMessages, safeMessages]);
+
   // メッセージと通話ログ(不在着信含む)を1つの時系列に統合して表示する
   const timeline = useMemo(() => {
-    const msgItems = (messages || []).map((m: any) => ({ type: "message" as const, id: m.id, time: m.createdAt, data: m }));
+    const msgItems = allMessages.map((m: any) => ({ type: "message" as const, id: m.id, time: m.createdAt, data: m }));
     const callItems = (callLogs || []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
     return [...msgItems, ...callItems].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
-  }, [messages, callLogs]);
+  }, [allMessages, callLogs]);
 
   let lastReadMineId: string | null = null;
-  messages?.forEach((m: any) => {
+  allMessages.forEach((m: any) => {
     if (m.senderId === meId && m.read) lastReadMineId = m.id;
   });
 
@@ -562,7 +620,15 @@ export default function DMChatPage() {
       <div className="flex-1 relative overflow-hidden">
         <div ref={messagesViewportRef} className="h-full overflow-y-auto discord-chat-scroll" onContextMenu={screenshotProtection ? (e) => e.preventDefault() : undefined}>
           <div className={screenshotProtection ? "select-none" : undefined} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
-        {!timeline.length ? (
+        {messagesError && (
+          <div className="px-4 py-6 text-center text-sm text-muted">{messagesError}</div>
+        )}
+        {!messagesError && safeMessages.length > 0 && hasMoreHistory && (
+          <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
+            {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}
+          </button>
+        )}
+        {!timeline.length && !messagesError ? (
           <div className="discord-chat-empty">
             <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={84} />
             <h2 className="discord-chat-empty-title">{partnerUser?.displayName || "このユーザー"}との会話を始めよう</h2>
@@ -772,6 +838,7 @@ export default function DMChatPage() {
           <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
+          <VoiceMessageRecorder folder="dm" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
           </>

@@ -7,13 +7,16 @@ import Avatar from "@/components/Avatar";
 import StoryComposerModal from "@/components/StoryComposerModal";
 import StoryViewerModal from "@/components/StoryViewerModal";
 import { getSocket } from "@/lib/socket";
+import { useMeCached } from "@/hooks/useSharedData";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function StoriesBar() {
   const { data: session } = useSession();
   const meId = session?.user?.id;
-  const { data: meProfile } = useSWR(meId ? "/api/me" : null, fetcher, { refreshInterval: 60000 });
+  // /api/me は SidebarNav が 30 秒でポーリングしているため、ここは
+  // キャッシュ読み取りのみ (重複ポーリング防止)。
+  const { data: meProfile } = useMeCached();
   const { data, mutate } = useSWR("/api/stories", fetcher, { refreshInterval: 30000 });
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewerGroupIndex, setViewerGroupIndex] = useState<number | null>(null);

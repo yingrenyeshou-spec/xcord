@@ -100,8 +100,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     return NextResponse.json(messages);
   }
 
-  // B-36: around — 指定メッセージを含む前後 25 件（対象＋前 24 件）。
+  // B-36: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
   // ?message= ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため。
+  // 従来は対象＋前 24 件だけで対象より後のメッセージが 0 件だったため、
+  // 対象の前後 12 件ずつを 2 クエリで取る（対象は古い側に含める）。
   const aroundParam = searchParams.get("around");
   if (aroundParam) {
     const target = await prisma.channelMessage.findUnique({
@@ -109,7 +111,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       select: { id: true, channelId: true, createdAt: true },
     });
     if (!target || target.channelId !== params.id) return NextResponse.json([]);
-    const around = await prisma.channelMessage.findMany({
+    const older = await prisma.channelMessage.findMany({
       where: {
         channelId: params.id,
         OR: [
@@ -118,7 +120,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         ],
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 25,
+      take: 13,
       include: {
         user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
         reactions: { select: { userId: true, emoji: true } },
@@ -126,7 +128,24 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         ...forwardedFromInclude,
       },
     });
-    return NextResponse.json(around.reverse());
+    const newer = await prisma.channelMessage.findMany({
+      where: {
+        channelId: params.id,
+        OR: [
+          { createdAt: { gt: target.createdAt } },
+          { createdAt: target.createdAt, id: { gt: target.id } },
+        ],
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 12,
+      include: {
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+        reactions: { select: { userId: true, emoji: true } },
+        ...replyInclude,
+        ...forwardedFromInclude,
+      },
+    });
+    return NextResponse.json([...older.reverse(), ...newer]);
   }
 
   const messages = await prisma.channelMessage.findMany({

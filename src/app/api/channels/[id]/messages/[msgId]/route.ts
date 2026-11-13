@@ -2,27 +2,44 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasServerPermission } from "@/lib/permissions";
+import { canManageMessagesInChannel } from "@/lib/permissions";
 
 async function getContext(msgId: string) {
   const msg = await prisma.channelMessage.findUnique({
     where: { id: msgId },
-    include: { channel: { select: { serverId: true } } },
+    include: {
+      channel: {
+        select: {
+          serverId: true,
+          allowedRoles: true,
+          allowedMembers: true,
+          server: { select: { ownerId: true } },
+        },
+      },
+    },
   });
   if (!msg) return null;
   return msg;
 }
 
-async function canManageMessages(serverId: string, userId: string) {
-  const server = await prisma.server.findUnique({ where: { id: serverId } });
-  if (!server) return false;
-  if (server.ownerId === userId) return true;
+type MsgContext = NonNullable<Awaited<ReturnType<typeof getContext>>>;
+
+// チャンネルごとの MANAGE_MESSAGES 上書き (拒否>許可>サーバー権限) を見る。
+// 従来はサーバー権限のみの判定で、上書きで拒否されたメンバーが API 直叩きで
+// 他人のメッセージを削除/ピン留めでき、逆に許可されたメンバーは 403 になっていた。
+// 送信側 (POST) と同じ canManageMessagesInChannel を使う。
+async function canManageMessages(msg: MsgContext, userId: string) {
+  const serverId = msg.channel.serverId;
+  const isOwner = msg.channel.server.ownerId === userId;
   const member = await prisma.serverMember.findUnique({
     where: { userId_serverId: { userId, serverId } },
     include: { roles: { include: { role: true } } },
   });
   const roles = member?.roles.map((r) => r.role) || [];
-  return hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
+  return canManageMessagesInChannel(
+    { allowedRoles: msg.channel.allowedRoles, allowedMembers: msg.channel.allowedMembers },
+    { isOwner, roles, serverMemberId: member?.id ?? null }
+  );
 }
 
 // 内容の編集(投稿者のみ) or ピン留めの切り替え(投稿者・権限保持者・オーナー)
@@ -37,7 +54,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const body = await req.json();
 
   if (typeof body.pinned === "boolean") {
-    const allowed = msg.userId === session.user.id || (await canManageMessages(msg.channel.serverId, session.user.id));
+    const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
     if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
     const updated = await prisma.channelMessage.update({ where: { id: params.msgId }, data: { pinned: body.pinned } });
     return NextResponse.json(updated);
@@ -63,7 +80,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const msg = await getContext(params.msgId);
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const allowed = msg.userId === session.user.id || (await canManageMessages(msg.channel.serverId, session.user.id));
+  const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
   if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
   await prisma.channelMessage.delete({ where: { id: params.msgId } });

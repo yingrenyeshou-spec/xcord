@@ -32,6 +32,41 @@ export default function BookmarksPage() {
   const { data: folders, mutate: mutateFolders } = useSWR("/api/bookmarks/folders", fetcher);
   useScrollMemory(scrollRef, "bookmarks", !!posts);
 
+  // ブックマークのページング: 50 件ずつ「もっと見る」で追加する
+  // (カーソルはブックマーク自体の bookmarkCreatedAt / bookmarkId)。
+  const [extraPosts, setExtraPosts] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  useEffect(() => {
+    setExtraPosts([]);
+    setHasMore(true);
+  }, [folder, debouncedQ]);
+  useEffect(() => {
+    if (posts) setHasMore(posts.length >= 50);
+  }, [posts]);
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const all = [...(posts || []), ...extraPosts];
+    const last = all[all.length - 1];
+    if (!last) return;
+    const cursor = last.bookmarkCreatedAt || last.createdAt;
+    const cursorId = last.bookmarkId || last.id;
+    if (!cursor) return;
+    setLoadingMore(true);
+    try {
+      const data = await fetcher(`${key}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraPosts((prev) => {
+        const existing = new Set([...(posts || []), ...prev].map((p: any) => p.id));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
+      });
+      setHasMore(list.length >= 50);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   const folderNames: string[] = [
     ...(folders || []).map((f: any) => f.folder as string),
     ...extraFolders,
@@ -138,7 +173,7 @@ export default function BookmarksPage() {
           </div>
         )}
 
-        {posts?.map((p: any, i: number) => (
+        {[...(posts || []), ...extraPosts].map((p: any, i: number) => (
           <div key={p.id}>
             <PostCard post={p} onDelete={() => mutate()} index={i} />
             <div className="flex items-center gap-2 px-4 pb-3 -mt-1 text-xs text-muted">
@@ -157,6 +192,11 @@ export default function BookmarksPage() {
             </div>
           </div>
         ))}
+        {posts && posts.length >= 50 && hasMore && (
+          <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+            {loadingMore ? "読み込み中…" : "もっと見る"}
+          </button>
+        )}
       </div>
     </div>
   );

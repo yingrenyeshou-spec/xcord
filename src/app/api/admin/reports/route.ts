@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // GET /api/admin/reports → 対応中の通報一覧（管理者のみ）。対象の概要も付ける。
 export async function GET(req: Request) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id || !session.user.isAdmin) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
+  // C5: JWT クレームではなく DB の isAdmin を再確認する (降格したら即座に権限を失う)。
+  if (!(await requireAdminSession())) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
 
   const { searchParams } = new URL(req.url);
   const status = searchParams.get("status") || "open";

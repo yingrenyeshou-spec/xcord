@@ -74,6 +74,15 @@ export default function AccountSwitcher({
     setAccounts(readSavedAccounts());
   };
 
+  // ログアウト: 先にサーバー側の LoginSession 行を消してから Cookie を消す。
+  // JWT だけだと盗まれたトークンが 30 日使えてしまうため、行の削除が本体。
+  // API が失敗してもログアウトは続ける。
+  const logout = async () => {
+    setOpen(false);
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    signOut({ callbackUrl: "/login" });
+  };
+
   return (
     <div ref={panelRef} className="relative">
       <button
@@ -169,7 +178,7 @@ export default function AccountSwitcher({
             </button>
             <button
               type="button"
-              onClick={() => signOut({ callbackUrl: "/login" })}
+              onClick={logout}
               className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-red-500/10 transition-colors text-sm font-medium text-red-400"
             >
               <LogOut size={18} className="shrink-0" />

@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import PostCard from "@/components/PostCard";
@@ -23,6 +23,36 @@ export default function ExplorePage() {
     q && !aiMode ? `/api/posts?scope=search&q=${encodeURIComponent(q)}` : null,
     fetcher
   );
+  // 検索結果のページング: 50 件ずつ「もっと見る」で追加する (複合カーソル)。
+  const [extraSearchPosts, setExtraSearchPosts] = useState<any[]>([]);
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
+  const [hasMoreSearch, setHasMoreSearch] = useState(true);
+  useEffect(() => {
+    setExtraSearchPosts([]);
+    setHasMoreSearch(true);
+  }, [q]);
+  useEffect(() => {
+    if (searchPosts) setHasMoreSearch(searchPosts.length >= 50);
+  }, [searchPosts]);
+
+  const loadMoreSearch = async () => {
+    if (!q || loadingMoreSearch || !hasMoreSearch) return;
+    const all = [...(searchPosts || []), ...extraSearchPosts];
+    const last = all[all.length - 1];
+    if (!last?.createdAt) return;
+    setLoadingMoreSearch(true);
+    try {
+      const data = await fetcher(`/api/posts?scope=search&q=${encodeURIComponent(q)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraSearchPosts((prev) => {
+        const existing = new Set([...(searchPosts || []), ...prev].map((p: any) => p.id));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
+      });
+      setHasMoreSearch(list.length >= 50);
+    } finally {
+      setLoadingMoreSearch(false);
+    }
+  };
   const { data: posts, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher);
   const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher);
   const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher);
@@ -171,7 +201,12 @@ export default function ExplorePage() {
             </div>
           )}
           {searchPosts?.length === 0 && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
-          {searchPosts?.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
+          {[...(searchPosts || []), ...extraSearchPosts].map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
+          {searchPosts && searchPosts.length >= 50 && hasMoreSearch && (
+            <button onClick={loadMoreSearch} disabled={loadingMoreSearch} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+              {loadingMoreSearch ? "読み込み中…" : "もっと見る"}
+            </button>
+          )}
         </div>
       )}
 
