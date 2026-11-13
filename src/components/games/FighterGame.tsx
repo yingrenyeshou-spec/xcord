@@ -18,6 +18,7 @@ import {
   CHARACTER_LIST, cpuNumberLabel, getCharacter, type CharacterId,
 } from "@/lib/fighterCharacters";
 import { reportGameResult } from "@/lib/gameStats";
+import { Dices, Keyboard, X } from "lucide-react";
 
 type Mode = "cpu" | "two";
 type Phase = "select" | "fight" | "result";
@@ -1808,6 +1809,19 @@ function drawCharacter(
     }
     ctx.restore();
   }
+  // 立体感: 上からの光 (白→透明→下は少し影)。source-atop で既に描いた
+  // 部分にだけ掛かるため色・形は変わらない。金色のキラキラ・花火・星は
+  // 本家にないので付けない (白フラッシュのみが既存の演出)。
+  ctx.save();
+  ctx.shadowBlur = 0;
+  ctx.globalCompositeOperation = "source-atop";
+  const sheen = ctx.createLinearGradient(0, -48, 0, 34);
+  sheen.addColorStop(0, "rgba(255,255,255,0.20)");
+  sheen.addColorStop(0.45, "rgba(255,255,255,0)");
+  sheen.addColorStop(1, "rgba(0,0,0,0.16)");
+  ctx.fillStyle = sheen;
+  ctx.fillRect(-42, -48, 84, 84);
+  ctx.restore();
   ctx.restore();
 }
 
@@ -1895,7 +1909,12 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, sh
   drawStageBackdrop(ctx, stageId, t, camX, camY);
 
   // 背景全体を少し暗くしてファイターを浮かせる (足場はこの後に描くので影響しない)。
-  ctx.fillStyle = "rgba(8,6,20,0.22)";
+  // 奥行き: 遠い空は薄く霞ませ、近い下部は少し濃くする (遠近感)。やりすぎない濃さに留める。
+  const depth = ctx.createLinearGradient(0, -400, 0, STAGE_H + 800);
+  depth.addColorStop(0, "rgba(200,220,255,0.10)");
+  depth.addColorStop(0.45, "rgba(8,6,20,0.10)");
+  depth.addColorStop(1, "rgba(8,6,20,0.30)");
+  ctx.fillStyle = depth;
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
 
   for (const p of live) {
@@ -1924,6 +1943,19 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, sh
       ctx.lineWidth = 4;
       ctx.stroke();
     }
+    // 厚み (疑似3D): 上面から下へ暗くなる側面グラデーションと、上面の縁の細いハイライト。
+    // fill/stroke 後もパスは残っているのでそのまま clip できる。
+    ctx.save();
+    ctx.clip();
+    const side = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+    side.addColorStop(0, "rgba(255,255,255,0.06)");
+    side.addColorStop(0.25, "rgba(0,0,0,0)");
+    side.addColorStop(1, "rgba(0,0,0,0.38)");
+    ctx.fillStyle = side;
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.fillStyle = "rgba(255,255,255,0.30)";
+    ctx.fillRect(p.x, p.y, p.w, 2.5);
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -2827,7 +2859,41 @@ function detectThrowFlash(m: MatchState) {
   });
 }
 
-function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, other?: MatchState["fighters"][number] | null) {
+// ファイターの影 (疑似3D): 真下の足場に落ちる楕円の影。黒の半透明のみ
+// (白く光らない)。高く飛ぶほど小さく・薄く、着地近くでは大きく・濃い。
+// ステージ外 (真下に足場がない) には出さない。platforms が無いときは
+// 足元にだけ出す (旧仕様と同じ見た目)。
+function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], platforms?: StagePlatform[]): void {
+  const cx = f.x + f.w / 2;
+  const feetY = f.y + f.h;
+  let surfaceY: number | null = null;
+  if (platforms) {
+    let best: number | null = null;
+    for (const p of platforms) {
+      if (cx < p.x - 10 || cx > p.x + p.w + 10) continue;
+      if (p.y < feetY - 2) continue;
+      if (best === null || p.y < best) best = p.y;
+    }
+    surfaceY = best;
+  }
+  if (surfaceY === null) {
+    if (!f.grounded) return;
+    surfaceY = feetY;
+  }
+  const h = Math.max(0, surfaceY - feetY);
+  if (h > 700) return;
+  const t = Math.min(1, h / 550);
+  const scale = 1 - 0.6 * t;
+  const alpha = 0.35 * (1 - 0.75 * t);
+  ctx.save();
+  ctx.fillStyle = `rgba(0,0,0,${alpha.toFixed(3)})`;
+  ctx.beginPath();
+  ctx.ellipse(cx, surfaceY + 4, f.w * 0.68 * scale, 8 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, other?: MatchState["fighters"][number] | null, platforms?: StagePlatform[]) {
   if (f.stocks <= 0) return;
   if (f.respawn > 0) {
     // 復帰中 (0.9秒): キャラを薄く点滅させて描く (落下姿勢)。位置の目印の円も残す。
@@ -2872,12 +2938,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   const burySink = buried ? f.h * 0.72 : 0;
   const buryWiggle = buried ? Math.sin(t * 25) * 2.5 : 0;
 
-  if (f.grounded) {
-    ctx.fillStyle = "rgba(0,0,0,0.35)";
-    ctx.beginPath();
-    ctx.ellipse(cx, f.y + f.h + 4, f.w * 0.68, 8, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  drawFighterShadow(ctx, f, platforms);
 
   // 投げの振り抜きポーズ (releaseThrow の直後 0.35 秒。方向別)。
   const tf = throwFlashById.get(f.id);
@@ -3594,6 +3655,16 @@ function ControlsLegend({ twoPlayer }: { twoPlayer?: boolean }) {
   );
 }
 
+/** ランダム選択。現在の選択とは別になるよう、他の中から1つ選ぶ (連打で毎回変わる)。 */
+function randomCharId(except?: string): CharacterId {
+  const pool = CHARACTER_LIST.filter((c) => c.id !== except);
+  return pool[Math.floor(Math.random() * pool.length)].id;
+}
+function randomStageId(except?: string): string {
+  const pool = STAGES.filter((s) => s.id !== except);
+  return pool[Math.floor(Math.random() * pool.length)].id;
+}
+
 export default function FighterGame() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const matchRef = useRef<MatchState>(createMatch({ stageId: STAGES[0].id }));
@@ -3636,6 +3707,7 @@ export default function FighterGame() {
   const [paused, setPaused] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
   const [showMovesFight, setShowMovesFight] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const [hud, setHud] = useState(() => snapshot(createMatch({ stageId: STAGES[0].id })));
 
   function snapshot(m: MatchState) {
@@ -3874,7 +3946,7 @@ export default function FighterGame() {
       m.shake = Math.max(0, m.shake - 0.08);
       drawProjectiles(ctx, m);
       detectThrowFlash(m);
-      m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, PLAYER_COLORS[i], m.fighters[1 - i]));
+      m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, PLAYER_COLORS[i], m.fighters[1 - i], m.platforms));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
 
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
@@ -4117,14 +4189,32 @@ export default function FighterGame() {
 `}</style>
       {phase === "select" && (
         <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 space-y-4 fg-fade-up">
-          <div className="text-center">
-            <div className="text-white font-black text-2xl tracking-wide">スマッシュ対戦</div>
-            <p className="text-white/60 text-xs mt-1">キャラクターとステージを選んでたたかおう。ダメージ % が高いほど、ふっとびが大きくなる。</p>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-white font-black text-2xl tracking-wide">スマッシュ対戦</div>
+              <p className="text-white/60 text-xs mt-1">キャラクターとステージを選んでたたかおう。ダメージ % が高いほど、ふっとびが大きくなる。</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowHelp(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+            >
+              <Keyboard size={14} /> 操作方法
+            </button>
           </div>
 
           <div className="grid gap-3 md:grid-cols-2">
             <div className="space-y-2">
-              <div className="text-white/90 font-bold text-sm">1P キャラクター</div>
+              <div className="flex items-center justify-between">
+                <div className="text-white/90 font-bold text-sm">1P キャラクター</div>
+                <button
+                  type="button"
+                  onClick={() => setSelP1(randomCharId(selP1))}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                >
+                  <Dices size={14} /> ランダム
+                </button>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 {CHARACTER_LIST.map((ch) => charCell(ch, selP1 === ch.id, () => setSelP1(ch.id)))}
               </div>
@@ -4144,7 +4234,16 @@ export default function FighterGame() {
               </div>
             </div>
             <div className="space-y-2">
-              <div className="text-white/90 font-bold text-sm">{mode === "cpu" ? "CPU キャラクター" : "2P キャラクター"}</div>
+              <div className="flex items-center justify-between">
+                <div className="text-white/90 font-bold text-sm">{mode === "cpu" ? "CPU キャラクター" : "2P キャラクター"}</div>
+                <button
+                  type="button"
+                  onClick={() => setSelP2(randomCharId(selP2))}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                >
+                  <Dices size={14} /> ランダム
+                </button>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 {CHARACTER_LIST.map((ch) => charCell(ch, selP2 === ch.id, () => setSelP2(ch.id)))}
               </div>
@@ -4165,12 +4264,22 @@ export default function FighterGame() {
             </div>
           </div>
 
-          <div className="space-y-2">
-            <div className="text-white/90 font-bold text-sm">ステージ</div>
+          <div className="grid gap-3 lg:grid-cols-5">
+            <div className="space-y-2 lg:col-span-3">
+            <div className="flex items-center justify-between">
+              <div className="text-white/90 font-bold text-sm">ステージ</div>
+              <button
+                type="button"
+                onClick={() => setStageId(randomStageId(stageId))}
+                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+              >
+                <Dices size={14} /> ランダム
+              </button>
+            </div>
             <StageSelectGrid stageId={stageId} onSelect={setStageId} />
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="lg:col-span-2">
             <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">人数</span>
@@ -4244,36 +4353,59 @@ export default function FighterGame() {
                 ))}
               </div>
             </div>
-            <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
-              <div className="font-bold text-white/90">操作</div>
-              <ControlsLegend twoPlayer />
-              <button
-                type="button"
-                onClick={() => setShowMoves((v) => !v)}
-                className="mt-1 rounded-full bg-white/10 px-3 py-1 font-bold text-white/85 hover:bg-white/20"
-              >
-                {showMoves ? "わざリストを閉じる" : "わざリストを見る (発生フレーム付き)"}
-              </button>
-              {showMoves && (
-                <div className="grid gap-3 md:grid-cols-2 pt-1">
-                  <div>
-                    <div className="font-bold text-white mb-1">{selChar1.name} のわざ</div>
-                    <MoveList charId={selP1} />
-                  </div>
-                  <div>
-                    <div className="font-bold text-white mb-1">{selChar2.name} のわざ</div>
-                    <MoveList charId={selP2} />
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 
-          <div className="text-center">
-            <button type="button" onClick={start} className="game-btn-primary fg-start-glow px-8 py-3 rounded-xl font-black text-base transition-transform hover:scale-105 active:scale-95">
-              たたかう！
+          {/* 開始バー: 選択内容と開始ボタンを画面下部に固定表示 */}
+          <div className="sticky bottom-0 z-20 -mx-4 -mb-4 px-4 pb-4 pt-2">
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-slate-900/95 p-2.5 ring-1 ring-white/20 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur">
+              <div className="min-w-0 flex-1 text-xs text-white/85">
+                <span className="font-bold text-white">{selChar1.name}</span>
+                <span className="text-white/50"> vs </span>
+                <span className="font-bold text-white">{mode === "cpu" ? `CPU ${selChar2.name}` : selChar2.name}</span>
+                <span className="text-white/50"> ・ </span>
+                <span>{arena.name}</span>
+              </div>
+              <button type="button" onClick={start} className="game-btn-primary fg-start-glow px-8 py-3 rounded-xl font-black text-base transition-transform hover:scale-105 active:scale-95">
+                たたかう！
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {phase === "select" && showHelp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="操作方法">
+          <div className="absolute inset-0 bg-black/70" onClick={() => setShowHelp(false)} />
+          <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-white">操作方法</div>
+              <button type="button" onClick={() => setShowHelp(false)} aria-label="閉じる" className="rounded-full bg-white/10 p-1.5 text-white/80 hover:bg-white/20">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mt-3 text-xs">
+              <ControlsLegend twoPlayer />
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMoves((v) => !v)}
+              className="mt-3 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/85 hover:bg-white/20"
+            >
+              {showMoves ? "わざリストを閉じる" : "わざリストを見る (発生フレーム付き)"}
             </button>
-            <div className="text-white/40 text-[11px] mt-2">ステージ: {arena.name}</div>
+            {showMoves && (
+              <div className="grid gap-3 md:grid-cols-2 pt-2 text-xs">
+                <div>
+                  <div className="font-bold text-white mb-1">{selChar1.name} のわざ</div>
+                  <MoveList charId={selP1} />
+                </div>
+                <div>
+                  <div className="font-bold text-white mb-1">{selChar2.name} のわざ</div>
+                  <MoveList charId={selP2} />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

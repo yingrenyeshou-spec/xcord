@@ -1460,6 +1460,19 @@ app.prepare().then(() => {
   // - フレームデータはすべて 60fps 換算 (1f = 2 ティック)。発生/判定/硬直の
   //   秒数はフレーム数から導く。後隙は recovery に含め、別途の cooldown は
   //   再攻撃の誤爆防止 (0.03秒) のみにした。
+  // ステージ寸法ポリシー (2026-11-14 本家照合):
+  // 本家 (SmashWiki / Stage Data 集計) の戦場: 主足場幅 137、横ブラストは端から
+  // 156 (ブラスト全幅は主足場幅の約 3.27 倍)、上ブラストは主足場上 200 (1.46 倍)、
+  // 下ブラストは主足場下 109 (0.80 倍)、下足場は高さ 27.2・幅 37.6 (0.27 倍)、
+  // 上足場は高さ 54.4・幅 37.6。終点は戦場と同じ長さで天井が少し低く (188)・
+  // 下が深い (140)。小戦場は終点と同じ幅・同じブラストで下足場だけ少し内寄せ。
+  // ただし 1280px 固定カメラでは横ブラスト 3.27 倍は入らないため、横だけ圧縮
+  // (現行はブラスト全幅 ≒ 主足場幅の 1.8〜2.0 倍) してある。横ブラストを広げると
+  // 中央スマッシュの撃墜% がそのまま上がるため、撃墜調整と切り離して扱うこと。
+  // 終点の主足場は本家なら戦場と同じ 860 だが、実測で 860 化は「生存側」の
+  // 撃墜境界を約 10% 下げて §12/§13/§21 の 7 件を反転させるため 940 のまま。
+  // 足場の高さ (下 130 / 上 250) は本家比率 (0.20 / 0.40 倍) より低いが、
+  // ジャンプ到達性のため現行維持。
   const FIGHTER_STAGES = [
       {
           id: "harbor",
@@ -1468,9 +1481,9 @@ app.prepare().then(() => {
           height: 720,
           platforms: [
               { x: 210, y: 560, w: 860, h: 160, oneWay: false },
-              { x: 300, y: 430, w: 220, h: 18, oneWay: true },
-              { x: 760, y: 430, w: 220, h: 18, oneWay: true },
-              { x: 545, y: 310, w: 190, h: 18, oneWay: true },
+              { x: 295, y: 430, w: 230, h: 18, oneWay: true },
+              { x: 755, y: 430, w: 230, h: 18, oneWay: true },
+              { x: 525, y: 310, w: 230, h: 18, oneWay: true },
           ],
           spawns: [
               { x: 380, y: 480 },
@@ -1486,9 +1499,9 @@ app.prepare().then(() => {
           height: 720,
           platforms: [
               { x: 240, y: 560, w: 800, h: 160, oneWay: false },
-              { x: 150, y: 430, w: 180, h: 18, oneWay: true },
-              { x: 950, y: 430, w: 180, h: 18, oneWay: true },
-              { x: 545, y: 310, w: 190, h: 18, oneWay: true },
+              { x: 140, y: 430, w: 200, h: 18, oneWay: true },
+              { x: 940, y: 430, w: 200, h: 18, oneWay: true },
+              { x: 525, y: 310, w: 230, h: 18, oneWay: true },
           ],
           spawns: [
               { x: 430, y: 490 },
@@ -1504,9 +1517,9 @@ app.prepare().then(() => {
           height: 720,
           platforms: [
               { x: 170, y: 560, w: 940, h: 160, oneWay: false },
-              { x: 250, y: 430, w: 190, h: 18, oneWay: true },
-              { x: 840, y: 430, w: 190, h: 18, oneWay: true },
-              { x: 520, y: 310, w: 240, h: 18, oneWay: true },
+              { x: 225, y: 430, w: 240, h: 18, oneWay: true },
+              { x: 815, y: 430, w: 240, h: 18, oneWay: true },
+              { x: 515, y: 310, w: 250, h: 18, oneWay: true },
           ],
           spawns: [
               { x: 360, y: 470 },
@@ -1522,9 +1535,9 @@ app.prepare().then(() => {
           height: 720,
           platforms: [
               { x: 210, y: 560, w: 860, h: 160, oneWay: false },
-              { x: 290, y: 430, w: 210, h: 18, oneWay: true },
-              { x: 780, y: 430, w: 210, h: 18, oneWay: true },
-              { x: 545, y: 310, w: 190, h: 18, oneWay: true },
+              { x: 280, y: 430, w: 230, h: 18, oneWay: true },
+              { x: 770, y: 430, w: 230, h: 18, oneWay: true },
+              { x: 525, y: 310, w: 230, h: 18, oneWay: true },
           ],
           spawns: [
               { x: 380, y: 480 },
@@ -1541,6 +1554,10 @@ app.prepare().then(() => {
           platforms: [
               { x: 170, y: 560, w: 940, h: 160, oneWay: false },
           ],
+          // NOTE: 本家では終点=戦場と同じ長さ (主足場 860) だが、860 にすると
+          // ふっとび後の滑り落ち死が増えて撃墜%の「生存側」境界が約 10% 下がり、
+          // §12/§13/§21 の「撃墜しない」系 7 件が反転したため現行維持。
+          // 860 化は撃墜閾値の再測定ラウンドとセットで行うこと。
           spawns: [
               { x: 380, y: 480 },
               { x: 900, y: 480 },
@@ -1554,15 +1571,15 @@ app.prepare().then(() => {
           width: 1280,
           height: 720,
           platforms: [
-              { x: 260, y: 560, w: 760, h: 160, oneWay: false },
-              { x: 330, y: 430, w: 200, h: 18, oneWay: true },
-              { x: 750, y: 430, w: 200, h: 18, oneWay: true },
+              { x: 210, y: 560, w: 860, h: 160, oneWay: false },
+              { x: 320, y: 430, w: 220, h: 18, oneWay: true },
+              { x: 740, y: 430, w: 220, h: 18, oneWay: true },
           ],
           spawns: [
               { x: 440, y: 480 },
               { x: 840, y: 480 },
           ],
-          blast: { left: -80, right: 1360, top: -480, bottom: 1120 },
+          blast: { left: -170, right: 1450, top: -480, bottom: 1120 },
           theme: "sky",
       },
       {
@@ -1573,7 +1590,7 @@ app.prepare().then(() => {
           platforms: [
               { x: 210, y: 560, w: 860, h: 160, oneWay: false },
               // 横にゆっくり移動する足場 (7秒周期で ±150px)
-              { x: 545, y: 400, w: 190, h: 18, oneWay: true, move: { axis: "x", amp: 150, period: 7 } },
+              { x: 525, y: 400, w: 230, h: 18, oneWay: true, move: { axis: "x", amp: 150, period: 7 } },
           ],
           spawns: [
               { x: 380, y: 480 },
@@ -1590,8 +1607,8 @@ app.prepare().then(() => {
           platforms: [
               { x: 190, y: 560, w: 900, h: 160, oneWay: false },
               // 高さが周期的に変わる足場 (2つは逆位相で上下する)
-              { x: 300, y: 430, w: 210, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 0 } },
-              { x: 770, y: 430, w: 210, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 4.5 } },
+              { x: 290, y: 430, w: 230, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 0 } },
+              { x: 760, y: 430, w: 230, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 4.5 } },
           ],
           spawns: [
               { x: 400, y: 480 },
@@ -1607,8 +1624,8 @@ app.prepare().then(() => {
           height: 720,
           platforms: [
               { x: 200, y: 560, w: 880, h: 160, oneWay: false },
-              { x: 300, y: 330, w: 200, h: 18, oneWay: true },
-              { x: 780, y: 470, w: 200, h: 18, oneWay: true },
+              { x: 290, y: 330, w: 220, h: 18, oneWay: true },
+              { x: 770, y: 470, w: 220, h: 18, oneWay: true },
           ],
           spawns: [
               { x: 400, y: 480 },
@@ -1705,7 +1722,12 @@ app.prepare().then(() => {
   const FIGHTER_AIR_ACCEL = 1500;
   const FIGHTER_GROUND_FRICTION = 3000;
   const FIGHTER_AIR_FRICTION = 380;
-  const FIGHTER_MAX_HORIZONTAL = 1000;
+  // 横速度の上限。1000 では投げの vx が 50% でもう飽和し (後ろ投げは全%で
+  // vx -997 に張り付き、vy だけ伸びて角度が 19°→33° に立ち上がる「あがり」
+  // の原因)、高%スマッシュも頭打ちになっていた。本家はふっとび速度が%と共に
+  // 伸び続けるため 1400 に上げる。後ろ投げは 300% で vx -1836→-1400 となり
+  // 角度の立ち上がりが抑えられ、中央撃墜が 130〜150% になる。
+  const FIGHTER_MAX_HORIZONTAL = 1400;
   const FIGHTER_RESPAWN_INVULN = 1.6;
   /** シールドへのダメージ倍率 (本家: シールド体力 50 に対し被ダメージ ×1.19。
       こちらは体力 100 なので ×1.19 × 2 = 2.38)。シールドで受けた攻撃は % ダメージを受けない */
@@ -2029,10 +2051,12 @@ app.prepare().then(() => {
   }
   /** ヒットストゥン (本家式: 0.4 × KB − 1 フレーム。ひるみだけ最低 4F)。
       こちらの KB は本家の約 5.4 倍のスケール (px 換算) なので割って換算する。
-      長すぎる硬直はゲームにならないため 60F (1秒) で頭打ち。 */
+      上限は 90F (1.5秒)。60F では高%のふっとび中に 1秒で行動できてしまい、
+      上スマッシュを 140% でも復帰されてしまう (本家の撃墜%のヒットストゥンは
+      70〜90F)。90F でも 60〜90% の復帰には十分な猶予が残る。 */
   function fighterHitstunSeconds(kb) {
       const frames = 0.4 * (kb / 5.4) - 1;
-      return Math.max(4 / 60, Math.min(1.0, frames / 60));
+      return Math.max(4 / 60, Math.min(1.5, frames / 60));
   }
   /** 方向影響 DI (本家 §9)。ヒットストップの最終フレームのスティックで
       ふっとばし角度を最大 9.74° (0.17 rad) 回す。スティックがふっとばし方向と
@@ -2612,14 +2636,23 @@ app.prepare().then(() => {
           }
       }
       else {
-          // 吹っ飛び速度は本家並みに大きく取る。旧係数 (横 0.62・縦 0.4) では
-          // 中央からのスマッシュが 200% でも撃墜せず、着地して止まってしまった。
-          // 横 0.7 は FIGHTER_MAX_HORIZONTAL を 1000 に上げた後の再調整 (0.9 では横スマッシュが
-          // 中央から 112% で撃墜してしまう)。縦は vyMult で別途調整する。
+          // 吹っ飛び速度は本家並みに大きく取る。横 0.7 では中央からのスマッシュが
+          // 200% でも撃墜せず着地して止まってしまった (2026-11-14 測定: 中央横スマ
+          // 無溜めで撃墜 200%、後ろ投げは 300% でも撃墜せず)。本家では中央横スマは
+          // 100% 前後から撃墜圏内・150% でほぼ確実のため横 0.9 に戻す (旧調整でも
+          // 0.9 で中央横スマ 112% 撃墜と確認済み)。60〜90% では弧が短く台上に着地
+          // するため復帰は十分可能で、低%即死はしない。縦は vyMult で別途調整する。
           // DI はここでは掛けない (本家 §9: ヒットストップの最終フレームのスティックで
           // 決まるため、ヒットラグ明けに fighterApplyDi で回す)。旧仕様の即時 DI
           // (diX×150 / 上+120 / 下-80) は削除した。
-          victim.vx = o.dir * kb * 0.7;
+          // 上方向に吹っ飛ばすワザ (vyMult > 1) は横へのふっとびを 0.8 倍に抑える。
+          // 抑えないと上スマッシュが 61° の斜め打ち上げになり、横へ流れて 80% でも
+          // 崖外へ出て撃墜してしまう (本家は上スマ ~85° で真上に上がる)。逆に
+          // 1/√vyMult (0.63 倍) では横へ全く流れず上スマが 160% でも撃墜しなくなる
+          // ため、0.8 倍が中庸 (角度 ~66°、中央撃墜は 120〜140% 前後)。
+          // vyMult ≤ 1 の横・下ワザはそのまま。メテオ (spike) は別経路のため影響なし。
+          const vxScale = (o.vyMult ?? 1) > 1 ? 0.8 : 1;
+          victim.vx = o.dir * kb * 0.9 * vxScale;
           victim.vy = -Math.max(60, kb * 0.6 * (o.vyMult ?? 1)) - o.lift * 0.5;
       }
       if (!o.spike)
@@ -3024,18 +3057,20 @@ app.prepare().then(() => {
   };
   const FIGHTER_THROW_DEFS = {
       mario: {
-          // 後ろ投げは撃墜投げ (本家 A-4): 中央 160% / 崖際 100% で撃墜。旧 THROW_BACK_KB と同じ値。
-          b: { damage: 9, vx: 680, vy: -260, stun: 0.55, kbMult: 1.3 },
+          // 後ろ投げは撃墜投げ (本家 A-4): 中央 160% / 崖際 100% で撃墜。
+          // kbMult 1.14: FIGHTER_MAX_HORIZONTAL 引き上げ (1000→1400) で飽和が解けたため
+          // 旧 1.3 では中央 100% で撃墜してしまう。1.14 に下げて中央 160% に再調整。
+          b: { damage: 9, vx: 680, vy: -260, stun: 0.55, kbMult: 1.14 },
       },
       krool: {
           f: { damage: 10, vx: 720, vy: -260, stun: 0.55 },
-          b: { damage: 11, vx: 680, vy: -260, stun: 0.55, kbMult: 1.43 },
+          b: { damage: 11, vx: 680, vy: -260, stun: 0.55, kbMult: 1.25 }, // FIGHTER_MAX_HORIZONTAL 引き上げに伴い 1.43→1.25 (崖際 124% 撃墜を維持)
           u: { damage: 16, vx: 80, vy: -1500, stun: 0.6, kbMult: 1.0 },
           d: { damage: 5, vx: 0, vy: -350, stun: 0.5 },
       },
       kazuya: {
           f: { damage: 12, vx: 720, vy: -260, stun: 0.55 },
-          b: { damage: 14, vx: 680, vy: -260, stun: 0.55, kbMult: 1.45 },
+          b: { damage: 14, vx: 680, vy: -260, stun: 0.55, kbMult: 1.15 }, // FIGHTER_MAX_HORIZONTAL 引き上げに伴い 1.45→1.15 (中央 120% 前後で撃墜)
           u: { damage: 12, vx: 80, vy: -820, stun: 0.6 },
           d: { damage: 8, vx: 0, vy: -350, stun: 0.5 },
       },
@@ -3694,6 +3729,8 @@ app.prepare().then(() => {
                   else if (input.up) {
                       // 上投げは蓄積%で伸びる (クルール上投げは約 160% で撃墜)。
                       // 他キャラの上投げは既定のまま (kbMult 未指定 = 1.0)。
+                      // 伸び率 0.0035 は上投げのまま (クルール上投げ 160% 撃墜の較正)。
+                      // 後ろ投げだけ 0.003 に緩めている (下記参照)。
                       const t = fighterThrowDefOf(f.charId, "u", cargo);
                       const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.0035);
                       fighterReleaseThrow(f, victim, f.facing * t.vx * k, t.vy * k, t.damage, t.stun);
@@ -3707,8 +3744,12 @@ app.prepare().then(() => {
                       else {
                           // 後ろ投げ (本家 A-4: マリオの後ろ投げは試合を決める撃墜技)。
                           // 蓄積%で伸びる吹っ飛び + キャラ別倍率 (クルール・カズヤは撃墜投げ)。
+                          // 伸び率 0.003: FIGHTER_MAX_HORIZONTAL を 1400 に上げた 2026-11-14 修正で
+                          // ふっとび速度の飽和が解けたため、旧 0.0035 では中央撃墜が 100% まで
+                          // 早まってしまう。0.003 に緩め、さらに kbMult を下げて中央 160%
+                          // 前後に再調整する (各キャラの kbMult は FIGHTER_THROW_DEFS 参照)。
                           const t = fighterThrowDefOf(f.charId, "b", cargo);
-                          const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.0035);
+                          const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.003);
                           fighterReleaseThrow(f, victim, -f.facing * t.vx * k, t.vy * k, t.damage, t.stun);
                       }
                   }
@@ -5314,27 +5355,50 @@ app.prepare().then(() => {
       normal: { react: 0.16, aggro: 0.6, jumpChance: 0.4, shieldChance: 0.18 },
       hard: { react: 0.08, aggro: 0.85, jumpChance: 0.6, shieldChance: 0.35 },
   };
+  /** 試合ごとの CPU の思考状態。MatchState をキーにするので試合が終われば破棄される。 */
+  const cpuBrains = new WeakMap();
+  function fighterGetCpuBrain(state, self) {
+      let per = cpuBrains.get(state);
+      if (!per) {
+          per = new Map();
+          cpuBrains.set(state, per);
+      }
+      let b = per.get(self.id);
+      if (!b) {
+          b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, lastAttackAt: -10 };
+          per.set(self.id, b);
+      }
+      return b;
+  }
   function fighterCpuInputWithProfile(state, self, p, t, levelNum = 5) {
       const foe = state.fighters.find((f) => f.id !== self.id);
       if (!foe || state.over)
           return FIGHTER_EMPTY_INPUT;
-      const dx = foe.x + foe.w / 2 - (self.x + self.w / 2);
+      const brain = fighterGetCpuBrain(state, self);
+      // k = 0 (Lv1) → 1 (Lv9)。判断の速さ・ミスの多さ・守りのうまさをここから決める。
+      const k = (levelNum - 1) / 8;
+      const pace = 1.35 - 0.6 * k; // モード持続時間の倍率 (低レベルほど長くボーッとする)
+      const stage = fighterGetStage(state.stageId);
+      const cx = self.x + self.w / 2;
+      const dx = foe.x + foe.w / 2 - cx;
       const dy = foe.y - self.y;
       const dist = Math.abs(dx);
       const dir = dx > 0 ? 1 : -1;
-      // 時間で揺らぐ擬似ランダム (Math.random を毎フレーム使うと暴れるため)
-      const noise = Math.sin(t * 3.1 + self.id * 1.7);
-      const reacting = noise > -1 + p.react * 2;
-      const away = Math.abs(self.x + self.w / 2 - fighterGetStage(state.stageId).width / 2) > 520;
+      const centerX = stage.width / 2;
+      const away = Math.abs(cx - centerX) > 520;
       const input = { ...FIGHTER_EMPTY_INPUT };
-      if (!reacting)
-          return input;
-      // 場外に出そうなら中央へ戻る (復帰は上必殺ワザで)
-      if (away && !self.grounded) {
-          input.left = self.x > fighterGetStage(state.stageId).width / 2;
-          input.right = !input.left;
-          if (self.jumpsLeft > 0) {
-              input.jump = true;
+      // ---- 復帰は最優先・反応ゲートを通さない (場外でボーッとして死なないように) ----
+      if ((away && !self.grounded) || (!self.grounded && self.y > stage.height * 0.6 && self.jumpsLeft === 0)) {
+          brain.mode = "recover";
+          if (away && !self.grounded) {
+              input.left = self.x > centerX;
+              input.right = !input.left;
+              if (self.jumpsLeft > 0)
+                  input.jump = true;
+              else {
+                  input.special = true;
+                  input.up = true;
+              }
           }
           else {
               input.special = true;
@@ -5342,39 +5406,186 @@ app.prepare().then(() => {
           }
           return input;
       }
-      // 下に落ちていたら上必殺ワザで復帰
-      if (!self.grounded && self.y > fighterGetStage(state.stageId).height * 0.6 && self.jumpsLeft === 0) {
-          input.special = true;
-          input.up = true;
+      if (brain.mode === "recover" && self.grounded) {
+          brain.mode = "wait";
+          brain.modeUntil = t + 0.4 * pace;
+      }
+      // ---- 反応ゲート: たまにボーッとする (人間らしさ)。シールド保持中は通さない ----
+      const noise = Math.sin(t * 3.1 + self.id * 1.7);
+      const reacting = noise > -1 + p.react * 2;
+      if (!reacting && t >= brain.shieldUntil)
           return input;
+      // ---- 守りの割り込み: 相手の攻撃に反応してシールド／ロール／ジャンプで逃げる ----
+      // 反応遅延はレベル依存 (Lv1 約 0.26s = 31F、Lv5 約 0.17s = 20F、Lv9 約 0.08s = 10F)。
+      // 完璧なフレーム反応はしない (高レベルでも遅延あり)。
+      const reactDelay = 0.26 - 0.18 * k;
+      if (brain.mode !== "defend" && brain.mode !== "recover" &&
+          self.hitstun <= 0 && !self.attack &&
+          foe.attack && foe.attack.t > reactDelay && dist < 170 &&
+          Math.random() < 0.02 + p.shieldChance * 0.45) {
+          brain.mode = "defend";
+          brain.modeUntil = t + (0.25 + Math.random() * 0.35) * pace;
+          brain.defendRoll = Math.random() < 0.2 + p.dodgeChance;
+          brain.shieldUntil = brain.modeUntil;
       }
-      if (dist > 70) {
-          input.left = dir < 0;
-          input.right = dir > 0;
+      // ---- モード決定 (期限切れのときだけ。決めたらその間はその行動を続ける) ----
+      if (t >= brain.modeUntil) {
+          const r = Math.random();
+          if (foe.hitstun > 0.12 && dist < 260) {
+              // 相手がのけぞっている = チャンス。間合いを詰める
+              brain.mode = "fighterApproach";
+              brain.modeUntil = t + 0.5 * pace;
+          }
+          else if (t - brain.lastAttackAt < 0.5 * pace) {
+              // 攻撃直後: 間を置く (攻めっぱなしにしない)
+              brain.mode = r < 0.55 ? "retreat" : "wait";
+              brain.modeUntil = t + (0.3 + Math.random() * 0.5) * pace;
+              brain.shuffleDir = r < 0.5 ? 1 : -1;
+          }
+          else if (dist > 220) {
+              brain.mode = r < 0.8 ? "fighterApproach" : "wait";
+              brain.modeUntil = t + (0.4 + Math.random() * 0.6) * pace;
+              brain.shuffleDir = r < 0.5 ? 1 : -1;
+          }
+          else if (dist > 110) {
+              brain.mode = r < 0.55 ? "fighterApproach" : "wait";
+              brain.modeUntil = t + (0.3 + Math.random() * 0.5) * pace;
+              brain.shuffleDir = r < 0.5 ? 1 : -1;
+          }
+          else {
+              // 攻撃間合い: 下がる／待つ／攻める。攻める確率は aggro で変わる
+              // (Lv1 約 26% → Lv5 約 38% → Lv9 約 50%。残りは待つか下がる)
+              // たまに予測シールド (相手が目の前にいるときにシールドを構える。人間もやる)。
+              if (Math.random() < 0.12) {
+                  brain.mode = "defend";
+                  brain.modeUntil = t + (0.25 + Math.random() * 0.3) * pace;
+                  brain.defendRoll = false;
+                  brain.shieldUntil = brain.modeUntil;
+              }
+              else {
+                  const attackP = 0.2 + 0.55 * p.aggro;
+                  if (r < 0.3) {
+                      brain.mode = "retreat";
+                      brain.modeUntil = t + (0.25 + Math.random() * 0.4) * pace;
+                  }
+                  else if (r < 0.3 + (1 - attackP) * 0.7) {
+                      brain.mode = "wait";
+                      brain.modeUntil = t + (0.3 + Math.random() * 0.5) * pace;
+                      brain.shuffleDir = r < 0.5 ? 1 : -1;
+                  }
+                  else {
+                      brain.mode = "attack";
+                      brain.modeUntil = t + 0.2;
+                  }
+              }
+          }
       }
-      if (dy < -70 && self.grounded && Math.sin(t * 1.7 + self.id) > 1 - p.jumpChance)
-          input.jump = true;
-      if (!self.grounded && self.vy > 200 && self.jumpsLeft > 0 && dist > 90 && Math.random() < 0.03)
-          input.jump = true;
-      if (dist < 86 && self.attackCooldown <= 0 && self.hitstun <= 0) {
-          // 攻撃の頻度を aggro で調整
-          if (Math.random() < 0.5 * p.aggro + 0.02)
-              input.attack = true;
+      // ---- モード別の行動 ----
+      // 低レベルほどミスが多い (逆方向に歩く・空振りする)。Lv1 約 24% → Lv9 約 2%。
+      const mistake = Math.random() < 0.24 * (1 - k) + 0.02;
+      switch (brain.mode) {
+          case "fighterApproach": {
+              const d = mistake ? -dir : dir;
+              if (dist > 90) {
+                  input.left = d < 0;
+                  input.right = d > 0;
+              }
+              else {
+                  brain.mode = "attack";
+                  brain.modeUntil = t + 0.2;
+              }
+              if (dy < -70 && self.grounded && Math.random() < p.jumpChance * 0.02)
+                  input.jump = true;
+              if (!self.grounded && self.vy > 200 && self.jumpsLeft > 0 && dist > 90 && Math.random() < 0.03)
+                  input.jump = true;
+              break;
+          }
+          case "wait": {
+              // その場で待つ／ゆっくり前後する。攻撃はしない (様子見)。
+              if (Math.random() < 0.3) {
+                  input.left = brain.shuffleDir < 0;
+                  input.right = brain.shuffleDir > 0;
+              }
+              // 遠距離ではたまに飛び道具
+              if (dist > 150 && dist < 420 && Math.random() < p.specialChance * 0.01)
+                  input.special = true;
+              break;
+          }
+          case "retreat": {
+              input.left = dir > 0;
+              input.right = dir < 0;
+              break;
+          }
+          case "defend": {
+              if (self.grounded) {
+                  input.shield = true;
+                  brain.shieldUntil = Math.max(brain.shieldUntil, t + 0.1);
+                  if (brain.defendRoll) {
+                      input.left = dir > 0;
+                      input.right = dir < 0;
+                  }
+              }
+              else if (self.jumpsLeft > 0 && Math.random() < 0.3) {
+                  input.jump = true;
+                  input.left = dir > 0;
+                  input.right = dir < 0;
+              }
+              break;
+          }
+          case "attack": {
+              if (dist > 150) {
+                  // 離されすぎたら攻撃せず詰め直す
+                  brain.mode = "fighterApproach";
+                  brain.modeUntil = t + 0.3 * pace;
+                  break;
+              }
+              if (self.attackCooldown > 0 || self.hitstun > 0 || self.attack)
+                  break;
+              // 1 回だけ攻撃して、すぐ様子見／下がりへ。同じ行動の連打をしない。
+              const r = Math.random();
+              let action;
+              if (dist < 60 && r < 0.12 + 0.1 * k)
+                  action = "grab";
+              else if (dist > 110 && r < 0.5)
+                  action = "special";
+              else
+                  action = "attack";
+              if (action === brain.lastAction)
+                  brain.sameStreak++;
+              else {
+                  brain.lastAction = action;
+                  brain.sameStreak = 1;
+              }
+              if (brain.sameStreak >= 3) {
+                  brain.mode = "wait";
+                  brain.modeUntil = t + 0.5 * pace;
+                  brain.lastAction = "none";
+                  brain.sameStreak = 0;
+                  break;
+              }
+              if (action === "grab")
+                  input.grab = true;
+              else if (action === "special") {
+                  input.special = true;
+                  if (dy < -60)
+                      input.up = true;
+              }
+              else {
+                  input.attack = true;
+                  if (Math.random() < 0.3) {
+                      input.left = dir < 0;
+                      input.right = dir > 0;
+                  }
+              }
+              brain.lastAttackAt = t;
+              brain.mode = Math.random() < 0.5 ? "retreat" : "wait";
+              brain.modeUntil = t + (0.35 + Math.random() * 0.55) * pace;
+              brain.shuffleDir = Math.random() < 0.5 ? 1 : -1;
+              break;
+          }
+          case "recover":
+              break;
       }
-      // 遠距離では飛び道具 (必殺ワザ) を使う
-      if (dist > 150 && dist < 420 && Math.random() < p.specialChance * 0.02)
-          input.special = true;
-      // 相手が攻撃中なら回避
-      if (foe.attack && dist < 130 && Math.random() < p.dodgeChance * 0.1) {
-          input.shield = true;
-          input.left = dir < 0;
-          input.right = dir > 0;
-      }
-      if (dist < 54 && Math.random() < p.shieldChance * 0.02)
-          input.shield = true;
-      // たまにつかむ
-      if (dist < 60 && Math.random() < 0.01 * (levelNum / 9))
-          input.grab = true;
       // 余裕があるときはアピール (上級のみ)
       if (levelNum >= 7 && foe.damage > 130 && Math.random() < 0.002)
           input.taunt = true;
