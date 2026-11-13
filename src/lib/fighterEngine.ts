@@ -86,7 +86,7 @@ export const STAGES: StageDef[] = [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -130, right: 1410, top: -40, bottom: 1120 },
+    blast: { left: -130, right: 1410, top: -480, bottom: 1120 },
     theme: "dusk",
   },
   {
@@ -104,7 +104,7 @@ export const STAGES: StageDef[] = [
       { x: 430, y: 490 },
       { x: 850, y: 490 },
     ],
-    blast: { left: -100, right: 1380, top: -40, bottom: 1120 },
+    blast: { left: -100, right: 1380, top: -480, bottom: 1120 },
     theme: "sky",
   },
   {
@@ -122,7 +122,7 @@ export const STAGES: StageDef[] = [
       { x: 360, y: 470 },
       { x: 920, y: 470 },
     ],
-    blast: { left: -170, right: 1450, top: -40, bottom: 1120 },
+    blast: { left: -170, right: 1450, top: -480, bottom: 1120 },
     theme: "ember",
   },
   {
@@ -140,7 +140,7 @@ export const STAGES: StageDef[] = [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -130, right: 1410, top: -40, bottom: 1120 },
+    blast: { left: -130, right: 1410, top: -480, bottom: 1120 },
     theme: "sky",
   },
   {
@@ -155,7 +155,7 @@ export const STAGES: StageDef[] = [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -170, right: 1450, top: -40, bottom: 1120 },
+    blast: { left: -170, right: 1450, top: -480, bottom: 1120 },
     theme: "dusk",
   },
   {
@@ -172,7 +172,7 @@ export const STAGES: StageDef[] = [
       { x: 440, y: 480 },
       { x: 840, y: 480 },
     ],
-    blast: { left: -80, right: 1360, top: -40, bottom: 1120 },
+    blast: { left: -80, right: 1360, top: -480, bottom: 1120 },
     theme: "sky",
   },
   {
@@ -189,7 +189,7 @@ export const STAGES: StageDef[] = [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -130, right: 1410, top: -40, bottom: 1120 },
+    blast: { left: -130, right: 1410, top: -480, bottom: 1120 },
     theme: "dusk",
   },
   {
@@ -207,7 +207,7 @@ export const STAGES: StageDef[] = [
       { x: 400, y: 480 },
       { x: 880, y: 480 },
     ],
-    blast: { left: -150, right: 1430, top: -40, bottom: 1120 },
+    blast: { left: -150, right: 1430, top: -480, bottom: 1120 },
     theme: "ember",
   },
   {
@@ -224,7 +224,7 @@ export const STAGES: StageDef[] = [
       { x: 400, y: 480 },
       { x: 880, y: 480 },
     ],
-    blast: { left: -140, right: 1420, top: -40, bottom: 1120 },
+    blast: { left: -140, right: 1420, top: -480, bottom: 1120 },
     theme: "sky",
   },
 ];
@@ -471,6 +471,14 @@ export type FighterState = {
   prevUp: boolean;
   /** 地上で方向を押し続けている時間 (秒)。ダッシュ攻撃の判定に使う */
   runT: number;
+  /** 初速ダッシュに入っている (ダッシュ攻撃の判定用)。走行中は維持され、
+      方向を離す・空中に出る・行動不能になると解除される */
+  dashing: boolean;
+  /** 入力バッファ (秒): 攻撃・シールド・つかみのエッジを約 6F (0.1s) 覚え、
+      硬直・着地隙明けに実行する (本家と同じ入力バッファ) */
+  attackBuffer: number;
+  shieldBuffer: number;
+  grabBuffer: number;
   /** 着地隙 (秒)。着地時に攻撃中だった場合に設定され、行動を封じる */
   landingLag: number;
   /** すり抜け足場を降りる猶予 (秒)。この間はすり抜け足場に乗らない */
@@ -672,6 +680,10 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     prevRight: false,
     prevUp: false,
     runT: 0,
+    dashing: false,
+    attackBuffer: 0,
+    shieldBuffer: 0,
+    grabBuffer: 0,
     landingLag: 0,
     dropThrough: 0,
     groundPlatform: -1,
@@ -910,7 +922,7 @@ function grabHoldTime(victimDamage: number): number {
   return Math.max(0.35, 1.4 - victimDamage * 0.006);
 }
 
-/** つかみ判定 (地上の相手に 96px 以内)。成功時はつかみ状態にする。 */
+/** つかみ判定 (地上の相手に 112px 以内)。成功時はつかみ状態にする。 */
 function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   const victim = state.fighters.find(
     (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded,
@@ -919,7 +931,7 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
   const dy = victim.y - f.y;
   const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
-  if (Math.abs(dx) < 96 && Math.abs(dy) < 60 && inFront) {
+  if (Math.abs(dx) < 112 && Math.abs(dy) < 60 && inFront) {
     f.grabbing = victim.id;
     victim.grabbedBy = f.id;
     victim.grabTimer = grabHoldTime(victim.damage);
@@ -1489,6 +1501,14 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     f.techBuffer = Math.max(0, f.techBuffer - STEP);
     f.techLockout = Math.max(0, f.techLockout - STEP);
     f.techFlash = Math.max(0, f.techFlash - STEP);
+    f.attackBuffer = Math.max(0, f.attackBuffer - STEP);
+    f.shieldBuffer = Math.max(0, f.shieldBuffer - STEP);
+    f.grabBuffer = Math.max(0, f.grabBuffer - STEP);
+    // ---- 入力バッファ (約 6F = 0.1s): 攻撃・シールド・つかみのエッジを覚える。
+    // 硬直・ヒットラグ・着地隙の最中に押された入力も、明けた瞬間に実行される。
+    if (input.attack && !f.prevAttack) f.attackBuffer = 0.1;
+    if (input.shield && !f.prevShield) f.shieldBuffer = 0.1;
+    if (input.grab && !f.prevGrab) f.grabBuffer = 0.1;
     if (f.tumble) f.tumbleT += STEP;
     if (f.grounded) { f.tumble = false; f.tumbleT = 0; f.techBuffer = 0; }
 
@@ -1631,7 +1651,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // ただし 11F 以内に地面・壁・天井に当たる場合は受け身が優先される
     // (このティックに押されたシールドで受け身の予約が入っているため)。
     const tumbleDodgeCancel = f.tumble && f.tumbleT >= 13 / 60 && !f.grounded && !f.airDodgeUsed && timeToSurface(f, state) > 11 / 60;
-    if ((canActBase || tumbleDodgeCancel) && input.shield && !f.prevShield && !attacking && !f.smashCharge && !f.dodge) {
+    // 回避は (a) シールドの立ち上がり (バッファ付き) + そのときの方向、
+    // (b) シールドを押している間に方向キーを新たに押したとき、のどちらでも出る
+    // (本家と同じ。従来は (a) の順番しか受け付けなかった)。
+    const dirEdge = (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.down && !f.prevDown);
+    const shieldHeldDodge = input.shield && f.prevShield && dirEdge;
+    if ((canActBase || tumbleDodgeCancel) && (f.shieldBuffer > 0 || shieldHeldDodge) && !attacking && !f.smashCharge && !f.dodge) {
+      f.shieldBuffer = 0;
       const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
       if (f.grounded) {
         if (dir !== 0) {
@@ -1710,7 +1736,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       const victim = state.fighters.find((o) => o.id === f.grabbing);
       if (!victim || victim.grabbedBy !== f.id) {
         f.grabbing = null;
-      } else if (input.attack && !f.prevAttack) {
+      } else if (f.attackBuffer > 0) {
+        f.attackBuffer = 0;
         const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
         if (input.down) {
           releaseThrow(f, victim, 0, -350, 8, 0.5);
@@ -1740,7 +1767,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       const victim = state.fighters.find((o) => o.id === f.swallowing);
       if (!victim || victim.swallowed == null) {
         f.swallowing = null;
-      } else if (input.attack && !f.prevAttack) {
+      } else if (f.attackBuffer > 0) {
+        f.attackBuffer = 0;
         victim.swallowed = null;
         f.swallowing = null;
         victim.vx = f.facing * 760;
@@ -1787,6 +1815,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (!dirHeld && Math.abs(f.vx) < walkSpd) {
             // 初速ダッシュ: 静止状態からの押し始めはダッシュ速度まで一気に加速
             f.vx = dir * dashSpd;
+            f.dashing = true;
           } else if (reversing) {
             // 方向転換は速めに切り返す
             f.vx = approach(f.vx, dir * runSpd, 5200 * STEP);
@@ -1794,27 +1823,36 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             f.vx = approach(f.vx, dir * runSpd, RUN_ACCEL * STEP);
           }
           f.runT += STEP;
+          // 地上での移動を 0.1 秒続ければ走行状態 (ダッシュ攻撃が出る)。
+          // 着地・攻撃後など、初速ダッシュを経ずに走り出したときの復帰用。
+          if (f.runT > 0.1) f.dashing = true;
         } else {
           // 空中移動速度はキャラ別 (本家と同じく地上より遅いキャラが多い)
           const spd = WALK_SPEED * char.airSpeed * moveScale;
           f.vx = approach(f.vx, dir * spd, AIR_ACCEL * STEP);
           f.runT = 0;
+          f.dashing = false;
         }
-        if (!attacking) f.facing = dir > 0 ? 1 : -1;
+        // 向きは地上でしか変わらない (本家と同じ)。空中で方向キーを押しても
+        // 向きはジャンプしたときのままなので、後ろ+攻撃で空後が出る。
+        if (!attacking && f.grounded) f.facing = dir > 0 ? 1 : -1;
       } else if (f.grounded) {
         f.vx = approach(f.vx, 0, traction * STEP);
         f.runT = 0;
+        f.dashing = false;
       } else {
         f.vx = approach(f.vx, 0, AIR_FRICTION * STEP);
       }
     } else if (f.grounded && !busy) {
       f.vx = approach(f.vx, 0, traction * STEP);
       f.runT = 0;
+      f.dashing = false;
     } else if (!f.grounded) {
       // 空中では操作不能時 (ヒットストップ中など) でも空気抵抗で吹っ飛び速度は減衰する。
       // 旧仕様ではヒットストップ中に vx が一定のまま飛び続け、ブラストゾーンへ直行して即死していた。
       f.vx = approach(f.vx, 0, AIR_FRICTION * STEP);
       f.runT = 0;
+      f.dashing = false;
     }
 
     // ---- ジャンプ (ジャンプスクワット 3F: 本家と同じ) ----
@@ -1825,8 +1863,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     if (input.jump && !f.prevJump) f.jumpBuffer = 0.11;
     if (f.jumpSquat > 0) {
       f.jumpSquat -= STEP;
-      if (input.attack && !f.prevAttack && !f.pendingAerial) {
+      // スクワット中の攻撃は「空中攻撃を出す」という予約だけする。
+      // 種類は離陸時の入力で決め直す (Space→W→J でも空上が出る)。
+      if (f.attackBuffer > 0 && !f.pendingAerial) {
         f.pendingAerial = aerialKindFromInput(f, input);
+        f.attackBuffer = 0;
       }
       // 浮動小数点の誤差で 0.05 - 6/120 がごくわずかに正に残り、スクワットが
       // 1 ティック延びていた (3F → 実質 3.5F)。微小な残りは 0 とみなす。
@@ -1842,7 +1883,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.jumpBuffer = 0;
         f.fastFall = false;
         if (f.pendingAerial) {
-          f.attack = { kind: f.pendingAerial, t: 0, hits: false, dmgScale: 0.85 };
+          // 離陸時の入力で種類を決め直す (押した瞬間の方向ではない)。
+          f.attack = { kind: aerialKindFromInput(f, input), t: 0, hits: false, dmgScale: 0.85 };
           f.pendingAerial = null;
         }
       }
@@ -1850,8 +1892,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       if (f.grounded) {
         f.jumpSquat = 0.05;
         f.jumpBuffer = 0;
-        if (input.attack && !f.prevAttack) {
+        if (f.attackBuffer > 0) {
           f.pendingAerial = aerialKindFromInput(f, input);
+          f.attackBuffer = 0;
         }
       } else {
         // 壁ジャンプ: 壁に張り付いた状態でジャンプすると壁から離れる方向へ跳ぶ
@@ -1954,8 +1997,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
 
     // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
     // シールドつかみは発生 +4F (本家 §4)。4F 後に判定し、相手が離れていれば空振りになる。
-    const grabEdge = (input.grab && !f.prevGrab) || (input.attack && !f.prevAttack && f.shielding);
+    const grabEdge = f.grabBuffer > 0 || (f.attackBuffer > 0 && f.shielding);
     if (canActBase && !busy && grabEdge && f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0 && f.grabStartup <= 0) {
+      f.grabBuffer = 0;
+      f.attackBuffer = 0;
       if (f.shielding) {
         f.grabStartup = 4 / 60;
       } else if (!tryGrabConnect(f, state)) {
@@ -1976,7 +2021,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // タンブル中の空中攻撃 (本家 §1): タンブル開始 25F 後から、ヒットストゥン中でも
     // 空中攻撃が出せる (ヒットストゥンキャンセル)。出したら硬直とタンブルが消える。
     const tumbleAerialCancel = f.tumble && f.tumbleT >= 25 / 60 && !f.grounded;
-    if ((canAct || tumbleAerialCancel) && !busy && input.attack && !f.prevAttack && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
+    if ((canAct || tumbleAerialCancel) && !busy && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
+      f.attackBuffer = 0;
       if (!f.grounded) {
         f.attack = { kind: aerialKindFromInput(f, input), t: 0, hits: false };
         if (tumbleAerialCancel) {
@@ -1984,13 +2030,15 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.tumble = false;
           f.tumbleT = 0;
         }
-      } else if (f.runT > 0.25 && Math.abs(f.vx) > WALK_SPEED * char.walkSpeed) {
-        // ダッシュ攻撃: 走行中に攻撃。方向を押してから 0.25 秒 (15F) 以内なら
-        // まだ走行に入っていないため強攻撃になる (キーボードでは「方向を押して
-        // 攻撃をタップ」の猶予がないと強攻撃がほぼ出なくなるため、初速ダッシュ
-        // (約 11F) より少し長めに取っている)。歩行中は強攻撃になる。
-        // 旧仕様は閾値 240 が歩行速度 (410) より低く、歩きながらの攻撃が
-        // 常にダッシュ攻撃になり、強攻撃がほぼ出なかった。
+      } else if (
+        f.dashing &&
+        Math.abs(f.vx) > WALK_SPEED * char.walkSpeed &&
+        ((input.left && f.prevLeft) || (input.right && f.prevRight))
+      ) {
+        // ダッシュ攻撃: 初速ダッシュ・走行中に攻撃 (本家と同じ)。
+        // 方向を前から押していることが条件。方向と攻撃の同時押しは
+        // 下の分岐でスマッシュのためになる。走行に入る前に方向を
+        // 押していた場合 (着地直後など) は強攻撃になる。
         f.attack = { kind: "dash", t: 0, hits: false };
         f.vx = f.facing * Math.max(420, Math.abs(f.vx));
       } else {

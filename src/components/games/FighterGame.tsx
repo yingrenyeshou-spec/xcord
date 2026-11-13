@@ -57,19 +57,21 @@ type FighterAnim = {
   attackPhase: "windup" | "active" | "recovery" | null;
   /** 走行度 0..1 (0=歩行速度以下、1=全力疾走)。歩幅・前傾・腕振りの強さに使う */
   runFrac: number;
-  /** 吹っ飛びの回転 (ラジアン)。タンブル中に揺れる。描画で lean に加算する */
+  /** 吹っ飛びの回転 (ラジアン)。タンブル中は 360°回転角 (弱い吹っ飛びでは往復の揺れ)。描画で lean に加算する */
   tumble: number;
   /** スマッシュのため量 0..1 (離した技の charge / ため中の経過) */
   charge: number;
   /** シールドブレイクの星 0..1 (描画で頭上に星を出す) */
   stars: number;
+  /** 瞬き 0..1 (1=目を閉じている)。約 3.7 秒ごとに 0.12 秒 */
+  blink: number;
 };
 
 const IDLE_ANIM: FighterAnim = {
   walkPhase: 0, walkAmp: 0, lean: 0, bobY: 0, scaleY: 1, scaleX: 1,
   legFwdX: 0, legFwdLift: 0, legBackX: 0, legBackLift: 0,
   armReach: 0, armUp: 0, armBackReach: 0, crouch: 0, attackPhase: null,
-  runFrac: 0, tumble: 0, charge: 0, stars: 0,
+  runFrac: 0, tumble: 0, charge: 0, stars: 0, blink: 0,
 };
 
 function computeFighterAnim(f: MatchState["fighters"][number], t: number): FighterAnim {
@@ -84,8 +86,27 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   const runFrac = Math.min(1, Math.max(0, (speed - walkMax) / Math.max(1, runMax - walkMax)));
   a.runFrac = runFrac;
 
-  // --- 待機: 呼吸の上下 ---
-  a.bobY = Math.sin(t * 5) * 1.5;
+  // --- 待機: 呼吸の上下 + 体重移動 + 腕の揺れ + 瞬き ---
+  // 身長約 100px のキャラで見えるよう呼吸は ±3px まで大きくし、周期もゆっくりにする。
+  // (歩行・空中・着地などの分岐が後で bobY を上書きするため、ここは待機時の既定値)。
+  a.bobY = Math.sin(t * 2.5) * 3;
+  a.lean = Math.sin(t * 2.5 + 0.6) * 0.015;
+  a.armReach = Math.sin(t * 2.5 + 1.2) * 0.08;
+  a.armBackReach = Math.sin(t * 2.5 + 1.2 + Math.PI) * 0.08;
+  // 瞬き (約 3.7 秒ごとに 0.12 秒。P1/P2 でずらす)。
+  a.blink = ((t + f.id * 1.3) % 3.7) < 0.12 ? 1 : 0;
+  // キャラ固有の待機モーション (地上で静止しているとき、5 秒ごとに 0.8 秒)。
+  if (f.grounded && speed < 30 && canAct && !f.attack && !f.dodge && !f.shielding && !f.smashCharge && f.respawn <= 0) {
+    const cycle = (t + f.id * 1.7) % 5;
+    if (cycle >= 3.6 && cycle < 4.4) {
+      if (f.charId === "mario") { a.armUp = 0.7; a.armReach = 0.2; a.lean = -0.03; } // 帽子を直す
+      else if (f.charId === "link") { a.armReach = 0.5; a.armUp = 0.4; a.lean = 0.08; a.crouch = 0.15; } // 剣盾を構え直す
+      else if (f.charId === "pikachu") { a.armUp = 0.5; a.bobY -= 3; } // ぴょんと跳ねる
+      else if (f.charId === "kirby") { a.bobY -= 4; a.scaleY = 1.05; } // ぷにっと跳ねる
+      else if (f.charId === "donkeyKong") { a.armReach = 0.6; a.armBackReach = 0.6; a.lean = 0.1; } // 胸を叩く
+      else { a.armUp = 0.3; a.lean = 0.05; a.armReach = 0.3; } // フォックス: 耳をぴくりとさせて構える
+    }
+  }
 
   // --- 歩行 / 走行: 移動距離から位相を取る (止まれば足も止まる) ---
   // 歩行と走行で見た目を変える: 走行 (runFrac→1) は歩幅・足の上げ幅・前傾・腕振り
@@ -399,7 +420,19 @@ function rr(ctx: Ctx, x: number, y: number, w: number, h: number, r: number) {
   ctx.fill();
 }
 
-function drawEyes(ctx: Ctx, x1: number, x2: number, y: number, dizzy: boolean, r = 2.6) {
+function drawEyes(ctx: Ctx, x1: number, x2: number, y: number, dizzy: boolean, r = 2.6, blink = 0) {
+  if (blink > 0.5) {
+    // 瞬き: 目を横線にする。
+    ctx.strokeStyle = "#141226";
+    ctx.lineWidth = 2;
+    for (const x of [x1, x2]) {
+      ctx.beginPath();
+      ctx.moveTo(x - r, y);
+      ctx.lineTo(x + r, y);
+      ctx.stroke();
+    }
+    return;
+  }
   if (dizzy) {
     ctx.strokeStyle = "#141226";
     ctx.lineWidth = 2;
@@ -437,9 +470,29 @@ function drawCharacter(
   // しゃがみは縦を 0.86 倍まで潰す (以前の pose による scale と同じ量)。
   const squashY = anim.scaleY * (1 - 0.14 * anim.crouch);
   const squashX = anim.scaleX * (1 + 0.07 * anim.crouch);
-  ctx.rotate(anim.lean + anim.tumble);
+  // 攻撃の3相で体の動きを変える (ため=引いて縮む、振り=伸びて前に出る、後隙=戻る)。
+  const phaseLean = pose === "attack" && anim.attackPhase === "windup" ? -0.05 : pose === "attack" && anim.attackPhase === "active" ? 0.06 : 0;
+  const phaseScaleY = pose === "attack" && anim.attackPhase === "windup" ? 0.97 : pose === "attack" && anim.attackPhase === "active" ? 1.04 : 1;
+  // 走行中は速度線、ため中は震えを見せる (runFrac / charge を描画で使う)。
+  ctx.rotate(anim.lean + anim.tumble + phaseLean + anim.runFrac * 0.04);
   ctx.translate(0, anim.bobY);
-  ctx.scale(squashX, squashY);
+  ctx.scale(squashX, squashY * phaseScaleY);
+  if (anim.charge > 0 && anim.attackPhase == null) {
+    ctx.translate(Math.sin(t * 40) * anim.charge * 1.5, 0);
+  }
+  if (anim.runFrac > 0.6) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      const ly = -12 + i * 14;
+      ctx.beginPath();
+      ctx.moveTo(-32 - anim.runFrac * 8, ly);
+      ctx.lineTo(-24 - anim.runFrac * 8, ly);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   if (charId === "mario") {
     // 靴・足 (歩行で交互に前後・持ち上がる)
@@ -482,7 +535,7 @@ function drawCharacter(
     ctx.fillStyle = "#3b2a1a";
     ellipse(ctx, 8, -11, 7, 2.6);
     // 目
-    drawEyes(ctx, 4, 12, -23, dizzy);
+    drawEyes(ctx, 4, 12, -23, dizzy, 2.6, anim.blink);
     // 帽子
     ctx.fillStyle = c.main;
     ctx.beginPath();
@@ -546,7 +599,7 @@ function drawCharacter(
     ctx.arc(-2, -22, 12, Math.PI * 0.6, Math.PI * 1.5);
     ctx.closePath();
     ctx.fill();
-    drawEyes(ctx, 3, 11, -22, dizzy);
+    drawEyes(ctx, 3, 11, -22, dizzy, 2.6, anim.blink);
     // 帽子 (後ろへなびくとんがり帽)
     ctx.fillStyle = c.main;
     ctx.beginPath();
@@ -597,8 +650,8 @@ function drawCharacter(
     circle(ctx, 15, 0, 4.5);
     // 目
     ctx.fillStyle = "#141226";
-    ellipse(ctx, -7, -8, 2.6, 4.2);
-    ellipse(ctx, 7, -8, 2.6, 4.2);
+    ellipse(ctx, -7, -8, 2.6, 4.2 * (1 - anim.blink));
+    ellipse(ctx, 7, -8, 2.6, 4.2 * (1 - anim.blink));
     ctx.fillStyle = "#ffffff";
     circle(ctx, -6, -10, 1.2);
     circle(ctx, 8, -10, 1.2);
@@ -646,8 +699,8 @@ function drawCharacter(
       drawEyes(ctx, -6, 6, -8, true);
     } else {
       ctx.fillStyle = "#1971c2";
-      ellipse(ctx, -6, -8, 3, 6);
-      ellipse(ctx, 6, -8, 3, 6);
+      ellipse(ctx, -6, -8, 3, 6 * (1 - anim.blink));
+      ellipse(ctx, 6, -8, 3, 6 * (1 - anim.blink));
       ctx.fillStyle = "#ffffff";
       circle(ctx, -5, -11, 1.4);
       circle(ctx, 7, -11, 1.4);
@@ -697,7 +750,7 @@ function drawCharacter(
     ctx.fillStyle = "#141226";
     circle(ctx, 13, -18, 2.2);
     // 目
-    drawEyes(ctx, 1, 9, -26, dizzy, 2.2);
+    drawEyes(ctx, 1, 9, -26, dizzy, 2.2, anim.blink);
     // 毛
     ctx.fillStyle = "#141226";
     ctx.beginPath();
@@ -769,8 +822,8 @@ function drawCharacter(
     circle(ctx, 14, -15, 2);
     // 目
     ctx.fillStyle = "#2b8a3e";
-    circle(ctx, 2, -23, 2.4);
-    circle(ctx, 10, -23, 2.4);
+    circle(ctx, 2, -23, 2.4 * (1 - anim.blink));
+    circle(ctx, 10, -23, 2.4 * (1 - anim.blink));
   }
 
   // がけ: 両手を上げる / アピール: 片手を上げる
@@ -1766,9 +1819,58 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
   }
 }
 
+// ---- タンブル回転・投げポーズ用の描画専用ストア ----
+// computeFighterAnim は純粋関数のため、角度の蓄積と投げの検出はここで持つ。
+// 描画だけの話で、判定や勝敗には一切影響しない。両ファイルで同一。
+type ThrowDir = "up" | "down" | "fwd" | "back";
+const spinStateById = new Map<number, { lastT: number; angle: number }>();
+const prevGrabById = new Map<number, number | null>();
+const throwFlashById = new Map<number, { at: number; dir: ThrowDir }>();
+
+// タンブル回転角 (360°スピン)。吹っ飛びが強いほど速く回る。吹っ飛びが終われば
+// 一番近い真上 (2π の倍数) に戻して、着地で急に回転が戻らないようにする。
+function tumbleSpinAngle(f: MatchState["fighters"][number], t: number): number {
+  const spd = Math.hypot(f.vx, f.vy);
+  const tumbling = !f.grounded && f.hitstun > 0 && f.respawn <= 0 && spd > 380;
+  let s = spinStateById.get(f.id);
+  if (!s) { s = { lastT: t, angle: 0 }; spinStateById.set(f.id, s); }
+  const dt = Math.min(0.05, Math.max(0, t - s.lastT));
+  s.lastT = t;
+  if (tumbling) {
+    const amt = Math.min(1, Math.max(0, (spd - 380) / 220));
+    const dir = f.vx !== 0 ? Math.sign(f.vx) : f.facing;
+    s.angle += dir * dt * 9 * amt;
+  } else {
+    s.angle = Math.round(s.angle / (Math.PI * 2)) * Math.PI * 2;
+  }
+  return s.angle;
+}
+
+// 投げの検出 (描画のみ): つかみが外れた瞬間、相手の吹っ飛びから投げ方向を記録する。
+// タイムアウト/もがき抜け (ヒットストゥン 0.25・軽い押し出し) は投げではないので除外する。
+function detectThrowFlash(m: MatchState) {
+  m.fighters.forEach((f) => {
+    const prev = prevGrabById.get(f.id);
+    if (prev != null && f.grabbing == null) {
+      const victim = m.fighters.find((o) => o.id === prev);
+      if (victim && victim.hitstun >= 0.35) {
+        const dir: ThrowDir = victim.vy <= -500 ? "up" : Math.abs(victim.vx) >= 400 ? (victim.vx * f.facing > 0 ? "fwd" : "back") : "down";
+        throwFlashById.set(f.id, { at: m.time, dir });
+      }
+    }
+    prevGrabById.set(f.id, f.grabbing);
+  });
+}
+
 function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string) {
   if (f.stocks <= 0) return;
   if (f.respawn > 0) {
+    // 復帰中 (0.9秒): キャラを薄く点滅させて描く (落下姿勢)。位置の目印の円も残す。
+    const respawnAnim = computeFighterAnim(f, t);
+    ctx.save();
+    ctx.globalAlpha = Math.sin(t * 30) > 0 ? 0.55 : 0.25;
+    drawCharacter(ctx, f.charId, f.x + f.w / 2, f.y + f.h / 2, f.h * 1.25, f.facing, t, "idle", respawnAnim);
+    ctx.restore();
     ctx.save();
     ctx.globalAlpha = 0.35;
     ctx.strokeStyle = getCharacter(f.charId).colors.main;
@@ -1791,10 +1893,14 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.fill();
   }
 
+  // 投げの振り抜きポーズ (releaseThrow の直後 0.35 秒。方向別)。
+  const tf = throwFlashById.get(f.id);
+  const throwPose: "up" | "down" | "fwd" | "back" | null = tf && t - tf.at < 0.35 ? tf.dir : null;
   // しゃがみ: 下を押して地上に静止しているとき (エンジンにしゃがみ状態はない)。
   const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
   const pose: FighterPose =
-    f.shieldBreak > 0 ? "dizzy"
+    throwPose ? "attack"
+    : f.shieldBreak > 0 ? "dizzy"
     : f.ledge ? "ledge"
     : f.tauntT > 0 ? "taunt"
     : f.attack ? "attack"
@@ -1803,6 +1909,14 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     : "idle";
   // 動き: エンジンの状態からその瞬間のポーズを決める。
   const anim = computeFighterAnim(f, t);
+  // タンブル回転 (360°スピン): 蓄積した回転角で往復の揺れを置き換える。
+  const spin = tumbleSpinAngle(f, t);
+  if (spin !== 0) anim.tumble = spin;
+  // 投げの振り抜き: 方向別に腕・体のポーズを上書きする。
+  if (throwPose === "fwd") { anim.armReach = 1; anim.lean = 0.18; }
+  else if (throwPose === "back") { anim.armBackReach = 1; anim.lean = -0.15; }
+  else if (throwPose === "up") { anim.armUp = 1; anim.armReach = 0.3; }
+  else if (throwPose === "down") { anim.crouch = 0.7; anim.armReach = 0.8; anim.armUp = -0.5; }
   // 見やすく: 少し大きく描き、ドロップシャドウを付ける。
   ctx.save();
   ctx.shadowColor = "rgba(0,0,0,0.65)";
@@ -2079,6 +2193,7 @@ function MoveList({ charId }: { charId: CharacterId }) {
         </tbody>
       </table>
       <p className="mt-1 text-[11px] text-white/45">フレームは 60fps 換算。発生 = 攻撃が出るまでのフレーム、持続 = 判定があるフレーム、硬直 = 攻撃後のスキ。</p>
+      <p className="mt-1 text-[11px] text-white/45">投げ：つかみ中に方向＋J（前・後・上・下投げ）。パンメル：つかみ中に J で 1.3%。空中攻撃は攻撃ボタンを押した瞬間の方向で決まる（無方向＝空N、前＝空前、後ろ＝空後、上＝空上、下＝空下）。ダッシュ攻撃は走りながら J。</p>
     </div>
   );
 }
@@ -2104,6 +2219,16 @@ function ControlsLegend() {
     { action: "攻撃 (タップで強攻撃、長押しでスマッシュため)", keys: ["J"] },
     { action: "必殺", keys: ["K"] },
     { action: "つかみ", keys: ["U"] },
+    { action: "空上：空中で W＋J", keys: ["W", "J"] },
+    { action: "空前：空中で前＋J", keys: ["J"] },
+    { action: "空後：空中で後ろ＋J", keys: ["J"] },
+    { action: "空N：空中で無方向＋J", keys: ["J"] },
+    { action: "空下：空中で S＋J", keys: ["S", "J"] },
+    { action: "ダッシュ攻撃：走りながら J", keys: ["J"] },
+    { action: "投げ：つかみ中に方向＋J", keys: ["J"] },
+    { action: "パンメル：つかみ中に J", keys: ["J"] },
+    { action: "回避：方向を先に押してから L", keys: ["L"] },
+    { action: "空中回避：空中で L＋方向", keys: ["L"] },
     { action: "アピール", keys: ["I"] },
   ];
   return (
@@ -2120,7 +2245,7 @@ function ControlsLegend() {
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、Space でジャンプ、右手 J/K/L/U/I でアクション。W を押しながら J/K で上強・上スマッシュ・上必殺。シールドを押した瞬間の方向で回避。シールド中に攻撃でつかみ。がけ際では自動でがけつかまり。</p>
+      <p className="text-[11px] text-white/45 pt-1">左手 WASD で移動、Space でジャンプ、右手 J/K/L/U/I でアクション。W を押しながら J/K で上強・上スマッシュ・上必殺。回避は方向を先に押してから L をタップ（シールドを張ったまま方向を押しても回避にならない）。シールド中に攻撃でつかみ。つかんだあとは方向＋Jで投げる、Jだけだとパンメル。がけ際では自動でがけつかまり。</p>
       <p className="text-[11px] text-white/45">2人対戦を選ぶと 1P は A/D/W/E/S/F/G/R/T (シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>
     </div>
   );
@@ -2405,6 +2530,7 @@ export default function FighterGame() {
       drawStage(ctx, m.stageId, m.time, m.shake, m.platforms, cam.x, cam.y);
       m.shake = Math.max(0, m.shake - 0.08);
       drawProjectiles(ctx, m);
+      detectThrowFlash(m);
       m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, PLAYER_COLORS[i]));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
 
@@ -2477,6 +2603,20 @@ export default function FighterGame() {
       }
       // サドンデス: ブラスト縮小に比例して画面の四辺が閉じていく + バナー (画面固定)。
       drawSuddenDeathVignette(ctx, m.suddenDeath, m.blastScale, m.over, m.time);
+      // つかみ中のヒント (投げ・パンメルの入力を画面に表示)。
+      const grabber = m.fighters.find((f) => f.grabbing != null);
+      if (grabber && !m.over) {
+        const hint = "つかみ中！ 方向＋Jで投げる ／ Jでパンメル";
+        ctx.save();
+        ctx.font = "900 22px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        const hw = ctx.measureText(hint).width + 28;
+        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        rr(ctx, (STAGE_W - hw) / 2, 12, hw, 36, 18);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(hint, STAGE_W / 2, 37);
+        ctx.restore();
+      }
     };
 
     const loop = (now: number) => {
@@ -2850,8 +2990,8 @@ export default function FighterGame() {
                 <button type="button" {...touchBtn("special")} aria-label="必殺" className="absolute right-[128px] bottom-[112px] h-[72px] w-[72px] rounded-full border border-white/30 bg-red-500/60 text-sm font-black text-white active:bg-red-400/80 touch-none">必殺</button>
                 <button type="button" {...touchBtn("jump")} aria-label="ジャンプ" className="absolute right-[128px] bottom-0 h-24 w-24 rounded-full border border-white/30 bg-sky-500/60 text-sm font-black text-white active:bg-sky-400/80 touch-none">ジャンプ</button>
                 <button type="button" {...touchBtn("attack")} aria-label="攻撃" className="absolute right-0 bottom-0 h-28 w-28 rounded-full border-2 border-white/40 bg-emerald-500/65 text-xl font-black text-white active:bg-emerald-400/85 touch-none">攻撃</button>
-                <button type="button" {...touchBtn("grab")} aria-label="つかみ" className="absolute right-[240px] bottom-0 h-16 w-16 rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
-                <button type="button" {...touchBtn("taunt")} aria-label="アピール" className="absolute right-[240px] bottom-[80px] h-14 w-14 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
+                <button type="button" {...touchBtn("grab")} aria-label="つかみ" className="absolute right-[232px] bottom-0 h-[72px] w-[72px] rounded-full border border-white/30 bg-purple-500/60 text-sm font-black text-white active:bg-purple-400/80 touch-none">つかみ</button>
+                <button type="button" {...touchBtn("taunt")} aria-label="アピール" className="absolute right-[240px] bottom-[80px] h-16 w-16 rounded-full border border-white/30 bg-amber-500/60 text-xs font-black text-white active:bg-amber-400/80 touch-none">アピール</button>
               </div>
             </div>
           )}

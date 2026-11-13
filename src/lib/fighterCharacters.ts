@@ -199,10 +199,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   kirby: {
     id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
     weight: 79, walkSpeed: 0.83, runSpeed: 1.47, dashSpeed: 1.62, traction: 2430, airSpeed: 0.695, fallSpeed: 0.82, jumpVel: -755, doubleJumpVel: -688,
-    // 空中ジャンプは本家より少し弱め (×0.9)。本家通りの速度だと地上から 5 回跳ぶ
-    // だけで上ブラストゾーンに届いて死ぬため (上昇量 613px > ブラストまでの 600px)。
-    // 5 回ジャンプ + 上必殺ワザでの復帰は十分に残る。
-    doubleJumpVels: [-619, -581, -538, -493, -443],
+    // 空中ジャンプは本家通り (回を追うごとに低くなる)。以前は上ブラストが
+    // 低かったため ×0.9 に弱めていたが、天井を上げたので本家の速度に戻す。
+    doubleJumpVels: [-688, -646, -598, -548, -492],
     gravity: 0.74, jumps: 5,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [62, 3, 29] },
