@@ -11,7 +11,7 @@ export type CharacterId = "mario" | "link" | "pikachu" | "kirby" | "donkeyKong" 
 
 export type ProjectileKind =
   | "fireball" | "arrow" | "boomerang" | "bomb" | "thunderJolt"
-  | "thunderBolt" | "star" | "blaster" | "wave";
+  | "thunderBolt" | "star" | "blaster" | "wave" | "crown" | "cannonball";
 
 /** フレーム数 (60fps) を秒に変換する。エンジンは 120Hz で回るが、
 // フレームデータは本家と同じ 60fps 換算で持つ (1f = 2 ティック)。
@@ -406,13 +406,18 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dair: { damage: 12, startup: fr(14), active: fr(4), recovery: fr(43), landingLagF: 14, spike: true, autocancel: [[1, 3], [40, Infinity]] },
     },
     specials: {
-      // 通常必殺: ブランダーバス (砲弾)。engine には砲弾の種類がないため、
-      // projectile は "bomb" を使う (黒い弾丸の見た目 + 弧を描いて飛び、接触で爆発)。
-      // behavior "cannonball" は engine の汎用飛び道具経路を通る (追加の分岐なし)。
-      neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 300, growthKb: 3.4, lift: 120, startup: fr(25), active: fr(4), recovery: fr(36), reach: 34, radius: 26, projectile: "bomb", projSpeed: 520, projGravity: 700 },
-      // 横必殺: クラウナーラン (王冠ブーメラン)。engine の boomerang 挙動をそのまま使い、
-      // 投げると戻ってくる (黄色く回転する描画も王冠の代用になる)。
-      side: { name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 250, growthKb: 2.8, lift: 110, startup: fr(27), active: fr(4), recovery: fr(32), reach: 34, radius: 30, projectile: "boomerang", projSpeed: 660, projGravity: 0 },
+      // 通常必殺: ブランダーバス (砲弾)。本家 (SmashWiki): 砲弾はまっすぐ飛んで
+      // 徐々に減速し、13%・撃墜 130-150%。約 2 秒で消える。壁や相手に当たると
+      // 落ちて、床に着くと消える (爆発はしない)。そのため projectile は専用の
+      // "cannonball" (爆発なし・弧を描く) を使う。1 発しか出せないのは本家通り
+      // (2 発目は煙だけだが、ここでは再発射を弾かない簡略化)。
+      neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 300, growthKb: 3.4, lift: 120, startup: fr(25), active: fr(4), recovery: fr(36), reach: 34, radius: 26, projectile: "cannonball", projSpeed: 520, projGravity: 700 },
+      // 横必殺: クラウナーラン (王冠ブーメラン)。本家 (SmashWiki / UFD): 往路 9%・
+      // 復路 7%、投げたアイテムは 10.3%。王冠はブーメランのように戻り、受け取れ
+      // なければ地面に落ちて誰でも拾えるアイテムになる。王冠が崖外に落ちるか
+      // 地面で 12 秒経つとクルールの頭に新しい王冠が戻る。王冠がない間は横必殺は
+      // 出せない (engine の crown 状態で管理)。projectile は専用の "crown"。
+      side: { name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 250, growthKb: 2.8, lift: 110, startup: fr(27), active: fr(4), recovery: fr(32), reach: 34, radius: 30, projectile: "crown", projSpeed: 660, projGravity: 0 },
       // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-800)。
       // active 28F で約 370px 上昇し、ジャンプ 2 回と合わせてマリオ以上の復帰距離になる。
       up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(11), active: fr(28), recovery: fr(26), landingLagF: 30, reach: 32, radius: 50, hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 25, activeF: 3 }, { damage: 3.0, startupF: 39, activeF: 3 }] },

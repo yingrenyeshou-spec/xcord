@@ -767,6 +767,13 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
       a.legFwdLift = 5; a.legBackLift = 5; // 吹っ飛び中は足をたたむ
       a.scaleY = 1.03;
     }
+    if (f.hitstun > 0 && !f.grounded && Math.hypot(f.vx, f.vy) > 500) {
+      // 強く吹っ飛ばされた瞬間: 体を大きく反らせて両腕を広げる (本家の発射ポーズ)。
+      a.lean = -0.22;
+      a.armUp = 0.9;
+      a.armReach = 0.5;
+      a.armBackReach = 0.5;
+    }
   }
 
   // --- 吹っ飛び (タンブル): 空中でヒットストゥン中かつ速度が大きいとき回転してもがく ---
@@ -883,13 +890,24 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     a.stars = 0.75 + 0.25 * Math.sin(t * 6);
   }
 
+  // --- ダウン (倒れている): 地面に横たわる (本家のダウン姿勢)。起き上がるまで立つことはない ---
+  if (f.downed > 0) {
+    a.crouch = 1;
+    a.scaleY = 0.5; a.scaleX = 1.3;
+    a.lean = 0.08;
+    a.armReach = 0.3; a.armBackReach = 0.3; a.armUp = -0.2;
+    a.legFwdLift = 0; a.legBackLift = 0;
+    a.bobY = 0;
+  }
+
   // --- つかまれている: もがく / つかんでいる: 腕を前に ---
   if (f.grabbedBy != null) {
     a.legFwdLift = 6; a.legBackLift = 6;
     a.bobY += Math.sin(t * 25) * 1.5;
     a.armUp = 0.6;
   } else if (f.grabbing != null) {
-    a.armReach = 0.6;
+    a.armReach = 0.8;
+    a.lean = 0.1;
     // DK のつかみ運び: 背負っている間は両腕を後ろに回して支える
     if (isCargoCarrying(f)) {
       a.armReach = 0.3;
@@ -897,6 +915,15 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
       a.armBackReach = 0.5;
       a.lean = -0.06;
     }
+  }
+
+  // --- つかみ空振り: 手を伸ばして空を切り、大きく前にのけぞる (後隙 30F の見た目) ---
+  if (f.grabWhiff > 0) {
+    a.armReach = 1;
+    a.armUp = -0.3;
+    a.lean = 0.16;
+    a.crouch = Math.max(a.crouch, 0.3);
+    a.legFwdX = 6;
   }
 
   // --- コマンド投げの運び: 相手を頭上に持ち上げる (両腕を上げて支える) ---
@@ -950,8 +977,9 @@ const P2_KEYS = { left: "ArrowLeft", right: "ArrowRight", jump: "ArrowUp", up: "
 const STAGE_W = 1280;
 const STAGE_H = 720;
 
-// P1/P2 の識別色 (HUD・リング・マーカーで共通)。
-const PLAYER_COLORS = ["#7c5cff", "#ff5c8a"];
+// P1/P2 の識別色 (HUD・マーカーで共通)。本家と同じ配色 (SmashWiki「8-Player Smash」:
+// P1 赤・P2 青・P3 黄・P4 緑)。頭上の三角マーカーと HUD の色で識別する。
+const PLAYER_COLORS = ["#ff2222", "#2266ff", "#ffd60a", "#2ecc40"];
 
 // ---- キャラクターのオリジナル Canvas ベクターアート ----
 // 公式スプライトは使わない。色と形で見分けがつくシンプルな描画。
@@ -1019,13 +1047,103 @@ function drawEyes(ctx: Ctx, x1: number, x2: number, y: number, dizzy: boolean, r
   circle(ctx, x2 + 1, y - 1, 1);
 }
 
+/** 王冠 (3D 風の金色)。頭・投げられたもの・落ちているものの 3 状態で同じ描画を使う。
+    x/y は中心、r は半幅。回転させたいときは rot を渡す (投げられた王冠の回転)。 */
+function drawCrown(ctx: Ctx, x: number, y: number, r: number, rot = 0) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  const h = r * 0.75;
+  // バンド (縦グラデーションで厚みを出す)
+  const g = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+  g.addColorStop(0, "#ffe98a");
+  g.addColorStop(0.45, "#f5c542");
+  g.addColorStop(1, "#a67c00");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(-r, -h * 0.2);
+  ctx.lineTo(-r, h / 2);
+  ctx.lineTo(r, h / 2);
+  ctx.lineTo(r, -h * 0.2);
+  ctx.closePath();
+  ctx.fill();
+  // トゲ (3 本。先端は明るく)
+  ctx.fillStyle = "#f7d774";
+  for (let i = -1; i <= 1; i++) {
+    const bx = i * r * 0.62;
+    ctx.beginPath();
+    ctx.moveTo(bx - r * 0.22, -h * 0.2);
+    ctx.lineTo(bx, -h * 1.05);
+    ctx.lineTo(bx + r * 0.22, -h * 0.2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // バンドとトゲの境の影 (立体感)
+  ctx.fillStyle = "rgba(120,80,0,0.3)";
+  ctx.fillRect(-r, -h * 0.2, r * 2, Math.max(1, r * 0.08));
+  // 赤い宝石
+  ctx.fillStyle = "#c0392b";
+  ctx.beginPath();
+  ctx.arc(0, h * 0.14, r * 0.16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ff8a80";
+  ctx.beginPath();
+  ctx.arc(-r * 0.04, h * 0.1, r * 0.06, 0, Math.PI * 2);
+  ctx.fill();
+  // 上端のツヤ線
+  ctx.strokeStyle = "rgba(255,255,255,0.55)";
+  ctx.lineWidth = Math.max(1, r * 0.07);
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.9, -h * 0.2);
+  ctx.lineTo(r * 0.9, -h * 0.2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** 砲弾 (3D 風の鉄球。ハイライトと影で丸みを出す。金色のキラキラは付けない)。 */
+function drawCannonball(ctx: Ctx, x: number, y: number, r: number) {
+  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+  g.addColorStop(0, "#5a5a66");
+  g.addColorStop(0.55, "#26262e");
+  g.addColorStop(1, "#0a0a10");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  // ハイライト (左上からの光)
+  ctx.fillStyle = "rgba(255,255,255,0.75)";
+  ctx.beginPath();
+  ctx.ellipse(x - r * 0.38, y - r * 0.42, r * 0.22, r * 0.14, -0.6, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** 地面に落ちている王冠 (本家 Crownerang の落とし物) を描く。 */
+function drawCrownItems(ctx: Ctx, m: MatchState) {
+  for (const item of m.crownItems) {
+    if (item.grounded) {
+      ctx.fillStyle = "rgba(0,0,0,0.25)";
+      ctx.beginPath();
+      ctx.ellipse(item.x, item.y + 6, 16, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const bob = item.grounded ? 0 : Math.sin(m.time * 5) * 2;
+    drawCrown(ctx, item.x, item.y + bob, 13);
+  }
+}
+
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean },
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
   const dizzy = pose === "dizzy";
+  // マントの揺れ (クルール・ガノンドロフ): drawFighter が速度・空中・被弾から
+  // 渡す揺れ量 (0 = 静止)。裾が sin でなびく。軽い描画 (裾の 2 点だけ揺らす)。
+  const capeSway = extra?.capeSway ?? 0;
+  const capeSwayX = Math.sin(t * 6) * capeSway;
+  const capeSwayX2 = Math.sin(t * 6 + 1.3) * capeSway;
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(facing, 1);
@@ -1337,12 +1455,15 @@ function drawCharacter(
     ctx.lineTo(-18, 16);
     ctx.closePath();
     ctx.fill();
-    // マント (赤。体の後ろに垂らす)
-    ctx.fillStyle = "#a93226";
+    // マント (赤。体の後ろに垂らす。走る・跳ぶ・ふっとぶとなびく)
+    const capeGrad = ctx.createLinearGradient(0, -16, 0, 30);
+    capeGrad.addColorStop(0, "#c0392b");
+    capeGrad.addColorStop(1, "#7b241c");
+    ctx.fillStyle = capeGrad;
     ctx.beginPath();
     ctx.moveTo(-12, -16);
-    ctx.lineTo(-30, 28);
-    ctx.lineTo(-8, 28);
+    ctx.lineTo(-30 + capeSwayX, 28);
+    ctx.quadraticCurveTo(-19 + capeSwayX2, 31, -8 + capeSwayX2, 28);
     ctx.lineTo(-8, -12);
     ctx.closePath();
     ctx.fill();
@@ -1402,20 +1523,9 @@ function drawCharacter(
     circle(ctx, 24, -26, 1.8);
     // 目
     drawEyes(ctx, 0, 8, -30, dizzy, 2.6, anim.blink);
-    // 王冠 (金)
-    ctx.fillStyle = c.accent;
-    ctx.beginPath();
-    ctx.moveTo(-10, -34);
-    ctx.lineTo(-10, -42);
-    ctx.lineTo(-6, -37);
-    ctx.lineTo(-2, -43);
-    ctx.lineTo(2, -37);
-    ctx.lineTo(6, -42);
-    ctx.lineTo(6, -34);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#c0392b";
-    circle(ctx, -2, -37, 1.8);
+    // 王冠 (金。3D 風。投げた・落ちている王冠と同じ描画)。
+    // 王冠がない間 (投げた・崖外に落ちた) は頭に描かない (本家と同じ)。
+    if (extra?.crown !== false) drawCrown(ctx, -2, -37, 10);
   } else if (charId === "steve") {
     // スティーブ (ブロック体。角ばったマイクラ風の体)
     // 足 (角ばったブーツ)
@@ -1647,12 +1757,15 @@ function drawCharacter(
     ctx.stroke();
   } else if (charId === "ganondorf") {
     // ガノンドロフ (ゲルドの王。背が高く、長い赤髪・黒鎧・金縁)
-    // マント (黒赤。体の後ろに垂らす)
-    ctx.fillStyle = "#3a0d0d";
+    // マント (黒赤。体の後ろに垂らす。クルールと同じく走る・跳ぶ・ふっとぶとなびく)
+    const capeGrad = ctx.createLinearGradient(0, -18, 0, 32);
+    capeGrad.addColorStop(0, "#571515");
+    capeGrad.addColorStop(1, "#240606");
+    ctx.fillStyle = capeGrad;
     ctx.beginPath();
     ctx.moveTo(-12, -18);
-    ctx.lineTo(-32, 30);
-    ctx.lineTo(-8, 30);
+    ctx.lineTo(-32 + capeSwayX, 30);
+    ctx.quadraticCurveTo(-20 + capeSwayX2, 33, -8 + capeSwayX2, 30);
     ctx.lineTo(-8, -12);
     ctx.closePath();
     ctx.fill();
@@ -1809,6 +1922,8 @@ function drawCharacter(
     }
     ctx.restore();
   }
+  // 拾った王冠を持っている (手元に小さく描く。本家: 投げアイテムとして持つ)。
+  if (extra?.heldCrown) drawCrown(ctx, 26, -4, 8, 0.3);
   // 立体感: 上からの光 (白→透明→下は少し影)。source-atop で既に描いた
   // 部分にだけ掛かるため色・形は変わらない。金色のキラキラ・花火・星は
   // 本家にないので付けない (白フラッシュのみが既存の演出)。
@@ -1956,6 +2071,16 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, sh
     ctx.fillStyle = "rgba(255,255,255,0.30)";
     ctx.fillRect(p.x, p.y, p.w, 2.5);
     ctx.restore();
+    // 崖の出っ張り (本家式: ステージ端は少し張り出し、つかまる部分が分かる)。
+    // すり抜け足場 (oneWay) には付けない (崖つかまりは実足場だけ)。
+    if (!p.oneWay) {
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      ctx.fillRect(p.x - 3, p.y + 4, 14, 10);
+      ctx.fillRect(p.x + p.w - 11, p.y + 4, 14, 10);
+      ctx.fillStyle = "rgba(255,255,255,0.35)";
+      ctx.fillRect(p.x - 3, p.y + 4, 14, 2);
+      ctx.fillRect(p.x + p.w - 11, p.y + 4, 14, 2);
+    }
   }
   ctx.restore();
 }
@@ -2749,6 +2874,18 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       ctx.fillStyle = "#ffd60a";
       ctx.fillRect(-20, -4, 40, 8);
       ctx.fillRect(-4, -20, 8, 40);
+    } else if (p.kind === "crown") {
+      // 王冠 (本家クラウナーラン): 回転しながら飛ぶ。頭・落とし物と同じ描画。
+      drawCrown(ctx, p.x, p.y, 15, m.time * 14);
+    } else if (p.kind === "cannonball") {
+      // 砲弾 (本家ブランダーバス): 鉄球。発射直後は砲口の白い煙が少しだけ出る。
+      if (p.life > 2.3) {
+        ctx.fillStyle = "rgba(255,255,255,0.28)";
+        circle(ctx, p.x - p.vx * 0.03, p.y - 4, 7);
+        ctx.fillStyle = "rgba(255,255,255,0.18)";
+        circle(ctx, p.x - p.vx * 0.05, p.y + 2, 10);
+      }
+      drawCannonball(ctx, p.x, p.y, p.radius);
     } else if (p.kind === "bomb") {
       ctx.fillStyle = "#141226";
       circle(ctx, p.x, p.y, p.radius);
@@ -2823,6 +2960,10 @@ const throwFlashById = new Map<number, { at: number; dir: ThrowDir }>();
 const hitFlashById = new Map<number, { at: number; damage: number }>();
 // フットストゥールの接触フラッシュ (踏んだ瞬間の 0.15 秒だけ白く光る。描画のみ)。
 const footstoolFlashById = new Map<number, { at: number }>();
+// 振り向きモーション (向きが反転した瞬間から 8F=0.13 秒かけて体をひねる。
+// 描画のみ。向きが変わった瞬間の向きと時刻を覚え、drawFighter が scaleX を潰して戻す)。
+const turnAnimById = new Map<number, { at: number; from: 1 | -1 }>();
+const prevFacingById = new Map<number, 1 | -1>();
 
 // タンブル回転角 (360°スピン)。吹っ飛びが強いほど速く回る。吹っ飛びが終われば
 // 一番近い真上 (2π の倍数) に戻して、着地で急に回転が戻らないようにする。
@@ -2895,20 +3036,19 @@ function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighter
 
 function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, other?: MatchState["fighters"][number] | null, platforms?: StagePlatform[]) {
   if (f.stocks <= 0) return;
+  // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
+  // 被弾から決める (走る・跳ぶ・ふっとぶとなびく)。王冠は頭にある間だけ描く。
+  const charExtra = {
+    crown: f.crown === "head",
+    capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
+    heldCrown: f.heldCrownOf != null,
+  };
   if (f.respawn > 0) {
-    // 復帰中 (0.9秒): キャラを薄く点滅させて描く (落下姿勢)。位置の目印の円も残す。
+    // 復帰中 (0.9秒): キャラを薄く点滅させて描く (落下姿勢)。本家に円の目印はないので描かない。
     const respawnAnim = computeFighterAnim(f, t);
     ctx.save();
     ctx.globalAlpha = Math.sin(t * 30) > 0 ? 0.55 : 0.25;
-    drawCharacter(ctx, f.charId, f.x + f.w / 2, f.y + f.h / 2, f.h * 1.25, f.facing, t, "idle", respawnAnim);
-    ctx.restore();
-    ctx.save();
-    ctx.globalAlpha = 0.35;
-    ctx.strokeStyle = getCharacter(f.charId).colors.main;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(f.x + f.w / 2, f.y + f.h / 2, f.h * 0.55, 0, Math.PI * 2);
-    ctx.stroke();
+    drawCharacter(ctx, f.charId, f.x + f.w / 2, f.y + f.h / 2, f.h * 1.25, f.facing, t, "idle", respawnAnim, charExtra);
     ctx.restore();
     return;
   }
@@ -2978,6 +3118,29 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     anim.crouch = Math.max(anim.crouch, 0.6);
     anim.lean = 0.08;
   }
+  // 振り向きモーション: 向きが反転したら 8F (0.13 秒) かけて体をひねって回る。
+  // 本家は瞬時に反転しない。前半は元の向きのまま横に潰れ、真横で向きが切り替わり、
+  // 後半は新しい向きで戻る。描画のみ (判定・入力には影響しない)。
+  const prevFacing = prevFacingById.get(f.id);
+  let drawFacing: 1 | -1 = f.facing;
+  let turnSquash = 1;
+  if (prevFacing !== undefined && prevFacing !== f.facing && f.respawn <= 0) {
+    const turn = turnAnimById.get(f.id);
+    if (!turn || turn.from !== prevFacing) turnAnimById.set(f.id, { at: t, from: prevFacing });
+  }
+  const turnRec = turnAnimById.get(f.id);
+  if (turnRec) {
+    const tp = (t - turnRec.at) / 0.13;
+    if (tp >= 1 || tp < 0) {
+      turnAnimById.delete(f.id);
+    } else {
+      turnSquash = 0.15 + 0.85 * Math.abs(2 * tp - 1);
+      drawFacing = tp < 0.5 ? turnRec.from : f.facing;
+      anim.lean += Math.sin(tp * Math.PI) * 0.12;
+    }
+  }
+  prevFacingById.set(f.id, f.facing);
+  anim.scaleX *= turnSquash;
   // 上Bスピン (DK スピニングコング / クッパ 回転シェル): 判定中だけ体ごと回転させる。
   // 振り始めは 0、判定が終わると 0.25 秒かけて元の向きに戻る。
   let spinAngle = 0;
@@ -2998,7 +3161,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.beginPath();
     ctx.rect(-10000, -10000, 20000, (f.y + f.h) + 10000);
     ctx.clip();
-    drawCharacter(ctx, f.charId, cx + buryWiggle + hitShx, cy + burySink + hitShy, f.h * 1.25, f.facing, t, pose, anim);
+    drawCharacter(ctx, f.charId, cx + buryWiggle + hitShx, cy + burySink + hitShy, f.h * 1.25, drawFacing, t, pose, anim, charExtra);
     ctx.restore();
   } else {
     if (spinAngle !== 0) {
@@ -3007,7 +3170,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
       ctx.rotate(spinAngle);
       ctx.translate(-(cx + hitShx), -(cy + hitShy));
     }
-    drawCharacter(ctx, f.charId, cx + hitShx, cy + hitShy, f.h * 1.25, f.facing, t, pose, anim);
+    drawCharacter(ctx, f.charId, cx + hitShx, cy + hitShy, f.h * 1.25, drawFacing, t, pose, anim, charExtra);
     if (spinAngle !== 0) ctx.restore();
   }
   ctx.restore();
@@ -3054,6 +3217,54 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.beginPath();
     ctx.ellipse(cx + hitShx, cy + hitShy, f.w * 0.75 * flashScale, f.h * 0.69 * flashScale, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  // 電撃ヒット (EWGF・龍の昇り蹴り・魔神拳): 青白い稲妻を出す。
+  // 白フラッシュ＋青い稲妻のみ (金色・火花は出さない)。被弾フラッシュ (0.1 秒) の間だけ。
+  if (f.flashing > 0 && f.lastHitElectric) {
+    const bp = f.flashing / 0.1;
+    const bx = cx + hitShx + drawFacing * 8;
+    const by = cy + hitShy - f.h * 0.35;
+    ctx.save();
+    ctx.globalAlpha = 0.95 * bp;
+    ctx.strokeStyle = "#7fd4ff";
+    ctx.shadowColor = "#3aa0ff";
+    ctx.shadowBlur = 12;
+    ctx.lineWidth = 4;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(bx - 6, by - 26);
+    ctx.lineTo(bx + 8, by - 8);
+    ctx.lineTo(bx - 2, by - 2);
+    ctx.lineTo(bx + 12, by + 18);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // つかみ空振りの風切り (白い弧。空振りの最初の 0.15 秒だけ、手の前に出る)。
+  if (f.grabWhiff > 0.35) {
+    const wp = (0.5 - f.grabWhiff) / 0.15;
+    ctx.save();
+    ctx.globalAlpha = 0.5 * (1 - wp);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx + drawFacing * 55, cy - 10, 18 + wp * 22, -0.9, 0.9);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // パリィの衝撃波リング (白い輪が広がる。エンジンの parryFlash が 0.4 秒)。
+  if (f.parryFlash > 0) {
+    const pp = 1 - f.parryFlash / 0.4;
+    ctx.save();
+    ctx.globalAlpha = (1 - pp) * 0.95;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 8 * (1 - pp) + 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 30 + pp * 150, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -3196,9 +3407,9 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
       // 高速移動: 残像 (速度の逆向きに薄く2体) + 素早い移動の線
       ctx.save();
       ctx.globalAlpha = 0.22;
-      drawCharacter(ctx, f.charId, cx - f.vx * 0.03, cy - f.vy * 0.03, f.h * 1.25, f.facing, t, pose, anim);
+      drawCharacter(ctx, f.charId, cx - f.vx * 0.03, cy - f.vy * 0.03, f.h * 1.25, f.facing, t, pose, anim, charExtra);
       ctx.globalAlpha = 0.12;
-      drawCharacter(ctx, f.charId, cx - f.vx * 0.06, cy - f.vy * 0.06, f.h * 1.25, f.facing, t, pose, anim);
+      drawCharacter(ctx, f.charId, cx - f.vx * 0.06, cy - f.vy * 0.06, f.h * 1.25, f.facing, t, pose, anim, charExtra);
       ctx.restore();
       ctx.save();
       ctx.strokeStyle = "rgba(255,255,255,0.6)";
@@ -3412,31 +3623,17 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   }
   // 急降下中の星の軌跡。
   drawFastFallStars(ctx, f, t);
-  // 見やすく: 体の輪郭 (暗い縁取り) + プレイヤー色リング + 向きマーカー。
-  ctx.save();
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = "rgba(0,0,0,0.5)";
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, f.w * 0.78, f.h * 0.7, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = playerColor;
-  ctx.globalAlpha = 0.9;
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, f.w * 0.78 + 5, f.h * 0.7 + 5, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-  // 向きマーカー (頭上の小さな三角。向いている方向を指す)。
+  // プレイヤーマーカー (本家式: 頭上の小さな上向き三角▲。プレイヤー色で識別する。
+  // 名前も楕円リングも本家にはないので描かない)。
   ctx.save();
   ctx.fillStyle = playerColor;
   ctx.strokeStyle = "rgba(0,0,0,0.6)";
   ctx.lineWidth = 2;
+  const triY = f.y - 14 + Math.sin(t * 3 + f.id * 2) * 2;
   ctx.beginPath();
-  const triX = cx + f.facing * 8;
-  const triY = f.y - 16;
-  ctx.moveTo(triX + f.facing * 9, triY);
-  ctx.lineTo(triX - f.facing * 6, triY - 6);
-  ctx.lineTo(triX - f.facing * 6, triY + 6);
+  ctx.moveTo(cx, triY - 9);
+  ctx.lineTo(cx + 9, triY + 6);
+  ctx.lineTo(cx - 9, triY + 6);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
@@ -3685,6 +3882,8 @@ export default function FighterGame() {
   const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; text: string; sub?: string }[]>([]);
   const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
   const flashRef = useRef(0);
+  // パリィ直後の短いスロー (0.25 秒間だけ時間を 0.35 倍にする。描画のみ)。
+  const slowmoRef = useRef(0);
   // 着地の土ぼこり・メテオ着地・KO 演出用の状態 (描画のみ。エンジンには触らない)。
   const dustRef = useRef<DustPuff[]>([]);
   const landPrevRef = useRef([
@@ -3945,6 +4144,7 @@ export default function FighterGame() {
       drawStage(ctx, m.stageId, m.time, m.shake, m.platforms, cam.x, cam.y);
       m.shake = Math.max(0, m.shake - 0.08);
       drawProjectiles(ctx, m);
+      drawCrownItems(ctx, m);
       detectThrowFlash(m);
       m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, PLAYER_COLORS[i], m.fighters[1 - i], m.platforms));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
@@ -4039,8 +4239,11 @@ export default function FighterGame() {
     const loop = (now: number) => {
       rafRef.current = requestAnimationFrame(loop);
       const last = lastRef.current || now;
-      const dt = now - last;
+      const rawDt = now - last;
       lastRef.current = now;
+      // パリィ直後の短いスロー: 0.25 秒間だけ時間を 0.35 倍にする (本家のパリィ演出)。
+      const dt = slowmoRef.current > 0 ? rawDt * 0.35 : rawDt;
+      slowmoRef.current = Math.max(0, slowmoRef.current - rawDt / 1000);
       tRef.current += dt / 1000;
       const m = matchRef.current;
       if (phaseRef.current === "fight" && !m.over && !pausedRef.current) {
@@ -4049,9 +4252,9 @@ export default function FighterGame() {
         const ev = drainEvents(m);
         for (const h of ev.hits) {
           if (h.parry) {
-            // パリィ成立 (ダメージ 0): 水色の「パリィ！」+ リング + フラッシュ。
-            popRef.current.push({ x: h.x, y: h.y - 30, text: "パリィ！", life: 60, big: true, color: "#67e8f9" });
-            ringRef.current.push({ x: h.x, y: h.y, life: 26, max: 26 });
+            // パリィ成立 (ダメージ 0): 白い衝撃波リング (drawFighter が parryFlash で描く)
+            // + 短いスロー (0.25 秒間 0.35 倍速) + 白フラッシュ。本家に文字ポップはない。
+            slowmoRef.current = 0.25;
             flashRef.current = Math.max(flashRef.current, 0.5);
           } else {
             popRef.current.push({ x: h.x, y: h.y - 10, text: `${h.damage}%`, life: 60, big: h.heavy });
@@ -4414,8 +4617,8 @@ export default function FighterGame() {
         {/* HUD */}
         <div className="flex items-stretch gap-2">
           {[
-            { label: mode === "cpu" ? "あなた" : "P1", data: hud.p1, color: "#7c5cff" },
-            { label: mode === "cpu" ? "CPU" : "P2", data: hud.p2, color: "#ff5c8a" },
+            { label: mode === "cpu" ? "あなた" : "P1", data: hud.p1, color: PLAYER_COLORS[0] },
+            { label: mode === "cpu" ? "CPU" : "P2", data: hud.p2, color: PLAYER_COLORS[1] },
           ].map((s, i) => {
             const koActive = hud.ko && hud.ko.age < 1.2;
             const koBurst = koActive && hud.ko.loser === i + 1;

@@ -1197,13 +1197,18 @@ app.prepare().then(() => {
               dair: { damage: 12, startup: fighterFr(14), active: fighterFr(4), recovery: fighterFr(43), landingLagF: 14, spike: true, autocancel: [[1, 3], [40, Infinity]] },
           },
           specials: {
-              // 通常必殺: ブランダーバス (砲弾)。engine には砲弾の種類がないため、
-              // projectile は "bomb" を使う (黒い弾丸の見た目 + 弧を描いて飛び、接触で爆発)。
-              // behavior "cannonball" は engine の汎用飛び道具経路を通る (追加の分岐なし)。
-              neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 300, growthKb: 3.4, lift: 120, startup: fighterFr(25), active: fighterFr(4), recovery: fighterFr(36), reach: 34, radius: 26, projectile: "bomb", projSpeed: 520, projGravity: 700 },
-              // 横必殺: クラウナーラン (王冠ブーメラン)。engine の boomerang 挙動をそのまま使い、
-              // 投げると戻ってくる (黄色く回転する描画も王冠の代用になる)。
-              side: { name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 250, growthKb: 2.8, lift: 110, startup: fighterFr(27), active: fighterFr(4), recovery: fighterFr(32), reach: 34, radius: 30, projectile: "boomerang", projSpeed: 660, projGravity: 0 },
+              // 通常必殺: ブランダーバス (砲弾)。本家 (SmashWiki): 砲弾はまっすぐ飛んで
+              // 徐々に減速し、13%・撃墜 130-150%。約 2 秒で消える。壁や相手に当たると
+              // 落ちて、床に着くと消える (爆発はしない)。そのため projectile は専用の
+              // "cannonball" (爆発なし・弧を描く) を使う。1 発しか出せないのは本家通り
+              // (2 発目は煙だけだが、ここでは再発射を弾かない簡略化)。
+              neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 300, growthKb: 3.4, lift: 120, startup: fighterFr(25), active: fighterFr(4), recovery: fighterFr(36), reach: 34, radius: 26, projectile: "cannonball", projSpeed: 520, projGravity: 700 },
+              // 横必殺: クラウナーラン (王冠ブーメラン)。本家 (SmashWiki / UFD): 往路 9%・
+              // 復路 7%、投げたアイテムは 10.3%。王冠はブーメランのように戻り、受け取れ
+              // なければ地面に落ちて誰でも拾えるアイテムになる。王冠が崖外に落ちるか
+              // 地面で 12 秒経つとクルールの頭に新しい王冠が戻る。王冠がない間は横必殺は
+              // 出せない (engine の crown 状態で管理)。projectile は専用の "crown"。
+              side: { name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 250, growthKb: 2.8, lift: 110, startup: fighterFr(27), active: fighterFr(4), recovery: fighterFr(32), reach: 34, radius: 30, projectile: "crown", projSpeed: 660, projGravity: 0 },
               // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-800)。
               // active 28F で約 370px 上昇し、ジャンプ 2 回と合わせてマリオ以上の復帰距離になる。
               up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(11), active: fighterFr(28), recovery: fighterFr(26), landingLagF: 30, reach: 32, radius: 50, hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 25, activeF: 3 }, { damage: 3.0, startupF: 39, activeF: 3 }] },
@@ -1793,12 +1798,14 @@ app.prepare().then(() => {
           pendingAerial: null,
           shieldDrop: 0,
           parryWindow: 0,
+          parryFlash: 0,
           prevShielding: false,
           grabbedBy: null,
           grabTimer: 0,
           grabbing: null,
           grabCooldown: 0,
           grabStartup: 0,
+          grabWhiff: 0,
           pummelCd: 0,
           upBUsed: false,
           wallJumpUsed: false,
@@ -1809,12 +1816,16 @@ app.prepare().then(() => {
           swallowing: null,
           buried: 0,
           cargoCarry: false,
+          crown: "head",
+          crownRespawnT: 0,
+          heldCrownOf: null,
           armor: null,
           commandGrab: null,
           cmdHistory: [],
           crouchDashT: 0,
           cmdHoldAt: -1,
           crouchT: 0,
+          uncrouchAt: -1,
           rage: false,
           rageUsed: false,
           rageTaken: 0,
@@ -1831,11 +1842,13 @@ app.prepare().then(() => {
           attackBuffer: 0,
           shieldBuffer: 0,
           grabBuffer: 0,
+          attackEdgeAt: -1,
           landingLag: 0,
           dropThrough: 0,
           groundPlatform: -1,
           respawn: 0,
           flashing: 0,
+          lastHitElectric: false,
           lastHitBy: null,
           jumpBuffer: 0,
           prevAttack: false,
@@ -1869,6 +1882,7 @@ app.prepare().then(() => {
           shieldBreaks: [],
           techEvents: [],
           projectiles: [],
+          crownItems: [],
           shake: 0,
           countdown: 3.2,
           goTimer: 0,
@@ -2451,6 +2465,22 @@ app.prepare().then(() => {
       }
       return true;
   }
+  /** コマンド入力の履歴照合 (総時間窓つき。カズヤの風神ステップ用。本家 §14-9):
+      直近の方向履歴 (無方向を除く) の末尾が pattern と一致し、最初の入力から
+      最後の入力までが totalWindow 秒以内なら true。キーボードでは →↓↘ の
+      ↓を素通りして →↘ (D → D+S) になるため [6, 3] も受け付ける。
+      本家は最初の → 入力から 12F 以内のモーション (SmashWiki「Wind God Fist」)。 */
+  function fighterMatchCmdPatternTotal(f, pattern, totalWindow, now) {
+      const hist = f.cmdHistory.filter((h) => h.code !== 5);
+      if (hist.length < pattern.length)
+          return false;
+      const tail = hist.slice(-pattern.length);
+      for (let i = 0; i < pattern.length; i++) {
+          if (tail[i].code !== pattern[i])
+              return false;
+      }
+      return now - tail[0].t <= totalWindow;
+  }
   /** 地上受け身 (本家 §5)。11F 以内にシールドを押していた & 40F ロックアウト中でない
       & メテオの叩きつけでない & 空中回避着地でない & 吹っ飛ばされている、の全てを
       満たすときのみ成立。方向を押していれば前転・後転受け身、それ以外はその場受け身。 */
@@ -2518,15 +2548,35 @@ app.prepare().then(() => {
   function fighterApplyHit(state, attacker, victim, o) {
       if (victim.respawn > 0 || victim.invuln > 0 || victim.stocks <= 0 || victim.ledge)
           return;
+      // 王冠を持っているときに被弾したら王冠を落とす (本家: アイテムは被弾で落とす)。
+      if (victim.heldCrownOf != null)
+          fighterDropHeldCrown(state, victim);
+      // 直近の被弾が電撃属性かどうかを覚える (UI の青い稲妻用。パリィはここで
+      // return する前に flashing を立てないため、稲妻は出ない)。
+      victim.lastHitElectric = !!o.electric;
       // カズヤの怒り (本家 §14-9): 怒り中のカズヤの攻撃は全ダメージ ×1.1。
       const rageMult = attacker.charId === "kazuya" && attacker.rage ? 1.1 : 1;
       // 技の陳腐化 (本家 §8) の倍率。ヒット直前のキューで計算する (下の main path と
       // アーマー吸収の両方で使う。キューへの記録は各経路で行う)。
       const staleMult = o.staleKind ? fighterStaleDamageMult(attacker, o.staleKind) : 1;
-      // EWGF (本家 §14-9): シールド中の相手をシールドから弾き出す (シールド判定を素通り)。
+      // EWGF (本家 §14-9): シールド中の相手をシールドから弾き出す。ダメージは与えず
+      // (本家: ガードされると相手はシールドから弾き出され、ダメージなしで大きく
+      // 押し出される)、11F はシールドを張り直せない。従来はシールドを解除してから
+      // そのまま HP ダメージを与えていた (本家と違う) ため、ここで return する。
       if (o.forceShield && victim.shielding) {
           victim.shielding = false;
-          victim.shieldDrop = 0;
+          victim.shieldDrop = 11 / 60;
+          victim.vx = o.dir * 520;
+          victim.vy = 0;
+          victim.hitstun = Math.max(victim.hitstun, 15 / 60);
+          victim.flashing = 0.08;
+          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(o.damage, !!o.electric, true, false, o.hitlagMult ?? 1, !!o.crouch));
+          attacker.hitShake = Math.max(attacker.hitShake, 0.35);
+          state.hitEvents.push({
+              attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
+              electric: !!o.electric,
+          });
+          return;
       }
       // スーパーアーマー (本家 §14-3): アーマー窓の間はダメージだけ受け、吹っ飛び・
       // ヒットストゥン・ヒットラグは発生しない (攻撃は中断されない)。閾値つきアーマーは
@@ -2566,6 +2616,7 @@ app.prepare().then(() => {
           attacker.hitShake = Math.max(attacker.hitShake, 0.35);
           state.hitEvents.push({
               attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
+              electric: !!o.electric,
           });
           if (victim.shield <= 0)
               fighterTriggerShieldBreak(state, victim);
@@ -2579,6 +2630,7 @@ app.prepare().then(() => {
           attacker.hitShake = Math.max(attacker.hitShake, 0.35);
           victim.shieldDrop = 0;
           victim.parryWindow = 0;
+          victim.parryFlash = 0.4; // パリィ演出 (白い衝撃波リング。UI が読む)
           state.hitEvents.push({
               attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false, parry: true,
           });
@@ -2749,6 +2801,7 @@ app.prepare().then(() => {
       state.hitEvents.push({
           attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
           kb: Math.round(kb), heavy: o.heavy,
+          electric: !!o.electric,
       });
       state.shake = Math.min(1, state.shake + Math.min(0.9, kb / 700));
   }
@@ -2770,6 +2823,7 @@ app.prepare().then(() => {
           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
           radius: spec.radius, life: spec.life ?? 2.2, gravity: spec.gravity ?? 0,
           fuse: spec.fuse, hitsOwner: spec.hitsOwner, electric: spec.electric ?? false, reflectable: true,
+          crownOwner: spec.crownOwner,
           staleKind: spec.staleKind,
       });
   }
@@ -2867,6 +2921,124 @@ app.prepare().then(() => {
           fighterReleaseCommandGrab(state, f);
       state.shake = Math.min(1, state.shake + 0.4);
   }
+  /** 王冠が頭に戻るまでの時間 (本家 Crownerang: 地面で 12 秒、崖外に落ちても 12 秒)。 */
+  const CROWN_RESPAWN_TIME = 12;
+  /** 拾った王冠を投げたときのダメージ (本家 UFD: 投げアイテム 10.3%)。 */
+  const CROWN_THROW_DAMAGE = 10.3;
+  /** 王冠を落とし物として置く (投げた王冠が寿命・着地・被弾で落ちたとき)。
+      armT は拾えるようになるまでの猶予 (秒)。被弾で落とした場合は落とした本人が
+      その場で拾い直さないよう 0.6 秒つける。 */
+  function fighterSpawnCrownItem(state, ownerId, x, y, vx, vy, armT = 0) {
+      state.crownItems.push({ x, y, vx, vy, ownerId, life: CROWN_RESPAWN_TIME, grounded: false, armT });
+      const owner = state.fighters.find((f) => f.id === ownerId);
+      if (owner && owner.charId === "krool")
+          owner.crown = "away";
+  }
+  /** 持っていた王冠を落とす (被弾・撃墜時)。少し弾き飛ばし、0.6 秒は拾えない。 */
+  function fighterDropHeldCrown(state, f) {
+      if (f.heldCrownOf == null)
+          return;
+      fighterSpawnCrownItem(state, f.heldCrownOf, f.x + f.w / 2, f.y, f.facing * 200, -380, 0.6);
+      f.heldCrownOf = null;
+  }
+  /** 拾った王冠を投げる (本家: 投げアイテム 10.3%。投げた王冠はブーメランとして
+      飛ぶが、戻るのは元のクルールに投げたときだけ。他人が投げた王冠は普通の
+      アイテムとしてまっすぐ飛び、落ちる)。 */
+  function fighterThrowHeldCrown(state, f) {
+      if (f.heldCrownOf == null)
+          return;
+      const ownerId = f.heldCrownOf;
+      f.heldCrownOf = null;
+      fighterSpawnProjectile(state, f, "crown", {
+          damage: CROWN_THROW_DAMAGE, baseKb: 250, growthKb: 2.8, lift: 110,
+          vx: f.facing * 660, vy: 0, radius: 30, life: 2.2, gravity: 0,
+          crownOwner: ownerId, staleKind: "sideB",
+      });
+      const owner = state.fighters.find((o) => o.id === ownerId);
+      if (owner && owner.charId === "krool")
+          owner.crown = "away";
+  }
+  /** 王冠の落とし物を進める (毎ティック): 落下・着地・12 秒で頭に戻る・
+      崖外で消滅して 12 秒後に頭に戻る・拾う。 */
+  function fighterUpdateCrownItems(state) {
+      const stage = fighterGetStage(state.stageId);
+      const b = stage.blast;
+      // 崖外に落ちて消えた王冠の復活タイマー (本家は 12 秒で頭に戻る)。
+      for (const f of state.fighters) {
+          if (f.charId !== "krool" || f.crown !== "gone")
+              continue;
+          f.crownRespawnT -= FIGHTER_STEP;
+          if (f.crownRespawnT <= 0) {
+              f.crown = "head";
+              f.crownRespawnT = 0;
+          }
+      }
+      for (const item of state.crownItems) {
+          item.life -= FIGHTER_STEP;
+          if (item.armT > 0)
+              item.armT -= FIGHTER_STEP;
+          if (!item.grounded) {
+              item.vy = Math.min(item.vy + FIGHTER_GRAVITY * FIGHTER_STEP, 1400);
+              item.x += item.vx * FIGHTER_STEP;
+              item.y += item.vy * FIGHTER_STEP;
+              // 足場に着地する (すり抜け足場にも乗る)。着地したら止まる。
+              for (const pl of state.platforms) {
+                  if (item.vy < 0)
+                      break;
+                  if (item.x > pl.x && item.x < pl.x + pl.w && item.y >= pl.y - 4 && item.y <= pl.y + pl.h + 8) {
+                      item.y = pl.y;
+                      item.vy = 0;
+                      item.vx = 0;
+                      item.grounded = true;
+                      break;
+                  }
+              }
+          }
+          // 崖外に落ちた: 消えて、持ち主の頭に 12 秒で戻る (本家と同じ)。
+          if (item.x < b.left - 40 || item.x > b.right + 40 || item.y > b.bottom + 40 || item.y + 8 < b.top - 40) {
+              item.life = 0;
+              const owner = state.fighters.find((f) => f.id === item.ownerId);
+              if (owner && owner.charId === "krool" && owner.crown !== "head") {
+                  owner.crown = "gone";
+                  owner.crownRespawnT = CROWN_RESPAWN_TIME;
+              }
+              continue;
+          }
+          // 12 秒たった: 持ち主の頭に戻る (本家と同じ)。
+          if (item.life <= 0) {
+              const owner = state.fighters.find((f) => f.id === item.ownerId);
+              if (owner && owner.charId === "krool")
+                  owner.crown = "head";
+              continue;
+          }
+          // 拾う。拾い猶予 (armT) が残っている間は拾えない (被弾で落とした本人が
+          // その場で拾い直すのを防ぐ)。クルール本人が触れたら即頭に戻る (本家:
+          // 自分の王冠はアイテムとして持てない)。他のファイター (別クルールの王冠を
+          // 持つクルール含む) は拾って持つ。
+          if (item.armT > 0)
+              continue;
+          for (const f of state.fighters) {
+              if (f.respawn > 0 || f.stocks <= 0 || f.ledge)
+                  continue;
+              const cx = f.x + f.w / 2;
+              const cy = f.y + f.h / 2;
+              if (Math.abs(item.x - cx) < 46 && Math.abs(item.y - cy) < 56) {
+                  if (f.charId === "krool" && f.id === item.ownerId) {
+                      f.crown = "head";
+                  }
+                  else if (f.heldCrownOf == null) {
+                      f.heldCrownOf = item.ownerId;
+                  }
+                  else {
+                      continue;
+                  }
+                  item.life = 0;
+                  break;
+              }
+          }
+      }
+      state.crownItems = state.crownItems.filter((it) => it.life > 0);
+  }
   function fighterUpdateProjectiles(state) {
       const stage = fighterGetStage(state.stageId);
       const b = stage.blast;
@@ -2874,9 +3046,23 @@ app.prepare().then(() => {
           p.life -= FIGHTER_STEP;
           if (p.fuse != null)
               p.fuse -= FIGHTER_STEP;
-          if (p.kind === "boomerang" && !p.returning && p.life < 1.6)
+          // 王冠の寿命が尽きた (受け取れなかった): 地面に落ちて拾えるアイテムになる
+          // (本家と同じ)。受け取りはこの後の steering で life=0 になるが、その王冠は
+          // 同ティック末に消えるため、ここでは寿命切れだけを扱ってよい。
+          if (p.kind === "crown" && p.life <= 0) {
+              fighterSpawnCrownItem(state, p.crownOwner ?? p.owner, p.x, p.y, 0, 0);
+              continue;
+          }
+          // 王冠は持ち主のクルールに投げられたときだけブーメランとして戻る (本家と同じ)。
+          // 他人が投げた王冠は普通のアイテムとしてまっすぐ飛ぶ。
+          const crownReturns = p.kind === "crown" && p.owner === (p.crownOwner ?? p.owner);
+          if ((p.kind === "boomerang" || crownReturns) && !p.returning && p.life < 1.6) {
               p.returning = true;
-          if (p.kind === "boomerang" && p.returning) {
+              // 王冠は復路のダメージが 7% (本家 UFD)。
+              if (p.kind === "crown")
+                  p.damage = 7;
+          }
+          if ((p.kind === "boomerang" || crownReturns) && p.returning) {
               const owner = state.fighters.find((f) => f.id === p.owner);
               if (owner) {
                   const dx = owner.x + owner.w / 2 - p.x;
@@ -2884,8 +3070,12 @@ app.prepare().then(() => {
                   const d = Math.hypot(dx, dy) || 1;
                   p.vx = (dx / d) * 640;
                   p.vy = (dy / d) * 640;
-                  if (d < 44)
+                  if (d < 44) {
+                      // 王冠を受け取った: 持ち主の頭に戻る (本家と同じ)。
+                      if (p.kind === "crown" && owner.charId === "krool")
+                          owner.crown = "head";
                       p.life = 0;
+                  }
               }
           }
           p.vy += p.gravity * FIGHTER_STEP;
@@ -2946,6 +3136,14 @@ app.prepare().then(() => {
               // 飛び道具の判定は円 vs 判定ボックス。中心間距離だと横方向に 12px ほど
               // 早く当たる (体の半幅 27px の代わりに身長の半分 39px を使っていた)。
               if (fighterCircleHitsBox(p.x, p.y, p.radius, f)) {
+                  // 王冠は飛びながら当たる (本家: 飛び道具ではなくヒットボックスを出す実体)。
+                  // 同じ相手には 1 投げにつき 1 回だけ当て、飛び続ける。
+                  if (p.kind === "crown") {
+                      p.hitIds = p.hitIds ?? [];
+                      if (p.hitIds.includes(f.id))
+                          continue;
+                      p.hitIds.push(f.id);
+                  }
                   const owner = state.fighters.find((o) => o.id === p.owner) ?? f;
                   fighterApplyHit(state, owner, f, {
                       damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
@@ -2955,8 +3153,10 @@ app.prepare().then(() => {
                       spike: p.kind === "thunderBolt" && f.id === p.owner,
                       staleKind: p.staleKind,
                   });
-                  p.life = 0;
-                  break;
+                  if (p.kind !== "crown") {
+                      p.life = 0;
+                      break;
+                  }
               }
           }
           if (p.life <= 0)
@@ -2969,6 +3169,9 @@ app.prepare().then(() => {
                   if (p.x > pl.x && p.x < pl.x + pl.w && p.y > pl.y && p.y < pl.y + pl.h) {
                       if (p.kind === "bomb")
                           fighterExplodeBomb(state, p);
+                      // 王冠が固い足場に当たった: 落ちて拾えるアイテムになる (本家と同じ)。
+                      else if (p.kind === "crown")
+                          fighterSpawnCrownItem(state, p.crownOwner ?? p.owner, p.x, Math.max(p.y, pl.y - 4), 0, 0);
                       p.life = 0;
                       break;
                   }
@@ -2976,8 +3179,17 @@ app.prepare().then(() => {
           }
           if (p.life <= 0)
               continue;
-          if (p.x < b.left - 100 || p.x > b.right + 100 || p.y < b.top - 100 || p.y > b.bottom + 100)
+          // 王冠が崖外に落ちた: 消えて、持ち主の頭に 12 秒で戻る (本家と同じ)。
+          if (p.x < b.left - 100 || p.x > b.right + 100 || p.y < b.top - 100 || p.y > b.bottom + 100) {
+              if (p.kind === "crown") {
+                  const owner = state.fighters.find((f) => f.id === (p.crownOwner ?? p.owner));
+                  if (owner && owner.charId === "krool" && owner.crown !== "head") {
+                      owner.crown = "gone";
+                      owner.crownRespawnT = CROWN_RESPAWN_TIME;
+                  }
+              }
               p.life = 0;
+          }
       }
       state.projectiles = state.projectiles.filter((p) => p.life > 0);
   }
@@ -3304,8 +3516,10 @@ app.prepare().then(() => {
           // 被弾フラッシュもヒットストップ中は減らさない (同上)。
           if (f.hitlag <= 0)
               f.flashing = Math.max(0, f.flashing - FIGHTER_STEP);
+          f.parryFlash = Math.max(0, f.parryFlash - FIGHTER_STEP);
           f.jumpBuffer = Math.max(0, f.jumpBuffer - FIGHTER_STEP);
           f.grabCooldown = Math.max(0, f.grabCooldown - FIGHTER_STEP);
+          f.grabWhiff = Math.max(0, f.grabWhiff - FIGHTER_STEP);
           f.pummelCd = Math.max(0, f.pummelCd - FIGHTER_STEP);
           f.ledgeCooldown = Math.max(0, f.ledgeCooldown - FIGHTER_STEP);
           f.shieldDrop = Math.max(0, f.shieldDrop - FIGHTER_STEP);
@@ -3326,8 +3540,10 @@ app.prepare().then(() => {
           f.grabBuffer = Math.max(0, f.grabBuffer - FIGHTER_STEP);
           // ---- 入力バッファ (約 6F = 0.1s): 攻撃・シールド・つかみのエッジを覚える。
           // 硬直・ヒットラグ・着地隙の最中に押された入力も、明けた瞬間に実行される。
-          if (input.attack && !f.prevAttack)
+          if (input.attack && !f.prevAttack) {
               f.attackBuffer = 0.1;
+              f.attackEdgeAt = state.fightTime;
+          }
           if (input.shield && !f.prevShield)
               f.shieldBuffer = 0.1;
           if (input.grab && !f.prevGrab)
@@ -3348,19 +3564,28 @@ app.prepare().then(() => {
                   if (f.cmdHistory.length > 16)
                       f.cmdHistory.shift();
                   // 623 が揃った: 地上で行動できる状態ならクロウチダッシュ (総 19F)。
-                  if (code === 3 && fighterMatchCmdPattern(f, [6, 2, 3], 0.25, state.fightTime) &&
-                      f.grounded && !f.attack && !f.dodge && f.hitstun <= 0 && f.landingLag <= 0 && f.jumpSquat <= 0 && f.crouchDashT <= 0) {
+                  // 本家は最初の → 入力から 12F 以内のモーション。キーボードでは ↓ を
+                  // 素通りして →↘ (D → D+S) になるため [6, 3] も受け付ける。
+                  // (従来は [6, 2, 3] のみ・段間 15F ずつで、D → D+S では何も出なかった。)
+                  if (code === 3 && f.grounded && !f.attack && !f.dodge && f.hitstun <= 0 && f.landingLag <= 0 && f.jumpSquat <= 0 && f.crouchDashT <= 0 &&
+                      (fighterMatchCmdPatternTotal(f, [6, 2, 3], 12 / 60, state.fightTime) ||
+                          fighterMatchCmdPatternTotal(f, [6, 3], 12 / 60, state.fightTime))) {
                       f.crouchDashT = 19 / 60;
                   }
               }
               // 0.5 秒より古い履歴は捨てる。
               while (f.cmdHistory.length > 0 && state.fightTime - f.cmdHistory[0].t > 0.5)
                   f.cmdHistory.shift();
-              // しゃがみ継続時間 (デーモンゴッドフィスト用): 地上で下を押し続けている間だけ増える。
+              // しゃがみ継続時間: 地上で下を押し続けている間だけ増える。
+              // しゃがみを離した時刻も覚える (魔神拳用。本家 §14-9: 解除から 19F 以内に
+              // ニュートラル A で起き上がり攻撃。しゃがみ中の A ではない)。
               if (f.grounded && input.down)
                   f.crouchT += FIGHTER_STEP;
-              else
+              else {
+                  if (f.grounded && f.crouchT > 0)
+                      f.uncrouchAt = state.fightTime;
                   f.crouchT = 0;
+              }
               // 怒り (本家 §14-9): 100% 以上で発動 (1 ストックに 1 回)。全ダメージ ×1.1。
               if (!f.rage && !f.rageUsed && f.damage >= 100) {
                   f.rage = true;
@@ -4084,6 +4309,7 @@ app.prepare().then(() => {
                       // クッパ・ガノンは発生未検証のため従来通り即判定。
                       // つかみ空振りは後隙 30f (本家と同じく反撃される)
                       f.grabCooldown = 0.5;
+                      f.grabWhiff = 0.5;
                       // カズヤの怒り (本家 §14-9): つかみを外すと怒りの終了条件に加算する。
                       if (f.charId === "kazuya" && f.rage)
                           f.rageMissed += 1;
@@ -4097,6 +4323,7 @@ app.prepare().then(() => {
                   f.grabStartup = 0;
                   if (!fighterTryGrabConnect(f, state)) {
                       f.grabCooldown = 0.5;
+                      f.grabWhiff = 0.5;
                       // カズヤの怒り (本家 §14-9): つかみを外すと怒りの終了条件に加算する。
                       if (f.charId === "kazuya" && f.rage)
                           f.rageMissed += 1;
@@ -4114,10 +4341,12 @@ app.prepare().then(() => {
                   f.cmdHoldAt = -1;
               }
               else if (f.attackBuffer > 0 && f.cmdHoldAt < 0) {
-                  // A を押した: EWGF かどうかを判定する (↘ と A の同時押し = 3F 窓)。
+                  // A を押した: EWGF かどうかを判定する。本家は ↘ の 1F 前・同時・1F 後の
+                  // 3F 窓 (SmashWiki「Wind God Fist」)。攻撃ボタンを押した時刻と ↘ の
+                  // 入力時刻の差で判定する (従来は現在時刻との差で ±3F = 7F 窓だった)。
                   f.attackBuffer = 0;
                   const three = f.cmdHistory.filter((h) => h.code !== 5).slice(-1)[0];
-                  const justFrame = three && three.code === 3 && Math.abs(state.fightTime - three.t) <= 3 / 60;
+                  const justFrame = three && three.code === 3 && f.attackEdgeAt >= 0 && Math.abs(f.attackEdgeAt - three.t) <= 1 / 60;
                   if (justFrame) {
                       f.attack = { kind: "ewgf", t: 0, hits: false, grounded: f.grounded };
                       f.crouchDashT = 0;
@@ -4142,6 +4371,11 @@ app.prepare().then(() => {
                   f.cmdHoldAt = -1;
               }
           }
+          // ---- 拾った王冠を投げる (本家: 投げアイテム。地上で攻撃を押すと投げる) ----
+          if (f.heldCrownOf != null && canAct && !busy && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge && f.grounded) {
+              f.attackBuffer = 0;
+              fighterThrowHeldCrown(state, f);
+          }
           // ---- 通常攻撃の開始 ----
           // タンブル中の空中攻撃 (本家 §1): タンブル開始 25F 後から、ヒットストゥン中でも
           // 空中攻撃が出せる (ヒットストゥンキャンセル)。出したら硬直とタンブルが消える。
@@ -4157,9 +4391,11 @@ app.prepare().then(() => {
                   }
               }
               else if (
-              // 魔神拳 (本家 §14-9): 10F 以上しゃがんでから攻撃すると起き上がり攻撃が出る。
-              f.charId === "kazuya" && input.down && f.crouchT >= 10 / 60) {
+              // 魔神拳 (本家 §14-9): しゃがみを離してから 19F 以内にニュートラル A で
+              // 出る起き上がり攻撃 (UFD)。しゃがみ中の A ではない (従来の条件は誤り)。
+              f.charId === "kazuya" && !input.down && !input.left && !input.right && f.uncrouchAt >= 0 && state.fightTime - f.uncrouchAt <= 19 / 60) {
                   f.attack = { kind: "demonGodFist", t: 0, hits: false };
+                  f.uncrouchAt = -1;
               }
               else if (f.dashing &&
                   Math.abs(f.vx) > FIGHTER_WALK_SPEED * char.walkSpeed &&
@@ -4219,6 +4455,9 @@ app.prepare().then(() => {
                       else {
                           f.punchCharging = true;
                       }
+                  }
+                  else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
+                      // 王冠がない間はクラウナーランは出せない (本家と同じ)。入力は無視する。
                   }
                   else {
                       f.attack = { kind, t: 0, hits: false, behavior: spec.behavior, grounded: f.grounded };
@@ -4564,6 +4803,8 @@ app.prepare().then(() => {
                           crouch: victim.grounded && !!vInput.down,
                           hitlagMult: d.hitlagMult ?? 1,
                           vyMult: d.vyMult,
+                          // 龍の昇り蹴りは本家で電気属性 (UFD「electrified jumping uppercut」)。
+                          electric: true,
                           staleKind: atk.kind,
                       });
                   }
@@ -4612,12 +4853,17 @@ app.prepare().then(() => {
                           vx: f.facing * (spec.projSpeed ?? 500),
                           vy: spec.projectile === "bomb" ? -260 : 0,
                           radius: spec.radius,
-                          life: spec.projectile === "boomerang" ? 2.2 : 2.5,
+                          life: spec.projectile === "boomerang" || spec.projectile === "crown" ? 2.2 : 2.5,
                           gravity: spec.projGravity ?? 0,
                           fuse: spec.projectile === "bomb" ? 1.8 : undefined,
                           electric: spec.projectile === "thunderJolt",
+                          crownOwner: spec.projectile === "crown" ? f.id : undefined,
                           staleKind: atk.kind,
                       });
+                      // 王冠を投げた: 頭からなくなる (本家と同じ)。戻ってくる・拾う・
+                      // 12 秒で頭に戻るのは王冠ロジック (fighterUpdateProjectiles / fighterUpdateCrownItems) が扱う。
+                      if (spec.projectile === "crown" && f.charId === "krool")
+                          f.crown = "away";
                   }
                   else if (spec.behavior === "handSlap") {
                       atk.spawned = true;
@@ -4788,6 +5034,11 @@ app.prepare().then(() => {
                           bury: beh === "headbutt",
                           spike: !!d.spike,
                           electric: !!d.electric,
+                          // EWGF (本家 §14-9): シールド中の相手を弾き出し (ダメージなし)、
+                          // このヒットストップでは SDI できない。従来は HitOpts に定義だけ
+                          // あって誰も渡していなかった (デッドコード) ため、ここで配線する。
+                          forceShield: atk.kind === "ewgf",
+                          noSdi: atk.kind === "ewgf",
                           vyMult: d.vyMult,
                           staleKind: atk.kind,
                       });
@@ -5267,11 +5518,27 @@ app.prepare().then(() => {
                       if (o.commandGrab?.target === f.id)
                           o.commandGrab = null;
                   }
+                  // 王冠を持って撃墜されたら落とす (復活地点に落ちる。簡略化)。
+                  if (f.heldCrownOf != null)
+                      fighterDropHeldCrown(state, f);
+                  // クルールの新しいストックでは王冠は頭に戻る。場にあった自分の王冠
+                  // (飛び道具・落とし物・他人の手持ち) は消える。
+                  if (f.charId === "krool") {
+                      f.crown = "head";
+                      f.crownRespawnT = 0;
+                      state.projectiles = state.projectiles.filter((p) => !(p.kind === "crown" && (p.crownOwner ?? p.owner) === f.id));
+                      state.crownItems = state.crownItems.filter((it) => it.ownerId !== f.id);
+                      for (const o of state.fighters)
+                          if (o.heldCrownOf === f.id)
+                              o.heldCrownOf = null;
+                  }
               }
           }
           fighterSyncEdges(f, input);
       }
       fighterUpdateProjectiles(state);
+      // 王冠の落とし物 (本家 Crownerang): 落下・着地・拾う・12 秒で頭に戻る・崖外で消滅。
+      fighterUpdateCrownItems(state);
       // ---- サドンデス (制限時間切れ) ----
       if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && state.fightTime >= state.timeLimit) {
           state.suddenDeath = true;
