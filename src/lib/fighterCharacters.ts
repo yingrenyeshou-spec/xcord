@@ -29,7 +29,9 @@ export type SpecialBehavior =
   | "spinAttack" | "fortress" | "elytra" | "devilWings" | "darkDive"
   | "cannonball" // キングクルールのブランダーバス (砲弾は engine の bomb 挙動で飛ぶ)
   // コマンドつかみ (本家 §14-4)。つかみ→運び→投げの 3 段で動く。
-  | "flyingSlam" | "flameChoke" | "heavensDoor";
+  | "flyingSlam" | "flameChoke" | "heavensDoor"
+  // スティーブ (本家 STEVE_SPEC §1-§4): トロッコ・採掘・TNT・作業台召喚。
+  | "minecart" | "mine" | "tnt" | "summonBench";
 
 export type SpecialDef = {
   name: string;
@@ -439,8 +441,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     w: 54, h: 78,
     colors: { main: "#3fa7d6", dark: "#2b6a8a", light: "#8ed0f0", accent: "#8b5a2b", skin: "#f0c08a" },
     moves: {
-      // 弱・横強: 本家は素材依存 (拳 2.7% / 木 3.4% / 石 3.7% / 鉄 4.0% / ダイヤ 4.5%)。
-      // 代表値は木 3.4%。下強の炎の飛び道具・下スマのセミスパイクはエンジンに表現手段がない。
+      // 弱・横強・空N・空前・空後・上強・空上・ダッシュ・横スマは素材依存
+      // (STEVE_SPEC §5。木・石・鉄・ダイヤ・素手・金の 6 列。エンジン側の
+      // STEVE_TOOL_DAMAGE で切り替える。ここの値は §18 の回帰ガード用の代表値)。
+      // 弱の 5 つ目の数値 4.5% は出典の列が不明のため、仕様書の「素手 2.72%・金 3.4」を優先する。近似値（未確認）。
       jab: { damage: 3.4, startup: fr(4), active: fr(3), recovery: fr(9), reach: 40, radius: 32 },
       ftilt: { damage: 3.4, startup: fr(4), active: fr(3), recovery: fr(9), baseKb: 230, growthKb: 2.7, lift: 120, reach: 46, radius: 32 },
       utilt: { damage: 7.15, startup: fr(6), active: fr(4), recovery: fr(6), baseKb: 230, growthKb: 2.7, lift: 220, reach: 32, radius: 36 },
@@ -456,19 +460,25 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fair: { damage: 10.5, startup: fr(8), active: fr(4), recovery: fr(19), landingLagF: 12, reach: 48, spike: true },
       bair: { damage: 11.5, startup: fr(12), active: fr(4), recovery: fr(31), landingLagF: 12, reach: 48 },
       uair: { damage: 7.15, startup: fr(4), active: fr(5), recovery: fr(4), landingLagF: 10, lift: 220 },
-      // 空下: 本家 18.0% / 20F / 59F / 18F。F25 からのジャンプキャンセルは未再現。
-      dair: { damage: 18, startup: fr(20), active: fr(4), recovery: fr(35), landingLagF: 18 },
+      // 空下: 本家 18.0% / 20F / 59F / 18F。金床 (鉄 1 を消費。鉄がないと 19F の失敗モーション)。
+      // 着地した瞬間 (F1) に着地判定が出る (本家 §5)。着地判定は金床の胴体 10.0% とする。近似値（未確認）。
+      // F25 から金床を飛び降りられる (ジャンプで技を中断する。エンジン側で実装)。
+      dair: { damage: 18, startup: fr(20), active: fr(4), recovery: fr(35), landingLagF: 18, landingHit: { damage: 10, radius: 60 } },
     },
     specials: {
-      // 通常必殺: 採掘 (ツルハシの大きな振り)。behavior "hammer" はエンジン側で
-      // 特別な分岐がなく、通常の近接ヒットになる (カービィのハンマーと同じ)。
-      neutral: { name: "採掘", desc: "ツルハシで大きく振り下ろす", behavior: "hammer", damage: 14, baseKb: 300, growthKb: 3.4, lift: 150, startup: fr(14), active: fr(4), recovery: fr(24), reach: 52, radius: 40 },
-      // 横必殺: トロッコ (dashHit の突進。乗って走るのではなく突進攻撃に簡略化)。
-      side: { name: "トロッコ", desc: "トロッコで高速突進する", behavior: "dashHit", damage: 15.6, baseKb: 280, growthKb: 3.2, lift: 140, startup: fr(18), active: fr(16), recovery: fr(24), reach: 40, radius: 42 },
-      // 上必殺: エリトラ (滑空。最初に跳ね上がり、落下が遅く横への操縦が強い。ブロック/素材は使わない)。
-      up: { name: "エリトラ", desc: "翼で滑空する", behavior: "elytra", damage: 5.0, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(23), active: fr(24), recovery: fr(26), landingLagF: 15, reach: 32, radius: 48 },
-      // 下必殺: 金床 (重い叩きつけ。hammer の近接ヒット)。
-      down: { name: "金床", desc: "重い金床で叩きつける", behavior: "hammer", damage: 18, baseKb: 360, growthKb: 4.0, lift: 180, startup: fr(18), active: fr(4), recovery: fr(30), reach: 50, radius: 44 },
+      // 通常必殺: 採掘・クラフト・ブロック (本家 §4)。地上で掘る・作業台の近くで作る・空中で置く。
+      // 攻撃判定はない (behavior "mine" はエンジン側で近接ヒットから外す)。所要時間は
+      // 地形 × ツールで変わるため、ここの総F (8+2+4=14F) は中立地形・木ツールの代表値。
+      neutral: { name: "採掘", desc: "地形を掘って素材を集める。作業台の近くではクラフト、空中ではブロックを置く", behavior: "mine", damage: 0, baseKb: 260, growthKb: 2.5, lift: 100, startup: fr(8), active: fr(2), recovery: fr(4), reach: 52, radius: 40 },
+      // 横必殺: トロッコ (本家 §1)。乗って走る独立エンティティ。鉄 1 で出す。
+      // damage 15.6%・発生 18F は §18 の回帰ガード用 (実際のダメージは速度依存でエンジン側で計算する)。
+      side: { name: "トロッコ", desc: "トロッコに乗って走る。レールの上を高速で進み、ぶつかった相手をふっとばす", behavior: "minecart", damage: 15.6, baseKb: 280, growthKb: 3.2, lift: 140, startup: fr(18), active: fr(16), recovery: fr(24), reach: 40, radius: 42 },
+      // 上必殺: エリトラ (本家 §2)。ロケットで加速して滑空する。方向は始動時に固定する。
+      // 多段ヒットは空中版: 前半 5.0% (F23-32)、後半 3.0% (F33-39)。着地隙 19F (地上版)。
+      up: { name: "エリトラ", desc: "ロケットで加速してエリトラで滑空する。方向は始動時に決まる", behavior: "elytra", damage: 5.0, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(23), active: fr(17), recovery: fr(26), landingLagF: 19, reach: 32, radius: 48, hits: [{ damage: 5.0, startupF: 23, activeF: 10 }, { damage: 3.0, startupF: 33, activeF: 7 }] },
+      // 下必殺: TNT (本家 §3)。素材 50 ポイント分で設置する。感圧板・攻撃・時間経過で爆発する。
+      // damage 28% は感圧板での起爆の近距離ダメージ (時間経過・攻撃での起爆は 20%)。
+      down: { name: "TNT", desc: "TNT を設置する。感圧板・攻撃・時間経過で爆発し、自分にも当たる", behavior: "tnt", damage: 28, baseKb: 300, growthKb: 3.4, lift: 200, startup: fr(22), active: fr(1), recovery: fr(1), reach: 50, radius: 44 },
     },
   },
   kazuya: {
@@ -607,6 +617,39 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       down: { name: "ウィザードフット", desc: "急降下の踏みつけと衝撃波", behavior: "stone", damage: 16, baseKb: 340, growthKb: 3.6, lift: 160, startup: fr(16), active: fr(24), recovery: fr(20), landingLagF: 25, reach: 30, radius: 56, shockwave: 8 }, // 空中版: 総 57F / 着地隙 44F (単一値のため地上版を採用)。着地衝撃波は本家 8%。
     },
   },
+};
+
+/** スティーブの素材別ダメージ (本家 STEVE_SPEC §5。UFD/Dragdown)。
+    [木, 石, 鉄, ダイヤ, 素手, 金]。エンジン側の attackDefOf がツールの tier から切り替える。
+    ここの値は試合中の実ダメージ。CHARACTERS.steve.moves の値は §18 の回帰ガード用の代表値のまま。
+    空前・空後・ダッシュは前半|後半の 2 段があり、代表値として空前・空後・ダッシュは
+    後半 (強い方) を使う。空前は後半がメテオ 270° (既定の spike)。
+    金は「木並み」とする出典もあるが、仕様書 §5 の「金 3.4」を優先する。近似値（未確認）。 */
+export const STEVE_TOOL_DAMAGE: Partial<Record<AttackKind, [number, number, number, number, number, number]>> = {
+  jab: [2.7, 3.4, 3.7, 4.0, 2.72, 3.4],
+  ftilt: [2.7, 3.4, 3.7, 4.0, 2.72, 3.4],
+  nair: [2.7, 3.4, 3.7, 4.0, 2.72, 3.4],
+  utilt: [6.5, 7.15, 7.8, 8.775, 5.2, 6.5],
+  uair: [6.5, 7.15, 7.8, 8.775, 5.2, 6.5],
+  dash: [10.4, 11.44, 12.48, 14.04, 8.32, 10.4],
+  fsmash: [15.0, 16.5, 18.0, 20.25, 12.0, 15.0],
+  fair: [12.0, 13.2, 14.4, 16.2, 9.6, 12.0],
+  bair: [13.0, 14.3, 15.6, 17.55, 10.4, 13.0],
+};
+
+/** スティーブの金ツールのフレーム (本家 STEVE_SPEC §5)。金は最もフレームが速い。
+    { startupF, totalF }。エンジン側の attackDefOf が発生・総Fを上書きする
+    (recoveryF は totalF − startupF − activeF で再計算する)。 */
+export const STEVE_GOLD_FRAMES: Partial<Record<AttackKind, { startupF: number; totalF: number }>> = {
+  jab: { startupF: 3, totalF: 14 },
+  ftilt: { startupF: 3, totalF: 14 },
+  nair: { startupF: 3, totalF: 14 },
+  utilt: { startupF: 4, totalF: 12 },
+  uair: { startupF: 4, totalF: 11 },
+  dash: { startupF: 8, totalF: 28 },
+  fsmash: { startupF: 10, totalF: 35 },
+  fair: { startupF: 8, totalF: 28 },
+  bair: { startupF: 12, totalF: 41 },
 };
 
 export const CHARACTER_LIST: CharacterDef[] = [

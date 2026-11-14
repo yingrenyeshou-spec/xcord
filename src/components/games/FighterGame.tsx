@@ -1131,6 +1131,409 @@ function drawCrownItems(ctx: Ctx, m: MatchState) {
   }
 }
 
+// ---- スティーブのワールド描画・武器・エリトラ・HUD (両ファイルで同一) ----
+// エンジン側の未実装フィールドは cast で読み、無ければ描画をスキップする
+// (クラッシュさせない)。座標はすべてステージ座標 (ファイターの x/y と同じ)。
+// ブロックは左上座標 + 幅・高さ、トロッコ・TNT・作業台は中心座標とする。
+type SteveBlockEnt = { x: number; y: number; w: number; h: number; hp: number; material: string };
+type SteveTntEnt = { x: number; y: number; fuseT: number; owner: number };
+type SteveCartEnt = { x: number; y: number; vx: number; hp: number; rider: number | null };
+type SteveBenchEnt = { x: number; y: number; hp: number };
+
+const STEVE_BLOCK_COLORS: Record<string, { base: string; dark: string; light: string; maxHp: number }> = {
+  dirt: { base: "#8a5a2b", dark: "#6b4423", light: "#a67c52", maxHp: 8 },
+  wood: { base: "#b08d57", dark: "#8a6a3e", light: "#c9a86f", maxHp: 12 },
+  stone: { base: "#8a8a8a", dark: "#6e6e6e", light: "#a8a8a8", maxHp: 16 },
+  iron: { base: "#d5d5d5", dark: "#b0b0b0", light: "#f0f0f0", maxHp: 20 },
+};
+
+// スティーブの設置物 (作業台・ブロック・TNT・トロッコ)。ファイターより先に描く
+// (ブロックの上に立つ・トロッコに乗る見た目にするため)。白フラッシュ禁止。
+// 金色の火花や花火エフェクトは本家に無いので使わない (TNT の信管の火花だけは
+// 本家にもあるため、オレンジの小さな点滅で描く)。
+function drawSteveWorld(ctx: Ctx, m: MatchState) {
+  const s = m as unknown as {
+    steveBlocks?: SteveBlockEnt[];
+    steveTnts?: SteveTntEnt[];
+    steveCarts?: SteveCartEnt[];
+    steveBench?: SteveBenchEnt | null;
+  };
+  // 作業台 (中心座標。HP 30、本家)。
+  const bench = s.steveBench;
+  if (bench) {
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath();
+    ctx.ellipse(bench.x, bench.y + 20, 30, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 脚 (2本・両端)
+    ctx.fillStyle = "#6b4a2a";
+    ctx.fillRect(bench.x - 26, bench.y + 6, 6, 12);
+    ctx.fillRect(bench.x + 20, bench.y + 6, 6, 12);
+    // 天板 (木) + クラフト枠の目安線
+    ctx.fillStyle = "#a07840";
+    ctx.fillRect(bench.x - 28, bench.y - 14, 56, 20);
+    ctx.fillStyle = "#c9a86f";
+    ctx.fillRect(bench.x - 28, bench.y - 14, 56, 4);
+    ctx.strokeStyle = "#6b4a2a";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(bench.x, bench.y - 14);
+    ctx.lineTo(bench.x, bench.y + 6);
+    ctx.moveTo(bench.x - 28, bench.y - 4);
+    ctx.lineTo(bench.x + 28, bench.y - 4);
+    ctx.stroke();
+    // ヒビ (HP が半分以下)
+    if (bench.hp < 15) {
+      ctx.strokeStyle = "rgba(255,255,255,0.7)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(bench.x - 10, bench.y - 12);
+      ctx.lineTo(bench.x - 2, bench.y - 2);
+      ctx.lineTo(bench.x - 12, bench.y + 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // 設置ブロック (左上座標 + 幅・高さ。角ばった立方体)。
+  for (const b of s.steveBlocks ?? []) {
+    const col = STEVE_BLOCK_COLORS[b.material] ?? STEVE_BLOCK_COLORS.dirt;
+    ctx.save();
+    ctx.fillStyle = col.base;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = col.light;
+    ctx.fillRect(b.x, b.y, b.w, Math.max(2, b.h * 0.12));
+    ctx.fillStyle = col.dark;
+    ctx.fillRect(b.x, b.y + b.h - Math.max(2, b.h * 0.12), b.w, Math.max(2, b.h * 0.12));
+    ctx.strokeStyle = col.dark;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    // 角ばった質感 (決定的な位置の斑点。マイクラ風テクスチャの代わり)。
+    ctx.fillStyle = col.dark;
+    const speck = (i: number) => {
+      const sx = b.x + ((i * 37 + Math.floor(b.x) * 7) % Math.max(8, b.w - 10)) + 5;
+      const sy = b.y + ((i * 53 + Math.floor(b.y) * 11) % Math.max(8, b.h - 10)) + 5;
+      ctx.fillRect(sx, sy, 4, 4);
+    };
+    speck(0);
+    speck(1);
+    speck(2);
+    // ヒビ (HP が半分以下)
+    if (b.hp < col.maxHp / 2) {
+      ctx.strokeStyle = "rgba(255,255,255,0.75)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(b.x + b.w * 0.25, b.y + 3);
+      ctx.lineTo(b.x + b.w * 0.45, b.y + b.h * 0.5);
+      ctx.lineTo(b.x + b.w * 0.3, b.y + b.h - 3);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // TNT (中心座標。赤い箱 + 黒帯 +「TNT」+ 信管の火花)。
+  for (const tn of s.steveTnts ?? []) {
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath();
+    ctx.ellipse(tn.x, tn.y + 22, 22, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#c0392b";
+    ctx.fillRect(tn.x - 20, tn.y - 20, 40, 40);
+    ctx.fillStyle = "#a93226";
+    ctx.fillRect(tn.x - 20, tn.y - 20, 40, 6);
+    ctx.fillStyle = "#1a1a1a";
+    ctx.fillRect(tn.x - 20, tn.y - 6, 40, 12);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("TNT", tn.x, tn.y);
+    // 信管 (導火線 + 火花。信管が短いほど速く点滅する)。
+    ctx.strokeStyle = "#8d5524";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(tn.x, tn.y - 20);
+    ctx.lineTo(tn.x + 6, tn.y - 28);
+    ctx.stroke();
+    const spark = Math.sin(m.time * (tn.fuseT < 1 ? 40 : 18)) > 0;
+    ctx.fillStyle = spark ? "#ff7b00" : "#ffd60a";
+    circle(ctx, tn.x + 6, tn.y - 28, spark ? 4 : 2.5);
+    // 起爆直前は箱が白く点滅する (警告。本家には無い演出ではなく合図)。
+    if (tn.fuseT < 1) {
+      ctx.globalAlpha = 0.25 + 0.2 * Math.sin(m.time * 30);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(tn.x - 20, tn.y - 20, 40, 40);
+    }
+    ctx.restore();
+  }
+  // トロッコ (中心座標。鉄の輪郭 + 木の荷台)。
+  for (const c of s.steveCarts ?? []) {
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y + 18, 30, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 車輪
+    ctx.fillStyle = "#222222";
+    circle(ctx, c.x - 18, c.y + 14, 5);
+    circle(ctx, c.x + 18, c.y + 14, 5);
+    // 荷台 (木) + 鉄の縁
+    ctx.fillStyle = "#8b5a2b";
+    ctx.fillRect(c.x - 29, c.y - 14, 58, 26);
+    ctx.strokeStyle = "#4a4a4a";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(c.x - 29, c.y - 14, 58, 26);
+    ctx.strokeStyle = "#6b4423";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(c.x - 10, c.y - 14);
+    ctx.lineTo(c.x - 10, c.y + 12);
+    ctx.moveTo(c.x + 10, c.y - 14);
+    ctx.lineTo(c.x + 10, c.y + 12);
+    ctx.stroke();
+    ctx.fillStyle = "#a67c52";
+    ctx.fillRect(c.x - 29, c.y - 14, 58, 4);
+    // 高速時は後ろに速度線 (白、控えめ)。
+    if (Math.abs(c.vx) > 300) {
+      ctx.strokeStyle = "rgba(255,255,255,0.4)";
+      ctx.lineWidth = 2;
+      const dir = c.vx > 0 ? -1 : 1;
+      for (let i = 0; i < 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(c.x + dir * (34 + i * 4), c.y - 6 + i * 10);
+        ctx.lineTo(c.x + dir * (52 + i * 4), c.y - 6 + i * 10);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+}
+
+// エリトラの翼 (本家は灰色の滑空翼)。背中から後方へなびかせ、上下速度で傾ける。
+function drawSteveElytraWings(ctx: Ctx, cx: number, cy: number, facing: 1 | -1, vx: number, vy: number, t: number, u: number) {
+  const lift = Math.max(-0.45, Math.min(0.45, vy / 1500));
+  const flap = Math.sin(t * 8) * 1.5 * u;
+  ctx.save();
+  ctx.translate(cx, cy - 10 * u);
+  ctx.scale(facing, 1);
+  ctx.rotate(-lift * 0.35);
+  // 主翼 (背中から後方へ大きく広がる。先細り)。
+  ctx.fillStyle = "#9aa0a6";
+  ctx.strokeStyle = "#6b7178";
+  ctx.lineWidth = 1.5 * u;
+  ctx.beginPath();
+  ctx.moveTo(-4 * u, -4 * u);
+  ctx.quadraticCurveTo(-26 * u, -16 * u - flap, -42 * u, -10 * u - flap);
+  ctx.quadraticCurveTo(-30 * u, -2 * u, -4 * u, 4 * u);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // 下の副翼 (折りたたみ部分)。
+  ctx.fillStyle = "#878d93";
+  ctx.beginPath();
+  ctx.moveTo(-4 * u, 2 * u);
+  ctx.quadraticCurveTo(-20 * u, 2 * u + flap * 0.5, -32 * u, 8 * u + flap * 0.5);
+  ctx.quadraticCurveTo(-18 * u, 10 * u, -4 * u, 8 * u);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// スティーブの武器の種類 (仕様書 §5 の使い分け + ダッシュ・スマッシュ・必殺)。
+// 弱/横強/空N/横スマ=剣、空前/空後/ダッシュ/上スマ/採掘=ツルハシ、
+// 上強/空上=斧、空下/下必殺=金床、下強=火打石の炎、下スマ=溶岩バケツ。
+type SteveWeaponClass = "sword" | "pickaxe" | "axe" | "anvil" | "flint" | "bucket";
+
+function steveWeaponClass(kind: string): SteveWeaponClass | null {
+  switch (kind) {
+    case "jab": case "ftilt": case "nair": case "fsmash": return "sword";
+    case "fair": case "bair": case "dash": case "usmash": case "neutralB": return "pickaxe";
+    case "utilt": case "uair": return "axe";
+    case "dair": case "downB": return "anvil";
+    case "dtilt": return "flint";
+    case "dsmash": return "bucket";
+    default: return null;
+  }
+}
+
+// ツールの色 (本家の見た目: 木=茶、石=灰、鉄=銀、金=金、ダイヤ=水色)。
+const STEVE_TOOL_COLORS: Record<string, { head: string; handle: string }> = {
+  wood: { head: "#c98f4e", handle: "#8b5a2b" },
+  stone: { head: "#9a9a9a", handle: "#6b4a2a" },
+  iron: { head: "#e8e8e8", handle: "#7a6a55" },
+  gold: { head: "#ffd60a", handle: "#8b5a2b" },
+  diamond: { head: "#5deee6", handle: "#7a5a3a" },
+};
+
+function steveToolTier(f: MatchState["fighters"][number]): string {
+  const tool = (f as unknown as { steveTool?: { tier?: string } | null }).steveTool;
+  return tool?.tier ?? "wood"; // 開始時は木のツール (本家 §0)。未実装時のフォールバック。
+}
+
+// 振りの角度 (刃を上にした状態を 0、前方・下方への回転を正とする)。
+// ため→振り→後隙の 3 相で開始角→振り抜き角→構え角へ補間する。
+function steveSwingAngle(kind: string, at: number, startup: number, active: number, recovery: number): number {
+  const total = startup + active + recovery;
+  if (total <= 0) return -0.6;
+  const ease = (p: number) => { const q = Math.max(0, Math.min(1, p)); return q * q * (3 - 2 * q); };
+  const lerp = (a: number, b: number, p: number) => a + (b - a) * ease(p);
+  const cls = steveWeaponClass(kind);
+  const range: Record<string, [number, number, number]> = {
+    sword: [-1.5, 1.0, -0.6],
+    pickaxe: [-2.3, 1.3, -0.6],
+    axe: [1.0, -2.1, -0.6],
+    bucket: [-1.2, 0.8, -0.6],
+  };
+  const r = range[cls ?? "sword"] ?? [-1.5, 1.0, -0.6];
+  if (at < startup) return lerp(r[0], -0.3, at / Math.max(0.001, startup));
+  if (at < startup + active) return lerp(-0.3, r[1], (at - startup) / Math.max(0.001, active));
+  return lerp(r[1], r[2], (at - startup - active) / Math.max(0.001, recovery));
+}
+
+// スティーブの武器。攻撃中だけ手に描く (待機中は本家でも手ぶら)。
+// drawCharacter の外側で描くため、レンダー画像でもベクターでも武器が見える。
+function drawSteveWeapon(
+  ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim,
+  cx: number, cy: number, facing: 1 | -1, t: number,
+) {
+  if (f.charId !== "steve" || !f.attack) return;
+  const kind = f.attack.kind;
+  const cls = steveWeaponClass(kind);
+  if (!cls) return;
+  if (steveToolTier(f) === "fist") return; // ツール破損時は素手 (本家 §7)。
+  const def = attackDefOf(f, kind);
+  const u = (f.h * 1.25) / 66;
+  // 手の位置 (ベクター体の攻撃腕と同じ式)。
+  const handX = (14 + anim.armReach * 16) * u;
+  const handY = (-4 - anim.armUp * 10) * u;
+  const tool = STEVE_TOOL_COLORS[steveToolTier(f)] ?? STEVE_TOOL_COLORS.wood;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(facing, 1);
+  if (cls === "anvil") {
+    // 金床: 手の下に置く (空下は金床に乗って落下する)。
+    ctx.translate(handX * 0.6, handY + 16 * u);
+    ctx.fillStyle = "#3a3a3a";
+    ctx.fillRect(-14 * u, -8 * u, 28 * u, 16 * u);
+    ctx.fillStyle = "#565656";
+    ctx.fillRect(-14 * u, -8 * u, 28 * u, 4 * u);
+    ctx.fillStyle = "#2a2a2a";
+    ctx.fillRect(-10 * u, 8 * u, 5 * u, 4 * u);
+    ctx.fillRect(5 * u, 8 * u, 5 * u, 4 * u);
+    ctx.restore();
+    return;
+  }
+  if (cls === "flint") {
+    // 火打石の炎: 前方の地面に炎を出す (多段ヒット中のみ。金色の火花は使わない)。
+    const inActive = f.attack.t >= def.startup && f.attack.t <= def.startup + def.active;
+    if (!inActive) { ctx.restore(); return; }
+    const fx = (34 + Math.sin(t * 20) * 2) * u;
+    const fy = 26 * u;
+    for (let i = 0; i < 3; i++) {
+      const wob = Math.sin(t * 24 + i * 2.1) * 3 * u;
+      ctx.fillStyle = i === 0 ? "#ff7b00" : i === 1 ? "#ff9d2e" : "#ffd60a";
+      ctx.beginPath();
+      ctx.ellipse(fx + i * 9 * u + wob, fy - (4 + i * 2) * u, (7 - i * 1.5) * u, (12 - i * 2.5) * u, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+  // 剣・ツルハシ・斧・溶岩バケツ: 手を支点に振る。
+  const angle = steveSwingAngle(kind, f.attack.t, def.startup, def.active, def.recovery);
+  ctx.translate(handX, handY);
+  ctx.rotate(angle);
+  if (cls === "sword") {
+    // 剣 (刃・鍔・柄)
+    ctx.fillStyle = tool.head;
+    ctx.fillRect(-2 * u, -30 * u, 4 * u, 26 * u);
+    ctx.fillStyle = tool.handle;
+    ctx.fillRect(-6 * u, -4 * u, 12 * u, 4 * u);
+    ctx.fillRect(-1.5 * u, 0, 3 * u, 8 * u);
+  } else if (cls === "pickaxe") {
+    // ツルハシ (柄 + 両端に爪のある頭)
+    ctx.fillStyle = tool.handle;
+    ctx.fillRect(-1.5 * u, -24 * u, 3 * u, 26 * u);
+    ctx.fillStyle = tool.head;
+    ctx.fillRect(-13 * u, -28 * u, 26 * u, 4 * u);
+    ctx.fillRect(-13 * u, -28 * u, 4 * u, 8 * u);
+    ctx.fillRect(9 * u, -28 * u, 4 * u, 8 * u);
+  } else if (cls === "axe") {
+    // 斧 (柄 + くさび形の刃)
+    ctx.fillStyle = tool.handle;
+    ctx.fillRect(-1.5 * u, -26 * u, 3 * u, 28 * u);
+    ctx.fillStyle = tool.head;
+    ctx.beginPath();
+    ctx.moveTo(0, -30 * u);
+    ctx.lineTo(12 * u, -20 * u);
+    ctx.lineTo(12 * u, -12 * u);
+    ctx.lineTo(0, -14 * u);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // 溶岩バケツ (灰色のバケツ + オレンジの溶岩。振り抜き中に前に垂れる)。
+    ctx.fillStyle = "#8a8a8a";
+    ctx.fillRect(-8 * u, -14 * u, 16 * u, 14 * u);
+    ctx.fillStyle = "#ff7b00";
+    ctx.fillRect(-8 * u, -14 * u, 16 * u, 4 * u);
+    if (f.attack.t >= def.startup && f.attack.t <= def.startup + def.active) {
+      ctx.fillStyle = "#ff7b00";
+      ctx.beginPath();
+      ctx.ellipse(10 * u, -2 * u, 4 * u, 8 * u, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// ---- スティーブの HUD (素材数 + ツール段階。両ファイルで同一) ----
+type SteveHud = {
+  mats: { dirt: number; wood: number; stone: number; iron: number; gold: number; diamond: number; redstone: number };
+  tier: string;
+  durability: number | null;
+};
+
+function steveHudData(f: MatchState["fighters"][number]): SteveHud | null {
+  const anyF = f as unknown as {
+    steveMats?: Partial<SteveHud["mats"]> | null;
+    steveTool?: { tier?: string; durability?: number } | null;
+  };
+  if (f.charId !== "steve" && !anyF.steveMats) return null;
+  const m = anyF.steveMats;
+  // エンジン未実装時は本家の開始時所持を表示 (土 36・木 18・鉄 3・レッドストーン 2。仕様書 §0)。
+  const mats: SteveHud["mats"] = m
+    ? { dirt: m.dirt ?? 0, wood: m.wood ?? 0, stone: m.stone ?? 0, iron: m.iron ?? 0, gold: m.gold ?? 0, diamond: m.diamond ?? 0, redstone: m.redstone ?? 0 }
+    : { dirt: 36, wood: 18, stone: 0, iron: 3, gold: 0, diamond: 0, redstone: 2 };
+  const tool = anyF.steveTool;
+  return { mats, tier: tool?.tier ?? "wood", durability: tool?.durability ?? null };
+}
+
+function SteveHudRow({ data, align }: { data: SteveHud; align?: "left" | "right" }) {
+  const mats: { key: keyof SteveHud["mats"]; label: string; color: string }[] = [
+    { key: "dirt", label: "土", color: "#8a5a2b" },
+    { key: "wood", label: "木", color: "#b08d57" },
+    { key: "stone", label: "石", color: "#9a9a9a" },
+    { key: "iron", label: "鉄", color: "#e8e8e8" },
+    { key: "gold", label: "金", color: "#ffd60a" },
+    { key: "diamond", label: "ダ", color: "#5deee6" },
+    { key: "redstone", label: "赤", color: "#ff2222" },
+  ];
+  const tierLabel: Record<string, string> = { wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダ", fist: "素手" };
+  return (
+    <div className={`mt-1 flex flex-wrap items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
+      {mats.map((mm) => (
+        <span key={mm.key} className="inline-flex items-center gap-0.5 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none text-white/90">
+          <span className="inline-block h-2 w-2 rounded-[2px]" style={{ background: mm.color }} />
+          {mm.label}{data.mats[mm.key]}
+        </span>
+      ))}
+      <span className="inline-flex items-center gap-0.5 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+        {tierLabel[data.tier] ?? "木"}・{data.durability == null ? "—" : Math.max(0, Math.round(data.durability))}
+      </span>
+    </div>
+  );
+}
+
 // ---- ファイターの公式レンダー画像 ----
 // public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
 // GitHub への push はバイナリを送れないためテキスト化してある)。初回描画時に
@@ -3179,6 +3582,19 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     anim.crouch = Math.max(anim.crouch, 0.6);
     anim.lean = 0.08;
   }
+  // トロッコ乗車中 (スティーブ): 座った姿勢で描く (足を前に出し、体を少し後ろに倒す)。
+  // 位置はエンジンがトロッコに合わせる。描画はポーズだけ変える。
+  if (f.charId === "steve" && (f as unknown as { steveRiding?: boolean }).steveRiding) {
+    anim.crouch = Math.max(anim.crouch, 0.7);
+    anim.lean = -0.12;
+    anim.legFwdX = 10;
+    anim.legFwdLift = 8;
+    anim.legBackX = -4;
+    anim.legBackLift = 4;
+    anim.armReach = 0.7;
+    anim.armUp = -0.5;
+    anim.bobY = 3;
+  }
   // 振り向きモーション: 向きが反転したら 8F (0.13 秒) かけて体をひねって回る。
   // 本家は瞬時に反転しない。前半は元の向きのまま横に潰れ、真横で向きが切り替わり、
   // 後半は新しい向きで戻る。描画のみ (判定・入力には影響しない)。
@@ -3235,6 +3651,15 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     if (spinAngle !== 0) ctx.restore();
   }
   ctx.restore();
+  // スティーブの武器 (攻撃中の手に持たせる。レンダー表示でも見えるよう drawCharacter の外側で描く)。
+  // エリトラの滑空 (upB の後も滑空が続く間は翼を出し続ける)。
+  if (f.charId === "steve") {
+    drawSteveWeapon(ctx, f, anim, cx + hitShx, cy + hitShy, drawFacing, t);
+    const elytraT = (f as unknown as { steveElytraT?: number }).steveElytraT ?? 0;
+    if (elytraT > 0 && !(f.attack && f.attack.kind === "upB")) {
+      drawSteveElytraWings(ctx, cx + hitShx, cy + hitShy, drawFacing, f.vx, f.vy, t, (f.h * 1.25) / 66);
+    }
+  }
   // 埋まった土の盛り上がり (地面のラインに茶色の土)
   if (buried) {
     ctx.save();
@@ -3549,25 +3974,8 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
       }
       ctx.restore();
     } else if (f.charId === "steve") {
-      // エリトラ: 背中に白い翼の膜 + 後ろに白い速度線
-      ctx.save();
-      ctx.globalAlpha = 0.55;
-      ctx.fillStyle = "#ffffff";
-      ctx.save();
-      ctx.translate(cx - 14, cy - 6);
-      ctx.rotate(-0.5);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, 20, 7, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      ctx.save();
-      ctx.translate(cx + 14, cy - 6);
-      ctx.rotate(0.5);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, 20, 7, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      ctx.restore();
+      // エリトラ: 背中に灰色の滑空翼 (本家は灰色。白い膜ではない) + 後ろに白い速度線
+      drawSteveElytraWings(ctx, cx, cy, drawFacing, f.vx, f.vy, t, (f.h * 1.25) / 66);
       ctx.save();
       ctx.strokeStyle = "rgba(255,255,255,0.55)";
       ctx.lineWidth = 2;
@@ -3986,8 +4394,8 @@ export default function FighterGame() {
 
   function snapshot(m: MatchState) {
     return {
-      p1: { damage: Math.round(m.fighters[0].damage), stocks: m.fighters[0].stocks, charId: m.fighters[0].charId },
-      p2: { damage: Math.round(m.fighters[1].damage), stocks: m.fighters[1].stocks, charId: m.fighters[1].charId },
+      p1: { damage: Math.round(m.fighters[0].damage), stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]) },
+      p2: { damage: Math.round(m.fighters[1].damage), stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]) },
       over: m.over,
       winner: m.winner,
       timeLeft: m.timeLimit > 0 ? Math.max(0, m.timeLimit - m.fightTime) : null,
@@ -4220,6 +4628,7 @@ export default function FighterGame() {
       m.shake = Math.max(0, m.shake - 0.08);
       drawProjectiles(ctx, m);
       drawCrownItems(ctx, m);
+      drawSteveWorld(ctx, m);
       detectThrowFlash(m);
       m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, PLAYER_COLORS[i], m.fighters[1 - i], m.platforms));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
@@ -4392,7 +4801,9 @@ export default function FighterGame() {
             prev.p1.stocks === s.p1.stocks && prev.p2.stocks === s.p2.stocks &&
             prev.over === s.over && prev.timeLeft === s.timeLeft && prev.suddenDeath === s.suddenDeath &&
             (prev.ko?.seq ?? null) === (s.ko?.seq ?? null) &&
-            (prev.ko ? prev.ko.age < 1.2 : false) === (s.ko ? s.ko.age < 1.2 : false)
+            (prev.ko ? prev.ko.age < 1.2 : false) === (s.ko ? s.ko.age < 1.2 : false) &&
+            JSON.stringify(prev.p1.steve ?? null) === JSON.stringify(s.p1.steve ?? null) &&
+            JSON.stringify(prev.p2.steve ?? null) === JSON.stringify(s.p2.steve ?? null)
           ) {
             return prev;
           }
@@ -4719,6 +5130,7 @@ export default function FighterGame() {
                   style={{ width: `${Math.min(100, s.data.damage / 2)}%`, background: s.color }}
                 />
               </div>
+              {s.data.charId === "steve" && s.data.steve ? <SteveHudRow data={s.data.steve} /> : null}
             </div>
             );
           })}

@@ -1230,8 +1230,10 @@ app.prepare().then(() => {
           w: 54, h: 78,
           colors: { main: "#3fa7d6", dark: "#2b6a8a", light: "#8ed0f0", accent: "#8b5a2b", skin: "#f0c08a" },
           moves: {
-              // 弱・横強: 本家は素材依存 (拳 2.7% / 木 3.4% / 石 3.7% / 鉄 4.0% / ダイヤ 4.5%)。
-              // 代表値は木 3.4%。下強の炎の飛び道具・下スマのセミスパイクはエンジンに表現手段がない。
+              // 弱・横強・空N・空前・空後・上強・空上・ダッシュ・横スマは素材依存
+              // (STEVE_SPEC §5。木・石・鉄・ダイヤ・素手・金の 6 列。エンジン側の
+              // STEVE_TOOL_DAMAGE で切り替える。ここの値は §18 の回帰ガード用の代表値)。
+              // 弱の 5 つ目の数値 4.5% は出典の列が不明のため、仕様書の「素手 2.72%・金 3.4」を優先する。近似値（未確認）。
               jab: { damage: 3.4, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(9), reach: 40, radius: 32 },
               ftilt: { damage: 3.4, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(9), baseKb: 230, growthKb: 2.7, lift: 120, reach: 46, radius: 32 },
               utilt: { damage: 7.15, startup: fighterFr(6), active: fighterFr(4), recovery: fighterFr(6), baseKb: 230, growthKb: 2.7, lift: 220, reach: 32, radius: 36 },
@@ -1247,19 +1249,25 @@ app.prepare().then(() => {
               fair: { damage: 10.5, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(19), landingLagF: 12, reach: 48, spike: true },
               bair: { damage: 11.5, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(31), landingLagF: 12, reach: 48 },
               uair: { damage: 7.15, startup: fighterFr(4), active: fighterFr(5), recovery: fighterFr(4), landingLagF: 10, lift: 220 },
-              // 空下: 本家 18.0% / 20F / 59F / 18F。F25 からのジャンプキャンセルは未再現。
-              dair: { damage: 18, startup: fighterFr(20), active: fighterFr(4), recovery: fighterFr(35), landingLagF: 18 },
+              // 空下: 本家 18.0% / 20F / 59F / 18F。金床 (鉄 1 を消費。鉄がないと 19F の失敗モーション)。
+              // 着地した瞬間 (F1) に着地判定が出る (本家 §5)。着地判定は金床の胴体 10.0% とする。近似値（未確認）。
+              // F25 から金床を飛び降りられる (ジャンプで技を中断する。エンジン側で実装)。
+              dair: { damage: 18, startup: fighterFr(20), active: fighterFr(4), recovery: fighterFr(35), landingLagF: 18, landingHit: { damage: 10, radius: 60 } },
           },
           specials: {
-              // 通常必殺: 採掘 (ツルハシの大きな振り)。behavior "hammer" はエンジン側で
-              // 特別な分岐がなく、通常の近接ヒットになる (カービィのハンマーと同じ)。
-              neutral: { name: "採掘", desc: "ツルハシで大きく振り下ろす", behavior: "hammer", damage: 14, baseKb: 300, growthKb: 3.4, lift: 150, startup: fighterFr(14), active: fighterFr(4), recovery: fighterFr(24), reach: 52, radius: 40 },
-              // 横必殺: トロッコ (dashHit の突進。乗って走るのではなく突進攻撃に簡略化)。
-              side: { name: "トロッコ", desc: "トロッコで高速突進する", behavior: "dashHit", damage: 15.6, baseKb: 280, growthKb: 3.2, lift: 140, startup: fighterFr(18), active: fighterFr(16), recovery: fighterFr(24), reach: 40, radius: 42 },
-              // 上必殺: エリトラ (滑空。最初に跳ね上がり、落下が遅く横への操縦が強い。ブロック/素材は使わない)。
-              up: { name: "エリトラ", desc: "翼で滑空する", behavior: "elytra", damage: 5.0, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(23), active: fighterFr(24), recovery: fighterFr(26), landingLagF: 15, reach: 32, radius: 48 },
-              // 下必殺: 金床 (重い叩きつけ。hammer の近接ヒット)。
-              down: { name: "金床", desc: "重い金床で叩きつける", behavior: "hammer", damage: 18, baseKb: 360, growthKb: 4.0, lift: 180, startup: fighterFr(18), active: fighterFr(4), recovery: fighterFr(30), reach: 50, radius: 44 },
+              // 通常必殺: 採掘・クラフト・ブロック (本家 §4)。地上で掘る・作業台の近くで作る・空中で置く。
+              // 攻撃判定はない (behavior "mine" はエンジン側で近接ヒットから外す)。所要時間は
+              // 地形 × ツールで変わるため、ここの総F (8+2+4=14F) は中立地形・木ツールの代表値。
+              neutral: { name: "採掘", desc: "地形を掘って素材を集める。作業台の近くではクラフト、空中ではブロックを置く", behavior: "mine", damage: 0, baseKb: 260, growthKb: 2.5, lift: 100, startup: fighterFr(8), active: fighterFr(2), recovery: fighterFr(4), reach: 52, radius: 40 },
+              // 横必殺: トロッコ (本家 §1)。乗って走る独立エンティティ。鉄 1 で出す。
+              // damage 15.6%・発生 18F は §18 の回帰ガード用 (実際のダメージは速度依存でエンジン側で計算する)。
+              side: { name: "トロッコ", desc: "トロッコに乗って走る。レールの上を高速で進み、ぶつかった相手をふっとばす", behavior: "minecart", damage: 15.6, baseKb: 280, growthKb: 3.2, lift: 140, startup: fighterFr(18), active: fighterFr(16), recovery: fighterFr(24), reach: 40, radius: 42 },
+              // 上必殺: エリトラ (本家 §2)。ロケットで加速して滑空する。方向は始動時に固定する。
+              // 多段ヒットは空中版: 前半 5.0% (F23-32)、後半 3.0% (F33-39)。着地隙 19F (地上版)。
+              up: { name: "エリトラ", desc: "ロケットで加速してエリトラで滑空する。方向は始動時に決まる", behavior: "elytra", damage: 5.0, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(23), active: fighterFr(17), recovery: fighterFr(26), landingLagF: 19, reach: 32, radius: 48, hits: [{ damage: 5.0, startupF: 23, activeF: 10 }, { damage: 3.0, startupF: 33, activeF: 7 }] },
+              // 下必殺: TNT (本家 §3)。素材 50 ポイント分で設置する。感圧板・攻撃・時間経過で爆発する。
+              // damage 28% は感圧板での起爆の近距離ダメージ (時間経過・攻撃での起爆は 20%)。
+              down: { name: "TNT", desc: "TNT を設置する。感圧板・攻撃・時間経過で爆発し、自分にも当たる", behavior: "tnt", damage: 28, baseKb: 300, growthKb: 3.4, lift: 200, startup: fighterFr(22), active: fighterFr(1), recovery: fighterFr(1), reach: 50, radius: 44 },
           },
       },
       kazuya: {
@@ -1398,6 +1406,37 @@ app.prepare().then(() => {
               down: { name: "ウィザードフット", desc: "急降下の踏みつけと衝撃波", behavior: "stone", damage: 16, baseKb: 340, growthKb: 3.6, lift: 160, startup: fighterFr(16), active: fighterFr(24), recovery: fighterFr(20), landingLagF: 25, reach: 30, radius: 56, shockwave: 8 }, // 空中版: 総 57F / 着地隙 44F (単一値のため地上版を採用)。着地衝撃波は本家 8%。
           },
       },
+  };
+  /** スティーブの素材別ダメージ (本家 STEVE_SPEC §5。UFD/Dragdown)。
+      [木, 石, 鉄, ダイヤ, 素手, 金]。エンジン側の fighterAttackDefOf がツールの tier から切り替える。
+      ここの値は試合中の実ダメージ。CHARACTERS.steve.moves の値は §18 の回帰ガード用の代表値のまま。
+      空前・空後・ダッシュは前半|後半の 2 段があり、代表値として空前・空後・ダッシュは
+      後半 (強い方) を使う。空前は後半がメテオ 270° (既定の spike)。
+      金は「木並み」とする出典もあるが、仕様書 §5 の「金 3.4」を優先する。近似値（未確認）。 */
+  const FIGHTER_STEVE_TOOL_DAMAGE = {
+      jab: [2.7, 3.4, 3.7, 4.0, 2.72, 3.4],
+      ftilt: [2.7, 3.4, 3.7, 4.0, 2.72, 3.4],
+      nair: [2.7, 3.4, 3.7, 4.0, 2.72, 3.4],
+      utilt: [6.5, 7.15, 7.8, 8.775, 5.2, 6.5],
+      uair: [6.5, 7.15, 7.8, 8.775, 5.2, 6.5],
+      dash: [10.4, 11.44, 12.48, 14.04, 8.32, 10.4],
+      fsmash: [15.0, 16.5, 18.0, 20.25, 12.0, 15.0],
+      fair: [12.0, 13.2, 14.4, 16.2, 9.6, 12.0],
+      bair: [13.0, 14.3, 15.6, 17.55, 10.4, 13.0],
+  };
+  /** スティーブの金ツールのフレーム (本家 STEVE_SPEC §5)。金は最もフレームが速い。
+      { startupF, totalF }。エンジン側の fighterAttackDefOf が発生・総Fを上書きする
+      (recoveryF は totalF − startupF − activeF で再計算する)。 */
+  const FIGHTER_STEVE_GOLD_FRAMES = {
+      jab: { startupF: 3, totalF: 14 },
+      ftilt: { startupF: 3, totalF: 14 },
+      nair: { startupF: 3, totalF: 14 },
+      utilt: { startupF: 4, totalF: 12 },
+      uair: { startupF: 4, totalF: 11 },
+      dash: { startupF: 8, totalF: 28 },
+      fsmash: { startupF: 10, totalF: 35 },
+      fair: { startupF: 8, totalF: 28 },
+      bair: { startupF: 12, totalF: 41 },
   };
   const FIGHTER_CHARACTER_LIST = [
       FIGHTER_CHARACTERS.mario, FIGHTER_CHARACTERS.link, FIGHTER_CHARACTERS.pikachu,
@@ -1861,18 +1900,38 @@ app.prepare().then(() => {
           koCount: 0,
           dealt: 0,
           taken: 0,
+          // スティーブ (本家 STEVE_SPEC §0/§4): 開始時の素材は土 36・木 18・鉄 3・
+          // レッドストーン 2/3 (レッドストーンは 1/3 単位で数える)。ツールは木・耐久 100。
+          steveMats: { dirt: 36, wood: 18, stone: 0, iron: 3, gold: 0, diamond: 0, redstone: 2 },
+          steveTool: { tier: "wood", durability: 100 },
+          steveElytraT: 0,
+          steveElytraDir: null,
+          steveRiding: false,
+          steveFreefall: false,
+          steveMineIdx: 0,
+          cartCaptive: null,
+          steveBlockLock: 0,
       };
   }
   function fighterCreateMatchState(opts) {
       const stage = fighterGetStage(opts.stageId);
       const stocks = Math.max(1, Math.min(5, opts.stocks ?? 3));
+      const p1 = fighterCreateFighter(1, opts.p1Name ?? "プレイヤー1", stage.spawns[0], 1, stocks, opts.p1Char ?? "mario");
+      const p2 = fighterCreateFighter(2, opts.p2Name ?? "プレイヤー2", stage.spawns[1], -1, stocks, opts.p2Char ?? "link");
+      const fighters = [p1, p2];
+      // スティーブの作業台 (本家 §4): 試合開始時、スティーブの隣に出現する。
+      // 両方スティーブの場合は P1 の隣だけ (steveBench は 1 個)。主足場の上に置く。
+      const steveIdx = fighters.findIndex((f) => f.charId === "steve");
+      const mainY = stage.platforms.find((p) => !p.oneWay)?.y ?? 560;
+      const steveBench = steveIdx >= 0 ? {
+          x: fighters[steveIdx].x + fighters[steveIdx].w / 2 + fighters[steveIdx].facing * 70,
+          y: mainY - STEVE_BENCH_H / 2,
+          hp: 30, owner: steveIdx, vy: 0,
+      } : null;
       return {
           stageId: stage.id,
           platforms: stage.platforms.map((p) => ({ ...p })),
-          fighters: [
-              fighterCreateFighter(1, opts.p1Name ?? "プレイヤー1", stage.spawns[0], 1, stocks, opts.p1Char ?? "mario"),
-              fighterCreateFighter(2, opts.p2Name ?? "プレイヤー2", stage.spawns[1], -1, stocks, opts.p2Char ?? "link"),
-          ],
+          fighters,
           time: 0,
           frame: 0,
           over: false,
@@ -1883,6 +1942,13 @@ app.prepare().then(() => {
           techEvents: [],
           projectiles: [],
           crownItems: [],
+          steveBlocks: [],
+          steveTnts: [],
+          steveCarts: [],
+          steveBench,
+          steveBenchRespawn: null,
+          steveCartId: 0,
+          steveBlockSeq: 0,
           shake: 0,
           countdown: 3.2,
           goTimer: 0,
@@ -1898,6 +1964,840 @@ app.prepare().then(() => {
           finishing: 0,
           projId: 1,
       };
+  }
+  // ================================================================
+  // スティーブ (本家 STEVE_SPEC §0-§8。出典: UFD / Dragdown / SmashWiki)
+  // 設置物は MatchState.steveBlocks / steveTnts / steveCarts / steveBench。
+  // 「未確認」とある項目は近似値（未確認）と明記して合理的な値を選ぶ。
+  // ================================================================
+  /** スティーブの設置物のサイズ (px)。ブロック 54x54、トロッコ 64x40、TNT 40x40、作業台 54x40。
+      ブロックの大きさ・トロッコの大きさは仕様書に数値がないため、スティーブの体幅 (54px) に合わせた。近似値（未確認）。 */
+  const STEVE_BLOCK_W = 54;
+  const STEVE_BLOCK_H = 54;
+  const STEVE_CART_W = 64;
+  const STEVE_CART_H = 40;
+  const STEVE_TNT_SIZE = 40;
+  const STEVE_BENCH_W = 54;
+  const STEVE_BENCH_H = 40;
+  /** ブロックの耐久 (本家 §4: 土 8・木 12・石 16・鉄 20)。 */
+  const STEVE_BLOCK_HP = { dirt: 8, wood: 12, stone: 16, iron: 20 };
+  /** TNT の素材ポイント (本家 §3: 土 2・木 5・石 5・鉄 10。50 ポイント分で 1 個)。 */
+  const STEVE_TNT_POINTS = { dirt: 2, wood: 5, stone: 5, iron: 10 };
+  /** ステージごとの地形 (本家 §4: 採掘で出る素材列が変わる)。
+      仕様書にステージ対応表がないため、ステージの見た目から推測した。近似値（未確認）。 */
+  const STEVE_TERRAIN = {
+      harbor: "stone", skyline: "stone", forge: "iron",
+      battlefield: "neutral", final: "neutral", smallbattle: "neutral",
+      village: "wood", stadium: "stone", steps: "stone",
+  };
+  /** 地形ごとの採掘の出現率 (本家 §4、出現率 %)。 */
+  const STEVE_MINE_RATES = {
+      dirt: [["dirt", 61], ["iron", 22], ["gold", 6], ["diamond", 3], ["redstone", 8]],
+      wood: [["wood", 56], ["iron", 24], ["gold", 7], ["diamond", 3], ["redstone", 10]],
+      stone: [["stone", 50], ["iron", 28], ["gold", 8], ["diamond", 4], ["redstone", 10]],
+      iron: [["iron", 66], ["gold", 12], ["diamond", 6], ["redstone", 16]],
+      neutral: [["dirt", 21], ["wood", 17], ["stone", 17], ["iron", 26], ["gold", 7], ["diamond", 3], ["redstone", 9]],
+  };
+  /** 地形ごとの採掘の所要時間 (本家 §4、フレーム。木ツール基準)。
+      UFD の総 45F と Dragdown の 29/15/15/14/12/13F は食い違っており未解決のため、
+      こちらは地形別の所要時間 (土 12F・木 14F・石 18F・鉄 24F・中立 14F) を使う。 */
+  const STEVE_MINE_TIME = { dirt: 12, wood: 14, stone: 18, iron: 24, neutral: 14 };
+  /** ツール tier ごとの採掘速度倍率 (本家 §4: 木 1.0・石 0.95・鉄 0.9・金 0.75・ダイヤ 0.85。素手 2.0)。 */
+  const STEVE_TOOL_MINE_MULT = [1.0, 0.95, 0.9, 0.75, 0.85];
+  /** ツール tier の列番号 (STEVE_TOOL_DAMAGE の [木, 石, 鉄, ダイヤ, 素手, 金] に対応)。 */
+  function fighterSteveTierIdx(tier) {
+      return tier === "wood" ? 0 : tier === "stone" ? 1 : tier === "iron" ? 2 : tier === "diamond" ? 3 : tier === "fist" ? 4 : 5;
+  }
+  /** ツール tier の耐久コスト列 ([木, 石, 鉄, ダイヤ, 金]。素手はコストなし)。 */
+  function fighterSteveCostIdx(tier) {
+      return tier === "wood" ? 0 : tier === "stone" ? 1 : tier === "iron" ? 2 : tier === "diamond" ? 3 : 4;
+  }
+  /** ワザごとのツール耐久コスト (本家 §4、耐久バー 0-100 に対する %)。
+      [木, 石, 鉄, ダイヤ, 金]。鉄・ダイヤは同じ列。下強・上スマ・下スマは耐久を使わない。 */
+  const STEVE_TOOL_COST_PCT = {
+      jab: [8, 5, 2.5, 2.5, 8],
+      ftilt: [8, 5, 2.5, 2.5, 8],
+      nair: [8, 5, 2.5, 2.5, 8],
+      utilt: [7.88, 6.47, 5.79, 5.79, 7.88],
+      uair: [7.88, 6.47, 5.79, 5.79, 7.88],
+      dash: [6.43, 5.29, 4.74, 4.74, 6.43],
+      fair: [9.29, 7.65, 6.84, 6.84, 9.29],
+      bair: [9.29, 7.65, 6.84, 6.84, 9.29],
+      fsmash: [36, 35, 28, 28, 72],
+  };
+  /** 採掘 1 回あたりのツール耐久コスト (本家 §4: 木 3.57%・石 2.94%・鉄/ダイヤ 2.63%・金 3.57%)。 */
+  const STEVE_MINE_COST_PCT = [3.57, 2.94, 2.63, 2.63, 3.57];
+  /** レール 1 本 (60px) あたりの素材の持ち (本家 §1: 良い素材ほど 1 単位あたりの本数が多い。
+      具体数は未確認。土 1 本・木 2 本・石 3 本・鉄 4 本とする。近似値（未確認）)。 */
+  const STEVE_RAIL_DENSITY = { dirt: 1, wood: 2, stone: 3, iron: 4 };
+  /** トロッコの最大速度 (px/s)。ファン計測で約 12 ブロック/秒 (本家 §1)。
+      1 ブロック ≒ 54px とすると約 650px/s。700px/s とする。近似値（未確認）。 */
+  const STEVE_CART_MAX_SPEED = 700;
+  /** 動力レールの最大速度 (px/s)。具体数は未確認。近似値（未確認）。 */
+  const STEVE_CART_POWERED_SPEED = 950;
+  /** エリトラ滑空の持続時間 (秒)。本家 §2 は「数秒」とのみあり、正確な秒数は未確認。3.0 秒とする。近似値（未確認）。 */
+  const STEVE_ELYTRA_DURATION = 3.0;
+  /** エリトラのロケット加速の時間 (秒)。本家 §2 は「ロケットの残り F35-36」とのみあり、
+      ロケットの総時間は未確認。21F (0.35 秒) とする。近似値（未確認）。 */
+  const STEVE_ELYTRA_ROCKET_T = 21 / 60;
+  /** TNT の信管の自然爆発までの時間 (秒)。本家 §8 の未確認事項。10 秒とする。近似値（未確認）。 */
+  const STEVE_TNT_FUSE = 10;
+  /** TNT の爆発範囲 (px)。本家 §8 の未確認事項。ボブ-omb 並みの 110px とする。近似値（未確認）。 */
+  const STEVE_TNT_RADIUS = 110;
+  /** ブロックの上限 (スティーブあたり)。本家 §4 は「上限があり、ステージ依存」とのみあり、
+      具体数は未確認。8 個とする。近似値（未確認）。 */
+  const STEVE_BLOCK_CAP = 8;
+  function fighterSteveCartRect(c) {
+      return { x: c.x - STEVE_CART_W / 2, y: c.y - STEVE_CART_H / 2, w: STEVE_CART_W, h: STEVE_CART_H };
+  }
+  function fighterSteveTntRect(t) {
+      return { x: t.x - STEVE_TNT_SIZE / 2, y: t.y - STEVE_TNT_SIZE / 2, w: STEVE_TNT_SIZE, h: STEVE_TNT_SIZE };
+  }
+  function fighterSteveBenchRect(b) {
+      return { x: b.x - STEVE_BENCH_W / 2, y: b.y - STEVE_BENCH_H / 2, w: STEVE_BENCH_W, h: STEVE_BENCH_H };
+  }
+  function fighterSteveMineTerrain(stageId) {
+      return STEVE_TERRAIN[stageId] ?? "neutral";
+  }
+  /** 採掘で次に得る素材 (本家 §4: 素材列の進行位置は steveMineIdx で保持する。
+      決定的な疑似乱数 (ステージ + ファイター + 進行位置) で出現率通りに選ぶ。 */
+  function fighterSteveMineNext(f, stageId) {
+      const rates = STEVE_MINE_RATES[fighterSteveMineTerrain(stageId)];
+      const total = rates.reduce((a, [, w]) => a + w, 0);
+      let seed = (f.id * 2654435761 + f.steveMineIdx * 40503 + stageId.length * 97) >>> 0;
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const roll = seed % total;
+      let acc = 0;
+      for (const [mat, w] of rates) {
+          acc += w;
+          if (roll < acc)
+              return mat;
+      }
+      return rates[0][0];
+  }
+  /** ツールの耐久を減らす。0 になったら素手になる (本家 §4)。 */
+  function fighterSteveSpendToolDurability(f, pct) {
+      if (!f.steveTool || f.steveTool.tier === "fist")
+          return;
+      f.steveTool.durability = Math.max(0, f.steveTool.durability - pct);
+      if (f.steveTool.durability <= 0) {
+          f.steveTool.tier = "fist";
+          f.steveTool.durability = 0;
+      }
+  }
+  /** 通常攻撃の開始時のツール耐久消費 (本家 §4)。金床 (空下) は鉄 1 を消費する。 */
+  function fighterSteveSpendToolOnAttack(f, kind) {
+      if (f.charId !== "steve" || !f.steveTool)
+          return;
+      if (kind === "dair") {
+          // 金床: 鉄 1 を消費する (本家 §5)。鉄がない場合は失敗モーション (attack.fail)。
+          if (f.steveMats.iron >= 1) {
+              f.steveMats.iron -= 1;
+          }
+          else if (f.attack) {
+              f.attack.fail = true;
+          }
+          return;
+      }
+      const cost = STEVE_TOOL_COST_PCT[kind];
+      if (!cost || f.steveTool.tier === "fist")
+          return;
+      fighterSteveSpendToolDurability(f, cost[fighterSteveCostIdx(f.steveTool.tier)]);
+  }
+  /** 採掘の完了: 素材を得て、ツールの耐久を消費する (本家 §4)。
+      金は 4 個、レッドストーンは 3 個 (1/3 単位)、他は 1 個。 */
+  function fighterSteveGrantMine(state, f, mat) {
+      const m = (mat ?? fighterSteveMineNext(f, state.stageId));
+      const qty = m === "gold" ? 4 : m === "redstone" ? 3 : 1;
+      const cap = m === "gold" ? 12 : m === "diamond" ? 5 : m === "redstone" ? 15 : 100;
+      f.steveMats[m] = Math.min(cap, f.steveMats[m] + qty);
+      f.steveMineIdx += 1;
+      if (f.steveTool && f.steveTool.tier !== "fist") {
+          fighterSteveSpendToolDurability(f, STEVE_MINE_COST_PCT[fighterSteveCostIdx(f.steveTool.tier)]);
+      }
+  }
+  /** クラフトの素材コスト (本家 §4): 新規作成は木 2・石 1・鉄 4・金 4・ダイヤ 1、
+      修理は木 1・石 1・鉄 2・金 4・ダイヤ 1。 */
+  const STEVE_TIERS = ["wood", "stone", "iron", "gold", "diamond"];
+  const STEVE_CRAFT_CREATE = { wood: 2, stone: 1, iron: 4, gold: 4, diamond: 1 };
+  const STEVE_CRAFT_REPAIR = { wood: 1, stone: 1, iron: 2, gold: 4, diamond: 1 };
+  /** クラフト (本家 §4): 最上位の素材から試し、作れる最高 tier を作る。同じ tier なら修理する。 */
+  function fighterSteveCraft(state, f) {
+      const mats = f.steveMats;
+      const cur = f.steveTool.tier === "fist" ? -1 : STEVE_TIERS.indexOf(f.steveTool.tier);
+      for (let t = 4; t >= 0; t--) {
+          const tier = STEVE_TIERS[t];
+          if (t > cur) {
+              const cost = STEVE_CRAFT_CREATE[tier];
+              if (mats[tier] >= cost) {
+                  mats[tier] -= cost;
+                  f.steveTool.tier = tier;
+                  f.steveTool.durability = 100;
+                  return;
+              }
+          }
+          else if (t === cur && f.steveTool.durability < 100) {
+              const cost = STEVE_CRAFT_REPAIR[tier];
+              if (mats[tier] >= cost) {
+                  mats[tier] -= cost;
+                  f.steveTool.durability = 100;
+                  return;
+              }
+          }
+      }
+  }
+  /** 作業台の召喚・再出現のコスト (本家 §4: 木 2・石 4・鉄 1 のいずれか、優先度順)。
+      戻り値がなければ素材不足で召喚できない。 */
+  function fighterSteveBenchCost(f) {
+      const m = f.steveMats;
+      if (m.wood >= 2)
+          return "wood";
+      if (m.stone >= 4)
+          return "stone";
+      if (m.iron >= 1)
+          return "iron";
+      return null;
+  }
+  /** 作業台の近くにいるか (本家 §4: 作業台の近くで通常必殺を押すとクラフトになる)。
+      作業台の矩形から 40px 以内。 */
+  function fighterSteveNearBench(state, f) {
+      const b = state.steveBench;
+      if (!b)
+          return false;
+      const r = fighterSteveBenchRect(b);
+      const gapX = Math.max(r.x - (f.x + f.w), f.x - (r.x + r.w), 0);
+      const gapY = Math.max(r.y - (f.y + f.h), f.y - (r.y + r.h), 0);
+      return gapX <= 40 && gapY <= 40;
+  }
+  /** TNT の素材ポイント合計 (本家 §3: 土 2・木 5・石 5・鉄 10)。 */
+  function fighterSteveTntPoints(f) {
+      const m = f.steveMats;
+      return m.dirt * 2 + m.wood * 5 + m.stone * 5 + m.iron * 10;
+  }
+  /** TNT の素材 50 ポイント分を安い素材から消費する (本家 §3)。足りなければ false。 */
+  function fighterSteveSpendTnt(f) {
+      if (fighterSteveTntPoints(f) < 50)
+          return false;
+      let need = 50;
+      const m = f.steveMats;
+      for (const k of ["dirt", "wood", "stone", "iron"]) {
+          const pts = STEVE_TNT_POINTS[k];
+          while (need > 0 && m[k] > 0) {
+              m[k] -= 1;
+              need -= pts;
+          }
+          if (need <= 0)
+              break;
+      }
+      return true;
+  }
+  /** TNT を設置する (本家 §3)。地上は前方に感圧板付き、空中は真下に落下させる。 */
+  function fighterPlaceSteveTnt(state, f) {
+      if (!fighterSteveSpendTnt(f))
+          return;
+      const cx = f.x + f.w / 2;
+      if (f.grounded) {
+          state.steveTnts.push({
+              x: cx + f.facing * 55, y: f.y + f.h - STEVE_TNT_SIZE / 2,
+              fuseT: STEVE_TNT_FUSE, owner: state.fighters.indexOf(f),
+              vy: 0, grounded: true, plate: true, armed: false, dmgTaken: 0, byPlate: false, stepper: null,
+          });
+      }
+      else {
+          state.steveTnts.push({
+              x: cx, y: f.y + f.h + STEVE_TNT_SIZE / 2,
+              fuseT: STEVE_TNT_FUSE, owner: state.fighters.indexOf(f),
+              vy: 0, grounded: false, plate: false, armed: false, dmgTaken: 0, byPlate: false, stepper: null,
+          });
+      }
+  }
+  /** TNT の爆発 (本家 §3)。感圧板での起爆は近距離 28%・遠距離 14%、
+      時間経過・攻撃での起爆は近距離 20%・遠距離 10% (後者は出典がファンWikiのみのため未確認)。
+      自分にもダメージが入る (本家では TNT は自分にも当たる)。
+      感圧板を踏んだ相手はふっとびが軽減される (軽減率は未確認。×0.5 とする。近似値（未確認）)。 */
+  function fighterExplodeSteveTnt(state, tnt) {
+      state.steveTnts = state.steveTnts.filter((t) => t !== tnt);
+      const byPlate = !!tnt.byPlate;
+      const nearDmg = byPlate ? 28 : 20;
+      const farDmg = byPlate ? 14 : 10;
+      const attacker = state.fighters[tnt.owner] ?? state.fighters[0];
+      for (const f of state.fighters) {
+          if (f.stocks <= 0 || f.respawn > 0 || f.invuln > 0)
+              continue;
+          const dx = f.x + f.w / 2 - tnt.x;
+          const dy = f.y + f.h / 2 - tnt.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > STEVE_TNT_RADIUS + 40)
+              continue;
+          const dmg = dist < STEVE_TNT_RADIUS / 2 ? nearDmg : farDmg;
+          const kbScale = tnt.stepper === state.fighters.indexOf(f) ? 0.5 : 1;
+          fighterApplyHit(state, attacker, f, {
+              damage: dmg, baseKb: 300 * kbScale, growthKb: 3.4 * kbScale, lift: 200,
+              dir: dx >= 0 ? 1 : -1, x: tnt.x, y: tnt.y, heavy: true,
+          });
+      }
+      // 設置物も爆発で壊れる (ブロック・トロッコ・作業台)。
+      fighterDamageSteveEntity(state, attacker, tnt.x, tnt.y, STEVE_TNT_RADIUS, 30);
+      // 連鎖: 近くの TNT も誘爆する (本家 §3)。
+      for (const other of [...state.steveTnts]) {
+          if (Math.abs(other.x - tnt.x) < STEVE_TNT_RADIUS && Math.abs(other.y - tnt.y) < STEVE_TNT_RADIUS) {
+              other.fuseT = Math.min(other.fuseT, 0.25);
+          }
+      }
+      state.shake = 1;
+  }
+  /** ブロックを置く (本家 §4)。空中で通常必殺を押すと真下に置く。
+      素材は最も弱いものから消費する (土 2・木 2・石 1・鉄 1)。
+      画面端の近く・崖から手を離した直後は置けない。既存のブロックは置き換える。 */
+  function fighterPlaceSteveBlock(state, f) {
+      const mats = f.steveMats;
+      const order = [["dirt", 2], ["wood", 2], ["stone", 1], ["iron", 1]];
+      let mat = null;
+      let cost = 0;
+      for (const [k, c] of order) {
+          if (mats[k] >= c) {
+              mat = k;
+              cost = c;
+              break;
+          }
+      }
+      if (!mat)
+          return;
+      // 画面端の近くには置けない (本家 §4。端から 80px とする。近似値（未確認）)。
+      const stage = fighterGetStage(state.stageId);
+      const cx = f.x + f.w / 2;
+      if (cx < 80 || cx > stage.width - 80)
+          return;
+      // 崖から手を離した後、着地するまでは置けない (本家 §4)。
+      if (f.steveBlockLock > 0 && !f.grounded)
+          return;
+      mats[mat] -= cost;
+      const bx = cx - STEVE_BLOCK_W / 2;
+      const by = f.y + f.h;
+      const existing = state.steveBlocks.find((b) => Math.abs(b.x - bx) < STEVE_BLOCK_W / 2 && Math.abs(b.y - by) < STEVE_BLOCK_H / 2);
+      if (existing) {
+          existing.hp = STEVE_BLOCK_HP[mat];
+          existing.material = mat;
+          return;
+      }
+      const mine = state.steveBlocks.filter((b) => b.owner === state.fighters.indexOf(f));
+      if (mine.length >= STEVE_BLOCK_CAP) {
+          const oldest = mine.reduce((a, b) => (a.seq ?? 0) < (b.seq ?? 0) ? a : b);
+          state.steveBlocks = state.steveBlocks.filter((b) => b !== oldest);
+      }
+      state.steveBlockSeq += 1;
+      state.steveBlocks.push({ x: bx, y: by, w: STEVE_BLOCK_W, h: STEVE_BLOCK_H, hp: STEVE_BLOCK_HP[mat], material: mat, owner: state.fighters.indexOf(f), seq: state.steveBlockSeq });
+  }
+  /** 作業台を召喚する (本家 §4: シールド＋必殺。古い作業台は消え、新しいものが出る)。 */
+  function fighterSummonSteveBench(state, f) {
+      const cost = fighterSteveBenchCost(f);
+      if (!cost)
+          return;
+      f.steveMats[cost] -= cost === "wood" ? 2 : cost === "stone" ? 4 : 1;
+      state.steveBench = {
+          x: f.x + f.w / 2 + f.facing * 70,
+          y: f.y + f.h - STEVE_BENCH_H / 2,
+          hp: 30, owner: state.fighters.indexOf(f), vy: 0,
+      };
+  }
+  /** 固体 (足場・ブロック・作業台) の上面を探す。x..x+w の下にある最も高い上面を返す。
+      bottom (対象の下端) から 12px 以内にある上面だけを拾う。 */
+  function fighterSteveSurfaceBelow(state, x, w, bottom) {
+      let best = null;
+      const consider = (top, px, pw) => {
+          if (x + w > px && x < px + pw && bottom >= top && bottom <= top + 12) {
+              if (best == null || top < best)
+                  best = top;
+          }
+      };
+      for (const p of state.platforms)
+          consider(p.y, p.x, p.w);
+      for (const b of state.steveBlocks)
+          consider(b.y, b.x, b.w);
+      if (state.steveBench) {
+          const r = fighterSteveBenchRect(state.steveBench);
+          consider(r.y, r.x, r.w);
+      }
+      return best;
+  }
+  /** 天井に当たったか (エリトラの自由落下用。本家 §2)。頭が固体の内側に入ったら当たったとみなす。 */
+  function fighterSteveHitsCeiling(f, state) {
+      if (f.vy >= 0)
+          return false;
+      for (const p of state.platforms) {
+          if (p.oneWay)
+              continue;
+          if (f.x + f.w > p.x && f.x < p.x + p.w && f.y >= p.y && f.y <= p.y + p.h)
+              return true;
+      }
+      for (const b of state.steveBlocks) {
+          if (f.x + f.w > b.x && f.x < b.x + b.w && f.y >= b.y && f.y <= b.y + b.h)
+              return true;
+      }
+      if (state.steveBench) {
+          const r = fighterSteveBenchRect(state.steveBench);
+          if (f.x + f.w > r.x && f.x < r.x + r.w && f.y >= r.y && f.y <= r.y + r.h)
+              return true;
+      }
+      return false;
+  }
+  /** トロッコを出す (本家 §1)。鉄 1 を消費する。金＋レッドストーンがあれば動力レールで出す。 */
+  function fighterSpawnSteveCart(state, f) {
+      f.steveMats.iron = Math.max(0, f.steveMats.iron - 1);
+      const powered = f.steveMats.gold >= 1 && f.steveMats.redstone >= 1;
+      if (powered) {
+          f.steveMats.gold -= 1;
+          f.steveMats.redstone -= 1;
+      }
+      state.steveCartId += 1;
+      const idx = state.fighters.indexOf(f);
+      state.steveCarts.push({
+          x: f.x + f.w / 2, y: f.y + f.h - STEVE_CART_H / 2,
+          vx: f.facing * 560, hp: 8.4, rider: idx,
+          owner: idx, id: state.steveCartId, mounts: 0, hitCd: 0, captive: null, captiveT: 0,
+          poweredT: powered ? 2 : 0, railAcc: 0, railLeft: 0, grounded: true, dir: f.facing, capCount: 0, vy: 0,
+      });
+      f.steveRiding = true;
+      f.cartCaptive = null;
+  }
+  /** トロッコから降りる (本家 §1)。jumpOff = ジャンプで降りる (5F の降車モーション)。 */
+  function fighterSteveDismount(state, f, jumpOff) {
+      const idx = state.fighters.indexOf(f);
+      const cart = state.steveCarts.find((c) => c.rider === idx);
+      if (cart)
+          cart.rider = null;
+      f.steveRiding = false;
+      if (jumpOff) {
+          const char = (0, fighterGetCharacter)(f.charId);
+          f.vy = char.jumpVel * 0.9;
+          f.grounded = false;
+          f.groundPlatform = -1;
+          f.landingLag = Math.max(f.landingLag, 5 / 60);
+      }
+  }
+  /** トロッコを壊す (本家 §1)。乗っているスティーブ・捕まっている相手を解放する。
+      スティーブ自身が壊した場合は鉄を回収できる。 */
+  function fighterDestroySteveCart(state, cart, bySteve) {
+      state.steveCarts = state.steveCarts.filter((c) => c !== cart);
+      if (cart.rider != null) {
+          const r = state.fighters[cart.rider];
+          if (r) {
+              r.steveRiding = false;
+              r.vx = (cart.dir ?? 1) * 200;
+              r.vy = -200;
+          }
+      }
+      if (cart.captive != null) {
+          const v = state.fighters[cart.captive];
+          if (v) {
+              v.cartCaptive = null;
+              v.vx = (cart.dir ?? 1) * 400;
+              v.vy = -300;
+              v.hitstun = 0.3;
+          }
+      }
+      if (bySteve && bySteve.charId === "steve" && cart.owner === state.fighters.indexOf(bySteve)) {
+          bySteve.steveMats.iron = Math.min(100, bySteve.steveMats.iron + 1);
+      }
+  }
+  /** レール 1 本 (60px) の素材を消費する (本家 §1)。良い素材ほど長持ちする。素材がなければ false。 */
+  function fighterSteveSpendRail(f) {
+      const m = f.steveMats;
+      for (const k of ["dirt", "wood", "stone", "iron"]) {
+          if (m[k] > 0) {
+              m[k] = Math.max(0, m[k] - 1 / STEVE_RAIL_DENSITY[k]);
+              return true;
+          }
+      }
+      return false;
+  }
+  /** 攻撃がスティーブの設置物 (ブロック・TNT・トロッコ・作業台) に当たったときの処理。
+      設置物には 0.3 秒のヒット間隔を設ける (1 振りで 1 回だけ当たる)。
+      戻り値: 何かに当たったか。 */
+  function fighterDamageSteveEntity(state, attacker, cx, cy, radius, dmg) {
+      let hit = false;
+      const circleRect = (r) => {
+          const nx = Math.max(r.x, Math.min(cx, r.x + r.w));
+          const ny = Math.max(r.y, Math.min(cy, r.y + r.h));
+          const dx = cx - nx;
+          const dy = cy - ny;
+          return dx * dx + dy * dy <= radius * radius;
+      };
+      for (const b of [...state.steveBlocks]) {
+          if ((b.hitCd ?? 0) > 0)
+              continue;
+          if (circleRect(b)) {
+              b.hp -= dmg;
+              b.hitCd = 0.3;
+              if (b.hp <= 0)
+                  state.steveBlocks = state.steveBlocks.filter((x) => x !== b);
+              hit = true;
+          }
+      }
+      for (const t of [...state.steveTnts]) {
+          if ((t.hitCd ?? 0) > 0)
+              continue;
+          if (circleRect(fighterSteveTntRect(t))) {
+              // 攻撃すると少し弾き飛ばされ、起爆タイマーが短くなる。20% を超えると爆発する (本家 §3)。
+              t.dmgTaken = (t.dmgTaken ?? 0) + dmg;
+              t.fuseT = Math.min(t.fuseT, 0.5);
+              t.hitCd = 0.3;
+              t.x += cx >= t.x ? 12 : -12;
+              if ((t.dmgTaken ?? 0) >= 20)
+                  fighterExplodeSteveTnt(state, t);
+              hit = true;
+          }
+      }
+      for (const c of [...state.steveCarts]) {
+          if ((c.hitCd ?? 0) > 0)
+              continue;
+          if (circleRect(fighterSteveCartRect(c))) {
+              c.hp -= dmg;
+              c.hitCd = 0.3;
+              if (c.hp <= 0)
+                  fighterDestroySteveCart(state, c, attacker);
+              hit = true;
+          }
+      }
+      const bench = state.steveBench;
+      if (bench && (bench.hitCd ?? 0) <= 0 && circleRect(fighterSteveBenchRect(bench))) {
+          bench.hp -= dmg;
+          bench.hitCd = 0.3;
+          // 作業台への攻撃はヒットストップが半分になる (本家 §4)。
+          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(dmg, false, false, false, 1) * 0.5);
+          if (bench.hp <= 0) {
+              state.steveBench = null;
+              state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
+          }
+          hit = true;
+      }
+      return hit;
+  }
+  /** スティーブの設置物の毎ティック更新 (本家 §1-§4)。fighterTickOnce の末尾から呼ぶ。 */
+  function fighterUpdateSteveEntities(state, inputs) {
+      const stage = fighterGetStage(state.stageId);
+      const b = stage.blast;
+      // ---- トロッコ ----
+      for (const cart of [...state.steveCarts]) {
+          const rider = cart.rider != null ? state.fighters[cart.rider] : null;
+          // 乗っているスティーブがふっとばされた・復活した・つかまれたら降ろす (本家 §1)。
+          if (rider && (rider.hitstun > 0 || rider.stocks <= 0 || rider.respawn > 0 || rider.ledge || rider.grabbedBy != null)) {
+              cart.rider = null;
+              rider.steveRiding = false;
+          }
+          cart.hitCd = Math.max(0, (cart.hitCd ?? 0) - FIGHTER_STEP);
+          cart.poweredT = Math.max(0, (cart.poweredT ?? 0) - FIGHTER_STEP);
+          // 縦: 足場・ブロック・作業台の上に乗る。乗れなければ落下する (本家 §1: 崖から落ちる)。
+          const surf = fighterSteveSurfaceBelow(state, cart.x - STEVE_CART_W / 2, STEVE_CART_W, cart.y + STEVE_CART_H / 2 + 6);
+          if (surf != null && cart.y + STEVE_CART_H / 2 >= surf - 2) {
+              cart.y = surf - STEVE_CART_H / 2;
+              cart.vy = 0;
+              cart.grounded = true;
+          }
+          else {
+              cart.grounded = false;
+              cart.vy = (cart.vy ?? 0) + FIGHTER_GRAVITY * FIGHTER_STEP;
+              cart.y += (cart.vy ?? 0) * FIGHTER_STEP;
+          }
+          // 横: 操縦 (乗車中)・惰性 (空のトロッコ)。
+          if (rider && cart.rider != null) {
+              const inp = inputs[cart.rider] ?? FIGHTER_EMPTY_INPUT;
+              const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+              const maxSpd = (cart.poweredT ?? 0) > 0 ? STEVE_CART_POWERED_SPEED : STEVE_CART_MAX_SPEED;
+              if (cart.grounded) {
+                  if (dir !== 0) {
+                      if (Math.sign(cart.vx) === dir || Math.abs(cart.vx) < 5) {
+                          cart.dir = dir;
+                          cart.vx = fighterApproach(cart.vx, dir * maxSpd, 1200 * FIGHTER_STEP);
+                      }
+                      else {
+                          // 反対方向へ行くにはまず完全停止する必要がある (本家 §1)。
+                          cart.vx = fighterApproach(cart.vx, 0, 600 * FIGHTER_STEP);
+                      }
+                  }
+                  else {
+                      // 操作しなくてもトロッコは転がり続ける (本家 §1)。方向を押したときだけ
+                      // 加速・減速する (反対方向へは一度止まる必要がある)。摩擦はほぼなし。
+                      cart.vx = fighterApproach(cart.vx, 0, 30 * FIGHTER_STEP);
+                  }
+                  // レール: 60px ごとに素材を消費する。素材が尽きるとレールが敷けず、止まる (本家 §1)。
+                  const spd = Math.abs(cart.vx);
+                  if (spd > 10 && (cart.poweredT ?? 0) <= 0) {
+                      cart.railAcc = (cart.railAcc ?? 0) + spd * FIGHTER_STEP;
+                      if ((cart.railAcc ?? 0) >= 60) {
+                          cart.railAcc = 0;
+                          if (!fighterSteveSpendRail(rider))
+                              cart.vx = fighterApproach(cart.vx, 0, 600 * FIGHTER_STEP);
+                      }
+                  }
+              }
+              else {
+                  cart.vx = fighterApproach(cart.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
+              }
+          }
+          else if (cart.grounded) {
+              cart.vx = fighterApproach(cart.vx, 0, 400 * FIGHTER_STEP);
+          }
+          else {
+              cart.vx = fighterApproach(cart.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
+          }
+          cart.x += cart.vx * FIGHTER_STEP;
+          // 壁に当たると反対方向へ跳ね返る (本家 §1)。
+          // 作業台は壁にならない (低い机のためトロッコは通り抜ける。近似)。
+          {
+              const rect = fighterSteveCartRect(cart);
+              const solids = [];
+              for (const p of state.platforms)
+                  if (!p.oneWay)
+                      solids.push(p);
+              for (const bl of state.steveBlocks)
+                  solids.push(bl);
+              for (const s of solids) {
+                  if (rect.x + rect.w > s.x && rect.x < s.x + s.w && rect.y + rect.h > s.y + 8 && rect.y < s.y + s.h) {
+                      if (rect.x + rect.w / 2 < s.x + s.w / 2)
+                          cart.x = s.x - STEVE_CART_W / 2;
+                      else
+                          cart.x = s.x + s.w + STEVE_CART_W / 2;
+                      cart.vx = -cart.vx;
+                      cart.dir = cart.vx >= 0 ? 1 : -1;
+                      break;
+                  }
+              }
+          }
+          // 崖外で消える。
+          if (cart.x < b.left - 100 || cart.x > b.right + 100 || cart.y > b.bottom + 100 || cart.y < b.top - 100) {
+              if (cart.rider != null) {
+                  const r = state.fighters[cart.rider];
+                  if (r)
+                      r.steveRiding = false;
+              }
+              if (cart.captive != null) {
+                  const v = state.fighters[cart.captive];
+                  if (v)
+                      v.cartCaptive = null;
+              }
+              state.steveCarts = state.steveCarts.filter((c) => c !== cart);
+              continue;
+          }
+          // 捕まっている相手のタイマー (本家 §1: 60F + 蓄積% × 0.7F − 2F/回。最短 50F)。
+          if (cart.captive != null) {
+              cart.captiveT = (cart.captiveT ?? 0) - FIGHTER_STEP;
+              if ((cart.captiveT ?? 0) <= 0) {
+                  const v = state.fighters[cart.captive];
+                  cart.captive = null;
+                  if (v) {
+                      v.cartCaptive = null;
+                      v.vx = (cart.dir ?? 1) * 400;
+                      v.vy = -300;
+                      v.hitstun = 0.3;
+                      v.grounded = false;
+                  }
+              }
+          }
+          // 再搭乗 (本家 §1): 降りた後、同じトロッコに最大 2 回まで再搭乗できる。
+          if (cart.rider == null && cart.captive == null) {
+              const owner = state.fighters[cart.owner ?? 0];
+              if (owner && owner.charId === "steve" && owner.stocks > 0 && owner.respawn <= 0 && owner.hitstun <= 0 && !owner.ledge && (cart.mounts ?? 0) < 2
+                  && owner.x + owner.w > cart.x - STEVE_CART_W / 2 && owner.x < cart.x + STEVE_CART_W / 2
+                  && owner.y + owner.h > cart.y - STEVE_CART_H / 2 && owner.y < cart.y + STEVE_CART_H / 2) {
+                  cart.rider = cart.owner ?? 0;
+                  cart.mounts = (cart.mounts ?? 0) + 1;
+                  owner.steveRiding = true;
+              }
+          }
+          // 空のトロッコ: 地上の相手を捕まえ、空中の相手をふっとばす (本家 §1)。
+          if (cart.rider == null && cart.captive == null && (cart.hitCd ?? 0) <= 0) {
+              for (let i = 0; i < state.fighters.length; i++) {
+                  const f = state.fighters[i];
+                  if (f.stocks <= 0 || f.respawn > 0 || f.invuln > 0 || f.ledge)
+                      continue;
+                  const overlap = f.x + f.w > cart.x - STEVE_CART_W / 2 && f.x < cart.x + STEVE_CART_W / 2
+                      && f.y + f.h > cart.y - STEVE_CART_H / 2 && f.y < cart.y + STEVE_CART_H / 2;
+                  if (!overlap)
+                      continue;
+                  if (f.grounded) {
+                      const frames = Math.max(50, 60 + f.damage * 0.7 - 2 * (cart.capCount ?? 0));
+                      cart.captive = i;
+                      cart.captiveT = frames / 60;
+                      cart.capCount = (cart.capCount ?? 0) + 1;
+                      f.cartCaptive = cart.id ?? 0;
+                      break;
+                  }
+                  else {
+                      const owner = state.fighters[cart.owner ?? 0] ?? f;
+                      fighterApplyHit(state, owner, f, {
+                          damage: 7, baseKb: 260, growthKb: 3.0, lift: 120,
+                          dir: cart.dir ?? 1, x: cart.x, y: cart.y, heavy: false,
+                      });
+                      cart.hitCd = 0.4;
+                      break;
+                  }
+              }
+          }
+          // 乗車中のトロッコのヒット (本家 §1: 速度依存ダメージ。遅いほど 7.5%、速いほど 15.6%、動力レールは 19%)。
+          if (cart.rider != null && rider && (cart.hitCd ?? 0) <= 0) {
+              for (let i = 0; i < state.fighters.length; i++) {
+                  if (i === cart.rider)
+                      continue;
+                  const f = state.fighters[i];
+                  if (f.stocks <= 0 || f.respawn > 0 || f.invuln > 0 || f.ledge)
+                      continue;
+                  if (f.x + f.w > cart.x - STEVE_CART_W / 2 && f.x < cart.x + STEVE_CART_W / 2
+                      && f.y + f.h > cart.y - STEVE_CART_H / 2 && f.y < cart.y + STEVE_CART_H / 2) {
+                      const spd = Math.abs(cart.vx);
+                      const dmg = (cart.poweredT ?? 0) > 0 ? 19 : 7.5 + Math.min(1, spd / STEVE_CART_MAX_SPEED) * 8.1;
+                      fighterApplyHit(state, rider, f, {
+                          damage: dmg, baseKb: 260, growthKb: 3.0, lift: 120,
+                          dir: cart.dir ?? 1, x: cart.x, y: cart.y, heavy: dmg >= 12,
+                      });
+                      cart.hitCd = 0.4;
+                      break;
+                  }
+              }
+          }
+          // ケープ / リフレクターで跳ね返す (本家 §1: 空のトロッコも飛び道具として反射可能。
+          // 速度を保ったまま方向反転し、スティーブは操作を継続できる)。
+          for (let i = 0; i < state.fighters.length; i++) {
+              const f = state.fighters[i];
+              if (i === cart.rider || f.respawn > 0 || !f.attack)
+                  continue;
+              const beh = f.attack.behavior;
+              if (beh !== "cape" && beh !== "reflector")
+                  continue;
+              const def = fighterAttackDefOf(f, f.attack.kind);
+              const inActive = f.attack.t >= def.startup && f.attack.t <= def.startup + def.active;
+              if (!inActive)
+                  continue;
+              const cx = f.x + f.w / 2;
+              const cy = f.y + f.h * 0.42;
+              const dx = cart.x - cx;
+              const dy = cart.y - cy;
+              if (beh === "cape" && Math.sign(dx) !== f.facing)
+                  continue;
+              if (dx * dx + dy * dy < 90 * 90) {
+                  cart.vx = -cart.vx;
+                  cart.dir = cart.vx >= 0 ? 1 : -1;
+                  if (cart.rider == null)
+                      cart.owner = i;
+                  break;
+              }
+          }
+          // ライダーはトロッコの上に固定される (本家 §1)。
+          if (cart.rider != null && rider) {
+              rider.x = cart.x - rider.w / 2;
+              rider.y = cart.y - STEVE_CART_H / 2 - rider.h;
+              rider.vx = cart.vx;
+              rider.vy = 0;
+              rider.grounded = cart.grounded ?? false;
+              rider.groundPlatform = -1;
+          }
+      }
+      // ---- TNT ----
+      for (const tnt of [...state.steveTnts]) {
+          // 感圧板: 設置から 0.5 秒後に作動する (本家 §3。正確な時間は未確認。近似値（未確認）)。
+          if (tnt.plate && !tnt.armed && tnt.fuseT <= STEVE_TNT_FUSE - 0.5)
+              tnt.armed = true;
+          // 落下 (空中設置)。足場・ブロック・作業台に着地する。
+          if (!tnt.grounded) {
+              tnt.vy = (tnt.vy ?? 0) + FIGHTER_GRAVITY * FIGHTER_STEP;
+              tnt.y += (tnt.vy ?? 0) * FIGHTER_STEP;
+              const rect = fighterSteveTntRect(tnt);
+              const surf = fighterSteveSurfaceBelow(state, rect.x, rect.w, rect.y + rect.h + 6);
+              if (surf != null && rect.y + rect.h >= surf - 2) {
+                  tnt.y = surf - STEVE_TNT_SIZE / 2;
+                  tnt.vy = 0;
+                  tnt.grounded = true;
+              }
+          }
+          // 感圧板: 誰かが踏むと起爆する (本家 §3)。トロッコが踏んでも起爆する。
+          if (tnt.plate && tnt.armed && tnt.grounded) {
+              let stepper = null;
+              for (let i = 0; i < state.fighters.length; i++) {
+                  const f = state.fighters[i];
+                  if (f.stocks <= 0 || f.respawn > 0)
+                      continue;
+                  if (Math.abs(f.x + f.w / 2 - tnt.x) < 40 && Math.abs(f.y + f.h - (tnt.y + STEVE_TNT_SIZE / 2)) < 24) {
+                      stepper = i;
+                      break;
+                  }
+              }
+              if (stepper == null) {
+                  for (const c of state.steveCarts) {
+                      if (Math.abs(c.x - tnt.x) < 50 && Math.abs(c.y + STEVE_CART_H / 2 - (tnt.y + STEVE_TNT_SIZE / 2)) < 24) {
+                          stepper = -1;
+                          break;
+                      }
+                  }
+              }
+              if (stepper != null) {
+                  // 感圧板を押してから F13-15 に爆発判定が出る (本家 §3)。
+                  tnt.fuseT = Math.min(tnt.fuseT, 14 / 60);
+                  tnt.armed = false;
+                  tnt.byPlate = true;
+                  tnt.stepper = stepper >= 0 ? stepper : null;
+              }
+          }
+          tnt.fuseT -= FIGHTER_STEP;
+          if (tnt.fuseT <= 0)
+              fighterExplodeSteveTnt(state, tnt);
+      }
+      // ---- ブロック ----
+      for (const b of [...state.steveBlocks]) {
+          b.hitCd = Math.max(0, (b.hitCd ?? 0) - FIGHTER_STEP);
+          // 耐久の自然減少 (本家 §4: 0.02 HP/F。誰かが上に立っている・設置境界にあると ×8)。
+          const stoodOn = state.fighters.some((f) => f.grounded && Math.abs(f.y + f.h - b.y) < 3 && f.x + f.w > b.x && f.x < b.x + b.w);
+          b.hp -= stoodOn ? 0.08 : 0.01;
+          // スティーブから横 150 単位 (約 875px)・縦 100 単位 (約 583px) 以上離れると
+          // 耐久が即 3 になる (本家 §4)。
+          const owner = state.fighters[b.owner ?? 0];
+          if (owner && (Math.abs(owner.x + owner.w / 2 - (b.x + b.w / 2)) > 875 || Math.abs(owner.y + owner.h / 2 - (b.y + b.h / 2)) > 583)) {
+              b.hp = Math.min(b.hp, 3);
+          }
+          if (b.hp <= 0)
+              state.steveBlocks = state.steveBlocks.filter((x) => x !== b);
+      }
+      // ---- 作業台 ----
+      for (const t of [...state.steveTnts])
+          t.hitCd = Math.max(0, (t.hitCd ?? 0) - FIGHTER_STEP);
+      const bench = state.steveBench;
+      if (bench) {
+          bench.hitCd = Math.max(0, (bench.hitCd ?? 0) - FIGHTER_STEP);
+          // 落下 (召喚直後に足場がなければ落ちる)。下に固体がなければ崖外で消え、再出現する (本家 §4)。
+          bench.vy = (bench.vy ?? 0) + FIGHTER_GRAVITY * FIGHTER_STEP;
+          bench.y += (bench.vy ?? 0) * FIGHTER_STEP;
+          const rect = fighterSteveBenchRect(bench);
+          const surf = fighterSteveSurfaceBelow(state, rect.x, rect.w, rect.y + rect.h + 6);
+          if (surf != null && rect.y + rect.h >= surf - 2) {
+              bench.y = surf - STEVE_BENCH_H / 2;
+              bench.vy = 0;
+          }
+          if (bench.y > b.bottom + 100 || bench.x < b.left - 100 || bench.x > b.right + 100) {
+              state.steveBench = null;
+              state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
+          }
+      }
+      // 作業台の再出現 (本家 §4: 壊されてから 4 秒後にスティーブの真上に自動で再出現する。素材を消費する)。
+      if (!state.steveBench && state.steveBenchRespawn) {
+          const rs = state.steveBenchRespawn;
+          rs.t -= FIGHTER_STEP;
+          if (rs.t <= 0) {
+              const owner = state.fighters[rs.owner];
+              if (owner && owner.stocks > 0) {
+                  const cost = fighterSteveBenchCost(owner);
+                  if (cost) {
+                      owner.steveMats[cost] -= cost === "wood" ? 2 : cost === "stone" ? 4 : 1;
+                      state.steveBench = { x: owner.x + owner.w / 2, y: owner.y - 60, hp: 30, owner: rs.owner, vy: 0 };
+                      state.steveBenchRespawn = null;
+                  }
+                  else {
+                      state.steveBenchRespawn = null;
+                  }
+              }
+              else {
+                  state.steveBenchRespawn = null;
+              }
+          }
+      }
   }
   function fighterApproach(value, target, delta) {
       if (value < target)
@@ -2023,7 +2923,27 @@ app.prepare().then(() => {
           }
           return d;
       }
-      return fighterGetMoveDef(f.charId, kind);
+      const d = { ...fighterGetMoveDef(f.charId, kind) };
+      // スティーブの素材別ダメージ・金ツールのフレーム (本家 STEVE_SPEC §5)。
+      // steveTool がないファイター (フレームデータ表示・fix-check の defXX) は
+      // 既定の代表値のまま (既存の §18 チェックを壊さない)。
+      if (f.charId === "steve" && f.steveTool) {
+          const broken = f.steveTool.tier === "fist" || f.steveTool.durability <= 0;
+          const tier = broken ? "fist" : f.steveTool.tier;
+          const table = FIGHTER_STEVE_TOOL_DAMAGE[kind];
+          if (table)
+              d.damage = table[fighterSteveTierIdx(tier)];
+          if (tier === "gold") {
+              const gf = FIGHTER_STEVE_GOLD_FRAMES[kind];
+              if (gf) {
+                  d.startupF = gf.startupF;
+                  d.startup = gf.startupF / 60;
+                  d.recoveryF = Math.max(1, gf.totalF - gf.startupF - d.activeF);
+                  d.recovery = d.recoveryF / 60;
+              }
+          }
+      }
+      return d;
   }
   /** UI 用のフレームデータ (60fps換算)。キャラ上書き・必殺ワザ込みの確定値。 */
   function fighterGetMoveFrameData(charId, kind) {
@@ -2199,7 +3119,9 @@ app.prepare().then(() => {
       const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
       const dy = victim.y - f.y;
       const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
-      if (Math.abs(dx) < 112 && Math.abs(dy) < 60 && inFront) {
+      // スティーブの釣り竿つかみ (本家 §6): テザーつかみで射程が長い (160px。正確な射程は未確認。近似値（未確認）)。
+      const range = f.charId === "steve" ? 160 : 112;
+      if (Math.abs(dx) < range && Math.abs(dy) < 60 && inFront) {
           f.grabbing = victim.id;
           victim.grabbedBy = f.id;
           victim.grabTimer = fighterGrabHoldTime(victim.damage);
@@ -2597,6 +3519,25 @@ app.prepare().then(() => {
               });
               return;
           }
+      }
+      // スティーブのトロッコ乗車中 (本家 §1): 60 のふっとびアーマー。60% 以下の攻撃は
+      // ダメージだけ受け、吹っ飛び・ヒットストゥン・ヒットラグは発生しない。
+      // (アーマーの HP 制の部分「最初の 17F は 0 にならない」はエンジンでは再現しない。
+      // 60 の閾値で統一する。近似値（未確認）。)
+      if (victim.steveRiding && o.damage <= 60) {
+          if (o.staleKind)
+              fighterPushStale(attacker, o.staleKind);
+          const dmg = o.damage * staleMult * rageMult;
+          victim.damage = Math.min(999, victim.damage + dmg);
+          attacker.dealt += dmg;
+          victim.taken += dmg;
+          if (victim.charId === "kazuya" && victim.rage)
+              victim.rageTaken += dmg;
+          victim.flashing = 0.1;
+          state.hitEvents.push({
+              attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
+          });
+          return;
       }
       const victimShielding = victim.shielding && victim.shield > 0;
       if (victimShielding) {
@@ -3161,6 +4102,18 @@ app.prepare().then(() => {
           }
           if (p.life <= 0)
               continue;
+          // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は飛び道具で壊せる)。
+          if (p.kind !== "thunderBolt") {
+              const owner = state.fighters.find((o) => o.id === p.owner);
+              if (owner && fighterDamageSteveEntity(state, owner, p.x, p.y, p.radius, p.damage)) {
+                  if (p.kind === "bomb")
+                      fighterExplodeBomb(state, p);
+                  else if (p.kind !== "crown")
+                      p.life = 0;
+              }
+          }
+          if (p.life <= 0)
+              continue;
           // 壁に当たる (サンダーボルトはすり抜ける)
           if (p.kind !== "thunderBolt") {
               for (const pl of state.platforms) {
@@ -3248,6 +4201,8 @@ app.prepare().then(() => {
       f.invuln = Math.max(f.invuln, 0.4);
       f.vx = 0;
       f.vy = 0;
+      // スティーブ: 崖上がりで地上に戻ったので、ブロック設置の禁止を解除する (本家 §4)。
+      f.steveBlockLock = 0;
       f.jumpsLeft = (0, fighterGetCharacter)(f.charId).jumps;
       f.upBUsed = false;
       f.wallJumpUsed = false;
@@ -3687,6 +4642,25 @@ app.prepare().then(() => {
                   continue;
               }
           }
+          // ---- スティーブのトロッコに捕まっている (本家 §1) ----
+          if (f.cartCaptive != null) {
+              const cart = state.steveCarts.find((c) => c.id === f.cartCaptive);
+              if (!cart || cart.captive !== state.fighters.indexOf(f)) {
+                  f.cartCaptive = null;
+              }
+              else {
+                  // トロッコの中で運ばれる。入力 (連打) で脱出が早まる (本家 §1)。
+                  f.x = cart.x - f.w / 2;
+                  f.y = cart.y - STEVE_CART_H / 2 - f.h + 10;
+                  f.vx = 0;
+                  f.vy = 0;
+                  const mash = (input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield);
+                  if (mash)
+                      cart.captiveT = Math.max(0, (cart.captiveT ?? 0) - 0.12);
+              }
+              fighterSyncEdges(f, input);
+              continue;
+          }
           // ---- カービィに吸い込まれている ----
           if (f.swallowed != null) {
               const sw = f.swallowed;
@@ -3744,6 +4718,9 @@ app.prepare().then(() => {
                   f.vx = inward * 200;
                   f.invuln = Math.max(f.invuln, 0.35);
                   f.jumpsLeft = char.jumps;
+                  // スティーブ: 崖から手を離した後、着地するまではブロックを置けない (本家 §4)。
+                  if (f.charId === "steve")
+                      f.steveBlockLock = 0.6;
               }
               else if (wantAttack) {
                   fighterClimbFromLedge(f, state);
@@ -3776,7 +4753,7 @@ app.prepare().then(() => {
           f.cargoCarry = f.charId === "donkeyKong" && grabbing && (Math.abs(f.vx) > 30 || !f.grounded || f.jumpSquat > 0);
           // canActBase: シールド解除の硬直を除いた行動可否。ジャンプ・つかみ・回避は
           // シールド解除中でも出せる (本家と同じ)。
-          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0;
+          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall;
           let canAct = canActBase && f.shieldDrop <= 0;
           const attacking = !!f.attack;
           const def = f.attack ? fighterAttackDefOf(f, f.attack.kind) : null;
@@ -3832,7 +4809,7 @@ app.prepare().then(() => {
                   f.tumbleT = 0;
               }
           }
-          const busy = !!f.dodge;
+          const busy = !!f.dodge || f.steveRiding;
           // ---- ダウン中 (受け身失敗後の寝た状態。本家 §5 / R2 動画学習) ----
           // 起き上がり攻撃 (攻撃)・起き上がりロール (方向を押す)・起き上がり (シールド or 上)。
           // どれも選ばなければ 2 秒で自動起き上がり (小さな隙あり)。
@@ -3949,7 +4926,15 @@ app.prepare().then(() => {
                   const cargo = f.charId === "donkeyKong" && f.cargoCarry;
                   if (input.down) {
                       const t = fighterThrowDefOf(f.charId, "d", cargo);
-                      fighterReleaseThrow(f, victim, 0, t.vy, t.damage, t.stun);
+                      let dmg = t.damage;
+                      if (f.charId === "steve") {
+                          // 下投げは金床 (本家 §6): 鉄 1 を使う。鉄がない場合は金床なしで 8.0%。
+                          if (f.steveMats.iron >= 1)
+                              f.steveMats.iron -= 1;
+                          else
+                              dmg = 8;
+                      }
+                      fighterReleaseThrow(f, victim, 0, t.vy, dmg, t.stun);
                   }
                   else if (input.up) {
                       // 上投げは蓄積%で伸びる (クルール上投げは約 160% で撃墜)。
@@ -4144,6 +5129,11 @@ app.prepare().then(() => {
           // ショートホップ空中攻撃 (ダメージ 0.85 倍)。
           if (input.jump && !f.prevJump)
               f.jumpBuffer = 0.11;
+          // スティーブのトロッコ (本家 §1): ジャンプで降りる (5F の降車モーション)。
+          if (f.steveRiding && f.jumpBuffer > 0) {
+              f.jumpBuffer = 0;
+              fighterSteveDismount(state, f, true);
+          }
           if (f.jumpSquat > 0) {
               f.jumpSquat -= FIGHTER_STEP;
               // スクワット中の攻撃は「空中攻撃を出す」という予約だけする。
@@ -4429,6 +5419,12 @@ app.prepare().then(() => {
                   }
               }
           }
+          // ---- スティーブの作業台召喚 (本家 §4): シールド＋必殺で新しい作業台を召喚する。
+          // 発生 7F、シールドドロップを無視する。コストは木 2・石 4・鉄 1 のいずれか。
+          if (f.charId === "steve" && input.shield && input.special && !f.prevSpecial && canActBase && !busy && !attacking && !f.smashCharge && fighterSteveBenchCost(f) != null) {
+              f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "summonBench", grounded: f.grounded };
+              f.fastFall = false;
+          }
           // ---- 必殺ワザの開始 ----
           if (canAct && !busy && input.special && !f.prevSpecial && !attacking && !shielding && !f.smashCharge) {
               if (!(f.upBUsed && !f.grounded)) {
@@ -4459,6 +5455,16 @@ app.prepare().then(() => {
                   else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
                       // 王冠がない間はクラウナーランは出せない (本家と同じ)。入力は無視する。
                   }
+                  else if (kind === "sideB" && f.charId === "steve" && f.steveMats.iron < 1) {
+                      // トロッコ: 鉄がないと出せない (本家 §1)。15F の失敗モーション。
+                      f.attack = { kind, t: 0, hits: false, behavior: "minecart", grounded: f.grounded, fail: true };
+                      f.fastFall = false;
+                  }
+                  else if (kind === "downB" && f.charId === "steve" && fighterSteveTntPoints(f) < 50) {
+                      // TNT: 素材 50 ポイント分がないと出せない (本家 §3)。15F の失敗モーション。
+                      f.attack = { kind, t: 0, hits: false, behavior: "tnt", grounded: f.grounded, fail: true };
+                      f.fastFall = false;
+                  }
                   else {
                       f.attack = { kind, t: 0, hits: false, behavior: spec.behavior, grounded: f.grounded };
                       f.fastFall = false;
@@ -4477,6 +5483,11 @@ app.prepare().then(() => {
                   : null;
               atk.t += FIGHTER_STEP;
               const inActive = atk.t >= d.startup && atk.t <= d.startup + d.active;
+              // スティーブのツール耐久 (本家 §4): 攻撃を出したときに消費する。金床は鉄 1。
+              if (f.charId === "steve" && !atk.toolSpent) {
+                  atk.toolSpent = true;
+                  fighterSteveSpendToolOnAttack(f, atk.kind);
+              }
               const isRise = beh === "spinRise" || beh === "punchRise" || beh === "spinningKong" || beh === "finalCutter" || beh === "spinAttack" || beh === "fortress" || beh === "devilWings" || beh === "darkDive";
               // 多段ヒット (本家 §14-2) の技は構造化された hits で判定するため、汎用の
               // 上昇系・トルネードの多段チックと単発判定から外す。
@@ -4488,7 +5499,7 @@ app.prepare().then(() => {
               // コマンドつかみ (フライングスラム・フレイムチョーク・ヘヴンズドア・
               // 地獄門・レイジドライブ) はつかみで判定するため近接ヒットなし。
               // 龍の昇り蹴りは判定のタイミングでダメージが変わるため専用の判定を使う。
-              const hasMelee = !isMulti && !multiHits && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && beh !== "elytra" && beh !== "darkDive" && beh !== "flyingSlam" && beh !== "flameChoke" && beh !== "heavensDoor" && !isProjectileOnly && atk.kind !== "dragonUppercut" && atk.kind !== "gatesOfHell" && atk.kind !== "rageDrive";
+              const hasMelee = !isMulti && !multiHits && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && beh !== "elytra" && beh !== "darkDive" && beh !== "flyingSlam" && beh !== "flameChoke" && beh !== "heavensDoor" && beh !== "minecart" && beh !== "mine" && beh !== "tnt" && beh !== "summonBench" && !isProjectileOnly && atk.kind !== "dragonUppercut" && atk.kind !== "gatesOfHell" && atk.kind !== "rageDrive";
               // スーパーアーマー (本家 §14-3): 窓の間だけ f.armor を立て、窓を過ぎたら null に
               // 戻す (UI は f.armor の有無で白い輪郭を描く)。攻撃が終わったら上の backstop で消える。
               f.armor = fighterArmorAt(f, atk.t * 60);
@@ -4569,18 +5580,66 @@ app.prepare().then(() => {
                       f.vx = fighterApproach(f.vx, sdir * 520, 2600 * FIGHTER_STEP);
                   }
               }
-              // スティーブのエリトラ: 滑空。最初に跳ね上がり、落下が遅く横への操縦が強い
-              // (本家のエリトラと同じ。ブロック/素材システムは使わない)。
+              // スティーブのエリトラ (本家 §2): 始動時に方向を固定し、ロケットで加速して滑空する。
+              // 方向は押している方向そのもの (上＋前なら斜め上前。上のみなら真上、前のみなら
+              // 真横、無入力なら向いている方向)。向き (facing) ではなく入力で決まる。
+              // 滑空は攻撃が終わった後も続く (下の「エリトラ滑空の継続」で処理する)。
               if (beh === "elytra" && !atk.spawned) {
                   atk.spawned = true;
-                  f.vy = -1050;
+                  const dxIn = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+                  const dyIn = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+                  // 上のみ・下のみのときは真上・真下 (向きは混ぜない)。無入力のときだけ
+                  // 向いている方向へ。斜め入力は正規化する。
+                  let rawDx = dxIn;
+                  let rawDy = dyIn;
+                  if (rawDx === 0 && rawDy === 0) {
+                      rawDx = f.facing;
+                      rawDy = 0;
+                  }
+                  const len = Math.hypot(rawDx, rawDy) || 1;
+                  f.steveElytraDir = { x: rawDx / len, y: rawDy / len };
+                  f.steveElytraT = STEVE_ELYTRA_DURATION;
+                  f.steveFreefall = false;
               }
               if (beh === "elytra") {
-                  if (f.vy > 140)
-                      f.vy = 140;
-                  const sdir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-                  if (sdir !== 0)
-                      f.vx = fighterApproach(f.vx, sdir * 640, 2600 * FIGHTER_STEP);
+                  f.steveElytraT = Math.max(0, f.steveElytraT - FIGHTER_STEP);
+                  const dir = f.steveElytraDir ?? { x: f.facing, y: 0 };
+                  if (atk.t < STEVE_ELYTRA_ROCKET_T) {
+                      // ロケット加速 (最初の 21F)。本家は花火ロケットで任意の方向へ加速する。
+                      f.vx = dir.x * 900;
+                      f.vy = dir.y * 900;
+                  }
+                  else {
+                      // 滑空: 発射方向に進み、左右の操舵で曲がれる (本家 §2)。
+                      // 前滑空は速く (760)、上・斜め上は少し遅い (520)。
+                      const glideSpd = dir.y === 0 ? 760 : 520;
+                      const steerX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+                      const targetVx = steerX !== 0 ? steerX * glideSpd : dir.x * glideSpd;
+                      f.vx = fighterApproach(f.vx, targetVx, 2600 * FIGHTER_STEP);
+                      if (dir.y < 0) {
+                          // 上滑空: 徐々に失速して落下に転じる (近似値（未確認）)。
+                          const elapsed = STEVE_ELYTRA_DURATION - f.steveElytraT;
+                          f.vy = Math.min(300, -520 + 420 * elapsed);
+                      }
+                      else if (dir.y > 0) {
+                          // 下滑空: 斜め下へ急降下する。
+                          f.vy = 560;
+                      }
+                      else {
+                          // 前滑空: 横へ進みながらゆっくり沈む。上入力で少し上がり、下入力で沈む (本家 §2)。
+                          f.vy = 40 + (input.up ? -160 : input.down ? 200 : 0);
+                      }
+                  }
+                  // 固体に当たると自由落下 (本家 §2)。時間切れでも外れて自由落下する。
+                  if (fighterWallSide(f, state) !== 0 || fighterSteveHitsCeiling(f, state)) {
+                      f.steveElytraT = 0;
+                      f.steveElytraDir = null;
+                      f.steveFreefall = true;
+                  }
+                  else if (f.steveElytraT <= 0) {
+                      f.steveElytraDir = null;
+                      f.steveFreefall = true;
+                  }
               }
               // クッパの旋回要塞 (地上): その場で回転しつつ前後に移動できる。
               if (beh === "fortress" && atk.grounded && inActive) {
@@ -4884,6 +5943,81 @@ app.prepare().then(() => {
                       }
                   }
               }
+              // ---- スティーブの必殺ワザ (本家 §1-§4) ----
+              // トロッコ (横必殺): 発生が明けたらトロッコを出して乗る (本家 §1)。
+              if (beh === "minecart" && !atk.spawned && !atk.fail && atk.t >= d.startup) {
+                  atk.spawned = true;
+                  fighterSpawnSteveCart(state, f);
+              }
+              // TNT (下必殺): 発生が明けたら設置する (本家 §3)。
+              if (beh === "tnt" && !atk.spawned && !atk.fail && atk.t >= d.startup) {
+                  atk.spawned = true;
+                  fighterPlaceSteveTnt(state, f);
+              }
+              // 作業台召喚 (シールド＋必殺): 発生 7F で新しい作業台を出す (本家 §4)。
+              if (beh === "summonBench" && !atk.spawned && atk.t >= d.startup) {
+                  atk.spawned = true;
+                  fighterSummonSteveBench(state, f);
+              }
+              // 通常必殺 (採掘・クラフト・ブロック): モードを決める (本家 §4)。
+              // 空中 = ブロック、作業台の近く = クラフト、それ以外 = 採掘。
+              if (beh === "mine" && atk.steveMode == null) {
+                  if (!f.grounded) {
+                      atk.steveMode = "block";
+                      atk.mineDur = 15 / 60;
+                  }
+                  else if (fighterSteveNearBench(state, f)) {
+                      atk.steveMode = "craft";
+                      atk.mineDur = 45 / 60;
+                  }
+                  else {
+                      atk.steveMode = "mine";
+                      const terrain = fighterSteveMineTerrain(state.stageId);
+                      const baseF = STEVE_MINE_TIME[terrain];
+                      const mult = f.steveTool.tier === "fist" ? 2.0 : STEVE_TOOL_MINE_MULT[fighterSteveTierIdx(f.steveTool.tier)];
+                      atk.mineDur = (baseF * mult) / 60;
+                      atk.mineMat = fighterSteveMineNext(f, state.stageId);
+                  }
+              }
+              if (beh === "mine" && atk.steveMode === "mine") {
+                  // 採掘中は移動・ジャンプで中断できる (本家 §4)。素材は完了時に得る。
+                  const dirEdge = (input.left && !f.prevLeft) || (input.right && !f.prevRight);
+                  if (dirEdge || (input.jump && !f.prevJump)) {
+                      f.attack = null;
+                      f.attackCooldown = 0.03;
+                  }
+                  else if (!atk.spawned && atk.t >= (atk.mineDur ?? 0)) {
+                      atk.spawned = true;
+                      fighterSteveGrantMine(state, f, atk.mineMat);
+                  }
+              }
+              if (beh === "mine" && atk.steveMode === "craft") {
+                  // クラフト中はジャンプ・シールド・回避・攻撃でキャンセルできる (本家 §4)。
+                  // キャンセルしても素材は失われない。
+                  // 注意: 開始した必殺ボタン自身のエッジではキャンセルしない (開始と同ティックで
+                  // 消えてしまうため)。6F 以降の必殺ボタンでキャンセルできる。
+                  if ((input.jump && !f.prevJump) || (input.shield && !f.prevShield) || (input.attack && !f.prevAttack) || ((input.special && !f.prevSpecial) && atk.t >= 6 / 60)) {
+                      f.attack = null;
+                      f.attackCooldown = 0.03;
+                  }
+                  else if (!atk.spawned && atk.t >= (atk.mineDur ?? 0)) {
+                      atk.spawned = true;
+                      fighterSteveCraft(state, f);
+                  }
+              }
+              if (beh === "mine" && atk.steveMode === "block") {
+                  // ブロック設置: 発生 4F で真下に置く (本家 §4)。
+                  if (!atk.spawned && atk.t >= 4 / 60) {
+                      atk.spawned = true;
+                      fighterPlaceSteveBlock(state, f);
+                  }
+              }
+              // 金床 (空下): 最速で F25 から金床を飛び降りられる (本家 §5)。
+              if (f.charId === "steve" && atk.kind === "dair" && !atk.fail && atk.t >= 25 / 60 && input.jump && !f.prevJump) {
+                  f.attack = null;
+                  f.jumpBuffer = 0.1;
+                  f.attackCooldown = 0.03;
+              }
               // すいこみ: 前方の相手を吸い込む
               if (beh === "inhale" && inActive && f.swallowing == null) {
                   const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null);
@@ -5046,15 +6180,25 @@ app.prepare().then(() => {
                           victim.facing = (f.facing * -1);
                       atk.hits = true;
                   }
+                  else {
+                      // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は攻撃で壊せる)。
+                      // 設置物には 0.3 秒のヒット間隔があるため、1 振りで 1 回だけ当たる。
+                      const chargeScale = beh === "chargePunch" ? 1 : 1 + 0.5 * (atk.charge ?? 0);
+                      fighterDamageSteveEntity(state, f, hitCenter.x, hitCenter.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
+                  }
               }
               // コマンドつかみ (本家 §14-4): 運んで着地で投げるワザ (フライングスラム・
               // ヘヴンズドア・レイジドライブ・空中フレイムチョーク) は、空中で技時間が
               // 来ても着地まで攻撃を終わらせない。着地 (justLanded) で投げる。
               // 3 秒経っても着地しなければフォールバックで投げる (場外対策)。
-              const cgBehEnd = f.attack.behavior ?? fighterBehaviorOf(f, f.attack.kind);
-              const deferCgEnd = !!f.commandGrab && !f.grounded && f.attack.t < 3.0 &&
+              const cgBehEnd = f.attack ? (f.attack.behavior ?? fighterBehaviorOf(f, f.attack.kind)) : null;
+              const deferCgEnd = !!f.commandGrab && !!f.attack && !f.grounded && f.attack.t < 3.0 &&
                   (cgBehEnd === "flyingSlam" || cgBehEnd === "heavensDoor" || f.attack.kind === "rageDrive" || (cgBehEnd === "flameChoke" && f.attack.cgAir));
-              if (f.attack && f.attack.t >= d.startup + d.active + d.recovery && !deferCgEnd) {
+              // 採掘・クラフト・ブロックの所要時間は技データではなく atk.mineDur で決まる (本家 §4)。
+              // 失敗モーション (スティーブのトロッコ・TNT・金床) は 15F (金床は 19F) で終わる。
+              const atkTotal = atk.mineDur != null ? atk.mineDur : d.startup + d.active + d.recovery;
+              const failEnd = !!atk.fail && atk.t >= (atk.kind === "dair" ? 19 / 60 : 15 / 60);
+              if (f.attack && (f.attack.t >= atkTotal || failEnd) && !deferCgEnd) {
                   const wasFinalCutter = f.attack.behavior === "finalCutter";
                   // ダークダイブは技終了時 (頂点) で爆発して運んだ相手を吹っ飛ばす (本家と同じ)。
                   if (f.attack.behavior === "darkDive")
@@ -5090,6 +6234,48 @@ app.prepare().then(() => {
                           staleKind: "upB",
                       });
                   }
+              }
+          }
+          // ---- スティーブのエリトラ滑空の継続 (本家 §2) ----
+          // 攻撃が終わった後も滑空は続く。シールド・必殺でキャンセルして自由落下する。
+          // 攻撃・回避・つかみを出すとエリトラが外れて落下する (横移動は維持できる)。
+          // 崖つかまりは可能 (がけ判定は物理の後で行う)。
+          if (f.charId === "steve" && f.steveElytraT > 0 && !f.attack && !f.grounded && !f.ledge && f.hitstun <= 0) {
+              f.steveElytraT = Math.max(0, f.steveElytraT - FIGHTER_STEP);
+              const dir = f.steveElytraDir ?? { x: f.facing, y: 0 };
+              // 滑空: 攻撃中の滑空と同じ (発射方向に進み、左右の操舵で曲がれる)。
+              const glideSpd = dir.y === 0 ? 760 : 520;
+              const steerX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+              const targetVx = steerX !== 0 ? steerX * glideSpd : dir.x * glideSpd;
+              f.vx = fighterApproach(f.vx, targetVx, 2600 * FIGHTER_STEP);
+              if (dir.y < 0) {
+                  const elapsed = STEVE_ELYTRA_DURATION - f.steveElytraT;
+                  f.vy = Math.min(300, -520 + 420 * elapsed);
+              }
+              else if (dir.y > 0) {
+                  f.vy = 560;
+              }
+              else {
+                  f.vy = 40 + (input.up ? -160 : input.down ? 200 : 0);
+              }
+              if (fighterWallSide(f, state) !== 0 || fighterSteveHitsCeiling(f, state)) {
+                  f.steveElytraT = 0;
+                  f.steveElytraDir = null;
+                  f.steveFreefall = true;
+              }
+              else if ((input.shield && !f.prevShield) || (input.special && !f.prevSpecial)) {
+                  f.steveElytraT = 0;
+                  f.steveElytraDir = null;
+                  f.steveFreefall = true;
+              }
+              else if ((input.attack && !f.prevAttack) || (input.grab && !f.prevGrab)) {
+                  f.steveElytraT = 0;
+                  f.steveElytraDir = null;
+                  f.steveFreefall = true;
+              }
+              else if (f.steveElytraT <= 0) {
+                  f.steveElytraDir = null;
+                  f.steveFreefall = true;
               }
           }
           // ---- 物理 ----
@@ -5245,8 +6431,63 @@ app.prepare().then(() => {
                   }
               }
           }
+          // スティーブのブロック・作業台 (本家 §4: 足場になる。崖つかまり判定はない)。
+          // ブロックは左上＋w/h、作業台は中心座標。groundPlatform = -2 はブロック・作業台の上。
+          {
+              const solids = [];
+              for (const b of state.steveBlocks)
+                  solids.push({ x: b.x, y: b.y, w: b.w, h: b.h, block: b });
+              if (state.steveBench) {
+                  const r = fighterSteveBenchRect(state.steveBench);
+                  solids.push({ x: r.x, y: r.y, w: r.w, h: r.h, bench: state.steveBench });
+              }
+              for (const s of solids) {
+                  // 着地は「前ティックの足元が上面より上 かつ 今ティックの足元が上面に到達」
+                  // の両方を満たすときだけ (すり抜け足場と同じ条件)。f.y + f.h >= s.y がないと、
+                  // はるか上空 (vy=0 のエリトラ滑空など) にいるだけで上面へテレポートして
+                  // 着地してしまう (本家: ブロック・作業台の上に乗るのは落下してきたときだけ)。
+                  if (!f.grounded && f.vy >= 0 && prevBottom <= s.y + 6 && f.y + f.h >= s.y && f.x + f.w > s.x && f.x < s.x + s.w) {
+                      f.y = s.y - f.h;
+                      f.vy = 0;
+                      f.grounded = true;
+                      f.groundPlatform = -2;
+                      f.jumpsLeft = char.jumps;
+                      f.upBUsed = false;
+                      f.wallJumpUsed = false;
+                      f.wallJumps = 0;
+                      f.airDodgeUsed = false;
+                      continue;
+                  }
+                  if (f.y + f.h > s.y && f.y < s.y + s.h && f.x + f.w > s.x && f.x < s.x + s.w) {
+                      // 下からジャンプでブロックを壊す (本家 §4)。作業台は壊れない。
+                      if (f.vy < 0 && f.y > s.y && s.block) {
+                          s.block.hp -= 20;
+                          if (s.block.hp <= 0)
+                              state.steveBlocks = state.steveBlocks.filter((b) => b !== s.block);
+                          f.vy = 0;
+                          f.y = s.y + s.h;
+                          continue;
+                      }
+                      if (f.x + f.w / 2 < s.x + s.w / 2) {
+                          f.x = s.x - f.w;
+                          if (f.vx > 0)
+                              f.vx = 0;
+                      }
+                      else {
+                          f.x = s.x + s.w;
+                          if (f.vx < 0)
+                              f.vx = 0;
+                      }
+                  }
+              }
+          }
           if (f.grounded) {
-              const supported = state.platforms.some((p) => f.x + f.w > p.x + 2 && f.x < p.x + p.w - 2 && Math.abs(f.y + f.h - p.y) < 3);
+              const onBlock = state.steveBlocks.some((b) => f.x + f.w > b.x + 2 && f.x < b.x + b.w - 2 && Math.abs(f.y + f.h - b.y) < 3);
+              const onBench = state.steveBench ? (() => {
+                  const r = fighterSteveBenchRect(state.steveBench);
+                  return f.x + f.w > r.x + 2 && f.x < r.x + r.w - 2 && Math.abs(f.y + f.h - r.y) < 3;
+              })() : false;
+              const supported = state.platforms.some((p) => f.x + f.w > p.x + 2 && f.x < p.x + p.w - 2 && Math.abs(f.y + f.h - p.y) < 3) || onBlock || onBench;
               if (!supported) {
                   f.grounded = false;
                   f.groundPlatform = -1;
@@ -5261,6 +6502,12 @@ app.prepare().then(() => {
           // ---- 着地 ----
           if (justLanded) {
               f.fastFall = false;
+              // スティーブのエリトラ滑空・自由落下は着地で解除される (本家 §2)。
+              f.steveElytraT = 0;
+              f.steveElytraDir = null;
+              f.steveFreefall = false;
+              // 崖から手を離した後のブロック設置の禁止も着地で解除される (本家 §4)。
+              f.steveBlockLock = 0;
               // 着地・被弾せずに崖をつかんだ回数をリセット (本家と同じ)
               f.ledgeGrabs = 0;
               // 着地でフットストゥールの連続回数をリセット (本家と同じ)。
@@ -5412,6 +6659,12 @@ app.prepare().then(() => {
                       f.grabStartup = 0;
                       f.attack = null;
                       f.smashCharge = null;
+                      // スティーブのエリトラ滑空・自由落下は崖つかまりで解除される (本家 §2)。
+                      // 崖つかまり中はブロックを置けない (着地するまで)。
+                      f.steveElytraT = 0;
+                      f.steveElytraDir = null;
+                      f.steveFreefall = false;
+                      f.steveBlockLock = 0.6;
                       f.punchCharging = false;
                       f.jumpSquat = 0;
                       f.pendingAerial = null;
@@ -5495,6 +6748,23 @@ app.prepare().then(() => {
                   f.rageUsed = false;
                   f.rageTaken = 0;
                   f.rageMissed = 0;
+                  // スティーブ (本家 §4): KO されると素材は初期状態に戻り、ツールは木に戻る。
+                  // 採掘の進行位置もリセットされる。トロッコ・エリトラ・捕獲も解除する。
+                  f.steveMats = { dirt: 36, wood: 18, stone: 0, iron: 3, gold: 0, diamond: 0, redstone: 2 };
+                  f.steveTool = { tier: "wood", durability: 100 };
+                  f.steveElytraT = 0;
+                  f.steveElytraDir = null;
+                  f.steveRiding = false;
+                  f.steveFreefall = false;
+                  f.steveMineIdx = 0;
+                  f.cartCaptive = null;
+                  f.steveBlockLock = 0;
+                  for (const c of state.steveCarts) {
+                      if (c.rider === state.fighters.indexOf(f))
+                          c.rider = null;
+                      if (c.captive === state.fighters.indexOf(f))
+                          c.captive = null;
+                  }
                   f.balloonT = 0;
                   f.balloonBoost = 1;
                   f.footstoolT = 0;
@@ -5539,6 +6809,8 @@ app.prepare().then(() => {
       fighterUpdateProjectiles(state);
       // 王冠の落とし物 (本家 Crownerang): 落下・着地・拾う・12 秒で頭に戻る・崖外で消滅。
       fighterUpdateCrownItems(state);
+      // スティーブの設置物 (本家 §1-§4): トロッコ・TNT・ブロック・作業台の更新。
+      fighterUpdateSteveEntities(state, inputs);
       // ---- サドンデス (制限時間切れ) ----
       if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && state.fightTime >= state.timeLimit) {
           state.suddenDeath = true;
