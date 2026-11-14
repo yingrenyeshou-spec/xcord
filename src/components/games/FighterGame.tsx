@@ -1131,6 +1131,40 @@ function drawCrownItems(ctx: Ctx, m: MatchState) {
   }
 }
 
+// ---- ファイターの公式レンダー画像 ----
+// public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
+// GitHub への push はバイナリを送れないためテキスト化してある)。初回描画時に
+// fetch で読み、data URI にして Image に渡す。モジュールレベルの Map でキャッシュする。
+// 画像がまだ無い・読めない間は従来のベクター描画にフォールバックする
+// (getFighterRender が null を返し、drawCharacter は下のベクター描画へ進む)。
+// ファイル名は charId と同じ。ただしドンキーコングだけ dk.png.b64。
+function renderFileName(charId: CharacterId): string {
+  return charId === "donkeyKong" ? "dk" : charId;
+}
+const RENDER_CACHE = new Map<string, HTMLImageElement>();
+const RENDER_FAILED = new Set<string>();
+function loadFighterRender(charId: CharacterId): HTMLImageElement | null {
+  if (typeof window === "undefined") return null;
+  if (RENDER_FAILED.has(charId)) return null;
+  const hit = RENDER_CACHE.get(charId);
+  if (hit) return hit;
+  const img = new Image();
+  img.onload = () => { /* 読み込み完了 (getFighterRender が拾う) */ };
+  img.onerror = () => { RENDER_FAILED.add(charId); };
+  RENDER_CACHE.set(charId, img);
+  fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`)
+    .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
+    .then((b64) => { img.src = `data:image/png;base64,${b64.trim()}`; })
+    .catch(() => { RENDER_FAILED.add(charId); RENDER_CACHE.delete(charId); });
+  return img;
+}
+// 読めた画像だけ返す。読み込み中・失敗時は null (ベクター描画へ)。
+function getFighterRender(charId: CharacterId): HTMLImageElement | null {
+  const img = loadFighterRender(charId);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return img;
+}
+
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
@@ -1175,6 +1209,33 @@ function drawCharacter(
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  // 公式レンダー画像: 読めていれば静止画を drawImage で描く。
+  // 1ポーズしかないので向き・回転・潰れ・揺れは上の transform で表現する
+  // (向き反転・タンブル回転・しゃがみの潰れ・ため中の震えはすべて transform 済み)。
+  // 画像が無い・読めていない間は下のベクター描画にフォールバックする。
+  // 白いツヤ (sheen) はベクター版と同じものを source-atop で重ねる。
+  // 王冠・マントの揺れは画像に含まれているため、レンダー描画では描き直さない
+  // (クルールの王冠は投げた後も絵の中に残る。1ポーズの静止画の限界)。
+  const renderImg = getFighterRender(charId);
+  if (renderImg) {
+    const aspect = renderImg.naturalWidth / renderImg.naturalHeight;
+    const dh = 66;
+    const dw = dh * aspect;
+    ctx.drawImage(renderImg, -dw / 2, -dh / 2, dw, dh);
+    ctx.save();
+    ctx.shadowBlur = 0;
+    ctx.globalCompositeOperation = "source-atop";
+    const sheen = ctx.createLinearGradient(0, -48, 0, 34);
+    sheen.addColorStop(0, "rgba(255,255,255,0.20)");
+    sheen.addColorStop(0.45, "rgba(255,255,255,0)");
+    sheen.addColorStop(1, "rgba(0,0,0,0.16)");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(-42, -48, 84, 84);
+    ctx.restore();
+    ctx.restore();
+    return;
   }
 
   if (charId === "mario") {
@@ -3643,6 +3704,20 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
 
 function PortraitCanvas({ charId, size = 72 }: { charId: CharacterId; size?: number }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
+  // レンダー画像が後から読めたら描き直す (初回はベクター描画のまま)。
+  const [renderTick, setRenderTick] = useState(0);
+  useEffect(() => {
+    const img = loadFighterRender(charId);
+    if (img && !img.complete) {
+      const onDone = () => setRenderTick((t) => t + 1);
+      img.addEventListener("load", onDone);
+      img.addEventListener("error", onDone);
+      return () => {
+        img.removeEventListener("load", onDone);
+        img.removeEventListener("error", onDone);
+      };
+    }
+  }, [charId]);
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
@@ -3659,7 +3734,7 @@ function PortraitCanvas({ charId, size = 72 }: { charId: CharacterId; size?: num
     ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
     ctx.fill();
     drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
-  }, [charId, size]);
+  }, [charId, size, renderTick]);
   return <canvas ref={ref} style={{ width: size, height: size }} />;
 }
 
