@@ -246,6 +246,8 @@ type PoseVals = {
   armUp?: number; armReach?: number; armBackReach?: number; armBackUp?: number;
   legFwdX?: number; legFwdLift?: number; legBackX?: number; legBackLift?: number;
   lean?: number; crouch?: number; scaleY?: number; scaleX?: number; bobY?: number;
+  /** 吹っ飛び回転の角度 (ラジアン)。クッパの下空中攻撃で上下逆さまにするのに使う。 */
+  tumble?: number;
 };
 
 /** ポーズ表の値を amt 倍してアニメに上書きする (crouch は大きい方を残す)。 */
@@ -263,82 +265,90 @@ function applyAnimPose(a: FighterAnim, p: PoseVals, amt: number): void {
   if (p.scaleY !== undefined) a.scaleY = 1 + (p.scaleY - 1) * amt;
   if (p.scaleX !== undefined) a.scaleX = 1 + (p.scaleX - 1) * amt;
   if (p.bobY !== undefined) a.bobY = p.bobY * amt;
+  if (p.tumble !== undefined) a.tumble = p.tumble * amt;
 }
 
 /** キャラ別 攻撃ポーズ表 (技 → キャラ → active 時のポーズ)。
     computeFighterAnim の汎用ブランチの後で上書きする。書いてない (キャラ, 技)
     は汎用ポーズのまま。DK のためパンチ (neutralB) は専用ブランチを残すため
     表に入れない。スマッシュは windup だけ汎用のためポーズを残す。 */
+/** キャラ別 攻撃ポーズ表 (技 → キャラ → active 時のポーズ)。
+    computeFighterAnim の汎用ブランチの後で上書きする。書いてない (キャラ, 技)
+    は汎用ポーズのまま。DK のためパンチ (neutralB) は専用ブランチを残すため
+    表に入れない。
+    ポーズの値は SMASH_POSES_2026-11-15.md のトレース仕様 (構え→振り抜きの
+    コマ分け) に合わせたもの。構えは ATTACK_POSES_WINDUP、2 段目は
+    ATTACK_POSES_ACTIVE2 にある。未確認の細部は汎用の値で代用してある。 */
 const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
-  // 空上: 全キャラで上に届くポーズを分ける (最優先)。
+  // 空上: 上に届くポーズ (トレース仕様通り)。
   uair: {
-    mario: { armUp: 1, armReach: 0.3, armBackUp: 0.2, legFwdLift: 12, legFwdX: 4, legBackLift: 6, lean: -0.08, scaleY: 1.05 },
-    link: { armUp: 1, armReach: 0.1, armBackReach: -0.3, armBackUp: 0.3, legFwdLift: 8, lean: -0.1, scaleY: 1.04 },
-    pikachu: { armUp: 0.6, armReach: 0.2, lean: -0.16, legFwdLift: 10, legBackLift: 8, scaleY: 1.06 },
-    kirby: { legFwdLift: 20, legFwdX: 8, armUp: 0.5, armReach: 0.3, lean: -0.06, scaleY: 1.03 },
-    donkeyKong: { armUp: 1, armBackUp: 1, armReach: 0.2, armBackReach: 0.2, legFwdLift: 8, legBackLift: 8, lean: -0.06 },
-    fox: { legFwdLift: 15, legFwdX: 10, armUp: 0.5, armReach: 0.2, lean: -0.12, scaleY: 1.05 },
-    krool: { armUp: 1, armReach: 0.5, armBackUp: 0.4, legFwdLift: 8, lean: -0.1 },
-    steve: { armUp: 1, armReach: 0.1, armBackReach: -0.2, lean: -0.08, legFwdLift: 6 },
-    kazuya: { legFwdLift: 14, legFwdX: 6, armUp: 0.8, armReach: 0.2, lean: -0.08 },
-    bowser: { armUp: 0.7, armBackUp: 0.7, lean: -0.18, legFwdLift: 6, legBackLift: 6, scaleY: 1.03 },
-    ganondorf: { armUp: 1, armReach: 0.2, armBackUp: 0.3, lean: -0.1, scaleY: 1.06, legFwdLift: 8 },
+    mario: { armUp: 0.4, legFwdX: 8, legFwdLift: 16, legBackLift: 6, lean: -0.08, scaleY: 1.05 },
+    link: { armUp: 1, armReach: 0.1, armBackUp: 0.3, legFwdLift: 4, legBackLift: 4, lean: -0.08, scaleY: 1.08 },
+    pikachu: { armUp: 0.9, armBackUp: 0.6, legFwdLift: 8, lean: -0.12, scaleY: 1.05 },
+    kirby: { armUp: 0.4, legFwdX: 6, legFwdLift: 20, lean: -0.18, scaleY: 1.04 },
+    donkeyKong: { armUp: 0.7, armBackUp: 0.5, legFwdLift: 6, lean: -0.16, scaleY: 1.06 },
+    fox: { armUp: 0.9, legFwdX: 6, legFwdLift: 16, lean: -0.16, scaleY: 1.06 },
+    krool: { armUp: 1, armReach: 0.3, armBackUp: 0.4, legFwdLift: 8, lean: -0.1, scaleY: 1.06 },
+    steve: { armUp: 1, armReach: 0.1, lean: -0.1, scaleY: 1.07 },
+    kazuya: { armUp: 0.3, legFwdX: 6, legFwdLift: 18, lean: -0.12, scaleY: 1.06 },
+    bowser: { armUp: 1, armReach: 0.2, legFwdLift: 4, lean: -0.08, scaleY: 1.06 },
+    ganondorf: { armUp: 0.4, armBackUp: 0.4, legFwdX: 4, legFwdLift: 18, lean: -0.2, scaleY: 1.05 },
   },
   // 空N: 体を丸めて回る。
   nair: {
-    mario: { armReach: 0.6, armBackReach: 0.6, legFwdLift: 8, legBackLift: 8, scaleX: 1.06, scaleY: 0.96 },
-    link: { armReach: 0.9, armBackReach: 0.5, armUp: 0.2, legFwdLift: 6, legBackLift: 6 },
-    pikachu: { armReach: 0.5, armBackReach: 0.5, legFwdLift: 9, legBackLift: 9, scaleY: 0.95, scaleX: 1.06 },
-    kirby: { legFwdLift: 9, legBackLift: 9, armReach: 0.5, armBackReach: 0.5, scaleX: 1.08, scaleY: 0.94 },
-    donkeyKong: { armReach: 0.8, armBackReach: 0.8, legFwdLift: 7, legBackLift: 7, lean: 0.05 },
-    fox: { legFwdX: 14, legFwdLift: 8, armReach: 0.4, lean: 0.08 },
-    krool: { armReach: 0.7, armBackReach: 0.7, legFwdLift: 6, scaleX: 1.05 },
-    steve: { armReach: 0.7, armBackReach: 0.7, legFwdLift: 6, scaleY: 0.97 },
-    kazuya: { armReach: 0.8, armBackReach: 0.6, legFwdLift: 8, lean: 0.06 },
-    bowser: { armReach: 0.6, armBackReach: 0.6, legFwdLift: 5, scaleX: 1.05 },
-    ganondorf: { armReach: 0.7, armBackReach: 0.7, legFwdLift: 7, lean: 0.05 },
+    mario: { armReach: -0.3, armBackReach: -0.3, legFwdX: 16, legFwdLift: 8, legBackX: -6, legBackLift: 4, lean: 0.12 },
+    link: { armReach: -0.2, legFwdX: 16, legFwdLift: 8, lean: 0.12 },
+    pikachu: { armReach: 0.5, armBackReach: 0.5, legFwdLift: 9, legBackLift: 9, lean: 0.06, scaleY: 0.94, scaleX: 1.08 },
+    kirby: { armReach: 0.8, armBackReach: 0.8, legFwdLift: 10, legBackLift: 10, scaleY: 0.94, scaleX: 1.1 },
+    donkeyKong: { armUp: 0.1, armReach: 1, armBackReach: 1, legFwdLift: 6, legBackLift: 6, lean: 0.05, scaleX: 1.08 },
+    fox: { armReach: 0.2, legFwdX: 16, legFwdLift: 8, lean: 0.08 },
+    krool: { armUp: 0.5, armReach: 0.8, armBackReach: 0.8, legFwdLift: 6, lean: 0.2, scaleX: 1.06 },
+    steve: { armUp: -0.3, armReach: 1, lean: 0.1 },
+    kazuya: { armUp: -0.4, armReach: 1, legFwdLift: 6, legBackLift: 6, lean: 0.14, crouch: 0.3 },
+    bowser: { armReach: 1, armBackReach: 1, legFwdX: 12, legBackX: -12, lean: 0.05, scaleX: 1.08 },
+    ganondorf: { armReach: 0.6, legBackX: -16, legBackLift: 8, lean: 0.1 },
   },
   // 空前: 前に突き出す。
   fair: {
-    mario: { armReach: 1, armUp: -0.1, lean: 0.14, legFwdX: 10, legFwdLift: 4 },
-    link: { armReach: 1, armUp: 0.15, lean: 0.1, legFwdX: 6 },
-    pikachu: { armReach: 0.9, armUp: 0.1, legFwdX: 12, legFwdLift: 6, lean: 0.1 },
-    kirby: { legFwdX: 18, legFwdLift: 8, armReach: 0.6, armUp: 0.1, lean: 0.12 },
-    donkeyKong: { armReach: 1, armUp: -0.3, lean: 0.16, legFwdX: 8 },
-    fox: { legFwdX: 18, legFwdLift: 8, armReach: 0.4, lean: 0.14 },
-    krool: { armReach: 1, armUp: 0.1, lean: 0.12, legFwdX: 8 },
-    steve: { armReach: 1, armUp: 0.1, lean: 0.1, legFwdX: 6 },
-    kazuya: { armReach: 1, armUp: 0.1, lean: 0.14, legFwdX: 8 },
-    bowser: { armReach: 1, armUp: -0.1, lean: 0.15, legFwdX: 8 },
-    ganondorf: { armReach: 1, armUp: 0.1, lean: 0.14, legFwdX: 8 },
+    mario: { armUp: -0.6, armReach: 1, legFwdX: 8, lean: 0.2 },
+    link: { armUp: 0.3, armReach: 1, legFwdX: 6, lean: 0.14 },
+    pikachu: { armUp: 0.1, armReach: 1, legFwdX: 12, legFwdLift: 6, lean: 0.16, scaleY: 0.97 },
+    kirby: { armReach: 0.5, legFwdX: 18, legFwdLift: 8, lean: 0.12 },
+    donkeyKong: { armUp: -0.7, armReach: 1, legFwdX: 6, lean: 0.2 },
+    fox: { armReach: 0.4, legFwdX: 18, legFwdLift: 8, lean: 0.12 },
+    krool: { armBackReach: 0.6, armBackUp: 0.3, legFwdX: 16, legFwdLift: 10, lean: 0.14 },
+    steve: { armUp: -0.4, armReach: 1, lean: 0.16 },
+    kazuya: { armBackReach: -0.5, legFwdX: 18, legFwdLift: 8, lean: 0.14 },
+    bowser: { armUp: -0.5, armReach: 1, legFwdX: 6, lean: 0.16 },
+    ganondorf: { armUp: -0.5, armReach: 1, legFwdX: 8, lean: 0.2 },
   },
   // 空後: 後ろに蹴る・振る。
   bair: {
-    mario: { legBackX: -18, legBackLift: 8, armBackReach: 0.5, lean: -0.1 },
-    link: { armBackReach: 0.9, armBackUp: 0.3, legBackX: -10, legBackLift: 6, lean: -0.08 },
-    pikachu: { legBackX: -16, legBackLift: 10, armBackReach: 0.5, lean: -0.1 },
-    kirby: { legBackX: -18, legBackLift: 10, armBackReach: 0.5, lean: -0.08 },
-    donkeyKong: { legBackX: -16, legBackLift: 8, armBackReach: 0.7, lean: -0.1 },
-    fox: { legBackX: -18, legBackLift: 10, lean: -0.1 },
-    krool: { armBackReach: 1, armBackUp: 0.4, legBackX: -12, legBackLift: 6, lean: -0.1 },
-    steve: { armBackReach: 0.9, legBackX: -12, legBackLift: 6, lean: -0.08 },
-    kazuya: { legBackX: -16, legBackLift: 10, armBackReach: 0.6, lean: -0.1 },
-    bowser: { armBackReach: 0.9, legBackX: -12, legBackLift: 6, lean: -0.1 },
-    ganondorf: { legBackX: -16, legBackLift: 10, armBackReach: 0.6, lean: -0.1 },
+    mario: { armBackReach: 0.6, legBackX: -18, legBackLift: 8, lean: -0.12 },
+    link: { armBackReach: 0.5, legBackX: -16, legBackLift: 8, lean: -0.1 },
+    pikachu: { armBackReach: 0.5, legBackX: -18, legBackLift: 10, lean: -0.14, scaleY: 0.97, scaleX: 1.06 },
+    kirby: { armBackReach: 0.5, legBackX: -18, legBackLift: 10, lean: -0.12 },
+    donkeyKong: { armBackReach: 0.5, legBackX: -18, legBackLift: 8, lean: -0.12 },
+    fox: { legBackX: -18, legBackLift: 8, lean: -0.08 },
+    krool: { armBackReach: -1, armBackUp: 0.3, legBackX: -4, legBackLift: 4, lean: 0.18 },
+    steve: { armUp: -0.4, armReach: 1, legBackX: -4, legBackLift: 4, lean: 0.14 },
+    kazuya: { armBackReach: 0.5, legBackX: -18, legBackLift: 8, lean: 0.1 },
+    bowser: { armBackReach: -0.3, legBackX: -18, legBackLift: 8, lean: -0.14, scaleY: 0.97 },
+    ganondorf: { armBackReach: -1, armBackUp: 0.1, legBackX: -4, legBackLift: 4, lean: -0.14 },
   },
   // 空下: 下に踏み込む・突き刺す。
   dair: {
-    mario: { legFwdLift: -6, legBackLift: -6, armUp: -0.6, armReach: 0.5, lean: 0.12, scaleY: 1.06 },
-    link: { armUp: -1, armReach: 0.1, armBackReach: -0.2, legFwdLift: -4, legBackLift: -4, scaleY: 1.08, lean: 0.08 },
-    pikachu: { legFwdLift: -5, legBackLift: -5, armUp: -0.5, lean: 0.12, scaleY: 1.05 },
-    kirby: { legFwdLift: -8, legFwdX: 6, armUp: -0.4, lean: 0.1 },
-    donkeyKong: { armUp: -0.8, armReach: 0.6, armBackUp: -0.5, legFwdLift: -4, lean: 0.14 },
-    fox: { legFwdLift: -6, legBackLift: -6, legFwdX: 8, armUp: -0.4, lean: 0.12 },
-    krool: { legFwdLift: -8, legFwdX: 4, armUp: -0.5, lean: 0.14, scaleY: 1.04 },
-    steve: { legFwdLift: -6, armUp: -0.7, armReach: 0.4, lean: 0.1 },
-    kazuya: { legFwdLift: -8, legFwdX: 6, armUp: -0.4, lean: 0.12 },
-    bowser: { legFwdLift: -6, armUp: -0.6, lean: 0.14, scaleY: 1.03 },
-    ganondorf: { legFwdLift: -8, legFwdX: 6, armUp: -0.5, lean: 0.12 },
+    mario: { armUp: -0.8, armReach: 1, legFwdX: 6, lean: 0.18, scaleY: 1.05 },
+    link: { armUp: -1, armReach: 0.1, legFwdLift: -6, legBackLift: -6, lean: 0.1, scaleY: 1.08 },
+    pikachu: { armUp: -0.7, legFwdLift: -8, lean: 0.14, scaleY: 1.05 },
+    kirby: { legFwdX: 4, legFwdLift: -10, lean: 0.1, scaleY: 1.07 },
+    donkeyKong: { armUp: 0.6, armReach: 0.5, armBackReach: 0.5, armBackUp: 0.6, legFwdX: 6, legFwdLift: -10, lean: 0.16, scaleY: 1.06 },
+    fox: { legFwdX: 6, legFwdLift: -8, lean: 0.1, scaleY: 1.06 },
+    krool: { armUp: 1, armBackUp: 0.6, legFwdX: 4, legFwdLift: -10, lean: 0.08, scaleY: 1.07 },
+    steve: { armUp: -0.5, legFwdLift: -4, lean: 0.2, crouch: 0.6, scaleY: 1.03 },
+    kazuya: { armUp: 0.2, legFwdX: 10, legFwdLift: -8, lean: 0.16, scaleY: 1.04 },
+    bowser: { armUp: -0.4, legFwdLift: -6, lean: 0.15, scaleY: 0.95, scaleX: 1.06, tumble: Math.PI },
+    ganondorf: { legFwdX: 8, legFwdLift: -10, legBackLift: -8, lean: 0.14, scaleY: 1.06 },
   },
   // 横強: 前に突く・斬る。
   ftilt: {
@@ -382,13 +392,19 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     bowser: { crouch: 0.7, armReach: 0.9, armUp: -0.5 },
     ganondorf: { crouch: 0.7, armReach: 0.9, armUp: -0.5 },
   },
-  // 弱 (汎用パンチと違うキャラだけ)。
+  // 弱 (トレース仕様通り)。
   jab: {
-    link: { armReach: 1, armUp: 0.15, lean: 0.1 },
-    kirby: { legFwdX: 12, legFwdLift: 6, armReach: 0.5, lean: 0.1 },
-    donkeyKong: { armReach: 1, armUp: -0.1, lean: 0.12 },
-    fox: { legFwdX: 14, legFwdLift: 6, armReach: 0.4, lean: 0.1 },
-    kazuya: { armReach: 1, armUp: 0.2, lean: 0.12 },
+    mario: { armUp: 0.1, armReach: 1, lean: 0.1 },
+    link: { armUp: -0.2, armReach: 1, lean: 0.12 },
+    pikachu: { armUp: 0, armReach: 0.8, legFwdX: 6, lean: 0.14 },
+    kirby: { armUp: 0.1, armReach: 0.8, legFwdX: 6, lean: 0.1 },
+    donkeyKong: { armUp: -0.1, armReach: 1, lean: 0.14 },
+    fox: { armUp: 0.1, armReach: 1, legFwdX: 6, lean: 0.12 },
+    krool: { armUp: 0.1, armReach: 1, lean: 0.12 },
+    steve: { armUp: 0.1, armReach: 1, lean: 0.1 },
+    kazuya: { armUp: 0.15, armReach: 1, legFwdX: 8, legBackX: -8, lean: 0.14 },
+    bowser: { armUp: 0.05, armReach: 1, lean: 0.12 },
+    ganondorf: { armUp: 0.1, armReach: 1, lean: 0.08 },
   },
   // ダッシュ攻撃 (汎用と違うキャラだけ)。
   dash: {
@@ -398,45 +414,45 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
   },
   // 横スマッシュ (振り抜きの姿勢)。
   fsmash: {
-    mario: { armReach: 1.1, lean: 0.2 },
-    link: { armReach: 1.1, armUp: 0.2, lean: 0.14 },
-    pikachu: { armReach: 1, legFwdX: 10, lean: 0.14 },
-    kirby: { legFwdX: 16, legFwdLift: 6, armReach: 0.6, lean: 0.14 },
-    donkeyKong: { armReach: 1.1, lean: 0.2 },
-    fox: { legFwdX: 16, legFwdLift: 6, armReach: 0.5, lean: 0.16 },
-    krool: { armReach: 1.1, lean: 0.18 },
-    steve: { armReach: 1.1, lean: 0.14 },
-    kazuya: { armReach: 1.1, lean: 0.18 },
-    bowser: { armReach: 1.1, lean: 0.2 },
-    ganondorf: { armReach: 1.1, lean: 0.2, scaleY: 1.05 },
+    mario: { armUp: 0, armReach: 1.1, legFwdX: 10, legFwdLift: 2, lean: 0.22 },
+    link: { armUp: -0.2, armReach: 1.1, legFwdX: 8, lean: 0.2 },
+    pikachu: { armUp: 0.2, armReach: 1, legFwdX: 10, lean: 0.2 },
+    kirby: { armUp: 0.1, armReach: 0.4, legFwdX: 18, legFwdLift: 8, lean: 0.18 },
+    donkeyKong: { armUp: 0.1, armReach: 1.1, armBackReach: 1.1, lean: 0.2 },
+    fox: { armReach: 0.3, legFwdX: 18, legFwdLift: 10, lean: 0.18, scaleY: 1.04 },
+    krool: { armUp: 0.15, armReach: 1.15, legFwdX: 14, legBackX: -10, lean: 0.24 },
+    steve: { armUp: 0.1, armReach: 1.1, legFwdX: 8, legBackX: -4, lean: 0.16 },
+    kazuya: { armUp: 0.1, armReach: 1.15, legFwdX: 16, legBackX: -10, lean: 0.26 },
+    bowser: { armBackReach: -0.4, legFwdX: 16, legFwdLift: 8, legBackX: -8, legBackLift: 8, lean: -0.12 },
+    ganondorf: { armUp: -0.8, armReach: 1.1, legFwdX: 10, lean: 0.26 },
   },
-  // 上スマッシュ (両腕で上に叩くキャラもいる)。
+  // 上スマッシュ (トレース仕様通り)。
   usmash: {
-    mario: { armUp: 1, armBackUp: 0.5, armReach: 0.2, lean: -0.06 },
-    link: { armUp: 1, armReach: 0.1, lean: -0.06 },
-    pikachu: { armUp: 0.9, armReach: 0.2, lean: -0.12 },
-    kirby: { legFwdLift: 18, legFwdX: 6, armUp: 0.6, lean: -0.06 },
-    donkeyKong: { armUp: 1, armBackUp: 1, armReach: 0.2, lean: -0.06 },
-    fox: { legFwdLift: 16, legFwdX: 6, armUp: 0.7, lean: -0.08 },
-    krool: { armUp: 1, armBackUp: 0.8, armReach: 0.3, lean: -0.08 },
-    steve: { armUp: 1, armReach: 0.1, lean: -0.06 },
-    kazuya: { armUp: 1, legFwdLift: 12, legFwdX: 4, lean: -0.08 },
-    bowser: { armUp: 0.8, armBackUp: 0.8, lean: -0.14 },
-    ganondorf: { armUp: 1, armBackUp: 0.5, lean: -0.08, scaleY: 1.06 },
+    mario: { armUp: 1, armReach: 0.2, armBackUp: 0.3, lean: -0.14, scaleY: 1.06 },
+    link: { armUp: 1, armReach: 0.3, armBackUp: 0.3, legFwdX: 4, legBackX: -4, lean: -0.06 },
+    pikachu: { armUp: 0.6, legFwdLift: 12, legBackLift: 8, lean: -0.2, scaleY: 1.05 },
+    kirby: { armUp: 0.3, legFwdX: 6, legFwdLift: 20, lean: -0.18, scaleY: 1.04 },
+    donkeyKong: { armUp: 1, armReach: 0.2, armBackReach: 0.2, armBackUp: 1, lean: -0.14, scaleY: 1.06 },
+    fox: { armUp: 0.3, legFwdX: 8, legFwdLift: 18, lean: -0.16, scaleY: 1.05 },
+    krool: { armUp: 0.8, armBackUp: 0.5, legFwdLift: 10, lean: -0.2, scaleY: 1.05 },
+    steve: { armUp: 1, armReach: 0.4, lean: -0.08, scaleY: 1.06 },
+    kazuya: { armUp: 1, armReach: 0.2, legFwdX: 8, legBackX: -8, lean: -0.14, scaleY: 1.05 },
+    bowser: { armUp: 0.4, legFwdLift: 12, legBackLift: 12, lean: -0.18, scaleY: 1.08 },
+    ganondorf: { armUp: 1, armReach: 0.3, armBackUp: 0.5, lean: -0.2, scaleY: 1.07 },
   },
-  // 下スマッシュ (両腕・両足で地面を叩く)。
+  // 下スマッシュ (トレース仕様通り)。
   dsmash: {
-    mario: { armReach: 0.9, armBackReach: 0.9, crouch: 0.7 },
-    link: { armReach: 1, armBackReach: 0.8, crouch: 0.6 },
-    pikachu: { armReach: 0.8, armBackReach: 0.8, crouch: 0.7 },
-    kirby: { legFwdX: 12, legBackX: -12, crouch: 0.7 },
-    donkeyKong: { armReach: 1, armBackReach: 1, crouch: 0.8 },
-    fox: { legFwdX: 12, legBackX: -12, crouch: 0.6 },
-    krool: { armReach: 1, armBackReach: 1, crouch: 0.8 },
-    steve: { armReach: 0.9, armBackReach: 0.9, crouch: 0.6 },
-    kazuya: { armReach: 0.9, armBackReach: 0.9, crouch: 0.7 },
-    bowser: { armReach: 1, armBackReach: 1, crouch: 0.8 },
-    ganondorf: { armReach: 1, armBackReach: 1, crouch: 0.7 },
+    mario: { armUp: -0.5, armReach: 0.5, legFwdX: 14, legFwdLift: 4, lean: 0.1, crouch: 0.7, scaleY: 0.94 },
+    link: { armUp: -0.6, armReach: 1, lean: 0.12, crouch: 0.7, scaleY: 0.94 },
+    pikachu: { armReach: 0.9, armBackReach: 0.9, lean: 0.1, crouch: 0.6, scaleY: 0.94, scaleX: 1.08 },
+    kirby: { legFwdX: 14, legBackX: -14, lean: 0.05, crouch: 0.75, scaleY: 0.94, scaleX: 1.1 },
+    donkeyKong: { armUp: -0.8, armReach: 0.9, armBackReach: 0.9, lean: 0.08, crouch: 0.8, scaleY: 0.94 },
+    fox: { legFwdX: 16, legFwdLift: 2, legBackX: -16, lean: 0.02, crouch: 0.65, scaleY: 0.95 },
+    krool: { armUp: -0.5, lean: 0.25, crouch: 0.85, scaleY: 0.88, scaleX: 1.12 },
+    steve: { armUp: -0.6, armReach: 1, lean: 0.2, crouch: 0.8 },
+    kazuya: { armUp: -0.7, armReach: 0.9, lean: 0.25, crouch: 0.8 },
+    bowser: { armUp: -0.4, armReach: 1, legFwdX: 8, lean: 0.18, crouch: 0.4 },
+    ganondorf: { armUp: -0.1, armReach: 1, lean: 0.2, crouch: 0.75 },
   },
   // 通常必殺 (DK のためパンチは表に入れない。専用ブランチを残す)。
   neutralB: {
@@ -465,19 +481,19 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     bowser: { armReach: 1, lean: 0.2, legFwdX: 8, crouch: 0.2 },
     ganondorf: { armReach: 1, lean: 0.2, legFwdX: 8 },
   },
-  // 上必殺: 上昇の構え (エフェクトは drawFighter 側の上Bブロックで分ける)。
+  // 上必殺: 上昇の構え (トレース仕様通り)。
   upB: {
-    mario: { armUp: 1, armReach: 0.2, armBackUp: 0.4, lean: -0.08, legFwdLift: 8, legBackLift: 8, scaleY: 1.06 },
-    link: { armUp: 0.9, armReach: 0.6, armBackReach: 0.4, lean: 0.05, legFwdLift: 6, legBackLift: 6 },
-    pikachu: { armUp: 0.4, armReach: 0.8, armBackReach: 0.8, lean: 0.15, scaleY: 1.02 },
-    kirby: { armUp: 1, armReach: 0.3, armBackUp: 0.3, lean: -0.1, legFwdLift: 6 },
-    donkeyKong: { armReach: 0.9, armBackReach: 0.9, armUp: 0.3, armBackUp: 0.3, lean: 0, legFwdLift: 6, legBackLift: 6 },
-    fox: { armReach: -0.4, armBackReach: -0.4, armUp: 0.2, lean: 0.2, legFwdLift: 8, legBackLift: 8 },
-    krool: { armUp: 1, armBackUp: 0.5, armReach: 0.2, lean: -0.05, legFwdLift: 8, legBackLift: 8 },
-    steve: { armReach: 1, armBackReach: 1, armUp: 0.2, lean: 0.12, legFwdLift: 4, legBackLift: 4 },
-    kazuya: { armUp: 1, armReach: 0.2, armBackUp: 0.3, lean: -0.12, legFwdLift: 8, scaleY: 1.05 },
-    bowser: { armReach: 0.2, armBackReach: 0.2, armUp: 0.3, crouch: 0.3, scaleY: 0.95, scaleX: 1.05, legFwdLift: 6, legBackLift: 6 },
-    ganondorf: { armUp: 1, armReach: 0.5, armBackUp: 0.3, lean: -0.1, legFwdLift: 8, scaleY: 1.05 },
+    mario: { armUp: 1, armReach: 0.2, legFwdLift: 8, legBackLift: 8, lean: -0.06, scaleY: 1.08 },
+    link: { armUp: 0.2, armReach: 1, armBackReach: 1, legFwdLift: 6, legBackLift: 6, lean: 0, scaleY: 1.05 },
+    pikachu: { armUp: -0.2, armReach: 0.6, armBackReach: 0.6, legFwdLift: 6, legBackLift: 6, lean: 0.18, scaleY: 0.95, scaleX: 1.06 },
+    kirby: { armUp: 1, armReach: 0.2, legFwdLift: 4, lean: -0.06, scaleY: 1.08 },
+    donkeyKong: { armUp: 0.2, armReach: 1, armBackReach: 1, legFwdLift: 6, legBackLift: 6, lean: 0.05 },
+    fox: { armUp: 0.1, armReach: -0.4, armBackReach: -0.4, legFwdLift: 8, legBackLift: 8, lean: 0.2, scaleY: 1.08 },
+    krool: { armUp: 0.6, armReach: 0.3, armBackUp: 0.6, legFwdLift: 6, legBackLift: 6, lean: -0.05, scaleY: 1.04 },
+    steve: { armUp: -0.3, armReach: 0.5, armBackReach: 0.5, legFwdLift: 4, legBackLift: 4, lean: 0.14, scaleY: 0.94, scaleX: 1.06 },
+    kazuya: { armUp: 0.8, armReach: 0.4, armBackReach: 0.4, armBackUp: 0.8, legFwdLift: 6, lean: -0.08, scaleY: 1.06 },
+    bowser: { armUp: -0.3, legFwdLift: 6, lean: 0.1, crouch: 0.4, scaleY: 0.96, scaleX: 1.05 },
+    ganondorf: { armUp: 1, armReach: 0.4, armBackUp: 0.5, legFwdLift: 6, lean: -0.08, scaleY: 1.07 },
   },
   // 下必殺: 下に構える。
   downB: {
@@ -492,6 +508,183 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { crouch: 0.7, armReach: 0.8, lean: 0.1 },
     bowser: { crouch: 0.8, armUp: -0.5, scaleY: 0.9, scaleX: 1.1 },
     ganondorf: { crouch: 0.8, armUp: -0.5, scaleY: 0.9 },
+  },
+};
+/** キャラ別 攻撃ポーズ表 (構えコマ)。windup 時に active ポーズの代わりに
+    使う。仕様書のコマ1 (振りかぶり・ため) にあたる。表に無い (キャラ, 技) は
+    active ポーズを 0.35 倍で代用する。 */
+
+const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
+  // 横スマッシュ (振り抜きの姿勢)。
+  fsmash: {
+    mario: { armUp: -0.2, armReach: -0.7, legBackX: -6, lean: -0.18, crouch: 0.25 },
+    link: { armUp: 0.9, armReach: -0.6, armBackReach: 0.4, lean: -0.14, crouch: 0.2 },
+    pikachu: { armUp: -0.3, armBackUp: -0.2, lean: -0.2, crouch: 0.25, scaleY: 0.97 },
+    kirby: { armBackReach: -0.3, legBackX: -6, lean: -0.16, crouch: 0.3 },
+    donkeyKong: { armUp: -0.2, armReach: -0.4, armBackReach: -0.4, lean: -0.08, crouch: 0.2 },
+    fox: { armBackReach: -0.2, legFwdLift: 4, lean: 0.1, crouch: 0.5 },
+    krool: { armUp: 0.6, armReach: -0.8, armBackUp: 0.5, legFwdX: -4, legBackX: -10, lean: -0.22, crouch: 0.3 },
+    steve: { armUp: 0.1, armReach: -0.8, lean: -0.08, crouch: 0.1 },
+    kazuya: { armUp: 0.5, armReach: -0.3, lean: -0.1, crouch: 0.5 },
+    bowser: { armBackReach: -0.3, lean: 0.05, crouch: 0.4 },
+    ganondorf: { armUp: 1, armReach: -0.5, armBackReach: 0.3, lean: -0.16, crouch: 0.2 },
+  },
+  // 上スマッシュ (トレース仕様通り)。
+  usmash: {
+    mario: { armUp: -0.4, armReach: -0.2, lean: 0.1, crouch: 0.5 },
+    link: { armUp: 0.4, armReach: -0.5, lean: -0.08, crouch: 0.15 },
+    pikachu: { armUp: -0.2, lean: 0.05, crouch: 0.5 },
+    kirby: { legBackX: -4, lean: 0.05, crouch: 0.4 },
+    donkeyKong: { armUp: -0.3, armBackUp: -0.3, lean: 0.05, crouch: 0.4 },
+    fox: { legFwdLift: 4, lean: 0.08, crouch: 0.5 },
+    krool: { armUp: -0.5, lean: 0.12, crouch: 0.6 },
+    steve: { armUp: 0.8, armReach: 0.2, lean: -0.1, crouch: 0.1 },
+    kazuya: { armUp: -0.3, armBackUp: -0.3, legFwdX: 6, legBackX: -8, lean: 0.1, crouch: 0.6 },
+    bowser: { armUp: -0.4, lean: 0.1, crouch: 0.8, scaleY: 0.92, scaleX: 1.08 },
+    ganondorf: { armUp: -0.6, armReach: 0.4, lean: 0.08, crouch: 0.4 },
+  },
+  // 下スマッシュ (トレース仕様通り)。
+  dsmash: {
+    mario: { armUp: -0.3, lean: 0.08, crouch: 0.7 },
+    link: { armUp: -0.3, armReach: 0.5, lean: 0.05, crouch: 0.7 },
+    pikachu: { lean: 0.05, crouch: 0.5, scaleY: 0.96 },
+    kirby: { legFwdX: 8, legBackX: -8, lean: 0.05, crouch: 0.7 },
+    donkeyKong: { armReach: -0.4, armBackReach: -0.4, lean: 0.05, crouch: 0.6 },
+    fox: { legFwdX: 6, legBackX: -6, crouch: 0.7 },
+    krool: { armReach: -0.3, armBackReach: -0.3, lean: 0.1, crouch: 0.6 },
+    steve: { armUp: -0.4, armReach: 0.5, lean: 0.2, crouch: 0.8 },
+    kazuya: { armUp: 0.2, armReach: 1, armBackReach: 1, legFwdX: 8, legBackX: -8, crouch: 0.2 },
+    bowser: { armUp: 0.1, armReach: 0.7, lean: 0.1, crouch: 0.3 },
+    ganondorf: { armUp: -0.2, armReach: 0.5, lean: 0.1, crouch: 0.7 },
+  },
+  // 空前: 前に突き出す。
+  fair: {
+    mario: { armUp: 1, armReach: 0.2, lean: -0.05, scaleY: 1.04 },
+    link: { armUp: 0.7, armReach: -0.4, lean: -0.08 },
+    pikachu: { armUp: 0.2, lean: -0.08, scaleY: 0.97 },
+    kirby: { legFwdX: 6, legFwdLift: 6, lean: 0.08 },
+    donkeyKong: { armUp: 1, armBackUp: 0.8, lean: -0.06, scaleY: 1.03 },
+    fox: { legFwdX: 6, legFwdLift: 6, lean: 0.06 },
+    krool: { armBackReach: 0.4, legFwdX: 4, legFwdLift: 8, lean: 0.05 },
+    steve: { armUp: 1, armReach: 0.1, lean: -0.05 },
+    kazuya: { armUp: 0.2, armReach: 0.5, legFwdX: 6, lean: 0.05 },
+    bowser: { armUp: 0.8, armReach: 0.3, lean: 0.05 },
+    ganondorf: { armUp: 1, armReach: 0.2, lean: -0.1, scaleY: 1.04 },
+  },
+  // 空後: 後ろに蹴る・振る。
+  bair: {
+    mario: { armBackReach: 0.3, legBackX: -8, legBackLift: 6, lean: -0.05 },
+    link: { armReach: 0.3, legBackX: -6, lean: -0.05 },
+    pikachu: { legBackX: -8, legBackLift: 6, lean: -0.05 },
+    kirby: { legBackX: -8, legBackLift: 6, lean: -0.05 },
+    donkeyKong: { legBackX: -8, legBackLift: 6, lean: -0.05 },
+    fox: { legBackX: -6, lean: -0.05 },
+    krool: { armBackReach: -0.6, armBackUp: 0.6, lean: 0.1 },
+    steve: { armUp: 1, armReach: 0.1, lean: -0.05 },
+    kazuya: { armUp: 1, armBackUp: 0.5, lean: -0.08 },
+    bowser: { legBackX: -8, legBackLift: 6, lean: -0.05 },
+    ganondorf: { armUp: 0.2, armReach: -0.6, lean: -0.1 },
+  },
+  // 空上: 上に届くポーズ (トレース仕様通り)。
+  uair: {
+    mario: { armUp: 0.6, armReach: 0.2, legFwdLift: 6, lean: -0.05 },
+    link: { armUp: 0.7, armReach: -0.3, lean: -0.06 },
+    pikachu: { armUp: 0.3, lean: 0.05 },
+    kirby: { legFwdLift: 6, lean: 0.05, crouch: 0.2 },
+    donkeyKong: { armUp: -0.2, lean: 0.05 },
+    fox: { armUp: 0.3, legFwdLift: 6, lean: -0.1 },
+    krool: { armUp: -0.3, lean: 0.05, crouch: 0.4 },
+    steve: { armUp: 0.7, armReach: 0.3, lean: -0.12 },
+    kazuya: { armReach: 0.2, legFwdX: 4, legFwdLift: 8, lean: 0.05 },
+    bowser: { armUp: 0.3, legFwdLift: 4, lean: 0.05 },
+    ganondorf: { legFwdLift: 6, legBackLift: 4, lean: -0.12 },
+  },
+  // 空下: 下に踏み込む・突き刺す。
+  dair: {
+    mario: { armUp: 1, armReach: 0.2, lean: -0.05, scaleY: 1.05 },
+    link: { armUp: 0.8, armReach: 0.2, lean: -0.05 },
+    pikachu: { armUp: -0.3, lean: 0.1, scaleY: 0.97 },
+    kirby: { legFwdLift: 2, lean: 0.05, scaleY: 0.98 },
+    donkeyKong: { armUp: 0.4, armBackUp: 0.4, legFwdLift: 4, lean: 0.05 },
+    fox: { legFwdLift: 4, legBackLift: 4, lean: 0.05, scaleY: 1.02 },
+    krool: { armUp: -0.2, legFwdLift: 6, lean: 0.1, scaleY: 0.96 },
+    steve: { armUp: -0.5, armReach: 0.4, lean: 0.2, crouch: 0.6 },
+    kazuya: { armReach: -0.3, lean: 0.1, crouch: 0.4, scaleY: 0.95 },
+    bowser: { lean: 0.05, crouch: 0.3, scaleY: 0.98 },
+    ganondorf: { armUp: -0.2, legFwdLift: 8, legBackLift: 8, lean: 0.05 },
+  },
+  // 空N: 体を丸めて回る。
+  nair: {
+    mario: { armBackReach: -0.2, legFwdX: 6, legFwdLift: 6, lean: 0.06 },
+    link: { legFwdX: 6, legFwdLift: 6, lean: 0.05 },
+    pikachu: { armUp: 0.2, lean: 0.05, scaleY: 0.97 },
+    kirby: { armReach: 0.4, armBackReach: 0.4, scaleY: 0.96, scaleX: 1.05 },
+    donkeyKong: { armUp: 0.2, armReach: 0.5, armBackReach: 0.5, lean: 0.05 },
+    fox: { legFwdX: 6, legFwdLift: 6, lean: 0.05 },
+    krool: { armUp: -0.3, lean: 0.15, crouch: 0.15 },
+    steve: { armUp: 0.1, armReach: 0.7, lean: 0.05 },
+    kazuya: { armReach: 0.5, lean: 0.08, crouch: 0.3 },
+    bowser: { armReach: 0.6, armBackReach: 0.6, legFwdX: 6, legBackX: -6, lean: 0.05 },
+    ganondorf: { legBackX: -8, legBackLift: 6, lean: 0.05 },
+  },
+  // 弱 (トレース仕様通り)。
+  jab: {
+    mario: { armReach: 0.3, lean: 0.05 },
+    link: { armUp: 0.5, armReach: -0.4, lean: -0.06 },
+    pikachu: { armUp: -0.1, lean: -0.06 },
+    kirby: { armReach: 0.3, lean: 0.05 },
+    donkeyKong: { armUp: 0, armReach: 0.3, lean: 0.06 },
+    fox: { armReach: 0.3, lean: 0.06 },
+    krool: { armReach: 0.3, lean: 0.05 },
+    steve: { armUp: 0.1, armReach: 0.4, lean: 0.05 },
+    kazuya: { armUp: 0.2, armReach: 0.4, legFwdX: 4, legBackX: -6, lean: 0.05 },
+    bowser: { armReach: 0.3, lean: 0.06 },
+    ganondorf: { armReach: 0.3, lean: 0.05 },
+  },
+  // 上必殺: 上昇の構え (トレース仕様通り)。
+  upB: {
+    mario: { armUp: -0.3, armReach: -0.2, lean: 0.08, crouch: 0.6 },
+    link: { armUp: 0.2, armReach: 0.6, lean: 0.05 },
+    pikachu: { armUp: -0.2, lean: 0.1, scaleY: 0.94, scaleX: 1.06 },
+    kirby: { armUp: 0.8, armReach: 0.3, lean: -0.05 },
+    donkeyKong: { armUp: 0.1, armReach: 1, lean: 0.1 },
+    fox: { armUp: 0.3, lean: 0.05, crouch: 0.6, scaleY: 0.96 },
+    krool: { armUp: 0.3, lean: 0.05, crouch: 0.4 },
+    steve: { armUp: 0.2, lean: 0.1, crouch: 0.4 },
+    kazuya: { armUp: 0.4, armReach: 0.3, lean: 0.05, crouch: 0.5 },
+    bowser: { lean: 0.05, crouch: 0.5, scaleY: 0.95, scaleX: 1.05 },
+    ganondorf: { armUp: 0.8, armReach: 0.3, lean: -0.05, scaleY: 1.04 },
+  },
+};
+/** キャラ別 攻撃ポーズ表 (active 後半の 2 段目)。active の進行が半分を
+    超えたら active ポーズの代わりに使う。前→後ろの薙ぎ払い (下スマッシュの
+    後ろ斬り、リンク横スマッシュの 2 段目) や、クルール上スマッシュの腹落とし、
+    ガノンドロフ空中Nの回し蹴りなど、仕様書でコマが分かれている 2 段技用。 */
+
+const ATTACK_POSES_ACTIVE2: Record<string, Record<string, PoseVals>> = {
+  // 横スマッシュ (振り抜きの姿勢)。
+  fsmash: {
+    link: { armUp: 0.4, armReach: 1, armBackReach: 0.3, lean: 0.16 },
+  },
+  // 上スマッシュ (トレース仕様通り)。
+  usmash: {
+    link: { armUp: 1, armReach: 0.5, lean: -0.1, scaleY: 1.06 },
+    krool: { armUp: -0.6, armReach: 0.3, armBackReach: 0.3, lean: 0.3, crouch: 0.6, scaleY: 0.9, scaleX: 1.1 },
+  },
+  // 下スマッシュ (トレース仕様通り)。
+  dsmash: {
+    mario: { armUp: -0.5, armBackReach: 0.5, legBackX: -14, legBackLift: 4, lean: -0.1, crouch: 0.7, scaleY: 0.94 },
+    link: { armReach: -0.5, armBackReach: 1, armBackUp: -0.6, lean: -0.12, crouch: 0.7, scaleY: 0.94 },
+    bowser: { armBackReach: -1, armBackUp: -0.4, legBackX: -8, lean: -0.18, crouch: 0.4 },
+    ganondorf: { armReach: -0.6, armBackReach: -0.5, lean: -0.2, crouch: 0.75 },
+  },
+  // 空上: 上に届くポーズ (トレース仕様通り)。
+  uair: {
+    krool: { armUp: 0.8, armBackUp: 0.8, legFwdLift: 4, legBackLift: 4, lean: -0.2, scaleY: 0.98 },
+  },
+  // 空N: 体を丸めて回る。
+  nair: {
+    ganondorf: { armReach: 0.5, legFwdX: 16, legFwdLift: 10, lean: 0.14 },
   },
 };
 
@@ -728,17 +921,29 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   }
 
   // --- キャラ別 攻撃ポーズ (上書き): 技ごとに腕・脚・体の向きをキャラらしく変える ---
-  // 汎用ブランチの値を (キャラ, 技) ごとの active ポーズで上書きする。
-  // windup は 0.35 倍、recovery は 0.5 倍で補間する。スマッシュのため中は
-  // 汎用のためポーズを残すため、スマッシュの windup だけ上書きしない。
+  // ポーズはトレース仕様 (SMASH_POSES_2026-11-15.md) のコマ分けに合わせて
+  // 構え (windup) / 振り抜き (active) / 後隙 (recovery) で切り替える。
+  // 構えの表が無い技は active ポーズを 0.35 倍で代用する。
+  // 2 段の技は active の後半で ACTIVE2 ポーズに切り替わる。
   if (f.attack) {
     const k = f.attack.kind;
     const ph = a.attackPhase ?? "windup";
-    const isSmash = k === "fsmash" || k === "usmash" || k === "dsmash";
-    if (!(isSmash && ph === "windup")) {
-      const amt = ph === "active" ? 1 : ph === "windup" ? 0.35 : 0.5;
+    if (ph === "windup") {
+      const wp = ATTACK_POSES_WINDUP[k]?.[f.charId];
+      if (wp) applyAnimPose(a, wp, 1);
+      else {
+        const pose = ATTACK_POSES[k]?.[f.charId];
+        if (pose) applyAnimPose(a, pose, 0.35);
+      }
+    } else if (ph === "active") {
+      const def = attackDefOf(f, f.attack.kind);
+      const activeFrac = Math.min(1, Math.max(0, (f.attack.t - def.startup) / Math.max(0.001, def.active)));
+      const pose2 = activeFrac > 0.5 ? ATTACK_POSES_ACTIVE2[k]?.[f.charId] : undefined;
+      const pose = pose2 ?? ATTACK_POSES[k]?.[f.charId];
+      if (pose) applyAnimPose(a, pose, 1);
+    } else {
       const pose = ATTACK_POSES[k]?.[f.charId];
-      if (pose) applyAnimPose(a, pose, amt);
+      if (pose) applyAnimPose(a, pose, 0.5);
     }
   }
 
@@ -1485,6 +1690,269 @@ function drawSteveWeapon(
   }
   ctx.restore();
 }
+// ---- 攻撃ポーズのオーバーレイ (トレース実装用。両ファイルで同一) ----
+// 公式レンダー画像は 1 ポーズの静止画のため、攻撃中の腕・足・武器は
+// drawCharacter では動かない。レンダー表示のときだけ、ポーズの値から
+// 決まる位置に拳・足・剣を drawCharacter の外側で描く。ベクター表示では
+// 腕・足・剣が drawCharacter 内で描かれているため描かない。
+// スティーブの武器は drawSteveWeapon が別系統で担当するためここでは描かない。
+// 白フラッシュ・花火・金色の火花は使わない (剣の軌跡は薄い残像の剣で表す)。
+type SwordArc = {
+  /** 振りかぶりの剣の角度 (ラジアン。0=前方水平、-π/2=真上、+π/2=真下) */
+  windup: number;
+  /** 振り抜きの剣の角度 */
+  active: number;
+  /** 剣の長さ (キャラ座標) */
+  len: number;
+  /** 円を描く回転斬り (リンクの前空中・上必殺) のとき true */
+  spin?: boolean;
+};
+// 剣を持つ技の軌跡 (SMASH_POSES_2026-11-15.md の記述から)。角度は右向き基準。
+const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
+  fsmash: {
+    link: { windup: -2.4, active: 0.9, len: 30 },
+    ganondorf: { windup: -2.6, active: 1, len: 34 },
+  },
+  usmash: {
+    link: { windup: -2, active: -1.57, len: 30 },
+    ganondorf: { windup: 0.5, active: -2.6, len: 34 },
+  },
+  fair: {
+    link: { windup: -1, active: 0, len: 30, spin: true },
+  },
+  uair: {
+    link: { windup: -0.8, active: -1.57, len: 30 },
+  },
+  dair: {
+    link: { windup: -0.8, active: 1.57, len: 30 },
+  },
+  jab: {
+    link: { windup: -2, active: 0.6, len: 30 },
+  },
+  upB: {
+    link: { windup: 0, active: 0, len: 30, spin: true },
+    kirby: { windup: -0.8, active: -1.57, len: 26 },
+  },
+  dsmash: {
+    link: { windup: -0.5, active: 0.4, len: 30 },
+    ganondorf: { windup: -0.3, active: 3.14, len: 34 },
+  },
+};
+
+// 回転する技で腕・足を円運動させる技 (体ごと回るトルネード・ラリアット・宙返り)。
+const SPIN_LIMB_MOVES: Record<string, Set<string>> = {
+  mario: new Set(["dair"]),
+  kirby: new Set(["nair"]),
+  donkeyKong: new Set(["nair"]),
+};
+
+// 靴の色 (キャラ別。おおむね本家の色)。
+const OVERLAY_SHOE_COLORS: Record<string, string> = {
+  mario: "#5b3a1a", link: "#6b4a2a", pikachu: "#f2c200", kirby: "#ff9ebb",
+  donkeyKong: "#8a6a3a", fox: "#8a6a3a", krool: "#7a4a2a", steve: "#4a4a4a",
+  kazuya: "#3a2a1a", bowser: "#c98a3a", ganondorf: "#5a4632",
+};
+
+/** 剣を手の位置から指定の角度に描く (刃・鍔・柄)。 */
+function drawOverlaySword(ctx: Ctx, handX: number, handY: number, angle: number, len: number, u: number, alpha: number): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(handX, handY);
+  ctx.rotate(angle);
+  ctx.strokeStyle = "#dfe6f3";
+  ctx.lineWidth = 4.5 * u;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(len * u, 0);
+  ctx.stroke();
+  ctx.fillStyle = "#ffd60a";
+  ctx.fillRect(-2 * u, -3 * u, 5 * u, 6 * u);
+  ctx.fillStyle = "#6b4a2a";
+  ctx.fillRect(-8 * u, -2 * u, 7 * u, 4 * u);
+  ctx.restore();
+}
+
+/** 剣の角度を攻撃の進行から決める (振りかぶり→振り抜き→戻り)。 */
+function swordAngleFor(arc: SwordArc, kind: string, t: number, startup: number, active: number, recovery: number): number {
+  const lerp = (a: number, b: number, p: number) => a + (b - a) * Math.min(1, Math.max(0, p));
+  if (t < startup) return lerp(-0.3, arc.windup, t / Math.max(0.001, startup));
+  if (t < startup + active) {
+    const p = (t - startup) / Math.max(0.001, active);
+    if (arc.spin) {
+      // 回転斬り: 前空中は 1 回転、上必殺は 2 回転。
+      return p * (kind === "upB" ? 2 : 1) * Math.PI * 2;
+    }
+    return lerp(arc.windup, arc.active, p);
+  }
+  const p = (t - startup - active) / Math.max(0.001, recovery);
+  return lerp(arc.active, -0.3, p);
+}
+
+/** 攻撃ポーズのオーバーレイ: レンダー表示のときだけ腕・足・武器を描く。 */
+function drawAttackOverlay(
+  ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim,
+  cx: number, cy: number, facing: 1 | -1, t: number,
+): void {
+  if (!f.attack || f.charId === "steve") return;
+  // レンダー表示のときだけ (ベクター表示では腕・足・剣が既に描かれている)。
+  if (!getFighterRender(f.charId)) return;
+  const kind = f.attack.kind;
+  const def = attackDefOf(f, kind);
+  const at = f.attack.t;
+  const phase: "windup" | "active" | "recovery" =
+    at < def.startup ? "windup" : at < def.startup + def.active ? "active" : "recovery";
+  const activeFrac = phase === "active"
+    ? (at - def.startup) / Math.max(0.001, def.active) : 0;
+  // 体ごと回転する技 (DK・クッパの上B、クッパの空中N) は体ごと回っているため
+  // オーバーレイの腕・足を付けない (回転と合わず二重に描けるため)。
+  const spinning =
+    (kind === "upB" && (f.charId === "donkeyKong" || f.charId === "bowser")) ||
+    (kind === "nair" && f.charId === "bowser");
+  if (spinning) return;
+  const u = (f.h * 1.25) / 66;
+  const ch = getCharacter(f.charId);
+  const c = ch.colors;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(facing, 1);
+  // 手の位置 (ベクター体の攻撃腕と同じ式)。
+  const handX = (14 + anim.armReach * 16) * u;
+  const handY = (-4 - anim.armUp * 10) * u;
+
+  // --- 剣の軌跡 (リンク・ガノンドロフ・カービィのカッター) ---
+  const arc = SWORD_ARCS[kind]?.[f.charId];
+  if (arc) {
+    let angle = swordAngleFor(arc, kind, at, def.startup, def.active, def.recovery);
+    // 2 段目の斬り (active 後半): リンク横スマッシュは水平の薙ぎ、下スマッシュは後方斬り。
+    if (kind === "fsmash" && f.charId === "link" && phase === "active" && activeFrac > 0.5) angle = 0.15;
+    if (kind === "dsmash" && f.charId === "link" && phase === "active" && activeFrac > 0.5) angle = Math.PI - 0.3;
+    if (phase === "active") {
+      // 軌跡: 少し前の角度にも薄く剣を描く (残像)。
+      drawOverlaySword(ctx, handX, handY, angle - 1.4, arc.len, u, 0.18);
+      drawOverlaySword(ctx, handX, handY, angle - 0.7, arc.len, u, 0.35);
+    }
+    drawOverlaySword(ctx, handX, handY, angle, arc.len, u, 1);
+  }
+
+  // --- クルールのプロペラパック (上必殺) ---
+  if (f.charId === "krool" && kind === "upB") {
+    ctx.fillStyle = "#2f9e44";
+    rr(ctx, -24 * u, -14 * u, 12 * u, 18 * u, 3 * u);
+    ctx.strokeStyle = "#c8c8c8";
+    ctx.lineWidth = 3 * u;
+    ctx.beginPath();
+    ctx.moveTo(0, -30 * u);
+    ctx.lineTo(0, -40 * u);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(0, -42 * u);
+    ctx.rotate(t * 42);
+    ctx.beginPath();
+    ctx.moveTo(-16 * u, 0);
+    ctx.lineTo(16 * u, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // --- カズヤのデビルウィング (上必殺。背中から上方・外側へ広がる翼) ---
+  if (f.charId === "kazuya" && kind === "upB") {
+    ctx.fillStyle = "#4a2a6e";
+    ctx.beginPath();
+    ctx.moveTo(-8 * u, -16 * u);
+    ctx.lineTo(-32 * u, -38 * u);
+    ctx.lineTo(-20 * u, -12 * u);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-10 * u, -14 * u);
+    ctx.lineTo(-26 * u, -30 * u);
+    ctx.lineTo(-14 * u, -8 * u);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // --- 腕・足 (回転する技は円運動、それ以外はポーズの値の位置) ---
+  const fistColor = f.charId === "krool" ? "#c0392b" : c.skin;
+  const shoeColor = OVERLAY_SHOE_COLORS[f.charId] ?? "#3a2a1a";
+  const legColor = f.charId === "mario" ? c.accent : c.main;
+  const spinLimbs = SPIN_LIMB_MOVES[f.charId]?.has(kind) && phase === "active";
+  if (spinLimbs) {
+    // 回転中: 拳と足が体の周りを 2 回転する (トルネード・ラリアット・宙返り)。
+    const p = (at - def.startup) / Math.max(0.001, def.active);
+    const a0 = p * Math.PI * 4;
+    for (let i = 0; i < 2; i++) {
+      const a = a0 + i * Math.PI;
+      ctx.fillStyle = fistColor;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 24 * u, (-4 + Math.sin(a) * 10) * u, 5.5 * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = shoeColor;
+      rr(ctx, Math.cos(a + Math.PI / 2) * 22 * u - 6 * u, (24 + Math.sin(a + Math.PI / 2) * 6) * u - 4 * u, 13 * u, 8 * u, 3 * u);
+    }
+  } else {
+    // 前腕: 肩から拳への腕 + 拳 (前に伸ばしたときだけ)。
+    if (anim.armReach > 0.5) {
+      ctx.strokeStyle = c.main;
+      ctx.lineWidth = 7 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(14 * u, -2 * u);
+      ctx.lineTo((16 + anim.armReach * 16) * u, (-2 - anim.armUp * 12) * u);
+      ctx.stroke();
+      ctx.fillStyle = fistColor;
+      ctx.beginPath();
+      ctx.arc((18 + anim.armReach * 16) * u, (-3 - anim.armUp * 12) * u, 6 * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 後ろ腕: 肩から拳への腕 + 拳。armBackReach は + が前、- が後ろ。
+    if (Math.abs(anim.armBackReach) > 0.5) {
+      const bx = (-16 + anim.armBackReach * 20) * u;
+      const by = (-3 - anim.armBackUp * 12) * u;
+      ctx.strokeStyle = c.main;
+      ctx.lineWidth = 7 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-14 * u, -2 * u);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.fillStyle = fistColor;
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.5 * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 前足: 腰から靴への脚 + 靴 (前に出た・持ち上げた・下へ伸ばしたとき)。
+    if (anim.legFwdX > 10 || anim.legFwdLift > 8 || anim.legFwdLift < -4) {
+      const sx = (3 + anim.legFwdX) * u;
+      const sy = (24 - anim.legFwdLift) * u;
+      ctx.strokeStyle = legColor;
+      ctx.lineWidth = 9 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(5 * u, 18 * u);
+      ctx.lineTo((sx + 6 * u), (sy + 4 * u));
+      ctx.stroke();
+      ctx.fillStyle = shoeColor;
+      rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
+    }
+    // 後ろ足: 腰から靴への脚 + 靴。
+    if (anim.legBackX < -10 || anim.legBackLift > 8 || anim.legBackLift < -4) {
+      const sx = (-16 + anim.legBackX) * u;
+      const sy = (24 - anim.legBackLift) * u;
+      ctx.strokeStyle = legColor;
+      ctx.lineWidth = 9 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-5 * u, 18 * u);
+      ctx.lineTo((sx + 6 * u), (sy + 4 * u));
+      ctx.stroke();
+      ctx.fillStyle = shoeColor;
+      rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
+    }
+  }
+  ctx.restore();
+}
+
 
 // ---- スティーブの HUD (素材数 + ツール段階。両ファイルで同一) ----
 type SteveHud = {
@@ -1571,7 +2039,7 @@ function getFighterRender(charId: CharacterId): HTMLImageElement | null {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean },
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
@@ -2300,6 +2768,246 @@ function drawCharacter(
     // あごひげ
     ctx.fillStyle = "#a02020";
     ctx.fillRect(-3, -18, 7, 5);
+  } else if (charId === "falcon") {
+    // 靴・足 (歩行で交互に前後・持ち上がる)
+    ctx.fillStyle = "#1a2460";
+    rr(ctx, -16 + anim.legBackX, 24 - anim.legBackLift, 13, 8, 3);
+    rr(ctx, 3 + anim.legFwdX, 24 - anim.legFwdLift, 13, 8, 3);
+    // スーツ (ネイビー)
+    ctx.fillStyle = c.dark;
+    rr(ctx, -14, 10, 28, 15, 4);
+    ctx.fillStyle = c.main;
+    rr(ctx, -17, -8, 34, 16, 6);
+    // ベルト・胸の金ライン
+    ctx.fillStyle = c.accent;
+    ctx.fillRect(-15, 6, 30, 4);
+    ctx.beginPath();
+    ctx.moveTo(-8, -6);
+    ctx.lineTo(8, -6);
+    ctx.lineTo(0, 4);
+    ctx.closePath();
+    ctx.fill();
+    // 腕 (攻撃時は前に伸ばす。ため中は後ろに引く)
+    ctx.fillStyle = c.main;
+    circle(ctx, -19 + anim.armBackReach * 6, -2 - anim.armBackUp * 8, 5);
+    if (pose === "attack") {
+      ctx.strokeStyle = c.main;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(16, -2);
+      ctx.lineTo(16 + anim.armReach * 16, -2 - anim.armUp * 12);
+      ctx.stroke();
+      ctx.fillStyle = c.skin;
+      circle(ctx, 18 + anim.armReach * 16, -3 - anim.armUp * 12, 6);
+    } else {
+      circle(ctx, 19 + anim.armReach * 6, -2 - anim.armUp * 6, 5);
+    }
+    // ヘルメット
+    ctx.fillStyle = c.main;
+    circle(ctx, 0, -20, 13);
+    // バイザー (青)
+    ctx.fillStyle = "#9fd8ff";
+    rr(ctx, 2, -25, 11, 6, 3);
+    ctx.fillStyle = "#1a2460";
+    circle(ctx, 6, -22, 1.6 * (1 - anim.blink));
+    circle(ctx, 11, -22, 1.6 * (1 - anim.blink));
+    // マフラー (金。なびく)
+    ctx.fillStyle = c.accent;
+    ellipse(ctx, -12, -12, 9, 4, -0.5);
+    rr(ctx, -28 - Math.sin(t * 5) * 2, -16, 14, 5, 2.5);
+  } else if (charId === "samus") {
+    if (extra?.morphBall) {
+      // モーフボール (ボム設置中): 球体だけ描く
+      ctx.fillStyle = c.main;
+      circle(ctx, 0, -2, 20);
+      ctx.fillStyle = c.dark;
+      ctx.beginPath();
+      ctx.arc(0, -2, 20, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#7CFC00";
+      circle(ctx, 0, -2, 7);
+      ctx.fillStyle = c.light;
+      ellipse(ctx, -7, -9, 6, 4, -0.5);
+    } else {
+      // 靴・足 (歩行で交互に前後・持ち上がる)
+      ctx.fillStyle = "#4a4a52";
+      rr(ctx, -16 + anim.legBackX, 24 - anim.legBackLift, 13, 8, 3);
+      rr(ctx, 3 + anim.legFwdX, 24 - anim.legFwdLift, 13, 8, 3);
+      // 脚アーマー
+      ctx.fillStyle = c.dark;
+      rr(ctx, -14, 10, 28, 15, 4);
+      // 胴アーマー
+      ctx.fillStyle = c.main;
+      rr(ctx, -17, -8, 34, 16, 6);
+      // 胸の発光コア
+      ctx.fillStyle = c.light;
+      circle(ctx, 0, -1, 6);
+      ctx.fillStyle = "#7CFC00";
+      circle(ctx, 0, -1, 3);
+      // 肩アーマー
+      ctx.fillStyle = c.light;
+      circle(ctx, -16, -6, 7);
+      circle(ctx, 16, -6, 7);
+      // 左腕
+      ctx.fillStyle = c.main;
+      circle(ctx, -19 + anim.armBackReach * 6, -2 - anim.armBackUp * 8, 5);
+      // アームキャノン (右腕。攻撃時は前に伸ばす)
+      ctx.fillStyle = "#3a3a42";
+      if (pose === "attack") {
+        rr(ctx, 14 + anim.armReach * 8, -9 - anim.armUp * 6, 22, 11, 4);
+        ctx.fillStyle = "#7CFC00";
+        circle(ctx, 38 + anim.armReach * 8, -3 - anim.armUp * 6, 3.5);
+      } else {
+        rr(ctx, 14 + anim.armReach * 4, -9 - anim.armUp * 4, 20, 10, 4);
+        ctx.fillStyle = "#7CFC00";
+        circle(ctx, 35 + anim.armReach * 4, -4 - anim.armUp * 4, 3.2);
+      }
+      // ヘルメット
+      ctx.fillStyle = c.main;
+      circle(ctx, 0, -20, 13);
+      // バイザー (緑)
+      ctx.fillStyle = "#7CFC00";
+      rr(ctx, 2, -25, 11, 7, 3);
+      ctx.fillStyle = "#1a3a10";
+      circle(ctx, 6, -21, 1.6 * (1 - anim.blink));
+      circle(ctx, 11, -21, 1.6 * (1 - anim.blink));
+      // ヘルメットの側面ベント
+      ctx.fillStyle = c.dark;
+      ctx.fillRect(-12, -24, 3, 8);
+    }
+  } else if (charId === "yoshi") {
+    // 足 (オレンジの靴。歩行で交互に前後・持ち上がる)
+    ctx.fillStyle = c.accent;
+    rr(ctx, -16 + anim.legBackX, 24 - anim.legBackLift, 13, 8, 3);
+    rr(ctx, 3 + anim.legFwdX, 24 - anim.legFwdLift, 13, 8, 3);
+    // 背中のトゲ
+    ctx.fillStyle = c.accent;
+    ctx.beginPath();
+    ctx.moveTo(-15, -6);
+    ctx.lineTo(-24, -2);
+    ctx.lineTo(-15, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-17, 6);
+    ctx.lineTo(-26, 10);
+    ctx.lineTo(-17, 14);
+    ctx.closePath();
+    ctx.fill();
+    // 体 (緑。白いお腹)
+    ctx.fillStyle = c.main;
+    ellipse(ctx, 0, 10, 17, 14);
+    ctx.fillStyle = c.skin;
+    ellipse(ctx, 6, 12, 10, 9);
+    // 鞍 (背中のオレンジ)
+    ctx.fillStyle = c.accent;
+    ellipse(ctx, -13, 0, 7, 10, 0.4);
+    ctx.fillStyle = "#ffffff";
+    circle(ctx, -15, -4, 2);
+    circle(ctx, -12, 4, 2);
+    // 腕 (攻撃時は前に伸ばす)
+    ctx.fillStyle = c.main;
+    circle(ctx, -14 + anim.armBackReach * 6, 4 - anim.armBackUp * 8, 5);
+    if (pose === "attack") {
+      ctx.strokeStyle = c.main;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(14, 4);
+      ctx.lineTo(14 + anim.armReach * 16, 4 - anim.armUp * 12);
+      ctx.stroke();
+      ctx.fillStyle = c.skin;
+      circle(ctx, 16 + anim.armReach * 16, 5 - anim.armUp * 12, 5.5);
+    } else {
+      circle(ctx, 15 + anim.armReach * 6, 4 - anim.armUp * 6, 5);
+    }
+    // 頭 (大きめ)
+    ctx.fillStyle = c.main;
+    circle(ctx, 0, -20, 14);
+    // 鼻先 (クリーム)
+    ctx.fillStyle = c.skin;
+    ellipse(ctx, 8, -13, 8, 6);
+    ctx.fillStyle = "#141226";
+    circle(ctx, 15, -15, 2.5);
+    // 目 (白目に黒い瞳)
+    ctx.fillStyle = "#ffffff";
+    circle(ctx, 0, -24, 4 * (1 - anim.blink * 0.7));
+    circle(ctx, 9, -25, 4 * (1 - anim.blink * 0.7));
+    ctx.fillStyle = "#141226";
+    circle(ctx, 1, -24, 2);
+    circle(ctx, 10, -25, 2);
+  } else if (charId === "marth") {
+    // 靴・足 (歩行で交互に前後・持ち上がる)
+    ctx.fillStyle = "#1a3a66";
+    rr(ctx, -16 + anim.legBackX, 24 - anim.legBackLift, 13, 8, 3);
+    rr(ctx, 3 + anim.legFwdX, 24 - anim.legFwdLift, 13, 8, 3);
+    // チュニック
+    ctx.fillStyle = c.main;
+    ctx.beginPath();
+    ctx.moveTo(-16, 26);
+    ctx.lineTo(16, 26);
+    ctx.lineTo(12, -6);
+    ctx.lineTo(-12, -6);
+    ctx.closePath();
+    ctx.fill();
+    // ベルト (金)
+    ctx.fillStyle = c.accent;
+    ctx.fillRect(-14, 8, 28, 5);
+    // ケープ (後ろに垂れる)
+    ctx.fillStyle = c.dark;
+    rr(ctx, -20 + capeSwayX * 0.4, -8, 6, 26, 3);
+    // 腕・剣 (攻撃時は剣を振る。ため中は後ろに引く)
+    ctx.fillStyle = c.main;
+    circle(ctx, -19 + anim.armBackReach * 6, -2 - anim.armBackUp * 8, 5);
+    if (pose === "attack") {
+      ctx.strokeStyle = "#dfe6f3";
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(16, -4);
+      ctx.lineTo(16 + anim.armReach * 26, -4 - anim.armUp * 26);
+      ctx.stroke();
+      ctx.strokeStyle = c.accent;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(12, -8);
+      ctx.lineTo(22, -2);
+      ctx.stroke();
+      ctx.fillStyle = c.skin;
+      circle(ctx, 16 + anim.armReach * 8, -4 - anim.armUp * 8, 5);
+    } else {
+      ctx.fillStyle = c.skin;
+      circle(ctx, 19 + anim.armReach * 6, -2 - anim.armUp * 6, 5);
+      // 剣を下に構える
+      ctx.strokeStyle = "#dfe6f3";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(18, 2);
+      ctx.lineTo(26, 26);
+      ctx.stroke();
+      ctx.strokeStyle = c.accent;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(14, 0);
+      ctx.lineTo(22, 4);
+      ctx.stroke();
+    }
+    // 顔
+    ctx.fillStyle = c.skin;
+    circle(ctx, 0, -20, 12);
+    // 青髪
+    ctx.fillStyle = c.light;
+    ctx.beginPath();
+    ctx.arc(-2, -22, 12, Math.PI * 0.6, Math.PI * 1.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(-13, -26, 4, 12);
+    // ティアラ (金・赤い宝石)
+    ctx.fillStyle = c.accent;
+    rr(ctx, -7, -31, 14, 4, 2);
+    ctx.fillStyle = "#d21f3c";
+    circle(ctx, 0, -29, 2);
+    // 目
+    drawEyes(ctx, 3, 11, -22, dizzy, 2.6, anim.blink);
   } else {
     // フォックス
     // しっぽ
@@ -2388,6 +3096,21 @@ function drawCharacter(
   }
   // 拾った王冠を持っている (手元に小さく描く。本家: 投げアイテムとして持つ)。
   if (extra?.heldCrown) drawCrown(ctx, 26, -4, 8, 0.3);
+  // タマゴ化 (ヨッシーのタマゴ産み): 卵の殻を上から描く。中の被害者は
+  // 殻越しに薄く見える (白いシェル + 緑の斑点)。本家にない模様は付けない。
+  if (extra?.egg) {
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = "#f8f8f0";
+    ellipse(ctx, 0, -4, 23, 29);
+    ctx.fillStyle = "rgba(63,174,74,0.9)";
+    circle(ctx, -9, -16, 5);
+    circle(ctx, 10, 4, 4);
+    circle(ctx, -5, 14, 3.5);
+    ctx.fillStyle = "#ffffff";
+    ellipse(ctx, -7, -18, 7, 11, -0.35);
+    ctx.restore();
+  }
   // 立体感: 上からの光 (白→透明→下は少し影)。source-atop で既に描いた
   // 部分にだけ掛かるため色・形は変わらない。金色のキラキラ・花火・星は
   // 本家にないので付けない (白フラッシュのみが既存の演出)。
@@ -3506,6 +4229,8 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     crown: f.crown === "head",
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
+    egg: f.swallowed?.egg === true,
+    morphBall: f.charId === "samus" && f.samusBallT > 0,
   };
   if (f.respawn > 0) {
     // 復帰中 (0.9秒): キャラを薄く点滅させて描く (落下姿勢)。本家に円の目印はないので描かない。
@@ -3626,6 +4351,12 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     const spinT = Math.min(Math.max(f.attack.t - sd.startup, 0), sd.active);
     const recT = Math.max(0, f.attack.t - sd.startup - sd.active);
     spinAngle = spinT * 16 * Math.max(0, 1 - recT / 0.25);
+  } else if (f.attack && f.attack.kind === "nair" && f.charId === "bowser") {
+    // クッパホイール (空中での側転): 振りの間に体ごと 1 回転する。
+    const sd = attackDefOf(f, "nair");
+    const spinT = Math.min(Math.max(f.attack.t - sd.startup, 0), sd.active);
+    const recT = Math.max(0, f.attack.t - sd.startup - sd.active);
+    spinAngle = (spinT / Math.max(0.001, sd.active)) * Math.PI * 2 * Math.max(0, 1 - recT / 0.25);
   }
   // 見やすく: 少し大きく描き、ドロップシャドウを付ける。
   ctx.save();
@@ -3660,6 +4391,10 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
       drawSteveElytraWings(ctx, cx + hitShx, cy + hitShy, drawFacing, f.vx, f.vy, t, (f.h * 1.25) / 66);
     }
   }
+  // 攻撃ポーズのオーバーレイ: レンダー表示のときだけ腕・足・武器を描く
+  // (ベクター表示では腕・足・剣が drawCharacter 内で描かれるため不要)。
+  // スティーブの武器は drawSteveWeapon が別系統で担当する。
+  drawAttackOverlay(ctx, f, anim, cx + hitShx, cy + hitShy, drawFacing, t);
   // 埋まった土の盛り上がり (地面のラインに茶色の土)
   if (buried) {
     ctx.save();
