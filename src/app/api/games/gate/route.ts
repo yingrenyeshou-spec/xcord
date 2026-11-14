@@ -14,7 +14,8 @@ import {
 
 export async function GET(req: NextRequest) {
   const configured = isGamesPasscodeConfigured();
-  const ok = configured && isGamesGateCookieValid(req.cookies.get(GAMES_GATE_COOKIE)?.value);
+  // 合言葉が未設定ならゲートは開いたまま（誰でも入れる）。
+  const ok = !configured || isGamesGateCookieValid(req.cookies.get(GAMES_GATE_COOKIE)?.value);
   return NextResponse.json({ ok, configured });
 }
 

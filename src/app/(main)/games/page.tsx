@@ -1,7 +1,7 @@
 "use client";
 // ゲームハブ（/games）。ひとりでも、同じ画面でふたりでも遊べるミニゲーム集。
-// 合言葉ゲート: 開くには GAMES_PASSCODE を知っている必要がある。
-// 通過済みかどうかは GET /api/games/gate で確認する。
+// 合言葉ゲート: GAMES_PASSCODE が設定されている場合のみ、開くには合言葉が必要。
+// 未設定なら誰でも開ける。通過済みかどうかは GET /api/games/gate で確認する。
 import { useEffect, useState, type FormEvent } from "react";
 import { Gamepad2, Lock } from "lucide-react";
 import GamesHub from "@/components/games/GamesHub";
