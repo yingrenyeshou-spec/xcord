@@ -17,6 +17,7 @@ import {
 import {
   CHARACTER_LIST, cpuNumberLabel, getCharacter, type CharacterId,
 } from "@/lib/fighterCharacters";
+import { interpAttackPose, interpThrowPose } from "@/lib/fighterKeyframes";
 import { reportGameResult } from "@/lib/gameStats";
 import { Dices, Keyboard, X } from "lucide-react";
 
@@ -1016,7 +1017,14 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   if (f.attack) {
     const k = f.attack.kind;
     const ph = a.attackPhase ?? "windup";
-    if (ph === "windup") {
+    // 1Fキーフレーム補間 (§34): 技の進行フレーム (60fps) で前後のキーフレームを
+    // 線形補間する。データがある技はキーフレームを優先し、無い技 (NB・下Bの FLUDD
+    // など) は従来の3表 (WINDUP / ATTACK_POSES / ACTIVE2) のまま。
+    // 地上/空中版がある必殺ワザは攻撃開始時の grounded で切り替える。
+    const kfPose = interpAttackPose(f.charId, k, f.attack.t * 60, f.attack.grounded === false);
+    if (kfPose) {
+      applyAnimPose(a, kfPose, 1);
+    } else if (ph === "windup") {
       const wp = ATTACK_POSES_WINDUP[k]?.[f.charId];
       if (wp) applyAnimPose(a, wp, 1);
       else {
@@ -1048,6 +1056,10 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     a.legFwdX = 14; a.legFwdLift = 2;
     a.legBackX = -8; a.legBackLift = 4;
     a.bobY = 0;
+    // 1Fキーフレーム補間 (§34): 起き上がり攻撃 (全体 36F) は getupFront の
+    // キーフレームで上書きする。データがあるのは fox・kirby・link・pikachu のみ。
+    const kfGetup = interpAttackPose(f.charId, "getupAttack", (0.6 - getupAttackTime(f)) * 60);
+    if (kfGetup) applyAnimPose(a, kfGetup, 1);
   }
 
   // --- 被弾: のけぞる。ヒットストップ中 (flashing) は体を反らせて震える ---
@@ -2020,6 +2032,10 @@ function drawAttackOverlay(
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(facing, 1);
+  // 体ごと回転する技 (タンブルが大きい空後など) は、オーバーレイの手・足・剣も
+  // 体と一緒に回す。回さないと回転したレンダー画像から手足が浮いて見える (§34)。
+  // 回転しない技は従来通り。DK・クッパ上Bとクッパ空Nは上で早期 return 済み。
+  if (Math.abs(anim.tumble) > 0.05) ctx.rotate(anim.tumble);
   // 手の位置 (ベクター体の攻撃腕と同じ式)。
   const handX = (14 + anim.armReach * 16) * u;
   const handY = (-4 - anim.armUp * 10) * u;
@@ -4582,10 +4598,16 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   const spin = tumbleSpinAngle(f, t);
   if (spin !== 0) anim.tumble = spin;
   // 投げの振り抜き: 方向別に腕・体のポーズを上書きする。
-  if (throwPose === "fwd") { anim.armReach = 1; anim.lean = 0.18; }
-  else if (throwPose === "back") { anim.armBackReach = 1; anim.lean = -0.15; }
-  else if (throwPose === "up") { anim.armUp = 1; anim.armReach = 0.3; }
-  else if (throwPose === "down") { anim.crouch = 0.7; anim.armReach = 0.8; anim.armUp = -0.5; }
+  // 1Fキーフレーム補間 (§34): 解放後のフォロースルー (解放F + 経過F) で補間する。
+  // データが無い投げは従来の簡易ポーズのまま。
+  if (throwPose && tf) {
+    const kfThrow = interpThrowPose(f.charId, throwPose, (t - tf.at) * 60);
+    if (kfThrow) applyAnimPose(anim, kfThrow, 1);
+    else if (throwPose === "fwd") { anim.armReach = 1; anim.lean = 0.18; }
+    else if (throwPose === "back") { anim.armBackReach = 1; anim.lean = -0.15; }
+    else if (throwPose === "up") { anim.armUp = 1; anim.armReach = 0.3; }
+    else { anim.crouch = 0.7; anim.armReach = 0.8; anim.armUp = -0.5; }
+  }
   // フットストゥール: 踏んだ側は小ジャンプの跳ね返りポーズ (既存の上昇ポーズと同じ値)。
   // 踏まれた側は少し潰れて頭を下げる (本家で踏まれると固まる/落下するのを見せるだけ)。
   const stoolT = footstoolTime(f);
