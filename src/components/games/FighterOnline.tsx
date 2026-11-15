@@ -809,10 +809,12 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   a.runFrac = runFrac;
 
   // --- 待機: 呼吸の上下 + 体重移動 + 腕の揺れ + 瞬き ---
-  // 身長約 100px のキャラで見えるよう呼吸は ±3px まで大きくし、周期もゆっくりにする。
+  // 身長約 100px のキャラで見えるよう呼吸は ±4px まで大きくし、周期もゆっくりにする。
   // (歩行・空中・着地などの分岐が後で bobY を上書きするため、ここは待機時の既定値)。
-  a.bobY = Math.sin(t * 2.5) * 3;
-  a.lean = Math.sin(t * 2.5 + 0.6) * 0.015;
+  // §37: レンダー画像は transform しか動かないため、待機の呼吸を画像にも伝える
+  // (bobY ±3 -> ±4、傾き 0.015 -> 0.03)。
+  a.bobY = Math.sin(t * 2.5) * 4;
+  a.lean = Math.sin(t * 2.5 + 0.6) * 0.03;
   a.armReach = Math.sin(t * 2.5 + 1.2) * 0.08;
   a.armBackReach = Math.sin(t * 2.5 + 1.2 + Math.PI) * 0.08;
   // 瞬き (約 3.7 秒ごとに 0.12 秒。P1/P2 でずらす)。
@@ -843,16 +845,18 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     a.walkPhase = f.x * 0.045;
     const s1 = Math.sin(a.walkPhase);
     const s2 = Math.sin(a.walkPhase + Math.PI);
-    const stride = 7 + 5 * runFrac;
-    const lift = 6 + 4 * runFrac;
+    const stride = 8 + 6 * runFrac;
+    const lift = 7 + 5 * runFrac;
     a.legFwdX = s1 * stride * a.walkAmp;
     a.legFwdLift = Math.max(0, s2) * lift * a.walkAmp;
     a.legBackX = s2 * stride * a.walkAmp;
     a.legBackLift = Math.max(0, s1) * lift * a.walkAmp;
-    a.lean = 0.05 + 0.08 * a.walkAmp + 0.1 * runFrac; // 走るほど前傾
-    a.bobY = Math.abs(s1) * 2 * a.walkAmp * (1 + 0.3 * runFrac);
-    a.armReach = (0.15 + 0.45 * runFrac) * a.walkAmp;
-    a.armBackReach = -(0.15 + 0.45 * runFrac) * a.walkAmp;
+    // §37: 歩行・走行の transform を強める (画像の傾き・伸縮・上下に反映)。
+    a.lean = 0.07 + 0.1 * a.walkAmp + 0.14 * runFrac; // 走るほど前傾
+    a.bobY = Math.abs(s1) * 3 * a.walkAmp * (1 + 0.45 * runFrac);
+    a.scaleY = 1 + Math.abs(s1) * 0.02 * a.walkAmp; // 歩行の上下動で縦に伸縮
+    a.armReach = (0.2 + 0.6 * runFrac) * a.walkAmp;
+    a.armBackReach = -(0.2 + 0.6 * runFrac) * a.walkAmp;
   }
 
   // --- ジャンプスクワット: しゃがんでから伸びる ---
@@ -867,24 +871,28 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     if (f.vy < -100) {
       // 上昇
       a.scaleY = 1.06; a.scaleX = 0.96;
-      a.legFwdLift = 7; a.legBackLift = 5;
+      // §37: 上昇の transform を強める (脚をたたんで伸びる)。
+      a.legFwdLift = 9; a.legBackLift = 7;
       a.legFwdX = 3; a.legBackX = -3;
-      a.armUp = 0.45; // 上昇は腕を少し上げる
+      a.armUp = 0.7; // 上昇は腕を上げる
+      a.lean = 0.08;
       a.bobY = 0;
     } else if (f.vy > 100) {
       // 落下 (急降下はさらに伸びて前に倒れる)
       a.scaleY = f.fastFall ? 1.08 : 1.03; a.scaleX = f.fastFall ? 0.95 : 0.98;
-      a.legFwdLift = -3; a.legBackLift = -3;
+      // §37: 落下の transform を強める (脚を伸ばして腕を広げる)。
+      a.legFwdLift = -5; a.legBackLift = -5;
       a.legFwdX = 4; a.legBackX = -2;
       a.lean = f.fastFall ? 0.14 : 0.05;
-      a.armReach = Math.max(a.armReach, 0.3); // 落下は腕を少し広げる
-      a.armBackReach = Math.max(a.armBackReach, 0.3);
+      a.armReach = Math.max(a.armReach, 0.45); // 落下は腕を広げる
+      a.armBackReach = Math.max(a.armBackReach, 0.45);
       a.bobY = 0;
     }
     // 空中回避: 体を丸める
     if (f.dodge && f.dodge.kind === "air") {
+      // §37: 空中回避はさらに丸まる (脚を深くたたむ)。
       a.scaleY = 0.92; a.scaleX = 1.05;
-      a.legFwdLift = 8; a.legBackLift = 8;
+      a.legFwdLift = 10; a.legBackLift = 10;
     }
   }
 
@@ -1119,11 +1127,12 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 
   // --- シールド: ガード姿勢 (少ししゃがんで両腕を前に) ---
   if (f.shielding) {
+    // §37: シールドの transform を強める (両腕を前に出して構える)。
     a.crouch = Math.max(a.crouch, 0.35);
-    a.armReach = 0.45;
-    a.armBackReach = 0.45;
-    a.armUp = 0.25;
-    a.lean = 0.03;
+    a.armReach = 0.6;
+    a.armBackReach = 0.6;
+    a.armUp = 0.35;
+    a.lean = 0.05;
     if (f.shield < 25) a.bobY += Math.sin(t * 30) * 0.8; // 残量が少ないとガードが震える
   }
 
@@ -2940,11 +2949,14 @@ function swordAngleFor(arc: SwordArc, kind: string, t: number, startup: number, 
 
 /** 攻撃ポーズのオーバーレイ: レンダー表示のときだけ腕・足・武器を描く。 */
 // オーバーレイの腕・足の描画 (drawAttackOverlay と drawStateOverlay で共有)。
-// しきい値はゆったりめに取る: ATTACK_POSES 218 エントリ中 42 が旧しきい値
-// (腕 0.5 / 足: 前 X10・上げ 8・下げ -4) では何も描かず、「攻撃しているのに
-// 腕・足が出ない」状態だった (FEEL_COMPLAINTS §2)。新しきい値では 218 すべてが
-// active 相で 1 本は描かれる (プローブ確認)。ため相・後隙相はポーズが小さく
-// 引いているため描かれないこともあるが、体の前傾・しゃがみ・潰れ (transform) が担当する。
+// 攻撃時はしきい値をゆったりめに取る (腕 0.05 / 足: 前 X2.5・上げ 1.5・下げ -1)。
+// ATTACK_POSES 218 エントリは旧しきい値 (腕 0.5 / 足: 前 X10・上げ 8・下げ -4) では
+// 42 が何も描かず、「攻撃しているのに腕・足が出ない」状態だった (FEEL_COMPLAINTS §2)。
+// 新しきい値では 218 すべてが active 相で 1 本は描かれる (しきい値を下げたため、
+// 旧しきい値でのプローブ確認はそのまま成り立つ)。
+// 非攻撃時は常に描く (§37): 安静位置 (画像の足元・肩先) で手足を出すため、
+// 待機でも手足が常時見える。画像の脚と二重に見えないよう、脚は画像の足元から
+// 生やし、手は画像の手先に重ねる。
 function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim, u: number): void {
   const ch = getCharacter(f.charId);
   const c = ch.colors;
@@ -2979,7 +2991,8 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
   } else {
     // 前腕: 肩から拳への腕 + 拳 (前に伸ばした・上げた・下げたとき)。
     // 腕を下ろすポーズ (armUp < 0: ストーン・下スマッシュなど) でも拳を見せる。
-    if (anim.armReach > 0.3 || anim.armUp > 0.35 || anim.armUp < -0.35) {
+    // §37: 非攻撃時は常に描く (安静位置)。攻撃時はしきい値を下げる。
+    if (anim.armReach > 0.05 || anim.armUp > 0.1 || anim.armUp < -0.1 || !f.attack) {
       ctx.strokeStyle = c.main;
       ctx.lineWidth = 7 * u;
       ctx.lineCap = "round";
@@ -2994,7 +3007,7 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
     }
     // 後ろ腕: 肩から拳への腕 + 拳。armBackReach は + が前、- が後ろ。
     // 後ろ腕を上げるポーズ (ヨッシーの上空中など) でも拳を見せる。
-    if (Math.abs(anim.armBackReach) > 0.3 || anim.armBackUp > 0.5 || anim.armBackUp < -0.5) {
+    if (Math.abs(anim.armBackReach) > 0.05 || anim.armBackUp > 0.15 || anim.armBackUp < -0.15 || !f.attack) {
       const bx = (-16 + anim.armBackReach * 20) * u;
       const by = (-3 - anim.armBackUp * 12) * u;
       ctx.strokeStyle = c.main;
@@ -3010,7 +3023,8 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
       ctx.fill();
     }
     // 前足: 腰から靴への脚 + 靴 (前に出た・持ち上げた・下へ伸ばしたとき)。
-    if (anim.legFwdX > 6 || anim.legFwdLift > 4 || anim.legFwdLift < -2) {
+    // §37: 非攻撃時は常に描く (安静位置 = 画像の足元)。攻撃時はしきい値を下げる。
+    if (anim.legFwdX > 2.5 || anim.legFwdLift > 1.5 || anim.legFwdLift < -1 || !f.attack) {
       const sx = (3 + anim.legFwdX) * u;
       const sy = (24 - anim.legFwdLift) * u;
       ctx.strokeStyle = legColor;
@@ -3024,7 +3038,7 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
       rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
     }
     // 後ろ足: 腰から靴への脚 + 靴。
-    if (anim.legBackX < -6 || anim.legBackLift > 4 || anim.legBackLift < -2) {
+    if (anim.legBackX < -2.5 || anim.legBackLift > 1.5 || anim.legBackLift < -1 || !f.attack) {
       const sx = (-16 + anim.legBackX) * u;
       const sy = (24 - anim.legBackLift) * u;
       ctx.strokeStyle = legColor;
@@ -3240,6 +3254,27 @@ function getFighterRender(charId: CharacterId): HTMLImageElement | null {
   return img;
 }
 
+// レンダー画像の目の位置 (§37: 瞬き用)。公式レンダーから実測した値
+// (66 単位の描画空間。x = 両目の中点、y、w = 目の間隔。画像は 66 単位で
+// 描かれるため、画像の中心が (0,0)。スティーブは 375×512 のため幅だけ
+// 48.3 単位で測ってある。サムスはバイザーのため目がなく、瞬きしない)。
+const RENDER_EYE_POS: Record<string, { x: number; y: number; w: number }> = {
+  mario: { x: -18, y: -17, w: 7 },
+  link: { x: 4, y: -19, w: 5 },
+  pikachu: { x: -3, y: -8, w: 12 },
+  kirby: { x: 5, y: -11, w: 8 },
+  donkeyKong: { x: 2, y: -19, w: 6 },
+  fox: { x: -2, y: -20, w: 6 },
+  krool: { x: -16, y: -16, w: 9 },
+  steve: { x: 2, y: -20, w: 7 },
+  kazuya: { x: 3, y: -23, w: 4 },
+  bowser: { x: -2, y: -26, w: 9 },
+  ganondorf: { x: 1, y: -27, w: 5 },
+  falcon: { x: 1, y: -21, w: 5 },
+  marth: { x: 3, y: -20, w: 4 },
+  yoshi: { x: 6, y: -23, w: 13 },
+};
+
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
@@ -3299,6 +3334,21 @@ function drawCharacter(
     const dh = 66;
     const dw = dh * aspect;
     ctx.drawImage(renderImg, -dw / 2, -dh / 2, dw, dh);
+    // 瞬き (§37): レンダーモードでも瞬きをする。ベクター版と同じ周期
+    // (anim.blink。約 3.7 秒ごとに 0.12 秒) で、目の位置に暗い楕円を重ねる。
+    // 画像の transform (回転・潰れ) の内側で描くため、目の位置に追従する。
+    if (anim.blink > 0) {
+      const ep = RENDER_EYE_POS[charId];
+      if (ep) {
+        ctx.fillStyle = "rgba(20, 16, 8, 0.9)";
+        ctx.beginPath();
+        ctx.ellipse(ep.x - ep.w / 2, ep.y, ep.w * 0.32, 1.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(ep.x + ep.w / 2, ep.y, ep.w * 0.32, 1.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     ctx.save();
     ctx.shadowBlur = 0;
     ctx.globalCompositeOperation = "source-atop";
@@ -5747,25 +5797,43 @@ export default function FighterOnline() {
         ctx.fillText("対戦情報を待っています…", STAGE_W / 2, STAGE_H / 2);
         return;
       }
-      // カメラ: 2人の中心を追い、離れるほど引く (本家風)。KO ズームと合成する。
+      // カメラ: バウンディングボックス方式 (§37)。2人の外接矩形＋余白が画面に
+      // 収まるようズームを決める。旧仕様は距離式 (縦 0.7 倍) で、ズームアウト
+      // 下限 0.95 では可視幅 1347px しかなく、ブラスト間幅 1540〜1620px に
+      // いる片方が画面外に出てルーペ頼みになっていた (C-1)。
       const f0 = m.fighters[0];
       const f1 = m.fighters[1];
-      // 復活カメラ (C18): 復活開始の瞬間を検出して 0.6 秒だけ演出する。
+      const cam = camRef.current;
+      // 復活カメラ (C18): 復活開始の瞬間を検出して 0.9 秒だけ演出する。復活は
+      // 0.9 秒のため、旧 0.6 秒では復活途中で切れて視点が戻っていた (C-6)。
       const respawner = m.fighters.find((f) => f.respawn > 0);
-      if (respawner && prevRespawnRef.current <= 0) respawnCamRef.current = 0.6;
+      if (respawner && prevRespawnRef.current <= 0) respawnCamRef.current = 0.9;
       prevRespawnRef.current = respawner ? respawner.respawn : 0;
       if (respawnCamRef.current > 0) respawnCamRef.current = Math.max(0, respawnCamRef.current - dtS);
-      // ふっとび先読み (C15): ふっとび中のファイターの速度を目標点に少し加算する (0.1 秒先)。
-      let leadX = 0, leadY = 0;
+      // ふっとび先読み (C15): ふっとび中のファイターの速度 (0.1 秒先) で外接矩形を
+      // 広げる。目標点への加算はクランプに負けて潰れていたため、ボックス自体に
+      // 含める (C-7)。
+      let minX = Math.min(f0.x, f1.x) - 140;
+      let maxX = Math.max(f0.x + f0.w, f1.x + f1.w) + 140;
+      let minY = Math.min(f0.y, f1.y) - 110;
+      let maxY = Math.max(f0.y + f0.h, f1.y + f1.h) + 110;
       for (const f of m.fighters) {
-        if (f.hitstun > 0.05) { leadX += f.vx * 0.1; leadY += f.vy * 0.06; }
+        if (f.hitstun > 0.05) {
+          const lx = f.vx * 0.1, ly = f.vy * 0.06;
+          if (lx < 0) minX += lx; else maxX += lx;
+          if (ly < 0) minY += ly; else maxY += ly;
+        }
       }
-      let mx = (f0.x + f0.w / 2 + f1.x + f1.w / 2) / 2 + leadX;
-      let my = (f0.y + f0.h / 2 + f1.y + f1.h / 2) / 2 + leadY;
-      const dist = Math.hypot(f0.x - f1.x, (f0.y - f1.y) * 0.7);
-      const cam = camRef.current;
-      // 見やすく: 寄り気味に (近づいたときはさらに大きく)。
-      let targetScale = Math.min(1.45, Math.max(0.95, 1.38 - dist * 0.0004));
+      const boxW = Math.max(1, maxX - minX);
+      const boxH = Math.max(1, maxY - minY);
+      const fitScale = Math.min(STAGE_W / boxW, STAGE_H / boxH);
+      // ズーム下限はステージのブラスト幅から決める (両端にいても画面内に収まる)。
+      const blast0 = getStage(m.stageId).blast;
+      const minScale = STAGE_W / (blast0.right - blast0.left);
+      let targetScale = Math.min(1.45, Math.max(minScale, fitScale));
+      // 目標点はボックス中心 (ふっとび先読み込み)。
+      let mx = (minX + maxX) / 2;
+      let my = (minY + maxY) / 2;
       if (respawnCamRef.current > 0 && respawner) {
         // 復活中は少し引いてスポーンへ寄せる (C18)。
         targetScale *= 0.95;
@@ -5773,55 +5841,70 @@ export default function FighterOnline() {
         my = my * 0.75 + (respawner.y + respawner.h / 2) * 0.25;
       }
       if (m.suddenDeath) {
-        // サドンデス (C17 / Screen Shrink): カメラを中央に固定し、ブラスト縮小に
-        // 連動してズームインする。倍率は仮置き (本家数値は未確認)。
-        mx = STAGE_W / 2;
-        my = 340;
+        // サドンデス (C17 / Screen Shrink): 中央にハード固定しない。両者の中点を
+        // 追い続け、ブラスト縮小に連動してズームインするだけ。倍率は仮置き
+        // (本家の Sudden Death 中のズーム倍率は未確認)。旧仕様は開始時に視点が
+        // 中央へ飛んでいた。
         targetScale = Math.min(1.45, targetScale * (1 + (1 - m.blastScale) * 0.8));
       }
       // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
       const kScale = 1 - Math.exp(-dtS / 0.2);
       const kPos = 1 - Math.exp(-dtS / 0.16);
       cam.scale += (targetScale - cam.scale) * kScale;
-      cam.x += (Math.min(960, Math.max(320, mx)) - cam.x) * kPos;
-      cam.y += (Math.min(460, Math.max(280, my)) - cam.y) * kPos;
+      // カメラ中心の可動域はブラストから決める (ズームと連動)。ブラストラインを
+      // 映さない範囲で、上下はブラスト上端 (-480) まで追えるようにする (旧 [280,460]
+      // は狭く、上に吹っ飛んだ相手はすぐ画面外になっていた。C-2)。
+      const halfW = STAGE_W / 2 / cam.scale;
+      const halfH = STAGE_H / 2 / cam.scale;
+      const blastL = blast0.left + halfW, blastR = blast0.right - halfW;
+      const blastT = blast0.top + halfH, blastB = blast0.bottom - halfH;
+      const cxT = blastL > blastR ? (blast0.left + blast0.right) / 2 : Math.min(blastR, Math.max(blastL, mx));
+      const cyT = blastT > blastB ? (blast0.top + blast0.bottom) / 2 : Math.min(blastB, Math.max(blastT, my));
+      cam.x += (cxT - cam.x) * kPos;
+      cam.y += (cyT - cam.y) * kPos;
       ctx.save();
+      // ズームは排他 (§37)。優先度: finish > ko > special > hit。旧仕様は ko・finish・
+      // special・hit を独立に掛け算し、最悪で基本 1.45 倍 × 各ズーム ≒ 3 倍まで跳ねた。
+      // 合成ズームは基本スケールの 1.4 倍を上限とする。
       const kz = m.koZoom;
+      const sz = m.specialZoom;
+      const fz = m.finishZoom;
+      const hz = m.hitZoom;
       let scale = cam.scale;
       let cx = cam.x;
       let cy = cam.y;
-      if (kz && kz.t > 0) {
+      let zoomMul = 1;
+      let zoomW = 0;
+      let zx = 0, zy = 0;
+      if (fz && fz.t > 0) {
+        // フィニッシュズーム (C9): 赤い勝利確定演出。ズーム ×1.3 (仮置き)。
+        const w3 = Math.min(1, fz.t / 0.5);
+        zoomMul = 1 + 0.3 * w3; zoomW = w3; zx = fz.x; zy = fz.y;
+      } else if (kz && kz.t > 0) {
         // 立ち上がりをイージングする (C5): 発火フレームに即最大ズームだったのを、
         // 最初の 12% で立ち上げ、70% で保持し、残り 30% で減衰させる。
         const t0 = kz.t0 ?? 0.6;
         const p = Math.min(1, Math.max(0, 1 - kz.t / t0));
         const w = p < 0.12 ? p / 0.12 : p < 0.7 ? 1 : Math.max(0, 1 - (p - 0.7) / 0.3);
         // 決着 KO (finishing 中) はさらに大きくズームする。
-        scale *= 1 + (m.finishing > 0 ? 0.38 : 0.22) * w;
-        cx += (kz.x - cx) * w;
-        cy += (kz.y - cy) * w;
-      }
-      // スペシャルズーム (C2): 青いとどめ演出。ズーム ×1.15 (仮置き)。
-      const sz = m.specialZoom;
-      if (sz && sz.t > 0) {
+        zoomMul = 1 + (m.finishing > 0 ? 0.38 : 0.22) * w; zoomW = w; zx = kz.x; zy = kz.y;
+      } else if (sz && sz.t > 0) {
+        // スペシャルズーム (C2): 青いとどめ演出。ズーム ×1.15 (仮置き)。
         const w2 = Math.min(1, sz.t / 0.35);
-        scale *= 1 + 0.15 * w2;
-        cx += (sz.x - cx) * w2;
-        cy += (sz.y - cy) * w2;
+        zoomMul = 1 + 0.15 * w2; zoomW = w2; zx = sz.x; zy = sz.y;
+      } else if (hz && hz.t > 0) {
+        // ヒットズーム (C11): 重い一撃の瞬間の小ズーム ×1.05 (0.15 秒)。
+        zoomMul = 1 + 0.05 * (hz.t / 0.15);
       }
-      // フィニッシュズーム (C9): 赤い勝利確定演出。ズーム ×1.3 (仮置き)。
-      const fz = m.finishZoom;
-      if (fz && fz.t > 0) {
-        const w3 = Math.min(1, fz.t / 0.5);
-        scale *= 1 + 0.3 * w3;
-        cx += (fz.x - cx) * w3;
-        cy += (fz.y - cy) * w3;
-      }
-      // ヒットズーム (C11): 重い一撃の瞬間の小ズーム ×1.05 (0.15 秒)。
-      const hz = m.hitZoom;
-      if (hz && hz.t > 0) scale *= 1 + 0.05 * (hz.t / 0.15);
+      zoomMul = Math.min(zoomMul, 1.4);
+      scale *= zoomMul;
+      cx += (zx - cx) * zoomW;
+      cy += (zy - cy) * zoomW;
       // 画面シェイク (C12 / C8): カメラを動かす方式 (桜井式)。ステージ + ファイター全体が揺れる。
-      const sh = shakeOffset(m.shake, m.shakeKind ?? null, m.time);
+      // §37: 30Hz スナップショットの m.time を使うとシェイクの位相がフレームごとに
+      // 約 6.4rad 飛んでノイズ状になるため、rAF のローカル時刻 (now) を使う。
+      // ローカル側は 120Hz の m.time が滑らかなため m.time のまま。
+      const sh = shakeOffset(m.shake, m.shakeKind ?? null, now / 1000);
       ctx.translate(STAGE_W / 2 + sh.x, STAGE_H / 2 + sh.y);
       ctx.scale(scale, scale);
       ctx.translate(-cx, -cy);

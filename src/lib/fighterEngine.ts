@@ -3282,9 +3282,16 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.balloonT = 0;
     victim.balloonBoost = 1;
   }
-  // --- カメラ本家化 (CAMERA §33 / C5・C9・C11・C12) ---
+  // --- カメラ本家化 (CAMERA §33 / C5・C9・C11・C12、§37 で予測を物理化) ---
   // 撃墜予測: DI を考慮せず (本家の Finish Zoom と同じ)、ふっとびの初速と角度だけで
-  // ブラスト到達を予測する。重力のみで 1.5 秒先まで見る (空気摩擦なしの保守的予測)。
+  // ブラスト到達を予測する。旧仕様は「重力のみ・空気摩擦なし・床なし」の保守的予測で、
+  // 0% の横スマッシュでも 1.5 秒以内にブラスト到達と出て KO ズームが誤発火し、
+  // 助かるヒットでもカメラがブラストへ寄って戻る「行って戻る」が起きていた。
+  // 新仕様は実際の物理を再現する (空気摩擦 380・バルーン減速・重力・落下上限・
+  // 足場への着地でふっとび終了)。弱いヒットは届かず、強いヒットだけが届く。
+  // さらに撃墜確度ゲート: ブラスト到達がヒットストゥン終了前 (被害者が行動不能の間)
+  // か、復帰手段がもう無い場合のみズームを立てる。助かるヒットではズームを出さない。
+  // (撃墜そのものが起きた場合は KO 時に別途 koZoom が立つため、演出は残る)。
   // 除外: 決着済み・サドンデス中 (全員 1 ストックのため毎回「勝利確定」になってしまう)・
   // タイム制の残り 5 秒 (本家: ファイナルカウントダウン中は Special/Finish Zoom 無効)。
   if (!state.over && state.finishing <= 0 && !state.suddenDeath && victim.stocks > 0
@@ -3296,27 +3303,70 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     const br = bcx + (st.blast.right - bcx) * bs;
     const bt = bcy + (st.blast.top - bcy) * bs;
     const bb = bcy + (st.blast.bottom - bcy) * bs;
+    const vchar = char;
+    const grav = GRAVITY * vchar.gravity;
+    const maxFall = MAX_FALL * vchar.fallSpeed;
     let px = victim.x + victim.w / 2, py = victim.y + victim.h / 2;
     let pvx = victim.vx, pvy = victim.vy;
+    let bt2 = victim.balloonT;
+    const boost = victim.balloonBoost;
+    const hh = victim.h / 2;
+    const plats = state.platforms;
     let crossed = false;
+    let crossTicks = 0;
     for (let i = 0; i < 180; i++) {
-      pvy += GRAVITY * STEP;
+      // 重力 (落下上限付き。物理側と同じ式)。
+      pvy = Math.min(maxFall, pvy + grav * STEP);
+      // 空気抵抗 (横。操作不能時でも毎ティックかかる。物理側と同じ 380)。
+      pvx = approach(pvx, 0, AIR_FRICTION * STEP);
+      // バルーン減速 (本家 §9: 急減速の間は減速を boost² 倍。物理側と同じ)。
+      if (bt2 > 0) {
+        const ex = boost * boost - 1;
+        pvx = approach(pvx, 0, AIR_FRICTION * ex * STEP);
+        if (pvy < 0) pvy = approach(pvy, 0, grav * ex * STEP);
+        bt2 -= STEP;
+      }
+      const prevFeet = py + hh;
       px += pvx * STEP; py += pvy * STEP;
-      if (px < bl || px > br || py > bb || py < bt) { crossed = true; break; }
+      // 着地: 落下中に足場の上面を横切れば着地 (ふっとびは終わり・撃墜ではない)。
+      // 床がないと落下し続けて下ブラスト到達と誤判定してしまう。
+      if (pvy > 0) {
+        let landed = false;
+        for (const pl of plats) {
+          if (prevFeet <= pl.y + 1 && py + hh >= pl.y && px >= pl.x && px <= pl.x + pl.w) { landed = true; break; }
+        }
+        if (landed) break;
+      }
+      if (px < bl || px > br || py > bb || py < bt) { crossed = true; crossTicks = i + 1; break; }
     }
     if (crossed) {
-      // 中心は「予測される撃墜点と今の位置の中間」(画面内に収まりやすい。C5)。
-      const cxp = (victim.x + victim.w / 2 + px) / 2;
-      const cyp = (victim.y + victim.h / 2 + py) / 2;
-      if (victim.stocks === 1) {
-        // 勝利確定 KO: フィニッシュズーム (赤)。スローは UI 側 (slowmoRef) で出す
-        // (エンジンの slowmoT は決着 KO 時のみ。ヒット時に立てると fix-check の
-        // ヒットラグ計測が凍結する)。
-        state.finishZoom = { x: cxp, y: cyp, t: 0.5 };
-      } else if (!state.koZoom) {
-        // 早期 KO ズーム: 撃墜確定「後」ではなく当たった瞬間から寄せる (C5)。
-        // t0 を持たせて UI が立ち上がりをイージングできるようにする。
-        state.koZoom = { x: cxp, y: cyp, t: 1.2, t0: 1.2 };
+      // 撃墜確度ゲート: ブラスト到達がヒットストゥン終了前 (0.1 秒の猶予付き) の
+      // 場合のみズームを立てる。ヒットストゥン中は被害者は行動不能のため、到達前に
+      // 動けない = 撃墜確定とみなせる。到達がヒットストゥン後なら、DI・ジャンプ・
+      // 上Bで助かる可能性があるためズームを出さない。
+      // 実測 (2026-11-15 プローブ): 150% 横スマッシュは到達 0.73 秒・ヒットストゥン 0.80 秒で
+      // 通る。0%・50%・95% 横スマッシュは物理予測で到達せず、100% は到達 1.24 秒で
+      // ヒットストゥン 0.71 秒を超えるため通らない (助かる可能性が高い)。
+      const crossTime = crossTicks * STEP;
+      // 「復帰手段なし」による別条件は設けない。被弾でジャンプが復活する
+      // (victim.jumpsLeft = max(…,1)。本家の被弾ジャンプ復活) ため、ヒット直後に
+      // 復帰手段ゼロであることはこのエンジンでは起きない。ヒットストゥンの
+      // ゲートが実質その判定を兼ねる。
+      if (crossTime <= victim.hitstun + 0.1) {
+        // 中心は「予測される撃墜点と今の位置の中間」(画面内に収まりやすい。C5)。
+        const cxp = (victim.x + victim.w / 2 + px) / 2;
+        const cyp = (victim.y + victim.h / 2 + py) / 2;
+        if (victim.stocks === 1) {
+          // 勝利確定 KO: フィニッシュズーム (赤)。スローは UI 側 (slowmoRef) で出す
+          // (エンジンの slowmoT は決着 KO 時のみ。ヒット時に立てると fix-check の
+          // ヒットラグ計測が凍結する)。koZoom との多重掛けを防ぐため koZoom は消す。
+          state.finishZoom = { x: cxp, y: cyp, t: 0.5 };
+          state.koZoom = null;
+        } else if (!state.koZoom) {
+          // 早期 KO ズーム: 撃墜確定「後」ではなく当たった瞬間から寄せる (C5)。
+          // t0 を持たせて UI が立ち上がりをイージングできるようにする。
+          state.koZoom = { x: cxp, y: cyp, t: 1.2, t0: 1.2 };
+        }
       }
     }
   }
@@ -7167,6 +7217,26 @@ type CpuBrain = {
   defendRoll: boolean;
   /** 最後に攻撃ボタンを押した時刻 (攻めっぱなし防止) */
   lastAttackAt: number;
+  /** モード突入時のミス判定 (§37): モードを決めるときに 1 回だけ決め、そのモード中は
+      同じ向きを保つ。ティック単位で判定すると向きが 1 tick だけ反転して振り向き
+      モーション (0.13 秒の潰れ) が頻発する。低レベルほどミスが多い (Lv1 約 24% → Lv9 約 2%)。 */
+  modeKey: CpuMode | null;
+  modeMistake: boolean;
+  /** 新しい脅威への反応遅延 (§37): 相手の攻撃開始を検知した瞬間に設定され、その間は
+      モード切替と守り割り込みだけ遅らせる。サイン波ゲートの置き換え。旧仕様の
+      noise = sin(t*3.1 + id*1.7) は周期約 2.03 秒の決定論的な波で、Lv5 では約 27% の
+      時間 EMPTY_INPUT を返して棒立ちになっていた。新仕様は「凍らない」: 反応が
+      遅れるのはモード切替と守り割り込みだけで、現在の行動は続ける。 */
+  decisionDelayUntil: number;
+  /** 前ティックに相手の攻撃があったか (攻撃開始エッジの検出用)。 */
+  prevFoeAttack: boolean;
+  /** 崖の択 (§37): 崖つかまり中に決めて保持する。決めた択を出すまで保持し、出すと消す。 */
+  ledgeChoice: "climb" | "attack" | "roll" | "jump" | null;
+  /** 崖の択を出す時刻 (それまでは様子見で何もしない)。 */
+  ledgeActAt: number;
+  /** スマッシュ入力シーケンス (§37): step 0=方向を 1 tick 押す、1=離す 1 tick、
+      2=攻撃を出す。はじき＋攻撃の 3 tick の列で、CPU がスマッシュを撃てるようにする。 */
+  smashSeq: { dir: "side" | "up" | "down"; step: 0 | 1 | 2 } | null;
 };
 
 /** 試合ごとの CPU の思考状態。MatchState をキーにするので試合が終われば破棄される。 */
@@ -7176,10 +7246,32 @@ function getCpuBrain(state: MatchState, self: FighterState): CpuBrain {
   if (!per) { per = new Map(); cpuBrains.set(state, per); }
   let b = per.get(self.id);
   if (!b) {
-    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, lastAttackAt: -10 };
+    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, lastAttackAt: -10, modeKey: null, modeMistake: false, decisionDelayUntil: 0, prevFoeAttack: false, ledgeChoice: null, ledgeActAt: 0, smashSeq: null };
     per.set(self.id, b);
   }
   return b;
+}
+
+/** 復帰の着地予測 (§37): 現在の速度 (ドリフトなし) で主足場の高さまで落ちたときの
+    x と、そこまでの時間 (秒) を返す。すでに足場より下にいる場合は landed=false と
+    して返す (落下だけでは着地できない)。CPU の復帰判断で使う。 */
+function predictLanding(state: MatchState, self: FighterState): { x: number; t: number; landed: boolean } {
+  const stage = getStage(state.stageId);
+  const plat = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
+  const ch = getCharacter(self.charId);
+  const grav = GRAVITY * ch.gravity;
+  const maxFall = MAX_FALL * ch.fallSpeed;
+  let vy = self.vy, y = self.y + self.h, x = self.x + self.w / 2;
+  let t = 0;
+  // すでに足場より下: 落下では戻れない (ジャンプ・上Bが要る)。
+  if (y > plat.y) return { x, t: 0, landed: false };
+  while (t < 3 && y < plat.y) {
+    vy = Math.min(maxFall, vy + grav * STEP);
+    y += vy * STEP;
+    x += self.vx * STEP;
+    t += STEP;
+  }
+  return { x, t, landed: y >= plat.y };
 }
 
 function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfile, t: number, levelNum = 5): FighterInput {
@@ -7200,37 +7292,134 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   const input: FighterInput = { ...EMPTY_INPUT };
 
   // ---- 復帰は最優先・反応ゲートを通さない (場外でボーッとして死なないように) ----
-  if ((away && !self.grounded) || (!self.grounded && self.y > stage.height * 0.6 && self.jumpsLeft === 0)) {
-    brain.mode = "recover";
-    if (away && !self.grounded) {
-      input.left = self.x > centerX;
-      input.right = !input.left;
-      if (self.jumpsLeft > 0) input.jump = true;
-      else { input.special = true; input.up = true; }
-    } else {
-      input.special = true;
-      input.up = true;
+  // 到達計算 (§37): 旧仕様は「場外にいれば毎ティック jump」を出し続けて二段ジャンプを
+  // 即連打消費し、逆に真上に高く吹っ飛ぶと条件を満たさず y>432 になるまで何もしなかった。
+  // 新仕様は着地予測で「ドリフトだけで届くか」「跳ぶ必要があるか」を見て、必要なとき
+  // だけジャンプ・上Bを使う。
+  const platMain = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
+  // 崖つかまり中は復帰しない (崖にいるファイターは足が足場より下にあるため、
+  // predictLanding が landed=false を返して willMiss になり、誤って復帰分岐が
+  // 発火して崖分岐に届かなくなる。崖つかまりは安全なため復帰の対象外)。
+  if (!self.grounded && !self.ledge) {
+    const land = predictLanding(state, self);
+    const edgeDist = cx < platMain.x ? platMain.x - cx : cx > platMain.x + platMain.w ? cx - (platMain.x + platMain.w) : 0;
+    // ドリフトで届く横速度の上限 (横入力を押し続けたときの最大横速度)。
+    const maxAirX = WALK_SPEED * getCharacter(self.charId).airSpeed;
+    // 落下で着地できるか (予測着地が足場の上か)。届かない場合は復帰が必要。
+    const willMiss = !land.landed || land.x < platMain.x - 20 || land.x > platMain.x + platMain.w + 20;
+    const mustRecover = away || willMiss || (self.y > stage.height * 0.6 && self.jumpsLeft === 0);
+    if (mustRecover) {
+      brain.mode = "recover";
+      const toward = cx < platMain.x + platMain.w / 2 ? 1 : -1;
+      // ドリフトだけで届く見込みがある (着地予測までの時間×最大横速度で届く) なら
+      // ジャンプせず、足場のほうへ横入力だけ続ける (二段ジャンプを温存する)。
+      const driftEnough = land.landed && edgeDist <= Math.max(0, maxAirX * land.t) * 0.9;
+      if (driftEnough) {
+        input.left = toward < 0; input.right = toward > 0;
+      } else if (self.jumpsLeft > 0 && self.vy > -100) {
+        // 頂点付近か落下中で、ドリフトだけでは届かない: ジャンプを 1 回だけ使う。
+        // 上昇中 (vy <= -100) は頂点まで待ってから跳ぶ (無駄跳びをしない)。
+        input.jump = true;
+        input.left = toward < 0; input.right = toward > 0;
+      } else if (self.jumpsLeft > 0) {
+        // 上昇中: 横入力で寄せながら頂点を待つ。
+        input.left = toward < 0; input.right = toward > 0;
+      } else {
+        input.special = true; input.up = true;
+        input.left = toward < 0; input.right = toward > 0;
+      }
+      return input;
     }
-    return input;
   }
   if (brain.mode === "recover" && self.grounded) {
     brain.mode = "wait";
     brain.modeUntil = t + 0.4 * pace;
   }
 
-  // ---- 反応ゲート: たまにボーッとする (人間らしさ)。シールド保持中は通さない ----
-  const noise = Math.sin(t * 3.1 + self.id * 1.7);
-  const reacting = noise > -1 + p.react * 2;
-  if (!reacting && t >= brain.shieldUntil) return input;
+  // ---- スマッシュ入力シーケンス (§37): はじき＋攻撃の 3 tick の列を出す。----
+  // 旧仕様は CPU が方向を押し続けるだけで、はじき入力を作る経路がなくスマッシュが
+  // 撃てなかった (ダッシュ攻撃も同様)。シーケンス中は他の判断を通さない。
+  // 崖をつかんだらシーケンスを消す (崖上でスマッシュは出ない)。
+  if (self.ledge) brain.smashSeq = null;
+  if (brain.smashSeq) {
+    const sq = brain.smashSeq;
+    if (sq.step === 0) {
+      // 方向を 1 tick 押す (はじきの押下エッジ)。
+      if (sq.dir === "side") { input.left = dir < 0; input.right = dir > 0; }
+      else if (sq.dir === "up") input.up = true;
+      else input.down = true;
+      sq.step = 1;
+    } else if (sq.step === 1) {
+      // 離す 1 tick (はじきの離脱エッジ。ここで flickDir が立つ)。何も押さない。
+      sq.step = 2;
+    } else {
+      // はじき直後に攻撃 (無方向ではじきの対象方向のスマッシュが出る。
+      // カズヤの下スマッシュは魔神拳になるため方向付きで出す)。
+      input.attack = true;
+      if (self.charId === "kazuya" && sq.dir === "down") input.down = true;
+      brain.smashSeq = null;
+      brain.lastAttackAt = t;
+    }
+    return input;
+  }
 
-  // ---- 守りの割り込み: 相手の攻撃に反応してシールド／ロール／ジャンプで逃げる ----
+  // ---- 崖分岐 (§37): 崖つかまり中の入力はレベルで択を使い分ける。----
+  // 旧仕様は cpuInputWithProfile に ledge 分岐がなく、崖つかまり中の CPU は通常モードの
+  // 副作用 (待機モードのランダムな前後ステップで崖から落ちる等) でしか動かなかった。
+  // 崖ジャンプはここでしか出ない。
+  if (self.ledge) {
+    // 19F の崖つかみアニメ中は入力できない (engine がロックする)。
+    if (self.ledgeAnimT > 0) return input;
+    if (!brain.ledgeChoice) {
+      // 択を決める。高レベルほど崖ジャンプ・崖ロールを使い、低レベルは崖上がりが多い。
+      const r = Math.random();
+      const jumpP = 0.05 + 0.2 * k;
+      const rollP = 0.1 + 0.15 * k;
+      const attackP = 0.2 - 0.05 * k;
+      brain.ledgeChoice = r < 0.45 ? "climb" : r < 0.45 + attackP ? "attack" : r < 0.45 + attackP + rollP ? "roll" : r < 0.45 + attackP + rollP + jumpP ? "jump" : "climb";
+      // レベルで待つ時間を変える (低レベルほど様子見が長い)。自動崖落ち (6.5 秒 / 100% 以上で 5 秒)
+      // より前に動く。
+      brain.ledgeActAt = t + (0.5 - 0.35 * k) * (0.5 + Math.random());
+    }
+    if (t < brain.ledgeActAt) return input; // 様子見 (何もしない)
+    const choice = brain.ledgeChoice;
+    brain.ledgeChoice = null;
+    // 崖上がりは内側方向、崖ロールはシールド、崖攻撃は攻撃、崖ジャンプはジャンプ。
+    const inward = self.ledge.side === -1 ? 1 : -1;
+    if (choice === "climb") {
+      input.left = inward < 0; input.right = inward > 0;
+    } else if (choice === "attack") {
+      input.attack = true;
+    } else if (choice === "roll") {
+      input.shield = true;
+    } else {
+      input.jump = true;
+    }
+    return input;
+  }
+  brain.ledgeChoice = null; // 崖を離れたら択を消す
+
+  // ---- 反応遅延: 新しい脅威にはレベル依存で遅れて反応する (§37) ----
+  // 旧仕様は sin 波 (noise = sin(t*3.1 + id*1.7)) で周期約 2.03 秒の決定論的な波を
+  // 作り、Lv5 では約 27% の時間 EMPTY_INPUT を返して棒立ちになっていた。
+  // 新仕様は「相手の攻撃開始」を検知した瞬間に反応遅延を設定し、その間は
+  // モード切替と守り割り込みだけ遅らせる。現在の行動は続けるため「凍らない」。
   // 反応遅延はレベル依存 (Lv1 約 0.26s = 31F、Lv5 約 0.17s = 20F、Lv9 約 0.08s = 10F)。
   // 完璧なフレーム反応はしない (高レベルでも遅延あり)。
   const reactDelay = 0.26 - 0.18 * k;
+  const foeAttacking = !!foe.attack;
+  if (foeAttacking && !brain.prevFoeAttack && dist < 300) {
+    brain.decisionDelayUntil = Math.max(brain.decisionDelayUntil, t + reactDelay);
+  }
+  brain.prevFoeAttack = foeAttacking;
+
+  // ---- 守りの割り込み: 相手の攻撃に反応してシールド／ロール／ジャンプで逃げる ----
+  // 反応遅延中 (新しい脅威に反応する前) は割り込まない。
   if (
     brain.mode !== "defend" && brain.mode !== "recover" &&
     self.hitstun <= 0 && !self.attack &&
     foe.attack && foe.attack.t > reactDelay && dist < 170 &&
+    t >= brain.decisionDelayUntil &&
     Math.random() < 0.02 + p.shieldChance * 0.45
   ) {
     brain.mode = "defend";
@@ -7240,6 +7429,10 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   }
 
   // ---- モード決定 (期限切れのときだけ。決めたらその間はその行動を続ける) ----
+  // 反応遅延中は切替だけ遅らせる (現在のモードを続ける。凍らない)。
+  if (t >= brain.modeUntil && t < brain.decisionDelayUntil) {
+    brain.modeUntil = brain.decisionDelayUntil;
+  }
   if (t >= brain.modeUntil) {
     const r = Math.random();
     if (foe.hitstun > 0.12 && dist < 260) {
@@ -7286,8 +7479,14 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   }
 
   // ---- モード別の行動 ----
-  // 低レベルほどミスが多い (逆方向に歩く・空振りする)。Lv1 約 24% → Lv9 約 2%。
-  const mistake = Math.random() < 0.24 * (1 - k) + 0.02;
+  // ミスはモード突入時に 1 回だけ決める (§37)。ティック単位で判定すると向きが
+  // 1 tick だけ反転して振り向きモーション (0.13 秒の潰れ) が頻発する。モード中は
+  // 同じ向きを保つ。低レベルほどミスが多い (Lv1 約 24% → Lv9 約 2%)。
+  if (brain.modeKey !== brain.mode) {
+    brain.modeKey = brain.mode;
+    brain.modeMistake = Math.random() < 0.24 * (1 - k) + 0.02;
+  }
+  const mistake = brain.modeMistake;
   switch (brain.mode) {
     case "approach": {
       const d = mistake ? -dir : dir;
@@ -7340,6 +7539,29 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
         break;
       }
       if (self.attackCooldown > 0 || self.hitstun > 0 || self.attack) break;
+      // ダッシュ攻撃 (§37): 走行中 (runT > 0.35) は方向を押したまま攻撃を出すと
+      // ダッシュ攻撃が出る。旧仕様は CPU が攻撃ボタンを押すときに方向を 30% の確率でしか
+      // 添えず、走行中でもダッシュ攻撃にならなかった。
+      if (self.dashing && self.runT > 0.35 && dist <= 150) {
+        input.attack = true;
+        input.left = dir < 0;
+        input.right = dir > 0;
+        brain.lastAttackAt = t;
+        brain.mode = Math.random() < 0.5 ? "retreat" : "wait";
+        brain.modeUntil = t + (0.35 + Math.random() * 0.55) * pace;
+        brain.shuffleDir = Math.random() < 0.5 ? 1 : -1;
+        break;
+      }
+      // スマッシュ (§37): 相手が高%・近距離のとき、はじき＋攻撃の入力シーケンスを組む。
+      // レベルが高いほどスマッシュを使う (Lv1 約 5% → Lv9 約 30%)。相手が上にいれば
+      // 上スマッシュ、たまに下スマッシュ、それ以外は横スマッシュ (相手の方向)。
+      if (foe.damage >= 50 && dist < 120 && Math.random() < 0.05 + 0.25 * k) {
+        const sdir = dy < -80 ? "up" : (Math.random() < 0.15 ? "down" : "side");
+        brain.smashSeq = { dir: sdir, step: 0 };
+        // シーケンスの 3 tick の間はモードを切り替えない。
+        brain.modeUntil = t + 0.1;
+        break;
+      }
       // 1 回だけ攻撃して、すぐ様子見／下がりへ。同じ行動の連打をしない。
       const r = Math.random();
       let action: "attack" | "special" | "grab";
