@@ -757,13 +757,21 @@ export type FighterState = {
   prevUp: boolean;
   /** 地上で方向を押し続けている時間 (秒)。ダッシュ攻撃の判定に使う */
   runT: number;
-  /** 方向ダブルタップ (スマッシュ入力。本家のはじきに相当): 最後に方向を
-      叩いた方向 (テンキー式: 4=左、6=右、8=上、2=下) と時刻 (fightTime)、
-      およびダブルタップ成立時のスマッシュ受付期限 (fightTime)。
-      方向＋攻撃の同時押しは常にチルト (FEEL_COMPLAINTS §4)。 */
-  lastDirTapCode: number;
-  lastDirTapAt: number;
-  smashReadyUntil: number;
+  /** はじき入力 (スマッシュ入力。本家のはじき: 方向を素早く押して離し、
+      その直後に攻撃する。SMASH_ALL part-rules §2.1-2.2)。押下中の方向と
+      押下開始時刻、はじき成立時の方向・スマッシュ受付期限 (fightTime)、
+      はじき開始時に走行中だったか。方向＋攻撃の同時押しは常にチルト
+      (FEEL_COMPLAINTS §4)。 */
+  flickPressAt: number;
+  flickPressDir: "side" | "up" | "down" | null;
+  flickDir: "side" | "up" | "down" | null;
+  flickReadyUntil: number;
+  flickWasRunning: boolean;
+  /** 走行記憶: 走行中 (dashing && runT > 0.35) だった最後の時刻 + 0.15 秒。
+      走行中のはじき＋攻撃はダッシュ攻撃になる (本家通り) ため、方向を
+      離すと runT/dashing が即リセットされても、走行中だったことを
+      少しの間だけ覚えておく (§35)。 */
+  runMemoryUntil: number;
   /** 初速ダッシュに入っている (ダッシュ攻撃の判定用)。走行中は維持され、
       方向を離す・空中に出る・行動不能になると解除される */
   dashing: boolean;
@@ -1153,9 +1161,12 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     prevRight: false,
     prevUp: false,
     runT: 0,
-    lastDirTapCode: 0,
-    lastDirTapAt: -1,
-    smashReadyUntil: -1,
+    flickPressAt: -1,
+    flickPressDir: null,
+    flickDir: null,
+    flickReadyUntil: -1,
+    flickWasRunning: false,
+    runMemoryUntil: -1,
     dashing: false,
     attackBuffer: 0,
     shieldBuffer: 0,
@@ -4802,6 +4813,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // 地上での移動を 0.1 秒続ければ走行状態 (ダッシュ攻撃が出る)。
           // 着地・攻撃後など、初速ダッシュを経ずに走り出したときの復帰用。
           if (f.runT > 0.1) f.dashing = true;
+          // 走行記憶: 走行中のはじき＋攻撃はダッシュ攻撃 (本家通り)。方向を
+          // 離すと runT/dashing は即リセットされるため、走行中だったことを
+          // 0.15 秒だけ覚えておく (§35)。
+          if (f.dashing && f.runT > 0.35) f.runMemoryUntil = state.fightTime + 0.15;
         } else {
           // 空中移動速度はキャラ別 (本家と同じく地上より遅いキャラが多い)
           const spd = WALK_SPEED * char.airSpeed * moveScale;
@@ -5150,19 +5165,38 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // タンブル中の空中攻撃 (本家 §1): タンブル開始 25F 後から、ヒットストゥン中でも
     // 空中攻撃が出せる (ヒットストゥンキャンセル)。出したら硬直とタンブルが消える。
     const tumbleAerialCancel = f.tumble && f.tumbleT >= 25 / 60 && !f.grounded;
-    // ---- 方向ダブルタップ (スマッシュ入力。本家のはじきに相当) ----
-    // 方向キーを 0.25 秒以内に 2 回叩くと、その後 0.35 秒は方向＋攻撃で
-    // スマッシュために入る。従来の「同時押し→ため、離すのが速ければチルト」は
-    // 普通のタップでスマッシュに化ける罠だったため廃止 (FEEL_COMPLAINTS §4)。
+    // ---- はじき入力 (スマッシュ入力。本家: 方向をはじく＋攻撃) ----
+    // 方向キーを押してから離すまでの時間が窓以内 (横 6F・縦 4F、感度「中」。
+    // SMASH_ALL part-rules §2.1-2.2) なら、その直後の攻撃はスマッシュために
+    // 入る。窓を超えた遅いはじきはチルトになる。方向＋攻撃の同時押しは
+    // 常にチルト (FEEL_COMPLAINTS §4)。キーボードはスティックの倒し込み
+    // 速度を測れないため、押下→離脱の時間を「はじき」とみなす。
+    // 期限切れのはじきはここで消す (攻撃側で期限を見れば十分だが、状態の
+    // 残りカスを残さない)。
+    if (f.flickDir !== null && state.fightTime > f.flickReadyUntil) {
+      f.flickDir = null;
+      f.flickReadyUntil = -1;
+    }
     {
-      const tapCode = input.right ? 6 : input.left ? 4 : input.up ? 8 : input.down ? 2 : 0;
+      const FLICK_WINDOW_SIDE = 6 / 60;
+      const FLICK_WINDOW_VERT = 4 / 60;
+      const flickDirNow = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : null;
       const dirEdge = (input.right && !f.prevRight) || (input.left && !f.prevLeft) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
-      if (dirEdge && tapCode !== 0) {
-        if (f.lastDirTapCode === tapCode && state.fightTime - f.lastDirTapAt < 0.25) {
-          f.smashReadyUntil = state.fightTime + 0.35;
+      const dirRelease = (!input.right && f.prevRight) || (!input.left && f.prevLeft) || (!input.up && f.prevUp) || (!input.down && f.prevDown);
+      if (dirEdge && flickDirNow !== null) {
+        // 押下開始: 走行中だったかを記憶する (走行記憶は 0.15 秒)。
+        f.flickPressAt = state.fightTime;
+        f.flickPressDir = flickDirNow;
+        f.flickWasRunning = state.fightTime <= f.runMemoryUntil;
+      }
+      if (dirRelease && f.flickPressDir !== null) {
+        const window = f.flickPressDir === "side" ? FLICK_WINDOW_SIDE : FLICK_WINDOW_VERT;
+        if (state.fightTime - f.flickPressAt <= window) {
+          f.flickDir = f.flickPressDir;
+          f.flickReadyUntil = state.fightTime + window;
         }
-        f.lastDirTapCode = tapCode;
-        f.lastDirTapAt = state.fightTime;
+        f.flickPressAt = -1;
+        f.flickPressDir = null;
       }
     }
     if ((canAct || tumbleAerialCancel) && !busy && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
@@ -5193,17 +5227,26 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // (FEEL_COMPLAINTS §4)。方向を前から押していることが条件。
         f.attack = { kind: "dash", t: 0, hits: false };
         f.vx = f.facing * Math.max(420, Math.abs(f.vx));
+      } else if (state.fightTime <= f.flickReadyUntil && f.flickDir !== null) {
+        // スマッシュ: はじき＋攻撃でために入る (本家通り)。
+        // 離すとため量に応じたスマッシュが出る (ため量 0 でもスマッシュ)。
+        // 走行中のはじきはダッシュ攻撃になる (本家通り。走行中に方向を
+        // 離しても runT/dashing は即リセットされるため、走行記憶で判定する)。
+        if (f.flickWasRunning) {
+          f.attack = { kind: "dash", t: 0, hits: false };
+          f.vx = f.facing * Math.max(420, Math.abs(f.vx));
+        } else {
+          f.smashCharge = {
+            kind: f.flickDir === "side" ? "fsmash" : f.flickDir === "up" ? "usmash" : "dsmash",
+            t: 0,
+          };
+        }
+        f.flickDir = null;
+        f.flickReadyUntil = -1;
       } else {
         const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : "neutral";
         if (dir === "neutral") {
           f.attack = { kind: "jab", t: 0, hits: false };
-        } else if (state.fightTime <= f.smashReadyUntil) {
-          // スマッシュ: 方向ダブルタップ + 攻撃でために入る (本家のはじきに相当)。
-          // 離すとため量に応じたスマッシュが出る (ため量 0 でもスマッシュ)。
-          f.smashCharge = {
-            kind: dir === "side" ? "fsmash" : dir === "up" ? "usmash" : "dsmash",
-            t: 0,
-          };
         } else {
           // 強攻撃: 方向 + 攻撃の同時押しは常にチルト (FEEL_COMPLAINTS §4)。
           // 旧「離すのが速ければチルト」は普通のタップ (0.12 秒超) でスマッシュに

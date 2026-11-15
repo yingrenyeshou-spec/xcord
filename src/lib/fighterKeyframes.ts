@@ -271,6 +271,7 @@ export const FIGHTER_KEYFRAMES: Record<string, Record<string, KeyframeList>> = {
     dtilt: [[1,{armReach:0.6,armUp:0,crouch:0.5,lean:0.2}],[3,{armReach:-0.4,armUp:-0.2,crouch:0.6,lean:0.25}],[6,{armReach:0.3,armUp:-0.2,crouch:0.7,lean:0.25}],[7,{armReach:1,armUp:-0.2,crouch:0.7,lean:0.25,legFwdX:10}],[8,{armReach:1,armUp:-0.2,crouch:0.7,lean:0.25,legFwdX:10}],[15,{armReach:0.4,armUp:0,crouch:0.5,lean:0.2}],[23,{armReach:0.3,armUp:0,crouch:0.4,lean:0.15}]],
     fair: [[1,{armReach:0.5,armUp:0.2,lean:0.05}],[3,{armReach:-0.3,armUp:0.5,lean:-0.05}],[5,{armReach:-0.4,armUp:1,lean:0.1}],[6,{armReach:1,armUp:0.5,lean:0.2,legFwdX:6}],[7,{armReach:1,armUp:0.1,lean:0.2}],[8,{armReach:1,armUp:-0.4,lean:0.25}],[21,{armReach:0.4,armUp:-0.3,crouch:0.3,lean:0.25}],[37,{armReach:0.4,armUp:0,lean:0.05}]],
     fsmash: [[1,{armReach:0.2,armUp:0.1,lean:0}],[5,{armReach:-0.3,armUp:0.3,crouch:0.3,lean:0.05}],[9,{armBackReach:0.3,armReach:-0.6,armUp:1,crouch:0.2,lean:-0.14}],[10,{armReach:0.3,armUp:1,lean:-0.1}],[11,{armReach:1,armUp:0.3,lean:0.25,legFwdX:12}],[13,{armReach:1,armUp:-0.4,lean:0.3,legFwdX:14}],[32,{armReach:0.2,armUp:0.4,crouch:0.4,lean:0.2}],[51,{armReach:0.3,armUp:0,lean:0}]],
+    fthrow: [[1,{armReach:0.6,armUp:0.1,crouch:0.3,lean:0.1}],[10,{armReach:0.8,armUp:0,crouch:0.3,lean:0.2}],[20,{armReach:0.8,armUp:0,lean:0.3}],[31,{armReach:0.7,armUp:0,lean:0.25}]],
     ftilt: [[1,{armReach:0.4,armUp:0.1,lean:0.05}],[4,{armReach:-0.5,armUp:-0.2,crouch:0.3,lean:0.15}],[7,{armReach:0.2,armUp:-0.3,crouch:0.3,lean:0.2}],[8,{armReach:1,armUp:-0.2,crouch:0.3,lean:0.2,legFwdX:8}],[9,{armReach:1,armUp:0,crouch:0.3,lean:0.25,legFwdX:12}],[11,{armReach:0.5,armUp:1,crouch:0.3,lean:0.1}],[22,{armReach:0.2,armUp:0.6,lean:0.15}],[33,{armReach:0.3,armUp:0,lean:0.05}]],
     jab: [[1,{armReach:0.3,armUp:0,lean:0.05}],[2,{armReach:-0.3,armUp:0.8,lean:-0.05}],[4,{armReach:0.3,armUp:-0.2,lean:0.1}],[5,{armReach:1,armUp:0,lean:0.15}],[6,{armReach:1,armUp:0,lean:0.15}],[15,{armReach:0.4,armUp:-0.2,lean:0.15}],[25,{armReach:0.3,armUp:0,lean:0.05}]],
     nair: [[1,{armReach:0.6,armUp:0.1,lean:0.08,legFwdLift:6,legFwdX:8}],[6,{armReach:1,armUp:0,lean:0.15,legFwdX:4}],[14,{armBackReach:0.8,armBackUp:0.2,lean:-0.1,legBackX:-8}],[15,{armBackReach:1,armBackUp:0.3,lean:-0.12}],[18,{armBackReach:0.9,armBackUp:0.9,lean:-0.15}],[21,{armReach:1,armUp:-0.3,lean:0.1}],[35,{armReach:0.5,armUp:-0.5,crouch:0.4,lean:0.2}],[49,{armReach:0.4,armUp:0,lean:0.05}]],
@@ -349,6 +350,7 @@ export const FIGHTER_KEYFRAMES: Record<string, Record<string, KeyframeList>> = {
   },
   yoshi: {
     bair: [[1,{armReach:0.3,lean:0.05,legBackLift:4,legBackX:-8}],[5,{armReach:0.2,lean:0.1,legBackLift:2,legBackX:-6}],[10,{armBackReach:0.3,lean:0,legBackLift:4,legBackX:-10}],[11,{armBackReach:0.3,lean:0.02,legBackLift:6,legBackX:-12}],[15,{armBackReach:0.2,lean:0.05,legBackX:-6}],[19,{armBackReach:0.4,lean:0.05,legBackLift:8,legBackX:-14}],[37,{armReach:0.2,lean:0.05,legBackLift:6,legBackX:-6}],[55,{armReach:0.3,lean:0.05}]],
+    bthrow: [[1,{armReach:0.6,crouch:0.3,lean:0.1}],[14,{armBackReach:0.6,lean:-0.1}],[28,{armReach:0.8,lean:0.3}],[43,{armReach:0.3,crouch:0.3,lean:0.1}]],
     dair: [[1,{armReach:0.3,lean:0.1,legFwdLift:4}],[8,{armReach:0.2,lean:0.15,legBackLift:-4,legFwdLift:-4}],[15,{armReach:0.2,lean:0.08,legBackLift:-6,legFwdLift:-8}],[16,{armUp:-0.3,lean:0.08,legBackLift:-4,legFwdLift:-8,legFwdX:4}],[28,{armUp:-0.3,lean:0.08,legBackLift:-4,legFwdLift:-8,legFwdX:4}],[41,{armUp:-0.3,lean:0.12,legBackLift:-4,legFwdLift:-10,legFwdX:4}],[48,{armReach:0.3,lean:0.1,legFwdLift:2}],[56,{armReach:0.3,lean:0.05}]],
     dash: [[1,{armReach:0.3,crouch:0.5,lean:0.3}],[5,{armReach:0.3,crouch:0.5,lean:0.3}],[9,{armReach:0.2,crouch:0.5,lean:0.3}],[10,{armReach:0.5,crouch:0.5,lean:0.3,legFwdX:10}],[11,{armReach:0.5,crouch:0.5,lean:0.3,legFwdX:10}],[12,{armReach:0.5,crouch:0.5,lean:0.3,legFwdX:10}],[26,{armReach:0.3,crouch:0.5,lean:0.25}],[40,{armReach:0.3,crouch:0.3,lean:0.1}]],
     downB: [[1,{armReach:0.2,crouch:0.5,lean:0.1}],[4,{armReach:0.2,crouch:0.7,lean:0.1}],[7,{armReach:0.3,bobY:-8,lean:0.1,scaleY:1.05}],[13,{armReach:0.2,bobY:-16,crouch:0.5,scaleY:0.95}],[20,{armReach:0.2,bobY:-6,crouch:0.8}],[27,{armReach:0.2,crouch:0.8,lean:0.2}]],
@@ -380,11 +382,11 @@ export const THROW_RELEASE_F: Record<string, Record<string, number>> = {
   krool: {b:32,d:40,f:28,u:67},
   link: {b:14,d:24,f:13,u:28},
   mario: {b:44,d:18,f:13,u:18},
-  marth: {b:15,d:14,u:14},
+  marth: {b:15,d:14,f:15,u:14},
   pikachu: {b:26,d:21,f:30,u:16},
   samus: {b:12,d:21,f:16,u:16},
   steve: {b:24,d:15,f:13,u:18},
-  yoshi: {d:14,f:13,u:14},
+  yoshi: {b:20,d:14,f:13,u:14},
 };
 // END GENERATED TABLE
 

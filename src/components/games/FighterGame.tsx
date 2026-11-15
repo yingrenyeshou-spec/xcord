@@ -2034,8 +2034,10 @@ function drawAttackOverlay(
   ctx.scale(facing, 1);
   // 体ごと回転する技 (タンブルが大きい空後など) は、オーバーレイの手・足・剣も
   // 体と一緒に回す。回さないと回転したレンダー画像から手足が浮いて見える (§34)。
+  // drawCharacter は lean + tumble で回転させるため、オーバーレイも同じ量だけ
+  // 回す (tumble だけだと lean の大きい技が約 lean 分だけ回転不足になる。§35)。
   // 回転しない技は従来通り。DK・クッパ上Bとクッパ空Nは上で早期 return 済み。
-  if (Math.abs(anim.tumble) > 0.05) ctx.rotate(anim.tumble);
+  if (Math.abs(anim.lean + anim.tumble) > 0.05) ctx.rotate(anim.lean + anim.tumble);
   // 手の位置 (ベクター体の攻撃腕と同じ式)。
   const handX = (14 + anim.armReach * 16) * u;
   const handY = (-4 - anim.armUp * 10) * u;
@@ -5410,7 +5412,7 @@ function ControlsLegend({ twoPlayer }: { twoPlayer?: boolean }) {
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">強攻撃：方向＋J（同時押し）。スマッシュ：方向を2回叩いてから方向＋Jでため、離して発動。空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上必殺。走行中の方向＋Jはダッシュ攻撃。</p>
+      <p className="text-[11px] text-white/45 pt-1">強攻撃：方向＋J（同時押し）。スマッシュ：方向をはじいてから方向＋Jでため、離して発動。空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上必殺。走行中のはじき＋Jはダッシュ攻撃。</p>
       {twoPlayer && (
         <p className="text-[11px] text-white/45">2人対戦：1Pは A/D/W/E/S/F/G/R/T（シールドは左Shift）、2Pは矢印キー（シールドはEnter）。</p>
       )}
