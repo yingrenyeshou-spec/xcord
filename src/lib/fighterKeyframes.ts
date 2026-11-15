@@ -453,3 +453,116 @@ export function interpThrowPose(
   const releaseF = THROW_RELEASE_F[charId]?.[dirKey] ?? 0;
   return interpList(list, flashFrameF + releaseF);
 }
+
+// ===== 非攻撃状態のポーズ (§42 状態別ポーズ。2026-11-15) =====
+// 攻撃技の 1F キーフレームとは別に、待機・歩行・走行・ジャンプ・落下・
+// シールド・しゃがみ・やられ・発射・崖つかまり・気絶の基本姿勢を表で持つ。
+// 値は描画専用 (computeFighterAnim が状態ごとに読む)。SmashWiki の
+// 非攻撃 GIF は待機・歩きの一部しか揃っていないため (SMASH_FRAMES §9:
+// SSBU<Char>Idle1.gif / <Char>WalkSSBU.gif のみ確認)、今回は表＋状態別
+// トランスフォームで実装し、GIF からの抽出は今後の較正用に残す。
+// 既定値は全 15 キャラ共通。キャラ別に目立つ差があるものだけ上書きする。
+// 規約: lean 正 = 前傾、armReach 正 = 腕を前に、crouch 1 = 最大にしゃがむ。
+export type StatePoseId =
+  | "idle" | "walk" | "run" | "jump" | "fall"
+  | "shield" | "crouch" | "hurt" | "launch" | "ledge" | "dizzy";
+
+export const STATE_POSE_DEFAULTS: Record<StatePoseId, KeyframePose> = {
+  idle: { armReach: 0.3, armBackReach: 0.1, lean: 0.02, scaleY: 1, legFwdX: 3, legBackX: -3 },
+  walk: { lean: 0.12, armReach: 0.35, armBackReach: -0.35, crouch: 0.1, scaleY: 1.02 },
+  run: { lean: 0.22, armReach: 0.8, armBackReach: -0.8, crouch: 0.15, scaleY: 1.03 },
+  jump: { lean: 0.14, armUp: 0.9, legFwdLift: 12, legBackLift: 9, legFwdX: 3, legBackX: -3, scaleY: 1.12, scaleX: 0.94 },
+  fall: { lean: 0.12, armReach: 0.7, armBackReach: 0.7, legFwdLift: -5, legBackLift: -5, legFwdX: 4, legBackX: -2, scaleY: 1.06, scaleX: 0.98 },
+  shield: { crouch: 0.55, armReach: 0.85, armBackReach: 0.85, armUp: 0.35, lean: 0.05 },
+  crouch: { crouch: 1, lean: 0.18, armReach: -0.3, armBackReach: -0.3, legFwdX: 8, legBackX: -4 },
+  hurt: { lean: -0.3, armUp: 0.7, armReach: 0.4, armBackReach: 0.3, legFwdLift: 6, legBackLift: 6, scaleY: 1.03 },
+  launch: { lean: -0.34, armUp: 1, armReach: 0.6, armBackReach: 0.6, legFwdLift: 10, legBackLift: 10, scaleY: 1.06 },
+  ledge: { armUp: 1, armReach: 0.25, armBackReach: 0.25, legFwdLift: 8, legBackLift: 8, lean: -0.18, scaleY: 0.96 },
+  dizzy: { lean: -0.1, armUp: 0.5, armReach: 0.3, scaleY: 1.02 },
+};
+
+export const STATE_POSES: Record<StatePoseId, Record<string, KeyframePose>> = {
+  idle: {
+    bowser: { lean: 0.1, armReach: 0.4 },
+    donkeyKong: { lean: 0.08, armReach: 0.35 },
+    krool: { lean: 0.08 },
+    ganondorf: { lean: -0.05, armReach: 0.4 },
+    link: { armReach: 0.4, armUp: 0.1 },
+    marth: { armReach: 0.4 },
+    kirby: { lean: 0, scaleY: 1.03 },
+    yoshi: { lean: 0.06, scaleY: 1.02 },
+    pikachu: { lean: 0.04, scaleY: 1.02 },
+    kazuya: { lean: 0.06 },
+    steve: { armReach: 0.35 },
+    samus: { lean: 0.04, armReach: 0.35 },
+    falcon: { lean: 0.05 },
+    fox: { lean: 0.03 },
+  },
+  walk: {
+    falcon: { lean: 0.16 },
+    fox: { lean: 0.15 },
+    bowser: { lean: 0.1, crouch: 0.2 },
+    kirby: { lean: 0.08, scaleY: 1.02 },
+    yoshi: { lean: 0.14 },
+  },
+  run: {
+    falcon: { lean: 0.26, armReach: 0.9, armBackReach: -0.9 },
+    fox: { lean: 0.25 },
+    bowser: { lean: 0.18, crouch: 0.25 },
+    kirby: { lean: 0.14, scaleY: 1.02 },
+    yoshi: { lean: 0.24 },
+    pikachu: { lean: 0.24 },
+  },
+  jump: {
+    kirby: { scaleY: 1.06, armUp: 1, lean: 0.05 },
+    bowser: { lean: 0.2, scaleY: 1.08 },
+    yoshi: { armUp: 0.7, legFwdLift: 10 },
+    pikachu: { armUp: 1, scaleY: 1.14 },
+    link: { armUp: 1, lean: 0.1 },
+    donkeyKong: { lean: 0.18, legFwdLift: 10 },
+  },
+  fall: {
+    kirby: { armReach: 0.9, armBackReach: 0.9, lean: 0.06 },
+    bowser: { lean: 0.16 },
+    fox: { lean: 0.16 },
+  },
+  shield: {
+    link: { armReach: 0.9, armBackReach: 0.9 },
+    bowser: { crouch: 0.5 },
+    kirby: { crouch: 0.6 },
+  },
+  crouch: {
+    bowser: { lean: 0.12 },
+    kirby: { lean: 0.1, scaleY: 0.98 },
+    donkeyKong: { lean: 0.14 },
+    yoshi: { lean: 0.14 },
+  },
+  hurt: {
+    bowser: { lean: -0.24 },
+    kirby: { lean: -0.36 },
+    donkeyKong: { lean: -0.26 },
+    krool: { lean: -0.26 },
+  },
+  launch: {
+    bowser: { lean: -0.28 },
+    kirby: { lean: -0.4 },
+  },
+  ledge: {
+    bowser: { lean: -0.14 },
+    pikachu: { scaleY: 0.98 },
+    kirby: { scaleY: 0.98 },
+  },
+  dizzy: {
+    kirby: { lean: -0.06 },
+    bowser: { lean: -0.14 },
+  },
+};
+
+/**
+ * 非攻撃状態の実効ポーズ (既定値 + キャラ別上書き)。常にポーズを返す
+ * (未登録のキャラは既定値のまま)。動的な位相 (歩行の足の振りなど) は
+ * computeFighterAnim 側でこの値を土台に重ねる。
+ */
+export function interpStatePose(charId: string, state: StatePoseId): KeyframePose {
+  return { ...STATE_POSE_DEFAULTS[state], ...(STATE_POSES[state]?.[charId] ?? {}) };
+}

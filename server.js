@@ -2230,6 +2230,7 @@ app.prepare().then(() => {
           hitZoom: null,
           shakeKind: null,
           finishing: 0,
+          finishingFrame: 0,
           projId: 1,
       };
   }
@@ -5382,6 +5383,74 @@ app.prepare().then(() => {
       }
       return 0;
   }
+  /**
+   * 同時 KO のサドンデス移行 (§42 GAME SET ガード)。
+   * 決着が付いたのと同じティックで勝者側もストック 0 になった場合、本家通り
+   * サドンデスへ移行する。最初の KO を取り消し (ストック・KO 数・KO イベントを
+   * 戻す)、両者をスポーンに戻して 300% にする (時間切れの同点時と同じ初期化)。
+   */
+  function fighterStartSuddenDeathFromSimultaneousKO(state, second) {
+      const loser = state.fighters.find((g) => g.id !== second.id);
+      if (!loser)
+          return;
+      // 最初の KO を取り消す。
+      loser.stocks += 1;
+      loser.koCount = Math.max(0, loser.koCount - 1);
+      for (let i = state.koEvents.length - 1; i >= 0; i--) {
+          if (state.koEvents[i].fighter === loser.id) {
+              state.koEvents.splice(i, 1);
+              break;
+          }
+      }
+      state.winner = null;
+      state.finishing = 0;
+      state.finishingFrame = 0;
+      state.slowmoT = 0;
+      state.timeoutWin = false;
+      // サドンデス開始 (時間切れの同点時と同じ)。
+      state.suddenDeath = true;
+      state.suddenDeathT = 0;
+      state.blastScale = 1;
+      state.bobOmbNextT = 20;
+      state.shake = 1;
+      state.shakeKind = "large";
+      // 両者をスポーンに戻す (両方ブラスト外にいるため)。復活リセットと同じ要領で
+      // 状態を整え、サドンデス開始の 300% にする。
+      const stage = fighterGetStage(state.stageId);
+      for (const f of state.fighters) {
+          const spawn = stage.spawns[f.id - 1];
+          f.x = spawn.x;
+          f.y = spawn.y - f.h;
+          f.vx = 0;
+          f.vy = 0;
+          f.damage = 300;
+          f.hitstun = 0;
+          f.flashing = 0;
+          f.attack = null;
+          f.smashCharge = null;
+          f.dodge = null;
+          f.punchCharging = false;
+          f.punchCharge = 0;
+          f.helpless = false;
+          f.ledge = null;
+          f.ledgeGrabs = 0;
+          f.ledgeRegrabs = 0;
+          f.ledgeGrabbed = false;
+          f.respawn = 0;
+          f.invuln = FIGHTER_RESPAWN_INVULN;
+          f.grounded = false;
+          f.groundPlatform = -1;
+          f.fastFall = false;
+          f.landingLag = 0;
+          f.meteorSlam = false;
+          f.tumble = false;
+          f.tumbleT = 0;
+          f.grabbedBy = null;
+          f.grabbing = null;
+          if (f.commandGrab)
+              fighterReleaseCommandGrab(state, f);
+      }
+  }
   /** 1 フレームぶん進める。外部からは fighterStepMatch() を推奨。 */
   function fighterTickOnce(state, inputs) {
       const stage = fighterGetStage(state.stageId);
@@ -8398,7 +8467,15 @@ app.prepare().then(() => {
           const br = bcx + (b.right - bcx) * bs;
           const bt = bcy + (b.top - bcy) * bs;
           const bb = bcy + (b.bottom - bcy) * bs;
-          if (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt) {
+          // §42 GAME SET ガード: 決着 (finishing 1 秒) 中は場外 KO を無効にする。
+          // 決着が付いた勝者がブラスト外に飛んでいてもストックは減らない
+          // (本家: GAME SET で画面が止まればその後の場外は無効)。
+          // 同じティックの同時 KO だけは本家通りサドンデスへ移行する。
+          if (state.finishing > 0 && state.finishingFrame === state.frame && f.stocks <= 1 && !state.over
+              && (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt)) {
+              fighterStartSuddenDeathFromSimultaneousKO(state, f);
+          }
+          if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt)) {
               f.stocks = Math.max(0, f.stocks - 1);
               f.koCount += 1;
               // コマンドつかみ (本家 §14-4): 撃墜された掴み手は相手を解放する。
@@ -8427,6 +8504,7 @@ app.prepare().then(() => {
                   f.respawn = 0;
                   if (state.finishing <= 0 && !state.over) {
                       state.finishing = 1.0;
+                      state.finishingFrame = state.frame;
                       state.slowmoT = 1.0;
                       state.winner = f.id === 1 ? 2 : 1;
                   }
@@ -8603,6 +8681,7 @@ app.prepare().then(() => {
               state.winner = leader.id;
               state.timeoutWin = true;
               state.finishing = 1.0;
+              state.finishingFrame = state.frame;
               state.slowmoT = 1.0;
           }
           else {

@@ -12,7 +12,7 @@ import {
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import { CHARACTER_LIST, getCharacter, type CharacterId } from "@/lib/fighterCharacters";
-import { interpAttackPose, interpThrowPose } from "@/lib/fighterKeyframes";
+import { interpAttackPose, interpStatePose, interpThrowPose } from "@/lib/fighterKeyframes";
 import {
   createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
   leaveMatch, onEnd, onError, onStart, onState, sendInput,
@@ -809,14 +809,15 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   a.runFrac = runFrac;
 
   // --- 待機: 呼吸の上下 + 体重移動 + 腕の揺れ + 瞬き ---
-  // 身長約 100px のキャラで見えるよう呼吸は ±4px まで大きくし、周期もゆっくりにする。
+  // 身長約 100px のキャラで見えるよう呼吸は ±5px まで大きくし、周期もゆっくりにする。
   // (歩行・空中・着地などの分岐が後で bobY を上書きするため、ここは待機時の既定値)。
-  // §37: レンダー画像は transform しか動かないため、待機の呼吸を画像にも伝える
-  // (bobY ±3 -> ±4、傾き 0.015 -> 0.03)。
-  a.bobY = Math.sin(t * 2.5) * 4;
-  a.lean = Math.sin(t * 2.5 + 0.6) * 0.03;
-  a.armReach = Math.sin(t * 2.5 + 1.2) * 0.08;
-  a.armBackReach = Math.sin(t * 2.5 + 1.2 + Math.PI) * 0.08;
+  // §42: 待機はキャラ別の基本姿勢 (STATE_POSES.idle) に呼吸を重ねる
+  // (bobY ±4 -> ±5、傾きは基本姿勢 + ±0.05)。
+  const spIdle = interpStatePose(f.charId, "idle");
+  a.bobY = Math.sin(t * 2.5) * 5;
+  a.lean = (spIdle.lean ?? 0) + Math.sin(t * 2.5 + 0.6) * 0.05;
+  a.armReach = (spIdle.armReach ?? 0.3) + Math.sin(t * 2.5 + 1.2) * 0.08;
+  a.armBackReach = (spIdle.armBackReach ?? 0.1) + Math.sin(t * 2.5 + 1.2 + Math.PI) * 0.08;
   // 瞬き (約 3.7 秒ごとに 0.12 秒。P1/P2 でずらす)。
   a.blink = ((t + f.id * 1.3) % 3.7) < 0.12 ? 1 : 0;
   // キャラ固有の待機モーション (地上で静止しているとき、5 秒ごとに 0.8 秒)。
@@ -845,47 +846,53 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     a.walkPhase = f.x * 0.045;
     const s1 = Math.sin(a.walkPhase);
     const s2 = Math.sin(a.walkPhase + Math.PI);
-    const stride = 8 + 6 * runFrac;
-    const lift = 7 + 5 * runFrac;
+    // §42 状態別ポーズ: 歩行→走行で基本姿勢 (STATE_POSES.walk/run) を補間し、
+    // 前傾・腕振り・上下動を強める (旧 §37 の 0.07 / 3 / 0.02 から)。
+    const stride = 12 + 8 * runFrac;
+    const lift = 10 + 7 * runFrac;
     a.legFwdX = s1 * stride * a.walkAmp;
     a.legFwdLift = Math.max(0, s2) * lift * a.walkAmp;
     a.legBackX = s2 * stride * a.walkAmp;
     a.legBackLift = Math.max(0, s1) * lift * a.walkAmp;
-    // §37: 歩行・走行の transform を強める (画像の傾き・伸縮・上下に反映)。
-    a.lean = 0.07 + 0.1 * a.walkAmp + 0.14 * runFrac; // 走るほど前傾
-    a.bobY = Math.abs(s1) * 3 * a.walkAmp * (1 + 0.45 * runFrac);
-    a.scaleY = 1 + Math.abs(s1) * 0.02 * a.walkAmp; // 歩行の上下動で縦に伸縮
-    a.armReach = (0.2 + 0.6 * runFrac) * a.walkAmp;
-    a.armBackReach = -(0.2 + 0.6 * runFrac) * a.walkAmp;
+    const spWalk = interpStatePose(f.charId, "walk");
+    const spRun = interpStatePose(f.charId, "run");
+    const leanBase = (spWalk.lean ?? 0.12) + ((spRun.lean ?? 0.22) - (spWalk.lean ?? 0.12)) * runFrac;
+    const armBase = (spWalk.armReach ?? 0.35) + ((spRun.armReach ?? 0.8) - (spWalk.armReach ?? 0.35)) * runFrac;
+    a.lean = leanBase + 0.08 * a.walkAmp + 0.1 * runFrac; // 走るほど前傾
+    a.bobY = Math.abs(s1) * 4.5 * a.walkAmp * (1 + 0.45 * runFrac);
+    a.scaleY = 1 + Math.abs(s1) * 0.03 * a.walkAmp; // 歩行の上下動で縦に伸縮
+    a.armReach = armBase * a.walkAmp;
+    a.armBackReach = -armBase * a.walkAmp;
   }
 
   // --- ジャンプスクワット: しゃがんでから伸びる ---
+  // §42: ジャンプスクワットを深くする (しゃがみ 0.5 -> 0.6、横潰れ 0.97 -> 0.95)。
   if (f.jumpSquat > 0) {
-    a.crouch = 0.5;
+    a.crouch = 0.6;
     a.scaleY = 1.04;
-    a.scaleX = 0.97;
+    a.scaleX = 0.95;
   }
 
   // --- 空中: 上昇は足をたたんで伸びる / 落下は足を伸ばす ---
   if (!f.grounded && f.respawn <= 0) {
     if (f.vy < -100) {
-      // 上昇
-      a.scaleY = 1.06; a.scaleX = 0.96;
-      // §37: 上昇の transform を強める (脚をたたんで伸びる)。
-      a.legFwdLift = 9; a.legBackLift = 7;
-      a.legFwdX = 3; a.legBackX = -3;
-      a.armUp = 0.7; // 上昇は腕を上げる
-      a.lean = 0.08;
+      // 上昇 (STATE_POSES.jump: 脚をたたんで伸び、腕を上げる)
+      const spJump = interpStatePose(f.charId, "jump");
+      a.scaleY = spJump.scaleY ?? 1.12; a.scaleX = spJump.scaleX ?? 0.94;
+      a.legFwdLift = spJump.legFwdLift ?? 12; a.legBackLift = spJump.legBackLift ?? 9;
+      a.legFwdX = spJump.legFwdX ?? 3; a.legBackX = spJump.legBackX ?? -3;
+      a.armUp = spJump.armUp ?? 0.9; // 上昇は腕を上げる
+      a.lean = spJump.lean ?? 0.14;
       a.bobY = 0;
     } else if (f.vy > 100) {
-      // 落下 (急降下はさらに伸びて前に倒れる)
-      a.scaleY = f.fastFall ? 1.08 : 1.03; a.scaleX = f.fastFall ? 0.95 : 0.98;
-      // §37: 落下の transform を強める (脚を伸ばして腕を広げる)。
-      a.legFwdLift = -5; a.legBackLift = -5;
-      a.legFwdX = 4; a.legBackX = -2;
-      a.lean = f.fastFall ? 0.14 : 0.05;
-      a.armReach = Math.max(a.armReach, 0.45); // 落下は腕を広げる
-      a.armBackReach = Math.max(a.armBackReach, 0.45);
+      // 落下 (STATE_POSES.fall: 急降下はさらに伸びて前に倒れる)
+      const spFall = interpStatePose(f.charId, "fall");
+      a.scaleY = f.fastFall ? 1.12 : (spFall.scaleY ?? 1.06); a.scaleX = f.fastFall ? 0.94 : (spFall.scaleX ?? 0.98);
+      a.legFwdLift = spFall.legFwdLift ?? -5; a.legBackLift = spFall.legBackLift ?? -5;
+      a.legFwdX = spFall.legFwdX ?? 4; a.legBackX = spFall.legBackX ?? -2;
+      a.lean = f.fastFall ? 0.2 : (spFall.lean ?? 0.12);
+      a.armReach = Math.max(a.armReach, spFall.armReach ?? 0.7); // 落下は腕を広げる
+      a.armBackReach = Math.max(a.armBackReach, spFall.armBackReach ?? 0.7);
       a.bobY = 0;
     }
     // 空中回避: 体を丸める
@@ -908,8 +915,14 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 
   // --- しゃがみ: 下を押して地上にいるとき (エンジンにしゃがみ状態はないので入力から導く) ---
   if (f.grounded && f.prevDown && canAct && !f.attack && !f.dodge && !f.shielding && speed < 30) {
-    a.crouch = 1;
-    a.lean = 0.06;
+    // §42 状態別ポーズ (STATE_POSES.crouch: 深くしゃがんで前に倒れる)
+    const spCrouch = interpStatePose(f.charId, "crouch");
+    a.crouch = spCrouch.crouch ?? 1;
+    a.lean = spCrouch.lean ?? 0.18;
+    a.armReach = spCrouch.armReach ?? -0.3;
+    a.armBackReach = spCrouch.armBackReach ?? -0.3;
+    a.legFwdX = spCrouch.legFwdX ?? 8;
+    a.legBackX = spCrouch.legBackX ?? -4;
   }
 
   // --- スマッシュのため中 (攻撃が始まる前): ためるほど深く構える ---
@@ -1082,20 +1095,26 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 
   // --- 被弾: のけぞる。ヒットストップ中 (flashing) は体を反らせて震える ---
   if (f.flashing > 0 || f.hitstun > 0) {
-    a.lean = -0.16;
-    a.armUp = 0.4;
-    a.armReach = -0.2;
+    // §42 状態別ポーズ (STATE_POSES.hurt / launch: のけぞり・発射ポーズ)
+    const spHurt = interpStatePose(f.charId, "hurt");
+    a.lean = spHurt.lean ?? -0.3;
+    a.armUp = spHurt.armUp ?? 0.7;
+    a.armReach = spHurt.armReach ?? 0.4;
+    a.armBackReach = spHurt.armBackReach ?? 0.3;
     if (f.flashing > 0) a.bobY += Math.sin(t * 60) * 1.2;
     if (f.hitstun > 0 && !f.grounded) {
-      a.legFwdLift = 5; a.legBackLift = 5; // 吹っ飛び中は足をたたむ
-      a.scaleY = 1.03;
+      a.legFwdLift = spHurt.legFwdLift ?? 6; a.legBackLift = spHurt.legBackLift ?? 6; // 吹っ飛び中は足をたたむ
+      a.scaleY = spHurt.scaleY ?? 1.03;
     }
     if (f.hitstun > 0 && !f.grounded && Math.hypot(f.vx, f.vy) > 500) {
       // 強く吹っ飛ばされた瞬間: 体を大きく反らせて両腕を広げる (本家の発射ポーズ)。
-      a.lean = -0.22;
-      a.armUp = 0.9;
-      a.armReach = 0.5;
-      a.armBackReach = 0.5;
+      const spLaunch = interpStatePose(f.charId, "launch");
+      a.lean = spLaunch.lean ?? -0.34;
+      a.armUp = spLaunch.armUp ?? 1;
+      a.armReach = spLaunch.armReach ?? 0.6;
+      a.armBackReach = spLaunch.armBackReach ?? 0.6;
+      a.legFwdLift = spLaunch.legFwdLift ?? 10; a.legBackLift = spLaunch.legBackLift ?? 10;
+      a.scaleY = spLaunch.scaleY ?? 1.06;
     }
   }
 
@@ -1133,12 +1152,13 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 
   // --- シールド: ガード姿勢 (少ししゃがんで両腕を前に) ---
   if (f.shielding) {
-    // §37: シールドの transform を強める (両腕を前に出して構える)。
-    a.crouch = Math.max(a.crouch, 0.35);
-    a.armReach = 0.6;
-    a.armBackReach = 0.6;
-    a.armUp = 0.35;
-    a.lean = 0.05;
+    // §42 状態別ポーズ (STATE_POSES.shield: 深く構えて両腕を前に)。
+    const spShield = interpStatePose(f.charId, "shield");
+    a.crouch = Math.max(a.crouch, spShield.crouch ?? 0.55);
+    a.armReach = spShield.armReach ?? 0.85;
+    a.armBackReach = spShield.armBackReach ?? 0.85;
+    a.armUp = spShield.armUp ?? 0.35;
+    a.lean = spShield.lean ?? 0.05;
     if (f.shield < 25) a.bobY += Math.sin(t * 30) * 0.8; // 残量が少ないとガードが震える
   }
 
@@ -1185,12 +1205,14 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 
   // --- がけつかまり: ぶら下がり (両腕を上げ、足をたたむ) ---
   if (f.ledge) {
-    a.armUp = 1;
-    a.armReach = 0.25;
-    a.armBackReach = 0.25;
-    a.legFwdLift = 8; a.legBackLift = 8;
-    a.lean = -0.08;
-    a.scaleY = 1.02;
+    // §42 状態別ポーズ (STATE_POSES.ledge: ぶら下がり。体を反らせて足をたたむ)
+    const spLedge = interpStatePose(f.charId, "ledge");
+    a.armUp = spLedge.armUp ?? 1;
+    a.armReach = spLedge.armReach ?? 0.25;
+    a.armBackReach = spLedge.armBackReach ?? 0.25;
+    a.legFwdLift = spLedge.legFwdLift ?? 8; a.legBackLift = spLedge.legBackLift ?? 8;
+    a.lean = spLedge.lean ?? -0.18;
+    a.scaleY = spLedge.scaleY ?? 0.96;
     a.bobY = Math.sin(t * 3) * 1.2; // ぶら下がってゆらゆら
   }
 
@@ -1209,9 +1231,12 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 
   // --- シールドブレイク (気絶): ふらふら + 頭上に星 ---
   if (dizzy) {
-    a.lean = Math.sin(t * 8) * 0.08 - 0.1;
+    // §42 状態別ポーズ (STATE_POSES.dizzy: ふらふら。よろめきを大きくする)
+    const spDizzy = interpStatePose(f.charId, "dizzy");
+    a.lean = (spDizzy.lean ?? -0.1) + Math.sin(t * 8) * 0.16;
     a.bobY = Math.sin(t * 8) * 1.5;
-    a.armUp = 0.5;
+    a.armUp = spDizzy.armUp ?? 0.5;
+    a.armReach = spDizzy.armReach ?? 0.3;
     a.stars = 0.75 + 0.25 * Math.sin(t * 6);
   }
 
