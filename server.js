@@ -2051,11 +2051,22 @@ app.prepare().then(() => {
           prevShielding: false,
           grabbedBy: null,
           grabTimer: 0,
+          grabElapsed: 0,
           grabbing: null,
           grabCooldown: 0,
           grabStartup: 0,
           grabWhiff: 0,
           pummelCd: 0,
+          grabImmune: 0,
+          airT: 0,
+          ledgeRegrabs: 0,
+          ledgeGrabbed: false,
+          ledgeAnimT: 0,
+          diAngle: 0,
+          diFlashT: 0,
+          holdUsedAttack: false,
+          holdUsedShield: false,
+          holdUsedGrab: false,
           upBUsed: false,
           wallJumpUsed: false,
           wallJumps: 0,
@@ -3397,11 +3408,15 @@ app.prepare().then(() => {
   }
   /** ヒットストゥン (本家式: 0.4 × KB − 1 フレーム。ひるみだけ最低 4F)。
       こちらの KB は本家の約 5.4 倍のスケール (px 換算) なので割って換算する。
-      上限は 90F (1.5秒)。60F では高%のふっとび中に 1秒で行動できてしまい、
-      上スマッシュを 140% でも復帰されてしまう (本家の撃墜%のヒットストゥンは
-      70〜90F)。90F でも 60〜90% の復帰には十分な猶予が残る。 */
+      バルーンふっとび (GAME_FEEL §2): 32F 超は 32 + 0.1455×(KB−82.5) で
+      頭打ち (200KB で上限 49.1F。145KB なら 41F)。32F 以下は線形式のまま。
+      旧上限 90F は廃止 (本家はバルーンで実効ヒットストゥンが頭打ちになる)。 */
   function fighterHitstunSeconds(kb) {
-      const frames = 0.4 * (kb / 5.4) - 1;
+      const kbReal = kb / 5.4;
+      let frames = 0.4 * kbReal - 1;
+      if (frames > 32) {
+          frames = Math.min(32 + 0.1455 * (kbReal - 82.5), 32 + 0.1455 * (200 - 82.5));
+      }
       return Math.max(4 / 60, Math.min(1.5, frames / 60));
   }
   /** 方向影響 DI (本家 §9)。ヒットストップの最終フレームのスティックで
@@ -3444,6 +3459,12 @@ app.prepare().then(() => {
       const newSpeed = speed * scale;
       f.vx = Math.cos(newAngle) * newSpeed;
       f.vy = -Math.sin(newAngle) * newSpeed;
+      if (Math.abs(rot) > 0.001) {
+          // DI インジケータ (GAME_FEEL §4): DI が効いた瞬間だけ、最終ふっとばし角度に
+          // 沿って青い光の筋を描く (UI が diAngle / diFlashT を読む)。
+          f.diAngle = newAngle;
+          f.diFlashT = 0.3;
+      }
   }
   /** スマッシュ方向影響 SDI (本家 §9)。ヒットストップの 2F 目以降、新しい
       スティック方向が入るたびに 2 ユニット (約 12px) ずれる。入力間隔は 4F。
@@ -3518,10 +3539,20 @@ app.prepare().then(() => {
       f.dodgeStreak = 1;
       return { total: base[0], invStart: base[1], invEnd: base[2] };
   }
-  /** つかみ保持時間 (本家 §5): 相手の蓄積%が上がるほど短くなる。0% で 1.4 秒、
-      100% で 0.8 秒、175% 以上で下限 0.35 秒。 */
+  /** つかみ保持時間 (GAME_FEEL §3: 本家式 90 + 1.7p F。p = 被害者の蓄積%。
+      0% → 90F (1.5 秒)、100% → 260F (4.33 秒)。%が上がるほど長くなる。
+      旧式 (1.4 − 0.006×dmg 秒) は本家と逆向きだったため廃止。
+      SMASH_SPEC §5 の「%が上がるほど短くなる」は誤り。 */
   function fighterGrabHoldTime(victimDamage) {
-      return Math.max(0.35, 1.4 - victimDamage * 0.006);
+      return (90 + 1.7 * victimDamage) / 60;
+  }
+  /** 崖無敵 (GAME_FEEL §4: 本家式 (60×(a/300)) + (44−(p/120×44)) + 19F。
+      a = 空中滞在 F (最大 300)、p = 蓄積% (最大 120)。最小 23F・最大 123F。 */
+  function fighterLedgeInvulnSeconds(airT, damage) {
+      const a = Math.min(300, airT * 60);
+      const p = Math.min(120, damage);
+      const frames = (60 * (a / 300)) + (44 - (p / 120) * 44) + 19;
+      return frames / 60;
   }
   /** つかみ判定 (地上の相手にキャラ別射程以内)。成功時はつかみ状態にする。
       射程は CharacterDef.grabReach の立ち値 (CHAR_SIZES_GRABS §3-3 の最遠端を
@@ -3534,7 +3565,7 @@ app.prepare().then(() => {
       テスト (105px 届く／120px 届かない) がマリオ 112px を固定している
       ため、相手半径分の加算は見送る。 */
   function fighterTryGrabConnect(f, state) {
-      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded && o.downed <= 0);
+      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded && o.downed <= 0);
       if (!victim)
           return false;
       const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
@@ -3553,6 +3584,7 @@ app.prepare().then(() => {
           f.grabbing = victim.id;
           victim.grabbedBy = f.id;
           victim.grabTimer = fighterGrabHoldTime(victim.damage);
+          victim.grabElapsed = 0;
           victim.attack = null;
           victim.smashCharge = null;
           victim.grabStartup = 0;
@@ -3764,7 +3796,7 @@ app.prepare().then(() => {
       grabTimer: もがきで抜けられるまでの時間 (秒)。999 = もがき不可。
       空中フレイムチョークだけ 0.8 秒 (もがき可能)。 */
   function fighterTryCommandGrabConnect(f, state, range, carryT, grabTimer = 999) {
-      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null);
+      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabImmune <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null);
       if (!victim)
           return null;
       const def = f.attack ? fighterAttackDefOf(f, f.attack.kind) : fighterGetMoveDef(f.charId, "sideB");
@@ -3773,6 +3805,7 @@ app.prepare().then(() => {
           return null;
       victim.grabbedBy = f.id;
       victim.grabTimer = grabTimer;
+      victim.grabElapsed = 0;
       victim.attack = null;
       victim.smashCharge = null;
       victim.grabStartup = 0;
@@ -3875,6 +3908,9 @@ app.prepare().then(() => {
       }
       else {
           f.invuln = Math.max(f.invuln, 0.35);
+          // その場受け身は本家通りふっとび速度を止める (止めないと滑って崖外へ落ち、
+          // 受け身成功なのに撃墜してしまう。2026-11-15 中央検証で発見)。
+          f.vx = 0;
           f.techKind = "inplace";
       }
       state.techEvents.push({ fighter: f.id, kind: f.techKind, x: f.x + f.w / 2, y: f.y + f.h });
@@ -4211,6 +4247,8 @@ app.prepare().then(() => {
       // ヒットストゥン (本家式: 0.4 × KB − 1F)。被弾で崖つかみ回数もリセット (本家と同じ)。
       victim.hitstun = fighterHitstunSeconds(kb);
       victim.ledgeGrabs = 0;
+      victim.ledgeRegrabs = 0;
+      victim.ledgeGrabbed = false;
       victim.pendingAerial = null;
       victim.jumpSquat = 0;
       victim.grabStartup = 0;
@@ -4243,13 +4281,17 @@ app.prepare().then(() => {
       victim.sdiBlocked = !!o.noSdi;
       // バルーンふっとばし (本家 §9): ヒットストゥン 32F 超のふっとばしは初速が上がり、
       // ヒットストゥンに比例した時間だけ急減速する (速く飛んで急に止まる)。
-      // 32F を超えた分だけ最大 +60% まで初速を上げる。運びには適用しない。
+      // 速度倍率は圧縮前のヒットストゥン (線形 KB) で決める (速度側は従来通り。
+      // 今回の変更はヒットストゥン側の頭打ちだけ)。運びには適用しない。
       // 減速は physics 側で boost² 倍にするため、飛ぶ距離はほぼ同じで撃墜%が変わらない。
-      if (!o.carry && victim.hitstun * 60 > 32) {
-          const boost = 1 + Math.min(0.6, (victim.hitstun * 60 - 32) * 0.01);
+      const rawFrames = 0.4 * (kb / 5.4) - 1;
+      if (!o.carry && rawFrames > 32) {
+          const boost = 1 + Math.min(0.6, (rawFrames - 32) * 0.01);
           victim.vx *= boost;
           victim.vy *= boost;
-          victim.balloonT = victim.hitstun * 0.5;
+          // 減速期間も圧縮前のヒットストゥンで決める (頭打ちした値で決めると減速が
+          // 短くなって飛距離が伸び、撃墜%が下がってしまう)。
+          victim.balloonT = (rawFrames / 60) * 0.5;
           victim.balloonBoost = boost;
       }
       else {
@@ -4801,8 +4843,9 @@ app.prepare().then(() => {
           }
       }
   }
-  /** がけからステージ上へ上がる (無敵付き)。 */
-  function fighterClimbFromLedge(f, state) {
+  /** がけからステージ上へ上がる (無敵付き)。invulnMult は崖上がり技の無敵倍率
+      (GAME_FEEL §4: 再つかみ 1 回目 ×0.8、2 回目 ×0.5、3 回目以降 0)。 */
+  function fighterClimbFromLedge(f, state, invulnMult = 1) {
       const main = fighterMainPlatform(state);
       const side = f.ledge?.side ?? 1;
       const inward = side === -1 ? 1 : -1;
@@ -4814,7 +4857,7 @@ app.prepare().then(() => {
       f.ledge = null;
       f.ledgeCooldown = 0.6;
       f.ledgeGrabs = 0;
-      f.invuln = Math.max(f.invuln, 0.4);
+      f.invuln = Math.max(f.invuln, 0.4 * invulnMult);
       f.vx = 0;
       f.vy = 0;
       // スティーブ: 崖上がりで地上に戻ったので、ブロック設置の禁止を解除する (本家 §4)。
@@ -4971,7 +5014,7 @@ app.prepare().then(() => {
           return { damage: 8, vx: 80, vy: -820, stun: 0.6 };
       return { damage: 8, vx: 0, vy: -350, stun: 0.5 };
   }
-  function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun) {
+  function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun, vInput) {
       victim.grabbedBy = null;
       grabber.grabbing = null;
       grabber.grabCooldown = 0.3;
@@ -4988,6 +5031,15 @@ app.prepare().then(() => {
       victim.hitstun = stun;
       victim.lastHitBy = grabber.id;
       victim.flashing = 0.1;
+      // 投げの DI (GAME_FEEL §3/§4): タンブルする投げのみ DI が効く。投げはヒットラグが
+      // 無いため、投げの瞬間のスティックで角度・速度を変える (fighterApplyDi と同じ計算。
+      // LSI も含む)。タンブルしない弱い投げは DI 不可。
+      if (Math.hypot(vx, vy) > 380) {
+          victim.tumble = true;
+          victim.tumbleT = 0;
+          if (vInput)
+              fighterApplyDi(victim, vInput);
+      }
       // 投げはヒットラグがないため DI の最終フレームは来ない。古い予約を消す。
       victim.diPending = false;
   }
@@ -5122,6 +5174,17 @@ app.prepare().then(() => {
           if (f.hitlag <= 0)
               f.flashing = Math.max(0, f.flashing - FIGHTER_STEP);
           f.parryFlash = Math.max(0, f.parryFlash - FIGHTER_STEP);
+          f.grabImmune = Math.max(0, f.grabImmune - FIGHTER_STEP);
+          f.diFlashT = Math.max(0, f.diFlashT - FIGHTER_STEP);
+          f.ledgeAnimT = Math.max(0, f.ledgeAnimT - FIGHTER_STEP);
+          // 空中滞在時間 (GAME_FEEL §4: 崖無敵式の a)。着地で 0 に戻し、崖の再つかみ回数もリセットする。
+          if (f.grounded) {
+              f.airT = 0;
+              f.ledgeRegrabs = 0;
+              f.ledgeGrabbed = false;
+          }
+          else
+              f.airT += FIGHTER_STEP;
           f.jumpBuffer = Math.max(0, f.jumpBuffer - FIGHTER_STEP);
           f.grabCooldown = Math.max(0, f.grabCooldown - FIGHTER_STEP);
           f.grabWhiff = Math.max(0, f.grabWhiff - FIGHTER_STEP);
@@ -5147,16 +5210,30 @@ app.prepare().then(() => {
           // サムスのボムのモーフボール状態 (NEW_CHARS N12) を減らす。
           f.djArmorT = Math.max(0, f.djArmorT - FIGHTER_STEP);
           f.samusBallT = Math.max(0, f.samusBallT - FIGHTER_STEP);
-          // ---- 入力バッファ (約 6F = 0.1s): 攻撃・シールド・つかみのエッジを覚える。
+          // ---- 入力バッファ (本家は 9F = 0.15s。GAME_FEEL §2): 攻撃・シールド・つかみのエッジを覚える。
           // 硬直・ヒットラグ・着地隙の最中に押された入力も、明けた瞬間に実行される。
+          // ホールドバッファ: 押しっぱなしの入力も 9F 窓で発火する。押している間は
+          // 「まだ発火していない」限りバッファを立て直す。発火した入力 (holdUsed*) は
+          // ボタンを離すまで立て直さない (本家と同じく 1 回だけ。連打・連続回避にならない)。
           if (input.attack && !f.prevAttack) {
-              f.attackBuffer = 0.1;
+              f.attackBuffer = 0.15;
               f.attackEdgeAt = state.fightTime;
+              f.holdUsedAttack = false;
           }
-          if (input.shield && !f.prevShield)
-              f.shieldBuffer = 0.1;
-          if (input.grab && !f.prevGrab)
-              f.grabBuffer = 0.1;
+          else if (input.attack && !f.holdUsedAttack)
+              f.attackBuffer = 0.15;
+          if (input.shield && !f.prevShield) {
+              f.shieldBuffer = 0.15;
+              f.holdUsedShield = false;
+          }
+          else if (input.shield && !f.holdUsedShield)
+              f.shieldBuffer = 0.15;
+          if (input.grab && !f.prevGrab) {
+              f.grabBuffer = 0.15;
+              f.holdUsedGrab = false;
+          }
+          else if (input.grab && !f.holdUsedGrab)
+              f.grabBuffer = 0.15;
           if (f.tumble)
               f.tumbleT += FIGHTER_STEP;
           // スーパーアーマー (本家 §14-3) の backstop: 攻撃していない間は f.armor を消す。
@@ -5254,11 +5331,20 @@ app.prepare().then(() => {
               }
               else {
                   f.grabTimer -= FIGHTER_STEP;
-                  // もがき (本家 §5): 攻撃・ジャンプ・必殺ワザ・シールドの連打で保持時間が短くなる。
+                  f.grabElapsed += FIGHTER_STEP;
+                  // もがき (GAME_FEEL §3: 本家式。スティック方向入力 −8F、ボタン入力 −14.4F。
+                  // 切り捨て。最低 19F (つかみ開始から 19F 経つまでは抜けられない。
+                  // タイマーの下限で止めるのではなく経過時間で判定する。
+                  // 下限クランプだと連打のたびにタイマーが 19F に戻って永久に抜けなくなる)。
                   // コマンドつかみは基本もがき不可 (grabTimer 999) だが、空中フレイムチョークだけ
                   // 0.8 秒でもがきで抜けられる (本家 §14-4)。
-                  if ((input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield)) {
-                      f.grabTimer -= 0.12;
+                  if (!cg || f.grabTimer < 900) {
+                      const mashDir = (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
+                      const mashBtn = (input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield);
+                      if (mashDir)
+                          f.grabTimer -= 8 / 60;
+                      if (mashBtn)
+                          f.grabTimer -= 14.4 / 60;
                   }
                   // コマンドつかみで上に運ぶ技 (フライングスラム / ダークダイブ / ヘヴンズドア /
                   // レイジドライブ) は相手を掴んだ側の上に重ねる (ダークダイブの既存の配置と同じ)。
@@ -5282,7 +5368,7 @@ app.prepare().then(() => {
                   }
                   f.vx = 0;
                   f.vy = 0;
-                  if (f.grabTimer <= 0) {
+                  if (f.grabTimer <= 0 && f.grabElapsed >= 19 / 60) {
                       f.grabbedBy = null;
                       grabber.grabbing = null;
                       if (grabber.commandGrab?.target === f.id)
@@ -5290,7 +5376,9 @@ app.prepare().then(() => {
                       f.vx = -grabber.facing * 260;
                       f.vy = -160;
                       f.hitstun = 0.25;
-                      f.invuln = 0.3;
+                      // 解放後のつかみ無敵 (GAME_FEEL §3: 本家は 60F)。ヒットには無敵にならない
+                      // (旧 0.3 秒の invuln は廃止。本家は抜けた直後から殴れる)。
+                      f.grabImmune = 1.0;
                   }
                   fighterSyncEdges(f, input);
                   continue;
@@ -5397,40 +5485,68 @@ app.prepare().then(() => {
           if (f.ledge) {
               f.ledge.t += FIGHTER_STEP;
               const inward = f.ledge.side === -1 ? 1 : -1;
-              const wantJump = input.jump && !f.prevJump;
-              const wantAttack = input.attack && !f.prevAttack;
-              const towardStage = (inward === 1 && input.right) || (inward === -1 && input.left);
-              const wantRoll = input.shield && !f.prevShield;
+              // 崖つかみアニメ (19F) の間は崖アクションが出せない (GAME_FEEL §4)。
+              const animLocked = f.ledgeAnimT > 0;
+              const wantJump = !animLocked && input.jump && !f.prevJump;
+              const wantAttack = !animLocked && input.attack && !f.prevAttack;
+              const towardStage = !animLocked && ((inward === 1 && input.right) || (inward === -1 && input.left));
+              const wantRoll = !animLocked && input.shield && !f.prevShield;
+              // 崖離し (GAME_FEEL §4: 下・崖と逆方向で崖を離れる。タンブルにならず即行動可)。
+              const wantDrop = !animLocked && (input.down || (inward === 1 && input.left) || (inward === -1 && input.right));
+              // 崖上がり技の無敵倍率 (GAME_FEEL §4: 再つかみ 1 回目 ×0.8、2 回目 ×0.5、3 回目以降 0)。
+              const ledgeActMult = f.ledgeRegrabs === 0 ? 1 : f.ledgeRegrabs === 1 ? 0.8 : f.ledgeRegrabs === 2 ? 0.5 : 0;
               if (wantJump) {
                   f.ledge = null;
                   f.ledgeCooldown = 0.6;
                   f.vy = -780;
                   f.vx = inward * 200;
-                  f.invuln = Math.max(f.invuln, 0.35);
+                  f.invuln = Math.max(f.invuln, 0.35 * ledgeActMult);
                   f.jumpsLeft = char.jumps;
                   // スティーブ: 崖から手を離した後、着地するまではブロックを置けない (本家 §4)。
                   if (f.charId === "steve")
                       f.steveBlockLock = 0.6;
               }
               else if (wantAttack) {
-                  fighterClimbFromLedge(f, state);
+                  fighterClimbFromLedge(f, state, ledgeActMult);
                   // 崖上がり攻撃 (本家 §3): 100% 以上では発生が遅く (+5F)、無敵が短い。
                   const slow = f.damage >= 100;
                   f.attack = { kind: "jab", t: slow ? -5 / 60 : 0, hits: false };
                   if (slow)
                       f.invuln = Math.min(f.invuln, 0.2);
               }
-              else if (towardStage) {
-                  fighterClimbFromLedge(f, state);
-              }
               else if (wantRoll) {
-                  fighterClimbFromLedge(f, state);
+                  fighterClimbFromLedge(f, state, ledgeActMult);
                   f.dodge = { kind: "roll", dir: inward, t: 0, dur: char.dodges.rollFwd[0] / 60, back: inward !== f.facing };
-                  f.invuln = Math.max(f.invuln, 0.3);
+                  f.invuln = Math.max(f.invuln, 0.3 * ledgeActMult);
                   f.vx = inward * 640;
               }
-              else if (f.ledge.t > 3) {
-                  fighterClimbFromLedge(f, state);
+              else if (wantDrop) {
+                  f.ledge = null;
+                  f.ledgeCooldown = 0.6;
+                  f.vy = 0;
+                  f.vx = 0;
+                  f.grounded = false;
+                  // スティーブ: 崖から手を離した後、着地するまではブロックを置けない (本家 §4)。
+                  if (f.charId === "steve")
+                      f.steveBlockLock = 0.6;
+              }
+              else if (towardStage) {
+                  fighterClimbFromLedge(f, state, ledgeActMult);
+              }
+              else if (f.ledge.t > (f.damage >= 100 ? 5 : 6.5)) {
+                  // 自動落下 (GAME_FEEL §4: 6.5 秒 / 100% 以上は 5 秒で自動で落下してタンブルになる。
+                  // 旧 3 秒での自動「上がり」は本家と違うため廃止)。
+                  const dropSide = f.ledge.side;
+                  f.ledge = null;
+                  f.ledgeCooldown = 0.6;
+                  f.grounded = false;
+                  f.tumble = true;
+                  f.tumbleT = 0;
+                  f.vy = 0;
+                  f.vx = dropSide === -1 ? -60 : 60;
+                  // スティーブ: 崖から手を離した後、着地するまではブロックを置けない (本家 §4)。
+                  if (f.charId === "steve")
+                      f.steveBlockLock = 0.6;
               }
               fighterSyncEdges(f, input);
               continue;
@@ -5463,6 +5579,7 @@ app.prepare().then(() => {
           const shieldHeldDodge = input.shield && f.prevShield && dirEdge;
           if ((canActBase || tumbleDodgeCancel) && (f.shieldBuffer > 0 || shieldHeldDodge) && !attacking && !f.smashCharge && !f.dodge) {
               f.shieldBuffer = 0;
+              f.holdUsedShield = true;
               const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
               if (f.grounded) {
                   if (dir !== 0) {
@@ -5514,6 +5631,7 @@ app.prepare().then(() => {
               else if (f.attackBuffer > 0) {
                   // 起き上がり攻撃: 反撃できるが隙も大きい限定オプション。全体 36F。
                   f.attackBuffer = 0;
+                  f.holdUsedAttack = true;
                   f.downed = 0;
                   f.getupAttackT = 0.6;
                   f.getupAttackHit = false;
@@ -5530,6 +5648,7 @@ app.prepare().then(() => {
               else if (f.shieldBuffer > 0 || (input.up && !f.prevUp)) {
                   // 起き上がり (立ち上がり): 小さな隙あり。
                   f.shieldBuffer = 0;
+                  f.holdUsedShield = true;
                   f.downed = 0;
                   f.landingLag = Math.max(f.landingLag, 0.15);
               }
@@ -5613,6 +5732,7 @@ app.prepare().then(() => {
               }
               else if (f.attackBuffer > 0) {
                   f.attackBuffer = 0;
+                  f.holdUsedAttack = true;
                   const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
                   // DK の担ぎ投げ: 運びながら投げると担ぎ投げのダメージになる。
                   const cargo = f.charId === "donkeyKong" && f.cargoCarry;
@@ -5626,7 +5746,7 @@ app.prepare().then(() => {
                           else
                               dmg = 8;
                       }
-                      fighterReleaseThrow(f, victim, 0, t.vy, dmg, t.stun);
+                      fighterReleaseThrow(f, victim, 0, t.vy, dmg, t.stun, inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT);
                   }
                   else if (input.up) {
                       // 上投げは蓄積%で伸びる (クルール上投げは約 160% で撃墜)。
@@ -5635,13 +5755,13 @@ app.prepare().then(() => {
                       // 後ろ投げだけ 0.003 に緩めている (下記参照)。
                       const t = fighterThrowDefOf(f.charId, "u", cargo);
                       const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.0035);
-                      fighterReleaseThrow(f, victim, f.facing * t.vx * k, t.vy * k, t.damage, t.stun);
+                      fighterReleaseThrow(f, victim, f.facing * t.vx * k, t.vy * k, t.damage, t.stun, inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT);
                   }
                   else if (dir !== 0) {
                       const fwd = dir === f.facing;
                       if (fwd) {
                           const t = fighterThrowDefOf(f.charId, "f", cargo);
-                          fighterReleaseThrow(f, victim, f.facing * t.vx, t.vy, t.damage, t.stun);
+                          fighterReleaseThrow(f, victim, f.facing * t.vx, t.vy, t.damage, t.stun, inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT);
                       }
                       else {
                           // 後ろ投げ (本家 A-4: マリオの後ろ投げは試合を決める撃墜技)。
@@ -5652,7 +5772,7 @@ app.prepare().then(() => {
                           // 前後に再調整する (各キャラの kbMult は FIGHTER_THROW_DEFS 参照)。
                           const t = fighterThrowDefOf(f.charId, "b", cargo);
                           const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.003);
-                          fighterReleaseThrow(f, victim, -f.facing * t.vx * k, t.vy * k, t.damage, t.stun);
+                          fighterReleaseThrow(f, victim, -f.facing * t.vx * k, t.vy * k, t.damage, t.stun, inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT);
                       }
                   }
                   else if (f.pummelCd <= 0) {
@@ -5690,6 +5810,7 @@ app.prepare().then(() => {
               }
               else if (f.attackBuffer > 0) {
                   f.attackBuffer = 0;
+                  f.holdUsedAttack = true;
                   victim.swallowed = null;
                   f.swallowing = null;
                   victim.vx = f.facing * 760;
@@ -5823,7 +5944,7 @@ app.prepare().then(() => {
           // (初速はフルホップの約 0.69 倍)。ジャンプ+攻撃の同時押しは
           // ショートホップ空中攻撃 (ダメージ 0.85 倍)。
           if (input.jump && !f.prevJump)
-              f.jumpBuffer = 0.11;
+              f.jumpBuffer = 0.15;
           // スティーブのトロッコ (本家 §1): ジャンプで降りる (5F の降車モーション)。
           if (f.steveRiding && f.jumpBuffer > 0) {
               f.jumpBuffer = 0;
@@ -5836,6 +5957,7 @@ app.prepare().then(() => {
               if (f.attackBuffer > 0 && !f.pendingAerial) {
                   f.pendingAerial = fighterAerialKindFromInput(f, input);
                   f.attackBuffer = 0;
+                  f.holdUsedAttack = true;
               }
               // 浮動小数点の誤差で 0.05 - 6/120 がごくわずかに正に残り、スクワットが
               // 1 ティック延びていた (3F → 実質 3.5F)。微小な残りは 0 とみなす。
@@ -5864,6 +5986,7 @@ app.prepare().then(() => {
                   if (f.attackBuffer > 0) {
                       f.pendingAerial = fighterAerialKindFromInput(f, input);
                       f.attackBuffer = 0;
+                      f.holdUsedAttack = true;
                   }
               }
               else {
@@ -6018,11 +6141,15 @@ app.prepare().then(() => {
               fighterMatchCmdPattern(f, [3, 2, 3], 0.25, state.fightTime)) {
               f.grabBuffer = 0;
               f.attackBuffer = 0;
+              f.holdUsedGrab = true;
+              f.holdUsedAttack = true;
               f.attack = { kind: "gatesOfHell", t: 0, hits: false, grounded: f.grounded };
           }
           else if (canActBase && !busy && grabEdge && f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0 && f.grabStartup <= 0) {
               f.grabBuffer = 0;
               f.attackBuffer = 0;
+              f.holdUsedGrab = true;
+              f.holdUsedAttack = true;
               if (f.shielding) {
                   f.grabStartup = 4 / 60;
               }
@@ -6064,6 +6191,7 @@ app.prepare().then(() => {
               // 怒り中は A を押したら即レイジドライブ (コマンド入力版。発生 10F / 総 54F)。
               if (f.rage && f.attackBuffer > 0) {
                   f.attackBuffer = 0;
+                  f.holdUsedAttack = true;
                   f.attack = { kind: "rageDrive", t: 0, hits: false, command: true, grounded: f.grounded };
                   f.crouchDashT = 0;
                   f.cmdHoldAt = -1;
@@ -6073,6 +6201,7 @@ app.prepare().then(() => {
                   // 3F 窓 (SmashWiki「Wind God Fist」)。攻撃ボタンを押した時刻と ↘ の
                   // 入力時刻の差で判定する (従来は現在時刻との差で ±3F = 7F 窓だった)。
                   f.attackBuffer = 0;
+                  f.holdUsedAttack = true;
                   const three = f.cmdHistory.filter((h) => h.code !== 5).slice(-1)[0];
                   const justFrame = three && three.code === 3 && f.attackEdgeAt >= 0 && Math.abs(f.attackEdgeAt - three.t) <= 1 / 60;
                   if (justFrame) {
@@ -6102,6 +6231,7 @@ app.prepare().then(() => {
           // ---- 拾った王冠を投げる (本家: 投げアイテム。地上で攻撃を押すと投げる) ----
           if (f.heldCrownOf != null && canAct && !busy && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge && f.grounded) {
               f.attackBuffer = 0;
+              f.holdUsedAttack = true;
               fighterThrowHeldCrown(state, f);
           }
           // ---- 通常攻撃の開始 ----
@@ -6110,6 +6240,7 @@ app.prepare().then(() => {
           const tumbleAerialCancel = f.tumble && f.tumbleT >= 25 / 60 && !f.grounded;
           if ((canAct || tumbleAerialCancel) && !busy && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
               f.attackBuffer = 0;
+              f.holdUsedAttack = true;
               if (!f.grounded) {
                   f.attack = { kind: fighterAerialKindFromInput(f, input), t: 0, hits: false };
                   if (tumbleAerialCancel) {
@@ -7074,7 +7205,7 @@ app.prepare().then(() => {
               // 金床 (空下): 最速で F25 から金床を飛び降りられる (本家 §5)。
               if (f.charId === "steve" && atk.kind === "dair" && !atk.fail && atk.t >= 25 / 60 && input.jump && !f.prevJump) {
                   f.attack = null;
-                  f.jumpBuffer = 0.1;
+                  f.jumpBuffer = 0.15;
                   f.attackCooldown = 0.03;
               }
               // すいこみ: 前方の相手を吸い込む
@@ -7744,7 +7875,15 @@ app.prepare().then(() => {
                       f.fastFall = false;
                       f.ledge = { side: side, t: 0 };
                       f.ledgeGrabs += 1;
-                      f.invuln = Math.max(f.invuln, 0.6);
+                      // 崖無敵 (GAME_FEEL §4): 初回は本家式、着地・被弾なしの再つかみは無敵なし。
+                      // 崖上がり技の無敵倍率・つかみアニメの遅延も再つかみ回数で決まる。
+                      const regrab = f.ledgeGrabbed;
+                      f.ledgeRegrabs = regrab ? f.ledgeRegrabs + 1 : 0;
+                      f.ledgeGrabbed = true;
+                      if (!regrab)
+                          f.invuln = Math.max(f.invuln, fighterLedgeInvulnSeconds(f.airT, f.damage));
+                      const animSpeed = 1 - 0.0625 * Math.min(4, f.ledgeRegrabs);
+                      f.ledgeAnimT = (19 / 60) / animSpeed;
                       f.jumpsLeft = char.jumps;
                       f.upBUsed = false;
                       f.wallJumpUsed = false;
@@ -7830,6 +7969,10 @@ app.prepare().then(() => {
                   f.helpless = false;
                   f.ledge = null;
                   f.ledgeGrabs = 0;
+                  f.ledgeRegrabs = 0;
+                  f.ledgeGrabbed = false;
+                  f.grabImmune = 0;
+                  f.diFlashT = 0;
                   f.jumpSquat = 0;
                   f.pendingAerial = null;
                   f.dodge = null;

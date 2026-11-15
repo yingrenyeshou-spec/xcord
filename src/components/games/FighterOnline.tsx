@@ -4606,6 +4606,36 @@ function drawFighter(
     ctx.restore();
   }
 
+  // DI インジケータ (GAME_FEEL §4: DI が効いた瞬間、最終ふっとばし角度に沿って青い光の筋を描く)。
+  if (f.diFlashT > 0) {
+    const dp = f.diFlashT / 0.3;
+    const ddx = Math.cos(f.diAngle);
+    const ddy = -Math.sin(f.diAngle);
+    ctx.save();
+    ctx.globalAlpha = dp * 0.9;
+    ctx.strokeStyle = "#4db2ff";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx + hitShx, cy + hitShy);
+    ctx.lineTo(cx + hitShx + ddx * f.w * 1.3, cy + hitShy + ddy * f.w * 1.3);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // つかみの黄色点滅 (GAME_FEEL §3): つかみ残り 3 秒 (grabTimer) と
+  // 解放後のつかみ無敵 60F (grabImmune) は黄色く点滅する。
+  const grabYellow = (f.grabbedBy != null && f.grabTimer <= 3) || f.grabImmune > 0;
+  if (grabYellow && Math.floor(t * 10) % 2 === 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = "#ffd60a";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(cx + hitShx, cy + hitShy, f.w * 0.8, f.h * 0.72, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // フットストゥールの接触フラッシュ (白い閃光だけ、踏んだ瞬間の 0.15 秒。
   // 被弾フラッシュと同じ楕円を再利用。金色・火花は出さない)。
   if (stoolT > 0) {
