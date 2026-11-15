@@ -2282,6 +2282,47 @@ const RENDER_EYE_POS: Record<string, { x: number; y: number; w: number }> = {
   marth: { x: 3, y: -20, w: 4 },
   yoshi: { x: 6, y: -23, w: 13 },
 };
+// 顔クロップの矩形 (§45: キャラ選択の顔アップ用)。RENDER_EYE_POS は
+// drawCharacter の 66 単位空間での目の位置なので、レンダー画像の
+// ピクセル座標に直す (ex = (ep.x/dw + 0.5)*W、ey = (ep.y/66 + 0.5)*H、
+// 目の間隔 px = ep.w/66*H)。目の中心を中心に、目の間隔の 7 倍を一辺と
+// する正方形で切り取る。目の間隔が広いキャラ (ピカチュウ・ヨッシー等)
+// は 7 倍だと画像をはみ出すため、画像の 75% で頭打ちする (それでも
+// 顔のアップになる)。サムスは目がないため、画像の上部中央 (頭部) を
+// 切り取る。矩形は画像内にクランプする。
+function faceCropRect(charId: CharacterId, img: HTMLImageElement): { sx: number; sy: number; s: number } {
+  const W = img.naturalWidth;
+  const H = img.naturalHeight;
+  const dw = 66 * (W / H);
+  const ep = RENDER_EYE_POS[charId];
+  let cx: number;
+  let cy: number;
+  let s: number;
+  if (ep) {
+    cx = (ep.x / dw + 0.5) * W;
+    cy = (ep.y / 66 + 0.5) * H;
+    s = Math.min((ep.w / 66) * H * 7, Math.min(W, H) * 0.75);
+  } else {
+    // サムス (バイザーで目なし): 画像の上部中央。
+    cx = W / 2;
+    cy = H * 0.18;
+    s = H * 0.42;
+  }
+  s = Math.min(s, W, H);
+  const sx = Math.min(Math.max(cx - s / 2, 0), W - s);
+  const sy = Math.min(Math.max(cy - s / 2, 0), H - s);
+  return { sx, sy, s };
+}
+
+// レンダー画像から顔クロップを canvas に描く (§45)。読めていない画像では
+// false を返し、何も描かない (呼び出し側のフォールバックが残る)。
+function drawRenderFace(ctx: Ctx, charId: CharacterId, size: number): boolean {
+  const img = getFighterRender(charId);
+  if (!img) return false;
+  const { sx, sy, s } = faceCropRect(charId, img);
+  ctx.drawImage(img, sx, sy, s, s, 0, 0, size, size);
+  return true;
+}
 
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
@@ -5297,7 +5338,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   ctx.restore();
 }
 
-function PortraitCanvas({ charId, size = 72 }: { charId: CharacterId; size?: number }) {
+function PortraitCanvas({ charId, size = 72, face = false }: { charId: CharacterId; size?: number; face?: boolean }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   // レンダー画像が後から読めたら描き直す (初回はベクター描画のまま)。
   const [renderTick, setRenderTick] = useState(0);
@@ -5323,13 +5364,16 @@ function PortraitCanvas({ charId, size = 72 }: { charId: CharacterId; size?: num
     c.height = size * dpr;
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, size, size);
+    // 顔アップ (§45): レンダーが読めていれば顔クロップを描く。
+    // 未読み込み時は従来のベクター描画フォールバック (下の drawCharacter)。
+    if (face && drawRenderFace(ctx, charId, size)) return;
     const ch = getCharacter(charId);
     ctx.fillStyle = `${ch.colors.main}2e`;
     ctx.beginPath();
     ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
     ctx.fill();
     drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
-  }, [charId, size, renderTick]);
+  }, [charId, size, renderTick, face]);
   return <canvas ref={ref} style={{ width: size, height: size }} />;
 }
 
@@ -5647,6 +5691,14 @@ export default function FighterGame() {
   }, [paused]);
   useEffect(() => {
     phaseRef.current = phase;
+  }, [phase]);
+
+  // 選択画面のマウント時に全キャラのレンダーをプリロードする (§45)。
+  // 初回から公式レンダー (顔アップ) が出るようになり、一戦後にだけ
+  // 写真が変わる状態をなくす (15枚・計4.1MB。一戦目でどのみち取得される分)。
+  useEffect(() => {
+    if (phase !== "select") return;
+    CHARACTER_LIST.forEach((c) => loadFighterRender(c.id));
   }, [phase]);
 
   // キーボード入力
@@ -6213,7 +6265,7 @@ export default function FighterGame() {
         selected ? "bg-white text-slate-900 ring-4 ring-yellow-300 scale-105 shadow-[0_0_28px_rgba(255,214,10,0.5)]" : "bg-white/10 text-white/85 ring-transparent hover:bg-white/20 hover:scale-[1.03]"
       }`}
     >
-      <PortraitCanvas charId={ch.id} size={64} />
+      <PortraitCanvas charId={ch.id} size={64} face />
       <span className="text-xs font-black leading-none">{ch.name}</span>
       {selected && <span className="rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>}
       <span className="text-[10px] opacity-70 leading-none">

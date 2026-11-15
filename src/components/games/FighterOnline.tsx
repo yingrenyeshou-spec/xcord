@@ -3322,6 +3322,47 @@ const RENDER_EYE_POS: Record<string, { x: number; y: number; w: number }> = {
   marth: { x: 3, y: -20, w: 4 },
   yoshi: { x: 6, y: -23, w: 13 },
 };
+// 顔クロップの矩形 (§45: キャラ選択の顔アップ用)。RENDER_EYE_POS は
+// drawCharacter の 66 単位空間での目の位置なので、レンダー画像の
+// ピクセル座標に直す (ex = (ep.x/dw + 0.5)*W、ey = (ep.y/66 + 0.5)*H、
+// 目の間隔 px = ep.w/66*H)。目の中心を中心に、目の間隔の 7 倍を一辺と
+// する正方形で切り取る。目の間隔が広いキャラ (ピカチュウ・ヨッシー等)
+// は 7 倍だと画像をはみ出すため、画像の 75% で頭打ちする (それでも
+// 顔のアップになる)。サムスは目がないため、画像の上部中央 (頭部) を
+// 切り取る。矩形は画像内にクランプする。
+function faceCropRect(charId: CharacterId, img: HTMLImageElement): { sx: number; sy: number; s: number } {
+  const W = img.naturalWidth;
+  const H = img.naturalHeight;
+  const dw = 66 * (W / H);
+  const ep = RENDER_EYE_POS[charId];
+  let cx: number;
+  let cy: number;
+  let s: number;
+  if (ep) {
+    cx = (ep.x / dw + 0.5) * W;
+    cy = (ep.y / 66 + 0.5) * H;
+    s = Math.min((ep.w / 66) * H * 7, Math.min(W, H) * 0.75);
+  } else {
+    // サムス (バイザーで目なし): 画像の上部中央。
+    cx = W / 2;
+    cy = H * 0.18;
+    s = H * 0.42;
+  }
+  s = Math.min(s, W, H);
+  const sx = Math.min(Math.max(cx - s / 2, 0), W - s);
+  const sy = Math.min(Math.max(cy - s / 2, 0), H - s);
+  return { sx, sy, s };
+}
+
+// レンダー画像から顔クロップを canvas に描く (§45)。読めていない画像では
+// false を返し、何も描かない (呼び出し側のフォールバックが残る)。
+function drawRenderFace(ctx: Ctx, charId: CharacterId, size: number): boolean {
+  const img = getFighterRender(charId);
+  if (!img) return false;
+  const { sx, sy, s } = faceCropRect(charId, img);
+  ctx.drawImage(img, sx, sy, s, s, 0, 0, size, size);
+  return true;
+}
 
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
@@ -5513,8 +5554,9 @@ function randomStageId(except?: string): string {
 // キャラ選択グリッド用のレンダーサムネイル。画像が無い (404) 間は色ドットを表示する。
 // レンダーは base64 テキスト経由で読むため、Game の PortraitCanvas と同じく
 // loadFighterRender + 完了時の再描画 (renderTick) を使う。
-function FighterRenderThumb({ charId, size = 48 }: { charId: CharacterId; size?: number }) {
+function FighterRenderThumb({ charId, size = 48, face = false }: { charId: CharacterId; size?: number; face?: boolean }) {
   const [, setRenderTick] = useState(0);
+  const faceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ch = getCharacter(charId);
   useEffect(() => {
     const img = loadFighterRender(charId);
@@ -5529,8 +5571,26 @@ function FighterRenderThumb({ charId, size = 48 }: { charId: CharacterId; size?:
     }
   }, [charId]);
   const ready = getFighterRender(charId);
+  // 顔アップ (§45): レンダーが読めたら顔クロップを canvas に描く。
+  // 読み込み完了時の再描画 (renderTick) でも描き直す。
+  useEffect(() => {
+    if (!face || !ready) return;
+    const c = faceCanvasRef.current;
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+    c.width = size * dpr;
+    c.height = size * dpr;
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, size, size);
+    drawRenderFace(ctx, charId, size);
+  });
   if (!ready) {
     return <span className="h-4 w-4 shrink-0 rounded-full border border-white/40" style={{ backgroundColor: ch.colors.main }} />;
+  }
+  if (face) {
+    return <canvas ref={faceCanvasRef} className="shrink-0 rounded-lg" style={{ width: size, height: size }} />;
   }
   return (
     <img
@@ -6154,6 +6214,14 @@ export default function FighterOnline() {
     return () => cancelAnimationFrame(raf);
   }, [phase, mySlot]);
 
+  // 選択画面 (ロビー) のマウント時に全キャラのレンダーをプリロードする (§45)。
+  // 初回から公式レンダー (顔アップ) が出るようになり、一戦後にだけ
+  // 写真が変わる状態をなくす (15枚・計4.1MB。一戦目でどのみち取得される分)。
+  useEffect(() => {
+    if (phase !== "lobby") return;
+    CHARACTER_LIST.forEach((c) => loadFighterRender(c.id));
+  }, [phase]);
+
   // キーボード入力: 対戦中だけ有効。
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -6413,7 +6481,7 @@ export default function FighterOnline() {
                     <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>
                   )}
                   <div className="flex items-center gap-2">
-                    <FighterRenderThumb charId={c.id} size={48} />
+                    <FighterRenderThumb charId={c.id} size={48} face />
                     <span className="text-sm font-bold text-white">{c.name}</span>
                   </div>
                   <div className="mt-1 text-[11px] leading-snug text-white/60">{c.desc}</div>
