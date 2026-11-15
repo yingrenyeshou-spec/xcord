@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
 import {
-  ATTACKS, STAGES, attackDefOf, damageColor, getMoveDef, getStage, hitboxCenter,
+  STAGES, attackDefOf, damageColor, getMoveDef, getStage,
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import { CHARACTER_LIST, getCharacter, type CharacterId } from "@/lib/fighterCharacters";
@@ -1381,7 +1381,8 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     grad.addColorStop(0, "#1a0805");
     grad.addColorStop(0.55, "#4a1408");
     grad.addColorStop(1, "#8a2a10");
-  } else if (stageId === "battlefield") {
+  } else if (stageId === "battlefield" || stageId === "smallbattle") {
+    // 小戦場の空も戦場と同一 (V-B3: 本家 Small Battlefield は戦場と全く同じ背景)。
     grad.addColorStop(0, "#3f8fd2");
     grad.addColorStop(0.5, "#7cc0ee");
     grad.addColorStop(1, "#cfeaff");
@@ -1389,11 +1390,6 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     grad.addColorStop(0, "#050308");
     grad.addColorStop(0.55, "#160a2e");
     grad.addColorStop(1, "#2a1048");
-  } else if (stageId === "smallbattle") {
-    grad.addColorStop(0, "#1c1445");
-    grad.addColorStop(0.4, "#5a2d63");
-    grad.addColorStop(0.75, "#c96a4a");
-    grad.addColorStop(1, "#2a1740");
   } else if (stageId === "village") {
     grad.addColorStop(0, "#5aa9e6");
     grad.addColorStop(0.55, "#a8d8f0");
@@ -1550,7 +1546,8 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     ctx.restore();
   };
 
-  if (stageId === "battlefield") {
+  // 小戦場も戦場と同一の背景 (V-B3: 本家 Small Battlefield は戦場と全く同じ背景)。
+  if (stageId === "battlefield" || stageId === "smallbattle") {
     // 戦場: 明るい青空、オーロラ、漂う雲、遠くの浮遊遺跡。
     // オーロラ (緑と紫の帯。ゆっくりうねる)。
     for (let b = 0; b < 2; b++) {
@@ -1641,32 +1638,7 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.fill();
     }
     ctx.restore();
-  } else if (stageId === "smallbattle") {
-    // 小さな戦場: 夕暮れ、低い太陽、丘のシルエット。
-    const sx = px(1000, 0.2);
-    const sy = py(400, 0.2);
-    const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 260);
-    glow.addColorStop(0, "rgba(255,190,90,0.75)");
-    glow.addColorStop(0.4, "rgba(255,120,60,0.28)");
-    glow.addColorStop(1, "rgba(255,120,60,0)");
-    ctx.save();
-    ctx.fillStyle = glow;
-    ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
-    ctx.fillStyle = "#ffb84d";
-    ctx.beginPath();
-    ctx.arc(sx, sy, 46, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#ffe9b8";
-    ctx.beginPath();
-    ctx.arc(sx, sy, 34, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    cloud(wrap(150 + t * 8, -260, 1560), 130, 1, 0.5);
-    cloud(wrap(900 + t * 6, -260, 1560), 90, 0.8, 0.4);
-    hills(560, 60, "#2c2148", 0.25, 0);
-    hills(610, 46, "#17122b", 0.5, 300);
-    birds(3, 150, 9);
-  } else if (stageId === "harbor") {
+  } else if (stageId === "harbor") {  } else if (stageId === "harbor") {
     // 夕暮れの波止場: 沈む夕日、海のきらめき、桟橋のシルエット、カモメ。
     const sx = px(320, 0.2);
     const sy = py(430, 0.2);
@@ -2073,6 +2045,42 @@ function drawStarShape(ctx: CanvasRenderingContext2D, x: number, y: number, r: n
 // KO 種別オーバーレイ (CAMERA §33 / C10: Star KO / Screen KO の区別)。
 // Star: 画面上部で光る星 (小さくなりながら消える)。Screen: 白い閃光の円 + 星。
 // 位置は koX/koY を画面座標に変換してクランプする (画面固定、見切れない)。
+// 16進カラー (#rrggbb) を rgba 文字列にする (KO ブラストのグラデーション用。V-B1)。
+function hexA(hex: string, a: number): string {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+// KO ブラストの方向 (V-B1): ステージ中心から KO 位置への単位ベクトル。
+// KO 位置が中心付近なら上向き (既に復帰済み等のフォールバック)。
+function koBlastDir(kx: number, ky: number): { dx: number; dy: number } {
+  const dx = kx - STAGE_W / 2;
+  const dy = ky - STAGE_H / 2;
+  const dl = Math.hypot(dx, dy);
+  if (dl < 60) return { dx: 0, dy: -1 };
+  return { dx: dx / dl, dy: dy / dl };
+}
+
+// 崖つかみパーティクル (V-B2): ledge への遷移を検出し、白い小閃光 (spark) を出す。
+// sparks には sparkRef.current を渡す。prevLedge はファイター数と同じ長さの配列。
+function detectLedgeGrab(
+  fighters: MatchState["fighters"],
+  prevLedge: boolean[],
+  sparks: { x: number; y: number; life: number; max: number; big: boolean }[],
+): void {
+  for (let i = 0; i < fighters.length; i++) {
+    const f = fighters[i];
+    if (f.ledge && !prevLedge[i]) {
+      sparks.push({ x: f.x + f.w / 2, y: f.y + 6, life: 24, max: 24, big: false });
+      sparks.push({ x: f.x + f.w / 2 - 14, y: f.y + 14, life: 20, max: 20, big: false });
+      sparks.push({ x: f.x + f.w / 2 + 14, y: f.y + 14, life: 20, max: 20, big: false });
+    }
+    prevLedge[i] = !!f.ledge;
+  }
+}
+
 function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number) {
   for (const f of m.fighters) {
     if (!f.koKind || f.respawn <= 0) continue;
@@ -4980,19 +4988,8 @@ function drawFighter(
     ctx.restore();
   }
 
-  // つかみの黄色点滅 (GAME_FEEL §3): つかみ残り 3 秒 (grabTimer) と
-  // 解放後のつかみ無敵 60F (grabImmune) は黄色く点滅する。
-  const grabYellow = (f.grabbedBy != null && f.grabTimer <= 3) || f.grabImmune > 0;
-  if (grabYellow && Math.floor(t * 10) % 2 === 0) {
-    ctx.save();
-    ctx.globalAlpha = 0.85;
-    ctx.strokeStyle = "#ffd60a";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.ellipse(cx + hitShx, cy + hitShy, f.w * 0.8, f.h * 0.72, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
+  // つかみの黄色点滅は描かない (V-B4: 本家にない独自表示のため削除。つかみ残り・
+  // 無敵はポーズと時間で読む)。
 
   // フットストゥールの接触フラッシュ (白い閃光だけ、踏んだ瞬間の 0.15 秒。
   // 被弾フラッシュと同じ楕円を再利用。金色・火花は出さない)。
@@ -5028,29 +5025,8 @@ function drawFighter(
   }
 
 
-  if (f.attack) {
-    const def = ATTACKS[f.attack.kind];
-    const hb = hitboxCenter(f, def);
-    const inActive = f.attack.t >= def.startup && f.attack.t <= def.startup + def.active;
-    const prog = Math.min(1, f.attack.t / (def.startup + def.active + def.recovery));
-    ctx.save();
-    ctx.globalAlpha = inActive ? 0.9 : 0.35;
-    ctx.strokeStyle = f.attack.kind === "special" ? "#ffd60a" : inActive ? "#ffffff" : "rgba(255,255,255,0.5)";
-    ctx.lineWidth = inActive ? 7 : 4;
-    ctx.beginPath();
-    ctx.arc(cx, hb.y, 22 + prog * 26, (-0.9 + f.facing) * 0.5, (0.9 + f.facing) * 0.5);
-    ctx.stroke();
-    if (inActive) {
-      const g = ctx.createRadialGradient(hb.x, hb.y, 0, hb.x, hb.y, def.radius);
-      g.addColorStop(0, "rgba(255,255,255,0.55)");
-      g.addColorStop(1, "rgba(255,255,255,0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(hb.x, hb.y, def.radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
+  // 攻撃の判定の可視化は描かない (V-B6: 本家の通常プレイにないデバッグ的表示のため削除。
+  // 攻撃ポーズ自体は drawAttackOverlay / drawStateOverlay が描く)。
 
   // 多段ヒット技: 判定中に白い弧の軌跡を重ねて「多段」だと読めるようにする
   // (白のみ。ヒット数自体はエンジンの hits が決める)。
@@ -5290,11 +5266,11 @@ function drawFighter(
     ctx.restore();
   }
 
-  // シールドバブル (残量で小さくなる。FighterGame と同じ)
+  // シールドバブル (残量で小さくなる。FighterGame と同じ。V-B5: プレイヤー色)。
   if (f.shielding) {
     ctx.save();
     ctx.globalAlpha = 0.25 + (f.shield / 100) * 0.25;
-    ctx.fillStyle = "#67e8f9";
+    ctx.fillStyle = color;
     ctx.beginPath();
     ctx.ellipse(cx, cy, dw * 0.85 * (0.6 + (f.shield / 100) * 0.4), dh * 0.62 * (0.55 + (f.shield / 100) * 0.25), 0, 0, Math.PI * 2);
     ctx.fill();
@@ -5616,7 +5592,7 @@ export default function FighterOnline() {
   const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
   const prevDamageRef = useRef<[number, number]>([0, 0]);
   // KO 演出 (ストック変化から作る)。maxStocks は失った分を ○ で出すため。
-  const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; text: string; sub?: string }[]>([]);
+  const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; dirX: number; dirY: number; color: string }[]>([]);
   const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
   const flashRef = useRef(0);
   // 着地の土ぼこり・メテオ着地・KO 演出用の状態 (描画のみ。エンジンには触らない)。
@@ -5626,6 +5602,8 @@ export default function FighterOnline() {
     { grounded: true, vy: 0, tumble: 0, hitstun: 0 },
   ]);
   const meteorRef = useRef<(number | null)[]>([null, null]);
+  // 崖つかみパーティクル用の前フレームの ledge 状態 (V-B2)。
+  const prevLedgeRef = useRef<boolean[]>([false, false]);
   const koBurstRef = useRef<{ loser: number; seq: number; at: number } | null>(null);
   const prevStocksRef = useRef<[number, number]>([3, 3]);
   const maxStocksRef = useRef(3);
@@ -5711,6 +5689,7 @@ export default function FighterOnline() {
       displayRef.current = null;
       dustRef.current = [];
       meteorRef.current = [null, null];
+      prevLedgeRef.current = [false, false];
       koBurstRef.current = null;
       prevStocksRef.current = [3, 3];
       maxStocksRef.current = 3;
@@ -5799,8 +5778,10 @@ export default function FighterOnline() {
       }
     };
 
-    // KO スプラッシュ (画面固定。CAMERA §33 / C10: ワールド座標では「K.O.!」文字が
-    // カメラの画面外寄せで見切れるため、画面座標に変換して描く)。
+        // KO ブラスト (V-B1。画面固定。CAMERA §33 / C10: ワールド座標では見切れるため、
+    // 画面座標に変換して描く)。本家 (SmashWiki「KO」) の「ポート色で KO 方向へ伸びる
+    // 巨大ブラスト」を再現する。KO 文字・金リング・KO 時の画面白フラッシュは出さない
+    // (Star / Screen KO の区別は drawKoKindOverlay が別に描く)。
     const drawKoSplashScreen = (scale: number, cx: number, cy: number) => {
       koSplashRef.current = koSplashRef.current.filter((s) => s.life > 0);
       for (const s of koSplashRef.current) {
@@ -5811,37 +5792,55 @@ export default function FighterOnline() {
         // ワールド座標 → 画面座標に変換し、画面内に収まるようクランプしてから描く。
         const sx = Math.max(160, Math.min(STAGE_W - 160, (s.x - cx) * scale + STAGE_W / 2));
         const sy = Math.max(120, Math.min(STAGE_H - 120, (s.y - cy) * scale + STAGE_H / 2));
+        const ang = Math.atan2(s.dirY, s.dirX);
+        // ブラストの大きさ: 最終ストックの KO は少し大きく。進行とともに伸びる。
+        const len = (s.final ? 330 : 260) * (0.5 + p * 0.5);
+        const wid = s.final ? 120 : 92;
+        // 外側の柔らかい光 (ポート色)。
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.5 * (1 - p * 0.6);
+        const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 170 * pop);
+        glow.addColorStop(0, hexA(s.color, 0.85));
+        glow.addColorStop(1, hexA(s.color, 0));
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 170 * pop, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        // KO 方向へ伸びる炎状のブラスト (白い芯 → ポート色へ)。
         ctx.save();
         ctx.globalAlpha = alpha;
         ctx.translate(sx, sy);
+        ctx.rotate(ang);
         ctx.scale(pop, pop);
-        ctx.textAlign = "center";
-        ctx.font = `900 ${s.final ? 170 : 130}px system-ui, sans-serif`;
-        ctx.lineWidth = 16;
-        ctx.strokeStyle = "rgba(0,0,0,0.75)";
-        ctx.strokeText(s.text, 0, 0);
-        const g = ctx.createLinearGradient(0, -90, 0, 40);
-        g.addColorStop(0, "#ffffff");
-        g.addColorStop(0.55, "#ffd60a");
-        g.addColorStop(1, "#ff2e63");
-        ctx.fillStyle = g;
-        ctx.fillText(s.text, 0, 0);
-        if (s.sub) {
-          ctx.font = "700 40px system-ui, sans-serif";
-          ctx.lineWidth = 8;
-          ctx.strokeText(s.sub, 0, 66);
-          ctx.fillStyle = "#ffffff";
-          ctx.fillText(s.sub, 0, 66);
-        }
-        ctx.restore();
-        // スプラッシュと一緒に広がる衝撃波
-        ctx.save();
-        ctx.globalAlpha = alpha * (1 - p) * 0.9;
-        ctx.strokeStyle = "#ffd60a";
-        ctx.lineWidth = 10 * (1 - p) + 2;
+        const fg = ctx.createLinearGradient(0, 0, len, 0);
+        fg.addColorStop(0, "#ffffff");
+        fg.addColorStop(0.25, s.color);
+        fg.addColorStop(1, hexA(s.color, 0.15));
+        ctx.fillStyle = fg;
         ctx.beginPath();
-        ctx.arc(sx, sy, 30 + p * 300, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.moveTo(0, -wid / 2);
+        ctx.quadraticCurveTo(len * 0.45, -wid * 0.62, len, 0);
+        ctx.quadraticCurveTo(len * 0.45, wid * 0.62, 0, wid / 2);
+        ctx.closePath();
+        ctx.fill();
+        // 白い芯 (爆発の中心)。
+        ctx.globalAlpha = alpha * (1 - p * 0.7);
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, wid * 0.42, wid * 0.3, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // 方向へ散る筋 (ポート色)。
+        ctx.globalAlpha = alpha * (1 - p) * 0.85;
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = 5;
+        for (const da of [-0.5, -0.18, 0.18, 0.5]) {
+          const l2 = len * (0.75 - Math.abs(da) * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(da) * wid * 0.3, Math.sin(da) * wid * 0.3);
+          ctx.lineTo(Math.cos(da) * l2, Math.sin(da) * l2);
+          ctx.stroke();
+        }
         ctx.restore();
       }
     };
@@ -6010,6 +6009,8 @@ export default function FighterOnline() {
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
       updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time);
       drawDust(ctx, dustRef.current);
+      // 崖つかみパーティクル (V-B2: ledge への遷移で白い小閃光)。
+      detectLedgeGrab(m.fighters, prevLedgeRef.current, sparkRef.current);
       // ダメージが増えたら数字と火花を出す (ヒットイベントがないためダメージ変化から作る)。
       m.fighters.forEach((f, i) => {
         const prev = prevDamageRef.current[i];
@@ -6040,11 +6041,13 @@ export default function FighterOnline() {
       } else {
         m.fighters.forEach((f, i) => {
           if (f.stocks < prevStocksRef.current[i]) {
-            const cx = (f0.x + f0.w / 2 + f1.x + f1.w / 2) / 2;
-            const cy = (f0.y + f0.h / 2 + f1.y + f1.h / 2) / 2;
-            koSplashRef.current.push({ x: cx, y: cy, life: 75, max: 75, final: f.stocks === 0, text: "K.O.!", sub: f.name });
-            ringRef.current.push({ x: cx, y: cy, life: 26, max: 26 });
-            flashRef.current = 1;
+            // ポート色の方向性ブラスト (V-B1): KO 位置は敗者の現在位置 (撃墜直後は
+            // ブラスト外に留まる)。KO 文字・金リング・KO 時の画面白フラッシュは
+            // 出さない (ヒット時の白フラッシュは別系統のため残す)。
+            const kx = f.x + f.w / 2;
+            const ky = f.y + f.h / 2;
+            const { dx, dy } = koBlastDir(kx, ky);
+            koSplashRef.current.push({ x: kx, y: ky, life: 75, max: 75, final: f.stocks === 0, dirX: dx, dirY: dy, color: COLORS[i] });
             // HUD の % バースト / 勝者の炎用。
             koBurstRef.current = { loser: i + 1, seq: (koBurstRef.current?.seq ?? 0) + 1, at: m.time };
           }
