@@ -1216,9 +1216,15 @@ app.prepare().then(() => {
               // 地面で 12 秒経つとクルールの頭に新しい王冠が戻る。王冠がない間は横必殺は
               // 出せない (engine の crown 状態で管理)。projectile は専用の "crown"。
               side: { name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 250, growthKb: 2.8, lift: 110, startup: fighterFr(27), active: fighterFr(4), recovery: fighterFr(32), reach: 34, radius: 30, projectile: "crown", projSpeed: 660, projGravity: 0 },
-              // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-800)。
-              // active 28F で約 370px 上昇し、ジャンプ 2 回と合わせてマリオ以上の復帰距離になる。
-              up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(11), active: fighterFr(28), recovery: fighterFr(26), landingLagF: 30, reach: 32, radius: 50, hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 25, activeF: 3 }, { damage: 3.0, startupF: 39, activeF: 3 }] },
+              // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-430)。
+              // ヒットは UFD 通り 11/26/41/56/71/86/101F の 7 段 (各 3.0%)、active は
+              // fighterFr(95) で約 643px 上昇する。上昇速度 -430 は 2026-11-15 不満4点ラウンドの
+              // 実測調整 (旧 -600 だと 2段ジャンプ併用で上ブラストを越えて自滅する)。
+              // -430 だとフル復帰は全 9 ステージ生存し (余裕 49px)、2段ジャンプ併用の
+              // 運搬で 0%・150% の被害者が上ブラストで死ぬ。地上のみの運搬は 150% でも
+              // 足元 -386 までで死なないが、上げると復帰の自滅と両立しない (プローブ実測)。
+              // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
+              up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(11), active: fighterFr(95), recovery: fighterFr(26), landingLagF: 30, reach: 32, radius: 50, hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 26, activeF: 3 }, { damage: 3.0, startupF: 41, activeF: 3 }, { damage: 3.0, startupF: 56, activeF: 3 }, { damage: 3.0, startupF: 71, activeF: 3 }, { damage: 3.0, startupF: 86, activeF: 3 }, { damage: 3.0, startupF: 101, activeF: 3 }] },
               // 下必殺: ガットチェック。engine にカウンターの仕組みはないため、既存の
               // "reflector" 挙動で代用する (腹で飛び道具を跳ね返し、接触で腹ドン)。
               // 近接攻撃へのカウンター反撃は再現できない (要 engine 対応)。
@@ -1982,7 +1988,8 @@ app.prepare().then(() => {
   // 伸び続けるため 1400 に上げる。後ろ投げは 300% で vx -1836→-1400 となり
   // 角度の立ち上がりが抑えられ、中央撃墜が 130〜150% になる。
   const FIGHTER_MAX_HORIZONTAL = 1400;
-  const FIGHTER_RESPAWN_INVULN = 1.6;
+  // 復活無敵は 120F (本家: 足場を降りてから 120F。FEEL_COMPLAINTS §3)。
+  const FIGHTER_RESPAWN_INVULN = 2.0;
   /** シールドへのダメージ倍率 (本家: シールド体力 50 に対し被ダメージ ×1.19。
       こちらは体力 100 なので ×1.19 × 2 = 2.38)。シールドで受けた攻撃は % ダメージを受けない */
   const FIGHTER_SHIELD_DAMAGE_SCALE = 2.38;
@@ -2110,6 +2117,9 @@ app.prepare().then(() => {
           prevRight: false,
           prevUp: false,
           runT: 0,
+          lastDirTapCode: 0,
+          lastDirTapAt: -1,
+          smashReadyUntil: -1,
           dashing: false,
           attackBuffer: 0,
           shieldBuffer: 0,
@@ -2700,7 +2710,7 @@ app.prepare().then(() => {
           bench.hp -= dmg;
           bench.hitCd = 0.3;
           // 作業台への攻撃はヒットストップが半分になる (本家 §4)。
-          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(dmg, false, false, false, 1) * 0.5);
+          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(dmg, false, false, 1) * 0.5);
           if (bench.hp <= 0) {
               state.steveBench = null;
               state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
@@ -3382,9 +3392,12 @@ app.prepare().then(() => {
           autocancel: d.autocancel,
       };
   }
-  /** ヒットラグ (本家式: ⌊⌊(d×0.65＋6)⌋ × e × s × p⌋ フレーム)。
-      d = 技のダメージ、e = 電気属性 1.5 倍、s = シールド時 0.67 倍、p = パリィ時 0.3 倍。
-      攻撃側と被弾側で同じフレーム数だけ凍結する。 */
+  /** ヒットラグ (本家式: ⌊⌊(d×0.65＋6)⌋ × e × s⌋ フレーム)。
+      d = 技のダメージ、e = 電気属性 1.5 倍、s = シールド時 0.67 倍。
+      攻撃側と被弾側で同じフレーム数だけ凍結する。
+      パリィの追加ヒットラグ (攻撃側 +14F / 防御側 +11F) は fighterApplyHit の
+      パリィ分岐で加算する (FEEL_COMPLAINTS §3)。旧「パリィ時 0.3 倍」は
+      方向が逆だったため廃止。 */
   /** ヒットラグ (本家式: ⌊⌊⌊(d×0.65+6)×h×e×s⌋×p⌋×c⌋、上限 30F)。
       h = 技ごとの倍率 (既定 1.0。カズヤは 0.2〜0.6 倍)、e = 電気 1.5 倍、
       s = シールド 0.67 倍、p = 人数倍率 (2P 対戦のみのため常に 1.0)、
@@ -3394,14 +3407,13 @@ app.prepare().then(() => {
       旧エンジン (基本部分を先に floor) との互換性を保つため基本部分だけ先に floor する。
       差は最大 1F。シールド時は h<1 を無視する (0 のままなら 0)。0 ダメージは 0F。
       カービィのストーンの ×1.2 (上限後・最大 36F) は fighterApplyHit 側で掛ける。 */
-  function fighterHitlagSeconds(damage, electric, onShield, parry, h = 1, crouch = false) {
+  function fighterHitlagSeconds(damage, electric, onShield, h = 1, crouch = false) {
       if (damage <= 0)
           return 0;
       if (onShield && h > 0 && h < 1)
           h = 1;
       const base = Math.floor(damage * 0.65 + 6);
       let frames = Math.floor(base * h * (electric ? 1.5 : 1) * (onShield ? 0.67 : 1));
-      frames = Math.floor(frames * (parry ? 0.3 : 1));
       if (crouch)
           frames = Math.floor(frames * 0.67);
       return Math.min(30, frames) / 60;
@@ -3524,20 +3536,24 @@ app.prepare().then(() => {
   function fighterDodgeFramesFor(f, state, kind, back, airDir) {
       const char = (0, fighterGetCharacter)(f.charId);
       // 方向別空中回避 (本家 §14-8: UFD): 方向によって総Fが大きく違う (マリオ: 下 71F /
-      // 上 116F、無方向 52F)。無敵窓は無方向と同じ。陳腐化の総Fは方向別総Fに
-      // 無方向の陳腐化ペナルティ (dodgeStale.air - dodges.air[0]) を足す。
+      // 上 116F、無方向 52F)。無敵窓は方向別が 3-21F で、無方向 (3-29F) とは別
+      // (FEEL_COMPLAINTS §3。旧コードは無方向の窓を流用し 8F 長かった)。
+      // 陳腐化の総Fは方向別総Fに無方向の陳腐化ペナルティ (dodgeStale.air - dodges.air[0]) を足す。
       const airDirTotal = kind === "air" && airDir != null ? char.airDodgeDirTotals?.[airDir] : undefined;
       const base = kind === "spot" ? char.dodges.spot : kind === "roll" ? (back ? char.dodges.rollBack : char.dodges.rollFwd) : airDirTotal != null ? [airDirTotal, char.dodges.air[1], char.dodges.air[2]] : char.dodges.air;
       const staleTotal = kind === "spot" ? char.dodgeStale.spot : kind === "roll" ? (back ? char.dodgeStale.rollBack : char.dodgeStale.rollFwd) : airDirTotal != null ? airDirTotal + (char.dodgeStale.air - char.dodges.air[0]) : char.dodgeStale.air;
+      // 方向別空中回避の無敵窓は 3-21F (全方向共通。本家 UFD)。
+      const invStartBase = kind === "air" && airDir != null ? 3 : base[1];
+      const invEndBase = kind === "air" && airDir != null ? 21 : base[2];
       const stale = f.dodgeStreak > 0 && state.fightTime - f.dodgeLastT < 2;
       f.dodgeLastT = state.fightTime;
       if (stale) {
           f.dodgeStreak += 1;
-          const invStart = base[1] + 2;
-          return { total: staleTotal, invStart, invEnd: Math.max(invStart, base[2] - 2) };
+          const invStart = invStartBase + 2;
+          return { total: staleTotal, invStart, invEnd: Math.max(invStart, invEndBase - 2) };
       }
       f.dodgeStreak = 1;
-      return { total: base[0], invStart: base[1], invEnd: base[2] };
+      return { total: base[0], invStart: invStartBase, invEnd: invEndBase };
   }
   /** つかみ保持時間 (GAME_FEEL §3: 本家式 90 + 1.7p F。p = 被害者の蓄積%。
       0% → 90F (1.5 秒)、100% → 260F (4.33 秒)。%が上がるほど長くなる。
@@ -3609,8 +3625,11 @@ app.prepare().then(() => {
               return { activeF: 5, endF: 17 };
       }
       if (c === "kirby") {
+          // ストーン (SSBU: 25% ダメージアーマー。変身中は 25% 超の一撃で割れ、
+          // 割りの一撃はダメージ半分・ノックバックフル。FEEL_COMPLAINTS §3)。
+          // 空中開始 19-28F は別枠のスーパーアーマー (fighterArmorAt で扱う)。
           if (kind === "downB")
-              return grounded ? { activeF: 11, endF: 9999 } : { activeF: 19, endF: 9999 };
+              return grounded ? { damageThreshold: 25, activeF: 11, endF: 9999 } : { damageThreshold: 25, activeF: 19, endF: 9999 };
           // ハンマー: 本家はフルチャージ時のみ SA。エンジンのハンマーはため不可のため常時とする。
           if (kind === "sideB")
               return { activeF: 11, endF: 17 };
@@ -3673,6 +3692,10 @@ app.prepare().then(() => {
   function fighterArmorAt(f, frame) {
       if (!f.attack)
           return null;
+      // カービィ・ストーン (SSBU): 空中変身開始 19-28F はスーパーアーマー (割れない)。
+      if (f.charId === "kirby" && f.attack.kind === "downB" && !f.grounded && frame >= 19 && frame < 29) {
+          return { activeF: 19, endF: 29 };
+      }
       const def = fighterAttackDefOf(f, f.attack.kind);
       const spec = fighterArmorFor(f, f.attack.kind, def, f.attack.grounded ?? f.grounded);
       if (!spec)
@@ -3900,7 +3923,9 @@ app.prepare().then(() => {
       if (dir !== 0) {
           const back = dir !== f.facing;
           const fr = fighterDodgeFramesFor(f, state, "roll", back);
-          f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [fr.invStart, fr.invEnd] };
+          // 前転・後転受け身の専用窓: F1 から 21F の無敵 (本家: その場受け身と同じく
+          // 1F 目から無敵。FEEL_COMPLAINTS §3)。ロール回避窓の流用 (F4/F5 開始) をやめる。
+          f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [1, 21] };
           f.vx = dir * 640;
           // 前転・後転は 3 択の読み合い (R2): 向いている方向へ転がれば前転、逆なら後転。
           // UI は techKind "rollFwd" / "rollBack" を読んで描き分ける。
@@ -3996,7 +4021,7 @@ app.prepare().then(() => {
           victim.vy = 0;
           victim.hitstun = Math.max(victim.hitstun, 15 / 60);
           victim.flashing = 0.08;
-          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(o.damage, !!o.electric, true, false, o.hitlagMult ?? 1, !!o.crouch));
+          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(o.damage, !!o.electric, true, o.hitlagMult ?? 1, !!o.crouch));
           attacker.hitShake = Math.max(attacker.hitShake, 0.35);
           state.hitEvents.push({
               attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
@@ -4022,6 +4047,13 @@ app.prepare().then(() => {
                   attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
               });
               return;
+          }
+          // カービィ・ストーン (SSBU): 25% 超の一撃はアーマーを割り、ダメージ半分・
+          // ノックバックフルで吹っ飛ぶ (SmashWiki「Stone」)。この後の通常ヒット経路で
+          // 半分のダメージが適用される (ノックバックは o.damage ではなく KB から
+          // 計算されるためフルで残る)。
+          if (spec && spec.damageThreshold != null && victim.charId === "kirby" && victim.attack.kind === "downB") {
+              o.damage = o.damage * 0.5;
           }
       }
       // スティーブのトロッコ乗車中 (本家 §1): 60 のふっとびアーマー。60% 以下の攻撃は
@@ -4056,7 +4088,7 @@ app.prepare().then(() => {
           victim.fastFall = false;
           victim.flashing = 0.08;
           // 攻撃側にもヒットラグ (シールドに当てた感触。シールド時 0.67 倍)
-          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(d, !!o.electric, true, false, o.hitlagMult ?? 1, !!o.crouch));
+          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(d, !!o.electric, true, o.hitlagMult ?? 1, !!o.crouch));
           // シールドに当てた側も小さく揺れる (本家 B-2 の非対称性)。
           attacker.hitShake = Math.max(attacker.hitShake, 0.35);
           state.hitEvents.push({
@@ -4068,11 +4100,25 @@ app.prepare().then(() => {
           return;
       }
       if (victim.parryWindow > 0) {
-          // パリィ成立: シールドダメージ・押し出しなし、攻撃側のヒットラグは 0.3 倍、
-          // シールド解除の 11F も無くなるため即反撃できる (本家と同じ)。
+          // パリィ成立 (本家: SmashWiki「Perfect shield」): シールドダメージ・押し出しなし、
+          // シールド解除の 11F も無くなるため即反撃できる。直接・非飛び道具は攻撃側 +14F・
+          // 防御側 +11F の追加ヒットラグ (防御側が 3F 早く動ける)。旧「攻撃側 0.3 倍」は
+          // 方向が逆だったため廃止 (FEEL_COMPLAINTS §3)。
+          // 飛び道具は攻撃側は変化なし、防御側 -1F (間接・通常の飛び道具の場合。
+          // 直接飛び道具の +8F とは区別できないため間接側で統一)。
+          // 防御側には 3F の行動可能無敵 (Dragdown: 3 frames of actionable intangibility)。
           const d = o.damage;
-          attacker.hitlag = Math.max(attacker.hitlag, fighterHitlagSeconds(d, !!o.electric, false, true, o.hitlagMult ?? 1, !!o.crouch));
+          const parryBase = fighterHitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch);
+          if (o.fromProjectile) {
+              attacker.hitlag = Math.max(attacker.hitlag, parryBase);
+              victim.hitlag = Math.max(victim.hitlag, Math.max(0, parryBase - 1 / 60));
+          }
+          else {
+              attacker.hitlag = Math.max(attacker.hitlag, parryBase + 14 / 60);
+              victim.hitlag = Math.max(victim.hitlag, parryBase + 11 / 60);
+          }
           attacker.hitShake = Math.max(attacker.hitShake, 0.35);
+          victim.invuln = Math.max(victim.invuln, 3 / 60);
           victim.shieldDrop = 0;
           victim.parryWindow = 0;
           victim.parryFlash = 0.4; // パリィ演出 (白い衝撃波リング。UI が読む)
@@ -4130,7 +4176,7 @@ app.prepare().then(() => {
       // ダメージだけ受け、ふっとび・ヒットストゥン・タンブルなし (N4/N7)。
       // ヒットラグとヒットイベントだけ出す。
       const absorbHit = () => {
-          const hitlag = fighterHitlagSeconds(dmg, !!o.electric, false, false, o.hitlagMult ?? 1, !!o.crouch);
+          const hitlag = fighterHitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch);
           victim.hitlag = Math.max(victim.hitlag, hitlag);
           attacker.hitlag = Math.max(attacker.hitlag, hitlag);
           if (hitlag > 0) {
@@ -4266,7 +4312,7 @@ app.prepare().then(() => {
       // ヒットラグ (本家式)。攻撃側と被弾側で同じフレーム数だけ凍結する。
       // 電気属性は 1.5 倍 (fighterHitlagSeconds 内で計算済み。本家 B-2)。
       // カービィのストーンは上限の後に ×1.2 (最大 36F。本家 §1)。
-      let hitlag = fighterHitlagSeconds(dmg, !!o.electric, false, false, o.hitlagMult ?? 1, !!o.crouch);
+      let hitlag = fighterHitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch);
       if (o.staleKind === "downB" && attacker.charId === "kirby")
           hitlag = Math.min(36 / 60, hitlag * 1.2);
       victim.hitlag = Math.max(victim.hitlag, hitlag);
@@ -4857,7 +4903,9 @@ app.prepare().then(() => {
       f.ledge = null;
       f.ledgeCooldown = 0.6;
       f.ledgeGrabs = 0;
-      f.invuln = Math.max(f.invuln, 0.4 * invulnMult);
+      // 崖上がりの無敵は崖つかみ無敵を「置き換える」(本家と同じ)。旧 Math.max は
+      // 残存無敵を持ったまま地上に出るバグだった (FEEL_COMPLAINTS §3)。
+      f.invuln = 0.4 * invulnMult;
       f.vx = 0;
       f.vy = 0;
       // スティーブ: 崖上がりで地上に戻ったので、ブロック設置の禁止を解除する (本家 §4)。
@@ -5500,7 +5548,8 @@ app.prepare().then(() => {
                   f.ledgeCooldown = 0.6;
                   f.vy = -780;
                   f.vx = inward * 200;
-                  f.invuln = Math.max(f.invuln, 0.35 * ledgeActMult);
+                  // 崖ジャンプの無敵も置き換え (FEEL_COMPLAINTS §3)。
+                  f.invuln = 0.35 * ledgeActMult;
                   f.jumpsLeft = char.jumps;
                   // スティーブ: 崖から手を離した後、着地するまではブロックを置けない (本家 §4)。
                   if (f.charId === "steve")
@@ -5517,7 +5566,8 @@ app.prepare().then(() => {
               else if (wantRoll) {
                   fighterClimbFromLedge(f, state, ledgeActMult);
                   f.dodge = { kind: "roll", dir: inward, t: 0, dur: char.dodges.rollFwd[0] / 60, back: inward !== f.facing };
-                  f.invuln = Math.max(f.invuln, 0.3 * ledgeActMult);
+                  // 崖ロールの無敵も置き換え (FEEL_COMPLAINTS §3)。
+                  f.invuln = 0.3 * ledgeActMult;
                   f.vx = inward * 640;
               }
               else if (wantDrop) {
@@ -5526,6 +5576,8 @@ app.prepare().then(() => {
                   f.vy = 0;
                   f.vx = 0;
                   f.grounded = false;
+                  // 崖を離した瞬間に崖無敵は即終了 (本家と同じ。FEEL_COMPLAINTS §3)。
+                  f.invuln = 0;
                   // スティーブ: 崖から手を離した後、着地するまではブロックを置けない (本家 §4)。
                   if (f.charId === "steve")
                       f.steveBlockLock = 0.6;
@@ -5540,6 +5592,8 @@ app.prepare().then(() => {
                   f.ledge = null;
                   f.ledgeCooldown = 0.6;
                   f.grounded = false;
+                  // 自動落下も崖離しと同じく無敵を消す (FEEL_COMPLAINTS §3)。
+                  f.invuln = 0;
                   f.tumble = true;
                   f.tumbleT = 0;
                   f.vy = 0;
@@ -5626,7 +5680,10 @@ app.prepare().then(() => {
               f.downed -= FIGHTER_STEP;
               if (f.downed <= 0) {
                   f.downed = 0;
-                  f.landingLag = Math.max(f.landingLag, 0.15);
+                  // 起き上がり (本家: 全体 29F・無敵 1-22F。ルカリオ準拠の暫定値。
+                  // FEEL_COMPLAINTS §3。旧 9F・無敵 0F は本家より弱すぎた)。
+                  f.landingLag = Math.max(f.landingLag, 29 / 60);
+                  f.invuln = Math.max(f.invuln, 22 / 60);
               }
               else if (f.attackBuffer > 0) {
                   // 起き上がり攻撃: 反撃できるが隙も大きい限定オプション。全体 36F。
@@ -5635,22 +5692,27 @@ app.prepare().then(() => {
                   f.downed = 0;
                   f.getupAttackT = 0.6;
                   f.getupAttackHit = false;
+                  // 起き上がり攻撃の無敵 1-25F (Dragdown Mario。FEEL_COMPLAINTS §3)。
+                  f.invuln = Math.max(f.invuln, 25 / 60);
               }
               else if (input.left || input.right) {
                   // 起き上がりロール: 方向を押している間はその方向へ転がる。
                   const dir = input.right ? 1 : -1;
                   const back = dir !== f.facing;
                   const fr = fighterDodgeFramesFor(f, state, "roll", back);
-                  f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [fr.invStart, fr.invEnd] };
+                  // 起き上がりロールの無敵は F1 から 22F (本家: 全オプション 1-22F。
+                  // FEEL_COMPLAINTS §3)。ロール回避窓の流用 (F4/F5 開始) をやめる。
+                  f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [1, 22] };
                   f.vx = dir * 640;
                   f.downed = 0;
               }
               else if (f.shieldBuffer > 0 || (input.up && !f.prevUp)) {
-                  // 起き上がり (立ち上がり): 小さな隙あり。
+                  // 起き上がり (立ち上がり): 全体 29F・無敵 1-22F (本家。FEEL_COMPLAINTS §3)。
                   f.shieldBuffer = 0;
                   f.holdUsedShield = true;
                   f.downed = 0;
-                  f.landingLag = Math.max(f.landingLag, 0.15);
+                  f.landingLag = Math.max(f.landingLag, 29 / 60);
+                  f.invuln = Math.max(f.invuln, 22 / 60);
               }
           }
           // ---- 起き上がり攻撃の進行 (発生 ~10F・判定 ~15F・全体 36F) ----
@@ -5726,6 +5788,10 @@ app.prepare().then(() => {
           }
           // ---- つかみ中 (パンメル / 投げ) ----
           if (grabbing) {
+              // 投げ手の無敵 (本家: 投げ開始〜相手を放すまで。FEEL_COMPLAINTS §3)。
+              // xcord は投げモーションが無く解放が即時のため、つかみ保持中は毎ティック
+              // 無敵を立て、投げが終わるまで保護する。パンメル中も無敵になる点は本家より強い近似。
+              f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
               const victim = state.fighters.find((o) => o.id === f.grabbing);
               if (!victim || victim.grabbedBy !== f.id) {
                   f.grabbing = null;
@@ -6118,13 +6184,9 @@ app.prepare().then(() => {
                   f.smashCharge = null;
               }
               else if (released) {
-                  if (sc.t < 0.12) {
-                      const tiltKind = sc.kind === "fsmash" ? "ftilt" : sc.kind === "usmash" ? "utilt" : "dtilt";
-                      f.attack = { kind: tiltKind, t: 0, hits: false };
-                  }
-                  else {
-                      f.attack = { kind: sc.kind, t: 0, hits: false, charge: Math.min(1, sc.t) };
-                  }
+                  // 離したらため量に応じたスマッシュ (ため量 0 でもスマッシュ。本家の通り)。
+                  // 旧「0.12 秒未満はチルト」は廃止 (FEEL_COMPLAINTS §4)。
+                  f.attack = { kind: sc.kind, t: 0, hits: false, charge: Math.min(1, sc.t) };
                   f.smashCharge = null;
               }
               else if (sc.t >= 1.0) {
@@ -6238,6 +6300,21 @@ app.prepare().then(() => {
           // タンブル中の空中攻撃 (本家 §1): タンブル開始 25F 後から、ヒットストゥン中でも
           // 空中攻撃が出せる (ヒットストゥンキャンセル)。出したら硬直とタンブルが消える。
           const tumbleAerialCancel = f.tumble && f.tumbleT >= 25 / 60 && !f.grounded;
+          // ---- 方向ダブルタップ (スマッシュ入力。本家のはじきに相当) ----
+          // 方向キーを 0.25 秒以内に 2 回叩くと、その後 0.35 秒は方向＋攻撃で
+          // スマッシュために入る。従来の「同時押し→ため、離すのが速ければチルト」は
+          // 普通のタップでスマッシュに化ける罠だったため廃止 (FEEL_COMPLAINTS §4)。
+          {
+              const tapCode = input.right ? 6 : input.left ? 4 : input.up ? 8 : input.down ? 2 : 0;
+              const dirEdge = (input.right && !f.prevRight) || (input.left && !f.prevLeft) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
+              if (dirEdge && tapCode !== 0) {
+                  if (f.lastDirTapCode === tapCode && state.fightTime - f.lastDirTapAt < 0.25) {
+                      f.smashReadyUntil = state.fightTime + 0.35;
+                  }
+                  f.lastDirTapCode = tapCode;
+                  f.lastDirTapAt = state.fightTime;
+              }
+          }
           if ((canAct || tumbleAerialCancel) && !busy && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
               f.attackBuffer = 0;
               f.holdUsedAttack = true;
@@ -6257,12 +6334,12 @@ app.prepare().then(() => {
                   f.uncrouchAt = -1;
               }
               else if (f.dashing &&
+                  f.runT > 0.35 &&
                   Math.abs(f.vx) > FIGHTER_WALK_SPEED * char.walkSpeed &&
                   ((input.left && f.prevLeft) || (input.right && f.prevRight))) {
-                  // ダッシュ攻撃: 初速ダッシュ・走行中に攻撃 (本家と同じ)。
-                  // 方向を前から押していることが条件。方向と攻撃の同時押しは
-                  // 下の分岐でスマッシュのためになる。走行に入る前に方向を
-                  // 押していた場合 (着地直後など) は強攻撃になる。
+                  // ダッシュ攻撃: 走行を 0.35 秒続けているときに攻撃 (本家と同じ)。
+                  // 歩き出し直後 (初速ダッシュの間) はダッシュ攻撃にならず横強になる
+                  // (FEEL_COMPLAINTS §4)。方向を前から押していることが条件。
                   f.attack = { kind: "dash", t: 0, hits: false };
                   f.vx = f.facing * Math.max(420, Math.abs(f.vx));
               }
@@ -6271,20 +6348,19 @@ app.prepare().then(() => {
                   if (dir === "neutral") {
                       f.attack = { kind: "jab", t: 0, hits: false };
                   }
-                  else if (
-                  // 強攻撃の即発動 (本家と同じ): 方向を前から押している状態で攻撃を
-                  // タップすると強攻撃がすぐ出る。方向と攻撃の同時押しはスマッシュのため
-                  // (離すのが速ければ強攻撃、長押しでためスマッシュ)。
-                  (dir === "side" && ((input.left && f.prevLeft) || (input.right && f.prevRight))) ||
-                      (dir === "up" && input.up && f.prevUp) ||
-                      (dir === "down" && input.down && f.prevDown)) {
-                      f.attack = { kind: dir === "side" ? "ftilt" : dir === "up" ? "utilt" : "dtilt", t: 0, hits: false };
-                  }
-                  else {
+                  else if (state.fightTime <= f.smashReadyUntil) {
+                      // スマッシュ: 方向ダブルタップ + 攻撃でために入る (本家のはじきに相当)。
+                      // 離すとため量に応じたスマッシュが出る (ため量 0 でもスマッシュ)。
                       f.smashCharge = {
                           kind: dir === "side" ? "fsmash" : dir === "up" ? "usmash" : "dsmash",
                           t: 0,
                       };
+                  }
+                  else {
+                      // 強攻撃: 方向 + 攻撃の同時押しは常にチルト (FEEL_COMPLAINTS §4)。
+                      // 旧「離すのが速ければチルト」は普通のタップ (0.12 秒超) でスマッシュに
+                      // 化ける罠だったため廃止。方向を前から押していてもチルトになる。
+                      f.attack = { kind: dir === "side" ? "ftilt" : dir === "up" ? "utilt" : "dtilt", t: 0, hits: false };
                   }
               }
           }
@@ -6668,8 +6744,17 @@ app.prepare().then(() => {
               // -800 だとフル復帰 (ジャンプ + 2段ジャンプ + 上B) で上ブラストを越えて
               // しまう。-550 に抑えると深い位置からの復帰は維持しつつ
               // 上ブラストを越えない (判定中の上昇 + 終了後の慣性上昇を合わせても
-              // 上ブラストに届かない)。他キャラは -800 のまま。
-              const riseSpeed = beh === "spinningKong" && f.charId === "donkeyKong" ? -550 : -800;
+              // 上ブラストに届かない)。クルールのプロペラパックは -430 (2026-11-15
+              // 不満4点ラウンドで実測調整: -600 だと 2段ジャンプ併用で上ブラストを
+              // 越えて自滅する。-430 (総上昇 643px) だとフル復帰は全 9 ステージ生存
+              // (戦場の最高足元 -431・余裕 49px)、2段ジャンプ併用の運搬で 0%・150% の
+              // 被害者とも上ブラストで死に、クルールは生存。地上のみの運搬は 150% でも
+              // 足元 -386 まで (死なない) が、上昇量をさらに上げると復帰の自滅と両立
+              // しないため -430 が上限 (-450 だと復帰余裕は 15px しかなく、上昇中に
+              // 上Bを出すと自滅しかねない)。判定は足元ベース (f.y + f.h < blast.top)。
+              // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
+              // 他キャラは -800 のまま。
+              const riseSpeed = beh === "spinningKong" && f.charId === "donkeyKong" ? -550 : beh === "spinningKong" && f.charId === "krool" ? -430 : -800;
               if (rising)
                   f.vy = riseSpeed;
               // プロペラパックの巻き込み (クルールのみ): 判定中、近くにいる相手を上に運ぶ。
@@ -6677,14 +6762,16 @@ app.prepare().then(() => {
               // 運ばれて撃墜される (本家のプロペラパックと同じ)。
               if (beh === "spinningKong" && f.charId === "krool" && inActive) {
                   const cx = f.x + f.w / 2;
-                  const cy = f.y + f.h / 2;
+                  // 吸着中心はクルールの頭上 (プロペラ位置)。相手がクルールより上に
+                  // 運ばれ、相手だけが先に上ブラストを越える (本家の構造。FEEL_COMPLAINTS §1)。
+                  const cy = f.y - 20;
                   for (const o of state.fighters) {
                       if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
                           continue;
                       const ocx = o.x + o.w / 2;
                       const ocy = o.y + o.h / 2;
                       if (Math.abs(ocx - cx) < 90 && Math.abs(ocy - cy) < 90) {
-                          o.vy = Math.min(o.vy, -800);
+                          o.vy = Math.min(o.vy, riseSpeed);
                           o.vx = fighterApproach(o.vx, (cx - ocx) * 2, 3000 * FIGHTER_STEP);
                           if (o.grounded) {
                               o.grounded = false;
@@ -6695,7 +6782,7 @@ app.prepare().then(() => {
               }
               // ---- キャラ別上Bの違い (本家準拠) ----
               // マリオのスーパージャンプパンチ: 発生 3〜6F は無敵 (本家と同じ)。
-              if (beh === "punchRise" && f.charId === "mario" && atk.t >= 3 / 60 && atk.t < 6 / 60) {
+              if (beh === "punchRise" && f.charId === "mario" && atk.t >= 3 / 60 && atk.t <= 6 / 60) {
                   f.invuln = Math.max(f.invuln, 0.05);
               }
               // カービィのファイナルカッター: 技中は着地時の衝撃波を待つ。
@@ -6853,10 +6940,12 @@ app.prepare().then(() => {
                   f.vx = (atk.dirX ?? 0) * 950;
                   f.vy = (atk.dirY ?? 0) * 950;
               }
-              // ストーン: 急降下して無敵
+              // ストーン: 急降下する (無敵はない。本家通り)。
+              // カービィはアーマー (fighterArmorFor: 25% ダメージアーマー)、ガノン空中版と
+              // クッパボムには無敵なし。旧「判定中ずっと全身無敵」はカテゴリ誤り
+              // (FEEL_COMPLAINTS §3)。
               if (beh === "stone" && inActive) {
                   f.vy = Math.min(1500, f.vy + FIGHTER_GRAVITY * 2 * FIGHTER_STEP);
-                  f.invuln = Math.max(f.invuln, 0.05);
               }
               // ウィザードフット空中版の体当たり (本家 §14-5: 空中版の早いヒット F16-18 が
               // メテオ 290°。Web 調査レポート §6 の「メテオではない」は誤りで、監査で訂正済み)。
@@ -7597,19 +7686,24 @@ app.prepare().then(() => {
                   f.hitstun = 0;
                   f.tumble = false;
                   f.tumbleT = 0;
-                  f.invuln = Math.max(f.invuln, 0.35);
                   if (f.vy < 0) {
+                      // 天井受け身: 21F 無敵 (壁・天井受け身の正確な値は未確認のため現行維持)。
+                      f.invuln = Math.max(f.invuln, 0.35);
                       f.vy = 180;
                       f.vx = away * 200;
                       f.techKind = "ceiling";
                   }
                   else if (input.jump && !f.prevJump) {
+                      // 壁受け身ジャンプ: 無敵 0F (本家: Ultimate では誰も i フレームなし。
+                      // FEEL_COMPLAINTS §3。旧 21F は与えすぎ)。
                       f.vy = char.jumpVel * 0.95;
                       f.vx = away * 420;
                       f.facing = away > 0 ? 1 : -1;
                       f.techKind = "wall";
                   }
                   else {
+                      // 壁受け身: 21F 無敵 (正確な値は未確認のため現行維持)。
+                      f.invuln = Math.max(f.invuln, 0.35);
                       f.vy = -260;
                       f.vx = away * 300;
                       f.techKind = "wall";
@@ -7938,7 +8032,7 @@ app.prepare().then(() => {
                   f.vx = 0;
                   f.vy = 0;
                   f.damage = 0;
-                  f.respawn = 0.9;
+                  f.respawn = 1.0; // 復活フリーズ 60F (本家: rebirth_move_frame 60F)。
                   f.invuln = FIGHTER_RESPAWN_INVULN;
                   f.grounded = false;
                   f.groundPlatform = -1;

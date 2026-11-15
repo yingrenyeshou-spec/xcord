@@ -1895,6 +1895,107 @@ function swordAngleFor(arc: SwordArc, kind: string, t: number, startup: number, 
 }
 
 /** 攻撃ポーズのオーバーレイ: レンダー表示のときだけ腕・足・武器を描く。 */
+// オーバーレイの腕・足の描画 (drawAttackOverlay と drawStateOverlay で共有)。
+// しきい値はゆったりめに取る: ATTACK_POSES 218 エントリ中 42 が旧しきい値
+// (腕 0.5 / 足: 前 X10・上げ 8・下げ -4) では何も描かず、「攻撃しているのに
+// 腕・足が出ない」状態だった (FEEL_COMPLAINTS §2)。新しきい値では 218 すべてが
+// active 相で 1 本は描かれる (プローブ確認)。ため相・後隙相はポーズが小さく
+// 引いているため描かれないこともあるが、体の前傾・しゃがみ・潰れ (transform) が担当する。
+function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim, u: number): void {
+  const ch = getCharacter(f.charId);
+  const c = ch.colors;
+  // 腕・足: 回転する技は円運動、それ以外はポーズの値の位置。
+  const fistColor = f.charId === "krool" ? "#c0392b" : c.skin;
+  const shoeColor = OVERLAY_SHOE_COLORS[f.charId] ?? "#3a2a1a";
+  const legColor = f.charId === "mario" ? c.accent : c.main;
+  // 回転攻撃 (下空中など): 手足を回転中の位置に一時描く (仕様書 §1.2)。
+  let spinAngle = -1;
+  if (f.attack) {
+    const kind = f.attack.kind;
+    const def = attackDefOf(f, kind);
+    const at = f.attack.t;
+    const phase: "windup" | "active" | "recovery" =
+      at < def.startup ? "windup" : at < def.startup + def.active ? "active" : "recovery";
+    if (SPIN_LIMB_MOVES[f.charId]?.has(kind) && phase === "active") {
+      spinAngle = ((at - def.startup) / Math.max(0.001, def.active)) * Math.PI * 4;
+    }
+  }
+  if (spinAngle >= 0) {
+    // 回転中: 拳と足が体の周りを 2 回転する (トルネード・ラリアット・宙返り)。
+    const a0 = spinAngle;
+    for (let i = 0; i < 2; i++) {
+      const a = a0 + i * Math.PI;
+      ctx.fillStyle = fistColor;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 24 * u, (-4 + Math.sin(a) * 10) * u, 5.5 * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = shoeColor;
+      rr(ctx, Math.cos(a + Math.PI / 2) * 22 * u - 6 * u, (24 + Math.sin(a + Math.PI / 2) * 6) * u - 4 * u, 13 * u, 8 * u, 3 * u);
+    }
+  } else {
+    // 前腕: 肩から拳への腕 + 拳 (前に伸ばした・上げた・下げたとき)。
+    // 腕を下ろすポーズ (armUp < 0: ストーン・下スマッシュなど) でも拳を見せる。
+    if (anim.armReach > 0.3 || anim.armUp > 0.35 || anim.armUp < -0.35) {
+      ctx.strokeStyle = c.main;
+      ctx.lineWidth = 7 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(14 * u, -2 * u);
+      ctx.lineTo((16 + anim.armReach * 16) * u, (-2 - anim.armUp * 12) * u);
+      ctx.stroke();
+      ctx.fillStyle = fistColor;
+      ctx.beginPath();
+      ctx.arc((18 + anim.armReach * 16) * u, (-3 - anim.armUp * 12) * u, 6 * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 後ろ腕: 肩から拳への腕 + 拳。armBackReach は + が前、- が後ろ。
+    // 後ろ腕を上げるポーズ (ヨッシーの上空中など) でも拳を見せる。
+    if (Math.abs(anim.armBackReach) > 0.3 || anim.armBackUp > 0.5 || anim.armBackUp < -0.5) {
+      const bx = (-16 + anim.armBackReach * 20) * u;
+      const by = (-3 - anim.armBackUp * 12) * u;
+      ctx.strokeStyle = c.main;
+      ctx.lineWidth = 7 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-14 * u, -2 * u);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.fillStyle = fistColor;
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.5 * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 前足: 腰から靴への脚 + 靴 (前に出た・持ち上げた・下へ伸ばしたとき)。
+    if (anim.legFwdX > 6 || anim.legFwdLift > 4 || anim.legFwdLift < -2) {
+      const sx = (3 + anim.legFwdX) * u;
+      const sy = (24 - anim.legFwdLift) * u;
+      ctx.strokeStyle = legColor;
+      ctx.lineWidth = 9 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(5 * u, 18 * u);
+      ctx.lineTo((sx + 6 * u), (sy + 4 * u));
+      ctx.stroke();
+      ctx.fillStyle = shoeColor;
+      rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
+    }
+    // 後ろ足: 腰から靴への脚 + 靴。
+    if (anim.legBackX < -6 || anim.legBackLift > 4 || anim.legBackLift < -2) {
+      const sx = (-16 + anim.legBackX) * u;
+      const sy = (24 - anim.legBackLift) * u;
+      ctx.strokeStyle = legColor;
+      ctx.lineWidth = 9 * u;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-5 * u, 18 * u);
+      ctx.lineTo((sx + 6 * u), (sy + 4 * u));
+      ctx.stroke();
+      ctx.fillStyle = shoeColor;
+      rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
+    }
+  }
+}
+
 function drawAttackOverlay(
   ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim,
   cx: number, cy: number, facing: 1 | -1, t: number,
@@ -1916,8 +2017,6 @@ function drawAttackOverlay(
     (kind === "nair" && f.charId === "bowser");
   if (spinning) return;
   const u = (f.h * 1.25) / 66;
-  const ch = getCharacter(f.charId);
-  const c = ch.colors;
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(facing, 1);
@@ -1977,84 +2076,34 @@ function drawAttackOverlay(
     ctx.fill();
   }
 
-  // --- 腕・足 (回転する技は円運動、それ以外はポーズの値の位置) ---
-  const fistColor = f.charId === "krool" ? "#c0392b" : c.skin;
-  const shoeColor = OVERLAY_SHOE_COLORS[f.charId] ?? "#3a2a1a";
-  const legColor = f.charId === "mario" ? c.accent : c.main;
-  const spinLimbs = SPIN_LIMB_MOVES[f.charId]?.has(kind) && phase === "active";
-  if (spinLimbs) {
-    // 回転中: 拳と足が体の周りを 2 回転する (トルネード・ラリアット・宙返り)。
-    const p = (at - def.startup) / Math.max(0.001, def.active);
-    const a0 = p * Math.PI * 4;
-    for (let i = 0; i < 2; i++) {
-      const a = a0 + i * Math.PI;
-      ctx.fillStyle = fistColor;
-      ctx.beginPath();
-      ctx.arc(Math.cos(a) * 24 * u, (-4 + Math.sin(a) * 10) * u, 5.5 * u, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = shoeColor;
-      rr(ctx, Math.cos(a + Math.PI / 2) * 22 * u - 6 * u, (24 + Math.sin(a + Math.PI / 2) * 6) * u - 4 * u, 13 * u, 8 * u, 3 * u);
-    }
-  } else {
-    // 前腕: 肩から拳への腕 + 拳 (前に伸ばしたときだけ)。
-    if (anim.armReach > 0.5) {
-      ctx.strokeStyle = c.main;
-      ctx.lineWidth = 7 * u;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(14 * u, -2 * u);
-      ctx.lineTo((16 + anim.armReach * 16) * u, (-2 - anim.armUp * 12) * u);
-      ctx.stroke();
-      ctx.fillStyle = fistColor;
-      ctx.beginPath();
-      ctx.arc((18 + anim.armReach * 16) * u, (-3 - anim.armUp * 12) * u, 6 * u, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // 後ろ腕: 肩から拳への腕 + 拳。armBackReach は + が前、- が後ろ。
-    if (Math.abs(anim.armBackReach) > 0.5) {
-      const bx = (-16 + anim.armBackReach * 20) * u;
-      const by = (-3 - anim.armBackUp * 12) * u;
-      ctx.strokeStyle = c.main;
-      ctx.lineWidth = 7 * u;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(-14 * u, -2 * u);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
-      ctx.fillStyle = fistColor;
-      ctx.beginPath();
-      ctx.arc(bx, by, 5.5 * u, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // 前足: 腰から靴への脚 + 靴 (前に出た・持ち上げた・下へ伸ばしたとき)。
-    if (anim.legFwdX > 10 || anim.legFwdLift > 8 || anim.legFwdLift < -4) {
-      const sx = (3 + anim.legFwdX) * u;
-      const sy = (24 - anim.legFwdLift) * u;
-      ctx.strokeStyle = legColor;
-      ctx.lineWidth = 9 * u;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(5 * u, 18 * u);
-      ctx.lineTo((sx + 6 * u), (sy + 4 * u));
-      ctx.stroke();
-      ctx.fillStyle = shoeColor;
-      rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
-    }
-    // 後ろ足: 腰から靴への脚 + 靴。
-    if (anim.legBackX < -10 || anim.legBackLift > 8 || anim.legBackLift < -4) {
-      const sx = (-16 + anim.legBackX) * u;
-      const sy = (24 - anim.legBackLift) * u;
-      ctx.strokeStyle = legColor;
-      ctx.lineWidth = 9 * u;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(-5 * u, 18 * u);
-      ctx.lineTo((sx + 6 * u), (sy + 4 * u));
-      ctx.stroke();
-      ctx.fillStyle = shoeColor;
-      rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
-    }
-  }
+  drawOverlayLimbs(ctx, f, anim, u);
+  ctx.restore();
+}
+
+// ---- 状態別オーバーレイ (攻撃以外の状態の手・足。両ファイルで同一) ----
+// レンダーモードでも待機・歩行・走り・ジャンプ・落下・シールド・よろけ・
+// 崖つかまり・回避・受け身・つかみ・アピール・気絶が何をしているか絵で分かるよう、
+// computeFighterAnim の anim 値 (歩行の足の前後、ジャンプの脚上げ、シールドの腕、
+// 崖つかまりの腕上げ、起き上がりの腕) を drawOverlayLimbs に流す
+// (攻撃時と同じ手・足・同じしきい値)。
+// 描かない状態: 攻撃中 (drawAttackOverlay が担当)、スティーブ (武器系の描画が別)、
+// 埋まり (頭と肩だけのクリップと合わない)、ダウン (地面に横たわる transform が担当)、
+// タンブル回転中 (レンダーが回転しており、回転していない手足がずれて見える)。
+// 待機は anim がほぼ 0 なので手・足は出ず、呼吸・まばたき (transform) だけになる。
+function drawStateOverlay(
+  ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim,
+  cx: number, cy: number, facing: 1 | -1, t: number,
+): void {
+  void t;
+  if (f.attack || f.charId === "steve") return;
+  if (!getFighterRender(f.charId)) return;
+  if (f.buried > 0 || f.downed > 0) return;
+  if (Math.abs(anim.tumble) > 0.05) return;
+  const u = (f.h * 1.25) / 66;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(facing, 1);
+  drawOverlayLimbs(ctx, f, anim, u);
   ctx.restore();
 }
 
@@ -4500,6 +4549,8 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   // (ベクター表示では腕・足・剣が drawCharacter 内で描かれるため不要)。
   // スティーブの武器は drawSteveWeapon が別系統で担当する。
   drawAttackOverlay(ctx, f, anim, cx + hitShx, cy + hitShy, drawFacing, t);
+  // 状態別オーバーレイ: 攻撃以外の状態でも手・足を見せる (FEEL_COMPLAINTS §2)。
+  drawStateOverlay(ctx, f, anim, cx + hitShx, cy + hitShy, drawFacing, t);
   // 埋まった土の盛り上がり (地面のラインに茶色の土)
   if (buried) {
     ctx.save();
@@ -5099,7 +5150,6 @@ const toFrames = (sec: number) => Math.max(1, Math.round(sec * 60));
 const NORMAL_MOVES: { label: string; kind: AttackKind }[] = [
   { label: "弱攻撃", kind: "jab" },
   { label: "ダッシュ攻撃", kind: "dash" },
-  { label: "空中攻撃", kind: "air" },
   { label: "横強攻撃", kind: "ftilt" },
   { label: "上強攻撃", kind: "utilt" },
   { label: "下強攻撃", kind: "dtilt" },
@@ -5181,6 +5231,8 @@ function ControlsLegend({ twoPlayer }: { twoPlayer?: boolean }) {
     { action: "上", keys: ["W"] },
     { action: "下", keys: ["S"] },
     { action: "攻撃", keys: ["J"] },
+    { action: "強攻撃", keys: ["方向", "J"] },
+    { action: "スマッシュ", keys: ["方向×2", "J"] },
     { action: "必殺", keys: ["K"] },
     { action: "シールド", keys: ["L"] },
     { action: "つかみ", keys: ["U"] },
@@ -5197,7 +5249,7 @@ function ControlsLegend({ twoPlayer }: { twoPlayer?: boolean }) {
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上スマッシュ・上必殺。長押しJでスマッシュため。</p>
+      <p className="text-[11px] text-white/45 pt-1">強攻撃：方向＋J（同時押し）。スマッシュ：方向を2回叩いてから方向＋Jでため、離して発動。空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上必殺。走行中の方向＋Jはダッシュ攻撃。</p>
       {twoPlayer && (
         <p className="text-[11px] text-white/45">2人対戦：1Pは A/D/W/E/S/F/G/R/T（シールドは左Shift）、2Pは矢印キー（シールドはEnter）。</p>
       )}

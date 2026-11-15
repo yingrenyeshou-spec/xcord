@@ -470,9 +470,15 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 地面で 12 秒経つとクルールの頭に新しい王冠が戻る。王冠がない間は横必殺は
       // 出せない (engine の crown 状態で管理)。projectile は専用の "crown"。
       side: { name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 250, growthKb: 2.8, lift: 110, startup: fr(27), active: fr(4), recovery: fr(32), reach: 34, radius: 30, projectile: "crown", projSpeed: 660, projGravity: 0 },
-      // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-800)。
-      // active 28F で約 370px 上昇し、ジャンプ 2 回と合わせてマリオ以上の復帰距離になる。
-      up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(11), active: fr(28), recovery: fr(26), landingLagF: 30, reach: 32, radius: 50, hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 25, activeF: 3 }, { damage: 3.0, startupF: 39, activeF: 3 }] },
+      // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-430)。
+      // ヒットは UFD 通り 11/26/41/56/71/86/101F の 7 段 (各 3.0%)、active は
+      // fr(95) で約 643px 上昇する。上昇速度 -430 は 2026-11-15 不満4点ラウンドの
+      // 実測調整 (旧 -600 だと 2段ジャンプ併用で上ブラストを越えて自滅する)。
+      // -430 だとフル復帰は全 9 ステージ生存し (余裕 49px)、2段ジャンプ併用の
+      // 運搬で 0%・150% の被害者が上ブラストで死ぬ。地上のみの運搬は 150% でも
+      // 足元 -386 までで死なないが、上げると復帰の自滅と両立しない (プローブ実測)。
+      // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
+      up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(11), active: fr(95), recovery: fr(26), landingLagF: 30, reach: 32, radius: 50, hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 26, activeF: 3 }, { damage: 3.0, startupF: 41, activeF: 3 }, { damage: 3.0, startupF: 56, activeF: 3 }, { damage: 3.0, startupF: 71, activeF: 3 }, { damage: 3.0, startupF: 86, activeF: 3 }, { damage: 3.0, startupF: 101, activeF: 3 }] },
       // 下必殺: ガットチェック。engine にカウンターの仕組みはないため、既存の
       // "reflector" 挙動で代用する (腹で飛び道具を跳ね返し、接触で腹ドン)。
       // 近接攻撃へのカウンター反撃は再現できない (要 engine 対応)。
