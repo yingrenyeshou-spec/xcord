@@ -413,7 +413,10 @@ export default function DMChatPage() {
   const isXMode = uiMode === "x";
 
   // 読み込んだ過去分 + 最新 50 件を id 重複なしでつなげる。
+  // 承認前の会話 (自分宛ての pending 申請あり) は履歴を描画しない
+  // (API 側も 403 を返す。SWR の古いキャッシュが残っていても表示しないための二重の防壁)。
   const allMessages = useMemo(() => {
+    if (isIncomingPending) return [];
     if (!olderMessages.length) return safeMessages;
     const seen = new Set<string>();
     const out: any[] = [];
@@ -421,7 +424,7 @@ export default function DMChatPage() {
       if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
     }
     return out;
-  }, [olderMessages, safeMessages]);
+  }, [olderMessages, safeMessages, isIncomingPending]);
 
   // メッセージと通話ログ(不在着信含む)を1つの時系列に統合して表示する
   const timeline = useMemo(() => {
@@ -613,7 +616,7 @@ export default function DMChatPage() {
       )}
       {isOutgoingPending && (
         <div className="px-4 py-2 border-b border-app text-sm text-muted">
-          承認待ちです。{partnerUser?.displayName || "相手"} が承認するまでメッセージは表示されません。
+          承認待ちです。{partnerUser?.displayName || "相手"} が承認するまで、相手にメッセージは表示されません。
         </div>
       )}
 

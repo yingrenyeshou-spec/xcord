@@ -12,6 +12,13 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 承認前の会話は受信者に内容を見せないため、既読化もしない。
+  // (見ていないのに既読にすると、送信者側に嘘の「既読」が表示されてしまう)
+  const incomingPending = await prisma.dMRequest.findFirst({
+    where: { fromUserId: params.userId, toUserId: me, status: "pending" },
+    select: { id: true },
+  });
+  if (incomingPending) return NextResponse.json({ ok: true });
   await Promise.all([
     // 期限切れのメッセージは既読化しない (表示されないため)
     prisma.directMessage.updateMany({ where: { senderId: params.userId, receiverId: me, read: false, AND: [notExpiredWhere()] }, data: { read: true } }),

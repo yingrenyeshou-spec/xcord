@@ -685,7 +685,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "falcon", name: "キャプテン・ファルコン", nameEn: "Captain Falcon", desc: "最速の走行と剛腕の一撃。ファルコンパンチとニーのキング。",
     // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.552、歩行 0.987、初速 1.98、
     // 空中速度 1.22、落下速度 1.87、重力 0.12、フルジャンプ 33.65、2段ジャンプ 33.65。
-    weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2520, airSpeed: 1.01, fallSpeed: 1.24, jumpVel: -1250, doubleJumpVel: -1250, gravity: 1.38, jumps: 1,
+    weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2520, airSpeed: 1.01, fallSpeed: 1.24, jumpVel: -1187, doubleJumpVel: -1187, gravity: 1.38, jumps: 1,
     canWallJump: true,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [42, 3, 30] },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 40, air: 47 },
@@ -729,7 +729,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "samus", name: "サムス", nameEn: "Samus", desc: "唯一の本格ゾーナー。チャージショットとミサイルで遠距離から削る。",
     // 本家数値 (SmashWiki / UFD): 体重 108、走行 1.654、歩行 1.121、初速 1.85、
     // 空中速度 1.103、落下速度 1.33、重力 0.075、フルジャンプ 28.44、2段ジャンプ 27.92。
-    weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1970, airSpeed: 0.91, fallSpeed: 0.89, jumpVel: -980, doubleJumpVel: -980, gravity: 0.86, jumps: 1,
+    weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1970, airSpeed: 0.91, fallSpeed: 0.89, jumpVel: -861, doubleJumpVel: -853, gravity: 0.86, jumps: 1,
     canWallJump: true,
     dodges: { spot: [21, 3, 17], rollFwd: [34, 4, 18], rollBack: [39, 5, 20], air: [52, 3, 29] },
     dodgeStale: { spot: 26, rollFwd: 39, rollBack: 44, air: 57 },
@@ -771,7 +771,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "yoshi", name: "ヨッシー", nameEn: "Yoshi", desc: "二段ジャンプアーマーとタマゴの万能ファイター。",
     // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.046、歩行 1.208、初速 1.98、
     // 空中速度 1.344、落下速度 1.29、重力 0.08、フルジャンプ 29.43、2段ジャンプ 33.52。
-    weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.11, fallSpeed: 0.86, jumpVel: -1000, doubleJumpVel: -1200, gravity: 0.92, jumps: 1,
+    weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.11, fallSpeed: 0.86, jumpVel: -906, doubleJumpVel: -967, gravity: 0.92, jumps: 1,
     canWallJump: false,
     dodges: { spot: [26, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [58, 3, 30] },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 40, air: 63 },
@@ -812,7 +812,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "marth", name: "マルス", nameEn: "Marth", desc: "剣先 (チップ) が命の剣士。遠くから一撃で決める。",
     // 本家数値 (SmashWiki / UFD): 体重 90、走行 1.964、歩行 1.575、初速 2.25、
     // 空中速度 1.08、落下速度 1.58、重力 0.075、フルジャンプ 28.5、2段ジャンプ 28.5。
-    weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2740, airSpeed: 0.89, fallSpeed: 1.05, jumpVel: -935, doubleJumpVel: -935, gravity: 0.86, jumps: 1,
+    weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2740, airSpeed: 0.89, fallSpeed: 1.05, jumpVel: -862, doubleJumpVel: -862, gravity: 0.86, jumps: 1,
     canWallJump: false,
     dodges: { spot: [25, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
     dodgeStale: { spot: 25, rollFwd: 34, rollBack: 39, air: 57 },

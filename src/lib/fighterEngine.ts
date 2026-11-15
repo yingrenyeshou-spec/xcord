@@ -485,6 +485,10 @@ export type ActiveAttack = {
   dirY?: number;
   /** 失敗モーション (スティーブのトロッコ・TNT・金床。素材不足で何も出ない。内部用) */
   fail?: boolean;
+  /** マルス: ダンシングブレイドの空中滞空がこの攻撃で有効か (C-A2) */
+  danceStall?: boolean;
+  /** ピカチュウ: そらをとぶ 1 段目のジップ方向 (px 移動ベクトル。C-A5) */
+  zipDir?: { x: number; y: number };
   /** 攻撃の総フレームの上書き (秒。未指定なら技データの startup+active+recovery)。
       ラプターブーストのヒット時短縮・タマゴ産みの成功/空振りで使う (NEW_CHARS) */
   totalOverride?: number;
@@ -577,6 +581,8 @@ export type FighterState = {
   getupAttackT: number;
   /** 起き上がり攻撃の判定をすでに出したか (1 回だけ当たる) */
   getupAttackHit: boolean;
+  /** ジャブ・ロックの回数 (本家 §5 / T-7: ダウン中に弱いヒットでロックされた回数。3 回で次は浮く) */
+  jabLocks: number;
   /** DI の予約 (本家 §9): タンブルする吹っ飛ばしのヒットストップ最終フレームで
       applyDi を読む。ヒットラグ明け・着地・投げで消える */
   diPending: boolean;
@@ -614,6 +620,10 @@ export type FighterState = {
   ledgeCooldown: number;
   /** 着地・被弾せずに崖をつかんだ回数 (本家と同じく最大 6 回。7 回目はすり抜ける) */
   ledgeGrabs: number;
+  /** サムス: グラップルビームのテザー (C-A3)。空中つかみで崖へ伸びる (UI が描く) */
+  tether: { t: number; tx: number; ty: number } | null;
+  /** サムス: この空中でのテザー (Zエア) の使用回数 (本家: 地面に触れずに 3 回まで) */
+  tetherUsed: number;
   /** ジャンプスクワット中 (3F)。0 になると実際に跳ぶ */
   jumpSquat: number;
   /** ジャンプスクワット中に攻撃を押したときの空中攻撃 (ショートホップ空中攻撃用) */
@@ -638,6 +648,8 @@ export type FighterState = {
   grabStartup: number;
   /** つかみ空振りの演出タイマー (0.5 秒 = 後隙 30F。UI が空振りポーズと風切りを描く) */
   grabWhiff: number;
+  /** つかみの種類 (C-A4: 立ち / ダッシュ / 振り向き)。射程と発生を決める */
+  grabKind: "stand" | "dash" | "pivot" | null;
   pummelCd: number;
   /** つかみ無敵 (GAME_FEEL §3): つかみから抜けた後のつかみ専用無敵 (60F = 1.0 秒)。
       ヒットには無敵にならない。UI は 0 より大きい間黄色く点滅させる */
@@ -679,6 +691,8 @@ export type FighterState = {
   /** マルス: ダンシングブレイドの段 (1〜4) と分岐 */
   danceStage: number;
   danceBranch: "neutral" | "up" | "down" | null;
+  /** マルス: ダンシングブレイドの空中滞空をこの空中で使い果たしたか (C-A2: 1 回だけ) */
+  danceStallUsed: boolean;
   /** マルス: シールドブレイカーのチャージ量 (0..1) とためているか (NEW_CHARS N9) */
   shieldBreakerCharge: number;
   shieldBreakerCharging: boolean;
@@ -1091,6 +1105,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     downed: 0,
     getupAttackT: 0,
     getupAttackHit: false,
+    jabLocks: 0,
     diPending: false,
     sdiTick: 0,
     sdiDir: -1,
@@ -1106,6 +1121,8 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     ledge: null,
     ledgeCooldown: 0,
     ledgeGrabs: 0,
+    tether: null,
+    tetherUsed: 0,
     jumpSquat: 0,
     pendingAerial: null,
     shieldDrop: 0,
@@ -1119,6 +1136,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     grabCooldown: 0,
     grabStartup: 0,
     grabWhiff: 0,
+    grabKind: null,
     pummelCd: 0,
     grabImmune: 0,
     airT: 0,
@@ -1140,6 +1158,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     samusBallT: 0,
     danceStage: 1,
     danceBranch: null,
+    danceStallUsed: false,
     shieldBreakerCharge: 0,
     shieldBreakerCharging: false,
     djArmor: 0,
@@ -2296,6 +2315,13 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         d.recovery = 36 / 60; d.recoveryF = 36;
       }
     }
+    if (spec.behavior === "dancingBlade") {
+      // ダンシングブレイド (本家 / C-A2): 空中 1 段目は発生 9F / 判定 3F / 総 29F
+      // (地上版は発生 9F / 判定 3F / 総 39F。2 段目以降は stage 定義のまま)。
+      if (air && f.danceStage === 1) {
+        d.recovery = 17 / 60; d.recoveryF = 17;
+      }
+    }
     return d;
   }
   if (kind === "rageDrive") {
@@ -2524,8 +2550,8 @@ function ledgeInvulnSeconds(airT: number, damage: number): number {
 /** つかみ判定 (地上の相手にキャラ別射程以内)。成功時はつかみ状態にする。
     射程は CharacterDef.grabReach の立ち値 (CHAR_SIZES_GRABS §3-3 の最遠端を
     マリオ 112px = 12.0u 基準で換算)。走行中 (f.dashing) はダッシュ値を
-    使う。ピボット値はエンジンに方向転換の状態がないため未使用 (参照用)。
-    仮定：エンジンの判定は中心間距離 (|dx|) のため、§3-3 の推奨 px
+    使う。振り向きつかみはピボット値 (C-A4: grabKind で判別)。仮定：
+    エンジンの判定は中心間距離 (|dx|) のため、§3-3 の推奨 px
     (本家の最遠端＝topボーン中心〜判定先端) をそのまま中心間射程として
     使う。厳密には本家は判定先端が相手のハートボックスに触れれば成立する
     ため、相手の半幅分だけ本家より厳しい側の近似になる。既存の §5 回帰
@@ -2546,8 +2572,9 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   // (本家は射程が長い。正確な数値は未確認のため 220px とする。近似値（未確認）)。
   // 新キャラ (ファルコン／マルス／ヨッシー) は本仕様書の対象外のため既定 112px。
   const gr = getCharacter(f.charId).grabReach;
+  const gkind = f.grabKind ?? (f.dashing ? "dash" : "stand");
   const range = f.charId === "samus" ? 220
-    : gr != null ? (f.dashing ? gr.dash : gr.stand) : 112;
+    : gr != null ? (gkind === "pivot" ? gr.pivot : gkind === "dash" ? gr.dash : gr.stand) : 112;
   if (Math.abs(dx) < range && Math.abs(dy) < 60 && inFront) {
     f.grabbing = victim.id;
     victim.grabbedBy = f.id;
@@ -3222,14 +3249,30 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (o.carry) { victim.tumble = false; victim.tumbleT = 0; }
   else if (launchSpeed > 380) { victim.tumble = true; victim.tumbleT = 0; }
   else { victim.tumble = false; victim.tumbleT = 0; }
-  victim.grounded = false;
-  victim.groundPlatform = -1;
-  // 吹っ飛ばされたらダウン・起き上がり攻撃は解除される。
-  victim.downed = 0;
+  // ジャブ・ロック (本家 §5 / T-7): ダウン中の相手にタンブルしない弱いヒットが
+  // 当たると、その場でロックされ寝たままになる (吹っ飛ばされず、ダウン解除しない)。
+  // 3 回ロックされると次は浮く (本家と同じ)。運びヒットはロックしない。
+  const wasDowned = victim.downed > 0;
+  const jabLock = wasDowned && !victim.tumble && !o.carry && (victim.jabLocks ?? 0) < 3;
+  if (jabLock) {
+    victim.jabLocks = (victim.jabLocks ?? 0) + 1;
+    victim.downed = 2.0;
+    victim.vx = 0;
+    victim.vy = 0;
+    victim.grounded = true;
+    victim.groundPlatform = -1;
+  } else {
+    victim.grounded = false;
+    victim.groundPlatform = -1;
+    // 吹っ飛ばされたらダウン・起き上がり攻撃は解除される。
+    victim.downed = 0;
+    victim.jabLocks = 0;
+  }
   victim.getupAttackT = 0;
   victim.fastFall = false;
   // ヒットストゥン (本家式: 0.4 × KB − 1F)。被弾で崖つかみ回数もリセット (本家と同じ)。
-  victim.hitstun = hitstunSeconds(kb);
+  // ジャブ・ロック中はヒットストゥンを付けない (寝たまま起き上がりを選べる)。
+  victim.hitstun = jabLock ? 0 : hitstunSeconds(kb);
   victim.ledgeGrabs = 0;
   victim.ledgeRegrabs = 0;
   victim.ledgeGrabbed = false;
@@ -4253,7 +4296,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     f.tauntT = Math.max(0, f.tauntT - STEP);
     f.landingLag = Math.max(0, f.landingLag - STEP);
     f.dropThrough = Math.max(0, f.dropThrough - STEP);
-    f.techBuffer = Math.max(0, f.techBuffer - STEP);
+    // §38 T-1: ヒットストップ中は受け身バッファが減らない (本家: ヒットストップ中
+    // に押した受け身は、ヒットストップが明けてからの 11F の窓として残る)。
+    if (f.hitlag <= 0) f.techBuffer = Math.max(0, f.techBuffer - STEP);
     f.techLockout = Math.max(0, f.techLockout - STEP);
     f.techFlash = Math.max(0, f.techFlash - STEP);
     f.techLockT = Math.max(0, f.techLockT - STEP);
@@ -4349,6 +4394,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           applyDi(f, input);
           f.diPending = false;
         }
+      }
+      // §38 T-1: ヒットストップ中に押したシールドは受け身の予約になる (本家:
+      // Ultimate はヒットストップ中の受け身入力をバッファする)。syncEdges が
+      // エッジを消費する前に予約する。ヒットストップ中はバッファが減らない
+      // (タイマー減衰を hitlag 中は止めてある) ため、11F の窓が残る。
+      if (input.shield && !f.prevShield && !f.grounded && (f.hitstun > 0 || f.tumble) && f.techLockout <= 0) {
+        f.techBuffer = 11 / 60;
       }
       syncEdges(f, input);
       continue;
@@ -4504,7 +4556,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
 
     // 受け身の入力バッファ (本家 §5): 空中で吹っ飛ばされている間にシールドを
     // 押すと、着地・壁・天井に当たる 11F 前までの受け身が予約される。
-    if (!f.grounded && (f.hitstun > 0 || f.tumble) && input.shield && !f.prevShield && f.techLockout <= 0) {
+    // §38 T-2 長押し受け身: シールドを押しっぱなしでも受け身が出る (本家は
+    // シールドを長く押したまま着地しても受け身になる)。フレッシュなエッジは不要。
+    if (!f.grounded && (f.hitstun > 0 || f.tumble) && input.shield && f.techLockout <= 0) {
       f.techBuffer = 11 / 60;
     }
 
@@ -5171,10 +5225,22 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       f.holdUsedAttack = true;
       if (f.shielding) {
         f.grabStartup = 4 / 60;
+        f.grabKind = "stand";
       } else {
         // 立ちつかみはキャラ別発生 (本家 §14-1)。発生中は行動できない。
         // 発生が明けたら下の発生待ちブロックが tryGrabConnect を呼ぶ。
-        const startupF = GRAB_STARTUP_F[f.charId] ?? 0;
+        // ダッシュつかみ・振り向きつかみ (本家 §14-1 / C-A4): 走行中は発生 +3F、
+        // 振り向き (走行中に逆を向いてつかむ) は +4F。マルスは立ち 6F /
+        // ダッシュ 9F / 振り向き 10F (UFD)。向きの反転はそのティックの
+        // 入力反転でも拾う (向きが先に反転している場合があるため)。
+        const runDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+        const wasRunning = f.dashing || state.fightTime <= f.runMemoryUntil;
+        const pivoting = runDir !== 0 && wasRunning &&
+          (runDir !== f.facing || (runDir === -1 && f.prevRight) || (runDir === 1 && f.prevLeft));
+        const dashGrab = !pivoting && f.dashing;
+        f.grabKind = pivoting ? "pivot" : dashGrab ? "dash" : "stand";
+        const extraF = f.grabKind === "pivot" ? 4 : f.grabKind === "dash" ? 3 : 0;
+        const startupF = (GRAB_STARTUP_F[f.charId] ?? 0) + extraF;
         if (startupF > 0) {
           f.grabStartup = startupF / 60;
         } else if (!tryGrabConnect(f, state)) {
@@ -5187,12 +5253,29 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         }
       }
     }
+    // サムスの空中つかみ (Zエア・テザー) (本家 §4 / C-A3): 空中でつかみを押すと
+    // グラップルビームを出す。向いている側の崖に届けばテザーでつかまる。
+    // 地面に触れずに 3 回まで (着地でリセット)。崖つかみ回数 (6 回制限) に加算。
+    // 硬直 30F は grabStartup でロックし、外したら発生待ちが空振りにする。
+    if (f.charId === "samus" && canActBase && !busy && grabEdge && !f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0 && f.grabStartup <= 0 && !f.tether && f.tetherUsed < 3) {
+      f.grabBuffer = 0;
+      f.attackBuffer = 0;
+      f.holdUsedGrab = true;
+      f.holdUsedAttack = true;
+      f.tetherUsed += 1;
+      const main = mainPlatform(state);
+      const edgeX = f.facing === -1 ? main.x : main.x + main.w;
+      f.tether = { t: 0, tx: edgeX, ty: main.y };
+      f.grabStartup = 30 / 60;
+    }
     // シールドつかみの発生待ち (判定は tryGrabConnect で行う)
     if (f.grabStartup > 0) {
       f.grabStartup -= STEP;
       if (f.grabStartup <= 0) {
         f.grabStartup = 0;
-        if (!tryGrabConnect(f, state)) {
+        // サムスのテザー (C-A3): 空中つかみは崖へのテザーで、相手は掴まない。
+        const grabbed = f.grounded && tryGrabConnect(f, state);
+        if (!grabbed) {
           f.grabCooldown = 0.5;
           f.grabWhiff = 0.5;
           // カズヤの怒り (本家 §14-9): つかみを外すと怒りの終了条件に加算する。
@@ -5495,6 +5578,15 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           atk.hitIdx = 0;
           atk.spawned = false;
         }
+      }
+      // ダンシングブレイドの空中滞空 (本家 / C-A2): 空中 1 段目は 1 回だけ
+      // 落下が止まる (エアストール)。同じ空中で 2 回目は止まらない。
+      if (beh === "dancingBlade" && f.danceStage === 1 && !atk.grounded) {
+        if (atk.t <= STEP + 1e-9 && !f.danceStallUsed) {
+          f.danceStallUsed = true;
+          atk.danceStall = true;
+        }
+        if (atk.danceStall) f.vy = 0;
       }
       // ファルコンパンチ: 発生 F1–11 の間に逆方向を弾くと B リバース。
       // 反転版は発生 62F / 総 117F (attackDefOf で切り替わる)。
@@ -6036,17 +6128,29 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         const zips = atk.zips ?? 0;
         const doZip = zips === 0 || (zips === 1 && atk.zipAt != null && atk.t >= atk.zipAt);
         if (doZip) {
-          if (zips === 0) { atk.spawned = true; atk.zips = 1; atk.zipAt = atk.t + 14 / 60; }
-          else { atk.zips = 2; }
           const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
           const dirY = input.down ? 1 : input.up ? -1 : 0;
           const dx = dirX !== 0 ? dirX : f.facing;
           const dy = dirY !== 0 ? dirY : -1;
-          f.x += dx * 230;
-          f.y += dy * 150;
-          f.x = Math.max(-100, Math.min(stage.width + 100 - f.w, f.x));
-          f.vx = 0;
-          f.vy = 0;
+          // C-A5: 2 段目のジップは 1 段目と 30° 以上方向が違わないと出ない (本家)。
+          // 同じ方向への 2 段ジップは出ない (cos 30° = 0.866 より角度が小さいと不発)。
+          let blocked = false;
+          if (zips === 0) {
+            atk.spawned = true; atk.zips = 1; atk.zipAt = atk.t + 14 / 60;
+            atk.zipDir = { x: dx * 230, y: dy * 150 };
+          } else {
+            atk.zips = 2;
+            const zd = atk.zipDir;
+            const dot = zd ? (dx * 230 * zd.x + dy * 150 * zd.y) / (Math.hypot(dx * 230, dy * 150) * Math.hypot(zd.x, zd.y)) : 0;
+            blocked = dot > Math.cos((30 * Math.PI) / 180);
+          }
+          if (!blocked) {
+            f.x += dx * 230;
+            f.y += dy * 150;
+            f.x = Math.max(-100, Math.min(stage.width + 100 - f.w, f.x));
+            f.vx = 0;
+            f.vy = 0;
+          }
         }
       }
       // 飛び道具・かみなり・ハンドスラップの発生
@@ -6604,9 +6708,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.vy = 180;
           f.vx = away * 200;
           f.techKind = "ceiling";
+          // §38 T-3: 壁・天井受け身にも地上受け身と同じ行動ロック (27F) を入れる。
+          f.techLockT = 27 / 60;
         } else if (input.jump && !f.prevJump) {
           // 壁受け身ジャンプ: 無敵 0F (本家: Ultimate では誰も i フレームなし。
-          // FEEL_COMPLAINTS §3。旧 21F は与えすぎ)。
+          // FEEL_COMPLAINTS §3。旧 21F は与えすぎ)。ジャンプ自体が行動のため
+          // 行動ロックは付けない (T-3)。
           f.vy = char.jumpVel * 0.95;
           f.vx = away * 420;
           f.facing = away > 0 ? 1 : -1;
@@ -6617,6 +6724,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.vy = -260;
           f.vx = away * 300;
           f.techKind = "wall";
+          // §38 T-3: 地上受け身と同じ行動ロック (27F)。
+          f.techLockT = 27 / 60;
         }
         state.techEvents.push({ fighter: f.id, kind: f.techKind, x: f.x + f.w / 2, y: f.y + f.h / 2 });
       }
@@ -6719,6 +6828,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       f.fastFall = false;
       // ヨッシーのタマゴ投げのホップ回数は着地でリセット (NEW_CHARS N6)。
       f.eggHops = 0;
+      // サムスのテザー回数・マルスの滞空は着地でリセット (C-A2 / C-A3)。
+      f.tetherUsed = 0;
+      f.tether = null;
+      f.danceStallUsed = false;
       // ファルコンの行動不能 (空中ラプターブーストの空振り) は着地で回復。
       f.helpless = false;
       // ヨッシーの二段ジャンプアーマーは着地で消える (NEW_CHARS N4)。
@@ -6803,7 +6916,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           }
         }
         // 着地ヒット (本家 §14-2): マリオ空下・フォックス空前の着地時に周囲へダメージ。
-        if (def.landingHit) {
+        // 金床の失敗モーション (C-A6: 鉄なし) は金床が出ていないため着地ヒットも出ない。
+        if (def.landingHit && !f.attack.fail) {
           for (const o of state.fighters) {
             if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
             const dx = o.x + o.w / 2 - (f.x + f.w / 2);
@@ -6841,16 +6955,29 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // タマゴ転がし中はがけをつかめない (NEW_CHARS N5)。
     // 下入力中は崖を自動でつかまない (仕様編 S-B2: SmashWiki「Edge」。
     // 崖離し (f.ledge がある側の wantDrop) とは別経路のため競合しない)。
+    // サムスのテザー (C-A3): グラップルビームが伸びている間はテザー射程 220px・
+    // 下方 160px まで崖をつかめる (通常は 70px / 110px)。向いている側の崖だけ
+    // (グラップルは前方向に伸びる)。着地・被弾・タンブルで消え、0.5 秒で切れる。
+    if (f.tether) {
+      f.tether.t += STEP;
+      if (f.grounded || f.hitstun > 0 || f.tumble || f.tether.t >= 0.5) f.tether = null;
+    }
     if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down) {
       const main = mainPlatform(state);
       const cx = f.x + f.w / 2;
       const topY = main.y;
-      if (f.y > topY - 24 && f.y < topY + 110) {
+      const tethered = !!f.tether;
+      const reachX = tethered ? 220 : 70;
+      const reachY = tethered ? 160 : 110;
+      if (f.y > topY - 24 && f.y < topY + reachY) {
         const dLeft = Math.abs(cx - main.x);
         const dRight = Math.abs(cx - (main.x + main.w));
         // 崖つかみは最大 6 回まで (本家と同じ)。7 回目はすり抜ける。
-        if ((dLeft < 70 || dRight < 70) && f.ledgeGrabs < 6) {
-          const side = dLeft <= dRight ? -1 : 1;
+        const near = tethered
+          ? (f.facing === -1 ? dLeft < reachX : dRight < reachX)
+          : (dLeft < reachX || dRight < reachX);
+        if (near && f.ledgeGrabs < 6) {
+          const side = tethered ? f.facing : (dLeft <= dRight ? -1 : 1);
           // 崖トランプ: 相手が崖をつかんでいたら無敵なしで落とす (本家と同じ)
           const holder = state.fighters.find((o) => o !== f && o.ledge && o.ledge.side === side);
           if (holder) {
@@ -6883,9 +7010,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.upBUsed = false;
           f.wallJumpUsed = false;
           f.wallJumps = 0;
+          // 崖つかまりでテザー回数・滞空も回復する (C-A2 / C-A3: ジャンプと同様)。
+          f.tetherUsed = 0;
+          f.danceStallUsed = false;
           f.tumble = false;
           f.tumbleT = 0;
           f.grabStartup = 0;
+          f.tether = null;
           f.attack = null;
           f.smashCharge = null;
           // スティーブのエリトラ滑空・自由落下は崖つかまりで解除される (本家 §2)。
@@ -6994,6 +7125,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.techFlash = 0;
         f.techLockT = 0;
         f.techKind = null;
+        // C-A2/C-A3/C-A4/T-7: テザー・滞空・つかみ種別・ジャブ・ロック回数をリセット。
+        f.tether = null;
+        f.tetherUsed = 0;
+        f.danceStallUsed = false;
+        f.grabKind = null;
+        f.jabLocks = 0;
         f.meteorSlam = false;
         f.diPending = false;
         f.sdiTick = 0;
@@ -7300,6 +7437,16 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   // 崖つかまり中は復帰しない (崖にいるファイターは足が足場より下にあるため、
   // predictLanding が landed=false を返して willMiss になり、誤って復帰分岐が
   // 発火して崖分岐に届かなくなる。崖つかまりは安全なため復帰の対象外)。
+  // ---- 受け身 (本家 §5 / T-4): タンブル中に地面・壁が近ければシールドを押す ----
+  // 長押し受け身 (T-2) があるため、シールドを押したままにすると着地で受け身が取れる。
+  // ヒットストップ中に押した分は T-1 の予約になる。復帰分岐より前に置く
+  // (壁受け身で跳ね返ってから復帰するため)。シールドだけを足し、ジャンプ・上Bの
+  // 判断は復帰分岐が続けて行う (早期 return にも載る)。
+  if (!self.grounded && !self.ledge && (self.tumble || self.hitstun > 0)) {
+    const nearGround = self.vy > 150 && stage.platforms.some((p) => cx > p.x - 60 && cx < p.x + p.w + 60 && self.y + self.h > p.y - 260 && self.y + self.h <= p.y + 30);
+    const nearWall = (self.vx > 300 && Math.abs(cx - (platMain.x + platMain.w)) < 260) || (self.vx < -300 && Math.abs(cx - platMain.x) < 260);
+    if (nearGround || nearWall) input.shield = true;
+  }
   if (!self.grounded && !self.ledge) {
     const land = predictLanding(state, self);
     const edgeDist = cx < platMain.x ? platMain.x - cx : cx > platMain.x + platMain.w ? cx - (platMain.x + platMain.w) : 0;
@@ -7374,9 +7521,13 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
       // 択を決める。高レベルほど崖ジャンプ・崖ロールを使い、低レベルは崖上がりが多い。
       const r = Math.random();
       const jumpP = 0.05 + 0.2 * k;
-      const rollP = 0.1 + 0.15 * k;
+      const rollP = 0.05 + 0.15 * k;
       const attackP = 0.2 - 0.05 * k;
-      brain.ledgeChoice = r < 0.45 ? "climb" : r < 0.45 + attackP ? "attack" : r < 0.45 + attackP + rollP ? "roll" : r < 0.45 + attackP + rollP + jumpP ? "jump" : "climb";
+      // 択の区間は合計 1.00 に正規化する (§38: 旧式は climb 0.45 + attack + roll + jump
+      // = 1.10 で jump の実効確率が 15% だった。climb は残りで決める。
+      // Lv9: climb 0.40 / attack 0.15 / roll 0.20 / jump 0.25)。
+      const climbP = 1 - jumpP - rollP - attackP;
+      brain.ledgeChoice = r < climbP ? "climb" : r < climbP + attackP ? "attack" : r < climbP + attackP + rollP ? "roll" : r < climbP + attackP + rollP + jumpP ? "jump" : "climb";
       // レベルで待つ時間を変える (低レベルほど様子見が長い)。自動崖落ち (6.5 秒 / 100% 以上で 5 秒)
       // より前に動く。
       brain.ledgeActAt = t + (0.5 - 0.35 * k) * (0.5 + Math.random());
@@ -7435,8 +7586,11 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   }
   if (t >= brain.modeUntil) {
     const r = Math.random();
-    if (foe.hitstun > 0.12 && dist < 260) {
-      // 相手がのけぞっている = チャンス。間合いを詰める
+    const chanceDist = foe.downed > 0 ? 320 : 260;
+    if ((foe.hitstun > 0.12 || foe.downed > 0) && dist < chanceDist) {
+      // 相手がのけぞっている・ダウンしている = チャンス。間合いを詰める
+      // (T-4: ダウン中の相手は hitstun が 0 のため従来は見逃していた)。
+      // ダウン中は追い続けるため、通常より遠く (320px) からでも近づく。
       brain.mode = "approach";
       brain.modeUntil = t + 0.5 * pace;
     } else if (t - brain.lastAttackAt < 0.5 * pace) {
@@ -7589,8 +7743,15 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
         }
       }
       brain.lastAttackAt = t;
-      brain.mode = Math.random() < 0.5 ? "retreat" : "wait";
-      brain.modeUntil = t + (0.35 + Math.random() * 0.55) * pace;
+      // T-4: 相手がまだダウンしているなら追い続ける (ジャブ・ロックで固める)。
+      // そうでなければ様子見／下がりへ。
+      if (foe.downed > 0) {
+        brain.mode = "approach";
+        brain.modeUntil = t + 0.35 * pace;
+      } else {
+        brain.mode = Math.random() < 0.5 ? "retreat" : "wait";
+        brain.modeUntil = t + (0.35 + Math.random() * 0.55) * pace;
+      }
       brain.shuffleDir = Math.random() < 0.5 ? 1 : -1;
       break;
     }

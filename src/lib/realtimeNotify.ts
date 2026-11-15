@@ -1,5 +1,6 @@
 import { prisma } from "./prisma";
 import { decrypt } from "./dmCrypto";
+import { dmRequestNeeded } from "./dmRequests";
 
 /**
  * これまで like / reaction / repost / follow / comment(返信) / mention(投稿本文でのメンション)
@@ -139,7 +140,18 @@ export function pushUserEvent(userId: string, event: string, payload: any = {}) 
 }
 
 
-export function pushDmMessage(message: any) {
+/**
+ * DM のリアルタイム配信。
+ * - メッセージ申請が承認前 (受信者が送信者をフォローしておらず、申請が accepted でない)
+ *   のときは、受信者へ `dm:new` も `notification:new` (type dm) も送らない。
+ *   承認前の本文がトースト／OS通知や開いている会話画面に漏れるのを防ぐ。
+ *   送信者本人の端末へは `dm:new` を送る (POST のレスポンスでも楽観追加されるが、
+ *   送信者の別端末にも即時反映させるため)。
+ * - 受信者の通知設定が "none" のときは `notification:new` のみ送らない
+ *   (会話を開いていれば `dm:new` で即時反映される)。
+ * - 承認状況・設定の判定に失敗した場合は fail-closed (受信者へ配信しない)。
+ */
+export async function pushDmMessage(message: any) {
   const io = (global as any)._io;
   if (!io || !message?.senderId || !message?.receiverId) return;
   // 本文は保存時に暗号化されているため、ソケット配信では復号したものを送る
@@ -149,9 +161,33 @@ export function pushDmMessage(message: any) {
     content: decrypt(message.content ?? ""),
     replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
   };
-  const room = [message.senderId, message.receiverId].sort().join(":");
-  io.to(`dm:${room}`).emit("dm:new", view);
-  io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message: view });
+  let needsRequest = true;
+  let muted = false;
+  try {
+    needsRequest = await dmRequestNeeded(message.senderId, message.receiverId);
+    if (!needsRequest) {
+      const setting = await prisma.dMNotifySetting.findUnique({
+        where: { userId_partnerId: { userId: message.receiverId, partnerId: message.senderId } },
+        select: { level: true },
+      });
+      muted = setting?.level === "none";
+    }
+  } catch (err) {
+    console.error("[pushDmMessage] request/mute check failed", err);
+    // fail-closed: 承認状況が分からなければ受信者へ配信しない
+  }
+  if (!needsRequest) {
+    const room = [message.senderId, message.receiverId].sort().join(":");
+    io.to(`dm:${room}`).emit("dm:new", view);
+    if (!muted) {
+      io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message: view });
+    }
+  } else {
+    // 承認前は受信者に届けないが、送信者本人の全端末へは即時反映させる
+    io.to(`user:${message.senderId}`).emit("dm:new", view);
+  }
+  // 未読バッジは /api/unread・/api/dm 側が申請中／ミュートを除外して集計するため、
+  // ここは送ってよい (内容は含まず、再取得した数が 0 ならバッジは出ない)。
   io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
 }
 

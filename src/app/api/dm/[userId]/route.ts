@@ -48,6 +48,19 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため表示できません" }, { status: 403 });
 
+  // 承認前の DM は受信者に履歴を見せない (申請制の「承認するまで内容を見せない」を守る)。
+  // 自分宛ての pending 申請 (other → me) があるときだけ 403 にする。
+  // 送信者本人 (me → other の pending) の閲覧は許可する。
+  // (申請行そのものが無い古い会話は対象外にするため、dmRequestNeeded ではなく
+  //  pending 行の有無で判定する)
+  const incomingPending = await prisma.dMRequest.findFirst({
+    where: { fromUserId: other, toUserId: me, status: "pending" },
+    select: { id: true },
+  });
+  if (incomingPending) {
+    return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+  }
+
   // P0-7: カーソルページング（チャンネル/グループと同じ契約）。
   // `before=<ISO時刻>` でそれより前の 50 件を新しい順に取り、時系列に反転して返す。
   const { searchParams } = new URL(req.url);
@@ -189,9 +202,10 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
 
     // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
     const view = decryptMessage({ ...dm, reactions: [] });
-    pushDmMessage(view);
     // フォロー外からの DM はメッセージ申請になる（承認されるまで相手の一覧に出ない）。
+    // 承認前の本文がトースト等に漏れないよう、申請を先に作ってから配信する。
     await ensureDMRequest(session.user.id, params.userId);
+    await pushDmMessage(view);
     return NextResponse.json(view);
   } catch (error) {
     return prismaErrorResponse(error, "dm.create");

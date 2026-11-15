@@ -115,8 +115,27 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 同一視しない(Discordのサーバーチャンネルと同じ扱いに揃える)
   const mentionedUsernames = new Set(extractMentions(content, { specialMentionsEnabled: true }));
   const recipients = (conversation?.members || []).filter((m) => m.userId !== session.user.id);
+  // ブロック関係のあるメンバーには通知を送らない（送信者をブロックしている／送信者にブロックされている）。
+  // メンション通知も同じ除外。未読バッジの更新も送らない。
+  const blockedUserIds = new Set<string>();
+  if (recipients.length > 0) {
+    const recipientIds = recipients.map((m) => m.userId);
+    const blocks = await prisma.block.findMany({
+      where: {
+        OR: [
+          { blockerId: session.user.id, blockedId: { in: recipientIds } },
+          { blockerId: { in: recipientIds }, blockedId: session.user.id },
+        ],
+      },
+      select: { blockerId: true, blockedId: true },
+    });
+    for (const b of blocks) {
+      blockedUserIds.add(b.blockerId === session.user.id ? b.blockedId : b.blockerId);
+    }
+  }
+  const notifyTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
   await Promise.all(
-    recipients
+    notifyTargets
       .filter((m) => {
         if (m.notifyLevel === "none") return false;
         if (m.notifyLevel === "mentions") return mentionedUsernames.has(m.user.username.toLowerCase());
@@ -137,7 +156,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
   const view = decryptMessages([msg])[0];
   pushGroupMessage(params.id, view);
-  // 通知設定に関わらず、メンバー全員の未読バッジを更新させる(通知のON/OFFと未読数は別物)
-  pushUnreadChanged(recipients.map((m) => m.userId), { kind: "group", conversationId: params.id });
+  // 通知設定に関わらず、メンバー全員の未読バッジを更新させる(通知のON/OFFと未読数は別物)。
+  // ただしブロック関係のあるメンバーには送らない。
+  pushUnreadChanged(notifyTargets.map((m) => m.userId), { kind: "group", conversationId: params.id });
   return NextResponse.json(view);
 }

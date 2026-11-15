@@ -944,7 +944,8 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
       // (f.smashCharge は離した時点で null になるため attack.charge を見る)。
       const charge = a.charge;
       a.armReach = phase === "windup" ? -0.3 - charge * 0.4 : reach(-0.3, 1, 0.3);
-      a.lean = phase === "windup" ? -0.16 - charge * 0.06 : reach(-0.16, 0.18, 0.05);
+      // §38 攻撃の見え方: ため・振りの傾きを強くする (旧 -0.16 / 0.18)。
+      a.lean = phase === "windup" ? -0.24 - charge * 0.06 : reach(-0.24, 0.28, 0.05);
       a.crouch = phase === "windup" ? 0.3 : 0;
     } else if (k === "usmash") {
       a.crouch = phase === "windup" ? 0.4 + a.charge * 0.3 : 0.1;
@@ -965,7 +966,7 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
       a.armUp = -0.7;
     } else if (k === "ftilt" || k === "jab" || k === "dash") {
       a.armReach = reach(0.1, 1, 0.3);
-      a.lean = reach(-0.05, k === "dash" ? 0.16 : 0.12, 0.02);
+      a.lean = reach(-0.08, k === "dash" ? 0.25 : 0.2, 0.02);
       if (k === "dash") a.legFwdX = 8;
     } else if (k === "nair" || k === "air") {
       // 空中攻撃は体を丸める
@@ -987,8 +988,13 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     } else if (k === "dair") {
       a.legFwdLift = -4; a.legBackLift = -4;
       a.armUp = -0.6;
-      a.lean = 0.1;
+      a.lean = 0.18;
       a.scaleY = 1.05; a.scaleX = 0.96;
+      // スティーブの金床失敗モーション (C-A6): 鉄なしは金床が出ず、肩をすくめる。
+      if (f.charId === "steve" && f.attack.fail) {
+        a.armUp = 0.5; a.armReach = 0.4; a.lean = -0.12;
+        a.scaleY = 0.98; a.scaleX = 1.02;
+      }
     } else if (k === "upB") {
       a.armUp = 1;
       a.scaleY = 1.05; a.scaleX = 0.96;
@@ -999,19 +1005,19 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
       a.armUp = -0.5;
     } else if (k === "sideB") {
       a.armReach = 0.7;
-      a.lean = 0.15;
+      a.lean = 0.24;
       a.legFwdX = 6;
     } else if (k === "neutralB" && f.attack.behavior === "chargePunch") {
       // DK ジャイアントパンチの振り: ため量が大きいほど大きく踏み込む
       const chg = a.charge;
       a.armReach = reach(-0.5 - chg * 0.2, 1.1, 0.3);
-      a.lean = reach(-0.12, 0.16 + chg * 0.08, 0.04);
+      a.lean = reach(-0.18, 0.26 + chg * 0.08, 0.04);
       a.crouch = phase === "windup" ? 0.35 : 0.1;
       if (phase === "active") a.scaleY = 1.04;
     } else {
       // neutralB / special / grab 系: 前に手を出す
       a.armReach = reach(0.1, 0.85, 0.3);
-      a.lean = 0.06;
+      a.lean = 0.1;
     }
     // 振りの瞬間は少しだけ体を伸ばす
     if (phase === "active") a.scaleY = Math.max(a.scaleY, 1.02);
@@ -1146,7 +1152,8 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
         : !f.dodge.back;
       a.crouch = 0.7;
       a.scaleY = 0.9; a.scaleX = 1.08; // 転がるときは丸まる
-      a.lean = fwd ? 0.24 : -0.2;
+      // §38 T-5: 前転・後転の傾きを大きくして読みやすくする (旧 ±0.24/0.20)。
+      a.lean = fwd ? 0.35 : -0.35;
       a.legFwdLift = fwd ? 9 : 4;
       a.legBackLift = fwd ? 4 : 9;
       a.legFwdX = fwd ? 6 : -6;
@@ -1205,10 +1212,12 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   }
 
   // --- ダウン (倒れている): 地面に横たわる (本家のダウン姿勢)。起き上がるまで立つことはない ---
+  // §38 T-7: 潰れた画像のままにしない。前に大きく傾けて横たわる姿勢にし、
+  // 起き上がり (直立) と区別が付くようにする。ジャブ・ロック中も同じ姿勢。
   if (f.downed > 0) {
     a.crouch = 1;
-    a.scaleY = 0.5; a.scaleX = 1.3;
-    a.lean = 0.08;
+    a.scaleY = 0.45; a.scaleX = 1.4;
+    a.lean = 0.5;
     a.armReach = 0.3; a.armBackReach = 0.3; a.armUp = -0.2;
     a.legFwdLift = 0; a.legBackLift = 0;
     a.bobY = 0;
@@ -2262,12 +2271,13 @@ function drawCharacter(
   const u = size / 66;
   ctx.scale(u, u);
   // 動き: 前傾・呼吸・スカッシュ&ストレッチ・しゃがみをアニメから取る。
-  // しゃがみは縦を 0.86 倍まで潰す (以前の pose による scale と同じ量)。
-  const squashY = anim.scaleY * (1 - 0.14 * anim.crouch);
-  const squashX = anim.scaleX * (1 + 0.07 * anim.crouch);
+  // しゃがみは縦を 0.78 倍まで潰す (§38: ため・しゃがみを画像に強く反映するため深くした。旧 0.86)。
+  const squashY = anim.scaleY * (1 - 0.22 * anim.crouch);
+  const squashX = anim.scaleX * (1 + 0.1 * anim.crouch);
   // 攻撃の3相で体の動きを変える (ため=引いて縮む、振り=伸びて前に出る、後隙=戻る)。
-  const phaseLean = pose === "attack" && anim.attackPhase === "windup" ? -0.05 : pose === "attack" && anim.attackPhase === "active" ? 0.06 : 0;
-  const phaseScaleY = pose === "attack" && anim.attackPhase === "windup" ? 0.97 : pose === "attack" && anim.attackPhase === "active" ? 1.04 : 1;
+  // §38: ため・振りの傾きと伸縮を約 3 倍にして読みやすくする (旧 -0.05 / 0.06・0.97 / 1.04)。
+  const phaseLean = pose === "attack" && anim.attackPhase === "windup" ? -0.15 : pose === "attack" && anim.attackPhase === "active" ? 0.15 : 0;
+  const phaseScaleY = pose === "attack" && anim.attackPhase === "windup" ? 0.92 : pose === "attack" && anim.attackPhase === "active" ? 1.08 : 1;
   // 走行中は速度線、ため中は震えを見せる (runFrac / charge を描画で使う)。
   ctx.rotate(anim.lean + anim.tumble + phaseLean + anim.runFrac * 0.04);
   ctx.translate(0, anim.bobY);
@@ -4630,6 +4640,24 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
 
   drawFighterShadow(ctx, f, platforms);
 
+  // 受け身のフラッシュ (がけ・壁・天井受け身が決まった瞬間の 0.4 秒)。
+  // 本家式: 白い閃光だけ。金色の火花は本家にないので出さない。
+  // §38 T-5: 体の後ろ (drawCharacter の前) に描く。体の上に重ねると
+  // 前転・後転・その場の体の向きが 12F 隠れて読めなくなるため。
+  if (f.techFlash > 0) {
+    const tp = f.techFlash / 0.4;
+    ctx.save();
+    ctx.globalAlpha = tp * 0.85;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, f.h * 0.9);
+    g.addColorStop(0, "rgba(255,255,255,0.95)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, f.h * 0.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   // 投げの振り抜きポーズ (releaseThrow の直後 0.35 秒。方向別)。
   const tf = throwFlashById.get(f.id);
   const throwPose: "up" | "down" | "fwd" | "back" | null = tf && t - tf.at < 0.35 ? tf.dir : null;
@@ -4749,6 +4777,41 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     if (spinAngle !== 0) ctx.restore();
   }
   ctx.restore();
+  // スティーブの金床 (C-A6): 空下の発生以降、金床に乗って落下する。鉄なしの
+  // 失敗モーション (attack.fail) では金床は出ない。金床は体の下に描く。
+  if (f.charId === "steve" && f.attack && f.attack.kind === "dair" && !f.attack.fail) {
+    const def = attackDefOf(f, "dair");
+    if (f.attack.t >= def.startup) {
+      const ax = cx + hitShx;
+      const ay = f.y + f.h + hitShy;
+      ctx.save();
+      ctx.fillStyle = "#3f3f46";
+      rr(ctx, ax - 23, ay - 2, 46, 12, 3);
+      ctx.fillStyle = "#52525b";
+      rr(ctx, ax - 18, ay + 10, 36, 8, 2);
+      ctx.fillStyle = "#71717a";
+      ctx.fillRect(ax - 23, ay - 2, 46, 3);
+      ctx.restore();
+    }
+  }
+  // サムスのグラップルビーム (C-A3): テザー中は手から崖へビームを描く。
+  // 崖側の端はワールド座標のまま (ヒットストップの揺れは体だけ)。
+  if (f.charId === "samus" && f.tether) {
+    const hx = cx + hitShx + drawFacing * 22;
+    const hy = cy + hitShy - 8;
+    ctx.save();
+    ctx.strokeStyle = "#d4d4d8";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(f.tether.tx, f.tether.ty);
+    ctx.stroke();
+    ctx.fillStyle = "#a1a1aa";
+    ctx.beginPath();
+    ctx.arc(f.tether.tx, f.tether.ty, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
   // スティーブの武器 (攻撃中の手に持たせる。レンダー表示でも見えるよう drawCharacter の外側で描く)。
   // エリトラの滑空 (upB の後も滑空が続く間は翼を出し続ける)。
   if (f.charId === "steve") {
@@ -4902,22 +4965,6 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
     ctx.ellipse(cx + hitShx, cy + hitShy, f.w * 0.75, f.h * 0.69, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // 受け身のフラッシュ (がけ・壁・天井受け身が決まった瞬間の 0.4 秒)。
-  // 本家式: 白い閃光だけ。金色の火花は本家にないので出さない。
-  if (f.techFlash > 0) {
-    const tp = f.techFlash / 0.4;
-    ctx.save();
-    ctx.globalAlpha = tp * 0.85;
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, f.h * 0.9);
-    g.addColorStop(0, "rgba(255,255,255,0.95)");
-    g.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, cy, f.h * 0.9, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
