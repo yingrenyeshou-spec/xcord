@@ -916,7 +916,7 @@ app.prepare().then(() => {
   const FIGHTER_CHARACTERS = {
       mario: {
           id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
-          weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 2140, airSpeed: 1.0, fallSpeed: 1.0, jumpVel: -1050, doubleJumpVel: -1050, gravity: 1.0, jumps: 1,
+          weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 2140, airSpeed: 1.0, fallSpeed: 1.0, jumpVel: -1060, doubleJumpVel: -1067, gravity: 1.0, jumps: 1,
           canWallJump: true,
           dodges: { spot: [25, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
           airDodgeDirTotals: { down: 71, diagDown: 77, side: 87, diagUp: 102, up: 116 },
@@ -960,7 +960,7 @@ app.prepare().then(() => {
       },
       link: {
           id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
-          weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.765, fallSpeed: 1.067, jumpVel: -963, doubleJumpVel: -983, gravity: 1.1, jumps: 1,
+          weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.765, fallSpeed: 1.067, jumpVel: -975, doubleJumpVel: -1004, gravity: 1.1, jumps: 1,
           canWallJump: false,
           dodges: { spot: [26, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 30] },
           airDodgeDirTotals: { down: 69, diagDown: 74, side: 82, diagUp: 95, up: 108 },
@@ -1003,7 +1003,7 @@ app.prepare().then(() => {
       },
       pikachu: {
           id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
-          weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.792, fallSpeed: 1.033, jumpVel: -1083, doubleJumpVel: -1083, gravity: 1.09, jumps: 1,
+          weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.792, fallSpeed: 1.033, jumpVel: -1095, doubleJumpVel: -1100, gravity: 1.09, jumps: 1,
           canWallJump: true,
           dodges: { spot: [24, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
           airDodgeDirTotals: { down: 69, diagDown: 76, side: 85, diagUp: 97, up: 109 },
@@ -1040,10 +1040,10 @@ app.prepare().then(() => {
       },
       kirby: {
           id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
-          weight: 79, walkSpeed: 0.83, runSpeed: 1.47, dashSpeed: 1.62, traction: 2430, airSpeed: 0.695, fallSpeed: 0.82, jumpVel: -755, doubleJumpVel: -688,
+          weight: 79, walkSpeed: 0.83, runSpeed: 1.47, dashSpeed: 1.62, traction: 2430, airSpeed: 0.695, fallSpeed: 0.82, jumpVel: -763, doubleJumpVel: -702,
           // 空中ジャンプは本家通り (回を追うごとに低くなる)。以前は上ブラストが
           // 低かったため ×0.9 に弱めていたが、天井を上げたので本家の速度に戻す。
-          doubleJumpVels: [-688, -646, -598, -548, -492],
+          doubleJumpVels: [-702, -659, -610, -559, -502],
           gravity: 0.74, jumps: 5,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [62, 3, 29] },
@@ -1080,7 +1080,7 @@ app.prepare().then(() => {
       },
       donkeyKong: {
           id: "donkeyKong", name: "ドンキーコング", nameEn: "Donkey Kong", desc: "最重量級のパワーファイター。ためパンチは溜めるほど強烈。",
-          weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2580, airSpeed: 1.0, fallSpeed: 1.087, jumpVel: -1004, doubleJumpVel: -1027, gravity: 0.98, jumps: 1,
+          weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2580, airSpeed: 1.0, fallSpeed: 1.087, jumpVel: -1016, doubleJumpVel: -1043, shortJumpMult: 0.713, gravity: 0.98, jumps: 1,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [48, 4, 32] },
           dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 53 },
@@ -1126,7 +1126,7 @@ app.prepare().then(() => {
       },
       fox: {
           id: "fox", name: "フォックス", nameEn: "Fox", desc: "最速クラスのスピードファイター。ブラスターで削り、ファイアフォックスで復帰。",
-          weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2410, airSpeed: 0.919, fallSpeed: 1.4, jumpVel: -1674, doubleJumpVel: -1722, gravity: 2.64, jumps: 1,
+          weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2410, airSpeed: 0.919, fallSpeed: 1.4, jumpVel: -1703, doubleJumpVel: -1778, gravity: 2.64, jumps: 1,
           canWallJump: true,
           dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
           airDodgeDirTotals: { down: 54, diagDown: 59, side: 64, diagUp: 70, up: 75 },
@@ -1163,11 +1163,11 @@ app.prepare().then(() => {
       krool: {
           id: "krool", name: "キングクルール", nameEn: "King K. Rool", desc: "最重量級のワニの王。王冠と大砲、プロペラパック。",
           // 本家数値 (SmashWiki / UFD): 体重 133 (全キャラ最重)、走行 1.63、歩行 1.218、
-          // 空中速度 1.122、落下速度 1.75、重力 0.115、フルジャンプ 34.35、2段ジャンプ 33.5。
+          // 空中速度 1.122、落下速度 1.75、重力 0.105、フルジャンプ 34.35、2段ジャンプ 33.5。
           // engine 換算は既存キャラと同じ式 (walk = 本家/1.76、run = 本家×0.852、
           // airSpeed = 本家/1.208、fallSpeed = 本家/1.5、gravity = 本家/0.087、
           // jumpVel = √(2×2600×gravity×(単位×5.83)))。
-          weight: 133, walkSpeed: 0.85, runSpeed: 1.39, dashSpeed: 1.56, traction: 2400, airSpeed: 0.93, fallSpeed: 1.17, jumpVel: -1160, doubleJumpVel: -1150, gravity: 1.3, jumps: 1,
+          weight: 133, walkSpeed: 0.85, runSpeed: 1.39, dashSpeed: 1.56, traction: 2400, airSpeed: 0.93, fallSpeed: 1.17, jumpVel: -1113, doubleJumpVel: -1107, shortJumpMult: 0.64, gravity: 1.207, jumps: 1,
           canWallJump: false,
           // 回避 (本家 UFD 準拠): その場 23F (無敵 3-18)、前転 32F (4-16)、後転 37F (5-17)、空中 46F (4-30)。
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 30] },
@@ -1184,6 +1184,8 @@ app.prepare().then(() => {
               // engine の埋めがヘッドバット専用のため未再現。
               ftilt: { damage: 11, startup: fighterFr(12), active: fighterFr(3), recovery: fighterFr(27), baseKb: 250, growthKb: 2.9, lift: 120, reach: 52, radius: 34 },
               utilt: { damage: 12.5, startup: fighterFr(5), active: fighterFr(4), recovery: fighterFr(28), baseKb: 250, growthKb: 2.9, lift: 230, reach: 34, radius: 40 },
+              // 下強は地上 8% + 埋め / 空中 13% で埋めなし (本家)。ダメージの切り替えと
+              // 埋め・衝撃波はエンジン側 (fighterAttackDefOf / 汎用ヒット経路) で行う。def の 13% は空中版。
               dtilt: { damage: 13, startup: fighterFr(13), active: fighterFr(3), recovery: fighterFr(26), baseKb: 230, growthKb: 2.7, lift: 90, reach: 48, radius: 32 },
               // ダッシュ攻撃: 本家 15.0% (前半) / 7F / 60F、ベリーアーマー F7-28 (engine 側)。
               dash: { damage: 15, startup: fighterFr(7), active: fighterFr(6), recovery: fighterFr(47), baseKb: 260, growthKb: 3.0, lift: 150, reach: 52, radius: 38 },
@@ -1235,7 +1237,7 @@ app.prepare().then(() => {
           id: "steve", name: "スティーブ", nameEn: "Steve", desc: "マイクラの冒険者。ツルハシとトロッコ、エリトラ。",
           // 本家数値 (SmashWiki / UFD): 体重 92、走行 1.53、歩行 0.97、空中速度 1.09、
           // 落下速度 1.55、重力 0.09、フルジャンプ 35.4。engine 換算は既存キャラと同じ式。
-          weight: 92, walkSpeed: 0.76, runSpeed: 1.30, dashSpeed: 1.55, traction: 2200, airSpeed: 0.90, fallSpeed: 1.03, jumpVel: -718, doubleJumpVel: -838, gravity: 1.03, jumps: 1,
+          weight: 92, walkSpeed: 0.76, runSpeed: 1.30, dashSpeed: 1.55, traction: 2200, airSpeed: 0.90, fallSpeed: 1.03, jumpVel: -729, doubleJumpVel: -859, shortJumpMult: 0.779, gravity: 1.03, jumps: 1,
           canWallJump: false,
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [54, 3, 30] },
           airDodgeDirTotals: { down: 75, diagDown: 82, side: 92, diagUp: 108, up: 121 },
@@ -1289,7 +1291,7 @@ app.prepare().then(() => {
           // 本家数値 (SmashWiki / UFD): 体重 113、走行 1.55、歩行 0.66、空中速度 0.89、
           // 落下速度 1.7、重力 0.108、フルジャンプ 18 (全キャラ最低) / 二段 49 (全キャラ最高)。
           // engine 換算は既存キャラと同じ式 (速度 ×0.85、ジャンプは v^2/(2・2600・重力) で単位換算)。
-          weight: 113, walkSpeed: 0.54, runSpeed: 1.32, dashSpeed: 1.34, traction: 2300, airSpeed: 0.76, fallSpeed: 1.03, jumpVel: -830, doubleJumpVel: -1370, gravity: 1.26, jumps: 1,
+          weight: 113, walkSpeed: 0.54, runSpeed: 1.32, dashSpeed: 1.34, traction: 2300, airSpeed: 0.76, fallSpeed: 1.03, jumpVel: -843, doubleJumpVel: -1389, shortJumpMult: 0.816, gravity: 1.26, jumps: 1,
           // ジャンプスクワット 7F (UFD。カズヤだけ全キャラ中最遅) / ヒットラグ 0.4 倍 (本家 §1)。
           jumpSquatF: 7, hitlagMult: 0.4,
           canWallJump: false,
@@ -1335,7 +1337,7 @@ app.prepare().then(() => {
           id: "bowser", name: "クッパ", nameEn: "Bowser", desc: "最重量級の大魔王。甲羅の回転上昇とクッパボムの衝撃波を持つ。",
           // 本家数値 (SmashWiki / UFD): 体重 135 (クルールと並び最重)、走行 1.971、歩行 0.901、
           // 空中速度 1.155、落下速度 1.77、重力 0.125、フルジャンプ 33。engine 換算は既存キャラと同じ式。
-          weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 0.98, fallSpeed: 1.08, jumpVel: -1160, doubleJumpVel: -1100, gravity: 1.32, jumps: 1,
+          weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 0.98, fallSpeed: 1.08, jumpVel: -1164, doubleJumpVel: -1167, gravity: 1.32, jumps: 1,
           canWallJump: false,
           // 回避 (本家 UFD 準拠)。
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
@@ -1383,7 +1385,7 @@ app.prepare().then(() => {
           // 本家数値 (SmashWiki / UFD): 体重 118 (旧 135 は誤り。クッパ 135・クルール 133 より軽い)、走行 1.34、
           // 歩行 0.767、空中速度 0.83、落下速度 1.65、重力 0.108、フルジャンプ 25.49。
           // engine 換算は既存キャラと同じ式。
-          weight: 118, walkSpeed: 0.65, runSpeed: 1.14, dashSpeed: 1.59, traction: 2500, airSpeed: 0.72, fallSpeed: 1.03, jumpVel: -940, doubleJumpVel: -980, gravity: 1.14, jumps: 1,
+          weight: 118, walkSpeed: 0.65, runSpeed: 1.14, dashSpeed: 1.59, traction: 2500, airSpeed: 0.72, fallSpeed: 1.03, jumpVel: -951, doubleJumpVel: -969, gravity: 1.14, jumps: 1,
           canWallJump: false,
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
           airDodgeDirTotals: { down: 66, diagDown: 73, side: 79, diagUp: 91, up: 103 },
@@ -1431,7 +1433,7 @@ app.prepare().then(() => {
           id: "falcon", name: "キャプテン・ファルコン", nameEn: "Captain Falcon", desc: "最速の走行と剛腕の一撃。ファルコンパンチとニーのキング。",
           // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.552、歩行 0.987、初速 1.98、
           // 空中速度 1.22、落下速度 1.87、重力 0.12、フルジャンプ 33.65、2段ジャンプ 33.65。
-          weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2520, airSpeed: 1.01, fallSpeed: 1.24, jumpVel: -1187, doubleJumpVel: -1187, gravity: 1.38, jumps: 1,
+          weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2520, airSpeed: 1.01, fallSpeed: 1.24, jumpVel: -1265, doubleJumpVel: -1276, gravity: 1.38, jumps: 1,
           canWallJump: true,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [42, 3, 30] },
           dodgeStale: { spot: 26, rollFwd: 35, rollBack: 40, air: 47 },
@@ -1475,7 +1477,7 @@ app.prepare().then(() => {
           id: "samus", name: "サムス", nameEn: "Samus", desc: "唯一の本格ゾーナー。チャージショットとミサイルで遠距離から削る。",
           // 本家数値 (SmashWiki / UFD): 体重 108、走行 1.654、歩行 1.121、初速 1.85、
           // 空中速度 1.103、落下速度 1.33、重力 0.075、フルジャンプ 28.44、2段ジャンプ 27.92。
-          weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1970, airSpeed: 0.91, fallSpeed: 0.89, jumpVel: -861, doubleJumpVel: -853, gravity: 0.86, jumps: 1,
+          weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1970, airSpeed: 0.91, fallSpeed: 0.89, jumpVel: -993, doubleJumpVel: -1000, gravity: 0.86, jumps: 1,
           canWallJump: true,
           dodges: { spot: [21, 3, 17], rollFwd: [34, 4, 18], rollBack: [39, 5, 20], air: [52, 3, 29] },
           dodgeStale: { spot: 26, rollFwd: 39, rollBack: 44, air: 57 },
@@ -1517,7 +1519,7 @@ app.prepare().then(() => {
           id: "yoshi", name: "ヨッシー", nameEn: "Yoshi", desc: "二段ジャンプアーマーとタマゴの万能ファイター。",
           // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.046、歩行 1.208、初速 1.98、
           // 空中速度 1.344、落下速度 1.29、重力 0.08、フルジャンプ 29.43、2段ジャンプ 33.52。
-          weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.11, fallSpeed: 0.86, jumpVel: -906, doubleJumpVel: -967, gravity: 0.92, jumps: 1,
+          weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.11, fallSpeed: 0.86, jumpVel: -1014, doubleJumpVel: -1218, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
           canWallJump: false,
           dodges: { spot: [26, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [58, 3, 30] },
           dodgeStale: { spot: 26, rollFwd: 35, rollBack: 40, air: 63 },
@@ -1558,7 +1560,7 @@ app.prepare().then(() => {
           id: "marth", name: "マルス", nameEn: "Marth", desc: "剣先 (チップ) が命の剣士。遠くから一撃で決める。",
           // 本家数値 (SmashWiki / UFD): 体重 90、走行 1.964、歩行 1.575、初速 2.25、
           // 空中速度 1.08、落下速度 1.58、重力 0.075、フルジャンプ 28.5、2段ジャンプ 28.5。
-          weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2740, airSpeed: 0.89, fallSpeed: 1.05, jumpVel: -862, doubleJumpVel: -862, gravity: 0.86, jumps: 1,
+          weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2740, airSpeed: 0.89, fallSpeed: 1.05, jumpVel: -947, doubleJumpVel: -954, gravity: 0.86, jumps: 1,
           canWallJump: false,
           dodges: { spot: [25, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
           dodgeStale: { spot: 25, rollFwd: 34, rollBack: 39, air: 57 },
@@ -2106,6 +2108,10 @@ app.prepare().then(() => {
           swallowing: null,
           buried: 0,
           cargoCarry: false,
+          cargo: false,
+          throwAnim: null,
+          cargoArmorT: 0,
+          buryEscapeT: 0,
           crown: "head",
           crownRespawnT: 0,
           heldCrownOf: null,
@@ -3298,6 +3304,14 @@ app.prepare().then(() => {
               // 無ため 10% は共通。半チャージは地上 19% / 空中 17.5%。
               const c = f.attack?.charge ?? 0;
               d.damage = f.grounded ? 10 + 18 * c : 10 + 15 * c;
+              // 発生・総Fはため量で変わる (UFD): 無ためは発生 26F / 総 62F
+              // (7F のため前ラグ込み)。フルチャージは発生 19F / 総 47F。
+              if (c < 1) {
+                  d.startup = 26 / 60;
+                  d.startupF = 26;
+                  d.recovery = 31 / 60;
+                  d.recoveryF = 31;
+              }
           }
           // ---- 2026-11-15 新キャラ (NEW_CHARS_2026-11-15.md) ----
           const air = !(f.attack?.grounded ?? f.grounded);
@@ -3426,6 +3440,14 @@ app.prepare().then(() => {
           return d;
       }
       const d = { ...fighterGetMoveDef(f.charId, kind) };
+      // クルール下強は地上 8% + 埋め / 空中 13% で埋めなし (本家: 地上版は埋める)。
+      // 地上かどうかは attack.grounded (未指定なら現在の grounded) で判定する。
+      // (注: 必殺ワザ用の if ブロックの中に書くと通常技の dtilt では実行されないため、ここに置く)。
+      if (f.charId === "krool" && kind === "dtilt") {
+          const grounded = f.attack?.grounded ?? f.grounded;
+          if (grounded)
+              d.damage = 8;
+      }
       // スティーブの素材別ダメージ・金ツールのフレーム (本家 STEVE_SPEC §5)。
       // steveTool がないファイター (フレームデータ表示・fix-check の defXX) は
       // 既定の代表値のまま (既存の §18 チェックを壊さない)。
@@ -3687,7 +3709,9 @@ app.prepare().then(() => {
   function fighterArmorFor(f, kind, def, grounded) {
       const c = f.charId;
       if (c === "donkeyKong") {
-          if (kind === "neutralB")
+          // ジャイアントパンチの SA はフルチャージ時のみ (本家: フルチャージの
+          // 地上 F9–20 / 空中 F15–20。無ためは SA なし。旧: ため量に関わらず出ていた)。
+          if (kind === "neutralB" && (f.attack?.charge ?? 0) >= 1)
               return grounded ? { activeF: 9, endF: 20 } : { activeF: 15, endF: 20 };
           if (kind === "sideB")
               return { activeF: 5, endF: 14 };
@@ -4037,11 +4061,19 @@ app.prepare().then(() => {
   }
   function fighterTriggerShieldBreak(state, victim) {
       victim.shield = 0;
-      victim.shieldBreak = 2.4;
+      // シールドブレイクの硬直は 400 - 蓄積% F (本家 furafura_frame。
+      // 0% で 400F = 6.67 秒、100% で 300F、150% で 250F。下限 90F)。
+      victim.shieldBreak = Math.max(90, 400 - victim.damage) / 60;
       victim.attack = null;
       victim.smashCharge = null;
       victim.punchCharging = false;
+      // シールドブレイクでためが消える (本家: 被弾でためは完全消失)。
+      victim.punchCharge = 0;
+      // ブレイクで吹っ飛ぶ (本家: ふらふらで大きく浮き上がる。最大 44.1u = 1156px/s)。
       victim.vx = 0;
+      victim.vy = -1156;
+      victim.grounded = false;
+      victim.groundPlatform = -1;
       state.shieldBreaks.push({ fighter: victim.id, x: victim.x + victim.w / 2, y: victim.y });
       state.shake = Math.min(1, state.shake + 0.5);
       state.shakeKind = "medium"; // シールドブレイク
@@ -4133,6 +4165,24 @@ app.prepare().then(() => {
               o.damage = o.damage * 0.5;
           }
       }
+      // DK 担ぎ投げ中の KB アーマー (本家: 担ぎ投げ中は KB アーマー 16。投げは中断されない)。
+      // エンジンでは 12% 以下のダメージを吸収する近似 (クルール横Bの腹アーマーと同じ閾値)。
+      // ダメージだけ受け、吹っ飛び・ヒットストゥン・ヒットラグは発生しない。
+      if (victim.cargoArmorT > 0 && o.damage <= 12) {
+          if (o.staleKind)
+              fighterPushStale(attacker, o.staleKind);
+          const dmg = o.damage * staleMult * rageMult;
+          victim.damage = Math.min(999, victim.damage + dmg);
+          attacker.dealt += dmg;
+          victim.taken += dmg;
+          if (victim.charId === "kazuya" && victim.rage)
+              victim.rageTaken += dmg;
+          victim.flashing = 0.1;
+          state.hitEvents.push({
+              attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
+          });
+          return;
+      }
       // スティーブのトロッコ乗車中 (本家 §1): 60 のふっとびアーマー。60% 以下の攻撃は
       // ダメージだけ受け、吹っ飛び・ヒットストゥン・ヒットラグは発生しない。
       // (アーマーの HP 制の部分「最初の 17F は 0 にならない」はエンジンでは再現しない。
@@ -4212,14 +4262,23 @@ app.prepare().then(() => {
           victim.damage = Math.min(999, victim.damage + o.damage);
           attacker.dealt += o.damage;
           victim.taken += o.damage;
-          // 埋まり時間は相手の蓄積%で変わる (本家と同じ傾向): 0% で約 0.5 秒、150% で約 2 秒。
-          victim.buried = 0.5 + Math.min(1.5, victim.damage * 0.01);
+          // 埋まり時間は本家式 55+1.5k+0.5p F (k = スマッシュのノックバック、p = 蓄積%)。
+          // エンジンの kb を本家 KB に換算する: エンジンのふっとばし初速は 0.9×kb px/s、
+          // 本家は 0.03×KB u/F = 10.5×KB px/s のため、KB = エンジン kb / 11.7。
+          // 0% のヘッドバットで約 81F、100% で約 159F (本家の典型 85–115F / 135–165F)。
+          // (旧: 0.5+min(1.5, p×0.01) 秒で 0% は 30F と約 1/3 しかなかった)。
+          const wScale = Math.sqrt(100 / Math.max(50, (0, fighterGetCharacter)(victim.charId).weight));
+          const engKb = (o.baseKb + victim.damage * o.growthKb) * wScale;
+          const smashKb = engKb / 11.7;
+          victim.buried = (55 + 1.5 * smashKb + 0.5 * victim.damage) / 60;
           victim.vx = 0;
           victim.vy = 0;
           victim.hitstun = 0.15;
           victim.flashing = 0.1;
           victim.smashCharge = null;
           victim.punchCharging = false;
+          // 埋められてもためは消える (本家: 被弾でためは完全消失)。
+          victim.punchCharge = 0;
           state.hitEvents.push({
               attacker: attacker.id, victim: victim.id, damage: Math.round(o.damage), x: o.x, y: o.y, kb: 0, heavy: true,
           });
@@ -4403,6 +4462,8 @@ app.prepare().then(() => {
           victim.attack = null;
           victim.smashCharge = null;
           victim.punchCharging = false;
+          // ためパンチのためは被弾で完全消失 (本家。旧: ため量が残り再開できた)。
+          victim.punchCharge = 0;
           // コマンドつかみ (本家 §14-4): 掴み手が吹っ飛ばされたら相手を解放する。
           if (victim.commandGrab)
               fighterReleaseCommandGrab(state, victim);
@@ -5152,7 +5213,8 @@ app.prepare().then(() => {
           f: { damage: 10, vx: 720, vy: -260, stun: 0.55 },
           b: { damage: 11, vx: 680, vy: -260, stun: 0.55, kbMult: 1.25 }, // FIGHTER_MAX_HORIZONTAL 引き上げに伴い 1.43→1.25 (崖際 124% 撃墜を維持)
           u: { damage: 16, vx: 80, vy: -1500, stun: 0.6, kbMult: 1.0 },
-          d: { damage: 5, vx: 0, vy: -350, stun: 0.5 },
+          // 下投げは埋め (本家 6%。旧 5% の通常下投げは誤り。埋めは fighterReleaseThrow の bury 側で処理)。
+          d: { damage: 6, vx: 0, vy: 0, stun: 0.5, bury: true },
       },
       kazuya: {
           f: { damage: 12, vx: 720, vy: -260, stun: 0.55 },
@@ -5188,10 +5250,16 @@ app.prepare().then(() => {
           d: { damage: 3, vx: 0, vy: -350, stun: 0.5 },
       },
       donkeyKong: {
-          f: { damage: 12, vx: 720, vy: -260, stun: 0.55 },
-          b: { damage: 11, vx: 680, vy: -260, stun: 0.55 },
-          u: { damage: 9, vx: 80, vy: -820, stun: 0.6 },
-          d: { damage: 7, vx: 0, vy: -350, stun: 0.5 },
+          // 前投げは存在しない (前+攻撃 = 担ぎ移行 15F)。この f エントリは fighterThrowDefOf の
+          // フォールバック用で、通常投げでは使わない。値は担ぎ前投げと同じ。
+          f: { damage: 12, vx: 382, vy: -663, stun: 0.55 },
+          // 後ろ投げは 40° (本家 BKB60/KBG65)。横成分 680 を保ち、縦に -570 を足す。
+          b: { damage: 11, vx: 680, vy: -570, stun: 0.55 },
+          // 上投げは 90° (本家 BKB70/KBG50)。
+          u: { damage: 9, vx: 0, vy: -820, stun: 0.6 },
+          // 下投げは桜井角度 (本家 BKB60/KBG50)。速度・角度は投げ進行側で % から計算する。
+          // 0% の代表値: 速度 380・角度 10° → (374, -66)。
+          d: { damage: 7, vx: 374, vy: -66, stun: 0.5 },
       },
       fox: {
           f: { damage: 7, vx: 720, vy: -260, stun: 0.55 },
@@ -5247,11 +5315,31 @@ app.prepare().then(() => {
       cargoCarry が立っている (運びながら投げる) ときだけこちらを使う。 */
   const CARGO_THROW_DEFS = {
       donkeyKong: {
-          f: { damage: 12, vx: 720, vy: -260, stun: 0.55 },
-          b: { damage: 13, vx: 680, vy: -260, stun: 0.55 },
-          u: { damage: 12, vx: 80, vy: -820, stun: 0.6 },
-          d: { damage: 11, vx: 0, vy: -350, stun: 0.5 },
+          // 担ぎ投げの角度は本家通り (前 60° / 後 72° / 上 92° / 下 46°)。
+          // 速度は通常投げと別 (本家は投げごとに BKB/KBG が違う)。上 92° は真上から
+          // 2° 後ろへ傾く (vx -29)。下 46° は速度 700・セミスパイク気味の斜め下。
+          f: { damage: 12, vx: 382, vy: -663, stun: 0.55 },
+          b: { damage: 13, vx: 225, vy: -693, stun: 0.55 },
+          u: { damage: 12, vx: -29, vy: -823, stun: 0.6 },
+          d: { damage: 11, vx: 486, vy: -503, stun: 0.5 },
       },
+  };
+  /** DK の通常投げのフレーム (UFD の投げ表: リリース F / 行動可能 F / 総 F)。
+      行動可能 F = 投げ終わりに動けるまでの時間。releaseF で相手を放し、actF まで
+      投げ手は動けない (本家通り。旧仕様は即リリースで 2F で動けた)。 */
+  const DK_THROW_FRAMES = {
+      b: { releaseF: 15, actF: 40, totalF: 65 },
+      u: { releaseF: 14, actF: 44, totalF: 59 },
+      d: { releaseF: 19, actF: 55, totalF: 64 },
+      // 前投げは存在しない (前+攻撃 = 担ぎ移行)。未使用のフォールバック。
+      f: { releaseF: 15, actF: 40, totalF: 65 },
+  };
+  /** DK の担ぎ投げのフレーム (UFD の投げ表)。担ぎ投げは投げモーション中に KB アーマー。 */
+  const CARGO_THROW_FRAMES = {
+      f: { releaseF: 15, actF: 46, totalF: 64 },
+      b: { releaseF: 16, actF: 43, totalF: 59 },
+      u: { releaseF: 15, actF: 30, totalF: 49 },
+      d: { releaseF: 17, actF: 45, totalF: 59 },
   };
   /** 投げ定義を返す。未指定は既定値 (前/後 9%、上/下 8%、硬直 0.5〜0.6 秒)。 */
   function fighterThrowDefOf(charId, dir, cargo = false) {
@@ -5271,7 +5359,7 @@ app.prepare().then(() => {
           return { damage: 8, vx: 80, vy: -820, stun: 0.6 };
       return { damage: 8, vx: 0, vy: -350, stun: 0.5 };
   }
-  function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun, vInput) {
+  function fighterReleaseThrow(grabber, victim, vx, vy, dmg, stun, vInput, bury = false) {
       victim.grabbedBy = null;
       grabber.grabbing = null;
       grabber.grabCooldown = 0.3;
@@ -5282,6 +5370,19 @@ app.prepare().then(() => {
       victim.taken += total;
       if (victim.charId === "kazuya" && victim.rage)
           victim.rageTaken += total;
+      if (bury) {
+          // 埋め投げ (クルール下投げ 6%): ダメージ後に (60+0.75p)/60 秒 埋める。
+          // 打ち上げない。相手は掴んだ側の足元に立ったまま埋まる (本家と同じ)。
+          victim.buried = (60 + 0.75 * victim.damage) / 60;
+          victim.vx = 0;
+          victim.vy = 0;
+          victim.grounded = true;
+          victim.hitstun = stun;
+          victim.lastHitBy = grabber.id;
+          victim.flashing = 0.1;
+          victim.diPending = false;
+          return;
+      }
       victim.vx = vx;
       victim.vy = vy;
       victim.grounded = false;
@@ -5532,8 +5633,32 @@ app.prepare().then(() => {
           f.ledgeCooldown = Math.max(0, f.ledgeCooldown - FIGHTER_STEP);
           f.shieldDrop = Math.max(0, f.shieldDrop - FIGHTER_STEP);
           f.parryWindow = Math.max(0, f.parryWindow - FIGHTER_STEP);
+          const sbWas = f.shieldBreak;
           f.shieldBreak = Math.max(0, f.shieldBreak - FIGHTER_STEP);
+          // シールドブレイク中のマッシュ (本家: 1 入力で -3F。ふらふらから早く復帰)。
+          if (f.shieldBreak > 0) {
+              const mashSb = (input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield) ||
+                  (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
+              if (mashSb)
+                  f.shieldBreak = Math.max(0, f.shieldBreak - 3 / 60);
+          }
+          // ブレイク終了でシールドは 75% まで回復 (本家 shield_reset = 37.5/50)。
+          if (sbWas > 0 && f.shieldBreak <= 0)
+              f.shield = Math.max(f.shield, 75);
+          const buriedWas = f.buried;
           f.buried = Math.max(0, f.buried - FIGHTER_STEP);
+          // 埋め時間の自然終了 (本家: 抜けると 12F 動けず、地上なら少し飛び出す)。
+          // もがきで 0 になった場合は埋まりブロック側で同じ処理をする。
+          if (buriedWas > 0 && f.buried <= 0) {
+              f.buryEscapeT = 12 / 60;
+              if (f.grounded) {
+                  f.vy = -300;
+                  f.grounded = false;
+                  f.groundPlatform = -1;
+              }
+          }
+          f.cargoArmorT = Math.max(0, f.cargoArmorT - FIGHTER_STEP);
+          f.buryEscapeT = Math.max(0, f.buryEscapeT - FIGHTER_STEP);
           f.footstoolT = Math.max(0, f.footstoolT - FIGHTER_STEP);
           f.footstoolLockout = Math.max(0, f.footstoolLockout - FIGHTER_STEP);
           f.balloonT = Math.max(0, f.balloonT - FIGHTER_STEP);
@@ -5726,6 +5851,23 @@ app.prepare().then(() => {
                       grabber.grabbing = null;
                       if (grabber.commandGrab?.target === f.id)
                           grabber.commandGrab = null;
+                      // 抜け出しダメージ (本家: 投げモーション中は 3%、担ぎ中は 4%。
+                      // コマンドつかみは対象外)。担ぎ・投げモーションも消す。
+                      if (!cg) {
+                          const escDmg = grabber.throwAnim ? 3 : grabber.cargo ? 4 : 0;
+                          if (escDmg > 0) {
+                              f.damage = Math.min(999, f.damage + escDmg);
+                              grabber.dealt += escDmg;
+                              f.taken += escDmg;
+                          }
+                      }
+                      grabber.cargo = false;
+                      grabber.throwAnim = null;
+                      // 担ぎ中に空中で抜けられた場合、二段ジャンプが使えるようになる
+                      // (担ぎジャンプは二段ジャンプを消費しない。本家と同じ)。
+                      if (grabber.charId === "donkeyKong" && !grabber.grounded) {
+                          grabber.jumpsLeft = Math.max(grabber.jumpsLeft, 1);
+                      }
                       f.vx = -grabber.facing * 260;
                       f.vy = -160;
                       f.hitstun = 0.25;
@@ -5824,6 +5966,16 @@ app.prepare().then(() => {
                   (input.up && !f.prevUp) || (input.down && !f.prevDown)) {
                   f.buried = Math.max(0, f.buried - 0.18);
               }
+              // もがきで埋まりが解けたら 12F の抜けラグ + 地上なら少し飛び出す (本家)。
+              // タイマーで自然に解けた場合はタイマー減衰側で同じ処理をする。
+              if (f.buried <= 0) {
+                  f.buryEscapeT = 12 / 60;
+                  if (f.grounded) {
+                      f.vy = -300;
+                      f.grounded = false;
+                      f.groundPlatform = -1;
+                  }
+              }
               f.vx = 0;
               fighterSyncEdges(f, input);
               continue;
@@ -5914,13 +6066,99 @@ app.prepare().then(() => {
           }
           const dizzy = f.shieldBreak > 0;
           const grabbing = f.grabbing != null;
-          // DK カーゴキャリー: つかみ中に行動できる (歩行・ジャンプ)。攻撃・シールド・回避は出せない。
-          const cargoAct = f.charId === "donkeyKong" && f.grabbing != null && f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && f.landingLag <= 0 && f.grabStartup <= 0;
-          // DK カーゴキャリー: つかみ中に動いている間だけ true (UI はこの間、相手を背中に描く)。
-          f.cargoCarry = f.charId === "donkeyKong" && grabbing && (Math.abs(f.vx) > 30 || !f.grounded || f.jumpSquat > 0);
+          // DK カーゴキャリー: 担ぎ中に行動できる (歩行・ジャンプ)。攻撃・シールド・回避は出せない。
+          // (旧: 通常つかみでも歩けた。 本家は担ぎ移行してからでないと歩けない)。
+          const cargoAct = f.charId === "donkeyKong" && f.grabbing != null && f.cargo && f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && f.landingLag <= 0 && f.grabStartup <= 0;
+          // DK カーゴキャリー: 担ぎ中の UI 用フラグ (UI はこの間、相手を背中に描く)。
+          f.cargoCarry = f.charId === "donkeyKong" && f.cargo;
           // canActBase: シールド解除の硬直を除いた行動可否。ジャンプ・つかみ・回避は
           // シールド解除中でも出せる (本家と同じ)。
-          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.samusCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0;
+          // ---- DK の投げモーション進行 (本家: 投げはリリース F・総 F・行動不能時間を持つ) ----
+          // リリース F で相手を放し、行動可能 F まで投げ手は動けない (canActBase の !throwAnim)。
+          // fighterReleaseThrow で grabbing が消えた後も、行動可能 F まで進行する。
+          // 担ぎ移行は 15F で担ぎ状態に入る。リリース前に相手が抜けたらモーション中断。
+          if (f.throwAnim && f.charId === "donkeyKong") {
+              const ta = f.throwAnim;
+              if (!ta.released) {
+                  const victim = state.fighters.find((o) => o.id === f.grabbing);
+                  if (!victim || victim.grabbedBy !== f.id) {
+                      // 相手がもがきで抜けた (リリース前に投げモーションが中断)。モーションを消す。
+                      // 担ぎも消す (担ぎ中の投げモーションなら相手がいなくなったため)。
+                      f.throwAnim = null;
+                      f.cargo = false;
+                  }
+                  else {
+                      // 投げモーション中の無敵: 通常投げ・担ぎ移行は 1〜releaseF。
+                      // 担ぎ投げは KB アーマー (cargoArmorT) で受ける。
+                      if (ta.cargo && !ta.transition)
+                          f.cargoArmorT = Math.max(f.cargoArmorT, FIGHTER_STEP * 2);
+                      else
+                          f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
+                      ta.t += FIGHTER_STEP;
+                      const frame = ta.t * 60;
+                      if (frame >= ta.releaseF) {
+                          ta.released = true;
+                          if (ta.transition) {
+                              // 担ぎ移行完了: 相手を背中に乗せる。ダメージ 0。
+                              f.cargo = true;
+                              const p = victim.damage;
+                              const gF = victim.grabElapsed * 60;
+                              // 担ぎ持続 = 通常つかみ ×11/6 から、つかみ開始からの経過を引く
+                              // (0% で 165F)。下限はもがきの最低 19F。
+                              victim.grabTimer = Math.max(19 / 60, ((90 + 1.7 * p) * 11 / 6 - gF) / 60);
+                          }
+                          else {
+                              const t = fighterThrowDefOf(f.charId, ta.dir, ta.cargo);
+                              const rate = ta.dir === "b" ? 0.003 : 0.0035;
+                              const k = (t.kbMult ?? 1) * (1 + victim.damage * rate);
+                              let vx;
+                              let vy;
+                              if (ta.dir === "d" && !ta.cargo) {
+                                  // 桜井角度 (本家 Sakurai angle。地上: KB<60 で 0°、60–88 で
+                                  // 1–38°、KB≥88 で 38°。空中は 38°)。エンジンでは蓄積%で
+                                  // 10°→38° にランプする近似 (0% は 10° でわずかに浮く)。
+                                  const angDeg = 10 + Math.min(28, victim.damage * 0.28);
+                                  const ang = (angDeg * Math.PI) / 180;
+                                  const speed = 380 * k;
+                                  vx = f.facing * speed * Math.cos(ang);
+                                  vy = -speed * Math.sin(ang);
+                              }
+                              else if (ta.dir === "b") {
+                                  vx = -f.facing * t.vx * k;
+                                  vy = t.vy * k;
+                              }
+                              else if (ta.dir === "u") {
+                                  vx = f.facing * t.vx * k;
+                                  vy = t.vy * k;
+                              }
+                              else {
+                                  vx = f.facing * t.vx * k;
+                                  vy = t.vy * k;
+                              }
+                              fighterReleaseThrow(f, victim, vx, vy, t.damage, t.stun, inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT, t.bury);
+                              if (ta.cargo && ta.dir === "d") {
+                                  // 担ぎ下投げの上ブースト (本家: F17 で横慣性が止まり上へ 1.5 の
+                                  // ブースト。1.5u/F = 525px/s と解釈)。
+                                  f.vx = 0;
+                                  f.vy = -525;
+                              }
+                          }
+                      }
+                      if (frame >= ta.actF) {
+                          // 行動可能フレーム: モーション終了。投げた場合は grabbing は
+                          // 既に null (fighterReleaseThrow が消す)。担ぎ移行は cargo が立っている。
+                          f.throwAnim = null;
+                      }
+                  }
+              }
+              else {
+                  // リリース後: 行動可能 F まで進行する (無敵・アーマーはリリースで終わる)。
+                  ta.t += FIGHTER_STEP;
+                  if (ta.t * 60 >= ta.actF)
+                      f.throwAnim = null;
+              }
+          }
+          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.samusCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0;
           let canAct = canActBase && f.shieldDrop <= 0;
           const attacking = !!f.attack;
           const def = f.attack ? fighterAttackDefOf(f, f.attack.kind) : null;
@@ -5984,6 +6222,12 @@ app.prepare().then(() => {
           // 起き上がり攻撃 (攻撃)・起き上がりロール (方向を押す)・起き上がり (シールド or 上)。
           // どれも選ばなければ 2 秒で自動起き上がり (小さな隙あり)。
           if (f.downed > 0) {
+              // シールドブレイクからのダウン: ブレイク時間いっぱい寝たままにする
+              // (downed は shieldBreak と一緒に減るため、ブレイク終了と同時に
+              // 起き上がりに入る)。ブレイク中は起き上がり攻撃・ロール・立ち上がりを
+              // 選べない (ふらふらはダウンから抜けられない。本家通り)。
+              if (f.shieldBreak > 0)
+                  f.downed = Math.max(f.downed, f.shieldBreak);
               f.downed -= FIGHTER_STEP;
               if (f.downed <= 0) {
                   f.downed = 0;
@@ -5991,6 +6235,9 @@ app.prepare().then(() => {
                   // FEEL_COMPLAINTS §3。旧 9F・無敵 0F は本家より弱すぎた)。
                   f.landingLag = Math.max(f.landingLag, 29 / 60);
                   f.invuln = Math.max(f.invuln, 22 / 60);
+              }
+              else if (f.shieldBreak > 0) {
+                  // ブレイク中は起き上がりを選べない (何もしない。downed が減るのを待つ)。
               }
               else if (f.attackBuffer > 0) {
                   // 起き上がり攻撃: 反撃できるが隙も大きい限定オプション。全体 36F。
@@ -6050,7 +6297,9 @@ app.prepare().then(() => {
               // シールド中の滑りもキャラ別トラクション (本家と同じくリンクは滑りやすい)。
               f.vx = fighterApproach(f.vx, 0, (char.traction ?? 2400) * FIGHTER_STEP);
           }
-          else {
+          else if (f.shieldBreak <= 0) {
+              // シールドブレイク中は回復しない (本家: ふらふら中は shield が 0 のまま。
+              // 終了時に 75% まで戻る。タイマー減衰側で処理)。
               f.shield = Math.min(100, f.shield + FIGHTER_SHIELD_REGEN * 60 * FIGHTER_STEP);
           }
           const shielding = canActBase && !busy && input.shield && f.shield > 0 && f.grounded && !attacking && !f.smashCharge;
@@ -6098,10 +6347,16 @@ app.prepare().then(() => {
               // 投げ手の無敵 (本家: 投げ開始〜相手を放すまで。FEEL_COMPLAINTS §3)。
               // xcord は投げモーションが無く解放が即時のため、つかみ保持中は毎ティック
               // 無敵を立て、投げが終わるまで保護する。パンメル中も無敵になる点は本家より強い近似。
-              f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
+              // DK は投げモーション制のため、無敵は投げモーション中のみ (進行側で立てる)。
+              if (f.charId !== "donkeyKong")
+                  f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
               const victim = state.fighters.find((o) => o.id === f.grabbing);
               if (!victim || victim.grabbedBy !== f.id) {
                   f.grabbing = null;
+                  // 担ぎ・投げモーション中に相手がいなくなったらモーションも消す。
+                  f.throwAnim = null;
+                  if (f.charId === "donkeyKong")
+                      f.cargo = false;
               }
               else if (f.attackBuffer > 0) {
                   f.attackBuffer = 0;
@@ -6109,7 +6364,59 @@ app.prepare().then(() => {
                   const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
                   // DK の担ぎ投げ: 運びながら投げると担ぎ投げのダメージになる。
                   const cargo = f.charId === "donkeyKong" && f.cargoCarry;
-                  if (input.down) {
+                  // DK の投げはモーション制 (本家: リリース F・総 F・行動不能時間を持つ)。
+                  // 前+攻撃 (担ぎ中でない) は担ぎ移行 15F (投げではない)。担ぎ中の無方向
+                  // 攻撃は担ぎ前投げ (パンメルは出ない)。リリースは進行側 (throwAnim) で行う。
+                  // 方向なしの通常つかみ (DK) は下のパンメルへ落ちる。モーション中は
+                  // attackBuffer を捨てる (次の投げはモーションが終わるまで出ない)。
+                  if (f.charId === "donkeyKong" && !f.throwAnim && (input.down || input.up || dir !== 0 || f.cargo)) {
+                      const fr = f.cargo ? CARGO_THROW_FRAMES : DK_THROW_FRAMES;
+                      let taDir;
+                      let transition = false;
+                      if (input.down)
+                          taDir = "d";
+                      else if (input.up)
+                          taDir = "u";
+                      else if (dir !== 0 && dir === f.facing && !f.cargo) {
+                          taDir = "f";
+                          transition = true;
+                      }
+                      else if (dir !== 0)
+                          taDir = dir === f.facing ? "f" : "b";
+                      else
+                          taDir = "f"; // 担ぎ中の無方向攻撃 = 担ぎ前投げ
+                      const frames = transition ? { releaseF: 15, actF: 15, totalF: 15 } : fr[taDir];
+                      f.throwAnim = { dir: taDir, cargo: f.cargo, transition, t: 0, releaseF: frames.releaseF, actF: frames.actF, totalF: frames.totalF, released: false };
+                      // モーション開始の瞬間から無敵 (通常投げ・担ぎ移行) または KB アーマー (担ぎ投げ)。
+                      if (f.cargo && !transition)
+                          f.cargoArmorT = Math.max(f.cargoArmorT, FIGHTER_STEP * 2);
+                      else
+                          f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
+                  }
+                  else if (f.charId === "donkeyKong") {
+                      // DK で上の投げモーションに入らなかった場合: モーション中 (入力を捨てる)
+                      // または方向なしの通常つかみ (パンメル)。担ぎ中の無方向攻撃は
+                      // 上の分岐で担ぎ前投げになるため、ここに来るのは通常つかみのみ。
+                      if (f.throwAnim) { /* モーション中は入力を捨てる (既に消費済み) */ }
+                      else if (f.pummelCd <= 0) {
+                          f.pummelCd = 0.3;
+                          const pummelDmg = FIGHTER_PUMMEL_DMG[f.charId] ?? 1.3;
+                          victim.damage = Math.min(999, victim.damage + pummelDmg);
+                          f.dealt += pummelDmg;
+                          victim.taken += pummelDmg;
+                          if (victim.charId === "kazuya" && victim.rage)
+                              victim.rageTaken += pummelDmg;
+                          victim.hitlag = Math.max(victim.hitlag, 0.05);
+                          f.hitlag = Math.max(f.hitlag, 0.03);
+                          victim.hitShake = Math.max(victim.hitShake, 0.8);
+                          f.hitShake = Math.max(f.hitShake, 0.35);
+                          state.hitEvents.push({
+                              attacker: f.id, victim: victim.id, damage: 1,
+                              x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
+                          });
+                      }
+                  }
+                  else if (input.down) {
                       const t = fighterThrowDefOf(f.charId, "d", cargo);
                       let dmg = t.damage;
                       if (f.charId === "steve") {
@@ -6119,7 +6426,7 @@ app.prepare().then(() => {
                           else
                               dmg = 8;
                       }
-                      fighterReleaseThrow(f, victim, 0, t.vy, dmg, t.stun, inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT);
+                      fighterReleaseThrow(f, victim, 0, t.vy, dmg, t.stun, inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT, t.bury);
                   }
                   else if (input.up) {
                       // 上投げは蓄積%で伸びる (クルール上投げは約 160% で撃墜)。
@@ -6295,27 +6602,36 @@ app.prepare().then(() => {
               f.runT = 0;
               f.dashing = false;
           }
-          // ---- DK カーゴキャリー (本家 §5): ドンキーはつかみ中に歩いて運べる。
-          // 歩行のみ (走行なし) で速度は歩行の 0.55 倍。空中でも少し操縦できる。
-          // 攻撃・シールド・回避は出せない (つかみ中の投げ・パンメルはそのまま使える)。
+          // ---- DK カーゴキャリー (本家 §5): ドンキーは担ぎ中に歩いて運べる。
+          // 歩行のみ (走行なし) で速度は歩行の 1.1 倍 (旧 0.55 倍は逆で、本家より遅すぎた)。
+          // 空中でも少し操縦できる。攻撃・シールド・回避は出せない (投げ・パンメルは使える)。
+          // 投げモーション中は歩けない (本家: 投げ中は移動できない)。摩擦で止まる。
           if (cargoAct && !busy && f.jumpSquat <= 0) {
-              const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-              if (dir !== 0) {
-                  if (f.grounded) {
-                      const spd = FIGHTER_WALK_SPEED * char.walkSpeed * 0.55;
-                      f.vx = fighterApproach(f.vx, dir * spd, FIGHTER_RUN_ACCEL * FIGHTER_STEP);
-                      f.facing = dir > 0 ? 1 : -1;
-                  }
-                  else {
-                      const spd = FIGHTER_WALK_SPEED * char.airSpeed * 0.7;
-                      f.vx = fighterApproach(f.vx, dir * spd, FIGHTER_AIR_ACCEL * FIGHTER_STEP);
-                  }
-              }
-              else if (f.grounded) {
-                  f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
+              if (f.throwAnim) {
+                  if (f.grounded)
+                      f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
+                  else
+                      f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
               }
               else {
-                  f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
+                  const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+                  if (dir !== 0) {
+                      if (f.grounded) {
+                          const spd = FIGHTER_WALK_SPEED * char.walkSpeed * 1.1;
+                          f.vx = fighterApproach(f.vx, dir * spd, FIGHTER_RUN_ACCEL * FIGHTER_STEP);
+                          f.facing = dir > 0 ? 1 : -1;
+                      }
+                      else {
+                          const spd = FIGHTER_WALK_SPEED * char.airSpeed * 0.7;
+                          f.vx = fighterApproach(f.vx, dir * spd, FIGHTER_AIR_ACCEL * FIGHTER_STEP);
+                      }
+                  }
+                  else if (f.grounded) {
+                      f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
+                  }
+                  else {
+                      f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
+                  }
               }
           }
           // ---- クロウチダッシュ (風神ステップ。本家 §14-9): 623 で発動する 19F のダッシュ。
@@ -6356,10 +6672,15 @@ app.prepare().then(() => {
               if (f.jumpSquat <= 1e-9) {
                   f.jumpSquat = 0;
                   const short = !input.jump;
-                  f.vy = char.jumpVel * (short ? 0.69 : 1);
+                  // 短ジャンプの速度倍率はキャラ別 (本家 FULL/SHORT 高さ比。
+                  // DK 0.713 / Krool 0.640 / Steve 0.779 / Kazuya 0.816 / Yoshi 0.632、
+                  // それ以外 0.69。JUMP_HEIGHTS 2026-11-15 §2)。
+                  f.vy = char.jumpVel * (short ? (char.shortJumpMult ?? 0.69) : 1);
                   f.grounded = false;
                   f.groundPlatform = -1;
-                  f.jumpsLeft = char.jumps;
+                  // 担ぎ中のジャンプは 1 回のみ (本家: 担ぎジャンプは二段ジャンプを
+                  // 消費しないが、担いでいる間は二段ジャンプが出せない)。
+                  f.jumpsLeft = f.cargo ? 0 : char.jumps;
                   f.jumpBuffer = 0;
                   f.fastFall = false;
                   if (f.pendingAerial) {
@@ -6449,15 +6770,28 @@ app.prepare().then(() => {
           if (canAct && !busy && input.taunt && !f.prevTaunt && f.grounded && !attacking) {
               f.tauntT = 1.1;
           }
-          // ---- DK ためパンチのチャージ ----
+          // ---- DK ためパンチのチャージ (本家: B1回で自動ため開始、B再押しで発射。
+          // リリースでは発射しない。シールド・つかみ・ジャンプ・方向キーでキャンセルでき、
+          // ため量は保持される。フルチャージは 110F。サムスの chargeShot と同じ形)。
           if (f.punchCharging) {
-              if (input.special) {
-                  f.punchCharge = Math.min(1, f.punchCharge + FIGHTER_STEP / 1.2);
+              const cancel = (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
+                  (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
+                  (input.up && !f.prevUp) || (input.down && !f.prevDown);
+              if (cancel) {
+                  f.punchCharging = false;
+              }
+              else if (input.special && !f.prevSpecial) {
+                  // B 再押しで発射 (ため量はそのまま)。リリースでは発射しない。
+                  f.punchCharging = false;
+                  f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "chargePunch", charge: f.punchCharge, grounded: f.grounded };
+                  f.punchCharge = 0;
               }
               else {
-                  f.punchCharging = false;
-                  f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "chargePunch", charge: f.punchCharge };
-                  f.punchCharge = 0;
+                  f.punchCharge = Math.min(1, f.punchCharge + FIGHTER_STEP / (110 / 60));
+                  // 浮動小数点の累積誤差で 1.0 ちょうどにならない (220 tick 後に 0.9999999999999958) と
+                  // fighterArmorFor / fighterAttackDefOf の `>= 1` が永遠に真にならないので、誤差範囲で 1 に丸める。
+                  if (f.punchCharge > 1 - 1e-9)
+                      f.punchCharge = 1;
               }
           }
           // ---- サムスのチャージショットのため (NEW_CHARS N10) ----
@@ -7343,6 +7677,10 @@ app.prepare().then(() => {
               // メテオ 290°。Web 調査レポート §6 の「メテオではない」は誤りで、監査で訂正済み)。
               // カービィのストーン・クッパボムの落下体当たりはメテオではないためガノン限定。
               // 着地の衝撃波 (fighterFireStoneShockwave) とは別で、空中で当たったときだけ発火する。
+              // メテオは F16–18 のみ (本家 UFD。旧: 判定窓全体 F16–40 がメテオで 8 倍長かった)。
+              // F19 以降は通常の吹っ飛び (メテオではない)。stone は汎用ヒット (hasMelee) から
+              // 外れているため、分岐自体を窓で止めると F19 以降のヒットが消えてしまう。
+              // そのため分岐は窓全体で動かし、spike だけ窓で切り替える。
               if (beh === "stone" && f.charId === "ganondorf" && inActive && !f.grounded && !atk.hits) {
                   const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
                   if (victim) {
@@ -7351,7 +7689,7 @@ app.prepare().then(() => {
                           atk.hits = true;
                           fighterApplyHit(state, f, victim, {
                               damage: d.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
-                              dir: f.facing, x: center.x, y: center.y, heavy: true, spike: true,
+                              dir: f.facing, x: center.x, y: center.y, heavy: true, spike: frame >= 16 && frame < 19,
                               staleKind: atk.kind,
                           });
                       }
@@ -7879,7 +8217,8 @@ app.prepare().then(() => {
                           heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
                           crouch: victim.grounded && !!vInput.down,
                           hitlagMult: d.hitlagMult ?? 1,
-                          bury: beh === "headbutt",
+                          // クルール下強 (地上) は埋め (本家。ヘッドバットと同じ埋め経路)。
+                          bury: beh === "headbutt" || (f.charId === "krool" && atk.kind === "dtilt" && (atk.grounded ?? f.grounded)),
                           spike: zone.spike,
                           electric: zone.electric,
                           semiSpike: zone.semiSpike,
@@ -7892,6 +8231,24 @@ app.prepare().then(() => {
                           vyMult: d.vyMult,
                           staleKind: atk.kind,
                       });
+                      // クルール下強の衝撃波 (本家: 地面を叩いて衝撃波が走る。斜めに当たった
+                      // 相手の周り 150px 以内の地上の相手に 7%)。エンジンに地を這う波の
+                      // 仕組みはないため、直接ヒット時に周囲へ一度だけ radial で近似する。
+                      if (f.charId === "krool" && atk.kind === "dtilt" && (atk.grounded ?? f.grounded) && !atk.spawned) {
+                          atk.spawned = true;
+                          for (const o of state.fighters) {
+                              if (o === f || o === victim || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge || !o.grounded)
+                                  continue;
+                              const dx = o.x + o.w / 2 - (victim.x + victim.w / 2);
+                              if (Math.abs(dx) < 150 && Math.abs(o.y - victim.y) < 90) {
+                                  fighterApplyHit(state, f, o, {
+                                      damage: 7, baseKb: 200, growthKb: 2.0, lift: 80,
+                                      dir: dx >= 0 ? 1 : -1, x: victim.x + victim.w / 2, y: victim.y, heavy: false,
+                                      staleKind: atk.kind,
+                                  });
+                              }
+                          }
+                      }
                       // スペシャルズーム (NEW_CHARS N11 / CAMERA §33): 「遅くて当てにくい強技」のヒット時に出る。
                       // ニーのヒットでは出ない (本家と同じ)。UI が読んで青フラッシュ + 火花 + ズーム + スローを出す。
                       // 除外: タイム制の残り 5 秒 (本家: ファイナルカウントダウン中は Special/Finish Zoom 無効)。
@@ -8285,6 +8642,10 @@ app.prepare().then(() => {
                       f.hitstun = 0;
                   }
               }
+              // シールドブレイクで吹っ飛んで着地したら、ブレイク時間いっぱいダウンする
+              // (本家: ブレイク → 吹っ飛び → 着地でダウンし、ふらふらが終わるまで寝たまま)。
+              if (f.shieldBreak > 0)
+                  f.downed = Math.max(f.downed, f.shieldBreak);
               f.tumble = false;
               f.tumbleT = 0;
               f.meteorSlam = false;

@@ -133,6 +133,10 @@ export type CharacterDef = {
   doubleJumpVel: number;
   /** 空中ジャンプごとの上昇速度 (カービィのみ。1回目から逓減する) */
   doubleJumpVels?: number[];
+  /** 短ジャンプの速度倍率 (既定 0.69。本家 FULL/SHORT 高さ比はキャラ別:
+      DK 0.713 / Krool 0.640 / Steve 0.779 / Kazuya 0.816 / Yoshi 0.632、
+      それ以外 0.69。JUMP_HEIGHTS 2026-11-15 §2) */
+  shortJumpMult?: number;
   /** 重力の倍率 (1.0 = 2600)。本家の重力比に合わせる */
   gravity: number;
   /** 空中ジャンプの回数 (カービィは 5) */
@@ -170,7 +174,7 @@ export type CharacterDef = {
 export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   mario: {
     id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
-    weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 2140, airSpeed: 1.0, fallSpeed: 1.0, jumpVel: -1050, doubleJumpVel: -1050, gravity: 1.0, jumps: 1,
+    weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 2140, airSpeed: 1.0, fallSpeed: 1.0, jumpVel: -1060, doubleJumpVel: -1067, gravity: 1.0, jumps: 1,
     canWallJump: true,
     dodges: { spot: [25, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
     airDodgeDirTotals: { down: 71, diagDown: 77, side: 87, diagUp: 102, up: 116 },
@@ -214,7 +218,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   link: {
     id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
-    weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.765, fallSpeed: 1.067, jumpVel: -963, doubleJumpVel: -983, gravity: 1.1, jumps: 1,
+    weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.765, fallSpeed: 1.067, jumpVel: -975, doubleJumpVel: -1004, gravity: 1.1, jumps: 1,
     canWallJump: false,
     dodges: { spot: [26, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 30] },
     airDodgeDirTotals: { down: 69, diagDown: 74, side: 82, diagUp: 95, up: 108 },
@@ -257,7 +261,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   pikachu: {
     id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
-    weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.792, fallSpeed: 1.033, jumpVel: -1083, doubleJumpVel: -1083, gravity: 1.09, jumps: 1,
+    weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.792, fallSpeed: 1.033, jumpVel: -1095, doubleJumpVel: -1100, gravity: 1.09, jumps: 1,
     canWallJump: true,
     dodges: { spot: [24, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
     airDodgeDirTotals: { down: 69, diagDown: 76, side: 85, diagUp: 97, up: 109 },
@@ -294,10 +298,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   kirby: {
     id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
-    weight: 79, walkSpeed: 0.83, runSpeed: 1.47, dashSpeed: 1.62, traction: 2430, airSpeed: 0.695, fallSpeed: 0.82, jumpVel: -755, doubleJumpVel: -688,
+    weight: 79, walkSpeed: 0.83, runSpeed: 1.47, dashSpeed: 1.62, traction: 2430, airSpeed: 0.695, fallSpeed: 0.82, jumpVel: -763, doubleJumpVel: -702,
     // 空中ジャンプは本家通り (回を追うごとに低くなる)。以前は上ブラストが
     // 低かったため ×0.9 に弱めていたが、天井を上げたので本家の速度に戻す。
-    doubleJumpVels: [-688, -646, -598, -548, -492],
+    doubleJumpVels: [-702, -659, -610, -559, -502],
     gravity: 0.74, jumps: 5,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [62, 3, 29] },
@@ -334,7 +338,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   donkeyKong: {
     id: "donkeyKong", name: "ドンキーコング", nameEn: "Donkey Kong", desc: "最重量級のパワーファイター。ためパンチは溜めるほど強烈。",
-    weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2580, airSpeed: 1.0, fallSpeed: 1.087, jumpVel: -1004, doubleJumpVel: -1027, gravity: 0.98, jumps: 1,
+    weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2580, airSpeed: 1.0, fallSpeed: 1.087, jumpVel: -1016, doubleJumpVel: -1043, shortJumpMult: 0.713, gravity: 0.98, jumps: 1,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [48, 4, 32] },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 53 },
@@ -380,7 +384,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   fox: {
     id: "fox", name: "フォックス", nameEn: "Fox", desc: "最速クラスのスピードファイター。ブラスターで削り、ファイアフォックスで復帰。",
-    weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2410, airSpeed: 0.919, fallSpeed: 1.4, jumpVel: -1674, doubleJumpVel: -1722, gravity: 2.64, jumps: 1,
+    weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2410, airSpeed: 0.919, fallSpeed: 1.4, jumpVel: -1703, doubleJumpVel: -1778, gravity: 2.64, jumps: 1,
     canWallJump: true,
     dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
     airDodgeDirTotals: { down: 54, diagDown: 59, side: 64, diagUp: 70, up: 75 },
@@ -417,11 +421,11 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   krool: {
     id: "krool", name: "キングクルール", nameEn: "King K. Rool", desc: "最重量級のワニの王。王冠と大砲、プロペラパック。",
     // 本家数値 (SmashWiki / UFD): 体重 133 (全キャラ最重)、走行 1.63、歩行 1.218、
-    // 空中速度 1.122、落下速度 1.75、重力 0.115、フルジャンプ 34.35、2段ジャンプ 33.5。
+    // 空中速度 1.122、落下速度 1.75、重力 0.105、フルジャンプ 34.35、2段ジャンプ 33.5。
     // engine 換算は既存キャラと同じ式 (walk = 本家/1.76、run = 本家×0.852、
     // airSpeed = 本家/1.208、fallSpeed = 本家/1.5、gravity = 本家/0.087、
     // jumpVel = √(2×2600×gravity×(単位×5.83)))。
-    weight: 133, walkSpeed: 0.85, runSpeed: 1.39, dashSpeed: 1.56, traction: 2400, airSpeed: 0.93, fallSpeed: 1.17, jumpVel: -1160, doubleJumpVel: -1150, gravity: 1.3, jumps: 1,
+    weight: 133, walkSpeed: 0.85, runSpeed: 1.39, dashSpeed: 1.56, traction: 2400, airSpeed: 0.93, fallSpeed: 1.17, jumpVel: -1113, doubleJumpVel: -1107, shortJumpMult: 0.64, gravity: 1.207, jumps: 1,
     canWallJump: false,
     // 回避 (本家 UFD 準拠): その場 23F (無敵 3-18)、前転 32F (4-16)、後転 37F (5-17)、空中 46F (4-30)。
     dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 30] },
@@ -438,6 +442,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // engine の埋めがヘッドバット専用のため未再現。
       ftilt: { damage: 11, startup: fr(12), active: fr(3), recovery: fr(27), baseKb: 250, growthKb: 2.9, lift: 120, reach: 52, radius: 34 },
       utilt: { damage: 12.5, startup: fr(5), active: fr(4), recovery: fr(28), baseKb: 250, growthKb: 2.9, lift: 230, reach: 34, radius: 40 },
+      // 下強は地上 8% + 埋め / 空中 13% で埋めなし (本家)。ダメージの切り替えと
+      // 埋め・衝撃波はエンジン側 (attackDefOf / 汎用ヒット経路) で行う。def の 13% は空中版。
       dtilt: { damage: 13, startup: fr(13), active: fr(3), recovery: fr(26), baseKb: 230, growthKb: 2.7, lift: 90, reach: 48, radius: 32 },
       // ダッシュ攻撃: 本家 15.0% (前半) / 7F / 60F、ベリーアーマー F7-28 (engine 側)。
       dash: { damage: 15, startup: fr(7), active: fr(6), recovery: fr(47), baseKb: 260, growthKb: 3.0, lift: 150, reach: 52, radius: 38 },
@@ -489,7 +495,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "steve", name: "スティーブ", nameEn: "Steve", desc: "マイクラの冒険者。ツルハシとトロッコ、エリトラ。",
     // 本家数値 (SmashWiki / UFD): 体重 92、走行 1.53、歩行 0.97、空中速度 1.09、
     // 落下速度 1.55、重力 0.09、フルジャンプ 35.4。engine 換算は既存キャラと同じ式。
-    weight: 92, walkSpeed: 0.76, runSpeed: 1.30, dashSpeed: 1.55, traction: 2200, airSpeed: 0.90, fallSpeed: 1.03, jumpVel: -718, doubleJumpVel: -838, gravity: 1.03, jumps: 1,
+    weight: 92, walkSpeed: 0.76, runSpeed: 1.30, dashSpeed: 1.55, traction: 2200, airSpeed: 0.90, fallSpeed: 1.03, jumpVel: -729, doubleJumpVel: -859, shortJumpMult: 0.779, gravity: 1.03, jumps: 1,
     canWallJump: false,
     dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [54, 3, 30] },
     airDodgeDirTotals: { down: 75, diagDown: 82, side: 92, diagUp: 108, up: 121 },
@@ -543,7 +549,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 本家数値 (SmashWiki / UFD): 体重 113、走行 1.55、歩行 0.66、空中速度 0.89、
     // 落下速度 1.7、重力 0.108、フルジャンプ 18 (全キャラ最低) / 二段 49 (全キャラ最高)。
     // engine 換算は既存キャラと同じ式 (速度 ×0.85、ジャンプは v^2/(2・2600・重力) で単位換算)。
-    weight: 113, walkSpeed: 0.54, runSpeed: 1.32, dashSpeed: 1.34, traction: 2300, airSpeed: 0.76, fallSpeed: 1.03, jumpVel: -830, doubleJumpVel: -1370, gravity: 1.26, jumps: 1,
+    weight: 113, walkSpeed: 0.54, runSpeed: 1.32, dashSpeed: 1.34, traction: 2300, airSpeed: 0.76, fallSpeed: 1.03, jumpVel: -843, doubleJumpVel: -1389, shortJumpMult: 0.816, gravity: 1.26, jumps: 1,
     // ジャンプスクワット 7F (UFD。カズヤだけ全キャラ中最遅) / ヒットラグ 0.4 倍 (本家 §1)。
     jumpSquatF: 7, hitlagMult: 0.4,
     canWallJump: false,
@@ -589,7 +595,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "bowser", name: "クッパ", nameEn: "Bowser", desc: "最重量級の大魔王。甲羅の回転上昇とクッパボムの衝撃波を持つ。",
     // 本家数値 (SmashWiki / UFD): 体重 135 (クルールと並び最重)、走行 1.971、歩行 0.901、
     // 空中速度 1.155、落下速度 1.77、重力 0.125、フルジャンプ 33。engine 換算は既存キャラと同じ式。
-    weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 0.98, fallSpeed: 1.08, jumpVel: -1160, doubleJumpVel: -1100, gravity: 1.32, jumps: 1,
+    weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 0.98, fallSpeed: 1.08, jumpVel: -1164, doubleJumpVel: -1167, gravity: 1.32, jumps: 1,
     canWallJump: false,
     // 回避 (本家 UFD 準拠)。
     dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
@@ -637,7 +643,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 本家数値 (SmashWiki / UFD): 体重 118 (旧 135 は誤り。クッパ 135・クルール 133 より軽い)、走行 1.34、
     // 歩行 0.767、空中速度 0.83、落下速度 1.65、重力 0.108、フルジャンプ 25.49。
     // engine 換算は既存キャラと同じ式。
-    weight: 118, walkSpeed: 0.65, runSpeed: 1.14, dashSpeed: 1.59, traction: 2500, airSpeed: 0.72, fallSpeed: 1.03, jumpVel: -940, doubleJumpVel: -980, gravity: 1.14, jumps: 1,
+    weight: 118, walkSpeed: 0.65, runSpeed: 1.14, dashSpeed: 1.59, traction: 2500, airSpeed: 0.72, fallSpeed: 1.03, jumpVel: -951, doubleJumpVel: -969, gravity: 1.14, jumps: 1,
     canWallJump: false,
     dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
     airDodgeDirTotals: { down: 66, diagDown: 73, side: 79, diagUp: 91, up: 103 },
@@ -685,7 +691,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "falcon", name: "キャプテン・ファルコン", nameEn: "Captain Falcon", desc: "最速の走行と剛腕の一撃。ファルコンパンチとニーのキング。",
     // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.552、歩行 0.987、初速 1.98、
     // 空中速度 1.22、落下速度 1.87、重力 0.12、フルジャンプ 33.65、2段ジャンプ 33.65。
-    weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2520, airSpeed: 1.01, fallSpeed: 1.24, jumpVel: -1187, doubleJumpVel: -1187, gravity: 1.38, jumps: 1,
+    weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2520, airSpeed: 1.01, fallSpeed: 1.24, jumpVel: -1265, doubleJumpVel: -1276, gravity: 1.38, jumps: 1,
     canWallJump: true,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [42, 3, 30] },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 40, air: 47 },
@@ -729,7 +735,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "samus", name: "サムス", nameEn: "Samus", desc: "唯一の本格ゾーナー。チャージショットとミサイルで遠距離から削る。",
     // 本家数値 (SmashWiki / UFD): 体重 108、走行 1.654、歩行 1.121、初速 1.85、
     // 空中速度 1.103、落下速度 1.33、重力 0.075、フルジャンプ 28.44、2段ジャンプ 27.92。
-    weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1970, airSpeed: 0.91, fallSpeed: 0.89, jumpVel: -861, doubleJumpVel: -853, gravity: 0.86, jumps: 1,
+    weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1970, airSpeed: 0.91, fallSpeed: 0.89, jumpVel: -993, doubleJumpVel: -1000, gravity: 0.86, jumps: 1,
     canWallJump: true,
     dodges: { spot: [21, 3, 17], rollFwd: [34, 4, 18], rollBack: [39, 5, 20], air: [52, 3, 29] },
     dodgeStale: { spot: 26, rollFwd: 39, rollBack: 44, air: 57 },
@@ -771,7 +777,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "yoshi", name: "ヨッシー", nameEn: "Yoshi", desc: "二段ジャンプアーマーとタマゴの万能ファイター。",
     // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.046、歩行 1.208、初速 1.98、
     // 空中速度 1.344、落下速度 1.29、重力 0.08、フルジャンプ 29.43、2段ジャンプ 33.52。
-    weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.11, fallSpeed: 0.86, jumpVel: -906, doubleJumpVel: -967, gravity: 0.92, jumps: 1,
+    weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.11, fallSpeed: 0.86, jumpVel: -1014, doubleJumpVel: -1218, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
     canWallJump: false,
     dodges: { spot: [26, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [58, 3, 30] },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 40, air: 63 },
@@ -812,7 +818,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "marth", name: "マルス", nameEn: "Marth", desc: "剣先 (チップ) が命の剣士。遠くから一撃で決める。",
     // 本家数値 (SmashWiki / UFD): 体重 90、走行 1.964、歩行 1.575、初速 2.25、
     // 空中速度 1.08、落下速度 1.58、重力 0.075、フルジャンプ 28.5、2段ジャンプ 28.5。
-    weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2740, airSpeed: 0.89, fallSpeed: 1.05, jumpVel: -862, doubleJumpVel: -862, gravity: 0.86, jumps: 1,
+    weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2740, airSpeed: 0.89, fallSpeed: 1.05, jumpVel: -947, doubleJumpVel: -954, gravity: 0.86, jumps: 1,
     canWallJump: false,
     dodges: { spot: [25, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
     dodgeStale: { spot: 25, rollFwd: 34, rollBack: 39, air: 57 },
