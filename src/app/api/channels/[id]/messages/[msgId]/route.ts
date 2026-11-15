@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canManageMessagesInChannel } from "@/lib/permissions";
+import { dmSchema } from "@/lib/validation";
 
 async function getContext(msgId: string) {
   const msg = await prisma.channelMessage.findUnique({
@@ -51,7 +52,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const msg = await getContext(params.msgId);
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
 
   if (typeof body.pinned === "boolean") {
     const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
@@ -61,8 +63,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
 
   if (msg.userId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
-  const content = String(body.content || "").slice(0, 2000);
-  if (!content.trim()) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  if (typeof body.content !== "string" || !body.content.trim()) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  const parsedContent = dmSchema.safeParse(body.content);
+  if (!parsedContent.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  const content = parsedContent.data;
 
   const updated = await prisma.channelMessage.update({
     where: { id: params.msgId },

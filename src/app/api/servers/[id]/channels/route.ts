@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { channelNameSchema } from "@/lib/validation";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -25,8 +26,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const name = String(body.name || "").slice(0, 40).trim();
+  if (name && !channelNameSchema.safeParse(name).success) return NextResponse.json({ error: "名前が不正です" }, { status: 400 });
   // B-51: フォーラムチャンネルも作れる（type: "forum"）。ステージも同様。
   const type = body.type === "voice" ? "voice" : body.type === "forum" ? "forum" : body.type === "stage" ? "stage" : "text";
   if (!name) return NextResponse.json({ error: "名前が必要" }, { status: 400 });

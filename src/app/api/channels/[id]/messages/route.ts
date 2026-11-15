@@ -10,7 +10,7 @@ import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
 import { hasServerPermission } from "@/lib/permissions";
-import { imageUrlSchema, imageUrlsSchema } from "@/lib/validation";
+import { dmCreateSchema } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 
 const forwardedFromInclude = {
@@ -219,20 +219,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
-  const body = await req.json();
-  const content = String(body.content || "").slice(0, 2000);
-  // B7: 添付 URL を imageUrlsSchema で検証する（http(s)・最大 4 件）。
-  // 従来は文字列をそのまま受け入れ、任意の外部 URL が <img>/<video> として描画された。
-  const parsedImages = imageUrlsSchema.safeParse(body.images ?? []);
-  if (!parsedImages.success) return NextResponse.json({ error: "添付ファイルの指定が不正です" }, { status: 400 });
-  const images: string[] = parsedImages.data;
-  let singleImageUrl: string | null = null;
-  if (body.imageUrl !== undefined && body.imageUrl !== null && body.imageUrl !== "") {
-    const parsedSingle = imageUrlSchema.safeParse(body.imageUrl);
-    if (!parsedSingle.success) return NextResponse.json({ error: "添付ファイルの指定が不正です" }, { status: 400 });
-    singleImageUrl = parsedSingle.data;
-  }
-  const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
+  const parsed = dmCreateSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  const body = parsed.data;
+  const content = body.content;
+  const images: string[] = body.images;
+  const singleImageUrl: string | null = body.imageUrl ?? null;
+  const replyToId = body.replyToId || null;
   if (!content.trim() && images.length === 0 && !singleImageUrl) return NextResponse.json({ error: "内容が空" }, { status: 400 });
 
   // 安全設定: ブロックワード (B-14)。オーナーとメッセージ管理権限者は免除。

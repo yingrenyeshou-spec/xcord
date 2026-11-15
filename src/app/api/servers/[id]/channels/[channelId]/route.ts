@@ -1,4 +1,5 @@
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { channelNameSchema, titleSchema } from "@/lib/validation";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -28,17 +29,23 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.name === "string") {
     const name = body.name.slice(0, 40).trim();
     if (!name) return NextResponse.json({ error: "チャンネル名は必須です" }, { status: 400 });
+    if (!channelNameSchema.safeParse(name).success) return NextResponse.json({ error: "名前が不正です" }, { status: 400 });
     data.name = name;
   }
   if (body.categoryId === null || typeof body.categoryId === "string") data.categoryId = body.categoryId || null;
   if (typeof body.position === "number") data.position = body.position;
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
-  if (typeof body.topic === "string") data.topic = body.topic.slice(0, 120).trim() || null;
+  if (typeof body.topic === "string") {
+    const topic = body.topic.slice(0, 120).trim();
+    if (topic && !titleSchema.safeParse(topic).success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+    data.topic = topic || null;
+  }
   if (typeof body.slowmodeSeconds === "number") data.slowmodeSeconds = Math.max(0, Math.min(21600, Math.floor(body.slowmodeSeconds)));
   if (typeof body.isNsfw === "boolean") data.isNsfw = body.isNsfw;
   if (typeof body.isAnnouncement === "boolean") data.isAnnouncement = body.isAnnouncement;

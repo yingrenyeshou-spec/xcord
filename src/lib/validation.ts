@@ -8,6 +8,7 @@ export const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-z0-9_]
 export const passwordSchema = z.string().min(8).max(128);
 export const bioSchema = z.string().trim().max(160).regex(forbiddenControlChars).optional().nullable();
 export const groupNameSchema = safeText(50);
+export const channelNameSchema = safeText(40);
 export const titleSchema = safeText(120);
 export const contentSchema = safeText(500);
 export const commentSchema = safeText(500);
