@@ -559,6 +559,10 @@ export type FighterState = {
   techBuffer: number;
   techLockout: number;
   techFlash: number;
+  /** その場受け身後の行動ロック (仕様編 S-A3: 本家は 27F から行動可。秒)。
+      前転・後転受け身は dodge の dur (40F) でロックされるため、こちらは
+      その場受け身用。0 の間だけ行動できる (canActBase に含める)。 */
+  techLockT: number;
   /** 受け身の種類。UI は "rollFwd" / "rollBack" を読んで前転・後転を描き分ける
       (旧 "roll" は前後を区別しなかった)。 */
   techKind: "inplace" | "rollFwd" | "rollBack" | "wall" | "ceiling" | null;
@@ -943,6 +947,8 @@ export type MatchState = {
   frame: number;
   over: boolean;
   winner: number | null;
+  /** 時間切れで勝敗が決まった (仕様編 §2: 同点のみサドンデス。UI は「時間切れ」と表示する) */
+  timeoutWin: boolean;
   hitEvents: HitEvent[];
   koEvents: KoEvent[];
   shieldBreaks: ShieldBreakEvent[];
@@ -1035,6 +1041,11 @@ const RESPAWN_INVULN = 2.0;
 /** シールドへのダメージ倍率 (本家: シールド体力 50 に対し被ダメージ ×1.19。
     こちらは体力 100 なので ×1.19 × 2 = 2.38)。シールドで受けた攻撃は % ダメージを受けない */
 const SHIELD_DAMAGE_SCALE = 2.38;
+/** 極速ふっとびの Star / Screen KO 例外の閾値 (仕様編 S-A4: SmashWiki「Star KO」)。
+    ブラスト通過時の速度がこれを超えると常にブラスト KO。測定値 (2026-11-15):
+    マリオ上スマッシュ中央撃墜の通過速度は 250% で 1273px/s、300% で 2492px/s。
+    閾値はその間の 2000px/s (本家の公開値はないため実測の近似値)。 */
+const FAST_KO_SPEED = 2000;
 /** シールドの減少速度。式は `X * 60 * STEP` / ティック = X*60 / 秒。
     本家は 0.15/F (9/秒・体力 50) = 18/秒 (体力 100) なので X = 0.3 */
 const SHIELD_DRAIN = 0.3;
@@ -1074,6 +1085,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     techBuffer: 0,
     techLockout: 0,
     techFlash: 0,
+    techLockT: 0,
     techKind: null,
     meteorSlam: false,
     downed: 0,
@@ -1238,6 +1250,7 @@ export function createMatch(opts: {
     frame: 0,
     over: false,
     winner: null,
+    timeoutWin: false,
     hitEvents: [],
     koEvents: [],
     shieldBreaks: [],
@@ -2821,10 +2834,13 @@ function tryGroundTech(f: FighterState, state: MatchState, input: FighterInput):
   f.dodge = null;
   if (dir !== 0) {
     const back = dir !== f.facing;
-    const fr = dodgeFramesFor(f, state, "roll", back);
     // 前転・後転受け身の専用窓: F1 から 21F の無敵 (本家: その場受け身と同じく
     // 1F 目から無敵。FEEL_COMPLAINTS §3)。ロール回避窓の流用 (F4/F5 開始) をやめる。
-    f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [1, 21] };
+    // 全体は本家の受け身ロール 40F (仕様編 S-A3: ロール回避の総F ~30F ではない。
+    // dodge の dur が busy (行動ロック) とロール移動の両方を 40F にする)。
+    // dodgeFramesFor は回避の陳腐化の記録のためだけに呼ぶ (戻り値は使わない)。
+    dodgeFramesFor(f, state, "roll", back);
+    f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: 40 / 60, back, inv: [1, 21] };
     f.vx = dir * 640;
     // 前転・後転は 3 択の読み合い (R2): 向いている方向へ転がれば前転、逆なら後転。
     // UI は techKind "rollFwd" / "rollBack" を読んで描き分ける。
@@ -2834,6 +2850,9 @@ function tryGroundTech(f: FighterState, state: MatchState, input: FighterInput):
     // その場受け身は本家通りふっとび速度を止める (止めないと滑って崖外へ落ち、
     // 受け身成功なのに撃墜してしまう。2026-11-15 中央検証で発見)。
     f.vx = 0;
+    // その場受け身の行動ロック (仕様編 S-A3: 本家は無敵 1-20F・27F から行動可・
+    // 全体 36F。旧コードは無敵だけ付けて直後から行動できてしまった)。
+    f.techLockT = 27 / 60;
     f.techKind = "inplace";
   }
   state.techEvents.push({ fighter: f.id, kind: f.techKind, x: f.x + f.w / 2, y: f.y + f.h });
@@ -3011,9 +3030,13 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   const victimShielding = victim.shielding && victim.shield > 0;
   if (victimShielding) {
     // シールドで受けた攻撃は % ダメージを受けない (本家と同じ)。
-    // シールド体力だけが減る (被ダメージ × 2.38 + シールド削りボーナス)。
+    // シールド体力の減りは (被ダメージ + シールド削りボーナス) × 1.19
+    // (SmashWiki「Shield damage」。こちらは体力 100 換算のため ×2.38)。
+    // 旧式はボーナスに倍率を掛けていなかった (仕様編 S-A7)。
+    // ボーナスはダメージと同じ単位 (マルスのシールドブレイカー: 未ため 25・フル 50。
+    // SmashWiki「Shield damage」の Ultimate 表)。
     const d = o.damage;
-    victim.shield = Math.max(0, victim.shield - d * SHIELD_DAMAGE_SCALE - (o.shieldBonus ?? 0));
+    victim.shield = Math.max(0, victim.shield - (d + (o.shieldBonus ?? 0)) * SHIELD_DAMAGE_SCALE);
     victim.vx = o.dir * 120;
     victim.vy = 0;
     // シールドストゥン (本家式: ⌊0.8 × d ＋ 2⌋F、上限 60F)。
@@ -3210,6 +3233,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.ledgeGrabs = 0;
   victim.ledgeRegrabs = 0;
   victim.ledgeGrabbed = false;
+  // 被弾後の崖つかみ不可 (仕様編 S-B1: SmashWiki「Edge」。被弾すると 55F の間、
+  // 崖をつかめない。崖上がり等の 0.6 秒より長いため Math.max で上書きする)。
+  victim.ledgeCooldown = Math.max(victim.ledgeCooldown, 55 / 60);
   victim.pendingAerial = null;
   victim.jumpSquat = 0;
   victim.grabStartup = 0;
@@ -4180,6 +4206,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     f.techBuffer = Math.max(0, f.techBuffer - STEP);
     f.techLockout = Math.max(0, f.techLockout - STEP);
     f.techFlash = Math.max(0, f.techFlash - STEP);
+    f.techLockT = Math.max(0, f.techLockT - STEP);
     f.attackBuffer = Math.max(0, f.attackBuffer - STEP);
     f.shieldBuffer = Math.max(0, f.shieldBuffer - STEP);
     f.grabBuffer = Math.max(0, f.grabBuffer - STEP);
@@ -4507,7 +4534,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     f.cargoCarry = f.charId === "donkeyKong" && grabbing && (Math.abs(f.vx) > 30 || !f.grounded || f.jumpSquat > 0);
     // canActBase: シールド解除の硬直を除いた行動可否。ジャンプ・つかみ・回避は
     // シールド解除中でも出せる (本家と同じ)。
-    let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.samusCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall;
+    let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.samusCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0;
     let canAct = canActBase && f.shieldDrop <= 0;
     const attacking = !!f.attack;
     const def = f.attack ? attackDefOf(f, f.attack.kind) : null;
@@ -4794,29 +4821,39 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
       if (dir !== 0 && moveScale > 0) {
         if (f.grounded) {
-          const walkSpd = WALK_SPEED * char.walkSpeed * moveScale;
-          const runSpd = WALK_SPEED * (char.runSpeed ?? 1.5) * moveScale;
-          const dashSpd = WALK_SPEED * (char.dashSpeed ?? 1.65) * moveScale;
-          const dirHeld = (dir > 0 && f.prevRight) || (dir < 0 && f.prevLeft);
-          const reversing = Math.sign(f.vx) !== 0 && Math.sign(f.vx) !== dir;
-          if (!dirHeld && Math.abs(f.vx) < walkSpd) {
-            // 初速ダッシュ: 静止状態からの押し始めはダッシュ速度まで一気に加速
-            f.vx = dir * dashSpd;
-            f.dashing = true;
-          } else if (reversing) {
-            // 方向転換は速めに切り返す
-            f.vx = approach(f.vx, dir * runSpd, 5200 * STEP);
+          // しゃがみ中は移動できない (仕様編 S-A2: SmashWiki「Crouch」。下を押しながら
+          // 左右を押しても歩行・走行しない。はいはいはキャラ別対応のため今回は未実装)。
+          // 攻撃中は moveScale が 0 でこのブロックに入らないため、下強・下スマッシュと競合しない。
+          // カズヤのクロウチダッシュはこの後の crouchDashT ブロックで速度を上書きするため影響なし。
+          if (input.down) {
+            f.vx = approach(f.vx, 0, traction * STEP);
+            f.runT = 0;
+            f.dashing = false;
           } else {
-            f.vx = approach(f.vx, dir * runSpd, RUN_ACCEL * STEP);
+            const walkSpd = WALK_SPEED * char.walkSpeed * moveScale;
+            const runSpd = WALK_SPEED * (char.runSpeed ?? 1.5) * moveScale;
+            const dashSpd = WALK_SPEED * (char.dashSpeed ?? 1.65) * moveScale;
+            const dirHeld = (dir > 0 && f.prevRight) || (dir < 0 && f.prevLeft);
+            const reversing = Math.sign(f.vx) !== 0 && Math.sign(f.vx) !== dir;
+            if (!dirHeld && Math.abs(f.vx) < walkSpd) {
+              // 初速ダッシュ: 静止状態からの押し始めはダッシュ速度まで一気に加速
+              f.vx = dir * dashSpd;
+              f.dashing = true;
+            } else if (reversing) {
+              // 方向転換は速めに切り返す
+              f.vx = approach(f.vx, dir * runSpd, 5200 * STEP);
+            } else {
+              f.vx = approach(f.vx, dir * runSpd, RUN_ACCEL * STEP);
+            }
+            f.runT += STEP;
+            // 地上での移動を 0.1 秒続ければ走行状態 (ダッシュ攻撃が出る)。
+            // 着地・攻撃後など、初速ダッシュを経ずに走り出したときの復帰用。
+            if (f.runT > 0.1) f.dashing = true;
+            // 走行記憶: 走行中のはじき＋攻撃はダッシュ攻撃 (本家通り)。方向を
+            // 離すと runT/dashing は即リセットされるため、走行中だったことを
+            // 0.15 秒だけ覚えておく (§35)。
+            if (f.dashing && f.runT > 0.35) f.runMemoryUntil = state.fightTime + 0.15;
           }
-          f.runT += STEP;
-          // 地上での移動を 0.1 秒続ければ走行状態 (ダッシュ攻撃が出る)。
-          // 着地・攻撃後など、初速ダッシュを経ずに走り出したときの復帰用。
-          if (f.runT > 0.1) f.dashing = true;
-          // 走行記憶: 走行中のはじき＋攻撃はダッシュ攻撃 (本家通り)。方向を
-          // 離すと runT/dashing は即リセットされるため、走行中だったことを
-          // 0.15 秒だけ覚えておく (§35)。
-          if (f.dashing && f.runT > 0.35) f.runMemoryUntil = state.fightTime + 0.15;
         } else {
           // 空中移動速度はキャラ別 (本家と同じく地上より遅いキャラが多い)
           const spd = WALK_SPEED * char.airSpeed * moveScale;
@@ -4826,7 +4863,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         }
         // 向きは地上でしか変わらない (本家と同じ)。空中で方向キーを押しても
         // 向きはジャンプしたときのままなので、後ろ+攻撃で空後が出る。
-        if (!attacking && f.grounded) f.facing = dir > 0 ? 1 : -1;
+        // しゃがみ中は向きも変わらない (仕様編 S-A2)。
+        if (!attacking && f.grounded && !input.down) f.facing = dir > 0 ? 1 : -1;
       } else if (f.grounded) {
         f.vx = approach(f.vx, 0, traction * STEP);
         f.runT = 0;
@@ -5988,18 +6026,20 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             f.samusCharging = false;
           } else if (spec.behavior === "homingMissile" && atk.superMissile) {
             // スーパーミサイル (NEW_CHARS N8): 直線で速い (900px/s)。12%、
-            // シールド削り 15 (近似値（未確認）)。弾寿命は未確認のため汎用の 2.5 秒。
+            // シールド削り 5 (SmashWiki「Shield damage」の Ultimate 表: Missile (Super) 5。
+            // 旧 15 は近似値（未確認）だった)。弾寿命は未確認のため汎用の 2.5 秒。
             spawnProjectile(state, f, "superMissile", {
               damage: 12, baseKb: 300, growthKb: 3.2, lift: 120,
               vx: f.facing * 900, radius: 18, life: 2.5, gravity: 0,
-              shieldBonus: 15, staleKind: "sideB",
+              shieldBonus: 5, staleKind: "sideB",
             });
           } else if (spec.behavior === "homingMissile") {
             // ホーミングミサイル (NEW_CHARS N8): 8%、速度 520、85F まで操舵する。
+            // シールド削り 1 (SmashWiki「Shield damage」の Ultimate 表: Missile (homing) 1)。
             spawnProjectile(state, f, "homingMissile", {
               damage: 8, baseKb: 280, growthKb: 3.0, lift: 120,
               vx: f.facing * 520, radius: 14, life: 2.5, gravity: 0,
-              homeT: 85 / 60, staleKind: "sideB",
+              homeT: 85 / 60, shieldBonus: 1, staleKind: "sideB",
             });
           } else if (spec.behavior === "samusBomb") {
             // ボム (NEW_CHARS N12): 83F で自動爆発。接触 4% は爆発 5% に折り込む。
@@ -6749,7 +6789,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // がけのマグネット範囲は本家並みに広く取る (旧: 横 42px・縦 -14〜+80px では
     // 落下速度 1250px/s だと 0.08 秒で通り過ぎてしまい、つかめず即死していた)。
     // タマゴ転がし中はがけをつかめない (NEW_CHARS N5)。
-    if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll) {
+    // 下入力中は崖を自動でつかまない (仕様編 S-B2: SmashWiki「Edge」。
+    // 崖離し (f.ledge がある側の wantDrop) とは別経路のため競合しない)。
+    if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down) {
       const main = mainPlatform(state);
       const cx = f.x + f.w / 2;
       const topY = main.y;
@@ -6826,9 +6868,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       // KO の種類 (CAMERA §33 / C10): 上ブラスト越えは Star / Screen をランダムで
       // (本家はほぼランダム。frame ハッシュで決める)、横・下はブラスト KO。
       // サドンデス中・残り 5 秒は Star / Screen KO なし (本家 §1.6)。
+      // 極速ふっとびの例外 (仕様編 S-A4: SmashWiki「Star KO」): ブラスト通過時の
+      // 速度が FAST_KO_SPEED を超えると Star / Screen にはならず常にブラスト KO。
       const crossedTop = f.y + f.h < bt;
       const noStarScreen = state.suddenDeath || (state.timeLimit > 0 && state.timeLimit - state.fightTime < 5);
-      const koKind: "star" | "screen" | "blast" = crossedTop && !noStarScreen
+      const tooFast = Math.hypot(f.vx, f.vy) > FAST_KO_SPEED;
+      const koKind: "star" | "screen" | "blast" = crossedTop && !noStarScreen && !tooFast
         ? ((state.frame * 2654435761) >>> 0) % 2 === 0 ? "star" : "screen"
         : "blast";
       f.koKind = koKind;
@@ -6897,6 +6942,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.techBuffer = 0;
         f.techLockout = 0;
         f.techFlash = 0;
+        f.techLockT = 0;
         f.techKind = null;
         f.meteorSlam = false;
         f.diPending = false;
@@ -6994,17 +7040,30 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
   }
 
   // ---- サドンデス (制限時間切れ) ----
+  // 時間切れの勝敗判定 (仕様編 §2: 本家はストック差 → ダメージ差 → 同点のみサドンデス。
+  // 旧コードは無条件サドンデスだった)。勝者が決まれば決着 KO と同じ 1 秒の間
+  // (finishing + slowmo) を置いて "GAME!" になる。timeoutWin は UI の「時間切れ」表示用。
   if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && state.fightTime >= state.timeLimit) {
-    state.suddenDeath = true;
-    state.suddenDeathT = 0;
-    // ブラストゾーンはここから徐々に縮む (下のスクリーンシュリンクで 1.0 → 0.72)。
-    state.blastScale = 1;
-    state.bobOmbNextT = 20; // シュリンク完了 (6 秒) + 14 秒で初落下。
-    for (const f of state.fighters) {
-      if (f.stocks > 0) f.damage = 300;
+    const [a, b] = state.fighters;
+    const leader = a.stocks !== b.stocks ? (a.stocks > b.stocks ? a : b)
+      : a.damage !== b.damage ? (a.damage < b.damage ? a : b) : null;
+    if (leader) {
+      state.winner = leader.id;
+      state.timeoutWin = true;
+      state.finishing = 1.0;
+      state.slowmoT = 1.0;
+    } else {
+      state.suddenDeath = true;
+      state.suddenDeathT = 0;
+      // ブラストゾーンはここから徐々に縮む (下のスクリーンシュリンクで 1.0 → 0.72)。
+      state.blastScale = 1;
+      state.bobOmbNextT = 20; // シュリンク完了 (6 秒) + 14 秒で初落下。
+      for (const f of state.fighters) {
+        if (f.stocks > 0) f.damage = 300;
+      }
+      state.shake = 1;
+      state.shakeKind = "large";
     }
-    state.shake = 1;
-    state.shakeKind = "large";
   }
   // サドンデスの進行: スクリーンシュリンク + ボブ-omb (本家 §3 / CAMERA §33)。
   if (state.suddenDeath && !state.over && state.finishing <= 0) {

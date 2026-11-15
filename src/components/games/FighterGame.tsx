@@ -5488,6 +5488,8 @@ export default function FighterGame() {
       p2: { damage: Math.round(m.fighters[1].damage), stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]) },
       over: m.over,
       winner: m.winner,
+      // 時間切れで勝敗が決まった (同点のみサドンデス。結果画面で「時間切れ」と表示する)。
+      timeoutWin: m.timeoutWin,
       timeLeft: m.timeLimit > 0 ? Math.max(0, m.timeLimit - m.fightTime) : null,
       suddenDeath: m.suddenDeath,
       // 直近の KO (HUD の % バースト / 勝者の炎用。age は秒)。
@@ -5998,6 +6000,7 @@ export default function FighterGame() {
             prev.p1.damage === s.p1.damage && prev.p2.damage === s.p2.damage &&
             prev.p1.stocks === s.p1.stocks && prev.p2.stocks === s.p2.stocks &&
             prev.over === s.over && prev.timeLeft === s.timeLeft && prev.suddenDeath === s.suddenDeath &&
+            prev.timeoutWin === s.timeoutWin &&
             (prev.ko?.seq ?? null) === (s.ko?.seq ?? null) &&
             (prev.ko ? prev.ko.age < 1.2 : false) === (s.ko ? s.ko.age < 1.2 : false) &&
             JSON.stringify(prev.p1.steve ?? null) === JSON.stringify(s.p1.steve ?? null) &&
@@ -6369,6 +6372,7 @@ export default function FighterGame() {
           {phase === "result" && (
             <div className="absolute inset-0 bg-black/65 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-4 text-center">
               <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME!</div>
+              {hud.timeoutWin && <div className="fg-fade-up text-white/80 font-bold text-sm">時間切れ！</div>}
               <div className="fg-fade-up text-white font-black text-2xl">
                 {mode === "cpu"
                   ? hud.winner === 1

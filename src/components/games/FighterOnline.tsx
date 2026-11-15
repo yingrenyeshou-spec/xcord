@@ -6160,6 +6160,7 @@ export default function FighterOnline() {
   const endReasonText =
     endInfo?.reason === "opponent-left" ? "相手が退出しました。"
     : endInfo?.reason === "disconnect" ? "相手の接続が切れました（10秒間復帰がありませんでした）。"
+    : endInfo?.reason === "timeout" ? "時間切れによる勝敗です。"
     : "";
 
   return (
