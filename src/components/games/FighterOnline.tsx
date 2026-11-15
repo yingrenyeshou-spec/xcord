@@ -297,6 +297,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.3, legFwdX: 6, legFwdLift: 18, lean: -0.12, scaleY: 1.06 },
     bowser: { armUp: 1, armReach: 0.2, legFwdLift: 4, lean: -0.08, scaleY: 1.06 },
     ganondorf: { armUp: 0.4, armBackUp: 0.4, legFwdX: 4, legFwdLift: 18, lean: -0.2, scaleY: 1.05 },
+    falcon: { armUp: 0.2, legFwdX: 6, legFwdLift: 20, legBackLift: 2, lean: -0.08, scaleY: 1.04 },
+    samus: { armUp: 0.3, legFwdX: 6, legFwdLift: 20, legBackLift: 2, lean: -0.1, scaleY: 1.04 },
+    yoshi: { armUp: 0.2, armBackUp: 0.6, legFwdLift: 4, lean: -0.06, scaleY: 1.05 },
+    marth: { armUp: 1, armReach: 0.2, armBackUp: 0.4, legFwdLift: 6, lean: -0.12, scaleY: 1.07 },
   },
   // 空N: 体を丸めて回る。
   nair: {
@@ -311,6 +315,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: -0.4, armReach: 1, legFwdLift: 6, legBackLift: 6, lean: 0.14, crouch: 0.3 },
     bowser: { armReach: 1, armBackReach: 1, legFwdX: 12, legBackX: -12, lean: 0.05, scaleX: 1.08 },
     ganondorf: { armReach: 0.6, legBackX: -16, legBackLift: 8, lean: 0.1 },
+    falcon: { armReach: 0.3, legFwdX: 16, legFwdLift: 8, lean: 0.12 },
+    samus: { armReach: 0.3, legFwdX: 16, legFwdLift: 8, lean: 0.12 },
+    yoshi: { armReach: 0.2, legFwdX: 20, legFwdLift: 6, legBackX: -8, lean: 0.14 },
+    marth: { armUp: -0.1, armReach: 1, lean: 0.1 },
   },
   // 空前: 前に突き出す。
   fair: {
@@ -325,6 +333,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armBackReach: -0.5, legFwdX: 18, legFwdLift: 8, lean: 0.14 },
     bowser: { armUp: -0.5, armReach: 1, legFwdX: 6, lean: 0.16 },
     ganondorf: { armUp: -0.5, armReach: 1, legFwdX: 8, lean: 0.2 },
+    falcon: { armUp: -0.4, armReach: -0.3, armBackReach: -0.3, legFwdX: 4, legFwdLift: 14, legBackX: -10, legBackLift: 2, lean: 0.06, scaleY: 0.98 },
+    samus: { armUp: -0.3, armReach: 0.6, legFwdX: 14, legFwdLift: 8, lean: 0.16 },
+    yoshi: { armUp: -0.2, armReach: -0.2, legFwdX: 8, legFwdLift: 4, lean: 0.24 },
+    marth: { armUp: 0.2, armReach: 1, legFwdX: 6, lean: 0.16 },
   },
   // 空後: 後ろに蹴る・振る。
   bair: {
@@ -339,6 +351,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armBackReach: 0.5, legBackX: -18, legBackLift: 8, lean: 0.1 },
     bowser: { armBackReach: -0.3, legBackX: -18, legBackLift: 8, lean: -0.14, scaleY: 0.97 },
     ganondorf: { armBackReach: -1, armBackUp: 0.1, legBackX: -4, legBackLift: 4, lean: -0.14 },
+    falcon: { armBackReach: 1, armBackUp: 0.1, legBackX: -6, lean: -0.12 },
+    samus: { armBackReach: 0.4, legBackX: -20, legBackLift: 8, lean: -0.12 },
+    yoshi: { armBackReach: 0.3, legBackX: -12, legBackLift: 6, lean: 0.02 },
+    marth: { armBackReach: 0.8, armBackUp: 0.8, legBackX: -10, legBackLift: 6, lean: -0.1 },
   },
   // 空下: 下に踏み込む・突き刺す。
   dair: {
@@ -353,6 +369,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.2, legFwdX: 10, legFwdLift: -8, lean: 0.16, scaleY: 1.04 },
     bowser: { armUp: -0.4, legFwdLift: -6, lean: 0.15, scaleY: 0.95, scaleX: 1.06, tumble: Math.PI },
     ganondorf: { legFwdX: 8, legFwdLift: -10, legBackLift: -8, lean: 0.14, scaleY: 1.06 },
+    falcon: { armUp: -0.4, legFwdX: 4, legFwdLift: -10, legBackLift: -10, lean: 0.1, scaleY: 1.05 },
+    samus: { armUp: -0.4, armReach: 0.6, legFwdX: 4, legFwdLift: -12, lean: 0.12, scaleY: 1.06 },
+    yoshi: { armUp: -0.3, legFwdX: 4, legFwdLift: -8, legBackLift: -4, lean: 0.08, scaleY: 1.04 },
+    marth: { armUp: -0.8, armReach: 0.8, legFwdX: 4, legFwdLift: -6, lean: 0.14, scaleY: 1.06 },
   },
   // 横強: 前に突く・斬る。
   ftilt: {
@@ -409,6 +429,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.15, armReach: 1, legFwdX: 8, legBackX: -8, lean: 0.14 },
     bowser: { armUp: 0.05, armReach: 1, lean: 0.12 },
     ganondorf: { armUp: 0.1, armReach: 1, lean: 0.08 },
+    falcon: { armUp: 0.1, armReach: 1, lean: 0.1 },
+    samus: { armUp: 0.1, armReach: 1, lean: 0.1 },
+    yoshi: { armUp: 0, armReach: 0.3, legFwdX: 12, legFwdLift: 6, lean: 0.1 },
+    marth: { armUp: -0.2, armReach: 1, lean: 0.12 },
   },
   // ダッシュ攻撃 (汎用と違うキャラだけ)。
   dash: {
@@ -429,6 +453,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.1, armReach: 1.15, legFwdX: 16, legBackX: -10, lean: 0.26 },
     bowser: { armBackReach: -0.4, legFwdX: 16, legFwdLift: 8, legBackX: -8, legBackLift: 8, lean: -0.12 },
     ganondorf: { armUp: -0.8, armReach: 1.1, legFwdX: 10, lean: 0.26 },
+    falcon: { armUp: -0.3, armReach: 1.2, legFwdX: 12, lean: 0.28 },
+    samus: { armUp: -0.1, armReach: 1.15, legFwdX: 10, lean: 0.22 },
+    yoshi: { armUp: -0.3, armReach: -0.2, armBackReach: -0.2, legFwdX: 12, lean: 0.26, scaleY: 0.97 },
+    marth: { armUp: -0.3, armReach: 1.1, legFwdX: 10, lean: 0.24 },
   },
   // 上スマッシュ (トレース仕様通り)。
   usmash: {
@@ -443,6 +471,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 1, armReach: 0.2, legFwdX: 8, legBackX: -8, lean: -0.14, scaleY: 1.05 },
     bowser: { armUp: 0.4, legFwdLift: 12, legBackLift: 12, lean: -0.18, scaleY: 1.08 },
     ganondorf: { armUp: 1, armReach: 0.3, armBackUp: 0.5, lean: -0.2, scaleY: 1.07 },
+    falcon: { armUp: 0.3, legFwdX: 8, legFwdLift: 22, legBackLift: 6, lean: -0.1, scaleY: 1.06 },
+    samus: { armUp: 1, armReach: 0.2, crouch: 0.5, lean: -0.06, scaleY: 0.96 },
+    yoshi: { armUp: 0.3, legFwdX: 6, legFwdLift: 22, legBackLift: 8, lean: -0.14, scaleY: 1.05 },
+    marth: { armUp: 1, armReach: 0.3, armBackUp: 0.3, legFwdX: 4, lean: -0.14, scaleY: 1.07 },
   },
   // 下スマッシュ (トレース仕様通り)。
   dsmash: {
@@ -457,6 +489,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: -0.7, armReach: 0.9, lean: 0.25, crouch: 0.8 },
     bowser: { armUp: -0.4, armReach: 1, legFwdX: 8, lean: 0.18, crouch: 0.4 },
     ganondorf: { armUp: -0.1, armReach: 1, lean: 0.2, crouch: 0.75 },
+    falcon: { armUp: -0.3, armReach: 0.4, legFwdX: 16, legFwdLift: 10, lean: 0.1, crouch: 0.6, scaleY: 0.95 },
+    samus: { armUp: -0.5, armReach: 0.8, legFwdX: 14, legFwdLift: 2, lean: 0.1, crouch: 0.7, scaleY: 0.94 },
+    yoshi: { armUp: -0.4, armReach: 0.5, legFwdX: 12, legFwdLift: 2, lean: 0.1, crouch: 0.7, scaleY: 0.94 },
+    marth: { armUp: -0.6, armReach: 1, lean: 0.12, crouch: 0.7, scaleY: 0.94 },
   },
   // 通常必殺 (DK のためパンチは表に入れない。専用ブランチを残す)。
   neutralB: {
@@ -498,6 +534,10 @@ const ATTACK_POSES: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.8, armReach: 0.4, armBackReach: 0.4, armBackUp: 0.8, legFwdLift: 6, lean: -0.08, scaleY: 1.06 },
     bowser: { armUp: -0.3, legFwdLift: 6, lean: 0.1, crouch: 0.4, scaleY: 0.96, scaleX: 1.05 },
     ganondorf: { armUp: 1, armReach: 0.4, armBackUp: 0.5, legFwdLift: 6, lean: -0.08, scaleY: 1.07 },
+    falcon: { armUp: 1, armReach: 0.3, armBackUp: 0.8, legFwdLift: 4, legBackLift: 4, lean: -0.04, scaleY: 1.1 },
+    samus: { armUp: 0.4, armReach: 0.6, armBackReach: 0.6, legFwdLift: 6, legBackLift: 6, lean: 0, scaleY: 0.94, scaleX: 1.06 },
+    yoshi: { armUp: 0.9, armReach: 0.8, lean: 0.14, scaleY: 1.05 },
+    marth: { armUp: 1, armReach: 0.4, armBackUp: -0.3, legFwdLift: 4, legBackLift: 4, lean: -0.04, scaleY: 1.1 },
   },
   // 下必殺: 下に構える。
   downB: {
@@ -532,6 +572,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.5, armReach: -0.3, lean: -0.1, crouch: 0.5 },
     bowser: { armBackReach: -0.3, lean: 0.05, crouch: 0.4 },
     ganondorf: { armUp: 1, armReach: -0.5, armBackReach: 0.3, lean: -0.16, crouch: 0.2 },
+    falcon: { armUp: -0.2, armReach: -0.9, legBackX: -8, lean: -0.26, crouch: 0.2 },
+    samus: { armUp: -0.1, armReach: -0.8, legBackX: -6, lean: -0.16, crouch: 0.2 },
+    yoshi: { armUp: -0.2, armReach: -0.3, legBackX: -6, lean: -0.22, crouch: 0.15 },
+    marth: { armUp: 1, armReach: -0.6, armBackReach: 0.3, lean: -0.14, crouch: 0.2 },
   },
   // 上スマッシュ (トレース仕様通り)。
   usmash: {
@@ -546,6 +590,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: -0.3, armBackUp: -0.3, legFwdX: 6, legBackX: -8, lean: 0.1, crouch: 0.6 },
     bowser: { armUp: -0.4, lean: 0.1, crouch: 0.8, scaleY: 0.92, scaleX: 1.08 },
     ganondorf: { armUp: -0.6, armReach: 0.4, lean: 0.08, crouch: 0.4 },
+    falcon: { armUp: -0.2, lean: 0.05, crouch: 0.5, legBackX: -6 },
+    samus: { armUp: -0.5, armReach: 0.3, lean: 0.06, crouch: 0.5 },
+    yoshi: { armUp: -0.2, lean: 0.05, crouch: 0.5, scaleY: 0.95, scaleX: 1.06 },
+    marth: { armUp: -0.5, armReach: 0.4, lean: 0.05, crouch: 0.4 },
   },
   // 下スマッシュ (トレース仕様通り)。
   dsmash: {
@@ -560,6 +608,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.2, armReach: 1, armBackReach: 1, legFwdX: 8, legBackX: -8, crouch: 0.2 },
     bowser: { armUp: 0.1, armReach: 0.7, lean: 0.1, crouch: 0.3 },
     ganondorf: { armUp: -0.2, armReach: 0.5, lean: 0.1, crouch: 0.7 },
+    falcon: { armUp: -0.2, lean: 0.05, crouch: 0.6 },
+    samus: { armUp: -0.3, lean: 0.05, crouch: 0.7 },
+    yoshi: { armUp: -0.3, lean: 0.05, crouch: 0.7 },
+    marth: { armUp: -0.3, armReach: 0.3, lean: 0.05, crouch: 0.7 },
   },
   // 空前: 前に突き出す。
   fair: {
@@ -574,6 +626,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.2, armReach: 0.5, legFwdX: 6, lean: 0.05 },
     bowser: { armUp: 0.8, armReach: 0.3, lean: 0.05 },
     ganondorf: { armUp: 1, armReach: 0.2, lean: -0.1, scaleY: 1.04 },
+    falcon: { armUp: -0.2, armReach: -0.3, legBackX: -8, legBackLift: 10, lean: -0.14 },
+    samus: { armUp: 0.2, armReach: -0.5, lean: -0.05 },
+    yoshi: { armUp: -0.1, armReach: -0.3, lean: -0.16, crouch: 0.1 },
+    marth: { armUp: 0.9, armReach: -0.5, lean: -0.08 },
   },
   // 空後: 後ろに蹴る・振る。
   bair: {
@@ -588,6 +644,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 1, armBackUp: 0.5, lean: -0.08 },
     bowser: { legBackX: -8, legBackLift: 6, lean: -0.05 },
     ganondorf: { armUp: 0.2, armReach: -0.6, lean: -0.1 },
+    falcon: { armBackReach: -0.3, lean: -0.05 },
+    samus: { armBackReach: 0.2, legBackX: -8, legBackLift: 6, lean: 0.05 },
+    yoshi: { armBackReach: 0.2, legBackX: -6, lean: 0 },
+    marth: { armBackReach: 0.3, legBackX: -6, lean: -0.05 },
   },
   // 空上: 上に届くポーズ (トレース仕様通り)。
   uair: {
@@ -602,6 +662,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armReach: 0.2, legFwdX: 4, legFwdLift: 8, lean: 0.05 },
     bowser: { armUp: 0.3, legFwdLift: 4, lean: 0.05 },
     ganondorf: { legFwdLift: 6, legBackLift: 4, lean: -0.12 },
+    falcon: { armUp: 0.1, legFwdLift: 4, lean: -0.05 },
+    samus: { armUp: 0.1, legFwdLift: 4, lean: 0.05, crouch: 0.2 },
+    yoshi: { armUp: 0.1, legFwdLift: 2, lean: -0.03 },
+    marth: { armUp: -0.4, armReach: 0.3, lean: 0.05 },
   },
   // 空下: 下に踏み込む・突き刺す。
   dair: {
@@ -616,6 +680,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armReach: -0.3, lean: 0.1, crouch: 0.4, scaleY: 0.95 },
     bowser: { lean: 0.05, crouch: 0.3, scaleY: 0.98 },
     ganondorf: { armUp: -0.2, legFwdLift: 8, legBackLift: 8, lean: 0.05 },
+    falcon: { armUp: -0.2, legFwdLift: 6, legBackLift: 6, lean: 0.05, crouch: 0.3 },
+    samus: { armUp: 0, legFwdLift: 2, lean: 0.05 },
+    yoshi: { armUp: -0.1, legFwdLift: 4, lean: 0.05 },
+    marth: { armUp: 0.8, armReach: -0.5, armBackReach: 0.3, lean: -0.1 },
   },
   // 空N: 体を丸めて回る。
   nair: {
@@ -630,6 +698,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armReach: 0.5, lean: 0.08, crouch: 0.3 },
     bowser: { armReach: 0.6, armBackReach: 0.6, legFwdX: 6, legBackX: -6, lean: 0.05 },
     ganondorf: { legBackX: -8, legBackLift: 6, lean: 0.05 },
+    falcon: { armReach: 0.2, legFwdX: 4, lean: 0.05 },
+    samus: { armReach: 0.2, legFwdX: 4, lean: 0.05 },
+    yoshi: { armReach: 0.2, legFwdX: 4, lean: 0.05 },
+    marth: { armReach: 0.2, legFwdX: 4, lean: 0.05 },
   },
   // 弱 (トレース仕様通り)。
   jab: {
@@ -644,6 +716,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.2, armReach: 0.4, legFwdX: 4, legBackX: -6, lean: 0.05 },
     bowser: { armReach: 0.3, lean: 0.06 },
     ganondorf: { armReach: 0.3, lean: 0.05 },
+    falcon: { armReach: 0.3, lean: 0.05 },
+    samus: { armReach: 0.3, lean: 0.05 },
+    yoshi: { armReach: 0.3, lean: 0.05 },
+    marth: { armUp: 0.5, armReach: -0.4, lean: -0.06 },
   },
   // 上必殺: 上昇の構え (トレース仕様通り)。
   upB: {
@@ -658,6 +734,10 @@ const ATTACK_POSES_WINDUP: Record<string, Record<string, PoseVals>> = {
     kazuya: { armUp: 0.4, armReach: 0.3, lean: 0.05, crouch: 0.5 },
     bowser: { lean: 0.05, crouch: 0.5, scaleY: 0.95, scaleX: 1.05 },
     ganondorf: { armUp: 0.8, armReach: 0.3, lean: -0.05, scaleY: 1.04 },
+    falcon: { armUp: -0.2, lean: 0.08, crouch: 0.6 },
+    samus: { armUp: 0.2, armReach: 0.3, armBackReach: 0.3, lean: 0, crouch: 0.4, scaleY: 0.95, scaleX: 1.05 },
+    yoshi: { armUp: -0.2, armReach: -0.7, lean: -0.12, crouch: 0.1 },
+    marth: { armUp: -0.4, armReach: 0.3, lean: 0.08, crouch: 0.6 },
   },
 };
 /** キャラ別 攻撃ポーズ表 (active 後半の 2 段目)。active の進行が半分を
@@ -674,6 +754,7 @@ const ATTACK_POSES_ACTIVE2: Record<string, Record<string, PoseVals>> = {
   usmash: {
     link: { armUp: 1, armReach: 0.5, lean: -0.1, scaleY: 1.06 },
     krool: { armUp: -0.6, armReach: 0.3, armBackReach: 0.3, lean: 0.3, crouch: 0.6, scaleY: 0.9, scaleX: 1.1 },
+    falcon: { armUp: 0.2, legFwdX: 4, legFwdLift: 18, legBackLift: 14, lean: -0.06, scaleY: 1.05 },
   },
   // 下スマッシュ (トレース仕様通り)。
   dsmash: {
@@ -681,6 +762,10 @@ const ATTACK_POSES_ACTIVE2: Record<string, Record<string, PoseVals>> = {
     link: { armReach: -0.5, armBackReach: 1, armBackUp: -0.6, lean: -0.12, crouch: 0.7, scaleY: 0.94 },
     bowser: { armBackReach: -1, armBackUp: -0.4, legBackX: -8, lean: -0.18, crouch: 0.4 },
     ganondorf: { armReach: -0.6, armBackReach: -0.5, lean: -0.2, crouch: 0.75 },
+    falcon: { armUp: -0.3, legBackX: -16, legBackLift: 10, lean: -0.08, crouch: 0.6, scaleY: 0.95 },
+    samus: { armUp: -0.5, armBackReach: 0.8, legBackX: -14, legBackLift: 4, lean: -0.1, crouch: 0.7, scaleY: 0.94 },
+    yoshi: { armUp: -0.4, armBackReach: 0.5, legBackX: -12, legBackLift: 2, lean: -0.08, crouch: 0.7, scaleY: 0.94 },
+    marth: { armUp: -0.6, armBackReach: 1, armBackUp: -0.5, lean: -0.12, crouch: 0.7, scaleY: 0.94 },
   },
   // 空上: 上に届くポーズ (トレース仕様通り)。
   uair: {
@@ -689,6 +774,9 @@ const ATTACK_POSES_ACTIVE2: Record<string, Record<string, PoseVals>> = {
   // 空N: 体を丸めて回る。
   nair: {
     ganondorf: { armReach: 0.5, legFwdX: 16, legFwdLift: 10, lean: 0.14 },
+    falcon: { armReach: 0.4, legFwdX: 14, legFwdLift: 12, lean: 0.12 },
+    samus: { armReach: -0.2, legBackX: -14, legBackLift: 10, lean: -0.08 },
+    marth: { armUp: -0.1, armBackReach: 1, lean: -0.1 },
   },
 };
 
@@ -2542,20 +2630,25 @@ function drawSteveWeapon(
   ctx.translate(handX, handY);
   ctx.rotate(angle);
   if (cls === "sword") {
-    // 剣 (刃・鍔・柄)
+    // 剣 (刃・鍔・柄)。刃先 -39 は本家の剣長 13u から (CHAR_SIZES_GRABS §4-1:
+    // 横スマ最遠端 19.1u − 手の伸び約6u)。画面スケール 4.4px/u (リンクの剣
+    // 12u→52.8px と同じ) で 13.1u → 57.6px → 刃 35 (刃先 -39)。
     ctx.fillStyle = tool.head;
-    ctx.fillRect(-2 * u, -30 * u, 4 * u, 26 * u);
+    ctx.fillRect(-2 * u, -39 * u, 4 * u, 35 * u);
     ctx.fillStyle = tool.handle;
     ctx.fillRect(-6 * u, -4 * u, 12 * u, 4 * u);
     ctx.fillRect(-1.5 * u, 0, 3 * u, 8 * u);
   } else if (cls === "pickaxe") {
-    // ツルハシ (柄 + 両端に爪のある頭)
+    // ツルハシ (柄 + 両端に爪のある頭)。長さは本家判定から (CHAR_SIZES_GRABS §4-2):
+    // 後空 9.8u が前空 9.0u より長い。画面スケール 4.4px/u (リンクの剣 12u→52.8px
+    // と同じ) で後空 29 / 前空 26 (前空は現行 26 と同じ)。
+    const pickLen = kind === "bair" ? 29 : 26;
     ctx.fillStyle = tool.handle;
-    ctx.fillRect(-1.5 * u, -24 * u, 3 * u, 26 * u);
+    ctx.fillRect(-1.5 * u, -(pickLen - 2) * u, 3 * u, pickLen * u);
     ctx.fillStyle = tool.head;
-    ctx.fillRect(-13 * u, -28 * u, 26 * u, 4 * u);
-    ctx.fillRect(-13 * u, -28 * u, 4 * u, 8 * u);
-    ctx.fillRect(9 * u, -28 * u, 4 * u, 8 * u);
+    ctx.fillRect(-pickLen / 2 * u, -(pickLen + 2) * u, pickLen * u, 4 * u);
+    ctx.fillRect(-pickLen / 2 * u, -(pickLen + 2) * u, 4 * u, 8 * u);
+    ctx.fillRect((pickLen / 2 - 4) * u, -(pickLen + 2) * u, 4 * u, 8 * u);
   } else if (cls === "axe") {
     // 斧 (柄 + くさび形の刃)
     ctx.fillStyle = tool.handle;
@@ -2601,14 +2694,21 @@ type SwordArc = {
   spin?: boolean;
 };
 // 剣を持つ技の軌跡 (SMASH_POSES_2026-11-15.md の記述から)。角度は右向き基準。
+// 剣の長さ (len) は本家の刃長から (CHAR_SIZES_GRABS §4-1): リンクの剣 12u→30。
+// ガノンの大剣 19.0u は画面スケール 4.4px/u (リンクの剣 12u→52.8px と同じ) で
+// 83.6px → len 39。カービィのカッターは長さ未確認のため現行維持。
 const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
   fsmash: {
     link: { windup: -2.4, active: 0.9, len: 30 },
-    ganondorf: { windup: -2.6, active: 1, len: 34 },
+    ganondorf: { windup: -2.6, active: 1, len: 39 },
+    // マルス: 右上→左下の縦弧。リンクの横スマと同型 (近似値（未確認）)。
+    marth: { windup: -0.8, active: 2.4, len: 30 },
   },
   usmash: {
     link: { windup: -2, active: -1.57, len: 30 },
-    ganondorf: { windup: 0.5, active: -2.6, len: 34 },
+    ganondorf: { windup: 0.5, active: -2.6, len: 39 },
+    // マルス: 下→上のすくい上げ (近似値（未確認）)。
+    marth: { windup: 0.9, active: -1.57, len: 30 },
   },
   fair: {
     link: { windup: -1, active: 0, len: 30, spin: true },
@@ -2618,6 +2718,9 @@ const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
   },
   dair: {
     link: { windup: -0.8, active: 1.57, len: 30 },
+    // マルス: 後ろ→上→前→真下の約270°弧。-3.14 は π (後方) と等価で、
+    // lerp が頭上を通る (近似値（未確認）)。剣長はリンクと同じ 30。
+    marth: { windup: -3.14, active: 1.57, len: 30 },
   },
   jab: {
     link: { windup: -2, active: 0.6, len: 30 },
@@ -2628,7 +2731,7 @@ const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
   },
   dsmash: {
     link: { windup: -0.5, active: 0.4, len: 30 },
-    ganondorf: { windup: -0.3, active: 3.14, len: 34 },
+    ganondorf: { windup: -0.3, active: 3.14, len: 39 },
   },
 };
 
@@ -2644,6 +2747,8 @@ const OVERLAY_SHOE_COLORS: Record<string, string> = {
   mario: "#5b3a1a", link: "#6b4a2a", pikachu: "#f2c200", kirby: "#ff9ebb",
   donkeyKong: "#8a6a3a", fox: "#8a6a3a", krool: "#7a4a2a", steve: "#4a4a4a",
   kazuya: "#3a2a1a", bowser: "#c98a3a", ganondorf: "#5a4632",
+  // 新キャラ 4 人 (drawCharacter の靴・足の色に合わせる)。
+  falcon: "#1a2460", samus: "#4a4a52", yoshi: "#ff6b35", marth: "#1a3a66",
 };
 
 /** 剣を手の位置から指定の角度に描く (刃・鍔・柄)。 */

@@ -2400,7 +2400,16 @@ function grabHoldTime(victimDamage: number): number {
   return Math.max(0.35, 1.4 - victimDamage * 0.006);
 }
 
-/** つかみ判定 (地上の相手に 112px 以内)。成功時はつかみ状態にする。 */
+/** つかみ判定 (地上の相手にキャラ別射程以内)。成功時はつかみ状態にする。
+    射程は CharacterDef.grabReach の立ち値 (CHAR_SIZES_GRABS §3-3 の最遠端を
+    マリオ 112px = 12.0u 基準で換算)。走行中 (f.dashing) はダッシュ値を
+    使う。ピボット値はエンジンに方向転換の状態がないため未使用 (参照用)。
+    仮定：エンジンの判定は中心間距離 (|dx|) のため、§3-3 の推奨 px
+    (本家の最遠端＝topボーン中心〜判定先端) をそのまま中心間射程として
+    使う。厳密には本家は判定先端が相手のハートボックスに触れれば成立する
+    ため、相手の半幅分だけ本家より厳しい側の近似になる。既存の §5 回帰
+    テスト (105px 届く／120px 届かない) がマリオ 112px を固定している
+    ため、相手半径分の加算は見送る。 */
 function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   const victim = state.fighters.find(
     (o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded && o.downed <= 0,
@@ -2409,10 +2418,15 @@ function tryGrabConnect(f: FighterState, state: MatchState): boolean {
   const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
   const dy = victim.y - f.y;
   const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
-  // スティーブの釣り竿つかみ (本家 §6): テザーつかみで射程が長い (160px。正確な射程は未確認。近似値（未確認）)。
+  // スティーブの釣り竿つかみ (CHAR_SIZES_GRABS §3-3): テザーつかみで射程が
+  // 長い。最遠端 31.9u → 298px (grabReach.stand)。ダッシュ／ピボットは
+  // 近接枠 12.6u → 118px。
   // サムスのグラップルビーム (NEW_CHARS): テザーつかみで全キャラ最長の射程
   // (本家は射程が長い。正確な数値は未確認のため 220px とする。近似値（未確認）)。
-  const range = f.charId === "steve" ? 160 : f.charId === "samus" ? 220 : 112;
+  // 新キャラ (ファルコン／マルス／ヨッシー) は本仕様書の対象外のため既定 112px。
+  const gr = getCharacter(f.charId).grabReach;
+  const range = f.charId === "samus" ? 220
+    : gr != null ? (f.dashing ? gr.dash : gr.stand) : 112;
   if (Math.abs(dx) < range && Math.abs(dy) < 60 && inFront) {
     f.grabbing = victim.id;
     victim.grabbedBy = f.id;
@@ -3638,11 +3652,11 @@ function climbFromLedge(f: FighterState, state: MatchState) {
 }
 
 /** つかみ発生 (キャラ別フレーム。本家 §14-1: UFD)。立ちつかみはこのフレーム数だけ
-    遅れて判定する。クッパ・ガノンは UFD / Dragdown の抜粋に掴み発生の記載がなく
-    未検証のため 0 (従来通り即判定) のままにしてある。 */
+    遅れて判定する。クッパ・ガノンは CHAR_SIZES_GRABS §3-1 で発生 8F (8-10F)
+    が確認されたため追加 (2026-11-15)。 */
 const GRAB_STARTUP_F: Partial<Record<CharacterId, number>> = {
   mario: 6, link: 6, pikachu: 7, kirby: 6, donkeyKong: 8, fox: 6,
-  krool: 8, steve: 13, kazuya: 7,
+  krool: 8, steve: 13, kazuya: 7, bowser: 8, ganondorf: 8,
   // NEW_CHARS (2026-11-15): ファルコン 6F / マルス 6F / ヨッシー 14F (舌) /
   // サムス 15F (グラップルビーム。全キャラ最遅級)。
   falcon: 6, marth: 6, yoshi: 14, samus: 15,
@@ -4780,7 +4794,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         if (startupF > 0) {
           f.grabStartup = startupF / 60;
         } else if (!tryGrabConnect(f, state)) {
-          // クッパ・ガノンは発生未検証のため従来通り即判定。
+          // 発生 0 のキャラ (GRAB_STARTUP_F 未登録の新キャラのみ) は即判定。
           // つかみ空振りは後隙 30f (本家と同じく反撃される)
           f.grabCooldown = 0.5;
           f.grabWhiff = 0.5;

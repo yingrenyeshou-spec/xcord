@@ -922,6 +922,7 @@ app.prepare().then(() => {
           airDodgeDirTotals: { down: 71, diagDown: 77, side: 87, diagUp: 102, up: 116 },
           dodgeStale: { spot: 25, rollFwd: 35, rollBack: 41, air: 57 },
           w: 54, h: 78,
+          grabReach: { stand: 112, dash: 121, pivot: 168 },
           colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
           moves: {
               // 弱攻撃: 本家は 3 連ジャブ (2.2/1.7/4.0%、発生 2/2/3F、総 19/21/33F)。
@@ -964,7 +965,8 @@ app.prepare().then(() => {
           dodges: { spot: [26, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 30] },
           airDodgeDirTotals: { down: 69, diagDown: 74, side: 82, diagUp: 95, up: 108 },
           dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 54 },
-          w: 56, h: 84,
+          w: 61, h: 93,
+          grabReach: { stand: 103, dash: 112, pivot: 154 },
           colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
           moves: {
               // 弱攻撃: 本家は 3 連ジャブ (3.0/2.5/5.0%、発生 6/4/5F、総 24/25/41F)。
@@ -1006,7 +1008,8 @@ app.prepare().then(() => {
           dodges: { spot: [24, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
           airDodgeDirTotals: { down: 69, diagDown: 76, side: 85, diagUp: 97, up: 109 },
           dodgeStale: { spot: 24, rollFwd: 34, rollBack: 40, air: 55 },
-          w: 48, h: 60,
+          w: 49, h: 52,
+          grabReach: { stand: 111, dash: 107, pivot: 147 },
           colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
           moves: {
               // 弱攻撃: 本家は 1.4%/1.2%/1.0% の 3 連ジャブ (発生 2F / 総 17F)。エンジンに連打表現がないため jab1 の 1.4% を代表値にする。
@@ -1046,7 +1049,8 @@ app.prepare().then(() => {
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [62, 3, 29] },
           airDodgeDirTotals: { down: 82, diagDown: 91, side: 102, diagUp: 134, up: 141 },
           dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 67 },
-          w: 50, h: 56,
+          w: 51, h: 54,
+          grabReach: { stand: 117, dash: 126, pivot: 175 },
           colors: { main: "#ff8fb3", dark: "#d6336c", light: "#ffc2d4", accent: "#4dabf7", skin: "#ff8fb3" },
           moves: {
               jab: { damage: 1.8, startup: fighterFr(2), active: fighterFr(1), recovery: fighterFr(11) }, // 3連 + 連打ジャブはエンジンに表現なし (jab1 代表値)
@@ -1069,7 +1073,7 @@ app.prepare().then(() => {
           },
           specials: {
               neutral: { name: "すいこみ", desc: "吸い込んで星にして吐く", behavior: "inhale", damage: 0, baseKb: 0, growthKb: 0, lift: 0, startup: fighterFr(10), active: fighterFr(35), recovery: fighterFr(22), reach: 56, radius: 40 }, // 吐き出し 6% / 星の体重依存 10-21% / コピー能力はエンジン未実装 (吐き出し等は engine 固定値)
-              side: { name: "ハンマー", desc: "大きなハンマーを振り下ろす", behavior: "hammer", damage: 19, baseKb: 350, growthKb: 4.0, lift: 180, startup: fighterFr(11), active: fighterFr(2), recovery: fighterFr(41), reach: 50, radius: 42 }, // ためで 19-35% / SA 11-17F / 空中版はエンジンに表現なし
+              side: { name: "ハンマー", desc: "大きなハンマーを振り下ろす", behavior: "hammer", damage: 19, baseKb: 350, growthKb: 4.0, lift: 180, startup: fighterFr(11), active: fighterFr(2), recovery: fighterFr(41), reach: 53, radius: 42 }, // ためで 19-35% / SA 11-17F / 空中版はエンジンに表現なし。CHAR_SIZES_GRABS §4-1/§6: ハンマー先端 16.9u (絶対値)。スティーブ横スマ 19.1u→60px 基準で 53
               up: { name: "ファイナルカッター", desc: "上昇斬りと衝撃波", behavior: "finalCutter", damage: 5, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(23), active: fighterFr(14), recovery: fighterFr(21), landingLagF: 30, reach: 30, radius: 46, hits: [{ damage: 5.0, startupF: 23, activeF: 2 }] }, // 上昇 5.0% (F23-24)。落下中の 2.0% はエンジンに落下判定なし (未再現)。衝撃波は engine 固定 6%
               down: { name: "ストーン", desc: "岩になって落下する", behavior: "stone", damage: 14, baseKb: 330, growthKb: 3.6, lift: 160, startup: fighterFr(11), active: fighterFr(30), recovery: fighterFr(19), reach: 30, radius: 56 }, // 本家に着地衝撃波はない (shockwave 未指定のため engine も出さない)。落下 18% / アーマー閾値 25%/30% はエンジン未実装
           },
@@ -1080,7 +1084,8 @@ app.prepare().then(() => {
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [48, 4, 32] },
           dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 53 },
-          w: 66, h: 96,
+          w: 86, h: 100,
+          grabReach: { stand: 182, dash: 191, pivot: 255 },
           colors: { main: "#8d5524", dark: "#5c3a1a", light: "#c08a4e", accent: "#e52521", skin: "#e8c39e" },
           moves: {
               // 弱攻撃: 本家は 4.0% + 6.0% の 2 連ジャブ (発生 5F / 総 24F・31F)。
@@ -1126,7 +1131,8 @@ app.prepare().then(() => {
           dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
           airDodgeDirTotals: { down: 54, diagDown: 59, side: 64, diagUp: 70, up: 75 },
           dodgeStale: { spot: 23, rollFwd: 32, rollBack: 39, air: 43 },
-          w: 52, h: 74,
+          w: 55, h: 79,
+          grabReach: { stand: 103, dash: 112, pivot: 154 },
           colors: { main: "#f08c21", dark: "#9c5510", light: "#ffc078", accent: "#ffffff", skin: "#f8f9fa" },
           moves: {
               jab: { damage: 1.8, startup: fighterFr(2), active: fighterFr(1), recovery: fighterFr(14) }, // 3連 + 連打ジャブはエンジンに表現なし (jab1 代表値)
@@ -1167,7 +1173,8 @@ app.prepare().then(() => {
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 30] },
           airDodgeDirTotals: { down: 64, diagDown: 74, side: 78, diagUp: 88, up: 102 },
           dodgeStale: { spot: 27, rollFwd: 36, rollBack: 41, air: 59 },
-          w: 68, h: 92,
+          w: 88, h: 92,
+          grabReach: { stand: 187, dash: 144, pivot: 252 },
           colors: { main: "#4da53f", dark: "#2c6b24", light: "#9ed98e", accent: "#ffd60a", skin: "#5cb84a" },
           moves: {
               // 弱攻撃: 本家は 2.5% / 2.5% / 7.0% の 3 連ジャブ (発生 4/3/5F / 総 24/27/33F)。
@@ -1227,7 +1234,8 @@ app.prepare().then(() => {
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [54, 3, 30] },
           airDodgeDirTotals: { down: 75, diagDown: 82, side: 92, diagUp: 108, up: 121 },
           dodgeStale: { spot: 25, rollFwd: 35, rollBack: 41, air: 55 },
-          w: 54, h: 78,
+          w: 58, h: 78,
+          grabReach: { stand: 298, dash: 118, pivot: 118 },
           colors: { main: "#3fa7d6", dark: "#2b6a8a", light: "#8ed0f0", accent: "#8b5a2b", skin: "#f0c08a" },
           moves: {
               // 弱・横強・空N・空前・空後・上強・空上・ダッシュ・横スマは素材依存
@@ -1239,7 +1247,7 @@ app.prepare().then(() => {
               utilt: { damage: 7.15, startup: fighterFr(6), active: fighterFr(4), recovery: fighterFr(6), baseKb: 230, growthKb: 2.7, lift: 220, reach: 32, radius: 36 },
               dtilt: { damage: 7.2, startup: fighterFr(12), active: fighterFr(11), recovery: fighterFr(29), baseKb: 210, growthKb: 2.5, lift: 80, reach: 42, radius: 30, hits: [{ damage: 0.8, startupF: 12, activeF: 3 }, { damage: 6.4, startupF: 20, activeF: 3 }] },
               dash: { damage: 10.4, startup: fighterFr(8), active: fighterFr(6), recovery: fighterFr(17), baseKb: 250, growthKb: 2.9, lift: 140, reach: 46, radius: 34 },
-              fsmash: { damage: 16.5, baseKb: 360, growthKb: 4.3, reach: 54, radius: 36, startup: fighterFr(13), active: fighterFr(4), recovery: fighterFr(26) },
+              fsmash: { damage: 16.5, baseKb: 360, growthKb: 4.3, reach: 60, radius: 36, startup: fighterFr(13), active: fighterFr(4), recovery: fighterFr(26) }, // CHAR_SIZES_GRABS §4-1/§6: 横スマ最遠端 19.1u (top基準)。リンク 62 とほぼ同長のため 60
               usmash: { damage: 15.4, baseKb: 350, lift: 270, startup: fighterFr(8), active: fighterFr(15), recovery: fighterFr(53), hits: [{ damage: 1.0, startupF: 8, activeF: 3 }, { damage: 0.4, startupF: 14, activeF: 3 }, { damage: 14.0, startupF: 20, activeF: 3 }] },
               dsmash: { damage: 14.6, baseKb: 340, startup: fighterFr(8), active: fighterFr(9), recovery: fighterFr(34), hits: [{ damage: 0.6, startupF: 8, activeF: 3 }, { damage: 14.0, startupF: 14, activeF: 3 }] },
               // 空中攻撃: ツルハシの振り回し。空下は下向きの振り (メテオではない)。
@@ -1247,7 +1255,7 @@ app.prepare().then(() => {
               // 空前: 遅い判定 (10-11F) がメテオ 270°。エンジンに判定窓の仕組みが
               // ないため全判定に spike (近似)。
               fair: { damage: 10.5, startup: fighterFr(8), active: fighterFr(4), recovery: fighterFr(19), landingLagF: 12, reach: 48, spike: true },
-              bair: { damage: 11.5, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(31), landingLagF: 12, reach: 48 },
+              bair: { damage: 11.5, startup: fighterFr(12), active: fighterFr(4), recovery: fighterFr(31), landingLagF: 12, reach: 52 }, // CHAR_SIZES_GRABS §4-2: 後空ツルハシ 9.8u は前空 9.0u より長い
               uair: { damage: 7.15, startup: fighterFr(4), active: fighterFr(5), recovery: fighterFr(4), landingLagF: 10, lift: 220 },
               // 空下: 本家 18.0% / 20F / 59F / 18F。金床 (鉄 1 を消費。鉄がないと 19F の失敗モーション)。
               // 着地した瞬間 (F1) に着地判定が出る (本家 §5)。着地判定は金床の胴体 10.0% とする。近似値（未確認）。
@@ -1282,7 +1290,8 @@ app.prepare().then(() => {
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [47, 3, 30] },
           airDodgeDirTotals: { down: 64, diagDown: 72, side: 78, diagUp: 90, up: 100 },
           dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 52 },
-          w: 56, h: 86,
+          w: 67, h: 86,
+          grabReach: { stand: 142, dash: 133, pivot: 147 },
           colors: { main: "#5c2d91", dark: "#3a1c5c", light: "#9b7ed9", accent: "#e52521", skin: "#e8c39e" },
           moves: {
               jab: { damage: 3, startup: fighterFr(6), active: fighterFr(3), recovery: fighterFr(13), reach: 40, radius: 32 }, // 本家は10連ジャブ (1段目 3.0%/6F/22F)。2段目以降は連打入力のため1段目のみ。
@@ -1326,7 +1335,8 @@ app.prepare().then(() => {
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
           airDodgeDirTotals: { down: 63, diagDown: 67, side: 75, diagUp: 88, up: 95 },
           dodgeStale: { spot: 29, rollFwd: 38, rollBack: 43, air: 51 },
-          w: 72, h: 100,
+          w: 84, h: 112,
+          grabReach: { stand: 187, dash: 200, pivot: 261 },
           colors: { main: "#d9822b", dark: "#8a5a1a", light: "#f5c04e", accent: "#2f9e44", skin: "#f2c14e" },
           moves: {
               jab: { damage: 4, startup: fighterFr(7), active: fighterFr(3), recovery: fighterFr(15), reach: 44, radius: 34 }, // 本家は2連 (1段目 4.0%/7F/25F、2段目 7.0%/9F)。2段目は10Fから繋がるため1段目のみ。
@@ -1372,7 +1382,8 @@ app.prepare().then(() => {
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
           airDodgeDirTotals: { down: 66, diagDown: 73, side: 79, diagUp: 91, up: 103 },
           dodgeStale: { spot: 29, rollFwd: 38, rollBack: 43, air: 51 },
-          w: 66, h: 98,
+          w: 80, h: 114,
+          grabReach: { stand: 131, dash: 140, pivot: 183 },
           colors: { main: "#3d3d5c", dark: "#232338", light: "#6b6b9e", accent: "#e52521", skin: "#d8b48f" },
           moves: {
               jab: { damage: 11, startup: fighterFr(7), active: fighterFr(3), recovery: fighterFr(16), reach: 44, radius: 34, electric: true }, // 本家は電気属性。
@@ -3512,7 +3523,16 @@ app.prepare().then(() => {
   function fighterGrabHoldTime(victimDamage) {
       return Math.max(0.35, 1.4 - victimDamage * 0.006);
   }
-  /** つかみ判定 (地上の相手に 112px 以内)。成功時はつかみ状態にする。 */
+  /** つかみ判定 (地上の相手にキャラ別射程以内)。成功時はつかみ状態にする。
+      射程は CharacterDef.grabReach の立ち値 (CHAR_SIZES_GRABS §3-3 の最遠端を
+      マリオ 112px = 12.0u 基準で換算)。走行中 (f.dashing) はダッシュ値を
+      使う。ピボット値はエンジンに方向転換の状態がないため未使用 (参照用)。
+      仮定：エンジンの判定は中心間距離 (|dx|) のため、§3-3 の推奨 px
+      (本家の最遠端＝topボーン中心〜判定先端) をそのまま中心間射程として
+      使う。厳密には本家は判定先端が相手のハートボックスに触れれば成立する
+      ため、相手の半幅分だけ本家より厳しい側の近似になる。既存の §5 回帰
+      テスト (105px 届く／120px 届かない) がマリオ 112px を固定している
+      ため、相手半径分の加算は見送る。 */
   function fighterTryGrabConnect(f, state) {
       const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge && o.grabbedBy == null && o.swallowed == null && o.grounded && o.downed <= 0);
       if (!victim)
@@ -3520,10 +3540,15 @@ app.prepare().then(() => {
       const dx = victim.x + victim.w / 2 - (f.x + f.w / 2);
       const dy = victim.y - f.y;
       const inFront = Math.sign(dx) === f.facing || Math.abs(dx) < 40;
-      // スティーブの釣り竿つかみ (本家 §6): テザーつかみで射程が長い (160px。正確な射程は未確認。近似値（未確認）)。
+      // スティーブの釣り竿つかみ (CHAR_SIZES_GRABS §3-3): テザーつかみで射程が
+      // 長い。最遠端 31.9u → 298px (grabReach.stand)。ダッシュ／ピボットは
+      // 近接枠 12.6u → 118px。
       // サムスのグラップルビーム (NEW_CHARS): テザーつかみで全キャラ最長の射程
       // (本家は射程が長い。正確な数値は未確認のため 220px とする。近似値（未確認）)。
-      const range = f.charId === "steve" ? 160 : f.charId === "samus" ? 220 : 112;
+      // 新キャラ (ファルコン／マルス／ヨッシー) は本仕様書の対象外のため既定 112px。
+      const gr = (0, fighterGetCharacter)(f.charId).grabReach;
+      const range = f.charId === "samus" ? 220
+          : gr != null ? (f.dashing ? gr.dash : gr.stand) : 112;
       if (Math.abs(dx) < range && Math.abs(dy) < 60 && inFront) {
           f.grabbing = victim.id;
           victim.grabbedBy = f.id;
@@ -4807,11 +4832,11 @@ app.prepare().then(() => {
       f.grabStartup = 0;
   }
   /** つかみ発生 (キャラ別フレーム。本家 §14-1: UFD)。立ちつかみはこのフレーム数だけ
-      遅れて判定する。クッパ・ガノンは UFD / Dragdown の抜粋に掴み発生の記載がなく
-      未検証のため 0 (従来通り即判定) のままにしてある。 */
+      遅れて判定する。クッパ・ガノンは CHAR_SIZES_GRABS §3-1 で発生 8F (8-10F)
+      が確認されたため追加 (2026-11-15)。 */
   const GRAB_STARTUP_F = {
       mario: 6, link: 6, pikachu: 7, kirby: 6, donkeyKong: 8, fox: 6,
-      krool: 8, steve: 13, kazuya: 7,
+      krool: 8, steve: 13, kazuya: 7, bowser: 8, ganondorf: 8,
       // NEW_CHARS (2026-11-15): ファルコン 6F / マルス 6F / ヨッシー 14F (舌) /
       // サムス 15F (グラップルビーム。全キャラ最遅級)。
       falcon: 6, marth: 6, yoshi: 14, samus: 15,
@@ -6009,7 +6034,7 @@ app.prepare().then(() => {
                       f.grabStartup = startupF / 60;
                   }
                   else if (!fighterTryGrabConnect(f, state)) {
-                      // クッパ・ガノンは発生未検証のため従来通り即判定。
+                      // 発生 0 のキャラ (GRAB_STARTUP_F 未登録の新キャラのみ) は即判定。
                       // つかみ空振りは後隙 30f (本家と同じく反撃される)
                       f.grabCooldown = 0.5;
                       f.grabWhiff = 0.5;
