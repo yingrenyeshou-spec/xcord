@@ -2129,6 +2129,9 @@ app.prepare().then(() => {
           dropThrough: 0,
           groundPlatform: -1,
           respawn: 0,
+          koKind: null,
+          koX: 0,
+          koY: 0,
           flashing: 0,
           lastHitElectric: false,
           lastHitBy: null,
@@ -2202,11 +2205,15 @@ app.prepare().then(() => {
           suddenDeathT: 0,
           bobOmb: null,
           bobOmbSpawned: false,
+          bobOmbNextT: 20, // サドンデス開始から 20 秒 (シュリンク完了 6 秒 + 14 秒) で初落下、以後 5 秒ごと。
           slowmoT: 0,
           koZoom: null,
           /** スペシャルズーム (NEW_CHARS N11): ファルコンパンチのヒット時のみ出る
               決めポーズ演出。UI は t > 0 の間、x, y を中心にズームして描く */
           specialZoom: null,
+          finishZoom: null,
+          hitZoom: null,
+          shakeKind: null,
           finishing: 0,
           projId: 1,
       };
@@ -2491,6 +2498,7 @@ app.prepare().then(() => {
           }
       }
       state.shake = 1;
+      state.shakeKind = "large"; // TNT の大爆発
   }
   /** ブロックを置く (本家 §4)。空中で通常必殺を押すと真下に置く。
       素材は最も弱いものから消費する (土 2・木 2・石 1・鉄 1)。
@@ -3968,6 +3976,7 @@ app.prepare().then(() => {
       victim.vx = 0;
       state.shieldBreaks.push({ fighter: victim.id, x: victim.x + victim.w / 2, y: victim.y });
       state.shake = Math.min(1, state.shake + 0.5);
+      state.shakeKind = "medium"; // シールドブレイク
   }
   /** ダメージ・吹っ飛び・ヒットラグ・シールド判定をまとめて適用する。 */
   function fighterApplyHit(state, attacker, victim, o) {
@@ -4344,6 +4353,54 @@ app.prepare().then(() => {
           victim.balloonT = 0;
           victim.balloonBoost = 1;
       }
+      // --- カメラ本家化 (CAMERA §33 / C5・C9・C11・C12) ---
+      // 撃墜予測: DI を考慮せず (本家の Finish Zoom と同じ)、ふっとびの初速と角度だけで
+      // ブラスト到達を予測する。重力のみで 1.5 秒先まで見る (空気摩擦なしの保守的予測)。
+      // 除外: 決着済み・サドンデス中 (全員 1 ストックのため毎回「勝利確定」になってしまう)・
+      // タイム制の残り 5 秒 (本家: ファイナルカウントダウン中は Special/Finish Zoom 無効)。
+      if (!state.over && state.finishing <= 0 && !state.suddenDeath && victim.stocks > 0
+          && !(state.timeLimit > 0 && state.timeLimit - state.fightTime < 5)) {
+          const st = fighterGetStage(state.stageId);
+          const bs = state.blastScale;
+          const bcx = st.width / 2, bcy = st.height / 2;
+          const bl = bcx + (st.blast.left - bcx) * bs;
+          const br = bcx + (st.blast.right - bcx) * bs;
+          const bt = bcy + (st.blast.top - bcy) * bs;
+          const bb = bcy + (st.blast.bottom - bcy) * bs;
+          let px = victim.x + victim.w / 2, py = victim.y + victim.h / 2;
+          let pvx = victim.vx, pvy = victim.vy;
+          let crossed = false;
+          for (let i = 0; i < 180; i++) {
+              pvy += FIGHTER_GRAVITY * FIGHTER_STEP;
+              px += pvx * FIGHTER_STEP;
+              py += pvy * FIGHTER_STEP;
+              if (px < bl || px > br || py > bb || py < bt) {
+                  crossed = true;
+                  break;
+              }
+          }
+          if (crossed) {
+              // 中心は「予測される撃墜点と今の位置の中間」(画面内に収まりやすい。C5)。
+              const cxp = (victim.x + victim.w / 2 + px) / 2;
+              const cyp = (victim.y + victim.h / 2 + py) / 2;
+              if (victim.stocks === 1) {
+                  // 勝利確定 KO: フィニッシュズーム (赤)。スローは UI 側 (slowmoRef) で出す
+                  // (エンジンの slowmoT は決着 KO 時のみ。ヒット時に立てると fix-check の
+                  // ヒットラグ計測が凍結する)。
+                  state.finishZoom = { x: cxp, y: cyp, t: 0.5 };
+              }
+              else if (!state.koZoom) {
+                  // 早期 KO ズーム: 撃墜確定「後」ではなく当たった瞬間から寄せる (C5)。
+                  // t0 を持たせて UI が立ち上がりをイージングできるようにする。
+                  state.koZoom = { x: cxp, y: cyp, t: 1.2, t0: 1.2 };
+              }
+          }
+      }
+      // ヒットズーム (C11): 重い一撃の瞬間の小ズーム (UI が ×1.05・0.15 秒で合成)。
+      if (o.heavy || kb > 500)
+          state.hitZoom = { t: 0.15 };
+      // シェイクのパターン (C12): ノックバック量で大・中・小を決める (桜井式)。
+      state.shakeKind = kb > 700 ? "large" : kb > 400 ? "medium" : "small";
       // 被弾でフットストゥールの連続回数をリセット (踏む側が殴られたら連鎖は切れる)。
       victim.footstools = 0;
       // ヒットストップの揺れ (本家 B-2): 受ける側を大きく・与える側を小さく。
@@ -4414,6 +4471,7 @@ app.prepare().then(() => {
           }
       }
       state.shake = Math.min(1, state.shake + 0.4);
+      state.shakeKind = "medium"; // ボムの爆発
   }
   /** ヨッシーのタマゴの爆発 (NEW_CHARS N6): 半径 40 の爆風 (6%)。持ち主には当たらない。
       寿命切れ・固い足場への接触で爆発する。相手への直接の接触は fighterUpdateProjectiles の
@@ -4453,6 +4511,7 @@ app.prepare().then(() => {
           }
       }
       state.shake = 1;
+      state.shakeKind = "large"; // ボブ-omb の大爆発
   }
   /** ストーン着地の衝撃波 (クッパボム 11% / ウィザードフット 8%。本家通り。
       カービィのストーンには衝撃波がないため SpecialDef.shockwave のない技は
@@ -4482,6 +4541,7 @@ app.prepare().then(() => {
           }
       }
       state.shake = Math.min(1, state.shake + 0.4);
+      state.shakeKind = "medium"; // タマゴの爆発
   }
   /** ダークダイブの頂点爆発 (ガノンドロフ)。運んだ相手をふくめ、近くの相手を
       吹っ飛ばす (本家と同じ 17%)。攻撃処理側の終了チェックと着地処理側の両方
@@ -4509,6 +4569,7 @@ app.prepare().then(() => {
       if (f.commandGrab)
           fighterReleaseCommandGrab(state, f);
       state.shake = Math.min(1, state.shake + 0.4);
+      state.shakeKind = "medium"; // ダークダイブの爆発
   }
   /** 王冠が頭に戻るまでの時間 (本家 Crownerang: 地面で 12 秒、崖外に落ちても 12 秒)。 */
   const CROWN_RESPAWN_TIME = 12;
@@ -5192,6 +5253,21 @@ app.prepare().then(() => {
           if (state.specialZoom.t <= 0)
               state.specialZoom = null;
       }
+      // フィニッシュズーム・ヒットズーム (CAMERA §33)。
+      if (state.finishZoom) {
+          state.finishZoom.t -= FIGHTER_STEP;
+          if (state.finishZoom.t <= 0)
+              state.finishZoom = null;
+      }
+      if (state.hitZoom) {
+          state.hitZoom.t -= FIGHTER_STEP;
+          if (state.hitZoom.t <= 0)
+              state.hitZoom = null;
+      }
+      // シェイクの減衰 (CAMERA §33 / C1): エンジンで減衰させる (4.8/秒。旧 UI 減衰 0.08/フレームと同じ速度)。
+      // オンラインはサーバ (server.js の移植エンジン) が同じ fighterTickOnce を回すため、
+      // サーバ側の shake もここで減衰する (C1 の根本修正。UI 側の減衰は二重になるため廃止)。
+      state.shake = Math.max(0, state.shake - FIGHTER_STEP * 4.8);
       if (state.finishing > 0) {
           state.finishing -= FIGHTER_STEP;
           if (state.finishing <= 0) {
@@ -5345,6 +5421,8 @@ app.prepare().then(() => {
               continue;
           if (f.respawn > 0) {
               f.respawn = Math.max(0, f.respawn - FIGHTER_STEP);
+              if (f.respawn === 0)
+                  f.koKind = null; // 復活完了 (KO 種別をクリア)
               fighterSyncEdges(f, input);
               continue;
           }
@@ -7468,11 +7546,23 @@ app.prepare().then(() => {
                           vyMult: d.vyMult,
                           staleKind: atk.kind,
                       });
-                      // スペシャルズーム (NEW_CHARS N11): ファルコンパンチのヒット時のみ出る。
-                      // ニーのヒットでは出ない (本家と同じ)。UI が読む (描画実装は別バッチ)。
-                      if (beh === "falconPunch") {
+                      // スペシャルズーム (NEW_CHARS N11 / CAMERA §33): 「遅くて当てにくい強技」のヒット時に出る。
+                      // ニーのヒットでは出ない (本家と同じ)。UI が読んで青フラッシュ + 火花 + ズーム + スローを出す。
+                      // 除外: タイム制の残り 5 秒 (本家: ファイナルカウントダウン中は Special/Finish Zoom 無効)。
+                      // スローはファルコンパンチだけエンジンで立て、魔王拳・ジャイアントパンチは UI 側 (slowmoRef) で出す。
+                      // (エンジンの slowmoT は fix-check のヒットラグ計測 — 魔王拳 46〜54 tick — を凍結させるため)。
+                      const noZoom = state.timeLimit > 0 && state.timeLimit - state.fightTime < 5;
+                      if (!noZoom && beh === "falconPunch") {
                           state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
                           state.slowmoT = Math.max(state.slowmoT, 0.35);
+                      }
+                      else if (!noZoom && beh === "hammer" && f.charId === "ganondorf") {
+                          // 魔王拳 (ワーロックパンチ)。カービィのハンマー (同じ behavior) では出ない (本家通り)。
+                          state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
+                      }
+                      else if (!noZoom && beh === "chargePunch" && (atk.charge ?? 0) >= 0.99) {
+                          // フルチャージのジャイアントパンチ (本家 Special Zoom 対象)。
+                          state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
                       }
                       if (isCape)
                           victim.facing = (f.facing * -1);
@@ -8014,9 +8104,22 @@ app.prepare().then(() => {
               // コマンドつかみ (本家 §14-4): 撃墜された掴み手は相手を解放する。
               if (f.commandGrab)
                   fighterReleaseCommandGrab(state, f);
-              state.koEvents.push({ fighter: f.id, by: f.lastHitBy, x: f.x, y: f.y });
+              // KO の種類 (CAMERA §33 / C10): 上ブラスト越えは Star / Screen をランダムで
+              // (本家はほぼランダム。frame ハッシュで決める)、横・下はブラスト KO。
+              // サドンデス中・残り 5 秒は Star / Screen KO なし (本家 §1.6)。
+              const crossedTop = f.y + f.h < bt;
+              const noStarScreen = state.suddenDeath || (state.timeLimit > 0 && state.timeLimit - state.fightTime < 5);
+              const koKind = crossedTop && !noStarScreen
+                  ? ((state.frame * 2654435761) >>> 0) % 2 === 0 ? "star" : "screen"
+                  : "blast";
+              f.koKind = koKind;
+              f.koX = f.x + f.w / 2;
+              f.koY = f.y + f.h / 2;
+              state.koEvents.push({ fighter: f.id, by: f.lastHitBy, x: f.x, y: f.y, kind: koKind });
               state.shake = 1;
-              state.koZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: f.stocks === 0 ? 1.0 : 0.6 };
+              state.shakeKind = "large";
+              const koT = f.stocks === 0 ? 1.0 : 0.6;
+              state.koZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: koT, t0: koT };
               if (f.stocks <= 0) {
                   f.respawn = 0;
                   if (state.finishing <= 0 && !state.over) {
@@ -8032,7 +8135,9 @@ app.prepare().then(() => {
                   f.vx = 0;
                   f.vy = 0;
                   f.damage = 0;
-                  f.respawn = 1.0; // 復活フリーズ 60F (本家: rebirth_move_frame 60F)。
+                  // 復活までの時間 (CAMERA §33 / C10): Star KO は約 2 秒 (最長)、Screen KO はそれより速く、
+                  // ブラスト KO は 1.0 秒 (従来通り)。本家: Screen KO は Star KO より速い。
+                  f.respawn = koKind === "star" ? 2.0 : koKind === "screen" ? 1.2 : 1.0;
                   f.invuln = FIGHTER_RESPAWN_INVULN;
                   f.grounded = false;
                   f.groundPlatform = -1;
@@ -8155,29 +8260,57 @@ app.prepare().then(() => {
       fighterUpdateCrownItems(state);
       // スティーブの設置物 (本家 §1-§4): トロッコ・TNT・ブロック・作業台の更新。
       fighterUpdateSteveEntities(state, inputs);
+      // 虫眼鏡ダメージ (CAMERA §33 / C3): 画面外 (カメラ境界の外) にいる間 1.2%/秒 (1v1)。
+      // カメラ式は UI と同じ (2人の中点・距離ズーム・クランプ)。150% で止まる (本家)。
+      // 復活中・ストック 0・決着後・カウントダウン中は対象外。
+      if (!state.over && state.finishing <= 0 && state.countdown <= 0) {
+          const fa = state.fighters[0], fb = state.fighters[1];
+          const lmx = (fa.x + fa.w / 2 + fb.x + fb.w / 2) / 2;
+          const lmy = (fa.y + fa.h / 2 + fb.y + fb.h / 2) / 2;
+          const ldist = Math.hypot(fa.x - fb.x, (fa.y - fb.y) * 0.7);
+          const lscale = Math.min(1.45, Math.max(0.95, 1.38 - ldist * 0.0004));
+          const lcamX = Math.min(960, Math.max(320, lmx));
+          const lcamY = Math.min(460, Math.max(280, lmy));
+          const halfW = 640 / lscale, halfH = 360 / lscale;
+          for (const f of state.fighters) {
+              if (f.stocks <= 0 || f.respawn > 0 || f.damage >= 150)
+                  continue;
+              const ccx = f.x + f.w / 2, ccy = f.y + f.h / 2;
+              const off = ccx < lcamX - halfW || ccx > lcamX + halfW || ccy < lcamY - halfH || ccy > lcamY + halfH;
+              if (off)
+                  f.damage = Math.min(150, f.damage + 1.2 * FIGHTER_STEP);
+          }
+      }
       // ---- サドンデス (制限時間切れ) ----
       if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && state.fightTime >= state.timeLimit) {
           state.suddenDeath = true;
           state.suddenDeathT = 0;
           // ブラストゾーンはここから徐々に縮む (下のスクリーンシュリンクで 1.0 → 0.72)。
           state.blastScale = 1;
+          state.bobOmbNextT = 20; // シュリンク完了 (6 秒) + 14 秒で初落下。
           for (const f of state.fighters) {
               if (f.stocks > 0)
                   f.damage = 300;
           }
           state.shake = 1;
+          state.shakeKind = "large";
       }
-      // サドンデスの進行: スクリーンシュリンク + ボブ-omb (本家 §3)。
+      // サドンデスの進行: スクリーンシュリンク + ボブ-omb (本家 §3 / CAMERA §33)。
       if (state.suddenDeath && !state.over && state.finishing <= 0) {
           state.suddenDeathT += FIGHTER_STEP;
-          // スクリーンシュリンク: ブラストゾーンが 30 秒かけて 1.0 → 0.72 まで縮む。
-          state.blastScale = Math.max(0.72, 1 - 0.28 * Math.min(1, state.suddenDeathT / 30));
-          // ボブ-omb: サドンデス開始 14 秒後に 1 回だけ落下してくる。
-          if (!state.bobOmbSpawned && state.suddenDeathT >= 14) {
+          // スクリーンシュリンク (CAMERA §33 / C17): スクイッドシスターズの数値 (660F) を
+          // xcord のステージ幅に合わせて 6 秒 (360F。仮置き 300〜400F) に短縮。
+          // カメラ側も blastScale に連動してズームインする (UI の Screen Shrink)。
+          state.blastScale = Math.max(0.72, 1 - 0.28 * Math.min(1, state.suddenDeathT / 6));
+          // ボブ-omb: シュリンク完了から 14 秒後 (開始 20 秒) に初落下し、以後 5 秒ごと (本家は繰り返し落下)。
+          if (state.suddenDeathT >= state.bobOmbNextT) {
+              state.bobOmbNextT += 5;
               state.bobOmbSpawned = true;
-              const main = fighterMainPlatform(state);
-              const bx = main.x + 80 + ((state.frame * 7919) % Math.max(1, main.w - 160));
-              state.bobOmb = { x: bx, y: -60, vy: 0 };
+              if (!state.bobOmb) {
+                  const main = fighterMainPlatform(state);
+                  const bx = main.x + 80 + ((state.frame * 7919) % Math.max(1, main.w - 160));
+                  state.bobOmb = { x: bx, y: -60, vy: 0 };
+              }
           }
           if (state.bobOmb) {
               const b = state.bobOmb;

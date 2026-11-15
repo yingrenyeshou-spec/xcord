@@ -1287,14 +1287,30 @@ function bgHash(i: number, salt: number): number {
   return v - Math.floor(v);
 }
 
-function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, shake: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340) {
+// 画面シェイクのオフセット (CAMERA §33 / 桜井式 C12)。
+// 大・中・小・継続でパターン自体を変える (単なる振幅スケーリングではない)。
+// 振幅は仮置き (本家未確認): 大 8px / 中 5px / 小 3px / 継続 6px。画面固定の px 単位で返すため、
+// カメラのズーム量によらず見た目の揺れ幅は一定 (本家「寄り引きで振幅を変える」の同等物)。
+// 最初に強く徐々に減衰するのは shake (0..1) の減衰で表現する。
+function shakeOffset(shake: number, kind: "large" | "medium" | "small" | "quake" | null, t: number): { x: number; y: number } {
+  if (shake <= 0.01) return { x: 0, y: 0 };
+  const k = kind ?? "medium";
+  const amp = k === "large" ? 8 : k === "small" ? 3 : k === "quake" ? 6 : 5;
+  const a = amp * shake;
+  if (k === "small") return { x: 0, y: a * Math.sin(t * 175) }; // 縦揺れのみ
+  if (k === "quake") return { x: a * 0.6 * Math.sin(t * 57), y: a * 0.4 * Math.sin(t * 82 + 1) }; // 地震のような低周波の継続振動
+  if (k === "large") return { x: a * Math.sin(t * 195), y: a * 0.8 * Math.sin(t * 170 + 0.7) };
+  return { x: a * 0.5 * Math.sin(t * 145 + 1.3), y: a * Math.sin(t * 175) }; // 中: 縦 + 弱い横
+}
+
+// ステージ描画 (CAMERA §33 / C8・C12): シェイクはここでは掛けない。描画側の render で
+// カメラ全体 (ステージ + ファイター) に桜井式シェイクを掛ける (カメラを動かす方式)。
+// 視差には合成後のカメラ中心 (cx/cy) を渡す (従来は合成前の cam.x/cam.y でずれていた)。
+function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340) {
   const stage = getStage(stageId);
   // 動く足場は state.platforms (ライブ位置) を描く。未対応の古い状態では静的レイアウトにフォールバック。
   const live = platforms ?? stage.platforms;
   ctx.save();
-  if (shake > 0.01) {
-    ctx.translate((Math.random() - 0.5) * 22 * shake, (Math.random() - 0.5) * 22 * shake);
-  }
   // ステージごとの空グラデーション (テーマ3種では足りないため id で分ける)。
   const grad = ctx.createLinearGradient(0, 0, 0, STAGE_H);
   if (stageId === "harbor") {
@@ -1922,8 +1938,11 @@ function drawMiniFighter(ctx: CanvasRenderingContext2D, charId: string, cx: numb
 
 // 150% 以上のファイターが画面外にいるとき、画面端に円形ルーペで居場所と % を出す。
 // (従来の画面外マーカーは無かったため新規。カメラの scale / 中心から画面位置を計算する)。
-function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], color: string, t: number, scale: number, camX: number, camY: number) {
-  if (f.stocks <= 0 || f.respawn > 0 || f.damage < 150) return;
+// 画面外ルーペ (CAMERA §33 / C3・C4): 画面外のファイターを画面端の円に表示する。
+// 本家式: ダメージによらず画面外なら表示 (旧 150% ゲートは撤廃)、ブラストに近いほど小さく、
+// 非常に近いと縁が黄色く点滅する。虫眼鏡ダメージはエンジン側で入る (1.2%/秒、150% で停止)。
+function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], color: string, t: number, scale: number, camX: number, camY: number, blast: { left: number; right: number; top: number; bottom: number }, blastScale: number) {
+  if (f.stocks <= 0 || f.respawn > 0) return;
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
   const sx = (cx - camX) * scale + STAGE_W / 2;
@@ -1932,15 +1951,25 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   if (sx >= -M && sx <= STAGE_W + M && sy >= -M && sy <= STAGE_H + M) return;
   const lx = Math.max(70, Math.min(STAGE_W - 70, sx));
   const ly = Math.max(96, Math.min(STAGE_H - 70, sy));
-  const R = 56;
-  // ルーペの円 (プレイヤー色のリング + 暗い内側)。
+  // ブラストへの近さで半径を変える (近いほど小さい。本家: ブラストに近いほど小さくなる)。
+  // ブラストは blastScale でステージ中心 (640, 360) から縮む (エンジンの KO 判定と同じ式)。
+  const bcx = STAGE_W / 2, bcy = STAGE_H / 2;
+  const bl = bcx + (blast.left - bcx) * blastScale;
+  const br = bcx + (blast.right - bcx) * blastScale;
+  const bt = bcy + (blast.top - bcy) * blastScale;
+  const bb = bcy + (blast.bottom - bcy) * blastScale;
+  const dBlast = Math.min(cx - bl, br - cx, cy - bt, bb - cy);
+  const prox = Math.max(0, Math.min(1, dBlast / 400));
+  const R = 56 * (0.45 + 0.55 * prox);
+  const nearBlast = prox < 0.25;
+  // ルーペの円 (プレイヤー色のリング + 暗い内側)。ブラスト間際は縁が黄色く点滅する。
   ctx.save();
   ctx.fillStyle = "rgba(10,8,24,0.85)";
   ctx.beginPath();
   ctx.arc(lx, ly, R, 0, Math.PI * 2);
   ctx.fill();
   ctx.lineWidth = 4;
-  ctx.strokeStyle = color;
+  ctx.strokeStyle = nearBlast && Math.floor(t * 8) % 2 === 0 ? "#ffd60a" : color;
   ctx.stroke();
   // 中のミニファイター (1.25 倍表示と同じ大きさ。円でクリップする)。
   ctx.save();
@@ -1969,6 +1998,116 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   ctx.strokeText(pct, lx, ly + R + 34);
   ctx.fillStyle = damageColor(f.damage);
   ctx.fillText(pct, lx, ly + R + 34);
+  ctx.restore();
+}
+
+// 4点星の形 (CAMERA §33 / C10: Star KO の星)。中心 (x, y)・半径 r・色で描く。
+function drawStarShape(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.quadraticCurveTo(x, y, x, y + r);
+  ctx.quadraticCurveTo(x, y, x - r, y);
+  ctx.quadraticCurveTo(x, y, x, y - r);
+  ctx.fill();
+  ctx.restore();
+}
+
+// KO 種別オーバーレイ (CAMERA §33 / C10: Star KO / Screen KO の区別)。
+// Star: 画面上部で光る星 (小さくなりながら消える)。Screen: 白い閃光の円 + 星。
+// 位置は koX/koY を画面座標に変換してクランプする (画面固定、見切れない)。
+function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number) {
+  for (const f of m.fighters) {
+    if (!f.koKind || f.respawn <= 0) continue;
+    const sx = Math.max(50, Math.min(STAGE_W - 50, (f.koX - cx) * scale + STAGE_W / 2));
+    const sy = Math.max(50, Math.min(STAGE_H - 50, (f.koY - cy) * scale + STAGE_H / 2));
+    const dur = f.koKind === "star" ? 2.0 : 1.2;
+    const p = Math.min(1, Math.max(0, 1 - f.respawn / dur));
+    if (f.koKind === "star") {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - p);
+      drawStarShape(ctx, sx, sy, 26 * (1 - p * 0.6), "#ffffff");
+      ctx.restore();
+    } else if (f.koKind === "screen") {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 0.8 * (1 - p));
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 12 + p * 60, 0, Math.PI * 2);
+      ctx.stroke();
+      drawStarShape(ctx, sx, sy, 34 * (1 - p * 0.5), "#ffffff");
+      ctx.restore();
+    }
+  }
+}
+
+// レーダー (CAMERA §33 / C3): 画面隅のミニマップ。ブラストゾーン・カメラ範囲・各キャラの位置 (色ドット)。
+// 画面外のファイターがいるときだけ表示する。サイズは仮置き (本家の表示サイズは未確認)。
+function drawRadar(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, camX: number, camY: number, colors: string[]) {
+  const stage = getStage(m.stageId);
+  const bs = m.blastScale;
+  const bcx = STAGE_W / 2, bcy = STAGE_H / 2;
+  const bl = bcx + (stage.blast.left - bcx) * bs;
+  const br = bcx + (stage.blast.right - bcx) * bs;
+  const bt = bcy + (stage.blast.top - bcy) * bs;
+  const bb = bcy + (stage.blast.bottom - bcy) * bs;
+  // 画面外のファイターがいなければ出さない。
+  const off = m.fighters.some((f) => {
+    if (f.stocks <= 0 || f.respawn > 0) return false;
+    const sx = (f.x + f.w / 2 - camX) * scale + STAGE_W / 2;
+    const sy = (f.y + f.h / 2 - camY) * scale + STAGE_H / 2;
+    return sx < -30 || sx > STAGE_W + 30 || sy < -30 || sy > STAGE_H + 30;
+  });
+  if (!off) return;
+  const RW = 150, RH = 100, RX = STAGE_W - RW - 16, RY = STAGE_H - RH - 16;
+  const mx = (v: number) => RX + ((v - bl) / (br - bl)) * RW;
+  const my = (v: number) => RY + ((v - bt) / (bb - bt)) * RH;
+  ctx.save();
+  ctx.fillStyle = "rgba(8,6,20,0.72)";
+  ctx.fillRect(RX, RY, RW, RH);
+  ctx.strokeStyle = "rgba(255,255,255,0.5)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(RX, RY, RW, RH);
+  // ブラストゾーン (赤い枠) とカメラ範囲 (白い矩形)。
+  ctx.strokeStyle = "rgba(255,46,99,0.8)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(RX + 2, RY + 2, RW - 4, RH - 4);
+  const vx0 = Math.max(bl, camX - 640 / scale), vx1 = Math.min(br, camX + 640 / scale);
+  const vy0 = Math.max(bt, camY - 360 / scale), vy1 = Math.min(bb, camY + 360 / scale);
+  ctx.strokeStyle = "rgba(255,255,255,0.85)";
+  ctx.strokeRect(mx(vx0), my(vy0), Math.max(2, mx(vx1) - mx(vx0)), Math.max(2, my(vy1) - my(vy0)));
+  // 各キャラの位置 (色ドット)。
+  m.fighters.forEach((f, i) => {
+    if (f.stocks <= 0) return;
+    ctx.fillStyle = colors[i];
+    ctx.beginPath();
+    ctx.arc(mx(f.x + f.w / 2), my(f.y + f.h / 2), 4, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.restore();
+}
+
+// 画面外アイテムの簡易マーカー (CAMERA §33 / C19): 王冠・ボブ-omb が画面外にあるとき、
+// 画面端に矢印だけを出す (ルーペの円は出さない)。
+function drawOffscreenItemMarker(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, scale: number, camX: number, camY: number) {
+  const sx = (x - camX) * scale + STAGE_W / 2;
+  const sy = (y - camY) * scale + STAGE_H / 2;
+  const M = 16;
+  if (sx >= -M && sx <= STAGE_W + M && sy >= -M && sy <= STAGE_H + M) return;
+  const lx = Math.max(24, Math.min(STAGE_W - 24, sx));
+  const ly = Math.max(24, Math.min(STAGE_H - 24, sy));
+  const ang = Math.atan2(sy - ly, sx - lx);
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(lx + Math.cos(ang) * 14, ly + Math.sin(ang) * 14);
+  ctx.lineTo(lx + Math.cos(ang + 2.5) * 10, ly + Math.sin(ang + 2.5) * 10);
+  ctx.lineTo(lx + Math.cos(ang - 2.5) * 10, ly + Math.sin(ang - 2.5) * 10);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 
@@ -5311,6 +5450,16 @@ export default function FighterOnline() {
   const touchRef = useRef<{ left: boolean; right: boolean; jump: boolean; attack: boolean; shield: boolean; up: boolean; down: boolean; special: boolean; grab: boolean; taunt: boolean }>({ left: false, right: false, jump: false, attack: false, shield: false, up: false, down: false, special: false, grab: false, taunt: false });
   // カメラ (本家風: 2人の中心を追い、離れるほど引く)。描画ループでなめらかに追従する。
   const camRef = useRef({ scale: 1.2, x: STAGE_W / 2, y: 340 });
+  // カメラ演出用の状態 (CAMERA §33)。
+  const prevSpecialRef = useRef(false);
+  const prevFinishRef = useRef(false);
+  const prevRespawnRef = useRef(0);
+  const respawnCamRef = useRef(0);
+  const lastRenderRef = useRef<number | null>(null);
+  // パリィスロー (C13): サーバは slowmoT を立てないため、表示を 0.25 秒凍結する。
+  const displayRef = useRef<MatchState | null>(null);
+  const parryFreezeRef = useRef(0);
+  const prevParryRef = useRef<[number, number]>([0, 0]);
   // ヒット表示 (オンラインはヒットイベントがないためダメージ変化から作る)。
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean }[]>([]);
   const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
@@ -5402,6 +5551,13 @@ export default function FighterOnline() {
       koSplashRef.current = [];
       ringRef.current = [];
       flashRef.current = 0;
+      prevSpecialRef.current = false;
+      prevFinishRef.current = false;
+      prevRespawnRef.current = 0;
+      respawnCamRef.current = 0;
+      parryFreezeRef.current = 0;
+      prevParryRef.current = [0, 0];
+      displayRef.current = null;
       dustRef.current = [];
       meteorRef.current = [null, null];
       koBurstRef.current = null;
@@ -5490,15 +5646,23 @@ export default function FighterOnline() {
         ctx.stroke();
         ctx.restore();
       }
+    };
+
+    // KO スプラッシュ (画面固定。CAMERA §33 / C10: ワールド座標では「K.O.!」文字が
+    // カメラの画面外寄せで見切れるため、画面座標に変換して描く)。
+    const drawKoSplashScreen = (scale: number, cx: number, cy: number) => {
       koSplashRef.current = koSplashRef.current.filter((s) => s.life > 0);
       for (const s of koSplashRef.current) {
         s.life -= 1;
         const p = 1 - s.life / s.max;
         const pop = p < 0.18 ? 0.55 + (p / 0.18) * 0.75 : 1.3 - 0.3 * ((p - 0.18) / 0.82);
         const alpha = p > 0.7 ? Math.max(0, 1 - (p - 0.7) / 0.3) : 1;
+        // ワールド座標 → 画面座標に変換し、画面内に収まるようクランプしてから描く。
+        const sx = Math.max(160, Math.min(STAGE_W - 160, (s.x - cx) * scale + STAGE_W / 2));
+        const sy = Math.max(120, Math.min(STAGE_H - 120, (s.y - cy) * scale + STAGE_H / 2));
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.translate(s.x, s.y);
+        ctx.translate(sx, sy);
         ctx.scale(pop, pop);
         ctx.textAlign = "center";
         ctx.font = `900 ${s.final ? 170 : 130}px system-ui, sans-serif`;
@@ -5519,19 +5683,36 @@ export default function FighterOnline() {
           ctx.fillText(s.sub, 0, 66);
         }
         ctx.restore();
+        // スプラッシュと一緒に広がる衝撃波
         ctx.save();
         ctx.globalAlpha = alpha * (1 - p) * 0.9;
         ctx.strokeStyle = "#ffd60a";
         ctx.lineWidth = 10 * (1 - p) + 2;
         ctx.beginPath();
-        ctx.arc(s.x, s.y, 30 + p * 300, 0, Math.PI * 2);
+        ctx.arc(sx, sy, 30 + p * 300, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
     };
-    const render = () => {
+    const render = (now: number) => {
       raf = requestAnimationFrame(render);
-      const m = stateRef.current;
+      // dt (実時間・秒)。カメラの平滑・減衰は dt ベース (C6)。
+      const dtS = lastRenderRef.current == null ? 0.016 : Math.min(0.05, Math.max(0, (now - lastRenderRef.current) / 1000));
+      lastRenderRef.current = now;
+      const m0 = stateRef.current;
+      // パリィスロー (C13): サーバは slowmoT を立てないため、パリィ成立
+      // (parryFlash 0→0.4 の立ち上がり。スナップショットは 30Hz、0.4 秒 = 約12回見える)
+      // を検出して 0.25 秒だけ表示を凍結する。
+      if (m0) {
+        const cur: [number, number] = [m0.fighters[0]?.parryFlash ?? 0, m0.fighters[1]?.parryFlash ?? 0];
+        if ((cur[0] > 0 && prevParryRef.current[0] === 0) || (cur[1] > 0 && prevParryRef.current[1] === 0)) {
+          parryFreezeRef.current = 0.25;
+        }
+        prevParryRef.current = cur;
+      }
+      if (parryFreezeRef.current > 0) parryFreezeRef.current = Math.max(0, parryFreezeRef.current - dtS);
+      const m = parryFreezeRef.current > 0 && displayRef.current ? displayRef.current : m0;
+      if (m0 && parryFreezeRef.current <= 0) displayRef.current = m0;
       ctx.clearRect(0, 0, STAGE_W, STAGE_H);
       if (!m) {
         ctx.fillStyle = "#141226";
@@ -5545,31 +5726,97 @@ export default function FighterOnline() {
       // カメラ: 2人の中心を追い、離れるほど引く (本家風)。KO ズームと合成する。
       const f0 = m.fighters[0];
       const f1 = m.fighters[1];
-      const mx = (f0.x + f0.w / 2 + f1.x + f1.w / 2) / 2;
-      const my = (f0.y + f0.h / 2 + f1.y + f1.h / 2) / 2;
+      // 復活カメラ (C18): 復活開始の瞬間を検出して 0.6 秒だけ演出する。
+      const respawner = m.fighters.find((f) => f.respawn > 0);
+      if (respawner && prevRespawnRef.current <= 0) respawnCamRef.current = 0.6;
+      prevRespawnRef.current = respawner ? respawner.respawn : 0;
+      if (respawnCamRef.current > 0) respawnCamRef.current = Math.max(0, respawnCamRef.current - dtS);
+      // ふっとび先読み (C15): ふっとび中のファイターの速度を目標点に少し加算する (0.1 秒先)。
+      let leadX = 0, leadY = 0;
+      for (const f of m.fighters) {
+        if (f.hitstun > 0.05) { leadX += f.vx * 0.1; leadY += f.vy * 0.06; }
+      }
+      let mx = (f0.x + f0.w / 2 + f1.x + f1.w / 2) / 2 + leadX;
+      let my = (f0.y + f0.h / 2 + f1.y + f1.h / 2) / 2 + leadY;
       const dist = Math.hypot(f0.x - f1.x, (f0.y - f1.y) * 0.7);
       const cam = camRef.current;
       // 見やすく: 寄り気味に (近づいたときはさらに大きく)。
-      const targetScale = Math.min(1.45, Math.max(0.95, 1.38 - dist * 0.0004));
-      cam.scale += (targetScale - cam.scale) * 0.08;
-      cam.x += (Math.min(960, Math.max(320, mx)) - cam.x) * 0.1;
-      cam.y += (Math.min(460, Math.max(280, my)) - cam.y) * 0.1;
+      let targetScale = Math.min(1.45, Math.max(0.95, 1.38 - dist * 0.0004));
+      if (respawnCamRef.current > 0 && respawner) {
+        // 復活中は少し引いてスポーンへ寄せる (C18)。
+        targetScale *= 0.95;
+        mx = mx * 0.75 + (respawner.x + respawner.w / 2) * 0.25;
+        my = my * 0.75 + (respawner.y + respawner.h / 2) * 0.25;
+      }
+      if (m.suddenDeath) {
+        // サドンデス (C17 / Screen Shrink): カメラを中央に固定し、ブラスト縮小に
+        // 連動してズームインする。倍率は仮置き (本家数値は未確認)。
+        mx = STAGE_W / 2;
+        my = 340;
+        targetScale = Math.min(1.45, targetScale * (1 + (1 - m.blastScale) * 0.8));
+      }
+      // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
+      const kScale = 1 - Math.exp(-dtS / 0.2);
+      const kPos = 1 - Math.exp(-dtS / 0.16);
+      cam.scale += (targetScale - cam.scale) * kScale;
+      cam.x += (Math.min(960, Math.max(320, mx)) - cam.x) * kPos;
+      cam.y += (Math.min(460, Math.max(280, my)) - cam.y) * kPos;
       ctx.save();
       const kz = m.koZoom;
       let scale = cam.scale;
       let cx = cam.x;
       let cy = cam.y;
       if (kz && kz.t > 0) {
-        const w = Math.min(1, kz.t);
+        // 立ち上がりをイージングする (C5): 発火フレームに即最大ズームだったのを、
+        // 最初の 12% で立ち上げ、70% で保持し、残り 30% で減衰させる。
+        const t0 = kz.t0 ?? 0.6;
+        const p = Math.min(1, Math.max(0, 1 - kz.t / t0));
+        const w = p < 0.12 ? p / 0.12 : p < 0.7 ? 1 : Math.max(0, 1 - (p - 0.7) / 0.3);
         // 決着 KO (finishing 中) はさらに大きくズームする。
         scale *= 1 + (m.finishing > 0 ? 0.38 : 0.22) * w;
         cx += (kz.x - cx) * w;
         cy += (kz.y - cy) * w;
       }
-      ctx.translate(STAGE_W / 2, STAGE_H / 2);
+      // スペシャルズーム (C2): 青いとどめ演出。ズーム ×1.15 (仮置き)。
+      const sz = m.specialZoom;
+      if (sz && sz.t > 0) {
+        const w2 = Math.min(1, sz.t / 0.35);
+        scale *= 1 + 0.15 * w2;
+        cx += (sz.x - cx) * w2;
+        cy += (sz.y - cy) * w2;
+      }
+      // フィニッシュズーム (C9): 赤い勝利確定演出。ズーム ×1.3 (仮置き)。
+      const fz = m.finishZoom;
+      if (fz && fz.t > 0) {
+        const w3 = Math.min(1, fz.t / 0.5);
+        scale *= 1 + 0.3 * w3;
+        cx += (fz.x - cx) * w3;
+        cy += (fz.y - cy) * w3;
+      }
+      // ヒットズーム (C11): 重い一撃の瞬間の小ズーム ×1.05 (0.15 秒)。
+      const hz = m.hitZoom;
+      if (hz && hz.t > 0) scale *= 1 + 0.05 * (hz.t / 0.15);
+      // 画面シェイク (C12 / C8): カメラを動かす方式 (桜井式)。ステージ + ファイター全体が揺れる。
+      const sh = shakeOffset(m.shake, m.shakeKind ?? null, m.time);
+      ctx.translate(STAGE_W / 2 + sh.x, STAGE_H / 2 + sh.y);
       ctx.scale(scale, scale);
       ctx.translate(-cx, -cy);
-      drawStage(ctx, m.stageId, m.time, m.shake, m.platforms, cam.x, cam.y);
+      // 視差には合成後の中心 (cx/cy) を渡す (C8。旧 cam.x/cam.y では KO ズーム中にずれていた)。
+      // シェイクの減衰はエンジン側 (tickOnce。サーバ側も共有) で行う (C1)。
+      // UI 側の減衰行は二重減衰になるため廃止。
+      drawStage(ctx, m.stageId, m.time, m.platforms, cx, cy);
+      // スペシャルズーム / フィニッシュズームの立ち上がり (C2・C9): 青・赤の火花だけ出す
+      // (オンラインにスローは入れない。パリィスローだけクライアント側で再現する)。
+      const szOn = !!(sz && sz.t > 0);
+      const fzOn = !!(fz && fz.t > 0);
+      if (szOn && !prevSpecialRef.current && sz) {
+        sparkRef.current.push({ x: sz.x, y: sz.y, life: 30, max: 30, big: true });
+      }
+      if (fzOn && !prevFinishRef.current && fz) {
+        sparkRef.current.push({ x: fz.x, y: fz.y, life: 30, max: 30, big: true });
+      }
+      prevSpecialRef.current = szOn;
+      prevFinishRef.current = fzOn;
       drawProjectiles(ctx, m);
       drawCrownItems(ctx, m);
       drawSteveWorld(ctx, m);
@@ -5662,8 +5909,30 @@ export default function FighterOnline() {
       // 頭上の名前ラベルは本家にないので描かない。識別は頭上の三角マーカー
       // (プレイヤー色) と HUD の名前色で行う。
       ctx.restore();
-      // 画面外ルーペ (150% 以上で画面外のファイター。画面固定)。
-      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, COLORS[i], m.time, scale, cx, cy));
+      // KO スプラッシュ (画面固定。CAMERA §33 / C10) と KO 種別オーバーレイ (Star / Screen)。
+      drawKoSplashScreen(scale, cx, cy);
+      drawKoKindOverlay(ctx, m, scale, cx, cy);
+      // スペシャルズーム青背景 / フィニッシュズーム赤背景 (C2・C9。画面固定)。
+      if (szOn) {
+        ctx.save();
+        ctx.globalAlpha = 0.12 * Math.min(1, (sz?.t ?? 0) / 0.35);
+        ctx.fillStyle = "#2266ff";
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+        ctx.restore();
+      }
+      if (fzOn) {
+        ctx.save();
+        ctx.globalAlpha = 0.15 * Math.min(1, (fz?.t ?? 0) / 0.5);
+        ctx.fillStyle = "#ff2222";
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+        ctx.restore();
+      }
+      // 画面外ルーペ (画面外のファイター。画面固定。CAMERA §33 / C3・C4)。
+      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, COLORS[i], m.time, scale, cx, cy, getStage(m.stageId).blast, m.blastScale));
+      // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
+      drawRadar(ctx, m, scale, cx, cy, COLORS);
+      for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
+      if (m.bobOmb) drawOffscreenItemMarker(ctx, m.bobOmb.x, m.bobOmb.y, "#222222", scale, cx, cy);
       // 画面フラッシュ (KO 時の白い閃光。画面固定)。
       if (flashRef.current > 0.02) {
         const a = flashRef.current * 0.5;
@@ -5672,7 +5941,8 @@ export default function FighterOnline() {
         g.addColorStop(1, "rgba(255,255,255,0)");
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, STAGE_W, STAGE_H);
-        flashRef.current *= 0.86;
+        // 減衰は dt ベース (C6。旧 0.86/フレーム ≒ 9.05/秒)。
+        flashRef.current *= Math.exp(-dtS * 9.05);
       }
       // サドンデス: ブラスト縮小に比例して画面の四辺が閉じていく + バナー (画面固定)。
       drawSuddenDeathVignette(ctx, m.suddenDeath, m.blastScale, m.over, m.time);
