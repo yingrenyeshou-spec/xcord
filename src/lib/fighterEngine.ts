@@ -909,7 +909,7 @@ export type SteveTnt = { x: number; y: number; fuseT: number; owner: number; vy?
     rider = 乗っているファイターの state.fighters での添字 (null = 空)。
     owner / id / mounts / hitCd / captive / captiveT / poweredT / railAcc / railLeft /
     grounded / dir / capCount / vy は内部用。 */
-export type SteveCart = { x: number; y: number; vx: number; hp: number; rider: number | null; owner?: number; id?: number; mounts?: number; hitCd?: number; captive?: number | null; captiveT?: number; poweredT?: number; railAcc?: number; railLeft?: number; grounded?: boolean; dir?: 1 | -1; capCount?: number; vy?: number };
+export type SteveCart = { x: number; y: number; vx: number; hp: number; rider: number | null; owner?: number; id?: number; mounts?: number; hitCd?: number; captive?: number | null; captiveT?: number; poweredT?: number; railAcc?: number; railLeft?: number; grounded?: boolean; dir?: 1 | -1; capCount?: number; vy?: number; stopT?: number; ageT?: number };
 
 /** スティーブの作業台 (本家 §4)。座標は中心 (UI との約束)。hp = 耐久 30。
     owner / vy / hitCd は内部用。 */
@@ -1318,6 +1318,12 @@ const STEVE_BLOCK_W = 54;
 const STEVE_BLOCK_H = 54;
 const STEVE_CART_W = 64;
 const STEVE_CART_H = 40;
+const STEVE_CART_HP = 7; // 本家 §1: 7% のダメージで壊れる (List of armoured attacks)。
+const STEVE_CART_CAP = 1; // スティーブ1人あたり同時1台 (STEVE_HUD A-1: 「いっぱいある」を直す)。
+const STEVE_CART_STOP_DESPAWN = 3; // 空のトロッコが完全停止してから消えるまでの秒数 (本家の lifetime 示唆に沿う暫定値。正確な秒数は未確認)。
+const STEVE_CART_MAX_AGE = 30; // 空のトロッコの最長寿命 (秒)。止まらない場合の安全弁。
+const STEVE_BENCH_MINE_DMG = 10; // 採掘1回で作業台に与えるダメージ (STEVE_HUD A-3)。
+const STEVE_BENCH_MINE_REACH = 90; // 採掘が作業台に届く前方距離 (px)。
 const STEVE_TNT_SIZE = 40;
 const STEVE_BENCH_W = 54;
 const STEVE_BENCH_H = 40;
@@ -1613,8 +1619,9 @@ function summonSteveBench(state: MatchState, f: FighterState): void {
     hp: 30, owner: state.fighters.indexOf(f), vy: 0,
   };
 }
-/** 固体 (足場・ブロック・作業台) の上面を探す。x..x+w の下にある最も高い上面を返す。
-    bottom (対象の下端) から 12px 以内にある上面だけを拾う。 */
+/** 固体 (足場・ブロック) の上面を探す。x..x+w の下にある最も高い上面を返す。
+    bottom (対象の下端) から 12px 以内にある上面だけを拾う。
+    作業台は本家通り背景物なので含めない (STEVE_HUD A-3)。 */
 function steveSurfaceBelow(state: MatchState, x: number, w: number, bottom: number): number | null {
   let best: number | null = null;
   const consider = (top: number, px: number, pw: number) => {
@@ -1624,7 +1631,6 @@ function steveSurfaceBelow(state: MatchState, x: number, w: number, bottom: numb
   };
   for (const p of state.platforms) consider(p.y, p.x, p.w);
   for (const b of state.steveBlocks) consider(b.y, b.x, b.w);
-  if (state.steveBench) { const r = steveBenchRect(state.steveBench); consider(r.y, r.x, r.w); }
   return best;
 }
 /** 天井に当たったか (エリトラの自由落下用。本家 §2)。頭が固体の内側に入ったら当たったとみなす。 */
@@ -1637,25 +1643,40 @@ function steveHitsCeiling(f: FighterState, state: MatchState): boolean {
   for (const b of state.steveBlocks) {
     if (f.x + f.w > b.x && f.x < b.x + b.w && f.y >= b.y && f.y <= b.y + b.h) return true;
   }
-  if (state.steveBench) {
-    const r = steveBenchRect(state.steveBench);
-    if (f.x + f.w > r.x && f.x < r.x + r.w && f.y >= r.y && f.y <= r.y + r.h) return true;
-  }
+  // 作業台は背景物なので天井にならない (STEVE_HUD A-3)。
   return false;
 }
 
-/** トロッコを出す (本家 §1)。鉄 1 を消費する。金＋レッドストーンがあれば動力レールで出す。 */
+/** トロッコを出す (本家 §1)。鉄 1 を消費する。金＋レッドストーンがあれば動力レールで出す。
+    上限: スティーブ1人あたり同時1台 (STEVE_HUD A-1)。新しいトロッコを出すと
+    古いものは消える (鉄は返さない)。 */
 function spawnSteveCart(state: MatchState, f: FighterState): void {
   f.steveMats.iron = Math.max(0, f.steveMats.iron - 1);
   const powered = f.steveMats.gold >= 1 && f.steveMats.redstone >= 1;
   if (powered) { f.steveMats.gold -= 1; f.steveMats.redstone -= 1; }
   state.steveCartId += 1;
   const idx = state.fighters.indexOf(f);
+  for (const old of [...state.steveCarts]) {
+    if (old.owner !== idx) continue;
+    // 古いトロッコを消す。捕まっている相手は解放する (本家 §1 の解放と同じ)。
+    // 乗っているのが出す本人なら速度キックはなし (直後に新しいトロッコに乗る)。
+    if (old.rider != null && old.rider !== idx) {
+      const r = state.fighters[old.rider];
+      if (r) { r.steveRiding = false; r.vx = (old.dir ?? 1) * 200; r.vy = -200; }
+    }
+    if (old.captive != null) {
+      const v = state.fighters[old.captive];
+      if (v) { v.cartCaptive = null; v.vx = (old.dir ?? 1) * 400; v.vy = -300; v.hitstun = 0.3; }
+    }
+    state.steveCarts = state.steveCarts.filter((c) => c !== old);
+  }
+  f.steveRiding = false;
   state.steveCarts.push({
     x: f.x + f.w / 2, y: f.y + f.h - STEVE_CART_H / 2,
-    vx: f.facing * 560, hp: 8.4, rider: idx,
+    vx: f.facing * 560, hp: STEVE_CART_HP, rider: idx,
     owner: idx, id: state.steveCartId, mounts: 0, hitCd: 0, captive: null, captiveT: 0,
     poweredT: powered ? 2 : 0, railAcc: 0, railLeft: 0, grounded: true, dir: f.facing, capCount: 0, vy: 0,
+    stopT: 0, ageT: 0,
   });
   f.steveRiding = true;
   f.cartCaptive = null;
@@ -1843,6 +1864,23 @@ function updateSteveEntities(state: MatchState, inputs: [FighterInput, FighterIn
       state.steveCarts = state.steveCarts.filter((c) => c !== cart);
       continue;
     }
+    // 寿命 (STEVE_HUD A-1: 「ずっと存在する」を直す)。
+    // 空のトロッコは、完全停止してから 3 秒で消える。乗っている・捕まえている間は消えない。
+    // 空のまま 30 秒経っても消える (止まらない場合の安全弁)。
+    if (cart.rider == null) {
+      cart.ageT = (cart.ageT ?? 0) + STEP;
+      if (cart.captive == null) {
+        if (cart.grounded && Math.abs(cart.vx) < 5) cart.stopT = (cart.stopT ?? 0) + STEP;
+        else cart.stopT = 0;
+        if ((cart.stopT ?? 0) >= STEVE_CART_STOP_DESPAWN || (cart.ageT ?? 0) >= STEVE_CART_MAX_AGE) {
+          destroySteveCart(state, cart, null);
+          continue;
+        }
+      }
+    } else {
+      cart.stopT = 0;
+      cart.ageT = 0;
+    }
     // 捕まっている相手のタイマー (本家 §1: 60F + 蓄積% × 0.7F − 2F/回。最短 50F)。
     if (cart.captive != null) {
       cart.captiveT = (cart.captiveT ?? 0) - STEP;
@@ -2019,24 +2057,16 @@ function updateSteveEntities(state: MatchState, inputs: [FighterInput, FighterIn
       state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
     }
   }
-  // 作業台の再出現 (本家 §4: 壊されてから 4 秒後にスティーブの真上に自動で再出現する。素材を消費する)。
+  // 作業台の再出現 (本家 §4: 壊されてから 4 秒後にスティーブの真上に自動で無料で再出現する)。
   if (!state.steveBench && state.steveBenchRespawn) {
     const rs = state.steveBenchRespawn;
     rs.t -= STEP;
     if (rs.t <= 0) {
       const owner = state.fighters[rs.owner];
       if (owner && owner.stocks > 0) {
-        const cost = steveBenchCost(owner);
-        if (cost) {
-          owner.steveMats[cost] -= cost === "wood" ? 2 : cost === "stone" ? 4 : 1;
-          state.steveBench = { x: owner.x + owner.w / 2, y: owner.y - 60, hp: 30, owner: rs.owner, vy: 0 };
-          state.steveBenchRespawn = null;
-        } else {
-          state.steveBenchRespawn = null;
-        }
-      } else {
-        state.steveBenchRespawn = null;
+        state.steveBench = { x: owner.x + owner.w / 2, y: owner.y - 60, hp: 30, owner: rs.owner, vy: 0 };
       }
+      state.steveBenchRespawn = null;
     }
   }
 }
@@ -6292,7 +6322,27 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.attackCooldown = 0.03;
         } else if (!atk.spawned && atk.t >= (atk.mineDur ?? 0)) {
           atk.spawned = true;
-          steveGrantMine(state, f, atk.mineMat);
+          // 採掘の完了: 前に作業台があれば、ツルハシで掘って壊す (STEVE_HUD A-3)。
+          // 作業台に 10 ダメージ。壊れたら木 1 を返す (マイクラでは掘ると回収できる)。
+          // 作業台が前にない場合は従来通り地形から素材を得る。
+          let minedBench = false;
+          const bench = state.steveBench;
+          if (bench) {
+            const r = steveBenchRect(bench);
+            const zx0 = f.facing > 0 ? f.x + f.w : f.x - STEVE_BENCH_MINE_REACH;
+            const zx1 = f.facing > 0 ? f.x + f.w + STEVE_BENCH_MINE_REACH : f.x;
+            if (r.x + r.w > zx0 && r.x < zx1 && r.y + r.h > f.y - 10 && r.y < f.y + f.h + 10) {
+              minedBench = true;
+              bench.hp -= STEVE_BENCH_MINE_DMG;
+              bench.hitCd = 0.3;
+              if (bench.hp <= 0) {
+                state.steveBench = null;
+                state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
+                f.steveMats.wood = Math.min(100, f.steveMats.wood + 1);
+              }
+            }
+          }
+          if (!minedBench) steveGrantMine(state, f, atk.mineMat);
         }
       }
       if (beh === "mine" && atk.steveMode === "craft") {
@@ -6759,17 +6809,17 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         }
       }
     }
-    // スティーブのブロック・作業台 (本家 §4: 足場になる。崖つかまり判定はない)。
-    // ブロックは左上＋w/h、作業台は中心座標。groundPlatform = -2 はブロック・作業台の上。
+    // スティーブのブロック (本家 §4: 足場になる。崖つかまり判定はない)。
+    // ブロックは左上＋w/h。groundPlatform = -2 はブロックの上。
+    // 作業台は本家通り背景物で、横からも上からも当たり判定はない (STEVE_HUD A-3)。
     {
-      const solids: { x: number; y: number; w: number; h: number; block?: SteveBlock; bench?: SteveBench }[] = [];
+      const solids: { x: number; y: number; w: number; h: number; block?: SteveBlock }[] = [];
       for (const b of state.steveBlocks) solids.push({ x: b.x, y: b.y, w: b.w, h: b.h, block: b });
-      if (state.steveBench) { const r = steveBenchRect(state.steveBench); solids.push({ x: r.x, y: r.y, w: r.w, h: r.h, bench: state.steveBench }); }
       for (const s of solids) {
         // 着地は「前ティックの足元が上面より上 かつ 今ティックの足元が上面に到達」
         // の両方を満たすときだけ (すり抜け足場と同じ条件)。f.y + f.h >= s.y がないと、
         // はるか上空 (vy=0 のエリトラ滑空など) にいるだけで上面へテレポートして
-        // 着地してしまう (本家: ブロック・作業台の上に乗るのは落下してきたときだけ)。
+        // 着地してしまう (本家: ブロックの上に乗るのは落下してきたときだけ)。
         if (!f.grounded && f.vy >= 0 && prevBottom <= s.y + 6 && f.y + f.h >= s.y && f.x + f.w > s.x && f.x < s.x + s.w) {
           f.y = s.y - f.h;
           f.vy = 0;
@@ -6783,7 +6833,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           continue;
         }
         if (f.y + f.h > s.y && f.y < s.y + s.h && f.x + f.w > s.x && f.x < s.x + s.w) {
-          // 下からジャンプでブロックを壊す (本家 §4)。作業台は壊れない。
+          // 下からジャンプでブロックを壊す (本家 §4)。
           if (f.vy < 0 && f.y > s.y && s.block) {
             s.block.hp -= 20;
             if (s.block.hp <= 0) state.steveBlocks = state.steveBlocks.filter((b) => b !== s.block);
@@ -6805,13 +6855,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       const onBlock = state.steveBlocks.some(
         (b) => f.x + f.w > b.x + 2 && f.x < b.x + b.w - 2 && Math.abs(f.y + f.h - b.y) < 3,
       );
-      const onBench = state.steveBench ? (() => {
-        const r = steveBenchRect(state.steveBench!);
-        return f.x + f.w > r.x + 2 && f.x < r.x + r.w - 2 && Math.abs(f.y + f.h - r.y) < 3;
-      })() : false;
       const supported = state.platforms.some(
         (p) => f.x + f.w > p.x + 2 && f.x < p.x + p.w - 2 && Math.abs(f.y + f.h - p.y) < 3,
-      ) || onBlock || onBench;
+      ) || onBlock;
       if (!supported) {
         f.grounded = false;
         f.groundPlatform = -1;

@@ -2024,7 +2024,7 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   ctx.textAlign = "center";
   ctx.lineWidth = 6;
   ctx.strokeStyle = "rgba(0,0,0,0.75)";
-  const pct = `${Math.round(f.damage)}%`;
+  const pct = `${f.damage.toFixed(1)}%`;
   ctx.strokeText(pct, lx, ly + R + 34);
   ctx.fillStyle = damageColor(f.damage);
   ctx.fillText(pct, lx, ly + R + 34);
@@ -2621,7 +2621,7 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     }
     ctx.restore();
   }
-  // トロッコ (中心座標。鉄の輪郭 + 木の荷台)。
+  // トロッコ (中心座標。鉄製の荷台。本家は鉄インゴット製の灰色)。
   for (const c of s.steveCarts ?? []) {
     ctx.save();
     ctx.fillStyle = "rgba(0,0,0,0.25)";
@@ -2632,13 +2632,13 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     ctx.fillStyle = "#222222";
     circle(ctx, c.x - 18, c.y + 14, 5);
     circle(ctx, c.x + 18, c.y + 14, 5);
-    // 荷台 (木) + 鉄の縁
-    ctx.fillStyle = "#8b5a2b";
+    // 荷台 (鉄) + 濃い鉄の縁
+    ctx.fillStyle = "#9aa0a6";
     ctx.fillRect(c.x - 29, c.y - 14, 58, 26);
-    ctx.strokeStyle = "#4a4a4a";
+    ctx.strokeStyle = "#6b7178";
     ctx.lineWidth = 3;
     ctx.strokeRect(c.x - 29, c.y - 14, 58, 26);
-    ctx.strokeStyle = "#6b4423";
+    ctx.strokeStyle = "#5f646b";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(c.x - 10, c.y - 14);
@@ -2646,8 +2646,14 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     ctx.moveTo(c.x + 10, c.y - 14);
     ctx.lineTo(c.x + 10, c.y + 12);
     ctx.stroke();
-    ctx.fillStyle = "#a67c52";
+    ctx.fillStyle = "#d7dce0";
     ctx.fillRect(c.x - 29, c.y - 14, 58, 4);
+    // リベット (鉄らしさ)
+    ctx.fillStyle = "#6b7178";
+    circle(ctx, c.x - 24, c.y - 9, 2);
+    circle(ctx, c.x + 24, c.y - 9, 2);
+    circle(ctx, c.x - 24, c.y + 7, 2);
+    circle(ctx, c.x + 24, c.y + 7, 2);
     // 高速時は後ろに速度線 (白、控えめ)。
     if (Math.abs(c.vx) > 300) {
       ctx.strokeStyle = "rgba(255,255,255,0.4)";
@@ -5555,9 +5561,8 @@ export default function FighterOnline() {
   const [endInfo, setEndInfo] = useState<FighterEndInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
-  const [showMovesFight, setShowMovesFight] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
-  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null }; time: number; over: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
+  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId }; time: number; over: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
   // DM 招待
   const [inviteQuery, setInviteQuery] = useState("");
   const [inviteResults, setInviteResults] = useState<SearchedUser[]>([]);
@@ -5645,8 +5650,8 @@ export default function FighterOnline() {
       maxStocksRef.current = Math.max(maxStocksRef.current, state.fighters[0].stocks, state.fighters[1].stocks);
       setHud((prev) => {
         const next = {
-          p1: { name: state.fighters[0].name, damage: Math.round(state.fighters[0].damage), stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]) },
-          p2: { name: state.fighters[1].name, damage: Math.round(state.fighters[1].damage), stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]) },
+          p1: { name: state.fighters[0].name, damage: state.fighters[0].damage, stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]), charId: state.fighters[0].charId },
+          p2: { name: state.fighters[1].name, damage: state.fighters[1].damage, stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]), charId: state.fighters[1].charId },
           time: state.time, over: state.over,
           // 直近の KO (HUD の % バースト / 勝者の炎用。age は秒)。
           ko: koBurstRef.current
@@ -6426,7 +6431,7 @@ export default function FighterOnline() {
         </div>
       )}
 
-      {phase === "lobby" && showHelp && (
+      {showHelp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="操作方法">
           <div className="absolute inset-0 bg-black/70" onClick={() => setShowHelp(false)} />
           <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
@@ -6509,42 +6514,13 @@ export default function FighterOnline() {
 
       {(phase === "fight" || phase === "result") && (
         <div className="space-y-3">
-          {/* HUD */}
-          <div className="flex items-stretch gap-2">
-            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2" style={{ borderTop: `3px solid ${COLORS[0]}` }}>
-              <div className="truncate text-xs font-bold" style={{ color: COLORS[0] }}>
-                {hud?.p1.name || "プレイヤー1"}{mySlot === 1 ? " (あなた)" : ""}
-              </div>
-              <div className="flex items-end gap-2">
-                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
-                  <span key={`${hud?.p1.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 1 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{hud?.p1.damage ?? 0}</span>%
-                </span>
-                <span className="pb-1 text-base">
-                  <span style={{ color: COLORS[0] }}>{"●".repeat(Math.max(0, hud?.p1.stocks ?? 3))}</span>
-                  <span className="text-white/25">{"○".repeat(Math.max(0, maxStocksRef.current - (hud?.p1.stocks ?? 3)))}</span>
-                </span>
-              </div>
-              {hud?.p1.steve ? <SteveHudRow data={hud.p1.steve} /> : null}
-            </div>
-            <div className="flex flex-col items-center justify-center rounded-xl bg-white/10 px-4 py-2">
+          {/* 上部バー: タイマー + ヘルプ (本家はタイマー上部・%下部) */}
+          <div className="flex items-center justify-center gap-2">
+            <div className="flex items-center gap-2 rounded-xl bg-white/10 px-4 py-1.5">
               <span className="text-xl font-black text-white">{hud ? formatTime(hud.time) : "0:00"}</span>
               <span className="text-[11px] text-white/60">{getStage(stateRef.current?.stageId || stageId).name}</span>
             </div>
-            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2 text-right" style={{ borderTop: `3px solid ${COLORS[1]}` }}>
-              <div className="truncate text-xs font-bold" style={{ color: COLORS[1] }}>
-                {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
-              </div>
-              <div className="flex items-end justify-end gap-2">
-                <span className="pb-1 text-base">
-                  <span className="text-white/25">{"○".repeat(Math.max(0, maxStocksRef.current - (hud?.p2.stocks ?? 3)))}</span>
-                  <span style={{ color: COLORS[1] }}>{"●".repeat(Math.max(0, hud?.p2.stocks ?? 3))}</span>
-                </span>
-                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
-                  <span key={`${hud?.p2.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 2 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{hud?.p2.damage ?? 0}</span>%
-                </span>
-              </div>
-              {hud?.p2.steve ? <SteveHudRow data={hud.p2.steve} align="right" /> : null}
-            </div>
+            <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
           </div>
 
           <div className="relative overflow-hidden rounded-2xl border border-white/15">
@@ -6579,26 +6555,56 @@ export default function FighterOnline() {
           </div>
 
 
-          <div className="rounded-2xl border border-white/15 bg-white/5 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-bold text-white">操作・わざリスト</span>
-              <button
-                type="button"
-                onClick={() => setShowMovesFight((v) => !v)}
-                className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/85 hover:bg-white/20"
-              >
-                {showMovesFight ? "閉じる" : `${getCharacter(charId).name} のわざを見る`}
-              </button>
+          {/* HUD (本家通り画面下部: %・ストックは画面の下。操作方法の凡例はヘルプモーダルへ移した) */}
+          <div className="flex items-stretch gap-2">
+            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2" style={{ borderTop: `3px solid ${COLORS[0]}` }}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="truncate text-xs font-bold" style={{ color: COLORS[0] }}>
+                  {hud?.p1.name || "プレイヤー1"}{mySlot === 1 ? " (あなた)" : ""}
+                </div>
+                <span className="flex items-center gap-0.5">
+                  {Array.from({ length: Math.max(0, maxStocksRef.current) }, (_, k) => (
+                    <span key={k} className={k < (hud?.p1.stocks ?? 0) ? "" : "opacity-25 grayscale"}>
+                      {hud?.p1.charId && CHARACTER_LIST.some((c) => c.id === hud.p1.charId) ? (
+                        <FighterRenderThumb charId={hud.p1.charId} size={26} />
+                      ) : (
+                        <span style={{ color: COLORS[0] }}>●</span>
+                      )}
+                    </span>
+                  ))}
+                </span>
+              </div>
+              <div className="flex items-end gap-2">
+                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
+                  <span key={`${hud?.p1.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 1 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{(hud?.p1.damage ?? 0).toFixed(1)}</span>%
+                </span>
+              </div>
+              {hud?.p1.steve ? <SteveHudRow data={hud.p1.steve} /> : null}
             </div>
-            {showMovesFight ? (
-              <div className="mt-2">
-                <MoveList charId={charId} />
+            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2 text-right" style={{ borderTop: `3px solid ${COLORS[1]}` }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-0.5">
+                  {Array.from({ length: Math.max(0, maxStocksRef.current) }, (_, k) => (
+                    <span key={k} className={k < (hud?.p2.stocks ?? 0) ? "" : "opacity-25 grayscale"}>
+                      {hud?.p2.charId && CHARACTER_LIST.some((c) => c.id === hud.p2.charId) ? (
+                        <FighterRenderThumb charId={hud.p2.charId} size={26} />
+                      ) : (
+                        <span style={{ color: COLORS[1] }}>●</span>
+                      )}
+                    </span>
+                  ))}
+                </span>
+                <div className="truncate text-xs font-bold" style={{ color: COLORS[1] }}>
+                  {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
+                </div>
               </div>
-            ) : (
-              <div className="mt-2">
-                <ControlsLegend />
+              <div className="flex items-end justify-end gap-2">
+                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
+                  <span key={`${hud?.p2.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 2 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{(hud?.p2.damage ?? 0).toFixed(1)}</span>%
+                </span>
               </div>
-            )}
+              {hud?.p2.steve ? <SteveHudRow data={hud.p2.steve} align="right" /> : null}
+            </div>
           </div>
 
           {phase === "fight" && (
@@ -6618,7 +6624,7 @@ export default function FighterOnline() {
               {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
               {hud && (
                 <p className="mt-2 text-sm text-white/80">
-                  {hud.p1.name} {hud.p1.damage}% / {hud.p2.name} {hud.p2.damage}%
+                  {hud.p1.name} {hud.p1.damage.toFixed(1)}% / {hud.p2.name} {hud.p2.damage.toFixed(1)}%
                 </p>
               )}
               <div className="mt-4 flex gap-2">

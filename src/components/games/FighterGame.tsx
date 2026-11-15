@@ -1589,7 +1589,7 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     }
     ctx.restore();
   }
-  // トロッコ (中心座標。鉄の輪郭 + 木の荷台)。
+  // トロッコ (中心座標。鉄製の荷台。本家は鉄インゴット製の灰色)。
   for (const c of s.steveCarts ?? []) {
     ctx.save();
     ctx.fillStyle = "rgba(0,0,0,0.25)";
@@ -1600,13 +1600,13 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     ctx.fillStyle = "#222222";
     circle(ctx, c.x - 18, c.y + 14, 5);
     circle(ctx, c.x + 18, c.y + 14, 5);
-    // 荷台 (木) + 鉄の縁
-    ctx.fillStyle = "#8b5a2b";
+    // 荷台 (鉄) + 濃い鉄の縁
+    ctx.fillStyle = "#9aa0a6";
     ctx.fillRect(c.x - 29, c.y - 14, 58, 26);
-    ctx.strokeStyle = "#4a4a4a";
+    ctx.strokeStyle = "#6b7178";
     ctx.lineWidth = 3;
     ctx.strokeRect(c.x - 29, c.y - 14, 58, 26);
-    ctx.strokeStyle = "#6b4423";
+    ctx.strokeStyle = "#5f646b";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(c.x - 10, c.y - 14);
@@ -1614,8 +1614,14 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     ctx.moveTo(c.x + 10, c.y - 14);
     ctx.lineTo(c.x + 10, c.y + 12);
     ctx.stroke();
-    ctx.fillStyle = "#a67c52";
+    ctx.fillStyle = "#d7dce0";
     ctx.fillRect(c.x - 29, c.y - 14, 58, 4);
+    // リベット (鉄らしさ)
+    ctx.fillStyle = "#6b7178";
+    circle(ctx, c.x - 24, c.y - 9, 2);
+    circle(ctx, c.x + 24, c.y - 9, 2);
+    circle(ctx, c.x - 24, c.y + 7, 2);
+    circle(ctx, c.x + 24, c.y + 7, 2);
     // 高速時は後ろに速度線 (白、控えめ)。
     if (Math.abs(c.vx) > 300) {
       ctx.strokeStyle = "rgba(255,255,255,0.4)";
@@ -4089,7 +4095,7 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   ctx.textAlign = "center";
   ctx.lineWidth = 6;
   ctx.strokeStyle = "rgba(0,0,0,0.75)";
-  const pct = `${Math.round(f.damage)}%`;
+  const pct = `${f.damage.toFixed(1)}%`;
   ctx.strokeText(pct, lx, ly + R + 34);
   ctx.fillStyle = damageColor(f.damage);
   ctx.fillText(pct, lx, ly + R + 34);
@@ -5575,14 +5581,13 @@ export default function FighterGame() {
   const [phase, setPhase] = useState<Phase>("select");
   const [paused, setPaused] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
-  const [showMovesFight, setShowMovesFight] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [hud, setHud] = useState(() => snapshot(createMatch({ stageId: STAGES[0].id })));
 
   function snapshot(m: MatchState) {
     return {
-      p1: { damage: Math.round(m.fighters[0].damage), stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]) },
-      p2: { damage: Math.round(m.fighters[1].damage), stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]) },
+      p1: { damage: m.fighters[0].damage, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]) },
+      p2: { damage: m.fighters[1].damage, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]) },
       over: m.over,
       winner: m.winner,
       // 時間切れで勝敗が決まった (同点のみサドンデス。結果画面で「時間切れ」と表示する)。
@@ -6391,7 +6396,7 @@ export default function FighterGame() {
         </div>
       )}
 
-      {phase === "select" && showHelp && (
+      {showHelp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="操作方法">
           <div className="absolute inset-0 bg-black/70" onClick={() => setShowHelp(false)} />
           <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
@@ -6414,12 +6419,12 @@ export default function FighterGame() {
             {showMoves && (
               <div className="grid gap-3 md:grid-cols-2 pt-2 text-xs">
                 <div>
-                  <div className="font-bold text-white mb-1">{selChar1.name} のわざ</div>
-                  <MoveList charId={selP1} />
+                  <div className="font-bold text-white mb-1">{(phase === "select" ? selChar1 : getCharacter(hud.p1.charId)).name} のわざ</div>
+                  <MoveList charId={phase === "select" ? selP1 : hud.p1.charId} />
                 </div>
                 <div>
-                  <div className="font-bold text-white mb-1">{selChar2.name} のわざ</div>
-                  <MoveList charId={selP2} />
+                  <div className="font-bold text-white mb-1">{(phase === "select" ? selChar2 : getCharacter(hud.p2.charId)).name} のわざ</div>
+                  <MoveList charId={phase === "select" ? selP2 : hud.p2.charId} />
                 </div>
               </div>
             )}
@@ -6428,46 +6433,20 @@ export default function FighterGame() {
       )}
 
       <div className={phase === "select" ? "hidden" : ""}>
-        {/* HUD */}
-        <div className="flex items-stretch gap-2">
-          {[
-            { label: mode === "cpu" ? "あなた" : "P1", data: hud.p1, color: PLAYER_COLORS[0] },
-            { label: mode === "cpu" ? "CPU" : "P2", data: hud.p2, color: PLAYER_COLORS[1] },
-          ].map((s, i) => {
-            const koActive = hud.ko && hud.ko.age < 1.2;
-            const koBurst = koActive && hud.ko.loser === i + 1;
-            const winnerFlame = koActive && hud.ko.loser !== i + 1;
-            return (
-            <div key={i} className="game-chip rounded-2xl px-3 py-2 flex-1 min-w-0" style={{ boxShadow: `inset 0 0 0 2px ${s.color}` }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-bold truncate">
-                  {s.label} ・ {getCharacter(s.data.charId).name}
-                </span>
-                <span className="text-sm tabular-nums">
-                  {"★".repeat(Math.max(0, s.data.stocks))}
-                  <span className="opacity-25">{"☆".repeat(Math.max(0, stocks - s.data.stocks))}</span>
-                </span>
-              </div>
-              <div className="text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor(s.data.damage) }}>
-                <span key={`${s.data.damage}-${hud.ko?.seq ?? 0}`} className={`fg-dmg-pop${koBurst ? " fg-ko-burst" : winnerFlame ? " fg-winner-flame" : ""}`}>{s.data.damage}</span>
-                <span className="text-sm font-bold opacity-70">%</span>
-              </div>
-              <div className="h-2 rounded-full mt-1 overflow-hidden bg-black/30">
-                <div
-                  className="h-full rounded-full transition-all"
-                  style={{ width: `${Math.min(100, s.data.damage / 2)}%`, background: s.color }}
-                />
-              </div>
-              {s.data.charId === "steve" && s.data.steve ? <SteveHudRow data={s.data.steve} /> : null}
-            </div>
-            );
-          })}
-          <div className="game-chip rounded-2xl px-3 py-2 flex flex-col items-center justify-center min-w-[76px]">
+        {/* 上部バー: タイマー + ヘルプ + ポーズ (本家はタイマー上部・%下部) */}
+        <div className="flex items-center justify-center gap-2">
+          <div className="game-chip rounded-2xl px-3 py-1.5 flex items-center gap-2">
             <span className="text-[10px] text-white/60 font-bold">{hud.suddenDeath ? "サドンデス" : "タイマー"}</span>
-            <span className={`text-2xl font-black tabular-nums ${hud.suddenDeath ? "text-rose-400" : hud.timeLeft != null && hud.timeLeft <= 10 ? "text-rose-400 animate-pulse" : ""}`}>
+            <span className={`text-xl font-black tabular-nums ${hud.suddenDeath ? "text-rose-400" : hud.timeLeft != null && hud.timeLeft <= 10 ? "text-rose-400 animate-pulse" : ""}`}>
               {hud.suddenDeath ? "SD" : hud.timeLeft == null ? "∞" : fmtTime(hud.timeLeft)}
             </span>
           </div>
+          <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="game-chip rounded-full w-9 h-9 flex items-center justify-center text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
+          {phase === "fight" && (
+            <button type="button" onClick={() => setPaused((p) => !p)} className="game-chip rounded-full px-3 h-9 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
+              {paused ? "再開" : "ポーズ"}
+            </button>
+          )}
         </div>
 
         {/* キャンバス */}
@@ -6529,62 +6508,68 @@ export default function FighterGame() {
           )}
 
           {paused && phase === "fight" && (
-            <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+            <div className="absolute inset-0 bg-black/55 flex flex-col items-center justify-center gap-3">
               <span className="text-white font-black text-xl tracking-widest">PAUSE</span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setPaused(false)} className="game-btn-primary px-4 py-2 rounded-xl font-bold text-sm">
+                  再開
+                </button>
+                <button type="button" onClick={start} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">
+                  リスタート
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaused(false);
+                    setPhase("select");
+                    phaseRef.current = "select";
+                  }}
+                  className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm"
+                >
+                  キャラ選択
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* 操作説明 & 設定 */}
-        <div className="grid gap-2 sm:grid-cols-2 mt-3">
-          <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
-            <div className="font-bold text-white/90">操作</div>
-            <ControlsLegend twoPlayer />
-            <button
-              type="button"
-              onClick={() => setShowMovesFight((v) => !v)}
-              className="mt-1 rounded-full bg-white/10 px-3 py-1 font-bold text-white/85 hover:bg-white/20"
-            >
-              {showMovesFight ? "わざリストを閉じる" : "わざリストを見る"}
-            </button>
-            {showMovesFight && (
-              <div className="pt-1">
-                <div className="font-bold text-white mb-1">{getCharacter(hud.p1.charId).name} のわざ</div>
-                <MoveList charId={hud.p1.charId} />
+        {/* HUD (本家通り画面下部: %・ストックは画面の下。操作方法の凡例はヘルプモーダルへ移した) */}
+        <div className="flex items-stretch gap-2 mt-3">
+          {[
+            { label: mode === "cpu" ? "あなた" : "P1", data: hud.p1, color: PLAYER_COLORS[0] },
+            { label: mode === "cpu" ? "CPU" : "P2", data: hud.p2, color: PLAYER_COLORS[1] },
+          ].map((s, i) => {
+            const koActive = hud.ko && hud.ko.age < 1.2;
+            const koBurst = koActive && hud.ko.loser === i + 1;
+            const winnerFlame = koActive && hud.ko.loser !== i + 1;
+            return (
+            <div key={i} className="game-chip rounded-2xl px-3 py-2 flex-1 min-w-0" style={{ boxShadow: `inset 0 0 0 2px ${s.color}` }}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold truncate">
+                  {s.label} ・ {getCharacter(s.data.charId).name}
+                </span>
+                <span className="flex items-center gap-0.5">
+                  {Array.from({ length: Math.max(0, stocks) }, (_, k) => (
+                    <span key={k} className={k < s.data.stocks ? "" : "opacity-25 grayscale"}>
+                      <PortraitCanvas charId={s.data.charId} size={26} />
+                    </span>
+                  ))}
+                </span>
               </div>
-            )}
-          </div>
-          <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-white/60">対戦</span>
-              <span className="text-white/85 font-bold">
-                {getCharacter(hud.p1.charId).name} vs {getCharacter(hud.p2.charId).name}
-              </span>
-              <span className="text-white/50">・ {arena.name} ・ ストック {stocks}</span>
+              <div className="text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor(s.data.damage) }}>
+                <span key={`${s.data.damage}-${hud.ko?.seq ?? 0}`} className={`fg-dmg-pop${koBurst ? " fg-ko-burst" : winnerFlame ? " fg-winner-flame" : ""}`}>{s.data.damage.toFixed(1)}</span>
+                <span className="text-sm font-bold opacity-70">%</span>
+              </div>
+              <div className="h-2 rounded-full mt-1 overflow-hidden bg-black/30">
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{ width: `${Math.min(100, s.data.damage / 2)}%`, background: s.color }}
+                />
+              </div>
+              {s.data.charId === "steve" && s.data.steve ? <SteveHudRow data={s.data.steve} /> : null}
             </div>
-            <div className="flex gap-2 pt-1">
-              <button type="button" onClick={start} className="game-btn-primary px-3 py-1.5 rounded-lg font-bold text-xs">
-                リスタート
-              </button>
-              <button
-                type="button"
-                onClick={() => setPaused((p) => !p)}
-                className="game-btn-ghost px-3 py-1.5 rounded-lg font-bold text-xs"
-              >
-                {paused ? "再開" : "ポーズ"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPhase("select");
-                  phaseRef.current = "select";
-                }}
-                className="game-btn-ghost px-3 py-1.5 rounded-lg font-bold text-xs"
-              >
-                キャラ選択
-              </button>
-            </div>
-          </div>
+            );
+          })}
         </div>
 
       </div>
