@@ -514,7 +514,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dtilt: { damage: 7.2, startup: fr(12), active: fr(11), recovery: fr(29), baseKb: 210, growthKb: 2.5, lift: 80, reach: 42, radius: 30, hits: [{ damage: 0.8, startupF: 12, activeF: 3 }, { damage: 6.4, startupF: 20, activeF: 3 }] },
       dash: { damage: 10.4, startup: fr(8), active: fr(6), recovery: fr(17), baseKb: 250, growthKb: 2.9, lift: 140, reach: 46, radius: 34 },
       fsmash: { damage: 16.5, baseKb: 360, growthKb: 4.3, reach: 60, radius: 36, startup: fr(13), active: fr(4), recovery: fr(26) }, // CHAR_SIZES_GRABS §4-1/§6: 横スマ最遠端 19.1u (top基準)。リンク 62 とほぼ同長のため 60
-      usmash: { damage: 15.4, baseKb: 350, lift: 270, startup: fr(8), active: fr(15), recovery: fr(53), hits: [{ damage: 1.0, startupF: 8, activeF: 3 }, { damage: 0.4, startupF: 14, activeF: 3 }, { damage: 14.0, startupF: 20, activeF: 3 }] },
+      usmash: { damage: 15.4, baseKb: 350, lift: 270, startup: fr(8), active: fr(15), recovery: fr(53), hits: [{ damage: 1.0, startupF: 8, activeF: 3, indirect: true }, { damage: 0.4, startupF: 14, activeF: 3, indirect: true }, { damage: 14.0, startupF: 20, activeF: 3, indirect: true }] }, // 全段間接 (S-PR2: パリィ時 +2F)。
       dsmash: { damage: 14.6, baseKb: 340, startup: fr(8), active: fr(9), recovery: fr(34), hits: [{ damage: 0.6, startupF: 8, activeF: 3 }, { damage: 14.0, startupF: 14, activeF: 3 }] },
       // 空中攻撃: ツルハシの振り回し。空下は下向きの振り (メテオではない)。
       nair: { damage: 3.4, startup: fr(4), active: fr(8), recovery: fr(5), landingLagF: 11 },
@@ -831,7 +831,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dtilt: { damage: 7, tip: 10, startup: fr(7), active: fr(2), recovery: fr(14), baseKb: 220, growthKb: 2.4, lift: 80, reach: 52, radius: 30 }, // 発生 7F。総 23F
       dash: { damage: 9, tip: 13, startup: fr(13), active: fr(6), recovery: fr(30), baseKb: 280, growthKb: 3.0, lift: 150, reach: 50, radius: 32 }, // 9/10/13% (中間 10% は未再現)。総 49F
       fsmash: { damage: 13, tip: 18, startup: fr(10), active: fr(4), recovery: fr(37), baseKb: 390, growthKb: 4.3, lift: 200, reach: 58, radius: 36 }, // 発生 10F。総 51F
-      usmash: { damage: 16, startup: fr(13), active: fr(5), recovery: fr(40), baseKb: 380, growthKb: 4.2, lift: 280, hits: [{ damage: 3, startupF: 13, activeF: 2 }, { damage: 13, startupF: 15, activeF: 3, tip: 17 }] }, // 地上すくい 3% + 剣 13/17% (チップ 17%)。総 58F
+      usmash: { damage: 16, startup: fr(13), active: fr(5), recovery: fr(40), baseKb: 380, growthKb: 4.2, lift: 280, hits: [{ damage: 3, startupF: 13, activeF: 2, indirect: true }, { damage: 13, startupF: 15, activeF: 3, tip: 17 }] }, // 地上すくい 3% + 剣 13/17% (チップ 17%)。総 58F。すくいのみ間接 (S-PR2: パリィ時 +2F)。
       dsmash: { damage: 8, tip: 12, startup: fr(6), active: fr(18), recovery: fr(31), baseKb: 360, growthKb: 4.1, lift: 180, reach: 50, radius: 34 }, // 前 8/12% (後ろ 12/17%・F21 は未再現)。総 55F
       // 空中攻撃: 空Nは 2 段、空前・空後・空上はチップ、空下は F11 の 1F だけメテオ。
       nair: { damage: 10.5, startup: fr(6), active: fr(12), recovery: fr(31), landingLagF: 9, baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 3.5, startupF: 6, activeF: 3 }, { damage: 7, startupF: 15, activeF: 3, tip: 9.5 }] }, // 1段目 3.5/5% + 2段目 7/9.5%。総 49F

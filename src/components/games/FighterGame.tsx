@@ -4582,6 +4582,54 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       ctx.stroke();
       ctx.fillStyle = "rgba(255,255,255,0.85)";
       circle(ctx, p.x, p.y, 5);
+    } else if (p.kind === "chargeShot") {
+      // チャージショット (V-E26 / 本家: 緑白く光るエネルギー弾。ため量で大きくなる)。
+      ctx.fillStyle = "rgba(120,255,170,0.35)";
+      circle(ctx, p.x, p.y, p.radius * 1.5);
+      ctx.fillStyle = "#8dffb0";
+      circle(ctx, p.x, p.y, p.radius);
+      ctx.fillStyle = "#ffffff";
+      circle(ctx, p.x, p.y, p.radius * 0.55);
+    } else if (p.kind === "homingMissile") {
+      // ホーミングミサイル (V-E26 / 本家: 灰色の小ミサイル、赤い先端)。
+      const a = Math.atan2(p.vy, p.vx);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(a);
+      ctx.fillStyle = "#9aa0a6";
+      ctx.fillRect(-14, -4, 24, 8);
+      ctx.fillStyle = "#ff3b30";
+      ctx.beginPath();
+      ctx.moveTo(16, 0);
+      ctx.lineTo(8, -5);
+      ctx.lineTo(8, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#ffd60a";
+      circle(ctx, -14, 0, 3);
+    } else if (p.kind === "superMissile") {
+      // スーパーミサイル (V-E26 / 本家: 緑の大型ミサイル)。
+      const a = Math.atan2(p.vy, p.vx);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(a);
+      ctx.fillStyle = "#2f9e44";
+      ctx.fillRect(-18, -6, 30, 12);
+      ctx.fillStyle = "#ffd60a";
+      ctx.beginPath();
+      ctx.moveTo(20, 0);
+      ctx.lineTo(10, -7);
+      ctx.lineTo(10, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#ff7b00";
+      circle(ctx, -18, 0, 4);
+    } else if (p.kind === "egg") {
+      // タマゴ投げ (V-E26 / 本家: 緑の斑点のある白いタマゴ)。
+      ctx.fillStyle = "#ffffff";
+      ellipse(ctx, p.x, p.y, p.radius * 0.85, p.radius);
+      ctx.fillStyle = "#2f9e44";
+      circle(ctx, p.x - p.radius * 0.3, p.y - p.radius * 0.35, p.radius * 0.22);
+      circle(ctx, p.x + p.radius * 0.35, p.y + p.radius * 0.1, p.radius * 0.18);
+      circle(ctx, p.x - p.radius * 0.1, p.y + p.radius * 0.45, p.radius * 0.15);
     }
     ctx.restore();
   }

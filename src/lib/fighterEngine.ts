@@ -291,6 +291,9 @@ export type MultiHit = {
   damage: number; startupF: number; activeF: number;
   baseKb?: number; growthKb?: number; lift?: number;
   spike?: boolean; electric?: boolean; carry?: boolean;
+  /** 間接・非飛び道具 (S-PR2): パリィ時は防御側 +2F (直接は +11F)。
+      スティーブ上スマ全段とマルス上スマの地上すくい 3% のみ true。 */
+  indirect?: boolean;
   /** チップ判定 (NEW_CHARS N1): この段の先端ダメージ。未指定なら技の既定値 */
   tip?: number;
   /** セミスパイク (NEW_CHARS N1): 15° の低い角度で飛ぶ。未指定なら技の既定値 */
@@ -979,6 +982,9 @@ export type Projectile = {
   /** ヨッシーのタマゴのバウンド回数 (NEW_CHARS N6。2 回まで) */
   bounces?: number;
   reflectable: boolean;
+  /** 直接飛び道具 (S-DP1): 本家で直接扱いの弾 (カービィのファイナルカッターの波)。
+      パリィ時は防御側 +8F (間接は -1F)。未指定 = 間接。 */
+  direct?: boolean;
 };
 
 export type MatchState = {
@@ -3067,6 +3073,13 @@ type HitOpts = {
   shieldBonus?: number;
   /** 飛び道具からのヒット (マルスのカウンターは飛び道具には反応しない。NEW_CHARS N2) */
   fromProjectile?: boolean;
+  /** 直接飛び道具からのヒット (S-DP1): パリィ時は防御側 +8F (間接は -1F)。
+      カービィのファイナルカッターの波のみ直接。他はすべて間接。 */
+  directProjectile?: boolean;
+  /** 間接・非飛び道具のヒット (S-PR2): パリィ時は防御側 +2F (直接は +11F)。
+      対象はスティーブ上スマ全段とマルス上スマの地上すくい 3% のみ。
+      クルール／ガノンの衝撃波は直接のため対象外。 */
+  indirect?: boolean;
   /** このヒット自体がカウンターの反撃 (カウンターの連鎖を防ぐ。NEW_CHARS N2) */
   noCounter?: boolean;
 };
@@ -3217,16 +3230,18 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (victim.parryWindow > 0) {
     // パリィ成立 (本家: SmashWiki「Perfect shield」): シールドダメージ・押し出しなし、
     // シールド解除の 11F も無くなるため即反撃できる。直接・非飛び道具は攻撃側 +14F・
-    // 防御側 +11F の追加ヒットラグ (防御側が 3F 早く動ける)。旧「攻撃側 0.3 倍」は
-    // 方向が逆だったため廃止 (FEEL_COMPLAINTS §3)。
-    // 飛び道具は攻撃側は変化なし、防御側 -1F (間接・通常の飛び道具の場合。
-    // 直接飛び道具の +8F とは区別できないため間接側で統一)。
+    // 防御側 +11F、間接・非飛び道具は攻撃側 +14F・防御側 +2F の追加ヒットラグ (S-PR2)。
+    // 旧「攻撃側 0.3 倍」は方向が逆だったため廃止 (FEEL_COMPLAINTS §3)。
+    // 飛び道具は攻撃側は変化なし。防御側は間接 -1F、直接 +8F (S-DP1: direct フラグで区別)。
     // 防御側には 3F の行動可能無敵 (Dragdown: 3 frames of actionable intangibility)。
     const d = o.damage;
     const parryBase = hitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch);
     if (o.fromProjectile) {
       attacker.hitlag = Math.max(attacker.hitlag, parryBase);
-      victim.hitlag = Math.max(victim.hitlag, Math.max(0, parryBase - 1 / 60));
+      victim.hitlag = Math.max(victim.hitlag, o.directProjectile ? parryBase + 8 / 60 : Math.max(0, parryBase - 1 / 60));
+    } else if (o.indirect) {
+      attacker.hitlag = Math.max(attacker.hitlag, parryBase + 14 / 60);
+      victim.hitlag = Math.max(victim.hitlag, parryBase + 2 / 60);
     } else {
       attacker.hitlag = Math.max(attacker.hitlag, parryBase + 14 / 60);
       victim.hitlag = Math.max(victim.hitlag, parryBase + 11 / 60);
@@ -3290,9 +3305,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.samusCharge = 0;
   }
   if (victim.shieldBreakerCharging) victim.shieldBreakerCharging = false;
-  // 怒り (本家と同じ): 蓄積 50% から発生し、150% で最大 1.1 倍。ノックバックにのみ乗算。
-  const rage = 1 + Math.min(0.1, Math.max(0, (attacker.damage - 50) / 100) * 0.1);
-  let kb = (o.baseKb + victim.damage * o.growthKb) * weightScale * rage * staleMult;
+  // 怒り (本家と同じ): 蓄積 35% から発生し、150% で最大 1.1 倍 (1 + (p-35)/115×0.1)。
+  // ノックバックにのみ乗算。S-RG1: 旧式は 50% 開始だった (誤り)。
+  const rage = 1 + Math.min(0.1, Math.max(0, (attacker.damage - 35) / 115) * 0.1);
+  // しゃがみキャンセル (S-CC1): しゃがみ中に被弾するとふっとび 0.85 倍 (本家と同じ)。
+  // ヒットラグ 0.67 倍は hitlagSeconds の crouch 引数で既に処理されている。
+  let kb = (o.baseKb + victim.damage * o.growthKb) * weightScale * rage * staleMult * (o.crouch ? 0.85 : 1);
   // ダメージだけ受け、ふっとび・ヒットストゥン・タンブルなし (N4/N7)。
   // ヒットラグとヒットイベントだけ出す。
   const absorbHit = () => {
@@ -3602,7 +3620,7 @@ function spawnProjectile(
   state: MatchState,
   owner: FighterState,
   kind: ProjectileKind,
-  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; hitsOwner?: boolean; electric?: boolean; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number },
+  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; hitsOwner?: boolean; electric?: boolean; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean },
 ) {
   const cap = PROJECTILE_CAPS[kind];
   if (cap != null) {
@@ -3617,6 +3635,7 @@ function spawnProjectile(
     damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
     radius: spec.radius, life: spec.life ?? 2.2, gravity: spec.gravity ?? 0,
     fuse: spec.fuse, hitsOwner: spec.hitsOwner, electric: spec.electric ?? false, reflectable: true,
+    direct: spec.direct,
     crownOwner: spec.crownOwner,
     staleKind: spec.staleKind,
     shieldBonus: spec.shieldBonus,
@@ -4009,6 +4028,8 @@ function updateProjectiles(state: MatchState) {
           // 飛び道具からのヒット (マルスのカウンターは飛び道具には反応しない。N2)。
           // シールド削りボーナス (スーパーミサイル 15。N9)。
           fromProjectile: true,
+          // 直接飛び道具 (S-DP1): カービィのファイナルカッターの波のみ true。
+          directProjectile: p.direct,
           shieldBonus: p.shieldBonus,
         });
         if (p.kind !== "crown") {
@@ -6697,7 +6718,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             id: state.projId++, owner: f.id, kind: "thunderBolt",
             x: f.x + f.w / 2, y: f.y - 430, vx: 0, vy: 1500,
             damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
-            radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: false,
+            radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: true, // S-RF2: 本家は反射可能 (SmashWiki「Reflection」)。
             staleKind: "downB",
           });
         } else if (spec.projectile) {
@@ -6925,6 +6946,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                 // 上昇系の多段ヒットは相手を運ぶ (本家 B-1)。トルネード等は従来通り。
                 // 地上版スピンはその場で回転するため運ばない。
                 carry: rising,
+                // クッパのファイアブレスは本家では間接飛び道具 (S-RF3)。
+                // 飛び道具化は未実施のため、最低限パリィ (-1F) とカウンター不発を
+                // 本家通りにする。反射・吸収は飛び道具実体がないため未対応 (残課題)。
+                fromProjectile: beh === "tornado" && f.charId === "bowser",
               });
             }
           }
@@ -6951,6 +6976,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               hitlagMult: d.hitlagMult ?? 1,
               vyMult: tiltUp ? 1.8 : tiltDown ? 0.5 : d.vyMult,
               staleKind: atk.kind,
+              // クッパのファイアブレスは本家では間接飛び道具 (S-RF3。〆の一撃も同じ)。
+              fromProjectile: beh === "tornado" && f.charId === "bowser",
             });
           }
         }
@@ -6989,6 +7016,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                 noInterrupt: !last,
                 carry: h.carry ?? (isRise && !last),
                 staleKind: last ? atk.kind : undefined,
+                // 間接・非飛び道具 (S-PR2): スティーブ上スマ全段・マルス上スマすくいのみ。
+                indirect: h.indirect,
               });
               atk.hitIdx = idx + 1;
               if (last) atk.hits = true;
@@ -7154,6 +7183,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
             vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
             staleKind: "upB",
+            // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
+            direct: true,
           });
         }
       }
@@ -7531,11 +7562,15 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       f.launchVy = 0;
       f.meteorSlam = false;
       if (!teched && f.dodge && f.dodge.kind === "air") {
-        // 空中回避中に着地すると着地隙 (本家と同じ)。方向回避は 15F、無方向は 10F。
+        // 空中回避中に着地すると着地隙 (本家と同じ)。方向回避は滞空時間で 11〜19F
+        // (早い着地ほど大きい。SmashWiki「Air dodge」: 11-19F。S-C3)。
+        // 無方向は 10F 固定。
         const directional = (f.dodge.mvx ?? 0) !== 0 || (f.dodge.mvy ?? 0) !== 0;
+        const airFrac = Math.min(1, Math.max(0, f.dodge.t / Math.max(1e-6, f.dodge.dur)));
+        const dirLagF = Math.round(19 - 8 * airFrac);
         f.dodge = null;
         f.airDodgeDir = null;
-        f.landingLag = Math.max(f.landingLag, directional ? 15 / 60 : 10 / 60);
+        f.landingLag = Math.max(f.landingLag, (directional ? dirLagF : 10) / 60);
       }
       if (!teched && f.attack) {
         // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
@@ -7568,6 +7603,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
             vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
             staleKind: "upB",
+            // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
+            direct: true,
           });
         }
         // ダークダイブ: 着地時も頂点と同じ爆発 (本家と同じ)。
@@ -7608,6 +7645,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
             vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
             staleKind: "upB",
+            // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
+            direct: true,
           });
         }
         // 空振り着地も硬着地 4F の隙がある (本家と同じ)
@@ -7629,7 +7668,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       f.tether.t += STEP;
       if (f.grounded || f.hitstun > 0 || f.tumble || f.tether.t >= 0.5) f.tether = null;
     }
-    if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down) {
+    // 空中回避中の崖つかみ (S-AD2 / 本家: SmashWiki「Air dodge」)。
+    // 方向回避は 25F から、無方向は回避が終わるまで (終われば f.dodge は null になる)。
+    const airDodge = f.dodge && f.dodge.kind === "air" ? f.dodge : null;
+    const dodgeBlocksLedge = !!airDodge &&
+      (((airDodge.mvx ?? 0) === 0 && (airDodge.mvy ?? 0) === 0) || airDodge.t < 25 / 60);
+    if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge) {
       const main = mainPlatform(state);
       const cx = f.x + f.w / 2;
       const topY = main.y;

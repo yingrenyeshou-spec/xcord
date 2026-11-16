@@ -6,8 +6,9 @@ export const TILE = 32;
 export const LEVEL_ROWS = 15;
 export const GROUND_ROW = 13;
 
-export type EnemyKind = "goomba" | "turtle" | "flyer";
-export type BlockKind = "brick" | "question" | "mushroom" | "hard";
+export type EnemyKind = "goomba" | "turtle" | "flyer" | "piranha";
+export type LevelTheme = "day" | "underground" | "night" | "castle" | "water";
+export type BlockKind = "brick" | "question" | "mushroom" | "hard" | "fire" | "star";
 
 export interface BlockSpec {
   x: number;
@@ -28,12 +29,27 @@ export interface CoinSpec {
 export interface EnemySpec {
   kind: EnemyKind;
   x: number;
-  y: number; // 歩行型は地面に立つタイル行、飛行型は中心のタイル行
+  y: number; // 歩行型は地面に立つタイル行、飛行型は中心のタイル行、パックンフラワーは土管の左端タイル x (y は無視)
+}
+
+export interface BossSpec {
+  bridgeStart: number; // 溶岩の橋の左端タイル (橋は GROUND_ROW-1 行の "=" タイル)
+  bridgeEnd: number; // 橋の右端タイル (含む)
+  bowserX: number; // クッパの初期位置タイル x
+  axeX: number; // 斧のタイル x (ここに触れると橋が崩れてクリア演出)
+  difficulty: number; // 1〜8 (ワールド数でハンマー・火炎の頻度が上がる)
+}
+
+export interface WarpSpec {
+  pipeX: number; // ワープ土管の左端タイル x
+  toWorld: number; // ワープ先のワールド (そのワールドの 1 面へ)
 }
 
 export interface LevelSpec {
   id: string;
   name: string;
+  /** 背景テーマ。省略時は "day"。 */
+  theme?: LevelTheme;
   timeLimit: number; // 秒
   width: number; // タイル数
   /** 地面の区間 [開始タイル, 終了タイル (含む)]。行 13〜14 を埋める。 */
@@ -42,9 +58,13 @@ export interface LevelSpec {
   pipes: PipeSpec[];
   coins: CoinSpec[];
   enemies: EnemySpec[];
-  flagX: number; // ゴールの旗のタイル x
+  flagX: number; // ゴールの旗のタイル x (城ステージではダミー。クリアは斧/クッパ撃破)
   /** チェックポイント旗のタイル x (ここを越えると死んだときにここから復活する)。 */
   checkpointX?: number;
+  /** 城ステージのクッパ戦。あるステージは旗ゴールではなく斧/撃破がクリア条件。 */
+  boss?: BossSpec;
+  /** ワープ土管 (下キーを押しながら土管の上に立つと指定ワールドへ)。 */
+  warps?: WarpSpec[];
 }
 
 /** 階段ブロックを生成する。up=true なら上り、false なら下り。 */
@@ -76,10 +96,262 @@ function coinRow(x: number, y: number, n: number): CoinSpec[] {
   return out;
 }
 
+
+// ---- 2〜8ワールドの生成 (決定的な疑似乱数で毎回同じマップになる) ----
+
+function mulberry32(seed: number): () => number {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+type StageKind = "overworld" | "underground" | "treetop" | "water" | "castle";
+
+/** 本家の構成: 1=地上, 2=地下/水中, 3=地上/樹上, 4=城。水中は 2-2 と 7-2。 */
+function stageKindOf(world: number, stage: number): StageKind {
+  if (stage === 4) return "castle";
+  if (stage === 2) {
+    if (world === 2 || world === 7) return "water";
+    if (world === 3) return "overworld";
+    return "underground";
+  }
+  if (stage === 3) {
+    if (world === 2 || world === 8) return "overworld";
+    return "treetop";
+  }
+  return "overworld";
+}
+
+function themeOf(world: number, kind: StageKind): LevelTheme {
+  if (kind === "underground") return "underground";
+  if (kind === "water") return "water";
+  if (kind === "castle") return "castle";
+  // ワールド8の地上ステージは夜 (本家通り、暗い空)
+  if (world === 8) return "night";
+  return "day";
+}
+
+function genLevel(world: number, stage: number): LevelSpec {
+  const kind = stageKindOf(world, stage);
+  const rnd = mulberry32(world * 997 + stage * 131 + 17);
+  const width =
+    kind === "castle" ? 148 + world * 2 : 172 + world * 6 + stage * 6;
+  const ground: [number, number][] = [];
+  let bridgeStart = 0;
+  let bridgeEnd = 0;
+  if (kind === "water") {
+    // 水中は底なしの穴なし (泳いで戻れるよう全面に地面)
+    ground.push([0, width - 1]);
+  } else if (kind === "castle") {
+    bridgeStart = width - 44;
+    bridgeEnd = bridgeStart + 9;
+    let x = 0;
+    while (x < bridgeStart - 8) {
+      const segLen = 16 + Math.floor(rnd() * 12);
+      const end = Math.min(bridgeStart - 1, x + segLen);
+      ground.push([x, end]);
+      x = end + 1 + 2 + Math.floor(rnd() * 3); // 穴 2〜4 マス (立ちジャンプで越えられる上限)
+    }
+    // 橋の直前まで地面を伸ばす (橋の手前に越えられない穴を作らない)
+    const lastPre = ground[ground.length - 1];
+    if (lastPre[1] < bridgeStart - 1) lastPre[1] = bridgeStart - 1;
+    ground.push([bridgeEnd + 1, width - 1]);
+  } else {
+    let x = 0;
+    const endZone = width - 16;
+    while (x < endZone) {
+      const segLen = 18 + Math.floor(rnd() * 12);
+      const end = Math.min(endZone - 1, x + segLen);
+      ground.push([x, end]);
+      x = end + 1 + 2 + Math.floor(rnd() * 3);
+    }
+    ground.push([endZone, width - 1]);
+  }
+  const onGround = (x: number) =>
+    ground.some(([a, b]) => x >= a && x + 1 <= b);
+
+  // 土管
+  const pipes: PipeSpec[] = [];
+  const pipeXs: number[] = [];
+  if (kind !== "water" && kind !== "castle") {
+    for (let x = 34; x < width - 24; x += 24 + Math.floor(rnd() * 12)) {
+      if (!onGround(x)) continue;
+      const h = 2 + Math.floor(rnd() * 3);
+      pipes.push({ x, h });
+      pipeXs.push(x);
+    }
+  }
+  // 4-2 のワープゾーン (本家通り 6/7/8 ワールドへ)
+  let warps: WarpSpec[] | undefined;
+  if (world === 4 && stage === 2) {
+    const seg =
+      ground.find(([a, b]) => b - a >= 18 && a > width * 0.4 && a < width * 0.75) ??
+      ground[ground.length - 2];
+    if (seg) {
+      let wx = seg[0] + 4;
+      if (pipeXs.some((px) => Math.abs(px - wx) < 12)) wx += 12;
+      pipes.push({ x: wx, h: 2 }, { x: wx + 4, h: 2 }, { x: wx + 8, h: 2 });
+      warps = [
+        { pipeX: wx, toWorld: 6 },
+        { pipeX: wx + 4, toWorld: 7 },
+        { pipeX: wx + 8, toWorld: 8 },
+      ];
+    }
+  }
+
+  // コイン (穴の上に弧、平らな場所に横一列)
+  const coins: CoinSpec[] = [];
+  for (let i = 0; i + 1 < ground.length; i++) {
+    const gapStart = ground[i][1] + 1;
+    const gapEnd = ground[i + 1][0] - 1;
+    const gapW = gapEnd - gapStart + 1;
+    if (gapW < 2) continue;
+    coins.push(...coinArc(gapStart - 1, 8, gapW + 2));
+  }
+  for (const [a, b] of ground) {
+    if (b - a > 20 && rnd() < 0.7) {
+      const cx = a + 8 + Math.floor(rnd() * 6);
+      coins.push(...coinRow(cx, 8, 4));
+    }
+  }
+
+  // ブロック (はてな・レンガの並び + キノコ/ファイア/スター)
+  const blocks: BlockSpec[] = [];
+  const nearPipe = (x: number) => pipeXs.some((px) => Math.abs(px - x) < 4);
+  let firePlaced = false;
+  let starPlaced = false;
+  for (const [a, b] of ground) {
+    const len = b - a;
+    if (len < 12) continue;
+    let x = a + 6 + Math.floor(rnd() * 4);
+    while (x + 3 < b - 2) {
+      if (nearPipe(x)) {
+        x += 10;
+        continue;
+      }
+      const roll = rnd();
+      if (roll < 0.42) {
+        blocks.push({ x, y: 9, kind: "question" });
+        blocks.push({ x: x + 1, y: 9, kind: "brick" });
+        blocks.push({ x: x + 2, y: 9, kind: "question" });
+        blocks.push({ x: x + 3, y: 9, kind: "brick" });
+        if (rnd() < 0.5) blocks.push({ x: x + 2, y: 5, kind: "mushroom" });
+      } else if (roll < 0.62) {
+        blocks.push({ x, y: 9, kind: "question" });
+        if (rnd() < 0.4) blocks.push({ x: x + 1, y: 9, kind: "question" });
+      } else if (roll < 0.78 && world >= 2 && !firePlaced) {
+        blocks.push({ x, y: 9, kind: "question" });
+        blocks.push({ x: x + 1, y: 9, kind: "fire" });
+        blocks.push({ x: x + 2, y: 9, kind: "brick" });
+        firePlaced = true;
+      } else if (roll < 0.88 && world >= 3 && !starPlaced) {
+        blocks.push({ x, y: 9, kind: "star" });
+        starPlaced = true;
+      } else {
+        blocks.push({ x, y: 9, kind: "brick" });
+        blocks.push({ x: x + 1, y: 9, kind: "brick" });
+      }
+      x += 13 + Math.floor(rnd() * 8);
+    }
+  }
+  // 樹上ステージ: 高い足場 (かたいブロック) + その上のコイン
+  if (kind === "treetop") {
+    for (const [a, b] of ground) {
+      if (b - a < 16) continue;
+      const px = a + 8 + Math.floor(rnd() * 6);
+      for (let i = 0; i < 4; i++) blocks.push({ x: px + i, y: 8, kind: "hard" });
+      for (let i = 0; i < 3; i++) coins.push({ x: px + i, y: 7 });
+    }
+  }
+
+  // 敵 (ワールドが進むほど多く・強くなる)
+  const enemies: EnemySpec[] = [];
+  const enemyBudget = Math.min(34, 8 + world * 2 + stage * 2);
+  let placed = 0;
+  for (const [a, b] of ground) {
+    const len = b - a;
+    if (len < 10) continue;
+    const step = Math.max(8, 13 - world);
+    for (let x = a + 5; x < b - 3 && placed < enemyBudget; x += step + Math.floor(rnd() * 4)) {
+      const r = rnd();
+      let k: EnemyKind = "goomba";
+      if (world >= 3 && r > 0.86) k = "flyer";
+      else if (world >= 2 && r > 0.62) k = "turtle";
+      enemies.push({ kind: k, x, y: k === "flyer" ? 5 + Math.floor(rnd() * 3) : 12 });
+      placed++;
+    }
+  }
+  if (world >= 2) {
+    for (const px of pipeXs) {
+      if (rnd() < 0.45) enemies.push({ kind: "piranha", x: px, y: 12 });
+    }
+  }
+
+  // 終盤の階段 (城以外)
+  if (kind !== "castle") {
+    const sx = width - 22;
+    blocks.push(...stairBlocks(sx, true, 4));
+    blocks.push(...stairBlocks(sx + 4, false, 4));
+  }
+
+  // ブロック (樹上ステージの足場など) と重なるコインは除く
+  const blockSet = new Set(blocks.map((b) => `${b.x},${b.y}`));
+  const cleanCoins = coins.filter((c) => !blockSet.has(`${c.x},${c.y}`));
+  const flagX = kind === "castle" ? width - 6 : width - 12;
+  const cpTarget = Math.floor(width * 0.55);
+  const cpSeg = ground.find(([a, b]) => cpTarget >= a && cpTarget <= b);
+  const checkpointX = cpSeg
+    ? Math.max(cpSeg[0] + 2, Math.min(cpTarget, cpSeg[1] - 2))
+    : undefined;
+  const boss: BossSpec | undefined =
+    kind === "castle"
+      ? {
+          bridgeStart,
+          bridgeEnd,
+          bowserX: bridgeStart + 3,
+          axeX: bridgeStart + 8,
+          difficulty: world,
+        }
+      : undefined;
+  return {
+    id: `${world}-${stage}`,
+    name: `ステージ ${world}-${stage}`,
+    theme: themeOf(world, kind),
+    timeLimit: kind === "castle" || kind === "water" ? 300 : 200 + world * 10 + stage * 5,
+    width,
+    ground,
+    blocks,
+    pipes,
+    coins: cleanCoins,
+    enemies,
+    flagX,
+    checkpointX,
+    ...(boss ? { boss } : {}),
+    ...(warps ? { warps } : {}),
+  };
+}
+
+function generateWorldLevels(): LevelSpec[] {
+  const out: LevelSpec[] = [];
+  for (let world = 2; world <= 8; world++) {
+    for (let stage = 1; stage <= 4; stage++) out.push(genLevel(world, stage));
+  }
+  return out;
+}
+
+export function stageIndexById(id: string): number {
+  return MARIO_LEVELS.findIndex((lv) => lv.id === id);
+}
+
 export const MARIO_LEVELS: LevelSpec[] = [
   {
     id: "1-1",
     name: "ステージ 1-1",
+    theme: "day",
     timeLimit: 200,
     width: 180,
     ground: [
@@ -142,6 +414,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
   {
     id: "1-2",
     name: "ステージ 1-2",
+    theme: "day",
     timeLimit: 220,
     width: 200,
     ground: [
@@ -182,6 +455,9 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 88, h: 4 },
       { x: 118, h: 3 },
       { x: 130, h: 2 },
+      { x: 176, h: 2 }, // ワープ土管 → ワールド2
+      { x: 180, h: 2 }, // ワープ土管 → ワールド3
+      { x: 184, h: 2 }, // ワープ土管 → ワールド4
     ],
     coins: [
       ...coinArc(26, 8, 4),
@@ -207,24 +483,31 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { kind: "turtle", x: 92, y: 12 },
       { kind: "turtle", x: 126, y: 12 },
       { kind: "turtle", x: 146, y: 12 },
+      { kind: "piranha", x: 88, y: 12 },
     ],
     flagX: 188,
     checkpointX: 98,
+    warps: [
+      { pipeX: 176, toWorld: 2 },
+      { pipeX: 180, toWorld: 3 },
+      { pipeX: 184, toWorld: 4 },
+    ],
   },
   {
     id: "1-3",
     name: "ステージ 1-3",
+    theme: "day",
     timeLimit: 240,
     width: 220,
     ground: [
       [0, 22],
       [27, 45],
-      [50, 68],
+      [50, 69],
       [74, 95],
-      [100, 118],
-      [124, 150],
+      [100, 119],
+      [124, 151],
       [156, 180],
-      [186, 219],
+      [184, 219],
     ],
     blocks: [
       { x: 12, y: 9, kind: "question" },
@@ -296,10 +579,275 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { kind: "flyer", x: 95, y: 6 },
       { kind: "flyer", x: 145, y: 5 },
       { kind: "flyer", x: 175, y: 6 },
+      { kind: "piranha", x: 110, y: 12 },
     ],
     flagX: 208,
     checkpointX: 112,
   },
+  {
+    id: "1-4",
+    name: "ステージ 1-4",
+    theme: "underground",
+    timeLimit: 220,
+    width: 190,
+    ground: [
+      [0, 24],
+      [28, 50],
+      [54, 78],
+      [82, 105],
+      [109, 135],
+      [139, 165],
+      [176, 189],
+    ],
+    blocks: [
+      { x: 14, y: 9, kind: "question" },
+      { x: 16, y: 9, kind: "brick" },
+      { x: 17, y: 9, kind: "question" },
+      { x: 18, y: 9, kind: "brick" },
+      { x: 17, y: 5, kind: "mushroom" },
+      { x: 56, y: 9, kind: "question" },
+      { x: 58, y: 9, kind: "brick" },
+      { x: 59, y: 9, kind: "question" },
+      { x: 84, y: 9, kind: "question" },
+      { x: 86, y: 5, kind: "question" },
+      { x: 111, y: 9, kind: "brick" },
+      { x: 112, y: 9, kind: "question" },
+      { x: 113, y: 9, kind: "brick" },
+      { x: 141, y: 9, kind: "question" },
+      { x: 143, y: 9, kind: "question" },
+      { x: 150, y: 9, kind: "brick" },
+      { x: 151, y: 9, kind: "question" },
+      { x: 152, y: 9, kind: "brick" },
+      { x: 151, y: 5, kind: "mushroom" },
+      { x: 60, y: 11, kind: "brick" }, // 高い土管 (x=62, h=4) への踏み台
+    ],
+    pipes: [
+      { x: 32, h: 3 },
+      { x: 44, h: 2 },
+      { x: 62, h: 4 },
+      { x: 88, h: 3 },
+      { x: 118, h: 2 },
+      { x: 146, h: 3 },
+    ],
+    coins: [
+      ...coinArc(25, 8, 4),
+      ...coinArc(51, 8, 4),
+      ...coinArc(79, 8, 5),
+      ...coinArc(106, 8, 4),
+      ...coinArc(136, 8, 5),
+      ...coinArc(166, 8, 4),
+      ...coinRow(64, 8, 4),
+      ...coinRow(120, 8, 4),
+    ],
+    enemies: [
+      { kind: "goomba", x: 30, y: 12 },
+      { kind: "goomba", x: 40, y: 12 },
+      { kind: "goomba", x: 58, y: 12 },
+      { kind: "goomba", x: 72, y: 12 },
+      { kind: "goomba", x: 90, y: 12 },
+      { kind: "goomba", x: 104, y: 12 },
+      { kind: "goomba", x: 122, y: 12 },
+      { kind: "goomba", x: 140, y: 12 },
+      { kind: "goomba", x: 152, y: 12 },
+      { kind: "goomba", x: 164, y: 12 },
+      { kind: "turtle", x: 48, y: 12 },
+      { kind: "turtle", x: 76, y: 12 },
+      { kind: "turtle", x: 96, y: 12 },
+      { kind: "turtle", x: 126, y: 12 },
+      { kind: "turtle", x: 156, y: 12 },
+      { kind: "piranha", x: 32, y: 12 },
+      { kind: "piranha", x: 88, y: 12 },
+      { kind: "piranha", x: 118, y: 12 },
+    ],
+    flagX: 180,
+    checkpointX: 92,
+    boss: { bridgeStart: 166, bridgeEnd: 175, bowserX: 169, axeX: 174, difficulty: 1 },
+  },
+  {
+    id: "1-5",
+    name: "ステージ 1-5",
+    theme: "night",
+    timeLimit: 240,
+    width: 210,
+    ground: [
+      [0, 22],
+      [26, 46],
+      [50, 72],
+      [76, 98],
+      [102, 124],
+      [128, 150],
+      [154, 176],
+      [180, 209],
+    ],
+    blocks: [
+      { x: 13, y: 9, kind: "question" },
+      { x: 15, y: 9, kind: "brick" },
+      { x: 16, y: 9, kind: "question" },
+      { x: 17, y: 9, kind: "brick" },
+      { x: 16, y: 5, kind: "mushroom" },
+      { x: 53, y: 9, kind: "question" },
+      { x: 55, y: 9, kind: "question" },
+      { x: 60, y: 9, kind: "brick" },
+      { x: 61, y: 9, kind: "question" },
+      { x: 78, y: 9, kind: "question" },
+      { x: 80, y: 5, kind: "question" },
+      { x: 104, y: 9, kind: "brick" },
+      { x: 105, y: 9, kind: "brick" },
+      { x: 130, y: 9, kind: "question" },
+      { x: 134, y: 9, kind: "brick" },
+      { x: 135, y: 9, kind: "question" },
+      { x: 136, y: 9, kind: "brick" },
+      { x: 156, y: 9, kind: "question" },
+      { x: 160, y: 9, kind: "brick" },
+      { x: 160, y: 5, kind: "mushroom" },
+      { x: 164, y: 9, kind: "brick" },
+      { x: 165, y: 9, kind: "question" },
+      { x: 34, y: 11, kind: "brick" },
+      { x: 108, y: 11, kind: "brick" },
+      ...stairBlocks(186, true, 4),
+      ...stairBlocks(190, false, 4),
+    ],
+    pipes: [
+      { x: 30, h: 2 },
+      { x: 54, h: 3 },
+      { x: 80, h: 4 },
+      { x: 106, h: 2 },
+      { x: 132, h: 3 },
+      { x: 158, h: 4 },
+    ],
+    coins: [
+      ...coinArc(23, 8, 5),
+      ...coinArc(47, 8, 5),
+      ...coinArc(73, 8, 6),
+      ...coinArc(99, 8, 5),
+      ...coinArc(125, 8, 6),
+      ...coinArc(151, 8, 6),
+      ...coinArc(177, 8, 6),
+      ...coinRow(56, 8, 3),
+      ...coinRow(138, 8, 3),
+    ],
+    enemies: [
+      { kind: "goomba", x: 28, y: 12 },
+      { kind: "goomba", x: 40, y: 12 },
+      { kind: "goomba", x: 56, y: 12 },
+      { kind: "goomba", x: 70, y: 12 },
+      { kind: "goomba", x: 82, y: 12 },
+      { kind: "goomba", x: 96, y: 12 },
+      { kind: "goomba", x: 110, y: 12 },
+      { kind: "goomba", x: 130, y: 12 },
+      { kind: "goomba", x: 144, y: 12 },
+      { kind: "goomba", x: 160, y: 12 },
+      { kind: "goomba", x: 176, y: 12 },
+      { kind: "turtle", x: 62, y: 12 },
+      { kind: "turtle", x: 78, y: 12 },
+      { kind: "turtle", x: 108, y: 12 },
+      { kind: "turtle", x: 136, y: 12 },
+      { kind: "turtle", x: 166, y: 12 },
+      { kind: "flyer", x: 66, y: 6 },
+      { kind: "flyer", x: 100, y: 5 },
+      { kind: "flyer", x: 140, y: 6 },
+      { kind: "flyer", x: 172, y: 5 },
+      { kind: "piranha", x: 80, y: 12 },
+      { kind: "piranha", x: 158, y: 12 },
+    ],
+    flagX: 200,
+    checkpointX: 104,
+  },
+  {
+    id: "1-6",
+    name: "ステージ 1-6",
+    theme: "castle",
+    timeLimit: 260,
+    width: 200,
+    ground: [
+      [0, 20],
+      [24, 44],
+      [48, 68],
+      [72, 92],
+      [96, 116],
+      [120, 142],
+      [146, 168],
+      [172, 199],
+    ],
+    blocks: [
+      { x: 11, y: 9, kind: "question" },
+      { x: 13, y: 9, kind: "brick" },
+      { x: 14, y: 9, kind: "question" },
+      { x: 15, y: 9, kind: "brick" },
+      { x: 14, y: 5, kind: "mushroom" },
+      { x: 50, y: 9, kind: "question" },
+      { x: 52, y: 9, kind: "question" },
+      { x: 56, y: 9, kind: "brick" },
+      { x: 57, y: 9, kind: "question" },
+      { x: 74, y: 9, kind: "question" },
+      { x: 76, y: 5, kind: "question" },
+      { x: 98, y: 9, kind: "brick" },
+      { x: 99, y: 9, kind: "brick" },
+      { x: 122, y: 9, kind: "question" },
+      { x: 126, y: 9, kind: "brick" },
+      { x: 127, y: 9, kind: "question" },
+      { x: 128, y: 9, kind: "brick" },
+      { x: 148, y: 9, kind: "question" },
+      { x: 152, y: 9, kind: "brick" },
+      { x: 152, y: 5, kind: "mushroom" },
+      { x: 156, y: 9, kind: "brick" },
+      { x: 157, y: 9, kind: "question" },
+      { x: 30, y: 11, kind: "brick" },
+      { x: 102, y: 11, kind: "brick" },
+      ...stairBlocks(178, true, 4),
+      ...stairBlocks(182, false, 4),
+    ],
+    pipes: [
+      { x: 28, h: 4 },
+      { x: 52, h: 3 },
+      { x: 76, h: 2 },
+      { x: 100, h: 4 },
+      { x: 124, h: 3 },
+      { x: 150, h: 2 },
+    ],
+    coins: [
+      ...coinArc(21, 8, 5),
+      ...coinArc(45, 8, 5),
+      ...coinArc(69, 8, 6),
+      ...coinArc(93, 8, 5),
+      ...coinArc(117, 8, 6),
+      ...coinArc(143, 8, 6),
+      ...coinArc(169, 8, 6),
+      ...coinRow(54, 8, 3),
+      ...coinRow(130, 8, 3),
+    ],
+    enemies: [
+      { kind: "goomba", x: 26, y: 12 },
+      { kind: "goomba", x: 36, y: 12 },
+      { kind: "goomba", x: 54, y: 12 },
+      { kind: "goomba", x: 66, y: 12 },
+      { kind: "goomba", x: 78, y: 12 },
+      { kind: "goomba", x: 90, y: 12 },
+      { kind: "goomba", x: 104, y: 12 },
+      { kind: "goomba", x: 114, y: 12 },
+      { kind: "goomba", x: 128, y: 12 },
+      { kind: "goomba", x: 148, y: 12 },
+      { kind: "goomba", x: 158, y: 12 },
+      { kind: "goomba", x: 174, y: 12 },
+      { kind: "turtle", x: 60, y: 12 },
+      { kind: "turtle", x: 74, y: 12 },
+      { kind: "turtle", x: 98, y: 12 },
+      { kind: "turtle", x: 120, y: 12 },
+      { kind: "turtle", x: 134, y: 12 },
+      { kind: "turtle", x: 162, y: 12 },
+      { kind: "flyer", x: 62, y: 6 },
+      { kind: "flyer", x: 96, y: 5 },
+      { kind: "flyer", x: 130, y: 6 },
+      { kind: "flyer", x: 166, y: 5 },
+      { kind: "piranha", x: 28, y: 12 },
+      { kind: "piranha", x: 100, y: 12 },
+      { kind: "piranha", x: 124, y: 12 },
+    ],
+    flagX: 190,
+    checkpointX: 100,
+  },
+  // 2〜8ワールド (各4面。1ワールドは手作りの6面のまま)
+  ...generateWorldLevels(),
 ];
 
 // ---- ビルド済みレベル ----
@@ -308,6 +856,7 @@ export const ENEMY_SIZE: Record<EnemyKind, { w: number; h: number }> = {
   goomba: { w: 28, h: 26 },
   turtle: { w: 30, h: 32 },
   flyer: { w: 30, h: 24 },
+  piranha: { w: 26, h: 34 },
 };
 
 export interface BuiltEnemy {
@@ -336,6 +885,8 @@ const BLOCK_CHAR: Record<BlockKind, string> = {
   question: "?",
   mushroom: "M",
   hard: "=",
+  fire: "F",
+  star: "S",
 };
 
 export function buildLevel(spec: LevelSpec): BuiltLevel {
@@ -354,6 +905,12 @@ export function buildLevel(spec: LevelSpec): BuiltLevel {
     if (b.x < 0 || b.x >= spec.width || b.y < 0 || b.y >= height) continue;
     rows[b.y][b.x] = BLOCK_CHAR[b.kind];
   }
+  if (spec.boss) {
+    for (let x = spec.boss.bridgeStart; x <= spec.boss.bridgeEnd; x++) {
+      if (x < 0 || x >= spec.width) continue;
+      rows[GROUND_ROW - 1][x] = "=";
+    }
+  }
   for (const p of spec.pipes) {
     for (let dx = 0; dx < 2; dx++) {
       for (let dy = 0; dy < p.h; dy++) {
@@ -370,6 +927,24 @@ export function buildLevel(spec: LevelSpec): BuiltLevel {
     if (e.kind === "flyer") {
       const cy = e.y * TILE + TILE / 2;
       return { kind: e.kind, x: e.x * TILE + (TILE - size.w) / 2, y: cy - size.h / 2, baseY: cy };
+    }
+    if (e.kind === "piranha") {
+      // 土管の天面を探す (その列で一番上の "P")。baseY = 土管の天面 y。
+      // 最初は土管の中に隠れている (y は天面 - 高さ + 34 = 天面ちょうど)。
+      let topRow = GROUND_ROW - 1;
+      for (let ty = 0; ty < LEVEL_ROWS; ty++) {
+        if (rows[ty][e.x] === "P") {
+          topRow = ty;
+          break;
+        }
+      }
+      const pipeTopY = topRow * TILE;
+      return {
+        kind: e.kind,
+        x: e.x * TILE + (TILE - size.w) / 2,
+        y: pipeTopY - size.h + 34,
+        baseY: pipeTopY,
+      };
     }
     return {
       kind: e.kind,

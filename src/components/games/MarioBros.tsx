@@ -9,26 +9,42 @@ import {
   MARIO_LEVELS,
   ENEMY_SIZE,
   buildLevel,
+  stageIndexById,
   type BuiltLevel,
   type EnemyKind,
+  type LevelTheme,
 } from "@/lib/marioLevels";
 
 // 画面サイズ (内部解像度。CSS で横幅いっぱいに伸ばす)
 const VIEW_W = 960;
 const VIEW_H = 480;
 
-// 物理定数 (px, 秒)
-const GRAV = 2000;
-const JUMP_VEL = 640;
-const JUMP_CUT_VY = -240; // ジャンプボタンを離したときの最低上昇速度
-const MAX_FALL = 780;
-const WALK_MAX = 175;
-const RUN_MAX = 285;
-const ACCEL = 1500;
-const AIR_ACCEL = 1000;
-const FRICTION = 1800;
+// 物理定数 (px, 秒)。本家スーパーマリオブラザーズの感覚に寄せた値:
+// 上昇は軽い重力でふわりと、下降は重い重力でキビキビと落ちる。
+// 立ちジャンプで約4.2タイル、ダッシュジャンプで約5.3タイル届く。
+const GRAV_RISE = 900; // 上昇中 (ジャンプボタン押下中)
+const GRAV_FALL = 2600; // 下降中 / ボタンを離した後
+const JUMP_VEL_WALK = 490; // 立ち〜歩きジャンプの初速
+const JUMP_VEL_RUN = 550; // フルダッシュ時のジャンプ初速
+const JUMP_CUT_VY = -190; // ジャンプボタンを離したときの上昇速度上限
+const MAX_FALL = 900;
+const WALK_MAX = 185;
+const RUN_MAX = 305;
+const ACCEL = 1600;
+const AIR_ACCEL = 1150;
+const FRICTION = 2200;
+const SKID_DECEL = 2600; // 逆方向入力時の急ブレーキ (スキッド)
 const COYOTE = 0.1;
 const JUMP_BUFFER = 0.12;
+const SWIM_GRAV = 420; // 水中の重力 (ゆっくり沈む)
+const SWIM_MAX_FALL = 150;
+const SWIM_STROKE = 300; // 泳ぎの一かきの初速
+const SWIM_STROKE_CD = 0.16;
+const FIREBALL_SPEED = 380;
+const FIREBALL_MAX = 2; // 同時に出せる火の玉 (本家通り2発)
+const FIRE_COOLDOWN = 0.25;
+const STAR_TIME = 10; // スターの無敵時間 (秒)
+const BOWSER_HP = 5; // クッパを倒すのに必要な火の玉の数 (本家通り5発)
 const SMALL_H = 28;
 const BIG_H = 50;
 const PLAYER_W = 22;
@@ -45,6 +61,8 @@ interface Player {
   w: number;
   h: number;
   big: boolean;
+  fire: boolean; // ファイアマリオ (火の玉が撃てる)
+  star: number; // スター無敵の残り時間 (秒)
   onGround: boolean;
   coyote: number;
   jumpBuffer: number;
@@ -72,6 +90,7 @@ interface Enemy {
 }
 
 interface Mushroom {
+  kind: "mushroom" | "fire" | "star"; // キノコ / ファイアフラワー / スター
   x: number;
   y: number;
   vx: number;
@@ -81,6 +100,45 @@ interface Mushroom {
   rising: number; // ブロックから出てくる最中の残り時間
   active: boolean;
   onGround: boolean;
+}
+
+interface Fireball {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  w: number;
+  h: number;
+  active: boolean;
+  bounces: number;
+}
+
+interface BossShot {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  kind: "hammer" | "fire";
+  active: boolean;
+  t: number;
+}
+
+interface Boss {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  w: number;
+  h: number;
+  hp: number;
+  alive: boolean;
+  active: boolean; // プレイヤーが近づくまで待機
+  falling: boolean; // 橋が崩れて溶岩に落ちる最中
+  t: number;
+  hammerT: number;
+  fireT: number;
+  jumpT: number;
+  flash: number; // 火の玉が当たったときの点滅
 }
 
 interface CoinEnt {
@@ -136,6 +194,14 @@ interface World {
   player: Player;
   enemies: Enemy[];
   mushrooms: Mushroom[];
+  fireballs: Fireball[];
+  bossShots: BossShot[];
+  boss: Boss | null;
+  bossClear: { t: number } | null; // クッパ撃破・斧クリアの演出中
+  warping: { toWorld: number; t: number } | null; // ワープ土管に入った
+  fireCooldown: number;
+  swimT: number;
+  fireQueued: boolean;
   coins: CoinEnt[];
   particles: Particle[];
   texts: FloatText[];
@@ -160,7 +226,7 @@ interface World {
   flagDrop: number;
   touchY: number;
   stompChain: number;
-  input: { left: boolean; right: boolean; jump: boolean; run: boolean };
+  input: { left: boolean; right: boolean; jump: boolean; run: boolean; down: boolean };
   jumpQueued: boolean;
   muted: boolean;
 }
@@ -224,7 +290,10 @@ type SfxName =
   | "death"
   | "clear"
   | "kick"
-  | "oneup";
+  | "oneup"
+  | "fire"
+  | "warp"
+  | "star";
 
 function playSfx(muted: boolean, name: SfxName) {
   if (muted) return;
@@ -264,6 +333,19 @@ function playSfx(muted: boolean, name: SfxName) {
     case "kick":
       tone(ctx, 300, 0.08, "square", 0.07, 900);
       break;
+    case "fire":
+      tone(ctx, 900, 0.1, "square", 0.07, 300);
+      break;
+    case "warp":
+      [440, 554, 659, 880, 1109].forEach((f, i) =>
+        tone(ctx, f, 0.1, "square", 0.07, undefined, i * 0.06),
+      );
+      break;
+    case "star":
+      [1047, 1319, 1568, 2093, 1568, 2093].forEach((f, i) =>
+        tone(ctx, f, 0.09, "square", 0.07, undefined, i * 0.07),
+      );
+      break;
     case "oneup":
       [659, 784, 1319, 1047, 1175, 1568].forEach((f, i) =>
         tone(ctx, f, 0.09, "square", 0.07, undefined, i * 0.08),
@@ -283,6 +365,8 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     w: PLAYER_W,
     h: SMALL_H,
     big: false,
+    fire: false,
+    star: 0,
     onGround: false,
     coyote: 0,
     jumpBuffer: 0,
@@ -304,13 +388,15 @@ function createWorld(
   respawn?: { x: number; y: number },
 ): World {
   const level = buildLevel(MARIO_LEVELS[stageIdx]);
+  const swim = level.spec.theme === "water";
   const enemies: Enemy[] = level.enemies.map((e) => {
     const size = ENEMY_SIZE[e.kind];
+    const baseVx = e.kind === "flyer" ? -70 : e.kind === "turtle" ? -55 : e.kind === "piranha" ? 0 : -45;
     return {
       kind: e.kind,
       x: e.x,
       y: e.y,
-      vx: e.kind === "flyer" ? -70 : e.kind === "turtle" ? -55 : -45,
+      vx: swim ? baseVx * 0.5 : baseVx, // 水中では敵もゆっくり
       vy: 0,
       w: size.w,
       h: size.h,
@@ -329,6 +415,32 @@ function createWorld(
     player: makePlayer(respawn ? respawn.x : level.spawnX, respawn ? respawn.y : level.spawnY),
     enemies,
     mushrooms: [],
+    fireballs: [],
+    bossShots: [],
+    boss: level.spec.boss
+      ? {
+          x: level.spec.boss.bowserX * TILE,
+          y: (GROUND_ROW - 1) * TILE - 58,
+          vx: 0,
+          vy: 0,
+          w: 46,
+          h: 58,
+          hp: BOWSER_HP,
+          alive: true,
+          active: false,
+          falling: false,
+          t: 0,
+          hammerT: 1.2,
+          fireT: 2,
+          jumpT: 2.5,
+          flash: 0,
+        }
+      : null,
+    bossClear: null,
+    warping: null,
+    fireCooldown: 0,
+    swimT: 0,
+    fireQueued: false,
     coins,
     particles: [],
     texts: [],
@@ -358,7 +470,7 @@ function createWorld(
     flagDrop: 0,
     touchY: 0,
     stompChain: 0,
-    input: { left: false, right: false, jump: false, run: false },
+    input: { left: false, right: false, jump: false, run: false, down: false },
     jumpQueued: false,
     muted,
   };
@@ -376,7 +488,10 @@ function tileAt(w: World, tx: number, ty: number): string {
 }
 
 function isSolid(ch: string): boolean {
-  return ch === "#" || ch === "B" || ch === "?" || ch === "M" || ch === "=" || ch === "P" || ch === "U";
+  return (
+    ch === "#" || ch === "B" || ch === "?" || ch === "M" || ch === "=" || ch === "P" || ch === "U" ||
+    ch === "F" || ch === "S"
+  );
 }
 
 function setTile(w: World, tx: number, ty: number, ch: string) {
@@ -538,8 +653,9 @@ function collectCoin(w: World, x: number, y: number) {
   }
 }
 
-function spawnMushroom(w: World, tx: number, ty: number) {
+function spawnPowerUp(w: World, tx: number, ty: number, kind: "mushroom" | "fire" | "star") {
   w.mushrooms.push({
+    kind,
     x: tx * TILE + 3,
     y: ty * TILE - 4, // ブロックの中からせり上がる
     vx: 90,
@@ -565,7 +681,15 @@ function activateBlock(w: World, tx: number, ty: number) {
   } else if (ch === "M") {
     setTile(w, tx, ty, "U");
     w.bumps.push({ tx, ty, t: 0 });
-    spawnMushroom(w, tx, ty);
+    spawnPowerUp(w, tx, ty, "mushroom");
+  } else if (ch === "F") {
+    setTile(w, tx, ty, "U");
+    w.bumps.push({ tx, ty, t: 0 });
+    spawnPowerUp(w, tx, ty, "fire");
+  } else if (ch === "S") {
+    setTile(w, tx, ty, "U");
+    w.bumps.push({ tx, ty, t: 0 });
+    spawnPowerUp(w, tx, ty, "star");
   } else if (ch === "B") {
     if (p.big) {
       setTile(w, tx, ty, ".");
@@ -650,7 +774,13 @@ function stompEnemy(w: World, e: Enemy) {
 function hurtPlayer(w: World) {
   const p = w.player;
   if (p.invuln > 0 || p.dead) return;
-  if (p.big) {
+  if (p.star > 0) return; // スター無敵中はダメージなし
+  if (p.fire) {
+    // ファイアマリオ → 大きいマリオに格下げ (小さくならない)
+    p.fire = false;
+    p.invuln = 2;
+    playSfx(w.muted, "shrink");
+  } else if (p.big) {
     p.big = false;
     p.y += BIG_H - SMALL_H;
     p.h = SMALL_H;
@@ -695,6 +825,116 @@ function finishClear(w: World): { heightBonus: number; timeBonus: number } {
   return { heightBonus, timeBonus };
 }
 
+/** クッパを倒す (火の玉5発 or スター接触)。橋が崩れてクリア演出へ。 */
+function killBowser(w: World) {
+  const b = w.boss;
+  if (!b || !b.alive || b.hp > 0) return;
+  addScore(w, 5000, b.x + b.w / 2, b.y, "+5000");
+  playSfx(w.muted, "clear");
+  startBossClear(w);
+}
+
+/** 斧に触れた or クッパ撃破: 橋を崩し、クッパを溶岩に落としてクリア演出へ。 */
+function startBossClear(w: World) {
+  if (w.bossClear) return;
+  const spec = w.level.spec.boss;
+  if (spec) {
+    for (let x = spec.bridgeStart; x <= spec.bridgeEnd; x++) {
+      setTile(w, x, GROUND_ROW - 1, ".");
+    }
+  }
+  if (w.boss && w.boss.alive) w.boss.falling = true;
+  w.bossClear = { t: 0 };
+  w.player.invuln = 2;
+  playSfx(w.muted, "clear");
+}
+
+function finishBossClear(w: World): { heightBonus: number; timeBonus: number } {
+  const timeBonus = Math.max(0, Math.ceil(w.timeLeft)) * 10;
+  const heightBonus = 1000; // クッパ撃破ボーナス
+  w.score += heightBonus + timeBonus;
+  return { heightBonus, timeBonus };
+}
+
+/** クッパの行動 (橋の上をうろうろ、ハンマー投げ、火炎ブレス、たまにジャンプ)。 */
+function updateBoss(w: World, dt: number) {
+  const b = w.boss;
+  if (!b || !b.alive || w.bossClear) return;
+  const spec = w.level.spec.boss;
+  if (!spec) return;
+  const p = w.player;
+  b.t += dt;
+  if (b.flash > 0) b.flash -= dt;
+  if (!b.active) {
+    // プレイヤーが橋に近づくまで待機
+    if (p.x > (spec.bridgeStart - 8) * TILE) b.active = true;
+    else return;
+  }
+  if (b.falling) {
+    b.vy = Math.min(b.vy + GRAV_FALL * dt, MAX_FALL);
+    b.y += b.vy * dt;
+    if (b.y > LEVEL_ROWS * TILE + 80) b.alive = false;
+    return;
+  }
+  // 橋の上をうろうろする (ワールドが進むほど速い)
+  const speed = 30 + spec.difficulty * 5;
+  if (b.vx === 0) b.vx = -speed;
+  if (b.x < spec.bridgeStart * TILE + 4) b.vx = speed;
+  if (b.x + b.w > (spec.bridgeEnd + 1) * TILE - 4) b.vx = -speed;
+  b.vy = Math.min(b.vy + GRAV_FALL * dt, MAX_FALL);
+  moveX(w, b, dt);
+  const r = moveY(w, b, dt);
+  // たまにジャンプ
+  b.jumpT -= dt;
+  if (b.jumpT <= 0) {
+    b.jumpT = 2.5 + Math.random() * 1.5;
+    if (r.landed || b.vy === 0) b.vy = -380;
+  }
+  // ハンマー投げ (ワールドが進むほど速い)
+  b.hammerT -= dt;
+  if (b.hammerT <= 0) {
+    b.hammerT = Math.max(0.9, 2.2 - 0.15 * spec.difficulty);
+    const dir = p.x + p.w / 2 < b.x + b.w / 2 ? -1 : 1;
+    w.bossShots.push({
+      x: b.x + b.w / 2,
+      y: b.y + 6,
+      vx: dir * 150,
+      vy: -330,
+      kind: "hammer",
+      active: true,
+      t: 0,
+    });
+  }
+  // 火炎ブレス
+  b.fireT -= dt;
+  if (b.fireT <= 0) {
+    b.fireT = Math.max(1.6, 3.2 - 0.2 * spec.difficulty);
+    const dir = p.x + p.w / 2 < b.x + b.w / 2 ? -1 : 1;
+    w.bossShots.push({
+      x: b.x + (dir > 0 ? b.w : 0),
+      y: b.y + b.h * 0.55,
+      vx: dir * 210,
+      vy: 0,
+      kind: "fire",
+      active: true,
+      t: 0,
+    });
+    playSfx(w.muted, "fire");
+  }
+  // プレイヤーとの接触 (踏んでもダメージ。本家通り)
+  if (rectsOverlap(p.x, p.y, p.w, p.h, b.x, b.y, b.w, b.h)) {
+    if (p.star > 0) {
+      b.hp = 0;
+      killBowser(w);
+    } else {
+      hurtPlayer(w);
+      p.vy = -320; // 少し跳ね返す
+    }
+  }
+  // 斧のラインを越えたら橋が崩れる (斧に触れたのと同じ)
+  if (p.x >= spec.axeX * TILE - 4) startBossClear(w);
+}
+
 function updateFx(w: World, dt: number) {
   for (const pt of w.particles) {
     pt.life -= dt;
@@ -727,6 +967,7 @@ function update(
   dt: number,
   onClear: (info: { heightBonus: number; timeBonus: number }) => void,
   onDeath: () => void,
+  onWarp: (stageIdx: number) => void,
 ) {
   w.time += dt;
   w.stageT += dt;
@@ -736,7 +977,7 @@ function update(
   // 死亡アニメ
   if (p.dead) {
     p.deadT += dt;
-    p.vy = Math.min(p.vy + GRAV * dt, MAX_FALL);
+    p.vy = Math.min(p.vy + GRAV_FALL * dt, MAX_FALL);
     p.y += p.vy * dt;
     if (p.deadT > 2.4) onDeath();
     return;
@@ -764,6 +1005,37 @@ function update(
     return;
   }
 
+  // クッパ撃破後の演出 (橋が崩れ、右の足場へ滑ってクリア)
+  if (w.bossClear) {
+    w.bossClear.t += dt;
+    const spec = w.level.spec.boss;
+    const targetX = spec ? (spec.bridgeEnd + 2) * TILE : p.x + 200;
+    p.vy = 0;
+    p.x = Math.min(targetX, p.x + 400 * dt);
+    p.runPhase += dt * 10;
+    if (w.boss && w.boss.falling) {
+      const b = w.boss;
+      b.vy = Math.min(b.vy + GRAV_FALL * dt, MAX_FALL);
+      b.y += b.vy * dt;
+      if (b.y > LEVEL_ROWS * TILE + 80) b.alive = false;
+    }
+    updateFx(w, dt);
+    if (w.bossClear.t > 1.2) onClear(finishBossClear(w));
+    return;
+  }
+
+  // ワープ中 (土管に入った)
+  if (w.warping) {
+    w.warping.t += dt;
+    updateFx(w, dt);
+    if (w.warping.t > 1.0) {
+      const to = w.warping.toWorld;
+      w.warping = null;
+      onWarp(stageIndexById(`${to}-1`));
+    }
+    return;
+  }
+
   // タイマー
   w.timeLeft -= dt;
   if (w.timeLeft <= 0) {
@@ -780,16 +1052,54 @@ function update(
   if (p.jumpBuffer > 0) p.jumpBuffer -= dt;
   if (p.coyote > 0) p.coyote -= dt;
   if (p.invuln > 0) p.invuln -= dt;
+  if (p.star > 0) p.star -= dt;
+  if (w.fireCooldown > 0) w.fireCooldown -= dt;
+  if (w.swimT > 0) w.swimT -= dt;
 
-  // 横移動
+  // 横移動 (逆方向に入力するとスキッド: 急ブレーキ + 土煙)
   const inp = w.input;
-  const maxSpeed = inp.run ? RUN_MAX : WALK_MAX;
+  const swim = w.level.spec.theme === "water";
+  const maxSpeed = (inp.run ? RUN_MAX : WALK_MAX) * (swim ? 0.65 : 1); // 水中はゆっくり
   const accel = p.onGround ? ACCEL : AIR_ACCEL;
   if (inp.left && !inp.right) {
-    p.vx = Math.max(p.vx - accel * dt, -maxSpeed);
+    if (p.onGround && p.vx > 60) {
+      p.vx = Math.max(p.vx - SKID_DECEL * dt, -maxSpeed);
+      if (Math.random() < dt * 14) {
+        w.particles.push({
+          x: p.x + p.w - 2,
+          y: p.y + p.h - 3,
+          vx: 40 + Math.random() * 40,
+          vy: -20 - Math.random() * 40,
+          life: 0.3,
+          maxLife: 0.3,
+          size: 3,
+          color: "#e8d8b0",
+          grav: 200,
+        });
+      }
+    } else {
+      p.vx = Math.max(p.vx - accel * dt, -maxSpeed);
+    }
     p.facing = -1;
   } else if (inp.right && !inp.left) {
-    p.vx = Math.min(p.vx + accel * dt, maxSpeed);
+    if (p.onGround && p.vx < -60) {
+      p.vx = Math.min(p.vx + SKID_DECEL * dt, maxSpeed);
+      if (Math.random() < dt * 14) {
+        w.particles.push({
+          x: p.x + 2,
+          y: p.y + p.h - 3,
+          vx: -40 - Math.random() * 40,
+          vy: -20 - Math.random() * 40,
+          life: 0.3,
+          maxLife: 0.3,
+          size: 3,
+          color: "#e8d8b0",
+          grav: 200,
+        });
+      }
+    } else {
+      p.vx = Math.min(p.vx + accel * dt, maxSpeed);
+    }
     p.facing = 1;
   } else if (p.onGround) {
     const s = Math.sign(p.vx);
@@ -797,17 +1107,48 @@ function update(
     if (Math.sign(p.vx) !== s) p.vx = 0;
   }
 
-  // ジャンプ
+  // ジャンプ (速度で初速が変わる = 走っているほど高く遠く跳べる)
   if (p.jumpBuffer > 0 && (p.onGround || p.coyote > 0)) {
-    p.vy = -JUMP_VEL;
+    const speedFrac = Math.min(1, Math.abs(p.vx) / RUN_MAX);
+    p.vy = -(JUMP_VEL_WALK + (JUMP_VEL_RUN - JUMP_VEL_WALK) * speedFrac);
     p.onGround = false;
     p.coyote = 0;
     p.jumpBuffer = 0;
     playSfx(w.muted, "jump");
+  } else if (swim && p.jumpBuffer > 0 && w.swimT <= 0) {
+    // 水中: 地面がなくてもジャンプボタンで一かき泳ぐ
+    p.vy = -SWIM_STROKE;
+    p.jumpBuffer = 0;
+    w.swimT = SWIM_STROKE_CD;
+    playSfx(w.muted, "jump");
   }
 
-  // 重力 + 移動
-  p.vy = Math.min(p.vy + GRAV * dt, MAX_FALL);
+  // ファイアボール発射 (ファイアマリオ時、Xキー / 🔥ボタン)
+  if (w.fireQueued) {
+    w.fireQueued = false;
+    if (p.fire && !p.dead && w.fireCooldown <= 0) {
+      const active = w.fireballs.filter((f) => f.active).length;
+      if (active < FIREBALL_MAX) {
+        w.fireballs.push({
+          x: p.x + p.w / 2 + p.facing * 14,
+          y: p.y + 8,
+          vx: p.facing * FIREBALL_SPEED,
+          vy: -60,
+          w: 10,
+          h: 10,
+          active: true,
+          bounces: 0,
+        });
+        w.fireCooldown = FIRE_COOLDOWN;
+        playSfx(w.muted, "fire");
+      }
+    }
+  }
+
+  // 重力: 上昇中はボタン押下中だけ軽く、離すと重くしてジャンプを短く切る。
+  // 下降中は常に重い重力で、着地がキビキビする。水中はゆっくり沈むだけ。
+  const grav = swim ? SWIM_GRAV : p.vy < 0 ? (inp.jump ? GRAV_RISE : GRAV_FALL) : GRAV_FALL;
+  p.vy = Math.min(p.vy + grav * dt, swim ? SWIM_MAX_FALL : MAX_FALL);
   const vyBefore = p.vy;
   p.onGround = false;
   moveX(w, p, dt);
@@ -848,7 +1189,18 @@ function update(
       if (e.x < w.cameraX - 120 || e.x > w.level.width * TILE) e.alive = false;
       continue;
     }
-    e.vy = Math.min(e.vy + GRAV * dt, MAX_FALL);
+    if (e.kind === "piranha") {
+      // 土管から出たり入ったりする (出ている 2.2 秒 / 隠れている 2.3 秒)。
+      // プレイヤーが土管の上に立っている間は出てこない (本家通り)。
+      const cycle = e.t % 4.5;
+      const onPipe =
+        p.x + p.w > e.x - 4 && p.x < e.x + e.w + 4 && p.y + p.h <= e.baseY + 6;
+      const out = cycle < 2.2 && !onPipe;
+      const targetY = e.baseY - e.h + (out ? 0 : 34);
+      e.y += (targetY - e.y) * Math.min(1, dt * 10);
+      continue;
+    }
+    e.vy = Math.min(e.vy + GRAV_FALL * dt, MAX_FALL);
     e.onGround = false;
     const hitWall = moveX(w, e, dt);
     if (hitWall) e.vx = -e.vx;
@@ -876,10 +1228,27 @@ function update(
   }
   w.enemies = w.enemies.filter((e) => e.alive);
 
+  // クッパの更新
+  updateBoss(w, dt);
+
   // プレイヤーと敵の接触
   for (const e of w.enemies) {
     if (!e.alive) continue;
     if (!rectsOverlap(p.x, p.y, p.w, p.h, e.x, e.y, e.w, e.h)) continue;
+    // スター無敵: 触れた敵はすべて倒す (パックンも)
+    if (p.star > 0) {
+      e.alive = false;
+      w.squashes.push({ x: e.x, y: e.y + e.h - 8, w: e.w, t: 0 });
+      addScore(w, 100, e.x + e.w / 2, e.y, "+100");
+      playSfx(w.muted, "stomp");
+      continue;
+    }
+    // パックンフラワーは踏めない (本家通り、触れたらダメージ)
+    if (e.kind === "piranha") {
+      hurtPlayer(w);
+      if (p.dead) return;
+      continue;
+    }
     const stomp = p.vy > 0 && p.y + p.h - e.y < 16;
     if (stomp) {
       stompEnemy(w, e);
@@ -901,7 +1270,7 @@ function update(
       m.y -= 44 * dt;
       continue;
     }
-    m.vy = Math.min(m.vy + GRAV * dt, MAX_FALL);
+    m.vy = Math.min(m.vy + GRAV_FALL * dt, MAX_FALL);
     m.onGround = false;
     const hitWall = moveX(w, m, dt);
     if (hitWall) m.vx = -m.vx;
@@ -916,11 +1285,38 @@ function update(
     if (rectsOverlap(p.x, p.y, p.w, p.h, m.x, m.y, m.w, m.h)) {
       m.active = false;
       addScore(w, 1000, m.x, m.y, "+1000");
-      playSfx(w.muted, "power");
-      if (!p.big) {
-        p.big = true;
-        p.y -= BIG_H - SMALL_H;
-        p.h = BIG_H;
+      if (m.kind === "star") {
+        playSfx(w.muted, "star");
+        p.star = STAR_TIME;
+        w.texts.push({
+          x: p.x + p.w / 2,
+          y: p.y - 20,
+          text: "スター！無敵！",
+          life: 1.2,
+          color: "#ffd94a",
+        });
+      } else if (m.kind === "fire") {
+        playSfx(w.muted, "power");
+        if (!p.big) {
+          p.big = true;
+          p.y -= BIG_H - SMALL_H;
+          p.h = BIG_H;
+        }
+        p.fire = true;
+        w.texts.push({
+          x: p.x + p.w / 2,
+          y: p.y - 20,
+          text: "ファイアマリオ！",
+          life: 1.2,
+          color: "#ff7b1c",
+        });
+      } else {
+        playSfx(w.muted, "power");
+        if (!p.big) {
+          p.big = true;
+          p.y -= BIG_H - SMALL_H;
+          p.h = BIG_H;
+        }
       }
       for (let i = 0; i < 10; i++) {
         w.particles.push({
@@ -939,6 +1335,75 @@ function update(
   }
   w.mushrooms = w.mushrooms.filter((m) => m.active);
 
+  // ファイアボール
+  for (const f of w.fireballs) {
+    if (!f.active) continue;
+    f.vy = Math.min(f.vy + 900 * dt, 700);
+    const hitWall = moveX(w, f, dt);
+    const r = moveY(w, f, dt);
+    if (hitWall) {
+      f.active = false;
+      continue;
+    }
+    if (r.landed) {
+      f.vy = -280; // 地面でバウンド
+      f.bounces++;
+      if (f.bounces > 2) f.active = false;
+    }
+    if (r.bump) f.active = false;
+    if (f.y > LEVEL_ROWS * TILE + 40) f.active = false;
+    if (!f.active) continue;
+    for (const e of w.enemies) {
+      if (!e.alive) continue;
+      if (rectsOverlap(f.x, f.y, f.w, f.h, e.x, e.y, e.w, e.h)) {
+        f.active = false;
+        if (e.shell && !e.shellMoving) {
+          e.shellMoving = true;
+          e.vx = (f.vx > 0 ? 1 : -1) * 330;
+          playSfx(w.muted, "kick");
+        } else {
+          e.alive = false;
+          w.squashes.push({ x: e.x, y: e.y + e.h - 8, w: e.w, t: 0 });
+          addScore(w, 100, e.x + e.w / 2, e.y, "+100");
+          playSfx(w.muted, "stomp");
+        }
+        break;
+      }
+    }
+    if (f.active && w.boss && w.boss.alive && !w.boss.falling) {
+      const b = w.boss;
+      if (rectsOverlap(f.x, f.y, f.w, f.h, b.x, b.y, b.w, b.h)) {
+        f.active = false;
+        b.hp -= 1;
+        b.flash = 0.25;
+        playSfx(w.muted, "stomp");
+        if (b.hp <= 0) killBowser(w);
+      }
+    }
+  }
+  w.fireballs = w.fireballs.filter((f) => f.active);
+
+  // クッパのハンマー・火炎
+  for (const s of w.bossShots) {
+    if (!s.active) continue;
+    s.t += dt;
+    if (s.kind === "hammer") s.vy = Math.min(s.vy + 900 * dt, 700);
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    const tx = Math.floor((s.x + 6) / TILE);
+    const ty = Math.floor((s.y + 6) / TILE);
+    if (isSolid(tileAt(w, tx, ty)) || s.y > LEVEL_ROWS * TILE + 40 || s.t > 4) {
+      s.active = false;
+      continue;
+    }
+    if (rectsOverlap(p.x, p.y, p.w, p.h, s.x, s.y, 12, 12)) {
+      s.active = false;
+      if (p.star > 0) addScore(w, 100, s.x, s.y, "+100");
+      else hurtPlayer(w);
+    }
+  }
+  w.bossShots = w.bossShots.filter((s) => s.active);
+
   // コイン
   for (const c of w.coins) {
     if (c.taken) continue;
@@ -948,8 +1413,24 @@ function update(
     }
   }
 
-  // ゴール
-  if (!w.clearing && p.x + p.w >= w.flagPx + 10) startClear(w);
+  // ゴール (城ステージは旗ではなく斧/クッパ撃破がクリア条件)
+  if (!w.clearing && !w.level.spec.boss && p.x + p.w >= w.flagPx + 10) startClear(w);
+
+  // ワープ土管: 下を押しながら土管の上に立つと指定ワールドへ
+  if (!w.warping && inp.down && p.onGround) {
+    const warps = w.level.spec.warps ?? [];
+    for (const wp of warps) {
+      const pipe = w.level.spec.pipes.find((pp) => pp.x === wp.pipeX);
+      if (!pipe) continue;
+      const topY = (GROUND_ROW - pipe.h) * TILE;
+      const px0 = wp.pipeX * TILE;
+      if (p.x + p.w > px0 && p.x < px0 + 2 * TILE && Math.abs(p.y + p.h - topY) < 10) {
+        w.warping = { toWorld: wp.toWorld, t: 0 };
+        playSfx(w.muted, "warp");
+        break;
+      }
+    }
+  }
 
   // チェックポイント (中間の旗を越えると、やられたときここから復活する)
   const cp = w.level.checkpointPx;
@@ -993,6 +1474,72 @@ function update(
 
 // ---- 描画 (すべてオリジナルのキャンバス描画) ----
 
+/** ステージのテーマごとの配色。 */
+const THEMES: Record<
+  LevelTheme,
+  {
+    sky: [string, string, string];
+    hill: string;
+    bush: string;
+    ground: string;
+    groundTop: string;
+    groundTopLine: string;
+    groundDot: string;
+    brick: string;
+  }
+> = {
+  day: {
+    sky: ["#4f9fe0", "#8ec9ee", "#d8f2fd"],
+    hill: "#58b368",
+    bush: "#3f9e4d",
+    ground: "#c17a3a",
+    groundTop: "#4caf50",
+    groundTopLine: "#388e3c",
+    groundDot: "#8a5220",
+    brick: "#c96a2e",
+  },
+  underground: {
+    sky: ["#0b1526", "#14263f", "#1e3a5c"],
+    hill: "#1e3a5f",
+    bush: "#16324a",
+    ground: "#6b4a2f",
+    groundTop: "#8a6a42",
+    groundTopLine: "#54371f",
+    groundDot: "#4a2f1a",
+    brick: "#8a5a34",
+  },
+  night: {
+    sky: ["#070d29", "#141c48", "#2a3568"],
+    hill: "#2c4a3a",
+    bush: "#22402e",
+    ground: "#a06a32",
+    groundTop: "#3f8e4d",
+    groundTopLine: "#2c6e38",
+    groundDot: "#7a4d20",
+    brick: "#b05a28",
+  },
+  castle: {
+    sky: ["#160808", "#2b1214", "#3d1a1c"],
+    hill: "#4a2a2a",
+    bush: "#3a2020",
+    ground: "#6f6f7d",
+    groundTop: "#8a8a99",
+    groundTopLine: "#55555f",
+    groundDot: "#4a4a55",
+    brick: "#8a4a3a",
+  },
+  water: {
+    sky: ["#0a4d8c", "#1a7ac9", "#3fb3e8"],
+    hill: "#1a6a5a",
+    bush: "#14604a",
+    ground: "#c9a35a",
+    groundTop: "#e8c87a",
+    groundTopLine: "#a8873a",
+    groundDot: "#8a6a2a",
+    brick: "#b0813a",
+  },
+};
+
 function hash2(x: number, y: number): number {
   const h = (x * 374761393 + y * 668265263) ^ (x * y * 974634211);
   return ((h >>> 0) % 1000) / 1000;
@@ -1015,9 +1562,194 @@ function drawClouds(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   }
 }
 
-function drawHills(ctx: CanvasRenderingContext2D, w: World) {
+function drawStars(ctx: CanvasRenderingContext2D, w: World) {
+  const levelPx = w.level.width * TILE;
+  for (let i = 0; i < 70; i++) {
+    const wx = hash2(i, 3) * (levelPx + 200) - 100;
+    const sx = wx - w.cameraX * 0.2;
+    if (sx < -4 || sx > VIEW_W + 4) continue;
+    const sy = 12 + hash2(i, 11) * 180;
+    const s = hash2(i, 23) > 0.7 ? 2.5 : 1.5;
+    ctx.globalAlpha = 0.35 + hash2(i, 31) * 0.65;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(sx, sy, s, s);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawUnderground(ctx: CanvasRenderingContext2D, w: World) {
+  const cam = w.cameraX;
+  // 背景のレンガ壁 (薄い格子)
+  ctx.strokeStyle = "rgba(255,255,255,0.06)";
+  ctx.lineWidth = 1;
+  const offX = -(((cam * 0.6) % 64) + 64) % 64;
+  ctx.beginPath();
+  for (let x = offX; x < VIEW_W; x += 64) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, VIEW_H);
+  }
+  for (let y = 64; y < VIEW_H; y += 64) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(VIEW_W, y);
+  }
+  ctx.stroke();
+  // 天井の岩 + ツララ
+  ctx.fillStyle = "#0a1220";
+  ctx.fillRect(0, 0, VIEW_W, 46);
+  ctx.fillStyle = "#1a2c44";
+  for (let i = 0; i < 48; i++) {
+    const wx = i * 90 + 30;
+    const sx = wx - cam * 0.6;
+    if (sx < -40 || sx > VIEW_W + 40) continue;
+    const len = 18 + hash2(i, 5) * 26;
+    ctx.beginPath();
+    ctx.moveTo(sx - 12, 46);
+    ctx.lineTo(sx + 12, 46);
+    ctx.lineTo(sx, 46 + len);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawCastleBg(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const cam = w.cameraX;
   const groundY = GROUND_ROW * TILE;
-  ctx.fillStyle = "#58b368";
+  // 背景のレンガ柱 (遠景)
+  for (let cx = 0; cx < w.level.width; cx += 12) {
+    const sx = cx * TILE - cam * 0.7;
+    if (sx < -80 || sx > VIEW_W + 80) continue;
+    ctx.fillStyle = "#241014";
+    ctx.fillRect(sx, 0, 48, VIEW_H);
+    ctx.fillStyle = "rgba(255,255,255,0.05)";
+    ctx.fillRect(sx, 0, 4, VIEW_H);
+  }
+  // 松明 (炎がゆらぐ)
+  for (let tx = 10; tx < w.level.width; tx += 20) {
+    const sx = tx * TILE - cam * 0.85;
+    if (sx < -20 || sx > VIEW_W + 20) continue;
+    const fy = groundY - 74;
+    ctx.fillStyle = "#5a3a1a";
+    ctx.fillRect(sx - 2, fy + 10, 4, 22);
+    const flick = Math.sin(nowSec * 9 + tx) * 2;
+    ctx.fillStyle = "#ff7b1c";
+    ctx.beginPath();
+    ctx.ellipse(sx, fy + 2 + flick * 0.4, 6, 10 + flick, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffd94a";
+    ctx.beginPath();
+    ctx.ellipse(sx, fy + 5, 3.5, 6 + flick * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** 水中: 光の筋・泡・海藻・サンゴ。 */
+function drawWaterBg(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const cam = w.cameraX;
+  const groundY = GROUND_ROW * TILE;
+  // 光の筋
+  ctx.fillStyle = "rgba(255,255,255,0.10)";
+  for (let i = 0; i < 5; i++) {
+    const sx = ((i * 260 + 100 - cam * 0.4) % (VIEW_W + 200) + VIEW_W + 200) % (VIEW_W + 200) - 100;
+    ctx.save();
+    ctx.translate(sx, 0);
+    ctx.rotate(0.25);
+    ctx.fillRect(0, -20, 26, VIEW_H + 40);
+    ctx.restore();
+  }
+  // 泡 (上昇する)
+  ctx.fillStyle = "rgba(255,255,255,0.55)";
+  for (let i = 0; i < 18; i++) {
+    const wx = hash2(i, 7) * (w.level.width * TILE + 200) - 100;
+    const sx = wx - cam * 0.7;
+    if (sx < -8 || sx > VIEW_W + 8) continue;
+    const rise = ((nowSec * 26 + hash2(i, 13) * 400) % 460);
+    const sy = groundY - 10 - rise;
+    const r = 2 + hash2(i, 17) * 3;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255,255,255,0.7)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+  // 海藻 (ゆらゆら)
+  for (let i = 0; i < 14; i++) {
+    const wx = i * 170 + 60;
+    const sx = wx - cam * 0.9;
+    if (sx < -30 || sx > VIEW_W + 30) continue;
+    const sway = Math.sin(nowSec * 1.6 + i) * 8;
+    ctx.strokeStyle = "#1a8a5a";
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(sx, groundY);
+    ctx.quadraticCurveTo(sx + sway, groundY - 40, sx + sway * 1.6, groundY - 66 - (i % 3) * 10);
+    ctx.stroke();
+  }
+  // サンゴ
+  ctx.fillStyle = "#ff7b9c";
+  for (let i = 0; i < 8; i++) {
+    const wx = i * 320 + 200;
+    const sx = wx - cam * 0.9;
+    if (sx < -30 || sx > VIEW_W + 30) continue;
+    ctx.beginPath();
+    ctx.arc(sx, groundY - 6, 12, Math.PI, 0);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sx + 14, groundY - 4, 8, Math.PI, 0);
+    ctx.fill();
+  }
+}
+
+/** テーマごとの背景 (空・太陽・月・星・雲・丘・茂み・天井・松明)。 */
+function drawBackground(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const theme = w.level.spec.theme ?? "day";
+  const th = THEMES[theme];
+  const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  sky.addColorStop(0, th.sky[0]);
+  sky.addColorStop(0.65, th.sky[1]);
+  sky.addColorStop(1, th.sky[2]);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  if (theme === "day") {
+    ctx.fillStyle = "rgba(255,243,160,0.4)";
+    ctx.beginPath();
+    ctx.arc(VIEW_W - 88, 60, 46, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff3a0";
+    ctx.beginPath();
+    ctx.arc(VIEW_W - 88, 60, 30, 0, Math.PI * 2);
+    ctx.fill();
+    drawClouds(ctx, w, nowSec);
+    drawHills(ctx, w, th);
+  } else if (theme === "night") {
+    drawStars(ctx, w);
+    ctx.fillStyle = "rgba(230,235,255,0.25)";
+    ctx.beginPath();
+    ctx.arc(VIEW_W - 88, 60, 40, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#e8ecff";
+    ctx.beginPath();
+    ctx.arc(VIEW_W - 88, 60, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = th.sky[1];
+    ctx.beginPath();
+    ctx.arc(VIEW_W - 78, 52, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.22;
+    drawClouds(ctx, w, nowSec);
+    ctx.globalAlpha = 1;
+    drawHills(ctx, w, th);
+  } else if (theme === "underground") {
+    drawUnderground(ctx, w);
+  } else if (theme === "water") {
+    drawWaterBg(ctx, w, nowSec);
+  } else {
+    drawCastleBg(ctx, w, nowSec);
+  }
+}
+
+function drawHills(ctx: CanvasRenderingContext2D, w: World, th: (typeof THEMES)["day"]) {
+  const groundY = GROUND_ROW * TILE;
+  ctx.fillStyle = th.hill;
   for (let hx = 0; hx < w.level.width; hx += 26) {
     const sx = hx * TILE - w.cameraX * 0.5;
     if (sx < -220 || sx > VIEW_W + 220) continue;
@@ -1027,7 +1759,7 @@ function drawHills(ctx: CanvasRenderingContext2D, w: World) {
     ctx.fill();
   }
   // 茂み (地面に沿う)
-  ctx.fillStyle = "#3f9e4d";
+  ctx.fillStyle = th.bush;
   for (let bx = 8; bx < w.level.width; bx += 22) {
     const sx = bx * TILE - w.cameraX;
     if (sx < -140 || sx > VIEW_W + 140) continue;
@@ -1047,19 +1779,20 @@ function drawTile(
   tx: number,
   ty: number,
   nowSec: number,
+  th: (typeof THEMES)["day"],
 ) {
   switch (ch) {
     case "#": {
       // 地面
-      ctx.fillStyle = "#c17a3a";
+      ctx.fillStyle = th.ground;
       ctx.fillRect(px, py, TILE, TILE);
       if (ty === GROUND_ROW) {
-        ctx.fillStyle = "#4caf50";
+        ctx.fillStyle = th.groundTop;
         ctx.fillRect(px, py, TILE, 10);
-        ctx.fillStyle = "#388e3c";
+        ctx.fillStyle = th.groundTopLine;
         ctx.fillRect(px, py + 8, TILE, 2);
       }
-      ctx.fillStyle = "#8a5220";
+      ctx.fillStyle = th.groundDot;
       const r = hash2(tx, ty);
       ctx.fillRect(px + 6 + r * 14, py + 14, 4, 4);
       ctx.fillRect(px + 4 + ((r * 7) % 1) * 18, py + 22, 3, 3);
@@ -1067,7 +1800,7 @@ function drawTile(
     }
     case "B": {
       // レンガ
-      ctx.fillStyle = "#c96a2e";
+      ctx.fillStyle = th.brick;
       ctx.fillRect(px, py, TILE, TILE);
       ctx.strokeStyle = "#7a3c14";
       ctx.lineWidth = 2;
@@ -1103,6 +1836,35 @@ function drawTile(
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("?", px + TILE / 2, py + TILE / 2 + 1);
+      break;
+    }
+    case "F": {
+      // ファイアフラワー入りのはてなブロック (赤い ?)
+      ctx.fillStyle = "#ff6b35";
+      ctx.fillRect(px, py, TILE, TILE);
+      ctx.strokeStyle = "#8a2a00";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 20px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("F", px + TILE / 2, py + TILE / 2 + 1);
+      break;
+    }
+    case "S": {
+      // スター入りのはてなブロック (金色の ★)
+      const pulse = Math.sin(nowSec * 5 + tx * 0.7) > 0;
+      ctx.fillStyle = pulse ? "#ffe95e" : "#ffd23d";
+      ctx.fillRect(px, py, TILE, TILE);
+      ctx.strokeStyle = "#8a6a00";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
+      ctx.fillStyle = "#8a5a00";
+      ctx.font = "bold 20px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("★", px + TILE / 2, py + TILE / 2 + 1);
       break;
     }
     case "U": {
@@ -1142,6 +1904,7 @@ function drawTile(
 
 function drawTiles(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   const cam = w.cameraX;
+  const th = THEMES[w.level.spec.theme ?? "day"];
   const tx0 = Math.max(0, Math.floor(cam / TILE) - 1);
   const tx1 = Math.min(w.level.width - 1, Math.ceil((cam + VIEW_W) / TILE) + 1);
   for (let ty = 0; ty < LEVEL_ROWS; ty++) {
@@ -1170,6 +1933,19 @@ function drawTiles(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
         ctx.lineWidth = 2;
         ctx.strokeRect(px + 1, py + offY + 1, TILE - 2, TILE - 2);
         if (above !== "P") {
+          // ワープ土管は行き先のワールド番号を表示
+          const warp = (w.level.spec.warps ?? []).find((wp) => wp.pipeX === tx);
+          if (warp) {
+            ctx.fillStyle = "#0d2b52";
+            ctx.beginPath();
+            ctx.arc(px + TILE / 2, py + offY - 16, 13, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#fff";
+            ctx.font = "bold 16px sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(String(warp.toWorld), px + TILE / 2, py + offY - 15);
+          }
           ctx.fillStyle = "#27ae4f";
           ctx.fillRect(px - 3, py + offY, TILE + 6, 12);
           ctx.fillStyle = "#7be495";
@@ -1181,7 +1957,7 @@ function drawTiles(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
         }
         continue;
       }
-      drawTile(ctx, ch, px, py + offY, tx, ty, nowSec);
+      drawTile(ctx, ch, px, py + offY, tx, ty, nowSec, th);
     }
   }
 }
@@ -1212,6 +1988,8 @@ function drawCastle(ctx: CanvasRenderingContext2D, x: number, groundY: number) {
 }
 
 function drawFlagAndCastle(ctx: CanvasRenderingContext2D, w: World) {
+  // 城ステージは旗ではなくクッパ戦 (溶岩の橋 + 斧) なので旗・城は描かない
+  if (w.level.spec.boss) return;
   const cam = w.cameraX;
   const poleX = w.flagPx + 14 - cam;
   const topY = 2 * TILE;
@@ -1423,6 +2201,46 @@ function drawFlyer(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.fill();
 }
 
+function drawPiranha(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, t: number) {
+  // 茎 (土管の中から伸びる)
+  ctx.fillStyle = "#1f9e4d";
+  ctx.fillRect(x + w / 2 - 4, y + 12, 8, h - 12);
+  ctx.fillStyle = "#7be495";
+  ctx.fillRect(x + w / 2 - 4, y + 12, 3, h - 12);
+  // 葉
+  ctx.fillStyle = "#27ae4f";
+  ctx.beginPath();
+  ctx.ellipse(x + 3, y + h - 8, 7, 4, -0.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(x + w - 3, y + h - 8, 7, 4, 0.6, 0, Math.PI * 2);
+  ctx.fill();
+  // 頭 (赤い球 + 白い斑点 + 口)
+  const chomp = Math.sin(t * 6) * 2.5;
+  ctx.fillStyle = "#e52521";
+  ctx.beginPath();
+  ctx.arc(x + w / 2, y + 10, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.arc(x + w / 2 - 6, y + 3, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x + w / 2 + 6, y + 5, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x + w / 2 + 2, y + 13, 2, 0, Math.PI * 2);
+  ctx.fill();
+  // 口 (パクパク開閉)
+  ctx.fillStyle = "#7a0d0d";
+  ctx.beginPath();
+  ctx.ellipse(x + w / 2, y + 12, 8, 3 + chomp, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(x + w / 2 - 7, y + 8, 4, 2.5);
+  ctx.fillRect(x + w / 2 + 3, y + 8, 4, 2.5);
+}
+
 function drawMushroom(ctx: CanvasRenderingContext2D, x: number, y: number) {
   ctx.fillStyle = "#fff3d6";
   ctx.fillRect(x + 6, y + 12, 14, 14);
@@ -1449,6 +2267,194 @@ function drawMushroom(ctx: CanvasRenderingContext2D, x: number, y: number) {
   ctx.fill();
 }
 
+function drawFireFlower(ctx: CanvasRenderingContext2D, x: number, y: number, nowSec: number) {
+  // オレンジの花 (茎 + 花びら + 顔)
+  const sway = Math.sin(nowSec * 4) * 2;
+  ctx.fillStyle = "#1f9e4d";
+  ctx.fillRect(x + 11, y + 14, 4, 12);
+  ctx.fillStyle = "#ff7b1c";
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(x + 13 + Math.cos(a) * 8, y + 10 + Math.sin(a) * 8, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#fff3d6";
+  ctx.beginPath();
+  ctx.arc(x + 13 + sway * 0.3, y + 10, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#222";
+  ctx.beginPath();
+  ctx.arc(x + 11 + sway * 0.3, y + 9, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x + 15 + sway * 0.3, y + 9, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawStar(ctx: CanvasRenderingContext2D, x: number, y: number, nowSec: number) {
+  // 金色のスター (回転しながら光る)
+  const cx = x + 13;
+  const cy = y + 13;
+  const rot = Math.sin(nowSec * 3) * 0.3;
+  const tw = 0.85 + Math.sin(nowSec * 6) * 0.15;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rot);
+  ctx.scale(tw, tw);
+  ctx.fillStyle = "#ffd94a";
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const r = i % 2 === 0 ? 13 : 6;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#fff3a0";
+  ctx.beginPath();
+  ctx.arc(0, -2, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBowser(ctx: CanvasRenderingContext2D, b: Boss, camX: number, nowSec: number) {
+  const x = b.x - camX;
+  const y = b.y;
+  const w = b.w;
+  const h = b.h;
+  if (b.flash > 0 && Math.floor(nowSec * 20) % 2 === 0) return; // 火の玉が当たった点滅
+  const dir = b.vx >= 0 ? 1 : -1;
+  // しっぽ
+  ctx.fillStyle = "#e8a33d";
+  ctx.beginPath();
+  ctx.moveTo(x + (dir > 0 ? 2 : w - 2), y + h - 18);
+  ctx.lineTo(x + (dir > 0 ? -14 : w + 14), y + h - 6);
+  ctx.lineTo(x + (dir > 0 ? 2 : w - 2), y + h - 8);
+  ctx.closePath();
+  ctx.fill();
+  // 足
+  ctx.fillStyle = "#8a5a2b";
+  ctx.fillRect(x + 6, y + h - 10, 12, 10);
+  ctx.fillRect(x + w - 18, y + h - 10, 12, 10);
+  // 甲羅 (赤いトゲ付き)
+  ctx.fillStyle = "#c0392b";
+  ctx.beginPath();
+  ctx.ellipse(x + w / 2, y + h - 16, w / 2 + 2, h / 2 - 6, 0, Math.PI, 0);
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  for (let i = -1; i <= 1; i++) {
+    ctx.beginPath();
+    ctx.moveTo(x + w / 2 + i * 14 - 5, y + 22);
+    ctx.lineTo(x + w / 2 + i * 14, y + 10);
+    ctx.lineTo(x + w / 2 + i * 14 + 5, y + 22);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // 体 (クリーム色のお腹)
+  ctx.fillStyle = "#f5e6c8";
+  ctx.beginPath();
+  ctx.ellipse(x + w / 2, y + h - 14, w / 2 - 6, 14, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 頭
+  const hx = dir > 0 ? x + w - 8 : x + 8;
+  ctx.fillStyle = "#e8a33d";
+  ctx.beginPath();
+  ctx.arc(hx, y + 12, 13, 0, Math.PI * 2);
+  ctx.fill();
+  // 角
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.moveTo(hx - 8, y + 4);
+  ctx.lineTo(hx - 4, y - 8);
+  ctx.lineTo(hx, y + 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(hx + 2, y + 2);
+  ctx.lineTo(hx + 8, y - 8);
+  ctx.lineTo(hx + 10, y + 4);
+  ctx.closePath();
+  ctx.fill();
+  // 目 (怒り目)
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.arc(hx + dir * 3, y + 10, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#c0392b";
+  ctx.beginPath();
+  ctx.arc(hx + dir * 4, y + 10, 2, 0, Math.PI * 2);
+  ctx.fill();
+  // 口 (キバ)
+  ctx.fillStyle = "#7a0d0d";
+  ctx.fillRect(hx - 8, y + 18, 16, 5);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(hx - 6, y + 18, 3, 4);
+  ctx.fillRect(hx + 3, y + 18, 3, 4);
+  // 腕
+  ctx.fillStyle = "#e8a33d";
+  ctx.fillRect(x + (dir > 0 ? w - 8 : 2), y + 26, 8, 16);
+}
+
+function drawLava(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const spec = w.level.spec.boss;
+  if (!spec) return;
+  const cam = w.cameraX;
+  const x0 = spec.bridgeStart * TILE - cam;
+  const x1 = (spec.bridgeEnd + 1) * TILE - cam;
+  const topY = GROUND_ROW * TILE + 4;
+  // 溶岩 (オレンジの海 + 波打つ表面)
+  ctx.fillStyle = "#ff4d00";
+  ctx.fillRect(x0, topY, x1 - x0, LEVEL_ROWS * TILE - topY);
+  ctx.fillStyle = "#ffb300";
+  ctx.beginPath();
+  ctx.moveTo(x0, topY + 6);
+  for (let x = x0; x <= x1; x += 16) {
+    ctx.lineTo(x, topY + Math.sin(nowSec * 3 + x * 0.05) * 3);
+  }
+  ctx.lineTo(x1, topY + 10);
+  ctx.lineTo(x0, topY + 10);
+  ctx.closePath();
+  ctx.fill();
+  // 泡
+  ctx.fillStyle = "#ffd94a";
+  for (let i = 0; i < 6; i++) {
+    const bx = x0 + ((i * 37 + nowSec * 20) % (x1 - x0));
+    const by = topY + 14 + hash2(i, 41) * 26;
+    ctx.beginPath();
+    ctx.arc(bx, by, 3 + hash2(i, 43) * 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawAxe(ctx: CanvasRenderingContext2D, w: World) {
+  const spec = w.level.spec.boss;
+  if (!spec || w.bossClear) return;
+  const cam = w.cameraX;
+  const ax = spec.axeX * TILE - cam;
+  const topY = 3 * TILE;
+  const ay = (GROUND_ROW - 1) * TILE - 30;
+  // 鎖 (天井から斧まで)
+  ctx.fillStyle = "#9aa5b1";
+  for (let y = topY; y < ay; y += 10) {
+    ctx.fillRect(ax + 5, y, 4, 7);
+  }
+  // 斧 (灰色の刃 + 茶色の柄)
+  ctx.fillStyle = "#8a5a2b";
+  ctx.fillRect(ax + 4, ay - 14, 5, 26);
+  ctx.fillStyle = "#c0c8d0";
+  ctx.beginPath();
+  ctx.moveTo(ax + 6, ay - 14);
+  ctx.lineTo(ax + 20, ay - 20);
+  ctx.lineTo(ax + 20, ay - 2);
+  ctx.lineTo(ax + 6, ay - 2);
+  ctx.closePath();
+  ctx.fill();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   const p = w.player;
   if (p.invuln > 0 && Math.floor(nowSec * 14) % 2 === 0) return; // やられ後の点滅
@@ -1457,6 +2463,18 @@ function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   const h = p.h;
   const s = h / 28; // 小さい状態を基準にした倍率
   const cx = px + p.w / 2;
+  // スター無敵: 虹色のオーラ
+  if (p.star > 0) {
+    const cols = ["#ff5252", "#ffd94a", "#69f0ae", "#40c4ff", "#e040fb"];
+    ctx.fillStyle = cols[Math.floor(nowSec * 8) % cols.length];
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    ctx.ellipse(cx, py + h / 2, p.w + 8, h / 2 + 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  // ファイアマリオは白いオーバーオール (本家通り)
+  const overalls = p.fire ? "#f8f8f8" : "#2b5cff";
   ctx.save();
   ctx.translate(cx, py);
   ctx.scale(p.facing, 1);
@@ -1472,7 +2490,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
     ctx.fillRect(1 * s - legSwing, h - 4 * s, 7 * s, 4 * s);
   }
   // 脚 (オーバーオール)
-  ctx.fillStyle = "#2b5cff";
+  ctx.fillStyle = overalls;
   if (air) {
     ctx.fillRect(-6 * s, h - 12 * s, 5 * s, 7 * s);
     ctx.fillRect(1 * s, h - 12 * s, 5 * s, 7 * s);
@@ -1483,7 +2501,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   // 体 (シャツ + オーバーオール)
   ctx.fillStyle = "#e52521";
   ctx.fillRect(-9 * s, h * 0.42, 18 * s, h * 0.22);
-  ctx.fillStyle = "#2b5cff";
+  ctx.fillStyle = overalls;
   ctx.fillRect(-8 * s, h * 0.55, 16 * s, h * 0.2);
   // 腕
   ctx.fillStyle = "#e52521";
@@ -1515,24 +2533,9 @@ function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
 
 function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Phase) {
   const cam = w.cameraX;
-  // 空
-  const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-  sky.addColorStop(0, "#4f9fe0");
-  sky.addColorStop(0.65, "#8ec9ee");
-  sky.addColorStop(1, "#d8f2fd");
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  // 太陽
-  ctx.fillStyle = "rgba(255,243,160,0.4)";
-  ctx.beginPath();
-  ctx.arc(VIEW_W - 88, 60, 46, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "#fff3a0";
-  ctx.beginPath();
-  ctx.arc(VIEW_W - 88, 60, 30, 0, Math.PI * 2);
-  ctx.fill();
-  drawClouds(ctx, w, nowSec);
-  drawHills(ctx, w);
+  drawBackground(ctx, w, nowSec);
+  drawLava(ctx, w, nowSec);
+  drawAxe(ctx, w);
   drawFlagAndCastle(ctx, w);
   drawCheckpoint(ctx, w);
   drawTiles(ctx, w, nowSec);
@@ -1541,10 +2544,61 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
     if (c.taken) continue;
     drawCoin(ctx, c.x - cam, c.y, nowSec, c.phase);
   }
-  // キノコ
+  // パワーアップ (キノコ / ファイアフラワー / スター)
   for (const m of w.mushrooms) {
     if (!m.active) continue;
-    drawMushroom(ctx, m.x - cam, m.y);
+    if (m.kind === "fire") drawFireFlower(ctx, m.x - cam, m.y, nowSec);
+    else if (m.kind === "star") drawStar(ctx, m.x - cam, m.y, nowSec);
+    else drawMushroom(ctx, m.x - cam, m.y);
+  }
+  // ファイアボール
+  for (const f of w.fireballs) {
+    if (!f.active) continue;
+    const fx = f.x - cam;
+    const fy = f.y;
+    ctx.fillStyle = "#ff7b1c";
+    ctx.beginPath();
+    ctx.arc(fx + 5, fy + 5, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffd94a";
+    ctx.beginPath();
+    ctx.arc(fx + 5, fy + 5, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,123,28,0.5)";
+    ctx.beginPath();
+    ctx.arc(fx + 5 - Math.sign(f.vx) * 8, fy + 5, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // クッパのハンマー・火炎
+  for (const sh of w.bossShots) {
+    if (!sh.active) continue;
+    const sx = sh.x - cam;
+    const sy = sh.y;
+    if (sh.kind === "hammer") {
+      ctx.save();
+      ctx.translate(sx + 6, sy + 6);
+      ctx.rotate(sh.t * 10);
+      ctx.fillStyle = "#8a5a2b";
+      ctx.fillRect(-2, -8, 4, 16);
+      ctx.fillStyle = "#9aa5b1";
+      ctx.fillRect(-8, -12, 16, 8);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "#ff4d00";
+      ctx.beginPath();
+      ctx.ellipse(sx + 6, sy + 6, 9, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffd94a";
+      ctx.beginPath();
+      ctx.ellipse(sx + 6, sy + 6, 5, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // クッパ
+  if (w.boss && w.boss.alive) {
+    const b = w.boss;
+    const bx = b.x - cam;
+    if (bx > -80 && bx < VIEW_W + 80) drawBowser(ctx, b, cam, nowSec);
   }
   // つぶれた敵
   for (const s of w.squashes) {
@@ -1560,7 +2614,15 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
     if (ex < -60 || ex > VIEW_W + 60) continue;
     if (e.kind === "goomba") drawGoomba(ctx, ex, e.y, e.w, e.h, e.t);
     else if (e.kind === "turtle") drawTurtle(ctx, ex, e.y, e);
-    else drawFlyer(ctx, ex, e.y, e.w, e.h, e.t);
+    else if (e.kind === "piranha") {
+      // 土管の中に隠れている部分は描かない (天面でクリップ)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ex - 2, -40, e.w + 4, e.baseY + 40);
+      ctx.clip();
+      drawPiranha(ctx, ex, e.y, e.w, e.h, e.t);
+      ctx.restore();
+    } else drawFlyer(ctx, ex, e.y, e.w, e.h, e.t);
   }
   // はてなブロックから飛び出したコイン
   for (const cp of w.pops) {
@@ -1601,8 +2663,25 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
     ctx.fillText(w.level.spec.name, VIEW_W / 2, VIEW_H / 2 - 6);
     ctx.font = "bold 16px sans-serif";
     ctx.fillStyle = "#ffe27a";
-    ctx.fillText("スタート！", VIEW_W / 2, VIEW_H / 2 + 24);
+    ctx.fillText(
+      w.level.spec.boss ? "クッパを倒すか、斧に触れよう！" : "スタート！",
+      VIEW_W / 2,
+      VIEW_H / 2 + 24,
+    );
     ctx.globalAlpha = 1;
+  }
+  // ワープ中バナー
+  if (w.warping) {
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(0, VIEW_H / 2 - 40, VIEW_W, 80);
+    ctx.fillStyle = "#7dd3fc";
+    ctx.font = "bold 28px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("ワープゾーン！", VIEW_W / 2, VIEW_H / 2 - 10);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 18px sans-serif";
+    ctx.fillText(`ワールド ${w.warping.toWorld} へ！`, VIEW_W / 2, VIEW_H / 2 + 20);
   }
 }
 
@@ -1652,7 +2731,7 @@ export default function MarioBros() {
     coins: 0,
     lives: START_LIVES,
     time: MARIO_LEVELS[0].timeLimit,
-    stage: 1,
+    stage: MARIO_LEVELS[0].id,
   });
   const hudRef = useRef(hud);
   const [muted, setMutedState] = useState(false);
@@ -1760,9 +2839,17 @@ export default function MarioBros() {
     changePhase("title");
   }, [changePhase]);
 
-  const setTouch = useCallback((key: "left" | "right" | "jump" | "run", v: boolean) => {
+  const setTouch = useCallback((key: "left" | "right" | "jump" | "run" | "down" | "fire", v: boolean) => {
     const w = worldRef.current;
     if (!w) return;
+    if (key === "fire") {
+      if (v) w.fireQueued = true;
+      return;
+    }
+    if (key === "down") {
+      w.input.down = v;
+      return;
+    }
     if (key === "jump") {
       if (v && !w.input.jump) w.jumpQueued = true;
       w.input.jump = v;
@@ -1834,6 +2921,14 @@ export default function MarioBros() {
               );
             }
           },
+          (toIdx) => {
+            // ワープ土管: 指定ワールドの 1 面へ (スコア・コイン・残機は引き継ぐ)
+            worldRef.current = createWorld(
+              toIdx,
+              { score: w.score, coins: w.coinCount, lives: w.lives },
+              w.muted,
+            );
+          },
         );
       }
       if (w) draw(ctx, w, now / 1000, phaseRef.current);
@@ -1843,7 +2938,7 @@ export default function MarioBros() {
           coins: w.coinCount,
           lives: w.lives,
           time: Math.max(0, Math.ceil(w.timeLeft)),
-          stage: w.stageIdx + 1,
+          stage: MARIO_LEVELS[w.stageIdx].id,
         };
         const prev = hudRef.current;
         if (
@@ -1871,6 +2966,7 @@ export default function MarioBros() {
       "KeyD",
       "KeyW",
       "KeyS",
+      "KeyX",
     ]);
     const onKeyDown = (e: KeyboardEvent) => {
       if (GAME_CODES.has(e.code)) e.preventDefault();
@@ -1903,6 +2999,13 @@ export default function MarioBros() {
             w.jumpQueued = true;
           }
           break;
+        case "ArrowDown":
+        case "KeyS":
+          w.input.down = true;
+          break;
+        case "KeyX":
+          if (!e.repeat) w.fireQueued = true;
+          break;
         case "ShiftLeft":
         case "ShiftRight":
           w.input.run = true;
@@ -1928,6 +3031,10 @@ export default function MarioBros() {
         case "Space":
           w.input.jump = false;
           if (w.player.vy < JUMP_CUT_VY) w.player.vy = JUMP_CUT_VY;
+          break;
+        case "ArrowDown":
+        case "KeyS":
+          w.input.down = false;
           break;
         case "ShiftLeft":
         case "ShiftRight":
@@ -1974,7 +3081,7 @@ export default function MarioBros() {
               タイム
               <span className="inline-block min-w-[3ch] tabular-nums">{hud.time}</span>
             </span>
-            <span className="whitespace-nowrap">ステージ 1-{hud.stage}</span>
+            <span className="whitespace-nowrap">ステージ {hud.stage}</span>
             <button
               type="button"
               onClick={(e) => {
@@ -2022,40 +3129,50 @@ export default function MarioBros() {
                 マリオブラザーズ
               </h2>
               <p className="text-sm text-white/85">
-                3つのステージを駆け抜けよう！敵を踏んで、コインを集めて、旗を目指せ。
+                8ワールド・全{MARIO_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、旗を目指せ。城ではクッパを倒そう！
               </p>
-              {/* ワールドマップ (クリア済みステージには ✓) */}
-              <div className="flex flex-wrap items-center justify-center gap-1.5">
-                {MARIO_LEVELS.map((lv, i) => (
-                  <span key={lv.id} className="flex items-center gap-1.5">
-                    {i > 0 && <span className="text-white/50" aria-hidden>———</span>}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        setStartStage(i);
-                        startStageRef.current = i;
-                        blurButton(e);
-                      }}
-                      className={`relative rounded-lg px-3 py-1.5 text-sm font-bold ${
-                        startStage === i ? "bg-yellow-400 text-black" : "bg-white/15 hover:bg-white/25"
-                      }`}
-                    >
-                      {lv.name}
-                      {cleared.includes(lv.id) && (
-                        <span
-                          className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-green-500 text-[11px] font-black text-white"
-                          title="クリア済み"
+              {/* ワールドマップ (ワールド別。クリア済みステージには ✓) */}
+              <div className="flex max-h-44 flex-col gap-1 overflow-y-auto px-1">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((world) => (
+                  <div key={world} className="flex flex-wrap items-center justify-center gap-1.5">
+                    <span className="mr-1 w-10 text-left text-xs font-black text-yellow-300">
+                      W{world}
+                    </span>
+                    {MARIO_LEVELS.map((lv, i) =>
+                      lv.id.startsWith(`${world}-`) ? (
+                        <button
+                          key={lv.id}
+                          type="button"
+                          onClick={(e) => {
+                            setStartStage(i);
+                            startStageRef.current = i;
+                            blurButton(e);
+                          }}
+                          className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
+                            startStage === i
+                              ? "bg-yellow-400 text-black"
+                              : "bg-white/15 hover:bg-white/25"
+                          }`}
                         >
-                          ✓
-                        </span>
-                      )}
-                    </button>
-                  </span>
+                          {lv.id}
+                          {lv.id.endsWith("-4") && " 🏰"}
+                          {cleared.includes(lv.id) && (
+                            <span
+                              className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                              title="クリア済み"
+                            >
+                              ✓
+                            </span>
+                          )}
+                        </button>
+                      ) : null,
+                    )}
+                  </div>
                 ))}
               </div>
               <p className="text-xs text-white/60">
                 {cleared.length > 0
-                  ? `クリア済み: ${cleared.join("・")} (${cleared.length}/3)`
+                  ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO_LEVELS.length})`
                   : "まだクリアしたステージはありません"}
               </p>
               <button
@@ -2071,9 +3188,11 @@ export default function MarioBros() {
               <p className="text-xs leading-relaxed text-white/70">
                 ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
                 <br />
-                Shift: ダッシュ　P: 一時停止　？ブロックは下から叩くとコイン！
+                Shift: ダッシュ　X: ファイアボール（ファイアマリオ時）　↓: 土管に入る
                 <br />
-                キノコを取ると大きくなって1回だけ耐えられるよ。
+                P: 一時停止　？ブロックは下から叩くとコイン！Fブロックでファイア、★ブロックでスター！
+                <br />
+                キノコを取ると大きくなって1回だけ耐えられるよ。ワープ土管に入ると別のワールドへ行けるよ。
               </p>
               <p className="text-[11px] text-white/45">※ファンメイドのオリジナル描画ゲームです</p>
             </div>
@@ -2129,8 +3248,13 @@ export default function MarioBros() {
           {phase === "clear" && clearInfo && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 text-center">
               <h2 className="text-3xl font-black text-yellow-300">
-                {clearInfo.last ? "全ステージクリア！" : "ステージクリア！"}
+                {clearInfo.last ? "👑 ピーチ姫を救った！" : "ステージクリア！"}
               </h2>
+              {clearInfo.last && (
+                <p className="text-sm text-white/85">
+                  8ワールド・全{MARIO_LEVELS.length}ステージ制覇！ありがとうマリオ！
+                </p>
+              )}
               <div className="text-sm leading-relaxed">
                 <p>旗の高さボーナス: +{clearInfo.heightBonus}</p>
                 <p>タイムボーナス: +{clearInfo.timeBonus}</p>
@@ -2184,17 +3308,19 @@ export default function MarioBros() {
           <div className="flex gap-3">
             <TouchBtn label="◀" onChange={(v) => setTouch("left", v)} />
             <TouchBtn label="▶" onChange={(v) => setTouch("right", v)} />
+            <TouchBtn label="▼" onChange={(v) => setTouch("down", v)} className="h-14 w-14 text-sm" />
           </div>
           <div className="flex gap-3">
             <TouchBtn label="ダッシュ" onChange={(v) => setTouch("run", v)} className="h-14 w-14 text-sm" />
+            <TouchBtn label="🔥" onChange={(v) => setTouch("fire", v)} className="h-14 w-14 text-sm" />
             <TouchBtn label="ジャンプ" onChange={(v) => setTouch("jump", v)} className="h-20 w-20 text-base" />
           </div>
         </div>
 
         <p className="mt-2 text-center text-xs leading-relaxed text-white/60">
-          ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　Shift: ダッシュ　P: 一時停止
+          ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　Shift: ダッシュ　X: 火の玉　↓: 土管
           <br />
-          緑の旗のチェックポイントを越えると、やられてもそこから再開できるよ。
+          緑の旗のチェックポイントを越えると、やられてもそこから再開できるよ。城ではクッパを倒すか斧に触れよう。
         </p>
       </div>
     </div>

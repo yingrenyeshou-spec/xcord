@@ -6,7 +6,7 @@
 // - 転生 (プレステージ) / 覚醒 (アセンション: 転生のさらに上のリセット)
 // - 転生ショップ 13 種 / 覚醒ショップ 12 種 / 施設専用強化 / 相乗強化 / 全体強化
 // - マイルストーン 30 種 / 挑戦 20 種 / クエスト 10 件 (順番に進む・報酬はボタンで受け取る) / デイリーボーナス (連続ログイン)
-// - 施設 40 個 / 施設レベルはティア制で上限なし (10Lv ごとにティアアップ・+15%→+25%→+40%→+50%/Lv)
+// - 施設 40 個 / 施設レベルはティア制で上限なし (10Lv ごとにティアアップ・+10%→+18%→+28%→+38%/Lv)
 // - 研究ツリー 20 件 (永続・共鳴の系統あり) / コレクション 5 セット (施設図鑑・自動) / 日替わりセール (毎日 3 施設が半額)
 // - 庭園: 種を植えて育てる (コインの種・金の種・力の種・虹の種)。作物は転生・覚醒でリセット、力の種の永続ボーナスは残る
 // - コインスキン 12 種 (見た目のみ) / 称号 18 個 (実績から計算)
@@ -36,6 +36,7 @@ import {
   GARDEN_PLOTS,
   GARDEN_PROD_CAP,
   GARDEN_SEEDS,
+  GEN_CATEGORIES,
   GEN_LEVEL_MAX,
   GEN_LEVEL_TIER_NAMES,
   GLOBAL_UPGRADES,
@@ -73,7 +74,7 @@ import {
   type ResearchItem,
   type SynergyUpgrade,
 } from "@/lib/clickerContent";
-import { BarChart3, Coins, Crown, FlaskConical, Flame, Gift, Lock, Maximize, Minimize, RotateCcw, Sparkles, Sprout, Star, Target, Timer, TrendingUp, Trophy, Wrench } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronRight, Coins, Crown, FlaskConical, Flame, Gift, Lock, Maximize, Minimize, MousePointerClick, RotateCcw, Sparkles, Sprout, Star, Target, Timer, TrendingUp, Trophy, Wrench } from "lucide-react";
 
 const SAVE_KEY = "xcord.clicker.save";
 const SAVE_VERSION = 5;
@@ -87,7 +88,7 @@ const COMBO_PER_CLICK = 0.02;
 /** コンボ上限の初期値 */
 const COMBO_BASE_CAP = 100;
 /** 転生 1 回あたりの永続ボーナス */
-const PRESTIGE_BONUS_PER_COUNT = 0.25;
+const PRESTIGE_BONUS_PER_COUNT = 0.2;
 /** オフライン収入の上限の初期値 (時間) */
 const OFFLINE_BASE_HOURS = 8;
 /** 金のボーナスの表示時間 */
@@ -588,9 +589,9 @@ function computeMults(
   return { clickMult, prodMult, goldenRate, comboCap, offlineCapHours, clickSyncRate, critChance, critMult };
 }
 
-/** 施設 1 個あたりの倍率 (施設レベル +15%/Lv・専用強化 ×2 と相乗強化)。 */
+/** 施設 1 個あたりの倍率 (施設レベル +10〜38%/Lv・専用強化 ×2 と相乗強化)。 */
 function genMult(genId: string, s: Pick<Save, "genUps" | "synergyUps" | "gens" | "genLevels">): number {
-  // 施設レベルはティア制 (Lv.1〜10: +15%/Lv、11〜20: +25%/Lv、21〜30: +40%/Lv、31〜: +50%/Lv)。
+  // 施設レベルはティア制 (Lv.1〜10: +10%/Lv、11〜20: +18%/Lv、21〜30: +28%/Lv、31〜: +38%/Lv)。
   let m = 1 + genLevelBonus((s.genLevels ?? {})[genId] ?? 0);
   for (const u of FACILITY_UPGRADES) {
     if (u.genId === genId && (s.genUps[u.id] ?? 0) > 0) m *= u.mult;
@@ -1201,6 +1202,8 @@ export default function ClickerGame() {
   /** 施設タブの絞り込み・並び替え */
   const [genFilter, setGenFilter] = useState<"all" | "affordable">("all");
   const [genSort, setGenSort] = useState<"default" | "efficiency" | "cheap">("default");
+  /** 施設の分類の開閉 (手動で開閉した分類だけ覚える。未指定の分類は、持っている・解放済みの施設があれば開く) */
+  const [openGenCats, setOpenGenCats] = useState<Record<string, boolean>>({});
   /** 演出設定 (しっかり/控えめ)。ゲームのセーブとは別キーで保存する。 */
   const [effects, setEffects] = useState<"full" | "calm">("full");
   /** 全画面モード */
@@ -2179,6 +2182,8 @@ export default function ClickerGame() {
   /** 本日の日替わりセール (日付から決まる・半額 3 施設) */
   const deals = useMemo(() => dailyDeals(new Date()), []);
   const dealMap = useMemo(() => new Map(deals.map((d) => [d.genId, d.discount])), [deals]);
+  /** 施設ごとの毎秒生産 (分類の合計表示用) */
+  const prodByGen = useMemo(() => new Map(productionBreakdown.map((r) => [r.gen.id, r.rate])), [productionBreakdown]);
   /** 施設一覧の絞り込み・並び替え */
   const visibleGens = useMemo(() => {
     const list = GENERATORS.filter((g) => {
@@ -2213,6 +2218,45 @@ export default function ClickerGame() {
   /** 強化タブの表示: 関係あるもの (持っている施設の強化 + 購入済み) だけ出す */
   const visibleGenUps = FACILITY_UPGRADES.filter((u) => (state.genUps[u.id] ?? 0) > 0 || (state.gens[u.genId] ?? 0) > 0 || showAllGenUps);
   const visibleSynergyUps = SYNERGY_UPGRADES.filter((u) => (state.synergyUps[u.id] ?? 0) > 0 || (state.gens[u.sourceGenId] ?? 0) > 0 || showAllSynergyUps);
+  /** 施設一覧の分類グループ (おすすめ順のときだけ分類表示。効率順・安い順は全体の並びを優先して平らに表示) */
+  const genGroups = useMemo(() => {
+    if (genSort !== "default") return null;
+    return GEN_CATEGORIES.map((c) => ({ ...c, gens: visibleGens.filter((g) => g.category === c.id) })).filter(
+      (c) => c.gens.length > 0,
+    );
+  }, [visibleGens, genSort]);
+  /** 施設 1 行ぶんの表示 (未解放は鍵付きの行)。分類表示と平らな表示で共用する。 */
+  const renderGenRow = (g: Generator) => {
+    const owned = state.gens[g.id] ?? 0;
+    const locked = shopSnap.totalEarned < g.unlockAt && owned === 0;
+    if (locked) {
+      return (
+        <div key={g.id} className="game-chip rounded-2xl p-3 opacity-50 text-xs text-white/60">
+          🔒 {g.name}（累計 {formatNumber(g.unlockAt)} コインで解放）
+        </div>
+      );
+    }
+    return (
+      <FacilityRow
+        key={g.id}
+        g={g}
+        owned={owned}
+        shopSnap={shopSnap}
+        buyAmount={buyAmount}
+        genUps={state.genUps}
+        synergyUps={state.synergyUps}
+        gens={state.gens}
+        genLevels={state.genLevels}
+        prodMult={mults.prodMult}
+        effPerSecond={effPerSecond}
+        discount={dealMap.get(g.id) ?? 1}
+        buildingFrenzyGenId={buildingFrenzyActive ? buildingFrenzy!.genId : null}
+        flash={flashGen === g.id}
+        onBuy={buyGen}
+        onLevelUp={buyGenLevel}
+      />
+    );
+  };
   const buildingFrenzyGen = buildingFrenzyActive ? GENERATORS.find((g) => g.id === buildingFrenzy!.genId) : undefined;
   /** 今のコインスキン (見つからなければ金のコイン) と今の称号 */
   const skin: CoinSkin = COIN_SKINS.find((s) => s.id === state.coinSkin) ?? COIN_SKINS[2];
@@ -2775,53 +2819,55 @@ export default function ClickerGame() {
             ))}
           </div>
 
-          {/* 施設 */}
+          {/* クリック強化 (施設より先に・目立つ場所に) */}
+          <div className="space-y-2 rounded-2xl border-2 border-amber-300/70 bg-amber-400/10 p-3">
+            <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
+              <MousePointerClick size={15} /> クリック強化（1回のクリックを強くする）
+            </h3>
+            <p className="text-xs text-white/70">
+              今のクリック威力：{formatNumber(clickPower)} / 回。クリックするたびにこの分だけコインが増えるよ。
+            </p>
+            {CLICK_UPGRADES.map((u) => (
+              <ClickUpgradeRow key={u.id} u={u} owned={state.clickUps[u.id] ?? 0} shopCoins={shopSnap.coins} onBuy={buyClickUp} />
+            ))}
+          </div>
+
+          {/* 施設 (分類ごとに折りたたみ。持っている・解放済みの分類は開いたまま) */}
           <div className="space-y-2">
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
               <TrendingUp size={15} /> 施設（買うと毎秒自動で稼げる）
             </h3>
-            {visibleGens.map((g) => {
-              const owned = state.gens[g.id] ?? 0;
-              const locked = shopSnap.totalEarned < g.unlockAt && owned === 0;
-              if (locked) {
-                return (
-                  <div key={g.id} className="game-chip rounded-2xl p-3 opacity-50 text-xs text-white/60">
-                    🔒 {g.name}（累計 {formatNumber(g.unlockAt)} コインで解放）
-                  </div>
-                );
-              }
-              return (
-                <FacilityRow
-                  key={g.id}
-                  g={g}
-                  owned={owned}
-                  shopSnap={shopSnap}
-                  buyAmount={buyAmount}
-                  genUps={state.genUps}
-                  synergyUps={state.synergyUps}
-                  gens={state.gens}
-                  genLevels={state.genLevels}
-                  prodMult={mults.prodMult}
-                  effPerSecond={effPerSecond}
-                  discount={dealMap.get(g.id) ?? 1}
-                  buildingFrenzyGenId={buildingFrenzyActive ? buildingFrenzy!.genId : null}
-                  flash={flashGen === g.id}
-                  onBuy={buyGen}
-                  onLevelUp={buyGenLevel}
-                />
-              );
-            })}
+            {genGroups
+              ? genGroups.map((cat) => {
+                  const ownedCount = cat.gens.reduce((n, g) => n + (state.gens[g.id] ?? 0), 0);
+                  const catRate = cat.gens.reduce((n, g) => n + (prodByGen.get(g.id) ?? 0), 0);
+                  const hasActivity = cat.gens.some(
+                    (g) => (state.gens[g.id] ?? 0) > 0 || shopSnap.totalEarned >= g.unlockAt,
+                  );
+                  const isOpen = openGenCats[cat.id] ?? hasActivity;
+                  return (
+                    <div key={cat.id} className="rounded-2xl bg-white/5 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setOpenGenCats((prev) => ({ ...prev, [cat.id]: !isOpen }))}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs font-bold text-white/90"
+                      >
+                        {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <span>{cat.name}</span>
+                        <span className="text-white/50 font-normal">{cat.desc}</span>
+                        <span className="ml-auto text-white/70 tabular-nums whitespace-nowrap">
+                          {ownedCount > 0 ? `${formatNumber(ownedCount)}個` : "未所持"}
+                          {catRate > 0 ? `・${formatNumber(catRate)}/秒` : ""}
+                        </span>
+                      </button>
+                      {isOpen && <div className="space-y-2 px-2 pb-2">{cat.gens.map((g) => renderGenRow(g))}</div>}
+                    </div>
+                  );
+                })
+              : visibleGens.map((g) => renderGenRow(g))}
             {visibleGens.length === 0 && (
               <div className="text-xs text-white/60">今買える施設はないよ。コインをクリックして貯めよう！</div>
             )}
-          </div>
-
-          {/* クリック強化 */}
-          <div className="space-y-2">
-            <h3 className="text-sm font-bold text-white/90">クリック強化（1回のクリックを強くする）</h3>
-            {CLICK_UPGRADES.map((u) => (
-              <ClickUpgradeRow key={u.id} u={u} owned={state.clickUps[u.id] ?? 0} shopCoins={shopSnap.coins} onBuy={buyClickUp} />
-            ))}
           </div>
         </>
       )}
@@ -3061,7 +3107,7 @@ export default function ClickerGame() {
               {gain > 0 ? `🔄 転生する（+${gain} pt）` : `転生するにはあと ${formatNumber(PRESTIGE_MIN_TOTAL - state.totalEarnedRun)} コイン`}
             </button>
             <p className="text-[11px] text-white/45 leading-relaxed">
-              転生するとコイン・施設・強化・庭園の作物がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +25% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・ショップ・クエスト・庭園の永続ボーナスは引き継がれます。転生直後は3分間 生産×2 の「再出発ブースト」がつくよ。
+              転生するとコイン・施設・強化・庭園の作物がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +20% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・ショップ・クエスト・庭園の永続ボーナスは引き継がれます。転生直後は3分間 生産×2 の「再出発ブースト」がつくよ。
             </p>
           </div>
 

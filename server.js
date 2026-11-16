@@ -1256,7 +1256,7 @@ app.prepare().then(() => {
               dtilt: { damage: 7.2, startup: fighterFr(12), active: fighterFr(11), recovery: fighterFr(29), baseKb: 210, growthKb: 2.5, lift: 80, reach: 42, radius: 30, hits: [{ damage: 0.8, startupF: 12, activeF: 3 }, { damage: 6.4, startupF: 20, activeF: 3 }] },
               dash: { damage: 10.4, startup: fighterFr(8), active: fighterFr(6), recovery: fighterFr(17), baseKb: 250, growthKb: 2.9, lift: 140, reach: 46, radius: 34 },
               fsmash: { damage: 16.5, baseKb: 360, growthKb: 4.3, reach: 60, radius: 36, startup: fighterFr(13), active: fighterFr(4), recovery: fighterFr(26) }, // CHAR_SIZES_GRABS §4-1/§6: 横スマ最遠端 19.1u (top基準)。リンク 62 とほぼ同長のため 60
-              usmash: { damage: 15.4, baseKb: 350, lift: 270, startup: fighterFr(8), active: fighterFr(15), recovery: fighterFr(53), hits: [{ damage: 1.0, startupF: 8, activeF: 3 }, { damage: 0.4, startupF: 14, activeF: 3 }, { damage: 14.0, startupF: 20, activeF: 3 }] },
+              usmash: { damage: 15.4, baseKb: 350, lift: 270, startup: fighterFr(8), active: fighterFr(15), recovery: fighterFr(53), hits: [{ damage: 1.0, startupF: 8, activeF: 3, indirect: true }, { damage: 0.4, startupF: 14, activeF: 3, indirect: true }, { damage: 14.0, startupF: 20, activeF: 3, indirect: true }] }, // 全段間接 (S-PR2: パリィ時 +2F)。
               dsmash: { damage: 14.6, baseKb: 340, startup: fighterFr(8), active: fighterFr(9), recovery: fighterFr(34), hits: [{ damage: 0.6, startupF: 8, activeF: 3 }, { damage: 14.0, startupF: 14, activeF: 3 }] },
               // 空中攻撃: ツルハシの振り回し。空下は下向きの振り (メテオではない)。
               nair: { damage: 3.4, startup: fighterFr(4), active: fighterFr(8), recovery: fighterFr(5), landingLagF: 11 },
@@ -1573,7 +1573,7 @@ app.prepare().then(() => {
               dtilt: { damage: 7, tip: 10, startup: fighterFr(7), active: fighterFr(2), recovery: fighterFr(14), baseKb: 220, growthKb: 2.4, lift: 80, reach: 52, radius: 30 }, // 発生 7F。総 23F
               dash: { damage: 9, tip: 13, startup: fighterFr(13), active: fighterFr(6), recovery: fighterFr(30), baseKb: 280, growthKb: 3.0, lift: 150, reach: 50, radius: 32 }, // 9/10/13% (中間 10% は未再現)。総 49F
               fsmash: { damage: 13, tip: 18, startup: fighterFr(10), active: fighterFr(4), recovery: fighterFr(37), baseKb: 390, growthKb: 4.3, lift: 200, reach: 58, radius: 36 }, // 発生 10F。総 51F
-              usmash: { damage: 16, startup: fighterFr(13), active: fighterFr(5), recovery: fighterFr(40), baseKb: 380, growthKb: 4.2, lift: 280, hits: [{ damage: 3, startupF: 13, activeF: 2 }, { damage: 13, startupF: 15, activeF: 3, tip: 17 }] }, // 地上すくい 3% + 剣 13/17% (チップ 17%)。総 58F
+              usmash: { damage: 16, startup: fighterFr(13), active: fighterFr(5), recovery: fighterFr(40), baseKb: 380, growthKb: 4.2, lift: 280, hits: [{ damage: 3, startupF: 13, activeF: 2, indirect: true }, { damage: 13, startupF: 15, activeF: 3, tip: 17 }] }, // 地上すくい 3% + 剣 13/17% (チップ 17%)。総 58F。すくいのみ間接 (S-PR2: パリィ時 +2F)。
               dsmash: { damage: 8, tip: 12, startup: fighterFr(6), active: fighterFr(18), recovery: fighterFr(31), baseKb: 360, growthKb: 4.1, lift: 180, reach: 50, radius: 34 }, // 前 8/12% (後ろ 12/17%・F21 は未再現)。総 55F
               // 空中攻撃: 空Nは 2 段、空前・空後・空上はチップ、空下は F11 の 1F だけメテオ。
               nair: { damage: 10.5, startup: fighterFr(6), active: fighterFr(12), recovery: fighterFr(31), landingLagF: 9, baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 3.5, startupF: 6, activeF: 3 }, { damage: 7, startupF: 15, activeF: 3, tip: 9.5 }] }, // 1段目 3.5/5% + 2段目 7/9.5%。総 49F
@@ -4260,16 +4260,19 @@ app.prepare().then(() => {
       if (victim.parryWindow > 0) {
           // パリィ成立 (本家: SmashWiki「Perfect shield」): シールドダメージ・押し出しなし、
           // シールド解除の 11F も無くなるため即反撃できる。直接・非飛び道具は攻撃側 +14F・
-          // 防御側 +11F の追加ヒットラグ (防御側が 3F 早く動ける)。旧「攻撃側 0.3 倍」は
-          // 方向が逆だったため廃止 (FEEL_COMPLAINTS §3)。
-          // 飛び道具は攻撃側は変化なし、防御側 -1F (間接・通常の飛び道具の場合。
-          // 直接飛び道具の +8F とは区別できないため間接側で統一)。
+          // 防御側 +11F、間接・非飛び道具は攻撃側 +14F・防御側 +2F の追加ヒットラグ (S-PR2)。
+          // 旧「攻撃側 0.3 倍」は方向が逆だったため廃止 (FEEL_COMPLAINTS §3)。
+          // 飛び道具は攻撃側は変化なし。防御側は間接 -1F、直接 +8F (S-DP1: direct フラグで区別)。
           // 防御側には 3F の行動可能無敵 (Dragdown: 3 frames of actionable intangibility)。
           const d = o.damage;
           const parryBase = fighterHitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch);
           if (o.fromProjectile) {
               attacker.hitlag = Math.max(attacker.hitlag, parryBase);
-              victim.hitlag = Math.max(victim.hitlag, Math.max(0, parryBase - 1 / 60));
+              victim.hitlag = Math.max(victim.hitlag, o.directProjectile ? parryBase + 8 / 60 : Math.max(0, parryBase - 1 / 60));
+          }
+          else if (o.indirect) {
+              attacker.hitlag = Math.max(attacker.hitlag, parryBase + 14 / 60);
+              victim.hitlag = Math.max(victim.hitlag, parryBase + 2 / 60);
           }
           else {
               attacker.hitlag = Math.max(attacker.hitlag, parryBase + 14 / 60);
@@ -4337,9 +4340,12 @@ app.prepare().then(() => {
       }
       if (victim.shieldBreakerCharging)
           victim.shieldBreakerCharging = false;
-      // 怒り (本家と同じ): 蓄積 50% から発生し、150% で最大 1.1 倍。ノックバックにのみ乗算。
-      const rage = 1 + Math.min(0.1, Math.max(0, (attacker.damage - 50) / 100) * 0.1);
-      let kb = (o.baseKb + victim.damage * o.growthKb) * weightScale * rage * staleMult;
+      // 怒り (本家と同じ): 蓄積 35% から発生し、150% で最大 1.1 倍 (1 + (p-35)/115×0.1)。
+      // ノックバックにのみ乗算。S-RG1: 旧式は 50% 開始だった (誤り)。
+      const rage = 1 + Math.min(0.1, Math.max(0, (attacker.damage - 35) / 115) * 0.1);
+      // しゃがみキャンセル (S-CC1): しゃがみ中に被弾するとふっとび 0.85 倍 (本家と同じ)。
+      // ヒットラグ 0.67 倍は fighterHitlagSeconds の crouch 引数で既に処理されている。
+      let kb = (o.baseKb + victim.damage * o.growthKb) * weightScale * rage * staleMult * (o.crouch ? 0.85 : 1);
       // ダメージだけ受け、ふっとび・ヒットストゥン・タンブルなし (N4/N7)。
       // ヒットラグとヒットイベントだけ出す。
       const absorbHit = () => {
@@ -4694,6 +4700,7 @@ app.prepare().then(() => {
           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
           radius: spec.radius, life: spec.life ?? 2.2, gravity: spec.gravity ?? 0,
           fuse: spec.fuse, hitsOwner: spec.hitsOwner, electric: spec.electric ?? false, reflectable: true,
+          direct: spec.direct,
           crownOwner: spec.crownOwner,
           staleKind: spec.staleKind,
           shieldBonus: spec.shieldBonus,
@@ -5114,6 +5121,8 @@ app.prepare().then(() => {
                       // 飛び道具からのヒット (マルスのカウンターは飛び道具には反応しない。N2)。
                       // シールド削りボーナス (スーパーミサイル 15。N9)。
                       fromProjectile: true,
+                      // 直接飛び道具 (S-DP1): カービィのファイナルカッターの波のみ true。
+                      directProjectile: p.direct,
                       shieldBonus: p.shieldBonus,
                   });
                   if (p.kind !== "crown") {
@@ -8003,7 +8012,7 @@ app.prepare().then(() => {
                           id: state.projId++, owner: f.id, kind: "thunderBolt",
                           x: f.x + f.w / 2, y: f.y - 430, vx: 0, vy: 1500,
                           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
-                          radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: false,
+                          radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: true, // S-RF2: 本家は反射可能 (SmashWiki「Reflection」)。
                           staleKind: "downB",
                       });
                   }
@@ -8246,6 +8255,10 @@ app.prepare().then(() => {
                                   // 上昇系の多段ヒットは相手を運ぶ (本家 B-1)。トルネード等は従来通り。
                                   // 地上版スピンはその場で回転するため運ばない。
                                   carry: rising,
+                                  // クッパのファイアブレスは本家では間接飛び道具 (S-RF3)。
+                                  // 飛び道具化は未実施のため、最低限パリィ (-1F) とカウンター不発を
+                                  // 本家通りにする。反射・吸収は飛び道具実体がないため未対応 (残課題)。
+                                  fromProjectile: beh === "tornado" && f.charId === "bowser",
                               });
                           }
                       }
@@ -8272,6 +8285,8 @@ app.prepare().then(() => {
                               hitlagMult: d.hitlagMult ?? 1,
                               vyMult: tiltUp ? 1.8 : tiltDown ? 0.5 : d.vyMult,
                               staleKind: atk.kind,
+                              // クッパのファイアブレスは本家では間接飛び道具 (S-RF3。〆の一撃も同じ)。
+                              fromProjectile: beh === "tornado" && f.charId === "bowser",
                           });
                       }
                   }
@@ -8311,6 +8326,8 @@ app.prepare().then(() => {
                                   noInterrupt: !last,
                                   carry: h.carry ?? (isRise && !last),
                                   staleKind: last ? atk.kind : undefined,
+                                  // 間接・非飛び道具 (S-PR2): スティーブ上スマ全段・マルス上スマすくいのみ。
+                                  indirect: h.indirect,
                               });
                               atk.hitIdx = idx + 1;
                               if (last)
@@ -8493,6 +8510,8 @@ app.prepare().then(() => {
                           damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
                           vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
                           staleKind: "upB",
+                          // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
+                          direct: true,
                       });
                   }
               }
@@ -8896,11 +8915,15 @@ app.prepare().then(() => {
                   f.launchVy = 0;
                   f.meteorSlam = false;
                   if (!teched && f.dodge && f.dodge.kind === "air") {
-                      // 空中回避中に着地すると着地隙 (本家と同じ)。方向回避は 15F、無方向は 10F。
+                      // 空中回避中に着地すると着地隙 (本家と同じ)。方向回避は滞空時間で 11〜19F
+                      // (早い着地ほど大きい。SmashWiki「Air dodge」: 11-19F。S-C3)。
+                      // 無方向は 10F 固定。
                       const directional = (f.dodge.mvx ?? 0) !== 0 || (f.dodge.mvy ?? 0) !== 0;
+                      const airFrac = Math.min(1, Math.max(0, f.dodge.t / Math.max(1e-6, f.dodge.dur)));
+                      const dirLagF = Math.round(19 - 8 * airFrac);
                       f.dodge = null;
                       f.airDodgeDir = null;
-                      f.landingLag = Math.max(f.landingLag, directional ? 15 / 60 : 10 / 60);
+                      f.landingLag = Math.max(f.landingLag, (directional ? dirLagF : 10) / 60);
                   }
                   if (!teched && f.attack) {
                       // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
@@ -8932,6 +8955,8 @@ app.prepare().then(() => {
                               damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
                               vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
                               staleKind: "upB",
+                              // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
+                              direct: true,
                           });
                       }
                       // ダークダイブ: 着地時も頂点と同じ爆発 (本家と同じ)。
@@ -8975,6 +9000,8 @@ app.prepare().then(() => {
                               damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
                               vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
                               staleKind: "upB",
+                              // S-DP1: ファイナルカッターの波は本家では直接飛び道具 (パリィ時 +8F)。
+                              direct: true,
                           });
                       }
                       // 空振り着地も硬着地 4F の隙がある (本家と同じ)
@@ -8996,7 +9023,12 @@ app.prepare().then(() => {
               if (f.grounded || f.hitstun > 0 || f.tumble || f.tether.t >= 0.5)
                   f.tether = null;
           }
-          if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down) {
+          // 空中回避中の崖つかみ (S-AD2 / 本家: SmashWiki「Air dodge」)。
+          // 方向回避は 25F から、無方向は回避が終わるまで (終われば f.dodge は null になる)。
+          const airDodge = f.dodge && f.dodge.kind === "air" ? f.dodge : null;
+          const dodgeBlocksLedge = !!airDodge &&
+              (((airDodge.mvx ?? 0) === 0 && (airDodge.mvy ?? 0) === 0) || airDodge.t < 25 / 60);
+          if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge) {
               const main = fighterMainPlatform(state);
               const cx = f.x + f.w / 2;
               const topY = main.y;

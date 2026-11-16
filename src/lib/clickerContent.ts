@@ -1,12 +1,14 @@
 // クリッカーのコンテンツデータ (施設・強化・転生・覚醒・チャレンジ)。
 // 数値バランスはすべてここで管理する。ClickerGame.tsx は表示と状態だけを担当する。
 //
-// ---- バランス目標 ----
+// ---- バランス目標 (2026-11-17 調整: 増えやすすぎたため成長を鈍化) ----
 // 序盤: 15クリックで最初の施設 (約30秒)。2分で作業ロボ、10分で生産ライン。
-// 中盤: 30分で研究所、1〜2時間の活発プレイで初転生 (100K)。転生ごとに生産・クリック +25%。
+// 中盤: 30分で研究所、1〜2時間の活発プレイで初転生 (100K)。転生ごとに生産・クリック +20%。
 // 終盤: 転生サイクル + 覚醒 (転生5回 & 今回の累計 1T) で成長。覚醒ごとに生産・クリック +100%。
 // 金のボーナスは 60〜180 秒に 1 回 (強化で短縮)。1回の転生サイクルは 1〜3 時間を目安にする。
-// 施設の価格/生産比はティアが上がるほど緩やかに悪化し、後半は転生・覚醒・相乗強化で伸ばす設計。
+// 施設のコスト倍率を上げ (序盤 1.17・中盤 1.14〜1.15・終盤 1.12)、まとめ買いが雪だるま式に
+// 膨らみにくくした。施設レベルの 1 Lv あたりのボーナスも下げ (15/25/40/50% → 10/18/28/38%)、
+// レベル上げ費用も 10 倍 → 15 倍にして、育成の伸びを緩やかにした。序盤の最初の 1 個の値段は変えていない。
 
 // ---- 施設 (自動生産) ----
 
@@ -22,51 +24,63 @@ export type Generator = {
   icon: string;
   /** 累計獲得がこの値以上で解放 */
   unlockAt: number;
+  /** 施設の分類 (表示のグループ分け用) */
+  category: string;
 };
 
+/** 施設の分類 (表示順)。 */
+export const GEN_CATEGORIES: { id: string; name: string; desc: string }[] = [
+  { id: "early", name: "はじめの一歩", desc: "最初の施設たち" },
+  { id: "industry", name: "産業", desc: "工場とエネルギー" },
+  { id: "space", name: "宇宙", desc: "宇宙規模の生産" },
+  { id: "myth", name: "神話", desc: "神々の領域" },
+  { id: "transcend", name: "超越", desc: "世界の理を超えた施設" },
+  { id: "ultimate", name: "究極", desc: "すべての果ての施設" },
+];
+
 export const GENERATORS: Generator[] = [
-  { id: "cursor", name: "クリックアシスト", desc: "自動で連打してくれる指", baseCost: 15, rate: 0.1, growth: 1.15, icon: "👆", unlockAt: 0 },
-  { id: "bot", name: "作業ロボ", desc: "休まずクリックする小型ロボ", baseCost: 100, rate: 1, growth: 1.15, icon: "🤖", unlockAt: 50 },
-  { id: "factory", name: "生産ライン", desc: "クリックを量産する工場", baseCost: 1_100, rate: 8, growth: 1.14, icon: "🏭", unlockAt: 500 },
-  { id: "lab", name: "研究所", desc: "効率を最適化する頭脳集団", baseCost: 12_000, rate: 47, growth: 1.13, icon: "🔬", unlockAt: 6_000 },
-  { id: "reactor", name: "動力炉", desc: "桁違いのエネルギー", baseCost: 130_000, rate: 260, growth: 1.12, icon: "⚛️", unlockAt: 70_000 },
-  { id: "satellite", name: "軌道衛星", desc: "宇宙からクリックを降らせる", baseCost: 1_400_000, rate: 1_400, growth: 1.11, icon: "🛰️", unlockAt: 800_000 },
-  { id: "mine", name: "クリプト鉱山", desc: "コインを掘り出す深い鉱山", baseCost: 20_000_000, rate: 7_800, growth: 1.11, icon: "⛏️", unlockAt: 12_000_000 },
-  { id: "timeMachine", name: "タイムマシン", desc: "未来のコインを先取りする", baseCost: 330_000_000, rate: 44_000, growth: 1.1, icon: "⏰", unlockAt: 200_000_000 },
-  { id: "portal", name: "異次元ポータル", desc: "別次元からコインを呼び寄せる", baseCost: 5_100_000_000, rate: 260_000, growth: 1.1, icon: "🌀", unlockAt: 3_000_000_000 },
-  { id: "blackHole", name: "ブラックホール", desc: "すべてを吸い込んでコインに変える", baseCost: 75_000_000_000, rate: 1_600_000, growth: 1.09, icon: "🌌", unlockAt: 50_000_000_000 },
-  { id: "galaxy", name: "銀河工場", desc: "銀河まるごと生産ライン", baseCost: 1_000_000_000_000, rate: 10_000_000, growth: 1.09, icon: "🌠", unlockAt: 700_000_000_000 },
-  { id: "dimension", name: "次元コア", desc: "次元そのものを動力源にする", baseCost: 14_000_000_000_000, rate: 65_000_000, growth: 1.08, icon: "💠", unlockAt: 10_000_000_000_000 },
-  { id: "quantumComputer", name: "量子コンピュータ", desc: "並列宇宙で同時計算する頭脳", baseCost: 200_000_000_000_000, rate: 400_000_000, growth: 1.08, icon: "🖥️", unlockAt: 150_000_000_000_000 },
-  { id: "stellarEngine", name: "恒星エンジン", desc: "星そのものを動力にする", baseCost: 3_000_000_000_000_000, rate: 2_400_000_000, growth: 1.08, icon: "☀️", unlockAt: 2_000_000_000_000_000 },
-  { id: "antimatter", name: "反物質工場", desc: "消滅エネルギーで稼ぐ", baseCost: 50_000_000_000_000_000, rate: 14_000_000_000, growth: 1.07, icon: "💥", unlockAt: 30_000_000_000_000_000 },
-  { id: "planetMiner", name: "惑星採掘艦", desc: "惑星まるごと掘り尽くす", baseCost: 800_000_000_000_000_000, rate: 80_000_000_000, growth: 1.07, icon: "🚀", unlockAt: 500_000_000_000_000_000 },
-  { id: "spaceStation", name: "宇宙ステーション", desc: "軌道上の巨大生産拠点", baseCost: 12_000_000_000_000_000_000, rate: 450_000_000_000, growth: 1.08, icon: "🛸", unlockAt: 8_000_000_000_000_000_000 },
-  { id: "godRealm", name: "神の領域", desc: "神すら雇う究極の施設", baseCost: 200_000_000_000_000_000_000, rate: 2_500_000_000_000, growth: 1.08, icon: "👑", unlockAt: 100_000_000_000_000_000_000 },
-  { id: "creationFurnace", name: "創造の炉", desc: "無からコインを生み出す炉", baseCost: 3_000_000_000_000_000_000_000, rate: 9_000_000_000_000, growth: 1.07, icon: "🔥", unlockAt: 1_500_000_000_000_000_000_000 },
-  { id: "cosmicEgg", name: "宇宙卵", desc: "宇宙そのものが生まれる卵", baseCost: 50_000_000_000_000_000_000_000, rate: 50_000_000_000_000, growth: 1.07, icon: "🥚", unlockAt: 30_000_000_000_000_000_000_000 },
-  { id: "timeCrystal", name: "時の結晶", desc: "時間そのものを結晶化した鉱石", baseCost: 800_000_000_000_000_000_000_000, rate: 300_000_000_000_000, growth: 1.07, icon: "🔮", unlockAt: 500_000_000_000_000_000_000_000 },
-  { id: "fateWheel", name: "運命の糸車", desc: "運命を紡いでコインに変える", baseCost: 12_000_000_000_000_000_000_000_000, rate: 1_600_000_000_000_000, growth: 1.08, icon: "🎡", unlockAt: 8_000_000_000_000_000_000_000_000 },
-  { id: "infiniteCorridor", name: "無限回廊", desc: "終わりのない回廊の先にある富", baseCost: 200_000_000_000_000_000_000_000_000, rate: 9_000_000_000_000_000, growth: 1.08, icon: "♾️", unlockAt: 120_000_000_000_000_000_000_000_000 },
-  { id: "omniscientArchive", name: "全知の書庫", desc: "すべての知識がコインになる場所", baseCost: 3_000_000_000_000_000_000_000_000_000, rate: 50_000_000_000_000_000, growth: 1.08, icon: "📚", unlockAt: 2_000_000_000_000_000_000_000_000_000 },
+  { id: "cursor", name: "クリックアシスト", desc: "自動で連打してくれる指", baseCost: 15, rate: 0.1, growth: 1.17, icon: "👆", unlockAt: 0, category: "early" },
+  { id: "bot", name: "作業ロボ", desc: "休まずクリックする小型ロボ", baseCost: 100, rate: 1, growth: 1.17, icon: "🤖", unlockAt: 50, category: "early" },
+  { id: "factory", name: "生産ライン", desc: "クリックを量産する工場", baseCost: 1_100, rate: 8, growth: 1.16, icon: "🏭", unlockAt: 500, category: "early" },
+  { id: "lab", name: "研究所", desc: "効率を最適化する頭脳集団", baseCost: 12_000, rate: 47, growth: 1.16, icon: "🔬", unlockAt: 6_000, category: "early" },
+  { id: "reactor", name: "動力炉", desc: "桁違いのエネルギー", baseCost: 130_000, rate: 260, growth: 1.15, icon: "⚛️", unlockAt: 70_000, category: "industry" },
+  { id: "satellite", name: "軌道衛星", desc: "宇宙からクリックを降らせる", baseCost: 1_400_000, rate: 1_400, growth: 1.15, icon: "🛰️", unlockAt: 800_000, category: "industry" },
+  { id: "mine", name: "クリプト鉱山", desc: "コインを掘り出す深い鉱山", baseCost: 20_000_000, rate: 7_800, growth: 1.14, icon: "⛏️", unlockAt: 12_000_000, category: "industry" },
+  { id: "timeMachine", name: "タイムマシン", desc: "未来のコインを先取りする", baseCost: 330_000_000, rate: 44_000, growth: 1.14, icon: "⏰", unlockAt: 200_000_000, category: "industry" },
+  { id: "portal", name: "異次元ポータル", desc: "別次元からコインを呼び寄せる", baseCost: 5_100_000_000, rate: 260_000, growth: 1.14, icon: "🌀", unlockAt: 3_000_000_000, category: "space" },
+  { id: "blackHole", name: "ブラックホール", desc: "すべてを吸い込んでコインに変える", baseCost: 75_000_000_000, rate: 1_600_000, growth: 1.13, icon: "🌌", unlockAt: 50_000_000_000, category: "space" },
+  { id: "galaxy", name: "銀河工場", desc: "銀河まるごと生産ライン", baseCost: 1_000_000_000_000, rate: 10_000_000, growth: 1.13, icon: "🌠", unlockAt: 700_000_000_000, category: "space" },
+  { id: "dimension", name: "次元コア", desc: "次元そのものを動力源にする", baseCost: 14_000_000_000_000, rate: 65_000_000, growth: 1.13, icon: "💠", unlockAt: 10_000_000_000_000, category: "space" },
+  { id: "quantumComputer", name: "量子コンピュータ", desc: "並列宇宙で同時計算する頭脳", baseCost: 200_000_000_000_000, rate: 400_000_000, growth: 1.13, icon: "🖥️", unlockAt: 150_000_000_000_000, category: "space" },
+  { id: "stellarEngine", name: "恒星エンジン", desc: "星そのものを動力にする", baseCost: 3_000_000_000_000_000, rate: 2_400_000_000, growth: 1.13, icon: "☀️", unlockAt: 2_000_000_000_000_000, category: "space" },
+  { id: "antimatter", name: "反物質工場", desc: "消滅エネルギーで稼ぐ", baseCost: 50_000_000_000_000_000, rate: 14_000_000_000, growth: 1.12, icon: "💥", unlockAt: 30_000_000_000_000_000, category: "space" },
+  { id: "planetMiner", name: "惑星採掘艦", desc: "惑星まるごと掘り尽くす", baseCost: 800_000_000_000_000_000, rate: 80_000_000_000, growth: 1.12, icon: "🚀", unlockAt: 500_000_000_000_000_000, category: "space" },
+  { id: "spaceStation", name: "宇宙ステーション", desc: "軌道上の巨大生産拠点", baseCost: 12_000_000_000_000_000_000, rate: 450_000_000_000, growth: 1.12, icon: "🛸", unlockAt: 8_000_000_000_000_000_000, category: "space" },
+  { id: "godRealm", name: "神の領域", desc: "神すら雇う究極の施設", baseCost: 200_000_000_000_000_000_000, rate: 2_500_000_000_000, growth: 1.12, icon: "👑", unlockAt: 100_000_000_000_000_000_000, category: "myth" },
+  { id: "creationFurnace", name: "創造の炉", desc: "無からコインを生み出す炉", baseCost: 3_000_000_000_000_000_000_000, rate: 9_000_000_000_000, growth: 1.12, icon: "🔥", unlockAt: 1_500_000_000_000_000_000_000, category: "myth" },
+  { id: "cosmicEgg", name: "宇宙卵", desc: "宇宙そのものが生まれる卵", baseCost: 50_000_000_000_000_000_000_000, rate: 50_000_000_000_000, growth: 1.12, icon: "🥚", unlockAt: 30_000_000_000_000_000_000_000, category: "myth" },
+  { id: "timeCrystal", name: "時の結晶", desc: "時間そのものを結晶化した鉱石", baseCost: 800_000_000_000_000_000_000_000, rate: 300_000_000_000_000, growth: 1.12, icon: "🔮", unlockAt: 500_000_000_000_000_000_000_000, category: "myth" },
+  { id: "fateWheel", name: "運命の糸車", desc: "運命を紡いでコインに変える", baseCost: 12_000_000_000_000_000_000_000_000, rate: 1_600_000_000_000_000, growth: 1.12, icon: "🎡", unlockAt: 8_000_000_000_000_000_000_000_000, category: "myth" },
+  { id: "infiniteCorridor", name: "無限回廊", desc: "終わりのない回廊の先にある富", baseCost: 200_000_000_000_000_000_000_000_000, rate: 9_000_000_000_000_000, growth: 1.12, icon: "♾️", unlockAt: 120_000_000_000_000_000_000_000_000, category: "myth" },
+  { id: "omniscientArchive", name: "全知の書庫", desc: "すべての知識がコインになる場所", baseCost: 3_000_000_000_000_000_000_000_000_000, rate: 50_000_000_000_000_000, growth: 1.12, icon: "📚", unlockAt: 2_000_000_000_000_000_000_000_000_000, category: "myth" },
   // 超終盤の施設 (v6・コストと生産の比はあえて悪化させて終盤を長持ちさせる)
-  { id: "parallelWorkshop", name: "並列宇宙工房", desc: "無数の宇宙で同時生産する工房", baseCost: 50_000_000_000_000_000_000_000_000_000, rate: 700_000_000_000_000_000, growth: 1.08, icon: "🪐", unlockAt: 30_000_000_000_000_000_000_000_000_000 },
-  { id: "causalityEditor", name: "因果律編集室", desc: "原因と結果を書き換えて稼ぐ", baseCost: 800_000_000_000_000_000_000_000_000_000, rate: 4_000_000_000_000_000_000, growth: 1.08, icon: "🧬", unlockAt: 500_000_000_000_000_000_000_000_000_000 },
-  { id: "conceptForge", name: "概念鍛冶場", desc: "アイデアそのものを鍛えてコインにする", baseCost: 12_000_000_000_000_000_000_000_000_000_000, rate: 22_000_000_000_000_000_000, growth: 1.08, icon: "⚒️", unlockAt: 8_000_000_000_000_000_000_000_000_000_000 },
-  { id: "dreamFarm", name: "夢境農園", desc: "夢の中で育てた富を収穫する", baseCost: 200_000_000_000_000_000_000_000_000_000_000, rate: 120_000_000_000_000_000_000, growth: 1.08, icon: "🌙", unlockAt: 120_000_000_000_000_000_000_000_000_000_000 },
-  { id: "primordialCradle", name: "始原のゆりかご", desc: "すべての始まりを育てるゆりかご", baseCost: 3_000_000_000_000_000_000_000_000_000_000_000, rate: 650_000_000_000_000_000_000, growth: 1.08, icon: "🐣", unlockAt: 2_000_000_000_000_000_000_000_000_000_000_000 },
-  { id: "altarOfTruth", name: "真理の祭壇", desc: "真理そのものを捧げてコインを得る", baseCost: 50_000_000_000_000_000_000_000_000_000_000_000, rate: 3_500_000_000_000_000_000_000, growth: 1.08, icon: "⛩️", unlockAt: 30_000_000_000_000_000_000_000_000_000_000_000 },
+  { id: "parallelWorkshop", name: "並列宇宙工房", desc: "無数の宇宙で同時生産する工房", baseCost: 50_000_000_000_000_000_000_000_000_000, rate: 700_000_000_000_000_000, growth: 1.12, icon: "🪐", unlockAt: 30_000_000_000_000_000_000_000_000_000, category: "transcend" },
+  { id: "causalityEditor", name: "因果律編集室", desc: "原因と結果を書き換えて稼ぐ", baseCost: 800_000_000_000_000_000_000_000_000_000, rate: 4_000_000_000_000_000_000, growth: 1.12, icon: "🧬", unlockAt: 500_000_000_000_000_000_000_000_000_000, category: "transcend" },
+  { id: "conceptForge", name: "概念鍛冶場", desc: "アイデアそのものを鍛えてコインにする", baseCost: 12_000_000_000_000_000_000_000_000_000_000, rate: 22_000_000_000_000_000_000, growth: 1.12, icon: "⚒️", unlockAt: 8_000_000_000_000_000_000_000_000_000_000, category: "transcend" },
+  { id: "dreamFarm", name: "夢境農園", desc: "夢の中で育てた富を収穫する", baseCost: 200_000_000_000_000_000_000_000_000_000_000, rate: 120_000_000_000_000_000_000, growth: 1.12, icon: "🌙", unlockAt: 120_000_000_000_000_000_000_000_000_000_000, category: "transcend" },
+  { id: "primordialCradle", name: "始原のゆりかご", desc: "すべての始まりを育てるゆりかご", baseCost: 3_000_000_000_000_000_000_000_000_000_000_000, rate: 650_000_000_000_000_000_000, growth: 1.12, icon: "🐣", unlockAt: 2_000_000_000_000_000_000_000_000_000_000_000, category: "transcend" },
+  { id: "altarOfTruth", name: "真理の祭壇", desc: "真理そのものを捧げてコインを得る", baseCost: 50_000_000_000_000_000_000_000_000_000_000_000, rate: 3_500_000_000_000_000_000_000, growth: 1.12, icon: "⛩️", unlockAt: 30_000_000_000_000_000_000_000_000_000_000_000, category: "transcend" },
   // v7: さらに先の施設 (コスト ×16・生産 ×6.5 前後の v6 末尾の曲線を継続。比はあえて緩やかに悪化)
-  { id: "starNursery", name: "星のゆりかご", desc: "生まれたての星を育てて稼ぐ", baseCost: 8e35, rate: 2.2e22, growth: 1.08, icon: "🌟", unlockAt: 5e35 },
-  { id: "nebulaLoom", name: "星雲織機", desc: "星雲を織ってコインに変える", baseCost: 1.3e37, rate: 1.4e23, growth: 1.08, icon: "🎇", unlockAt: 8e36 },
-  { id: "gravityWell", name: "重力井戸", desc: "重力で富を引き寄せる井戸", baseCost: 2e38, rate: 9e23, growth: 1.08, icon: "🕳️", unlockAt: 1.2e38 },
-  { id: "echoChamber", name: "残響の間", desc: "富の残響がいつまでも響く部屋", baseCost: 3.2e39, rate: 5.8e24, growth: 1.08, icon: "🔊", unlockAt: 2e39 },
-  { id: "mirrorWorld", name: "鏡の世界", desc: "鏡の向こうの自分も働く世界", baseCost: 5e40, rate: 3.7e25, growth: 1.08, icon: "🪞", unlockAt: 3e40 },
-  { id: "songOfCreation", name: "創造の歌", desc: "歌うたびにコインが生まれる旋律", baseCost: 8e41, rate: 2.4e26, growth: 1.08, icon: "🎶", unlockAt: 5e41 },
-  { id: "libraryOfFate", name: "運命図書館", desc: "すべての運命が記録された書庫", baseCost: 1.3e43, rate: 1.5e27, growth: 1.08, icon: "📖", unlockAt: 8e42 },
-  { id: "eternalThrone", name: "永遠の玉座", desc: "永遠に君臨する富の玉座", baseCost: 2e44, rate: 9.5e27, growth: 1.08, icon: "⚜️", unlockAt: 1.2e44 },
-  { id: "originSeed", name: "起源の種", desc: "すべての始まりを宿す種", baseCost: 3.2e45, rate: 6e28, growth: 1.08, icon: "🌰", unlockAt: 2e45 },
-  { id: "oneAboveAll", name: "全ての上の者", desc: "すべての上に立つ究極の存在", baseCost: 5e46, rate: 3.8e29, growth: 1.08, icon: "💫", unlockAt: 3e46 },
+  { id: "starNursery", name: "星のゆりかご", desc: "生まれたての星を育てて稼ぐ", baseCost: 8e35, rate: 2.2e22, growth: 1.12, icon: "🌟", unlockAt: 5e35, category: "ultimate" },
+  { id: "nebulaLoom", name: "星雲織機", desc: "星雲を織ってコインに変える", baseCost: 1.3e37, rate: 1.4e23, growth: 1.12, icon: "🎇", unlockAt: 8e36, category: "ultimate" },
+  { id: "gravityWell", name: "重力井戸", desc: "重力で富を引き寄せる井戸", baseCost: 2e38, rate: 9e23, growth: 1.12, icon: "🕳️", unlockAt: 1.2e38, category: "ultimate" },
+  { id: "echoChamber", name: "残響の間", desc: "富の残響がいつまでも響く部屋", baseCost: 3.2e39, rate: 5.8e24, growth: 1.12, icon: "🔊", unlockAt: 2e39, category: "ultimate" },
+  { id: "mirrorWorld", name: "鏡の世界", desc: "鏡の向こうの自分も働く世界", baseCost: 5e40, rate: 3.7e25, growth: 1.12, icon: "🪞", unlockAt: 3e40, category: "ultimate" },
+  { id: "songOfCreation", name: "創造の歌", desc: "歌うたびにコインが生まれる旋律", baseCost: 8e41, rate: 2.4e26, growth: 1.12, icon: "🎶", unlockAt: 5e41, category: "ultimate" },
+  { id: "libraryOfFate", name: "運命図書館", desc: "すべての運命が記録された書庫", baseCost: 1.3e43, rate: 1.5e27, growth: 1.12, icon: "📖", unlockAt: 8e42, category: "ultimate" },
+  { id: "eternalThrone", name: "永遠の玉座", desc: "永遠に君臨する富の玉座", baseCost: 2e44, rate: 9.5e27, growth: 1.12, icon: "⚜️", unlockAt: 1.2e44, category: "ultimate" },
+  { id: "originSeed", name: "起源の種", desc: "すべての始まりを宿す種", baseCost: 3.2e45, rate: 6e28, growth: 1.12, icon: "🌰", unlockAt: 2e45, category: "ultimate" },
+  { id: "oneAboveAll", name: "全ての上の者", desc: "すべての上に立つ究極の存在", baseCost: 5e46, rate: 3.8e29, growth: 1.12, icon: "💫", unlockAt: 3e46, category: "ultimate" },
 ];
 
 // ---- クリック強化 (1 回あたりの威力を加算) ----
@@ -118,7 +132,7 @@ function buildFacilityUpgrades(): FacilityUpgrade[] {
       genId: g.id,
       name: `${g.name}の効率化`,
       desc: `${g.name}の生産量が 2 倍になる`,
-      cost: g.baseCost * 25,
+      cost: g.baseCost * 40,
       mult: 2,
       minOwned: 10,
     });
@@ -127,7 +141,7 @@ function buildFacilityUpgrades(): FacilityUpgrade[] {
       genId: g.id,
       name: `${g.name}の超効率化`,
       desc: `${g.name}の生産量がさらに 2 倍になる`,
-      cost: g.baseCost * 250,
+      cost: g.baseCost * 500,
       mult: 2,
       minOwned: 30,
     });
@@ -479,19 +493,19 @@ export function dailyReward(perSecond: number, streak: number): { coins: number;
 
 // ---- 施設レベル (v4 で追加・v5 でティア制に) ----
 // 施設レベルに上限はない。10 Lv ごとにティアが上がり、1 Lv あたりの生産ボーナスが増える。
-//   ティア0 (Lv.1〜10・ブロンズ): +15%/Lv
-//   ティア1 (Lv.11〜20・シルバー): +25%/Lv
-//   ティア2 (Lv.21〜30・ゴールド): +40%/Lv
-//   ティア3 (Lv.31〜・プラチナ): +50%/Lv
-// レベルアップ費用は基本価格の 10 倍 × (次のレベル) × 10^ティア。
-// 例: クリックアシスト (基本 15) は Lv.1 が 150、Lv.11 が 16,500、Lv.21 が 315,000。
+//   ティア0 (Lv.1〜10・ブロンズ): +10%/Lv
+//   ティア1 (Lv.11〜20・シルバー): +18%/Lv
+//   ティア2 (Lv.21〜30・ゴールド): +28%/Lv
+//   ティア3 (Lv.31〜・プラチナ): +38%/Lv
+// レベルアップ費用は基本価格の 15 倍 × (次のレベル) × 10^ティア。
+// 例: クリックアシスト (基本 15) は Lv.1 が 225、Lv.11 が 24,750、Lv.21 が 472,500。
 // 安い施設は深く育てやすく、高い施設はティア上げが高くつく設計。
 
 /** 1 ティアあたりのレベル数。 */
 export const GEN_LEVEL_TIER_SIZE = 10;
 
 /** ティアごとの 1 Lv あたりの生産ボーナス (割合)。 */
-export const GEN_LEVEL_TIER_RATES = [0.15, 0.25, 0.4, 0.5];
+export const GEN_LEVEL_TIER_RATES = [0.1, 0.18, 0.28, 0.38];
 
 /** ティアの名前 (表示用)。 */
 export const GEN_LEVEL_TIER_NAMES = ["ブロンズ", "シルバー", "ゴールド", "プラチナ"];
@@ -500,14 +514,14 @@ export const GEN_LEVEL_TIER_NAMES = ["ブロンズ", "シルバー", "ゴール�
 export const GEN_LEVEL_MAX = 999;
 
 /** 施設レベル 1 あたりのその施設の生産ボーナス (ティア0 の値・互換用)。 */
-export const GEN_LEVEL_BONUS = 0.15;
+export const GEN_LEVEL_BONUS = 0.1;
 
 /** レベルが属するティア (0〜3)。 */
 export function genLevelTier(level: number): number {
   return Math.min(GEN_LEVEL_TIER_RATES.length - 1, Math.floor(level / GEN_LEVEL_TIER_SIZE));
 }
 
-/** レベル L までの累計生産ボーナス (割合)。例: Lv.12 = 10×0.15 + 2×0.25 = 2.0 (+200%)。 */
+/** レベル L までの累計生産ボーナス (割合)。例: Lv.12 = 10×0.10 + 2×0.18 = 1.36 (+136%)。 */
 export function genLevelBonus(level: number): number {
   let bonus = 0;
   let remaining = level;
@@ -521,7 +535,7 @@ export function genLevelBonus(level: number): number {
 
 /** 施設を level → level+1 に上げる費用。 */
 export function genLevelCost(g: Generator, level: number): number {
-  return g.baseCost * 10 * (level + 1) * Math.pow(10, genLevelTier(level));
+  return g.baseCost * 15 * (level + 1) * Math.pow(10, genLevelTier(level));
 }
 
 // ---- コインスキン (v4, 見た目のみ・生産には影響しない) ----
