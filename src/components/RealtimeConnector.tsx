@@ -1,6 +1,6 @@
 "use client";
 import { useEffect } from "react";
-import { getSocket } from "@/lib/socket";
+import { getSocket, reconnectSocket } from "@/lib/socket";
 import { refreshUnreadSoon } from "@/lib/unreadSync";
 
 // アプリ全体で1度だけソケット接続を確立、通知を受け取る
@@ -124,25 +124,52 @@ export default function RealtimeConnector({
     // ソケットの JWT が切れるとサーバーが切断し、クライアントは再接続ループに入る。
     // そのままでは着信を含む全てのリアルタイム通知が黙って届かなくなるため、
     // 再接続を止めて再ログインを促す。
+    // P0-1: ただし disconnect() したままでは二度と繋がらないキルチェーンになる
+    // (ファイターの流れのどこも connect() を呼ばない) ため、再ログイン後に
+    // 自動で復帰できる経路を作る: タブへ戻った時・表示状態が変わった時に
+    // 再接続を試みる (JWT がまだ期限切れならサーバーが拒否するだけで無害)。
+    // 再ログインは別タブでも可 (Cookie はタブ間で共有される)。
+    // トークンのリフレッシュ経路はコードベースにない (NextAuth の JWT は
+    // ログイン時にしか再発行されない) ため、再ログインによる新しい
+    // セッションでの再接続が回復の経路になる。
+    let authExpired = false;
+    let lastRecoverAttempt = 0;
+    const tryRecoverSocket = () => {
+      if (!authExpired) return;
+      const s2 = getSocket();
+      if (s2.connected) { authExpired = false; return; }
+      const now = Date.now();
+      if (now - lastRecoverAttempt < 10000) return; // フォーカス連打での試行は10秒に1回まで
+      lastRecoverAttempt = now;
+      reconnectSocket();
+    };
     const onAuthExpired = () => {
+      authExpired = true;
+      lastRecoverAttempt = Date.now();
       s.disconnect();
       window.dispatchEvent(
         new CustomEvent("app:toast", {
-          detail: { text: "セッションの期限が切れました。再度ログインしてください。", kind: "discord", sticky: true },
+          detail: { text: "セッションの期限が切れました。再度ログインしてください。", kind: "discord", sticky: true, href: "/login" },
         })
       );
     };
 
-    s.on("connect", joinRealtimeRooms);
+    // 再接続が成功したら期限切れフラグを消す (joinRealtimeRooms が部屋へ再参加する)。
+    const onConnect = () => { authExpired = false; joinRealtimeRooms(); };
+
+    s.on("connect", onConnect);
     s.on("notification:new", handler);
     s.on("dm:call-log", onCallLog);
     s.on("unread:changed", onUnreadChanged);
     s.on("auth:expired", onAuthExpired);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
     window.addEventListener("presence:status-changed", onStatusChanged as EventListener);
-    // タブに戻った時は、スリープ中に取りこぼした未読を取り直す
-    const onVisible = () => { if (document.visibilityState === "visible") refreshUnreadSoon(); };
+    // タブに戻った時は、スリープ中に取りこぼした未読を取り直す。
+    // P0-1: JWT期限切れで切断されていた場合は再接続も試みる (再ログイン済みなら復帰する)。
+    const onVisible = () => { if (document.visibilityState === "visible") { refreshUnreadSoon(); tryRecoverSocket(); } };
+    const onFocus = () => { tryRecoverSocket(); };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
 
     // 通知許可は、ページ読み込み直後ではなく最初のユーザー操作の時にお願いする
     // (読み込み直後の自動リクエストはブラウザにブロックされやすく、一度拒否されると戻せない)
@@ -155,7 +182,7 @@ export default function RealtimeConnector({
     window.addEventListener("pointerdown", askPermissionOnce, { once: true });
 
     return () => {
-      s.off("connect", joinRealtimeRooms);
+      s.off("connect", onConnect);
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
       s.off("unread:changed", onUnreadChanged);
@@ -163,6 +190,7 @@ export default function RealtimeConnector({
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
       window.removeEventListener("pointerdown", askPermissionOnce);
     };
   }, [userId, uiMode, initialStatus]);

@@ -246,6 +246,9 @@ export type RecordOptions = {
   extraRecords?: { key: string; value: number; lowerIsBetter?: boolean }[];
   /** CPU の「つよい」に勝った場合 true (実績用)。 */
   cpuHard?: boolean;
+  /** P0-2: 対戦相手のユーザーID (分かる場合のみ。サーバーは /api/games/results で
+   * 検証し、GameResult.opponentId に保存する。未指定でも記録される)。 */
+  opponentId?: string;
 };
 
 /** 1 ゲームの結果を記録する。XP 加算・実績解除・デイリー達成までまとめて行う。 */
@@ -385,7 +388,12 @@ function syncResultToServer(game: GameKey, result: GameResult, options: RecordOp
     fetch("/api/games/results", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ game, result: resultForServer, ...(score !== undefined ? { score } : {}) }),
+      body: JSON.stringify({
+        game,
+        result: resultForServer,
+        ...(score !== undefined ? { score } : {}),
+        ...(options.opponentId ? { opponentId: options.opponentId } : {}),
+      }),
     }).catch(() => {});
   } catch {
     /* 送信できなくてもローカル戦績には影響しない */

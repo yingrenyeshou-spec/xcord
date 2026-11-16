@@ -405,16 +405,16 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dsmash: { damage: 14, startup: fr(6), active: fr(2), recovery: fr(44) }, // 内側 12%。脚無敵 6-7F / セミスパイク角度はエンジンに表現なし
       // 空中攻撃 (本家フレームデータ準拠): 空Nは 4F 発生・9%、空後は 9F 発生・13%、
       // 空下は多段ドリル (メテオではない)。落下速度は全キャラ最速。
-      nair: { damage: 9, startup: fr(4), active: fr(20), recovery: fr(14), landingLagF: 7, autocancel: [[1, 3], [32, Infinity]] }, // 後半 6% は窓違いで未再現 (前半代表値)
+      nair: { damage: 9, damageFalloff: [{ damage: 6, fromF: 7 }], startup: fr(4), active: fr(20), recovery: fr(14), landingLagF: 7, autocancel: [[1, 3], [32, Infinity]] }, // 前半 9% (F4-6) / 後半 6% (F7-23)
       fair: { damage: 12.2, startup: fr(7), active: fr(22), recovery: fr(14), landingLagF: 18, autocancel: [[46, Infinity]], hits: [{ damage: 1.8, startupF: 7, activeF: 3 }, { damage: 1.2, startupF: 11, activeF: 3 }, { damage: 1.7, startupF: 16, activeF: 3 }, { damage: 2.7, startupF: 21, activeF: 3 }, { damage: 4.8, startupF: 26, activeF: 3 }], landingHit: { damage: 2.0, radius: 60 } },
-      bair: { damage: 13, startup: fr(9), active: fr(4), recovery: fr(35), landingLagF: 9, autocancel: [[1, 6], [18, Infinity]] },
+      bair: { damage: 13, startup: fr(9), active: fr(3), recovery: fr(36), landingLagF: 9, autocancel: [[1, 6], [18, Infinity]] }, // 持続 F9-11
       uair: { damage: 15, startup: fr(9), active: fr(5), recovery: fr(21), landingLagF: 13, autocancel: [[1, 8], [25, Infinity]], hits: [{ damage: 5.0, startupF: 9, activeF: 2 }, { damage: 10.0, startupF: 12, activeF: 2 }] }, // 2段 5.0% + 10.0%
       dair: { damage: 11.4, startup: fr(5), active: fr(19), recovery: fr(25), landingLagF: 17, autocancel: [[1, 4], [28, Infinity]], hits: [{ damage: 1.4, startupF: 5, activeF: 2 }, { damage: 1.4, startupF: 8, activeF: 2 }, { damage: 1.4, startupF: 11, activeF: 2 }, { damage: 1.4, startupF: 14, activeF: 2 }, { damage: 1.4, startupF: 17, activeF: 2 }, { damage: 1.4, startupF: 20, activeF: 2 }, { damage: 3.0, startupF: 23, activeF: 2 }], landingHit: { damage: 1.0, radius: 60 } }, // 多段 1.4%x6 + 3.0% + 着地 1.0% (UFD 準拠)
     },
     specials: {
       neutral: { name: "ブラスター", desc: "速いレーザーを連射", behavior: "blaster", damage: 2, baseKb: 120, growthKb: 1.2, lift: 40, startup: fr(11), active: fr(22), recovery: fr(3), reach: 34, radius: 22, projectile: "blaster", projSpeed: 1150, projGravity: 0 }, // 近 3.0% / 遠 1.4% は距離減衰で未再現 (中間 2.0%)。ひるみ無しもエンジン未実装
       side: { name: "フォックスイリュージョン", desc: "幻影のダッシュ攻撃", behavior: "dashHit", damage: 8, baseKb: 260, growthKb: 2.8, lift: 120, startup: fr(25), active: fr(5), recovery: fr(25), landingLagF: 16, reach: 40, radius: 40 }, // 判定は F25-29。ダッシュ開始と判定開始を分ける手段がエンジンにないため突進開始も 25F になる。空中版の総 72F / ヒットラグ無しは未再現
-      up: { name: "ファイアフォックス", desc: "炎をまとって狙った方向へ", behavior: "firefox", damage: 27.9, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(43), active: fr(44), recovery: fr(4), landingLagF: 20, reach: 30, radius: 46, hits: [{ damage: 1.7, startupF: 20, activeF: 1 }, { damage: 1.7, startupF: 22, activeF: 1 }, { damage: 1.7, startupF: 24, activeF: 1 }, { damage: 1.7, startupF: 26, activeF: 1 }, { damage: 1.7, startupF: 28, activeF: 1 }, { damage: 1.7, startupF: 30, activeF: 1 }, { damage: 1.7, startupF: 32, activeF: 1 }, { damage: 16.0, startupF: 43, activeF: 4 }] }, // ため 43F で発射。炎 1.7%x7 (F20-32) + 16.0% (F43-46)。移動中の判定 F47-72 は未再現
+      up: { name: "ファイアフォックス", desc: "炎をまとって狙った方向へ", behavior: "firefox", damage: 37.9, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(43), active: fr(44), recovery: fr(4), landingLagF: 20, reach: 30, radius: 46, hits: [{ damage: 1.7, startupF: 20, activeF: 1 }, { damage: 1.7, startupF: 22, activeF: 1 }, { damage: 1.7, startupF: 24, activeF: 1 }, { damage: 1.7, startupF: 26, activeF: 1 }, { damage: 1.7, startupF: 28, activeF: 1 }, { damage: 1.7, startupF: 30, activeF: 1 }, { damage: 1.7, startupF: 32, activeF: 1 }, { damage: 16.0, startupF: 43, activeF: 4 }, { damage: 10.0, startupF: 47, activeF: 26 }] }, // ため 43F で発射。炎 1.7%x7 (F20-32) + 16.0% (F43-46) + 移動中 10.0% (F47-72)
       down: { name: "リフレクター", desc: "飛び道具を跳ね返すバリア", behavior: "reflector", damage: 2, baseKb: 220, growthKb: 2.4, lift: 100, startup: fr(3), active: fr(25), recovery: fr(8), reach: 40, radius: 52 }, // 無敵 2-3F / 保持 / 空中滞空はエンジンに表現なし。反射窓は active 窓 (F3-28)
     },
   },
@@ -737,7 +737,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 空中速度 1.103、落下速度 1.33、重力 0.075、フルジャンプ 28.44、2段ジャンプ 27.92。
     weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1970, airSpeed: 0.91, fallSpeed: 0.89, jumpVel: -993, doubleJumpVel: -1000, gravity: 0.86, jumps: 1,
     canWallJump: true,
-    dodges: { spot: [21, 3, 17], rollFwd: [34, 4, 18], rollBack: [39, 5, 20], air: [52, 3, 29] },
+    dodges: { spot: [21, 3, 17], rollFwd: [34, 4, 18], rollBack: [39, 5, 20], air: [56, 3, 29] },
     dodgeStale: { spot: 26, rollFwd: 39, rollBack: 44, air: 57 },
     w: 56, h: 88,
     colors: { main: "#e8701a", dark: "#9a4a10", light: "#ffb27a", accent: "#ffd60a", skin: "#f0c08a" },
@@ -748,14 +748,14 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dtilt: { damage: 12, startup: fr(6), active: fr(3), recovery: fr(35), baseKb: 240, growthKb: 2.6, lift: 90, reach: 46, radius: 30 }, // 発生 6F。総 44F
       dash: { damage: 10, startup: fr(8), active: fr(8), recovery: fr(25), baseKb: 280, growthKb: 3.0, lift: 150, reach: 48, radius: 34 }, // 前半 10% (後半 6% は未再現)。総 41F
       fsmash: { damage: 12, tip: 14, startup: fr(10), active: fr(4), recovery: fr(34), baseKb: 380, growthKb: 4.2, lift: 200, reach: 56, radius: 36 }, // 発生 10F。総 48F
-      usmash: { damage: 18, startup: fr(14), active: fr(15), recovery: fr(27), baseKb: 340, growthKb: 3.8, lift: 280, hits: [{ damage: 3, startupF: 14, activeF: 2 }, { damage: 3, startupF: 17, activeF: 2 }, { damage: 3, startupF: 20, activeF: 2 }, { damage: 3, startupF: 23, activeF: 2 }, { damage: 6, startupF: 26, activeF: 3 }] }, // 3%×4 + 6% = 18%。発生フレームは近似値（未確認）。総 56F
+      usmash: { damage: 18, startup: fr(11), active: fr(18), recovery: fr(27), baseKb: 340, growthKb: 3.8, lift: 280, hits: [{ damage: 3, startupF: 11, activeF: 2 }, { damage: 3, startupF: 15, activeF: 2 }, { damage: 3, startupF: 19, activeF: 2 }, { damage: 3, startupF: 23, activeF: 2 }, { damage: 6, startupF: 27, activeF: 2 }] }, // 3%×4 + 6% = 18%。各段 F11-12/15-16/19-20/23-24/27-28。総 56F
       dsmash: { damage: 10, tip: 12, startup: fr(9), active: fr(11), recovery: fr(24), baseKb: 360, growthKb: 4.1, lift: 180, reach: 50, radius: 34 }, // 前 10% / 後 12% (F17) は未再現。総 44F
       // 空中攻撃: 空Nは減衰 (10/9/8%)、空前・空上は多段、空後はチップ (14%)。
       nair: { damage: 10, damageFalloff: [{ damage: 9, fromF: 14 }, { damage: 8, fromF: 20 }], startup: fr(8), active: fr(14), recovery: fr(23), landingLagF: 9, baseKb: 240, growthKb: 2.8, lift: 120, reach: 40, radius: 36 }, // 10/9/8% (時間減衰で近似)。総 45F
-      fair: { damage: 12.8, startup: fr(14), active: fr(24), recovery: fr(21), landingLagF: 12, baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 1.6, startupF: 14, activeF: 2 }, { damage: 1.6, startupF: 17, activeF: 2 }, { damage: 1.6, startupF: 20, activeF: 2 }, { damage: 1.6, startupF: 23, activeF: 2 }, { damage: 1.6, startupF: 26, activeF: 2 }, { damage: 1.6, startupF: 29, activeF: 2 }, { damage: 1.6, startupF: 32, activeF: 2 }, { damage: 1.6, startupF: 35, activeF: 2 }] }, // 多段 1.6%×8 = 12.8%。発生フレームは近似値（未確認）。総 59F
-      bair: { damage: 9, tip: 14, startup: fr(9), active: fr(4), recovery: fr(28), baseKb: 260, growthKb: 3.0, lift: 120, reach: 50, radius: 34 }, // 14/12/9% (中間 12% は未再現)。総 41F
-      uair: { damage: 10.9, startup: fr(8), active: fr(14), recovery: fr(17), landingLagF: 10, baseKb: 240, growthKb: 2.8, lift: 220, hits: [{ damage: 1.7, startupF: 8, activeF: 2 }, { damage: 1.7, startupF: 10, activeF: 2 }, { damage: 1.7, startupF: 12, activeF: 2 }, { damage: 1.7, startupF: 14, activeF: 2 }, { damage: 1.7, startupF: 16, activeF: 2 }, { damage: 1.7, startupF: 18, activeF: 2 }, { damage: 0.7, startupF: 20, activeF: 2 }] }, // 多段 1.7%×6 + 0.7% = 10.9%。発生フレームは近似値（未確認）。総 39F
-      dair: { damage: 10, tip: 14, spike: true, meteorFrames: [17, 17], meteorDamage: 14, startup: fr(17), active: fr(4), recovery: fr(27), landingLagF: 14, baseKb: 280, growthKb: 3.2, lift: 60, reach: 34, radius: 38 }, // クリーンヒット 14% (F17 のみメテオ) / 遅いヒット 10%。総 48F
+      fair: { damage: 12.8, startup: fr(6), active: fr(26), recovery: fr(27), landingLagF: 14, baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 3, startupF: 6, activeF: 2 }, { damage: 1.6, startupF: 12, activeF: 2 }, { damage: 1.6, startupF: 18, activeF: 2 }, { damage: 1.6, startupF: 24, activeF: 2 }, { damage: 5, startupF: 30, activeF: 2 }] }, // 初段 3% (F6-7) + 多段 1.6%×3 + 最終 5% (F30-31) = 12.8%。総 59F・着地隙 14F
+      bair: { damage: 12, tip: 14, tipFrames: [9, 10], damageFalloff: [{ damage: 9, fromF: 11 }], startup: fr(9), active: fr(6), recovery: fr(26), landingLagF: 14, baseKb: 260, growthKb: 3.0, lift: 120, reach: 50, radius: 34 }, // クリーン 12/14% (F9-10) / 遅れ 9% (F11-14)。総 41F・着地隙 14F
+      uair: { damage: 10.6, startup: fr(5), active: fr(13), recovery: fr(21), landingLagF: 18, baseKb: 240, growthKb: 2.8, lift: 220, hits: [{ damage: 3, startupF: 5, activeF: 2 }, { damage: 1.2, startupF: 7, activeF: 2 }, { damage: 1.2, startupF: 10, activeF: 2 }, { damage: 1.2, startupF: 13, activeF: 2 }, { damage: 4, startupF: 16, activeF: 2 }] }, // 初段 3% (F5) + 多段 1.2%×3 (F7/10/13) + 最終 4% (F16-17) = 10.6%。多段は UFD 1.2% 採用 (Dragdown は 1.3%)。総 39F・着地隙 18F
+      dair: { damage: 10, tip: 14, spike: true, meteorFrames: [19, 21], meteorDamage: 14, startup: fr(17), active: fr(7), recovery: fr(24), landingLagF: 12, baseKb: 280, growthKb: 3.2, lift: 60, reach: 34, radius: 38 }, // 序盤 10% (F17-18) / クリーン 14% メテオ (F19-21) / 終盤 10% (F22-23)。総 48F・着地隙 12F
     },
     specials: {
       // 通常必殺: チャージショット。B 長押しでため、離すと発射。
@@ -767,7 +767,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       side: { name: "ミサイル", desc: "追尾するミサイル。スマッシュ入力でスーパーミサイル", behavior: "homingMissile", damage: 8, baseKb: 280, growthKb: 3.0, lift: 120, startup: fr(18), active: fr(1), recovery: fr(35), reach: 34, radius: 22, projectile: "homingMissile", projSpeed: 520, projGravity: 0 },
       // 上必殺: スクリューアタック。地上版は発生 4F / 判定 23F / 総 40F、
       // 空中版は発生 5F / 判定 24F / 総 49F / 12×1%。無敵は engine 側。
-      up: { name: "スクリューアタック", desc: "回転しながら上昇する多段攻撃", behavior: "screwAttack", damage: 3, baseKb: 300, growthKb: 3.0, lift: 200, startup: fr(4), active: fr(23), recovery: fr(13), landingLagF: 24, reach: 34, radius: 44, hits: [{ damage: 3, startupF: 4, activeF: 3 }, { damage: 1, startupF: 7, activeF: 3 }, { damage: 1, startupF: 10, activeF: 3 }, { damage: 1, startupF: 13, activeF: 3 }, { damage: 1, startupF: 16, activeF: 3 }, { damage: 1, startupF: 19, activeF: 3 }, { damage: 1, startupF: 22, activeF: 2 }, { damage: 2, startupF: 25, activeF: 2 }] }, // 合計 11% (本家 12% との差は未確認）。空中版は engine 側で 12×1%
+      up: { name: "スクリューアタック", desc: "回転しながら上昇する多段攻撃", behavior: "screwAttack", damage: 3, baseKb: 300, growthKb: 3.0, lift: 200, startup: fr(4), active: fr(23), recovery: fr(13), landingLagF: 24, reach: 34, radius: 44, hits: [{ damage: 3, startupF: 4, activeF: 3 }, { damage: 1, startupF: 7, activeF: 3 }, { damage: 1, startupF: 10, activeF: 3 }, { damage: 1, startupF: 13, activeF: 3 }, { damage: 1, startupF: 16, activeF: 3 }, { damage: 1, startupF: 19, activeF: 3 }, { damage: 1, startupF: 22, activeF: 2 }, { damage: 1, startupF: 24, activeF: 2 }, { damage: 2, startupF: 25, activeF: 2 }] }, // 合計 12%・9段 (F24 の 1% は窓表 F15-24 からの配置。段数の置き方は要検証）。空中版は engine 側で 12×1%
       // 下必殺: ボム。発生 11F、信管 83F、爆発 5%。ボムジャンプは engine 側。
       // 接触 4% は爆発 5% に折り込む (近似値（未確認）)。地上総 47F / 空中総 48F。
       down: { name: "ボム", desc: "モーフボールになってボムを置く", behavior: "samusBomb", damage: 5, baseKb: 220, growthKb: 2.0, lift: 120, startup: fr(11), active: fr(1), recovery: fr(35), reach: 34, radius: 22, projectile: "bomb", projSpeed: 0, projGravity: 900 },
@@ -826,19 +826,19 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     colors: { main: "#2b5f9e", dark: "#1a3a66", light: "#7aa5d6", accent: "#c9a227", skin: "#ffcf9e" },
     moves: {
       jab: { damage: 3, tip: 5, startup: fr(5), active: fr(2), recovery: fr(18), reach: 44, radius: 30 }, // 1段目 3/5% (2段目 4/6% は未再現)。総 25F
-      ftilt: { damage: 9, tip: 12, startup: fr(8), active: fr(3), recovery: fr(22), baseKb: 240, growthKb: 2.6, lift: 120, reach: 50, radius: 32 }, // 発生 8F。総 33F
+      ftilt: { damage: 9, tip: 12, startup: fr(8), active: fr(4), recovery: fr(21), baseKb: 240, growthKb: 2.6, lift: 120, reach: 50, radius: 32 }, // 発生 8F・持続 F8-11。総 33F
       utilt: { damage: 6, tip: 10, startup: fr(6), active: fr(3), recovery: fr(24), baseKb: 240, growthKb: 2.6, lift: 200, reach: 36, radius: 38 }, // 5/6/10% (根元 5% は未再現)。総 33F
       dtilt: { damage: 7, tip: 10, startup: fr(7), active: fr(2), recovery: fr(14), baseKb: 220, growthKb: 2.4, lift: 80, reach: 52, radius: 30 }, // 発生 7F。総 23F
-      dash: { damage: 9, tip: 13, startup: fr(13), active: fr(6), recovery: fr(30), baseKb: 280, growthKb: 3.0, lift: 150, reach: 50, radius: 32 }, // 9/10/13% (中間 10% は未再現)。総 49F
+      dash: { damage: 9, tip: 13, startup: fr(13), active: fr(4), recovery: fr(32), baseKb: 280, growthKb: 3.0, lift: 150, reach: 50, radius: 32 }, // 9/10/13% (中間 10% は未再現)。持続 F13-16。総 49F
       fsmash: { damage: 13, tip: 18, startup: fr(10), active: fr(4), recovery: fr(37), baseKb: 390, growthKb: 4.3, lift: 200, reach: 58, radius: 36 }, // 発生 10F。総 51F
-      usmash: { damage: 16, startup: fr(13), active: fr(5), recovery: fr(40), baseKb: 380, growthKb: 4.2, lift: 280, hits: [{ damage: 3, startupF: 13, activeF: 2, indirect: true }, { damage: 13, startupF: 15, activeF: 3, tip: 17 }] }, // 地上すくい 3% + 剣 13/17% (チップ 17%)。総 58F。すくいのみ間接 (S-PR2: パリィ時 +2F)。
-      dsmash: { damage: 8, tip: 12, startup: fr(6), active: fr(18), recovery: fr(31), baseKb: 360, growthKb: 4.1, lift: 180, reach: 50, radius: 34 }, // 前 8/12% (後ろ 12/17%・F21 は未再現)。総 55F
+      usmash: { damage: 16, startup: fr(13), active: fr(5), recovery: fr(40), baseKb: 380, growthKb: 4.2, lift: 280, hits: [{ damage: 3, startupF: 13, activeF: 2, indirect: true }, { damage: 13, startupF: 13, activeF: 5, tip: 17 }] }, // 地上すくい 3% + 剣 13/17% (チップ 17%)。剣は F13-17 (5F)。総 58F。すくいのみ間接 (S-PR2: パリィ時 +2F)。
+      dsmash: { damage: 8, tip: 12, startup: fr(6), active: fr(2), recovery: fr(47), baseKb: 360, growthKb: 4.1, lift: 180, reach: 50, radius: 34 }, // 前 8/12% F6-7 (後ろ 12/17%・F21-23 は未再現)。総 55F
       // 空中攻撃: 空Nは 2 段、空前・空後・空上はチップ、空下は F11 の 1F だけメテオ。
-      nair: { damage: 10.5, startup: fr(6), active: fr(12), recovery: fr(31), landingLagF: 9, baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 3.5, startupF: 6, activeF: 3 }, { damage: 7, startupF: 15, activeF: 3, tip: 9.5 }] }, // 1段目 3.5/5% + 2段目 7/9.5%。総 49F
-      fair: { damage: 8, tip: 11.5, startup: fr(6), active: fr(4), recovery: fr(27), landingLagF: 8, baseKb: 250, growthKb: 3.0, lift: 120, reach: 52, radius: 32 }, // 発生 6F。総 37F
-      bair: { damage: 9, tip: 12.5, startup: fr(7), active: fr(4), recovery: fr(28), landingLagF: 9, baseKb: 260, growthKb: 3.0, lift: 120, reach: 50, radius: 32 }, // 発生 7F。総 39F
-      uair: { damage: 9.5, tip: 13, startup: fr(5), active: fr(4), recovery: fr(36), landingLagF: 10, baseKb: 250, growthKb: 3.0, lift: 240, reach: 34, radius: 38 }, // 発生 5F。総 45F
-      dair: { damage: 12, tip: 14, spike: true, meteorFrames: [11, 11], meteorDamage: 14, startup: fr(9), active: fr(4), recovery: fr(46), landingLagF: 14, baseKb: 280, growthKb: 3.2, lift: 60, reach: 34, radius: 38 }, // 12/14/15% (最先端 15% は未再現)。F11 の 1F だけメテオ。総 59F
+      nair: { damage: 10.5, startup: fr(6), active: fr(12), recovery: fr(31), landingLagF: 7, autocancel: [[47, Infinity]], baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 3.5, startupF: 6, activeF: 3 }, { damage: 7, startupF: 15, activeF: 7, tip: 9.5 }] }, // 1段目 3.5/5% + 2段目 7/9.5% (F15-21)。総 49F・着地隙 7F・AC F47〜
+      fair: { damage: 8, tip: 11.5, startup: fr(6), active: fr(3), recovery: fr(28), landingLagF: 10, autocancel: [[36, Infinity]], baseKb: 250, growthKb: 3.0, lift: 120, reach: 52, radius: 32 }, // 発生 6F・持続 F6-8。総 37F・着地隙 10F・AC F36〜
+      bair: { damage: 9, tip: 12.5, startup: fr(7), active: fr(5), recovery: fr(27), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]], baseKb: 260, growthKb: 3.0, lift: 120, reach: 50, radius: 32 }, // 発生 7F・持続 F7-11。総 39F・着地隙 10F・AC F1-2・F32〜
+      uair: { damage: 9.5, tip: 13, startup: fr(5), active: fr(5), recovery: fr(35), landingLagF: 8, autocancel: [[1, 2], [38, Infinity]], baseKb: 250, growthKb: 3.0, lift: 240, reach: 34, radius: 38 }, // 発生 5F・持続 F5-9。総 45F・着地隙 8F・AC F1-2・F38〜
+      dair: { damage: 12, tip: 14, spike: true, meteorFrames: [11, 11], meteorDamage: 15, startup: fr(9), active: fr(5), recovery: fr(45), landingLagF: 14, autocancel: [[1, 2], [55, Infinity]], baseKb: 280, growthKb: 3.2, lift: 60, reach: 34, radius: 38 }, // 12/14/15% (メテオ 15% はチップと同窓のため meteorDamage は現行エンジンでは tip に吸収される)。持続 F9-13。総 59F・AC F1-2・F55〜
     },
     specials: {
       // 通常必殺: シールドブレイカー。B 長押しでため、フルは 60F。
@@ -852,21 +852,21 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
           // 2 段目 (移行窓 8–29F)。下段はなく、下入力時は中立段になる。
           {
             neutral: { name: "ダンシングブレイド 2 段目", desc: "中立", behavior: "dancingBlade", damage: 2.5, tip: 3, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(5), active: fr(3), recovery: fr(30), reach: 56, radius: 34 },
-            up: { name: "ダンシングブレイド 2 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 2.5, tip: 3, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(4), active: fr(3), recovery: fr(31), reach: 56, radius: 34 },
+            up: { name: "ダンシングブレイド 2 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 2.5, tip: 3, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(4), active: fr(4), recovery: fr(30), reach: 56, radius: 34 },
             chainWindow: [8, 29],
           },
           // 3 段目 (移行窓 7–24F。中立 7F・上/下 8F は近似値（未確認）)。
           {
-            neutral: { name: "ダンシングブレイド 3 段目", desc: "中立", behavior: "dancingBlade", damage: 3, tip: 4, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
-            up: { name: "ダンシングブレイド 3 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 3, tip: 4, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(4), active: fr(3), recovery: fr(36), reach: 56, radius: 34 },
-            down: { name: "ダンシングブレイド 3 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 3, tip: 4, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(4), active: fr(3), recovery: fr(36), reach: 56, radius: 34 },
+            neutral: { name: "ダンシングブレイド 3 段目", desc: "中立", behavior: "dancingBlade", damage: 3, tip: 4, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(4), active: fr(3), recovery: fr(36), reach: 56, radius: 34 },
+            up: { name: "ダンシングブレイド 3 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 3, tip: 4, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
+            down: { name: "ダンシングブレイド 3 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 3, tip: 4, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
             chainWindow: [7, 24],
           },
           // 4 段目 (最終段)。中立 4/6%・発生 7F・総 55F、上 5/7%・発生 6F・総 44F、
           // 下は多段 2%×4 + 最終 4/5%・発生 7F・総 74F。
           {
             neutral: { name: "ダンシングブレイド 4 段目", desc: "中立", behavior: "dancingBlade", damage: 4, tip: 6, baseKb: 220, growthKb: 2.2, lift: 80, startup: fr(7), active: fr(3), recovery: fr(45), reach: 56, radius: 34 },
-            up: { name: "ダンシングブレイド 4 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 5, tip: 7, baseKb: 220, growthKb: 2.2, lift: 80, startup: fr(6), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
+            up: { name: "ダンシングブレイド 4 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 5, tip: 7, baseKb: 220, growthKb: 2.2, lift: 80, startup: fr(6), active: fr(5), recovery: fr(33), reach: 56, radius: 34 },
             down: { name: "ダンシングブレイド 4 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 2, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(7), active: fr(15), recovery: fr(52), reach: 56, radius: 34, hits: [{ damage: 2, startupF: 7, activeF: 2 }, { damage: 2, startupF: 10, activeF: 2 }, { damage: 2, startupF: 13, activeF: 2 }, { damage: 2, startupF: 16, activeF: 2 }, { damage: 4, startupF: 19, activeF: 3, tip: 5 }] },
             chainWindow: [0, 0],
           },

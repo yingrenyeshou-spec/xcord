@@ -6,7 +6,7 @@
 // - 対戦中: キーボード (A/D 移動・Space ジャンプ・W 上・S 下・J 攻撃・K 必殺・L シールド) + タッチボタン
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { getSocket } from "@/lib/socket";
+import { getSocket, reconnectSocket } from "@/lib/socket";
 import {
   STAGES, attackDefOf, damageColor, getMoveDef, getStage,
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
@@ -15,7 +15,9 @@ import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId } from "@/l
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
   createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
-  leaveMatch, onEnd, onError, onStart, onState, sendInput,
+  leaveMatch, onEnd, onError, onOpponentDisconnected, onOpponentReconnected,
+  onRematchDeclined, onRematchRequest, onStart, onState, requestRematch,
+  respondRematch, sendInput,
   type FighterEndInfo, type FighterStartInfo,
 } from "@/lib/fighterNet";
 import { Dices, Keyboard, X } from "lucide-react";
@@ -5916,6 +5918,11 @@ export default function FighterOnline() {
   const [mySlot, setMySlot] = useState<number | null>(null);
   const [opponentName, setOpponentName] = useState("");
   const [endInfo, setEndInfo] = useState<FighterEndInfo | null>(null);
+  // P0-3 リマッチ: idle = 通常 / waiting = 申し込み済み・相手の返答待ち / prompt = 相手から申し込まれた。
+  const [rematchState, setRematchState] = useState<"idle" | "waiting" | "prompt">("idle");
+  const [rematchFrom, setRematchFrom] = useState("");
+  // P0-4 切断グレース中の表示 (サーバーが試合を一時停止する。表示だけがこちらの仕事)。
+  const [opponentReconnecting, setOpponentReconnecting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
@@ -5967,6 +5974,15 @@ export default function FighterOnline() {
   const autoJoinedRef = useRef(false);
   const phaseRef = useRef<Phase>("lobby");
   phaseRef.current = phase;
+  // onStart/onEnd はマウント時に1度だけ登録されるため、コールバック内では
+  // state ではなく ref 経由で最新の値を読む (phaseRef と同じ方式)。
+  const mySlotRef = useRef<number | null>(null);
+  mySlotRef.current = mySlot;
+  const opponentIdRef = useRef<string | null>(null);
+  const rematchStateRef = useRef<"idle" | "waiting" | "prompt">("idle");
+  rematchStateRef.current = rematchState;
+  // P0-2: 結果の記録は1試合1回だけ (fighter:end が重複しても二重記録しない)。
+  const reportedRef = useRef(false);
 
   const resetToLobby = () => {
     leaveMatch();
@@ -5984,6 +6000,11 @@ export default function FighterOnline() {
     setInviteQuery("");
     setInviteResults([]);
     setInviteSent(null);
+    setRematchState("idle");
+    setRematchFrom("");
+    setOpponentReconnecting(false);
+    opponentIdRef.current = null;
+    reportedRef.current = false;
   };
 
   // ソケット接続状態 + サーバーからのイベント登録。
@@ -6035,6 +6056,11 @@ export default function FighterOnline() {
     onStart((info: FighterStartInfo) => {
       setMySlot(info.you);
       setOpponentName(info.opponentName);
+      opponentIdRef.current = info.opponentId ?? null;
+      reportedRef.current = false;
+      setRematchState("idle");
+      setRematchFrom("");
+      setOpponentReconnecting(false);
       camRef.current = { scale: 1.2, x: STAGE_W / 2, y: 340 };
       prevDamageRef.current = [0, 0];
       popRef.current = [];
@@ -6063,6 +6089,30 @@ export default function FighterOnline() {
     onEnd((info: FighterEndInfo) => {
       setEndInfo(info);
       setPhase("result");
+      // P0-2: 結果の記録はサーバー側 (fighterEndMatch → GameResult) が正本で行う。
+      // ここで reportGameResult を呼ぶと二重記録になるため呼ばない。
+      reportedRef.current = true;
+    });
+    onRematchRequest((info) => {
+      // 結果画面でのみ受け付ける。自分が既に申し込み済みなら、相手も
+      // 申し込んだことになるので即承諾する (両者希望 = リマッチ確定)。
+      if (phaseRef.current !== "result") return;
+      if (rematchStateRef.current === "waiting") {
+        respondRematch(true).catch(() => {});
+        return;
+      }
+      setRematchFrom(info.fromName || "相手");
+      setRematchState("prompt");
+    });
+    onRematchDeclined((info) => {
+      setRematchState("idle");
+      setError(`${info.fromName || "相手"}がリマッチを断りました。`);
+    });
+    onOpponentDisconnected(() => {
+      if (phaseRef.current === "fight") setOpponentReconnecting(true);
+    });
+    onOpponentReconnected(() => {
+      setOpponentReconnecting(false);
     });
     onError((msg) => setError(msg));
     return () => {
@@ -6630,6 +6680,28 @@ export default function FighterOnline() {
     }
   };
 
+  // P0-3: 本物のリマッチ (同じ部屋・同じキャラで即再戦。本家はキャラ変更不可)。
+  // サーバーが未対応の場合は 8 秒でタイムアウトし、エラーだけ出して結果画面に残る
+  // (従来の「ロビーに戻る → 新規作成」も引き続き使える)。
+  const handleRematch = async () => {
+    if (rematchState !== "idle") return;
+    if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
+    setError(null);
+    setRematchState("waiting");
+    const res = await requestRematch();
+    if (!res.ok) {
+      setRematchState("idle");
+      setError(res.error === "timeout" ? "リマッチの応答がありませんでした。接続を確認してください。" : "リマッチの送信に失敗しました。");
+    }
+  };
+
+  const handleRematchRespond = async (accept: boolean) => {
+    setRematchState("idle");
+    setRematchFrom("");
+    const res = await respondRematch(accept);
+    if (!res.ok && accept) setError("リマッチの送信に失敗しました。");
+  };
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(matchUrl);
@@ -6742,8 +6814,16 @@ export default function FighterOnline() {
       </div>
 
       {!connected && (
-        <div className="mb-3 rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
-          接続が必要です。ログアウト→ログインし直すと直ることがあります。
+        <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+          <span>接続が必要です。ログアウト→ログインし直すと直ることがあります。</span>
+          <button
+            type="button"
+            onClick={() => { reconnectSocket(); setError(null); }}
+            className="shrink-0 rounded-full bg-white px-3 py-1.5 text-xs font-black text-gray-800 hover:bg-gray-100 active:scale-95"
+            title="ソケットを切断して繋ぎ直す"
+          >
+            再接続する
+          </button>
         </div>
       )}
       {error && (
@@ -6941,6 +7021,14 @@ export default function FighterOnline() {
 
       {(phase === "fight" || phase === "result") && (
         <div className="space-y-3">
+          {/* P0-4: 相手の切断グレース中は試合一時停止中 (停止自体はサーバー側)。
+              サーバーからの fighter:opponent-disconnected で表示し、
+              fighter:opponent-reconnected で消える。 */}
+          {phase === "fight" && opponentReconnecting && (
+            <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-center text-sm font-bold text-amber-200">
+              相手の再接続待ち — 試合一時停止中
+            </div>
+          )}
           {/* 上部バー: タイマー + ヘルプ (本家はタイマー上部・%下部) */}
           <div className="flex items-center justify-center gap-2">
             <div className="flex items-center gap-2 rounded-xl bg-white/10 px-4 py-1.5">
@@ -7064,6 +7152,31 @@ export default function FighterOnline() {
                   <p>時間 {Math.floor(hud.fightTime / 60)}:{String(Math.floor(hud.fightTime % 60)).padStart(2, "0")}</p>
                 </div>
               )}
+              {/* P0-3: リマッチ申し込みが来たらここで承諾・辞退する。
+                  承諾すると同じ部屋・同じキャラで即再戦 (開始は fighter:start で届く)。
+                  自分が申し込み済みの場合は相手の返答待ち表示にする。 */}
+              {rematchState === "prompt" && (
+                <div className="mt-3 rounded-xl border border-sky-400/40 bg-sky-500/10 px-4 py-3 text-sm text-sky-100">
+                  <p className="font-bold">{rematchFrom}さんがリマッチを希望しています</p>
+                  <p className="mt-0.5 text-xs text-sky-200/80">同じ部屋・同じキャラでもう一度対戦します。</p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleRematchRespond(true)}
+                      className="game-btn-primary flex-1"
+                    >
+                      承諾する
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRematchRespond(false)}
+                      className="flex-1 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+                    >
+                      断る
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="mt-4 flex gap-2">
                 <button
                   type="button"
@@ -7072,16 +7185,31 @@ export default function FighterOnline() {
                 >
                   ロビーに戻る
                 </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    resetToLobby();
-                    await handleCreate();
-                  }}
-                  className="game-btn-primary flex-1"
-                >
-                  もう一度対戦する
-                </button>
+                {rematchState === "waiting" ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="game-btn-primary flex-1 opacity-70"
+                  >
+                    相手の返答を待っています…
+                  </button>
+                ) : rematchState === "prompt" ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="game-btn-primary flex-1 opacity-70"
+                  >
+                    リマッチの返答待ちです
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleRematch}
+                    className="game-btn-primary flex-1"
+                  >
+                    もう一度対戦する
+                  </button>
+                )}
               </div>
             </div>
           )}

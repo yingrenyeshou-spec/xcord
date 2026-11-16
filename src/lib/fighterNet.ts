@@ -16,6 +16,37 @@ export type FighterStartInfo = {
   /** 自分のスロット (1 or 2) */
   you: number;
   opponentName: string;
+  /** 相手のユーザーID (サーバーが送る場合のみ。結果の opponentId 送信用) */
+  opponentId?: string;
+};
+
+/** P0-3 本物のリマッチ (サーバー側 `fighter:rematch` と対になる設計):
+ * - 申し込み: `fighter:rematch { matchId }` を送る。
+ * - 相手には `fighter:rematch-request { matchId, fromName }` が届く。
+ * - 相手が承諾: `fighter:rematch { matchId, accept: true }` を送る。
+ * - サーバーは同じ部屋 (同じ matchId・コード)・同じステージ・同じキャラで
+ *   試合を作り直し、既存の `fighter:start` を両者に送る (本家はリマッチで
+ *   キャラ変更不可)。`fighter:start` の既存ハンドラが入力ループを再開する
+ *   ため、開始の追加イベントは不要。
+ * - 相手が断る: `fighter:rematch { matchId, accept: false }` を送り、
+ *   サーバーは申込者に `fighter:rematch-declined { matchId, fromName }` を送る。
+ * サーバー側のイベントはまだ存在しない (親が次に追加する)。サーバーが
+ * 未対応の場合、emitWithAck は 8 秒でタイムアウトする。 */
+export type FighterRematchRequestInfo = {
+  matchId: string;
+  fromName: string;
+};
+
+export type FighterRematchDeclinedInfo = {
+  matchId: string;
+  fromName: string;
+};
+
+/** P0-4: 相手の切断グレース中の通知 (サーバー側が emit する前提)。
+ * `fighter:opponent-disconnected` はグレース開始時、
+ * `fighter:opponent-reconnected` は相手の復帰時に送られる。 */
+export type FighterOpponentConnInfo = {
+  matchId: string;
 };
 
 export type FighterEndInfo = {
@@ -57,6 +88,10 @@ let stateCb: ((state: MatchState) => void) | null = null;
 let startCb: ((info: FighterStartInfo) => void) | null = null;
 let endCb: ((info: FighterEndInfo) => void) | null = null;
 let errorCb: ((message: string) => void) | null = null;
+let rematchRequestCb: ((info: FighterRematchRequestInfo) => void) | null = null;
+let rematchDeclinedCb: ((info: FighterRematchDeclinedInfo) => void) | null = null;
+let opponentDisconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
+let opponentReconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
 let listenersBound = false;
 
 function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise<FighterAck> {
@@ -116,6 +151,24 @@ function bindListeners() {
     stopInputLoop();
     if (endCb) endCb(info);
   });
+  // P0-3: 相手からのリマッチ申し込み / 断り。
+  socket.on("fighter:rematch-request", (info: FighterRematchRequestInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (rematchRequestCb) rematchRequestCb(info);
+  });
+  socket.on("fighter:rematch-declined", (info: FighterRematchDeclinedInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (rematchDeclinedCb) rematchDeclinedCb(info);
+  });
+  // P0-4: 相手の切断グレース開始 / 復帰。
+  socket.on("fighter:opponent-disconnected", (info: FighterOpponentConnInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (opponentDisconnectedCb) opponentDisconnectedCb(info);
+  });
+  socket.on("fighter:opponent-reconnected", (info: FighterOpponentConnInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (opponentReconnectedCb) opponentReconnectedCb(info);
+  });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
     if (!matchId) return;
@@ -174,6 +227,24 @@ export function leaveMatch() {
   latestState = null;
 }
 
+/** P0-3: 同じ部屋でリマッチを申し込む (本家はキャラ変更不可・即再戦)。
+ * サーバーが未対応の場合は 8 秒でタイムアウトする ({ ok: false, error: "timeout" })。
+ * 申し込み後、相手の承諾でサーバーが同じ部屋で試合を作り直し、既存の
+ * `fighter:start` が両者に届く。 */
+export async function requestRematch(): Promise<FighterAck> {
+  bindListeners();
+  if (!matchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:rematch", { matchId });
+}
+
+/** P0-3: 相手のリマッチ申し込みに答える。承諾するとサーバーが同じ部屋で
+ * 試合を作り直す (開始は既存の `fighter:start` で届く)。 */
+export async function respondRematch(accept: boolean): Promise<FighterAck> {
+  bindListeners();
+  if (!matchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:rematch", { matchId, accept });
+}
+
 /** 自分の入力を送る。60Hz のループが最新入力を繰り返し送るため、ここでは
  *  即時送信 + 最新入力の保持だけを行う。対戦中でなければ何もしない。
  *  常に 10 項目そろった入力を送る (6 項目だけのオブジェクトが来ても
@@ -201,3 +272,7 @@ export function onState(cb: (state: MatchState) => void) { stateCb = cb; }
 export function onStart(cb: (info: FighterStartInfo) => void) { startCb = cb; }
 export function onEnd(cb: (info: FighterEndInfo) => void) { endCb = cb; }
 export function onError(cb: (message: string) => void) { errorCb = cb; }
+export function onRematchRequest(cb: (info: FighterRematchRequestInfo) => void) { rematchRequestCb = cb; }
+export function onRematchDeclined(cb: (info: FighterRematchDeclinedInfo) => void) { rematchDeclinedCb = cb; }
+export function onOpponentDisconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentDisconnectedCb = cb; }
+export function onOpponentReconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentReconnectedCb = cb; }
