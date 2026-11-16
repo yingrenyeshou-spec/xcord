@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
@@ -74,6 +74,8 @@ export default function PostCard({
   const [reactions, setReactions] = useState<ReactionItem[]>(() => toReactionItems(post.reactions, meId));
   const [copied, setCopied] = useState(false);
   const [justLiked, setJustLiked] = useState(false);
+  // 19:41 #3: いいねの連打で並行 POST が P2002 → 500 になるのを防ぐ送信中ガード。
+  const likeBusyRef = useRef(false);
   const [showRepostMenu, setShowRepostMenu] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
   const [showSendModal, setShowSendModal] = useState(false);
@@ -248,6 +250,9 @@ export default function PostCard({
   };
 
   const toggleLike = async () => {
+    // 19:41 #3: 送信中は再入不可にする (連打で並行 POST になると片方が 500 になる)。
+    if (likeBusyRef.current) return;
+    likeBusyRef.current = true;
     const wasLiked = isLiked;
     setReactions((prev) => {
       const idx = prev.findIndex((r) => r.emoji === "❤️");
@@ -280,6 +285,8 @@ export default function PostCard({
         updated[idx] = { ...updated[idx], count: Math.max(0, updated[idx].count + (wasLiked ? 1 : -1)), reacted: wasLiked };
         return updated;
       });
+    } finally {
+      likeBusyRef.current = false;
     }
   };
 

@@ -11,8 +11,10 @@ export default function MutedPage() {
   const { data, mutate } = useSWR("/api/me/blocks", fetcher);
 
   const unmute = async (username: string) => {
-    await fetch(`/api/users/${username}/mute`, { method: "POST" });
-    mutate();
+    const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) mutate();
+    else alert(data.error || "ミュートの変更に失敗しました");
   };
 
   return (

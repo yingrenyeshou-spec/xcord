@@ -16,6 +16,18 @@ export async function GET(req: Request, context: { params: Promise<{ msgId: stri
   if (message.senderId !== session.user.id && message.receiverId !== session.user.id) {
     return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
   }
+  // ブロック関係がある相手のリアクション一覧は読めない (DM履歴 GET と同じ確認)。
+  const partnerId = message.senderId === session.user.id ? message.receiverId : message.senderId;
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: partnerId },
+        { blockerId: partnerId, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため表示できません" }, { status: 403 });
 
   const rows = await prisma.dMReaction.findMany({
     where: { messageId: params.msgId, emoji },

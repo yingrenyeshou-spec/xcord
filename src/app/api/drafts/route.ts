@@ -17,7 +17,7 @@ const DRAFT_MAX_PER_USER = 30;
 // 直近の手動下書きと内容が同一なら新規作成せず既存行を更新する。
 function isSameDraft(
   a: any,
-  b: { content: string; images: string[]; visibility: string; quotePostId: string | null; quoteMode: string; replyToId: string | null; pollDraft: any; attachmentMeta: any; altByUrl: any }
+  b: { content: string; images: string[]; visibility: string; quotePostId: string | null; quoteMode: string; replyToId: string | null; pollDraft: any; attachmentMeta: any; altByUrl: any; replyPolicy: string; isSensitive: boolean }
 ): boolean {
   return (
     a.content === b.content &&
@@ -28,7 +28,11 @@ function isSameDraft(
     (a.replyToId || null) === (b.replyToId || null) &&
     JSON.stringify(a.pollDraft ?? null) === JSON.stringify(b.pollDraft ?? null) &&
     JSON.stringify(a.attachmentMeta ?? null) === JSON.stringify(b.attachmentMeta ?? null) &&
-    JSON.stringify(a.altByUrl ?? null) === JSON.stringify(b.altByUrl ?? null)
+    JSON.stringify(a.altByUrl ?? null) === JSON.stringify(b.altByUrl ?? null) &&
+    // 19:41 #4: 返信ポリシー・センシティブも同一判定に入れる
+    // (違う設定の下書きが「同じ内容」と見なされて上書きされないように)。
+    (a.replyPolicy ?? "everyone") === b.replyPolicy &&
+    !!(a.isSensitive ?? false) === b.isSensitive
   );
 }
 
@@ -70,6 +74,9 @@ export async function POST(req: Request) {
             .map(([k, v]) => [k, (v as string).slice(0, 200)])
         )
       : null;
+  // 19:41 #4: 返信ポリシーとセンシティブ設定も下書きに残す。
+  const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
+  const isSensitive = !!body.isSensitive;
 
   // 何も入っていない下書きは保存しない
   if (!content.trim() && images.length === 0 && !quotePostId && !replyToId && !pollDraft) {
@@ -85,7 +92,7 @@ export async function POST(req: Request) {
     if (existing) {
       const updated = await prisma.postDraft.update({
         where: { id: existing.id },
-        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any },
+        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive },
       });
       return NextResponse.json(updated);
     }
@@ -106,10 +113,10 @@ export async function POST(req: Request) {
       where: { userId: session.user.id, isAuto: false },
       orderBy: { updatedAt: "desc" },
     });
-    if (latest && isSameDraft(latest, { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft, attachmentMeta, altByUrl })) {
+    if (latest && isSameDraft(latest, { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft, attachmentMeta, altByUrl, replyPolicy, isSensitive })) {
       const updated = await prisma.postDraft.update({
         where: { id: latest.id },
-        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any },
+        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive },
       });
       return NextResponse.json(updated);
     }
@@ -127,6 +134,8 @@ export async function POST(req: Request) {
       pollDraft: pollDraft as any,
       attachmentMeta: attachmentMeta as any,
       altByUrl: altByUrl as any,
+      replyPolicy,
+      isSensitive,
       isAuto,
     },
   });

@@ -62,7 +62,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       authorPrivate: post.author?.isPrivate,
     });
     if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
-    await prisma.postReaction.create({ data: { userId, postId, emoji } });
+    try {
+      await prisma.postReaction.create({ data: { userId, postId, emoji } });
+    } catch (e: any) {
+      // 19:41 #3: 並行 POST で片方が先に作った場合 (P2002) は、
+      // 既にリアクション済みとして現状を返す (500 にしない)。
+      // 先に成功した側が通知を作っているため、こちらは通知を作らない。
+      if (e?.code === "P2002") return NextResponse.json({ emoji, reacted: true, userId });
+      throw e;
+    }
     reacted = true;
     const notifType = emoji === "❤️" ? "like" : "reaction";
     if (post.authorId !== userId && (await shouldNotify(post.authorId, notifType))) {

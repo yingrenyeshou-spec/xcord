@@ -57,7 +57,12 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   const deleteHighlight = async (id: string, hTitle: string) => {
     if (!confirm(`ハイライト「${hTitle}」を削除しますか? 中のストーリー本体は消えません。`)) return;
     const res = await fetch(`/api/highlights/${id}`, { method: "DELETE" });
-    if (res.ok) await mutate();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data.error || "削除に失敗しました");
+      return;
+    }
+    await mutate();
   };
 
   const coverOf = (h: any) => {
@@ -77,6 +82,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
           </button>
         )}
       </div>
+
+      {error && !showForm && <div className="text-sm text-red-400 px-1 mb-2">{error}</div>}
 
       {showForm && isMe && (
         <div className="mb-4 px-1 space-y-3">

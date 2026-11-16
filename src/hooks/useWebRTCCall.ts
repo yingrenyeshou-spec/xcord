@@ -34,8 +34,13 @@ export function useWebRTCCall() {
   const myUserIdRef = useRef<string | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  // startCall で登録した call:* リスナーの解除関数。外さないと通話を繰り返す
+  // たびに古いハンドラが残り、2回目以降の通話でシグナリングを二重処理する。
+  const listenersCleanupRef = useRef<(() => void) | null>(null);
 
   const cleanup = useCallback(() => {
+    listenersCleanupRef.current?.();
+    listenersCleanupRef.current = null;
     pcsRef.current.forEach((pc) => pc.close());
     pcsRef.current.clear();
     pendingCandidatesRef.current.clear();
@@ -147,11 +152,15 @@ export function useWebRTCCall() {
     s.on("call:signal", onSignal);
     s.on("call:peer-left", onPeerLeft);
 
-    return () => {
+    // 前の通話のリスナーが残っていたら先に外す (startCall の二重呼び出し対策)。
+    listenersCleanupRef.current?.();
+    const off = () => {
       s.off("call:peer-joined", onPeerJoined);
       s.off("call:signal", onSignal);
       s.off("call:peer-left", onPeerLeft);
     };
+    listenersCleanupRef.current = off;
+    return off;
   }, [createPeerConnection]);
 
   const endCall = useCallback(() => {

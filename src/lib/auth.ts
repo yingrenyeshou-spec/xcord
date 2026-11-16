@@ -33,7 +33,16 @@ export const authOptions: NextAuthOptions = {
         const userAgent = (req as any)?.headers?.["user-agent"] || null;
         const cookieHeader = String((req as any)?.headers?.cookie || "");
         const deviceCookie = cookieHeader.split(";").map((v: string) => v.trim()).find((v: string) => v.startsWith("xcord.device="));
-        const deviceId = deviceCookie ? decodeURIComponent(deviceCookie.slice("xcord.device=".length)) : null;
+        // 壊れた Cookie (不正な % エスケープ) だと decodeURIComponent が URIError を
+        // 投げてログイン自体が失敗するため、失敗時は deviceId を null にする。
+        let deviceId: string | null = null;
+        if (deviceCookie) {
+          try {
+            deviceId = decodeURIComponent(deviceCookie.slice("xcord.device=".length));
+          } catch {
+            deviceId = null;
+          }
+        }
         return {
           id: user.id,
           name: user.username,

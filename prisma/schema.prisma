@@ -1363,6 +1363,10 @@ model PostDraft {
   // 復元時に動画メタ・alt が失われていた問題の対応。
   attachmentMeta Json?
   altByUrl       Json?
+  // 19:41 #4: 返信ポリシーとセンシティブ設定も下書きに残す。
+  // 復元時に返信ポリシー・センシティブが失われていた問題の対応。
+  replyPolicy String  @default("everyone")
+  isSensitive Boolean @default(false)
   isAuto      Boolean  @default(false)
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())

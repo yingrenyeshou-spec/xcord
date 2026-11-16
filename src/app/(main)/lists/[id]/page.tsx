@@ -63,6 +63,9 @@ export default function ListTimelinePage() {
     if (res.ok) {
       await mutateList();
       await mutatePosts();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || "削除に失敗しました");
     }
   }, [id, mutateList, mutatePosts]);
 
@@ -74,6 +77,10 @@ export default function ListTimelinePage() {
       body: JSON.stringify({ isPublic: !list.isPublic }),
     });
     if (res.ok) await mutateList();
+    else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || "公開設定の変更に失敗しました");
+    }
   }, [id, list, mutateList]);
 
   const pickBanner = useCallback(async (file: File) => {
@@ -97,6 +104,10 @@ export default function ListTimelinePage() {
       body: JSON.stringify({ bannerUrl: null }),
     });
     if (res.ok) await mutateList();
+    else {
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || "バナーの削除に失敗しました");
+    }
   }, [id, mutateList]);
 
   if (list?.error) {

@@ -167,7 +167,13 @@ export async function activateSavedAccount(username: string): Promise<{ ok: bool
 export function ensureDeviceId(): string {
   if (typeof document === "undefined") return "";
   const existing = document.cookie.split(";").map((v) => v.trim()).find((v) => v.startsWith("xcord.device="));
-  if (existing) return decodeURIComponent(existing.slice("xcord.device=".length));
+  if (existing) {
+    try {
+      return decodeURIComponent(existing.slice("xcord.device=".length));
+    } catch {
+      // 壊れた Cookie は無視して新しい deviceId を発行する
+    }
+  }
   const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   document.cookie = `xcord.device=${encodeURIComponent(id)}; Path=/; Max-Age=31536000; SameSite=Lax`;
   return id;

@@ -34,6 +34,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   const [elapsed, setElapsed] = useState(0);
   const [callError, setCallError] = useState("");
   const endingRef = useRef(false);
+  // startCall が返す call:* リスナーの解除関数。終了時・アンマウント時に呼ぶ。
+  const callListenersCleanupRef = useRef<(() => void) | null>(null);
   // 呼び出しタイムアウト用の effect から最新の handleEnd を呼ぶための ref
   const handleEndRef = useRef<(status?: "completed" | "cancelled" | "declined" | "failed") => Promise<void>>(() => Promise.resolve());
 
@@ -41,9 +43,17 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     if (autoStart && !started.current) {
       started.current = true;
       answeredRef.current = true;
-      startCall(callId, myUserId, video).catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
+      startCall(callId, myUserId, video)
+        .then((off) => { callListenersCleanupRef.current = off; })
+        .catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
     }
   }, [autoStart, callId, myUserId, video, startCall]);
+
+  // アンマウント時 (handleEnd を経ずにモーダルが消える経路) にもリスナーを外す。
+  useEffect(() => () => {
+    callListenersCleanupRef.current?.();
+    callListenersCleanupRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
@@ -74,6 +84,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed") => {
     if (endingRef.current) return;
     endingRef.current = true;
+    callListenersCleanupRef.current?.();
+    callListenersCleanupRef.current = null;
     // まだ繋がっていない（呼び出し中）に切った場合、相手の着信画面を消す。
     // call:leave は通話ルーム内の相手にしか届かず、未応答の相手には届かないため、
     // ここで明示的に call:cancel を送る必要がある。繋がった後の切断は call:leave で十分。
@@ -148,7 +160,9 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
       try { await fetch(`/api/dm/${partnerUserId}/call`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId, action: "answer" }) }); } catch {}
     }
     started.current = true;
-    startCall(callId, myUserId, video).catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
+    startCall(callId, myUserId, video)
+      .then((off) => { callListenersCleanupRef.current = off; })
+      .catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
     onAccept?.();
   };
 

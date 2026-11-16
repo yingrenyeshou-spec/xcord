@@ -139,13 +139,21 @@ export default function SettingsPage() {
   };
 
   const handleAvatarFile = async (file: File) => {
-    const url = await compressImage(file, 1024, 0.92, "avatars");
-    setAvatarUrl(url);
+    try {
+      const url = await compressImage(file, 1024, 0.92, "avatars");
+      setAvatarUrl(url);
+    } catch {
+      setMsg("アバター画像のアップロードに失敗しました");
+    }
   };
 
   const handleBannerFile = async (file: File) => {
-    const url = await compressImage(file, 1600, 0.9, "posts");
-    setBannerUrl(url);
+    try {
+      const url = await compressImage(file, 1600, 0.9, "posts");
+      setBannerUrl(url);
+    } catch {
+      setMsg("バナー画像のアップロードに失敗しました");
+    }
   };
 
   const handleAiMemoFile = async (file: File) => {

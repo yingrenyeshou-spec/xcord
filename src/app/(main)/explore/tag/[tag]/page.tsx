@@ -11,7 +11,7 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function HashtagPage() {
   const params = useParams();
-  const tag = decodeURIComponent((params?.tag as string) || "").replace(/^#/, "");
+  const tag = ((params?.tag as string) || "").replace(/^#/, "");
   const { data: posts, mutate } = useSWR(
     tag ? `/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}` : null,
     fetcher

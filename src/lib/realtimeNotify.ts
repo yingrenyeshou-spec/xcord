@@ -76,7 +76,14 @@ export function pushChannelMessage(message: any, channelId: string) {
 }
 
 // AIが生成した投稿・チャンネルメッセージも通常投稿と同じ配信経路へ統一する。
+// 19:41 #1: AI 返信は元投稿の visibility を引き継ぐため、限定投稿への
+// 返信が timeline ルーム全体へ漏れる。作成時と同じ条件
+// (公開トップレベル投稿のみ) で配信する。AI 返信は常に返信
+// (parentId 付き) のため、実質ここからは配信されない
+// (通常の返信も POST /api/posts で同じ条件になっている)。
+// AI 自動投稿・サイト更新 (トップレベル公開) は従来通り配信される。
 export function pushAiPost(post: any) {
+  if (!post || post.parentId || post.visibility !== "public") return;
   pushPost(post);
 }
 
@@ -222,10 +229,30 @@ export function pushPresenceSettings(userId: string, settings: { hidden?: boolea
   }
 }
 
-export function pushDmReaction(senderId: string, receiverId: string, data: any) {
+export async function pushDmReaction(senderId: string, receiverId: string, data: any) {
   const io = (global as any)._io;
-  if (!io) return;
-  io.to(`dm:${[senderId, receiverId].sort().join(":")}`).emit("dm:reaction", data);
+  if (!io || !senderId || !receiverId) return;
+  // 21:41 #3 (ソケット側): pushDmMessageEdited と同じ申請ゲート。
+  // 承認前は受信者へ送らず、送信者本人の端末にだけ送る
+  // (ブロック/承認前の相手にリアクションがライブで届かないようにする)。
+  // 呼び出し元は await していないため、内部で例外を握りつぶして
+  // 未処理の rejected promise にしない。
+  let needsRequest = true;
+  try {
+    needsRequest = await dmRequestNeeded(senderId, receiverId);
+  } catch (err) {
+    console.error("[pushDmReaction] request check failed", err);
+    // fail-closed: 承認状況が分からなければ受信者へ配信しない
+  }
+  try {
+    if (!needsRequest) {
+      io.to(`dm:${[senderId, receiverId].sort().join(":")}`).emit("dm:reaction", data);
+    } else {
+      io.to(`user:${senderId}`).emit("dm:reaction", data);
+    }
+  } catch (err) {
+    console.error("[pushDmReaction] failed", err);
+  }
 }
 
 export function pushGroupMessage(conversationId: string, message: any) {
@@ -348,6 +375,10 @@ export async function pushPostDeleted(postId: string): Promise<void> {
 }
 
 export async function pushPostUpdated(post: any): Promise<void> {
+  // 19:41 #1: フォロワー限定・親しい友達・自分だけの投稿の編集内容が
+  // timeline ルーム全体へ漏れないよう、作成時と同じ条件
+  // (公開トップレベル投稿のみ) で配信する。
+  if (!post || post.parentId || post.visibility !== "public") return;
   try {
     const io = (global as any)._io;
     if (!io) return;

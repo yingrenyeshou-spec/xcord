@@ -129,7 +129,8 @@ export default function PostComposer({
     // トップレベルの投稿になってしまうため (restoreDraft は replyToId を戻さない)。
     if (parentId) return;
     // 日次 11-16 #1: 自動下書きにも動画メタ・alt を含める (復元時に失われないように)。
-    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl });
+    // 19:41 #4: 返信ポリシー・センシティブも含める (変更だけでも再保存されるように)。
+    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive });
     if (snapshot === lastSavedRef.current) return;
     if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
     const t = window.setTimeout(async () => {
@@ -137,7 +138,7 @@ export default function PostComposer({
         const res = await fetch("/api/drafts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))) }),
+          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -149,7 +150,7 @@ export default function PostComposer({
       } catch { /* 無視 */ }
     }, 8000);
     return () => window.clearTimeout(t);
-  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl]);
+  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl, replyPolicy, isSensitive]);
 
   const saveManualDraft = async () => {
     // 日次 11-16 #2: 連打で同じ下書きが重複しないよう、保存中は再入不可にする。
@@ -161,7 +162,7 @@ export default function PostComposer({
       const res = await fetch("/api/drafts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))) }),
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive }),
       });
       if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
     } finally {
@@ -179,6 +180,11 @@ export default function PostComposer({
     setAttachmentMeta(Array.isArray(draftMeta) ? draftMeta.filter((m: any) => (d.images || []).includes(m.url)) : []);
     const draftAlt = (d as any).altByUrl;
     setAltByUrl(draftAlt && typeof draftAlt === "object" ? draftAlt : {});
+    // 19:41 #4: 返信ポリシーとセンシティブ設定も復元する。
+    // DraftRecord の型にはまだ無いため any で読む。
+    const draftReplyPolicy = (d as any).replyPolicy;
+    if (["everyone", "following", "mentioned"].includes(draftReplyPolicy)) setReplyPolicy(draftReplyPolicy as ReplyPolicy);
+    setIsSensitive(!!(d as any).isSensitive);
     setVisibility((d.visibility as Visibility) || "public");
     setQuoteMode(d.quoteMode === "image-only" ? "image-only" : "normal");
     setPoll(d.pollDraft && d.pollDraft.options ? d.pollDraft as PollComposerValue : null);

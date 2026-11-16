@@ -39,6 +39,8 @@ export default function ProfilePage() {
   const [pinLoading, setPinLoading] = useState(false);
   const [friendBusy, setFriendBusy] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
+  // 19:41 #6 (追加): 投稿通知ベルの連打ガード (toggleFollow の followBusy と同じ方式)。
+  const [notifyBusy, setNotifyBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const canViewPosts = !!user?.canViewPosts;
@@ -206,10 +208,18 @@ export default function ProfilePage() {
   };
 
   const togglePostNotify = async () => {
-    const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
-    const data = await res.json();
-    if (res.ok) setPostNotifySubscribed(data.subscribed);
-    else alert(data.error);
+    // 19:41 #6 (追加): 通知ベルは購読の有無で反転するトグル式のため、
+    // 連打すると購読→解除と反転して終わる。送信中は再入不可にする。
+    if (notifyBusy) return;
+    setNotifyBusy(true);
+    try {
+      const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok) setPostNotifySubscribed(data.subscribed);
+      else alert(data.error);
+    } finally {
+      setNotifyBusy(false);
+    }
   };
 
   const sendFriendRequest = async () => {
@@ -322,6 +332,7 @@ export default function ProfilePage() {
                 <Link href={`/dm/${user.id}`} className="btn-ghost border border-app p-2" title="DM"><MessageCircle size={16} /></Link>
                 <button
                   onClick={togglePostNotify}
+                  disabled={notifyBusy}
                   className={`btn-ghost border border-app p-2 ${isPostNotifySubscribed ? "accent" : ""}`}
                   title={isPostNotifySubscribed ? "投稿通知をオフにする" : "新しい投稿を通知で受け取る"}
                 >

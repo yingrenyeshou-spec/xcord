@@ -31,10 +31,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   let reacted: boolean;
   if (existing) {
-    await prisma.groupMessageReaction.delete({ where: { id: existing.id } });
+    try {
+      await prisma.groupMessageReaction.delete({ where: { id: existing.id } });
+    } catch (e: any) {
+      // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
+      if (e?.code !== "P2025") throw e;
+    }
     reacted = false;
   } else {
-    await prisma.groupMessageReaction.create({ data: { userId, messageId, emoji } });
+    try {
+      await prisma.groupMessageReaction.create({ data: { userId, messageId, emoji } });
+    } catch (e: any) {
+      // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
+      if (e?.code !== "P2002") throw e;
+    }
     reacted = true;
   }
   pushGroupReaction(params.id, { messageId, emoji, reacted, userId });

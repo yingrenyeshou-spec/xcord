@@ -220,6 +220,26 @@ export async function GET(req: Request) {
   const notMuted = (list: any[]) => (mutedWords.length === 0 ? list : list.filter((p) => !isMutedPost(p)));
   // ミュートで弾かれる分を補うため、ミュートワードがあるときは多めに取得する。
   const takeN = (base: number) => (mutedWords.length > 0 ? base * 2 : base);
+  // 19:41 #2: 補充ループ用の複合カーソル条件 (createdAt, id)。
+  const cursorWhereFor = (cursor: { createdAt: Date; id: string } | null) => {
+    if (!cursor) return {};
+    if (cursor.id) {
+      return {
+        OR: [
+          { createdAt: { lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+        ],
+      };
+    }
+    return { createdAt: { lt: cursor.createdAt } };
+  };
+  // 19:41 #2: 補充ループ用のカーソル進行。生の取得物のうち最も古い
+  // _sortAt から次のカーソルを作る (クライアントがページをまたぐときと
+  // 同じ _sortAt / repostId 方式。_sortAt が無い素の投稿は createdAt を使う)。
+  const advanceRawCursor = (batchMerged: any[]) => {
+    const lastRaw = batchMerged[batchMerged.length - 1];
+    return { createdAt: lastRaw._sortAt || lastRaw.createdAt, id: lastRaw.repostId || lastRaw.id };
+  };
 
   // 03:41 #1: フォロー中のユーザーのリポストをホームに混ぜる。
   // プロフィール投稿タブと同じ方式: リポスト行 (リポスト日時) と投稿
@@ -447,25 +467,42 @@ export async function GET(req: Request) {
     if ((await getExcludeIds()).has(userId)) return NextResponse.json([]);
     // 複合カーソル (createdAt, id)。visibilityWhere は { OR } を返すため、
     // カーソル条件は AND で包んで合成する (where.OR を上書きしない)。
-    const where: any = { authorId: userId, parentId: { not: null }, ...visibilityWhere };
-    if (cursorDate) {
-      if (cursorIdParam) {
-        where.AND = [{ OR: [{ createdAt: { lt: cursorDate } }, { createdAt: cursorDate, id: { lt: cursorIdParam } }] }];
-      } else {
-        where.createdAt = { lt: cursorDate };
+    // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
+    // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
+    const buildWhere = (cursor: { createdAt: Date; id: string } | null) => {
+      const w: any = { authorId: userId, parentId: { not: null }, ...visibilityWhere };
+      if (cursor) {
+        if (cursor.id) {
+          w.AND = [{ OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }];
+        } else {
+          w.createdAt = { lt: cursor.createdAt };
+        }
       }
+      return w;
+    };
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = takeN(PAGE_SIZE);
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const collected: any[] = [];
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const found = await prisma.post.findMany({
+        where: buildWhere(cursor),
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include: {
+          ...includeWithMe,
+          parent: { select: { id: true, author: { select: authorSelect } } },
+        },
+      });
+      if (found.length === 0) break;
+      cursor = advanceRawCursor(found);
+      collected.push(...notMuted(found));
+      if (found.length < BATCH_SIZE) break;
     }
-    const replies = await prisma.post.findMany({
-      where,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: takeN(50),
-      include: {
-        ...includeWithMe,
-        parent: { select: { id: true, author: { select: authorSelect } } },
-      },
-    });
-    // 11:41 #2: ミュートワードに当たる返信を除く (多め取得で補う)。
-    const visibleReplies = notMuted(replies).slice(0, 50);
+    // 11:41 #2: ミュートワードに当たる返信を除く (補充ループで 50 件まで集める)。
+    const visibleReplies = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(visibleReplies, meId);
     await loadBookmarksFor(visibleReplies);
     const shaped = visibleReplies.map((p: any) => ({
@@ -602,30 +639,47 @@ export async function GET(req: Request) {
     // B4: ミュート/ブロックした相手のメディア一覧は返さない
     if (userId !== meId && (await getExcludeIds()).has(userId)) return NextResponse.json([]);
     // 複合カーソル (createdAt, id)。
-    const where: any = {
-      authorId: userId,
-      // 注意: buildVisibilityWhere は { OR: [...] } を返すため、画像条件の OR と
-      // 直接マージすると可視性条件が上書きされて限定投稿が漏れる。AND で包む。
-      AND: [
-        visibilityWhere,
-        { OR: [{ images: { isEmpty: false } }, { imageUrl: { not: null } }] },
-      ],
-    };
-    if (cursorDate) {
-      if (cursorIdParam) {
-        where.AND.push({ OR: [{ createdAt: { lt: cursorDate } }, { createdAt: cursorDate, id: { lt: cursorIdParam } }] });
-      } else {
-        where.createdAt = { lt: cursorDate };
+    // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
+    // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
+    const buildWhere = (cursor: { createdAt: Date; id: string } | null) => {
+      const w: any = {
+        authorId: userId,
+        // 注意: buildVisibilityWhere は { OR: [...] } を返すため、画像条件の OR と
+        // 直接マージすると可視性条件が上書きされて限定投稿が漏れる。AND で包む。
+        AND: [
+          visibilityWhere,
+          { OR: [{ images: { isEmpty: false } }, { imageUrl: { not: null } }] },
+        ],
+      };
+      if (cursor) {
+        if (cursor.id) {
+          w.AND.push({ OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] });
+        } else {
+          w.createdAt = { lt: cursor.createdAt };
+        }
       }
+      return w;
+    };
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = takeN(PAGE_SIZE);
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const collected: any[] = [];
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const found = await prisma.post.findMany({
+        where: buildWhere(cursor),
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include: includeWithMe,
+      });
+      if (found.length === 0) break;
+      cursor = advanceRawCursor(found);
+      collected.push(...notMuted(found));
+      if (found.length < BATCH_SIZE) break;
     }
-    const media = await prisma.post.findMany({
-      where,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: takeN(50),
-      include: includeWithMe,
-    });
-    // 11:41 #2: ミュートワードに当たる投稿を除く (多め取得で補う)。
-    const visibleMedia = notMuted(media).slice(0, 50);
+    // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
+    const visibleMedia = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(visibleMedia, meId);
     await loadBookmarksFor(visibleMedia);
     return NextResponse.json(visibleMedia.map(shape));
@@ -710,33 +764,39 @@ export async function GET(req: Request) {
       authorId: { notIn: Array.from(excludedAuthors) },
       ...(hiddenPostIds.size > 0 ? { id: { notIn: Array.from(hiddenPostIds) } } : {}),
     };
-    if (cursorDate) {
-      if (cursorIdParam) {
-        where.OR = [
-          { createdAt: { lt: cursorDate } },
-          { createdAt: cursorDate, id: { lt: cursorIdParam } },
-        ];
-      } else {
-        where.createdAt = { lt: cursorDate };
-      }
-    }
+    // カーソル条件は補充ループの中でバッチごとに付ける (下の batchWhere を参照)。
     const feedCursor = cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     // リポスト元の除外 (Feed 非表示・ミュート/ブロック) もリポスト側に当てる。
     const repostExtraPostAnd: any[] = [];
     if (hiddenAuthorIds.size > 0) repostExtraPostAnd.push({ authorId: { notIn: Array.from(hiddenAuthorIds) } });
     if (hiddenPostIds.size > 0) repostExtraPostAnd.push({ id: { notIn: Array.from(hiddenPostIds) } });
-    const [posts, reposts] = await Promise.all([
-      prisma.post.findMany({
-        where,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: takeN(50),
-        include: includeWithMe,
-      }),
-      // 03:41 #1: フォロー中 + 自分のリポスト行も混ぜる。
-      fetchFeedReposts(feedCursor, takeN(50), repostExtraPostAnd),
-    ]);
-    // 11:41 #2: ミュートワードに当たる投稿を除く (多め取得で補う)。
-    const page = notMuted(mergeFeedPosts(posts, reposts)).slice(0, 50);
+    // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
+    // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = takeN(PAGE_SIZE);
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null = feedCursor;
+    const collected: any[] = [];
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const batchWhere: any = { ...where, ...cursorWhereFor(cursor) };
+      const [posts, reposts] = await Promise.all([
+        prisma.post.findMany({
+          where: batchWhere,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: BATCH_SIZE,
+          include: includeWithMe,
+        }),
+        // 03:41 #1: フォロー中 + 自分のリポスト行も混ぜる。
+        fetchFeedReposts(cursor, BATCH_SIZE, repostExtraPostAnd),
+      ]);
+      if (posts.length === 0 && reposts.length === 0) break;
+      const batchMerged = mergeFeedPosts(posts, reposts);
+      cursor = advanceRawCursor(batchMerged);
+      collected.push(...notMuted(batchMerged));
+      if (posts.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
+    }
+    // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
+    const page = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
     await loadBookmarksFor(page);
     return NextResponse.json(page.map((p) => shape(p)));
@@ -782,17 +842,6 @@ export async function GET(req: Request) {
     // 複合カーソル (createdAt, id)。投稿タブは自作投稿 (投稿日時順) と
     // リポスト (リポスト日時順) を _sortAt で混ぜて並べるため、両方の
     // クエリに同じカーソルを当てる (id は投稿 id / リポスト id)。
-    const cursorWhere: any = {};
-    if (cursorDate) {
-      if (cursorIdParam) {
-        cursorWhere.OR = [
-          { createdAt: { lt: cursorDate } },
-          { createdAt: cursorDate, id: { lt: cursorIdParam } },
-        ];
-      } else {
-        cursorWhere.createdAt = { lt: cursorDate };
-      }
-    }
     // B4 (修正): リポスト元の除外 (ミュート/ブロック・鍵アカ・可視性) を
     // Prisma 側で行う。従来は 50 件取ってから JS で除外していたため、
     // 除外が多いとマージ後の 50 件に届かず、次ページへ進めないことがあった。
@@ -803,47 +852,59 @@ export async function GET(req: Request) {
       if (Object.keys(visibilityWhere).length > 0) repostPostAnd.push(visibilityWhere);
     }
     if (excludeIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
-    const repostWhere: any = { userId, ...cursorWhere };
-    if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
-    const [authored, reposts, reposter] = await Promise.all([
-      prisma.post.findMany({ where: { ...where, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: takeN(50), include: includeWithMe }),
-      prisma.repost.findMany({
-        where: repostWhere,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: takeN(50),
-        include: { post: { include: includeWithMe } },
-      }),
-      prisma.user.findUnique({ where: { id: userId }, select: authorSelect }),
-    ]);
+    // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
+    // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
+    // カーソルは生の取得物のうち最も古い _sortAt から作る
+    // (クライアントがページをまたぐときと同じ _sortAt / repostId 方式)。
+    const PAGE_SIZE = 50;
+    const BATCH_SIZE = takeN(PAGE_SIZE);
+    const MAX_BATCHES = 5;
+    let cursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const collected: any[] = [];
+    const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const cursorWhere: any = cursorWhereFor(cursor);
+      const repostWhere: any = { userId, ...cursorWhere };
+      if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
+      const [authored, reposts] = await Promise.all([
+        prisma.post.findMany({ where: { ...where, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: BATCH_SIZE, include: includeWithMe }),
+        prisma.repost.findMany({
+          where: repostWhere,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: BATCH_SIZE,
+          include: { post: { include: includeWithMe } },
+        }),
+      ]);
+      if (authored.length === 0 && reposts.length === 0) break;
+      // _sortAt は残す: リポストはリポスト日時で並ぶため、クライアントが
+      // 次ページのカーソルを作るのに投稿の createdAt では足りない。
+      const batchMerged = [
+        ...authored.map((p) => ({ ...p, _sortAt: p.createdAt })),
+        ...reposts
+          .filter((r) => r.post)
+          .map((r) => ({ ...r.post, repostedBy: reposter, repostId: r.id, _sortAt: r.createdAt })),
+      ].sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime());
+      cursor = advanceRawCursor(batchMerged);
+      collected.push(...notMuted(batchMerged));
+      if (authored.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
+    }
 
-    const allPosts = [...authored, ...reposts.map((r) => r.post).filter(Boolean)];
-    await applyReactionSummaries(allPosts, meId);
-    await loadBookmarksFor(allPosts);
+    const merged = collected.slice(0, PAGE_SIZE);
+    await applyReactionSummaries(merged, meId);
+    await loadBookmarksFor(merged);
 
-    const authoredShaped = authored.map((p) => ({ ...shape(p), _sortAt: p.createdAt }));
-    const repostShaped = reposts
-      .filter((r) => r.post)
-      .map((r) => ({
-        ...shape(r.post),
-        repostedBy: reposter,
-        repostId: r.id,
-        _sortAt: r.createdAt,
-      }));
-
-    const merged = notMuted(
-      [...authoredShaped, ...repostShaped].sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime())
-    ).slice(0, 50);
-    // _sortAt は残す: リポストはリポスト日時で並ぶため、クライアントが
-    // 次ページのカーソルを作るのに投稿の createdAt では足りない。
-
-    return NextResponse.json(merged);
+    return NextResponse.json(merged.map(shape));
   }
 
   const PAGE_SIZE = 50;
+  const BATCH_SIZE = takeN(PAGE_SIZE);
+  const MAX_BATCHES = 5;
   // フォロー中タブだけ、フォロー中 + 自分のリポスト行も混ぜる (03:41 #1)。
   // おすすめタブは専用ブランチで同じ処理をしている。「すべて」「親しい友達」は従来通り。
   const withReposts = scope === "following" && !!meId;
-  const feedCursor = cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+  // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
+  // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
   let posts: any[];
   if (cursorDate) {
     // P0-9: 2ページ目以降は純粋な時系列（createdAt < cursor）で取る。
@@ -852,57 +913,68 @@ export async function GET(req: Request) {
     // 複合カーソル (createdAt, id): 同一ミリ秒に複数投稿があると
     // createdAt < cursor だけでは境界の投稿が欠落する。id を第2キーにして
     // (createdAt, id) のタプルで辿る。orderBy も同じ2キーに揃える。
-    if (cursorIdParam) {
-      where.OR = [
-        { createdAt: { lt: cursorDate } },
-        { createdAt: cursorDate, id: { lt: cursorIdParam } },
-      ];
-    } else {
-      where.createdAt = { lt: cursorDate };
+    let cursor: { createdAt: Date; id: string } | null = { createdAt: cursorDate, id: cursorIdParam || "" };
+    const collected: any[] = [];
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+      const [found, foundReposts] = await Promise.all([
+        prisma.post.findMany({
+          where: { ...where, ...cursorWhereFor(cursor) },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: BATCH_SIZE,
+          include: includeWithMe,
+        }),
+        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE) : Promise.resolve([]),
+      ]);
+      if (found.length === 0 && foundReposts.length === 0) break;
+      const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(found, foundReposts) : found;
+      cursor = advanceRawCursor(batchMerged);
+      collected.push(...notMuted(batchMerged));
+      if (found.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
     }
-    const [found, foundReposts] = await Promise.all([
-      prisma.post.findMany({
-        where,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: takeN(PAGE_SIZE),
-        include: includeWithMe,
-      }),
-      withReposts ? fetchFeedReposts(feedCursor, takeN(PAGE_SIZE)) : Promise.resolve([]),
-    ]);
-    posts = foundReposts.length > 0 ? mergeFeedPosts(found, foundReposts) : found;
+    posts = collected;
   } else {
     // 初回ページのみ、管理者の新着アナウンス（1時間以内）を先頭にブーストする。
     // Prisma の orderBy では「1時間以内のアナウンスだけ先頭に」という
     // 計算フィールドでの並べ替えができないため、2クエリで再現する。
     // 2ページ目以降はアナウンスも時系列に混ざる（cursor と矛盾しない）。
     const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
-    const [announcements, fill, foundReposts] = await Promise.all([
-      prisma.post.findMany({
-        where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
-        orderBy: { createdAt: "desc" },
-        // 19:41 #5: アナウンスのブースト枠は 5 件まで。50 件/hour の
-        // アナウンスで通常投稿がページから押し出されるのを防ぐ。
-        take: 5,
-        include: includeWithMe,
-      }),
-      prisma.post.findMany({
-        // 先頭ブースト済みの新着アナウンス以外をすべて時系列で取る。
-        // （古いアナウンスはここで時系列位置に入る。isAnnouncement: false
-        // だけにすると古いアナウンスがどのページにも出なくなるため NOT で除外する）
-        where: { ...where, NOT: { isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } } },
-        orderBy: { createdAt: "desc" },
-        take: takeN(PAGE_SIZE),
-        include: includeWithMe,
-      }),
-      withReposts ? fetchFeedReposts(null, takeN(PAGE_SIZE)) : Promise.resolve([]),
-    ]);
+    const announcements = await prisma.post.findMany({
+      where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
+      orderBy: { createdAt: "desc" },
+      // 19:41 #5: アナウンスのブースト枠は 5 件まで。50 件/hour の
+      // アナウンスで通常投稿がページから押し出されるのを防ぐ。
+      take: 5,
+      include: includeWithMe,
+    });
     // アナウンス 5 件を先頭に残し、残りはリポストと混ぜて時系列に並べる。
-    const rest = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
-    posts = [...announcements, ...rest].slice(0, PAGE_SIZE);
+    const visibleAnnouncements = notMuted(announcements);
+    const need = PAGE_SIZE - visibleAnnouncements.length;
+    let cursor: { createdAt: Date; id: string } | null = null;
+    const collected: any[] = [];
+    for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
+      const [fill, foundReposts] = await Promise.all([
+        prisma.post.findMany({
+          // 先頭ブースト済みの新着アナウンス以外をすべて時系列で取る。
+          // （古いアナウンスはここで時系列位置に入る。isAnnouncement: false
+          // だけにすると古いアナウンスがどのページにも出なくなるため NOT で除外する）
+          where: { ...where, NOT: { isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } }, ...cursorWhereFor(cursor) },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: BATCH_SIZE,
+          include: includeWithMe,
+        }),
+        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE) : Promise.resolve([]),
+      ]);
+      if (fill.length === 0 && foundReposts.length === 0) break;
+      const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
+      cursor = advanceRawCursor(batchMerged);
+      collected.push(...notMuted(batchMerged));
+      if (fill.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
+    }
+    posts = [...visibleAnnouncements, ...collected];
   }
 
-  // 11:41 #2: ミュートワードに当たる投稿を除く (多め取得で補う)。
-  const page = notMuted(posts).slice(0, PAGE_SIZE);
+  // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
+  const page = posts.slice(0, PAGE_SIZE);
   await applyReactionSummaries(page, meId);
   await loadBookmarksFor(page);
   return NextResponse.json(page.map(shape));

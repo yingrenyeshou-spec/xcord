@@ -10,12 +10,16 @@ export default function BlockedMutedPage() {
   const { data, mutate } = useSWR("/api/me/blocks", fetcher);
 
   const unblock = async (username: string) => {
-    await fetch(`/api/users/${username}/block`, { method: "POST" });
-    mutate();
+    const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) mutate();
+    else alert(data.error || "ブロックの変更に失敗しました");
   };
   const unmute = async (username: string) => {
-    await fetch(`/api/users/${username}/mute`, { method: "POST" });
-    mutate();
+    const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) mutate();
+    else alert(data.error || "ミュートの変更に失敗しました");
   };
 
   return (

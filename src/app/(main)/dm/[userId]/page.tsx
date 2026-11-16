@@ -128,6 +128,8 @@ export default function DMChatPage() {
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
+  // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
+  const reactingRef = useRef<Set<string>>(new Set());
   const didRestoreScrollRef = useRef(false);
   const wasNearBottomRef = useRef(true);
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
@@ -375,14 +377,21 @@ export default function DMChatPage() {
   };
 
   const react = async (messageId: string, emoji: string) => {
-    const res = await fetch(`/api/dm/${otherId}/reaction`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageId, emoji }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      mutate();
+    const key = `${messageId}:${emoji}`;
+    if (reactingRef.current.has(key)) return;
+    reactingRef.current.add(key);
+    try {
+      const res = await fetch(`/api/dm/${otherId}/reaction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId, emoji }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        mutate();
+      }
+    } finally {
+      reactingRef.current.delete(key);
     }
   };
 

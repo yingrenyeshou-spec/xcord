@@ -10,6 +10,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shapePoll } from "@/lib/pollTypes";
 import { isRateLimited } from "@/lib/rateLimit";
+import { canInteractWithPost } from "@/lib/postAccess";
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -20,6 +21,22 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     include: { options: true, votes: true },
   });
   if (!poll) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  // 19:41 #5: フォロワー限定・親しい友達限定の投票の途中経過が、
+  // 見られなくなったはずの相手にも読めないよう、紐づく投稿の
+  // 可視性・ブロック確認を通す (POST と同じ canInteractWithPost)。
+  const post = await prisma.post.findUnique({
+    where: { id: poll.postId },
+    include: { author: { select: { isPrivate: true } } },
+  });
+  if (!post) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  const allowed = await canInteractWithPost({
+    meId,
+    isAdmin: !!session?.user?.isAdmin,
+    authorId: post.authorId,
+    visibility: post.visibility,
+    authorPrivate: post.author?.isPrivate,
+  });
+  if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
   return NextResponse.json(shapePoll(poll, meId));
 }
 
@@ -41,6 +58,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     include: { options: { select: { id: true } } },
   });
   if (!poll) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  // 03:41 #3 / 19:41 #5: 投票も紐づく投稿の可視性・ブロック確認を通す
+  // (GET と同じ canInteractWithPost)。見られない投稿には投票できない。
+  const post = await prisma.post.findUnique({
+    where: { id: poll.postId },
+    include: { author: { select: { isPrivate: true } } },
+  });
+  if (!post) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  const allowed = await canInteractWithPost({
+    meId: session.user.id,
+    isAdmin: !!session.user.isAdmin,
+    authorId: post.authorId,
+    visibility: post.visibility,
+    authorPrivate: post.author?.isPrivate,
+  });
+  if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
   if (poll.closesAt.getTime() <= Date.now()) {
     return NextResponse.json({ error: "この投票は締め切られています" }, { status: 400 });
   }

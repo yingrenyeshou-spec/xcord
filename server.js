@@ -10594,6 +10594,13 @@ app.prepare().then(() => {
     // 確認クエリは不要。挙動は同じ (存在しない相手への typing は誰にも見えない)。
     socket.on("dm:typing", async ({ to, active = true }) => {
       if (!isSocketTokenValid(socket) || !to) return;
+      // 2秒以内の再送は捨てる (voice:audio-level と同じ転送スロットル)。
+      // 停止 (active: false) は即通す (入力中表示の消え遅れを防ぐ)。
+      if (active !== false) {
+        const now = Date.now();
+        if (now - (socket.data._lastDmTypingAt || 0) < 2000) return;
+        socket.data._lastDmTypingAt = now;
+      }
       // ブロック関係・非フレンドには「入力中…」を見せない (call:invite と同じゲート)。
       // P1-7 の存在確認の省略とは別問題で、関係性の確認は残す。
       if (!(await canCallBetween(socket.data.userId, to))) return;
@@ -10601,7 +10608,14 @@ app.prepare().then(() => {
     });
 
     socket.on("channel:typing", async ({ channelId, active = true }) => {
-      if (!isSocketTokenValid(socket) || !channelId || !(await canJoinChannel(socket.data.userId, channelId))) return;
+      if (!isSocketTokenValid(socket) || !channelId) return;
+      // dm:typing と同じく 2秒以内の再送は捨てる。停止は即通す。
+      if (active !== false) {
+        const now = Date.now();
+        if (now - (socket.data._lastChannelTypingAt || 0) < 2000) return;
+        socket.data._lastChannelTypingAt = now;
+      }
+      if (!(await canJoinChannel(socket.data.userId, channelId))) return;
       // P1-7: 表示名は接続時にキャッシュしたものを使う (イベントごとの DB クエリをやめる)。
       // canJoinChannel の権限確認は残す (チャンネル参加権限は変わりうるため)。
       const name = socket.data.displayName || "ユーザー";

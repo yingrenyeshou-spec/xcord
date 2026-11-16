@@ -63,6 +63,8 @@ export default function GroupChatPage() {
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
+  // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
+  const reactingRef = useRef<Set<string>>(new Set());
 
   const notifyLevel: "all" | "mentions" | "none" = notifData?.level || "all";
   const setNotifyLevel = async (level: "all" | "mentions" | "none") => {
@@ -246,15 +248,22 @@ export default function GroupChatPage() {
 
   // グループDMのリアクション（1:1 DM と同じトグルAPI）。
   const react = async (messageId: string, emoji: string) => {
-    const res = await fetch(`/api/groups/${groupId}/reaction`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageId, emoji }),
-    });
-    if (res.ok) mutate();
-    else {
-      const data = await res.json().catch(() => ({}));
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
+    const key = `${messageId}:${emoji}`;
+    if (reactingRef.current.has(key)) return;
+    reactingRef.current.add(key);
+    try {
+      const res = await fetch(`/api/groups/${groupId}/reaction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId, emoji }),
+      });
+      if (res.ok) mutate();
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
+      }
+    } finally {
+      reactingRef.current.delete(key);
     }
   };
 

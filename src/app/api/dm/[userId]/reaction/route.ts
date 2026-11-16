@@ -26,14 +26,44 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (message.senderId !== userId && message.receiverId !== userId) return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
   const partnerId = message.senderId === userId ? message.receiverId : message.senderId;
   if (partnerId !== params.userId) return NextResponse.json({ error: "会話が一致しません" }, { status: 403 });
+  // ブロック関係がある相手へのリアクションは送らない (DM送信と同じ確認)。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: userId, blockedId: partnerId },
+        { blockerId: partnerId, blockedId: userId },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のためリアクションできません" }, { status: 403 });
+  // 承認前の DM は受信者側のリアクションを送らない。受信者がリアクションすると
+  // 申請者にやり取りの気配が伝わってしまうため (送信者本人のリアクションは
+  // 履歴 GET と同じく許可する)。
+  const incomingPending = await prisma.dMRequest.findFirst({
+    where: { fromUserId: partnerId, toUserId: userId, status: "pending" },
+    select: { id: true },
+  });
+  if (incomingPending) return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+
   const existing = await prisma.dMReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
 
   let reacted: boolean;
   if (existing) {
-    await prisma.dMReaction.delete({ where: { id: existing.id } });
+    try {
+      await prisma.dMReaction.delete({ where: { id: existing.id } });
+    } catch (e: any) {
+      // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
+      if (e?.code !== "P2025") throw e;
+    }
     reacted = false;
   } else {
-    await prisma.dMReaction.create({ data: { userId, messageId, emoji } });
+    try {
+      await prisma.dMReaction.create({ data: { userId, messageId, emoji } });
+    } catch (e: any) {
+      // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
+      if (e?.code !== "P2002") throw e;
+    }
     reacted = true;
   }
   pushDmReaction(userId, params.userId, { messageId, emoji, reacted, userId });

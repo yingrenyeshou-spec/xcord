@@ -386,6 +386,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     poll: updated.poll ? shapePoll(updated.poll, session.user.id) : null,
   };
   // 19:41 #1: 編集を他のユーザーのタイムラインへ即時反映する。
+  // 限定投稿 (フォロワー限定・親しい友達・自分だけ) は pushPostUpdated 側で
+  // 弾く (公開トップレベル投稿のみ配信。作成時と同じ条件)。
   await pushPostUpdated(responsePost);
   return NextResponse.json(responsePost);
 }
