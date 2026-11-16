@@ -249,7 +249,7 @@ export default function PostComposer({
       // 場合、別行の自動下書きが残るため、異なるIDがあればここで一緒に消す。
       const leftoverDraftId = consumeDraftId && autoDraftIdRef.current && consumeDraftId !== autoDraftIdRef.current ? autoDraftIdRef.current : null;
       setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
-      setVisibility(defaultVisibility); setConsumeDraftId(null);
+      setVisibility(defaultVisibility); setReplyPolicy("everyone"); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       if (leftoverDraftId) {
         fetch(`/api/drafts?ids=${encodeURIComponent(leftoverDraftId)}`, { method: "DELETE" }).catch(() => {});
@@ -300,7 +300,7 @@ export default function PostComposer({
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, quotePostId: activeQuote?.id || null, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -310,7 +310,8 @@ export default function PostComposer({
       // 予約は consumeDraftId を送らないため、復元分・自動分とも残る。両方消す。
       const draftIdsToDelete = [consumeDraftId, autoDraftIdRef.current].filter(Boolean) as string[];
       setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
-      setVisibility(defaultVisibility); setConsumeDraftId(null);
+      setQuoteDraft(null); setAltByUrl({});
+      setVisibility(defaultVisibility); setReplyPolicy("everyone"); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       if (draftIdsToDelete.length > 0) {
         fetch(`/api/drafts?ids=${encodeURIComponent(draftIdsToDelete.join(","))}`, { method: "DELETE" }).catch(() => {});

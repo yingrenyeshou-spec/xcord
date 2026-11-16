@@ -65,6 +65,8 @@ export default function GroupChatPage() {
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
   const reactingRef = useRef<Set<string>>(new Set());
+  // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
+  const sendingRef = useRef(false);
 
   const notifyLevel: "all" | "mentions" | "none" = notifData?.level || "all";
   const setNotifyLevel = async (level: "all" | "mentions" | "none") => {
@@ -283,6 +285,8 @@ export default function GroupChatPage() {
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     const finalText = runChatCommand(text) ?? text;
     const notifySendFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました", kind: "discord" } }));
@@ -303,27 +307,53 @@ export default function GroupChatPage() {
       }
     } catch {
       notifySendFailed();
+    } finally {
+      sendingRef.current = false;
     }
   };
 
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
   const saveEdit = async () => {
     if (!editingId) return;
-    const res = await fetch(`/api/groups/${groupId}/messages/${editingId}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
-    });
-    if (res.ok) { setEditingId(null); mutate(); }
+    const notifyEditFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの編集に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${groupId}/messages/${editingId}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
+      });
+      if (res.ok) { setEditingId(null); mutate(); }
+      else notifyEditFailed();
+    } catch {
+      notifyEditFailed();
+    }
   };
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
-    const res = await fetch(`/api/groups/${groupId}/messages/${msgId}`, { method: "DELETE" });
-    if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+    const notifyDeleteFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの削除に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${groupId}/messages/${msgId}`, { method: "DELETE" });
+      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      else notifyDeleteFailed();
+    } catch {
+      notifyDeleteFailed();
+    }
   };
 
   const leaveGroup = async () => {
     if (!confirm("このグループを退出しますか?")) return;
-    const res = await fetch(`/api/groups/${groupId}`, { method: "DELETE" });
-    if (res.ok) router.push("/dm");
+    const notifyLeaveFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループの退出に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${groupId}`, { method: "DELETE" });
+      if (res.ok) router.push("/dm");
+      else notifyLeaveFailed();
+    } catch {
+      notifyLeaveFailed();
+    }
   };
 
   const beginReply = (m: any) => {

@@ -31,6 +31,17 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const userId = String(body.userId || "");
   if (!userId) return NextResponse.json({ error: "userIdが必要です" }, { status: 400 });
+  // ブロック関係がある相手は招待できない (DM送信・リアクションと同じ双方向確認)。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: userId },
+        { blockerId: userId, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため招待できません" }, { status: 403 });
 
   await prisma.groupMember.upsert({
     where: { conversationId_userId: { conversationId: params.id, userId } },

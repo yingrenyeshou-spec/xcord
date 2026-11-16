@@ -320,6 +320,16 @@ export function recordGameResult(game: GameKey, result: GameResult, options: Rec
   };
 }
 
+/** クリッカーの累計記録だけを消す (v6 リニューアル時の旧記録破棄用・ローカルのみ。サーバー DB は触らない)。 */
+export function resetClickerRecord() {
+  if (typeof window === "undefined") return;
+  const stats = loadStats();
+  delete stats.records["clicker:total"];
+  delete stats.achievements["clicker_1k"];
+  delete stats.achievements["clicker_1m"];
+  saveStats(stats);
+}
+
 /** 2048 のようにスコアを競うゲームの最高記録だけを更新する (勝敗は付けない)。 */
 export function updateScoreRecord(key: string, value: number) {
   const stats = loadStats();

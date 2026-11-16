@@ -948,6 +948,11 @@ export async function GET(req: Request) {
     });
     // アナウンス 5 件を先頭に残し、残りはリポストと混ぜて時系列に並べる。
     const visibleAnnouncements = notMuted(announcements);
+    // 03:41 #2: 先頭ブースト済みのアナウンスはリポスト行としても出さない。
+    // （fill 側は NOT で除外済みだが fetchFeedReposts 側に無かったため、
+    // フォロー中の誰かがリポストした新着アナウンスが2行になっていた）
+    const repostExtraPostAnd: any[] = [];
+    if (announcements.length > 0) repostExtraPostAnd.push({ id: { notIn: announcements.map((a) => a.id) } });
     const need = PAGE_SIZE - visibleAnnouncements.length;
     let cursor: { createdAt: Date; id: string } | null = null;
     const collected: any[] = [];
@@ -962,7 +967,7 @@ export async function GET(req: Request) {
           take: BATCH_SIZE,
           include: includeWithMe,
         }),
-        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE) : Promise.resolve([]),
+        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE, repostExtraPostAnd) : Promise.resolve([]),
       ]);
       if (fill.length === 0 && foundReposts.length === 0) break;
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
@@ -1166,9 +1171,30 @@ export async function POST(req: Request) {
       return created;
     });
 
+  // 03:41 #1: 返信・引用の通知 preview は、受信者が新投稿を見られる場合だけ付ける。
+  // フォロワー限定・親しい友達限定の投稿が、見られない相手への通知で漏れないようにする。
+  // public なら誰でも見られるため追加クエリなし。
+  const recipientCanViewNewPost = async (recipientId: string) => {
+    if (visibility === "public") return true;
+    const [recipient, followingIds, closeFriendOwnerIds] = await Promise.all([
+      prisma.user.findUnique({ where: { id: recipientId }, select: { isAdmin: true } }),
+      getFollowingIds(recipientId),
+      getCloseFriendOwnerIds(recipientId),
+    ]);
+    return canViewPost({
+      meId: recipientId,
+      isAdmin: recipient?.isAdmin ?? false,
+      authorId: session.user.id,
+      visibility,
+      followingIds,
+      closeFriendOwnerIds,
+    });
+  };
+
   if (quotePostId) {
     const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { authorId: true } });
     if (quoted && quoted.authorId !== session.user.id && (await shouldNotify(quoted.authorId, "repost"))) {
+      const recipientCanView = await recipientCanViewNewPost(quoted.authorId);
       await prisma.notification.create({
         data: { type: "repost", recipientId: quoted.authorId, actorId: session.user.id, entityId: post.id },
       });
@@ -1177,7 +1203,7 @@ export async function POST(req: Request) {
         type: "repost",
         actorId: session.user.id,
         entityId: post.id,
-        preview: content ? content.slice(0, 140) : null,
+        preview: recipientCanView ? (content ? content.slice(0, 140) : null) : null,
       });
     }
   }
@@ -1185,6 +1211,7 @@ export async function POST(req: Request) {
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
     if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment"))) {
+      const recipientCanView = await recipientCanViewNewPost(parent.authorId);
       await prisma.notification.create({
         data: { type: "comment", recipientId: parent.authorId, actorId: session.user.id, entityId: post.id },
       });
@@ -1193,7 +1220,7 @@ export async function POST(req: Request) {
         type: "comment",
         actorId: session.user.id,
         entityId: post.id,
-        preview: content ? content.slice(0, 140) : null,
+        preview: recipientCanView ? (content ? content.slice(0, 140) : null) : null,
       });
       await prisma.postReplyNotifState.upsert({
         where: { userId_postId: { userId: parent.authorId, postId: body.parentId } },

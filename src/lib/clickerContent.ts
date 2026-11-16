@@ -108,6 +108,8 @@ export const CLICK_UPGRADES: ClickUpgrade[] = [
   { id: "creation", name: "創造の指", desc: "クリックの威力 +5,000,000", baseCost: 300_000_000_000_000_000, growth: 2.5, effect: 5_000_000 },
   { id: "infinite", name: "無限の指", desc: "クリックの威力 +30,000,000", baseCost: 1_000_000_000_000_000_000_000, growth: 2.6, effect: 30_000_000 },
   { id: "creationHand", name: "創造の手", desc: "クリックの威力 +200,000,000", baseCost: 100_000_000_000_000_000_000_000, growth: 2.7, effect: 200_000_000 },
+  { id: "godHand", name: "神々の手", desc: "クリックの威力 +1,000,000,000", baseCost: 100_000_000_000_000_000_000_000_000, growth: 2.8, effect: 1_000_000_000 },
+  { id: "bigBang", name: "ビッグバンの指", desc: "クリックの威力 +10,000,000,000", baseCost: 100_000_000_000_000_000_000_000_000_000, growth: 2.9, effect: 10_000_000_000 },
 ];
 
 // ---- 施設専用強化 (対象施設の生産量を倍化・1 回買い切り) ----
@@ -290,15 +292,25 @@ export type Milestone = {
 
 export const MILESTONES: Milestone[] = [
   { id: "m_1k", target: 1_000, title: "はじめの一歩", desc: "クリック威力 +10%", reward: { kind: "click", value: 1.1 } },
+  { id: "m_2_5k", target: 2_500, title: "コイン集め上手", desc: "全生産 +5%", reward: { kind: "prod", value: 1.05 } },
   { id: "m_10k", target: 10_000, title: "小金持ち", desc: "全生産 +10%", reward: { kind: "prod", value: 1.1 } },
+  { id: "m_25k", target: 25_000, title: "貯金箱いっぱい", desc: "クリック威力 +10%", reward: { kind: "click", value: 1.1 } },
   { id: "m_100k", target: 100_000, title: "金の予感", desc: "金のボーナス出現率 +25%", reward: { kind: "golden", value: 1.25 } },
+  { id: "m_250k", target: 250_000, title: "金ピカ見習い", desc: "全生産 +10%", reward: { kind: "prod", value: 1.1 } },
   { id: "m_1m", target: 1_000_000, title: "百万長者", desc: "クリック威力 +25%", reward: { kind: "click", value: 1.25 } },
+  { id: "m_2_5m", target: 2_500_000, title: "百万長者の卵", desc: "金のボーナス出現率 +10%", reward: { kind: "golden", value: 1.1 } },
   { id: "m_10m", target: 10_000_000, title: "大富豪", desc: "全生産 +25%", reward: { kind: "prod", value: 1.25 } },
+  { id: "m_25m", target: 25_000_000, title: "大富豪の片鱗", desc: "クリック威力 +15%", reward: { kind: "click", value: 1.15 } },
   { id: "m_100m", target: 100_000_000, title: "億万長者", desc: "オフライン収入の上限 +4時間", reward: { kind: "offline", value: 4 } },
+  { id: "m_250m", target: 250_000_000, title: "億への一歩", desc: "全生産 +15%", reward: { kind: "prod", value: 1.15 } },
   { id: "m_1b", target: 1_000_000_000, title: "ビリオネア", desc: "クリック威力 +50%", reward: { kind: "click", value: 1.5 } },
+  { id: "m_2_5b", target: 2_500_000_000, title: "ビリオネアの卵", desc: "金のボーナス出現率 +15%", reward: { kind: "golden", value: 1.15 } },
   { id: "m_10b", target: 10_000_000_000, title: "産業王", desc: "全生産 +50%", reward: { kind: "prod", value: 1.5 } },
+  { id: "m_25b", target: 25_000_000_000, title: "産業王の片鱗", desc: "クリック威力 +25%", reward: { kind: "click", value: 1.25 } },
   { id: "m_100b", target: 100_000_000_000, title: "銀河の富豪", desc: "コンボ上限 2 倍", reward: { kind: "combo", value: 2 } },
+  { id: "m_250b", target: 250_000_000_000, title: "銀河への切符", desc: "全生産 +15%", reward: { kind: "prod", value: 1.15 } },
   { id: "m_1t", target: 1_000_000_000_000, title: "兆の支配者", desc: "全生産 +100%", reward: { kind: "prod", value: 2 } },
+  { id: "m_2_5t", target: 2_500_000_000_000, title: "兆への一歩", desc: "クリック威力 +25%", reward: { kind: "click", value: 1.25 } },
   { id: "m_10t", target: 10_000_000_000_000, title: "次元の富豪", desc: "クリック威力 +100%", reward: { kind: "click", value: 2 } },
   { id: "m_100t", target: 100_000_000_000_000, title: "伝説の富豪", desc: "全生産 +200%", reward: { kind: "prod", value: 3 } },
   { id: "m_1q", target: 1_000_000_000_000_000, title: "千兆の富豪", desc: "全生産 +100%", reward: { kind: "prod", value: 2 } },

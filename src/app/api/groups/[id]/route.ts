@@ -3,6 +3,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody } from "@/lib/safeJson";
+import { pushGroupMemberRemoved } from "@/lib/realtimeNotify";
+import { groupNameSchema } from "@/lib/validation";
+import { safeHref } from "@/lib/safeHref";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -37,8 +40,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const body = (await parseJsonBody(req)) as Record<string, any> | null;
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const data: any = {};
-  if (typeof body.name === "string") data.name = body.name.slice(0, 50).trim() || null;
-  if (typeof body.iconUrl === "string") data.iconUrl = body.iconUrl || null;
+  if (typeof body.name === "string") {
+    // 作成時と同じ groupNameSchema を通す (制御文字チェック)。
+    const nameRaw = body.name.slice(0, 50).trim();
+    if (nameRaw && !groupNameSchema.safeParse(nameRaw).success) {
+      return NextResponse.json({ error: "グループ名に制御文字は使用できません" }, { status: 400 });
+    }
+    data.name = nameRaw || null;
+  }
+  // iconUrl は safeHref + http(s) 限定 (カスタム絵文字の imageUrl と同じ)。
+  if (typeof body.iconUrl === "string") data.iconUrl = safeHref(body.iconUrl.trim().slice(0, 1000)) || null;
   if (typeof body.onlyAdminsInvite === "boolean") {
     const conversation = await prisma.groupConversation.findUnique({
       where: { id: params.id },
@@ -63,5 +74,8 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (remaining === 0) {
     await prisma.groupConversation.delete({ where: { id: params.id } }).catch(() => {});
   }
+  // 退出した本人のソケットを group 部屋から外し、退出を通知する (キックと同じ経路)。
+  // (内部で失敗しても退出自体は成功しているため、レスポンスは待たない)
+  pushGroupMemberRemoved(params.id, session.user.id);
   return NextResponse.json({ ok: true });
 }

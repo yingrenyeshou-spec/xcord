@@ -1,8 +1,9 @@
 "use client";
-// クリッカーゲーム (作り込み版 v6)。
+// クリッカーゲーム (作り込み版 v6・リニューアル)。
 // - 手動クリック / 施設による自動生産 (アイドル収入)
-// - コンボ (連打で威力アップ) / クリティカル / 金のボーナス 7 種
-//   (ラッキー / フィーバー x7 / クリックスストーム / 施設フィーバー / ジャックポット / ゴールドラッシュ / ラッキーコイン)
+// - コンボ (連打で威力アップ・段階ボーナス・ゆっくり減る) / クリティカル / 金のボーナス 9 種
+//   (ラッキー / フィーバー x7 / クリックスストーム / 施設フィーバー / ジャックポット / ゴールドラッシュ / ラッキーコイン / メガラッキー / コンボブースト)
+// - 金の連鎖 (金のボーナスを取ると 25% で次がすぐ来る・報酬 1.5 倍)
 // - 転生 (プレステージ) / 覚醒 (アセンション: 転生のさらに上のリセット)
 // - 転生ショップ 13 種 / 覚醒ショップ 12 種 / 施設専用強化 / 相乗強化 / 全体強化
 // - マイルストーン 30 種 / 挑戦 20 種 / クエスト 10 件 (順番に進む・報酬はボタンで受け取る) / デイリーボーナス (連続ログイン)
@@ -12,7 +13,8 @@
 // - コインスキン 12 種 (見た目のみ) / 称号 18 個 (実績から計算)
 // - コストの指数的スケーリング・一括購入 (×1 / ×10 / 最大) / 買える施設をまとめて買う
 // - 実時間ベースのオフライン収入 (タブを閉じていた時間ぶんを上限つきで回収)
-// - バージョン付きセーブ (v5・新項目は既定値つきで追加) + 破損データからの安全な復元 (v1/v2/v3/v4/v5 からの移行あり)
+// - バージョン付きセーブ (v6・旧バージョンのセーブは読み込み時に破棄する。リニューアル前の記録は消える) + 破損データからの安全な復元
+// - 効果音 (WebAudio のみ・音源ファイルなし。クリック音はコンボで音程が上がる。ミュート可)
 // - 演出は控えめに: 全画面フラッシュなし・紙吹雪は転生/覚醒のみ・演出トグル (しっかり/控えめ)
 // - パフォーマンス: 生産は 100ms ごとに溜めて 500ms ごとに反映、ショップの行は memo 化、
 //   行の買い物の可否は 500ms 間引きした表示用コイン (shopSnap) で判定する
@@ -20,7 +22,7 @@
 // 累計獲得は gameStats の updateScoreRecord("clicker:total") にも同期し、
 // 既存の実績「小金持ち」「成金」を解除できるようにしている。
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { updateScoreRecord } from "@/lib/gameStats";
+import { updateScoreRecord, resetClickerRecord } from "@/lib/gameStats";
 import {
   ASCENSION_BONUS_PER_COUNT,
   ASCENSION_MIN_PRESTIGES,
@@ -77,16 +79,33 @@ import {
 import { BarChart3, ChevronDown, ChevronRight, Coins, Crown, FlaskConical, Flame, Gift, Lock, Maximize, Minimize, MousePointerClick, RotateCcw, Sparkles, Sprout, Star, Target, Timer, TrendingUp, Trophy, Wrench } from "lucide-react";
 
 const SAVE_KEY = "xcord.clicker.save";
-const SAVE_VERSION = 5;
+const SAVE_VERSION = 6;
+/** 効果音の ON/OFF の保存キー。ゲームのセーブとは別キー。 */
+const SOUND_KEY = "xcord.clicker.sound";
 /** 演出設定 (しっかり/控えめ) の保存キー。ゲームのセーブとは別キー。 */
 const EFFECTS_KEY = "xcord.clicker.effects";
 const TICK_MS = 100;
 /** コンボが続く猶予 (この間隔以内にクリックするとコンボ継続) */
 const COMBO_WINDOW_MS = 1500;
+/** コンボブースト中の猶予倍率 */
+const COMBO_BOOST_WINDOW_MULT = 2;
+/** コンボが切れたあとの減り方 (毎秒この数だけ減る。いきなり 0 にはならない) */
+const COMBO_DECAY_PER_SEC = 30;
 /** コンボ 1 あたりの威力加算 */
 const COMBO_PER_CLICK = 0.02;
 /** コンボ上限の初期値 */
-const COMBO_BASE_CAP = 100;
+const COMBO_BASE_CAP = 200;
+/** コンボ段階ボーナス: 到達した段階で即コイン (クリック威力の倍率) + 通知 */
+const COMBO_TIERS: { at: number; bonus: number; label: string }[] = [
+  { at: 50, bonus: 10, label: "コンボ 50！" },
+  { at: 100, bonus: 25, label: "コンボ 100！" },
+  { at: 200, bonus: 50, label: "コンボ 200！" },
+  { at: 300, bonus: 100, label: "コンボ 300！" },
+  { at: 500, bonus: 200, label: "コンボ 500！" },
+];
+/** コンボ 100 以上でクリック威力 1.5 倍、300 以上で 2 倍 */
+const COMBO_SURGE_100 = 1.5;
+const COMBO_SURGE_300 = 2;
 /** 転生 1 回あたりの永続ボーナス */
 const PRESTIGE_BONUS_PER_COUNT = 0.2;
 /** オフライン収入の上限の初期値 (時間) */
@@ -112,8 +131,18 @@ const GOLD_RUSH_SECONDS = 60;
 const GOLD_RUSH_MULT = 3;
 /** ジャックポット: 3 時間ぶんの生産 (所持金の 25% が上限) */
 const JACKPOT_MINUTES = 180;
+/** メガラッキー: 10 分ぶんの生産 (所持金の 50% が上限) */
+const MEGA_LUCKY_MINUTES = 600;
+/** コンボブースト: 30 秒間 コンボの猶予 2 倍・コンボ上限 2 倍 */
+const COMBO_BOOST_SECONDS = 30;
+/** 金のボーナスの出現間隔 (秒・基本)。金のボーナス出現率で割って短くなる */
+const GOLDEN_SPAWN_MIN_S = 45;
+const GOLDEN_SPAWN_MAX_S = 120;
+/** 金の連鎖: 金のボーナスを取るとこの確率で次が 10〜20 秒後に来る (報酬 1.5 倍) */
+const GOLDEN_CHAIN_CHANCE = 0.25;
+const GOLDEN_CHAIN_MULT = 1.5;
 
-type GoldenType = "lucky" | "frenzy" | "clickStorm" | "buildingFrenzy" | "jackpot" | "goldRush" | "luckyCoin";
+type GoldenType = "lucky" | "frenzy" | "clickStorm" | "buildingFrenzy" | "jackpot" | "goldRush" | "luckyCoin" | "megaLucky" | "comboBoost";
 
 const GOLDEN_META: Record<GoldenType, { icon: string; label: string; chip: string }> = {
   lucky: { icon: "🌟", label: "金のボーナス", chip: "bg-gradient-to-br from-yellow-200 via-amber-400 to-orange-500 shadow-amber-500/50" },
@@ -123,6 +152,8 @@ const GOLDEN_META: Record<GoldenType, { icon: string; label: string; chip: strin
   jackpot: { icon: "🎰", label: "ジャックポット", chip: "bg-gradient-to-br from-fuchsia-300 via-pink-500 to-purple-600 shadow-pink-500/50" },
   goldRush: { icon: "💰", label: "ゴールドラッシュ", chip: "bg-gradient-to-br from-amber-200 via-yellow-400 to-orange-500 shadow-amber-500/50" },
   luckyCoin: { icon: "🪙", label: "ラッキーコイン", chip: "bg-gradient-to-br from-yellow-100 via-amber-300 to-yellow-500 shadow-yellow-400/60" },
+  megaLucky: { icon: "💎", label: "メガラッキー", chip: "bg-gradient-to-br from-cyan-100 via-sky-300 to-blue-500 shadow-sky-400/60" },
+  comboBoost: { icon: "🌀", label: "コンボブースト", chip: "bg-gradient-to-br from-orange-200 via-amber-400 to-red-500 shadow-amber-500/50" },
 };
 
 /** 金のボーナスの出現率上限 (P0-2: 無限に積み上がると 0.1〜0.3 秒間隔で常駐化するため)。 */
@@ -218,6 +249,9 @@ type Save = {
   jackpots: number;
   goldRushes: number;
   luckyCoins: number;
+  /** メガラッキー・コンボブーストの獲得回数 (v6) */
+  megaLuckies: number;
+  comboBoosts: number;
   /** スキル型ゴールデンのジャスト回数 (v5 追加)。 */
   perfectGoldens: number;
   /** 勝負の戦績 (v5 追加・転生・覚醒でも引き継がれる)。 */
@@ -267,6 +301,8 @@ function emptySave(): Save {
     jackpots: 0,
     goldRushes: 0,
     luckyCoins: 0,
+    megaLuckies: 0,
+    comboBoosts: 0,
     perfectGoldens: 0,
     wagersPlayed: 0,
     wagersWon: 0,
@@ -279,7 +315,9 @@ function num(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
 }
 
-/** 破損・改ざんされたセーブでも落ちないよう 1 項目ずつ検証して復元する。v1/v2/v3/v4 からの移行あり。 */
+/** 破損・改ざんされたセーブでも落ちないよう 1 項目ずつ検証して復元する。
+ * v6 リニューアル: バージョンが v6 でないセーブ (v5 以前) は破棄して最初から始める。
+ * 旧記録はローカルの gameStats のクリッカー累計も一緒に消す (サーバー DB は触らない)。 */
 function load(): Save {
   const base = emptySave();
   if (typeof window === "undefined") return base;
@@ -288,9 +326,11 @@ function load(): Save {
     if (!raw) return base;
     const p = JSON.parse(raw) as Partial<Save>;
     if (!p || typeof p !== "object") return base;
-    // v3 までのセーブには genLevels / coinSkin が無い。genLevels は空から、
-    // coinSkin は今までと同じ金のコイン ("gold") で始める。
-    // 研究は v5 から。v3/v4 のセーブには無いので空から始める。
+    // v6 でないセーブは読まない。リニューアル前の記録はすべて消して最初から。
+    if (p.v !== SAVE_VERSION) {
+      resetClickerRecord();
+      return base;
+    }
     if (p.genLevels && typeof p.genLevels === "object") {
       for (const g of GENERATORS) {
         const n = (p.genLevels as Record<string, unknown>)[g.id];
@@ -400,6 +440,8 @@ function load(): Save {
     base.jackpots = Math.floor(num(p.jackpots));
     base.goldRushes = Math.floor(num(p.goldRushes));
     base.luckyCoins = Math.floor(num(p.luckyCoins));
+    base.megaLuckies = Math.floor(num(p.megaLuckies));
+    base.comboBoosts = Math.floor(num(p.comboBoosts));
     base.perfectGoldens = Math.floor(num(p.perfectGoldens));
     base.wagersPlayed = Math.floor(num(p.wagersPlayed));
     base.wagersWon = Math.floor(num(p.wagersWon));
@@ -459,6 +501,58 @@ function formatDuration(sec: number): string {
   if (h > 0) return `${h}時間${m}分`;
   if (m > 0) return `${m}分${s % 60}秒`;
   return `${s}秒`;
+}
+
+/** 効果音 (WebAudio のみ・音源ファイルなし)。ユーザー操作のあとにだけ鳴らす。 */
+let clickerAudioCtx: AudioContext | null = null;
+function clickerTone(freq: number, durSec: number, type: OscillatorType, vol: number, delaySec = 0) {
+  if (typeof window === "undefined") return;
+  try {
+    clickerAudioCtx ??= new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+    const ctx = clickerAudioCtx;
+    if (ctx.state === "suspended") void ctx.resume();
+    const t0 = ctx.currentTime + delaySec;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(vol, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + durSec + 0.02);
+  } catch {
+    /* 音が出なくても遊べる */
+  }
+}
+/** クリック音。コンボが高いほど音程が上がる (ドーパミン用)。 */
+function playClickSound(combo: number, quiet: boolean) {
+  const base = 440 + Math.min(combo, 200) * 2;
+  clickerTone(base, 0.06, "triangle", quiet ? 0.012 : 0.03);
+}
+/** クリティカル・金のボーナス・目標達成・転生の合図音。 */
+function playChime(kind: "crit" | "golden" | "milestone" | "prestige", quiet: boolean) {
+  const vol = quiet ? 0.02 : 0.05;
+  if (kind === "crit") {
+    clickerTone(1318, 0.12, "sine", vol);
+    clickerTone(1760, 0.18, "sine", vol, 0.07);
+  } else if (kind === "golden") {
+    clickerTone(880, 0.12, "sine", vol);
+    clickerTone(1174, 0.12, "sine", vol, 0.08);
+    clickerTone(1568, 0.2, "sine", vol, 0.16);
+  } else if (kind === "milestone") {
+    clickerTone(523, 0.12, "triangle", vol);
+    clickerTone(659, 0.12, "triangle", vol, 0.09);
+    clickerTone(784, 0.12, "triangle", vol, 0.18);
+    clickerTone(1046, 0.25, "triangle", vol, 0.27);
+  } else {
+    clickerTone(392, 0.14, "triangle", vol);
+    clickerTone(523, 0.14, "triangle", vol, 0.1);
+    clickerTone(659, 0.14, "triangle", vol, 0.2);
+    clickerTone(784, 0.14, "triangle", vol, 0.3);
+    clickerTone(1046, 0.3, "triangle", vol, 0.4);
+  }
 }
 
 type Mults = {
@@ -583,7 +677,8 @@ function computeMults(
     (s.globalUps["g_off24"] ? 4 : 0) +
     (s.globalUps["g_off48"] ? 8 : 0) +
     (s.globalUps["g_off96"] ? 16 : 0);
-  const clickSyncRate = (s.globalUps["g_clickSync"] ? 0.01 : 0) + (s.globalUps["g_clickSync2"] ? 0.02 : 0);
+  // クリックの生産連動 (v6: 基本 0.2% が常時つく。終盤でもクリックが生産に追いつく)。
+  const clickSyncRate = 0.002 + (s.globalUps["g_clickSync"] ? 0.01 : 0) + (s.globalUps["g_clickSync2"] ? 0.03 : 0);
   const critChance = CRIT_CHANCE + shopAdd("crit") + critChanceBonus;
   const critMult = CRIT_MULT + shopAdd("critMult");
   return { clickMult, prodMult, goldenRate, comboCap, offlineCapHours, clickSyncRate, critChance, critMult };
@@ -1183,6 +1278,8 @@ export default function ClickerGame() {
   const [goldRushUntil, setGoldRushUntil] = useState(0);
   const [clickStormUntil, setClickStormUntil] = useState(0);
   const [buildingFrenzy, setBuildingFrenzy] = useState<{ genId: string; until: number } | null>(null);
+  /** コンボブースト中 (30 秒間 コンボの猶予 2 倍・コンボ上限 2 倍)。 */
+  const [comboBoostUntil, setComboBoostUntil] = useState(0);
   const [golden, setGolden] = useState<{ id: number; x: number; y: number; expiresAt: number; spawnedAt: number; type: GoldenType } | null>(null);
   /** 勝負 (60 秒間クリックしてゲージをためる。運だけではなく行動で結果が決まる)。 */
   const [wager, setWager] = useState<{ bet: number; endsAt: number; clicks: number; rate: number } | null>(null);
@@ -1206,6 +1303,8 @@ export default function ClickerGame() {
   const [openGenCats, setOpenGenCats] = useState<Record<string, boolean>>({});
   /** 演出設定 (しっかり/控えめ)。ゲームのセーブとは別キーで保存する。 */
   const [effects, setEffects] = useState<"full" | "calm">("full");
+  /** 効果音の ON/OFF。ゲームのセーブとは別キーで保存する。 */
+  const [soundOn, setSoundOn] = useState(true);
   /** 全画面モード */
   const [isFullscreen, setIsFullscreen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1219,6 +1318,12 @@ export default function ClickerGame() {
   const goldRushUntilRef = useRef(0);
   const clickStormUntilRef = useRef(0);
   const buildingFrenzyRef = useRef<{ genId: string; until: number } | null>(null);
+  const comboBoostUntilRef = useRef(0);
+  /** 今のコンボで到達済みの段階ボーナス (一番高い段階)。コンボが 0 になるとリセット。 */
+  const comboTierHitRef = useRef(0);
+  /** 金の連鎖中 (次の金のボーナスは報酬 1.5 倍)。 */
+  const chainRef = useRef(false);
+  const soundRef = useRef(true);
   const goldenRef = useRef<{ id: number; x: number; y: number; expiresAt: number; spawnedAt: number; type: GoldenType } | null>(null);
   const wagerRef = useRef<{ bet: number; endsAt: number; clicks: number; rate: number } | null>(null);
   const boostRef = useRef<{ until: number; mult: number; label: string } | null>(null);
@@ -1247,6 +1352,11 @@ export default function ClickerGame() {
         setEffects(saved);
         effectsRef.current = saved;
       }
+      const soundSaved = window.localStorage.getItem(SOUND_KEY);
+      if (soundSaved === "off") {
+        setSoundOn(false);
+        soundRef.current = false;
+      }
     } catch {
       /* 読めなくても遊べる */
     }
@@ -1261,6 +1371,17 @@ export default function ClickerGame() {
     effectsRef.current = mode;
     try {
       window.localStorage.setItem(EFFECTS_KEY, mode);
+    } catch {
+      /* 保存できなくても遊べる */
+    }
+  }, []);
+
+  /** 効果音の ON/OFF (ゲームのセーブとは別キーに保存)。 */
+  const setSoundMode = useCallback((on: boolean) => {
+    setSoundOn(on);
+    soundRef.current = on;
+    try {
+      window.localStorage.setItem(SOUND_KEY, on ? "on" : "off");
     } catch {
       /* 保存できなくても遊べる */
     }
@@ -1298,7 +1419,12 @@ export default function ClickerGame() {
     perSecondRef.current = perSecond;
   }, [perSecond]);
 
-  const comboMult = 1 + Math.min(combo, mults.comboCap) * COMBO_PER_CLICK;
+  const comboBoostActive = now < comboBoostUntil;
+  /** コンボブースト中はコンボ上限が 2 倍になる。 */
+  const effComboCap = comboBoostActive ? mults.comboCap * 2 : mults.comboCap;
+  /** コンボ 100 以上で 1.5 倍、300 以上で 2 倍の段階サージ。 */
+  const comboSurgeMult = combo >= 300 ? COMBO_SURGE_300 : combo >= 100 ? COMBO_SURGE_100 : 1;
+  const comboMult = (1 + Math.min(combo, effComboCap) * COMBO_PER_CLICK) * comboSurgeMult;
   const clickPower = (baseClickPower + perSecond * mults.clickSyncRate) * comboMult * (clickStormActive ? CLICK_STORM_MULT : 1);
 
   const frenzyActive = now < frenzyUntil;
@@ -1307,7 +1433,11 @@ export default function ClickerGame() {
   const boostMult = boostActive ? boost!.mult : 1;
   const effPerSecond = perSecond * (frenzyActive ? FRENZY_MULT : 1) * (goldRushActive ? GOLD_RUSH_MULT : 1) * boostMult;
   const comboLeft = combo > 0 ? Math.max(0, (COMBO_WINDOW_MS - (now - lastClickRef.current)) / COMBO_WINDOW_MS) : 0;
-  const comboTier = combo >= 100 ? "🔥 爆発的コンボ！" : combo >= 30 ? "🔥 燃えてる！" : combo >= 10 ? "✨ 熱い！" : combo > 0 ? "コンボ中" : "";
+  const comboTier = combo >= 500 ? "💥 神コンボ！" : combo >= 300 ? "🔥 超燃えてる！" : combo >= 200 ? "🔥 爆発的コンボ！" : combo >= 100 ? "🔥 燃えてる！" : combo >= 50 ? "✨ 熱い！" : combo >= 10 ? "✨ コンボ中" : combo > 0 ? "コンボ中" : "";
+  /** 次のコンボ段階までの進み具合 (0〜1)。段階ボーナスのバー用。 */
+  const nextComboTier = COMBO_TIERS.find((t) => combo < t.at) ?? null;
+  const prevComboTierAt = [...COMBO_TIERS].reverse().find((t) => combo >= t.at)?.at ?? 0;
+  const comboTierProgress = nextComboTier ? Math.min(1, (combo - prevComboTierAt) / (nextComboTier.at - prevComboTierAt)) : 1;
 
   /** 転生・覚醒のときだけ出す紙吹雪 (演出のみ・控えめモードでは出さない)。 */
   const spawnConfetti = useCallback(() => {
@@ -1426,37 +1556,45 @@ export default function ClickerGame() {
       const perf = performance.now();
       const dt = Math.min(1, (perf - last) / 1000);
       last = perf;
+      // コンボは切れてもいきなり 0 にならず、毎秒 30 ずつゆっくり減る (猶予が残る)。
       if (comboRef.current > 0 && nowMs - lastClickRef.current > COMBO_WINDOW_MS) {
-        comboRef.current = 0;
-        setCombo(0);
+        comboRef.current = Math.max(0, comboRef.current - COMBO_DECAY_PER_SEC * dt);
+        if (comboRef.current <= 0) comboTierHitRef.current = 0;
+        setCombo(Math.floor(comboRef.current));
       }
       const g = goldenRef.current;
       if (!g && nowMs >= nextGoldenAtRef.current) {
         const ownedTotal = GENERATORS.reduce((a, gen) => a + (stateRef.current.gens[gen.id] ?? 0), 0);
         const roll = Math.random();
-        // 出現の間隔は従来通り 60〜180 秒 (種類だけ増やす)。
+        // 出現の間隔は 45〜120 秒 (v6 で短くした)。種類は 9 種。
         const type: GoldenType =
           ownedTotal === 0
-            ? roll < 0.4
+            ? roll < 0.35
               ? "lucky"
-              : roll < 0.7
+              : roll < 0.6
                 ? "frenzy"
-                : roll < 0.85
+                : roll < 0.75
                   ? "jackpot"
-                  : "luckyCoin"
+                  : roll < 0.9
+                    ? "megaLucky"
+                    : "luckyCoin"
             : roll < 0.25
               ? "lucky"
-              : roll < 0.45
+              : roll < 0.42
                 ? "frenzy"
-                : roll < 0.6
+                : roll < 0.56
                   ? "clickStorm"
-                  : roll < 0.75
+                  : roll < 0.7
                     ? "buildingFrenzy"
-                    : roll < 0.8
+                    : roll < 0.76
                       ? "jackpot"
-                      : roll < 0.92
+                      : roll < 0.84
                         ? "goldRush"
-                        : "luckyCoin";
+                        : roll < 0.9
+                          ? "megaLucky"
+                          : roll < 0.96
+                            ? "comboBoost"
+                            : "luckyCoin";
         const visibleMs = type === "luckyCoin" ? LUCKY_COIN_VISIBLE_MS : GOLDEN_VISIBLE_MS;
         const ng = { id: ++popId.current, x: 8 + Math.random() * 68, y: 10 + Math.random() * 55, expiresAt: nowMs + visibleMs, spawnedAt: nowMs, type };
         goldenRef.current = ng;
@@ -1464,7 +1602,7 @@ export default function ClickerGame() {
       } else if (g && nowMs > g.expiresAt) {
         goldenRef.current = null;
         setGolden(null);
-        nextGoldenAtRef.current = nowMs + ((60 + Math.random() * 120) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
+        nextGoldenAtRef.current = nowMs + ((GOLDEN_SPAWN_MIN_S + Math.random() * (GOLDEN_SPAWN_MAX_S - GOLDEN_SPAWN_MIN_S)) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
       }
       // 勝負の時間切れ (クリック数で結果が決まる)。
       const w = wagerRef.current;
@@ -1497,6 +1635,7 @@ export default function ClickerGame() {
     });
     const last = reached[reached.length - 1];
     setToast({ id: Date.now(), text: `🎉 目標達成「${last.title}」: ${last.desc}` });
+    if (soundRef.current) playChime("milestone", effectsRef.current === "calm");
     updateScoreRecord("clicker:total", state.totalEarned);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.totalEarned, loaded]);
@@ -1594,6 +1733,12 @@ export default function ClickerGame() {
   useEffect(() => {
     buildingFrenzyRef.current = buildingFrenzy;
   }, [buildingFrenzy]);
+  useEffect(() => {
+    comboBoostUntilRef.current = comboBoostUntil;
+  }, [comboBoostUntil]);
+  useEffect(() => {
+    soundRef.current = soundOn;
+  }, [soundOn]);
 
   const click = useCallback(
     (e: React.MouseEvent<HTMLButtonElement> | React.PointerEvent<HTMLButtonElement>) => {
@@ -1601,10 +1746,14 @@ export default function ClickerGame() {
       if (e.button !== 0) return;
       const nowMs = Date.now();
       setPressCount((n) => n + 1);
-      const newCombo = nowMs - lastClickRef.current <= COMBO_WINDOW_MS ? comboRef.current + 1 : 1;
+      // コンボブースト中は猶予 2 倍・上限 2 倍。
+      const boostActive = nowMs < comboBoostUntilRef.current;
+      const winMs = boostActive ? COMBO_WINDOW_MS * COMBO_BOOST_WINDOW_MULT : COMBO_WINDOW_MS;
+      const newCombo = nowMs - lastClickRef.current <= winMs ? comboRef.current + 1 : 1;
       lastClickRef.current = nowMs;
       comboRef.current = newCombo;
       setCombo(newCombo);
+      if (newCombo === 1) comboTierHitRef.current = 0;
       clickTimesRef.current = [...clickTimesRef.current.filter((t) => nowMs - t <= 60_000), nowMs];
       // 勝負中はクリックがゲージになる (行動で結果が決まる)。
       if (wagerRef.current) {
@@ -1612,7 +1761,9 @@ export default function ClickerGame() {
         wagerRef.current = { ...w, clicks: w.clicks + 1 };
         setWager(wagerRef.current);
       }
-      const comboMultNow = 1 + Math.min(newCombo, mults.comboCap) * COMBO_PER_CLICK;
+      const effCap = boostActive ? mults.comboCap * 2 : mults.comboCap;
+      const surge = newCombo >= 300 ? COMBO_SURGE_300 : newCombo >= 100 ? COMBO_SURGE_100 : 1;
+      const comboMultNow = (1 + Math.min(newCombo, effCap) * COMBO_PER_CLICK) * surge;
       const stormMult = nowMs < clickStormUntilRef.current ? CLICK_STORM_MULT : 1;
       const isCrit = Math.random() < multsRef.current.critChance;
       let power = (baseClickPower + perSecondRef.current * multsRef.current.clickSyncRate) * comboMultNow * stormMult;
@@ -1630,16 +1781,34 @@ export default function ClickerGame() {
       // +N は毎回同じ位置（コイン上部の中央）から出す。クリック位置で出すと
       // 数字の出る場所が毎回変わって見づらいため。横ブレも決定的な小さい値に。
       setPops((p) => [
-        ...p.slice(-8),
+        ...p.slice(-12),
         { id, x: rect.width / 2, y: rect.height * 0.2, dx: ((id % 3) - 1) * 12, text: isCrit ? `+${formatNumber(power)} クリティカル！` : `+${formatNumber(power)}`, crit: isCrit },
       ]);
       setTimeout(() => setPops((p) => p.filter((x) => x.id !== id)), 700);
+      // コンボ段階ボーナス: 50/100/200/300/500 に到達したら即コイン + 通知。
+      let tierBonus = 0;
+      let tierLabel = "";
+      for (const t of COMBO_TIERS) {
+        if (newCombo >= t.at && comboTierHitRef.current < t.at) {
+          tierBonus = power * t.bonus;
+          tierLabel = t.label;
+          comboTierHitRef.current = t.at;
+        }
+      }
+      if (tierLabel) {
+        setToast({ id: Date.now(), text: `🔥 ${tierLabel} ボーナス +${formatNumber(tierBonus)} コイン！` });
+        if (soundRef.current) playChime("milestone", effectsRef.current === "calm");
+      }
+      if (soundRef.current) {
+        playClickSound(newCombo, effectsRef.current === "calm");
+        if (isCrit) playChime("crit", effectsRef.current === "calm");
+      }
       setState((s) => ({
         ...s,
-        coins: s.coins + power,
+        coins: s.coins + power + tierBonus,
         totalClicks: s.totalClicks + 1,
-        totalEarned: s.totalEarned + power,
-        totalEarnedRun: s.totalEarnedRun + power,
+        totalEarned: s.totalEarned + power + tierBonus,
+        totalEarnedRun: s.totalEarnedRun + power + tierBonus,
         bestCombo: Math.max(s.bestCombo, newCombo),
         bestClickPower: Math.max(s.bestClickPower, power),
         crits: s.crits + (isCrit ? 1 : 0),
@@ -1659,7 +1828,17 @@ export default function ClickerGame() {
     if (!g) return;
     goldenRef.current = null;
     setGolden(null);
-    nextGoldenAtRef.current = Date.now() + ((60 + Math.random() * 120) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
+    // 金の連鎖: 25% で次の金のボーナスが 10〜20 秒後に来る (報酬 1.5 倍)。
+    const chained = chainRef.current;
+    chainRef.current = false;
+    if (Math.random() < GOLDEN_CHAIN_CHANCE) {
+      chainRef.current = true;
+      nextGoldenAtRef.current = Date.now() + (10 + Math.random() * 10) * 1000;
+    } else {
+      nextGoldenAtRef.current = Date.now() + ((GOLDEN_SPAWN_MIN_S + Math.random() * (GOLDEN_SPAWN_MAX_S - GOLDEN_SPAWN_MIN_S)) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
+    }
+    const chainMult = chained ? GOLDEN_CHAIN_MULT : 1;
+    const chainLabel = chained ? "⛓️ 連鎖×1.5！ " : "";
     // スキル型ゴールデン: 光るリング (1秒周期) が一番強い瞬間に押すと報酬アップ。外しても通常報酬。
     const phase = ((Date.now() - g.spawnedAt) % GOLDEN_TIMING_CYCLE_MS) / GOLDEN_TIMING_CYCLE_MS;
     const timingMult = phase < GOLDEN_TIMING_PERFECT ? 3 : phase < GOLDEN_TIMING_GOOD ? 2 : 1;
@@ -1667,51 +1846,72 @@ export default function ClickerGame() {
     const timingLabel = timingMult === 3 ? "🎯 ジャスト！" : timingMult === 2 ? "👍 グッド！" : "";
     if (g.type === "lucky") {
       // ラッキー: 15 分ぶんの生産か所持金の 15% の小さい方 (最低 +100)
-      const reward = Math.max(100, Math.min(perSecond * 900, stateRef.current.coins * 0.15)) * timingMult;
+      const reward = Math.max(100, Math.min(perSecond * 900, stateRef.current.coins * 0.15)) * timingMult * chainMult;
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
-      setToast({ id: Date.now(), text: `${timingLabel}🌟 ラッキー！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🌟 ラッキー！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "frenzy") {
       // フィーバー: 30 秒間 生産 x7 (タイミングが良いと持続時間が伸びる)
-      const secs = Math.round(FRENZY_SECONDS * durMult);
+      const secs = Math.round(FRENZY_SECONDS * durMult * chainMult);
       frenzyUntilRef.current = Date.now() + secs * 1000;
       setFrenzyUntil(frenzyUntilRef.current);
       setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, frenzies: s.frenzies + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
-      setToast({ id: Date.now(), text: `${timingLabel}🔥 フィーバー！ ${secs}秒間 生産 x${FRENZY_MULT}` });
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🔥 フィーバー！ ${secs}秒間 生産 x${FRENZY_MULT}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "clickStorm") {
       // クリックスストーム: 15 秒間 クリック威力 x10 (タイミングが良いと持続時間が伸びる)
-      const secs = Math.round(CLICK_STORM_SECONDS * durMult);
+      const secs = Math.round(CLICK_STORM_SECONDS * durMult * chainMult);
       clickStormUntilRef.current = Date.now() + secs * 1000;
       setClickStormUntil(clickStormUntilRef.current);
       setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, clickStorms: s.clickStorms + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
-      setToast({ id: Date.now(), text: `${timingLabel}⚡ クリックスストーム！ ${secs}秒間 クリック威力 x${CLICK_STORM_MULT}` });
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}⚡ クリックスストーム！ ${secs}秒間 クリック威力 x${CLICK_STORM_MULT}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "jackpot") {
       // ジャックポット: 3 時間ぶんの生産か所持金の 25% の小さい方 (最低 +1,000)
-      const reward = Math.max(1_000, Math.min(perSecond * 60 * JACKPOT_MINUTES, stateRef.current.coins * 0.25)) * timingMult;
+      const reward = Math.max(1_000, Math.min(perSecond * 60 * JACKPOT_MINUTES, stateRef.current.coins * 0.25)) * timingMult * chainMult;
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, jackpots: s.jackpots + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
-      setToast({ id: Date.now(), text: `${timingLabel}🎰 ジャックポット！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🎰 ジャックポット！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "goldRush") {
       // ゴールドラッシュ: 60 秒間 生産 x3 (タイミングが良いと持続時間が伸びる)
-      const secs = Math.round(GOLD_RUSH_SECONDS * durMult);
+      const secs = Math.round(GOLD_RUSH_SECONDS * durMult * chainMult);
       goldRushUntilRef.current = Date.now() + secs * 1000;
       setGoldRushUntil(goldRushUntilRef.current);
       setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, goldRushes: s.goldRushes + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
-      setToast({ id: Date.now(), text: `${timingLabel}💰 ゴールドラッシュ！ ${secs}秒間 生産 x${GOLD_RUSH_MULT}` });
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}💰 ゴールドラッシュ！ ${secs}秒間 生産 x${GOLD_RUSH_MULT}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "luckyCoin") {
       // ラッキーコイン: 30 分ぶんの生産か所持金の 10% の小さい方 (最低 +500)
-      const reward = Math.max(500, Math.min(perSecond * 1800, stateRef.current.coins * 0.1)) * timingMult;
+      const reward = Math.max(500, Math.min(perSecond * 1800, stateRef.current.coins * 0.1)) * timingMult * chainMult;
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, luckyCoins: s.luckyCoins + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
-      setToast({ id: Date.now(), text: `${timingLabel}🪙 ラッキーコイン！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🪙 ラッキーコイン！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
+    } else if (g.type === "megaLucky") {
+      // メガラッキー: 10 分ぶんの生産か所持金の 50% の小さい方 (最低 +10,000)
+      const reward = Math.max(10_000, Math.min(perSecond * 60 * MEGA_LUCKY_MINUTES, stateRef.current.coins * 0.5)) * timingMult * chainMult;
+      setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, megaLuckies: s.megaLuckies + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}💎 メガラッキー！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
+    } else if (g.type === "comboBoost") {
+      // コンボブースト: 30 秒間 コンボの猶予 2 倍・コンボ上限 2 倍 (タイミングが良いと持続時間が伸びる)
+      const secs = Math.round(COMBO_BOOST_SECONDS * durMult * chainMult);
+      comboBoostUntilRef.current = Date.now() + secs * 1000;
+      setComboBoostUntil(comboBoostUntilRef.current);
+      setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, comboBoosts: s.comboBoosts + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🌀 コンボブースト！ ${secs}秒間 コンボの猶予・上限 2 倍` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else {
       // 施設フィーバー: ランダムな所持施設 1 種が 30 秒間 生産 x10 (タイミングが良いと持続時間が伸びる)
       const owned = GENERATORS.filter((gen) => (stateRef.current.gens[gen.id] ?? 0) > 0);
       const target = owned.length > 0 ? owned[Math.floor(Math.random() * owned.length)] : null;
       if (!target) return;
-      const secs = Math.round(BUILDING_FRENZY_SECONDS * durMult);
+      const secs = Math.round(BUILDING_FRENZY_SECONDS * durMult * chainMult);
       const bf = { genId: target.id, until: Date.now() + secs * 1000 };
       buildingFrenzyRef.current = bf;
       setBuildingFrenzy(bf);
       setState((s) => ({ ...s, goldenClicked: s.goldenClicked + 1, buildingFrenzies: s.buildingFrenzies + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
-      setToast({ id: Date.now(), text: `${timingLabel}🏭 ${target.name}フィーバー！ ${secs}秒間 生産 x${BUILDING_FRENZY_MULT}` });
+      setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🏭 ${target.name}フィーバー！ ${secs}秒間 生産 x${BUILDING_FRENZY_MULT}` });
+      if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     }
   };
 
@@ -1966,6 +2166,7 @@ export default function ClickerGame() {
     const startCoins = 10_000 * (state.prestigeShop["p_start"] ?? 0) + 100_000 * (state.prestigeShop["p_start2"] ?? 0);
     setCombo(0);
     comboRef.current = 0;
+    comboTierHitRef.current = 0;
     frenzyUntilRef.current = 0;
     setFrenzyUntil(0);
     goldRushUntilRef.current = 0;
@@ -2027,6 +2228,7 @@ export default function ClickerGame() {
     updateScoreRecord("clicker:total", state.totalEarned);
     // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
     if (effectsRef.current !== "calm") setCelebrate({ kind: "prestige", text: "転生！", sub: `転生ポイント +${gain} ・ 3分間 生産×2` });
+    if (soundRef.current) playChime("prestige", effectsRef.current === "calm");
     setToast({ id: Date.now(), text: `🔄 転生完了！ 転生ポイント +${gain}` });
   };
 
@@ -2041,6 +2243,7 @@ export default function ClickerGame() {
     const startCoins = 1_000_000 * (state.ascensionShop["a_start"] ?? 0) + 10_000_000 * (state.ascensionShop["a_start2"] ?? 0);
     setCombo(0);
     comboRef.current = 0;
+    comboTierHitRef.current = 0;
     frenzyUntilRef.current = 0;
     setFrenzyUntil(0);
     goldRushUntilRef.current = 0;
@@ -2101,6 +2304,7 @@ export default function ClickerGame() {
     updateScoreRecord("clicker:total", state.totalEarned);
     // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
     if (effectsRef.current !== "calm") setCelebrate({ kind: "ascension", text: "覚醒！", sub: `覚醒ポイント +${aGain} ・ 5分間 生産×2` });
+    if (soundRef.current) playChime("prestige", effectsRef.current === "calm");
     setToast({ id: Date.now(), text: `✨ 覚醒完了！ 覚醒ポイント +${aGain}` });
   };
 
@@ -2135,6 +2339,7 @@ export default function ClickerGame() {
     setDailyAvailable(true);
     setCombo(0);
     comboRef.current = 0;
+    comboTierHitRef.current = 0;
     frenzyUntilRef.current = 0;
     setFrenzyUntil(0);
     goldRushUntilRef.current = 0;
@@ -2167,6 +2372,9 @@ export default function ClickerGame() {
   /** 今のクエスト (順番に1つずつ) とその進み具合 */
   const currentQuest = QUESTS.find((q) => !state.quests.includes(q.id)) ?? null;
   const currentQuestProgress = currentQuest ? questProgress(currentQuest, state) : 0;
+  /** 次のマイルストーン (累計獲得が目標を超えたら自動で付与される) とその進み具合 */
+  const nextMilestone = MILESTONES.find((m) => !state.milestones.includes(m.id)) ?? null;
+  const nextMilestoneProgress = nextMilestone ? Math.min(1, state.totalEarned / nextMilestone.target) : 1;
   /** 施設ごとの毎秒生産とシェア (記録タブの内訳用) */
   const productionBreakdown = useMemo(() => {
     const rows = GENERATORS.map((g) => {
@@ -2290,6 +2498,15 @@ export default function ClickerGame() {
             </button>
           </span>
           {isFullscreen && <span className="text-[11px] text-white/70">Escキーで終了</span>}
+          <button
+            type="button"
+            onClick={() => setSoundMode(!soundOn)}
+            aria-label={soundOn ? "効果音をオフにする" : "効果音をオンにする"}
+            title={soundOn ? "効果音オン (クリックでオフ)" : "効果音オフ (クリックでオン)"}
+            className="rounded-full bg-white/10 px-2 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20"
+          >
+            {soundOn ? "🔊 音あり" : "🔇 音なし"}
+          </button>
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -2425,12 +2642,50 @@ export default function ClickerGame() {
         <div className="min-h-[16px] text-xs text-white/60 tabular-nums">
           {(state.prestiges > 0 || state.ascensions > 0 || mults.clickSyncRate > 0) && (
             <>
-              {state.prestiges > 0 && <span className="text-violet-300">転生ボーナス +{state.prestiges * 25}%</span>}
+              {state.prestiges > 0 && <span className="text-violet-300">転生ボーナス +{state.prestiges * 20}%</span>}
               {state.ascensions > 0 && <span className="text-amber-300"> ・ 覚醒ボーナス +{state.ascensions * 100}%</span>}
               {mults.clickSyncRate > 0 && <span className="text-cyan-300"> ・ 生産連動 +{formatNumber(perSecond * mults.clickSyncRate)}</span>}
             </>
           )}
         </div>
+      </div>
+
+      {/* コンボメーター + 次の目標 (いつも次がある・見える化) */}
+      <div className="game-chip rounded-3xl p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-black text-orange-300 tabular-nums">
+            {combo > 0 ? `🔥 ${combo} コンボ ×${comboMult.toFixed(2)}` : "コンボなし — 連打で威力アップ！"}
+          </span>
+          <span className="text-[11px] text-white/70 tabular-nums">
+            {nextComboTier ? `次は ${nextComboTier.at} でボーナス！` : "コンボMAX！"}
+            {comboBoostActive && " 🌀 ブースト中"}
+          </span>
+        </div>
+        <div className="h-2.5 rounded-full bg-white/10 overflow-hidden">
+          <div className="h-full rounded-full bg-gradient-to-r from-amber-400 via-orange-500 to-red-500 transition-all duration-150" style={{ width: `${combo > 0 ? comboTierProgress * 100 : 0}%` }} />
+        </div>
+        {nextMilestone && (
+          <div>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-white/80">🎯 次の目標「{nextMilestone.title}」({nextMilestone.desc})</span>
+              <span className="text-white/70 tabular-nums">{formatNumber(state.totalEarned)} / {formatNumber(nextMilestone.target)}</span>
+            </div>
+            <div className="mt-1 h-2 rounded-full bg-white/10 overflow-hidden">
+              <div className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400" style={{ width: `${nextMilestoneProgress * 100}%` }} />
+            </div>
+          </div>
+        )}
+        {currentQuest && (
+          <div>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-white/80">📜 クエスト「{currentQuest.title}」</span>
+              <span className="text-white/70 tabular-nums">{formatNumber(Math.min(currentQuestProgress, currentQuest.target))} / {formatNumber(currentQuest.target)}</span>
+            </div>
+            <div className="mt-1 h-2 rounded-full bg-white/10 overflow-hidden">
+              <div className="h-full rounded-full bg-gradient-to-r from-violet-400 to-fuchsia-400" style={{ width: `${Math.min(1, currentQuestProgress / currentQuest.target) * 100}%` }} />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* クリック対象 + 金のボーナス */}
@@ -2480,7 +2735,7 @@ export default function ClickerGame() {
                 strokeWidth="3"
                 strokeLinecap="round"
                 strokeDasharray="301.6"
-                strokeDashoffset={301.6 * (1 - Math.min(combo, mults.comboCap) / mults.comboCap)}
+                strokeDashoffset={301.6 * (1 - Math.min(combo, effComboCap) / effComboCap)}
                 style={{ transform: "rotate(-90deg)", transformOrigin: "50% 50%", transition: "stroke-dashoffset 0.12s linear" }}
               />
             </svg>
@@ -3085,7 +3340,7 @@ export default function ClickerGame() {
             </div>
             <div className="text-xs text-white/70">
               転生ポイント <span className="font-black text-amber-300 tabular-nums">{formatNumber(state.prestigePoints)} pt</span>
-              {state.prestiges > 0 && <span> ・ 永続ボーナス 生産・クリック +{state.prestiges * 25}%</span>}
+              {state.prestiges > 0 && <span> ・ 永続ボーナス 生産・クリック +{state.prestiges * 20}%</span>}
             </div>
             <div className="text-xs text-white/60">
               今回の転生での累計獲得 {formatNumber(state.totalEarnedRun)} / {formatNumber(PRESTIGE_MIN_TOTAL)} コイン

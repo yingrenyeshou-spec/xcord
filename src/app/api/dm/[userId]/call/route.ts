@@ -75,11 +75,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
   const callId = String(body.callId || "");
   const action = String(body.action || "");
   const finalStatus = String(body.status || "completed");
-  const durationSec = Number(body.durationSec || 0);
   if (!callId || !action) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });
   // action は answer / end のみ。不正な値でも「応答済み」プッシュが
   // 両者に飛ばないよう、DB 更新もプッシュも行わず 400 にする。
   if (action !== "answer" && action !== "end") return NextResponse.json({ error: "actionが不正です" }, { status: 400 });
+  // status も最終状態の allowlist のみ。終了済みの通話を "ringing" に
+  // 書き換えて「呼び出し中…」と表示させる偽装を防ぐ。
+  const ALLOWED_FINAL_STATUSES = ["completed", "cancelled", "declined", "missed", "failed"];
+  if (!ALLOWED_FINAL_STATUSES.includes(finalStatus)) {
+    return NextResponse.json({ error: "statusが不正です" }, { status: 400 });
+  }
 
   // 自分宛の通話ログを「自分が受信側」として探す。発信者 (from) は callId に含まれるので
   // 反転パターンも探す。
@@ -106,14 +111,22 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
     if (!record.answeredAt && meId === record.fromId && (finalStatus === "completed" || finalStatus === "cancelled")) {
       resolvedStatus = "missed";
     }
-    // durationSec は 0 のまま上書きしない。相手が切った側のタブが
-    // 遅れて durationSec: 0 で PATCH すると、先に保存された正しい通話時間が消えてしまうため。
-    // 正の値が来たときだけ記録する。
+    // durationSec はクライアント申告を信用しない。サーバー側で answeredAt
+    // からの実測値を算出し、24時間でクランプする。未応答 (不在着信) は
+    // 通話時間 0 のまま。既に記録済みの値は上書きしない (遅れて届いた
+    // もう一方の end PATCH で通話時間が伸びないように)。
+    const endedAt = new Date();
     const updateData: { status: string; endedAt: Date; durationSec?: number } = {
       status: resolvedStatus,
-      endedAt: new Date(),
+      endedAt,
     };
-    if (durationSec > 0) updateData.durationSec = Math.floor(durationSec);
+    if (record.answeredAt && !record.durationSec) {
+      const serverDurationSec = Math.min(
+        86_400,
+        Math.max(0, Math.floor((endedAt.getTime() - record.answeredAt.getTime()) / 1000))
+      );
+      if (serverDurationSec > 0) updateData.durationSec = serverDurationSec;
+    }
     await prisma.dMCallLog.update({
       where: { id: record.id },
       data: updateData,

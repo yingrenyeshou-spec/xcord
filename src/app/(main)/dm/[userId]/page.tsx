@@ -130,6 +130,8 @@ export default function DMChatPage() {
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
   const reactingRef = useRef<Set<string>>(new Set());
+  // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
+  const sendingRef = useRef(false);
   const didRestoreScrollRef = useRef(false);
   const wasNearBottomRef = useRef(true);
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
@@ -318,6 +320,8 @@ export default function DMChatPage() {
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     const finalText = runChatCommand(text) ?? text;
     const notifySendFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました", kind: "discord" } }));
@@ -342,6 +346,8 @@ export default function DMChatPage() {
       }
     } catch {
       notifySendFailed();
+    } finally {
+      sendingRef.current = false;
     }
   };
 
@@ -359,21 +365,38 @@ export default function DMChatPage() {
 
   const saveEdit = async () => {
     if (!editingId) return;
-    const res = await fetch(`/api/dm/messages/${editingId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: editText }),
-    });
-    if (res.ok) {
-      setEditingId(null);
-      mutate();
+    const notifyEditFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの編集に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/dm/messages/${editingId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: editText }),
+      });
+      if (res.ok) {
+        setEditingId(null);
+        mutate();
+      } else {
+        notifyEditFailed();
+      }
+    } catch {
+      notifyEditFailed();
     }
   };
 
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
-    const res = await fetch(`/api/dm/messages/${msgId}`, { method: "DELETE" });
-    if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+    const notifyDeleteFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの削除に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/dm/messages/${msgId}`, { method: "DELETE" });
+      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      else notifyDeleteFailed();
+    } catch {
+      notifyDeleteFailed();
+    }
   };
 
   const react = async (messageId: string, emoji: string) => {

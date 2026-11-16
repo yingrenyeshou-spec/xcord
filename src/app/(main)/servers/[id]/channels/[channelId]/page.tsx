@@ -1774,6 +1774,8 @@ function TextChannelPanel({
   const typingStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingHeartbeatTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const typingActiveRef = useRef(false);
+  // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (DM・グループと同じ方式)。
+  const sendingRef = useRef(false);
   const [newMessageCount, setNewMessageCount] = useState(0);
   // 過去メッセージの読み込み（D-2）: 初回は最新50件だけ取り、ボタンを押すたびに
   // さらに古い50件を olderMessages にためる。SWR の再検証（15秒）は最新50件
@@ -2137,31 +2139,40 @@ function TextChannelPanel({
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     const finalText = runChatCommand(text) ?? text;
-    const res = await fetch(`/api/channels/${channelId}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
-      const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
-      [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
-      setText(""); setImages([]); setReplyTo(null);
-      stopTyping();
-      // 送信後は既読リセット(送信前ガードをリセットし、次の既読更新を通す)
-      hasMarkedReadRef.current = false;
-      markChannelRead(true);
-      const { _notif, ...msg } = data;
-      mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
-      // 自分が送ったメッセージは必ず最下部へスクロール
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
       });
-    } else {
-      const msg = (data as any)?.error || "メッセージの送信に失敗しました。もう一度お試しください。";
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg, kind: "discord" } }));
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
+        const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
+        [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
+        setText(""); setImages([]); setReplyTo(null);
+        stopTyping();
+        // 送信後は既読リセット(送信前ガードをリセットし、次の既読更新を通す)
+        hasMarkedReadRef.current = false;
+        markChannelRead(true);
+        const { _notif, ...msg } = data;
+        mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
+        // 自分が送ったメッセージは必ず最下部へスクロール
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+        });
+      } else {
+        const msg = (data as any)?.error || "メッセージの送信に失敗しました。もう一度お試しください。";
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg, kind: "discord" } }));
+      }
+    } catch {
+      // 通信失敗も無言にしない (DM・グループと同じトースト)。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました。もう一度お試しください。", kind: "discord" } }));
+    } finally {
+      sendingRef.current = false;
     }
   };
 
