@@ -373,7 +373,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dair: { damage: 16, startup: fr(14), active: fr(5), recovery: fr(35), landingLagF: 14, spike: true, autocancel: [[1, 2], [50, Infinity]] },
     },
     specials: {
-      neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 26, baseKb: 420, growthKb: 4.4, lift: 200, startup: fr(19), active: fr(5), recovery: fr(23), reach: 52, radius: 44 },
+      neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 28, baseKb: 420, growthKb: 4.4, lift: 200, startup: fr(19), active: fr(5), recovery: fr(23), reach: 52, radius: 44 },
       // 横必殺: 本家は発生 20F / 総 62F だが、20F にすると入力時のダッシュの惰性で相手を通り過ぎて当たらなくなる
       // (engine に突進の制御がないため。2026-11-14 実測: 20F だと約 106px 進み、60px 先の相手を素通り)。
       // 総 F だけ本家 62F に合わせ、発生は 8F のまま。engine 側で突進を抑えられれば 20F にできる。

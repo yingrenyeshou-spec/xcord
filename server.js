@@ -1115,7 +1115,7 @@ app.prepare().then(() => {
               dair: { damage: 16, startup: fighterFr(14), active: fighterFr(5), recovery: fighterFr(35), landingLagF: 14, spike: true, autocancel: [[1, 2], [50, Infinity]] },
           },
           specials: {
-              neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 26, baseKb: 420, growthKb: 4.4, lift: 200, startup: fighterFr(19), active: fighterFr(5), recovery: fighterFr(23), reach: 52, radius: 44 },
+              neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 28, baseKb: 420, growthKb: 4.4, lift: 200, startup: fighterFr(19), active: fighterFr(5), recovery: fighterFr(23), reach: 52, radius: 44 },
               // 横必殺: 本家は発生 20F / 総 62F だが、20F にすると入力時のダッシュの惰性で相手を通り過ぎて当たらなくなる
               // (engine に突進の制御がないため。2026-11-14 実測: 20F だと約 106px 進み、60px 先の相手を素通り)。
               // 総 F だけ本家 62F に合わせ、発生は 8F のまま。engine 側で突進を抑えられれば 20F にできる。
@@ -2086,11 +2086,13 @@ app.prepare().then(() => {
           holdUsedAttack: false,
           holdUsedShield: false,
           holdUsedGrab: false,
+          holdUsedSpecial: false,
           upBUsed: false,
           wallJumpUsed: false,
           wallJumps: 0,
           punchCharge: 0,
           punchCharging: false,
+          punchPreChargeT: 0,
           samusCharge: 0,
           samusCharging: false,
           samusBallT: 0,
@@ -2112,6 +2114,11 @@ app.prepare().then(() => {
           throwAnim: null,
           cargoArmorT: 0,
           buryEscapeT: 0,
+          wallSplatT: 0,
+          bounceVx: 0,
+          bounceVy: 0,
+          bounceLockT: 0,
+          launchVy: 0,
           crown: "head",
           crownRespawnT: 0,
           heldCrownOf: null,
@@ -2144,6 +2151,7 @@ app.prepare().then(() => {
           attackBuffer: 0,
           shieldBuffer: 0,
           grabBuffer: 0,
+          specialBuffer: 0,
           attackEdgeAt: -1,
           landingLag: 0,
           dropThrough: 0,
@@ -2164,6 +2172,7 @@ app.prepare().then(() => {
           prevTaunt: false,
           smashCharge: null,
           koCount: 0,
+          kos: 0,
           dealt: 0,
           taken: 0,
           // スティーブ (本家 STEVE_SPEC §0/§4): 開始時の素材は土 36・木 18・鉄 3・
@@ -3796,6 +3805,24 @@ app.prepare().then(() => {
           return null;
       return frame >= spec.activeF && frame < spec.endF ? spec : null;
   }
+  /** 上Bの上昇速度 (px/s)。P1 個別化: 上昇系の上Bは全員 −800px/s で持続だけが
+      違っていたが、本家は技ごとに初速・持続が違う。BOUNCE_FTILT_SHIELD §4
+      (本家の上昇量は公表なし) のため、現状の実測値を維持しつつ、疑いのある
+      ものだけ調整する。DK (−550)・クルール (−430) は 2026-11-15 の実測調整済み
+      の値を維持する。ファルコンダイブは現状 27.4u と低すぎる疑いがあるため、
+      同じコマンドつかみ上Bのダークダイブ並み (~50u) へ上げる (実測で調整)。
+      上昇速度は 1 箇所に集約し、汎用上昇・ドルフィン・ファルコンダイブの
+      各サイトから呼ぶ。 */
+  function fighterUpBRiseSpeed(f, beh) {
+      if (beh === "spinningKong")
+          return f.charId === "donkeyKong" ? -550 : -430;
+      // ファルコンダイブ: コマンドつかみ上B (ダークダイブと同じ枠)。
+      // 現状 −750 だと上昇 27.4u で低すぎる。ダークダイブ並み (~50u) にするため
+      // −1030 に上げる (実測で調整。能動 16F・初速 −1030 で約 51u)。
+      if (beh === "falconDive")
+          return -1030;
+      return -800;
+  }
   /** コマンドつかみの解放 (投げ・外れ・被弾・撃墜時): 掴まれた相手の grabbedBy を消し、
       掴んだ側の commandGrab を消す。 */
   function fighterReleaseCommandGrab(state, grabber) {
@@ -3996,11 +4023,11 @@ app.prepare().then(() => {
       return now - tail[0].t <= totalWindow;
   }
   /** 地上受け身 (本家 §5)。11F 以内にシールドを押していた & 40F ロックアウト中でない
-      & メテオの叩きつけでない & 空中回避着地でない & 吹っ飛ばされている、の全てを
-      満たすときのみ成立。方向を押していれば前転・後転受け身、それ以外はその場受け身。 */
+      & 空中回避着地でない & 吹っ飛ばされている、の全てを満たすときのみ成立。方向を押していれば前転・後転受け身、それ以外はその場受け身。
+      メテオの叩きつけも本家通り受け身が取れる (P1: 旧 `f.meteorSlam` の受け身禁止は本家にないため解除)。 */
   function fighterTryGroundTech(f, state, input) {
       const airDodgeLanding = f.dodge != null && f.dodge.kind === "air";
-      if (f.techBuffer <= 0 || f.techLockout > 0 || f.meteorSlam || airDodgeLanding)
+      if (f.techBuffer <= 0 || f.techLockout > 0 || airDodgeLanding)
           return false;
       if (!(f.hitstun > 0 || f.tumble))
           return false;
@@ -4411,19 +4438,28 @@ app.prepare().then(() => {
       }
       // タンブル (本家 §1): 発射速度が 380px/s を超えるとタンブル状態になる。
       // 閾値は UI のタンブル描画 (空中 + ヒットストゥン + 速度 > 380) と同じ値。
+      // 床バウンド判定用に、タンブル開始時の vy (下方向の打ち出し速度) を記録する。
       const launchSpeed = Math.hypot(victim.vx, victim.vy);
       if (o.carry) {
           victim.tumble = false;
           victim.tumbleT = 0;
+          victim.launchVy = 0;
       }
       else if (launchSpeed > 380) {
           victim.tumble = true;
           victim.tumbleT = 0;
+          victim.launchVy = victim.vy;
       }
       else {
           victim.tumble = false;
           victim.tumbleT = 0;
+          victim.launchVy = 0;
       }
+      // 埋めからの吹っ飛び出し (本家 / P1): 埋まった相手にタンブルするほどの
+      // 強いヒットが当たると、埋めが解けてそのまま吹っ飛ぶ (1.2 倍ダメージは
+      // 既に掛かっている)。弱いヒット (タンブルしない) は埋まったまま。
+      if (victim.buried > 0 && victim.tumble)
+          victim.buried = 0;
       // ジャブ・ロック (本家 §5 / T-7): ダウン中の相手にタンブルしない弱いヒットが
       // 当たると、その場でロックされ寝たままになる (吹っ飛ばされず、ダウン解除しない)。
       // 3 回ロックされると次は浮く (本家と同じ)。運びヒットはロックしない。
@@ -4467,6 +4503,16 @@ app.prepare().then(() => {
           // コマンドつかみ (本家 §14-4): 掴み手が吹っ飛ばされたら相手を解放する。
           if (victim.commandGrab)
               fighterReleaseCommandGrab(state, victim);
+          // 通常つかみ・担ぎ (本家 §14-4 / P1): 担ぎ手 (DK) が吹っ飛ばされたら
+          // 相手を落とす。grabbing を消すと次ティックのつかまれブロックが
+          // grabbedBy を消して解放する (ダメージなし、その場に残る)。cargo /
+          // throwAnim も消す (投げモーション中の被弾は投げを中断する)。
+          // 担ぎ投げ中の KB アーマー (cargoArmorT) で吸収されたヒットはここに来ない。
+          if (victim.grabbing != null) {
+              victim.grabbing = null;
+              victim.cargo = false;
+              victim.throwAnim = null;
+          }
       }
       victim.jumpsLeft = Math.max(victim.jumpsLeft, 1);
       victim.lastHitBy = attacker.id;
@@ -4540,7 +4586,12 @@ app.prepare().then(() => {
           let crossTicks = 0;
           for (let i = 0; i < 180; i++) {
               // 重力 (落下上限付き。物理側と同じ式)。
-              pvy = Math.min(maxFall, pvy + grav * FIGHTER_STEP);
+              // ヒットストゥン中 (DamageFly) は吹っ飛び速度を落下上限で頭打ちにしない
+              // (物理側と同じ。メテオの高速落下を正しく予測するため)。
+              if (victim.hitstun > 0 && victim.tumble)
+                  pvy = pvy + grav * FIGHTER_STEP;
+              else
+                  pvy = Math.min(maxFall, pvy + grav * FIGHTER_STEP);
               // 空気抵抗 (横。操作不能時でも毎ティックかかる。物理側と同じ 380)。
               pvx = fighterApproach(pvx, 0, FIGHTER_AIR_FRICTION * FIGHTER_STEP);
               // バルーン減速 (本家 §9: 急減速の間は減速を boost² 倍。物理側と同じ)。
@@ -5497,6 +5548,12 @@ app.prepare().then(() => {
       // 最初の KO を取り消す。
       loser.stocks += 1;
       loser.koCount = Math.max(0, loser.koCount - 1);
+      // 撃墜数も戻す (P1)。最初の KO で加算された killer の kos を 1 戻す。
+      if (loser.lastHitBy != null && loser.lastHitBy !== loser.id) {
+          const killer = state.fighters.find((o) => o.id === loser.lastHitBy);
+          if (killer)
+              killer.kos = Math.max(0, killer.kos - 1);
+      }
       for (let i = state.koEvents.length - 1; i >= 0; i--) {
           if (state.koEvents[i].fighter === loser.id) {
               state.koEvents.splice(i, 1);
@@ -5675,6 +5732,22 @@ app.prepare().then(() => {
           f.attackBuffer = Math.max(0, f.attackBuffer - FIGHTER_STEP);
           f.shieldBuffer = Math.max(0, f.shieldBuffer - FIGHTER_STEP);
           f.grabBuffer = Math.max(0, f.grabBuffer - FIGHTER_STEP);
+          f.specialBuffer = Math.max(0, f.specialBuffer - FIGHTER_STEP);
+          // 壁スプラット (本家 §1 / P1): スプラットが終わったら反射速度で跳ね返る。
+          // 残りヒットストゥンは ×0.8 (地上メテオには適用されないが、壁・天井は対象)。
+          // バウンド後 18F は空中回避不可 (受け身は可)。
+          if (f.wallSplatT > 0) {
+              f.wallSplatT = Math.max(0, f.wallSplatT - FIGHTER_STEP);
+              if (f.wallSplatT <= 0) {
+                  f.vx = f.bounceVx;
+                  f.vy = f.bounceVy;
+                  f.bounceVx = 0;
+                  f.bounceVy = 0;
+                  f.hitstun *= 0.8;
+                  f.bounceLockT = 18 / 60;
+              }
+          }
+          f.bounceLockT = Math.max(0, f.bounceLockT - FIGHTER_STEP);
           // ヨッシーの二段ジャンプアーマーの有効時間 (NEW_CHARS N4)と
           // サムスのボムのモーフボール状態 (NEW_CHARS N12) を減らす。
           f.djArmorT = Math.max(0, f.djArmorT - FIGHTER_STEP);
@@ -5703,6 +5776,13 @@ app.prepare().then(() => {
           }
           else if (input.grab && !f.holdUsedGrab)
               f.grabBuffer = 0.15;
+          // 必殺技の入力バッファ (P1): 攻撃・シールド・つかみと同じ 9F + ホールドバッファ。
+          if (input.special && !f.prevSpecial) {
+              f.specialBuffer = 0.15;
+              f.holdUsedSpecial = false;
+          }
+          else if (input.special && !f.holdUsedSpecial)
+              f.specialBuffer = 0.15;
           if (f.tumble)
               f.tumbleT += FIGHTER_STEP;
           // スーパーアーマー (本家 §14-3) の backstop: 攻撃していない間は f.armor を消す。
@@ -6192,7 +6272,9 @@ app.prepare().then(() => {
                       f.dodge = { kind: "spot", dir: f.facing, t: 0, dur: fr.total / 60, inv: [fr.invStart, fr.invEnd] };
                   }
               }
-              else if (!f.airDodgeUsed) {
+              else if (!f.airDodgeUsed && f.bounceLockT <= 0) {
+                  // バウンド後 18F は空中回避不可 (本家 §1 / P1。受け身は可)。
+                  // 地上回避 (ロール・その場) にはロックアウトはない。
                   const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
                   const dirY = (input.down ? 1 : 0) - (input.up ? 1 : 0);
                   const len = Math.hypot(dirX, dirY) || 1;
@@ -6507,7 +6589,10 @@ app.prepare().then(() => {
                       vx: f.facing * 700, radius: 26, life: 1.2, gravity: 0,
                   });
               }
-              else if (input.special && !f.prevSpecial) {
+              else if (f.specialBuffer > 0) {
+                  // 必殺で飲み込む (必殺バッファ P1 で拾う)。
+                  f.specialBuffer = 0;
+                  f.holdUsedSpecial = true;
                   victim.swallowed = null;
                   f.swallowing = null;
                   victim.damage = Math.min(999, victim.damage + 8);
@@ -6773,18 +6858,28 @@ app.prepare().then(() => {
           // ---- DK ためパンチのチャージ (本家: B1回で自動ため開始、B再押しで発射。
           // リリースでは発射しない。シールド・つかみ・ジャンプ・方向キーでキャンセルでき、
           // ため量は保持される。フルチャージは 110F。サムスの chargeShot と同じ形)。
+          // ため開始には 7F のため前ラグがある (本家: ため前 7F。P1)。
           if (f.punchCharging) {
               const cancel = (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
                   (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
                   (input.up && !f.prevUp) || (input.down && !f.prevDown);
               if (cancel) {
                   f.punchCharging = false;
+                  f.punchPreChargeT = 0;
               }
-              else if (input.special && !f.prevSpecial) {
+              else if (f.specialBuffer > 0) {
                   // B 再押しで発射 (ため量はそのまま)。リリースでは発射しない。
+                  // 必殺バッファ (P1) で拾うため、硬直明けの再押しも発射できる。
+                  f.specialBuffer = 0;
+                  f.holdUsedSpecial = true;
                   f.punchCharging = false;
+                  f.punchPreChargeT = 0;
                   f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "chargePunch", charge: f.punchCharge, grounded: f.grounded };
                   f.punchCharge = 0;
+              }
+              else if (f.punchPreChargeT > 0) {
+                  // ため前ラグ (7F) の間はため量が増えない。
+                  f.punchPreChargeT = Math.max(0, f.punchPreChargeT - FIGHTER_STEP);
               }
               else {
                   f.punchCharge = Math.min(1, f.punchCharge + FIGHTER_STEP / (110 / 60));
@@ -6825,6 +6920,11 @@ app.prepare().then(() => {
               }
               else if (input.special) {
                   f.shieldBreakerCharge = Math.min(1, f.shieldBreakerCharge + FIGHTER_STEP / (60 / 60));
+                  // 浮動小数点の累積誤差で 1.0 ちょうどにならない (120 tick 後に
+                  // 0.9999999999999989) と `>= 1` が永遠に真にならないので、誤差範囲で
+                  // 1 に丸める (DK のためパンチと同じ 1 行スナップ。P1)。
+                  if (f.shieldBreakerCharge > 1 - 1e-9)
+                      f.shieldBreakerCharge = 1;
               }
               else {
                   f.shieldBreakerCharging = false;
@@ -7077,18 +7177,29 @@ app.prepare().then(() => {
                       // 旧「離すのが速ければチルト」は普通のタップ (0.12 秒超) でスマッシュに
                       // 化ける罠だったため廃止。方向を前から押していてもチルトになる。
                       f.attack = { kind: dir === "side" ? "ftilt" : dir === "up" ? "utilt" : "dtilt", t: 0, hits: false };
+                      // 横強のダッシュ慣性除去 (P1): 走りながらの横強はダッシュ初速
+                      // (~655px/s) が乗って実効リーチ 168px (本家並みの 101px の 1.66 倍)
+                      // になっていた。発動時に慣性を切る (判定数値は触らない)。
+                      if (f.attack.kind === "ftilt")
+                          f.vx = 0;
                   }
               }
           }
           // ---- スティーブの作業台召喚 (本家 §4): シールド＋必殺で新しい作業台を召喚する。
           // 発生 7F、シールドドロップを無視する。コストは木 2・石 4・鉄 1 のいずれか。
-          if (f.charId === "steve" && input.shield && input.special && !f.prevSpecial && canActBase && !busy && !attacking && !f.smashCharge && fighterSteveBenchCost(f) != null) {
+          // 必殺バッファ (P1) で拾う。
+          if (f.charId === "steve" && input.shield && f.specialBuffer > 0 && canActBase && !busy && !attacking && !f.smashCharge && fighterSteveBenchCost(f) != null) {
+              f.specialBuffer = 0;
+              f.holdUsedSpecial = true;
               f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "summonBench", grounded: f.grounded };
               f.fastFall = false;
           }
-          // ---- 必殺ワザの開始 ----
-          if (canAct && !busy && input.special && !f.prevSpecial && !attacking && !shielding && !f.smashCharge) {
+          // ---- 必殺ワザの開始 (必殺バッファ P1: 攻撃・シールド・つかみと同じ 9F) ----
+          if (canAct && !busy && f.specialBuffer > 0 && !attacking && !shielding && !f.smashCharge) {
               if (!(f.upBUsed && !f.grounded)) {
+                  // バッファを消費する (発火した入力はボタンを離すまで立て直さない)。
+                  f.specialBuffer = 0;
+                  f.holdUsedSpecial = true;
                   const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : "neutral";
                   const kind = dir === "neutral" ? "neutralB" : dir === "side" ? "sideB" : dir === "up" ? "upB" : "downB";
                   const spec = fighterSpecialDefOf(f, kind);
@@ -7111,6 +7222,8 @@ app.prepare().then(() => {
                       }
                       else {
                           f.punchCharging = true;
+                          // ため前ラグ 7F (本家。P1)。ラグ中はため量が増えない。
+                          f.punchPreChargeT = 7 / 60;
                       }
                   }
                   else if (spec.behavior === "chargeShot") {
@@ -7166,11 +7279,13 @@ app.prepare().then(() => {
                           f.attack.superMissile = (input.left && !f.prevLeft) || (input.right && !f.prevRight);
                       }
                       // ヨッシーのタマゴ投げ (NEW_CHARS N6): 空中で使うとホップで上昇する
-                      // (1 回の空中滞在で最大 3 回。上昇量は式 2.5×0.8^hops + 0.8×yU、上限 2.6 単位/F)。
+                      // (1 回の空中滞在で最大 3 回。上昇量は式 1.5×0.8^hops + 0.8×yU、上限 1.5 単位/F)。
                       // 4 回目以降はホップしない (本家と同じ)。使用後にヘルプレスにならない。
+                      // P1: 旧値は 2.5/上限 2.6 で 1 段目の上昇が 26.8u あり大きすぎた。
+                      // 本家は小さなホップ + 滞空なので、1 段目の上昇を約 10u にする。
                       if (f.charId === "yoshi" && kind === "upB" && !f.grounded && f.eggHops < 3) {
                           const yU = -f.vy / 350;
-                          const rise = Math.min(2.6, 2.5 * Math.pow(0.8, f.eggHops) + 0.8 * yU);
+                          const rise = Math.min(1.5, 1.5 * Math.pow(0.8, f.eggHops) + 0.8 * yU);
                           f.vy = -rise * 350;
                           f.eggHops += 1;
                       }
@@ -7228,6 +7343,11 @@ app.prepare().then(() => {
                   f.invuln = Math.max(f.invuln, 0.05);
               if (atk.kind === "rageDrive" && frame >= 1 && frame < 5)
                   f.invuln = Math.max(f.invuln, 0.05);
+              // ジャイアントパンチ (無ため): 本家は腕だけが無敵 F4–20 (部位無敵)。
+              // xcord は胴体ひとつの判定しかないため、全身無敵にすると体への攻撃まで
+              // 通らなくなり、無ためパンチがジャブで中断されなくなる (誤り)。部位無敵は
+              // 再現できないため、ここでは無敵を付けない (体は攻撃可能 = 本家と同じ)。
+              // フルチャージは SA F9–20 (fighterArmorFor) で受ける。
               // ---- 2026-11-15 新キャラの必殺ワザ (NEW_CHARS_2026-11-15.md) ----
               // 攻撃を出すとヨッシーの二段ジャンプアーマーは消える (本家 §4.5)。
               if (atk.t <= FIGHTER_STEP + 1e-9)
@@ -7236,9 +7356,13 @@ app.prepare().then(() => {
               // 段が進むと atk.t を 0 に戻し、新しい段の発生から数え直す。
               // 分岐は入力方向で決める (上 / 下 / 無方向 = 中立)。2 段目に下段はなく、
               // 下入力時は中立段になる (fighterAttackDefOf でフォールバックする)。
-              if (beh === "dancingBlade" && f.danceStage < 4 && input.special && !f.prevSpecial) {
+              if (beh === "dancingBlade" && f.danceStage < 4 && f.specialBuffer > 0) {
                   const cw = fighterDanceChainWindow(f);
                   if (cw && frame >= cw[0] && frame <= cw[1]) {
+                      // 必殺バッファ (P1) で拾う。窓が開く前に押した入力も、窓が開けば進む。
+                      // 進むときだけバッファを消費する (窓外の入力は次の段では使わない)。
+                      f.specialBuffer = 0;
+                      f.holdUsedSpecial = true;
                       f.danceStage += 1;
                       f.danceBranch = input.up ? "up" : input.down ? "down" : "neutral";
                       atk.t = 0;
@@ -7282,12 +7406,13 @@ app.prepare().then(() => {
                       f.invuln = Math.max(f.invuln, FIGHTER_STEP * 2);
               }
               // ドルフィンスラッシュ: 判定中は上昇する (本家と同じく復帰ワザ)。
+              // 上昇速度はワザ別 (P1: fighterUpBRiseSpeed)。
               if (beh === "dolphinSlash" && inActive)
-                  f.vy = -800;
+                  f.vy = fighterUpBRiseSpeed(f, beh);
               // ファルコンダイブ (コマンドつかみ): 判定中は上昇しながら前方の相手を掴む。
               // 掴みヒットは 5%。投げ 13% は fighterExecuteCommandGrabThrow で行う。
               if (beh === "falconDive" && inActive && !f.commandGrab) {
-                  f.vy = -750;
+                  f.vy = fighterUpBRiseSpeed(f, beh);
                   const v = fighterTryCommandGrabConnect(f, state, d.radius, 10);
                   if (v) {
                       fighterApplyHit(state, f, v, {
@@ -7298,7 +7423,7 @@ app.prepare().then(() => {
                   }
               }
               if (beh === "falconDive" && f.commandGrab) {
-                  f.vy = inActive ? -750 : 600;
+                  f.vy = inActive ? fighterUpBRiseSpeed(f, beh) : 600;
               }
               // ラプターブースト: 判定中は前方へ突進する。触れた相手には 6F 後に
               // ヒットが出る (本家と同じ)。地上版は上に跳ね上げ、空中版はメテオ。
@@ -7454,7 +7579,13 @@ app.prepare().then(() => {
                       }
                   }
                   // 必殺ボタン再押し・シールドで転がりをやめる (本家と同じ)。
-                  if ((input.special && !f.prevSpecial && frame > 10) || (input.shield && !f.prevShield)) {
+                  // 必殺バッファ (P1) で拾う (少し早い再押しも 10F を過ぎれば止まる)。
+                  const eggRollSpecialCancel = f.specialBuffer > 0 && frame > 10;
+                  if (eggRollSpecialCancel || (input.shield && !f.prevShield)) {
+                      if (eggRollSpecialCancel) {
+                          f.specialBuffer = 0;
+                          f.holdUsedSpecial = true;
+                      }
                       f.eggRoll = null;
                       f.attack = null;
                   }
@@ -7479,8 +7610,9 @@ app.prepare().then(() => {
               // しないため -430 が上限 (-450 だと復帰余裕は 15px しかなく、上昇中に
               // 上Bを出すと自滅しかねない)。判定は足元ベース (f.y + f.h < blast.top)。
               // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
-              // 他キャラは -800 のまま。
-              const riseSpeed = beh === "spinningKong" && f.charId === "donkeyKong" ? -550 : beh === "spinningKong" && f.charId === "krool" ? -430 : -800;
+              // 上昇速度はワザ別 (P1: fighterUpBRiseSpeed に集約。DK −550・クルール −430 は
+              // 上記の実測調整値、その他は −800)。
+              const riseSpeed = fighterUpBRiseSpeed(f, beh);
               if (rising)
                   f.vy = riseSpeed;
               // プロペラパックの巻き込み (クルールのみ): 判定中、近くにいる相手を上に運ぶ。
@@ -7597,7 +7729,10 @@ app.prepare().then(() => {
                       f.vx = fighterApproach(f.vx, sdir * 300, 2600 * FIGHTER_STEP);
               }
               // クッパの旋回要塞 (空中): B 連打でさらに上昇 (本家の B 連打と同じ)。
-              if (beh === "fortress" && !atk.grounded && inActive && input.special && !f.prevSpecial) {
+              // 必殺バッファ (P1) で拾う (1 回の連打 = 1 回のブースト)。
+              if (beh === "fortress" && !atk.grounded && inActive && f.specialBuffer > 0) {
+                  f.specialBuffer = 0;
+                  f.holdUsedSpecial = true;
                   atk.boost = Math.min(0.36, (atk.boost ?? 0) + 0.12);
               }
               if (beh === "fortress" && !atk.grounded && (atk.boost ?? 0) > 0 && atk.t >= d.startup + d.active) {
@@ -7831,7 +7966,10 @@ app.prepare().then(() => {
                   if (doZip) {
                       const dirX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
                       const dirY = input.down ? 1 : input.up ? -1 : 0;
-                      const dx = dirX !== 0 ? dirX : f.facing;
+                      // 真上ジップ (P1): 上だけを押したときは真上に飛ぶ (旧: 向きに
+                      // フォールバックして斜め上になっていた)。下だけも真下。
+                      // 無方向のときだけ向き＋上 (斜め上) にフォールバックする。
+                      const dx = dirX !== 0 ? dirX : dirY !== 0 ? 0 : f.facing;
                       const dy = dirY !== 0 ? dirY : -1;
                       // C-A5: 2 段目のジップは 1 段目と 30° 以上方向が違わないと出ない (本家)。
                       // 同じ方向への 2 段ジップは出ない (cos 30° = 0.866 より角度が小さいと不発)。
@@ -8037,7 +8175,13 @@ app.prepare().then(() => {
                   // キャンセルしても素材は失われない。
                   // 注意: 開始した必殺ボタン自身のエッジではキャンセルしない (開始と同ティックで
                   // 消えてしまうため)。6F 以降の必殺ボタンでキャンセルできる。
-                  if ((input.jump && !f.prevJump) || (input.shield && !f.prevShield) || (input.attack && !f.prevAttack) || ((input.special && !f.prevSpecial) && atk.t >= 6 / 60)) {
+                  // 必殺バッファ (P1) で拾う。
+                  const mineSpecialCancel = f.specialBuffer > 0 && atk.t >= 6 / 60;
+                  if ((input.jump && !f.prevJump) || (input.shield && !f.prevShield) || (input.attack && !f.prevAttack) || mineSpecialCancel) {
+                      if (mineSpecialCancel) {
+                          f.specialBuffer = 0;
+                          f.holdUsedSpecial = true;
+                      }
                       f.attack = null;
                       f.attackCooldown = 0.03;
                   }
@@ -8191,13 +8335,29 @@ app.prepare().then(() => {
                           hitCenter = back;
                       }
                   }
+                  // ジャイアントパンチの肘判定 (本家: フルチャージは拳 28% / 肘 18% (地上)、
+                  // 拳 25% / 肘 15% (空中) の 2 種。P1)。拳の円に当たらなくても、腕 (肘)
+                  // の円に当たれば肘のダメージでヒットする。両方重なる場合は拳が優先する。
+                  // 肘の円は拳の円の内側 (体から reach の 45% の位置、半径 30)。
+                  let hitElbow = false;
+                  if (!hit && beh === "chargePunch" && victim && victim.invuln <= 0 && !victim.ledge) {
+                      const elbow = { x: center.x - f.facing * d.reach * 0.55, y: center.y };
+                      if (fighterCircleHitsBox(elbow.x, elbow.y, 30, victim)) {
+                          hit = true;
+                          hitElbow = true;
+                          hitCenter = elbow;
+                      }
+                  }
                   if (hit && victim) {
                       // スマッシュのためは 1.5 倍までダメージが上がる (本家と同じ)。
                       // ジャイアントパンチは fighterAttackDefOf ですでにチャージ量がダメージに
                       // 織り込まれている (地上 10 + 18c / 空中 10 + 15c) ため、ここでは掛けない (二重計算になる)。
+                      // 肘は拳の 18/28 (地上)・15/25 (空中) 倍のダメージ (本家の比率。
+                      // 無ための肘は 6.4% / 6.0% 相当。ふっとびは拳と同じ近似)。
+                      const elbowScale = hitElbow ? ((atk.grounded ?? f.grounded) ? 18 / 28 : 15 / 25) : 1;
                       const chargeScale = beh === "chargePunch" ? 1 : 1 + 0.5 * (atk.charge ?? 0);
                       // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
-                      const dmg = d.damage * chargeScale * (atk.dmgScale ?? 1);
+                      const dmg = d.damage * chargeScale * elbowScale * (atk.dmgScale ?? 1);
                       const kbScale = 1 + 0.3 * (atk.charge ?? 0);
                       const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
                       const isCape = beh === "cape";
@@ -8364,7 +8524,12 @@ app.prepare().then(() => {
                   f.steveElytraDir = null;
                   f.steveFreefall = true;
               }
-              else if ((input.shield && !f.prevShield) || (input.special && !f.prevSpecial)) {
+              else if ((input.shield && !f.prevShield) || f.specialBuffer > 0) {
+                  // 必殺バッファ (P1) で拾う (必殺で滑空をやめる)。
+                  if (f.specialBuffer > 0) {
+                      f.specialBuffer = 0;
+                      f.holdUsedSpecial = true;
+                  }
                   f.steveElytraT = 0;
                   f.steveElytraDir = null;
                   f.steveFreefall = true;
@@ -8389,7 +8554,16 @@ app.prepare().then(() => {
           else {
               const maxFall = FIGHTER_MAX_FALL * char.fallSpeed;
               const ffVy = maxFall * (char.fastFallMult ?? FIGHTER_FAST_FALL_MULT);
-              f.vy = Math.min(f.fastFall ? ffVy : maxFall, f.vy + FIGHTER_GRAVITY * char.gravity * FIGHTER_STEP);
+              if (f.hitstun > 0 && f.tumble) {
+                  // ヒットストゥン中 (DamageFly): 吹っ飛び速度は落下上限で頭打ちにしない。
+                  // 本家は打ち出し速度をそのまま保つ (重力はかかる)。これがないとメテオの
+                  // 高速落下が FIGHTER_MAX_FALL (525) で潰れて床バウンドが一切起きない。
+                  // ヒットストゥンが終われば (DamageFall) 通常の落下上限に戻る。
+                  f.vy = f.vy + FIGHTER_GRAVITY * char.gravity * FIGHTER_STEP;
+              }
+              else {
+                  f.vy = Math.min(f.fastFall ? ffVy : maxFall, f.vy + FIGHTER_GRAVITY * char.gravity * FIGHTER_STEP);
+              }
           }
           f.vx = Math.max(-FIGHTER_MAX_HORIZONTAL, Math.min(FIGHTER_MAX_HORIZONTAL, f.vx));
           // バルーンふっとばし (本家 §9): 急減速の間は減速を boost² 倍にする。
@@ -8401,6 +8575,12 @@ app.prepare().then(() => {
               f.vx = fighterApproach(f.vx, 0, FIGHTER_AIR_FRICTION * extra * FIGHTER_STEP);
               if (f.vy < 0)
                   f.vy = fighterApproach(f.vy, 0, FIGHTER_GRAVITY * char.gravity * extra * FIGHTER_STEP);
+          }
+          // 壁スプラット中 (本家 §1 / P1): 壁・天井に張り付いて静止する。
+          // 重力・空中回避・バルーンの速度もここで消し、位置を動かさない。
+          if (f.wallSplatT > 0) {
+              f.vx = 0;
+              f.vy = 0;
           }
           const prevBottom = f.y + f.h;
           f.x += f.vx * FIGHTER_STEP;
@@ -8438,6 +8618,8 @@ app.prepare().then(() => {
                   }
               }
           }
+          // 着地直前の下方向速度 (床バウンド判定用。足場の衝突で vy が 0 にされる前に取る)。
+          const landVy = f.vy;
           // 壁 (oneWay=false の足場は横からも当たる)
           for (let pi = 0; pi < state.platforms.length; pi++) {
               const p = state.platforms[pi];
@@ -8446,6 +8628,9 @@ app.prepare().then(() => {
               const overlapX = f.x + f.w > p.x && f.x < p.x + p.w;
               const overlapY = f.y + f.h > p.y && f.y < p.y + p.h;
               if (!overlapY)
+                  continue;
+              // スプラット中は壁・天井に張り付いたまま (押し出し・着地をしない)。
+              if (f.wallSplatT > 0)
                   continue;
               // 上から乗る
               if (f.vy >= 0 && prevBottom <= p.y + 6 && overlapX) {
@@ -8507,6 +8692,34 @@ app.prepare().then(() => {
                       f.techLockT = 27 / 60;
                   }
                   state.techEvents.push({ fighter: f.id, kind: f.techKind, x: f.x + f.w / 2, y: f.y + f.h / 2 });
+              }
+              // 壁・天井バウンド (本家 §1 / P1): 受け身が入らなかった吹っ飛ばし中の
+              // 壁・天井接触は、スプラット (ヒットストゥン×0.15F、2〜20F) の後に
+              // 速度 ×0.95 で反射する。残りヒットストゥンは ×0.8 (スプラット終了時)。
+              // バウンド後 18F は空中回避不可 (受け身は可)。受け身が成立した場合は
+              // 上の受け身ブロックで運動量が吸収され、ここには来ない。
+              if ((f.hitstun > 0 || f.tumble) && f.wallSplatT <= 0) {
+                  const hitstunF = f.hitstun * 60;
+                  const splatF = Math.max(2, Math.min(20, hitstunF * 0.15));
+                  // 接触面の判定: 最も食い込みが小さい面が当たった面。
+                  const penL = f.x + f.w - p.x;
+                  const penR = p.x + p.w - f.x;
+                  const penT = f.y + f.h - p.y;
+                  const penB = p.y + p.h - f.y;
+                  const minPen = Math.min(penL, penR, penT, penB);
+                  f.wallSplatT = splatF / 60;
+                  if (minPen === penB && f.vy < 0) {
+                      // 天井 (下から当たった): 下向きに反射。
+                      f.bounceVx = f.vx * 0.95;
+                      f.bounceVy = -f.vy * 0.95;
+                  }
+                  else {
+                      // 壁: 横向きに反射 (天井以外は壁として扱う)。
+                      f.bounceVx = -f.vx * 0.95;
+                      f.bounceVy = f.vy * 0.95;
+                  }
+                  // スプラット中は押し出しをしない (張り付いたままにする)。
+                  continue;
               }
               // 横から入った場合は押し出す
               if (f.x + f.w / 2 < p.x + p.w / 2) {
@@ -8606,134 +8819,168 @@ app.prepare().then(() => {
           // ---- 着地 ----
           if (justLanded) {
               f.fastFall = false;
-              // ヨッシーのタマゴ投げのホップ回数は着地でリセット (NEW_CHARS N6)。
-              f.eggHops = 0;
-              // サムスのテザー回数・マルスの滞空は着地でリセット (C-A2 / C-A3)。
-              f.tetherUsed = 0;
-              f.tether = null;
-              f.danceStallUsed = false;
-              // ファルコンの行動不能 (空中ラプターブーストの空振り) は着地で回復。
-              f.helpless = false;
-              // ヨッシーの二段ジャンプアーマーは着地で消える (NEW_CHARS N4)。
-              f.djArmorT = 0;
-              // スティーブのエリトラ滑空・自由落下は着地で解除される (本家 §2)。
-              f.steveElytraT = 0;
-              f.steveElytraDir = null;
-              f.steveFreefall = false;
-              // 崖から手を離した後のブロック設置の禁止も着地で解除される (本家 §4)。
-              f.steveBlockLock = 0;
-              // 着地・被弾せずに崖をつかんだ回数をリセット (本家と同じ)
-              f.ledgeGrabs = 0;
-              // 着地でフットストゥールの連続回数をリセット (本家と同じ)。
-              f.footstools = 0;
-              // 受け身 (本家 §5): 予約が成立すれば着地隙なしで受け身を取る。
-              // タンブル着地 (受け身失敗) は通常より長い着地隙 (8F)。
+              // 地面バウンド (本家 §1 / P1): 受け身が成立すればバウンドしない。
+              // タンブル中に下方向の打ち出し速度 (launchVy) が 800px/s 以上で地面に
+              // 当たると、床 ×0.9、地上メテオ ×0.8 で跳ね返る。BOUNCE_FTILT_SHIELD の
+              // 「最小下方向初速 0.8」は吹っ飛びの初速 (下方向の打ち出し速度) であって
+              // 落下速度ではない。落下速度で判定すると重力で加速した上向き・横向きの
+              // 吹っ飛びまで跳ね返ってダウンしなくなるため、被弾時に記録した launchVy
+              // (打ち出し時の vy) をしきい値に使う。跳ね返りの速度は着地時の実速度
+              // (landVy) を ×0.9 / ×0.8 する。
+              // ヒットストゥン中の跳ね返りに限り、ヒットストゥンが終わった後の
+              // タンブル着地はダウンになる (跳ね返りの回数を自然に抑えるための近似。
+              // 本家はタンブル中ならヒットストゥン後も跳ね返る)。
               const teched = fighterTryGroundTech(f, state, input);
-              if (!teched && f.tumble) {
-                  if (f.meteorSlam) {
-                      // メテオ叩きつけは受け身できず、従来通り 8F の着地隙 (ダウンにはならない)。
-                      f.landingLag = Math.max(f.landingLag, 8 / 60);
-                  }
-                  else {
-                      // 受け身失敗でダウン (本家 §5 / R2): その場で寝たままになり、起き上がり攻撃・
-                      // 起き上がりロール・起き上がり (立ち上がり) を選べる。2 秒で自動起き上がり。
-                      // 着地でヒットストゥンは消える (本家と同じくダウン状態に置き換わる)。
-                      f.downed = 2.0;
-                      f.hitstun = 0;
-                  }
+              let bounced = false;
+              if (!teched && f.tumble && f.hitstun > 0 && f.launchVy >= 800) {
+                  f.vy = -landVy * (f.meteorSlam ? 0.8 : 0.9);
+                  f.grounded = false;
+                  f.groundPlatform = -1;
+                  // 地上メテオ以外は残りヒットストゥン ×0.8 (本家。地上メテオには適用されない)。
+                  if (!f.meteorSlam)
+                      f.hitstun *= 0.8;
+                  f.bounceLockT = 18 / 60;
+                  f.meteorSlam = false;
+                  // バウンドで打ち出し速度は消化される (2 回目の着地は落下扱いで跳ね返らない)。
+                  f.launchVy = 0;
+                  bounced = true;
               }
-              // シールドブレイクで吹っ飛んで着地したら、ブレイク時間いっぱいダウンする
-              // (本家: ブレイク → 吹っ飛び → 着地でダウンし、ふらふらが終わるまで寝たまま)。
-              if (f.shieldBreak > 0)
-                  f.downed = Math.max(f.downed, f.shieldBreak);
-              f.tumble = false;
-              f.tumbleT = 0;
-              f.meteorSlam = false;
-              if (!teched && f.dodge && f.dodge.kind === "air") {
-                  // 空中回避中に着地すると着地隙 (本家と同じ)。方向回避は 15F、無方向は 10F。
-                  const directional = (f.dodge.mvx ?? 0) !== 0 || (f.dodge.mvy ?? 0) !== 0;
-                  f.dodge = null;
-                  f.airDodgeDir = null;
-                  f.landingLag = Math.max(f.landingLag, directional ? 15 / 60 : 10 / 60);
+              if (bounced) {
+                  // バウンド: 着地扱いにしない (ジャンプ・上Bは回復しない、着地隙なし、
+                  // ダウンにもならない)。tumble / hitstun はそのまま残し、次ティックから再び落下する。
               }
-              if (!teched && f.attack) {
-                  // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
-                  // オートキャンセル窓で着地すると通常着地 (4F) になる (本家と同じ)。
-                  // 着地隙の間は移動も含めて行動できない (本家と同じ)。
-                  const wasUpB = f.attack.kind === "upB";
-                  const isAerial = f.attack.kind === "nair" || f.attack.kind === "fair" || f.attack.kind === "bair" ||
-                      f.attack.kind === "uair" || f.attack.kind === "dair";
-                  const def = fighterAttackDefOf(f, f.attack.kind);
-                  const frame = Math.floor(f.attack.t * 60) + 1;
-                  // 上必殺ワザの着地隙は技ごとに決まっている (本家 §14-4: ダークダイブ 30F、
-                  // デビルウィングス 24F)。未指定の上Bだけ従来の 15F (0.25 秒)。
-                  const lag = wasUpB ? (def.landingLagF > 0 ? def.landingLagF / 60 : 0.25) : isAerial ? (fighterIsAutocancel(def, frame) ? 4 / 60 : def.landingLagF / 60) : 0.07;
-                  f.landingLag = Math.max(f.landingLag, lag);
-                  // ストーン着地: 衝撃波。空中から着地したティックはこの直後に攻撃が消えるため、
-                  // 攻撃処理側の grounded チェックでは発火しない。着地処理で確実に発火させる
-                  // (カービィのストーン / クッパボム / ウィザードフットの空中着地が 0 ダメージだったバグ)。
-                  if (fighterBehaviorOf(f, f.attack.kind) === "stone" && !f.attack.spawned) {
-                      f.attack.spawned = true;
-                      fighterFireStoneShockwave(state, f, def, f.attack.kind);
-                  }
-                  // ファイナルカッター: 着地時に前方へ衝撃波を出す (本家と同じ)。
-                  // 従来は技が自然終了するまで地上にいなければ波が出ず、空中で使うと
-                  // ほぼ発火しなかった。
-                  if (fighterBehaviorOf(f, f.attack.kind) === "finalCutter" && !f.attack.spawned) {
-                      f.attack.spawned = true;
-                      f.cutterPending = false;
-                      fighterSpawnProjectile(state, f, "wave", {
-                          damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
-                          vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
-                          staleKind: "upB",
-                      });
-                  }
-                  // ダークダイブ: 着地時も頂点と同じ爆発 (本家と同じ)。
-                  if (fighterBehaviorOf(f, f.attack.kind) === "darkDive")
-                      fighterExplodeDarkDive(state, f);
-                  // コマンドつかみ (本家 §14-4): 運んで着地したら投げる (フライングスラム・
-                  // ヘヴンズドア・レイジドライブ・空中フレイムチョーク・ファルコンダイブ)。
-                  if (f.commandGrab) {
-                      const cgBeh = fighterBehaviorOf(f, f.attack.kind);
-                      const cgKind = f.attack.kind;
-                      if (cgBeh === "flyingSlam" || cgBeh === "heavensDoor" || cgBeh === "falconDive" || cgKind === "rageDrive" || (cgBeh === "flameChoke" && f.attack.cgAir)) {
-                          fighterExecuteCommandGrabThrow(state, f);
+              else {
+                  // ヨッシーのタマゴ投げのホップ回数は着地でリセット (NEW_CHARS N6)。
+                  f.eggHops = 0;
+                  // サムスのテザー回数・マルスの滞空は着地でリセット (C-A2 / C-A3)。
+                  f.tetherUsed = 0;
+                  f.tether = null;
+                  f.danceStallUsed = false;
+                  // ファルコンの行動不能 (空中ラプターブーストの空振り) は着地で回復。
+                  f.helpless = false;
+                  // ヨッシーの二段ジャンプアーマーは着地で消える (NEW_CHARS N4)。
+                  f.djArmorT = 0;
+                  // スティーブのエリトラ滑空・自由落下は着地で解除される (本家 §2)。
+                  f.steveElytraT = 0;
+                  f.steveElytraDir = null;
+                  f.steveFreefall = false;
+                  // 崖から手を離した後のブロック設置の禁止も着地で解除される (本家 §4)。
+                  f.steveBlockLock = 0;
+                  // 着地・被弾せずに崖をつかんだ回数をリセット (本家と同じ)
+                  f.ledgeGrabs = 0;
+                  // 着地でフットストゥールの連続回数をリセット (本家と同じ)。
+                  f.footstools = 0;
+                  // 受け身 (本家 §5): 予約が成立すれば着地隙なしで受け身を取る。
+                  // タンブル着地 (受け身失敗) は通常より長い着地隙 (8F)。
+                  // (teched はバウンド判定のためブロック冒頭で計算済み)
+                  if (!teched && f.tumble) {
+                      if (f.meteorSlam) {
+                          // メテオ叩きつけで受け身を取らなかった場合 (P1 で受け身可能になった):
+                          // 8F の着地隙 (ダウンにはならない)。強いメテオは上のバウンド判定で跳ね返る。
+                          f.landingLag = Math.max(f.landingLag, 8 / 60);
+                      }
+                      else {
+                          // 受け身失敗でダウン (本家 §5 / R2): その場で寝たままになり、起き上がり攻撃・
+                          // 起き上がりロール・起き上がり (立ち上がり) を選べる。2 秒で自動起き上がり。
+                          // 着地でヒットストゥンは消える (本家と同じくダウン状態に置き換わる)。
+                          f.downed = 2.0;
+                          f.hitstun = 0;
                       }
                   }
-                  // 着地ヒット (本家 §14-2): マリオ空下・フォックス空前の着地時に周囲へダメージ。
-                  // 金床の失敗モーション (C-A6: 鉄なし) は金床が出ていないため着地ヒットも出ない。
-                  if (def.landingHit && !f.attack.fail) {
-                      for (const o of state.fighters) {
-                          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
-                              continue;
-                          const dx = o.x + o.w / 2 - (f.x + f.w / 2);
-                          if (Math.abs(dx) < (def.landingHit.radius ?? 60) && Math.abs(o.y - f.y) < 80) {
-                              fighterApplyHit(state, f, o, {
-                                  damage: def.landingHit.damage, baseKb: def.landingHit.baseKb ?? def.baseKb, growthKb: def.landingHit.growthKb ?? def.growthKb, lift: def.landingHit.lift ?? def.lift,
-                                  dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, vyMult: def.vyMult, staleKind: f.attack.kind,
-                              });
+                  // シールドブレイクで吹っ飛んで着地したら、ブレイク時間いっぱいダウンする
+                  // (本家: ブレイク → 吹っ飛び → 着地でダウンし、ふらふらが終わるまで寝たまま)。
+                  if (f.shieldBreak > 0)
+                      f.downed = Math.max(f.downed, f.shieldBreak);
+                  f.tumble = false;
+                  f.tumbleT = 0;
+                  f.launchVy = 0;
+                  f.meteorSlam = false;
+                  if (!teched && f.dodge && f.dodge.kind === "air") {
+                      // 空中回避中に着地すると着地隙 (本家と同じ)。方向回避は 15F、無方向は 10F。
+                      const directional = (f.dodge.mvx ?? 0) !== 0 || (f.dodge.mvy ?? 0) !== 0;
+                      f.dodge = null;
+                      f.airDodgeDir = null;
+                      f.landingLag = Math.max(f.landingLag, directional ? 15 / 60 : 10 / 60);
+                  }
+                  if (!teched && f.attack) {
+                      // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
+                      // オートキャンセル窓で着地すると通常着地 (4F) になる (本家と同じ)。
+                      // 着地隙の間は移動も含めて行動できない (本家と同じ)。
+                      const wasUpB = f.attack.kind === "upB";
+                      const isAerial = f.attack.kind === "nair" || f.attack.kind === "fair" || f.attack.kind === "bair" ||
+                          f.attack.kind === "uair" || f.attack.kind === "dair";
+                      const def = fighterAttackDefOf(f, f.attack.kind);
+                      const frame = Math.floor(f.attack.t * 60) + 1;
+                      // 上必殺ワザの着地隙は技ごとに決まっている (本家 §14-4: ダークダイブ 30F、
+                      // デビルウィングス 24F)。未指定の上Bだけ従来の 15F (0.25 秒)。
+                      const lag = wasUpB ? (def.landingLagF > 0 ? def.landingLagF / 60 : 0.25) : isAerial ? (fighterIsAutocancel(def, frame) ? 4 / 60 : def.landingLagF / 60) : 0.07;
+                      f.landingLag = Math.max(f.landingLag, lag);
+                      // ストーン着地: 衝撃波。空中から着地したティックはこの直後に攻撃が消えるため、
+                      // 攻撃処理側の grounded チェックでは発火しない。着地処理で確実に発火させる
+                      // (カービィのストーン / クッパボム / ウィザードフットの空中着地が 0 ダメージだったバグ)。
+                      if (fighterBehaviorOf(f, f.attack.kind) === "stone" && !f.attack.spawned) {
+                          f.attack.spawned = true;
+                          fighterFireStoneShockwave(state, f, def, f.attack.kind);
+                      }
+                      // ファイナルカッター: 着地時に前方へ衝撃波を出す (本家と同じ)。
+                      // 従来は技が自然終了するまで地上にいなければ波が出ず、空中で使うと
+                      // ほぼ発火しなかった。
+                      if (fighterBehaviorOf(f, f.attack.kind) === "finalCutter" && !f.attack.spawned) {
+                          f.attack.spawned = true;
+                          f.cutterPending = false;
+                          fighterSpawnProjectile(state, f, "wave", {
+                              damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
+                              vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
+                              staleKind: "upB",
+                          });
+                      }
+                      // ダークダイブ: 着地時も頂点と同じ爆発 (本家と同じ)。
+                      if (fighterBehaviorOf(f, f.attack.kind) === "darkDive")
+                          fighterExplodeDarkDive(state, f);
+                      // コマンドつかみ (本家 §14-4): 運んで着地したら投げる (フライングスラム・
+                      // ヘヴンズドア・レイジドライブ・空中フレイムチョーク・ファルコンダイブ)。
+                      if (f.commandGrab) {
+                          const cgBeh = fighterBehaviorOf(f, f.attack.kind);
+                          const cgKind = f.attack.kind;
+                          if (cgBeh === "flyingSlam" || cgBeh === "heavensDoor" || cgBeh === "falconDive" || cgKind === "rageDrive" || (cgBeh === "flameChoke" && f.attack.cgAir)) {
+                              fighterExecuteCommandGrabThrow(state, f);
                           }
                       }
+                      // 着地ヒット (本家 §14-2): マリオ空下・フォックス空前の着地時に周囲へダメージ。
+                      // 金床の失敗モーション (C-A6: 鉄なし) は金床が出ていないため着地ヒットも出ない。
+                      if (def.landingHit && !f.attack.fail) {
+                          for (const o of state.fighters) {
+                              if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                                  continue;
+                              const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+                              if (Math.abs(dx) < (def.landingHit.radius ?? 60) && Math.abs(o.y - f.y) < 80) {
+                                  fighterApplyHit(state, f, o, {
+                                      damage: def.landingHit.damage, baseKb: def.landingHit.baseKb ?? def.baseKb, growthKb: def.landingHit.growthKb ?? def.growthKb, lift: def.landingHit.lift ?? def.lift,
+                                      dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, vyMult: def.vyMult, staleKind: f.attack.kind,
+                                  });
+                              }
+                          }
+                      }
+                      f.attack = null;
+                      // 着地で攻撃が消えた場合も 16F フットストゥールできない (本家 §8)。
+                      f.footstoolLockout = 16 / 60;
+                      f.attackCooldown = Math.max(f.attackCooldown, 0.03);
                   }
-                  f.attack = null;
-                  // 着地で攻撃が消えた場合も 16F フットストゥールできない (本家 §8)。
-                  f.footstoolLockout = 16 / 60;
-                  f.attackCooldown = Math.max(f.attackCooldown, 0.03);
-              }
-              else if (!teched) {
-                  // ファイナルカッター: 技が終わった後の着地でも衝撃波を出す。
-                  // 高い位置から使うと技終了までに着地しないため、フラグが残っている。
-                  if (f.cutterPending) {
-                      f.cutterPending = false;
-                      fighterSpawnProjectile(state, f, "wave", {
-                          damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
-                          vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
-                          staleKind: "upB",
-                      });
+                  else if (!teched) {
+                      // ファイナルカッター: 技が終わった後の着地でも衝撃波を出す。
+                      // 高い位置から使うと技終了までに着地しないため、フラグが残っている。
+                      if (f.cutterPending) {
+                          f.cutterPending = false;
+                          fighterSpawnProjectile(state, f, "wave", {
+                              damage: 6, baseKb: 200, growthKb: 2.0, lift: 80,
+                              vx: f.facing * 420, radius: 26, life: 1.4, gravity: 0,
+                              staleKind: "upB",
+                          });
+                      }
+                      // 空振り着地も硬着地 4F の隙がある (本家と同じ)
+                      f.landingLag = Math.max(f.landingLag, 4 / 60);
                   }
-                  // 空振り着地も硬着地 4F の隙がある (本家と同じ)
-                  f.landingLag = Math.max(f.landingLag, 4 / 60);
-              }
+              } // else (バウンドしなかった場合の着地処理) の終わり
           }
           // ---- がけつかまり判定 ----
           // がけのマグネット範囲は本家並みに広く取る (旧: 横 42px・縦 -14〜+80px では
@@ -8839,6 +9086,13 @@ app.prepare().then(() => {
           if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt)) {
               f.stocks = Math.max(0, f.stocks - 1);
               f.koCount += 1;
+              // 撃墜数 (KO 数。結果画面用。P1): 最後に当てた相手に 1 加算する。
+              // 自滅 (lastHitBy が自分 or null) は誰にも加算しない。
+              if (f.lastHitBy != null && f.lastHitBy !== f.id) {
+                  const killer = state.fighters.find((o) => o.id === f.lastHitBy);
+                  if (killer)
+                      killer.kos += 1;
+              }
               // コマンドつかみ (本家 §14-4): 撃墜された掴み手は相手を解放する。
               if (f.commandGrab)
                   fighterReleaseCommandGrab(state, f);

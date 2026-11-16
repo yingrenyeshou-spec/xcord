@@ -17,7 +17,7 @@ import {
 import {
   CHARACTER_LIST, cpuNumberLabel, getCharacter, type CharacterId,
 } from "@/lib/fighterCharacters";
-import { interpAttackPose, interpStatePose, interpThrowPose } from "@/lib/fighterKeyframes";
+import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { reportGameResult } from "@/lib/gameStats";
 import { Dices, Keyboard, X } from "lucide-react";
 
@@ -4741,10 +4741,19 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   // 投げの振り抜きポーズ (releaseThrow の直後 0.35 秒。方向別)。
   const tf = throwFlashById.get(f.id);
   const throwPose: "up" | "down" | "fwd" | "back" | null = tf && t - tf.at < 0.35 ? tf.dir : null;
+  // 投げの振り (P1): 投げモーション中 (解放前) は throwAnim の方向・経過Fで
+  // キーフレーム補間する。旧: 投げ中は idle のままだった (解放後のフラッシュのみ)。
+  // 投げキーフレームは投げ開始からのFで記録されているので、interpThrowPose には
+  // (経過F − 解放F) を渡す (内部で解放Fを足して投げ開始からのFになる)。
+  const ta = f.throwAnim;
+  const throwAnimDir: "up" | "down" | "fwd" | "back" | null = ta
+    ? ta.dir === "f" ? "fwd" : ta.dir === "b" ? "back" : ta.dir === "u" ? "up" : "down"
+    : null;
+  const throwDir = throwPose ?? throwAnimDir;
   // しゃがみ: 下を押して地上に静止しているとき (エンジンにしゃがみ状態はない)。
   const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
   const pose: FighterPose =
-    throwPose ? "attack"
+    throwDir ? "attack"
     : f.shieldBreak > 0 ? "dizzy"
     : f.ledge ? "ledge"
     : f.tauntT > 0 ? "taunt"
@@ -4757,16 +4766,25 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   // タンブル回転 (360°スピン): 蓄積した回転角で往復の揺れを置き換える。
   const spin = tumbleSpinAngle(f, t);
   if (spin !== 0) anim.tumble = spin;
-  // 投げの振り抜き: 方向別に腕・体のポーズを上書きする。
-  // 1Fキーフレーム補間 (§34): 解放後のフォロースルー (解放F + 経過F) で補間する。
+  // 投げの振り・振り抜き: 方向別に腕・体のポーズを上書きする。
+  // 1Fキーフレーム補間 (§34): 投げ中は投げ開始からの経過F、解放後は
+  // 解放F + 経過F で補間する (P1: 投げ中も補間。旧: 投げ中は idle)。
+  // 運搬への移行 (ta.transition) にはキーフレームが無いので持ち上げる簡易ポーズ。
   // データが無い投げは従来の簡易ポーズのまま。
-  if (throwPose && tf) {
-    const kfThrow = interpThrowPose(f.charId, throwPose, (t - tf.at) * 60);
-    if (kfThrow) applyAnimPose(anim, kfThrow, 1);
-    else if (throwPose === "fwd") { anim.armReach = 1; anim.lean = 0.18; }
-    else if (throwPose === "back") { anim.armBackReach = 1; anim.lean = -0.15; }
-    else if (throwPose === "up") { anim.armUp = 1; anim.armReach = 0.3; }
-    else { anim.crouch = 0.7; anim.armReach = 0.8; anim.armUp = -0.5; }
+  if (throwDir) {
+    if (ta && ta.transition) {
+      anim.armUp = 0.8; anim.crouch = 0.4; anim.lean = -0.1;
+    } else {
+      const dirKey = throwDir === "up" ? "u" : throwDir === "down" ? "d" : throwDir === "fwd" ? "f" : "b";
+      const releaseF = THROW_RELEASE_F[f.charId]?.[dirKey] ?? 0;
+      const kfFrame = throwPose && tf ? (t - tf.at) * 60 : ta ? ta.t * 60 - releaseF : 0;
+      const kfThrow = interpThrowPose(f.charId, throwDir, kfFrame);
+      if (kfThrow) applyAnimPose(anim, kfThrow, 1);
+      else if (throwDir === "fwd") { anim.armReach = 1; anim.lean = 0.18; }
+      else if (throwDir === "back") { anim.armBackReach = 1; anim.lean = -0.15; }
+      else if (throwDir === "up") { anim.armUp = 1; anim.armReach = 0.3; }
+      else { anim.crouch = 0.7; anim.armReach = 0.8; anim.armUp = -0.5; }
+    }
   }
   // フットストゥール: 踏んだ側は小ジャンプの跳ね返りポーズ (既存の上昇ポーズと同じ値)。
   // 踏まれた側は少し潰れて頭を下げる (本家で踏まれると固まる/落下するのを見せるだけ)。
@@ -5512,7 +5530,7 @@ function MoveList({ charId }: { charId: CharacterId }) {
       </table>
       <p className="mt-1 text-[11px] text-white/45">発生は60fps換算。投げ：つかみ中に方向＋J／パンメル：J。受け身：倒れた瞬間に方向キー／起き上がり攻撃：倒れた状態でJ。がけ受け身：壁・天井に当たる直前にL。</p>
       {charId === "donkeyKong" && (
-        <p className="mt-1 text-[11px] text-white/45">DK：K長押しでためパンチ（最大26%）。横Bで埋め、つかみ中は運べる。</p>
+        <p className="mt-1 text-[11px] text-white/45">DK：K長押しでためパンチ（最大28%）。横Bで埋め、つかみ中は運べる。</p>
       )}
       {charId === "krool" && (
         <p className="mt-1 text-[11px] text-white/45">クルール：空後・空下はメテオ。上Bは相手を運んで上昇。</p>
@@ -6560,7 +6578,7 @@ export default function FighterGame() {
 
           {phase === "result" && (
             <div className="absolute inset-0 bg-black/65 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-4 text-center">
-              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME!</div>
+              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME SET!</div>
               {hud.timeoutWin && <div className="fg-fade-up text-white/80 font-bold text-sm">時間切れ！</div>}
               <div className="fg-fade-up text-white font-black text-2xl">
                 {mode === "cpu"
@@ -6569,8 +6587,18 @@ export default function FighterGame() {
                     : `${getCharacter(hud.p2.charId).name} の勝ち…`
                   : `P${hud.winner} (${getCharacter(hud.winner === 1 ? hud.p1.charId : hud.p2.charId).name}) の勝ち！`}
               </div>
-              <div className="text-white/70 text-xs tabular-nums">
-                与ダメージ {Math.round(matchRef.current.fighters[0].dealt)}% ／ 被ダメージ {Math.round(matchRef.current.fighters[0].taken)}%
+              {/* 結果詳細 (P1): 本家の結果画面と同じく KO数・落下数・与/被ダメージ・時間を表示する。
+                  kos = 倒した回数、koCount = 落ちた回数 (両方エンジンで集計)。 */}
+              <div className="text-white/70 text-xs tabular-nums leading-relaxed">
+                <div>
+                  P1 ({getCharacter(hud.p1.charId).name})： KO {matchRef.current.fighters[0].kos} ／ 落下 {matchRef.current.fighters[0].koCount} ／ 与ダメージ {Math.round(matchRef.current.fighters[0].dealt)}% ／ 被ダメージ {Math.round(matchRef.current.fighters[0].taken)}%
+                </div>
+                <div>
+                  P2 ({getCharacter(hud.p2.charId).name})： KO {matchRef.current.fighters[1].kos} ／ 落下 {matchRef.current.fighters[1].koCount} ／ 与ダメージ {Math.round(matchRef.current.fighters[1].dealt)}% ／ 被ダメージ {Math.round(matchRef.current.fighters[1].taken)}%
+                </div>
+                <div>
+                  時間 {Math.floor(matchRef.current.fightTime / 60)}:{String(Math.floor(matchRef.current.fightTime % 60)).padStart(2, "0")}
+                </div>
               </div>
               <div className="flex gap-2">
                 <button type="button" onClick={start} className="game-btn-primary px-5 py-2 rounded-xl font-bold text-sm">

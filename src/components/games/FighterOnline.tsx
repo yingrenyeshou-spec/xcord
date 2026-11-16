@@ -12,7 +12,7 @@ import {
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import { CHARACTER_LIST, getCharacter, type CharacterId } from "@/lib/fighterCharacters";
-import { interpAttackPose, interpStatePose, interpThrowPose } from "@/lib/fighterKeyframes";
+import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
   createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
   leaveMatch, onEnd, onError, onStart, onState, sendInput,
@@ -4753,10 +4753,19 @@ function drawFighter(
   // 投げの振り抜きポーズ (releaseThrow の直後 0.35 秒。方向別)。
   const tf = throwFlashById.get(f.id);
   const throwPose: "up" | "down" | "fwd" | "back" | null = tf && t - tf.at < 0.35 ? tf.dir : null;
+  // 投げの振り (P1): 投げモーション中 (解放前) は throwAnim の方向・経過Fで
+  // キーフレーム補間する。旧: 投げ中は idle のままだった (解放後のフラッシュのみ)。
+  // 投げキーフレームは投げ開始からのFで記録されているので、interpThrowPose には
+  // (経過F − 解放F) を渡す (内部で解放Fを足して投げ開始からのFになる)。
+  const ta = f.throwAnim;
+  const throwAnimDir: "up" | "down" | "fwd" | "back" | null = ta
+    ? ta.dir === "f" ? "fwd" : ta.dir === "b" ? "back" : ta.dir === "u" ? "up" : "down"
+    : null;
+  const throwDir = throwPose ?? throwAnimDir;
   // しゃがみ: 下を押して地上に静止しているとき (エンジンにしゃがみ状態はない)。
   const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
   const pose: FighterPose =
-    throwPose ? "attack"
+    throwDir ? "attack"
     : f.shieldBreak > 0 ? "dizzy"
     : f.ledge ? "ledge"
     : f.tauntT > 0 ? "taunt"
@@ -4769,16 +4778,25 @@ function drawFighter(
   // タンブル回転 (360°スピン): 蓄積した回転角で往復の揺れを置き換える。
   const spin = tumbleSpinAngle(f, t);
   if (spin !== 0) anim.tumble = spin;
-  // 投げの振り抜き: 方向別に腕・体のポーズを上書きする。
-  // 1Fキーフレーム補間 (§34): 解放後のフォロースルー (解放F + 経過F) で補間する。
+  // 投げの振り・振り抜き: 方向別に腕・体のポーズを上書きする。
+  // 1Fキーフレーム補間 (§34): 投げ中は投げ開始からの経過F、解放後は
+  // 解放F + 経過F で補間する (P1: 投げ中も補間。旧: 投げ中は idle)。
+  // 運搬への移行 (ta.transition) にはキーフレームが無いので持ち上げる簡易ポーズ。
   // データが無い投げは従来の簡易ポーズのまま。
-  if (throwPose && tf) {
-    const kfThrow = interpThrowPose(f.charId, throwPose, (t - tf.at) * 60);
-    if (kfThrow) applyAnimPose(anim, kfThrow, 1);
-    else if (throwPose === "fwd") { anim.armReach = 1; anim.lean = 0.18; }
-    else if (throwPose === "back") { anim.armBackReach = 1; anim.lean = -0.15; }
-    else if (throwPose === "up") { anim.armUp = 1; anim.armReach = 0.3; }
-    else { anim.crouch = 0.7; anim.armReach = 0.8; anim.armUp = -0.5; }
+  if (throwDir) {
+    if (ta && ta.transition) {
+      anim.armUp = 0.8; anim.crouch = 0.4; anim.lean = -0.1;
+    } else {
+      const dirKey = throwDir === "up" ? "u" : throwDir === "down" ? "d" : throwDir === "fwd" ? "f" : "b";
+      const releaseF = THROW_RELEASE_F[f.charId]?.[dirKey] ?? 0;
+      const kfFrame = throwPose && tf ? (t - tf.at) * 60 : ta ? ta.t * 60 - releaseF : 0;
+      const kfThrow = interpThrowPose(f.charId, throwDir, kfFrame);
+      if (kfThrow) applyAnimPose(anim, kfThrow, 1);
+      else if (throwDir === "fwd") { anim.armReach = 1; anim.lean = 0.18; }
+      else if (throwDir === "back") { anim.armBackReach = 1; anim.lean = -0.15; }
+      else if (throwDir === "up") { anim.armUp = 1; anim.armReach = 0.3; }
+      else { anim.crouch = 0.7; anim.armReach = 0.8; anim.armUp = -0.5; }
+    }
   }
   // フットストゥール: 踏んだ側は小ジャンプの跳ね返りポーズ (既存の上昇ポーズと同じ値)。
   // 踏まれた側は少し潰れて頭を下げる (本家で踏まれると固まる/落下するのを見せるだけ)。
@@ -5486,7 +5504,7 @@ function MoveList({ charId }: { charId: CharacterId }) {
       </table>
       <p className="mt-1 text-[11px] text-white/45">発生は60fps換算。投げ：つかみ中に方向＋J／パンメル：J。受け身：倒れた瞬間に方向キー／起き上がり攻撃：倒れた状態でJ。がけ受け身：壁・天井に当たる直前にL。</p>
       {charId === "donkeyKong" && (
-        <p className="mt-1 text-[11px] text-white/45">DK：K長押しでためパンチ（最大26%）。横Bで埋め、つかみ中は運べる。</p>
+        <p className="mt-1 text-[11px] text-white/45">DK：K長押しでためパンチ（最大28%）。横Bで埋め、つかみ中は運べる。</p>
       )}
       {charId === "krool" && (
         <p className="mt-1 text-[11px] text-white/45">クルール：空後・空下はメテオ。上Bは相手を運んで上昇。</p>
@@ -5623,7 +5641,7 @@ export default function FighterOnline() {
   const [copied, setCopied] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
-  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId }; time: number; over: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
+  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number }; time: number; fightTime: number; over: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
   // DM 招待
   const [inviteQuery, setInviteQuery] = useState("");
   const [inviteResults, setInviteResults] = useState<SearchedUser[]>([]);
@@ -5713,9 +5731,11 @@ export default function FighterOnline() {
       maxStocksRef.current = Math.max(maxStocksRef.current, state.fighters[0].stocks, state.fighters[1].stocks);
       setHud((prev) => {
         const next = {
-          p1: { name: state.fighters[0].name, damage: state.fighters[0].damage, stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]), charId: state.fighters[0].charId },
-          p2: { name: state.fighters[1].name, damage: state.fighters[1].damage, stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]), charId: state.fighters[1].charId },
-          time: state.time, over: state.over,
+          // 結果詳細 (P1): kos/koCount/dealt/taken/fightTime を結果画面で使う。
+          // fightTime は毎ティック変わるため変更検出には入れない (over の反転で最終値が入る)。
+          p1: { name: state.fighters[0].name, damage: state.fighters[0].damage, stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]), charId: state.fighters[0].charId, kos: state.fighters[0].kos, koCount: state.fighters[0].koCount, dealt: state.fighters[0].dealt, taken: state.fighters[0].taken },
+          p2: { name: state.fighters[1].name, damage: state.fighters[1].damage, stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]), charId: state.fighters[1].charId, kos: state.fighters[1].kos, koCount: state.fighters[1].koCount, dealt: state.fighters[1].dealt, taken: state.fighters[1].taken },
+          time: state.time, fightTime: state.fightTime, over: state.over,
           // 直近の KO (HUD の % バースト / 勝者の炎用。age は秒)。
           ko: koBurstRef.current
             ? { loser: koBurstRef.current.loser, seq: koBurstRef.current.seq, age: state.time - koBurstRef.current.at }
@@ -5723,6 +5743,10 @@ export default function FighterOnline() {
         };
         if (prev && prev.p1.damage === next.p1.damage && prev.p2.damage === next.p2.damage
           && prev.p1.stocks === next.p1.stocks && prev.p2.stocks === next.p2.stocks && prev.over === next.over
+          && prev.p1.kos === next.p1.kos && prev.p2.kos === next.p2.kos
+          && prev.p1.koCount === next.p1.koCount && prev.p2.koCount === next.p2.koCount
+          && prev.p1.dealt === next.p1.dealt && prev.p2.dealt === next.p2.dealt
+          && prev.p1.taken === next.p1.taken && prev.p2.taken === next.p2.taken
           && (prev.ko?.seq ?? null) === (next.ko?.seq ?? null)
           && (prev.ko ? prev.ko.age < 1.2 : false) === (next.ko ? next.ko.age < 1.2 : false)
           && JSON.stringify(prev.p1.steve ?? null) === JSON.stringify(next.p1.steve ?? null)
@@ -6715,13 +6739,22 @@ export default function FighterOnline() {
 
           {phase === "result" && endInfo && (
             <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
-              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME!</div>
+              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME SET!</div>
               <div className="fg-fade-up mt-1 text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
               {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
               {hud && (
-                <p className="mt-2 text-sm text-white/80">
-                  {hud.p1.name} {hud.p1.damage.toFixed(1)}% / {hud.p2.name} {hud.p2.damage.toFixed(1)}%
-                </p>
+                <div className="mt-2 text-sm text-white/80 tabular-nums leading-relaxed">
+                  <p>
+                    {hud.p1.name} {hud.p1.damage.toFixed(1)}% / {hud.p2.name} {hud.p2.damage.toFixed(1)}%
+                  </p>
+                  <p>
+                    {hud.p1.name}： KO {hud.p1.kos} ／ 落下 {hud.p1.koCount} ／ 与ダメージ {Math.round(hud.p1.dealt)}% ／ 被ダメージ {Math.round(hud.p1.taken)}%
+                  </p>
+                  <p>
+                    {hud.p2.name}： KO {hud.p2.kos} ／ 落下 {hud.p2.koCount} ／ 与ダメージ {Math.round(hud.p2.dealt)}% ／ 被ダメージ {Math.round(hud.p2.taken)}%
+                  </p>
+                  <p>時間 {Math.floor(hud.fightTime / 60)}:{String(Math.floor(hud.fightTime % 60)).padStart(2, "0")}</p>
+                </div>
               )}
               <div className="mt-4 flex gap-2">
                 <button
