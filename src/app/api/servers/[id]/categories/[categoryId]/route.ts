@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -28,11 +30,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.name === "string") {
     const name = body.name.slice(0, 40).trim();
     if (!name) return NextResponse.json({ error: "カテゴリ名は必須です" }, { status: 400 });
+    if (!safeText(40).safeParse(name).success) {
+      return NextResponse.json({ error: "カテゴリ名に制御文字は使用できません" }, { status: 400 });
+    }
     data.name = name;
   }
   if (typeof body.position === "number") data.position = body.position;

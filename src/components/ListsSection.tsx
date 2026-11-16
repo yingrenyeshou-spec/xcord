@@ -4,7 +4,11 @@ import useSWR from "swr";
 import Link from "next/link";
 import { ListPlus, Trash2, Globe, Lock } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) return undefined;
+  return r.json();
+};
 
 // P2-3: 自分のプロフィールに出すリスト管理 (所有者のみ)。
 // 作成・一覧・削除だけをここに置き、タイムラインとメンバー編集は /lists/[id] で行う。

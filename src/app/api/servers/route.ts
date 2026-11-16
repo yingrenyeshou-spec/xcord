@@ -7,6 +7,8 @@ import { checkRateLimited } from "@/lib/rateLimitRedis";
 import { canViewChannel } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { nextServerPosition } from "@/lib/serverPosition";
+import { parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
 
 // 参加中のサーバー一覧
 export async function GET() {
@@ -49,9 +51,13 @@ export async function POST(req: Request) {
   ) {
     return NextResponse.json({ error: "サーバーの作成回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const name = String(body.name || "").slice(0, 50).trim();
   if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
+  if (!safeText(50).safeParse(name).success) {
+    return NextResponse.json({ error: "サーバー名に制御文字は使用できません" }, { status: 400 });
+  }
 
   const inviteCode = await generateAvailableInviteCode();
   // 作成したサーバーは未分類の末尾に追加する (既定値 0 だと

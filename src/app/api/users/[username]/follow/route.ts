@@ -5,11 +5,17 @@ import { prisma } from "@/lib/prisma";
 import { shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function POST(_: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // フォロー/解除の連打で通知が蓄積しないよう、10分に20回まで。
+  if (isRateLimited(`follow:${session.user.id}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "フォローの操作が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -29,7 +35,16 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     where: { followerId_followingId: { followerId: session.user.id, followingId: target.id } },
   });
   if (existing) {
-    await prisma.follow.delete({ where: { id: existing.id } });
+    // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
+    try {
+      await prisma.follow.delete({ where: { id: existing.id } });
+    } catch (e: any) {
+      if (e?.code !== "P2025") throw e;
+    }
+    // フォロー解除時: 未読の follow 通知も消す (リアクション解除時と同様)。
+    await prisma.notification.deleteMany({
+      where: { type: "follow", recipientId: target.id, actorId: session.user.id, read: false },
+    });
     // フォロー解除時: 既にフレンド成立していた場合は、相互フォローが継続しているなら自動フレンドを残す
     // (相互フォロー継続中はフレンド解除制限が UI 側でかかるため普通は残る)
     return NextResponse.json({ following: false });
@@ -44,12 +59,26 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
       where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
     });
     if (pending) {
-      await prisma.followRequest.delete({ where: { id: pending.id } });
+      // 並走した取消リクエストが先に消していた場合は現状 (取消済み) を返す。
+      try {
+        await prisma.followRequest.delete({ where: { id: pending.id } });
+      } catch (e: any) {
+        if (e?.code !== "P2025") throw e;
+      }
+      await prisma.notification.deleteMany({
+        where: { type: "follow_request", recipientId: target.id, actorId: session.user.id, read: false },
+      });
       return NextResponse.json({ following: false, requested: false });
     }
-    await prisma.followRequest.create({
-      data: { requesterId: session.user.id, targetId: target.id, status: "pending" },
-    });
+    try {
+      await prisma.followRequest.create({
+        data: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+      });
+    } catch (e: any) {
+      // 並走した申請リクエストが先に作っていた場合は現状 (申請中) を返す。
+      if (e?.code === "P2002") return NextResponse.json({ following: false, requested: true });
+      throw e;
+    }
     if (await shouldNotify(target.id, "follow")) {
       await prisma.notification.create({
         data: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
@@ -59,9 +88,15 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     return NextResponse.json({ following: false, requested: true });
   }
 
-  await prisma.follow.create({
-    data: { followerId: session.user.id, followingId: target.id },
-  });
+  try {
+    await prisma.follow.create({
+      data: { followerId: session.user.id, followingId: target.id },
+    });
+  } catch (e: any) {
+    // 並走したフォローリクエストが先に作っていた場合は現状 (フォロー中) を返す。
+    if (e?.code === "P2002") return NextResponse.json({ following: true });
+    throw e;
+  }
   // 相互フォロー成立で自動的に Friendship を作成(プロフィールで「フレンド」と表示される)
   const autoFriend = await ensureMutualFollowFriendship(session.user.id, target.id);
   if (await shouldNotify(target.id, "follow")) {

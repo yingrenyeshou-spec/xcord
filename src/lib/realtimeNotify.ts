@@ -240,6 +240,122 @@ export function pushGroupMessage(conversationId: string, message: any) {
     : message;
   (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message: view });
 }
+
+/**
+ * DM メッセージの編集・削除も、送信者・受信者の両画面へ即時反映する。
+ * pushDmMessage と同じ申請ゲート: 承認前は受信者へ送らず、送信者本人の端末にだけ送る
+ * (承認前に受信者が編集後の本文だけ見ることがないようにする)。
+ */
+export async function pushDmMessageEdited(message: any) {
+  const io = (global as any)._io;
+  if (!io || !message?.senderId || !message?.receiverId || !message?.id) return;
+  const view = {
+    ...message,
+    content: decrypt(message.content ?? ""),
+    replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+  };
+  let needsRequest = true;
+  try {
+    needsRequest = await dmRequestNeeded(message.senderId, message.receiverId);
+  } catch (err) {
+    console.error("[pushDmMessageEdited] request check failed", err);
+    // fail-closed: 承認状況が分からなければ受信者へ配信しない
+  }
+  if (!needsRequest) {
+    const room = [message.senderId, message.receiverId].sort().join(":");
+    io.to(`dm:${room}`).emit("dm:edited", view);
+  } else {
+    io.to(`user:${message.senderId}`).emit("dm:edited", view);
+  }
+}
+
+export async function pushDmMessageDeleted(senderId: string, receiverId: string, msgId: string) {
+  const io = (global as any)._io;
+  if (!io || !senderId || !receiverId || !msgId) return;
+  const payload = { id: msgId, senderId, receiverId };
+  let needsRequest = true;
+  try {
+    needsRequest = await dmRequestNeeded(senderId, receiverId);
+  } catch (err) {
+    console.error("[pushDmMessageDeleted] request check failed", err);
+    // fail-closed: 承認状況が分からなければ受信者へ配信しない
+  }
+  if (!needsRequest) {
+    const room = [senderId, receiverId].sort().join(":");
+    io.to(`dm:${room}`).emit("dm:deleted", payload);
+  } else {
+    io.to(`user:${senderId}`).emit("dm:deleted", payload);
+  }
+}
+
+export function pushGroupMessageEdited(conversationId: string, message: any) {
+  const view = message
+    ? {
+        ...message,
+        content: decrypt(message.content ?? ""),
+        replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+      }
+    : message;
+  (global as any)._io?.to(`group:${conversationId}`).emit("group:edited", { conversationId, message: view });
+}
+
+export function pushGroupMessageDeleted(conversationId: string, msgId: string) {
+  (global as any)._io?.to(`group:${conversationId}`).emit("group:deleted", { conversationId, id: msgId });
+}
+
+/**
+ * キックされたメンバーを group:<id> のソケット部屋から外す。
+ * 外さないと、開いたままのグループ画面へ復号済みの新着メッセージが
+ * 送られ続けてしまう (REST はキック後に 403 になるがソケット配信は止まらない)。
+ * game:kick と同じ fetchSockets + leave の経路。失敗してもキック自体は
+ * 成功しているため握りつぶす。あわせて本人へ group:member-removed を送り、
+ * クライアント側でも部屋を抜けて案内を出せるようにする。
+ */
+export async function pushGroupMemberRemoved(conversationId: string, userId: string) {
+  const io = (global as any)._io;
+  if (!io || !conversationId || !userId) return;
+  try {
+    const sockets = await io.in(`group:${conversationId}`).fetchSockets();
+    for (const s of sockets) {
+      if (s.data?.userId === userId) {
+        const live = io.sockets.sockets.get(s.id);
+        if (live) live.leave(`group:${conversationId}`);
+      }
+    }
+  } catch (err) {
+    console.error("[pushGroupMemberRemoved] evict failed", err);
+  }
+  try {
+    io.to(`user:${userId}`).emit("group:member-removed", { conversationId });
+  } catch (err) {
+    console.error("[pushGroupMemberRemoved] notify failed", err);
+  }
+}
+
+/**
+ * 投稿の削除・編集をタイムラインへ即時反映する (pushPost と同じ配信先・同じ型)。
+ * 呼出元は投稿の DELETE / PATCH ルート (別担当)。削除は本文を含まないため
+ * { postId } だけを送る。
+ */
+export async function pushPostDeleted(postId: string): Promise<void> {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:deleted", { postId });
+  } catch (err) {
+    console.error("[pushPostDeleted] failed", err);
+  }
+}
+
+export async function pushPostUpdated(post: any): Promise<void> {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:updated", post);
+  } catch (err) {
+    console.error("[pushPostUpdated] failed", err);
+  }
+}
 export function pushGroupReaction(conversationId: string, data: any) {
   (global as any)._io?.to(`group:${conversationId}`).emit("group:reaction", data);
 }

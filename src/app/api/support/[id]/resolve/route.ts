@@ -2,13 +2,15 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { parseJsonBody } from "@/lib/safeJson";
 
 // 管理者: パスワードリセット実行
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   // C5: JWT クレームではなく DB の isAdmin を再確認する
   if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const newPassword = String(body.newPassword || "");
   if (newPassword.length < 6) return NextResponse.json({ error: "6文字以上" }, { status: 400 });
 

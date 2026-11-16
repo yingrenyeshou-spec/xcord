@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { safeText } from "@/lib/validation";
 
 // ブックマークの追加/解除(Xと同様、通知は発生しない非公開の保存操作)
 // P1-13: { folder } を付けると、既存ブックマークのフォルダ移動だけを行う
@@ -16,7 +17,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const postId = params.id;
   const body = await req.json().catch(() => null);
   const folderRaw = typeof body?.folder === "string" ? body.folder.trim().slice(0, 30) : "";
-  const folder = folderRaw || "default";
+  // 17:41 11-16 #4: フォルダ名にも制御文字チェックを通す（空なら default）。
+  let folder = "default";
+  if (folderRaw) {
+    const parsed = safeText(30).safeParse(folderRaw);
+    if (!parsed.success) return NextResponse.json({ error: "フォルダ名に制御文字は使用できません" }, { status: 400 });
+    folder = parsed.data;
+  }
   const existing = await prisma.bookmark.findUnique({ where: { userId_postId: { userId, postId } } });
   if (existing) {
     // フォルダ指定付きの呼び出しは「フォルダ移動」で、解除はしない
@@ -47,6 +54,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   });
   if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
 
-  await prisma.bookmark.create({ data: { userId, postId, folder } });
+  // 17:41 11-16 #1: 並行 POST でも P2002 で 500 にならないよう upsert する。
+  await prisma.bookmark.upsert({
+    where: { userId_postId: { userId, postId } },
+    update: {},
+    create: { userId, postId, folder },
+  });
   return NextResponse.json({ bookmarked: true, folder });
 }

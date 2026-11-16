@@ -76,6 +76,34 @@ export async function POST(req: Request) {
 
         if (sp.visibility === "public") {
           pushPost({ ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false });
+          // 11:41 #1: 予約投稿の公開時も、通常投稿と同じく投稿通知の購読者へ通知する。
+          // 予約投稿は常にトップレベルなので、条件は公開範囲だけで十分。
+          const subs = await prisma.postNotifySubscription.findMany({
+            where: { targetId: sp.authorId },
+            select: { subscriberId: true },
+          });
+          if (subs.length > 0) {
+            await prisma.notification.createMany({
+              data: subs.map((s) => ({
+                type: "post",
+                recipientId: s.subscriberId,
+                actorId: sp.authorId,
+                entityId: result.id,
+                preview: sp.content ? sp.content.slice(0, 140) : null,
+              })),
+            });
+            await Promise.all(
+              subs.map((s) =>
+                pushNotification({
+                  recipientId: s.subscriberId,
+                  type: "post",
+                  actorId: sp.authorId,
+                  entityId: result.id,
+                  preview: sp.content ? sp.content.slice(0, 140) : null,
+                })
+              )
+            );
+          }
         }
         publishedIds.push(result.id);
       } catch (err) {

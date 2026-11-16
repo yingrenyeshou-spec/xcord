@@ -19,7 +19,7 @@ export default function ListTimelinePage() {
   const { data: posts, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
   // ホーム固定 (C-11)。固定中かどうかは /api/me/lists/pinned で見る。
   const { data: pinnedLists, mutate: mutatePinned } = useSWR("/api/me/lists/pinned", fetcher);
-  const isPinned = (pinnedLists || []).some((l: any) => l.id === id);
+  const isPinned = (Array.isArray(pinnedLists) ? pinnedLists : []).some((l: any) => l.id === id);
   const togglePin = useCallback(async () => {
     const res = await fetch(`/api/lists/${id}/pin`, {
       method: "POST",

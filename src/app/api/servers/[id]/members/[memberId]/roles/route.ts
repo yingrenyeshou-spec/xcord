@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { parseJsonBody } from "@/lib/safeJson";
 
 // オーナー、またはMANAGE_ROLES権限を持ち、対象ロールより自分の最高ロールが上位のメンバーのみ許可
 async function ensureCanAssign(serverId: string, roleId: string, userId: string) {
@@ -37,7 +38,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const roleId = String(body.roleId || "");
   if (!roleId) return NextResponse.json({ error: "roleIdが必要です" }, { status: 400 });
 

@@ -9,6 +9,7 @@ import { imageUrlsSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessages, getGroupExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
+import { parseJsonBody } from "@/lib/safeJson";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 const replyInclude = {
@@ -78,7 +79,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
 
-  const body = await req.json();
+  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const content = String(body.content || "").slice(0, 2000);
   // B7: 添付 URL を imageUrlsSchema で検証する（http(s)・最大 4 件）。
   const parsedImages = imageUrlsSchema.safeParse(body.images ?? []);

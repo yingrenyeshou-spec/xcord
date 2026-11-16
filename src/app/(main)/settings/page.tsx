@@ -13,7 +13,11 @@ import { BADGE_ICONS } from "@/components/badgeIcons";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) return undefined;
+  return r.json();
+};
 
 const THEMES = [
   { id: "dark", name: "ダーク(既定)", color: "#313338" },
@@ -216,6 +220,7 @@ export default function SettingsPage() {
   };
 
   const saveUiMode = async (mode: string) => {
+    const prev = uiMode;
     setUiMode(mode);
     const res = await fetch("/api/me", {
       method: "PATCH",
@@ -226,6 +231,9 @@ export default function SettingsPage() {
       setMsg("UIモードを変更しました。反映のため画面をリロードします");
       mutate();
       setTimeout(() => location.reload(), 800);
+    } else {
+      setUiMode(prev);
+      setMsg("表示モードの変更に失敗しました");
     }
   };
 
@@ -243,6 +251,8 @@ export default function SettingsPage() {
       }
       setMsg(successMessage);
       mutate();
+    } else {
+      setMsg("設定の変更に失敗しました");
     }
   };
 
@@ -271,22 +281,32 @@ export default function SettingsPage() {
   };
 
   const toggleNotifyPref = async (key: keyof typeof notifyPrefs) => {
-    const next = { ...notifyPrefs, [key]: !notifyPrefs[key] };
+    const prev = notifyPrefs[key];
+    const next = { ...notifyPrefs, [key]: !prev };
     setNotifyPrefs(next);
-    await fetch("/api/me", {
+    const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ [key]: next[key] }),
     });
+    if (!res.ok) {
+      setNotifyPrefs({ ...notifyPrefs, [key]: prev });
+      setMsg("通知設定の変更に失敗しました");
+    }
   };
 
   const changeSensitiveVisibility = async (next: "show" | "blur" | "hide") => {
+    const prev = sensitiveVisibility;
     setSensitiveVisibility(next);
-    await fetch("/api/me", {
+    const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sensitiveVisibility: next }),
     });
+    if (!res.ok) {
+      setSensitiveVisibility(prev);
+      setMsg("センシティブ表示設定の変更に失敗しました");
+    }
   };
 
   const forgetSavedAccount = (username: string) => {

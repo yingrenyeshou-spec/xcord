@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { parseJsonBody } from "@/lib/safeJson";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -33,7 +34,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
-  const body = await req.json();
+  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.name === "string") data.name = body.name.slice(0, 50).trim() || null;
   if (typeof body.iconUrl === "string") data.iconUrl = body.iconUrl || null;

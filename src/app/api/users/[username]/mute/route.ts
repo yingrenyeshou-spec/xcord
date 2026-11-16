@@ -15,9 +15,20 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     where: { muterId_mutedId: { muterId: session.user.id, mutedId: target.id } },
   });
   if (existing) {
-    await prisma.mute.delete({ where: { id: existing.id } });
+    // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
+    try {
+      await prisma.mute.delete({ where: { id: existing.id } });
+    } catch (e: any) {
+      if (e?.code !== "P2025") throw e;
+    }
     return NextResponse.json({ muted: false });
   }
-  await prisma.mute.create({ data: { muterId: session.user.id, mutedId: target.id } });
+  try {
+    await prisma.mute.create({ data: { muterId: session.user.id, mutedId: target.id } });
+  } catch (e: any) {
+    // 並走したミュートリクエストが先に作っていた場合は現状 (ミュート中) を返す。
+    if (e?.code === "P2002") return NextResponse.json({ muted: true });
+    throw e;
+  }
   return NextResponse.json({ muted: true });
 }

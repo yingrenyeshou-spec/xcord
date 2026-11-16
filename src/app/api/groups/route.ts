@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
+import { parseJsonBody } from "@/lib/safeJson";
+import { groupNameSchema } from "@/lib/validation";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -63,8 +65,13 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const body = await req.json();
-  const name = typeof body.name === "string" ? body.name.slice(0, 50).trim() || null : null;
+  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
+  const nameRaw = typeof body.name === "string" ? body.name.slice(0, 50).trim() : "";
+  if (nameRaw && !groupNameSchema.safeParse(nameRaw).success) {
+    return NextResponse.json({ error: "グループ名に制御文字は使用できません" }, { status: 400 });
+  }
+  const name = nameRaw || null;
   const memberIds: string[] = Array.isArray(body.memberIds)
     ? Array.from(new Set(body.memberIds as string[])).filter((id): id is string => typeof id === "string" && id.length > 0)
     : [];

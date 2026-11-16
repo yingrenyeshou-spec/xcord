@@ -7,6 +7,7 @@ import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
 import PostComposer from "@/components/PostComposer";
 import { mentionsUser } from "@/lib/mentions";
+import { getSocket } from "@/lib/socket";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -26,6 +27,29 @@ export default function PostThreadPage() {
   const [extraCursor, setExtraCursor] = useState<string | null | undefined>(undefined);
   const [loadingMoreReplies, setLoadingMoreReplies] = useState(false);
   useEffect(() => { setExtraReplies([]); setExtraCursor(undefined); }, [postId]);
+  // 他の場所で投稿が削除・更新されたらこの詳細ページも即座に反映する
+  // (ホームの post:new と同じ購読)。
+  useEffect(() => {
+    const s = getSocket();
+    const onDeleted = (payload: any) => {
+      const deletedId = typeof payload === "string" ? payload : payload?.postId;
+      if (!deletedId) return;
+      if (deletedId === postId) {
+        router.push("/home");
+        return;
+      }
+      setExtraReplies((prev) => prev.filter((x: any) => x.id !== deletedId));
+      mutate();
+    };
+    const onUpdated = () => mutate();
+    s.on("post:deleted", onDeleted);
+    s.on("post:updated", onUpdated);
+    return () => {
+      s.off("post:deleted", onDeleted);
+      s.off("post:updated", onUpdated);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [postId]);
   const nextRepliesCursor = extraCursor === undefined ? (post?.repliesNextCursor ?? null) : extraCursor;
   const loadMoreReplies = async () => {
     if (!nextRepliesCursor || loadingMoreReplies) return;
@@ -106,7 +130,7 @@ export default function PostThreadPage() {
         <section className="ancestor-thread-list" aria-label="返信元スレッド">
           {post.ancestors.map((a: any) => (
             <div key={a.id} className="ancestor-thread-item">
-              <PostCard post={a} />
+              <PostCard post={a} onDelete={() => mutate()} />
             </div>
           ))}
         </section>
@@ -155,7 +179,7 @@ export default function PostThreadPage() {
           <div className="reply-scroll-list">
             {sortedReplies.map((r: any, i: number) => (
               <div key={r.id} className="reply-scroll-item">
-                <PostCard post={r} onDelete={() => mutate()} index={i} />
+                <PostCard post={r} onDelete={() => { setExtraReplies((prev) => prev.filter((x: any) => x.id !== r.id)); mutate(); }} index={i} />
               </div>
             ))}
           </div>

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { safeText } from "@/lib/validation";
 
 // P2-4: サーバーフォルダ (ユーザー単位)。
 // GET: 自分のフォルダ一覧 (作成順)。POST { name }: 作成 (同名は 400)。
@@ -28,6 +29,9 @@ export async function POST(req: Request) {
   }
   const name = String(body?.name || "").trim().slice(0, 30);
   if (!name) return NextResponse.json({ error: "フォルダ名が必要です" }, { status: 400 });
+  if (!safeText(30).safeParse(name).success) {
+    return NextResponse.json({ error: "フォルダ名に制御文字は使用できません" }, { status: 400 });
+  }
   const count = await prisma.serverFolder.count({ where: { userId: session.user.id } });
   if (count >= 20) {
     return NextResponse.json({ error: "フォルダは 20 個までです" }, { status: 400 });

@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pushGroupReaction } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isValidReactionEmoji } from "@/lib/validation";
 
 // POST /api/groups/[id]/reaction  body: { messageId, emoji }
 // 1:1 DM の /api/dm/[userId]/reaction と同じく、既存なら外し、無ければ付けるトグル。
@@ -18,6 +19,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const emoji = String(body.emoji || "").trim().slice(0, 16);
   const messageId = String(body.messageId || "");
   if (!emoji || !messageId) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });
+  // 17:41 11-15 #3: 任意の16文字テキストはリアクションにできない。絵文字1文字か :name: 形式だけ。
+  if (!isValidReactionEmoji(emoji)) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
 
   const userId = session.user.id;
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId: params.id, userId } } });

@@ -197,6 +197,75 @@ export async function GET(req: Request) {
 
   const shape = (p: any) => shapePost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds);
 
+  // 11:41 #2: ミュートワードはホームだけでなく、フィード API を通る全スコープで
+  // 適用する (検索・ハッシュタグ・プロフィール・ブックマーク・リスト・詳細返信)。
+  // ホームの visiblePosts と同じ意味論 (本文・引用文・投票文への部分一致)。
+  const mutedWords: string[] = meId
+    ? (
+        await prisma.mutedWord
+          .findMany({ where: { userId: meId }, select: { word: true } })
+          .catch(() => [] as { word: string }[])
+      )
+        .map((w) => w.word.toLowerCase())
+        .filter(Boolean)
+    : [];
+  const isMutedPost = (p: any): boolean => {
+    if (mutedWords.length === 0) return false;
+    const pollText = p.poll
+      ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+      : "";
+    const text = `${p.content || ""} ${p.quotePost?.content || ""} ${pollText}`.toLowerCase();
+    return mutedWords.some((w) => w && text.includes(w));
+  };
+  const notMuted = (list: any[]) => (mutedWords.length === 0 ? list : list.filter((p) => !isMutedPost(p)));
+  // ミュートで弾かれる分を補うため、ミュートワードがあるときは多めに取得する。
+  const takeN = (base: number) => (mutedWords.length > 0 ? base * 2 : base);
+
+  // 03:41 #1: フォロー中のユーザーのリポストをホームに混ぜる。
+  // プロフィール投稿タブと同じ方式: リポスト行 (リポスト日時) と投稿
+  // (投稿日時) を _sortAt で混ぜて時系列に並べる。両クエリに同じ複合
+  // カーソルを当てるため、ページをまたいでの欠落・重複は起きない。
+  const fetchFeedReposts = async (
+    cursor: { createdAt: Date; id: string } | null,
+    take: number,
+    extraPostAnd: any[] = []
+  ) => {
+    const repostPostAnd: any[] = [...extraPostAnd];
+    if (!isAdmin) {
+      if (Object.keys(privateAccountFilter).length > 0) repostPostAnd.push(privateAccountFilter);
+      if (Object.keys(visibilityWhere).length > 0) repostPostAnd.push(visibilityWhere);
+    }
+    const excludeIds = await getExcludeIds();
+    if (excludeIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
+    const cursorWhere: any = {};
+    if (cursor) {
+      cursorWhere.OR = cursor.id
+        ? [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }]
+        : { createdAt: { lt: cursor.createdAt } };
+    }
+    const repostWhere: any = { userId: { in: [...allowedAuthorIds, ...(meId ? [meId] : [])] }, ...cursorWhere };
+    if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
+    return prisma.repost.findMany({
+      where: repostWhere,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take,
+      include: { post: { include: includeWithMe }, user: { select: authorSelect } },
+    });
+  };
+
+  // 投稿とリポスト行を _sortAt (投稿日時 / リポスト日時) で混ぜる。
+  // 同じ投稿が投稿としてもリポストとしても出る場合は、情報の多い
+  // リポスト版 (repostedBy 付き) を 1 件だけ残す。
+  const mergeFeedPosts = (posts: any[], reposts: any[]) => {
+    const byId = new Map<string, any>();
+    for (const p of posts) byId.set(p.id, { ...p, _sortAt: p.createdAt });
+    for (const r of reposts) {
+      if (!r.post) continue;
+      byId.set(r.post.id, { ...r.post, repostedBy: r.user, repostId: r.id, _sortAt: r.createdAt });
+    }
+    return [...byId.values()].sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime());
+  };
+
   if (scope === "search") {
     const raw = (searchParams.get("q") || "").trim();
     if (!raw) return NextResponse.json([]);
@@ -242,9 +311,10 @@ export async function GET(req: Request) {
         ...(from
           ? {
               author: {
+                // 23:41 #4: from: は完全一致にする (部分一致だと同姓の他人が混ざる)。
                 OR: [
-                  { username: { contains: from, mode: "insensitive" } },
-                  { displayName: { contains: from, mode: "insensitive" } },
+                  { username: { equals: from, mode: "insensitive" } },
+                  { displayName: { equals: from, mode: "insensitive" } },
                 ],
               },
             }
@@ -285,7 +355,7 @@ export async function GET(req: Request) {
       });
       if (found.length === 0) break;
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
-      collected.push(...found.filter(hasFilter));
+      collected.push(...found.filter((p) => hasFilter(p) && !isMutedPost(p)));
       if (found.length < BATCH_SIZE) break;
     }
     const page = collected.slice(0, PAGE_SIZE);
@@ -331,7 +401,7 @@ export async function GET(req: Request) {
       });
       if (found.length === 0) break;
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
-      collected.push(...found.filter((p) => tagRe.test(p.content)));
+      collected.push(...found.filter((p) => tagRe.test(p.content) && !isMutedPost(p)));
       if (found.length < BATCH_SIZE) break;
     }
     const filtered = collected.slice(0, PAGE_SIZE);
@@ -388,15 +458,17 @@ export async function GET(req: Request) {
     const replies = await prisma.post.findMany({
       where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 50,
+      take: takeN(50),
       include: {
         ...includeWithMe,
         parent: { select: { id: true, author: { select: authorSelect } } },
       },
     });
-    await applyReactionSummaries(replies, meId);
-    await loadBookmarksFor(replies);
-    const shaped = replies.map((p: any) => ({
+    // 11:41 #2: ミュートワードに当たる返信を除く (多め取得で補う)。
+    const visibleReplies = notMuted(replies).slice(0, 50);
+    await applyReactionSummaries(visibleReplies, meId);
+    await loadBookmarksFor(visibleReplies);
+    const shaped = visibleReplies.map((p: any) => ({
       ...shape(p),
       replyToUsername: p.parent?.author?.username,
     }));
@@ -440,6 +512,8 @@ export async function GET(req: Request) {
         const p: any = bm.post;
         if (!canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds })) continue;
         if (!canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds: allowedAuthorIds, closeFriendOwnerIds })) continue;
+        // 11:41 #2: ミュートワードに当たる投稿をブックマーク一覧からも除く。
+        if (isMutedPost(p)) continue;
         kept.push({ bookmark: bm, post: p });
         if (kept.length >= PAGE_SIZE) break;
       }
@@ -494,12 +568,15 @@ export async function GET(req: Request) {
     const likeReactions = await prisma.postReaction.findMany({
       where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 51,
+      take: takeN(51),
       include: { post: { include: includeWithMe } },
     });
-    const hasMore = likeReactions.length > 50;
-    const page = likeReactions.slice(0, 50);
-    const posts = page.filter((r) => r.post).map((r) => r.post);
+    // 11:41 #2: ミュートワードに当たる投稿を除く。多め取得で補うため、
+    // hasMore の判定はフィルタ後に行う。
+    const visibleReactions = likeReactions.filter((r) => r.post && !isMutedPost(r.post));
+    const hasMore = visibleReactions.length > 50;
+    const page = visibleReactions.slice(0, 50);
+    const posts = page.map((r) => r.post);
     await applyReactionSummaries(posts, meId);
     await loadBookmarksFor(posts);
     // カーソル用に「いいねした日時」とリアクション id を付ける
@@ -544,12 +621,14 @@ export async function GET(req: Request) {
     const media = await prisma.post.findMany({
       where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 50,
+      take: takeN(50),
       include: includeWithMe,
     });
-    await applyReactionSummaries(media, meId);
-    await loadBookmarksFor(media);
-    return NextResponse.json(media.map(shape));
+    // 11:41 #2: ミュートワードに当たる投稿を除く (多め取得で補う)。
+    const visibleMedia = notMuted(media).slice(0, 50);
+    await applyReactionSummaries(visibleMedia, meId);
+    await loadBookmarksFor(visibleMedia);
+    return NextResponse.json(visibleMedia.map(shape));
   }
 
   // SNS-1: ショート動画フィード用。動画付きの投稿だけを返す。
@@ -585,6 +664,8 @@ export async function GET(req: Request) {
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
       collected.push(
         ...found.filter((p) => {
+          // 11:41 #2: ミュートワードに当たる投稿を除く。
+          if (isMutedPost(p)) return false;
           const urls = [...(p.images || []), ...(p.imageUrl ? [p.imageUrl] : [])];
           return urls.some((u) => getAttachmentKind(u) === "video");
         })
@@ -639,15 +720,26 @@ export async function GET(req: Request) {
         where.createdAt = { lt: cursorDate };
       }
     }
-    const posts = await prisma.post.findMany({
-      where,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 50,
-      include: includeWithMe,
-    });
-    await applyReactionSummaries(posts, meId);
-    await loadBookmarksFor(posts);
-    return NextResponse.json(posts.map((p) => shape(p)));
+    const feedCursor = cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    // リポスト元の除外 (Feed 非表示・ミュート/ブロック) もリポスト側に当てる。
+    const repostExtraPostAnd: any[] = [];
+    if (hiddenAuthorIds.size > 0) repostExtraPostAnd.push({ authorId: { notIn: Array.from(hiddenAuthorIds) } });
+    if (hiddenPostIds.size > 0) repostExtraPostAnd.push({ id: { notIn: Array.from(hiddenPostIds) } });
+    const [posts, reposts] = await Promise.all([
+      prisma.post.findMany({
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: takeN(50),
+        include: includeWithMe,
+      }),
+      // 03:41 #1: フォロー中 + 自分のリポスト行も混ぜる。
+      fetchFeedReposts(feedCursor, takeN(50), repostExtraPostAnd),
+    ]);
+    // 11:41 #2: ミュートワードに当たる投稿を除く (多め取得で補う)。
+    const page = notMuted(mergeFeedPosts(posts, reposts)).slice(0, 50);
+    await applyReactionSummaries(page, meId);
+    await loadBookmarksFor(page);
+    return NextResponse.json(page.map((p) => shape(p)));
   }
 
   let where: any = { parentId: null, ...visibleRootFilter };
@@ -714,11 +806,11 @@ export async function GET(req: Request) {
     const repostWhere: any = { userId, ...cursorWhere };
     if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
     const [authored, reposts, reposter] = await Promise.all([
-      prisma.post.findMany({ where: { ...where, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50, include: includeWithMe }),
+      prisma.post.findMany({ where: { ...where, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: takeN(50), include: includeWithMe }),
       prisma.repost.findMany({
         where: repostWhere,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: 50,
+        take: takeN(50),
         include: { post: { include: includeWithMe } },
       }),
       prisma.user.findUnique({ where: { id: userId }, select: authorSelect }),
@@ -738,9 +830,9 @@ export async function GET(req: Request) {
         _sortAt: r.createdAt,
       }));
 
-    const merged = [...authoredShaped, ...repostShaped]
-      .sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime())
-      .slice(0, 50);
+    const merged = notMuted(
+      [...authoredShaped, ...repostShaped].sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime())
+    ).slice(0, 50);
     // _sortAt は残す: リポストはリポスト日時で並ぶため、クライアントが
     // 次ページのカーソルを作るのに投稿の createdAt では足りない。
 
@@ -748,6 +840,10 @@ export async function GET(req: Request) {
   }
 
   const PAGE_SIZE = 50;
+  // フォロー中タブだけ、フォロー中 + 自分のリポスト行も混ぜる (03:41 #1)。
+  // おすすめタブは専用ブランチで同じ処理をしている。「すべて」「親しい友達」は従来通り。
+  const withReposts = scope === "following" && !!meId;
+  const feedCursor = cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
   let posts: any[];
   if (cursorDate) {
     // P0-9: 2ページ目以降は純粋な時系列（createdAt < cursor）で取る。
@@ -764,23 +860,29 @@ export async function GET(req: Request) {
     } else {
       where.createdAt = { lt: cursorDate };
     }
-    posts = await prisma.post.findMany({
-      where,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: PAGE_SIZE,
-      include: includeWithMe,
-    });
+    const [found, foundReposts] = await Promise.all([
+      prisma.post.findMany({
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: takeN(PAGE_SIZE),
+        include: includeWithMe,
+      }),
+      withReposts ? fetchFeedReposts(feedCursor, takeN(PAGE_SIZE)) : Promise.resolve([]),
+    ]);
+    posts = foundReposts.length > 0 ? mergeFeedPosts(found, foundReposts) : found;
   } else {
     // 初回ページのみ、管理者の新着アナウンス（1時間以内）を先頭にブーストする。
     // Prisma の orderBy では「1時間以内のアナウンスだけ先頭に」という
     // 計算フィールドでの並べ替えができないため、2クエリで再現する。
     // 2ページ目以降はアナウンスも時系列に混ざる（cursor と矛盾しない）。
     const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
-    const [announcements, fill] = await Promise.all([
+    const [announcements, fill, foundReposts] = await Promise.all([
       prisma.post.findMany({
         where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
         orderBy: { createdAt: "desc" },
-        take: PAGE_SIZE,
+        // 19:41 #5: アナウンスのブースト枠は 5 件まで。50 件/hour の
+        // アナウンスで通常投稿がページから押し出されるのを防ぐ。
+        take: 5,
         include: includeWithMe,
       }),
       prisma.post.findMany({
@@ -789,16 +891,21 @@ export async function GET(req: Request) {
         // だけにすると古いアナウンスがどのページにも出なくなるため NOT で除外する）
         where: { ...where, NOT: { isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } } },
         orderBy: { createdAt: "desc" },
-        take: PAGE_SIZE,
+        take: takeN(PAGE_SIZE),
         include: includeWithMe,
       }),
+      withReposts ? fetchFeedReposts(null, takeN(PAGE_SIZE)) : Promise.resolve([]),
     ]);
-    posts = [...announcements, ...fill].slice(0, PAGE_SIZE);
+    // アナウンス 5 件を先頭に残し、残りはリポストと混ぜて時系列に並べる。
+    const rest = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
+    posts = [...announcements, ...rest].slice(0, PAGE_SIZE);
   }
 
-  await applyReactionSummaries(posts, meId);
-  await loadBookmarksFor(posts);
-  return NextResponse.json(posts.map(shape));
+  // 11:41 #2: ミュートワードに当たる投稿を除く (多め取得で補う)。
+  const page = notMuted(posts).slice(0, PAGE_SIZE);
+  await applyReactionSummaries(page, meId);
+  await loadBookmarksFor(page);
+  return NextResponse.json(page.map(shape));
 }
 
 export async function POST(req: Request) {

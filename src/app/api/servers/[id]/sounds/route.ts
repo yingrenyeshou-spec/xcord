@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 import { safeHref } from "@/lib/safeHref";
+import { safeText } from "@/lib/validation";
 
 // サウンドボード: 1サーバー最大8個の短い効果音 (Discord のサウンドボード相当)。
 // 音声ファイルは既存の /api/upload へ送る (audio/* は許可済み)。
@@ -59,9 +60,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!name || name.length > MAX_NAME_LENGTH) {
     return NextResponse.json({ error: `サウンド名は1〜${MAX_NAME_LENGTH}文字にしてください` }, { status: 400 });
   }
+  if (!safeText(MAX_NAME_LENGTH).safeParse(name).success) {
+    return NextResponse.json({ error: "サウンド名に制御文字は使用できません" }, { status: 400 });
+  }
   if (!audioUrl) return NextResponse.json({ error: "音声ファイルが必要です" }, { status: 400 });
   if (emoji.length > 8) {
     return NextResponse.json({ error: "絵文字は1つだけ指定できます" }, { status: 400 });
+  }
+  if (emoji && !safeText(8).safeParse(emoji).success) {
+    return NextResponse.json({ error: "絵文字に制御文字は使用できません" }, { status: 400 });
   }
 
   const count = await prisma.serverSound.count({ where: { serverId: params.id } });

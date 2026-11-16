@@ -13,6 +13,25 @@ import { normalizeVisibility } from "@/lib/visibility";
 
 const DRAFT_MAX_PER_USER = 30;
 
+// 日次 11-16 #2: 手動保存の連打で同一内容の下書きが増えないよう、
+// 直近の手動下書きと内容が同一なら新規作成せず既存行を更新する。
+function isSameDraft(
+  a: any,
+  b: { content: string; images: string[]; visibility: string; quotePostId: string | null; quoteMode: string; replyToId: string | null; pollDraft: any; attachmentMeta: any; altByUrl: any }
+): boolean {
+  return (
+    a.content === b.content &&
+    JSON.stringify(a.images || []) === JSON.stringify(b.images || []) &&
+    a.visibility === b.visibility &&
+    (a.quotePostId || null) === (b.quotePostId || null) &&
+    a.quoteMode === b.quoteMode &&
+    (a.replyToId || null) === (b.replyToId || null) &&
+    JSON.stringify(a.pollDraft ?? null) === JSON.stringify(b.pollDraft ?? null) &&
+    JSON.stringify(a.attachmentMeta ?? null) === JSON.stringify(b.attachmentMeta ?? null) &&
+    JSON.stringify(a.altByUrl ?? null) === JSON.stringify(b.altByUrl ?? null)
+  );
+}
+
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -38,6 +57,19 @@ export async function POST(req: Request) {
   const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
   const pollDraft = body.pollDraft && typeof body.pollDraft === "object" ? body.pollDraft : null;
   const isAuto = !!body.isAuto;
+  // 日次 11-16 #1: 動画メタデータ (ポスター等) と画像の alt テキストも下書きに残す。
+  // 復元時に動画メタ・alt が失われていた問題の対応。添付 URL のものだけに絞る。
+  const attachmentMeta = Array.isArray(body.attachmentMeta)
+    ? body.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && images.includes(m.url)).slice(0, 4)
+    : null;
+  const altByUrl: Record<string, string> | null =
+    body.altByUrl && typeof body.altByUrl === "object" && !Array.isArray(body.altByUrl)
+      ? Object.fromEntries(
+          Object.entries(body.altByUrl)
+            .filter(([k, v]) => typeof k === "string" && typeof v === "string" && images.includes(k))
+            .map(([k, v]) => [k, (v as string).slice(0, 200)])
+        )
+      : null;
 
   // 何も入っていない下書きは保存しない
   if (!content.trim() && images.length === 0 && !quotePostId && !replyToId && !pollDraft) {
@@ -53,7 +85,7 @@ export async function POST(req: Request) {
     if (existing) {
       const updated = await prisma.postDraft.update({
         where: { id: existing.id },
-        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any },
+        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any },
       });
       return NextResponse.json(updated);
     }
@@ -68,6 +100,19 @@ export async function POST(req: Request) {
       });
       if (oldest) await prisma.postDraft.delete({ where: { id: oldest.id } });
     }
+    // 日次 11-16 #2: 連打で同じ内容の下書きが増えないよう、直近の手動下書きと
+    // 内容が同一なら新規作成せず既存行を更新する。
+    const latest = await prisma.postDraft.findFirst({
+      where: { userId: session.user.id, isAuto: false },
+      orderBy: { updatedAt: "desc" },
+    });
+    if (latest && isSameDraft(latest, { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft, attachmentMeta, altByUrl })) {
+      const updated = await prisma.postDraft.update({
+        where: { id: latest.id },
+        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any },
+      });
+      return NextResponse.json(updated);
+    }
   }
 
   const created = await prisma.postDraft.create({
@@ -80,6 +125,8 @@ export async function POST(req: Request) {
       quoteMode,
       replyToId,
       pollDraft: pollDraft as any,
+      attachmentMeta: attachmentMeta as any,
+      altByUrl: altByUrl as any,
       isAuto,
     },
   });

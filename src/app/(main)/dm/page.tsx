@@ -28,7 +28,14 @@ export default function DMListPage() {
     }
   };
   const [q, setQ] = useState("");
-  const { data: users } = useSWR(q ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
+  // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
+  // クエリを SWR のキーにする (右レールと同じ方式)。
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQ(q), 300);
+    return () => window.clearTimeout(t);
+  }, [q]);
+  const { data: users } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
 
@@ -47,12 +54,14 @@ export default function DMListPage() {
     };
   }, [mutate, mutateGroups]);
 
-  const partnerIds = useMemo(() => (data || []).map((c: any) => c.partner.id), [data]);
+  // API エラー時 ({error}) は配列ではないため、そのまま .map すると
+  // クラッシュする。セッション切れ後の再取得で全画面エラーにならないようガードする。
+  const partnerIds = useMemo(() => (Array.isArray(data) ? data : []).map((c: any) => c.partner.id), [data]);
   const presence = usePresenceStatus(partnerIds);
 
   // DMとグループDMを1つのリストに統合し、ピン留め済み→更新日時の新しい順で並べる
   const items = useMemo(() => {
-    const dmItems = (data || []).map((c: any) => ({
+    const dmItems = (Array.isArray(data) ? data : []).map((c: any) => ({
       kind: "dm" as const,
       key: `dm-${c.partner.id}`,
       id: c.partner.id,
@@ -60,7 +69,7 @@ export default function DMListPage() {
       time: c.lastMessage.createdAt,
       data: c,
     }));
-    const groupItems = (groups || []).map((g: any) => ({
+    const groupItems = (Array.isArray(groups) ? groups : []).map((g: any) => ({
       kind: "group" as const,
       key: `group-${g.id}`,
       id: g.id,
@@ -192,7 +201,7 @@ export default function DMListPage() {
               <Plus size={16} />
             </button>
           </div>
-          {q && users?.length > 0 && (
+          {debouncedQ && users?.length > 0 && (
             <div className="discord-dm-search-results">
               {users.map((u: any) => (
                 <Link key={u.id} href={`/dm/${u.id}`} className="discord-dm-search-user">
@@ -403,7 +412,14 @@ export default function DMListPage() {
 
 function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const [q, setQ] = useState("");
-  const { data: users } = useSWR(q ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
+  // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
+  // クエリを SWR のキーにする (右レールと同じ方式)。
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQ(q), 300);
+    return () => window.clearTimeout(t);
+  }, [q]);
+  const { data: users } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
   const [selected, setSelected] = useState<any[]>([]);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -420,12 +436,15 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: name.trim() || undefined, memberIds: selected.map((s) => s.id) }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     setCreating(false);
     if (res.ok) {
       onCreated();
       onClose();
       window.location.href = `/groups/${data.id}`;
+    } else {
+      // 失敗時は無言にしない (セッション切れ等に気づけるようにする)。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "グループの作成に失敗しました", kind: "discord" } }));
     }
   };
 
@@ -448,7 +467,7 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
           </div>
         )}
         <input className="input mb-2" placeholder="参加させたいユーザーを検索(2人以上)" value={q} onChange={(e) => setQ(e.target.value)} />
-        {q && users?.length > 0 && (
+        {debouncedQ && users?.length > 0 && (
           <div className="space-y-1 max-h-48 overflow-y-auto mb-2">
             {users.map((u: any) => (
               <button

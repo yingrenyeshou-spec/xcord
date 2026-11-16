@@ -1359,6 +1359,10 @@ model PostDraft {
   quoteMode   String   @default("none")
   replyToId   String?  @map("parentId")
   pollDraft   Json?
+  // 日次 11-16 #1: 動画メタデータ (ポスター等) と画像の alt テキスト。
+  // 復元時に動画メタ・alt が失われていた問題の対応。
+  attachmentMeta Json?
+  altByUrl       Json?
   isAuto      Boolean  @default(false)
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())

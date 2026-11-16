@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { parseJsonBody } from "@/lib/safeJson";
 
 // メンバー招待は既定で全員可能。onlyAdminsInvite が有効な場合はオーナー/管理人のみ。
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -26,7 +27,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "このグループではメンバーの招待は管理人のみ行えます" }, { status: 403 });
   }
 
-  const body = await req.json();
+  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const userId = String(body.userId || "");
   if (!userId) return NextResponse.json({ error: "userIdが必要です" }, { status: 400 });
 

@@ -15,10 +15,21 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     where: { blockerId_blockedId: { blockerId: session.user.id, blockedId: target.id } },
   });
   if (existing) {
-    await prisma.block.delete({ where: { id: existing.id } });
+    // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
+    try {
+      await prisma.block.delete({ where: { id: existing.id } });
+    } catch (e: any) {
+      if (e?.code !== "P2025") throw e;
+    }
     return NextResponse.json({ blocked: false });
   }
-  await prisma.block.create({ data: { blockerId: session.user.id, blockedId: target.id } });
+  try {
+    await prisma.block.create({ data: { blockerId: session.user.id, blockedId: target.id } });
+  } catch (e: any) {
+    // 並走したブロックリクエストが先に作っていた場合は現状 (ブロック中) を返す。
+    if (e?.code === "P2002") return NextResponse.json({ blocked: true });
+    throw e;
+  }
   // ブロックすると相互フォローも解除
   await prisma.follow.deleteMany({
     where: {

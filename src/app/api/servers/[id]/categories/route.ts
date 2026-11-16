@@ -5,6 +5,11 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
+
+const MAX_CATEGORIES_PER_SERVER = 50;
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -36,9 +41,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const name = String(body.name || "").slice(0, 40).trim();
   if (!name) return NextResponse.json({ error: "カテゴリ名は必須です" }, { status: 400 });
+  if (!safeText(40).safeParse(name).success) {
+    return NextResponse.json({ error: "カテゴリ名に制御文字は使用できません" }, { status: 400 });
+  }
+  // カテゴリは1サーバー50件まで。作成の連打も1分に10回まで。
+  if (isRateLimited(`category:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "カテゴリの作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const categoryCount = await prisma.category.count({ where: { serverId: params.id } });
+  if (categoryCount >= MAX_CATEGORIES_PER_SERVER) {
+    return NextResponse.json({ error: `カテゴリは1サーバーにつき最大${MAX_CATEGORIES_PER_SERVER}個までです` }, { status: 400 });
+  }
 
   const maxPos = await prisma.category.aggregate({ where: { serverId: params.id }, _max: { position: true } });
   const category = await prisma.category.create({

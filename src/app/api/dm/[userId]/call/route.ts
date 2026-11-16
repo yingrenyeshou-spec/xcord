@@ -77,6 +77,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
   const finalStatus = String(body.status || "completed");
   const durationSec = Number(body.durationSec || 0);
   if (!callId || !action) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });
+  // action は answer / end のみ。不正な値でも「応答済み」プッシュが
+  // 両者に飛ばないよう、DB 更新もプッシュも行わず 400 にする。
+  if (action !== "answer" && action !== "end") return NextResponse.json({ error: "actionが不正です" }, { status: 400 });
 
   // 自分宛の通話ログを「自分が受信側」として探す。発信者 (from) は callId に含まれるので
   // 反転パターンも探す。
@@ -90,6 +93,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
 
   let resolvedStatus = finalStatus;
   if (action === "answer") {
+    // 応答できるのは着信側 (record.toId) のみ。発信者が自分の未応答の
+    // 発信に answer を PATCH して不在着信を「応答済み」にできないようにする。
+    if (meId !== record.toId) return NextResponse.json({ error: "応答できるのは着信側のみです" }, { status: 403 });
     await prisma.dMCallLog.update({
       where: { id: record.id },
       data: { answeredAt: new Date(), status: "completed" },
@@ -100,13 +106,17 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
     if (!record.answeredAt && meId === record.fromId && (finalStatus === "completed" || finalStatus === "cancelled")) {
       resolvedStatus = "missed";
     }
+    // durationSec は 0 のまま上書きしない。相手が切った側のタブが
+    // 遅れて durationSec: 0 で PATCH すると、先に保存された正しい通話時間が消えてしまうため。
+    // 正の値が来たときだけ記録する。
+    const updateData: { status: string; endedAt: Date; durationSec?: number } = {
+      status: resolvedStatus,
+      endedAt: new Date(),
+    };
+    if (durationSec > 0) updateData.durationSec = Math.floor(durationSec);
     await prisma.dMCallLog.update({
       where: { id: record.id },
-      data: {
-        status: resolvedStatus,
-        endedAt: new Date(),
-        durationSec: Math.max(0, Math.floor(durationSec)),
-      },
+      data: updateData,
     });
   }
   // 応答/終了のたびに両者へ即時プッシュ。「不在着信」がすぐDMに反映されない問題の対策。

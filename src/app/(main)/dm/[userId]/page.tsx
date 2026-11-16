@@ -107,7 +107,9 @@ export default function DMChatPage() {
   };
   const { data: meData } = useSWR(session?.user ? "/api/me" : null, fetcher);
   const { data: callLogs, mutate: mutateCallLogs } = useSWR(otherId ? `/api/dm/${otherId}/call` : null, fetcher, { refreshInterval: 60000 });
-  const partner = conversations?.find((c: any) => c.partner.id === otherId)?.partner;
+  // API エラー時 ({error}) は配列ではないため、そのまま .find / .map すると
+  // クラッシュする。セッション切れ後の再取得で全画面エラーにならないようガードする。
+  const partner = (Array.isArray(conversations) ? conversations : []).find((c: any) => c.partner.id === otherId)?.partner;
   const partnerUser = partner || targetUser;
   const partnerPresence = usePresenceStatus(otherId ? [otherId] : []);
 
@@ -227,6 +229,20 @@ export default function DMChatPage() {
       }
     };
     const onReaction = () => mutate();
+    // 相手がメッセージを編集・削除したら、自分の画面にも即時反映する。
+    // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
+    const onEdited = (msg: any) => {
+      if (!msg?.id) return;
+      if (!((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId))) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
+      setOlderMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+    };
+    const onDeleted = ({ id, senderId, receiverId }: any) => {
+      if (!id) return;
+      if (!((senderId === meId && receiverId === otherId) || (senderId === otherId && receiverId === meId))) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
+      setOlderMessages((prev) => prev.filter((m) => m.id !== id));
+    };
     const onTyping = ({ from }: any) => {
       if (from === otherId) {
         setTyping(true);
@@ -238,10 +254,14 @@ export default function DMChatPage() {
     };
     s.on("dm:new", onNew);
     s.on("dm:reaction", onReaction);
+    s.on("dm:edited", onEdited);
+    s.on("dm:deleted", onDeleted);
     s.on("dm:typing", onTyping);
     return () => {
       s.off("dm:new", onNew);
       s.off("dm:reaction", onReaction);
+      s.off("dm:edited", onEdited);
+      s.off("dm:deleted", onDeleted);
       s.off("dm:typing", onTyping);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     };
@@ -429,7 +449,7 @@ export default function DMChatPage() {
   // メッセージと通話ログ(不在着信含む)を1つの時系列に統合して表示する
   const timeline = useMemo(() => {
     const msgItems = allMessages.map((m: any) => ({ type: "message" as const, id: m.id, time: m.createdAt, data: m }));
-    const callItems = (callLogs || []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
+    const callItems = (Array.isArray(callLogs) ? callLogs : []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
     return [...msgItems, ...callItems].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
   }, [allMessages, callLogs]);
 

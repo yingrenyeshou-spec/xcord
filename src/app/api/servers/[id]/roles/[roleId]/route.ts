@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
 // ロールアイコン: 通常のUnicode絵文字、または ":絵文字名:" 形式のサーバーカスタム絵文字
@@ -45,11 +47,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const check = await ensureCanManageRole(params.id, params.roleId, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.name === "string") {
     const name = body.name.slice(0, 30).trim();
     if (!name) return NextResponse.json({ error: "ロール名は必須です" }, { status: 400 });
+    if (!safeText(30).safeParse(name).success) {
+      return NextResponse.json({ error: "ロール名に制御文字は使用できません" }, { status: 400 });
+    }
     // @everyone ロールは名前を変えられない。
     if (check.role.isEveryone && name !== "@everyone") {
       return NextResponse.json({ error: "@everyone の名前は変えられません" }, { status: 400 });

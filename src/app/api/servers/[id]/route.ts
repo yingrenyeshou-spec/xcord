@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, canViewChannel } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -86,7 +88,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
   }
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.isPublic === "boolean") data.isPublic = body.isPublic;
   if (typeof body.verificationLevel === "string" && ["none", "low", "medium", "high", "very_high"].includes(body.verificationLevel)) {
@@ -102,6 +105,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (typeof body.name === "string") {
     const name = body.name.slice(0, 50).trim();
     if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
+    if (!safeText(50).safeParse(name).success) {
+      return NextResponse.json({ error: "サーバー名に制御文字は使用できません" }, { status: 400 });
+    }
     data.name = name;
   }
   if (typeof body.description === "string") data.description = body.description.slice(0, 200) || null;

@@ -97,6 +97,9 @@ export default function PostComposer({
   const autoDraftIdRef = useRef<string | null>(null);
   const lastSavedRef = useRef<string>("");
   const submittingRef = useRef(false);
+  // 日次 11-16 #2: 手動下書き保存の連打ガード (ref + ボタンの disabled)。
+  const savingDraftRef = useRef(false);
+  const [savingManualDraft, setSavingManualDraft] = useState(false);
 
   useEffect(() => {
     setQuoteDraft(quote ?? null);
@@ -114,6 +117,8 @@ export default function PostComposer({
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
   const addGif = (gif: { url: string; title: string }) => {
+    // 日次 11-16 #4: 投票と画像は同時に付けられない。GIF 追加時は投票を外す。
+    if (poll) setPoll(null);
     setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
     setShowGif(false);
   };
@@ -123,7 +128,8 @@ export default function PostComposer({
     // 返信モードでは下書きを作らない。復元時に返信先 (parentId) が戻らず
     // トップレベルの投稿になってしまうため (restoreDraft は replyToId を戻さない)。
     if (parentId) return;
-    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null });
+    // 日次 11-16 #1: 自動下書きにも動画メタ・alt を含める (復元時に失われないように)。
+    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl });
     if (snapshot === lastSavedRef.current) return;
     if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
     const t = window.setTimeout(async () => {
@@ -131,7 +137,7 @@ export default function PostComposer({
         const res = await fetch("/api/drafts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true }),
+          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))) }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -143,21 +149,36 @@ export default function PostComposer({
       } catch { /* 無視 */ }
     }, 8000);
     return () => window.clearTimeout(t);
-  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId]);
+  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl]);
 
   const saveManualDraft = async () => {
+    // 日次 11-16 #2: 連打で同じ下書きが重複しないよう、保存中は再入不可にする。
+    if (savingDraftRef.current) return;
     if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
-    const res = await fetch("/api/drafts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false }),
-    });
-    if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
+    savingDraftRef.current = true;
+    setSavingManualDraft(true);
+    try {
+      const res = await fetch("/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))) }),
+      });
+      if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
+    } finally {
+      savingDraftRef.current = false;
+      setSavingManualDraft(false);
+    }
   };
 
   const restoreDraft = async (d: DraftRecord) => {
     setContent(d.content || "");
     setImages(d.images || []);
+    // 日次 11-16 #1: 動画メタデータと alt テキストも復元する。
+    // DraftRecord の型にはまだ無いため any で読む。
+    const draftMeta = (d as any).attachmentMeta;
+    setAttachmentMeta(Array.isArray(draftMeta) ? draftMeta.filter((m: any) => (d.images || []).includes(m.url)) : []);
+    const draftAlt = (d as any).altByUrl;
+    setAltByUrl(draftAlt && typeof draftAlt === "object" ? draftAlt : {});
     setVisibility((d.visibility as Visibility) || "public");
     setQuoteMode(d.quoteMode === "image-only" ? "image-only" : "normal");
     setPoll(d.pollDraft && d.pollDraft.options ? d.pollDraft as PollComposerValue : null);
@@ -475,7 +496,12 @@ export default function PostComposer({
             {/* 画像 */}
             <ImageUploadButton
               images={images}
-              setImages={setImages}
+              setImages={(action: any) => {
+                // 日次 11-16 #4: 投票と画像は同時に付けられない。画像追加時は投票を外す。
+                const next: string[] = typeof action === "function" ? action(images) : action;
+                if (next.length > 0) setPoll(null);
+                setImages(next);
+              }}
               className="x-tool-btn"
               onMeta={(meta) => setAttachmentMeta((prev) => [...prev, ...meta])}
               onVideoWarning={(w) => setVideoWarning(w)}
@@ -501,8 +527,9 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={() => setPoll(poll ? null : { ...DEFAULT_POLL })}
+                disabled={images.length > 0}
                 className={`x-tool-btn x-tool-poll ${poll ? "active" : ""}`}
-                title={poll ? "投票を削除" : "投票を追加"}
+                title={images.length > 0 ? "画像付きの投稿に投票は付けられません" : poll ? "投票を削除" : "投票を追加"}
               >
                 {poll ? <X size={18} /> : <Vote size={18} />}
                 <span className="x-tool-label">{poll ? "投票を削除" : "投票"}</span>
@@ -527,7 +554,7 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={saveManualDraft}
-                disabled={!content.trim() && images.length === 0 && !poll}
+                disabled={(!content.trim() && images.length === 0 && !poll) || savingManualDraft}
                 className="x-tool-btn"
                 title="下書きに保存"
               >

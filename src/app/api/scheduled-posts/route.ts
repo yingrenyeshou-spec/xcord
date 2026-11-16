@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { normalizeVisibility } from "@/lib/visibility";
-import { attachmentMetaSchema } from "@/lib/validation";
+import { attachmentMetaSchema, contentSchema } from "@/lib/validation";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 const MAX_SCHEDULE_DAYS = 30;
 const MAX_ACTIVE = 100;
@@ -32,6 +33,15 @@ export async function POST(req: Request) {
 
   const body = await req.json().catch(() => ({}));
   const content = typeof body.content === "string" ? body.content.trim().slice(0, 500) : "";
+  // 19:41 #4: 予約投稿も投稿作成と同じ制御文字チェックを受ける。
+  // contentSchema は safeText(500) (制御文字を含むと 400)。
+  if (content && !contentSchema.safeParse(content).success) {
+    return NextResponse.json({ error: "制御文字は使用できません" }, { status: 400 });
+  }
+  // 19:41 #4: タイムアウト中の予約は 403 (投稿作成・編集と同じ)。
+  if (await hasActiveTimeout(me)) {
+    return NextResponse.json({ error: "タイムアウト中は予約投稿できません" }, { status: 403 });
+  }
   const images = Array.isArray(body.images) ? body.images.filter((u: any) => typeof u === "string" && /^https?:\/\//.test(u)).slice(0, 4) : [];
   if (!content && images.length === 0) return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
 

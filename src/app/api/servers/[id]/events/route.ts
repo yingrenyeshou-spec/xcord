@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { safeText } from "@/lib/validation";
 
 async function getMembership(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -70,6 +71,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const body = await req.json().catch(() => ({}));
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 100) : "";
   const description = typeof body.description === "string" ? body.description.trim().slice(0, 500) : null;
+  if (name && !safeText(100).safeParse(name).success) {
+    return NextResponse.json({ error: "イベント名に制御文字は使用できません" }, { status: 400 });
+  }
+  if (description && !safeText(500).safeParse(description).success) {
+    return NextResponse.json({ error: "イベントの説明に制御文字は使用できません" }, { status: 400 });
+  }
   const startsAt = new Date(body.startsAt);
   const endsAt = body.endsAt ? new Date(body.endsAt) : null;
   if (!name) return NextResponse.json({ error: "イベント名を入力してください" }, { status: 400 });

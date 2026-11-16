@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { parseJsonBody } from "@/lib/safeJson";
 
 async function ensureCanModerate(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -35,7 +36,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "サーバーを作成した本人はタイムアウトできません" }, { status: 400 });
   }
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const minutes = Number(body.minutes);
   if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 60 * 24 * 28) {
     return NextResponse.json({ error: "分数が不正です" }, { status: 400 });

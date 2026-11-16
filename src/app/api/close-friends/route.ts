@@ -6,6 +6,9 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+
+const MAX_CLOSE_FRIENDS = 100;
 
 const userBrief = {
   id: true,
@@ -58,6 +61,19 @@ export async function POST(req: Request) {
     select: { id: true },
   });
   if (blocked) return NextResponse.json({ error: "この相手は追加できません" }, { status: 403 });
+
+  // 親しい友達は 100 人まで。追加の連打も 1分に30回まで。
+  if (isRateLimited(`close-friends:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "追加の回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const count = await prisma.closeFriend.count({ where: { ownerId: session.user.id } });
+  const alreadyAdded = await prisma.closeFriend.findUnique({
+    where: { ownerId_targetId: { ownerId: session.user.id, targetId: target.id } },
+    select: { id: true },
+  });
+  if (!alreadyAdded && count >= MAX_CLOSE_FRIENDS) {
+    return NextResponse.json({ error: `親しい友達は${MAX_CLOSE_FRIENDS}人までです` }, { status: 400 });
+  }
 
   await prisma.closeFriend.upsert({
     where: { ownerId_targetId: { ownerId: session.user.id, targetId: target.id } },

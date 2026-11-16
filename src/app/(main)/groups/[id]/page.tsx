@@ -210,15 +210,39 @@ export default function GroupChatPage() {
       if (message?.senderId !== meId) markRead();
     };
     const onReaction = () => mutate();
+    // 他のメンバーがメッセージを編集・削除したら、自分の画面にも即時反映する。
+    // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
+    const onEdited = ({ conversationId, message }: any) => {
+      if (conversationId !== groupId || !message?.id) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)) : prev), { revalidate: false });
+      setOlderMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, ...message } : m)));
+    };
+    const onDeleted = ({ conversationId, id }: any) => {
+      if (conversationId !== groupId || !id) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
+      setOlderMessages((prev) => prev.filter((m) => m.id !== id));
+    };
+    // 自分がこのグループから削除されたら、部屋を抜けて案内を出す。
+    // (サーバー側でもソケット部屋から外されるが、クライアント側でも確実に抜ける)
+    const onMemberRemoved = ({ conversationId }: any) => {
+      if (conversationId !== groupId) return;
+      s.emit("leave:group", groupId);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループから削除されました", kind: "discord" } }));
+      mutate();
+      mutateGroup();
+    };
     const onCallState = (payload: any) => {
       if (payload?.groupId !== groupId) return;
       setCallParticipants(payload.participants || []);
     };
     s.on("group:new", onNew);
     s.on("group:reaction", onReaction);
+    s.on("group:edited", onEdited);
+    s.on("group:deleted", onDeleted);
+    s.on("group:member-removed", onMemberRemoved);
     s.on("group:call-state", onCallState);
-    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); s.off("group:call-state", onCallState); };
-  }, [groupId, mutate, markRead, meId]);
+    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); };
+  }, [groupId, mutate, mutateGroup, markRead, meId]);
 
   // グループDMのリアクション（1:1 DM と同じトグルAPI）。
   const react = async (messageId: string, emoji: string) => {
@@ -251,15 +275,25 @@ export default function GroupChatPage() {
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
     const finalText = runChatCommand(text) ?? text;
-    const res = await fetch(`/api/groups/${groupId}/messages`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
-    });
-    const msg = await res.json();
-    if (res.ok) {
-      setText(""); setImages([]); setReplyTo(null);
-      mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
-    } else if (res.status === 429) {
-      alert(msg.error);
+    const notifySendFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${groupId}/messages`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
+      });
+      const msg = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setText(""); setImages([]); setReplyTo(null);
+        mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
+      } else if (res.status === 429) {
+        alert(msg.error);
+      } else {
+        // 429 以外の失敗も無言にしない (入力は残し、再送できるようにする)。
+        notifySendFailed();
+      }
+    } catch {
+      notifySendFailed();
     }
   };
 
@@ -628,13 +662,25 @@ function GroupMemberRow({
 
 function AddMemberBox({ groupId, onAdded, canInvite }: { groupId: string; onAdded: () => void; canInvite: boolean }) {
   const [q, setQ] = useState("");
-  const { data: users } = useSWR(q ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
+  // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
+  // クエリを SWR のキーにする (右レールと同じ方式)。
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQ(q), 300);
+    return () => window.clearTimeout(t);
+  }, [q]);
+  const { data: users } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
 
   const add = async (userId: string) => {
     const res = await fetch(`/api/groups/${groupId}/members`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId }),
     });
     if (res.ok) { setQ(""); onAdded(); }
+    else {
+      // 失敗時は無言にしない (セッション切れ等に気づけるようにする)。
+      const data = await res.json().catch(() => ({}));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メンバーの追加に失敗しました", kind: "discord" } }));
+    }
   };
 
   if (!canInvite) {
@@ -649,7 +695,7 @@ function AddMemberBox({ groupId, onAdded, canInvite }: { groupId: string; onAdde
     <div className="mt-3 border-t border-app pt-3">
       <div className="text-xs text-muted uppercase mb-1.5 flex items-center gap-1"><UserPlus size={12} /> メンバーを追加</div>
       <input className="input text-sm" placeholder="ユーザーを検索" value={q} onChange={(e) => setQ(e.target.value)} />
-      {q && users?.length > 0 && (
+      {debouncedQ && users?.length > 0 && (
         <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
           {users.map((u: any) => (
             <button key={u.id} onClick={() => add(u.id)} className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-left text-sm">

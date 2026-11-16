@@ -97,11 +97,14 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
 
   // 「どちらか切ったら両方切れる」: 私が受身で切っても、両方のメディアストリームを完全に閉じ、
   // パートナー側にも call:leave を伝えて双方の通話を終了させる。
+  // handleEndRef.current (毎レンダー更新) を使う。生の handleEnd だと
+  // マウント時のクロージャ (elapsed=0) のままになり、相手が切ったときに
+  // durationSec: 0 で PATCH して正しい通話時間を上書きしてしまう。
   useEffect(() => {
     if (!partnerUserId) return;
     const s = getSocket();
     const onEnded = ({ callId: id }: any) => {
-      if (id === callId) handleEnd("completed");
+      if (id === callId) void handleEndRef.current("completed");
     };
     s.on("call:peer-left", onEnded);
     return () => { s.off("call:peer-left", onEnded); };

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { isReservedTopLevelPath } from "@/lib/reserved-paths";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { parseJsonBody } from "@/lib/safeJson";
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -93,7 +94,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "招待リンクの変更回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const code = String(body.code || "").trim();
   if (!VANITY_CODE_RE.test(code)) {
     return NextResponse.json({ error: "招待コードは英数字とハイフンで3〜32文字にしてください" }, { status: 400 });

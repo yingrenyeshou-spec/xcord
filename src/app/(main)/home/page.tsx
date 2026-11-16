@@ -12,7 +12,9 @@ import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { useSession } from "next-auth/react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 03:41 #2: API がエラーを返したときは undefined を返し、呼び出し側で
+// 空配列扱いにする (401 時の .map クラッシュを防ぐ)。
+const fetcher = (url: string) => fetch(url).then((r) => (r.ok ? r.json() : undefined));
 const PAGE_SIZE = 50;
 
 export default function HomePage() {
@@ -29,7 +31,11 @@ export default function HomePage() {
     if (!posts || mutedWords.length === 0) return posts;
     const lower = mutedWords.map((w) => w.toLowerCase());
     return posts.filter((p) => {
-      const text = `${p.content || ""} ${p.quotePost?.content || ""}`.toLowerCase();
+      // 11:41 #2: 投票の質問文・選択肢もミュート対象にする。
+      const pollText = p.poll
+        ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+        : "";
+      const text = `${p.content || ""} ${p.quotePost?.content || ""} ${pollText}`.toLowerCase();
       return !lower.some((w) => w && text.includes(w));
     });
   }, [posts, mutedWords]);
@@ -78,8 +84,10 @@ export default function HomePage() {
     // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
     if (requestId !== requestIdRef.current) return;
     setPosts(list);
-    setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
-    setCursorId(list.length > 0 ? list[list.length - 1].id : null);
+    // リポストが混ざるため、カーソルは _sortAt (リポスト日時)・
+    // cursorId は repostId を使う (プロフィール投稿タブと同じ方式)。
+    setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
+    setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
     setHasMore(list.length >= PAGE_SIZE);
   }, [scope, fetchFirstPage]);
 
@@ -95,8 +103,8 @@ export default function HomePage() {
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
       if (requestId !== requestIdRef.current) return;
       setPosts(list);
-      setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
-      setCursorId(list.length > 0 ? list[list.length - 1].id : null);
+      setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
+      setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
       setHasMore(list.length >= PAGE_SIZE);
     } finally {
       // refreshing は常に解除する (loadFirstPage はこのフラグを使わないため、
@@ -112,6 +120,9 @@ export default function HomePage() {
   
   const prependPost = useCallback((post: any) => {
     if (!post?.id || post.parentId) return;
+    // 日次 11-16 #3: 固定リストのタブでは、リストに入っていない自分の投稿を
+    // 先頭に出さない (リストの内容と一致しないため)。
+    if (scope.startsWith("list:")) return;
     // 自分の投稿は「新しい投稿」バッジ付きで先頭へ (投稿直後の即時反映用)。
     if (post.author?.id === session?.user?.id) {
       setLivePostId(post.id);
@@ -124,7 +135,7 @@ export default function HomePage() {
       const withoutDuplicate = prev.filter((item: any) => (item.repostId ? `rp-${item.repostId}` : item.id) !== postKey);
       return [post, ...withoutDuplicate];
     });
-  }, [session?.user?.id]);
+  }, [session?.user?.id, scope]);
   // P2-1: 「興味なし」を送り、表示からも即座に外す (解除は /api/feed/hide の
   // DELETE 経由で後から可能だが、ホーム画面に解除 UI は置かない)。
   const handleNotInterested = useCallback(async (kind: "post" | "author", post: any) => {
@@ -182,8 +193,8 @@ export default function HomePage() {
         const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
         return [...(prev || []), ...fresh];
       });
-      setCursor(list.length > 0 ? list[list.length - 1].createdAt : cursor);
-      setCursorId(list.length > 0 ? list[list.length - 1].id : cursorId);
+      setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor);
+      setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId);
       setHasMore(list.length >= PAGE_SIZE);
     } finally {
       setLoadingMore(false);
@@ -217,8 +228,37 @@ export default function HomePage() {
       setNewCount((c) => c + 1);
     };
     s.on("post:new", onNew);
+    // 19:41 #1: 他のユーザーの削除・編集をタイムラインへ即時反映する。
+    const onDeleted = (payload: any) => {
+      // pushPostDeleted は { postId } を送る (文字列の旧形式も許容)。
+      const deletedId = typeof payload === "string" ? payload : payload?.postId;
+      if (!deletedId) return;
+      setPosts((prev) => (prev || []).filter((p: any) => p.id !== deletedId));
+    };
+    const onUpdated = (updated: any) => {
+      if (!updated?.id) return;
+      setPosts((prev) =>
+        (prev || []).map((p: any) =>
+          p.id === updated.id
+            ? {
+                ...p,
+                ...updated,
+                // 配信に含まれない集計値は手元のものを残す (reactions 等)。
+                reactions: updated.reactions ?? p.reactions,
+                liked: updated.liked ?? p.liked,
+                reposted: updated.reposted ?? p.reposted,
+                bookmarked: updated.bookmarked ?? p.bookmarked,
+              }
+            : p
+        )
+      );
+    };
+    s.on("post:deleted", onDeleted);
+    s.on("post:updated", onUpdated);
     return () => {
       s.off("post:new", onNew);
+      s.off("post:deleted", onDeleted);
+      s.off("post:updated", onUpdated);
     };
   }, [session?.user?.id]);
 
@@ -251,7 +291,7 @@ export default function HomePage() {
             >
               <span className="inline-flex items-center gap-1"><Clapperboard size={14} className="opacity-70" />動画</span>
             </Link>
-            {(pinnedLists || []).map((l: any) => (
+            {(Array.isArray(pinnedLists) ? pinnedLists : []).map((l: any) => (
               <TabBtn key={l.id} active={scope === `list:${l.id}`} onClick={() => setScope(`list:${l.id}`)}>
                 <span className="inline-flex items-center gap-1"><Pin size={12} className="opacity-70" />{l.name}</span>
               </TabBtn>

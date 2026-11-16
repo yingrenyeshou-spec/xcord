@@ -18,6 +18,7 @@ import ProfileSocialLinks from "@/components/ProfileSocialLinks";
 import ListsSection from "@/components/ListsSection";
 import HighlightsSection from "@/components/HighlightsSection";
 import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { getSocket } from "@/lib/socket";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -37,6 +38,7 @@ export default function ProfilePage() {
   const [showReport, setShowReport] = useState(false);
   const [pinLoading, setPinLoading] = useState(false);
   const [friendBusy, setFriendBusy] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const canViewPosts = !!user?.canViewPosts;
@@ -81,10 +83,10 @@ export default function ProfilePage() {
   }, [mediaPosts]);
 
   // いいねタブは { posts, hasMore } を返す (サーバー駆動の hasMore)。
-  // 他タブは配列のまま。表示・ページングでは postsList を使う。
+  // 他タブは配列のまま。API エラー時 ({ error }) は空配列にし、スプレッドで落ちないようにする。
   const postsList = tab === "likes"
     ? (Array.isArray(posts) ? posts : (posts?.posts ?? []))
-    : posts;
+    : (Array.isArray(posts) ? posts : []);
   const showMorePosts = tab === "likes" ? hasMorePosts : !!postsList && postsList.length >= 50 && hasMorePosts;
 
   const loadMorePosts = async () => {
@@ -113,7 +115,7 @@ export default function ProfilePage() {
 
   const loadMoreMedia = async () => {
     if (!user || loadingMore || !hasMoreMedia) return;
-    const all = [...(mediaPosts || []), ...extraMedia];
+    const all = [...(Array.isArray(mediaPosts) ? mediaPosts : []), ...extraMedia];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
     setLoadingMore(true);
@@ -121,7 +123,7 @@ export default function ProfilePage() {
       const data = await fetcher(`/api/posts?scope=media&userId=${user.id}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
       const list = Array.isArray(data) ? data : [];
       setExtraMedia((prev) => {
-        const existing = new Set([...(mediaPosts || []), ...prev].map((p: any) => p.id));
+        const existing = new Set([...(Array.isArray(mediaPosts) ? mediaPosts : []), ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMoreMedia(list.length >= 50);
@@ -152,6 +154,30 @@ export default function ProfilePage() {
     scrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
   }, [username]);
 
+  // 他の場所で投稿が削除・更新されたらこのプロフィールも即座に反映する
+  // (ホームの post:new と同じ購読)。
+  useEffect(() => {
+    const s = getSocket();
+    const onDeleted = (payload: any) => {
+      const deletedId = typeof payload === "string" ? payload : payload?.postId;
+      if (!deletedId) return;
+      setExtraPosts((prev) => prev.filter((p: any) => p.id !== deletedId && p.repostId !== deletedId));
+      mutatePosts();
+      mutatePinned();
+    };
+    const onUpdated = () => {
+      mutatePosts();
+      mutatePinned();
+    };
+    s.on("post:deleted", onDeleted);
+    s.on("post:updated", onUpdated);
+    return () => {
+      s.off("post:deleted", onDeleted);
+      s.off("post:updated", onUpdated);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const isMe = meId === user?.id;
   const isFollowing = following ?? user?.isFollowing;
   const isFollowRequested = followRequested ?? user?.followRequested;
@@ -161,16 +187,22 @@ export default function ProfilePage() {
   const online = !!(user?.id && presence[user.id]);
 
   const toggleFollow = async () => {
-    const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
-    const data = await res.json();
-    if (res.ok) {
-      setFollowing(data.following);
-      // B5: 鍵アカウントは申請制。申請中は「申請中」表示にし、再度叩くと取消。
-      setFollowRequested(!!data.requested);
-      // 通知は /api/users/[username]/follow 側(サーバー)で保存 + プッシュ済み
-      mutate();
-      mutateFriend();
-    } else alert(data.error);
+    if (followBusy) return;
+    setFollowBusy(true);
+    try {
+      const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        setFollowing(data.following);
+        // B5: 鍵アカウントは申請制。申請中は「申請中」表示にし、再度叩くと取消。
+        setFollowRequested(!!data.requested);
+        // 通知は /api/users/[username]/follow 側(サーバー)で保存 + プッシュ済み
+        mutate();
+        mutateFriend();
+      } else alert(data.error);
+    } finally {
+      setFollowBusy(false);
+    }
   };
 
   const togglePostNotify = async () => {
@@ -210,17 +242,19 @@ export default function ProfilePage() {
 
   const toggleBlock = async () => {
     const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       mutate();
       setMenuOpen(false);
-    }
+    } else alert(data.error || "ブロックの変更に失敗しました");
   };
   const toggleMute = async () => {
     const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       mutate();
       setMenuOpen(false);
-    }
+    } else alert(data.error || "ミュートの変更に失敗しました");
   };
 
   if (!user) return <LoadingScreen />;
@@ -294,7 +328,7 @@ export default function ProfilePage() {
                   {isPostNotifySubscribed ? <BellRing size={16} /> : <Bell size={16} />}
                 </button>
                 <div className="flex items-center gap-1.5">
-                  <button onClick={toggleFollow} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
+                  <button onClick={toggleFollow} disabled={followBusy} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
                     {isFollowing ? "フォロー中" : isFollowRequested ? "申請中 (タップで取消)" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
                   </button>
                   {friendStatus?.theyFollowYou && (
@@ -405,7 +439,7 @@ export default function ProfilePage() {
             )}
             {mediaPosts?.length > 0 && (
               <div className="grid grid-cols-3 gap-1.5">
-                {[...mediaPosts, ...extraMedia].map((p: any) => {
+                {[...(Array.isArray(mediaPosts) ? mediaPosts : []), ...extraMedia].map((p: any) => {
                   const src = p.images?.[0] || p.imageUrl;
                   if (!src) return null;
                   const isVideo = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i.test(src);

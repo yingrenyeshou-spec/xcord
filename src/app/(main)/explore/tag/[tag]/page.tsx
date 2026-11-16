@@ -30,7 +30,7 @@ export default function HashtagPage() {
   useEffect(() => {
     if (posts) setHasMore(posts.length >= 50);
   }, [posts]);
-  const allPosts = [...(posts || []), ...extraPosts];
+  const allPosts = [...(Array.isArray(posts) ? posts : []), ...extraPosts];
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
@@ -41,7 +41,7 @@ export default function HashtagPage() {
       const data = await fetcher(`/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
       const list = Array.isArray(data) ? data : [];
       setExtraPosts((prev) => {
-        const existing = new Set([...(posts || []), ...prev].map((p: any) => p.id));
+        const existing = new Set([...(Array.isArray(posts) ? posts : []), ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMore(list.length >= 50);

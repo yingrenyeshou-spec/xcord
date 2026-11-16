@@ -18,12 +18,23 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
   });
 
   if (existing) {
-    await prisma.postNotifySubscription.delete({ where: { id: existing.id } });
+    // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
+    try {
+      await prisma.postNotifySubscription.delete({ where: { id: existing.id } });
+    } catch (e: any) {
+      if (e?.code !== "P2025") throw e;
+    }
     return NextResponse.json({ subscribed: false });
   }
 
-  await prisma.postNotifySubscription.create({
-    data: { subscriberId: session.user.id, targetId: target.id },
-  });
+  try {
+    await prisma.postNotifySubscription.create({
+      data: { subscriberId: session.user.id, targetId: target.id },
+    });
+  } catch (e: any) {
+    // 並走した購読リクエストが先に作っていた場合は現状 (購読中) を返す。
+    if (e?.code === "P2002") return NextResponse.json({ subscribed: true });
+    throw e;
+  }
   return NextResponse.json({ subscribed: true });
 }

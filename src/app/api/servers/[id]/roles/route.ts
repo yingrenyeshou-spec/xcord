@@ -5,6 +5,11 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
+import { parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
+
+const MAX_ROLES_PER_SERVER = 250;
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
 // ロールアイコン: 通常のUnicode絵文字、または ":絵文字名:" 形式のサーバーカスタム絵文字。
@@ -46,11 +51,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "ロールを作成する権限がありません" }, { status: 403 });
   }
 
-  const body = await req.json();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const name = String(body.name || "").slice(0, 30).trim();
   if (!name) return NextResponse.json({ error: "ロール名は必須です" }, { status: 400 });
+  if (!safeText(30).safeParse(name).success) {
+    return NextResponse.json({ error: "ロール名に制御文字は使用できません" }, { status: 400 });
+  }
   if (name.toLowerCase() === "@everyone") {
     return NextResponse.json({ error: "@everyone はシステム予約名です" }, { status: 400 });
+  }
+  // ロールは1サーバー250件まで (Discord と同じ上限)。作成の連打も1分に10回まで。
+  if (isRateLimited(`role:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "ロールの作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const roleCount = await prisma.role.count({ where: { serverId: params.id } });
+  if (roleCount >= MAX_ROLES_PER_SERVER) {
+    return NextResponse.json({ error: `ロールは1サーバーにつき最大${MAX_ROLES_PER_SERVER}個までです` }, { status: 400 });
   }
   const color = typeof body.color === "string" && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : null;
   const secondaryColor = typeof body.secondaryColor === "string" && /^#[0-9a-fA-F]{6}$/.test(body.secondaryColor) ? body.secondaryColor : null;

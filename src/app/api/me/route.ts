@@ -7,6 +7,8 @@ import { prisma } from "@/lib/prisma";
 import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeHref } from "@/lib/safeHref";
+import { parseJsonBody } from "@/lib/safeJson";
+import { bioSchema, forbiddenControlChars } from "@/lib/validation";
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -57,11 +59,28 @@ export async function GET() {
 export async function PATCH(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const body = await req.json();
+  // プロフィール更新は DB 書き込みを伴うため、1分に30回まで。
+  if (isRateLimited(`me:patch:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "更新回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
-  if (typeof body.displayName === "string") data.displayName = body.displayName.slice(0, 30);
-  if (typeof body.bio === "string") data.bio = body.bio.slice(0, 300);
-  if (typeof body.location === "string") data.location = body.location.trim().slice(0, 50) || null;
+  if (typeof body.displayName === "string") {
+    const v = body.displayName.slice(0, 30);
+    if (!forbiddenControlChars.test(v)) return NextResponse.json({ error: "表示名に制御文字は使用できません" }, { status: 400 });
+    data.displayName = v;
+  }
+  if (typeof body.bio === "string") {
+    const parsed = bioSchema.safeParse(body.bio.slice(0, 160));
+    if (!parsed.success) return NextResponse.json({ error: "自己紹介に制御文字は使用できません" }, { status: 400 });
+    data.bio = parsed.data ?? null;
+  }
+  if (typeof body.location === "string") {
+    const v = body.location.trim().slice(0, 50) || null;
+    if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "場所に制御文字は使用できません" }, { status: 400 });
+    data.location = v;
+  }
   if (typeof body.website === "string") {
     const w = body.website.trim().slice(0, 100);
     data.website = w ? (w.startsWith("http://") || w.startsWith("https://") ? w : `https://${w}`) : null;
@@ -85,8 +104,16 @@ export async function PATCH(req: Request) {
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
   if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;
   if (typeof body.status === "string" && ["online", "idle", "dnd"].includes(body.status)) data.status = body.status;
-  if (typeof body.customStatus === "string") data.customStatus = body.customStatus.trim().slice(0, 100) || null;
-  if (typeof body.aiPersonaNotes === "string") data.aiPersonaNotes = body.aiPersonaNotes.slice(0, 12000);
+  if (typeof body.customStatus === "string") {
+    const v = body.customStatus.trim().slice(0, 100) || null;
+    if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "ステータスに制御文字は使用できません" }, { status: 400 });
+    data.customStatus = v;
+  }
+  if (typeof body.aiPersonaNotes === "string") {
+    const v = body.aiPersonaNotes.slice(0, 12000);
+    if (!forbiddenControlChars.test(v)) return NextResponse.json({ error: "AI向けデータに制御文字は使用できません" }, { status: 400 });
+    data.aiPersonaNotes = v;
+  }
   if (typeof body.avatarDecoration === "string" || body.avatarDecoration === null) {
     data.avatarDecoration = isValidDecorationId(body.avatarDecoration) ? body.avatarDecoration : null;
   }

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { pushChannelReaction } from "@/lib/realtimeNotify";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isValidReactionEmoji } from "@/lib/validation";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
@@ -16,6 +17,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const body = await req.json().catch(() => ({}));
   const emoji = String(body.emoji || "").trim().slice(0, 16);
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
+  // 17:41 11-15 #3: 任意の16文字テキストはリアクションにできない。絵文字1文字か :name: 形式だけ。
+  if (!isValidReactionEmoji(emoji)) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
 
   const userId = session.user.id;
   const messageId = params.msgId;

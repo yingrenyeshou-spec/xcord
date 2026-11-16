@@ -34,6 +34,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     select: { id: true, username: true, displayName: true, avatarUrl: true },
   });
   if (!target) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  // ブロック関係がある相手はリストに追加できない (フォロー POST と同じ双方向確認)。
+  const blocked = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: target.id },
+        { blockerId: target.id, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocked) return NextResponse.json({ error: "ブロック関係のため追加できません" }, { status: 403 });
   try {
     await prisma.userListMember.upsert({
       where: { listId_userId: { listId: id, userId: target.id } },

@@ -67,15 +67,34 @@ export default function ExplorePage() {
     if (!q.trim()) return;
     const res = await fetch("/api/me/saved-searches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q.trim() }) });
     if (res.ok) mutateSaved();
+    else {
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || "保存に失敗しました");
+    }
   };
   const deleteSaved = async (id: string) => {
-    await fetch(`/api/me/saved-searches/${id}`, { method: "DELETE" });
-    mutateSaved();
+    const res = await fetch(`/api/me/saved-searches/${id}`, { method: "DELETE" });
+    if (res.ok) mutateSaved();
+    else {
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || "削除に失敗しました");
+    }
   };
 
+  const [followBusy, setFollowBusy] = useState<string | null>(null);
   const follow = async (username: string) => {
-    const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
-    if (res.ok) mutateSuggested();
+    if (followBusy) return;
+    setFollowBusy(username);
+    try {
+      const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
+      if (res.ok) mutateSuggested();
+      else {
+        const data = await res.json().catch(() => ({}));
+        if (data.error) alert(data.error);
+      }
+    } finally {
+      setFollowBusy(null);
+    }
   };
 
   const runAiSearch = async () => {
@@ -269,7 +288,7 @@ export default function ExplorePage() {
                     <div className="text-muted text-xs truncate">@{u.username}</div>
                   </div>
                 </Link>
-                <button onClick={() => follow(u.username)} className="btn-ghost border border-app text-xs shrink-0">フォロー</button>
+                <button onClick={() => follow(u.username)} disabled={followBusy === u.username} className="btn-ghost border border-app text-xs shrink-0 disabled:opacity-50">フォロー</button>
               </div>
             ))}
           </div>

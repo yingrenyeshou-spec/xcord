@@ -44,7 +44,7 @@ export default function NotificationsPage() {
   // 未読通知も拾えるよう、未読キーは和集合で増やしていく。）
   const [unreadKeys, setUnreadKeys] = useState<Set<string> | null>(null);
   useEffect(() => {
-    if (!data || (tab !== "all" && tab !== "unread")) return;
+    if (!Array.isArray(data) || (tab !== "all" && tab !== "unread")) return;
     const fresh = (data as any[]).filter((n: any) => !n.read).map(rowKey);
     setUnreadKeys((prev) => {
       const next = new Set(prev ?? []);
@@ -54,8 +54,8 @@ export default function NotificationsPage() {
   }, [data, tab]);
 
   const list = tab === "unread"
-    ? (data || []).filter((n: any) => unreadKeys?.has(rowKey(n)))
-    : (data || []);
+    ? (Array.isArray(data) ? data : []).filter((n: any) => unreadKeys?.has(rowKey(n)))
+    : (Array.isArray(data) ? data : []);
 
   useEffect(() => {
     fetch("/api/notifications", { method: "PATCH" });

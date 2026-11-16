@@ -4,6 +4,7 @@ import { randomBytes } from "crypto";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { safeText } from "@/lib/validation";
 
 // Webhook の管理（B-12）。作成・一覧・削除はサーバーオーナーまたは
 // MANAGE_CHANNELS 権限のメンバーだけ。1サーバー最大10個。
@@ -60,6 +61,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const name = String(body.name || "").trim().slice(0, 80);
   const channelId = String(body.channelId || "");
   if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });
+  if (!safeText(80).safeParse(name).success) {
+    return NextResponse.json({ error: "Webhook名に制御文字は使用できません" }, { status: 400 });
+  }
   const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { id: true, serverId: true, type: true } });
   if (!channel || channel.serverId !== params.id) {
     return NextResponse.json({ error: "チャンネルが見つかりません" }, { status: 404 });

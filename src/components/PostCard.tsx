@@ -119,19 +119,24 @@ export default function PostCard({
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
-  const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
+  const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; replyPolicy: string; isSensitive: boolean; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
   useEffect(() => { setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); }, [post.id]);
   const displayContent = editOverride?.content ?? post.content;
   const displayImages = editOverride?.images ?? images;
   const displayVisibility = editOverride?.visibility ?? post.visibility;
   const displayEditedAt = editOverride?.editedAt !== undefined ? editOverride.editedAt : post.editedAt;
   const displayMeta = editOverride?.attachmentMeta ?? post.attachmentMeta;
+  // 11:41 #4: 返信制限・センシティブも編集後にローカル表示へ反映する。
+  const displayReplyPolicy = editOverride?.replyPolicy ?? post.replyPolicy;
+  const displayIsSensitive = editOverride?.isSensitive !== undefined ? editOverride.isSensitive : (post as any)?.isSensitive;
   // P1-9: 編集モードの作業用 state
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState("");
   const [editImages, setEditImages] = useState<string[]>([]);
   const [editMeta, setEditMeta] = useState<AttachmentMeta[]>([]);
   const [editVisibility, setEditVisibility] = useState("public");
+  const [editReplyPolicy, setEditReplyPolicy] = useState("everyone");
+  const [editIsSensitive, setEditIsSensitive] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -140,6 +145,8 @@ export default function PostCard({
     setEditImages([...displayImages]);
     setEditMeta(Array.isArray(displayMeta) ? [...displayMeta] : []);
     setEditVisibility(displayVisibility || "public");
+    setEditReplyPolicy(displayReplyPolicy || "everyone");
+    setEditIsSensitive(!!displayIsSensitive);
     setEditError(null);
     setEditing(true);
     setShowMoreMenu(false);
@@ -156,6 +163,8 @@ export default function PostCard({
         content: editContent,
         images: editImages,
         visibility: editVisibility,
+        replyPolicy: editReplyPolicy,
+        isSensitive: editIsSensitive,
         attachmentMeta: editMeta.filter((m) => editImages.includes(m.url)),
       }),
     });
@@ -169,6 +178,8 @@ export default function PostCard({
       content: data.content ?? editContent,
       images: data.images ?? editImages,
       visibility: data.visibility ?? editVisibility,
+      replyPolicy: data.replyPolicy ?? editReplyPolicy,
+      isSensitive: data.isSensitive !== undefined ? data.isSensitive : editIsSensitive,
       editedAt: data.editedAt ?? new Date().toISOString(),
       attachmentMeta: data.attachmentMeta ?? editMeta.filter((m) => editImages.includes(m.url)),
     });
@@ -692,6 +703,28 @@ export default function PostCard({
                     <option value="self">自分だけ</option>
                   </select>
                 </div>
+                {/* 11:41 #4: 返信制限・センシティブも編集できる */}
+                <div>
+                  <div className="text-xs text-muted mb-1">返信できるアカウント</div>
+                  <select
+                    value={editReplyPolicy}
+                    onChange={(e) => setEditReplyPolicy(e.target.value)}
+                    className="input text-sm"
+                  >
+                    <option value="everyone">全員が返信可能</option>
+                    <option value="following">フォロー中のアカウント</option>
+                    <option value="mentioned">メンションされたアカウント</option>
+                  </select>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={editIsSensitive}
+                    onChange={(e) => setEditIsSensitive(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  センシティブな内容を含む
+                </label>
                 {editError && <div className="text-xs text-red-400">{editError}</div>}
                 <div className="flex gap-2 justify-end">
                   <button className="btn-ghost" onClick={() => setEditing(false)} disabled={editSaving}>キャンセル</button>
@@ -699,10 +732,10 @@ export default function PostCard({
                 </div>
               </div>
             )}
-            {post.replyPolicy && post.replyPolicy !== "everyone" && (
+            {displayReplyPolicy && displayReplyPolicy !== "everyone" && (
               <div className="mt-2 text-xs text-muted inline-flex items-center gap-1">
                 <Lock size={12} />
-                {post.replyPolicy === "following" ? "返信：フォロー中のアカウントのみ" : "返信：メンションされたアカウントのみ"}
+                {displayReplyPolicy === "following" ? "返信：フォロー中のアカウントのみ" : "返信：メンションされたアカウントのみ"}
               </div>
             )}
               </div>

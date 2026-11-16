@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { pushGroupMemberRemoved } from "@/lib/realtimeNotify";
 
 // グループの管理人まわりの権限:
 // - オーナー(GroupConversation.creatorId) は常に全権限を持つ。isAdmin フラグとは別枠で扱い、
@@ -81,5 +82,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.groupMember.delete({
     where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
   });
+  // キックされたメンバーのソケットを group 部屋から外す。外さないと
+  // 開いたままの画面へ新着メッセージが復号済みで送られ続ける。
+  // (内部で失敗してもキック自体は成功しているため、レスポンスは待たない)
+  pushGroupMemberRemoved(params.id, params.userId);
   return NextResponse.json({ ok: true });
 }

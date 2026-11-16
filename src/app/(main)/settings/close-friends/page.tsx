@@ -4,7 +4,7 @@
 // - ユーザー名で検索して追加 (相手には通知されない)
 import useSWR from "swr";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Star, X, Search, ArrowLeft } from "lucide-react";
 import Avatar from "@/components/Avatar";
 
@@ -16,34 +16,46 @@ export default function CloseFriendsSettingsPage() {
   const [results, setResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
+  const [addError, setAddError] = useState("");
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const list: any[] = Array.isArray(data) ? data : [];
   const closeIds = new Set(list.map((c) => c.user.id));
 
   const search = async (value: string) => {
     setQ(value);
+    if (searchTimer.current) clearTimeout(searchTimer.current);
     if (!value.trim()) {
       setResults([]);
       return;
     }
-    setSearching(true);
-    try {
-      const res = await fetch(`/api/users/search?q=${encodeURIComponent(value.trim())}`);
-      const data = await res.json();
-      setResults(Array.isArray(data) ? data.slice(0, 8) : []);
-    } finally {
-      setSearching(false);
-    }
+    // 入力のたびに API を叩かないよう 300ms 待つ。
+    searchTimer.current = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await fetch(`/api/users/search?q=${encodeURIComponent(value.trim())}`);
+        const data = await res.json();
+        setResults(Array.isArray(data) ? data.slice(0, 8) : []);
+      } finally {
+        setSearching(false);
+      }
+    }, 300);
   };
 
   const add = async (username: string) => {
     setAdding(username);
+    setAddError("");
     try {
-      await fetch("/api/close-friends", {
+      const res = await fetch("/api/close-friends", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAddError(data.error || "追加に失敗しました");
+        return;
+      }
       mutate();
       setQ("");
       setResults([]);
@@ -98,13 +110,14 @@ export default function CloseFriendsSettingsPage() {
           onChange={(e) => search(e.target.value)}
         />
         {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
+        {addError && <div className="text-xs text-red-500 mt-2">{addError}</div>}
         {results.length > 0 && (
           <div className="mt-3 rounded-xl border border-app divide-y divide-app overflow-hidden">
             {results.map((u) => {
               const already = closeIds.has(u.id);
               return (
                 <div key={u.id} className="flex items-center gap-3 px-3 py-2">
-                  <Avatar src={u.image} name={u.displayName} size={36} />
+                  <Avatar src={u.avatarUrl} name={u.displayName} size={36} />
                   <div className="flex-1 min-w-0">
                     <div className="font-semibold text-sm truncate">{u.displayName}</div>
                     <div className="text-xs text-muted truncate">@{u.username}</div>
@@ -146,7 +159,7 @@ export default function CloseFriendsSettingsPage() {
           {list.map((c) => (
             <div key={c.id} className="flex items-center gap-3 py-2">
               <Link href={`/profile/${c.user.username}`} className="shrink-0">
-                <Avatar src={c.user.image} name={c.user.displayName} size={40} />
+                <Avatar src={c.user.avatarUrl} name={c.user.displayName} size={40} />
               </Link>
               <div className="flex-1 min-w-0">
                 <Link href={`/profile/${c.user.username}`} className="font-semibold text-sm hover:underline">

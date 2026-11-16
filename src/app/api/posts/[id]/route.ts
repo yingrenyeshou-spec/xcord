@@ -8,6 +8,8 @@ import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { shapePoll } from "@/lib/pollTypes";
+import { isRateLimited } from "@/lib/rateLimit";
+import { pushPostDeleted, pushPostUpdated } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 
@@ -296,6 +298,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "タイムアウト中は編集できません" }, { status: 403 });
   }
 
+  // 19:41 #2: 編集の連打で編集履歴が増えるのを防ぐ (10回/10分)。
+  if (isRateLimited(`post-edit:${session.user.id}`, 10, 10 * 60_000)) {
+    return NextResponse.json({ error: "編集が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   const parsed = postEditSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
@@ -303,6 +310,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const content = body.content !== undefined ? body.content : post.content;
   const images = body.images !== undefined ? body.images : post.images;
   const visibility = body.visibility !== undefined ? normalizeVisibility(body.visibility) : post.visibility;
+  // 11:41 #4: 返信制限・センシティブも編集できる。指定が無ければ作成時のまま。
+  const replyPolicy = body.replyPolicy !== undefined ? body.replyPolicy : post.replyPolicy;
+  const isSensitive = body.isSensitive !== undefined ? body.isSensitive : post.isSensitive;
   // 本文 + 画像が両方空になる編集は、引用・投票が付いている場合だけ許可する
   // (それらが無い投稿が空になると「何もない投稿」になるため)。
   const hasPoll = await prisma.poll.findUnique({ where: { postId: params.id }, select: { id: true } });
@@ -330,6 +340,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       images,
       imageUrl: images[0] || null,
       visibility,
+      replyPolicy,
+      isSensitive,
       attachmentMeta,
       editedAt: new Date(),
     },
@@ -369,10 +381,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
   // (reactions / quotePost / bookmarked は含まない。再取得側の shape で補う)。
-  return NextResponse.json({
+  const responsePost = {
     ...updated,
     poll: updated.poll ? shapePoll(updated.poll, session.user.id) : null,
-  });
+  };
+  // 19:41 #1: 編集を他のユーザーのタイムラインへ即時反映する。
+  await pushPostUpdated(responsePost);
+  return NextResponse.json(responsePost);
 }
 
 export async function DELETE(_: Request, context: { params: Promise<{ id: string }> }) {
@@ -388,5 +403,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.post.delete({ where: { id: params.id } });
   // 削除されたツイートに紐づく通知(いいね/リアクション/リポスト/メンションなど)も消す
   await prisma.notification.deleteMany({ where: { entityId: params.id } });
+  // 19:41 #1: 削除を他のユーザーのタイムラインへ即時反映する。
+  await pushPostDeleted(params.id);
   return NextResponse.json({ ok: true });
 }

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
-const safeText = (max: number) =>
+export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
+export const safeText = (max: number) =>
   z.string().trim().min(1).max(max).regex(forbiddenControlChars, "制御文字は使用できません");
 
 export const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-z0-9_]+$/i);
@@ -41,6 +41,31 @@ export const attachmentMetaSchema = z
   .max(4)
   .optional();
 
+// ---- リアクション絵文字の検証 (17:41 11-15 #3 / 17:41 11-16 #1) ----
+// 投稿・チャンネル・DM・グループの 4 つのリアクションルートで共通。
+// 任意の16文字テキスト (例: 「荒らし」) をリアクションチップにできないようにする。
+// 有効なのは次の 2 形式のみ:
+//  - Unicode 絵文字 1 文字 (ZWJ 連結・肌色修飾・VS16・国旗・キーキャップも 1 書記素)
+//  - カスタム絵文字の `:name:` 形式 (絵文字ピッカーは `:${name}:` を送る)
+// 判定は Intl.Segmenter の書記素単位 + Extended_Pictographic で行うため、
+// ピッカーの 299 文字はすべて通る (⌚⭐⭕ 等も Extended_Pictographic)。
+const CUSTOM_EMOJI_RE = /^:[a-zA-Z0-9_]+:$/;
+export function isValidReactionEmoji(value: string): boolean {
+  const emoji = (value || "").trim();
+  if (!emoji) return false;
+  if (CUSTOM_EMOJI_RE.test(emoji)) return true;
+  // Unicode 絵文字は書記素クラスタがちょうど 1 つで、絵文字の基字を含むものだけ。
+  const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
+  const segments = [...segmenter.segment(emoji)];
+  if (segments.length !== 1) return false;
+  const cluster = segments[0].segment;
+  if (/\p{Extended_Pictographic}/u.test(cluster)) return true;
+  if (/^\p{Regional_Indicator}{2}$/u.test(cluster)) return true; // 国旗 (🇯🇵 等)
+  if (/^[#*0-9]\uFE0F?\u20E3$/u.test(cluster)) return true; // キーキャップ (1️⃣ 等)
+  if (/^[©®]\uFE0F?$/u.test(cluster)) return true; // ©️ ®️ (絵文字表示になる)
+  return false;
+}
+
 // P1-2: 動画メタデータ (ストーリー用。投稿用は attachmentMetaSchema を使う)
 export const storyMetaSchema = z
   .object({
@@ -55,16 +80,20 @@ export const storyMetaSchema = z
   .optional()
   .nullable();
 
-// P1-9: 投稿の編集 (本文・画像・公開範囲)。引用・投票は編集対象外 (作成時のまま)。
+// P1-9: 投稿の編集 (本文・画像・公開範囲・返信制限・センシティブ)。引用・投票は編集対象外 (作成時のまま)。
 export const postEditSchema = z.object({
   content: z.string().trim().max(500).regex(forbiddenControlChars).optional(),
   images: imageUrlsSchema.optional(),
   visibility: z.string().optional(),
   attachmentMeta: attachmentMetaSchema,
+  // 11:41 #4: 返信制限・センシティブも編集できるようにする (作成時と同じ選択肢)。
+  replyPolicy: z.enum(["everyone", "following", "mentioned"]).optional(),
+  isSensitive: z.boolean().optional(),
 });
 
-export const postCreateSchema = z.object({
-  content: z.string().trim().max(500).regex(forbiddenControlChars).default(""),
+export const postCreateSchema = z
+  .object({
+    content: z.string().trim().max(500).regex(forbiddenControlChars).default(""),
   // AI Studio回答カード用の全文。一般投稿の本文とは別に保存する。
   aiAnswer: z.string().trim().min(1).max(8000).regex(forbiddenControlChars).optional().nullable(),
   images: imageUrlsSchema,
@@ -90,7 +119,12 @@ export const postCreateSchema = z.object({
     })
     .optional()
     .nullable(),
-});
+})
+  // 日次 11-16 #4: X では投票に画像は付けられない。投票と画像の同時指定は 400 にする。
+  .refine((v) => !(v.poll && v.images && v.images.length > 0), {
+    message: "投票と画像は同時に指定できません",
+    path: ["poll"],
+  });
 
 export const storyCreateSchema = z.object({
   mediaUrl: imageUrlSchema.optional().nullable(),

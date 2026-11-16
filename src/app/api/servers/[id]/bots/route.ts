@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { safeText } from "@/lib/validation";
 
 // Bot 管理 API（B-53）。サーバーごとに Bot を作る。Bot は専用の User 行
 // （isBot=true、ログイン不可のランダムパスワード）を持ち、サーバーの
@@ -50,6 +51,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const body = await req.json().catch(() => ({}));
   const name = String(body.name || "").trim().slice(0, 80);
   if (!name) return NextResponse.json({ error: "Bot の名前は必須です" }, { status: 400 });
+  if (!safeText(80).safeParse(name).success) {
+    return NextResponse.json({ error: "Bot の名前に制御文字は使用できません" }, { status: 400 });
+  }
   const count = await prisma.botToken.count({ where: { serverId: params.id } });
   if (count >= 5) {
     return NextResponse.json({ error: "Bot は1サーバーにつき5つまでです" }, { status: 400 });

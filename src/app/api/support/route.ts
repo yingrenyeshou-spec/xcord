@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { parseJsonBody } from "@/lib/safeJson";
 
 // パスワード復旧問い合わせ送信(未ログインでもOK)
 export async function POST(req: Request) {
@@ -12,8 +13,10 @@ export async function POST(req: Request) {
   if (await checkRateLimited(`support:create:ip:${ip}`, 5, 60 * 60_000)) {
     return NextResponse.json({ error: "問い合わせの送信回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
-  const body = await req.json();
-  const username = String(body.username || "").toLowerCase().trim();
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  // ユーザー名は 3〜24 文字の慣例に合わせ、30 文字で切る。
+  const username = String(body.username || "").toLowerCase().trim().slice(0, 30);
   const contactInfo = String(body.contactInfo || "").slice(0, 200);
   const reason = String(body.reason || "").slice(0, 1000);
   if (!username || !reason) return NextResponse.json({ error: "必須項目が不足" }, { status: 400 });

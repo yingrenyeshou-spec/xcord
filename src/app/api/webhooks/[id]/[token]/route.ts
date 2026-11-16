@@ -4,6 +4,8 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
 import { secretsEqual } from "@/lib/internalAuth";
+import { dmCreateSchema, safeText } from "@/lib/validation";
+import { findBlockedWord } from "@/lib/serverSafety";
 
 // Webhook 実行エンドポイント（B-12、公開）。
 // POST /api/webhooks/:id/:token  { content, username?, avatar_url? }
@@ -13,7 +15,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const webhook = await prisma.webhook.findUnique({
     where: { id: params.id },
-    include: { channel: { select: { id: true, serverId: true, name: true, type: true } } },
+    include: { channel: { select: { id: true, serverId: true, name: true, type: true, server: { select: { blockedWords: true } } } } },
   });
   // セキュリティ: トークン比較は定数時間で行う (タイミング攻撃の手がかりを与えない)
   if (!webhook || !secretsEqual(params.token, webhook.token)) {
@@ -28,7 +30,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const body = await req.json().catch(() => ({}));
   const content = String(body.content || "").trim().slice(0, 2000);
   if (!content) return NextResponse.json({ error: "content は必須です" }, { status: 400 });
+  // Webhook 実行は公開ルート (トークン制) なので、通常のチャンネル投稿と同じ
+  // 入力バリデーションを通す (制御文字チェック + サーバーのブロックワード)。
+  if (!dmCreateSchema.safeParse({ content, images: [] }).success) {
+    return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  }
+  const blockedWord = findBlockedWord(content, webhook.channel.server?.blockedWords ?? []);
+  if (blockedWord) {
+    return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
+  }
   const overrideName = typeof body.username === "string" ? body.username.trim().slice(0, 80) : "";
+  if (overrideName && !safeText(80).safeParse(overrideName).success) {
+    return NextResponse.json({ error: "表示名に制御文字は使用できません" }, { status: 400 });
+  }
   const overrideAvatar = typeof body.avatar_url === "string" && body.avatar_url.startsWith("http") ? body.avatar_url.slice(0, 500) : "";
   const msg = await prisma.channelMessage.create({
     data: {
