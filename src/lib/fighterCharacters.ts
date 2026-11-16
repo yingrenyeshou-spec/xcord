@@ -924,6 +924,14 @@ export const CHARACTER_LIST: CharacterDef[] = [
   CHARACTERS.falcon, CHARACTERS.samus, CHARACTERS.yoshi, CHARACTERS.marth,
 ];
 
+/** シリーズ (セレクト画面のセル表示用。V-C3)。 */
+export const CHAR_SERIES: Record<CharacterId, string> = {
+  mario: "マリオ", link: "ゼルダ", pikachu: "ポケモン", kirby: "カービィ",
+  donkeyKong: "ドンキーコング", fox: "スターフォックス", krool: "ドンキーコング",
+  steve: "マインクラフト", kazuya: "鉄拳", bowser: "マリオ", ganondorf: "ゼルダ",
+  samus: "メトロイド", falcon: "F-ZERO", yoshi: "ヨッシー", marth: "ファイアーエムブレム",
+};
+
 export function getCharacter(id: string | undefined): CharacterDef {
   return (id && CHARACTERS[id as CharacterId]) ?? CHARACTERS.mario;
 }

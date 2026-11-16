@@ -1033,6 +1033,8 @@ export type MatchState = {
   fightTime: number;
   /** 制限時間 (秒)。0 = なし */
   timeLimit: number;
+  /** 1v1 ダメージ倍率 (false = 無効。テスト用。既定 true) */
+  v1Mult: boolean;
   suddenDeath: boolean;
   /** ブラストゾーンの縮小率 (サドンデスで 0.72。サドンデス中は 1.0 から徐々に縮む) */
   blastScale: number;
@@ -1091,6 +1093,10 @@ const AIR_FRICTION = 380;
 const MAX_HORIZONTAL = 1400;
 // 復活無敵は 120F (本家: 足場を降りてから 120F。FEEL_COMPLAINTS §3)。
 const RESPAWN_INVULN = 2.0;
+/** サドンデスのボブ-omb初落下 (S-SD1): 本家 Ultimate はズーム完了 (660F = 11 秒)
+    + 14 秒で初落下。xcord のシュリンクは 6 秒に短縮した仮置きのため、初落下の
+    絶対時刻は本家通り 11 + 14 = 25 秒にする (旧 20 秒は Melee〜スマブラ4式)。 */
+const SUDDEN_DEATH_BOBOMB_FIRST_S = 25;
 /** シールドへのダメージ倍率 (本家: シールド体力 50 に対し被ダメージ ×1.19。
     こちらは体力 100 なので ×1.19 × 2 = 2.38)。シールドで受けた攻撃は % ダメージを受けない */
 const SHIELD_DAMAGE_SCALE = 2.38;
@@ -1298,6 +1304,8 @@ export function createMatch(opts: {
   p1Char?: CharacterId;
   p2Char?: CharacterId;
   timeLimit?: number;
+  /** 1v1 ダメージ倍率 (false = 無効。テスト用。既定 true) */
+  v1Mult?: boolean;
 }): MatchState {
   const stage = getStage(opts.stageId);
   const stocks = Math.max(1, Math.min(5, opts.stocks ?? 3));
@@ -1340,12 +1348,13 @@ export function createMatch(opts: {
     goTimer: 0,
     fightTime: 0,
     timeLimit: Math.max(0, Math.min(600, opts.timeLimit ?? 0)),
+    v1Mult: opts.v1Mult ?? true,
     suddenDeath: false,
     blastScale: 1,
     suddenDeathT: 0,
     bobOmb: null,
     bobOmbSpawned: false,
-    bobOmbNextT: 20, // サドンデス開始から 20 秒 (シュリンク完了 6 秒 + 14 秒) で初落下、以後 5 秒ごと。
+    bobOmbNextT: SUDDEN_DEATH_BOBOMB_FIRST_S, // サドンデス開始から 25 秒 (ズーム完了 11 秒 + 14 秒) で初落下、以後 5 秒ごと。
     slowmoT: 0,
     koZoom: null,
     /** スペシャルズーム (NEW_CHARS N11): ファルコンパンチのヒット時のみ出る
@@ -2805,7 +2814,7 @@ function executeCommandGrabThrow(state: MatchState, f: FighterState): void {
   // 怒り (本家 §14-9): カズヤの怒り中は投げのダメージも ×1.1。
   const rageMult = f.charId === "kazuya" && f.rage ? 1.1 : 1;
   const throwHit = (dmg: number, vx: number, vy: number, stun: number, meteorSlam = false) => {
-    const total = dmg * rageMult;
+    const total = dmg * rageMult * v1DamageMult(state);
     victim.damage = Math.min(999, victim.damage + total);
     f.dealt += total;
     victim.taken += total;
@@ -3085,6 +3094,14 @@ type HitOpts = {
 };
 
 /** ダメージ・吹っ飛び・ヒットラグ・シールド判定をまとめて適用する。 */
+/** 1v1 ダメージ倍率 (本家 §1-1): 2 人対戦では与ダメージ ×1.2 (アイテムなしのため常時)。
+    ノックバックは倍率適用前のダメージで計算するため、KB を求める側は
+    倍率を掛ける前の値 (加算前の蓄積% + 素の dmg) を使うこと。 */
+function v1DamageMult(state: MatchState): number {
+  if (state.v1Mult === false) return 1;
+  return state.fighters.length === 2 ? 1.2 : 1;
+}
+
 function applyHit(state: MatchState, attacker: FighterState, victim: FighterState, o: HitOpts) {
   if (victim.respawn > 0 || victim.invuln > 0 || victim.stocks <= 0 || victim.ledge) return;
   // 王冠を持っているときに被弾したら王冠を落とす (本家: アイテムは被弾で落とす)。
@@ -3123,6 +3140,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 技の陳腐化 (本家 §8) の倍率。ヒット直前のキューで計算する (下の main path と
   // アーマー吸収の両方で使う。キューへの記録は各経路で行う)。
   const staleMult = o.staleKind ? staleDamageMult(attacker, o.staleKind) : 1;
+  // 1v1 ダメージ倍率 (本家 §1-1): 表示%・dealt/taken だけ ×1.2。
+  // KB 入力は倍率なし (下の damageBefore + 素の dmg を使う)。
+  const v1Mult = v1DamageMult(state);
   // EWGF (本家 §14-9): シールド中の相手をシールドから弾き出す。ダメージは与えず
   // (本家: ガードされると相手はシールドから弾き出され、ダメージなしで大きく
   // 押し出される)、11F はシールドを張り直せない。従来はシールドを解除してから
@@ -3149,7 +3169,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     const spec = armorAt(victim, victim.attack.t * 60);
     if (spec && (spec.damageThreshold == null || o.damage <= spec.damageThreshold)) {
       if (o.staleKind) pushStale(attacker, o.staleKind);
-      const dmg = o.damage * staleMult * rageMult;
+      const dmg = o.damage * staleMult * rageMult * v1Mult;
       victim.damage = Math.min(999, victim.damage + dmg);
       attacker.dealt += dmg;
       victim.taken += dmg;
@@ -3172,7 +3192,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // ダメージだけ受け、吹っ飛び・ヒットストゥン・ヒットラグは発生しない。
   if (victim.cargoArmorT > 0 && o.damage <= 12) {
     if (o.staleKind) pushStale(attacker, o.staleKind);
-    const dmg = o.damage * staleMult * rageMult;
+    const dmg = o.damage * staleMult * rageMult * v1Mult;
     victim.damage = Math.min(999, victim.damage + dmg);
     attacker.dealt += dmg;
     victim.taken += dmg;
@@ -3189,7 +3209,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 60 の閾値で統一する。近似値（未確認）。)
   if (victim.steveRiding && o.damage <= 60) {
     if (o.staleKind) pushStale(attacker, o.staleKind);
-    const dmg = o.damage * staleMult * rageMult;
+    const dmg = o.damage * staleMult * rageMult * v1Mult;
     victim.damage = Math.min(999, victim.damage + dmg);
     attacker.dealt += dmg;
     victim.taken += dmg;
@@ -3257,16 +3277,18 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     return;
   }
   if (o.bury && victim.grounded) {
-    victim.damage = Math.min(999, victim.damage + o.damage);
-    attacker.dealt += o.damage;
-    victim.taken += o.damage;
+    const damageBefore = victim.damage;
+    victim.damage = Math.min(999, damageBefore + o.damage * v1Mult);
+    attacker.dealt += o.damage * v1Mult;
+    victim.taken += o.damage * v1Mult;
     // 埋まり時間は本家式 55+1.5k+0.5p F (k = スマッシュのノックバック、p = 蓄積%)。
     // エンジンの kb を本家 KB に換算する: エンジンのふっとばし初速は 0.9×kb px/s、
     // 本家は 0.03×KB u/F = 10.5×KB px/s のため、KB = エンジン kb / 11.7。
     // 0% のヘッドバットで約 81F、100% で約 159F (本家の典型 85–115F / 135–165F)。
     // (旧: 0.5+min(1.5, p×0.01) 秒で 0% は 30F と約 1/3 しかなかった)。
     const wScale = Math.sqrt(100 / Math.max(50, getCharacter(victim.charId).weight));
-    const engKb = (o.baseKb + victim.damage * o.growthKb) * wScale;
+    // KB 入力は倍率なしの加算後% (1v1 倍率: 埋め時間の KB 部分は素のダメージで計算)。
+    const engKb = (o.baseKb + (damageBefore + o.damage) * o.growthKb) * wScale;
     const smashKb = engKb / 11.7;
     victim.buried = (55 + 1.5 * smashKb + 0.5 * victim.damage) / 60;
     victim.vx = 0;
@@ -3278,7 +3300,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     // 埋められてもためは消える (本家: 被弾でためは完全消失)。
     victim.punchCharge = 0;
     state.hitEvents.push({
-      attacker: attacker.id, victim: victim.id, damage: Math.round(o.damage), x: o.x, y: o.y, kb: 0, heavy: true,
+      attacker: attacker.id, victim: victim.id, damage: Math.round(o.damage * v1Mult), x: o.x, y: o.y, kb: 0, heavy: true,
     });
     return;
   }
@@ -3292,11 +3314,16 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // タマゴ化された相手 (NEW_CHARS N7): タマゴ内の被ダメージは 0.66 倍。
   const eggMult = victim.swallowed?.egg ? 0.66 : 1;
   const dmg = o.damage * staleMult * buriedMult * rageMult * eggMult;
-  victim.damage = Math.min(999, victim.damage + dmg);
-  attacker.dealt += dmg;
-  victim.taken += dmg;
+  // 1v1 ダメージ倍率 (本家 §1-1): 表示%・dealt/taken は ×1.2、KB 入力は倍率なし。
+  // KB は「加算前の蓄積% + 素の dmg」で計算する (本家: 倍率適用前のダメージで
+  // 計算するため撃墜%は変わらない。多段技の最終段だけ実質早く撃墜する)。
+  const dealtDmg = dmg * v1Mult;
+  const damageBefore = victim.damage;
+  victim.damage = Math.min(999, damageBefore + dealtDmg);
+  attacker.dealt += dealtDmg;
+  victim.taken += dealtDmg;
   // カズヤの怒り (本家 §14-9): 怒り中に受けたダメージは怒りの終了条件に加算する。
-  if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += dmg;
+  if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += dealtDmg;
   // サムスのチャージショット (NEW_CHARS N10): チャージ中に被弾すると
   // 溜めたチャージはすべて失われる。ためていない保持中のチャージは残る
   // (仕様書 §2.1)。マルスのシールドブレイカーはためが止まるだけで量は残る。
@@ -3310,7 +3337,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   const rage = 1 + Math.min(0.1, Math.max(0, (attacker.damage - 35) / 115) * 0.1);
   // しゃがみキャンセル (S-CC1): しゃがみ中に被弾するとふっとび 0.85 倍 (本家と同じ)。
   // ヒットラグ 0.67 倍は hitlagSeconds の crouch 引数で既に処理されている。
-  let kb = (o.baseKb + victim.damage * o.growthKb) * weightScale * rage * staleMult * (o.crouch ? 0.85 : 1);
+  // KB 入力は倍率なしの加算後% (1v1 倍率: 撃墜%は変わらない)。
+  const kbDamage = Math.min(999, damageBefore + dmg);
+  let kb = (o.baseKb + kbDamage * o.growthKb) * weightScale * rage * staleMult * (o.crouch ? 0.85 : 1);
   // ダメージだけ受け、ふっとび・ヒットストゥン・タンブルなし (N4/N7)。
   // ヒットラグとヒットイベントだけ出す。
   const absorbHit = () => {
@@ -3322,7 +3351,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       attacker.hitShake = Math.max(attacker.hitShake, 0.35);
     }
     state.hitEvents.push({
-      attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
+      attacker: attacker.id, victim: victim.id, damage: Math.round(dealtDmg), x: o.x, y: o.y,
       kb: 0, heavy: o.heavy, electric: !!o.electric,
     });
   };
@@ -3330,7 +3359,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 被弾でタマゴの残り時間が (dmg×2)/60 秒短くなる。
   if (victim.swallowed?.egg) {
     if (victim.swallowed.eggT != null) {
-      victim.swallowed.eggT = Math.max(0, victim.swallowed.eggT - (dmg * 2) / 60);
+      victim.swallowed.eggT = Math.max(0, victim.swallowed.eggT - (dealtDmg * 2) / 60);
     }
     absorbHit();
     return;
@@ -3606,7 +3635,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     attacker.hitShake = Math.max(attacker.hitShake, 0.35);
   }
   state.hitEvents.push({
-    attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
+    attacker: attacker.id, victim: victim.id, damage: Math.round(dealtDmg), x: o.x, y: o.y,
     kb: Math.round(kb), heavy: o.heavy,
     electric: !!o.electric,
   });
@@ -4328,12 +4357,14 @@ function throwDefOf(charId: CharacterId, dir: ThrowDir, cargo = false): ThrowDef
   return { damage: 8, vx: 0, vy: -350, stun: 0.5 };
 }
 
-function releaseThrow(grabber: FighterState, victim: FighterState, vx: number, vy: number, dmg: number, stun: number, vInput?: FighterInput, bury = false) {
+function releaseThrow(state: MatchState, grabber: FighterState, victim: FighterState, vx: number, vy: number, dmg: number, stun: number, vInput?: FighterInput, bury = false) {
   victim.grabbedBy = null;
   grabber.grabbing = null;
   grabber.grabCooldown = 0.3;
   // カズヤの怒り (本家 §14-9): 怒り中は投げのダメージも ×1.1。
-  const total = dmg * (grabber.charId === "kazuya" && grabber.rage ? 1.1 : 1);
+  // 1v1 ダメージ倍率 (本家 §1-1): 投げのダメージも ×1.2。投げの吹っ飛びは
+  // 呼び出し側が投げ前の蓄積%から計算済みのため、撃墜%は変わらない。
+  const total = dmg * (grabber.charId === "kazuya" && grabber.rage ? 1.1 : 1) * v1DamageMult(state);
   victim.damage = Math.min(999, victim.damage + total);
   grabber.dealt += total;
   victim.taken += total;
@@ -4472,7 +4503,7 @@ function startSuddenDeathFromSimultaneousKO(state: MatchState, second: FighterSt
   state.suddenDeath = true;
   state.suddenDeathT = 0;
   state.blastScale = 1;
-  state.bobOmbNextT = 20;
+  state.bobOmbNextT = SUDDEN_DEATH_BOBOMB_FIRST_S;
   state.shake = 1;
   state.shakeKind = "large";
   // 両者をスポーンに戻す (両方ブラスト外にいるため)。復活リセットと同じ要領で
@@ -4703,7 +4734,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
 
     if (f.respawn > 0) {
       f.respawn = Math.max(0, f.respawn - STEP);
-      if (f.respawn === 0) f.koKind = null; // 復活完了 (KO 種別をクリア)
+      if (f.respawn === 0) {
+        f.koKind = null; // 復活完了 (KO 種別をクリア)
+        // 復活無敵 (S-C4 修正): 復活した瞬間に 2.0 秒をセットする。
+        // KO 時にセットすると復活待ち (Star 2.0 秒 / Screen 1.2 秒 / Blast 1.0 秒) の
+        // 間に減り続け、Star KO では復活時点で 0F になっていた。
+        f.invuln = RESPAWN_INVULN;
+      }
       syncEdges(f, input);
       continue;
     }
@@ -4786,7 +4823,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // 抜け出しダメージ (本家: 投げモーション中は 3%、担ぎ中は 4%。
           // コマンドつかみは対象外)。担ぎ・投げモーションも消す。
           if (!cg) {
-            const escDmg = grabber.throwAnim ? 3 : grabber.cargo ? 4 : 0;
+            const escDmg = (grabber.throwAnim ? 3 : grabber.cargo ? 4 : 0) * v1DamageMult(state);
             if (escDmg > 0) {
               f.damage = Math.min(999, f.damage + escDmg);
               grabber.dealt += escDmg;
@@ -5043,7 +5080,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               } else {
                 vx = f.facing * t.vx * k; vy = t.vy * k;
               }
-              releaseThrow(f, victim, vx, vy, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT, t.bury);
+              releaseThrow(state, f, victim, vx, vy, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT, t.bury);
               if (ta.cargo && ta.dir === "d") {
                 // 担ぎ下投げの上ブースト (本家: F17 で横慣性が止まり上へ 1.5 の
                 // ブースト。1.5u/F = 525px/s と解釈)。
@@ -5285,7 +5322,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (f.throwAnim) { /* モーション中は入力を捨てる (既に消費済み) */ }
           else if (f.pummelCd <= 0) {
             f.pummelCd = 0.3;
-            const pummelDmg = PUMMEL_DMG[f.charId] ?? 1.3;
+            const pummelDmg = (PUMMEL_DMG[f.charId] ?? 1.3) * v1DamageMult(state);
             victim.damage = Math.min(999, victim.damage + pummelDmg);
             f.dealt += pummelDmg;
             victim.taken += pummelDmg;
@@ -5307,7 +5344,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             if (f.steveMats.iron >= 1) f.steveMats.iron -= 1;
             else dmg = 8;
           }
-          releaseThrow(f, victim, 0, t.vy, dmg, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT, t.bury);
+          releaseThrow(state, f, victim, 0, t.vy, dmg, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT, t.bury);
         } else if (input.up) {
           // 上投げは蓄積%で伸びる (クルール上投げは約 160% で撃墜)。
           // 他キャラの上投げは既定のまま (kbMult 未指定 = 1.0)。
@@ -5315,12 +5352,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // 後ろ投げだけ 0.003 に緩めている (下記参照)。
           const t = throwDefOf(f.charId, "u", cargo);
           const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.0035);
-          releaseThrow(f, victim, f.facing * t.vx * k, t.vy * k, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT);
+          releaseThrow(state, f, victim, f.facing * t.vx * k, t.vy * k, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT);
         } else if (dir !== 0) {
           const fwd = dir === f.facing;
           if (fwd) {
             const t = throwDefOf(f.charId, "f", cargo);
-            releaseThrow(f, victim, f.facing * t.vx, t.vy, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT);
+            releaseThrow(state, f, victim, f.facing * t.vx, t.vy, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT);
           } else {
             // 後ろ投げ (本家 A-4: マリオの後ろ投げは試合を決める撃墜技)。
             // 蓄積%で伸びる吹っ飛び + キャラ別倍率 (クルール・カズヤは撃墜投げ)。
@@ -5330,7 +5367,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             // 前後に再調整する (各キャラの kbMult は THROW_DEFS 参照)。
             const t = throwDefOf(f.charId, "b", cargo);
             const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.003);
-            releaseThrow(f, victim, -f.facing * t.vx * k, t.vy * k, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT);
+            releaseThrow(state, f, victim, -f.facing * t.vx * k, t.vy * k, t.damage, t.stun, inputs[victim.id - 1] ?? EMPTY_INPUT);
           }
         } else if (f.pummelCd <= 0) {
           f.pummelCd = 0.3;
@@ -5338,7 +5375,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // スティーブ 1.5%、カズヤ 3.4% で全キャラ最強、ピカチュウ・カービィ・
           // フォックス 1.0%、DK・クッパ・ガノン 1.6%)。未指定は 1.3%。
           // カズヤの怒り (本家 §14-9): 怒り中はパンメルも ×1.1。
-          const pummelDmg = (PUMMEL_DMG[f.charId] ?? 1.3) * (f.charId === "kazuya" && f.rage ? 1.1 : 1);
+          const pummelDmg = (PUMMEL_DMG[f.charId] ?? 1.3) * (f.charId === "kazuya" && f.rage ? 1.1 : 1) * v1DamageMult(state);
           victim.damage = Math.min(999, victim.damage + pummelDmg);
           f.dealt += pummelDmg;
           victim.taken += pummelDmg;
@@ -5372,9 +5409,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         victim.vx = f.facing * 760;
         victim.vy = -320;
         victim.grounded = false;
-        victim.damage = Math.min(999, victim.damage + 10);
-        f.dealt += 10;
-        victim.taken += 10;
+        victim.damage = Math.min(999, victim.damage + 10 * v1DamageMult(state));
+        f.dealt += 10 * v1DamageMult(state);
+        victim.taken += 10 * v1DamageMult(state);
         victim.hitstun = 0.7;
         victim.lastHitBy = f.id;
         victim.flashing = 0.1;
@@ -5388,9 +5425,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.holdUsedSpecial = true;
         victim.swallowed = null;
         f.swallowing = null;
-        victim.damage = Math.min(999, victim.damage + 8);
-        f.dealt += 8;
-        victim.taken += 8;
+        victim.damage = Math.min(999, victim.damage + 8 * v1DamageMult(state));
+        f.dealt += 8 * v1DamageMult(state);
+        victim.taken += 8 * v1DamageMult(state);
         victim.vy = -620;
         victim.vx = f.facing * 120;
         victim.grounded = false;
@@ -6259,9 +6296,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (Math.abs(dx) < 70 && Math.abs(dy) < 60 && Math.sign(dx) === f.facing) {
             // 飲み込みダメージ 7% (本家と同じ)。タマゴ化タイマーは
             // 100+%×1.8F (被害者の蓄積%は 7% を加えた後の値)。
-            victim.damage = Math.min(999, victim.damage + 7);
-            f.dealt += 7;
-            victim.taken += 7;
+            victim.damage = Math.min(999, victim.damage + 7 * v1DamageMult(state));
+            f.dealt += 7 * v1DamageMult(state);
+            victim.taken += 7 * v1DamageMult(state);
             state.hitEvents.push({
               attacker: f.id, victim: victim.id, damage: 7, x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
             });
@@ -6636,14 +6673,14 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           const stage1 = atk.hitIdx ?? 0;
           if (stage1 === 0 && gFrame >= 15) {
             atk.hitIdx = 1;
-            const dmg = 10 * rageMultG;
+            const dmg = 10 * rageMultG * v1DamageMult(state);
             victim.damage = Math.min(999, victim.damage + dmg);
             f.dealt += dmg;
             victim.taken += dmg;
             state.hitEvents.push({ attacker: f.id, victim: victim.id, damage: Math.round(dmg), x: f.x + f.w / 2, y: f.y, kb: 0, heavy: false });
           } else if (stage1 === 1 && gFrame >= 25) {
             atk.hitIdx = 2;
-            const dmg = 13 * rageMultG;
+            const dmg = 13 * rageMultG * v1DamageMult(state);
             victim.damage = Math.min(999, victim.damage + dmg);
             f.dealt += dmg;
             victim.taken += dmg;
@@ -7758,7 +7795,16 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // 同じティックの同時 KO だけは本家通りサドンデスへ移行する。
     if (state.finishing > 0 && state.finishingFrame === state.frame && f.stocks <= 1 && !state.over
       && (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt)) {
-      startSuddenDeathFromSimultaneousKO(state, f);
+      if (state.suddenDeath) {
+        // サドンデス中の同時 KO (S-SD4): 本家は試合終了・勝者をランダムで決める。
+        // サドンデスは再発火しない (旧コードは startSuddenDeathFromSimultaneousKO を
+        // 呼んでサドンデスに戻していた)。finishing / finishingFrame / slowmoT は
+        // このティックの KO 処理で既にセット済み (同じ値) のため、勝者だけ上書きする。
+        const winner = state.fighters[(state.frame * 2654435761 >>> 0) % state.fighters.length];
+        state.winner = winner.id;
+      } else {
+        startSuddenDeathFromSimultaneousKO(state, f);
+      }
     }
     if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt)) {
       f.stocks = Math.max(0, f.stocks - 1);
@@ -7808,7 +7854,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // 復活までの時間 (CAMERA §33 / C10): Star KO は約 2 秒 (最長)、Screen KO はそれより速く、
         // ブラスト KO は 1.0 秒 (従来通り)。本家: Screen KO は Star KO より速い。
         f.respawn = koKind === "star" ? 2.0 : koKind === "screen" ? 1.2 : 1.0;
-        f.invuln = RESPAWN_INVULN;
+        // 復活無敵はここではセットしない (S-C4 修正): 復活待ちの間に減り続けると
+        // Star KO では復活時点で 0F になる。復活完了時 (下の respawn 処理) でセットする。
         f.grounded = false;
         f.groundPlatform = -1;
         f.fastFall = false;
@@ -7971,7 +8018,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       state.suddenDeathT = 0;
       // ブラストゾーンはここから徐々に縮む (下のスクリーンシュリンクで 1.0 → 0.72)。
       state.blastScale = 1;
-      state.bobOmbNextT = 20; // シュリンク完了 (6 秒) + 14 秒で初落下。
+      state.bobOmbNextT = SUDDEN_DEATH_BOBOMB_FIRST_S;
       for (const f of state.fighters) {
         if (f.stocks > 0) f.damage = 300;
       }
@@ -7986,7 +8033,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // xcord のステージ幅に合わせて 6 秒 (360F。仮置き 300〜400F) に短縮。
     // カメラ側も blastScale に連動してズームインする (UI の Screen Shrink)。
     state.blastScale = Math.max(0.72, 1 - 0.28 * Math.min(1, state.suddenDeathT / 6));
-    // ボブ-omb: シュリンク完了から 14 秒後 (開始 20 秒) に初落下し、以後 5 秒ごと (本家は繰り返し落下)。
+    // ボブ-omb: 本家 Ultimate はズーム完了 (660F = 11 秒) + 14 秒後 (開始 25 秒) に初落下し、以後 5 秒ごと (本家は繰り返し落下)。
     if (state.suddenDeathT >= state.bobOmbNextT) {
       state.bobOmbNextT += 5;
       state.bobOmbSpawned = true;
@@ -8101,6 +8148,8 @@ type CpuBrain = {
   /** スマッシュ入力シーケンス (§37): step 0=方向を 1 tick 押す、1=離す 1 tick、
       2=攻撃を出す。はじき＋攻撃の 3 tick の列で、CPU がスマッシュを撃てるようにする。 */
   smashSeq: { dir: "side" | "up" | "down"; step: 0 | 1 | 2 } | null;
+  /** 受け身の択 (CPU-13): 受け身の窓で決めて保持する。-1=左転がり、0=その場、1=右転がり、null=未決定。 */
+  techDir: -1 | 0 | 1 | null;
 };
 
 /** 試合ごとの CPU の思考状態。MatchState をキーにするので試合が終われば破棄される。 */
@@ -8110,7 +8159,7 @@ function getCpuBrain(state: MatchState, self: FighterState): CpuBrain {
   if (!per) { per = new Map(); cpuBrains.set(state, per); }
   let b = per.get(self.id);
   if (!b) {
-    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, lastAttackAt: -10, modeKey: null, modeMistake: false, decisionDelayUntil: 0, prevFoeAttack: false, ledgeChoice: null, ledgeActAt: 0, smashSeq: null };
+    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, lastAttackAt: -10, modeKey: null, modeMistake: false, decisionDelayUntil: 0, prevFoeAttack: false, ledgeChoice: null, ledgeActAt: 0, smashSeq: null, techDir: null };
     per.set(self.id, b);
   }
   return b;
@@ -8172,7 +8221,36 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   if (!self.grounded && !self.ledge && (self.tumble || self.hitstun > 0)) {
     const nearGround = self.vy > 150 && stage.platforms.some((p) => cx > p.x - 60 && cx < p.x + p.w + 60 && self.y + self.h > p.y - 260 && self.y + self.h <= p.y + 30);
     const nearWall = (self.vx > 300 && Math.abs(cx - (platMain.x + platMain.w)) < 260) || (self.vx < -300 && Math.abs(cx - platMain.x) < 260);
-    if (nearGround || nearWall) input.shield = true;
+    if (nearGround || nearWall) {
+      input.shield = true;
+      // CPU-13 受け身の択: レベル依存の確率で左右のテク転がりを選ぶ
+      // (Lv1 約 20% → Lv9 約 80%)。決めた択は受け身が取れるまで保持する
+      // (毎ティック振り直さない)。方向は関数の最後で改めて載せる
+      // (モードの移動入力で上書きされないように)。スマッシュの入力列は
+      // 受け身を優先して消す (吹っ飛び中にスマッシュは出ない)。
+      if (brain.techDir == null) {
+        const rollP = 0.2 + 0.6 * k;
+        brain.techDir = Math.random() < rollP ? (Math.random() < 0.5 ? -1 : 1) : 0;
+      }
+      brain.smashSeq = null;
+    } else {
+      brain.techDir = null;
+    }
+  } else {
+    brain.techDir = null;
+  }
+  // CPU-11 SDI (本家 §9): ヒットストップ中は SDI 方向を 4F ごとに回す。
+  // 方向を保持し続けると 1 ヒットストップで 12px しかずれないため、8 方向を
+  // 4F (120Hz では 8 tick) ごとに切り替える (四半円回し)。
+  // 受け身のシールドは上の tech 分岐で既にセット済みのため残す。
+  if (self.hitlag > 0 && self.diPending && !self.sdiBlocked) {
+    const sdiDirs: { left?: boolean; right?: boolean; up?: boolean; down?: boolean }[] = [
+      { right: true }, { right: true, up: true }, { up: true }, { left: true, up: true },
+      { left: true }, { left: true, down: true }, { down: true }, { right: true, down: true },
+    ];
+    const d = sdiDirs[Math.floor(state.frame / 8) % 8];
+    input.left = !!d.left; input.right = !!d.right; input.up = !!d.up; input.down = !!d.down;
+    return input;
   }
   if (!self.grounded && !self.ledge) {
     const land = predictLanding(state, self);
@@ -8484,6 +8562,37 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
     }
     case "recover":
       break;
+  }
+  // CPU-13 受け身の択: 決めた方向をモードの移動入力より優先する。
+  // (tech 分岐で決めただけでは、後のモード分岐が左右入力を上書きして
+  // その場受け身のはずが転がりになったり、転がりがその場になったりする。
+  // 0 のときは方向を消してその場受け身にする。)
+  // ヒットストップ中は上の SDI 分岐が先に return するため、ここには来ない
+  // (SDI 方向が優先され、受け身の方向は次のティックで改めて載る)。
+  if (brain.techDir != null) {
+    input.left = brain.techDir < 0;
+    input.right = brain.techDir > 0;
+  }
+  // CPU-12 崖端停止 (小): 場外の相手を追うとき、崖の外へ歩き出さない。
+  // 復帰・崖分岐はこの関数より前の return で処理済みのため、ここに来るのは地上の
+  // モード行動のみ。初速ダッシュ (静止からの一気加速) も見込み、停止位置の
+  // 見込みが崖を超えるときに入力を切る。相手がステージ上にいる場合は通常通り
+  // (崖際の攻防を妨げない)。
+  if (self.grounded && self.groundPlatform === stage.platforms.indexOf(platMain)) {
+    const foeOffstage = foe.x + foe.w < platMain.x || foe.x > platMain.x + platMain.w;
+    if (foeOffstage) {
+      const ch = getCharacter(self.charId);
+      const traction = ch.traction ?? 2400;
+      const dashSpd = WALK_SPEED * (ch.dashSpeed ?? 1.65);
+      if (input.right) {
+        const v = Math.max(self.vx, dashSpd);
+        if (self.x + self.w + (v * v) / (2 * traction) > platMain.x + platMain.w - 12) input.right = false;
+      }
+      if (input.left) {
+        const v = Math.max(-self.vx, dashSpd);
+        if (self.x - (v * v) / (2 * traction) < platMain.x + 12) input.left = false;
+      }
+    }
   }
   // 余裕があるときはアピール (上級のみ)
   if (levelNum >= 7 && foe.damage > 130 && Math.random() < 0.002) input.taunt = true;
