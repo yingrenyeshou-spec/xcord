@@ -1,0 +1,61 @@
+{
+ "source": "dragdown",
+ "fps": 60,
+ "threshold": 14,
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 13,
+   "file": "f0013.webp.b64",
+   "webp_bytes": 30412,
+   "b64_bytes": 40552,
+   "bbox": [
+    35,
+    64,
+    1680,
+    540
+   ],
+   "size": [
+    663,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 15,
+   "file": "f0015.webp.b64",
+   "webp_bytes": 32804,
+   "b64_bytes": 43740,
+   "bbox": [
+    6,
+    157,
+    1765,
+    596
+   ],
+   "size": [
+    768,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 25128,
+   "b64_bytes": 33504,
+   "bbox": [
+    32,
+    72,
+    1662,
+    658
+   ],
+   "size": [
+    533,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 117796,
+ "n_frames": 3
+}

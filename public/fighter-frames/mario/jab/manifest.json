@@ -1,1 +1,61 @@
-{"source":"deleted-halo-2026-11-18","fps":60,"threshold":0,"target_h":192,"frames":[],"total_b64_bytes":0,"n_frames":0}
+{
+ "source": "dragdown",
+ "fps": 60,
+ "threshold": 14,
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 2,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 16074,
+   "b64_bytes": 21432,
+   "bbox": [
+    441,
+    85,
+    1464,
+    898
+   ],
+   "size": [
+    242,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 4,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 19666,
+   "b64_bytes": 26224,
+   "bbox": [
+    384,
+    214,
+    1606,
+    838
+   ],
+   "size": [
+    376,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 6,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 13226,
+   "b64_bytes": 17636,
+   "bbox": [
+    620,
+    84,
+    1372,
+    986
+   ],
+   "size": [
+    160,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 65292,
+ "n_frames": 3
+}
