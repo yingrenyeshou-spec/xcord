@@ -31,6 +31,9 @@ export type FighterRatingDelta = {
   before: number;
   after: number;
   delta: number;
+  /** O-ELITE-UI: この試合の前後でそのキャラがエリートかどうか (サーバーが fighter:end に載せる)。 */
+  eliteBefore?: boolean;
+  eliteAfter?: boolean;
 };
 
 /** P1-1: 自分のキャラ別レート一覧 (fighter:ratings の応答)。 */
@@ -39,12 +42,16 @@ export type FighterRatingEntry = {
   rating: number;
   wins: number;
   losses: number;
+  /** O-ELITE-UI: そのキャラがエリート解放かどうか (サーバーが fighter:ratings に載せる)。 */
+  elite?: boolean;
 };
 
 /** P1-1: キュー待機中の状態通知 (5秒ごと)。 */
 export type FighterQuickplayStatus = {
   waitSec: number;
   allowedDiff: number;
+  /** O-ELITE-UI: 待機中のキャラがエリートかどうか (サーバーが fighter:quickplay-status に載せる)。 */
+  elite?: boolean;
 };
 
 /** P1-1: キューから外された通知。reason: "unstable" (回線が悪化)。 */
@@ -155,6 +162,10 @@ export type FighterEndInfo = {
   ratings?: FighterRatingDelta[];
   /** P1-1: クイックプレイの試合かどうか。 */
   quickplay?: boolean;
+  /** O-ELITE-UI: エリート対戦だったかどうか (サーバーが fighter:end に載せる)。 */
+  elite?: boolean;
+  /** O-ELITE-UI: リマッチ可否 (エリート対戦・出入りでは false。サーバーが決める)。 */
+  rematchAllowed?: boolean;
 };
 
 export type FighterAck = {
@@ -175,6 +186,8 @@ export type FighterAck = {
   matched?: boolean;
   /** P1-1: キューに入ったときの自分の戦闘力 (そのキャラ)。 */
   rating?: number;
+  /** O-ELITE-UI: キューに入ったときのキャラがエリートかどうか。 */
+  elite?: boolean;
   /** P1-1: キューに入ったときのレート差の許容幅 (±200)。 */
   allowedDiff?: number;
   /** P1-1: キューから抜けたかどうか (cancel の応答)。 */
@@ -212,6 +225,8 @@ const ERROR_TEXT: Record<string, string> = {
   suspended: "切断が多いため、オンライン対戦が一時的にできません。しばらく待ってください。",
   // P1-1: クイックプレイの入場ブロック (RTT 300ms超・計測不能)。
   unstable: "接続が不安定です。回線を確認してからもう一度お試しください。",
+  // O-ELITE-UI: エリートの出入りでリマッチ不可 (サーバーが elite-no-rematch を返す)。
+  "elite-no-rematch": "エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。",
   "in-match": "すでに対戦に参加しています。",
   timeout: "サーバーからの応答がありませんでした。接続を確認してください。",
   failed: "通信に失敗しました。もう一度お試しください。",
@@ -223,7 +238,7 @@ let mySlot: number | null = null;
 // 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
 // ため、connect 時に同じ条件で入り直す。
 let qpQueued = false;
-let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[] } = {};
+let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
@@ -505,13 +520,18 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
  * 入った瞬間にマッチしたら { ok: true, matched: true } が返る。
  * 切断ペナルティの警告は FighterAck の warning に載る。
  * P1-3: stageWishes (第1〜第3希望) も送る。サーバーがマッチ時に両者の
- * 希望を解決する (未対応ならランダム)。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[]): Promise<FighterAck> {
+ * 希望を解決する (未対応ならランダム)。
+ * O-QOFF: ruleAny が true のときはストック・制限時間を送らない
+ * (サーバーは既定値で受け、相手のルールを採用する)。 */
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[] } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean } = {};
   if (charId) payload.charId = charId;
-  if (typeof stocks === "number") payload.stocks = stocks;
-  if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+  if (ruleAny === true) payload.ruleAny = true;
+  else {
+    if (typeof stocks === "number") payload.stocks = stocks;
+    if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+  }
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   const res = await emitWithAck("fighter:quickplay", payload);
   if (!res.ok) reportAckError(res);

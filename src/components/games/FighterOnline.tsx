@@ -6955,6 +6955,9 @@ export default function FighterOnline() {
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
   const [onlineTimeLimit, setOnlineTimeLimit] = useState(420);
+  // O-QOFF: クイックプレイの「ルールおまかせ」。オンにするとルールを問わず
+  // 広く相手を探し、対戦ルールは相手のルールになる (コード対戦には影響しない)。
+  const [onlineRuleAny, setOnlineRuleAny] = useState(false);
   // リザルトの段階表示 (138): 0 = GAME!/TIME! → 1 = GAME SET! + WINS! → 2 = パネル。
   const [resultStage, setResultStage] = useState(0);
   const [countdownNum, setCountdownNum] = useState<string | null>(null);
@@ -8029,17 +8032,24 @@ export default function FighterOnline() {
     return r ? r.rating : null;
   };
 
+  // O-ELITE-UI: そのキャラがエリート解放かどうか (fighter:ratings の応答に載る)。
+  const eliteOf = (id: CharacterId): boolean => {
+    const r = myRatings?.find((x) => x.charId === id);
+    return r?.elite === true;
+  };
+
   // P1-1: クイックプレイのキューに入る (選んだキャラとルールで探す)。
   // P1-3: ステージ希望も送る (サーバーがマッチ時に両者の希望を解決する)。
+  // O-QOFF: ルールおまかせのときはルールを送らず、相手のルールで対戦する。
   const handleQuickplay = async () => {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinQuickplay(charId, onlineStocks, onlineTimeLimit, stageWishes);
+    const res = await joinQuickplay(charId, onlineStocks, onlineTimeLimit, stageWishes, onlineRuleAny);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
-      setQpStatus({ waitSec: 0, allowedDiff: res.allowedDiff ?? 200 });
+      setQpStatus({ waitSec: 0, allowedDiff: res.allowedDiff ?? 200, elite: res.elite === true });
     }
   };
 
@@ -8091,10 +8101,13 @@ export default function FighterOnline() {
   const handleRematch = async () => {
     if (rematchState !== "idle") return;
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
+    // O-ELITE-UI: エリートの出入りでリマッチ不可の試合は送らない (本家 v4.0.0 通り)。
+    if (endInfo?.rematchAllowed === false) { setError("エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。"); return; }
     setError(null);
     const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
     const opts: FighterRematchOptions = {};
-    if (amLoser && counterPickStageRef.current) opts.stageId = counterPickStageRef.current;
+    // O-QCHAR: クイックプレイのリマッチは敗者のステージ指名なし (本家通り)。
+    if (amLoser && counterPickStageRef.current && !endInfo?.quickplay) opts.stageId = counterPickStageRef.current;
     pendingRematchOptsRef.current = opts;
     setChangeCharOpen(false);
     setRematchState("waiting");
@@ -8102,15 +8115,18 @@ export default function FighterOnline() {
     if (!res.ok) {
       pendingRematchOptsRef.current = null;
       setRematchState("idle");
-      setError(res.error === "timeout" ? "リマッチの応答がありませんでした。接続を確認してください。" : "リマッチの送信に失敗しました。");
+      setError(res.error === "timeout" ? "リマッチの応答がありませんでした。接続を確認してください。" : res.error === "elite-no-rematch" ? "エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。" : "リマッチの送信に失敗しました。");
     }
   };
 
   // P1-3: キャラを変えて再戦する (本家の「キャラクターを変更して再戦」)。
   // 同じ部屋のまま、両者がキャラを選び直してから再戦する。相手が断れば
   // ロビーに戻らず結果画面に残る (通常のリマッチも引き続き申し込める)。
+  // O-QCHAR: クイックプレイのリマッチでキャラ変更はできない (本家通り)。
   const handleChangeCharRematch = async () => {
     if (rematchState !== "idle") return;
+    if (endInfo?.quickplay) { setError("クイックプレイのリマッチではキャラを変更できません。ロビーに戻ってください。"); return; }
+    if (endInfo?.rematchAllowed === false) { setError("エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。"); return; }
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
@@ -8125,16 +8141,17 @@ export default function FighterOnline() {
       pendingRematchOptsRef.current = null;
       setWaitingChangeChar(null);
       setRematchState("idle");
-      setError(res.error === "timeout" ? "リマッチの応答がありませんでした。接続を確認してください。" : "リマッチの送信に失敗しました。");
+      setError(res.error === "timeout" ? "リマッチの応答がありませんでした。接続を確認してください。" : res.error === "elite-no-rematch" ? "エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。" : "リマッチの送信に失敗しました。");
     }
   };
 
   const handleRematchRespond = async (accept: boolean) => {
     // P1-3: 承諾時に自分の条件を載せる。敗者なら指名ステージ、キャラ変え
     // 申し込みなら自分の新しいキャラ (変えない場合は今のキャラ)。
+    // O-QCHAR: クイックプレイでは敗者のステージ指名・キャラ変更を送らない。
     const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
     const opts: FighterRematchOptions = {};
-    if (accept) {
+    if (accept && !endInfo?.quickplay) {
       if (amLoser && counterPickStageRef.current) opts.stageId = counterPickStageRef.current;
       if (rematchChangeCharRef.current) opts.charId = changeCharIdRef.current;
     }
@@ -8142,7 +8159,7 @@ export default function FighterOnline() {
     setRematchFrom("");
     resetPickFlowResult();
     const res = await respondRematch(accept, opts);
-    if (!res.ok && accept) setError("リマッチの送信に失敗しました。");
+    if (!res.ok && accept) setError(res.error === "elite-no-rematch" ? "エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。" : "リマッチの送信に失敗しました。");
   };
 
   // リザルト送り (J / Enter / Space): 本家同様、結果画面をキーで進める。
@@ -8406,6 +8423,10 @@ export default function FighterOnline() {
                 {ratingOf(charId) !== null && (
                   <div className="mt-1 text-xs font-bold text-amber-200 tabular-nums">戦闘力 {ratingOf(charId)?.toLocaleString()}</div>
                 )}
+                {/* O-ELITE-UI: 選んだキャラがエリート解放なら表示。 */}
+                {eliteOf(charId) && (
+                  <div className="mt-1 text-xs font-black text-amber-300">Elite — エリート解放キャラです</div>
+                )}
               </div>
             </div>
             {/* カラー選択 (P2-12, 自分だけ。対戦相手には伝わらない)。 */}
@@ -8422,7 +8443,7 @@ export default function FighterOnline() {
                   onClick={() => selectOnlineChar(c.id)}
                   onMouseEnter={() => setHoverChar(c.id)}
                   onMouseLeave={() => setHoverChar((h) => (h === c.id ? null : h))}
-                  className={`relative rounded-xl px-3 py-2 text-left transition active:scale-95 ${charId === c.id ? "bg-white/15 ring-2 ring-yellow-300 scale-[1.03] shadow-[0_0_20px_rgba(255,214,10,0.4)]" : "bg-white/5 hover:bg-white/10 hover:scale-[1.02]"}`}
+                  className={`relative rounded-xl px-3 py-2 text-left transition active:scale-95 ${charId === c.id ? "bg-white/15 ring-2 ring-yellow-300 scale-[1.03] shadow-[0_0_20px_rgba(255,214,10,0.4)]" : "bg-white/5 hover:bg-white/10 hover:scale-[1.02]"}${charId !== c.id && eliteOf(c.id) ? " ring-1 ring-amber-400/70" : ""}`}
                 >
                   {/* 手カーソル (P1-7): 選択中のセルに常に表示、ホバー中のセルに追従。 */}
                   {charId === c.id && (
@@ -8445,6 +8466,10 @@ export default function FighterOnline() {
                       {/* P1-1: 自分のそのキャラの戦闘力 (未プレイなら出ない)。 */}
                       {ratingOf(c.id) !== null && (
                         <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">戦闘力 {ratingOf(c.id)?.toLocaleString()}</span>
+                      )}
+                      {/* O-ELITE-UI: エリート解放キャラのハイライト (本家はセレクト画面でハイライト)。 */}
+                      {eliteOf(c.id) && (
+                        <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-900">Elite</span>
                       )}
                     </span>
                   </div>
@@ -8511,8 +8536,24 @@ export default function FighterOnline() {
           <div className="rounded-2xl bg-white/5 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-sm font-bold text-white">クイックプレイ</div>
-                <div className="mt-0.5 text-xs text-white/60">戦闘力の近い相手と自動で対戦します。選んだキャラとルールで探します。回線が不安定なときは入れません。</div>
+                <div className="text-sm font-bold text-white">
+                  クイックプレイ
+                  {/* O-ELITE-UI: 選んだキャラがエリート解放なら Elite タグ (本家は右上に Elite タグ)。 */}
+                  {eliteOf(charId) && <span className="ml-2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-900">Elite</span>}
+                </div>
+                <div className="mt-0.5 text-xs text-white/60">
+                  {onlineRuleAny
+                    ? "ルールおまかせで広く相手を探します。対戦ルールは相手のルールになります。回線が不安定なときは入れません。"
+                    : "戦闘力の近い相手と自動で対戦します。選んだキャラとルールで探します。回線が不安定なときは入れません。"}
+                </div>
+                {/* O-QOFF: ルールおまかせのトグル (本家は優先ルールをオフにできる)。 */}
+                <button
+                  type="button"
+                  onClick={() => setOnlineRuleAny((v) => !v)}
+                  className={`mt-2 rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineRuleAny ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                >
+                  {onlineRuleAny ? "ルールおまかせ：オン" : "ルールおまかせ：オフ"}
+                </button>
               </div>
               {qpStatus ? (
                 <button
@@ -8535,7 +8576,8 @@ export default function FighterOnline() {
             </div>
             {qpStatus && (
               <p className="mt-2 text-sm font-bold tabular-nums text-amber-200">
-                相手を探しています…（待機 {qpStatus.waitSec}秒・推定レート差 ±{qpStatus.allowedDiff}）
+                {qpStatus.elite && <span className="mr-1 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-900">Elite</span>}
+                {onlineRuleAny ? "ルールおまかせで相手を探しています…" : "相手を探しています…"}（待機 {qpStatus.waitSec}秒・推定レート差 ±{qpStatus.allowedDiff}）
               </p>
             )}
           </div>
@@ -8827,6 +8869,8 @@ export default function FighterOnline() {
                   {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
                   {/* P1-1: クイックプレイの試合だった場合に表示。 */}
                   {endInfo.quickplay && <p className="mt-1 text-xs font-bold text-amber-200">クイックプレイ</p>}
+                  {/* O-ELITE-UI: エリート対戦だった場合の表示。 */}
+                  {endInfo.elite && <p className="mt-1 text-xs font-black text-amber-300">エリートスマッシュ</p>}
                   {/* 勝者 (大) + 敗者 (小)。本家のリザルト画面の配置。 */}
                   <div className="mt-3 flex items-end justify-center gap-4">
                     <div className="flex flex-col items-center gap-1">
@@ -8861,6 +8905,13 @@ export default function FighterOnline() {
                           {d && (
                             <div className="font-bold text-amber-200">戦闘力 {d.before.toLocaleString()} → {d.after.toLocaleString()}（{d.delta >= 0 ? "+" : ""}{d.delta}）</div>
                           )}
+                          {/* O-ELITE-UI: この試合でエリートに入った・追い出された場合の通知。 */}
+                          {d && d.eliteBefore === false && d.eliteAfter === true && (
+                            <div className="font-black text-amber-300">エリートに入りました！</div>
+                          )}
+                          {d && d.eliteBefore === true && d.eliteAfter === false && (
+                            <div className="font-bold text-white/80">エリートから外れました</div>
+                          )}
                         </div>
                       </div>
                       );
@@ -8873,8 +8924,9 @@ export default function FighterOnline() {
                 </>
               )}
               {/* P1-3 敗者のカウンターピック: 敗者は次戦のステージを指名できる。
-                  指名しない場合は同じステージのまま。 */}
-              {!iWon && rematchState === "idle" && (
+                  指名しない場合は同じステージのまま。
+                  O-QCHAR: クイックプレイに敗者のカウンターピックはない (本家通り)。 */}
+              {!iWon && rematchState === "idle" && !endInfo.quickplay && (
                 <div className="mt-3 rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-left">
                   <div className="text-xs font-bold text-white/85">敗者のカウンターピック — 次のステージを指名できます</div>
                   <div className="mt-2 flex flex-wrap gap-1">
@@ -8904,8 +8956,9 @@ export default function FighterOnline() {
               {rematchState === "waiting" && waitingChangeChar && (
                 <p className="mt-2 text-xs font-bold text-sky-200">「{getCharacter(waitingChangeChar).name}」に変えて再戦を申し込み中です</p>
               )}
-              {/* P1-3 キャラ変え再戦: 同じ部屋のままキャラを選び直して申し込む。 */}
-              {changeCharOpen && rematchState === "idle" && (
+              {/* P1-3 キャラ変え再戦: 同じ部屋のままキャラを選び直して申し込む。
+                  O-QCHAR: クイックプレイのリマッチでキャラ変更はできない (本家通り)。 */}
+              {changeCharOpen && rematchState === "idle" && !endInfo.quickplay && (
                 <div className="mt-3 rounded-xl border border-sky-400/40 bg-sky-500/10 px-4 py-3 text-left">
                   <div className="text-sm font-bold text-sky-100">キャラを変えて再戦</div>
                   <p className="mt-0.5 text-xs text-sky-200/80">同じ部屋のまま、新しいキャラで再戦します。相手が断れば結果画面に戻ります。</p>
@@ -8976,8 +9029,9 @@ export default function FighterOnline() {
                       ))}
                     </div>
                   )}
-                  {/* P1-3: 敗者は承諾時に次戦のステージを指名できる。 */}
-                  {!iWon && (
+                  {/* P1-3: 敗者は承諾時に次戦のステージを指名できる。
+                      O-QCHAR: クイックプレイに敗者のカウンターピックはない。 */}
+                  {!iWon && !endInfo.quickplay && (
                     <div className="mt-2 text-left">
                       <div className="text-[11px] font-bold text-sky-200/80">敗者のカウンターピック（承諾時にこのステージになります）</div>
                       <div className="mt-1 flex flex-wrap gap-1">
@@ -9014,6 +9068,10 @@ export default function FighterOnline() {
                   </div>
                 </div>
               )}
+              {/* O-ELITE-UI: エリートの出入りでリマッチ不可の場合の表示 (本家 v4.0.0 通り)。 */}
+              {endInfo.rematchAllowed === false && (
+                <p className="mt-3 text-xs font-bold text-amber-200">エリートの出入りのため、この試合ではリマッチできません。ロビーに戻ってください。</p>
+              )}
               <div className="mt-4 flex gap-2">
                 <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="flex-1 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10 inline-flex items-center justify-center gap-1" />
                 <button
@@ -9039,7 +9097,7 @@ export default function FighterOnline() {
                   >
                     リマッチの返答待ちです
                   </button>
-                ) : (
+                ) : endInfo.rematchAllowed === false ? null : (
                   <button
                     type="button"
                     onClick={handleRematch}
@@ -9048,8 +9106,9 @@ export default function FighterOnline() {
                     もう一度対戦する
                   </button>
                 )}
-                {/* P1-3: キャラを変えて再戦する (同じ部屋のまま選び直す)。 */}
-                {rematchState === "idle" && (
+                {/* P1-3: キャラを変えて再戦する (同じ部屋のまま選び直す)。
+                    O-QCHAR: クイックプレイのリマッチでキャラ変更はできない。 */}
+                {rematchState === "idle" && !endInfo.quickplay && endInfo.rematchAllowed !== false && (
                   <button
                     type="button"
                     onClick={() => { setChangeCharId(charId); setChangeCharOpen((v) => !v); }}
@@ -9060,7 +9119,7 @@ export default function FighterOnline() {
                 )}
               </div>
               <p className="mt-2 text-center text-xs font-bold text-white/60">
-                {changeCharOpen ? "キャラを選んで「〜で再戦を申し込む」を押してください" : rematchState === "prompt" ? "J / Enter：リマッチを承諾する" : rematchState === "waiting" ? "相手の返答待ちです" : "J / Enter：もう一度対戦する"}
+                {endInfo.rematchAllowed === false ? "リマッチはできません（エリートの出入りのため）" : changeCharOpen ? "キャラを選んで「〜で再戦を申し込む」を押してください" : rematchState === "prompt" ? "J / Enter：リマッチを承諾する" : rematchState === "waiting" ? "相手の返答待ちです" : "J / Enter：もう一度対戦する"}
               </p>
             </div>
           )}

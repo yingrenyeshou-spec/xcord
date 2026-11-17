@@ -13188,10 +13188,20 @@ app.prepare().then(() => {
     // の場合は全ステージからランダム (現行通り)。
     const resolvedStage = fighterResolveStageWishes(entryA.stageWishes, entryB.stageWishes);
     const stageId = resolvedStage || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
-    const stocks = Math.min(entryA.stocks, entryB.stocks);
     // ルールはストックの少ない方・時間の短い方に合わせる
     // (時間なし=0 は最も長い扱い。両方なしなら 0)。
-    const timeLimit = entryA.timeLimit === 0 ? entryB.timeLimit : entryB.timeLimit === 0 ? entryA.timeLimit : Math.min(entryA.timeLimit, entryB.timeLimit);
+    // O-QOFF: ルールおまかせの側は相手のルールをそのまま採用する。
+    // 両方おまかせなら既定の 3ストック・時間なし。
+    const stocks = entryA.ruleAny ? (entryB.ruleAny ? 3 : entryB.stocks) : entryB.ruleAny ? entryA.stocks : Math.min(entryA.stocks, entryB.stocks);
+    const timeLimit = entryA.ruleAny
+      ? (entryB.ruleAny ? 0 : entryB.timeLimit)
+      : entryB.ruleAny
+        ? entryA.timeLimit
+        : entryA.timeLimit === 0
+          ? entryB.timeLimit
+          : entryB.timeLimit === 0
+            ? entryA.timeLimit
+            : Math.min(entryA.timeLimit, entryB.timeLimit);
     const id = fighterMakeCode();
     const nameA = (sa.data && sa.data.displayName) || "プレイヤー1";
     const nameB = (sb.data && sb.data.displayName) || "プレイヤー2";
@@ -14276,7 +14286,10 @@ app.prepare().then(() => {
         const elite = fighterIsElite(charId, rating);
         // P1-3: ステージ希望 (第1〜第3希望) をキュー項目に保存する。
         const stageWishes = fighterSanitizeStageWishes(payload?.stageWishes);
-        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, rating, elite, stageWishes, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now() };
+        // O-QOFF: ルールおまかせのときは相手のルールを採用する
+        // (下記 fighterStartQuickplayMatch。ルールは送られてこない)。
+        const ruleAny = payload?.ruleAny === true;
+        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, rating, elite, stageWishes, ruleAny, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now() };
         fighterQuickplayQueue.set(userId, entry);
         fighterQuickplayTryMatch();
         if (!fighterQuickplayQueue.has(userId)) {
@@ -14418,14 +14431,16 @@ app.prepare().then(() => {
           const savedReq = match.rematchRequests || [null, null];
           // 敗者の指名: 保存した申し込み (敗者が申込者) を優先し、なければ
           // 承諾側の指名 (敗者が承諾者) を使う。
+          // O-QCHAR: クイックプレイのリマッチは敗者のステージ指名なし (本家通り)。
           let pickedStage = null;
-          if (loserSlot === 0 || loserSlot === 1) {
+          if (!match.quickplay && (loserSlot === 0 || loserSlot === 1)) {
             if (savedReq[loserSlot] && savedReq[loserSlot].stageId) pickedStage = savedReq[loserSlot].stageId;
             else if (slot === loserSlot && typeof payload?.stageId === "string" && fighterGetStage(payload.stageId).id === payload.stageId) pickedStage = payload.stageId;
           }
           // キャラ変え再戦: どちらかが changeChar を申し込んだ場合のみ。
           // 各スロットの新しいキャラ (指定がなければ今のキャラ)。
-          const isChangeChar = !!(savedReq[0] && savedReq[0].changeChar) || !!(savedReq[1] && savedReq[1].changeChar);
+          // O-QCHAR: クイックプレイのリマッチでキャラ変更はできない (本家通り)。
+          const isChangeChar = !match.quickplay && (!!(savedReq[0] && savedReq[0].changeChar) || !!(savedReq[1] && savedReq[1].changeChar));
           const newChars = [0, 1].map((s) => {
             if (savedReq[s] && savedReq[s].changeChar && savedReq[s].charId && FIGHTER_CHARACTERS[savedReq[s].charId]) return savedReq[s].charId;
             if (isChangeChar && s === slot && typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId]) return payload.charId;
@@ -14483,9 +14498,11 @@ app.prepare().then(() => {
         // P1-3: 申し込み側の条件 (敗者のカウンターピック・キャラ変え再戦) を
         // スロット別に保存し、相手への通知にも同じ3項目を載せる。
         // (両者がほぼ同時に申し込んだ場合も、スロット別なら上書きしない。)
-        const reqStageId = typeof payload?.stageId === "string" && fighterGetStage(payload.stageId).id === payload.stageId ? payload.stageId : null;
-        const reqChangeChar = payload?.changeChar === true;
-        const reqCharId = typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId] ? payload.charId : null;
+        // O-QCHAR: クイックプレイの申し込みでは指名・キャラ変更を送っても
+        // 無視する (本家通り。サーバー側で落とすので旧クライアントでも安全)。
+        const reqStageId = !match.quickplay && typeof payload?.stageId === "string" && fighterGetStage(payload.stageId).id === payload.stageId ? payload.stageId : null;
+        const reqChangeChar = !match.quickplay && payload?.changeChar === true;
+        const reqCharId = !match.quickplay && typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId] ? payload.charId : null;
         if (!match.rematchRequests) match.rematchRequests = [null, null];
         match.rematchRequests[slot] = { stageId: reqStageId, changeChar: reqChangeChar, charId: reqCharId };
         io.to(otherP.socketId).emit("fighter:rematch-request", {
