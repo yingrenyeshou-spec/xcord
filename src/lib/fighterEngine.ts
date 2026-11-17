@@ -407,6 +407,9 @@ export type AttackDef = {
   reflectLifeMult?: number;
   /** 反射可能な上限ダメージ % (C-MA4)。未指定時は上限なし */
   reflectMaxDmg?: number;
+  /** カウンターの反撃倍率 (本家: クルール ガットチェック 1.5倍・マルス カウンター
+      1.2倍。SpecialDef から伝播。未指定時は 1.2) */
+  counterMult?: number;
   /** 下スマッシュの後ろ判定 (C-MA9): 後ろのダメージ・発生フレーム・角度。
       未指定時は前と同じ (後ろ判定は active 窓内のみ) */
   backDamage?: number;
@@ -474,7 +477,7 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   fsmash: mkDef("fsmash", 14, 4, 30, { damage: 15, baseKb: 350, growthKb: 4.3, lift: 200, reach: 48, radius: 36, moveScale: 0 }),
   // 上スマッシュは縦吹っ飛び 2.5 倍 (上ブラストを引き上げても中央から 150〜170% で撃墜するため)。
   // 判定半径 46 は頭上中心のワイドな当たり判定で、背の低い相手 (カービィ) にも隣接で当たる。
-  usmash: mkDef("usmash", 11, 5, 28, { damage: 14, baseKb: 340, growthKb: 4.3, lift: 280, reach: 30, radius: 46, moveScale: 0, vyMult: 2.5 }),
+  usmash: mkDef("usmash", 11, 5, 28, { damage: 14, baseKb: 340, growthKb: 4.3, lift: 280, reach: 30, radius: 46, moveScale: 0, vyMult: 2.87 }), // vyMult 2.87 を全キャラへ一般化 (マリオの上スマで実測校正した値。旧 2.5 は上へのふっとびが弱かった。各キャラの上スマ撃墜%は要プローブ検証)
   dsmash: mkDef("dsmash", 9, 4, 26, { damage: 13, baseKb: 330, growthKb: 4.2, lift: 180, reach: 44, radius: 38, moveScale: 0 }),
   // 強攻撃 (チルト): 発生 5-6f、後隙 12-13f。上強は上方向、下強は下方向の判定。
   ftilt: mkDef("ftilt", 6, 3, 13, { damage: 8, baseKb: 220, growthKb: 2.6, lift: 120, reach: 42, radius: 32, moveScale: 0.2 }),
@@ -1289,6 +1292,11 @@ const AIR_FRICTION = 380;
     受けてすぐ落下し始める。移動は最初の 24F だけで、その後は重力がかかる
     (崖つかみが 24F から可能になるのと同じ境界)。無方向回避は運動量を保つ。 */
 const AIR_DODGE_MOVE_F = 24;
+/** 方向空中回避の移動速度 (px/s)。本家 (SmashWiki「Air dodge」): 横回避の移動は
+    約 114px (20u)。720 だとプローブ実測 94px だったため、線形に 873 へ上げる
+    (720 × 114/94 = 873。移動は mvx に線形のため、移動距離も同じ比率で伸びる)。
+    移動フェーズは AIR_DODGE_MOVE_F (24F) のみで、その後は重力がかかる。 */
+const AIR_DODGE_SPEED = 873;
 // 横速度の上限。1000 では投げの vx が 50% でもう飽和し (後ろ投げは全%で
 // vx -997 に張り付き、vy だけ伸びて角度が 19°→33° に立ち上がる「あがり」
 // の原因)、高%スマッシュも頭打ちになっていた。本家はふっとび速度が%と共に
@@ -1615,7 +1623,7 @@ const STEVE_BLOCK_W = 54;
 const STEVE_BLOCK_H = 54;
 const STEVE_CART_W = 64;
 const STEVE_CART_H = 40;
-const STEVE_CART_HP = 7; // 本家 §1: 7% のダメージで壊れる (List of armoured attacks)。
+const STEVE_CART_HP = 8.4; // 本家 8.4% のダメージで壊れる (旧 7 は誤り。MOVE_ASSIGN P1・SmashWiki)。
 const STEVE_CART_CAP = 1; // スティーブ1人あたり同時1台 (STEVE_HUD A-1: 「いっぱいある」を直す)。
 const STEVE_CART_STOP_DESPAWN = 3; // 空のトロッコが完全停止してから消えるまでの秒数 (本家の lifetime 示唆に沿う暫定値。正確な秒数は未確認)。
 const STEVE_CART_MAX_AGE = 30; // 空のトロッコの最長寿命 (秒)。止まらない場合の安全弁。
@@ -2649,6 +2657,8 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       reflectWindow: spec.reflectWindow,
       reflectDmgMult: spec.reflectDmgMult, reflectSpeedMult: spec.reflectSpeedMult,
       reflectLifeMult: spec.reflectLifeMult, reflectMaxDmg: spec.reflectMaxDmg,
+      // カウンターの反撃倍率 (クルール ガットチェック 1.5倍・マルス 1.2倍)。
+      counterMult: spec.counterMult,
     };
     if (spec.behavior === "chargePunch") {
       // ジャイアントパンチ (UFD): フルチャージは地上 28% / 空中 25%。
@@ -2957,6 +2967,15 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     const tier = broken ? "fist" : f.steveTool.tier;
     const table = STEVE_TOOL_DAMAGE[kind];
     if (table) d.damage = table[steveTierIdx(tier)];
+    // ジャブのヒットストゥン補正 (S-HM1・SmashWiki Hitstun 表: 素材ごとに
+    // -10/-7/-5/-3。木 -10 / 石 -7 / 鉄 -5 / 金 -3。ダイヤは最強のため金と同じ -3、
+    // 素手は表の -10* (no weapon) に従い -10。弱の全段に適用)。
+    // 注: Hitstun 表の原文は "-10* (no weapon) -7/-5* (Stone/Gold) -5/-3* (other)" と
+    // 曖昧だが、S-HM1 調査 (2026-11-17) の「木 -10 / 石 -7 / 鉄 -5 / 金 -3」を採用。
+    if (kind === "jab") {
+      const mod: Record<SteveToolTier, number> = { wood: -10, stone: -7, iron: -5, gold: -3, diamond: -3, fist: -10 };
+      d.hitstunMod = mod[tier];
+    }
     // ダッシュ攻撃の後半ヒット (S-M7): hits[] の 1 段目は前半、2 段目は後半の
     // 素材別ダメージに置き換える (木の代表値のままだと素材が変わっても後半が 8.4% 固定になる)。
     // d は attackDefOf 内のコピーなので hits を新配列で置き換えても元の def は汚染しない。
@@ -3159,8 +3178,8 @@ function pushStaleOnce(f: FighterState, kind: AttackKind, frame: number) {
 
 /** 回避の陳腐化 (本家 §5)。2 秒以内に回避を繰り返すと総フレームが増え、
     無敵窓が前後 2F ずつ短くなる。総フレームはキャラ別データ (dodgeStale)。
-    呼び出し時に連打回数を更新する。 */
-function dodgeFramesFor(f: FighterState, state: MatchState, kind: "spot" | "roll" | "air", back: boolean, airDir?: AirDodgeDir | null): { total: number; invStart: number; invEnd: number } {
+    空中回避はさらに移動距離が 33% 減る (stale)。呼び出し時に連打回数を更新する。 */
+function dodgeFramesFor(f: FighterState, state: MatchState, kind: "spot" | "roll" | "air", back: boolean, airDir?: AirDodgeDir | null): { total: number; invStart: number; invEnd: number; stale: boolean } {
   const char = getCharacter(f.charId);
   // 方向別空中回避 (本家 §14-8: UFD): 方向によって総Fが大きく違う (マリオ: 下 71F /
   // 上 116F、無方向 52F)。無敵窓は方向別が 3-21F で、無方向 (3-29F) とは別
@@ -3177,10 +3196,10 @@ function dodgeFramesFor(f: FighterState, state: MatchState, kind: "spot" | "roll
   if (stale) {
     f.dodgeStreak += 1;
     const invStart = invStartBase + 2;
-    return { total: staleTotal, invStart, invEnd: Math.max(invStart, invEndBase - 2) };
+    return { total: staleTotal, invStart, invEnd: Math.max(invStart, invEndBase - 2), stale: true };
   }
   f.dodgeStreak = 1;
-  return { total: base[0], invStart: invStartBase, invEnd: invEndBase };
+  return { total: base[0], invStart: invStartBase, invEnd: invEndBase, stale: false };
 }
 
 /** つかみ保持時間 (GAME_FEEL §3: 本家式 90 + 1.7p F。p = 被害者の蓄積%。
@@ -3266,8 +3285,9 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
   if (c === "kirby") {
     // ストーン (SSBU: 25% ダメージアーマー。変身中は 25% 超の一撃で割れ、
     // 割りの一撃はダメージ半分・ノックバックフル。FEEL_COMPLAINTS §3)。
+    // 空中版は閾値 30% (UFD・MOVE_ASSIGN P1-18)。地上 25% / 空中 30%。
     // 空中開始 19-28F は別枠のスーパーアーマー (armorAt で扱う)。
-    if (kind === "downB") return grounded ? { damageThreshold: 25, activeF: 11, endF: 9999 } : { damageThreshold: 25, activeF: 19, endF: 9999 };
+    if (kind === "downB") return grounded ? { damageThreshold: 25, activeF: 11, endF: 9999 } : { damageThreshold: 30, activeF: 19, endF: 9999 };
     // ハンマー: 本家はフルチャージ時のみ SA。エンジンのハンマーはため不可のため常時とする。
     if (kind === "sideB") return { activeF: 11, endF: 17 };
   }
@@ -3344,6 +3364,10 @@ function upBRiseSpeed(f: FighterState, beh: string): number {
   // ダークダイブ: 汎用 -800 だと重力訂正で総上昇が ~347px になり旧値 (~297px)
   // を超える。S-M1 (2026-11-17・manifest 136) で -720 に下げて旧値に戻す。
   if (beh === "darkDive") return -720;
+  // ドルフィンスラッシュ (マルス上B。本家: 上昇量 約250-300px)。汎用 -800 だと
+  // 上昇 7F で ~93px しか上がらないため -2200 にする (7F × 2200/60 ≈ 257px)。
+  // 上昇後の 8F ホバー (vy=0) はそのまま。
+  if (beh === "dolphinSlash") return -2200;
   // スクリューアタック (C-SA11。本家: 地上発は勢いよく上昇し、空中発は
   // 上昇が遅い)。地上 -800 / 空中 -600 (空中版の上昇量は未確認のため近似値)。
   // 攻撃開始時の grounded で判定する (上昇中に着地しても空中版のまま)。
@@ -3698,19 +3722,24 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (victim.respawn > 0 || victim.invuln > 0 || victim.stocks <= 0 || victim.ledge) return;
   // 王冠を持っているときに被弾したら王冠を落とす (本家: アイテムは被弾で落とす)。
   if (victim.heldCrownOf != null) dropHeldCrown(state, victim);
-  // マルスのカウンター (NEW_CHARS N2): 下Bの構え中 (発生 6F〜27F) に
-  // 近接攻撃を受けたら、構えを消費して反撃する。飛び道具には反応しない
+  // マルスのカウンター / クルールのガットチェック (NEW_CHARS N2・MOVE_ASSIGN P1-2):
+  // 下Bの構え中に近接攻撃を受けたら、構えを消費して反撃する。飛び道具には反応しない
   // (本家と同じ)。カウンターの反撃自体 (noCounter) やつかみ・コマンドつかみは
   // applyHit を通らないため、ここでは対象外。スーパーアーマーより先に判定する。
+  // 構え窓・反撃ダメージ・倍率・KB は技定義から (マルス F6-27・1.2倍・最小 8%、
+  // クルール F5-28・1.5倍・最小 12%。最大 50% は共通)。
   if (!o.noCounter && !o.fromProjectile && victim.attack) {
     const vBeh = victim.attack.behavior ?? behaviorOf(victim, victim.attack.kind);
     const vFrame = victim.attack.t * 60;
-    if (vBeh === "counter" && vFrame >= 6 && vFrame <= 27) {
-      // カウンター (C-M12。本家): 構え中 F5-6 は無敵。成立すると両者 21F
+    const vDef = vBeh === "counter" ? attackDefOf(victim, victim.attack.kind) : null;
+    const winStart = vDef?.startupF ?? 6;
+    const winEnd = vDef ? vDef.startupF + vDef.activeF - 1 : 27;
+    if (vBeh === "counter" && vDef && vFrame >= winStart && vFrame <= winEnd) {
+      // カウンター (C-M12。本家): 構え中 F5-6 は無敵 (マルス)。成立すると両者 21F
       // フリーズし、反撃ダメージはフリーズ明けに入る。ダメージは相手の技の
-      // 1.2 倍で最小 8%・最大 50%。反撃はアーマーを無視する (ヨッシーの
+      // 倍率で最小は技ダメージ・最大 50%。反撃はアーマーを無視する (ヨッシーの
       // 二段ジャンプアーマー以外)。
-      const counterDmg = Math.min(50, Math.max(8, o.damage * 1.2));
+      const counterDmg = Math.min(50, Math.max(vDef.damage, o.damage * (vDef.counterMult ?? 1.2)));
       const atkCx = attacker.x + attacker.w / 2;
       const vicCx = victim.x + victim.w / 2;
       const dirToAttacker = (atkCx >= vicCx ? 1 : -1) as 1 | -1;
@@ -3718,13 +3747,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       victim.attackCooldown = (victim.grounded ? 40 : 60) / 60;
       victim.invuln = 0.15;
       victim.facing = dirToAttacker;
-      // 両者 21F フリーズ (ヒットラグ)。反撃は baseKb 380 / growthKb 4.0
-      // (本家の BKB 90 / KBG 60 を engine 換算した近似値（未確認）)。
-      // 反撃自体はカウンターされない。
+      // 両者 21F フリーズ (ヒットラグ)。反撃の KB は技定義 (マルス・クルール共に
+      // baseKb 380 / growthKb 4.0)。反撃自体はカウンターされない。
       victim.hitlag = Math.max(victim.hitlag, 21 / 60);
       attacker.hitlag = Math.max(attacker.hitlag, 21 / 60);
       victim.counterPending = {
-        victimId: attacker.id, damage: counterDmg, baseKb: 380, growthKb: 4.0, lift: 180,
+        victimId: attacker.id, damage: counterDmg, baseKb: vDef.baseKb, growthKb: vDef.growthKb, lift: 180,
         dir: dirToAttacker, x: victim.x + victim.w / 2, y: victim.y + victim.h * 0.5,
       };
       victim.counterPendingT = 21 / 60;
@@ -4479,9 +4507,9 @@ function explodeBobOmb(state: MatchState, b: { x: number; y: number }) {
     着地処理側の両方から呼ぶ (着地ティックは攻撃が消えるため、片方だけでは
     発火しない)。 */
 function fireStoneShockwave(state: MatchState, f: FighterState, def: AttackDef, kind: AttackKind) {
-  // 本家で着地衝撃波があるのはクッパボム 11% とウィザードフット 8% のみ。
-  // カービィのストーンには衝撃波がない (UFD)。SpecialDef.shockwave が
-  // ない技はここで何もしない。
+  // 着地衝撃波があるのはクッパボム 11%・ウィザードフット 8%・カービィのストーン 14%。
+  // カービィのストーンは地上版も F11 で衝撃波が出る (UFD。2026-11-18 本家再現で修正)。
+  // SpecialDef.shockwave がない技はここで何もしない。
   const spec = (kind === "neutralB" || kind === "sideB" || kind === "upB" || kind === "downB")
     ? specialDefOf(f, kind)
     : null;
@@ -4494,6 +4522,9 @@ function fireStoneShockwave(state: MatchState, f: FighterState, def: AttackDef, 
       applyHit(state, f, o, {
         damage: shockDmg, baseKb: def.baseKb, growthKb: def.growthKb, lift: def.lift,
         dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: true, vyMult: def.vyMult,
+        // 衝撃波の角度は技定義から (カービィのストーンは angleDeg 0 = セミスパイク。
+        // クッパ・ガノンは angleDeg 未指定のため従来通り)。
+        angleDeg: def.angleDeg,
         staleKind: kind,
       });
     }
@@ -4875,8 +4906,11 @@ function updateProjectiles(state: MatchState) {
         const owner = state.fighters.find((o) => o.id === p.owner) ?? f;
         // ファイアボールの距離減衰 (C-MA2。本家: 近 5% / 遠 4%。発生位置から
         // 250px 以上で 0.8 倍。反射後も比率は同じ。しきい値は近似値（未確認）)。
+        // フォックスのブラスターの距離減衰 (MOVE_ASSIGN P1-19。本家: 近 3.0% /
+        // 遠 1.4%。発生位置から 300px 以上で 1.4%。しきい値は近似値（未確認）)。
+        // カズヤのデビルブラスター (同じ blaster 弾・11%) には減衰しない。
         // ブーメランは段別ダメージ (C-L1)。
-        const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "boomerang" ? boomerangDamage(p) : p.damage;
+        const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "blaster" && owner.charId === "fox" ? (Math.abs(p.x - (p.spawnX ?? p.x)) >= 300 ? 1.4 : p.damage) : p.kind === "boomerang" ? boomerangDamage(p) : p.damage;
         applyHit(state, owner, f, {
           damage: fbDmg, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
           dir: p.vx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: fbDmg >= 12, electric: !!p.electric,
@@ -6200,9 +6234,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           dirX !== 0 ? "side" : null;
         const fr = dodgeFramesFor(f, state, "air", false, airDir);
         f.airDodgeDir = airDir;
+        // 古い回避 (stale) は移動距離 -33% (本家 §5)。無方向回避は mvx/mvy が 0 のため影響なし。
+        // 方向回避のみ移動速度を 0.67 倍する (複合しない・固定 0.67 倍の近似)。
+        const dodgeSpeed = AIR_DODGE_SPEED * (fr.stale ? 0.67 : 1);
         f.dodge = {
           kind: "air", dir: dirX !== 0 ? (dirX > 0 ? 1 : -1) : f.facing, t: 0, dur: fr.total / 60,
-          mvx: (dirX / len) * 720, mvy: (dirY / len) * 720, inv: [fr.invStart, fr.invEnd],
+          mvx: (dirX / len) * dodgeSpeed, mvy: (dirY / len) * dodgeSpeed, inv: [fr.invStart, fr.invEnd],
           // S-C3b: 着地隙を落下距離で決めるため開始時の高さを記録する。
           startY: f.y,
           // S-AD3: スリングショット (本家)。開始 3F は逆向きに小さく動く。
@@ -7401,6 +7438,14 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       if (atk.kind === "rageDrive" && frame >= 1 && frame < 5) f.invuln = Math.max(f.invuln, 0.05);
       // デビルフィスト (S-M10。本家 §14-9): 無敵 F6-9。
       if (beh === "devilFist" && frame >= 6 && frame < 10) f.invuln = Math.max(f.invuln, 0.05);
+      // カウンター構えの無敵 (MOVE_ASSIGN P1-2・UFD): マルス F5-6、クルール F4-15。
+      // 無敵中は被弾自体が通らないため、カウンターは無敵明けから発動する (本家と同じ)。
+      // 0.05 固定だと短い窓 (マルス 2F) が 3F 伸びてしまうため、窓の残り時間ちょうどを入れる。
+      if (beh === "counter" && f.charId === "marth" && frame >= 5 && frame < 7) f.invuln = Math.max(f.invuln, (7 - frame) / 60);
+      if (beh === "counter" && f.charId === "krool" && frame >= 4 && frame < 16) f.invuln = Math.max(f.invuln, (16 - frame) / 60);
+      // フォックスのリフレクター (MOVE_ASSIGN P1-19・UFD): 無敵 F2-3 (発生 4F の前)。
+      // カウンターと同じく短い窓のため、窓の残り時間ちょうどを入れる。
+      if (beh === "reflector" && f.charId === "fox" && frame >= 2 && frame < 4) f.invuln = Math.max(f.invuln, (4 - frame) / 60);
       // ジャイアントパンチ (無ため): 本家は腕だけが無敵 F4–20 (部位無敵)。
       // xcord は胴体ひとつの判定しかないため、全身無敵にすると体への攻撃まで
       // 通らなくなり、無ためパンチがジャブで中断されなくなる (誤り)。部位無敵は
@@ -7864,20 +7909,31 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.vy = -800;
         atk.boost = (atk.boost ?? 0) - STEP;
       }
-      // ガノンドロフのダークダイブ (本家 §14-4): つかみ窓 F14–28 で近くの相手を掴んで
-      // 運び、頂点で爆発させる (多段 1.9% ×4 + 〆 9.0%)。つかみは commandGrab で
-      // 管理し、運びの配置は grabbedBy 経路 (上に重ねる) で行う。
+      // ガノンドロフのダークダイブ (本家 §14-4・MOVE_ASSIGN P1-17): つかみ窓 F14–28 で
+      // 近くの相手を掴んで運び、頂点で爆発させる (つかみ 7% + 多段 1.9% ×5 + 〆 9.0% = 25.5%)。
+      // つかみは commandGrab で管理し、運びの配置は grabbedBy 経路 (上に重ねる) で行う。
       // 〆の 9.0% は UFD の値。Dragdown は 8.0% とする (未解決のため 9.0% を使う)。
       if (beh === "darkDive" && inActive) {
         const ddFrame = atk.t * 60;
         if (!f.commandGrab && ddFrame >= 14 && ddFrame < 28) {
-          tryCommandGrabConnect(f, state, 72, 10);
+          // つかみヒット 7% (本家 UFD。つかみ接続時に 1 回だけ。掴んだ相手は運ぶため
+          // 小さい KB・noInterrupt で、ヒットラグは運びを遅らせないよう消す)。
+          const grabbed = tryCommandGrabConnect(f, state, 72, 10);
+          if (grabbed) {
+            applyHit(state, f, grabbed, {
+              damage: 7, baseKb: 120, growthKb: 1.2, lift: 60,
+              dir: f.facing, x: f.x + f.w / 2, y: f.y, heavy: false, noInterrupt: true,
+              effect: d.effect ?? (d.electric ? "electric" : undefined),
+            });
+            grabbed.hitlag = 0;
+          }
         }
         const victim = f.commandGrab ? state.fighters.find((o) => o.id === f.commandGrab!.target) : undefined;
         if (victim && victim.stocks > 0 && victim.respawn <= 0) {
-          // 多段ヒット: 上昇中に 0.08 秒ごとに 1.9% (最大 4 回)。運んでいる相手にだけ当たる。
+          // 多段ヒット: 上昇中に 0.08 秒ごとに 1.9% (最大 5 回。本家 1.9%×5。旧 4 回は誤り)。
+          // 運んでいる相手にだけ当たる。
           const hits = atk.hitIdx ?? 0;
-          if (hits < 4 && atk.t - (atk.lastHitAt ?? -1) >= 0.08) {
+          if (hits < 5 && atk.t - (atk.lastHitAt ?? -1) >= 0.08) {
             atk.lastHitAt = atk.t;
             atk.hitIdx = hits + 1;
             applyHit(state, f, victim, {
@@ -8029,6 +8085,24 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                 staleKind: atk.kind,
               });
             }
+          }
+        }
+      }
+      // カービィのストーン (MOVE_ASSIGN P1-18・UFD): 空中版の落下ヒット 18%
+      // (BKB 69・KBG 76・角度 0°、F29-46)。落下中に 1 回だけ当たる (stoneFallHit)。
+      // KB は比率法で換算した直値 (baseKb 442 / growthKb 5.75)。地上版は着地時の
+      // 衝撃波 14% (fireStoneShockwave) のみで、落下ヒットはない。
+      if (beh === "stone" && f.charId === "kirby" && frame >= 29 && !f.grounded && !atk.stoneFallHit) {
+        const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+        if (victim) {
+          const center = hitboxCenter(f, d);
+          if (circleHitsBox(center.x, center.y, d.radius, victim)) {
+            atk.stoneFallHit = true;
+            applyHit(state, f, victim, {
+              damage: 18, baseKb: 442, growthKb: 5.75, lift: d.lift,
+              dir: f.facing, x: center.x, y: center.y, heavy: true,
+              angleDeg: 0, staleKind: atk.kind,
+            });
           }
         }
       }
@@ -8532,7 +8606,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       // ストーン着地: 衝撃波 (地上で使った場合)。クッパボム地上版は着地時に
       // 衝撃波 (C-B3。本家)。F0 での即発火は誤りだったため、クッパはここで
       // 発火しない (上昇・落下を経て着地したときに発火する)。
-      if (beh === "stone" && f.grounded && !atk.spawned && f.charId !== "bowser") {
+      // カービィの地上版ストーンは着地ヒット F11 (UFD) のため、F11 未満では発火しない。
+      // 空中版は着地した時点で F11 を過ぎているため影響なし。
+      if (beh === "stone" && f.grounded && !atk.spawned && f.charId !== "bowser" && (f.charId !== "kirby" || atk.t * 60 >= 11)) {
         atk.spawned = true;
         fireStoneShockwave(state, f, d, atk.kind);
       }

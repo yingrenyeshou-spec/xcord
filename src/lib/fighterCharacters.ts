@@ -127,9 +127,12 @@ export type SpecialDef = {
   reflectLifeMult?: number;
   /** 反射可能な上限ダメージ % (C-MA4)。未指定時は上限なし */
   reflectMaxDmg?: number;
-  /** 着地衝撃波のダメージ (本家: クッパボム 11% / ウィザードフット 8% のみ。
-      ない技 (カービィのストーン) には衝撃波が出ない) */
+  /** 着地衝撃波のダメージ (本家: クッパボム 11% / ウィザードフット 8% /
+      カービィのストーン 14% (着地時・セミスパイク)。ない技には衝撃波が出ない) */
   shockwave?: number;
+  /** カウンターの反撃倍率 (本家: クルール ガットチェック 1.5倍・マルス カウンター
+      1.2倍。反撃ダメージ = min(50, max(技ダメージ, 被弾ダメージ × 倍率))。未指定時は 1.2) */
+  counterMult?: number;
 };
 
 /** 床起き上がり攻撃の 1 パターン (C-MA15)。仰向け (back) / うつ伏せ (front) 別。
@@ -249,7 +252,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       jab: { damage: 2.2, baseKb: 204, growthKb: 0.31, startup: fr(2), active: fr(2), recovery: fr(15) },
       // 強攻撃 (チルト): 方向を押しながら攻撃をタップで即発動。横強は中距離の牽制、
       // 上強は速い対空、下強は低い牽制。
-      ftilt: { damage: 7, startup: fr(5), active: fr(3), recovery: fr(17), baseKb: 543, growthKb: 1.57, lift: 120, reach: 42, radius: 32 }, // 本家: 7%・361°・BKB 55・KBG 70 → 換算 543/1.57 (旧 220/2.6 は弱すぎた。fsmash 350/4.3 と同じ換算式)
+      ftilt: { damage: 7, startup: fr(5), active: fr(3), recovery: fr(17), baseKb: 361, growthKb: 2.38, angleDeg: 361, lift: 120, reach: 42, radius: 32 }, // 本家: 7%・361°・BKB 55・KBG 70 → 比率法 361/2.38 (141式 543/1.57 は低%で過大評価のため比率法へ)
       utilt: { damage: 5.5, startup: fr(5), active: fr(7), recovery: fr(17), baseKb: 220, growthKb: 2.6, lift: 220, reach: 30, radius: 38 }, // 持続 7F (C-MA10。本家 F5-11、総 29F)
       dtilt: { damage: 7, startup: fr(5), active: fr(3), recovery: fr(19), baseKb: 200, growthKb: 2.4, lift: 80, reach: 40, radius: 30 }, // 遠は 5.0% (近/遠の2段階は位置で変わるため代表値 7.0%)
       // ダッシュ攻撃: 本家は前半 8.0% (6-9F) / 後半 6.0% (10-25F)。後半は
@@ -299,7 +302,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 連段は jabChain (上のキャラ定義) で実装。ここの単発定義はフォールバック。
       jab: { effect: "slash", damage: 3, reach: 40, startup: fr(7), active: fr(2), recovery: fr(14) },
       // 強攻撃: 剣のリーチが長い分、発生は遅め・威力は高め。
-      ftilt: { effect: "slash", damage: 13, startup: fr(15), active: fr(5), recovery: fr(19), baseKb: 560, growthKb: 3.08, lift: 120, reach: 56, radius: 32 }, // 本家: 13%・361°・BKB 55・KBG 82 → 換算 560/3.08。持続 F15-19 (5F)・総 39F (C-L14)
+      ftilt: { effect: "slash", damage: 13, startup: fr(15), active: fr(5), recovery: fr(19), baseKb: 373, growthKb: 4.65, angleDeg: 361, lift: 120, reach: 56, radius: 32 }, // 本家: 13%・361°・BKB 55・KBG 82 → 比率法 373/4.65。持続 F15-19 (5F)・総 39F (C-L14)
       utilt: { effect: "slash", damage: 11, startup: fr(8), active: fr(5), recovery: fr(22), baseKb: 240, growthKb: 2.8, lift: 220, reach: 40, radius: 38 }, // 持続 F8-12 (5F)・総 35F (C-L14)
       dtilt: { effect: "slash", damage: 9, startup: fr(10), active: fr(2), recovery: fr(18), baseKb: 220, growthKb: 2.6, lift: 80, reach: 48, radius: 30 }, // 持続 F10-11 (2F)・総 30F (C-L14)
       // ダッシュ攻撃: 本家は先端 14.0% / 中間 13.0% / 根元 12.0% (20-23F)。角度は
@@ -351,7 +354,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 弱攻撃: 本家は 1.4%/1.2%/1.0% の 3 連ジャブ (発生 2F / 総 17F)。エンジンに連打表現がないため jab1 の 1.4% を代表値にする。
       jab: { damage: 1.4, startup: fr(2), active: fr(2), recovery: fr(13) },
       // 強攻撃: 小柄で素早い。トラクションは仕様書に記載がないため本家 Wiki 準拠の推定値 (0.11)。
-      ftilt: { damage: 9, startup: fr(6), active: fr(3), recovery: fr(20), baseKb: 265, growthKb: 2.75, lift: 120, reach: 40, radius: 30 }, // 本家: 9%（上 10% / 下 8%）・361°・BKB 15・KBG 100 → 換算 265/2.75。上 10% / 下 8% は角度違いで未再現
+      ftilt: { damage: 9, startup: fr(6), active: fr(3), recovery: fr(20), baseKb: 176, growthKb: 4.16, angleDeg: 361, lift: 120, reach: 40, radius: 30 }, // 本家: 9%（上 10% / 下 8%）・361°・BKB 15・KBG 100 → 比率法 176/4.16。上 10% / 下 8% は角度違いで未再現
       utilt: { damage: 5, startup: fr(7), active: fr(7), recovery: fr(12), baseKb: 210, growthKb: 2.5, lift: 220, reach: 30, radius: 36 },
       dtilt: { damage: 6, startup: fr(7), active: fr(2), recovery: fr(9), baseKb: 200, growthKb: 2.4, lift: 80, reach: 38, radius: 30 },
       // ダッシュ攻撃: 本家は前半 11% / 後半 6% (発生 6F / 総 35F)。代表値 (前半) 11%。
@@ -370,7 +373,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     specials: {
       neutral: { name: "でんきショック", desc: "地面を走る電気の玉", behavior: "thunderJolt", damage: 6, baseKb: 200, growthKb: 2.0, lift: 60, startup: fr(19), active: fr(4), recovery: fr(28), reach: 34, radius: 26, projectile: "thunderJolt", projSpeed: 500, projGravity: 500 }, // 遠 4.8% は距離減衰で未再現
       side: { name: "ロケットずつき", desc: "体当たりで突進する", behavior: "dashHit", damage: 14, baseKb: 330, growthKb: 3.6, lift: 140, startup: fr(18), active: fr(35), recovery: fr(43), reach: 40, radius: 40, electric: true }, // 本家名はロケットずつき (S-M9。旧名ボルテッカーはファイナルスマッシュの名前)。ためで 10-21.4% に変化・エンジンにため表現なし (中間値 14%)。電気属性あり (ヒットラグ 1.5 倍)。空中版は総 74F (attackDefOf で分離)
-      up: { name: "そらをとぶ", desc: "2回すばやく移動する", behavior: "teleport", damage: 5, baseKb: 240, growthKb: 2.4, lift: 120, startup: fr(15), active: fr(21), recovery: fr(16), landingLagF: 24, reach: 30, radius: 46, hits: [{ damage: 2.0, startupF: 15, activeF: 5 }, { damage: 3.0, startupF: 29, activeF: 7 }] }, // 2段ジップ 2.0% (F15-19) + 3.0% (F29-35)。空中版の総 66F は未再現
+      up: { name: "そらをとぶ", desc: "2回すばやく移動する", behavior: "teleport", damage: 5, baseKb: 240, growthKb: 2.4, lift: 120, startup: fr(15), active: fr(21), recovery: fr(16), landingLagF: 24, reach: 30, radius: 46, hits: [{ damage: 3.0, startupF: 15, activeF: 5 }, { damage: 2.0, startupF: 29, activeF: 7 }] }, // 2段ジップ 3.0% (F15-19) + 2.0% (F29-35)。本家は初段が強く後段が弱い (MOVE_ASSIGN P1-20・UFD。旧 2.0/3.0 は逆だった)。空中版の総 66F は未再現
       down: { name: "かみなり", desc: "空から雷を落とす", behavior: "thunder", damage: 8, baseKb: 300, growthKb: 3.4, lift: 260, startup: fr(13), active: fr(21), recovery: fr(52), reach: 30, radius: 50 }, // 雷本体 8%。自分に当たるメテオ窓・衝撃波 15%・無敵 34-43F はエンジン未実装
     },
   },
@@ -398,7 +401,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     moves: {
       jab: { damage: 1.8, startup: fr(2), active: fr(1), recovery: fr(11) }, // 3連ジャブ (弱1 1.8% F2・総 14F、弱2 1.6% F3・総 15F、フィニッシャー 3.0% F3-4・総 39F)。連段は jabChain で実装 (S-M8)。
       // 強攻撃: 発生は速いがリーチは短い。
-      ftilt: { damage: 8, startup: fr(5), active: fr(4), recovery: fr(14), baseKb: 466, growthKb: 2.5, lift: 120, reach: 36, radius: 30 }, // 本家: 8%（先端 7%）・361°・BKB 40・KBG 100 → 換算 466/2.5。先端 7% は距離違いで未再現
+      ftilt: { damage: 8, startup: fr(5), active: fr(4), recovery: fr(14), baseKb: 310, growthKb: 3.78, angleDeg: 361, lift: 120, reach: 36, radius: 30 }, // 本家: 8%（先端 7%）・361°・BKB 40・KBG 100 → 比率法 310/3.78。先端 7% は距離違いで未再現
       utilt: { damage: 5, startup: fr(4), active: fr(7), recovery: fr(9), baseKb: 210, growthKb: 2.5, lift: 220, reach: 28, radius: 34 }, // 後半 4%。脚無敵 4-10F はエンジンに表現なし
       dtilt: { damage: 6, startup: fr(4), active: fr(3), recovery: fr(13), baseKb: 190, growthKb: 2.3, lift: 80, reach: 34, radius: 28 },
       // ダッシュ攻撃: 本家は前半 12% / 中間 9% / 後半 6% (発生 9F / 総 51F)。代表値 (前半) 12%。
@@ -418,7 +421,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       neutral: { name: "すいこみ", desc: "吸い込んで星にして吐く", behavior: "inhale", damage: 0, baseKb: 0, growthKb: 0, lift: 0, startup: fr(10), active: fr(35), recovery: fr(22), reach: 56, radius: 40 }, // 吐き出し 6% / 星の体重依存 10-21% / コピー能力はエンジン未実装 (吐き出し等は engine 固定値)
       side: { name: "ハンマー", desc: "大きなハンマーを振り下ろす", behavior: "hammer", damage: 19, baseKb: 350, growthKb: 4.0, lift: 180, startup: fr(11), active: fr(2), recovery: fr(41), reach: 53, radius: 42 }, // ためで 19-35% / SA 11-17F / 空中版はエンジンに表現なし。CHAR_SIZES_GRABS §4-1/§6: ハンマー先端 16.9u (絶対値)。スティーブ横スマ 19.1u→60px 基準で 53
       up: { name: "ファイナルカッター", desc: "上昇斬りと衝撃波", behavior: "finalCutter", damage: 5, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(23), active: fr(14), recovery: fr(21), landingLagF: 30, reach: 30, radius: 46, hits: [{ damage: 5.0, startupF: 23, activeF: 2 }] }, // 上昇 5.0% (F23-24)。落下中の 2.0% はエンジンに落下判定なし (未再現)。衝撃波は engine 固定 6%
-      down: { name: "ストーン", desc: "岩になって落下する", behavior: "stone", damage: 14, baseKb: 330, growthKb: 3.6, lift: 160, startup: fr(11), active: fr(30), recovery: fr(19), reach: 30, radius: 56 }, // 本家に着地衝撃波はない (shockwave 未指定のため engine も出さない)。落下 18% / アーマー閾値 25%/30% はエンジン未実装
+      down: { name: "ストーン", desc: "岩になって落下する", behavior: "stone", damage: 18, baseKb: 489, growthKb: 1.81, lift: 160, startup: fr(11), active: fr(30), recovery: fr(19), landingLagF: 31, reach: 30, radius: 56, angleDeg: 0, shockwave: 14 }, // 本家 (UFD・MOVE_ASSIGN P1-18): 落下ヒット 18% (BKB 69・KBG 76・角度 0°・F29-46、engine 側で落下ヒットを実装。KB は比率法 442/5.75 を直値で使う) / 着地衝撃波 14% (BKB 86・KBG 30・セミスパイク、baseKb/growthKb は衝撃波の比率法 489/1.81) / 解除 31F (landingLagF) / アーマー閾値 地上 25%・空中 30% (engine 側 armorFor)
     },
   },
   donkeyKong: {
@@ -443,7 +446,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       jab: { damage: 4, startup: fr(5), active: fr(2), recovery: fr(17) }, // 2連ジャブ (弱1 4.0% F5-6・総 24F、弱2 6.0% F4-6・総 31F)。連段は jabChain で実装 (S-M8)。
       // 強攻撃 (本家 UFD): 横強 8.0% / 7F / 34F、上強 10.0% / 5F / 38F、下強 6.0% / 6F / 24F。
       // 腕無敵・転倒 (下強 40%)・ヒットストゥン補正はエンジンに表現手段がないため未再現。
-      ftilt: { damage: 8, startup: fr(7), active: fr(3), recovery: fr(24), baseKb: 514, growthKb: 1.95, lift: 120, reach: 52, radius: 36 }, // 本家: 8%（角度付き 9%）・361°・BKB 50・KBG 78 → 換算 514/1.95
+      ftilt: { damage: 8, startup: fr(7), active: fr(3), recovery: fr(24), baseKb: 342, growthKb: 2.95, angleDeg: 361, lift: 120, reach: 52, radius: 36 }, // 本家: 8%（角度付き 9%）・361°・BKB 50・KBG 78 → 比率法 342/2.95
       utilt: { damage: 10, startup: fr(5), active: fr(4), recovery: fr(29), baseKb: 260, growthKb: 3.0, lift: 220, reach: 36, radius: 40 },
       dtilt: { damage: 6, startup: fr(6), active: fr(3), recovery: fr(15), baseKb: 240, growthKb: 2.8, lift: 80, reach: 48, radius: 32 },
       // ダッシュ攻撃: 本家 12.0% (前半) / 9.0% (後半) / 9F / 34F。代表値 (クリーン) 12%。
@@ -495,7 +498,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     moves: {
       jab: { damage: 1.8, startup: fr(2), active: fr(1), recovery: fr(14) }, // 3連ジャブ (弱1 1.8% F2・総 17F、弱2 1.0% F2・総 20F、フィニッシャー 2.0% F3・総 38F)。連段は jabChain で実装 (S-M8)。
       // 強攻撃: 全体的に速い。走行速度は全キャラ最速 (本家通り)。
-      ftilt: { damage: 6, startup: fr(6), active: fr(3), recovery: fr(14), baseKb: 437, growthKb: 1.6, lift: 120, reach: 40, radius: 30 }, // 本家: 6%（角度付き 7%）・361°・BKB 40・KBG 80 → 換算 437/1.6。角度付き 7% は未再現
+      ftilt: { damage: 6, startup: fr(6), active: fr(3), recovery: fr(14), baseKb: 291, growthKb: 2.42, angleDeg: 361, lift: 120, reach: 40, radius: 30 }, // 本家: 6%（角度付き 7%）・361°・BKB 40・KBG 80 → 比率法 291/2.42。角度付き 7% は未再現
       utilt: { damage: 6, startup: fr(3), active: fr(5), recovery: fr(19), baseKb: 210, growthKb: 2.5, lift: 220, reach: 30, radius: 36 }, // 前半 6/7/8% / 後半 5/6% は部位・窓違いで未再現
       dtilt: { damage: 8, startup: fr(7), active: fr(2), recovery: fr(18), baseKb: 200, growthKb: 2.4, lift: 80, reach: 38, radius: 30, hitstunMod: 3 }, // 下強のヒットストゥン補正 +3F (S-HM1。本家 Hitstun 表)
       // ダッシュ攻撃: 本家は前半 6% / 後半 4% (発生 4F / 総 31F)。代表値 (前半) 6%。
@@ -512,10 +515,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dair: { damage: 11.4, startup: fr(5), active: fr(19), recovery: fr(25), landingLagF: 17, autocancel: [[1, 4], [28, Infinity]], hits: [{ damage: 1.4, startupF: 5, activeF: 2 }, { damage: 1.4, startupF: 8, activeF: 2 }, { damage: 1.4, startupF: 11, activeF: 2 }, { damage: 1.4, startupF: 14, activeF: 2 }, { damage: 1.4, startupF: 17, activeF: 2 }, { damage: 1.4, startupF: 20, activeF: 2 }, { damage: 3.0, startupF: 23, activeF: 2 }], landingHit: { damage: 1.0, radius: 60 } }, // 多段 1.4%x6 + 3.0% + 着地 1.0% (UFD 準拠)
     },
     specials: {
-      neutral: { name: "ブラスター", desc: "速いレーザーを連射", behavior: "blaster", damage: 2, baseKb: 120, growthKb: 1.2, lift: 40, startup: fr(11), active: fr(22), recovery: fr(3), reach: 34, radius: 22, projectile: "blaster", projSpeed: 1150, projGravity: 0 }, // 近 3.0% / 遠 1.4% は距離減衰で未再現 (中間 2.0%)。ひるみ無しもエンジン未実装
+      neutral: { name: "ブラスター", desc: "速いレーザーを連射", behavior: "blaster", damage: 3, baseKb: 120, growthKb: 1.2, lift: 40, startup: fr(11), active: fr(22), recovery: fr(3), reach: 34, radius: 22, projectile: "blaster", projSpeed: 1150, projGravity: 0 }, // 近 3.0% / 遠 1.4% (MOVE_ASSIGN P1-19・UFD)。遠距離は engine 側で 1.4% に減衰 (300px〜、近似しきい値)。ひるみ無しは engine 側で flinchless 実装済み
       side: { name: "フォックスイリュージョン", desc: "幻影のダッシュ攻撃", behavior: "dashHit", damage: 8, baseKb: 260, growthKb: 2.8, lift: 120, startup: fr(25), active: fr(5), recovery: fr(25), landingLagF: 16, reach: 40, radius: 40, indirect: true }, // 間接・非飛び道具 (S-PR2b)。判定は F25-29。ダッシュ開始と判定開始を分ける手段がエンジンにないため突進開始も 25F になる。空中版の総 72F / ヒットラグ無しは未再現
       up: { name: "ファイアフォックス", desc: "炎をまとって狙った方向へ", behavior: "firefox", damage: 37.9, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(43), active: fr(44), recovery: fr(4), landingLagF: 20, reach: 30, radius: 46, hits: [{ damage: 1.7, startupF: 20, activeF: 1 }, { damage: 1.7, startupF: 22, activeF: 1 }, { damage: 1.7, startupF: 24, activeF: 1 }, { damage: 1.7, startupF: 26, activeF: 1 }, { damage: 1.7, startupF: 28, activeF: 1 }, { damage: 1.7, startupF: 30, activeF: 1 }, { damage: 1.7, startupF: 32, activeF: 1 }, { damage: 16.0, startupF: 43, activeF: 4 }, { damage: 10.0, startupF: 47, activeF: 26 }] }, // ため 43F で発射。炎 1.7%x7 (F20-32) + 16.0% (F43-46) + 移動中 10.0% (F47-72)
-      down: { name: "リフレクター", desc: "飛び道具を跳ね返すバリア", behavior: "reflector", damage: 2, baseKb: 220, growthKb: 2.4, lift: 100, startup: fr(3), active: fr(25), recovery: fr(8), reach: 40, radius: 52 }, // 無敵 2-3F / 保持 / 空中滞空はエンジンに表現なし。反射窓は active 窓 (F3-28)
+      down: { name: "リフレクター", desc: "飛び道具を跳ね返すバリア", behavior: "reflector", damage: 2, baseKb: 220, growthKb: 2.4, lift: 100, startup: fr(4), active: fr(25), recovery: fr(8), reach: 40, radius: 52 }, // 発生 4F (MOVE_ASSIGN P1-19・UFD。旧 3F は誤り)。無敵 2-3F は engine 側で実装 (F2-3)。保持 / 空中滞空はエンジンに表現なし。反射窓は active 窓 (F4-29)
     },
   },
   krool: {
@@ -547,7 +550,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 強攻撃 (本家 UFD): 横強 11.0% (近) / 12F / 42F、ベリーアーマー F5-11 (engine 側)。
       // 上強 12.5% / 5F / 37F、下強 13.0% (クリーン) / 13F / 42F。下強の埋めは
       // engine の埋めがヘッドバット専用のため未再現。
-      ftilt: { damage: 11, tip: 13, startup: fr(12), active: fr(3), recovery: fr(27), baseKb: 624, growthKb: 2.47, lift: 120, reach: 52, radius: 34 }, // 本家: 根元 11%・先端 13%・361°・BKB 64・KBG 76 → 換算 624/2.47
+      ftilt: { damage: 11, tip: 13, startup: fr(12), active: fr(3), recovery: fr(27), baseKb: 415, growthKb: 3.73, angleDeg: 361, lift: 120, reach: 52, radius: 34 }, // 本家: 根元 11%・先端 13%・361°・BKB 64・KBG 76 → 比率法 415/3.73
       utilt: { damage: 12.5, startup: fr(5), active: fr(4), recovery: fr(28), baseKb: 250, growthKb: 2.9, lift: 230, reach: 34, radius: 40 },
       // 下強は地上 8% + 埋め / 空中 13% で埋めなし (本家)。ダメージの切り替えと
       // 埋め・衝撃波はエンジン側 (attackDefOf / 汎用ヒット経路) で行う。def の 13% は空中版。
@@ -592,10 +595,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 足元 -386 までで死なないが、上げると復帰の自滅と両立しない (プローブ実測)。
       // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
       up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(11), active: fr(95), recovery: fr(26), landingLagF: 30, reach: 32, radius: 50, hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 26, activeF: 3 }, { damage: 3.0, startupF: 41, activeF: 3 }, { damage: 3.0, startupF: 56, activeF: 3 }, { damage: 3.0, startupF: 71, activeF: 3 }, { damage: 3.0, startupF: 86, activeF: 3 }, { damage: 3.0, startupF: 101, activeF: 3 }] },
-      // 下必殺: ガットチェック。engine にカウンターの仕組みはないため、既存の
-      // "reflector" 挙動で代用する (腹で飛び道具を跳ね返し、接触で腹ドン)。
-      // 近接攻撃へのカウンター反撃は再現できない (要 engine 対応)。
-      down: { name: "ガットチェック", desc: "腹で飛び道具を跳ね返す", behavior: "reflector", damage: 8, baseKb: 260, growthKb: 2.8, lift: 140, startup: fr(8), active: fr(14), recovery: fr(24), reach: 40, radius: 52 },
+      // 下必殺: ガットチェック (MOVE_ASSIGN P1-2・UFD)。本家はカウンター (反射ではない):
+      // 構え F5-28、反撃 1.5倍 (最低 12%・最大 50%)、無敵 F4-15、総 62F、相手を反転。
+      // engine の counter 挙動 (マルスと同じ仕組み) で実装。反撃の KB は baseKb/growthKb (380/4.0)。
+      down: { name: "ガットチェック", desc: "腹で受けて反撃するカウンター", behavior: "counter", damage: 12, baseKb: 380, growthKb: 4.0, lift: 140, startup: fr(5), active: fr(24), recovery: fr(33), reach: 40, radius: 52, counterMult: 1.5 },
     },
   },
   steve: {
@@ -621,7 +624,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 弱・横強・空Nの表は 138 で UFD 通りに訂正 ([3.4, 3.7, 4.0, 4.5, 2.7, 3.4]。
       // 旧 [2.7, 3.4, 3.7, 4.0, 2.72, 3.4] は木・石・鉄・ダイヤが 1 段弱かった)。
       jab: { damage: 3.4, startup: fr(4), active: fr(3), recovery: fr(9), reach: 40, radius: 32 },
-      ftilt: { damage: 3.4, startup: fr(4), active: fr(3), recovery: fr(9), baseKb: 354, growthKb: 1.81, lift: 120, reach: 46, radius: 32 }, // 本家(木): 3.4%・BKB 20（対地）・KBG 134 → 換算 354/1.81。対空は BKB 27・角度 45°。素材別ダメージは STEVE_TOOL_DAMAGE 参照
+      ftilt: { damage: 3.4, startup: fr(4), active: fr(3), recovery: fr(9), baseKb: 236, growthKb: 2.74, lift: 120, reach: 46, radius: 32 }, // 本家(木): 3.4%・BKB 20（対地）・KBG 134 → 比率法 236/2.74。対空は BKB 27・角度 45°。素材別ダメージは STEVE_TOOL_DAMAGE 参照
       utilt: { damage: 7.15, startup: fr(6), active: fr(4), recovery: fr(6), baseKb: 230, growthKb: 2.7, lift: 220, reach: 32, radius: 36 },
       dtilt: { damage: 7.2, startup: fr(12), active: fr(11), recovery: fr(29), baseKb: 210, growthKb: 2.5, lift: 80, reach: 42, radius: 30, hits: [{ damage: 0.8, startupF: 12, activeF: 3, indirect: true }, { damage: 6.4, startupF: 36, activeF: 4, indirect: true }] }, // 下強は間接・非飛び道具 (S-PR2b)。138: 最終段 F36-39 (本家は多段 F12-35 リヒット 6F 毎・最終 F36-39。リヒット構造はエンジン未対応のため単発のまま)
       dash: { damage: 10.4, startup: fr(8), active: fr(6), recovery: fr(17), baseKb: 250, growthKb: 2.9, lift: 140, reach: 46, radius: 34, hits: [{ damage: 10.4, startupF: 8, activeF: 3 }, { damage: 8.4, startupF: 11, activeF: 3 }] }, // 前半/後半 (木 10.4/8.4%。素材別は STEVE_TOOL_DAMAGE[_LATE] で切替。S-M7)
@@ -694,7 +697,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     moves: {
       jab: { damage: 3, startup: fr(6), active: fr(2), recovery: fr(14), reach: 40, radius: 32 }, // 本家は10連ジャブ (1段目 3.0%/6F/22F)。連段は jabChain で実装 (S-M8)。
       // 強攻撃: 鬼蹴り。脚無敵はエンジンに部分無敵がないため未実装。
-      ftilt: { damage: 14.5, startup: fr(12), active: fr(3), recovery: fr(25), baseKb: 400, growthKb: 2.93, lift: 120, reach: 46, radius: 32 }, // 本家: 14.5%・BKB 37・KBG 71・角度 20°（セミスパイク。エンジンに角度経路なしのため未反映）→ 換算 400/2.93。鬼神拳（横B）とは別技
+      ftilt: { damage: 14.5, startup: fr(12), active: fr(3), recovery: fr(25), baseKb: 266, growthKb: 4.43, angleDeg: 20, lift: 120, reach: 46, radius: 32 }, // 本家: 14.5%・BKB 37・KBG 71・角度 20°（セミスパイク。エンジンに角度経路なしのため未反映）→ 比率法 266/4.43。鬼神拳（横B）とは別技
       utilt: { damage: 6, startup: fr(9), active: fr(4), recovery: fr(11), baseKb: 240, growthKb: 2.8, lift: 220, reach: 32, radius: 36 }, // 本家は2段 (2段目 10.0%/24F/52F は2回目の入力のため未実装)。
       dtilt: { damage: 15, startup: fr(16), active: fr(3), recovery: fr(26), baseKb: 220, growthKb: 2.6, lift: 80, reach: 42, radius: 30, hitstunMod: 17 }, // 下強のヒットストゥン補正 +17F (S-HM1。本家 Hitstun 表)
       dash: { damage: 14, startup: fr(15), active: fr(5), recovery: fr(27), baseKb: 260, growthKb: 3.0, lift: 140, reach: 46, radius: 34, hits: [{ damage: 14, startupF: 15, activeF: 2 }, { damage: 16, startupF: 17, activeF: 3 }] }, // 近 14% F15-16 / 遠 16% F17-19 (S-M7。本家。旧 active F15-20 は 1F 長い)。総 47F 維持。
@@ -803,7 +806,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     moves: {
       jab: { damage: 11, startup: fr(7), active: fr(3), recovery: fr(16), reach: 44, radius: 34, electric: true }, // 本家は電気属性。
       // 強攻撃: 重い一撃。発生は全キャラ最遅級だが威力は最大級。
-      ftilt: { damage: 13, tip: 14, startup: fr(10), active: fr(3), recovery: fr(26), baseKb: 367, growthKb: 3.08, lift: 120, reach: 52, radius: 36 }, // 本家: 近 13.0% / 遠 14.0%・BKB 31・KBG 82・角度 22°（エンジンに角度経路なしのため未反映）→ 換算 367/3.08
+      ftilt: { damage: 13, tip: 14, startup: fr(10), active: fr(3), recovery: fr(26), baseKb: 245, growthKb: 4.65, angleDeg: 22, lift: 120, reach: 52, radius: 36 }, // 本家: 近 13.0% / 遠 14.0%・BKB 31・KBG 82・角度 22°（エンジンに角度経路なしのため未反映）→ 比率法 245/4.65
       utilt: { damage: 24, startup: fr(60), active: fr(4), recovery: fr(31), baseKb: 270, growthKb: 3.1, lift: 230, reach: 36, radius: 40 }, // 本家はボルケーノキック (脚 24.0% / 遅い爆発 13.0%)。風圧・シールドダメージはエンジン未対応。
       dtilt: { damage: 14, startup: fr(10), active: fr(3), recovery: fr(22), baseKb: 250, growthKb: 2.9, lift: 90, reach: 48, radius: 32 },
       dash: { damage: 15, startup: fr(10), active: fr(10), recovery: fr(17), baseKb: 280, growthKb: 3.1, lift: 150, reach: 52, radius: 38, hits: [{ damage: 15, startupF: 10, activeF: 3 }, { damage: 11, startupF: 13, activeF: 7 }] }, // 前半 15% F10-12 / 後半 11% F13-19 (S-M7。本家)。総 37F 維持。
@@ -858,7 +861,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     moves: {
       jab: { damage: 1.5, startup: fr(3), active: fr(1), recovery: fr(13), reach: 36, radius: 30 }, // 3連ジャブ (弱1 1.5% F3・総 17F、弱2 1.5% F5・総 18F、弱3 5.0% F6-7・総 32F)。連段は jabChain で実装 (S-M8)。
       // 強攻撃: 下強はセミスパイク、上強はメテオ (地上の相手は跳ね返る)。
-      ftilt: { damage: 8, tip: 9, startup: fr(7), active: fr(4), recovery: fr(18), baseKb: 566, growthKb: 1.45, lift: 120, reach: 44, radius: 32 }, // 本家: 根元 8%・先端 9%・361°・BKB 60・KBG 58 → 換算 566/1.45。発生 7F・判定 F7-10。総 29F (S-M10。本家。旧 25F は 4F 短い)
+      ftilt: { damage: 8, tip: 9, startup: fr(7), active: fr(4), recovery: fr(18), baseKb: 377, growthKb: 2.19, angleDeg: 361, lift: 120, reach: 44, radius: 32 }, // 本家: 根元 8%・先端 9%・361°・BKB 60・KBG 58 → 比率法 377/2.19。発生 7F・判定 F7-10。総 29F (S-M10。本家。旧 25F は 4F 短い)
       utilt: { damage: 11, startup: fr(14), active: fr(4), recovery: fr(18), baseKb: 250, growthKb: 2.7, lift: 100, spike: true, reach: 34, radius: 40 }, // 発生 14F・メテオ 270°。総Fは近似値（未確認）
       dtilt: { damage: 10, startup: fr(11), active: fr(3), recovery: fr(20), baseKb: 240, growthKb: 2.6, lift: 80, semiSpike: true, reach: 46, radius: 32 }, // 発生 11F・セミスパイク。総 34F (S-M10。本家。旧 30F は 4F 短い)
       dash: { damage: 10, startup: fr(7), active: fr(10), recovery: fr(17), baseKb: 280, growthKb: 3.0, lift: 150, reach: 48, radius: 34, hits: [{ damage: 10, startupF: 7, activeF: 3 }, { damage: 6, startupF: 10, activeF: 7 }] }, // 前半 10% F7-9 / 後半 6% F10-16。総 34F (S-M7。本家。旧 33F は 1F 短い)
@@ -909,7 +912,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     colors: { main: "#e8701a", dark: "#9a4a10", light: "#ffb27a", accent: "#ffd60a", skin: "#f0c08a" },
     moves: {
       jab: { damage: 3, startup: fr(3), active: fr(2), recovery: fr(12), reach: 40, radius: 32 }, // 2連ジャブ (弱1 3.0% F3-4・総 17F、弱2 8.0% F6-9・総 29F)。連段は jabChain で実装 (S-M8)。
-      ftilt: { damage: 8, tip: 10, startup: fr(8), active: fr(3), recovery: fr(22), baseKb: 385, growthKb: 2.75, lift: 120, reach: 46, radius: 32 }, // 本家: 根元 8%・中間 9%・先端 10%・361°・BKB 30・KBG 根元80/中間・先端100 → 中間基準で換算 385/2.75。総 33F
+      ftilt: { damage: 8, tip: 10, startup: fr(8), active: fr(3), recovery: fr(22), baseKb: 257, growthKb: 4.16, angleDeg: 361, lift: 120, reach: 46, radius: 32 }, // 本家: 根元 8%・中間 9%・先端 10%・361°・BKB 30・KBG 根元80/中間・先端100 → 中間基準で比率法 257/4.16。総 33F
       utilt: { damage: 13, startup: fr(15), active: fr(4), recovery: fr(20), baseKb: 250, growthKb: 2.7, lift: 200, spike: true, reach: 34, radius: 40 }, // 13/12%・メテオ 270° (地上の相手は跳ね返る)。総 39F
       dtilt: { damage: 12, startup: fr(6), active: fr(3), recovery: fr(35), baseKb: 240, growthKb: 2.6, lift: 90, reach: 46, radius: 30 }, // 発生 6F。総 44F
       dash: { damage: 10, startup: fr(8), active: fr(11), recovery: fr(22), baseKb: 280, growthKb: 3.0, lift: 150, reach: 48, radius: 34, hits: [{ damage: 10, startupF: 8, activeF: 6 }, { damage: 6, startupF: 14, activeF: 5 }] }, // クリーン 10% F8-13 / 後半 6% F14-18 (S-M7。UFD/Dragdown)。総 41F 維持。
@@ -952,6 +955,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     airDodgeDirTotals: { down: 79, diagDown: 89, side: 107, diagUp: 116, up: 130 },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 40, air: 63 },
     w: 52, h: 64,
+    // つかみ (舌。S-M4・MOVE_ASSIGN P1-1): 本家は舌が長く、立ち 243px。
+    // ダッシュ／ピボットは立ちからの比率 (243/112 = 2.17) で換算した近似値（未確認）。
+    grabReach: { stand: 243, dash: 263, pivot: 365 },
     // 床起き上がり攻撃 (Dragdown): 仰向け 7% F14-21・総 45F、うつ伏せ 7% F14-25・総 45F。
     getupAttack: { back: { damage: 7, startF: 14, endF: 21, totalF: 45 }, front: { damage: 7, startF: 14, endF: 25, totalF: 45 } },
     // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 19F・後転 24F、うつ伏せ 前転 14F・後転 29F。
@@ -961,7 +967,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     colors: { main: "#3fae4a", dark: "#237a2e", light: "#8ce99a", accent: "#ff6b35", skin: "#fff3e0" },
     moves: {
       jab: { damage: 3, startup: fr(3), active: fr(1), recovery: fr(13), reach: 38, radius: 30 }, // 2連ジャブ (弱1 3.0% F3・総 17F、弱2 4.0% F3-4・総 19F)。連段は jabChain で実装 (S-M8)。
-      ftilt: { damage: 8, startup: fr(5), active: fr(3), recovery: fr(21), baseKb: 590, growthKb: 1.88, lift: 120, reach: 44, radius: 32 }, // 本家: 8%・BKB 60・KBG 75・固定角 88°/85°（エンジンに角度経路なしのため未反映）→ 換算 590/1.88。発生 5F。総 29F
+      ftilt: { damage: 8, startup: fr(5), active: fr(3), recovery: fr(21), baseKb: 393, growthKb: 2.83, angleDeg: 88, lift: 120, reach: 44, radius: 32 }, // 本家: 8%・BKB 60・KBG 75・固定角 88°/85°（エンジンに角度経路なしのため未反映）→ 比率法 393/2.83。発生 5F。総 29F
       utilt: { damage: 7, startup: fr(8), active: fr(4), recovery: fr(19), baseKb: 240, growthKb: 2.6, lift: 200, reach: 34, radius: 38 }, // 発生 8F。総 31F
       dtilt: { damage: 5, damageFalloff: [{ damage: 4, fromF: 10 }], startup: fr(8), active: fr(4), recovery: fr(11), baseKb: 220, growthKb: 2.4, lift: 80, reach: 44, radius: 30 }, // 5/4.5/4% (中間 4.5% は未再現)。総 23F
       dash: { damage: 11, startup: fr(10), active: fr(11), recovery: fr(19), baseKb: 280, growthKb: 3.0, lift: 150, reach: 48, radius: 34, hits: [{ damage: 11, startupF: 10, activeF: 3 }, { damage: 8, startupF: 13, activeF: 8 }] }, // 前半 11% F10-12 / 後半 8% F13-20 (S-M7。本家)。総 40F 維持。
@@ -979,12 +985,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 通常必殺: タマゴ産み。発生 19F、接続窓 19–22F、飲み込みダメージ 7%。
       // 成功時は総 62F、空振りは総 41F (engine 側で totalOverride)。
       neutral: { name: "タマゴ産み", desc: "相手をタマゴにしてしまう", behavior: "eggLay", damage: 7, baseKb: 0, growthKb: 0, lift: 0, startup: fr(19), active: fr(4), recovery: fr(19), reach: 70, radius: 40 },
-      // 横必殺: タマゴ転がし。発生 21F、総 180F。接触ダメージ 10+速度。
+      // 横必殺: タマゴ転がし。発生 32F (MOVE_ASSIGN P1-1・UFD。旧 21F は誤り)、総 191F。接触ダメージ 10+速度。
       // 速度は 0.9 単位/F から +0.05/F、上限 4.0 (engine 側)。
-      side: { name: "タマゴ転がし", desc: "タマゴになって転がる", behavior: "eggRoll", damage: 10, baseKb: 280, growthKb: 3.0, lift: 120, startup: fr(21), active: fr(159), recovery: fr(0), reach: 40, radius: 40 },
+      side: { name: "タマゴ転がし", desc: "タマゴになって転がる", behavior: "eggRoll", damage: 10, baseKb: 280, growthKb: 3.0, lift: 120, startup: fr(32), active: fr(159), recovery: fr(0), reach: 40, radius: 40 },
       // 上必殺: タマゴ投げ。空中で使うとホップで上昇する (最大 3 回、engine 側)。
       // タマゴの角度は上 90° / 下 18° / それ以外 58°。速度 700 は近似値（未確認）。
-      up: { name: "タマゴ投げ", desc: "タマゴを投げてホップで復帰", behavior: "eggThrow", damage: 6, baseKb: 260, growthKb: 2.8, lift: 160, startup: fr(14), active: fr(2), recovery: fr(26), reach: 34, radius: 28, projectile: "egg", projSpeed: 700, projGravity: 900 },
+      up: { name: "タマゴ投げ", desc: "タマゴを投げてホップで復帰", behavior: "eggThrow", damage: 6, baseKb: 260, growthKb: 2.8, lift: 160, startup: fr(16), active: fr(2), recovery: fr(37), reach: 34, radius: 28, projectile: "egg", projSpeed: 700, projGravity: 900 }, // 発生 16F・総 55F (MOVE_ASSIGN P1-1・UFD。旧 14/42F は誤り)
       // 下必殺: ヨッシーボム。発生 7F、判定 40F、総 77F。跳びヒット 4% (F7)、
       // 落下ヒット 地上 15% (F27〜) / 空中 12% (F19〜)、着地ヒット 4%。
       down: { name: "ヨッシーボム", desc: "跳んで落下する爆発攻撃", behavior: "yoshiBomb", damage: 12, baseKb: 300, growthKb: 3.2, lift: 160, startup: fr(7), active: fr(40), recovery: fr(30), landingLagF: 39, reach: 34, radius: 48, landingHit: { damage: 4, radius: 60 } },
@@ -1011,7 +1017,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     colors: { main: "#2b5f9e", dark: "#1a3a66", light: "#7aa5d6", accent: "#c9a227", skin: "#ffcf9e" },
     moves: {
       jab: { effect: "slash", damage: 3, tip: 5, startup: fr(5), active: fr(2), recovery: fr(18), reach: 44, radius: 30 }, // 2連ジャブ (弱1 3/5% F5-6・総 25F、弱2 4/6% F4-5・総 28F)。連段は jabChain で実装 (S-M8)。
-      ftilt: { effect: "slash", damage: 9, tip: 12, startup: fr(8), active: fr(4), recovery: fr(21), baseKb: 342, growthKb: 1.93, lift: 120, reach: 50, radius: 32 }, // 本家: 根元 9%・先端 12%・361°・BKB 30/55・KBG 70/85 → 根元基準で換算 342/1.93（先端は TIPPER_KB 55/30・85/70 が engine 側で適用）。発生 8F・持続 F8-11。総 33F
+      ftilt: { effect: "slash", damage: 9, tip: 12, startup: fr(8), active: fr(4), recovery: fr(21), baseKb: 228, growthKb: 2.91, angleDeg: 361, lift: 120, reach: 50, radius: 32 }, // 本家: 根元 9%・先端 12%・361°・BKB 30/55・KBG 70/85 → 根元基準で比率法 228/2.91（先端は TIPPER_KB 55/30・85/70 が engine 側で適用）。発生 8F・持続 F8-11。総 33F
       utilt: { effect: "slash", damage: 6, tip: 10, startup: fr(6), active: fr(3), recovery: fr(24), baseKb: 240, growthKb: 2.6, lift: 200, reach: 36, radius: 38 }, // 5/6/10% (根元 5% は未再現)。総 33F
       dtilt: { effect: "slash", damage: 7, tip: 10, startup: fr(7), active: fr(2), recovery: fr(14), baseKb: 220, growthKb: 2.4, lift: 80, reach: 52, radius: 30 }, // 発生 7F。総 23F
       dash: { effect: "slash", damage: 9, tip: 13, startup: fr(13), active: fr(4), recovery: fr(32), baseKb: 280, growthKb: 3.0, lift: 150, reach: 50, radius: 32 }, // 9/10/13% (中間 10% は未再現)。持続 F13-16。総 49F
