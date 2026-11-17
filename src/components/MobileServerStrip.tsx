@@ -13,7 +13,11 @@ import { getUiModeSpec } from "@/lib/uiModeSpec";
 import CreateServerModal from "@/components/CreateServerModal";
 import { useReadStatesCached } from "@/hooks/useSharedData";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
 
 export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: string }) {
   const spec = getUiModeSpec(uiMode);
@@ -40,12 +44,15 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
     serverUnread.set(s.serverId, { count: s.count || 0, mentions: s.mentions || 0 });
   }
 
-  // P1-8: サーバー作成は共通コンポーネント CreateServerModal に集約した
+  // /api/servers は 401 などで { error } を返すことがある。SWR の data に
+  // そのまま入ると servers?.map が「b.map is not a function」で落ちるため、
+  // 配列でなければ空扱いにする（fetcher が非 OK を throw するので通常は到達しない）。
+  const serverList: any[] = Array.isArray(servers) ? servers : [];
   // (従来ここにあった名前 + 公開トグルのみのモーダルは削除)。
   return (
     <div className="mobile-server-strip md:hidden">
       <div className="mobile-server-strip-scroll no-scrollbar">
-        {servers?.map((s: any) => {
+        {serverList.map((s: any) => {
           const unread = serverUnread.get(s.id) || { count: 0, mentions: 0 };
           const hasUnread = unread.count > 0;
           const mentionCount = unread.mentions;

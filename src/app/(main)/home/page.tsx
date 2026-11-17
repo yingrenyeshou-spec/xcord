@@ -235,6 +235,13 @@ export default function HomePage() {
       if (!deletedId) return;
       setPosts((prev) => (prev || []).filter((p: any) => p.id !== deletedId));
     };
+    // 2026-11-17 19:41 連続スイープ #2: リポストの解除を即時反映する。
+    // リポスト行は repostId 付きで一覧に入っているため、該当行だけ外す。
+    const onRepostRemoved = (payload: any) => {
+      const removedId = typeof payload === "string" ? payload : payload?.repostId;
+      if (!removedId) return;
+      setPosts((prev) => (prev || []).filter((p: any) => p.repostId !== removedId));
+    };
     // 2026-11-17 11:41 #1: 公開→限定へ狭めた編集。限定化した投稿は
     // 他人の一覧から外す (投稿者本人は自分の限定投稿を今も見られるので外さない)。
     const onVisibilityNarrowed = (payload: any) => {
@@ -263,11 +270,13 @@ export default function HomePage() {
     };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
+    s.on("post:repost-removed", onRepostRemoved);
     s.on("post:visibility-narrowed", onVisibilityNarrowed);
     return () => {
       s.off("post:new", onNew);
       s.off("post:deleted", onDeleted);
       s.off("post:updated", onUpdated);
+      s.off("post:repost-removed", onRepostRemoved);
       s.off("post:visibility-narrowed", onVisibilityNarrowed);
     };
   }, [session?.user?.id]);

@@ -82,8 +82,10 @@ export default function PostComposer({
   const [scheduledAt, setScheduledAt] = useState("");
   // スレッド追加：2件目以降の投稿（最大5件まで追加、合計6件）。
   // 下書きには含まれない（メイン投稿だけが下書き保存の対象）。
-  const [extras, setExtras] = useState<{ content: string; images: string[] }[]>([]);
-  const updateExtra = (i: number, patch: Partial<{ content: string; images: string[] }>) => {
+  // 2026-11-17 19:41 連続スイープ #3: 追加分にも動画メタと alt を持たせる
+  // (メイン投稿と同じ形で送信するため)。
+  const [extras, setExtras] = useState<{ content: string; images: string[]; attachmentMeta: AttachmentMeta[]; altByUrl: Record<string, string> }[]>([]);
+  const updateExtra = (i: number, patch: Partial<{ content: string; images: string[]; attachmentMeta: AttachmentMeta[]; altByUrl: Record<string, string> }>) => {
     setExtras((prev) => prev.map((ex, j) => (j === i ? { ...ex, ...patch } : ex)));
   };
   const [poll, setPoll] = useState<PollComposerValue | null>(null);
@@ -275,7 +277,9 @@ export default function PostComposer({
           const r = await fetch("/api/posts", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: ex.content.trim(), images: ex.images, visibility: effectiveVisibility, replyPolicy, parentId: threadParentId }),
+            // 2026-11-17 19:41 連続スイープ #3: 追加分にもセンシティブと
+            // 添付メタ (alt 混ぜ済み) を送る。メイン送信と同じ形。
+            body: JSON.stringify({ content: ex.content.trim(), images: ex.images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: threadParentId, attachmentMeta: (ex.attachmentMeta || []).filter((m) => ex.images.includes(m.url)).map((m) => (ex.altByUrl?.[m.url] ? { ...m, alt: ex.altByUrl[m.url] } : m)) }),
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) {
@@ -492,8 +496,37 @@ export default function PostComposer({
               maxLength={500}
             />
             <div className="mt-2">
-              <ImageUploadButton images={ex.images} setImages={(action: any) => updateExtra(i, { images: typeof action === "function" ? action(ex.images) : action })} />
+              <ImageUploadButton
+                images={ex.images}
+                setImages={(action: any) => {
+                  const next: string[] = typeof action === "function" ? action(ex.images) : action;
+                  // 画像を外した分はメタ・alt も一緒に消す (メインの削除ボタンと同じ)。
+                  updateExtra(i, {
+                    images: next,
+                    attachmentMeta: (ex.attachmentMeta || []).filter((m) => next.includes(m.url)),
+                    altByUrl: Object.fromEntries(Object.entries(ex.altByUrl || {}).filter(([url]) => next.includes(url))),
+                  });
+                }}
+                onMeta={(meta) => updateExtra(i, { attachmentMeta: [...(ex.attachmentMeta || []), ...meta] })}
+                onVideoWarning={(w) => setVideoWarning(w)}
+              />
             </div>
+            {/* 2026-11-17 19:41 連続スイープ #3: 追加分の alt 入力 (メインと同じ)。 */}
+            {ex.images.length > 0 && (
+              <div className="mt-2 space-y-1">
+                {ex.images.filter((src) => getAttachmentKind(src) === "image").map((src) => (
+                  <input
+                    key={src}
+                    value={ex.altByUrl?.[src] || ""}
+                    onChange={(e) => updateExtra(i, { altByUrl: { ...(ex.altByUrl || {}), [src]: e.target.value } })}
+                    maxLength={200}
+                    placeholder="altテキスト（画像の説明・任意）"
+                    className="w-full bg-tertiary rounded px-2 py-1 text-xs outline-none"
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         ))}
 
@@ -555,7 +588,7 @@ export default function PostComposer({
             {!parentId && extras.length < 5 && (
               <button
                 type="button"
-                onClick={() => setExtras((prev) => [...prev, { content: "", images: [] }])}
+                onClick={() => setExtras((prev) => [...prev, { content: "", images: [], attachmentMeta: [], altByUrl: {} }])}
                 className="x-tool-btn"
                 title="スレッドに追加"
               >

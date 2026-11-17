@@ -119,6 +119,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         author: { select: authorSelect },
       },
     },
+    // 2026-11-17 19:41 連続スイープ #1: 詳細 GET にも投票を含める (フィードと同じ形)。
+    // 祖先・返信は replyInclude 経由で同じ include を使う。
+    poll: {
+      include: {
+        options: { include: { _count: { select: { votes: true } } } },
+        votes: meId ? { where: { userId: meId }, select: { optionId: true, userId: true } } : false,
+      },
+    },
   } as const;
 
   const post = await prisma.post.findUnique({
@@ -140,6 +148,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           isAnnouncement: true,
           visibility: true,
           author: { select: authorSelect },
+        },
+      },
+      // 2026-11-17 19:41 連続スイープ #1: メイン投稿にも投票を含める。
+      poll: {
+        include: {
+          options: { include: { _count: { select: { votes: true } } } },
+          votes: meId ? { where: { userId: meId }, select: { optionId: true, userId: true } } : false,
         },
       },
     },
@@ -259,6 +274,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
     quotePost: p.quotePost && canView(p.quotePost) ? p.quotePost : null,
+    // 2026-11-17 19:41 連続スイープ #1: 投票も整形して返す (フィードの shape と同じ)。
+    poll: (p as any).poll ? shapePoll((p as any).poll, meId) : null,
   });
 
   const byId = new Map<string, any>([[post.id, post], ...allReplies.map((r) => [r.id, r] as const)]);

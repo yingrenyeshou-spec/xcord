@@ -17,12 +17,12 @@ import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId, type HitEf
 import * as fighterCharactersModule from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
-  createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
+  cancelQuickplay, createMatch, fetchMyRatings, getMatchId, getMySlot, isSocketConnected, joinMatch, joinQuickplay,
   leaveMatch, onDelay, onEnd, onError, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
-  onRematchDeclined, onRematchRequest, onStart, onState, requestRematch,
+  onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onStart, onState, requestRematch,
   respondRematch, sendInput,
   type FighterAck, type FighterDelayInfo, type FighterEndInfo, type FighterNetStats,
-  type FighterStartInfo,
+  type FighterQuickplayStatus, type FighterRatingEntry, type FighterStartInfo,
 } from "@/lib/fighterNet";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
@@ -6100,8 +6100,9 @@ function stageDesc(stage: StageDef): string {
   return `${widthLabel}・${platLabel}`;
 }
 
-/** ステージの足場レイアウトを小さく描くプレビュー。 */
-function StagePreview({ stageId }: { stageId: string }) {
+/** ステージのプレビュー。drawStage を流用して背景＋足場をそのまま描く (P1-9)。
+    large のときは 440×248 の大きなプレビューになる。 */
+function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const c = ref.current;
@@ -6109,35 +6110,41 @@ function StagePreview({ stageId }: { stageId: string }) {
     const ctx = c.getContext("2d");
     if (!ctx) return;
     const stage = getStage(stageId);
-    const W = 220;
-    const H = 124;
+    const W = large ? 440 : 220;
+    const H = large ? 248 : 124;
     const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
     c.width = W * dpr;
     c.height = H * dpr;
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = stage.theme === "dusk" ? "#3b2a63" : stage.theme === "sky" ? "#1c5b86" : "#7a2413";
-    ctx.fillRect(0, 0, W, H);
-    const sx = W / stage.width;
-    const sy = H / stage.height;
-    for (const p of stage.platforms) {
-      ctx.fillStyle = p.oneWay ? "rgba(190,225,255,0.9)" : "rgba(18,16,40,0.95)";
-      ctx.fillRect(p.x * sx, p.y * sy, Math.max(2, p.w * sx), Math.max(3, p.h * sy));
-    }
+    // drawStage はワールド座標 (1280×720) で描く。アスペクトは 220/124 ≒ 1280/720
+    // なので縦横同じ倍率で縮小すればよい。t=0 で静止画にする。
+    const s = W / STAGE_W;
+    ctx.save();
+    ctx.scale(s, s);
+    drawStage(ctx, stageId, 0);
+    ctx.restore();
+    // スポーン点 (黄色い点) はワールド座標のまま描く。
+    const sx = W / STAGE_W;
+    const sy = H / STAGE_H;
     ctx.fillStyle = "#ffd60a";
-    for (const s of stage.spawns) {
+    for (const sp of stage.spawns) {
       ctx.beginPath();
-      ctx.arc(s.x * sx, (s.y + 24) * sy, 4, 0, Math.PI * 2);
+      ctx.arc(sp.x * sx, (sp.y + 24) * sy, large ? 6 : 4, 0, Math.PI * 2);
       ctx.fill();
     }
-  }, [stageId]);
+  }, [stageId, large]);
   return <canvas ref={ref} className="block w-full h-auto" style={{ aspectRatio: "220 / 124" }} />;
 }
+
+/** ステージ選択の並び順 (P1-8。本家準拠: 戦場→終点→小戦場→すま村→ポケモンスタジアム→オリジナル)。
+    エンジンの STAGES 配列自体は変えない。表示順だけここで決める。 */
+const STAGE_SELECT_ORDER: string[] = ["battlefield", "final", "smallbattle", "village", "stadium", "harbor", "skyline", "forge", "steps"];
 
 function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id: string) => void }) {
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-      {STAGES.map((s) => (
+      {STAGE_SELECT_ORDER.map((id) => getStage(id)).map((s) => (
         <button
           key={s.id}
           type="button"
@@ -6158,6 +6165,100 @@ function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id
       ))}
     </div>
   );
+}
+
+/** シリーズシンボル (文字マーク。本家のシリーズアイコンに相当。P1-2)。 */
+const SERIES_MARK: Record<string, string> = {
+  "マリオ": "M", "ゼルダ": "△", "ポケモン": "●", "カービィ": "★",
+  "ドンキーコング": "DK", "スターフォックス": "☆", "マインクラフト": "▦",
+  "鉄拳": "拳", "メトロイド": "◎", "F-ZERO": "F", "ヨッシー": "Y",
+  "ファイアーエムブレム": "剣",
+};
+
+/** シリーズシンボルのバッジ (丸い台座にマーク1文字)。 */
+function SeriesBadge({ series, size = 26 }: { series: string; size?: number }) {
+  return (
+    <span
+      className="inline-flex items-center justify-center rounded-full bg-white/15 font-black text-white ring-1 ring-white/40"
+      style={{ width: size, height: size, fontSize: size * 0.52 }}
+    >
+      {SERIES_MARK[series] ?? "?"}
+    </span>
+  );
+}
+
+/** 本家風の手カーソル (白いグローブの手。P1-7)。画像は使わず SVG で描く。
+    塗りだけの図形を重ねてシルエットにし、カフスの色でプレイヤーを示す。 */
+function HandCursor({ color, size = 34 }: { color: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true"
+      style={{ filter: `drop-shadow(0 0 1.5px ${color}) drop-shadow(0 2px 2px rgba(0,0,0,0.6))` }}>
+      <g transform="rotate(-28 24 24)" fill="#ffffff">
+        <rect x="20" y="3" width="9" height="22" rx="4.5" />
+        <rect x="12.5" y="11" width="8" height="15" rx="4" />
+        <rect x="29" y="11" width="8" height="15" rx="4" />
+        <rect x="11" y="18" width="26" height="17" rx="8" />
+        <rect x="6" y="22" width="11" height="8" rx="4" />
+        <rect x="11" y="33" width="26" height="9" rx="3" fill={color} />
+      </g>
+    </svg>
+  );
+}
+
+/** 選択中キャラの大きな肖像 (P1-6)。全身レンダーを台座つきで描く。 */
+function OnlinePortrait({ charId, size = 180 }: { charId: CharacterId; size?: number }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  const [renderTick, setRenderTick] = useState(0);
+  useEffect(() => {
+    const img = loadFighterRender(charId);
+    if (img && img.naturalWidth === 0) {
+      const onDone = () => setRenderTick((t) => t + 1);
+      img.addEventListener("load", onDone);
+      img.addEventListener("error", onDone);
+      return () => {
+        img.removeEventListener("load", onDone);
+        img.removeEventListener("error", onDone);
+      };
+    }
+  }, [charId]);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+    c.width = size * dpr;
+    c.height = size * dpr;
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, size, size);
+    const img = getFighterRender(charId);
+    if (img) {
+      const aspect = img.naturalWidth / img.naturalHeight;
+      let dw = size * 0.94;
+      let dh = dw / aspect;
+      if (dh > size * 0.88) {
+        dh = size * 0.88;
+        dw = dh * aspect;
+      }
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      ctx.beginPath();
+      ctx.ellipse(size / 2, size - 3, size * 0.36, size * 0.07, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,214,10,0.35)";
+      ctx.beginPath();
+      ctx.ellipse(size / 2, size - 3, size * 0.36, size * 0.07, 0, 0, Math.PI);
+      ctx.fill();
+      ctx.drawImage(img, (size - dw) / 2, size - 3 - dh, dw, dh);
+      return;
+    }
+    const ch = getCharacter(charId);
+    ctx.fillStyle = `${ch.colors.main}2e`;
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
+    ctx.fill();
+    drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
+  }, [charId, size, renderTick]);
+  return <canvas ref={ref} style={{ width: size, height: size }} />;
 }
 
 // ---- わざリスト (エンジンのフレームデータを 60fps 換算で表示) ----
@@ -6384,6 +6485,7 @@ export default function FighterOnline() {
   const [matchUrl, setMatchUrl] = useState("");
   const [stageId, setStageId] = useState<string>(STAGES[0].id);
   const [charId, setCharId] = useState<CharacterId>("mario");
+  const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
   const [onlineTimeLimit, setOnlineTimeLimit] = useState(420);
@@ -6450,6 +6552,9 @@ export default function FighterOnline() {
   const [net, setNet] = useState<FighterNetStats | null>(null);
   // P0-H: 切断ペナルティの警告 / 利用停止期限 (fighter:create/join の応答から)。
   const [penalty, setPenalty] = useState<{ warning?: string; suspendedUntil?: number } | null>(null);
+  // P1-1: クイックプレイの待機中通知・自分のキャラ別レート。
+  const [qpStatus, setQpStatus] = useState<FighterQuickplayStatus | null>(null);
+  const [myRatings, setMyRatings] = useState<FighterRatingEntry[] | null>(null);
   // ?netdbg=1: デバッグオーバーレイ (D/K/RTT/drops) を出す。
   const [netdbg, setNetdbg] = useState(false);
   // P0-G: ロビーで選択したキャラのレンダー読み込み完了時の再描画用。
@@ -6547,6 +6652,9 @@ export default function FighterOnline() {
     setNet(null);
     setPenalty(null);
     displayDelayRef.current = 74;
+    // P1-1: クイックプレイの待機表示も消し、変わったレートを取り直す。
+    setQpStatus(null);
+    fetchMyRatings().then(setMyRatings).catch(() => {});
   };
 
   // ソケット接続状態 + サーバーからのイベント登録。
@@ -6643,6 +6751,8 @@ export default function FighterOnline() {
       maxStocksRef.current = 3;
       stocksInitRef.current = false;
       setGoFlash(false);
+      // P1-1: クイックプレイで組んだ試合なら待機表示を消す。
+      setQpStatus(null);
       setPhase("fight");
       setError(null);
     });
@@ -6683,6 +6793,14 @@ export default function FighterOnline() {
       }
     });
     onError((msg) => setError(msg));
+    // P1-1: クイックプレイの待機中通知・キュー外れ通知。
+    onQuickplayStatus((info) => setQpStatus(info));
+    onQuickplayRemoved((info) => {
+      setQpStatus(null);
+      setError(info.reason === "unstable" ? "接続が不安定なため、クイックプレイを抜けました。回線を確認してください。" : "クイックプレイを抜けました。");
+    });
+    // P1-1: ロビーの戦闘力表示用に自分のレート一覧を取る。
+    fetchMyRatings().then(setMyRatings).catch(() => {});
     // P0-B: サーバーからの回線統計 (2秒ごと)。HUD の RTT・遅延・品質に使う。
     // displayMs が付いていれば表示遅延 K も更新する。
     onNetStats((stats) => {
@@ -7304,6 +7422,30 @@ export default function FighterOnline() {
     }
   };
 
+  // P1-1: 自分のキャラ別レート (無いキャラは未プレイで表示しない)。
+  const ratingOf = (id: CharacterId): number | null => {
+    const r = myRatings?.find((x) => x.charId === id);
+    return r ? r.rating : null;
+  };
+
+  // P1-1: クイックプレイのキューに入る (選んだキャラとルールで探す)。
+  const handleQuickplay = async () => {
+    if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
+    setError(null);
+    setBusy(true);
+    const res = await joinQuickplay(charId, onlineStocks, onlineTimeLimit);
+    setBusy(false);
+    applyPenaltyAck(res);
+    if (res.ok && res.queued) {
+      setQpStatus({ waitSec: 0, allowedDiff: res.allowedDiff ?? 200 });
+    }
+  };
+
+  const handleQuickplayCancel = async () => {
+    await cancelQuickplay().catch(() => {});
+    setQpStatus(null);
+  };
+
   const handleCreate = async () => {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
@@ -7519,6 +7661,14 @@ export default function FighterOnline() {
                 <Dices size={14} /> ランダム
               </button>
             </div>
+            {/* 選択中のステージの大きなプレビュー (P1-9)。 */}
+            <div className="mb-2 overflow-hidden rounded-2xl ring-2 ring-white/20">
+              <StagePreview stageId={stageId} large />
+              <div className="bg-black/40 px-3 py-2">
+                <div className="text-sm font-black text-white">{getStage(stageId).name}</div>
+                <div className="text-[11px] text-white/70">{stageDesc(getStage(stageId))}</div>
+              </div>
+            </div>
             <StageSelectGrid stageId={stageId} onSelect={setStageId} />
           </div>
           <div>
@@ -7532,14 +7682,39 @@ export default function FighterOnline() {
                 <Dices size={14} /> ランダム
               </button>
             </div>
+            {/* 選択中キャラの大きな肖像プレビュー (P1-6)。 */}
+            <div className="mb-2 flex items-center gap-3 rounded-2xl bg-white/5 p-3">
+              <div className="relative shrink-0">
+                <OnlinePortrait charId={charId} size={160} />
+                <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[charId]} size={28} /></span>
+              </div>
+              <div className="min-w-0">
+                <div className="fg-font text-lg font-black leading-tight text-white">{getCharacter(charId).name}</div>
+                <div className="mt-0.5 text-xs text-white/50">{getCharacter(charId).nameEn} ・ {CHAR_SERIES[charId]}</div>
+                <div className="mt-1 text-[11px] leading-snug text-white/60">{getCharacter(charId).desc}</div>
+                {/* P1-1: 選んだキャラの戦闘力 (未プレイなら出ない)。 */}
+                {ratingOf(charId) !== null && (
+                  <div className="mt-1 text-xs font-bold text-amber-200 tabular-nums">戦闘力 {ratingOf(charId)?.toLocaleString()}</div>
+                )}
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {CHARACTER_LIST.map((c) => (
                 <button
                   key={c.id}
                   type="button"
                   onClick={() => selectOnlineChar(c.id)}
+                  onMouseEnter={() => setHoverChar(c.id)}
+                  onMouseLeave={() => setHoverChar((h) => (h === c.id ? null : h))}
                   className={`relative rounded-xl px-3 py-2 text-left transition active:scale-95 ${charId === c.id ? "bg-white/15 ring-2 ring-yellow-300 scale-[1.03] shadow-[0_0_20px_rgba(255,214,10,0.4)]" : "bg-white/5 hover:bg-white/10 hover:scale-[1.02]"}`}
                 >
+                  {/* 手カーソル (P1-7): 選択中のセルに常に表示、ホバー中のセルに追従。 */}
+                  {charId === c.id && (
+                    <span className="pointer-events-none absolute -left-1 -top-2 z-10"><HandCursor color="#ffd60a" size={30} /></span>
+                  )}
+                  {hoverChar === c.id && charId !== c.id && (
+                    <span className="pointer-events-none absolute -left-1 -top-2 z-10 opacity-90"><HandCursor color="#ffd60a" size={30} /></span>
+                  )}
                   {charId === c.id && (
                     <span className="absolute right-2 top-2 z-10 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>
                   )}
@@ -7550,7 +7725,11 @@ export default function FighterOnline() {
                     </span>
                     <span className="min-w-0">
                       <span className="fg-font block truncate text-sm font-bold text-white">{c.name}</span>
-                      <span className="mt-0.5 inline-block rounded-full bg-black/30 px-2 py-0.5 text-[10px] font-bold text-white/80">{CHAR_SERIES[c.id]}</span>
+                      <span className="mt-0.5 inline-block rounded-full bg-black/30 px-2 py-0.5 text-[10px] font-bold text-white/80">{SERIES_MARK[CHAR_SERIES[c.id]] ?? "?"} {CHAR_SERIES[c.id]}</span>
+                      {/* P1-1: 自分のそのキャラの戦闘力 (未プレイなら出ない)。 */}
+                      {ratingOf(c.id) !== null && (
+                        <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">戦闘力 {ratingOf(c.id)?.toLocaleString()}</span>
+                      )}
                     </span>
                   </div>
                   <div className="mt-1 text-[11px] leading-snug text-white/60">{c.desc}</div>
@@ -7578,7 +7757,7 @@ export default function FighterOnline() {
             <div className="text-sm font-bold text-white">ルール</div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-white/60">ストック</span>
-              {[1, 2, 3, 4, 5].map((n) => (
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
                 <button
                   key={n}
                   type="button"
@@ -7596,13 +7775,10 @@ export default function FighterOnline() {
                 { v: 60, label: "1分" },
                 { v: 120, label: "2分" },
                 { v: 180, label: "3分" },
-                { v: 240, label: "4分" },
                 { v: 300, label: "5分" },
-                { v: 360, label: "6分" },
                 { v: 420, label: "7分" },
-                { v: 480, label: "8分" },
                 { v: 540, label: "9分" },
-                { v: 600, label: "10分" },
+                { v: 720, label: "12分" },
               ].map((o) => (
                 <button
                   key={o.v}
@@ -7614,6 +7790,38 @@ export default function FighterOnline() {
                 </button>
               ))}
             </div>
+          </div>
+          {/* クイックプレイ (P1-1): レートの近い相手と自動マッチ。 */}
+          <div className="rounded-2xl bg-white/5 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-white">クイックプレイ</div>
+                <div className="mt-0.5 text-xs text-white/60">戦闘力の近い相手と自動で対戦します。選んだキャラとルールで探します。回線が不安定なときは入れません。</div>
+              </div>
+              {qpStatus ? (
+                <button
+                  type="button"
+                  onClick={handleQuickplayCancel}
+                  className="rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+                >
+                  キャンセル
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleQuickplay}
+                  disabled={busy || !connected}
+                  className="game-btn-primary disabled:opacity-50"
+                >
+                  クイックプレイではじめる
+                </button>
+              )}
+            </div>
+            {qpStatus && (
+              <p className="mt-2 text-sm font-bold tabular-nums text-amber-200">
+                相手を探しています…（待機 {qpStatus.waitSec}秒・推定レート差 ±{qpStatus.allowedDiff}）
+              </p>
+            )}
           </div>
           {/* 開始バー: 選択内容と作成・参加ボタンを画面下部に固定表示 */}
           <div className="sticky bottom-0 z-20 pt-2">
@@ -7890,6 +8098,8 @@ export default function FighterOnline() {
                 <>
                   <div className="fg-fade-up fg-font text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
                   {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
+                  {/* P1-1: クイックプレイの試合だった場合に表示。 */}
+                  {endInfo.quickplay && <p className="mt-1 text-xs font-bold text-amber-200">クイックプレイ</p>}
                   {/* 勝者 (大) + 敗者 (小)。本家のリザルト画面の配置。 */}
                   <div className="mt-3 flex items-end justify-center gap-4">
                     <div className="flex flex-col items-center gap-1">
@@ -7907,9 +8117,12 @@ export default function FighterOnline() {
                   {/* パネル: KOs / Falls / SDs / 与ダメ / 被ダメ / Total。 */}
                   <div className="mt-3 grid grid-cols-2 gap-2 text-left">
                     {[
-                      { p: hud.p1, isWinner: endInfo.winner === 1 },
-                      { p: hud.p2, isWinner: endInfo.winner === 2 },
-                    ].map(({ p, isWinner }) => (
+                      { p: hud.p1, isWinner: endInfo.winner === 1, slot: 1 },
+                      { p: hud.p2, isWinner: endInfo.winner === 2, slot: 2 },
+                    ].map(({ p, isWinner, slot }) => {
+                      // P1-1: 戦闘力の増減 (サーバー計算。無い場合は出ない)。
+                      const d = endInfo.ratings?.find((r) => r.slot === slot) ?? null;
+                      return (
                       <div key={p.name} className={`rounded-2xl p-3 tabular-nums ${isWinner ? "bg-yellow-400/15 ring-1 ring-yellow-300/50" : "bg-white/5"}`}>
                         <div className="flex items-center justify-between">
                           <span className="fg-font text-sm font-black text-white">{isWinner ? "1位" : "2位"} {p.name}</span>
@@ -7919,9 +8132,13 @@ export default function FighterOnline() {
                           <div>KOs {p.kos} ／ Falls {p.koCount} ／ SDs {p.sd ?? 0}</div>
                           <div>与ダメージ {Math.round(p.dealt)}% ／ 被ダメージ {Math.round(p.taken)}%</div>
                           <div className="font-black text-white">Total {fighterResultTotal(p.kos, p.koCount) >= 0 ? "+" : ""}{fighterResultTotal(p.kos, p.koCount)}</div>
+                          {d && (
+                            <div className="font-bold text-amber-200">戦闘力 {d.before.toLocaleString()} → {d.after.toLocaleString()}（{d.delta >= 0 ? "+" : ""}{d.delta}）</div>
+                          )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                   <p className="mt-2 text-sm text-white/80 tabular-nums">
                     時間 {Math.floor(hud.fightTime / 60)}:{String(Math.floor(hud.fightTime % 60)).padStart(2, "0")}

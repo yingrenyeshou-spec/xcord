@@ -858,6 +858,23 @@ model GameResult {
   @@index([userId, game, createdAt])
 }
 
+// P1-1 GSP (戦闘力): キャラ別 Elo レート。初期 1500、K=32。
+// 勝敗が決まったオンライン対戦の終了時にサーバー側で更新する。
+// 表示は当面レート値をそのまま「戦闘力」として出す
+// (人口 1,000 人超までは GSP順位表示に切り替えない)。
+model FighterRating {
+  id        String   @id @default(cuid())
+  userId    String
+  charId    String
+  rating    Int      @default(1500)
+  wins      Int      @default(0)
+  losses    Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, charId])
+  @@index([userId])
+}
+
 model GamePlayer {
   id       String   @id @default(cuid())
   gameId   String

@@ -67,6 +67,12 @@ export default function GamesPage() {
         <div className="p-4 sm:p-6 w-full max-w-7xl">
           <GamesHub />
         </div>
+      ) : gate === "checking" ? (
+        // 確認中は鍵カードを出さない。合言葉が未設定の場合でも
+        // 「ゲームは合言葉が必要です」が一瞬チラつくのを防ぐため。
+        <div className="p-4 sm:p-6 w-full max-w-md mx-auto">
+          <p className="text-muted mt-10 text-center">読み込み中…</p>
+        </div>
       ) : (
         <div className="p-4 sm:p-6 w-full max-w-md mx-auto">
           <div className="bg-secondary border border-app rounded-xl p-5 mt-10">
@@ -74,9 +80,7 @@ export default function GamesPage() {
               <Lock size={18} />
               <span>ゲームは合言葉が必要です</span>
             </div>
-            {gate === "checking" ? (
-              <p className="text-muted mt-4">確認中…</p>
-            ) : !configured ? (
+            {!configured ? (
               <p className="text-muted mt-4">合言葉が未設定です</p>
             ) : (
               <form onSubmit={submit} className="mt-4">

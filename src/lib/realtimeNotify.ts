@@ -374,6 +374,22 @@ export async function pushPostDeleted(postId: string): Promise<void> {
   }
 }
 
+/**
+ * リポストの解除をタイムラインへ即時反映する
+ * (2026-11-17 19:41 連続スイープ #2)。解除したリポスト行
+ * (repostedBy 付き) が他人の一覧に残り続けてしまうため、
+ * repostId で該当行だけ外してもらう。作成時の post:new と同じ配信先。
+ */
+export async function pushPostRepostRemoved(repostId: string): Promise<void> {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:repost-removed", { repostId });
+  } catch (err) {
+    console.error("[pushPostRepostRemoved] failed", err);
+  }
+}
+
 export async function pushPostUpdated(post: any): Promise<void> {
   // 19:41 #1: フォロワー限定・親しい友達・自分だけの投稿の編集内容が
   // timeline ルーム全体へ漏れないよう、作成時と同じ条件

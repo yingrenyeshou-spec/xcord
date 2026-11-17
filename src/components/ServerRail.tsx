@@ -14,7 +14,11 @@ import ServerInviteModal from "@/components/ServerInviteModal";
 import Tooltip from "@/components/Tooltip";
 import { useSession } from "next-auth/react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
 
 export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const spec = getUiModeSpec(uiMode);
@@ -132,10 +136,14 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
 
   if (!spec.showServerRailAlways && !inServer) return null;
 
-  const orderedServers: any[] = servers || [];
+  // /api/servers/rail・/api/server-folders は 401 などで { error } を返す
+  // ことがある。SWR の data にそのまま入ると .filter/.map が
+  // 「b.map is not a function」で落ちるため、配列でなければ空扱いにする
+  // （fetcher が非 OK を throw するので通常は到達しない）。
+  const orderedServers: any[] = Array.isArray(servers) ? servers : [];
   // P2-4: フォルダごとにグループ化して表示する (未分類が先頭、その後にフォルダを
   // 作成順で)。並び順は API 側で position 昇順に揃えてある。
-  const folderList: any[] = folders || [];
+  const folderList: any[] = Array.isArray(folders) ? folders : [];
   const sections: { folderId: string | null; label: string | null; items: any[] }[] = [
     { folderId: null, label: null, items: orderedServers.filter((s: any) => !s.folderId) },
     ...folderList.map((f: any) => ({

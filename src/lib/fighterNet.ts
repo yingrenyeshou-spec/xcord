@@ -18,6 +18,38 @@ export type FighterStartInfo = {
   opponentName: string;
   /** 相手のユーザーID (サーバーが送る場合のみ。結果の opponentId 送信用) */
   opponentId?: string;
+  /** P1-1: クイックプレイで組んだ試合かどうか。 */
+  quickplay?: boolean;
+};
+
+/** P1-1: 戦闘力 (Elo レート) の増減。サーバーが fighter:end に載せる。 */
+export type FighterRatingDelta = {
+  /** スロット (1 or 2) */
+  slot: number;
+  userId: string;
+  charId: string;
+  before: number;
+  after: number;
+  delta: number;
+};
+
+/** P1-1: 自分のキャラ別レート一覧 (fighter:ratings の応答)。 */
+export type FighterRatingEntry = {
+  charId: string;
+  rating: number;
+  wins: number;
+  losses: number;
+};
+
+/** P1-1: キュー待機中の状態通知 (5秒ごと)。 */
+export type FighterQuickplayStatus = {
+  waitSec: number;
+  allowedDiff: number;
+};
+
+/** P1-1: キューから外された通知。reason: "unstable" (回線が悪化)。 */
+export type FighterQuickplayRemovedInfo = {
+  reason: string;
 };
 
 /** P0-3 本物のリマッチ (サーバー側 `fighter:rematch` と対になる設計):
@@ -55,6 +87,10 @@ export type FighterEndInfo = {
   winner: number;
   /** "ko" | "opponent-left" | "disconnect" */
   reason: string;
+  /** P1-1: 両者の戦闘力の増減 (サーバー計算)。無い場合はレート更新なし。 */
+  ratings?: FighterRatingDelta[];
+  /** P1-1: クイックプレイの試合かどうか。 */
+  quickplay?: boolean;
 };
 
 export type FighterAck = {
@@ -69,6 +105,18 @@ export type FighterAck = {
   warning?: string;
   /** P0-H: オンライン対戦の利用停止期限 (Date.now() 基準の epoch ms)。 */
   suspendedUntil?: number;
+  /** P1-1: クイックプレイのキューに入ったかどうか。 */
+  queued?: boolean;
+  /** P1-1: キューに入った瞬間にマッチしたかどうか。 */
+  matched?: boolean;
+  /** P1-1: キューに入ったときの自分の戦闘力 (そのキャラ)。 */
+  rating?: number;
+  /** P1-1: キューに入ったときのレート差の許容幅 (±200)。 */
+  allowedDiff?: number;
+  /** P1-1: キューから抜けたかどうか (cancel の応答)。 */
+  removed?: boolean;
+  /** P1-1: 自分のキャラ別レート一覧 (fighter:ratings の応答)。 */
+  ratings?: FighterRatingEntry[];
 };
 
 /** P0-C: サーバーからのスナップショット。tick = サーバーの simTick。
@@ -98,12 +146,20 @@ const ERROR_TEXT: Record<string, string> = {
   denied: "対戦に参加できません。",
   // P0-H: 切断ペナルティによる一時利用停止。
   suspended: "切断が多いため、オンライン対戦が一時的にできません。しばらく待ってください。",
+  // P1-1: クイックプレイの入場ブロック (RTT 300ms超・計測不能)。
+  unstable: "接続が不安定です。回線を確認してからもう一度お試しください。",
+  "in-match": "すでに対戦に参加しています。",
   timeout: "サーバーからの応答がありませんでした。接続を確認してください。",
   failed: "通信に失敗しました。もう一度お試しください。",
 };
 
 let matchId: string | null = null;
 let mySlot: number | null = null;
+// P1-1: クイックプレイのキュー待機中かどうか + 入り直し用の希望条件。
+// 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
+// ため、connect 時に同じ条件で入り直す。
+let qpQueued = false;
+let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
@@ -125,6 +181,9 @@ let opponentDisconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = n
 let opponentReconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
 // O-REM1: 試合終了後に相手が抜けた (リマッチ待ちの解除用)。
 let opponentLeftCb: ((info: FighterOpponentConnInfo) => void) | null = null;
+// P1-1: クイックプレイの待機中通知・キュー外れ通知。
+let quickplayStatusCb: ((info: FighterQuickplayStatus) => void) | null = null;
+let quickplayRemovedCb: ((info: FighterQuickplayRemovedInfo) => void) | null = null;
 let listenersBound = false;
 
 function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise<FighterAck> {
@@ -220,7 +279,13 @@ function bindListeners() {
     if (delayCb) delayCb(info);
   });
   socket.on("fighter:start", (info: FighterStartInfo) => {
-    if (!info || info.matchId !== matchId) return;
+    // P1-1: クイックプレイは matchId がまだ無い状態で fighter:start が
+    // 届くため、matchId が未設定ならここで採用する。設定済みで違う
+    // matchId のものは古い試合のものとして無視する (従来通り)。
+    if (!info || (matchId && info.matchId !== matchId)) return;
+    matchId = info.matchId;
+    // P1-1: マッチしたのでキュー待機は終わり (再接続時の入り直し不要)。
+    qpQueued = false;
     mySlot = info.you;
     // P0-D: 新しい試合は simTick が 0 から始まるため推定を初期化する。
     resetTickEstimate();
@@ -255,9 +320,34 @@ function bindListeners() {
     if (!info || info.matchId !== matchId) return;
     if (opponentLeftCb) opponentLeftCb(info);
   });
+  // P1-1: クイックプレイの待機中通知 (5秒ごと。matchId が無いロビーで届く
+  // ため、ここでは matchId の照合をしない)。
+  socket.on("fighter:quickplay-status", (info: FighterQuickplayStatus) => {
+    if (!info || typeof info.waitSec !== "number" || typeof info.allowedDiff !== "number") return;
+    if (quickplayStatusCb) quickplayStatusCb(info);
+  });
+  // P1-1: キューから外された通知 (回線の悪化など。ロビーで届く)。
+  socket.on("fighter:quickplay-removed", (info: FighterQuickplayRemovedInfo) => {
+    if (!info || typeof info.reason !== "string") return;
+    qpQueued = false;
+    if (quickplayRemovedCb) quickplayRemovedCb(info);
+  });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
-    if (!matchId) return;
+    if (!matchId) {
+      // P1-1: キュー待機中に切れた場合は同じ条件で入り直す
+      // (サーバー側が古い socketId の項目を掃除するため)。
+      if (qpQueued) {
+        socket.emit("fighter:quickplay", qpLastOpts, (res: FighterAck) => {
+          if (!res || !res.ok) {
+            qpQueued = false;
+            if (res) reportAckError(res);
+            if (quickplayRemovedCb) quickplayRemovedCb({ reason: (res && res.error) || "failed" });
+          }
+        });
+      }
+      return;
+    }
     socket.emit("fighter:join", { matchId }, (res: FighterAck) => {
       if (res && res.ok) {
         if (typeof res.you === "number") mySlot = res.you;
@@ -307,6 +397,45 @@ export async function joinMatch(code: string, charId?: CharacterId): Promise<Fig
   return res;
 }
 
+/** P1-1: クイックプレイのキューに入る。サーバーが RTT を測り、300ms超なら
+ * 入れない (error: "unstable")。入れたら { ok: true, queued: true }、
+ * 入った瞬間にマッチしたら { ok: true, matched: true } が返る。
+ * 切断ペナルティの警告は FighterAck の warning に載る。 */
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number): Promise<FighterAck> {
+  bindListeners();
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number } = {};
+  if (charId) payload.charId = charId;
+  if (typeof stocks === "number") payload.stocks = stocks;
+  if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+  const res = await emitWithAck("fighter:quickplay", payload);
+  if (!res.ok) reportAckError(res);
+  if (res.ok && res.queued) {
+    // P1-1: 再接続時の入り直し用に待機中と希望条件を覚えておく。
+    qpQueued = true;
+    qpLastOpts = payload;
+  } else if (res.ok && res.matched) {
+    qpQueued = false;
+  }
+  return res;
+}
+
+/** P1-1: クイックプレイのキューから抜ける。 */
+export async function cancelQuickplay(): Promise<FighterAck> {
+  bindListeners();
+  const res = await emitWithAck("fighter:quickplay-cancel", {});
+  if (res.ok) qpQueued = false;
+  return res;
+}
+
+/** P1-1: 自分のキャラ別レート一覧を取る (ロビーの戦闘力表示用)。
+ * サーバーが未対応の場合は空配列を返す。 */
+export async function fetchMyRatings(): Promise<FighterRatingEntry[]> {
+  bindListeners();
+  const res = await emitWithAck("fighter:ratings", {});
+  if (!res.ok || !Array.isArray(res.ratings)) return [];
+  return res.ratings;
+}
+
 /** 対戦から抜ける (途中なら不戦敗になる)。 */
 export function leaveMatch() {
   if (matchId) {
@@ -318,6 +447,9 @@ export function leaveMatch() {
   mySlot = null;
   latestState = null;
   resetTickEstimate();
+  // P1-1: ロビーに戻るのでキュー待機の再接続入り直しも止める
+  // (サーバー側も fighter:leave でキューから外す)。
+  qpQueued = false;
 }
 
 /** P0-3: 同じ部屋でリマッチを申し込む (本家はキャラ変更不可・即再戦)。
@@ -377,3 +509,7 @@ export function onRematchDeclined(cb: (info: FighterRematchDeclinedInfo) => void
 export function onOpponentDisconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentDisconnectedCb = cb; }
 export function onOpponentReconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentReconnectedCb = cb; }
 export function onOpponentLeft(cb: (info: FighterOpponentConnInfo) => void) { opponentLeftCb = cb; }
+/** P1-1: クイックプレイの待機中通知 (待機 N秒・推定レート差 ±M) を受け取る。 */
+export function onQuickplayStatus(cb: (info: FighterQuickplayStatus) => void) { quickplayStatusCb = cb; }
+/** P1-1: キューから外された通知を受け取る。 */
+export function onQuickplayRemoved(cb: (info: FighterQuickplayRemovedInfo) => void) { quickplayRemovedCb = cb; }

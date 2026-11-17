@@ -5,7 +5,11 @@ import useSWR from "swr";
 import { Search, Home, Bell, Mail, Settings, Compass, Bookmark, Users, Hash, Volume2, Keyboard } from "lucide-react";
 import Avatar from "./Avatar";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
 
 type SwitcherItem = {
   id: string;
@@ -112,7 +116,8 @@ export default function QuickSwitcher() {
 
   const channelItems: SwitcherItem[] = useMemo(() => {
     const items: SwitcherItem[] = [];
-    for (const s of servers || []) {
+    // /api/servers は 401 などで { error } を返すことがある。配列でなければ空扱い。
+    for (const s of Array.isArray(servers) ? servers : []) {
       for (const c of s.channels || []) {
         items.push({
           id: `channel-${c.id}`,
@@ -129,7 +134,9 @@ export default function QuickSwitcher() {
 
   const dmItems: SwitcherItem[] = useMemo(
     () =>
-      (conversations || []).map((c: any) => ({
+      // /api/dm は 401 などで { error } を返すことがある。配列でなければ空扱い
+      // （でないと (conversations || []).map が「b.map is not a function」で落ちる）。
+      (Array.isArray(conversations) ? conversations : []).map((c: any) => ({
         id: `dm-${c.partner.id}`,
         label: c.partner.displayName,
         sub: `@${c.partner.username}`,

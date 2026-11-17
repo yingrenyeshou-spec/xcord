@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostRepostRemoved } from "@/lib/realtimeNotify";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
 import { shapePoll } from "@/lib/pollTypes";
@@ -33,6 +33,10 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   if (existing) {
     // 解除は自分の既存データを消すだけで情報を漏らさないため、ゲートなしで許可する
     await prisma.repost.delete({ where: { id: existing.id } });
+    // 2026-11-17 19:41 連続スイープ #2: 解除を他人のタイムラインへ即時反映する。
+    // 作成時は post:new (repostedBy 付き) で配信しているため、解除は
+    // repostId で該当行だけ外すイベントを送る。
+    await pushPostRepostRemoved(existing.id);
     // リポストを取り消したら、それによって届いていた通知も消す
     const post = await prisma.post.findUnique({ where: { id: postId }, select: { authorId: true } });
     if (post) {

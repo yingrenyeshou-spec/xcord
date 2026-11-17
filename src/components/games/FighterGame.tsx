@@ -6152,8 +6152,9 @@ function stageDesc(stage: StageDef): string {
   return `${widthLabel}・${platLabel}`;
 }
 
-/** ステージの足場レイアウトを小さく描くプレビュー。 */
-function StagePreview({ stageId }: { stageId: string }) {
+/** ステージのプレビュー。drawStage を流用して背景＋足場をそのまま描く (P1-9)。
+    large のときは 440×248 の大きなプレビューになる。 */
+function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const c = ref.current;
@@ -6161,35 +6162,41 @@ function StagePreview({ stageId }: { stageId: string }) {
     const ctx = c.getContext("2d");
     if (!ctx) return;
     const stage = getStage(stageId);
-    const W = 220;
-    const H = 124;
+    const W = large ? 440 : 220;
+    const H = large ? 248 : 124;
     const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
     c.width = W * dpr;
     c.height = H * dpr;
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = stage.theme === "dusk" ? "#3b2a63" : stage.theme === "sky" ? "#1c5b86" : "#7a2413";
-    ctx.fillRect(0, 0, W, H);
-    const sx = W / stage.width;
-    const sy = H / stage.height;
-    for (const p of stage.platforms) {
-      ctx.fillStyle = p.oneWay ? "rgba(190,225,255,0.9)" : "rgba(18,16,40,0.95)";
-      ctx.fillRect(p.x * sx, p.y * sy, Math.max(2, p.w * sx), Math.max(3, p.h * sy));
-    }
+    // drawStage はワールド座標 (1280×720) で描く。アスペクトは 220/124 ≒ 1280/720
+    // なので縦横同じ倍率で縮小すればよい。t=0 で静止画にする。
+    const s = W / STAGE_W;
+    ctx.save();
+    ctx.scale(s, s);
+    drawStage(ctx, stageId, 0);
+    ctx.restore();
+    // スポーン点 (黄色い点) はワールド座標のまま描く。
+    const sx = W / STAGE_W;
+    const sy = H / STAGE_H;
     ctx.fillStyle = "#ffd60a";
-    for (const s of stage.spawns) {
+    for (const sp of stage.spawns) {
       ctx.beginPath();
-      ctx.arc(s.x * sx, (s.y + 24) * sy, 4, 0, Math.PI * 2);
+      ctx.arc(sp.x * sx, (sp.y + 24) * sy, large ? 6 : 4, 0, Math.PI * 2);
       ctx.fill();
     }
-  }, [stageId]);
+  }, [stageId, large]);
   return <canvas ref={ref} className="block w-full h-auto" style={{ aspectRatio: "220 / 124" }} />;
 }
+
+/** ステージ選択の並び順 (P1-8。本家準拠: 戦場→終点→小戦場→すま村→ポケモンスタジアム→オリジナル)。
+    エンジンの STAGES 配列自体は変えない。表示順だけここで決める。 */
+const STAGE_SELECT_ORDER: string[] = ["battlefield", "final", "smallbattle", "village", "stadium", "harbor", "skyline", "forge", "steps"];
 
 function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id: string) => void }) {
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-      {STAGES.map((s) => (
+      {STAGE_SELECT_ORDER.map((id) => getStage(id)).map((s) => (
         <button
           key={s.id}
           type="button"
@@ -6402,6 +6409,7 @@ export default function FighterGame() {
   const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
   const [selStep, setSelStep] = useState<SelStep>("rules");
   const [pickSlot, setPickSlot] = useState<"p1" | "p2">("p1");
+  const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   const [padName, setPadName] = useState<string | null>(null);
   const [padMapping, setPadMapping] = useState<PadMapping>(() => loadPadMapping());
   const padMappingRef = useRef(padMapping);
@@ -7232,6 +7240,40 @@ export default function FighterGame() {
     },
   });
 
+  /** シリーズシンボル (文字マーク。本家のシリーズアイコンに相当。P1-2)。 */
+  const SERIES_MARK: Record<string, string> = {
+    "マリオ": "M", "ゼルダ": "△", "ポケモン": "●", "カービィ": "★",
+    "ドンキーコング": "DK", "スターフォックス": "☆", "マインクラフト": "▦",
+    "鉄拳": "拳", "メトロイド": "◎", "F-ZERO": "F", "ヨッシー": "Y",
+    "ファイアーエムブレム": "剣",
+  };
+
+  /** シリーズシンボルのバッジ (丸い台座にマーク1文字)。 */
+  const SeriesBadge = ({ series, size = 26 }: { series: string; size?: number }) => (
+    <span
+      className="inline-flex items-center justify-center rounded-full bg-white/15 font-black text-white ring-1 ring-white/40"
+      style={{ width: size, height: size, fontSize: size * 0.52 }}
+    >
+      {SERIES_MARK[series] ?? "?"}
+    </span>
+  );
+
+  /** 本家風の手カーソル (白いグローブの手。P1-7)。画像は使わず SVG で描く。
+      塗りだけの図形を重ねてシルエットにし、カフスの色でプレイヤーを示す。 */
+  const HandCursor = ({ color, size = 34 }: { color: string; size?: number }) => (
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true"
+      style={{ filter: `drop-shadow(0 0 1.5px ${color}) drop-shadow(0 2px 2px rgba(0,0,0,0.6))` }}>
+      <g transform="rotate(-28 24 24)" fill="#ffffff">
+        <rect x="20" y="3" width="9" height="22" rx="4.5" />
+        <rect x="12.5" y="11" width="8" height="15" rx="4" />
+        <rect x="29" y="11" width="8" height="15" rx="4" />
+        <rect x="11" y="18" width="26" height="17" rx="8" />
+        <rect x="6" y="22" width="11" height="8" rx="4" />
+        <rect x="11" y="33" width="26" height="9" rx="3" fill={color} />
+      </g>
+    </svg>
+  );
+
   // 本家風の顔アップセル: 肖像が主役で、四角いカード枠は付けない。
   // 選択は枠色のグロー + 1P / CPU (2P) バッジで示す。
   const charCell = (ch: (typeof CHARACTER_LIST)[number], onPick: () => void) => {
@@ -7243,12 +7285,24 @@ export default function FighterGame() {
         key={ch.id}
         type="button"
         onClick={onPick}
+        onMouseEnter={() => setHoverChar(ch.id)}
+        onMouseLeave={() => setHoverChar((h) => (h === ch.id ? null : h))}
         className="relative flex flex-col items-center gap-0.5 rounded-xl p-1 transition active:scale-95 hover:bg-white/10"
         style={glow ? { boxShadow: `0 0 0 2px ${glow}, 0 0 18px ${glow}66` } : undefined}
       >
+        {/* 手カーソル (P1-7): 選んだ枠の手は常に表示、選ぶ枠の手はホバーに追従。 */}
+        {isP1 && (
+          <span className="pointer-events-none absolute -right-1 -top-2 z-10"><HandCursor color={PLAYER_COLORS[0]} size={30} /></span>
+        )}
+        {isP2 && (
+          <span className="pointer-events-none absolute -left-1 -top-2 z-10"><HandCursor color={mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1]} size={30} /></span>
+        )}
+        {hoverChar === ch.id && ((pickSlot === "p1" && !isP1) || (pickSlot === "p2" && !isP2)) && (
+          <span className="pointer-events-none absolute -right-1 -top-2 z-10 opacity-90"><HandCursor color={pickSlot === "p1" ? PLAYER_COLORS[0] : mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1]} size={30} /></span>
+        )}
         <PortraitCanvas charId={ch.id} size={76} face />
         <span className="fg-font text-xs font-black leading-none text-white">{ch.name}</span>
-        <span className="text-[10px] font-bold leading-none text-white/50">{CHAR_SERIES[ch.id]}</span>
+        <span className="text-[10px] font-bold leading-none text-white/50">{SERIES_MARK[CHAR_SERIES[ch.id]] ?? "?"} {CHAR_SERIES[ch.id]}</span>
         {(isP1 || isP2) && (
           <span className="absolute left-1 top-1 flex gap-1">
             {isP1 && <span className="rounded-full px-1.5 py-0.5 text-[10px] font-black text-white" style={{ background: PLAYER_COLORS[0] }}>1P</span>}
@@ -7368,7 +7422,7 @@ export default function FighterGame() {
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">ストック</span>
-                {[1, 2, 3, 4, 5].map((n) => (
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
                   <button
                     key={n}
                     type="button"
@@ -7386,13 +7440,10 @@ export default function FighterGame() {
                   { v: 60, label: "1分" },
                   { v: 120, label: "2分" },
                   { v: 180, label: "3分" },
-                  { v: 240, label: "4分" },
                   { v: 300, label: "5分" },
-                  { v: 360, label: "6分" },
                   { v: 420, label: "7分" },
-                  { v: 480, label: "8分" },
                   { v: 540, label: "9分" },
-                  { v: 600, label: "10分" },
+                  { v: 720, label: "12分" },
                 ].map((o) => (
                   <button
                     key={o.v}
@@ -7453,7 +7504,20 @@ export default function FighterGame() {
               </div>
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
-                  <div className="font-bold text-white">{selChar1.name} <span className="opacity-60 font-normal">{selChar1.nameEn}</span></div>
+                  {/* 大きな肖像プレビュー (P1-6): 選択中のキャラの全身レンダー＋シリーズシンボル。 */}
+                  <div className="flex items-center gap-3">
+                    <div className="relative shrink-0">
+                      <PortraitCanvas charId={selP1} size={160} full />
+                      <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[selP1]} size={28} /></span>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded-full px-2 py-0.5 text-[10px] font-black text-white" style={{ background: PLAYER_COLORS[0] }}>1P</span>
+                        <span className="fg-font text-lg font-black leading-tight text-white">{selChar1.name}</span>
+                      </div>
+                      <div className="mt-0.5 text-white/50">{selChar1.nameEn} ・ {CHAR_SERIES[selP1]}</div>
+                    </div>
+                  </div>
                   <div>{selChar1.desc}</div>
                   <div className="text-white/60">
                     {[
@@ -7467,7 +7531,20 @@ export default function FighterGame() {
                   </div>
                 </div>
                 <div className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
-                  <div className="font-bold text-white">{selChar2.name} <span className="opacity-60 font-normal">{selChar2.nameEn}</span></div>
+                  {/* 大きな肖像プレビュー (P1-6): 選択中のキャラの全身レンダー＋シリーズシンボル。 */}
+                  <div className="flex items-center gap-3">
+                    <div className="relative shrink-0">
+                      <PortraitCanvas charId={selP2} size={160} full />
+                      <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[selP2]} size={28} /></span>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded-full px-2 py-0.5 text-[10px] font-black text-white" style={{ background: mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1] }}>{mode === "cpu" ? "CPU" : "2P"}</span>
+                        <span className="fg-font text-lg font-black leading-tight text-white">{selChar2.name}</span>
+                      </div>
+                      <div className="mt-0.5 text-white/50">{selChar2.nameEn} ・ {CHAR_SERIES[selP2]}</div>
+                    </div>
+                  </div>
                   <div>{selChar2.desc}</div>
                   <div className="text-white/60">
                     {[
@@ -7495,6 +7572,14 @@ export default function FighterGame() {
                 >
                   <Dices size={14} /> ランダム
                 </button>
+              </div>
+              {/* 選択中のステージの大きなプレビュー (P1-9)。 */}
+              <div className="mx-auto max-w-[440px] overflow-hidden rounded-2xl ring-2 ring-white/20">
+                <StagePreview stageId={stageId} large />
+                <div className="bg-black/40 px-3 py-2">
+                  <div className="text-sm font-black text-white">{arena.name}</div>
+                  <div className="text-[11px] text-white/70">{stageDesc(arena)}</div>
+                </div>
               </div>
               <StageSelectGrid stageId={stageId} onSelect={setStageId} />
             </div>
