@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node server.js",
     "build": "next build",
-    "start": "npx prisma migrate deploy && (node scripts/restoreFromB2.js || echo \"[restore] B2 restore failed; starting server without it\") && node server.js --prod",
+    "start": "(npx prisma migrate deploy || echo \"[migrate] DB unreachable; starting without migration (boot-recovery will retry in background)\") && (node scripts/restoreFromB2.js || echo \"[restore] B2 restore failed; starting server without it\") && node server.js --prod",
     "postinstall": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",

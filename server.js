@@ -18,6 +18,7 @@ const { Server } = require("socket.io");
 const { getToken } = require("next-auth/jwt");
 const { PrismaClient } = require("@prisma/client");
 const { startExternalBackupWorker } = require("./src/lib/externalBackupWorker");
+const { startBootRecovery } = require("./src/lib/bootRecovery");
 
 const prisma = new PrismaClient();
 
@@ -270,6 +271,9 @@ app.prepare().then(() => {
   // checkAutoPost/daily-digest の一時的な fetch failed を発生させることがあるため、
   // スケジューラはlisten完了後に開始する。DBバックアップはHTTPに依存しないため別途即時開始。
   startExternalBackupWorker();
+  // DBダウン状態で起動した場合の自動復旧：DBが復旧した時点で
+  // migrate deploy + B2 restore をバックグラウンドで再実行する。
+  startBootRecovery();
 
   // 伝言ゲーム: 前回起動時に進行中だったゲームは、再起動で setTimeout が消えて
   // 再開できない。起動時にまとめて cancelled にする (監査 §8.4 の初期実装の方針)。
