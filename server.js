@@ -2106,12 +2106,16 @@ app.prepare().then(() => {
           punchPreChargeT: 0,
           samusCharge: 0,
           samusCharging: false,
+          samusPreChargeT: 0,
           samusBallT: 0,
           danceStage: 1,
           danceBranch: null,
           danceStallUsed: false,
           shieldBreakerCharge: 0,
           shieldBreakerCharging: false,
+          shieldBreakerAngle: 0,
+          counterPending: null,
+          counterPendingT: 0,
           djArmor: 0,
           djArmorT: 0,
           eggRoll: null,
@@ -3225,6 +3229,28 @@ app.prepare().then(() => {
       const tipTo = d.tipTo ?? Infinity;
       return dist >= tipFrom && dist <= tipTo;
   }
+  /** マルスのチップ (剣先) の吹っ飛び倍率 (C-M1。本家 Dragdown の BKB/KBG 比)。
+      先端はダメージだけでなく BKB/KBG も高い。比が未確認の技は横強の比を
+      近似値として使う (チップが根元より強い方向は本家と同じ)。 */
+  const TIPPER_KB = {
+      ftilt: { base: 55 / 30, growth: 85 / 70 },
+      fsmash: { base: 80 / 48, growth: 80 / 75 },
+      dash: { base: 93 / 35, growth: 1 },
+      neutralB: { base: 60 / 30, growth: 100 / 90 },
+      dance4neutral: { base: 85 / 74, growth: 125 / 103 },
+  };
+  /** チップ時の baseKb/growthKb 倍率。チップのない技・マルス以外は null。 */
+  function fighterTipperKbMult(f, kind) {
+      if (f.charId !== "marth")
+          return null;
+      if (kind === "sideB") {
+          // ダンシングブレイド 4 段目 (中立) のみチップ倍率がある (C-M1)。
+          if (f.danceStage === 4 && (f.danceBranch === "neutral" || f.danceBranch == null))
+              return TIPPER_KB.dance4neutral;
+          return null;
+      }
+      return TIPPER_KB[kind] ?? { base: 55 / 30, growth: 85 / 70 };
+  }
   /** 部位別ダメージの解決 (NEW_CHARS N1)。d の tip / tipFrames / damageFalloff /
       meteorFrames を見て、そのヒットの実ダメージ・メテオ・電気・セミスパイクを返す。
       先端がある技は、先端に当たったときだけチップダメージ・メテオ・電気・
@@ -3239,20 +3265,45 @@ app.prepare().then(() => {
                   damage = fall.damage;
           }
       }
+      // 吹っ飛び角度の既定: 技定義の angleDeg (フォックス空中イリュージョン 60° など)。
+      // シールドブレイカーの角度変更 (C-M11): 上は急角度、下は浅い角度 (近似値)。
+      let angleDeg = d.angleDeg;
+      if (f.charId === "marth" && d.kind === "neutralB" && f.shieldBreakerAngle !== 0) {
+          angleDeg = f.shieldBreakerAngle === 1 ? 60 : 15;
+      }
+      // ドルフィンスラッシュ (C-M10): 先端は桜井角度 (361°・地上の相手は水平)、
+      // 根本は 74° で上へ。後半 (F7〜) は BKB20/KBG90 で吹っ飛びが弱い (前半 70/74)。
+      // チップ判定は中心間横距離 50px 以上を先端とする (F5 の先端ヒットが §51 で 55px)。
+      if (f.charId === "marth" && d.kind === "upB") {
+          const dist = Math.abs((victim.x + victim.w / 2) - (f.x + f.w / 2));
+          const late = frame >= 7;
+          return {
+              damage,
+              spike: false, electric: false, semiSpike: false, shieldBonus: d.shieldBonus ?? 0,
+              baseKb: late ? d.baseKb * (20 / 70) : d.baseKb,
+              growthKb: late ? d.growthKb * (90 / 74) : d.growthKb,
+              angleDeg: dist >= 50 ? 361 : 74,
+          };
+      }
       // メテオ窓 (マルス空下 F11 のみ・ヨッシー空前 F16–17 など): 窓の外は通常判定。
       const inMeteor = !d.meteorFrames || (frame >= d.meteorFrames[0] && frame <= d.meteorFrames[1]);
       const inTipFrames = !d.tipFrames || (frame >= d.tipFrames[0] && frame <= d.tipFrames[1]);
       if (d.tip != null) {
           if (inTipFrames && fighterIsTipDistance(f, victim, d)) {
+              // チップ (C-M1): ダメージだけでなく baseKb/growthKb も上がる。
+              const mult = fighterTipperKbMult(f, d.kind);
               return {
                   damage: d.tip,
                   spike: (d.spike ?? false) && inMeteor,
                   electric: !!d.electric,
                   semiSpike: !!d.semiSpike,
                   shieldBonus: d.shieldBonus ?? 0,
+                  baseKb: mult ? d.baseKb * mult.base : undefined,
+                  growthKb: mult ? d.growthKb * mult.growth : undefined,
+                  angleDeg,
               };
           }
-          return { damage, spike: false, electric: false, semiSpike: false, shieldBonus: d.shieldBonus ?? 0 };
+          return { damage, spike: false, electric: false, semiSpike: false, shieldBonus: d.shieldBonus ?? 0, angleDeg };
       }
       return {
           damage: (d.spike && inMeteor && d.meteorDamage != null) ? d.meteorDamage : damage,
@@ -3260,6 +3311,7 @@ app.prepare().then(() => {
           electric: !!d.electric,
           semiSpike: !!d.semiSpike,
           shieldBonus: d.shieldBonus ?? 0,
+          angleDeg,
       };
   }
   /** ダンシングブレイドの現在の段の移行受付窓 [開始F, 終了F] (NEW_CHARS N3)。
@@ -3429,6 +3481,32 @@ app.prepare().then(() => {
                   d.hits = Array.from({ length: 12 }, (_, i) => ({ damage: 1, startupF: 5 + i * 2, activeF: 2 }));
               }
           }
+          if (spec.behavior === "dashHit" && f.charId === "fox") {
+              // フォックスイリュージョン (C-F3): 空中版は 5%・角度 60°・BK15/KS148・
+              // 総 72F (地上版は 8%・85°・BK35/KS110・総 55F)。地上・空中で定義を分ける。
+              if (air) {
+                  d.damage = 5;
+                  d.baseKb = 111; // 本家 BK15 (地上 35 からの比で換算)
+                  d.growthKb = 3.77; // 本家 KS148 (地上 110 からの比で換算)
+                  d.angleDeg = 60;
+                  d.startup = 25 / 60;
+                  d.startupF = 25;
+                  d.active = 5 / 60;
+                  d.activeF = 5;
+                  d.recovery = 42 / 60;
+                  d.recoveryF = 42; // 総 72F
+              }
+          }
+          if (spec.behavior === "homingMissile" && f.attack?.superMissile) {
+              // スーパーミサイル (C-SA9): 発生 21F・総 57F 地上 / 59F 空中
+              // (ホーミングは発生 18F・総 54F)。
+              d.startup = 21 / 60;
+              d.startupF = 21;
+              d.active = 1 / 60;
+              d.activeF = 1;
+              d.recovery = (air ? 37 : 35) / 60;
+              d.recoveryF = air ? 37 : 35;
+          }
           if (spec.behavior === "samusBomb") {
               // ボム (本家): 地上総 47F / 空中総 48F。
               if (air) {
@@ -3461,6 +3539,22 @@ app.prepare().then(() => {
           return d;
       }
       const d = { ...fighterGetMoveDef(f.charId, kind) };
+      // サムスの Zエア (C-SA1): 2.5% (F8–15) + 4.0% (F16–19)、総 59F、着地隙 8F。
+      // 空中つかみで出す汎用 "air" 攻撃をサムス専用の Zエア定義で上書きする。
+      // (hits があるため hasMelee は false になり、多段ヒット経路で 2 段が出る)。
+      if (f.charId === "samus" && kind === "air") {
+          d.damage = 2.5;
+          d.startup = 8 / 60;
+          d.startupF = 8;
+          d.active = 12 / 60;
+          d.activeF = 12;
+          d.recovery = 39 / 60;
+          d.recoveryF = 39;
+          d.landingLagF = 8;
+          d.reach = 70; // グラップルビームの長いリーチ (近似値)
+          d.radius = 22;
+          d.hits = [{ damage: 2.5, startupF: 8, activeF: 8 }, { damage: 4.0, startupF: 16, activeF: 4 }];
+      }
       // クルール下強は地上 8% + 埋め / 空中 13% で埋めなし (本家: 地上版は埋める)。
       // 地上かどうかは attack.grounded (未指定なら現在の grounded) で判定する。
       // (注: 必殺ワザ用の if ブロックの中に書くと通常技の dtilt では実行されないため、ここに置く)。
@@ -3833,6 +3927,11 @@ app.prepare().then(() => {
       // −1030 に上げる (実測で調整。能動 16F・初速 −1030 で約 51u)。
       if (beh === "falconDive")
           return -1030;
+      // スクリューアタック (C-SA11。本家: 地上発は勢いよく上昇し、空中発は
+      // 上昇が遅い)。地上 -800 / 空中 -600 (空中版の上昇量は未確認のため近似値)。
+      // 攻撃開始時の grounded で判定する (上昇中に着地しても空中版のまま)。
+      if (beh === "screwAttack")
+          return (f.attack?.grounded ?? f.grounded) ? -800 : -600;
       return -800;
   }
   /** コマンドつかみの解放 (投げ・外れ・被弾・撃墜時): 掴まれた相手の grabbedBy を消し、
@@ -4140,7 +4239,11 @@ app.prepare().then(() => {
           const vBeh = victim.attack.behavior ?? fighterBehaviorOf(victim, victim.attack.kind);
           const vFrame = victim.attack.t * 60;
           if (vBeh === "counter" && vFrame >= 6 && vFrame <= 27) {
-              const counterDmg = Math.max(8, o.damage * 1.2);
+              // カウンター (C-M12。本家): 構え中 F5-6 は無敵。成立すると両者 21F
+              // フリーズし、反撃ダメージはフリーズ明けに入る。ダメージは相手の技の
+              // 1.2 倍で最小 8%・最大 50%。反撃はアーマーを無視する (ヨッシーの
+              // 二段ジャンプアーマー以外)。
+              const counterDmg = Math.min(50, Math.max(8, o.damage * 1.2));
               const atkCx = attacker.x + attacker.w / 2;
               const vicCx = victim.x + victim.w / 2;
               const dirToAttacker = (atkCx >= vicCx ? 1 : -1);
@@ -4148,13 +4251,16 @@ app.prepare().then(() => {
               victim.attackCooldown = (victim.grounded ? 40 : 60) / 60;
               victim.invuln = 0.15;
               victim.facing = dirToAttacker;
-              // 反撃は baseKb 380 / growthKb 4.0 (本家の BKB 90 / KBG 60 を
-              // engine 換算した近似値（未確認）)。反撃自体はカウンターされない。
-              fighterApplyHit(state, victim, attacker, {
-                  damage: counterDmg, baseKb: 380, growthKb: 4.0, lift: 180,
+              // 両者 21F フリーズ (ヒットラグ)。反撃は baseKb 380 / growthKb 4.0
+              // (本家の BKB 90 / KBG 60 を engine 換算した近似値（未確認）)。
+              // 反撃自体はカウンターされない。
+              victim.hitlag = Math.max(victim.hitlag, 21 / 60);
+              attacker.hitlag = Math.max(attacker.hitlag, 21 / 60);
+              victim.counterPending = {
+                  victimId: attacker.id, damage: counterDmg, baseKb: 380, growthKb: 4.0, lift: 180,
                   dir: dirToAttacker, x: victim.x + victim.w / 2, y: victim.y + victim.h * 0.5,
-                  heavy: true, noCounter: true, staleKind: "downB",
-              });
+              };
+              victim.counterPendingT = 21 / 60;
               return;
           }
       }
@@ -4169,6 +4275,33 @@ app.prepare().then(() => {
       // 1v1 ダメージ倍率 (本家 §1-1): 表示%・dealt/taken だけ ×1.2。
       // KB 入力は倍率なし (下の damageBefore + 素の dmg を使う)。
       const v1Mult = fighterV1DamageMult(state);
+      // ひるみなし (C-F5 ブラスター。本家: ダメージだけ入り、ふっとび・
+      // ヒットストゥン・ヒットラグなし。シールドに当たっても削るだけで
+      // シールドストゥンなし)。アーマー/シールド判定の前に処理する
+      // (ブラスターはカウンター対象外の飛び道具のため、カウンター判定の後でもよい)。
+      if (o.flinchless) {
+          if (o.staleKind)
+              fighterPushStale(attacker, o.staleKind);
+          const dmg = o.damage * staleMult * rageMult * v1Mult;
+          if (victim.shielding && victim.shield > 0) {
+              victim.shield = Math.max(0, victim.shield - (o.damage + (o.shieldBonus ?? 0)) * FIGHTER_SHIELD_DAMAGE_SCALE);
+              if (victim.shield <= 0)
+                  fighterTriggerShieldBreak(state, victim);
+          }
+          else {
+              victim.damage = Math.min(999, victim.damage + dmg);
+              attacker.dealt += dmg;
+              victim.taken += dmg;
+              if (victim.charId === "kazuya" && victim.rage)
+                  victim.rageTaken += dmg;
+          }
+          victim.flashing = 0.08;
+          state.hitEvents.push({
+              attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
+              kb: 0, heavy: false, electric: !!o.electric,
+          });
+          return;
+      }
       // EWGF (本家 §14-9): シールド中の相手をシールドから弾き出す。ダメージは与えず
       // (本家: ガードされると相手はシールドから弾き出され、ダメージなしで大きく
       // 押し出される)、11F はシールドを張り直せない。従来はシールドを解除してから
@@ -4191,7 +4324,9 @@ app.prepare().then(() => {
       // スーパーアーマー (本家 §14-3): アーマー窓の間はダメージだけ受け、吹っ飛び・
       // ヒットストゥン・ヒットラグは発生しない (攻撃は中断されない)。閾値つきアーマーは
       // そのダメージ以下の攻撃にだけ有効。アーマーで受けても陳腐化キューは回る。
-      if (victim.attack) {
+      // カウンターの反撃 (ignoreArmor) はアーマーを無視する (C-M12。ヨッシーの
+      // 二段ジャンプアーマーだけは後の DJ アーマー判定で別途処理される)。
+      if (victim.attack && !o.ignoreArmor) {
           const spec = fighterArmorAt(victim, victim.attack.t * 60);
           if (spec && (spec.damageThreshold == null || o.damage <= spec.damageThreshold)) {
               if (o.staleKind)
@@ -4450,13 +4585,28 @@ app.prepare().then(() => {
           // ため、0.8 倍が中庸 (角度 ~66°、中央撃墜は 120〜140% 前後)。
           // vyMult ≤ 1 の横・下ワザはそのまま。メテオ (spike) は別経路のため影響なし。
           const vxScale = (o.vyMult ?? 1) > 1 ? 0.8 : 1;
-          victim.vx = o.dir * kb * 0.9 * vxScale;
-          if (o.semiSpike) {
+          if (o.angleDeg != null) {
+              // 吹っ飛び角度の上書き (C-M10/C-M11)。361° は桜井角度: 地上の相手は
+              // 水平、空中の相手は 35° (本家)。速度は従来式 (vyMult/lift 込み) と
+              // 同じ大きさにし、方向だけ角度に従う。lift は従来通り vy に加える。
+              let ang = o.angleDeg;
+              if (ang === 361)
+                  ang = victim.grounded ? 0 : 35;
+              const rad = (ang * Math.PI) / 180;
+              const vx0 = kb * 0.9 * vxScale;
+              const vy0 = Math.max(60, kb * 0.6 * (o.vyMult ?? 1));
+              const speed = Math.hypot(vx0, vy0);
+              victim.vx = o.dir * speed * Math.cos(rad);
+              victim.vy = -speed * Math.sin(rad) - o.lift * 0.5;
+          }
+          else if (o.semiSpike) {
               // セミスパイク (NEW_CHARS N1): 15° の低い角度で飛ぶ。横は通常通り、
               // 縦は tan(15°)=0.27 相当に抑える (ファルコンのニー・下強)。
+              victim.vx = o.dir * kb * 0.9 * vxScale;
               victim.vy = -Math.max(30, kb * 0.24) - o.lift * 0.25;
           }
           else {
+              victim.vx = o.dir * kb * 0.9 * vxScale;
               victim.vy = -Math.max(60, kb * 0.6 * (o.vyMult ?? 1)) - o.lift * 0.5;
           }
       }
@@ -4733,6 +4883,7 @@ app.prepare().then(() => {
           radius: spec.radius, life: spec.life ?? 2.2, gravity: spec.gravity ?? 0,
           fuse: spec.fuse, hitsOwner: spec.hitsOwner, electric: spec.electric ?? false, reflectable: true,
           direct: spec.direct,
+          flinchless: spec.flinchless,
           crownOwner: spec.crownOwner,
           staleKind: spec.staleKind,
           shieldBonus: spec.shieldBonus,
@@ -5156,6 +5307,8 @@ app.prepare().then(() => {
                       // 直接飛び道具 (S-DP1): カービィのファイナルカッターの波のみ true。
                       directProjectile: p.direct,
                       shieldBonus: p.shieldBonus,
+                      // ひるみなし (C-F5 ブラスター)。
+                      flinchless: !!p.flinchless,
                   });
                   if (p.kind !== "crown") {
                       p.life = 0;
@@ -5795,6 +5948,26 @@ app.prepare().then(() => {
           // サムスのボムのモーフボール状態 (NEW_CHARS N12) を減らす。
           f.djArmorT = Math.max(0, f.djArmorT - FIGHTER_STEP);
           f.samusBallT = Math.max(0, f.samusBallT - FIGHTER_STEP);
+          // サムスのチャージショットのため前ラグ (C-SA8: ため状態に入るまで 13F)。
+          f.samusPreChargeT = Math.max(0, f.samusPreChargeT - FIGHTER_STEP);
+          // マルスのカウンター遅延反撃 (C-M12): 21F フリーズと同時に減り、
+          // 0 になったら反撃ダメージを入れる。タイマー欄はヒットストップ中も
+          // 進むため、フリーズ明けちょうどにダメージが入る。
+          if (f.counterPending && f.counterPendingT > 0) {
+              f.counterPendingT = Math.max(0, f.counterPendingT - FIGHTER_STEP);
+              if (f.counterPendingT <= 0) {
+                  const cp = f.counterPending;
+                  f.counterPending = null;
+                  const victim = state.fighters.find((o) => o.id === cp.victimId);
+                  if (victim && victim.stocks > 0 && victim.respawn <= 0) {
+                      fighterApplyHit(state, f, victim, {
+                          damage: cp.damage, baseKb: cp.baseKb, growthKb: cp.growthKb, lift: cp.lift,
+                          dir: cp.dir, x: cp.x, y: cp.y, heavy: true, noCounter: true, staleKind: "downB",
+                          ignoreArmor: true,
+                      });
+                  }
+              }
+          }
           // ---- 入力バッファ (本家は 9F = 0.15s。GAME_FEEL §2): 攻撃・シールド・つかみのエッジを覚える。
           // 硬直・ヒットラグ・着地隙の最中に押された入力も、明けた瞬間に実行される。
           // ホールドバッファ: 押しっぱなしの入力も 9F 窓で発火する。押している間は
@@ -6286,7 +6459,7 @@ app.prepare().then(() => {
                       f.throwAnim = null;
               }
           }
-          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.samusCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0;
+          let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.samusCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0;
           let canAct = canActBase && f.shieldDrop <= 0;
           const attacking = !!f.attack;
           const def = f.attack ? fighterAttackDefOf(f, f.attack.kind) : null;
@@ -6789,6 +6962,11 @@ app.prepare().then(() => {
               f.jumpBuffer = 0;
               fighterSteveDismount(state, f, true);
           }
+          // 攻撃中のジャンプは出ない (本家と同じ。地上・空中の攻撃中にジャンプを押しても
+          // 空中へは出ない。§53)。例外: フォックスのリフレクターは本家でジャンプ
+          // キャンセル可 (C-F13)。クルールのガットチェックは同じ reflector 挙動だが
+          // 本家でジャンプキャンセル不可のため、フォックスのみ対象。
+          const reflectorJumpCancel = attacking && f.charId === "fox" && f.attack.kind === "downB" && fighterBehaviorOf(f, f.attack.kind) === "reflector";
           if (f.jumpSquat > 0) {
               f.jumpSquat -= FIGHTER_STEP;
               // スクワット中の攻撃は「空中攻撃を出す」という予約だけする。
@@ -6823,7 +7001,9 @@ app.prepare().then(() => {
                   }
               }
           }
-          else if ((canActBase || cargoAct) && !busy && f.jumpBuffer > 0) {
+          else if ((canActBase || cargoAct) && !busy && f.jumpBuffer > 0 && (!attacking || reflectorJumpCancel)) {
+              if (reflectorJumpCancel)
+                  f.attack = null; // リフレクターを解いてから跳ぶ
               if (f.grounded) {
                   f.jumpSquat = (char.jumpSquatF ?? 3) / 60;
                   f.jumpBuffer = 0;
@@ -6941,28 +7121,44 @@ app.prepare().then(() => {
           // B 長押しでため続け、離すと発射する。シールド・つかみ・ジャンプ・方向の
           // 入力でキャンセルでき、ため量は保持される。再度 B で途中から再開できる。
           // フルチャージは 125F (約 2.08 秒)。ため中は移動できない。
+          // ため状態に入るまで 13F の前ラグがある (C-SA8。本家: 13F かかる)。
           if (f.charId === "samus" && f.samusCharging) {
               const cancel = (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
                   (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
                   (input.up && !f.prevUp) || (input.down && !f.prevDown);
               if (cancel) {
                   f.samusCharging = false;
+                  f.samusPreChargeT = 0;
               }
               else if (input.special) {
-                  f.samusCharge = Math.min(1, f.samusCharge + FIGHTER_STEP / (125 / 60));
+                  // ため前ラグ中はため量が増えない (DK のためパンチと同型)。
+                  if (f.samusPreChargeT <= 0) {
+                      f.samusCharge = Math.min(1, f.samusCharge + FIGHTER_STEP / (125 / 60));
+                  }
               }
               else {
                   f.samusCharging = false;
+                  f.samusPreChargeT = 0;
                   f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "chargeShot", grounded: f.grounded };
               }
           }
           // ---- マルスのシールドブレイカーのため (NEW_CHARS N9) ----
           // B 長押しでため続け、離すと発射する。キャンセルでため量は保持される。
           // フルチャージは 60F。ため中は移動できない。
+          // 角度変更 (C-M11): 上/下入力はためキャンセルではなく角度変更になる
+          // (本家: 上/下に角度変更可)。空中でためると空中運動量を失い、
+          // リリース時に前方へ運動量が付く (未ため 0.5・フル 2.0 単位/F)。
           if (f.charId === "marth" && f.shieldBreakerCharging) {
               const cancel = (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
-                  (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
-                  (input.up && !f.prevUp) || (input.down && !f.prevDown);
+                  (input.left && !f.prevLeft) || (input.right && !f.prevRight);
+              // 上/下は角度変更 (ためは続く)。上 = 1、下 = -1。
+              if (input.up && !f.prevUp)
+                  f.shieldBreakerAngle = 1;
+              if (input.down && !f.prevDown)
+                  f.shieldBreakerAngle = -1;
+              // 空中ためは運動量を失う (本家と同じ)。
+              if (!f.grounded)
+                  f.vx = fighterApproach(f.vx, 0, 1500 * FIGHTER_STEP);
               if (cancel) {
                   f.shieldBreakerCharging = false;
               }
@@ -6976,6 +7172,10 @@ app.prepare().then(() => {
               }
               else {
                   f.shieldBreakerCharging = false;
+                  // 空中リリースは前方へ運動量が付く (本家: 未ため 0.5・フル 2.0 単位/F
+                  // ≒ 175〜700px/s)。地上リリースは運動量なし。
+                  if (!f.grounded)
+                      f.vx = f.facing * (175 + 525 * f.shieldBreakerCharge);
                   f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "shieldBreaker", grounded: f.grounded };
               }
           }
@@ -7001,7 +7201,7 @@ app.prepare().then(() => {
               }
           }
           // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
-          // シールドつかみは発生 +4F (本家 §4)。4F 後に判定し、相手が離れていれば空振りになる。
+          // シールドつかみは 10F (本家: シールド解除 4F + 発生 6F。C-M14)。10F 後に判定し、相手が離れていれば空振りになる。
           const grabEdge = f.grabBuffer > 0 || (f.attackBuffer > 0 && f.shielding);
           // 地獄門 (本家 §14-9): ↘↓↘ + つかみでコマンドつかみが出る (通常つかみより優先)。
           // ボタン版の横必殺 (sideB) も同じワザ (二段構え)。
@@ -7019,7 +7219,8 @@ app.prepare().then(() => {
               f.holdUsedGrab = true;
               f.holdUsedAttack = true;
               if (f.shielding) {
-                  f.grabStartup = 4 / 60;
+                  // シールドつかみは 10F (本家: シールド解除 4F + 発生 6F。C-M14)。
+                  f.grabStartup = 10 / 60;
                   f.grabKind = "stand";
               }
               else {
@@ -7055,6 +7256,8 @@ app.prepare().then(() => {
           // グラップルビームを出す。向いている側の崖に届けばテザーでつかまる。
           // 地面に触れずに 3 回まで (着地でリセット)。崖つかみ回数 (6 回制限) に加算。
           // 硬直 30F は grabStartup でロックし、外したら発生待ちが空振りにする。
+          // Zエア (C-SA1。本家): 空中つかみは攻撃でもある (2.5% + 4.0%、総 59F)。
+          // テザーと同時に Zエア攻撃 (kind "air") を出す。
           if (f.charId === "samus" && canActBase && !busy && grabEdge && !f.grounded && !attacking && !f.smashCharge && f.grabCooldown <= 0 && f.grabStartup <= 0 && !f.tether && f.tetherUsed < 3) {
               f.grabBuffer = 0;
               f.attackBuffer = 0;
@@ -7065,6 +7268,8 @@ app.prepare().then(() => {
               const edgeX = f.facing === -1 ? main.x : main.x + main.w;
               f.tether = { t: 0, tx: edgeX, ty: main.y };
               f.grabStartup = 30 / 60;
+              // Zエア攻撃 (fighterAttackDefOf でサムス専用の Zエア定義に上書きされる)。
+              f.attack = { kind: "air", t: 0, hits: false, grounded: false };
           }
           // シールドつかみの発生待ち (判定は fighterTryGrabConnect で行う)
           if (f.grabStartup > 0) {
@@ -7248,7 +7453,16 @@ app.prepare().then(() => {
                   // バッファを消費する (発火した入力はボタンを離すまで立て直さない)。
                   f.specialBuffer = 0;
                   f.holdUsedSpecial = true;
-                  const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : "neutral";
+                  // 方向は現在の入力で決める。ただし入力がない場合、直前のはじき
+                  // (flick) が残っていればその方向を使う (C-SA9: はじき+必殺で
+                  // スーパーミサイル。はじきは方向を離した後に必殺を押すため、
+                  // 現在の入力だけでは横必殺にならない)。はじきを使ったら消費する。
+                  const flickDir = state.fightTime <= f.flickReadyUntil && f.flickDir !== null ? f.flickDir : null;
+                  const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : flickDir ?? "neutral";
+                  if (flickDir !== null && dir === flickDir) {
+                      f.flickDir = null;
+                      f.flickReadyUntil = -1;
+                  }
                   const kind = dir === "neutral" ? "neutralB" : dir === "side" ? "sideB" : dir === "up" ? "upB" : "downB";
                   const spec = fighterSpecialDefOf(f, kind);
                   // カズヤの横必殺は地獄門 (コマンドつかみ)。ボタン版もコマンド版 (↘↓↘ + つかみ) も
@@ -7277,23 +7491,27 @@ app.prepare().then(() => {
                   else if (spec.behavior === "chargeShot") {
                       // チャージショット (NEW_CHARS N10): フルチャージ時は即発射する。
                       // ためが足りなければため状態に入る (離すと発射)。
+                      // ため状態に入るまで 13F の前ラグがある (C-SA8)。
                       if (f.samusCharge >= 1) {
                           f.attack = { kind, t: 0, hits: false, behavior: "chargeShot", grounded: f.grounded };
                           f.fastFall = false;
                       }
                       else {
                           f.samusCharging = true;
+                          f.samusPreChargeT = 13 / 60;
                       }
                   }
                   else if (spec.behavior === "shieldBreaker") {
                       // シールドブレイカー (NEW_CHARS N9): フルチャージ時は即発射する。
-                      // ためが足りなければため状態に入る (離すと発射)。
+                      // ためが足りなければため状態に入る (離すと発射)。ため開始で角度を
+                      // 正面に戻す (C-M11)。
                       if (f.shieldBreakerCharge >= 1) {
                           f.attack = { kind, t: 0, hits: false, behavior: "shieldBreaker", grounded: f.grounded };
                           f.fastFall = false;
                       }
                       else {
                           f.shieldBreakerCharging = true;
+                          f.shieldBreakerAngle = 0;
                       }
                   }
                   else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
@@ -7321,10 +7539,11 @@ app.prepare().then(() => {
                           f.danceStage = 1;
                           f.danceBranch = null;
                       }
-                      // サムスのミサイル (NEW_CHARS N8): 方向を弾くスマッシュ入力なら
+                      // サムスのミサイル (NEW_CHARS N8): はじき (スマッシュ入力) なら
                       // スーパーミサイル (直線・12%)、それ以外はホーミングミサイル (8%)。
+                      // 方向＋必殺の同時押しはホーミング (本家と同じ。C-SA9)。
                       if (f.charId === "samus" && kind === "sideB") {
-                          f.attack.superMissile = (input.left && !f.prevLeft) || (input.right && !f.prevRight);
+                          f.attack.superMissile = flickDir === "side";
                       }
                       // ヨッシーのタマゴ投げ (NEW_CHARS N6): 空中で使うとホップで上昇する
                       // (1 回の空中滞在で最大 3 回。上昇量は式 1.5×0.8^hops + 0.8×yU、上限 1.5 単位/F)。
@@ -7455,8 +7674,19 @@ app.prepare().then(() => {
               }
               // ドルフィンスラッシュ: 判定中は上昇する (本家と同じく復帰ワザ)。
               // 上昇速度はワザ別 (P1: fighterUpBRiseSpeed)。
-              if (beh === "dolphinSlash" && inActive)
+              if (beh === "dolphinSlash" && inActive) {
                   f.vy = fighterUpBRiseSpeed(f, beh);
+                  // 角度変更 (C-M10。本家: 上昇方向を左右に角度変更できる)。
+                  // 方向入力で上昇が少し傾く (近似値)。
+                  const drift = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+                  if (drift !== 0)
+                      f.vx = drift * 200;
+              }
+              // ドルフィンスラッシュ: 判定後はしばらく滞空してから落下する
+              // (C-M10。本家: 上昇後にしばらく滞空してから落下する)。
+              // 判定終了後の 8F は滞空 (vy=0)。地上では滞空しない。
+              if (beh === "dolphinSlash" && !inActive && frame > 11 && frame <= 20 && !f.grounded)
+                  f.vy = 0;
               // ファルコンダイブ (コマンドつかみ): 判定中は上昇しながら前方の相手を掴む。
               // 掴みヒットは 5%。投げ 13% は fighterExecuteCommandGrabThrow で行う。
               if (beh === "falconDive" && inActive && !f.commandGrab) {
@@ -7846,8 +8076,16 @@ app.prepare().then(() => {
                       atk.dirX = dirX / len;
                       atk.dirY = dirY / len;
                   }
-                  f.vx = (atk.dirX ?? 0) * 950;
-                  f.vy = (atk.dirY ?? 0) * 950;
+                  // ファイアフォックス (C-F9。本家): 減速しながら飛ぶ。初速 1330px/s、
+                  // 6F 後から 0.9^F で減速し、30F でダッシュ終了 (総移動 ~355px)。
+                  // 従来の 950px/s 一定 × 44F は画面外まで飛んで撃墜していた。
+                  // 30F 以降は速度を付けず、重力で落下する (本家と同じ)。
+                  const dashFrame = frame - 43;
+                  if (dashFrame < 30) {
+                      const speed = dashFrame < 6 ? 1330 : 1330 * Math.pow(0.9, dashFrame - 6);
+                      f.vx = (atk.dirX ?? 0) * speed;
+                      f.vy = (atk.dirY ?? 0) * speed;
+                  }
               }
               // ストーン: 急降下する (無敵はない。本家通り)。
               // カービィはアーマー (fighterArmorFor: 25% ダメージアーマー)、ガノン空中版と
@@ -7879,8 +8117,39 @@ app.prepare().then(() => {
                   }
               }
               // 突進系: 判定中は前方へ
-              if (beh === "dashHit" && inActive) {
+              // フォックスイリュージョン (C-F2/C-F4。本家): 移動は F21 から始まり、
+              // 判定は F25–29。突進速度 1220px/s で総移動 ~496px (終点の半分)。
+              // 地上は始動中 (F21 未満) 静止する (走行の慣性を切る。本家と同じ)。
+              // 空中は突進中の落下を緩和する (本家は空中でもほぼ水平に突進する)。
+              if (beh === "dashHit" && f.charId === "fox") {
+                  if (atk.grounded && frame < 21)
+                      f.vx = 0;
+                  if (frame >= 21 && frame < 30) {
+                      f.vx = f.facing * 1220;
+                      if (!atk.grounded)
+                          f.vy = Math.min(f.vy, 300);
+                  }
+              }
+              else if (beh === "dashHit" && inActive) {
                   f.vx = f.facing * (f.charId === "pikachu" ? 880 : 780);
+              }
+              // リフレクター (C-F13。本家): B を押し続ける限り継続し、離すと
+              // 終了する。保持中は判定窓 (F3–28) をループして反射し続ける。
+              // 離したときは判定窓の末尾へ進み、後隙 (8F) だけ残して終わる。
+              // ただしタップ (始動中に離す) は判定窓をフルに使う (ガットチェックの
+              // 火の玉反射のため)。離しキャンセルは、B を判定窓に入ってから
+              // 保持した後 (reflectorHeld) に離した場合だけ有効。
+              if (beh === "reflector") {
+                  const activeEnd = d.startup + d.active;
+                  if (input.special && atk.t >= d.startup && atk.t < activeEnd) {
+                      atk.reflectorHeld = true;
+                  }
+                  if (input.special && atk.t >= activeEnd) {
+                      atk.t = d.startup;
+                  }
+                  else if (!input.special && atk.reflectorHeld && atk.t >= d.startup && atk.t < activeEnd) {
+                      atk.t = activeEnd;
+                  }
               }
               // ---- コマンドつかみ (本家 §14-4) ----
               // クッパのフライングスラム: 判定中は前方へ突進し、触れた相手を掴んで運ぶ。
@@ -8054,6 +8323,21 @@ app.prepare().then(() => {
                           radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: true, // S-RF2: 本家は反射可能 (SmashWiki「Reflection」)。
                           staleKind: "downB",
                       });
+                  }
+                  else if (spec.behavior === "blaster") {
+                      // ブラスター (C-F5/C-F6。本家): 10F に 1 発、1 回の攻撃で 3 発まで。
+                      // ひるみ・ふっとびなし (flinchless)。3 発撃ったら spawned にする。
+                      const shotFrame = 11 + 10 * (atk.blasterShots ?? 0);
+                      if (frame >= shotFrame && (atk.blasterShots ?? 0) < 3) {
+                          atk.blasterShots = (atk.blasterShots ?? 0) + 1;
+                          fighterSpawnProjectile(state, f, "blaster", {
+                              damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+                              vx: f.facing * (spec.projSpeed ?? 1150), radius: spec.radius,
+                              life: 2.5, gravity: 0, flinchless: true, staleKind: "neutralB",
+                          });
+                          if ((atk.blasterShots ?? 0) >= 3)
+                              atk.spawned = true;
+                      }
                   }
                   else if (spec.projectile) {
                       atk.spawned = true;
@@ -8350,10 +8634,15 @@ app.prepare().then(() => {
                               const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
                               // 部位別ダメージ (NEW_CHARS N1): 多段の各段もチップ・セミスパイクを
                               // 解決する (マルス上スマ 2 段目のチップ 17%・空N 2 段目のチップ 9.5%)。
-                              const mhTip = h.tip != null && fighterIsTipDistance(f, victim, d) ? h.tip : h.damage * (atk.dmgScale ?? 1);
+                              const mhIsTip = h.tip != null && fighterIsTipDistance(f, victim, d);
+                              const mhTip = mhIsTip ? h.tip : h.damage * (atk.dmgScale ?? 1);
+                              // チップ (C-M1): 多段のチップ段も baseKb/growthKb が上がる。
+                              const mhMult = mhIsTip ? fighterTipperKbMult(f, atk.kind) : null;
                               fighterApplyHit(state, f, victim, {
                                   damage: mhTip,
-                                  baseKb: h.baseKb ?? d.baseKb, growthKb: h.growthKb ?? d.growthKb, lift: h.lift ?? d.lift,
+                                  baseKb: mhMult ? (h.baseKb ?? d.baseKb) * mhMult.base : (h.baseKb ?? d.baseKb),
+                                  growthKb: mhMult ? (h.growthKb ?? d.growthKb) * mhMult.growth : (h.growthKb ?? d.growthKb),
+                                  lift: h.lift ?? d.lift,
                                   dir: (d.hitDir === "back" ? -f.facing : f.facing),
                                   x: center.x, y: center.y, heavy: last,
                                   crouch: victim.grounded && !!vInput.down,
@@ -8428,7 +8717,7 @@ app.prepare().then(() => {
                       const zoneFrame = Math.floor(atk.t * 60);
                       const zone = fighterResolveZoneHit(f, victim, d, dmg, zoneFrame);
                       fighterApplyHit(state, f, victim, {
-                          damage: zone.damage, baseKb: d.baseKb * kbScale, growthKb: d.growthKb, lift: d.lift,
+                          damage: zone.damage, baseKb: (zone.baseKb ?? d.baseKb) * kbScale, growthKb: zone.growthKb ?? d.growthKb, lift: d.lift,
                           dir: hitDirSign, x: hitCenter.x, y: hitCenter.y,
                           heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
                           crouch: victim.grounded && !!vInput.down,
@@ -8445,8 +8734,20 @@ app.prepare().then(() => {
                           forceShield: atk.kind === "ewgf",
                           noSdi: atk.kind === "ewgf",
                           vyMult: d.vyMult,
+                          angleDeg: zone.angleDeg,
                           staleKind: atk.kind,
                       });
+                      // シールドブレイカーの頭部 1.15 倍 (C-M11。本家: 頭部に当たると
+                      // ダメージのみ 1.15 倍。吹っ飛び・シールド削りは増えない)。
+                      // 吹っ飛び・シールド削りを変えないため、fighterApplyHit の後でダメージだけ加算する。
+                      // カービィは免疫 (本家と同じ)。
+                      if (f.charId === "marth" && beh === "shieldBreaker" && victim.charId !== "kirby" &&
+                          hitCenter.y < victim.y + victim.h * 0.3) {
+                          const extra = zone.damage * 0.15 * fighterV1DamageMult(state);
+                          victim.damage = Math.min(999, victim.damage + extra);
+                          f.dealt += extra;
+                          victim.taken += extra;
+                      }
                       // クルール下強の衝撃波 (本家: 地面を叩いて衝撃波が走る。斜めに当たった
                       // 相手の周り 150px 以内の地上の相手に 7%)。エンジンに地を這う波の
                       // 仕組みはないため、直接ヒット時に周囲へ一度だけ radial で近似する。
@@ -8538,6 +8839,9 @@ app.prepare().then(() => {
                   // タマゴ転がし (NEW_CHARS N5): 攻撃が終わったら転がり状態も解除する。
                   if (f.attack.behavior === "eggRoll")
                       f.eggRoll = null;
+                  // マルスの空後 (C-M15。本家: 使用後にマルスが振り向く)。
+                  if (f.charId === "marth" && f.attack.kind === "bair")
+                      f.facing = (f.facing * -1);
                   f.attack = null;
                   f.armor = null;
                   // 攻撃直後は 16F フットストゥールできない (本家 §8)。
@@ -8621,6 +8925,10 @@ app.prepare().then(() => {
               }
               else {
                   f.vy = Math.min(f.fastFall ? ffVy : maxFall, f.vy + FIGHTER_GRAVITY * char.gravity * FIGHTER_STEP);
+                  // サムスのボム (C-SA12。本家: 空中ボムでモーフボール化し落下が遅くなる)。
+                  // モーフボール中 (samusBallT > 0) は落下速度を 280px/s に抑える (近似値)。
+                  if (f.charId === "samus" && f.samusBallT > 0)
+                      f.vy = Math.min(f.vy, 280);
               }
           }
           f.vx = Math.max(-FIGHTER_MAX_HORIZONTAL, Math.min(FIGHTER_MAX_HORIZONTAL, f.vx));
@@ -8964,7 +9272,10 @@ app.prepare().then(() => {
                       f.airDodgeDir = null;
                       f.landingLag = Math.max(f.landingLag, (directional ? dirLagF : 10) / 60);
                   }
-                  if (!teched && f.attack) {
+                  // 突進系 (C-F3 フォックスイリュージョン。本家): 空中で出して着地しても
+                  // 技は続く (地上を滑走する)。着地でキャンセルされない (着地隙もない)。
+                  const isDashHit = f.attack ? fighterBehaviorOf(f, f.attack.kind) === "dashHit" : false;
+                  if (!teched && f.attack && !isDashHit) {
                       // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
                       // オートキャンセル窓で着地すると通常着地 (4F) になる (本家と同じ)。
                       // 着地隙の間は移動も含めて行動できない (本家と同じ)。
@@ -9025,6 +9336,9 @@ app.prepare().then(() => {
                               }
                           }
                       }
+                      // マルスの空後 (C-M15): 着地でキャンセルされても振り向く。
+                      if (f.charId === "marth" && f.attack.kind === "bair")
+                          f.facing = (f.facing * -1);
                       f.attack = null;
                       // 着地で攻撃が消えた場合も 16F フットストゥールできない (本家 §8)。
                       f.footstoolLockout = 16 / 60;
@@ -9067,7 +9381,26 @@ app.prepare().then(() => {
           const airDodge = f.dodge && f.dodge.kind === "air" ? f.dodge : null;
           const dodgeBlocksLedge = !!airDodge &&
               (((airDodge.mvx ?? 0) === 0 && (airDodge.mvy ?? 0) === 0) || airDodge.t < 25 / 60);
-          if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge) {
+          // 必殺ワザ中の崖つかみ制限 (C-M10 / C-F14。本家: ドルフィンスラッシュは
+          // 前 F8 / 後ろ F41 から、フォックスイリュージョンは F25 から崖をつかめる)。
+          // それより前は崖をつかめない (すり抜ける)。前向き = 崖のある側を向いている。
+          const specialBlocksLedge = (() => {
+              if (!f.attack)
+                  return false;
+              const atk = f.attack;
+              if (atk.kind === "upB" && f.charId === "marth") {
+                  const main = fighterMainPlatform(state);
+                  const cx = f.x + f.w / 2;
+                  const side = (cx - main.x) <= ((main.x + main.w) - cx) ? -1 : 1;
+                  const front = f.facing === side;
+                  return front ? atk.t < 8 / 60 : atk.t < 41 / 60;
+              }
+              if (atk.kind === "sideB" && f.charId === "fox") {
+                  return atk.t < 25 / 60;
+              }
+              return false;
+          })();
+          if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge && !specialBlocksLedge) {
               const main = fighterMainPlatform(state);
               const cx = f.x + f.w / 2;
               const topY = main.y;
