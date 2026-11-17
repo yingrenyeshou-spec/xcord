@@ -4334,30 +4334,56 @@ app.prepare().then(() => {
       }
       fighterPushStale(f, kind);
   }
+  /** その場回避の全行動用FAF (フレーム。S-SP1。本家 UFD「攻撃FAF / 標準FAF」。
+      攻撃用FAF はキャラデータ dodges.spot[0]、全行動用はちょうど +5F (全15キャラで確認済み:
+      マリオ 20/25、リンク 21/26、ピカチュウ 19/24、カービィ 21/26、DK 21/26、
+      フォックス 18/23、クルール 23/28、スティーブ 20/25、カズヤ 20/25、クッパ 23/28、
+      ガノン 23/28、ファルコン 21/26、サムス 21/26、ヨッシー 21/26、マルス 20/25)。
+      fighterCharacters.ts には触れないためエンジン側の表にする。 */
+  const SPOT_DODGE_FULL_FAF = {
+      mario: 25, link: 26, pikachu: 24, kirby: 26, donkeyKong: 26, fox: 23, krool: 28,
+      steve: 25, kazuya: 25, bowser: 28, ganondorf: 28, falcon: 26, samus: 26, yoshi: 26, marth: 25,
+  };
+  /** 方向指定空中回避の無敵窓 [開始F, 終了F] (S-AD4。本家 UFD。全方向共通)。
+      開始Fは無方向空中回避の開始Fと同じ、終了Fは開始+18 (3-21 / 2-19 / 4-22 の3種のみ)。
+      マリオ 3-21、リンク 3-21、ピカチュウ 2-19、カービィ 3-21、DK 4-22、フォックス 2-19、
+      クルール 4-22、スティーブ 3-21、カズヤ 3-21、クッパ 4-22、ガノン 4-22、
+      ファルコン 3-21、サムス 3-21、ヨッシー 3-21、マルス 3-21。
+      fighterCharacters.ts には触れないためエンジン側の表にする。 */
+  const AIR_DODGE_DIR_INTANGIBLE = {
+      mario: [3, 21], link: [3, 21], pikachu: [2, 19], kirby: [3, 21], donkeyKong: [4, 22], fox: [2, 19], krool: [4, 22],
+      steve: [3, 21], kazuya: [3, 21], bowser: [4, 22], ganondorf: [4, 22], falcon: [3, 21], samus: [3, 21], yoshi: [3, 21], marth: [3, 21],
+  };
   /** 回避の陳腐化 (本家 §5)。2 秒以内に回避を繰り返すと総フレームが増え、
       無敵窓が前後 2F ずつ短くなる。総フレームはキャラ別データ (dodgeStale)。
-      空中回避はさらに移動距離が 33% 減る (stale)。呼び出し時に連打回数を更新する。 */
+      空中回避はさらに移動距離が 33% 減る (stale)。呼び出し時に連打回数を更新する。
+      S-SP1: その場回避は total = 攻撃用FAF、fullTotal = 全行動用FAF を返す。
+      S-AD4: 方向指定空中回避の無敵窓はキャラ別 (AIR_DODGE_DIR_INTANGIBLE)。 */
   function fighterDodgeFramesFor(f, state, kind, back, airDir) {
       const char = (0, fighterGetCharacter)(f.charId);
       // 方向別空中回避 (本家 §14-8: UFD): 方向によって総Fが大きく違う (マリオ: 下 71F /
-      // 上 116F、無方向 52F)。無敵窓は方向別が 3-21F で、無方向 (3-29F) とは別
+      // 上 116F、無方向 52F)。無敵窓は方向別がキャラ別で、無方向とは別
       // (FEEL_COMPLAINTS §3。旧コードは無方向の窓を流用し 8F 長かった)。
       // 陳腐化の総Fは方向別総Fに無方向の陳腐化ペナルティ (dodgeStale.air - dodges.air[0]) を足す。
       const airDirTotal = kind === "air" && airDir != null ? char.airDodgeDirTotals?.[airDir] : undefined;
       const base = kind === "spot" ? char.dodges.spot : kind === "roll" ? (back ? char.dodges.rollBack : char.dodges.rollFwd) : airDirTotal != null ? [airDirTotal, char.dodges.air[1], char.dodges.air[2]] : char.dodges.air;
       const staleTotal = kind === "spot" ? char.dodgeStale.spot : kind === "roll" ? (back ? char.dodgeStale.rollBack : char.dodgeStale.rollFwd) : airDirTotal != null ? airDirTotal + (char.dodgeStale.air - char.dodges.air[0]) : char.dodgeStale.air;
-      // 方向別空中回避の無敵窓は 3-21F (全方向共通。本家 UFD)。
-      const invStartBase = kind === "air" && airDir != null ? 3 : base[1];
-      const invEndBase = kind === "air" && airDir != null ? 21 : base[2];
+      // S-AD4: 方向指定空中回避の無敵窓はキャラ別 (全方向共通)。無方向はキャラ基礎値。
+      const dirInv = kind === "air" && airDir != null ? (AIR_DODGE_DIR_INTANGIBLE[f.charId] ?? [3, 21]) : null;
+      const invStartBase = dirInv ? dirInv[0] : base[1];
+      const invEndBase = dirInv ? dirInv[1] : base[2];
+      // S-SP1: その場回避の全行動用FAF (新鮮時)。陳腐化時は攻撃用・全行動用の両方が +5F。
+      const spotFull = kind === "spot" ? (SPOT_DODGE_FULL_FAF[f.charId] ?? base[0] + 5) : base[0];
       const stale = f.dodgeStreak > 0 && state.fightTime - f.dodgeLastT < 2;
       f.dodgeLastT = state.fightTime;
       if (stale) {
           f.dodgeStreak += 1;
           const invStart = invStartBase + 2;
-          return { total: staleTotal, invStart, invEnd: Math.max(invStart, invEndBase - 2), stale: true };
+          const fullTotal = kind === "spot" ? staleTotal + 5 : staleTotal;
+          return { total: staleTotal, fullTotal, invStart, invEnd: Math.max(invStart, invEndBase - 2), stale: true };
       }
       f.dodgeStreak = 1;
-      return { total: base[0], invStart: invStartBase, invEnd: invEndBase, stale: false };
+      return { total: base[0], fullTotal: spotFull, invStart: invStartBase, invEnd: invEndBase, stale: false };
   }
   /** つかみ保持時間 (GAME_FEEL §3: 本家式 90 + 1.7p F。p = 被害者の蓄積%。
       0% → 90F (1.5 秒)、100% → 260F (4.33 秒)。%が上がるほど長くなる。
@@ -6444,7 +6470,11 @@ app.prepare().then(() => {
           // に下げて中央 ~160% に再調整 (実測)。本家: 中央 160% / 崖際 120%〜。
           // kbMult 1.08 は koEvents 判別の再実測に基づく (しきい値速度 ~1159 px/s。
           // 旧プローブの 159% は下ブラスト落下死の誤数で、真の境界は 214% だった)。
-          b: { damage: 11, vx: 515, vy: -515, stun: 0.55, kbMult: 1.08 },
+          // 後ろ投げ: kbRate 0.0074 (KBG 66 相当。既定 0.003 は伸びが浅すぎ、
+          // 実KB は 0%→200% で 2.48 倍になるが既定では 1.6 倍しかない)。
+          // kbMult 0.77 は無入力境界 ~127% を維持するための調整 (0% 初速
+          // 560px/s)。復帰あり境界は ~254%→~200% 方向へ (manifest 170 実測)。
+          b: { damage: 11, vx: 515, vy: -515, stun: 0.55, kbMult: 0.77, kbRate: 0.0074 },
           u: { damage: 7, vx: 80, vy: -820, stun: 0.6 },
           d: { damage: 5, vx: 262, vy: -649, stun: 0.65 },
       },
@@ -6773,7 +6803,13 @@ app.prepare().then(() => {
       victim.vx = vx;
       victim.vy = vy;
       victim.grounded = false;
-      victim.hitstun = stun;
+      // 投げのヒットストゥンは本家と同じくふっとび (KB) に比例する (本家式 0.4×KB、
+      // バルーン頭打ち + S-HS1 再伸長つき)。旧: 固定 stun (後ろ投げ 0.55s = 33F) のため
+      // 高%でも 33F で行動可能になり、復帰 (操舵+ジャンプ+上B) で助かりすぎた。
+      // マリオ後ろ投げの復帰あり境界が ~333% (本家 ~200%) だった主因。
+      // 速度→KB の換算は fighterApplyHit の逆算 (速度 = KB×1.0817)。stun は最低値として残す
+      // (弱い投げの既定ヒットストゥンを下回らない)。埋め投げは上の早期 return で別扱い。
+      victim.hitstun = Math.max(stun, fighterHitstunSeconds(Math.hypot(vx, vy) / 1.0817));
       victim.lastHitBy = grabber.id;
       victim.flashing = 0.1;
       // 投げの DI (GAME_FEEL §3/§4): タンブルする投げのみ DI が効く。投げはヒットラグが
@@ -7772,7 +7808,9 @@ app.prepare().then(() => {
                   }
                   else if (input.down) {
                       const fr = fighterDodgeFramesFor(f, state, "spot", false);
-                      f.dodge = { kind: "spot", dir: f.facing, t: 0, dur: fr.total / 60, inv: [fr.invStart, fr.invEnd] };
+                      // S-SP1: その場回避は全行動用FAF (fullTotal) まで続き、攻撃だけ攻撃用FAF
+                      // (total) から出せる。dur には全行動用FAF を入れる。
+                      f.dodge = { kind: "spot", dir: f.facing, t: 0, dur: fr.fullTotal / 60, inv: [fr.invStart, fr.invEnd], attackCancelT: fr.total / 60 };
                   }
               }
               else if (!f.airDodgeUsed && f.bounceLockT <= 0) {
@@ -7810,6 +7848,10 @@ app.prepare().then(() => {
               }
           }
           const busy = !!f.dodge || f.steveRiding;
+          // S-SP1: 攻撃用の busy。 その場回避中は攻撃だけ攻撃用FAF (attackCancelT) から
+          // 出せる (通常攻撃・必殺ワザ・王冠投げの開始判定で使う)。他行動は busy のまま
+          // 全行動用FAF (dur) まで出せない。ロール・空中回避には攻撃キャンセルはない。
+          const busyAttack = busy && !(f.dodge != null && f.dodge.kind === "spot" && f.dodge.t >= (f.dodge.attackCancelT ?? Number.POSITIVE_INFINITY));
           // ---- ダウン中 (受け身失敗後の寝た状態。本家 §5 / R2 動画学習) ----
           // 起き上がり攻撃 (攻撃)・起き上がりロール (方向を押す)・起き上がり (シールド or 上)。
           // どれも選ばなければ 3.67 秒 (220F) で自動起き上がり (小さな隙あり)。
@@ -8756,7 +8798,8 @@ app.prepare().then(() => {
               }
           }
           // ---- 拾った王冠を投げる (本家: 投げアイテム。地上で攻撃を押すと投げる) ----
-          if (f.heldCrownOf != null && canAct && !busy && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge && f.grounded) {
+          // S-SP1: 投げアイテムも攻撃のため、その場回避の攻撃用FAFから出せる。
+          if (f.heldCrownOf != null && canAct && !busyAttack && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge && f.grounded) {
               f.attackBuffer = 0;
               f.holdUsedAttack = true;
               fighterThrowHeldCrown(state, f);
@@ -8800,7 +8843,8 @@ app.prepare().then(() => {
                   f.flickPressDir = null;
               }
           }
-          if ((canAct || tumbleAerialCancel) && !busy && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
+          // S-SP1: その場回避の攻撃用FAF からは攻撃が出せる (busyAttack)。
+          if ((canAct || tumbleAerialCancel) && !busyAttack && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge) {
               f.attackBuffer = 0;
               f.holdUsedAttack = true;
               if (!f.grounded) {
@@ -8903,7 +8947,8 @@ app.prepare().then(() => {
               f.fastFall = false;
           }
           // ---- 必殺ワザの開始 (必殺バッファ P1: 攻撃・シールド・つかみと同じ 9F) ----
-          if (canAct && !busy && f.specialBuffer > 0 && !attacking && !shielding && !f.smashCharge) {
+          // S-SP1: 必殺ワザも攻撃のため、その場回避の攻撃用FAFから出せる (SMASH_SPEC §5)。
+          if (canAct && !busyAttack && f.specialBuffer > 0 && !attacking && !shielding && !f.smashCharge) {
               if (!(f.upBUsed && !f.grounded)) {
                   // バッファを消費する (発火した入力はボタンを離すまで立て直さない)。
                   f.specialBuffer = 0;
