@@ -11,7 +11,7 @@ import {
   STAGES, attackDefOf, damageColor, getMoveDef, getStage,
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
-import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId } from "@/lib/fighterCharacters";
+import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId, type HitEffect } from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
   createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
@@ -6204,7 +6204,7 @@ export default function FighterOnline() {
   const prevParryRef = useRef<[number, number]>([0, 0]);
   // ヒット表示 (オンラインはヒットイベントがないためダメージ変化から作る)。
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean }[]>([]);
-  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
+  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean; effect?: HitEffect }[]>([]);
   const prevDamageRef = useRef<[number, number]>([0, 0]);
   // KO 演出 (ストック変化から作る)。maxStocks は失った分を ○ で出すため。
   const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; dirX: number; dirY: number; color: string }[]>([]);
@@ -6710,7 +6710,9 @@ export default function FighterOnline() {
           const px = f.x + f.w / 2;
           const py = f.y - 10;
           popRef.current.push({ x: px, y: py, text: `+${delta}%`, life: 50, big: delta >= 10 });
-          sparkRef.current.push({ x: px, y: f.y + f.h / 2, life: 26, max: 26, big: delta >= 10 });
+          // ヒット火花の属性 (V-SP1): サーバから届く state の被害者の lastHitEffect を読む
+          // (オンラインは hitEvents を受け取らないため)。属性がない場合は無属性 (白/黄)。
+          sparkRef.current.push({ x: px, y: f.y + f.h / 2, life: 26, max: 26, big: delta >= 10, effect: f.lastHitEffect ?? undefined });
           // 被弾フラッシュの大きさ用に直近のヒットを記録 (drawFighter が読む)。
           hitFlashById.set(f.id, { at: m.time, damage: delta });
           // 重い一撃ほど画面フラッシュを大きく (本家式: 白い閃光だけ。画面の揺れは
@@ -6765,18 +6767,42 @@ export default function FighterOnline() {
         const prog = 1 - sp.life / sp.max;
         ctx.save();
         ctx.globalAlpha = Math.max(0, sp.life / sp.max);
-        ctx.strokeStyle = sp.big ? "#ffd60a" : "#ffffff";
+        // ヒット火花の属性色 (V-SP1。本家: 炎=赤オレンジの点滅、闇=影の炎、
+        // 斬撃=切り裂き、魔法=煌めき、電気=稲妻)。属性がない場合は従来通り
+        // (重い一撃は黄、それ以外は白)。白フラッシュの原則は維持。
+        const eff = sp.effect;
+        const flick = Math.floor(sp.life / 2) % 2 === 0; // 炎の点滅 (2 tick ごと)
+        ctx.strokeStyle = eff === "flame" ? (flick ? "#ff5a1f" : "#ffb020")
+          : eff === "darkness" ? "#7b2ff7"
+          : eff === "slash" ? "#cfe8ff"
+          : eff === "magic" ? "#ff9ff3"
+          : eff === "electric" ? "#7fd4ff"
+          : sp.big ? "#ffd60a" : "#ffffff";
         ctx.lineWidth = sp.big ? 8 : 4;
-        for (let i = 0; i < 8; i++) {
-          const a = (i / 8) * Math.PI * 2;
+        // 斬撃は 4 本の長い斜め線 (切り裂き)、それ以外は 8 本の放射線。
+        const spokes = eff === "slash" ? 4 : 8;
+        const angleOff = eff === "slash" ? Math.PI / 4 : 0;
+        for (let i = 0; i < spokes; i++) {
+          const a = angleOff + (i / spokes) * Math.PI * 2;
           const r0 = 8 + prog * 14;
-          const r1 = (sp.big ? 56 : 36) + prog * 20;
+          const r1 = (sp.big ? 56 : 36) + prog * 20 + (eff === "slash" ? 18 : 0);
           ctx.beginPath();
           ctx.moveTo(sp.x + Math.cos(a) * r0, sp.y + Math.sin(a) * r0);
           ctx.lineTo(sp.x + Math.cos(a) * r1, sp.y + Math.sin(a) * r1);
           ctx.stroke();
         }
-        ctx.fillStyle = "#ffffff";
+        // 魔法は煌めき: 中心の周りに小さな星 (4 点) を散らす。
+        if (eff === "magic") {
+          ctx.fillStyle = "#7df9ff";
+          for (let i = 0; i < 4; i++) {
+            const a = (i / 4) * Math.PI * 2 + prog * 0.8;
+            const r = 14 + prog * 22;
+            ctx.beginPath();
+            ctx.arc(sp.x + Math.cos(a) * r, sp.y + Math.sin(a) * r, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.fillStyle = eff === "flame" ? "#ff8c1a" : eff === "darkness" ? "#2a0a4a" : "#ffffff";
         ctx.beginPath();
         ctx.arc(sp.x, sp.y, sp.big ? 16 : 10, 0, Math.PI * 2);
         ctx.fill();

@@ -42,7 +42,7 @@
 //   再攻撃の誤爆防止 (0.03秒) のみにした。
 import {
   CHARACTERS, getCharacter, STEVE_TOOL_DAMAGE, STEVE_TOOL_DAMAGE_LATE, STEVE_GOLD_FRAMES,
-  type CharacterId, type CharacterDef, type ProjectileKind, type SpecialBehavior,
+  type CharacterId, type CharacterDef, type ProjectileKind, type SpecialBehavior, type HitEffect,
 } from "./fighterCharacters";
 
 export type { CharacterId };
@@ -321,6 +321,8 @@ export type AttackDef = {
   autocancel?: [number, number][];
   /** 電気属性 (ピカチュウの空中攻撃・でんきショック・かみなり)。ヒットラグ 1.5 倍 */
   electric?: boolean;
+  /** ヒット火花の属性 (V-SP1)。未指定時は electric なら "electric"、それ以外は無属性 (白) */
+  effect?: HitEffect;
   /** ヒットラグ倍率 h (本家 §1: 技ごとの倍率。既定 1.0。カズヤは 0.2〜0.6 倍)。
       未指定の場合はキャラ既定 (CharacterDef.hitlagMult) を使う */
   hitlagMult?: number;
@@ -940,6 +942,8 @@ export type FighterState = {
   flashing: number;
   /** 直近の被弾が電撃属性だったか (EWGF・龍の昇り蹴り・魔神拳)。UI が青い稲妻を出すために読む。スナップショットにも流れる。 */
   lastHitElectric: boolean;
+  /** 直近の被弾のヒット火花の属性 (V-SP1)。flame/darkness/slash/magic/electric、無属性は null。UI が火花の色・形を分けるために読む。 */
+  lastHitEffect: HitEffect | null;
   lastHitBy: number | null;
   /** 直近の入力ジャンプ保持 */
   jumpBuffer: number;
@@ -989,6 +993,8 @@ export type HitEvent = {
   parry?: boolean;
   /** 電気属性のヒット (EWGF 等。UI が青い稲妻を描く用) */
   electric?: boolean;
+  /** ヒット火花の属性 (V-SP1)。UI が火花の色・形を分ける用。無属性は未指定 */
+  effect?: HitEffect;
 };
 
 export type KoEvent = { fighter: number; by: number | null; x: number; y: number; kind: "star" | "screen" | "blast" };
@@ -1064,6 +1070,8 @@ export type Projectile = {
   hitsOwner?: boolean;
   /** 電気属性 (ヒットラグ 1.5 倍) */
   electric?: boolean;
+  /** ヒット火花の属性 (V-SP1)。飛び道具の発生時に spec から写す */
+  effect?: HitEffect;
   /** 陳腐化の対象ワザ (必殺ワザの飛び道具など)。未指定なら陳腐化しない */
   staleKind?: AttackKind;
   /** シールド削りボーナス (NEW_CHARS N9。シールド値への加算分) */
@@ -1395,6 +1403,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     koY: 0,
     flashing: 0,
     lastHitElectric: false,
+    lastHitEffect: null,
     lastHitBy: null,
     jumpBuffer: 0,
     prevAttack: false,
@@ -2385,7 +2394,7 @@ function resolveZoneHit(
   d: AttackDef,
   dmg: number,
   frame: number,
-): { damage: number; spike: boolean; electric: boolean; semiSpike: boolean; shieldBonus: number; baseKb?: number; growthKb?: number; angleDeg?: number } {
+): { damage: number; spike: boolean; electric: boolean; effect?: HitEffect; semiSpike: boolean; shieldBonus: number; baseKb?: number; growthKb?: number; angleDeg?: number } {
   let damage = dmg;
   // 時間減衰 (ファルコンキック・サムス空N・ヨッシー空N など): 最後に当てはまる段を採用する。
   if (d.damageFalloff) {
@@ -2407,7 +2416,7 @@ function resolveZoneHit(
     const late = frame >= 7;
     return {
       damage,
-      spike: false, electric: false, semiSpike: false, shieldBonus: d.shieldBonus ?? 0,
+      spike: false, electric: false, effect: d.effect, semiSpike: false, shieldBonus: d.shieldBonus ?? 0,
       baseKb: late ? d.baseKb * (20 / 70) : d.baseKb,
       growthKb: late ? d.growthKb * (90 / 74) : d.growthKb,
       angleDeg: dist >= 50 ? 361 : 74,
@@ -2424,6 +2433,7 @@ function resolveZoneHit(
         damage: d.tip,
         spike: (d.spike ?? false) && inMeteor,
         electric: !!d.electric,
+        effect: d.effect ?? (d.electric ? "electric" : undefined),
         semiSpike: !!d.semiSpike,
         shieldBonus: d.shieldBonus ?? 0,
         baseKb: mult ? d.baseKb * mult.base : undefined,
@@ -2431,12 +2441,13 @@ function resolveZoneHit(
         angleDeg,
       };
     }
-    return { damage, spike: false, electric: false, semiSpike: false, shieldBonus: d.shieldBonus ?? 0, angleDeg };
+    return { damage, spike: false, electric: false, effect: d.effect, semiSpike: false, shieldBonus: d.shieldBonus ?? 0, angleDeg };
   }
   return {
     damage: (d.spike && inMeteor && d.meteorDamage != null) ? d.meteorDamage : damage,
     spike: (d.spike ?? false) && inMeteor,
     electric: !!d.electric,
+    effect: d.effect ?? (d.electric ? "electric" : undefined),
     semiSpike: !!d.semiSpike,
     shieldBonus: d.shieldBonus ?? 0,
     angleDeg,
@@ -2488,6 +2499,9 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       //  ピカチュウ ボルテッカーの電気属性がゲーム内で発火しなかった。)
       spike: spec.spike ?? false,
       electric: spec.electric ?? false,
+      // ヒット火花の属性 (V-SP1) も SpecialDef から伝播させる。未指定時は
+      // electric なら "electric" (ピカチュウ ボルテッカー等)。
+      effect: spec.effect ?? (spec.electric ? "electric" : undefined),
       // 着地ヒット (NEW_CHARS: ファルコンキック 9% / ヨッシーボム 4%)。
       landingHit: spec.landingHit,
       // 飛び道具の種類 (NEW_CHARS: ホーミングミサイル / ボム / タマゴ投げ)。
@@ -3401,6 +3415,8 @@ type HitOpts = {
   spike?: boolean;
   /** 電気属性 (ヒットラグ 1.5 倍) */
   electric?: boolean;
+  /** ヒット火花の属性 (V-SP1)。未指定時は無属性 (白い火花) */
+  effect?: HitEffect;
   /** 運び (上必殺ワザの多段ヒット): 相手を固定ふっとびで上に運ぶ (本家 B-1)。
       蓄積%によらずほぼ同じ上昇で、攻撃者にくっついて上がる。 */
   carry?: boolean;
@@ -3490,6 +3506,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 直近の被弾が電撃属性かどうかを覚える (UI の青い稲妻用。パリィはここで
   // return する前に flashing を立てないため、稲妻は出ない)。
   victim.lastHitElectric = !!o.electric;
+  // 直近の被弾のヒット火花の属性 (V-SP1)。UI が火花の色・形を分けるために読む。
+  victim.lastHitEffect = o.effect ?? null;
   // カズヤの怒り (本家 §14-9): 怒り中のカズヤの攻撃は全ダメージ ×1.1。
   const rageMult = attacker.charId === "kazuya" && attacker.rage ? 1.1 : 1;
   // 技の陳腐化 (本家 §8) の倍率。ヒット直前のキューで計算する (下の main path と
@@ -3518,6 +3536,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y,
       kb: 0, heavy: false, electric: !!o.electric,
+    effect: o.effect,
     });
     return;
   }
@@ -3537,6 +3556,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
       electric: !!o.electric,
+    effect: o.effect,
     });
     return;
   }
@@ -3556,6 +3576,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += dmg;
       state.hitEvents.push({
         attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
+      effect: o.effect,
       });
       return;
     }
@@ -3580,6 +3601,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.flashing = 0.1;
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
+    effect: o.effect,
     });
     return;
   }
@@ -3597,6 +3619,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.flashing = 0.1;
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
+    effect: o.effect,
     });
     return;
   }
@@ -3623,6 +3646,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false,
       electric: !!o.electric,
+    effect: o.effect,
     });
     if (victim.shield <= 0) triggerShieldBreak(state, victim);
     return;
@@ -3681,6 +3705,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.punchCharge = 0;
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: Math.round(o.damage * v1Mult), x: o.x, y: o.y, kb: 0, heavy: true,
+    effect: o.effect,
     });
     return;
   }
@@ -3745,6 +3770,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: Math.round(dealtDmg), x: o.x, y: o.y,
       kb: 0, heavy: o.heavy, electric: !!o.electric,
+    effect: o.effect,
     });
   };
   // タマゴ化された相手 (NEW_CHARS N7): ふっとび・ヒットストゥン・タンブルなし。
@@ -4045,6 +4071,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     attacker: attacker.id, victim: victim.id, damage: Math.round(dealtDmg), x: o.x, y: o.y,
     kb: Math.round(kb), heavy: o.heavy,
     electric: !!o.electric,
+  effect: o.effect,
   });
   state.shake = Math.min(1, state.shake + Math.min(0.9, kb / 700));
 }
@@ -4056,7 +4083,7 @@ function spawnProjectile(
   state: MatchState,
   owner: FighterState,
   kind: ProjectileKind,
-  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; hitsOwner?: boolean; electric?: boolean; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number },
+  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; hitsOwner?: boolean; electric?: boolean; effect?: HitEffect; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number },
 ) {
   const cap = PROJECTILE_CAPS[kind];
   if (cap != null) {
@@ -4070,7 +4097,7 @@ function spawnProjectile(
     x: cx, y: cy, vx: spec.vx, vy: spec.vy ?? 0,
     damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
     radius: spec.radius, life: spec.life ?? 2.2, gravity: spec.gravity ?? 0,
-    fuse: spec.fuse, hitsOwner: spec.hitsOwner, electric: spec.electric ?? false, reflectable: true,
+    fuse: spec.fuse, hitsOwner: spec.hitsOwner, electric: spec.electric ?? false, effect: spec.effect, reflectable: true,
     direct: spec.direct,
     flinchless: spec.flinchless,
     crownOwner: spec.crownOwner,
@@ -4095,7 +4122,7 @@ function explodeBomb(state: MatchState, p: Projectile) {
       applyHit(state, owner, f, {
         damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
         dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: true, staleKind: p.staleKind,
-        fromProjectile: true,
+        fromProjectile: true, effect: p.effect,
       });
     }
   }
@@ -4128,7 +4155,7 @@ function explodeEgg(state: MatchState, p: Projectile) {
       applyHit(state, owner, f, {
         damage: p.damage, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
         dir: dx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: false, fromProjectile: true,
-        staleKind: p.staleKind,
+        staleKind: p.staleKind, effect: p.effect,
       });
     }
   }
@@ -4488,6 +4515,7 @@ function updateProjectiles(state: MatchState) {
         applyHit(state, owner, f, {
           damage: fbDmg, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
           dir: p.vx >= 0 ? 1 : -1, x: p.x, y: p.y, heavy: p.damage >= 12, electric: !!p.electric,
+          effect: p.effect,
           // ファイアボールのヒットラグ倍率 0.6 (C-MA2)。
           hitlagMult: p.hitlagMult,
           // かみなりの自己ヒット (F13-15 / F21-23) はメテオ 270° (本家 UFD §14-5)。
@@ -4920,7 +4948,10 @@ function timeToSurface(f: FighterState, state: MatchState): number {
   let best = Infinity;
   const g = GRAVITY * getCharacter(f.charId).gravity;
   for (const p of state.platforms) {
-    if (p.oneWay) continue;
+    // 一方通行の足場は上から乗る (着地・受け身の対象) が、壁・天井は素通りする。
+    // 旧仕様は oneWay を丸ごと無視したため、足場へ落ちる直前のシールドが
+    // 受け身にならず空中回避 (ヒットストゥンキャンセル) になって場外へ飛んだ
+    // (ボウザー L4)。地面の計算だけ oneWay にも適用する。
     const overlapX = f.x + f.w > p.x && f.x < p.x + p.w;
     const overlapY = f.y + f.h > p.y && f.y < p.y + p.h;
     if (overlapX && overlapY) return 0; // すでに壁・天井に接している
@@ -4931,6 +4962,7 @@ function timeToSurface(f: FighterState, state: MatchState): number {
       const t = (-f.vy + Math.sqrt(Math.max(0, disc))) / g;
       if (t >= 0) best = Math.min(best, t);
     }
+    if (p.oneWay) continue; // 壁・天井は一方通行を素通りする
     // 壁 (横から当たる): 縦が重なっていて、壁へ向かっている
     if (overlapY) {
       if (f.vx > 0 && f.x + f.w <= p.x) {
@@ -6770,6 +6802,25 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       }
     }
 
+    // 地上攻撃の開始時に初速ダッシュのバースト速度を消す (ケープ至近距離ミス)。
+    // 移動ブロックは攻撃開始より先に走るため、方向＋攻撃の同時押し (横必殺・
+    // はじき＋攻撃) で初速ダッシュ (~655px/s) が発火し、トラクションがかかっても
+    // 発生までの 12F で ~100px 滑って判定円が至近距離の相手を通り過ぎる
+    // (ケープは相手の中心が 75px 以上離れないと当たらなかった。横スマッシュも同じ)。
+    // 横強は P1 で同じ対応済み (発動時に vx=0)。ダッシュ攻撃は除外
+    // (発動時に自前で vx を決める)。走り込みの慣性も切る (本家: 地上攻撃は
+    // ダッシュの慣性を引き継がない。ダッシュ攻撃だけが慣性を使う)。
+    // 突進系の必殺 (イリュージョン・ラプターブースト等) は進行側で絶対値の
+    // vx を上書きするため、このゼロ化の影響を受けない。ダンシングブレイドも
+    // 除外する (本家で前進する突進ワザで、ダッシュ慣性で前進する設計のため。
+    // ゼロ化すると段 1 の判定が届かなくなる。§28)。
+    if (f.attack && f.grounded && f.attack.t === 0 && f.attack.kind !== "dash" &&
+        behaviorOf(f, f.attack.kind) !== "dancingBlade") {
+      f.vx = 0;
+      f.dashing = false;
+      f.runT = 0;
+    }
+
     // ---- 攻撃の進行 ----
     if (f.attack) {
       const atk = f.attack;
@@ -6990,6 +7041,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             hitlagMult: d.hitlagMult ?? 1,
             vyMult: atk.grounded ? 2.0 : 1,
             spike: !atk.grounded,
+            effect: d.effect ?? (d.electric ? "electric" : undefined),
             staleKind: "sideB",
           });
         }
@@ -7271,6 +7323,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             applyHit(state, f, victim, {
               damage: 1.9, baseKb: 120, growthKb: 1.2, lift: 60,
               dir: f.facing, x: f.x + f.w / 2, y: f.y, heavy: false, noInterrupt: true,
+              effect: d.effect ?? (d.electric ? "electric" : undefined),
             });
             // 掴まれた相手のヒットラグは消す。掴まれた側は grabbedBy 経路で
             // 運び配置されるが、ヒットラグ中は相手の tick が止まって配置が
@@ -7631,6 +7684,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               gravity: spec.projGravity ?? 0,
               fuse: spec.projectile === "bomb" ? 1.8 : undefined,
               electric: spec.projectile === "thunderJolt",
+              // ヒット火花の属性 (V-SP1): ファイアボールは炎、でんきショックは電気。
+              effect: spec.effect ?? (spec.electric || spec.projectile === "thunderJolt" ? "electric" : undefined),
               crownOwner: spec.projectile === "crown" ? f.id : undefined,
               staleKind: atk.kind,
               // ファイアボールのヒットラグ倍率 0.6 (C-MA2。Dragdown)。
@@ -7871,6 +7926,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                 noAttackerHitlag: d.noAttackerHitlag ?? false,
                 spike: h.spike ?? d.spike,
                 electric: h.electric ?? d.electric,
+                effect: d.effect ?? (d.electric ? "electric" : undefined),
                 semiSpike: h.semiSpike ?? d.semiSpike,
                 vyMult: d.vyMult,
                 noInterrupt: !last,
@@ -7948,6 +8004,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             bury: beh === "headbutt" || (f.charId === "krool" && atk.kind === "dtilt" && (atk.grounded ?? f.grounded)),
             spike: zone.spike,
             electric: zone.electric,
+            effect: zone.effect,
             semiSpike: zone.semiSpike,
             shieldBonus: zone.shieldBonus,
             // EWGF (本家 §14-9): シールド中の相手を弾き出し (ダメージなし)、
@@ -8149,7 +8206,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // ブースト中断 (着地・被弾・崖つかみ・必殺ワザ)。このティックは通常の重力をかける。
         f.jumpBoostT = 0;
         if (f.hitstun > 0 && f.tumble) {
-          f.vy = f.vy + GRAVITY * char.gravity * STEP;
+          // ヒットストゥン中の落下速度に上限 (CPU 復帰死の修正): 重力で無制限に
+          // 加速すると、上に吹っ飛ばされたファイターが頂点から 2800px/s まで落ち、
+          // ヒットストゥンが終わる前にブラストへ直行する。打ち出し速度 (launchVy)
+          // か通常の最大落下速度の大きい方で頭打ちにする。メテオは launchVy
+          // (下向きの打ち出し速度) が上限になるため、バウンド (launchVy>=800 で
+          // 判定) は保たれる。上昇中 (vy<0) は上限に触れない。
+          f.vy = Math.min(Math.max(maxFall, f.launchVy), f.vy + GRAVITY * char.gravity * STEP);
         } else {
           f.vy = Math.min(f.fastFall ? ffVy : maxFall, f.vy + GRAVITY * char.gravity * STEP);
           if (f.charId === "samus" && f.samusBallT > 0) f.vy = Math.min(f.vy, 280);
@@ -8159,7 +8222,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // 本家は打ち出し速度をそのまま保つ (重力はかかる)。これがないとメテオの
         // 高速落下が MAX_FALL (525) で潰れて床バウンドが一切起きない。
         // ヒットストゥンが終われば (DamageFall) 通常の落下上限に戻る。
-        f.vy = f.vy + GRAVITY * char.gravity * STEP;
+        // ただし無制限に加速はさせない (上のブースト中断側と同じ上限):
+        // 上に吹っ飛ばされた場合は launchVy が負のため maxFall が上限になり、
+        // 頂点からの落下は通常の落下速度に収まる。メテオ (launchVy>=800) は
+        // launchVy が上限のためバウンド判定は保たれる。
+        f.vy = Math.min(Math.max(maxFall, f.launchVy), f.vy + GRAVITY * char.gravity * STEP);
       } else {
         f.vy = Math.min(f.fastFall ? ffVy : maxFall, f.vy + GRAVITY * char.gravity * STEP);
         // サムスのボム (C-SA12。本家: 空中ボムでモーフボール化し落下が遅くなる)。
@@ -9059,6 +9126,24 @@ type CpuBrain = {
   shuffleDir: 1 | -1;
   /** 守りモードで後ろロールするかどうか (モード突入時に決める) */
   defendRoll: boolean;
+  /** 守りモードでその場回避 (スポット回避) を使うか (CPU-3。モード突入時に決める) */
+  defendSpot: boolean;
+  /** 守りモードで意図的な空中回避を使うか (CPU-2。モード突入時に決める) */
+  defendAirDodge: boolean;
+  /** パリィの試み (CPU-4): 相手の攻撃ごとに 1 回だけ決める。 */
+  parryAttempt: boolean;
+  /** パリィの判定をした相手の攻撃 (オブジェクト同一性で攻撃ごとを区別)。 */
+  parryFor: ActiveAttack | null;
+  /** エッジガード中 (CPU-5): 相手が場外で復帰中のとき崖際で攻撃に出る。 */
+  edgeguard: boolean;
+  /** つかみを開始した時刻 (CPU-9)。投げの判断に使う。 */
+  grabAt: number;
+  /** つかみ中の投げの方向 (CPU-9)。決めたら保持する。 */
+  grabThrowDir: "f" | "b" | "u" | "d" | null;
+  /** つかみ中のパンメル回数 (CPU-9)。 */
+  grabPummels: number;
+  /** しゃがみを続ける期限 (CPU-10)。様子見中にたまにしゃがむ。 */
+  crouchUntil: number;
   /** 最後に攻撃ボタンを押した時刻 (攻めっぱなし防止) */
   lastAttackAt: number;
   /** モード突入時のミス判定 (§37): モードを決めるときに 1 回だけ決め、そのモード中は
@@ -9092,7 +9177,7 @@ function getCpuBrain(state: MatchState, self: FighterState): CpuBrain {
   if (!per) { per = new Map(); cpuBrains.set(state, per); }
   let b = per.get(self.id);
   if (!b) {
-    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, lastAttackAt: -10, modeKey: null, modeMistake: false, decisionDelayUntil: 0, prevFoeAttack: false, ledgeChoice: null, ledgeActAt: 0, smashSeq: null, techDir: null };
+    b = { mode: "wait", modeUntil: 0, lastAction: "none", sameStreak: 0, shieldUntil: 0, shuffleDir: 1, defendRoll: false, defendSpot: false, defendAirDodge: false, parryAttempt: false, parryFor: null, edgeguard: false, grabAt: -10, grabThrowDir: null, grabPummels: 0, crouchUntil: 0, lastAttackAt: -10, modeKey: null, modeMistake: false, decisionDelayUntil: 0, prevFoeAttack: false, ledgeChoice: null, ledgeActAt: 0, smashSeq: null, techDir: null };
     per.set(self.id, b);
   }
   return b;
@@ -9146,24 +9231,63 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   // 崖つかまり中は復帰しない (崖にいるファイターは足が足場より下にあるため、
   // predictLanding が landed=false を返して willMiss になり、誤って復帰分岐が
   // 発火して崖分岐に届かなくなる。崖つかまりは安全なため復帰の対象外)。
+  // ---- ヒットストゥンキャンセルの空中回避 (本家 §1): 吹っ飛びで横ブラストへ
+  // 向かっているとき、無方向の空中回避でヒットストゥンを解除し、横の勢いを殺す。
+  // 旧仕様の受け身分岐は 260px 以内ならシールドを押し、方向付きの空中回避に
+  // なって場外へ 1000px も飛んで自滅した (ヨッシー L1)。ニュートラル回避は
+  // その場で止まるため、ステージを飛び越えない。解除後は復帰分岐がジャンプ・
+  // 上Bで戻る。受け身の直前 (11F以内) には押さない (受け身が優先される)。
+  if (!self.grounded && !self.ledge && self.tumble && self.hitstun > 0 && self.tumbleT >= 13 / 60 && !self.airDodgeUsed) {
+    const tts = timeToSurface(self, state);
+    // ブラストまでの時間 (直線近似。バルーンで減速するため実際はもう少し長い)。
+    const blastX = self.vx > 0 ? stage.blast.right : stage.blast.left;
+    const distToBlast = self.vx > 0 ? blastX - cx : cx - blastX;
+    const timeToBlast = Math.abs(self.vx) > 0 ? distToBlast / Math.abs(self.vx) : Infinity;
+    // 横に速く飛んでいて、ヒットストゥンが終わる前にブラストへ届く場合だけ回避する。
+    if (Math.abs(self.vx) > 300 && timeToBlast < self.hitstun && tts > 11 / 60) {
+      input.shield = true; // 無方向 = ニュートラル空中回避 (勢いを殺すだけ)
+      brain.techDir = null;
+      brain.smashSeq = null;
+      // このティックは方向を付けない (復帰分岐のドリフト方向が付くと方向回避に
+      // なって 1000px も飛ぶ)。ニュートラル回避だけを出して即返す。
+      return input;
+    }
+  }
   // ---- 受け身 (本家 §5 / T-4): タンブル中に地面・壁が近ければシールドを押す ----
   // 長押し受け身 (T-2) があるため、シールドを押したままにすると着地で受け身が取れる。
   // ヒットストップ中に押した分は T-1 の予約になる。復帰分岐より前に置く
   // (壁受け身で跳ね返ってから復帰するため)。シールドだけを足し、ジャンプ・上Bの
   // 判断は復帰分岐が続けて行う (早期 return にも載る)。
   if (!self.grounded && !self.ledge && (self.tumble || self.hitstun > 0)) {
-    const nearGround = self.vy > 150 && stage.platforms.some((p) => cx > p.x - 60 && cx < p.x + p.w + 60 && self.y + self.h > p.y - 260 && self.y + self.h <= p.y + 30);
-    const nearWall = (self.vx > 300 && Math.abs(cx - (platMain.x + platMain.w)) < 260) || (self.vx < -300 && Math.abs(cx - platMain.x) < 260);
-    if (nearGround || nearWall) {
+    // 受け身は衝突の直前 (11F以内) にだけシールドを押す。早すぎるとシールドが
+    // 空中回避 (ヒットストゥンキャンセル) になって場外へ飛んで死ぬ: ヨッシーの
+    // 空中回避は横 107F・落下せず 1000px も進むため、ステージを飛び越えて
+    // 自滅する (2026-11-17 の CPU 復帰プローブで確認)。timeToSurface は主足場の
+    // 地面・壁・天井までの時間で、エンジンが空中回避の判定に使うのと同じ関数・
+    // 同じ 11F 境界のため、ここで押せば回避にならず受け身の予約になる。
+    const tts = timeToSurface(self, state);
+    const nearSurface = tts <= 11 / 60;
+    // timeToSurface は一方通行の足場の着地も見るため、別途の nearOneWay は不要
+    // (旧仕様の 60px マージンはエンジンの受け身判定と一致せず、足場の手前で
+    // シールドを押して方向付き空中回避になる原因だった)。
+    if (nearSurface) {
       input.shield = true;
-      // CPU-13 受け身の択: レベル依存の確率で左右のテク転がりを選ぶ
-      // (Lv1 約 20% → Lv9 約 80%)。決めた択は受け身が取れるまで保持する
-      // (毎ティック振り直さない)。方向は関数の最後で改めて載せる
-      // (モードの移動入力で上書きされないように)。スマッシュの入力列は
+      // CPU-13 受け身の択: 相手から離れる方向へ転がる (その場受け身は減らす)。
+      // レベル依存の確率で転がりを選ぶ (Lv1 約 40% → Lv9 約 90%)。決めた択は
+      // 受け身が取れるまで保持する (毎ティック振り直さない)。方向は関数の最後で
+      // 改めて載せる (モードの移動入力で上書きされないように)。スマッシュの入力列は
       // 受け身を優先して消す (吹っ飛び中にスマッシュは出ない)。
+      // ただし表面まで 5F より遠いときは転がらない (その場受け身): 11F 以内の
+      // 判定でも、漂って足場を外すとシールドが空中回避になり、転がり方向が
+      // 付いて方向回避で場外へ飛ぶ (ボウザー L4)。5F 以内なら確実に着地する。
       if (brain.techDir == null) {
-        const rollP = 0.2 + 0.6 * k;
-        brain.techDir = Math.random() < rollP ? (Math.random() < 0.5 ? -1 : 1) : 0;
+        const rollP = tts <= 5 / 60 ? 0.4 + 0.5 * k : 0;
+        if (Math.random() < rollP) {
+          // 70% は相手から離れる方向、30% はランダム。
+          brain.techDir = Math.random() < 0.7 ? (dir > 0 ? -1 : 1) : (Math.random() < 0.5 ? -1 : 1);
+        } else {
+          brain.techDir = 0;
+        }
       }
       brain.smashSeq = null;
     } else {
@@ -9172,17 +9296,20 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   } else {
     brain.techDir = null;
   }
-  // CPU-11 SDI (本家 §9): ヒットストップ中は SDI 方向を 4F ごとに回す。
-  // 方向を保持し続けると 1 ヒットストップで 12px しかずれないため、8 方向を
-  // 4F (120Hz では 8 tick) ごとに切り替える (四半円回し)。
+  // CPU-11 SDI (本家 §9): ヒットストップ中はステージの方向へ SDI を保持する
+  // (生存 SDI)。旧仕様は 8 方向を 4F ごとに回す「四半円回し」だったが、円を
+  // 描くため正味の移動がほぼ 0 になり、生存に寄与しなかった。方向を保持し続けると
+  // 1 ヒットストップで最大 12px ずれる (本家と同じ)。横はステージ中央へ、
+  // 縦は足場より下で落下中なら上へ (下ブラストから逃げる)。上に吹っ飛ばされた
+  // ときは縦 SDI を入れない (上ブラストへ近づくため)。
   // 受け身のシールドは上の tech 分岐で既にセット済みのため残す。
   if (self.hitlag > 0 && self.diPending && !self.sdiBlocked) {
-    const sdiDirs: { left?: boolean; right?: boolean; up?: boolean; down?: boolean }[] = [
-      { right: true }, { right: true, up: true }, { up: true }, { left: true, up: true },
-      { left: true }, { left: true, down: true }, { down: true }, { right: true, down: true },
-    ];
-    const d = sdiDirs[Math.floor(state.frame / 8) % 8];
-    input.left = !!d.left; input.right = !!d.right; input.up = !!d.up; input.down = !!d.down;
+    const towardCenter = cx < platMain.x + platMain.w / 2;
+    const belowTop = self.y + self.h > platMain.y;
+    input.left = !towardCenter;
+    input.right = towardCenter;
+    input.up = belowTop && self.vy > 0;
+    input.down = false;
     return input;
   }
   if (!self.grounded && !self.ledge) {
@@ -9195,11 +9322,65 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
     const mustRecover = away || willMiss || (self.y > stage.height * 0.6 && self.jumpsLeft === 0);
     if (mustRecover) {
       brain.mode = "recover";
-      const toward = cx < platMain.x + platMain.w / 2 ? 1 : -1;
+      // CPU-6 崖狙い復帰: 足場より下にいるときは最寄りの崖へ (崖つかみ)。
+      // 上にいるときは中央へ (足場の上に着地)。旧仕様は常に中央へ向かうため、
+      // 崖の下から真横に進んで崖つかみ判定を逃していた。
+      const belowTop = self.y + self.h > platMain.y;
+      let toward: 1 | -1;
+      if (belowTop) {
+        const dLeft = Math.abs(cx - platMain.x);
+        const dRight = Math.abs(cx - (platMain.x + platMain.w));
+        const edgeX = dLeft <= dRight ? platMain.x : platMain.x + platMain.w;
+        toward = edgeX > cx ? 1 : -1;
+      } else {
+        toward = cx < platMain.x + platMain.w / 2 ? 1 : -1;
+      }
+      // 足場の真下にいるときは上Bを出さない (足場の裏にぶつかる)。まず最寄りの
+      // 崖へドリフトしてから上Bを出す。
+      const underPlatform = cx > platMain.x && cx < platMain.x + platMain.w && self.y + self.h > platMain.y;
+      // CPU-7 頂点上B: 上Bは頂点付近か落下中で出す。上昇中 (vy <= -100) に出すと
+      // 上Bの上昇速度が打ち上げ速度より遅く高さを失う。ただしブラスト間際で
+      // 待てないときは即出す (足がブラスト底から 150px 以内で、上昇も遅いときだけ。
+      // ジャンプ直後の高速上昇中は待つ — 上Bで上昇を潰すと届かなくなる)。
+      const tooLow = self.y + self.h > stage.blast.bottom - 150 && self.vy > -200;
+      const upBReady = self.vy > -100 || tooLow;
+      // CPU-8 壁ジャンプ: 壁に張り付いていて壁ジャンプ可のキャラなら、ジャンプを
+      // 押すと壁ジャンプが出る (二段ジャンプを消費しない)。上Bより先に使う。
+      const charDef = getCharacter(self.charId);
+      const touchingWall = (() => {
+        if (self.grounded || !charDef.canWallJump) return false;
+        for (const p of stage.platforms) {
+          if (p.oneWay) continue;
+          const overlapY = self.y + self.h > p.y + 4 && self.y < p.y + p.h - 4;
+          if (!overlapY) continue;
+          if (self.x + self.w >= p.x - 2 && self.x + self.w <= p.x + 10) return true;
+          if (self.x <= p.x + p.w + 2 && self.x >= p.x + p.w - 10) return true;
+        }
+        return false;
+      })();
+      // CPU-8 テザー (サムス): 崖の射程 (横 220px・下 160px) に入っていて崖の
+      // 方向を向いていれば、つかみを押してテザーで崖をつかむ。上Bより優先する。
+      const tetherRange = self.charId === "samus" && !self.tether && self.tetherUsed < 3 &&
+        self.y > platMain.y - 24 && self.y < platMain.y + 160 &&
+        ((self.facing === -1 && Math.abs(cx - platMain.x) < 200) ||
+         (self.facing === 1 && Math.abs(cx - (platMain.x + platMain.w)) < 200));
       // ドリフトだけで届く見込みがある (着地予測までの時間×最大横速度で届く) なら
       // ジャンプせず、足場のほうへ横入力だけ続ける (二段ジャンプを温存する)。
       const driftEnough = land.landed && edgeDist <= Math.max(0, maxAirX * land.t) * 0.9;
-      if (driftEnough) {
+      // ヒットストゥン中はジャンプ・上B・つかみのエッジ入力が効かず、押しても
+      // バッファ (0.15 秒) が切れてヒットストゥン終了後に跳べなくなる (L4 の死因)。
+      // ヒットストゥン中はドリフトだけし、エッジ入力は終了後に限定する。
+      if (self.hitstun > 0) {
+        input.left = toward < 0; input.right = toward > 0;
+      } else if (tetherRange) {
+        input.grab = true;
+        input.left = toward < 0; input.right = toward > 0;
+      } else if (touchingWall && upBReady && self.jumpsLeft <= 0) {
+        // 壁ジャンプは二段ジャンプが残っていないときの無料の上昇 (上Bの温存)。
+        // 壁から離れる方向へ跳ぶため、その後は toward へドリフトして崖をつかむ。
+        input.jump = true;
+        input.left = toward < 0; input.right = toward > 0;
+      } else if (driftEnough) {
         input.left = toward < 0; input.right = toward > 0;
       } else if (self.jumpsLeft > 0 && self.vy > -100) {
         // 頂点付近か落下中で、ドリフトだけでは届かない: ジャンプを 1 回だけ使う。
@@ -9209,8 +9390,11 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
       } else if (self.jumpsLeft > 0) {
         // 上昇中: 横入力で寄せながら頂点を待つ。
         input.left = toward < 0; input.right = toward > 0;
-      } else {
+      } else if (!underPlatform && upBReady) {
         input.special = true; input.up = true;
+        input.left = toward < 0; input.right = toward > 0;
+      } else {
+        // 足場の真下で上Bが出せない、または上昇中で上Bを待つ: 崖へドリフトする。
         input.left = toward < 0; input.right = toward > 0;
       }
       return input;
@@ -9302,6 +9486,63 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   }
   brain.prevFoeAttack = foeAttacking;
 
+  // ---- つかみ中 (CPU-9): 投げの判断。旧仕様はつかみ中の分岐がなく、CPU は
+  // 相手をつかんだままパンメルを繰り返すかランダムな攻撃を出し、相手が
+  // マッシュで抜けるまで投げなかった。ここで投げの方向を決めて投げる。
+  // 低% は下投げ (コンボ始動)、高% は最寄りの崖へ (撃墜)、相手が上にいれば
+  // 上投げ (対空)。投げる前に低% なら 1 回だけパンメルする。DK は前投げが
+  // 担ぎ移行になるため、撃墜は後ろ投げにする。
+  if (self.grabbing) {
+    // 投げモーション中は入力を待つ (モーションが終わるまで投げは出ない)。
+    if (self.throwAnim) return input;
+    const victim = state.fighters.find((o) => o.id === self.grabbing);
+    if (victim && victim.grabbedBy === self.id) {
+      if (brain.grabAt < 0 || brain.grabThrowDir == null) {
+        brain.grabAt = t;
+        brain.grabPummels = 0;
+        // 撃墜% なら最寄りの崖へ、相手が上にいれば上投げ、それ以外は下投げ。
+        const vdx = victim.x + victim.w / 2 - cx;
+        const vdy = victim.y - self.y;
+        if (victim.damage >= 90) {
+          const edgeDir = cx < platMain.x + platMain.w / 2 ? -1 : 1; // 最寄りの崖の方向
+          const fwd = edgeDir === self.facing ? "f" : "b";
+          brain.grabThrowDir = self.charId === "donkeyKong" && fwd === "f" ? "b" : fwd;
+        } else if (vdy < -60) {
+          brain.grabThrowDir = "u";
+        } else {
+          brain.grabThrowDir = "d";
+        }
+      }
+      const held = t - brain.grabAt;
+      const throwDir = brain.grabThrowDir;
+      // 低% でまだパンメルしていなければ、0.15 秒後に 1 回だけパンメルする。
+      if (victim.damage < 50 && brain.grabPummels < 1 && held > 0.15) {
+        brain.grabPummels += 1;
+        input.attack = true; // 無方向の攻撃 = パンメル
+        return input;
+      }
+      // 0.3 秒経ったら投げる (相手のマッシュ抜けより前に)。
+      if (held > 0.3 && throwDir) {
+        input.attack = true;
+        if (throwDir === "u") input.up = true;
+        else if (throwDir === "d") input.down = true;
+        else if (throwDir === "f") { input.left = self.facing < 0; input.right = self.facing > 0; }
+        else { input.left = self.facing > 0; input.right = self.facing < 0; }
+        brain.grabAt = -10;
+        brain.grabThrowDir = null;
+        brain.lastAttackAt = t;
+        return input;
+      }
+      // 投げるまでの間は相手を保持する (何もしない)。
+      return input;
+    }
+    brain.grabAt = -10;
+    brain.grabThrowDir = null;
+  } else {
+    brain.grabAt = -10;
+    brain.grabThrowDir = null;
+  }
+
   // ---- 守りの割り込み: 相手の攻撃に反応してシールド／ロール／ジャンプで逃げる ----
   // 反応遅延中 (新しい脅威に反応する前) は割り込まない。
   if (
@@ -9313,7 +9554,18 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   ) {
     brain.mode = "defend";
     brain.modeUntil = t + (0.25 + Math.random() * 0.35) * pace;
-    brain.defendRoll = Math.random() < 0.2 + p.dodgeChance;
+    // CPU-3 スポット回避: 地上で相手の攻撃に反応したとき、ロールではなく
+    // その場回避を選ぶことがある (Lv1 約 10% → Lv9 約 30%)。スポット回避を
+    // 選んだらロールはしない。
+    brain.defendSpot = self.grounded && Math.random() < 0.1 + 0.2 * k;
+    brain.defendRoll = !brain.defendSpot && Math.random() < 0.2 + p.dodgeChance;
+    // CPU-2 意図的な空中回避: 空中で相手の攻撃に反応したとき、足場の上にいて
+    // 着地できる場合だけ、ステージ中央への空中回避を選ぶ (場外では使わない。
+    // 場外で回避すると自滅するため、復帰分岐に任せる)。
+    brain.defendAirDodge = !self.grounded && !self.airDodgeUsed &&
+      self.y + self.h <= platMain.y + 10 &&
+      cx > platMain.x - 200 && cx < platMain.x + platMain.w + 200 &&
+      Math.random() < 0.05 + 0.25 * k;
     brain.shieldUntil = brain.modeUntil;
   }
 
@@ -9325,7 +9577,20 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   if (t >= brain.modeUntil) {
     const r = Math.random();
     const chanceDist = foe.downed > 0 ? 320 : 260;
-    if ((foe.hitstun > 0.12 || foe.downed > 0) && dist < chanceDist) {
+    // CPU-5 エッジガード: 相手が場外で復帰中なら、崖際で待つだけでなく攻撃に出る。
+    // CPU が地上にいて、相手が崖の近く (200px 以内) で足場より下にいれば、
+    // レベル依存の確率で崖際へ行って攻撃する (下強・下スマッシュで崖下を叩く)。
+    const foeOffstage = !foe.grounded && !foe.ledge &&
+      (foe.x + foe.w < platMain.x || foe.x > platMain.x + platMain.w || foe.y + foe.h > platMain.y);
+    const foeNearEdge = foeOffstage &&
+      Math.min(Math.abs(foe.x + foe.w / 2 - platMain.x), Math.abs(foe.x + foe.w / 2 - (platMain.x + platMain.w))) < 200 &&
+      foe.y + foe.h > platMain.y - 100;
+    if (!foeNearEdge) brain.edgeguard = false;
+    if (foeNearEdge && self.grounded && Math.random() < 0.15 + 0.35 * k) {
+      brain.mode = "attack";
+      brain.modeUntil = t + 0.4 * pace;
+      brain.edgeguard = true;
+    } else if ((foe.hitstun > 0.12 || foe.downed > 0) && dist < chanceDist) {
       // 相手がのけぞっている・ダウンしている = チャンス。間合いを詰める
       // (T-4: ダウン中の相手は hitstun が 0 のため従来は見逃していた)。
       // ダウン中は追い続けるため、通常より遠く (320px) からでも近づく。
@@ -9352,6 +9617,8 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
         brain.mode = "defend";
         brain.modeUntil = t + (0.25 + Math.random() * 0.3) * pace;
         brain.defendRoll = false;
+        brain.defendSpot = false;
+        brain.defendAirDodge = false;
         brain.shieldUntil = brain.modeUntil;
       } else {
         const attackP = 0.2 + 0.55 * p.aggro;
@@ -9377,6 +9644,13 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
   if (brain.modeKey !== brain.mode) {
     brain.modeKey = brain.mode;
     brain.modeMistake = Math.random() < 0.24 * (1 - k) + 0.02;
+    // CPU-10 しゃがみ: 様子見モードに入ったとき、25% の確率で 0.3〜0.7 秒しゃがむ
+    // (高い攻撃をかわす・しゃがみキャンセルでふっとびを軽減する)。
+    if (brain.mode === "wait") {
+      brain.crouchUntil = Math.random() < 0.25 ? t + 0.3 + Math.random() * 0.4 : 0;
+    } else {
+      brain.crouchUntil = 0;
+    }
   }
   const mistake = brain.modeMistake;
   switch (brain.mode) {
@@ -9395,6 +9669,11 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
     }
     case "wait": {
       // その場で待つ／ゆっくり前後する。攻撃はしない (様子見)。
+      // CPU-10 しゃがみ: しゃがみ時間中は下を押し続ける (動かない)。
+      if (self.grounded && t < brain.crouchUntil) {
+        input.down = true;
+        break;
+      }
       if (Math.random() < 0.3) {
         input.left = brain.shuffleDir < 0;
         input.right = brain.shuffleDir > 0;
@@ -9410,12 +9689,42 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
     }
     case "defend": {
       if (self.grounded) {
+        // CPU-4 パリィ: 相手の攻撃が判定中で近ければ、攻撃ごとに 1 回だけ
+        // パリィを試みる (シールドを離す)。成功すれば 5F のパリィ窓が開く。
+        // 失敗すればシールドを離した隙に被弾する (人間と同じリスク)。
+        // 反応遅延のため、速い攻撃には間に合わず遅い攻撃にだけ成功しやすい。
+        if (foe.attack) {
+          if (brain.parryFor !== foe.attack) {
+            brain.parryFor = foe.attack;
+            brain.parryAttempt = Math.random() < 0.03 + 0.15 * k;
+          }
+          if (brain.parryAttempt) {
+            const def = attackDefOf(foe, foe.attack.kind);
+            const atkF = foe.attack.t * 60;
+            if (atkF >= def.startupF && atkF < def.startupF + def.activeF && dist < 140) {
+              // シールドを離してパリィを狙う (このティックはシールドを張らない)。
+              input.shield = false;
+              brain.shieldUntil = 0;
+              brain.parryAttempt = false;
+              break;
+            }
+          }
+        }
         input.shield = true;
         brain.shieldUntil = Math.max(brain.shieldUntil, t + 0.1);
-        if (brain.defendRoll) {
+        if (brain.defendSpot) {
+          // CPU-3 スポット回避: シールド + 下 (無方向) でその場回避。
+          input.down = true;
+        } else if (brain.defendRoll) {
           input.left = dir > 0;
           input.right = dir < 0;
         }
+      } else if (brain.defendAirDodge && !self.airDodgeUsed) {
+        // CPU-2 意図的な空中回避: ステージ中央へ方向回避する (足場の上に着地する)。
+        input.shield = true;
+        input.left = cx > platMain.x + platMain.w / 2;
+        input.right = cx < platMain.x + platMain.w / 2;
+        brain.defendAirDodge = false;
       } else if (self.jumpsLeft > 0 && Math.random() < 0.3) {
         input.jump = true;
         input.left = dir > 0;
@@ -9428,6 +9737,23 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
         // 離されすぎたら攻撃せず詰め直す
         brain.mode = "approach";
         brain.modeUntil = t + 0.3 * pace;
+        break;
+      }
+      // CPU-5 エッジガード: 相手が崖の下で復帰中なら、下強・下スマッシュで崖下を叩く。
+      // 下スマッシュは高% のときだけ (はじき＋攻撃のシーケンスで出す)。
+      if (brain.edgeguard && dy > 30) {
+        if (foe.damage >= 80 && Math.random() < 0.1 + 0.3 * k) {
+          brain.smashSeq = { dir: "down", step: 0 };
+          brain.modeUntil = t + 0.1;
+        } else {
+          input.attack = true;
+          input.down = true; // 下強
+          brain.lastAttackAt = t;
+          brain.mode = Math.random() < 0.5 ? "retreat" : "wait";
+          brain.modeUntil = t + (0.35 + Math.random() * 0.55) * pace;
+          brain.shuffleDir = Math.random() < 0.5 ? 1 : -1;
+        }
+        brain.edgeguard = false;
         break;
       }
       if (self.attackCooldown > 0 || self.hitstun > 0 || self.attack) break;

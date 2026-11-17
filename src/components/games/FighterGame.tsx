@@ -15,7 +15,7 @@ import {
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import {
-  CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId,
+  CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId, type HitEffect,
 } from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { reportGameResult } from "@/lib/gameStats";
@@ -6096,7 +6096,7 @@ export default function FighterGame() {
   const pausedRef = useRef(false);
   const phaseRef = useRef<Phase>("select");
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean; color?: string }[]>([]);
-  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean }[]>([]);
+  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean; effect?: HitEffect }[]>([]);
   // KO スプラッシュ・衝撃波・画面フラッシュ (演出用。エンジンには触らない)。
   const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; dirX: number; dirY: number; color: string }[]>([]);
   const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
@@ -6595,18 +6595,40 @@ export default function FighterGame() {
         const prog = 1 - s.life / s.max;
         ctx.save();
         ctx.globalAlpha = Math.max(0, s.life / s.max);
-        ctx.strokeStyle = s.big ? "#ffd60a" : "#ffffff";
+        // ヒット火花の属性色 (V-SP1。本家: 炎=赤オレンジの点滅、闇=影の炎、
+        // 斬撃=切り裂き、魔法=煌めき、電気=稲妻)。属性がない場合は従来通り
+        // (重い一撃は黄、それ以外は白)。白フラッシュの原則は維持。
+        const eff = s.effect;
+        const flick = Math.floor(s.life / 2) % 2 === 0; // 炎の点滅 (2 tick ごと)
+        ctx.strokeStyle = eff === "flame" ? (flick ? "#ff5a1f" : "#ffb020")
+          : eff === "darkness" ? "#7b2ff7"
+          : eff === "slash" ? "#cfe8ff"
+          : eff === "magic" ? "#ff9ff3"
+          : eff === "electric" ? "#7fd4ff"
+          : s.big ? "#ffd60a" : "#ffffff";
         ctx.lineWidth = s.big ? 8 : 4;
-        for (let i = 0; i < 8; i++) {
-          const a = (i / 8) * Math.PI * 2;
+        // 斬撃は 4 本の長い斜め線 (切り裂き)、それ以外は 8 本の放射線。
+        const spokes = eff === "slash" ? 4 : 8;
+        const angleOff = eff === "slash" ? Math.PI / 4 : 0;
+        for (let i = 0; i < spokes; i++) {
+          const a = angleOff + (i / spokes) * Math.PI * 2;
           const r0 = 8 + prog * 14;
-          const r1 = (s.big ? 56 : 36) + prog * 20;
+          const r1 = (s.big ? 56 : 36) + prog * 20 + (eff === "slash" ? 18 : 0);
           ctx.beginPath();
           ctx.moveTo(s.x + Math.cos(a) * r0, s.y + Math.sin(a) * r0);
           ctx.lineTo(s.x + Math.cos(a) * r1, s.y + Math.sin(a) * r1);
           ctx.stroke();
         }
-        ctx.fillStyle = "#ffffff";
+        // 魔法は煌めき: 中心の周りに小さな星 (4 点) を散らす。
+        if (eff === "magic") {
+          ctx.fillStyle = "#7df9ff";
+          for (let i = 0; i < 4; i++) {
+            const a = (i / 4) * Math.PI * 2 + prog * 0.8;
+            const r = 14 + prog * 22;
+            circle(ctx, s.x + Math.cos(a) * r, s.y + Math.sin(a) * r, 3);
+          }
+        }
+        ctx.fillStyle = eff === "flame" ? "#ff8c1a" : eff === "darkness" ? "#2a0a4a" : "#ffffff";
         circle(ctx, s.x, s.y, s.big ? 16 : 10);
         ctx.restore();
       }
@@ -6714,7 +6736,7 @@ export default function FighterGame() {
             slowmoRef.current = 0.25;
           } else {
             popRef.current.push({ x: h.x, y: h.y - 10, text: `${h.damage}%`, life: 60, big: h.heavy });
-            sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy });
+            sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy, effect: h.effect });
             // 被弾フラッシュの大きさ用に直近のヒットを記録 (drawFighter が読む)。
             hitFlashById.set(h.victim, { at: m.time, damage: h.damage });
             // 重い一撃ほど画面フラッシュを大きく (本家式: 白い閃光だけ。画面の揺れは
