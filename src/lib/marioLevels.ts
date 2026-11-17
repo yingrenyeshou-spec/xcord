@@ -108,7 +108,7 @@ function coinArc(x: number, y: number, n: number): CoinSpec[] {
   const out: CoinSpec[] = [];
   for (let i = 0; i < n; i++) {
     const t = n === 1 ? 0.5 : i / (n - 1);
-    out.push({ x: x + i, y: y - Math.round(Math.sin(Math.PI * t) * 2) });
+    out.push({ x: x + i, y: y - Math.round(Math.sin(Math.PI * t) * 1) });
   }
   return out;
 }
@@ -234,12 +234,12 @@ function genLevel(world: number, stage: number): LevelSpec {
     const gapEnd = ground[i + 1][0] - 1;
     const gapW = gapEnd - gapStart + 1;
     if (gapW < 2) continue;
-    coins.push(...coinArc(gapStart - 1, 8, gapW + 2));
+    coins.push(...coinArc(gapStart - 1, 9, gapW + 2));
   }
   for (const [a, b] of ground) {
     if (b - a > 20 && rnd() < 0.7) {
       const cx = a + 8 + Math.floor(rnd() * 6);
-      coins.push(...coinRow(cx, 8, 4));
+      coins.push(...coinRow(cx, 9, 4));
     }
   }
 
@@ -280,6 +280,14 @@ function genLevel(world: number, stage: number): LevelSpec {
         blocks.push({ x: x + 1, y: 9, kind: "brick" });
       }
       x += 13 + Math.floor(rnd() * 8);
+    }
+  }
+  // 隠し 1UP (生成ステージにも 40% の確率で 1 個。地面から叩ける y=9 に置く)
+  if (rnd() < 0.4 && ground.length > 0) {
+    const seg = ground[Math.floor(rnd() * ground.length)];
+    const hx = seg[0] + 4 + Math.floor(rnd() * Math.max(1, seg[1] - seg[0] - 8));
+    if (!nearPipe(hx) && !blocks.some((b) => b.x === hx && b.y === 9)) {
+      blocks.push({ x: hx, y: 9, kind: "hidden1up" });
     }
   }
   // 樹上ステージ: 高い足場 (かたいブロック) + その上のコイン
@@ -435,7 +443,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 147, y: 9, kind: "brick" },
       { x: 118, y: 11, kind: "brick" }, // 高い土管 (x=120, h=4) への踏み台
       { x: 126, y: 9, kind: "hidden1up" }, // 本家通り: 4 本目の土管と穴の間にある隠し 1UP
-      { x: 30, y: 5, kind: "hiddencoin" }, // 最初の穴の上にある隠しコイン
+      { x: 30, y: 9, kind: "hiddencoin" }, // 最初の穴の上にある隠しコイン
       ...stairBlocks(150, true, 4),
       ...stairBlocks(154, false, 4),
     ],
@@ -447,13 +455,13 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 160, h: 2 }, // コイン部屋の出口 (本家通り、旗の少し手前の土管)
     ],
     coins: [
-      ...coinArc(29, 8, 4),
-      ...coinArc(56, 8, 3),
-      ...coinArc(91, 8, 5),
-      ...coinArc(131, 8, 4),
-      ...coinRow(64, 8, 5),
-      { x: 36, y: 7 },
-      { x: 114, y: 6 },
+      ...coinArc(29, 9, 4),
+      ...coinArc(56, 9, 3),
+      ...coinArc(91, 9, 5),
+      ...coinArc(131, 9, 4),
+      ...coinRow(64, 9, 5),
+      { x: 36, y: 8 },
+      { x: 114, y: 8 },
     ],
     enemies: [
       { kind: "goomba", x: 35, y: 12 },
@@ -499,13 +507,13 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 87, y: 9, kind: "brick" },
       { x: 86, y: 11, kind: "brick" },
       { x: 106, y: 9, kind: "question" },
-      { x: 110, y: 5, kind: "question" },
+      { x: 110, y: 9, kind: "question" },
       { x: 112, y: 9, kind: "brick" },
       { x: 150, y: 9, kind: "question" },
       { x: 152, y: 9, kind: "question" },
       { x: 160, y: 9, kind: "brick" },
       { x: 161, y: 9, kind: "brick" },
-      { x: 40, y: 5, kind: "hiddencoin" },
+      { x: 40, y: 9, kind: "hiddencoin" },
       { x: 112, y: 5, kind: "hidden1up" }, // 地下の隠し 1UP (レンガの上から届く)
       ...stairBlocks(165, true, 4),
       ...stairBlocks(169, false, 4),
@@ -521,13 +529,13 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 184, h: 2 }, // ワープ土管 → ワールド4
     ],
     coins: [
-      ...coinArc(26, 8, 4),
-      ...coinArc(49, 8, 4),
-      ...coinArc(76, 8, 5),
-      ...coinArc(101, 8, 4),
-      ...coinArc(141, 8, 5),
-      ...coinRow(58, 8, 4),
-      ...coinRow(122, 8, 4),
+      ...coinArc(26, 9, 4),
+      ...coinArc(49, 9, 4),
+      ...coinArc(76, 9, 5),
+      ...coinArc(101, 9, 4),
+      ...coinArc(141, 9, 5),
+      ...coinRow(58, 9, 4),
+      ...coinRow(122, 9, 4),
     ],
     enemies: [
       { kind: "goomba", x: 30, y: 12 },
@@ -581,7 +589,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 60, y: 9, kind: "brick" },
       { x: 61, y: 9, kind: "question" },
       { x: 76, y: 9, kind: "question" },
-      { x: 78, y: 5, kind: "question" },
+      { x: 78, y: 9, kind: "question" },
       { x: 102, y: 9, kind: "brick" },
       { x: 103, y: 9, kind: "brick" },
       { x: 126, y: 9, kind: "question" },
@@ -637,22 +645,22 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 170, h: 3 },
     ],
     coins: [
-      ...coinArc(23, 8, 5),
-      ...coinArc(46, 8, 5),
-      ...coinArc(69, 8, 6),
-      ...coinArc(96, 8, 5),
-      ...coinArc(119, 8, 6),
-      ...coinArc(151, 8, 6),
-      ...coinArc(181, 8, 6),
-      ...coinRow(56, 8, 3),
-      ...coinRow(134, 8, 3),
-      ...coinRow(24, 8, 4),
-      ...coinRow(47, 8, 4),
-      ...coinRow(70, 8, 4),
-      ...coinRow(97, 8, 4),
-      ...coinRow(120, 8, 4),
-      ...coinRow(152, 8, 4),
-      ...coinRow(182, 8, 4),
+      ...coinArc(23, 9, 5),
+      ...coinArc(46, 9, 5),
+      ...coinArc(69, 9, 6),
+      ...coinArc(96, 9, 5),
+      ...coinArc(119, 9, 6),
+      ...coinArc(151, 9, 6),
+      ...coinArc(181, 9, 6),
+      ...coinRow(56, 9, 3),
+      ...coinRow(134, 9, 3),
+      ...coinRow(24, 9, 4),
+      ...coinRow(47, 9, 4),
+      ...coinRow(70, 9, 4),
+      ...coinRow(97, 9, 4),
+      ...coinRow(120, 9, 4),
+      ...coinRow(152, 9, 4),
+      ...coinRow(182, 9, 4),
     ],
     enemies: [
       { kind: "goomba", x: 28, y: 12 },
@@ -707,7 +715,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 58, y: 9, kind: "brick" },
       { x: 59, y: 9, kind: "question" },
       { x: 84, y: 9, kind: "question" },
-      { x: 86, y: 5, kind: "question" },
+      { x: 86, y: 9, kind: "question" },
       { x: 111, y: 9, kind: "brick" },
       { x: 112, y: 9, kind: "question" },
       { x: 113, y: 9, kind: "brick" },
@@ -728,14 +736,14 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 146, h: 3 },
     ],
     coins: [
-      ...coinArc(25, 8, 4),
-      ...coinArc(51, 8, 4),
-      ...coinArc(79, 8, 5),
-      ...coinArc(106, 8, 4),
-      ...coinArc(136, 8, 5),
-      ...coinArc(166, 8, 4),
-      ...coinRow(64, 8, 4),
-      ...coinRow(120, 8, 4),
+      ...coinArc(25, 9, 4),
+      ...coinArc(51, 9, 4),
+      ...coinArc(79, 9, 5),
+      ...coinArc(106, 9, 4),
+      ...coinArc(136, 9, 5),
+      ...coinArc(166, 9, 4),
+      ...coinRow(64, 9, 4),
+      ...coinRow(120, 9, 4),
     ],
     enemies: [
       { kind: "goomba", x: 30, y: 12 },
@@ -788,7 +796,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 60, y: 9, kind: "brick" },
       { x: 61, y: 9, kind: "question" },
       { x: 78, y: 9, kind: "question" },
-      { x: 80, y: 5, kind: "question" },
+      { x: 80, y: 9, kind: "question" },
       { x: 104, y: 9, kind: "brick" },
       { x: 105, y: 9, kind: "brick" },
       { x: 130, y: 9, kind: "question" },
@@ -814,15 +822,15 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 158, h: 4 },
     ],
     coins: [
-      ...coinArc(23, 8, 5),
-      ...coinArc(47, 8, 5),
-      ...coinArc(73, 8, 6),
-      ...coinArc(99, 8, 5),
-      ...coinArc(125, 8, 6),
-      ...coinArc(151, 8, 6),
-      ...coinArc(177, 8, 6),
-      ...coinRow(56, 8, 3),
-      ...coinRow(138, 8, 3),
+      ...coinArc(23, 9, 5),
+      ...coinArc(47, 9, 5),
+      ...coinArc(73, 9, 6),
+      ...coinArc(99, 9, 5),
+      ...coinArc(125, 9, 6),
+      ...coinArc(151, 9, 6),
+      ...coinArc(177, 9, 6),
+      ...coinRow(56, 9, 3),
+      ...coinRow(138, 9, 3),
     ],
     enemies: [
       { kind: "goomba", x: 28, y: 12 },
@@ -878,7 +886,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 56, y: 9, kind: "brick" },
       { x: 57, y: 9, kind: "question" },
       { x: 74, y: 9, kind: "question" },
-      { x: 76, y: 5, kind: "question" },
+      { x: 76, y: 9, kind: "question" },
       { x: 98, y: 9, kind: "brick" },
       { x: 99, y: 9, kind: "brick" },
       { x: 122, y: 9, kind: "question" },
@@ -904,15 +912,15 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 150, h: 2 },
     ],
     coins: [
-      ...coinArc(21, 8, 5),
-      ...coinArc(45, 8, 5),
-      ...coinArc(69, 8, 6),
-      ...coinArc(93, 8, 5),
-      ...coinArc(117, 8, 6),
-      ...coinArc(143, 8, 6),
-      ...coinArc(169, 8, 6),
-      ...coinRow(54, 8, 3),
-      ...coinRow(130, 8, 3),
+      ...coinArc(21, 9, 5),
+      ...coinArc(45, 9, 5),
+      ...coinArc(69, 9, 6),
+      ...coinArc(93, 9, 5),
+      ...coinArc(117, 9, 6),
+      ...coinArc(143, 9, 6),
+      ...coinArc(169, 9, 6),
+      ...coinRow(54, 9, 3),
+      ...coinRow(130, 9, 3),
     ],
     enemies: [
       { kind: "goomba", x: 26, y: 12 },
@@ -958,7 +966,7 @@ export const COIN_ROOM_SPEC: LevelSpec = {
   ground: [[0, 39]],
   blocks: [],
   pipes: [{ x: 34, h: 2 }],
-  coins: [...coinRow(4, 8, 10), ...coinRow(5, 5, 9)],
+  coins: [...coinRow(4, 9, 10), ...coinRow(5, 5, 9)],
   enemies: [],
   flagX: 38,
   exitPipeX: 34,

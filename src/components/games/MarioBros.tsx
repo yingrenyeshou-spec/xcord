@@ -60,7 +60,7 @@ const BOWSER_HP = 5; // クッパを倒すのに必要な火の玉の数 (本家
 const SMALL_H = 28;
 const BIG_H = 50;
 const PLAYER_W = 22;
-const START_LIVES = 3;
+const START_LIVES = 5; // 開始残機 (本家は 3 だが、ユーザーの「3 機は難しすぎる」を受けて 5 に)
 const COINS_PER_1UP = 100;
 /** 踏みつけ・甲羅キルのコンボ得点 (本家通り。10 連鎖で 1UP)。 */
 const COMBO_PTS = [100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000];
@@ -90,6 +90,7 @@ interface Player {
   jumpRow: number; // 離陸時に決まったジャンプの段 (0〜4。本家の 5 段階表)
   jumpHeld: boolean; // ジャンプ中、まだ軽い重力の段階か (離すと不可逆で重くなる)
   prevJump: boolean; // 前フレームにジャンプボタンが押されていたか
+  prevY: number; // 前フレームの y (踏みつけ判定用。高速落下のすり抜け防止)
 }
 
 interface Enemy {
@@ -369,8 +370,9 @@ function playSfx(muted: boolean, name: SfxName) {
       tone(ctx, 1319, 0.28, "square", 0.07, undefined, 0.07);
       break;
     case "stomp":
-      noise(ctx, 0.1, 0.09, 900);
-      tone(ctx, 320, 0.1, "square", 0.07, 60);
+      // 本家の踏みつけ音: 短いノイズの破裂 + 低いサム (ドンッ)。連鎖で少し高くなる。
+      noise(ctx, 0.09, 0.12, 1600);
+      tone(ctx, 420, 0.09, "square", 0.09, 70);
       break;
     case "bump":
       tone(ctx, 110, 0.07, "square", 0.07);
@@ -434,27 +436,57 @@ function playSfx(muted: boolean, name: SfxName) {
 }
 
 // ---- BGM (WebAudio でチップチューン合成。音声ファイルは使わない) ----
-// 地上 BGM は本家のメロディを音符列で再現 (C メジャー、BPM100 の 2/2 拍子)。
+// 地上 BGM は本家のメロディをフルで音符列で再現 (309 音。C メジャー、BPM100)。
 // 音符は MIDI 番号 (0 = 休符)、テンポ値は 12 = 8分音符・9 = 付点8分・6 = 4分・
 // 3 = 2分・18 = 16分。出典: Arduino Project Hub の Super Mario Theme (公開データ)。
-// 地下 BGM も同じ出典の Underworld メロディ。城は地下 BGM を流用。
-// スター中は高速アルペジオ (本家のスター BGM の雰囲気)。
+// 地下 BGM も同じ出典の Underworld メロディ (56 音のフルループ)。城は地下 BGM を流用。
+// スター中は Dm7→Cmaj7 のディスコ・アルペジオ (本家のスター BGM の和声進行。MarioWiki 参照)。
 
 const BGM_EIGHTH = 0.15; // 8分音符の長さ (秒)。BPM100 の 2/2 拍子
 
 const GROUND_MEL: number[] = [
-  76, 76, 0, 76, 0, 72, 76, 0, 79, 0, 0, 0, 67, 0, 0, 0,
-  72, 0, 0, 67, 0, 0, 64, 0, 0, 69, 0, 71, 0, 70, 69, 0,
-  67, 76, 79, 81, 0, 77, 79, 0, 76, 0, 72, 74, 71, 0, 0,
-  72, 0, 0, 67, 0, 0, 64, 0, 0, 69, 0, 71, 0, 70, 69, 0,
-  67, 76, 79, 81, 0, 77, 79, 0, 76, 0, 72, 74, 71, 0, 0,
+  76, 76, 0, 76, 0, 72, 76, 79, 0, 67, 0, 72, 67, 0, 64, 69,
+  71, 70, 69, 67, 76, 79, 81, 77, 79, 0, 76, 72, 74, 71, 72, 67,
+  0, 64, 69, 71, 70, 69, 67, 76, 79, 81, 77, 79, 0, 76, 72, 74,
+  71, 0, 79, 78, 77, 75, 76, 0, 68, 69, 60, 0, 69, 72, 74, 0,
+  75, 0, 74, 72, 0, 0, 79, 78, 77, 75, 76, 0, 68, 69, 60, 0,
+  69, 72, 74, 0, 75, 0, 74, 72, 0, 72, 72, 72, 0, 72, 74, 76,
+  72, 69, 67, 72, 72, 72, 0, 72, 74, 76, 0, 72, 72, 72, 0, 72,
+  74, 76, 72, 69, 67, 76, 76, 0, 76, 0, 72, 76, 79, 0, 67, 0,
+  72, 67, 0, 64, 69, 71, 70, 69, 67, 76, 79, 81, 77, 79, 0, 76,
+  72, 74, 71, 72, 67, 0, 64, 69, 71, 70, 69, 67, 76, 79, 81, 77,
+  79, 0, 76, 72, 74, 71, 76, 72, 67, 0, 68, 69, 77, 77, 69, 74,
+  81, 81, 81, 79, 77, 76, 72, 69, 67, 76, 72, 67, 0, 68, 69, 77,
+  77, 69, 71, 77, 77, 77, 76, 74, 72, 64, 64, 60, 76, 72, 67, 0,
+  68, 69, 77, 77, 69, 74, 81, 81, 81, 79, 77, 76, 72, 69, 67, 76,
+  72, 67, 0, 68, 69, 77, 77, 69, 71, 77, 77, 77, 76, 74, 72, 64,
+  64, 60, 72, 72, 72, 0, 72, 74, 76, 0, 72, 72, 72, 0, 72, 74,
+  76, 72, 69, 67, 76, 76, 0, 76, 0, 72, 76, 79, 0, 67, 0, 76,
+  72, 67, 0, 68, 69, 77, 77, 69, 74, 81, 81, 81, 79, 77, 76, 72,
+  69, 67, 76, 72, 67, 0, 68, 69, 77, 77, 69, 71, 77, 77, 77, 76,
+  74, 72, 64, 64, 60,
 ];
 const GROUND_TEMPO: number[] = [
-  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
-  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
-  9, 9, 9, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
-  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
-  9, 9, 9, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+  12, 12, 12, 12, 12, 12, 12, 6, 6, 12, 6, 4, 12, 6, 4, 6,
+  6, 12, 6, 8, 8, 8, 6, 12, 12, 12, 6, 12, 12, 4, 4, 12,
+  6, 4, 6, 6, 12, 6, 8, 8, 8, 6, 12, 12, 12, 6, 12, 12,
+  4, 6, 12, 12, 12, 6, 12, 12, 12, 12, 12, 12, 12, 12, 12, 6,
+  6, 12, 4, 3, 3, 6, 12, 12, 12, 6, 12, 12, 12, 12, 12, 12,
+  12, 12, 12, 6, 6, 12, 4, 3, 3, 12, 6, 12, 12, 12, 6, 12,
+  6, 12, 3, 12, 6, 12, 12, 12, 12, 12, 1.5, 12, 6, 12, 12, 12,
+  6, 12, 6, 12, 3, 12, 12, 12, 12, 12, 12, 6, 6, 6, 6, 6,
+  4, 12, 6, 4, 6, 6, 12, 6, 8, 8, 8, 6, 12, 12, 12, 6,
+  12, 12, 4, 4, 12, 6, 4, 6, 6, 12, 6, 8, 8, 8, 6, 12,
+  12, 12, 6, 12, 12, 4, 12, 6, 12, 6, 6, 12, 6, 12, 3, 8,
+  8, 8, 8, 8, 8, 12, 6, 12, 3, 12, 6, 12, 6, 6, 12, 6,
+  12, 3, 12, 6, 12, 8, 8, 8, 12, 6, 12, 3, 12, 6, 12, 6,
+  6, 12, 6, 12, 3, 8, 8, 8, 8, 8, 8, 12, 6, 12, 3, 12,
+  6, 12, 6, 6, 12, 6, 12, 3, 12, 6, 12, 8, 8, 8, 12, 6,
+  12, 3, 12, 6, 12, 12, 12, 12, 12, 1.5, 12, 6, 12, 12, 12, 6,
+  12, 6, 12, 3, 12, 12, 12, 12, 12, 12, 6, 6, 6, 6, 6, 12,
+  6, 12, 6, 6, 12, 6, 12, 3, 8, 8, 8, 8, 8, 8, 12, 6,
+  12, 3, 12, 6, 12, 6, 6, 12, 6, 12, 3, 12, 6, 12, 8, 8,
+  8, 12, 6, 12, 3,
 ];
 /** 地上 BGM のベース (1 小節 = 8分音符 4 個。ルート音の MIDI)。 */
 const GROUND_BASS: number[] = [
@@ -476,8 +508,12 @@ const UNDER_TEMPO: number[] = [
 /** 地下 BGM のベース (1 小節ごと)。 */
 const UNDER_BASS: number[] = [45, 41, 38, 40, 45, 41, 38, 40, 45, 41, 38, 40, 45, 45];
 
-/** スター中の高速アルペジオ (C メジャー)。 */
-const STAR_MEL: number[] = [72, 76, 79, 84, 79, 76, 72, 76, 79, 84, 88, 84, 79, 76, 79, 84];
+/** スター中のディスコ・アルペジオ (Dm7→Cmaj7 の繰り返し。本家のスター BGM
+ * はこの 2 つのコードの 7th・ルートを使ったメロディ。MarioWiki「Invincibility BGM」参照)。 */
+const STAR_MEL: number[] = [
+  74, 77, 81, 84, 81, 77, 74, 77, 72, 76, 79, 83, 79, 76, 72, 76,
+  74, 77, 81, 84, 86, 84, 81, 77, 72, 76, 79, 83, 86, 83, 79, 76,
+];
 
 type BgmTheme = "ground" | "underworld" | "star";
 
@@ -611,6 +647,7 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     jumpRow: 0,
     jumpHeld: false,
     prevJump: false,
+    prevY: 0,
   };
 }
 
@@ -936,6 +973,18 @@ function collectCoin(w: World, x: number, y: number) {
       grav: 300,
     });
   }
+  // 面白み: 取ったコインが 1 枚だけ上に浮き上がって消える
+  w.particles.push({
+    x,
+    y,
+    vx: 0,
+    vy: -150,
+    life: 0.7,
+    maxLife: 0.7,
+    size: 6,
+    color: "#ffd94a",
+    grav: -60,
+  });
   if (w.coinCount >= COINS_PER_1UP) {
     w.coinCount -= COINS_PER_1UP;
     w.lives += 1;
@@ -1592,6 +1641,8 @@ function update(
   p.vy = Math.min(p.vy + grav * dt, swim ? SWIM_MAX_FALL : MAX_FALL);
   if (p.vy >= 0) p.jumpHeld = false;
   p.prevJump = inp.jump;
+  // 移動前の y を保存 (踏みつけ判定: 前フレームの足が敵の上端より上にあれば踏み)
+  p.prevY = p.y;
   const vyBefore = p.vy;
   p.onGround = false;
   moveX(w, p, dt);
@@ -1756,6 +1807,41 @@ function update(
     if (e.y > LEVEL_ROWS * TILE + 80) e.alive = false;
   }
   if (spawned.length > 0) w.enemies.push(...spawned);
+
+  // 敵同士の衝突: 歩行型の敵はぶつかると反転する (本家通り)。甲羅・飛行・水中・土管型は対象外。
+  const walkers = w.enemies.filter(
+    (e) =>
+      e.alive &&
+      !e.shell &&
+      (e.kind === "goomba" ||
+        e.kind === "turtle" ||
+        e.kind === "buzzy" ||
+        e.kind === "spiny" ||
+        e.kind === "hammer"),
+  );
+  for (let i = 0; i < walkers.length; i++) {
+    for (let j = i + 1; j < walkers.length; j++) {
+      const a = walkers[i];
+      const b = walkers[j];
+      if (!rectsOverlap(a.x, a.y, a.w, a.h, b.x, b.y, b.w, b.h)) continue;
+      // 重なりを半分ずつ解消してから反転 (くっつき防止)
+      const overlapX =
+        Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      if (overlapX > 0) {
+        const push = overlapX / 2 + 0.5;
+        if (a.x < b.x) {
+          a.x -= push;
+          b.x += push;
+        } else {
+          a.x += push;
+          b.x -= push;
+        }
+      }
+      a.vx = -a.vx;
+      b.vx = -b.vx;
+    }
+  }
+
   // 滑る甲羅が敵を倒す (連続キルで得点アップ。本家通り)
   for (const s of w.enemies) {
     if (!s.alive || !s.shell || !s.shellMoving) continue;
@@ -1793,7 +1879,11 @@ function update(
       if (p.dead) return;
       continue;
     }
-    const stomp = p.vy > 0 && p.y + p.h - e.y < 16;
+    // 踏みつけ判定: 落下中で、前フレームの足が敵の上端より上にあったか、
+    // または今の足が敵の上半分にある場合に踏み。本家は上から踏めば敵が死ぬ。
+    const stomp =
+      p.vy > 0 &&
+      (p.prevY + p.h <= e.y + 10 || p.y + p.h - e.y < e.h * 0.5);
     if (stomp) {
       stompEnemy(w, e);
     } else if (e.shell && !e.shellMoving) {
@@ -1819,7 +1909,11 @@ function update(
     const hitWall = moveX(w, m, dt);
     if (hitWall) m.vx = -m.vx;
     const r = moveY(w, m, dt);
-    if (r.landed) m.onGround = true;
+    if (r.landed) {
+      m.onGround = true;
+      // 面白み: キノコは着地すると小さく跳ねる (本家は滑るだけだが、跳ねる方が楽しい)
+      m.vy = -330;
+    }
     if (m.onGround) {
       const aheadX = m.vx > 0 ? m.x + m.w + 2 : m.x - 2;
       const belowTy = Math.floor((m.y + m.h + 4) / TILE);
@@ -2498,39 +2592,50 @@ function drawTiles(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
         }
       }
       if (ch === "P") {
-        // 土管: 一番上の段だけ縁を広く描く
+        // 土管: 本家通り 2 タイル幅の太い土管。ハイライトは左端タイルのみ、
+        // 影は右端タイルのみ、縁は土管 1 本につき 1 回だけ全幅で描く
+        // (タイル毎に描くと継ぎ目ができて「細い土管が 2 本」に見えた)。
         const above = tileAt(w, tx, ty - 1);
+        const leftP = tileAt(w, tx - 1, ty);
+        const rightP = tileAt(w, tx + 1, ty);
         ctx.fillStyle = "#27ae4f";
         ctx.fillRect(px, py + offY, TILE, TILE);
-        ctx.fillStyle = "#7be495";
-        ctx.fillRect(px + 4, py + offY, 6, TILE);
-        ctx.fillStyle = "#157a33";
-        ctx.fillRect(px + TILE - 8, py + offY, 6, TILE);
-        ctx.strokeStyle = "#0d5c26";
-        ctx.lineWidth = 2;
-        ctx.strokeRect(px + 1, py + offY + 1, TILE - 2, TILE - 2);
-        if (above !== "P") {
-          // ワープ土管は行き先のワールド番号を表示
+        if (leftP !== "P") {
+          ctx.fillStyle = "#7be495";
+          ctx.fillRect(px + 4, py + offY, 6, TILE);
+        }
+        if (rightP !== "P") {
+          ctx.fillStyle = "#157a33";
+          ctx.fillRect(px + TILE - 8, py + offY, 6, TILE);
+        }
+        if (above !== "P" && leftP !== "P") {
+          // 土管の縁: 連続する P タイル全幅 + 両側 6px の張り出し、高さ 14px
+          let runW = 1;
+          while (tileAt(w, tx + runW, ty) === "P") runW++;
+          const rimX = px - 6;
+          const rimW = runW * TILE + 12;
+          ctx.fillStyle = "#27ae4f";
+          ctx.fillRect(rimX, py + offY, rimW, 14);
+          ctx.fillStyle = "#7be495";
+          ctx.fillRect(rimX + 4, py + offY, 6, 14);
+          ctx.fillStyle = "#157a33";
+          ctx.fillRect(rimX + rimW - 10, py + offY, 6, 14);
+          ctx.strokeStyle = "#0d5c26";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(rimX + 1, py + offY + 1, rimW - 2, 12);
+          // ワープ土管は行き先のワールド番号を土管の中央に表示
           const warp = (w.level.spec.warps ?? []).find((wp) => wp.pipeX === tx);
           if (warp) {
             ctx.fillStyle = "#0d2b52";
             ctx.beginPath();
-            ctx.arc(px + TILE / 2, py + offY - 16, 13, 0, Math.PI * 2);
+            ctx.arc(px + (runW * TILE) / 2, py + offY - 16, 13, 0, Math.PI * 2);
             ctx.fill();
             ctx.fillStyle = "#fff";
             ctx.font = "bold 16px sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(String(warp.toWorld), px + TILE / 2, py + offY - 15);
+            ctx.fillText(String(warp.toWorld), px + (runW * TILE) / 2, py + offY - 15);
           }
-          ctx.fillStyle = "#27ae4f";
-          ctx.fillRect(px - 3, py + offY, TILE + 6, 12);
-          ctx.fillStyle = "#7be495";
-          ctx.fillRect(px + 1, py + offY, 6, 12);
-          ctx.fillStyle = "#157a33";
-          ctx.fillRect(px + TILE - 5, py + offY, 6, 12);
-          ctx.strokeStyle = "#0d5c26";
-          ctx.strokeRect(px - 3, py + offY, TILE + 6, 12);
         }
         continue;
       }
@@ -3943,6 +4048,9 @@ export default function MarioBros() {
           w.input.down = true;
           break;
         case "KeyX":
+          // X は B ボタン: ダッシュ + ファイアボール (本家通り)。これまでダッシュは
+          // Shift のみで X は火の玉だけだったため、ダッシュジャンプができなかった。
+          w.input.run = true;
           if (!e.repeat) w.fireQueued = true;
           break;
         case "ShiftLeft":
@@ -3974,6 +4082,9 @@ export default function MarioBros() {
         case "ArrowDown":
         case "KeyS":
           w.input.down = false;
+          break;
+        case "KeyX":
+          w.input.run = false;
           break;
         case "ShiftLeft":
         case "ShiftRight":
@@ -4127,7 +4238,7 @@ export default function MarioBros() {
               <p className="text-xs leading-relaxed text-white/70">
                 ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
                 <br />
-                Shift: ダッシュ　X: ファイアボール（ファイアマリオ時）　↓: 土管に入る
+                X / Shift: ダッシュ（Bボタン）　X: ファイアボール（ファイアマリオ時）　↓: 土管に入る
                 <br />
                 P: 一時停止　？ブロックは下から叩くとコイン！Fブロックでファイア、★ブロックでスター！
                 <br />
@@ -4270,7 +4381,7 @@ export default function MarioBros() {
         </div>
 
         <p className="mt-2 text-center text-xs leading-relaxed text-white/60">
-          ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　Shift: ダッシュ　X: 火の玉　↓: 土管
+          ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　X / Shift: ダッシュ（Bボタン）　X: 火の玉　↓: 土管
           <br />
           緑の旗のチェックポイントを越えると、やられてもそこから再開できるよ。城ではクッパを倒すか斧に触れよう。
         </p>
