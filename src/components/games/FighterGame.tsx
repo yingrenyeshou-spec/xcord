@@ -2871,6 +2871,12 @@ function drawCharacter(
   const frameImg0 = extra?.frameImg;
   if (frameImg0 && frameImg0.img.complete && frameImg0.img.naturalWidth > 0) {
     ctx.rotate(anim.tumble);
+    // 見やすさ (V-VIS1): フレーム絵にドロップシャドウ (シルエットの影) を付け、
+    // 背景から浮かせる。本家はキャラに濃い輪郭があり背景は比較的おとなしい。
+    // xcord は輪郭がなく背景に埋もれるため、影で縁取る。分岐末尾の restore() で戻る。
+    ctx.shadowColor = "rgba(0,0,0,0.65)";
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetY = 2;
     if (frameImg0.canvas > 0) {
       // 旧形式：512x512 正方形キャンバス（canvas あり）。
       const s0 = 66 / frameImg0.canvas;
@@ -2931,7 +2937,15 @@ function drawCharacter(
     const aspect = renderImg.naturalWidth / renderImg.naturalHeight;
     const dh = 66;
     const dw = dh * aspect;
+    // 見やすさ (V-VIS1): レンダーにもドロップシャドウを付ける (フレーム絵と同じ)。
+    ctx.shadowColor = "rgba(0,0,0,0.65)";
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetY = 2;
     ctx.drawImage(renderImg, -dw / 2, -dh / 2, dw, dh);
+    // 影はここで戻す (この後の瞬き・ツヤに影が付かないように)。
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
     // 瞬き (§37): レンダーモードでも瞬きをする。ベクター版と同じ周期
     // (anim.blink。約 3.7 秒ごとに 0.12 秒) で、目の位置に暗い楕円を重ねる。
     // 画像の transform (回転・潰れ) の内側で描くため、目の位置に追従する。
@@ -7137,8 +7151,11 @@ export default function FighterGame() {
       const boxH = Math.max(1, maxY - minY);
       const fitScale = Math.min(STAGE_W / boxW, STAGE_H / boxH);
       // ズーム下限はステージのブラスト幅から決める (両端にいても画面内に収まる)。
+      // ただし 1.0 未満にはしない (V-VIS2: 本家の離れズームは 1.40。0.83 では
+      // マリオが 65px まで小さくなり見にくい。1.0 なら最低 78px。端の
+      // ファイターは画面外ルーペで示す。本家も端では画面外になる)。
       const blast0 = getStage(m.stageId).blast;
-      const minScale = STAGE_W / (blast0.right - blast0.left);
+      const minScale = Math.max(1.0, STAGE_W / (blast0.right - blast0.left));
       // ズーム上限 2.3 (本家実測 2026-11-18: スマブラSP 終点 1v1 動画
       // Chrom vs Link 720p。離れている時リンク ~130px → 1.40、中距離クロム
       // ~148px → 1.68、密着時クロム ~205px → 2.33。マルス/クロム h=88)。
