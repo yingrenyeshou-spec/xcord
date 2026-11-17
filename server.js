@@ -13038,6 +13038,161 @@ app.prepare().then(() => {
     }
   }
 
+  // ---- O-GRIEF: 放置・連続自滅の検出と利用停止 (本家 Quickplay §Overview) ----
+  // 本家は切断の繰り返しに加え、試合中の放置・連続自滅を検出すると
+  // クイックプレイ・オンライントーナメント・バトルアリーナを一時的に
+  // 利用停止にし、繰り返すほど停止期間が長くなる。xcord は切断ペナルティ
+  // (P1-5) と同系統の設計にする: 直近30試合で 3回以上は警告、5回以上は
+  // 直近の違反から30分間の利用停止 (作成・参加・クイックプレイの全入口でゲート)。
+  // しきい値 (誤検出を避けるため控えめ):
+  // - 放置: まったく入力なし (全10項目 false) が 30 秒以上続く。
+  //   技を出さずに歩き回るだけなら入力はあるため対象外。
+  // - 連続自滅: 1試合で 3 回以上の自滅、または自滅 2 回以上の試合が
+  //   3 試合連続 (後者はインメモリの streak で追う。再起動でリセットされる)。
+  const FIGHTER_IDLE_THRESHOLD_MS = 30 * 1000;
+  const FIGHTER_SD_MATCH_THRESHOLD = 3;
+  const FIGHTER_SD_STREAK_MIN = 2;
+  const FIGHTER_SD_STREAK_MATCHES = 3;
+  const FIGHTER_SD_STREAK_TTL_MS = 24 * 60 * 60 * 1000;
+  // 自滅の連続記録 (userId → { count, updatedAt })。インメモリのみ。
+  const fighterSdStreak = new Map();
+
+  // O-GRIEF: 入力が1つでも押されているか (全項目 false = 無入力)。
+  function fighterInputHasPress(input) {
+    return !!(input && (input.left || input.right || input.jump || input.attack || input.down || input.shield || input.up || input.special || input.grab || input.taunt));
+  }
+
+  // O-GRIEF: 放置・連続自滅ペナルティの判定 (切断ペナルティと同系統)。
+  // 直近30試合のうち reason="idle" / "repeated-sd" の回数を数える。
+  async function fighterCheckGriefPenalty(userId) {
+    try {
+      const rows = await prisma.gameResult.findMany({
+        where: { userId, game: "fighter" },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+        select: { reason: true, createdAt: true },
+      });
+      const griefRows = rows.filter((r) => r.reason === "idle" || r.reason === "repeated-sd");
+      const griefs = griefRows.length;
+      if (griefs >= 5 && griefRows.length) {
+        const latest = griefRows[0];
+        const suspendedUntil = new Date(latest.createdAt).getTime() + 30 * 60 * 1000;
+        if (Date.now() < suspendedUntil) {
+          return { blocked: true, warning: true, griefs, suspendedUntil };
+        }
+      }
+      return { blocked: false, warning: griefs >= 3, griefs };
+    } catch (e) {
+      process.stderr.write("[error] fighter grief penalty check failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+      // DB が読めなければペナルティ無しとして通す (誤ブロックを防ぐ)。
+      return { blocked: false, warning: false, griefs: 0 };
+    }
+  }
+
+  // O-GRIEF: 切断ペナルティと放置・自滅ペナルティを合わせた入場ゲート。
+  // どちらかが利用停止ならブロックする。警告文は原因別に組み立てる。
+  async function fighterCheckPlayGate(userId) {
+    const [disc, grief] = await Promise.all([
+      fighterCheckDisconnectPenalty(userId),
+      fighterCheckGriefPenalty(userId),
+    ]);
+    const blocked = disc.blocked || grief.blocked;
+    const suspendedUntil = Math.max(
+      disc.blocked && disc.suspendedUntil ? disc.suspendedUntil : 0,
+      grief.blocked && grief.suspendedUntil ? grief.suspendedUntil : 0,
+    ) || undefined;
+    // 利用停止の理由: 両方なら "both"、片方だけならその理由。
+    const suspendReason = disc.blocked && grief.blocked ? "both" : disc.blocked ? "disconnect" : grief.blocked ? "grief" : null;
+    const warning = disc.warning || grief.warning;
+    const warningText = disc.warning && grief.warning
+      ? "切断や放置・自滅が多いです。繰り返すと一時的にオンライン対戦ができなくなります。"
+      : disc.warning
+        ? "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。"
+        : grief.warning
+          ? "放置や自滅が多いです。繰り返すと一時的にオンライン対戦ができなくなります。"
+          : "";
+    return {
+      blocked, suspendedUntil, suspendReason, warning, warningText,
+      disconnects: disc.disconnects || 0, disconnectWarning: !!disc.warning,
+      griefs: grief.griefs || 0, griefWarning: !!grief.warning,
+    };
+  }
+
+  // O-GRIEF: ゲートの警告を ack に載せる形にする (切断・放置/自滅の両対応)。
+  // warning が無ければ空オブジェクト (従来の warningPart と同じ使い勝手)。
+  function fighterGateWarningPart(gate) {
+    if (!gate || !gate.warning) return {};
+    return {
+      ...(gate.disconnectWarning ? { disconnectWarning: true, disconnects: gate.disconnects } : {}),
+      ...(gate.griefWarning ? { griefWarning: true, griefs: gate.griefs } : {}),
+      warning: gate.warningText,
+    };
+  }
+
+  // O-GRIEF: 利用停止の拒否応答 (理由が放置・自滅のときは専用エラーコード)。
+  function fighterSuspendedReply(gate) {
+    return {
+      ok: false,
+      error: gate.suspendReason === "grief" ? "suspended-grief" : "suspended",
+      suspendedUntil: gate.suspendedUntil,
+      ...(gate.suspendReason === "grief" ? { grief: true } : {}),
+    };
+  }
+
+  // O-GRIEF: 一時停止中の時間は放置に数えない。停止直前までの無入力継続時間を
+  // 最大値へ反映し、再開後に新しく測り直す (ポーズを挟んだ誤検出を防ぐ)。
+  function fighterSnapshotGriefIdle(match) {
+    if (!match || !match.lastNonEmptyInputAt || !match.maxIdleMs) return;
+    const now = Date.now();
+    for (let slot = 0; slot < 2; slot++) {
+      const lastInput = match.inputs ? match.inputs[slot] : null;
+      if (lastInput && !fighterInputHasPress(lastInput)) {
+        const base = match.lastNonEmptyInputAt[slot] || match.fightStartedAt || now;
+        if (now - base > (match.maxIdleMs[slot] || 0)) match.maxIdleMs[slot] = now - base;
+      }
+      match.lastNonEmptyInputAt[slot] = now;
+    }
+  }
+
+  // O-GRIEF: 試合終了時の放置・連続自滅の判定。スロット別に違反理由を返す
+  // (null = 違反なし、"idle" = 放置、"repeated-sd" = 連続自滅)。
+  // 放置が自滅より優先される (理由は1行に1つしか載せられないため)。
+  function fighterDetectGrief(match) {
+    const out = [null, null];
+    if (!match || !match.players) return out;
+    const now = Date.now();
+    const sds = (match.state && Array.isArray(match.state.sds)) ? match.state.sds : [0, 0];
+    for (let slot = 0; slot < 2; slot++) {
+      const p = match.players[slot];
+      if (!p || !p.userId) continue;
+      // 放置: 最大の無入力継続時間。最後の入力が空なら終了時点までの分も加える。
+      let idleMs = (match.maxIdleMs && match.maxIdleMs[slot]) || 0;
+      const lastInput = match.inputs ? match.inputs[slot] : null;
+      if (lastInput && !fighterInputHasPress(lastInput)) {
+        const base = (match.lastNonEmptyInputAt && match.lastNonEmptyInputAt[slot]) || match.fightStartedAt || now;
+        idleMs = Math.max(idleMs, now - base);
+      }
+      const isIdle = idleMs >= FIGHTER_IDLE_THRESHOLD_MS;
+      // 連続自滅: 1試合 3 回以上。streak は違反の有無に関わらず更新する。
+      const sd = sds[slot] || 0;
+      const isSdMatch = sd >= FIGHTER_SD_MATCH_THRESHOLD;
+      let isSdStreak = false;
+      if (sd >= FIGHTER_SD_STREAK_MIN) {
+        const prev = fighterSdStreak.get(p.userId);
+        const count = (prev && now - prev.updatedAt < FIGHTER_SD_STREAK_TTL_MS) ? prev.count + 1 : 1;
+        fighterSdStreak.set(p.userId, { count, updatedAt: now });
+        isSdStreak = count >= FIGHTER_SD_STREAK_MATCHES;
+      } else {
+        fighterSdStreak.set(p.userId, { count: 0, updatedAt: now });
+      }
+      if (isIdle) out[slot] = "idle";
+      else if (isSdMatch || isSdStreak) out[slot] = "repeated-sd";
+      // 違反を記録したら streak は振り出しに戻す (同じ行為の二重計上を防ぐ)。
+      if (out[slot]) fighterSdStreak.set(p.userId, { count: 0, updatedAt: now });
+    }
+    return out;
+  }
+
   // ---- クイックプレイ (P1-1 GSP＋マッチメイキング) ----
   // サーバー側のインメモリキュー (fighterMatches とは別の Map)。
   // entry: { userId, socketId, charId, stocks, timeLimit, rating, elite,
@@ -13191,10 +13346,10 @@ app.prepare().then(() => {
     // ルールはストックの少ない方・時間の短い方に合わせる
     // (時間なし=0 は最も長い扱い。両方なしなら 0)。
     // O-QOFF: ルールおまかせの側は相手のルールをそのまま採用する。
-    // 両方おまかせなら既定の 3ストック・時間なし。
+    // 両方おまかせなら既定の 3ストック・7分 (O-RULE: 本家の範囲に時間なしは無い)。
     const stocks = entryA.ruleAny ? (entryB.ruleAny ? 3 : entryB.stocks) : entryB.ruleAny ? entryA.stocks : Math.min(entryA.stocks, entryB.stocks);
     const timeLimit = entryA.ruleAny
-      ? (entryB.ruleAny ? 0 : entryB.timeLimit)
+      ? (entryB.ruleAny ? 420 : entryB.timeLimit)
       : entryB.ruleAny
         ? entryA.timeLimit
         : entryA.timeLimit === 0
@@ -13319,7 +13474,10 @@ app.prepare().then(() => {
     // P0-2: オンライン結果を DB に記録する (サーバー側が正本。クライアント側の
     // reportGameResult は二重記録になるため FighterOnline からは呼ばない)。
     // P0-H: 終了理由も一緒に記録する (切断ペナルティの集計に使う)。
-    recordFighterResults(match, winner, reason).catch((e) => {
+    // O-GRIEF: 放置・連続自滅の判定。違反したスロットの行に理由を載せ、
+    // 切断ペナルティと同じ仕組みで後から利用停止の判定に使う。
+    const griefBySlot = fighterDetectGrief(match);
+    recordFighterResults(match, winner, reason, griefBySlot).catch((e) => {
       process.stderr.write("[error] fighter results failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
     });
   }
@@ -13431,7 +13589,7 @@ app.prepare().then(() => {
   // "opponent-left" として記録する (切断時刻は fighterLeaveMatch が残す)。
   // サーバー再起動による切断は、インメモリの試合ごと消えて fighterEndMatch が
   // 走らないため、そもそも行が作られず数えられない (自動的に除外される)。
-  async function recordFighterResults(match, winner, reason) {
+  async function recordFighterResults(match, winner, reason, griefBySlot) {
     try {
       const rows = [];
       const startedAt = match.fightStartedAt || 0;
@@ -13448,6 +13606,11 @@ app.prepare().then(() => {
         let rowReason = reason || "ko";
         if (reason === "disconnect") {
           rowReason = earlyDisconnect ? "opponent-left" : (slot === loserSlot ? "disconnect" : "opponent-left");
+        }
+        // O-GRIEF: 自分で切断した行 (disconnect / disconnect-both) は切断
+        // ペナルティの集計を優先し、通常終了の行だけ違反理由で上書きする。
+        if (griefBySlot && griefBySlot[slot] && rowReason !== "disconnect" && rowReason !== "disconnect-both") {
+          rowReason = griefBySlot[slot];
         }
         rows.push({ userId: p.userId, game: "fighter", result, score: dealt, opponentId: other && other.userId ? other.userId : null, reason: rowReason });
       }
@@ -13552,6 +13715,8 @@ app.prepare().then(() => {
     // P0-4: 切断中は試合を一時停止する (ティックは status !== "fighting" で止まる)。
     // 切れた側の最後の入力が押されっぱなしになるのも防ぐため入力を空にする。
     if (match.status === "fighting") {
+      // O-GRIEF: 一時停止中の時間は放置に数えない (停止直前までを確定させる)。
+      fighterSnapshotGriefIdle(match);
       match.status = "paused";
       match.inputs[slot] = { ...FIGHTER_EMPTY_INPUT };
       io.to("fighter:" + match.id).emit("fighter:opponent-disconnected", { matchId: match.id, slot: slot + 1 });
@@ -13578,6 +13743,10 @@ app.prepare().then(() => {
     for (const match of [...fighterMatches.values()]) {
       const idleMs = now - match.lastActive;
       if (match.status === "over" ? idleMs > 60 * 1000 : idleMs > FIGHTER_IDLE_MS) fighterCleanup(match);
+    }
+    // O-GRIEF: 自滅 streak の古い記録を掃除する (24時間以上前のもの)。
+    for (const [userId, rec] of [...fighterSdStreak.entries()]) {
+      if (now - rec.updatedAt > FIGHTER_SD_STREAK_TTL_MS) fighterSdStreak.delete(userId);
     }
   }, 60 * 1000).unref();
 
@@ -14098,9 +14267,9 @@ app.prepare().then(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const userId = socket.data.userId;
         if (gameRateLimited("fighter:create:" + userId, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
-        // P0-H: 切断ペナルティのゲート (5回以上で30分間の利用停止)。
-        const gate = await fighterCheckDisconnectPenalty(userId);
-        if (gate.blocked) return reply({ ok: false, error: "suspended", suspendedUntil: gate.suspendedUntil });
+        // P0-H + O-GRIEF: 切断・放置/自滅ペナルティのゲート (5回以上で30分間の利用停止)。
+        const gate = await fighterCheckPlayGate(userId);
+        if (gate.blocked) return reply(fighterSuspendedReply(gate));
         // 既存の対戦に参加中なら先に抜ける (途中なら不戦敗)。
         const prev = fighterMatchOf(socket);
         if (prev) fighterLeaveMatch(socket, prev, "leave");
@@ -14148,7 +14317,7 @@ app.prepare().then(() => {
         // P0-B: ロビー待機中の RTT も測っておく (初期 D の計算に使う)。
         fighterStartNetLoop(match);
         // P0-H: 警告 (3回以上) は成功応答に載せる (クライアントがロビーで表示する)。
-        reply({ ok: true, matchId: id, url: "/games?fighter=" + id, ...(gate.warning ? { disconnectWarning: true, disconnects: gate.disconnects, warning: "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。" } : {}) });
+        reply({ ok: true, matchId: id, url: "/games?fighter=" + id, ...fighterGateWarningPart(gate) });
       } catch (e) {
         process.stderr.write("[error] fighter:create failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -14205,10 +14374,10 @@ app.prepare().then(() => {
         // players[0].socketId が null = 作成者のソケットが無い (切断済み)。
         // 作成者が戻れば socketId が復活し、再び参加できる。
         if (match.players[0] && !match.players[0].socketId) return reply({ ok: false, error: "creator-gone" });
-        // P0-H: 切断ペナルティのゲート (新規参加のみ。既存スロットへの復帰は
+        // P0-H + O-GRIEF: 切断・放置/自滅ペナルティのゲート (新規参加のみ。既存スロットへの復帰は
         // 対象外で、自分の試合に戻れなくなるのを防ぐ)。
-        const gate = await fighterCheckDisconnectPenalty(userId);
-        if (gate.blocked) return reply({ ok: false, error: "suspended", suspendedUntil: gate.suspendedUntil });
+        const gate = await fighterCheckPlayGate(userId);
+        if (gate.blocked) return reply(fighterSuspendedReply(gate));
         match.players[1] = { userId, socketId: socket.id, name, slot: 2, rttMs: [] };
         // P2 のキャラクター指定があれば反映する (指定なし・旧クライアントは
         // 作成時の既定 (リンク) のまま)。まだ試合が始まっていないため、
@@ -14249,7 +14418,7 @@ app.prepare().then(() => {
         fighterStartLoop(match);
         fighterStartNetLoop(match);
         fighterBroadcast(match);
-        reply({ ok: true, matchId: match.id, you: 2, started: true, stageId: match.stageId, ...(gate.warning ? { disconnectWarning: true, disconnects: gate.disconnects, warning: "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。" } : {}) });
+        reply({ ok: true, matchId: match.id, you: 2, started: true, stageId: match.stageId, ...fighterGateWarningPart(gate) });
       } catch (e) {
         process.stderr.write("[error] fighter:join failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -14263,10 +14432,10 @@ app.prepare().then(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const userId = socket.data.userId;
         if (gameRateLimited("fighter:quickplay:" + userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
-        // P0-H: 切断ペナルティのゲート (クイックプレイも対象)。
-        const gate = await fighterCheckDisconnectPenalty(userId);
-        if (gate.blocked) return reply({ ok: false, error: "suspended", suspendedUntil: gate.suspendedUntil });
-        const warningPart = gate.warning ? { disconnectWarning: true, disconnects: gate.disconnects, warning: "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。" } : {};
+        // P0-H + O-GRIEF: 切断・放置/自滅ペナルティのゲート (クイックプレイも対象)。
+        const gate = await fighterCheckPlayGate(userId);
+        if (gate.blocked) return reply(fighterSuspendedReply(gate));
+        const warningPart = fighterGateWarningPart(gate);
         // 対戦中ならキューに入れない。待機中の自作ルームは抜けてから入る。
         const prev = fighterMatchOf(socket);
         if (prev) {
@@ -14274,8 +14443,13 @@ app.prepare().then(() => {
           fighterLeaveMatch(socket, prev, "leave");
         }
         const charId = typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId] ? payload.charId : "mario";
-        const stocks = typeof payload?.stocks === "number" ? Math.max(1, Math.min(9, Math.floor(payload.stocks))) : 3;
-        const timeLimit = typeof payload?.timeLimit === "number" ? Math.max(0, Math.min(720, Math.floor(payload.timeLimit))) : 0;
+        // O-RULE: クイックプレイのルールは本家の範囲 (ストック 1〜3本・制限時間 3:00〜7:00)。
+        // なし=0 は最も長い 7:00 に、1〜2分は 3:00 に、9〜12分は 7:00 に寄せる。
+        // コード招待戦 (fighter:create) は従来の広い範囲のまま。
+        const stocks = typeof payload?.stocks === "number" ? Math.max(1, Math.min(3, Math.floor(payload.stocks))) : 3;
+        const timeLimit = typeof payload?.timeLimit === "number"
+          ? (Math.floor(payload.timeLimit) === 0 ? 420 : Math.max(180, Math.min(420, Math.floor(payload.timeLimit))))
+          : 420;
         // §3.3.4: 入場時の RTT を測る。300ms超・計測不能なら入れない。
         const rtt = await fighterMeasureRtt(socket);
         if (rtt === null || rtt > FIGHTER_QP_RTT_MAX_MS) {
@@ -14364,6 +14538,20 @@ app.prepare().then(() => {
           // 送信されてきた taunt は採用しない。
           up: !!raw.up, special: !!raw.special, grab: !!raw.grab, taunt: false,
         };
+        // O-GRIEF: 放置検出用の入力履歴。非空の入力が来たら最終入力時刻を
+        // 更新し、空入力が続く時間を最大放置時間として記録する。
+        // クライアントは 60Hz で最新入力を繰り返し送る (空入力も含む) ため、
+        // 途切れなく測れる。初回は試合開始時刻を基準にする。
+        const nowMs = Date.now();
+        if (!match.lastNonEmptyInputAt) match.lastNonEmptyInputAt = [match.fightStartedAt || nowMs, match.fightStartedAt || nowMs];
+        if (!match.maxIdleMs) match.maxIdleMs = [0, 0];
+        if (fighterInputHasPress(input)) {
+          match.lastNonEmptyInputAt[slot] = nowMs;
+        } else {
+          const idleBase = match.lastNonEmptyInputAt[slot] || match.fightStartedAt || nowMs;
+          const curIdleMs = nowMs - idleBase;
+          if (curIdleMs > (match.maxIdleMs[slot] || 0)) match.maxIdleMs[slot] = curIdleMs;
+        }
         // P0-D: ティック付き入力はキューへ入れる。ティック無し (旧クライアント) は
         // そのまま最新入力として使う (互換性のため、キューには入れない)。
         if (typeof payload.tick === "number" && Number.isFinite(payload.tick)) {
@@ -14478,6 +14666,9 @@ app.prepare().then(() => {
           match.hasTickedInput = [false, false];
           match.fightStartedAt = Date.now();
           match.disconnectStartedAt = [0, 0];
+          // O-GRIEF: 新しい試合のため放置の履歴を振り出しに戻す。
+          match.lastNonEmptyInputAt = [Date.now(), Date.now()];
+          match.maxIdleMs = [0, 0];
           match.tickHistory = [];
           match.lastActive = Date.now();
           if (match.disconnectTimers[0]) { clearTimeout(match.disconnectTimers[0]); match.disconnectTimers[0] = null; }

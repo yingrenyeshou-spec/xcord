@@ -3960,6 +3960,29 @@ function countdownDisplay(countdown: number, goTimer: number): string | null {
   if (goTimer > 0) return "GO!";
   return null;
 }
+// O-BGM: オンライン対戦の通知音 (WebAudio の短いビープ。控えめに)。
+// クリックゲームと同じく派手な演出は避け、短い正弦波だけにする。
+// 音が出なくても対戦は続ける (失敗は握りつぶす)。
+let fighterOnlineAudioCtx: AudioContext | null = null;
+function fighterOnlineBeep(freq: number, durSec: number, delaySec = 0, vol = 0.08) {
+  if (typeof window === "undefined") return;
+  try {
+    fighterOnlineAudioCtx ??= new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+    const ctx = fighterOnlineAudioCtx;
+    if (ctx.state === "suspended") void ctx.resume();
+    const t0 = ctx.currentTime + delaySec;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(vol, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + durSec + 0.05);
+  } catch { /* noop */ }
+}
 // リザルト画面の集計 (本家と同じ): Total = KOs − Falls。
 function fighterResultTotal(kos: number, falls: number): number { return kos - falls; }
 // 順位: 残ストック → KO数 → 与ダメージの順 (本家の厳密な規則は未確認のため暫定)。
@@ -6955,6 +6978,10 @@ export default function FighterOnline() {
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
   const [onlineTimeLimit, setOnlineTimeLimit] = useState(420);
+  // O-RULE: クイックプレイのルールは本家の範囲 (ストック 1〜3本・制限時間 3:00〜7:00)。
+  // コード対戦 (フレンド戦) のルール (onlineStocks/onlineTimeLimit) とは別に持つ。
+  const [qpStocks, setQpStocks] = useState(3);
+  const [qpTimeLimit, setQpTimeLimit] = useState(420);
   // O-QOFF: クイックプレイの「ルールおまかせ」。オンにするとルールを問わず
   // 広く相手を探し、対戦ルールは相手のルールになる (コード対戦には影響しない)。
   const [onlineRuleAny, setOnlineRuleAny] = useState(false);
@@ -6962,6 +6989,11 @@ export default function FighterOnline() {
   const [resultStage, setResultStage] = useState(0);
   const [countdownNum, setCountdownNum] = useState<string | null>(null);
   const [goFlash, setGoFlash] = useState(false);
+  // O-RTF: 試合開始時の「READY TO FIGHT!」掛け声表示 (本家はステージイントロ →
+  // READY TO FIGHT! → 3・2・1・GO!)。fighter:start で 1.2 秒だけ出し、
+  // その間はカウントダウン数字を隠す (数字の「3」の代わりに掛け声が出る形)。
+  const [readyFlash, setReadyFlash] = useState(false);
+  const readyFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [joinCode, setJoinCode] = useState("");
   const [mySlot, setMySlot] = useState<number | null>(null);
   const [opponentName, setOpponentName] = useState("");
@@ -7025,7 +7057,18 @@ export default function FighterOnline() {
   // hud とは別 state (netstats は state チャンネルとは別経路で届く)。
   const [net, setNet] = useState<FighterNetStats | null>(null);
   // P0-H: 切断ペナルティの警告 / 利用停止期限 (fighter:create/join の応答から)。
-  const [penalty, setPenalty] = useState<{ warning?: string; suspendedUntil?: number } | null>(null);
+  // O-GRIEF: grief が true なら利用停止の理由は放置・自滅 (表示文言を変える)。
+  const [penalty, setPenalty] = useState<{ warning?: string; suspendedUntil?: number; grief?: boolean } | null>(null);
+  // O-BGM: オンライン対戦のトースト通知 (マッチング成立・試合開始・結果)。
+  // 控えめな1行表示で、4秒で消える。
+  const [onlineToast, setOnlineToast] = useState<{ id: number; text: string } | null>(null);
+  const onlineToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showOnlineToast = (text: string) => {
+    if (onlineToastTimerRef.current) clearTimeout(onlineToastTimerRef.current);
+    const id = Date.now();
+    setOnlineToast({ id, text });
+    onlineToastTimerRef.current = setTimeout(() => setOnlineToast((prev) => (prev && prev.id === id ? null : prev)), 4000);
+  };
   // P1-1: クイックプレイの待機中通知・自分のキャラ別レート。
   const [qpStatus, setQpStatus] = useState<FighterQuickplayStatus | null>(null);
   const [myRatings, setMyRatings] = useState<FighterRatingEntry[] | null>(null);
@@ -7276,6 +7319,19 @@ export default function FighterOnline() {
       setQpStatus(null);
       setPhase("fight");
       setError(null);
+      // O-RTF: 試合開始の掛け声「READY TO FIGHT!」を 1.2 秒だけ表示する。
+      // O-BGM: マッチング成立・試合開始の通知 (控えめなビープ + トースト)。
+      setReadyFlash(true);
+      if (readyFlashTimerRef.current) clearTimeout(readyFlashTimerRef.current);
+      readyFlashTimerRef.current = setTimeout(() => setReadyFlash(false), 1200);
+      if (info.quickplay) {
+        showOnlineToast("マッチングしました！対戦開始");
+        fighterOnlineBeep(880, 0.12);
+        fighterOnlineBeep(1174, 0.12, 0.14);
+      } else {
+        showOnlineToast("対戦開始！");
+        fighterOnlineBeep(880, 0.12);
+      }
     });
     onEnd((info: FighterEndInfo) => {
       setEndInfo(info);
@@ -7283,6 +7339,22 @@ export default function FighterOnline() {
       // P0-2: 結果の記録はサーバー側 (fighterEndMatch → GameResult) が正本で行う。
       // ここで reportGameResult を呼ぶと二重記録になるため呼ばない。
       reportedRef.current = true;
+      // O-RTF: 試合が終わったら掛け声表示を消す (次の開始まで残さない)。
+      setReadyFlash(false);
+      if (readyFlashTimerRef.current) clearTimeout(readyFlashTimerRef.current);
+      // O-BGM: 結果の通知 (控えめなビープ + トースト)。
+      const my = getMySlot();
+      if (info.winner === 0) {
+        showOnlineToast("引き分け");
+        fighterOnlineBeep(660, 0.12);
+      } else if (my && info.winner === my) {
+        showOnlineToast("勝利！");
+        fighterOnlineBeep(880, 0.12);
+        fighterOnlineBeep(1318, 0.14, 0.14);
+      } else {
+        showOnlineToast("敗北…");
+        fighterOnlineBeep(392, 0.15);
+      }
     });
     onRematchRequest((info) => {
       // 結果画面でのみ受け付ける。自分が既に申し込み済みなら、相手も
@@ -7354,6 +7426,9 @@ export default function FighterOnline() {
     return () => {
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
+      // O-RTF/O-BGM: 掛け声・トーストのタイマーを止める (アンマウント後の setState を防ぐ)。
+      if (readyFlashTimerRef.current) clearTimeout(readyFlashTimerRef.current);
+      if (onlineToastTimerRef.current) clearTimeout(onlineToastTimerRef.current);
     };
   }, []);
 
@@ -8020,7 +8095,8 @@ export default function FighterOnline() {
   // warning は ok でも付く場合があり、suspendedUntil は利用停止の拒否時に付く。
   const applyPenaltyAck = (res: FighterAck) => {
     if (res.warning || typeof res.suspendedUntil === "number") {
-      setPenalty({ warning: res.warning, suspendedUntil: res.suspendedUntil });
+      // O-GRIEF: 利用停止の理由が放置・自滅のときは表示文言を変える。
+      setPenalty({ warning: res.warning, suspendedUntil: res.suspendedUntil, grief: res.grief === true || res.griefWarning === true });
     } else {
       setPenalty(null);
     }
@@ -8041,11 +8117,12 @@ export default function FighterOnline() {
   // P1-1: クイックプレイのキューに入る (選んだキャラとルールで探す)。
   // P1-3: ステージ希望も送る (サーバーがマッチ時に両者の希望を解決する)。
   // O-QOFF: ルールおまかせのときはルールを送らず、相手のルールで対戦する。
+  // O-RULE: クイックプレイのルールは本家の範囲 (qpStocks/qpTimeLimit)。
   const handleQuickplay = async () => {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinQuickplay(charId, onlineStocks, onlineTimeLimit, stageWishes, onlineRuleAny);
+    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
@@ -8288,6 +8365,14 @@ export default function FighterOnline() {
 .fg-ko-burst { display: inline-block; animation: fg-ko-burst 0.9s ease-out; }
 .fg-winner-flame { display: inline-block; animation: fg-winner-flame 0.35s ease-in-out infinite; }
 `}</style>
+      {/* O-BGM: オンライン対戦のトースト通知 (マッチング成立・試合開始・結果)。 */}
+      {onlineToast && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2">
+          <div className="fg-fade-up rounded-full bg-slate-900/90 px-4 py-2 text-sm font-bold text-white shadow-[0_8px_32px_rgba(0,0,0,0.5)] ring-1 ring-white/20">
+            {onlineToast.text}
+          </div>
+        </div>
+      )}
       <div className="mb-3 flex items-center justify-between gap-2">
         <h3 className="fg-font text-lg font-bold text-white">オンライン対戦</h3>
         <div className="flex items-center gap-2">
@@ -8330,10 +8415,13 @@ export default function FighterOnline() {
             対戦コードを作って相手に送るか、もらったコードで参加します。対戦はサーバーで進行するので、どちらかが遅れても判定はズレません。
           </p>
           {/* P0-H: 切断ペナルティの警告 / 利用停止の残り時間。 */}
+          {/* O-GRIEF: 放置・自滅による利用停止のときは文言を変える。 */}
           {penalty && (penalty.warning || typeof penalty.suspendedUntil === "number") && (
             <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-center text-sm font-bold text-amber-200">
               {typeof penalty.suspendedUntil === "number" && penalty.suspendedUntil > Date.now()
-                ? `切断が多いため、オンライン対戦はあと約${Math.max(1, Math.ceil((penalty.suspendedUntil - Date.now()) / 60000))}分できません。`
+                ? penalty.grief
+                  ? `放置や自滅が多いため、オンライン対戦はあと約${Math.max(1, Math.ceil((penalty.suspendedUntil - Date.now()) / 60000))}分できません。`
+                  : `切断が多いため、オンライン対戦はあと約${Math.max(1, Math.ceil((penalty.suspendedUntil - Date.now()) / 60000))}分できません。`
                 : penalty.warning || "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。"}
             </div>
           )}
@@ -8544,7 +8632,41 @@ export default function FighterOnline() {
                 <div className="mt-0.5 text-xs text-white/60">
                   {onlineRuleAny
                     ? "ルールおまかせで広く相手を探します。対戦ルールは相手のルールになります。回線が不安定なときは入れません。"
-                    : "戦闘力の近い相手と自動で対戦します。選んだキャラとルールで探します。回線が不安定なときは入れません。"}
+                    : "戦闘力の近い相手と自動で対戦します。下のルール（1〜3ストック・3〜7分）で探します。回線が不安定なときは入れません。"}
+                </div>
+                {/* O-RULE: クイックプレイのルール選択 (本家の範囲: ストック 1〜3本・制限時間 3:00〜7:00)。
+                    コード対戦のルールとは別。ルールおまかせのときは送らないため無効化する。 */}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-white/60">ストック</span>
+                  {[1, 2, 3].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      disabled={onlineRuleAny}
+                      onClick={() => setQpStocks(n)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStocks === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                  <span className="ml-2 text-xs text-white/60">制限時間</span>
+                  {[
+                    { v: 180, label: "3分" },
+                    { v: 240, label: "4分" },
+                    { v: 300, label: "5分" },
+                    { v: 360, label: "6分" },
+                    { v: 420, label: "7分" },
+                  ].map((o) => (
+                    <button
+                      key={o.v}
+                      type="button"
+                      disabled={onlineRuleAny}
+                      onClick={() => setQpTimeLimit(o.v)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpTimeLimit === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                    >
+                      {o.label}
+                    </button>
+                  ))}
                 </div>
                 {/* O-QOFF: ルールおまかせのトグル (本家は優先ルールをオフにできる)。 */}
                 <button
@@ -8777,7 +8899,14 @@ export default function FighterOnline() {
               </div>
             )}
 
-            {phase === "fight" && (countdownNum || goFlash) && (
+            {/* O-RTF: 試合開始の掛け声「READY TO FIGHT!」(本家は READY TO FIGHT! → 3・2・1・GO!)。
+                1.2 秒だけ出し、その間はカウントダウン数字を隠す。 */}
+            {phase === "fight" && readyFlash && (
+              <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-2">
+                <span className="fg-cd-pop fg-font bg-gradient-to-b from-amber-200 via-orange-500 to-red-600 bg-clip-text text-center text-5xl font-black text-transparent drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)] sm:text-7xl">{READY_TO_FIGHT_LABEL}</span>
+              </div>
+            )}
+            {phase === "fight" && !readyFlash && (countdownNum || goFlash) && (
               <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
                 <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font bg-gradient-to-b from-amber-200 via-orange-500 to-red-600 bg-clip-text text-8xl font-black text-transparent drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
               </div>

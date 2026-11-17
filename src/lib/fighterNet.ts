@@ -178,6 +178,12 @@ export type FighterAck = {
   stageId?: string;
   /** P0-H: 切断ペナルティの警告文 (ok でも付く場合がある)。 */
   warning?: string;
+  /** O-GRIEF: 放置・自滅ペナルティの警告 (ok でも付く場合がある)。 */
+  griefWarning?: boolean;
+  /** O-GRIEF: 直近30試合の放置・自滅の違反回数。 */
+  griefs?: number;
+  /** O-GRIEF: 利用停止の理由が放置・自滅 (error: "suspended-grief" のとき true)。 */
+  grief?: boolean;
   /** P0-H: オンライン対戦の利用停止期限 (Date.now() 基準の epoch ms)。 */
   suspendedUntil?: number;
   /** P1-1: クイックプレイのキューに入ったかどうか。 */
@@ -223,6 +229,8 @@ const ERROR_TEXT: Record<string, string> = {
   denied: "対戦に参加できません。",
   // P0-H: 切断ペナルティによる一時利用停止。
   suspended: "切断が多いため、オンライン対戦が一時的にできません。しばらく待ってください。",
+  // O-GRIEF: 放置・自滅ペナルティによる一時利用停止。
+  "suspended-grief": "放置や自滅が多いため、オンライン対戦が一時的にできません。しばらく待ってください。",
   // P1-1: クイックプレイの入場ブロック (RTT 300ms超・計測不能)。
   unstable: "接続が不安定です。回線を確認してからもう一度お試しください。",
   // O-ELITE-UI: エリートの出入りでリマッチ不可 (サーバーが elite-no-rematch を返す)。
