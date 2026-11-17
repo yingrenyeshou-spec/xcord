@@ -165,6 +165,9 @@ export const FIGHTER_KEYFRAMES: Record<string, Record<string, KeyframeList>> = {
     jab: [[1,{armReach:0.4,armUp:0.3,lean:0.1,legFwdX:6}],[3,{armReach:0.4,armUp:0.2,lean:0.1,legFwdX:8}],[5,{armReach:0.5,armUp:0.1,lean:0.1,legFwdX:8}],[6,{armReach:1,armUp:0.1,lean:0.12,legFwdX:8}],[7,{armReach:1,armUp:0.1,lean:0.12,legFwdX:8}],[14,{armReach:0.4,armUp:0.3,lean:0.1}],[22,{armReach:0.4,armUp:0.3,lean:0.05}]],
     nair: [[1,{armUp:0.2,crouch:0.4,lean:0.1,legBackLift:4,legFwdLift:8}],[4,{armReach:0.4,armUp:0,crouch:0.4,lean:0.12,legFwdLift:8}],[7,{armReach:0.6,armUp:-0.2,crouch:0.4,lean:0.14,legFwdLift:8}],[8,{armReach:1,armUp:-0.4,crouch:0.3,lean:0.14,legBackLift:6,legFwdLift:6}],[9,{armReach:1,armUp:-0.4,crouch:0.3,lean:0.14,legBackLift:6,legFwdLift:6}],[18,{armReach:0.3,armUp:-0.1,crouch:0.3,lean:0.1}],[28,{armUp:0.2,crouch:0.3,lean:0.1}]],
     neutralB: [[1,{armReach:0.4,armUp:0.3,lean:0.1,legFwdX:6}],[14,{armReach:0.3,armUp:0.3,crouch:0.4,lean:0.15}],[26,{armReach:0.5,armUp:0,lean:0.15,legFwdX:8}],[27,{armReach:1,armUp:0.1,lean:0.1,legFwdX:8}],[30,{armReach:1,armUp:0,lean:0.05}],[40,{armBackReach:0.5,armReach:0.5,lean:-0.05}],[54,{armBackReach:0.4,armReach:0.4,lean:0}],[82,{armReach:0.4,armUp:0.3,lean:0.05}]],
+    // デビルフィスト (S-M10。近似。無出典 GIF。発生 16F・判定 F16-22・総 66F)。
+    // F6-9 無敵。F16 に拳を突き出し、F22 まで保持してから引く。
+    sideB: [[1,{armReach:0.4,armUp:0.3,lean:0.1,legFwdX:6}],[6,{armUp:0.2,crouch:0.4,lean:0.2,legBackX:-8,legFwdX:10}],[15,{armReach:0.7,armUp:0.1,lean:0.2,legBackX:-10,legFwdX:12}],[16,{armReach:1,armUp:0.1,lean:0.25,legBackX:-10,legFwdX:14}],[22,{armReach:1,armUp:0.1,lean:0.25,legBackX:-10,legFwdX:14}],[40,{armReach:0.3,armUp:0.2,crouch:0.4,lean:0.15}],[66,{armReach:0.4,armUp:0.3,lean:0.05}]],
     uair: [[1,{armUp:0.5,lean:-0.08,legFwdLift:14,legFwdX:4}],[2,{armUp:0.5,lean:-0.1,legFwdLift:16,legFwdX:4}],[3,{armUp:0.3,lean:-0.12,legFwdLift:18,legFwdX:6}],[4,{armUp:0.3,lean:-0.12,legFwdLift:20,legFwdX:4,scaleY:1.06}],[5,{lean:-0.12,legFwdLift:20,legFwdX:6,scaleY:1.06}],[6,{lean:-0.12,legFwdLift:18,legFwdX:8,scaleY:1.05}],[19,{armUp:0.4,crouch:0.3,lean:-0.1,legFwdLift:14}],[33,{armUp:0.3,lean:-0.05,legFwdLift:10}]],
     upB: [[1,{armReach:0.4,armUp:0.3,lean:0.1,legFwdX:6}],[6,{armReach:0.3,armUp:0.3,crouch:0.6,lean:0.1}],[11,{armReach:0.4,armUp:0.4,crouch:0.5,lean:0}],[12,{armBackReach:0.4,armBackUp:0.8,armReach:0.4,armUp:0.8,lean:-0.08,legFwdLift:6,scaleY:1.06}],[39,{armBackReach:0.4,armBackUp:0.8,armReach:0.4,armUp:0.8,lean:-0.08,legFwdLift:6,scaleY:1.06}],[66,{armReach:0.4,armUp:0.3,lean:0.05}]],
     usmash: [[1,{armBackUp:-0.3,armUp:-0.3,crouch:0.6,lean:0.1,legBackX:-8,legFwdX:6}],[6,{armUp:-0.2,crouch:0.7,lean:0.15,legBackX:-8,legFwdX:8}],[11,{armReach:0.2,armUp:0.8,crouch:0.6,lean:-0.1,legBackX:-8,legFwdX:10}],[12,{armReach:0.2,armUp:1,lean:-0.14,legBackX:-8,legFwdX:8,scaleY:1.05}],[13,{armReach:0.2,armUp:1,lean:-0.14,legBackX:-8,legFwdX:8,scaleY:1.05}],[17,{armReach:0.2,armUp:1,lean:-0.14,legBackX:-8,legFwdX:8,scaleY:1.05}],[30,{armReach:0.2,armUp:0.8,lean:-0.05,legFwdX:6}],[47,{armReach:0.4,armUp:0.3,lean:0.05}]],
@@ -232,6 +235,10 @@ export const FIGHTER_KEYFRAMES: Record<string, Record<string, KeyframeList>> = {
     getupAttack: [[1,{armReach:0.3,crouch:0.7,lean:0.2}],[8,{armReach:0.5,crouch:0.5,lean:0.15}],[16,{armReach:0.8,crouch:0.3,lean:0.15}],[17,{armReach:1,armUp:0.1,lean:0.2,legFwdX:8}],[21,{armReach:1,armUp:0,lean:0.2,legFwdX:10}],[31,{armReach:0.6,lean:0.1}],[45,{armReach:0.3,lean:0}]],
     jab: [[1,{armReach:0.5,armUp:0.8,lean:0,legFwdX:6}],[3,{armReach:0.2,armUp:1,lean:-0.05,legFwdX:6}],[6,{armReach:-0.2,armUp:1,crouch:0.2,lean:0.1,legBackX:-6,legFwdX:8}],[7,{armReach:1,armUp:-0.2,crouch:0.2,lean:0.3,legBackX:-10,legFwdX:12}],[8,{armReach:1,armUp:-0.2,crouch:0.2,lean:0.3,legBackX:-10,legFwdX:12}],[15,{armReach:0.8,armUp:-0.2,crouch:0.3,lean:0.25,legBackX:-8,legFwdX:10}],[23,{armReach:0.6,armUp:0.2,lean:0.05,legFwdX:6}]],
     nair: [[1,{armReach:-0.2,lean:0.15,legFwdLift:6,legFwdX:14}],[3,{armBackReach:0.4,lean:0.2,legFwdLift:10,legFwdX:10}],[6,{armReach:-0.3,lean:0.15,legFwdLift:8,legFwdX:16}],[7,{armReach:-0.2,lean:0.15,legFwdLift:6,legFwdX:18}],[19,{armReach:-0.2,lean:0.12,legFwdLift:6,legFwdX:16}],[31,{armReach:-0.2,lean:0.1,legFwdLift:4,legFwdX:16}],[34,{lean:0.05,legFwdLift:2,legFwdX:12}],[38,{armReach:0.2,lean:0,legFwdX:8}]],
+    // L-11 (2026-11-17・manifest 136): リンク横B (ブーメラン投げ) の近似キーフレーム。
+    // ソース GIF が無いため報告書の記述 (体の後ろからの振りかぶり・ややアンダースロー) からの手作り。
+    // 発生 27F / 総 45F に合わせる。正確なトレースではないため要再確認。
+    sideB: [[1,{armReach:0.2,lean:0.05}],[14,{armBackReach:0.6,lean:-0.1,legFwdX:6}],[27,{armReach:1,armUp:-0.2,lean:0.2,legFwdX:8}],[35,{armReach:0.5,lean:0.1}],[45,{armReach:0.1,lean:0.02}]],
     uair: [[1,{armReach:1,armUp:0,crouch:0.3,lean:0.15,legFwdLift:4}],[5,{armReach:1,armUp:0,crouch:0.3,lean:0.1}],[10,{armReach:0.2,armUp:1,lean:-0.05,legBackLift:4,legFwdLift:6}],[11,{armBackUp:0.3,armReach:0.1,armUp:1,lean:-0.35,legBackX:-10,legFwdX:12,scaleY:1.05}],[35,{armReach:0.1,armUp:1,lean:-0.3,legBackX:-8,legFwdX:10}],[59,{armReach:0.8,armUp:0.2,lean:0.05,legFwdX:6}]],
     upB: [[1,{armReach:0.3,armUp:0.8,lean:0,legBackX:-8,legFwdX:8}],[3,{armReach:-0.2,armUp:1,crouch:0.3,lean:-0.1,legBackX:-6,legFwdX:8}],[6,{armReach:1,armUp:0,crouch:0.3,lean:0.25,legBackX:-10,legFwdX:12}],[7,{armReach:1,armUp:0,crouch:0.3,lean:0.3,legBackX:-12,legFwdX:14}],[8,{armReach:1,armUp:0,crouch:0.3,lean:0.3,legBackX:-12,legFwdX:14}],[42,{armReach:0.8,armUp:0.2,lean:0.1,legFwdX:6}],[76,{armReach:0.8,armUp:-0.2,crouch:0.4,lean:0.2,legBackX:-8,legFwdX:10}]],
     upBAir: [[1,{armReach:1,armUp:0.3,lean:0.05,legBackLift:4,legFwdLift:4,legFwdX:6}],[4,{armReach:0.8,armUp:0.5,lean:0.1,legFwdLift:6,legFwdX:6}],[7,{armReach:1,armUp:0,lean:0.15,legBackLift:4,legFwdLift:6,legFwdX:8}],[8,{armReach:1,armUp:0,lean:0.15,legBackLift:4,legFwdLift:8,legFwdX:8}],[28,{armReach:0.8,armUp:0.2,lean:0,legBackLift:6,legFwdLift:6,legFwdX:6}],[49,{armReach:0.8,armUp:0.5,lean:-0.1,legBackLift:4,legFwdLift:6,legFwdX:6}],[70,{armReach:1,armUp:0.2,lean:0.05,legFwdLift:4,legFwdX:6}],[92,{armReach:0.3,armUp:0.8,lean:-0.05,legFwdLift:4,legFwdX:4}]],
@@ -375,19 +382,19 @@ export const FIGHTER_KEYFRAMES: Record<string, Record<string, KeyframeList>> = {
 export const THROW_RELEASE_F: Record<string, Record<string, number>> = {
   bowser: {b:19,d:35,f:36,u:21},
   donkeyKong: {b:15,d:19,u:14},
-  falcon: {b:12,d:18,f:16,u:12},
+  falcon: {b:12,d:21,f:13,u:12},
   fox: {b:10,d:34,f:11,u:7},
   ganondorf: {b:12,d:23,f:11,u:11},
   kazuya: {b:46,d:34,f:11,u:14},
-  kirby: {b:41,d:26,f:45,u:51},
+  kirby: {b:41,d:58,f:45,u:58},
   krool: {b:32,d:40,f:28,u:67},
   link: {b:14,d:24,f:13,u:28},
   mario: {b:44,d:18,f:13,u:18},
-  marth: {b:15,d:14,f:15,u:14},
-  pikachu: {b:26,d:21,f:30,u:16},
+  marth: {b:19,d:20,f:18,u:13},
+  pikachu: {b:26,d:29,f:30,u:16},
   samus: {b:12,d:21,f:16,u:16},
-  steve: {b:24,d:15,f:13,u:18},
-  yoshi: {b:20,d:14,f:13,u:14},
+  steve: {b:24,d:20,f:14,u:19},
+  yoshi: {b:20,d:25,f:15,u:13},
 };
 // END GENERATED TABLE
 
@@ -398,11 +405,32 @@ function accumulateTo(list: KeyframeList, upTo: number): KeyframePose {
   return acc;
 }
 
-/** キーフレーム列を進行フレーム (60fps) で線形補間する。範囲外は端でクランプ。 */
+/**
+ * キーフレーム列を進行フレーム (60fps) で線形補間する。範囲外は端でクランプ。
+ * 末尾切れ (S-M8/§C-5): 最後のキーフレームが技の総フレームより早い技 (スティーブ
+ * 7技・カービィ11技・フォックス横B・ヨッシー下Bなど20技) は、後隙の間ずっと
+ * 最後のポーズで固まってしまう。後隙のポーズは空き (＝ニュートラルと同じ) の
+ * はずなので、最後のキーフレームを過ぎたら 6F かけてニュートラルへ戻す。
+ * scaleY/scaleX は中立値が 1 のため (p-1) をフェードする。
+ */
 function interpList(list: KeyframeList, frameF: number): KeyframePose {
   const n = list.length;
   if (frameF <= list[0][0]) return { ...list[0][1] };
-  if (frameF >= list[n - 1][0]) return accumulateTo(list, n - 1);
+  if (frameF >= list[n - 1][0]) {
+    const last = accumulateTo(list, n - 1);
+    const over = frameF - list[n - 1][0];
+    const FADE_F = 6;
+    if (over >= FADE_F) return {};
+    const s = 1 - over / FADE_F;
+    const out: KeyframePose = {};
+    (Object.keys(last) as (keyof KeyframePose)[]).forEach((k) => {
+      const v = last[k];
+      if (v === undefined) return;
+      if (k === "scaleY" || k === "scaleX") out[k] = 1 + (v - 1) * s;
+      else out[k] = v * s;
+    });
+    return out;
+  }
   let i = 0;
   while (i < n - 2 && list[i + 1][0] <= frameF) i++;
   const f0 = list[i][0];

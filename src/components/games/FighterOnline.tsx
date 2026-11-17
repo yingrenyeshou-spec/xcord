@@ -20,7 +20,7 @@ import {
   respondRematch, sendInput,
   type FighterEndInfo, type FighterStartInfo,
 } from "@/lib/fighterNet";
-import { Dices, Keyboard, X } from "lucide-react";
+import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
 type Phase = "lobby" | "waiting" | "fight" | "result";
 
@@ -28,6 +28,174 @@ const STAGE_W = 1280;
 const STAGE_H = 720;
 // P1/P2 の識別色。本家と同じ配色 (SmashWiki「8-Player Smash」: P1 赤・P2 青・P3 黄・P4 緑)。
 const COLORS = ["#ff2222", "#2266ff", "#ffd60a", "#2ecc40"];
+
+
+// ---- コントローラー (Gamepad API。両ファイルで同一) ----
+// standard mapping 前提。複数台ある場合は最初の1台を使う。
+// キーボードだけのときは一切影響しない (パッド未接続なら常に無入力)。
+type PadAction = "attack" | "special" | "jump" | "shield" | "grab" | "taunt" | "pause";
+const PAD_ACTIONS: { id: PadAction | "move"; label: string; fixed?: string }[] = [
+  { id: "attack", label: "攻撃" },
+  { id: "special", label: "必殺技" },
+  { id: "jump", label: "ジャンプ" },
+  { id: "shield", label: "シールド" },
+  { id: "grab", label: "つかみ" },
+  { id: "taunt", label: "アピール" },
+  { id: "pause", label: "ポーズ" },
+  { id: "move", label: "移動", fixed: "左スティック / 十字キー" },
+];
+const PAD_BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "セレクト", "スタート", "左スティック押し込み", "右スティック押し込み", "十字上", "十字下", "十字左", "十字右", "ホーム"];
+type PadMapping = Record<PadAction, number[]>;
+const DEFAULT_PAD_MAPPING: PadMapping = {
+  attack: [0],
+  special: [1],
+  jump: [2, 3],
+  shield: [4, 5],
+  grab: [6, 7],
+  taunt: [8],
+  pause: [9],
+};
+const PAD_MAPPING_KEY = "fighterPadMapping.v1";
+function clonePadMapping(m: PadMapping): PadMapping {
+  return {
+    attack: [...m.attack], special: [...m.special], jump: [...m.jump],
+    shield: [...m.shield], grab: [...m.grab], taunt: [...m.taunt], pause: [...m.pause],
+  };
+}
+function loadPadMapping(): PadMapping {
+  if (typeof window === "undefined") return clonePadMapping(DEFAULT_PAD_MAPPING);
+  try {
+    const raw = window.localStorage.getItem(PAD_MAPPING_KEY);
+    if (!raw) return clonePadMapping(DEFAULT_PAD_MAPPING);
+    const p = JSON.parse(raw) as Partial<Record<PadAction, unknown>>;
+    if (!p || typeof p !== "object") return clonePadMapping(DEFAULT_PAD_MAPPING);
+    const out = clonePadMapping(DEFAULT_PAD_MAPPING);
+    (Object.keys(DEFAULT_PAD_MAPPING) as PadAction[]).forEach((k) => {
+      const v = p[k];
+      if (Array.isArray(v)) {
+        const nums = v.filter(
+          (n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n < PAD_BUTTON_NAMES.length,
+        );
+        if (nums.length > 0) out[k] = nums;
+      }
+    });
+    return out;
+  } catch {
+    return clonePadMapping(DEFAULT_PAD_MAPPING);
+  }
+}
+function savePadMapping(m: PadMapping): void {
+  try { window.localStorage.setItem(PAD_MAPPING_KEY, JSON.stringify(m)); } catch { /* 保存失敗は無視 */ }
+}
+function firstPad(): Gamepad | null {
+  if (typeof navigator === "undefined" || !navigator.getGamepads) return null;
+  const pads = navigator.getGamepads();
+  for (const p of pads) if (p && p.connected) return p;
+  return null;
+}
+const PAD_DEADZONE = 0.4;
+function readPadInput(mapping: PadMapping): { input: FighterInput; pause: boolean } {
+  const empty: FighterInput = {
+    left: false, right: false, jump: false, up: false, attack: false,
+    special: false, grab: false, taunt: false, down: false, shield: false,
+  };
+  const pad = firstPad();
+  if (!pad) return { input: empty, pause: false };
+  const pressed = (idx: number) => pad.buttons[idx]?.pressed ?? false;
+  const any = (list: number[]) => list.some(pressed);
+  const ax = pad.axes[0] ?? 0;
+  const ay = pad.axes[1] ?? 0;
+  const input: FighterInput = {
+    left: ax < -PAD_DEADZONE || pressed(14),
+    right: ax > PAD_DEADZONE || pressed(15),
+    up: ay < -PAD_DEADZONE || pressed(12),
+    down: ay > PAD_DEADZONE || pressed(13),
+    jump: any(mapping.jump),
+    attack: any(mapping.attack),
+    special: any(mapping.special),
+    shield: any(mapping.shield),
+    grab: any(mapping.grab),
+    taunt: any(mapping.taunt),
+  };
+  return { input, pause: any(mapping.pause) };
+}
+
+// ---- フルスクリーン (両ファイルで同一) ----
+function useFullscreen(wrapRef: { current: HTMLDivElement | null }): { isFullscreen: boolean; toggleFullscreen: () => void } {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(document.fullscreenElement != null);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  const toggleFullscreen = () => {
+    if (typeof document === "undefined") return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else if (wrapRef.current) {
+      void wrapRef.current.requestFullscreen().catch(() => {});
+    }
+  };
+  return { isFullscreen, toggleFullscreen };
+}
+function FullscreenButton({ isFullscreen, onToggle, className }: { isFullscreen: boolean; onToggle: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={isFullscreen ? "全画面を終了" : "全画面表示"}
+      title={isFullscreen ? "全画面を終了" : "全画面表示"}
+      className={className ?? "inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"}
+    >
+      {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+      {isFullscreen ? "全画面終了" : "全画面"}
+    </button>
+  );
+}
+
+// ---- コントローラー設定 UI (両ファイルで同一) ----
+function PadConfigSection({ padName, mapping, rebindAction, onRebind, onReset }: {
+  padName: string | null;
+  mapping: PadMapping;
+  rebindAction: PadAction | null;
+  onRebind: (a: PadAction | null) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="mt-3 space-y-2 rounded-2xl border border-white/15 bg-white/5 p-3">
+      <div className="text-sm font-bold text-white">コントローラー</div>
+      <p className="text-[11px] text-white/60 leading-relaxed">
+        {padName ? `接続中：${padName}` : "コントローラーは未接続です。つなぐとここに名前が出ます。"}
+      </p>
+      <div className="space-y-1">
+        {PAD_ACTIONS.map((a) => {
+          const isMove = a.id === "move";
+          const btns = isMove
+            ? (a.fixed ?? "")
+            : mapping[a.id as PadAction].map((i) => PAD_BUTTON_NAMES[i] ?? `${i}番`).join(" / ");
+          const listening = !isMove && rebindAction === a.id;
+          return (
+            <div key={a.id} className="flex items-center gap-2 text-xs">
+              <span className="w-16 shrink-0 font-bold text-white/85">{a.label}</span>
+              <span className="min-w-0 flex-1 truncate text-white/70">{listening ? "ボタンを押してください…" : btns}</span>
+              {isMove ? (
+                <span className="text-[10px] text-white/40">固定</span>
+              ) : listening ? (
+                <button type="button" onClick={() => onRebind(null)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">キャンセル</button>
+              ) : (
+                <button type="button" onClick={() => onRebind(a.id as PadAction)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">変更</button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={onReset} className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">デフォルトに戻す</button>
+        <span className="text-[10px] text-white/40">割り当てはこの端末に保存されます。移動は左スティック / 十字キー固定です。</span>
+      </div>
+    </div>
+  );
+}
 
 // ---- 動き (アニメーション) ----
 // エンジンの状態 (vx / 接地 / 攻撃 / シールド / 被弾等) から、その瞬間のポーズを
@@ -2360,6 +2528,9 @@ function updateLandingDust(
     const hardTumble = landed && p.vy > 650 && (Math.abs(p.tumble) > 0.05 || p.hitstun > 0);
     if (meteorBounce || hardTumble) {
       spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, meteorBounce ? 14 : 10);
+    } else if (landed) {
+      // V-DUST1: 通常の着地でも小さい土煙 (本家は通常着地でもダストが出る)。
+      spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 3);
     }
     if (f.grounded) meteor[i] = null;
     else if (meteor[i] != null && time - (meteor[i] as number) >= 0.5) meteor[i] = null;
@@ -3008,9 +3179,9 @@ function swordAngleFor(arc: SwordArc, kind: string, t: number, startup: number, 
 // 42 が何も描かず、「攻撃しているのに腕・足が出ない」状態だった (FEEL_COMPLAINTS §2)。
 // 新しきい値では 218 すべてが active 相で 1 本は描かれる (しきい値を下げたため、
 // 旧しきい値でのプローブ確認はそのまま成り立つ)。
-// 非攻撃時は常に描く (§37): 安静位置 (画像の足元・肩先) で手足を出すため、
-// 待機でも手足が常時見える。画像の脚と二重に見えないよう、脚は画像の足元から
-// 生やし、手は画像の手先に重ねる。
+// 待機・中立では描かない: 写真に手足が既にあるため、安静位置に重ねると
+// 余分な手足が生えて見える。しきい値を超えた変位があるときだけ描く
+// (攻撃の振り・崖つかまりの腕上げ・起き上がりなど)。
 function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim, u: number): void {
   const ch = getCharacter(f.charId);
   const c = ch.colors;
@@ -3045,8 +3216,8 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
   } else {
     // 前腕: 肩から拳への腕 + 拳 (前に伸ばした・上げた・下げたとき)。
     // 腕を下ろすポーズ (armUp < 0: ストーン・下スマッシュなど) でも拳を見せる。
-    // §37: 非攻撃時は常に描く (安静位置)。攻撃時はしきい値を下げる。
-    if (anim.armReach > 0.05 || anim.armUp > 0.1 || anim.armUp < -0.1 || !f.attack) {
+    // 変位があるときだけ描く (待機・中立の安静値は描かない)。
+    if (anim.armReach > 0.05 || anim.armUp > 0.1 || anim.armUp < -0.1) {
       ctx.strokeStyle = c.main;
       ctx.lineWidth = 7 * u;
       ctx.lineCap = "round";
@@ -3061,7 +3232,7 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
     }
     // 後ろ腕: 肩から拳への腕 + 拳。armBackReach は + が前、- が後ろ。
     // 後ろ腕を上げるポーズ (ヨッシーの上空中など) でも拳を見せる。
-    if (Math.abs(anim.armBackReach) > 0.05 || anim.armBackUp > 0.15 || anim.armBackUp < -0.15 || !f.attack) {
+    if (Math.abs(anim.armBackReach) > 0.05 || anim.armBackUp > 0.15 || anim.armBackUp < -0.15) {
       const bx = (-16 + anim.armBackReach * 20) * u;
       const by = (-3 - anim.armBackUp * 12) * u;
       ctx.strokeStyle = c.main;
@@ -3077,8 +3248,8 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
       ctx.fill();
     }
     // 前足: 腰から靴への脚 + 靴 (前に出た・持ち上げた・下へ伸ばしたとき)。
-    // §37: 非攻撃時は常に描く (安静位置 = 画像の足元)。攻撃時はしきい値を下げる。
-    if (anim.legFwdX > 2.5 || anim.legFwdLift > 1.5 || anim.legFwdLift < -1 || !f.attack) {
+    // 変位があるときだけ描く (待機・中立の安静値は描かない)。
+    if (anim.legFwdX > 2.5 || anim.legFwdLift > 1.5 || anim.legFwdLift < -1) {
       const sx = (3 + anim.legFwdX) * u;
       const sy = (24 - anim.legFwdLift) * u;
       ctx.strokeStyle = legColor;
@@ -3092,7 +3263,7 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
       rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
     }
     // 後ろ足: 腰から靴への脚 + 靴。
-    if (anim.legBackX < -2.5 || anim.legBackLift > 1.5 || anim.legBackLift < -1 || !f.attack) {
+    if (anim.legBackX < -2.5 || anim.legBackLift > 1.5 || anim.legBackLift < -1) {
       const sx = (-16 + anim.legBackX) * u;
       const sy = (24 - anim.legBackLift) * u;
       ctx.strokeStyle = legColor;
@@ -3211,7 +3382,7 @@ function drawAttackOverlay(
 // 描かない状態: 攻撃中 (drawAttackOverlay が担当)、スティーブ (武器系の描画が別)、
 // 埋まり (頭と肩だけのクリップと合わない)、ダウン (地面に横たわる transform が担当)、
 // タンブル回転中 (レンダーが回転しており、回転していない手足がずれて見える)。
-// 待機は anim がほぼ 0 なので手・足は出ず、呼吸・まばたき (transform) だけになる。
+// 待機・中立は下の resting 判定で描かず、呼吸・まばたき (transform) だけになる。
 function drawStateOverlay(
   ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim,
   cx: number, cy: number, facing: 1 | -1, t: number,
@@ -3221,6 +3392,14 @@ function drawStateOverlay(
   if (!getFighterRender(f.charId)) return;
   if (f.buried > 0 || f.downed > 0) return;
   if (Math.abs(anim.tumble) > 0.05) return;
+  // 待機・中立では写真の手足が既にあるため何も描かない (安静値の腕は変位ではない)。
+  // しゃがみ・シールド・つかみ・アピール・気絶・崖・被弾・着地隙は別ポーズのため描く。
+  const resting =
+    f.grounded && Math.abs(f.vx) < 30 && f.hitstun <= 0 && f.shieldBreak <= 0 && f.tauntT <= 0 &&
+    !f.dodge && !f.shielding && !f.smashCharge && !f.ledge &&
+    f.grabbing == null && f.grabbedBy == null && f.landingLag <= 0 && f.jumpSquat <= 0 &&
+    f.grabWhiff <= 0 && getupAttackTime(f) <= 0 && !f.prevDown;
+  if (resting) return;
   const u = (f.h * 1.25) / 66;
   ctx.save();
   ctx.translate(cx, cy);
@@ -5882,7 +6061,10 @@ function FighterRenderThumb({ charId, size = 48, face = false }: { charId: Chara
   const ch = getCharacter(charId);
   useEffect(() => {
     const img = loadFighterRender(charId);
-    if (img && !img.complete) {
+    // src 未設定の fresh Image は complete === true になるため、
+    // !img.complete だけでは fetch 待ちの間にリスナーが付かず
+    // 初回はずっとベクター描画のまま固まる。ピクセル未生成なら付ける。
+    if (img && img.naturalWidth === 0) {
       const onDone = () => setRenderTick((t) => t + 1);
       img.addEventListener("load", onDone);
       img.addEventListener("error", onDone);
@@ -5950,6 +6132,47 @@ export default function FighterOnline() {
   const [copied, setCopied] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
+  const [padName, setPadName] = useState<string | null>(null);
+  const [padMapping, setPadMapping] = useState<PadMapping>(() => loadPadMapping());
+  const padMappingRef = useRef(padMapping);
+  const [rebindAction, setRebindAction] = useState<PadAction | null>(null);
+  useEffect(() => { padMappingRef.current = padMapping; }, [padMapping]);
+  useEffect(() => {
+    const update = () => {
+      const p = firstPad();
+      setPadName(p ? p.id : null);
+    };
+    update();
+    window.addEventListener("gamepadconnected", update);
+    window.addEventListener("gamepaddisconnected", update);
+    return () => {
+      window.removeEventListener("gamepadconnected", update);
+      window.removeEventListener("gamepaddisconnected", update);
+    };
+  }, []);
+  useEffect(() => {
+    if (!rebindAction) return;
+    const timer = setInterval(() => {
+      const pad = firstPad();
+      if (!pad) return;
+      const idx = pad.buttons.findIndex((b) => b?.pressed);
+      if (idx < 0) return;
+      const next = { ...padMappingRef.current, [rebindAction]: [idx] };
+      padMappingRef.current = next;
+      setPadMapping(next);
+      savePadMapping(next);
+      setRebindAction(null);
+    }, 80);
+    return () => clearInterval(timer);
+  }, [rebindAction]);
+  const resetPadMapping = () => {
+    const next = clonePadMapping(DEFAULT_PAD_MAPPING);
+    padMappingRef.current = next;
+    setPadMapping(next);
+    savePadMapping(next);
+  };
   const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number }; time: number; fightTime: number; over: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
   // DM 招待
   const [inviteQuery, setInviteQuery] = useState("");
@@ -6680,17 +6903,19 @@ export default function FighterOnline() {
       const edges = edgeRef.current;
       const touch = touchRef.current;
       const has = (list: string[]) => list.some((c) => keys.has(c) || edges.has(c));
+      // コントローラー (未接続なら常に無入力。キーボードと同じ FighterInput を送る)。
+      const pad = readPadInput(padMappingRef.current);
       const input: FighterInput = {
-        left: has(KEY_LEFT) || touch.left,
-        right: has(KEY_RIGHT) || touch.right,
-        jump: has(KEY_JUMP) || touch.jump,
-        attack: has(KEY_ATTACK) || touch.attack,
-        down: has(KEY_DOWN) || touch.down,
-        shield: has(KEY_SHIELD) || touch.shield,
-        up: has(KEY_UP) || touch.up,
-        special: has(KEY_SPECIAL) || touch.special,
-        grab: has(KEY_GRAB) || touch.grab,
-        taunt: has(KEY_TAUNT) || touch.taunt,
+        left: has(KEY_LEFT) || touch.left || pad.input.left,
+        right: has(KEY_RIGHT) || touch.right || pad.input.right,
+        jump: has(KEY_JUMP) || touch.jump || pad.input.jump,
+        attack: has(KEY_ATTACK) || touch.attack || pad.input.attack,
+        down: has(KEY_DOWN) || touch.down || pad.input.down,
+        shield: has(KEY_SHIELD) || touch.shield || pad.input.shield,
+        up: has(KEY_UP) || touch.up || pad.input.up,
+        special: has(KEY_SPECIAL) || touch.special || pad.input.special,
+        grab: has(KEY_GRAB) || touch.grab || pad.input.grab,
+        taunt: has(KEY_TAUNT) || touch.taunt || pad.input.taunt,
       };
       edges.clear();
       // 押した瞬間だけの入力はここで消す。攻撃は押し続けてスマッシュをためるため
@@ -6834,7 +7059,7 @@ export default function FighterOnline() {
     : "";
 
   return (
-    <div className="game-shell">
+    <div ref={wrapRef} className="game-shell fg-wrap">
       <style>{`
 @keyframes fg-dmg-pop { 0% { transform: scale(1.6); } 55% { transform: scale(0.92); } 100% { transform: scale(1); } }
 @keyframes fg-game-in { 0% { transform: scale(0.35) rotate(-6deg); opacity: 0; } 55% { transform: scale(1.18) rotate(2deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }
@@ -6846,14 +7071,17 @@ export default function FighterOnline() {
 .fg-fade-up { animation: fg-fade-up 0.4s ease-out both; }
 .fg-cd-pop { display: inline-block; animation: fg-cd-pop 0.9s ease-out both; }
 .fg-start-glow { animation: fg-start-glow 1.8s ease-in-out infinite; }
+.fg-font { font-family: "Arial Black", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif; letter-spacing: -0.01em; }
+.fg-wrap:fullscreen { background: #0b1020; overflow-y: auto; padding: 12px; }
 @keyframes fg-ko-burst { 0% { transform: scale(1); filter: brightness(1); } 25% { transform: scale(1.8); filter: brightness(1.7) drop-shadow(0 0 14px rgba(255,46,99,0.9)); } 100% { transform: scale(1.15); filter: brightness(1.1); } }
 @keyframes fg-winner-flame { 0%, 100% { filter: brightness(1.05) drop-shadow(0 0 4px rgba(255,140,0,0.7)); } 50% { filter: brightness(1.5) drop-shadow(0 0 14px rgba(255,110,0,0.95)); } }
 .fg-ko-burst { display: inline-block; animation: fg-ko-burst 0.9s ease-out; }
 .fg-winner-flame { display: inline-block; animation: fg-winner-flame 0.35s ease-in-out infinite; }
 `}</style>
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h3 className="text-lg font-bold text-white">オンライン対戦</h3>
+        <h3 className="fg-font text-lg font-bold text-white">オンライン対戦</h3>
         <div className="flex items-center gap-2">
+          <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} />
           <button
             type="button"
             onClick={() => setShowHelp(true)}
@@ -6922,18 +7150,17 @@ export default function FighterOnline() {
                   key={c.id}
                   type="button"
                   onClick={() => setCharId(c.id)}
-                  className={`relative rounded-xl border px-3 py-2 text-left transition active:scale-95 ${charId === c.id ? "border-yellow-300 bg-white/20 ring-2 ring-yellow-300 scale-[1.03] shadow-[0_0_20px_rgba(255,214,10,0.4)]" : "border-white/15 bg-white/5 hover:bg-white/10 hover:scale-[1.02]"}`}
+                  className={`relative rounded-xl px-3 py-2 text-left transition active:scale-95 ${charId === c.id ? "bg-white/15 ring-2 ring-yellow-300 scale-[1.03] shadow-[0_0_20px_rgba(255,214,10,0.4)]" : "bg-white/5 hover:bg-white/10 hover:scale-[1.02]"}`}
                 >
                   {charId === c.id && (
                     <span className="absolute right-2 top-2 z-10 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>
                   )}
                   <div className="flex items-center gap-2">
                     <span className="relative shrink-0">
-                      <FighterRenderThumb charId={c.id} size={64} />
-                      <span className="absolute inset-x-0 bottom-0 h-2 rounded-full bg-white/15" />
+                      <FighterRenderThumb charId={c.id} size={64} face />
                     </span>
                     <span className="min-w-0">
-                      <span className="block truncate text-sm font-bold text-white">{c.name}</span>
+                      <span className="fg-font block truncate text-sm font-bold text-white">{c.name}</span>
                       <span className="mt-0.5 inline-block rounded-full bg-black/30 px-2 py-0.5 text-[10px] font-bold text-white/80">{CHAR_SERIES[c.id]}</span>
                     </span>
                   </div>
@@ -7005,6 +7232,7 @@ export default function FighterOnline() {
             <div className="mt-3 text-xs">
               <ControlsLegend />
             </div>
+            <PadConfigSection padName={padName} mapping={padMapping} rebindAction={rebindAction} onRebind={setRebindAction} onReset={resetPadMapping} />
             <button
               type="button"
               onClick={() => setShowMoves((v) => !v)}
@@ -7086,10 +7314,11 @@ export default function FighterOnline() {
           {/* 上部バー: タイマー + ヘルプ (本家はタイマー上部・%下部) */}
           <div className="flex items-center justify-center gap-2">
             <div className="flex items-center gap-2 rounded-xl bg-white/10 px-4 py-1.5">
-              <span className="text-xl font-black text-white">{hud ? formatTime(hud.time) : "0:00"}</span>
+              <span className="fg-font text-xl font-black text-white">{hud ? formatTime(hud.time) : "0:00"}</span>
               <span className="text-[11px] text-white/60">{getStage(stateRef.current?.stageId || stageId).name}</span>
             </div>
             <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
+            <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95" />
           </div>
 
           <div className="relative overflow-hidden rounded-2xl border border-white/15">
@@ -7118,7 +7347,7 @@ export default function FighterOnline() {
 
             {phase === "fight" && (countdownNum || goFlash) && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop text-8xl font-black text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
+                <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font text-8xl font-black text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
               </div>
             )}
           </div>
@@ -7144,7 +7373,7 @@ export default function FighterOnline() {
                 </span>
               </div>
               <div className="flex items-end gap-2">
-                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
+                <span className="fg-font text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
                   <span key={`${hud?.p1.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 1 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{(hud?.p1.damage ?? 0).toFixed(1)}</span>%
                 </span>
               </div>
@@ -7168,7 +7397,7 @@ export default function FighterOnline() {
                 </div>
               </div>
               <div className="flex items-end justify-end gap-2">
-                <span className="text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
+                <span className="fg-font text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
                   <span key={`${hud?.p2.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 2 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{(hud?.p2.damage ?? 0).toFixed(1)}</span>%
                 </span>
               </div>
@@ -7188,9 +7417,9 @@ export default function FighterOnline() {
 
           {phase === "result" && endInfo && (
             <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
-              <div className="fg-game-in text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">GAME!</div>
-              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME SET!</div>
-              <div className="fg-fade-up mt-1 text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
+              <div className="fg-game-in fg-font text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">GAME!</div>
+              <div className="fg-game-in fg-font text-yellow-300 font-black text-4xl tracking-widest">GAME SET!</div>
+              <div className="fg-fade-up fg-font mt-1 text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
               {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
               {hud && (
                 <div className="mt-2 text-sm text-white/80 tabular-nums leading-relaxed">
@@ -7232,6 +7461,7 @@ export default function FighterOnline() {
                 </div>
               )}
               <div className="mt-4 flex gap-2">
+                <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="flex-1 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10 inline-flex items-center justify-center gap-1" />
                 <button
                   type="button"
                   onClick={resetToLobby}

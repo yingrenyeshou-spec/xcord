@@ -185,8 +185,9 @@ const PRESTIGE_BOOST_SECONDS = 180;
 const ASCENSION_BOOST_SECONDS = 300;
 
 /** プレイスタイル (型)。長所を伸ばし、短所も伸ばす。転生時のみ切り替え可。 */
-type ClickerStyle = "click" | "idle" | "event";
+type ClickerStyle = "click" | "idle" | "event" | "balanced";
 const CLICKER_STYLES: Record<ClickerStyle, { name: string; desc: string; click: number; prod: number; golden: number }> = {
+  balanced: { name: "バランス型", desc: "クリック・生産・金のボーナスなし", click: 1, prod: 1, golden: 1 },
   click: { name: "連打型", desc: "クリック ×2・生産 ×0.8", click: 2, prod: 0.8, golden: 1 },
   idle: { name: "放置型", desc: "生産 ×2・クリック ×0.8", click: 0.8, prod: 2, golden: 1 },
   event: { name: "イベント型", desc: "金のボーナス ×2・クリック/生産 ×0.9", click: 0.9, prod: 0.9, golden: 2 },
@@ -271,7 +272,7 @@ function emptySave(): Save {
     gens: {},
     genLevels: {},
     coinSkin: "gold",
-    style: "click",
+    style: "balanced",
     research: {},
     clickUps: {},
     genUps: {},
@@ -340,7 +341,7 @@ function load(): Save {
     base.coinSkin =
       typeof p.coinSkin === "string" && COIN_SKINS.some((s) => s.id === p.coinSkin) ? p.coinSkin : "gold";
     base.style =
-      p.style === "click" || p.style === "idle" || p.style === "event" ? p.style : "click";
+      p.style === "click" || p.style === "idle" || p.style === "event" || p.style === "balanced" ? p.style : "balanced";
     if (p.research && typeof p.research === "object") {
       for (const r of RESEARCH) {
         if ((p.research as Record<string, unknown>)[r.id] === 1) base.research[r.id] = 1;
@@ -354,6 +355,9 @@ function load(): Save {
     // 長く遊んでいた人でもすぐ転生できるようにする。
     base.totalEarnedRun = num(p.totalEarnedRun, base.totalEarned);
     base.prestiges = Math.floor(num(p.prestiges));
+    // 旧デフォルト「連打型」は選んだものではない（型は転生時にしか選べない）ため、
+    // 転生したことがないセーブの「連打型」は初期値としてバランス型へ移行する。
+    if (base.style === "click" && base.prestiges === 0) base.style = "balanced";
     base.prestigePoints = Math.floor(num(p.prestigePoints));
     base.ascensions = Math.floor(num(p.ascensions));
     base.ascensionPoints = Math.floor(num(p.ascensionPoints));
@@ -639,7 +643,7 @@ function computeMults(
   const prestigeMult = 1 + s.prestiges * PRESTIGE_BONUS_PER_COUNT;
   const ascensionMult = 1 + s.ascensions * ASCENSION_BONUS_PER_COUNT;
   // プレイスタイル (型): 得意を伸ばし、苦手を少し弱くする。
-  const sty = CLICKER_STYLES[s.style ?? "click"];
+  const sty = CLICKER_STYLES[s.style ?? "balanced"];
   const clickMult =
     prestigeMult *
     ascensionMult *
@@ -3074,18 +3078,14 @@ export default function ClickerGame() {
             ))}
           </div>
 
-          {/* クリック強化 (施設より先に・目立つ場所に) */}
-          <div className="space-y-2 rounded-2xl border-2 border-amber-300/70 bg-amber-400/10 p-3">
-            <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
-              <MousePointerClick size={15} /> クリック強化（1回のクリックを強くする）
-            </h3>
-            <p className="text-xs text-white/70">
-              今のクリック威力：{formatNumber(clickPower)} / 回。クリックするたびにこの分だけコインが増えるよ。
-            </p>
-            {CLICK_UPGRADES.map((u) => (
-              <ClickUpgradeRow key={u.id} u={u} owned={state.clickUps[u.id] ?? 0} shopCoins={shopSnap.coins} onBuy={buyClickUp} />
-            ))}
-          </div>
+          {/* クリック強化は「強化」タブへ移動（施設の邪魔にならないように） */}
+          <button
+            type="button"
+            onClick={() => setTab("upgrade")}
+            className="text-xs text-amber-200/90 underline underline-offset-2 text-left"
+          >
+            👆 クリック強化（今のクリック威力：{formatNumber(clickPower)} / 回）は「強化」タブへ
+          </button>
 
           {/* 施設 (分類ごとに折りたたみ。持っている・解放済みの分類は開いたまま) */}
           <div className="space-y-2">
@@ -3129,6 +3129,19 @@ export default function ClickerGame() {
 
       {tab === "upgrade" && (
         <>
+          {/* クリック強化（1回のクリックを強くする） */}
+          <div className="space-y-2 rounded-2xl border-2 border-amber-300/70 bg-amber-400/10 p-3">
+            <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
+              <MousePointerClick size={15} /> クリック強化（1回のクリックを強くする）
+            </h3>
+            <p className="text-xs text-white/70">
+              今のクリック威力：{formatNumber(clickPower)} / 回。クリックするたびにこの分だけコインが増えるよ。
+            </p>
+            {CLICK_UPGRADES.map((u) => (
+              <ClickUpgradeRow key={u.id} u={u} owned={state.clickUps[u.id] ?? 0} shopCoins={shopSnap.coins} onBuy={buyClickUp} />
+            ))}
+          </div>
+
           {/* 施設専用強化 */}
           <div className="space-y-2">
             <h3 className="text-sm font-bold text-white/90 inline-flex items-center gap-1.5">
@@ -3375,7 +3388,7 @@ export default function ClickerGame() {
                 <span> → 次の転生から「{CLICKER_STYLES[pendingStyle].name}」に切り替わる</span>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {(Object.keys(CLICKER_STYLES) as ClickerStyle[]).map((key) => {
                 const st = CLICKER_STYLES[key];
                 const selected = (pendingStyle ?? state.style) === key;

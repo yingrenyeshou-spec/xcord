@@ -19,11 +19,180 @@ import {
 } from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { reportGameResult } from "@/lib/gameStats";
-import { Dices, Keyboard, X } from "lucide-react";
+import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
 type Mode = "cpu" | "two";
 type Phase = "select" | "fight" | "result";
+type SelStep = "rules" | "chars" | "stage";
 type FighterPose = "idle" | "attack" | "shield" | "dizzy" | "ledge" | "taunt" | "crouch";
+
+
+// ---- コントローラー (Gamepad API。両ファイルで同一) ----
+// standard mapping 前提。複数台ある場合は最初の1台を使う。
+// キーボードだけのときは一切影響しない (パッド未接続なら常に無入力)。
+type PadAction = "attack" | "special" | "jump" | "shield" | "grab" | "taunt" | "pause";
+const PAD_ACTIONS: { id: PadAction | "move"; label: string; fixed?: string }[] = [
+  { id: "attack", label: "攻撃" },
+  { id: "special", label: "必殺技" },
+  { id: "jump", label: "ジャンプ" },
+  { id: "shield", label: "シールド" },
+  { id: "grab", label: "つかみ" },
+  { id: "taunt", label: "アピール" },
+  { id: "pause", label: "ポーズ" },
+  { id: "move", label: "移動", fixed: "左スティック / 十字キー" },
+];
+const PAD_BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "セレクト", "スタート", "左スティック押し込み", "右スティック押し込み", "十字上", "十字下", "十字左", "十字右", "ホーム"];
+type PadMapping = Record<PadAction, number[]>;
+const DEFAULT_PAD_MAPPING: PadMapping = {
+  attack: [0],
+  special: [1],
+  jump: [2, 3],
+  shield: [4, 5],
+  grab: [6, 7],
+  taunt: [8],
+  pause: [9],
+};
+const PAD_MAPPING_KEY = "fighterPadMapping.v1";
+function clonePadMapping(m: PadMapping): PadMapping {
+  return {
+    attack: [...m.attack], special: [...m.special], jump: [...m.jump],
+    shield: [...m.shield], grab: [...m.grab], taunt: [...m.taunt], pause: [...m.pause],
+  };
+}
+function loadPadMapping(): PadMapping {
+  if (typeof window === "undefined") return clonePadMapping(DEFAULT_PAD_MAPPING);
+  try {
+    const raw = window.localStorage.getItem(PAD_MAPPING_KEY);
+    if (!raw) return clonePadMapping(DEFAULT_PAD_MAPPING);
+    const p = JSON.parse(raw) as Partial<Record<PadAction, unknown>>;
+    if (!p || typeof p !== "object") return clonePadMapping(DEFAULT_PAD_MAPPING);
+    const out = clonePadMapping(DEFAULT_PAD_MAPPING);
+    (Object.keys(DEFAULT_PAD_MAPPING) as PadAction[]).forEach((k) => {
+      const v = p[k];
+      if (Array.isArray(v)) {
+        const nums = v.filter(
+          (n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n < PAD_BUTTON_NAMES.length,
+        );
+        if (nums.length > 0) out[k] = nums;
+      }
+    });
+    return out;
+  } catch {
+    return clonePadMapping(DEFAULT_PAD_MAPPING);
+  }
+}
+function savePadMapping(m: PadMapping): void {
+  try { window.localStorage.setItem(PAD_MAPPING_KEY, JSON.stringify(m)); } catch { /* 保存失敗は無視 */ }
+}
+function firstPad(): Gamepad | null {
+  if (typeof navigator === "undefined" || !navigator.getGamepads) return null;
+  const pads = navigator.getGamepads();
+  for (const p of pads) if (p && p.connected) return p;
+  return null;
+}
+const PAD_DEADZONE = 0.4;
+function readPadInput(mapping: PadMapping): { input: FighterInput; pause: boolean } {
+  const empty: FighterInput = {
+    left: false, right: false, jump: false, up: false, attack: false,
+    special: false, grab: false, taunt: false, down: false, shield: false,
+  };
+  const pad = firstPad();
+  if (!pad) return { input: empty, pause: false };
+  const pressed = (idx: number) => pad.buttons[idx]?.pressed ?? false;
+  const any = (list: number[]) => list.some(pressed);
+  const ax = pad.axes[0] ?? 0;
+  const ay = pad.axes[1] ?? 0;
+  const input: FighterInput = {
+    left: ax < -PAD_DEADZONE || pressed(14),
+    right: ax > PAD_DEADZONE || pressed(15),
+    up: ay < -PAD_DEADZONE || pressed(12),
+    down: ay > PAD_DEADZONE || pressed(13),
+    jump: any(mapping.jump),
+    attack: any(mapping.attack),
+    special: any(mapping.special),
+    shield: any(mapping.shield),
+    grab: any(mapping.grab),
+    taunt: any(mapping.taunt),
+  };
+  return { input, pause: any(mapping.pause) };
+}
+
+// ---- フルスクリーン (両ファイルで同一) ----
+function useFullscreen(wrapRef: { current: HTMLDivElement | null }): { isFullscreen: boolean; toggleFullscreen: () => void } {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(document.fullscreenElement != null);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  const toggleFullscreen = () => {
+    if (typeof document === "undefined") return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else if (wrapRef.current) {
+      void wrapRef.current.requestFullscreen().catch(() => {});
+    }
+  };
+  return { isFullscreen, toggleFullscreen };
+}
+function FullscreenButton({ isFullscreen, onToggle, className }: { isFullscreen: boolean; onToggle: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={isFullscreen ? "全画面を終了" : "全画面表示"}
+      title={isFullscreen ? "全画面を終了" : "全画面表示"}
+      className={className ?? "inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"}
+    >
+      {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+      {isFullscreen ? "全画面終了" : "全画面"}
+    </button>
+  );
+}
+
+// ---- コントローラー設定 UI (両ファイルで同一) ----
+function PadConfigSection({ padName, mapping, rebindAction, onRebind, onReset }: {
+  padName: string | null;
+  mapping: PadMapping;
+  rebindAction: PadAction | null;
+  onRebind: (a: PadAction | null) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="mt-3 space-y-2 rounded-2xl border border-white/15 bg-white/5 p-3">
+      <div className="text-sm font-bold text-white">コントローラー</div>
+      <p className="text-[11px] text-white/60 leading-relaxed">
+        {padName ? `接続中：${padName}` : "コントローラーは未接続です。つなぐとここに名前が出ます。"}
+      </p>
+      <div className="space-y-1">
+        {PAD_ACTIONS.map((a) => {
+          const isMove = a.id === "move";
+          const btns = isMove
+            ? (a.fixed ?? "")
+            : mapping[a.id as PadAction].map((i) => PAD_BUTTON_NAMES[i] ?? `${i}番`).join(" / ");
+          const listening = !isMove && rebindAction === a.id;
+          return (
+            <div key={a.id} className="flex items-center gap-2 text-xs">
+              <span className="w-16 shrink-0 font-bold text-white/85">{a.label}</span>
+              <span className="min-w-0 flex-1 truncate text-white/70">{listening ? "ボタンを押してください…" : btns}</span>
+              {isMove ? (
+                <span className="text-[10px] text-white/40">固定</span>
+              ) : listening ? (
+                <button type="button" onClick={() => onRebind(null)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">キャンセル</button>
+              ) : (
+                <button type="button" onClick={() => onRebind(a.id as PadAction)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">変更</button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={onReset} className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">デフォルトに戻す</button>
+        <span className="text-[10px] text-white/40">割り当てはこの端末に保存されます。移動は左スティック / 十字キー固定です。</span>
+      </div>
+    </div>
+  );
+}
 
 // ---- 動き (アニメーション) ----
 // エンジンの状態 (vx / 接地 / 攻撃 / シールド / 被弾等) から、その瞬間のポーズを
@@ -1966,9 +2135,9 @@ function swordAngleFor(arc: SwordArc, kind: string, t: number, startup: number, 
 // 42 が何も描かず、「攻撃しているのに腕・足が出ない」状態だった (FEEL_COMPLAINTS §2)。
 // 新しきい値では 218 すべてが active 相で 1 本は描かれる (しきい値を下げたため、
 // 旧しきい値でのプローブ確認はそのまま成り立つ)。
-// 非攻撃時は常に描く (§37): 安静位置 (画像の足元・肩先) で手足を出すため、
-// 待機でも手足が常時見える。画像の脚と二重に見えないよう、脚は画像の足元から
-// 生やし、手は画像の手先に重ねる。
+// 待機・中立では描かない: 写真に手足が既にあるため、安静位置に重ねると
+// 余分な手足が生えて見える。しきい値を超えた変位があるときだけ描く
+// (攻撃の振り・崖つかまりの腕上げ・起き上がりなど)。
 function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim, u: number): void {
   const ch = getCharacter(f.charId);
   const c = ch.colors;
@@ -2003,8 +2172,8 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
   } else {
     // 前腕: 肩から拳への腕 + 拳 (前に伸ばした・上げた・下げたとき)。
     // 腕を下ろすポーズ (armUp < 0: ストーン・下スマッシュなど) でも拳を見せる。
-    // §37: 非攻撃時は常に描く (安静位置)。攻撃時はしきい値を下げる。
-    if (anim.armReach > 0.05 || anim.armUp > 0.1 || anim.armUp < -0.1 || !f.attack) {
+    // 変位があるときだけ描く (待機・中立の安静値は描かない)。
+    if (anim.armReach > 0.05 || anim.armUp > 0.1 || anim.armUp < -0.1) {
       ctx.strokeStyle = c.main;
       ctx.lineWidth = 7 * u;
       ctx.lineCap = "round";
@@ -2019,7 +2188,7 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
     }
     // 後ろ腕: 肩から拳への腕 + 拳。armBackReach は + が前、- が後ろ。
     // 後ろ腕を上げるポーズ (ヨッシーの上空中など) でも拳を見せる。
-    if (Math.abs(anim.armBackReach) > 0.05 || anim.armBackUp > 0.15 || anim.armBackUp < -0.15 || !f.attack) {
+    if (Math.abs(anim.armBackReach) > 0.05 || anim.armBackUp > 0.15 || anim.armBackUp < -0.15) {
       const bx = (-16 + anim.armBackReach * 20) * u;
       const by = (-3 - anim.armBackUp * 12) * u;
       ctx.strokeStyle = c.main;
@@ -2035,8 +2204,8 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
       ctx.fill();
     }
     // 前足: 腰から靴への脚 + 靴 (前に出た・持ち上げた・下へ伸ばしたとき)。
-    // §37: 非攻撃時は常に描く (安静位置 = 画像の足元)。攻撃時はしきい値を下げる。
-    if (anim.legFwdX > 2.5 || anim.legFwdLift > 1.5 || anim.legFwdLift < -1 || !f.attack) {
+    // 変位があるときだけ描く (待機・中立の安静値は描かない)。
+    if (anim.legFwdX > 2.5 || anim.legFwdLift > 1.5 || anim.legFwdLift < -1) {
       const sx = (3 + anim.legFwdX) * u;
       const sy = (24 - anim.legFwdLift) * u;
       ctx.strokeStyle = legColor;
@@ -2050,7 +2219,7 @@ function drawOverlayLimbs(ctx: Ctx, f: MatchState["fighters"][number], anim: Fig
       rr(ctx, sx, sy, 13 * u, 8 * u, 3 * u);
     }
     // 後ろ足: 腰から靴への脚 + 靴。
-    if (anim.legBackX < -2.5 || anim.legBackLift > 1.5 || anim.legBackLift < -1 || !f.attack) {
+    if (anim.legBackX < -2.5 || anim.legBackLift > 1.5 || anim.legBackLift < -1) {
       const sx = (-16 + anim.legBackX) * u;
       const sy = (24 - anim.legBackLift) * u;
       ctx.strokeStyle = legColor;
@@ -2169,7 +2338,7 @@ function drawAttackOverlay(
 // 描かない状態: 攻撃中 (drawAttackOverlay が担当)、スティーブ (武器系の描画が別)、
 // 埋まり (頭と肩だけのクリップと合わない)、ダウン (地面に横たわる transform が担当)、
 // タンブル回転中 (レンダーが回転しており、回転していない手足がずれて見える)。
-// 待機は anim がほぼ 0 なので手・足は出ず、呼吸・まばたき (transform) だけになる。
+// 待機・中立は下の resting 判定で描かず、呼吸・まばたき (transform) だけになる。
 function drawStateOverlay(
   ctx: Ctx, f: MatchState["fighters"][number], anim: FighterAnim,
   cx: number, cy: number, facing: 1 | -1, t: number,
@@ -2179,6 +2348,14 @@ function drawStateOverlay(
   if (!getFighterRender(f.charId)) return;
   if (f.buried > 0 || f.downed > 0) return;
   if (Math.abs(anim.tumble) > 0.05) return;
+  // 待機・中立では写真の手足が既にあるため何も描かない (安静値の腕は変位ではない)。
+  // しゃがみ・シールド・つかみ・アピール・気絶・崖・被弾・着地隙は別ポーズのため描く。
+  const resting =
+    f.grounded && Math.abs(f.vx) < 30 && f.hitstun <= 0 && f.shieldBreak <= 0 && f.tauntT <= 0 &&
+    !f.dodge && !f.shielding && !f.smashCharge && !f.ledge &&
+    f.grabbing == null && f.grabbedBy == null && f.landingLag <= 0 && f.jumpSquat <= 0 &&
+    f.grabWhiff <= 0 && getupAttackTime(f) <= 0 && !f.prevDown;
+  if (resting) return;
   const u = (f.h * 1.25) / 66;
   ctx.save();
   ctx.translate(cx, cy);
@@ -4495,6 +4672,9 @@ function updateLandingDust(
     const hardTumble = landed && p.vy > 650 && (Math.abs(p.tumble) > 0.05 || p.hitstun > 0);
     if (meteorBounce || hardTumble) {
       spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, meteorBounce ? 14 : 10);
+    } else if (landed) {
+      // V-DUST1: 通常の着地でも小さい土煙 (本家は通常着地でもダストが出る)。
+      spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 3);
     }
     if (f.grounded) meteor[i] = null;
     else if (meteor[i] != null && time - (meteor[i] as number) >= 0.5) meteor[i] = null;
@@ -5640,7 +5820,10 @@ function PortraitCanvas({ charId, size = 72, face = false, full = false }: { cha
   const [renderTick, setRenderTick] = useState(0);
   useEffect(() => {
     const img = loadFighterRender(charId);
-    if (img && !img.complete) {
+    // src 未設定の fresh Image は complete === true になるため、
+    // !img.complete だけでは fetch 待ちの間にリスナーが付かず
+    // 初回はずっとベクター描画のまま固まる。ピクセル未生成なら付ける。
+    if (img && img.naturalWidth === 0) {
       const onDone = () => setRenderTick((t) => t + 1);
       img.addEventListener("load", onDone);
       img.addEventListener("error", onDone);
@@ -5950,6 +6133,50 @@ export default function FighterGame() {
   const [showMoves, setShowMoves] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [hud, setHud] = useState(() => snapshot(createMatch({ stageId: STAGES[0].id })));
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
+  const [selStep, setSelStep] = useState<SelStep>("rules");
+  const [pickSlot, setPickSlot] = useState<"p1" | "p2">("p1");
+  const [padName, setPadName] = useState<string | null>(null);
+  const [padMapping, setPadMapping] = useState<PadMapping>(() => loadPadMapping());
+  const padMappingRef = useRef(padMapping);
+  const [rebindAction, setRebindAction] = useState<PadAction | null>(null);
+  const padPausePrevRef = useRef(false);
+  useEffect(() => { padMappingRef.current = padMapping; }, [padMapping]);
+  useEffect(() => {
+    const update = () => {
+      const p = firstPad();
+      setPadName(p ? p.id : null);
+    };
+    update();
+    window.addEventListener("gamepadconnected", update);
+    window.addEventListener("gamepaddisconnected", update);
+    return () => {
+      window.removeEventListener("gamepadconnected", update);
+      window.removeEventListener("gamepaddisconnected", update);
+    };
+  }, []);
+  useEffect(() => {
+    if (!rebindAction) return;
+    const timer = setInterval(() => {
+      const pad = firstPad();
+      if (!pad) return;
+      const idx = pad.buttons.findIndex((b) => b?.pressed);
+      if (idx < 0) return;
+      const next = { ...padMappingRef.current, [rebindAction]: [idx] };
+      padMappingRef.current = next;
+      setPadMapping(next);
+      savePadMapping(next);
+      setRebindAction(null);
+    }, 80);
+    return () => clearInterval(timer);
+  }, [rebindAction]);
+  const resetPadMapping = () => {
+    const next = clonePadMapping(DEFAULT_PAD_MAPPING);
+    padMappingRef.current = next;
+    setPadMapping(next);
+    savePadMapping(next);
+  };
 
   function snapshot(m: MatchState) {
     return {
@@ -6048,17 +6275,19 @@ export default function FighterGame() {
     const t = touchRef.current;
     // 1人用 (CPU対戦) は SOLO_KEYS、2人対戦のときだけ P1_KEYS を使う。
     const KM = modeRef.current === "two" ? P1_KEYS : SOLO_KEYS;
+    // コントローラー (未接続なら常に無入力。1台目を P1 に重ねる)。
+    const pad = readPadInput(padMappingRef.current);
     const p1: FighterInput = {
-      left: keys.has(KM.left) || t.left,
-      right: keys.has(KM.right) || t.right,
-      jump: keys.has(KM.jump) || t.jump,
-      up: keys.has(KM.up) || t.up,
-      attack: keys.has(KM.attack) || t.attack,
-      special: keys.has(KM.special) || t.special,
-      grab: keys.has(KM.grab) || t.grab,
-      taunt: keys.has(KM.taunt) || t.taunt,
-      down: keys.has(KM.down) || t.down,
-      shield: keys.has(KM.shield) || t.shield,
+      left: keys.has(KM.left) || t.left || pad.input.left,
+      right: keys.has(KM.right) || t.right || pad.input.right,
+      jump: keys.has(KM.jump) || t.jump || pad.input.jump,
+      up: keys.has(KM.up) || t.up || pad.input.up,
+      attack: keys.has(KM.attack) || t.attack || pad.input.attack,
+      special: keys.has(KM.special) || t.special || pad.input.special,
+      grab: keys.has(KM.grab) || t.grab || pad.input.grab,
+      taunt: keys.has(KM.taunt) || t.taunt || pad.input.taunt,
+      down: keys.has(KM.down) || t.down || pad.input.down,
+      shield: keys.has(KM.shield) || t.shield || pad.input.shield,
     };
     const m = matchRef.current;
     const p2: FighterInput =
@@ -6403,9 +6632,9 @@ export default function FighterGame() {
       }
 
       // 画面外ルーペ (画面外のファイター。画面固定。CAMERA §33 / C3・C4)。
-      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, PLAYER_COLORS[i], m.time, scale, cx, cy, getStage(m.stageId).blast, m.blastScale));
+      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.time, scale, cx, cy, getStage(m.stageId).blast, m.blastScale));
       // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
-      drawRadar(ctx, m, scale, cx, cy, PLAYER_COLORS);
+      drawRadar(ctx, m, scale, cx, cy, PLAYER_COLORS.map((c, i) => (modeRef.current === "cpu" && i === 1 ? "#9ca3af" : c)));
       for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
       if (m.bobOmb) drawOffscreenItemMarker(ctx, m.bobOmb.x, m.bobOmb.y, "#222222", scale, cx, cy);
 
@@ -6470,6 +6699,10 @@ export default function FighterGame() {
       slowmoRef.current = Math.max(0, slowmoRef.current - rawDt / 1000);
       tRef.current += dt / 1000;
       const m = matchRef.current;
+      // コントローラーの Start (ポーズ): 押した瞬間だけポーズ切替 (エッジ検出)。
+      const padPause = readPadInput(padMappingRef.current).pause;
+      if (padPause && !padPausePrevRef.current && phaseRef.current === "fight") setPaused((p) => !p);
+      padPausePrevRef.current = padPause;
       if (phaseRef.current === "fight" && !m.over && !pausedRef.current) {
         const inputs = readInputs();
         stepMatch(m, dt, inputs);
@@ -6587,24 +6820,47 @@ export default function FighterGame() {
     },
   });
 
-  const charCell = (ch: (typeof CHARACTER_LIST)[number], selected: boolean, onPick: () => void) => (
-    <button
-      key={ch.id}
-      type="button"
-      onClick={onPick}
-      className={`rounded-2xl p-2 flex flex-col items-center gap-1 ring-2 transition active:scale-95 ${
-        selected ? "bg-white text-slate-900 ring-4 ring-yellow-300 scale-105 shadow-[0_0_28px_rgba(255,214,10,0.5)]" : "bg-white/10 text-white/85 ring-transparent hover:bg-white/20 hover:scale-[1.03]"
-      }`}
-    >
-      <PortraitCanvas charId={ch.id} size={72} full />
-      <span className="text-xs font-black leading-none">{ch.name}</span>
-      <span className="rounded-full bg-black/30 px-2 py-0.5 text-[10px] font-bold leading-none">{CHAR_SERIES[ch.id]}</span>
-      {selected && <span className="rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>}
-    </button>
-  );
+  // 本家風の顔アップセル: 肖像が主役で、四角いカード枠は付けない。
+  // 選択は枠色のグロー + 1P / CPU (2P) バッジで示す。
+  const charCell = (ch: (typeof CHARACTER_LIST)[number], onPick: () => void) => {
+    const isP1 = selP1 === ch.id;
+    const isP2 = selP2 === ch.id;
+    const glow = isP1 ? PLAYER_COLORS[0] : isP2 ? (mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1]) : null;
+    return (
+      <button
+        key={ch.id}
+        type="button"
+        onClick={onPick}
+        className="relative flex flex-col items-center gap-0.5 rounded-xl p-1 transition active:scale-95 hover:bg-white/10"
+        style={glow ? { boxShadow: `0 0 0 2px ${glow}, 0 0 18px ${glow}66` } : undefined}
+      >
+        <PortraitCanvas charId={ch.id} size={76} face />
+        <span className="fg-font text-xs font-black leading-none text-white">{ch.name}</span>
+        <span className="text-[10px] font-bold leading-none text-white/50">{CHAR_SERIES[ch.id]}</span>
+        {(isP1 || isP2) && (
+          <span className="absolute left-1 top-1 flex gap-1">
+            {isP1 && <span className="rounded-full px-1.5 py-0.5 text-[10px] font-black text-white" style={{ background: PLAYER_COLORS[0] }}>1P</span>}
+            {isP2 && <span className="rounded-full px-1.5 py-0.5 text-[10px] font-black text-white" style={{ background: mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1] }}>{mode === "cpu" ? "CPU" : "2P"}</span>}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  // 1グリッドで両枠を選ぶ: まず1P、次にCPU (2P)。選んだセルをもう一度押すとその枠を選び直す。
+  const pickChar = (id: CharacterId) => {
+    if (selP1 === id) { setSelP1(id); setPickSlot("p2"); return; }
+    if (selP2 === id) { setSelP2(id); setPickSlot("p1"); return; }
+    if (pickSlot === "p1") { setSelP1(id); setPickSlot("p2"); }
+    else { setSelP2(id); setPickSlot("p1"); }
+  };
+  const randomizeSlot = (slot: "p1" | "p2") => {
+    if (slot === "p1") { setSelP1(randomCharId(selP1)); setPickSlot("p2"); }
+    else { setSelP2(randomCharId(selP2)); setPickSlot("p1"); }
+  };
 
   return (
-    <div className="space-y-3 select-none">
+    <div ref={wrapRef} className="space-y-3 select-none fg-wrap">
       <style>{`
 @keyframes fg-dmg-pop { 0% { transform: scale(1.6); } 55% { transform: scale(0.92); } 100% { transform: scale(1); } }
 @keyframes fg-game-in { 0% { transform: scale(0.35) rotate(-6deg); opacity: 0; } 55% { transform: scale(1.18) rotate(2deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }
@@ -6616,6 +6872,8 @@ export default function FighterGame() {
 .fg-fade-up { animation: fg-fade-up 0.4s ease-out both; }
 .fg-cd-pop { display: inline-block; animation: fg-cd-pop 0.9s ease-out both; }
 .fg-start-glow { animation: fg-start-glow 1.8s ease-in-out infinite; }
+.fg-font { font-family: "Arial Black", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif; letter-spacing: -0.01em; }
+.fg-wrap:fullscreen { background: #0b1020; overflow-y: auto; padding: 12px; }
 @keyframes fg-ko-burst { 0% { transform: scale(1); filter: brightness(1); } 25% { transform: scale(1.8); filter: brightness(1.7) drop-shadow(0 0 14px rgba(255,46,99,0.9)); } 100% { transform: scale(1.15); filter: brightness(1.1); } }
 @keyframes fg-winner-flame { 0%, 100% { filter: brightness(1.05) drop-shadow(0 0 4px rgba(255,140,0,0.7)); } 50% { filter: brightness(1.5) drop-shadow(0 0 14px rgba(255,110,0,0.95)); } }
 .fg-ko-burst { display: inline-block; animation: fg-ko-burst 0.9s ease-out; }
@@ -6625,113 +6883,36 @@ export default function FighterGame() {
         <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 space-y-4 fg-fade-up">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <div className="text-white font-black text-2xl tracking-wide">スマッシュ対戦</div>
-              <p className="text-white/60 text-xs mt-1">キャラクターとステージを選んでたたかおう。ダメージ % が高いほど、ふっとびが大きくなる。</p>
+              <div className="fg-font text-white font-black text-2xl tracking-wide">スマッシュ対戦</div>
+              <p className="text-white/60 text-xs mt-1">ルール → キャラクター → ステージの順に選んでたたかおう。ダメージ % が高いほど、ふっとびが大きくなる。</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowHelp(true)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
-            >
-              <Keyboard size={14} /> 操作方法
-            </button>
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="text-white/90 font-bold text-sm">1P キャラクター</div>
-                <button
-                  type="button"
-                  onClick={() => setSelP1(randomCharId(selP1))}
-                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
-                >
-                  <Dices size={14} /> ランダム
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {CHARACTER_LIST.map((ch) => charCell(ch, selP1 === ch.id, () => setSelP1(ch.id)))}
-                <button
-                  key="random"
-                  type="button"
-                  onClick={() => setSelP1(randomCharId(selP1))}
-                  className="rounded-2xl p-2 flex flex-col items-center justify-center gap-1 ring-2 transition active:scale-95 bg-white/10 text-white/85 ring-transparent hover:bg-white/20 hover:scale-[1.03] min-h-[104px]"
-                >
-                  <span className="text-3xl font-black">?</span>
-                  <span className="text-xs font-black leading-none">ランダム</span>
-                </button>
-              </div>
-              <div className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
-                <div className="font-bold text-white">{selChar1.name} <span className="opacity-60 font-normal">{selChar1.nameEn}</span></div>
-                <div>{selChar1.desc}</div>
-                <div className="text-white/60">
-                  {[
-                    ["通常", selChar1.specials.neutral.name],
-                    ["横", selChar1.specials.side.name],
-                    ["上", selChar1.specials.up.name],
-                    ["下", selChar1.specials.down.name],
-                  ].map(([k, v]) => (
-                    <span key={k} className="mr-2">{k}: {v}</span>
-                  ))}
-                </div>
-              </div>
-            </div>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="text-white/90 font-bold text-sm">{mode === "cpu" ? "CPU キャラクター" : "2P キャラクター"}</div>
-                <button
-                  type="button"
-                  onClick={() => setSelP2(randomCharId(selP2))}
-                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
-                >
-                  <Dices size={14} /> ランダム
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {CHARACTER_LIST.map((ch) => charCell(ch, selP2 === ch.id, () => setSelP2(ch.id)))}
-                <button
-                  key="random"
-                  type="button"
-                  onClick={() => setSelP2(randomCharId(selP2))}
-                  className="rounded-2xl p-2 flex flex-col items-center justify-center gap-1 ring-2 transition active:scale-95 bg-white/10 text-white/85 ring-transparent hover:bg-white/20 hover:scale-[1.03] min-h-[104px]"
-                >
-                  <span className="text-3xl font-black">?</span>
-                  <span className="text-xs font-black leading-none">ランダム</span>
-                </button>
-              </div>
-              <div className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
-                <div className="font-bold text-white">{selChar2.name} <span className="opacity-60 font-normal">{selChar2.nameEn}</span></div>
-                <div>{selChar2.desc}</div>
-                <div className="text-white/60">
-                  {[
-                    ["通常", selChar2.specials.neutral.name],
-                    ["横", selChar2.specials.side.name],
-                    ["上", selChar2.specials.up.name],
-                    ["下", selChar2.specials.down.name],
-                  ].map(([k, v]) => (
-                    <span key={k} className="mr-2">{k}: {v}</span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid gap-3 lg:grid-cols-5">
-            <div className="space-y-2 lg:col-span-3">
-            <div className="flex items-center justify-between">
-              <div className="text-white/90 font-bold text-sm">ステージ</div>
+            <div className="flex shrink-0 items-center gap-2">
+              <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} />
               <button
                 type="button"
-                onClick={() => setStageId(randomStageId(stageId))}
-                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                onClick={() => setShowHelp(true)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
               >
-                <Dices size={14} /> ランダム
+                <Keyboard size={14} /> 操作方法
               </button>
             </div>
-            <StageSelectGrid stageId={stageId} onSelect={setStageId} />
           </div>
 
-            <div className="lg:col-span-2">
+          {/* ステップ表示 (本家: ルール → キャラ → ステージ) */}
+          <div className="flex items-center gap-1">
+            {(["rules", "chars", "stage"] as const).map((s, i) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setSelStep(s)}
+                className={`fg-font rounded-full px-3 py-1 text-xs font-bold ${selStep === s ? "bg-white text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+              >
+                {i + 1}. {s === "rules" ? "ルール" : s === "chars" ? "キャラクター" : "ステージ"}
+              </button>
+            ))}
+          </div>
+
+          {selStep === "rules" && (
             <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">人数</span>
@@ -6811,7 +6992,121 @@ export default function FighterGame() {
                 ))}
               </div>
             </div>
+          )}
+
+          {selStep === "chars" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-white/60 text-xs">選ぶ枠</span>
+                {(["p1", "p2"] as const).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setPickSlot(s)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold ${pickSlot === s ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                  >
+                    {s === "p1" ? "1Pを選ぶ" : mode === "cpu" ? "CPUを選ぶ" : "2Pを選ぶ"}
+                  </button>
+                ))}
+                <span className="text-xs text-white/60">
+                  1P: <span className="font-bold text-white">{selChar1.name}</span> ／ {mode === "cpu" ? "CPU" : "2P"}: <span className="font-bold text-white">{selChar2.name}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => randomizeSlot("p1")}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                >
+                  <Dices size={14} /> 1Pランダム
+                </button>
+                <button
+                  type="button"
+                  onClick={() => randomizeSlot("p2")}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                >
+                  <Dices size={14} /> {mode === "cpu" ? "CPU" : "2P"}ランダム
+                </button>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {CHARACTER_LIST.map((ch) => charCell(ch, () => pickChar(ch.id)))}
+                <button
+                  key="random"
+                  type="button"
+                  onClick={() => randomizeSlot(pickSlot)}
+                  className="relative flex flex-col items-center justify-center gap-0.5 rounded-xl p-1 transition active:scale-95 hover:bg-white/10 min-h-[104px]"
+                >
+                  <span className="fg-font text-3xl font-black text-white">?</span>
+                  <span className="text-xs font-black leading-none text-white">ランダム</span>
+                </button>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
+                  <div className="font-bold text-white">{selChar1.name} <span className="opacity-60 font-normal">{selChar1.nameEn}</span></div>
+                  <div>{selChar1.desc}</div>
+                  <div className="text-white/60">
+                    {[
+                      ["通常", selChar1.specials.neutral.name],
+                      ["横", selChar1.specials.side.name],
+                      ["上", selChar1.specials.up.name],
+                      ["下", selChar1.specials.down.name],
+                    ].map(([k, v]) => (
+                      <span key={k} className="mr-2">{k}: {v}</span>
+                    ))}
+                  </div>
+                </div>
+                <div className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
+                  <div className="font-bold text-white">{selChar2.name} <span className="opacity-60 font-normal">{selChar2.nameEn}</span></div>
+                  <div>{selChar2.desc}</div>
+                  <div className="text-white/60">
+                    {[
+                      ["通常", selChar2.specials.neutral.name],
+                      ["横", selChar2.specials.side.name],
+                      ["上", selChar2.specials.up.name],
+                      ["下", selChar2.specials.down.name],
+                    ].map(([k, v]) => (
+                      <span key={k} className="mr-2">{k}: {v}</span>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
+          )}
+
+          {selStep === "stage" && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-white/90 font-bold text-sm">ステージ</div>
+                <button
+                  type="button"
+                  onClick={() => setStageId(randomStageId(stageId))}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                >
+                  <Dices size={14} /> ランダム
+                </button>
+              </div>
+              <StageSelectGrid stageId={stageId} onSelect={setStageId} />
+            </div>
+          )}
+
+          {/* ステップ移動 */}
+          <div className="flex items-center justify-between">
+            {selStep === "rules" ? <span /> : (
+              <button
+                type="button"
+                onClick={() => setSelStep(selStep === "stage" ? "chars" : "rules")}
+                className="rounded-full bg-white/10 px-4 py-2 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+              >
+                ← 戻る
+              </button>
+            )}
+            {selStep === "stage" ? <span /> : (
+              <button
+                type="button"
+                onClick={() => setSelStep(selStep === "rules" ? "chars" : "stage")}
+                className="game-btn-primary px-5 py-2 rounded-xl font-bold text-sm"
+              >
+                次へ：{selStep === "rules" ? "キャラクター" : "ステージ"} →
+              </button>
+            )}
           </div>
 
           {/* 開始バー: 選択内容と開始ボタンを画面下部に固定表示 */}
@@ -6824,7 +7119,7 @@ export default function FighterGame() {
                 <span className="text-white/50"> ・ </span>
                 <span>{arena.name}</span>
               </div>
-              <button type="button" onClick={start} className="game-btn-primary fg-start-glow px-8 py-3 rounded-xl font-black text-base transition-transform hover:scale-105 active:scale-95">
+              <button type="button" onClick={start} className="game-btn-primary fg-start-glow fg-font px-8 py-3 rounded-xl font-black text-base transition-transform hover:scale-105 active:scale-95">
                 たたかう！
               </button>
             </div>
@@ -6845,6 +7140,7 @@ export default function FighterGame() {
             <div className="mt-3 text-xs">
               <ControlsLegend twoPlayer />
             </div>
+            <PadConfigSection padName={padName} mapping={padMapping} rebindAction={rebindAction} onRebind={setRebindAction} onReset={resetPadMapping} />
             <button
               type="button"
               onClick={() => setShowMoves((v) => !v)}
@@ -6873,11 +7169,12 @@ export default function FighterGame() {
         <div className="flex items-center justify-center gap-2">
           <div className="game-chip rounded-2xl px-3 py-1.5 flex items-center gap-2">
             <span className="text-[10px] text-white/60 font-bold">{hud.suddenDeath ? "サドンデス" : "タイマー"}</span>
-            <span className={`text-xl font-black tabular-nums ${hud.suddenDeath ? "text-rose-400" : hud.timeLeft != null && hud.timeLeft <= 10 ? "text-rose-400 animate-pulse" : ""}`}>
+            <span className={`fg-font text-xl font-black tabular-nums ${hud.suddenDeath ? "text-rose-400" : hud.timeLeft != null && hud.timeLeft <= 10 ? "text-rose-400 animate-pulse" : ""}`}>
               {hud.suddenDeath ? "SD" : hud.timeLeft == null ? "--:--" : fmtTime(hud.timeLeft)}
             </span>
           </div>
           <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="game-chip rounded-full w-9 h-9 flex items-center justify-center text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
+          <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="game-chip rounded-full px-3 h-9 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95 inline-flex items-center gap-1" />
           {phase === "fight" && (
             <button type="button" onClick={() => setPaused((p) => !p)} className="game-chip rounded-full px-3 h-9 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
               {paused ? "再開" : "ポーズ"}
@@ -6892,7 +7189,7 @@ export default function FighterGame() {
           {/* 残り5秒の最終カウントダウン (V-T6): 画面中央上部に大きな銀色の数字。 */}
           {phase === "fight" && hud.timeLeft != null && hud.timeLeft <= 5 && hud.timeLeft > 0 && !hud.over && (
             <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
-              <span key={Math.ceil(hud.timeLeft)} className="fg-cd-pop bg-gradient-to-b from-white via-slate-200 to-slate-400 bg-clip-text text-7xl font-black text-transparent drop-shadow-[0_2px_12px_rgba(0,0,0,0.8)]">
+              <span key={Math.ceil(hud.timeLeft)} className="fg-cd-pop fg-font bg-gradient-to-b from-white via-slate-200 to-slate-400 bg-clip-text text-7xl font-black text-transparent drop-shadow-[0_2px_12px_rgba(0,0,0,0.8)]">
                 {Math.ceil(hud.timeLeft)}
               </span>
             </div>
@@ -6922,10 +7219,10 @@ export default function FighterGame() {
 
           {phase === "result" && (
             <div className="absolute inset-0 bg-black/65 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-4 text-center">
-              <div className="fg-game-in text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">GAME!</div>
-              <div className="fg-game-in text-yellow-300 font-black text-4xl tracking-widest">GAME SET!</div>
+              <div className="fg-game-in fg-font text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">GAME!</div>
+              <div className="fg-game-in fg-font text-yellow-300 font-black text-4xl tracking-widest">GAME SET!</div>
               {hud.timeoutWin && <div className="fg-fade-up text-white/80 font-bold text-sm">時間切れ！</div>}
-              <div className="fg-fade-up text-white font-black text-2xl">
+              <div className="fg-fade-up fg-font text-white font-black text-2xl">
                 {mode === "cpu"
                   ? hud.winner === 1
                     ? `${getCharacter(hud.p1.charId).name} の勝ち！`
@@ -6946,12 +7243,14 @@ export default function FighterGame() {
                 </div>
               </div>
               <div className="flex gap-2">
+                <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="game-btn-ghost px-5 py-2 rounded-xl font-bold text-sm inline-flex items-center gap-1" />
                 <button type="button" onClick={start} className="game-btn-primary px-5 py-2 rounded-xl font-bold text-sm">
                   もう一度
                 </button>
                 <button
                   type="button"
                   onClick={() => {
+                    setSelStep("chars");
                     setPhase("select");
                     phaseRef.current = "select";
                   }}
@@ -6977,6 +7276,7 @@ export default function FighterGame() {
                   type="button"
                   onClick={() => {
                     setPaused(false);
+                    setSelStep("chars");
                     setPhase("select");
                     phaseRef.current = "select";
                   }}
@@ -6993,7 +7293,7 @@ export default function FighterGame() {
         <div className="flex items-stretch gap-2 mt-3">
           {[
             { label: mode === "cpu" ? "あなた" : "P1", data: hud.p1, color: PLAYER_COLORS[0] },
-            { label: mode === "cpu" ? "CPU" : "P2", data: hud.p2, color: PLAYER_COLORS[1] },
+            { label: mode === "cpu" ? "CPU" : "P2", data: hud.p2, color: mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1] },
           ].map((s, i) => {
             const koActive = hud.ko && hud.ko.age < 1.2;
             const koBurst = koActive && hud.ko.loser === i + 1;
@@ -7001,7 +7301,7 @@ export default function FighterGame() {
             return (
             <div key={i} className="game-chip rounded-2xl px-3 py-2 flex-1 min-w-0" style={{ boxShadow: `inset 0 0 0 2px ${s.color}` }}>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-bold truncate">
+                <span className="fg-font text-sm font-bold truncate">
                   {s.label} ・ {getCharacter(s.data.charId).name}
                 </span>
                 <span className="flex items-center gap-0.5">
@@ -7012,7 +7312,7 @@ export default function FighterGame() {
                   ))}
                 </span>
               </div>
-              <div className="text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor(s.data.damage) }}>
+              <div className="fg-font text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor(s.data.damage) }}>
                 <span key={`${s.data.damage}-${hud.ko?.seq ?? 0}`} className={`fg-dmg-pop${koBurst ? " fg-ko-burst" : winnerFlame ? " fg-winner-flame" : ""}`}>{s.data.damage.toFixed(1)}</span>
                 <span className="text-sm font-bold opacity-70">%</span>
               </div>
