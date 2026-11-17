@@ -987,20 +987,25 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   // 瞬き (約 3.7 秒ごとに 0.12 秒。P1/P2 でずらす)。
   a.blink = ((t + f.id * 1.3) % 3.7) < 0.12 ? 1 : 0;
   // キャラ固有の待機モーション (地上で静止しているとき、5 秒ごとに 0.8 秒)。
+  // 本家は待機ポーズがランダムな間隔で出る (SmashWiki・Dragdown)。5 秒周期は近似。
+  // 0.8 秒の窓で sin パルス (0→1→0) にして急な出入りをなくす。腕の動きは
+  // トレース絵では見えない (絵に焼き込まれている) ため、全身の動き (bobY・
+  // lean・scaleY) も付ける。これでフレーム絵でも待機モーションが見える。
   if (f.grounded && speed < 30 && canAct && !f.attack && !f.dodge && !f.shielding && !f.smashCharge && f.respawn <= 0) {
     const cycle = (t + f.id * 1.7) % 5;
     if (cycle >= 3.6 && cycle < 4.4) {
-      if (f.charId === "mario") { a.armUp = 0.7; a.armReach = 0.2; a.lean = -0.03; } // 帽子を直す
-      else if (f.charId === "link") { a.armReach = 0.5; a.armUp = 0.4; a.lean = 0.08; a.crouch = 0.15; } // 剣盾を構え直す
-      else if (f.charId === "pikachu") { a.armUp = 0.5; a.bobY -= 3; } // ぴょんと跳ねる
-      else if (f.charId === "kirby") { a.bobY -= 4; a.scaleY = 1.05; } // ぷにっと跳ねる
-      else if (f.charId === "donkeyKong") { a.armReach = 0.6; a.armBackReach = 0.6; a.lean = 0.1; } // 胸を叩く
-      else if (f.charId === "krool") { a.armUp = 0.6; a.armReach = 0.3; a.lean = -0.05; a.crouch = 0.1; } // 王冠を直す
-      else if (f.charId === "steve") { a.armUp = 0.5; a.armReach = 0.4; a.lean = 0.05; } // ツルハシを構え直してあたりを見回す
-      else if (f.charId === "kazuya") { a.armReach = 0.6; a.armBackReach = 0.6; a.lean = 0.08; } // 指の関節を鳴らす
-      else if (f.charId === "bowser") { a.bobY -= 2; a.scaleY = 1.04; a.armReach = 0.3; } // 鼻を鳴らして甲羅を揺らす
-      else if (f.charId === "ganondorf") { a.armReach = 0.4; a.armUp = 0.3; a.lean = -0.06; } // マントを翻して髪をかき上げる
-      else { a.armUp = 0.3; a.lean = 0.05; a.armReach = 0.3; } // フォックス: 耳をぴくりとさせて構える
+      const p = Math.sin(((cycle - 3.6) / 0.8) * Math.PI);
+      if (f.charId === "mario") { a.armUp = 0.7 * p; a.armReach = 0.2 * p; a.lean += -0.06 * p; a.bobY -= 3 * p; a.scaleY += 0.03 * p; } // 帽子を直す
+      else if (f.charId === "link") { a.armReach = 0.5 * p; a.armUp = 0.4 * p; a.lean += 0.1 * p; a.crouch = 0.15 * p; a.bobY -= 2 * p; a.scaleY += 0.02 * p; } // 剣盾を構え直す
+      else if (f.charId === "pikachu") { a.armUp = 0.5 * p; a.bobY -= 6 * p; a.scaleY += 0.06 * p; } // ぴょんと跳ねる
+      else if (f.charId === "kirby") { a.bobY -= 6 * p; a.scaleY += 0.08 * p; } // ぷにっと跳ねる
+      else if (f.charId === "donkeyKong") { a.armReach = 0.6 * p; a.armBackReach = 0.6 * p; a.lean += 0.12 * p; a.bobY -= 2 * p; a.scaleY += 0.04 * p; } // 胸を叩く
+      else if (f.charId === "krool") { a.armUp = 0.6 * p; a.armReach = 0.3 * p; a.lean += -0.08 * p; a.crouch = 0.1 * p; a.bobY -= 2 * p; a.scaleY += 0.02 * p; } // 王冠を直す
+      else if (f.charId === "steve") { a.armUp = 0.5 * p; a.armReach = 0.4 * p; a.lean += 0.08 * p; a.bobY -= 1 * p; } // ツルハシを構え直してあたりを見回す (本家スティーブは待機モーションなしに近いので控えめ)
+      else if (f.charId === "kazuya") { a.armReach = 0.6 * p; a.armBackReach = 0.6 * p; a.lean += 0.1 * p; a.bobY -= 2 * p; a.scaleY += 0.03 * p; } // 指の関節を鳴らす
+      else if (f.charId === "bowser") { a.bobY -= 3 * p; a.scaleY += 0.05 * p; a.armReach = 0.3 * p; a.lean += 0.03 * p; } // 鼻を鳴らして甲羅を揺らす
+      else if (f.charId === "ganondorf") { a.armReach = 0.4 * p; a.armUp = 0.3 * p; a.lean += -0.1 * p; a.bobY -= 2 * p; a.scaleY += 0.03 * p; } // マントを翻して髪をかき上げる
+      else { a.armUp = 0.3 * p; a.lean += 0.08 * p; a.armReach = 0.3 * p; a.bobY -= 2 * p; } // フォックス: 耳をぴくりとさせて構える
     }
   }
 
@@ -1676,30 +1681,60 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
     steveCarts?: SteveCartEnt[];
     steveBench?: SteveBenchEnt | null;
   };
-  // 作業台 (中心座標。HP 30、本家)。
+  // 作業台 (中心座標。HP 30、本家)。マイクラの作業台 (クラフトテーブル) を描く。
+  // エンジンの判定矩形は 54×40 (STEVE_BENCH_W/H) なので、描画も同じ 54×40 の
+  // 箱に合わせる (旧: 平たい 56×20 の板で作業台に見えなかった)。天板に 3×3 の
+  // クラフト枠、正面に木目とクラフト枠の紋章を入れる。
   const bench = s.steveBench;
   if (bench) {
     ctx.save();
+    // 影 (地面)
     ctx.fillStyle = "rgba(0,0,0,0.25)";
     ctx.beginPath();
     ctx.ellipse(bench.x, bench.y + 20, 30, 5, 0, 0, Math.PI * 2);
     ctx.fill();
-    // 脚 (2本・両端)
+    // 箱 (外枠・濃い木)。判定矩形 54×40 と同じ大きさ。
     ctx.fillStyle = "#6b4a2a";
-    ctx.fillRect(bench.x - 26, bench.y + 6, 6, 12);
-    ctx.fillRect(bench.x + 20, bench.y + 6, 6, 12);
-    // 天板 (木) + クラフト枠の目安線
+    ctx.fillRect(bench.x - 27, bench.y - 20, 54, 40);
+    // 正面 (中くらいの木) + 板目の縦線
     ctx.fillStyle = "#a07840";
-    ctx.fillRect(bench.x - 28, bench.y - 14, 56, 20);
-    ctx.fillStyle = "#c9a86f";
-    ctx.fillRect(bench.x - 28, bench.y - 14, 56, 4);
+    ctx.fillRect(bench.x - 25, bench.y - 18, 50, 36);
     ctx.strokeStyle = "#6b4a2a";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(bench.x, bench.y - 14);
-    ctx.lineTo(bench.x, bench.y + 6);
-    ctx.moveTo(bench.x - 28, bench.y - 4);
-    ctx.lineTo(bench.x + 28, bench.y - 4);
+    ctx.moveTo(bench.x - 8, bench.y - 18);
+    ctx.lineTo(bench.x - 8, bench.y + 18);
+    ctx.moveTo(bench.x + 9, bench.y - 18);
+    ctx.lineTo(bench.x + 9, bench.y + 18);
+    ctx.stroke();
+    // 天板 (明るい木) + クラフト枠のグリッド
+    ctx.fillStyle = "#c9a86f";
+    ctx.fillRect(bench.x - 27, bench.y - 20, 54, 9);
+    ctx.strokeStyle = "#6b4a2a";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(bench.x - 9, bench.y - 20);
+    ctx.lineTo(bench.x - 9, bench.y - 11);
+    ctx.moveTo(bench.x + 9, bench.y - 20);
+    ctx.lineTo(bench.x + 9, bench.y - 11);
+    ctx.moveTo(bench.x - 27, bench.y - 15);
+    ctx.lineTo(bench.x + 27, bench.y - 15);
+    ctx.stroke();
+    // 正面中央のクラフト枠 (3×3 の紋章)
+    ctx.fillStyle = "#e8d5a8";
+    ctx.fillRect(bench.x - 9, bench.y - 7, 18, 18);
+    ctx.strokeStyle = "#6b4a2a";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bench.x - 9, bench.y - 7, 18, 18);
+    ctx.beginPath();
+    ctx.moveTo(bench.x - 3, bench.y - 7);
+    ctx.lineTo(bench.x - 3, bench.y + 11);
+    ctx.moveTo(bench.x + 3, bench.y - 7);
+    ctx.lineTo(bench.x + 3, bench.y + 11);
+    ctx.moveTo(bench.x - 9, bench.y - 1);
+    ctx.lineTo(bench.x + 9, bench.y - 1);
+    ctx.moveTo(bench.x - 9, bench.y + 5);
+    ctx.lineTo(bench.x + 9, bench.y + 5);
     ctx.stroke();
     // ヒビ (HP が半分以下)
     if (bench.hp < 15) {
@@ -2672,7 +2707,15 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     // 選ばれてしまう (後退時の歩きがダッシュに見える原因)。runFrac (速度比)
     // で判定し、走り速度のときだけ初速ダッシュ (0.35s) → 走りの区別をする。
     const key = runFrac > 0.5 ? (f.runT > 0.35 ? "run" : "dash") : "walk";
-    return getFighterStateFrame(f.charId, key, phase);
+    // フォールバック (V-FR4): walk/dash のフォルダがないキャラ (マリオ以外
+    // 13キャラ) は run のコマで代用する。run がなければ null → レンダー。
+    // 読み込み中 (画像未到着) でも run を出すので、走り始めの 0.35 秒が
+    // 静止画にならない (ダッシュが「途中から反映」になる原因だった)。
+    // 位相は移動距離ベースなので、歩き速度なら run の循環も歩きの速さになる。
+    // runT 0.35 秒の dash→run 切替も run フォルダで連続する (見た目の段差なし)。
+    const img = getFighterStateFrame(f.charId, key, phase);
+    if (img || key === "run") return img;
+    return getFighterStateFrame(f.charId, "run", phase);
   }
   // 待機 (1枚絵)。
   return getFighterFrameByFolder(f.charId, "idle", 1);
@@ -2844,6 +2887,16 @@ function drawRenderFace(ctx: Ctx, charId: CharacterId, size: number): boolean {
   return true;
 }
 
+// 立ち幅 (V-RUN): 公式レンダーから実測したキャラの立ち姿の幅 (66 単位)。
+// トレースの走りフレームは前傾・足の開きで幅が広いコマのため、立ち幅の 1.5 倍で
+// 頭打ちする (実測: クルール走り中央値 150、DK 121、ピカチュウ 99、フォックス 91
+// に対し立ち幅は約 60)。レンダーの不透明部分の幅を測った値。
+const FRAME_STAND_W: Record<CharacterId, number> = {
+  mario: 60.6, link: 56.7, pikachu: 48.2, kirby: 42.8, donkeyKong: 61.6,
+  fox: 48.7, krool: 60.1, steve: 30.9, kazuya: 39.3, bowser: 62.6,
+  ganondorf: 63.3, falcon: 57.1, marth: 59.2, yoshi: 47.4, samus: 44.2,
+};
+
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
@@ -2870,7 +2923,17 @@ function drawCharacter(
   // タンブル回転 (空中で体ごと回る本家の動き) だけは残す。
   const frameImg0 = extra?.frameImg;
   if (frameImg0 && frameImg0.img.complete && frameImg0.img.naturalWidth > 0) {
-    ctx.rotate(anim.tumble);
+    // 待機の呼吸 (V-IDLE): フレーム絵は anim を無視していたため、立ち状態が
+    // 完全な静止画に見えた。本家は立ち姿勢でも呼吸・重心の揺れがある。攻撃中は
+    // V-FR3 の通りポーズを崩さない (攻撃の傾き・伸縮はかけない)。待機時のみ
+    // 呼吸の上下・傾き・伸縮をかける (5 秒周期の待機モーションもここで見える)。
+    if (pose === "idle") {
+      ctx.translate(0, anim.bobY);
+      ctx.rotate(anim.lean + anim.tumble);
+      ctx.scale(anim.scaleX, anim.scaleY);
+    } else {
+      ctx.rotate(anim.tumble);
+    }
     // 見やすさ (V-VIS1): フレーム絵にドロップシャドウ (シルエットの影) を付け、
     // 背景から浮かせる。本家はキャラに濃い輪郭があり背景は比較的おとなしい。
     // xcord は輪郭がなく背景に埋もれるため、影で縁取る。分岐末尾の restore() で戻る。
@@ -2885,12 +2948,27 @@ function drawCharacter(
     } else {
       // トレース形式：タイトクロップ（canvas なし）。画像の高さを 66 に合わせ、
       // アスペクト比を保って描く。足は feetOffsetY（クロップ中心からのずれ）で +33 に合わせる。
+      // 走りサイズ (V-RUN): トレースは前傾・足の開きで幅が広いコマを高さ 66 に
+      // 正規化するため、走りだけ描画幅が立ちの 1.5〜2.5 倍に膨らむ (実測: クルール
+      // 中央値 150、DK 121、ピカチュウ 99、フォックス 91 に対し立ち幅は約 60)。
+      // 立ち幅の 1.5 倍で幅を頭打ちし、アスペクトを保って均一に縮小する (前傾は
+      // 低くなるのが本家通り)。攻撃フレームはポーズが命なので頭打ちしない。
       const ih = frameImg0.img.naturalHeight;
       const iw = frameImg0.img.naturalWidth;
       const s0 = 66 / ih;
-      const dw = 66 * (iw / ih);
-      const topY0 = 33 - (ih / 2 + frameImg0.feetOffsetY) * s0;
-      ctx.drawImage(frameImg0.img, -dw / 2, topY0, dw, 66);
+      let dw = 66 * (iw / ih);
+      let dh = 66;
+      if (pose === "idle") {
+        const standW = FRAME_STAND_W[charId] ?? 60;
+        const cap = standW * 1.5;
+        if (dw > cap) {
+          const k = cap / dw;
+          dw *= k;
+          dh *= k;
+        }
+      }
+      const topY0 = 33 - (ih / 2 + frameImg0.feetOffsetY) * s0 * (dh / 66);
+      ctx.drawImage(frameImg0.img, -dw / 2, topY0, dw, dh);
     }
     ctx.restore();
     return;
@@ -2903,9 +2981,14 @@ function drawCharacter(
   // §38: ため・振りの傾きと伸縮を約 3 倍にして読みやすくする (旧 -0.05 / 0.06・0.97 / 1.04)。
   const phaseLean = pose === "attack" && anim.attackPhase === "windup" ? -0.15 : pose === "attack" && anim.attackPhase === "active" ? 0.15 : 0;
   const phaseScaleY = pose === "attack" && anim.attackPhase === "windup" ? 0.92 : pose === "attack" && anim.attackPhase === "active" ? 1.08 : 1;
+  // 攻撃の突進 (V-ATK): 攻撃フレーム絵が 0 枚のため、レンダーは傾き・伸縮
+  // しかせず静止画に見える。ためで引き (後ろ)、振りで前に出る (前進) の
+  // 平行移動を足し、攻撃が「動いて」見えるようにする。向きは facing で
+  // 反転済みなので +x が前。真の修正は攻撃フレーム絵のトレース (別途)。
+  const lungeX = pose === "attack" && anim.attackPhase === "windup" ? -4 : pose === "attack" && anim.attackPhase === "active" ? 7 : pose === "attack" ? 2 : 0;
   // 走行中は速度線、ため中は震えを見せる (runFrac / charge を描画で使う)。
   ctx.rotate(anim.lean + anim.tumble + phaseLean + anim.runFrac * 0.04);
-  ctx.translate(0, anim.bobY);
+  ctx.translate(lungeX, anim.bobY);
   ctx.scale(squashX, squashY * phaseScaleY);
   if (anim.charge > 0 && anim.attackPhase == null) {
     ctx.translate(Math.sin(t * 40) * anim.charge * 1.5, 0);
