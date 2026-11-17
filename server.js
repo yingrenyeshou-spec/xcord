@@ -13354,7 +13354,22 @@ app.prepare().then(() => {
         if (!match || match.status !== "fighting") return;
         const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
         if (slot < 0 || match.players[slot].socketId !== socket.id) return;
-        const raw = payload && typeof payload.input === "object" ? payload.input : null;
+        // P1-2: 入力のビットパック。bits は10項目の真偽値を1数値に詰めたもの
+        // (left=1, right=2, jump=4, attack=8, down=16, shield=32, up=64,
+        //  special=128, grab=256, taunt=512)。旧形式 (input オブジェクト) も
+        // 受け付ける (移行期間の互換性。旧クライアントがいる間は両方を受け入れる)。
+        // 1023 を超えるビットは無視する (未知のフラグが来ても壊れない)。
+        let raw = null;
+        if (payload && typeof payload.bits === "number" && Number.isFinite(payload.bits)) {
+          const b = Math.floor(payload.bits) & 0x3ff;
+          raw = {
+            left: !!(b & 1), right: !!(b & 2), jump: !!(b & 4), attack: !!(b & 8),
+            down: !!(b & 16), shield: !!(b & 32), up: !!(b & 64), special: !!(b & 128),
+            grab: !!(b & 256), taunt: !!(b & 512),
+          };
+        } else if (payload && typeof payload.input === "object") {
+          raw = payload.input;
+        }
         if (!raw) return;
         const seq = typeof payload.seq === "number" ? payload.seq : 0;
         if (seq < match.seqs[slot]) return; // 古い入力は捨てる

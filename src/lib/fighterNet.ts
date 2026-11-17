@@ -207,6 +207,36 @@ function reportAckError(res: FighterAck) {
   errorCb(ERROR_TEXT[res.error || "failed"] || ERROR_TEXT.failed);
 }
 
+/** P1-2: 入力のビットパック (帯域の削減)。10項目の真偽値を1数値に詰める。
+ * left=1, right=2, jump=4, attack=8, down=16, shield=32, up=64,
+ * special=128, grab=256, taunt=512。送信は約150B → 約40B になる。
+ * サーバーは bits を受け取ったら10項目に戻す (旧形式の input オブジェクトも
+ * 受け付ける)。seq と tick は残す (順序・遅延計算に要る)。 */
+export function packFighterInput(input: FighterInput): number {
+  let bits = 0;
+  if (input.left) bits |= 1;
+  if (input.right) bits |= 2;
+  if (input.jump) bits |= 4;
+  if (input.attack) bits |= 8;
+  if (input.down) bits |= 16;
+  if (input.shield) bits |= 32;
+  if (input.up) bits |= 64;
+  if (input.special) bits |= 128;
+  if (input.grab) bits |= 256;
+  if (input.taunt) bits |= 512;
+  return bits;
+}
+
+/** P1-2: ビットパックされた入力を10項目の真偽値に戻す (検証・互換用)。 */
+export function unpackFighterInput(bits: number): FighterInput {
+  const b = Math.floor(bits) & 0x3ff;
+  return {
+    left: !!(b & 1), right: !!(b & 2), jump: !!(b & 4), attack: !!(b & 8),
+    down: !!(b & 16), shield: !!(b & 32), up: !!(b & 64), special: !!(b & 128),
+    grab: !!(b & 256), taunt: !!(b & 512),
+  };
+}
+
 function startInputLoop() {
   stopInputLoop();
   seq = 0;
@@ -216,7 +246,8 @@ function startInputLoop() {
     if (!socket.connected) return;
     seq += 1;
     // P0-D: 入力にティック刻みを付ける。
-    socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), input: currentInput });
+    // P1-2: 入力はビットパックして送る (約150B → 約40B)。
+    socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput) });
   }, 1000 / 60);
 }
 
@@ -488,7 +519,8 @@ export function sendInput(input: FighterInput) {
   if (!socket.connected) return;
   seq += 1;
   // P0-D: 入力にティック刻みを付ける (エッジ入力も同じ送信に含まれる)。
-  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), input: currentInput });
+  // P1-2: 入力はビットパックして送る (約150B → 約40B)。
+  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput) });
 }
 
 export function getMatchId() { return matchId; }
