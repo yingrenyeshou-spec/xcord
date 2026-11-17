@@ -9,6 +9,7 @@ import RealtimeConnector from "@/components/RealtimeConnector";
 import GlobalCallManager from "@/components/GlobalCallManager";
 import UiModeApplier from "@/components/UiModeApplier";
 import DiscordToast from "@/components/DiscordToast";
+import DbDownBanner from "@/components/DbDownBanner";
 import VoiceStatusBar from "@/components/VoiceStatusBar";
 import QuickSwitcher from "@/components/QuickSwitcher";
 import ShortcutsHelp from "@/components/ShortcutsHelp";
@@ -19,10 +20,18 @@ export default async function MainLayout({ children }: { children: React.ReactNo
   const session = await getServerSession(authOptions);
   if (!session?.user) redirect("/login");
 
-  const me = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true, status: true },
-  });
+  // DBが落ちていてもログイン状態は維持する。セッションはJWT（Cookie）のため
+  // DB不要だが、ここの findUnique が投げると全ページが500になる。
+  // DBダウン時はデフォルト表示でシェルを出し、DbDownBanner が復旧待ちを伝える。
+  let me: { uiMode?: string | null; theme?: string | null; accentColor?: string | null; hideOnlineStatus?: boolean | null; status?: string | null } | null = null;
+  try {
+    me = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true, status: true },
+    });
+  } catch {
+    me = null;
+  }
   const uiMode = me?.uiMode || "discord";
 
   return (
@@ -36,6 +45,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
             メンバー一覧などの presence:subscribe より先に処理される */}
         <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} />
         <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-[env(safe-area-inset-bottom,0px)] md:pb-0 app-main">
+          <DbDownBanner />
           <MobileServerStrip uiMode={uiMode} />
           {children}
         </main>
