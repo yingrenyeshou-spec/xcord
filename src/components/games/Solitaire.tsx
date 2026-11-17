@@ -100,25 +100,38 @@ function CardView(props: {
   card: CardT;
   selected?: boolean;
   dimmed?: boolean;
+  justMoved?: boolean;
   className?: string;
   onClick?: () => void;
   onDoubleClick?: () => void;
   onDragStart?: (e: React.DragEvent) => void;
   onDragEnd?: () => void;
+  onPointerDown?: (e: React.PointerEvent) => void;
+  onPointerMove?: (e: React.PointerEvent) => void;
+  onPointerUp?: (e: React.PointerEvent) => void;
 }) {
   const { card } = props;
   if (!card.faceUp) {
     return (
       <div
         onClick={props.onClick}
-        className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-indigo-300/60 bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-700 shadow-md flex items-center justify-center select-none ${props.className ?? ""}`}
+        className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-indigo-200 bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-700 shadow-md flex items-center justify-center select-none overflow-hidden ${props.className ?? ""}`}
       >
-        <span className="text-white/25 text-lg sm:text-2xl font-black">♠</span>
+        <div
+          className="absolute inset-0 opacity-25"
+          style={{
+            backgroundImage:
+              "repeating-linear-gradient(45deg, rgba(255,255,255,0.35) 0 2px, transparent 2px 9px), repeating-linear-gradient(-45deg, rgba(255,255,255,0.35) 0 2px, transparent 2px 9px)",
+          }}
+        />
+        <div className="absolute inset-1 rounded sm:rounded-md border border-white/40" />
+        <span className="relative text-white/50 text-xl sm:text-3xl font-black">♠</span>
       </div>
     );
   }
   const red = SUIT_RED[card.suit];
   const color = red ? "text-red-600" : "text-slate-800";
+  const isFace = card.rank >= 11;
   return (
     <div
       draggable={!!props.onDragStart}
@@ -126,20 +139,38 @@ function CardView(props: {
       onDragEnd={props.onDragEnd}
       onClick={props.onClick}
       onDoubleClick={props.onDoubleClick}
-      className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-slate-300 bg-white shadow-md select-none cursor-pointer ${color} ${
-        props.selected ? "ring-4 ring-yellow-300 z-10" : ""
-      } ${props.dimmed ? "opacity-70" : ""} ${props.className ?? ""}`}
+      onPointerDown={props.onPointerDown}
+      onPointerMove={props.onPointerMove}
+      onPointerUp={props.onPointerUp}
+      className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-slate-300 bg-white shadow-md select-none cursor-pointer ${
+        props.onPointerDown ? "touch-none" : ""
+      } ${color} ${props.selected ? "ring-4 ring-yellow-300 z-10" : ""} ${
+        props.dimmed ? "opacity-60" : ""
+      } ${props.justMoved ? "sol-pop" : ""} ${props.className ?? ""}`}
     >
       <div className="absolute top-0.5 left-1 sm:top-1 sm:left-1.5 flex flex-col items-center leading-none">
-        <span className="text-[11px] sm:text-base font-black">{RANK_LABEL[card.rank]}</span>
-        <span className="text-[11px] sm:text-base leading-none">{SUIT_SYMBOL[card.suit]}</span>
+        <span className="text-xs sm:text-base font-black">{RANK_LABEL[card.rank]}</span>
+        <span className="text-xs sm:text-base leading-none">{SUIT_SYMBOL[card.suit]}</span>
       </div>
       <div className="absolute inset-0 flex items-center justify-center">
-        <span className="text-xl sm:text-3xl">{SUIT_SYMBOL[card.suit]}</span>
+        {isFace ? (
+          <div
+            className={`flex flex-col items-center rounded-md border px-1.5 py-0.5 sm:px-2 sm:py-1 ${
+              red ? "border-red-200 bg-red-50" : "border-slate-200 bg-slate-50"
+            }`}
+          >
+            <span className="text-xl sm:text-3xl font-black leading-none">
+              {RANK_LABEL[card.rank]}
+            </span>
+            <span className="text-base sm:text-2xl leading-none">{SUIT_SYMBOL[card.suit]}</span>
+          </div>
+        ) : (
+          <span className="text-2xl sm:text-4xl">{SUIT_SYMBOL[card.suit]}</span>
+        )}
       </div>
       <div className="absolute bottom-0.5 right-1 sm:bottom-1 sm:right-1.5 flex flex-col items-center leading-none rotate-180">
-        <span className="text-[11px] sm:text-base font-black">{RANK_LABEL[card.rank]}</span>
-        <span className="text-[11px] sm:text-base leading-none">{SUIT_SYMBOL[card.suit]}</span>
+        <span className="text-xs sm:text-base font-black">{RANK_LABEL[card.rank]}</span>
+        <span className="text-xs sm:text-base leading-none">{SUIT_SYMBOL[card.suit]}</span>
       </div>
     </div>
   );
@@ -178,6 +209,21 @@ export default function Solitaire() {
   const [hint, setHint] = useState<{ from: Selection; dest: Dest } | null>(null);
   const reportedRef = useRef(false);
   const dragSelRef = useRef<Selection | null>(null);
+  // タッチドラッグ (ポインタイベント。HTML5 DnD はスマホで動かないため)。
+  type DragGhost = { sel: Selection; cards: CardT[]; x: number; y: number; over: Dest | null };
+  const [drag, setDrag] = useState<DragGhost | null>(null);
+  const dragInfoRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    sel: Selection;
+    active: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  // 置いたばかりのカード (ポップアニメ用)。
+  const [lastMove, setLastMove] = useState<{ ids: number[]; at: number } | null>(null);
+  // ダブルタップ検出 (スマホの組札自動送り用)。
+  const lastTapRef = useRef<{ key: string; at: number } | null>(null);
 
   // タイマー: 最初のアクションから計測
   useEffect(() => {
@@ -226,6 +272,7 @@ export default function Solitaire() {
     setHistory([]);
     setSel(null);
     setHint(null);
+    setLastMove(null);
     setPhase("playing");
     setSeconds(0);
     setStarted(false);
@@ -244,6 +291,7 @@ export default function Solitaire() {
     setRedealsLeft(snap.redealsLeft);
     setSel(null);
     setHint(null);
+    setLastMove(null);
     setNotice("1 手戻しました");
   };
 
@@ -312,6 +360,7 @@ export default function Solitaire() {
     else if (from.from === "foundation") delta = -15;
     delta += flipBonus;
     setGame(next);
+    setLastMove({ ids: cards.map((c) => c.id), at: Date.now() });
     setScore((s) => Math.max(0, s + delta));
     setMoves((m) => m + 1);
     setSel(null);
@@ -325,6 +374,7 @@ export default function Solitaire() {
 
   /** 山札をめくる / 空なら配り直す。 */
   const draw = () => {
+    if (consumeSuppressClick()) return;
     if (phase === "won") return;
     setSel(null);
     setHint(null);
@@ -480,6 +530,7 @@ export default function Solitaire() {
     let moved = 0;
     let delta = 0;
     let flips = 0;
+    const movedIds: number[] = [];
     for (;;) {
       let didMove = false;
       const waste = next.waste[next.waste.length - 1];
@@ -488,6 +539,7 @@ export default function Solitaire() {
         next.foundations[suitIndex(waste.suit)].push(waste);
         delta += 10;
         moved++;
+        movedIds.push(waste.id);
         didMove = true;
       }
       if (!didMove) {
@@ -499,6 +551,7 @@ export default function Solitaire() {
             next.foundations[suitIndex(top.suit)].push(top);
             delta += 15;
             moved++;
+            movedIds.push(top.id);
             didMove = true;
             const newTop = c[c.length - 1];
             if (newTop && !newTop.faceUp) {
@@ -518,6 +571,7 @@ export default function Solitaire() {
     }
     pushHistory();
     setGame(next);
+    setLastMove({ ids: movedIds, at: Date.now() });
     setScore((s) => Math.max(0, s + delta));
     setMoves((m) => m + moved);
     setSel(null);
@@ -531,8 +585,15 @@ export default function Solitaire() {
 
   // ---- クリック操作 ----
   const onTableauCardClick = (col: number, idx: number) => {
+    if (consumeSuppressClick()) return;
     const card = game.tableau[col][idx];
     if (!card.faceUp) return;
+    // 一番上のカードをダブルタップ → 組札へ自動送り (スマホ用。PC は dblclick)。
+    const isTop = idx === game.tableau[col].length - 1;
+    if (isTop && isDoubleTap(`t:${card.id}`)) {
+      autoToFoundation({ from: "tableau", col, idx });
+      return;
+    }
     if (sel) {
       if (sel.from === "tableau" && sel.col === col && idx >= sel.idx) {
         setSel(null); // 選択中の並びをもう一度タップ → 選択解除
@@ -544,7 +605,13 @@ export default function Solitaire() {
   };
 
   const onWasteClick = () => {
+    if (consumeSuppressClick()) return;
     if (game.waste.length === 0) return;
+    const top = game.waste[game.waste.length - 1];
+    if (isDoubleTap(`w:${top.id}`)) {
+      autoToFoundation({ from: "waste" });
+      return;
+    }
     if (sel?.from === "waste") {
       setSel(null);
       return;
@@ -553,6 +620,7 @@ export default function Solitaire() {
   };
 
   const onFoundationClick = (suit: Suit) => {
+    if (consumeSuppressClick()) return;
     const pile = game.foundations[suitIndex(suit)];
     if (sel?.from === "foundation" && sel.suit === suit) {
       setSel(null); // 選択中の組札をもう一度タップ → 選択解除
@@ -566,6 +634,7 @@ export default function Solitaire() {
   };
 
   const onEmptyColumnClick = (col: number) => {
+    if (consumeSuppressClick()) return;
     if (!sel) return;
     if (!doMove(sel, { type: "tableau", col })) setNotice("空の列には K からしか置けません");
   };
@@ -598,6 +667,86 @@ export default function Solitaire() {
     return cards[0].suit === suit && canFoundation(cards[0], game.foundations[suitIndex(suit)]);
   };
 
+  // ---- タッチドラッグ (ポインタイベント) ----
+  /** 座標の下にあるドロップ先 ([data-drop] 属性を持つ要素)。 */
+  const dropTargetAt = (x: number, y: number): Dest | null => {
+    if (typeof document === "undefined") return null;
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    const t = el?.closest?.("[data-drop]") as HTMLElement | null;
+    if (!t) return null;
+    const v = t.dataset.drop ?? "";
+    if (v.startsWith("tableau:")) return { type: "tableau", col: Number(v.slice(8)) };
+    if (v.startsWith("foundation:"))
+      return { type: "foundation", suit: v.slice(11) as Suit };
+    return null;
+  };
+
+  /** ドラッグ直後の click (互換イベント) を 1 回だけ抑止する。 */
+  const consumeSuppressClick = (): boolean => {
+    if (!suppressClickRef.current) return false;
+    suppressClickRef.current = false;
+    return true;
+  };
+
+  const pointerDown = (s: Selection) => (e: React.PointerEvent) => {
+    if (e.pointerType !== "touch") return; // マウスは HTML5 DnD のまま
+    const cards = selectedCards(s);
+    if (!cards || cards.length === 0) return;
+    dragInfoRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      sel: s,
+      active: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* noop */
+    }
+  };
+
+  const pointerMove = (e: React.PointerEvent) => {
+    const info = dragInfoRef.current;
+    if (!info || info.pointerId !== e.pointerId) return;
+    if (!info.active) {
+      if (Math.hypot(e.clientX - info.startX, e.clientY - info.startY) < 10) return;
+      info.active = true;
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 400);
+      const cards = selectedCards(info.sel) ?? [];
+      setSel(info.sel);
+      setHint(null);
+      setDrag({ sel: info.sel, cards, x: e.clientX, y: e.clientY, over: null });
+      return;
+    }
+    const over = dropTargetAt(e.clientX, e.clientY);
+    setDrag((d) => (d ? { ...d, x: e.clientX, y: e.clientY, over } : d));
+  };
+
+  const pointerUp = (e: React.PointerEvent) => {
+    const info = dragInfoRef.current;
+    if (!info || info.pointerId !== e.pointerId) return;
+    dragInfoRef.current = null;
+    if (!info.active) return; // タップは onClick に任せる
+    const over = dropTargetAt(e.clientX, e.clientY);
+    setDrag(null);
+    if (over) {
+      if (!doMove(info.sel, over)) setNotice("そこには置けません");
+    }
+    setSel(null);
+  };
+
+  /** ダブルタップ (350ms 以内の同じカード 2 回) なら true。 */
+  const isDoubleTap = (key: string): boolean => {
+    const now = Date.now();
+    const last = lastTapRef.current;
+    lastTapRef.current = { key, at: now };
+    return !!last && last.key === key && now - last.at < 350;
+  };
+
   // ---- 選択中の合法な置き場所 (ヒント表示用) ----
   const selCards = selectedCards(sel);
   const selTop = selCards?.[0] ?? null;
@@ -621,6 +770,27 @@ export default function Solitaire() {
 
   const wasteTop = game.waste[game.waste.length - 1];
 
+  // ドラッグ中に指の下にある置き場所 (合法なものだけ光らせる)。
+  const dragOver = drag?.over ?? null;
+  const dragOverLegal =
+    drag && dragOver
+      ? dragOver.type === "tableau"
+        ? canDropOnTableau(drag.sel, dragOver.col)
+        : canDropOnFoundation(drag.sel, dragOver.suit)
+      : false;
+  const isDragOverTableau = (col: number) =>
+    dragOverLegal && dragOver?.type === "tableau" && dragOver.col === col;
+  const isDragOverFoundation = (suit: Suit) =>
+    dragOverLegal && dragOver?.type === "foundation" && dragOver.suit === suit;
+  // ドラッグ中のカード (元の場所を薄くする)。
+  const isDraggedTableauCard = (col: number, idx: number): boolean =>
+    drag?.sel.from === "tableau" && drag.sel.col === col && idx >= drag.sel.idx;
+  const isDraggedWaste = (): boolean => drag?.sel.from === "waste";
+  const isDraggedFoundation = (suit: Suit): boolean =>
+    drag?.sel.from === "foundation" && drag.sel.suit === suit;
+  const justMoved = (id: number): boolean =>
+    lastMove != null && lastMove.ids.includes(id);
+
   const confetti = useMemo(() => {
     if (phase !== "won") return [];
     const chars = ["🎉", "✨", "🃏", "⭐", "🎊", "♠", "♥"];
@@ -635,8 +805,8 @@ export default function Solitaire() {
   }, [phase]);
 
   return (
-    <div className="rounded-2xl bg-emerald-900 p-2 sm:p-4 text-white shadow-lg">
-      <style>{`@keyframes sol-fall { from { transform: translateY(-5vh) rotate(0deg); } to { transform: translateY(110vh) rotate(720deg); } }`}</style>
+    <div className="mx-auto max-w-3xl rounded-2xl bg-emerald-900 p-2 sm:p-4 text-white shadow-lg">
+      <style>{`@keyframes sol-fall { from { transform: translateY(-5vh) rotate(0deg); } to { transform: translateY(110vh) rotate(720deg); } } @keyframes sol-pop { 0% { transform: scale(1.12); } 100% { transform: scale(1); } } .sol-pop { animation: sol-pop 0.25s ease-out; }`}</style>
 
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg sm:text-xl font-black">🃏 ソリティア</h2>
@@ -767,16 +937,20 @@ export default function Solitaire() {
                   <div
                     key={card.id}
                     className="absolute inset-y-0"
-                    style={{ left: i * 14, right: -i * 14, zIndex: i + 1 }}
+                    style={{ left: i * 12, right: -i * 12, zIndex: i + 1 }}
                   >
                     <CardView
                       card={card}
                       selected={isTop && sel?.from === "waste"}
-                      dimmed={!isTop}
+                      dimmed={!isTop || (isTop && isDraggedWaste())}
+                      justMoved={justMoved(card.id)}
                       onClick={isTop ? onWasteClick : undefined}
                       onDoubleClick={isTop ? () => autoToFoundation({ from: "waste" }) : undefined}
                       onDragStart={isTop ? dragStart({ from: "waste" }) : undefined}
                       onDragEnd={isTop ? dragEnd : undefined}
+                      onPointerDown={isTop ? pointerDown({ from: "waste" }) : undefined}
+                      onPointerMove={isTop ? pointerMove : undefined}
+                      onPointerUp={isTop ? pointerUp : undefined}
                     />
                   </div>
                 );
@@ -800,7 +974,12 @@ export default function Solitaire() {
           return (
             <div
               key={suit}
-              className={`relative ${isHintDestFoundation(suit) ? "rounded-lg ring-2 ring-yellow-300" : ""}`}
+              data-drop={`foundation:${suit}`}
+              className={`relative ${
+                isHintDestFoundation(suit) || isDragOverFoundation(suit)
+                  ? "rounded-lg ring-2 ring-yellow-300"
+                  : ""
+              }`}
               onDragOver={(e) => {
                 const s = dragSelRef.current;
                 if (s && canDropOnFoundation(s, suit)) e.preventDefault();
@@ -816,9 +995,14 @@ export default function Solitaire() {
                 <CardView
                   card={top}
                   selected={sel?.from === "foundation" && sel.suit === suit}
+                  dimmed={isDraggedFoundation(suit)}
+                  justMoved={justMoved(top.id)}
                   onClick={() => onFoundationClick(suit)}
                   onDragStart={dragStart({ from: "foundation", suit })}
                   onDragEnd={dragEnd}
+                  onPointerDown={pointerDown({ from: "foundation", suit })}
+                  onPointerMove={pointerMove}
+                  onPointerUp={pointerUp}
                 />
               ) : (
                 <button
@@ -844,7 +1028,12 @@ export default function Solitaire() {
         {game.tableau.map((col, ci) => (
           <div
             key={ci}
-            className={isHintDestTableau(ci) ? "rounded-lg ring-2 ring-yellow-300" : undefined}
+            data-drop={`tableau:${ci}`}
+            className={
+              isHintDestTableau(ci) || isDragOverTableau(ci)
+                ? "rounded-lg ring-2 ring-yellow-300"
+                : undefined
+            }
             onDragOver={(e) => {
               const s = dragSelRef.current;
               if (s && canDropOnTableau(s, ci)) e.preventDefault();
@@ -882,9 +1071,11 @@ export default function Solitaire() {
                 const isTop = idx === col.length - 1;
                 return (
                   <CardView
-                    key={card.id}
+                    key={`${card.id}:${justMoved(card.id) ? lastMove?.at : 0}`}
                     card={card}
                     selected={inSelection}
+                    dimmed={isDraggedTableauCard(ci, idx)}
+                    justMoved={justMoved(card.id)}
                     className={overlapClass}
                     onClick={() => onTableauCardClick(ci, idx)}
                     onDoubleClick={
@@ -894,6 +1085,11 @@ export default function Solitaire() {
                       card.faceUp ? dragStart({ from: "tableau", col: ci, idx }) : undefined
                     }
                     onDragEnd={card.faceUp ? dragEnd : undefined}
+                    onPointerDown={
+                      card.faceUp ? pointerDown({ from: "tableau", col: ci, idx }) : undefined
+                    }
+                    onPointerMove={card.faceUp ? pointerMove : undefined}
+                    onPointerUp={card.faceUp ? pointerUp : undefined}
                   />
                 );
               })
@@ -904,11 +1100,28 @@ export default function Solitaire() {
 
       <p className="mt-3 text-[11px] leading-relaxed text-emerald-100/60">
         遊び方: カードをタップして選び、置きたい場所をタップします。選ぶと置ける場所が黄色く光ります。
-        ドラッグ＆ドロップもできます。カードをダブルタップすると組札へ自動で送ります。
+        スマホではカードを指でドラッグして動かせます。PC はドラッグ＆ドロップもできます。
+        カードをダブルタップすると組札へ自動で送ります。
         場は赤黒交互に降順、組札は同じマークで A→K、空の列には K から置けます。
         「ヒント」で次の一手を探せます。「組札へまとめる」で安全なカードを一気に送れます。
         3 枚引きでは捨て札の直近 3 枚が扇形に並びます。
       </p>
+
+      {/* タッチドラッグ中のゴースト */}
+      {drag && (
+        <div
+          className="pointer-events-none fixed z-[60]"
+          style={{ left: drag.x - 32, top: drag.y - 22 }}
+        >
+          <div className="w-16 opacity-95 drop-shadow-xl">
+            {drag.cards.map((c, i) => (
+              <div key={c.id} style={{ marginTop: i === 0 ? 0 : -36 }}>
+                <CardView card={c} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {phase === "won" && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
