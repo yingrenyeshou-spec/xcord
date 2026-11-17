@@ -312,6 +312,15 @@ export type MultiHit = {
   /** 技別ヒットストゥン補正 (S-HM1。本家 Hitstun 表の値。フレーム単位。
       未指定時は 0。段ごとに指定でき、技の hitstunMod より優先する) */
   hitstunMod?: number;
+  /** 段別吹っ飛び角度 (度。未指定時は技定義の angleDeg。クッパ上スマ〆 55°・
+      リンク前スマ 2段目 48°・リンク空下後半 60°・リンク空中回転斬り最終 361°など) */
+  angleDeg?: number;
+  /** 段別ヒットラグ倍率 (未指定時は技定義の hitlagMult)。リンク空中回転斬り
+      最終段 2.0 倍 (C-L5) など */
+  hitlagMult?: number;
+  /** 再押し条件 (C-L9): true の段は、攻撃中に攻撃ボタンを再押ししたときだけ
+      出る (リンク前スマ 2段目)。再押しがなければ窓に入った時点で飛ばす */
+  requiresPress?: boolean;
 };
 
 /** 着地ヒット (本家 §14-2): マリオ空下・フォックス空前の着地時に周囲へ与えるダメージ。 */
@@ -537,6 +546,10 @@ export type ActiveAttack = {
   diveVictim?: number;
   /** 多段ヒット (本家 §14-2): 次に出す段の添字。未指定 = 0。 */
   hitIdx?: number;
+  /** リンク前スマ 2段目 (C-L9): 再押しで 2段目へ移行したか */
+  stage2Pressed?: boolean;
+  /** ソードビーム (C-L6): 前スマ 1段目でビームを出したか */
+  beamSpawned?: boolean;
   /** F.L.U.D.D. の水流の次押し出しまでの残り (秒。0.12 秒ごとに押し直す。C-MA1) */
   fluddPushT?: number;
   /** コマンドつかみ (本家 §14-4): つかんだときの掴んだ側の y / 運んだ最高位置。
@@ -880,7 +893,7 @@ export type FighterState = {
   cargo: boolean;
   /** DK の投げモーション (本家: 投げはリリース F・総 F・行動不能時間を持つ)。
       null = モーション中でない。transition = 担ぎ移行 (前投げは存在しない) */
-  throwAnim: { dir: ThrowDir; cargo: boolean; transition: boolean; t: number; releaseF: number; actF: number; totalF: number; released: boolean } | null;
+  throwAnim: { dir: ThrowDir; cargo: boolean; transition: boolean; t: number; releaseF: number; actF: number; totalF: number; released: boolean; hitIdx?: number } | null;
   /** 担ぎ投げモーション中の KB アーマー残り (秒)。本家は KB アーマー 16 (担ぎ投げ中)。
       エンジンでは 12% 以下のダメージを吸収する近似 (クルール横Bの腹アーマーと同じ閾値) */
   cargoArmorT: number;
@@ -2716,12 +2729,17 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     if (spec.behavior === "spinAttack" && air) {
       // リンク回転斬り空中版 (S-M9。UFD): 初段 4.0% F8-9 / 多段 2.0% F12-13・
       // 16-17・19-20・22-23・26-27・31-32・38-39 / 最終 4.0% F47-49。着地隙 30F。
-      // 総 79F は FightCore (UFD は総フレーム無し)。地上版は単発 14% (減衰あり)。
+      // 総 91F (C-L5。UFD アニメーション長。本家 79F は誤り)。地上版は単発 14% (減衰あり)。
+      // 前後ヒット分離 (C-L5): 後ヒット 2.0% は後方 (hitDir "back") で F12・19・26・38 の
+      // 1F 後ろ (F13・20・27・39) に出す。多段ヒット経路は 1 段ずつ順に処理するため、
+      // 同じ F の前後 2 段は前段が外すと後段の窓が過ぎて出ない。そのため後段を 1F ずらす。
+      // 多段は isRise の既定で運ぶ (carry。オートリンク 367° 相当)。最終段は桜井角度・
+      // ヒットラグ 2.0 倍。
       d.startup = 8 / 60; d.startupF = 8;
       d.active = 42 / 60; d.activeF = 42;
-      d.recovery = 29 / 60; d.recoveryF = 29; // 総 79F
+      d.recovery = 41 / 60; d.recoveryF = 41; // 総 91F
       d.damage = 4.0;
-      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2 }, { damage: 2.0, startupF: 12, activeF: 2 }, { damage: 2.0, startupF: 16, activeF: 2 }, { damage: 2.0, startupF: 19, activeF: 2 }, { damage: 2.0, startupF: 22, activeF: 2 }, { damage: 2.0, startupF: 26, activeF: 2 }, { damage: 2.0, startupF: 31, activeF: 2 }, { damage: 2.0, startupF: 38, activeF: 2 }, { damage: 4.0, startupF: 47, activeF: 3 }];
+      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2 }, { damage: 2.0, startupF: 12, activeF: 2 }, { damage: 2.0, startupF: 13, activeF: 2, hitDir: "back" }, { damage: 2.0, startupF: 16, activeF: 2 }, { damage: 2.0, startupF: 19, activeF: 2 }, { damage: 2.0, startupF: 20, activeF: 2, hitDir: "back" }, { damage: 2.0, startupF: 22, activeF: 2 }, { damage: 2.0, startupF: 26, activeF: 2 }, { damage: 2.0, startupF: 27, activeF: 2, hitDir: "back" }, { damage: 2.0, startupF: 31, activeF: 2 }, { damage: 2.0, startupF: 38, activeF: 2 }, { damage: 2.0, startupF: 39, activeF: 2, hitDir: "back" }, { damage: 4.0, startupF: 47, activeF: 3, angleDeg: 361, hitlagMult: 2.0 }];
     }
     if (spec.behavior === "spinningKong" && f.charId === "donkeyKong" && air) {
       // DK スピニングコング空中版 (S-M9。UFD): 初段 5.0% F4-6 / 多段 1.0% F10-12・
@@ -2895,6 +2913,8 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 3段 598/1.20。未指定の段は弱定義の baseKb/growthKb のまま)。
       if (st.baseKb != null) d.baseKb = st.baseKb;
       if (st.growthKb != null) d.growthKb = st.growthKb;
+      // 段別吹っ飛び角度 (C-L15: リンク弱3段目 30°。未指定の段は技定義のまま)。
+      if (st.angleDeg != null) d.angleDeg = st.angleDeg;
       // 段別ヒットストゥン補正 (S-HM1: サムス弱1 +4F・ファルコン弱2 +3F・
       // クルール弱1-2 +4F など。未指定の段は弱定義の hitstunMod のまま)。
       if (st.hitstunMod != null) d.hitstunMod = st.hitstunMod;
@@ -5015,6 +5035,12 @@ const GRAB_STARTUP_F: Partial<Record<CharacterId, number>> = {
   falcon: 6, marth: 6, yoshi: 14, samus: 15,
 };
 
+/** つかみ空振り硬直 (C-L11。本家 UFD。フレーム単位。未指定キャラは 30F)。
+    リンク: 立ち 34F / ダッシュ 42F / ピボット 37F (UFD の総フレーム相当)。 */
+const GRAB_WHIFF_F: Partial<Record<CharacterId, { stand: number; dash: number; pivot: number }>> = {
+  link: { stand: 34, dash: 42, pivot: 37 },
+};
+
 /** パンメルの間隔 (フレーム。本家 §7 / UFD「Pummel」の Total Frames 相当)。
     旧 0.3 秒 (18F) 固定は誤り。カズヤ 33F は全キャラ最遅 (パンメル 3.4% と
     引き換え)。未指定は 19F (マリオ準拠)。 */
@@ -5035,7 +5061,7 @@ const PUMMEL_INTERVAL_F: Partial<Record<CharacterId, number>> = {
     アンビル 15%。下投げの埋め (クルール) はエンジンに仕組みがないため通常の下投げ。
     パンメルもキャラ別 (カズヤ 3.4% は全キャラ最強)。 */
 export type ThrowDir = "f" | "b" | "u" | "d";
-export type ThrowDef = { damage: number; vx: number; vy: number; stun: number; kbMult?: number; /** 埋め投げ (クルール下投げ 6%)。打ち上げずに埋める */ bury?: boolean };
+export type ThrowDef = { damage: number; vx: number; vy: number; stun: number; kbMult?: number; /** 埋め投げ (クルール下投げ 6%)。打ち上げずに埋める */ bury?: boolean; /** 技中の多段ヒット (C-B17・C-L12): 投げ前に与えるダメージ。frame = 投げ開始からのフレーム。release (投げダメージ) は ThrowDef.damage と releaseF で別に扱う */ hits?: { frame: number; damage: number }[] };
 const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>>>> = {
   mario: {
     // 後ろ投げは撃墜投げ (本家 A-4): 中央 160% / 崖際 100% で撃墜。
@@ -5066,11 +5092,15 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
   },
   // §14-6: 全キャラ分の投げデータ (UFD の投げ表)。vx/vy は既存キャラと同じ型。
   link: {
-    f: { damage: 5.5, vx: 720, vy: -260, stun: 0.55 },
-    b: { damage: 5.5, vx: 680, vy: -260, stun: 0.55 },
-    u: { damage: 7, vx: 80, vy: -820, stun: 0.6 },
+    // 前投げ: 本家は 3.0% (F12) + 2.5% (リリース F13) = 5.5% (C-L12)。
+    f: { damage: 2.5, vx: 720, vy: -260, stun: 0.55, hits: [{ frame: 12, damage: 3.0 }] },
+    // 後ろ投げ: 本家は 3.0% (F12) + 2.5% (リリース F14) = 5.5% (C-L12)。
+    b: { damage: 2.5, vx: 680, vy: -260, stun: 0.55, hits: [{ frame: 12, damage: 3.0 }] },
+    // 上投げ: 本家は 5.0% (F26) + 2.0% (リリース F28) = 7.0% (C-L12)。
+    u: { damage: 2.0, vx: 80, vy: -820, stun: 0.6, hits: [{ frame: 26, damage: 5.0 }] },
+    // 下投げ: 本家は 3.0% (F22) + 3.0% (リリース F24) = 6.0% (C-L12)。
     // リンクの下投げは投げ手のラグが 25F と長いため硬直 0.7s (S-TH3。0.65s では上空中が 1T 遅れた)。
-    d: { damage: 6, vx: 0, vy: -700, stun: 0.7 },
+    d: { damage: 3.0, vx: 0, vy: -700, stun: 0.7, hits: [{ frame: 22, damage: 3.0 }] },
   },
   pikachu: {
     f: { damage: 10, vx: 720, vy: -260, stun: 0.55 },
@@ -5108,10 +5138,16 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     d: { damage: 3, vx: 0, vy: -700, stun: 0.65 },
   },
   bowser: {
-    f: { damage: 12, vx: 720, vy: -260, stun: 0.55 },
-    b: { damage: 12, vx: 680, vy: -260, stun: 0.55 },
-    u: { damage: 11.5, vx: 80, vy: -820, stun: 0.6 },
-    d: { damage: 14, vx: 0, vy: -700, stun: 0.65 },
+    // 前投げ: 本家は 12.0%・45° (C-B17)。(541, -541) は 45°・速さ 765px/s。
+    f: { damage: 12, vx: 541, vy: -541, stun: 0.55 },
+    // 後ろ投げ: 本家は 12.0%・45° (C-B17)。(515, -515) は 45°・速さ 728px/s。
+    b: { damage: 12, vx: 515, vy: -515, stun: 0.55 },
+    // 上投げ: 本家は 0.5%×7 (F21-48) + 2.0% (F49-51) + 4.0% (F57-58) +
+    // 投げ 2.0% (リリース F57) = 11.5% (C-B17)。0.5% 段は F21 から 4F 間隔。
+    u: { damage: 2.0, vx: 80, vy: -820, stun: 0.6, hits: [{ frame: 21, damage: 0.5 }, { frame: 25, damage: 0.5 }, { frame: 29, damage: 0.5 }, { frame: 33, damage: 0.5 }, { frame: 37, damage: 0.5 }, { frame: 41, damage: 0.5 }, { frame: 45, damage: 0.5 }, { frame: 49, damage: 2.0 }, { frame: 57, damage: 4.0 }] },
+    // 下投げ: 本家は 10.0% (F35-45) + 投げ 4.0% (リリース F37) = 14.0%・50°
+    // (C-B17・C-B18)。(450, -536) は 50°・速さ 700px/s。横速度は下投げリリース側で出す。
+    d: { damage: 4.0, vx: 450, vy: -536, stun: 0.65, hits: [{ frame: 35, damage: 10.0 }] },
   },
   ganondorf: {
     f: { damage: 13, vx: 720, vy: -260, stun: 0.55 },
@@ -6010,6 +6046,31 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           else f.invuln = Math.max(f.invuln, STEP * 2);
           ta.t += STEP;
           const frame = ta.t * 60;
+          // 技中の多段ヒット (C-B17・C-L12): リリース前に各段のダメージを与える。
+          // 掴み中の相手なのでパンメルと同じ直接ダメージ方式 (applyHit は使わない。
+          // applyHit はヒットストゥン・速度・タンブルを立てて掴み状態を壊すため)。
+          // カズヤの怒り ×1.1・1v1 ×1.2 は投げダメージと同じ式 (releaseThrow 側)。
+          const tHits = throwDefOf(f.charId, ta.dir, ta.cargo).hits;
+          if (tHits && !ta.transition) {
+            let hi = ta.hitIdx ?? 0;
+            while (hi < tHits.length && frame >= tHits[hi].frame) {
+              const tDmg = tHits[hi].damage * (f.charId === "kazuya" && f.rage ? 1.1 : 1) * v1DamageMult(state);
+              victim.damage = Math.min(999, victim.damage + tDmg);
+              f.dealt += tDmg;
+              victim.taken += tDmg;
+              if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += tDmg;
+              victim.hitlag = Math.max(victim.hitlag, 0.05);
+              f.hitlag = Math.max(f.hitlag, 0.03);
+              victim.hitShake = Math.max(victim.hitShake, 0.8);
+              f.hitShake = Math.max(f.hitShake, 0.35);
+              state.hitEvents.push({
+                attacker: f.id, victim: victim.id, damage: 1,
+                x: victim.x + victim.w / 2, y: victim.y, kb: 0, heavy: false,
+              });
+              hi += 1;
+            }
+            ta.hitIdx = hi;
+          }
           if (frame >= ta.releaseF) {
             ta.released = true;
             if (ta.transition) {
@@ -6062,7 +6123,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                   if (f.steveMats.iron >= 1) f.steveMats.iron -= 1;
                   else dmg = 8;
                 }
-                releaseThrow(state, f, victim, 0, t.vy * throwKbMult(f, victim), dmg, t.stun, vInput, t.bury);
+                // 下投げの横速度 (C-B18): クッパ下投げは 50° (vx 450) で斜めに
+                // 飛ばす。他キャラの下投げは vx 0 のまま (DK は別経路)。
+                releaseThrow(state, f, victim, f.facing * t.vx * throwKbMult(f, victim), t.vy * throwKbMult(f, victim), dmg, t.stun, vInput, t.bury);
               } else if (ta.dir === "u") {
                 const k = (t.kbMult ?? 1) * (1 + victim.damage * 0.0035) * throwKbMult(f, victim);
                 releaseThrow(state, f, victim, f.facing * t.vx * k, t.vy * k, t.damage, t.stun, vInput);
@@ -6888,9 +6951,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.grabStartup = startupF / 60;
         } else if (!tryGrabConnect(f, state)) {
           // 発生 0 のキャラ (GRAB_STARTUP_F 未登録の新キャラのみ) は即判定。
-          // つかみ空振りは後隙 30f (本家と同じく反撃される)
-          f.grabCooldown = 0.5;
-          f.grabWhiff = 0.5;
+          // つかみ空振りは後隙 (C-L11。リンク 34/42/37F・他は 30F)。
+          const whiffF = GRAB_WHIFF_F[f.charId]?.[f.grabKind] ?? 30;
+          f.grabCooldown = whiffF / 60;
+          f.grabWhiff = whiffF / 60;
           // カズヤの怒り (本家 §14-9): つかみを外すと怒りの終了条件に加算する。
           if (f.charId === "kazuya" && f.rage) f.rageMissed += 1;
         }
@@ -6923,8 +6987,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // サムスのテザー (C-A3): 空中つかみは崖へのテザーで、相手は掴まない。
         const grabbed = f.grounded && tryGrabConnect(f, state);
         if (!grabbed) {
-          f.grabCooldown = 0.5;
-          f.grabWhiff = 0.5;
+          // つかみ空振りは後隙 (C-L11。リンク 34/42/37F・他は 30F)。
+          const whiffF = GRAB_WHIFF_F[f.charId]?.[f.grabKind] ?? 30;
+          f.grabCooldown = whiffF / 60;
+          f.grabWhiff = whiffF / 60;
           // カズヤの怒り (本家 §14-9): つかみを外すと怒りの終了条件に加算する。
           if (f.charId === "kazuya" && f.rage) f.rageMissed += 1;
         }
@@ -7379,6 +7445,31 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             atk.hitIdx = 0;
             atk.spawned = false;
           }
+        }
+      }
+      // リンク前スマ 2段目 (C-L9): 1段目のみなら総 50F、F22-31 の再押しで
+      // 2段目 (F32-33) が出て総 60F。再押しは攻撃バッファで検出 (押しっぱなし
+      // は holdUsedAttack で弾く。ダンシングブレイドと同型)。
+      if (atk.kind === "fsmash" && f.charId === "link") {
+        if (atk.totalOverride == null) atk.totalOverride = 50 / 60;
+        if (!atk.stage2Pressed && f.attackBuffer > 0 && frame >= 22 && frame < 32) {
+          atk.stage2Pressed = true;
+          atk.totalOverride = 60 / 60;
+          f.attackBuffer = 0;
+          f.holdUsedAttack = true;
+        }
+        // ソードビーム (C-L6): 0% 時のみ、F17 に発射。ダメージはためで
+        // 5〜13% (5 + 8×ため)、寿命 32〜40F、初速 2.4〜3.4 単位/F (換算
+        // 960〜1360px/s)、角度 45°・BKB 45・KBG 15 (換算 255/0.40)。
+        // UI に wave の描画しかないため kind "wave" を流用する。
+        if (!atk.beamSpawned && frame >= 17 && f.damage === 0) {
+          atk.beamSpawned = true;
+          const c = atk.charge ?? 0;
+          spawnProjectile(state, f, "wave", {
+            damage: 5 + 8 * c, baseKb: 255, growthKb: 0.4,
+            lift: 150, vx: f.facing * (960 + 400 * c), vy: 0, gravity: 0,
+            radius: 12 + 4 * c, life: (32 + 8 * c) / 60, staleKind: "fsmash",
+          });
         }
       }
       // ファルコンパンチ: 発生 F1–11 の間に逆方向を弾くと B リバース。
@@ -8506,7 +8597,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         const idx = atk.hitIdx ?? 0;
         if (idx < multiHits.length) {
           const h = multiHits[idx];
-          if (mhFrame >= h.startupF + h.activeF) {
+          // 再押し条件 (C-L9): 再押しがなければ、窓に入った時点でその段を飛ばす
+          // (リンク前スマ 2段目)。stage2Pressed は攻撃進行側で立てる。
+          if (h.requiresPress && !atk.stage2Pressed && mhFrame >= h.startupF) {
+            atk.hitIdx = idx + 1;
+          } else if (mhFrame >= h.startupF + h.activeF) {
             atk.hitIdx = idx + 1;
           } else if (mhFrame >= h.startupF) {
             // 段ごとの判定方向 (138): h.hitDir があればそれを優先する (スティーブ
@@ -8536,9 +8631,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                 dir: (segDir === "back" ? -f.facing : f.facing) as 1 | -1,
                 x: center.x, y: center.y, heavy: last,
                 crouch: victim.grounded && !!vInput.down,
-                hitlagMult: d.hitlagMult ?? 1,
+                // 段別ヒットラグ (C-L5: リンク空中回転斬り最終段 2.0 倍)。
+                hitlagMult: h.hitlagMult ?? d.hitlagMult ?? 1,
                 noAttackerHitlag: d.noAttackerHitlag ?? false,
                 spike: h.spike ?? d.spike,
+                // 段別吹っ飛び角度 (C-L9/C-L10/C-B16: リンク前スマ 2段目 48°・
+                // 空下後半 60°・クッパ要塞〆 55°・空中回転斬り最終 361°)。
+                angleDeg: h.angleDeg ?? d.angleDeg,
                 electric: h.electric ?? d.electric,
                 effect: d.effect ?? (d.electric ? "electric" : undefined),
                 semiSpike: h.semiSpike ?? d.semiSpike,
@@ -8738,6 +8837,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // ラプターブーストの空振り (NEW_CHARS): 空中版で誰にも当たらなかったら
         // 行動不能になる (本家と同じ)。地上版・ヒット時は行動不能にならない。
         if (f.attack.behavior === "raptorBoost" && !f.attack.grounded && !f.attack.hits) {
+          f.helpless = true;
+        }
+        // リンク空中回転斬り (C-L5(e)): 上Bを使い切ったら行動不能になる
+        // (本家と同じ。ヒットしても外しても。地上版はならない)。
+        if (f.attack.behavior === "spinAttack" && f.charId === "link" && !f.attack.grounded) {
           f.helpless = true;
         }
         // タマゴ転がし (NEW_CHARS N5): 攻撃が終わったら転がり状態も解除する。
@@ -9333,6 +9437,15 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         const side = (cx - main.x) <= ((main.x + main.w) - cx) ? -1 : 1;
         const front = f.facing === side;
         return front ? atk.t < 8 / 60 : atk.t < 41 / 60;
+      }
+      if (atk.kind === "upB" && f.charId === "link") {
+        // リンク回転斬り (C-L5(d)。本家 UFD): 向いている側の崖は F15 まで /
+        // 逆側の崖は F34 までつかめない。マルスと同じ向き判定。
+        const main = mainPlatform(state);
+        const cx = f.x + f.w / 2;
+        const side = (cx - main.x) <= ((main.x + main.w) - cx) ? -1 : 1;
+        const front = f.facing === side;
+        return front ? atk.t < 15 / 60 : atk.t < 34 / 60;
       }
       if (atk.kind === "sideB" && f.charId === "fox") {
         return atk.t < 25 / 60;

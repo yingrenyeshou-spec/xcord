@@ -2508,6 +2508,23 @@ const FRAME_MOVE_NAME: Partial<Record<string, string>> = {
   fsmash: "fsmash", usmash: "usmash", dsmash: "dsmash",
   neutralB: "neutralB", sideB: "sideB", upB: "upB", downB: "downB",
 };
+// 基本状態 → フレームフォルダ名 (V-FR1)。攻撃 kind とは別扱い。
+// V-FR2: 移動ダッシュは "dash" (mario/dash は移動ダッシュの絵)、
+// ダッシュアタックは "dashAttack" (フォルダ未作成のため絵なし扱い)。
+// フォルダがない状態は絵なし扱い (manifest 404 → 1枚レンダーにフォールバック)。
+const FRAME_STATE_NAME: Partial<Record<string, string>> = {
+  idle: "idle", walk: "walk", dash: "dash", run: "run",
+  crouch: "crouch", shield: "shield", jumpsquat: "jumpsquat",
+  ledge: "ledge", platdrop: "platdrop",
+  shorthop: "shorthop", fullhop: "fullhop", doublejump: "doublejump",
+  airdrift: "airdrift", fastfall: "fastfall", airdodge: "airdodge",
+  helpless: "helpless", wallcling: "wallcling", walljump: "walljump",
+  footstool: "footstool", landlag: "landlag", turnaround: "turnaround",
+};
+// カラー (コスチューム) 選択 (P2-12): 8色。色替えは hue-rotate の近似
+// (本家の個別パレットではない)。0 = 通常色。
+const COLOR_HUES = [0, 45, 90, 140, 180, 220, 270, 320];
+function colorHueFor(idx: number): number { return COLOR_HUES[((idx % COLOR_HUES.length) + COLOR_HUES.length) % COLOR_HUES.length] ?? 0; }
 const FRAME_MANIFEST_CACHE = new Map<string, FighterFrameManifest | null>();
 const FRAME_MANIFEST_PENDING = new Set<string>();
 const FRAME_IMG_CACHE = new Map<string, HTMLImageElement>();
@@ -2567,6 +2584,13 @@ function loadFighterFrameManifest(charId: CharacterId, move: string): FighterFra
     .catch(() => { FRAME_MANIFEST_CACHE.set(key, null); });
   return null;
 }
+function getFighterFrameImage(charId: CharacterId, move: string, manifest: FighterFrameManifest, entry: FighterFrameManifest["frames"][number]): FighterFrameImage | null {
+  const fk = `${charId}/${move}/${entry.file}`;
+  const img = FRAME_IMG_CACHE.get(fk);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+}
+// 攻撃 kind → ゲームFのコマ (なければ直前のコマでポーズを保つ。なければ最初)。
 function getFighterFrame(charId: CharacterId, kind: string, gameFrame: number): FighterFrameImage | null {
   const move = FRAME_MOVE_NAME[kind];
   if (!move) return null;
@@ -2574,21 +2598,74 @@ function getFighterFrame(charId: CharacterId, kind: string, gameFrame: number): 
   if (!manifest) return null;
   const entry = frameEntryFor(manifest, gameFrame);
   if (!entry) return null;
-  const fk = `${charId}/${move}/${entry.file}`;
-  const img = FRAME_IMG_CACHE.get(fk);
-  if (!img || !img.complete || img.naturalWidth === 0) return null;
-  return { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+  return getFighterFrameImage(charId, move, manifest, entry);
 }
-// 攻撃中のファイターの今のフレーム絵 (なければ null → 1枚レンダー)。
+// 基本状態のフォルダ → ゲームFのコマ (1ショットの状態用。なければ直前のコマ)。
+function getFighterFrameByFolder(charId: CharacterId, key: string, gameFrame: number): FighterFrameImage | null {
+  const move = FRAME_STATE_NAME[key];
+  if (!move) return null;
+  const manifest = loadFighterFrameManifest(charId, move);
+  if (!manifest) return null;
+  const entry = frameEntryFor(manifest, gameFrame);
+  if (!entry) return null;
+  return getFighterFrameImage(charId, move, manifest, entry);
+}
+// 基本状態 → 循環位相 (0〜1) のコマ。歩き・走り・ダッシュは移動距離で循環する。
+function getFighterStateFrame(charId: CharacterId, key: string, phase01: number): FighterFrameImage | null {
+  const move = FRAME_STATE_NAME[key];
+  if (!move) return null;
+  const manifest = loadFighterFrameManifest(charId, move);
+  if (!manifest || !manifest.frames.length) return null;
+  const p = ((phase01 % 1) + 1) % 1;
+  const entry = manifest.frames[Math.floor(p * manifest.frames.length)];
+  if (!entry) return null;
+  return getFighterFrameImage(charId, move, manifest, entry);
+}
+// ファイターの今のフレーム絵 (なければ null → 1枚レンダー)。
+// 攻撃中は技のコマ、基本状態は状態のコマ (V-FR1)。絵がない状態・キャラは
+// 従来通り 1枚レンダー／ベクター描画になる。
 function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage | null {
-  if (!f.attack) return null;
-  const gameFrame = Math.floor(f.attack.t * 60) + 1;
-  return getFighterFrame(f.charId, f.attack.kind, gameFrame);
+  if (f.attack) {
+    const gameFrame = Math.floor(f.attack.t * 60) + 1;
+    return getFighterFrame(f.charId, f.attack.kind, gameFrame);
+  }
+  // 崖つかまり・シールド・ジャンプスクワット・しゃがみ (1枚絵)。
+  if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1);
+  if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1);
+  if (f.jumpSquat > 0) return getFighterFrameByFolder(f.charId, "jumpsquat", 1);
+  const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
+  if (crouching) return getFighterFrameByFolder(f.charId, "crouch", 1);
+  // 台降り・空中回避・無力・急降下・上昇・落下 (空中の経過Fで1ショット)。
+  const airFrame = Math.floor(f.airT * 60) + 1;
+  if (f.dropThrough > 0) return getFighterFrameByFolder(f.charId, "platdrop", airFrame);
+  if (f.dodge?.kind === "air") return getFighterFrameByFolder(f.charId, "airdodge", Math.floor(f.dodge.t * 60) + 1);
+  if (!f.grounded) {
+    if (f.helpless || f.tumble) return getFighterFrameByFolder(f.charId, "helpless", airFrame);
+    if (f.fastFall) return getFighterFrameByFolder(f.charId, "fastfall", airFrame);
+    if (f.vy < 0) return getFighterFrameByFolder(f.charId, "fullhop", airFrame);
+    return getFighterFrameByFolder(f.charId, "airdrift", airFrame);
+  }
+  // 地上移動 (移動距離で循環。止まれば足も止まる)。
+  const speed = Math.abs(f.vx);
+  if (speed > 30) {
+    const ch = getCharacter(f.charId);
+    const walkMax = 410 * ch.walkSpeed;
+    const runMax = 410 * ch.runSpeed;
+    const runFrac = Math.min(1, Math.max(0, (speed - walkMax) / Math.max(1, runMax - walkMax)));
+    const phase = (f.x * 0.045) / (Math.PI * 2);
+    const key = f.dashing ? (f.runT > 0.35 ? "run" : "dash") : runFrac > 0.5 ? "run" : "walk";
+    return getFighterStateFrame(f.charId, key, phase);
+  }
+  // 待機 (1枚絵)。
+  return getFighterFrameByFolder(f.charId, "idle", 1);
 }
 // 対戦開始時に選んだキャラのよく使う技の manifest だけ先読みする
 // (フレーム本体は技の発生時に読む。軽量のため全技は先読みしない)。
 function preloadFighterFrames(charId: CharacterId): void {
   for (const move of ["jab", "fair", "dashAttack", "nair"]) loadFighterFrameManifest(charId, move);
+  // 基本状態の manifest も先読みする (本体は裏で読む。ない状態は 404 で
+  // キャッシュされるだけ。軽量のため全状態は先読みしない)。
+  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop"]) loadFighterFrameManifest(charId, move);
 }
 
 // ===== リザルト・リプレイ (138) =====
@@ -2643,7 +2720,7 @@ function unpackFighterInput(n: number): FighterInput {
 }
 type FighterReplayFrame = { i1: number; i2: number; n: number };
 type FighterReplay = {
-  version: string; mode: "cpu" | "two"; stageId: string;
+  version: string; mode: "cpu" | "two"; stageId: string; stageForm?: StageForm;
   p1Char: CharacterId; p2Char: CharacterId; p1Name: string; p2Name: string;
   stocks: number; timeLimit: number; v1Mult: boolean; cpuLevel?: number;
   createdAt: string; durationTicks: number;
@@ -2756,7 +2833,7 @@ function drawRenderFace(ctx: Ctx, charId: CharacterId, size: number): boolean {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; colorHue?: number },
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
@@ -2771,6 +2848,21 @@ function drawCharacter(
   ctx.scale(facing, 1);
   const u = size / 66;
   ctx.scale(u, u);
+  // カラー選択 (P2-12): hue-rotate で色替えする。save/restore の内側なので
+  // 描画後は自動で戻る (ベクター・レンダー・フレーム絵のすべてに掛かる)。
+  if (extra?.colorHue) ctx.filter = `hue-rotate(${extra.colorHue}deg)`;
+  // 1F フレーム絵 (V-FR3): トレース絵は本家のポーズそのまま出す。
+  // ベクター用の傾き・伸縮・上下揺れはかけない。向き反転は上の scale で済み。
+  // タンブル回転 (空中で体ごと回る本家の動き) だけは残す。
+  const frameImg0 = extra?.frameImg;
+  if (frameImg0 && frameImg0.img.complete && frameImg0.img.naturalWidth > 0) {
+    ctx.rotate(anim.tumble);
+    const s0 = 66 / frameImg0.canvas;
+    const topY0 = 33 - (frameImg0.canvas / 2 + frameImg0.feetOffsetY) * s0;
+    ctx.drawImage(frameImg0.img, -33, topY0, 66, 66);
+    ctx.restore();
+    return;
+  }
   // 動き: 前傾・呼吸・スカッシュ&ストレッチ・しゃがみをアニメから取る。
   // しゃがみは縦を 0.78 倍まで潰す (§38: ため・しゃがみを画像に強く反映するため深くした。旧 0.86)。
   const squashY = anim.scaleY * (1 - 0.22 * anim.crouch);
@@ -2807,15 +2899,7 @@ function drawCharacter(
   // 白いツヤ (sheen) はベクター版と同じものを source-atop で重ねる。
   // 王冠・マントの揺れは画像に含まれているため、レンダー描画では描き直さない
   // (クルールの王冠は投げた後も絵の中に残る。1ポーズの静止画の限界)。
-  // 1F フレーム絵 (138): 攻撃中のコマ絵があればそちらを描く (足は feet_offset_y で合わせる)。
-  const frameImg = extra?.frameImg;
-  if (frameImg && frameImg.img.complete && frameImg.img.naturalWidth > 0) {
-    const s = 66 / frameImg.canvas;
-    const topY = 33 - (frameImg.canvas / 2 + frameImg.feetOffsetY) * s;
-    ctx.drawImage(frameImg.img, -33, topY, 66, 66);
-    ctx.restore();
-    return;
-  }
+  // 1F フレーム絵は上の分岐で描き済み (V-FR3)。ここから先は 1枚レンダー／ベクター描画。
   const renderImg = getFighterRender(charId);
   if (renderImg) {
     const aspect = renderImg.naturalWidth / renderImg.naturalHeight;
@@ -5203,7 +5287,7 @@ function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighter
   ctx.restore();
 }
 
-function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, other?: MatchState["fighters"][number] | null, platforms?: StagePlatform[]) {
+function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, other?: MatchState["fighters"][number] | null, platforms?: StagePlatform[], hue?: number) {
   if (f.stocks <= 0) return;
   // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
   // 被弾から決める (走る・跳ぶ・ふっとぶとなびく)。王冠は頭にある間だけ描く。
@@ -5212,6 +5296,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     parryGlow: f.parryFlash > 0,
     // 1F フレーム絵 (138): 攻撃中のコマ絵 (なければ null → 1枚レンダー)。
     frameImg: fighterFrameFor(f),
+    colorHue: hue ?? 0,
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
     egg: f.swallowed?.egg === true,
@@ -6069,7 +6154,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   ctx.restore();
 }
 
-function PortraitCanvas({ charId, size = 72, face = false, full = false }: { charId: CharacterId; size?: number; face?: boolean; full?: boolean }) {
+function PortraitCanvas({ charId, size = 72, face = false, full = false, hue }: { charId: CharacterId; size?: number; face?: boolean; full?: boolean; hue?: number }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   // レンダー画像が後から読めたら描き直す (初回はベクター描画のまま)。
   const [renderTick, setRenderTick] = useState(0);
@@ -6133,7 +6218,7 @@ function PortraitCanvas({ charId, size = 72, face = false, full = false }: { cha
     ctx.fill();
     drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
   }, [charId, size, renderTick, face, full]);
-  return <canvas ref={ref} style={{ width: size, height: size }} />;
+  return <canvas ref={ref} style={{ width: size, height: size, filter: hue ? `hue-rotate(${hue}deg)` : undefined }} />;
 }
 
 function fmtTime(sec: number): string {
@@ -6144,17 +6229,41 @@ function fmtTime(sec: number): string {
 // ---- ステージ選択 (エンジンの STAGES をそのまま読む。増えたら自動で出る) ----
 
 /** 足場の構成から短い説明を作る (例: 広い足場・すり抜け足場3つ / 平ら)。 */
-function stageDesc(stage: StageDef): string {
+function stageDesc(stage: StageDef, form: StageForm = "normal"): string {
   const oneWay = stage.platforms.filter((p) => p.oneWay).length;
   const main = stage.platforms.find((p) => !p.oneWay);
   const widthLabel = !main ? "足場なし" : main.w >= 950 ? "広い足場" : main.w <= 600 ? "狭い足場" : "標準の足場";
-  const platLabel = oneWay === 0 ? "平ら" : `すり抜け足場${oneWay}つ`;
+  const platLabel = form === "omega" ? "平ら（Ω化）" : form === "battlefield" ? "すり抜け足場3つ（戦場化）" : oneWay === 0 ? "平ら" : `すり抜け足場${oneWay}つ`;
   return `${widthLabel}・${platLabel}`;
+}
+
+/** ステージフォーム (P2-11): 通常 / Ω化 (終点化: 主足場のみ) / 戦場化 (戦場の3足場)。
+    本家通り、ブラストゾーン・背景・主足場はステージのまま、足場だけ変わる。
+    エンジンは state.platforms (試合のコピー) を読むため、試合作成後に
+    applyStageForm で差し替えれば判定・描画とも反映される (エンジン改修不要)。
+    動く足場は静止形に置き換える (move なしのため updateMovingPlatforms は素通り)。 */
+type StageForm = "normal" | "omega" | "battlefield";
+function stageFormPlatforms(stage: StageDef, form: StageForm): StagePlatform[] {
+  if (form === "normal") return stage.platforms;
+  const main = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
+  if (form === "omega") return [{ ...main }];
+  const topY = main.y - 250;
+  const sideY = main.y - 130;
+  return [
+    { ...main },
+    { x: main.x + 85, y: sideY, w: 230, h: 18, oneWay: true },
+    { x: main.x + main.w - 315, y: sideY, w: 230, h: 18, oneWay: true },
+    { x: main.x + (main.w - 230) / 2, y: topY, w: 230, h: 18, oneWay: true },
+  ];
+}
+function applyStageForm(m: MatchState, form: StageForm): void {
+  if (form === "normal") return;
+  m.platforms = stageFormPlatforms(getStage(m.stageId), form).map((p) => ({ ...p }));
 }
 
 /** ステージのプレビュー。drawStage を流用して背景＋足場をそのまま描く (P1-9)。
     large のときは 440×248 の大きなプレビューになる。 */
-function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) {
+function StagePreview({ stageId, large, form }: { stageId: string; large?: boolean; form?: StageForm }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const c = ref.current;
@@ -6174,7 +6283,7 @@ function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) 
     const s = W / STAGE_W;
     ctx.save();
     ctx.scale(s, s);
-    drawStage(ctx, stageId, 0);
+    drawStage(ctx, stageId, 0, stageFormPlatforms(stage, form ?? "normal"));
     ctx.restore();
     // スポーン点 (黄色い点) はワールド座標のまま描く。
     const sx = W / STAGE_W;
@@ -6185,7 +6294,7 @@ function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) 
       ctx.arc(sp.x * sx, (sp.y + 24) * sy, large ? 6 : 4, 0, Math.PI * 2);
       ctx.fill();
     }
-  }, [stageId, large]);
+  }, [stageId, large, form]);
   return <canvas ref={ref} className="block w-full h-auto" style={{ aspectRatio: "220 / 124" }} />;
 }
 
@@ -6193,7 +6302,7 @@ function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) 
     エンジンの STAGES 配列自体は変えない。表示順だけここで決める。 */
 const STAGE_SELECT_ORDER: string[] = ["battlefield", "final", "smallbattle", "village", "stadium", "harbor", "skyline", "forge", "steps"];
 
-function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id: string) => void }) {
+function StageSelectGrid({ stageId, onSelect, form }: { stageId: string; onSelect: (id: string) => void; form?: StageForm }) {
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
       {STAGE_SELECT_ORDER.map((id) => getStage(id)).map((s) => (
@@ -6205,7 +6314,7 @@ function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id
             stageId === s.id ? "ring-4 ring-yellow-300 scale-[1.03] shadow-[0_0_24px_rgba(255,214,10,0.45)]" : "ring-transparent hover:ring-white/40 hover:scale-[1.02]"
           }`}
         >
-          <StagePreview stageId={s.id} />
+          <StagePreview stageId={s.id} form={form} />
           {stageId === s.id && (
             <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900 shadow">選択中</span>
           )}
@@ -6395,6 +6504,15 @@ export default function FighterGame() {
   const [timeLimit, setTimeLimit] = useState(420); // 既定 7分 (本家標準。SELECT_AUDIT P0)
   const [selP1, setSelP1] = useState<CharacterId>("mario");
   const [selP2, setSelP2] = useState<CharacterId>(() => randomCharId("mario")); // CPU の初期選択はランダム (本家通り。SELECT_AUDIT P0)
+  // セレクト P2: ステージフォーム (Ω化／戦場化)・カラー・タグ。
+  const [stageForm, setStageForm] = useState<StageForm>("normal");
+  const [colP1, setColP1] = useState(0);
+  const [colP2, setColP2] = useState(0);
+  const [tagP1, setTagP1] = useState("");
+  const [tagP2, setTagP2] = useState("");
+  // 描画ループは [phase] 固定の effect のため、カラーは ref 経由で読む。
+  const colHueRef = useRef<[number, number]>([0, 0]);
+  useEffect(() => { colHueRef.current = [colorHueFor(colP1), colorHueFor(colP2)]; }, [colP1, colP2]);
   const [phase, setPhase] = useState<Phase>("select");
   // リザルトの段階表示 (138): 0 = GAME!/TIME! → 1 = GAME SET! + WINS! → 2 = パネル。
   const [resultStage, setResultStage] = useState(0);
@@ -6471,15 +6589,18 @@ export default function FighterGame() {
   const reset = useCallback(() => {
     const p1 = getCharacter(selP1);
     const p2 = getCharacter(selP2);
-    matchRef.current = createMatch({
+    const m = createMatch({
       stageId,
-      p1Name: p1.name,
-      p2Name: modeRef.current === "cpu" ? `CPU・${p2.name}` : p2.name,
+      p1Name: tagP1.trim() || p1.name,
+      p2Name: tagP2.trim() || (modeRef.current === "cpu" ? `CPU・${p2.name}` : p2.name),
       stocks,
       p1Char: selP1,
       p2Char: selP2,
       timeLimit,
     });
+    // ステージフォーム (P2-11): Ω化／戦場化は足場だけ差し替える (ブラスト・背景は元のステージのまま)。
+    applyStageForm(m, stageForm);
+    matchRef.current = m;
     reportedRef.current = false;
     popRef.current = [];
     sparkRef.current = [];
@@ -6502,7 +6623,7 @@ export default function FighterGame() {
     setHud(snapshot(matchRef.current));
     setPhase("fight");
     phaseRef.current = "fight";
-  }, [selP1, selP2, stageId, stocks, timeLimit]);
+  }, [selP1, selP2, stageId, stocks, timeLimit, stageForm, tagP1, tagP2]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -6857,7 +6978,7 @@ export default function FighterGame() {
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
       // CPU のポート色はグレー (V-B5: 本家は CPU のシールドがグレー。マーカー等も同じ色になる)。
-      m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms));
+      m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms, colHueRef.current[i]));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
 
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
@@ -7146,11 +7267,15 @@ export default function FighterGame() {
   };
 
   // --- リプレイ v1 (138) ---
-  const buildReplayMatch = (replay: FighterReplay): MatchState => createMatch({
-    stageId: replay.stageId, p1Name: replay.p1Name, p2Name: replay.p2Name,
-    stocks: replay.stocks, p1Char: replay.p1Char, p2Char: replay.p2Char,
-    timeLimit: replay.timeLimit, v1Mult: replay.v1Mult,
-  });
+  const buildReplayMatch = (replay: FighterReplay): MatchState => {
+    const m = createMatch({
+      stageId: replay.stageId, p1Name: replay.p1Name, p2Name: replay.p2Name,
+      stocks: replay.stocks, p1Char: replay.p1Char, p2Char: replay.p2Char,
+      timeLimit: replay.timeLimit, v1Mult: replay.v1Mult,
+    });
+    applyStageForm(m, replay.stageForm ?? "normal");
+    return m;
+  };
   const startReplay = (replay: FighterReplay) => {
     const m = buildReplayMatch(replay);
     matchRef.current = m;
@@ -7198,6 +7323,7 @@ export default function FighterGame() {
       version: REPLAY_VERSION,
       mode: modeRef.current,
       stageId: m.stageId,
+      stageForm,
       p1Char: f0.charId,
       p2Char: f1.charId,
       p1Name: f0.name,
@@ -7272,6 +7398,23 @@ export default function FighterGame() {
         <rect x="11" y="33" width="26" height="9" rx="3" fill={color} />
       </g>
     </svg>
+  );
+
+  /** カラー選択 (P2-12): 8色のスウォッチ。色替えは hue-rotate の近似 (本家の個別パレットではない)。 */
+  const ColorSwatches = ({ value, onChange }: { value: number; onChange: (i: number) => void }) => (
+    <span className="inline-flex items-center gap-1">
+      {COLOR_HUES.map((h, ci) => (
+        <button
+          key={ci}
+          type="button"
+          title={`カラー${ci + 1}${ci === 0 ? "（通常）" : ""}`}
+          aria-label={`カラー${ci + 1}`}
+          onClick={() => onChange(ci)}
+          className={`h-5 w-5 rounded-full ring-2 transition active:scale-90 ${value === ci ? "ring-white scale-110" : "ring-white/25 hover:ring-white/60"}`}
+          style={{ background: ci === 0 ? "linear-gradient(135deg, #e11d2e 50%, #2b6cb0 50%)" : `hsl(${h} 75% 55%)` }}
+        />
+      ))}
+    </span>
   );
 
   // 本家風の顔アップセル: 肖像が主役で、四角いカード枠は付けない。
@@ -7507,7 +7650,7 @@ export default function FighterGame() {
                   {/* 大きな肖像プレビュー (P1-6): 選択中のキャラの全身レンダー＋シリーズシンボル。 */}
                   <div className="flex items-center gap-3">
                     <div className="relative shrink-0">
-                      <PortraitCanvas charId={selP1} size={160} full />
+                      <PortraitCanvas charId={selP1} size={160} full hue={colorHueFor(colP1)} />
                       <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[selP1]} size={28} /></span>
                     </div>
                     <div className="min-w-0">
@@ -7529,12 +7672,27 @@ export default function FighterGame() {
                       <span key={k} className="mr-2">{k}: {v}</span>
                     ))}
                   </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-white/60">カラー</span>
+                    <ColorSwatches value={colP1} onChange={setColP1} />
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <span className="text-white/60">タグ</span>
+                    <input
+                      value={tagP1}
+                      onChange={(e) => setTagP1(e.target.value.slice(0, 10))}
+                      placeholder={selChar1.name}
+                      aria-label="1Pのタグ"
+                      className="w-28 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white placeholder:text-white/40 outline-none focus:ring-2 focus:ring-white/50"
+                    />
+                    <span className="text-[10px] text-white/40">試合中の名前になる</span>
+                  </div>
                 </div>
                 <div className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
                   {/* 大きな肖像プレビュー (P1-6): 選択中のキャラの全身レンダー＋シリーズシンボル。 */}
                   <div className="flex items-center gap-3">
                     <div className="relative shrink-0">
-                      <PortraitCanvas charId={selP2} size={160} full />
+                      <PortraitCanvas charId={selP2} size={160} full hue={colorHueFor(colP2)} />
                       <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[selP2]} size={28} /></span>
                     </div>
                     <div className="min-w-0">
@@ -7556,6 +7714,21 @@ export default function FighterGame() {
                       <span key={k} className="mr-2">{k}: {v}</span>
                     ))}
                   </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-white/60">カラー</span>
+                    <ColorSwatches value={colP2} onChange={setColP2} />
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <span className="text-white/60">タグ</span>
+                    <input
+                      value={tagP2}
+                      onChange={(e) => setTagP2(e.target.value.slice(0, 10))}
+                      placeholder={mode === "cpu" ? `CPU・${selChar2.name}` : selChar2.name}
+                      aria-label={mode === "cpu" ? "CPUのタグ" : "2Pのタグ"}
+                      className="w-28 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white placeholder:text-white/40 outline-none focus:ring-2 focus:ring-white/50"
+                    />
+                    <span className="text-[10px] text-white/40">試合中の名前になる</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -7573,15 +7746,33 @@ export default function FighterGame() {
                   <Dices size={14} /> ランダム
                 </button>
               </div>
+              {/* ステージフォーム (P2-11): 通常／Ω化（終点化）／戦場化。足場だけ変わる。 */}
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-white/70">フォーム</span>
+                {([
+                  ["normal", "通常"],
+                  ["omega", "Ω化"],
+                  ["battlefield", "戦場化"],
+                ] as const).map(([fv, label]) => (
+                  <button
+                    key={fv}
+                    type="button"
+                    onClick={() => setStageForm(fv)}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${stageForm === fv ? "bg-white text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               {/* 選択中のステージの大きなプレビュー (P1-9)。 */}
               <div className="mx-auto max-w-[440px] overflow-hidden rounded-2xl ring-2 ring-white/20">
-                <StagePreview stageId={stageId} large />
+                <StagePreview stageId={stageId} large form={stageForm} />
                 <div className="bg-black/40 px-3 py-2">
                   <div className="text-sm font-black text-white">{arena.name}</div>
-                  <div className="text-[11px] text-white/70">{stageDesc(arena)}</div>
+                  <div className="text-[11px] text-white/70">{stageDesc(arena, stageForm)}</div>
                 </div>
               </div>
-              <StageSelectGrid stageId={stageId} onSelect={setStageId} />
+              <StageSelectGrid stageId={stageId} onSelect={setStageId} form={stageForm} />
             </div>
           )}
 

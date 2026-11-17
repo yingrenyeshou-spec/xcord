@@ -3553,6 +3553,23 @@ const FRAME_MOVE_NAME: Partial<Record<string, string>> = {
   fsmash: "fsmash", usmash: "usmash", dsmash: "dsmash",
   neutralB: "neutralB", sideB: "sideB", upB: "upB", downB: "downB",
 };
+// 基本状態 → フレームフォルダ名 (V-FR1)。攻撃 kind とは別扱い。
+// V-FR2: 移動ダッシュは "dash" (mario/dash は移動ダッシュの絵)、
+// ダッシュアタックは "dashAttack" (フォルダ未作成のため絵なし扱い)。
+// フォルダがない状態は絵なし扱い (manifest 404 → 1枚レンダーにフォールバック)。
+const FRAME_STATE_NAME: Partial<Record<string, string>> = {
+  idle: "idle", walk: "walk", dash: "dash", run: "run",
+  crouch: "crouch", shield: "shield", jumpsquat: "jumpsquat",
+  ledge: "ledge", platdrop: "platdrop",
+  shorthop: "shorthop", fullhop: "fullhop", doublejump: "doublejump",
+  airdrift: "airdrift", fastfall: "fastfall", airdodge: "airdodge",
+  helpless: "helpless", wallcling: "wallcling", walljump: "walljump",
+  footstool: "footstool", landlag: "landlag", turnaround: "turnaround",
+};
+// カラー (コスチューム) 選択 (P2-12): 8色。色替えは hue-rotate の近似
+// (本家の個別パレットではない)。0 = 通常色。
+const COLOR_HUES = [0, 45, 90, 140, 180, 220, 270, 320];
+function colorHueFor(idx: number): number { return COLOR_HUES[((idx % COLOR_HUES.length) + COLOR_HUES.length) % COLOR_HUES.length] ?? 0; }
 const FRAME_MANIFEST_CACHE = new Map<string, FighterFrameManifest | null>();
 const FRAME_MANIFEST_PENDING = new Set<string>();
 const FRAME_IMG_CACHE = new Map<string, HTMLImageElement>();
@@ -3612,6 +3629,13 @@ function loadFighterFrameManifest(charId: CharacterId, move: string): FighterFra
     .catch(() => { FRAME_MANIFEST_CACHE.set(key, null); });
   return null;
 }
+function getFighterFrameImage(charId: CharacterId, move: string, manifest: FighterFrameManifest, entry: FighterFrameManifest["frames"][number]): FighterFrameImage | null {
+  const fk = `${charId}/${move}/${entry.file}`;
+  const img = FRAME_IMG_CACHE.get(fk);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+}
+// 攻撃 kind → ゲームFのコマ (なければ直前のコマでポーズを保つ。なければ最初)。
 function getFighterFrame(charId: CharacterId, kind: string, gameFrame: number): FighterFrameImage | null {
   const move = FRAME_MOVE_NAME[kind];
   if (!move) return null;
@@ -3619,21 +3643,74 @@ function getFighterFrame(charId: CharacterId, kind: string, gameFrame: number): 
   if (!manifest) return null;
   const entry = frameEntryFor(manifest, gameFrame);
   if (!entry) return null;
-  const fk = `${charId}/${move}/${entry.file}`;
-  const img = FRAME_IMG_CACHE.get(fk);
-  if (!img || !img.complete || img.naturalWidth === 0) return null;
-  return { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+  return getFighterFrameImage(charId, move, manifest, entry);
 }
-// 攻撃中のファイターの今のフレーム絵 (なければ null → 1枚レンダー)。
+// 基本状態のフォルダ → ゲームFのコマ (1ショットの状態用。なければ直前のコマ)。
+function getFighterFrameByFolder(charId: CharacterId, key: string, gameFrame: number): FighterFrameImage | null {
+  const move = FRAME_STATE_NAME[key];
+  if (!move) return null;
+  const manifest = loadFighterFrameManifest(charId, move);
+  if (!manifest) return null;
+  const entry = frameEntryFor(manifest, gameFrame);
+  if (!entry) return null;
+  return getFighterFrameImage(charId, move, manifest, entry);
+}
+// 基本状態 → 循環位相 (0〜1) のコマ。歩き・走り・ダッシュは移動距離で循環する。
+function getFighterStateFrame(charId: CharacterId, key: string, phase01: number): FighterFrameImage | null {
+  const move = FRAME_STATE_NAME[key];
+  if (!move) return null;
+  const manifest = loadFighterFrameManifest(charId, move);
+  if (!manifest || !manifest.frames.length) return null;
+  const p = ((phase01 % 1) + 1) % 1;
+  const entry = manifest.frames[Math.floor(p * manifest.frames.length)];
+  if (!entry) return null;
+  return getFighterFrameImage(charId, move, manifest, entry);
+}
+// ファイターの今のフレーム絵 (なければ null → 1枚レンダー)。
+// 攻撃中は技のコマ、基本状態は状態のコマ (V-FR1)。絵がない状態・キャラは
+// 従来通り 1枚レンダー／ベクター描画になる。
 function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage | null {
-  if (!f.attack) return null;
-  const gameFrame = Math.floor(f.attack.t * 60) + 1;
-  return getFighterFrame(f.charId, f.attack.kind, gameFrame);
+  if (f.attack) {
+    const gameFrame = Math.floor(f.attack.t * 60) + 1;
+    return getFighterFrame(f.charId, f.attack.kind, gameFrame);
+  }
+  // 崖つかまり・シールド・ジャンプスクワット・しゃがみ (1枚絵)。
+  if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1);
+  if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1);
+  if (f.jumpSquat > 0) return getFighterFrameByFolder(f.charId, "jumpsquat", 1);
+  const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
+  if (crouching) return getFighterFrameByFolder(f.charId, "crouch", 1);
+  // 台降り・空中回避・無力・急降下・上昇・落下 (空中の経過Fで1ショット)。
+  const airFrame = Math.floor(f.airT * 60) + 1;
+  if (f.dropThrough > 0) return getFighterFrameByFolder(f.charId, "platdrop", airFrame);
+  if (f.dodge?.kind === "air") return getFighterFrameByFolder(f.charId, "airdodge", Math.floor(f.dodge.t * 60) + 1);
+  if (!f.grounded) {
+    if (f.helpless || f.tumble) return getFighterFrameByFolder(f.charId, "helpless", airFrame);
+    if (f.fastFall) return getFighterFrameByFolder(f.charId, "fastfall", airFrame);
+    if (f.vy < 0) return getFighterFrameByFolder(f.charId, "fullhop", airFrame);
+    return getFighterFrameByFolder(f.charId, "airdrift", airFrame);
+  }
+  // 地上移動 (移動距離で循環。止まれば足も止まる)。
+  const speed = Math.abs(f.vx);
+  if (speed > 30) {
+    const ch = getCharacter(f.charId);
+    const walkMax = 410 * ch.walkSpeed;
+    const runMax = 410 * ch.runSpeed;
+    const runFrac = Math.min(1, Math.max(0, (speed - walkMax) / Math.max(1, runMax - walkMax)));
+    const phase = (f.x * 0.045) / (Math.PI * 2);
+    const key = f.dashing ? (f.runT > 0.35 ? "run" : "dash") : runFrac > 0.5 ? "run" : "walk";
+    return getFighterStateFrame(f.charId, key, phase);
+  }
+  // 待機 (1枚絵)。
+  return getFighterFrameByFolder(f.charId, "idle", 1);
 }
 // 対戦開始時に選んだキャラのよく使う技の manifest だけ先読みする
 // (フレーム本体は技の発生時に読む。軽量のため全技は先読みしない)。
 function preloadFighterFrames(charId: CharacterId): void {
   for (const move of ["jab", "fair", "dashAttack", "nair"]) loadFighterFrameManifest(charId, move);
+  // 基本状態の manifest も先読みする (本体は裏で読む。ない状態は 404 で
+  // キャッシュされるだけ。軽量のため全状態は先読みしない)。
+  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop"]) loadFighterFrameManifest(charId, move);
 }
 
 // ===== リザルト・リプレイ (138) =====
@@ -3801,7 +3878,7 @@ function drawRenderFace(ctx: Ctx, charId: CharacterId, size: number): boolean {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; colorHue?: number },
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
@@ -3816,6 +3893,21 @@ function drawCharacter(
   ctx.scale(facing, 1);
   const u = size / 66;
   ctx.scale(u, u);
+  // カラー選択 (P2-12): hue-rotate で色替えする。save/restore の内側なので
+  // 描画後は自動で戻る (ベクター・レンダー・フレーム絵のすべてに掛かる)。
+  if (extra?.colorHue) ctx.filter = `hue-rotate(${extra.colorHue}deg)`;
+  // 1F フレーム絵 (V-FR3): トレース絵は本家のポーズそのまま出す。
+  // ベクター用の傾き・伸縮・上下揺れはかけない。向き反転は上の scale で済み。
+  // タンブル回転 (空中で体ごと回る本家の動き) だけは残す。
+  const frameImg0 = extra?.frameImg;
+  if (frameImg0 && frameImg0.img.complete && frameImg0.img.naturalWidth > 0) {
+    ctx.rotate(anim.tumble);
+    const s0 = 66 / frameImg0.canvas;
+    const topY0 = 33 - (frameImg0.canvas / 2 + frameImg0.feetOffsetY) * s0;
+    ctx.drawImage(frameImg0.img, -33, topY0, 66, 66);
+    ctx.restore();
+    return;
+  }
   // 動き: 前傾・呼吸・スカッシュ&ストレッチ・しゃがみをアニメから取る。
   // しゃがみは縦を 0.78 倍まで潰す (§38: ため・しゃがみを画像に強く反映するため深くした。旧 0.86)。
   const squashY = anim.scaleY * (1 - 0.22 * anim.crouch);
@@ -3852,15 +3944,7 @@ function drawCharacter(
   // 白いツヤ (sheen) はベクター版と同じものを source-atop で重ねる。
   // 王冠・マントの揺れは画像に含まれているため、レンダー描画では描き直さない
   // (クルールの王冠は投げた後も絵の中に残る。1ポーズの静止画の限界)。
-  // 1F フレーム絵 (138): 攻撃中のコマ絵があればそちらを描く (足は feet_offset_y で合わせる)。
-  const frameImg = extra?.frameImg;
-  if (frameImg && frameImg.img.complete && frameImg.img.naturalWidth > 0) {
-    const s = 66 / frameImg.canvas;
-    const topY = 33 - (frameImg.canvas / 2 + frameImg.feetOffsetY) * s;
-    ctx.drawImage(frameImg.img, -33, topY, 66, 66);
-    ctx.restore();
-    return;
-  }
+  // 1F フレーム絵は上の分岐で描き済み (V-FR3)。ここから先は 1枚レンダー／ベクター描画。
   const renderImg = getFighterRender(charId);
   if (renderImg) {
     const aspect = renderImg.naturalWidth / renderImg.naturalHeight;
@@ -5216,6 +5300,7 @@ function drawFighter(
   t: number,
   other?: MatchState["fighters"][number] | null,
   platforms?: StagePlatform[],
+  hue?: number,
 ) {
   if (f.stocks <= 0) return;
   // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
@@ -5225,6 +5310,7 @@ function drawFighter(
     parryGlow: f.parryFlash > 0,
     // 1F フレーム絵 (138): 攻撃中のコマ絵 (なければ null → 1枚レンダー)。
     frameImg: fighterFrameFor(f),
+    colorHue: hue ?? 0,
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
     egg: f.swallowed?.egg === true,
@@ -6092,17 +6178,41 @@ function formatTime(sec: number) {
 // ---- ステージ選択 (エンジンの STAGES をそのまま読む。増えたら自動で出る) ----
 
 /** 足場の構成から短い説明を作る (例: 広い足場・すり抜け足場3つ / 平ら)。 */
-function stageDesc(stage: StageDef): string {
+function stageDesc(stage: StageDef, form: StageForm = "normal"): string {
   const oneWay = stage.platforms.filter((p) => p.oneWay).length;
   const main = stage.platforms.find((p) => !p.oneWay);
   const widthLabel = !main ? "足場なし" : main.w >= 950 ? "広い足場" : main.w <= 600 ? "狭い足場" : "標準の足場";
-  const platLabel = oneWay === 0 ? "平ら" : `すり抜け足場${oneWay}つ`;
+  const platLabel = form === "omega" ? "平ら（Ω化）" : form === "battlefield" ? "すり抜け足場3つ（戦場化）" : oneWay === 0 ? "平ら" : `すり抜け足場${oneWay}つ`;
   return `${widthLabel}・${platLabel}`;
+}
+
+/** ステージフォーム (P2-11): 通常 / Ω化 (終点化: 主足場のみ) / 戦場化 (戦場の3足場)。
+    本家通り、ブラストゾーン・背景・主足場はステージのまま、足場だけ変わる。
+    エンジンは state.platforms (試合のコピー) を読むため、試合作成後に
+    applyStageForm で差し替えれば判定・描画とも反映される (エンジン改修不要)。
+    動く足場は静止形に置き換える (move なしのため updateMovingPlatforms は素通り)。 */
+type StageForm = "normal" | "omega" | "battlefield";
+function stageFormPlatforms(stage: StageDef, form: StageForm): StagePlatform[] {
+  if (form === "normal") return stage.platforms;
+  const main = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
+  if (form === "omega") return [{ ...main }];
+  const topY = main.y - 250;
+  const sideY = main.y - 130;
+  return [
+    { ...main },
+    { x: main.x + 85, y: sideY, w: 230, h: 18, oneWay: true },
+    { x: main.x + main.w - 315, y: sideY, w: 230, h: 18, oneWay: true },
+    { x: main.x + (main.w - 230) / 2, y: topY, w: 230, h: 18, oneWay: true },
+  ];
+}
+function applyStageForm(m: MatchState, form: StageForm): void {
+  if (form === "normal") return;
+  m.platforms = stageFormPlatforms(getStage(m.stageId), form).map((p) => ({ ...p }));
 }
 
 /** ステージのプレビュー。drawStage を流用して背景＋足場をそのまま描く (P1-9)。
     large のときは 440×248 の大きなプレビューになる。 */
-function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) {
+function StagePreview({ stageId, large, form }: { stageId: string; large?: boolean; form?: StageForm }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const c = ref.current;
@@ -6122,7 +6232,7 @@ function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) 
     const s = W / STAGE_W;
     ctx.save();
     ctx.scale(s, s);
-    drawStage(ctx, stageId, 0);
+    drawStage(ctx, stageId, 0, stageFormPlatforms(stage, form ?? "normal"));
     ctx.restore();
     // スポーン点 (黄色い点) はワールド座標のまま描く。
     const sx = W / STAGE_W;
@@ -6133,7 +6243,7 @@ function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) 
       ctx.arc(sp.x * sx, (sp.y + 24) * sy, large ? 6 : 4, 0, Math.PI * 2);
       ctx.fill();
     }
-  }, [stageId, large]);
+  }, [stageId, large, form]);
   return <canvas ref={ref} className="block w-full h-auto" style={{ aspectRatio: "220 / 124" }} />;
 }
 
@@ -6141,7 +6251,7 @@ function StagePreview({ stageId, large }: { stageId: string; large?: boolean }) 
     エンジンの STAGES 配列自体は変えない。表示順だけここで決める。 */
 const STAGE_SELECT_ORDER: string[] = ["battlefield", "final", "smallbattle", "village", "stadium", "harbor", "skyline", "forge", "steps"];
 
-function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id: string) => void }) {
+function StageSelectGrid({ stageId, onSelect, form }: { stageId: string; onSelect: (id: string) => void; form?: StageForm }) {
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
       {STAGE_SELECT_ORDER.map((id) => getStage(id)).map((s) => (
@@ -6153,7 +6263,7 @@ function StageSelectGrid({ stageId, onSelect }: { stageId: string; onSelect: (id
             stageId === s.id ? "ring-4 ring-yellow-300 scale-[1.03] shadow-[0_0_24px_rgba(255,214,10,0.45)]" : "ring-transparent hover:ring-white/40 hover:scale-[1.02]"
           }`}
         >
-          <StagePreview stageId={s.id} />
+          <StagePreview stageId={s.id} form={form} />
           {stageId === s.id && (
             <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900 shadow">選択中</span>
           )}
@@ -6206,7 +6316,7 @@ function HandCursor({ color, size = 34 }: { color: string; size?: number }) {
 }
 
 /** 選択中キャラの大きな肖像 (P1-6)。全身レンダーを台座つきで描く。 */
-function OnlinePortrait({ charId, size = 180 }: { charId: CharacterId; size?: number }) {
+function OnlinePortrait({ charId, size = 180, hue }: { charId: CharacterId; size?: number; hue?: number }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   const [renderTick, setRenderTick] = useState(0);
   useEffect(() => {
@@ -6258,7 +6368,7 @@ function OnlinePortrait({ charId, size = 180 }: { charId: CharacterId; size?: nu
     ctx.fill();
     drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
   }, [charId, size, renderTick]);
-  return <canvas ref={ref} style={{ width: size, height: size }} />;
+  return <canvas ref={ref} style={{ width: size, height: size, filter: hue ? `hue-rotate(${hue}deg)` : undefined }} />;
 }
 
 // ---- わざリスト (エンジンのフレームデータを 60fps 換算で表示) ----
@@ -6476,6 +6586,25 @@ function netQuality(rttMs: number): { dots: string; color: string } {
   return { dots: "●○○○", color: "#f87171" };
 }
 
+/** カラー選択 (P2-12): 8色のスウォッチ。色替えは hue-rotate の近似 (本家の個別パレットではない)。 */
+function ColorSwatches({ value, onChange }: { value: number; onChange: (i: number) => void }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {COLOR_HUES.map((h, ci) => (
+        <button
+          key={ci}
+          type="button"
+          title={`カラー${ci + 1}${ci === 0 ? "（通常）" : ""}`}
+          aria-label={`カラー${ci + 1}`}
+          onClick={() => onChange(ci)}
+          className={`h-5 w-5 rounded-full ring-2 transition active:scale-90 ${value === ci ? "ring-white scale-110" : "ring-white/25 hover:ring-white/60"}`}
+          style={{ background: ci === 0 ? "linear-gradient(135deg, #e11d2e 50%, #2b6cb0 50%)" : `hsl(${h} 75% 55%)` }}
+        />
+      ))}
+    </span>
+  );
+}
+
 export default function FighterOnline() {
   const [phase, setPhase] = useState<Phase>("lobby");
   const [connected, setConnected] = useState(() => isSocketConnected());
@@ -6485,6 +6614,10 @@ export default function FighterOnline() {
   const [matchUrl, setMatchUrl] = useState("");
   const [stageId, setStageId] = useState<string>(STAGES[0].id);
   const [charId, setCharId] = useState<CharacterId>("mario");
+  // カラー選択 (P2-12, 自分だけ): 描画ループは effect のため ref 経由で読む。
+  const [myColor, setMyColor] = useState(0);
+  const myColorRef = useRef(0);
+  useEffect(() => { myColorRef.current = colorHueFor(myColor); }, [myColor]);
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
@@ -7132,7 +7265,7 @@ export default function FighterOnline() {
       drawSteveWorld(ctx, m);
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
-      m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time, m.fighters[1 - i], m.platforms));
+      m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, i === mySlotRef.current - 1 ? myColorRef.current : 0));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
       updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time);
@@ -7685,7 +7818,7 @@ export default function FighterOnline() {
             {/* 選択中キャラの大きな肖像プレビュー (P1-6)。 */}
             <div className="mb-2 flex items-center gap-3 rounded-2xl bg-white/5 p-3">
               <div className="relative shrink-0">
-                <OnlinePortrait charId={charId} size={160} />
+                <OnlinePortrait charId={charId} size={160} hue={colorHueFor(myColor)} />
                 <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[charId]} size={28} /></span>
               </div>
               <div className="min-w-0">
@@ -7697,6 +7830,12 @@ export default function FighterOnline() {
                   <div className="mt-1 text-xs font-bold text-amber-200 tabular-nums">戦闘力 {ratingOf(charId)?.toLocaleString()}</div>
                 )}
               </div>
+            </div>
+            {/* カラー選択 (P2-12, 自分だけ。対戦相手には伝わらない)。 */}
+            <div className="mb-2 flex items-center gap-2 rounded-2xl bg-white/5 px-3 py-2">
+              <span className="text-xs font-bold text-white/70">カラー</span>
+              <ColorSwatches value={myColor} onChange={setMyColor} />
+              <span className="text-[10px] text-white/40">自分の色だけ変わる</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               {CHARACTER_LIST.map((c) => (
