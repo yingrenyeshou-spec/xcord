@@ -320,6 +320,10 @@ function genLevel(world: number, stage: number): LevelSpec {
       const len = b - a;
       if (len < 10) continue;
       const step = Math.max(8, 13 - world);
+      // 直前の敵の種類と位置。亀はクリボーより速いので、クリボーの直後に亀を置くと
+      // 追いついて同時に来てしまう。亀を後ろへずらして間隔を空ける。
+      let lastKind: EnemyKind | null = null;
+      let lastX = -999;
       for (let x = a + 5; x < b - 3 && placed < enemyBudget; x += step + Math.floor(rnd() * 4)) {
         const r = rnd();
         let k: EnemyKind = "goomba";
@@ -327,7 +331,18 @@ function genLevel(world: number, stage: number): LevelSpec {
         else if (kind === "underground" && world >= 2 && r > 0.7) k = "buzzy";
         else if (world >= 3 && r > 0.78) k = "spiny";
         else if (world >= 2 && r > 0.62) k = "turtle";
-        enemies.push({ kind: k, x, y: k === "flyer" ? 5 + Math.floor(rnd() * 3) : 12 });
+        let ex = x;
+        if (k === "turtle" && lastKind === "goomba" && x - lastX < 8) {
+          if (lastX + 8 < b - 3) {
+            ex = lastX + 8;
+            x = ex; // 次のスロットもここから (重なり防止)
+          } else {
+            k = "goomba"; // 区間をはみ出す場合はクリボーにする (同時出現を避ける)
+          }
+        }
+        enemies.push({ kind: k, x: ex, y: k === "flyer" ? 5 + Math.floor(rnd() * 3) : 12 });
+        lastKind = k;
+        lastX = ex;
         placed++;
       }
     }

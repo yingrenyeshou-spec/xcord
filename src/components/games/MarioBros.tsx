@@ -103,6 +103,7 @@ interface Enemy {
   h: number;
   alive: boolean;
   onGround: boolean;
+  active: boolean; // 本家通り、画面に入るまで動かない (画面外で歩き続けて密集するのを防ぐ)
   shell: boolean; // カメ: 甲羅状態
   shellMoving: boolean; // 甲羅が滑っている
   t: number;
@@ -321,6 +322,8 @@ type SfxName =
   | "shrink"
   | "death"
   | "clear"
+  | "worldclear" // 城クリアのファンファーレ (本家の World Clear)
+  | "gameover" // ゲームオーバーのジングル (本家通り)
   | "kick"
   | "oneup"
   | "fire"
@@ -328,6 +331,8 @@ type SfxName =
   | "star"
   | "flag" // 旗竿を滑り降りる音 (下降スイープ)
   | "pop" // 花火の破裂音
+  | "sprout" // パワーアップがブロックからせり出る音 (上昇スイープ)
+  | "checkpoint" // 中間ポイント通過のチャイム
   | "tink"; // 火の玉が甲羅・メットに当たって弾かれる音
 
 /** ホワイトノイズの短い破裂 (レンガ破壊・踏みつけ用)。 */
@@ -355,6 +360,44 @@ function noise(ctx: AudioContext, dur: number, vol: number, cutoff = 1200, delay
   }
 }
 
+/**
+ * [周波数(Hz), 長さ(秒)] の列を順に鳴らす。freq 0 は休符。scale で全体の
+ * テンポを変える (パワーアップのファンファーレはコースクリアの倍速版)。
+ * 音階は SMB1 の逆アセンブル (Xkeeper0/smb1 src/music-data.asm) からデコード。
+ */
+function playMelody(ctx: AudioContext, notes: ReadonlyArray<readonly [number, number]>, scale: number, vol = 0.07) {
+  let t = 0;
+  for (const [f, d] of notes) {
+    const dur = Math.max(0.03, d * scale);
+    if (f > 0) tone(ctx, f, dur, "square", vol, undefined, t);
+    t += d * scale;
+  }
+}
+
+// ---- 本家のファンファーレ (SMB1 逆アセンブル WinLevelMusData / EndOfCastleMusData / GameOverMusData より) ----
+// コースクリア: C→Ab→Bb→C のアルペジオ (12/8, BPM150)。「Mario Cadence」。
+const COURSE_CLEAR_MEL: ReadonlyArray<readonly [number, number]> = [
+  [0, 0.135],
+  [165, 0.135], [196, 0.135], [262, 0.135], [330, 0.135], [392, 0.135], [523, 0.4], [392, 0.4],
+  [0, 0.135],
+  [156, 0.135], [208, 0.135], [262, 0.135], [311, 0.135], [415, 0.135], [523, 0.4], [415, 0.4],
+  [0, 0.135],
+  [175, 0.135], [233, 0.135], [294, 0.135], [349, 0.135], [466, 0.135], [587, 0.4], [587, 0.4], [1047, 0.9],
+];
+// ワールドクリア (城): C→Db→Eb→F→G のトライアド (12/8, BPM150)。
+const WORLD_CLEAR_MEL: ReadonlyArray<readonly [number, number]> = [
+  [523, 0.135], [392, 0.135], [330, 0.135], [523, 0.135], [392, 0.135], [330, 0.135], [523, 0.4], [0, 0.135],
+  [554, 0.135], [415, 0.135], [349, 0.135], [554, 0.135], [415, 0.135], [349, 0.135], [554, 0.4], [0, 0.135],
+  [622, 0.135], [466, 0.135], [392, 0.135], [622, 0.135], [466, 0.135], [392, 0.135], [622, 0.4],
+  [698, 0.135], [698, 0.135], [698, 0.135], [784, 1.0],
+];
+// ゲームオーバー: 地上 BGM の一節 (BPM100 からリタルダンドして解決しないまま終わる)。
+const GAME_OVER_MEL: ReadonlyArray<readonly [number, number]> = [
+  [523, 0.6], [392, 0.6], [330, 0.4],
+  [440, 0.27], [494, 0.27], [440, 0.27],
+  [415, 0.4], [466, 0.4], [415, 0.4], [392, 1.2],
+];
+
 function playSfx(muted: boolean, name: SfxName) {
   if (muted) return;
   const ctx = ensureAudio();
@@ -381,7 +424,9 @@ function playSfx(muted: boolean, name: SfxName) {
       noise(ctx, 0.18, 0.1, 1600);
       break;
     case "power":
-      [523, 659, 784, 1047].forEach((f, i) => tone(ctx, f, 0.1, "square", 0.07, undefined, i * 0.07));
+      // 本家のパワーアップ・ファンファーレ = コースクリアのメロディを極端に速くしたもの
+      // (MarioWiki「Course Clear」参照)。約4倍速で鳴らす。
+      playMelody(ctx, COURSE_CLEAR_MEL, 0.25);
       break;
     case "shrink":
       tone(ctx, 600, 0.25, "square", 0.07, 120);
@@ -393,11 +438,16 @@ function playSfx(muted: boolean, name: SfxName) {
       );
       break;
     case "clear":
-      // コースクリアのファンファーレ (上昇する C メジャー・アルペジオ)
-      [523, 659, 784, 1047, 1319, 1568, 2093].forEach((f, i) =>
-        tone(ctx, f, 0.13, "square", 0.07, undefined, i * 0.11),
-      );
-      tone(ctx, 2093, 0.5, "square", 0.07, undefined, 0.8);
+      // 本家のコースクリア・ファンファーレ (C→Ab→Bb→C のアルペジオ。SMB1 逆アセンブルより)
+      playMelody(ctx, COURSE_CLEAR_MEL, 1);
+      break;
+    case "worldclear":
+      // 本家のワールドクリア (城) ファンファーレ (C→Db→Eb→F→G。SMB1 逆アセンブルより)
+      playMelody(ctx, WORLD_CLEAR_MEL, 1);
+      break;
+    case "gameover":
+      // 本家のゲームオーバー・ジングル (SMB1 逆アセンブル GameOverMusData より)
+      playMelody(ctx, GAME_OVER_MEL, 1);
       break;
     case "kick":
       tone(ctx, 300, 0.08, "square", 0.07, 900);
@@ -427,6 +477,15 @@ function playSfx(muted: boolean, name: SfxName) {
     case "pop":
       noise(ctx, 0.25, 0.12, 2400);
       tone(ctx, 1400, 0.12, "square", 0.05, 300);
+      break;
+    case "sprout":
+      // パワーアップがブロックからせり出る音 (上昇スイープ)
+      tone(ctx, 300, 0.18, "square", 0.06, 1200);
+      break;
+    case "checkpoint":
+      // 中間ポイント通過のチャイム (C5→G5)
+      tone(ctx, 523, 0.08, "square", 0.06);
+      tone(ctx, 784, 0.16, "square", 0.06, undefined, 0.08);
       break;
     case "tink":
       tone(ctx, 1800, 0.05, "square", 0.06);
@@ -674,45 +733,51 @@ function createWorld(
 ): World {
   const level = buildLevel(spec);
   const swim = level.spec.theme === "water";
-  const enemies: Enemy[] = level.enemies.map((e) => {
-    const size = ENEMY_SIZE[e.kind];
-    const baseVx =
-      e.kind === "flyer"
-        ? -70
-        : e.kind === "turtle"
-          ? -55
-          : e.kind === "buzzy"
-            ? -50
-            : e.kind === "spiny"
-              ? -45
-              : e.kind === "cheep"
-                ? -60
-                : e.kind === "piranha" || e.kind === "lakitu" || e.kind === "hammer" || e.kind === "blooper"
-                  ? 0
-                  : -45;
-    // 水中の敵 (地上の敵) はゆっくり。プクプク・ゲッソーは水中の生き物なのでそのまま。
-    const vx =
-      e.kind === "cheep" || e.kind === "blooper" ? baseVx : swim ? baseVx * 0.5 : baseVx;
-    return {
-      kind: e.kind,
-      x: e.x,
-      y: e.y,
-      vx,
-      vy: 0,
-      w: size.w,
-      h: size.h,
-      alive: true,
-      onGround: false,
-      shell: false,
-      shellMoving: false,
-      t: Math.random() * 10,
-      baseY: e.baseY,
-      state: 0,
-      t2: e.kind === "lakitu" ? 1.5 + Math.random() * 1.5 : e.kind === "hammer" ? 1 + Math.random() : 0,
-    };
-  });
+  const enemies: Enemy[] = level.enemies
+    .map((e) => {
+      const size = ENEMY_SIZE[e.kind];
+      const baseVx =
+        e.kind === "flyer"
+          ? -70
+          : e.kind === "turtle"
+            ? -55
+            : e.kind === "buzzy"
+              ? -50
+              : e.kind === "spiny"
+                ? -45
+                : e.kind === "cheep"
+                  ? -60
+                  : e.kind === "piranha" || e.kind === "lakitu" || e.kind === "hammer" || e.kind === "blooper"
+                    ? 0
+                    : -45;
+      // 水中の敵 (地上の敵) はゆっくり。プクプク・ゲッソーは水中の生き物なのでそのまま。
+      const vx =
+        e.kind === "cheep" || e.kind === "blooper" ? baseVx : swim ? baseVx * 0.5 : baseVx;
+      return {
+        kind: e.kind,
+        x: e.x,
+        y: e.y,
+        vx,
+        vy: 0,
+        w: size.w,
+        h: size.h,
+        alive: true,
+        onGround: false,
+        active: false, // 画面に入るまで動かない (本家通り)
+        shell: false,
+        shellMoving: false,
+        t: Math.random() * 10,
+        baseY: e.baseY,
+        state: 0,
+        t2: e.kind === "lakitu" ? 1.5 + Math.random() * 1.5 : e.kind === "hammer" ? 1 + Math.random() : 0,
+      };
+    })
+    // 復活時はマリオの周囲 160px (5タイル) 以内に敵を再出現させない (リスキル防止)。
+    // 画面に入る前から敵が歩き出して密集することも activation で防ぐ。
+    .filter((en) => !respawn || Math.abs(en.x - respawn.x) >= 160);
   const coins: CoinEnt[] = level.coins.map((c, i) => ({ x: c.x, y: c.y, taken: false, phase: i * 0.35 }));
   const player = makePlayer(respawn ? respawn.x : level.spawnX, respawn ? respawn.y : level.spawnY);
+  if (respawn) player.invuln = 2; // 復活直後の無敵 (本家の復活時無敵に相当。点滅表示は描画側で対応済み)
   if (carry.big || carry.fire) {
     // パワーアップ状態を引き継ぐ (ワープ・コイン部屋でも大きく・ファイアのまま)
     player.big = true;
@@ -1012,7 +1077,8 @@ function spawnPowerUp(w: World, tx: number, ty: number, kind: "mushroom" | "fire
     active: true,
     onGround: false,
   });
-  playSfx(w.muted, "power");
+  // 本家通り、ブロックから出てくるときは「せり出る音」。ファンファーレは取ったときに鳴る。
+  playSfx(w.muted, "sprout");
 }
 
 /** 頭突きしたブロックの効果。 */
@@ -1150,7 +1216,8 @@ function stompEnemy(w: World, e: Enemy) {
       addScore(w, 100, e.x + e.w / 2, e.y, "+100");
     } else {
       e.shellMoving = true;
-      e.vx = (p.x + p.w / 2 < e.x + e.w / 2 ? 1 : -1) * 330;
+      // 本家通り、蹴った甲羅はマリオの走行 (300px/s) の約2倍 = 600px/s で滑る
+      e.vx = (p.x + p.w / 2 < e.x + e.w / 2 ? 1 : -1) * 600;
       w.shellChain = 0;
       addScore(w, 100, e.x + e.w / 2, e.y, "+100");
       playSfx(w.muted, "kick");
@@ -1247,7 +1314,6 @@ function killBowser(w: World) {
   const b = w.boss;
   if (!b || !b.alive || b.hp > 0) return;
   addScore(w, 5000, b.x + b.w / 2, b.y, "+5000");
-  playSfx(w.muted, "clear");
   startBossClear(w);
 }
 
@@ -1263,7 +1329,8 @@ function startBossClear(w: World) {
   if (w.boss && w.boss.alive) w.boss.falling = true;
   w.bossClear = { t: 0 };
   w.player.invuln = 2;
-  playSfx(w.muted, "clear");
+  // 城クリアはコースクリアとは別のファンファーレ (本家の World Clear)
+  playSfx(w.muted, "worldclear");
 }
 
 function finishBossClear(w: World): { heightBonus: number; timeBonus: number } {
@@ -1428,6 +1495,8 @@ function update(
         p.y = groundY - p.h;
         w.clearPhase = 1;
         w.clearT = 0;
+        // 本家通り、旗から降りて城へ歩き始めるタイミングでクリアのファンファーレが鳴る
+        playSfx(w.muted, "clear");
       }
     } else if (!w.thankYou) {
       // 城へ歩く。扉に着いたら中に入って THANK YOU MARIO!
@@ -1437,7 +1506,6 @@ function update(
       if (p.x + p.w / 2 >= doorX) {
         w.thankYou = true;
         w.clearT = 0;
-        playSfx(w.muted, "clear");
       }
     } else if (w.clearT > 1.4) {
       onClear(finishClear(w));
@@ -1686,6 +1754,12 @@ function update(
   const spawned: Enemy[] = [];
   for (const e of w.enemies) {
     if (!e.alive) continue;
+    // 本家通り、画面に入るまで敵は動かない。画面外で歩き続けると亀がクリボーに
+    // 追いついて密集し、復活地点に集まってリスキルになるのを防ぐ。
+    if (!e.active) {
+      if (e.x < w.cameraX + VIEW_W + 48) e.active = true;
+      else continue;
+    }
     e.t += dt;
     if (e.t2 > 0) e.t2 -= dt;
     if (e.kind === "flyer") {
@@ -1715,6 +1789,7 @@ function update(
             h: 26,
             alive: true,
             onGround: false,
+            active: true, // ジュゲムの目の前で生まれるので即アクティブ
             shell: false,
             shellMoving: false,
             t: 0,
@@ -1862,6 +1937,9 @@ function update(
   updateBoss(w, dt);
 
   // プレイヤーと敵の接触
+  // 同フレームで複数敵に重なったとき、1体目を踏んだ反動 (vy<0) で2体目の
+  // 踏み判定が失敗して即死するバグを防ぐため、踏んだフレームは連鎖して踏む。
+  let stompedThisFrame = false;
   for (const e of w.enemies) {
     if (!e.alive) continue;
     if (!rectsOverlap(p.x, p.y, p.w, p.h, e.x, e.y, e.w, e.h)) continue;
@@ -1881,14 +1959,22 @@ function update(
     }
     // 踏みつけ判定: 落下中で、前フレームの足が敵の上端より上にあったか、
     // または今の足が敵の上半分にある場合に踏み。本家は上から踏めば敵が死ぬ。
+    // 甲羅は背が低い (20px) ので、高速落下で深くめり込んでも上からなら踏みにする
+    // (本家通り、動く甲羅も上から踏めば止まる)。止まった甲羅はそもそも無害。
     const stomp =
       p.vy > 0 &&
-      (p.prevY + p.h <= e.y + 10 || p.y + p.h - e.y < e.h * 0.5);
-    if (stomp) {
+      (p.prevY + p.h <= e.y + 14 ||
+        p.y + p.h - e.y < e.h * 0.5 ||
+        (e.shell && p.y + p.h - e.y < e.h));
+    // 連鎖踏み: トゲゾー・ゲッソーは踏めないので対象外 (パックンは上の分岐で処理済み)
+    const chainStomp =
+      stompedThisFrame && e.kind !== "spiny" && e.kind !== "blooper";
+    if (stomp || chainStomp) {
       stompEnemy(w, e);
+      stompedThisFrame = true;
     } else if (e.shell && !e.shellMoving) {
       e.shellMoving = true;
-      e.vx = (p.x + p.w / 2 < e.x + e.w / 2 ? 1 : -1) * 330;
+      e.vx = (p.x + p.w / 2 < e.x + e.w / 2 ? 1 : -1) * 600;
       playSfx(w.muted, "kick");
     } else {
       hurtPlayer(w);
@@ -2129,7 +2215,8 @@ function update(
         grav: 200,
       });
     }
-    playSfx(w.muted, "power");
+    // 中間ポイントはパワーアップのファンファーレではない (まぎらわしいので専用のチャイム)
+    playSfx(w.muted, "checkpoint");
   }
 
   // 穴に落ちた
@@ -3911,6 +3998,8 @@ export default function MarioBros() {
               }
               setGameOverScore(w.score);
               setGameOverStage(w.stageIdx);
+              // 本家通り、死亡ジングルのあとにゲームオーバーのジングルが鳴る
+              playSfx(w.muted, "gameover");
               changePhase("gameover");
             } else {
               // チェックポイントを通過していればそこから復活する
@@ -3970,7 +4059,8 @@ export default function MarioBros() {
           mutedRef.current,
           theme,
           w.level.spec.theme === "water",
-          phaseRef.current === "playing",
+          // 死亡・クリア・ボス撃破の演出中は BGM を止め、ジングル/ファンファーレだけ鳴らす (本家通り)
+          phaseRef.current === "playing" && !w.player.dead && !w.clearing && !w.bossClear,
           w.player.star > 0,
           w.timeLeft,
         );
