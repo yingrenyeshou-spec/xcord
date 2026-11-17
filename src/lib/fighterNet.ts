@@ -190,12 +190,16 @@ function bindListeners() {
   });
 }
 
-/** 対戦を作る。成功時は { matchId, url: "/games?fighter=<code>" } が返る。 */
-export async function createMatch(stageId?: string, charId?: CharacterId): Promise<FighterAck> {
+/** 対戦を作る。成功時は { matchId, url: "/games?fighter=<code>" } が返る。
+ * 138: ストック・制限時間も送る (サーバー側の fighter:create ハンドラが
+ * 読むようになったら有効になる。それまではサーバー既定の 3ストック・時間なし)。 */
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
+  if (typeof stocks === "number") payload.stocks = stocks;
+  if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
   const res = await emitWithAck("fighter:create", payload);
   if (res.ok && res.matchId) {
     matchId = res.matchId;

@@ -301,6 +301,9 @@ export type MultiHit = {
   tip?: number;
   /** セミスパイク (NEW_CHARS N1): 15° の低い角度で飛ぶ。未指定なら技の既定値 */
   semiSpike?: boolean;
+  /** この段の判定方向 (138): "back" なら後方に出す (スティーブ下スマの後ろ多段用)。
+      未指定時は技の hitDir (既定は前方)。 */
+  hitDir?: "front" | "back";
 };
 
 /** 着地ヒット (本家 §14-2): マリオ空下・フォックス空前の着地時に周囲へ与えるダメージ。 */
@@ -388,6 +391,14 @@ export type AttackDef = {
   backDamage?: number;
   backFrame?: number;
   backAngleDeg?: number;
+  /** 下スマッシュの後ろ判定の窓 [開始F, 終了F] (138。MOVE_ASSIGN P0-10)。
+      backFrame は単発 1F しか表せず、ファルコン後ろ F29-30・マルス後ろ F21-23・
+      サムス後ろ F17-18・リンク後ろ F24-25・ガノン後ろ F35-38 を表せないため追加。
+      指定時は backFrame よりこちらが優先される。 */
+  backFrames?: [number, number];
+  /** 下スマッシュの後ろ判定のチップ (先端) ダメージ (138。マルス後ろは近接 12% /
+      先端 17%)。未指定時は後ろも技の tip (前方チップ) を使う。 */
+  backTip?: number;
   cooldown: number;
   /** 溜め中の移動速度の倍率 */
   moveScale: number;
@@ -553,6 +564,11 @@ export type ActiveAttack = {
   steveMode?: "mine" | "craft" | "block";
   /** 採掘・クラフト・ブロック設置の所要時間 (秒。内部用。未指定なら技データの総F) */
   mineDur?: number;
+  /** 採掘の総時間 (秒。内部用。素材取得は mineDur、残りは掘り終わり後の硬直。
+      本家 UFD: 45F、ダイヤ 56F。mineDur より短くはならない) */
+  mineTotal?: number;
+  /** 採掘で使う道具の種類 (内部用。UI が描き分ける。地形で決まる) */
+  mineTool?: "shovel" | "axe" | "pickaxe";
   /** 採掘で得る素材 (内部用) */
   mineMat?: string;
   /** スティーブのツール耐久の消費を済ませたか (内部用) */
@@ -1109,6 +1125,18 @@ export type MatchState = {
   timeoutWin: boolean;
   hitEvents: HitEvent[];
   koEvents: KoEvent[];
+  /** 自滅数 (スロット別 [P1, P2]。結果画面の SDs 表示用。138)。
+      lastHitBy が自分 or null の KO で加算する。 */
+  sds: [number, number];
+  /** リプレイ記録中か (138)。UI が試合開始時に true にし、終了時に読む。
+      既定 false。記録は入力ペア＋ティック数のみ (CPU の Math.random は対象外)。 */
+  recording: boolean;
+  /** リプレイ記録 (138): stepMatch 1 回の呼び出し分の (入力ペア＋進んだティック数)。
+      a/b は FighterInput のコピー (UI 側の InputState と同じ形)。 */
+  replayFrames: Array<{ a: FighterInput; b: FighterInput; n: number }>;
+  /** 採掘で素材を得た瞬間のポップ (138): UI が読んでスティーブの頭上に
+      素材アイコンを流すエフェクトを描く。at は state.frame。古いものは 100 件で切る。 */
+  steveMinePops: Array<{ mat: string; at: number }>;
   shieldBreaks: ShieldBreakEvent[];
   /** 受け身の発生履歴 (UI が受け身演出を描く用)。drainEvents で消費する */
   techEvents: TechEvent[];
@@ -1467,6 +1495,10 @@ export function createMatch(opts: {
     timeoutWin: false,
     hitEvents: [],
     koEvents: [],
+    sds: [0, 0],
+    recording: false,
+    replayFrames: [],
+    steveMinePops: [],
     shieldBreaks: [],
     techEvents: [],
     projectiles: [],
@@ -1605,6 +1637,18 @@ function steveBenchRect(b: SteveBench): { x: number; y: number; w: number; h: nu
 function steveMineTerrain(stageId: string): "dirt" | "wood" | "stone" | "iron" | "neutral" {
   return STEVE_TERRAIN[stageId] ?? "neutral";
 }
+/** 採掘で使う道具の種類 (本家 §4 / STEVE_BENCH (b)-9): 土＝シャベル・木＝斧・
+    石／鉄＝ツルハシ。無属性はツルハシ (従来の表示と同じ)。UI が atk.mineTool を読む。 */
+function steveMineTool(terrain: "dirt" | "wood" | "stone" | "iron" | "neutral"): "shovel" | "axe" | "pickaxe" {
+  if (terrain === "dirt") return "shovel";
+  if (terrain === "wood") return "axe";
+  return "pickaxe";
+}
+/** 素材ポップを 1 件追加する (138。100 件で古いものから切る)。 */
+function pushSteveMinePop(state: MatchState, mat: string): void {
+  state.steveMinePops.push({ mat, at: state.frame });
+  if (state.steveMinePops.length > 100) state.steveMinePops.splice(0, state.steveMinePops.length - 100);
+}
 /** 採掘で次に得る素材 (本家 §4: 素材列の進行位置は steveMineIdx で保持する。
     決定的な疑似乱数 (ステージ + ファイター + 進行位置) で出現率通りに選ぶ。 */
 function steveMineNext(f: FighterState, stageId: string): string {
@@ -1650,6 +1694,8 @@ function steveGrantMine(state: MatchState, f: FighterState, mat?: string): void 
   const cap = m === "gold" ? 12 : m === "diamond" ? 5 : m === "redstone" ? 15 : 100;
   f.steveMats[m] = Math.min(cap, f.steveMats[m] + qty);
   f.steveMineIdx += 1;
+  // 素材ポップ (138): UI が読んでスティーブの頭上にアイコンを流す。
+  pushSteveMinePop(state, m);
   if (f.steveTool && f.steveTool.tier !== "fist") {
     steveSpendToolDurability(f, STEVE_MINE_COST_PCT[steveCostIdx(f.steveTool.tier)]);
   }
@@ -2257,16 +2303,25 @@ function updateSteveEntities(state: MatchState, inputs: [FighterInput, FighterIn
       state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
     }
   }
-  // 作業台の再出現 (本家 §4: 壊されてから 4 秒後にスティーブの真上に自動で無料で再出現する)。
+  // 作業台の再出現 (本家 §4 / STEVE_BENCH (b)-3: 壊されてから 4 秒後にスティーブの
+  // 真上に自動で再出現するが、素材を消費する。木 2・石 4・鉄 1 の優先順。足りな
+  // ければ素材が揃うまで待つ (タイマーは 0 のまま毎ティック再確認する))。
   if (!state.steveBench && state.steveBenchRespawn) {
     const rs = state.steveBenchRespawn;
     rs.t -= STEP;
     if (rs.t <= 0) {
       const owner = state.fighters[rs.owner];
       if (owner && owner.stocks > 0) {
-        state.steveBench = { x: owner.x + owner.w / 2, y: owner.y - 60, hp: 30, owner: rs.owner, vy: 0 };
+        const cost = steveBenchCost(owner);
+        if (cost != null) {
+          owner.steveMats[cost] -= cost === "wood" ? 2 : cost === "stone" ? 4 : 1;
+          state.steveBench = { x: owner.x + owner.w / 2, y: owner.y - 60, hp: 30, owner: rs.owner, vy: 0 };
+          state.steveBenchRespawn = null;
+        }
+        // 素材不足のときは steveBenchRespawn を残し、次ティックも再確認する。
+      } else {
+        state.steveBenchRespawn = null;
       }
-      state.steveBenchRespawn = null;
     }
   }
 }
@@ -2302,12 +2357,16 @@ export function hitboxCenter(f: FighterState, def: AttackDef): Vec2 {
     // 当たらなかったため、頭部〜上半身を覆う位置にした。
     return { x: f.x + f.w / 2, y: f.y + f.h * 0.15 };
   }
+  if (dir === "back") {
+    // 後方判定 (138): 下ワザ系は足元・それ以外は上半身の高さで後ろに出す。
+    // dsmash の後ろ多段 (スティーブ下スマ後ろ) がこの分岐を使うため、
+    // 下ワザ分岐より先に判定する (従来は dsmash が先に前方を返していた)。
+    const low = def.kind === "dsmash" || def.kind === "dtilt" || def.kind === "dair";
+    return { x: f.x + f.w / 2 - f.facing * def.reach, y: low ? f.y + f.h - 6 : f.y + f.h * 0.42 };
+  }
   if (dir === "down" || def.kind === "dsmash" || def.kind === "dtilt" || def.kind === "dair") {
     // 前方・足元。下強攻撃や下スマッシュは前方にも届く (旧仕様は体の真下だけで届かなかった)。
     return { x: f.x + f.w / 2 + f.facing * def.reach, y: f.y + f.h - 6 };
-  }
-  if (dir === "back") {
-    return { x: f.x + f.w / 2 - f.facing * def.reach, y: f.y + f.h * 0.42 };
   }
   if (dir === "center") {
     return { x: f.x + f.w / 2, y: f.y + f.h * 0.5 };
@@ -2539,7 +2598,7 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     const air = !(f.attack?.grounded ?? f.grounded);
     if (spec.behavior === "chargeShot") {
       // チャージショット (N10): ため量で発生・総F・ダメージが線形に変わる。
-      // フルチャージは発生 16F / 総 60F、無ためは発生 3F / 総 31F。
+      // フルチャージは発生 16F / 総 60F、無ためは発生 3F / 総 44F (MOVE_ASSIGN P0-8。UFD)。
       if ((f.samusCharge ?? 0) >= 1) {
         d.startup = 16 / 60; d.startupF = 16;
         d.active = 1 / 60; d.activeF = 1;
@@ -2547,7 +2606,7 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       } else {
         d.startup = 3 / 60; d.startupF = 3;
         d.active = 1 / 60; d.activeF = 1;
-        d.recovery = 27 / 60; d.recoveryF = 27;
+        d.recovery = 40 / 60; d.recoveryF = 40;
       }
     }
     if (spec.behavior === "shieldBreaker") {
@@ -2675,6 +2734,20 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
           const fixedKb = sf <= 9 ? 115 : sf <= 25 ? 70 : undefined;
           return { damage: 1, startupF: sf, activeF: 2, ...(fixedKb != null ? { fixedKb } : {}) };
         });
+      } else {
+        // 地上版の多段 (MOVE_ASSIGN P0-9。本家 UFD): 初段 3.0% (F4-6)＋多段
+        // 1.0% (F7-11 / F12-14 / F15-24)＋〆 2.0% (F25-26)。総 40F は def のまま。
+        // データ側 (SpecialDef.hits) に窓表がある場合はそちらを優先する
+        // (fixedKb 付きの本家窓表。S-RF1)。なければエンジンの窓表を使う。
+        if (!d.hits) {
+          d.hits = [
+            { damage: 3.0, startupF: 4, activeF: 3 },
+            { damage: 1.0, startupF: 7, activeF: 5 },
+            { damage: 1.0, startupF: 12, activeF: 3 },
+            { damage: 1.0, startupF: 15, activeF: 10 },
+            { damage: 2.0, startupF: 25, activeF: 2 },
+          ];
+        }
       }
     }
     if (spec.behavior === "fludd") {
@@ -5019,6 +5092,10 @@ function startSuddenDeathFromSimultaneousKO(state: MatchState, second: FighterSt
   if (loser.lastHitBy != null && loser.lastHitBy !== loser.id) {
     const killer = state.fighters.find((o) => o.id === loser.lastHitBy);
     if (killer) killer.kos = Math.max(0, killer.kos - 1);
+  } else {
+    // 自滅数も戻す (138)。最初の KO が自滅だった場合、sds を 1 戻す。
+    const li = state.fighters.indexOf(loser);
+    state.sds[li] = Math.max(0, state.sds[li] - 1);
   }
   for (let i = state.koEvents.length - 1; i >= 0; i--) {
     if (state.koEvents[i].fighter === loser.id) { state.koEvents.splice(i, 1); break; }
@@ -7748,19 +7825,25 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           const mult = f.steveTool.tier === "fist" ? 2.0 : STEVE_TOOL_MINE_MULT[steveTierIdx(f.steveTool.tier)];
           atk.mineDur = (baseF * mult) / 60;
           atk.mineMat = steveMineNext(f, state.stageId);
+          atk.mineTool = steveMineTool(terrain);
+          // 掘り終わり後の硬直 (138 / STEVE_BENCH (b)-11): 素材取得は mineDur
+          // だが総時間は本家 UFD 通り 45F (ダイヤ 56F)。素手×鉄 (48F) のように
+          // mineDur の方が長い場合は mineDur が総時間になる。
+          atk.mineTotal = Math.max((atk.mineMat === "diamond" ? 56 : 45) / 60, atk.mineDur);
         }
       }
       if (beh === "mine" && atk.steveMode === "mine") {
-        // 採掘中は移動・ジャンプで中断できる (本家 §4)。素材は完了時に得る。
-        const dirEdge = (input.left && !f.prevLeft) || (input.right && !f.prevRight);
-        if (dirEdge || (input.jump && !f.prevJump)) {
+        // 採掘中はジャンプでだけ中断できる (本家 §4: 歩きながら掘り続け、ジャンプ
+        // だけがキャンセル)。移動入力では中断しない (neutralB の moveScale 0.35
+        // で歩きながら掘る。STEVE_BENCH (b)-5)。
+        if (input.jump && !f.prevJump) {
           f.attack = null;
           f.attackCooldown = 0.03;
         } else if (!atk.spawned && atk.t >= (atk.mineDur ?? 0)) {
           atk.spawned = true;
           // 採掘の完了: 前に作業台があれば、ツルハシで掘って壊す (STEVE_HUD A-3)。
           // 作業台に 10 ダメージ。壊れたら木 1 を返す (マイクラでは掘ると回収できる)。
-          // 作業台が前にない場合は従来通り地形から素材を得る。
+          // 作業台が前にない場合は自分のブロックか地形から素材を得る。
           let minedBench = false;
           const bench = state.steveBench;
           if (bench) {
@@ -7775,10 +7858,35 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                 state.steveBench = null;
                 state.steveBenchRespawn = { owner: bench.owner ?? 0, t: 4 };
                 f.steveMats.wood = Math.min(100, f.steveMats.wood + 1);
+                pushSteveMinePop(state, "wood");
               }
             }
           }
-          if (!minedBench) steveGrantMine(state, f, atk.mineMat);
+          if (!minedBench) {
+            // 自分のブロックの上で掘るとブロックが壊れて素材は得られない
+            // (本家 §4 / STEVE_BENCH (b)-10)。
+            const ownBlock = state.steveBlocks.find((b) => f.grounded && Math.abs(f.y + f.h - b.y) < 3 && f.x + f.w > b.x && f.x < b.x + b.w);
+            if (ownBlock) {
+              ownBlock.hp = 0;
+            } else {
+              steveGrantMine(state, f, atk.mineMat);
+            }
+          }
+          // NB 長押しで掘り続ける (138 / STEVE_BENCH (d)): B を押したままなら
+          // 間を置かずに次の採掘を開始する (次の素材・所要時間を決め直す)。
+          // 離していたらこのまま mineTotal (45F) まで硬直して技が終わる。
+          // 空中に落ちていたらループしない (空中で掘り続けるのを防ぐ)。
+          if (input.special && f.grounded) {
+            atk.t = 0;
+            atk.spawned = false;
+            const terrain = steveMineTerrain(state.stageId);
+            const baseF = STEVE_MINE_TIME[terrain];
+            const mult = f.steveTool.tier === "fist" ? 2.0 : STEVE_TOOL_MINE_MULT[steveTierIdx(f.steveTool.tier)];
+            atk.mineDur = (baseF * mult) / 60;
+            atk.mineMat = steveMineNext(f, state.stageId);
+            atk.mineTool = steveMineTool(terrain);
+            atk.mineTotal = Math.max((atk.mineMat === "diamond" ? 56 : 45) / 60, atk.mineDur);
+          }
         }
       }
       if (beh === "mine" && atk.steveMode === "craft") {
@@ -7903,7 +8011,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (mhFrame >= h.startupF + h.activeF) {
             atk.hitIdx = idx + 1;
           } else if (mhFrame >= h.startupF) {
-            const center = hitboxCenter(f, d);
+            // 段ごとの判定方向 (138): h.hitDir があればそれを優先する (スティーブ
+            // 下スマの後ろ多段)。未指定時は技の hitDir。
+            const segDir = h.hitDir ?? d.hitDir;
+            const center = hitboxCenter(f, segDir != null ? { ...d, hitDir: segDir } : d);
             const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
             if (victim && circleHitsBox(center.x, center.y, d.radius, victim)) {
               const last = idx === multiHits.length - 1;
@@ -7919,7 +8030,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
                 baseKb: mhMult ? (h.baseKb ?? d.baseKb) * mhMult.base : (h.baseKb ?? d.baseKb),
                 growthKb: mhMult ? (h.growthKb ?? d.growthKb) * mhMult.growth : (h.growthKb ?? d.growthKb),
                 lift: h.lift ?? d.lift,
-                dir: (d.hitDir === "back" ? -f.facing : f.facing) as 1 | -1,
+                dir: (segDir === "back" ? -f.facing : f.facing) as 1 | -1,
                 x: center.x, y: center.y, heavy: last,
                 crouch: victim.grounded && !!vInput.down,
                 hitlagMult: d.hitlagMult ?? 1,
@@ -7944,9 +8055,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         }
       }
       // 通常の近接ヒット判定
-      // 下スマッシュの後ろ判定は専用のフレーム (backFrame) でのみ当たる (C-MA9)。
-      // 前判定は active 窓内のみ。backFrame が未指定のキャラは従来通り (active 窓内)。
-      const dsmashBackF = d.kind === "dsmash" && d.backFrame != null && Math.floor(atk.t * 60) === d.backFrame;
+      // 下スマッシュの後ろ判定は専用のフレーム (backFrame / backFrames) でのみ当たる (C-MA9)。
+      // 前判定は active 窓内のみ。backFrame/backFrames が未指定のキャラは従来通り (active 窓内)。
+      // backFrames があれば窓 [開始F, 終了F]、なければ backFrame の 1F (138)。
+      const bf = Math.floor(atk.t * 60);
+      const dsmashBackF = d.kind === "dsmash" && (d.backFrames != null
+        ? (bf >= d.backFrames[0] && bf <= d.backFrames[1])
+        : (d.backFrame != null && bf === d.backFrame));
       if (hasMelee && !atk.hits && (inActive || dsmashBackF)) {
         const center = hitboxCenter(f, d);
         const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
@@ -7991,7 +8106,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // (旧: +1 付きで、ニーの F14 のスイートスポットが当たる最初の
           //  tick で 15 になって窓を外していた。)
           const zoneFrame = Math.floor(atk.t * 60);
-          const zone = resolveZoneHit(f, victim, d, dmg, zoneFrame);
+          // 後ろ判定のチップ (138): マルス下スマ後ろは先端 17%。backTip があれば
+          // 後ろ判定のときだけ tip を置き換えた def で解決する。
+          const zoneDef = hitBack && d.backTip != null ? { ...d, tip: d.backTip } : d;
+          const zone = resolveZoneHit(f, victim, zoneDef, dmg, zoneFrame);
           applyHit(state, f, victim, {
             damage: zone.damage, baseKb: (zone.baseKb ?? d.baseKb) * kbScale, growthKb: zone.growthKb ?? d.growthKb, lift: d.lift,
             dir: hitDirSign, x: hitCenter.x, y: hitCenter.y,
@@ -8081,11 +8199,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       const cgBehEnd = f.attack ? (f.attack.behavior ?? behaviorOf(f, f.attack.kind)) : null;
       const deferCgEnd = !!f.commandGrab && !!f.attack && !f.grounded && f.attack.t < 3.0 &&
         (cgBehEnd === "flyingSlam" || cgBehEnd === "heavensDoor" || cgBehEnd === "falconDive" || f.attack.kind === "rageDrive" || (cgBehEnd === "flameChoke" && f.attack.cgAir));
-      // 採掘・クラフト・ブロックの所要時間は技データではなく atk.mineDur で決まる (本家 §4)。
+      // 採掘・クラフト・ブロックの所要時間は技データではなく atk.mineDur /
+      // atk.mineTotal で決まる (本家 §4)。採掘は素材取得が mineDur、総時間が
+      // mineTotal (45F・ダイヤ 56F)。クラフト 45F・ブロック 15F は mineDur のまま。
       // 失敗モーション (スティーブのトロッコ・TNT・金床) は 15F (金床は 19F) で終わる。
       // 技の総フレームの上書き (NEW_CHARS): ラプターブーストのヒット時短縮・
       // タマゴ産みの成功 (62F) / 空振り (41F) は totalOverride で決まる。
-      const atkTotal = atk.totalOverride != null ? atk.totalOverride : atk.mineDur != null ? atk.mineDur : d.startup + d.active + d.recovery;
+      const atkTotal = atk.totalOverride != null ? atk.totalOverride : atk.mineTotal != null ? atk.mineTotal : atk.mineDur != null ? atk.mineDur : d.startup + d.active + d.recovery;
       const failEnd = !!atk.fail && atk.t >= (atk.kind === "dair" ? 19 / 60 : 15 / 60);
       if (f.attack && (f.attack.t >= atkTotal || failEnd) && !deferCgEnd) {
         const wasFinalCutter = f.attack.behavior === "finalCutter";
@@ -8808,6 +8928,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       if (f.lastHitBy != null && f.lastHitBy !== f.id) {
         const killer = state.fighters.find((o) => o.id === f.lastHitBy);
         if (killer) killer.kos += 1;
+      } else {
+        // 自滅数 (SD 数。結果画面の SDs 表示用。138): 自滅は自分のスロットに加算する。
+        state.sds[state.fighters.indexOf(f)] += 1;
       }
       // コマンドつかみ (本家 §14-4): 撃墜された掴み手は相手を解放する。
       if (f.commandGrab) releaseCommandGrab(state, f);
@@ -8921,9 +9044,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.rageUsed = false;
         f.rageTaken = 0;
         f.rageMissed = 0;
-        // スティーブ (本家 §4): KO されると素材は初期状態に戻り、ツールは木に戻る。
-        // 採掘の進行位置もリセットされる。トロッコ・エリトラ・捕獲も解除する。
-        f.steveMats = { dirt: 36, wood: 18, stone: 0, iron: 3, gold: 0, diamond: 0, redstone: 2 };
+        // スティーブ (本家 §4 / STEVE_BENCH (b)-4): KO されても素材は保持する。
+        // 鉄だけ 3 未満なら 3 に補充する。ツールは木に戻り、採掘の進行位置は
+        // リセットされる (本家通り)。トロッコ・エリトラ・捕獲も解除する。
+        f.steveMats.iron = Math.max(f.steveMats.iron, 3);
         f.steveTool = { tier: "wood", durability: 100 };
         f.steveElytraT = 0;
         f.steveElytraDir = null;
@@ -9078,6 +9202,12 @@ export function stepMatch(state: MatchState, dtMs: number, inputs: [FighterInput
     remaining -= STEP;
     steps += 1;
     if (state.over) break;
+  }
+  // リプレイ記録 (138): 入力ペア＋進んだティック数を append する。
+  // 0 ティック進まなかった呼び出しは再現に寄与しないため記録しない。
+  // 入力はコピーする (呼び出し側が同じオブジェクトを使い回すため)。
+  if (state.recording && steps > 0) {
+    state.replayFrames.push({ a: { ...inputs[0] }, b: { ...inputs[1] }, n: steps });
   }
   return steps;
 }

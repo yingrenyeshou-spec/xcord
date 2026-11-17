@@ -8,10 +8,13 @@
 import { useEffect, useRef, useState } from "react";
 import { getSocket, reconnectSocket } from "@/lib/socket";
 import {
-  STAGES, attackDefOf, damageColor, getMoveDef, getStage,
+  STAGES, attackDefOf, damageColor, getMoveDef, getStage, stepMatch,
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId, type HitEffect } from "@/lib/fighterCharacters";
+// VICTORY_POSES はデータ担当が fighterCharacters.ts に追加する (未追加でも
+// 動くよう名前空間 import で読む。なければキャラ名だけ表示)。
+import * as fighterCharactersModule from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
   createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
@@ -2877,6 +2880,41 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
 }
 
 // エリトラの翼 (本家は灰色の滑空翼)。背中から後方へなびかせ、上下速度で傾ける。
+// スティーブの採掘ポップ (138): エンジンが MatchState.steveMinePops に入れた
+// { mat, at } を読んで、スティーブの頭上に素材チップをふわりと出す。
+// at はエンジン時間 (m.time, 秒)。エンジン未対応なら何も描かない。
+// アイコン画像はまだないので文字チップ (素材名 + 色)。
+const STEVE_MAT_LABEL: Record<string, string> = { dirt: "土", wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダイヤ", redstone: "赤" };
+const STEVE_MAT_COLOR: Record<string, string> = { dirt: "#c89b6a", wood: "#d8b58a", stone: "#d5dae0", iron: "#ffffff", gold: "#ffd60a", diamond: "#5cf2e0", redstone: "#ff6a5e" };
+function drawSteveMinePops(ctx: Ctx, m: MatchState): void {
+  const pops = (m as unknown as { steveMinePops?: Array<{ mat: string; at: number }> }).steveMinePops;
+  if (!pops || pops.length === 0) return;
+  const steve = m.fighters.find((f) => f.charId === "steve");
+  if (!steve) return;
+  const cx = steve.x + steve.w / 2;
+  const headY = steve.y - 10;
+  for (const p of pops) {
+    const age = (m.frame - p.at) / 120; // at はエンジンの frame (120Hz)。m.time は秒なので使わない。
+    if (age < 0 || age > 0.5) continue;
+    const rise = age * 100; // 0.5秒で約50px上に流れる
+    const alpha = 1 - age / 0.5;
+    const label = STEVE_MAT_LABEL[p.mat] ?? p.mat;
+    const color = STEVE_MAT_COLOR[p.mat] ?? "#ffffff";
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = "900 22px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    const w = ctx.measureText(label).width + 18;
+    const x = cx - w / 2;
+    const y = headY - rise;
+    ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+    rr(ctx, x, y - 26, w, 30, 8);
+    ctx.fillStyle = color;
+    ctx.fillText(label, cx, y - 4);
+    ctx.restore();
+  }
+}
+
 function drawSteveElytraWings(ctx: Ctx, cx: number, cy: number, facing: 1 | -1, vx: number, vy: number, t: number, u: number) {
   const lift = Math.max(-0.45, Math.min(0.45, vy / 1500));
   const flap = Math.sin(t * 8) * 1.5 * u;
@@ -3490,6 +3528,205 @@ function getFighterRender(charId: CharacterId): HTMLImageElement | null {
   if (!img || !img.complete || img.naturalWidth === 0) return null;
   return img;
 }
+// ===== 1F フレーム絵ローダー (138) =====
+// public/fighter-frames/<char>/<move>/manifest.json を読み、選択したキャラの
+// 技のフレームだけ遅延読み込みする (全キャラ・全技を事前読込しない。軽量のため)。
+// 絵がない技は manifest が 404 になり、1枚レンダーにフォールバックする。
+type FighterFrameManifest = {
+  char: string; move: string; canvas: number; scale: number;
+  frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
+};
+type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number };
+// 攻撃 kind → フレームフォルダ名 (サンプル: jab / fair / dashAttack)。
+// フォルダがない kind (air / special / カズヤのコマンド技等) は絵なし扱い。
+const FRAME_MOVE_NAME: Partial<Record<string, string>> = {
+  jab: "jab", dash: "dashAttack", fair: "fair", nair: "nair", bair: "bair", uair: "uair", dair: "dair",
+  ftilt: "ftilt", utilt: "utilt", dtilt: "dtilt",
+  fsmash: "fsmash", usmash: "usmash", dsmash: "dsmash",
+  neutralB: "neutralB", sideB: "sideB", upB: "upB", downB: "downB",
+};
+const FRAME_MANIFEST_CACHE = new Map<string, FighterFrameManifest | null>();
+const FRAME_MANIFEST_PENDING = new Set<string>();
+const FRAME_IMG_CACHE = new Map<string, HTMLImageElement>();
+const FRAME_IMG_FAILED = new Set<string>();
+// LRU (技単位。直近 4 技分だけフレームを保持し、古い技は破棄する)。
+const FRAME_LRU: string[] = [];
+const FRAME_LRU_FRAMES = new Map<string, Set<string>>();
+function frameTouchMove(moveKey: string): void {
+  const i = FRAME_LRU.indexOf(moveKey);
+  if (i >= 0) FRAME_LRU.splice(i, 1);
+  FRAME_LRU.push(moveKey);
+  while (FRAME_LRU.length > 4) {
+    const old = FRAME_LRU.shift();
+    if (!old) break;
+    const keys = FRAME_LRU_FRAMES.get(old);
+    if (keys) for (const k of keys) FRAME_IMG_CACHE.delete(k);
+    FRAME_LRU_FRAMES.delete(old);
+  }
+}
+// ゲームFに対応するコマ (なければ直前のコマでポーズを保つ。なければ最初)。
+function frameEntryFor(manifest: FighterFrameManifest, gameFrame: number): FighterFrameManifest["frames"][number] | null {
+  if (!manifest.frames.length) return null;
+  let best = manifest.frames[0];
+  for (const fr of manifest.frames) {
+    if (fr.f <= gameFrame) best = fr; else break;
+  }
+  return best;
+}
+function loadFighterFrameManifest(charId: CharacterId, move: string): FighterFrameManifest | null {
+  if (typeof window === "undefined") return null;
+  const key = `${charId}/${move}`;
+  if (FRAME_MANIFEST_CACHE.has(key)) return FRAME_MANIFEST_CACHE.get(key) ?? null;
+  if (FRAME_MANIFEST_PENDING.has(key)) return null;
+  FRAME_MANIFEST_PENDING.add(key);
+  fetch(`/fighter-frames/${charId}/${move}/manifest.json`)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error("manifest not found"))))
+    .then((j: FighterFrameManifest) => {
+      FRAME_MANIFEST_CACHE.set(key, j);
+      // 技の全フレームを裏で先読みする (1技 19〜59枚。読み終わるまでは
+      // 1枚レンダーが出る)。先読みしないと 60fps で毎コマ fetch になってしまう。
+      for (const fr of j.frames) {
+        const fk = `${key}/${fr.file}`;
+        if (FRAME_IMG_CACHE.has(fk) || FRAME_IMG_FAILED.has(fk)) continue;
+        const img = new Image();
+        img.onerror = () => { FRAME_IMG_FAILED.add(fk); };
+        FRAME_IMG_CACHE.set(fk, img);
+        let set = FRAME_LRU_FRAMES.get(key);
+        if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(key, set); }
+        set.add(fk);
+        fetch(`/fighter-frames/${charId}/${move}/${fr.file}`)
+          .then((r) => (r.ok ? r.text() : Promise.reject(new Error("frame not found"))))
+          .then((b64) => { img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`; })
+          .catch(() => { FRAME_IMG_FAILED.add(fk); FRAME_IMG_CACHE.delete(fk); });
+      }
+      frameTouchMove(key);
+    })
+    .catch(() => { FRAME_MANIFEST_CACHE.set(key, null); });
+  return null;
+}
+function getFighterFrame(charId: CharacterId, kind: string, gameFrame: number): FighterFrameImage | null {
+  const move = FRAME_MOVE_NAME[kind];
+  if (!move) return null;
+  const manifest = loadFighterFrameManifest(charId, move);
+  if (!manifest) return null;
+  const entry = frameEntryFor(manifest, gameFrame);
+  if (!entry) return null;
+  const fk = `${charId}/${move}/${entry.file}`;
+  const img = FRAME_IMG_CACHE.get(fk);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return { img, feetOffsetY: entry.feet_offset_y, canvas: manifest.canvas };
+}
+// 攻撃中のファイターの今のフレーム絵 (なければ null → 1枚レンダー)。
+function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage | null {
+  if (!f.attack) return null;
+  const gameFrame = Math.floor(f.attack.t * 60) + 1;
+  return getFighterFrame(f.charId, f.attack.kind, gameFrame);
+}
+// 対戦開始時に選んだキャラのよく使う技の manifest だけ先読みする
+// (フレーム本体は技の発生時に読む。軽量のため全技は先読みしない)。
+function preloadFighterFrames(charId: CharacterId): void {
+  for (const move of ["jab", "fair", "dashAttack", "nair"]) loadFighterFrameManifest(charId, move);
+}
+
+// ===== リザルト・リプレイ (138) =====
+const READY_TO_FIGHT_LABEL = "READY TO FIGHT!";
+// カウントダウン表示 (3.2秒 → 3・2・1、0 → GO!)。本家と同じしきい値。
+function countdownDisplay(countdown: number, goTimer: number): string | null {
+  if (countdown > 0) return countdown > 2.2 ? "3" : countdown > 1.2 ? "2" : "1";
+  if (goTimer > 0) return "GO!";
+  return null;
+}
+// リザルト画面の集計 (本家と同じ): Total = KOs − Falls。
+function fighterResultTotal(kos: number, falls: number): number { return kos - falls; }
+// 順位: 残ストック → KO数 → 与ダメージの順 (本家の厳密な規則は未確認のため暫定)。
+function fighterResultRank(a: { stocks: number; kos: number; dealt: number }, b: { stocks: number; kos: number; dealt: number }): number {
+  if (b.stocks !== a.stocks) return b.stocks - a.stocks;
+  if (b.kos !== a.kos) return b.kos - a.kos;
+  return b.dealt - a.dealt;
+}
+// 勝利ポーズのラベル (データ担当が fighterCharacters.ts に追加する VICTORY_POSES。
+// 未追加でも動くよう名前空間 import で読む。なければキャラ名だけ表示)。
+const VICTORY_POSES: Partial<Record<CharacterId, string>> =
+  (fighterCharactersModule as unknown as { VICTORY_POSES?: Partial<Record<CharacterId, string>> }).VICTORY_POSES ?? {};
+// エンジンが追加するフィールド (未追加でも動くよう any 経由で読む)。
+function engineExtra(m: MatchState): {
+  sds: [number, number];
+  recording: boolean;
+  replayFrames: Array<{ a: FighterInput; b: FighterInput; n: number }>;
+} {
+  const x = m as unknown as {
+    sds?: [number, number];
+    recording?: boolean;
+    replayFrames?: Array<{ a: FighterInput; b: FighterInput; n: number }>;
+  };
+  return { sds: x.sds ?? [0, 0], recording: x.recording ?? false, replayFrames: x.replayFrames ?? [] };
+}
+// --- リプレイ v1 (ローカル・ソロ/CPU戦のみ。オンラインは v2) ---
+// 入力 10bit のビットパック: left/right/jump/attack/down/shield/up/special/grab/taunt。
+const REPLAY_INPUT_BITS = ["left", "right", "jump", "attack", "down", "shield", "up", "special", "grab", "taunt"] as const;
+function packFighterInput(input: FighterInput): number {
+  let n = 0;
+  for (let i = 0; i < REPLAY_INPUT_BITS.length; i++) {
+    if ((input as unknown as Record<string, unknown>)[REPLAY_INPUT_BITS[i]]) n |= 1 << i;
+  }
+  return n;
+}
+function unpackFighterInput(n: number): FighterInput {
+  const out: FighterInput = { left: false, right: false, jump: false, attack: false, down: false, shield: false, up: false, special: false, grab: false, taunt: false };
+  for (let i = 0; i < REPLAY_INPUT_BITS.length; i++) {
+    if (n & (1 << i)) (out as unknown as Record<string, boolean>)[REPLAY_INPUT_BITS[i]] = true;
+  }
+  return out;
+}
+type FighterReplayFrame = { i1: number; i2: number; n: number };
+type FighterReplay = {
+  version: string; mode: "cpu" | "two"; stageId: string;
+  p1Char: CharacterId; p2Char: CharacterId; p1Name: string; p2Name: string;
+  stocks: number; timeLimit: number; v1Mult: boolean; cpuLevel?: number;
+  createdAt: string; durationTicks: number;
+  result: { winner: number | null; kos: [number, number]; koCount: [number, number]; sd: [number, number]; dealt: [number, number]; taken: [number, number]; fightTime: number };
+  frames: FighterReplayFrame[];
+};
+const REPLAY_STORAGE_KEY = "xcord.replays.v1";
+const REPLAY_MAX_SAVED = 10;
+const REPLAY_VERSION = "138";
+function loadReplays(): FighterReplay[] {
+  try {
+    const raw = localStorage.getItem(REPLAY_STORAGE_KEY);
+    if (!raw) return [];
+    const arr: unknown = JSON.parse(raw);
+    return Array.isArray(arr) ? (arr as FighterReplay[]) : [];
+  } catch { return []; }
+}
+function saveReplay(replay: FighterReplay): FighterReplay[] {
+  const list = loadReplays();
+  list.unshift(replay);
+  const trimmed = list.slice(0, REPLAY_MAX_SAVED);
+  try { localStorage.setItem(REPLAY_STORAGE_KEY, JSON.stringify(trimmed)); } catch { /* 容量不足時は保存しない */ }
+  return trimmed;
+}
+function deleteReplay(createdAt: string): FighterReplay[] {
+  const list = loadReplays().filter((r) => r.createdAt !== createdAt);
+  try { localStorage.setItem(REPLAY_STORAGE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+  return list;
+}
+function replayDurationTicks(replay: FighterReplay): number {
+  return replay.frames.reduce((s, f) => s + f.n, 0);
+}
+// リプレイ再生: 記録された1呼び出し分 (入力ペア + nティック) を正確に再現する。
+// slowmoT がある間は stepMatch が dt を 0.35 倍するため、残りティック数が
+// 進むまで繰り返し呼ぶ (ティック数さえ合えばゲーム状態は完全に一致する。
+// 決着 KO 時の slowmo は試合終了直後のみ、ファルコンパンチは 0.35 秒だけ)。
+function stepReplayFrame(m: MatchState, i1: FighterInput, i2: FighterInput, n: number): void {
+  let remaining = n;
+  for (let guard = 0; guard < 8 && remaining > 0 && !m.over; guard++) {
+    const scale = m.slowmoT > 0 ? 0.35 : 1;
+    const stepped = stepMatch(m, (remaining * 1000) / 120 / scale, [i1, i2]);
+    if (stepped <= 0) break;
+    remaining -= stepped;
+  }
+}
+
 
 // レンダー画像の目の位置 (§37: 瞬き用)。公式レンダーから実測した値
 // (66 単位の描画空間。x = 両目の中点、y、w = 目の間隔。画像は 66 単位で
@@ -3556,7 +3793,7 @@ function drawRenderFace(ctx: Ctx, charId: CharacterId, size: number): boolean {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null },
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
@@ -3607,6 +3844,15 @@ function drawCharacter(
   // 白いツヤ (sheen) はベクター版と同じものを source-atop で重ねる。
   // 王冠・マントの揺れは画像に含まれているため、レンダー描画では描き直さない
   // (クルールの王冠は投げた後も絵の中に残る。1ポーズの静止画の限界)。
+  // 1F フレーム絵 (138): 攻撃中のコマ絵があればそちらを描く (足は feet_offset_y で合わせる)。
+  const frameImg = extra?.frameImg;
+  if (frameImg && frameImg.img.complete && frameImg.img.naturalWidth > 0) {
+    const s = 66 / frameImg.canvas;
+    const topY = 33 - (frameImg.canvas / 2 + frameImg.feetOffsetY) * s;
+    ctx.drawImage(frameImg.img, -33, topY, 66, 66);
+    ctx.restore();
+    return;
+  }
   const renderImg = getFighterRender(charId);
   if (renderImg) {
     const aspect = renderImg.naturalWidth / renderImg.naturalHeight;
@@ -4969,6 +5215,8 @@ function drawFighter(
   const charExtra = {
     crown: f.crown === "head",
     parryGlow: f.parryFlash > 0,
+    // 1F フレーム絵 (138): 攻撃中のコマ絵 (なければ null → 1枚レンダー)。
+    frameImg: fighterFrameFor(f),
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
     egg: f.swallowed?.egg === true,
@@ -6118,6 +6366,11 @@ export default function FighterOnline() {
   const [matchUrl, setMatchUrl] = useState("");
   const [stageId, setStageId] = useState<string>(STAGES[0].id);
   const [charId, setCharId] = useState<CharacterId>("mario");
+  // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
+  const [onlineStocks, setOnlineStocks] = useState(3);
+  const [onlineTimeLimit, setOnlineTimeLimit] = useState(420);
+  // リザルトの段階表示 (138): 0 = GAME!/TIME! → 1 = GAME SET! + WINS! → 2 = パネル。
+  const [resultStage, setResultStage] = useState(0);
   const [countdownNum, setCountdownNum] = useState<string | null>(null);
   const [goFlash, setGoFlash] = useState(false);
   const [joinCode, setJoinCode] = useState("");
@@ -6173,7 +6426,7 @@ export default function FighterOnline() {
     setPadMapping(next);
     savePadMapping(next);
   };
-  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number }; time: number; fightTime: number; over: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
+  const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number }; time: number; fightTime: number; over: boolean; timeoutWin: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
   // DM 招待
   const [inviteQuery, setInviteQuery] = useState("");
   const [inviteResults, setInviteResults] = useState<SearchedUser[]>([]);
@@ -6275,24 +6528,25 @@ export default function FighterOnline() {
       prevSnapRef.current = currSnapRef.current;
       currSnapRef.current = { state, at: performance.now() };
       stateRef.current = state;
-      // カウントダウン表示 (FighterGame と同じしきい値: 3.2秒 → 3・2・1)。
+      // カウントダウン表示 (138: countdownDisplay で FighterGame と同じしきい値)。
       // 表示する数字が変わるときだけ更新する。
-      const n = state.countdown > 0
-        ? state.countdown > 2.2 ? "3" : state.countdown > 1.2 ? "2" : "1"
-        : null;
+      const cd = countdownDisplay(state.countdown, state.goTimer);
+      const n = cd === "GO!" ? null : cd;
+      const go = cd === "GO!";
       setCountdownNum((prev) => (prev === n ? prev : n));
-      setGoFlash((prev) => {
-        const go = state.goTimer > 0;
-        return prev === go ? prev : go;
-      });
+      setGoFlash((prev) => (prev === go ? prev : go));
+      // フレーム絵の manifest 先読み (138: 選んだキャラのよく使う技だけ。2回目以降はキャッシュ)。
+      preloadFighterFrames(state.fighters[0].charId);
+      preloadFighterFrames(state.fighters[1].charId);
       maxStocksRef.current = Math.max(maxStocksRef.current, state.fighters[0].stocks, state.fighters[1].stocks);
+      const ex = engineExtra(state);
       setHud((prev) => {
         const next = {
           // 結果詳細 (P1): kos/koCount/dealt/taken/fightTime を結果画面で使う。
           // fightTime は毎ティック変わるため変更検出には入れない (over の反転で最終値が入る)。
-          p1: { name: state.fighters[0].name, damage: state.fighters[0].damage, stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]), charId: state.fighters[0].charId, kos: state.fighters[0].kos, koCount: state.fighters[0].koCount, dealt: state.fighters[0].dealt, taken: state.fighters[0].taken },
-          p2: { name: state.fighters[1].name, damage: state.fighters[1].damage, stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]), charId: state.fighters[1].charId, kos: state.fighters[1].kos, koCount: state.fighters[1].koCount, dealt: state.fighters[1].dealt, taken: state.fighters[1].taken },
-          time: state.time, fightTime: state.fightTime, over: state.over,
+          p1: { name: state.fighters[0].name, damage: state.fighters[0].damage, stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]), charId: state.fighters[0].charId, kos: state.fighters[0].kos, koCount: state.fighters[0].koCount, dealt: state.fighters[0].dealt, taken: state.fighters[0].taken, sd: ex.sds[0] },
+          p2: { name: state.fighters[1].name, damage: state.fighters[1].damage, stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]), charId: state.fighters[1].charId, kos: state.fighters[1].kos, koCount: state.fighters[1].koCount, dealt: state.fighters[1].dealt, taken: state.fighters[1].taken, sd: ex.sds[1] },
+          time: state.time, fightTime: state.fightTime, over: state.over, timeoutWin: state.timeoutWin,
           // 直近の KO (HUD の % バースト / 勝者の炎用。age は秒)。
           ko: koBurstRef.current
             ? { loser: koBurstRef.current.loser, seq: koBurstRef.current.seq, age: state.time - koBurstRef.current.at }
@@ -6302,8 +6556,10 @@ export default function FighterOnline() {
           && prev.p1.stocks === next.p1.stocks && prev.p2.stocks === next.p2.stocks && prev.over === next.over
           && prev.p1.kos === next.p1.kos && prev.p2.kos === next.p2.kos
           && prev.p1.koCount === next.p1.koCount && prev.p2.koCount === next.p2.koCount
+          && prev.p1.sd === next.p1.sd && prev.p2.sd === next.p2.sd
           && prev.p1.dealt === next.p1.dealt && prev.p2.dealt === next.p2.dealt
           && prev.p1.taken === next.p1.taken && prev.p2.taken === next.p2.taken
+          && prev.timeoutWin === next.timeoutWin
           && (prev.ko?.seq ?? null) === (next.ko?.seq ?? null)
           && (prev.ko ? prev.ko.age < 1.2 : false) === (next.ko ? next.ko.age < 1.2 : false)
           && JSON.stringify(prev.p1.steve ?? null) === JSON.stringify(next.p1.steve ?? null)
@@ -6693,6 +6949,7 @@ export default function FighterOnline() {
       detectReflectFlash(m);
       drawCrownItems(ctx, m);
       drawSteveWorld(ctx, m);
+      drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
       m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time, m.fighters[1 - i], m.platforms));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
@@ -6887,6 +7144,14 @@ export default function FighterOnline() {
     if (phase !== "lobby") return;
     CHARACTER_LIST.forEach((c) => loadFighterRender(c.id));
   }, [phase]);
+  // リザルトの段階表示 (138): GAME! → GAME SET! → パネルの順に 1 秒ずつ出す (本家通り)。
+  useEffect(() => {
+    if (phase !== "result") return;
+    setResultStage(0);
+    const t1 = setTimeout(() => setResultStage(1), 1000);
+    const t2 = setTimeout(() => setResultStage(2), 2000);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [phase]);
 
   // キーボード入力: 対戦中だけ有効。
   useEffect(() => {
@@ -6959,7 +7224,7 @@ export default function FighterOnline() {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await createMatch(stageId, charId);
+    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit);
     setBusy(false);
     if (res.ok && res.matchId) {
       setMatchCode(res.matchId);
@@ -7208,6 +7473,50 @@ export default function FighterOnline() {
             </div>
           </div>
           </div>
+          {/* ルール選択 (138 P0): オンラインもストック・制限時間を選べる。サーバー側の
+              fighter:create ハンドラが stocks/timeLimit を読むようになったら有効になる
+              (それまでは既定の 3ストック・時間なしで作られる。親がサーバー側を適用する)。 */}
+          <div className="rounded-2xl bg-white/5 p-3">
+            <div className="text-sm font-bold text-white">ルール</div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-white/60">ストック</span>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setOnlineStocks(n)}
+                  className={`px-2.5 py-1 rounded-full font-bold ${onlineStocks === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-white/60">制限時間</span>
+              {[
+                { v: 0, label: "なし" },
+                { v: 60, label: "1分" },
+                { v: 120, label: "2分" },
+                { v: 180, label: "3分" },
+                { v: 240, label: "4分" },
+                { v: 300, label: "5分" },
+                { v: 360, label: "6分" },
+                { v: 420, label: "7分" },
+                { v: 480, label: "8分" },
+                { v: 540, label: "9分" },
+                { v: 600, label: "10分" },
+              ].map((o) => (
+                <button
+                  key={o.v}
+                  type="button"
+                  onClick={() => setOnlineTimeLimit(o.v)}
+                  className={`px-2.5 py-1 rounded-full font-bold ${onlineTimeLimit === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
           {/* 開始バー: 選択内容と作成・参加ボタンを画面下部に固定表示 */}
           <div className="sticky bottom-0 z-20 pt-2">
             <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-slate-900/95 p-2.5 ring-1 ring-white/20 shadow-[0_8px_32px_rgba(0,0,0,0.5)] backdrop-blur">
@@ -7215,6 +7524,8 @@ export default function FighterOnline() {
                 <span className="font-bold text-white">{getCharacter(charId).name}</span>
                 <span className="text-white/50"> ・ </span>
                 <span>{getStage(stageId).name}</span>
+                <span className="text-white/50"> ・ </span>
+                <span>{onlineStocks}ストック・{onlineTimeLimit === 0 ? "時間なし" : `${onlineTimeLimit / 60}分`}</span>
               </div>
               <button
                 type="button"
@@ -7222,7 +7533,7 @@ export default function FighterOnline() {
                 disabled={busy || !connected}
                 className="game-btn-primary transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50"
               >
-                {busy ? "作成中…" : "対戦を作る"}
+                {busy ? "作成中…" : READY_TO_FIGHT_LABEL}
               </button>
               <div className="flex min-w-[220px] flex-1 gap-2 sm:flex-none">
                 <input
@@ -7372,8 +7683,8 @@ export default function FighterOnline() {
             )}
 
             {phase === "fight" && (countdownNum || goFlash) && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font text-8xl font-black text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
+              <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
+                <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font bg-gradient-to-b from-amber-200 via-orange-500 to-red-600 bg-clip-text text-8xl font-black text-transparent drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
               </div>
             )}
           </div>
@@ -7443,23 +7754,61 @@ export default function FighterOnline() {
 
           {phase === "result" && endInfo && (
             <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
-              <div className="fg-game-in fg-font text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">GAME!</div>
-              <div className="fg-game-in fg-font text-yellow-300 font-black text-4xl tracking-widest">GAME SET!</div>
-              <div className="fg-fade-up fg-font mt-1 text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
-              {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
-              {hud && (
-                <div className="mt-2 text-sm text-white/80 tabular-nums leading-relaxed">
-                  <p>
-                    {hud.p1.name} {hud.p1.damage.toFixed(1)}% / {hud.p2.name} {hud.p2.damage.toFixed(1)}%
-                  </p>
-                  <p>
-                    {hud.p1.name}： KO {hud.p1.kos} ／ 落下 {hud.p1.koCount} ／ 与ダメージ {Math.round(hud.p1.dealt)}% ／ 被ダメージ {Math.round(hud.p1.taken)}%
-                  </p>
-                  <p>
-                    {hud.p2.name}： KO {hud.p2.kos} ／ 落下 {hud.p2.koCount} ／ 与ダメージ {Math.round(hud.p2.dealt)}% ／ 被ダメージ {Math.round(hud.p2.taken)}%
-                  </p>
-                  <p>時間 {Math.floor(hud.fightTime / 60)}:{String(Math.floor(hud.fightTime % 60)).padStart(2, "0")}</p>
+              {/* 段階表示 (138): GAME! → GAME SET! → パネル (本家通り)。 */}
+              {resultStage === 0 && (
+                <div className="fg-game-in fg-font text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">
+                  {hud?.timeoutWin ? "TIME!" : "GAME!"}
                 </div>
+              )}
+              {resultStage === 1 && (
+                <>
+                  <div className="fg-game-in fg-font text-green-400 font-black text-5xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">GAME SET!</div>
+                  <div className="fg-fade-up fg-font mt-1 text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
+                  {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
+                </>
+              )}
+              {resultStage >= 2 && hud && (
+                <>
+                  <div className="fg-fade-up fg-font text-3xl font-black text-white">{iWon ? "勝利！" : "敗北…"}</div>
+                  {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
+                  {/* 勝者 (大) + 敗者 (小)。本家のリザルト画面の配置。 */}
+                  <div className="mt-3 flex items-end justify-center gap-4">
+                    <div className="flex flex-col items-center gap-1">
+                      <span className="text-[10px] font-bold text-white/50">敗者</span>
+                      <FighterRenderThumb charId={endInfo.winner === 1 ? hud.p2.charId : hud.p1.charId} size={56} face />
+                      <span className="fg-font text-xs font-bold text-white/80">{endInfo.winner === 1 ? hud.p2.name : hud.p1.name}</span>
+                    </div>
+                    <div className="flex flex-col items-center gap-1">
+                      <span className="rounded-full bg-yellow-400 px-2.5 py-0.5 text-[11px] font-black text-slate-900">1位 🏆</span>
+                      <FighterRenderThumb charId={endInfo.winner === 1 ? hud.p1.charId : hud.p2.charId} size={120} />
+                      <span className="fg-font text-base font-black text-white">{endInfo.winner === 1 ? hud.p1.name : hud.p2.name}</span>
+                      <span className="text-xs font-bold text-amber-200">{VICTORY_POSES[endInfo.winner === 1 ? hud.p1.charId : hud.p2.charId] ?? ""}</span>
+                    </div>
+                  </div>
+                  {/* パネル: KOs / Falls / SDs / 与ダメ / 被ダメ / Total。 */}
+                  <div className="mt-3 grid grid-cols-2 gap-2 text-left">
+                    {[
+                      { p: hud.p1, isWinner: endInfo.winner === 1 },
+                      { p: hud.p2, isWinner: endInfo.winner === 2 },
+                    ].map(({ p, isWinner }) => (
+                      <div key={p.name} className={`rounded-2xl p-3 tabular-nums ${isWinner ? "bg-yellow-400/15 ring-1 ring-yellow-300/50" : "bg-white/5"}`}>
+                        <div className="flex items-center justify-between">
+                          <span className="fg-font text-sm font-black text-white">{isWinner ? "1位" : "2位"} {p.name}</span>
+                          {isWinner && <span className="text-sm text-yellow-300">👑</span>}
+                        </div>
+                        <div className="mt-1 text-xs leading-relaxed text-white/80">
+                          <div>KOs {p.kos} ／ Falls {p.koCount} ／ SDs {p.sd ?? 0}</div>
+                          <div>与ダメージ {Math.round(p.dealt)}% ／ 被ダメージ {Math.round(p.taken)}%</div>
+                          <div className="font-black text-white">Total {fighterResultTotal(p.kos, p.koCount) >= 0 ? "+" : ""}{fighterResultTotal(p.kos, p.koCount)}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-sm text-white/80 tabular-nums">
+                    時間 {Math.floor(hud.fightTime / 60)}:{String(Math.floor(hud.fightTime % 60)).padStart(2, "0")}
+                    {hud.timeoutWin ? "（時間切れ）" : ""}
+                  </p>
+                </>
               )}
               {/* P0-3: リマッチ申し込みが来たらここで承諾・辞退する。
                   承諾すると同じ部屋・同じキャラで即再戦 (開始は fighter:start で届く)。
