@@ -34,6 +34,8 @@ export type FighterRatingDelta = {
   /** O-ELITE-UI: この試合の前後でそのキャラがエリートかどうか (サーバーが fighter:end に載せる)。 */
   eliteBefore?: boolean;
   eliteAfter?: boolean;
+  /** O-RGSP: 試合後のロースターGSP (サーバーが fighter:end に載せる)。 */
+  rosterGsp?: number;
 };
 
 /** P1-1: 自分のキャラ別レート一覧 (fighter:ratings の応答)。 */
@@ -200,6 +202,8 @@ export type FighterAck = {
   removed?: boolean;
   /** P1-1: 自分のキャラ別レート一覧 (fighter:ratings の応答)。 */
   ratings?: FighterRatingEntry[];
+  /** O-RGSP: ロースターGSP (fighter:ratings の応答)。 */
+  rosterGsp?: number;
 };
 
 /** P0-C: サーバーからのスナップショット。tick = サーバーの simTick。
@@ -227,6 +231,8 @@ const ERROR_TEXT: Record<string, string> = {
   // O-GHOST1: 作成者が待機中に切断して部屋が死んでいる。
   "creator-gone": "対戦の作成者がいなくなったため、参加できませんでした。",
   denied: "対戦に参加できません。",
+  // O-BLK: ブロック関係のある相手の部屋には入れない。
+  blocked: "ブロックした相手のため、参加できません。",
   // P0-H: 切断ペナルティによる一時利用停止。
   suspended: "切断が多いため、オンライン対戦が一時的にできません。しばらく待ってください。",
   // O-GRIEF: 放置・自滅ペナルティによる一時利用停止。
@@ -533,7 +539,7 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
  * (サーバーは既定値で受け、相手のルールを採用する)。 */
 export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string } = {};
   if (charId) payload.charId = charId;
   if (ruleAny === true) payload.ruleAny = true;
   else {
@@ -541,6 +547,12 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
     if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
   }
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
+  // O-REG: ブラウザのタイムゾーンを送る (サーバーが地域を推定し、
+  // 同じ地域の相手を優先する。取れなければ地域不明扱い)。
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof tz === "string" && tz) payload.timeZone = tz;
+  } catch { /* タイムゾーンが取れなくてもキュー入れは止めない */ }
   const res = await emitWithAck("fighter:quickplay", payload);
   if (!res.ok) reportAckError(res);
   if (res.ok && res.queued) {
@@ -562,12 +574,13 @@ export async function cancelQuickplay(): Promise<FighterAck> {
 }
 
 /** P1-1: 自分のキャラ別レート一覧を取る (ロビーの戦闘力表示用)。
- * サーバーが未対応の場合は空配列を返す。 */
-export async function fetchMyRatings(): Promise<FighterRatingEntry[]> {
+ * O-RGSP: ロースターGSP (全キャラの平均) も一緒に返す。
+ * サーバーが未対応の場合は空配列・null を返す。 */
+export async function fetchMyRatings(): Promise<{ ratings: FighterRatingEntry[]; rosterGsp: number | null }> {
   bindListeners();
   const res = await emitWithAck("fighter:ratings", {});
-  if (!res.ok || !Array.isArray(res.ratings)) return [];
-  return res.ratings;
+  if (!res.ok || !Array.isArray(res.ratings)) return { ratings: [], rosterGsp: null };
+  return { ratings: res.ratings, rosterGsp: typeof res.rosterGsp === "number" ? res.rosterGsp : null };
 }
 
 /** 対戦から抜ける (途中なら不戦敗になる)。 */

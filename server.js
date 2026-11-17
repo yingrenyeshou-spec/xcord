@@ -13220,6 +13220,23 @@ app.prepare().then(() => {
     }
   }
 
+  // O-RGSP: ロースターGSP (全15キャラの戦闘力の平均)。未プレイキャラは
+  // 初期レート 1500 として計算する (本家は全キャラの GSP からロースター
+  // GSP が決まり、高いほど未プレイキャラの初期 GSP も高くなる)。
+  // DB が読めなければ 1500。
+  async function fighterGetRosterGsp(userId) {
+    try {
+      const rows = await prisma.fighterRating.findMany({ where: { userId }, select: { charId: true, rating: true } });
+      const byChar = new Map(rows.map((r) => [r.charId, r.rating]));
+      const ids = Object.keys(FIGHTER_CHARACTERS);
+      let sum = 0;
+      for (const id of ids) sum += typeof byChar.get(id) === "number" ? byChar.get(id) : FIGHTER_RATING_INITIAL;
+      return ids.length > 0 ? Math.round(sum / ids.length) : FIGHTER_RATING_INITIAL;
+    } catch {
+      return FIGHTER_RATING_INITIAL;
+    }
+  }
+
   // P1-1: 試合終了時に両者のレートを更新する (Elo, K=32)。
   // winner: 1/2 (勝ったスロット+1)、0 = 引き分け (0.5 勝ち扱い)。
   // 切断による敗北もレートに反映する (本家と同じ。切断で負け逃れはできない)。
@@ -13398,27 +13415,117 @@ app.prepare().then(() => {
     return true;
   }
 
+  // O-BLK: ブロック関係のある相手の一覧 (両方向: 自分がブロックした相手 +
+  // 自分をブロックした相手)。キュー入り時に1回だけ取り、キュー項目に載せる
+  // (マッチング走査のたびに DB を叩かない)。DB が読めなければ空集合
+  // (キュー入れを止めない)。ブロックはキュー入り後に変わっても次回まで
+  // 反映されない (参加時に取り直すのは fighter:join のみ)。
+  async function fighterGetBlockedIds(userId) {
+    try {
+      const rows = await prisma.block.findMany({
+        where: { OR: [{ blockerId: userId }, { blockedId: userId }] },
+        select: { blockerId: true, blockedId: true },
+      });
+      const out = new Set();
+      for (const r of rows) {
+        if (r.blockerId !== userId) out.add(r.blockerId);
+        if (r.blockedId !== userId) out.add(r.blockedId);
+      }
+      return out;
+    } catch {
+      return new Set();
+    }
+  }
+
+  // O-BLK: どちらかが相手をブロックしていたら当たらない (本家通り)。
+  // キュー項目に blockedIds が無い (旧サーバー由来) 場合はブロックなし扱い。
+  function fighterIsBlockedPair(a, b) {
+    return !!((a.blockedIds && a.blockedIds.has(b.userId)) || (b.blockedIds && b.blockedIds.has(a.userId)));
+  }
+
+  // O-BLK: どちらか一方が相手をブロックしているか (コード招待戦の参加時)。
+  // DB が読めなければブロックなし扱い (参加を止めない)。
+  async function fighterIsBlocked(userIdA, userIdB) {
+    try {
+      const row = await prisma.block.findFirst({
+        where: { OR: [{ blockerId: userIdA, blockedId: userIdB }, { blockerId: userIdB, blockedId: userIdA }] },
+      });
+      return !!row;
+    } catch {
+      return false;
+    }
+  }
+
+  // O-REG: 南米の IANA タイムゾーン (America/ のうち南米のもの)。
+  // それ以外の America/・Canada/・US/ は北米扱い。
+  const FIGHTER_REGION_SOUTH_AMERICA = new Set([
+    "America/Araguaina", "America/Argentina/Buenos_Aires", "America/Argentina/Catamarca",
+    "America/Argentina/Cordoba", "America/Argentina/Jujuy", "America/Argentina/La_Rioja",
+    "America/Argentina/Mendoza", "America/Argentina/Rio_Gallegos", "America/Argentina/Salta",
+    "America/Argentina/San_Juan", "America/Argentina/San_Luis", "America/Argentina/Tucuman",
+    "America/Argentina/Ushuaia", "America/Asuncion", "America/Bahia", "America/Belem",
+    "America/Boa_Vista", "America/Bogota", "America/Campo_Grande", "America/Caracas",
+    "America/Cayenne", "America/Coyhaique", "America/Cuiaba", "America/Fortaleza",
+    "America/Guayaquil", "America/Guyana", "America/La_Paz", "America/Lima",
+    "America/Maceio", "America/Manaus", "America/Montevideo", "America/Noronha",
+    "America/Paramaribo", "America/Porto_Alegre", "America/Porto_Velho", "America/Punta_Arenas",
+    "America/Recife", "America/Rio_Branco", "America/Santarem", "America/Santiago",
+    "America/Sao_Paulo", "Atlantic/Stanley",
+  ]);
+
+  // O-REG: IANA タイムゾーンから大まかな地域を推定する (本家は同じ地域を
+  // 優先する)。クライアントが Intl.DateTimeFormat().resolvedOptions().timeZone
+  // を送る。未知・未送信は "" (地域不明 = 従来通り、誰とでも当たる)。
+  function fighterRegionFromTimeZone(tz) {
+    if (typeof tz !== "string" || !tz) return "";
+    if (tz.startsWith("Asia/")) return "asia";
+    if (tz.startsWith("Europe/")) return "europe";
+    if (tz.startsWith("Africa/")) return "africa";
+    if (tz.startsWith("Australia/") || tz.startsWith("Pacific/")) return "oceania";
+    if (tz.startsWith("America/") || tz.startsWith("Canada/") || tz.startsWith("US/") || tz.startsWith("Mexico/")) {
+      return FIGHTER_REGION_SOUTH_AMERICA.has(tz) ? "south-america" : "north-america";
+    }
+    if (tz === "Atlantic/Reykjavik" || tz === "Atlantic/Faroe" || tz === "Atlantic/Madeira" || tz === "Atlantic/Canary" || tz === "Atlantic/Azores") return "europe";
+    if (tz === "Atlantic/Bermuda") return "north-america";
+    return "";
+  }
+
+  // O-REG: 地域の相性。どちらか不明なら誰とでも当たる (従来通り)。
+  function fighterRegionsCompatible(a, b) {
+    if (!a.region || !b.region) return true;
+    return a.region === b.region;
+  }
+
   // P1-1: キューから条件の合う2人を探して試合を作る。
   // レート差は両者の許容幅の小さい方まで。古い順に見る。
   // P1-4: エリートはエリート同士で当てる。クラスが違う場合、エリート側が
   // 60秒以上待っていた場合のみ通常と当てる (本家のフォールバック)。
+  // O-REG: 同じ地域の相手を優先する (1巡目は地域が合う相手だけ、2巡目は
+  // 地域を問わず。本家は近い地域を優先するが、違う地域とも当たる)。
+  // O-BLK: どちらかが相手をブロックしていたら当たらない (本家通り)。
   function fighterQuickplayTryMatch() {
     const entries = [...fighterQuickplayQueue.values()].sort((a, b) => a.joinedAt - b.joinedAt);
     const now = Date.now();
     for (let i = 0; i < entries.length; i++) {
       const a = entries[i];
       if (!fighterQuickplayQueue.has(a.userId)) continue;
-      for (let j = i + 1; j < entries.length; j++) {
-        const b = entries[j];
-        if (!fighterQuickplayQueue.has(b.userId)) continue;
-        if (a.userId === b.userId) continue;
-        if (!!a.elite !== !!b.elite) {
-          const eliteEntry = a.elite ? a : b;
-          if (now - eliteEntry.joinedAt < FIGHTER_ELITE_FALLBACK_WAIT_MS) continue;
+      for (let pass = 0; pass < 2; pass++) {
+        let matched = false;
+        for (let j = i + 1; j < entries.length; j++) {
+          const b = entries[j];
+          if (!fighterQuickplayQueue.has(b.userId)) continue;
+          if (a.userId === b.userId) continue;
+          if (fighterIsBlockedPair(a, b)) continue;
+          if (pass === 0 && !fighterRegionsCompatible(a, b)) continue;
+          if (!!a.elite !== !!b.elite) {
+            const eliteEntry = a.elite ? a : b;
+            if (now - eliteEntry.joinedAt < FIGHTER_ELITE_FALLBACK_WAIT_MS) continue;
+          }
+          const allowed = Math.min(fighterQuickplayAllowedDiff(a, now), fighterQuickplayAllowedDiff(b, now));
+          if (Math.abs(a.rating - b.rating) > allowed) continue;
+          if (fighterStartQuickplayMatch(a, b)) { matched = true; break; }
         }
-        const allowed = Math.min(fighterQuickplayAllowedDiff(a, now), fighterQuickplayAllowedDiff(b, now));
-        if (Math.abs(a.rating - b.rating) > allowed) continue;
-        if (fighterStartQuickplayMatch(a, b)) break;
+        if (matched) break;
       }
     }
   }
@@ -13466,6 +13573,8 @@ app.prepare().then(() => {
       for (const d of ratingDeltas) {
         d.eliteBefore = fighterIsElite(d.charId, d.before);
         d.eliteAfter = fighterIsElite(d.charId, d.after);
+        // O-RGSP: 試合後のロースターGSP (結果画面用)。
+        d.rosterGsp = await fighterGetRosterGsp(d.userId);
         if (d.eliteBefore !== d.eliteAfter) eliteChanged = true;
       }
     }
@@ -14378,6 +14487,13 @@ app.prepare().then(() => {
         // 対象外で、自分の試合に戻れなくなるのを防ぐ)。
         const gate = await fighterCheckPlayGate(userId);
         if (gate.blocked) return reply(fighterSuspendedReply(gate));
+        // O-BLK: ブロック関係のある相手の部屋には入れない (本家通り)。
+        // 新規参加のみ。既存スロットへの復帰は対象外 (上記の復帰分岐で
+        // 既に返っているため、ここには来ない)。
+        const hostId = match.players[0] ? match.players[0].userId : null;
+        if (hostId && hostId !== userId && (await fighterIsBlocked(userId, hostId))) {
+          return reply({ ok: false, error: "blocked", ...fighterGateWarningPart(gate) });
+        }
         match.players[1] = { userId, socketId: socket.id, name, slot: 2, rttMs: [] };
         // P2 のキャラクター指定があれば反映する (指定なし・旧クライアントは
         // 作成時の既定 (リンク) のまま)。まだ試合が始まっていないため、
@@ -14455,7 +14571,10 @@ app.prepare().then(() => {
         if (rtt === null || rtt > FIGHTER_QP_RTT_MAX_MS) {
           return reply({ ok: false, error: "unstable", ...warningPart });
         }
-        const rating = await fighterGetRating(userId, charId);
+        // O-BLK: ブロック関係をキュー入り時に1回だけ取る (マッチング走査では
+        // DB を叩かない)。O-REG: タイムゾーンから地域を推定して保存する。
+        const [rating, blockedIds] = await Promise.all([fighterGetRating(userId, charId), fighterGetBlockedIds(userId)]);
+        const region = fighterRegionFromTimeZone(payload?.timeZone);
         // P1-4: このキャラでエリートかどうかをキュー入り時に判定して持つ。
         const elite = fighterIsElite(charId, rating);
         // P1-3: ステージ希望 (第1〜第3希望) をキュー項目に保存する。
@@ -14463,7 +14582,7 @@ app.prepare().then(() => {
         // O-QOFF: ルールおまかせのときは相手のルールを採用する
         // (下記 fighterStartQuickplayMatch。ルールは送られてこない)。
         const ruleAny = payload?.ruleAny === true;
-        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, rating, elite, stageWishes, ruleAny, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now() };
+        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, rating, elite, stageWishes, ruleAny, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now() };
         fighterQuickplayQueue.set(userId, entry);
         fighterQuickplayTryMatch();
         if (!fighterQuickplayQueue.has(userId)) {
@@ -14495,7 +14614,9 @@ app.prepare().then(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const rows = await prisma.fighterRating.findMany({ where: { userId: socket.data.userId }, select: { charId: true, rating: true, wins: true, losses: true } });
-        reply({ ok: true, ratings: rows.map((r) => ({ ...r, elite: fighterIsElite(r.charId, r.rating) })) });
+        // O-RGSP: ロースターGSP (全キャラの平均。未プレイは 1500) も載せる。
+        const rosterGsp = await fighterGetRosterGsp(socket.data.userId);
+        reply({ ok: true, ratings: rows.map((r) => ({ ...r, elite: fighterIsElite(r.charId, r.rating) })), rosterGsp });
       } catch (e) {
         process.stderr.write("[error] fighter:ratings failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });

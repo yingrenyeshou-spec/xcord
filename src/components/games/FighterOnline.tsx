@@ -7072,6 +7072,8 @@ export default function FighterOnline() {
   // P1-1: クイックプレイの待機中通知・自分のキャラ別レート。
   const [qpStatus, setQpStatus] = useState<FighterQuickplayStatus | null>(null);
   const [myRatings, setMyRatings] = useState<FighterRatingEntry[] | null>(null);
+  // O-RGSP: ロースターGSP (全キャラの戦闘力の平均。未プレイは 1500)。
+  const [rosterGsp, setRosterGsp] = useState<number | null>(null);
   // ?netdbg=1: デバッグオーバーレイ (D/K/RTT/drops) を出す。
   const [netdbg, setNetdbg] = useState(false);
   // P0-G: ロビーで選択したキャラのレンダー読み込み完了時の再描画用。
@@ -7177,7 +7179,7 @@ export default function FighterOnline() {
     displayDelayRef.current = 74;
     // P1-1: クイックプレイの待機表示も消し、変わったレートを取り直す。
     setQpStatus(null);
-    fetchMyRatings().then(setMyRatings).catch(() => {});
+    fetchMyRatings().then((r) => { setMyRatings(r.ratings); setRosterGsp(r.rosterGsp); }).catch(() => {});
   };
 
   // P1-3: 結果画面のピックフロー状態だけを初期化する (ロビーのステージ希望は
@@ -7409,7 +7411,7 @@ export default function FighterOnline() {
       setError(info.reason === "unstable" ? "接続が不安定なため、クイックプレイを抜けました。回線を確認してください。" : "クイックプレイを抜けました。");
     });
     // P1-1: ロビーの戦闘力表示用に自分のレート一覧を取る。
-    fetchMyRatings().then(setMyRatings).catch(() => {});
+    fetchMyRatings().then((r) => { setMyRatings(r.ratings); setRosterGsp(r.rosterGsp); }).catch(() => {});
     // P0-B: サーバーからの回線統計 (2秒ごと)。HUD の RTT・遅延・品質に使う。
     // displayMs が付いていれば表示遅延 K も更新する。
     onNetStats((stats) => {
@@ -8511,6 +8513,10 @@ export default function FighterOnline() {
                 {ratingOf(charId) !== null && (
                   <div className="mt-1 text-xs font-bold text-amber-200 tabular-nums">戦闘力 {ratingOf(charId)?.toLocaleString()}</div>
                 )}
+                {/* O-RGSP: ロースター戦闘力 (全キャラの平均。未プレイは 1500 として計算)。 */}
+                {rosterGsp !== null && (
+                  <div className="mt-1 text-[11px] font-bold text-white/50 tabular-nums">ロースター戦闘力 {rosterGsp.toLocaleString()}</div>
+                )}
                 {/* O-ELITE-UI: 選んだキャラがエリート解放なら表示。 */}
                 {eliteOf(charId) && (
                   <div className="mt-1 text-xs font-black text-amber-300">Elite — エリート解放キャラです</div>
@@ -9033,6 +9039,10 @@ export default function FighterOnline() {
                           <div className="font-black text-white">Total {fighterResultTotal(p.kos, p.koCount) >= 0 ? "+" : ""}{fighterResultTotal(p.kos, p.koCount)}</div>
                           {d && (
                             <div className="font-bold text-amber-200">戦闘力 {d.before.toLocaleString()} → {d.after.toLocaleString()}（{d.delta >= 0 ? "+" : ""}{d.delta}）</div>
+                          )}
+                          {/* O-RGSP: その試合後のロースター戦闘力 (クイックプレイのみ)。 */}
+                          {d && typeof d.rosterGsp === "number" && (
+                            <div className="font-bold text-white/60">ロースター戦闘力 {d.rosterGsp.toLocaleString()}</div>
                           )}
                           {/* O-ELITE-UI: この試合でエリートに入った・追い出された場合の通知。 */}
                           {d && d.eliteBefore === false && d.eliteAfter === true && (
