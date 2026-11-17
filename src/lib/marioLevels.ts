@@ -6,9 +6,27 @@ export const TILE = 32;
 export const LEVEL_ROWS = 15;
 export const GROUND_ROW = 13;
 
-export type EnemyKind = "goomba" | "turtle" | "flyer" | "piranha";
+export type EnemyKind =
+  | "goomba"
+  | "turtle"
+  | "flyer"
+  | "piranha"
+  | "buzzy" // メット (火の玉が効かない甲羅。踏むと甲羅になる。本家は 2-2 から)
+  | "spiny" // トゲゾー (踏めない。火の玉は効く。ジュゲムが卵で落とす)
+  | "lakitu" // ジュゲム (雲に乗ってトゲゾーの卵を落とす。本家は 4-1 から)
+  | "hammer" // ハンマーブロス (ジャンプしながらハンマーを投げる。本家は 5-1 から)
+  | "cheep" // プクプク (水中を泳ぐ魚。本家は 2-2 / 7-2)
+  | "blooper"; // ゲッソー (水中で追ってくるイカ。本家は 2-2 / 7-2)
 export type LevelTheme = "day" | "underground" | "night" | "castle" | "water";
-export type BlockKind = "brick" | "question" | "mushroom" | "hard" | "fire" | "star";
+export type BlockKind =
+  | "brick"
+  | "question"
+  | "mushroom"
+  | "hard"
+  | "fire"
+  | "star"
+  | "hidden1up" // 隠しブロック (1UP キノコ。本家 1-1 は 4 本目の土管と穴の間)
+  | "hiddencoin"; // 隠しブロック (コイン 1 枚)
 
 export interface BlockSpec {
   x: number;
@@ -65,6 +83,12 @@ export interface LevelSpec {
   boss?: BossSpec;
   /** ワープ土管 (下キーを押しながら土管の上に立つと指定ワールドへ)。 */
   warps?: WarpSpec[];
+  /** コイン部屋への土管 (下キーで入る。1-1 の 4 本目の土管など)。 */
+  coinPipeX?: number;
+  /** コイン部屋から戻る先の x (タイル)。 */
+  coinExitX?: number;
+  /** ボーナス部屋の出口の土管 (下キーで元のステージへ戻る)。 */
+  exitPipeX?: number;
 }
 
 /** 階段ブロックを生成する。up=true なら上り、false なら下り。 */
@@ -268,21 +292,51 @@ function genLevel(world: number, stage: number): LevelSpec {
     }
   }
 
-  // 敵 (ワールドが進むほど多く・強くなる)
+  // 敵 (ワールドが進むほど多く・強くなる。本家の出現ワールド通り)
   const enemies: EnemySpec[] = [];
   const enemyBudget = Math.min(34, 8 + world * 2 + stage * 2);
   let placed = 0;
-  for (const [a, b] of ground) {
-    const len = b - a;
-    if (len < 10) continue;
-    const step = Math.max(8, 13 - world);
-    for (let x = a + 5; x < b - 3 && placed < enemyBudget; x += step + Math.floor(rnd() * 4)) {
-      const r = rnd();
-      let k: EnemyKind = "goomba";
-      if (world >= 3 && r > 0.86) k = "flyer";
-      else if (world >= 2 && r > 0.62) k = "turtle";
-      enemies.push({ kind: k, x, y: k === "flyer" ? 5 + Math.floor(rnd() * 3) : 12 });
-      placed++;
+  if (kind === "water") {
+    // 水中: プクプクとゲッソー (本家 2-2 / 7-2 通り)
+    for (const [a, b] of ground) {
+      const len = b - a;
+      if (len < 12) continue;
+      for (let x = a + 6; x < b - 4 && placed < enemyBudget; x += 9 + Math.floor(rnd() * 5)) {
+        if (rnd() < 0.6) enemies.push({ kind: "cheep", x, y: 6 + Math.floor(rnd() * 4) });
+        else enemies.push({ kind: "blooper", x, y: 5 + Math.floor(rnd() * 4) });
+        placed++;
+      }
+    }
+  } else {
+    for (const [a, b] of ground) {
+      const len = b - a;
+      if (len < 10) continue;
+      const step = Math.max(8, 13 - world);
+      for (let x = a + 5; x < b - 3 && placed < enemyBudget; x += step + Math.floor(rnd() * 4)) {
+        const r = rnd();
+        let k: EnemyKind = "goomba";
+        if (world >= 3 && r > 0.86) k = "flyer";
+        else if (kind === "underground" && world >= 2 && r > 0.7) k = "buzzy";
+        else if (world >= 3 && r > 0.78) k = "spiny";
+        else if (world >= 2 && r > 0.62) k = "turtle";
+        enemies.push({ kind: k, x, y: k === "flyer" ? 5 + Math.floor(rnd() * 3) : 12 });
+        placed++;
+      }
+    }
+    // ジュゲム (ワールド4以降の地上ステージ。本家 4-1 から登場)
+    if (world >= 4 && kind === "overworld") {
+      const n = world >= 6 ? 2 : 1;
+      for (let i = 0; i < n; i++) {
+        enemies.push({ kind: "lakitu", x: 60 + i * 50 + Math.floor(rnd() * 20), y: 2 });
+      }
+    }
+    // ハンマーブロス (ワールド5以降。本家 5-1 から登場)
+    if (world >= 5 && (kind === "overworld" || kind === "castle")) {
+      const n = world >= 7 ? 2 : 1;
+      for (let i = 0; i < n; i++) {
+        const gx = 50 + i * 45 + Math.floor(rnd() * 15);
+        if (onGround(gx)) enemies.push({ kind: "hammer", x: gx, y: 12 });
+      }
     }
   }
   if (world >= 2) {
@@ -380,6 +434,8 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 146, y: 9, kind: "question" },
       { x: 147, y: 9, kind: "brick" },
       { x: 118, y: 11, kind: "brick" }, // 高い土管 (x=120, h=4) への踏み台
+      { x: 126, y: 9, kind: "hidden1up" }, // 本家通り: 4 本目の土管と穴の間にある隠し 1UP
+      { x: 30, y: 5, kind: "hiddencoin" }, // 最初の穴の上にある隠しコイン
       ...stairBlocks(150, true, 4),
       ...stairBlocks(154, false, 4),
     ],
@@ -388,6 +444,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 48, h: 3 },
       { x: 110, h: 2 },
       { x: 120, h: 4 },
+      { x: 160, h: 2 }, // コイン部屋の出口 (本家通り、旗の少し手前の土管)
     ],
     coins: [
       ...coinArc(29, 8, 4),
@@ -410,11 +467,13 @@ export const MARIO_LEVELS: LevelSpec[] = [
     ],
     flagX: 168,
     checkpointX: 86,
+    coinPipeX: 120, // 4 本目の土管 (本家通り、コイン部屋へ)
+    coinExitX: 160, // コイン部屋の出口は旗の少し手前 (本家通り、終盤の土管の近く)
   },
   {
     id: "1-2",
     name: "ステージ 1-2",
-    theme: "day",
+    theme: "underground",
     timeLimit: 220,
     width: 200,
     ground: [
@@ -446,6 +505,8 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 152, y: 9, kind: "question" },
       { x: 160, y: 9, kind: "brick" },
       { x: 161, y: 9, kind: "brick" },
+      { x: 40, y: 5, kind: "hiddencoin" },
+      { x: 112, y: 5, kind: "hidden1up" }, // 地下の隠し 1UP (レンガの上から届く)
       ...stairBlocks(165, true, 4),
       ...stairBlocks(169, false, 4),
     ],
@@ -534,6 +595,36 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 173, y: 9, kind: "question" },
       { x: 36, y: 11, kind: "brick" },
       { x: 108, y: 11, kind: "brick" },
+      // 樹上 (本家 1-3 は木の上のステージ。穴の上に高い足場がある)
+      { x: 24, y: 9, kind: "hard" },
+      { x: 25, y: 9, kind: "hard" },
+      { x: 26, y: 9, kind: "hard" },
+      { x: 27, y: 9, kind: "hard" },
+      { x: 47, y: 9, kind: "hard" },
+      { x: 48, y: 9, kind: "hard" },
+      { x: 49, y: 9, kind: "hard" },
+      { x: 50, y: 9, kind: "hard" },
+      { x: 70, y: 9, kind: "hard" },
+      { x: 71, y: 9, kind: "hard" },
+      { x: 72, y: 9, kind: "hard" },
+      { x: 73, y: 9, kind: "hard" },
+      { x: 97, y: 9, kind: "hard" },
+      { x: 98, y: 9, kind: "hard" },
+      { x: 99, y: 9, kind: "hard" },
+      { x: 100, y: 9, kind: "hard" },
+      { x: 120, y: 9, kind: "hard" },
+      { x: 121, y: 9, kind: "hard" },
+      { x: 122, y: 9, kind: "hard" },
+      { x: 123, y: 9, kind: "hard" },
+      { x: 152, y: 9, kind: "hard" },
+      { x: 153, y: 9, kind: "hard" },
+      { x: 154, y: 9, kind: "hard" },
+      { x: 155, y: 9, kind: "hard" },
+      { x: 182, y: 9, kind: "hard" },
+      { x: 183, y: 9, kind: "hard" },
+      { x: 184, y: 9, kind: "hard" },
+      { x: 185, y: 9, kind: "hard" },
+      { x: 108, y: 7, kind: "hidden1up" },
       ...stairBlocks(190, true, 4),
       ...stairBlocks(194, false, 4),
     ],
@@ -555,6 +646,13 @@ export const MARIO_LEVELS: LevelSpec[] = [
       ...coinArc(181, 8, 6),
       ...coinRow(56, 8, 3),
       ...coinRow(134, 8, 3),
+      ...coinRow(24, 8, 4),
+      ...coinRow(47, 8, 4),
+      ...coinRow(70, 8, 4),
+      ...coinRow(97, 8, 4),
+      ...coinRow(120, 8, 4),
+      ...coinRow(152, 8, 4),
+      ...coinRow(182, 8, 4),
     ],
     enemies: [
       { kind: "goomba", x: 28, y: 12 },
@@ -587,7 +685,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
   {
     id: "1-4",
     name: "ステージ 1-4",
-    theme: "underground",
+    theme: "castle",
     timeLimit: 220,
     width: 190,
     ground: [
@@ -850,6 +948,22 @@ export const MARIO_LEVELS: LevelSpec[] = [
   ...generateWorldLevels(),
 ];
 
+/** 1-1 のコイン部屋 (4 本目の土管から入るボーナス部屋。本家通り 19 枚のコイン)。 */
+export const COIN_ROOM_SPEC: LevelSpec = {
+  id: "1-1-bonus",
+  name: "コイン部屋",
+  theme: "underground",
+  timeLimit: 400, // 本家通り、コイン部屋は 400 秒
+  width: 40,
+  ground: [[0, 39]],
+  blocks: [],
+  pipes: [{ x: 34, h: 2 }],
+  coins: [...coinRow(4, 8, 10), ...coinRow(5, 5, 9)],
+  enemies: [],
+  flagX: 38,
+  exitPipeX: 34,
+};
+
 // ---- ビルド済みレベル ----
 
 export const ENEMY_SIZE: Record<EnemyKind, { w: number; h: number }> = {
@@ -857,6 +971,12 @@ export const ENEMY_SIZE: Record<EnemyKind, { w: number; h: number }> = {
   turtle: { w: 30, h: 32 },
   flyer: { w: 30, h: 24 },
   piranha: { w: 26, h: 34 },
+  buzzy: { w: 28, h: 26 },
+  spiny: { w: 28, h: 26 },
+  lakitu: { w: 34, h: 36 },
+  hammer: { w: 30, h: 34 },
+  cheep: { w: 26, h: 22 },
+  blooper: { w: 28, h: 30 },
 };
 
 export interface BuiltEnemy {
@@ -887,6 +1007,8 @@ const BLOCK_CHAR: Record<BlockKind, string> = {
   hard: "=",
   fire: "F",
   star: "S",
+  hidden1up: "H",
+  hiddencoin: "h",
 };
 
 export function buildLevel(spec: LevelSpec): BuiltLevel {
@@ -925,6 +1047,14 @@ export function buildLevel(spec: LevelSpec): BuiltLevel {
   const enemies: BuiltEnemy[] = spec.enemies.map((e) => {
     const size = ENEMY_SIZE[e.kind];
     if (e.kind === "flyer") {
+      const cy = e.y * TILE + TILE / 2;
+      return { kind: e.kind, x: e.x * TILE + (TILE - size.w) / 2, y: cy - size.h / 2, baseY: cy };
+    }
+    if (e.kind === "lakitu") {
+      // 雲の中心を baseY にする (ジュゲムは画面上部を漂う)
+      return { kind: e.kind, x: e.x * TILE, y: e.y * TILE, baseY: e.y * TILE + 18 };
+    }
+    if (e.kind === "cheep" || e.kind === "blooper") {
       const cy = e.y * TILE + TILE / 2;
       return { kind: e.kind, x: e.x * TILE + (TILE - size.w) / 2, y: cy - size.h / 2, baseY: cy };
     }
