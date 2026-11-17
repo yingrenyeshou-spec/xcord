@@ -23,6 +23,12 @@ const { PrismaClient } = require("@prisma/client");
 
 const RETRY_MS = 60000;
 const RESTORE_MARKER_ID = "b2-logical-restore-v1";
+// 2026-11-18: 02:56 の復旧が 9月10日時点の投稿で止まったままマーカーだけ
+// 残った（B2 の Class B キャップ超過でイベントリプレイが途中で死んだ疑い）。
+// マーカーがあっても投稿の最新日時が古ければ、復旧が不完全だったものとして
+// 1回だけマーカーを消して再復旧する。強制はこのIDの行で1回きり（無限ループ防止）。
+const FORCE_MARKER_ID = "b2-logical-restore-v1-forced-2026-11-18";
+const STALE_POST_DAYS = 30;
 
 let started = false;
 let done = false;
@@ -83,6 +89,34 @@ async function needsRecovery(prisma) {
     if (!marker.length) return "restore";
   } catch {
     return "restore"; // マーカーテーブルがない＝未復旧
+  }
+  // マーカーはあるが投稿の最新日時が古い＝復旧が途中で止まった疑い。
+  // 1回だけマーカーを消して再復旧する（強制マーカー行で1回きり）。
+  try {
+    const forced = await prisma.$queryRawUnsafe(
+      `SELECT 1 FROM "XcordRestoreRun" WHERE "id" = '${FORCE_MARKER_ID}' LIMIT 1`
+    );
+    if (!forced.length) {
+      const newest = await prisma.$queryRawUnsafe(
+        `SELECT MAX("createdAt") AS "max" FROM "Post"`
+      );
+      const max = newest?.[0]?.max ? new Date(newest[0].max) : null;
+      const staleAt = new Date(Date.now() - STALE_POST_DAYS * 24 * 60 * 60 * 1000);
+      if (!max || max < staleAt) {
+        console.log(
+          `[boot-recovery] restore marker exists but newest post is ${max ? max.toISOString() : "none"}; forcing one re-restore`
+        );
+        await prisma.$executeRawUnsafe(
+          `INSERT INTO "XcordRestoreRun" ("id") VALUES ('${FORCE_MARKER_ID}') ON CONFLICT ("id") DO NOTHING`
+        );
+        await prisma.$executeRawUnsafe(
+          `DELETE FROM "XcordRestoreRun" WHERE "id" = '${RESTORE_MARKER_ID}'`
+        );
+        return "restore";
+      }
+    }
+  } catch (err) {
+    console.error(`[boot-recovery] stale-restore check failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   return null;
 }
