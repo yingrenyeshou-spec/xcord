@@ -4042,9 +4042,11 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     grad.addColorStop(0.55, "#160a2e");
     grad.addColorStop(1, "#2a1048");
   } else if (stageId === "village") {
-    grad.addColorStop(0, "#5aa9e6");
-    grad.addColorStop(0.55, "#a8d8f0");
-    grad.addColorStop(1, "#ffe9b8");
+    // すま村は夕方 (theme "dusk"。本家は時計で昼夜が変わるが、夕方が最もすま村らしい)。
+    grad.addColorStop(0, "#2f3f7d");
+    grad.addColorStop(0.5, "#b65f83");
+    grad.addColorStop(0.78, "#ff9e5e");
+    grad.addColorStop(1, "#ffdca8");
   } else if (stageId === "stadium") {
     grad.addColorStop(0, "#0a0f26");
     grad.addColorStop(0.55, "#16224d");
@@ -4074,6 +4076,7 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   ctx.fillStyle = depth;
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
 
+  const isVillage = stageId === "village";
   for (const p of live) {
     const r = 14;
     ctx.beginPath();
@@ -4087,18 +4090,35 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     ctx.lineTo(p.x, p.y + r);
     ctx.quadraticCurveTo(p.x, p.y, p.x + r, p.y);
     ctx.closePath();
+    // すま村の足場は木と草 (本家スマッシュビレッジの浮島)。
     if (p.oneWay) {
-      ctx.fillStyle = "rgba(140,190,255,0.22)";
-      ctx.fill();
-      ctx.strokeStyle = "rgba(190,225,255,0.75)";
-      ctx.lineWidth = 3;
-      ctx.stroke();
+      if (isVillage) {
+        ctx.fillStyle = "rgba(200,155,98,0.97)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(138,95,48,0.9)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "rgba(140,190,255,0.22)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(190,225,255,0.75)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
     } else {
-      ctx.fillStyle = stage.theme === "ember" ? "rgba(60,22,18,0.95)" : "rgba(22,18,44,0.95)";
-      ctx.fill();
-      ctx.strokeStyle = stage.theme === "ember" ? "rgba(255,150,80,0.65)" : "rgba(150,170,255,0.5)";
-      ctx.lineWidth = 4;
-      ctx.stroke();
+      if (isVillage) {
+        ctx.fillStyle = "rgba(122,74,48,0.97)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(90,53,32,0.9)";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = stage.theme === "ember" ? "rgba(60,22,18,0.95)" : "rgba(22,18,44,0.95)";
+        ctx.fill();
+        ctx.strokeStyle = stage.theme === "ember" ? "rgba(255,150,80,0.65)" : "rgba(150,170,255,0.5)";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
     }
     // 厚み (疑似3D): 上面から下へ暗くなる側面グラデーションと、上面の縁の細いハイライト。
     // fill/stroke 後もパスは残っているのでそのまま clip できる。
@@ -4113,6 +4133,38 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     ctx.fillStyle = "rgba(255,255,255,0.30)";
     ctx.fillRect(p.x, p.y, p.w, 2.5);
     ctx.restore();
+    // すま村の足場の質感: 主足場は草の浮島 (草＋土の斑点)、すり抜け足場は木の板 (板目)。
+    if (isVillage) {
+      if (!p.oneWay) {
+        ctx.fillStyle = "#69a84f";
+        ctx.fillRect(p.x + 6, p.y, p.w - 12, 9);
+        ctx.fillStyle = "#8fce6e";
+        for (let gx = p.x + 16; gx < p.x + p.w - 12; gx += 46) {
+          ctx.beginPath();
+          ctx.moveTo(gx, p.y + 9);
+          ctx.lineTo(gx + 4, p.y - 3);
+          ctx.lineTo(gx + 8, p.y + 9);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.fillStyle = "rgba(0,0,0,0.25)";
+        for (let sx = p.x + 30; sx < p.x + p.w - 20; sx += 90) {
+          ctx.fillRect(sx, p.y + 26, 10, 6);
+          ctx.fillRect(sx + 34, p.y + 60, 12, 7);
+        }
+      } else {
+        ctx.strokeStyle = "rgba(90,60,30,0.8)";
+        ctx.lineWidth = 2;
+        for (let sx = p.x + p.w / 3; sx < p.x + p.w - 4; sx += p.w / 3) {
+          ctx.beginPath();
+          ctx.moveTo(sx, p.y + 3);
+          ctx.lineTo(sx, p.y + p.h - 3);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "rgba(255,235,200,0.35)";
+        ctx.fillRect(p.x + 6, p.y, p.w - 12, 2);
+      }
+    }
     // 崖の出っ張り (本家式: ステージ端は少し張り出し、つかまる部分が分かる)。
     // すり抜け足場 (oneWay) には付けない (崖つかまりは実足場だけ)。
     if (!p.oneWay) {
@@ -4426,66 +4478,192 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     }
     ctx.restore();
   } else if (stageId === "village") {
-    // すま村: 昼の空、雲、屋根の並び、風車、木々。
-    cloud(wrap(180 + t * 10, -260, 1560), 120, 1.2, 0.9);
-    cloud(wrap(750 + t * 8, -260, 1560), 80, 0.9, 0.85);
-    cloud(wrap(1180 + t * 12, -260, 1560), 170, 1, 0.8);
-    // 村の屋根 (カラフルな三角屋根 + 煙突)。
-    const roofCols = ["#c65d4e", "#4e7ec6", "#c6a44e", "#6a4ec6"];
+    // すま村 (スマッシュビレッジ/どうぶつの森): 夕方の村を上から見下ろす構図。
+    // 出典: SmashWiki「Smashville」/ Nookipedia — 村の家並み・川と橋・役場・博物館・
+    // 仕立て屋 (エイブルシスターズ)・大きな木・花・風船。夕方なので窓は明かりがつく。
+    // --- 夕日 (遠景) ---
     ctx.save();
-    for (let i = 0; i < 4; i++) {
-      const bx = px(60 + i * 320, 0.4);
-      const by = py(600, 0.4);
-      ctx.fillStyle = "rgba(240,230,210,0.9)";
-      ctx.fillRect(bx, by - 44, 150, 44);
-      ctx.fillStyle = roofCols[i % roofCols.length];
-      ctx.beginPath();
-      ctx.moveTo(bx - 12, by - 44);
-      ctx.lineTo(bx + 75, by - 96);
-      ctx.lineTo(bx + 162, by - 44);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = "rgba(90,60,40,0.9)";
-      ctx.fillRect(bx + 110, by - 78, 14, 36);
-    }
-    // 風車 (羽根がゆっくり回る)。
-    const wx = px(1120, 0.35);
-    const wy = py(520, 0.35);
-    ctx.fillStyle = "rgba(240,230,210,0.95)";
-    ctx.beginPath();
-    ctx.moveTo(wx - 26, 640);
-    ctx.lineTo(wx - 12, wy);
-    ctx.lineTo(wx + 12, wy);
-    ctx.lineTo(wx + 26, 640);
-    ctx.closePath();
-    ctx.fill();
-    ctx.save();
-    ctx.translate(wx, wy);
-    ctx.rotate(t * 0.5);
-    ctx.fillStyle = "rgba(200,90,70,0.95)";
-    for (let k = 0; k < 4; k++) {
-      ctx.rotate(Math.PI / 2);
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(10, -58);
-      ctx.lineTo(22, -52);
-      ctx.lineTo(6, 0);
-      ctx.closePath();
-      ctx.fill();
-    }
+    ctx.fillStyle = "rgba(255,190,90,0.25)";
+    ctx.beginPath(); ctx.arc(px(1050, 0.15), py(560, 0.15), 150, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(255,222,140,0.9)";
+    ctx.beginPath(); ctx.arc(px(1050, 0.15), py(560, 0.15), 44, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
-    // 木々。
-    for (let i = 0; i < 3; i++) {
-      const tx = px(300 + i * 380, 0.5);
-      ctx.fillStyle = "rgba(90,60,40,0.95)";
-      ctx.fillRect(tx - 4, 596, 8, 44);
-      ctx.fillStyle = "rgba(46,139,74,0.95)";
+    // --- 出始めの星 ---
+    stars(26, 220, 0.8);
+    // --- 夕焼け雲 (ピンク) ---
+    const duskCloud = (x: number, y: number, s: number, alpha: number) => {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = "#f7c9d9";
       ctx.beginPath();
-      ctx.arc(tx, 580, 26, 0, Math.PI * 2);
-      ctx.arc(tx - 18, 596, 18, 0, Math.PI * 2);
-      ctx.arc(tx + 18, 596, 18, 0, Math.PI * 2);
+      ctx.ellipse(x, y, 52 * s, 18 * s, 0, 0, Math.PI * 2);
+      ctx.ellipse(x - 30 * s, y + 6 * s, 34 * s, 13 * s, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 32 * s, y + 5 * s, 36 * s, 14 * s, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
+    };
+    duskCloud(wrap(180 + t * 10, -260, 1560), 120, 1.2, 0.8);
+    duskCloud(wrap(750 + t * 8, -260, 1560), 80, 0.9, 0.75);
+    duskCloud(wrap(1180 + t * 12, -260, 1560), 170, 1, 0.7);
+    // --- 遠くの丘 (2層) ---
+    hills(600, 26, "rgba(74,63,110,0.85)", 0.25, 0);
+    hills(622, 16, "rgba(52,80,66,0.9)", 0.3, 300);
+    // --- 村の地面 (草の帯) ---
+    ctx.save();
+    ctx.fillStyle = "#5d8f4a";
+    ctx.fillRect(px(-400, 0.4), py(600, 0.4), 2200, 170);
+    ctx.fillStyle = "#6fa854";
+    ctx.fillRect(px(-400, 0.4), py(600, 0.4), 2200, 7);
+    ctx.restore();
+    // --- 川 (村を斜めに流れる) ---
+    ctx.save();
+    ctx.strokeStyle = "#5fa8d8"; ctx.lineWidth = 26; ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(px(-120, 0.4), py(648, 0.4));
+    ctx.quadraticCurveTo(px(420, 0.4), py(618, 0.4), px(760, 0.4), py(664, 0.4));
+    ctx.quadraticCurveTo(px(1120, 0.4), py(700, 0.4), px(1560, 0.4), py(662, 0.4));
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(190,225,245,0.7)"; ctx.lineWidth = 8;
+    ctx.stroke();
+    ctx.restore();
+    // --- 橋 (アーチ型の木の橋。City Folk 風) ---
+    const bridge = (bx: number, by: number) => {
+      const x0 = px(bx, 0.4);
+      const y0 = py(by, 0.4);
+      ctx.save();
+      ctx.strokeStyle = "#b98a4e"; ctx.lineWidth = 9; ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x0 - 48, y0 + 4);
+      ctx.quadraticCurveTo(x0, y0 - 22, x0 + 48, y0 + 4);
+      ctx.stroke();
+      ctx.strokeStyle = "#8a5f30"; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x0 - 48, y0 - 8);
+      ctx.quadraticCurveTo(x0, y0 - 34, x0 + 48, y0 - 8);
+      ctx.stroke();
+      for (const dx of [-40, -14, 14, 40]) {
+        ctx.beginPath();
+        ctx.moveTo(x0 + dx, y0 - 6);
+        ctx.lineTo(x0 + dx, y0 - 20);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+    bridge(430, 636);
+    bridge(1050, 676);
+    // --- 木々 (家の後ろ。1本は大きな木) ---
+    const tree = (bx: number, big?: boolean) => {
+      const tx = px(bx, 0.5);
+      const ty = py(600, 0.5);
+      const r = big ? 46 : 26;
+      ctx.fillStyle = "rgba(74,48,32,0.95)";
+      ctx.fillRect(tx - (big ? 7 : 4), ty - (big ? 66 : 44), big ? 14 : 8, big ? 66 : 44);
+      ctx.fillStyle = "rgba(38,122,62,0.95)";
+      ctx.beginPath();
+      ctx.arc(tx, ty - (big ? 78 : 56), r, 0, Math.PI * 2);
+      ctx.arc(tx - r * 0.7, ty - (big ? 62 : 44), r * 0.7, 0, Math.PI * 2);
+      ctx.arc(tx + r * 0.7, ty - (big ? 62 : 44), r * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(86,168,90,0.7)";
+      ctx.beginPath();
+      ctx.arc(tx - r * 0.3, ty - (big ? 88 : 64), r * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    tree(200, true);
+    tree(420); tree(700); tree(900); tree(1100); tree(1300);
+    // --- 村の家 (壁＋三角屋根＋ドア＋灯りのついた窓)。屋根色で見分ける。 ---
+    const house = (bx: number, w: number, wall: string, roof: string, opts?: { door?: string; awning?: boolean; clock?: boolean; dome?: boolean; smoke?: boolean }) => {
+      const by = py(600, 0.4);
+      const hx = px(bx, 0.4);
+      ctx.fillStyle = wall;
+      ctx.fillRect(hx, by - 46, w, 46);
+      ctx.fillStyle = roof;
+      if (opts?.dome) {
+        ctx.beginPath();
+        ctx.arc(hx + w / 2, by - 46, w / 2, Math.PI, 0);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(hx - 10, by - 46);
+        ctx.lineTo(hx + w / 2, by - 94);
+        ctx.lineTo(hx + w + 10, by - 46);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = opts?.door ?? "rgba(90,60,40,0.95)";
+      ctx.fillRect(hx + w / 2 - 9, by - 26, 18, 26);
+      // 窓 (夕方なので明かりがついている)。
+      ctx.fillStyle = "#ffd76a";
+      ctx.fillRect(hx + 12, by - 36, 14, 14);
+      ctx.fillRect(hx + w - 26, by - 36, 14, 14);
+      // ひさし (仕立て屋)。
+      if (opts?.awning) {
+        for (let s = 0; s < 5; s++) {
+          ctx.fillStyle = s % 2 === 0 ? "#e85d75" : "#fff5f5";
+          ctx.fillRect(hx + w / 2 - 26 + s * 11, by - 40, 11, 9);
+        }
+      }
+      // 時計 (役場)。
+      if (opts?.clock) {
+        ctx.fillStyle = "#fff8e8";
+        ctx.beginPath(); ctx.arc(hx + w / 2, by - 62, 11, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "#3a2a1a"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(hx + w / 2, by - 62); ctx.lineTo(hx + w / 2, by - 70); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(hx + w / 2, by - 62); ctx.lineTo(hx + w / 2 + 6, by - 59); ctx.stroke();
+      }
+      // 煙突と煙。
+      if (opts?.smoke) {
+        ctx.fillStyle = "rgba(90,60,40,0.9)";
+        ctx.fillRect(hx + w - 34, by - 76, 12, 32);
+        ctx.fillStyle = "rgba(255,255,255,0.35)";
+        for (let k = 0; k < 3; k++) {
+          const sy = by - 84 - ((t * 12 + k * 14) % 42);
+          ctx.beginPath(); ctx.arc(hx + w - 28 + Math.sin(t + k) * 4, sy, 5 + k * 2, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    };
+    house(60, 170, "#f2e3c2", "#7a4a3a", { clock: true, smoke: true }); // 役場 (前左・大きい)
+    house(270, 130, "#f5eeda", "#c9a86a", { smoke: true }); // 住民の家 (ベージュ)
+    house(440, 130, "#efe6f2", "#8a6ac0"); // 住民の家 (紫)
+    house(610, 140, "#f5eeda", "#4e9a51"); // プレイヤーの家 (緑屋根・中央)
+    house(790, 130, "#e6f2f2", "#3fa8a0", { door: "#a03a5a" }); // 住民の家 (水色・赤紫ドア)
+    house(960, 150, "#f7d9e0", "#c65d7a", { awning: true }); // 仕立て屋 (エイブルシスターズ)
+    house(1150, 120, "#e8e0d0", "#6a7a8a", { dome: true }); // 博物館 (ドーム屋根)
+    // --- 花 ---
+    for (let i = 0; i < 24; i++) {
+      const fx = px(bgHash(i, 71) * 1500 - 110, 0.5);
+      const fy = py(612 + bgHash(i, 73) * 70, 0.5);
+      ctx.fillStyle = i % 3 === 0 ? "#ff8fb0" : i % 3 === 1 ? "#ffd76a" : "#ffffff";
+      ctx.fillRect(fx, fy, 4, 4);
     }
+    // --- 住民 (小さなシルエット) ---
+    const villager = (bx: number, color: string, ear: boolean) => {
+      const vx = px(bx, 0.5);
+      const vy = py(600, 0.5);
+      ctx.fillStyle = color;
+      ctx.fillRect(vx - 8, vy - 22, 16, 22);
+      ctx.beginPath(); ctx.arc(vx, vy - 30, 11, 0, Math.PI * 2); ctx.fill();
+      if (ear) {
+        ctx.beginPath();
+        ctx.moveTo(vx - 10, vy - 36); ctx.lineTo(vx - 14, vy - 48); ctx.lineTo(vx - 4, vy - 40); ctx.closePath();
+        ctx.moveTo(vx + 10, vy - 36); ctx.lineTo(vx + 14, vy - 48); ctx.lineTo(vx + 4, vy - 40); ctx.closePath();
+        ctx.fill();
+      }
+    };
+    villager(340, "#f2c94c", true);
+    villager(920, "#7ec8e3", false);
+    // --- 風船 (どうぶつの森の名物。ゆっくり漂う) ---
+    const balX = wrap(240 + t * 14, -120, 1500);
+    const balY = 150 + Math.sin(t * 0.5) * 12;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,0.6)"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(balX, balY + 16); ctx.lineTo(balX + 6, balY + 52); ctx.stroke();
+    ctx.fillStyle = "#e84a5f";
+    ctx.beginPath(); ctx.arc(balX, balY, 16, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    ctx.beginPath(); ctx.arc(balX - 5, balY - 5, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#b98a4e";
+    ctx.fillRect(balX + 1, balY + 52, 10, 10);
     ctx.restore();
     birds(2, 100, 11);
   } else if (stageId === "stadium") {
@@ -7266,6 +7444,28 @@ export default function FighterGame() {
     setPaused(false);
   };
 
+  // リザルト送り (J / Enter / Space): 本家同様、結果画面をキーで進める。
+  // 段階 0/1 (GAME! / GAME SET!) ではパネルへ、段階 2 では「もう一度」へ。
+  // 対戦中は J が攻撃キーのため、phase === "result" の間だけ有効。
+  useEffect(() => {
+    if (phase !== "result") return;
+    const advance = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.code !== "KeyJ" && e.code !== "Enter" && e.code !== "NumpadEnter" && e.code !== "Space") return;
+      e.preventDefault();
+      const ae = document.activeElement as HTMLElement | null;
+      if (ae && ae.tagName === "BUTTON") ae.blur();
+      // 離すまで攻撃キーが刺さるのを防ぐ (次の試合でいきなり攻撃が出ないように)。
+      keysRef.current.clear();
+      if (resultStage < 2) setResultStage(2);
+      else start();
+    };
+    window.addEventListener("keydown", advance);
+    return () => window.removeEventListener("keydown", advance);
+  }, [phase, resultStage]);
+
   // --- リプレイ v1 (138) ---
   const buildReplayMatch = (replay: FighterReplay): MatchState => {
     const m = createMatch({
@@ -7943,6 +8143,7 @@ export default function FighterGame() {
                         : `${getCharacter(hud.p2.charId).name} WINS!`
                       : `P${hud.winner} (${getCharacter(hud.winner === 1 ? hud.p1.charId : hud.p2.charId).name}) WINS!`}
                   </div>
+                  <div className="text-xs font-bold text-white/60">J / Enter で次へ</div>
                 </>
               )}
               {resultStage >= 2 && (
@@ -8029,6 +8230,7 @@ export default function FighterGame() {
                       キャラ選択に戻る
                     </button>
                   </div>
+                  <div className="text-xs font-bold text-white/60">J / Enter：もう一度</div>
                 </>
               )}
             </div>
