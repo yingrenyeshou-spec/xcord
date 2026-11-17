@@ -7532,7 +7532,6 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.uncrouchAt = -1;
       } else if (
         f.runT > 0.05 &&
-        Math.abs(f.vx) > WALK_SPEED * char.walkSpeed &&
         ((input.left && f.prevLeft) || (input.right && f.prevRight))
       ) {
         // ダッシュ攻撃: 走行中 (初速ダッシュ／走行のどちらでも) に方向を
@@ -7540,6 +7539,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // ならず横強になる (FEEL_COMPLAINTS §4)。方向を前から押している
         // ことが条件。旧条件 (dashing && runT > 0.35) は dashFrames 導入後に
         // 両立不能となり、ダッシュ攻撃が一切出なくなったため修正 (§5)。
+        // 速度項 (|vx| > 歩行速度) は 2026-11-18 に除去: 地上攻撃直後は
+        // その攻撃の moveScale で vx が低く抑えられ (マリオ横強 moveScale 0.2
+        // → vx 123 < 閾値 410)、連続攻撃でダッシュ攻撃が横強に吸われた。
+        // runT は攻撃中も数え続けるため、runT + 方向保持 2ティックのみで
+        // 十分に走行を判定できる。
         f.attack = { kind: "dash", t: 0, hits: false };
         f.vx = f.facing * Math.max(420, Math.abs(f.vx));
       } else if (state.fightTime <= f.flickReadyUntil && f.flickDir !== null) {
@@ -8238,14 +8242,46 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         // 吸着中心はクルールの頭上 (プロペラ位置)。相手がクルールより上に
         // 運ばれ、相手だけが先に上ブラストを越える (本家の構造。FEEL_COMPLAINTS §1)。
         const cy = f.y - 20;
+        const blastTop = getStage(state.stageId).blast.top;
+        // 運搬の最終ティック (次ティックでアクティブ窓を出る) ならリリース打ち上げ。
+        const isLastActive = atk.t + STEP >= d.startup + d.active - 1e-9;
         for (const o of state.fighters) {
           if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
           const ocx = o.x + o.w / 2;
           const ocy = o.y + o.h / 2;
           if (Math.abs(ocx - cx) < 90 && Math.abs(ocy - cy) < 90) {
-            o.vy = Math.min(o.vy, riseSpeed);
-            o.vx = approach(o.vx, (cx - ocx) * 2, 3000 * STEP);
-            if (o.grounded) { o.grounded = false; o.groundPlatform = -1; }
+            // 被害者の足元が上ブラストに近い (80px以内) なら早期リリース:
+            // 被害者を打ち上げてクルールの上昇を止める。被害者だけが先に
+            // ブラストを越え、クルールは落下して生存する (本家の構造)。
+            const nearBlast = o.y + o.h < blastTop + 80;
+            if (isLastActive || nearBlast) {
+              // リリース打ち上げ (C-K15 修正 2026-11-18): 運搬の最後に被害者を
+              // 上に打ち上げる。打ち上げ速度は被害者のダメージに比例し、高%
+              // ほど強く、地上からの運搬でも 150% なら上ブラストに届く。
+              // クルール自身はここで上昇を止めて落下するため、運搬後に死なない。
+              // 既存の打ち上げ (7段目のヒット等) より弱くしない: 現在の vy が
+              // リリース速度より速い (上向きに強い) 場合はそちらを残す。
+              const releaseVy = -(500 + o.damage * 6);
+              if (o.vy > releaseVy) {
+                o.vy = releaseVy;
+                o.launchVy = releaseVy;
+              }
+              o.tumble = true;
+              o.tumbleT = 0;
+              o.hitstun = Math.max(o.hitstun, 0.5);
+              if (o.grounded) { o.grounded = false; o.groundPlatform = -1; }
+              // 早期リリースならクルールの上昇も止める (アクティブ窓を終わらせる)。
+              if (nearBlast) atk.t = d.startup + d.active;
+            } else {
+              o.vy = Math.min(o.vy, riseSpeed);
+              o.vx = approach(o.vx, (cx - ocx) * 2, 3000 * STEP);
+              if (o.grounded) { o.grounded = false; o.groundPlatform = -1; }
+              // 垂直位置制御 (C-K15 修正 2026-11-18): 被害者の中心をクルールの
+              // 頭上 (cy) に引き寄せる。従来は vy だけ -430 にするため被害者は
+              // 掴んだときの高さのままクルールと並走し、同時にブラストを越えて
+              // 共倒れした。本家では被害者はクルールの頭上まで吸い込まれる。
+              o.y += (cy - ocy) * 0.25;
+            }
           }
         }
       }
@@ -11089,10 +11125,12 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
         break;
       }
       if (self.attackCooldown > 0 || self.hitstun > 0 || self.attack) break;
-      // ダッシュ攻撃 (§37): 走行中 (runT > 0.05 かつ歩行速度以上) は方向を押したまま攻撃を出すと
+      // ダッシュ攻撃 (§37): 走行中 (runT > 0.05) は方向を押したまま攻撃を出すと
       // ダッシュ攻撃が出る。旧仕様は CPU が攻撃ボタンを押すときに方向を 30% の確率でしか
-      // 添えず、走行中でもダッシュ攻撃にならなかった。
-      if (self.runT > 0.05 && Math.abs(self.vx) > WALK_SPEED * getCharacter(self.charId).walkSpeed && dist <= 150) {
+      // 添えず、走行中でもダッシュ攻撃にならなかった。速度項 (|vx| > 歩行速度) は
+      // 2026-11-18 に除去: 地上攻撃直後は moveScale で vx が低く抑えられ、
+      // 連続攻撃でダッシュ攻撃が横強に吸われるため (プレイヤー側と同じ理由)。
+      if (self.runT > 0.05 && dist <= 150) {
         input.attack = true;
         input.left = dir < 0;
         input.right = dir > 0;
