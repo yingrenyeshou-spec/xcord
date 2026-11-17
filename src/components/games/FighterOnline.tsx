@@ -17,12 +17,12 @@ import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId, type HitEf
 import * as fighterCharactersModule from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
-  cancelQuickplay, createMatch, fetchMyRatings, getMatchId, getMySlot, isSocketConnected, joinMatch, joinQuickplay,
+  buildStageWishes, cancelQuickplay, createMatch, fetchMyRatings, getMatchId, getMySlot, isSocketConnected, joinMatch, joinQuickplay,
   leaveMatch, onDelay, onEnd, onError, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
   onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onStart, onState, requestRematch,
   respondRematch, sendInput,
   type FighterAck, type FighterDelayInfo, type FighterEndInfo, type FighterNetStats,
-  type FighterQuickplayStatus, type FighterRatingEntry, type FighterStartInfo,
+  type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterStartInfo,
 } from "@/lib/fighterNet";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
@@ -3719,10 +3719,10 @@ function getCachedFighterRender(charId: CharacterId): HTMLImageElement | null {
 // 技のフレームだけ遅延読み込みする (全キャラ・全技を事前読込しない。軽量のため)。
 // 絵がない技は manifest が 404 になり、1枚レンダーにフォールバックする。
 type FighterFrameManifest = {
-  char: string; move: string; canvas: number; scale: number;
+  char: string; move: string; canvas?: number; scale?: number;
   frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
 };
-type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number };
+type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number | undefined };
 // 攻撃 kind → フレームフォルダ名 (サンプル: jab / fair / dashAttack)。
 // フォルダがない kind (air / special / カズヤのコマンド技等) は絵なし扱い。
 const FRAME_MOVE_NAME: Partial<Record<string, string>> = {
@@ -3759,7 +3759,7 @@ function frameTouchMove(moveKey: string): void {
   const i = FRAME_LRU.indexOf(moveKey);
   if (i >= 0) FRAME_LRU.splice(i, 1);
   FRAME_LRU.push(moveKey);
-  while (FRAME_LRU.length > 4) {
+  while (FRAME_LRU.length > 32) {
     const old = FRAME_LRU.shift();
     if (!old) break;
     const keys = FRAME_LRU_FRAMES.get(old);
@@ -3776,32 +3776,48 @@ function frameEntryFor(manifest: FighterFrameManifest, gameFrame: number): Fight
   }
   return best;
 }
+const FRAME_IMG_PENDING = new Set<string>();
+function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: FighterFrameManifest): void {
+  const key = `${charId}/${move}`;
+  if (FRAME_IMG_PENDING.has(key)) return;
+  const missing = manifest.frames.filter((fr) => {
+    const fk = `${key}/${fr.file}`;
+    return !FRAME_IMG_CACHE.has(fk) && !FRAME_IMG_FAILED.has(fk);
+  });
+  if (!missing.length) return;
+  FRAME_IMG_PENDING.add(key);
+  let left = missing.length;
+  const done = () => { if (--left <= 0) FRAME_IMG_PENDING.delete(key); };
+  for (const fr of missing) {
+    const fk = `${key}/${fr.file}`;
+    const img = new Image();
+    img.onerror = () => { FRAME_IMG_FAILED.add(fk); };
+    FRAME_IMG_CACHE.set(fk, img);
+    let set = FRAME_LRU_FRAMES.get(key);
+    if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(key, set); }
+    set.add(fk);
+    fetch(`/fighter-frames/${charId}/${move}/${fr.file}`)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error("frame not found"))))
+      .then((b64) => { img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`; })
+      .catch(() => { FRAME_IMG_FAILED.add(fk); FRAME_IMG_CACHE.delete(fk); })
+      .finally(done);
+  }
+}
 function loadFighterFrameManifest(charId: CharacterId, move: string): FighterFrameManifest | null {
   if (typeof window === "undefined") return null;
   const key = `${charId}/${move}`;
-  if (FRAME_MANIFEST_CACHE.has(key)) return FRAME_MANIFEST_CACHE.get(key) ?? null;
+  if (FRAME_MANIFEST_CACHE.has(key)) {
+    const man = FRAME_MANIFEST_CACHE.get(key) ?? null;
+    if (man) fetchFighterFrameImages(charId, move, man);  // 追放された画像を再取得
+    return man;
+  }
   if (FRAME_MANIFEST_PENDING.has(key)) return null;
   FRAME_MANIFEST_PENDING.add(key);
   fetch(`/fighter-frames/${charId}/${move}/manifest.json`)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error("manifest not found"))))
     .then((j: FighterFrameManifest) => {
       FRAME_MANIFEST_CACHE.set(key, j);
-      // 技の全フレームを裏で先読みする (1技 19〜59枚。読み終わるまでは
-      // 1枚レンダーが出る)。先読みしないと 60fps で毎コマ fetch になってしまう。
-      for (const fr of j.frames) {
-        const fk = `${key}/${fr.file}`;
-        if (FRAME_IMG_CACHE.has(fk) || FRAME_IMG_FAILED.has(fk)) continue;
-        const img = new Image();
-        img.onerror = () => { FRAME_IMG_FAILED.add(fk); };
-        FRAME_IMG_CACHE.set(fk, img);
-        let set = FRAME_LRU_FRAMES.get(key);
-        if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(key, set); }
-        set.add(fk);
-        fetch(`/fighter-frames/${charId}/${move}/${fr.file}`)
-          .then((r) => (r.ok ? r.text() : Promise.reject(new Error("frame not found"))))
-          .then((b64) => { img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`; })
-          .catch(() => { FRAME_IMG_FAILED.add(fk); FRAME_IMG_CACHE.delete(fk); });
-      }
+      fetchFighterFrameImages(charId, move, j);
       frameTouchMove(key);
     })
     .catch(() => { FRAME_MANIFEST_CACHE.set(key, null); });
@@ -3888,7 +3904,7 @@ function preloadFighterFrames(charId: CharacterId): void {
   for (const move of ["jab", "fair", "dashAttack", "nair"]) loadFighterFrameManifest(charId, move);
   // 基本状態の manifest も先読みする (本体は裏で読む。ない状態は 404 で
   // キャッシュされるだけ。軽量のため全状態は先読みしない)。
-  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop"]) loadFighterFrameManifest(charId, move);
+  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop", "airdrift", "fullhop", "fastfall", "helpless", "airdodge"]) loadFighterFrameManifest(charId, move);
 }
 
 // ===== リザルト・リプレイ (138) =====
@@ -4080,9 +4096,21 @@ function drawCharacter(
   const frameImg0 = extra?.frameImg;
   if (frameImg0 && frameImg0.img.complete && frameImg0.img.naturalWidth > 0) {
     ctx.rotate(anim.tumble);
-    const s0 = 66 / frameImg0.canvas;
-    const topY0 = 33 - (frameImg0.canvas / 2 + frameImg0.feetOffsetY) * s0;
-    ctx.drawImage(frameImg0.img, -33, topY0, 66, 66);
+    if (frameImg0.canvas > 0) {
+      // 旧形式：512x512 正方形キャンバス（canvas あり）。
+      const s0 = 66 / frameImg0.canvas;
+      const topY0 = 33 - (frameImg0.canvas / 2 + frameImg0.feetOffsetY) * s0;
+      ctx.drawImage(frameImg0.img, -33, topY0, 66, 66);
+    } else {
+      // トレース形式：タイトクロップ（canvas なし）。画像の高さを 66 に合わせ、
+      // アスペクト比を保って描く。足は feetOffsetY（クロップ中心からのずれ）で +33 に合わせる。
+      const ih = frameImg0.img.naturalHeight;
+      const iw = frameImg0.img.naturalWidth;
+      const s0 = 66 / ih;
+      const dw = 66 * (iw / ih);
+      const topY0 = 33 - (ih / 2 + frameImg0.feetOffsetY) * s0;
+      ctx.drawImage(frameImg0.img, -dw / 2, topY0, dw, 66);
+    }
     ctx.restore();
     return;
   }
@@ -6791,7 +6819,37 @@ export default function FighterOnline() {
   const [matchCode, setMatchCode] = useState("");
   const [matchUrl, setMatchUrl] = useState("");
   const [stageId, setStageId] = useState<string>(STAGES[0].id);
+  // P1-3 ステージ希望: 第1希望は上で選んだステージ (stageId)、第2・第3希望は
+  // ここに追加する。送る希望リストは [stageId, ...stageWishesExtra]。
+  // 両者の希望が重なればその中から、重ならなければ希望の中からランダム
+  // (サーバー側で解決。未対応なら stageId がそのまま使われる)。
+  const [stageWishesExtra, setStageWishesExtra] = useState<string[]>([]);
+  // P1-3 敗者のカウンターピック: 敗者が次戦のステージを指名する。
+  const [counterPickStage, setCounterPickStage] = useState<string | null>(null);
+  const counterPickStageRef = useRef<string | null>(null);
+  counterPickStageRef.current = counterPickStage;
+  // P1-3 キャラ変え再戦: 結果画面でキャラを選び直して再戦を申し込む。
+  const [changeCharOpen, setChangeCharOpen] = useState(false);
+  const changeCharOpenRef = useRef(false);
+  changeCharOpenRef.current = changeCharOpen;
+  const [changeCharId, setChangeCharId] = useState<CharacterId>("mario");
+  const changeCharIdRef = useRef<CharacterId>("mario");
+  changeCharIdRef.current = changeCharId;
+  // P1-3 相手からのリマッチ申し込みに付いていた条件 (承諾時に使う)。
+  const [rematchPickStage, setRematchPickStage] = useState<string | null>(null);
+  const [rematchChangeChar, setRematchChangeChar] = useState(false);
+  const rematchChangeCharRef = useRef(false);
+  rematchChangeCharRef.current = rematchChangeChar;
+  const [rematchRequestChar, setRematchRequestChar] = useState<CharacterId | null>(null);
+  // P1-3 自分がキャラ変え再戦を申し込み中のときの新しいキャラ (待機表示用)。
+  const [waitingChangeChar, setWaitingChangeChar] = useState<CharacterId | null>(null);
+  // P1-3 自分が申し込んだリマッチの条件 (相手も申し込んだときの即承諾で再利用)。
+  const pendingRematchOptsRef = useRef<FighterRematchOptions | null>(null);
   const [charId, setCharId] = useState<CharacterId>("mario");
+  // P1-3: ソケットイベントのハンドラ (初回マウント時のクロージャ) から
+  // 最新のキャラを読むための ref。
+  const charIdRef = useRef<CharacterId>("mario");
+  charIdRef.current = charId;
   // カラー選択 (P2-12, 自分だけ): 描画ループは effect のため ref 経由で読む。
   const [myColor, setMyColor] = useState(0);
   const myColorRef = useRef(0);
@@ -6956,6 +7014,8 @@ export default function FighterOnline() {
     setInviteSent(null);
     setRematchState("idle");
     setRematchFrom("");
+    // P1-3: 結果画面のピックフロー状態も初期化する。
+    resetPickFlowResult();
     setOpponentReconnecting(false);
     opponentIdRef.current = null;
     reportedRef.current = false;
@@ -6966,6 +7026,45 @@ export default function FighterOnline() {
     // P1-1: クイックプレイの待機表示も消し、変わったレートを取り直す。
     setQpStatus(null);
     fetchMyRatings().then(setMyRatings).catch(() => {});
+  };
+
+  // P1-3: 結果画面のピックフロー状態だけを初期化する (ロビーのステージ希望は
+  // 残す。試合開始・ロビー復帰・リマッチ不成立・相手退出で呼ぶ)。
+  const resetPickFlowResult = () => {
+    setCounterPickStage(null);
+    setChangeCharOpen(false);
+    // charId は ref 経由で読む (ソケットイベントの初回クロージャからも呼ばれるため)。
+    setChangeCharId(charIdRef.current);
+    setRematchPickStage(null);
+    setRematchChangeChar(false);
+    setRematchRequestChar(null);
+    setWaitingChangeChar(null);
+    pendingRematchOptsRef.current = null;
+  };
+
+  // P1-3: 送るステージ希望リスト (第1希望は stageId)。
+  const stageWishes = buildStageWishes(stageId, stageWishesExtra);
+  // P1-3: ステージ選択は第1希望の変更。追加希望に同じステージがあれば外す。
+  const pickStage = (id: string) => {
+    setStageId(id);
+    setStageWishesExtra((prev) => prev.filter((w) => w !== id));
+  };
+  // P1-3: 第2・第3希望の指定 (slot 0 = 第2希望、1 = 第3希望)。
+  // 同じステージをタップすると解除。もう片方のスロットに同じステージが
+  // あればそちらを外す (重複なし)。第1希望のステージは選べない。
+  const setWishSlot = (slot: number, id: string) => {
+    if (id === stageId) return;
+    setStageWishesExtra((prev) => {
+      const next = [...prev];
+      if (next[slot] === id) {
+        next.splice(slot, 1);
+        return next;
+      }
+      const other = slot === 0 ? 1 : 0;
+      if (next[other] === id) next.splice(other, 1);
+      next[slot] = id;
+      return next.filter((w): w is string => typeof w === "string");
+    });
   };
 
   // ソケット接続状態 + サーバーからのイベント登録。
@@ -7039,6 +7138,8 @@ export default function FighterOnline() {
       displayDelayRef.current = 74;
       setRematchState("idle");
       setRematchFrom("");
+      // P1-3: 新しい試合が始まったので結果画面のピックフロー状態を初期化する。
+      resetPickFlowResult();
       setOpponentReconnecting(false);
       camRef.current = { scale: 1.2, x: STAGE_W / 2, y: 340 };
       prevDamageRef.current = [0, 0];
@@ -7079,14 +7180,28 @@ export default function FighterOnline() {
       // 申し込んだことになるので即承諾する (両者希望 = リマッチ確定)。
       if (phaseRef.current !== "result") return;
       if (rematchStateRef.current === "waiting") {
-        respondRematch(true).catch(() => {});
+        // P1-3: 自分が申し込んだ条件 (カウンターピック・キャラ変更) を
+        // 承諾にも載せる (相手の申し込みが通常リマッチでも、自分の申し込みの
+        // 条件が残るようにする)。
+        respondRematch(true, pendingRematchOptsRef.current ?? undefined).catch(() => {});
         return;
       }
       setRematchFrom(info.fromName || "相手");
+      // P1-3: 相手の申し込みに付いていた条件を覚える (承諾時に使う)。
+      setRematchPickStage(typeof info.stageId === "string" ? info.stageId : null);
+      setRematchChangeChar(info.changeChar === true);
+      setRematchRequestChar(
+        typeof info.charId === "string" && (CHARACTER_LIST as { id: string }[]).some((c) => c.id === info.charId)
+          ? (info.charId as CharacterId)
+          : null
+      );
+      setChangeCharId(charIdRef.current);
       setRematchState("prompt");
     });
     onRematchDeclined((info) => {
       setRematchState("idle");
+      // P1-3: 不成立なのでピックフロー状態も戻す。
+      resetPickFlowResult();
       setError(`${info.fromName || "相手"}がリマッチを断りました。`);
     });
     onOpponentDisconnected(() => {
@@ -7100,6 +7215,8 @@ export default function FighterOnline() {
       if (rematchStateRef.current === "waiting" || rematchStateRef.current === "prompt") {
         setRematchState("idle");
         setRematchFrom("");
+        // P1-3: ピックフロー状態も戻す。
+        resetPickFlowResult();
         setError("相手が退出しました。");
       }
     });
@@ -7740,11 +7857,12 @@ export default function FighterOnline() {
   };
 
   // P1-1: クイックプレイのキューに入る (選んだキャラとルールで探す)。
+  // P1-3: ステージ希望も送る (サーバーがマッチ時に両者の希望を解決する)。
   const handleQuickplay = async () => {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinQuickplay(charId, onlineStocks, onlineTimeLimit);
+    const res = await joinQuickplay(charId, onlineStocks, onlineTimeLimit, stageWishes);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
@@ -7761,7 +7879,9 @@ export default function FighterOnline() {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit);
+    // P1-3: ステージ希望も送る (参加者が来たときに両者の希望で決まる。
+    // サーバー未対応なら stageId がそのまま使われる)。
+    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -7778,7 +7898,8 @@ export default function FighterOnline() {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinMatch(code, charId);
+    // P1-3: ステージ希望も送る (作成者の希望と合わせて決まる)。
+    const res = await joinMatch(code, charId, stageWishes);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -7792,22 +7913,62 @@ export default function FighterOnline() {
   // P0-3: 本物のリマッチ (同じ部屋・同じキャラで即再戦。本家はキャラ変更不可)。
   // サーバーが未対応の場合は 8 秒でタイムアウトし、エラーだけ出して結果画面に残る
   // (従来の「ロビーに戻る → 新規作成」も引き続き使える)。
+  // P1-3: 敗者なら指名したステージ (カウンターピック) を載せて送る。
+  // 勝者が送った stageId はサーバーが無視する。
   const handleRematch = async () => {
     if (rematchState !== "idle") return;
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
+    const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
+    const opts: FighterRematchOptions = {};
+    if (amLoser && counterPickStageRef.current) opts.stageId = counterPickStageRef.current;
+    pendingRematchOptsRef.current = opts;
+    setChangeCharOpen(false);
     setRematchState("waiting");
-    const res = await requestRematch();
+    const res = await requestRematch(opts);
     if (!res.ok) {
+      pendingRematchOptsRef.current = null;
+      setRematchState("idle");
+      setError(res.error === "timeout" ? "リマッチの応答がありませんでした。接続を確認してください。" : "リマッチの送信に失敗しました。");
+    }
+  };
+
+  // P1-3: キャラを変えて再戦する (本家の「キャラクターを変更して再戦」)。
+  // 同じ部屋のまま、両者がキャラを選び直してから再戦する。相手が断れば
+  // ロビーに戻らず結果画面に残る (通常のリマッチも引き続き申し込める)。
+  const handleChangeCharRematch = async () => {
+    if (rematchState !== "idle") return;
+    if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
+    setError(null);
+    const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
+    const opts: FighterRematchOptions = { changeChar: true, charId: changeCharIdRef.current };
+    if (amLoser && counterPickStageRef.current) opts.stageId = counterPickStageRef.current;
+    pendingRematchOptsRef.current = opts;
+    setChangeCharOpen(false);
+    setWaitingChangeChar(changeCharIdRef.current);
+    setRematchState("waiting");
+    const res = await requestRematch(opts);
+    if (!res.ok) {
+      pendingRematchOptsRef.current = null;
+      setWaitingChangeChar(null);
       setRematchState("idle");
       setError(res.error === "timeout" ? "リマッチの応答がありませんでした。接続を確認してください。" : "リマッチの送信に失敗しました。");
     }
   };
 
   const handleRematchRespond = async (accept: boolean) => {
+    // P1-3: 承諾時に自分の条件を載せる。敗者なら指名ステージ、キャラ変え
+    // 申し込みなら自分の新しいキャラ (変えない場合は今のキャラ)。
+    const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
+    const opts: FighterRematchOptions = {};
+    if (accept) {
+      if (amLoser && counterPickStageRef.current) opts.stageId = counterPickStageRef.current;
+      if (rematchChangeCharRef.current) opts.charId = changeCharIdRef.current;
+    }
     setRematchState("idle");
     setRematchFrom("");
-    const res = await respondRematch(accept);
+    resetPickFlowResult();
+    const res = await respondRematch(accept, opts);
     if (!res.ok && accept) setError("リマッチの送信に失敗しました。");
   };
 
@@ -7815,6 +7976,7 @@ export default function FighterOnline() {
   // 段階 0/1 (GAME! / GAME SET!) ではパネルへ、段階 2 では既定の行動へ
   // (リマッチ申し込み中は承諾、返答待ち中は何もしない、未申し込みならリマッチを申し込む)。
   // 対戦中は J が攻撃キーのため、phase === "result" の間だけ有効。
+  // P1-3: キャラ変えの選択中は J を無効にする (選択中の誤って即リマッチしないため)。
   useEffect(() => {
     if (phase !== "result") return;
     const advance = (e: KeyboardEvent) => {
@@ -7822,6 +7984,7 @@ export default function FighterOnline() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (e.code !== "KeyJ" && e.code !== "Enter" && e.code !== "NumpadEnter" && e.code !== "Space") return;
+      if (changeCharOpenRef.current) return;
       e.preventDefault();
       const ae = document.activeElement as HTMLElement | null;
       if (ae && ae.tagName === "BUTTON") ae.blur();
@@ -7990,7 +8153,7 @@ export default function FighterOnline() {
               <div className="text-sm font-bold text-white">ステージ</div>
               <button
                 type="button"
-                onClick={() => setStageId(randomStageId(stageId))}
+                onClick={() => pickStage(randomStageId(stageId))}
                 className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
               >
                 <Dices size={14} /> ランダム
@@ -8004,7 +8167,46 @@ export default function FighterOnline() {
                 <div className="text-[11px] text-white/70">{stageDesc(getStage(stageId))}</div>
               </div>
             </div>
-            <StageSelectGrid stageId={stageId} onSelect={setStageId} />
+            <StageSelectGrid stageId={stageId} onSelect={pickStage} />
+            {/* P1-3 ステージ希望 (第2・第3希望)。第1希望は上で選んだステージ。
+                両者の希望が重なればその中から、重ならなければ希望の中からランダム。
+                クイックプレイ・部屋作成・参加のすべてに使われる。 */}
+            <div className="mt-2 rounded-2xl bg-white/5 p-3">
+              <div className="text-xs font-bold text-white/80">ステージ希望（第2・第3希望）</div>
+              <p className="mt-0.5 text-[11px] leading-snug text-white/50">
+                第1希望は上で選んだ「{getStage(stageId).name}」です。両者の希望が重なればその中から、重ならなければ希望の中からランダムで決まります。
+              </p>
+              {[0, 1].map((slot) => (
+                <div key={slot} className="mt-2">
+                  <div className="text-[11px] font-bold text-white/70">
+                    第{slot + 2}希望：{stageWishesExtra[slot] ? getStage(stageWishesExtra[slot]).name : "未選択"}
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {STAGE_SELECT_ORDER.map((id) => {
+                      const picked = stageWishesExtra[slot] === id;
+                      const isFirst = id === stageId;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          disabled={isFirst}
+                          onClick={() => setWishSlot(slot, id)}
+                          className={`rounded-full px-2 py-1 text-[11px] font-bold transition active:scale-95 ${
+                            picked
+                              ? "bg-yellow-300 text-slate-900"
+                              : isFirst
+                                ? "bg-white/5 text-white/30"
+                                : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {getStage(id).name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
           <div>
             <div className="mb-2 flex items-center justify-between">
@@ -8247,6 +8449,11 @@ export default function FighterOnline() {
             >
               {copied ? "コピーしました ✓" : "招待リンクをコピー"}
             </button>
+            {/* P1-3: 自分のステージ希望 (参加者が来たときに両者の希望で決まる)。 */}
+            <p className="mt-3 text-xs text-white/70">
+              ステージ希望：{stageWishes.map((w) => getStage(w).name).join(" ＞ ")}
+              {stageWishesExtra.length === 0 ? "（第1希望のみ）" : ""}
+            </p>
           </div>
           <div>
             <div className="mb-2 text-sm font-bold text-white">DMで招待する</div>
@@ -8488,13 +8695,130 @@ export default function FighterOnline() {
                   </p>
                 </>
               )}
+              {/* P1-3 敗者のカウンターピック: 敗者は次戦のステージを指名できる。
+                  指名しない場合は同じステージのまま。 */}
+              {!iWon && rematchState === "idle" && (
+                <div className="mt-3 rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-left">
+                  <div className="text-xs font-bold text-white/85">敗者のカウンターピック — 次のステージを指名できます</div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {STAGE_SELECT_ORDER.map((id) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setCounterPickStage(counterPickStage === id ? null : id)}
+                        className={`rounded-full px-2 py-1 text-[11px] font-bold transition active:scale-95 ${
+                          counterPickStage === id ? "bg-yellow-300 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {getStage(id).name}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1 text-[11px] text-white/50">
+                    {counterPickStage
+                      ? `指名中：${getStage(counterPickStage).name}（「もう一度対戦する」でこのステージになります）`
+                      : "指名しない場合は同じステージのままです。"}
+                  </p>
+                </div>
+              )}
+              {rematchState === "waiting" && counterPickStage && (
+                <p className="mt-2 text-xs font-bold text-amber-200">「{getStage(counterPickStage).name}」を指名して申し込み中です</p>
+              )}
+              {rematchState === "waiting" && waitingChangeChar && (
+                <p className="mt-2 text-xs font-bold text-sky-200">「{getCharacter(waitingChangeChar).name}」に変えて再戦を申し込み中です</p>
+              )}
+              {/* P1-3 キャラ変え再戦: 同じ部屋のままキャラを選び直して申し込む。 */}
+              {changeCharOpen && rematchState === "idle" && (
+                <div className="mt-3 rounded-xl border border-sky-400/40 bg-sky-500/10 px-4 py-3 text-left">
+                  <div className="text-sm font-bold text-sky-100">キャラを変えて再戦</div>
+                  <p className="mt-0.5 text-xs text-sky-200/80">同じ部屋のまま、新しいキャラで再戦します。相手が断れば結果画面に戻ります。</p>
+                  <div className="mt-2 grid grid-cols-3 gap-1">
+                    {CHARACTER_LIST.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setChangeCharId(c.id)}
+                        className={`rounded-lg px-2 py-1.5 text-xs font-bold transition active:scale-95 ${
+                          changeCharId === c.id ? "bg-yellow-300 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {getCharacter(c.id).name}
+                      </button>
+                    ))}
+                  </div>
+                  {!iWon && counterPickStage && (
+                    <p className="mt-2 text-xs font-bold text-amber-200">指名ステージ「{getStage(counterPickStage).name}」も一緒に送ります</p>
+                  )}
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleChangeCharRematch}
+                      className="game-btn-primary flex-1"
+                    >
+                      {getCharacter(changeCharId).name}で再戦を申し込む
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChangeCharOpen(false)}
+                      className="rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+                    >
+                      閉じる
+                    </button>
+                  </div>
+                </div>
+              )}
               {/* P0-3: リマッチ申し込みが来たらここで承諾・辞退する。
                   承諾すると同じ部屋・同じキャラで即再戦 (開始は fighter:start で届く)。
                   自分が申し込み済みの場合は相手の返答待ち表示にする。 */}
               {rematchState === "prompt" && (
                 <div className="mt-3 rounded-xl border border-sky-400/40 bg-sky-500/10 px-4 py-3 text-sm text-sky-100">
                   <p className="font-bold">{rematchFrom}さんがリマッチを希望しています</p>
-                  <p className="mt-0.5 text-xs text-sky-200/80">同じ部屋・同じキャラでもう一度対戦します。</p>
+                  {rematchChangeChar ? (
+                    <p className="mt-0.5 text-xs text-sky-200/80">
+                      キャラを変えて再戦します{rematchRequestChar ? `（相手の新しいキャラ：${getCharacter(rematchRequestChar).name}）` : ""}。あなたも新しいキャラを選べます。
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-xs text-sky-200/80">同じ部屋・同じキャラでもう一度対戦します。</p>
+                  )}
+                  {rematchPickStage && (
+                    <p className="mt-0.5 text-xs font-bold text-amber-200">指名ステージ：{getStage(rematchPickStage).name}</p>
+                  )}
+                  {rematchChangeChar && (
+                    <div className="mt-2 grid grid-cols-3 gap-1">
+                      {CHARACTER_LIST.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setChangeCharId(c.id)}
+                          className={`rounded-lg px-2 py-1.5 text-xs font-bold transition active:scale-95 ${
+                            changeCharId === c.id ? "bg-yellow-300 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {getCharacter(c.id).name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {/* P1-3: 敗者は承諾時に次戦のステージを指名できる。 */}
+                  {!iWon && (
+                    <div className="mt-2 text-left">
+                      <div className="text-[11px] font-bold text-sky-200/80">敗者のカウンターピック（承諾時にこのステージになります）</div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {STAGE_SELECT_ORDER.map((id) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setCounterPickStage(counterPickStage === id ? null : id)}
+                            className={`rounded-full px-2 py-1 text-[11px] font-bold transition active:scale-95 ${
+                              counterPickStage === id ? "bg-yellow-300 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"
+                            }`}
+                          >
+                            {getStage(id).name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div className="mt-2 flex gap-2">
                     <button
                       type="button"
@@ -8547,9 +8871,19 @@ export default function FighterOnline() {
                     もう一度対戦する
                   </button>
                 )}
+                {/* P1-3: キャラを変えて再戦する (同じ部屋のまま選び直す)。 */}
+                {rematchState === "idle" && (
+                  <button
+                    type="button"
+                    onClick={() => { setChangeCharId(charId); setChangeCharOpen((v) => !v); }}
+                    className="flex-1 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+                  >
+                    {changeCharOpen ? "キャラ選択を閉じる" : "キャラを変えて再戦"}
+                  </button>
+                )}
               </div>
               <p className="mt-2 text-center text-xs font-bold text-white/60">
-                {rematchState === "prompt" ? "J / Enter：リマッチを承諾する" : rematchState === "waiting" ? "相手の返答待ちです" : "J / Enter：もう一度対戦する"}
+                {changeCharOpen ? "キャラを選んで「〜で再戦を申し込む」を押してください" : rematchState === "prompt" ? "J / Enter：リマッチを承諾する" : rematchState === "waiting" ? "相手の返答待ちです" : "J / Enter：もう一度対戦する"}
               </p>
             </div>
           )}

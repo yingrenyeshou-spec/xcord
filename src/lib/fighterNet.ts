@@ -52,6 +52,59 @@ export type FighterQuickplayRemovedInfo = {
   reason: string;
 };
 
+/** P1-3: ステージ希望 (本家クイックプレイの「ステージ希望」と同じルール)。
+ * 各プレイヤーは第1〜第3希望のステージを出す (第1希望が先頭)。
+ * - 両者の希望が重なれば、その重なりの中からランダム。
+ * - 重ならなければ、両者の希望の和集合からランダム。
+ * - 希望が無い側は全ステージが対象 (重なり＝相手の希望)。
+ * - 両者とも希望が無ければ全ステージからランダム (現行と同じ)。
+ * 解決はサーバー側が試合開始時に行う (部屋作成時には参加者がまだいないため、
+ * 作成者の希望だけでは決められない)。以下の純粋関数はその仕様で、
+ * サーバー側は同じロジックを持つこと。クライアントはプレビュー・検証用。 */
+export type FighterStageWishes = string[];
+
+/** P1-3: ステージ希望を正規化する (最大3件・重複除去・不正IDを落とす)。
+ * isValid はステージIDの判定 (例: STAGES にあるかどうか)。 */
+export function sanitizeStageWishes(wishes: unknown, isValid: (id: string) => boolean): string[] {
+  if (!Array.isArray(wishes)) return [];
+  const out: string[] = [];
+  for (const w of wishes) {
+    if (typeof w !== "string" || !isValid(w)) continue;
+    if (out.includes(w)) continue;
+    out.push(w);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/** P1-3: 第1希望 + 追加の希望 (第2・第3) から希望リストを作る。 */
+export function buildStageWishes(first: string, extra: string[]): string[] {
+  return sanitizeStageWishes([first, ...extra], () => true);
+}
+
+/** P1-3: 両者のステージ希望から使うステージを決める (純粋関数)。
+ * 両方空なら null を返す (全ステージからランダムにする合図)。 */
+export function resolveStageWishes(creatorWishes: string[], joinerWishes: string[]): string | null {
+  const c = [...new Set(creatorWishes)];
+  const j = [...new Set(joinerWishes)];
+  if (c.length === 0 && j.length === 0) return null;
+  const overlap = c.filter((id) => j.includes(id));
+  const pool = overlap.length > 0 ? overlap : [...new Set([...c, ...j])];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/** P1-3: リマッチの追加条件 (敗者のカウンターピック・キャラ変更)。
+ * - stageId: 敗者が指名した次のステージ (無ければ同じステージ)。
+ *   勝者が送っても無視される (サーバーは敗者の指名だけを採用する)。
+ * - changeChar: キャラを変えて再戦する (true のとき charId が新しいキャラ)。
+ * - charId: changeChar のときの自分の新しいキャラ。承諾側は自分の
+ *   新しいキャラ (変えない場合は今のキャラ) を送る。 */
+export type FighterRematchOptions = {
+  stageId?: string;
+  changeChar?: boolean;
+  charId?: CharacterId;
+};
+
 /** P0-3 本物のリマッチ (サーバー側 `fighter:rematch` と対になる設計):
  * - 申し込み: `fighter:rematch { matchId }` を送る。
  * - 相手には `fighter:rematch-request { matchId, fromName }` が届く。
@@ -63,10 +116,21 @@ export type FighterQuickplayRemovedInfo = {
  * - 相手が断る: `fighter:rematch { matchId, accept: false }` を送り、
  *   サーバーは申込者に `fighter:rematch-declined { matchId, fromName }` を送る。
  * サーバー側のイベントはまだ存在しない (親が次に追加する)。サーバーが
- * 未対応の場合、emitWithAck は 8 秒でタイムアウトする。 */
+ * 未対応の場合、emitWithAck は 8 秒でタイムアウトする。
+ * P1-3: 申し込み・承諾に FighterRematchOptions を載せられる。
+ * 敗者の stageId (カウンターピック) と、changeChar + charId (キャラ変え再戦)
+ * を送る。サーバーは敗者の stageId だけを採用し、changeChar の場合は
+ * 両者の charId で試合を作り直す。`fighter:rematch-request` にも同じ
+ * 3項目を載せて相手に伝える (サーバー側の実装が必要)。 */
 export type FighterRematchRequestInfo = {
   matchId: string;
   fromName: string;
+  /** P1-3: 敗者のカウンターピック (申込者が敗者で指名した場合)。 */
+  stageId?: string;
+  /** P1-3: 申込者がキャラを変えて再戦を希望している。 */
+  changeChar?: boolean;
+  /** P1-3: changeChar のときの申込者の新しいキャラ。 */
+  charId?: CharacterId;
 };
 
 export type FighterRematchDeclinedInfo = {
@@ -159,7 +223,7 @@ let mySlot: number | null = null;
 // 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
 // ため、connect 時に同じ条件で入り直す。
 let qpQueued = false;
-let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number } = {};
+let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[] } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
@@ -390,14 +454,18 @@ function bindListeners() {
 
 /** 対戦を作る。成功時は { matchId, url: "/games?fighter=<code>" } が返る。
  * 138: ストック・制限時間も送る (サーバー側の fighter:create ハンドラが
- * 読むようになったら有効になる。それまではサーバー既定の 3ストック・時間なし)。 */
-export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number): Promise<FighterAck> {
+ * 読むようになったら有効になる。それまではサーバー既定の 3ストック・時間なし)。
+ * P1-3: stageWishes (第1〜第3希望) も送る。サーバーが未対応なら無視され、
+ * stageId がそのまま使われる (旧動作)。第1希望は stageId と同じものを
+ * 送ること (希望が無ければ [stageId] だけ送る)。 */
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[]): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[] } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
   if (typeof stocks === "number") payload.stocks = stocks;
   if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+  if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   const res = await emitWithAck("fighter:create", payload);
   if (res.ok && res.matchId) {
     matchId = res.matchId;
@@ -410,11 +478,15 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   return res;
 }
 
-/** コードで対戦に参加する。始まっていれば入力ループも開始する。 */
-export async function joinMatch(code: string, charId?: CharacterId): Promise<FighterAck> {
+/** コードで対戦に参加する。始まっていれば入力ループも開始する。
+ * P1-3: stageWishes (第1〜第3希望) も送る。サーバーが参加時に両者の
+ * 希望を解決し、決まったステージで試合を始める (未対応なら作成者の
+ * ステージのまま)。第1希望は自分が選んだステージにすること。 */
+export async function joinMatch(code: string, charId?: CharacterId, stageWishes?: string[]): Promise<FighterAck> {
   bindListeners();
-  const payload: { matchId: string; charId?: CharacterId } = { matchId: code.trim().toUpperCase() };
+  const payload: { matchId: string; charId?: CharacterId; stageWishes?: string[] } = { matchId: code.trim().toUpperCase() };
   if (charId) payload.charId = charId;
+  if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   const res = await emitWithAck("fighter:join", payload);
   if (res.ok && res.matchId) {
     matchId = res.matchId;
@@ -431,13 +503,16 @@ export async function joinMatch(code: string, charId?: CharacterId): Promise<Fig
 /** P1-1: クイックプレイのキューに入る。サーバーが RTT を測り、300ms超なら
  * 入れない (error: "unstable")。入れたら { ok: true, queued: true }、
  * 入った瞬間にマッチしたら { ok: true, matched: true } が返る。
- * 切断ペナルティの警告は FighterAck の warning に載る。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number): Promise<FighterAck> {
+ * 切断ペナルティの警告は FighterAck の warning に載る。
+ * P1-3: stageWishes (第1〜第3希望) も送る。サーバーがマッチ時に両者の
+ * 希望を解決する (未対応ならランダム)。 */
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[]): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[] } = {};
   if (charId) payload.charId = charId;
   if (typeof stocks === "number") payload.stocks = stocks;
   if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+  if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   const res = await emitWithAck("fighter:quickplay", payload);
   if (!res.ok) reportAckError(res);
   if (res.ok && res.queued) {
@@ -486,19 +561,31 @@ export function leaveMatch() {
 /** P0-3: 同じ部屋でリマッチを申し込む (本家はキャラ変更不可・即再戦)。
  * サーバーが未対応の場合は 8 秒でタイムアウトする ({ ok: false, error: "timeout" })。
  * 申し込み後、相手の承諾でサーバーが同じ部屋で試合を作り直し、既存の
- * `fighter:start` が両者に届く。 */
-export async function requestRematch(): Promise<FighterAck> {
+ * `fighter:start` が両者に届く。
+ * P1-3: opts で敗者のカウンターピック (stageId) とキャラ変え再戦
+ * (changeChar + charId) を送れる。サーバーが未対応なら無視され、
+ * 同じステージ・同じキャラでの再戦になる (旧動作)。 */
+export async function requestRematch(opts?: FighterRematchOptions): Promise<FighterAck> {
   bindListeners();
   if (!matchId) return { ok: false, error: "failed" };
-  return emitWithAck("fighter:rematch", { matchId });
+  const payload: { matchId: string; stageId?: string; changeChar?: boolean; charId?: CharacterId } = { matchId };
+  if (opts?.stageId) payload.stageId = opts.stageId;
+  if (opts?.changeChar) payload.changeChar = true;
+  if (opts?.charId) payload.charId = opts.charId;
+  return emitWithAck("fighter:rematch", payload);
 }
 
 /** P0-3: 相手のリマッチ申し込みに答える。承諾するとサーバーが同じ部屋で
- * 試合を作り直す (開始は既存の `fighter:start` で届く)。 */
-export async function respondRematch(accept: boolean): Promise<FighterAck> {
+ * 試合を作り直す (開始は既存の `fighter:start` で届く)。
+ * P1-3: opts で敗者のカウンターピック (stageId) と、キャラ変え再戦の
+ * 承諾側の新しいキャラ (charId) を送れる。 */
+export async function respondRematch(accept: boolean, opts?: FighterRematchOptions): Promise<FighterAck> {
   bindListeners();
   if (!matchId) return { ok: false, error: "failed" };
-  return emitWithAck("fighter:rematch", { matchId, accept });
+  const payload: { matchId: string; accept: boolean; stageId?: string; charId?: CharacterId } = { matchId, accept };
+  if (opts?.stageId) payload.stageId = opts.stageId;
+  if (opts?.charId) payload.charId = opts.charId;
+  return emitWithAck("fighter:rematch", payload);
 }
 
 /** 自分の入力を送る。60Hz のループが最新入力を繰り返し送るため、ここでは

@@ -12359,8 +12359,8 @@ app.prepare().then(() => {
 
   // ---- クイックプレイ (P1-1 GSP＋マッチメイキング) ----
   // サーバー側のインメモリキュー (fighterMatches とは別の Map)。
-  // entry: { userId, socketId, charId, stocks, timeLimit, rating,
-  //          joinedAt, rttMs, lastPingAt }。
+  // entry: { userId, socketId, charId, stocks, timeLimit, rating, elite,
+  //          stageWishes, joinedAt, rttMs, lastPingAt }。
   const fighterQuickplayQueue = new Map();
   const FIGHTER_RATING_INITIAL = 1500; // Elo 初期レート
   const FIGHTER_RATING_K = 32; // Elo K値
@@ -12503,7 +12503,10 @@ app.prepare().then(() => {
     }
     fighterQuickplayQueue.delete(entryA.userId);
     fighterQuickplayQueue.delete(entryB.userId);
-    const stageId = FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+    // P1-3: 両者のステージ希望でステージを決める。両方希望なし (旧クライアント)
+    // の場合は全ステージからランダム (現行通り)。
+    const resolvedStage = fighterResolveStageWishes(entryA.stageWishes, entryB.stageWishes);
+    const stageId = resolvedStage || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
     const stocks = Math.min(entryA.stocks, entryB.stocks);
     // ルールはストックの少ない方・時間の短い方に合わせる
     // (時間なし=0 は最も長い扱い。両方なしなら 0)。
@@ -12511,8 +12514,12 @@ app.prepare().then(() => {
     const id = fighterMakeCode();
     const nameA = (sa.data && sa.data.displayName) || "プレイヤー1";
     const nameB = (sb.data && sb.data.displayName) || "プレイヤー2";
+    // P1-4: 両者エリートのときだけエリート対戦。リマッチ可否は試合終了時に
+    // エリートの出入りも含めて fighterEndMatch で決め直す。
+    const elite = !!entryA.elite && !!entryB.elite;
     const match = {
-      id, status: "fighting", stageId, quickplay: true,
+      id, status: "fighting", stageId, quickplay: true, elite,
+      rematchAllowed: !elite,
       state: fighterCreateMatchState({ stageId, p1Name: nameA, p2Name: nameB, p1Char: entryA.charId, p2Char: entryB.charId, stocks, timeLimit }),
       players: [
         // 入場時に測った RTT を初期値として入れておく (初回 D の計算に使う)。
@@ -12537,8 +12544,8 @@ app.prepare().then(() => {
     sb.data.fighterMatchId = id;
     sa.join("fighter:" + id);
     sb.join("fighter:" + id);
-    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true });
-    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true });
+    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, elite });
+    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, elite });
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
@@ -12547,6 +12554,8 @@ app.prepare().then(() => {
 
   // P1-1: キューから条件の合う2人を探して試合を作る。
   // レート差は両者の許容幅の小さい方まで。古い順に見る。
+  // P1-4: エリートはエリート同士で当てる。クラスが違う場合、エリート側が
+  // 60秒以上待っていた場合のみ通常と当てる (本家のフォールバック)。
   function fighterQuickplayTryMatch() {
     const entries = [...fighterQuickplayQueue.values()].sort((a, b) => a.joinedAt - b.joinedAt);
     const now = Date.now();
@@ -12557,6 +12566,10 @@ app.prepare().then(() => {
         const b = entries[j];
         if (!fighterQuickplayQueue.has(b.userId)) continue;
         if (a.userId === b.userId) continue;
+        if (!!a.elite !== !!b.elite) {
+          const eliteEntry = a.elite ? a : b;
+          if (now - eliteEntry.joinedAt < FIGHTER_ELITE_FALLBACK_WAIT_MS) continue;
+        }
         const allowed = Math.min(fighterQuickplayAllowedDiff(a, now), fighterQuickplayAllowedDiff(b, now));
         if (Math.abs(a.rating - b.rating) > allowed) continue;
         if (fighterStartQuickplayMatch(a, b)) break;
@@ -12575,9 +12588,9 @@ app.prepare().then(() => {
         fighterQuickplayPingEntry(entry);
         if (!fighterQuickplayQueue.has(entry.userId)) continue;
       }
-      // 待機中の表示 (待機 N秒・推定レート差 ±M)。
+      // 待機中の表示 (待機 N秒・推定レート差 ±M)。P1-4: エリートかどうかも載せる。
       const waitSec = Math.max(0, Math.floor((now - entry.joinedAt) / 1000));
-      s.emit("fighter:quickplay-status", { waitSec, allowedDiff: fighterQuickplayAllowedDiff(entry, now) });
+      s.emit("fighter:quickplay-status", { waitSec, allowedDiff: fighterQuickplayAllowedDiff(entry, now), elite: !!entry.elite });
     }
     fighterQuickplayTryMatch();
   }
@@ -12599,13 +12612,124 @@ app.prepare().then(() => {
     // レート更新の失敗は試合の終了を止めない (fighterUpdateRatings が [] を返す)。
     // 本家通り、戦闘力が動くのはクイックプレイのみ。フレンドコード対戦では動かない。
     const ratingDeltas = match.quickplay ? await fighterUpdateRatings(match, winner) : [];
-    io.to("fighter:" + match.id).emit("fighter:end", { matchId: match.id, winner, reason: reason || "ko", ratings: ratingDeltas, quickplay: !!match.quickplay });
+    // P1-4: エリートの出入りとリマッチ可否。エリート対戦、またはこの試合で
+    // エリートに入った・追い出された場合はリマッチ不可 (本家 v4.0.0〜)。
+    // eliteBefore/eliteAfter は結果画面のエリート通知 (P2-3) 用に載せる。
+    let eliteChanged = false;
+    if (match.quickplay && ratingDeltas.length === 2) {
+      for (const d of ratingDeltas) {
+        d.eliteBefore = fighterIsElite(d.charId, d.before);
+        d.eliteAfter = fighterIsElite(d.charId, d.after);
+        if (d.eliteBefore !== d.eliteAfter) eliteChanged = true;
+      }
+    }
+    match.rematchAllowed = !(match.elite || eliteChanged);
+    io.to("fighter:" + match.id).emit("fighter:end", { matchId: match.id, winner, reason: reason || "ko", ratings: ratingDeltas, quickplay: !!match.quickplay, elite: !!match.elite, rematchAllowed: match.rematchAllowed });
     // P0-2: オンライン結果を DB に記録する (サーバー側が正本。クライアント側の
     // reportGameResult は二重記録になるため FighterOnline からは呼ばない)。
     // P0-H: 終了理由も一緒に記録する (切断ペナルティの集計に使う)。
     recordFighterResults(match, winner, reason).catch((e) => {
       process.stderr.write("[error] fighter results failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
     });
+  }
+
+  // ---- エリートスマッシュ (P1-4) ----
+  // 本家ルール: キャラごとに戦闘力上位 5% がエリート。人口 20人未満のキャラは
+  // レート 2000 以上がエリート。しきい値は 1日1回再計算して DB に保存する。
+  const FIGHTER_ELITE_MIN_PLAYERS = 20; // この人数未満のキャラはしきい値 2000 (固定)
+  const FIGHTER_ELITE_SMALL_THRESHOLD = 2000;
+  const FIGHTER_ELITE_TOP_FRAC = 0.05; // 上位 5%
+  const FIGHTER_ELITE_RECALC_MS = 24 * 60 * 60 * 1000; // 1日1回
+  const FIGHTER_ELITE_FALLBACK_WAIT_MS = 60 * 1000; // エリートが通常と当たるまでの待機 (本家のフォールバック)
+
+  // P1-4: エリートしきい値のインメモリキャッシュ (charId → { threshold, playerCount, updatedAt })。
+  // DB (FighterEliteThreshold) が正本。起動時に読み込み、1日1回再計算して更新する。
+  const fighterEliteThresholds = new Map();
+  let fighterEliteLastRecalcAt = 0;
+
+  // P1-4: そのキャラ・レートがエリートかどうか。しきい値が未計算のキャラは 2000 で判定する。
+  function fighterIsElite(charId, rating) {
+    const t = fighterEliteThresholds.get(charId);
+    const threshold = t ? t.threshold : FIGHTER_ELITE_SMALL_THRESHOLD;
+    return rating >= threshold;
+  }
+
+  // P1-4: 全キャラのエリートしきい値を再計算して DB とキャッシュに保存する。
+  // 人数 >= 20: 上位 5% の境目 (降順で ceil(n*0.05) 番目のレート。同じレートなら
+  // その全員がエリートになる)。人数 < 20: しきい値 2000 (固定)。
+  // DB が読めなければ何もしない (キャッシュのまま。次回の再計算で再試行)。
+  async function fighterRecalcEliteThresholds() {
+    try {
+      const rows = await prisma.fighterRating.findMany({ select: { charId: true, rating: true } });
+      const byChar = new Map();
+      for (const r of rows) {
+        if (!byChar.has(r.charId)) byChar.set(r.charId, []);
+        byChar.get(r.charId).push(r.rating);
+      }
+      for (const [charId, ratings] of byChar) {
+        ratings.sort((a, b) => b - a);
+        const n = ratings.length;
+        const threshold = n >= FIGHTER_ELITE_MIN_PLAYERS
+          ? ratings[Math.max(0, Math.ceil(n * FIGHTER_ELITE_TOP_FRAC) - 1)]
+          : FIGHTER_ELITE_SMALL_THRESHOLD;
+        await prisma.fighterEliteThreshold.upsert({
+          where: { charId },
+          update: { threshold, playerCount: n },
+          create: { charId, threshold, playerCount: n },
+        });
+        fighterEliteThresholds.set(charId, { threshold, playerCount: n, updatedAt: Date.now() });
+      }
+      fighterEliteLastRecalcAt = Date.now();
+      process.stdout.write(`[info] fighter elite thresholds recalculated: ${byChar.size} chars\n`);
+      return true;
+    } catch (e) {
+      process.stderr.write("[error] fighter elite recalc failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+      return false;
+    }
+  }
+
+  // P1-4: 起動時に DB のしきい値をキャッシュへ読み込む。最終再計算時刻も復元する。
+  async function fighterLoadEliteThresholds() {
+    try {
+      const rows = await prisma.fighterEliteThreshold.findMany();
+      let latest = 0;
+      for (const r of rows) {
+        fighterEliteThresholds.set(r.charId, { threshold: r.threshold, playerCount: r.playerCount, updatedAt: r.updatedAt ? r.updatedAt.getTime() : 0 });
+        if (r.updatedAt) latest = Math.max(latest, r.updatedAt.getTime());
+      }
+      if (latest > 0) fighterEliteLastRecalcAt = latest;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ---- ピックフロー (P1-3) ----
+  // P1-3: ステージ希望の正規化 (最大3件・重複除去・不正IDを落とす)。
+  // クライアントも同じ正規化をするが、サーバー側でも必ず行う。
+  function fighterSanitizeStageWishes(wishes) {
+    if (!Array.isArray(wishes)) return [];
+    const out = [];
+    for (const w of wishes) {
+      if (typeof w !== "string") continue;
+      if (!FIGHTER_STAGES.some((s) => s.id === w)) continue;
+      if (out.includes(w)) continue;
+      out.push(w);
+      if (out.length >= 3) break;
+    }
+    return out;
+  }
+
+  // P1-3: 両者のステージ希望を解決する。重なりがあればその中からランダム、
+  // 無ければ両者の和集合からランダム、両方空なら null (全ステージからランダムの合図)。
+  // クライアント (fighterNet.ts) の resolveStageWishes と同じロジック。
+  function fighterResolveStageWishes(creator, joiner) {
+    const a = fighterSanitizeStageWishes(creator);
+    const b = fighterSanitizeStageWishes(joiner);
+    if (a.length === 0 && b.length === 0) return null;
+    const overlap = a.filter((s) => b.includes(s));
+    const pool = overlap.length > 0 ? overlap : [...new Set([...a, ...b])];
+    return pool[Math.floor(Math.random() * pool.length)];
   }
 
   // オンライン対戦の結果を GameResult に書き込む (勝者 win / 敗者 loss、両切断は draw)。
@@ -12770,6 +12894,20 @@ app.prepare().then(() => {
   setInterval(() => {
     try { fighterQuickplaySweep(); } catch { /* noop */ }
   }, FIGHTER_QP_SWEEP_MS).unref();
+
+  // P1-4: エリートしきい値の読み込みと再計算。起動時に DB から読み込み、
+  // 空か 24時間以上古ければすぐ再計算する。その後は 1時間ごとに確認して
+  // 24時間以上経っていたら再計算する (1日1回)。
+  fighterLoadEliteThresholds().then(() => {
+    if (fighterEliteThresholds.size === 0 || Date.now() - fighterEliteLastRecalcAt >= FIGHTER_ELITE_RECALC_MS) {
+      fighterRecalcEliteThresholds().catch(() => {});
+    }
+  }).catch(() => {});
+  setInterval(() => {
+    try {
+      if (Date.now() - fighterEliteLastRecalcAt >= FIGHTER_ELITE_RECALC_MS) fighterRecalcEliteThresholds().catch(() => {});
+    } catch { /* noop */ }
+  }, 60 * 60 * 1000).unref();
 
   io.on("connection", (socket) => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
@@ -13290,8 +13428,11 @@ app.prepare().then(() => {
         // P1-10: ストック 1〜9・時間 0〜720秒 (12分) まで受け付ける。
         const stocks = typeof payload?.stocks === "number" ? Math.max(1, Math.min(9, Math.floor(payload.stocks))) : 3;
         const timeLimit = typeof payload?.timeLimit === "number" ? Math.max(0, Math.min(720, Math.floor(payload.timeLimit))) : 0;
+        // P1-3: 作成者のステージ希望 (第1〜第3希望) を保存する。stageId は
+        // 引き続き仮のステージとして使う (参加者が来るまで決まらないため)。
+        const stageWishes = fighterSanitizeStageWishes(payload?.stageWishes);
         const match = {
-          id, status: "waiting", stageId,
+          id, status: "waiting", stageId, stageWishes,
           state: fighterCreateMatchState({ stageId, p1Name: name, p2Name: "対戦相手", p1Char, stocks, timeLimit }),
           players: [
             { userId, socketId: socket.id, name, slot: 1, rttMs: [] },
@@ -13387,6 +13528,23 @@ app.prepare().then(() => {
         } else {
           match.state.fighters[1].name = name;
         }
+        // P1-3: 両者のステージ希望でステージを決め直す。決まったステージが
+        // 作成者の仮ステージと違う場合は、試合状態をそのステージで作り直す
+        // (キャラ・ストック・制限時間は引き継ぐ)。両方希望なし (旧クライアント)
+        // の場合は null が返り、作成者のステージのままにする。
+        const resolvedStage = fighterResolveStageWishes(match.stageWishes, payload?.stageWishes);
+        if (resolvedStage && resolvedStage !== match.stageId) {
+          const p1Char = match.state.fighters[0] ? match.state.fighters[0].charId : "mario";
+          const p2Char = match.state.fighters[1] ? match.state.fighters[1].charId : "link";
+          const stocks = match.state.fighters[0] ? match.state.fighters[0].stocks : 3;
+          const timeLimit = match.state.timeLimit ?? 0;
+          match.stageId = resolvedStage;
+          match.state = fighterCreateMatchState({
+            stageId: resolvedStage, stocks, timeLimit,
+            p1Name: match.players[0] ? match.players[0].name : "プレイヤー1", p2Name: name,
+            p1Char, p2Char,
+          });
+        }
         match.status = "fighting";
         match.lastActive = Date.now();
         // P0-H: 試合開始時刻を残す (10秒以内の切断はペナルティ対象外)。
@@ -13433,14 +13591,18 @@ app.prepare().then(() => {
           return reply({ ok: false, error: "unstable", ...warningPart });
         }
         const rating = await fighterGetRating(userId, charId);
-        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, rating, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now() };
+        // P1-4: このキャラでエリートかどうかをキュー入り時に判定して持つ。
+        const elite = fighterIsElite(charId, rating);
+        // P1-3: ステージ希望 (第1〜第3希望) をキュー項目に保存する。
+        const stageWishes = fighterSanitizeStageWishes(payload?.stageWishes);
+        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, rating, elite, stageWishes, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now() };
         fighterQuickplayQueue.set(userId, entry);
         fighterQuickplayTryMatch();
         if (!fighterQuickplayQueue.has(userId)) {
           // すぐマッチした場合は fighter:start が既に送られている。
-          return reply({ ok: true, matched: true, ...warningPart });
+          return reply({ ok: true, matched: true, elite, ...warningPart });
         }
-        reply({ ok: true, queued: true, rating, allowedDiff: 200, ...warningPart });
+        reply({ ok: true, queued: true, rating, elite, allowedDiff: 200, ...warningPart });
       } catch (e) {
         process.stderr.write("[error] fighter:quickplay failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -13459,12 +13621,13 @@ app.prepare().then(() => {
     });
 
     // P1-1: 自分のキャラ別レート一覧を返す (ロビーの戦闘力表示用)。
+    // P1-4: 各キャラがエリートかどうかも載せる (選択画面のハイライト用)。
     socket.on("fighter:ratings", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const rows = await prisma.fighterRating.findMany({ where: { userId: socket.data.userId }, select: { charId: true, rating: true, wins: true, losses: true } });
-        reply({ ok: true, ratings: rows });
+        reply({ ok: true, ratings: rows.map((r) => ({ ...r, elite: fighterIsElite(r.charId, r.rating) })) });
       } catch (e) {
         process.stderr.write("[error] fighter:ratings failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -13556,6 +13719,10 @@ app.prepare().then(() => {
         const other = slot === 0 ? 1 : 0;
         const otherP = match.players[other];
         if (!otherP || !otherP.socketId) return reply({ ok: false, error: "opponent-gone" });
+        // P1-4: エリート対戦、またはこの試合でエリートに入った・追い出された
+        // 場合はリマッチ不可 (本家 v4.0.0〜)。fighterEndMatch が決めた
+        // match.rematchAllowed が正本。フレンド対戦は undefined のため通る。
+        if (match.rematchAllowed === false) return reply({ ok: false, error: "elite-no-rematch" });
         const fromName = socket.data.displayName || "相手";
         if (payload && payload.accept === true) {
           // 両者承諾の競合 (両方がほぼ同時に accept): 再構築済みなら何もせず成功を返す。
@@ -13563,9 +13730,31 @@ app.prepare().then(() => {
             return reply({ ok: true, rematched: true });
           }
           if (match.status !== "over") return reply({ ok: false, error: "not-over" });
+          // P1-3: 敗者のカウンターピックとキャラ変え再戦。
+          // 敗者は試合結果 (match.state.winner) から分かる。勝者の指名は無視する。
+          // 引き分け (winner 0) は敗者がいないので指名なし。
+          const loserSlot = match.state.winner === 1 ? 1 : match.state.winner === 2 ? 0 : -1;
+          const savedReq = match.rematchRequests || [null, null];
+          // 敗者の指名: 保存した申し込み (敗者が申込者) を優先し、なければ
+          // 承諾側の指名 (敗者が承諾者) を使う。
+          let pickedStage = null;
+          if (loserSlot === 0 || loserSlot === 1) {
+            if (savedReq[loserSlot] && savedReq[loserSlot].stageId) pickedStage = savedReq[loserSlot].stageId;
+            else if (slot === loserSlot && typeof payload?.stageId === "string" && fighterGetStage(payload.stageId).id === payload.stageId) pickedStage = payload.stageId;
+          }
+          // キャラ変え再戦: どちらかが changeChar を申し込んだ場合のみ。
+          // 各スロットの新しいキャラ (指定がなければ今のキャラ)。
+          const isChangeChar = !!(savedReq[0] && savedReq[0].changeChar) || !!(savedReq[1] && savedReq[1].changeChar);
+          const newChars = [0, 1].map((s) => {
+            if (savedReq[s] && savedReq[s].changeChar && savedReq[s].charId && FIGHTER_CHARACTERS[savedReq[s].charId]) return savedReq[s].charId;
+            if (isChangeChar && s === slot && typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId]) return payload.charId;
+            return match.state.fighters[s] ? match.state.fighters[s].charId : "mario";
+          });
+          if (pickedStage) match.stageId = pickedStage;
           // 承諾: 同じ部屋・同じステージ・同じキャラ (ストック数も同じ) で再戦する。
-          const p1Char = match.state.fighters[0] ? match.state.fighters[0].charId : "mario";
-          const p2Char = match.state.fighters[1] ? match.state.fighters[1].charId : "link";
+          // P1-3: 指名があればそのステージ、changeChar なら新しいキャラで作り直す。
+          const p1Char = newChars[0];
+          const p2Char = newChars[1];
           const stocks = match.state.fighters[0] ? match.state.fighters[0].stocks : 3;
           const timeLimit = match.state.timeLimit ?? 0;
           const p1 = match.players[0];
@@ -13577,6 +13766,8 @@ app.prepare().then(() => {
           });
           match.status = "fighting";
           match.rematchAt = Date.now();
+          // P1-3: 申し込み条件は使い切ったので消す (次の試合のリマッチ用に fresh にする)。
+          match.rematchRequests = [null, null];
           match.inputs = [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }];
           match.seqs = [0, 0];
           match.tickCount = 0;
@@ -13608,7 +13799,20 @@ app.prepare().then(() => {
           return reply({ ok: true, declined: true });
         }
         if (match.status !== "over") return reply({ ok: false, error: "not-over" });
-        io.to(otherP.socketId).emit("fighter:rematch-request", { matchId: match.id, fromName });
+        // P1-3: 申し込み側の条件 (敗者のカウンターピック・キャラ変え再戦) を
+        // スロット別に保存し、相手への通知にも同じ3項目を載せる。
+        // (両者がほぼ同時に申し込んだ場合も、スロット別なら上書きしない。)
+        const reqStageId = typeof payload?.stageId === "string" && fighterGetStage(payload.stageId).id === payload.stageId ? payload.stageId : null;
+        const reqChangeChar = payload?.changeChar === true;
+        const reqCharId = typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId] ? payload.charId : null;
+        if (!match.rematchRequests) match.rematchRequests = [null, null];
+        match.rematchRequests[slot] = { stageId: reqStageId, changeChar: reqChangeChar, charId: reqCharId };
+        io.to(otherP.socketId).emit("fighter:rematch-request", {
+          matchId: match.id, fromName,
+          ...(reqStageId ? { stageId: reqStageId } : {}),
+          ...(reqChangeChar ? { changeChar: true } : {}),
+          ...(reqCharId ? { charId: reqCharId } : {}),
+        });
         return reply({ ok: true, requested: true });
       } catch (e) {
         process.stderr.write("[error] fighter:rematch failed: " + (e instanceof Error ? e.message : String(e)) + "\n");

@@ -2496,10 +2496,10 @@ function getCachedFighterRender(charId: CharacterId): HTMLImageElement | null {
 // 技のフレームだけ遅延読み込みする (全キャラ・全技を事前読込しない。軽量のため)。
 // 絵がない技は manifest が 404 になり、1枚レンダーにフォールバックする。
 type FighterFrameManifest = {
-  char: string; move: string; canvas: number; scale: number;
+  char: string; move: string; canvas?: number; scale?: number;
   frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
 };
-type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number };
+type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number | undefined };
 // 攻撃 kind → フレームフォルダ名 (サンプル: jab / fair / dashAttack)。
 // フォルダがない kind (air / special / カズヤのコマンド技等) は絵なし扱い。
 const FRAME_MOVE_NAME: Partial<Record<string, string>> = {
@@ -2536,7 +2536,7 @@ function frameTouchMove(moveKey: string): void {
   const i = FRAME_LRU.indexOf(moveKey);
   if (i >= 0) FRAME_LRU.splice(i, 1);
   FRAME_LRU.push(moveKey);
-  while (FRAME_LRU.length > 4) {
+  while (FRAME_LRU.length > 32) {
     const old = FRAME_LRU.shift();
     if (!old) break;
     const keys = FRAME_LRU_FRAMES.get(old);
@@ -2553,32 +2553,48 @@ function frameEntryFor(manifest: FighterFrameManifest, gameFrame: number): Fight
   }
   return best;
 }
+const FRAME_IMG_PENDING = new Set<string>();
+function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: FighterFrameManifest): void {
+  const key = `${charId}/${move}`;
+  if (FRAME_IMG_PENDING.has(key)) return;
+  const missing = manifest.frames.filter((fr) => {
+    const fk = `${key}/${fr.file}`;
+    return !FRAME_IMG_CACHE.has(fk) && !FRAME_IMG_FAILED.has(fk);
+  });
+  if (!missing.length) return;
+  FRAME_IMG_PENDING.add(key);
+  let left = missing.length;
+  const done = () => { if (--left <= 0) FRAME_IMG_PENDING.delete(key); };
+  for (const fr of missing) {
+    const fk = `${key}/${fr.file}`;
+    const img = new Image();
+    img.onerror = () => { FRAME_IMG_FAILED.add(fk); };
+    FRAME_IMG_CACHE.set(fk, img);
+    let set = FRAME_LRU_FRAMES.get(key);
+    if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(key, set); }
+    set.add(fk);
+    fetch(`/fighter-frames/${charId}/${move}/${fr.file}`)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error("frame not found"))))
+      .then((b64) => { img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`; })
+      .catch(() => { FRAME_IMG_FAILED.add(fk); FRAME_IMG_CACHE.delete(fk); })
+      .finally(done);
+  }
+}
 function loadFighterFrameManifest(charId: CharacterId, move: string): FighterFrameManifest | null {
   if (typeof window === "undefined") return null;
   const key = `${charId}/${move}`;
-  if (FRAME_MANIFEST_CACHE.has(key)) return FRAME_MANIFEST_CACHE.get(key) ?? null;
+  if (FRAME_MANIFEST_CACHE.has(key)) {
+    const man = FRAME_MANIFEST_CACHE.get(key) ?? null;
+    if (man) fetchFighterFrameImages(charId, move, man);  // 追放された画像を再取得
+    return man;
+  }
   if (FRAME_MANIFEST_PENDING.has(key)) return null;
   FRAME_MANIFEST_PENDING.add(key);
   fetch(`/fighter-frames/${charId}/${move}/manifest.json`)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error("manifest not found"))))
     .then((j: FighterFrameManifest) => {
       FRAME_MANIFEST_CACHE.set(key, j);
-      // 技の全フレームを裏で先読みする (1技 19〜59枚。読み終わるまでは
-      // 1枚レンダーが出る)。先読みしないと 60fps で毎コマ fetch になってしまう。
-      for (const fr of j.frames) {
-        const fk = `${key}/${fr.file}`;
-        if (FRAME_IMG_CACHE.has(fk) || FRAME_IMG_FAILED.has(fk)) continue;
-        const img = new Image();
-        img.onerror = () => { FRAME_IMG_FAILED.add(fk); };
-        FRAME_IMG_CACHE.set(fk, img);
-        let set = FRAME_LRU_FRAMES.get(key);
-        if (!set) { set = new Set(); FRAME_LRU_FRAMES.set(key, set); }
-        set.add(fk);
-        fetch(`/fighter-frames/${charId}/${move}/${fr.file}`)
-          .then((r) => (r.ok ? r.text() : Promise.reject(new Error("frame not found"))))
-          .then((b64) => { img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`; })
-          .catch(() => { FRAME_IMG_FAILED.add(fk); FRAME_IMG_CACHE.delete(fk); });
-      }
+      fetchFighterFrameImages(charId, move, j);
       frameTouchMove(key);
     })
     .catch(() => { FRAME_MANIFEST_CACHE.set(key, null); });
@@ -2665,7 +2681,7 @@ function preloadFighterFrames(charId: CharacterId): void {
   for (const move of ["jab", "fair", "dashAttack", "nair"]) loadFighterFrameManifest(charId, move);
   // 基本状態の manifest も先読みする (本体は裏で読む。ない状態は 404 で
   // キャッシュされるだけ。軽量のため全状態は先読みしない)。
-  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop"]) loadFighterFrameManifest(charId, move);
+  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop", "airdrift", "fullhop", "fastfall", "helpless", "airdodge"]) loadFighterFrameManifest(charId, move);
 }
 
 // ===== リザルト・リプレイ (138) =====
@@ -2857,9 +2873,21 @@ function drawCharacter(
   const frameImg0 = extra?.frameImg;
   if (frameImg0 && frameImg0.img.complete && frameImg0.img.naturalWidth > 0) {
     ctx.rotate(anim.tumble);
-    const s0 = 66 / frameImg0.canvas;
-    const topY0 = 33 - (frameImg0.canvas / 2 + frameImg0.feetOffsetY) * s0;
-    ctx.drawImage(frameImg0.img, -33, topY0, 66, 66);
+    if (frameImg0.canvas > 0) {
+      // 旧形式：512x512 正方形キャンバス（canvas あり）。
+      const s0 = 66 / frameImg0.canvas;
+      const topY0 = 33 - (frameImg0.canvas / 2 + frameImg0.feetOffsetY) * s0;
+      ctx.drawImage(frameImg0.img, -33, topY0, 66, 66);
+    } else {
+      // トレース形式：タイトクロップ（canvas なし）。画像の高さを 66 に合わせ、
+      // アスペクト比を保って描く。足は feetOffsetY（クロップ中心からのずれ）で +33 に合わせる。
+      const ih = frameImg0.img.naturalHeight;
+      const iw = frameImg0.img.naturalWidth;
+      const s0 = 66 / ih;
+      const dw = 66 * (iw / ih);
+      const topY0 = 33 - (ih / 2 + frameImg0.feetOffsetY) * s0;
+      ctx.drawImage(frameImg0.img, -dw / 2, topY0, dw, 66);
+    }
     ctx.restore();
     return;
   }

@@ -858,6 +858,16 @@ model GameResult {
   @@index([userId, game, createdAt])
 }
 
+// P1-4 エリートスマッシュ: キャラごとのエリートしきい値 (1日1回再計算)。
+// threshold: このレート以上がエリート。playerCount: そのキャラのレート保有者数。
+// playerCount < 20 のとき threshold は 2000 (固定)。
+model FighterEliteThreshold {
+  charId      String   @id
+  threshold   Int
+  playerCount Int      @default(0)
+  updatedAt   DateTime @updatedAt
+}
+
 // P1-1 GSP (戦闘力): キャラ別 Elo レート。初期 1500、K=32。
 // 勝敗が決まったオンライン対戦の終了時にサーバー側で更新する。
 // 表示は当面レート値をそのまま「戦闘力」として出す
