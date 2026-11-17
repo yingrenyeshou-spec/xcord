@@ -2167,6 +2167,10 @@ app.prepare().then(() => {
   const FIGHTER_AIR_ACCEL = 1500;
   const FIGHTER_GROUND_FRICTION = 3000;
   const FIGHTER_AIR_FRICTION = 380;
+  /** 方向空中回避の移動フェーズ (F)。本家 (SmashWiki「Air dodge」): 方向回避は勢いを
+      受けてすぐ落下し始める。移動は最初の 24F だけで、その後は重力がかかる
+      (崖つかみが 24F から可能になるのと同じ境界)。無方向回避は運動量を保つ。 */
+  const AIR_DODGE_MOVE_F = 24;
   // 横速度の上限。1000 では投げの vx が 50% でもう飽和し (後ろ投げは全%で
   // vx -997 に張り付き、vy だけ伸びて角度が 19°→33° に立ち上がる「あがり」
   // の原因)、高%スマッシュも頭打ちになっていた。本家はふっとび速度が%と共に
@@ -7562,7 +7566,8 @@ app.prepare().then(() => {
               fighterTriggerShieldBreak(state, f);
           // ---- 回避の進行 ----
           // 回避は無敵が切れた後に後隙がある (本家と同じ)。総フレーム・無敵窓はキャラ別。
-          // 空中回避中は重力を受けず、入力方向へ勢いよく進む。
+          // 方向空中回避は移動フェーズ (最初の 24F) だけ勢いで進み、その後は落下する
+          // (本家: 勢いを受けてすぐ落下し始める)。無方向回避は運動量を保つ。
           if (f.dodge) {
               const d = f.dodge;
               d.t += FIGHTER_STEP;
@@ -7578,15 +7583,20 @@ app.prepare().then(() => {
                   f.vx = fighterApproach(f.vx, 0, FIGHTER_GROUND_FRICTION * FIGHTER_STEP);
               }
               else {
-                  const k = Math.max(0, 1 - (d.t / dur) * 0.4);
+                  // 方向空中回避の移動フェーズ (最初の 24F): 勢いは 24F で 0 まで減衰する
+                  // (本家: 方向回避の移動距離は約 20 単位。旧コードは全期間 720px/s を維持し
+                  // 約 790px も飛んだ)。移動フェーズ終了後・無方向は vx を触らない
+                  // (空気抵抗は移動セクションでかかり、無方向は運動量を保つ)。
+                  const directional = (d.mvx ?? 0) !== 0 || (d.mvy ?? 0) !== 0;
                   // スリングショット (S-AD3。本家): 開始 3F は逆向きに小さく動く
                   // (約 25% の速度。正確な速度・フレーム数は出典がないため近似)。
                   if ((d.slingT ?? 0) > 0) {
                       d.slingT = Math.max(0, (d.slingT ?? 0) - FIGHTER_STEP);
                       f.vx = -(d.mvx ?? 0) * 0.25;
                   }
-                  else {
-                      f.vx = (d.mvx ?? 0) * k;
+                  else if (directional && d.t * 60 < AIR_DODGE_MOVE_F) {
+                      const moveK = Math.max(0, 1 - (d.t * 60) / AIR_DODGE_MOVE_F);
+                      f.vx = (d.mvx ?? 0) * moveK;
                   }
               }
               if (d.t * 60 >= inv[0] && d.t * 60 <= inv[1])
@@ -7887,6 +7897,11 @@ app.prepare().then(() => {
           // (初速はフルホップの約 0.69 倍)。ジャンプ+攻撃の同時押しは
           // ショートホップ空中攻撃 (ダメージ 0.85 倍)。
           if (input.jump && !f.prevJump)
+              f.jumpBuffer = 0.15;
+          // 押しっぱなしのジャンプも、行動不能中 (回避・トロッコ) はバッファを維持する
+          // (本家: ジャンプを押し続けると行動可能になった瞬間に跳ぶ。エッジだけだと
+          // 回避中に押したジャンプが回避終了までに 0.15 秒で切れて跳べない)。
+          else if (input.jump && busy)
               f.jumpBuffer = 0.15;
           // スティーブのトロッコ (本家 §1): ジャンプで降りる (5F の降車モーション)。
           if (f.steveRiding && f.jumpBuffer > 0) {
@@ -10310,16 +10325,20 @@ app.prepare().then(() => {
               }
           }
           // ---- 物理 ----
-          // 落下速度・急降下の上限はキャラ別 (本家と同じ)。空中回避中は重力を受けず、
-          // 入力方向へ勢いよく進む (方向空中回避)。
-          if (f.dodge && f.dodge.kind === "air") {
-              const k = Math.max(0, 1 - (f.dodge.t / f.dodge.dur) * 0.4);
+          // 落下速度・急降下の上限はキャラ別 (本家と同じ)。方向空中回避は移動フェーズ
+          // (最初の 24F) だけ勢いで進み、その後は重力がかかる (本家: 勢いを受けてすぐ
+          // 落下し始める)。無方向回避は運動量を保ち、重力がそのままかかる。
+          const airDodgeNow = f.dodge && f.dodge.kind === "air" ? f.dodge : null;
+          const airDodgeDir = airDodgeNow != null && ((airDodgeNow.mvx ?? 0) !== 0 || (airDodgeNow.mvy ?? 0) !== 0);
+          const airDodgeMove = airDodgeDir && airDodgeNow != null && airDodgeNow.t * 60 < AIR_DODGE_MOVE_F;
+          if (airDodgeMove && airDodgeNow) {
+              const moveK = Math.max(0, 1 - (airDodgeNow.t * 60) / AIR_DODGE_MOVE_F);
               // スリングショット (S-AD3。本家): 開始 3F は逆向きに小さく動く。
-              if ((f.dodge.slingT ?? 0) > 0) {
-                  f.vy = -(f.dodge.mvy ?? 0) * 0.25;
+              if ((airDodgeNow.slingT ?? 0) > 0) {
+                  f.vy = -(airDodgeNow.mvy ?? 0) * 0.25;
               }
               else {
-                  f.vy = (f.dodge.mvy ?? 0) * k;
+                  f.vy = (airDodgeNow.mvy ?? 0) * moveK;
               }
           }
           else {
