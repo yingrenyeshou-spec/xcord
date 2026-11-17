@@ -1,0 +1,44 @@
+{
+ "source": "SSBU_DirectionalAirdodge.webm",
+ "fps": 60,
+ "threshold": 14,
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0091.webp.b64",
+   "webp_bytes": 10952,
+   "b64_bytes": 14604,
+   "bbox": [
+    168,
+    336,
+    295,
+    477
+   ],
+   "size": [
+    173,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 2,
+   "file": "f0092.webp.b64",
+   "webp_bytes": 12024,
+   "b64_bytes": 16032,
+   "bbox": [
+    180,
+    352,
+    359,
+    489
+   ],
+   "size": [
+    250,
+    192
+   ],
+   "feet_offset_y": 95
+  }
+ ],
+ "total_b64_bytes": 30636,
+ "n_frames": 2
+}
