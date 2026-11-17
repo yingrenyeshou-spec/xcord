@@ -290,9 +290,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
     weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.788, airAccel: 1049, dashFrames: 12, fallSpeed: 1.067, jumpVel: -802, doubleJumpVel: -819, gravity: 1.1, jumps: 1,
     canWallJump: false,
-    dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 25] },
+    dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 30] },
     // S-M4 (2026-11-17・manifest 136): スポット回避の総Fを本家値 21F に訂正
-    // (旧 26F は誤り)。無方向空中回避の無敵も本家値 3–25F に訂正 (旧 3–30F)。
+    // (旧 26F は誤り)。無方向空中回避の無敵は UFD 3–30F (2026-11-18・manifest 172
+    // で訂正。136 の「3–25F」は誤りだった。UFD Link ページで確認済み)。
     airDodgeDirTotals: { down: 69, diagDown: 74, side: 82, diagUp: 95, up: 108 },
     dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 54 },
     w: 61, h: 93,

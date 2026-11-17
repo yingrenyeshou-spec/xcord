@@ -977,9 +977,10 @@ app.prepare().then(() => {
           id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
           weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1530, fastFallMult: 1.9, airSpeed: 0.788, airAccel: 1049, dashFrames: 12, fallSpeed: 1.067, jumpVel: -802, doubleJumpVel: -819, gravity: 1.1, jumps: 1,
           canWallJump: false,
-          dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 25] },
+          dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 30] },
           // S-M4 (2026-11-17・manifest 136): スポット回避の総Fを本家値 21F に訂正
-          // (旧 26F は誤り)。無方向空中回避の無敵も本家値 3–25F に訂正 (旧 3–30F)。
+          // (旧 26F は誤り)。無方向空中回避の無敵は UFD 3–30F (2026-11-18・manifest 172
+          // で訂正。136 の「3–25F」は誤りだった。UFD Link ページで確認済み)。
           airDodgeDirTotals: { down: 69, diagDown: 74, side: 82, diagUp: 95, up: 108 },
           dodgeStale: { spot: 26, rollFwd: 36, rollBack: 42, air: 54 },
           w: 61, h: 93,
@@ -9631,7 +9632,10 @@ app.prepare().then(() => {
               // プロペラパックの巻き込み (クルールのみ): 判定中、近くにいる相手を上に運ぶ。
               // 風の判定で巻き込まれた相手はプロペラと一緒に上昇し、高% なら上ブラストまで
               // 運ばれて撃墜される (本家のプロペラパックと同じ)。
-              if (beh === "spinningKong" && f.charId === "krool" && inActive) {
+              // 吸着は発生 (startup) から行う (2026-11-18・manifest 172): 判定中だけだと、
+              // ジャンプ併用時に発生中にクルールが被害者より高く上がってしまい吸着窓に
+              // 届かない。発生開始時ならギャップは 73-84px で窓に入る (実測)。
+              if (beh === "spinningKong" && f.charId === "krool" && (inActive || atk.t < d.startup)) {
                   const cx = f.x + f.w / 2;
                   // 吸着中心はクルールの頭上 (プロペラ位置)。相手がクルールより上に
                   // 運ばれ、相手だけが先に上ブラストを越える (本家の構造。FEEL_COMPLAINTS §1)。
@@ -9644,12 +9648,18 @@ app.prepare().then(() => {
                           continue;
                       const ocx = o.x + o.w / 2;
                       const ocy = o.y + o.h / 2;
-                      if (Math.abs(ocx - cx) < 90 && Math.abs(ocy - cy) < 90) {
+                      // 吸着窓 (2026-11-18・manifest 172): 横 ±90、縦は cy-90 (上) 〜 cy+280 (下)。
+                      // 下方向を広げたのは、2段ジャンプ併用時にクルールが被害者より 255px 上に
+                      // いるため (実測。2段ジャンプ頂点で上Bを出したときのギャップ)。本家の
+                      // プロペラパックの風判定も下方に広い。旧は縦も ±90 で、ジャンプ併用時に
+                      // 届かなかった (manifest 168 の未解決)。
+                      if (Math.abs(ocx - cx) < 90 && ocy > cy - 90 && ocy < cy + 280) {
                           // 被害者の足元が上ブラストに近い (80px以内) なら早期リリース:
                           // 被害者を打ち上げてクルールの上昇を止める。被害者だけが先に
                           // ブラストを越え、クルールは落下して生存する (本家の構造)。
+                          // リリースは判定中のみ (発生中に nearBlast で誤って打ち上げない)。
                           const nearBlast = o.y + o.h < blastTop + 80;
-                          if (isLastActive || nearBlast) {
+                          if (inActive && (isLastActive || nearBlast)) {
                               // リリース打ち上げ (C-K15 修正 2026-11-18): 運搬の最後に被害者を
                               // 上に打ち上げる。打ち上げ速度は被害者のダメージに比例し、高%
                               // ほど強く、地上からの運搬でも 150% なら上ブラストに届く。
@@ -9673,7 +9683,9 @@ app.prepare().then(() => {
                                   atk.t = d.startup + d.active;
                           }
                           else {
-                              o.vy = Math.min(o.vy, riseSpeed);
+                              // 発生中はクルールと同じ速度で上昇 (ジャンプの勢いで上がるため)。
+                              // 判定中はプロペラの上昇速度 riseSpeed。
+                              o.vy = inActive ? Math.min(o.vy, riseSpeed) : f.vy;
                               o.vx = fighterApproach(o.vx, (cx - ocx) * 2, 3000 * FIGHTER_STEP);
                               if (o.grounded) {
                                   o.grounded = false;

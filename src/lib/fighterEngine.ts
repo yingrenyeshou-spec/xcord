@@ -8286,7 +8286,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       // プロペラパックの巻き込み (クルールのみ): 判定中、近くにいる相手を上に運ぶ。
       // 風の判定で巻き込まれた相手はプロペラと一緒に上昇し、高% なら上ブラストまで
       // 運ばれて撃墜される (本家のプロペラパックと同じ)。
-      if (beh === "spinningKong" && f.charId === "krool" && inActive) {
+      // 吸着は発生 (startup) から行う (2026-11-18・manifest 172): 判定中だけだと、
+      // ジャンプ併用時に発生中にクルールが被害者より高く上がってしまい吸着窓に
+      // 届かない。発生開始時ならギャップは 73-84px で窓に入る (実測)。
+      if (beh === "spinningKong" && f.charId === "krool" && (inActive || atk.t < d.startup)) {
         const cx = f.x + f.w / 2;
         // 吸着中心はクルールの頭上 (プロペラ位置)。相手がクルールより上に
         // 運ばれ、相手だけが先に上ブラストを越える (本家の構造。FEEL_COMPLAINTS §1)。
@@ -8298,12 +8301,18 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
           const ocx = o.x + o.w / 2;
           const ocy = o.y + o.h / 2;
-          if (Math.abs(ocx - cx) < 90 && Math.abs(ocy - cy) < 90) {
+          // 吸着窓 (2026-11-18・manifest 172): 横 ±90、縦は cy-90 (上) 〜 cy+280 (下)。
+          // 下方向を広げたのは、2段ジャンプ併用時にクルールが被害者より 255px 上に
+          // いるため (実測。2段ジャンプ頂点で上Bを出したときのギャップ)。本家の
+          // プロペラパックの風判定も下方に広い。旧は縦も ±90 で、ジャンプ併用時に
+          // 届かなかった (manifest 168 の未解決)。
+          if (Math.abs(ocx - cx) < 90 && ocy > cy - 90 && ocy < cy + 280) {
             // 被害者の足元が上ブラストに近い (80px以内) なら早期リリース:
             // 被害者を打ち上げてクルールの上昇を止める。被害者だけが先に
             // ブラストを越え、クルールは落下して生存する (本家の構造)。
+            // リリースは判定中のみ (発生中に nearBlast で誤って打ち上げない)。
             const nearBlast = o.y + o.h < blastTop + 80;
-            if (isLastActive || nearBlast) {
+            if (inActive && (isLastActive || nearBlast)) {
               // リリース打ち上げ (C-K15 修正 2026-11-18): 運搬の最後に被害者を
               // 上に打ち上げる。打ち上げ速度は被害者のダメージに比例し、高%
               // ほど強く、地上からの運搬でも 150% なら上ブラストに届く。
@@ -8322,7 +8331,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               // 早期リリースならクルールの上昇も止める (アクティブ窓を終わらせる)。
               if (nearBlast) atk.t = d.startup + d.active;
             } else {
-              o.vy = Math.min(o.vy, riseSpeed);
+              // 発生中はクルールと同じ速度で上昇 (ジャンプの勢いで上がるため)。
+              // 判定中はプロペラの上昇速度 riseSpeed。
+              o.vy = inActive ? Math.min(o.vy, riseSpeed) : f.vy;
               o.vx = approach(o.vx, (cx - ocx) * 2, 3000 * STEP);
               if (o.grounded) { o.grounded = false; o.groundPlatform = -1; }
               // 垂直位置制御 (C-K15 修正 2026-11-18): 被害者の中心をクルールの
