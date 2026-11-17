@@ -15,7 +15,7 @@ import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId } from "@/l
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
   createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
-  leaveMatch, onEnd, onError, onOpponentDisconnected, onOpponentReconnected,
+  leaveMatch, onEnd, onError, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
   onRematchDeclined, onRematchRequest, onStart, onState, requestRematch,
   respondRematch, sendInput,
   type FighterEndInfo, type FighterStartInfo,
@@ -5849,6 +5849,30 @@ function randomStageId(except?: string): string {
   return pool[Math.floor(Math.random() * pool.length)].id;
 }
 
+// O-FPS1: 2つのスナップショット間のファイター／飛び道具の座標を線形補間する。
+// 位置が大きく跳んだ場合 (復活・撃墜など) は補間せず現在値をそのまま使う。
+// ダメージ・ストック・攻撃状態など座標以外は現在値 (curr) のまま。
+function lerpOnlineState(prev: MatchState, curr: MatchState, alpha: number): MatchState {
+  const lerpPos = (px: number, py: number, cx: number, cy: number): [number, number] => {
+    if (Math.abs(cx - px) > 300 || Math.abs(cy - py) > 300) return [cx, cy];
+    return [px + (cx - px) * alpha, py + (cy - py) * alpha];
+  };
+  const fighters = curr.fighters.map((f, i) => {
+    const p = prev.fighters[i];
+    if (!p) return f;
+    const [x, y] = lerpPos(p.x, p.y, f.x, f.y);
+    return x === f.x && y === f.y ? f : { ...f, x, y };
+  });
+  const prevById = new Map(prev.projectiles.map((p) => [p.id, p]));
+  const projectiles = curr.projectiles.map((pr) => {
+    const pp = prevById.get(pr.id);
+    if (!pp) return pr;
+    const [x, y] = lerpPos(pp.x, pp.y, pr.x, pr.y);
+    return x === pr.x && y === pr.y ? pr : { ...pr, x, y };
+  });
+  return { ...curr, fighters, projectiles };
+}
+
 // キャラ選択グリッド用のレンダーサムネイル。画像が無い (404) 間は色ドットを表示する。
 // レンダーは base64 テキスト経由で読むため、Game の PortraitCanvas と同じく
 // loadFighterRender + 完了時の再描画 (renderTick) を使う。
@@ -5948,6 +5972,11 @@ export default function FighterOnline() {
   const lastRenderRef = useRef<number | null>(null);
   // パリィスロー (C13): サーバは slowmoT を立てないため、表示を 0.25 秒凍結する。
   const displayRef = useRef<MatchState | null>(null);
+  // O-FPS1: スナップショット間補間 (30Hz → 60fps相当)。前回・今回の
+  // スナップショット＋到着時刻を保持し、描画は1スナップショット分
+  // (約33ms) 遅らせた時刻で線形補間する。
+  const prevSnapRef = useRef<{ state: MatchState; at: number } | null>(null);
+  const currSnapRef = useRef<{ state: MatchState; at: number } | null>(null);
   const parryFreezeRef = useRef(0);
   const prevParryRef = useRef<[number, number]>([0, 0]);
   // ヒット表示 (オンラインはヒットイベントがないためダメージ変化から作る)。
@@ -5997,6 +6026,9 @@ export default function FighterOnline() {
     setCountdownNum(null);
     setGoFlash(false);
     stateRef.current = null;
+    // O-FPS1: 補間用のスナップショットも捨てる。
+    prevSnapRef.current = null;
+    currSnapRef.current = null;
     setInviteQuery("");
     setInviteResults([]);
     setInviteSent(null);
@@ -6016,6 +6048,9 @@ export default function FighterOnline() {
     socket.on("disconnect", onDisconnect);
     setConnected(socket.connected);
     onState((state) => {
+      // O-FPS1: 補間用の前回・今回スナップショットを更新する。
+      prevSnapRef.current = currSnapRef.current;
+      currSnapRef.current = { state, at: performance.now() };
       stateRef.current = state;
       // カウントダウン表示 (FighterGame と同じしきい値: 3.2秒 → 3・2・1)。
       // 表示する数字が変わるときだけ更新する。
@@ -6113,6 +6148,14 @@ export default function FighterOnline() {
     });
     onOpponentReconnected(() => {
       setOpponentReconnecting(false);
+    });
+    // O-REM1: 試合終了後 (リマッチ待ち中) に相手が抜けたら、待ちを解除する。
+    onOpponentLeft(() => {
+      if (rematchStateRef.current === "waiting" || rematchStateRef.current === "prompt") {
+        setRematchState("idle");
+        setRematchFrom("");
+        setError("相手が退出しました。");
+      }
     });
     onError((msg) => setError(msg));
     return () => {
@@ -6273,7 +6316,7 @@ export default function FighterOnline() {
         prevParryRef.current = cur;
       }
       if (parryFreezeRef.current > 0) parryFreezeRef.current = Math.max(0, parryFreezeRef.current - dtS);
-      const m = parryFreezeRef.current > 0 && displayRef.current ? displayRef.current : m0;
+      let m = parryFreezeRef.current > 0 && displayRef.current ? displayRef.current : m0;
       if (m0 && parryFreezeRef.current <= 0) displayRef.current = m0;
       ctx.clearRect(0, 0, STAGE_W, STAGE_H);
       if (!m) {
@@ -6284,6 +6327,17 @@ export default function FighterOnline() {
         ctx.textAlign = "center";
         ctx.fillText("対戦情報を待っています…", STAGE_W / 2, STAGE_H / 2);
         return;
+      }
+      // O-FPS1: 30Hzスナップショット間の位置補間。表示時刻は現在から
+      // 1スナップショット分 (約33ms) 遅らせ、prev→curr を線形補間する。
+      // パリィフリーズ中・初回スナップショット時は補間しない。
+      if (parryFreezeRef.current <= 0 && prevSnapRef.current && currSnapRef.current && currSnapRef.current.state === m) {
+        const prev = prevSnapRef.current;
+        const curr = currSnapRef.current;
+        const span = Math.max(1, curr.at - prev.at);
+        const alpha = Math.min(1, Math.max(0, (now - 33 - prev.at) / span));
+        if (alpha <= 0) m = prev.state;
+        else if (alpha < 1) m = lerpOnlineState(prev.state, curr.state, alpha);
       }
       // カメラ: バウンディングボックス方式 (§37)。2人の外接矩形＋余白が画面に
       // 収まるようズームを決める。旧仕様は距離式 (縦 0.7 倍) で、ズームアウト

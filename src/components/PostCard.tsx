@@ -20,6 +20,7 @@ import ImageUploadButton from "./ImageUploadButton";
 import { optimizedAvatarUrl } from "@/lib/imagekitUrl";
 import { type AttachmentMeta } from "@/lib/videoLimits";
 import CharCountRing from "./CharCountRing";
+import VisibilityPicker, { type Visibility } from "./VisibilityPicker";
 import PollDisplay from "./PollDisplay";
 import SendPostModal from "./SendPostModal";
 import PostAiTools from "./PostAiTools";
@@ -89,6 +90,9 @@ export default function PostCard({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteLoading, setQuoteLoading] = useState(false);
+  // 2026-11-17 11:41 #3: 引用の公開範囲。無指定だと全体公開になるため
+  // モーダルで選べるようにする (ホームのコンポーザーと同じ)。
+  const [quoteVisibility, setQuoteVisibility] = useState<Visibility>("public");
   // 「…」メニュー用のミュート/ブロック状態。投稿には含まれていないため、
   // メニューを開いたときにだけ /api/users/[username] から取得する。
   const [menuRelation, setMenuRelation] = useState<{ isMuted: boolean; isBlocked: boolean } | null>(null);
@@ -236,7 +240,7 @@ export default function PostCard({
     const res = await fetch("/api/posts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: quoteText, quotePostId: post.id }),
+      body: JSON.stringify({ content: quoteText, quotePostId: post.id, visibility: quoteVisibility }),
     });
     const data = await res.json().catch(() => ({}));
     setQuoteLoading(false);
@@ -246,6 +250,7 @@ export default function PostCard({
     }
     setQuoteOpen(false);
     setQuoteText("");
+    setQuoteVisibility("public");
     // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
   };
 
@@ -313,28 +318,46 @@ export default function PostCard({
   };
 
   const toggleMuteAuthor = async () => {
-    const res = await fetch(`/api/users/${post.author.username}/mute`, { method: "POST" });
-    if (res.ok) {
-      setMenuRelation((prev) => ({ isMuted: !(prev?.isMuted ?? false), isBlocked: prev?.isBlocked ?? false }));
-      setShowMoreMenu(false);
+    try {
+      const res = await fetch(`/api/users/${post.author.username}/mute`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setMenuRelation((prev) => ({ isMuted: !(prev?.isMuted ?? false), isBlocked: prev?.isBlocked ?? false }));
+        setShowMoreMenu(false);
+      } else alert(data.error || "ミュートの変更に失敗しました");
+    } catch {
+      alert("ミュートの変更に失敗しました");
     }
   };
 
   const toggleBlockAuthor = async () => {
     // ブロックは誤タップの影響が大きいので、ブロックするときだけ確認する。
     if (!menuRelation?.isBlocked && !confirm(`@${post.author.username} をブロックしますか？`)) return;
-    const res = await fetch(`/api/users/${post.author.username}/block`, { method: "POST" });
-    if (res.ok) {
-      setMenuRelation((prev) => ({ isMuted: prev?.isMuted ?? false, isBlocked: !(prev?.isBlocked ?? false) }));
-      setShowMoreMenu(false);
+    try {
+      const res = await fetch(`/api/users/${post.author.username}/block`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setMenuRelation((prev) => ({ isMuted: prev?.isMuted ?? false, isBlocked: !(prev?.isBlocked ?? false) }));
+        setShowMoreMenu(false);
+      } else alert(data.error || "ブロックの変更に失敗しました");
+    } catch {
+      alert("ブロックの変更に失敗しました");
     }
   };
 
   const del = async () => {
     if (!confirm("この投稿を削除しますか?")) return;
-    const res = await fetch(`/api/posts/${post.id}`, { method: "DELETE" });
-    if (res.ok) {
-      onDelete?.();
+    try {
+      const res = await fetch(`/api/posts/${post.id}`, { method: "DELETE" });
+      if (res.ok) {
+        onDelete?.();
+      } else {
+        // 2026-11-17 11:41 #5: 失敗時に無言にしない (プロフィール画面と同じ方式)。
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || "投稿の削除に失敗しました");
+      }
+    } catch {
+      alert("投稿の削除に失敗しました");
     }
   };
 
@@ -855,7 +878,10 @@ export default function PostCard({
               <div className="mt-1 text-sm"><MentionText content={post.content} /></div>
             </div>
             <div className="flex items-center justify-between mt-3">
-              <CharCountRing length={quoteText.length} max={500} />
+              <div className="flex items-center gap-2">
+                <VisibilityPicker value={quoteVisibility} onChange={setQuoteVisibility} compact />
+                <CharCountRing length={quoteText.length} max={500} />
+              </div>
               <div className="flex gap-2">
                 <button className="btn-ghost" onClick={() => setQuoteOpen(false)}>キャンセル</button>
                 <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteText.length > 500}>{quoteLoading ? "送信中..." : "投稿"}</button>

@@ -17,14 +17,24 @@ export default function DMListPage() {
   const { data: requestsData, mutate: mutateRequests } = useSWR("/api/dm/requests", fetcher, { refreshInterval: 10000 });
   const requests: any[] = requestsData?.requests || [];
   const respondRequest = async (fromUserId: string, action: "accept" | "decline") => {
-    const res = await fetch("/api/dm/requests", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fromUserId, action }),
-    });
-    if (res.ok) {
-      mutateRequests();
-      mutate();
+    // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
+    const notifyFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の処理に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch("/api/dm/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fromUserId, action }),
+      });
+      if (res.ok) {
+        mutateRequests();
+        mutate();
+      } else {
+        notifyFailed();
+      }
+    } catch {
+      notifyFailed();
     }
   };
   const [q, setQ] = useState("");
@@ -86,11 +96,22 @@ export default function DMListPage() {
   const togglePin = async (kind: "dm" | "group", id: string) => {
     if (pinBusy) return;
     setPinBusy(id);
-    const url = kind === "dm" ? `/api/dm/${id}/pin` : `/api/groups/${id}/pin`;
-    const res = await fetch(url, { method: "POST" });
-    setPinBusy(null);
-    if (res.ok) {
-      kind === "dm" ? mutate() : mutateGroups();
+    // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
+    const notifyFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ピン留めの変更に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const url = kind === "dm" ? `/api/dm/${id}/pin` : `/api/groups/${id}/pin`;
+      const res = await fetch(url, { method: "POST" });
+      if (res.ok) {
+        kind === "dm" ? mutate() : mutateGroups();
+      } else {
+        notifyFailed();
+      }
+    } catch {
+      notifyFailed();
+    } finally {
+      setPinBusy(null);
     }
   };
 
@@ -142,38 +163,80 @@ export default function DMListPage() {
 
   const markItemRead = async (item: any) => {
     const url = item.kind === "dm" ? `/api/dm/${item.id}/read` : `/api/groups/${item.id}/read`;
-    await fetch(url, { method: "POST" }).catch(() => {});
+    // 2026-11-17 13:41 #3: 失敗時に mutate すると未読バッジが消えたように
+    // 見えて 10 秒後のポーリングで復活する。成功時のみ再取得する。
+    const notifyFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "既読にできませんでした", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(url, { method: "POST" });
+      if (!res.ok) {
+        notifyFailed();
+        return;
+      }
+    } catch {
+      notifyFailed();
+      return;
+    }
     item.kind === "dm" ? mutate() : mutateGroups();
   };
 
   const toggleDmMute = async (item: any) => {
     const current = menuDmLevelCache.current.get(item.id) ?? menuDmLevel ?? "all";
     const next = current === "none" ? "all" : "none";
-    const res = await fetch(`/api/dm/${item.id}/notifications`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ level: next }),
-    });
-    if (res.ok) {
-      menuDmLevelCache.current.set(item.id, next);
-      setMenuDmLevel(next);
-      mutate();
+    // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
+    const notifyFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ミュートの変更に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/dm/${item.id}/notifications`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ level: next }),
+      });
+      if (res.ok) {
+        menuDmLevelCache.current.set(item.id, next);
+        setMenuDmLevel(next);
+        mutate();
+      } else {
+        notifyFailed();
+      }
+    } catch {
+      notifyFailed();
     }
   };
 
   const setGroupNotify = async (item: any, level: string) => {
-    const res = await fetch(`/api/groups/${item.id}/notifications`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ level }),
-    });
-    if (res.ok) mutateGroups();
+    // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
+    const notifyFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知設定の保存に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${item.id}/notifications`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ level }),
+      });
+      if (res.ok) mutateGroups();
+      else notifyFailed();
+    } catch {
+      notifyFailed();
+    }
   };
 
   const leaveGroup = async (item: any) => {
     if (!window.confirm("このグループを退出しますか?")) return;
-    const res = await fetch(`/api/groups/${item.id}`, { method: "DELETE" });
-    if (res.ok) mutateGroups();
+    // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
+    const notifyFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループの退出に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${item.id}`, { method: "DELETE" });
+      if (res.ok) mutateGroups();
+      else notifyFailed();
+    } catch {
+      notifyFailed();
+    }
   };
 
   const menuItem = menu?.item;

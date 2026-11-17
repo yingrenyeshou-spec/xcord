@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
+import { isRateLimited } from "@/lib/rateLimit";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody } from "@/lib/safeJson";
 
@@ -27,6 +28,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 日次 11-17 #31: モデレーション操作の連打を抑える (ユーザー単位 10回/分)。
+  if (isRateLimited(`server-timeout:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const check = await ensureCanModerate(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
@@ -80,12 +85,39 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 日次 11-17 #31: モデレーション操作の連打を抑える (ユーザー単位 10回/分)。
+  if (isRateLimited(`server-timeout:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const check = await ensureCanModerate(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   // 別サーバーのメンバーIDを指定して、他サーバーのタイムアウトを解除できないようにする
   const target = await prisma.serverMember.findUnique({ where: { id: params.memberId } });
   if (!target || target.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+
+  // PATCH と同じガード。従来は TIMEOUT_MEMBERS 権限さえあれば自分の
+  // タイムアウトを自分で解除でき、下位モデレーターが上位のタイムアウトも解除できた。
+  if (target.userId === session.user.id) {
+    return NextResponse.json({ error: "自分自身のタイムアウトは解除できません" }, { status: 400 });
+  }
+  if (check.server.ownerId !== session.user.id) {
+    const me = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+      include: { roles: { include: { role: true } } },
+    });
+    const myRoles = me?.roles.map((r) => r.role) || [];
+    const targetRoles = await prisma.serverMemberRole.findMany({
+      where: { serverMemberId: target.id },
+      include: { role: { select: { position: true } } },
+    });
+    const targetTop = topRolePosition(targetRoles.map((r) => r.role));
+    const myTop = topRolePosition(myRoles);
+    if (targetTop >= 0 && targetTop >= myTop) {
+      return NextResponse.json({ error: "自分と同等以上のロールを持つメンバーのタイムアウトは解除できません" }, { status: 403 });
+    }
+  }
+
   const untimeoutTargetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });
   const member = await prisma.serverMember.update({ where: { id: params.memberId }, data: { timeoutUntil: null } });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.untimeout", targetType: "user", targetId: target.userId, targetName: untimeoutTargetUser ? `@${untimeoutTargetUser.username}` : null });

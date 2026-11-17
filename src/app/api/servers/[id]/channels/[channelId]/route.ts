@@ -75,6 +75,27 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const roleOverrides = parseOverrides(body.roleOverrides);
   const memberOverrides = parseOverrides(body.memberOverrides);
 
+  // #17: カテゴリ・ロール・メンバーが同一サーバー所属か確認する。
+  // （上書きのキーに指定されたロール／メンバーも同じく確認する）
+  if (typeof data.categoryId === "string" && data.categoryId) {
+    const category = await prisma.category.findUnique({ where: { id: data.categoryId }, select: { serverId: true } });
+    if (!category || category.serverId !== params.id) return NextResponse.json({ error: "カテゴリが見つかりません" }, { status: 400 });
+  }
+  const roleIdsToCheck = new Set<string>([...allowedRoleIds, ...roleOverrides.keys()]);
+  if (roleIdsToCheck.size > 0) {
+    const roles = await prisma.role.findMany({ where: { id: { in: [...roleIdsToCheck] } }, select: { serverId: true } });
+    if (roles.length !== roleIdsToCheck.size || roles.some((r) => r.serverId !== params.id)) {
+      return NextResponse.json({ error: "このサーバーのロールではありません" }, { status: 400 });
+    }
+  }
+  const memberIdsToCheck = new Set<string>([...allowedMemberIds, ...memberOverrides.keys()]);
+  if (memberIdsToCheck.size > 0) {
+    const members = await prisma.serverMember.findMany({ where: { id: { in: [...memberIdsToCheck] }, serverId: params.id }, select: { id: true } });
+    if (members.length !== memberIdsToCheck.size) {
+      return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 400 });
+    }
+  }
+
   const channel = await prisma.$transaction(async (tx) => {
     const current = await tx.channel.findUnique({ where: { id: params.channelId }, select: { id: true, categoryId: true, position: true, serverId: true } });
     if (!current || current.serverId !== params.id) throw new Error("CHANNEL_NOT_FOUND");
@@ -141,13 +162,14 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  // 最後の1件は削除不可。スレッド（threadOfId 付き）はチャンネル数に含めない。
-  // 含めると、スレッドが残っているのに最後の通常チャンネルを削除できて 0 件になる。
-  const remaining = await prisma.channel.count({ where: { serverId: params.id, threadOfId: null } });
-  if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
-
-  const deletedChannel = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { name: true, serverId: true } });
+  const deletedChannel = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { name: true, serverId: true, threadOfId: true } });
   if (!deletedChannel || deletedChannel.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  // #21: 最後の1件は削除不可。ただし削除対象がスレッドの場合は件数チェックを
+  // スキップする（スレッドはチャンネル数に含めない）。
+  if (!deletedChannel.threadOfId) {
+    const remaining = await prisma.channel.count({ where: { serverId: params.id, threadOfId: null } });
+    if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
+  }
   await prisma.channel.delete({ where: { id: params.channelId } });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.delete", targetType: "channel", targetId: params.channelId, targetName: deletedChannel?.name || null });
   pushServerEvent(params.id, "server:channel-update", { action: "deleted", channelId: params.channelId });

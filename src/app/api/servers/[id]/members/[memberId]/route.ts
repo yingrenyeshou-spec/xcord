@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // メンバーをキック(サーバーから削除。再参加は可能)。自分自身を対象にした場合は「サーバーから退出」になる。
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; memberId: string }> }) {
@@ -43,6 +44,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     if (targetTop >= 0 && targetTop >= myTop) {
       return NextResponse.json({ error: "自分と同等以上のロールを持つメンバーはキックできません" }, { status: 403 });
     }
+  }
+
+  // #31: キックの連打を防ぐ (ユーザー単位 10回/分)。自分自身の退出は制限しない。
+  if (!isSelf && isRateLimited(`member:kick:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "キックの回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
   const targetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });

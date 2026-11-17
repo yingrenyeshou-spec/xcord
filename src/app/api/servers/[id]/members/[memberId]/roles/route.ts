@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // オーナー、またはMANAGE_ROLES権限を持ち、対象ロールより自分の最高ロールが上位のメンバーのみ許可
 async function ensureCanAssign(serverId: string, roleId: string, userId: string) {
@@ -49,6 +50,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const member = await prisma.serverMember.findUnique({ where: { id: params.memberId } });
   if (!member || member.serverId !== params.id) return NextResponse.json({ error: "メンバーが見つかりません" }, { status: 404 });
 
+  // #31: ロール付与の連打を防ぐ (ユーザー単位 10回/分)。
+  if (isRateLimited(`member:role-assign:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "ロールの付与回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   await prisma.serverMemberRole.upsert({
     where: { serverMemberId_roleId: { serverMemberId: params.memberId, roleId } },
     update: {},
@@ -70,6 +76,10 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
 
   const check = await ensureCanAssign(params.id, roleId, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+
+  // POST と同じく、存在しないメンバーへのロール外しは 404 を返す。
+  const member = await prisma.serverMember.findUnique({ where: { id: params.memberId } });
+  if (!member || member.serverId !== params.id) return NextResponse.json({ error: "メンバーが見つかりません" }, { status: 404 });
 
   await prisma.serverMemberRole.deleteMany({ where: { serverMemberId: params.memberId, roleId } });
   pushServerEvent(params.id, "server:member-update", { action: "role-unassigned", memberId: params.memberId, roleId });

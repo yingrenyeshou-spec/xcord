@@ -30,6 +30,13 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // ロール一覧 GET と同じく、サーバーメンバーであることを確認する。
+  const member = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+  });
+  if (!member) {
+    return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
+  }
   const categories = await prisma.category.findMany({ where: { serverId: params.id }, orderBy: { position: "asc" } });
   return NextResponse.json(categories);
 }

@@ -86,9 +86,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const maxPos = await prisma.role.aggregate({ where: { serverId: params.id }, _max: { position: true } });
   let position = (maxPos._max.position ?? 0) + 1;
-  // オーナー以外は、自分の最高ロールより上位にロールを作成できない
+  // オーナー以外は、自分の最高ロールより下位にしかロールを作成できない。
+  // 編集・付与ガードは対象が自分より「下位」であることを要求するため、
+  // 同順位で作ると本人が編集・付与できなくなる。最高位が @everyone (0)
+  // しかない (またはロール無し) 場合は作成不可。
   if (!isOwner) {
-    position = Math.min(position, topRolePosition(myRoles));
+    const myTop = topRolePosition(myRoles);
+    if (myTop <= 0) {
+      return NextResponse.json({ error: "自分の最高ロールより下位のロールを作成できません" }, { status: 403 });
+    }
+    position = Math.min(position, myTop - 1);
   }
 
   const role = await prisma.role.create({

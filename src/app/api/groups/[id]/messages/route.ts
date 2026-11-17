@@ -43,6 +43,44 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const beforeIdParam = searchParams.get("beforeId");
+
+  // 2026-11-17 13:41 #2: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
+  // 返信ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため (チャンネルと同じ仕組み)。
+  const aroundParam = searchParams.get("around");
+  if (aroundParam) {
+    const target = await prisma.groupMessage.findUnique({
+      where: { id: aroundParam },
+      select: { id: true, conversationId: true, createdAt: true },
+    });
+    if (!target || target.conversationId !== params.id) return NextResponse.json([]);
+    const aroundInclude = {
+      sender: { select: userSelect },
+      reactions: { select: { userId: true, emoji: true } },
+      ...replyInclude,
+    };
+    const older = await prisma.groupMessage.findMany({
+      where: {
+        conversationId: params.id,
+        OR: [{ createdAt: { lt: target.createdAt } }, { createdAt: target.createdAt, id: { lte: target.id } }],
+        AND: [notExpiredWhere()],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 13,
+      include: aroundInclude,
+    });
+    const newer = await prisma.groupMessage.findMany({
+      where: {
+        conversationId: params.id,
+        OR: [{ createdAt: { gt: target.createdAt } }, { createdAt: target.createdAt, id: { gt: target.id } }],
+        AND: [notExpiredWhere()],
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 12,
+      include: aroundInclude,
+    });
+    return NextResponse.json(decryptMessages([...older.reverse(), ...newer]));
+  }
+
   const messages = await prisma.groupMessage.findMany({
     where: {
       conversationId: params.id,

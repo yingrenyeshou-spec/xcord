@@ -4219,6 +4219,14 @@ button,a{-webkit-tap-highlight-color:transparent}
   outline: 1px solid rgba(250, 211, 58, .45);
   background: color-mix(in srgb, rgba(250, 211, 58, .12) 70%, transparent);
 }
+/* グループDMの返信ジャンプ時ハイライト (DM画面の .message-row と同じ見た目。
+   グループ行は .message-row の余白・ホバーを持たないため専用セレクタ。2026-11-17 13:41 #2) */
+.group-message-row.is-reply-highlight {
+  background: rgba(250, 211, 58, .10);
+  box-shadow: inset 3px 0 0 rgba(250, 211, 58, .85);
+  border-radius: 8px;
+  transition: background-color .18s ease, box-shadow .18s ease;
+}
 @media (prefers-reduced-motion: reduce) {
   .message-row.is-reply-highlight { transition: none; }
 }

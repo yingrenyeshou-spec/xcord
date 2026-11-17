@@ -41,6 +41,7 @@ export interface StudioMessage {
   tasks?: StudioTask[]; // update_task_listで作られたチェックリスト(assistantメッセージのみ)
   questions?: StudioQuestion[]; // ask_clarifying_questionsで提示された選択式の質問(assistantメッセージのみ)
   answered?: boolean; // questionsのいずれかがタップ済みか(再タップ防止用)
+  answerToken?: string; // AI Studio回答カード投稿用の出所トークン(assistantメッセージのみ。2026-11-17 11:41 #2)
   displayText?: string; // ユーザーが実際に入力したテキスト(添付ファイルの中身を含まない表示用)
   attachments?: StudioAttachmentMeta[]; // ユーザーが添付したファイルのメタ情報(表示用)
 }

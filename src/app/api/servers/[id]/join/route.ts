@@ -37,9 +37,24 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
 
   // 新規参加は未分類の末尾に追加する。position の既定値 0 のままだと、
   // 並び替え済みのレールで先頭に割り込んでしまう。
-  const member = await prisma.serverMember.create({
-    data: { userId: session.user.id, serverId: params.id, role: "member", position: await nextServerPosition(session.user.id, null) },
+  // #42: 同時参加の競合で P2002 の 500 にならないよう upsert 化する。
+  const member = await prisma.serverMember.upsert({
+    where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+    update: {},
+    create: { userId: session.user.id, serverId: params.id, role: "member", position: await nextServerPosition(session.user.id, null) },
   });
+  // #3: 参加時に @everyone ロールを付与する。
+  const everyoneRole = await prisma.role.findFirst({
+    where: { serverId: params.id, isEveryone: true },
+    select: { id: true },
+  });
+  if (everyoneRole) {
+    await prisma.serverMemberRole.upsert({
+      where: { serverMemberId_roleId: { serverMemberId: member.id, roleId: everyoneRole.id } },
+      update: {},
+      create: { serverMemberId: member.id, roleId: everyoneRole.id },
+    });
+  }
   await sendWelcomeMessage(params.id, session.user.id);
   pushServerEvent(params.id, "server:member-update", { action: "joined", memberId: member.id, userId: session.user.id });
   pushUserEvent(session.user.id, "server:list-changed", { action: "joined", serverId: params.id });

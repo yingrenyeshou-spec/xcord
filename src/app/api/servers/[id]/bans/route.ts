@@ -6,6 +6,7 @@ import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 
 async function ensureCanBan(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -50,20 +51,32 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const body: any = await parseJsonBody(req);
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  // memberId (従来の呼び出し元) と userId (非メンバーへのBAN) の両方を受け付ける。
   const memberId = String(body.memberId || "");
-  if (!memberId) return NextResponse.json({ error: "memberIdが必要です" }, { status: 400 });
+  const userIdInput = String(body.userId || "");
+  if (!memberId && !userIdInput) return NextResponse.json({ error: "memberIdまたはuserIdが必要です" }, { status: 400 });
 
-  const target = await prisma.serverMember.findUnique({ where: { id: memberId } });
-  if (!target || target.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  if (target.userId === check.server.ownerId) {
+  let target: { id: string; userId: string; serverId: string } | null = null;
+  if (memberId) {
+    target = await prisma.serverMember.findUnique({ where: { id: memberId } });
+    if (!target || target.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
+  const targetUserId = target ? target.userId : userIdInput;
+  // userId 指定時は対象ユーザーの存在を確認する (ServerBan.userId は User への外部キー)。
+  if (!target) {
+    const targetUser = await prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true } });
+    if (!targetUser) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  }
+  if (targetUserId === check.server.ownerId) {
     return NextResponse.json({ error: "サーバーを作成した本人はBANできません" }, { status: 400 });
   }
 
-  if (target.userId === session.user.id) {
+  if (targetUserId === session.user.id) {
     return NextResponse.json({ error: "自分自身はBANできません" }, { status: 400 });
   }
   // ロール階層: オーナー以外は、自分と同じか上位のロールを持つメンバーをBANできない
-  if (check.server.ownerId !== session.user.id) {
+  // (非メンバーにはロールが無いため階層チェックは不要)。
+  if (target && check.server.ownerId !== session.user.id) {
     const [mine, theirs] = await Promise.all([
       prisma.serverMemberRole.findMany({
         where: { member: { userId: session.user.id, serverId: params.id } },
@@ -77,23 +90,28 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
+  // #31: BAN の連打を防ぐ (ユーザー単位 10回/分)。
+  if (isRateLimited(`member:ban:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "BANの回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   const reason = typeof body.reason === "string" ? body.reason.slice(0, 200) : null;
 
   await prisma.$transaction([
-    prisma.serverMember.delete({ where: { id: memberId } }),
+    ...(target ? [prisma.serverMember.delete({ where: { id: target.id } })] : []),
     prisma.serverBan.upsert({
-      where: { serverId_userId: { serverId: params.id, userId: target.userId } },
+      where: { serverId_userId: { serverId: params.id, userId: targetUserId } },
       update: { reason, issuedById: session.user.id },
-      create: { serverId: params.id, userId: target.userId, reason, issuedById: session.user.id },
+      create: { serverId: params.id, userId: targetUserId, reason, issuedById: session.user.id },
     }),
   ]);
 
   // メンバー一覧と、BANされた本人のサーバーレール/画面に反映する
-  pushServerEvent(params.id, "server:member-update", { action: "banned", memberId, userId: target.userId });
-  pushUserEvent(target.userId, "server:list-changed", { action: "removed", serverId: params.id });
+  pushServerEvent(params.id, "server:member-update", { action: "banned", memberId: target?.id ?? null, userId: targetUserId });
+  pushUserEvent(targetUserId, "server:list-changed", { action: "removed", serverId: params.id });
 
-  const banTargetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });
-  await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.ban", targetType: "user", targetId: target.userId, targetName: banTargetUser ? `@${banTargetUser.username}` : null, details: reason ? { reason } : null });
+  const banTargetUser = await prisma.user.findUnique({ where: { id: targetUserId }, select: { username: true } });
+  await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.ban", targetType: "user", targetId: targetUserId, targetName: banTargetUser ? `@${banTargetUser.username}` : null, details: reason ? { reason } : null });
 
   return NextResponse.json({ ok: true });
 }

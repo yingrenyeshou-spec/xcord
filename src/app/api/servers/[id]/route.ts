@@ -7,11 +7,33 @@ import { hasServerPermission, canViewChannel } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
+import { safeHref } from "@/lib/safeHref";
+import { isRateLimited } from "@/lib/rateLimit";
 
-export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
+// ページング用クエリの解析。未指定なら undefined (従来通り全件)。
+function parsePagingParam(raw: string | null, max: number): number | undefined {
+  if (raw === null) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  return Math.min(Math.floor(n), max);
+}
+
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // #32: メンバー・スレッドのページング (クエリ無指定時は従来通り全件)。
+  const query = new URL(req.url).searchParams;
+  const membersLimit = parsePagingParam(query.get("membersLimit"), 500);
+  const membersOffset = parsePagingParam(query.get("membersOffset"), 100000);
+  const threadsLimit = parsePagingParam(query.get("threadsLimit"), 500);
+  const threadsOffset = parsePagingParam(query.get("threadsOffset"), 100000);
+  const paginating =
+    membersLimit !== undefined || membersOffset !== undefined ||
+    threadsLimit !== undefined || threadsOffset !== undefined;
+  const paginatingMembers = membersLimit !== undefined || membersOffset !== undefined;
+  const paginatingThreads = threadsLimit !== undefined || threadsOffset !== undefined;
 
   const server = await prisma.server.findUnique({
     where: { id: params.id },
@@ -22,6 +44,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       },
       categories: { orderBy: { position: "asc" } },
       members: {
+        ...(paginatingMembers ? { take: membersLimit, skip: membersOffset, orderBy: { joinedAt: "asc" as const } } : {}),
         include: {
           user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true, bio: true } },
           roles: { include: { role: true } },
@@ -47,6 +70,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const threads = await prisma.channel.findMany({
     where: { serverId: params.id, threadOfId: { not: null } },
     orderBy: [{ archivedAt: "asc" }, { createdAt: "desc" }],
+    ...(paginatingThreads ? { take: threadsLimit, skip: threadsOffset } : {}),
     include: {
       allowedRoles: true,
       allowedMembers: true,
@@ -66,7 +90,15 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   // 概要ページで文言を分けるため、非スレッドの総数を返す（フィルタ前）。
   const totalChannels = await prisma.channel.count({ where: { serverId: params.id, threadOfId: null } });
 
-  return NextResponse.json({ ...server, channels: visibleChannels, threads: visibleThreads, members: shapedMembers, totalChannels });
+  // ページング指定時のみ総件数も返す (クライアントの「もっと見る」判定用)。
+  const totals = paginating
+    ? {
+        membersTotal: await prisma.serverMember.count({ where: { serverId: params.id } }),
+        threadsTotal: await prisma.channel.count({ where: { serverId: params.id, threadOfId: { not: null } } }),
+      }
+    : {};
+
+  return NextResponse.json({ ...server, channels: visibleChannels, threads: visibleThreads, members: shapedMembers, totalChannels, ...totals });
 }
 
 // サーバー設定の変更(名前・アイコン・説明・公開設定。オーナー、またはMANAGE_SERVER権限を持つメンバー)
@@ -96,11 +128,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.verificationLevel = body.verificationLevel;
   }
   if (Array.isArray(body.blockedWords)) {
-    data.blockedWords = body.blockedWords
+    const words = body.blockedWords
       .filter((w: unknown) => typeof w === "string")
       .map((w: string) => w.trim().slice(0, 100))
       .filter(Boolean)
       .slice(0, 50);
+    // #26: ブロックワード各要素にも制御文字チェックを入れる。
+    if (words.some((w: string) => !safeText(100).safeParse(w).success)) {
+      return NextResponse.json({ error: "ブロックワードに制御文字は使用できません" }, { status: 400 });
+    }
+    data.blockedWords = words;
   }
   if (typeof body.name === "string") {
     const name = body.name.slice(0, 50).trim();
@@ -110,11 +147,36 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
     data.name = name;
   }
-  if (typeof body.description === "string") data.description = body.description.slice(0, 200) || null;
-  if (typeof body.iconUrl === "string") data.iconUrl = body.iconUrl || null;
-  if (typeof body.bannerUrl === "string") data.bannerUrl = body.bannerUrl || null;
+  // #26: description・welcomeMessage に制御文字チェック、iconUrl・bannerUrl に URL 形式チェックを追加する。
+  if (typeof body.description === "string") {
+    const description = body.description.slice(0, 200);
+    if (description.trim() && !safeText(200).safeParse(description).success) {
+      return NextResponse.json({ error: "説明に制御文字は使用できません" }, { status: 400 });
+    }
+    data.description = description.trim() || null;
+  }
+  if (typeof body.iconUrl === "string") {
+    const iconUrl = body.iconUrl.trim();
+    if (iconUrl && !safeHref(iconUrl)) {
+      return NextResponse.json({ error: "アイコンURLの形式が不正です" }, { status: 400 });
+    }
+    data.iconUrl = iconUrl || null;
+  }
+  if (typeof body.bannerUrl === "string") {
+    const bannerUrl = body.bannerUrl.trim();
+    if (bannerUrl && !safeHref(bannerUrl)) {
+      return NextResponse.json({ error: "バナーURLの形式が不正です" }, { status: 400 });
+    }
+    data.bannerUrl = bannerUrl || null;
+  }
   if (typeof body.welcomeEnabled === "boolean") data.welcomeEnabled = body.welcomeEnabled;
-  if (typeof body.welcomeMessage === "string") data.welcomeMessage = body.welcomeMessage.slice(0, 500) || null;
+  if (typeof body.welcomeMessage === "string") {
+    const welcomeMessage = body.welcomeMessage.slice(0, 500);
+    if (welcomeMessage.trim() && !safeText(500).safeParse(welcomeMessage).success) {
+      return NextResponse.json({ error: "ウェルカムメッセージに制御文字は使用できません" }, { status: 400 });
+    }
+    data.welcomeMessage = welcomeMessage.trim() || null;
+  }
   if (typeof body.welcomeChannelId === "string" || body.welcomeChannelId === null) {
     if (body.welcomeChannelId) {
       const channel = await prisma.channel.findFirst({
@@ -145,6 +207,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
+
+  // #31: サーバー設定 PATCH の連打を防ぐ (ユーザー単位 10回/分)。
+  if (isRateLimited(`server:update:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "設定の変更回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
   const updated = await prisma.server.update({

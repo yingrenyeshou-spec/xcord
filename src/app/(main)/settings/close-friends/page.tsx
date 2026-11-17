@@ -17,6 +17,7 @@ export default function CloseFriendsSettingsPage() {
   const [searching, setSearching] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
   const [addError, setAddError] = useState("");
+  const [removeError, setRemoveError] = useState("");
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const list: any[] = Array.isArray(data) ? data : [];
@@ -65,7 +66,13 @@ export default function CloseFriendsSettingsPage() {
   };
 
   const remove = async (username: string) => {
-    await fetch(`/api/close-friends/${username}`, { method: "DELETE" });
+    setRemoveError("");
+    const res = await fetch(`/api/close-friends/${username}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setRemoveError(data.error || "解除に失敗しました");
+      return;
+    }
     mutate();
   };
 
@@ -149,6 +156,7 @@ export default function CloseFriendsSettingsPage() {
           </span>
           <span className="text-xs text-muted tabular-nums">{list.length} 人</span>
         </h2>
+        {removeError && <div className="text-xs text-red-500 mt-2">{removeError}</div>}
         {isLoading && <div className="text-xs text-muted">読み込み中…</div>}
         {!isLoading && list.length === 0 && (
           <div className="text-sm text-muted py-4 text-center">

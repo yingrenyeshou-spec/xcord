@@ -155,6 +155,35 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // オーナー譲渡用
+  const [transferUserId, setTransferUserId] = useState("");
+  const [confirmTransfer, setConfirmTransfer] = useState(false);
+  const [transferring, setTransferring] = useState(false);
+  const [transferMsg, setTransferMsg] = useState("");
+  const transferCandidates = (server.members || []).filter((m: any) => m.userId !== server.ownerId);
+
+  const transfer = async () => {
+    if (!transferUserId) return;
+    setTransferring(true);
+    setTransferMsg("");
+    try {
+      const res = await fetch(`/api/servers/${server.id}/transfer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: transferUserId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "譲渡に失敗しました");
+      setTransferMsg("オーナーを譲渡しました");
+      setConfirmTransfer(false);
+      setTransferUserId("");
+      onSaved?.();
+    } catch (e) {
+      setTransferMsg(e instanceof Error ? e.message : "譲渡に失敗しました");
+    } finally {
+      setTransferring(false);
+    }
+  };
   const textChannels = (server.channels || []).filter((c: any) => c.type === "text");
 
   const handleIcon = async (file: File) => {
@@ -318,6 +347,38 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
         <button className="btn" onClick={save} disabled={saving}>{saving ? "保存中..." : "保存"}</button>
       ) : (
         <div className="text-xs text-muted">この項目を変更する権限がありません</div>
+      )}
+
+      {isOwner && (
+        <div className="mt-8 border border-red-500/30 rounded-lg p-4 space-y-2">
+          <div className="text-sm font-bold flex items-center gap-1.5"><Users size={15} /> オーナーの譲渡</div>
+          <div className="text-xs text-muted">サーバーのオーナーを他のメンバーに譲渡します。譲渡後はあなたは一般メンバーになり、オーナー権限は譲渡先に移ります。この操作は取り消せません。</div>
+          {transferCandidates.length === 0 ? (
+            <div className="text-xs text-muted">譲渡できるメンバーがいません</div>
+          ) : (
+            <>
+              <select className="input" value={transferUserId} onChange={(e) => { setTransferUserId(e.target.value); setConfirmTransfer(false); }}>
+                <option value="">譲渡先のメンバーを選択</option>
+                {transferCandidates.map((m: any) => (
+                  <option key={m.id} value={m.userId}>{m.user?.displayName || m.user?.username || m.userId}</option>
+                ))}
+              </select>
+              {transferUserId && !confirmTransfer && (
+                <button className="btn bg-yellow-600 hover:bg-yellow-700 text-sm" onClick={() => setConfirmTransfer(true)}>オーナーを譲渡する</button>
+              )}
+              {confirmTransfer && (
+                <div className="space-y-2">
+                  <div className="text-xs text-red-400">本当にオーナーを譲渡しますか? 譲渡後はサーバーの削除やオーナー専用操作ができなくなります。</div>
+                  <div className="flex gap-2">
+                    <button className="btn-ghost" onClick={() => setConfirmTransfer(false)}>キャンセル</button>
+                    <button className="btn bg-red-500 hover:bg-red-600 text-sm" onClick={transfer} disabled={transferring}>{transferring ? "譲渡中..." : "譲渡を確定する"}</button>
+                  </div>
+                </div>
+              )}
+              {transferMsg && <div className="text-xs text-muted">{transferMsg}</div>}
+            </>
+          )}
+        </div>
       )}
 
       {isOwner && (

@@ -3,9 +3,11 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { canViewChannel, hasServerPermission } from "@/lib/permissions";
-import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
-import { getChannelAudience } from "@/lib/channelAudience";
+import { canSendInChannel, canViewChannel, hasServerPermission } from "@/lib/permissions";
+import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
+import { extractMentions } from "@/lib/mentions";
+import { filterNotifiable } from "@/lib/notifyPrefs";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 
 // POST /api/channels/[id]/messages/[msgId]/forward  body: { channelId }
@@ -31,7 +33,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const target = await prisma.channel.findUnique({
     where: { id: targetChannelId },
-    include: { server: { select: { id: true, ownerId: true, verificationLevel: true, blockedWords: true } } },
+    include: {
+      server: { select: { id: true, name: true, ownerId: true, verificationLevel: true, blockedWords: true } },
+      allowedRoles: true,
+      allowedMembers: true,
+    },
   });
   if (!target || target.serverId !== source.channel.serverId) {
     return NextResponse.json({ error: "転送先が見つかりません" }, { status: 404 });
@@ -54,6 +60,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
+  // 日次 11-17 #22: 転送前に制御文字を除去する。原文は Webhook 迂回などで
+  // 制御文字入りになりうるため、そのまま複写しない (validation.ts の
+  // forbiddenControlChars と同じ文字種)。
+  const content = source.content.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+
   const member = await prisma.serverMember.findUnique({
     where: { userId_serverId: { userId: me, serverId: target.serverId } },
     include: { roles: { include: { role: true } } },
@@ -66,16 +77,44 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (!check.ok) return NextResponse.json({ error: check.reason }, { status: 403 });
   }
   const roles = member.roles.map((r) => r.role);
-  if (!isOwner && !hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles }) && findBlockedWord(source.content, target.server.blockedWords)) {
+  // 日次 11-17 #5: 転送先についても通常送信と同じゲートを通す。
+  // 従来は閲覧権限しか見ず、送信拒否・タイムアウト・スローモード・
+  // アーカイブ済みスレッドをすべて迂回できていた。
+  // B-49: アーカイブ済みスレッドには投稿できない（読むだけ）。
+  if (target.archivedAt) {
+    return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
+  }
+  // B-52: チャンネルごとの送信上書き（拒否されると投稿できない）。
+  if (!canSendInChannel(
+    { allowedRoles: target.allowedRoles, allowedMembers: target.allowedMembers },
+    { isOwner, roles, serverMemberId: member.id }
+  )) {
+    return NextResponse.json({ error: "このチャンネルではメッセージを送信できません" }, { status: 403 });
+  }
+  if (member.timeoutUntil && new Date(member.timeoutUntil) > new Date()) {
+    return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
+  }
+  if (!isOwner && !hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles }) && findBlockedWord(content, target.server.blockedWords)) {
     return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
   }
   if (isRateLimited(`channel-msg:${me}`, 8, 10_000)) {
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
+  // スローモード：通常送信と同じ制限（サーバーオーナー・メッセージ管理権限は対象外）。
+  if (target.slowmodeSeconds > 0) {
+    const bypass = isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles });
+    if (!bypass) {
+      const last = await prisma.channelMessage.findFirst({ where: { channelId: targetChannelId, userId: me }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+      if (last) {
+        const remain = Math.ceil(target.slowmodeSeconds - (Date.now() - new Date(last.createdAt).getTime()) / 1000);
+        if (remain > 0) return NextResponse.json({ error: `スローモード中です。あと${remain}秒待ってください` }, { status: 429 });
+      }
+    }
+  }
 
   const msg = await prisma.channelMessage.create({
     data: {
-      content: source.content,
+      content,
       imageUrl: source.imageUrl,
       images: source.images,
       channelId: targetChannelId,
@@ -96,6 +135,95 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const audience = await getChannelAudience(targetChannelId);
   const audienceIds = (audience?.memberUserIds ?? []).filter((id) => id !== me);
+  const audienceSet = new Set(audienceIds);
+
+  // 日次 11-17 #22: 転送文中のメンションも通常送信と同じ通知処理を通す。
+  // 転送メッセージに返信先はないため、返信相手への通知だけ通常送信と異なる。
+  const contextLabel = `${target.server.name} ・ #${target.name}`;
+  const preview = content.slice(0, 80);
+  const mentionedRaw = extractMentions(content, { specialMentionsEnabled: true });
+  const rawLower = content.toLowerCase();
+  const usesEveryone = /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(rawLower);
+  const usesHere = /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(rawLower);
+  const candidateIds = new Set<string>();
+  if (mentionedRaw.length > 0) {
+    const users = await prisma.user.findMany({ where: { username: { in: mentionedRaw } }, select: { id: true } });
+    for (const u of users) candidateIds.add(u.id);
+  }
+  // B-50: @ロール名のメンション（mentionable なロールのみ）。
+  {
+    const tokens = Array.from(content.matchAll(/@([\p{L}\p{N}_]{1,30})/gu)).map((m) => m[1].toLowerCase());
+    const uniqueTokens = Array.from(new Set(tokens)).filter((t) => t !== "everyone" && t !== "here");
+    if (uniqueTokens.length > 0) {
+      const mentionableRoles = await prisma.role.findMany({
+        where: { serverId: target.serverId, mentionable: true, isEveryone: false },
+        select: { id: true, name: true },
+      });
+      const matchedRoleIds = mentionableRoles
+        .filter((r) => uniqueTokens.includes(r.name.toLowerCase()))
+        .map((r) => r.id);
+      if (matchedRoleIds.length > 0) {
+        const roleMembers = await prisma.serverMemberRole.findMany({
+          where: { roleId: { in: matchedRoleIds } },
+          include: { member: { select: { userId: true } } },
+        });
+        for (const rm of roleMembers) candidateIds.add(rm.member.userId);
+      }
+    }
+  }
+  // @everyone / @here は権限のある人のみ。@here はオンライン中のメンバーだけが対象
+  if ((usesEveryone || usesHere) && audience && (await canUseSpecialMention(target.serverId, me, audience.ownerId))) {
+    const isOnline = (id: string) => !!(global as any)._presenceControl?.isOnline?.(id);
+    for (const id of audienceIds) if (usesEveryone || isOnline(id)) candidateIds.add(id);
+  }
+  // サーバーに参加していない人・このチャンネルを見られない人には通知しない(情報漏えい防止)
+  const targetIds = Array.from(candidateIds).filter((id) => id !== me && audienceSet.has(id));
+  const notifiableIds = await filterNotifiable(targetIds, "mention");
+  const mentionedTargets = notifiableIds.map((id) => ({ id }));
+  if (mentionedTargets.length > 0) {
+    await prisma.notification.createMany({
+      data: mentionedTargets.map((u) => ({
+        type: "mention",
+        recipientId: u.id,
+        actorId: me,
+        entityId: targetChannelId,
+        serverId: target.serverId,
+        contextLabel,
+        preview,
+      })),
+    });
+    await Promise.all(
+      mentionedTargets.map((u) =>
+        prisma.mentionReadState.upsert({
+          where: { userId_channelId: { userId: u.id, channelId: targetChannelId } },
+          update: { count: { increment: 1 }, read: false, lastSeenAt: new Date(), serverId: target.serverId },
+          create: { userId: u.id, channelId: targetChannelId, serverId: target.serverId, count: 1, read: false, lastSeenAt: new Date() },
+        })
+      )
+    );
+    const actor = {
+      id: msg.user.id,
+      username: msg.user.username,
+      displayName: msg.user.displayName,
+      avatarUrl: msg.user.avatarUrl,
+      isAdmin: msg.user.isAdmin,
+    };
+    await Promise.all(
+      mentionedTargets.map((u) =>
+        pushNotification({
+          recipientId: u.id,
+          type: "mention",
+          actorId: me,
+          actor,
+          entityId: targetChannelId,
+          serverId: target.serverId,
+          contextLabel,
+          preview,
+        })
+      )
+    );
+  }
+
   pushUnreadChanged(audienceIds, { kind: "channel", channelId: targetChannelId, serverId: target.serverId });
   const { channel, ...msgOut } = msg as any;
   pushChannelMessage({ ...msgOut, reactions: [] }, targetChannelId);

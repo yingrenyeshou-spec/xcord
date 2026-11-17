@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { generateAvailableServerInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { parseJsonBody } from "@/lib/safeJson";
 
 const inviteSelect = {
   id: true,
@@ -60,7 +61,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "招待の作成回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // #12: 不正 JSON は握りつぶさず 400 を返す。
+  const body: any = await parseJsonBody(req);
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   // expiresInHours: 1〜720 (30 日)。未指定・0 なら無期限。
   const expiresInHours = Number(body.expiresInHours);
   const expiresAt =

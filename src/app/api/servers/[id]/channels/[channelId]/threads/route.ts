@@ -3,6 +3,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission, canViewChannel, canSendInChannel } from "@/lib/permissions";
+import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
+import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 
 // スレッド（B-49）。スレッドは Channel 行そのもの（threadOfId 付き）で、
 // メッセージ基盤は通常チャンネルと共通。
@@ -71,17 +75,41 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const parent = await getParent(params.id, params.channelId, session.user.id);
   if ("error" in parent) return NextResponse.json({ error: parent.error }, { status: parent.status });
-  const body = await req.json().catch(() => ({}));
+  // #14: 通常のメッセージ送信と同じゲートを通す（閲覧権限は getParent で確認済み）。
+  // B-52: チャンネルごとの送信上書き（拒否されると作成できない）。
+  if (!canSendInChannel(parent.channel, { isOwner: parent.isOwner, roles: parent.myRoles, serverMemberId: parent.member.id })) {
+    return NextResponse.json({ error: "このチャンネルでは投稿できません" }, { status: 403 });
+  }
+  if (parent.member.timeoutUntil && new Date(parent.member.timeoutUntil) > new Date()) {
+    return NextResponse.json({ error: "タイムアウト中はスレッドを作成できません" }, { status: 403 });
+  }
+  // 安全設定: 認証レベル (B-14)。オーナーとサイト管理者は免除。
+  const account = await prisma.user.findUnique({ where: { id: session.user.id }, select: { createdAt: true, isAdmin: true } });
+  if (account && parent.server.ownerId !== session.user.id && !account.isAdmin && parent.member.joinedAt) {
+    const check = checkVerificationLevel(parent.server.verificationLevel, account.createdAt, parent.member.joinedAt);
+    if (!check.ok) return NextResponse.json({ error: check.reason }, { status: 403 });
+  }
+  if (isRateLimited(`thread-create:${session.user.id}`, 5, 60_000)) {
+    return NextResponse.json({ error: "スレッドの作成間隔が短すぎます" }, { status: 429 });
+  }
+  // 安全設定: ブロックワード (B-14)。オーナーとメッセージ管理権限者は免除。
+  const bypassBlockedWords = parent.isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: parent.myRoles });
+  const parsedBody = await parseJsonBody(req);
+  if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+    return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  }
+  const body = parsedBody as Record<string, unknown>;
   // B-51: フォーラムチャンネルではタイトル＋本文で新規投稿（スレッド）を作る。
   if (parent.channel.type === "forum") {
-    // B-52: フォーラムへの投稿もメッセージ送信と同じ上書きに従う。
-    if (!canSendInChannel(parent.channel, { isOwner: parent.isOwner, roles: parent.myRoles, serverMemberId: parent.member.id })) {
-      return NextResponse.json({ error: "このチャンネルでは投稿できません" }, { status: 403 });
-    }
     const title = String(body.title || "").trim().slice(0, 100);
     const postBody = String(body.body || "").trim().slice(0, 2000);
     if (!title) return NextResponse.json({ error: "タイトルを入力してください" }, { status: 400 });
     if (!postBody) return NextResponse.json({ error: "本文を入力してください" }, { status: 400 });
+    if (!safeText(100).safeParse(title).success) return NextResponse.json({ error: "タイトルに使用できない文字が含まれています" }, { status: 400 });
+    if (!safeText(2000).safeParse(postBody).success) return NextResponse.json({ error: "本文に使用できない文字が含まれています" }, { status: 400 });
+    if (!bypassBlockedWords && (findBlockedWord(title, parent.server.blockedWords) || findBlockedWord(postBody, parent.server.blockedWords))) {
+      return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
+    }
     const thread = await prisma.channel.create({
       data: {
         serverId: params.id,
@@ -120,8 +148,39 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (message.isSystem) {
     return NextResponse.json({ error: "システムメッセージからは作成できません" }, { status: 400 });
   }
-  const name = String(body.name || "").trim().slice(0, 100) ||
-    (message.content.trim().slice(0, 40) || "スレッド");
+  const rawName = String(body.name || "").trim().slice(0, 100);
+  let name: string;
+  if (rawName) {
+    if (!safeText(100).safeParse(rawName).success) return NextResponse.json({ error: "スレッド名に使用できない文字が含まれています" }, { status: 400 });
+    if (!bypassBlockedWords && findBlockedWord(rawName, parent.server.blockedWords)) {
+      return NextResponse.json({ error: "このサーバーでは使用できない言葉が含まれています" }, { status: 403 });
+    }
+    name = rawName;
+  } else {
+    // 元メッセージの本文から付ける名前は、メッセージ作成時に検証済みのため再検証しない。
+    name = message.content.trim().slice(0, 40) || "スレッド";
+  }
+  // #19: 同じ元メッセージのスレッドが既にあれば新規作成せずそれを返す。
+  const existing = await prisma.channel.findFirst({
+    where: { threadOfId: params.channelId, rootMessageId: message.id },
+    include: {
+      rootMessage: { select: rootMessageSelect },
+      _count: { select: { messages: true } },
+      messages: { orderBy: { createdAt: "desc" }, take: 1, select: { createdAt: true } },
+    },
+  });
+  if (existing) {
+    return NextResponse.json({
+      id: existing.id,
+      name: existing.name,
+      createdAt: existing.createdAt,
+      archivedAt: existing.archivedAt,
+      createdById: existing.createdById,
+      rootMessage: existing.rootMessage,
+      messageCount: existing._count.messages,
+      lastMessageAt: existing.messages[0]?.createdAt || null,
+    });
+  }
   const thread = await prisma.channel.create({
     data: {
       serverId: params.id,

@@ -387,6 +387,23 @@ export async function pushPostUpdated(post: any): Promise<void> {
     console.error("[pushPostUpdated] failed", err);
   }
 }
+
+/**
+ * 公開 → 限定へ可視性を狭めた編集をタイムラインへ即時反映する
+ * (2026-11-17 11:41 #1)。限定化した投稿は他人の一覧に残り続けて
+ * しまうため、削除相当のイベントで一覧から外してもらう。
+ * authorId を含めるのは、投稿者本人の一覧からは外さないため
+ * (本人は自分の限定投稿を今も見られる)。
+ */
+export async function pushPostVisibilityNarrowed(postId: string, authorId: string): Promise<void> {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:visibility-narrowed", { postId, authorId });
+  } catch (err) {
+    console.error("[pushPostVisibilityNarrowed] failed", err);
+  }
+}
 export function pushGroupReaction(conversationId: string, data: any) {
   (global as any)._io?.to(`group:${conversationId}`).emit("group:reaction", data);
 }

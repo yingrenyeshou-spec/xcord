@@ -48,9 +48,21 @@ export default function DMChatPage() {
   const setNotifyLevel = async (level: "all" | "none") => {
     mutateNotif({ level }, { revalidate: false });
     setShowNotifMenu(false);
-    await fetch(`/api/dm/${otherId}/notifications`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }),
-    });
+    try {
+      const res = await fetch(`/api/dm/${otherId}/notifications`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }),
+      });
+      // 2026-11-17 13:41 #1: 失敗時は楽観更新をサーバー値へ戻し、無言にしない。
+      // (savePrivacy と同じく mutateNotif() で再取得する)。
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        mutateNotif();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通知設定の保存に失敗しました", kind: "discord" } }));
+      }
+    } catch {
+      mutateNotif();
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知設定の保存に失敗しました", kind: "discord" } }));
+    }
   };
 
   // プライバシー設定 (消えるメッセージ + スクショ防止)。サーバー側
@@ -98,12 +110,21 @@ export default function DMChatPage() {
   const isIncomingPending = dmRequest?.status === "pending" && dmRequest?.direction === "incoming";
   const isOutgoingPending = dmRequest?.status === "pending" && dmRequest?.direction === "outgoing";
   const respondRequest = async (action: "accept" | "decline") => {
-    const res = await fetch("/api/dm/requests", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fromUserId: otherId, action }),
-    });
-    if (res.ok) mutateDmRequest();
+    // 2026-11-17 13:41 #3: 失敗時に無言にしない (一覧側と同じ)。
+    const notifyFailed = () => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の処理に失敗しました", kind: "discord" } }));
+    };
+    try {
+      const res = await fetch("/api/dm/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fromUserId: otherId, action }),
+      });
+      if (res.ok) mutateDmRequest();
+      else notifyFailed();
+    } catch {
+      notifyFailed();
+    }
   };
   const { data: meData } = useSWR(session?.user ? "/api/me" : null, fetcher);
   const { data: callLogs, mutate: mutateCallLogs } = useSWR(otherId ? `/api/dm/${otherId}/call` : null, fetcher, { refreshInterval: 60000 });
@@ -423,12 +444,43 @@ export default function DMChatPage() {
     setEditingId(null);
   };
 
-  const jumpToReply = (replyId: string) => {
-    const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
-    if (!target) return;
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
-    setReplyHighlightId(replyId);
-    window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+  // 返信元のメッセージへジャンプする。対象が未読込 (最新 50 件より古い) なら
+  // around で対象を含む前後 25 件を読み込んでからスクロールする
+  // (チャンネル画面と同じ仕組み。2026-11-17 13:41 #2)。
+  const jumpFetchingRef = useRef(false);
+  const jumpToReply = async (replyId: string) => {
+    const scrollToTarget = () => {
+      const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
+      if (!target) return false;
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      setReplyHighlightId(replyId);
+      window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+      return true;
+    };
+    if (scrollToTarget()) return;
+    if (jumpFetchingRef.current) return;
+    jumpFetchingRef.current = true;
+    try {
+      const res = await fetch(`/api/dm/${otherId}?around=${encodeURIComponent(replyId)}`);
+      if (!res.ok) return;
+      const around = await res.json().catch(() => []);
+      if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) return;
+      setOlderMessages((prev: any[]) => {
+        const seen = new Set<string>();
+        const all = [...prev, ...around].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+        all.sort((a: any, b: any) => {
+          const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+          return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        });
+        return all;
+      });
+      // 描画を待ってからスクロールする。
+      requestAnimationFrame(() => requestAnimationFrame(() => { scrollToTarget(); }));
+    } catch {
+      /* 失敗時は無言 (チャンネル画面の ?message= ジャンプと同じ) */
+    } finally {
+      jumpFetchingRef.current = false;
+    }
   };
 
   const call = async (video: boolean) => {

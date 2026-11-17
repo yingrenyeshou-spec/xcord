@@ -17,6 +17,7 @@ import { buildAiStudioSelfContext } from "@/lib/aiRichContext";
 import { isRateLimited } from "@/lib/rateLimit";
 import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { logger } from "@/lib/logger";
+import { signAiAnswer } from "@/lib/aiAnswerToken";
 
 export const runtime = "nodejs";
 
@@ -431,6 +432,9 @@ export async function POST(req: Request) {
             reply,
             model: modelOption.id,
             steps,
+            // 2026-11-17 11:41 #2: 回答カード投稿用の出所トークン
+            // (aiAnswer の偽装防止。/api/posts 側で検証する)。
+            answerToken: signAiAnswer(session.user.id, reply),
             ...(latestChecklist ? { tasks: parseChecklist(latestChecklist) } : {}),
             ...(attachmentNotes.length ? { attachmentNotes } : {}),
           });
@@ -493,10 +497,13 @@ export async function POST(req: Request) {
         MAX_REPLY_TOKENS,
         modelOption.openRouterModel ? [modelOption.openRouterModel] : undefined
       );
+      const finalReply = (finalMsg.content || "").trim() || "十分な情報が得られず、回答をまとめられませんでした";
       return NextResponse.json({
-        reply: (finalMsg.content || "").trim() || "十分な情報が得られず、回答をまとめられませんでした",
+        reply: finalReply,
         model: modelOption.id,
         steps,
+        // 2026-11-17 11:41 #2: 回答カード投稿用の出所トークン。
+        answerToken: signAiAnswer(session.user.id, finalReply),
         ...(latestChecklist ? { tasks: parseChecklist(latestChecklist) } : {}),
         ...(attachmentNotes.length ? { attachmentNotes } : {}),
       });
@@ -524,6 +531,8 @@ export async function POST(req: Request) {
     return NextResponse.json({
       reply,
       model: modelOption.id,
+      // 2026-11-17 11:41 #2: 回答カード投稿用の出所トークン。
+      answerToken: signAiAnswer(session.user.id, reply),
       ...(attachmentNotes.length ? { attachmentNotes } : {}),
     });
   } catch (err) {

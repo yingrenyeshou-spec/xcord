@@ -138,9 +138,25 @@ export async function POST(_: Request, context: { params: Promise<{ code: string
     }
     // 新規参加は未分類の末尾に追加する (既定値 0 だと並び替え済みの
     // レールで先頭に割り込んでしまう)。
-    const created = await prisma.serverMember.create({
-      data: { userId: session.user.id, serverId: server.id, role: "member", position: await nextServerPosition(session.user.id, null) },
+    // #42: uses の加算後に create が P2002 で失敗すると uses だけ消費
+    // されるため、upsert 化して参加を保証する (加算はこの直前で済み)。
+    const created = await prisma.serverMember.upsert({
+      where: { userId_serverId: { userId: session.user.id, serverId: server.id } },
+      update: {},
+      create: { userId: session.user.id, serverId: server.id, role: "member", position: await nextServerPosition(session.user.id, null) },
     });
+    // #3: 招待参加時にも @everyone ロールを付与する。
+    const everyoneRole = await prisma.role.findFirst({
+      where: { serverId: server.id, isEveryone: true },
+      select: { id: true },
+    });
+    if (everyoneRole) {
+      await prisma.serverMemberRole.upsert({
+        where: { serverMemberId_roleId: { serverMemberId: created.id, roleId: everyoneRole.id } },
+        update: {},
+        create: { serverMemberId: created.id, roleId: everyoneRole.id },
+      });
+    }
     await sendWelcomeMessage(server.id, session.user.id);
     // 既存メンバーの一覧と、参加者本人のサーバーレールにリアルタイム反映する
     pushServerEvent(server.id, "server:member-update", { action: "joined", memberId: created.id, userId: session.user.id });

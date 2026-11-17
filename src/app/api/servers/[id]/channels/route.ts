@@ -38,6 +38,26 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const allowedRoleIds: string[] = Array.isArray(body.allowedRoleIds) ? body.allowedRoleIds.filter((x: unknown) => typeof x === "string") : [];
   const allowedMemberIds: string[] = Array.isArray(body.allowedMemberIds) ? body.allowedMemberIds.filter((x: unknown) => typeof x === "string") : [];
 
+  // #17: カテゴリ・ロール・メンバーが同一サーバー所属か確認する。
+  if (categoryId) {
+    const category = await prisma.category.findUnique({ where: { id: categoryId }, select: { serverId: true } });
+    if (!category || category.serverId !== params.id) return NextResponse.json({ error: "カテゴリが見つかりません" }, { status: 400 });
+  }
+  if (allowedRoleIds.length > 0) {
+    const uniqueRoleIds = [...new Set(allowedRoleIds)];
+    const roles = await prisma.role.findMany({ where: { id: { in: uniqueRoleIds } }, select: { serverId: true } });
+    if (roles.length !== uniqueRoleIds.length || roles.some((r) => r.serverId !== params.id)) {
+      return NextResponse.json({ error: "このサーバーのロールではありません" }, { status: 400 });
+    }
+  }
+  if (allowedMemberIds.length > 0) {
+    const uniqueMemberIds = [...new Set(allowedMemberIds)];
+    const members = await prisma.serverMember.findMany({ where: { id: { in: uniqueMemberIds }, serverId: params.id }, select: { id: true } });
+    if (members.length !== uniqueMemberIds.length) {
+      return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 400 });
+    }
+  }
+
   // 新規チャンネルはカテゴリの末尾へ。position を付けないと @default(0) になり
   // 先頭に割り込む（サーバーの並びでは同じ問題を修正済み）。
   // 同時作成で同じ position を採番しないよう、サーバー＋カテゴリ単位の

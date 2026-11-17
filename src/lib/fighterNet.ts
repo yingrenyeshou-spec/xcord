@@ -73,6 +73,8 @@ const ERROR_TEXT: Record<string, string> = {
   "not-found": "対戦が見つかりませんでした。コードを確認してください。",
   full: "対戦は満員です。",
   "already-started": "対戦はすでに始まっています。",
+  // O-GHOST1: 作成者が待機中に切断して部屋が死んでいる。
+  "creator-gone": "対戦の作成者がいなくなったため、参加できませんでした。",
   denied: "対戦に参加できません。",
   timeout: "サーバーからの応答がありませんでした。接続を確認してください。",
   failed: "通信に失敗しました。もう一度お試しください。",
@@ -92,6 +94,8 @@ let rematchRequestCb: ((info: FighterRematchRequestInfo) => void) | null = null;
 let rematchDeclinedCb: ((info: FighterRematchDeclinedInfo) => void) | null = null;
 let opponentDisconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
 let opponentReconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
+// O-REM1: 試合終了後に相手が抜けた (リマッチ待ちの解除用)。
+let opponentLeftCb: ((info: FighterOpponentConnInfo) => void) | null = null;
 let listenersBound = false;
 
 function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise<FighterAck> {
@@ -168,6 +172,11 @@ function bindListeners() {
   socket.on("fighter:opponent-reconnected", (info: FighterOpponentConnInfo) => {
     if (!info || info.matchId !== matchId) return;
     if (opponentReconnectedCb) opponentReconnectedCb(info);
+  });
+  // O-REM1: 試合終了後に相手が抜けた (リマッチ待ちの解除用)。
+  socket.on("fighter:opponent-left", (info: FighterOpponentConnInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (opponentLeftCb) opponentLeftCb(info);
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
@@ -253,7 +262,9 @@ export function sendInput(input: FighterInput) {
   const full: FighterInput = {
     left: !!input.left, right: !!input.right, jump: !!input.jump,
     attack: !!input.attack, down: !!input.down, shield: !!input.shield,
-    up: !!input.up, special: !!input.special, grab: !!input.grab, taunt: !!input.taunt,
+    // O-TAUNT1: オンライン対戦ではアピール禁止 (本家クイックプレイ準拠)。
+    // 送信前に落とす (サーバー側でも採用しない)。
+    up: !!input.up, special: !!input.special, grab: !!input.grab, taunt: false,
   };
   currentInput = full;
   if (!matchId) return;
@@ -276,3 +287,4 @@ export function onRematchRequest(cb: (info: FighterRematchRequestInfo) => void) 
 export function onRematchDeclined(cb: (info: FighterRematchDeclinedInfo) => void) { rematchDeclinedCb = cb; }
 export function onOpponentDisconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentDisconnectedCb = cb; }
 export function onOpponentReconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentReconnectedCb = cb; }
+export function onOpponentLeft(cb: (info: FighterOpponentConnInfo) => void) { opponentLeftCb = cb; }

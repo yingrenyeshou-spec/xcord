@@ -69,6 +69,61 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const beforeIdParam = searchParams.get("beforeId");
 
+  // 2026-11-17 13:41 #2: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
+  // 返信ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため (チャンネルと同じ仕組み)。
+  const aroundParam = searchParams.get("around");
+  if (aroundParam) {
+    const target = await prisma.directMessage.findUnique({
+      where: { id: aroundParam },
+      select: { id: true, senderId: true, receiverId: true, createdAt: true },
+    });
+    if (
+      !target ||
+      !(
+        (target.senderId === me && target.receiverId === other) ||
+        (target.senderId === other && target.receiverId === me)
+      )
+    ) {
+      return NextResponse.json([]);
+    }
+    const pairWhere = {
+      OR: [
+        { senderId: me, receiverId: other },
+        { senderId: other, receiverId: me },
+      ],
+    };
+    const aroundInclude = {
+      sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      reactions: { select: { userId: true, emoji: true } },
+      ...replyInclude(),
+    };
+    const older = await prisma.directMessage.findMany({
+      where: {
+        AND: [
+          pairWhere,
+          { OR: [{ createdAt: { lt: target.createdAt } }, { createdAt: target.createdAt, id: { lte: target.id } }] },
+          notExpiredWhere(),
+        ],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 13,
+      include: aroundInclude,
+    });
+    const newer = await prisma.directMessage.findMany({
+      where: {
+        AND: [
+          pairWhere,
+          { OR: [{ createdAt: { gt: target.createdAt } }, { createdAt: target.createdAt, id: { gt: target.id } }] },
+          notExpiredWhere(),
+        ],
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 12,
+      include: aroundInclude,
+    });
+    return NextResponse.json(decryptMessages([...older.reverse(), ...newer]));
+  }
+
   const messages = await prisma.directMessage.findMany({
     where: {
       AND: [

@@ -92,6 +92,10 @@ export default function ListTimelinePage() {
         body: JSON.stringify({ bannerUrl: url }),
       });
       if (res.ok) await mutateList();
+      else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "バナーの変更に失敗しました");
+      }
     } catch {
       setError("バナー画像のアップロードに失敗しました");
     }

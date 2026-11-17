@@ -967,6 +967,7 @@ function PostNotifySubscriptionsCard() {
   const unsubscribe = async (username: string) => {
     const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
     if (res.ok) mutate();
+    else alert((await res.json().catch(() => ({}))).error || "通知の解除に失敗しました");
   };
 
   return (
@@ -1003,6 +1004,7 @@ function DevicesTab() {
     if (!confirm("この端末をログアウトさせますか?")) return;
     const res = await fetch(`/api/me/sessions/${id}`, { method: "DELETE" });
     if (res.ok) mutate();
+    else alert((await res.json().catch(() => ({}))).error || "端末のログアウトに失敗しました");
   };
 
   const describe = (ua: string | null) => {

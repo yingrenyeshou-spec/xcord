@@ -54,6 +54,8 @@ export default function GroupChatPage() {
   // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
   // 返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  // 返信ジャンプ時の一時ハイライト対象 (DM 画面と同じ)。
+  const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   // グループ通話 (B-32)。callVideo: null = 通話に参加していない。
@@ -72,9 +74,21 @@ export default function GroupChatPage() {
   const setNotifyLevel = async (level: "all" | "mentions" | "none") => {
     mutateNotif({ level }, { revalidate: false });
     setShowNotifMenu(false);
-    await fetch(`/api/groups/${groupId}/notifications`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }),
-    });
+    try {
+      const res = await fetch(`/api/groups/${groupId}/notifications`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ level }),
+      });
+      // 2026-11-17 13:41 #1: 失敗時は楽観更新をサーバー値へ戻し、無言にしない。
+      // (savePrivacy と同じく mutateNotif() で再取得する)。
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        mutateNotif();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通知設定の保存に失敗しました", kind: "discord" } }));
+      }
+    } catch {
+      mutateNotif();
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知設定の保存に失敗しました", kind: "discord" } }));
+    }
   };
   const NOTIFY_OPTIONS: { value: "all" | "mentions" | "none"; label: string }[] = [
     { value: "all", label: "すべて通知" },
@@ -361,6 +375,45 @@ export default function GroupChatPage() {
     setEditingId(null);
   };
 
+  // 返信元のメッセージへジャンプする。対象が未読込 (最新 50 件より古い) なら
+  // around で対象を含む前後 25 件を読み込んでからスクロールする
+  // (DM・チャンネル画面と同じ仕組み。2026-11-17 13:41 #2)。
+  const jumpFetchingRef = useRef(false);
+  const jumpToReply = async (replyId: string) => {
+    const scrollToTarget = () => {
+      const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
+      if (!target) return false;
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      setReplyHighlightId(replyId);
+      window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+      return true;
+    };
+    if (scrollToTarget()) return;
+    if (jumpFetchingRef.current) return;
+    jumpFetchingRef.current = true;
+    try {
+      const res = await fetch(`/api/groups/${groupId}/messages?around=${encodeURIComponent(replyId)}`);
+      if (!res.ok) return;
+      const around = await res.json().catch(() => []);
+      if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) return;
+      setOlderMessages((prev: any[]) => {
+        const seen = new Set<string>();
+        const all = [...prev, ...around].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+        all.sort((a: any, b: any) => {
+          const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+          return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        });
+        return all;
+      });
+      // 描画を待ってからスクロールする。
+      requestAnimationFrame(() => requestAnimationFrame(() => { scrollToTarget(); }));
+    } catch {
+      /* 失敗時は無言 (チャンネル画面の ?message= ジャンプと同じ) */
+    } finally {
+      jumpFetchingRef.current = false;
+    }
+  };
+
   const groupName = group?.name || group?.members?.map((m: any) => m.user.displayName).join(", ") || "グループ";
 
   return (
@@ -498,7 +551,7 @@ export default function GroupChatPage() {
             const grouped = !!prevMsg && prevMsg.senderId === m.senderId &&
               new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
             return (
-              <div key={m.id} className={`flex gap-2 group ${isMine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"}`}>
+              <div key={m.id} data-message-id={m.id} className={`group-message-row flex gap-2 group ${isMine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""}`}>
                 {!isMine && (
                   grouped ? (
                     <div className="w-7 shrink-0 flex items-end justify-center">
@@ -521,7 +574,7 @@ export default function GroupChatPage() {
                         </div>
                       ) : (
                         <>
-                          {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} />}
+                          {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />}
                           {m.content && <div className="message-content"><MentionText content={m.content} edited={!!m.editedAt} /></div>}
                           <AttachmentGrid urls={m.images} maxSize={180} />
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
@@ -644,16 +697,40 @@ function GroupMemberRow({
 
   const toggleAdmin = async () => {
     setMenuOpen(false);
-    await fetch(`/api/groups/${groupId}/members/${member.user.id}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isAdmin: !member.isAdmin }),
-    });
-    onChanged();
+    // 2026-11-17 13:41 #4: 失敗時に無言にしない (AddMemberBox と同じ方式)。
+    const notifyFailed = (text: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${groupId}/members/${member.user.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isAdmin: !member.isAdmin }),
+      });
+      if (res.ok) onChanged();
+      else {
+        const data = await res.json().catch(() => ({}));
+        notifyFailed((data as any)?.error || "管理人の変更に失敗しました");
+      }
+    } catch {
+      notifyFailed("管理人の変更に失敗しました");
+    }
   };
   const kick = async () => {
     setMenuOpen(false);
     if (!confirm(`${member.user.displayName} をグループから削除しますか?`)) return;
-    const res = await fetch(`/api/groups/${groupId}/members/${member.user.id}`, { method: "DELETE" });
-    if (res.ok) onChanged();
+    // 2026-11-17 13:41 #4: 失敗時に無言にしない (AddMemberBox と同じ方式)。
+    const notifyFailed = (text: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${groupId}/members/${member.user.id}`, { method: "DELETE" });
+      if (res.ok) onChanged();
+      else {
+        const data = await res.json().catch(() => ({}));
+        notifyFailed((data as any)?.error || "グループからの削除に失敗しました");
+      }
+    } catch {
+      notifyFailed("グループからの削除に失敗しました");
+    }
   };
 
   return (

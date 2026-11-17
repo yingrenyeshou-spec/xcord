@@ -9,7 +9,7 @@ import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { shapePoll } from "@/lib/pollTypes";
 import { isRateLimited } from "@/lib/rateLimit";
-import { pushPostDeleted, pushPostUpdated } from "@/lib/realtimeNotify";
+import { pushPost, pushPostDeleted, pushPostUpdated, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 
@@ -388,7 +388,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 19:41 #1: 編集を他のユーザーのタイムラインへ即時反映する。
   // 限定投稿 (フォロワー限定・親しい友達・自分だけ) は pushPostUpdated 側で
   // 弾く (公開トップレベル投稿のみ配信。作成時と同じ条件)。
-  await pushPostUpdated(responsePost);
+  // 2026-11-17 11:41 #1: 可視性の変更は配信条件も変わるため分岐する。
+  // 公開→限定: 他人の一覧に残った公開版を外す (削除相当のイベント)。
+  // 限定→公開: 新規投稿として配信する (持っていない人の一覧にピルで出す)
+  //   + 既に持っている人向けに更新も送る (一覧の内容を最新化する)。
+  if (post.visibility === "public" && visibility !== "public") {
+    await pushPostVisibilityNarrowed(params.id, session.user.id);
+  } else if (post.visibility !== "public" && visibility === "public") {
+    pushPost(responsePost);
+    await pushPostUpdated(responsePost);
+  } else {
+    await pushPostUpdated(responsePost);
+  }
   return NextResponse.json(responsePost);
 }
 

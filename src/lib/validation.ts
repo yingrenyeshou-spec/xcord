@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { safeHref } from "./safeHref";
 
 export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
 export const safeText = (max: number) =>
@@ -96,6 +97,9 @@ export const postCreateSchema = z
     content: z.string().trim().max(500).regex(forbiddenControlChars).default(""),
   // AI Studio回答カード用の全文。一般投稿の本文とは別に保存する。
   aiAnswer: z.string().trim().min(1).max(8000).regex(forbiddenControlChars).optional().nullable(),
+  // 2026-11-17 11:41 #2: aiAnswer の出所トークン (/api/ai/chat が
+  // サーバー発行する HMAC。無い・不一致の aiAnswer は投稿ルートで拒否する)。
+  aiAnswerToken: z.string().max(256).optional().nullable(),
   images: imageUrlsSchema,
   imageUrl: imageUrlSchema.optional().nullable(),
   // P1-2: 添付メタデータ。images に含まれない URL のものはサーバー側で落とす。
@@ -150,20 +154,32 @@ export const dmCreateSchema = z.object({
   replyToId: z.string().cuid().optional().nullable(),
 });
 
+// リストのバナー URL: 公開リスト閲覧者全員のブラウザが読み込むため、
+// グループ PATCH の iconUrl と同じく safeHref + https 限定にする。
+// (B2 アップロード経路は https のため通常利用に影響なし)
+export const bannerUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => {
+    const safe = safeHref(v);
+    return safe !== null && safe.startsWith("https://");
+  }, "https の画像 URL を指定してください");
+
 // P2-3: ユーザーリスト (名前・説明) とハイライト (タイトル)。
 // リストもハイライトも所有者だけが作成・編集・削除できる。
 export const userListCreateSchema = z.object({
   name: z.string().trim().min(1).max(50).regex(forbiddenControlChars),
   description: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
   isPublic: z.boolean().optional(),
-  bannerUrl: z.string().trim().max(500).optional().nullable(),
+  bannerUrl: bannerUrlSchema.optional().nullable(),
 });
 
 export const userListPatchSchema = z.object({
   name: z.string().trim().min(1).max(50).regex(forbiddenControlChars).optional(),
   description: z.string().trim().max(200).regex(forbiddenControlChars).optional().nullable(),
   isPublic: z.boolean().optional(),
-  bannerUrl: z.string().trim().max(500).optional().nullable(),
+  bannerUrl: bannerUrlSchema.optional().nullable(),
 });
 
 export const highlightCreateSchema = z.object({

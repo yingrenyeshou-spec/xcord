@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasServerPermission } from "@/lib/permissions";
 import { getStageContext, buildStageState } from "@/lib/stage";
+import { isUserInVoiceChannel } from "@/lib/voiceRooms";
 import { raiseHand, lowerHand } from "@/lib/stageHands";
 
 // 挙手する / 手を下げる。自分の挙手が対象。モデレーターは他人の挙手を下げられる。
@@ -52,6 +53,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         : false);
     if (explicit || targetIsModerator) {
       return NextResponse.json({ error: "すでにスピーカーです" }, { status: 400 });
+    }
+    // 日次 2026-11-17 #23: 挙手はボイスチャンネル参加者のみ。
+    if (!isUserInVoiceChannel(params.channelId, targetId)) {
+      return NextResponse.json({ error: "ボイスチャンネルに参加していないと挙手できません" }, { status: 403 });
     }
     raiseHand(params.channelId, targetId);
   } else {

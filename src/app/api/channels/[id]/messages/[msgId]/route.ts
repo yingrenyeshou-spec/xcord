@@ -12,6 +12,7 @@ async function getContext(msgId: string) {
       channel: {
         select: {
           serverId: true,
+          archivedAt: true,
           allowedRoles: true,
           allowedMembers: true,
           server: { select: { ownerId: true } },
@@ -58,11 +59,24 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (typeof body.pinned === "boolean") {
     const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
     if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+    // 日次 11-17 #16: ピン留めは 1 チャンネルにつき 50 件まで (Discord と同じ)。
+    // 既にピン留め済みのメッセージの再設定は件数に含めない。
+    if (body.pinned && !msg.pinned) {
+      const pinnedCount = await prisma.channelMessage.count({ where: { channelId: msg.channelId, pinned: true } });
+      if (pinnedCount >= 50) {
+        return NextResponse.json({ error: "ピン留めは1チャンネルにつき50件までです" }, { status: 400 });
+      }
+    }
     const updated = await prisma.channelMessage.update({ where: { id: params.msgId }, data: { pinned: body.pinned } });
     return NextResponse.json(updated);
   }
 
   if (msg.userId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 日次 11-17 #15: アーカイブ済みスレッドのメッセージは編集できない (読むだけ)。
+  // POST 側の B-49 と同じ禁止。
+  if (msg.channel.archivedAt) {
+    return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
+  }
   if (typeof body.content !== "string" || !body.content.trim()) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   const parsedContent = dmSchema.safeParse(body.content);
   if (!parsedContent.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });

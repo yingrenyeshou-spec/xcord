@@ -6,6 +6,7 @@ import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { isReservedTopLevelPath } from "@/lib/reserved-paths";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
 import { parseJsonBody } from "@/lib/safeJson";
+import { prismaErrorResponse } from "@/lib/apiErrors";
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -109,6 +110,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "このコードは既に使われています" }, { status: 400 });
   }
 
-  await prisma.server.update({ where: { id: params.id }, data: { inviteCode: code } });
+  // #42: 同時設定の競合で P2002 が 500 にならないよう 409 に変換する。
+  try {
+    await prisma.server.update({ where: { id: params.id }, data: { inviteCode: code } });
+  } catch (err) {
+    return prismaErrorResponse(err, "invite:vanity");
+  }
   return NextResponse.json({ code });
 }

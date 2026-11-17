@@ -9,6 +9,7 @@ import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { nextServerPosition } from "@/lib/serverPosition";
 import { parseJsonBody } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
+import { safeHref } from "@/lib/safeHref";
 
 // 参加中のサーバー一覧
 export async function GET() {
@@ -58,6 +59,21 @@ export async function POST(req: Request) {
   if (!safeText(50).safeParse(name).success) {
     return NextResponse.json({ error: "サーバー名に制御文字は使用できません" }, { status: 400 });
   }
+  // #26: 作成時も PATCH と同じ上限・検証を付ける。
+  const description = typeof body.description === "string" ? body.description.slice(0, 200) : "";
+  if (description.trim() && !safeText(200).safeParse(description).success) {
+    return NextResponse.json({ error: "説明に制御文字は使用できません" }, { status: 400 });
+  }
+  const iconUrl = typeof body.iconUrl === "string" ? body.iconUrl.trim() : "";
+  if (iconUrl && !safeHref(iconUrl)) {
+    return NextResponse.json({ error: "アイコンURLの形式が不正です" }, { status: 400 });
+  }
+
+  // #33: 所有＋参加サーバーの合計に上限を設ける (Discord と同じ 100 件)。
+  const joinedCount = await prisma.serverMember.count({ where: { userId: session.user.id } });
+  if (joinedCount >= 100) {
+    return NextResponse.json({ error: "参加できるサーバーは最大100件までです" }, { status: 403 });
+  }
 
   const inviteCode = await generateAvailableInviteCode();
   // 作成したサーバーは未分類の末尾に追加する (既定値 0 だと
@@ -66,8 +82,8 @@ export async function POST(req: Request) {
   const server = await prisma.server.create({
     data: {
       name,
-      description: body.description || null,
-      iconUrl: body.iconUrl || null,
+      description: description.trim() || null,
+      iconUrl: iconUrl || null,
       isPublic: body.isPublic !== false,
       inviteCode,
       ownerId: session.user.id,
@@ -83,6 +99,22 @@ export async function POST(req: Request) {
     },
     include: { channels: true },
   });
+  // #3: オーナーにも @everyone ロールを付与する (権限判定は割当ロールしか見ないため)。
+  const ownerMember = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId: session.user.id, serverId: server.id } },
+    select: { id: true },
+  });
+  const everyoneRole = await prisma.role.findFirst({
+    where: { serverId: server.id, isEveryone: true },
+    select: { id: true },
+  });
+  if (ownerMember && everyoneRole) {
+    await prisma.serverMemberRole.upsert({
+      where: { serverMemberId_roleId: { serverMemberId: ownerMember.id, roleId: everyoneRole.id } },
+      update: {},
+      create: { serverMemberId: ownerMember.id, roleId: everyoneRole.id },
+    });
+  }
   pushServerEvent(server.id, "server:created", { server });
   pushUserEvent(session.user.id, "server:list-changed", { action: "created", server });
   return NextResponse.json(server);

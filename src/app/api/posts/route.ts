@@ -22,6 +22,7 @@ import { getAttachmentKind } from "@/lib/attachments";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { verifyAiAnswerToken } from "@/lib/aiAnswerToken";
 
 const authorSelect = {
   id: true,
@@ -287,7 +288,8 @@ export async function GET(req: Request) {
   };
 
   if (scope === "search") {
-    const raw = (searchParams.get("q") || "").trim();
+    // 保存した検索と同じ上限 200 文字で切り詰める (巨大な LIKE パターンを DB に投げない)。
+    const raw = (searchParams.get("q") || "").trim().slice(0, 200);
     if (!raw) return NextResponse.json([]);
     // 検索は最大 5 バッチ×200 件の重いクエリのため、ユーザーごとに 30 回/分に制限する。
     if (isRateLimited(`post-search:${meId ?? "anon"}`, 30, 60_000)) {
@@ -1006,6 +1008,12 @@ export async function POST(req: Request) {
   const body = parsed.data;
   const content = body.content;
   const aiAnswer = body.aiAnswer || null;
+  // 2026-11-17 11:41 #2: aiAnswer は AI Studio で生成されたものだけ受け付ける。
+  // トークン (サーバー発行の HMAC) が無い・不一致なら偽装として拒否する。
+  // 既存セッション (トークン発行前) の回答も投稿できないが、再生成すれば直る。
+  if (aiAnswer && !verifyAiAnswerToken(session.user.id, aiAnswer, body.aiAnswerToken)) {
+    return NextResponse.json({ error: "AI Studio の回答を確認できませんでした。もう一度 AI Studio で回答を生成してから投稿してください" }, { status: 400 });
+  }
   const images = body.images;
   const quotePostId = body.quotePostId || null;
   const quoteMode = body.quoteMode;

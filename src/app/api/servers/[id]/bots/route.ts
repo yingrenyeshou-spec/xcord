@@ -67,9 +67,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       isBot: true,
     },
   });
-  await prisma.serverMember.create({
+  const member = await prisma.serverMember.create({
     data: { serverId: params.id, userId: botUser.id, role: "member" },
   });
+  // 日次 2026-11-17 #3: Bot にも @everyone ロールを付与する（通常の加入経路と同じ）。
+  const everyoneRole = await prisma.role.findFirst({
+    where: { serverId: params.id, isEveryone: true },
+    select: { id: true },
+  });
+  if (everyoneRole) {
+    await prisma.serverMemberRole.upsert({
+      where: { serverMemberId_roleId: { serverMemberId: member.id, roleId: everyoneRole.id } },
+      update: {},
+      create: { serverMemberId: member.id, roleId: everyoneRole.id },
+    });
+  }
   const bot = await prisma.botToken.create({
     data: {
       serverId: params.id,

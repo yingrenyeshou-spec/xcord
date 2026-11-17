@@ -186,6 +186,7 @@ export default function ChannelPage() {
   }
 
   const [showNewChannel, setShowNewChannel] = useState(false);
+  const [creatingChannel, setCreatingChannel] = useState(false);
   const [newChannelName, setNewChannelName] = useState("");
   const [newChannelType, setNewChannelType] = useState<"text" | "voice" | "forum" | "stage">("text");
   const [newChannelCategory, setNewChannelCategory] = useState<string | null>(null);
@@ -210,7 +211,12 @@ export default function ChannelPage() {
       if (i >= 0) servers[i] = entry; else servers.push(entry);
       return { ...prev, mutes: { ...(prev.mutes || { channels: [] }), servers } };
     }, { revalidate: false });
-    await fetch(`/api/servers/${serverId}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notifyLevel: level, muted: level === "none" }) });
+    await fetch(`/api/servers/${serverId}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notifyLevel: level, muted: level === "none" }) }).then((res) => {
+      if (!res.ok) throw new Error("mute failed");
+    }).catch(() => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知設定の変更に失敗しました。", kind: "discord" } }));
+    });
+    // 失敗時は mutateReadStates() の再取得で楽観更新を巻き戻す。
     mutateReadStates();
   };
   const channelMuteEntry = (readStates as any)?.mutes?.channels?.find((c: any) => c.channelId === channelId);
@@ -224,7 +230,12 @@ export default function ChannelPage() {
       if (i >= 0) channels[i] = entry; else channels.push(entry);
       return { ...prev, mutes: { ...(prev.mutes || { servers: [] }), channels } };
     }, { revalidate: false });
-    await fetch(`/api/channels/${channelId}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notifyLevel: level, muted: level === "none" }) });
+    await fetch(`/api/channels/${channelId}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notifyLevel: level, muted: level === "none" }) }).then((res) => {
+      if (!res.ok) throw new Error("mute failed");
+    }).catch(() => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知設定の変更に失敗しました。", kind: "discord" } }));
+    });
+    // 失敗時は mutateReadStates() の再取得で楽観更新を巻き戻す。
     mutateReadStates();
   };
   // 伝言ゲームのパネル。{ open, gameId } (gameId=null なら新規作成フォーム)。
@@ -261,6 +272,7 @@ export default function ChannelPage() {
   const [confirmState, setConfirmState] = useState<null | { title: string; message: string; confirmLabel: string; onConfirm: () => void }>(null);
   // P1-8: カテゴリ追加も prompt() ではなくインライン入力で行う。
   const [showAddCategory, setShowAddCategory] = useState(false);
+  const [creatingCategory, setCreatingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   // P2-4: メンバー一覧の検索クエリ (他の state と同じ場所で宣言する。
   // `if (!server) return` の後ろに置くと Hooks の順序が変わってしまうため)。
@@ -330,21 +342,26 @@ export default function ChannelPage() {
   }
 
   const createChannel = async () => {
-    if (!newChannelName.trim()) return;
-    const res = await fetch(`/api/servers/${serverId}/channels`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: newChannelName, type: newChannelType, categoryId: newChannelCategory, isPrivate: newChannelPrivate }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "チャンネルの作成に失敗しました。", kind: "discord" } }));
-      return;
+    if (!newChannelName.trim() || creatingChannel) return;
+    setCreatingChannel(true);
+    try {
+      const res = await fetch(`/api/servers/${serverId}/channels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newChannelName, type: newChannelType, categoryId: newChannelCategory, isPrivate: newChannelPrivate }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "チャンネルの作成に失敗しました。", kind: "discord" } }));
+        return;
+      }
+      setNewChannelName("");
+      setNewChannelPrivate(false);
+      setShowNewChannel(false);
+      mutateServer();
+    } finally {
+      setCreatingChannel(false);
     }
-    setNewChannelName("");
-    setNewChannelPrivate(false);
-    setShowNewChannel(false);
-    mutateServer();
   };
 
   // チャンネル/カテゴリのドラッグ&ドロップによる並び替え・移動
@@ -381,13 +398,33 @@ export default function ChannelPage() {
   };
 
   const timeoutMember = async (memberId: string, minutes: number) => {
-    await fetch(`/api/servers/${serverId}/members/${memberId}/timeout`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minutes }),
-    });
+    try {
+      const res = await fetch(`/api/servers/${serverId}/members/${memberId}/timeout`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minutes }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "タイムアウトに失敗しました。", kind: "discord" } }));
+        return;
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムアウトに失敗しました。", kind: "discord" } }));
+      return;
+    }
     mutateServer();
   };
   const clearTimeout_ = async (memberId: string) => {
-    await fetch(`/api/servers/${serverId}/members/${memberId}/timeout`, { method: "DELETE" });
+    try {
+      const res = await fetch(`/api/servers/${serverId}/members/${memberId}/timeout`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "タイムアウトの解除に失敗しました。", kind: "discord" } }));
+        return;
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムアウトの解除に失敗しました。", kind: "discord" } }));
+      return;
+    }
     mutateServer();
   };
   const banMember = async (memberId: string) => {
@@ -400,6 +437,10 @@ export default function ChannelPage() {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId }),
         });
         if (res.ok) mutateServer();
+        else {
+          const data = await res.json().catch(() => ({}));
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "BANに失敗しました。", kind: "discord" } }));
+        }
       },
     });
   };
@@ -412,6 +453,10 @@ export default function ChannelPage() {
       onConfirm: async () => {
         const res = await fetch(`/api/servers/${serverId}/members/${memberId}`, { method: "DELETE" });
         if (res.ok) mutateServer();
+        else {
+          const data = await res.json().catch(() => ({}));
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "キックに失敗しました。", kind: "discord" } }));
+        }
       },
     });
   };
@@ -433,18 +478,23 @@ export default function ChannelPage() {
   // (右クリックメニュー「カテゴリを追加」から開く)。
   const submitAddCategory = async () => {
     const name = newCategoryName.trim();
-    if (!name) return;
-    const res = await fetch(`/api/servers/${serverId}/categories`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "カテゴリの作成に失敗しました。", kind: "discord" } }));
-      return;
+    if (!name || creatingCategory) return;
+    setCreatingCategory(true);
+    try {
+      const res = await fetch(`/api/servers/${serverId}/categories`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "カテゴリの作成に失敗しました。", kind: "discord" } }));
+        return;
+      }
+      setNewCategoryName("");
+      setShowAddCategory(false);
+      mutateServer();
+    } finally {
+      setCreatingCategory(false);
     }
-    setNewCategoryName("");
-    setShowAddCategory(false);
-    mutateServer();
   };
 
 
@@ -617,7 +667,7 @@ export default function ChannelPage() {
                 placeholder="カテゴリ名"
                 className="input flex-1 min-w-0 py-1 text-sm"
               />
-              <button onClick={submitAddCategory} disabled={!newCategoryName.trim()} className="text-xs px-2 py-1 rounded accent-bg text-white disabled:opacity-50 shrink-0">追加</button>
+              <button onClick={submitAddCategory} disabled={!newCategoryName.trim() || creatingCategory} className="text-xs px-2 py-1 rounded accent-bg text-white disabled:opacity-50 shrink-0">追加</button>
               <button onClick={() => { setShowAddCategory(false); setNewCategoryName(""); }} className="text-muted hover:text-primary px-1 shrink-0" aria-label="キャンセル">✕</button>
             </div>
           )}
@@ -640,7 +690,7 @@ export default function ChannelPage() {
       {isForum ? (
         <ForumPanel serverId={serverId} channelId={channelId} channelName={currentChannel?.name || ""} channel={currentChannel} />
       ) : isVoice ? (
-        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates} memberPresence={memberPresence}
+        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates} memberPresence={memberPresence} voiceParticipants={voiceParticipantsByChannelWithSelf[channelId] || []}
           members={server.members} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds} blockedUserIds={blockedUserIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
@@ -761,7 +811,7 @@ export default function ChannelPage() {
             </label>
             <div className="flex gap-2 justify-end">
               <button className="btn-ghost" onClick={() => { setShowNewChannel(false); setNewChannelPrivate(false); }}>キャンセル</button>
-              <button className="btn" onClick={createChannel}>作成</button>
+              <button className="btn" onClick={createChannel} disabled={!newChannelName.trim() || creatingChannel}>作成</button>
             </div>
           </div>
         </div>
@@ -1012,16 +1062,34 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
   };
   const moveTo = async (categoryId: string | null) => {
     setMenuOpen(false);
-    await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ categoryId }),
-    });
+    try {
+      const res = await fetch(`/api/servers/${serverId}/channels/${channel.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ categoryId }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "チャンネルの移動に失敗しました。", kind: "discord" } }));
+        return;
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "チャンネルの移動に失敗しました。", kind: "discord" } }));
+      return;
+    }
     onMutate();
   };
   const remove = async () => {
     setMenuOpen(false);
     setConfirmDelete(false);
-    const res = await fetch(`/api/servers/${serverId}/channels/${channel.id}`, { method: "DELETE" });
-    if (res.ok) onMutate();
+    try {
+      const res = await fetch(`/api/servers/${serverId}/channels/${channel.id}`, { method: "DELETE" });
+      if (res.ok) onMutate();
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "チャンネルの削除に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "チャンネルの削除に失敗しました。", kind: "discord" } }));
+    }
   };
 
   // Discord風: 背景を塗るのではなく「白いドット + 太字」で未読を表現し、選択中は strong 背景
@@ -1726,19 +1794,26 @@ function TextChannelPanel({
     for (const t of channelThreads || []) if (t.rootMessage?.id) map.set(t.rootMessage.id, t);
     return map;
   }, [channelThreads]);
+  const createThreadRef = useRef(false);
   const createThread = async (message: any) => {
-    const res = await fetch(`/api/servers/${serverId}/channels/${channelId}/threads`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageId: message.id }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "スレッドを作成できませんでした", kind: "discord" } }));
-      return;
+    if (createThreadRef.current) return;
+    createThreadRef.current = true;
+    try {
+      const res = await fetch(`/api/servers/${serverId}/channels/${channelId}/threads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId: message.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "スレッドを作成できませんでした", kind: "discord" } }));
+        return;
+      }
+      void mutateThreads();
+      router.push(`/servers/${serverId}/channels/${data.id}`);
+    } finally {
+      createThreadRef.current = false;
     }
-    void mutateThreads();
-    router.push(`/servers/${serverId}/channels/${data.id}`);
   };
   const unarchiveThread = async () => {
     await fetch(`/api/servers/${serverId}/channels/${channel.threadOfId}/threads/${channelId}/archive`, {
@@ -1761,6 +1836,12 @@ function TextChannelPanel({
   const [showServerSearch, setShowServerSearch] = useState(false);
   const [showPinned, setShowPinned] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  // チャンネル内検索のデバウンス (ServerSearchModal と同じ 300ms)。
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
@@ -1799,6 +1880,8 @@ function TextChannelPanel({
   // around 取得の進行中・失敗（存在しない/見られない対象は再取得しない）。
   const jumpFetchingRef = useRef(false);
   const jumpFailedRef = useRef(false);
+  // 返信ジャンプの around 取得で見つからなかった id (再取得しない)。
+  const replyJumpFailedRef = useRef<Set<string>>(new Set());
   const [channelReadCommitted, setChannelReadCommitted] = useState(false);
   const scrollSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const meName = (session?.user as any)?.name || "";
@@ -1817,7 +1900,7 @@ function TextChannelPanel({
   );
 
   const { data: searchResults } = useSWR(
-    showSearch && searchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(searchQuery)}` : null,
+    showSearch && debouncedSearchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}` : null,
     fetcher
   );
 
@@ -1879,6 +1962,7 @@ function TextChannelPanel({
     jumpedToMessageRef.current = false;
     jumpFetchingRef.current = false;
     jumpFailedRef.current = false;
+    replyJumpFailedRef.current.clear();
   }, [channelId, initialReadAt]);
 
   // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
@@ -2202,15 +2286,31 @@ function TextChannelPanel({
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
   const saveEdit = async () => {
     if (!editingId) return;
-    const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
-    });
-    if (res.ok) { setEditingId(null); mutate(); }
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
+      });
+      if (res.ok) { setEditingId(null); mutate(); }
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの編集に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの編集に失敗しました。", kind: "discord" } }));
+    }
   };
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
-    const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
-    if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
+      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの削除に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの削除に失敗しました。", kind: "discord" } }));
+    }
   };
   const copyMessageText = async (message: any) => {
     if (!message?.content?.trim()) return;
@@ -2257,10 +2357,18 @@ function TextChannelPanel({
     mutateReadStates?.();
   };
   const togglePin = async (m: any) => {
-    const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
-    });
-    if (res.ok) mutate();
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
+      });
+      if (res.ok) mutate();
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "ピン留めの変更に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ピン留めの変更に失敗しました。", kind: "discord" } }));
+    }
   };
 
   const beginReply = (m: any) => {
@@ -2269,11 +2377,42 @@ function TextChannelPanel({
   };
 
   const jumpToReply = (replyId: string) => {
-    const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
-    if (!target) return;
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
-    setReplyHighlightId(replyId);
-    window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+    const scrollToReply = () => {
+      const el = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setReplyHighlightId(replyId);
+      window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+    };
+    if (messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`)) { scrollToReply(); return; }
+    // 未読込メッセージは ?message= ジャンプと同じ around 取得で読み込んでからスクロールする。
+    if (jumpFetchingRef.current || replyJumpFailedRef.current.has(replyId)) return;
+    jumpFetchingRef.current = true;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
+        if (!res.ok) { replyJumpFailedRef.current.add(replyId); return; }
+        const around = await res.json().catch(() => []);
+        if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
+          replyJumpFailedRef.current.add(replyId);
+          return;
+        }
+        setOlderMessages((prev: any[]) => {
+          const seen = new Set<string>();
+          const all = [...prev, ...around].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+          all.sort((a: any, b: any) => {
+            const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+            return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+          });
+          return all;
+        });
+        requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
+      } catch {
+        replyJumpFailedRef.current.add(replyId);
+      } finally {
+        jumpFetchingRef.current = false;
+      }
+    })();
   };
 
   // ?message=<id> 付きリンクで開いた時、そのメッセージへジャンプする。
@@ -2338,7 +2477,8 @@ function TextChannelPanel({
     }
     return out;
   })();
-  const list = showSearch && searchQuery.trim() ? searchResults : mergedMessages;
+  const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
+  const list = showSearch && debouncedSearchQuery.trim() ? (Array.isArray(searchResults) ? searchResults : []) : mergedMessages;
   // ↑キーで直前の自分のメッセージを編集する（Discordと同じ）。入力中は発火しない。
   const editLastOwnMessage = () => {
     if (text.trim() || images.length > 0) return;
@@ -2426,7 +2566,8 @@ function TextChannelPanel({
       )}
       {showServerSearch && <ServerSearchModal serverId={serverId} onClose={() => setShowServerSearch(false)} />}
       <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
-        {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center">{searchError}</div>}
         {!showSearch && messages?.length > 0 && hasMoreHistory && (
           <button type="button" className="load-more-history" onClick={() => loadMoreHistory()} disabled={loadingMore}>
             {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}
@@ -2851,6 +2992,7 @@ function MessageAuthorPopover({
 
 function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClose: () => void }) {
   const { data: pinned } = useSWR(`/api/channels/${channelId}/messages/pinned`, fetcher);
+  const pinnedError = !Array.isArray(pinned) && (pinned as any)?.error ? String((pinned as any).error) : null;
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
       <div className="card w-[420px] max-h-[70vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
@@ -2859,8 +3001,9 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
           <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
         </div>
         <div className="overflow-y-auto flex-1 space-y-3">
-          {pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
-          {pinned?.map((m: any) => (
+          {pinnedError && <div className="text-sm text-red-400">{pinnedError}</div>}
+          {!pinnedError && pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
+          {Array.isArray(pinned) && pinned.map((m: any) => (
             <div key={m.id} className="flex gap-2">
               <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
               <div className="min-w-0">
@@ -2877,7 +3020,7 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
 }
 
 function VoiceChannelPanel({
-  channelId, channelName, channel, channelNotifyLevel, onChannelNotify, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels, memberPresence,
+  channelId, channelName, channel, channelNotifyLevel, onChannelNotify, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels, memberPresence, voiceParticipants = [],
   members, canManageMessages, canSendMessages, serverRoles, ownerId, friendIds, blockedUserIds,
   canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, mutateReadStates,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
@@ -2890,6 +3033,9 @@ function VoiceChannelPanel({
   } = useVoiceCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const isThisChannel = joined && activeChannelId === channelId;
+  // 参加前は peers が空のため、voice:state の参加者一覧で人数を出す。
+  // 参加中は WebRTC の peers + 自分が正確なためそちらを使う。
+  const participantCount = isThisChannel ? peers.length + 1 : (voiceParticipants?.length || 0);
   // 自分のアバターも、相手と同じく話している時だけ緑のリングを光らせる
   const myMicLevel = useMicLevel(isThisChannel ? localStream : null, isThisChannel && audioEnabled && !deafened);
   // Discordのボイスチャンネル同様、通話画面の右側にこのチャンネル専用のテキストチャットを開閉できる
@@ -2925,7 +3071,7 @@ function VoiceChannelPanel({
           {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
           {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
           {channel?.topic && <span className="hidden lg:inline text-xs text-muted truncate" title={channel.topic}>{channel.topic}</span>}
-          <span className="text-muted text-sm ml-2 shrink-0">{peers.length + (isThisChannel ? 1 : 0)}人が参加中{channel?.userLimit ? ` / 上限${channel.userLimit}人` : ""}</span>
+          <span className="text-muted text-sm ml-2 shrink-0">{participantCount}人が参加中{channel?.userLimit ? ` / 上限${channel.userLimit}人` : ""}</span>
           <div className="relative ml-auto">
             <Tooltip label="通知設定" side="bottom">
               <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} aria-label="通知設定">
@@ -2990,7 +3136,7 @@ function VoiceChannelPanel({
               <PeerTile key={p.socketId} peer={p} deafened={deafened} />
             ))}
           </div>
-          {!isThisChannel && !joined && (
+          {!isThisChannel && (voiceParticipants?.length || 0) === 0 && (
             <div className="text-center text-muted mt-10">
               <Volume2 size={40} className="mx-auto mb-3 opacity-50" />
               まだ誰もボイスチャンネルに参加していません
@@ -3069,18 +3215,25 @@ function VoiceChatSidebar({
   const meId = (session?.user as any)?.id;
   const meName = (session?.user as any)?.name || "";
   // B-49: スレッド作成（ボイス側チャットの右クリックメニューから）。
+  const createThreadRef = useRef(false);
   const createThread = async (message: any) => {
-    const res = await fetch(`/api/servers/${serverId}/channels/${channelId}/threads`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageId: message.id }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "スレッドを作成できませんでした", kind: "discord" } }));
-      return;
+    if (createThreadRef.current) return;
+    createThreadRef.current = true;
+    try {
+      const res = await fetch(`/api/servers/${serverId}/channels/${channelId}/threads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId: message.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "スレッドを作成できませんでした", kind: "discord" } }));
+        return;
+      }
+      router.push(`/servers/${serverId}/channels/${data.id}`);
+    } finally {
+      createThreadRef.current = false;
     }
-    router.push(`/servers/${serverId}/channels/${data.id}`);
   };
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
@@ -3096,6 +3249,12 @@ function VoiceChatSidebar({
   const [showServerSearch, setShowServerSearch] = useState(false);
   const [showPinned, setShowPinned] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  // チャンネル内検索のデバウンス (ServerSearchModal と同じ 300ms)。
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
@@ -3106,6 +3265,10 @@ function VoiceChatSidebar({
   const [freshMessageId, setFreshMessageId] = useState<string | null>(null);
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
+  // 新着ピル・自動スクロール用（テキスト側と同じ仕組み）。
+  const [newMessageCount, setNewMessageCount] = useState(0);
+  const [isNearBottom, setIsNearBottom] = useState(true);
+  const isNearBottomRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   // B-54: 過去メッセージ読み込み（テキスト側と同じ仕組み。SWR の再検証は
@@ -3117,6 +3280,8 @@ function VoiceChatSidebar({
   const jumpedToMessageRef = useRef(false);
   const jumpFetchingRef = useRef(false);
   const jumpFailedRef = useRef(false);
+  // 返信ジャンプの around 取得で見つからなかった id (再取得しない)。
+  const replyJumpFailedRef = useRef<Set<string>>(new Set());
   const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const lastTypingEmitRef = useRef(0);
 
@@ -3158,6 +3323,10 @@ function VoiceChatSidebar({
     jumpedToMessageRef.current = false;
     jumpFetchingRef.current = false;
     jumpFailedRef.current = false;
+    replyJumpFailedRef.current.clear();
+    setNewMessageCount(0);
+    setIsNearBottom(true);
+    isNearBottomRef.current = true;
   }, [channelId]);
   useEffect(() => { if (messages?.length) markChannelRead(); }, [channelId, messages?.length]);
 
@@ -3169,7 +3338,7 @@ function VoiceChatSidebar({
   );
 
   const { data: searchResults } = useSWR(
-    showSearch && searchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(searchQuery)}` : null,
+    showSearch && debouncedSearchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}` : null,
     fetcher
   );
 
@@ -3206,6 +3375,7 @@ function VoiceChatSidebar({
     joinChannel();
     const onNew = (msg: any) => {
       if (msg.channelId !== channelId) return;
+      const wasNearBottom = isNearBottomRef.current;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       setFreshMessageId(msg.id);
       const name = msg.user?.displayName;
@@ -3214,6 +3384,14 @@ function VoiceChatSidebar({
         typingTimers.current.delete(name);
       }
       setTypingNames((prev) => (name ? prev.filter((n) => n !== name) : prev));
+      const isMyMessage = msg.user?.id === meId;
+      if (wasNearBottom || isMyMessage) {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+        });
+      } else {
+        setNewMessageCount((count) => count + 1);
+      }
     };
     const onReaction = () => mutate();
     const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
@@ -3258,6 +3436,33 @@ function VoiceChatSidebar({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, channelId, showSearch]);
 
+  // 最下部付近にいるか追跡する（テキスト側と同じ 96px 判定）。離れている間の
+  // 新着はピルにため、最下部に戻ったら既読にしてピルを消す。
+  useEffect(() => {
+    const viewport = messagesViewportRef.current;
+    if (!viewport) return;
+    const update = () => {
+      const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      const near = distance < 96;
+      isNearBottomRef.current = near;
+      setIsNearBottom(near);
+      if (near) {
+        setNewMessageCount(0);
+        if (messages?.length) markChannelRead();
+      }
+    };
+    update();
+    viewport.addEventListener("scroll", update, { passive: true });
+    return () => viewport.removeEventListener("scroll", update);
+  }, [channelId, messages?.length]);
+
+  const jumpToLatest = () => {
+    setNewMessageCount(0);
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  };
+
   // B-54: さらに古いメッセージを読み込む（テキスト側と同じ）。追加した分だけ
   // スクロール位置を補正して、読んでいた場所が飛ばないようにする。
   // oldest は olderMessages を含むマージ済み一覧の先頭から取る（最新 50 件の
@@ -3293,11 +3498,42 @@ function VoiceChatSidebar({
   };
 
   const jumpToReply = (replyId: string) => {
-    const target = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
-    if (!target) return;
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
-    setReplyHighlightId(replyId);
-    window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+    const scrollToReply = () => {
+      const el = messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`) as HTMLElement | null;
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setReplyHighlightId(replyId);
+      window.setTimeout(() => setReplyHighlightId((current) => current === replyId ? null : current), 1500);
+    };
+    if (messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`)) { scrollToReply(); return; }
+    // 未読込メッセージは ?message= ジャンプと同じ around 取得で読み込んでからスクロールする。
+    if (jumpFetchingRef.current || replyJumpFailedRef.current.has(replyId)) return;
+    jumpFetchingRef.current = true;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
+        if (!res.ok) { replyJumpFailedRef.current.add(replyId); return; }
+        const around = await res.json().catch(() => []);
+        if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
+          replyJumpFailedRef.current.add(replyId);
+          return;
+        }
+        setOlderMessages((prev: any[]) => {
+          const seen = new Set<string>();
+          const all = [...prev, ...around].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+          all.sort((a: any, b: any) => {
+            const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+            return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+          });
+          return all;
+        });
+        requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
+      } catch {
+        replyJumpFailedRef.current.add(replyId);
+      } finally {
+        jumpFetchingRef.current = false;
+      }
+    })();
   };
 
   // B-54: ?message=<id> 付きリンク（サーバー内検索の結果など）で開いた時、
@@ -3357,27 +3593,40 @@ function VoiceChatSidebar({
     }
   };
 
+  const sendingRef = useRef(false);
+  const [sending, setSending] = useState(false);
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
     const finalText = runChatCommand(text) ?? text;
-    const res = await fetch(`/api/channels/${channelId}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
-      const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
-      [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
-      setText(""); setImages([]); setReplyTo(null);
-      getSocket().emit("channel:typing", { channelId, active: false });
-      lastTypingEmitRef.current = 0;
-      const { _notif, ...msg } = data;
-      mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
-    } else {
-      const msg = (data as any)?.error || "メッセージの送信に失敗しました。もう一度お試しください。";
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg, kind: "discord" } }));
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
+        const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
+        [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
+        setText(""); setImages([]); setReplyTo(null);
+        getSocket().emit("channel:typing", { channelId, active: false });
+        lastTypingEmitRef.current = 0;
+        const { _notif, ...msg } = data;
+        mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
+      } else {
+        const msg = (data as any)?.error || "メッセージの送信に失敗しました。もう一度お試しください。";
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg, kind: "discord" } }));
+      }
+    } catch {
+      // 通信失敗も無言にしない (テキスト側と同じトースト)。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました。もう一度お試しください。", kind: "discord" } }));
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
   };
 
@@ -3412,15 +3661,31 @@ function VoiceChatSidebar({
   };
   const saveEdit = async () => {
     if (!editingId) return;
-    const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
-    });
-    if (res.ok) { setEditingId(null); mutate(); }
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
+      });
+      if (res.ok) { setEditingId(null); mutate(); }
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの編集に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの編集に失敗しました。", kind: "discord" } }));
+    }
   };
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
-    const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
-    if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
+      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの削除に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの削除に失敗しました。", kind: "discord" } }));
+    }
   };
   const copyMessageText = async (message: any) => {
     if (!message?.content?.trim()) return;
@@ -3467,10 +3732,18 @@ function VoiceChatSidebar({
     mutateReadStates?.();
   };
   const togglePin = async (m: any) => {
-    const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
-    });
-    if (res.ok) mutate();
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
+      });
+      if (res.ok) mutate();
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "ピン留めの変更に失敗しました。", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ピン留めの変更に失敗しました。", kind: "discord" } }));
+    }
   };
   const beginReply = (m: any) => { setReplyTo(m); setEditingId(null); };
 
@@ -3495,7 +3768,8 @@ function VoiceChatSidebar({
     }
     return out;
   })();
-  const list = showSearch && searchQuery.trim() ? searchResults : mergedMessages;
+  const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
+  const list = showSearch && debouncedSearchQuery.trim() ? (Array.isArray(searchResults) ? searchResults : []) : mergedMessages;
 
   return (
     <aside className="w-[320px] max-w-[80vw] shrink-0 border-l border-app bg-secondary flex flex-col">
@@ -3521,7 +3795,8 @@ function VoiceChatSidebar({
       )}
       {showServerSearch && <ServerSearchModal serverId={serverId} onClose={() => setShowServerSearch(false)} />}
       <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
-        {showSearch && searchQuery.trim() && list?.length === 0 && <div className="text-muted text-center text-sm px-3">「{searchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center text-sm px-3">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
+        {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center text-sm px-3">{searchError}</div>}
         {!showSearch && messages?.length > 0 && hasMoreHistory && (
           <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
             {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}
@@ -3651,6 +3926,13 @@ function VoiceChatSidebar({
           );
         })}
         <div ref={bottomRef} />
+        {newMessageCount > 0 && !isNearBottom && (
+          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>
+            <span className="new-message-jump-dot" />
+            {newMessageCount}件の新着メッセージ
+            <ChevronDown size={16} />
+          </button>
+        )}
       </div>
       {messageContextMenu && (
         <>
@@ -3827,7 +4109,7 @@ function VoiceChatSidebar({
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
           <VoiceMessageRecorder folder="channels" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
-                    <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={14} /></button>
+                    <button className="chat-composer-send shrink-0" onClick={send} disabled={(!text.trim() && images.length === 0) || sending} aria-label="送信"><Send size={14} /></button>
         </div>
       </div>
       )}

@@ -165,6 +165,14 @@ export default function PostComposer({
         body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive }),
       });
       if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
+      // 2026-11-17 11:41 #4: 明示的に押した保存の失敗は無言にしない。
+      // (自動下書きの無言 catch は設計通りだが、こちらはユーザー操作)。
+      else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "下書きの保存に失敗しました", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "下書きの保存に失敗しました", kind: "discord" } }));
     } finally {
       savingDraftRef.current = false;
       setSavingManualDraft(false);

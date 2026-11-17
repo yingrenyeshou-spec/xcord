@@ -41,7 +41,9 @@ async function ensureMember(channelId: string, userId: string) {
     where: { id: channelId },
     select: {
       serverId: true,
+      type: true,
       isPrivate: true,
+      isAnnouncement: true,
       archivedAt: true,
       allowedRoles: true,
       allowedMembers: true,
@@ -59,7 +61,7 @@ async function ensureMember(channelId: string, userId: string) {
   const roles = member.roles.map((r) => r.role);
   const canView = canViewChannel(channel, { isOwner, roles, serverMemberId: member.id });
 
-  return { ok: canView, serverId: channel.serverId, member, archivedAt: channel.archivedAt, isOwner, allowedRoles: channel.allowedRoles, allowedMembers: channel.allowedMembers };
+  return { ok: canView, serverId: channel.serverId, member, archivedAt: channel.archivedAt, type: channel.type, isAnnouncement: channel.isAnnouncement, isOwner, allowedRoles: channel.allowedRoles, allowedMembers: channel.allowedMembers };
 }
 
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -86,8 +88,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const beforeIdParam = searchParams.get("beforeId");
 
   if (q) {
+    // サーバー横断検索と同じく、ブロックしたユーザーのメッセージは除外する。
+    const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
+    const blockedIds = blocks.map((b) => b.blockedId);
     const messages = await prisma.channelMessage.findMany({
-      where: { channelId: params.id, content: { contains: q, mode: "insensitive" } },
+      where: { channelId: params.id, content: { contains: q, mode: "insensitive" }, userId: { notIn: blockedIds } },
       orderBy: { createdAt: "desc" },
       take: 50,
       include: {
@@ -179,12 +184,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (access.archivedAt) {
     return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
   }
+  // フォーラムチャンネルへの直投稿は禁止（フォーラム投稿はスレッド作成経由）。
+  // text（スレッドは type: "text"＋threadOfId）・voice・stage への投稿は従来通り可。
+  if (access.type === "forum") {
+    return NextResponse.json({ error: "フォーラムチャンネルには直接投稿できません" }, { status: 400 });
+  }
   // B-52: チャンネルごとの送信上書き（拒否されると投稿できない）。
   if (!canSendInChannel(
     { allowedRoles: access.allowedRoles, allowedMembers: access.allowedMembers },
     { isOwner: access.isOwner, roles: (access.member?.roles || []).map((r: any) => r.role), serverMemberId: access.member?.id }
   )) {
     return NextResponse.json({ error: "このチャンネルではメッセージを送信できません" }, { status: 403 });
+  }
+  // 告知チャンネルはオーナー／MANAGE_MESSAGES 保持者のみ送信可。
+  if (access.isAnnouncement && !hasServerPermission("MANAGE_MESSAGES", { isOwner: access.isOwner, roles: (access.member?.roles || []).map((r: any) => r.role) })) {
+    return NextResponse.json({ error: "お知らせチャンネルには管理者のみ投稿できます" }, { status: 403 });
   }
   if (access.member?.timeoutUntil && new Date(access.member.timeoutUntil) > new Date()) {
     return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
@@ -309,7 +323,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // サーバーに参加していない人・このチャンネルを見られない人には通知しない(情報漏えい防止)
   const targetIds = Array.from(candidateIds).filter((id) => id !== session.user.id && audienceSet.has(id));
   const notifiableIds = await filterNotifiable(targetIds, "mention");
-  const mentionedTargets = notifiableIds.map((id) => ({ id }));
+  // チャンネルをミュート中／通知レベル「なし」のメンバーにはメンション通知を送らない
+  // （read-states の未読・メンション非表示と同じ判定: muted または notifyLevel=none）。
+  let mentionedTargets = notifiableIds.map((id) => ({ id }));
+  if (notifiableIds.length > 0) {
+    const readStates = await prisma.channelReadState.findMany({
+      where: { userId: { in: notifiableIds }, channelId: params.id },
+      select: { userId: true, muted: true, notifyLevel: true },
+    });
+    const silenced = new Set(
+      readStates.filter((s) => s.muted || s.notifyLevel === "none").map((s) => s.userId)
+    );
+    mentionedTargets = notifiableIds.filter((id) => !silenced.has(id)).map((id) => ({ id }));
+  }
   if (mentionedTargets.length > 0) {
     await prisma.notification.createMany({
       data: mentionedTargets.map((u) => ({

@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { canViewChannel } from "@/lib/permissions";
+import { isUserInVoiceChannel } from "@/lib/voiceRooms";
 import { getStageContext, buildStageState, broadcastStageSpeakers } from "@/lib/stage";
 import { lowerHand } from "@/lib/stageHands";
 
@@ -25,8 +27,22 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!targetId) return NextResponse.json({ error: "userId が必要です" }, { status: 400 });
   const targetMember = await prisma.serverMember.findUnique({
     where: { userId_serverId: { userId: targetId, serverId: params.id } },
+    include: { roles: { include: { role: true } } },
   });
   if (!targetMember) return NextResponse.json({ error: "メンバーが見つかりません" }, { status: 404 });
+  // #23: 昇格対象がこのステージチャンネルを閲覧できるか確認する。
+  // （呼び出し元の閲覧権限は getStageContext で確認済み）
+  if (!canViewChannel(ctx.channel, {
+    isOwner: ctx.server.ownerId === targetId,
+    roles: targetMember.roles.map((r) => r.role),
+    serverMemberId: targetMember.id,
+  })) {
+    return NextResponse.json({ error: "このチャンネルを閲覧できないメンバーはスピーカーにできません" }, { status: 403 });
+  }
+  // #23: 昇格対象がボイスチャンネルに参加しているか確認する。
+  if (!isUserInVoiceChannel(params.channelId, targetId)) {
+    return NextResponse.json({ error: "ボイスチャンネルに参加していないメンバーはスピーカーにできません" }, { status: 403 });
+  }
 
   await prisma.stageSpeaker.upsert({
     where: { channelId_userId: { channelId: params.channelId, userId: targetId } },

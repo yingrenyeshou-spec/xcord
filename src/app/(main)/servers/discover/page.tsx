@@ -1,7 +1,7 @@
 "use client";
 import useSWR from "swr";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Users, Hash, ArrowLeft, Plus, Search } from "lucide-react";
 import CreateServerModal from "@/components/CreateServerModal";
@@ -15,13 +15,23 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function DiscoverServersPage() {
   const router = useRouter();
   const [q, setQ] = useState("");
+  // #38: 1文字ごとに SWR が発火しないよう 300ms デバウンスする
+  // (ServerSearchModal.tsx と同じ方式)。
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQ(q), 300);
+    return () => window.clearTimeout(t);
+  }, [q]);
   const [sort, setSort] = useState<"newest" | "members">("newest");
   const [page, setPage] = useState(1);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
-  const url = `/api/servers/discover?q=${encodeURIComponent(q)}&sort=${sort}&page=${page}&limit=20`;
+  const url = `/api/servers/discover?q=${encodeURIComponent(debouncedQ)}&sort=${sort}&page=${page}&limit=20`;
   const { data, mutate } = useSWR(url, fetcher);
   const servers = data?.servers ?? null;
+  // #38: fetcher は res.ok を見ないため API が {error} を返すと servers は
+  // 永遠に null。エラー時は読み込み中のままにせず表示する。
+  const loadError = typeof data?.error === "string" ? data.error : null;
   const total = data?.total ?? 0;
   const hasMore = !!data?.hasMore;
   // P1-8: 作成モーダルは共通コンポーネントを使う (従来は「左のレールから作れます」の
@@ -82,7 +92,11 @@ export default function DiscoverServersPage() {
         <div className="mb-4 text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{joinError}</div>
       )}
 
-      {!servers && <div className="text-muted">読み込み中...</div>}
+      {loadError && (
+        <div className="mb-4 text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">サーバーの読み込みに失敗しました: {loadError}</div>
+      )}
+
+      {!servers && !loadError && <div className="text-muted">読み込み中...</div>}
       {servers?.length === 0 && <div className="text-muted">条件に合うサーバーがありません。「サーバーを作成」から新しいサーバーを作れます。</div>}
       {servers && servers.length > 0 && (
         <div className="text-sm text-muted mb-3">{total}件のサーバーが見つかりました</div>

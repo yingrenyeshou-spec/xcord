@@ -27,7 +27,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     select: { channelId: true, channel: { select: { serverId: true, isPrivate: true, allowedRoles: true, allowedMembers: true, server: { select: { ownerId: true } } } } },
   });
   if (!message || message.channelId !== params.id) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
-  const member = await prisma.serverMember.findUnique({ where: { userId_serverId: { userId, serverId: params.id } }, include: { roles: { include: { role: true } } } });
+  const member = await prisma.serverMember.findUnique({ where: { userId_serverId: { userId, serverId: message.channel.serverId } }, include: { roles: { include: { role: true } } } });
   if (!member) return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
   const roles = member.roles.map((r) => r.role);
   if (!canViewChannel(message.channel, { isOwner: message.channel.server.ownerId === userId, roles, serverMemberId: member.id })) {
@@ -37,10 +37,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   let reacted: boolean;
   if (existing) {
-    await prisma.channelReaction.delete({ where: { id: existing.id } });
+    try {
+      await prisma.channelReaction.delete({ where: { id: existing.id } });
+    } catch (e: any) {
+      // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
+      if (e?.code !== "P2025") throw e;
+    }
     reacted = false;
   } else {
-    await prisma.channelReaction.create({ data: { userId, messageId, emoji } });
+    try {
+      await prisma.channelReaction.create({ data: { userId, messageId, emoji } });
+    } catch (e: any) {
+      // 並走したリアクションが先に付けられていた場合は現状 (付与済み) を返す。
+      if (e?.code !== "P2002") throw e;
+    }
     reacted = true;
   }
   pushChannelReaction(params.id, { messageId, emoji, reacted, userId });

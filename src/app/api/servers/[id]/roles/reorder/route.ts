@@ -20,16 +20,27 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const body: any = await parseJsonBody(req);
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
-  const roleIds: string[] = Array.isArray(body.roleIds) ? body.roleIds : [];
+  const roleIds: string[] = Array.isArray(body.roleIds) ? [...new Set((body.roleIds as unknown[]).map((v) => String(v)))] : [];
   if (roleIds.length === 0) return NextResponse.json({ error: "roleIdsが必要です" }, { status: 400 });
 
-  const roles = await prisma.role.findMany({ where: { serverId: params.id, id: { in: roleIds } } });
-  if (roles.length !== roleIds.length) return NextResponse.json({ error: "ロールが見つかりません" }, { status: 404 });
+  const allRoles = await prisma.role.findMany({ where: { serverId: params.id }, orderBy: { position: "desc" } });
+  const byId = new Map(allRoles.map((r) => [r.id, r]));
+  for (const id of roleIds) {
+    if (!byId.has(id)) return NextResponse.json({ error: "ロールが見つかりません" }, { status: 404 });
+  }
 
-  const total = roleIds.length;
-  await prisma.$transaction(
-    roleIds.map((id, idx) => prisma.role.update({ where: { id }, data: { position: total - idx } }))
-  );
-  pushServerEvent(params.id, "server:role-update", { action: "reordered", roleIds });
+  // @everyone は常に position 0 に固定し、並び替え対象から外す。
+  const everyone = allRoles.find((r) => r.isEveryone);
+  const given = roleIds.filter((id) => id !== everyone?.id);
+  // 渡されなかったロールも含めて全ロールを対象にし、従来の相対順序を保ったまま末尾に並べる。
+  const givenSet = new Set(given);
+  const rest = allRoles.filter((r) => !r.isEveryone && !givenSet.has(r.id)).map((r) => r.id);
+  const ordered = [...given, ...rest];
+  const total = ordered.length;
+  await prisma.$transaction([
+    ...(everyone ? [prisma.role.update({ where: { id: everyone.id }, data: { position: 0 } })] : []),
+    ...ordered.map((id, idx) => prisma.role.update({ where: { id }, data: { position: total - idx } })),
+  ]);
+  pushServerEvent(params.id, "server:role-update", { action: "reordered", roleIds: ordered });
   return NextResponse.json({ ok: true });
 }

@@ -443,7 +443,7 @@ function makeAiAnswerTitle(answer: string): string {
   return (firstLine || "AI Studio の回答").slice(0, AI_ANSWER_TITLE_MAX);
 }
 
-function PostToXcordModal({ answer, onClose }: { answer: string; onClose: () => void }) {
+function PostToXcordModal({ answer, token, onClose }: { answer: string; token?: string | null; onClose: () => void }) {
   const [title, setTitle] = useState(() => makeAiAnswerTitle(answer));
   const [visibility, setVisibility] = useState<Visibility>("public");
   const [loading, setLoading] = useState(false);
@@ -460,7 +460,9 @@ function PostToXcordModal({ answer, onClose }: { answer: string; onClose: () => 
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: header, aiAnswer: answerForPost, visibility }),
+        // 2026-11-17 11:41 #2: aiAnswerToken はサーバー発行の出所証明。
+        // 無い・不一致だと /api/posts 側で 400 になる (偽装防止)。
+        body: JSON.stringify({ content: header, aiAnswer: answerForPost, aiAnswerToken: token || undefined, visibility }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "投稿に失敗しました");
@@ -636,7 +638,7 @@ export default function AiStudioChat() {
   const [imgProgress, setImgProgress] = useState(0);
   const [dots, setDots] = useState("");
   const [applyMsg, setApplyMsg] = useState<{ id: string; text: string } | null>(null);
-  const [postModalAnswer, setPostModalAnswer] = useState<string | null>(null);
+  const [postModalAnswer, setPostModalAnswer] = useState<{ answer: string; token?: string | null } | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [lastImageForEdit, setLastImageForEdit] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -914,6 +916,9 @@ export default function AiStudioChat() {
             role: "assistant",
             kind: "text",
             content: data.reply,
+            // 2026-11-17 11:41 #2: 回答カード投稿用の出所トークン
+            // (サーバー発行。投稿時に /api/posts 側で検証する)。
+            answerToken: typeof data.answerToken === "string" ? data.answerToken : undefined,
             steps: data.steps,
             tasks: Array.isArray(data.tasks) ? data.tasks : undefined,
             questions: Array.isArray(data.questions) && data.questions.length > 0 ? data.questions : undefined,
@@ -1339,7 +1344,7 @@ export default function AiStudioChat() {
                         <button onClick={() => setInput(m.content.slice(0, 6000))} className="xc-ai-action" title="回答を入力欄へコピー">
                           <MessageSquare size={13} /> 編集して使う
                         </button>
-                        <button onClick={() => setPostModalAnswer(m.content)} className="xc-ai-action" title="Xcordに投稿">
+                        <button onClick={() => setPostModalAnswer({ answer: m.content, token: m.answerToken })} className="xc-ai-action" title="Xcordに投稿">
                           <Share2 size={13} /> Xcordに投稿
                         </button>
                       </div>
@@ -1533,7 +1538,7 @@ export default function AiStudioChat() {
         </div>
       </div>
       {postModalAnswer !== null && (
-        <PostToXcordModal answer={postModalAnswer} onClose={() => setPostModalAnswer(null)} />
+        <PostToXcordModal answer={postModalAnswer.answer} token={postModalAnswer.token ?? null} onClose={() => setPostModalAnswer(null)} />
       )}
     </div>
   );
