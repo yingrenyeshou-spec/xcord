@@ -8,6 +8,7 @@ import { canViewStoryItem } from "@/lib/storyVisibility";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushStoryUpdate } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { isValidReactionEmoji } from "@/lib/validation";
 
 // GET: ストーリー1件を取得し、閲覧権限があれば既読を記録する。
 // 本人が見た場合は、既読者(視聴履歴)一覧もあわせて返す。
@@ -100,6 +101,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   }
   const reaction = typeof body?.reaction === "string" ? body.reaction.slice(0, 8) : null;
+  // DM・グループ・投稿・チャンネルと同じく、絵文字1文字か :name: 形式だけ受け付ける (null は解除)。
+  if (reaction !== null && !isValidReactionEmoji(reaction)) {
+    return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
+  }
 
   const story = await prisma.story.findUnique({
     where: { id: params.id },

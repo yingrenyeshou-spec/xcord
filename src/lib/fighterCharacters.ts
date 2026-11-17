@@ -299,9 +299,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 連段は jabChain (上のキャラ定義) で実装。ここの単発定義はフォールバック。
       jab: { effect: "slash", damage: 3, reach: 40, startup: fr(7), active: fr(2), recovery: fr(14) },
       // 強攻撃: 剣のリーチが長い分、発生は遅め・威力は高め。
-      ftilt: { effect: "slash", damage: 13, startup: fr(15), active: fr(3), recovery: fr(21), baseKb: 560, growthKb: 3.08, lift: 120, reach: 56, radius: 32 }, // 本家: 13%・361°・BKB 55・KBG 82 → 換算 560/3.08
-      utilt: { effect: "slash", damage: 11, startup: fr(8), active: fr(4), recovery: fr(23), baseKb: 240, growthKb: 2.8, lift: 220, reach: 40, radius: 38 },
-      dtilt: { effect: "slash", damage: 9, startup: fr(10), active: fr(3), recovery: fr(17), baseKb: 220, growthKb: 2.6, lift: 80, reach: 48, radius: 30 },
+      ftilt: { effect: "slash", damage: 13, startup: fr(15), active: fr(5), recovery: fr(19), baseKb: 560, growthKb: 3.08, lift: 120, reach: 56, radius: 32 }, // 本家: 13%・361°・BKB 55・KBG 82 → 換算 560/3.08。持続 F15-19 (5F)・総 39F (C-L14)
+      utilt: { effect: "slash", damage: 11, startup: fr(8), active: fr(5), recovery: fr(22), baseKb: 240, growthKb: 2.8, lift: 220, reach: 40, radius: 38 }, // 持続 F8-12 (5F)・総 35F (C-L14)
+      dtilt: { effect: "slash", damage: 9, startup: fr(10), active: fr(2), recovery: fr(18), baseKb: 220, growthKb: 2.6, lift: 80, reach: 48, radius: 30 }, // 持続 F10-11 (2F)・総 30F (C-L14)
       // ダッシュ攻撃: 本家は先端 14.0% / 中間 13.0% / 根元 12.0% (20-23F)。
       // 位置でダメージが変わるため代表値 14.0% とする。
       dash: { effect: "slash", damage: 14, startup: fr(20), active: fr(4), recovery: fr(32) }, // 判定 [20-24]→[20-23] (S-M7。本家)。総 56F 維持。
@@ -311,7 +311,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // ソードビーム (0% 時のみ 5.0%) はエンジンに仕組みがないため未再現。
       fsmash: { effect: "slash", damage: 20, baseKb: 360, growthKb: 4.2, reach: 62, radius: 34, startup: fr(17), active: fr(12), recovery: fr(31), hits: [{ damage: 7.0, startupF: 17, activeF: 2 }, { damage: 13.0, startupF: 27, activeF: 2 }] },
       usmash: { effect: "slash", damage: 18, baseKb: 350, lift: 260, startup: fr(10), active: fr(36), recovery: fr(31), hits: [{ damage: 4.0, startupF: 10, activeF: 4, hitstunMod: 3 }, { damage: 3.0, startupF: 25, activeF: 4, hitstunMod: 3 }, { damage: 11.0, startupF: 41, activeF: 5 }] }, // 3段目: 剣 11.0% / 腕 10.0% / 体 9.0%。1-2段のヒットストゥン補正 +3F (S-HM1。本家 Hitstun 表)
-      dsmash: { effect: "slash", damage: 16, baseKb: 340, startup: fr(12), active: fr(2), recovery: fr(42), backDamage: 12, backFrame: 24 }, // 前 16% F12-13 / 後ろ 12% F24 (138: 前後分離。active 14F→2F、recovery 30F→42F で総F維持。後ろのセミスパイク角度は未検証のため backAngleDeg は付けない)
+      dsmash: { effect: "slash", damage: 16, baseKb: 340, angleDeg: 78, startup: fr(12), active: fr(2), recovery: fr(42), backDamage: 12, backFrames: [24, 25], backAngleDeg: 30 }, // 前 16% F12-13・78° / 後ろ 12% F24-25・30°セミスパイク (C-L7。本家 Dragdown/UFD。138 で入った backFrames/backAngleDeg を使用)
       // 空中攻撃 (本家フレームデータ準拠): 空Nはセックスキック、下空中は剣を下へ
       // 突き刺すメテオ (18%)。ジャンプが低く落下が速い = 復帰は弱め (本家通り)。
       nair: { effect: "slash", damage: 11, startup: fr(7), active: fr(25), recovery: fr(6), landingLagF: 6, autocancel: [[1, 3], [36, Infinity]] }, // 後半 6.0% (9-31F) は未再現

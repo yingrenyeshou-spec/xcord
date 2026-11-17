@@ -8520,7 +8520,12 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               // 部位別ダメージ (NEW_CHARS N1): 多段の各段もチップ・セミスパイクを
               // 解決する (マルス上スマ 2 段目のチップ 17%・空N 2 段目のチップ 9.5%)。
               const mhIsTip = h.tip != null && isTipDistance(f, victim, d);
-              const mhTip = mhIsTip ? h.tip : h.damage * (atk.dmgScale ?? 1);
+              // ため倍率 (C-L16。本家: ためスマッシュはダメージ 1.5 倍。ジャイアント
+              // パンチはダメージに織り込み済みのため掛けない。通常経路と同じ式)。
+              // 地上回転斬りのためは spinCharge→dmgScale 経路のため atk.charge は
+              // 立たず、二重計算にならない。
+              const mhChargeScale = beh === "chargePunch" ? 1 : 1 + 0.5 * (atk.charge ?? 0);
+              const mhTip = mhIsTip ? h.tip * mhChargeScale : h.damage * mhChargeScale * (atk.dmgScale ?? 1);
               // チップ (C-M1): 多段のチップ段も baseKb/growthKb が上がる。
               const mhMult = mhIsTip ? tipperKbMult(f, atk.kind) : null;
               applyHit(state, f, victim, {

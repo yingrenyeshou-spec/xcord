@@ -64,12 +64,17 @@ export default function ExplorePage() {
   useScrollMemory(scrollRef, "explore", !!posts);
 
   const saveSearch = async () => {
-    if (!q.trim()) return;
-    const res = await fetch("/api/me/saved-searches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q.trim() }) });
-    if (res.ok) mutateSaved();
-    else {
-      const data = await res.json().catch(() => ({}));
-      alert(data.error || "保存に失敗しました");
+    if (!q.trim() || saveSearchBusy) return;
+    setSaveSearchBusy(true);
+    try {
+      const res = await fetch("/api/me/saved-searches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q.trim() }) });
+      if (res.ok) mutateSaved();
+      else {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || "保存に失敗しました");
+      }
+    } finally {
+      setSaveSearchBusy(false);
     }
   };
   const deleteSaved = async (id: string) => {
@@ -82,6 +87,7 @@ export default function ExplorePage() {
   };
 
   const [followBusy, setFollowBusy] = useState<string | null>(null);
+  const [saveSearchBusy, setSaveSearchBusy] = useState(false);
   const follow = async (username: string) => {
     if (followBusy) return;
     setFollowBusy(username);
@@ -143,6 +149,7 @@ export default function ExplorePage() {
             <button
               type="button"
               onClick={saveSearch}
+              disabled={saveSearchBusy}
               title="この検索を保存"
               className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-sm font-semibold transition-colors bg-tertiary text-muted hover:text-primary hover:bg-secondary"
             >

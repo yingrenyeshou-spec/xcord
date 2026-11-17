@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/me/saved-searches → 保存した検索一覧（新しい順）
 export async function GET() {
@@ -19,6 +20,10 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 保存した検索の作成は 1 分に 10 回まで (連打・並列リクエストのバースト防止)。
+  if (isRateLimited(`saved-search:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "保存回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => ({}));
   const query = typeof body.query === "string" ? body.query.trim().slice(0, 200) : "";
   if (!query) return NextResponse.json({ error: "検索語が必要です" }, { status: 400 });
@@ -32,9 +37,22 @@ export async function POST(req: Request) {
   const count = await prisma.savedSearch.count({ where: { userId: session.user.id } });
   if (count >= 25) return NextResponse.json({ error: "保存できる検索は25件までです" }, { status: 400 });
 
-  const saved = await prisma.savedSearch.create({
-    data: { userId: session.user.id, query },
-    select: { id: true, query: true, createdAt: true },
-  });
+  let saved;
+  try {
+    saved = await prisma.savedSearch.create({
+      data: { userId: session.user.id, query },
+      select: { id: true, query: true, createdAt: true },
+    });
+  } catch (err: any) {
+    // 並走する POST が先に同じ検索を保存した場合 (P2002) は、既存行を返して 200 にする (500 にしない)。
+    if (err?.code === "P2002") {
+      const dup = await prisma.savedSearch.findUnique({
+        where: { userId_query: { userId: session.user.id, query } },
+        select: { id: true, query: true, createdAt: true },
+      });
+      if (dup) return NextResponse.json({ saved: dup, alreadySaved: true });
+    }
+    throw err;
+  }
   return NextResponse.json({ saved });
 }

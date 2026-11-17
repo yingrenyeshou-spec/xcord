@@ -38,6 +38,7 @@ export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
   const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai">("profile");
   const [msg, setMsg] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [switchUsername, setSwitchUsername] = useState("");
   const [switchPassword, setSwitchPassword] = useState("");
@@ -118,6 +119,9 @@ export default function SettingsPage() {
   }, [me]);
 
   const saveProfile = async () => {
+    if (savingProfile) return;
+    setSavingProfile(true);
+    try {
     const payload: any = { displayName, bio, location: profileLocation, website, birthday: birthday || null, avatarUrl, bannerUrl, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
     if (username.trim() && username.trim() !== me?.username) {
       payload.username = username.trim();
@@ -136,6 +140,9 @@ export default function SettingsPage() {
     }
     setMsg(payload.username ? "プロフィールを保存しました。ユーザー名変更後は再ログイン推奨です" : "プロフィールを保存しました");
     mutate();
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const handleAvatarFile = async (file: File) => {
@@ -531,7 +538,7 @@ export default function SettingsPage() {
               </div>
             </div>
           </div>
-          <button className="btn" onClick={saveProfile}>保存</button>
+          <button className="btn" onClick={saveProfile} disabled={savingProfile}>保存</button>
         </div>
       )}
 

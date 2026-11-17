@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { userListCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 
@@ -30,6 +31,10 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // リスト作成は 1 分に 10 回まで (連打・並列リクエストのバースト防止)。
+  if (isRateLimited(`list:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const parsed = userListCreateSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const count = await prisma.userList.count({ where: { ownerId: session.user.id } });

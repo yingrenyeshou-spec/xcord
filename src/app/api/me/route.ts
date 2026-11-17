@@ -160,7 +160,16 @@ export async function PATCH(req: Request) {
     data.passwordHash = await bcrypt.hash(body.newPassword, 10);
   }
 
-  const updated = await prisma.user.update({ where: { id: session.user.id }, data });
+  let updated: any;
+  try {
+    updated = await prisma.user.update({ where: { id: session.user.id }, data });
+  } catch (err: any) {
+    // 並走する PATCH が先に同じユーザー名を取った場合 (P2002) は 409 にする (500 にしない)。
+    if (err?.code === "P2002") {
+      return NextResponse.json({ error: "そのユーザー名は既に使われています" }, { status: 409 });
+    }
+    throw err;
+  }
   // 在席情報はAPI(DB)を正として、Socket.IOサーバー側へ直接反映する
   if (typeof data.hideOnlineStatus === "boolean" || typeof data.status === "string") {
     pushPresenceSettings(session.user.id, { hidden: data.hideOnlineStatus, status: data.status });
