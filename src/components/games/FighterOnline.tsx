@@ -12,10 +12,8 @@ import {
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId, type HitEffect } from "@/lib/fighterCharacters";
-// VICTORY_POSES はデータ担当が fighterCharacters.ts に追加する (未追加でも
-// 動くよう名前空間 import で読む。なければキャラ名だけ表示)。
-import * as fighterCharactersModule from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
+import { FighterRenderer3D, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import {
   buildStageWishes, cancelQuickplay, createMatch, fetchMyRatings, getMatchId, getMySlot, isSocketConnected, joinMatch, joinQuickplay,
   leaveMatch, onDelay, onEnd, onError, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
@@ -292,7 +290,7 @@ function drawCargoVictim(ctx: Ctx, f: MatchState["fighters"][number], g: MatchSt
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 5;
-  drawCharacter(ctx, f.charId, 0, 0, f.h * 1.25, f.facing, t, "idle", limp);
+  drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, t, "idle", limp);
   ctx.restore();
   // 背負われている目印: 肩の位置に小さなリング
   ctx.save();
@@ -391,7 +389,7 @@ function drawCommandGrabVictim(ctx: Ctx, f: MatchState["fighters"][number], g: M
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 5;
-  drawCharacter(ctx, f.charId, 0, 0, f.h * 1.25, f.facing, t, "idle", limp);
+  drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, t, "idle", limp);
   ctx.restore();
   // 掴まれている目印: 頭上の位置に小さなリング
   ctx.save();
@@ -2272,7 +2270,7 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
   }
 }
 
-// 画面外ルーペ用の簡易ミニファイター (キャラ色の体 + 目 + 足。1.25 倍表示と同じ大きさで描く)。
+// 画面外ルーペ用の簡易ミニファイター (キャラ色の体 + 目 + 足。表示と同じ大きさで描く)。
 function drawMiniFighter(ctx: CanvasRenderingContext2D, charId: string, cx: number, feetY: number, h: number, facing: number) {
   const ch = getCharacter(charId);
   const w = h * 0.62;
@@ -2350,12 +2348,12 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   ctx.lineWidth = 4;
   ctx.strokeStyle = nearBlast && Math.floor(t * 8) % 2 === 0 ? "#ffd60a" : color;
   ctx.stroke();
-  // 中のミニファイター (1.25 倍表示と同じ大きさ。円でクリップする)。
+  // 中のミニファイター (表示と同じ大きさ。円でクリップする)。
   ctx.save();
   ctx.beginPath();
   ctx.arc(lx, ly, R - 3, 0, Math.PI * 2);
   ctx.clip();
-  drawMiniFighter(ctx, f.charId, lx, ly + R * 0.62, f.h * 1.25, f.facing);
+  drawMiniFighter(ctx, f.charId, lx, ly + R * 0.62, f.h, f.facing);
   ctx.restore();
   // 向いている方向の小さな三角 (画面外の居場所を指す)。
   const ang = Math.atan2(sy - ly, sx - lx);
@@ -3186,7 +3184,7 @@ function drawSteveWeapon(
   if (!cls) return;
   if (steveToolTier(f) === "fist") return; // ツール破損時は素手 (本家 §7)。
   const def = attackDefOf(f, kind);
-  const u = (f.h * 1.25) / 66;
+  const u = f.h / 66;
   // 手の位置 (ベクター体の攻撃腕と同じ式)。
   const handX = (14 + anim.armReach * 16) * u;
   const handY = (-4 - anim.armUp * 10) * u;
@@ -3516,7 +3514,7 @@ function drawAttackOverlay(
     (kind === "upB" && (f.charId === "donkeyKong" || f.charId === "bowser")) ||
     (kind === "nair" && f.charId === "bowser");
   if (spinning) return;
-  const u = (f.h * 1.25) / 66;
+  const u = f.h / 66;
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(facing, 1);
@@ -3617,7 +3615,7 @@ function drawStateOverlay(
     f.grabbing == null && f.grabbedBy == null && f.landingLag <= 0 && f.jumpSquat <= 0 &&
     f.grabWhiff <= 0 && getupAttackTime(f) <= 0 && !f.prevDown;
   if (resting) return;
-  const u = (f.h * 1.25) / 66;
+  const u = f.h / 66;
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(facing, 1);
@@ -3892,7 +3890,11 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     const runMax = 410 * ch.runSpeed;
     const runFrac = Math.min(1, Math.max(0, (speed - walkMax) / Math.max(1, runMax - walkMax)));
     const phase = (f.x * 0.045) / (Math.PI * 2);
-    const key = f.dashing ? (f.runT > 0.35 ? "run" : "dash") : runFrac > 0.5 ? "run" : "walk";
+    // 速度で歩き/走りを決める。f.dashing は地上移動 0.1 秒で true になる
+    // 「移動中」フラグなので、歩きでも true になりダッシュ/走りフレームが
+    // 選ばれてしまう (後退時の歩きがダッシュに見える原因)。runFrac (速度比)
+    // で判定し、走り速度のときだけ初速ダッシュ (0.35s) → 走りの区別をする。
+    const key = runFrac > 0.5 ? (f.runT > 0.35 ? "run" : "dash") : "walk";
     return getFighterStateFrame(f.charId, key, phase);
   }
   // 待機 (1枚絵)。
@@ -3923,10 +3925,6 @@ function fighterResultRank(a: { stocks: number; kos: number; dealt: number }, b:
   if (b.kos !== a.kos) return b.kos - a.kos;
   return b.dealt - a.dealt;
 }
-// 勝利ポーズのラベル (データ担当が fighterCharacters.ts に追加する VICTORY_POSES。
-// 未追加でも動くよう名前空間 import で読む。なければキャラ名だけ表示)。
-const VICTORY_POSES: Partial<Record<CharacterId, string>> =
-  (fighterCharactersModule as unknown as { VICTORY_POSES?: Partial<Record<CharacterId, string>> }).VICTORY_POSES ?? {};
 // エンジンが追加するフィールド (未追加でも動くよう any 経由で読む)。
 function engineExtra(m: MatchState): {
   sds: [number, number];
@@ -5527,7 +5525,7 @@ function drawFighter(
     const respawnAnim = computeFighterAnim(f, t);
     ctx.save();
     ctx.globalAlpha = Math.sin(t * 30) > 0 ? 0.55 : 0.25;
-    drawCharacter(ctx, f.charId, f.x + f.w / 2, f.y + f.h / 2, f.h * 1.25, f.facing, t, "idle", respawnAnim, charExtra);
+    drawCharacter(ctx, f.charId, f.x + f.w / 2, f.y + f.h / 2, f.h, f.facing, t, "idle", respawnAnim, charExtra);
     ctx.restore();
     return;
   }
@@ -5552,7 +5550,7 @@ function drawFighter(
   // エンジンが f.hitShake に入れる (被弾側 ~1.0、攻撃側 ~0.35)。影や地面の土には付けず、体だけ揺らす)。
   const hitShx = f.hitShake > 0 ? Math.sin(t * 90) * f.hitShake * 6 : 0;
   const hitShy = f.hitShake > 0 ? Math.cos(t * 90) * f.hitShake * 3 : 0;
-  // 見やすく描くための拡大サイズ (表示のみ。判定は f.w/f.h のまま)。
+  // シールドの泡の基準サイズ (体の描画は f.h そのもの。判定は f.w/f.h のまま)。
   const dw = f.w * 1.25;
   const dh = f.h * 1.25;
   // 埋まっている (DK ヘッドバット): 地面に沈める量と、もがきの横揺れ
@@ -5691,7 +5689,9 @@ function drawFighter(
     const recT = Math.max(0, f.attack.t - sd.startup - sd.active);
     spinAngle = (spinT / Math.max(0.001, sd.active)) * Math.PI * 2 * Math.max(0, 1 - recT / 0.25);
   }
-  // 見やすく: 少し大きく描き、ドロップシャドウを付ける。
+  // ドロップシャドウを付ける。体の大きさは f.h そのもの (本家実測: Link 立ち姿
+  // 130px / 1.40 = 93px = f.h、Chrom 205px / 2.33 = 88px = f.h。旧 1.25 倍は
+  // レンダー・トレース絵とも余白がないため 25% 大きく、足が 0.125×h 沈んでいた)。
   ctx.save();
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
@@ -5702,7 +5702,7 @@ function drawFighter(
     ctx.beginPath();
     ctx.rect(-10000, -10000, 20000, (f.y + f.h) + 10000);
     ctx.clip();
-    drawCharacter(ctx, f.charId, cx + buryWiggle + hitShx, cy + burySink + hitShy, dh, drawFacing, t, pose, anim, charExtra);
+    drawCharacter(ctx, f.charId, cx + buryWiggle + hitShx, cy + burySink + hitShy, f.h, drawFacing, t, pose, anim, charExtra);
     ctx.restore();
   } else {
     if (spinAngle !== 0) {
@@ -5711,7 +5711,7 @@ function drawFighter(
       ctx.rotate(spinAngle);
       ctx.translate(-(cx + hitShx), -(cy + hitShy));
     }
-    drawCharacter(ctx, f.charId, cx + hitShx, cy + hitShy, dh, drawFacing, t, pose, anim, charExtra);
+    drawCharacter(ctx, f.charId, cx + hitShx, cy + hitShy, f.h, drawFacing, t, pose, anim, charExtra);
     if (spinAngle !== 0) ctx.restore();
   }
   ctx.restore();
@@ -5756,7 +5756,7 @@ function drawFighter(
     drawSteveWeapon(ctx, f, anim, cx + hitShx, cy + hitShy, drawFacing, t);
     const elytraT = (f as unknown as { steveElytraT?: number }).steveElytraT ?? 0;
     if (elytraT > 0 && !(f.attack && f.attack.kind === "upB")) {
-      drawSteveElytraWings(ctx, cx + hitShx, cy + hitShy, drawFacing, f.vx, f.vy, t, (f.h * 1.25) / 66);
+      drawSteveElytraWings(ctx, cx + hitShx, cy + hitShy, drawFacing, f.vx, f.vy, t, f.h / 66);
     }
   }
   // 攻撃ポーズのオーバーレイ: レンダー表示のときだけ腕・足・武器を描く
@@ -5916,7 +5916,7 @@ function drawFighter(
 
   // サムスのアームキャノンの光 (V-C5): ため量で光る球。フルチャージは強く光る。
   if (f.charId === "samus" && f.samusCharging) {
-    const cu = (f.h * 1.25) / 66;
+    const cu = f.h / 66;
     const cannonX = cx + drawFacing * (14 + anim.armReach * 16) * cu;
     const cannonY = cy + (-4 - anim.armUp * 10) * cu;
     ctx.save();
@@ -5998,9 +5998,9 @@ function drawFighter(
       // 高速移動: 残像 (速度の逆向きに薄く2体) + 素早い移動の線
       ctx.save();
       ctx.globalAlpha = 0.22;
-      drawCharacter(ctx, f.charId, cx - f.vx * 0.03, cy - f.vy * 0.03, f.h * 1.25, f.facing, t, pose, anim, charExtra);
+      drawCharacter(ctx, f.charId, cx - f.vx * 0.03, cy - f.vy * 0.03, f.h, f.facing, t, pose, anim, charExtra);
       ctx.globalAlpha = 0.12;
-      drawCharacter(ctx, f.charId, cx - f.vx * 0.06, cy - f.vy * 0.06, f.h * 1.25, f.facing, t, pose, anim, charExtra);
+      drawCharacter(ctx, f.charId, cx - f.vx * 0.06, cy - f.vy * 0.06, f.h, f.facing, t, pose, anim, charExtra);
       ctx.restore();
       ctx.save();
       ctx.strokeStyle = "rgba(255,255,255,0.6)";
@@ -6080,7 +6080,7 @@ function drawFighter(
       ctx.restore();
     } else if (f.charId === "steve") {
       // エリトラ: 背中に灰色の滑空翼 (本家は灰色。白い膜ではない) + 後ろに白い速度線
-      drawSteveElytraWings(ctx, cx, cy, drawFacing, f.vx, f.vy, t, (f.h * 1.25) / 66);
+      drawSteveElytraWings(ctx, cx, cy, drawFacing, f.vx, f.vy, t, f.h / 66);
       ctx.save();
       ctx.strokeStyle = "rgba(255,255,255,0.55)";
       ctx.lineWidth = 2;
@@ -6211,7 +6211,7 @@ function drawFighter(
     const pWindup = f.attack.t < pDef.startup;
     const pActive = f.attack.t >= pDef.startup && f.attack.t <= pDef.startup + pDef.active;
     if (pWindup || pActive) {
-      const fu = (f.h * 1.25) / 66;
+      const fu = f.h / 66;
       const fistX = cx + drawFacing * (14 + anim.armReach * 16) * fu;
       const fistY = cy + (-4 - anim.armUp * 10) * fu;
       const fl = pWindup ? 0.5 + (f.attack.t / pDef.startup) * 0.5 : 1;
@@ -6874,6 +6874,11 @@ export default function FighterOnline() {
   const [copied, setCopied] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  // 3D 表示 (既定 OFF。WebGL が使えない・失敗した場合は自動で 2D に戻る)。
+  const [use3d, setUse3d] = useState(false);
+  // 描画ループは [phase] 固定の effect のため、3D の ON/OFF は ref 経由で読む。
+  const use3dRef = useRef(false);
+  useEffect(() => { use3dRef.current = use3d; }, [use3d]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
   const [padName, setPadName] = useState<string | null>(null);
@@ -6935,6 +6940,10 @@ export default function FighterOnline() {
   const [inviteBusy, setInviteBusy] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // 3D 表示 (WebGL ビルボード) 用。失敗したら 2D にフォールバックする。
+  const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const renderer3dRef = useRef<FighterRenderer3D | null>(null);
+  const bgStage3dRef = useRef<string | null>(null);
   const stateRef = useRef<MatchState | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const edgeRef = useRef<Set<string>>(new Set());
@@ -7302,6 +7311,48 @@ export default function FighterOnline() {
     canvas.height = STAGE_H * dpr;
     ctx.scale(dpr, dpr);
     let raf = 0;
+
+    // 3D 描画 (1フレーム。背景・足場・ファイターを WebGL ビルボードで描く)。
+    // 成功したら true、失敗したら false (呼び出し側は 2D 描画に戻る)。
+    // 2D はエフェクト (飛び道具・スティーブ・火花・土ぼこりなど) だけ残す。
+    const render3dFrame = (m: MatchState, camX: number, camY: number, camScale: number): boolean => {
+      const glCanvas = glCanvasRef.current;
+      if (!glCanvas) return false;
+      let r = renderer3dRef.current;
+      if (!r) {
+        r = new FighterRenderer3D(glCanvas);
+        renderer3dRef.current = r;
+        if (!r.init()) return false;
+      }
+      if (!r.ready) return false;
+      // 背景はステージ切替時に1回だけ描く (2倍解像度。アニメ・視差は静止画になる v1 の制約)。
+      if (bgStage3dRef.current !== m.stageId) {
+        const bg = document.createElement("canvas");
+        bg.width = STAGE_W * 2;
+        bg.height = STAGE_H * 2;
+        const bctx = bg.getContext("2d");
+        if (!bctx) return false;
+        bctx.scale(2, 2);
+        drawStageBackdrop(bctx, m.stageId, 0, STAGE_W / 2, 340);
+        r.setBackground(bg);
+        bgStage3dRef.current = m.stageId;
+      }
+      r.setPlatforms(m.platforms);
+      const rect = glCanvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) r.resize(rect.width, rect.height);
+      const fighters: Fighter3DInput[] = [];
+      for (const f of m.fighters) {
+        const frameImg = fighterFrameFor(f);
+        let img = frameImg?.img ?? null;
+        if (!img || !img.complete || img.naturalWidth <= 0) img = getFighterRender(f.charId);
+        if (!img || !img.complete || img.naturalWidth <= 0) return false;
+        fighters.push({
+          charId: f.charId, x: f.x, y: f.y, w: f.w, h: f.h, facing: f.facing,
+          img, rage: isRaging(f), burySink: f.buried > 0 ? f.h * 0.72 : 0,
+        });
+      }
+      return r.render({ x: camX, y: camY, scale: camScale }, fighters, m.time);
+    };
     // KO スプラッシュと衝撃波リングを描く (カメラ座標系の中で呼ぶ)。
     const drawFx = () => {
       ringRef.current = ringRef.current.filter((r) => r.life > 0);
@@ -7443,8 +7494,12 @@ export default function FighterOnline() {
       // ふっとび先読み (C15): ふっとび中のファイターの速度 (0.1 秒先) で外接矩形を
       // 広げる。目標点への加算はクランプに負けて潰れていたため、ボックス自体に
       // 含める (C-7)。
-      let minX = Math.min(f0.x, f1.x) - 140;
-      let maxX = Math.max(f0.x + f0.w, f1.x + f1.w) + 140;
+      // 横の余白 220 (本家実測 2026-11-18: 中距離・密着の2点から逆算。
+      // 中距離 268px 離れで 1.68 倍 → 可視幅 762、密着 69px 離れで 2.33 倍 →
+      // 可視幅 549。両方とも (可視幅 − 2人の幅) / 2 ≒ 213〜220 になる。
+      // 旧 140 では中距離で 2.13 倍まで寄りすぎ、本家より寄りすぎていた)。
+      let minX = Math.min(f0.x, f1.x) - 220;
+      let maxX = Math.max(f0.x + f0.w, f1.x + f1.w) + 220;
       let minY = Math.min(f0.y, f1.y) - 110;
       let maxY = Math.max(f0.y + f0.h, f1.y + f1.h) + 110;
       for (const f of m.fighters) {
@@ -7460,7 +7515,14 @@ export default function FighterOnline() {
       // ズーム下限はステージのブラスト幅から決める (両端にいても画面内に収まる)。
       const blast0 = getStage(m.stageId).blast;
       const minScale = STAGE_W / (blast0.right - blast0.left);
-      let targetScale = Math.min(1.45, Math.max(minScale, fitScale));
+      // ズーム上限 2.3 (本家実測 2026-11-18: スマブラSP 終点 1v1 動画
+      // Chrom vs Link 720p。離れている時リンク ~130px → 1.40、中距離クロム
+      // ~148px → 1.68、密着時クロム ~205px → 2.33。マルス/クロム h=88)。
+      // 旧 1.45 は本家の「離れている時」の倍率でしかなく、密着しても寄らな
+      // かった (マリオ 78px が 113px = 画面高の 15.7% 止まり)。2.3 なら
+      // マリオ 179px = 25% で本家の密着感になる。可視幅 1280/2.3 = 557px
+      // (終点 860px の 65%) でステージも見切れない。
+      let targetScale = Math.min(2.3, Math.max(minScale, fitScale));
       // 目標点はボックス中心 (ふっとび先読み込み)。
       let mx = (minX + maxX) / 2;
       let my = (minY + maxY) / 2;
@@ -7475,7 +7537,7 @@ export default function FighterOnline() {
         // 追い続け、ブラスト縮小に連動してズームインするだけ。倍率は仮置き
         // (本家の Sudden Death 中のズーム倍率は未確認)。旧仕様は開始時に視点が
         // 中央へ飛んでいた。
-        targetScale = Math.min(1.45, targetScale * (1 + (1 - m.blastScale) * 0.8));
+        targetScale = Math.min(2.3, targetScale * (1 + (1 - m.blastScale) * 0.8));
       }
       // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
       const kScale = 1 - Math.exp(-dtS / 0.2);
@@ -7495,7 +7557,8 @@ export default function FighterOnline() {
       ctx.save();
       // ズームは排他 (§37)。優先度: finish > ko > special > hit。旧仕様は ko・finish・
       // special・hit を独立に掛け算し、最悪で基本 1.45 倍 × 各ズーム ≒ 3 倍まで跳ねた。
-      // 合成ズームは基本スケールの 1.4 倍を上限とする。
+      // 合成ズームは基本スケールの 1.4 倍を上限とする。基本の上限が 2.3 になったため
+      // 合成後の総ズームは 2.8 で頭打ちする (2.3 × 仕上げ 1.38 = 3.17 は寄りすぎ)。
       const kz = m.koZoom;
       const sz = m.specialZoom;
       const fz = m.finishZoom;
@@ -7528,6 +7591,8 @@ export default function FighterOnline() {
       }
       zoomMul = Math.min(zoomMul, 1.4);
       scale *= zoomMul;
+      // 合成後の総ズーム上限 2.8 (基本 2.3 × 仕上げ 1.38 = 3.17 は寄りすぎるため)。
+      scale = Math.min(scale, 2.8);
       cx += (zx - cx) * zoomW;
       cy += (zy - cy) * zoomW;
       // 画面シェイク (C12 / C8): カメラを動かす方式 (桜井式)。ステージ + ファイター全体が揺れる。
@@ -7541,7 +7606,14 @@ export default function FighterOnline() {
       // 視差には合成後の中心 (cx/cy) を渡す (C8。旧 cam.x/cam.y では KO ズーム中にずれていた)。
       // シェイクの減衰はエンジン側 (tickOnce。サーバ側も共有) で行う (C1)。
       // UI 側の減衰行は二重減衰になるため廃止。
-      drawStage(ctx, m.stageId, m.time, m.platforms, cx, cy);
+      // 3D 表示: 背景・足場・ファイターを WebGL で描けたら 2D の drawStage / drawFighter
+      // は飛ばす (2D はエフェクトだけ)。失敗したら 2D に戻る。シェイクはカメラ中心に
+      // 画面→ワールド換算 (-sh/scale) で入れる。
+      let did3d = false;
+      if (use3dRef.current) {
+        did3d = render3dFrame(m, cx - sh.x / scale, cy - sh.y / scale, scale);
+      }
+      if (!did3d) drawStage(ctx, m.stageId, m.time, m.platforms, cx, cy);
       // スペシャルズーム / フィニッシュズームの立ち上がり (C2・C9): 青・赤の火花だけ出す
       // (オンラインにスローは入れない。パリィスローだけクライアント側で再現する)。
       const szOn = !!(sz && sz.t > 0);
@@ -7560,7 +7632,8 @@ export default function FighterOnline() {
       drawSteveWorld(ctx, m);
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
-      m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, i === mySlotRef.current - 1 ? myColorRef.current : 0));
+      // 3D 表示が成功したフレームはファイターも 3D で描き済みのため 2D は飛ばす。
+      if (!did3d) m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, i === mySlotRef.current - 1 ? myColorRef.current : 0));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
       updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time);
@@ -8510,6 +8583,9 @@ export default function FighterOnline() {
             </div>
             <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
             <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95" />
+            <button type="button" onClick={() => setUse3d((v) => !v)} title="3D表示 (WebGL ビルボード) / 2D表示を切り替え" className="flex h-9 items-center rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
+              {use3d ? "3D" : "2D"}
+            </button>
           </div>
           {/* P0-B: 回線状態 (対戦中のみ。数字は fighter:netstats から)。 */}
           {phase === "fight" && net && netQ && (
@@ -8526,7 +8602,9 @@ export default function FighterOnline() {
           )}
 
           <div className="relative overflow-hidden rounded-2xl border border-white/15">
-            <canvas ref={canvasRef} className="block h-auto w-full" style={{ aspectRatio: "16 / 9" }} />
+            {/* 3D 表示時は WebGL キャンバスが下、2D キャンバスが上の重ね描き。2D は透明部分から 3D が透ける */}
+            <canvas ref={glCanvasRef} className="absolute inset-0 z-0 block h-full w-full" style={{ aspectRatio: "16 / 9", display: use3d ? "block" : "none" }} />
+            <canvas ref={canvasRef} className="relative z-10 block h-auto w-full" style={{ aspectRatio: "16 / 9" }} />
             {/* ?netdbg=1: デバッグオーバーレイ (D/K/RTT/drops)。 */}
             {netdbg && phase === "fight" && (
               <div className="pointer-events-none absolute left-2 top-2 z-20 rounded-lg bg-black/70 px-2 py-1 font-mono text-[11px] leading-5 text-green-300">
@@ -8660,7 +8738,6 @@ export default function FighterOnline() {
                       <span className="rounded-full bg-yellow-400 px-2.5 py-0.5 text-[11px] font-black text-slate-900">1位 🏆</span>
                       <FighterRenderThumb charId={endInfo.winner === 1 ? hud.p1.charId : hud.p2.charId} size={120} />
                       <span className="fg-font text-base font-black text-white">{endInfo.winner === 1 ? hud.p1.name : hud.p2.name}</span>
-                      <span className="text-xs font-bold text-amber-200">{VICTORY_POSES[endInfo.winner === 1 ? hud.p1.charId : hud.p2.charId] ?? ""}</span>
                     </div>
                   </div>
                   {/* パネル: KOs / Falls / SDs / 与ダメ / 被ダメ / Total。 */}
