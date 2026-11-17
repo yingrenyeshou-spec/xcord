@@ -172,6 +172,11 @@ export const STAGES: StageDef[] = [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
+    // 上ブラスト: -480 (足場上 1040px) を維持する。-270 (830px) に下げると
+    // マリオ上スマの撃墜%は本家並み (~105%) になるが、地上からのフル復帰
+    // (§6: クルールの到達点 -477) がブラストを越えて自滅するため両立しない。
+    // 縦の撃墜力はブラストではなく技側の vyMult で調整する (S-HS1相当)。
+    // 他 8 ステージも -480 のまま (本家はステージごとに違う。別途要調査)。
     blast: { left: -170, right: 1450, top: -480, bottom: 1120 },
     theme: "dusk",
   },
@@ -2816,6 +2821,10 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.startup = st.startupF / 60; d.startupF = st.startupF;
       d.active = st.activeF / 60; d.activeF = st.activeF;
       d.recovery = st.recoveryF / 60; d.recoveryF = st.recoveryF;
+      // 段別ふっとび (S-HM1相当: マリオは本家換算 1段 204/0.31・2段 204/0.28・
+      // 3段 598/1.20。未指定の段は弱定義の baseKb/growthKb のまま)。
+      if (st.baseKb != null) d.baseKb = st.baseKb;
+      if (st.growthKb != null) d.growthKb = st.growthKb;
       // 連段の各段は単発ヒット。元の弱定義に hits[] があるキャラ (DK・クルールは
       // 旧「全段を1技の多段ヒットで表現」の名残) はここで消さないと二重ヒットになる。
       d.hits = undefined;
@@ -2921,12 +2930,16 @@ function hitlagSeconds(damage: number, electric: boolean, onShield: boolean, h =
     こちらの KB は本家の約 5.4 倍のスケール (px 換算) なので割って換算する。
     バルーンふっとび (GAME_FEEL §2): 32F 超は 32 + 0.1455×(KB−82.5) で
     頭打ち (200KB で上限 49.1F。145KB なら 41F)。32F 以下は線形式のまま。
-    旧上限 90F は廃止 (本家はバルーンで実効ヒットストゥンが頭打ちになる)。 */
+    S-HS1: 200KB 超は (KB−200)×0.25 で再伸長する (本家 Hitstun 記事:
+    FAF80 の頭打ちの先は (KB−200)×0.25。250KB なら 61.6F、300KB なら 74.1F)。
+    90F の上限 (Math.min(1.5, ...)) は残す。 */
 function hitstunSeconds(kb: number): number {
   const kbReal = kb / 5.4;
   let frames = 0.4 * kbReal - 1;
   if (frames > 32) {
-    frames = Math.min(32 + 0.1455 * (kbReal - 82.5), 32 + 0.1455 * (200 - 82.5));
+    frames = kbReal > 200
+      ? 32 + 0.1455 * (200 - 82.5) + (kbReal - 200) * 0.25
+      : 32 + 0.1455 * (kbReal - 82.5);
   }
   return Math.max(4 / 60, Math.min(1.5, frames / 60));
 }

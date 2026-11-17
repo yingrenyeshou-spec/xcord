@@ -2484,6 +2484,13 @@ function getFighterRender(charId: CharacterId): HTMLImageElement | null {
   if (!img || !img.complete || img.naturalWidth === 0) return null;
   return img;
 }
+// P0-G: キャッシュにある画像だけ返す (fetch は開始しない)。ロビーの
+// 選択セルはこれで「読み込み済みのものだけ表示」にする。
+function getCachedFighterRender(charId: CharacterId): HTMLImageElement | null {
+  const img = RENDER_CACHE.get(charId);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return img;
+}
 // ===== 1F フレーム絵ローダー (138) =====
 // public/fighter-frames/<char>/<move>/manifest.json を読み、選択したキャラの
 // 技のフレームだけ遅延読み込みする (全キャラ・全技を事前読込しない。軽量のため)。

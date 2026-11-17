@@ -139,7 +139,7 @@ export type GetupAttackDef = { damage: number; startF: number; endF: number; tot
 
 /** 弱の連段の 1 段 (C-MA11)。chainFromF はこの段から次の段への移行受付の開始
     フレーム (未指定は 5F)。最終段は chainFromF を持たない。 */
-export type JabStageDef = { damage: number; startupF: number; activeF: number; recoveryF: number; chainFromF?: number; tip?: number; loop?: boolean };
+export type JabStageDef = { damage: number; startupF: number; activeF: number; recoveryF: number; chainFromF?: number; tip?: number; loop?: boolean; /** 段別ふっとび (本家 BKB/KBG 換算。未指定時は弱定義の baseKb/growthKb) */ baseKb?: number; growthKb?: number };
 
 /** 回避のフレームデータ [総フレーム, 無敵開始フレーム, 無敵終了フレーム] (本家準拠)。
     その場回避の総Fは UFD の2数表記 (例: マリオ「20/25」) のうち後者を総Fとして
@@ -234,16 +234,16 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 床起き上がり攻撃 (C-MA15。Dragdown): 仰向け 7% F19-25・総 45F、うつ伏せ 5% F16-22・総 45F。
     getupAttack: { back: { damage: 7, startF: 19, endF: 25, totalF: 45 }, front: { damage: 7, startF: 16, endF: 22, totalF: 45 } },
     // 弱の連段 (C-MA11。UFD): 弱1 2.2% F2-3・総 19F (F5 から弱2へ)、弱2 1.7% F2-3・総 21F (F6 から弱3へ)、弱3 4.0% F3-4・総 33F。
-    jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5 }, { damage: 1.7, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28 }] },
+    jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5, baseKb: 204, growthKb: 0.31 }, { damage: 1.7, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6, baseKb: 204, growthKb: 0.28 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28, baseKb: 598, growthKb: 1.20 }] },
     colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
     moves: {
       // 弱攻撃: 本家は 3 連ジャブ (2.2/1.7/4.0%、発生 2/2/3F、総 19/21/33F)。
       // 連段は jabChain (上のキャラ定義) で実装。ここの単発定義は崖上がり攻撃の
       // ジャブ流用と、連段を使わない場合のフォールバック (総 19F。jabChain 第1段と同じ 2.2%/2F/19F。138 で訂正)。
-      jab: { damage: 2.2, startup: fr(2), active: fr(2), recovery: fr(15) },
+      jab: { damage: 2.2, baseKb: 204, growthKb: 0.31, startup: fr(2), active: fr(2), recovery: fr(15) },
       // 強攻撃 (チルト): 方向を押しながら攻撃をタップで即発動。横強は中距離の牽制、
       // 上強は速い対空、下強は低い牽制。
-      ftilt: { damage: 7, startup: fr(5), active: fr(3), recovery: fr(17), baseKb: 220, growthKb: 2.6, lift: 120, reach: 42, radius: 32 },
+      ftilt: { damage: 7, startup: fr(5), active: fr(3), recovery: fr(17), baseKb: 543, growthKb: 1.57, lift: 120, reach: 42, radius: 32 }, // 本家: 7%・361°・BKB 55・KBG 70 → 換算 543/1.57 (旧 220/2.6 は弱すぎた。fsmash 350/4.3 と同じ換算式)
       utilt: { damage: 5.5, startup: fr(5), active: fr(7), recovery: fr(17), baseKb: 220, growthKb: 2.6, lift: 220, reach: 30, radius: 38 }, // 持続 7F (C-MA10。本家 F5-11、総 29F)
       dtilt: { damage: 7, startup: fr(5), active: fr(3), recovery: fr(19), baseKb: 200, growthKb: 2.4, lift: 80, reach: 40, radius: 30 }, // 遠は 5.0% (近/遠の2段階は位置で変わるため代表値 7.0%)
       // ダッシュ攻撃: 本家は前半 8.0% (6-9F) / 後半 6.0% (10-25F)。後半は
@@ -251,7 +251,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 伸ばし単発 8.0% とする (後半ダメージは未再現)。
       dash: { damage: 8, startup: fr(6), active: fr(20), recovery: fr(11), hits: [{ damage: 8, startupF: 6, activeF: 4 }, { damage: 6, startupF: 10, activeF: 16 }] }, // 前半 8% F6-9 / 後半 6% F10-25 (S-M7。本家)
       fsmash: { effect: "flame", damage: 14.7, tip: 17.8, baseKb: 350, growthKb: 4.3, reach: 48, radius: 36, startup: fr(15), active: fr(3), recovery: fr(29) }, // 遠 17.8%・持続 3F (C-MA13。本家 F15-17、総 47F)
-      usmash: { damage: 14, baseKb: 340, lift: 260, startup: fr(9), active: fr(4), recovery: fr(26) }, // 持続 4F (C-MA13。本家 F9-12、総 39F)。頭部無敵 9-12F はエンジン側で実装
+      usmash: { damage: 14, baseKb: 393, growthKb: 3.76, angleDeg: 83, vyMult: 2.87, lift: 260, startup: fr(9), active: fr(4), recovery: fr(26) }, // 本家: 14%・83°・BKB 32・KBG 94 → 換算 393/3.76 (旧 340/既定 4.3)。vyMult 2.87 (既定 2.5): 上ブラスト -480 (1040px) で撃墜境界を ~105% にする較正値。速度 +12% → 上昇 +26%。持続 4F (C-MA13。本家 F9-12、総 39F)。頭部無敵 9-12F はエンジン側で実装
       dsmash: { damage: 10, baseKb: 330, startup: fr(5), active: fr(2), recovery: fr(36), backDamage: 12, backFrame: 14, backAngleDeg: 30 }, // 前 F5-6・後ろ F14 のみ 12%・角度 30° (C-MA9。本家、総 43F)
       // 空中攻撃 (本家フレームデータ準拠): 空Nはセックスキック (判定が長く残る)、
       // 空前は 16F 発生・14%、空後は 6F 発生・10.5%、空上は 4F 発生・7%、

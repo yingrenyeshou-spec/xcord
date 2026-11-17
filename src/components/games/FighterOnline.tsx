@@ -18,10 +18,11 @@ import * as fighterCharactersModule from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import {
   createMatch, getMatchId, getMySlot, isSocketConnected, joinMatch,
-  leaveMatch, onEnd, onError, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
+  leaveMatch, onDelay, onEnd, onError, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
   onRematchDeclined, onRematchRequest, onStart, onState, requestRematch,
   respondRematch, sendInput,
-  type FighterEndInfo, type FighterStartInfo,
+  type FighterAck, type FighterDelayInfo, type FighterEndInfo, type FighterNetStats,
+  type FighterStartInfo,
 } from "@/lib/fighterNet";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
@@ -3528,6 +3529,13 @@ function getFighterRender(charId: CharacterId): HTMLImageElement | null {
   if (!img || !img.complete || img.naturalWidth === 0) return null;
   return img;
 }
+// P0-G: キャッシュにある画像だけ返す (fetch は開始しない)。ロビーの
+// 選択セルはこれで「読み込み済みのものだけ表示」にする。
+function getCachedFighterRender(charId: CharacterId): HTMLImageElement | null {
+  const img = RENDER_CACHE.get(charId);
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return img;
+}
 // ===== 1F フレーム絵ローダー (138) =====
 // public/fighter-frames/<char>/<move>/manifest.json を読み、選択したキャラの
 // 技のフレームだけ遅延読み込みする (全キャラ・全技を事前読込しない。軽量のため)。
@@ -6303,12 +6311,14 @@ function lerpOnlineState(prev: MatchState, curr: MatchState, alpha: number): Mat
 // キャラ選択グリッド用のレンダーサムネイル。画像が無い (404) 間は色ドットを表示する。
 // レンダーは base64 テキスト経由で読むため、Game の PortraitCanvas と同じく
 // loadFighterRender + 完了時の再描画 (renderTick) を使う。
-function FighterRenderThumb({ charId, size = 48, face = false }: { charId: CharacterId; size?: number; face?: boolean }) {
+// P0-G: load=false (ロビー選択セル) では fetch を開始せず、キャッシュに
+// ある読み込み中の画像だけ購読する。選択時の読み込みは selectOnlineChar が行う。
+function FighterRenderThumb({ charId, size = 48, face = false, load = true }: { charId: CharacterId; size?: number; face?: boolean; load?: boolean }) {
   const [, setRenderTick] = useState(0);
   const faceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ch = getCharacter(charId);
   useEffect(() => {
-    const img = loadFighterRender(charId);
+    const img = load ? loadFighterRender(charId) : RENDER_CACHE.get(charId) ?? null;
     // src 未設定の fresh Image は complete === true になるため、
     // !img.complete だけでは fetch 待ちの間にリスナーが付かず
     // 初回はずっとベクター描画のまま固まる。ピクセル未生成なら付ける。
@@ -6321,8 +6331,8 @@ function FighterRenderThumb({ charId, size = 48, face = false }: { charId: Chara
         img.removeEventListener("error", onDone);
       };
     }
-  }, [charId]);
-  const ready = getFighterRender(charId);
+  }, [charId, load]);
+  const ready = load ? getFighterRender(charId) : getCachedFighterRender(charId);
   // 顔アップ (§45): レンダーが読めたら顔クロップを canvas に描く。
   // 読み込み完了時の再描画 (renderTick) でも描き直す。
   useEffect(() => {
@@ -6355,6 +6365,14 @@ function FighterRenderThumb({ charId, size = 48, face = false }: { charId: Chara
       draggable={false}
     />
   );
+}
+
+// P0-B: RTT から品質ドットと色を決める (50ms未満=緑・100ms未満=黄・それ以上=赤)。
+function netQuality(rttMs: number): { dots: string; color: string } {
+  if (rttMs < 50) return { dots: "●●●●", color: "#4ade80" };
+  if (rttMs < 100) return { dots: "●●●○", color: "#facc15" };
+  if (rttMs < 200) return { dots: "●●○○", color: "#fb923c" };
+  return { dots: "●○○○", color: "#f87171" };
 }
 
 export default function FighterOnline() {
@@ -6427,6 +6445,15 @@ export default function FighterOnline() {
     savePadMapping(next);
   };
   const [hud, setHud] = useState<{ p1: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number }; p2: { name: string; damage: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number }; time: number; fightTime: number; over: boolean; timeoutWin: boolean; ko: { loser: number; seq: number; age: number } | null } | null>(null);
+  // P0-B: サーバーからの回線統計 (2秒ごと)。HUD の RTT・遅延・品質表示用。
+  // hud とは別 state (netstats は state チャンネルとは別経路で届く)。
+  const [net, setNet] = useState<FighterNetStats | null>(null);
+  // P0-H: 切断ペナルティの警告 / 利用停止期限 (fighter:create/join の応答から)。
+  const [penalty, setPenalty] = useState<{ warning?: string; suspendedUntil?: number } | null>(null);
+  // ?netdbg=1: デバッグオーバーレイ (D/K/RTT/drops) を出す。
+  const [netdbg, setNetdbg] = useState(false);
+  // P0-G: ロビーで選択したキャラのレンダー読み込み完了時の再描画用。
+  const [, setLobbyRenderTick] = useState(0);
   // DM 招待
   const [inviteQuery, setInviteQuery] = useState("");
   const [inviteResults, setInviteResults] = useState<SearchedUser[]>([]);
@@ -6449,10 +6476,13 @@ export default function FighterOnline() {
   // パリィスロー (C13): サーバは slowmoT を立てないため、表示を 0.25 秒凍結する。
   const displayRef = useRef<MatchState | null>(null);
   // O-FPS1: スナップショット間補間 (30Hz → 60fps相当)。前回・今回の
-  // スナップショット＋到着時刻を保持し、描画は1スナップショット分
-  // (約33ms) 遅らせた時刻で線形補間する。
-  const prevSnapRef = useRef<{ state: MatchState; at: number } | null>(null);
-  const currSnapRef = useRef<{ state: MatchState; at: number } | null>(null);
+  // スナップショット＋到着時刻を保持し、描画は表示遅延 K (P0-F。既定74ms)
+  // だけ遅らせた時刻で線形補間する。
+  const prevSnapRef = useRef<{ state: MatchState; tick: number; at: number } | null>(null);
+  const currSnapRef = useRef<{ state: MatchState; tick: number; at: number } | null>(null);
+  // P0-F: サーバーからの表示遅延 K (ms)。fighter:delay / fighter:netstats で更新。
+  // 既定 74ms (= D=4F の場合)。
+  const displayDelayRef = useRef(74);
   const parryFreezeRef = useRef(0);
   const prevParryRef = useRef<[number, number]>([0, 0]);
   // ヒット表示 (オンラインはヒットイベントがないためダメージ変化から作る)。
@@ -6513,20 +6543,27 @@ export default function FighterOnline() {
     setOpponentReconnecting(false);
     opponentIdRef.current = null;
     reportedRef.current = false;
+    // P0-B/P0-F/P0-H: 回線統計・表示遅延・ペナルティ表示も初期化する。
+    setNet(null);
+    setPenalty(null);
+    displayDelayRef.current = 74;
   };
 
   // ソケット接続状態 + サーバーからのイベント登録。
   useEffect(() => {
+    setNetdbg(new URLSearchParams(window.location.search).get("netdbg") === "1");
     const socket = getSocket();
     const onConnect = () => setConnected(true);
     const onDisconnect = () => setConnected(false);
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
     setConnected(socket.connected);
-    onState((state) => {
-      // O-FPS1: 補間用の前回・今回スナップショットを更新する。
+    onState((snap) => {
+      const state = snap.state;
+      // O-FPS1/P0-C: 補間用の前回・今回スナップショットを更新する
+      // (tick = サーバーの simTick、at = 受信時刻)。
       prevSnapRef.current = currSnapRef.current;
-      currSnapRef.current = { state, at: performance.now() };
+      currSnapRef.current = snap;
       stateRef.current = state;
       // カウントダウン表示 (138: countdownDisplay で FighterGame と同じしきい値)。
       // 表示する数字が変わるときだけ更新する。
@@ -6538,6 +6575,11 @@ export default function FighterOnline() {
       // フレーム絵の manifest 先読み (138: 選んだキャラのよく使う技だけ。2回目以降はキャッシュ)。
       preloadFighterFrames(state.fighters[0].charId);
       preloadFighterFrames(state.fighters[1].charId);
+      // P0-G: 対戦相手のレンダーを読み込む (自分の分は選択時に読み込み済み)。
+      // loadFighterRender はキャッシュ済みなら即返るため、毎スナップショット
+      // 呼んでも fetch は1回だけ。
+      loadFighterRender(state.fighters[0].charId);
+      loadFighterRender(state.fighters[1].charId);
       maxStocksRef.current = Math.max(maxStocksRef.current, state.fighters[0].stocks, state.fighters[1].stocks);
       const ex = engineExtra(state);
       setHud((prev) => {
@@ -6572,6 +6614,10 @@ export default function FighterOnline() {
       setOpponentName(info.opponentName);
       opponentIdRef.current = info.opponentId ?? null;
       reportedRef.current = false;
+      // P0-B/P0-F: 新しい試合は回線統計・表示遅延を初期値に戻す
+      // (netstats / fighter:delay が届くまで既定 74ms で描く)。
+      setNet(null);
+      displayDelayRef.current = 74;
       setRematchState("idle");
       setRematchFrom("");
       setOpponentReconnecting(false);
@@ -6637,6 +6683,19 @@ export default function FighterOnline() {
       }
     });
     onError((msg) => setError(msg));
+    // P0-B: サーバーからの回線統計 (2秒ごと)。HUD の RTT・遅延・品質に使う。
+    // displayMs が付いていれば表示遅延 K も更新する。
+    onNetStats((stats) => {
+      setNet(stats);
+      if (typeof stats.displayMs === "number" && stats.displayMs > 0) displayDelayRef.current = stats.displayMs;
+    });
+    // P0-E/P0-F: 遅延フレーム D・表示遅延 K の変更。HUD の遅延表示も更新する。
+    onDelay((info: FighterDelayInfo) => {
+      displayDelayRef.current = info.displayMs;
+      setNet((prev) => (prev
+        ? { ...prev, delayFrames: info.delayFrames, displayMs: info.displayMs }
+        : { rtt: [0, 0], delayFrames: info.delayFrames, displayMs: info.displayMs, drops: [0, 0] }));
+    });
     return () => {
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
@@ -6656,6 +6715,7 @@ export default function FighterOnline() {
       setBusy(true);
       joinMatch(code, charId).then((res) => {
         setBusy(false);
+        applyPenaltyAck(res);
         if (res.ok && res.matchId) {
           setMatchCode(res.matchId);
           setMatchUrl(`${window.location.origin}/games?fighter=${res.matchId}`);
@@ -6671,6 +6731,7 @@ export default function FighterOnline() {
       setBusy(true);
       joinMatch(existing, charId).then((res) => {
         setBusy(false);
+        applyPenaltyAck(res);
         if (res.ok && res.matchId) {
           setMatchCode(res.matchId);
           setMatchUrl(`${window.location.origin}/games?fighter=${res.matchId}`);
@@ -6808,13 +6869,15 @@ export default function FighterOnline() {
         return;
       }
       // O-FPS1: 30Hzスナップショット間の位置補間。表示時刻は現在から
-      // 1スナップショット分 (約33ms) 遅らせ、prev→curr を線形補間する。
+      // 表示遅延 K (P0-F。既定74ms = D=4F) 遅らせ、prev→curr を線形補間する。
+      // 目標のスナップショットがまだ届いていない場合は最新のものをそのまま表示する
+      // (alpha=1 にクランプ)。
       // パリィフリーズ中・初回スナップショット時は補間しない。
       if (parryFreezeRef.current <= 0 && prevSnapRef.current && currSnapRef.current && currSnapRef.current.state === m) {
         const prev = prevSnapRef.current;
         const curr = currSnapRef.current;
         const span = Math.max(1, curr.at - prev.at);
-        const alpha = Math.min(1, Math.max(0, (now - 33 - prev.at) / span));
+        const alpha = Math.min(1, Math.max(0, (now - displayDelayRef.current - prev.at) / span));
         if (alpha <= 0) m = prev.state;
         else if (alpha < 1) m = lerpOnlineState(prev.state, curr.state, alpha);
       }
@@ -7137,13 +7200,11 @@ export default function FighterOnline() {
     return () => cancelAnimationFrame(raf);
   }, [phase, mySlot]);
 
-  // 選択画面 (ロビー) のマウント時に全キャラのレンダーをプリロードする (§45)。
-  // 初回から公式レンダー (顔アップ) が出るようになり、一戦後にだけ
-  // 写真が変わる状態をなくす (15枚・計4.1MB。一戦目でどのみち取得される分)。
-  useEffect(() => {
-    if (phase !== "lobby") return;
-    CHARACTER_LIST.forEach((c) => loadFighterRender(c.id));
-  }, [phase]);
+  // P0-G: ロビーでは全キャラのレンダーをプリロードしない (旧 §45 の
+  // マウント時全プリロードは削除済み。15枚・計4.1MB)。
+  // 選択画面のセルはベクター描画のフォールバック (色ドット) で表示し、
+  // 選んだキャラだけ selectOnlineChar で読み込む。対戦相手の分は
+  // onState で fighter:start 後の初回スナップショット時に読み込む。
   // リザルトの段階表示 (138): GAME! → GAME SET! → パネルの順に 1 秒ずつ出す (本家通り)。
   useEffect(() => {
     if (phase !== "result") return;
@@ -7220,12 +7281,36 @@ export default function FighterOnline() {
     return () => clearInterval(timer);
   }, [phase]);
 
+  // P0-G: ロビーでキャラを選んだ瞬間に、そのキャラのレンダーだけ読み込む。
+  // 読み込み完了時にロビーを再描画して顔サムネイルを出す (選択セルは
+  // load=false のため自力では再描画しない)。選んでいない14キャラは読まない。
+  const selectOnlineChar = (id: CharacterId) => {
+    setCharId(id);
+    const img = loadFighterRender(id);
+    if (img && img.naturalWidth === 0) {
+      const onDone = () => setLobbyRenderTick((t) => t + 1);
+      img.addEventListener("load", onDone, { once: true });
+      img.addEventListener("error", onDone, { once: true });
+    }
+  };
+
+  // P0-H: サーバーからの切断ペナルティ情報 (警告 / 利用停止期限) を拾う。
+  // warning は ok でも付く場合があり、suspendedUntil は利用停止の拒否時に付く。
+  const applyPenaltyAck = (res: FighterAck) => {
+    if (res.warning || typeof res.suspendedUntil === "number") {
+      setPenalty({ warning: res.warning, suspendedUntil: res.suspendedUntil });
+    } else {
+      setPenalty(null);
+    }
+  };
+
   const handleCreate = async () => {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
     const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit);
     setBusy(false);
+    applyPenaltyAck(res);
     if (res.ok && res.matchId) {
       setMatchCode(res.matchId);
       setMatchUrl(`${window.location.origin}${res.url || `/games?fighter=${res.matchId}`}`);
@@ -7242,6 +7327,7 @@ export default function FighterOnline() {
     setBusy(true);
     const res = await joinMatch(code, charId);
     setBusy(false);
+    applyPenaltyAck(res);
     if (res.ok && res.matchId) {
       setMatchCode(res.matchId);
       setMatchUrl(`${window.location.origin}/games?fighter=${res.matchId}`);
@@ -7343,6 +7429,9 @@ export default function FighterOnline() {
   });
 
   const iWon = endInfo && mySlot ? endInfo.winner === mySlot : false;
+  // P0-B: 自分の RTT と品質表示 (HUD 用。netstats が届くまで表示しない)。
+  const myRtt = net && mySlot ? net.rtt[mySlot - 1] ?? 0 : 0;
+  const netQ = net ? netQuality(myRtt) : null;
   const endReasonText =
     endInfo?.reason === "opponent-left" ? "相手が退出しました。"
     : endInfo?.reason === "disconnect" ? "相手の接続が切れました（10秒間復帰がありませんでした）。"
@@ -7410,6 +7499,14 @@ export default function FighterOnline() {
           <p className="text-sm text-white/80">
             対戦コードを作って相手に送るか、もらったコードで参加します。対戦はサーバーで進行するので、どちらかが遅れても判定はズレません。
           </p>
+          {/* P0-H: 切断ペナルティの警告 / 利用停止の残り時間。 */}
+          {penalty && (penalty.warning || typeof penalty.suspendedUntil === "number") && (
+            <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-3 text-center text-sm font-bold text-amber-200">
+              {typeof penalty.suspendedUntil === "number" && penalty.suspendedUntil > Date.now()
+                ? `切断が多いため、オンライン対戦はあと約${Math.max(1, Math.ceil((penalty.suspendedUntil - Date.now()) / 60000))}分できません。`
+                : penalty.warning || "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。"}
+            </div>
+          )}
           <div className="grid gap-4 lg:grid-cols-2">
           <div>
             <div className="mb-2 flex items-center justify-between">
@@ -7429,7 +7526,7 @@ export default function FighterOnline() {
               <div className="text-sm font-bold text-white">キャラクター</div>
               <button
                 type="button"
-                onClick={() => setCharId(randomCharId(charId))}
+                onClick={() => selectOnlineChar(randomCharId(charId))}
                 className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
               >
                 <Dices size={14} /> ランダム
@@ -7440,7 +7537,7 @@ export default function FighterOnline() {
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => setCharId(c.id)}
+                  onClick={() => selectOnlineChar(c.id)}
                   className={`relative rounded-xl px-3 py-2 text-left transition active:scale-95 ${charId === c.id ? "bg-white/15 ring-2 ring-yellow-300 scale-[1.03] shadow-[0_0_20px_rgba(255,214,10,0.4)]" : "bg-white/5 hover:bg-white/10 hover:scale-[1.02]"}`}
                 >
                   {charId === c.id && (
@@ -7448,7 +7545,8 @@ export default function FighterOnline() {
                   )}
                   <div className="flex items-center gap-2">
                     <span className="relative shrink-0">
-                      <FighterRenderThumb charId={c.id} size={64} face />
+                      {/* P0-G: 選択セルは読み込み済みの画像だけ表示 (未選択の14キャラは読まない)。 */}
+                      <FighterRenderThumb charId={c.id} size={64} face load={false} />
                     </span>
                     <span className="min-w-0">
                       <span className="fg-font block truncate text-sm font-bold text-white">{c.name}</span>
@@ -7461,7 +7559,7 @@ export default function FighterOnline() {
               <button
                 key="random"
                 type="button"
-                onClick={() => setCharId(randomCharId(charId))}
+                onClick={() => selectOnlineChar(randomCharId(charId))}
                 className="relative rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-left transition active:scale-95 hover:bg-white/10"
               >
                 <div className="flex items-center gap-2">
@@ -7657,9 +7755,30 @@ export default function FighterOnline() {
             <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
             <FullscreenButton isFullscreen={isFullscreen} onToggle={toggleFullscreen} className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-3 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95" />
           </div>
+          {/* P0-B: 回線状態 (対戦中のみ。数字は fighter:netstats から)。 */}
+          {phase === "fight" && net && netQ && (
+            <div className="flex justify-center">
+              <span className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold" style={{ color: netQ.color }}>
+                RTT {myRtt}ms・遅延 {net.delayFrames}F・品質 {netQ.dots}
+              </span>
+            </div>
+          )}
+          {phase === "fight" && net && myRtt > 300 && (
+            <div className="rounded-xl border border-red-400/40 bg-red-500/15 px-4 py-2 text-center text-sm font-bold text-red-200">
+              接続が不安定です — 遅延が大きくなっています
+            </div>
+          )}
 
           <div className="relative overflow-hidden rounded-2xl border border-white/15">
             <canvas ref={canvasRef} className="block h-auto w-full" style={{ aspectRatio: "16 / 9" }} />
+            {/* ?netdbg=1: デバッグオーバーレイ (D/K/RTT/drops)。 */}
+            {netdbg && phase === "fight" && (
+              <div className="pointer-events-none absolute left-2 top-2 z-20 rounded-lg bg-black/70 px-2 py-1 font-mono text-[11px] leading-5 text-green-300">
+                <div>D {net?.delayFrames ?? 4}F / K {net?.displayMs ?? displayDelayRef.current}ms</div>
+                <div>RTT {net ? `${net.rtt[0]} / ${net.rtt[1]}` : "—"} ms</div>
+                <div>drops {net ? `${net.drops[0]} / ${net.drops[1]}` : "—"}</div>
+              </div>
+            )}
             {/* タッチ操作 (キャンバス上のオーバーレイ: 左下が移動、右下がアクション。半透明でゲームが見える) */}
             {phase === "fight" && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex origin-bottom scale-[0.68] items-end justify-between p-2 min-[480px]:scale-[0.8] sm:scale-100 [@media(pointer:fine)]:hidden" aria-label="タッチ操作">

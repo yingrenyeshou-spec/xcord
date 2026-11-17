@@ -931,16 +931,16 @@ app.prepare().then(() => {
           // 床起き上がり攻撃 (C-MA15。Dragdown): 仰向け 7% F19-25・総 45F、うつ伏せ 5% F16-22・総 45F。
           getupAttack: { back: { damage: 7, startF: 19, endF: 25, totalF: 45 }, front: { damage: 7, startF: 16, endF: 22, totalF: 45 } },
           // 弱の連段 (C-MA11。UFD): 弱1 2.2% F2-3・総 19F (F5 から弱2へ)、弱2 1.7% F2-3・総 21F (F6 から弱3へ)、弱3 4.0% F3-4・総 33F。
-          jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5 }, { damage: 1.7, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28 }] },
+          jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5, baseKb: 204, growthKb: 0.31 }, { damage: 1.7, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6, baseKb: 204, growthKb: 0.28 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28, baseKb: 598, growthKb: 1.20 }] },
           colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
           moves: {
               // 弱攻撃: 本家は 3 連ジャブ (2.2/1.7/4.0%、発生 2/2/3F、総 19/21/33F)。
               // 連段は jabChain (上のキャラ定義) で実装。ここの単発定義は崖上がり攻撃の
               // ジャブ流用と、連段を使わない場合のフォールバック (総 19F。jabChain 第1段と同じ 2.2%/2F/19F。138 で訂正)。
-              jab: { damage: 2.2, startup: fighterFr(2), active: fighterFr(2), recovery: fighterFr(15) },
+              jab: { damage: 2.2, baseKb: 204, growthKb: 0.31, startup: fighterFr(2), active: fighterFr(2), recovery: fighterFr(15) },
               // 強攻撃 (チルト): 方向を押しながら攻撃をタップで即発動。横強は中距離の牽制、
               // 上強は速い対空、下強は低い牽制。
-              ftilt: { damage: 7, startup: fighterFr(5), active: fighterFr(3), recovery: fighterFr(17), baseKb: 220, growthKb: 2.6, lift: 120, reach: 42, radius: 32 },
+              ftilt: { damage: 7, startup: fighterFr(5), active: fighterFr(3), recovery: fighterFr(17), baseKb: 543, growthKb: 1.57, lift: 120, reach: 42, radius: 32 }, // 本家: 7%・361°・BKB 55・KBG 70 → 換算 543/1.57 (旧 220/2.6 は弱すぎた。fsmash 350/4.3 と同じ換算式)
               utilt: { damage: 5.5, startup: fighterFr(5), active: fighterFr(7), recovery: fighterFr(17), baseKb: 220, growthKb: 2.6, lift: 220, reach: 30, radius: 38 }, // 持続 7F (C-MA10。本家 F5-11、総 29F)
               dtilt: { damage: 7, startup: fighterFr(5), active: fighterFr(3), recovery: fighterFr(19), baseKb: 200, growthKb: 2.4, lift: 80, reach: 40, radius: 30 }, // 遠は 5.0% (近/遠の2段階は位置で変わるため代表値 7.0%)
               // ダッシュ攻撃: 本家は前半 8.0% (6-9F) / 後半 6.0% (10-25F)。後半は
@@ -948,7 +948,7 @@ app.prepare().then(() => {
               // 伸ばし単発 8.0% とする (後半ダメージは未再現)。
               dash: { damage: 8, startup: fighterFr(6), active: fighterFr(20), recovery: fighterFr(11), hits: [{ damage: 8, startupF: 6, activeF: 4 }, { damage: 6, startupF: 10, activeF: 16 }] }, // 前半 8% F6-9 / 後半 6% F10-25 (S-M7。本家)
               fsmash: { effect: "flame", damage: 14.7, tip: 17.8, baseKb: 350, growthKb: 4.3, reach: 48, radius: 36, startup: fighterFr(15), active: fighterFr(3), recovery: fighterFr(29) }, // 遠 17.8%・持続 3F (C-MA13。本家 F15-17、総 47F)
-              usmash: { damage: 14, baseKb: 340, lift: 260, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(26) }, // 持続 4F (C-MA13。本家 F9-12、総 39F)。頭部無敵 9-12F はエンジン側で実装
+              usmash: { damage: 14, baseKb: 393, growthKb: 3.76, angleDeg: 83, vyMult: 2.87, lift: 260, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(26) }, // 本家: 14%・83°・BKB 32・KBG 94 → 換算 393/3.76 (旧 340/既定 4.3)。vyMult 2.87 (既定 2.5): 上ブラスト -480 (1040px) で撃墜境界を ~105% にする較正値。速度 +12% → 上昇 +26%。持続 4F (C-MA13。本家 F9-12、総 39F)。頭部無敵 9-12F はエンジン側で実装
               dsmash: { damage: 10, baseKb: 330, startup: fighterFr(5), active: fighterFr(2), recovery: fighterFr(36), backDamage: 12, backFrame: 14, backAngleDeg: 30 }, // 前 F5-6・後ろ F14 のみ 12%・角度 30° (C-MA9。本家、総 43F)
               // 空中攻撃 (本家フレームデータ準拠): 空Nはセックスキック (判定が長く残る)、
               // 空前は 16F 発生・14%、空後は 6F 発生・10.5%、空上は 4F 発生・7%、
@@ -1929,6 +1929,11 @@ app.prepare().then(() => {
               { x: 380, y: 480 },
               { x: 900, y: 480 },
           ],
+          // 上ブラスト: -480 (足場上 1040px) を維持する。-270 (830px) に下げると
+          // マリオ上スマの撃墜%は本家並み (~105%) になるが、地上からのフル復帰
+          // (§6: クルールの到達点 -477) がブラストを越えて自滅するため両立しない。
+          // 縦の撃墜力はブラストではなく技側の vyMult で調整する (S-HS1相当)。
+          // 他 8 ステージも -480 のまま (本家はステージごとに違う。別途要調査)。
           blast: { left: -170, right: 1450, top: -480, bottom: 1120 },
           theme: "dusk",
       },
@@ -3838,6 +3843,12 @@ app.prepare().then(() => {
               d.activeF = st.activeF;
               d.recovery = st.recoveryF / 60;
               d.recoveryF = st.recoveryF;
+              // 段別ふっとび (S-HM1相当: マリオは本家換算 1段 204/0.31・2段 204/0.28・
+              // 3段 598/1.20。未指定の段は弱定義の baseKb/growthKb のまま)。
+              if (st.baseKb != null)
+                  d.baseKb = st.baseKb;
+              if (st.growthKb != null)
+                  d.growthKb = st.growthKb;
               // 連段の各段は単発ヒット。元の弱定義に hits[] があるキャラ (DK・クルールは
               // 旧「全段を1技の多段ヒットで表現」の名残) はここで消さないと二重ヒットになる。
               d.hits = undefined;
@@ -3945,12 +3956,16 @@ app.prepare().then(() => {
       こちらの KB は本家の約 5.4 倍のスケール (px 換算) なので割って換算する。
       バルーンふっとび (GAME_FEEL §2): 32F 超は 32 + 0.1455×(KB−82.5) で
       頭打ち (200KB で上限 49.1F。145KB なら 41F)。32F 以下は線形式のまま。
-      旧上限 90F は廃止 (本家はバルーンで実効ヒットストゥンが頭打ちになる)。 */
+      S-HS1: 200KB 超は (KB−200)×0.25 で再伸長する (本家 Hitstun 記事:
+      FAF80 の頭打ちの先は (KB−200)×0.25。250KB なら 61.6F、300KB なら 74.1F)。
+      90F の上限 (Math.min(1.5, ...)) は残す。 */
   function fighterHitstunSeconds(kb) {
       const kbReal = kb / 5.4;
       let frames = 0.4 * kbReal - 1;
       if (frames > 32) {
-          frames = Math.min(32 + 0.1455 * (kbReal - 82.5), 32 + 0.1455 * (200 - 82.5));
+          frames = kbReal > 200
+              ? 32 + 0.1455 * (200 - 82.5) + (kbReal - 200) * 0.25
+              : 32 + 0.1455 * (kbReal - 82.5);
       }
       return Math.max(4 / 60, Math.min(1.5, frames / 60));
   }
@@ -11456,34 +11471,243 @@ app.prepare().then(() => {
     if (!match) return;
     if (match.interval) clearInterval(match.interval);
     match.interval = null;
+    fighterStopNetLoop(match);
     if (match.disconnectTimers) match.disconnectTimers.forEach((t) => { if (t) clearTimeout(t); });
     match.disconnectTimers = [null, null];
     fighterMatches.delete(match.id);
   }
 
+  // ---- オンライン遅延 (139 P0-0/P0-B/P0-C/P0-D/P0-E/P0-F) ----
+  // 遅延ベース方式 (本家スマブラSPと同じ)。サーバーが正本で、入力はティック刻みで
+  // キューに入れ、D フレーム遅らせて適用する。D・K はサーバーだけが決める。
+  const FIGHTER_STEP_MS = FIGHTER_STEP * 1000; // 8.333...ms
+  const FIGHTER_DELAY_MIN = 4;
+  const FIGHTER_DELAY_MAX = 12;
+  const FIGHTER_NET_MS = 2000; // RTT計測・netstats・D再計算の間隔
+  const FIGHTER_RTT_HISTORY = 10;
+
+  // P0-F: K = D × 8.333 + 41 (ms)。D=4 のとき 74ms。
+  function fighterDisplayMs(delayFrames) {
+    return Math.round(delayFrames * FIGHTER_STEP_MS + 41);
+  }
+
+  // 90パーセンタイル (直近10回分の RTT の代表値)。サンプルが無ければ null。
+  function fighterRtt90(rttMs) {
+    if (!rttMs || !rttMs.length) return null;
+    const sorted = [...rttMs].sort((a, b) => a - b);
+    return sorted[Math.max(0, Math.ceil(0.9 * sorted.length) - 1)];
+  }
+
+  // P0-E §3.3.2: D = clamp(ceil((遅い方の片道 + 16) / 8.333), 4, 12)。
+  // RTT サンプルがどちらのスロットにも無ければ null (D は変えない)。
+  function fighterComputeDelayFrames(match) {
+    const r0 = fighterRtt90(match.players[0] && match.players[0].rttMs);
+    const r1 = fighterRtt90(match.players[1] && match.players[1].rttMs);
+    const rtts = [r0, r1].filter((v) => typeof v === "number");
+    if (!rtts.length) return null;
+    const oneWayMax = Math.max(...rtts) / 2;
+    return Math.max(FIGHTER_DELAY_MIN, Math.min(FIGHTER_DELAY_MAX, Math.ceil((oneWayMax + 16) / FIGHTER_STEP_MS)));
+  }
+
+  // P0-D: 入力をティック付きでキューへ入れる (ティック昇順を保つ。重複は上書き)。
+  function fighterQueueInput(match, slot, tick, input) {
+    const q = match.inputQueue[slot];
+    if (q.length === 0) { q.push({ tick, input }); return; }
+    for (let i = q.length - 1; i >= 0; i--) {
+      if (q[i].tick === tick) { q[i].input = input; return; }
+      if (q[i].tick < tick) { q.splice(i + 1, 0, { tick, input }); break; }
+      if (i === 0) { q.unshift({ tick, input }); break; }
+    }
+    // リングバッファ 240 エントリ (2秒分)。古いものから捨てる。
+    while (q.length > 240) q.shift();
+  }
+
+  // P0-D: ステップ N で使う入力を決める。刻みが N-D 以下の最新のキュー入力。
+  // 無ければ直前に適用した入力を保持し、ドロップとして数える。
+  function fighterResolveInput(match, slot, targetTick) {
+    // ティック付き入力を送ってこない旧クライアントは、従来通り最新入力を使う。
+    if (!match.hasTickedInput || !match.hasTickedInput[slot]) return match.inputs[slot];
+    const q = match.inputQueue[slot];
+    let best = null;
+    for (let i = 0; i < q.length; i++) {
+      if (q[i].tick <= targetTick) best = q[i];
+      else break;
+    }
+    if (best) match.lastApplied[slot] = best.input;
+    // 適用済みエントリ (tick < N-D) を掃除する。best が掃除されても
+    // lastApplied に残っているため、次のステップの保持フォールバックは壊れない。
+    while (q.length && q[0].tick < targetTick) q.shift();
+    if (best) return best.input;
+    match.dropCount[slot] = (match.dropCount[slot] || 0) + 1;
+    if (!match.dropAt[slot]) match.dropAt[slot] = [];
+    match.dropAt[slot].push(Date.now());
+    if (match.dropAt[slot].length > 500) match.dropAt[slot].splice(0, match.dropAt[slot].length - 500);
+    return match.lastApplied[slot] || match.inputs[slot];
+  }
+
+  function fighterStartNetLoop(match) {
+    if (match.netInterval) return;
+    match.netInterval = setInterval(() => {
+      try { fighterNetTick(match); } catch { /* noop */ }
+    }, FIGHTER_NET_MS);
+    if (match.netInterval.unref) match.netInterval.unref();
+  }
+
+  function fighterStopNetLoop(match) {
+    if (match && match.netInterval) { clearInterval(match.netInterval); match.netInterval = null; }
+  }
+
+  // P0-B/P0-E/P0-F: 2秒ごとの RTT 計測・netstats 配信・D 再計算・緊急ルール。
+  function fighterNetTick(match) {
+    if (!match || !fighterMatches.has(match.id)) { fighterStopNetLoop(match); return; }
+    if (match.status === "over") { fighterStopNetLoop(match); return; }
+    const now = Date.now();
+    // simTick の履歴 (緊急ルールの分母 = 直近10秒のステップ数に使う)。
+    if (!match.tickHistory) match.tickHistory = [];
+    match.tickHistory.push({ at: now, tick: match.simTick || 0 });
+    while (match.tickHistory.length > 8) match.tickHistory.shift();
+    // RTT 計測: 各プレイヤーへ fighter:ping を送り、ack までの時間を測る。
+    // (クライアントは fighterNet.ts で即 ack を返す。旧クライアントは ack しない
+    // ため RTT が付かないだけで、試合は従来通り動く)。
+    for (let slot = 0; slot < 2; slot++) {
+      const p = match.players[slot];
+      if (!p || !p.socketId) continue;
+      const s = io.sockets.sockets.get(p.socketId);
+      if (!s) continue;
+      const sentAt = Date.now();
+      try {
+        s.emit("fighter:ping", { t: sentAt }, () => {
+          if (!fighterMatches.has(match.id)) return;
+          const rtt = Date.now() - sentAt;
+          if (!Number.isFinite(rtt) || rtt < 0 || rtt > 10000) return;
+          if (!p.rttMs) p.rttMs = [];
+          p.rttMs.push(rtt);
+          while (p.rttMs.length > FIGHTER_RTT_HISTORY) p.rttMs.shift();
+        });
+      } catch { /* ソケットが死んでいたら計測を飛ばす */ }
+    }
+    // D の再計算 (§3.3.2/§3.3.3)。上げるのは即座、下げるのは5秒以上
+    // 変わっていないときだけ1Fずつ。
+    const computed = fighterComputeDelayFrames(match);
+    if (typeof computed === "number") {
+      const cur = match.delayFrames || FIGHTER_DELAY_MIN;
+      if (computed > cur) {
+        match.delayFrames = computed;
+        match.lastDelayChangeAt = now;
+        io.to("fighter:" + match.id).emit("fighter:delay", { delayFrames: match.delayFrames, displayMs: fighterDisplayMs(match.delayFrames) });
+      } else if (computed < cur && now - (match.lastDelayChangeAt || 0) >= 5000) {
+        match.delayFrames = cur - 1;
+        match.lastDelayChangeAt = now;
+        io.to("fighter:" + match.id).emit("fighter:delay", { delayFrames: match.delayFrames, displayMs: fighterDisplayMs(match.delayFrames) });
+      }
+    }
+    // 緊急ルール (§3.3.4): 直近10秒のドロップ率が 5% を超えたら即 +1F (上限12F)。
+    if (match.status === "fighting" && (match.delayFrames || FIGHTER_DELAY_MIN) < FIGHTER_DELAY_MAX) {
+      const winStart = now - 10000;
+      const hist = match.tickHistory;
+      let steps10s = 0;
+      for (let i = 0; i < hist.length; i++) {
+        if (hist[i].at >= winStart) { steps10s = (match.simTick || 0) - hist[i].tick; break; }
+      }
+      // 履歴が10秒分たまっていない (試合開始直後) 場合は分母を経過時間から推定する。
+      if (steps10s <= 0 && match.fightStartedAt) {
+        steps10s = Math.floor((now - match.fightStartedAt) / 1000 * 120);
+      }
+      if (steps10s >= 120) {
+        for (let slot = 0; slot < 2; slot++) {
+          const drops = (match.dropAt[slot] || []).filter((t) => t >= winStart).length;
+          if (drops / steps10s > 0.05) {
+            match.delayFrames = Math.min(FIGHTER_DELAY_MAX, (match.delayFrames || FIGHTER_DELAY_MIN) + 1);
+            match.lastDelayChangeAt = now;
+            io.to("fighter:" + match.id).emit("fighter:delay", { delayFrames: match.delayFrames, displayMs: fighterDisplayMs(match.delayFrames) });
+            break;
+          }
+        }
+      }
+      // dropAt の古い記録を掃除する。
+      for (let slot = 0; slot < 2; slot++) {
+        if (match.dropAt[slot]) match.dropAt[slot] = match.dropAt[slot].filter((t) => t >= winStart);
+      }
+    }
+    // netstats を両者へ送る。
+    const rtts = [0, 1].map((slot) => {
+      const p = match.players[slot];
+      const arr = p && p.rttMs;
+      return arr && arr.length ? arr[arr.length - 1] : null;
+    });
+    io.to("fighter:" + match.id).emit("fighter:netstats", {
+      rtt: rtts,
+      delayFrames: match.delayFrames || FIGHTER_DELAY_MIN,
+      displayMs: fighterDisplayMs(match.delayFrames || FIGHTER_DELAY_MIN),
+      drops: [match.dropCount[0] || 0, match.dropCount[1] || 0],
+    });
+  }
+
+  // 139 P0-H: 切断ペナルティの判定 (サーバー側のみ)。
+  // 直近30試合のうち reason="disconnect" の回数を数える。
+  // 3回以上で警告、5回以上は直近の切断から30分間の利用停止。
+  async function fighterCheckDisconnectPenalty(userId) {
+    try {
+      const rows = await prisma.gameResult.findMany({
+        where: { userId, game: "fighter" },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+        select: { reason: true, createdAt: true },
+      });
+      const disconnectRows = rows.filter((r) => r.reason === "disconnect");
+      const disconnects = disconnectRows.length;
+      if (disconnects >= 5 && disconnectRows.length) {
+        const latest = disconnectRows[0];
+        const suspendedUntil = new Date(latest.createdAt).getTime() + 30 * 60 * 1000;
+        if (Date.now() < suspendedUntil) {
+          return { blocked: true, warning: true, disconnects, suspendedUntil };
+        }
+      }
+      return { blocked: false, warning: disconnects >= 3, disconnects };
+    } catch (e) {
+      process.stderr.write("[error] fighter penalty check failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+      // DB が読めなければペナルティ無しとして通す (誤ブロックを防ぐ)。
+      return { blocked: false, warning: false, disconnects: 0 };
+    }
+  }
+
   function fighterBroadcast(match) {
-    io.to("fighter:" + match.id).emit("fighter:state", { matchId: match.id, state: match.state });
+    // P0-C: スナップショットに tick (simTick) と送信時刻を載せる。
+    io.to("fighter:" + match.id).emit("fighter:state", { matchId: match.id, state: match.state, tick: match.simTick || 0, at: Date.now() });
   }
 
   function fighterEndMatch(match, winner, reason) {
     if (!match || match.status === "over") return;
     match.status = "over";
     if (match.interval) { clearInterval(match.interval); match.interval = null; }
+    fighterStopNetLoop(match);
     match.state.over = true;
     match.state.winner = winner;
     match.lastActive = Date.now();
     io.to("fighter:" + match.id).emit("fighter:end", { matchId: match.id, winner, reason: reason || "ko" });
     // P0-2: オンライン結果を DB に記録する (サーバー側が正本。クライアント側の
     // reportGameResult は二重記録になるため FighterOnline からは呼ばない)。
-    recordFighterResults(match, winner).catch((e) => {
+    // P0-H: 終了理由も一緒に記録する (切断ペナルティの集計に使う)。
+    recordFighterResults(match, winner, reason).catch((e) => {
       process.stderr.write("[error] fighter results failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
     });
   }
 
   // オンライン対戦の結果を GameResult に書き込む (勝者 win / 敗者 loss、両切断は draw)。
-  async function recordFighterResults(match, winner) {
+  // P0-H: reason も記録する。"disconnect" は切断した側 (敗者) の行だけに付き、
+  // 勝者の行は "opponent-left" になる (相手が切断したため勝った)。
+  // "disconnect-both" は両行に付くが、ペナルティの集計では数えない。
+  // 試合開始から10秒以内の切断はペナルティの回数に入れないため、敗者の行も
+  // "opponent-left" として記録する (切断時刻は fighterLeaveMatch が残す)。
+  // サーバー再起動による切断は、インメモリの試合ごと消えて fighterEndMatch が
+  // 走らないため、そもそも行が作られず数えられない (自動的に除外される)。
+  async function recordFighterResults(match, winner, reason) {
     try {
       const rows = [];
+      const startedAt = match.fightStartedAt || 0;
+      const loserSlot = winner === 1 ? 1 : 0;
+      const discAt = match.disconnectStartedAt ? (match.disconnectStartedAt[loserSlot] || 0) : 0;
+      const earlyDisconnect = reason === "disconnect" && startedAt > 0 && discAt > 0 && discAt - startedAt < 10000;
       for (let slot = 0; slot < 2; slot++) {
         const p = match.players[slot];
         const other = match.players[slot === 0 ? 1 : 0];
@@ -11491,7 +11715,11 @@ app.prepare().then(() => {
         const result = winner === 0 ? "draw" : winner === slot + 1 ? "win" : "loss";
         const dealt = match.state && match.state.fighters && match.state.fighters[slot]
           ? Math.round(match.state.fighters[slot].dealt || 0) : 0;
-        rows.push({ userId: p.userId, game: "fighter", result, score: dealt, opponentId: other && other.userId ? other.userId : null });
+        let rowReason = reason || "ko";
+        if (reason === "disconnect") {
+          rowReason = earlyDisconnect ? "opponent-left" : (slot === loserSlot ? "disconnect" : "opponent-left");
+        }
+        rows.push({ userId: p.userId, game: "fighter", result, score: dealt, opponentId: other && other.userId ? other.userId : null, reason: rowReason });
       }
       if (rows.length) await prisma.gameResult.createMany({ data: rows });
     } catch (e) {
@@ -11502,13 +11730,48 @@ app.prepare().then(() => {
   function fighterStartLoop(match) {
     if (match.interval) return;
     match.lastTickAt = Date.now();
+    // tickCount はインターバル回数。ゲームティックは match.simTick。
     match.tickCount = 0;
     match.interval = setInterval(() => {
       const now = Date.now();
       const dtMs = now - (match.lastTickAt || now);
       match.lastTickAt = now;
-      if (match.status !== "fighting") return;
-      fighterStepMatch(match.state, dtMs, match.inputs);
+      // P0-0: ポーズ中はアキュムレータを捨てる (復帰時の入力バースト防止)。
+      // lastTickAt はポーズ中も更新し続けているため、復帰時の dt バーストも無い。
+      if (match.status !== "fighting") { match.accMs = 0; return; }
+      // P0-0: 8ms間隔で呼び、アキュムレータで120Hzのステップに変換する。
+      // (従来は fighterStepMatch に dtMs を渡すだけで、8ms < 8.333ms のため
+      // 余りが捨てられ、実質シミュレーション速度がタイマージッタ依存だった)。
+      match.accMs = (match.accMs || 0) + dtMs;
+      if (match.accMs > 100) match.accMs = 50;
+      // スローモーション (KO 時のみエンジンが立てる) は fighterStepMatch と同じ扱い:
+      // slowmoT を実時間で減らし、ステップ1回あたりのコストを 1/0.35 倍にする。
+      if (match.state.slowmoT > 0) match.state.slowmoT = Math.max(0, match.state.slowmoT - dtMs / 1000);
+      const scale = match.state.slowmoT > 0 ? 0.35 : 1;
+      const stepMs = FIGHTER_STEP_MS / scale;
+      let steps = 0;
+      // リプレイ記録 (138) は入力ペアの連続ランごとに1行にする
+      // (fighterStepMatch と同じ {a, b, n} の形)。
+      let runA = null, runB = null, runN = 0;
+      const flushRun = () => {
+        if (runN > 0 && match.state.recording) {
+          match.state.replayFrames.push({ a: { ...runA }, b: { ...runB }, n: runN });
+        }
+        runN = 0;
+      };
+      while (match.accMs >= stepMs && steps < 6 && !match.state.over) {
+        match.accMs -= stepMs;
+        // P0-D: ステップ N (= simTick+1) ではティック N-D の入力を適用する。
+        const targetTick = (match.simTick || 0) + 1 - (match.delayFrames || FIGHTER_DELAY_MIN);
+        const in0 = fighterResolveInput(match, 0, targetTick);
+        const in1 = fighterResolveInput(match, 1, targetTick);
+        fighterTickOnce(match.state, [in0, in1]);
+        match.simTick = (match.simTick || 0) + 1;
+        steps += 1;
+        if (runN > 0 && runA === in0 && runB === in1) runN += 1;
+        else { flushRun(); runA = in0; runB = in1; runN = 1; }
+      }
+      flushRun();
       match.lastActive = now;
       match.tickCount = (match.tickCount || 0) + 1;
       // スナップショットは 30Hz (120Hz の 4 ティックごと)。
@@ -11552,6 +11815,10 @@ app.prepare().then(() => {
       return;
     }
     if (match.disconnectTimers[slot]) clearTimeout(match.disconnectTimers[slot]);
+    // P0-H: 切断が起きた時刻を残す (試合開始から10秒以内の切断は
+    // ペナルティの回数に入れないための判定に使う)。
+    if (!match.disconnectStartedAt) match.disconnectStartedAt = [0, 0];
+    match.disconnectStartedAt[slot] = Date.now();
     // P0-4: 切断中は試合を一時停止する (ティックは status !== "fighting" で止まる)。
     // 切れた側の最後の入力が押されっぱなしになるのも防ぐため入力を空にする。
     if (match.status === "fighting") {
@@ -12076,12 +12343,15 @@ app.prepare().then(() => {
     // ---- スマッシュ対戦 オンライン (fighter:*) ----
     // サーバー権威: エンジンはサーバー側だけで回し、30Hz でスナップショットを送る。
     // クライアントは描画のみ (ロールバック無し)。
-    socket.on("fighter:create", (payload, acknowledge) => {
+    socket.on("fighter:create", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const userId = socket.data.userId;
         if (gameRateLimited("fighter:create:" + userId, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        // P0-H: 切断ペナルティのゲート (5回以上で30分間の利用停止)。
+        const gate = await fighterCheckDisconnectPenalty(userId);
+        if (gate.blocked) return reply({ ok: false, error: "suspended", suspendedUntil: gate.suspendedUntil });
         // 既存の対戦に参加中なら先に抜ける (途中なら不戦敗)。
         const prev = fighterMatchOf(socket);
         if (prev) fighterLeaveMatch(socket, prev, "leave");
@@ -12101,7 +12371,7 @@ app.prepare().then(() => {
           id, status: "waiting", stageId,
           state: fighterCreateMatchState({ stageId, p1Name: name, p2Name: "対戦相手", p1Char, stocks, timeLimit }),
           players: [
-            { userId, socketId: socket.id, name, slot: 1 },
+            { userId, socketId: socket.id, name, slot: 1, rttMs: [] },
             null,
           ],
           inputs: [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }],
@@ -12109,18 +12379,28 @@ app.prepare().then(() => {
           createdAt: Date.now(), lastActive: Date.now(),
           interval: null, tickCount: 0, lastTickAt: 0,
           disconnectTimers: [null, null],
+          // 139 P0-0/P0-D/P0-E: ティック・遅延・入力キューの状態。
+          accMs: 0, simTick: 0, delayFrames: FIGHTER_DELAY_MIN,
+          inputQueue: [[], []], lastApplied: [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }],
+          dropCount: [0, 0], dropAt: [[], []], hasTickedInput: [false, false],
+          lastDelayChangeAt: 0, netInterval: null,
+          // P0-H: ペナルティ判定用の時刻 (試合開始・各スロットの切断)。
+          fightStartedAt: 0, disconnectStartedAt: [0, 0], tickHistory: [],
         };
         fighterMatches.set(id, match);
         socket.data.fighterMatchId = id;
         socket.join("fighter:" + id);
-        reply({ ok: true, matchId: id, url: "/games?fighter=" + id });
+        // P0-B: ロビー待機中の RTT も測っておく (初期 D の計算に使う)。
+        fighterStartNetLoop(match);
+        // P0-H: 警告 (3回以上) は成功応答に載せる (クライアントがロビーで表示する)。
+        reply({ ok: true, matchId: id, url: "/games?fighter=" + id, ...(gate.warning ? { disconnectWarning: true, disconnects: gate.disconnects, warning: "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。" } : {}) });
       } catch (e) {
         process.stderr.write("[error] fighter:create failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
       }
     });
 
-    socket.on("fighter:join", (payload, acknowledge) => {
+    socket.on("fighter:join", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -12143,17 +12423,23 @@ app.prepare().then(() => {
           // (切断前のプレイ時間とほぼ同じ秒数だけ操作不能になる)。
           match.seqs[existingSlot] = 0;
           match.inputs[existingSlot] = { ...FIGHTER_EMPTY_INPUT };
+          // P0-D/P0-0: 復帰時はキューを空にし、accMs を捨てる
+          // (復帰前の古い入力は使わない。§3.3.4)。
+          match.inputQueue[existingSlot] = [];
+          match.lastApplied[existingSlot] = { ...FIGHTER_EMPTY_INPUT };
+          match.accMs = 0;
           p.name = name;
           match.state.fighters[existingSlot].name = name;
           socket.data.fighterMatchId = match.id;
           socket.join("fighter:" + match.id);
           match.lastActive = Date.now();
+          fighterStartNetLoop(match);
           // P0-4: 切断猶予中の一時停止から復帰する。
           if (match.status === "paused") {
             match.status = "fighting";
             io.to("fighter:" + match.id).emit("fighter:opponent-reconnected", { matchId: match.id, slot: existingSlot + 1 });
           }
-          io.to(socket.id).emit("fighter:state", { matchId: match.id, state: match.state });
+          io.to(socket.id).emit("fighter:state", { matchId: match.id, state: match.state, tick: match.simTick || 0, at: Date.now() });
           return reply({ ok: true, matchId: match.id, you: existingSlot + 1, started: match.status !== "waiting", stageId: match.stageId });
         }
         if (match.status !== "waiting") return reply({ ok: false, error: "already-started" });
@@ -12162,7 +12448,11 @@ app.prepare().then(() => {
         // players[0].socketId が null = 作成者のソケットが無い (切断済み)。
         // 作成者が戻れば socketId が復活し、再び参加できる。
         if (match.players[0] && !match.players[0].socketId) return reply({ ok: false, error: "creator-gone" });
-        match.players[1] = { userId, socketId: socket.id, name, slot: 2 };
+        // P0-H: 切断ペナルティのゲート (新規参加のみ。既存スロットへの復帰は
+        // 対象外で、自分の試合に戻れなくなるのを防ぐ)。
+        const gate = await fighterCheckDisconnectPenalty(userId);
+        if (gate.blocked) return reply({ ok: false, error: "suspended", suspendedUntil: gate.suspendedUntil });
+        match.players[1] = { userId, socketId: socket.id, name, slot: 2, rttMs: [] };
         // P2 のキャラクター指定があれば反映する (指定なし・旧クライアントは
         // 作成時の既定 (リンク) のまま)。まだ試合が始まっていないため、
         // ファイターを作り直しても安全 (体格・ジャンプ回数もキャラ準拠)。
@@ -12174,14 +12464,18 @@ app.prepare().then(() => {
         }
         match.status = "fighting";
         match.lastActive = Date.now();
+        // P0-H: 試合開始時刻を残す (10秒以内の切断はペナルティ対象外)。
+        match.fightStartedAt = Date.now();
+        match.tickHistory = [];
         socket.data.fighterMatchId = match.id;
         socket.join("fighter:" + match.id);
         const p1 = match.players[0];
         if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 1, opponentName: name, opponentId: userId });
         io.to(socket.id).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 2, opponentName: p1 ? p1.name : "プレイヤー1", opponentId: p1 ? p1.userId : null });
         fighterStartLoop(match);
+        fighterStartNetLoop(match);
         fighterBroadcast(match);
-        reply({ ok: true, matchId: match.id, you: 2, started: true, stageId: match.stageId });
+        reply({ ok: true, matchId: match.id, you: 2, started: true, stageId: match.stageId, ...(gate.warning ? { disconnectWarning: true, disconnects: gate.disconnects, warning: "切断が多いです。繰り返すと一時的にオンライン対戦ができなくなります。" } : {}) });
       } catch (e) {
         process.stderr.write("[error] fighter:join failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -12202,13 +12496,30 @@ app.prepare().then(() => {
         match.seqs[slot] = seq;
         // 入力は boolean 10 項目だけを採用し、未知のフィールドは無視する。
         // 旧クライアントは 6 項目だけ送ってくる (残りは false 扱い)。
-        match.inputs[slot] = {
+        const input = {
           left: !!raw.left, right: !!raw.right, jump: !!raw.jump,
           attack: !!raw.attack, down: !!raw.down, shield: !!raw.shield,
           // O-TAUNT1: オンライン対戦ではアピール禁止 (本家クイックプレイ準拠)。
           // 送信されてきた taunt は採用しない。
           up: !!raw.up, special: !!raw.special, grab: !!raw.grab, taunt: false,
         };
+        // P0-D: ティック付き入力はキューへ入れる。ティック無し (旧クライアント) は
+        // そのまま最新入力として使う (互換性のため、キューには入れない)。
+        if (typeof payload.tick === "number" && Number.isFinite(payload.tick)) {
+          const tick = Math.floor(payload.tick);
+          const d = match.delayFrames || FIGHTER_DELAY_MIN;
+          // P0-E: 不正防止。未来すぎる刻み・古すぎる刻みは捨てる。
+          // D はサーバーの値だけを見る (クライアントの申告は無視する)。
+          // (捨てた入力は match.inputs にも残さない。ティック付きスロットの
+          // フォールバック経由で適用されるのを防ぐため)。
+          if (tick > (match.simTick || 0) + 30) return;
+          if (tick < (match.simTick || 0) - d - 60) return;
+          match.hasTickedInput[slot] = true;
+          match.inputs[slot] = input;
+          fighterQueueInput(match, slot, tick, input);
+        } else {
+          match.inputs[slot] = input;
+        }
         match.lastActive = Date.now();
       } catch { /* 入力の不正値は無視する */ }
     });
@@ -12263,12 +12574,25 @@ app.prepare().then(() => {
           match.inputs = [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }];
           match.seqs = [0, 0];
           match.tickCount = 0;
+          // P0-I: リマッチで simTick・キュー・accMs を初期化する
+          // (D・RTT は同じ回線・同じ相手のため引き継ぐ)。
+          match.simTick = 0;
+          match.accMs = 0;
+          match.inputQueue = [[], []];
+          match.lastApplied = [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }];
+          match.dropCount = [0, 0];
+          match.dropAt = [[], []];
+          match.hasTickedInput = [false, false];
+          match.fightStartedAt = Date.now();
+          match.disconnectStartedAt = [0, 0];
+          match.tickHistory = [];
           match.lastActive = Date.now();
           if (match.disconnectTimers[0]) { clearTimeout(match.disconnectTimers[0]); match.disconnectTimers[0] = null; }
           if (match.disconnectTimers[1]) { clearTimeout(match.disconnectTimers[1]); match.disconnectTimers[1] = null; }
           if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 1, opponentName: p2 ? p2.name : "プレイヤー2", opponentId: p2 ? p2.userId : null });
           if (p2 && p2.socketId) io.to(p2.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 2, opponentName: p1 ? p1.name : "プレイヤー1", opponentId: p1 ? p1.userId : null });
           fighterStartLoop(match);
+          fighterStartNetLoop(match);
           fighterBroadcast(match);
           return reply({ ok: true, rematched: true });
         }

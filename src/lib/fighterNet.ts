@@ -65,7 +65,27 @@ export type FighterAck = {
   you?: number;
   started?: boolean;
   stageId?: string;
+  /** P0-H: 切断ペナルティの警告文 (ok でも付く場合がある)。 */
+  warning?: string;
+  /** P0-H: オンライン対戦の利用停止期限 (Date.now() 基準の epoch ms)。 */
+  suspendedUntil?: number;
 };
+
+/** P0-C: サーバーからのスナップショット。tick = サーバーの simTick。
+ * at はクライアント側の受信時刻 (performance.now())。サーバーが送る
+ * Date.now() は時計が違うため補間には使わない。 */
+export type FighterSnapshot = { state: MatchState; tick: number; at: number };
+
+/** P0-B: サーバーから2秒ごとに送られる回線統計。 */
+export type FighterNetStats = {
+  rtt: [number, number];
+  delayFrames: number;
+  displayMs: number;
+  drops: [number, number];
+};
+
+/** P0-E/P0-F: 遅延フレーム D と表示遅延 K の変更通知。 */
+export type FighterDelayInfo = { delayFrames: number; displayMs: number };
 
 const ERROR_TEXT: Record<string, string> = {
   unauthorized: "ログインが必要です。ログインし直してください。",
@@ -76,6 +96,8 @@ const ERROR_TEXT: Record<string, string> = {
   // O-GHOST1: 作成者が待機中に切断して部屋が死んでいる。
   "creator-gone": "対戦の作成者がいなくなったため、参加できませんでした。",
   denied: "対戦に参加できません。",
+  // P0-H: 切断ペナルティによる一時利用停止。
+  suspended: "切断が多いため、オンライン対戦が一時的にできません。しばらく待ってください。",
   timeout: "サーバーからの応答がありませんでした。接続を確認してください。",
   failed: "通信に失敗しました。もう一度お試しください。",
 };
@@ -86,7 +108,14 @@ let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
 let currentInput: FighterInput = { left: false, right: false, jump: false, attack: false, down: false, shield: false, up: false, special: false, grab: false, taunt: false };
-let stateCb: ((state: MatchState) => void) | null = null;
+let stateCb: ((snap: FighterSnapshot) => void) | null = null;
+// P0-D: 直近スナップショットのサーバーティック + 受信時刻 (estTick の基準)。
+let snapTick = -1;
+let snapAtLocal = 0;
+// P0-D: 送信済みティックの単調増加の下限 (後戻り防止)。
+let lastSentTick = 0;
+let netStatsCb: ((stats: FighterNetStats) => void) | null = null;
+let delayCb: ((info: FighterDelayInfo) => void) | null = null;
 let startCb: ((info: FighterStartInfo) => void) | null = null;
 let endCb: ((info: FighterEndInfo) => void) | null = null;
 let errorCb: ((message: string) => void) | null = null;
@@ -127,8 +156,33 @@ function startInputLoop() {
     const socket = getSocket();
     if (!socket.connected) return;
     seq += 1;
-    socket.emit("fighter:input", { matchId, seq, input: currentInput });
+    // P0-D: 入力にティック刻みを付ける。
+    socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), input: currentInput });
   }, 1000 / 60);
+}
+
+/** P0-D: 直近スナップショットから現在のサーバーティックを推定する (§3.2.2)。
+ * estTick = T0 + floor((now - w0) / 8.333)。単調増加を保証する。
+ * スナップショットが1秒以上途絶えたら刻みを進めない (復帰時の暴走防止)。
+ * スナップショット未受信の間は 0 を送る (サーバーは tick なし扱いと同等に
+ * 最新入力として扱う前提。tick=0 は古すぎて捨てられるため実害はない)。 */
+function estimateTick(): number {
+  if (snapTick < 0) return lastSentTick;
+  const ageMs = performance.now() - snapAtLocal;
+  if (ageMs > 1000) return lastSentTick;
+  const est = snapTick + Math.floor(ageMs / 8.333);
+  const tick = Math.max(lastSentTick, est);
+  lastSentTick = tick;
+  return tick;
+}
+
+/** 試合の開始・作成・参加・退出時にティック推定を初期化する。
+ * リマッチで simTick が 0 に戻るため、古い lastSentTick を残すと
+ * 未来すぎる刻みを送り続けてしまう。 */
+function resetTickEstimate() {
+  snapTick = -1;
+  snapAtLocal = 0;
+  lastSentTick = 0;
 }
 
 function stopInputLoop() {
@@ -139,14 +193,37 @@ function bindListeners() {
   if (listenersBound) return;
   listenersBound = true;
   const socket = getSocket();
-  socket.on("fighter:state", (payload: { matchId: string; state: MatchState }) => {
+  // P0-C: スナップショットは { state, tick, at } で届く (tick/at が無い
+  // 古いサーバーとも動く。その場合は tick=-1 で estTick は 0 のまま)。
+  socket.on("fighter:state", (payload: { matchId: string; state: MatchState; tick?: number; at?: number }) => {
     if (!payload || payload.matchId !== matchId) return;
     latestState = payload.state;
-    if (stateCb) stateCb(payload.state);
+    if (typeof payload.tick === "number") {
+      snapTick = payload.tick;
+      snapAtLocal = performance.now();
+    }
+    if (stateCb) stateCb({ state: payload.state, tick: snapTick, at: performance.now() });
+  });
+  // P0-B: サーバー主導の RTT 計測。サーバーが 2 秒ごとに fighter:ping を送り、
+  // ack が返るまでの時間を RTT とする。ここでは即 ack を返すだけ。
+  socket.on("fighter:ping", (_payload: { t: number }, ack: (res: Record<string, never>) => void) => {
+    if (typeof ack === "function") ack({});
+  });
+  // P0-B: サーバーから 2 秒ごとに送られる回線統計。
+  socket.on("fighter:netstats", (stats: FighterNetStats) => {
+    if (!stats || !Array.isArray(stats.rtt) || typeof stats.delayFrames !== "number") return;
+    if (netStatsCb) netStatsCb(stats);
+  });
+  // P0-E/P0-F: 遅延フレーム D と表示遅延 K の変更通知。
+  socket.on("fighter:delay", (info: FighterDelayInfo) => {
+    if (!info || typeof info.delayFrames !== "number" || typeof info.displayMs !== "number") return;
+    if (delayCb) delayCb(info);
   });
   socket.on("fighter:start", (info: FighterStartInfo) => {
     if (!info || info.matchId !== matchId) return;
     mySlot = info.you;
+    // P0-D: 新しい試合は simTick が 0 から始まるため推定を初期化する。
+    resetTickEstimate();
     startInputLoop();
     if (startCb) startCb(info);
   });
@@ -205,6 +282,7 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
     matchId = res.matchId;
     mySlot = 1;
     latestState = null;
+    resetTickEstimate();
   } else {
     reportAckError(res);
   }
@@ -221,6 +299,7 @@ export async function joinMatch(code: string, charId?: CharacterId): Promise<Fig
     matchId = res.matchId;
     mySlot = typeof res.you === "number" ? res.you : null;
     latestState = null;
+    resetTickEstimate();
     if (res.started) startInputLoop();
   } else {
     reportAckError(res);
@@ -238,6 +317,7 @@ export function leaveMatch() {
   matchId = null;
   mySlot = null;
   latestState = null;
+  resetTickEstimate();
 }
 
 /** P0-3: 同じ部屋でリマッチを申し込む (本家はキャラ変更不可・即再戦)。
@@ -275,7 +355,8 @@ export function sendInput(input: FighterInput) {
   const socket = getSocket();
   if (!socket.connected) return;
   seq += 1;
-  socket.emit("fighter:input", { matchId, seq, input: currentInput });
+  // P0-D: 入力にティック刻みを付ける (エッジ入力も同じ送信に含まれる)。
+  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), input: currentInput });
 }
 
 export function getMatchId() { return matchId; }
@@ -283,7 +364,11 @@ export function getMySlot() { return mySlot; }
 export function getLatestState() { return latestState; }
 export function isSocketConnected() { return getSocket().connected; }
 
-export function onState(cb: (state: MatchState) => void) { stateCb = cb; }
+export function onState(cb: (snap: FighterSnapshot) => void) { stateCb = cb; }
+/** P0-B: サーバーからの回線統計 (2秒ごと) を受け取る。 */
+export function onNetStats(cb: (stats: FighterNetStats) => void) { netStatsCb = cb; }
+/** P0-E/P0-F: 遅延フレーム D・表示遅延 K の変更を受け取る。 */
+export function onDelay(cb: (info: FighterDelayInfo) => void) { delayCb = cb; }
 export function onStart(cb: (info: FighterStartInfo) => void) { startCb = cb; }
 export function onEnd(cb: (info: FighterEndInfo) => void) { endCb = cb; }
 export function onError(cb: (message: string) => void) { errorCb = cb; }

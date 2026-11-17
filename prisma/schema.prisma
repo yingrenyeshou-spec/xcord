@@ -850,10 +850,12 @@ model GameResult {
   result     String
   score      Int?
   opponentId String?
+  reason     String?
   createdAt  DateTime @default(now())
 
   @@index([game, createdAt])
   @@index([userId, game])
+  @@index([userId, game, createdAt])
 }
 
 model GamePlayer {
