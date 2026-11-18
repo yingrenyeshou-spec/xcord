@@ -298,6 +298,7 @@ function tone(
   vol: number,
   slideTo?: number,
   delay = 0,
+  registry?: OscillatorNode[],
 ) {
   try {
     const t0 = ctx.currentTime + delay;
@@ -312,6 +313,7 @@ function tone(
     g.connect(ctx.destination);
     o.start(t0);
     o.stop(t0 + dur + 0.02);
+    if (registry) registry.push(o);
   } catch {
     /* 音が出なくても遊べる */
   }
@@ -335,7 +337,6 @@ type SfxName =
   | "oneup"
   | "fire"
   | "warp"
-  | "star"
   | "flag" // 旗竿を滑り降りる音 (下降スイープ)
   | "pop" // 花火の破裂音
   | "sprout" // パワーアップがブロックからせり出る音 (上昇スイープ)
@@ -398,11 +399,11 @@ function noiseSweep(ctx: AudioContext, dur: number, vol: number, cutoffFrom: num
  * テンポを変える (パワーアップのファンファーレはコースクリアの倍速版)。
  * 音階は SMB1 の逆アセンブル (Xkeeper0/smb1 src/music-data.asm) からデコード。
  */
-function playMelody(ctx: AudioContext, notes: ReadonlyArray<readonly [number, number]>, scale: number, vol = 0.07) {
+function playMelody(ctx: AudioContext, notes: ReadonlyArray<readonly [number, number]>, scale: number, vol = 0.07, registry?: OscillatorNode[]) {
   let t = 0;
   for (const [f, d] of notes) {
     const dur = Math.max(0.03, d * scale);
-    if (f > 0) tone(ctx, f, dur, "square", vol, undefined, t);
+    if (f > 0) tone(ctx, f, dur, "square", vol, undefined, t, registry);
     t += d * scale;
   }
 }
@@ -532,11 +533,6 @@ function playSfx(muted: boolean, name: SfxName) {
       // 本家: 土管は E6 (1316Hz) からの下降スイープ 47F (0.78秒)。上昇アルペジオではない。
       tone(ctx, 1316, 0.78, "square", 0.07, 150);
       break;
-    case "star":
-      [1047, 1319, 1568, 2093, 1568, 2093].forEach((f, i) =>
-        tone(ctx, f, 0.09, "square", 0.07, undefined, i * 0.07),
-      );
-      break;
     case "oneup":
       // 本家通り E6 G6 E7 C7 D7 G7。各 8F (0.133秒)。(以前は1オクターブ低かった)
       [1319, 1568, 2637, 2093, 2349, 3136].forEach((f, i) =>
@@ -574,11 +570,11 @@ function playSfx(muted: boolean, name: SfxName) {
 // 地上 BGM は本家のメロディをフルで音符列で再現 (309 音。C メジャー、BPM100)。
 // 音符は MIDI 番号 (0 = 休符)、テンポ値は 12 = 8分音符・9 = 付点8分・6 = 4分・
 // 3 = 2分・18 = 16分。出典: Arduino Project Hub の Super Mario Theme (公開データ)。
-// 地下 BGM も同じ出典の Underworld メロディ (56 音のフルループ)。城は地下 BGM を流用。
-// スター中は Dm7→Cmaj7 のディスコ・アルペジオ (本家のスター BGM の和声進行。MarioWiki 参照)。
+// 地下・城・水中・スター BGM は Xkeeper0/smb1 の逆アセンブル (music-data.asm) から
+// デコード (地下 51 音・城 96 音・水中 67 音・スター 18 音)。スターは C5/B4 の繰り返し。
 
 // 8分音符の長さはテーマごとに違う (逆アセンブル music-data.asm の長さ表より)。
-// BgmTheme の下にある BGM_EIGHTH を参照。地上・地下: 9F (0.15秒)、水中: 8F、城: 5F。
+// BgmTheme の下にある BGM_EIGHTH を参照。地上・地下: 9F (0.15秒)、水中: 8F、城: 5F、スター: 6F。
 
 const GROUND_MEL: number[] = [
   76, 76, 0, 76, 0, 72, 76, 79, 0, 67, 0, 72, 67, 0, 64, 69,
@@ -629,20 +625,26 @@ const GROUND_BASS: number[] = [
   36, 43, 36, 41, 36, 43, 36, 36, 43, 36, 41, 36, 43, 36, 36, 43, 36, 41, 36, 43,
 ];
 
+/**
+ * 地下 BGM (本家の UndergroundMusData を逆アセンブルから全面デコード。51音・12.6秒ループ)。
+ * 196U: Arduino 版 (56音) は中盤の音の順番・休符の切り方が本家と違っていたため全面置き換え。
+ * 本家は 6音のフレーズ + 長い休符 (54F) の繰り返し。中盤は C5 B4 A#4 A4 G#4…の
+ * 下降ラン。8分音符 = 9F。出典: Xkeeper0/smb1 src/music-data.asm (UndergroundMusData)。
+ * 本家はトライアングル (ベース) チャンネルを持たない (ヘッダのオフセット $00)。
+ * 代わりにトライアングルが同じメロディを重ねる (196U の bgmTick を参照)。
+ */
 const UNDER_MEL: number[] = [
-  60, 72, 57, 69, 58, 70, 0, 0, 60, 72, 57, 69, 58, 70, 0, 0,
-  53, 65, 50, 62, 51, 63, 0, 0, 53, 65, 50, 62, 51, 63, 0,
-  0, 63, 61, 62, 61, 63, 63, 56, 55, 61, 60, 66, 65, 64, 70, 69,
-  68, 63, 59, 58, 57, 56, 0, 0, 0,
+  60, 72, 57, 69, 58, 70, 0, 60, 72, 57, 69, 58, 70, 0,
+  53, 65, 50, 62, 51, 63, 0, 53, 65, 50, 62, 51, 63, 0,
+  63, 62, 61, 60, 63, 62, 56, 55, 61, 60, 66, 65, 64, 70, 69,
+  68, 63, 59, 58, 57, 56, 0, 0,
 ];
 const UNDER_TEMPO: number[] = [
-  12, 12, 12, 12, 12, 12, 6, 3, 12, 12, 12, 12, 12, 12, 6, 3,
-  12, 12, 12, 12, 12, 12, 6, 3, 12, 12, 12, 12, 12, 12, 6,
-  6, 18, 18, 18, 6, 6, 6, 6, 6, 6, 18, 18, 18, 18, 18, 18,
-  10, 10, 10, 10, 10, 10, 3, 3, 3,
+  12, 12, 12, 12, 12, 12, 2, 12, 12, 12, 12, 12, 12, 2,
+  12, 12, 12, 12, 12, 12, 2, 12, 12, 12, 12, 12, 12, 3,
+  18, 18, 18, 6, 6, 6, 6, 6, 6, 18, 18, 18, 18, 18, 18,
+  9, 9, 9, 9, 9, 9, 2, 2,
 ];
-/** 地下 BGM のベース (1 小節ごと)。 */
-const UNDER_BASS: number[] = [45, 41, 38, 40, 45, 41, 38, 40, 45, 41, 38, 40, 45, 45];
 
 /**
  * 水中 BGM (本家の WaterMusData を逆アセンブルからデコード。3/4 ワルツ、67音・25.6秒ループ)。
@@ -670,12 +672,15 @@ const WATER_BASS: number[] = [48, 43, 48, 41, 48, 43, 48, 48];
  * 城 BGM (本家の CastleMusData を逆アセンブルからデコード。96音・8秒ループ)。
  * G4 A#4 G4 A4…の緊迫した繰り返し。8分音符 = 5F (0.083秒)。全音テンポ 12。
  * 出典: Xkeeper0/smb1 src/music-data.asm (CastleMusData, ベース $00)。
+ * 196U: $24 の音は G#4 (68)。190 では D4 (62) と誤ってデコードしていた
+ * (周波数表 FreqRegLookupTbl で $24 → 414Hz = G#4)。G-Bb-G-A-G-G#-G-A の
+ * 半音階パターンが本家通り。
  */
 const CASTLE_MEL: number[] = [
-  67, 70, 67, 69, 67, 62, 67, 69, 67, 70, 67, 71, 67, 70, 67, 69,
-  67, 70, 67, 69, 67, 62, 67, 69, 67, 70, 67, 71, 67, 70, 67, 69,
-  66, 69, 66, 62, 66, 69, 66, 70, 66, 69, 66, 70, 66, 69, 66, 62,
-  66, 69, 66, 62, 66, 69, 66, 70, 66, 69, 66, 70, 66, 69, 66, 62,
+  67, 70, 67, 69, 67, 68, 67, 69, 67, 70, 67, 71, 67, 70, 67, 69,
+  67, 70, 67, 69, 67, 68, 67, 69, 67, 70, 67, 71, 67, 70, 67, 69,
+  66, 69, 66, 68, 66, 69, 66, 70, 66, 69, 66, 70, 66, 69, 66, 68,
+  66, 69, 66, 68, 66, 69, 66, 70, 66, 69, 66, 70, 66, 69, 66, 68,
   70, 74, 70, 75, 70, 74, 70, 73, 70, 74, 70, 73, 70, 72, 70, 73,
   70, 74, 70, 75, 70, 74, 70, 73, 70, 74, 70, 73, 70, 72, 70, 73,
 ];
@@ -690,22 +695,32 @@ const CASTLE_TEMPO: number[] = [
 /** 城 BGM のベース (1 小節ごと。G マイナー)。 */
 const CASTLE_BASS: number[] = [43, 42, 43, 41];
 
-/** スター中のディスコ・アルペジオ (Dm7→Cmaj7 の繰り返し。本家のスター BGM
- * はこの 2 つのコードの 7th・ルートを使ったメロディ。MarioWiki「Invincibility BGM」参照)。 */
+/**
+ * スター BGM (本家の Star_CloudMData を逆アセンブルからデコード。18音・3.2秒ループ)。
+ * 196U: 旧・Dm7→Cmaj7 のディスコ・アルペジオ (32音) は別物だったため全面置き換え。
+ * 本家は C5 の繰り返し → B4 の繰り返し (C5 C5 C5 休 C5 休 C5(長) C5 C5 /
+ * B4 B4 B4 休 B4 休 B4(長) B4 B4)。8分音符 = 6F (0.1秒)。
+ * 出典: Xkeeper0/smb1 src/music-data.asm (Star_CloudMData, sq2 セクション)。
+ * ハリーアップ時 (残り100秒未満) は本家通りテンポ 2/3 倍になる (bgmEighth 参照)。
+ */
 const STAR_MEL: number[] = [
-  74, 77, 81, 84, 81, 77, 74, 77, 72, 76, 79, 83, 79, 76, 72, 76,
-  74, 77, 81, 84, 86, 84, 81, 77, 72, 76, 79, 83, 86, 83, 79, 76,
+  72, 72, 72, 0, 72, 0, 72, 72, 72, 71, 71, 71, 0, 71, 0, 71, 71, 71,
+];
+const STAR_TEMPO: number[] = [
+  6, 6, 6, 12, 12, 12, 4, 6, 6, 6, 6, 6, 12, 12, 12, 4, 6, 6,
 ];
 
 type BgmTheme = "ground" | "underworld" | "castle" | "water" | "star";
 
 /** 各テーマの 8分音符の長さ (秒)。逆アセンブル music-data.asm の長さ表より。
- * 地上・地下: 9F (BPM100 の 2/2 拍子)。水中: 8F (ワルツ)。城: 5F。 */
-const BGM_EIGHTH: Record<Exclude<BgmTheme, "star">, number> = {
+ * 地上・地下: 9F (BPM100 の 2/2 拍子)。水中: 8F (ワルツ)。城: 5F。
+ * スター: 6F (196U。Star_CloudMData の長さ表より。旧・固定 0.09秒は誤り)。 */
+const BGM_EIGHTH: Record<BgmTheme, number> = {
   ground: 0.15,
   underworld: 0.15,
   castle: 5 / 60,
   water: 8 / 60,
+  star: 6 / 60,
 };
 
 function midiFreq(m: number): number {
@@ -723,10 +738,26 @@ let bgmDrumNext = 0; // ドラム (ノイズ) の次回予約時刻
 let bgmDrumPos = 0; // ドラムの 8分音符通し番号
 let hurryJinglePlayed = false; // 残り100秒ファンファーレを鳴らしたか
 let bgmSuspendedUntil = 0; // ファンファーレ中は BGM を止める (時刻)
+let fanfareOscs: OscillatorNode[] = []; // ハリーアップ・ファンファーレの発音中ノード (死亡時に止める用。N13b)
+let titleBgmActive = false; // タイトル画面の BGM 試聴中 (196U サウンドショーケース)。syncBgm はこれが立っている間は BGM を止めない。
+
+/** ハリーアップ・ファンファーレを止める (死亡・クリア・一時停止・ミュート時)。N13b。 */
+function stopFanfare() {
+  bgmSuspendedUntil = 0;
+  for (const o of fanfareOscs) {
+    try {
+      o.stop();
+    } catch {
+      /* 既に止まっている */
+    }
+  }
+  fanfareOscs = [];
+}
 
 function bgmEighth(): number {
-  if (!bgmTheme || bgmTheme === "star") return 0.15;
+  if (!bgmTheme) return 0.15;
   // 本家のハリーアップは長さ表が 1 行上がり、テンポは 2/3 倍 (1.5倍速) になる。
+  // スター BGM も本家通りハリーアップで速くなる (196U)。
   return BGM_EIGHTH[bgmTheme] * (bgmHurry ? 2 / 3 : 1);
 }
 
@@ -775,9 +806,22 @@ function bgmDrumTick(ctx: AudioContext, atTime: number, vol: number) {
   }
 }
 
+/** BGM の予約時刻が現在時刻から大きく遅れているときに前に戻す
+ * (タブを隠すと setInterval が 1Hz に絞られ、復帰時に溜まった音符を
+ * 一気に鳴らしてしまう。N13c 関連。196U)。 */
+function snapBgmForward() {
+  const ctx = ensureAudio();
+  if (!ctx || !bgmTheme) return;
+  const ahead = ctx.currentTime + 0.05;
+  if (bgmNextTime < ctx.currentTime - 0.05) bgmNextTime = ahead;
+  if (bgmBassNext < ctx.currentTime - 0.05) bgmBassNext = ahead;
+  if (bgmDrumNext < ctx.currentTime - 0.05) bgmDrumNext = ahead;
+}
+
 function bgmTick() {
   const ctx = ensureAudio();
   if (!ctx || !bgmTheme || bgmTimer == null) return;
+  snapBgmForward();
   const eighth = bgmEighth();
   const mel =
     bgmTheme === "ground"
@@ -798,34 +842,40 @@ function bgmTick() {
           ? CASTLE_TEMPO
           : bgmTheme === "water"
             ? WATER_TEMPO
-            : null;
-  const noteEighth = bgmTheme === "star" ? 0.09 : eighth;
-  // メロディを先読みで予約する
+            : STAR_TEMPO;
+  // メロディを先読みで予約する (196U: 音量を上げ、BGM を主役に)
   while (bgmNextTime < ctx.currentTime + 0.15) {
     const idx = bgmNoteIdx % mel.length;
     const m = mel[idx];
-    const step = tempo ? eighth * (12 / tempo[idx]) : noteEighth;
-    if (m > 0) bgmNote(ctx, midiFreq(m), bgmNextTime, Math.max(0.05, step * 0.92), "square", 0.04);
+    const step = eighth * (12 / tempo[idx]);
+    const dur = Math.max(0.05, step * 0.92);
+    if (m > 0) {
+      bgmNote(ctx, midiFreq(m), bgmNextTime, dur, "square", 0.055);
+      // 地下は本家通りトライアングルが同じメロディを重ねる
+      // (ヘッダのトライアングル・オフセット $00 のため、エンジンが
+      // square 2 と同じデータをトライアングルでも読む)。
+      if (bgmTheme === "underworld") {
+        bgmNote(ctx, midiFreq(m), bgmNextTime, dur, "triangle", 0.035);
+      }
+    }
     bgmNextTime += step;
     bgmNoteIdx++;
   }
-  // ベース (スター中はなし。1 小節にルート→5度の 4分音符 2 個。水中はワルツで 3 個)
-  if (bgmTheme !== "star") {
+  // ベース (スター・地下はなし。地下は本家にベースがない。1 小節にルート→5度の 4分音符 2 個。水中はワルツで 3 個)
+  if (bgmTheme !== "star" && bgmTheme !== "underworld") {
     const bassRoots =
       bgmTheme === "ground"
         ? GROUND_BASS
-        : bgmTheme === "underworld"
-          ? UNDER_BASS
-          : bgmTheme === "castle"
-            ? CASTLE_BASS
-            : WATER_BASS;
+        : bgmTheme === "castle"
+          ? CASTLE_BASS
+          : WATER_BASS;
     const perBar = bgmTheme === "water" ? 3 : 2;
     while (bgmBassNext < ctx.currentTime + 0.15) {
       const bar = Math.floor(bgmBassPos / perBar) % bassRoots.length;
       const root = bassRoots[bar];
       const inBar = bgmBassPos % perBar;
       const m = perBar === 3 ? (inBar === 1 ? root + 7 : root) : inBar === 0 ? root : root + 7;
-      bgmNote(ctx, midiFreq(m), bgmBassNext, Math.max(0.08, eighth * 2 * 0.9), "triangle", 0.035);
+      bgmNote(ctx, midiFreq(m), bgmBassNext, Math.max(0.08, eighth * 2 * 0.9), "triangle", 0.045);
       bgmBassNext += eighth * 2;
       bgmBassPos++;
     }
@@ -834,7 +884,7 @@ function bgmTick() {
   // 地下・城は本家通りドラムなし)
   if (bgmTheme === "ground" || bgmTheme === "water") {
     const drumStep = bgmTheme === "water" ? eighth * 2 : eighth;
-    const drumVol = bgmTheme === "water" ? 0.012 : 0.02;
+    const drumVol = bgmTheme === "water" ? 0.015 : 0.025;
     while (bgmDrumNext < ctx.currentTime + 0.15) {
       const accent = bgmDrumPos % (bgmTheme === "water" ? 3 : 4) === 0;
       bgmDrumTick(ctx, bgmDrumNext, accent ? drumVol * 1.6 : drumVol);
@@ -874,18 +924,37 @@ function stopBgm() {
  * タイム 100 未満は速くする (本家通り「急げ！」でテンポアップ)。
  * テーマ・速さが変わったときだけ再開する。
  * 残り100秒を切った瞬間は本家通りファンファーレを1回鳴らし、その間 BGM を止める。
+ * 196U (N13a/N13b): スター中でもファンファーレは鳴らす (本家通り、スター BGM を
+ * 中断する)。ミュート中はフラグだけ進めて解除後の遅れ鳴りを防ぐ。死亡・クリア・
+ * 一時停止時は停止時間をクリアし、ファンファーレの音も止める。
+ * タイトル画面の BGM 試聴中 (titleBgmActive) は BGM を止めない。
  */
 function syncBgm(muted: boolean, theme: BgmTheme, playing: boolean, star: boolean, timeLeft: number) {
-  if (!playing || muted) {
+  if (muted) {
+    // N13a: ミュート中に 100 秒を切ってもフラグを立てておき、解除後に遅れて鳴らないようにする。
+    if (timeLeft >= 100) hurryJinglePlayed = false;
+    else if (playing) hurryJinglePlayed = true;
     stopBgm();
+    stopFanfare();
+    return;
+  }
+  if (!playing) {
+    // タイトル画面の BGM 試聴中はそのまま鳴らしておく (196U)。
+    if (titleBgmActive) return;
+    stopBgm();
+    // N13b: 死亡・クリアで停止時間をクリアし、ファンファーレの音も止める。
+    stopFanfare();
     return;
   }
   if (timeLeft >= 100) hurryJinglePlayed = false;
   const ctx = ensureAudio();
-  if (timeLeft < 100 && !hurryJinglePlayed && !star && ctx) {
+  // N13a: スター中でも本家通りファンファーレを鳴らす (スター BGM を 3.73 秒中断し、
+  // 終わったらスター BGM に戻る)。旧・!star 条件ではスターが切れたあと遅れて鳴っていた。
+  if (timeLeft < 100 && !hurryJinglePlayed && ctx) {
     hurryJinglePlayed = true;
     stopBgm();
-    playMelody(ctx, TIME_RUN_OUT_MEL, 1);
+    fanfareOscs = [];
+    playMelody(ctx, TIME_RUN_OUT_MEL, 1, 0.07, fanfareOscs);
     bgmSuspendedUntil = ctx.currentTime + 3.73;
     return;
   }
@@ -2415,7 +2484,8 @@ function update(
       }
       addScore(w, 1000, m.x, m.y, "+1000");
       if (m.kind === "star") {
-        playSfx(w.muted, "star");
+        // 本家にスター取得の効果音はない。スター BGM が即始まるのが合図
+        // (syncBgm が star フラグでテーマを切り替える)。196U で除去。
         p.star = STAR_TIME;
         w.texts.push({
           x: p.x + p.w / 2,
@@ -4252,6 +4322,7 @@ export default function MarioBros() {
   const hudRef = useRef(hud);
   const [muted, setMutedState] = useState(false);
   const mutedRef = useRef(false);
+  const [titleBgm, setTitleBgm] = useState<BgmTheme | null>(null); // タイトル画面で試聴中の BGM (196U サウンドショーケース)
   const [clearInfo, setClearInfo] = useState<{
     heightBonus: number;
     timeBonus: number;
@@ -4298,10 +4369,44 @@ export default function MarioBros() {
     mutedRef.current = m;
     setMutedState(m);
     if (worldRef.current) worldRef.current.muted = m;
+    // ミュート時はタイトル画面の BGM 試聴も止める (再開はボタンで)。
+    if (m) {
+      titleBgmActive = false;
+      setTitleBgm(null);
+      stopBgm();
+    }
+  }, []);
+
+  /** タイトル画面で BGM を試聴する (196U サウンドショーケース)。同じボタンをもう一度押すと止まる。 */
+  const playTitleBgm = useCallback(
+    (t: BgmTheme) => {
+      if (mutedRef.current) return;
+      const ctx = ensureAudio();
+      if (!ctx) return;
+      if (titleBgm === t) {
+        titleBgmActive = false;
+        setTitleBgm(null);
+        stopBgm();
+        return;
+      }
+      titleBgmActive = true;
+      setTitleBgm(t);
+      startBgm(t, false);
+    },
+    [titleBgm],
+  );
+
+  const stopTitleBgm = useCallback(() => {
+    titleBgmActive = false;
+    setTitleBgm(null);
+    stopBgm();
   }, []);
 
   const startGame = useCallback(
     (stageIdx: number) => {
+      // タイトル画面の BGM 試聴を止め、ゲームの BGM に切り替える (196U)。
+      titleBgmActive = false;
+      setTitleBgm(null);
       // 新規ゲーム開始: 古いセーブを消し、最初からの状態を保存する。
       clearMarioSave();
       savedCpRef.current = { stageIdx: -1, x: -1 };
@@ -4334,6 +4439,8 @@ export default function MarioBros() {
   /** オートセーブから再開する (保存されたステージ＋チェックポイントから)。 */
   const resumeGame = useCallback(
     (s: MarioSave) => {
+      titleBgmActive = false;
+      setTitleBgm(null);
       const w = createWorld(
         MARIO_LEVELS[s.stageIdx],
         s.stageIdx,
@@ -4356,6 +4463,8 @@ export default function MarioBros() {
 
   /** コンティニュー: 現在のワールドの 1 面から再開 (スコアは引き継ぎ、残機は 5 = START_LIVES)。本家通り。 */
   const continueGame = useCallback(() => {
+    titleBgmActive = false;
+    setTitleBgm(null);
     const w = worldRef.current;
     const stageIdx = w ? w.stageIdx : gameOverStage;
     const worldNum = parseInt(MARIO_LEVELS[stageIdx].id.split("-")[0], 10) || 1;
@@ -4424,6 +4533,8 @@ export default function MarioBros() {
   }, [startGame]);
 
   const quitToTitle = useCallback(() => {
+    titleBgmActive = false;
+    setTitleBgm(null);
     worldRef.current = createWorld(
       MARIO_LEVELS[0],
       0,
@@ -4766,11 +4877,33 @@ export default function MarioBros() {
       w.jumpQueued = false;
     };
     window.addEventListener("blur", onBlur);
+    // N13c: タブ切り替えでは window blur が発火しないことがある (モバイルなど)。
+    // 隠れたときは入力をクリアし、AudioContext を止める。戻ったときは再開し、
+    // BGM の予約時刻を前に戻して溜まった音符の一気鳴りを防ぐ。196U。
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        const w = worldRef.current;
+        if (w) {
+          w.input.left = false;
+          w.input.right = false;
+          w.input.jump = false;
+          w.input.run = false;
+          w.input.down = false;
+          w.jumpQueued = false;
+        }
+        if (audioCtx && audioCtx.state === "running") void audioCtx.suspend();
+      } else {
+        ensureAudio();
+        snapBgmForward();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [changePhase, startGame, nextStage, togglePause, markCleared, continueGame]);
 
@@ -4925,6 +5058,46 @@ export default function MarioBros() {
               >
                 {save ? "▶ はじめから" : "▶ スタート"}
               </button>
+              {/* BGM 試聴 (196U サウンドショーケース。タイトル画面で各テーマを聴ける。ミュート中は無効) */}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <span className="text-xs font-bold text-white/70">♪ BGMをきく</span>
+                {(
+                  [
+                    ["ground", "地上"],
+                    ["underworld", "地下"],
+                    ["castle", "城"],
+                    ["water", "水中"],
+                    ["star", "スター"],
+                  ] as const
+                ).map(([t, label]) => (
+                  <button
+                    key={t}
+                    type="button"
+                    disabled={muted}
+                    onClick={(e) => {
+                      playTitleBgm(t);
+                      blurButton(e);
+                    }}
+                    className={`rounded-full px-3 py-1 text-xs font-bold disabled:opacity-40 ${
+                      titleBgm === t ? "bg-yellow-400 text-black" : "bg-white/15 text-white hover:bg-white/25"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {titleBgm && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      stopTitleBgm();
+                      blurButton(e);
+                    }}
+                    className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-white hover:bg-white/25"
+                  >
+                    ⏹ 止める
+                  </button>
+                )}
+              </div>
               <p className="text-xs leading-relaxed text-white/70">
                 ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
                 <br />
