@@ -18,6 +18,7 @@ function s(
   durationSec?: number,
   audioFile?: string,
   cover?: string,
+  audioParts?: number,
 ): IllitSong {
   return {
     id,
@@ -37,6 +38,7 @@ function s(
     loopsPerSong: 1,
     ...(audioFile ? { audioFile } : {}),
     ...(cover ? { cover } : {}),
+    ...(audioParts ? { audioParts } : {}),
   };
 }
 
@@ -57,8 +59,8 @@ export const NEWJEANS_SONGS: IllitSong[] = [
   // リストには入れる。
   s("newjeans-new-jeans", "New Jeans", "Get Up", 2023, "E minor", 134, 109, undefined, "/newjeans-audio/new-jeans.jpg"),
   s("newjeans-eta", "ETA", "Get Up", 2023, "D minor (推定)", 130, 151, "/newjeans-audio/eta.opus.b64", "/newjeans-audio/eta.jpg"),
-  s("newjeans-cookie", "Cookie", "New Jeans", 2022, "C major", 157, 234, "/newjeans-audio/cookie.opus.b64", "/newjeans-audio/cookie.jpg"),
-  s("newjeans-how-sweet", "How Sweet", "How Sweet", 2024, "B♭ minor", 120, 219, "/newjeans-audio/how-sweet.opus.b64", "/newjeans-audio/how-sweet.jpg"),
+  s("newjeans-cookie", "Cookie", "New Jeans", 2022, "C major", 157, 234, "/newjeans-audio/cookie.opus.b64", "/newjeans-audio/cookie.jpg", 2),
+  s("newjeans-how-sweet", "How Sweet", "How Sweet", 2024, "B♭ minor", 120, 219, "/newjeans-audio/how-sweet.opus.b64", "/newjeans-audio/how-sweet.jpg", 2),
   s("newjeans-hurt", "Hurt", "New Jeans", 2022, "B♭ minor", 180, 174, "/newjeans-audio/hurt.opus.b64", "/newjeans-audio/hurt.jpg"),
   s("newjeans-cool-with-you", "Cool With You", "Get Up", 2023, "A minor (推定)", 100, 147, "/newjeans-audio/cool-with-you.opus.b64", "/newjeans-audio/cool-with-you.jpg"),
   s("newjeans-gods", "GODS", "GODS", 2023, "D♯ minor", 146, 220, "/newjeans-audio/gods.opus.b64", "/newjeans-audio/gods.jpg"),

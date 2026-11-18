@@ -18,6 +18,7 @@ function s(
   durationSec?: number,
   audioFile?: string,
   cover?: string,
+  audioParts?: number,
 ): IllitSong {
   return {
     id,
@@ -37,6 +38,7 @@ function s(
     loopsPerSong: 1,
     ...(audioFile ? { audioFile } : {}),
     ...(cover ? { cover } : {}),
+    ...(audioParts ? { audioParts } : {}),
   };
 }
 
@@ -45,7 +47,7 @@ export const AESPA_SONGS: IllitSong[] = [
   s("aespa-armageddon", "Armageddon", "Armageddon", 2024, "A major", 92, 196, "/aespa-audio/armageddon.opus.b64", "/aespa-audio/armageddon.jpg"),
   s("aespa-whiplash", "Whiplash", "Whiplash", 2024, "B♭ minor", 126, 183, "/aespa-audio/whiplash.opus.b64", "/aespa-audio/whiplash.jpg"),
   s("aespa-next-level", "Next Level", "Next Level", 2021, "B minor", 109, 221, "/aespa-audio/next-level.opus.b64", "/aespa-audio/next-level.jpg"),
-  s("aespa-savage", "Savage", "Savage", 2021, "A major", 147, 238, "/aespa-audio/savage.opus.b64", "/aespa-audio/savage.jpg"),
+  s("aespa-savage", "Savage", "Savage", 2021, "A major", 147, 238, "/aespa-audio/savage.opus.b64", "/aespa-audio/savage.jpg", 2),
   s("aespa-black-mamba", "Black Mamba", "Black Mamba", 2020, "D major", 90, 175, "/aespa-audio/black-mamba.opus.b64", "/aespa-audio/black-mamba.jpg"),
   s("aespa-spicy", "Spicy", "MY WORLD", 2023, "B minor", 115, 197, "/aespa-audio/spicy.opus.b64", "/aespa-audio/spicy.jpg"),
   s("aespa-drama", "Drama", "Drama", 2023, "F♯ minor", 131, 215, "/aespa-audio/drama.opus.b64", "/aespa-audio/drama.jpg"),

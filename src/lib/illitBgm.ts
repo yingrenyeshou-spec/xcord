@@ -45,6 +45,11 @@ export interface IllitSong {
    * (.b64 は base64 テキスト化した音源。公式動画の
    * public/official-videos/*.mp4.b64 と同じ方式)。無い曲はシンセ。 */
   audioFile?: string;
+  /** 原曲音源が分割されている場合の分割数 (例: 2)。
+   * プッシュ上限 (~5MB) を超える曲は .opus.b64 を 4 文字境界で分割し
+   * `${audioFile}.part1` / `.part2` … に置く。省略時は 1 (分割なし)。
+   * 音質は変わらない (base64 の連結は可逆)。 */
+  audioParts?: number;
   /** ジャケット画像 (公式MVサムネイル、public 以下のパス)。
    * 例: "/illit-audio/magnetic.jpg"。無い曲は省略 (テキスト表示)。 */
   cover?: string;
@@ -1907,20 +1912,41 @@ function seekIllitSynth(song: IllitSong, offsetSec: number): void {
   illitLoopStart = ctx.currentTime - offset;
 }
 
-/** 原曲音源 (.b64) を fetch して Blob URL にする (キャッシュあり)。
+/** 原曲音源 (.b64 / 生 .opus / 分割 .b64) を fetch して Blob URL にする (キャッシュあり)。
  * 公式動画の public/official-videos/*.mp4.b64 と同じ方式。
- * .opus は Ogg コンテナのため MIME は audio/ogg。 */
+ * .opus は Ogg コンテナのため MIME は audio/ogg。
+ * 生 .opus は base64 ではないので arrayBuffer でそのまま読む
+ * （.opus.b64 より約25%小さく、プッシュ上限を超える曲の回避策）。
+ * 分割 .b64 は audioParts が 2 以上のとき `${audioFile}.part1` … を
+ * 順に fetch して連結してからデコードする（音質は変わらない）。 */
 async function getIllitAudioUrl(song: IllitSong): Promise<string | null> {
   const cached = illitAudioUrlCache.get(song.id);
   if (cached) return cached;
   if (!song.audioFile || typeof window === "undefined") return null;
   try {
-    const res = await fetch(song.audioFile);
-    if (!res.ok) return null;
-    const b64 = (await res.text()).trim();
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    let bytes: Uint8Array<ArrayBuffer>;
+    if (song.audioParts && song.audioParts > 1) {
+      let b64 = "";
+      for (let i = 1; i <= song.audioParts; i++) {
+        const part = await fetch(`${song.audioFile}.part${i}`);
+        if (!part.ok) return null;
+        b64 += (await part.text()).trim();
+      }
+      const bin = atob(b64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else if (song.audioFile.endsWith(".opus")) {
+      const res = await fetch(song.audioFile);
+      if (!res.ok) return null;
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } else {
+      const res = await fetch(song.audioFile);
+      if (!res.ok) return null;
+      const b64 = (await res.text()).trim();
+      const bin = atob(b64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    }
     const url = URL.createObjectURL(new Blob([bytes], { type: "audio/ogg" }));
     illitAudioUrlCache.set(song.id, url);
     return url;

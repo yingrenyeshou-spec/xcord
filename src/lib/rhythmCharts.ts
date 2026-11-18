@@ -81,6 +81,10 @@ export interface RhythmSong {
   durationSec: number;
   /** 原曲音源ファイル (public 以下の .b64 パス)。 */
   audioFile: string;
+  /** 原曲音源が分割されている場合の分割数 (例: 2)。
+   * プッシュ上限 (~5MB) を超える曲は .opus.b64 を 4 文字境界で分割し
+   * `${audioFile}.part1` / `.part2` … に置く。省略時は 1 (分割なし)。 */
+  audioParts?: number;
   /** 曲頭の無音・カウント分 (ms)。既定 0。 */
   offsetMs?: number;
 }
@@ -93,7 +97,7 @@ export const AESPA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "aespa-armageddon", group: "aespa", title: "Armageddon", bpm: 92, durationSec: 196, audioFile: "/aespa-audio/armageddon.opus.b64" },
   { id: "aespa-whiplash", group: "aespa", title: "Whiplash", bpm: 126, durationSec: 183, audioFile: "/aespa-audio/whiplash.opus.b64" },
   { id: "aespa-next-level", group: "aespa", title: "Next Level", bpm: 109, durationSec: 221, audioFile: "/aespa-audio/next-level.opus.b64" },
-  { id: "aespa-savage", group: "aespa", title: "Savage", bpm: 147, durationSec: 238, audioFile: "/aespa-audio/savage.opus.b64" },
+  { id: "aespa-savage", group: "aespa", title: "Savage", bpm: 147, durationSec: 238, audioFile: "/aespa-audio/savage.opus.b64", audioParts: 2 },
   { id: "aespa-black-mamba", group: "aespa", title: "Black Mamba", bpm: 90, durationSec: 175, audioFile: "/aespa-audio/black-mamba.opus.b64" },
   { id: "aespa-spicy", group: "aespa", title: "Spicy", bpm: 115, durationSec: 197, audioFile: "/aespa-audio/spicy.opus.b64" },
   { id: "aespa-drama", group: "aespa", title: "Drama", bpm: 131, durationSec: 215, audioFile: "/aespa-audio/drama.opus.b64" },
@@ -126,13 +130,14 @@ export const H2H_RHYTHM_SONGS: RhythmSong[] = [
 /** IVE の曲。原曲音源が public/ive-audio/ に入ったらここに追加する。
  * 形は ILLIT と同じ (audioFile: "/ive-audio/<id>.opus.b64")。 */
 export const IVE_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "ive-looks-can-kill", group: "ive", title: "Looks Can Kill", bpm: 130, durationSec: 204, audioFile: "/ive-audio/looks-can-kill.opus.b64" },
+  { id: "ive-looks-can-kill", group: "ive", title: "Looks Can Kill", bpm: 130, durationSec: 193, audioFile: "/ive-audio/looks-can-kill.opus.b64" },
   { id: "ive-eleven", group: "ive", title: "ELEVEN", bpm: 120, durationSec: 179, audioFile: "/ive-audio/eleven.opus.b64" },
   { id: "ive-love-dive", group: "ive", title: "LOVE DIVE", bpm: 118, durationSec: 177, audioFile: "/ive-audio/love-dive.opus.b64" },
   { id: "ive-after-like", group: "ive", title: "After LIKE", bpm: 125, durationSec: 177, audioFile: "/ive-audio/after-like.opus.b64" },
   { id: "ive-kitsch", group: "ive", title: "Kitsch", bpm: 130, durationSec: 194, audioFile: "/ive-audio/kitsch.opus.b64" },
   { id: "ive-i-am", group: "ive", title: "I AM", bpm: 120, durationSec: 183, audioFile: "/ive-audio/i-am.opus.b64" },
   { id: "ive-baddie", group: "ive", title: "Baddie", bpm: 132, durationSec: 153, audioFile: "/ive-audio/baddie.opus.b64" },
+  { id: "ive-either-way", group: "ive", title: "Either Way", bpm: 96, durationSec: 212, audioFile: "/ive-audio/either-way.opus.b64" },
   { id: "ive-heya", group: "ive", title: "HEYA", bpm: 128, durationSec: 189, audioFile: "/ive-audio/heya.opus.b64" },
   { id: "ive-accendio", group: "ive", title: "Accendio", bpm: 126, durationSec: 192, audioFile: "/ive-audio/accendio.opus.b64" },
   { id: "ive-rebel-heart", group: "ive", title: "REBEL HEART", bpm: 132, durationSec: 188, audioFile: "/ive-audio/rebel-heart.opus.b64" },
@@ -151,11 +156,11 @@ export const NEWJEANS_RHYTHM_SONGS: RhythmSong[] = [
   { id: "newjeans-super-shy", group: "newjeans", title: "Super Shy", bpm: 150, durationSec: 155, audioFile: "/newjeans-audio/super-shy.opus.b64" },
   { id: "newjeans-eta", group: "newjeans", title: "ETA", bpm: 130, durationSec: 151, audioFile: "/newjeans-audio/eta.opus.b64" },
   { id: "newjeans-cool-with-you", group: "newjeans", title: "Cool With You", bpm: 100, durationSec: 147, audioFile: "/newjeans-audio/cool-with-you.opus.b64" },
-  { id: "newjeans-how-sweet", group: "newjeans", title: "How Sweet", bpm: 120, durationSec: 219, audioFile: "/newjeans-audio/how-sweet.opus.b64" },
+  { id: "newjeans-how-sweet", group: "newjeans", title: "How Sweet", bpm: 120, durationSec: 219, audioFile: "/newjeans-audio/how-sweet.opus.b64", audioParts: 2 },
   { id: "newjeans-bubble-gum", group: "newjeans", title: "Bubble Gum", bpm: 105, durationSec: 199, audioFile: "/newjeans-audio/bubble-gum.opus.b64" },
   { id: "newjeans-supernatural", group: "newjeans", title: "Supernatural", bpm: 109, durationSec: 191, audioFile: "/newjeans-audio/supernatural.opus.b64" },
   { id: "newjeans-right-now", group: "newjeans", title: "Right Now", bpm: 172, durationSec: 175, audioFile: "/newjeans-audio/right-now.opus.b64" },
-  { id: "newjeans-cookie", group: "newjeans", title: "Cookie", bpm: 157, durationSec: 234, audioFile: "/newjeans-audio/cookie.opus.b64" },
+  { id: "newjeans-cookie", group: "newjeans", title: "Cookie", bpm: 157, durationSec: 234, audioFile: "/newjeans-audio/cookie.opus.b64", audioParts: 2 },
   { id: "newjeans-hurt", group: "newjeans", title: "Hurt", bpm: 180, durationSec: 174, audioFile: "/newjeans-audio/hurt.opus.b64" },
   { id: "newjeans-gods", group: "newjeans", title: "GODS", bpm: 146, durationSec: 220, audioFile: "/newjeans-audio/gods.opus.b64" },
   { id: "newjeans-asap", group: "newjeans", title: "ASAP", bpm: 130, durationSec: 134, audioFile: "/newjeans-audio/asap.opus.b64" },
@@ -423,19 +428,39 @@ function mimeForAudioFile(file: string): string {
   return "audio/ogg";
 }
 
-/** 原曲音源 (.b64) を fetch して Blob URL にする (キャッシュあり)。
- * illitBgm.ts の getIllitAudioUrl と同じ方式。ブラウザ専用。 */
+/** 原曲音源 (.b64 / 生 .opus / 分割 .b64) を fetch して Blob URL にする (キャッシュあり)。
+ * illitBgm.ts の getIllitAudioUrl と同じ方式。ブラウザ専用。
+ * 生 .opus は base64 ではないので arrayBuffer でそのまま読む。
+ * 分割 .b64 は audioParts が 2 以上のとき `${audioFile}.part1` … を
+ * 順に fetch して連結してからデコードする（音質は変わらない）。 */
 export async function loadRhythmAudio(song: RhythmSong): Promise<string | null> {
   const cached = rhythmAudioUrlCache.get(song.id);
   if (cached) return cached;
   if (typeof window === "undefined") return null;
   try {
-    const res = await fetch(song.audioFile);
-    if (!res.ok) return null;
-    const b64 = (await res.text()).trim();
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    let bytes: Uint8Array<ArrayBuffer>;
+    if (song.audioParts && song.audioParts > 1) {
+      let b64 = "";
+      for (let i = 1; i <= song.audioParts; i++) {
+        const part = await fetch(`${song.audioFile}.part${i}`);
+        if (!part.ok) return null;
+        b64 += (await part.text()).trim();
+      }
+      const bin = atob(b64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else if (song.audioFile.endsWith(".opus")) {
+      const res = await fetch(song.audioFile);
+      if (!res.ok) return null;
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } else {
+      const res = await fetch(song.audioFile);
+      if (!res.ok) return null;
+      const b64 = (await res.text()).trim();
+      const bin = atob(b64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    }
     const url = URL.createObjectURL(new Blob([bytes], { type: mimeForAudioFile(song.audioFile) }));
     rhythmAudioUrlCache.set(song.id, url);
     return url;
