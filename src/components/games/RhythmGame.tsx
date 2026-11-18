@@ -39,6 +39,7 @@ import {
   type RhythmSong,
 } from "@/lib/rhythmCharts";
 import { reportGameResult } from "@/lib/gameStats";
+import { loadCoverUrl } from "@/components/SongCover";
 
 const FIELD_W = 500;
 const FIELD_H = 560;
@@ -85,10 +86,25 @@ function roundRectPath(
   ctx.closePath();
 }
 
-/** 曲のジャケット (public/<group>-audio/<stem>.jpg)。無ければ頭文字タイル。 */
+/** 曲のジャケット (public/<group>-audio/<stem>.jpg.b64 を Blob URL 化)。無ければ頭文字タイル。 */
 function SongThumb({ song, gradient }: { song: RhythmSong; gradient: string }) {
   const [imgErr, setImgErr] = useState(false);
-  if (imgErr) {
+  // audioFile から導いた cover パス ("/<group>-audio/<stem>.jpg")。
+  // 生 .jpg は main に無いため、loadCoverUrl が `<cover>.b64` を読む。
+  const cover = song.audioFile.replace(/\.opus\.b64$/, ".jpg").replace(/\.opus$/, ".jpg");
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void loadCoverUrl(cover).then((u) => {
+      if (cancelled) return;
+      if (u) setUrl(u);
+      else setImgErr(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cover]);
+  if (imgErr || !url) {
     return (
       <span
         className="grid h-14 w-14 shrink-0 place-items-center rounded-xl text-xl font-black text-white shadow"
@@ -98,10 +114,9 @@ function SongThumb({ song, gradient }: { song: RhythmSong; gradient: string }) {
       </span>
     );
   }
-  const cover = song.audioFile.replace(/\.opus\.b64$/, ".jpg").replace(/\.opus$/, ".jpg");
   return (
     <img
-      src={cover}
+      src={url}
       alt=""
       onError={() => setImgErr(true)}
       className="h-14 w-14 shrink-0 rounded-xl object-cover shadow"
@@ -128,6 +143,11 @@ export default function RhythmGame() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const progressRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  /** ポインタ ID → 押したレーン。離した位置のレーンではなく押したレーンで
+   * 尾を判定するため (指が滑って隣レーンで離しても元のホールドが残らない)。 */
+  const pointerLaneRef = useRef(new Map<number, number>());
+  /** 「スタート!」表示を消すタイマー (再スタート時の競合防止用)。 */
+  const showStartTimerRef = useRef<number | null>(null);
   const chartRef = useRef<RhythmChart | null>(null);
   const songRef = useRef<RhythmSong | null>(null);
   const noteStateRef = useRef<{ head: boolean; tail: boolean }[]>([]);
@@ -314,7 +334,8 @@ export default function RhythmGame() {
     lastJudgeRef.current = null;
     setHud({ score: 0, combo: 0, counts: emptyJudgeCounts() });
     setShowStart(true);
-    window.setTimeout(() => setShowStart(false), 1200);
+    if (showStartTimerRef.current !== null) window.clearTimeout(showStartTimerRef.current);
+    showStartTimerRef.current = window.setTimeout(() => setShowStart(false), 1200);
     try {
       await audio.play();
     } catch {
@@ -328,13 +349,14 @@ export default function RhythmGame() {
   const pauseGame = useCallback(() => {
     const audio = audioRef.current;
     if (audio) audio.pause();
-    // ポーズ中にキーを離しても releaseLane が呼ばれない (phase が
-    // playing でなくなるため) ので、ポーズ時点でホールドの尾を判定する。
-    // 判定しないと、再開後に指が離れているのに「押し続けている」と扱われ、
-    // 尾が PERFECT になってしまう。
-    for (let l = 0; l < 5; l++) releaseHold(l);
+    // ホールドはポーズ中も保持したままにする (音が止まるので時刻は進まない)。
+    // 修正前はここで全レーンの尾を即判定していたため、尾まで 160ms 以上ある
+    // ホールドを押さえたままポーズする (タブ非表示の自動ポーズ含む) だけで
+    // 尾が MISS になっていた。ポーズ中のキー離しは onKeyUp (paused でも
+    // releaseLane を呼ぶ) がポーズ時点の時刻で尾を判定するため、離したのに
+    // 再開後 PERFECT になる抜け道も塞がれている。
     setPhase("paused");
-  }, [releaseHold]);
+  }, []);
 
   const resumeGame = useCallback(async () => {
     const audio = audioRef.current;
@@ -506,9 +528,19 @@ export default function RhythmGame() {
       const t = nowMs();
       sweepMisses(t);
       draw(t);
+      const lastEnd = chart.notes.reduce((m, n) => Math.max(m, n.endTime ?? n.time), 0);
       const bar = progressRef.current;
-      if (bar && audio.duration > 0) {
-        bar.style.width = `${Math.min(100, (audio.currentTime / audio.duration) * 100)}%`;
+      if (bar) {
+        // audio.duration が Infinity/NaN になる環境 (Opus Blob 等) では
+        // 進捗バーが 0% のままになるため、譜面時刻で代替する。
+        // duration が正常な場合は従来通り音源の進捗を使う。
+        const pct =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? (audio.currentTime / audio.duration) * 100
+            : lastEnd > 0
+              ? (t / lastEnd) * 100
+              : 0;
+        bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
       }
       // 全ノーツ判定済み & 最後のノーツから 0.8 秒 → リザルトへ。
       const allJudged = noteStateRef.current.every((st, i) => {
@@ -516,7 +548,6 @@ export default function RhythmGame() {
         return st.head && (n.type === "tap" || st.tail);
       });
       if (allJudged) {
-        const lastEnd = chart.notes.reduce((m, n) => Math.max(m, n.endTime ?? n.time), 0);
         if (t > lastEnd + 800) {
           finish();
           return;
@@ -546,7 +577,10 @@ export default function RhythmGame() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (phase !== "playing") return;
+      // paused でも尾の判定をする。ポーズ中に離したキーはポーズ時点の時刻
+      // (音は止まっている) で尾を判定するため、早く離せば MISS・尾の近くで
+      // 離せばそのずれの判定になり、再開後「押し続けている」と誤認しない。
+      if (phase !== "playing" && phase !== "paused") return;
       const idx = (LANE_KEYS as readonly string[]).indexOf(e.key.toLowerCase());
       if (idx >= 0) releaseLane(idx);
     };
@@ -583,6 +617,7 @@ export default function RhythmGame() {
         audio.pause();
         audio.onended = null;
       }
+      if (showStartTimerRef.current !== null) window.clearTimeout(showStartTimerRef.current);
     };
   }, []);
 
@@ -619,6 +654,8 @@ export default function RhythmGame() {
                 disabled={count === 0}
                 onClick={() => {
                   setGroup(g);
+                  // 検索クエリが残っていると切替先で 0 件表示になるためクリアする。
+                  setQuery("");
                   const first = rhythmSongsByGroup(g)[0];
                   if (first) setSongId(first.id);
                 }}
@@ -924,10 +961,22 @@ export default function RhythmGame() {
           className="block w-full touch-none select-none"
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
-            pressLane(laneFromPointer(e));
+            const lane = laneFromPointer(e);
+            pointerLaneRef.current.set(e.pointerId, lane);
+            pressLane(lane);
           }}
-          onPointerUp={(e) => releaseLane(laneFromPointer(e))}
-          onPointerCancel={(e) => releaseLane(laneFromPointer(e))}
+          onPointerUp={(e) => {
+            // 押したレーンで離す (離した位置のレーンではない)。
+            // 指が滑って隣レーンで離しても元のホールドの尾が判定される。
+            const lane = pointerLaneRef.current.get(e.pointerId);
+            pointerLaneRef.current.delete(e.pointerId);
+            if (lane !== undefined) releaseLane(lane);
+          }}
+          onPointerCancel={(e) => {
+            const lane = pointerLaneRef.current.get(e.pointerId);
+            pointerLaneRef.current.delete(e.pointerId);
+            if (lane !== undefined) releaseLane(lane);
+          }}
         />
         {showStart && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center">
