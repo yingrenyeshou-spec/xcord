@@ -6390,22 +6390,96 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
     const dur = f.koKind === "star" ? 2.0 : 1.2;
     const p = Math.min(1, Math.max(0, 1 - f.respawn / dur));
     if (f.koKind === "star") {
+      // スターKO (V-KO1。本家 SmashWiki「Star KO」: 約 2 秒で最長の KO。Ultimate
+      // の星は紫色で、キャラが遠ざかりながら縮み、最後にきらめいて消える)。
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - p);
-      drawStarShape(ctx, sx, sy, 26 * (1 - p * 0.6), "#ffffff");
+      drawStarShape(ctx, sx, sy, 26 * (1 - p * 0.6), "#c084fc");
       ctx.restore();
+      // きらめき (終盤 15%): 4 点星が縮んで消える (星が瞬いて消える本家の〆)。
+      if (p > 0.85) {
+        const tp = (p - 0.85) / 0.15;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - tp);
+        drawStarShape(ctx, sx, sy, 16 * (1 - tp) + 3, "#ffffff");
+        ctx.restore();
+      }
     } else if (f.koKind === "screen") {
+      // 画面KO (V-KO2。本家 SmashWiki「Screen KO」: 画面に激突し、少し止まって
+      // から滑り落ちる。スターKOより速い約 1.2 秒)。激突の白フラッシュ＋滑落。
+      const slideY = Math.min(140, p * 140);
+      const sy2 = Math.min(STAGE_H - 30, sy + slideY);
+      if (p < 0.12) {
+        ctx.save();
+        ctx.globalAlpha = (1 - p / 0.12) * 0.55;
+        const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, 130);
+        g.addColorStop(0, "rgba(255,255,255,0.9)");
+        g.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 130, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
       ctx.save();
       ctx.globalAlpha = Math.max(0, 0.8 * (1 - p));
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(sx, sy, 12 + p * 60, 0, Math.PI * 2);
+      ctx.arc(sx, sy2, 12 + p * 60, 0, Math.PI * 2);
       ctx.stroke();
-      drawStarShape(ctx, sx, sy, 34 * (1 - p * 0.5), "#ffffff");
+      drawStarShape(ctx, sx, sy2, 34 * (1 - p * 0.5), "#ffffff");
       ctx.restore();
     }
   }
+}
+
+// 復帰台の降下 (V-RP1。本家 SmashWiki「Revival platform」): KO 演出の後、台は
+// ステージ中央上空から降りてくる。復活直後の 0.55 秒 (33F) で上空 260px から
+// スポーン位置まで ease-out で降りる (判断値。エンジンに降下状態はないため UI 側で近似)。
+const PLATFORM_DESCENT_S = 0.55;
+const PLATFORM_DESCENT_PX = 260;
+function platformDescentDy(ageS: number): number {
+  if (ageS >= PLATFORM_DESCENT_S) return 0;
+  const p = Math.max(0, ageS / PLATFORM_DESCENT_S);
+  const e = 1 - Math.pow(1 - p, 3); // easeOutCubic: 速く降りてゆっくり止まる。
+  return -(1 - e) * PLATFORM_DESCENT_PX;
+}
+
+// 復帰台の描画 (V-RP1。画面固定座標で描くため 2D・3D 両方で出る)。金色の台。
+// p = 残り時間の割合 (platformT / 5.0)。Smash 4 式に、残り時間で台の一部が
+// 黄→赤に変わる (本家 SmashWiki「Revival platform」)。
+function drawRevivalPlatform(ctx: CanvasRenderingContext2D, sx: number, sy: number, w: number, p: number, color: string) {
+  const h = Math.max(8, w * 0.11);
+  const remain = Math.max(0, Math.min(1, p));
+  const timerColor = remain > 0.4 ? "#ffe45c" : remain > 0.2 ? "#ff9a1a" : "#ff3b30";
+  ctx.save();
+  // 台の下の柔らかい光 (ポート色)。
+  const glow = ctx.createRadialGradient(sx, sy + h, 0, sx, sy + h, w * 0.75);
+  glow.addColorStop(0, hexA(color, 0.35));
+  glow.addColorStop(1, hexA(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(sx, sy + h, w * 0.75, 0, Math.PI * 2);
+  ctx.fill();
+  // 台の本体 (金色グラデーション)。
+  const g = ctx.createLinearGradient(0, sy - h / 2, 0, sy + h / 2);
+  g.addColorStop(0, "#fff3a0");
+  g.addColorStop(0.45, "#ffd60a");
+  g.addColorStop(1, "#c88a00");
+  ctx.fillStyle = g;
+  rr(ctx, sx - w / 2, sy - h / 2, w, h, h / 2);
+  ctx.strokeStyle = "rgba(120,72,0,0.55)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  // 残り時間ゲージ (台の上面に黄→赤の帯。残量で幅が縮む)。
+  ctx.fillStyle = timerColor;
+  rr(ctx, sx - w / 2 + 3, sy - h / 2 + 2, Math.max(0, (w - 6) * remain), Math.max(2, h * 0.28), 2);
+  // 台の下部の支え (短い脚 2 本)。
+  ctx.fillStyle = "#a86e00";
+  ctx.fillRect(sx - w * 0.28, sy + h / 2 - 1, w * 0.07, h * 0.9);
+  ctx.fillRect(sx + w * 0.21, sy + h / 2 - 1, w * 0.07, h * 0.9);
+  ctx.restore();
 }
 
 // レーダー (CAMERA §33 / C3): 画面隅のミニマップ。ブラストゾーン・カメラ範囲・各キャラの位置 (色ドット)。
@@ -6956,12 +7030,10 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     morphBall: f.charId === "samus" && f.samusBallT > 0,
   };
   if (f.respawn > 0) {
-    // 復帰中 (0.9秒): キャラを薄く点滅させて描く (落下姿勢)。本家に円の目印はないので描かない。
-    const respawnAnim = computeFighterAnim(f, t);
-    ctx.save();
-    ctx.globalAlpha = Math.sin(t * 30) > 0 ? 0.55 : 0.25;
-    drawCharacter(ctx, f.charId, f.x + f.w / 2, f.y + f.h / 2, f.h, f.facing, t, "idle", respawnAnim, charExtra);
-    ctx.restore();
+    // KO 演出中 (V-KO3): キャラは描かない。本家では KO されたキャラはスター／
+    // 画面 KO で画面外へ飛んでおり、スポーン位置にはいない。旧仕様はスポーン
+    // 位置に待機中のキャラを薄く描いており、星とキャラが二重に見えていた。
+    // 星／画面 KO の絵は drawKoKindOverlay が描く。
     return;
   }
   // つかみ運び (DK カーゴ): 背負われた側は DK の肩に横たえて描く (専用パス)。
@@ -8180,6 +8252,10 @@ export default function FighterGame() {
   const prevFinishRef = useRef(false);
   const prevRespawnRef = useRef(0);
   const respawnCamRef = useRef(0);
+  // 復帰台の降下トラッキング (V-RP1): platformT が 0 → >0 になった瞬間の時刻を
+  // ファイターごとに記録する。描画側はここから降下オフセットを計算する。
+  const platformDescRef = useRef<{ [id: number]: number }>({});
+  const prevPlatformTRef = useRef<{ [id: number]: number }>({});
   // 着地の土ぼこり・メテオ着地・KO 演出用の状態 (描画のみ。エンジンには触らない)。
   const dustRef = useRef<DustPuff[]>([]);
   const landPrevRef = useRef([
@@ -8329,6 +8405,8 @@ export default function FighterGame() {
     prevFinishRef.current = false;
     prevRespawnRef.current = 0;
     respawnCamRef.current = 0;
+    platformDescRef.current = {};
+    prevPlatformTRef.current = {};
     dustRef.current = [];
     meteorRef.current = [null, null];
     prevLedgeRef.current = [false, false];
@@ -8468,6 +8546,18 @@ export default function FighterGame() {
     // 3D 描画 (1フレーム。背景・足場・ファイターを WebGL ビルボードで描く)。
     // 成功したら true、失敗したら false (呼び出し側は 2D 描画に戻る)。
     // 2D はエフェクト (飛び道具・スティーブ・火花・土ぼこりなど) だけ残す。
+    // 復帰台の降下オフセット (V-RP1): 復活直後 0.55 秒だけ台＋キャラが上空から降りる。
+    // platformT が 0 になっても (降りた直後) 降下アニメは最後まで再生し、描画位置が
+    // エンジン位置へ滑らかに収束する (スナップ防止)。2D・3D 両方で同じ値を使う。
+    // nowS は呼び出し側の時刻 (ローカルは tRef.current、オンラインは m.time)。
+    const platformDyFor = (f: MatchState["fighters"][number], nowS: number): number => {
+      const start = platformDescRef.current[f.id];
+      if (start == null) return 0;
+      const age = nowS - start;
+      if (age >= PLATFORM_DESCENT_S) return 0;
+      return platformDescentDy(age);
+    };
+
     const render3dFrame = (m: MatchState, camX: number, camY: number, camScale: number): boolean => {
       const glCanvas = glCanvasRef.current;
       if (!glCanvas) return false;
@@ -8487,13 +8577,18 @@ export default function FighterGame() {
       if (rect.width > 0 && rect.height > 0) r.resize(rect.width, rect.height);
       const fighters: Fighter3DInput[] = [];
       for (const f of m.fighters) {
+        // KO 演出中・撃墜済みのキャラは 3D でも描かない (V-KO3。2D の drawFighter
+        // と同じ。旧仕様はスポーン位置に立ったまま描かれていた)。
+        if (f.stocks <= 0 || f.respawn > 0) continue;
         const frameImg = fighterFrameFor(f);
         let img = frameImg?.img ?? null;
         // 196K: 試合中に公式レンダー (宣材写真) は使わない。フレーム絵が
         // 無い・読み込み中の場合は false を返し、2D (ベクター) 描画に任せる。
         if (!img || !img.complete || img.naturalWidth <= 0) return false;
+        // 復帰台の降下 (V-RP1): 2D と同じオフセットを 3D のキャラにも付ける。
+        const dy = platformDyFor(f, tRef.current);
         fighters.push({
-          charId: f.charId, x: f.x, y: f.y, w: f.w, h: f.h, facing: f.facing,
+          charId: f.charId, x: f.x, y: f.y + dy, w: f.w, h: f.h, facing: f.facing,
           img, rage: isRaging(f), burySink: f.buried > 0 ? f.h * 0.72 : 0,
           // ポーズ別高さ係数用 (196Z3 §1.2)。fighterFrameFor が選んだ絵の
           // フォルダ／技キー。img.src は base64 のため判別できないので UI 側で渡す。
@@ -8632,6 +8727,13 @@ export default function FighterGame() {
       if (respawner && prevRespawnRef.current <= 0) respawnCamRef.current = 0.9;
       prevRespawnRef.current = respawner ? respawner.respawn : 0;
       if (respawnCamRef.current > 0) respawnCamRef.current = Math.max(0, respawnCamRef.current - dtS);
+      // 復帰台の降下トラッキング (V-RP1): platformT が 0 → >0 になった瞬間
+      // (復活完了) の時刻を記録する。platformDyFor がここから降下を読む。
+      for (const f of m.fighters) {
+        const prev = prevPlatformTRef.current[f.id] ?? 0;
+        if (f.platformT > 0 && prev <= 0) platformDescRef.current[f.id] = tRef.current;
+        prevPlatformTRef.current[f.id] = f.platformT;
+      }
       // ふっとび先読み (C15): ふっとび中のファイターの速度 (0.1 秒先) で外接矩形を
       // 広げる。目標点への加算はクランプに負けて潰れていたため、ボックス自体に
       // 含める (C-7)。
@@ -8777,7 +8879,11 @@ export default function FighterGame() {
       detectThrowFlash(m);
       // CPU のポート色はグレー (V-B5: 本家は CPU のシールドがグレー。マーカー等も同じ色になる)。
       // 3D 表示が成功したフレームはファイターも 3D で描き済みのため 2D は飛ばす。
-      if (!did3d) m.fighters.forEach((f, i) => drawFighter(ctx, f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms, colFilterRef.current[i]));
+      // 2D 描画: 復帰台の降下中はキャラも台と同じだけ上から降りる (V-RP1)。
+      if (!did3d) m.fighters.forEach((f, i) => {
+        const dy = platformDyFor(f, tRef.current);
+        drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms, colFilterRef.current[i]);
+      });
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
 
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
@@ -8871,6 +8977,17 @@ export default function FighterGame() {
       // KO スプラッシュ (画面固定。CAMERA §33 / C10) と KO 種別オーバーレイ (Star / Screen)。
       drawKoSplashScreen(scale, cx, cy);
       drawKoKindOverlay(ctx, m, scale, cx, cy);
+      // 復帰台 (V-RP1。画面固定): platformT > 0 の間、キャラの足元に金色の台を描く。
+      // ラストストック (stocks 0) ではエンジンが platformT を立てないため出ない。
+      for (const f of m.fighters) {
+        if (f.platformT <= 0 || f.stocks <= 0) continue;
+        const dy = platformDyFor(f, tRef.current);
+        const fx = f.x + f.w / 2;
+        const fy = f.y + f.h + dy;
+        const sx = (fx - cx) * scale + STAGE_W / 2;
+        const sy = (fy - cy) * scale + STAGE_H / 2;
+        drawRevivalPlatform(ctx, sx, sy, 120 * scale, f.platformT / 5.0, modeRef.current === "cpu" && f.id === 2 ? "#9ca3af" : PLAYER_COLORS[f.id - 1]);
+      }
       // スペシャルズーム青背景 / フィニッシュズーム赤背景 (C2・C9。画面固定)。
       if (szOn) {
         ctx.save();
@@ -9365,6 +9482,8 @@ export default function FighterGame() {
 @keyframes fg-winner-flame { 0%, 100% { filter: brightness(1.05) drop-shadow(0 0 4px rgba(255,140,0,0.7)); } 50% { filter: brightness(1.5) drop-shadow(0 0 14px rgba(255,110,0,0.95)); } }
 .fg-ko-burst { display: inline-block; animation: fg-ko-burst 0.9s ease-out; }
 .fg-winner-flame { display: inline-block; animation: fg-winner-flame 0.35s ease-in-out infinite; }
+@keyframes fg-stock-pop { 0% { transform: scale(1); opacity: 1; filter: none; } 30% { transform: scale(1.7) translateY(-6px); opacity: 1; filter: brightness(1.8) drop-shadow(0 0 10px rgba(255,214,10,0.9)); } 100% { transform: scale(1); opacity: 0.25; filter: grayscale(1); } }
+.fg-stock-pop { display: inline-block; animation: fg-stock-pop 0.6s ease-out forwards; }
 `}</style>
       {phase === "select" && (
         <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 space-y-4 fg-fade-up">
@@ -10047,11 +10166,19 @@ export default function FighterGame() {
                   {s.label} ・ {getCharacter(s.data.charId).name}
                 </span>
                 <span className="flex items-center gap-0.5">
-                  {Array.from({ length: Math.max(0, stocks) }, (_, k) => (
-                    <span key={k} className={k < s.data.stocks ? "" : "opacity-25 grayscale"}>
-                      <PortraitCanvas charId={s.data.charId} size={26} />
-                    </span>
-                  ))}
+                  {Array.from({ length: Math.max(0, stocks) }, (_, k) => {
+                    // ストック消失アニメ (V-KO4): 今落ちたばかりのアイコン (k === 残ストック)
+                    // だけが弾けて消える (0.6 秒)。KO イベントの seq でキーを変えて再発火する。
+                    const justLost = koBurst && k === s.data.stocks;
+                    return (
+                      <span
+                        key={justLost ? `lost-${hud.ko?.seq ?? 0}` : k}
+                        className={justLost ? "fg-stock-pop" : k < s.data.stocks ? "" : "opacity-25 grayscale"}
+                      >
+                        <PortraitCanvas charId={s.data.charId} size={26} />
+                      </span>
+                    );
+                  })}
                 </span>
               </div>
               <div className="fg-font text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor(s.data.damage) }}>
