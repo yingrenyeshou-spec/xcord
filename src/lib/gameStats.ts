@@ -3,7 +3,7 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "rhythm";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm";
 export type GameResult = "win" | "lose" | "draw";
 
 export type GameRecord = {
@@ -25,7 +25,7 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "rhythm"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -39,6 +39,7 @@ export const GAME_LABELS: Record<GameKey, string> = {
   solitaire: "ソリティア",
   snake: "蛇ゲーム",
   mario: "マリオブラザーズ",
+  mario3: "スーパーマリオブラザーズ3風",
   rhythm: "リズムゲーム",
 };
 

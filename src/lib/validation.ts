@@ -7,6 +7,18 @@ export const safeText = (max: number) =>
 
 export const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-z0-9_]+$/i);
 export const passwordSchema = z.string().min(8).max(128);
+
+// アクセントカラーは #RRGGBB 形式のみ。任意の文字列を許すと、プロフィール
+// カードの linear-gradient() 補間経由で CSS インジェクション (url() による
+// 他サーバーへの GET = トラッキング) が成立するため。
+export const ACCENT_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+export const isValidAccentColor = (v: unknown): v is string => typeof v === "string" && ACCENT_COLOR_RE.test(v);
+
+// テーマは既定の6種のみ (設定画面の THEMES と同じ id)。
+export const THEME_IDS = ["dark", "light", "midnight", "ocean", "forest", "rose"] as const;
+export type ThemeId = (typeof THEME_IDS)[number];
+export const isValidThemeId = (v: unknown): v is ThemeId =>
+  typeof v === "string" && (THEME_IDS as readonly string[]).includes(v);
 export const bioSchema = z.string().trim().max(160).regex(forbiddenControlChars).optional().nullable();
 export const groupNameSchema = safeText(50);
 export const channelNameSchema = safeText(40);

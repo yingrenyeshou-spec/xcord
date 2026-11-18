@@ -23,8 +23,11 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
   const spec = getUiModeSpec(uiMode);
   const pathname = usePathname();
   const router = useRouter();
-  const { data: servers, mutate } = useSWR("/api/servers", fetcher);
-  // /api/read-states は ServerRail が 30 秒でポーリングしているため、ここは
+  // サーバー一覧は軽量エンドポイント /api/servers/rail を使う (ServerRail・
+  // SidebarNav と同じ SWR キー。5 分ポーリング＋ソケット更新を共有し、
+  // ここからの追加リクエストは出ない)。使うのは id / name / iconUrl だけ。
+  const { data: servers, mutate } = useSWR("/api/servers/rail", fetcher);
+  // /api/read-states は ServerRail が 60 秒でポーリングしているため、ここは
   // キャッシュ読み取りのみ (重複ポーリング防止)。
   const { data: rs } = useReadStatesCached();
   const [showCreate, setShowCreate] = useState(false);

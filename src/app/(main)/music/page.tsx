@@ -46,19 +46,11 @@ import {
   moveSongInIllitPlaylist,
   type IllitPlaylist,
 } from "@/lib/illitPlaylists";
+import { jacketStyle, CoverImage } from "@/components/SongCover";
 
 function formatDuration(sec?: number): string {
   if (!sec) return "";
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
-}
-
-/** 曲 id から決定的なジャケットのグラデーションを作る。 */
-function jacketStyle(id: string): React.CSSProperties {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 360;
-  return {
-    background: `linear-gradient(135deg, hsl(${h} 70% 55%), hsl(${(h + 50) % 360} 70% 38%))`,
-  };
 }
 
 export default function MusicPage() {
@@ -288,10 +280,11 @@ export default function MusicPage() {
                       <span className="text-xs text-muted w-6 text-center shrink-0">{idx + 1}</span>
                       <button
                         onClick={() => playSongs(visibleSongs, song.id)}
-                        className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center text-white font-bold text-sm"
+                        className="w-9 h-9 rounded-lg shrink-0 relative overflow-hidden flex items-center justify-center text-white font-bold text-sm"
                         style={jacketStyle(song.id)}
                         title="ここから再生"
                       >
+                        {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
                         {song.title[0]}
                       </button>
                       <button onClick={() => playSongs(visibleSongs, song.id)} className="flex-1 min-w-0 text-left">
@@ -383,6 +376,7 @@ export default function MusicPage() {
                           style={jacketStyle(song.id)}
                           title={playable ? "再生" : "原曲音源のダウンロード待ちです"}
                         >
+                          {song.cover && <CoverImage src={song.cover} alt={song.title} className="absolute inset-0 w-full h-full object-cover" />}
                           <span className="text-5xl font-bold text-white/90">{song.title[0]}</span>
                           <span className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-black/60 text-white flex items-center justify-center">
                             {isCurrent ? <Pause size={16} /> : <Play size={16} className="ml-0.5" />}
@@ -427,7 +421,8 @@ export default function MusicPage() {
             <div className="flex items-center gap-2 min-w-0 flex-1">
               {currentSong ? (
                 <>
-                  <div className="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center text-white font-bold" style={jacketStyle(currentSong.id)}>
+                  <div className="w-10 h-10 rounded-lg shrink-0 relative overflow-hidden flex items-center justify-center text-white font-bold" style={jacketStyle(currentSong.id)}>
+                    {currentSong.cover && <CoverImage src={currentSong.cover} alt={currentSong.title} className="absolute inset-0 w-full h-full object-cover" />}
                     {currentSong.title[0]}
                   </div>
                   <div className="min-w-0">

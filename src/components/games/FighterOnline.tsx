@@ -1480,9 +1480,13 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   }
 
   // --- DK ジャイアントパンチため: 腕を後ろに引く (ためるほど深く構える) ---
+  // 本家は腕をぐるぐる回してためる (フルまで約10回転・1回転≒11F)。
+  // 回転を腕の前後・上下のサイン波で表す (ため量→回転角で同期)。
   if (f.punchCharging) {
     const pc = f.punchCharge;
-    a.armReach = -0.3 - pc * 0.5;
+    const sw = pc * Math.PI * 2 * 10;
+    a.armReach = -0.3 - pc * 0.5 + Math.sin(sw) * 0.35;
+    a.armUp = 0.6 + Math.cos(sw) * 0.35;
     a.armBackReach = -0.2 - pc * 0.3;
     a.lean = -0.1 - pc * 0.06;
     a.crouch = 0.25 + pc * 0.25;
@@ -1552,11 +1556,24 @@ function shakeOffset(shake: number, kind: "large" | "medium" | "small" | "quake"
 // ステージ描画 (CAMERA §33 / C8・C12): シェイクはここでは掛けない。描画側の render で
 // カメラ全体 (ステージ + ファイター) に桜井式シェイクを掛ける (カメラを動かす方式)。
 // 視差には合成後のカメラ中心 (cx/cy) を渡す (従来は合成前の cam.x/cam.y でずれていた)。
+// ---- ステージ背景キャッシュ (PERF: 低FPS・カクつきの主因対策) ----
+// 空グラデーション＋drawStageBackdrop＋奥行きオーバーレイは、毎フレーム全描画すると
+// 数百のパス操作＋グラデーション生成になり、60fps を維持できない。
+// 雲・鳥・星・オーロラのアニメはゆっくりなため、3D背景と同じ条件
+// (0.1s 経過 or カメラ 16px 移動 or ステージ切替) で描き直し、それ以外は
+// オフスクリーンキャンバスを drawImage するだけにする。足場は動くため
+// キャッシュせず毎フレーム描く。見た目は変わらない (視差の誤差は 2px 未満)。
+// 入れ物は ctx に付ける (fix-check のハーネスは drawStage だけを抜き出すため、
+// キャッシュの仕組みは drawStage 内に閉じる必要がある)。
+type StageBgCacheEntry = { canvas: HTMLCanvasElement; stageId: string; t: number; camX: number; camY: number; scale: number };
+
 function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340) {
   const stage = getStage(stageId);
   // 動く足場は state.platforms (ライブ位置) を描く。未対応の古い状態では静的レイアウトにフォールバック。
   const live = platforms ?? stage.platforms;
   ctx.save();
+  // 空＋背景画＋奥行きを描く (旧コードそのまま。キャッシュへの描き込みと直接描画で共用)。
+  const drawSky = (ctx: CanvasRenderingContext2D): void => {
   // ステージごとの空グラデーション (テーマ3種では足りないため id で分ける)。
   const grad = ctx.createLinearGradient(0, 0, 0, STAGE_H);
   if (stageId === "harbor") {
@@ -1615,6 +1632,41 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   depth.addColorStop(1, "rgba(8,6,20,0.30)");
   ctx.fillStyle = depth;
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
+  };
+  // 背景キャッシュ: 空＋背景画＋奥行きは 0.1s / カメラ16px / ステージ切替で
+  // 描き直し、それ以外はオフスクリーンキャンバスを drawImage するだけ。
+  // Node (fix-check ハーネス) では document が無いためキャッシュせず直接描く。
+  const holder = ctx as unknown as { __stageBgCache?: StageBgCacheEntry };
+  const canCache = typeof document !== "undefined" && ctx.canvas != null && typeof ctx.drawImage === "function";
+  if (!canCache) {
+    drawSky(ctx);
+  } else {
+    const scale = Math.max(0.1, ctx.canvas.width / STAGE_W);
+    const cached = holder.__stageBgCache;
+    const stale =
+      !cached || cached.stageId !== stageId || cached.scale !== scale ||
+      t < cached.t || t - cached.t >= 0.1 ||
+      Math.abs(camX - cached.camX) >= 16 || Math.abs(camY - cached.camY) >= 16;
+    if (stale) {
+      let canvas = cached?.canvas;
+      if (!canvas) canvas = document.createElement("canvas");
+      const w = Math.max(1, Math.round(STAGE_W * scale));
+      const h = Math.max(1, Math.round(STAGE_H * scale));
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      const bctx = canvas.getContext("2d");
+      if (!bctx) {
+        drawSky(ctx);
+      } else {
+        // キャッシュはカメラ中心 (camX, camY) を中心とする 1280x720 のワールド窓。
+        bctx.setTransform(scale, 0, 0, scale, scale * (STAGE_W / 2 - camX), scale * (STAGE_H / 2 - camY));
+        drawSky(bctx);
+        holder.__stageBgCache = { canvas, stageId, t, camX, camY, scale };
+        ctx.drawImage(canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
+      }
+    } else {
+      ctx.drawImage(cached.canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
+    }
+  }
 
   // 足場の素材 (V-S5: ステージごとに変える。本家の足場は石・草・木・金属など様々)。
   const plat = (oneWay: boolean): { fill: string; stroke: string; lw: number } => {
@@ -4813,7 +4865,7 @@ function getCachedFighterRender(charId: CharacterId): HTMLImageElement | null {
 // 技のフレームだけ遅延読み込みする (全キャラ・全技を事前読込しない。軽量のため)。
 // 絵がない技は manifest が 404 になり、1枚レンダーにフォールバックする。
 type FighterFrameManifest = {
-  char: string; move: string; canvas?: number; scale?: number;
+  char: string; move: string; canvas?: number; scale?: number; cycle?: number;
   frames: Array<{ f: number; file: string; feet_offset_y: number; bbox: [number, number, number, number] }>;
 };
 type FighterFrameImage = { img: HTMLImageElement; feetOffsetY: number; canvas: number | undefined };
@@ -4973,6 +5025,20 @@ function getFighterStateFrame(charId: CharacterId, key: string, phase01: number)
   if (!entry) return null;
   return getFighterFrameImage(charId, move, manifest, entry);
 }
+// ストライド (1サイクルで進む距離 px) = 速度 × サイクル時間。
+// サイクル時間は manifest の cycle (ビデオフレーム数 @30fps) から。
+// フォルダは1サイクル分にトリミング済みのため、位相 0..1 = 1サイクル。
+// 旧 0.045 rad/px (140px/周) は本家の約7倍速だった。
+function fighterStridePx(charId: CharacterId, key: string): number {
+  const ch = getCharacter(charId);
+  const move = FRAME_STATE_NAME[key];
+  const manifest = move ? loadFighterFrameManifest(charId, move) : null;
+  const cycle = manifest && typeof (manifest as any).cycle === "number" && (manifest as any).cycle > 0
+    ? (manifest as any).cycle
+    : manifest ? manifest.frames.length : 12;
+  const spd = key === "walk" ? ch.walkSpeed : key === "run" ? ch.runSpeed : ch.dashSpeed;
+  return Math.max(60, 410 * spd * (cycle / 30));
+}
 // パンメルの検出 (V-FR5): パンメルは f.attack を立てないため、pummelCd の
 // リセット (0 付近 → 間隔/60) で「今パンメルした」を検出する。パンメル間隔は
 // キャラ別 (エンジン PUMMEL_INTERVAL_F: 15〜33F) のため、リセットの検出は
@@ -5071,6 +5137,13 @@ function updateJumpTrack(f: MatchState["fighters"][number]): void {
 function hasFrameFolder(charId: CharacterId, move: string): boolean {
   return FRAME_MANIFEST_CACHE.get(`${charId}/${move}`) != null;
 }
+// 待機呼吸: idle フォルダのコマを 0.6 秒ごとに循環させる。
+// 1 枚しかないキャラ (steve) は 1 枚目が常に選ばれる。
+function idleFrame(charId: CharacterId): FighterFrameImage | null {
+  const manifest = loadFighterFrameManifest(charId, FRAME_STATE_NAME["idle"] ?? "idle");
+  const n = manifest && manifest.frames.length ? manifest.frames.length : 1;
+  return getFighterFrameByFolder(charId, "idle", 1 + Math.floor(nowMs() / 600) % n);
+}
 // ファイターの今のフレーム絵 (なければ待機フレーム → それも無ければ null → ベクター描画)。
 // 攻撃中は技のコマ、基本状態は状態のコマ (V-FR1)。196K: 試合中に公式レンダー
 // (宣材写真) は使わないため、フレームが無い場合は待機フレームにフォールバックする。
@@ -5080,7 +5153,7 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
   if (f.attack) {
     const gameFrame = Math.floor(f.attack.t * 60) + 1;
     // 196K: 技のフレームが無い場合は待機フレームにフォールバック (レンダーにはしない)。
-    return getFighterFrame(f.charId, f.attack.kind, gameFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    return getFighterFrame(f.charId, f.attack.kind, gameFrame) ?? idleFrame(f.charId);
   }
   // V-FR5: 投げ (つかみ・投げ・つかみ攻撃の絵)。throwAnim.t をゲームFに換算し、
   // 解放F (throwAnim.releaseF。UFD の投げ表。エンジンの実行値) まではつかみ
@@ -5088,12 +5161,12 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
   // 方向 (ピカチュウ/ヨッシーの後・上・下投げ) はつかみの姿勢で代用する。
   if (f.throwAnim) {
     const gameFrame = Math.floor(f.throwAnim.t * 60) + 1;
-    if (gameFrame < f.throwAnim.releaseF) return getFighterFrame(f.charId, "grab", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    if (gameFrame < f.throwAnim.releaseF) return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
     const dir = f.throwAnim.dir;
     const kind = dir === "f" ? "fthrow" : dir === "b" ? "bthrow" : dir === "u" ? "uthrow" : "dthrow";
     const img = getFighterFrame(f.charId, kind, gameFrame);
     if (img) return img;
-    return getFighterFrame(f.charId, "grab", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
   }
   // V-FR5: つかみ中 (相手を掴んでいる)。パンメル直後はつかみ攻撃の姿勢、
   // それ以外はつかみの姿勢。つかみの発生 (grabStartup)・持続 (grabActive)
@@ -5104,13 +5177,13 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
       const pm = getFighterFrame(f.charId, "pummel", 1);
       if (pm) return pm;
     }
-    return getFighterFrame(f.charId, "grab", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
   }
-  if (f.grabStartup > 0 || f.grabActive > 0) return getFighterFrame(f.charId, "grab", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+  if (f.grabStartup > 0 || f.grabActive > 0) return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
   // 崖つかまり・シールド・ジャンプスクワット・しゃがみ (1枚絵)。
-  if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
-  if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
-  if (f.jumpSquat > 0) return getFighterFrameByFolder(f.charId, "jumpsquat", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+  if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1) ?? idleFrame(f.charId);
+  if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1) ?? idleFrame(f.charId);
+  if (f.jumpSquat > 0) return getFighterFrameByFolder(f.charId, "jumpsquat", 1) ?? idleFrame(f.charId);
   // 着地ラグ (196Z3 UI): 着地直後のしゃがみ姿勢 (landlag フォルダは 23F)。
   // 起き上がり・フライングスラムの landingLag には出さない (updateJumpTrack
   // が着地遷移のときだけ landAt を記録する)。フォルダがないキャラは素通り。
@@ -5123,14 +5196,14 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     }
   }
   const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
-  if (crouching) return getFighterFrameByFolder(f.charId, "crouch", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+  if (crouching) return getFighterFrameByFolder(f.charId, "crouch", 1) ?? idleFrame(f.charId);
   // 台降り・空中回避・無力・急降下・上昇・落下 (空中の経過Fで1ショット)。
   const airFrame = Math.floor(f.airT * 60) + 1;
-  if (f.dropThrough > 0) return getFighterFrameByFolder(f.charId, "platdrop", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
-  if (f.dodge?.kind === "air") return getFighterFrameByFolder(f.charId, "airdodge", Math.floor(f.dodge.t * 60) + 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+  if (f.dropThrough > 0) return getFighterFrameByFolder(f.charId, "platdrop", airFrame) ?? idleFrame(f.charId);
+  if (f.dodge?.kind === "air") return getFighterFrameByFolder(f.charId, "airdodge", Math.floor(f.dodge.t * 60) + 1) ?? idleFrame(f.charId);
   if (!f.grounded) {
-    if (f.helpless || f.tumble) return getFighterFrameByFolder(f.charId, "helpless", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
-    if (f.fastFall) return getFighterFrameByFolder(f.charId, "fastfall", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    if (f.helpless || f.tumble) return getFighterFrameByFolder(f.charId, "helpless", airFrame) ?? idleFrame(f.charId);
+    if (f.fastFall) return getFighterFrameByFolder(f.charId, "fastfall", airFrame) ?? idleFrame(f.charId);
     if (f.vy < 0) {
       const tr = jumpTrack(f);
       // 壁ジャンプ (196Z3 UI): wallJumps の増加から 51F。蹴り出し＋空中＋2 回目上昇。
@@ -5155,9 +5228,9 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
         const shImg = getFighterFrameByFolder(f.charId, "shorthop", airFrame);
         if (shImg) return shImg;
       }
-      return getFighterFrameByFolder(f.charId, "fullhop", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+      return getFighterFrameByFolder(f.charId, "fullhop", airFrame) ?? idleFrame(f.charId);
     }
-    return getFighterFrameByFolder(f.charId, "airdrift", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    return getFighterFrameByFolder(f.charId, "airdrift", airFrame) ?? idleFrame(f.charId);
   }
   // 振り向き (196Z3 UI): 地上で向きが反転してから 12F。49F のトレースを
   // 4 倍速で再生する (本家の振り向きは ~6〜12F。動画はゆっくりした振り向き
@@ -5181,12 +5254,12 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     const walkMax = 410 * ch.walkSpeed;
     const runMax = 410 * ch.runSpeed;
     const runFrac = Math.min(1, Math.max(0, (speed - walkMax) / Math.max(1, runMax - walkMax)));
-    const phase = (f.x * 0.045) / (Math.PI * 2);
     // 速度で歩き/走りを決める。f.dashing は地上移動 0.1 秒で true になる
     // 「移動中」フラグなので、歩きでも true になりダッシュ/走りフレームが
     // 選ばれてしまう (後退時の歩きがダッシュに見える原因)。runFrac (速度比)
     // で判定し、走り速度のときだけ初速ダッシュ (0.35s) → 走りの区別をする。
     const key = runFrac > 0.5 ? (f.runT > 0.35 ? "run" : "dash") : "walk";
+    const phase = f.x / fighterStridePx(f.charId, key);
     // フォールバック (V-FR4): walk/dash のフォルダがないキャラ (マリオ以外
     // 13キャラ) は run のコマで代用する。run がなければ null → レンダー。
     // 読み込み中 (画像未到着) でも run を出すので、走り始めの 0.35 秒が
@@ -5196,14 +5269,14 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     const img = getFighterStateFrame(f.charId, key, phase);
     if (img) return img;
     if (key !== "run") {
-      const runImg = getFighterStateFrame(f.charId, "run", phase);
+      const runImg = getFighterStateFrame(f.charId, "run", f.x / fighterStridePx(f.charId, "run"));
       if (runImg) return runImg;
     }
     // 196K: run も無ければ待機フレーム (レンダーにはしない)。
-    return getFighterFrameByFolder(f.charId, "idle", 1);
+    return idleFrame(f.charId);
   }
   // 待機 (1枚絵)。
-  return getFighterFrameByFolder(f.charId, "idle", 1);
+  return idleFrame(f.charId);
 }
 // fighterFrameFor が選んだ絵のフォルダ／技キー (2D・3D のポーズ別高さ係数用)。
 // fighterFrameFor と同じ分岐でフォルダ名だけ返す。絵が無くてもキーを返す
@@ -8383,11 +8456,6 @@ export default function FighterOnline() {
   const resultConfettiIdRef = useRef(0);
   const [countdownNum, setCountdownNum] = useState<string | null>(null);
   const [goFlash, setGoFlash] = useState(false);
-  // O-RTF: 試合開始時の「READY TO FIGHT!」掛け声表示 (本家はステージイントロ →
-  // READY TO FIGHT! → 3・2・1・GO!)。fighter:start で 1.2 秒だけ出し、
-  // その間はカウントダウン数字を隠す (数字の「3」の代わりに掛け声が出る形)。
-  const [readyFlash, setReadyFlash] = useState(false);
-  const readyFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [joinCode, setJoinCode] = useState("");
   const [mySlot, setMySlot] = useState<number | null>(null);
   const [opponentName, setOpponentName] = useState("");
@@ -8758,11 +8826,9 @@ export default function FighterOnline() {
       setQpStatus(null);
       setPhase("fight");
       setError(null);
-      // O-RTF: 試合開始の掛け声「READY TO FIGHT!」を 1.2 秒だけ表示する。
+      // V-RTF2: 本家の試合開始は 3・2・1・GO! のみで「READY TO FIGHT!」の文字は出ない
+      // (「Ready to fight!」はキャラセレクト画面のバナー)。掛け声表示は廃止。
       // O-BGM: マッチング成立・試合開始の通知 (控えめなビープ + トースト)。
-      setReadyFlash(true);
-      if (readyFlashTimerRef.current) clearTimeout(readyFlashTimerRef.current);
-      readyFlashTimerRef.current = setTimeout(() => setReadyFlash(false), 1200);
       if (info.quickplay) {
         showOnlineToast("マッチングしました！対戦開始");
         fighterOnlineBeep(880, 0.12);
@@ -8778,9 +8844,6 @@ export default function FighterOnline() {
       // P0-2: 結果の記録はサーバー側 (fighterEndMatch → GameResult) が正本で行う。
       // ここで reportGameResult を呼ぶと二重記録になるため呼ばない。
       reportedRef.current = true;
-      // O-RTF: 試合が終わったら掛け声表示を消す (次の開始まで残さない)。
-      setReadyFlash(false);
-      if (readyFlashTimerRef.current) clearTimeout(readyFlashTimerRef.current);
       // O-BGM: 結果の通知 (控えめなビープ + トースト)。
       const my = getMySlot();
       if (info.winner === 0) {
@@ -8866,8 +8929,7 @@ export default function FighterOnline() {
       socket.off("disconnect", onDisconnect);
       socket.off("connect_error", onConnectError);
       clearInterval(recoverTimer);
-      // O-RTF/O-BGM: 掛け声・トーストのタイマーを止める (アンマウント後の setState を防ぐ)。
-      if (readyFlashTimerRef.current) clearTimeout(readyFlashTimerRef.current);
+      // O-BGM: トーストのタイマーを止める (アンマウント後の setState を防ぐ)。
       if (onlineToastTimerRef.current) clearTimeout(onlineToastTimerRef.current);
     };
   }, []);
@@ -10525,14 +10587,9 @@ export default function FighterOnline() {
               </div>
             )}
 
-            {/* O-RTF: 試合開始の掛け声「READY TO FIGHT!」(本家は READY TO FIGHT! → 3・2・1・GO!)。
-                1.2 秒だけ出し、その間はカウントダウン数字を隠す。 */}
-            {phase === "fight" && readyFlash && (
-              <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-2">
-                <span className="fg-cd-pop fg-font bg-gradient-to-b from-amber-200 via-orange-500 to-red-600 bg-clip-text text-center text-5xl font-black text-transparent drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)] sm:text-7xl">{READY_TO_FIGHT_LABEL}</span>
-              </div>
-            )}
-            {phase === "fight" && !readyFlash && (countdownNum || goFlash) && (
+            {/* V-RTF2: 本家の試合開始は 3・2・1・GO! のみ。「READY TO FIGHT!」の
+                掛け声スプラッシュは出さない (開始ボタンの文言は残す)。 */}
+            {phase === "fight" && (countdownNum || goFlash) && (
               <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
                 <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font bg-gradient-to-b from-amber-200 via-orange-500 to-red-600 bg-clip-text text-8xl font-black text-transparent drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
               </div>

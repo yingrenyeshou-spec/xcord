@@ -12,8 +12,10 @@ import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import { BADGE_ICONS } from "@/components/badgeIcons";
 import { getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSong, notifyIllitBgmChanged, type IllitSongId } from "@/lib/illitBgm";
 import { MUSIC_ARTISTS, getMusicSongsByArtist, isMusicSongPlayable, playableMusicSongs, type MusicArtistId } from "@/lib/musicLibrary";
+import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
+import { isValidAccentColor } from "@/lib/validation";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -135,7 +137,8 @@ export default function SettingsPage() {
       });
       setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
       document.documentElement.className = me.theme || "dark";
-      document.documentElement.style.setProperty("--accent", me.accentColor || "#5865F2");
+      // 既存の不正な accentColor は --accent に入れない (無効な CSS 変数になるため)。
+      document.documentElement.style.setProperty("--accent", isValidAccentColor(me.accentColor) ? me.accentColor : "#5865F2");
       saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
       cacheCurrentSessionToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
       setSavedAccounts(readSavedAccounts());
@@ -220,8 +223,12 @@ export default function SettingsPage() {
 
   const applyAppearancePreview = (nextTheme: string, nextAccent: string) => {
     document.documentElement.className = nextTheme;
-    document.documentElement.style.setProperty("--accent", nextAccent);
-    document.documentElement.style.setProperty("--accent-soft", /^#[0-9a-fA-F]{6}$/.test(nextAccent) ? `${nextAccent}22` : nextAccent);
+    // #RRGGBB 形式のときだけ --accent / --accent-soft に反映する
+    // (任意文字列を CSS 変数に入れない)。
+    if (isValidAccentColor(nextAccent)) {
+      document.documentElement.style.setProperty("--accent", nextAccent);
+      document.documentElement.style.setProperty("--accent-soft", `${nextAccent}22`);
+    }
     try {
       sessionStorage.setItem("xcord:preview:theme", nextTheme);
       sessionStorage.setItem("xcord:preview:accent", nextAccent);
@@ -621,10 +628,16 @@ export default function SettingsPage() {
                     <button
                       key={s.id}
                       onClick={() => changeIllitBgmSong(s.id)}
-                      className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${bgmSong === s.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}
+                      className={`p-3 rounded-lg border-2 text-left transition-all press-scale flex items-center gap-2.5 ${bgmSong === s.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}
                     >
-                      <div className="text-sm font-medium">{s.title}</div>
-                      <div className="text-xs text-muted mt-0.5">{s.key}・{s.bpm} BPM{s.audioFile ? "・原曲" : "・シンセ"}</div>
+                      <span className="w-10 h-10 rounded-lg shrink-0 relative overflow-hidden flex items-center justify-center text-white font-bold text-sm" style={jacketStyle(s.id)}>
+                        {s.cover && <CoverImage src={s.cover} alt={s.title} className="absolute inset-0 w-full h-full object-cover" />}
+                        {s.title[0]}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="text-sm font-medium block truncate">{s.title}</span>
+                        <span className="text-xs text-muted mt-0.5 block">{s.key}・{s.bpm} BPM{s.audioFile ? "・原曲" : "・シンセ"}</span>
+                      </span>
                     </button>
                   ))}
                 </div>

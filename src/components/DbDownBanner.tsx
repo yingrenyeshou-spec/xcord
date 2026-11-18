@@ -1,5 +1,5 @@
 "use client";
-// DBダウン時のバナー。/api/health を30秒ごとに確認し、DBに繋がらない間だけ
+// DBダウン時のバナー。/api/health を60秒ごとに確認し、DBに繋がらない間だけ
 // 画面上部に復旧待ちの表示を出す。ログイン状態（JWT Cookie）はDB不要のため
 // 維持され、ログアウトはしない。表示だけで、一切の操作は行わない。
 import { useEffect, useState } from "react";
@@ -22,7 +22,7 @@ export default function DbDownBanner() {
       }
     };
     void check();
-    timer = setInterval(check, 30_000);
+    timer = setInterval(check, 60_000);
     return () => {
       alive = false;
       if (timer) clearInterval(timer);

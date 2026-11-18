@@ -1707,10 +1707,10 @@ function createWorld(
     .map((e) => {
       const size = ENEMY_SIZE[e.kind];
       // 本家通り、歩行型の敵は全て 0.5 px/f = 60 px/s (SMBDIS NormalXSpdData $f8)。
-      // パックン・ジュゲム・ハンマー・ゲッソーはその場に留まるので 0。
+      // パックン・ジュゲム・ハンマー・ゲッソー・穴から飛び出すプクプクはその場に留まるので 0。
       // キラーは砲台から左へ 150 px/s で飛ぶ (hard2)。
       const baseVx =
-        e.kind === "piranha" || e.kind === "lakitu" || e.kind === "hammer" || e.kind === "blooper"
+        e.kind === "piranha" || e.kind === "lakitu" || e.kind === "hammer" || e.kind === "blooper" || e.kind === "jumpcheep"
           ? 0
           : e.kind === "bullet"
             ? -150
@@ -3118,6 +3118,32 @@ function update(
       e.x += e.vx * dt;
       e.y = e.baseY - e.h / 2 + Math.sin(e.t * 2.2) * 26;
       if (e.x < w.cameraX - 120) e.alive = false;
+      continue;
+    }
+    if (e.kind === "jumpcheep") {
+      // 穴から飛び出すプクプク (本家 2-3/7-3): 穴の底に隠れ、プレイヤーが 14 タイル
+      // 以内に来たら放物線で跳ぶ。横移動は小さく (最大 31px)、穴の上に留まる。
+      // 穴の底に戻ったらクールダウンしてまた跳ぶ。踏める・火の玉が効く (プクプクと同じ)。
+      const dxp = p.x + p.w / 2 - (e.x + e.w / 2);
+      if (e.state === 0) {
+        if (Math.abs(dxp) < 14 * TILE && e.t2 <= 0) {
+          e.state = 1;
+          // vy -820: 頂点は穴の底から約 107px 上 (地面の約 3 タイル上。ジャンプ中のマリオに届く)
+          e.vy = -820;
+          e.vx = Math.max(-60, Math.min(60, dxp * 0.5));
+        }
+      } else {
+        e.vy = Math.min(e.vy + GRAV_ITEM * dt, MAX_FALL);
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+        if (e.vy > 0 && e.y >= e.baseY - e.h / 2) {
+          e.state = 0;
+          e.t2 = 1.2 + Math.random() * 0.8;
+          e.y = e.baseY - e.h / 2;
+          e.vy = 0;
+          e.vx = 0;
+        }
+      }
       continue;
     }
     if (e.kind === "bullet") {
@@ -5184,6 +5210,7 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
     else if (e.kind === "hammer") drawHammer(ctx, ex, e.y, e);
     else if (e.kind === "cheep") drawCheep(ctx, ex, e.y, e.w, e.h, e.t);
     else if (e.kind === "flycheep") drawCheep(ctx, ex, e.y, e.w, e.h, e.t);
+    else if (e.kind === "jumpcheep") drawCheep(ctx, ex, e.y, e.w, e.h, e.t);
     else if (e.kind === "bullet") drawBullet(ctx, ex, e.y, e.w, e.h, e.t);
     else if (e.kind === "blooper") drawBlooper(ctx, ex, e.y, e.w, e.h, e.t);
     else if (e.kind === "podoboo") drawPodoboo(ctx, ex, e.y, e.w, e.h, e.t);

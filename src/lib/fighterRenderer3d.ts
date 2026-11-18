@@ -232,6 +232,27 @@ export function mat4Multiply(a: Mat4, b: Mat4): Mat4 {
   return out;
 }
 
+/** mat4Multiply の確保なし版 (out に書き込む。PERF: render() は毎フレーム
+ *  20回ほど呼ぶため、毎回の new Float32Array(16) をやめる)。
+ *  out と a/b の別名は不可 (読みながら書くため)。 */
+export function mat4MultiplyInto(out: Mat4, a: Mat4, b: Mat4): Mat4 {
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      let s = 0;
+      for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+      out[c * 4 + r] = s;
+    }
+  }
+  return out;
+}
+
+/** 単位行列 (使い回し。変更しないこと)。 */
+const MAT4_IDENT: Mat4 = (() => {
+  const m = new Float32Array(16);
+  m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+  return m;
+})();
+
 export function mat4Perspective(fovYRad: number, aspect: number, near: number, far: number): Mat4 {
   const f = 1 / Math.tan(fovYRad / 2);
   const m = new Float32Array(16);
@@ -375,6 +396,12 @@ export class FighterRenderer3D {
   private uvBuf: WebGLBuffer | null = null;
   private colorBuf: WebGLBuffer | null = null;
   private idxBuf: WebGLBuffer | null = null;
+  /** drawQuad 用の使い回しバッファ (PERF: 毎クアッドの new Float32Array をやめる)。 */
+  private posScratch = new Float32Array(12);
+  private uvScratch = new Float32Array(8);
+  private colorScratch = new Float32Array(16);
+  /** render() 用の MVP 使い回しバッファ (PERF: 毎クアッドの mat4Multiply 確保をやめる)。 */
+  private mvpScratch = new Float32Array(16);
   private whiteTex: WebGLTexture | null = null;
   /** 背景テクスチャ (3層。旧 bgTex = 中層)。 */
   private bgTex: WebGLTexture | null = null;
@@ -458,6 +485,14 @@ export class FighterRenderer3D {
       this.idxBuf = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.idxBuf);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
+      // 頂点バッファの GPU 領域は初回に確保し、以後は bufferSubData で書き換える
+      // (PERF: 毎クアッドの bufferData は GPU 再確保＋GC の原因だった)。
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, 12 * 4, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.uvBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, 8 * 4, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, 16 * 4, gl.DYNAMIC_DRAW);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -728,7 +763,9 @@ export class FighterRenderer3D {
     const hit = this.imgTex.get(img);
     if (hit) return hit;
     // キャッシュ上限 (古いものから捨てる。フレームが変わるたびに増えるため)。
-    if (this.imgTex.size >= 64) {
+    // PERF: 128 枚まで保持する (64 だと待機サイクル等のループ絵がすぐ追放され、
+    // 再表示のたびに texImage2D で再アップロードされていた)。
+    if (this.imgTex.size >= 128) {
       const first = this.imgTex.keys().next().value as HTMLImageElement | undefined;
       if (first) {
         const t = this.imgTex.get(first);
@@ -757,16 +794,21 @@ export class FighterRenderer3D {
     gl.uniform1f(this.loc.uUseTex, useTex ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, useTex && tex ? tex : this.whiteTex);
+    // 使い回しバッファ＋bufferSubData (PERF: 毎クアッドの new Float32Array×3 と
+    // bufferData の GPU 再確保をやめる。頂点数は固定 4 頂点のためサイズは一定)。
+    this.posScratch.set(q.pos);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(q.pos), gl.DYNAMIC_DRAW);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.posScratch);
     gl.enableVertexAttribArray(this.loc.aPos);
     gl.vertexAttribPointer(this.loc.aPos, 3, gl.FLOAT, false, 0, 0);
+    this.uvScratch.set(q.uv);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.uvBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(q.uv), gl.DYNAMIC_DRAW);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.uvScratch);
     gl.enableVertexAttribArray(this.loc.aUv);
     gl.vertexAttribPointer(this.loc.aUv, 2, gl.FLOAT, false, 0, 0);
+    this.colorScratch.set(q.color);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(q.color), gl.DYNAMIC_DRAW);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.colorScratch);
     gl.enableVertexAttribArray(this.loc.aColor);
     gl.vertexAttribPointer(this.loc.aColor, 4, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.idxBuf);
@@ -802,8 +844,10 @@ export class FighterRenderer3D {
       const fwd = norm3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
       const right = norm3(cross3(fwd, [0, 1, 0]));
       const up = cross3(right, fwd);
-      const mvpOf = (m: Mat4): Mat4 => mat4Multiply(vp, m);
-      const ident = mat4Identity();
+      // MVP は使い回しバッファに書き込む (PERF: 毎クアッドの mat4Multiply 確保をやめる。
+      // drawQuad は uniformMatrix4fv で値をコピーするため、次クアッドでの上書きは安全)。
+      const mvpOf = (m: Mat4): Mat4 => mat4MultiplyInto(this.mvpScratch, vp, m);
+      const ident = MAT4_IDENT;
 
       // フォグ uniform (毎フレーム。dist はズームで変わる)。
       // フォグはカメラから 200 先で始まり 2200 先で最大。ファイター (z=+65)

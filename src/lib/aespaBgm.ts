@@ -17,6 +17,7 @@ function s(
   bpm: number,
   durationSec?: number,
   audioFile?: string,
+  cover?: string,
 ): IllitSong {
   return {
     id,
@@ -35,25 +36,26 @@ function s(
     // 原曲は 1 回通しで再生し、サビだけのループはしない (Magnetic と同じ)。
     loopsPerSong: 1,
     ...(audioFile ? { audioFile } : {}),
+    ...(cover ? { cover } : {}),
   };
 }
 
 export const AESPA_SONGS: IllitSong[] = [
-  s("aespa-supernova", "Supernova", "Armageddon", 2024, "B minor", 120, 179, "/aespa-audio/supernova.opus.b64"),
-  s("aespa-armageddon", "Armageddon", "Armageddon", 2024, "A major", 92, 196, "/aespa-audio/armageddon.opus.b64"),
-  s("aespa-whiplash", "Whiplash", "Whiplash", 2024, "B♭ minor", 126, 183, "/aespa-audio/whiplash.opus.b64"),
-  s("aespa-next-level", "Next Level", "Next Level", 2021, "B minor", 109, 221, "/aespa-audio/next-level.opus.b64"),
-  s("aespa-savage", "Savage", "Savage", 2021, "A major", 147, 238, "/aespa-audio/savage.opus.b64"),
-  s("aespa-black-mamba", "Black Mamba", "Black Mamba", 2020, "D major", 90, 175, "/aespa-audio/black-mamba.opus.b64"),
-  s("aespa-spicy", "Spicy", "MY WORLD", 2023, "B minor", 115, 197, "/aespa-audio/spicy.opus.b64"),
-  s("aespa-drama", "Drama", "Drama", 2023, "F♯ minor", 131, 215, "/aespa-audio/drama.opus.b64"),
-  s("aespa-girls", "Girls", "Girls", 2022, "G minor (推定)", 140, 186, "/aespa-audio/girls.opus.b64"),
-  s("aespa-illusion", "Illusion", "Girls", 2022, "C minor (推定)", 102, 194, "/aespa-audio/illusion.opus.b64"),
-  s("aespa-hold-on-tight", "Hold On Tight", "MY WORLD", 2023, "A minor (推定)", 100, undefined, "/aespa-audio/hold-on-tight.opus.b64"),
-  s("aespa-better-things", "Better Things", "Better Things", 2023, "C major (推定)", 104, undefined, "/aespa-audio/better-things.opus.b64"),
-  s("aespa-hot-mess", "Hot Mess", "Hot Mess", 2024, "D minor (推定)", 128, undefined, "/aespa-audio/hot-mess.opus.b64"),
-  s("aespa-dirty-work", "Dirty Work", "Dirty Work", 2025, "G minor (推定)", 124, undefined, "/aespa-audio/dirty-work.opus.b64"),
-  s("aespa-rich-man", "Rich Man", "Rich Man", 2025, "A minor (推定)", 122, undefined, "/aespa-audio/rich-man.opus.b64"),
+  s("aespa-supernova", "Supernova", "Armageddon", 2024, "B minor", 120, 179, "/aespa-audio/supernova.opus.b64", "/aespa-audio/supernova.jpg"),
+  s("aespa-armageddon", "Armageddon", "Armageddon", 2024, "A major", 92, 196, "/aespa-audio/armageddon.opus.b64", "/aespa-audio/armageddon.jpg"),
+  s("aespa-whiplash", "Whiplash", "Whiplash", 2024, "B♭ minor", 126, 183, "/aespa-audio/whiplash.opus.b64", "/aespa-audio/whiplash.jpg"),
+  s("aespa-next-level", "Next Level", "Next Level", 2021, "B minor", 109, 221, "/aespa-audio/next-level.opus.b64", "/aespa-audio/next-level.jpg"),
+  s("aespa-savage", "Savage", "Savage", 2021, "A major", 147, 238, "/aespa-audio/savage.opus.b64", "/aespa-audio/savage.jpg"),
+  s("aespa-black-mamba", "Black Mamba", "Black Mamba", 2020, "D major", 90, 175, "/aespa-audio/black-mamba.opus.b64", "/aespa-audio/black-mamba.jpg"),
+  s("aespa-spicy", "Spicy", "MY WORLD", 2023, "B minor", 115, 197, "/aespa-audio/spicy.opus.b64", "/aespa-audio/spicy.jpg"),
+  s("aespa-drama", "Drama", "Drama", 2023, "F♯ minor", 131, 215, "/aespa-audio/drama.opus.b64", "/aespa-audio/drama.jpg"),
+  s("aespa-girls", "Girls", "Girls", 2022, "G minor (推定)", 140, 186, "/aespa-audio/girls.opus.b64", "/aespa-audio/girls.jpg"),
+  s("aespa-illusion", "Illusion", "Girls", 2022, "C minor (推定)", 102, 194, "/aespa-audio/illusion.opus.b64", "/aespa-audio/illusion.jpg"),
+  s("aespa-hold-on-tight", "Hold On Tight", "MY WORLD", 2023, "A minor (推定)", 100, undefined, "/aespa-audio/hold-on-tight.opus.b64", "/aespa-audio/hold-on-tight.jpg"),
+  s("aespa-better-things", "Better Things", "Better Things", 2023, "C major (推定)", 104, undefined, "/aespa-audio/better-things.opus.b64", "/aespa-audio/better-things.jpg"),
+  s("aespa-hot-mess", "Hot Mess", "Hot Mess", 2024, "D minor (推定)", 128, undefined, "/aespa-audio/hot-mess.opus.b64", "/aespa-audio/hot-mess.jpg"),
+  s("aespa-dirty-work", "Dirty Work", "Dirty Work", 2025, "G minor (推定)", 124, undefined, "/aespa-audio/dirty-work.opus.b64", "/aespa-audio/dirty-work.jpg"),
+  s("aespa-rich-man", "Rich Man", "Rich Man", 2025, "A minor (推定)", 122, undefined, "/aespa-audio/rich-man.opus.b64", "/aespa-audio/rich-man.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

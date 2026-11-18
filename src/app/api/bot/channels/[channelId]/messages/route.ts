@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // Bot 実行エンドポイント（B-53、公開）。
 // POST /api/bot/channels/:channelId/messages
@@ -38,7 +39,14 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   if (await isRateLimited(`bot:${bot.id}`, 5, 10_000)) {
     return NextResponse.json({ error: "送信が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  if (!body) body = {};
   const content = String(body.content || "").trim().slice(0, 2000);
   if (!content) return NextResponse.json({ error: "content は必須です" }, { status: 400 });
   const msg = await prisma.channelMessage.create({

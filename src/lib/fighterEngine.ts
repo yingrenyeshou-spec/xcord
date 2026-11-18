@@ -1064,6 +1064,9 @@ export type FighterState = {
   punchCharging: boolean;
   /** DK: ジャイアントパンチのため前ラグの残り (秒。本家: ため開始まで 7F。P1) */
   punchPreChargeT: number;
+  /** DK: ジャイアントパンチのキャンセル後隙の残り (秒。本家: シールド・つかみ・
+      地上ジャンプで 4F、空中ジャンプで 5F)。この間は行動できない。 */
+  punchCancelT: number;
   /** サムス: チャージショットのチャージ量 (0..1)。被弾・撃墜で全損 (NEW_CHARS N10) */
   samusCharge: number;
   /** サムス: チャージショットをためているか (B 長押し) */
@@ -1724,6 +1727,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     punchCharge: 0,
     punchCharging: false,
     punchPreChargeT: 0,
+    punchCancelT: 0,
     samusCharge: 0,
     samusCharging: false,
     samusPreChargeT: 0,
@@ -3081,6 +3085,21 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         d.startup = 26 / 60; d.startupF = 26;
         d.recovery = 31 / 60; d.recoveryF = 31;
       }
+      // 吹っ飛びもため量で変わる (本家: 無ため BKB45/KBG70、フル BKB35/KBG73。
+      // SSB4→SSBU 変更表)。旧: ため量に関わらず固定 420/4.4 で、無ためが
+      // フル並みに吹っ飛んでいた。比率法 (2点較正) で換算:
+      // growthKb = 7.555×(0.1+d/20)×KBG/100、baseKb = 5.65×(18×KBG/100+BKB)
+      // −1.05×d×growthKb。定数は DK横強・フォックス横強・DKダッシュ攻撃など
+      // 8技の実績値から逆算 (傾き係数 7.555 は 8技すべてで一致、換算 5.65 は
+      // 平均で ±3% 以内)。地上フル: 29/8.27、無ため: 292/3.17。
+      // 空中はダメージだけが 10+15c (本家: 空中フル 25%) で BKB/KBG は同じ。
+      // 1.05 は新鮮な初撃の陳腐化ダメージ倍率 (kbDamage は与ダメ込みのため)。
+      // ヒット適用部の kbScale (1+0.3c) はジャイアントパンチには掛けない
+      // (chargeScale と同じく二重計算になるため。2026-11-18 DK NB ラウンド)。
+      const bkb = 45 - 10 * c;
+      const kbg = 70 + 3 * c;
+      d.growthKb = 7.555 * (0.1 + d.damage / 20) * (kbg / 100);
+      d.baseKb = 5.65 * (18 * (kbg / 100) + bkb) - 1.05 * d.damage * d.growthKb;
     }
     // ---- 2026-11-15 新キャラ (NEW_CHARS_2026-11-15.md) ----
     const air = !(f.attack?.grounded ?? f.grounded);
@@ -6847,6 +6866,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     f.samusBallT = Math.max(0, f.samusBallT - STEP);
     // サムスのチャージショットのため前ラグ (C-SA8: ため状態に入るまで 13F)。
     f.samusPreChargeT = Math.max(0, f.samusPreChargeT - STEP);
+    // DK ジャイアントパンチのキャンセル後隙 (シールド 4F / 空中ジャンプ 5F)。
+    f.punchCancelT = Math.max(0, f.punchCancelT - STEP);
     // リンクの弓矢のため前ラグ (C-L3: ため状態に入るまで 15F)。
     f.linkBowPreChargeT = Math.max(0, f.linkBowPreChargeT - STEP);
     // ファイアブレスの劣化回復 (C-B15。本家: 700F 吐かなければ回復)。
@@ -7495,7 +7516,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         if (ta.t * 60 >= ta.actF) f.throwAnim = null;
       }
     }
-    let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0;
+    let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && f.punchCancelT <= 0 && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0;
     let canAct = canActBase && f.shieldDrop <= 0;
     const attacking = !!f.attack;
     const def = f.attack ? attackDefOf(f, f.attack.kind) : null;
@@ -8149,17 +8170,48 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     }
 
     // ---- DK ためパンチのチャージ (本家: B1回で自動ため開始、B再押しで発射。
-    // リリースでは発射しない。シールド・つかみ・ジャンプ・方向キーでキャンセルでき、
-    // ため量は保持される。フルチャージは 110F。サムスの chargeShot と同じ形)。
+    // リリースでは発射しない。フルチャージは 110F。サムスの chargeShot と同じ形)。
     // ため開始には 7F のため前ラグがある (本家: ため前 7F。P1)。
+    // キャンセル (本家): シールド・つかみ・ジャンプでキャンセル可 (ため量は保持)。
+    // シールド・つかみ・地上ジャンプは 4F、空中ジャンプは 5F の後隙
+    // (UFD「4 to cancel with shield」、SmashWiki「空中ジャンプで 5F」)。
+    // 後隙中は行動できない (punchCancelT)。ジャンプ・つかみはバッファ
+    // (jumpBuffer/grabBuffer 0.15秒) が後隙明けに拾う。横スティックは
+    // ロールになる (本家通り。下だけ押してもキャンセルにならない)。
     if (f.punchCharging) {
-      const cancel =
-        (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
-        (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
-        (input.up && !f.prevUp) || (input.down && !f.prevDown);
-      if (cancel) {
+      const jumpEdge = (input.jump && !f.prevJump) || (input.up && !f.prevUp);
+      const shieldEdge = (input.shield && !f.prevShield) || (input.grab && !f.prevGrab);
+      const dirEdge = (input.left && !f.prevLeft) || (input.right && !f.prevRight);
+      const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      if (jumpEdge) {
+        // ジャンプキャンセル: 地上 4F / 空中 5F の後隙。ジャンプはバッファで後隙明けに出る。
         f.punchCharging = false;
         f.punchPreChargeT = 0;
+        f.punchCancelT = (f.grounded ? 4 : 5) / 60;
+        f.jumpBuffer = 0.15;
+      } else if (shieldEdge && dirEdge && dir !== 0 && f.grounded) {
+        // シールド+方向 = ロールキャンセル (本家)。ため量は保持。
+        f.punchCharging = false;
+        f.punchPreChargeT = 0;
+        f.holdUsedShield = true;
+        const back = dir !== f.facing;
+        const fr = dodgeFramesFor(f, state, "roll", back);
+        f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [fr.invStart, fr.invEnd] };
+        f.vx = dir * 640;
+      } else if (shieldEdge && f.grounded) {
+        // シールド・つかみキャンセル: 4F の後隙。シールドは押しっぱなしなら
+        // 後隙明けに張られ、つかみは grabBuffer が後隙明けに拾う。
+        f.punchCharging = false;
+        f.punchPreChargeT = 0;
+        f.punchCancelT = 4 / 60;
+      } else if (dirEdge && dir !== 0 && f.grounded) {
+        // 横スティックだけ = ロールキャンセル (本家)。ため量は保持。
+        f.punchCharging = false;
+        f.punchPreChargeT = 0;
+        const back = dir !== f.facing;
+        const fr = dodgeFramesFor(f, state, "roll", back);
+        f.dodge = { kind: "roll", dir: dir > 0 ? 1 : -1, t: 0, dur: fr.total / 60, back, inv: [fr.invStart, fr.invEnd] };
+        f.vx = dir * 640;
       } else if (f.specialBuffer > 0) {
         // B 再押しで発射 (ため量はそのまま)。リリースでは発射しない。
         // 必殺バッファ (P1) で拾うため、硬直明けの再押しも発射できる。
@@ -10621,7 +10673,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // 下スマッシュの後ろ判定は専用ダメージ (C-MA9: マリオは後ろ 12%)。
           const baseDmg = hitBack ? (d.backDamage ?? d.damage) : d.damage;
           const dmg = baseDmg * chargeScale * elbowScale * (atk.dmgScale ?? 1);
-          const kbScale = 1 + 0.3 * (atk.charge ?? 0);
+          // kbScale: ためスマッシュは baseKb が 1.3 倍まで上がる (本家と同じ)。
+          // ジャイアントパンチは attackDefOf ですでにため量が baseKb/growthKb に
+          // 織り込まれているため、ここでは掛けない (二重計算になる。2026-11-18
+          // DK NB ラウンド: 旧はフルで 0% の KB が本家の 1.19 倍になっていた)。
+          const kbScale = beh === "chargePunch" ? 1 : 1 + 0.3 * (atk.charge ?? 0);
           const vInput = inputs[victim.id - 1] ?? EMPTY_INPUT;
           const isCape = beh === "cape";
           // 後ろ空中は後方へ吹っ飛ばす (前方向に吹っ飛ばす旧仕様は誤り)。

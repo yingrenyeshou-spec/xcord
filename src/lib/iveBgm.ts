@@ -16,6 +16,7 @@ function s(
   bpm: number,
   durationSec?: number,
   audioFile?: string,
+  cover?: string,
 ): IllitSong {
   return {
     id,
@@ -34,25 +35,28 @@ function s(
     // 原曲は 1 回通しで再生し、サビだけのループはしない (Magnetic と同じ)。
     loopsPerSong: 1,
     ...(audioFile ? { audioFile } : {}),
+    ...(cover ? { cover } : {}),
   };
 }
 
 export const IVE_SONGS: IllitSong[] = [
-  s("ive-eleven", "ELEVEN", "ELEVEN", 2021, "A major", 120, 179, "/ive-audio/eleven.opus.b64"),
-  s("ive-love-dive", "LOVE DIVE", "LOVE DIVE", 2022, "C♯ minor", 118, 177, "/ive-audio/love-dive.opus.b64"),
+  // 新曲・タイトル曲で人気が高いため先頭に置く (2026-11-18 追加)。
+  s("ive-looks-can-kill", "Looks Can Kill", "Looks Can Kill", 2026, "F♯ minor", 130, 204, "/ive-audio/looks-can-kill.opus.b64", "/ive-audio/looks-can-kill.jpg"),
+  s("ive-eleven", "ELEVEN", "ELEVEN", 2021, "A major", 120, 179, "/ive-audio/eleven.opus.b64", "/ive-audio/eleven.jpg"),
+  s("ive-love-dive", "LOVE DIVE", "LOVE DIVE", 2022, "C♯ minor", 118, 177, "/ive-audio/love-dive.opus.b64", "/ive-audio/love-dive.jpg"),
   // Hooktheory は After LIKE を 250 BPM と記録しているが、2 倍速表記のため
   // 実感テンポの 125 BPM を採用する。
-  s("ive-after-like", "After LIKE", "After LIKE", 2022, "D minor", 125, 177, "/ive-audio/after-like.opus.b64"),
-  s("ive-kitsch", "Kitsch", "I've IVE", 2023, "C minor (推定)", 130, 194, "/ive-audio/kitsch.opus.b64"),
-  s("ive-i-am", "I AM", "I've IVE", 2023, "F minor (推定)", 120, 183, "/ive-audio/i-am.opus.b64"),
-  s("ive-baddie", "Baddie", "I'VE MINE", 2023, "G minor (推定)", 132, 153, "/ive-audio/baddie.opus.b64"),
-  s("ive-heya", "HEYA", "IVE SWITCH", 2024, "D minor (推定)", 128, 189, "/ive-audio/heya.opus.b64"),
-  s("ive-accendio", "Accendio", "IVE SWITCH", 2024, "A minor (推定)", 126, 192, "/ive-audio/accendio.opus.b64"),
-  s("ive-either-way", "Either Way", "I'VE MINE", 2023, "C major (推定)", 96, 167),
-  s("ive-rebel-heart", "REBEL HEART", "IVE EMPATHY", 2025, "F minor (推定)", 132, 188, "/ive-audio/rebel-heart.opus.b64"),
-  s("ive-attitude", "ATTITUDE", "IVE EMPATHY", 2025, "C♯ major", 118, 206, "/ive-audio/attitude.opus.b64"),
-  s("ive-tko", "TKO", "IVE EMPATHY", 2025, "B minor", 105, 186, "/ive-audio/tko.opus.b64"),
-  s("ive-xoxz", "XOXZ", "IVE SECRET", 2025, "A♭ major", 98, 157, "/ive-audio/xoxz.opus.b64"),
+  s("ive-after-like", "After LIKE", "After LIKE", 2022, "D minor", 125, 177, "/ive-audio/after-like.opus.b64", "/ive-audio/after-like.jpg"),
+  s("ive-kitsch", "Kitsch", "I've IVE", 2023, "C minor (推定)", 130, 194, "/ive-audio/kitsch.opus.b64", "/ive-audio/kitsch.jpg"),
+  s("ive-i-am", "I AM", "I've IVE", 2023, "F minor (推定)", 120, 183, "/ive-audio/i-am.opus.b64", "/ive-audio/i-am.jpg"),
+  s("ive-baddie", "Baddie", "I'VE MINE", 2023, "G minor (推定)", 132, 153, "/ive-audio/baddie.opus.b64", "/ive-audio/baddie.jpg"),
+  s("ive-heya", "HEYA", "IVE SWITCH", 2024, "D minor (推定)", 128, 189, "/ive-audio/heya.opus.b64", "/ive-audio/heya.jpg"),
+  s("ive-accendio", "Accendio", "IVE SWITCH", 2024, "A minor (推定)", 126, 192, "/ive-audio/accendio.opus.b64", "/ive-audio/accendio.jpg"),
+  s("ive-either-way", "Either Way", "I'VE MINE", 2023, "C major (推定)", 96, 167, undefined, "/ive-audio/either-way.jpg"),
+  s("ive-rebel-heart", "REBEL HEART", "IVE EMPATHY", 2025, "F minor (推定)", 132, 188, "/ive-audio/rebel-heart.opus.b64", "/ive-audio/rebel-heart.jpg"),
+  s("ive-attitude", "ATTITUDE", "IVE EMPATHY", 2025, "C♯ major", 118, 206, "/ive-audio/attitude.opus.b64", "/ive-audio/attitude.jpg"),
+  s("ive-tko", "TKO", "IVE EMPATHY", 2025, "B minor", 105, 186, "/ive-audio/tko.opus.b64", "/ive-audio/tko.jpg"),
+  s("ive-xoxz", "XOXZ", "IVE SECRET", 2025, "A♭ major", 98, 157, "/ive-audio/xoxz.opus.b64", "/ive-audio/xoxz.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

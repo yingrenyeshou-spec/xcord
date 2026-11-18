@@ -69,13 +69,15 @@ export function usePresenceStatus(userIds: string[]) {
     s.on("connect", subscribe);
     subscribe();
 
+    // 在席の変化はソケット (presence:update) で即時届くため、セーフティネットの
+    // 間隔は 30秒→60秒に延ばす。
     const onFocusOrVisible = () => {
       if (document.visibilityState === "hidden") return;
       subscribe();
     };
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
-    const interval = window.setInterval(subscribe, 30000);
+    const interval = window.setInterval(subscribe, 60000);
 
     return () => {
       s.off("presence:snapshot", applySnapshot);

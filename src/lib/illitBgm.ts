@@ -45,6 +45,9 @@ export interface IllitSong {
    * (.b64 は base64 テキスト化した音源。公式動画の
    * public/official-videos/*.mp4.b64 と同じ方式)。無い曲はシンセ。 */
   audioFile?: string;
+  /** ジャケット画像 (公式MVサムネイル、public 以下のパス)。
+   * 例: "/illit-audio/magnetic.jpg"。無い曲は省略 (テキスト表示)。 */
+  cover?: string;
   /** キューモードでこの曲を何ループしたら次へ進むか。
    * 省略時は ILLIT_LOOPS_PER_SONG。フル構成の曲 (Magnetic) は 1:
    * 曲全体を 1 回通して再生し、サビだけのループはしない。 */
@@ -163,6 +166,7 @@ const MAGNETIC: IllitSong = {
   // この曲はシンセではなく原曲が鳴る。シンセのイベント列は残してあり、
   // 音源の読み込みに失敗したときのフォールバックとして使う。
   audioFile: "/illit-audio/magnetic.opus.b64",
+  cover: "/illit-audio/magnetic.jpg",
   melody: [
     // intro (1-4 bars)
     0, 1, 66, 0.25, 70, 0.25, 73, 0.25, 77, 0.25, 0, 1, 80, 0.25, 84, 0.25, 85, 0.25, 89, 0.25,
@@ -586,6 +590,7 @@ const LUCKY_GIRL_SYNDROME: IllitSong = {
   bpm: 121,
   durationSec: 140,
   audioFile: "/illit-audio/lucky-girl-syndrome.opus.b64",
+  cover: "/illit-audio/lucky-girl-syndrome.jpg",
   melody: [
     79, 0.5, 79, 0.5, 77, 0.5, 79, 0.5, 77, 0.5, 76, 0.5, 77, 0.5, 79, 0.5,
     79, 0.5, 77, 0.5, 76, 0.5, 77, 1, 76, 0.5, 74, 0.5, 76, 0.5,
@@ -620,6 +625,7 @@ const CHERISH: IllitSong = {
   bpm: 143,
   durationSec: 176,
   audioFile: "/illit-audio/cherish.opus.b64",
+  cover: "/illit-audio/cherish.jpg",
   melody: [
     64, 0.25, 64, 0.25, 64, 0.25, 64, 0.25, 64, 0.5, 64, 0.5, 66, 0.5, 68, 0.5, 71, 1,
     69, 0.5, 68, 0.5, 66, 0.5, 64, 0.5, 66, 1, 68, 0.5, 69, 0.5,
@@ -653,6 +659,7 @@ const TICK_TACK: IllitSong = {
   bpm: 130,
   durationSec: 129,
   audioFile: "/illit-audio/tick-tack.opus.b64",
+  cover: "/illit-audio/tick-tack.jpg",
   melody: [
     69, 0.5, 69, 0.5, 74, 0.5, 69, 0.5, 69, 0.5, 74, 0.5, 69, 0.5, 74, 0.5,
     71, 0.5, 71, 0.5, 76, 0.5, 71, 0.5, 69, 0.5, 71, 0.5, 69, 0.5, 67, 0.5,
@@ -688,6 +695,7 @@ const MIDNIGHT_FICTION: IllitSong = {
   bpm: 130,
   durationSec: 168,
   audioFile: "/illit-audio/midnight-fiction.opus.b64",
+  cover: "/illit-audio/midnight-fiction.jpg",
   melody: ev(`
     67 0.5 74 0.5 74 0.5 74 0.5 74 0.5 76 0.5 67 0.5 74 0.5
     74 0.5 74 0.5 74 0.5 76 0.5 67 0.5 74 0.5 74 0.5 74 0.5
@@ -714,6 +722,7 @@ const MY_WORLD: IllitSong = {
   bpm: 128,
   durationSec: 107,
   audioFile: "/illit-audio/my-world.opus.b64",
+  cover: "/illit-audio/my-world.jpg",
   melody: ev(`
     72 0.5 74 0.5 76 0.5 79 0.5 76 0.5 74 0.5 72 0.5 74 0.5
     76 0.5 79 0.5 81 0.5 79 0.5 76 0.5 74 0.5 76 0.5 79 0.5
@@ -739,6 +748,7 @@ const IYKYK: IllitSong = {
   bpm: 126,
   durationSec: 144,
   audioFile: "/illit-audio/iykyk.opus.b64",
+  cover: "/illit-audio/iykyk.jpg",
   melody: ev(`
     77 0.5 77 0.5 76 0.5 77 0.5 79 0.5 77 0.5 76 0.5 74 0.5
     77 0.5 76 0.5 74 0.5 76 0.5 77 1 76 0.5 74 0.5
@@ -764,6 +774,7 @@ const PIMPLE: IllitSong = {
   bpm: 105,
   durationSec: 160,
   audioFile: "/illit-audio/pimple.opus.b64",
+  cover: "/illit-audio/pimple.jpg",
   melody: ev(`
     74 0.5 74 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 79 0.5
     78 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 74 0.5 71 0.5
@@ -789,6 +800,7 @@ const ILL_LIKE_YOU: IllitSong = {
   bpm: 120,
   durationSec: 127,
   audioFile: "/illit-audio/ill-like-you.opus.b64",
+  cover: "/illit-audio/ill-like-you.jpg",
   melody: ev(`
     74 0.5 76 0.5 78 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5
     78 1 76 0.5 74 0.5 71 0.5 74 0.5 76 1
@@ -815,6 +827,7 @@ const LITTLE_MONSTER: IllitSong = {
   bpm: 128,
   durationSec: 149,
   audioFile: "/illit-audio/little-monster.opus.b64",
+  cover: "/illit-audio/little-monster.jpg",
   melody: ev(`
     67 0.5 70 0.5 72 0.5 70 0.5 67 0.5 70 0.5 72 0.5 74 0.5
     75 0.5 74 0.5 72 0.5 70 0.5 72 0.5 74 0.5 75 0.5 74 0.5
@@ -841,6 +854,7 @@ const DO_THE_DANCE: IllitSong = {
   bpm: 130,
   durationSec: 188,
   audioFile: "/illit-audio/do-the-dance.opus.b64",
+  cover: "/illit-audio/do-the-dance.jpg",
   melody: ev(`
     73 0.5 73 0.5 76 0.5 73 0.5 71 0.5 73 0.5 76 0.5 78 0.5
     76 0.5 73 0.5 71 0.5 68 0.5 71 0.5 73 0.5 76 0.5 73 0.5
@@ -867,6 +881,7 @@ const JELLYOUS: IllitSong = {
   bpm: 162,
   durationSec: 163,
   audioFile: "/illit-audio/jellyous.opus.b64",
+  cover: "/illit-audio/jellyous.jpg",
   melody: ev(`
     72 0.5 75 0.5 77 0.5 80 0.5 79 0.5 77 0.5 75 0.5 72 0.5
     75 0.5 77 0.5 80 0.5 82 0.5 80 0.5 79 0.5 77 0.5 75 0.5
@@ -893,6 +908,7 @@ const OOPS: IllitSong = {
   bpm: 120,
   durationSec: 161,
   audioFile: "/illit-audio/oops.opus.b64",
+  cover: "/illit-audio/oops.jpg",
   melody: ev(`
     79 0.5 79 0.5 77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5
     79 0.5 77 0.5 76 0.5 74 0.5 76 0.5 77 0.5 79 0.5 81 0.5
@@ -919,6 +935,7 @@ const BAMSOPOONG: IllitSong = {
   bpm: 176,
   durationSec: 139,
   audioFile: "/illit-audio/bamsopoong.opus.b64",
+  cover: "/illit-audio/bamsopoong.jpg",
   melody: ev(`
     69 1 71 0.5 73 0.5 76 1 73 0.5 71 0.5
     76 1 78 0.5 76 0.5 74 0.5 73 0.5 71 1
@@ -945,6 +962,7 @@ const NOT_CUTE_ANYMORE: IllitSong = {
   bpm: 99,
   durationSec: 132,
   audioFile: "/illit-audio/not-cute-anymore.opus.b64",
+  cover: "/illit-audio/not-cute-anymore.jpg",
   melody: ev(`
     73 0.5 73 0.5 75 0.5 73 0.5 72 0.5 73 0.5 75 0.5 76 0.5
     78 0.5 76 0.5 75 0.5 73 0.5 72 0.5 73 0.5 75 0.5 73 0.5
@@ -970,6 +988,7 @@ const NOT_ME: IllitSong = {
   bpm: 160,
   durationSec: 154,
   audioFile: "/illit-audio/not-me.opus.b64",
+  cover: "/illit-audio/not-me.jpg",
   melody: ev(`
     73 0.5 76 0.5 78 0.5 76 0.5 73 0.5 71 0.5 73 0.5 76 0.5
     78 0.5 80 0.5 78 0.5 76 0.5 73 0.5 75 0.5 76 0.5 78 0.5
@@ -1020,6 +1039,7 @@ const ITS_ME: IllitSong = {
   bpm: 147,
   durationSec: 138,
   audioFile: "/illit-audio/its-me.opus.b64",
+  cover: "/illit-audio/its-me.jpg",
   melody: ev(`
     77 0.5 77 0.5 79 0.5 77 0.5 75 0.5 77 0.5 79 0.5 82 0.5
     81 0.5 79 0.5 77 0.5 75 0.5 74 0.5 75 0.5 77 0.5 79 0.5
@@ -1045,6 +1065,7 @@ const PAW_PAW: IllitSong = {
   bpm: 143,
   durationSec: 150,
   audioFile: "/illit-audio/paw-paw.opus.b64",
+  cover: "/illit-audio/paw-paw.jpg",
   melody: ev(`
     73 0.5 73 0.5 76 0.5 75 0.5 73 0.5 71 0.5 73 0.5 73 0.5
     76 0.5 75 0.5 73 0.5 71 0.5 68 0.5 71 0.5 73 0.5 76 0.5
@@ -1070,6 +1091,7 @@ const MAMIHLAPINATAPAI: IllitSong = {
   bpm: 123,
   durationSec: 181,
   audioFile: "/illit-audio/mamihlapinatapai.opus.b64",
+  cover: "/illit-audio/mamihlapinatapai.jpg",
   melody: ev(`
     76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 78 0.5 76 0.5 74 0.5
     71 0.5 74 0.5 76 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5
@@ -1119,6 +1141,7 @@ const SUPER_IN_LOVE: IllitSong = {
   bpm: 120,
   durationSec: 179,
   audioFile: "/illit-audio/super-in-love.opus.b64",
+  cover: "/illit-audio/super-in-love.jpg",
   melody: ev(`
     74 0.5 76 0.5 79 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5
     79 1 78 0.5 76 0.5 74 0.5 71 0.5 74 1
@@ -1144,6 +1167,7 @@ const MORE: IllitSong = {
   bpm: 139,
   durationSec: 173,
   audioFile: "/illit-audio/more.opus.b64",
+  cover: "/illit-audio/more.jpg",
   melody: ev(`
     76 0.5 76 0.5 79 0.5 76 0.5 74 0.5 76 0.5 79 0.5 81 0.5
     79 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5 79 0.5 76 0.5
@@ -1170,6 +1194,7 @@ const YOURE_UNDER_ARREST: IllitSong = {
   bpm: 146,
   durationSec: 181,
   audioFile: "/illit-audio/youre-under-arrest.opus.b64",
+  cover: "/illit-audio/youre-under-arrest.jpg",
   melody: ev(`
     72 0.5 72 0.5 75 0.5 72 0.5 70 0.5 72 0.5 75 0.5 77 0.5
     75 0.5 72 0.5 70 0.5 67 0.5 70 0.5 72 0.5 75 0.5 72 0.5
@@ -1195,6 +1220,7 @@ const POP: IllitSong = {
   bpm: 127,
   durationSec: 143,
   audioFile: "/illit-audio/pop.opus.b64",
+  cover: "/illit-audio/pop.jpg",
   melody: ev(`
     74 0.5 74 0.5 78 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5
     78 0.5 81 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5 74 0.5
@@ -1221,6 +1247,7 @@ const ALMOND_CHOCOLATE: IllitSong = {
   bpm: 109,
   durationSec: 201,
   audioFile: "/illit-audio/almond-chocolate.opus.b64",
+  cover: "/illit-audio/almond-chocolate.jpg",
   melody: ev(`
     77 1 79 0.5 77 0.5 75 0.5 74 0.5 75 1
     77 0.5 79 0.5 82 0.5 81 0.5 79 0.5 77 0.5 75 0.5 74 0.5
@@ -1247,6 +1274,7 @@ const TOPPING: IllitSong = {
   bpm: 119,
   durationSec: 166,
   audioFile: "/illit-audio/topping.opus.b64",
+  cover: "/illit-audio/topping.jpg",
   melody: ev(`
     77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5 77 0.5 79 0.5
     81 1 79 0.5 77 0.5 76 0.5 74 0.5 76 1
@@ -1272,6 +1300,7 @@ const TOKI_YO_TOMARE: IllitSong = {
   key: "F major",
   bpm: 120,
   audioFile: "/illit-audio/toki-yo-tomare.opus.b64",
+  cover: "/illit-audio/toki-yo-tomare.jpg",
   melody: ev(`
     77 1 76 0.5 74 0.5 72 0.5 74 0.5 76 1
     77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5 74 0.5 72 0.5
@@ -1299,6 +1328,7 @@ const SUNDAY_MORNING: IllitSong = {
   bpm: 157,
   durationSec: 172,
   audioFile: "/illit-audio/sunday-morning.opus.b64",
+  cover: "/illit-audio/sunday-morning.jpg",
   melody: ev(`
     76 1 74 0.5 71 0.5 69 0.5 71 0.5 74 1
     76 0.5 78 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5 69 0.5
@@ -1323,6 +1353,7 @@ const BUBEE: IllitSong = {
   key: "C major (推定)",
   bpm: 126,
   audioFile: "/illit-audio/bubee.opus.b64",
+  cover: "/illit-audio/bubee.jpg",
   melody: ev(`
     72 0.5 74 0.5 76 0.5 79 0.5 76 0.5 74 0.5 72 0.5 76 0.5
     79 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5 79 0.5 81 0.5
@@ -1348,6 +1379,7 @@ const I_GOT_YOUR_BACK: IllitSong = {
   key: "G major (推定)",
   bpm: 118,
   audioFile: "/illit-audio/i-got-your-back.opus.b64",
+  cover: "/illit-audio/i-got-your-back.jpg",
   melody: ev(`
     74 1 76 0.5 79 0.5 78 0.5 76 0.5 74 1
     71 0.5 74 0.5 76 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5
@@ -1374,6 +1406,7 @@ const BABY_ITS_BOTH: IllitSong = {
   bpm: 130,
   durationSec: 129,
   audioFile: "/illit-audio/baby-its-both.opus.b64",
+  cover: "/illit-audio/baby-its-both.jpg",
   melody: ev(`
     69 0.5 74 0.5 74 0.5 69 0.5 71 0.5 74 0.5 76 0.5 74 0.5
     71 0.5 69 0.5 67 0.5 69 0.5 71 0.5 73 0.5 74 0.5 76 0.5
@@ -1399,6 +1432,7 @@ const ALL_FOR_YOU: IllitSong = {
   key: "F major (推定)",
   bpm: 116,
   audioFile: "/illit-audio/all-for-you.opus.b64",
+  cover: "/illit-audio/all-for-you.jpg",
   melody: ev(`
     77 1 79 0.5 77 0.5 76 0.5 74 0.5 76 1
     77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5 74 0.5 72 0.5
@@ -1424,6 +1458,7 @@ const THE_LOOK_IN_YOUR_EYES: IllitSong = {
   key: "C major (推定)",
   bpm: 112,
   audioFile: "/illit-audio/the-look-in-your-eyes.opus.b64",
+  cover: "/illit-audio/the-look-in-your-eyes.jpg",
   melody: ev(`
     72 1 76 0.5 79 0.5 81 1 79 0.5 76 0.5
     77 0.5 79 0.5 81 0.5 84 0.5 82 0.5 81 0.5 79 0.5 77 0.5
@@ -1449,6 +1484,7 @@ const SECRET_QUEST: IllitSong = {
   key: "D major (推定)",
   bpm: 132,
   audioFile: "/illit-audio/secret-quest.opus.b64",
+  cover: "/illit-audio/secret-quest.jpg",
   melody: ev(`
     74 0.5 76 0.5 78 0.5 81 0.5 78 0.5 76 0.5 74 0.5 71 0.5
     74 0.5 76 0.5 78 0.5 81 0.5 83 0.5 81 0.5 78 0.5 76 0.5
@@ -1474,6 +1510,7 @@ const ICONIC_BY_MISTAKE: IllitSong = {
   key: "A minor (推定)",
   bpm: 128,
   audioFile: "/illit-audio/iconic-by-mistake.opus.b64",
+  cover: "/illit-audio/iconic-by-mistake.jpg",
   melody: ev(`
     69 0.5 72 0.5 74 0.5 76 0.5 74 0.5 72 0.5 69 0.5 72 0.5
     74 0.5 76 0.5 77 0.5 76 0.5 74 0.5 72 0.5 71 0.5 72 0.5
@@ -1498,6 +1535,7 @@ const SWINGIN_MAGIC: IllitSong = {
   key: "C major (推定)",
   bpm: 124,
   audioFile: "/illit-audio/swingin-magic.opus.b64",
+  cover: "/illit-audio/swingin-magic.jpg",
   melody: ev(`
     72 0.5 76 0.5 79 0.5 76 0.5 72 0.5 74 0.5 76 0.5 79 0.5
     81 0.5 79 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5 77 0.5
@@ -1523,6 +1561,7 @@ const SEE_U_TONIGHT: IllitSong = {
   key: "F major (推定)",
   bpm: 120,
   audioFile: "/illit-audio/see-u-tonight.opus.b64",
+  cover: "/illit-audio/see-u-tonight.jpg",
   melody: ev(`
     77 0.5 79 0.5 77 0.5 76 0.5 74 0.5 76 0.5 77 0.5 79 0.5
     81 0.5 79 0.5 77 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5
@@ -1663,6 +1702,19 @@ let illitVolume = 1;
 let illitUserStopped = false;
 /** /games 進入時に一時停止した (離れたら再開する)。 */
 let illitSuspended = false;
+/** 再生状態の保存先 (リロード後に途中から再開するため)。 */
+export const ILLIT_BGM_STATE_KEY = "xcord:illit-bgm:state";
+/** 保存した再生状態の有効期限 (24h)。 */
+const ILLIT_BGM_STATE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** シンセ曲の、一時停止したときのループ内位置 (秒)。 */
+let illitSuspendPos = 0;
+/** 原曲音源の読み込み完了後に適用するシーク位置 (リロード復帰用)。
+ * 要素ができる前に曲が変わったら破棄するため曲 id と一緒に持つ。 */
+let illitPendingSeek: { songId: string; positionSec: number } | null = null;
+/** 再生状態の保存は 5 秒に 1 回まで (illitTick から呼ぶ)。 */
+let illitLastStateSave = 0;
+/** リロード復帰は 1 ページ読み込みにつき 1 回だけ試す。 */
+let illitRestoreAttempted = false;
 /** 原曲音源再生用の HTMLAudioElement (audioFile がある曲のみ)。
  * Node (プローブ) では Audio が無いため null のまま。 */
 let illitAudioEl: HTMLAudioElement | null = null;
@@ -1813,6 +1865,48 @@ function resetIllitIndices(t: number): void {
   illitLoopStart = t;
 }
 
+/** シンセ曲をループ内の offsetSec (秒) の位置から再生し直す。
+ * 各チャンネルで offset を過ぎたイベントまで進め、次のイベントが
+ * ちょうどその位置に来るよう予約位置を合わせる。途中のイベントの
+ * 尻尾が最大 1 イベント分だけ飛ぶが、聴感上は分からない。 */
+function seekIllitSynth(song: IllitSong, offsetSec: number): void {
+  const ctx = illitAudioCtx;
+  if (!ctx) return;
+  const beatSec = 60 / song.bpm;
+  if (beatSec <= 0) return;
+  const loopDur = (illitSongLoopBeats(song) * 60) / song.bpm;
+  const offset = loopDur > 0 ? Math.min(Math.max(0, offsetSec), loopDur) : 0;
+  const now = ctx.currentTime + 0.05;
+  // [MIDI, 拍] の平坦配列を、offset を過ぎたイベントまで進める。
+  // 戻り値は [次に鳴らすイベントの index, その予約時刻]。
+  const seekChannel = (arr: number[]): [number, number] => {
+    let t = 0;
+    let i = 0;
+    while (i + 1 < arr.length && t + arr[i + 1] * beatSec <= offset) {
+      t += arr[i + 1] * beatSec;
+      i += 2;
+    }
+    if (i + 1 >= arr.length) return [arr.length, now];
+    const dur = arr[i + 1] * beatSec;
+    if (t >= offset) return [i, now];
+    // イベントの途中：このイベントは飛ばし、次のイベントの開始に合わせる。
+    return [i + 2, now + (t + dur - offset)];
+  };
+  const [melIdx, melNext] = seekChannel(song.melody);
+  const [harIdx, harNext] = seekChannel(song.harmony);
+  const [basIdx, basNext] = seekChannel(song.bass);
+  const [drmIdx, drmNext] = seekChannel(song.drums);
+  illitMelIdx = melIdx;
+  illitMelNext = melNext;
+  illitHarIdx = harIdx;
+  illitHarNext = harNext;
+  illitBasIdx = basIdx;
+  illitBasNext = basNext;
+  illitDrmIdx = drmIdx;
+  illitDrmNext = drmNext;
+  illitLoopStart = ctx.currentTime - offset;
+}
+
 /** 原曲音源 (.b64) を fetch して Blob URL にする (キャッシュあり)。
  * 公式動画の public/official-videos/*.mp4.b64 と同じ方式。
  * .opus は Ogg コンテナのため MIME は audio/ogg。 */
@@ -1868,6 +1962,27 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
     if (illitSong?.id === song.id) onIllitAudioEnded();
   };
   illitAudioEl = el;
+  // リロード復帰のシーク位置があれば適用する (読み込み中なら完了後に)。
+  if (illitPendingSeek && illitPendingSeek.songId === song.id) {
+    const seekSec = illitPendingSeek.positionSec;
+    illitPendingSeek = null;
+    const applySeek = () => {
+      const cur = illitAudioEl;
+      if (!cur || illitSong?.id !== song.id) return;
+      try {
+        if (Number.isFinite(cur.duration) && cur.duration > 0) {
+          cur.currentTime = Math.min(Math.max(0, seekSec), Math.max(0, cur.duration - 0.5));
+        }
+      } catch {
+        /* シークできなくても頭から鳴る */
+      }
+    };
+    if (el.readyState >= 1) applySeek();
+    else el.addEventListener("loadedmetadata", applySeek, { once: true });
+  }
+  // /games 進入中に読み込みが終わった場合：ここで鳴らさない。
+  // resumeIllitBgm が離れたときに止めた位置から鳴らす。
+  if (illitSuspended) return;
   try {
     await el.play();
   } catch {
@@ -1876,9 +1991,10 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
   emitIllitPlayer();
 }
 
-/** 原曲音源を最初から再生し直す (リピート / ループ用)。 */
+/** 原曲音源を最初から再生し直す (リピート / ループ用)。
+ * 一時停止中 (/games) は鳴らさない。 */
 function restartIllitAudioEl(): void {
-  if (!illitAudioEl) return;
+  if (!illitAudioEl || illitSuspended) return;
   try {
     illitAudioEl.currentTime = 0;
     void illitAudioEl.play().catch(() => {
@@ -1893,7 +2009,7 @@ function restartIllitAudioEl(): void {
  * 同じ規則 (リピート one → 最初から、ループ数到達 → 次の曲へ)。 */
 function onIllitAudioEnded(): void {
   const song = illitSong;
-  if (!song || illitTimer == null) return;
+  if (!song || illitTimer == null || illitSuspended) return;
   if (illitMode === "queue") {
     illitLoopCount++;
     if (illitRepeat === "one") {
@@ -1924,6 +2040,8 @@ function onIllitAudioEnded(): void {
 function loadIllitSong(song: IllitSong, startTime: number): void {
   illitSong = song;
   illitAudioFailed = false;
+  // 別の曲に変わったら、前の曲のシーク予約は破棄する。
+  if (illitPendingSeek && illitPendingSeek.songId !== song.id) illitPendingSeek = null;
   resetIllitIndices(startTime);
   stopIllitAudioEl();
   if (song.audioFile) {
@@ -1971,6 +2089,10 @@ function illitTick(): void {
   const ctx = illitAudioCtx;
   const song = illitSong;
   if (!ctx || !song || illitTimer == null) return;
+  // 再生位置を定期保存する (リロード後に途中から再開するため)。
+  saveIllitBgmState();
+  // 一時停止中は音を出さない (音源の読み込み失敗でシンセに落ちた場合も)。
+  if (illitSuspended) return;
   // 原曲音源の曲は Audio 要素が再生する (読み込み待ちを含む)。
   // 音源の読み込みに失敗したときだけシンセにフォールバックする。
   if (song.audioFile && !illitAudioFailed) {
@@ -2074,7 +2196,7 @@ export interface IllitPlayerState {
 
 export function getIllitPlayerState(): IllitPlayerState {
   return {
-    playing: illitTimer != null && illitSong != null,
+    playing: !illitSuspended && illitTimer != null && illitSong != null,
     songId: illitSong ? illitSong.id : null,
     mode: illitMode,
     queue: [...illitQueue],
@@ -2133,6 +2255,7 @@ function haltIllitAudio(): void {
     illitTimer = null;
   }
   illitSong = null;
+  illitPendingSeek = null;
   stopIllitAudioEl();
   for (const n of illitActiveNodes) {
     try {
@@ -2145,7 +2268,7 @@ function haltIllitAudio(): void {
 }
 
 export function isIllitBgmPlaying(): boolean {
-  return illitTimer != null && illitSong != null;
+  return !illitSuspended && illitTimer != null && illitSong != null;
 }
 
 export function getIllitBgmCurrentSong(): IllitSongId | null {
@@ -2179,9 +2302,13 @@ export function startIllitBgm(songId?: IllitSongId): void {
   emitIllitPlayer();
 }
 
-/** 停止する。userInitiated=true なら設定の自動再開も抑止する。 */
+/** 停止する。userInitiated=true なら設定の自動再開も抑止する。
+ * 明示的な停止では保存した再生位置も消す (次回は頭から)。 */
 export function stopIllitBgm(userInitiated = false): void {
-  if (userInitiated) illitUserStopped = true;
+  if (userInitiated) {
+    illitUserStopped = true;
+    clearIllitBgmState();
+  }
   illitSuspended = false;
   haltIllitAudio();
   illitMode = "single";
@@ -2327,31 +2454,208 @@ export function setIllitBgmVolume(v: number): void {
   emitIllitPlayer();
 }
 
-/** /games 進入時に一時停止する (モード・キューは残す)。 */
+/** 今の再生状態を localStorage に保存する (リロード後に途中から再開するため)。
+ * force=false のときは 5 秒に 1 回まで (illitTick から呼ぶ)。 */
+export function saveIllitBgmState(force = false): void {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+    if (!illitSong) return;
+    if (illitTimer == null && !illitSuspended) return;
+    const now = Date.now();
+    if (!force && now - illitLastStateSave < 5000) return;
+    illitLastStateSave = now;
+    let positionSec = 0;
+    if (illitSong.audioFile && illitAudioEl && Number.isFinite(illitAudioEl.currentTime)) {
+      positionSec = Math.max(0, illitAudioEl.currentTime);
+    } else if (illitAudioCtx) {
+      const loopDur = (illitSongLoopBeats(illitSong) * 60) / illitSong.bpm;
+      positionSec =
+        loopDur > 0
+          ? Math.min(Math.max(0, illitAudioCtx.currentTime - illitLoopStart), loopDur)
+          : 0;
+    }
+    const state = {
+      v: 1,
+      songId: illitSong.id,
+      mode: illitMode,
+      queue: [...illitQueue],
+      loopCount: illitLoopCount,
+      positionSec,
+      shuffle: illitShuffle,
+      repeat: illitRepeat,
+      updatedAt: now,
+    };
+    localStorage.setItem(ILLIT_BGM_STATE_KEY, JSON.stringify(state));
+  } catch {
+    /* 保存できなくても動く */
+  }
+}
+
+/** 保存した再生状態を消す (ユーザーが明示的に止めたとき)。 */
+export function clearIllitBgmState(): void {
+  try {
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      localStorage.removeItem(ILLIT_BGM_STATE_KEY);
+    }
+  } catch {
+    /* なくても動く */
+  }
+}
+
+/** 今の曲を指定位置 (秒) から再生し直す。原曲音源は要素がまだ無い
+ * 場合、読み込み完了後にシークする。シンセはイベントを進める。 */
+function seekIllitTo(positionSec: number): void {
+  const song = illitSong;
+  if (!song || positionSec <= 0) return;
+  if (song.audioFile && !illitAudioFailed) {
+    if (illitAudioEl) {
+      const el = illitAudioEl;
+      const applySeek = () => {
+        if (illitSong?.id !== song.id) return;
+        try {
+          if (Number.isFinite(el.duration) && el.duration > 0) {
+            el.currentTime = Math.min(Math.max(0, positionSec), Math.max(0, el.duration - 0.5));
+          }
+        } catch {
+          /* シークできなくても頭から鳴る */
+        }
+      };
+      if (el.readyState >= 1) applySeek();
+      else el.addEventListener("loadedmetadata", applySeek, { once: true });
+    } else {
+      illitPendingSeek = { songId: song.id, positionSec };
+    }
+  } else if (illitAudioCtx) {
+    seekIllitSynth(song, positionSec);
+  }
+}
+
+/** リロード後の初回だけ、保存した再生状態から途中再開する。
+ * 復帰できたら true。曲が再生できない・期限切れ・設定がオフのときは false。 */
+function restoreIllitBgmState(): boolean {
+  if (illitRestoreAttempted) return false;
+  illitRestoreAttempted = true;
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return false;
+    const raw = localStorage.getItem(ILLIT_BGM_STATE_KEY);
+    if (!raw) return false;
+    const s = JSON.parse(raw) as {
+      v?: number;
+      songId?: string;
+      mode?: string;
+      queue?: string[];
+      loopCount?: number;
+      positionSec?: number;
+      shuffle?: boolean;
+      repeat?: IllitRepeatMode;
+      updatedAt?: number;
+    };
+    if (s.v !== 1 || !s.songId) return false;
+    if (!s.updatedAt || Date.now() - s.updatedAt > ILLIT_BGM_STATE_MAX_AGE_MS) return false;
+    const song = ALL_BGM_SONGS.find((x) => x.id === s.songId);
+    if (!song || (!song.audioFile && song.melody.length === 0)) return false;
+    illitUserStopped = false;
+    illitSuspended = false;
+    illitShuffle = !!s.shuffle;
+    illitRepeat = s.repeat ?? "off";
+    const pos = Math.max(0, s.positionSec || 0);
+    if (s.mode === "queue" && Array.isArray(s.queue) && s.queue.length > 0) {
+      const valid = s.queue.filter((id) => {
+        const x = ALL_BGM_SONGS.find((y) => y.id === id);
+        return !!x && (!!x.audioFile || x.melody.length > 0);
+      });
+      if (valid.length > 0 && valid.includes(s.songId)) {
+        playIllitQueue(valid, valid.indexOf(s.songId));
+        illitLoopCount = Math.min(Math.max(0, s.loopCount || 0), Math.max(0, illitSongLoops(song) - 1));
+        seekIllitTo(pos);
+        return true;
+      }
+    }
+    startIllitBgm(s.songId);
+    illitLoopCount = 0;
+    seekIllitTo(pos);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** /games 進入時に一時停止する。曲・キュー・再生位置は残し、離れたら
+ * 同じ位置から再開する (以前は halt して頭から再生し直していた)。
+ * 原曲音源：Audio 要素を pause するだけ。シンセ：AudioContext を凍結し、
+ * スケジューラを止める (予約位置は ctx 時刻のまま残るので続きから鳴る)。 */
 export function suspendIllitBgm(): void {
-  if (illitTimer == null) return;
+  if (illitTimer == null || illitSuspended) return;
   illitSuspended = true;
-  haltIllitAudio();
+  const song = illitSong;
+  if (song?.audioFile && !illitAudioFailed) {
+    // 原曲音源：要素があれば pause して位置を残す。読み込み中 (要素がまだ無い)
+    // の場合は何もしない — 読み込み完了時の startIllitAudioEl が
+    // illitSuspended を見て鳴らさない。タイマーは残す。
+    if (illitAudioEl) {
+      try {
+        illitAudioEl.pause();
+      } catch {
+        /* 止められなくても進む */
+      }
+    }
+  } else if (song && illitAudioCtx) {
+    const ctx = illitAudioCtx;
+    const loopDur = (illitSongLoopBeats(song) * 60) / song.bpm;
+    illitSuspendPos =
+      loopDur > 0
+        ? Math.min(Math.max(0, ctx.currentTime - illitLoopStart), loopDur)
+        : 0;
+    clearInterval(illitTimer);
+    illitTimer = null;
+    try {
+      void ctx.suspend();
+    } catch {
+      /* 止められなくても進む */
+    }
+  }
+  saveIllitBgmState(true);
   emitIllitPlayer();
 }
 
-/** /games から離れたときに一時停止を解除する。 */
+/** /games から離れたときに一時停止を解除する。止めた位置から再開する。 */
 export function resumeIllitBgm(): void {
   if (!illitSuspended) return;
   illitSuspended = false;
-  if (illitMode === "queue" && illitQueue.length > 0) {
-    const start = illitOrder[illitOrderPos] ?? 0;
-    const ids = [...illitQueue];
-    const pos = illitOrderPos;
-    illitQueue = ids;
-    illitOrderPos = pos;
-    illitLoopCount = 0;
-    loadIllitSong(getIllitSong(ids[start]), illitStartTime());
-    illitTimer = setInterval(illitTick, 30);
-    illitTick();
-    emitIllitPlayer();
+  const song = illitSong;
+  if (!song) {
+    applyIllitBgmSettings();
+    return;
   }
-  // シングルモードは applyIllitBgmSettings が再開する。
+  if (song.audioFile && !illitAudioFailed && illitAudioEl) {
+    // 原曲音源：止めた位置からそのまま再生する。
+    try {
+      void illitAudioEl.play().catch(() => {
+        /* 自動再生制限。ジェスチャ時に resumeOnGesture が再試行する。 */
+      });
+    } catch {
+      /* 再生できなくても進む */
+    }
+    emitIllitPlayer();
+    return;
+  }
+  // 音源読み込み中かシンセ曲：AudioContext を再開し、タイマーが
+  // 止まっていれば再開する。要素ができたら startIllitAudioEl が鳴らす。
+  const ctx = illitAudioCtx;
+  if (ctx) {
+    try {
+      void ctx.resume();
+    } catch {
+      /* 再開できなくても進む */
+    }
+    if (illitTimer == null) {
+      illitTimer = setInterval(illitTick, 30);
+      illitTick();
+    }
+    emitIllitPlayer();
+    return;
+  }
+  applyIllitBgmSettings();
 }
 
 /** localStorage の設定を今の再生状態に反映する (グローバルプレイヤー用)。
@@ -2360,6 +2664,9 @@ export function applyIllitBgmSettings(): void {
   if (illitMode === "queue" && illitTimer != null) return;
   if (illitUserStopped) return;
   if (getIllitBgmEnabled()) {
+    // リロード直後など何も再生していないときは、保存した位置から再開する。
+    // 復帰できなければ設定の曲を頭から再生する。
+    if (illitTimer == null && illitSong == null && restoreIllitBgmState()) return;
     startIllitBgm(getIllitBgmSong());
   } else {
     stopIllitBgm();
@@ -2370,6 +2677,8 @@ export function applyIllitBgmSettings(): void {
 // 最初のユーザー操作 (クリック / キー) で resume し、設定がオンなら再生開始する。
 if (typeof window !== "undefined") {
   const resumeOnGesture = () => {
+    // /games 進入中の一時停止では何もしない (離れたら resume が再開する)。
+    if (illitSuspended) return;
     if (illitUserStopped || !getIllitBgmEnabled()) return;
     if (illitTimer == null) {
       if (illitMode === "queue" && illitQueue.length > 0) {
@@ -2388,4 +2697,10 @@ if (typeof window !== "undefined") {
   };
   window.addEventListener("pointerdown", resumeOnGesture);
   window.addEventListener("keydown", resumeOnGesture);
+  // タブを閉じる・リロードする・隠す直前に再生位置を保存する。
+  // (ログイン後の location.href や設定の location.reload でも途中から再開できる)
+  window.addEventListener("pagehide", () => saveIllitBgmState(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveIllitBgmState(true);
+  });
 }

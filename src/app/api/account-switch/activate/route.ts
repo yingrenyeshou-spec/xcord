@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "crypto";
 import { encode } from "next-auth/jwt";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const COOKIE_NAME = `${process.env.NODE_ENV === "production" ? "__Secure-" : ""}next-auth.session-token`;
 const MAX_AGE = 60 * 60 * 24 * 30;
@@ -13,7 +14,13 @@ export async function POST(req: NextRequest) {
   if (isRateLimited(`account-switch-activate:${ip}`, 10, 60_000)) {
     return NextResponse.json({ error: "試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => null);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const raw = body?.switchToken;
   if (typeof raw !== "string" || raw.length < 20) return NextResponse.json({ error: "復帰トークンが必要です" }, { status: 400 });
   const hash = createHash("sha256").update(raw).digest("hex");

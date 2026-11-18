@@ -21,8 +21,11 @@ export default function UiModeApplier({ uiMode, theme, accentColor }: { uiMode: 
         localStorage.setItem("theme", nextTheme);
       }
       if (nextAccent) {
-        document.documentElement.style.setProperty("--accent", nextAccent);
+        // #RRGGBB 形式のときだけ --accent に反映する。既存の不正値 (任意文字列)
+        // をそのまま CSS 変数に入れると、var(--accent) の使用箇所で意図しない
+        // CSS として解釈される恐れがあるため。
         if (/^#[0-9a-fA-F]{6}$/.test(nextAccent)) {
+          document.documentElement.style.setProperty("--accent", nextAccent);
           document.documentElement.style.setProperty("--accent-soft", `${nextAccent}22`);
         }
       }

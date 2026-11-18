@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretsEqual } from "@/lib/internalAuth";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import {
   GAMES_GATE_COOKIE,
   GAMES_GATE_MAX_AGE,
@@ -28,7 +29,13 @@ export async function POST(req: NextRequest) {
   if (!isGamesPasscodeConfigured()) {
     return NextResponse.json({ error: "合言葉が未設定です" }, { status: 503 });
   }
-  const body = await req.json().catch(() => null);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const passcode = typeof body?.passcode === "string" ? body.passcode : "";
   if (!secretsEqual(passcode, process.env.GAMES_PASSCODE)) {
     return NextResponse.json({ error: "合言葉が違います" }, { status: 401 });

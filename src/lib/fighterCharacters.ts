@@ -513,7 +513,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dair: { damage: 16, startup: fr(14), active: fr(3), recovery: fr(37), landingLagF: 14, spike: true, autocancel: [[1, 2], [50, Infinity]] },
     },
     specials: {
-      neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 28, baseKb: 420, growthKb: 4.4, lift: 200, startup: fr(19), active: fr(5), recovery: fr(23), reach: 52, radius: 44 },
+      neutral: { name: "ジャイアントパンチ", desc: "ためて放つ大パンチ", behavior: "chargePunch", damage: 28, baseKb: 29, growthKb: 8.27, lift: 200, startup: fr(19), active: fr(5), recovery: fr(23), reach: 52, radius: 44 }, // フルチャージの値 (本家 BKB35/KBG73 → 比率法 29/8.27)。無ためは BKB45/KBG70 → 292/3.17。attackDefOf がため量で補間する (旧 420/4.4 は固定で無ためがフル並みに吹っ飛んでいた)。
       // 横必殺: D1 (本家): 発生 20F / 総 62F。ダッシュの惰性で素通りしないよう
       // エンジン側で開始時に横速度を止める (fighterEngine.ts の headbutt 開始処理)。
       // 総 F は 62F (20+8+34)。旧 8F 発生はダッシュの惰性対策の暫定だった。

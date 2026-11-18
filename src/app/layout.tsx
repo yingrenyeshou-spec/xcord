@@ -2,7 +2,10 @@ import "./globals.css";
 import "../styles/xcord-ultimate.css";
 import type { Metadata, Viewport } from "next";
 import { Inter, Noto_Sans_JP } from "next/font/google";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 import Providers from "@/components/Providers";
+import IllitBgmPlayer from "@/components/IllitBgmPlayer";
 
 // X寄りの英数字と、Discordで崩れにくい日本語本文の両方を安っぽく見せない構成にする。
 const appFont = Inter({
@@ -45,11 +48,18 @@ export const viewport: Viewport = {
   themeColor: "#0b1018",
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // BGM プレイヤーはルートに置く。(main)/layout.tsx に置くと、(main) の外
+  // （ログイン画面など）へ移動したときにアンマウントされて音楽の同期が
+  // 止まってしまう。ログイン中だけ鳴らす（ログアウト時は外れて止まる）。
+  const session = await getServerSession(authOptions);
   return (
     <html lang="ja" className="dark">
       <body className={`${appFont.variable} ${jpFont.variable}`}>
-        <Providers>{children}</Providers>
+        <Providers>
+          {children}
+          {session?.user ? <IllitBgmPlayer /> : null}
+        </Providers>
       </body>
     </html>
   );

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { GAME_KEYS, type GameKey } from "@/lib/gameStats";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 全体ランキング。GET /api/games/leaderboard?game=<key>&period=week|all
 // - 対戦ゲーム (三目並べ・四目並べ・リバーシ・スマッシュ対戦): 勝利数順。
@@ -39,6 +40,11 @@ export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = (session.user as any).id as string;
+  // period=all は gameResult 全行の groupBy + メモリ集計のため、連打されると
+  // フルスキャンを繰り返される。ユーザー単位で 1分に30回まで。
+  if (isRateLimited(`leaderboard:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { searchParams } = new URL(req.url);
   const game = searchParams.get("game") || "";
   const period = searchParams.get("period") === "week" ? "week" : "all";

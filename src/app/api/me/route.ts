@@ -7,8 +7,8 @@ import { prisma } from "@/lib/prisma";
 import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeHref } from "@/lib/safeHref";
-import { parseJsonBody } from "@/lib/safeJson";
-import { bioSchema, forbiddenControlChars } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId } from "@/lib/validation";
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -63,7 +63,13 @@ export async function PATCH(req: Request) {
   if (isRateLimited(`me:patch:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "更新回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.displayName === "string") {
@@ -98,8 +104,17 @@ export async function PATCH(req: Request) {
   if (typeof body.bannerUrl === "string") data.bannerUrl = safeHref(body.bannerUrl.trim().slice(0, 1000));
   if (typeof body.xHandle === "string" || body.xHandle === null) data.xHandle = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
   if (typeof body.instagramHandle === "string" || body.instagramHandle === null) data.instagramHandle = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
-  if (typeof body.theme === "string") data.theme = body.theme;
-  if (typeof body.accentColor === "string") data.accentColor = body.accentColor;
+  // theme は既定の6種のみ、accentColor は #RRGGBB 形式のみ。
+  // 任意の文字列を許すと、プロフィールカードの linear-gradient() 補間経由で
+  // CSS インジェクション (url() による他サーバーへの GET = トラッキング) が成立する。
+  if (typeof body.theme === "string") {
+    if (!isValidThemeId(body.theme)) return NextResponse.json({ error: "テーマが不正です" }, { status: 400 });
+    data.theme = body.theme;
+  }
+  if (typeof body.accentColor === "string") {
+    if (!isValidAccentColor(body.accentColor)) return NextResponse.json({ error: "アクセントカラーは #RRGGBB 形式で指定してください" }, { status: 400 });
+    data.accentColor = body.accentColor;
+  }
   if (typeof body.uiMode === "string" && ["discord", "x", "hybrid"].includes(body.uiMode)) data.uiMode = body.uiMode;
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
   if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;

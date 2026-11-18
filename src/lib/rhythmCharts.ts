@@ -5,6 +5,8 @@
 // 入ったら *_RHYTHM_SONGS に同じ形で追加する (ミュージックの
 // 多アーティスト対応と同じ 5 アーティスト構成)。
 // 譜面は BPM と曲長から自動生成 (決定的な疑似乱数で毎回同じ譜面)。
+// ノーツは 16 分グリッド上にのみ置き、各小節のダウンビートには必ず
+// ノーツを置く (拍に合う譜面)。ロングは 1 拍・2 拍の長さ。
 // このファイルの関数はすべて純粋関数 (ブラウザ依存なし) で、
 // プローブ probe-rhythm-game.js から直接検証できる。
 import { ILLIT_SONGS } from "./illitBgm";
@@ -86,19 +88,80 @@ export interface RhythmSong {
 /** aespa の曲。原曲音源が public/aespa-audio/ に入ったらここに追加する。
  * 形は ILLIT と同じ (id / group: "aespa" / title / bpm / durationSec /
  * audioFile: "/aespa-audio/<id>.opus.b64")。 */
-export const AESPA_RHYTHM_SONGS: RhythmSong[] = [];
+export const AESPA_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "aespa-supernova", group: "aespa", title: "Supernova", bpm: 120, durationSec: 179, audioFile: "/aespa-audio/supernova.opus.b64" },
+  { id: "aespa-armageddon", group: "aespa", title: "Armageddon", bpm: 92, durationSec: 196, audioFile: "/aespa-audio/armageddon.opus.b64" },
+  { id: "aespa-whiplash", group: "aespa", title: "Whiplash", bpm: 126, durationSec: 183, audioFile: "/aespa-audio/whiplash.opus.b64" },
+  { id: "aespa-next-level", group: "aespa", title: "Next Level", bpm: 109, durationSec: 221, audioFile: "/aespa-audio/next-level.opus.b64" },
+  { id: "aespa-savage", group: "aespa", title: "Savage", bpm: 147, durationSec: 238, audioFile: "/aespa-audio/savage.opus.b64" },
+  { id: "aespa-black-mamba", group: "aespa", title: "Black Mamba", bpm: 90, durationSec: 175, audioFile: "/aespa-audio/black-mamba.opus.b64" },
+  { id: "aespa-spicy", group: "aespa", title: "Spicy", bpm: 115, durationSec: 197, audioFile: "/aespa-audio/spicy.opus.b64" },
+  { id: "aespa-drama", group: "aespa", title: "Drama", bpm: 131, durationSec: 215, audioFile: "/aespa-audio/drama.opus.b64" },
+  { id: "aespa-girls", group: "aespa", title: "Girls", bpm: 140, durationSec: 186, audioFile: "/aespa-audio/girls.opus.b64" },
+  { id: "aespa-illusion", group: "aespa", title: "Illusion", bpm: 102, durationSec: 194, audioFile: "/aespa-audio/illusion.opus.b64" },
+  { id: "aespa-hold-on-tight", group: "aespa", title: "Hold On Tight", bpm: 100, durationSec: 150, audioFile: "/aespa-audio/hold-on-tight.opus.b64" },
+  { id: "aespa-better-things", group: "aespa", title: "Better Things", bpm: 104, durationSec: 150, audioFile: "/aespa-audio/better-things.opus.b64" },
+  { id: "aespa-hot-mess", group: "aespa", title: "Hot Mess", bpm: 128, durationSec: 150, audioFile: "/aespa-audio/hot-mess.opus.b64" },
+  { id: "aespa-dirty-work", group: "aespa", title: "Dirty Work", bpm: 124, durationSec: 150, audioFile: "/aespa-audio/dirty-work.opus.b64" },
+  { id: "aespa-rich-man", group: "aespa", title: "Rich Man", bpm: 122, durationSec: 150, audioFile: "/aespa-audio/rich-man.opus.b64" },
+];
 
 /** Hearts2Hearts の曲。原曲音源が public/h2h-audio/ に入ったらここに追加する。
  * 形は ILLIT と同じ (audioFile: "/h2h-audio/<id>.opus.b64")。 */
-export const H2H_RHYTHM_SONGS: RhythmSong[] = [];
+export const H2H_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "h2h-the-chase", group: "h2h", title: "The Chase", bpm: 120, durationSec: 150, audioFile: "/h2h-audio/the-chase.opus.b64" },
+  { id: "h2h-butterflies", group: "h2h", title: "Butterflies", bpm: 112, durationSec: 150, audioFile: "/h2h-audio/butterflies.opus.b64" },
+  { id: "h2h-style", group: "h2h", title: "STYLE", bpm: 122, durationSec: 209, audioFile: "/h2h-audio/style.opus.b64" },
+  { id: "h2h-focus", group: "h2h", title: "FOCUS", bpm: 122, durationSec: 177, audioFile: "/h2h-audio/focus.opus.b64" },
+  { id: "h2h-pretty-please", group: "h2h", title: "Pretty Please", bpm: 108, durationSec: 204, audioFile: "/h2h-audio/pretty-please.opus.b64" },
+  { id: "h2h-rude", group: "h2h", title: "RUDE!", bpm: 128, durationSec: 200, audioFile: "/h2h-audio/rude.opus.b64" },
+  { id: "h2h-lemon-tang", group: "h2h", title: "Lemon Tang", bpm: 125, durationSec: 163, audioFile: "/h2h-audio/lemon-tang.opus.b64" },
+  { id: "h2h-iconic-heart", group: "h2h", title: "ICONIC HEART", bpm: 150, durationSec: 189, audioFile: "/h2h-audio/iconic-heart.opus.b64" },
+  { id: "h2h-moonride", group: "h2h", title: "Moonride", bpm: 129, durationSec: 175, audioFile: "/h2h-audio/moonride.opus.b64" },
+  { id: "h2h-apple-pie", group: "h2h", title: "Apple Pie", bpm: 110, durationSec: 186, audioFile: "/h2h-audio/apple-pie.opus.b64" },
+  { id: "h2h-flutter", group: "h2h", title: "Flutter", bpm: 120, durationSec: 185, audioFile: "/h2h-audio/flutter.opus.b64" },
+  { id: "h2h-blue-moon", group: "h2h", title: "Blue Moon", bpm: 95, durationSec: 177, audioFile: "/h2h-audio/blue-moon.opus.b64" },
+];
 
 /** IVE の曲。原曲音源が public/ive-audio/ に入ったらここに追加する。
  * 形は ILLIT と同じ (audioFile: "/ive-audio/<id>.opus.b64")。 */
-export const IVE_RHYTHM_SONGS: RhythmSong[] = [];
+export const IVE_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "ive-looks-can-kill", group: "ive", title: "Looks Can Kill", bpm: 130, durationSec: 204, audioFile: "/ive-audio/looks-can-kill.opus.b64" },
+  { id: "ive-eleven", group: "ive", title: "ELEVEN", bpm: 120, durationSec: 179, audioFile: "/ive-audio/eleven.opus.b64" },
+  { id: "ive-love-dive", group: "ive", title: "LOVE DIVE", bpm: 118, durationSec: 177, audioFile: "/ive-audio/love-dive.opus.b64" },
+  { id: "ive-after-like", group: "ive", title: "After LIKE", bpm: 125, durationSec: 177, audioFile: "/ive-audio/after-like.opus.b64" },
+  { id: "ive-kitsch", group: "ive", title: "Kitsch", bpm: 130, durationSec: 194, audioFile: "/ive-audio/kitsch.opus.b64" },
+  { id: "ive-i-am", group: "ive", title: "I AM", bpm: 120, durationSec: 183, audioFile: "/ive-audio/i-am.opus.b64" },
+  { id: "ive-baddie", group: "ive", title: "Baddie", bpm: 132, durationSec: 153, audioFile: "/ive-audio/baddie.opus.b64" },
+  { id: "ive-heya", group: "ive", title: "HEYA", bpm: 128, durationSec: 189, audioFile: "/ive-audio/heya.opus.b64" },
+  { id: "ive-accendio", group: "ive", title: "Accendio", bpm: 126, durationSec: 192, audioFile: "/ive-audio/accendio.opus.b64" },
+  { id: "ive-rebel-heart", group: "ive", title: "REBEL HEART", bpm: 132, durationSec: 188, audioFile: "/ive-audio/rebel-heart.opus.b64" },
+  { id: "ive-attitude", group: "ive", title: "ATTITUDE", bpm: 118, durationSec: 206, audioFile: "/ive-audio/attitude.opus.b64" },
+  { id: "ive-tko", group: "ive", title: "TKO", bpm: 105, durationSec: 186, audioFile: "/ive-audio/tko.opus.b64" },
+  { id: "ive-xoxz", group: "ive", title: "XOXZ", bpm: 98, durationSec: 157, audioFile: "/ive-audio/xoxz.opus.b64" },
+];
 
 /** NewJeans の曲。原曲音源が public/newjeans-audio/ に入ったらここに追加する。
  * 形は ILLIT と同じ (audioFile: "/newjeans-audio/<id>.opus.b64")。 */
-export const NEWJEANS_RHYTHM_SONGS: RhythmSong[] = [];
+export const NEWJEANS_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "newjeans-attention", group: "newjeans", title: "Attention", bpm: 105, durationSec: 180, audioFile: "/newjeans-audio/attention.opus.b64" },
+  { id: "newjeans-hype-boy", group: "newjeans", title: "Hype Boy", bpm: 100, durationSec: 179, audioFile: "/newjeans-audio/hype-boy.opus.b64" },
+  { id: "newjeans-ditto", group: "newjeans", title: "Ditto", bpm: 134, durationSec: 186, audioFile: "/newjeans-audio/ditto.opus.b64" },
+  { id: "newjeans-omg", group: "newjeans", title: "OMG", bpm: 127, durationSec: 212, audioFile: "/newjeans-audio/omg.opus.b64" },
+  { id: "newjeans-super-shy", group: "newjeans", title: "Super Shy", bpm: 150, durationSec: 155, audioFile: "/newjeans-audio/super-shy.opus.b64" },
+  { id: "newjeans-eta", group: "newjeans", title: "ETA", bpm: 130, durationSec: 151, audioFile: "/newjeans-audio/eta.opus.b64" },
+  { id: "newjeans-cool-with-you", group: "newjeans", title: "Cool With You", bpm: 100, durationSec: 147, audioFile: "/newjeans-audio/cool-with-you.opus.b64" },
+  { id: "newjeans-how-sweet", group: "newjeans", title: "How Sweet", bpm: 120, durationSec: 219, audioFile: "/newjeans-audio/how-sweet.opus.b64" },
+  { id: "newjeans-bubble-gum", group: "newjeans", title: "Bubble Gum", bpm: 105, durationSec: 199, audioFile: "/newjeans-audio/bubble-gum.opus.b64" },
+  { id: "newjeans-supernatural", group: "newjeans", title: "Supernatural", bpm: 109, durationSec: 191, audioFile: "/newjeans-audio/supernatural.opus.b64" },
+  { id: "newjeans-right-now", group: "newjeans", title: "Right Now", bpm: 172, durationSec: 175, audioFile: "/newjeans-audio/right-now.opus.b64" },
+  { id: "newjeans-cookie", group: "newjeans", title: "Cookie", bpm: 157, durationSec: 234, audioFile: "/newjeans-audio/cookie.opus.b64" },
+  { id: "newjeans-hurt", group: "newjeans", title: "Hurt", bpm: 180, durationSec: 174, audioFile: "/newjeans-audio/hurt.opus.b64" },
+  { id: "newjeans-gods", group: "newjeans", title: "GODS", bpm: 146, durationSec: 220, audioFile: "/newjeans-audio/gods.opus.b64" },
+  { id: "newjeans-asap", group: "newjeans", title: "ASAP", bpm: 130, durationSec: 134, audioFile: "/newjeans-audio/asap.opus.b64" },
+  { id: "newjeans-get-up", group: "newjeans", title: "Get Up", bpm: 85, durationSec: 37, audioFile: "/newjeans-audio/get-up.opus.b64" },
+  { id: "newjeans-zero", group: "newjeans", title: "Zero", bpm: 172, durationSec: 154, audioFile: "/newjeans-audio/zero.opus.b64" },
+];
 
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
@@ -171,27 +234,35 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** 難易度ごとの譜面密度。stepBeats = 判定グリッドの刻み (拍)、
- * prob = その刻みにノーツを置く確率。 */
+/** 難易度ごとの譜面パターン。1 小節 = 16 ステップ (16 分刻み)。
+ * ノーツは必ず 16 分グリッド上に置く。ステップ位置ごとの出現確率で
+ * 拍感を作る: ステップ 0 (各小節のダウンビート) には必ずノーツを置き、
+ * ステップ 8 (3 拍目)・4/12 (2・4 拍目)・裏拍の 8 分・16 分の順に
+ * 難易度が上がるほど埋める。holdProb = 拍ステップでホールドにする確率、
+ * chordProb = 強拍 (ステップ 0・8) での同時押し確率。 */
 const DIFF_CFG: Record<
   RhythmDifficulty,
-  { stepBeats: number; prob: number; holdProb: number; chordProb: number }
+  { beat3: number; quarter: number; eighth: number; sixteenth: number; holdProb: number; chordProb: number }
 > = {
-  // 4 分音符中心、単発のみ。
-  easy: { stepBeats: 1, prob: 0.55, holdProb: 0, chordProb: 0 },
-  // 8 分中心、ホールド少し。
-  normal: { stepBeats: 0.5, prob: 0.5, holdProb: 0.05, chordProb: 0.03 },
-  // 8 分中心で密度アップ、ホールド・同時押しあり。
-  hard: { stepBeats: 0.5, prob: 0.62, holdProb: 0.1, chordProb: 0.08 },
-  // 16 分も使う、最も密度が高い。
-  expert: { stepBeats: 0.25, prob: 0.52, holdProb: 0.12, chordProb: 0.12 },
+  // 4 分中心 + たまに 8 分。ダウンビートは必ず、3 拍目は 8 割。ホールドなし (単発のみ)。
+  easy: { beat3: 0.8, quarter: 0.55, eighth: 0.25, sixteenth: 0, holdProb: 0, chordProb: 0 },
+  // 8 分中心、16 分は少し。
+  normal: { beat3: 0.9, quarter: 0.7, eighth: 0.5, sixteenth: 0.08, holdProb: 0.12, chordProb: 0.04 },
+  // 8 分 + 16 分、強拍は必ず。
+  hard: { beat3: 1, quarter: 0.85, eighth: 0.7, sixteenth: 0.25, holdProb: 0.18, chordProb: 0.1 },
+  // 16 分も多め、同時押しあり。
+  expert: { beat3: 1, quarter: 0.95, eighth: 0.85, sixteenth: 0.45, holdProb: 0.2, chordProb: 0.18 },
 };
 
-/** 曲の BPM と長さから譜面を自動生成する。 */
+/** 曲の BPM と長さから譜面を自動生成する。
+ * ノーツは 16 分グリッド (1 拍 = beatMs、1 ステップ = beatMs/4) 上にのみ置く。
+ * 各小節のダウンビート (ステップ 0) には必ずノーツを置き、他のステップは
+ * 難易度ごとの確率で埋める。開始は 2 小節の導入 (8 拍) の後。 */
 export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): RhythmChart {
   const cfg = DIFF_CFG[difficulty];
   const rand = mulberry32(fnv1a(`${song.id}:${difficulty}`));
   const beatMs = 60000 / song.bpm;
+  const sixteenthMs = beatMs / 4;
   const startMs = 8 * beatMs; // 2 小節の導入 (プレイヤーが構える時間)
   const endMs = song.durationSec * 1000 - 1500; // 曲末 1.5 秒前で打ち切り
   const notes: RhythmNote[] = [];
@@ -199,26 +270,40 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
   const blockedUntil: number[] = [0, 0, 0, 0, 0];
   let lastLane = -1;
   let sameLaneRun = 0;
-  const stepMs = cfg.stepBeats * beatMs;
-  const totalSteps = Math.max(0, Math.floor((endMs - startMs) / stepMs));
+  const totalSteps = Math.max(0, Math.floor((endMs - startMs) / sixteenthMs));
   for (let i = 0; i <= totalSteps; i++) {
-    const t = Math.round(startMs + i * stepMs);
+    const t = Math.round(startMs + i * sixteenthMs);
     if (t > endMs) break;
-    if (rand() > cfg.prob) continue;
+    const stepInBar = i % 16;
+    const isDownbeat = stepInBar === 0;
+    const isStrong = stepInBar === 0 || stepInBar === 8;
+    // ステップ位置ごとの出現確率 (ダウンビートは必ず 1)。
+    let prob: number;
+    if (stepInBar === 0) prob = 1;
+    else if (stepInBar === 8) prob = cfg.beat3;
+    else if (stepInBar % 4 === 0) prob = cfg.quarter;
+    else if (stepInBar % 2 === 0) prob = cfg.eighth;
+    else prob = cfg.sixteenth;
+    if (!isDownbeat && rand() > prob) continue;
+    // 空いているレーン (ホールドで占有されていない) から選ぶ。
+    const free = [0, 1, 2, 3, 4].filter((l) => blockedUntil[l] <= t);
+    if (free.length === 0) continue;
     // レーン選択 (同じレーン 3 連は避ける)。
-    let lane = Math.floor(rand() * 5);
+    let lane = free[Math.floor(rand() * free.length)];
     if (lane === lastLane) {
       sameLaneRun++;
       if (sameLaneRun >= 3) {
-        lane = (lane + 1 + Math.floor(rand() * 4)) % 5;
-        sameLaneRun = 1;
+        const others = free.filter((l) => l !== lane);
+        if (others.length > 0) {
+          lane = others[Math.floor(rand() * others.length)];
+          sameLaneRun = 1;
+        }
       }
     } else {
       sameLaneRun = 1;
     }
-    if (blockedUntil[lane] > t) continue;
-    // ロングノーツ (ホールド)。
-    if (cfg.holdProb > 0 && rand() < cfg.holdProb) {
+    // ロングノーツ (ホールド)。拍ステップからのみ、長さは 1 拍か 2 拍。
+    if (stepInBar % 4 === 0 && cfg.holdProb > 0 && rand() < cfg.holdProb) {
       const lenBeats = rand() < 0.6 ? 1 : 2;
       const endTime = Math.round(t + lenBeats * beatMs);
       if (endTime <= endMs) {
@@ -230,9 +315,9 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
       // 曲末に近すぎるホールドはタップに落とす。
     }
     notes.push({ time: t, lane, type: "tap" });
-    // 同時押し (コード)。
-    if (cfg.chordProb > 0 && rand() < cfg.chordProb) {
-      const others = [0, 1, 2, 3, 4].filter((l) => l !== lane && blockedUntil[l] <= t);
+    // 同時押し (コード)。強拍のみ。
+    if (isStrong && cfg.chordProb > 0 && rand() < cfg.chordProb) {
+      const others = free.filter((l) => l !== lane);
       if (others.length > 0) {
         const lane2 = others[Math.floor(rand() * others.length)];
         notes.push({ time: t, lane: lane2, type: "tap" });
@@ -246,7 +331,8 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
   const totalJudgments = taps + holds * 2;
   const playMin = (endMs - startMs) / 60000;
   const notesPerMin = playMin > 0 ? Math.round(notes.length / playMin) : 0;
-  const level = Math.max(1, Math.min(30, Math.round(notesPerMin / 11)));
+  // 密度が上がった分、レベル算出の割る数を 11 → 15 にして表示レベルを維持する。
+  const level = Math.max(1, Math.min(30, Math.round(notesPerMin / 15)));
   return { songId: song.id, difficulty, level, notes, totalJudgments, notesPerMin };
 }
 

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { usernameSchema, passwordSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const schema = z.object({
   username: usernameSchema,
@@ -21,7 +22,13 @@ export async function POST(req: Request) {
     if (isRateLimited(`register:ip:${ip}`, 5, 60_000)) {
       return NextResponse.json({ error: "登録試行回数が多すぎます" }, { status: 429 });
     }
-    const body = await req.json();
+    let body: unknown;
+    try {
+      body = await parseJsonBody(req);
+    } catch (e) {
+      if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+      throw e;
+    }
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.errors[0].message }, { status: 400 });

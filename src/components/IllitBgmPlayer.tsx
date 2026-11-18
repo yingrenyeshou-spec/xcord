@@ -1,16 +1,16 @@
 "use client";
-// ミュージック BGM のグローバルプレイヤー。(main)/layout.tsx に置き、
-// ページ遷移しても音が途切れないようにする。描画するものはない。
+// ミュージック BGM のグローバルプレイヤー。ルートレイアウト (src/app/layout.tsx)
+// に置き、サイト内のどのページへ移動しても生き続ける。描画するものはない。
 // ゲーム画面 (/games) ではマリオ BGM・ファイター音と被るため一時停止し、
-// 離れるとキュー (音楽ページの再生) ごと再開する。設定 BGM の場合は
-// applyIllitBgmSettings が再開する。ILLIT・aespa・H2H・IVE・NewJeans
-// の全曲に対応する (エンジンは illitBgm.ts のまま)。
+// 離れると同じ位置から再開する (エンジンの suspend/resume が位置を保持する)。
+// ILLIT・aespa・H2H・IVE・NewJeans の全曲に対応する (エンジンは illitBgm.ts)。
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import {
   applyIllitBgmSettings,
   suspendIllitBgm,
   resumeIllitBgm,
+  saveIllitBgmState,
   ILLIT_BGM_CHANGED_EVENT,
 } from "@/lib/illitBgm";
 
@@ -34,6 +34,16 @@ export default function IllitBgmPlayer() {
       window.removeEventListener("storage", sync);
     };
   }, [pathname]);
+
+  // プレイヤー自体が外れたとき (ログアウトしてログイン画面へ行く等) は
+  // 音を止めて位置を保存しておく。再ログイン時に同じ位置から再開できる。
+  // (pathname 変化ではこの cleanup は走らない。依存配列が空のため)
+  useEffect(() => {
+    return () => {
+      saveIllitBgmState(true);
+      suspendIllitBgm();
+    };
+  }, []);
 
   return null;
 }

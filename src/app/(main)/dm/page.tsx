@@ -12,9 +12,11 @@ import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function DMListPage() {
-  const { data, mutate } = useSWR("/api/dm", fetcher, { refreshInterval: 10000 });
-  const { data: groups, mutate: mutateGroups } = useSWR("/api/groups", fetcher, { refreshInterval: 10000 });
-  const { data: requestsData, mutate: mutateRequests } = useSWR("/api/dm/requests", fetcher, { refreshInterval: 10000 });
+  // DM一覧・グループ・申請はソケット (RealtimeConnector の refreshUnreadSoon)
+  // で即時更新されるため、ポーリングは取りこぼし対策の保険のみ (10秒→30秒)。
+  const { data, mutate } = useSWR("/api/dm", fetcher, { refreshInterval: 30000 });
+  const { data: groups, mutate: mutateGroups } = useSWR("/api/groups", fetcher, { refreshInterval: 30000 });
+  const { data: requestsData, mutate: mutateRequests } = useSWR("/api/dm/requests", fetcher, { refreshInterval: 30000 });
   const requests: any[] = requestsData?.requests || [];
   const respondRequest = async (fromUserId: string, action: "accept" | "decline") => {
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。

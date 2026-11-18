@@ -13,6 +13,7 @@ import {
 import { getSocket } from "@/lib/socket";
 import { extractGameIdFromContent, stripGameMarker } from "@/lib/gameState";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
+import { isValidAccentColor } from "@/lib/validation";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
 import ChannelGameButton from "@/components/ChannelGameButton";
@@ -1614,7 +1615,10 @@ function ServerProfileCard({
         style={
           targetUser.bannerUrl
             ? { backgroundImage: `url(${targetUser.bannerUrl})`, backgroundSize: "cover", backgroundPosition: "center" }
-            : { background: `linear-gradient(135deg, ${targetUser.accentColor || "var(--accent)"}, rgba(0,0,0,.35))` }
+            // accentColor は #RRGGBB のみ使用し、それ以外 (既存の不正値) は既定色に
+            // フォールバックする。未検証の値を linear-gradient() に補間すると
+            // url() 経由の CSS インジェクション (他サーバーへの GET) になる。
+            : { background: `linear-gradient(135deg, ${isValidAccentColor(targetUser.accentColor) ? targetUser.accentColor : "var(--accent)"}, rgba(0,0,0,.35))` }
         }
       >
         <div className="absolute top-2 right-2">
@@ -1824,8 +1828,8 @@ function TextChannelPanel({
     void mutateServer();
   };
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOを主経路にし、HTTPはフォールバック同期にする。
-    refreshInterval: 15000,
+    // Socket.IOを主経路にし、HTTPはフォールバック同期にする (15秒→30秒)。
+    refreshInterval: 30000,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");
@@ -3242,8 +3246,8 @@ function VoiceChatSidebar({
   };
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
-    // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒に緩めた。
-    refreshInterval: 10000,
+    // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒 → 30秒に緩めた。
+    refreshInterval: 30000,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");

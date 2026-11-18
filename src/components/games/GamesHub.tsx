@@ -39,6 +39,8 @@ const Leaderboard = dynamic(() => import("./Leaderboard"), { ssr: false, loading
 const Solitaire = dynamic(() => import("./Solitaire"), { ssr: false, loading: GameLoading });
 const Snake = dynamic(() => import("./Snake"), { ssr: false, loading: GameLoading });
 const MarioBros = dynamic(() => import("./MarioBros"), { ssr: false, loading: GameLoading });
+// 新規: スーパーマリオブラザーズ3風 (ゴールボックス・ルーレットカード)
+const MarioBros3 = dynamic(() => import("./MarioBros3"), { ssr: false, loading: GameLoading });
 // 新規: プロセカ風リズムゲーム (5 レーン・原曲音源)
 const RhythmGame = dynamic(() => import("./RhythmGame"), { ssr: false, loading: GameLoading });
 
@@ -56,6 +58,7 @@ const GAMES: GameInfo[] = [
   { id: "solitaire", title: "ソリティア", desc: "カードを並び替えて4つの組札を完成させる、定番のひとり用カードゲーム", players: "ひとり用", solo: true, icon: Spade, tile: "bg-teal-500/20 text-teal-400" },
   { id: "snake", title: "蛇ゲーム", desc: "エサを食べて長くなれ。壁と自分の体に気をつけて", players: "ひとり用・3段階の速さ", solo: true, icon: Worm, tile: "bg-lime-500/20 text-lime-400" },
   { id: "mario", title: "マリオブラザーズ", desc: "走って跳んで敵を踏んで、旗を目指す横スクロールアクション", players: "ひとり用・3ステージ", solo: true, icon: Flag, tile: "bg-orange-500/20 text-orange-400" },
+  { id: "mario3", title: "スーパーマリオブラザーズ3風", desc: "ゴールは四角い箱！ルーレットでカードを当てて、3枚そろえてボーナス。タヌキマリオはしっぽ攻撃", players: "ひとり用・9ステージ", solo: true, icon: Flag, tile: "bg-amber-500/20 text-amber-400" },
   { id: "rhythm", title: "リズムゲーム", desc: "ILLIT・aespa・H2H・IVE・NewJeansの原曲で叩く、プロセカ風5レーンノーツゲーム", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
 ];
 
@@ -234,6 +237,7 @@ export default function GamesHub() {
           {activeId === "solitaire" && <Solitaire />}
           {activeId === "snake" && <Snake />}
           {activeId === "mario" && <MarioBros />}
+          {activeId === "mario3" && <MarioBros3 />}
           {activeId === "rhythm" && <RhythmGame />}
         </div>
         <div className="flex justify-center pt-1">

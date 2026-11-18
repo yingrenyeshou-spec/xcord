@@ -29,7 +29,7 @@ export default function InviteLanding({ code }: { code: string }) {
         return;
       }
 
-      await mutate("/api/servers");
+      await mutate("/api/servers/rail");
       router.push(`/servers/${result.serverId}`);
     } catch {
       setError("通信に失敗しました。時間をおいて再度お試しください");

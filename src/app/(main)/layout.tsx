@@ -13,7 +13,6 @@ import DiscordToast from "@/components/DiscordToast";
 import DbDownBanner from "@/components/DbDownBanner";
 import VoiceStatusBar from "@/components/VoiceStatusBar";
 import QuickSwitcher from "@/components/QuickSwitcher";
-import IllitBgmPlayer from "@/components/IllitBgmPlayer";
 import ShortcutsHelp from "@/components/ShortcutsHelp";
 import ComposePostModal from "@/components/ComposePostModal";
 import { VoiceCallProvider } from "@/contexts/VoiceCallContext";
@@ -52,8 +51,8 @@ export default async function MainLayout({ children }: { children: React.ReactNo
           {children}
         </main>
         <GlobalCallManager />
-        {/* ILLIT BGM のグローバルプレイヤー (設定がオンのときだけ鳴る。描画なし) */}
-        <IllitBgmPlayer />
+        {/* ILLIT BGM のグローバルプレイヤーはルートレイアウト (src/app/layout.tsx)
+            に置いてある。(main) の外へ移動しても音楽が途切れないようにするため。 */}
         {/* 画面上部バナー（通話・DM・通知）。通常画面用。フルスクリーン中は描画を止め、ゲーム内ホストが出す */}
         <TopBannerCenter placement="app" />
         <DiscordToast />

@@ -47,13 +47,14 @@ export function usePresence(userIds: string[]) {
 
     // 再接続直後やサーバー再起動(無料枠のスリープ復帰など)でイベントを取りこぼした場合の
     // セーフティネットとして、タブ復帰時と一定間隔で最新状態を取り直す。
+    // 在席の変化はソケット (presence:update) で即時届くため、間隔は 30秒→60秒に延ばす。
     const onFocusOrVisible = () => {
       if (document.visibilityState === "hidden") return;
       subscribe();
     };
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
-    const interval = window.setInterval(subscribe, 30000);
+    const interval = window.setInterval(subscribe, 60000);
 
     return () => {
       s.off("presence:snapshot", applySnapshot);

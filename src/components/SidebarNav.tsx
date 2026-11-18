@@ -17,10 +17,15 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const { data: session } = useSession();
   const pathname = usePathname();
-  // /api/me はここが唯一のポーラー (30秒)。StoriesBar / NotesBar は
+  // /api/me はここが唯一のポーラー (120秒)。StoriesBar / NotesBar は
   // 同じキーのキャッシュ読み取りのみ (useMeCached)。
   const { data: me } = useMe();
-  const { data: servers } = useSWR(session?.user ? "/api/servers" : null, fetcher, { refreshInterval: 30000 });
+  // サーバー一覧は軽量エンドポイント /api/servers/rail を使う (ServerRail と
+  // 同じ SWR キーなので、ServerRail の 5 分ポーリング＋ソケット更新を共有し、
+  // このコンポーネントからの追加リクエストは出ない)。全構造を返す
+  // /api/servers を 30 秒ごとに叩くのは重いため、ここでは使わない。
+  // ここで使うのは servers[0].id (「サーバー」リンクの行き先) だけ。
+  const { data: servers } = useSWR(session?.user ? "/api/servers/rail" : null, fetcher, { refreshInterval: 300000 });
   const { unread: msgUnread } = useUnread();
   // 通知バッジは軽量カウント (?count=1) を使う。全件取得はしない。
   // 数え方は一覧と同じ（最新200件・陳腐化除外・いいね/リアクションのグループ化・返信グループの件数合計）。
