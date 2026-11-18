@@ -22,6 +22,7 @@ import {
   type FighterAck, type FighterDelayInfo, type FighterEndInfo, type FighterNetStats,
   type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterStartInfo,
 } from "@/lib/fighterNet";
+import TopBannerCenter from "@/components/TopBannerCenter";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
 type Phase = "lobby" | "waiting" | "fight" | "result";
@@ -9390,6 +9391,8 @@ export default function FighterOnline() {
 
   return (
     <div ref={wrapRef} className="game-shell fg-wrap">
+      {/* フルスクリーン中の着信・DM・通知バナー用ホスト（通常時は描画しない） */}
+      <TopBannerCenter placement="fullscreen" />
       <style>{`
 @keyframes fg-dmg-pop { 0% { transform: scale(1.6); } 55% { transform: scale(0.92); } 100% { transform: scale(1); } }
 @keyframes fg-game-in { 0% { transform: scale(0.35) rotate(-6deg); opacity: 0; } 55% { transform: scale(1.18) rotate(2deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }

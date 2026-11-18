@@ -3,13 +3,25 @@ import { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { getSocket } from "@/lib/socket";
 import CallModal from "./CallModal";
+import {
+  BANNER_EVENTS,
+  clearIncomingCall,
+  emitIncomingCall,
+  type IncomingCallInfo,
+} from "@/lib/bannerBus";
+import { startRingtone, stopRingtone } from "@/lib/ringtone";
 
-// アプリ全体で発着信を検知して CallModal を表示するグローバルマネージャ
-// layout に1つだけ配置する
+// アプリ全体で発着信を検知するグローバルマネージャ。layout に1つだけ配置する。
+// 着信表示は全画面共通の上部バナー（TopBannerCenter）にした。
+// 以前は CallModal の全画面オーバーレイだったが、ファイター/クリッカーの
+// フルスクリーン中はブラウザがフルスクリーン要素の外側を表示しないため、
+// 着信モーダルが一切見えなかった（ユーザー報告の主因）。
+// バナーは (main) レイアウト + 各ゲームのフルスクリーン用ラッパー内に配置し、
+// どちらか一方だけが描画される。着信音もここで鳴らす。
 export default function GlobalCallManager() {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
-  const [incoming, setIncoming] = useState<{ from: string; fromName: string; callId: string; video: boolean } | null>(null);
+  const [incoming, setIncoming] = useState<IncomingCallInfo | null>(null);
   const [activeCall, setActiveCall] = useState<{ callId: string; partnerUserId: string; partnerName: string; video: boolean; autoStart: boolean } | null>(null);
   // onIncoming は meId 依存の effect 内で登録されるため、state を直接見ると
   // マウント時の古い値を掴む。最新の通話状態は ref 経由で見る。
@@ -17,6 +29,18 @@ export default function GlobalCallManager() {
   const activeCallRef = useRef(activeCall);
   useEffect(() => { incomingRef.current = incoming; }, [incoming]);
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
+  // busy 自動拒否の PATCH は1通話につき1回だけ（発信側が5秒おきに再送してくるため）
+  const busyDeclinedRef = useRef<Set<string>>(new Set());
+
+  const clearIncoming = (callId?: string) => {
+    // callId が指定され、今の着信と違う場合は何もしない（古い通話の
+    // キャンセルが新しい着信のバナー・着信音を消さないようにする）
+    const current = incomingRef.current;
+    if (callId && current?.callId && current.callId !== callId) return;
+    setIncoming(null);
+    clearIncomingCall(callId);
+    stopRingtone();
+  };
 
   useEffect(() => {
     if (!meId) return;
@@ -33,9 +57,23 @@ export default function GlobalCallManager() {
         // 後続の着信は受け取らない。call:declined を受けた発信側は
         // activeCall を消し、再送ループも止まる。
         if (data?.from) s.emit("call:decline", { to: data.from, callId: data.callId });
+        // C-P1-1: 以前は decline を返すだけで DMCallLog が ringing のまま残り、
+        // DM に「不在着信」でも「拒否」でもない宙ぶらりんの記録が残っていた。
+        // 話し中拒否もログへ declined として残す（1通話1回）。
+        if (data?.callId && data?.from && !busyDeclinedRef.current.has(data.callId)) {
+          busyDeclinedRef.current.add(data.callId);
+          fetch(`/api/dm/${data.from}/call`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ callId: data.callId, action: "end", status: "declined" }),
+          }).catch(() => {});
+        }
         return;
       }
-      setIncoming(data);
+      const info: IncomingCallInfo = { callId: data?.callId, from: data?.from, fromName: data?.fromName, video: !!data?.video };
+      setIncoming(info);
+      emitIncomingCall(info);
+      startRingtone(info.callId);
       if (typeof window !== "undefined") {
         if ("Notification" in window && document.hidden && Notification.permission === "granted") {
           new Notification(`${data?.fromName || "だれか"} から着信`, {
@@ -47,7 +85,7 @@ export default function GlobalCallManager() {
       }
     };
     const onCancelled = ({ callId }: any = {}) => {
-      setIncoming((current) => (callId && current?.callId && current.callId !== callId ? current : null));
+      clearIncoming(callId);
       setActiveCall((current) => (callId && current?.callId && current.callId !== callId ? current : null));
     };
     const onDeclined = ({ callId }: any = {}) => {
@@ -71,6 +109,27 @@ export default function GlobalCallManager() {
     return () => window.removeEventListener("app:start-call", handler);
   }, []);
 
+  // バナー（フルスクリーン内のホスト含む）からの応答・拒否要求
+  useEffect(() => {
+    const onAcceptReq = (e: Event) => {
+      const callId = (e as CustomEvent<{ callId?: string }>).detail?.callId;
+      if (!callId || incomingRef.current?.callId !== callId) return;
+      void acceptCall();
+    };
+    const onDeclineReq = (e: Event) => {
+      const callId = (e as CustomEvent<{ callId?: string }>).detail?.callId;
+      if (!callId || incomingRef.current?.callId !== callId) return;
+      void declineCall();
+    };
+    window.addEventListener(BANNER_EVENTS.callAcceptRequest, onAcceptReq);
+    window.addEventListener(BANNER_EVENTS.callDeclineRequest, onDeclineReq);
+    return () => {
+      window.removeEventListener(BANNER_EVENTS.callAcceptRequest, onAcceptReq);
+      window.removeEventListener(BANNER_EVENTS.callDeclineRequest, onDeclineReq);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // 着信表示の取りこぼし対策: 発信側がタブを閉じるなどして call:cancel が
   // 届かなかった場合でも、着信画面が残り続けないよう70秒で消す
   // （発信側の呼び出し上限は60秒のため、通常はそれより先に消える）。
@@ -78,37 +137,46 @@ export default function GlobalCallManager() {
     if (!incoming) return;
     const id = incoming.callId;
     const t = window.setTimeout(() => {
-      setIncoming((current) => (current?.callId === id ? null : current));
+      clearIncoming(id);
     }, 70_000);
     return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
 
-  const acceptCall = () => {
-    if (!incoming) return;
-    setActiveCall({ callId: incoming.callId, partnerUserId: incoming.from, partnerName: incoming.fromName, video: incoming.video, autoStart: true });
-    setIncoming(null);
+  const acceptCall = async () => {
+    const target = incomingRef.current;
+    if (!target) return;
+    // フルスクリーン中に応答した場合、通話画面（CallModal）はフルスクリーン要素の
+    // 外側にあるため見えない。先にフルスクリーンを抜けてから通話を開始する。
+    try {
+      if (typeof document !== "undefined" && document.fullscreenElement) await document.exitFullscreen();
+    } catch {}
+    try {
+      await fetch(`/api/dm/${target.from}/call`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId: target.callId, action: "answer" }),
+      });
+    } catch {}
+    setActiveCall({ callId: target.callId, partnerUserId: target.from, partnerName: target.fromName, video: target.video, autoStart: true });
+    clearIncoming(target.callId);
   };
-  const declineCall = () => {
-    if (!incoming) return;
-    getSocket().emit("call:decline", { to: incoming.from, callId: incoming.callId });
-    setIncoming(null);
+  const declineCall = async () => {
+    const target = incomingRef.current;
+    if (!target) return;
+    getSocket().emit("call:decline", { to: target.from, callId: target.callId });
+    try {
+      await fetch(`/api/dm/${target.from}/call`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId: target.callId, action: "end", status: "declined" }),
+      });
+    } catch {}
+    clearIncoming(target.callId);
   };
 
   return (
     <>
-      {incoming && !activeCall && (
-        <CallModal
-          callId={incoming.callId}
-          myUserId={meId}
-          partnerUserId={incoming.from}
-          partnerName={incoming.fromName}
-          video={incoming.video}
-          isIncoming
-          onAccept={acceptCall}
-          onDecline={declineCall}
-          onEnd={() => setIncoming(null)}
-        />
-      )}
       {activeCall && (
         <CallModal
           callId={activeCall.callId}

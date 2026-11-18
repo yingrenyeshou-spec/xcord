@@ -15833,7 +15833,10 @@ app.prepare().then(() => {
         room.delete(socket.id);
         if (room.size === 0) callRooms.delete(callId);
       }
-      socket.to(`call:${callId}`).emit("call:peer-left", { socketId: socket.id });
+      // C-P0-1: 以前は socketId だけを送っており、CallModal が読む callId が
+      // 無かったため「相手が切っても自分のモーダルが閉じない」不具合があった。
+      // socketId は useWebRTCCall が PeerConnection の特定に使うため残す。
+      socket.to(`call:${callId}`).emit("call:peer-left", { socketId: socket.id, callId });
     });
 
     socket.on("voice:subscribe", async ({ channelIds }) => {
@@ -16044,7 +16047,8 @@ app.prepare().then(() => {
       for (const [callId, room] of callRooms.entries()) {
         if (room.has(socket.id)) {
           room.delete(socket.id);
-          socket.to(`call:${callId}`).emit("call:peer-left", { socketId: socket.id });
+          // C-P0-1: call:leave と同じく callId を同梱する（上記参照）
+          socket.to(`call:${callId}`).emit("call:peer-left", { socketId: socket.id, callId });
           if (room.size === 0) callRooms.delete(callId);
         }
       }

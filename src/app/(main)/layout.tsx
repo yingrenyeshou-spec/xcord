@@ -7,6 +7,7 @@ import ServerRail from "@/components/ServerRail";
 import MobileServerStrip from "@/components/MobileServerStrip";
 import RealtimeConnector from "@/components/RealtimeConnector";
 import GlobalCallManager from "@/components/GlobalCallManager";
+import TopBannerCenter from "@/components/TopBannerCenter";
 import UiModeApplier from "@/components/UiModeApplier";
 import DiscordToast from "@/components/DiscordToast";
 import DbDownBanner from "@/components/DbDownBanner";
@@ -50,6 +51,8 @@ export default async function MainLayout({ children }: { children: React.ReactNo
           {children}
         </main>
         <GlobalCallManager />
+        {/* 画面上部バナー（通話・DM・通知）。通常画面用。フルスクリーン中は描画を止め、ゲーム内ホストが出す */}
+        <TopBannerCenter placement="app" />
         <DiscordToast />
         <VoiceStatusBar />
         <QuickSwitcher />

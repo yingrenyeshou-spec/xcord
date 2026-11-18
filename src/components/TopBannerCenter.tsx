@@ -1,0 +1,188 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Bell, Mail, PhoneMissed, X } from "lucide-react";
+import Avatar from "./Avatar";
+import IncomingCallBanner from "./IncomingCallBanner";
+import {
+  BANNER_EVENTS,
+  coalescePush,
+  pruneExpired,
+  requestAcceptCall,
+  requestDeclineCall,
+  type BannerItem,
+  type BannerItemInput,
+  type IncomingCallInfo,
+} from "@/lib/bannerBus";
+import { isRingtoneMuted, setRingtoneMuted } from "@/lib/ringtone";
+
+// 画面上部バナーの表示センター。通話バナー（最優先・常時1枚）と
+// DM・通知バナー（最大3枚・新しいものが上）を同じ場所に重ねて出す。
+// 配置は2か所：
+// - placement="app": (main) レイアウト直下。通常画面用。フルスクリーン中は描画しない
+//   （フルスクリーン要素の外側はブラウザが表示しないため）。
+// - placement="fullscreen": ファイター/クリッカーのフルスクリーン用ラッパー内。
+//   フルスクリーン中で、かつホストがフルスクリーン要素の中にある時だけ描画する。
+// 両方が同時に描画されることはない（app 側はフルスクリーン時に止まる）。
+export default function TopBannerCenter({ placement }: { placement: "app" | "fullscreen" }) {
+  const router = useRouter();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [call, setCall] = useState<IncomingCallInfo | null>(null);
+  const [callStartedAt, setCallStartedAt] = useState(0);
+  const [ringingSec, setRingingSec] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [items, setItems] = useState<BannerItem[]>([]);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const idRef = useRef(0);
+
+  useEffect(() => {
+    setMuted(isRingtoneMuted());
+    const updateFs = () => setIsFullscreen(!!document.fullscreenElement);
+    updateFs();
+    document.addEventListener("fullscreenchange", updateFs);
+    return () => document.removeEventListener("fullscreenchange", updateFs);
+  }, []);
+
+  useEffect(() => {
+    const onPush = (e: Event) => {
+      const input = (e as CustomEvent<BannerItemInput>).detail;
+      if (!input?.tag || !input?.text) return;
+      setItems((prev) => coalescePush(prev, input, Date.now(), ++idRef.current));
+    };
+    const onDismiss = (e: Event) => {
+      const tag = (e as CustomEvent<{ tag?: string }>).detail?.tag;
+      if (!tag) return;
+      setItems((prev) => prev.filter((t) => t.tag !== tag));
+    };
+    const onCallIncoming = (e: Event) => {
+      const info = (e as CustomEvent<IncomingCallInfo>).detail;
+      if (!info?.callId) return;
+      setCall(info);
+      setCallStartedAt(Date.now());
+      setRingingSec(0);
+    };
+    const onCallCleared = (e: Event) => {
+      const callId = (e as CustomEvent<{ callId?: string }>).detail?.callId;
+      setCall((prev) => (callId && prev?.callId !== callId ? prev : null));
+    };
+    window.addEventListener(BANNER_EVENTS.push, onPush);
+    window.addEventListener(BANNER_EVENTS.dismiss, onDismiss);
+    window.addEventListener(BANNER_EVENTS.callIncoming, onCallIncoming);
+    window.addEventListener(BANNER_EVENTS.callCleared, onCallCleared);
+    // DM ページが会話を開いた時に送る既存イベントも、バナーの消去として扱う
+    window.addEventListener("app:toast-dismiss", onDismiss);
+    return () => {
+      window.removeEventListener(BANNER_EVENTS.push, onPush);
+      window.removeEventListener(BANNER_EVENTS.dismiss, onDismiss);
+      window.removeEventListener(BANNER_EVENTS.callIncoming, onCallIncoming);
+      window.removeEventListener(BANNER_EVENTS.callCleared, onCallCleared);
+      window.removeEventListener("app:toast-dismiss", onDismiss);
+    };
+  }, []);
+
+  // 呼び出し秒数 + 自動消去（sticky は対象外）
+  useEffect(() => {
+    if (!call && items.length === 0) return;
+    const t = window.setInterval(() => {
+      if (call) setRingingSec(Math.floor((Date.now() - callStartedAt) / 1000));
+      setItems((prev) => {
+        const pruned = pruneExpired(prev, Date.now());
+        return pruned.length === prev.length ? prev : pruned;
+      });
+    }, 500);
+    return () => window.clearInterval(t);
+  }, [call, callStartedAt, items.length]);
+
+  const removeItem = useCallback((id: number) => {
+    setItems((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const openItem = useCallback(
+    (item: BannerItem) => {
+      removeItem(item.id);
+      if (item.href) router.push(item.href);
+    },
+    [removeItem, router]
+  );
+
+  const shouldRender =
+    placement === "app"
+      ? !isFullscreen
+      : isFullscreen && !!hostRef.current && !!document.fullscreenElement?.contains(hostRef.current);
+
+  const iconFor = (kind: BannerItem["kind"]) => {
+    if (kind === "message") return <Mail size={16} className="text-indigo-400 shrink-0" />;
+    if (kind === "missed-call") return <PhoneMissed size={16} className="text-red-400 shrink-0" />;
+    return <Bell size={16} className="text-indigo-400 shrink-0" />;
+  };
+
+  return (
+    <div ref={hostRef} className="contents">
+      {shouldRender && (call || items.length > 0) && (
+        <div
+          className="fixed top-0 inset-x-0 z-[300] flex flex-col items-center gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pointer-events-none"
+          role="region"
+          aria-label="通知バナー"
+          aria-live="polite"
+        >
+          {call && (
+            <IncomingCallBanner
+              call={call}
+              ringingSec={ringingSec}
+              muted={muted}
+              onMuteToggle={() => {
+                const next = !muted;
+                setMuted(next);
+                setRingtoneMuted(next);
+              }}
+              onAccept={() => requestAcceptCall(call.callId)}
+              onDecline={() => requestDeclineCall(call.callId)}
+            />
+          )}
+          {items.map((item) => (
+            <div
+              key={item.id}
+              className="banner-slide-down pointer-events-auto w-[min(480px,calc(100vw-1rem))] rounded-2xl bg-neutral-900/95 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur px-3 py-2.5 flex items-start gap-3"
+            >
+              <div className="shrink-0 mt-0.5 relative">
+                {item.avatarUrl ? (
+                  <Avatar src={item.avatarUrl} size={36} />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-indigo-500 flex items-center justify-center">
+                    {iconFor(item.kind)}
+                  </div>
+                )}
+                {item.count > 1 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+                    {item.count > 99 ? "99+" : item.count}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => openItem(item)}
+                className="flex-1 text-left min-w-0"
+              >
+                <div className="font-bold text-[14px] leading-tight truncate">
+                  {item.title || "Xcord"}
+                </div>
+                <div className="text-[13px] leading-snug text-white/80 line-clamp-2 break-words">
+                  {item.text}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => removeItem(item.id)}
+                className="shrink-0 text-white/60 hover:text-white p-1 rounded"
+                aria-label="この通知を消す"
+                title="この通知を消す"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

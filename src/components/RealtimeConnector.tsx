@@ -2,6 +2,7 @@
 import { useEffect } from "react";
 import { getSocket, reconnectSocket } from "@/lib/socket";
 import { refreshUnreadSoon } from "@/lib/unreadSync";
+import { pushBanner } from "@/lib/bannerBus";
 
 // アプリ全体で1度だけソケット接続を確立、通知を受け取る
 // uiMode を渡すと、Xモードで見ている最中にDiscordモード(チャンネル)の
@@ -48,6 +49,10 @@ export default function RealtimeConnector({
       if (!href || typeof document === "undefined") return false;
       return document.visibilityState === "visible" && document.hasFocus() && window.location.pathname === href;
     };
+    // 通知ページを開いている最中は、通知系バナーは出さない（一覧自体が更新されるため）。
+    // DM バナーは別画面の話なので出す。
+    const onNotificationsPage = () =>
+      typeof window !== "undefined" && window.location.pathname.startsWith("/notifications");
     // 「取り込み中」の間は、バナーとデスクトップ通知を出さない(赤バッジと未読は通常どおり更新する)
     const muted = () => currentStatus === "dnd";
 
@@ -81,20 +86,31 @@ export default function RealtimeConnector({
       }
 
       // サーバーのメッセージ(メンション)・DM・通知ONにしているユーザーの投稿は、
-      // 見ている画面に関わらずバナーで表示する(行き先を開いている時と「取り込み中」は除く)。
-      const bannerTypes = ["channel_message", "mention", "dm", "post", "group_message", "announcement"];
-      if (bannerTypes.includes(n?.type) && !viewing && !muted()) {
-        window.dispatchEvent(
-          new CustomEvent("app:toast", {
-            detail: {
-              tag,
-              text,
-              kind: n.type === "dm" ? "dm" : n.type === "post" ? "post" : n.type === "group_message" ? "dm" : "discord",
-              avatarUrl: meta.avatarUrl,
-              href: meta.href,
-            },
-          })
-        );
+      // 見ている画面に関わらず上部バナーで表示する(行き先を開いている時と「取り込み中」は除く)。
+      // 以前は左下トースト（DiscordToast）に出していたが、ゲーム中など画面下部が
+      // 見えにくい場面でも気づけるよう、上部バナー（TopBannerCenter）へ移した。
+      // いいね・フォロー等も対象にする（以前はバッジのみでバナー無し）。
+      // 同じタグの連続通知はバナー側で1枚にまとめて件数表示する。
+      const bannerTypes = [
+        "channel_message", "mention", "dm", "post", "group_message", "announcement",
+        "like", "reaction", "repost", "follow", "follow_request", "comment",
+      ];
+      const isMessageLike = ["channel_message", "mention", "dm", "group_message"].includes(n?.type);
+      if (
+        bannerTypes.includes(n?.type) &&
+        !viewing &&
+        !muted() &&
+        !(onNotificationsPage() && !isMessageLike)
+      ) {
+        const { title, text: bannerText } = bannerTitleText(n);
+        pushBanner({
+          tag,
+          kind: isMessageLike ? "message" : "notification",
+          title,
+          text: bannerText,
+          avatarUrl: meta.avatarUrl,
+          href: meta.href,
+        });
       }
     };
 
@@ -109,11 +125,14 @@ export default function RealtimeConnector({
         const text = `${detail.fromName || "だれか"}さんからの不在着信(${kind})`;
         if (!isViewing(href) && !muted()) {
           showOsNotification("不在着信", text, `missed-${detail.fromId}`, href);
-          window.dispatchEvent(
-            new CustomEvent("app:toast", {
-              detail: { tag: `missed-${detail.fromId}`, text, kind: "missed-call", href, sticky: true },
-            })
-          );
+          pushBanner({
+            tag: `missed-${detail.fromId}`,
+            kind: "missed-call",
+            title: detail.fromName || "だれか",
+            text,
+            href,
+            sticky: true,
+          });
         }
       }
     };
@@ -230,8 +249,48 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
       return { avatarUrl: n.actor?.avatarUrl, href: n.serverId && n.entityId ? `/servers/${n.serverId}/channels/${n.entityId}` : "/home" };
     case "group_message":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
+    case "like":
+    case "reaction":
+    case "repost":
+    case "comment":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
+    case "follow":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.actor?.username ? `/profile/${n.actor.username}` : "/home" };
+    case "follow_request":
+      return { avatarUrl: n.actor?.avatarUrl, href: "/settings" };
     default:
       return { href: "/home" };
+  }
+}
+
+// 上部バナー用の見出し＋本文。notifText は OS 通知用の短文のままにし、
+// バナーでは「誰が・何をしたか」が分かるよう相手の名前を入れる。
+// DM は送信者名を見出しに、メッセージ冒頭（最大 100 文字）を本文にする。
+// プレビュー非表示の設定はサイトに存在しないため、冒頭だけ出す方針。
+function bannerTitleText(n: any): { title: string; text: string } {
+  const who = n.actor?.displayName || n.actor?.username || "";
+  switch (n?.type) {
+    case "dm": {
+      const sender = n.message?.sender?.displayName || who || "だれか";
+      const body = n.message?.content?.slice(0, 100) || "";
+      return { title: sender, text: body ? `DM: ${body}` : "DM が届きました" };
+    }
+    case "like":
+      return { title: who || "だれか", text: "あなたの投稿にいいねしました" };
+    case "reaction":
+      return { title: who || "だれか", text: "あなたの投稿にリアクションしました" };
+    case "repost":
+      return { title: who || "だれか", text: "あなたの投稿をリポストしました" };
+    case "follow":
+      return { title: who || "だれか", text: "あなたをフォローしました" };
+    case "follow_request":
+      return { title: who || "だれか", text: "フォロー申請が届きました" };
+    case "comment": {
+      const body = n.preview ? `: ${n.preview}` : "";
+      return { title: who || "だれか", text: `あなたの投稿に返信しました${body}` };
+    }
+    default:
+      return { title: who || "Xcord", text: notifText(n) };
   }
 }
 

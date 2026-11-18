@@ -20,6 +20,7 @@ import {
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { reportGameResult } from "@/lib/gameStats";
+import TopBannerCenter from "@/components/TopBannerCenter";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
 type Mode = "cpu" | "two";
@@ -8896,6 +8897,8 @@ export default function FighterGame() {
 
   return (
     <div ref={wrapRef} className="space-y-3 select-none fg-wrap">
+      {/* フルスクリーン中の着信・DM・通知バナー用ホスト（通常時は描画しない） */}
+      <TopBannerCenter placement="fullscreen" />
       <style>{`
 @keyframes fg-dmg-pop { 0% { transform: scale(1.6); } 55% { transform: scale(0.92); } 100% { transform: scale(1); } }
 @keyframes fg-game-in { 0% { transform: scale(0.35) rotate(-6deg); opacity: 0; } 55% { transform: scale(1.18) rotate(2deg); opacity: 1; } 100% { transform: scale(1) rotate(0deg); opacity: 1; } }

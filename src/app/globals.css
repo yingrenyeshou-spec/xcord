@@ -3799,6 +3799,13 @@ html[data-ui-mode="x"] {
   background: rgba(0,0,0,0.72) !important;
   backdrop-filter: blur(4px);
 }
+
+/* ------- 上部バナー: 上からスライドイン（スマホの着信・通知風） ------- */
+@keyframes bannerSlideDown {
+  from { opacity: 0; transform: translateY(-16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.banner-slide-down { animation: bannerSlideDown .22s ease both; }
 html.light .modal-overlay {
   background: rgba(0,0,0,0.52) !important;
 }
