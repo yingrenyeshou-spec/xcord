@@ -1,6 +1,8 @@
 "use client";
-import { createContext, useCallback, useContext, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useSession } from "next-auth/react";
 import { useVoiceChannel, VoicePeer } from "@/hooks/useVoiceChannel";
+import { getSocket } from "@/lib/socket";
 
 interface VoiceCallTarget {
   channelId: string;
@@ -46,11 +48,61 @@ const VoiceCallContext = createContext<VoiceCallContextValue | null>(null);
 // レイアウトに1つだけ配置し、どのページに遷移してもボイスチャット接続が切れないようにする
 export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   const voice = useVoiceChannel();
+  const { data: session } = useSession();
+  const meId = (session?.user as any)?.id as string | undefined;
   const [target, setTarget] = useState<VoiceCallTarget | null>(null);
   const targetRef = useRef<VoiceCallTarget | null>(null);
   const [deafened, setDeafened] = useState(false);
   // ミュート解除復元用: 「スピーカーをミュート」を押した時点でマイクがONだったかを覚えておく
   const micWasOnBeforeDeafenRef = useRef(false);
+  // C-P1-4: 直近の自分のスピーカー状態（stage:speakers 受信時の変化検出用）。
+  const prevSpeakerRef = useRef<boolean | null>(null);
+  const voiceRef = useRef(voice);
+  useEffect(() => { voiceRef.current = voice; });
+
+  // C-P1-4: ステージの昇格・降格を、チャンネルページにいなくても反映する。
+  // StagePanel の強制ミュート effect はチャンネルページにいる場合のみ有効で、
+  // 別ページ移動中（ボイスはこの context で継続）のユーザーには届かない。
+  // この Provider は (main) レイアウトに常駐するため、ここで stage:speakers
+  // （voice:<channelId> ルームへ配信される）を購読する。
+  // サーバー側の voiceCanSpeak キャッシュは次の toggle-audio まで更新されない
+  // ため、クライアント側で次のように補う：
+  //  (1) 降格時：聴衆フラグを立て、マイクが生きていれば即ミュートする。
+  //      toggleAudio は voice:toggle-audio も送るため、サーバー側の
+  //      キャッシュもここで更新され、他参加者に声が届かなくなる。
+  //  (2) 昇格時：聴衆フラグを外す。PTTでなければ現在のマイク状態で
+  //      toggle-audio を再送し、サーバーのキャッシュを更新する
+  //      （PTTの場合は次のVキー押下で toggle-audio が送られる）。
+  // 根本修正（promote/demote 時にサーバーが voiceRooms の発言可否を更新する）は
+  // server.js 側の変更が必要なため、ここでは行わない。
+  useEffect(() => {
+    if (!meId) return;
+    const s = getSocket();
+    const onSpeakers = (payload: any) => {
+      const v = voiceRef.current;
+      const channelId = targetRef.current?.channelId;
+      if (!channelId || !v.joined || payload?.channelId !== channelId) return;
+      const speakers: string[] = Array.isArray(payload?.speakers) ? payload.speakers : [];
+      const amSpeaker = speakers.includes(meId);
+      if (prevSpeakerRef.current === amSpeaker) return;
+      prevSpeakerRef.current = amSpeaker;
+      if (!amSpeaker) {
+        v.setStageAudience(true);
+        if (v.audioEnabled && !v.pttEnabled) v.toggleAudio();
+        // PTT 中は toggleAudio が return するため、Vキーを押している最中の
+        // 1回分だけ音が漏れうる（キー解放で止まる）。残存の既知の穴。
+      } else {
+        v.setStageAudience(false);
+        if (!v.pttEnabled) {
+          getSocket().emit("voice:toggle-audio", { channelId, audio: v.audioEnabled });
+        }
+      }
+    };
+    s.on("stage:speakers", onSpeakers);
+    return () => {
+      s.off("stage:speakers", onSpeakers);
+    };
+  }, [meId]);
 
   const join = useCallback(async (
     nextTarget: VoiceCallTarget,
@@ -61,6 +113,8 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   ) => {
     // 参加処理の実行中は二重参加を防ぐため何もしない（対象チャンネルの上書きもしない）。
     if (voice.joining) return;
+    // チャンネルが変わるのでスピーカー状態の変化検出をリセットする。
+    prevSpeakerRef.current = null;
     // 既に別のボイスチャンネルに参加中の場合は、そちらを離脱してから新しいチャンネルに参加する
     if (voice.joined && targetRef.current && targetRef.current.channelId !== nextTarget.channelId) {
       voice.leave();
@@ -85,10 +139,26 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     voice.leave();
     targetRef.current = null;
     setTarget(null);
+    prevSpeakerRef.current = null;
     // 切断時にスピーカーミュートをリセットする。再参加しても無音のままにならない。
     setDeafened(false);
     micWasOnBeforeDeafenRef.current = false;
   }, [voice]);
+
+  // A1 (2026-11-19): キック／退会されたグループの通話に参加中なら、その場で抜ける。
+  // グループ画面を離れた後 (/dm 等) でも VoiceCallContext は生き続けるため、
+  // グループ画面側の onMemberRemoved だけでは届かない。ここで leave() しないと
+  // マイクと接続が残り、サーバー側で追い出されても画面上は通話中のままになる。
+  useEffect(() => {
+    const s = getSocket();
+    const onMemberRemoved = ({ conversationId }: any) => {
+      if (targetRef.current?.channelId === `group:${conversationId}`) leave();
+    };
+    s.on("group:member-removed", onMemberRemoved);
+    return () => {
+      s.off("group:member-removed", onMemberRemoved);
+    };
+  }, [leave]);
 
   // Discordの「スピーカーをミュート」相当: 相手の音声再生を止めると同時に、
   // 自分のマイクも自動でミュートする(解除時はミュート前のマイク状態に戻す)

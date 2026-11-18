@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
@@ -9,12 +10,21 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 // /api/me/blocks を使い、ミュート側だけを表示する。
 export default function MutedPage() {
   const { data, mutate } = useSWR("/api/me/blocks", fetcher);
+  // B2 (2026-11-18 23:41): ミュート API はトグル式のため、解除の連打で
+  // 解除→再ミュートと反転する。送信中のユーザー名を保持しガードする。
+  const [busyUser, setBusyUser] = useState<string | null>(null);
 
   const unmute = async (username: string) => {
-    const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) mutate();
-    else alert(data.error || "ミュートの変更に失敗しました");
+    if (busyUser === username) return;
+    setBusyUser(username);
+    try {
+      const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) mutate();
+      else alert(data.error || "ミュートの変更に失敗しました");
+    } finally {
+      setBusyUser(null);
+    }
   };
 
   return (
@@ -32,7 +42,7 @@ export default function MutedPage() {
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                 <span>@{u.username}</span>
               </Link>
-              <button onClick={() => unmute(u.username)} className="btn-ghost text-sm border border-app">解除</button>
+              <button onClick={() => unmute(u.username)} disabled={busyUser === u.username} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
             </div>
           ))}
         </div>

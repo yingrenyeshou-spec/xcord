@@ -75,13 +75,13 @@ export default function PostComposer({
   // なら返信もそれ以下にクランプする）。送信・下書き保存はこの値を使う。
   const effectiveVisibility = clampVisibility(visibility, maxVisibility);
   const [replyPolicy, setReplyPolicy] = useState<ReplyPolicy>("everyone");
-  // センシティブな内容を含む投稿（通常投稿のみ。返信・引用では出さない）。
+  // センシティブな内容を含む投稿（引用付きでは出さない。返信でも出せる：2026-11-19 03:41 連続スイープ D2）。
   const [isSensitive, setIsSensitive] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [showGif, setShowGif] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
   // スレッド追加：2件目以降の投稿（最大5件まで追加、合計6件）。
-  // 下書きには含まれない（メイン投稿だけが下書き保存の対象）。
+  // 2026-11-19 03:41 連続スイープ D4: 追加分も下書きに含める (extrasDraft)。
   // 2026-11-17 19:41 連続スイープ #3: 追加分にも動画メタと alt を持たせる
   // (メイン投稿と同じ形で送信するため)。
   const [extras, setExtras] = useState<{ content: string; images: string[]; attachmentMeta: AttachmentMeta[]; altByUrl: Record<string, string> }[]>([]);
@@ -132,15 +132,17 @@ export default function PostComposer({
     if (parentId) return;
     // 日次 11-16 #1: 自動下書きにも動画メタ・alt を含める (復元時に失われないように)。
     // 19:41 #4: 返信ポリシー・センシティブも含める (変更だけでも再保存されるように)。
-    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive });
+    // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) も含める。
+    const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
+    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras });
     if (snapshot === lastSavedRef.current) return;
-    if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
+    if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return;
     const t = window.setTimeout(async () => {
       try {
         const res = await fetch("/api/drafts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive }),
+          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: extras }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -152,19 +154,21 @@ export default function PostComposer({
       } catch { /* 無視 */ }
     }, 8000);
     return () => window.clearTimeout(t);
-  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl, replyPolicy, isSensitive]);
+  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras]);
 
   const saveManualDraft = async () => {
     // 日次 11-16 #2: 連打で同じ下書きが重複しないよう、保存中は再入不可にする。
     if (savingDraftRef.current) return;
-    if (!content.trim() && images.length === 0 && !poll && !activeQuote) return;
+    // 2026-11-19 03:41 連続スイープ D4: 追加分だけ入っている場合も保存対象にする。
+    const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
+    if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return;
     savingDraftRef.current = true;
     setSavingManualDraft(true);
     try {
       const res = await fetch("/api/drafts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive }),
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: extras }),
       });
       if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
       // 2026-11-17 11:41 #4: 明示的に押した保存の失敗は無言にしない。
@@ -195,6 +199,30 @@ export default function PostComposer({
     const draftReplyPolicy = (d as any).replyPolicy;
     if (["everyone", "following", "mentioned"].includes(draftReplyPolicy)) setReplyPolicy(draftReplyPolicy as ReplyPolicy);
     setIsSensitive(!!(d as any).isSensitive);
+    // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) も復元する。
+    // extrasDraft は { content, images, attachmentMeta, altByUrl }[]。
+    // 壊れた要素 (content・images の型が違うもの) は落とし、添付メタ・alt は
+    // 対応する画像にだけ絞る (サーバー側 sanitizeExtrasDraft と同じ形)。
+    const draftExtras = (d as any).extrasDraft;
+    if (Array.isArray(draftExtras)) {
+      setExtras(
+        draftExtras
+          .slice(0, 5)
+          .filter((ex: any) => ex && typeof ex === "object" && !Array.isArray(ex))
+          .map((ex: any) => {
+            const exImages: string[] = Array.isArray(ex.images) ? ex.images.filter((u: any) => typeof u === "string").slice(0, 4) : [];
+            const exMeta = Array.isArray(ex.attachmentMeta) ? ex.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && exImages.includes(m.url)) : [];
+            const exAlt: Record<string, string> =
+              ex.altByUrl && typeof ex.altByUrl === "object" && !Array.isArray(ex.altByUrl)
+                ? (Object.fromEntries(Object.entries(ex.altByUrl).filter(([url, v]) => typeof url === "string" && typeof v === "string" && exImages.includes(url))) as Record<string, string>)
+                : {};
+            return { content: typeof ex.content === "string" ? ex.content.slice(0, 500) : "", images: exImages, attachmentMeta: exMeta, altByUrl: exAlt };
+          })
+          .filter((ex: { content: string; images: string[] }) => ex.content.trim() || ex.images.length > 0)
+      );
+    } else {
+      setExtras([]);
+    }
     setVisibility((d.visibility as Visibility) || "public");
     setQuoteMode(d.quoteMode === "image-only" ? "image-only" : "normal");
     setPoll(d.pollDraft && d.pollDraft.options ? d.pollDraft as PollComposerValue : null);
@@ -312,7 +340,7 @@ export default function PostComposer({
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, quotePostId: activeQuote?.id || null, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -365,7 +393,7 @@ export default function PostComposer({
           <div className="x-composer-audience">
             <VisibilityPicker value={effectiveVisibility} onChange={setVisibility} compact maxVisibility={maxVisibility} />
             <ReplyPolicyPicker value={replyPolicy} onChange={setReplyPolicy} compact />
-            {!parentId && !activeQuote && (
+            {!activeQuote && (
               <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
                 <input type="checkbox" checked={isSensitive} onChange={(e) => setIsSensitive(e.target.checked)} className="accent-[var(--accent)]" />
                 センシティブな内容を含む

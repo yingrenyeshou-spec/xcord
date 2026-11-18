@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { normalizeVisibility } from "@/lib/visibility";
-import { attachmentMetaSchema, contentSchema } from "@/lib/validation";
+import { attachmentMetaSchema, contentSchema, imageUrlSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 
 const MAX_SCHEDULE_DAYS = 30;
@@ -21,7 +21,7 @@ export async function GET() {
   return NextResponse.json({ posts });
 }
 
-// POST /api/scheduled-posts  body: { content, images?, attachmentMeta?, visibility?, replyPolicy?, scheduledAt }
+// POST /api/scheduled-posts  body: { content, images?, attachmentMeta?, visibility?, replyPolicy?, quotePostId?, isSensitive?, scheduledAt }
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -42,7 +42,11 @@ export async function POST(req: Request) {
   if (await hasActiveTimeout(me)) {
     return NextResponse.json({ error: "タイムアウト中は予約投稿できません" }, { status: 403 });
   }
-  const images = Array.isArray(body.images) ? body.images.filter((u: any) => typeof u === "string" && /^https?:\/\//.test(u)).slice(0, 4) : [];
+  // C1 (2026-11-19): 予約投稿も投稿と同じホスト制限 (ImageKit + Giphy) を適用する。
+  // 従来は https?:// 形式のみで、予約の公開時は /api/internal/scheduled-posts が
+  // postCreateSchema を通さず直接 prisma.post.create するため、外部 URL が
+  // そのまま公開投稿になっていた。400 にはせず不許可 URL だけ除去する。
+  const images = Array.isArray(body.images) ? body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4) : [];
   if (!content && images.length === 0) return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
 
   const scheduledAt = new Date(body.scheduledAt);
@@ -61,9 +65,17 @@ export async function POST(req: Request) {
     : null;
   const visibility = normalizeVisibility(body.visibility);
   const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
+  // 2026-11-19 03:41 連続スイープ D1: 引用・センシティブ指定も予約に含める。
+  // quotePostId は存在する投稿 ID か検証する (無い ID を黙って予約しない)。
+  const quotePostId = typeof body.quotePostId === "string" && body.quotePostId ? body.quotePostId : null;
+  if (quotePostId) {
+    const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { id: true } });
+    if (!quoted) return NextResponse.json({ error: "引用元の投稿が見つかりません" }, { status: 404 });
+  }
+  const isSensitive = !!body.isSensitive;
 
   const created = await prisma.scheduledPost.create({
-    data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, scheduledAt },
+    data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, quotePostId, isSensitive, scheduledAt },
   });
   return NextResponse.json({ ok: true, post: created });
 }

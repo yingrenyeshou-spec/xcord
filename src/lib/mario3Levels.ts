@@ -13,6 +13,7 @@ import {
   ENEMY_SIZE,
   type BlockKind,
   type EnemyKind,
+  type LiftSpec,
   type LevelTheme,
   type PipeSpec,
   type CoinSpec,
@@ -77,6 +78,8 @@ export interface LevelSpec3 {
   warps?: WarpSpec[];
   firebars?: FirebarSpec[];
   cannons?: CannonSpec[];
+  /** 動く足場 (リフト。196Z4)。SMB1 と同じ仕組み。 */
+  lifts?: LiftSpec[];
 }
 
 export const ENEMY_SIZE3: Record<EnemyKind3, { w: number; h: number }> = {
@@ -363,7 +366,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 70, y: 11, kind: "note" },
       { x: 75, y: 5, kind: "leaf" },
       { x: 90, y: 9, kind: "hidden1up" },
-      { x: 100, y: 9, kind: "fire" },
+      { x: 100, y: 9, kind: "question" },
       { x: 120, y: 11, kind: "note" },
       { x: 140, y: 9, kind: "hiddencoin" },
       { x: 155, y: 9, kind: "question" },
@@ -433,6 +436,9 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     ],
     pipes: [{ x: 55, h: 2 }],
     coins: [
+      { x: 91, y: 5 },
+      { x: 92, y: 4 },
+      { x: 93, y: 5 },
       ...coinArc(41, 8, 3),
       ...coinArc(91, 8, 3),
       ...coinArc(141, 8, 3),
@@ -457,8 +463,15 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { kind: "goomba", x: 160, y: 13 },
       { kind: "paragoomba", x: 170, y: 13 },
       { kind: "flyer", x: 190, y: 7 },
+      { kind: "paragoomba", x: 200, y: 13 },
+      { kind: "paragoomba", x: 202, y: 13 },
+      { kind: "paragoomba", x: 204, y: 13 },
     ],
     checkpointX: 110,
+    lifts: [
+      // 穴 [90-94] の上で上昇する垂直リフト。頂上から右の地面へ飛ぶ。
+      { x: 91, y: 12, w: 2, axis: "y", range: 5, speed: 35 },
+    ],
     goalBoxX: 210,
   },
   {
@@ -587,7 +600,7 @@ MARIO3_LEVELS.push(
       { x: 70, y: 5, kind: "leaf" },
       { x: 80, y: 9, kind: "question" },
       { x: 90, y: 11, kind: "note" },
-      { x: 100, y: 9, kind: "fire" },
+      { x: 100, y: 9, kind: "question" },
       { x: 120, y: 9, kind: "question" },
       { x: 140, y: 9, kind: "hidden1up" },
       { x: 170, y: 9, kind: "question" },
@@ -652,7 +665,7 @@ MARIO3_LEVELS.push(
       { x: 90, y: 5, kind: "leaf" },
       { x: 110, y: 11, kind: "note" },
       { x: 130, y: 9, kind: "question" },
-      { x: 150, y: 9, kind: "star" },
+      { x: 150, y: 9, kind: "question" },
       { x: 170, y: 9, kind: "question" },
       { x: 190, y: 9, kind: "hidden1up" },
       { x: 200, y: 11, kind: "note" },
@@ -690,6 +703,10 @@ MARIO3_LEVELS.push(
       { kind: "boo", x: 220, y: 13 },
     ],
     checkpointX: 120,
+    lifts: [
+      // ドッスンの真下、穴 [120-124] を渡る水平リフト。タイミングが要る。
+      { x: 121, y: 11, w: 3, axis: "x", range: 2, speed: 40 },
+    ],
     goalBoxX: 230,
   },
   {
@@ -710,7 +727,7 @@ MARIO3_LEVELS.push(
       { x: 75, y: 5, kind: "leaf" },
       { x: 105, y: 11, kind: "note" },
       { x: 110, y: 9, kind: "question" },
-      { x: 120, y: 9, kind: "fire" },
+      { x: 120, y: 9, kind: "question" },
       { x: 145, y: 11, kind: "note" },
       { x: 150, y: 9, kind: "question" },
       { x: 185, y: 11, kind: "note" },
@@ -722,6 +739,9 @@ MARIO3_LEVELS.push(
       { x: 160, h: 3 },
     ],
     coins: [
+      { x: 100, y: 5 },
+      { x: 101, y: 4 },
+      { x: 102, y: 5 },
       ...coinArc(51, 8, 3),
       ...coinArc(101, 8, 3),
       ...coinArc(151, 8, 3),
@@ -746,9 +766,16 @@ MARIO3_LEVELS.push(
       { kind: "paragoomba", x: 170, y: 13 },
       { kind: "bobomb", x: 180, y: 13 },
       { kind: "thwomp", x: 190, y: 7 },
+      { kind: "bobomb", x: 196, y: 13 },
+      { kind: "bobomb", x: 198, y: 13 },
+      { kind: "bobomb", x: 200, y: 13 },
       { kind: "goomba", x: 210, y: 13 },
     ],
     checkpointX: 115,
+    lifts: [
+      // コイン弧へ上がる垂直リフト。
+      { x: 100, y: 12, w: 2, axis: "y", range: 4, speed: 35 },
+    ],
     goalBoxX: 220,
   },
   {

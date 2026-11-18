@@ -1156,6 +1156,10 @@ model ScheduledPost {
   attachmentMeta Json?
   visibility     String   @default("public")
   replyPolicy    String   @default("everyone")
+  // 2026-11-19 03:41 連続スイープ D1: 予約投稿の引用・センシティブ指定。
+  // PostDraft.quotePostId と同じく外部キーなしの素の String? (存在検証は API 側で行う)。
+  quotePostId    String?
+  isSensitive    Boolean  @default(false)
   scheduledAt    DateTime
   createdAt      DateTime @default(now())
 
@@ -1396,6 +1400,9 @@ model PostDraft {
   // 復元時に返信ポリシー・センシティブが失われていた問題の対応。
   replyPolicy String  @default("everyone")
   isSensitive Boolean @default(false)
+  // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) の下書き。
+  // { content, images, attachmentMeta, altByUrl }[] をそのまま保存する。
+  extrasDraft    Json?
   isAuto      Boolean  @default(false)
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())

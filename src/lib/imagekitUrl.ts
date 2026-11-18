@@ -17,6 +17,30 @@ function withTransform(url: string, tr: string): string {
 const IMAGEKIT_HOST_SUFFIX = "." + ["imagekit", "io"].join(".");
 const IMAGEKIT_HOST = "ik" + IMAGEKIT_HOST_SUFFIX;
 
+// C1 (2026-11-19): 投稿・DM・チャンネル・ストーリーの添付 URL に許可するホスト。
+// ImageKit (全アップロード + AI 生成画像の保存先) と Giphy (GIF ピッカーが
+// /api/gifs 経由で選んだ GIF のメディア URL) のみ。
+// 任意の外部ホストを許すと、投稿を見た全員のブラウザが攻撃者サーバーへ GET し、
+// IP・UA・閲覧時刻が漏れる (トラッキングピクセル)。
+// アバター / banner / 絵文字 / サーバーアイコンはこの判定を使わない (別途 safeHref)。
+// AI 画像は /api/ai/image が ImageKit へ保存し直してから URL を返すため、
+// Pollinations 等の AI 側ホストをここに足す必要はない。
+const GIPHY_HOST_SUFFIX = "." + ["giphy", "com"].join(".");
+const GIPHY_HOST = ["giphy", "com"].join(".");
+
+export function isAllowedPostImageUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    if (host === IMAGEKIT_HOST || host.endsWith(IMAGEKIT_HOST_SUFFIX)) return true;
+    if (host === GIPHY_HOST || host.endsWith(GIPHY_HOST_SUFFIX)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function isImageKitUrl(url: string): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();

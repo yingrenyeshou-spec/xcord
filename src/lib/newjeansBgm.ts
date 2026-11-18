@@ -50,26 +50,26 @@ export const NEWJEANS_SONGS: IllitSong[] = [
   // Supernatural 200M+ / ASAP 200M+ / Get Up 100M+ / Bubble Gum 100M+ /
   // Right Now 100M+ / Zero 100M+。
   s("newjeans-omg", "OMG", "OMG", 2023, "D minor", 127, 212, "/newjeans-audio/omg.opus.b64", "/newjeans-audio/omg.jpg"),
-  s("newjeans-ditto", "Ditto", "Ditto", 2022, "G♭ minor", 134, 186, "/newjeans-audio/ditto.opus.b64", "/newjeans-audio/ditto.jpg"),
-  s("newjeans-super-shy", "Super Shy", "Get Up", 2023, "F minor", 150, 155, "/newjeans-audio/super-shy.opus.b64", "/newjeans-audio/super-shy.jpg"),
-  s("newjeans-hype-boy", "Hype Boy", "New Jeans", 2022, "E minor", 100, 179, "/newjeans-audio/hype-boy.opus.b64", "/newjeans-audio/hype-boy.jpg"),
-  s("newjeans-attention", "Attention", "New Jeans", 2022, "B♭ minor", 105, 180, "/newjeans-audio/attention.opus.b64", "/newjeans-audio/attention.jpg"),
+  s("newjeans-ditto", "Ditto", "Ditto", 2022, "G♭ minor", 134, 190, "/newjeans-audio/ditto.opus.b64", "/newjeans-audio/ditto.jpg"),
+  s("newjeans-super-shy", "Super Shy", "Get Up", 2023, "F minor", 150, 201, "/newjeans-audio/super-shy.opus.b64", "/newjeans-audio/super-shy.jpg"),
+  s("newjeans-hype-boy", "Hype Boy", "New Jeans", 2022, "E minor", 100, 176, "/newjeans-audio/hype-boy.opus.b64", "/newjeans-audio/hype-boy.jpg"),
+  s("newjeans-attention", "Attention", "New Jeans", 2022, "B♭ minor", 105, 178, "/newjeans-audio/attention.opus.b64", "/newjeans-audio/attention.jpg"),
   // New Jeans: 音源なし (MV にセリフ・寸劇区間が混ざり、公式の純粋な音源が
   // 見つからなかったため未配線。カバーのみ)。曲自体は人気 6 位のため
   // リストには入れる。
   s("newjeans-new-jeans", "New Jeans", "Get Up", 2023, "E minor", 134, 109, undefined, "/newjeans-audio/new-jeans.jpg"),
   s("newjeans-eta", "ETA", "Get Up", 2023, "D minor (推定)", 130, 151, "/newjeans-audio/eta.opus.b64", "/newjeans-audio/eta.jpg"),
   s("newjeans-cookie", "Cookie", "New Jeans", 2022, "C major", 157, 234, "/newjeans-audio/cookie.opus.b64", "/newjeans-audio/cookie.jpg", 2),
-  s("newjeans-how-sweet", "How Sweet", "How Sweet", 2024, "B♭ minor", 120, 219, "/newjeans-audio/how-sweet.opus.b64", "/newjeans-audio/how-sweet.jpg", 2),
+  s("newjeans-how-sweet", "How Sweet", "How Sweet", 2024, "B♭ minor", 120, 237, "/newjeans-audio/how-sweet.opus.b64", "/newjeans-audio/how-sweet.jpg", 2),
   s("newjeans-hurt", "Hurt", "New Jeans", 2022, "B♭ minor", 180, 174, "/newjeans-audio/hurt.opus.b64", "/newjeans-audio/hurt.jpg"),
   s("newjeans-cool-with-you", "Cool With You", "Get Up", 2023, "A minor (推定)", 100, 147, "/newjeans-audio/cool-with-you.opus.b64", "/newjeans-audio/cool-with-you.jpg"),
-  s("newjeans-gods", "GODS", "GODS", 2023, "D♯ minor", 146, 220, "/newjeans-audio/gods.opus.b64", "/newjeans-audio/gods.jpg"),
+  s("newjeans-gods", "GODS", "GODS", 2023, "D♯ minor", 146, 222, "/newjeans-audio/gods.opus.b64", "/newjeans-audio/gods.jpg"),
   s("newjeans-supernatural", "Supernatural", "Supernatural", 2024, "B♭ minor", 109, 191, "/newjeans-audio/supernatural.opus.b64", "/newjeans-audio/supernatural.jpg"),
   s("newjeans-asap", "ASAP", "Get Up", 2023, "C minor", 130, 134, "/newjeans-audio/asap.opus.b64", "/newjeans-audio/asap.jpg"),
   s("newjeans-get-up", "Get Up", "Get Up", 2023, "F major", 85, 37, "/newjeans-audio/get-up.opus.b64", "/newjeans-audio/get-up.jpg"),
-  s("newjeans-bubble-gum", "Bubble Gum", "How Sweet", 2024, "F♯ minor", 105, 199, "/newjeans-audio/bubble-gum.opus.b64", "/newjeans-audio/bubble-gum.jpg"),
+  s("newjeans-bubble-gum", "Bubble Gum", "How Sweet", 2024, "F♯ minor", 105, 221, "/newjeans-audio/bubble-gum.opus.b64", "/newjeans-audio/bubble-gum.jpg"),
   s("newjeans-right-now", "Right Now", "Supernatural", 2024, "D♯ minor", 172, 175, "/newjeans-audio/right-now.opus.b64", "/newjeans-audio/right-now.jpg"),
-  s("newjeans-zero", "Zero", "Zero", 2023, "C♯ minor", 172, 154, "/newjeans-audio/zero.opus.b64", "/newjeans-audio/zero.jpg"),
+  s("newjeans-zero", "Zero", "Zero", 2023, "C♯ minor", 172, 156, "/newjeans-audio/zero.opus.b64", "/newjeans-audio/zero.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

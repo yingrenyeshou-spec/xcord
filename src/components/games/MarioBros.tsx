@@ -75,6 +75,21 @@ const FLAG_BONUS = [100, 200, 400, 800, 2000, 5000];
 
 type Phase = "title" | "playing" | "paused" | "clear" | "gameover";
 
+/** 動く足場 (リフト) の実行時エンティティ。196Z4。 */
+interface LiftEnt {
+  x: number; // 左上 px
+  y: number; // 上端 px
+  w: number; // 幅 px
+  h: number; // 高さ px (16)
+  axis: "x" | "y";
+  min: number; // 移動範囲の最小値 (px。axis=x なら x、axis=y なら y)
+  max: number; // 移動範囲の最大値 (px)
+  speed: number; // px/s
+  dir: 1 | -1;
+  dx: number; // 今フレームの移動量 (px)
+  dy: number; // 今フレームの移動量 (px)
+}
+
 interface Player {
   x: number;
   y: number;
@@ -101,6 +116,7 @@ interface Player {
   runningSpeed: boolean; // 本家の RunningSpeed (粘着性。1.75 px/f 以上でセット)
   climbing: boolean; // ツタ登り中 (重力なし。ジャンプキーで上、下キーで下)
   climbX: number; // 登っているツタの中心 x (px)
+  standLift: LiftEnt | null; // 乗っているリフト (196Z4)。乗っている間はリフトと一緒に動く。
 }
 
 interface Enemy {
@@ -236,6 +252,7 @@ interface World {
   player: Player;
   enemies: Enemy[];
   firebars: FirebarEnt[]; // ファイアバー (城ステージ)
+  lifts: LiftEnt[]; // 動く足場 (196Z4)
   mushrooms: Mushroom[];
   fireballs: Fireball[];
   bossShots: BossShot[];
@@ -1177,6 +1194,7 @@ let bgmNoiseIdx = 0;
 let bgmNoiseNext = 0;
 let hurryJinglePlayed = false; // 残り100秒ファンファーレを鳴らしたか
 let bgmSuspendedUntil = 0; // ファンファーレ中は BGM を止める (時刻)
+let bgmSuspended = false; // ポーズ・ミュートで位置を保持して止めたか (196Z4)。再開時は続きから鳴る。
 let fanfareOscs: OscillatorNode[] = []; // ハリーアップ・ファンファーレの発音中ノード (死亡時に止める用。N13b)
 let titleBgmActive = false; // タイトル画面の BGM 試聴中 (196U サウンドショーケース)。syncBgm はこれが立っている間は BGM を止めない。
 
@@ -1389,6 +1407,21 @@ function bgmTick() {
 
 function startBgm(theme: BgmTheme, hurry: boolean) {
   if (bgmTheme === theme && bgmHurry === hurry && bgmTimer != null) return;
+  if (bgmSuspended && bgmTheme === theme && bgmHurry === hurry) {
+    // 196Z4: ポーズ・ミュートからの再開は続きから鳴らす (予約位置を残してある)。
+    const ctx = ensureAudio();
+    bgmSuspended = false;
+    if (ctx) {
+      const t = ctx.currentTime + 0.02;
+      bgmSq2Next = t;
+      bgmSq1Next = t;
+      bgmTriNext = t;
+      bgmNoiseNext = t;
+    }
+    bgmTimer = setInterval(bgmTick, 30);
+    bgmTick();
+    return;
+  }
   stopBgm();
   const ctx = ensureAudio();
   if (!ctx) return;
@@ -1412,6 +1445,16 @@ function stopBgm() {
     bgmTimer = null;
   }
   bgmTheme = null;
+  bgmSuspended = false;
+}
+
+/** BGM を一時停止する (196Z4)。位置 (bgmIdx* / bgmTheme / bgmHurry) は残し、
+ *  再開時に続きから鳴る。ポーズ・ミュート用。死亡・クリア時は stopBgm() (最初から) を使う。 */
+function suspendBgm() {
+  if (bgmTimer == null) return;
+  clearInterval(bgmTimer);
+  bgmTimer = null;
+  bgmSuspended = true;
 }
 
 /** エンディング曲 (Victory) のループ予約位置。BGM と同じ tick 方式
@@ -1509,18 +1552,24 @@ function stopVictory() {
  * 一時停止時は停止時間をクリアし、ファンファーレの音も止める。
  * タイトル画面の BGM 試聴中 (titleBgmActive) は BGM を止めない。
  */
-function syncBgm(muted: boolean, theme: BgmTheme, playing: boolean, star: boolean, timeLeft: number) {
+function syncBgm(muted: boolean, theme: BgmTheme, playing: boolean, star: boolean, timeLeft: number, paused = false) {
   if (muted) {
     // N13a: ミュート中に 100 秒を切ってもフラグを立てておき、解除後に遅れて鳴らないようにする。
     if (timeLeft >= 100) hurryJinglePlayed = false;
     else if (playing) hurryJinglePlayed = true;
-    stopBgm();
+    // 196Z4: ミュートは位置を保持して止める (解除後に続きから鳴る)。
+    suspendBgm();
     stopFanfare();
     return;
   }
   if (!playing) {
     // タイトル画面の BGM 試聴中はそのまま鳴らしておく (196U)。
     if (titleBgmActive) return;
+    // 196Z4: ポーズ中は位置を保持して止める (再開後に続きから鳴る)。死亡・クリアは最初から。
+    if (paused) {
+      suspendBgm();
+      return;
+    }
     stopBgm();
     // N13b: 死亡・クリアで停止時間をクリアし、ファンファーレの音も止める。
     stopFanfare();
@@ -1573,6 +1622,7 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     runningSpeed: false,
     climbing: false,
     climbX: 0,
+    standLift: null,
   };
 }
 
@@ -1768,6 +1818,41 @@ function createWorld(
       angle: f.phase ?? 0,
     })),
     mushrooms: [],
+    lifts: (spec.lifts ?? []).map((s) => {
+      // 196Z4: リフトの実行時エンティティを作る。x軸は左端から右へ、y軸は下端から上へ動き出す。
+      const x0 = s.x * TILE;
+      const y0 = s.y * TILE;
+      const rangePx = s.range * TILE;
+      const start = (s.phase ?? 0) * rangePx;
+      if (s.axis === "x") {
+        return {
+          x: x0 + start,
+          y: y0,
+          w: s.w * TILE,
+          h: 16,
+          axis: "x" as const,
+          min: x0,
+          max: x0 + rangePx,
+          speed: s.speed,
+          dir: 1 as const,
+          dx: 0,
+          dy: 0,
+        };
+      }
+      return {
+        x: x0,
+        y: y0 - start,
+        w: s.w * TILE,
+        h: 16,
+        axis: "y" as const,
+        min: y0 - rangePx,
+        max: y0,
+        speed: s.speed,
+        dir: -1 as const,
+        dx: 0,
+        dy: 0,
+      };
+    }),
     fireballs: [],
     bossShots: [],
     boss: level.spec.boss
@@ -1992,16 +2077,47 @@ function moveX(w: World, e: Movable, dt: number): boolean {
   return hit;
 }
 
+/** リフトを進める (196Z4)。往復運動。dx/dy は今フレームの移動量 (運搬用)。 */
+function updateLifts(w: World, dt: number): void {
+  for (const l of w.lifts) {
+    const ox = l.x;
+    const oy = l.y;
+    if (l.axis === "x") {
+      l.x += l.dir * l.speed * dt;
+      if (l.x >= l.max) {
+        l.x = l.max;
+        l.dir = -1;
+      } else if (l.x <= l.min) {
+        l.x = l.min;
+        l.dir = 1;
+      }
+    } else {
+      l.y += l.dir * l.speed * dt;
+      if (l.y <= l.min) {
+        l.y = l.min;
+        l.dir = 1;
+      } else if (l.y >= l.max) {
+        l.y = l.max;
+        l.dir = -1;
+      }
+    }
+    l.dx = l.x - ox;
+    l.dy = l.y - oy;
+  }
+}
+
 /** Y 移動 (8px 以下の刻み)。着地・頭突きを返す。 */
 function moveY(
   w: World,
   e: Movable,
   dt: number,
-): { landed: boolean; bump: { tx: number; ty: number } | null } {
+  lifts?: LiftEnt[],
+): { landed: boolean; bump: { tx: number; ty: number } | null; lift: LiftEnt | null } {
   const dy = e.vy * dt;
   let landed = false;
   let bump: { tx: number; ty: number } | null = null;
-  if (dy === 0) return { landed, bump };
+  let lift: LiftEnt | null = null;
+  if (dy === 0) return { landed, bump, lift };
   const steps = Math.max(1, Math.ceil(Math.abs(dy) / 8));
   const sy = dy / steps;
   for (let i = 0; i < steps; i++) {
@@ -2016,6 +2132,20 @@ function moveY(
           e.vy = 0;
           landed = true;
           break;
+        }
+      }
+      // 196Z4: リフトの上に着地 (上からのみ。横・下からはすり抜ける一方通行)。
+      if (!landed && lifts) {
+        const prevBottom = e.y + e.h - sy;
+        for (const l of lifts) {
+          if (e.x + e.w <= l.x || e.x >= l.x + l.w) continue;
+          if (prevBottom <= l.y + 0.5 && e.y + e.h >= l.y) {
+            e.y = l.y - e.h;
+            e.vy = 0;
+            landed = true;
+            lift = l;
+            break;
+          }
         }
       }
     } else {
@@ -2039,7 +2169,7 @@ function moveY(
     }
     if (landed || bump) break;
   }
-  return { landed, bump };
+  return { landed, bump, lift };
 }
 
 /** しゃがみから立とうとする。頭上に天井がなければ高さを戻して true、あれば false。
@@ -2700,6 +2830,9 @@ function update(
     return;
   }
 
+  // 196Z4: リフトを進める (プレイヤー物理の前に動かし、運搬量 dx/dy を決める)。
+  updateLifts(w, dt);
+
   // タイマー (本家通り、タイマー表示の 1 秒 = 0.4 実秒で進む)
   w.timeLeft -= dt * TIMER_RATE;
   // ポドブー: 城ステージで溶岩から定期的に飛び出す
@@ -2916,6 +3049,7 @@ function update(
     p.prevJump = true; // 離陸したフレームから「押している」とみなす (本家は今フレームと前フレームで判定)
     p.vy = JUMP_ROWS[row].v0;
     p.onGround = false;
+    p.standLift = null; // リフトから跳んだ (196Z4)
     p.coyote = 0;
     p.jumpBuffer = 0;
     playSfx(w.muted, p.big ? "jumpBig" : "jump");
@@ -2954,11 +3088,25 @@ function update(
   const vyBefore = p.vy;
   const wasGround = p.onGround;
   p.onGround = false;
+  // 196Z4: リフトに乗っている間はリフトと一緒に動く (運ばれる)。
+  let carried = false;
+  if (p.standLift && wasGround) {
+    const l = p.standLift;
+    const over = p.x + p.w > l.x + 2 && p.x < l.x + l.w - 2;
+    const onTop = Math.abs(p.y + p.h - l.y) <= 4;
+    if (over && onTop) {
+      p.x += l.dx;
+      p.y += l.dy;
+      carried = true;
+    } else {
+      p.standLift = null;
+    }
+  }
   moveX(w, p, dt);
   if (p.x < 0) p.x = 0;
   const maxX = w.level.width * TILE - p.w;
   if (p.x > maxX) p.x = maxX;
-  const res = moveY(w, p, dt);
+  const res = moveY(w, p, dt, w.lifts);
   // 重力 (本家通り、移動のあとに適用する。離陸フレームは初速のまま動くので
   // ジャンプが本家の高さになる)。ジャンプ中はボタン押下中だけ軽い重力で、
   // 離した瞬間に重い重力へ切り替わり、そのジャンプでは二度と軽くならない。
@@ -2979,6 +3127,7 @@ function update(
   p.prevJump = inp.jump;
   if (res.landed) {
     p.onGround = true;
+    p.standLift = res.lift; // 196Z4: リフト着地なら乗る。地面着地なら null。
     p.coyote = COYOTE;
     p.jumpHeld = false;
     // ツタを登り切って地面・足場に着地したら登り終了。
@@ -3016,6 +3165,12 @@ function update(
       if (ax >= JUMP_SPEED_STEPS[i]) row = i + 1;
     }
     p.jumpRow = row;
+  }
+  // 196Z4: リフトと一緒に動いたフレームは着地扱い (下がるリフトに吸着する)。
+  if (carried && !res.landed && p.standLift) {
+    p.onGround = true;
+    p.coyote = COYOTE;
+    p.vy = 0;
   }
   if (res.bump) activateBlock(w, res.bump.tx, res.bump.ty);
   // スプリング (hard2): バネの上に着地すると大きく跳ねる (初速 -880)。
@@ -4116,6 +4271,17 @@ function drawTile(
   }
 }
 
+/** 動く足場 (リフト) を描く。木の板 + ボルト (196Z4)。 */
+function drawLift(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) {
+  ctx.fillStyle = "#8d6e63";
+  ctx.fillRect(x, y, w, 10);
+  ctx.fillStyle = "#6d4c41";
+  ctx.fillRect(x, y + 10, w, 6);
+  ctx.fillStyle = "#4e342e";
+  ctx.fillRect(x + 4, y + 3, 4, 4);
+  ctx.fillRect(x + w - 8, y + 3, 4, 4);
+}
+
 function drawTiles(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   const cam = w.cameraX;
   const th = THEMES[w.level.spec.theme ?? "day"];
@@ -5108,6 +5274,8 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
   drawFlagAndCastle(ctx, w);
   drawCheckpoint(ctx, w);
   drawTiles(ctx, w, nowSec);
+  // 動く足場 (リフト。196Z4)
+  for (const l of w.lifts) drawLift(ctx, l.x - cam, l.y, l.w);
   // コイン
   for (const c of w.coins) {
     if (c.taken) continue;
@@ -5386,6 +5554,7 @@ export default function MarioBros() {
     lives: START_LIVES,
     time: MARIO_LEVELS[0].timeLimit,
     stage: MARIO_LEVELS[0].id,
+    combo: 0, // 196Z4: 現在のコンボ数 (踏み・甲羅の連続キル)。2以上で HUD に表示。
   });
   const hudRef = useRef(hud);
   const [muted, setMutedState] = useState(false);
@@ -5441,7 +5610,8 @@ export default function MarioBros() {
     if (m) {
       titleBgmActive = false;
       setTitleBgm(null);
-      stopBgm();
+      // 196Z4: 位置を保持して止める (解除後に続きから鳴る)。
+      suspendBgm();
     }
   }, []);
 
@@ -5821,6 +5991,8 @@ export default function MarioBros() {
           phaseRef.current === "playing" && !w.player.dead && !w.clearing && !w.bossClear,
           w.player.star > 0,
           w.timeLeft,
+          // 196Z4: ポーズ中は BGM の位置を保持する (再開後に続きから鳴る)。
+          phaseRef.current === "paused",
         );
       }
       if (w) draw(ctx, w, now / 1000, phaseRef.current);
@@ -5831,6 +6003,7 @@ export default function MarioBros() {
           lives: w.lives,
           time: Math.max(0, Math.ceil(w.timeLeft)),
           stage: MARIO_LEVELS[w.stageIdx].id,
+          combo: Math.max(w.stompChain, w.shellChain),
         };
         const prev = hudRef.current;
         if (
@@ -5838,7 +6011,8 @@ export default function MarioBros() {
           prev.coins !== next.coins ||
           prev.lives !== next.lives ||
           prev.time !== next.time ||
-          prev.stage !== next.stage
+          prev.stage !== next.stage ||
+          prev.combo !== next.combo
         ) {
           hudRef.current = next;
           setHud(next);
@@ -6009,6 +6183,12 @@ export default function MarioBros() {
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
               ❤️×<span className="inline-block min-w-[2ch] tabular-nums">{hud.lives}</span>
             </span>
+            {/* 196Z4: コンボ表示 (踏み・甲羅の連続キルが 2 以上のときだけ)。 */}
+            {hud.combo >= 2 && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-amber-400/90 px-1.5 py-0.5 text-xs font-bold text-slate-900">
+                コンボ ×{hud.combo}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1 whitespace-nowrap">

@@ -24,6 +24,8 @@ import {
 import {
   getIllitPlayerState,
   getIllitPlayerProgress,
+  getIllitPlayerTimes,
+  seekIllitBgmToRatio,
   playIllitQueue,
   stopIllitBgm,
   nextIllitSong,
@@ -49,14 +51,16 @@ import {
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 
 function formatDuration(sec?: number): string {
-  if (!sec) return "";
-  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  if (sec === undefined || sec === null) return "";
+  return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
 }
 
 export default function MusicPage() {
   const [player, setPlayer] = useState<IllitPlayerState>(() => getIllitPlayerState());
   const [progress, setProgress] = useState(0);
+  const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
   const [volume, setVolume] = useState(1);
+  const [sort, setSort] = useState<"default" | "title" | "new" | "long">("default");
   const [playlists, setPlaylists] = useState<IllitPlaylist[]>([]);
   const [selected, setSelected] = useState<string>("all");
   const [artist, setArtist] = useState<MusicArtistId | "all">("all");
@@ -77,6 +81,7 @@ export default function MusicPage() {
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
     const timer = setInterval(() => {
       setProgress(getIllitPlayerProgress());
+      setTimes(getIllitPlayerTimes());
       // 再生が止まった (キュー終了など) ときも状態を追従する。
       setPlayer(getIllitPlayerState());
     }, 500);
@@ -102,15 +107,23 @@ export default function MusicPage() {
       : artist === "all"
         ? ALL_MUSIC_SONGS
         : getMusicSongsByArtist(artist);
-    if (!q) return base;
-    return base.filter(
-      (s) =>
-        s.title.toLowerCase().includes(q) ||
-        s.album.toLowerCase().includes(q) ||
-        s.key.toLowerCase().includes(q) ||
-        getMusicArtist(s.artist).name.toLowerCase().includes(q),
-    );
-  }, [query, selectedPlaylist, artist]);
+    const filtered = !q
+      ? base
+      : base.filter(
+          (s) =>
+            s.title.toLowerCase().includes(q) ||
+            s.album.toLowerCase().includes(q) ||
+            s.key.toLowerCase().includes(q) ||
+            getMusicArtist(s.artist).name.toLowerCase().includes(q),
+        );
+    // プレイリスト表示中はユーザーの並びを守り、全曲一覧のときだけ並び替える。
+    if (selectedPlaylist || sort === "default") return filtered;
+    const sorted = [...filtered];
+    if (sort === "title") sorted.sort((a, b) => a.title.localeCompare(b.title, "ja"));
+    else if (sort === "new") sorted.sort((a, b) => b.year - a.year);
+    else if (sort === "long") sorted.sort((a, b) => (b.durationSec ?? 0) - (a.durationSec ?? 0));
+    return sorted;
+  }, [query, selectedPlaylist, artist, sort]);
 
   const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
 
@@ -122,6 +135,15 @@ export default function MusicPage() {
     const index = startId ? Math.max(0, ids.indexOf(startId)) : 0;
     lastQueueRef.current = { ids, index };
     playIllitQueue(ids, index, { shuffle });
+  };
+
+  /** 進捗バーのクリック位置からシークする (0..1)。 */
+  const seekFromBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    seekIllitBgmToRatio((e.clientX - rect.left) / rect.width);
+    setProgress(getIllitPlayerProgress());
+    setTimes(getIllitPlayerTimes());
   };
 
   const togglePlay = () => {
@@ -351,13 +373,24 @@ export default function MusicPage() {
                 {artist !== "all" && (
                   <p className="text-xs text-muted -mt-1 mb-3">{getMusicArtist(artist).blurb}</p>
                 )}
-                <div className="flex gap-2 mb-3">
+                <div className="flex flex-wrap gap-2 mb-3">
                   <button onClick={() => playSongs(visibleSongs)} className="btn">
                     <Play size={16} /> すべて再生
                   </button>
                   <button onClick={() => playSongs(visibleSongs, undefined, true)} className="btn">
                     <Shuffle size={16} /> シャッフル再生
                   </button>
+                  <select
+                    value={sort}
+                    onChange={(e) => setSort(e.target.value as typeof sort)}
+                    className="input !w-auto !py-1 text-xs ml-auto"
+                    aria-label="曲の並び替え"
+                  >
+                    <option value="default">並び順: 既定</option>
+                    <option value="title">タイトル順</option>
+                    <option value="new">新しい順</option>
+                    <option value="long">長い順</option>
+                  </select>
                 </div>
                 {visibleSongs.length === 0 && (
                   <p className="text-sm text-muted">「{query}」に合う曲がありません。</p>
@@ -408,15 +441,29 @@ export default function MusicPage() {
                 </div>
               </>
             )}
-            <p className="text-xs text-muted mt-4">※ ILLIT の曲はシンセサイザーによる再現アレンジです (Magnetic は原曲音源)。aespa・H2H・IVE・NewJeans は原曲音源のみで、音源がまだの曲は「ダウンロード待ち」と表示され、音源が届き次第聴けるようになります。キー・テンポは公開データで検証済みの曲と、推定の曲があります。</p>
+            <p className="text-xs text-muted mt-4">※ ILLIT は 36 曲が原曲音源で、GRWM・Love, Older You の 2 曲のみシンセサイザーによる再現アレンジです。aespa・H2H・IVE は全曲原曲音源、NewJeans は「New Jeans」以外が原曲音源です。音源がまだの曲は「ダウンロード待ち」と表示され、音源が届き次第聴けるようになります。キー・テンポは公開データで検証済みの曲と、推定の曲があります。再生時間は実際の音源から測ったものです。</p>
           </div>
         </div>
 
         {/* 再生バー */}
         <div className="sticky bottom-0 z-20 mt-6">
           <div className="card p-3 flex flex-wrap items-center gap-3 shadow-lg">
-            <div className="w-full sm:hidden h-1.5 bg-tertiary rounded-full overflow-hidden">
-              <div className="h-full bg-[var(--accent)] rounded-full transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
+            <div className="w-full sm:hidden">
+              <div
+                className="h-1.5 bg-tertiary rounded-full overflow-hidden cursor-pointer"
+                onClick={seekFromBarClick}
+                title="タップでシーク"
+                role="slider"
+                aria-label="再生位置"
+                aria-valuenow={Math.round(progress * 100)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div className="h-full bg-[var(--accent)] rounded-full transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
+              </div>
+              {times.durationSec > 0 && (
+                <div className="text-right text-[11px] text-muted tabular-nums mt-1">{formatDuration(times.positionSec)} / {formatDuration(times.durationSec)}</div>
+              )}
             </div>
             <div className="flex items-center gap-2 min-w-0 flex-1">
               {currentSong ? (
@@ -451,10 +498,22 @@ export default function MusicPage() {
                 {player.repeat === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
               </button>
             </div>
-            <div className="hidden sm:flex items-center gap-2 shrink-0">
-              <div className="w-32 h-1.5 bg-tertiary rounded-full overflow-hidden" title="再生進捗">
+            <div className="flex items-center gap-2 shrink-0">
+              <div
+                className="hidden sm:block w-32 h-1.5 bg-tertiary rounded-full overflow-hidden cursor-pointer"
+                onClick={seekFromBarClick}
+                title="クリックでシーク"
+                role="slider"
+                aria-label="再生位置"
+                aria-valuenow={Math.round(progress * 100)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
                 <div className="h-full bg-[var(--accent)] rounded-full transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
               </div>
+              {times.durationSec > 0 && (
+                <span className="hidden sm:inline text-xs text-muted tabular-nums">{formatDuration(times.positionSec)} / {formatDuration(times.durationSec)}</span>
+              )}
               <button
                 onClick={() => { const v = volume === 0 ? 1 : 0; setVolume(v); setIllitBgmVolume(v); }}
                 className="btn !px-1.5 !py-1"

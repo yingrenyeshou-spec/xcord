@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { FileText, Maximize2 } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 import { findAttachmentMeta, type AttachmentMeta } from "@/lib/videoLimits";
 import Lightbox from "./Lightbox";
 
@@ -76,7 +76,14 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
   // 画像1枚のときは元の縦横比を計測して、クロップせず自然なサイズで表示する
   const [singleRatio, setSingleRatio] = useState<number | null>(null);
 
-  if (!images.length) return null;
+  // C1 (2026-11-19): 修正前に保存された外部ホストの画像 URL は表示しない。
+  // 生 URL を <img>/<video> に入れると閲覧者の IP・UA・閲覧時刻がそのホストへ
+  // 漏れる (トラッキングピクセル)。許可ホストは ImageKit + Giphy のみ。
+  // 以降このコンポーネント内では images ではなく safeImages を使う
+  // (Lightbox へ渡す配列も同じものにし、インデックスのズレを防ぐ)。
+  const safeImages = images.filter(isAllowedPostImageUrl);
+
+  if (!safeImages.length) return null;
 
   const openAt = (i: number) => (e: React.MouseEvent) => {
     e.preventDefault();
@@ -84,8 +91,8 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
     setOpenIndex(i);
   };
 
-  if (images.length === 1) {
-    const kind = getAttachmentKind(images[0]);
+  if (safeImages.length === 1) {
+    const kind = getAttachmentKind(safeImages[0]);
     return (
       <>
         <div
@@ -95,9 +102,9 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
         >
           {kind === "image" && (
             <img
-              src={optimizedImageUrl(images[0], 1200)}
+              src={optimizedImageUrl(safeImages[0], 1200)}
               className="w-full h-full object-contain transition-transform duration-300 hover:scale-[1.02]"
-              alt={findAttachmentMeta(meta, images[0])?.alt || ""}
+              alt={findAttachmentMeta(meta, safeImages[0])?.alt || ""}
               onLoad={(e) => {
                 const img = e.currentTarget;
                 if (img.naturalWidth && img.naturalHeight) {
@@ -110,8 +117,8 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
           )}
           {kind === "video" && (
             <TimelineVideo
-              src={images[0]}
-              meta={findAttachmentMeta(meta, images[0])}
+              src={safeImages[0]}
+              meta={findAttachmentMeta(meta, safeImages[0])}
               className="w-full max-h-[500px] object-contain bg-black"
               onExpand={() => setOpenIndex(0)}
             />
@@ -119,27 +126,27 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
           {kind === "file" && (
             <div className="flex items-center gap-2 text-muted py-8">
               <FileText size={20} />
-              <span className="text-sm">{getAttachmentFileName(images[0])}</span>
+              <span className="text-sm">{getAttachmentFileName(safeImages[0])}</span>
             </div>
           )}
         </div>
         {openIndex !== null && (
-          <Lightbox images={images} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
+          <Lightbox images={safeImages} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
         )}
       </>
     );
   }
 
-  const gridCols = images.length === 2 ? "grid-cols-2" : images.length === 3 ? "grid-cols-2" : "grid-cols-2";
+  const gridCols = safeImages.length === 2 ? "grid-cols-2" : safeImages.length === 3 ? "grid-cols-2" : "grid-cols-2";
 
   return (
     <>
       <div className={`grid gap-1 mt-2 ${gridCols} ${rounded} overflow-hidden`}>
-        {images.slice(0, 4).map((img, i) => (
+        {safeImages.slice(0, 4).map((img, i) => (
           <div
             key={i}
-            className={`relative bg-tertiary/30 cursor-zoom-in overflow-hidden ${images.length === 3 && i === 0 ? "row-span-2" : ""}`}
-            style={{ aspectRatio: images.length === 3 && i === 0 ? "1 / 2" : "1 / 1" }}
+            className={`relative bg-tertiary/30 cursor-zoom-in overflow-hidden ${safeImages.length === 3 && i === 0 ? "row-span-2" : ""}`}
+            style={{ aspectRatio: safeImages.length === 3 && i === 0 ? "1 / 2" : "1 / 1" }}
             onClick={openAt(i)}
           >
             {getAttachmentKind(img) === "image" && (
@@ -164,16 +171,16 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
                 <span className="text-[10px] truncate w-full text-center">{getAttachmentFileName(img)}</span>
               </div>
             )}
-            {i === 3 && images.length > 4 && (
+            {i === 3 && safeImages.length > 4 && (
               <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-white font-bold text-lg">
-                +{images.length - 4}
+                +{safeImages.length - 4}
               </div>
             )}
           </div>
         ))}
       </div>
       {openIndex !== null && (
-        <Lightbox images={images} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
+        <Lightbox images={safeImages} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
       )}
     </>
   );

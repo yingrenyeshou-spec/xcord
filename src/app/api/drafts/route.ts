@@ -9,6 +9,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { imageUrlSchema } from "@/lib/validation";
 import { normalizeVisibility } from "@/lib/visibility";
 
 const DRAFT_MAX_PER_USER = 30;
@@ -17,7 +18,7 @@ const DRAFT_MAX_PER_USER = 30;
 // 直近の手動下書きと内容が同一なら新規作成せず既存行を更新する。
 function isSameDraft(
   a: any,
-  b: { content: string; images: string[]; visibility: string; quotePostId: string | null; quoteMode: string; replyToId: string | null; pollDraft: any; attachmentMeta: any; altByUrl: any; replyPolicy: string; isSensitive: boolean }
+  b: { content: string; images: string[]; visibility: string; quotePostId: string | null; quoteMode: string; replyToId: string | null; pollDraft: any; attachmentMeta: any; altByUrl: any; replyPolicy: string; isSensitive: boolean; extrasDraft: any }
 ): boolean {
   return (
     a.content === b.content &&
@@ -32,8 +33,45 @@ function isSameDraft(
     // 19:41 #4: 返信ポリシー・センシティブも同一判定に入れる
     // (違う設定の下書きが「同じ内容」と見なされて上書きされないように)。
     (a.replyPolicy ?? "everyone") === b.replyPolicy &&
-    !!(a.isSensitive ?? false) === b.isSensitive
+    !!(a.isSensitive ?? false) === b.isSensitive &&
+    // 2026-11-19 03:41 連続スイープ D4: スレッド追加分も同一判定に入れる
+    // (追加分だけ違う下書きが「同じ内容」と見なされないように)。
+    JSON.stringify(a.extrasDraft ?? null) === JSON.stringify(b.extrasDraft ?? null)
   );
+}
+
+// 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) の下書きを正規化する。
+// 各要素は { content, images, attachmentMeta, altByUrl }。壊れた要素は落とし、
+// 添付メタ・alt は対応する画像にだけ絞る (メイン投稿の attachmentMeta と同じ扱い)。
+function sanitizeExtrasDraft(input: any): any[] | null {
+  if (!Array.isArray(input)) return null;
+  const cleaned = input
+    .slice(0, 5)
+    .filter((ex: any) => ex && typeof ex === "object" && !Array.isArray(ex))
+    .map((ex: any) => {
+      const images: string[] = Array.isArray(ex.images)
+        ? ex.images.filter((u: any) => typeof u === "string").slice(0, 4)
+        : [];
+      const attachmentMeta = Array.isArray(ex.attachmentMeta)
+        ? ex.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && images.includes(m.url)).slice(0, 4)
+        : [];
+      const altByUrl =
+        ex.altByUrl && typeof ex.altByUrl === "object" && !Array.isArray(ex.altByUrl)
+          ? Object.fromEntries(
+              Object.entries(ex.altByUrl)
+                .filter(([k, v]) => typeof k === "string" && typeof v === "string" && images.includes(k))
+                .map(([k, v]) => [k, (v as string).slice(0, 200)])
+            )
+          : {};
+      return {
+        content: typeof ex.content === "string" ? ex.content.slice(0, 500) : "",
+        images,
+        attachmentMeta,
+        altByUrl,
+      };
+    })
+    .filter((ex: any) => ex.content.trim() || ex.images.length > 0);
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 export async function GET() {
@@ -54,7 +92,13 @@ export async function POST(req: Request) {
 
   const body = await req.json().catch(() => ({}));
   const content = String(body.content || "").slice(0, 500);
-  const images: string[] = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  // C1 (2026-11-19): 下書き保存時も投稿と同じホスト制限を適用する。
+  // 従来は文字列なら何でも保存でき、復元→投稿時に postCreateSchema で弾かれる
+  // だけだったが、下書き自体に外部 URL が残るのを防ぐためここで落とす。
+  // 400 にはせず不許可 URL だけ除去する (自動保存のたびに失敗させないため)。
+  const images: string[] = Array.isArray(body.images)
+    ? body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4)
+    : [];
   const visibility = normalizeVisibility(body.visibility);
   const quotePostId = typeof body.quotePostId === "string" ? body.quotePostId : null;
   const quoteMode = ["normal", "image-only", "none"].includes(body.quoteMode) ? body.quoteMode : "normal";
@@ -77,9 +121,11 @@ export async function POST(req: Request) {
   // 19:41 #4: 返信ポリシーとセンシティブ設定も下書きに残す。
   const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
   const isSensitive = !!body.isSensitive;
+  // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) も下書きに残す。
+  const extrasDraft = sanitizeExtrasDraft(body.extrasDraft);
 
-  // 何も入っていない下書きは保存しない
-  if (!content.trim() && images.length === 0 && !quotePostId && !replyToId && !pollDraft) {
+  // 何も入っていない下書きは保存しない (追加分だけ入っている場合も保存対象にする)
+  if (!content.trim() && images.length === 0 && !quotePostId && !replyToId && !pollDraft && !extrasDraft) {
     return NextResponse.json({ error: "下書きが空です" }, { status: 400 });
   }
 
@@ -92,7 +138,7 @@ export async function POST(req: Request) {
     if (existing) {
       const updated = await prisma.postDraft.update({
         where: { id: existing.id },
-        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive },
+        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive, extrasDraft: extrasDraft as any },
       });
       return NextResponse.json(updated);
     }
@@ -113,10 +159,10 @@ export async function POST(req: Request) {
       where: { userId: session.user.id, isAuto: false },
       orderBy: { updatedAt: "desc" },
     });
-    if (latest && isSameDraft(latest, { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft, attachmentMeta, altByUrl, replyPolicy, isSensitive })) {
+    if (latest && isSameDraft(latest, { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft, attachmentMeta, altByUrl, replyPolicy, isSensitive, extrasDraft })) {
       const updated = await prisma.postDraft.update({
         where: { id: latest.id },
-        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive },
+        data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive, extrasDraft: extrasDraft as any },
       });
       return NextResponse.json(updated);
     }
@@ -136,6 +182,7 @@ export async function POST(req: Request) {
       altByUrl: altByUrl as any,
       replyPolicy,
       isSensitive,
+      extrasDraft: extrasDraft as any,
       isAuto,
     },
   });

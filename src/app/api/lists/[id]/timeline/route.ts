@@ -31,8 +31,20 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     where: { id },
     include: { members: { select: { userId: true } } },
   });
-  if (!list || list.ownerId !== meId) {
+  // 公開リストのタイムラインは誰でも見られる（ブロック関係は除外）。
+  if (!list || (list.ownerId !== meId && !list.isPublic)) {
     return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+  }
+  if (list.ownerId !== meId) {
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: list.ownerId, blockedId: meId },
+          { blockerId: meId, blockedId: list.ownerId },
+        ],
+      },
+    });
+    if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
   const memberIds = list.members.map((m) => m.userId);
   if (memberIds.length === 0) return NextResponse.json([]);
@@ -88,6 +100,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         select: {
           id: true, content: true, images: true, imageUrl: true, createdAt: true,
           authorId: true, isAnnouncement: true, visibility: true,
+          // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
+          isSensitive: true,
           author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
         },
       },

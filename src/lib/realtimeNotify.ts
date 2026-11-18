@@ -337,6 +337,10 @@ export function pushGroupMessageDeleted(conversationId: string, msgId: string) {
  * game:kick と同じ fetchSockets + leave の経路。失敗してもキック自体は
  * 成功しているため握りつぶす。あわせて本人へ group:member-removed を送り、
  * クライアント側でも部屋を抜けて案内を出せるようにする。
+ * A1 (2026-11-19): グループ通話 (voice:group:<id>) からも外す。
+ * 外さないと voiceRooms に残り、voice:signal 等が通り続けて会話を
+ * 聞き続け・話し続けられる。voice:leave / disconnect と同じく
+ * voice:peer-left + group:call-state を送る。
  */
 export async function pushGroupMemberRemoved(conversationId: string, userId: string) {
   const io = (global as any)._io;
@@ -351,6 +355,48 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
     }
   } catch (err) {
     console.error("[pushGroupMemberRemoved] evict failed", err);
+  }
+  // A1 (2026-11-19): キック／退会した人をグループ通話からも外す。
+  // voiceRooms は server.js が global._voiceRooms に公開している
+  // (server.js:41)。部屋から外すだけでは voiceRooms に残り、
+  // voice:signal / voice:toggle-audio / voice:audio-level が通り続けるため、
+  // voiceRooms からも削除し、残りの参加者へ voice:peer-left と
+  // group:call-state を送る (voice:leave / disconnect と同じ配信)。
+  try {
+    const voiceChannelId = `group:${conversationId}`;
+    const voiceRooms = (global as any)._voiceRooms as Map<string, Map<string, any>> | undefined;
+    const room = voiceRooms?.get(voiceChannelId);
+    if (room) {
+      const removedSocketIds: string[] = [];
+      for (const [socketId, participant] of room.entries()) {
+        if (participant?.userId !== userId) continue;
+        removedSocketIds.push(socketId);
+        room.delete(socketId);
+        const live = io.sockets.sockets.get(socketId);
+        if (live) {
+          live.leave(`voice:${voiceChannelId}`);
+          // 切断時の掃除 (server.js disconnect) が二重に走らないよう、
+          // 参加中のボイス部屋記録を消しておく。
+          if (live.data?.voiceChannelId === voiceChannelId) live.data.voiceChannelId = null;
+        }
+      }
+      if (removedSocketIds.length > 0) {
+        if (room.size === 0) voiceRooms.delete(voiceChannelId);
+        for (const socketId of removedSocketIds) {
+          io.to(`voice:${voiceChannelId}`).emit("voice:peer-left", { socketId });
+        }
+        // broadcastGroupCallState (server.js) と同じ配信。残りの参加者一覧を
+        // グループ部屋へ送り、通話中バナーからも消す。
+        const participants = Array.from(room.values()).map((p) => ({
+          userId: p.userId,
+          displayName: p.displayName,
+          avatarUrl: p.avatarUrl,
+        }));
+        io.to(`group:${conversationId}`).emit("group:call-state", { groupId: conversationId, participants });
+      }
+    }
+  } catch (err) {
+    console.error("[pushGroupMemberRemoved] voice evict failed", err);
   }
   try {
     io.to(`user:${userId}`).emit("group:member-removed", { conversationId });

@@ -43,7 +43,11 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
   const deleteList = async (id: string, listName: string) => {
     if (!confirm(`リスト「${listName}」を削除しますか?`)) return;
     const res = await fetch(`/api/lists/${id}`, { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) await mutate();
+    // B6 (2026-11-18 23:41): 失敗時に無言だった。createList と同じく
+    // setError で表示する。
+    else setError(data.error || "削除に失敗しました");
   };
 
   return (

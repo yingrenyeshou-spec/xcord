@@ -104,6 +104,9 @@ export default function ExplorePage() {
   };
 
   const runAiSearch = async () => {
+    // B5 (2026-11-18 23:41): Enter 連打で重複リクエストが飛ぶ。ボタンは
+    // disabled={aiLoading} 済みだが Enter 経路は素通りしていた。
+    if (aiLoading) return;
     if (!q.trim()) return;
     setAiLoading(true);
     setAiError("");

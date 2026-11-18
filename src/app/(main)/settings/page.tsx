@@ -43,6 +43,9 @@ export default function SettingsPage() {
   const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai">("profile");
   const [msg, setMsg] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
+  // B3 (2026-11-18 23:41): パスワード変更の連打ガード (saveProfile の
+  // savingProfile と同じ方式)。並走すると 2 本目が「現在のパスワードが違います」になる。
+  const [changingPassword, setChangingPassword] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [switchUsername, setSwitchUsername] = useState("");
   const [switchPassword, setSwitchPassword] = useState("");
@@ -311,18 +314,24 @@ export default function SettingsPage() {
       setMsg("6文字以上必要です");
       return;
     }
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ currentPassword, newPassword }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) setMsg(data.error || "変更失敗");
-    else {
-      setMsg("パスワードを変更しました");
-      setCurrentPassword("");
-      setNewPassword("");
-      setNewPassword2("");
+    if (changingPassword) return;
+    setChangingPassword(true);
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) setMsg(data.error || "変更失敗");
+      else {
+        setMsg("パスワードを変更しました");
+        setCurrentPassword("");
+        setNewPassword("");
+        setNewPassword2("");
+      }
+    } finally {
+      setChangingPassword(false);
     }
   };
 
@@ -420,6 +429,22 @@ export default function SettingsPage() {
       </aside>
       <section className="settings-page-main">
         <div className="settings-page-main-inner">
+          {/* S-MOB1: 幅900px以下ではサイドバーが非表示になるため、ここに
+              モバイル用タブバーを置く（.settings-mobile-tabs は
+              globals.css で900px以下のときだけ display:flex になる）。
+              以前はこの要素自体が存在せず、モバイルではプロフィールタブ
+              しか開けなかった。 */}
+          <nav className="settings-mobile-tabs" aria-label="設定タブ">
+            <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
+            <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
+            <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
+            <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
+            <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
+            <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
+            <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>端末</TabBtn>
+            <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
+            <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
+          </nav>
           <div className="settings-page-title-row">
             <div>
               <div className="settings-page-kicker">Xcord</div>
@@ -681,7 +706,7 @@ export default function SettingsPage() {
             <label className="text-sm text-muted">新しいパスワード (確認)</label>
             <input type="password" className="input" value={newPassword2} onChange={(e) => setNewPassword2(e.target.value)} />
           </div>
-          <button className="btn" onClick={changePassword}>パスワードを変更</button>
+          <button className="btn" onClick={changePassword} disabled={changingPassword}>パスワードを変更</button>
         </div>
       )}
 
@@ -1047,11 +1072,20 @@ function FollowRequestsSection() {
 
 function PostNotifySubscriptionsCard() {
   const { data: subs, mutate } = useSWR("/api/me/notify-subscriptions", fetcher);
+  // B4 (2026-11-18 23:41): 解除 API はトグル式のため、連打で解除→再購読と
+  // 反転する。解除ボタンごとに送信中ガードを付け、完了まで disabled にする。
+  const [unsubscribing, setUnsubscribing] = useState<string | null>(null);
 
   const unsubscribe = async (username: string) => {
-    const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
-    if (res.ok) mutate();
-    else alert((await res.json().catch(() => ({}))).error || "通知の解除に失敗しました");
+    if (unsubscribing === username) return;
+    setUnsubscribing(username);
+    try {
+      const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
+      if (res.ok) mutate();
+      else alert((await res.json().catch(() => ({}))).error || "通知の解除に失敗しました");
+    } finally {
+      setUnsubscribing(null);
+    }
   };
 
   return (
@@ -1073,7 +1107,7 @@ function PostNotifySubscriptionsCard() {
                 <div className="text-xs text-muted truncate">@{u.username}</div>
               </div>
             </Link>
-            <button type="button" onClick={() => unsubscribe(u.username)} className="text-xs text-muted hover:text-red-400 shrink-0">通知を解除</button>
+            <button type="button" onClick={() => unsubscribe(u.username)} disabled={unsubscribing === u.username} className="text-xs text-muted hover:text-red-400 shrink-0 disabled:opacity-50">通知を解除</button>
           </div>
         ))}
       </div>

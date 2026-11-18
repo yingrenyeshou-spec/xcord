@@ -53,17 +53,17 @@ export const H2H_SONGS: IllitSong[] = [
   // Pretty Please 20M / ICONIC HEART 16M / Moonride チャート入り /
   // 以下 FOCUS 収録の B サイド (アルバム曲順) / Butterflies 6M。
   s("h2h-rude", "RUDE!", "Lemon Tang", 2026, "F♯ minor", 128, 200, "/h2h-audio/rude.opus.b64", "/h2h-audio/rude.jpg"),
-  s("h2h-style", "STYLE", "FOCUS", 2025, "C major (推定)", 122, 209, "/h2h-audio/style.opus.b64", "/h2h-audio/style.jpg"),
-  s("h2h-focus", "FOCUS", "FOCUS", 2025, "E minor", 130, 177, "/h2h-audio/focus.opus.b64", "/h2h-audio/focus.jpg"),
+  s("h2h-style", "STYLE", "FOCUS", 2025, "C major (推定)", 122, 216, "/h2h-audio/style.opus.b64", "/h2h-audio/style.jpg"),
+  s("h2h-focus", "FOCUS", "FOCUS", 2025, "E minor", 130, 183, "/h2h-audio/focus.opus.b64", "/h2h-audio/focus.jpg"),
   s("h2h-the-chase", "The Chase", "The Chase", 2025, "D minor (推定)", 120, 178, "/h2h-audio/the-chase.opus.b64", "/h2h-audio/the-chase.jpg"),
-  s("h2h-lemon-tang", "Lemon Tang", "Lemon Tang", 2026, "C♯ minor", 125, 163, "/h2h-audio/lemon-tang.opus.b64", "/h2h-audio/lemon-tang.jpg"),
-  s("h2h-pretty-please", "Pretty Please", "FOCUS", 2025, "F minor", 204, 204, "/h2h-audio/pretty-please.opus.b64", "/h2h-audio/pretty-please.jpg"),
+  s("h2h-lemon-tang", "Lemon Tang", "Lemon Tang", 2026, "C♯ minor", 125, 167, "/h2h-audio/lemon-tang.opus.b64", "/h2h-audio/lemon-tang.jpg"),
+  s("h2h-pretty-please", "Pretty Please", "FOCUS", 2025, "F minor", 108, 213, "/h2h-audio/pretty-please.opus.b64", "/h2h-audio/pretty-please.jpg"),
   s("h2h-iconic-heart", "ICONIC HEART", "ICONIC HEART", 2026, "A major", 150, 189, "/h2h-audio/iconic-heart.opus.b64", "/h2h-audio/iconic-heart.jpg"),
   s("h2h-moonride", "Moonride", "Moonride", 2026, "C major", 129, 175, "/h2h-audio/moonride.opus.b64", "/h2h-audio/moonride.jpg"),
   s("h2h-apple-pie", "Apple Pie", "FOCUS", 2025, "B minor", 110, 186, "/h2h-audio/apple-pie.opus.b64", "/h2h-audio/apple-pie.jpg"),
   s("h2h-flutter", "Flutter", "FOCUS", 2025, "D major (推定)", 120, 185, "/h2h-audio/flutter.opus.b64", "/h2h-audio/flutter.jpg"),
   s("h2h-blue-moon", "Blue Moon", "FOCUS", 2025, "A♭ major", 95, 177, "/h2h-audio/blue-moon.opus.b64", "/h2h-audio/blue-moon.jpg"),
-  s("h2h-butterflies", "Butterflies", "The Chase", 2025, "C♯ minor", 88, 177, "/h2h-audio/butterflies.opus.b64", "/h2h-audio/butterflies.jpg"),
+  s("h2h-butterflies", "Butterflies", "The Chase", 2025, "C♯ minor", 88, 183, "/h2h-audio/butterflies.opus.b64", "/h2h-audio/butterflies.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

@@ -34,35 +34,35 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     name: "ILLIT",
     color: "#ec4899",
     gradient: "linear-gradient(135deg, #ec4899, #8b5cf6)",
-    blurb: "Magnetic は原曲音源、その他の曲はシンセ再現でも聴けます。",
+    blurb: "原曲音源 36 曲。音源がない 2 曲はシンセ再現で聴けます。",
   },
   {
     id: "aespa",
     name: "aespa",
     color: "#8b5cf6",
     gradient: "linear-gradient(135deg, #8b5cf6, #1e1b4b)",
-    blurb: "原曲音源で聴けます。音源がまだの曲は「ダウンロード待ち」です。",
+    blurb: "全 15 曲、原曲音源で聴けます。",
   },
   {
     id: "h2h",
     name: "H2H",
     color: "#06b6d4",
     gradient: "linear-gradient(135deg, #06b6d4, #0e7490)",
-    blurb: "Hearts2Hearts。原曲音源で聴けます。音源がまだの曲は「ダウンロード待ち」です。",
+    blurb: "Hearts2Hearts。全 12 曲、原曲音源で聴けます。",
   },
   {
     id: "ive",
     name: "IVE",
     color: "#ef4444",
     gradient: "linear-gradient(135deg, #ef4444, #7f1d1d)",
-    blurb: "原曲音源で聴けます。音源がまだの曲は「ダウンロード待ち」です。",
+    blurb: "全 14 曲、原曲音源で聴けます。",
   },
   {
     id: "newjeans",
     name: "NewJeans",
     color: "#3b82f6",
     gradient: "linear-gradient(135deg, #3b82f6, #1e3a8a)",
-    blurb: "原曲音源で聴けます。音源がまだの曲は「ダウンロード待ち」です。",
+    blurb: "17 曲は原曲音源で聴けます。「New Jeans」は音源がまだで「ダウンロード待ち」です。",
   },
 ];
 
@@ -77,7 +77,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 8 + IVE 10 + NewJeans 10)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 12 + IVE 14 + NewJeans 18 = 97)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),

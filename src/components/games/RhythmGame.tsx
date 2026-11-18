@@ -14,6 +14,8 @@ import {
   LANE_KEYS,
   RHYTHM_DIFFICULTIES,
   RHYTHM_GROUPS,
+  RHYTHM_OFFSET_MAX,
+  RHYTHM_OFFSET_MIN,
   RHYTHM_SONGS,
   emptyJudgeCounts,
   formatRhythmTime,
@@ -23,10 +25,12 @@ import {
   judgeDelta,
   loadRhythmAudio,
   loadRhythmBest,
+  loadRhythmOffset,
   rankForAccuracy,
   rhythmSongById,
   rhythmSongsByGroup,
   saveRhythmBest,
+  saveRhythmOffset,
   type Judge,
   type JudgeCounts,
   type RhythmChart,
@@ -81,12 +85,41 @@ function roundRectPath(
   ctx.closePath();
 }
 
+/** 曲のジャケット (public/<group>-audio/<stem>.jpg)。無ければ頭文字タイル。 */
+function SongThumb({ song, gradient }: { song: RhythmSong; gradient: string }) {
+  const [imgErr, setImgErr] = useState(false);
+  if (imgErr) {
+    return (
+      <span
+        className="grid h-14 w-14 shrink-0 place-items-center rounded-xl text-xl font-black text-white shadow"
+        style={{ background: gradient }}
+      >
+        {song.title.charAt(0)}
+      </span>
+    );
+  }
+  const cover = song.audioFile.replace(/\.opus\.b64$/, ".jpg").replace(/\.opus$/, ".jpg");
+  return (
+    <img
+      src={cover}
+      alt=""
+      onError={() => setImgErr(true)}
+      className="h-14 w-14 shrink-0 rounded-xl object-cover shadow"
+    />
+  );
+}
+
 export default function RhythmGame() {
   const [phase, setPhase] = useState<Phase>("select");
   const [group, setGroup] = useState<RhythmGroup>("illit");
   const [songId, setSongId] = useState<string>(RHYTHM_SONGS[0]?.id ?? "");
   const [difficulty, setDifficulty] = useState<RhythmDifficulty>("normal");
   const [volume, setVolume] = useState(0.8);
+  /** 判定タイミング調整 (ms)。+ で判定が遅れる。localStorage に保存。 */
+  const [judgeOffset, setJudgeOffset] = useState(() => loadRhythmOffset());
+  const judgeOffsetRef = useRef(judgeOffset);
+  /** 曲検索 (タイトル絞り込み)。 */
+  const [query, setQuery] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showStart, setShowStart] = useState(false);
   const [hud, setHud] = useState({ score: 0, combo: 0, counts: emptyJudgeCounts() });
@@ -109,8 +142,14 @@ export default function RhythmGame() {
   const lastJudgeRef = useRef<{ judge: Judge; at: number } | null>(null);
   const phaseRef = useRef<Phase>("select");
   phaseRef.current = phase;
+  judgeOffsetRef.current = judgeOffset;
 
   const songs = useMemo(() => rhythmSongsByGroup(group), [group]);
+  const visibleSongs = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return songs;
+    return songs.filter((s) => s.title.toLowerCase().includes(q));
+  }, [songs, query]);
   const song = rhythmSongById(songId) ?? RHYTHM_SONGS[0];
   // 選択中の曲の全難易度譜面 (レベル・ノーツ数表示用)。
   const charts = useMemo(() => {
@@ -144,8 +183,32 @@ export default function RhythmGame() {
     const audio = audioRef.current;
     const s = songRef.current;
     if (!audio || !s) return 0;
-    return audio.currentTime * 1000 - (s.offsetMs ?? 0);
+    // 曲頭の無音リード (offsetMs) を差し引き、プレイヤーの判定調整
+    // (judgeOffset) を足す。描画・判定・MISS 掃引はすべてこの時刻で
+    // 統一するため、ずらしても見た目と判定が食い違わない。
+    return audio.currentTime * 1000 - (s.offsetMs ?? 0) + judgeOffsetRef.current;
   }, []);
+
+  /** 保持中のホールドの尾を判定して離す (キー離し・ポーズ時共通)。
+   * 尾の ±160ms 以内ならそのずれで判定し、外なら MISS。 */
+  const releaseHold = useCallback(
+    (lane: number) => {
+      const idx = activeHoldRef.current[lane];
+      if (idx == null) return;
+      activeHoldRef.current[lane] = null;
+      const chart = chartRef.current;
+      if (!chart) return;
+      const note = chart.notes[idx];
+      const st = noteStateRef.current[idx];
+      if (!note || note.type !== "hold" || !note.endTime || !st || st.tail) return;
+      st.tail = true;
+      const t = nowMs();
+      const judge =
+        Math.abs(t - note.endTime) <= 160 ? judgeDelta(t - note.endTime) : "miss";
+      applyJudge(judge);
+    },
+    [applyJudge, nowMs],
+  );
 
   /** 判定ラインを過ぎたノーツを MISS にする (毎フレーム)。 */
   const sweepMisses = useCallback(
@@ -168,10 +231,16 @@ export default function RhythmGame() {
             st.tail = true;
             applyJudge("miss");
             applyJudge("miss");
-          } else if (st.head && !st.tail && t > n.endTime + 160) {
+          } else if (st.head && !st.tail && t > n.endTime) {
+            // 尾まで押し続けているなら、尾の判定は成功 (PERFECT)。
+            // 修正前は endTime+160ms で無条件に MISS にしていたため、
+            // ホールドを最後まで押さえていたのに MISS になるバグがあった。
+            // 指を離した場合は releaseHold が尾を判定済みのため、ここに
+            // 来るのは押し続けている場合だけ (念のため activeHold も確認)。
             st.tail = true;
-            if (activeHoldRef.current[n.lane] === i) activeHoldRef.current[n.lane] = null;
-            applyJudge("miss");
+            const stillHeld = activeHoldRef.current[n.lane] === i;
+            if (stillHeld) activeHoldRef.current[n.lane] = null;
+            applyJudge(stillHeld ? "perfect" : "miss");
           }
         }
       }
@@ -259,8 +328,13 @@ export default function RhythmGame() {
   const pauseGame = useCallback(() => {
     const audio = audioRef.current;
     if (audio) audio.pause();
+    // ポーズ中にキーを離しても releaseLane が呼ばれない (phase が
+    // playing でなくなるため) ので、ポーズ時点でホールドの尾を判定する。
+    // 判定しないと、再開後に指が離れているのに「押し続けている」と扱われ、
+    // 尾が PERFECT になってしまう。
+    for (let l = 0; l < 5; l++) releaseHold(l);
     setPhase("paused");
-  }, []);
+  }, [releaseHold]);
 
   const resumeGame = useCallback(async () => {
     const audio = audioRef.current;
@@ -317,21 +391,9 @@ export default function RhythmGame() {
   /** レーンから指/キーを離す (ホールドの尾の判定)。 */
   const releaseLane = useCallback(
     (lane: number) => {
-      const idx = activeHoldRef.current[lane];
-      if (idx == null) return;
-      activeHoldRef.current[lane] = null;
-      const chart = chartRef.current;
-      if (!chart) return;
-      const note = chart.notes[idx];
-      const st = noteStateRef.current[idx];
-      if (!note || note.type !== "hold" || !note.endTime || !st || st.tail) return;
-      st.tail = true;
-      const t = nowMs();
-      const judge =
-        Math.abs(t - note.endTime) <= 160 ? judgeDelta(t - note.endTime) : "miss";
-      applyJudge(judge);
+      releaseHold(lane);
     },
-    [applyJudge, nowMs],
+    [releaseHold],
   );
 
   // ---- 描画ループ ----
@@ -505,6 +567,14 @@ export default function RhythmGame() {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [pauseGame]);
 
+  // 曲を選んだら音源を先読みしておく (スタート時の待ち時間をなくす)。
+  // loadRhythmAudio はキャッシュするため、スタート時は即再生できる。
+  // 先読みに失敗してもスタート時に再試行してエラーを出す。
+  useEffect(() => {
+    const s = rhythmSongById(songId);
+    if (s) void loadRhythmAudio(s);
+  }, [songId]);
+
   // アンマウント時に音声を止める。
   useEffect(() => {
     return () => {
@@ -579,9 +649,26 @@ export default function RhythmGame() {
           </div>
         ) : (
           <>
+            {/* 曲検索 */}
+            <div className="mb-2">
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="曲名で検索…"
+                aria-label="曲名で検索"
+                className="w-full rounded-xl border border-app bg-white/5 px-4 py-2.5 text-sm font-bold outline-none placeholder:text-muted focus:border-fuchsia-400/60"
+              />
+            </div>
+
             {/* 曲リスト */}
+            {visibleSongs.length === 0 ? (
+              <div className="mb-4 rounded-2xl border border-app bg-white/5 p-8 text-center text-sm text-muted">
+                「{query}」に合う曲がありません。
+              </div>
+            ) : (
             <div className="mb-4 space-y-2">
-              {songs.map((s) => {
+              {visibleSongs.map((s) => {
                 const meta = RHYTHM_GROUPS[s.group];
                 const active = s.id === songId;
                 const best = loadRhythmBest(s.id, difficulty);
@@ -596,12 +683,7 @@ export default function RhythmGame() {
                         : "border-app bg-white/5 hover:bg-white/10"
                     }`}
                   >
-                    <span
-                      className="grid h-14 w-14 shrink-0 place-items-center rounded-xl text-xl font-black text-white shadow"
-                      style={{ background: meta.gradient }}
-                    >
-                      {s.title.charAt(0)}
-                    </span>
+                    <SongThumb song={s} gradient={meta.gradient} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-black">{s.title}</span>
                       <span className="mt-0.5 flex items-center gap-2 text-xs text-muted">
@@ -623,6 +705,7 @@ export default function RhythmGame() {
                 );
               })}
             </div>
+            )}
 
             {/* 難易度 */}
             {song && charts && (
@@ -665,6 +748,33 @@ export default function RhythmGame() {
                 aria-label="音量"
               />
               <span className="w-10 text-right text-xs font-bold">{Math.round(volume * 100)}%</span>
+            </div>
+
+            {/* 判定タイミング調整 */}
+            <div className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3">
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-bold text-muted">判定調整</span>
+                <input
+                  type="range"
+                  min={RHYTHM_OFFSET_MIN}
+                  max={RHYTHM_OFFSET_MAX}
+                  step={5}
+                  value={judgeOffset}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setJudgeOffset(v);
+                    saveRhythmOffset(v);
+                  }}
+                  className="flex-1 accent-fuchsia-400"
+                  aria-label="判定タイミング調整"
+                />
+                <span className="w-14 text-right text-xs font-bold tabular-nums">
+                  {judgeOffset > 0 ? `+${judgeOffset}` : judgeOffset}ms
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-muted">
+                音とタップがずれる時に調整。+ で判定が遅れる（音より遅く叩いてしまう人向け）。
+              </p>
             </div>
 
             <button
@@ -714,9 +824,18 @@ export default function RhythmGame() {
         )}
         <div className="mb-1 text-3xl font-black tabular-nums">{result.score.toLocaleString()}</div>
         <div className="mb-4 text-sm text-muted">
-          精度 {(result.accuracy * 100).toFixed(2)}% ・ 最大コンボ {result.maxCombo}
+          精度 {(result.accuracy * 100).toFixed(2)}% ・ 最大コンボ {result.maxCombo} ・ 判定 {total}回
           {result.isNewBest && <span className="ml-2 font-black text-amber-300">NEW RECORD!</span>}
         </div>
+        {result.rank !== "S" && total > 0 && (
+          <div className="mb-4 rounded-xl border border-app bg-white/5 px-4 py-2 text-sm">
+            Sランクまであと{" "}
+            <span className="font-black text-amber-300">
+              {(Math.ceil(0.95 * total * 1000) - result.score).toLocaleString()}点
+            </span>
+            （精度 {((0.95 - result.accuracy) * 100).toFixed(2)}%）
+          </div>
+        )}
         <div className="mb-6 space-y-1.5 rounded-2xl border border-app bg-white/5 p-4 text-left">
           {(["perfect", "great", "good", "bad", "miss"] as Judge[]).map((j) => (
             <div key={j} className="flex items-center gap-2 text-sm">

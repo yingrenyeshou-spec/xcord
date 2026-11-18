@@ -3,7 +3,7 @@ import { useState } from "react";
 import { FileText } from "lucide-react";
 import { safeHref } from "@/lib/safeHref";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import Lightbox from "./Lightbox";
 
 // チャンネル/DM/グループメッセージの添付(images配列)を、種類に応じて
@@ -35,11 +35,19 @@ export default function AttachmentGrid({
 }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
 
-  if (!urls || urls.length === 0) return null;
+  // C1 (2026-11-19): 修正前に保存された外部ホストの添付 URL は表示しない。
+  // <img>/<video>/<audio> に生 URL を入れると閲覧者の IP・UA・閲覧時刻が
+  // そのホストへ漏れる (トラッキングピクセル)。許可ホストは ImageKit + Giphy のみ。
+  // ファイル種別のダウンロードリンクも同じ配列のためまとめて弾く
+  // (正規の添付はすべて /api/upload 経由の ImageKit URL か Giphy の GIF)。
+  // Lightbox へ渡す配列も同じものにし、インデックスのズレを防ぐ。
+  const safeUrls = (urls || []).filter(isAllowedPostImageUrl);
+
+  if (!safeUrls.length) return null;
 
   return (
     <div className="flex gap-1 flex-wrap mt-1">
-      {urls.map((url, i) => {
+      {safeUrls.map((url, i) => {
         const kind = getAttachmentKind(url);
         if (kind === "image") {
           return (
@@ -100,7 +108,7 @@ export default function AttachmentGrid({
         );
       })}
       {openIndex !== null && (
-        <Lightbox images={urls} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
+        <Lightbox images={safeUrls} index={openIndex} onClose={() => setOpenIndex(null)} onChangeIndex={setOpenIndex} />
       )}
     </div>
   );

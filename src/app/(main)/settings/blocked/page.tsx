@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
@@ -8,18 +9,33 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 // ブロック中/ミュート中の一覧管理ページ
 export default function BlockedMutedPage() {
   const { data, mutate } = useSWR("/api/me/blocks", fetcher);
+  // B2 (2026-11-18 23:41): ブロック／ミュート API はトグル式のため、解除の
+  // 連打で解除→再ブロックと反転する。送信中のユーザー名を保持しガードする。
+  const [busyUser, setBusyUser] = useState<string | null>(null);
 
   const unblock = async (username: string) => {
-    const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) mutate();
-    else alert(data.error || "ブロックの変更に失敗しました");
+    if (busyUser === username) return;
+    setBusyUser(username);
+    try {
+      const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) mutate();
+      else alert(data.error || "ブロックの変更に失敗しました");
+    } finally {
+      setBusyUser(null);
+    }
   };
   const unmute = async (username: string) => {
-    const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) mutate();
-    else alert(data.error || "ミュートの変更に失敗しました");
+    if (busyUser === username) return;
+    setBusyUser(username);
+    try {
+      const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) mutate();
+      else alert(data.error || "ミュートの変更に失敗しました");
+    } finally {
+      setBusyUser(null);
+    }
   };
 
   return (
@@ -37,7 +53,7 @@ export default function BlockedMutedPage() {
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                 <span>@{u.username}</span>
               </Link>
-              <button onClick={() => unblock(u.username)} className="btn-ghost text-sm border border-app">解除</button>
+              <button onClick={() => unblock(u.username)} disabled={busyUser === u.username} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
             </div>
           ))}
         </div>
@@ -52,7 +68,7 @@ export default function BlockedMutedPage() {
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                 <span>@{u.username}</span>
               </Link>
-              <button onClick={() => unmute(u.username)} className="btn-ghost text-sm border border-app">解除</button>
+              <button onClick={() => unmute(u.username)} disabled={busyUser === u.username} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
             </div>
           ))}
         </div>

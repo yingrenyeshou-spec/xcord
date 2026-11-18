@@ -89,7 +89,23 @@ export default function GlobalCallManager() {
       setActiveCall((current) => (callId && current?.callId && current.callId !== callId ? current : null));
     };
     const onDeclined = ({ callId }: any = {}) => {
-      setActiveCall((current) => (callId && current?.callId && current.callId !== callId ? current : null));
+      const current = activeCallRef.current;
+      setActiveCall((cur) => (callId && cur?.callId && cur.callId !== callId ? cur : null));
+      // C-P1-1 残り: 発信側も declined を PATCH する。相手側の PATCH
+      // （話し中拒否・通常拒否）がネットワーク不良等で届かなかった場合でも、
+      // DMCallLog が ringing のまま残らないようにする。相手側が既に
+      // declined へ PATCH 済みなら同じ値の書き戻しになるだけなので冪等。
+      // （話し中拒否の PATCH 自体は onIncoming 側に実装済み。
+      //  陳腐化した ringing ログのサーバー側定期掃除は server.js 側の
+      //  対応が必要なため、ここでは行わない。）
+      if (callId && current && current.callId === callId && !busyDeclinedRef.current.has(callId)) {
+        busyDeclinedRef.current.add(callId);
+        fetch(`/api/dm/${current.partnerUserId}/call`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callId, action: "end", status: "declined" }),
+        }).catch(() => {});
+      }
     };
 
     s.on("call:incoming", onIncoming);

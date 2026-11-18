@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, ChevronLeft, ChevronRight, Trash2, Eye, Volume2, VolumeX } from "lucide-react";
 import Avatar from "@/components/Avatar";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { timeAgo } from "@/lib/utils";
 
 type StoryItem = {
@@ -55,6 +56,11 @@ export default function StoryViewerModal({
 
   const group = groups[groupIndex];
   const item = group?.items[itemIndex];
+  // C1 (2026-11-19): 修正前に保存された外部ホストのストーリー画像・動画は表示しない。
+  // 生 URL を <img>/<video> に入れると閲覧者の IP・UA・閲覧時刻がそのホストへ
+  // 漏れる (トラッキングピクセル)。不許可の場合はテキストストーリー扱いに落とす
+  // (caption 付きグラデーション表示になる)。
+  const mediaUrl = item?.mediaUrl && isAllowedPostImageUrl(item.mediaUrl) ? item.mediaUrl : null;
 
   const goNextItem = useCallback(() => {
     setShowViewers(false);
@@ -241,11 +247,11 @@ export default function StoryViewerModal({
           onTouchEnd={() => setPaused(false)}
           onMouseLeave={() => setPaused(false)}
         >
-          {item.mediaUrl ? (
+          {mediaUrl ? (
             item.mediaType === "video" ? (
               <video
                 ref={videoRef}
-                src={item.mediaUrl}
+                src={mediaUrl}
                 className="max-w-full max-h-full object-contain"
                 autoPlay
                 playsInline
@@ -262,7 +268,7 @@ export default function StoryViewerModal({
                 onEnded={goNextItem}
               />
             ) : (
-              <img src={item.mediaUrl} className="max-w-full max-h-full object-contain" alt="" draggable={false} />
+              <img src={mediaUrl} className="max-w-full max-h-full object-contain" alt="" draggable={false} />
             )
           ) : (
             <div
@@ -273,7 +279,7 @@ export default function StoryViewerModal({
             </div>
           )}
         </div>
-        {item.mediaUrl && item.caption && (
+        {mediaUrl && item.caption && (
           <div className="absolute bottom-16 left-3 right-3 z-20">
             <p className="text-white text-sm bg-black/40 rounded-xl px-3 py-2 inline-block">{item.caption}</p>
           </div>

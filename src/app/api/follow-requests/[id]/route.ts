@@ -40,9 +40,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     },
   });
   if (!existing) {
-    await prisma.follow.create({
-      data: { followerId: request.requesterId, followingId: request.targetId },
-    });
+    try {
+      await prisma.follow.create({
+        data: { followerId: request.requesterId, followingId: request.targetId },
+      });
+    } catch (e: any) {
+      // B1 (2026-11-18 23:41): 2タブで同時承認すると片方の create が
+      // P2002 になる。既にフォロー済み＝承認済みとして扱い、500 にしない。
+      // フォロー API (src/app/api/users/[username]/follow/route.ts) と同じ方式。
+      if (e?.code !== "P2002") throw e;
+    }
     await ensureMutualFollowFriendship(request.requesterId, request.targetId);
   }
   await prisma.followRequest.update({

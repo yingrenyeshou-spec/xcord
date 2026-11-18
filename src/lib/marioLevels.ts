@@ -95,6 +95,19 @@ export interface CannonSpec {
   h: number;
 }
 
+/** 動く足場 (リフト)。SMB1 本家の雲リフト・上下リフト風。
+ *  x/y: 左上のタイル。w: 幅 (タイル)。axis: 移動方向。range: 移動距離 (タイル)。
+ *  speed: 速度 (px/s)。phase: 開始位置 0..1 (省略時 0)。 */
+export interface LiftSpec {
+  x: number;
+  y: number;
+  w: number;
+  axis: "x" | "y";
+  range: number;
+  speed: number;
+  phase?: number;
+}
+
 export interface LevelSpec {
   id: string;
   name: string;
@@ -125,6 +138,8 @@ export interface LevelSpec {
   firebars?: FirebarSpec[];
   /** キラー砲台 (hard2)。砲台の "K" ブロックも別途 blocks に置くこと。 */
   cannons?: CannonSpec[];
+  /** 動く足場 (リフト。196Z4)。タイミングで乗る足場。穴の上に置くと安全な渡りルートになる。 */
+  lifts?: LiftSpec[];
 }
 
 /** 階段ブロックを生成する。up=true なら上り、false なら下り。 */
@@ -298,6 +313,7 @@ function genLevel(world: number, stage: number): LevelSpec {
   const nearPipe = (x: number) => pipeXs.some((px) => Math.abs(px - x) < 4);
   let firePlaced = false;
   let starPlaced = false;
+  let mushPlaced = false; // 196Z4: 生成ステージのキノコは最大1個 (以前はクラスターごとに50%で乱発)
   for (const [a, b] of ground) {
     const len = b - a;
     if (len < 12) continue;
@@ -313,7 +329,10 @@ function genLevel(world: number, stage: number): LevelSpec {
         blocks.push({ x: x + 1, y: 9, kind: "brick" });
         blocks.push({ x: x + 2, y: 9, kind: "question" });
         blocks.push({ x: x + 3, y: 9, kind: "brick" });
-        if (rnd() < 0.5) blocks.push({ x: x + 2, y: 5, kind: "mushroom" });
+        if (rnd() < 0.25 && !mushPlaced) {
+          blocks.push({ x: x + 2, y: 5, kind: "mushroom" });
+          mushPlaced = true;
+        }
       } else if (roll < 0.62) {
         blocks.push({ x, y: 9, kind: "question" });
         if (rnd() < 0.4) blocks.push({ x: x + 1, y: 9, kind: "question" });
@@ -716,7 +735,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 245, y: 12, kind: "hard" },
       { x: 246, y: 9, kind: "question" },
       { x: 247, y: 9, kind: "brick" },
-      { x: 248, y: 5, kind: "star" },
+      { x: 248, y: 5, kind: "question" },
       { x: 248, y: 9, kind: "question" },
       { x: 249, y: 9, kind: "brick" },
       { x: 276, y: 9, kind: "multicoin" },
@@ -946,7 +965,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 297, y: 9, kind: "hard" },
       { x: 308, y: 9, kind: "question" },
       { x: 309, y: 9, kind: "brick" },
-      { x: 310, y: 5, kind: "star" },
+      { x: 310, y: 5, kind: "question" },
       { x: 310, y: 9, kind: "question" },
       { x: 311, y: 9, kind: "brick" },
       { x: 328, y: 12, kind: "hard" },
@@ -1052,6 +1071,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
     ],
     flagX: 342,
     checkpointX: 194,
+    lifts: [
+      // 穴 [119-125] を渡る水平リフト。左端のスプリングとは別の安全ルート。
+      { x: 120, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
+    ],
   },
   {
     id: "2-4",
@@ -1383,7 +1406,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 261, y: 12, kind: "hard" },
       { x: 270, y: 9, kind: "question" },
       { x: 271, y: 9, kind: "brick" },
-      { x: 272, y: 5, kind: "star" },
+      { x: 272, y: 5, kind: "question" },
       { x: 272, y: 9, kind: "question" },
       { x: 273, y: 9, kind: "brick" },
       { x: 290, y: 12, kind: "hard" },
@@ -1600,7 +1623,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 294, y: 9, kind: "brick" },
       { x: 305, y: 9, kind: "question" },
       { x: 306, y: 9, kind: "brick" },
-      { x: 307, y: 5, kind: "star" },
+      { x: 307, y: 5, kind: "question" },
       { x: 307, y: 9, kind: "question" },
       { x: 308, y: 9, kind: "brick" },
       { x: 315, y: 12, kind: "hard" },
@@ -2060,7 +2083,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 184, y: 9, kind: "brick" },
       { x: 221, y: 9, kind: "question" },
       { x: 222, y: 9, kind: "brick" },
-      { x: 223, y: 5, kind: "star" },
+      { x: 223, y: 5, kind: "question" },
       { x: 223, y: 9, kind: "question" },
       { x: 224, y: 9, kind: "brick" },
       { x: 233, y: 9, kind: "multicoin" },
@@ -2733,7 +2756,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 197, y: 9, kind: "brick" },
       { x: 206, y: 9, kind: "question" },
       { x: 207, y: 9, kind: "brick" },
-      { x: 208, y: 5, kind: "star" },
+      { x: 208, y: 5, kind: "question" },
       { x: 208, y: 9, kind: "question" },
       { x: 209, y: 9, kind: "brick" },
       { x: 220, y: 9, kind: "multicoin" },
@@ -2770,7 +2793,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 261, y: 9, kind: "brick" },
       { x: 272, y: 9, kind: "question" },
       { x: 273, y: 9, kind: "brick" },
-      { x: 274, y: 5, kind: "mushroom" },
+      { x: 274, y: 5, kind: "question" },
       { x: 274, y: 9, kind: "question" },
       { x: 275, y: 9, kind: "brick" },
       { x: 286, y: 9, kind: "multicoin" },
@@ -3114,6 +3137,9 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
     ],
     flagX: 364,
     checkpointX: 206,
+    lifts: [
+      { x: 144, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
+    ],
   },
   {
     id: "5-4",
@@ -3491,7 +3517,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 184, y: 9, kind: "brick" },
       { x: 199, y: 9, kind: "question" },
       { x: 200, y: 9, kind: "brick" },
-      { x: 201, y: 5, kind: "star" },
+      { x: 201, y: 5, kind: "question" },
       { x: 201, y: 9, kind: "question" },
       { x: 202, y: 9, kind: "brick" },
       { x: 213, y: 9, kind: "multicoin" },
@@ -3529,7 +3555,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 285, y: 9, kind: "brick" },
       { x: 296, y: 9, kind: "question" },
       { x: 297, y: 9, kind: "brick" },
-      { x: 298, y: 5, kind: "mushroom" },
+      { x: 298, y: 5, kind: "question" },
       { x: 298, y: 9, kind: "question" },
       { x: 299, y: 9, kind: "brick" },
       { x: 312, y: 11, kind: "cannon" },
@@ -4087,7 +4113,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 307, y: 9, kind: "brick" },
       { x: 318, y: 9, kind: "question" },
       { x: 319, y: 9, kind: "brick" },
-      { x: 320, y: 5, kind: "mushroom" },
+      { x: 320, y: 5, kind: "question" },
       { x: 320, y: 9, kind: "question" },
       { x: 321, y: 9, kind: "brick" },
       { x: 334, y: 11, kind: "cannon" },
@@ -4285,7 +4311,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 255, y: 12, kind: "hard" },
       { x: 256, y: 9, kind: "question" },
       { x: 257, y: 9, kind: "brick" },
-      { x: 258, y: 5, kind: "star" },
+      { x: 258, y: 5, kind: "question" },
       { x: 258, y: 9, kind: "question" },
       { x: 259, y: 9, kind: "brick" },
       { x: 291, y: 9, kind: "multicoin" },
@@ -4932,7 +4958,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 320, y: 9, kind: "brick" },
       { x: 331, y: 9, kind: "question" },
       { x: 332, y: 9, kind: "brick" },
-      { x: 333, y: 5, kind: "mushroom" },
+      { x: 333, y: 5, kind: "question" },
       { x: 333, y: 9, kind: "question" },
       { x: 334, y: 9, kind: "brick" },
       { x: 351, y: 11, kind: "cannon" },
@@ -5114,7 +5140,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 190, y: 6, kind: "hard" },
       { x: 219, y: 9, kind: "question" },
       { x: 220, y: 9, kind: "brick" },
-      { x: 221, y: 5, kind: "star" },
+      { x: 221, y: 5, kind: "question" },
       { x: 221, y: 9, kind: "question" },
       { x: 222, y: 9, kind: "brick" },
       { x: 236, y: 9, kind: "multicoin" },
@@ -5152,7 +5178,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 306, y: 11, kind: "brick" }, // 高い土管への踏み台
       { x: 323, y: 9, kind: "question" },
       { x: 324, y: 9, kind: "brick" },
-      { x: 325, y: 5, kind: "mushroom" },
+      { x: 325, y: 5, kind: "question" },
       { x: 325, y: 9, kind: "question" },
       { x: 326, y: 9, kind: "brick" },
       { x: 337, y: 9, kind: "multicoin" },
@@ -5517,6 +5543,9 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
     ],
     flagX: 363,
     checkpointX: 206,
+    lifts: [
+      { x: 146, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
+    ],
   },
   {
     id: "8-4",
@@ -5908,7 +5937,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 181, y: 9, kind: "brick" },
       { x: 213, y: 9, kind: "question" },
       { x: 214, y: 9, kind: "brick" },
-      { x: 215, y: 5, kind: "star" },
+      { x: 215, y: 5, kind: "question" },
       { x: 215, y: 9, kind: "question" },
       { x: 216, y: 9, kind: "brick" },
       { x: 230, y: 9, kind: "multicoin" },
@@ -6132,6 +6161,9 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 126, y: 5 },
       { x: 128, y: 5 },
       { x: 130, y: 5 },
+      { x: 118, y: 6 },
+      { x: 119, y: 5 },
+      { x: 120, y: 6 },
       { x: 143, y: 8 },
       { x: 145, y: 8 },
       { x: 156, y: 8 },
@@ -6193,10 +6225,19 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { kind: "goomba", x: 276, y: 12 },
       { kind: "turtle", x: 285, y: 12 },
       { kind: "goomba", x: 295, y: 12 },
+      { kind: "goomba", x: 300, y: 12 },
+      { kind: "goomba", x: 302, y: 12 },
+      { kind: "goomba", x: 304, y: 12 },
       { kind: "turtle", x: 297, y: 12 },
     ],
     flagX: 327,
     checkpointX: 186,
+    lifts: [
+      // 雲足場 (y=9/6) へ上がる垂直リフト。頂上でジャンプして雲に乗る。幅2 (雲ブロック x=120 に被らない)。
+      { x: 118, y: 12, w: 2, axis: "y", range: 4, speed: 35 },
+      // 穴 [142-147] を渡る水平リフト (上の hard 足場とは別の地上ルート)。
+      { x: 143, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
+    ],
   },
   {
     id: "1-4",
@@ -6358,7 +6399,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 175, y: 9, kind: "brick" },
       { x: 186, y: 9, kind: "question" },
       { x: 187, y: 9, kind: "brick" },
-      { x: 188, y: 5, kind: "star" },
+      { x: 188, y: 5, kind: "question" },
       { x: 188, y: 9, kind: "question" },
       { x: 189, y: 9, kind: "brick" },
       { x: 242, y: 11, kind: "brick" }, // 高い土管への踏み台

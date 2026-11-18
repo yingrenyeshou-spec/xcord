@@ -34,6 +34,28 @@ export function useWebRTCCall() {
   const myUserIdRef = useRef<string | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  // A2 (2026-11-19): ICE 失敗時の回復用。ソケットごとの再試行回数と、
+  // 再試行までの待機タイマー (disconnected 猶予 / 両側同時再開の衝突回避)。
+  const iceRestartAttemptsRef = useRef<Map<string, number>>(new Map());
+  const iceRecoveryTimersRef = useRef<Map<string, number>>(new Map());
+  const clearIceRecoveryTimer = (socketId: string) => {
+    const t = iceRecoveryTimersRef.current.get(socketId);
+    if (t !== undefined) {
+      window.clearTimeout(t);
+      iceRecoveryTimersRef.current.delete(socketId);
+    }
+  };
+
+  const dropPeer = useCallback((socketId: string) => {
+    clearIceRecoveryTimer(socketId);
+    iceRestartAttemptsRef.current.delete(socketId);
+    pcsRef.current.get(socketId)?.close();
+    pcsRef.current.delete(socketId);
+    setRemotePeers((prev) => prev.filter((p) => p.socketId !== socketId));
+    // 他に接続中のピアが無ければ通話中表示も落とす (failed 時に connected が
+    // true のままタイマーが動き続ける不具合の修正)。
+    if (pcsRef.current.size === 0) setConnected(false);
+  }, []);
   // startCall で登録した call:* リスナーの解除関数。外さないと通話を繰り返す
   // たびに古いハンドラが残り、2回目以降の通話でシグナリングを二重処理する。
   const listenersCleanupRef = useRef<(() => void) | null>(null);
@@ -41,6 +63,9 @@ export function useWebRTCCall() {
   const cleanup = useCallback(() => {
     listenersCleanupRef.current?.();
     listenersCleanupRef.current = null;
+    iceRecoveryTimersRef.current.forEach((t) => window.clearTimeout(t));
+    iceRecoveryTimersRef.current.clear();
+    iceRestartAttemptsRef.current.clear();
     pcsRef.current.forEach((pc) => pc.close());
     pcsRef.current.clear();
     pendingCandidatesRef.current.clear();
@@ -54,6 +79,54 @@ export function useWebRTCCall() {
     localStreamRef.current = null;
     setLocalStream(null);
   }, []);
+
+  // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
+  // さらに iceRestart 付き offer を送り直す (restartIce() だけでは
+  // 再ネゴシエーションが起きないため)。未対応ブラウザ・例外時は
+  // その場で切断扱いにしてトーストを出す (フォールバック)。
+  // 2 回試してダメなら諦める (無限リトライしない)。
+  const restartIceForPeer = useCallback(async (pc: RTCPeerConnection, targetSocketId: string, callId: string) => {
+    const attempts = iceRestartAttemptsRef.current.get(targetSocketId) || 0;
+    if (attempts >= 2) {
+      dropPeer(targetSocketId);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れました。通話を切り直してください" } }));
+      return;
+    }
+    iceRestartAttemptsRef.current.set(targetSocketId, attempts + 1);
+    try {
+      const restartIce = (pc as unknown as { restartIce?: unknown }).restartIce;
+      if (typeof restartIce === "function") (restartIce as () => void).call(pc);
+      const offer = await pc.createOffer({ iceRestart: true });
+      await pc.setLocalDescription(offer);
+      getSocket().emit("call:signal", {
+        callId, targetSocketId, userId: myUserIdRef.current,
+        signal: { type: "offer", sdp: offer },
+      });
+    } catch {
+      dropPeer(targetSocketId);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れました。通話を切り直してください" } }));
+    }
+  }, [dropPeer]);
+
+  // A2 (2026-11-19): ICE 失敗の入口。ネットワーク断は両側で同時に起きるため、
+  // 両方が即座に offer を送ると衝突 (glare) して両方失敗する。socketId が
+  // 小さい側が先に再開し、大きい側は 3 秒だけ相手の offer を待つ。
+  // 3 秒経っても failed のままなら大きい側も再開する。
+  const handleIceFailure = useCallback((pc: RTCPeerConnection, targetSocketId: string, callId: string) => {
+    const myId = getSocket().id || "";
+    if (myId && targetSocketId && myId > targetSocketId) {
+      clearIceRecoveryTimer(targetSocketId);
+      const timer = window.setTimeout(() => {
+        iceRecoveryTimersRef.current.delete(targetSocketId);
+        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+          void restartIceForPeer(pc, targetSocketId, callId);
+        }
+      }, 3000);
+      iceRecoveryTimersRef.current.set(targetSocketId, timer);
+    } else {
+      void restartIceForPeer(pc, targetSocketId, callId);
+    }
+  }, [restartIceForPeer]);
 
   const createPeerConnection = useCallback((targetSocketId: string, callId: string, stream: MediaStream) => {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
@@ -81,13 +154,32 @@ export function useWebRTCCall() {
       setConnected(true);
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        setRemotePeers((prev) => prev.filter((p) => p.socketId !== targetSocketId));
+      const state = pc.connectionState;
+      if (state === "connected") {
+        // 回復したので再試行回数と待機タイマーをリセットする。
+        iceRestartAttemptsRef.current.delete(targetSocketId);
+        clearIceRecoveryTimer(targetSocketId);
+      } else if (state === "failed") {
+        clearIceRecoveryTimer(targetSocketId);
+        handleIceFailure(pc, targetSocketId, callId);
+      } else if (state === "disconnected") {
+        // 一時的な途切れはすぐ戻ることが多いので、5 秒様子を見てから再開する。
+        if (!iceRecoveryTimersRef.current.has(targetSocketId)) {
+          const timer = window.setTimeout(() => {
+            iceRecoveryTimersRef.current.delete(targetSocketId);
+            if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+              handleIceFailure(pc, targetSocketId, callId);
+            }
+          }, 5000);
+          iceRecoveryTimersRef.current.set(targetSocketId, timer);
+        }
+      } else if (state === "closed") {
+        dropPeer(targetSocketId);
       }
     };
     pcsRef.current.set(targetSocketId, pc);
     return pc;
-  }, []);
+  }, [dropPeer, handleIceFailure]);
 
   // 通話開始(発信/着信どちらもこれを呼ぶ)
   const startCall = useCallback(async (callId: string, myUserId: string, video: boolean) => {
@@ -143,9 +235,7 @@ export function useWebRTCCall() {
     };
 
     const onPeerLeft = ({ socketId }: { socketId: string }) => {
-      pcsRef.current.get(socketId)?.close();
-      pcsRef.current.delete(socketId);
-      setRemotePeers((prev) => prev.filter((p) => p.socketId !== socketId));
+      dropPeer(socketId);
     };
 
     s.on("call:peer-joined", onPeerJoined);
@@ -161,7 +251,7 @@ export function useWebRTCCall() {
     };
     listenersCleanupRef.current = off;
     return off;
-  }, [createPeerConnection]);
+  }, [createPeerConnection, dropPeer]);
 
   const endCall = useCallback(() => {
     if (callIdRef.current) getSocket().emit("call:leave", { callId: callIdRef.current });

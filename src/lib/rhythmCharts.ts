@@ -178,12 +178,115 @@ export const RHYTHM_SONGS: RhythmSong[] = [
     bpm: s.bpm,
     durationSec: s.durationSec ?? 150,
     audioFile: s.audioFile as string,
+    ...(s.audioParts ? { audioParts: s.audioParts } : {}),
   })),
   ...AESPA_RHYTHM_SONGS,
   ...H2H_RHYTHM_SONGS,
   ...IVE_RHYTHM_SONGS,
   ...NEWJEANS_RHYTHM_SONGS,
 ];
+
+/** 実測による曲データの修正 (2026-11-19 の音声解析)。
+ * 全 94 曲の原曲音源をデコードし、-60dBFS での無音リードと -20dBFS での
+ * 可聴終端を測った。durationSec は可聴終端 (秒・四捨五入)、offsetMs は
+ * 曲頭の無音リード (150ms 以上ある曲のみ)。bpm は h2hBgm.ts と推定値の
+ * 両方が一致した 2 曲だけ修正 (butterflies 112→88、focus 122→130)。
+ * 手書きの曲リストは読めるままにし、修正だけをここに集約する。
+ * h2h-pretty-please の bpm=204 は h2hBgm.ts 側の誤記と思われる
+ * (推定 101・リズム側は 108 のまま)。音源ファイル自体は触らない。 */
+const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "aespa-armageddon": { durationSec: 201 },
+  "aespa-better-things": { durationSec: 235 },
+  "aespa-black-mamba": { durationSec: 226, offsetMs: 800 },
+  "aespa-dirty-work": { durationSec: 181 },
+  "aespa-drama": { durationSec: 219 },
+  "aespa-girls": { durationSec: 266 },
+  "aespa-hold-on-tight": { durationSec: 153 },
+  "aespa-hot-mess": { durationSec: 199 },
+  "aespa-illusion": { offsetMs: 740 },
+  "aespa-next-level": { durationSec: 232 },
+  "aespa-rich-man": { durationSec: 198 },
+  "aespa-savage": { durationSec: 256 },
+  "aespa-spicy": { durationSec: 201 },
+  "aespa-supernova": { durationSec: 190 },
+  "aespa-whiplash": { offsetMs: 720 },
+  "all-for-you": { durationSec: 166, offsetMs: 200 },
+  "almond-chocolate": { durationSec: 218, offsetMs: 400 },
+  "baby-its-both": { durationSec: 190, offsetMs: 780 },
+  "bamsopoong": { durationSec: 134, offsetMs: 230 },
+  "bubee": { durationSec: 181, offsetMs: 230 },
+  "cherish": { durationSec: 199 },
+  "do-the-dance": { durationSec: 197 },
+  "h2h-apple-pie": { durationSec: 184 },
+  "h2h-blue-moon": { durationSec: 174, offsetMs: 230 },
+  "h2h-butterflies": { durationSec: 182, offsetMs: 860, bpm: 88 },
+  "h2h-flutter": { durationSec: 182 },
+  "h2h-focus": { bpm: 130 },
+  "h2h-lemon-tang": { durationSec: 167 },
+  "h2h-moonride": { offsetMs: 440 },
+  "h2h-pretty-please": { durationSec: 201, offsetMs: 1200 },
+  "h2h-rude": { offsetMs: 420 },
+  "h2h-style": { durationSec: 214 },
+  "h2h-the-chase": { durationSec: 177 },
+  "i-got-your-back": { durationSec: 167 },
+  "iconic-by-mistake": { durationSec: 190 },
+  "ill-like-you": { offsetMs: 250 },
+  "its-me": { durationSec: 140 },
+  "ive-accendio": { durationSec: 214 },
+  "ive-after-like": { durationSec: 174 },
+  "ive-attitude": { durationSec: 203 },
+  "ive-baddie": { durationSec: 162 },
+  "ive-eleven": { durationSec: 176, offsetMs: 1180 },
+  "ive-i-am": { durationSec: 179, offsetMs: 470 },
+  "ive-kitsch": { offsetMs: 300 },
+  "ive-looks-can-kill": { durationSec: 191, offsetMs: 260 },
+  "ive-love-dive": { durationSec: 173, offsetMs: 250 },
+  "ive-rebel-heart": { durationSec: 186 },
+  "ive-tko": { offsetMs: 210 },
+  "iykyk": { offsetMs: 270 },
+  "jellyous": { durationSec: 168 },
+  "little-monster": { durationSec: 194, offsetMs: 600 },
+  "mamihlapinatapai": { durationSec: 171, offsetMs: 200 },
+  "midnight-fiction": { durationSec: 163, offsetMs: 250 },
+  "more": { durationSec: 171, offsetMs: 260 },
+  "my-world": { durationSec: 102, offsetMs: 240 },
+  "newjeans-asap": { offsetMs: 310 },
+  "newjeans-attention": { durationSec: 175, offsetMs: 460 },
+  "newjeans-bubble-gum": { durationSec: 218 },
+  "newjeans-cookie": { offsetMs: 340 },
+  "newjeans-cool-with-you": { durationSec: 142, offsetMs: 330 },
+  "newjeans-ditto": { durationSec: 183, offsetMs: 1830 },
+  "newjeans-eta": { offsetMs: 310 },
+  "newjeans-gods": { durationSec: 217 },
+  "newjeans-how-sweet": { durationSec: 227 },
+  "newjeans-hurt": { durationSec: 172, offsetMs: 210 },
+  "newjeans-hype-boy": { durationSec: 173, offsetMs: 250 },
+  "newjeans-omg": { offsetMs: 1430 },
+  "newjeans-right-now": { durationSec: 171 },
+  "newjeans-super-shy": { durationSec: 198 },
+  "newjeans-supernatural": { durationSec: 185, offsetMs: 350 },
+  "not-cute-anymore": { durationSec: 143 },
+  "not-me": { durationSec: 152, offsetMs: 170 },
+  "oops": { durationSec: 194 },
+  "paw-paw": { durationSec: 146, offsetMs: 210 },
+  "pimple": { durationSec: 155, offsetMs: 490 },
+  "pop": { durationSec: 140, offsetMs: 250 },
+  "secret-quest": { durationSec: 208 },
+  "see-u-tonight": { durationSec: 130 },
+  "sunday-morning": { durationSec: 169, offsetMs: 390 },
+  "super-in-love": { durationSec: 175, offsetMs: 270 },
+  "swingin-magic": { durationSec: 173, offsetMs: 220 },
+  "the-look-in-your-eyes": { durationSec: 220, offsetMs: 310 },
+  "tick-tack": { durationSec: 165 },
+  "toki-yo-tomare": { durationSec: 196 },
+  "topping": { durationSec: 164, offsetMs: 260 },
+  "youre-under-arrest": { durationSec: 178 },
+};
+
+for (const s of RHYTHM_SONGS) {
+  const fix = RHYTHM_DATA_FIXES[s.id];
+  if (fix) Object.assign(s, fix);
+}
 
 export function rhythmSongById(id: string): RhythmSong | undefined {
   return RHYTHM_SONGS.find((s) => s.id === id);
@@ -259,6 +362,20 @@ const DIFF_CFG: Record<
   expert: { beat3: 1, quarter: 0.95, eighth: 0.85, sixteenth: 0.45, holdProb: 0.2, chordProb: 0.18 },
 };
 
+/** 難易度ごとの密度上限 (ノーツ/分)。確率はステップ単位のため BPM が高い曲ほど
+ * 密度が上がってしまう (修正前: Hurt EXPERT 506/分・8.4 ノーツ/秒など、速い曲の
+ * 上位難易度が実質叩けない壁になっていた)。上限を超えた分は弱い位置から順に
+ * 間引く: (1) 16 分裏拍 (2) 8 分裏拍 (3) ダウンビート以外の 4 分タップ。
+ * ダウンビート・ホールド・同時押しは残すため拍感は保たれる。間引きは決定的
+ * (同じ曲・難易度なら毎回同じ譜面)。高 BPM では 4 分タップだけでも上限を
+ * 超えるため (180BPM で 4 分 = 180/分 > EASY 上限 150)、第3段階まで必要。 */
+export const DIFF_DENSITY_CAP: Record<RhythmDifficulty, number> = {
+  easy: 150,
+  normal: 220,
+  hard: 290,
+  expert: 360,
+};
+
 /** 曲の BPM と長さから譜面を自動生成する。
  * ノーツは 16 分グリッド (1 拍 = beatMs、1 ステップ = beatMs/4) 上にのみ置く。
  * 各小節のダウンビート (ステップ 0) には必ずノーツを置き、他のステップは
@@ -270,7 +387,7 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
   const sixteenthMs = beatMs / 4;
   const startMs = 8 * beatMs; // 2 小節の導入 (プレイヤーが構える時間)
   const endMs = song.durationSec * 1000 - 1500; // 曲末 1.5 秒前で打ち切り
-  const notes: RhythmNote[] = [];
+  let notes: RhythmNote[] = [];
   // レーンごとのホールド占有終了時刻 (その時刻までは同レーンに置かない)。
   const blockedUntil: number[] = [0, 0, 0, 0, 0];
   let lastLane = -1;
@@ -331,10 +448,48 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
     lastLane = lane;
   }
   notes.sort((a, b) => a.time - b.time || a.lane - b.lane);
+  // 密度キャップ: BPM が高い曲は 16 分グリッドの刻み自体が細かくなるため、
+  // 確率が同じでもノーツ/分が跳ね上がる (修正前は EXPERT で最大 506/分)。
+  // 上限を超えた分は弱い位置から順に等間隔で間引く (決定的)。
+  // ダウンビート (ステップ 0)・ホールドは残るため、拍感・譜面の骨格は
+  // 変わらない。同時押し (同じ時刻に 2 ノーツ) も片方だけ削らない。
+  const playMin = (endMs - startMs) / 60000;
+  if (playMin > 0) {
+    const cap = DIFF_DENSITY_CAP[difficulty];
+    const maxNotes = Math.floor(cap * playMin);
+    const phases: ((step: number) => boolean)[] = [
+      (step) => step % 2 === 1, // 16 分裏拍
+      (step) => step % 4 === 2, // 8 分裏拍
+      (step) => step % 4 === 0 && step % 16 !== 0, // 弱拍の 4 分タップ
+    ];
+    const timeCount = new Map<number, number>();
+    for (const n of notes) timeCount.set(n.time, (timeCount.get(n.time) ?? 0) + 1);
+    for (let p = 0; p < phases.length; p++) {
+      if (notes.length <= maxNotes) break;
+      const excess = notes.length - maxNotes;
+      const eligible: number[] = [];
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        if (n.type !== "tap") continue;
+        const step = Math.round((n.time - startMs) / sixteenthMs);
+        if (step % 16 === 0) continue; // ダウンビートは残す
+        if (p === 2 && (timeCount.get(n.time) ?? 0) > 1) continue; // 同時押しは残す
+        if (phases[p](step)) eligible.push(i);
+      }
+      // 等間隔で間引く (決定的)。削る数が対象より多い場合は全て削る。
+      const remove = new Set<number>();
+      const k = Math.min(excess, eligible.length);
+      for (let j = 0; j < k; j++) {
+        remove.add(eligible[Math.floor((j * eligible.length) / k)]);
+      }
+      if (remove.size > 0) {
+        notes = notes.filter((_, i) => !remove.has(i));
+      }
+    }
+  }
   const taps = notes.filter((n) => n.type === "tap").length;
   const holds = notes.length - taps;
   const totalJudgments = taps + holds * 2;
-  const playMin = (endMs - startMs) / 60000;
   const notesPerMin = playMin > 0 ? Math.round(notes.length / playMin) : 0;
   // 密度が上がった分、レベル算出の割る数を 11 → 15 にして表示レベルを維持する。
   const level = Math.max(1, Math.min(30, Math.round(notesPerMin / 15)));
@@ -494,6 +649,38 @@ export function saveRhythmBest(songId: string, difficulty: RhythmDifficulty, sco
     return false;
   } catch {
     return false;
+  }
+}
+
+// ---- 判定タイミング調整 (入力・出力遅延の補正) ----
+// ブラウザや端末によって音と入力のずれが変わるため、プレイヤーが
+// -200..+200ms の範囲で判定タイミングをずらせる (プロセカの判定調整と
+// 同じ考え方)。+ にすると判定が遅れる (音が聞こえるより遅く叩く人向け)、
+// - にすると判定が早まる。localStorage に保存し、次回も使う。
+
+/** 判定タイミング調整の localStorage キー。 */
+export const RHYTHM_OFFSET_KEY = "xcord:rhythm:judge-offset-ms";
+export const RHYTHM_OFFSET_MIN = -200;
+export const RHYTHM_OFFSET_MAX = 200;
+
+export function loadRhythmOffset(): number {
+  try {
+    const v = Number(localStorage.getItem(RHYTHM_OFFSET_KEY) ?? 0);
+    if (!Number.isFinite(v)) return 0;
+    return Math.max(RHYTHM_OFFSET_MIN, Math.min(RHYTHM_OFFSET_MAX, Math.round(v)));
+  } catch {
+    return 0;
+  }
+}
+
+export function saveRhythmOffset(ms: number): void {
+  try {
+    localStorage.setItem(
+      RHYTHM_OFFSET_KEY,
+      String(Math.max(RHYTHM_OFFSET_MIN, Math.min(RHYTHM_OFFSET_MAX, Math.round(ms)))),
+    );
+  } catch {
+    /* 保存できなくても進む */
   }
 }
 

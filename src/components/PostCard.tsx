@@ -109,15 +109,21 @@ export default function PostCard({
   };
 
   const isMine = meId === post.author.id;
-  // センシティブ表示設定（閲覧者側）。センシティブな投稿のときだけ /api/me を読む。
+  // センシティブ表示設定（閲覧者側）。センシティブな投稿・引用のときだけ /api/me を読む。
   // SWR はキーで共有されるため一覧で何度呼ばれても取得は1回だけ。未取得時は既定の blur。
-  const { data: meData } = useSWR((post as any)?.isSensitive ? "/api/me" : null, fetcher);
+  const { data: meData } = useSWR((post as any)?.isSensitive || (post as any)?.quotePost?.isSensitive ? "/api/me" : null, fetcher);
   const sensitiveVisibility = ["show", "blur", "hide"].includes(meData?.sensitiveVisibility) ? meData.sensitiveVisibility : "blur";
   // 自分の投稿は常にそのまま表示する。
   const isSensitivePost = !!(post as any)?.isSensitive && !isMine;
   const [sensitiveRevealed, setSensitiveRevealed] = useState(false);
   const sensitiveBlurred = isSensitivePost && sensitiveVisibility === "blur" && !sensitiveRevealed;
   const hideSensitivePost = isSensitivePost && sensitiveVisibility === "hide";
+  // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブも主投稿と同じ扱いにする。
+  // 引用元が自分の投稿の場合は常にそのまま表示する。
+  const isQuoteSensitive = !!(post as any)?.quotePost?.isSensitive && post.quotePost.authorId !== meId;
+  const [quoteSensitiveRevealed, setQuoteSensitiveRevealed] = useState(false);
+  const quoteSensitiveBlurred = isQuoteSensitive && sensitiveVisibility === "blur" && !quoteSensitiveRevealed;
+  const hideQuoteSensitive = isQuoteSensitive && sensitiveVisibility === "hide";
   // 返信制限：メンション限定で自分がメンションされていない場合は返信ボタンを出さない。
   // 「フォロー中のアカウント」はクライアント側で判定できないため、サーバー側で弾く。
   const myUsername = (session?.user as any)?.username || "";
@@ -126,7 +132,7 @@ export default function PostCard({
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
   const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; replyPolicy: string; isSensitive: boolean; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
-  useEffect(() => { setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); }, [post.id]);
+  useEffect(() => { setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); setQuoteSensitiveRevealed(false); }, [post.id]);
   const displayContent = editOverride?.content ?? post.content;
   const displayImages = editOverride?.images ?? images;
   const displayVisibility = editOverride?.visibility ?? post.visibility;
@@ -670,18 +676,39 @@ export default function PostCard({
                 onClick={handleQuotePostClick}
                 onKeyDown={handleQuotePostKeyDown}
               >
-                <div className="text-xs text-muted inline-flex items-center gap-1.5 flex-wrap">
-                  <span className="font-medium text-primary">{post.quotePost.author.displayName}</span>
-                  <UserBadge isPrivate={post.quotePost.author.isPrivate} isVerified={post.quotePost.author.isVerified} isAdmin={post.quotePost.author.isAdmin} size={13} />
-                  <span>@{normalizeHandle(post.quotePost.author.username)}</span>
-                  <span>·</span>
-                  <span title={formatClockTime(post.quotePost.createdAt, true)}>{quotePostTimeLabel ?? <LiveTimeAgo date={post.quotePost.createdAt} />}</span>
-                  {post.quotePost.isAnnouncement && <span className="text-amber-300">お知らせ</span>}
-                </div>
-                <div className="mt-1 text-sm">
-                  <MentionText content={post.quotePost.content} />
-                </div>
-                {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
+                {hideQuoteSensitive ? (
+                  <div className="text-xs text-muted py-1">センシティブな内容を含む引用のため、表示設定により表示していません</div>
+                ) : (
+                  <div className="relative">
+                    <div className={quoteSensitiveBlurred ? "blur-md select-none pointer-events-none" : undefined}>
+                      <div className="text-xs text-muted inline-flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-primary">{post.quotePost.author.displayName}</span>
+                        <UserBadge isPrivate={post.quotePost.author.isPrivate} isVerified={post.quotePost.author.isVerified} isAdmin={post.quotePost.author.isAdmin} size={13} />
+                        <span>@{normalizeHandle(post.quotePost.author.username)}</span>
+                        <span>·</span>
+                        <span title={formatClockTime(post.quotePost.createdAt, true)}>{quotePostTimeLabel ?? <LiveTimeAgo date={post.quotePost.createdAt} />}</span>
+                        {post.quotePost.isAnnouncement && <span className="text-amber-300">お知らせ</span>}
+                      </div>
+                      <div className="mt-1 text-sm">
+                        <MentionText content={post.quotePost.content} />
+                      </div>
+                      {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
+                    </div>
+                    {quoteSensitiveBlurred && (
+                      <button
+                        type="button"
+                        data-no-thread-link
+                        onClick={(e) => { e.stopPropagation(); setQuoteSensitiveRevealed(true); }}
+                        className="absolute inset-0 flex flex-col items-center justify-center gap-2"
+                      >
+                        <span className="inline-flex flex-col items-center gap-2 px-4 py-3 rounded-2xl bg-tertiary border border-app text-sm font-bold">
+                          <EyeOff size={20} />
+                          センシティブな内容を表示
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             {post.quotePost && isImageOnlyQuote && quotedImages.length > 0 && (
@@ -694,12 +721,33 @@ export default function PostCard({
                 onClick={handleQuotePostClick}
                 onKeyDown={handleQuotePostKeyDown}
               >
-                <div className="mb-1.5 flex items-center gap-1.5 text-[10px] text-muted">
-                  <ImageIcon size={11} /> 画像を引用
-                  <span>·</span>
-                  <span className="font-medium text-primary">@{normalizeHandle(post.quotePost.author.username)}</span>
-                </div>
-                <PostImages images={quotedImages} rounded="rounded-xl" />
+                {hideQuoteSensitive ? (
+                  <div className="text-xs text-muted py-1">センシティブな内容を含む引用のため、表示設定により表示していません</div>
+                ) : (
+                  <div className="relative">
+                    <div className={quoteSensitiveBlurred ? "blur-md select-none pointer-events-none" : undefined}>
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[10px] text-muted">
+                        <ImageIcon size={11} /> 画像を引用
+                        <span>·</span>
+                        <span className="font-medium text-primary">@{normalizeHandle(post.quotePost.author.username)}</span>
+                      </div>
+                      <PostImages images={quotedImages} rounded="rounded-xl" />
+                    </div>
+                    {quoteSensitiveBlurred && (
+                      <button
+                        type="button"
+                        data-no-thread-link
+                        onClick={(e) => { e.stopPropagation(); setQuoteSensitiveRevealed(true); }}
+                        className="absolute inset-0 flex flex-col items-center justify-center gap-2"
+                      >
+                        <span className="inline-flex flex-col items-center gap-2 px-4 py-3 rounded-2xl bg-tertiary border border-app text-sm font-bold">
+                          <EyeOff size={20} />
+                          センシティブな内容を表示
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             {post.poll && <PollDisplay poll={post.poll} />}

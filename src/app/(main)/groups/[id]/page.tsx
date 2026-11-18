@@ -19,6 +19,7 @@ import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
 import GroupSettingsModal from "@/components/GroupSettingsModal";
 import GroupCallPanel from "@/components/GroupCallPanel";
+import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -61,6 +62,12 @@ export default function GroupChatPage() {
   // グループ通話 (B-32)。callVideo: null = 通話に参加していない。
   const [callVideo, setCallVideo] = useState<boolean | null>(null);
   const [callParticipants, setCallParticipants] = useState<any[]>([]);
+  // A1 (2026-11-19): キック／退会時に通話中なら leave() を呼ぶため、
+  // VoiceCallContext の最新値を ref 経由で読む (effect の依存配列を
+  // 増やすとソケット購読が張り直されるため ref にする)。
+  const voiceCall = useVoiceCall();
+  const voiceCallRef = useRef(voiceCall);
+  voiceCallRef.current = voiceCall;
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -256,6 +263,14 @@ export default function GroupChatPage() {
     const onMemberRemoved = ({ conversationId }: any) => {
       if (conversationId !== groupId) return;
       s.emit("leave:group", groupId);
+      // A1 (2026-11-19): そのグループの通話に参加中なら通話からも抜ける。
+      // VoiceCallContext はレイアウト共有のため、パネルを閉じるだけでは
+      // マイクと接続が残る。leave() は voice:leave 送信 + トラック停止まで行う。
+      const vc = voiceCallRef.current;
+      if (vc.joined && vc.channelId === `group:${groupId}`) {
+        vc.leave();
+        setCallVideo(null);
+      }
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループから削除されました", kind: "discord" } }));
       mutate();
       mutateGroup();

@@ -19,6 +19,7 @@ import MentionText from "@/components/MentionText";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
 import { toReactionItems } from "@/components/ReactionBar";
 import { getAttachmentKind } from "@/lib/attachments";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { findAttachmentMeta } from "@/lib/videoLimits";
 import { formatCount } from "@/lib/utils";
 
@@ -73,9 +74,11 @@ function formatDuration(sec: number | null | undefined): string | null {
 }
 
 // 投稿の添付から最初の動画 URL を抜く。動画が無ければ null。
+// C1 (2026-11-19): 修正前に保存された外部ホストの動画は流さない
+// (<video> の自動読み込みで閲覧者の IP・UA がそのホストへ漏れるため)。
 function videoUrlOf(post: any): string | null {
   const urls: string[] = post.images?.length ? post.images : post.imageUrl ? [post.imageUrl] : [];
-  return urls.find((u) => getAttachmentKind(u) === "video") ?? null;
+  return urls.find((u) => getAttachmentKind(u) === "video" && isAllowedPostImageUrl(u)) ?? null;
 }
 
 export default function VideosPage() {

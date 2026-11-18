@@ -122,6 +122,8 @@ const postInclude = {
       authorId: true,
       isAnnouncement: true,
       visibility: true,
+      // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
+      isSensitive: true,
       author: { select: authorSelect },
     },
   },
@@ -1167,6 +1169,8 @@ export async function POST(req: Request) {
           authorId: true,
           isAnnouncement: true,
           visibility: true,
+          // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
+          isSensitive: true,
           author: { select: authorSelect },
         },
       },
@@ -1301,9 +1305,38 @@ export async function POST(req: Request) {
       });
     }
     const targets = await filterNotifiable(mentionedUsers.map((u) => u.id), "mention");
-    if (targets.length > 0) {
+    // F-P1-1: メンション通知にも引用・返信と同じ可視性ガードを付ける。
+    // 限定投稿を見られない相手には通知自体を送らない（DB通知だけ残すと
+    // 通知一覧から 403 の投稿へ誘導されてしまうため、preview を null に
+    // するだけでは不十分）。さらにブロック／ミュート関係の相手も除外する
+    // （受信者が投稿者をミュート／ブロック、または投稿者が受信者をブロック）。
+    // なお PostMention 行は返信制限の判定に使うため、通知対象外でも作る。
+    let notifyTargets = targets;
+    if (notifyTargets.length > 0) {
+      const viewable: string[] = [];
+      for (const id of notifyTargets) {
+        if (!(await recipientCanViewNewPost(id))) continue;
+        viewable.push(id);
+      }
+      if (viewable.length > 0) {
+        const [blockedByTargets, blockedByAuthor, mutedByTargets] = await Promise.all([
+          prisma.block.findMany({ where: { blockerId: { in: viewable }, blockedId: session.user.id }, select: { blockerId: true } }),
+          prisma.block.findMany({ where: { blockerId: session.user.id, blockedId: { in: viewable } }, select: { blockedId: true } }),
+          prisma.mute.findMany({ where: { muterId: { in: viewable }, mutedId: session.user.id }, select: { muterId: true } }),
+        ]);
+        const excluded = new Set<string>([
+          ...blockedByTargets.map((b) => b.blockerId),
+          ...blockedByAuthor.map((b) => b.blockedId),
+          ...mutedByTargets.map((m) => m.muterId),
+        ]);
+        notifyTargets = viewable.filter((id) => !excluded.has(id));
+      } else {
+        notifyTargets = [];
+      }
+    }
+    if (notifyTargets.length > 0) {
       await prisma.notification.createMany({
-        data: targets.map((id) => ({
+        data: notifyTargets.map((id) => ({
           type: "mention",
           recipientId: id,
           actorId: session.user.id,
@@ -1311,7 +1344,7 @@ export async function POST(req: Request) {
         })),
       });
       await Promise.all(
-        targets.map((id) =>
+        notifyTargets.map((id) =>
           pushNotification({
             recipientId: id,
             type: "mention",

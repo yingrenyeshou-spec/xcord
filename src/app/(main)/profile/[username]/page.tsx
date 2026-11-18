@@ -17,7 +17,7 @@ import LoadingScreen from "@/components/LoadingScreen";
 import ProfileSocialLinks from "@/components/ProfileSocialLinks";
 import ListsSection from "@/components/ListsSection";
 import HighlightsSection from "@/components/HighlightsSection";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { getSocket } from "@/lib/socket";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -41,6 +41,10 @@ export default function ProfilePage() {
   const [followBusy, setFollowBusy] = useState(false);
   // 19:41 #6 (追加): 投稿通知ベルの連打ガード (toggleFollow の followBusy と同じ方式)。
   const [notifyBusy, setNotifyBusy] = useState(false);
+  // B2 (2026-11-18 23:41): ブロック／ミュート API はトグル式のため、連打で
+  // 反転して終わる。toggleFollow の followBusy と同じ方式でガードする。
+  const [blockBusy, setBlockBusy] = useState(false);
+  const [muteBusy, setMuteBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const canViewPosts = !!user?.canViewPosts;
@@ -251,20 +255,32 @@ export default function ProfilePage() {
   };
 
   const toggleBlock = async () => {
-    const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      mutate();
-      setMenuOpen(false);
-    } else alert(data.error || "ブロックの変更に失敗しました");
+    if (blockBusy) return;
+    setBlockBusy(true);
+    try {
+      const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        mutate();
+        setMenuOpen(false);
+      } else alert(data.error || "ブロックの変更に失敗しました");
+    } finally {
+      setBlockBusy(false);
+    }
   };
   const toggleMute = async () => {
-    const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      mutate();
-      setMenuOpen(false);
-    } else alert(data.error || "ミュートの変更に失敗しました");
+    if (muteBusy) return;
+    setMuteBusy(true);
+    try {
+      const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        mutate();
+        setMenuOpen(false);
+      } else alert(data.error || "ミュートの変更に失敗しました");
+    } finally {
+      setMuteBusy(false);
+    }
   };
 
   if (!user) return <LoadingScreen />;
@@ -353,10 +369,10 @@ export default function ProfilePage() {
                   <button onClick={() => setMenuOpen(!menuOpen)} className="btn-ghost border border-app p-2"><MoreHorizontal size={16} /></button>
                   {menuOpen && (
                     <div className="absolute right-0 mt-1 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 overflow-hidden">
-                      <button onClick={toggleMute} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">
+                      <button onClick={toggleMute} disabled={muteBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary disabled:opacity-50">
                         {user.isMuted ? "ミュート解除" : "ミュートする"}
                       </button>
-                      <button onClick={toggleBlock} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary text-red-400">
+                      <button onClick={toggleBlock} disabled={blockBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary text-red-400 disabled:opacity-50">
                         {user.isBlocked ? "ブロック解除" : "ブロックする"}
                       </button>
                       <button onClick={() => { setMenuOpen(false); setShowReport(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
@@ -452,7 +468,9 @@ export default function ProfilePage() {
               <div className="grid grid-cols-3 gap-1.5">
                 {[...(Array.isArray(mediaPosts) ? mediaPosts : []), ...extraMedia].map((p: any) => {
                   const src = p.images?.[0] || p.imageUrl;
-                  if (!src) return null;
+                  // C1 (2026-11-19): 修正前に保存された外部ホストの画像・動画は表示しない
+                  // (生 URL を <img>/<video> に入れると閲覧者の IP・UA が漏れる)。
+                  if (!src || !isAllowedPostImageUrl(src)) return null;
                   const isVideo = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i.test(src);
                   return (
                     <Link key={p.id} href={`/post/${p.id}`} className="relative aspect-square rounded-lg overflow-hidden bg-tertiary/30 block group">

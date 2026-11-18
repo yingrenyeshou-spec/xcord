@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { safeHref } from "./safeHref";
+import { isAllowedPostImageUrl } from "./imagekitUrl";
 
 export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
 export const safeText = (max: number) =>
@@ -34,7 +35,22 @@ export const gameCreateSchema = z.object({
   roundLength: z.union([z.literal(30), z.literal(60), z.literal(90)]).default(60),
   maxPlayers: z.number().int().min(2).max(30).default(10),
 });
-export const imageUrlSchema = z.string().url().max(2048).refine((url) => /^https?:\/\//i.test(url));
+// C1 (2026-11-19): 投稿・DM・チャンネル・グループ・ストーリーの画像 URL は
+// ImageKit + Giphy のみに限定する。従来は https?:// 形式のみで、API を直接叩けば
+// 任意ホストの URL を画像として投稿でき、閲覧者全員のブラウザが攻撃者サーバーへ
+// GET して IP・UA・閲覧時刻を漏らす (トラッキングピクセル) ため。
+// アバター / banner / 絵文字はこのスキーマを使わず safeHref のため影響なし。
+// AI 画像は /api/ai/image が ImageKit へ保存し直してから URL を返すため
+// ImageKit のみで足りる (Pollinations はサーバー側取得のみ)。
+// GIF は GifPicker が Giphy メディア URL (media.giphy.com) を images に入れる
+// 正規フローがあるため Giphy も許可する。
+// 既存の外部 URL 投稿は描画側 (PostImages / AttachmentGrid / StoryViewer 等) で
+// isAllowedPostImageUrl により表示しない (データは消さない)。
+export const imageUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(isAllowedPostImageUrl, "ImageKit または Giphy の画像 URL を指定してください");
 export const imageUrlsSchema = z.array(imageUrlSchema).max(4).default([]);
 
 export const attachmentMetaSchema = z

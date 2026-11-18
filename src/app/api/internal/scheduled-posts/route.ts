@@ -26,6 +26,13 @@ export async function POST(req: Request) {
     const publishedIds: string[] = [];
     for (const sp of due) {
       try {
+        // 2026-11-19 03:41 連続スイープ D1: 予約時の引用・センシティブ指定を公開時に引き継ぐ。
+        // 予約後に引用元が削除されていたら引用なしで公開する (外部キーなしのため dangling を残さない)。
+        let publishQuotePostId: string | null = sp.quotePostId || null;
+        if (publishQuotePostId) {
+          const quoted = await prisma.post.findUnique({ where: { id: publishQuotePostId }, select: { id: true } });
+          if (!quoted) publishQuotePostId = null;
+        }
         const result = await prisma.$transaction(async (tx) => {
           const post = await tx.post.create({
             data: {
@@ -38,11 +45,14 @@ export async function POST(req: Request) {
               authorId: sp.authorId,
               visibility: sp.visibility,
               replyPolicy: sp.replyPolicy,
+              quotePostId: publishQuotePostId,
+              quoteMode: publishQuotePostId ? "normal" : "none",
+              isSensitive: sp.isSensitive,
             },
             include: {
               author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
               _count: { select: { reposts: true, replies: true } },
-              quotePost: { select: { id: true, content: true, images: true, imageUrl: true, createdAt: true, authorId: true, isAnnouncement: true, visibility: true, author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } } } },
+              quotePost: { select: { id: true, content: true, images: true, imageUrl: true, createdAt: true, authorId: true, isAnnouncement: true, visibility: true, isSensitive: true, author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } } } },
             },
           });
 

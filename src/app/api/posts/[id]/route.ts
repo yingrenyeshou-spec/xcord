@@ -116,6 +116,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         authorId: true,
         isAnnouncement: true,
         visibility: true,
+        // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
+        isSensitive: true,
         author: { select: authorSelect },
       },
     },
@@ -147,6 +149,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           authorId: true,
           isAnnouncement: true,
           visibility: true,
+          // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
+          isSensitive: true,
           author: { select: authorSelect },
         },
       },
