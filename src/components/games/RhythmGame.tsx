@@ -1,0 +1,874 @@
+"use client";
+// プロセカ風リズムゲーム (5 レーン・タップ + ロングノーツ)。
+// キーボード D/F/G/H/J、またはレーンのタップ/クリックで叩く。
+// 曲は原曲音源 (.b64) で鳴らす。譜面は src/lib/rhythmCharts.ts で
+// BPM と曲長から自動生成する。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Trophy } from "lucide-react";
+import {
+  APPROACH_MS,
+  JUDGE_COLOR,
+  JUDGE_LABEL,
+  JUDGE_SCORE,
+  LANE_COLORS,
+  LANE_KEYS,
+  RHYTHM_DIFFICULTIES,
+  RHYTHM_GROUPS,
+  RHYTHM_SONGS,
+  emptyJudgeCounts,
+  formatRhythmTime,
+  generateChart,
+  isAllPerfect,
+  isFullCombo,
+  judgeDelta,
+  loadRhythmAudio,
+  loadRhythmBest,
+  rankForAccuracy,
+  rhythmSongById,
+  rhythmSongsByGroup,
+  saveRhythmBest,
+  type Judge,
+  type JudgeCounts,
+  type RhythmChart,
+  type RhythmDifficulty,
+  type RhythmGroup,
+  type RhythmSong,
+} from "@/lib/rhythmCharts";
+import { reportGameResult } from "@/lib/gameStats";
+
+const FIELD_W = 500;
+const FIELD_H = 560;
+const LANE_W = FIELD_W / 5;
+const JUDGE_Y = 480;
+const TOP_Y = 10;
+
+type Phase = "select" | "loading" | "playing" | "paused" | "result";
+
+interface PlayResult {
+  score: number;
+  maxCombo: number;
+  counts: JudgeCounts;
+  rank: "S" | "A" | "B" | "C";
+  accuracy: number;
+  fullCombo: boolean;
+  allPerfect: boolean;
+  isNewBest: boolean;
+  best: number;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+export default function RhythmGame() {
+  const [phase, setPhase] = useState<Phase>("select");
+  const [group, setGroup] = useState<RhythmGroup>("illit");
+  const [songId, setSongId] = useState<string>(RHYTHM_SONGS[0]?.id ?? "");
+  const [difficulty, setDifficulty] = useState<RhythmDifficulty>("normal");
+  const [volume, setVolume] = useState(0.8);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [showStart, setShowStart] = useState(false);
+  const [hud, setHud] = useState({ score: 0, combo: 0, counts: emptyJudgeCounts() });
+  const [result, setResult] = useState<PlayResult | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const progressRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const chartRef = useRef<RhythmChart | null>(null);
+  const songRef = useRef<RhythmSong | null>(null);
+  const noteStateRef = useRef<{ head: boolean; tail: boolean }[]>([]);
+  /** レーンごとのホールド中ノーツ番号 (頭を判定済み・尾をまだ離していない)。 */
+  const activeHoldRef = useRef<(number | null)[]>([null, null, null, null, null]);
+  const pressedRef = useRef<number[]>([0, 0, 0, 0, 0]);
+  const countsRef = useRef<JudgeCounts>(emptyJudgeCounts());
+  const comboRef = useRef(0);
+  const maxComboRef = useRef(0);
+  const scoreRef = useRef(0);
+  const finishedRef = useRef(false);
+  const lastJudgeRef = useRef<{ judge: Judge; at: number } | null>(null);
+  const phaseRef = useRef<Phase>("select");
+  phaseRef.current = phase;
+
+  const songs = useMemo(() => rhythmSongsByGroup(group), [group]);
+  const song = rhythmSongById(songId) ?? RHYTHM_SONGS[0];
+  // 選択中の曲の全難易度譜面 (レベル・ノーツ数表示用)。
+  const charts = useMemo(() => {
+    if (!song) return null;
+    return {
+      easy: generateChart(song, "easy"),
+      normal: generateChart(song, "normal"),
+      hard: generateChart(song, "hard"),
+      expert: generateChart(song, "expert"),
+    } as Record<RhythmDifficulty, RhythmChart>;
+  }, [song]);
+
+  const applyJudge = useCallback((j: Judge) => {
+    countsRef.current[j]++;
+    scoreRef.current += JUDGE_SCORE[j];
+    if (j === "bad" || j === "miss") {
+      comboRef.current = 0;
+    } else {
+      comboRef.current++;
+      maxComboRef.current = Math.max(maxComboRef.current, comboRef.current);
+    }
+    lastJudgeRef.current = { judge: j, at: performance.now() };
+    setHud({
+      score: scoreRef.current,
+      combo: comboRef.current,
+      counts: { ...countsRef.current },
+    });
+  }, []);
+
+  const nowMs = useCallback((): number => {
+    const audio = audioRef.current;
+    const s = songRef.current;
+    if (!audio || !s) return 0;
+    return audio.currentTime * 1000 - (s.offsetMs ?? 0);
+  }, []);
+
+  /** 判定ラインを過ぎたノーツを MISS にする (毎フレーム)。 */
+  const sweepMisses = useCallback(
+    (t: number) => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      for (let i = 0; i < chart.notes.length; i++) {
+        const n = chart.notes[i];
+        const st = noteStateRef.current[i];
+        if (!st) continue;
+        if (n.type === "tap") {
+          if (!st.head && t > n.time + 160) {
+            st.head = true;
+            applyJudge("miss");
+          }
+        } else if (n.endTime) {
+          if (!st.head && t > n.time + 160) {
+            // 頭を叩けなかったホールドは頭・尾とも MISS。
+            st.head = true;
+            st.tail = true;
+            applyJudge("miss");
+            applyJudge("miss");
+          } else if (st.head && !st.tail && t > n.endTime + 160) {
+            st.tail = true;
+            if (activeHoldRef.current[n.lane] === i) activeHoldRef.current[n.lane] = null;
+            applyJudge("miss");
+          }
+        }
+      }
+    },
+    [applyJudge],
+  );
+
+  const finish = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    const audio = audioRef.current;
+    if (audio) audio.pause();
+    const chart = chartRef.current;
+    const s = songRef.current;
+    if (!chart || !s) return;
+    // 残っている未判定はすべて MISS にする。
+    sweepMisses(Infinity);
+    const total = chart.totalJudgments;
+    const score = scoreRef.current;
+    const accuracy = total > 0 ? score / (total * 1000) : 0;
+    const rank = rankForAccuracy(accuracy);
+    const counts = { ...countsRef.current };
+    const fc = isFullCombo(counts);
+    const ap = isAllPerfect(counts, total);
+    const isNewBest = saveRhythmBest(s.id, chart.difficulty, score);
+    const best = loadRhythmBest(s.id, chart.difficulty);
+    reportGameResult("rhythm", rank === "S" || rank === "A" ? "win" : "lose", {
+      record: { key: `rhythm:score:${s.id}:${chart.difficulty}`, value: score, lowerIsBetter: false },
+    });
+    setResult({
+      score,
+      maxCombo: maxComboRef.current,
+      counts,
+      rank,
+      accuracy,
+      fullCombo: fc,
+      allPerfect: ap,
+      isNewBest,
+      best,
+    });
+    setPhase("result");
+  }, [sweepMisses]);
+
+  const startGame = useCallback(async () => {
+    const s = rhythmSongById(songId);
+    if (!s || !charts) return;
+    const chart = charts[difficulty];
+    setLoadError(null);
+    setResult(null);
+    setPhase("loading");
+    const url = await loadRhythmAudio(s);
+    if (!url) {
+      setLoadError("音源の読み込みに失敗しました。もう一度試してください。");
+      setPhase("select");
+      return;
+    }
+    const audio = new Audio(url);
+    audio.volume = volume;
+    audio.onended = () => finish();
+    audioRef.current = audio;
+    chartRef.current = chart;
+    songRef.current = s;
+    noteStateRef.current = chart.notes.map(() => ({ head: false, tail: false }));
+    activeHoldRef.current = [null, null, null, null, null];
+    pressedRef.current = [0, 0, 0, 0, 0];
+    countsRef.current = emptyJudgeCounts();
+    comboRef.current = 0;
+    maxComboRef.current = 0;
+    scoreRef.current = 0;
+    finishedRef.current = false;
+    lastJudgeRef.current = null;
+    setHud({ score: 0, combo: 0, counts: emptyJudgeCounts() });
+    setShowStart(true);
+    window.setTimeout(() => setShowStart(false), 1200);
+    try {
+      await audio.play();
+    } catch {
+      setLoadError("音声の再生を開始できませんでした。");
+      setPhase("select");
+      return;
+    }
+    setPhase("playing");
+  }, [songId, charts, difficulty, volume, finish]);
+
+  const pauseGame = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) audio.pause();
+    setPhase("paused");
+  }, []);
+
+  const resumeGame = useCallback(async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    try {
+      await audio.play();
+    } catch {
+      /* 再生できなくても進む */
+    }
+    setPhase("playing");
+  }, []);
+
+  const quitToSelect = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.onended = null;
+    }
+    audioRef.current = null;
+    setPhase("select");
+  }, []);
+
+  /** レーンを叩く (キーボード / タップ / クリック共通)。 */
+  const pressLane = useCallback(
+    (lane: number) => {
+      if (phaseRef.current !== "playing") return;
+      pressedRef.current[lane] = performance.now();
+      const chart = chartRef.current;
+      if (!chart) return;
+      const t = nowMs();
+      let bestIdx = -1;
+      let bestAbs = Infinity;
+      for (let i = 0; i < chart.notes.length; i++) {
+        const n = chart.notes[i];
+        if (n.lane !== lane) continue;
+        const st = noteStateRef.current[i];
+        if (!st || st.head) continue;
+        const a = Math.abs(t - n.time);
+        if (a <= 160 && a < bestAbs) {
+          bestAbs = a;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) return;
+      const note = chart.notes[bestIdx];
+      const judge = judgeDelta(t - note.time);
+      noteStateRef.current[bestIdx].head = true;
+      if (note.type === "hold") activeHoldRef.current[lane] = bestIdx;
+      applyJudge(judge);
+    },
+    [applyJudge, nowMs],
+  );
+
+  /** レーンから指/キーを離す (ホールドの尾の判定)。 */
+  const releaseLane = useCallback(
+    (lane: number) => {
+      const idx = activeHoldRef.current[lane];
+      if (idx == null) return;
+      activeHoldRef.current[lane] = null;
+      const chart = chartRef.current;
+      if (!chart) return;
+      const note = chart.notes[idx];
+      const st = noteStateRef.current[idx];
+      if (!note || note.type !== "hold" || !note.endTime || !st || st.tail) return;
+      st.tail = true;
+      const t = nowMs();
+      const judge =
+        Math.abs(t - note.endTime) <= 160 ? judgeDelta(t - note.endTime) : "miss";
+      applyJudge(judge);
+    },
+    [applyJudge, nowMs],
+  );
+
+  // ---- 描画ループ ----
+  useEffect(() => {
+    if (phase !== "playing") return;
+    let raf = 0;
+    const draw = (t: number) => {
+      const canvas = canvasRef.current;
+      const chart = chartRef.current;
+      if (!canvas || !chart) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const approach = APPROACH_MS[chart.difficulty];
+      const now = performance.now();
+      ctx.fillStyle = "#0b0b18";
+      ctx.fillRect(0, 0, FIELD_W, FIELD_H);
+      // レーン
+      for (let l = 0; l < 5; l++) {
+        ctx.fillStyle = l % 2 === 0 ? "#12122a" : "#0e0e20";
+        ctx.fillRect(l * LANE_W, 0, LANE_W, FIELD_H);
+        const pressedAt = pressedRef.current[l];
+        if (pressedAt > 0 && now - pressedAt < 140) {
+          ctx.fillStyle = hexToRgba(LANE_COLORS[l], 0.25);
+          ctx.fillRect(l * LANE_W, 0, LANE_W, FIELD_H);
+        }
+        ctx.strokeStyle = "rgba(255,255,255,0.08)";
+        ctx.beginPath();
+        ctx.moveTo(l * LANE_W, 0);
+        ctx.lineTo(l * LANE_W, FIELD_H);
+        ctx.stroke();
+      }
+      // ノーツ
+      for (let i = 0; i < chart.notes.length; i++) {
+        const n = chart.notes[i];
+        const st = noteStateRef.current[i];
+        if (!st) continue;
+        const x = n.lane * LANE_W;
+        const y = JUDGE_Y - ((n.time - t) / approach) * (JUDGE_Y - TOP_Y);
+        if (n.type === "tap") {
+          if (st.head) continue;
+          if (y < -40 || y > FIELD_H + 40) continue;
+          roundRectPath(ctx, x + 8, y - 13, LANE_W - 16, 26, 8);
+          ctx.fillStyle = LANE_COLORS[n.lane];
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255,255,255,0.85)";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        } else {
+          if (st.tail) continue;
+          const endY =
+            JUDGE_Y - (((n.endTime ?? n.time) - t) / approach) * (JUDGE_Y - TOP_Y);
+          if (endY < -40 && y < -40) continue;
+          if (y > FIELD_H + 40) continue;
+          const headY = st.head ? JUDGE_Y : y;
+          const barTop = Math.min(headY, endY);
+          const barBot = Math.max(headY, endY);
+          if (barBot >= TOP_Y && barTop <= FIELD_H) {
+            const top = Math.max(TOP_Y, barTop);
+            const bot = Math.min(FIELD_H, barBot);
+            if (bot > top) {
+              roundRectPath(ctx, x + 16, top, LANE_W - 32, bot - top, 8);
+              ctx.fillStyle = hexToRgba(LANE_COLORS[n.lane], 0.45);
+              ctx.fill();
+            }
+          }
+          // 尾
+          if (endY >= TOP_Y - 30 && endY <= FIELD_H + 30) {
+            roundRectPath(ctx, x + 8, endY - 8, LANE_W - 16, 16, 6);
+            ctx.fillStyle = LANE_COLORS[n.lane];
+            ctx.fill();
+          }
+          // 頭 (まだ叩いていない場合)
+          if (!st.head && y >= -40 && y <= FIELD_H + 40) {
+            roundRectPath(ctx, x + 8, y - 13, LANE_W - 16, 26, 8);
+            ctx.fillStyle = LANE_COLORS[n.lane];
+            ctx.fill();
+            ctx.strokeStyle = "rgba(255,255,255,0.85)";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
+        }
+      }
+      // 判定ライン
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      ctx.fillRect(0, JUDGE_Y - 2, FIELD_W, 4);
+      for (let l = 0; l < 5; l++) {
+        ctx.fillStyle = LANE_COLORS[l];
+        ctx.fillRect(l * LANE_W + 2, JUDGE_Y - 2, LANE_W - 4, 4);
+      }
+      // 判定ポップアップ
+      const lj = lastJudgeRef.current;
+      if (lj) {
+        const age = now - lj.at;
+        if (age < 450) {
+          const alpha = age < 300 ? 1 : 1 - (age - 300) / 150;
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = JUDGE_COLOR[lj.judge];
+          ctx.font = "bold 34px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(JUDGE_LABEL[lj.judge], FIELD_W / 2, 200);
+          ctx.globalAlpha = 1;
+        }
+      }
+    };
+    const loop = () => {
+      const audio = audioRef.current;
+      const chart = chartRef.current;
+      if (!audio || !chart) return;
+      const t = nowMs();
+      sweepMisses(t);
+      draw(t);
+      const bar = progressRef.current;
+      if (bar && audio.duration > 0) {
+        bar.style.width = `${Math.min(100, (audio.currentTime / audio.duration) * 100)}%`;
+      }
+      // 全ノーツ判定済み & 最後のノーツから 0.8 秒 → リザルトへ。
+      const allJudged = noteStateRef.current.every((st, i) => {
+        const n = chart.notes[i];
+        return st.head && (n.type === "tap" || st.tail);
+      });
+      if (allJudged) {
+        const lastEnd = chart.notes.reduce((m, n) => Math.max(m, n.endTime ?? n.time), 0);
+        if (t > lastEnd + 800) {
+          finish();
+          return;
+        }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [phase, finish, nowMs, sweepMisses]);
+
+  // ---- キーボード ----
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (phase === "playing") {
+        if (e.key === "Escape") {
+          pauseGame();
+          return;
+        }
+        const idx = (LANE_KEYS as readonly string[]).indexOf(e.key.toLowerCase());
+        if (idx >= 0 && !e.repeat) {
+          e.preventDefault();
+          pressLane(idx);
+        }
+      } else if (phase === "paused" && e.key === "Escape") {
+        void resumeGame();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (phase !== "playing") return;
+      const idx = (LANE_KEYS as readonly string[]).indexOf(e.key.toLowerCase());
+      if (idx >= 0) releaseLane(idx);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [phase, pressLane, releaseLane, pauseGame, resumeGame]);
+
+  // タブを隠したら自動ポーズ。
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden && phaseRef.current === "playing") pauseGame();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [pauseGame]);
+
+  // アンマウント時に音声を止める。
+  useEffect(() => {
+    return () => {
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.onended = null;
+      }
+    };
+  }, []);
+
+  const laneFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): number => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / rect.width;
+    return Math.max(0, Math.min(4, Math.floor(x * 5)));
+  };
+
+  // ---- 曲選択 ----
+  if (phase === "select" || phase === "loading") {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <div className="mb-4 flex items-center gap-2">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-fuchsia-500/20 text-fuchsia-400">
+            <Music size={22} />
+          </span>
+          <div>
+            <h2 className="text-lg font-black leading-tight">リズムゲーム</h2>
+            <p className="text-xs text-muted">原曲で叩くプロセカ風・5レーンノーツゲーム</p>
+          </div>
+        </div>
+
+        {/* グループタブ */}
+        <div className="mb-3 flex gap-2">
+          {(Object.keys(RHYTHM_GROUPS) as RhythmGroup[]).map((g) => {
+            const meta = RHYTHM_GROUPS[g];
+            const count = rhythmSongsByGroup(g).length;
+            const active = group === g;
+            return (
+              <button
+                key={g}
+                type="button"
+                disabled={count === 0}
+                onClick={() => {
+                  setGroup(g);
+                  const first = rhythmSongsByGroup(g)[0];
+                  if (first) setSongId(first.id);
+                }}
+                className={`rounded-full px-4 py-2 text-sm font-bold transition-all ${
+                  active
+                    ? "text-white shadow"
+                    : "border border-app bg-white/5 hover:bg-white/10"
+                } ${count === 0 ? "opacity-50" : ""}`}
+                style={active ? { background: meta.gradient } : undefined}
+              >
+                {meta.label}
+                {count === 0 && <span className="ml-1 text-[10px]">近日追加</span>}
+                {count > 0 && <span className="ml-1 text-[10px] opacity-80">{count}曲</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        {loadError && (
+          <div className="mb-3 rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm font-bold text-red-300">
+            {loadError}
+          </div>
+        )}
+
+        {songs.length === 0 ? (
+          <div className="rounded-2xl border border-app bg-white/5 p-8 text-center text-sm text-muted">
+            このグループの曲はまだありません。原曲音源が追加されるとここに並びます。
+          </div>
+        ) : (
+          <>
+            {/* 曲リスト */}
+            <div className="mb-4 space-y-2">
+              {songs.map((s) => {
+                const meta = RHYTHM_GROUPS[s.group];
+                const active = s.id === songId;
+                const best = loadRhythmBest(s.id, difficulty);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setSongId(s.id)}
+                    className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
+                      active
+                        ? "border-fuchsia-400/60 bg-fuchsia-500/10"
+                        : "border-app bg-white/5 hover:bg-white/10"
+                    }`}
+                  >
+                    <span
+                      className="grid h-14 w-14 shrink-0 place-items-center rounded-xl text-xl font-black text-white shadow"
+                      style={{ background: meta.gradient }}
+                    >
+                      {s.title.charAt(0)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-black">{s.title}</span>
+                      <span className="mt-0.5 flex items-center gap-2 text-xs text-muted">
+                        <span>{meta.artist}</span>
+                        <span className="inline-flex items-center gap-0.5">
+                          <Clock size={11} /> {formatRhythmTime(s.durationSec)}
+                        </span>
+                        <span>{s.bpm} BPM</span>
+                      </span>
+                    </span>
+                    {best > 0 && (
+                      <span className="shrink-0 text-right text-xs">
+                        <span className="block text-[10px] text-muted">ベスト</span>
+                        <span className="font-black text-amber-300">{best.toLocaleString()}</span>
+                      </span>
+                    )}
+                    <ChevronRight size={18} className="shrink-0 text-muted" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 難易度 */}
+            {song && charts && (
+              <div className="mb-4">
+                <div className="mb-2 text-xs font-bold text-muted">難易度</div>
+                <div className="grid grid-cols-4 gap-2">
+                  {RHYTHM_DIFFICULTIES.map((d) => {
+                    const c = charts[d.id];
+                    const active = difficulty === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => setDifficulty(d.id)}
+                        className={`rounded-xl border px-2 py-3 text-center transition-all ${
+                          active ? "border-transparent text-white shadow" : "border-app bg-white/5"
+                        }`}
+                        style={active ? { background: d.color } : undefined}
+                      >
+                        <span className="block text-xs font-black">{d.label}</span>
+                        <span className="mt-0.5 block text-sm font-black">Lv.{c.level}</span>
+                        <span className="block text-[10px] opacity-80">{c.notes.length}ノーツ</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 音量・スタート */}
+            <div className="mb-4 flex items-center gap-3 rounded-2xl border border-app bg-white/5 px-4 py-3">
+              <span className="text-xs font-bold text-muted">音量</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(volume * 100)}
+                onChange={(e) => setVolume(Number(e.target.value) / 100)}
+                className="flex-1 accent-fuchsia-400"
+                aria-label="音量"
+              />
+              <span className="w-10 text-right text-xs font-bold">{Math.round(volume * 100)}%</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void startGame()}
+              disabled={phase === "loading" || !song}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-fuchsia-500 py-4 text-lg font-black text-white shadow-lg shadow-fuchsia-500/30 transition-all hover:bg-fuchsia-400 active:scale-[0.98] disabled:opacity-60"
+            >
+              <Play size={22} />
+              {phase === "loading" ? "音源を読み込み中…" : "スタート"}
+            </button>
+            <p className="mt-3 text-center text-xs text-muted">
+              キーボード <b className="text-white">D F G H J</b> で叩く・レーンをタップ/クリックでもOK
+              ・Escでポーズ
+            </p>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // ---- リザルト ----
+  if (phase === "result" && result && song) {
+    const total = charts?.[difficulty]?.totalJudgments ?? 0;
+    const rankColor =
+      result.rank === "S" ? "#fbbf24" : result.rank === "A" ? "#f87171" : result.rank === "B" ? "#38bdf8" : "#94a3b8";
+    return (
+      <div className="mx-auto max-w-md text-center">
+        <div className="mb-1 text-xs font-bold tracking-widest text-muted">リザルト</div>
+        <div className="mb-1 truncate text-lg font-black">{song.title}</div>
+        <div className="mb-4 text-xs text-muted">
+          {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
+          {charts?.[difficulty]?.level}
+        </div>
+        <div
+          className="mx-auto mb-2 grid h-28 w-28 place-items-center rounded-full text-6xl font-black text-white shadow-lg"
+          style={{ background: `radial-gradient(circle at 35% 30%, ${rankColor}, #1e1b4b)` }}
+        >
+          {result.rank}
+        </div>
+        {(result.allPerfect || result.fullCombo) && (
+          <div className="mb-2">
+            <span className="rounded-full bg-gradient-to-r from-amber-400 to-pink-500 px-4 py-1 text-sm font-black text-white">
+              {result.allPerfect ? "ALL PERFECT" : "FULL COMBO"}
+            </span>
+          </div>
+        )}
+        <div className="mb-1 text-3xl font-black tabular-nums">{result.score.toLocaleString()}</div>
+        <div className="mb-4 text-sm text-muted">
+          精度 {(result.accuracy * 100).toFixed(2)}% ・ 最大コンボ {result.maxCombo}
+          {result.isNewBest && <span className="ml-2 font-black text-amber-300">NEW RECORD!</span>}
+        </div>
+        <div className="mb-6 space-y-1.5 rounded-2xl border border-app bg-white/5 p-4 text-left">
+          {(["perfect", "great", "good", "bad", "miss"] as Judge[]).map((j) => (
+            <div key={j} className="flex items-center gap-2 text-sm">
+              <span className="w-20 font-black" style={{ color: JUDGE_COLOR[j] }}>
+                {JUDGE_LABEL[j]}
+              </span>
+              <span className="h-2 flex-1 overflow-hidden rounded-full bg-white/10">
+                <span
+                  className="block h-full rounded-full"
+                  style={{
+                    width: `${total > 0 ? (result.counts[j] / total) * 100 : 0}%`,
+                    background: JUDGE_COLOR[j],
+                  }}
+                />
+              </span>
+              <span className="w-10 text-right font-bold tabular-nums">{result.counts[j]}</span>
+            </div>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => void startGame()}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-fuchsia-500 py-3 font-black text-white hover:bg-fuchsia-400 active:scale-[0.98]"
+          >
+            <RotateCcw size={18} /> もう一度
+          </button>
+          <button
+            type="button"
+            onClick={quitToSelect}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-app bg-white/5 py-3 font-black hover:bg-white/10 active:scale-[0.98]"
+          >
+            <ArrowLeft size={18} /> 曲選択へ
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ---- プレイ中 / ポーズ ----
+  return (
+    <div className="mx-auto max-w-[520px]">
+      <div className="mb-2 flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-black">{song?.title ?? ""}</div>
+          <div className="text-[11px] text-muted">
+            {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
+            {charts?.[difficulty]?.level} ・ {RHYTHM_GROUPS[song?.group ?? "illit"].label}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-lg font-black tabular-nums leading-none">
+            {hud.score.toLocaleString()}
+          </div>
+          <div className="mt-0.5 text-[10px] text-muted">SCORE</div>
+        </div>
+        {phase === "playing" && (
+          <button
+            type="button"
+            onClick={pauseGame}
+            className="grid h-9 w-9 place-items-center rounded-full border border-app bg-white/5 hover:bg-white/10"
+            aria-label="ポーズ"
+          >
+            <Pause size={16} />
+          </button>
+        )}
+      </div>
+
+      {/* コンボ */}
+      <div className="pointer-events-none relative z-10 -mb-10 mt-1 text-center">
+        {hud.combo >= 2 && (
+          <>
+            <span className="text-3xl font-black tabular-nums text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
+              {hud.combo}
+            </span>
+            <span className="ml-1 text-xs font-black text-white/80">COMBO</span>
+          </>
+        )}
+      </div>
+
+      <div className="relative overflow-hidden rounded-2xl border border-app bg-[#0b0b18]">
+        <canvas
+          ref={canvasRef}
+          width={FIELD_W}
+          height={FIELD_H}
+          className="block w-full touch-none select-none"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            pressLane(laneFromPointer(e));
+          }}
+          onPointerUp={(e) => releaseLane(laneFromPointer(e))}
+          onPointerCancel={(e) => releaseLane(laneFromPointer(e))}
+        />
+        {showStart && (
+          <div className="pointer-events-none absolute inset-0 grid place-items-center">
+            <span className="rounded-2xl bg-black/60 px-6 py-3 text-3xl font-black text-white">
+              スタート!
+            </span>
+          </div>
+        )}
+        {phase === "paused" && (
+          <div className="absolute inset-0 grid place-items-center bg-black/70">
+            <div className="w-64 rounded-2xl bg-[#17172e] p-5 text-center shadow-xl">
+              <div className="mb-4 text-xl font-black">ポーズ</div>
+              <button
+                type="button"
+                onClick={() => void resumeGame()}
+                className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl bg-fuchsia-500 py-3 font-black text-white hover:bg-fuchsia-400"
+              >
+                <Play size={18} /> つづける
+              </button>
+              <button
+                type="button"
+                onClick={() => void startGame()}
+                className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl border border-app bg-white/5 py-3 font-black hover:bg-white/10"
+              >
+                <RotateCcw size={18} /> はじめから
+              </button>
+              <button
+                type="button"
+                onClick={quitToSelect}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-app bg-white/5 py-3 font-black hover:bg-white/10"
+              >
+                <ArrowLeft size={18} /> 曲選択へ
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 進捗バー */}
+      <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
+        <div ref={progressRef} className="h-full rounded-full bg-fuchsia-400" style={{ width: "0%" }} />
+      </div>
+
+      {/* レーンキー */}
+      <div className="mt-2 grid grid-cols-5 gap-1 text-center">
+        {LANE_KEYS.map((k, i) => (
+          <div
+            key={k}
+            className="rounded-lg py-1.5 text-xs font-black uppercase"
+            style={{ background: hexToRgba(LANE_COLORS[i], 0.18), color: LANE_COLORS[i] }}
+          >
+            {k}
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-2 flex items-center justify-center gap-1 text-[11px] text-muted">
+        <Trophy size={12} />
+        ベスト {loadRhythmBest(songId, difficulty).toLocaleString()}
+      </div>
+    </div>
+  );
+}
