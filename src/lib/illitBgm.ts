@@ -81,10 +81,16 @@ const DRUMS_SWING_8BARS: number[] = [
   ...DRUM_BAR_SWING, ...DRUM_BAR_SWING, ...DRUM_BAR_SWING, ...DRUM_BAR_SWING,
 ];
 
-// ---- Magnetic (B♭ minor, 131 BPM) ----
-// サビのコード進行 (Hooktheory より): GbMaj7 → F7(b9) → Bbm7 → Cm7/Gb →
-// GbMaj7 → F7 → Bbm7 → F9/Gb。メロディは "This time I want you, you, you,
-// you like it's magnetic" のフックを中心にした 8 小節ループ。
+// ---- Magnetic (B♭ minor = D♭ major, 131 BPM) ----
+// サビのコード進行 (Roblox ピアノ譜の低音 + mymusic5 + Hooktheory より):
+// GbMaj7 → F7 → Bbm7 → Abm7 を 2 回 (8 小節)。
+// メロディは Roblox ピアノ譜 (YouTube "Magnetic - ILLIT | Roblox piano",
+// https://www.youtube.com/watch?v=aB8-TcqQVsQ, 概要欄の譜面全 86 行) の
+// サビ (21–28 行目) の最高音を声部オクターブ (F7→F4, -36) に移調したもの。
+// 3 小節目の F 連打 7 回 + Eb は @piano.eric の楽譜 (Patreon 173121298)
+// 21–23 小節目の F5 連打 + Eb5 と完全一致。Hooktheory のサビ音域 C4–Ab4 とも整合。
+// (注: 1・2 小節目の Bb / A は Roblox と @piano.eric で解釈が分かれる箇所。
+//  本ラウンドは Roblox の最高音を採用。)
 const MAGNETIC: IllitSong = {
   id: "magnetic",
   title: "Magnetic",
@@ -94,22 +100,22 @@ const MAGNETIC: IllitSong = {
   bpm: 131,
   durationSec: 160,
   melody: [
-    0, 0.5, 65, 0.5, 66, 0.5, 65, 0.5, 63, 0.5, 65, 0.5, 63, 0.5, 65, 0.5,
-    68, 0.5, 68, 0.5, 68, 0.5, 68, 0.5, 66, 0.5, 65, 0.5, 63, 0.5, 65, 0.5,
-    68, 0.5, 66, 0.5, 65, 1, 63, 0.5, 61, 0.5, 63, 1,
-    65, 0.5, 63, 0.5, 61, 0.5, 63, 0.5, 65, 1, 63, 0.5, 61, 0.5,
-    65, 0.5, 66, 0.5, 68, 0.5, 66, 0.5, 65, 0.5, 63, 0.5, 65, 1,
-    68, 1, 66, 0.5, 65, 0.5, 63, 0.5, 65, 0.5, 63, 0.5, 61, 0.5,
-    63, 0.5, 65, 0.5, 68, 0.5, 66, 0.5, 65, 1, 63, 0.5, 61, 0.5,
-    65, 1, 63, 0.5, 61, 0.5, 63, 1, 0, 1,
+    65, 0.5, 70, 0.5, 65, 0.5, 0, 0.5, 65, 0.5, 70, 0.5, 63, 1,
+    65, 0.5, 68, 0.5, 61, 0.5, 61, 0.5, 69, 0.5, 61, 1.5,
+    65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 63, 0.5,
+    65, 0.5, 68, 0.5, 61, 0.5, 61, 0.5, 68, 0.5, 61, 1.5,
+    65, 0.5, 70, 0.5, 65, 0.5, 0, 0.5, 65, 0.5, 70, 0.5, 63, 1,
+    65, 0.5, 68, 0.5, 61, 0.5, 61, 0.5, 69, 0.5, 61, 1.5,
+    65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 65, 0.5, 63, 0.5,
+    65, 0.5, 68, 0.5, 61, 0.5, 61, 0.5, 68, 0.5, 61, 1.5,
   ],
   harmony: [
-    54, 2, 58, 2, 53, 2, 57, 2, 58, 2, 61, 2, 60, 2, 63, 2,
-    54, 2, 58, 2, 53, 2, 57, 2, 58, 2, 61, 2, 53, 2, 57, 2,
+    54, 2, 58, 2, 53, 2, 57, 2, 58, 2, 61, 2, 56, 2, 59, 2,
+    54, 2, 58, 2, 53, 2, 57, 2, 58, 2, 61, 2, 56, 2, 59, 2,
   ],
   bass: [
-    42, 2, 42, 2, 41, 2, 41, 2, 46, 2, 46, 2, 48, 2, 48, 2,
-    42, 2, 42, 2, 41, 2, 41, 2, 46, 2, 46, 2, 41, 2, 41, 2,
+    42, 2, 42, 2, 41, 2, 41, 2, 46, 2, 46, 2, 44, 2, 44, 2,
+    42, 2, 42, 2, 41, 2, 41, 2, 46, 2, 46, 2, 44, 2, 44, 2,
   ],
   drums: DRUMS_8BARS,
 };
@@ -123,8 +129,8 @@ const LUCKY_GIRL_SYNDROME: IllitSong = {
   title: "Lucky Girl Syndrome",
   album: "SUPER REAL ME",
   year: 2024,
-  key: "F major",
-  bpm: 120,
+  key: "B♭ Lydian",
+  bpm: 121,
   durationSec: 140,
   melody: [
     79, 0.5, 79, 0.5, 77, 0.5, 79, 0.5, 77, 0.5, 76, 0.5, 77, 0.5, 79, 0.5,
@@ -295,8 +301,8 @@ const PIMPLE: IllitSong = {
   title: "Pimple",
   album: "I'LL LIKE YOU",
   year: 2024,
-  key: "G major (推定)",
-  bpm: 124,
+  key: "E major",
+  bpm: 105,
   durationSec: 160,
   melody: ev(`
     74 0.5 74 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 79 0.5
@@ -344,7 +350,7 @@ const LITTLE_MONSTER: IllitSong = {
   title: "Little Monster",
   album: "bomb",
   year: 2025,
-  key: "G minor",
+  key: "B♭ major",
   bpm: 128,
   durationSec: 149,
   melody: ev(`
@@ -369,7 +375,7 @@ const DO_THE_DANCE: IllitSong = {
   title: "Do the Dance (빌려온 고양이)",
   album: "bomb",
   year: 2025,
-  key: "C# minor",
+  key: "E major",
   bpm: 130,
   durationSec: 188,
   melody: ev(`
@@ -493,7 +499,7 @@ const NOT_ME: IllitSong = {
   title: "Not Me",
   album: "NOT CUTE ANYMORE",
   year: 2025,
-  key: "C# major",
+  key: "C# Phrygian Dominant",
   bpm: 160,
   durationSec: 154,
   melody: ev(`
@@ -517,8 +523,8 @@ const GRWM: IllitSong = {
   title: "GRWM (Get Ready With Me)",
   album: "MAMIHLAPINATAPAI",
   year: 2026,
-  key: "A major (推定)",
-  bpm: 122,
+  key: "E major",
+  bpm: 162,
   durationSec: 168,
   melody: ev(`
     76 0.5 74 0.5 73 0.5 74 0.5 76 0.5 78 0.5 76 0.5 74 0.5
@@ -542,8 +548,8 @@ const ITS_ME: IllitSong = {
   title: "It's Me",
   album: "MAMIHLAPINATAPAI",
   year: 2026,
-  key: "B♭ major (推定)",
-  bpm: 146,
+  key: "B♭ minor",
+  bpm: 147,
   durationSec: 138,
   melody: ev(`
     77 0.5 77 0.5 79 0.5 77 0.5 75 0.5 77 0.5 79 0.5 82 0.5
@@ -566,8 +572,8 @@ const PAW_PAW: IllitSong = {
   title: "Paw, Paw!",
   album: "MAMIHLAPINATAPAI",
   year: 2026,
-  key: "C# major",
-  bpm: 140,
+  key: "B♭ minor",
+  bpm: 143,
   durationSec: 150,
   melody: ev(`
     73 0.5 73 0.5 76 0.5 75 0.5 73 0.5 71 0.5 73 0.5 73 0.5
@@ -590,8 +596,8 @@ const MAMIHLAPINATAPAI: IllitSong = {
   title: "Mamihlapinatapai",
   album: "MAMIHLAPINATAPAI",
   year: 2026,
-  key: "E major (推定)",
-  bpm: 124,
+  key: "D major",
+  bpm: 123,
   durationSec: 181,
   melody: ev(`
     76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 78 0.5 76 0.5 74 0.5
@@ -638,7 +644,7 @@ const SUPER_IN_LOVE: IllitSong = {
   title: "Super in Love",
   album: "BREAK EVEN",
   year: 2026,
-  key: "G major (推定)",
+  key: "B♭ major",
   bpm: 120,
   durationSec: 179,
   melody: ev(`
@@ -662,7 +668,7 @@ const MORE: IllitSong = {
   title: "More",
   album: "BREAK EVEN",
   year: 2026,
-  key: "C major (推定)",
+  key: "E minor",
   bpm: 139,
   durationSec: 173,
   melody: ev(`
@@ -687,7 +693,7 @@ const YOURE_UNDER_ARREST: IllitSong = {
   title: "You're Under Arrest (체포하겠어)",
   album: "BREAK EVEN",
   year: 2026,
-  key: "C minor (推定)",
+  key: "C minor",
   bpm: 146,
   durationSec: 181,
   melody: ev(`
@@ -711,8 +717,8 @@ const POP: IllitSong = {
   title: "Pop",
   album: "BREAK EVEN",
   year: 2026,
-  key: "D major (推定)",
-  bpm: 128,
+  key: "B minor",
+  bpm: 127,
   durationSec: 143,
   melody: ev(`
     74 0.5 74 0.5 78 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5
@@ -761,8 +767,8 @@ const TOPPING: IllitSong = {
   title: "Topping",
   album: "Toki Yo Tomare",
   year: 2025,
-  key: "F major (推定)",
-  bpm: 122,
+  key: "E♭ major",
+  bpm: 119,
   durationSec: 166,
   melody: ev(`
     77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5 77 0.5 79 0.5
@@ -1120,9 +1126,6 @@ function midiFreq(m: number): number {
   return 440 * 2 ** ((m - 69) / 12);
 }
 
-/** square のエンベロープ (MarioBros.tsx の SQUARE_ENV と同じ階段状減衰)。 */
-const SQUARE_ENV: number[] = [8, 7, 6, 5, 5, 4, 4, 0];
-
 let illitAudioCtx: AudioContext | null = null;
 let illitTimer: ReturnType<typeof setInterval> | null = null;
 let illitSong: IllitSong | null = null;
@@ -1187,16 +1190,15 @@ function illitSquareNote(ctx: AudioContext, freq: number, start: number, dur: nu
     const g = ctx.createGain();
     o.type = "square";
     o.frequency.value = freq;
-    const frame = 1 / 60;
-    let level = 0;
-    for (let i = 0; i < SQUARE_ENV.length; i++) {
-      const t = start + i * frame;
-      if (t >= start + dur) break;
-      level = (vol * SQUARE_ENV[i]) / 8;
-      g.gain.setValueAtTime(level, t);
-    }
-    g.gain.setValueAtTime(level, start + dur);
-    g.gain.linearRampToValueAtTime(0.0001, start + dur + 0.005);
+    // 旧: MarioBros と同じ SQUARE_ENV (8 フレーム=0.133s で 0 まで減衰)。
+    // 0.5 拍以上の長いメロディ音が 0.133s で無音になり、曲がブツ切れに
+    // 聴こえる原因だった。ILLIT はボーカル物のため illitTriNote と同じ
+    // サステイン型に変更: 立ち上がり→やや減衰して保持→末尾でリリース。
+    const sustainEnd = Math.max(start + 0.005, start + dur - 0.03);
+    g.gain.setValueAtTime(vol, start);
+    g.gain.linearRampToValueAtTime(vol * 0.7, Math.min(start + 0.06, sustainEnd));
+    g.gain.setValueAtTime(vol * 0.7, sustainEnd);
+    g.gain.linearRampToValueAtTime(0.0001, start + dur);
     o.connect(g);
     g.connect(ctx.destination);
     o.start(start);
@@ -1351,7 +1353,8 @@ function illitTick(): void {
     const m = song.melody[illitMelIdx];
     const b = song.melody[illitMelIdx + 1];
     const dur = b * beatSec;
-    if (m > 0) illitSquareNote(ctx, midiFreq(m), illitMelNext, dur, 0.05 * illitVolume);
+    // メロディはリードのため 0.07 (ハモリ 0.04・ベース 0.05 より大きく)。
+    if (m > 0) illitSquareNote(ctx, midiFreq(m), illitMelNext, dur, 0.07 * illitVolume);
     illitMelNext += dur;
     illitMelIdx += 2;
   }
