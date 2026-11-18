@@ -20,6 +20,8 @@ export type FighterStartInfo = {
   opponentId?: string;
   /** P1-1: クイックプレイで組んだ試合かどうか。 */
   quickplay?: boolean;
+  /** 196F: 両スロットのカラー番号 [1P, 2P] (0-7)。サーバーが fighter:start に載せる。 */
+  colors?: [number, number];
 };
 
 /** P1-1: 戦闘力 (Elo レート) の増減。サーバーが fighter:end に載せる。 */
@@ -107,11 +109,14 @@ export function resolveStageWishes(creatorWishes: string[], joinerWishes: string
  *   勝者が送っても無視される (サーバーは敗者の指名だけを採用する)。
  * - changeChar: キャラを変えて再戦する (true のとき charId が新しいキャラ)。
  * - charId: changeChar のときの自分の新しいキャラ。承諾側は自分の
- *   新しいキャラ (変えない場合は今のキャラ) を送る。 */
+ *   新しいキャラ (変えない場合は今のキャラ) を送る。
+ * - color: 196F。自分のカラー番号 (0-7)。リマッチでも送る (同じキャラ
+ *   でも色は維持される)。 */
 export type FighterRematchOptions = {
   stageId?: string;
   changeChar?: boolean;
   charId?: CharacterId;
+  color?: number;
 };
 
 /** P0-3 本物のリマッチ (サーバー側 `fighter:rematch` と対になる設計):
@@ -487,11 +492,12 @@ function bindListeners() {
  * P1-3: stageWishes (第1〜第3希望) も送る。サーバーが未対応なら無視され、
  * stageId がそのまま使われる (旧動作)。第1希望は stageId と同じものを
  * 送ること (希望が無ければ [stageId] だけ送る)。 */
-export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[]): Promise<FighterAck> {
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[] } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
+  if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (typeof stocks === "number") payload.stocks = stocks;
   if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
@@ -511,10 +517,11 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
  * P1-3: stageWishes (第1〜第3希望) も送る。サーバーが参加時に両者の
  * 希望を解決し、決まったステージで試合を始める (未対応なら作成者の
  * ステージのまま)。第1希望は自分が選んだステージにすること。 */
-export async function joinMatch(code: string, charId?: CharacterId, stageWishes?: string[]): Promise<FighterAck> {
+export async function joinMatch(code: string, charId?: CharacterId, stageWishes?: string[], color?: number): Promise<FighterAck> {
   bindListeners();
-  const payload: { matchId: string; charId?: CharacterId; stageWishes?: string[] } = { matchId: code.trim().toUpperCase() };
+  const payload: { matchId: string; charId?: CharacterId; stageWishes?: string[]; color?: number } = { matchId: code.trim().toUpperCase() };
   if (charId) payload.charId = charId;
+  if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   const res = await emitWithAck("fighter:join", payload);
   if (res.ok && res.matchId) {
@@ -537,10 +544,11 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
  * 希望を解決する (未対応ならランダム)。
  * O-QOFF: ruleAny が true のときはストック・制限時間を送らない
  * (サーバーは既定値で受け、相手のルールを採用する)。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean): Promise<FighterAck> {
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number } = {};
   if (charId) payload.charId = charId;
+  if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (ruleAny === true) payload.ruleAny = true;
   else {
     if (typeof stocks === "number") payload.stocks = stocks;
@@ -609,10 +617,11 @@ export function leaveMatch() {
 export async function requestRematch(opts?: FighterRematchOptions): Promise<FighterAck> {
   bindListeners();
   if (!matchId) return { ok: false, error: "failed" };
-  const payload: { matchId: string; stageId?: string; changeChar?: boolean; charId?: CharacterId } = { matchId };
+  const payload: { matchId: string; stageId?: string; changeChar?: boolean; charId?: CharacterId; color?: number } = { matchId };
   if (opts?.stageId) payload.stageId = opts.stageId;
   if (opts?.changeChar) payload.changeChar = true;
   if (opts?.charId) payload.charId = opts.charId;
+  if (typeof opts?.color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(opts.color)));
   return emitWithAck("fighter:rematch", payload);
 }
 
@@ -623,9 +632,10 @@ export async function requestRematch(opts?: FighterRematchOptions): Promise<Figh
 export async function respondRematch(accept: boolean, opts?: FighterRematchOptions): Promise<FighterAck> {
   bindListeners();
   if (!matchId) return { ok: false, error: "failed" };
-  const payload: { matchId: string; accept: boolean; stageId?: string; charId?: CharacterId } = { matchId, accept };
+  const payload: { matchId: string; accept: boolean; stageId?: string; charId?: CharacterId; color?: number } = { matchId, accept };
   if (opts?.stageId) payload.stageId = opts.stageId;
   if (opts?.charId) payload.charId = opts.charId;
+  if (typeof opts?.color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(opts.color)));
   return emitWithAck("fighter:rematch", payload);
 }
 
