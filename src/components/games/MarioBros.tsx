@@ -58,6 +58,10 @@ const FIREBALL_SPEED = 380;
 const FIREBALL_MAX = 2; // 同時に出せる火の玉 (本家通り2発)
 const FIRE_COOLDOWN = 0.25;
 const STAR_TIME = 10; // スターの無敵時間 (秒)
+/** タイマーの進み方 (本家通り。1 タイマー秒 = 0.4 実秒。400 秒 = 160 実秒)。
+ *  出典: MarioWiki「400 seconds on the timer is equal to 160 seconds in real time」、
+ *  TASVideos (24F ごとにタイマーが 1 減る)。 */
+const TIMER_RATE = 2.5;
 const BOWSER_HP = 5; // クッパを倒すのに必要な火の玉の数 (本家通り5発)
 const SMALL_H = 28;
 const BIG_H = 50;
@@ -222,6 +226,7 @@ interface FirebarEnt {
   cy: number; // 支点の中心 y (px)
   len: number; // 腕の長さ (px)
   speed: number; // 角速度 (rad/s)
+  dir: 1 | -1; // 回転方向 (本家の FirebarSpinDirData。1 = 時計回り)
   angle: number; // 現在の角度 (rad)
 }
 
@@ -242,6 +247,9 @@ interface World {
   bonusReturn: { stageIdx: number; x: number; timeLeft: number } | null; // コイン部屋から戻る先 (残り時間も復元)
   fireCooldown: number;
   swimT: number;
+  podobooT: number; // 次のポドブー出現までの時間 (城ステージ)
+  multiHits: Map<string, { left: number; t0: number }>; // 複数コインブロックの残り枚数・開始時刻 (hard2)
+  cannonT: number[]; // キラー砲台ごとの次の発射までの時間 (hard2)
   fireQueued: boolean;
   runT: number; // B を離してからのダッシュ猶予 (本家は 9F)
   timeUp: boolean; // タイムアップで死んだ (TIME UP 表示用)
@@ -352,6 +360,7 @@ type SfxName =
   | "pop" // 花火の破裂音
   | "sprout" // パワーアップがブロックからせり出る音 (上昇スイープ)
   | "checkpoint" // 中間ポイント通過のチャイム
+  | "spring" // スプリングの跳ねる音 (hard2。短い上昇スイープ)
   | "tink"; // 火の玉が甲羅・メットに当たって弾かれる音
 
 /** ホワイトノイズの短い破裂 (レンガ破壊・踏みつけ用)。 */
@@ -724,6 +733,10 @@ function playSfx(muted: boolean, name: SfxName) {
       // 中間ポイント通過のチャイム (C5→G5)
       tone(ctx, 523, 0.08, "square", 0.06);
       tone(ctx, 784, 0.16, "square", 0.06, undefined, 0.08);
+      break;
+    case "spring":
+      // スプリングの跳ねる音 (短い上昇スイープ 300→900Hz・0.18秒)
+      tone(ctx, 300, 0.18, "square", 0.08, 900);
       break;
     case "tink":
       tone(ctx, 1800, 0.05, "square", 0.06);
@@ -1645,8 +1658,9 @@ function writeMarioSave(data: Omit<MarioSave, "v">): void {
   }
 }
 
-/** ワールドの現在状態をオートセーブする。 */
-function saveMarioProgress(w: World): void {
+/** ワールドの現在状態をオートセーブする。
+ *  opts.timeLeft を渡すとその値を保存する (死亡時はその面の初期時間に戻す。196T N3)。 */
+function saveMarioProgress(w: World, opts?: { timeLeft?: number }): void {
   writeMarioSave({
     stageIdx: w.stageIdx,
     score: w.score,
@@ -1655,7 +1669,7 @@ function saveMarioProgress(w: World): void {
     big: w.player.big,
     fire: w.player.fire,
     checkpoint: w.checkpointHit ? { x: w.respawnX, y: w.respawnY } : null,
-    timeLeft: w.timeLeft,
+    timeLeft: opts?.timeLeft ?? w.timeLeft,
   });
 }
 
@@ -1692,23 +1706,22 @@ function createWorld(
   const enemies: Enemy[] = level.enemies
     .map((e) => {
       const size = ENEMY_SIZE[e.kind];
+      // 本家通り、歩行型の敵は全て 0.5 px/f = 60 px/s (SMBDIS NormalXSpdData $f8)。
+      // パックン・ジュゲム・ハンマー・ゲッソーはその場に留まるので 0。
+      // キラーは砲台から左へ 150 px/s で飛ぶ (hard2)。
       const baseVx =
-        e.kind === "flyer"
-          ? -70
-          : e.kind === "turtle"
-            ? -55
-            : e.kind === "buzzy"
-              ? -50
-              : e.kind === "spiny"
-                ? -45
-                : e.kind === "cheep"
-                  ? -60
-                  : e.kind === "piranha" || e.kind === "lakitu" || e.kind === "hammer" || e.kind === "blooper"
-                    ? 0
-                    : -45;
-      // 水中の敵 (地上の敵) はゆっくり。プクプク・ゲッソーは水中の生き物なのでそのまま。
+        e.kind === "piranha" || e.kind === "lakitu" || e.kind === "hammer" || e.kind === "blooper"
+          ? 0
+          : e.kind === "bullet"
+            ? -150
+            : -60;
+      // 水中の敵 (地上の敵) はゆっくり。プクプク・ゲッソー・空飛ぶプクプクは水中の生き物なのでそのまま。
       const vx =
-        e.kind === "cheep" || e.kind === "blooper" ? baseVx : swim ? baseVx * 0.5 : baseVx;
+        e.kind === "cheep" || e.kind === "blooper" || e.kind === "flycheep"
+          ? baseVx
+          : swim
+            ? baseVx * 0.5
+            : baseVx;
       return {
         kind: e.kind,
         x: e.x,
@@ -1751,6 +1764,7 @@ function createWorld(
       cy: f.y * TILE + TILE / 2,
       len: f.len * TILE,
       speed: f.speed,
+      dir: f.dir ?? 1,
       angle: f.phase ?? 0,
     })),
     mushrooms: [],
@@ -1782,6 +1796,9 @@ function createWorld(
     bonusReturn: bonusReturn ?? null,
     fireCooldown: 0,
     swimT: 0,
+    podobooT: 2,
+    multiHits: new Map(),
+    cannonT: (spec.cannons ?? []).map(() => 1 + Math.random() * 1.5),
     fireQueued: false,
     runT: 0,
     timeUp: false,
@@ -1840,7 +1857,7 @@ function tileAt(w: World, tx: number, ty: number): string {
 function isSolid(ch: string): boolean {
   return (
     ch === "#" || ch === "B" || ch === "?" || ch === "M" || ch === "=" || ch === "P" || ch === "U" ||
-    ch === "F" || ch === "S" || ch === "C"
+    ch === "F" || ch === "S" || ch === "C" || ch === "Q" || ch === "J" || ch === "K"
   );
 }
 
@@ -1849,13 +1866,17 @@ function isHidden(ch: string): boolean {
   return ch === "H" || ch === "h";
 }
 
-/** プレイヤーの体の中心の列にツタがあるか。あればその列 (タイル x) を返す。なければ -1。 */
+/** プレイヤーの体が重なる列にツタがあるか。あればその列 (タイル x) を返す。なければ -1。
+ *  中心の列だけでなく体全体で判定するので、ジャンプ中にツタへの引っかかりが良い。 */
 function vineColumnAt(w: World, p: Player): number {
-  const txc = Math.floor((p.x + p.w / 2) / TILE);
+  const tx0 = Math.floor(p.x / TILE);
+  const tx1 = Math.floor((p.x + p.w - 1) / TILE);
   const ty0 = Math.floor(p.y / TILE);
   const ty1 = Math.floor((p.y + p.h - 1) / TILE);
-  for (let ty = ty0; ty <= ty1; ty++) {
-    if (tileAt(w, txc, ty) === "V") return txc;
+  for (let tx = tx0; tx <= tx1; tx++) {
+    for (let ty = ty0; ty <= ty1; ty++) {
+      if (tileAt(w, tx, ty) === "V") return tx;
+    }
   }
   return -1;
 }
@@ -2098,7 +2119,8 @@ function spawnPowerUp(w: World, tx: number, ty: number, kind: "mushroom" | "fire
     kind,
     x: tx * TILE + 3,
     y: ty * TILE - 4, // ブロックの中からせり上がる
-    vx: 90,
+    // ファイアフラワーは出現位置で静止する (本家通り)。キノコ・スター・1UP は歩く。
+    vx: kind === "fire" ? 0 : 90,
     vy: 0,
     w: 26,
     h: 26,
@@ -2133,6 +2155,23 @@ function activateBlock(w: World, tx: number, ty: number) {
     setTile(w, tx, ty, "U");
     w.bumps.push({ tx, ty, t: 0 });
     spawnPowerUp(w, tx, ty, "star");
+  } else if (ch === "Q") {
+    // 複数コインブロック (hard2)。叩くたびにコイン 1 枚。5 枚まで、または最初の 1 撃から
+    // 5 秒経つと使い済みになる (本家 SMB1 のマルチコインブロック相当)。
+    const key = `${tx},${ty}`;
+    let st = w.multiHits.get(key);
+    if (!st) {
+      st = { left: 5, t0: w.time };
+      w.multiHits.set(key, st);
+    }
+    st.left -= 1;
+    w.bumps.push({ tx, ty, t: 0 });
+    w.pops.push({ x: tx * TILE + TILE / 2, y: ty * TILE - 8, vy: -420, t: 0 });
+    collectCoin(w, tx * TILE + TILE / 2, ty * TILE - 10);
+    if (st.left <= 0 || w.time - st.t0 >= 5) {
+      setTile(w, tx, ty, "U");
+      w.multiHits.delete(key);
+    }
   } else if (ch === "H") {
     // 隠し 1UP ブロック (現れる)
     setTile(w, tx, ty, "U");
@@ -2183,12 +2222,46 @@ function comboScore(w: World, chain: number, x: number, y: number) {
   addScore(w, pts, x, y, `+${pts}`);
 }
 
+/** ポドブー (城の溶岩から飛び出す火の玉。本家通り、踏めない・火の玉が効かない・スターのみ倒せる)。
+ *  画面内の溶岩の列からランダムに 1 体、初速 -800 で打ち上げる (約 3.2 タイルの高さまで飛ぶ)。 */
+function spawnPodoboo(w: World) {
+  if (w.level.spec.theme !== "castle") return;
+  const actives = w.enemies.filter((e) => e.alive && e.kind === "podoboo").length;
+  if (actives >= 3) return;
+  const cols: number[] = [];
+  const x0 = Math.max(0, Math.floor(w.cameraX / TILE));
+  const x1 = Math.min(w.level.width - 1, Math.floor((w.cameraX + VIEW_W) / TILE));
+  for (let tx = x0; tx <= x1; tx++) {
+    if (isLavaColumn(w, tx)) cols.push(tx);
+  }
+  if (cols.length === 0) return;
+  const tx = cols[Math.floor(Math.random() * cols.length)];
+  w.enemies.push({
+    kind: "podoboo",
+    x: tx * TILE + 3,
+    y: GROUND_ROW * TILE - 26,
+    vx: 0,
+    vy: -800,
+    w: 26,
+    h: 26,
+    alive: true,
+    onGround: false,
+    active: true,
+    shell: false,
+    shellMoving: false,
+    t: 0,
+    baseY: 0,
+    state: 0,
+    t2: 0,
+  });
+}
+
 /** 敵を踏んだときの処理。 */
 function stompEnemy(w: World, e: Enemy) {
   const p = w.player;
   const bounce = w.input.jump ? -480 : -300;
-  // トゲゾー・ゲッソーは踏めない (本家通り、踏むとダメージ)
-  if (e.kind === "spiny" || e.kind === "blooper") {
+  // トゲゾー・ゲッソー・ポドブーは踏めない (本家通り、踏むとダメージ)
+  if (e.kind === "spiny" || e.kind === "blooper" || e.kind === "podoboo") {
     hurtPlayer(w);
     // 小マリオで踏んで死んだ場合、死亡ジャンプ (-560) を上書きしない
     if (!p.dead) p.vy = -320;
@@ -2197,7 +2270,7 @@ function stompEnemy(w: World, e: Enemy) {
   // パタパタは踏むとノコノコになる (本家通り)
   if (e.kind === "flyer") {
     e.kind = "turtle";
-    e.vx = e.vx >= 0 ? -55 : 55;
+    e.vx = e.vx >= 0 ? -60 : 60;
     e.h = 32;
     e.y += 24 - 32;
     addScore(w, 100, e.x + e.w / 2, e.y, "+100");
@@ -2463,7 +2536,7 @@ function updateFirebars(w: World, dt: number) {
   const p = w.player;
   if (p.dead) return;
   for (const f of w.firebars) {
-    f.angle += f.speed * dt;
+    f.angle += f.speed * f.dir * dt;
     for (let d = 16; d <= f.len; d += 16) {
       const bx = f.cx + Math.cos(f.angle) * d;
       const by = f.cy + Math.sin(f.angle) * d;
@@ -2627,8 +2700,52 @@ function update(
     return;
   }
 
-  // タイマー
-  w.timeLeft -= dt;
+  // タイマー (本家通り、タイマー表示の 1 秒 = 0.4 実秒で進む)
+  w.timeLeft -= dt * TIMER_RATE;
+  // ポドブー: 城ステージで溶岩から定期的に飛び出す
+  if (w.level.spec.theme === "castle" && !p.dead && !w.clearing && !w.bossClear) {
+    w.podobooT -= dt;
+    if (w.podobooT <= 0) {
+      w.podobooT = 2.0 + Math.random() * 1.5;
+      spawnPodoboo(w);
+    }
+  }
+  // キラー砲台 (hard2): 砲台が画面内にある間、2.2〜3.0 秒ごとにキラーを左へ発射する。
+  // 画面内のキラーは 6 体まで (弾幕になりすぎないよう)。
+  if (!p.dead && !w.clearing && !w.bossClear) {
+    const cannons = w.level.spec.cannons ?? [];
+    for (let ci = 0; ci < cannons.length; ci++) {
+      const c = cannons[ci];
+      const cx = c.x * TILE;
+      if (cx < w.cameraX - 64 || cx > w.cameraX + VIEW_W + 64) continue;
+      w.cannonT[ci] -= dt;
+      if (w.cannonT[ci] <= 0) {
+        w.cannonT[ci] = 2.2 + Math.random() * 0.8;
+        const actives = w.enemies.filter((e) => e.alive && e.kind === "bullet").length;
+        if (actives < 6) {
+          w.enemies.push({
+            kind: "bullet",
+            x: cx - 30,
+            y: (GROUND_ROW - c.h) * TILE + 3,
+            vx: -150,
+            vy: 0,
+            w: 30,
+            h: 26,
+            alive: true,
+            onGround: false,
+            active: true,
+            shell: false,
+            shellMoving: false,
+            t: 0,
+            baseY: 0,
+            state: 0,
+            t2: 0,
+          });
+          playSfx(w.muted, "pop");
+        }
+      }
+    }
+  }
   if (w.timeLeft <= 0) {
     w.timeLeft = 0;
     die(w, true);
@@ -2779,7 +2896,9 @@ function update(
         p.climbX = vc * TILE + TILE / 2;
         p.vx = 0;
         p.x = p.climbX - p.w / 2;
-        p.vy = inp.jump ? -95 : inp.down ? 95 : 0;
+        // 本家 SMB1 のツタ登り速度 (SMBDIS Climb_Y_SpeedData / Climb_Y_MForceData):
+        // 上 -0.875 px/f、下 +0.996 px/f (×120 換算で -105 / +120 px/s)。
+        p.vy = inp.jump ? -105 : inp.down ? 120 : 0;
       }
     }
   }
@@ -2899,6 +3018,19 @@ function update(
     p.jumpRow = row;
   }
   if (res.bump) activateBlock(w, res.bump.tx, res.bump.ty);
+  // スプリング (hard2): バネの上に着地すると大きく跳ねる (初速 -880)。
+  // ジャンプボタンを押していればさらに高く (-960)。着地のたびに発動する。
+  if (res.landed) {
+    const springTx = Math.floor((p.x + p.w / 2) / TILE);
+    const springTy = Math.floor((p.y + p.h) / TILE);
+    if (tileAt(w, springTx, springTy) === "J") {
+      p.vy = inp.jump ? -960 : -880;
+      p.onGround = false;
+      p.coyote = 0;
+      p.jumpHeld = false;
+      playSfx(w.muted, "spring");
+    }
+  }
   if (p.onGround && Math.abs(p.vx) > 20) p.runPhase += dt * Math.abs(p.vx) * 0.06;
 
   // 敵の更新
@@ -2928,16 +3060,24 @@ function update(
       e.x += Math.max(-60, Math.min(60, targetX - e.x)) * dt * 2;
       e.y = e.baseY - e.h / 2 + Math.sin(e.t * 1.8) * 8;
       if (e.t2 <= 0) {
-        e.t2 = 2.6 + Math.random() * 1.2;
+        // 本家通り、ジュゲムは約 2.1 秒ごとに卵を投げる (FrenzyEnemyTimer $80 = 128F)。
+        e.t2 = 2.1 + Math.random() * 0.3;
         // トゲゾーの卵を落とす (画面に 3 個まで)
         const eggs = w.enemies.filter((o) => o.alive && o.kind === "spiny" && o.state === 1).length;
         if (eggs < 3 && e.x > w.cameraX - 40 && e.x < w.cameraX + VIEW_W + 40) {
+          // 本家 SMB1 の意図された仕様: 卵はマリオのいる方向へ弧を描いて飛ぶ。
+          // CreateSpiny は横速度を計算するが、jsr SmallBBox が A を壊すバグで
+          // 出荷版は真下に落ちる。本ゲームでは意図された挙動を再現する
+          // (落下時間でマリオの位置に届く横速度 + 少しのランダム)。
+          const dx = p.x + p.w / 2 - (e.x + e.w / 2);
+          const vxEgg =
+            Math.max(-180, Math.min(180, dx * 1.8)) + (Math.random() - 0.5) * 40;
           spawned.push({
             kind: "spiny",
             x: e.x + e.w / 2 - 13,
             y: e.y + e.h,
-            vx: 0,
-            vy: 0,
+            vx: vxEgg,
+            vy: -140,
             w: 26,
             h: 26,
             alive: true,
@@ -2969,6 +3109,21 @@ function update(
       // プクプク: 左へ泳ぎながら上下にゆらゆら
       e.x += e.vx * dt;
       e.y = e.baseY - e.h / 2 + Math.sin(e.t * 2.2) * 26;
+      if (e.x < w.cameraX - 120) e.alive = false;
+      continue;
+    }
+    if (e.kind === "flycheep") {
+      // 空飛ぶプクプク (hard2): 地上ステージの空を左へ飛びながら上下にゆらゆら。
+      // プクプクと同じ動き。画面外に出たら消える。
+      e.x += e.vx * dt;
+      e.y = e.baseY - e.h / 2 + Math.sin(e.t * 2.2) * 26;
+      if (e.x < w.cameraX - 120) e.alive = false;
+      continue;
+    }
+    if (e.kind === "bullet") {
+      // キラー (hard2): 砲台から左へまっすぐ飛ぶ。重力なし・壁もすり抜ける。
+      // 画面外 (左) に出たら消える。
+      e.x += e.vx * dt;
       if (e.x < w.cameraX - 120) e.alive = false;
       continue;
     }
@@ -3011,14 +3166,24 @@ function update(
       killInLava(w, e);
       continue;
     }
+    // ポドブー: 溶岩から飛び出し、放物線を描いて溶岩に戻る (壁や床とは衝突しない)
+    if (e.kind === "podoboo") {
+      e.vy = Math.min(e.vy + GRAV_ITEM * dt, MAX_FALL);
+      e.y += e.vy * dt;
+      if (e.vy > 0 && e.y + e.h >= GROUND_ROW * TILE + 4) e.alive = false;
+      continue;
+    }
     // 歩行型 (クリボー・ノコノコ・メット・トゲゾー・甲羅・卵)
     if (e.kind === "spiny" && e.state === 1) {
-      // トゲゾーの卵: 落ちて、着地でかえる
+      // トゲゾーの卵: マリオの方向へ弧を描いて落ち、着地でかえる。
+      // 壁やブロックに当たると跳ね返る (意図された仕様)。
       e.vy = Math.min(e.vy + GRAV_ITEM * dt, MAX_FALL);
+      const hitWall = moveX(w, e, dt);
+      if (hitWall) e.vx = -e.vx;
       const r = moveY(w, e, dt);
       if (r.landed) {
         e.state = 0;
-        e.vx = p.x + p.w / 2 < e.x + e.w / 2 ? 45 : -45;
+        e.vx = p.x + p.w / 2 < e.x + e.w / 2 ? 60 : -60;
       }
       killInLava(w, e);
       if (e.y > LEVEL_ROWS * TILE + 80) e.alive = false;
@@ -3078,7 +3243,7 @@ function update(
   for (const s of w.enemies) {
     if (!s.alive || !s.shell || !s.shellMoving) continue;
     for (const e of w.enemies) {
-      if (!e.alive || e === s || e.shell) continue;
+      if (!e.alive || e === s || e.shell || e.kind === "podoboo") continue;
       if (rectsOverlap(s.x, s.y, s.w, s.h, e.x, e.y, e.w, e.h)) {
         e.alive = false;
         w.squashes.push({ x: e.x, y: e.y + e.h - 8, w: e.w, t: 0 });
@@ -3150,22 +3315,25 @@ function update(
       m.y -= 44 * dt;
       continue;
     }
-    m.vy = Math.min(m.vy + GRAV_ITEM * dt, MAX_FALL);
-    m.onGround = false;
-    const hitWall = moveX(w, m, dt);
-    if (hitWall) m.vx = -m.vx;
-    const r = moveY(w, m, dt);
-    if (r.landed) {
-      m.onGround = true;
-      // 面白み: キノコは着地すると小さく跳ねる (本家は滑るだけだが、跳ねる方が楽しい)
-      m.vy = -330;
+    // ファイアフラワーは出現位置で静止する (本家通り)。重力も移動もしない。
+    if (m.kind !== "fire") {
+      m.vy = Math.min(m.vy + GRAV_ITEM * dt, MAX_FALL);
+      m.onGround = false;
+      const hitWall = moveX(w, m, dt);
+      if (hitWall) m.vx = -m.vx;
+      const r = moveY(w, m, dt);
+      if (r.landed) {
+        m.onGround = true;
+        // 面白み: キノコは着地すると小さく跳ねる (本家は滑るだけだが、跳ねる方が楽しい)
+        m.vy = -330;
+      }
+      if (m.onGround) {
+        const aheadX = m.vx > 0 ? m.x + m.w + 2 : m.x - 2;
+        const belowTy = Math.floor((m.y + m.h + 4) / TILE);
+        if (!isSolid(tileAt(w, Math.floor(aheadX / TILE), belowTy))) m.vx = -m.vx;
+      }
+      if (m.y > LEVEL_ROWS * TILE + 80) m.active = false;
     }
-    if (m.onGround) {
-      const aheadX = m.vx > 0 ? m.x + m.w + 2 : m.x - 2;
-      const belowTy = Math.floor((m.y + m.h + 4) / TILE);
-      if (!isSolid(tileAt(w, Math.floor(aheadX / TILE), belowTy))) m.vx = -m.vx;
-    }
-    if (m.y > LEVEL_ROWS * TILE + 80) m.active = false;
     if (rectsOverlap(p.x, p.y, p.w, p.h, m.x, m.y, m.w, m.h)) {
       m.active = false;
       if (m.kind === "oneup") {
@@ -3261,8 +3429,8 @@ function update(
       if (!e.alive) continue;
       if (rectsOverlap(f.x, f.y, f.w, f.h, e.x, e.y, e.w, e.h)) {
         f.active = false;
-        if (e.shell || e.kind === "buzzy") {
-          // 本家通り、火の玉は甲羅とメットには効かない (弾かれて消える)
+        if (e.shell || e.kind === "buzzy" || e.kind === "podoboo") {
+          // 本家通り、火の玉は甲羅とメットとポドブーには効かない (弾かれて消える)
           playSfx(w.muted, "tink");
         } else {
           e.alive = false;
@@ -3803,6 +3971,55 @@ function drawTile(
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("★", px + TILE / 2, py + TILE / 2 + 1);
+      break;
+    }
+    case "Q": {
+      // 複数コインブロック (hard2。青緑のはてなブロックに金のコイン)
+      const pulse = Math.sin(nowSec * 3 + tx * 0.7) > 0.3;
+      ctx.fillStyle = pulse ? "#2ec4b6" : "#1fa89a";
+      ctx.fillRect(px, py, TILE, TILE);
+      ctx.strokeStyle = "#0b6e63";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
+      ctx.fillStyle = "#ffd23d";
+      ctx.beginPath();
+      ctx.arc(px + TILE / 2, py + TILE / 2, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#8a5a00";
+      ctx.font = "bold 11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("¢", px + TILE / 2, py + TILE / 2 + 1);
+      break;
+    }
+    case "J": {
+      // スプリング (hard2。赤い台 + 銀のコイル)。バネの上に着地すると跳ねる。
+      ctx.fillStyle = "#c0392b";
+      ctx.fillRect(px + 2, py + TILE - 10, TILE - 4, 8);
+      ctx.fillRect(px + 2, py + 2, TILE - 4, 6);
+      ctx.strokeStyle = "#d5d8dc";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(px + 8, py + TILE - 10);
+      ctx.lineTo(px + 24, py + TILE - 16);
+      ctx.lineTo(px + 8, py + TILE - 22);
+      ctx.lineTo(px + 24, py + 8);
+      ctx.stroke();
+      ctx.fillStyle = "#e74c3c";
+      ctx.fillRect(px + 2, py + 2, TILE - 4, 6);
+      break;
+    }
+    case "K": {
+      // キラー砲台 (hard2。黒い大砲の砲身)。2 タイル幅 × h タイル高の塊として見える。
+      ctx.fillStyle = "#2c3e50";
+      ctx.fillRect(px, py, TILE, TILE);
+      ctx.fillStyle = "#3d566e";
+      ctx.fillRect(px + 3, py + 3, TILE - 6, TILE - 6);
+      ctx.fillStyle = "#1a252f";
+      ctx.fillRect(px + 3, py + TILE / 2 - 2, TILE - 6, 4);
+      ctx.strokeStyle = "#1a252f";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
       break;
     }
     case "U": {
@@ -4393,7 +4610,62 @@ function drawHammer(ctx: CanvasRenderingContext2D, x: number, y: number, e: Enem
   ctx.fillRect(hx - 5, y + 1, 10, 5);
 }
 
+/** ポドブー: 溶岩から飛び出す火の玉。ゆらめく炎の球 (外側オレンジ・内側黄色)。 */
+function drawPodoboo(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, t: number) {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const flick = Math.sin(t * 14) * 1.5;
+  ctx.fillStyle = "#ff5a00";
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, w / 2 + flick, h / 2 + flick * 0.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ff9f1a";
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, w / 2 - 4, h / 2 - 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ffd94a";
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, w / 2 - 8, h / 2 - 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 /** プクプク: オレンジの魚。左へ泳ぎながら上下にゆらゆら。 */
+function drawBullet(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, t: number) {
+  // キラー (hard2)。黒い弾丸に怒った目。左へ飛ぶ。
+  ctx.fillStyle = "#1a1a1a";
+  ctx.beginPath();
+  ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#333";
+  ctx.beginPath();
+  ctx.ellipse(x + w / 2, y + h / 2 - 4, w / 2 - 4, h / 2 - 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 怒った目 (左を向いている)
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.arc(x + 8, y + h / 2 - 3, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#222";
+  ctx.beginPath();
+  ctx.arc(x + 7, y + h / 2 - 3, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + 3, y + h / 2 - 8);
+  ctx.lineTo(x + 12, y + h / 2 - 5);
+  ctx.stroke();
+  // 後ろの炎 (推進)
+  const flick = Math.sin(t * 20) * 2;
+  ctx.fillStyle = "#ff9f1a";
+  ctx.beginPath();
+  ctx.moveTo(x + w - 2, y + h / 2);
+  ctx.lineTo(x + w + 10 + flick, y + h / 2 - 5);
+  ctx.lineTo(x + w + 10 + flick, y + h / 2 + 5);
+  ctx.closePath();
+  ctx.fill();
+}
+
 function drawCheep(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, t: number) {
   const flap = Math.sin(t * 8) * 2;
   ctx.fillStyle = "#ff7b1c";
@@ -4911,7 +5183,10 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
     else if (e.kind === "lakitu") drawLakitu(ctx, ex, e.y, e);
     else if (e.kind === "hammer") drawHammer(ctx, ex, e.y, e);
     else if (e.kind === "cheep") drawCheep(ctx, ex, e.y, e.w, e.h, e.t);
+    else if (e.kind === "flycheep") drawCheep(ctx, ex, e.y, e.w, e.h, e.t);
+    else if (e.kind === "bullet") drawBullet(ctx, ex, e.y, e.w, e.h, e.t);
     else if (e.kind === "blooper") drawBlooper(ctx, ex, e.y, e.w, e.h, e.t);
+    else if (e.kind === "podoboo") drawPodoboo(ctx, ex, e.y, e.w, e.h, e.t);
     else if (e.kind === "piranha") {
       // 土管の中に隠れている部分は描かない (天面でクリップ)
       ctx.save();
@@ -5437,7 +5712,8 @@ export default function MarioBros() {
                 changePhase("gameover");
               } else {
                 // 死亡時セーブ: 復活前の最新状態 (減った残機・スコア・チェックポイント) を残す。
-                saveMarioProgress(cur);
+                // 残り時間はその面の初期時間に戻す (196T N3。本家では死んだら時間がリセットされる)。
+                saveMarioProgress(cur, { timeLeft: MARIO_LEVELS[cur.stageIdx].timeLimit });
                 // チェックポイントを通過していればそこから復活する
                 worldRef.current = createWorld(
                   MARIO_LEVELS[cur.stageIdx],
