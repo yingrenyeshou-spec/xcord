@@ -1,0 +1,27 @@
+{
+ "source": "dragdown",
+ "fps": 60,
+ "threshold": 14,
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 10,
+   "file": "f0010.webp.b64",
+   "webp_bytes": 34228,
+   "b64_bytes": 45640,
+   "bbox": [
+    9,
+    33,
+    1823,
+    703
+   ],
+   "size": [
+    519,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 45640,
+ "n_frames": 1
+}
