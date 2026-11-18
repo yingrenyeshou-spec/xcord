@@ -196,6 +196,13 @@ export class FighterRenderer3D {
   private whiteTex: WebGLTexture | null = null;
   private bgTex: WebGLTexture | null = null;
   private bgAspect = 16 / 9;
+  /** 背景描き直し用のオフスクリーンキャンバス (V-3D1。使い回す)。 */
+  private bgCanvas: HTMLCanvasElement | null = null;
+  /** 最後に背景を描いたステージ・時刻・カメラ (V-3D1)。 */
+  private bgStage: string | null = null;
+  private bgTime = -1;
+  private bgCamX: number | null = null;
+  private bgCamY: number | null = null;
   private shadowTex: WebGLTexture | null = null;
   private imgTex = new Map<HTMLImageElement, WebGLTexture>();
   private platforms: Platform3DInput[] = [];
@@ -324,6 +331,58 @@ export class FighterRenderer3D {
     const w = (source as HTMLCanvasElement).width || (source as HTMLImageElement).naturalWidth || STAGE_W;
     const h = (source as HTMLCanvasElement).height || (source as HTMLImageElement).naturalHeight || STAGE_H;
     this.bgAspect = w / Math.max(1, h);
+  }
+
+  /**
+   * 背景テクスチャを必要なら描き直す (V-3D1。3D 背景のアニメ・視差)。
+   * 従来はステージ切替時に t=0・カメラ固定で1回だけ描いていたため静止画だった。
+   * 2D と同じ draw コールバックに現在時刻と現在カメラを渡すため、雲・鳥・星・
+   * オーロラのアニメと3層の視差が 3D でも動く。描き直すのは次のいずれかのとき:
+   * ステージ切替 / 前回から 0.1s 以上経過 / カメラが 16px 以上移動 /
+   * 時刻が巻き戻った (試合リセット)。毎フレーム描き直すと 2D 描画+転送が
+   * 重いため間引く (1x 解像度 1280x720。2x は転送量が4倍になるため使わない)。
+   * 雲は 12px/s なので 0.1s で 1.2px 進み、滑らかに見える。
+   * 描画に失敗したら旧テクスチャのままにする (背景だけ前のコマが残る)。
+   */
+  updateBackground(
+    stageId: string,
+    time: number,
+    camX: number,
+    camY: number,
+    draw: (ctx: CanvasRenderingContext2D, stageId: string, t: number, camX: number, camY: number) => void,
+  ): void {
+    const gl = this.gl;
+    if (!gl) return;
+    const stale =
+      stageId !== this.bgStage ||
+      this.bgTime < 0 ||
+      time < this.bgTime ||
+      time - this.bgTime >= 0.1 ||
+      this.bgCamX == null ||
+      this.bgCamY == null ||
+      Math.abs(camX - this.bgCamX) >= 16 ||
+      Math.abs(camY - this.bgCamY) >= 16;
+    if (!stale) return;
+    try {
+      let bg = this.bgCanvas;
+      if (!bg) {
+        bg = document.createElement("canvas");
+        bg.width = STAGE_W;
+        bg.height = STAGE_H;
+        this.bgCanvas = bg;
+      }
+      const bctx = bg.getContext("2d");
+      if (!bctx) return;
+      bctx.clearRect(0, 0, STAGE_W, STAGE_H);
+      draw(bctx, stageId, time, camX, camY);
+      this.setBackground(bg);
+      this.bgStage = stageId;
+      this.bgTime = time;
+      this.bgCamX = camX;
+      this.bgCamY = camY;
+    } catch {
+      // 背景だけ前のコマのまま。試合の描画は続ける。
+    }
   }
 
   setPlatforms(platforms: Platform3DInput[]): void {
@@ -531,6 +590,11 @@ export class FighterRenderer3D {
       for (const t of this.imgTex.values()) gl.deleteTexture(t);
       this.imgTex.clear();
       if (this.bgTex) gl.deleteTexture(this.bgTex);
+      this.bgTex = null;
+      this.bgStage = null;
+      this.bgTime = -1;
+      this.bgCamX = null;
+      this.bgCamY = null;
       if (this.shadowTex) gl.deleteTexture(this.shadowTex);
       if (this.whiteTex) gl.deleteTexture(this.whiteTex);
       if (this.prog) gl.deleteProgram(this.prog);

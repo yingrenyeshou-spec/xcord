@@ -11,7 +11,7 @@ import {
   STAGES, attackDefOf, damageColor, getMoveDef, getStage, stepMatch,
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
-import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId, type HitEffect } from "@/lib/fighterCharacters";
+import { CHARACTER_LIST, CHAR_SERIES, getCharacter, type CharacterId, type CharPalette, type HitEffect } from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import {
@@ -1602,7 +1602,49 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   ctx.fillStyle = depth;
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
 
-  const isVillage = stageId === "village";
+  // 足場の素材 (V-S5: ステージごとに変える。本家の足場は石・草・木・金属など様々)。
+  const plat = (oneWay: boolean): { fill: string; stroke: string; lw: number } => {
+    switch (stageId) {
+      case "harbor": // 桟橋の木材。
+        return oneWay
+          ? { fill: "rgba(164,116,64,0.95)", stroke: "rgba(106,69,38,0.9)", lw: 3 }
+          : { fill: "rgba(74,52,40,0.97)", stroke: "rgba(42,30,20,0.9)", lw: 4 };
+      case "skyline": // 浮島の岩＋草。
+        return oneWay
+          ? { fill: "rgba(96,146,74,0.95)", stroke: "rgba(58,96,44,0.9)", lw: 3 }
+          : { fill: "rgba(90,70,50,0.97)", stroke: "rgba(50,38,26,0.9)", lw: 4 };
+      case "forge": // 鉄板＋溶岩の縁。
+        return oneWay
+          ? { fill: "rgba(96,44,24,0.95)", stroke: "rgba(255,123,36,0.7)", lw: 3 }
+          : { fill: "rgba(42,26,22,0.97)", stroke: "rgba(255,123,36,0.65)", lw: 4 };
+      case "battlefield": // 石＋草。
+        return oneWay
+          ? { fill: "rgba(122,122,134,0.95)", stroke: "rgba(58,58,68,0.9)", lw: 3 }
+          : { fill: "rgba(106,106,114,0.97)", stroke: "rgba(58,58,68,0.9)", lw: 4 };
+      case "final": // 虚空の金属＋光る縁 (すり抜け足場なし)。
+        return { fill: "rgba(26,20,48,0.97)", stroke: "rgba(103,232,249,0.8)", lw: 4 };
+      case "smallbattle": // 戦場より少し濃い石。
+        return oneWay
+          ? { fill: "rgba(104,104,116,0.95)", stroke: "rgba(48,48,58,0.9)", lw: 3 }
+          : { fill: "rgba(86,86,96,0.97)", stroke: "rgba(48,48,58,0.9)", lw: 4 };
+      case "village": // 木と草 (本家スマッシュビレッジの浮島)。
+        return oneWay
+          ? { fill: "rgba(200,155,98,0.97)", stroke: "rgba(138,95,48,0.9)", lw: 3 }
+          : { fill: "rgba(122,74,48,0.97)", stroke: "rgba(90,53,32,0.9)", lw: 4 };
+      case "stadium": // スタジアムのコンクリート。
+        return oneWay
+          ? { fill: "rgba(200,205,220,0.95)", stroke: "rgba(138,144,168,0.9)", lw: 3 }
+          : { fill: "rgba(216,220,232,0.97)", stroke: "rgba(138,144,168,0.9)", lw: 4 };
+      case "steps": // 段差の岩。
+        return oneWay
+          ? { fill: "rgba(140,120,95,0.95)", stroke: "rgba(74,62,48,0.9)", lw: 3 }
+          : { fill: "rgba(122,106,88,0.97)", stroke: "rgba(74,62,48,0.9)", lw: 4 };
+      default:
+        return oneWay
+          ? { fill: "rgba(140,190,255,0.22)", stroke: "rgba(190,225,255,0.75)", lw: 3 }
+          : { fill: "rgba(22,18,44,0.95)", stroke: "rgba(150,170,255,0.5)", lw: 4 };
+    }
+  };
   for (const p of live) {
     const r = 14;
     ctx.beginPath();
@@ -1616,36 +1658,12 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     ctx.lineTo(p.x, p.y + r);
     ctx.quadraticCurveTo(p.x, p.y, p.x + r, p.y);
     ctx.closePath();
-    // すま村の足場は木と草 (本家スマッシュビレッジの浮島)。
-    if (p.oneWay) {
-      if (isVillage) {
-        ctx.fillStyle = "rgba(200,155,98,0.97)";
-        ctx.fill();
-        ctx.strokeStyle = "rgba(138,95,48,0.9)";
-        ctx.lineWidth = 3;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = "rgba(140,190,255,0.22)";
-        ctx.fill();
-        ctx.strokeStyle = "rgba(190,225,255,0.75)";
-        ctx.lineWidth = 3;
-        ctx.stroke();
-      }
-    } else {
-      if (isVillage) {
-        ctx.fillStyle = "rgba(122,74,48,0.97)";
-        ctx.fill();
-        ctx.strokeStyle = "rgba(90,53,32,0.9)";
-        ctx.lineWidth = 4;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = stage.theme === "ember" ? "rgba(60,22,18,0.95)" : "rgba(22,18,44,0.95)";
-        ctx.fill();
-        ctx.strokeStyle = stage.theme === "ember" ? "rgba(255,150,80,0.65)" : "rgba(150,170,255,0.5)";
-        ctx.lineWidth = 4;
-        ctx.stroke();
-      }
-    }
+    const ps = plat(p.oneWay);
+    ctx.fillStyle = ps.fill;
+    ctx.fill();
+    ctx.strokeStyle = ps.stroke;
+    ctx.lineWidth = ps.lw;
+    ctx.stroke();
     // 厚み (疑似3D): 上面から下へ暗くなる側面グラデーションと、上面の縁の細いハイライト。
     // fill/stroke 後もパスは残っているのでそのまま clip できる。
     ctx.save();
@@ -1659,8 +1677,11 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     ctx.fillStyle = "rgba(255,255,255,0.30)";
     ctx.fillRect(p.x, p.y, p.w, 2.5);
     ctx.restore();
-    // すま村の足場の質感: 主足場は草の浮島 (草＋土の斑点)、すり抜け足場は木の板 (板目)。
-    if (isVillage) {
+    // 足場の質感 (V-S5: ステージごとに描き分ける。clip 済みのパス内に収める)。
+    ctx.save();
+    ctx.clip();
+    if (stageId === "village") {
+      // すま村: 主足場は草の浮島 (草＋土の斑点)、すり抜け足場は木の板 (板目)。
       if (!p.oneWay) {
         ctx.fillStyle = "#69a84f";
         ctx.fillRect(p.x + 6, p.y, p.w - 12, 9);
@@ -1690,7 +1711,94 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
         ctx.fillStyle = "rgba(255,235,200,0.35)";
         ctx.fillRect(p.x + 6, p.y, p.w - 12, 2);
       }
+    } else if (stageId === "harbor") {
+      // 桟橋の板目。
+      ctx.strokeStyle = "rgba(40,26,16,0.7)";
+      ctx.lineWidth = 2;
+      for (let lx = p.x + p.w / 4; lx < p.x + p.w - 4; lx += p.w / 4) {
+        ctx.beginPath();
+        ctx.moveTo(lx, p.y + 3);
+        ctx.lineTo(lx, p.y + p.h - 3);
+        ctx.stroke();
+      }
+      if (!p.oneWay) {
+        ctx.strokeStyle = "rgba(255,200,120,0.25)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(p.x + 6, p.y + p.h / 2);
+        ctx.lineTo(p.x + p.w - 6, p.y + p.h / 2);
+        ctx.stroke();
+      }
+    } else if (stageId === "skyline" || stageId === "battlefield" || stageId === "smallbattle" || stageId === "steps") {
+      // 草の生えた足場 (上面の草の帯)。
+      ctx.fillStyle = stageId === "smallbattle" ? "#5d9151" : stageId === "steps" ? "#6a9e52" : "#69a84f";
+      ctx.fillRect(p.x + 6, p.y, p.w - 12, 9);
+      ctx.fillStyle = "#8fce6e";
+      for (let gx = p.x + 16; gx < p.x + p.w - 12; gx += 52) {
+        ctx.beginPath();
+        ctx.moveTo(gx, p.y + 9);
+        ctx.lineTo(gx + 4, p.y - 3);
+        ctx.lineTo(gx + 8, p.y + 9);
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (!p.oneWay && (stageId === "battlefield" || stageId === "smallbattle")) {
+        // 石の斑点。
+        ctx.fillStyle = "rgba(0,0,0,0.2)";
+        for (let sx = p.x + 30; sx < p.x + p.w - 20; sx += 110) {
+          ctx.fillRect(sx, p.y + 30, 12, 8);
+          ctx.fillRect(sx + 40, p.y + 70, 10, 6);
+        }
+      }
+      if (!p.oneWay && stageId === "steps") {
+        // 地層の縞。
+        ctx.fillStyle = "rgba(0,0,0,0.22)";
+        ctx.fillRect(p.x, p.y + p.h * 0.45, p.w, 4);
+        ctx.fillRect(p.x, p.y + p.h * 0.7, p.w, 4);
+      }
+    } else if (stageId === "forge") {
+      // 溶岩の亀裂 (脈打つ光)。
+      ctx.globalAlpha = 0.5 + 0.3 * Math.sin(t * 2 + p.x * 0.01);
+      ctx.strokeStyle = "#ff8c2e";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(p.x + p.w * 0.25, p.y + 6);
+      ctx.lineTo(p.x + p.w * 0.35, p.y + p.h * 0.5);
+      ctx.lineTo(p.x + p.w * 0.3, p.y + p.h - 6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(p.x + p.w * 0.65, p.y + 6);
+      ctx.lineTo(p.x + p.w * 0.6, p.y + p.h * 0.55);
+      ctx.lineTo(p.x + p.w * 0.72, p.y + p.h - 6);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      // 鋲。
+      ctx.fillStyle = "rgba(255,180,100,0.5)";
+      for (let rx = p.x + 14; rx < p.x + p.w - 10; rx += 60) {
+        ctx.beginPath();
+        ctx.arc(rx, p.y + 8, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (stageId === "final") {
+      // 終点の光る縁とグリッド。
+      ctx.fillStyle = "rgba(103,232,249,0.85)";
+      ctx.fillRect(p.x + 6, p.y, p.w - 12, 2.5);
+      ctx.strokeStyle = "rgba(103,232,249,0.25)";
+      ctx.lineWidth = 1.5;
+      for (let gx = p.x + 40; gx < p.x + p.w - 10; gx += 80) {
+        ctx.beginPath();
+        ctx.moveTo(gx, p.y + 6);
+        ctx.lineTo(gx, p.y + p.h - 4);
+        ctx.stroke();
+      }
+    } else if (stageId === "stadium") {
+      // スタジアムのライン (上面のカラーストライプ)。
+      ctx.fillStyle = "#e8443a";
+      ctx.fillRect(p.x + 6, p.y, p.w - 12, 5);
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.fillRect(p.x + 6, p.y + 5, p.w - 12, 2);
     }
+    ctx.restore();
     // 崖の出っ張り (本家式: ステージ端は少し張り出し、つかまる部分が分かる)。
     // すり抜け足場 (oneWay) には付けない (崖つかまりは実足場だけ)。
     if (!p.oneWay) {
@@ -1777,12 +1885,33 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
 
   // 小戦場も戦場と同一の背景 (V-B3: 本家 Small Battlefield は戦場と全く同じ背景)。
   if (stageId === "battlefield" || stageId === "smallbattle") {
-    // 戦場: 明るい青空、オーロラ、漂う雲、遠くの浮遊遺跡。
-    // オーロラ (緑と紫の帯。ゆっくりうねる)。
+    // 戦場: 明るい青空、日食、漂う雲、遠くの浮遊遺跡・岩山・石のアーチ・滝。
+    // 日食 (本家の戦場の象徴。太陽が月に覆われ、コロナが光る)。
+    const ex = px(640, 0.15);
+    const ey = py(105, 0.15);
+    const corona = ctx.createRadialGradient(ex, ey, 26, ex, ey, 92);
+    corona.addColorStop(0, "rgba(255,240,180,0.85)");
+    corona.addColorStop(0.35, "rgba(255,210,120,0.35)");
+    corona.addColorStop(1, "rgba(255,210,120,0)");
+    ctx.save();
+    ctx.fillStyle = corona;
+    ctx.beginPath();
+    ctx.arc(ex, ey, 92, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff3b0";
+    ctx.beginPath();
+    ctx.arc(ex, ey, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#1a1426";
+    ctx.beginPath();
+    ctx.arc(ex + 15, ey - 9, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // オーロラ (緑と紫の帯。ゆっくりうねる。V-S2: VS モードでは本家は目立たないため弱め)。
     for (let b = 0; b < 2; b++) {
       const col = b === 0 ? "124,252,154" : "192,132,252";
       ctx.save();
-      ctx.globalAlpha = 0.16;
+      ctx.globalAlpha = 0.07;
       ctx.fillStyle = `rgb(${col})`;
       ctx.beginPath();
       const y0 = 60 + b * 55;
@@ -1820,9 +1949,143 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.restore();
     }
     birds(2, 120, 10);
+    // 岩山と草木 (遠景の下部。浮遊遺跡の下にそびえる岩)。
+    for (const side of [0, 1]) {
+      const cx0 = px(side === 0 ? 90 : 1190, 0.25);
+      const cy0 = py(640, 0.25);
+      ctx.save();
+      ctx.fillStyle = "rgba(96,88,120,0.9)";
+      ctx.beginPath();
+      ctx.moveTo(cx0 - 110, cy0 + 90);
+      ctx.lineTo(cx0 - 70, cy0 - 70);
+      ctx.lineTo(cx0 - 20, cy0 - 110);
+      ctx.lineTo(cx0 + 30, cy0 - 60);
+      ctx.lineTo(cx0 + 80, cy0 - 96);
+      ctx.lineTo(cx0 + 120, cy0 + 90);
+      ctx.closePath();
+      ctx.fill();
+      // 岩の上の草と小さな木。
+      ctx.fillStyle = "rgba(90,160,80,0.9)";
+      ctx.beginPath();
+      ctx.ellipse(cx0 - 20, cy0 - 108, 34, 10, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx0 + 70, cy0 - 94, 26, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(70,50,36,0.95)";
+      ctx.fillRect(cx0 - 46, cy0 - 148, 7, 44);
+      ctx.fillStyle = "rgba(60,140,70,0.95)";
+      ctx.beginPath();
+      ctx.arc(cx0 - 42, cy0 - 158, 20, 0, Math.PI * 2);
+      ctx.arc(cx0 - 58, cy0 - 146, 13, 0, Math.PI * 2);
+      ctx.arc(cx0 - 28, cy0 - 146, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // 石のアーチ (遺跡の門。中央やや左の遠景)。
+    ctx.save();
+    const ax = px(330, 0.35);
+    const ay = py(560, 0.35);
+    ctx.strokeStyle = "rgba(110,100,140,0.9)";
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.arc(ax, ay - 150, 40, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(110,100,140,0.9)";
+    ctx.fillRect(ax - 49, ay - 150, 18, 150);
+    ctx.fillRect(ax + 31, ay - 150, 18, 150);
+    ctx.fillStyle = "rgba(90,160,80,0.9)";
+    ctx.beginPath();
+    ctx.ellipse(ax, ay - 198, 42, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // 滝 (左の浮遊遺跡から流れ落ちる。筋が流れて見える)。
+    ctx.save();
+    const wx = px(180, 0.15);
+    for (let k = 0; k < 6; k++) {
+      const wy = 300 + ((t * 110 + k * 48) % 250);
+      ctx.globalAlpha = 0.5 - (wy - 300) / 500;
+      ctx.fillStyle = "#bfe8ff";
+      ctx.fillRect(wx - 8 + (k % 2) * 10, py(wy, 0.15), 4, 30);
+    }
+    ctx.restore();
   } else if (stageId === "final") {
     // 終点: 暗い虚空、縦の光の柱、はるか下の光るグリッド、漂う粒子。
     stars(50, 300, 0.8);
+    // 背景の遷移 (V-S1: 本家の終点は宇宙→銀河→地球と太陽へゆっくり遷移する。90秒周期)。
+    const cycle = ((t % 90) + 90) % 90;
+    const ramp = (x: number, a: number, b: number) => {
+      const s = Math.max(0, Math.min(1, (x - a) / (b - a)));
+      return s * s * (3 - 2 * s);
+    };
+    const nebA = ramp(cycle, 25, 30) * (1 - ramp(cycle, 55, 60));
+    const earthA = ramp(cycle, 55, 60) * (1 - ramp(cycle, 85, 90));
+    // 銀河 (星雲の雲。ピンクと紫の大きな柔らかい光)。
+    if (nebA > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = nebA;
+      const neb = (x: number, y: number, r: number, c: string) => {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, c);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      };
+      neb(px(300, 0.15), py(160, 0.15), 260, "rgba(236,72,153,0.28)");
+      neb(px(900, 0.15), py(120, 0.15), 300, "rgba(139,92,246,0.28)");
+      neb(px(640, 0.15), py(300, 0.15), 220, "rgba(56,189,248,0.20)");
+      stars(40, 420, 0.9 * nebA);
+      ctx.restore();
+    }
+    // 地球と太陽 (周期の最後に現れる)。
+    if (earthA > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = earthA;
+      // 太陽。
+      const sunX = px(1060, 0.15);
+      const sunY = py(130, 0.15);
+      const sunGlow = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, 130);
+      sunGlow.addColorStop(0, "rgba(255,240,180,0.9)");
+      sunGlow.addColorStop(0.4, "rgba(255,210,120,0.4)");
+      sunGlow.addColorStop(1, "rgba(255,210,120,0)");
+      ctx.fillStyle = sunGlow;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 130, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff7d0";
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 40, 0, Math.PI * 2);
+      ctx.fill();
+      // 地球 (下部に大きく。青い海・緑の大陸・白い雲)。
+      const eX = px(640, 0.2);
+      const eY = py(700, 0.2);
+      const eR = 250;
+      ctx.beginPath();
+      ctx.arc(eX, eY, eR, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = "#1e6fd8";
+      ctx.fillRect(eX - eR, eY - eR, eR * 2, eR * 2);
+      ctx.fillStyle = "#3f9e4d";
+      ctx.beginPath();
+      ctx.ellipse(eX - 90, eY - 200, 70, 34, 0.4, 0, Math.PI * 2);
+      ctx.ellipse(eX + 80, eY - 150, 56, 28, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(eX - 10, eY - 230, 44, 22, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      ctx.beginPath();
+      ctx.ellipse(eX - 60, eY - 170, 60, 10, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(eX + 90, eY - 210, 70, 12, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(eX, eY - 120, 80, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      // 大気の光 (クリップの外なので別途)。
+      ctx.save();
+      ctx.globalAlpha = earthA * 0.5;
+      ctx.strokeStyle = "#7cc4ff";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(px(640, 0.2), py(700, 0.2), 252, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     for (let i = 0; i < 3; i++) {
       const bx = px(320 + i * 320, 0.2);
       const sway = Math.sin(t * 0.4 + i * 2.2) * 14;
@@ -1900,6 +2163,87 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.fillRect(x, y, w, 3);
     }
     ctx.restore();
+    // 波 (3本のうねり。ゆっくり横に流れる)。
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,170,90,0.35)";
+    ctx.lineWidth = 2;
+    for (let w = 0; w < 3; w++) {
+      const wy = 668 + w * 22;
+      ctx.beginPath();
+      for (let x = -100; x <= 1400; x += 40) {
+        const y = wy + Math.sin((x + t * 30 + w * 90) * 0.012) * 5;
+        if (x === -100) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+    // 船 (夕日を背にゆっくり横切る帆船のシルエット)。
+    const shipX = px(wrap(300 + t * 9, -320, 1620), 0.2);
+    const shipY = py(622, 0.2);
+    ctx.save();
+    ctx.fillStyle = "rgba(14,10,28,0.92)";
+    ctx.beginPath();
+    ctx.moveTo(shipX - 70, shipY);
+    ctx.lineTo(shipX + 70, shipY);
+    ctx.lineTo(shipX + 46, shipY + 22);
+    ctx.lineTo(shipX - 46, shipY + 22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(shipX - 3, shipY - 64, 5, 64);
+    ctx.fillRect(shipX + 30, shipY - 44, 4, 44);
+    // 帆 (夕日に透ける薄い色)。
+    ctx.fillStyle = "rgba(255,190,120,0.85)";
+    ctx.beginPath();
+    ctx.moveTo(shipX + 2, shipY - 60);
+    ctx.lineTo(shipX + 2, shipY - 6);
+    ctx.lineTo(shipX + 34, shipY - 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(shipX - 2, shipY - 60);
+    ctx.lineTo(shipX - 2, shipY - 6);
+    ctx.lineTo(shipX - 32, shipY - 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    // 灯台 (右の桟橋の先。回転する光の帯)。
+    ctx.save();
+    const lhX = px(1252, 0.5);
+    const lhY = 520;
+    ctx.fillStyle = "rgba(20,16,34,0.95)";
+    ctx.beginPath();
+    ctx.moveTo(lhX - 16, lhY);
+    ctx.lineTo(lhX - 10, lhY - 118);
+    ctx.lineTo(lhX + 10, lhY - 118);
+    ctx.lineTo(lhX + 16, lhY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(220,60,60,0.9)";
+    ctx.fillRect(lhX - 13, lhY - 78, 26, 14);
+    // 灯りの点滅。
+    const lampA = 0.5 + 0.5 * Math.sin(t * 2.4);
+    ctx.fillStyle = `rgba(255,230,150,${0.6 + 0.4 * lampA})`;
+    ctx.beginPath();
+    ctx.arc(lhX, lhY - 126, 7, 0, Math.PI * 2);
+    ctx.fill();
+    // 回転する光の帯 (左右にゆっくり振れる)。
+    const beamTh = Math.PI + Math.sin(t * 0.45) * 0.85;
+    const beamDx = Math.cos(beamTh);
+    const beamDy = Math.sin(beamTh);
+    const beamEx = lhX + beamDx * 320;
+    const beamEy = lhY - 126 + beamDy * 320;
+    const beam = ctx.createLinearGradient(lhX, lhY - 126, beamEx, beamEy);
+    beam.addColorStop(0, "rgba(255,240,180,0.35)");
+    beam.addColorStop(1, "rgba(255,240,180,0)");
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(lhX, lhY - 126);
+    ctx.lineTo(beamEx - beamDy * 26, beamEy + beamDx * 26);
+    ctx.lineTo(beamEx + beamDy * 26, beamEy - beamDx * 26);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
     // 桟橋のシルエット (左右)。
     ctx.save();
     ctx.fillStyle = "rgba(12,10,26,0.9)";
@@ -1966,11 +2310,39 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     }
     cloud(wrap(300 + t * 7, -260, 1560), 480, 1.2, 0.35);
     cloud(wrap(950 + t * 5, -260, 1560), 540, 1, 0.3);
+    // 雲海 (足場の下に広がる雲の海。2層でゆっくり流れる)。
+    for (let c = 0; c < 4; c++) {
+      cloud(wrap(80 + c * 330 + t * (5 + c), -320, 1620), 620 + (c % 2) * 34, 1.6, 0.4);
+    }
+    for (let c = 0; c < 3; c++) {
+      cloud(wrap(220 + c * 420 + t * (8 + c), -320, 1620), 690, 1.9, 0.5);
+    }
+    // 鳥。
+    birds(3, 90, 9);
+    // 庭園の花 (浮島の草の上に咲く)。
+    for (let i = 0; i < 3; i++) {
+      const fx0 = px(220 + i * 420, 0.2);
+      const fy0 = py(240 + (i % 2) * 110, 0.2) + Math.sin(t * 0.6 + i * 2.4) * 7;
+      for (let k = 0; k < 4; k++) {
+        ctx.fillStyle = k % 3 === 0 ? "#ff8fb0" : k % 3 === 1 ? "#ffd76a" : "#ffffff";
+        ctx.fillRect(fx0 - 40 + k * 22, fy0 - 12, 4, 4);
+      }
+    }
+    // 滝 (中央の浮島から雲海へ落ちる)。
+    ctx.save();
+    const fx1 = px(640, 0.2);
+    for (let k = 0; k < 5; k++) {
+      const fy1 = 390 + ((t * 100 + k * 52) % 220);
+      ctx.globalAlpha = 0.45 - (fy1 - 390) / 600;
+      ctx.fillStyle = "#cfeeff";
+      ctx.fillRect(fx1 - 4, py(fy1, 0.2), 3, 26);
+    }
+    ctx.restore();
   } else if (stageId === "forge") {
     // 溶鉱炉: 溶岩の光、煙突のシルエット、舞い上がる火の粉。
     const gx = px(640, 0.3);
     const glow = ctx.createRadialGradient(gx, 760, 0, gx, 760, 560);
-    glow.addColorStop(0, "rgba(255,120,30,0.5)");
+    glow.addColorStop(0, `rgba(255,120,30,${0.42 + 0.12 * Math.sin(t * 0.8)})`);
     glow.addColorStop(0.6, "rgba(255,80,20,0.18)");
     glow.addColorStop(1, "rgba(255,80,20,0)");
     ctx.save();
@@ -2001,6 +2373,49 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.beginPath();
       ctx.arc(px(x, 0.5), y, 1.5 + bgHash(i, 35) * 2.5, 0, Math.PI * 2);
       ctx.fill();
+    }
+    ctx.restore();
+    // 溶岩の池 (下部。泡が膨らんではじける)。
+    ctx.save();
+    ctx.fillStyle = "rgba(200,60,10,0.85)";
+    ctx.fillRect(-500, 668, STAGE_W + 1000, 160);
+    ctx.fillStyle = "rgba(255,150,40,0.9)";
+    ctx.fillRect(-500, 668, STAGE_W + 1000, 5);
+    // 溶岩の泡 (決まった周期で膨らみ、弾けて消える)。
+    for (let i = 0; i < 10; i++) {
+      const bx0 = px(bgHash(i, 91) * 1300 - 10, 0.5);
+      const by0 = 736 + bgHash(i, 95) * 30;
+      const period = 1.6 + bgHash(i, 93) * 1.2;
+      const ph = ((t + i * 0.7) % period) / period; // 0→1
+      const br = 4 + ph * ph * 16;
+      const ba = ph < 0.85 ? 0.85 : ((1 - ph) / 0.15) * 0.85;
+      ctx.globalAlpha = ba;
+      ctx.fillStyle = i % 2 === 0 ? "#ffb13d" : "#ff7b24";
+      ctx.beginPath();
+      ctx.arc(bx0, by0, br, 0, Math.PI * 2);
+      ctx.fill();
+      // 弾けた後の飛沫。
+      if (ph >= 0.85) {
+        ctx.globalAlpha = ((1 - ph) / 0.15) * 0.7;
+        ctx.fillStyle = "#ffd60a";
+        ctx.beginPath();
+        ctx.arc(bx0 - 8, by0 - 10, 2, 0, Math.PI * 2);
+        ctx.arc(bx0 + 8, by0 - 10, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // 地面の亀裂 (溶岩の光が脈打つ)。
+    ctx.globalAlpha = 0.35 + 0.25 * Math.sin(t * 1.6);
+    ctx.strokeStyle = "#ff8c2e";
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      const cx0 = 260 + i * 380;
+      ctx.beginPath();
+      ctx.moveTo(cx0, 730);
+      ctx.lineTo(cx0 + 18, 746);
+      ctx.lineTo(cx0 + 6, 762);
+      ctx.lineTo(cx0 + 24, 778);
+      ctx.stroke();
     }
     ctx.restore();
   } else if (stageId === "village") {
@@ -2192,6 +2607,62 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     ctx.fillRect(balX + 1, balY + 52, 10, 10);
     ctx.restore();
     birds(2, 100, 11);
+    // K.K. (とたけけ。家並みの間でギターを弾く犬。土曜の夜のすま村の名物)。
+    ctx.save();
+    const kkX = px(770, 0.5);
+    const kkY = py(600, 0.5);
+    // スツール。
+    ctx.fillStyle = "rgba(120,80,50,0.95)";
+    ctx.fillRect(kkX - 10, kkY - 18, 20, 6);
+    ctx.fillRect(kkX - 8, kkY - 12, 4, 12);
+    ctx.fillRect(kkX + 4, kkY - 12, 4, 12);
+    // 体と頭 (白い犬)。
+    ctx.fillStyle = "#f5f0e8";
+    ctx.fillRect(kkX - 9, kkY - 44, 18, 26);
+    ctx.beginPath();
+    ctx.arc(kkX, kkY - 52, 12, 0, Math.PI * 2);
+    ctx.fill();
+    // 耳 (垂れ耳)。
+    ctx.fillStyle = "#3a3230";
+    ctx.beginPath();
+    ctx.ellipse(kkX - 12, kkY - 50, 4, 9, 0.3, 0, Math.PI * 2);
+    ctx.ellipse(kkX + 12, kkY - 50, 4, 9, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    // サングラス。
+    ctx.fillStyle = "#1a1a1a";
+    ctx.fillRect(kkX - 9, kkY - 56, 18, 5);
+    // ギター (弾く動きで少し揺れる)。
+    ctx.save();
+    ctx.translate(kkX + 4, kkY - 34);
+    ctx.rotate(-0.5 + Math.sin(t * 2) * 0.05);
+    ctx.fillStyle = "#c98a4e";
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(6, -2, 22, 4);
+    ctx.restore();
+    // 音符 (ゆっくり上に漂う)。
+    ctx.fillStyle = "rgba(255,220,120,0.9)";
+    ctx.font = "16px system-ui, sans-serif";
+    for (let n = 0; n < 3; n++) {
+      const ny = kkY - 78 - ((t * 10 + n * 22) % 66);
+      const nx = kkX + 16 + Math.sin(t + n * 2) * 6;
+      ctx.globalAlpha = 0.9 - ((kkY - 78 - ny) / 66) * 0.6;
+      ctx.fillText(n % 2 === 0 ? "♪" : "♫", nx, ny);
+    }
+    ctx.restore();
+    // ホタル (夕方の村に漂う光)。
+    ctx.save();
+    for (let i = 0; i < 12; i++) {
+      const hx0 = px(bgHash(i, 111) * 1300 - 10, 0.5);
+      const hy0 = py(480 + bgHash(i, 113) * 110, 0.5) + Math.sin(t * 0.8 + i) * 8;
+      ctx.globalAlpha = 0.3 + 0.6 * Math.abs(Math.sin(t * 1.5 + i * 1.7));
+      ctx.fillStyle = "#d8f7a0";
+      ctx.beginPath();
+      ctx.arc(hx0, hy0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   } else if (stageId === "stadium") {
     // ポケモンスタジアム: 夜の照明、観客席の明かり、大きなスクリーン。
     // サーチライト (4本の光の柱)。
@@ -2212,6 +2683,63 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.fill();
       ctx.restore();
     }
+    // 観客席の段 (2層のアーチ状のスタンド)。
+    ctx.save();
+    for (let tier = 0; tier < 2; tier++) {
+      const ty = 560 + tier * 44;
+      ctx.fillStyle = tier === 0 ? "rgba(28,34,64,0.9)" : "rgba(20,26,52,0.9)";
+      ctx.beginPath();
+      ctx.moveTo(-100, ty + 40);
+      ctx.quadraticCurveTo(640, ty - 26, 1380, ty + 40);
+      ctx.lineTo(1380, ty + 40 + 26);
+      ctx.lineTo(-100, ty + 40 + 26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(120,140,200,0.5)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-100, ty + 40);
+      ctx.quadraticCurveTo(640, ty - 26, 1380, ty + 40);
+      ctx.stroke();
+    }
+    ctx.restore();
+    // 照明塔 (左右。ランプが順番に点滅する)。
+    for (const side of [0, 1]) {
+      const tx = px(side === 0 ? 60 : 1220, 0.3);
+      ctx.save();
+      ctx.fillStyle = "rgba(12,14,30,0.95)";
+      ctx.fillRect(tx - 6, 300, 12, 300);
+      ctx.fillRect(tx - 34, 288, 68, 16);
+      for (let l = 0; l < 4; l++) {
+        const on = Math.floor(t * 2 + l + side * 2) % 4 === 0;
+        ctx.fillStyle = on ? "#fff8d0" : "rgba(120,120,140,0.8)";
+        ctx.beginPath();
+        ctx.arc(tx - 24 + l * 16, 296, 5, 0, Math.PI * 2);
+        ctx.fill();
+        if (on) {
+          ctx.fillStyle = "rgba(255,248,208,0.25)";
+          ctx.beginPath();
+          ctx.arc(tx - 24 + l * 16, 296, 12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+    // 観客のカメラフラッシュ (決まったタイミングで白く光る)。
+    ctx.save();
+    for (let i = 0; i < 10; i++) {
+      const ph = (t * 0.5 + i * 0.37) % 5;
+      if (ph < 0.18) {
+        const fx0 = px(bgHash(i, 121) * 1300 - 10, 0.55);
+        const fy0 = 606 + bgHash(i, 123) * 80;
+        ctx.globalAlpha = 1 - ph / 0.18;
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(fx0, fy0, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
     // 大きなスクリーン (色がゆっくり変わる)。
     ctx.save();
     const sx = px(640, 0.3);
@@ -2224,7 +2752,29 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     ctx.fillStyle = "rgba(255,255,255,0.9)";
     ctx.font = "900 34px system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("VS", sx, sy + 12);
+    // 8秒ごとに「VS」とモンスターボールを切り替える。
+    if (Math.floor(t / 8) % 2 === 0) {
+      ctx.fillText("VS", sx, sy + 12);
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sx, sy, 34, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = "#e8443a";
+      ctx.fillRect(sx - 34, sy - 34, 68, 34);
+      ctx.fillStyle = "#f5f5f5";
+      ctx.fillRect(sx - 34, sy, 68, 34);
+      ctx.fillStyle = "#22222e";
+      ctx.fillRect(sx - 34, sy - 4, 68, 8);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#f5f5f5";
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     ctx.restore();
     // 観客席: 下部に光る点々 (きらめく)。
     ctx.save();
@@ -2263,6 +2813,50 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     ctx.lineTo(1800, 640);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
+    // 段差の岩棚 (階段状の岩。ステージ名の由来)。
+    for (let s = 0; s < 2; s++) {
+      const tx0 = px(s === 0 ? 90 : 1150, 0.5);
+      const ty0 = py(600, 0.5);
+      ctx.save();
+      ctx.fillStyle = "rgba(122,102,82,0.92)";
+      for (let st = 0; st < 3; st++) {
+        const w = 150 - st * 34;
+        ctx.fillRect(tx0 - w / 2, ty0 - 34 - st * 34, w, 34);
+      }
+      // 棚の上の草。
+      ctx.fillStyle = "rgba(96,168,84,0.95)";
+      for (let st = 0; st < 3; st++) {
+        const w = 150 - st * 34;
+        ctx.fillRect(tx0 - w / 2, ty0 - 34 - st * 34, w, 7);
+      }
+      ctx.restore();
+    }
+    // 山肌の草 (稜線に生える草の房)。
+    ctx.save();
+    ctx.fillStyle = "rgba(96,168,84,0.85)";
+    for (let i = 0; i < 8; i++) {
+      const gx0 = px(60 + i * 160, 0.2);
+      const gy0 = py(330 + (i % 2) * 60, 0.2);
+      ctx.beginPath();
+      ctx.moveTo(gx0 - 8, gy0);
+      ctx.lineTo(gx0 - 3, gy0 - 12);
+      ctx.lineTo(gx0 + 2, gy0);
+      ctx.lineTo(gx0 + 7, gy0 - 10);
+      ctx.lineTo(gx0 + 12, gy0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    // 滝 (遠くの山から流れ落ちる)。
+    ctx.save();
+    const wx2 = px(860, 0.2);
+    for (let k = 0; k < 5; k++) {
+      const wy2 = 430 + ((t * 90 + k * 46) % 180);
+      ctx.globalAlpha = 0.45 - (wy2 - 430) / 450;
+      ctx.fillStyle = "#cfeeff";
+      ctx.fillRect(wx2, py(wy2, 0.2), 4, 26);
+    }
     ctx.restore();
     cloud(wrap(200 + t * 11, -260, 1560), 110, 1.1, 0.9);
     cloud(wrap(800 + t * 9, -260, 1560), 170, 1.3, 0.85);
@@ -2897,12 +3491,39 @@ const STEVE_BLOCK_COLORS: Record<string, { base: string; dark: string; light: st
 // (ブロックの上に立つ・トロッコに乗る見た目にするため)。白フラッシュ禁止。
 // 金色の火花や花火エフェクトは本家に無いので使わない (TNT の信管の火花だけは
 // 本家にもあるため、オレンジの小さな点滅で描く)。
+// クラフトのプレビュー (エンジンの steveCraft と同じ判定・コスト。表示専用)。
+// 作れる最高 tier (新規作成) か、同じ tier の修理か、作れないかを返す。
+type SteveCraftPreview = { kind: "craft" | "repair"; tier: string; mat: string; cost: number } | null;
+function steveCraftPreview(f: MatchState["fighters"][number]): SteveCraftPreview {
+  const anyF = f as unknown as {
+    steveMats?: Partial<Record<string, number>> | null;
+    steveTool?: { tier?: string; durability?: number } | null;
+  };
+  const mats = anyF.steveMats;
+  const tool = anyF.steveTool;
+  if (!mats || !tool) return null;
+  const tiers = ["wood", "stone", "iron", "gold", "diamond"];
+  const create: Record<string, number> = { wood: 2, stone: 1, iron: 4, gold: 4, diamond: 1 };
+  const repair: Record<string, number> = { wood: 1, stone: 1, iron: 2, gold: 4, diamond: 1 };
+  const cur = tool.tier === "fist" ? -1 : tiers.indexOf(tool.tier ?? "wood");
+  for (let t = 4; t >= 0; t--) {
+    const tier = tiers[t];
+    if (t > cur) {
+      if ((mats[tier] ?? 0) >= create[tier]) return { kind: "craft", tier, mat: tier, cost: create[tier] };
+    } else if (t === cur && (tool.durability ?? 100) < 100) {
+      if ((mats[tier] ?? 0) >= repair[tier]) return { kind: "repair", tier, mat: tier, cost: repair[tier] };
+    }
+  }
+  return null;
+}
+
 function drawSteveWorld(ctx: Ctx, m: MatchState) {
   const s = m as unknown as {
     steveBlocks?: SteveBlockEnt[];
     steveTnts?: SteveTntEnt[];
     steveCarts?: SteveCartEnt[];
     steveBench?: SteveBenchEnt | null;
+    steveBenchRespawn?: { owner: number; t: number } | null;
   };
   // 作業台 (中心座標。HP 30、本家)。マイクラの作業台 (クラフトテーブル) を描く。
   // エンジンの判定矩形は 54×40 (STEVE_BENCH_W/H) なので、描画も同じ 54×40 の
@@ -2969,7 +3590,77 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
       ctx.lineTo(bench.x - 12, bench.y + 4);
       ctx.stroke();
     }
+    // HP バー (本家: 作業台 HP 30)。残量で緑→黄→赤。
+    const benchHpRatio = Math.max(0, Math.min(1, bench.hp / 30));
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(bench.x - 27, bench.y - 30, 54, 6);
+    ctx.fillStyle = benchHpRatio > 0.5 ? "#4ade80" : benchHpRatio > 0.25 ? "#facc15" : "#ef4444";
+    ctx.fillRect(bench.x - 26, bench.y - 29, 52 * benchHpRatio, 4);
+    // クラフト案内 (本家: 作業台の近くで通常必殺を押すとクラフト)。
+    // 近くのスティーブがいれば、作れる道具とコストを絵で出す。
+    const craftSteve = m.fighters.find((ff) => {
+      if (ff.charId !== "steve") return false;
+      const r = { x: bench.x - 27, y: bench.y - 20, w: 54, h: 40 };
+      const gapX = Math.max(r.x - (ff.x + ff.w), ff.x - (r.x + r.w), 0);
+      const gapY = Math.max(r.y - (ff.y + ff.h), ff.y - (r.y + r.h), 0);
+      return gapX <= 40 && gapY <= 40;
+    });
+    if (craftSteve) {
+      const preview = steveCraftPreview(craftSteve);
+      const craftAtk = craftSteve.attack as unknown as { steveMode?: string; mineDur?: number; t?: number } | null;
+      const crafting = craftAtk?.steveMode === "craft";
+      const px = bench.x;
+      const py = bench.y - 62;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
+      rr(ctx, px - 52, py - 14, 104, 28, 7);
+      ctx.font = "900 11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (crafting) {
+        // クラフト進行バー (全体 45F)。
+        const dur = craftAtk?.mineDur ?? 0.75;
+        const prog = Math.max(0, Math.min(1, (craftAtk?.t ?? 0) / dur));
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText("クラフト中…", px, py - 4);
+        ctx.fillStyle = "rgba(255,255,255,0.25)";
+        ctx.fillRect(px - 40, py + 5, 80, 5);
+        ctx.fillStyle = "#4ade80";
+        ctx.fillRect(px - 40, py + 5, 80 * prog, 5);
+      } else if (preview) {
+        const label = preview.kind === "repair" ? "修理" : "クラフト";
+        const tierLabel: Record<string, string> = { wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダ" };
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(`${label}：${tierLabel[preview.tier] ?? preview.tier}`, px, py - 4);
+        drawSteveMatIcon(ctx, preview.mat, px - 14, py + 7, 12);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(`×${preview.cost}`, px + 4, py + 7);
+      } else {
+        ctx.fillStyle = "#fca5a5";
+        ctx.fillText("素材が足りない", px, py - 4);
+      }
+      ctx.textBaseline = "alphabetic";
+    }
     ctx.restore();
+  }
+  // 作業台の復活タイマー (本家: 壊されてから 4 秒後に自動で再出現。素材を消費)。
+  const benchRs = s.steveBenchRespawn;
+  if (!bench && benchRs) {
+    const owner = m.fighters[benchRs.owner];
+    if (owner) {
+      const ox = owner.x + owner.w / 2;
+      const oy = owner.y - 14;
+      const label = `作業台 ${Math.max(0, benchRs.t).toFixed(1)}秒`;
+      ctx.save();
+      ctx.font = "900 11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const w = ctx.measureText(label).width + 16;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      rr(ctx, ox - w / 2, oy - 11, w, 22, 6);
+      ctx.fillStyle = "#fcd34d";
+      ctx.fillText(label, ox, oy);
+      ctx.restore();
+    }
   }
   // 設置ブロック (左上座標 + 幅・高さ。角ばった立方体)。
   for (const b of s.steveBlocks ?? []) {
@@ -3092,10 +3783,85 @@ function drawSteveWorld(ctx: Ctx, m: MatchState) {
 }
 
 // エリトラの翼 (本家は灰色の滑空翼)。背中から後方へなびかせ、上下速度で傾ける。
+// スティーブの素材アイコン (マイクラ風の絵。HUD・採掘ポップ・作業台UIで共通)。
+// 本家の素材の見た目: 土=茶色の土、木=木材、石=灰色の石、鉄=銀のインゴット、
+// 金=金のインゴット、ダイヤ=水色の宝石、レッドストーン=赤い粉。
+function drawSteveMatIcon(ctx: Ctx, mat: string, cx: number, cy: number, s: number): void {
+  const h = s / 2;
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (mat === "iron" || mat === "gold") {
+    // インゴット (上すぼまりの台形 + ハイライト)。
+    ctx.fillStyle = mat === "iron" ? "#c8ccd0" : "#ffd60a";
+    ctx.beginPath();
+    ctx.moveTo(-h * 0.7, -h);
+    ctx.lineTo(h * 0.7, -h);
+    ctx.lineTo(h, h);
+    ctx.lineTo(-h, h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = mat === "iron" ? "#6b7178" : "#b8860b";
+    ctx.lineWidth = Math.max(1, s * 0.08);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.fillRect(-h * 0.5, -h * 0.7, h, h * 0.25);
+  } else if (mat === "diamond") {
+    // 宝石 (ひし形 + 白い面)。
+    ctx.fillStyle = "#5deee6";
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(h, 0);
+    ctx.lineTo(0, h);
+    ctx.lineTo(-h, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "#2aa7a0";
+    ctx.lineWidth = Math.max(1, s * 0.08);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.7)";
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(h * 0.45, 0);
+    ctx.lineTo(0, 0);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // ブロック系 (土・木・石・レッドストーン): 四角 + 斑点/木目。
+    const base = mat === "dirt" ? "#8a5f3c" : mat === "wood" ? "#c9a86f" : mat === "stone" ? "#9a9a9a" : "#a02020";
+    const dark = mat === "dirt" ? "#6b4a2a" : mat === "wood" ? "#8b5a2b" : mat === "stone" ? "#6b6b6b" : "#ff2222";
+    const light = mat === "dirt" ? "#a07840" : mat === "wood" ? "#e8d5a8" : mat === "stone" ? "#c8c8c8" : "#ff6a5e";
+    ctx.fillStyle = base;
+    ctx.fillRect(-h, -h, s, s);
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = Math.max(1, s * 0.08);
+    ctx.strokeRect(-h, -h, s, s);
+    if (mat === "wood") {
+      // 木目 (横線 2 本)。
+      ctx.strokeStyle = dark;
+      ctx.lineWidth = Math.max(1, s * 0.1);
+      ctx.beginPath();
+      ctx.moveTo(-h, -h * 0.3);
+      ctx.lineTo(h, -h * 0.3);
+      ctx.moveTo(-h, h * 0.35);
+      ctx.lineTo(h, h * 0.35);
+      ctx.stroke();
+    } else {
+      // 斑点 (決定的な位置)。
+      ctx.fillStyle = dark;
+      ctx.fillRect(-h * 0.55, -h * 0.5, s * 0.22, s * 0.22);
+      ctx.fillRect(h * 0.15, h * 0.1, s * 0.22, s * 0.22);
+      ctx.fillStyle = light;
+      ctx.fillRect(h * 0.3, -h * 0.55, s * 0.2, s * 0.2);
+      ctx.fillRect(-h * 0.45, h * 0.3, s * 0.2, s * 0.2);
+    }
+  }
+  ctx.restore();
+}
+
 // スティーブの採掘ポップ (138): エンジンが MatchState.steveMinePops に入れた
 // { mat, at } を読んで、スティーブの頭上に素材チップをふわりと出す。
 // at はエンジン時間 (m.time, 秒)。エンジン未対応なら何も描かない。
-// アイコン画像はまだないので文字チップ (素材名 + 色)。
+// 素材アイコン + 素材名のチップ (本家の素材の絵)。
 const STEVE_MAT_LABEL: Record<string, string> = { dirt: "土", wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダイヤ", redstone: "赤" };
 const STEVE_MAT_COLOR: Record<string, string> = { dirt: "#c89b6a", wood: "#d8b58a", stone: "#d5dae0", iron: "#ffffff", gold: "#ffd60a", diamond: "#5cf2e0", redstone: "#ff6a5e" };
 function drawSteveMinePops(ctx: Ctx, m: MatchState): void {
@@ -3115,14 +3881,16 @@ function drawSteveMinePops(ctx: Ctx, m: MatchState): void {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.font = "900 22px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    const w = ctx.measureText(label).width + 18;
+    const iconS = 18;
+    const w = ctx.measureText(label).width + iconS + 30;
     const x = cx - w / 2;
     const y = headY - rise;
     ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
     rr(ctx, x, y - 26, w, 30, 8);
+    drawSteveMatIcon(ctx, p.mat, x + 12 + iconS / 2, y - 11, iconS);
     ctx.fillStyle = color;
-    ctx.fillText(label, cx, y - 4);
+    ctx.textAlign = "left";
+    ctx.fillText(label, x + 12 + iconS + 6, y - 4);
     ctx.restore();
   }
 }
@@ -3256,6 +4024,63 @@ function drawSteveWeapon(
     ctx.restore();
     return;
   }
+  // 上スマ: 頭上にマグマブロックを置き、ツルハシで砕く (本家 §5)。
+  // ため中からブロックが出て、判定中に砕ける。
+  if (kind === "usmash") {
+    const inWindup = f.attack.t < def.startup;
+    const inActive = f.attack.t >= def.startup && f.attack.t <= def.startup + def.active;
+    if (inWindup || inActive) {
+      const bx = handX * 0.5;
+      const by = -f.h * 0.5 - 16 * u;
+      const bs = 26 * u;
+      const crack = inActive ? Math.min(1, (f.attack.t - def.startup) / Math.max(0.001, def.active)) : 0;
+      ctx.fillStyle = "#5c1f10";
+      ctx.fillRect(bx - bs / 2, by - bs / 2, bs, bs);
+      ctx.fillStyle = "#7a2d1a";
+      ctx.fillRect(bx - bs / 2, by - bs / 2, bs, bs * 0.4);
+      // マグマの亀裂 (オレンジの光)。
+      ctx.strokeStyle = "#ff7b00";
+      ctx.lineWidth = 2 * u;
+      ctx.beginPath();
+      ctx.moveTo(bx - bs * 0.3, by - bs * 0.3);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(bx - bs * 0.2, by + bs * 0.3);
+      ctx.moveTo(bx + bs * 0.3, by - bs * 0.2);
+      ctx.lineTo(bx + bs * 0.1, by + bs * 0.1);
+      ctx.stroke();
+      // 砕ける瞬間は破片を飛ばす。
+      if (inActive && crack > 0.3) {
+        ctx.fillStyle = "#7a2d1a";
+        for (let i = 0; i < 4; i++) {
+          const a = -0.5 - i * 0.7 + crack * 0.5;
+          const d = crack * 22 * u;
+          ctx.fillRect(bx + Math.cos(a) * d - 3 * u, by + Math.sin(a) * d - 3 * u, 6 * u, 6 * u);
+        }
+      }
+    }
+  }
+  // 下スマ: 左右両側に溶岩を流す (本家 §5)。判定中から後隙にかけて地面に広がる。
+  if (kind === "dsmash") {
+    const inActive = f.attack.t >= def.startup && f.attack.t <= def.startup + def.active;
+    const inRecovery = f.attack.t > def.startup + def.active;
+    if (inActive || inRecovery) {
+      const prog = inActive ? (f.attack.t - def.startup) / Math.max(0.001, def.active) : 1;
+      const groundY = f.h * 0.5 - 2 * u;
+      for (const dir of [1, -1]) {
+        const len = (20 + prog * 46) * u;
+        ctx.fillStyle = "#ff7b00";
+        ctx.beginPath();
+        ctx.ellipse((dir * len) / 2, groundY, len / 2, 5 * u, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // 泡 (決定的な位置でゆらぐ)。
+        ctx.fillStyle = "#ffd60a";
+        ctx.beginPath();
+        ctx.arc(dir * len * 0.35, groundY - 2 * u + Math.sin(t * 12 + dir) * 1.5 * u, 2.5 * u, 0, Math.PI * 2);
+        ctx.arc(dir * len * 0.7, groundY - 1 * u + Math.cos(t * 10) * 1.5 * u, 2 * u, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
   // 剣・ツルハシ・斧・溶岩バケツ: 手を支点に振る。
   const angle = steveSwingAngle(kind, f.attack.t, def.startup, def.active, def.recovery);
   ctx.translate(handX, handY);
@@ -3269,6 +4094,17 @@ function drawSteveWeapon(
     ctx.fillStyle = tool.handle;
     ctx.fillRect(-6 * u, -4 * u, 12 * u, 4 * u);
     ctx.fillRect(-1.5 * u, 0, 3 * u, 8 * u);
+    // 振りの残像 (本家の掃討攻撃の白い軌跡。判定中の横スマのみ)。
+    if (kind === "fsmash" && f.attack.t >= def.startup && f.attack.t <= def.startup + def.active) {
+      for (const [da, al] of [[-0.55, 0.18], [-1.1, 0.09]] as const) {
+        ctx.save();
+        ctx.rotate(da);
+        ctx.globalAlpha = al;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(-2 * u, -39 * u, 4 * u, 35 * u);
+        ctx.restore();
+      }
+    }
   } else if (cls === "pickaxe") {
     // ツルハシ (柄 + 両端に爪のある頭)。長さは本家判定から (CHAR_SIZES_GRABS §4-2):
     // 後空 9.8u が前空 9.0u より長い。画面スケール 4.4px/u (リンクの剣 12u→52.8px
@@ -3681,27 +4517,94 @@ function steveHudData(f: MatchState["fighters"][number]): SteveHud | null {
   return { mats, tier: tool?.tier ?? "wood", durability: tool?.durability ?? null };
 }
 
+// スティーブの素材アイコン (マイクラ風の絵。SVG で描く。drawSteveMatIcon と同じ見た目)。
+function SteveMatIcon({ mat, size = 12 }: { mat: string; size?: number }) {
+  const s = size;
+  if (mat === "iron" || mat === "gold") {
+    const c = mat === "iron" ? "#c8ccd0" : "#ffd60a";
+    const o = mat === "iron" ? "#6b7178" : "#b8860b";
+    return (
+      <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
+        <polygon points="4.5,2 11.5,2 14,14 2,14" fill={c} stroke={o} strokeWidth="1.5" />
+        <rect x="5" y="4" width="6" height="2.5" fill="#ffffff" opacity="0.45" />
+      </svg>
+    );
+  }
+  if (mat === "diamond") {
+    return (
+      <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
+        <polygon points="8,1 15,8 8,15 1,8" fill="#5deee6" stroke="#2aa7a0" strokeWidth="1.5" />
+        <polygon points="8,1 12,8 8,8" fill="#ffffff" opacity="0.7" />
+      </svg>
+    );
+  }
+  const base = mat === "dirt" ? "#8a5f3c" : mat === "wood" ? "#c9a86f" : mat === "stone" ? "#9a9a9a" : "#a02020";
+  const dark = mat === "dirt" ? "#6b4a2a" : mat === "wood" ? "#8b5a2b" : mat === "stone" ? "#6b6b6b" : "#ff2222";
+  const light = mat === "dirt" ? "#a07840" : mat === "wood" ? "#e8d5a8" : mat === "stone" ? "#c8c8c8" : "#ff6a5e";
+  return (
+    <svg width={s} height={s} viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="1" y="1" width="14" height="14" fill={base} stroke={dark} strokeWidth="1.5" />
+      {mat === "wood" ? (
+        <>
+          <line x1="1" y1="5.5" x2="15" y2="5.5" stroke={dark} strokeWidth="1.5" />
+          <line x1="1" y1="10.5" x2="15" y2="10.5" stroke={dark} strokeWidth="1.5" />
+        </>
+      ) : (
+        <>
+          <rect x="3" y="3.5" width="3.5" height="3.5" fill={dark} />
+          <rect x="10" y="9" width="3.5" height="3.5" fill={dark} />
+          <rect x="10.5" y="3" width="3" height="3" fill={light} />
+          <rect x="3.5" y="10" width="3" height="3" fill={light} />
+        </>
+      )}
+    </svg>
+  );
+}
+
+// スティーブのツール (剣) アイコン。tier の色で描く。
+function SteveToolIcon({ tier, size = 12 }: { tier: string; size?: number }) {
+  const head = tier === "wood" ? "#c98f4e" : tier === "stone" ? "#9a9a9a" : tier === "iron" ? "#e8e8e8" : tier === "gold" ? "#ffd60a" : tier === "diamond" ? "#5deee6" : "#d8b58a";
+  const handle = tier === "wood" ? "#8b5a2b" : tier === "stone" ? "#6b4a2a" : tier === "iron" ? "#7a6a55" : tier === "gold" ? "#8b5a2b" : tier === "diamond" ? "#7a5a3a" : "#8b5a2b";
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="7" y="1" width="2.5" height="8" fill={head} />
+      <rect x="4" y="9" width="8" height="2" fill={handle} />
+      <rect x="7" y="11" width="2.5" height="4" fill={handle} />
+    </svg>
+  );
+}
+
 function SteveHudRow({ data, align }: { data: SteveHud; align?: "left" | "right" }) {
-  const mats: { key: keyof SteveHud["mats"]; label: string; color: string }[] = [
-    { key: "dirt", label: "土", color: "#8a5a2b" },
-    { key: "wood", label: "木", color: "#b08d57" },
-    { key: "stone", label: "石", color: "#9a9a9a" },
-    { key: "iron", label: "鉄", color: "#e8e8e8" },
-    { key: "gold", label: "金", color: "#ffd60a" },
-    { key: "diamond", label: "ダ", color: "#5deee6" },
-    { key: "redstone", label: "赤", color: "#ff2222" },
+  const mats: { key: keyof SteveHud["mats"]; label: string }[] = [
+    { key: "dirt", label: "土" },
+    { key: "wood", label: "木" },
+    { key: "stone", label: "石" },
+    { key: "iron", label: "鉄" },
+    { key: "gold", label: "金" },
+    { key: "diamond", label: "ダ" },
+    { key: "redstone", label: "赤" },
   ];
   const tierLabel: Record<string, string> = { wood: "木", stone: "石", iron: "鉄", gold: "金", diamond: "ダ", fist: "素手" };
+  const dur = data.durability == null ? null : Math.max(0, Math.round(data.durability));
   return (
     <div className={`mt-1 flex flex-wrap items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
       {mats.map((mm) => (
         <span key={mm.key} className="inline-flex items-center gap-0.5 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none text-white/90">
-          <span className="inline-block h-2 w-2 rounded-[2px]" style={{ background: mm.color }} />
+          <SteveMatIcon mat={mm.key} size={12} />
           {mm.label}{data.mats[mm.key]}
         </span>
       ))}
-      <span className="inline-flex items-center gap-0.5 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
-        {tierLabel[data.tier] ?? "木"}・{data.durability == null ? "—" : Math.max(0, Math.round(data.durability))}
+      <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+        <SteveToolIcon tier={data.tier} size={12} />
+        {tierLabel[data.tier] ?? "木"}
+        {dur == null ? "・—" : (
+          <>
+            <span className="inline-block h-1.5 w-8 overflow-hidden rounded bg-white/20">
+              <span className="block h-full rounded" style={{ width: `${dur}%`, background: dur > 50 ? "#4ade80" : dur > 25 ? "#facc15" : "#ef4444" }} />
+            </span>
+            {dur}
+          </>
+        )}
       </span>
     </div>
   );
@@ -3763,6 +4666,8 @@ const FRAME_MOVE_NAME: Partial<Record<string, string>> = {
   ftilt: "ftilt", utilt: "utilt", dtilt: "dtilt",
   fsmash: "fsmash", usmash: "usmash", dsmash: "dsmash",
   neutralB: "neutralB", sideB: "sideB", upB: "upB", downB: "downB",
+  // V-FR5: つかみ・投げ・つかみ攻撃 (178d)。f.grabbing / f.throwAnim から選ぶ。
+  grab: "grab", fthrow: "fthrow", bthrow: "bthrow", uthrow: "uthrow", dthrow: "dthrow", pummel: "pummel",
 };
 // 基本状態 → フレームフォルダ名 (V-FR1)。攻撃 kind とは別扱い。
 // V-FR2: 移動ダッシュは "dash" (mario/dash は移動ダッシュの絵)、
@@ -3777,10 +4682,27 @@ const FRAME_STATE_NAME: Partial<Record<string, string>> = {
   helpless: "helpless", wallcling: "wallcling", walljump: "walljump",
   footstool: "footstool", landlag: "landlag", turnaround: "turnaround",
 };
-// カラー (コスチューム) 選択 (P2-12): 8色。色替えは hue-rotate の近似
-// (本家の個別パレットではない)。0 = 通常色。
-const COLOR_HUES = [0, 45, 90, 140, 180, 220, 270, 320];
-function colorHueFor(idx: number): number { return COLOR_HUES[((idx % COLOR_HUES.length) + COLOR_HUES.length) % COLOR_HUES.length] ?? 0; }
+// カラー (コスチューム) 選択 (196F): キャラ別 8色パレット (fighterCharacters.ts
+// の palettes。本家 SSBU のオルトコスチューム準拠)。色替えは canvas filter の
+// 近似 (hue-rotate / 黒・白・灰は grayscale+brightness)。0 = 通常色。
+// 汎用フォールバック (palettes 未定義のキャラ用。旧 P2-12 の 8色相当)。
+const FALLBACK_PALETTES: CharPalette[] = [
+  { name: "通常", filter: "", main: "#e52521" },
+  { name: "カラー2", filter: "hue-rotate(45deg)", main: "#ffb703" },
+  { name: "カラー3", filter: "hue-rotate(90deg)", main: "#80ed99" },
+  { name: "カラー4", filter: "hue-rotate(140deg)", main: "#4cc9f0" },
+  { name: "カラー5", filter: "hue-rotate(180deg)", main: "#4361ee" },
+  { name: "カラー6", filter: "hue-rotate(220deg)", main: "#7209b7" },
+  { name: "カラー7", filter: "hue-rotate(270deg)", main: "#f72585" },
+  { name: "カラー8", filter: "hue-rotate(320deg)", main: "#ff758f" },
+];
+function palettesOf(charId: CharacterId): CharPalette[] { return getCharacter(charId).palettes ?? FALLBACK_PALETTES; }
+function paletteOf(charId: CharacterId, idx: number): CharPalette {
+  const ps = palettesOf(charId);
+  return ps[((idx % ps.length) + ps.length) % ps.length] ?? ps[0] ?? FALLBACK_PALETTES[0]!;
+}
+function colorFilterFor(charId: CharacterId, idx: number): string { return paletteOf(charId, idx).filter; }
+function colorNameFor(charId: CharacterId, idx: number): string { return paletteOf(charId, idx).name; }
 const FRAME_MANIFEST_CACHE = new Map<string, FighterFrameManifest | null>();
 const FRAME_MANIFEST_PENDING = new Set<string>();
 const FRAME_IMG_CACHE = new Map<string, HTMLImageElement>();
@@ -3893,6 +4815,24 @@ function getFighterStateFrame(charId: CharacterId, key: string, phase01: number)
   if (!entry) return null;
   return getFighterFrameImage(charId, move, manifest, entry);
 }
+// パンメルの検出 (V-FR5): パンメルは f.attack を立てないため、pummelCd の
+// リセット (0 付近 → 間隔/60) で「今パンメルした」を検出する。パンメル間隔は
+// キャラ別 (エンジン PUMMEL_INTERVAL_F: 15〜33F) のため、リセットの検出は
+// 値の跳ね上がりで見る (間隔を知らなくてよい)。検出から 0.13 秒 (~8F) だけ
+// つかみ攻撃の姿勢を出す。描画ループは毎フレーム fighterFrameFor を呼ぶため、
+// リセットの見逃しはない (跳ね上がりは 0.25 秒以上で数ティック残る)。
+const PUMMEL_LAST_CD = new Map<number, number>();
+const PUMMEL_LAST_AT = new Map<number, number>();
+function justPummeled(f: MatchState["fighters"][number]): boolean {
+  if (f.grabbing == null || f.throwAnim) return false;
+  const prev = PUMMEL_LAST_CD.get(f.id);
+  const cur = f.pummelCd;
+  PUMMEL_LAST_CD.set(f.id, cur);
+  const now = typeof performance !== "undefined" ? performance.now() : 0;
+  if (prev != null && cur > prev + 0.05) PUMMEL_LAST_AT.set(f.id, now);
+  const at = PUMMEL_LAST_AT.get(f.id);
+  return at != null && now - at < 130;
+}
 // ファイターの今のフレーム絵 (なければ null → 1枚レンダー)。
 // 攻撃中は技のコマ、基本状態は状態のコマ (V-FR1)。絵がない状態・キャラは
 // 従来通り 1枚レンダー／ベクター描画になる。
@@ -3901,6 +4841,31 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     const gameFrame = Math.floor(f.attack.t * 60) + 1;
     return getFighterFrame(f.charId, f.attack.kind, gameFrame);
   }
+  // V-FR5: 投げ (つかみ・投げ・つかみ攻撃の絵)。throwAnim.t をゲームFに換算し、
+  // 解放F (throwAnim.releaseF。UFD の投げ表。エンジンの実行値) まではつかみ
+  // (相手を抱えたまま振りかぶる)、解放Fから投げの姿勢を出す。投げの絵がない
+  // 方向 (ピカチュウ/ヨッシーの後・上・下投げ) はつかみの姿勢で代用する。
+  if (f.throwAnim) {
+    const gameFrame = Math.floor(f.throwAnim.t * 60) + 1;
+    if (gameFrame < f.throwAnim.releaseF) return getFighterFrame(f.charId, "grab", 1);
+    const dir = f.throwAnim.dir;
+    const kind = dir === "f" ? "fthrow" : dir === "b" ? "bthrow" : dir === "u" ? "uthrow" : "dthrow";
+    const img = getFighterFrame(f.charId, kind, gameFrame);
+    if (img) return img;
+    return getFighterFrame(f.charId, "grab", 1);
+  }
+  // V-FR5: つかみ中 (相手を掴んでいる)。パンメル直後はつかみ攻撃の姿勢、
+  // それ以外はつかみの姿勢。つかみの発生 (grabStartup)・持続 (grabActive)
+  // 中もつかみの姿勢 (腕を伸ばす)。空振り後隙 (grabWhiff) は腕が戻るため
+  // つかみの姿勢は出さない (待機にフォールバック)。
+  if (f.grabbing != null) {
+    if (justPummeled(f)) {
+      const pm = getFighterFrame(f.charId, "pummel", 1);
+      if (pm) return pm;
+    }
+    return getFighterFrame(f.charId, "grab", 1);
+  }
+  if (f.grabStartup > 0 || f.grabActive > 0) return getFighterFrame(f.charId, "grab", 1);
   // 崖つかまり・シールド・ジャンプスクワット・しゃがみ (1枚絵)。
   if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1);
   if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1);
@@ -3946,7 +4911,8 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
 // 対戦開始時に選んだキャラのよく使う技の manifest だけ先読みする
 // (フレーム本体は技の発生時に読む。軽量のため全技は先読みしない)。
 function preloadFighterFrames(charId: CharacterId): void {
-  for (const move of ["jab", "fair", "dashAttack", "nair"]) loadFighterFrameManifest(charId, move);
+  // V-FR5: つかみも先読みする (つかみの発生と同時に絵が要るため)。
+  for (const move of ["jab", "fair", "dashAttack", "nair", "grab"]) loadFighterFrameManifest(charId, move);
   // 基本状態の manifest も先読みする (本体は裏で読む。ない状態は 404 で
   // キャッシュされるだけ。軽量のため全状態は先読みしない)。
   for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop", "airdrift", "fullhop", "fastfall", "helpless", "airdodge"]) loadFighterFrameManifest(charId, move);
@@ -4146,7 +5112,7 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; colorHue?: number },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; colorFilter?: string },
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
@@ -4161,9 +5127,9 @@ function drawCharacter(
   ctx.scale(facing, 1);
   const u = size / 66;
   ctx.scale(u, u);
-  // カラー選択 (P2-12): hue-rotate で色替えする。save/restore の内側なので
-  // 描画後は自動で戻る (ベクター・レンダー・フレーム絵のすべてに掛かる)。
-  if (extra?.colorHue) ctx.filter = `hue-rotate(${extra.colorHue}deg)`;
+  // カラー選択 (196F): キャラ別パレットの filter で色替えする。save/restore の
+  // 内側なので描画後は自動で戻る (ベクター・レンダー・フレーム絵のすべてに掛かる)。
+  if (extra?.colorFilter) ctx.filter = extra.colorFilter;
   // 1F フレーム絵 (V-FR3): トレース絵は本家のポーズそのまま出す。
   // ベクター用の傾き・伸縮・上下揺れはかけない。向き反転は上の scale で済み。
   // タンブル回転 (空中で体ごと回る本家の動き) だけは残す。
@@ -5624,7 +6590,7 @@ function drawFighter(
   t: number,
   other?: MatchState["fighters"][number] | null,
   platforms?: StagePlatform[],
-  hue?: number,
+  filter?: string,
 ) {
   if (f.stocks <= 0) return;
   // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
@@ -5634,7 +6600,7 @@ function drawFighter(
     parryGlow: f.parryFlash > 0,
     // 1F フレーム絵 (138): 攻撃中のコマ絵 (なければ null → 1枚レンダー)。
     frameImg: fighterFrameFor(f),
-    colorHue: hue ?? 0,
+    colorFilter: filter ?? "",
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
     egg: f.swallowed?.egg === true,
@@ -6642,7 +7608,7 @@ function HandCursor({ color, size = 34 }: { color: string; size?: number }) {
 }
 
 /** 選択中キャラの大きな肖像 (P1-6)。全身レンダーを台座つきで描く。 */
-function OnlinePortrait({ charId, size = 180, hue }: { charId: CharacterId; size?: number; hue?: number }) {
+function OnlinePortrait({ charId, size = 180, filter }: { charId: CharacterId; size?: number; filter?: string }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   const [renderTick, setRenderTick] = useState(0);
   useEffect(() => {
@@ -6694,7 +7660,7 @@ function OnlinePortrait({ charId, size = 180, hue }: { charId: CharacterId; size
     ctx.fill();
     drawCharacter(ctx, charId, size / 2, size / 2 + 5, size * 0.82, 1, 0.4, "idle", IDLE_ANIM);
   }, [charId, size, renderTick]);
-  return <canvas ref={ref} style={{ width: size, height: size, filter: hue ? `hue-rotate(${hue}deg)` : undefined }} />;
+  return <canvas ref={ref} style={{ width: size, height: size, filter: filter || undefined }} />;
 }
 
 // ---- わざリスト (エンジンのフレームデータを 60fps 換算で表示) ----
@@ -6912,19 +7878,31 @@ function netQuality(rttMs: number): { dots: string; color: string } {
   return { dots: "●○○○", color: "#f87171" };
 }
 
-/** カラー選択 (P2-12): 8色のスウォッチ。色替えは hue-rotate の近似 (本家の個別パレットではない)。 */
-function ColorSwatches({ value, onChange }: { value: number; onChange: (i: number) => void }) {
+/** カラー選択 (196F): キャラ別 8色パレットのスウォッチ。色は本家のオルトコスチューム準拠。
+    クリックで選択。スウォッチにフォーカス中は ←/→ キーでも切り替えられる。 */
+function ColorSwatches({ charId, value, onChange }: { charId: CharacterId; value: number; onChange: (i: number) => void }) {
   return (
-    <span className="inline-flex items-center gap-1">
-      {COLOR_HUES.map((h, ci) => (
+    <span className="inline-flex items-center gap-1" role="radiogroup" aria-label="カラー">
+      {palettesOf(charId).map((p, ci) => (
         <button
           key={ci}
           type="button"
-          title={`カラー${ci + 1}${ci === 0 ? "（通常）" : ""}`}
-          aria-label={`カラー${ci + 1}`}
+          role="radio"
+          aria-checked={value === ci}
+          title={`${p.name}${ci === 0 ? "（通常）" : ""}`}
+          aria-label={`カラー${ci + 1} ${p.name}`}
           onClick={() => onChange(ci)}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            const len = palettesOf(charId).length;
+            const next = (value + (e.key === "ArrowRight" ? 1 : len - 1)) % len;
+            onChange(next);
+            const sib = (e.key === "ArrowRight" ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling) as HTMLElement | null;
+            sib?.focus();
+          }}
           className={`h-5 w-5 rounded-full ring-2 transition active:scale-90 ${value === ci ? "ring-white scale-110" : "ring-white/25 hover:ring-white/60"}`}
-          style={{ background: ci === 0 ? "linear-gradient(135deg, #e11d2e 50%, #2b6cb0 50%)" : `hsl(${h} 75% 55%)` }}
+          style={{ background: p.main }}
         />
       ))}
     </span>
@@ -6970,10 +7948,13 @@ export default function FighterOnline() {
   // 最新のキャラを読むための ref。
   const charIdRef = useRef<CharacterId>("mario");
   charIdRef.current = charId;
-  // カラー選択 (P2-12, 自分だけ): 描画ループは effect のため ref 経由で読む。
+  // カラー選択 (196F): 描画ループは effect のため ref 経由で読む。色はカラー番号
+  // (0-7) で持ち、描画時にキャラ別パレットの filter へ変換する。
   const [myColor, setMyColor] = useState(0);
   const myColorRef = useRef(0);
-  useEffect(() => { myColorRef.current = colorHueFor(myColor); }, [myColor]);
+  useEffect(() => { myColorRef.current = myColor; }, [myColor]);
+  // 対戦相手のカラー番号 (fighter:start の colors から読む。未受信は 0)。
+  const oppColorRef = useRef(0);
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
@@ -7088,7 +8069,6 @@ export default function FighterOnline() {
   // 3D 表示 (WebGL ビルボード) 用。失敗したら 2D にフォールバックする。
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderer3dRef = useRef<FighterRenderer3D | null>(null);
-  const bgStage3dRef = useRef<string | null>(null);
   const stateRef = useRef<MatchState | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const edgeRef = useRef<Set<string>>(new Set());
@@ -7283,6 +8263,8 @@ export default function FighterOnline() {
     });
     onStart((info: FighterStartInfo) => {
       setMySlot(info.you);
+      // 196F: 相手のカラー番号を読む (colors は [1P, 2P] のカラー番号)。
+      if (Array.isArray(info.colors)) oppColorRef.current = info.colors[info.you === 1 ? 1 : 0] ?? 0;
       setOpponentName(info.opponentName);
       opponentIdRef.current = info.opponentId ?? null;
       reportedRef.current = false;
@@ -7445,7 +8427,7 @@ export default function FighterOnline() {
     if (code) {
       if (existing === code) return;
       setBusy(true);
-      joinMatch(code, charId).then((res) => {
+      joinMatch(code, charId, undefined, myColor).then((res) => {
         setBusy(false);
         applyPenaltyAck(res);
         if (res.ok && res.matchId) {
@@ -7461,7 +8443,7 @@ export default function FighterOnline() {
       // 復帰: サーバーが同一ユーザーとして再参加させる。
       // (復帰時はサーバー側が元のキャラクターを保持する。charId は無視される)
       setBusy(true);
-      joinMatch(existing, charId).then((res) => {
+      joinMatch(existing, charId, undefined, myColor).then((res) => {
         setBusy(false);
         applyPenaltyAck(res);
         if (res.ok && res.matchId) {
@@ -7502,18 +8484,10 @@ export default function FighterOnline() {
         if (!r.init()) return false;
       }
       if (!r.ready) return false;
-      // 背景はステージ切替時に1回だけ描く (2倍解像度。アニメ・視差は静止画になる v1 の制約)。
-      if (bgStage3dRef.current !== m.stageId) {
-        const bg = document.createElement("canvas");
-        bg.width = STAGE_W * 2;
-        bg.height = STAGE_H * 2;
-        const bctx = bg.getContext("2d");
-        if (!bctx) return false;
-        bctx.scale(2, 2);
-        drawStageBackdrop(bctx, m.stageId, 0, STAGE_W / 2, 340);
-        r.setBackground(bg);
-        bgStage3dRef.current = m.stageId;
-      }
+      // 背景はステージ切替時と、0.1s 経過・カメラ移動時に描き直す (V-3D1)。
+      // 2D と同じ drawStageBackdrop に現在時刻と現在カメラを渡すため、
+      // 雲・鳥・星・オーロラのアニメと3層の視差が 3D でも動く。
+      r.updateBackground(m.stageId, m.time, camX, camY, drawStageBackdrop);
       r.setPlatforms(m.platforms);
       const rect = glCanvas.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) r.resize(rect.width, rect.height);
@@ -7813,7 +8787,7 @@ export default function FighterOnline() {
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
       // 3D 表示が成功したフレームはファイターも 3D で描き済みのため 2D は飛ばす。
-      if (!did3d) m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, i === mySlotRef.current - 1 ? myColorRef.current : 0));
+      if (!did3d) m.fighters.forEach((f, i) => drawFighter(ctx, f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current)));
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
       updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time);
@@ -8124,7 +9098,7 @@ export default function FighterOnline() {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny);
+    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny, myColor);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
@@ -8143,7 +9117,7 @@ export default function FighterOnline() {
     setBusy(true);
     // P1-3: ステージ希望も送る (参加者が来たときに両者の希望で決まる。
     // サーバー未対応なら stageId がそのまま使われる)。
-    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes);
+    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes, myColor);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -8161,7 +9135,7 @@ export default function FighterOnline() {
     setError(null);
     setBusy(true);
     // P1-3: ステージ希望も送る (作成者の希望と合わせて決まる)。
-    const res = await joinMatch(code, charId, stageWishes);
+    const res = await joinMatch(code, charId, stageWishes, myColor);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -8184,7 +9158,7 @@ export default function FighterOnline() {
     if (endInfo?.rematchAllowed === false) { setError("エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。"); return; }
     setError(null);
     const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
-    const opts: FighterRematchOptions = {};
+    const opts: FighterRematchOptions = { color: myColor };
     // O-QCHAR: クイックプレイのリマッチは敗者のステージ指名なし (本家通り)。
     if (amLoser && counterPickStageRef.current && !endInfo?.quickplay) opts.stageId = counterPickStageRef.current;
     pendingRematchOptsRef.current = opts;
@@ -8209,7 +9183,7 @@ export default function FighterOnline() {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
-    const opts: FighterRematchOptions = { changeChar: true, charId: changeCharIdRef.current };
+    const opts: FighterRematchOptions = { changeChar: true, charId: changeCharIdRef.current, color: myColor };
     if (amLoser && counterPickStageRef.current) opts.stageId = counterPickStageRef.current;
     pendingRematchOptsRef.current = opts;
     setChangeCharOpen(false);
@@ -8229,7 +9203,7 @@ export default function FighterOnline() {
     // 申し込みなら自分の新しいキャラ (変えない場合は今のキャラ)。
     // O-QCHAR: クイックプレイでは敗者のステージ指名・キャラ変更を送らない。
     const amLoser = endInfo && mySlot ? endInfo.winner !== mySlot : false;
-    const opts: FighterRematchOptions = {};
+    const opts: FighterRematchOptions = { color: myColor };
     if (accept && !endInfo?.quickplay) {
       if (amLoser && counterPickStageRef.current) opts.stageId = counterPickStageRef.current;
       if (rematchChangeCharRef.current) opts.charId = changeCharIdRef.current;
@@ -8502,7 +9476,7 @@ export default function FighterOnline() {
             {/* 選択中キャラの大きな肖像プレビュー (P1-6)。 */}
             <div className="mb-2 flex items-center gap-3 rounded-2xl bg-white/5 p-3">
               <div className="relative shrink-0">
-                <OnlinePortrait charId={charId} size={160} hue={colorHueFor(myColor)} />
+                <OnlinePortrait charId={charId} size={160} filter={colorFilterFor(charId, myColor)} />
                 <span className="absolute right-0 top-0"><SeriesBadge series={CHAR_SERIES[charId]} size={28} /></span>
               </div>
               <div className="min-w-0">
@@ -8523,11 +9497,11 @@ export default function FighterOnline() {
                 )}
               </div>
             </div>
-            {/* カラー選択 (P2-12, 自分だけ。対戦相手には伝わらない)。 */}
+            {/* カラー選択 (196F)。選んだ色は相手にも伝わる (fighter:start の colors)。 */}
             <div className="mb-2 flex items-center gap-2 rounded-2xl bg-white/5 px-3 py-2">
               <span className="text-xs font-bold text-white/70">カラー</span>
-              <ColorSwatches value={myColor} onChange={setMyColor} />
-              <span className="text-[10px] text-white/40">自分の色だけ変わる</span>
+              <ColorSwatches charId={charId} value={myColor} onChange={setMyColor} />
+              <span className="text-xs font-bold text-white/80">{colorNameFor(charId, myColor)}</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               {CHARACTER_LIST.map((c) => (
