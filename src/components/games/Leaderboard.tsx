@@ -19,7 +19,7 @@ const fetcher = async (url: string) => {
 
 const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter"];
 /** タイム系のゲーム (score は負の秒数で保存されている)。 */
-const TIME_GAMES: GameKey[] = ["minesweeper", "memory"];
+const TIME_GAMES: GameKey[] = ["minesweeper", "memory", "solitaire"];
 
 type Entry = {
   userId: string;
@@ -44,7 +44,11 @@ type LeaderboardData = {
 
 function formatBestScore(game: GameKey, score: number | null): string {
   if (score === null || score === undefined) return "—";
-  if (TIME_GAMES.includes(game)) return `${-score}秒`;
+  if (TIME_GAMES.includes(game)) {
+    const sec = -score;
+    if (sec >= 60) return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+    return `${sec}秒`;
+  }
   if (game === "clicker") return `${score.toLocaleString()} コイン`;
   return score.toLocaleString();
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { loadStats, reportGameResult } from "@/lib/gameStats";
+import { loadStats, mergeGameRecord, reportGameResult, subscribeGameStats } from "@/lib/gameStats";
 
 // ソリティア (クロンダイク・ソロ)。ローカルのみ。
 // - 52 枚・場 7 列 (1〜7 枚・一番上だけ表向き)・組札 4 つ (同じマークで A→K)
@@ -10,9 +10,15 @@ import { loadStats, reportGameResult } from "@/lib/gameStats";
 //   1 枚引きは配り直し無制限、3 枚引きは配り直し 2 回まで (3 パス分)
 // - 操作: タップで選んでタップで置く (タップ移動が基本・スマホ対応)、
 //   デスクトップはドラッグ＆ドロップ可、ダブルタップで組札へ自動送り
-// - スコア: 山札→場 +15 / 山札→組札 +10 / 場→組札 +15 /
-//   カードをめくる +5 / 組札→場 -15 (0 未満にはならない)
+// - スコア (Microsoft Solitaire 準拠): 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 /
+//   カードをめくる +5 / 組札→場 -15 / 配り直し -100 (1 枚引き)・-20 (3 枚引き)
+//   (0 未満にはならない)
+// - 戦績はハブ共通の gameStats に集計する (勝ち・放棄=負けとも reportGameResult
+//   で送る)。画面内の勝率はハブの戦績タブと同一の数字になる。
 // - クリアで reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: 秒数, lowerIsBetter: true } })
+//   タイマーは開始時刻 (Date.now()) からの実経過で計測する (1 秒刻みの加算ではない)。
+// - ダブルクリック／ダブルタップの組札自動送りは 600ms 以内の重複実行を 1 回にまとめる
+//   (click×2 + dblclick の両方が発火してもスコア・手数が 2 重に数えられない)。
 
 const SUITS = ["spade", "heart", "diamond", "club"] as const;
 type Suit = (typeof SUITS)[number];
@@ -109,6 +115,7 @@ function CardView(props: {
   onPointerDown?: (e: React.PointerEvent) => void;
   onPointerMove?: (e: React.PointerEvent) => void;
   onPointerUp?: (e: React.PointerEvent) => void;
+  onPointerCancel?: (e: React.PointerEvent) => void;
 }) {
   const { card } = props;
   if (!card.faceUp) {
@@ -142,6 +149,7 @@ function CardView(props: {
       onPointerDown={props.onPointerDown}
       onPointerMove={props.onPointerMove}
       onPointerUp={props.onPointerUp}
+      onPointerCancel={props.onPointerCancel}
       className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-slate-300 bg-white shadow-md select-none cursor-pointer ${
         props.onPointerDown ? "touch-none" : ""
       } ${color} ${props.selected ? "ring-4 ring-yellow-300 z-10" : ""} ${
@@ -192,23 +200,38 @@ export default function Solitaire() {
     const v = loadStats().records["solitaire:time"];
     return typeof v === "number" ? v : null;
   });
-  // 勝敗記録 (localStorage)。クリア or 進行中の放棄で 1 戦として数える。
-  const [gameStats, setGameStats] = useState<{ played: number; won: number }>(() => {
+  // 戦績はハブ共通の gameStats が唯一の集計元 (画面内と戦績タブで同じ数字)。
+  // 旧版のローカル集計 (xcord.solitaire.stats) は 1 回だけハブへ移行する。
+  const [hubSolitaire, setHubSolitaire] = useState(() => loadStats().games.solitaire);
+  useEffect(() => subscribeGameStats(() => setHubSolitaire(loadStats().games.solitaire)), []);
+  useEffect(() => {
     try {
+      if (localStorage.getItem("xcord.solitaire.migrated-v1")) return;
       const raw = localStorage.getItem("xcord.solitaire.stats");
       if (raw) {
         const v = JSON.parse(raw) as { played?: number; won?: number };
-        return { played: Math.max(0, v.played ?? 0), won: Math.max(0, v.won ?? 0) };
+        const played = Math.max(0, v.played ?? 0);
+        const won = Math.max(0, Math.min(v.won ?? 0, played));
+        if (played > 0) mergeGameRecord("solitaire", { played, wins: won, losses: played - won });
       }
+      localStorage.setItem("xcord.solitaire.migrated-v1", "1");
     } catch {
-      /* localStorage が使えなくても遊べる */
+      /* 移行できなくても遊べる */
     }
-    return { played: 0, won: 0 };
-  });
+  }, []);
+  // クリア時に新記録だったか (勝利モーダルで「新記録！」を出す)。
+  const [isNewRecord, setIsNewRecord] = useState(false);
   // ヒントで指し示している 1 手 (選択と一致しているときだけ目的地を強調する)。
   const [hint, setHint] = useState<{ from: Selection; dest: Dest } | null>(null);
   const reportedRef = useRef(false);
   const dragSelRef = useRef<Selection | null>(null);
+  // タイマーの開始時刻 (実経過で計測するため Date.now() を保持する)。
+  const startedAtRef = useRef<number | null>(null);
+  // ダブルクリック／ダブルタップの組札自動送りの重複実行防止
+  // (click×2 + dblclick の両方が発火しても 1 回にする)。
+  const autoSentRef = useRef<{ key: string; at: number } | null>(null);
+  // ドラッグ後の互換 click 抑止を解除するタイマー (pointerUp で立て直す)。
+  const suppressTimerRef = useRef<number | null>(null);
   // タッチドラッグ (ポインタイベント。HTML5 DnD はスマホで動かないため)。
   type DragGhost = { sel: Selection; cards: CardT[]; x: number; y: number; over: Dest | null };
   const [drag, setDrag] = useState<DragGhost | null>(null);
@@ -225,10 +248,15 @@ export default function Solitaire() {
   // ダブルタップ検出 (スマホの組札自動送り用)。
   const lastTapRef = useRef<{ key: string; at: number } | null>(null);
 
-  // タイマー: 最初のアクションから計測
+  // タイマー: 最初のアクションの時刻から実経過で計測する
+  // (1 秒刻みの加算だとクリア時の端数が切り捨てられ、最大 ~1 秒短くなるため)。
   useEffect(() => {
     if (!started || phase !== "playing") return;
-    const id = setInterval(() => setSeconds((s) => s + 1), 1000);
+    const id = setInterval(() => {
+      if (startedAtRef.current != null) {
+        setSeconds(Math.floor((Date.now() - startedAtRef.current) / 1000));
+      }
+    }, 250);
     return () => clearInterval(id);
   }, [started, phase]);
 
@@ -239,22 +267,17 @@ export default function Solitaire() {
     return () => clearTimeout(id);
   }, [notice]);
 
-  // 勝敗記録を保存
-  useEffect(() => {
-    try {
-      localStorage.setItem("xcord.solitaire.stats", JSON.stringify(gameStats));
-    } catch {
-      /* noop */
-    }
-  }, [gameStats]);
+  /** 開始時刻からの実経過秒 (クリア時の記録用。未開始なら表示中の秒数)。 */
+  const elapsedSeconds = (): number =>
+    startedAtRef.current != null
+      ? Math.floor((Date.now() - startedAtRef.current) / 1000)
+      : seconds;
 
   const ensureStarted = () => {
-    if (!started) setStarted(true);
-  };
-
-  /** 1 戦分の結果を記録する (勝ち: true)。 */
-  const recordEnd = (won: boolean) => {
-    setGameStats((s) => ({ played: s.played + 1, won: s.won + (won ? 1 : 0) }));
+    if (!started) {
+      startedAtRef.current = Date.now();
+      setStarted(true);
+    }
   };
 
   const pushHistory = () => {
@@ -262,8 +285,9 @@ export default function Solitaire() {
   };
 
   const newGame = (draw: DrawCount) => {
-    // 進行中のゲームをやめる場合は敗戦として 1 戦に数える (未着手・クリア済みは数えない)。
-    if (started && phase === "playing") recordEnd(false);
+    // 進行中のゲームをやめる場合は敗戦としてハブにも送る (未着手・クリア済みは数えない)。
+    // これで画面内の勝率とハブの戦績タブが一致する。
+    if (started && phase === "playing") reportGameResult("solitaire", "lose");
     setDrawCount(draw);
     setGame(dealGame());
     setScore(0);
@@ -276,6 +300,8 @@ export default function Solitaire() {
     setPhase("playing");
     setSeconds(0);
     setStarted(false);
+    setIsNewRecord(false);
+    startedAtRef.current = null;
     reportedRef.current = false;
     dragSelRef.current = null;
     setNotice("");
@@ -311,8 +337,10 @@ export default function Solitaire() {
     setPhase("won");
     if (!reportedRef.current) {
       reportedRef.current = true;
-      recordEnd(true);
-      reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: seconds, lowerIsBetter: true } });
+      const finalSec = elapsedSeconds();
+      setSeconds(finalSec);
+      const outcome = reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: finalSec, lowerIsBetter: true } });
+      if (outcome.newRecord) setIsNewRecord(true);
       const v = loadStats().records["solitaire:time"];
       if (typeof v === "number") setBestSec(v);
     }
@@ -355,8 +383,10 @@ export default function Solitaire() {
       next.foundations[suitIndex(dest.suit)].push(...cards);
     }
     let delta = 0;
-    if (dest.type === "foundation") delta = from.from === "waste" ? 10 : 15;
-    else if (from.from === "waste") delta = 15;
+    // Microsoft Solitaire 準拠: 山札→組札 +10 / 場→組札 +10 /
+    // 山札→場 +5 / 組札→場 -15 (めくる +5 は flipBonus で加算)。
+    if (dest.type === "foundation") delta = 10;
+    else if (from.from === "waste") delta = 5;
     else if (from.from === "foundation") delta = -15;
     delta += flipBonus;
     setGame(next);
@@ -395,11 +425,14 @@ export default function Solitaire() {
         .map((c) => ({ ...c, faceUp: false }));
       next.waste = [];
       setGame(next);
+      // 配り直しのペナルティ (Microsoft Solitaire 準拠: 1 枚引き -100 / 3 枚引き -20)。
+      const redealPenalty = drawCount === 3 ? 20 : 100;
+      setScore((s) => Math.max(0, s - redealPenalty));
       if (drawCount === 3) setRedealsLeft((r) => (r ?? 0) - 1);
       setNotice(
         drawCount === 3
-          ? `山札を配り直しました (残り ${(redealsLeft ?? 0) - 1} 回)`
-          : "山札を配り直しました",
+          ? `山札を配り直しました (残り ${(redealsLeft ?? 0) - 1} 回・スコア -20)`
+          : "山札を配り直しました (スコア -100)",
       );
       ensureStarted();
       return;
@@ -416,11 +449,19 @@ export default function Solitaire() {
     ensureStarted();
   };
 
-  /** 選択中 (または指定) のカード 1 枚を組札へ自動で送る。 */
+  /** 選択中 (または指定) のカード 1 枚を組札へ自動で送る。
+   * click×2 と dblclick の両方が発火する (ブラウザ仕様) ため、同じカードへの
+   * 600ms 以内の 2 回目の呼び出しは無視する。無視しないとスコア・手数が 2 重に数えられる。 */
   const autoToFoundation = (from: Selection) => {
     const cards = selectedCards(from);
     if (!cards || cards.length !== 1) return;
     const card = cards[0];
+    const key = `${from.from}:${card.id}`;
+    const now = Date.now();
+    if (autoSentRef.current && autoSentRef.current.key === key && now - autoSentRef.current.at < 600) {
+      return;
+    }
+    autoSentRef.current = { key, at: now };
     if (!doMove(from, { type: "foundation", suit: card.suit })) {
       setNotice("組札に置けるカードではありません");
     }
@@ -549,7 +590,7 @@ export default function Solitaire() {
           if (top?.faceUp && isSafeToCollect(top, next.foundations)) {
             c.pop();
             next.foundations[suitIndex(top.suit)].push(top);
-            delta += 15;
+            delta += 10;
             moved++;
             movedIds.push(top.id);
             didMove = true;
@@ -713,9 +754,6 @@ export default function Solitaire() {
       if (Math.hypot(e.clientX - info.startX, e.clientY - info.startY) < 10) return;
       info.active = true;
       suppressClickRef.current = true;
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 400);
       const cards = selectedCards(info.sel) ?? [];
       setSel(info.sel);
       setHint(null);
@@ -737,6 +775,27 @@ export default function Solitaire() {
       if (!doMove(info.sel, over)) setNotice("そこには置けません");
     }
     setSel(null);
+    // ドラッグ終了直後の互換 click を抑止する。解除はドラッグ開始から
+    // 400ms の固定タイマーではなく、ここ (pointerUp) から 120ms 後にする。
+    // 開始から 400ms で切れると、長いドラッグのあと置いた先のカードが
+    // 選択ハイライトされてしまう (196T P2-13)。
+    suppressClickRef.current = true;
+    if (suppressTimerRef.current != null) window.clearTimeout(suppressTimerRef.current);
+    suppressTimerRef.current = window.setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressTimerRef.current = null;
+    }, 120);
+  };
+
+  /** ポインタがキャンセルされた (割り込み等) ときもドラッグを破棄する。 */
+  const pointerCancel = (e: React.PointerEvent) => {
+    const info = dragInfoRef.current;
+    if (!info || info.pointerId !== e.pointerId) return;
+    dragInfoRef.current = null;
+    if (!info.active) return;
+    setDrag(null);
+    setSel(null);
+    suppressClickRef.current = false;
   };
 
   /** ダブルタップ (350ms 以内の同じカード 2 回) なら true。 */
@@ -791,21 +850,44 @@ export default function Solitaire() {
   const justMoved = (id: number): boolean =>
     lastMove != null && lastMove.ids.includes(id);
 
+  // 勝利演出: トランプが舞い落ちる (本家のクリア時のカードの舞い)。
+  // ミニカード 30 枚 + 絵文字 10 個が回転しながら落ち続ける。
   const confetti = useMemo(() => {
     if (phase !== "won") return [];
-    const chars = ["🎉", "✨", "🃏", "⭐", "🎊", "♠", "♥"];
-    return Array.from({ length: 28 }, (_, i) => ({
-      id: i,
-      left: Math.random() * 100,
-      delay: Math.random() * 2,
-      dur: 2.5 + Math.random() * 2,
-      size: 14 + Math.random() * 18,
-      ch: chars[i % chars.length],
-    }));
+    const ranks = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+    const suits: { s: string; red: boolean }[] = [
+      { s: "♠", red: false },
+      { s: "♥", red: true },
+      { s: "♦", red: true },
+      { s: "♣", red: false },
+    ];
+    const emojis = ["🎉", "✨", "⭐", "🎊"];
+    return Array.from({ length: 40 }, (_, i) => {
+      const isCard = i < 30;
+      const suit = suits[Math.floor(Math.random() * 4)];
+      return {
+        id: i,
+        left: Math.random() * 100,
+        delay: Math.random() * 2.5,
+        dur: 2.5 + Math.random() * 2.5,
+        size: 14 + Math.random() * 16,
+        isCard,
+        rank: ranks[Math.floor(Math.random() * 13)],
+        suit: suit.s,
+        red: suit.red,
+        ch: emojis[i % emojis.length],
+      };
+    });
   }, [phase]);
 
   return (
-    <div className="mx-auto max-w-3xl rounded-2xl bg-emerald-900 p-2 sm:p-4 text-white shadow-lg">
+    <div
+      className="mx-auto max-w-3xl rounded-2xl p-2 sm:p-4 text-white shadow-lg"
+      style={{
+        background:
+          "radial-gradient(120% 90% at 50% 0%, #047857 0%, #065f46 45%, #064e3b 100%)",
+      }}
+    >
       <style>{`@keyframes sol-fall { from { transform: translateY(-5vh) rotate(0deg); } to { transform: translateY(110vh) rotate(720deg); } } @keyframes sol-pop { 0% { transform: scale(1.12); } 100% { transform: scale(1); } } .sol-pop { animation: sol-pop 0.25s ease-out; }`}</style>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -862,12 +944,12 @@ export default function Solitaire() {
         <span className="whitespace-nowrap">
           勝率{" "}
           <b>
-            {gameStats.played > 0
-              ? `${Math.round((gameStats.won / gameStats.played) * 100)}%`
+            {hubSolitaire.played > 0
+              ? `${Math.round((hubSolitaire.wins / hubSolitaire.played) * 100)}%`
               : "—"}
           </b>{" "}
           <span className="text-xs text-emerald-100/60">
-            ({gameStats.won}勝/{gameStats.played}戦)
+            ({hubSolitaire.wins}勝/{hubSolitaire.played}戦)
           </span>
         </span>
         <span className="ml-auto flex items-center gap-1">
@@ -892,8 +974,10 @@ export default function Solitaire() {
         </span>
       </div>
       <p className="mt-1 text-[11px] leading-relaxed text-emerald-100/60">
-        スコア: 山札→場 +15 / 山札→組札 +10 / 場→組札 +15 / めくる +5 / 組札→場
-        −15。3 枚引きは配り直し 2 回まで (1 枚引きは無制限)。引き方を切り替えると新しいゲームになります。
+        スコア: 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 / めくる +5 / 組札→場
+        −15 / 配り直し −100 (1 枚引き)・−20 (3 枚引き)。3 枚引きは配り直し 2 回まで
+        (1 枚引きは無制限)。引き方を切り替えると新しいゲームになります。
+        途中でやめると 1 敗として戦績に数えます。
       </p>
       <p className="mt-1 min-h-[16px] text-xs text-yellow-200">{notice}</p>
 
@@ -951,6 +1035,7 @@ export default function Solitaire() {
                       onPointerDown={isTop ? pointerDown({ from: "waste" }) : undefined}
                       onPointerMove={isTop ? pointerMove : undefined}
                       onPointerUp={isTop ? pointerUp : undefined}
+                      onPointerCancel={isTop ? pointerCancel : undefined}
                     />
                   </div>
                 );
@@ -1003,6 +1088,7 @@ export default function Solitaire() {
                   onPointerDown={pointerDown({ from: "foundation", suit })}
                   onPointerMove={pointerMove}
                   onPointerUp={pointerUp}
+                  onPointerCancel={pointerCancel}
                 />
               ) : (
                 <button
@@ -1090,6 +1176,7 @@ export default function Solitaire() {
                     }
                     onPointerMove={card.faceUp ? pointerMove : undefined}
                     onPointerUp={card.faceUp ? pointerUp : undefined}
+                    onPointerCancel={card.faceUp ? pointerCancel : undefined}
                   />
                 );
               })
@@ -1131,18 +1218,34 @@ export default function Solitaire() {
                 key={p.id}
                 style={{
                   left: `${p.left}%`,
-                  fontSize: p.size,
                   animation: `sol-fall ${p.dur}s linear ${p.delay}s infinite`,
                 }}
-                className="absolute -top-8"
+                className="absolute -top-10"
               >
-                {p.ch}
+                {p.isCard ? (
+                  <span
+                    className={`flex flex-col items-center justify-center rounded border border-slate-300 bg-white font-black leading-none shadow-md ${
+                      p.red ? "text-red-600" : "text-slate-800"
+                    }`}
+                    style={{ width: p.size + 14, height: (p.size + 14) * 1.4, fontSize: p.size * 0.62 }}
+                  >
+                    <span>{p.rank}</span>
+                    <span style={{ fontSize: p.size * 0.55 }}>{p.suit}</span>
+                  </span>
+                ) : (
+                  <span style={{ fontSize: p.size }}>{p.ch}</span>
+                )}
               </span>
             ))}
           </div>
           <div className="relative w-full max-w-xs rounded-2xl bg-white p-6 text-center text-slate-900 shadow-2xl">
             <div className="text-4xl">🎉</div>
             <h3 className="mt-2 text-xl font-black">ソリティア クリア！</h3>
+            {isNewRecord && (
+              <p className="mx-auto mt-2 inline-block rounded-full bg-amber-100 px-3 py-0.5 text-xs font-black text-amber-700">
+                🏆 新記録！
+              </p>
+            )}
             <p className="mt-2 text-sm text-slate-600">
               タイム {fmtTime(seconds)} ・ スコア {score} ・ 手数 {moves}
             </p>

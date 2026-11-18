@@ -3,7 +3,7 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "rhythm";
 export type GameResult = "win" | "lose" | "draw";
 
 export type GameRecord = {
@@ -25,7 +25,7 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "rhythm"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -39,6 +39,7 @@ export const GAME_LABELS: Record<GameKey, string> = {
   solitaire: "ソリティア",
   snake: "蛇ゲーム",
   mario: "マリオブラザーズ",
+  rhythm: "リズムゲーム",
 };
 
 const STORAGE_KEY = "xcord.gamestats.v1";
@@ -321,6 +322,22 @@ export function recordGameResult(game: GameKey, result: GameResult, options: Rec
     dailyCompleted,
     newRecord,
   };
+}
+
+/** 旧版のゲーム別ローカル集計をハブの戦績へ 1 回だけ移行するための合算
+ * (ソリティアの xcord.solitaire.stats 用)。勝敗数だけを足し、
+ * 連勝は過去の並びを再現できないので触らない。 */
+export function mergeGameRecord(
+  game: GameKey,
+  counts: { played: number; wins: number; losses: number; draws?: number },
+) {
+  const stats = loadStats();
+  const g = stats.games[game];
+  g.played += Math.max(0, counts.played);
+  g.wins += Math.max(0, counts.wins);
+  g.losses += Math.max(0, counts.losses);
+  g.draws += Math.max(0, counts.draws ?? 0);
+  saveStats(stats);
 }
 
 /** クリッカーの累計記録だけを消す (v6 リニューアル時の旧記録破棄用・ローカルのみ。サーバー DB は触らない)。 */
