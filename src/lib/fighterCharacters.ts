@@ -54,7 +54,7 @@ export type DanceStageDef = {
     flame=炎 (赤オレンジの点滅)、darkness=闇 (影の炎)、slash=斬撃 (切り裂き)、
     magic=魔法 (煌めき)、electric=電気 (稲妻)。electric は既存の electric
     フラグからも導出されるため、技定義に書かなくてよい。 */
-export type HitEffect = "flame" | "darkness" | "slash" | "magic" | "electric";
+export type HitEffect = "flame" | "darkness" | "slash" | "magic" | "electric" | "rage";
 
 export type SpecialDef = {
   name: string;
@@ -693,7 +693,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       up: { name: "エリトラ", desc: "ロケットで加速してエリトラで滑空する。方向は始動時に決まる", behavior: "elytra", damage: 5.0, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(23), active: fr(17), recovery: fr(26), landingLagF: 19, reach: 32, radius: 48, hits: [{ damage: 5.0, startupF: 23, activeF: 10 }, { damage: 3.0, startupF: 33, activeF: 7 }] },
       // 下必殺: TNT (本家 §3)。素材 50 ポイント分で設置する。感圧板・攻撃・時間経過で爆発する。
       // damage 28% は感圧板での起爆の近距離ダメージ (時間経過・攻撃での起爆は 20%)。
-      down: { name: "TNT", desc: "TNT を設置する。感圧板・攻撃・時間経過で爆発し、自分にも当たる", behavior: "tnt", damage: 28, baseKb: 300, growthKb: 3.4, lift: 200, startup: fr(22), active: fr(1), recovery: fr(1), reach: 50, radius: 44 },
+      down: { name: "TNT", desc: "TNT を設置する。感圧板・攻撃・時間経過で爆発し、自分にも当たる", behavior: "tnt", damage: 28, baseKb: 300, growthKb: 3.4, lift: 200, startup: fr(18), active: fr(1), recovery: fr(7), reach: 50, radius: 44 }, // 196M: 発生 18F・総 26F (Smashboards 暫定フレームデータ: "TNT block begin to exist on f18", "shield as of f26"。旧 22F/総 24F は出典なし)。空中版は真下に置き (placeSteveTnt で分離済み)、設置まで滞空する
     },
   },
   kazuya: {
