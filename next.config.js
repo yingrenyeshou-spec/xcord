@@ -32,6 +32,45 @@ const nextConfig = {
   // プロキシ経由で利用したい場合は、この設定を戻す前に別途の対策が必要。
   async headers() {
     return [
+      // P1-1 (2026-11-19 軽量化): public/ の静的アセットに Cache-Control を付ける。
+      // 従来は設定が無く、send の既定 max-age=0 のため再訪時も全ファイルが
+      // 条件付き再検証(304 でも往復が発生)していた。
+      // ・音源(*-audio 配下の .opus.b64/.part1/.part2 とカバー jpg)・公式動画は
+      //   一度 push したら内容が変わらないため immutable(1年)。
+      // ・ファイターフレーム / レンダーは V-FR7 のように内容が同じパスで
+      //   差し替わるため immutable 不可。短めの max-age=3600 にする。
+      {
+        source: "/aespa-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
+        source: "/h2h-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
+        source: "/illit-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
+        source: "/ive-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
+        source: "/newjeans-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
+        source: "/official-videos/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
+      {
+        source: "/fighter-frames/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/fighter-renders/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
       {
         source: "/(.*)",
         headers: [

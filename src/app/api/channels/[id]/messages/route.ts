@@ -91,12 +91,16 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // サーバー横断検索と同じく、ブロックしたユーザーのメッセージは除外する。
     const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
     const blockedIds = blocks.map((b) => b.blockedId);
+    // I4 (2026-11-19 軽量化): user select は表示に必要な 8 項目に絞る。
+    // 従来の 13 項目 (bio・bannerUrl・customStatus・accentColor・createdAt を
+    // 含む) はメッセージ表示のどこからも読まれていなかった（メンバー一覧の
+    // customStatus は別 API のデータ）。50 件×30 秒ごとに運ぶ量を減らす。
     const messages = await prisma.channelMessage.findMany({
       where: { channelId: params.id, content: { contains: q, mode: "insensitive" }, userId: { notIn: blockedIds } },
       orderBy: { createdAt: "desc" },
       take: 50,
       include: {
-        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
         reactions: { select: { userId: true, emoji: true } },
         ...replyInclude,
         ...forwardedFromInclude,
@@ -127,7 +131,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 13,
       include: {
-        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
         reactions: { select: { userId: true, emoji: true } },
         ...replyInclude,
         ...forwardedFromInclude,
@@ -144,7 +148,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: 12,
       include: {
-        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
         reactions: { select: { userId: true, emoji: true } },
         ...replyInclude,
         ...forwardedFromInclude,
@@ -165,7 +169,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
     include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
       reactions: { select: { userId: true, emoji: true } },
       ...replyInclude,
       ...forwardedFromInclude,
@@ -268,7 +272,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       replyToId: safeReplyToId,
     },
     include: {
-      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bannerUrl: true, customStatus: true, accentColor: true, bio: true } },
+      user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
       channel: { select: { name: true, server: { select: { id: true, name: true } } } },
       ...replyInclude,
     },

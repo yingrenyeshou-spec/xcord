@@ -67,25 +67,57 @@ export async function GET() {
   // メッセージ申請中（自分宛て・未承認）の相手は一覧に出さない。
   const pendingSenders = await pendingRequestSenderIds(uid);
   const visiblePartnerIds = partnerIds.filter((id) => !pendingSenders.includes(id));
-  const latestMessages = await Promise.all(
-    visiblePartnerIds.map((partnerId) =>
-      prisma.directMessage.findFirst({
-        where: {
-          OR: [
-            { senderId: uid, receiverId: partnerId },
-            { senderId: partnerId, receiverId: uid },
-          ],
-          // 消えるメッセージ: 期限切れのものは最新メッセージとして表示しない
-          AND: [notExpiredWhere()],
-        },
-        orderBy: { createdAt: "desc" },
-        include: {
-          sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-          receiver: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        },
-      })
-    )
-  );
+  // P0-1 (2026-11-19 軽量化): 従来は相手ごとに findFirst を 1 回ずつ発行する
+  // N+1 だった。1 回の findMany（新しい順・相手数×20件の窓）で全相手分を
+  // 取得し、JS で相手ごとに最新 1 件へ振り分ける。DM一覧は 30 秒ポーリング
+  // ＋ソケット再取得のたびに走るため、相手 20 人なら 20 クエリ→1 クエリになる。
+  // 窓に収まらなかった相手（1相手に大量の履歴があり、他相手の最新が窓外に
+  // 出た場合）だけ従来の findFirst で補完し、表示漏れが出ないようにする。
+  const visiblePartnerSet = new Set(visiblePartnerIds);
+  const latestByPartner = new Map<string, any>();
+  const userSelect = {
+    sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+    receiver: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+  };
+  const windowRows = await prisma.directMessage.findMany({
+    where: {
+      OR: [{ senderId: uid }, { receiverId: uid }],
+      // 消えるメッセージ: 期限切れのものは最新メッセージとして表示しない
+      AND: [notExpiredWhere()],
+    },
+    orderBy: { createdAt: "desc" },
+    take: Math.min(Math.max(visiblePartnerIds.length * 20, 200), 2000),
+    include: userSelect,
+  });
+  for (const m of windowRows) {
+    const partnerId = m.senderId === uid ? m.receiverId : m.senderId;
+    if (visiblePartnerSet.has(partnerId) && !latestByPartner.has(partnerId)) latestByPartner.set(partnerId, m);
+  }
+  const missingPartnerIds = visiblePartnerIds.filter((id) => !latestByPartner.has(id));
+  if (missingPartnerIds.length > 0) {
+    const extra = await Promise.all(
+      missingPartnerIds.map((partnerId) =>
+        prisma.directMessage.findFirst({
+          where: {
+            OR: [
+              { senderId: uid, receiverId: partnerId },
+              { senderId: partnerId, receiverId: uid },
+            ],
+            AND: [notExpiredWhere()],
+          },
+          orderBy: { createdAt: "desc" },
+          include: userSelect,
+        })
+      )
+    );
+    for (const m of extra) {
+      if (!m) continue;
+      latestByPartner.set(m.senderId === uid ? m.receiverId : m.senderId, m);
+    }
+  }
+  const latestMessages = visiblePartnerIds
+    .map((id) => latestByPartner.get(id))
+    .filter((m): m is NonNullable<typeof m> => !!m);
 
   // 未確認の不在着信も未読件数に含める(/api/unread の集計と揃える)
   const missedUnseen = await prisma.dMCallLog.groupBy({

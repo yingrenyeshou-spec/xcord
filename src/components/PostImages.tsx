@@ -103,6 +103,7 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
           {kind === "image" && (
             <img
               src={optimizedImageUrl(safeImages[0], 1200)}
+              loading="lazy"
               className="w-full h-full object-contain transition-transform duration-300 hover:scale-[1.02]"
               alt={findAttachmentMeta(meta, safeImages[0])?.alt || ""}
               onLoad={(e) => {

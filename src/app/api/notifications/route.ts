@@ -81,6 +81,26 @@ async function countUnreadNotifications(me: string): Promise<number> {
   return count;
 }
 
+// P1-2 (2026-11-19 軽量化): バッジ用カウントの 30 秒インメモリキャッシュ
+// （トレンドと同じ方式）。バッジは 60 秒ポーリングのため、30 秒キャッシュで
+// クエリ数を約半分にしつつ、新着の反映遅れは最大 30 秒に収まる。
+// ユーザーごとに保持する。既読化(PATCH)時は即座に破棄して、バッジが
+// 残り続けないようにする。エントリが増えすぎないよう上限を設ける。
+const COUNT_CACHE_TTL_MS = 30_000;
+const COUNT_CACHE_MAX_ENTRIES = 5000;
+const countCache = new Map<string, { at: number; count: number }>();
+async function countUnreadNotificationsCached(me: string): Promise<number> {
+  const hit = countCache.get(me);
+  if (hit && Date.now() - hit.at < COUNT_CACHE_TTL_MS) return hit.count;
+  const count = await countUnreadNotifications(me);
+  if (countCache.size >= COUNT_CACHE_MAX_ENTRIES) {
+    const oldest = countCache.keys().next().value;
+    if (oldest !== undefined) countCache.delete(oldest);
+  }
+  countCache.set(me, { at: Date.now(), count });
+  return count;
+}
+
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -101,8 +121,9 @@ export async function GET(req: Request) {
 
   // 軽量カウント: バッジ表示のためだけに未読件数を返す (?count=1)。
   // 一覧の全文取得（200件＋アクター include＋追加4クエリ）を使わない。
+  // 30 秒キャッシュ済み (countUnreadNotificationsCached)。
   if (searchParams.get("count") === "1") {
-    const count = await countUnreadNotifications(me);
+    const count = await countUnreadNotificationsCached(me);
     return NextResponse.json({ count });
   }
 
@@ -295,6 +316,8 @@ export async function GET(req: Request) {
 export async function PATCH() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 既読化したらバッジキャッシュを即破棄する（最大 30 秒残り続けるのを防ぐ）。
+  countCache.delete(session.user.id);
   await prisma.notification.updateMany({
     where: { recipientId: session.user.id, read: false },
     data: { read: true },

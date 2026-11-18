@@ -20,9 +20,12 @@ export default function GameInviteCard({
   gameId: string;
   onOpen: (gameId: string) => void;
 }) {
-  // ソケットが切れている間の取りこぼし対策として 30 秒おきに取り直す
+  // ソケットが切れている間の取りこぼし対策として 60 秒おきに取り直す
   // （チャンネル放送が届かないときでも開始中・終了が反映される）。
-  const { data, mutate } = useSWR(`/api/games/${gameId}`, fetcher, { refreshInterval: 30000 });
+  // P1-5 (2026-11-19 軽量化): 従来は 30 秒。招待カード 1 件ごとに 1 本の
+  // ポーリングが走るため、表示件数分だけ API を叩いていた。ソケット
+  // (game:state / game:ended) が主経路なので、保険の間隔を 60 秒へ。
+  const { data, mutate } = useSWR(`/api/games/${gameId}`, fetcher, { refreshInterval: 60000 });
   // ライブの公開 state (参加人数・ステップ・提出数がリアルタイムで変わる)。
   const [live, setLive] = useState<any | null>(null);
   const game = live ?? data?.game ?? null;

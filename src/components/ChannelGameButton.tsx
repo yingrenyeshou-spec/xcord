@@ -19,9 +19,12 @@ export default function ChannelGameButton({
   channelId: string;
   onOpenGame: (gameId: string | null) => void;
 }) {
-  // ソケットが切れている間の取りこぼし対策として 30 秒おきに取り直す
+  // ソケットが切れている間の取りこぼし対策として 60 秒おきに取り直す
   // （チャンネル放送が届かないときでも進行中の表示が反映される）。
-  const { data, mutate } = useSWR(`/api/games?channelId=${channelId}&active=1`, fetcher, { refreshInterval: 30000 });
+  // P1-6 (2026-11-19 軽量化): 従来は 30 秒。ゲームが無いチャンネルでも
+  // 常時叩いていた。ソケット (game:state / game:ended) が主経路なので、
+  // 保険の間隔を 60 秒へ。
+  const { data, mutate } = useSWR(`/api/games?channelId=${channelId}&active=1`, fetcher, { refreshInterval: 60000 });
   const games: any[] = data?.games ?? [];
   const active = games.find((g: any) => ACTIVE_STATUSES.includes(g.status)) ?? null;
 

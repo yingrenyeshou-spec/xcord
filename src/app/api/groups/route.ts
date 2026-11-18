@@ -3,8 +3,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { groupNameSchema } from "@/lib/validation";
+import { countGroupUnread } from "@/lib/unreadCounts";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -32,14 +33,13 @@ export async function GET() {
 
   // グループごとの未読数(自分の発言は除く)。DM一覧の赤バッジ用。
   // 期限切れのメッセージは未読に数えない。
-  const unreadCounts = await Promise.all(
-    memberships.map((m) =>
-      prisma.groupMessage.count({
-        where: { conversationId: m.conversationId, createdAt: { gt: m.lastReadAt }, senderId: { not: session.user.id }, AND: [notExpiredWhere()] },
-      })
-    )
+  // P0-2 (2026-11-19 軽量化): 従来はグループごとに count を 1 回ずつ発行する
+  // N+1 だった。/api/unread と同じ countGroupUnread（しきい値一覧を unnest
+  // して JOIN する生 SQL 1 回）に集計化し、グループ数に依存しなくする。
+  const unreadByGroup = await countGroupUnread(
+    session.user.id,
+    memberships.map((m) => ({ conversationId: m.conversationId, since: m.lastReadAt }))
   );
-  const unreadByGroup = new Map(memberships.map((m, i) => [m.conversationId, unreadCounts[i]]));
   const notifyByGroup = new Map(memberships.map((m) => [m.conversationId, m.notifyLevel]));
 
   const groups = memberships
@@ -65,7 +65,13 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  let body;
+  try {
+    body = (await parseJsonBody(req)) as Record<string, any> | null;
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const nameRaw = typeof body.name === "string" ? body.name.slice(0, 50).trim() : "";
   if (nameRaw && !groupNameSchema.safeParse(nameRaw).success) {

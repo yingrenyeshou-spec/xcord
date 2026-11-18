@@ -355,7 +355,11 @@ export async function GET(req: Request) {
       return w;
     };
     const PAGE_SIZE = 50;
-    const BATCH_SIZE = 200;
+    // P1-4 (2026-11-19 軽量化): 検索分岐の走査上限を下げる。
+    // 従来は BATCH_SIZE 200 × MAX_BATCHES 5 で最大 1000 件を include 付きで
+    // 取得して JS で絞っていた。100 × 5 で最大 500 件にする。
+    // has:image/video/link・ミュートワードの後処理は残す(DB では判定困難)。
+    const BATCH_SIZE = 100;
     const MAX_BATCHES = 5;
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
