@@ -28,13 +28,23 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   pushGameStarting(game);
   try {
     const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
-    await prisma.$transaction([
-      prisma.gameChain.createMany({
+    // 196V (P2-15): 開始の二重実行で stepEndsAt が書き直されないよう、
+    // status 更新を条件付き (updateMany + status: "lobby") にする。
+    // ソケット開始と同時にロビー判定を通過しても、片方だけが通り、
+    // もう片方は already-started になる (ソケット側と同じパターン)。
+    const started = await prisma.$transaction(async (tx) => {
+      const updated = await tx.game.updateMany({
+        where: { id: game.id, status: "lobby" },
+        data: { status: "prompt", currentStep: 0, stepEndsAt },
+      });
+      if (updated.count === 0) return false;
+      await tx.gameChain.createMany({
         data: order.map((p: any, i: number) => ({ gameId: game.id, originUserId: p.userId, position: i })),
         skipDuplicates: true,
-      }),
-      prisma.game.update({ where: { id: game.id }, data: { status: "prompt", currentStep: 0, stepEndsAt } }),
-    ]);
+      });
+      return true;
+    });
+    if (!started) return NextResponse.json({ error: "already-started" }, { status: 409 });
   } catch (e) {
     console.error("[error] game start (REST) failed", e);
     // 開始中の表示を今の状態で消す (失敗してもロビーに戻る)。

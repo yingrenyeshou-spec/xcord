@@ -1,8 +1,8 @@
 // 伝言ゲームの描画キャンバス。本家 Gartic Phone の描画ツール風。
 // <canvas> + Pointer Events (マウス/タッチ/ペン)。
-// ツール: ペン / 直線 / 四角 / 楕円 / 塗りつぶし ( flood fill ) / 消しゴム、
+// ツール: ペン / 直線 / 四角 / 楕円 / 塗りつぶし ( flood fill ) / 消しゴム / スポイト、
 // 本家の 18 色、太さ 5 段階、元に戻す / やり直す / クリア。
-// キャンバス中央には薄い透かしが入る。
+// キャンバス中央には薄い透かしが入る (表示のみ。提出 PNG には入らない)。
 // 途中経過のストロークはソケットで送らない
 // (初期実装の方針。完成品だけを PNG で送る)。
 // touch-action: none でモバイルのスクロールと描画が競合しないようにする。
@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Brush, Eraser, PaintBucket, RotateCcw, RotateCw, Trash2,
-  Minus, Square, Circle,
+  Minus, Square, Circle, Pipette,
 } from "lucide-react";
 
 // 本家のパレット 18 色 (black, white, pine, green, gold, yellow,
@@ -36,7 +36,7 @@ type Stroke = {
   shape?: ShapeKind;
   points: Point[];
 };
-type Tool = "pen" | "fill" | "eraser" | ShapeKind;
+type Tool = "pen" | "fill" | "eraser" | "pipette" | ShapeKind;
 
 type HistoryEntry = { strokes: Stroke[]; fillSnapshot: string | null };
 
@@ -193,6 +193,22 @@ export default function DrawingCanvas({
     redraw();
   }, [pushHistory, redraw]);
 
+  // 196V: キーボードショートカット。Ctrl/Cmd+Z で元に戻す、Ctrl/Cmd+Shift+Z /
+  // Ctrl+Y でやり直す。描画ステップ中だけマウントされるため、他の画面の
+  // 入力欄には影響しない。
+  useEffect(() => {
+    if (disabled || submitting) return;
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((key === "z" && e.shiftKey) || key === "y") { e.preventDefault(); redo(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [disabled, submitting, undo, redo]);
+
   const posFromEvent = (e: React.PointerEvent<HTMLCanvasElement>): Point | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
@@ -270,6 +286,15 @@ export default function DrawingCanvas({
       floodFill(p, color);
       return;
     }
+    // 196V: スポイト。タップした場所の色を拾ってペンに戻る。
+    if (tool === "pipette") {
+      const picked = pickColorAt(p);
+      if (picked) {
+        setColor(picked);
+        setTool("pen");
+      }
+      return;
+    }
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     if (isShapeTool(tool)) {
       shapeStartRef.current = p;
@@ -308,10 +333,44 @@ export default function DrawingCanvas({
       redraw();
     }
   };
+  // 提出・スポイト用の合成画像 (白背景 + 塗りレイヤー + ストローク。透かしなし)。
+  // 表示キャンバスには薄い透かしが入るが、提出 PNG に透かしが焼き込まれない
+  // よう (196V P2-17)、提出はこの別キャンバスから出す。スポイトも同じ合成
+  // 画像から色を拾うので、透かしの灰色に引っ張られない。
+  const compositeImage = useCallback((): HTMLCanvasElement | null => {
+    const out = document.createElement("canvas");
+    out.width = CANVAS_W;
+    out.height = CANVAS_H;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.fillStyle = "#ffffff";
+    octx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    const fillLayer = fillLayerRef.current;
+    if (fillLayer) octx.drawImage(fillLayer, 0, 0);
+    for (const stroke of strokesRef.current) {
+      if (stroke.points.length === 0) continue;
+      drawStrokePath(octx, stroke);
+    }
+    return out;
+  }, []);
+
+  // スポイト: 指定位置の色を拾ってカレント色にする。
+  const pickColorAt = useCallback((p: Point): string | null => {
+    const out = compositeImage();
+    if (!out) return null;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    const x = Math.max(0, Math.min(CANVAS_W - 1, Math.floor(p.x)));
+    const y = Math.max(0, Math.min(CANVAS_H - 1, Math.floor(p.y)));
+    const d = octx.getImageData(x, y, 1, 1).data;
+    const hex = (v: number) => v.toString(16).padStart(2, "0");
+    return `#${hex(d[0])}${hex(d[1])}${hex(d[2])}`;
+  }, [compositeImage]);
+
   const submit = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.toBlob((blob) => {
+    const out = compositeImage();
+    if (!out) return;
+    out.toBlob((blob) => {
       if (blob) onSubmit(blob);
     }, "image/png");
   };
@@ -354,6 +413,9 @@ export default function DrawingCanvas({
           </button>
           <button type="button" onClick={() => setTool("eraser")} disabled={disabled} className={toolBtn(tool === "eraser")} title="消しゴム" aria-label="消しゴム">
             <Eraser size={18} />
+          </button>
+          <button type="button" onClick={() => setTool("pipette")} disabled={disabled} className={toolBtn(tool === "pipette")} title="スポイト (タップした場所の色を拾う)" aria-label="スポイト">
+            <Pipette size={18} />
           </button>
         </span>
 

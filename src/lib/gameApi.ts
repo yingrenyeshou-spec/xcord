@@ -240,7 +240,10 @@ export async function submitGameStep(opts: {
   if (!assignment) return { ok: false, error: "not-player" };
   if (assignment.kind !== kind) return { ok: false, error: "wrong-step" };
   const existing = await prisma.gameStep.findFirst({ where: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } });
-  if (existing && existing.authorId !== userId) return { ok: false, error: "already-submitted" };
+  // 196V (P2-16): 提出済みのステップへの再提出は拒否する (同一著者の上書きも不可)。
+  // 並行する2つの提出が両方チェックをすり抜けた場合は upsert で同一内容が
+  // 書き込まれるだけなので、P2002 回避のための upsert はそのまま残す。
+  if (existing) return { ok: false, error: "already-submitted" };
   const where = { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } };
   if (kind === "drawing") {
     await prisma.gameStep.upsert({
@@ -278,8 +281,7 @@ export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
   const isPlayer = game.players?.some((p: any) => p.userId === viewerId && !p.leftAt);
   const wasPlayer = game.players?.some((p: any) => p.userId === viewerId);
   // P2-7: 観戦者 (server.js の game:watch で登録されたチャンネルメンバー)。
-  // インメモリの登録 (global._gameSpectators) を見る。サーバー再起動で消えるため、
-  // 再起動後は観戦登録が無くなり、発表は終了後の結果 (finished) として見られる。
+  // インメモリの登録 (global._gameSpectators) を見る。サーバー再起動で消える。
   const spectators = (global as any)._gameSpectators as Map<string, Set<string>> | undefined;
   const isSpectator = !isPlayer && !!spectators?.get(game.id)?.has(viewerId);
   const order = gameOrder(game);
@@ -292,6 +294,15 @@ export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
     chains = buildGameChainViews(game.chains ?? [], order, authorNames, gameTotalSteps(game));
   } else if (game.status === "finished") {
     chains = buildGameChainViews(game.chains ?? [], order, authorNames, gameTotalSteps(game));
+  } else if (game.status === "cancelled") {
+    // 196V (P2-18): サーバー再起動で中止されたゲームも、途中まで提出された
+    // ステップがあればアルバムとして見られるようにする。起動時に進行中の
+    // ゲームは cancelled にされるため、再起動後に reveal のまま残ることは
+    // なく、観戦登録 (インメモリ) の復旧だけでは発表は救えない。途中までの
+    // チェーンをチャンネルメンバー全員に見せることで、再起動で発表が見られ
+    // なくなる問題を解消する (finished と同じ扱い)。
+    const hasSteps = (game.chains ?? []).some((c: any) => (c.steps ?? []).length > 0);
+    if (hasSteps) chains = buildGameChainViews(game.chains ?? [], order, authorNames, gameTotalSteps(game));
   }
   return {
     ...serializeGamePublic(game),

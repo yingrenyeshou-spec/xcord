@@ -8,10 +8,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import {
   X, Crown, Gamepad2, LogOut, Play, Eye, UserX,
-  Brush, PenLine, HelpCircle, Users, Timer, Sparkles, Check, Minus, Plus,
+  Brush, PenLine, HelpCircle, Users, Timer, Sparkles, Check, Minus, Plus, Dices,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { uploadDrawingPng } from "@/lib/upload";
+import { randomGarticPrompt } from "@/lib/garticPrompts";
 import Avatar from "@/components/Avatar";
 import DrawingCanvas from "@/components/DrawingCanvas";
 import GameRevealModal, { type RevealChain } from "@/components/GameRevealModal";
@@ -405,7 +406,7 @@ export default function GamePanel({
     // (wrong-step 等) は REST でも同じ結果なので、そこで止める。
     const endpoint = event === "game:submit-prompt" ? "submit-prompt" : "submit-guess";
     const showSubmitError = (code: string | undefined) => {
-      setError(code === "wrong-step" ? "今はその提出はできません" : code === "rate-limited" ? "提出が多すぎます。少し待ってください" : "提出に失敗しました");
+      setError(code === "wrong-step" ? "今はその提出はできません" : code === "rate-limited" ? "提出が多すぎます。少し待ってください" : code === "already-submitted" ? "すでに提出ずみです" : "提出に失敗しました");
     };
     const markSubmitted = async () => {
       setText("");
@@ -417,12 +418,16 @@ export default function GamePanel({
       if (socket.connected) {
         const res = await emitWithAck(event, { gameId, text: value });
         if (res?.ok) { await markSubmitted(); return; }
+        // 196V (P2-16): 二重送信でサーバーが already-submitted を返した場合は
+        // 提出自体は済んでいるので成功扱いにする (エラー表示にしない)。
+        if (res?.error === "already-submitted") { await markSubmitted(); return; }
         if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") { showSubmitError(res.error); return; }
       }
       try {
         const restRes = await fetchWithTimeout(`/api/games/${gameId}/${endpoint}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: value }) }, 30000);
         const restData = await restRes.json().catch(() => ({}));
         if (restRes.ok) { await markSubmitted(); return; }
+        if (restData.error === "already-submitted") { await markSubmitted(); return; }
         showSubmitError(restData.error);
       } catch {
         showSubmitError(undefined);
@@ -434,6 +439,16 @@ export default function GamePanel({
 
   const submitDrawing = async (blob: Blob) => {
     if (!gameId) return;
+    // 196V (P2-16): PNG をアップロードする前にステップの妥当性を確認する。
+    // 締め切り後や提出済みの提出では、アップロードだけが残って孤児ファイルに
+    // なっていた (サーバーは提出を拒否するがアップロードは取り消せないため)。
+    const g = gameRef.current;
+    const a = assignment;
+    const stepOver = !!(g?.stepEndsAt && new Date(g.stepEndsAt).getTime() <= Date.now());
+    if (!g || g.status !== "drawing" || !a || a.kind !== "drawing" || a.submitted || stepOver || (meId && submittedIds.includes(meId))) {
+      setError(stepOver ? "時間切れです" : a?.submitted ? "すでに提出ずみです" : "今は絵の提出はできません");
+      return;
+    }
     setUploadingDrawing(true);
     setError(null);
     try {
@@ -441,7 +456,7 @@ export default function GamePanel({
       // ソケットが生きていればソケットで提出し、ダメなら REST へ。
       // 切断中はソケットを待たず REST へ直行する。
       const showDrawError = (code: string | undefined) => {
-        setError(code === "invalid-image" ? "絵のアップロードURLが不正です" : code === "wrong-step" ? "今は絵の提出はできません" : "提出に失敗しました");
+        setError(code === "invalid-image" ? "絵のアップロードURLが不正です" : code === "wrong-step" ? "今は絵の提出はできません" : code === "already-submitted" ? "すでに提出ずみです" : "提出に失敗しました");
       };
       const markSubmitted = async () => {
         setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
@@ -451,12 +466,16 @@ export default function GamePanel({
       if (socket.connected) {
         const res = await emitWithAck("game:submit-drawing", { gameId, imageUrl: url });
         if (res?.ok) { await markSubmitted(); return; }
+        // 196V (P2-16): 二重送信で already-submitted が返った場合は提出済み
+        // として成功扱いにする。
+        if (res?.error === "already-submitted") { await markSubmitted(); return; }
         if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") { showDrawError(res.error); return; }
       }
       try {
         const restRes = await fetchWithTimeout(`/api/games/${gameId}/submit-drawing`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ imageUrl: url }) }, 30000);
         const restData = await restRes.json().catch(() => ({}));
         if (restRes.ok) { await markSubmitted(); return; }
+        if (restData.error === "already-submitted") { await markSubmitted(); return; }
         showDrawError(restData.error);
       } catch {
         showDrawError(undefined);
@@ -531,6 +550,21 @@ export default function GamePanel({
     }
   };
 
+  // 196V: 終了画面から作成フォームへ戻る (人数・秒数の設定はそのまま)。
+  const playAgain = () => {
+    setGameId(null);
+    setGame(null);
+    setAssignment(null);
+    setReveal(null);
+    setRevealOpen(false);
+    setLocalReveal(false);
+    setSpectating(false);
+    setExistingGameId(null);
+    setError(null);
+    setNotice(null);
+    setRemoteStarting(false);
+  };
+
   const remainingSec = game?.stepEndsAt ? Math.max(0, Math.floor((new Date(game.stepEndsAt).getTime() - now) / 1000)) : null;
   const isHost = game?.hostId === meId;
   const mePlayer = game?.players?.find((p: any) => p.userId === meId);
@@ -548,6 +582,11 @@ export default function GamePanel({
   // メンバーがこのパネルを開いたら自動で観戦に入る (game:watch)。
   // 観戦中は game:state / game:reveal が届き、進行が見られる。
   // 参加者になった場合 (ロビーで参加) やパネルを閉じた場合は解除する。
+  // 196V (P1-1): 依存配列に connected を入れ、ソケット切断→再接続でも
+  // effect が再実行されて game:watch を再送する (再接続で観戦登録を復旧)。
+  // クリーンアップの unwatch は接続中だけ送る。切断時に送ってもサーバー側が
+  // 切断検知で観戦登録を消すため不要で、切断中の emit は再接続時にまとめて
+  // 届いて再送した watch を打ち消す恐れがあるため。
   useEffect(() => {
     if (!gameId || !game) return;
     const watchable = ["prompt", "drawing", "guessing", "reveal"].includes(game.status);
@@ -559,10 +598,10 @@ export default function GamePanel({
     });
     return () => {
       stopped = true;
-      socket.emit("game:unwatch", { gameId });
+      if (socket.connected) socket.emit("game:unwatch", { gameId });
       setSpectating(false);
     };
-  }, [gameId, game?.status, amActivePlayer]);
+  }, [gameId, game?.status, amActivePlayer, connected]);
 
   return (
     <div className="fixed inset-0 z-50 game-shell overflow-y-auto" role="dialog" aria-label="伝言ゲーム">
@@ -851,7 +890,17 @@ export default function GamePanel({
                         placeholder="例: 宇宙でラーメンを食べる猫"
                         autoFocus
                       />
-                      <div className="text-xs text-gray-400 text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
+                      <div className="flex items-center justify-between mt-1">
+                        <button
+                          type="button"
+                          onClick={() => setText(randomGarticPrompt(text.trim() || undefined))}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f4f2ff] hover:bg-[#e9e4ff] text-[#7c5cff] text-xs font-black transition-colors"
+                          title="お題が思いつかないときにランダムで入れる"
+                        >
+                          <Dices size={14} /> ランダムなお題
+                        </button>
+                        <div className="text-xs text-gray-400">{text.length}/{GAME_TEXT_MAX}</div>
+                      </div>
                       <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "お題を提出する"}
                       </button>
@@ -912,6 +961,13 @@ export default function GamePanel({
                   <p className="text-sm text-gray-500 mt-1">
                     他のプレイヤーを待っています… ({submittedIds.length}/{activePlayers.length}人)
                   </p>
+                  {/* 196V: あと1人だけになると、その人の名前を出して待つ楽しみにする。 */}
+                  {(() => {
+                    const waiting = activePlayers.filter((p: any) => !submittedIds.includes(p.userId));
+                    return waiting.length === 1 ? (
+                      <p className="text-sm font-black text-[#7c5cff] mt-2">あと {waiting[0].displayName} さんだけ！</p>
+                    ) : null;
+                  })()}
                   <WaitingDots />
                 </div>
               )}
@@ -979,12 +1035,27 @@ export default function GamePanel({
                 <Eye size={20} /> アルバムを見る
               </button>
               {!game.chains?.length && <p className="text-sm text-gray-400">結果を読み込めませんでした。画面を開き直してください。</p>}
+              <button onClick={playAgain} className="w-full py-3.5 rounded-2xl font-black bg-gray-100 hover:bg-gray-200 text-gray-700 inline-flex items-center justify-center gap-2">
+                <Play size={18} /> もう一度遊ぶ
+              </button>
             </div>
           )}
 
           {game && game.status === "cancelled" && (
-            <div className="game-card p-6 text-center text-sm text-gray-500 game-pop">
-              このゲームは中止されました (全員が離脱したか、サーバーが再起動されました)。
+            <div className="game-card p-6 sm:p-8 text-center space-y-4 game-pop">
+              <div className="text-sm text-gray-500">
+                このゲームは中止されました (全員が離脱したか、サーバーが再起動されました)。
+              </div>
+              {/* 196V (P2-18): 中止されても途中までのチェーンが残っていれば
+                  アルバムとして見られる (サーバー側で cancelled の chains を返す)。 */}
+              {game.chains?.length ? (
+                <>
+                  <p className="text-sm text-gray-500">途中までの伝言アルバムが残っています。</p>
+                  <button onClick={openResults} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2">
+                    <Eye size={20} /> アルバムを見る
+                  </button>
+                </>
+              ) : null}
             </div>
           )}
         </div>

@@ -32,6 +32,37 @@ function stepLabel(step: StepView): string {
   return step.kind === "drawing" ? "絵" : "推測";
 }
 
+// 196V: 伝言度。最初のお題と最後の推測文の似ている度合い
+// (空白を除いた正規化レーベンシュタイン距離)。最後が絵だけのチェーン
+// (2人の場合など) では表示しない。
+function textSimilarity(a: string, b: string): number {
+  const s = a.replace(/\s+/g, "");
+  const t = b.replace(/\s+/g, "");
+  if (s === t) return 1;
+  if (s.length === 0 || t.length === 0) return 0;
+  const dp: number[] = Array.from({ length: t.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= s.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= t.length; j++) {
+      const cur = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (s[i - 1] === t[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return 1 - dp[t.length] / Math.max(s.length, t.length);
+}
+
+function telephoneScoreOf(chain: RevealChain): { score: number; label: string } | null {
+  const first = chain.steps.find((s) => s.stepIndex === 0)?.text ?? null;
+  const textSteps = chain.steps.filter((s) => s.kind === "prompt" && s.stepIndex >= 2 && s.text);
+  const last = textSteps.length > 0 ? textSteps[textSteps.length - 1].text : null;
+  if (!first || !last) return null;
+  const score = Math.round(textSimilarity(first, last) * 100);
+  const label = score >= 85 ? "ほぼ完璧！伝言成功🎉" : score >= 60 ? "だいたい伝わった！" : score >= 35 ? "かなりズレた…" : "全然別物😂";
+  return { score, label };
+}
+
 export default function GameRevealModal({
   chains,
   startIndex,
@@ -56,6 +87,8 @@ export default function GameRevealModal({
   useEffect(() => { setIndex(startIndex); }, [startIndex]);
   const chain = chains[index] ?? null;
   const isLast = index >= chains.length - 1;
+  // 196V: 今のチェーンの伝言度 (最初のお題と最後の推測文の一致度)。
+  const telephone = chain ? telephoneScoreOf(chain) : null;
 
   const goNext = () => {
     if (isLocal) {
@@ -104,6 +137,13 @@ export default function GameRevealModal({
                 📖 {chain.originName ? `${chain.originName}さんの伝言` : "伝言チェーン"}
               </div>
               <p className="text-white/60 text-xs mt-2">お題がどう変わっていったか見てみよう</p>
+              {telephone && (
+                <div className="mt-2">
+                  <span className="inline-block px-3 py-1.5 rounded-full bg-white/15 text-white text-xs font-black">
+                    伝言度 {telephone.score}% · {telephone.label}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* ページ */}
