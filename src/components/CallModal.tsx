@@ -155,11 +155,15 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   };
 
   const handleAccept = async () => {
+    // 応答ボタンの連打で startCall が二重実行されるのを防ぐ。
+    // 発信側の autoStart 経路と同じガード。フラグは await の前に
+    // 同期的に立てる (PATCH の完了待ちの間に2回目のクリックが来ても弾ける)。
+    if (started.current) return;
+    started.current = true;
     answeredRef.current = true;
     if (partnerUserId) {
       try { await fetch(`/api/dm/${partnerUserId}/call`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId, action: "answer" }) }); } catch {}
     }
-    started.current = true;
     startCall(callId, myUserId, video)
       .then((off) => { callListenersCleanupRef.current = off; })
       .catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });

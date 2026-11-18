@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { getSocket } from "@/lib/socket";
 import CallModal from "./CallModal";
@@ -11,6 +11,12 @@ export default function GlobalCallManager() {
   const meId = (session?.user as any)?.id;
   const [incoming, setIncoming] = useState<{ from: string; fromName: string; callId: string; video: boolean } | null>(null);
   const [activeCall, setActiveCall] = useState<{ callId: string; partnerUserId: string; partnerName: string; video: boolean; autoStart: boolean } | null>(null);
+  // onIncoming は meId 依存の effect 内で登録されるため、state を直接見ると
+  // マウント時の古い値を掴む。最新の通話状態は ref 経由で見る。
+  const incomingRef = useRef(incoming);
+  const activeCallRef = useRef(activeCall);
+  useEffect(() => { incomingRef.current = incoming; }, [incoming]);
+  useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
 
   useEffect(() => {
     if (!meId) return;
@@ -18,6 +24,17 @@ export default function GlobalCallManager() {
     // join:user は RealtimeConnector が担当する(ここで重複して送ると、在席情報の設定を巻き込む恐れがあった)
 
     const onIncoming = (data: any) => {
+      const current = activeCallRef.current || incomingRef.current;
+      if (current) {
+        // 同じ通話の再送は無視する(発信側は5秒おきに call:invite を再送する)。
+        // ここで decline すると、表示中の着信が自分の再送で消えてしまう。
+        if (current.callId === data?.callId) return;
+        // 通話中・着信表示中は「話し中」: 発信側へ call:decline を即返し、
+        // 後続の着信は受け取らない。call:declined を受けた発信側は
+        // activeCall を消し、再送ループも止まる。
+        if (data?.from) s.emit("call:decline", { to: data.from, callId: data.callId });
+        return;
+      }
       setIncoming(data);
       if (typeof window !== "undefined") {
         if ("Notification" in window && document.hidden && Notification.permission === "granted") {
