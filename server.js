@@ -971,7 +971,11 @@ app.prepare().then(() => {
           // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 21F・後転 22F、うつ伏せ 前転 19F・後転 24F。
           getupRollIntang: { back: { fwd: 21, back: 22 }, front: { fwd: 19, back: 24 } },
           // 弱の連段 (C-MA11。UFD): 弱1 2.2% F2-3・総 19F (F5 から弱2へ)、弱2 1.7% F2-3・総 21F (F6 から弱3へ)、弱3 4.0% F3-4・総 33F。
-          jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5, baseKb: 204, growthKb: 0.31 }, { damage: 1.7, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6, baseKb: 204, growthKb: 0.28 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28, baseKb: 598, growthKb: 1.20 }] },
+          // 全段 桜井角度 361° (196Y。Kurogane Hammer の解説でマリオの弱1・弱2 は 361° と明記。弱3 も同角度)。
+          // 旧は角度未指定で、既定の打ち上げ (vy ≈ -190) が相手を空中に浮かせ、空気抵抗の弱い空中で
+          // ~35px 漂わせて弱3 が空振りしていた (196K の押し出し 4.5px は副因)。361° なら低%は
+          // ほぼ水平 (0°) に滑り、地上摩擦 (2400) で ~11px しか動かず弱3 が届く。
+          jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5, baseKb: 204, growthKb: 0.31, angleDeg: 361 }, { damage: 1.7, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6, baseKb: 204, growthKb: 0.28, angleDeg: 361 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28, baseKb: 598, growthKb: 1.20, angleDeg: 361 }] },
           colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
           // カラー8色 (196F。SmashWiki オルトコスチューム準拠: 赤/黄(ワリオ)/茶(フォアマンスパイク)/青/緑(ルイージ)/黒/ピンク/白(ウェディング))。
           palettes: [{ name: "赤", filter: "", main: "#e52521" }, { name: "黄", filter: "hue-rotate(49deg)", main: "#ffd60a" }, { name: "茶", filter: "hue-rotate(27deg)", main: "#8d5524" }, { name: "青", filter: "hue-rotate(220deg)", main: "#2563eb" }, { name: "緑", filter: "hue-rotate(130deg)", main: "#2f9e44" }, { name: "黒", filter: "grayscale(1) brightness(0.45)", main: "#2b2b2b" }, { name: "ピンク", filter: "hue-rotate(339deg)", main: "#ff8fb3" }, { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" }],
@@ -979,7 +983,7 @@ app.prepare().then(() => {
               // 弱攻撃: 本家は 3 連ジャブ (2.2/1.7/4.0%、発生 2/2/3F、総 19/21/33F)。
               // 連段は jabChain (上のキャラ定義) で実装。ここの単発定義は崖上がり攻撃の
               // ジャブ流用と、連段を使わない場合のフォールバック (総 19F。jabChain 第1段と同じ 2.2%/2F/19F。138 で訂正)。
-              jab: { damage: 2.2, baseKb: 204, growthKb: 0.31, startup: fighterFr(2), active: fighterFr(2), recovery: fighterFr(15) },
+              jab: { damage: 2.2, baseKb: 204, growthKb: 0.31, angleDeg: 361, startup: fighterFr(2), active: fighterFr(2), recovery: fighterFr(15) },
               // 強攻撃 (チルト): 方向を押しながら攻撃をタップで即発動。横強は中距離の牽制、
               // 上強は速い対空、下強は低い牽制。
               ftilt: { damage: 7, startup: fighterFr(5), active: fighterFr(3), recovery: fighterFr(17), baseKb: 361, growthKb: 2.38, angleDeg: 361, lift: 120, reach: 42, radius: 32 }, // 本家: 7%・361°・BKB 55・KBG 70 → 比率法 361/2.38 (141式 543/1.57 は低%で過大評価のため比率法へ)
@@ -1494,8 +1498,8 @@ app.prepare().then(() => {
               dair: { damage: 21, startup: fighterFr(17), active: fighterFr(23), recovery: fighterFr(17), landingLagF: 35, autocancel: [[50, Infinity]], hits: [{ damage: 6.0, startupF: 17, activeF: 2 }, { damage: 15.0, startupF: 19, activeF: 21 }], landingHit: { damage: 10.0, radius: 60 } }, // 本家は初段 6.0% (F17-18) / 2段目 15.0% (F19-39) / 着地 10.0%。総 57F・AC 50+ (UFD。196C: 旧 active 5F/recovery 35F・2段目 activeF 3)
           },
           specials: {
-              // 通常必殺: デビルブラスター (レーザー飛び道具。フォックスのブラスターと同じ経路)。
-              neutral: { name: "デビルブラスター", desc: "デビルアイからレーザーを放つ", behavior: "blaster", damage: 11, baseKb: 260, growthKb: 2.6, lift: 100, startup: fighterFr(27), active: fighterFr(3), recovery: fighterFr(52), reach: 34, radius: 24, projectile: "blaster", projSpeed: 1100, projGravity: 0 }, // 本家は地上 11.0/12.0/10.0% (通常/上/下)、総 82F。3方向はエンジン未対応。
+              // 通常必殺: デビルブラスター (単発レーザー飛び道具。フォックスのブラスターとは別経路)。
+              neutral: { name: "デビルブラスター", desc: "デビルアイからレーザーを放つ", behavior: "devilBlaster", damage: 11, baseKb: 260, growthKb: 2.6, lift: 100, startup: fighterFr(27), active: fighterFr(3), recovery: fighterFr(52), reach: 34, radius: 24, projectile: "blaster", projSpeed: 1100, projGravity: 0 }, // 本家は地上 11.0/12.0/10.0% (通常/上/下)・空中 10.0%、単発、総 82F (地上) / 67F (空中)。3方向はエンジン未対応。196Y: フォックスの 3 連ブラスター流用をやめ、専用 behavior (単発・地上 11% / 空中 10%・ひるみあり) に分離。弾の kind は描画のため "blaster" のまま。
               // 横必殺: デビルフィスト (S-M10。本家)。旧「地獄門」は横Bではなくコマンドつかみ
               // (↘↓↘ + つかみ) のワザで、横Bボタンに割り当てるのは誤り。地獄門はコマンド入力
               // (engine の ↘↓↘ + つかみ) で出す。デビルフィストは発生 16F・総 66F (地上) /
@@ -4170,12 +4174,13 @@ app.prepare().then(() => {
               d.recoveryF = 26; // 総 71F (近似。UFD に総フレーム無し)
               d.hits = [{ damage: 5.0, startupF: 28, activeF: 10 }, { damage: 3.0, startupF: 38, activeF: 7 }];
           }
-          if (spec.behavior === "blaster" && f.charId === "kazuya" && air) {
+          if (spec.behavior === "devilBlaster" && air) {
               // デビルブラスター空中版 (UFD。196N): 総 67F (地上版 82F)。発生 27F は共通。
-              // ダメージは空中 10% (地上 11%) だが、飛び道具は spec.damage (11) を使うため
-              // ここでは変えられない (発射側の対応が別途必要)。3発流用 (フォックス) も別件。
+              // ダメージは空中 10% (地上 11%)。弾のダメージは発射側 (devilBlaster 分岐) で
+              // atk.grounded から決める。ここでは def の表示用ダメージも 10% にする。
               d.recovery = 37 / 60;
               d.recoveryF = 37; // 総 67F (27+3+37)
+              d.damage = 10;
           }
           if (spec.behavior === "devilFist" && air) {
               // デビルフィスト空中版 (S-M10。本家): 総 68F (地上版 66F)。発生 16F・
@@ -5668,6 +5673,10 @@ app.prepare().then(() => {
           });
           return;
       }
+      // 水平ふっとびの記録 (196Y。下の地上滑走判定で使う。桜井角度 361° は低 KB で
+      // 0° に解決されるため、ここで解決後の角度を見る)。既定は false (メテオ・
+      // 既定ふっとび・セミスパイクは浮かせる従来通り)。
+      let flatGroundLaunch = false;
       if (o.spike) {
           if (victim.grounded) {
               // メテオの地上バウンド (本家 §2): 地上の相手は真下へは吹っ飛ばず、
@@ -5725,6 +5734,8 @@ app.prepare().then(() => {
               // 角度 0° の技は KB≧120 で 32° になる (本家 桜井角度の規則)。
               if (ang === 0 && kb / 5.4 >= 120)
                   ang = 32;
+              // 水平ふっとびの記録 (196Y。下の地上滑走判定で使う)。
+              flatGroundLaunch = ang === 0;
               const rad = (ang * Math.PI) / 180;
               const vx0 = kb * 0.9 * vxScale;
               const vy0 = Math.max(60, kb * 0.6 * (o.vyMult ?? 1));
@@ -5833,6 +5844,21 @@ app.prepare().then(() => {
           victim.vy = 0;
           victim.grounded = true;
           victim.groundPlatform = -1;
+      }
+      else if (victim.grounded && flatGroundLaunch && !victim.tumble && !wasDowned) {
+          // 水平ふっとびの地上滑走 (本家。196Y): 桜井角度 361° (低 KB で 0°) や
+          // 0° の技が地上の相手に当たっても、相手は浮かずにその場で滑る (本家では
+          // 地上ヒットストゥンのまま滑走する)。旧は被弾で無条件に grounded=false に
+          // し、約 8F 空中に浮いて空気抵抗 (380) で滑ったため、弱1・弱2 で ~38px も
+          // 滑り弱3 が届かなかった。地上摩擦 (2400) なら ~11px/段で弱3 が繋がる。
+          // vy の lift 由来の小さな上向き成分は消す (地上滑走のため)。
+          // タンブルする強さ (launchSpeed > 380) や 38° へのランプ時はここに来ない。
+          // ダウン中の相手は対象外 (ジャブ・ロックの上限 2 回を超えた 3 回目は
+          // 打ち上げが正しい。滑走が発火するとダウン解除だけで浮かず §46I が壊れる)。
+          victim.vy = 0;
+          victim.downed = 0;
+          victim.jabLocks = 0;
+          victim.crumple = 0;
       }
       else {
           victim.grounded = false;
@@ -10750,10 +10776,24 @@ app.prepare().then(() => {
                           if (!isAirHs && !o.grounded)
                               continue;
                           const dx = o.x + o.w / 2 - (f.x + f.w / 2);
-                          if (Math.abs(dx) < 150 && Math.abs(o.y - f.y) < 90) {
+                          // 空中版の縦判定は窓ごとに非対称 (196Y)。本家の判定は手 (handr/handl)
+                          // に付いた半径 7u/8u (約 41/46px) の球で、手は振りの最中に頭〜胸の高さを
+                          // 通る。旧の一律 |dy|<90 (DK の頭頂基準) では、1段目で真上に打ち上げられた
+                          // 相手に 2段目が届かなかった (F19→F28 で DK が ~70px 落下し、相手は
+                          // 上へ逃げて dy ≈ -140 になる)。1段目: dy ∈ [-120, +90]、2段目:
+                          // dy ∈ [-160, +60]。地上版は従来通り |dy|<90 のまま。
+                          const dy = o.y - f.y;
+                          const dyOk = isAirHs
+                              ? (hsIdx === 0 ? dy >= -120 && dy < 90 : dy >= -160 && dy < 60)
+                              : Math.abs(dy) < 90;
+                          if (Math.abs(dx) < 150 && dyOk) {
                               fighterApplyHit(state, f, o, {
                                   damage: win.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
                                   dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, vyMult: d.vyMult,
+                                  // 空中版 1段目は本家通り真上 (90°・SmashWiki)。旧は角度未指定で
+                                  // 斜め前方へ打ち上げ、相手が前に流れて 2段目に届きにくかった。
+                                  // 90° なら相手は DK の真上に留まり、落下中の相手には 2段目が繋がる。
+                                  angleDeg: isAirHs && hsIdx === 0 ? 90 : undefined,
                                   // D3: DK ハンドスラップのメテオは空中版の 2 段目だけ。
                                   // 地上版は通常判定、空中版だけメテオにする。
                                   spike: isAirHs && win.spike,
@@ -11031,6 +11071,19 @@ app.prepare().then(() => {
                           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
                           radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: true, // S-RF2: 本家は反射可能 (SmashWiki「Reflection」)。
                           staleKind: "downB", cloudY: f.y - 430, // §4: 雲の位置を記録 (雲の判定はメテオ)。
+                      });
+                  }
+                  else if (spec.behavior === "devilBlaster") {
+                      // デビルブラスター (本家・196Y): 単発。地上 11% / 空中 10% (UFD)。
+                      // 発生 F27 (上の atk.t >= d.startup ゲートで決まる)。フォックスの
+                      // ブラスター (10F に 1 発・3 連・ひるみ無し) とは別物で、こちらは
+                      // ふっとび・ヒットストゥンありの通常の飛び道具 (flinchless を付けない)。
+                      // 弾の kind は描画のため "blaster" のまま (UI は kind で描く)。
+                      atk.spawned = true;
+                      fighterSpawnProjectile(state, f, "blaster", {
+                          damage: (atk.grounded ?? f.grounded) ? 11 : 10, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+                          vx: f.facing * (spec.projSpeed ?? 1100), radius: spec.radius,
+                          life: 2.5, gravity: 0, staleKind: "neutralB",
                       });
                   }
                   else if (spec.behavior === "blaster") {

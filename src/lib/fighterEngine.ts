@@ -3171,11 +3171,12 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.recovery = 26 / 60; d.recoveryF = 26; // 総 71F (近似。UFD に総フレーム無し)
       d.hits = [{ damage: 5.0, startupF: 28, activeF: 10 }, { damage: 3.0, startupF: 38, activeF: 7 }];
     }
-    if (spec.behavior === "blaster" && f.charId === "kazuya" && air) {
+    if (spec.behavior === "devilBlaster" && air) {
       // デビルブラスター空中版 (UFD。196N): 総 67F (地上版 82F)。発生 27F は共通。
-      // ダメージは空中 10% (地上 11%) だが、飛び道具は spec.damage (11) を使うため
-      // ここでは変えられない (発射側の対応が別途必要)。3発流用 (フォックス) も別件。
+      // ダメージは空中 10% (地上 11%)。弾のダメージは発射側 (devilBlaster 分岐) で
+      // atk.grounded から決める。ここでは def の表示用ダメージも 10% にする。
       d.recovery = 37 / 60; d.recoveryF = 37; // 総 67F (27+3+37)
+      d.damage = 10;
     }
     if (spec.behavior === "devilFist" && air) {
       // デビルフィスト空中版 (S-M10。本家): 総 68F (地上版 66F)。発生 16F・
@@ -4615,6 +4616,10 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     });
     return;
   }
+  // 水平ふっとびの記録 (196Y。下の地上滑走判定で使う。桜井角度 361° は低 KB で
+  // 0° に解決されるため、ここで解決後の角度を見る)。既定は false (メテオ・
+  // 既定ふっとび・セミスパイクは浮かせる従来通り)。
+  let flatGroundLaunch = false;
   if (o.spike) {
     if (victim.grounded) {
       // メテオの地上バウンド (本家 §2): 地上の相手は真下へは吹っ飛ばず、
@@ -4668,6 +4673,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       }
       // 角度 0° の技は KB≧120 で 32° になる (本家 桜井角度の規則)。
       if (ang === 0 && kb / 5.4 >= 120) ang = 32;
+      // 水平ふっとびの記録 (196Y。下の地上滑走判定で使う)。
+      flatGroundLaunch = ang === 0;
       const rad = (ang * Math.PI) / 180;
       const vx0 = kb * 0.9 * vxScale;
       const vy0 = Math.max(60, kb * 0.6 * (o.vyMult ?? 1));
@@ -4754,6 +4761,20 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.vy = 0;
     victim.grounded = true;
     victim.groundPlatform = -1;
+  } else if (victim.grounded && flatGroundLaunch && !victim.tumble && !wasDowned) {
+    // 水平ふっとびの地上滑走 (本家。196Y): 桜井角度 361° (低 KB で 0°) や
+    // 0° の技が地上の相手に当たっても、相手は浮かずにその場で滑る (本家では
+    // 地上ヒットストゥンのまま滑走する)。旧は被弾で無条件に grounded=false に
+    // し、約 8F 空中に浮いて空気抵抗 (380) で滑ったため、弱1・弱2 で ~38px も
+    // 滑り弱3 が届かなかった。地上摩擦 (2400) なら ~11px/段で弱3 が繋がる。
+    // vy の lift 由来の小さな上向き成分は消す (地上滑走のため)。
+    // タンブルする強さ (launchSpeed > 380) や 38° へのランプ時はここに来ない。
+    // ダウン中の相手は対象外 (ジャブ・ロックの上限 2 回を超えた 3 回目は
+    // 打ち上げが正しい。滑走が発火するとダウン解除だけで浮かず §46I が壊れる)。
+    victim.vy = 0;
+    victim.downed = 0;
+    victim.jabLocks = 0;
+    victim.crumple = 0;
   } else {
     victim.grounded = false;
     victim.groundPlatform = -1;
@@ -9360,10 +9381,24 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             // 地上版の衝撃波は地上の相手にのみ当たる (本家)。空中版は誰にでも当たる。
             if (!isAirHs && !o.grounded) continue;
             const dx = o.x + o.w / 2 - (f.x + f.w / 2);
-            if (Math.abs(dx) < 150 && Math.abs(o.y - f.y) < 90) {
+            // 空中版の縦判定は窓ごとに非対称 (196Y)。本家の判定は手 (handr/handl)
+            // に付いた半径 7u/8u (約 41/46px) の球で、手は振りの最中に頭〜胸の高さを
+            // 通る。旧の一律 |dy|<90 (DK の頭頂基準) では、1段目で真上に打ち上げられた
+            // 相手に 2段目が届かなかった (F19→F28 で DK が ~70px 落下し、相手は
+            // 上へ逃げて dy ≈ -140 になる)。1段目: dy ∈ [-120, +90]、2段目:
+            // dy ∈ [-160, +60]。地上版は従来通り |dy|<90 のまま。
+            const dy = o.y - f.y;
+            const dyOk = isAirHs
+              ? (hsIdx === 0 ? dy >= -120 && dy < 90 : dy >= -160 && dy < 60)
+              : Math.abs(dy) < 90;
+            if (Math.abs(dx) < 150 && dyOk) {
               applyHit(state, f, o, {
                 damage: win.damage, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
                 dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, vyMult: d.vyMult,
+                // 空中版 1段目は本家通り真上 (90°・SmashWiki)。旧は角度未指定で
+                // 斜め前方へ打ち上げ、相手が前に流れて 2段目に届きにくかった。
+                // 90° なら相手は DK の真上に留まり、落下中の相手には 2段目が繋がる。
+                angleDeg: isAirHs && hsIdx === 0 ? 90 : undefined,
                 // D3: DK ハンドスラップのメテオは空中版の 2 段目だけ。
                 // 地上版は通常判定、空中版だけメテオにする。
                 spike: isAirHs && win.spike,
@@ -9624,6 +9659,18 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
             radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: true, // S-RF2: 本家は反射可能 (SmashWiki「Reflection」)。
             staleKind: "downB", cloudY: f.y - 430, // §4: 雲の位置を記録 (雲の判定はメテオ)。
+          });
+        } else if (spec.behavior === "devilBlaster") {
+          // デビルブラスター (本家・196Y): 単発。地上 11% / 空中 10% (UFD)。
+          // 発生 F27 (上の atk.t >= d.startup ゲートで決まる)。フォックスの
+          // ブラスター (10F に 1 発・3 連・ひるみ無し) とは別物で、こちらは
+          // ふっとび・ヒットストゥンありの通常の飛び道具 (flinchless を付けない)。
+          // 弾の kind は描画のため "blaster" のまま (UI は kind で描く)。
+          atk.spawned = true;
+          spawnProjectile(state, f, "blaster", {
+            damage: (atk.grounded ?? f.grounded) ? 11 : 10, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+            vx: f.facing * (spec.projSpeed ?? 1100), radius: spec.radius,
+            life: 2.5, gravity: 0, staleKind: "neutralB",
           });
         } else if (spec.behavior === "blaster") {
           // ブラスター (C-F5/C-F6。本家): 10F に 1 発、1 回の攻撃で 3 発まで。
