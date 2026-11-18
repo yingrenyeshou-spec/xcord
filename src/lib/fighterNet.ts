@@ -255,11 +255,16 @@ const ERROR_TEXT: Record<string, string> = {
 
 let matchId: string | null = null;
 let mySlot: number | null = null;
+// O-TAUNT2: 今の試合がクイックプレイかどうか。アピール禁止はクイックプレイ
+// 限定のため、sendInput で taunt を落とすかどうかの判定に使う。
+// fighter:start が quickplay を載せる場合のみ更新する（リマッチ時の
+// fighter:start には quickplay が載らないため、載っていない場合は保持する）。
+let matchQuickplay = false;
 // P1-1: クイックプレイのキュー待機中かどうか + 入り直し用の希望条件。
 // 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
 // ため、connect 時に同じ条件で入り直す。
 let qpQueued = false;
-let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean } = {};
+let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
@@ -415,6 +420,9 @@ function bindListeners() {
     // matchId のものは古い試合のものとして無視する (従来通り)。
     if (!info || (matchId && info.matchId !== matchId)) return;
     matchId = info.matchId;
+    // O-TAUNT2: quickplay が載っている場合のみ更新（リマッチ時の start には
+    // 載らないため、載っていない場合は今の値を保持する）。
+    if (typeof info.quickplay === "boolean") matchQuickplay = info.quickplay;
     // P1-1: マッチしたのでキュー待機は終わり (再接続時の入り直し不要)。
     qpQueued = false;
     mySlot = info.you;
@@ -494,19 +502,29 @@ function bindListeners() {
  * P1-3: stageWishes (第1〜第3希望) も送る。サーバーが未対応なら無視され、
  * stageId がそのまま使われる (旧動作)。第1希望は stageId と同じものを
  * 送ること (希望が無ければ [stageId] だけ送る)。 */
-export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number): Promise<FighterAck> {
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (typeof stocks === "number") payload.stocks = stocks;
   if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+  // O-HP: 体力制 (100/150/200/250/300)。0 = % 制 (送らない)。それ以外は送らない
+  // (サーバーが 0 に寄せるが、無効な値はクライアント側で落とす)。
+  if (typeof staminaHp === "number" && [100, 150, 200, 250, 300].includes(Math.floor(staminaHp))) payload.staminaHp = Math.floor(staminaHp);
+  // S-CTL1: タップジャンプ・スティック感度 (作成者の設定が部屋全体に適用される)。
+  if (ctl) {
+    if (typeof ctl.tapJump === "boolean") payload.tapJump = ctl.tapJump;
+    if (ctl.stickSensitivity === 0.5 || ctl.stickSensitivity === 1 || ctl.stickSensitivity === 1.5) payload.stickSensitivity = ctl.stickSensitivity;
+  }
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   const res = await emitWithAck("fighter:create", payload);
   if (res.ok && res.matchId) {
     matchId = res.matchId;
     mySlot = 1;
+    // O-TAUNT2: コード対戦の作成のため、クイックプレイではない。
+    matchQuickplay = false;
     latestState = null;
     resetTickEstimate();
   } else {
@@ -529,6 +547,8 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
   if (res.ok && res.matchId) {
     matchId = res.matchId;
     mySlot = typeof res.you === "number" ? res.you : null;
+    // O-TAUNT2: コード対戦への参加のため、クイックプレイではない。
+    matchQuickplay = false;
     latestState = null;
     resetTickEstimate();
     if (res.started) startInputLoop();
@@ -546,15 +566,18 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
  * 希望を解決する (未対応ならランダム)。
  * O-QOFF: ruleAny が true のときはストック・制限時間を送らない
  * (サーバーは既定値で受け、相手のルールを採用する)。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number): Promise<FighterAck> {
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number } = {};
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (ruleAny === true) payload.ruleAny = true;
   else {
     if (typeof stocks === "number") payload.stocks = stocks;
     if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+    // O-HP: 体力制 (100/150/200/250/300)。0 = % 制 (送らない)。ruleAny の
+    // ときは送らない (相手のルールを採用する。サーバーが 0 を「希望なし」と扱う)。
+    if (typeof staminaHp === "number" && [100, 150, 200, 250, 300].includes(Math.floor(staminaHp))) payload.staminaHp = Math.floor(staminaHp);
   }
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   // O-REG: ブラウザのタイムゾーンを送る (サーバーが地域を推定し、
@@ -602,6 +625,8 @@ export function leaveMatch() {
   stopInputLoop();
   matchId = null;
   mySlot = null;
+  // O-TAUNT2: 試合から抜けたのでクイックプレイ判定もリセットする。
+  matchQuickplay = false;
   latestState = null;
   resetTickEstimate();
   // P1-1: ロビーに戻るのでキュー待機の再接続入り直しも止める
@@ -649,9 +674,10 @@ export function sendInput(input: FighterInput) {
   const full: FighterInput = {
     left: !!input.left, right: !!input.right, jump: !!input.jump,
     attack: !!input.attack, down: !!input.down, shield: !!input.shield,
-    // O-TAUNT1: オンライン対戦ではアピール禁止 (本家クイックプレイ準拠)。
-    // 送信前に落とす (サーバー側でも採用しない)。
-    up: !!input.up, special: !!input.special, grab: !!input.grab, taunt: false,
+    // O-TAUNT2: アピール禁止はクイックプレイ限定。コード対戦では通す
+    // (サーバー側も match.quickplay のときだけ落とす)。クイックプレイの
+    // ときは送信前に落とす。
+    up: !!input.up, special: !!input.special, grab: !!input.grab, taunt: matchQuickplay ? false : !!input.taunt,
   };
   currentInput = full;
   if (!matchId) return;

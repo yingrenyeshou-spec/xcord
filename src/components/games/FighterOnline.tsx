@@ -92,6 +92,50 @@ function loadPadMapping(): PadMapping {
 function savePadMapping(m: PadMapping): void {
   try { window.localStorage.setItem(PAD_MAPPING_KEY, JSON.stringify(m)); } catch { /* 保存失敗は無視 */ }
 }
+// S-CTL1: タップジャンプ・スティック感度 (本家のコントローラー設定)。既定は
+// タップジャンプ ON・感度中。localStorage に保存する (ローカル側と共通のキー)。
+const CTL_SETTINGS_KEY = "fighterControlSettings.v1";
+type CtlSettings = { tapJump: boolean; stickSensitivity: number };
+function loadCtlSettings(): CtlSettings {
+  if (typeof window === "undefined") return { tapJump: true, stickSensitivity: 1 };
+  try {
+    const raw = window.localStorage.getItem(CTL_SETTINGS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<CtlSettings>;
+      return {
+        tapJump: typeof p.tapJump === "boolean" ? p.tapJump : true,
+        stickSensitivity: p.stickSensitivity === 0.5 || p.stickSensitivity === 1 || p.stickSensitivity === 1.5 ? p.stickSensitivity : 1,
+      };
+    }
+  } catch { /* 読み込み失敗は既定値 */ }
+  return { tapJump: true, stickSensitivity: 1 };
+}
+function saveCtlSettings(s: CtlSettings): void {
+  try { window.localStorage.setItem(CTL_SETTINGS_KEY, JSON.stringify(s)); } catch { /* 保存失敗は無視 */ }
+}
+function ControlSettingsSection({ tapJump, stickSensitivity, onChange }: {
+  tapJump: boolean; stickSensitivity: number; onChange: (s: CtlSettings) => void;
+}) {
+  return (
+    <div className="mt-3 rounded-2xl border border-white/15 bg-white/5 p-3 text-xs">
+      <div className="font-bold text-white">コントローラー設定</div>
+      <label className="mt-2 flex items-center gap-2 text-white/85">
+        <input type="checkbox" checked={tapJump} onChange={(e) => onChange({ tapJump: e.target.checked, stickSensitivity })} />
+        タップジャンプ (上入力でジャンプ)
+      </label>
+      <div className="mt-2 flex items-center gap-2">
+        <span className="text-white/85">スティック感度</span>
+        {([0.5, 1, 1.5] as const).map((v) => (
+          <button key={v} type="button" onClick={() => onChange({ tapJump, stickSensitivity: v })}
+            className={`rounded-full px-3 py-1 text-xs font-bold ${stickSensitivity === v ? "bg-sky-500 text-white" : "bg-white/10 text-white/85 hover:bg-white/20"}`}>
+            {v === 0.5 ? "低" : v === 1 ? "中" : "高"}
+          </button>
+        ))}
+      </div>
+      <div className="mt-1 text-[11px] text-white/50">感度はスマッシュ入力 (はじき+攻撃) の判定窓に影響します。低 3F/2F・中 6F/4F・高 9F/6F。</div>
+    </div>
+  );
+}
 function firstPad(): Gamepad | null {
   if (typeof navigator === "undefined" || !navigator.getGamepads) return null;
   const pads = navigator.getGamepads();
@@ -3155,6 +3199,7 @@ function detectLedgeGrab(
   for (let i = 0; i < fighters.length; i++) {
     const f = fighters[i];
     if (f.ledge && !prevLedge[i]) {
+      if (typeof DETAIL_STATS !== "undefined") DETAIL_STATS.edgeGrabs[i] += 1; // V-T3b: 崖つかみ回数を数える。
       sparks.push({ x: f.x + f.w / 2, y: f.y + 6, life: 24, max: 24, big: false });
       sparks.push({ x: f.x + f.w / 2 - 14, y: f.y + 14, life: 20, max: 20, big: false });
       sparks.push({ x: f.x + f.w / 2 + 14, y: f.y + 14, life: 20, max: 20, big: false });
@@ -3163,7 +3208,29 @@ function detectLedgeGrab(
   }
 }
 
-function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number) {
+// ダークダイブ頂点の爆発 (V-E29。本家: 運んでいる相手と一緒に頂点まで上昇し、
+// そこで暗い爆発が起きてから落下する)。上昇 (vy < 0) から落下 (vy >= 0) への
+// 切り替わりを、運んでいる間だけ検出して暗属性の大きな火花を出す。運んでいる
+// 相手がいない空振り時は出さない (空振りは切り上げだけで爆発しない)。
+const prevDarkDiveById = new Map<number, { vy: number; carrying: boolean }>();
+function detectDarkDiveBurst(
+  m: MatchState,
+  sparks: { x: number; y: number; life: number; max: number; big: boolean; effect?: HitEffect }[],
+): void {
+  for (const f of m.fighters) {
+    const prev = prevDarkDiveById.get(f.id);
+    const diving = f.charId === "ganondorf" && f.attack?.kind === "upB";
+    const carrying = diving && (commandGrabOf(f) != null || f.grabbing != null);
+    if (prev && prev.carrying && prev.vy < -50 && f.vy >= -50) {
+      sparks.push({ x: f.x + f.w / 2, y: f.y + f.h * 0.35, life: 36, max: 36, big: true, effect: "darkness" });
+      sparks.push({ x: f.x + f.w / 2, y: f.y + f.h * 0.35, life: 30, max: 30, big: true, effect: "darkness" });
+    }
+    if (diving) prevDarkDiveById.set(f.id, { vy: f.vy, carrying });
+    else prevDarkDiveById.delete(f.id);
+  }
+}
+
+function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, cx: number, cy: number, colors: string[]) {
   for (const f of m.fighters) {
     if (!f.koKind || f.respawn <= 0) continue;
     const sx = Math.max(50, Math.min(STAGE_W - 50, (f.koX - cx) * scale + STAGE_W / 2));
@@ -3210,6 +3277,42 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
       ctx.arc(sx, sy2, 12 + p * 60, 0, Math.PI * 2);
       ctx.stroke();
       drawStarShape(ctx, sx, sy2, 34 * (1 - p * 0.5), "#ffffff");
+      ctx.restore();
+    } else if (f.koKind === "blast") {
+      // ブラストKO (V-K3。本家 SmashWiki「KO」: 横・下ブラスト越えの撃墜時は
+      // 撃墜方向へ伸びるポート色の巨大なカラフルブラストが出る)。KO位置から
+      // 撃墜方向へポート色の放射グラデーションを描く。
+      const col = colors[f.id - 1] ?? "#ffffff";
+      const { dx, dy } = koBlastDir(f.koX, f.koY);
+      const ang = Math.atan2(dy, dx);
+      const len = 340 * (1 - p * 0.35);
+      const wid = 150 * (1 - p * 0.3);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 0.9 * (1 - p));
+      ctx.translate(sx, sy);
+      ctx.rotate(ang);
+      const fg = ctx.createLinearGradient(0, 0, len, 0);
+      fg.addColorStop(0, "#ffffff");
+      fg.addColorStop(0.3, col);
+      fg.addColorStop(1, hexA(col, 0));
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.moveTo(0, -wid / 2);
+      ctx.quadraticCurveTo(len * 0.45, -wid * 0.62, len, 0);
+      ctx.quadraticCurveTo(len * 0.45, wid * 0.62, 0, wid / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      // 中心の放射グロー (ポート色)。
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 0.55 * (1 - p));
+      const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 170);
+      glow.addColorStop(0, hexA(col, 0.8));
+      glow.addColorStop(1, hexA(col, 0));
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 170, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
   }
@@ -6757,6 +6860,17 @@ function drawStar(ctx: Ctx, x: number, y: number, rOuter: number, rInner: number
 // ---- タンブル回転・投げポーズ用の描画専用ストア ----
 // computeFighterAnim は純粋関数のため、角度の蓄積と投げの検出はここで持つ。
 // 描画だけの話で、判定や勝敗には一切影響しない。両ファイルで同一。
+// 詳細スタッツ (V-T3b): 画面側で集計できる回数系だけを数える (つかみ・投げ・
+// 崖つかみ・飛び道具)。エンジン計測なしで数えられるものだけ。試合開始時に
+// resetDetailStats() で初期化する。描画だけの話で、判定や勝敗には一切影響しない。
+const DETAIL_STATS = { grabs: [0, 0], throws: [0, 0], edgeGrabs: [0, 0], projectiles: [0, 0] };
+function resetDetailStats(): void {
+  DETAIL_STATS.grabs = [0, 0];
+  DETAIL_STATS.throws = [0, 0];
+  DETAIL_STATS.edgeGrabs = [0, 0];
+  DETAIL_STATS.projectiles = [0, 0];
+}
+
 type ThrowDir = "up" | "down" | "fwd" | "back";
 const spinStateById = new Map<number, { lastT: number; angle: number }>();
 const prevGrabById = new Map<number, number | null>();
@@ -6798,11 +6912,15 @@ function tumbleSpinAngle(f: MatchState["fighters"][number], t: number): number {
 function detectThrowFlash(m: MatchState) {
   m.fighters.forEach((f) => {
     const prev = prevGrabById.get(f.id);
+    const idx = m.fighters.findIndex((x) => x.id === f.id);
+    // V-T3b: つかみ開始 (grabbing の立ち上がり) と投げ成立を数える。
+    if (prev == null && f.grabbing != null && idx >= 0) DETAIL_STATS.grabs[idx] += 1;
     if (prev != null && f.grabbing == null) {
       const victim = m.fighters.find((o) => o.id === prev);
       if (victim && victim.hitstun >= 0.35) {
         const dir: ThrowDir = victim.vy <= -500 ? "up" : Math.abs(victim.vx) >= 400 ? (victim.vx * f.facing > 0 ? "fwd" : "back") : "down";
         throwFlashById.set(f.id, { at: m.time, dir });
+        if (idx >= 0) DETAIL_STATS.throws[idx] += 1;
       }
     }
     prevGrabById.set(f.id, f.grabbing);
@@ -6814,6 +6932,11 @@ function detectThrowFlash(m: MatchState) {
 function detectReflectFlash(m: MatchState) {
   for (const p of m.projectiles ?? []) {
     const old = prevProjOwnerById.get(p.id);
+    // V-T3b: 新しい飛び道具 (初出の id) を所有者ごとに数える。
+    if (old == null) {
+      const pIdx = m.fighters.findIndex((x) => x.id === p.owner);
+      if (pIdx >= 0) DETAIL_STATS.projectiles[pIdx] += 1;
+    }
     if (old != null && old !== p.owner) {
       const f = m.fighters.find((x) => x.id === p.owner);
       if (f?.attack?.behavior === "reflector") {
@@ -7485,6 +7608,45 @@ function drawFighter(
     const upProg = Math.min(1, upT / (upDef.startup + upDef.active + upDef.recovery));
     if (!upActive) {
       // ため中・後隙はエフェクトなし (ためオーラは別ブロックで出る)。
+      // V-E25: スティーブのエリトラはロケット花火の点火で始まる (本家 Minecraft:
+      // エリトラ＋花火ロケット)。ため (上昇開始前) の間、背中の後ろに点火の
+      // 閃光・火花・煙を出す。
+      if (f.charId === "steve" && upT < upDef.startup) {
+        const ip = upDef.startup > 0 ? Math.min(1, upT / upDef.startup) : 1;
+        const bx = cx - drawFacing * 22;
+        const by = cy + f.h * 0.25;
+        ctx.save();
+        ctx.globalAlpha = 0.9 * (1 - ip * 0.4);
+        // 点火の閃光 (黄白の放射)。
+        const ig = ctx.createRadialGradient(bx, by, 0, bx, by, 34);
+        ig.addColorStop(0, "rgba(255,250,200,0.95)");
+        ig.addColorStop(0.5, "rgba(255,170,40,0.7)");
+        ig.addColorStop(1, "rgba(255,120,0,0)");
+        ctx.fillStyle = ig;
+        ctx.beginPath();
+        ctx.arc(bx, by, 34, 0, Math.PI * 2);
+        ctx.fill();
+        // 散る火花 (オレンジの筋)。
+        ctx.strokeStyle = "#ffb020";
+        ctx.lineWidth = 2.5;
+        for (let i = 0; i < 5; i++) {
+          const a = -Math.PI / 2 + (i - 2) * 0.5 + Math.sin(t * 20 + i) * 0.1;
+          const l1 = 10 + ip * 14, l2 = 26 + ip * 22;
+          ctx.beginPath();
+          ctx.moveTo(bx + Math.cos(a) * l1, by + Math.sin(a) * l1);
+          ctx.lineTo(bx + Math.cos(a) * l2, by + Math.sin(a) * l2);
+          ctx.stroke();
+        }
+        // 煙 (灰色の丸が後ろへ流れる)。
+        ctx.globalAlpha = 0.35 * (1 - ip * 0.5);
+        ctx.fillStyle = "#9aa0a6";
+        for (let i = 0; i < 3; i++) {
+          ctx.beginPath();
+          ctx.arc(bx - drawFacing * (10 + i * 12), by + 6 + i * 4, 6 + i * 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
     } else if (f.charId === "mario") {
       // スーパージャンプパンチ: 下に白い上昇の筋、上に拳の白いリング
       ctx.save();
@@ -7566,15 +7728,35 @@ function drawFighter(
       }
       ctx.restore();
     } else if (f.charId === "fox") {
-      // ファイアフォックス: 速度の逆向きに白い炎の軌跡 (小さくなる円の列)。白のみ。
+      // ファイアフォックス: 速度の逆向きに炎の軌跡 (本家はオレンジ〜黄の炎。
+      // 白い円の列だけだった旧表示を、炎色のティアドロップ＋白い芯に変える)。
       ctx.save();
       const sp = Math.hypot(f.vx, f.vy) || 1;
       const dx = f.vx / sp, dy = f.vy / sp;
+      const ang = Math.atan2(dy, dx);
       for (let i = 0; i < 5; i++) {
         const d = 24 + i * 12;
-        ctx.globalAlpha = 0.5 - i * 0.09;
-        ctx.fillStyle = "#ffffff";
-        circle(ctx, cx - dx * d, cy - dy * d, 10 - i * 1.6);
+        const px = cx - dx * d, py = cy - dy * d;
+        const r = 11 - i * 1.7;
+        const flick = 0.85 + 0.15 * Math.sin(t * 31 + i * 1.3);
+        ctx.save();
+        ctx.globalAlpha = (0.75 - i * 0.12) * flick;
+        ctx.translate(px, py);
+        ctx.rotate(ang);
+        // 外炎 (オレンジ) → 中炎 (黄) → 芯 (白)。
+        ctx.fillStyle = "#ff6a00";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r * 1.5, r * 0.85, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#ffb300";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r * 1.05, r * 0.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff7cc";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r * 0.55, r * 0.32, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
       ctx.restore();
     } else if (f.charId === "krool") {
@@ -8441,10 +8623,21 @@ export default function FighterOnline() {
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
+  // O-HP: 体力制 (staminaHp)。0 = 通常の％制、100/150/200/250/300 = そのHPで1ストック。
+  // ルールオブジェクトのフィールド名は staminaHp (ローカル側・オンラインラウンドと共通の契約)。
+  // 送信は fighterNet.ts の createMatch/joinQuickplay 経由のため、そちらが staminaHp を
+  // ペイロードに載せるようになったら有効になる (それまでは UI の選択だけ)。
+  const [onlineStaminaHp, setOnlineStaminaHp] = useState(0);
   const [onlineTimeLimit, setOnlineTimeLimit] = useState(420);
+  // S-CTL1: タップジャンプ・スティック感度 (本家のコントローラー設定)。
+  // コード対戦では作成者の設定が部屋全体に適用される (対戦相手の設定は使わない)。
+  // クイックプレイは既定値 (ON・中)。
+  const [ctlSettings, setCtlSettings] = useState<CtlSettings>(() => loadCtlSettings());
+  const updateCtlSettings = (s: CtlSettings) => { setCtlSettings(s); saveCtlSettings(s); };
   // O-RULE: クイックプレイのルールは本家の範囲 (ストック 1〜3本・制限時間 3:00〜7:00)。
   // コード対戦 (フレンド戦) のルール (onlineStocks/onlineTimeLimit) とは別に持つ。
   const [qpStocks, setQpStocks] = useState(3);
+  const [qpStaminaHp, setQpStaminaHp] = useState(0);
   const [qpTimeLimit, setQpTimeLimit] = useState(420);
   // O-QOFF: クイックプレイの「ルールおまかせ」。オンにするとルールを問わず
   // 広く相手を探し、対戦ルールは相手のルールになる (コード対戦には影響しない)。
@@ -8460,6 +8653,8 @@ export default function FighterOnline() {
   const [mySlot, setMySlot] = useState<number | null>(null);
   const [opponentName, setOpponentName] = useState("");
   const [endInfo, setEndInfo] = useState<FighterEndInfo | null>(null);
+  // V-T3b: 詳細スタッツ (画面側で集計した回数系。試合終了時に DETAIL_STATS から凍結)。
+  const [detailStats, setDetailStats] = useState<{ grabs: [number, number]; throws: [number, number]; edgeGrabs: [number, number]; projectiles: [number, number] } | null>(null);
   // P0-3 リマッチ: idle = 通常 / waiting = 申し込み済み・相手の返答待ち / prompt = 相手から申し込まれた。
   const [rematchState, setRematchState] = useState<"idle" | "waiting" | "prompt">("idle");
   const [rematchFrom, setRematchFrom] = useState("");
@@ -8627,6 +8822,7 @@ export default function FighterOnline() {
     setMySlot(null);
     setOpponentName("");
     setEndInfo(null);
+    setDetailStats(null);
     setError(null);
     setHud(null);
     setCountdownNum(null);
@@ -8794,6 +8990,7 @@ export default function FighterOnline() {
       setRematchFrom("");
       // P1-3: 新しい試合が始まったので結果画面のピックフロー状態を初期化する。
       resetPickFlowResult();
+      resetDetailStats(); // V-T3b: 詳細スタッツを初期化。
       setOpponentReconnecting(false);
       camRef.current = { scale: 1.2, x: STAGE_W / 2, y: 340 };
       prevDamageRef.current = [0, 0];
@@ -8840,6 +9037,7 @@ export default function FighterOnline() {
     });
     onEnd((info: FighterEndInfo) => {
       setEndInfo(info);
+      setDetailStats({ grabs: [DETAIL_STATS.grabs[0], DETAIL_STATS.grabs[1]], throws: [DETAIL_STATS.throws[0], DETAIL_STATS.throws[1]], edgeGrabs: [DETAIL_STATS.edgeGrabs[0], DETAIL_STATS.edgeGrabs[1]], projectiles: [DETAIL_STATS.projectiles[0], DETAIL_STATS.projectiles[1]] });
       setPhase("result");
       // P0-2: 結果の記録はサーバー側 (fighterEndMatch → GameResult) が正本で行う。
       // ここで reportGameResult を呼ぶと二重記録になるため呼ばない。
@@ -9350,6 +9548,8 @@ export default function FighterOnline() {
       drawDust(ctx, dustRef.current);
       // 崖つかみパーティクル (V-B2: ledge への遷移で白い小閃光)。
       detectLedgeGrab(m.fighters, prevLedgeRef.current, sparkRef.current);
+      // ダークダイブ頂点の爆発 (V-E29)。
+      detectDarkDiveBurst(m, sparkRef.current);
       // ダメージが増えたら数字と火花を出す (ヒットイベントがないためダメージ変化から作る)。
       m.fighters.forEach((f, i) => {
         const prev = prevDamageRef.current[i];
@@ -9551,7 +9751,7 @@ export default function FighterOnline() {
       ctx.restore();
       // KO スプラッシュ (画面固定。CAMERA §33 / C10) と KO 種別オーバーレイ (Star / Screen)。
       drawKoSplashScreen(scale, cx, cy);
-      drawKoKindOverlay(ctx, m, scale, cx, cy);
+      drawKoKindOverlay(ctx, m, scale, cx, cy, COLORS);
       // 復帰台 (V-RP1。画面固定): platformT > 0 の間、キャラの足元に金色の台を描く。
       // ラストストック (stocks 0) ではエンジンが platformT を立てないため出ない。
       for (const f of m.fighters) {
@@ -9783,7 +9983,7 @@ export default function FighterOnline() {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny, myColor);
+    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny, myColor, qpStaminaHp);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
@@ -9802,7 +10002,8 @@ export default function FighterOnline() {
     setBusy(true);
     // P1-3: ステージ希望も送る (参加者が来たときに両者の希望で決まる。
     // サーバー未対応なら stageId がそのまま使われる)。
-    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes, myColor);
+    // S-CTL1: タップジャンプ・スティック感度 (作成者の設定が部屋全体に適用される)。
+    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes, myColor, onlineStaminaHp, ctlSettings);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -10303,6 +10504,26 @@ export default function FighterOnline() {
                 </button>
               ))}
             </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-white/60">体力制</span>
+              {[
+                { v: 0, label: "％制" },
+                { v: 100, label: "100HP" },
+                { v: 150, label: "150HP" },
+                { v: 200, label: "200HP" },
+                { v: 250, label: "250HP" },
+                { v: 300, label: "300HP" },
+              ].map((st) => (
+                <button
+                  key={st.v}
+                  type="button"
+                  onClick={() => setOnlineStaminaHp(st.v)}
+                  className={`px-2.5 py-1 rounded-full font-bold ${onlineStaminaHp === st.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
           </div>
           {/* クイックプレイ (P1-1): レートの近い相手と自動マッチ。 */}
           <div className="rounded-2xl bg-white/5 p-3">
@@ -10349,6 +10570,27 @@ export default function FighterOnline() {
                       className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpTimeLimit === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
                     >
                       {o.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-white/60">体力制</span>
+                  {[
+                    { v: 0, label: "％制" },
+                    { v: 100, label: "100HP" },
+                    { v: 150, label: "150HP" },
+                    { v: 200, label: "200HP" },
+                    { v: 250, label: "250HP" },
+                    { v: 300, label: "300HP" },
+                  ].map((st) => (
+                    <button
+                      key={st.v}
+                      type="button"
+                      disabled={onlineRuleAny}
+                      onClick={() => setQpStaminaHp(st.v)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStaminaHp === st.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                    >
+                      {st.label}
                     </button>
                   ))}
                 </div>
@@ -10444,6 +10686,7 @@ export default function FighterOnline() {
               <ControlsLegend />
             </div>
             <PadConfigSection padName={padName} mapping={padMapping} rebindAction={rebindAction} onRebind={setRebindAction} onReset={resetPadMapping} />
+            <ControlSettingsSection tapJump={ctlSettings.tapJump} stickSensitivity={ctlSettings.stickSensitivity} onChange={updateCtlSettings} />
             <button
               type="button"
               onClick={() => setShowMoves((v) => !v)}
@@ -10599,58 +10842,92 @@ export default function FighterOnline() {
 
           {/* HUD (本家通り画面下部: %・ストックは画面の下。操作方法の凡例はヘルプモーダルへ移した) */}
           <div className="flex items-stretch gap-2">
-            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2" style={{ borderTop: `3px solid ${COLORS[0]}` }}>
+            <div className="relative flex-1 overflow-hidden rounded-xl bg-white/10 px-3 py-2" style={{ borderTop: `3px solid ${COLORS[0]}` }}>
+              {/* V-H19: シリーズシンボルの透かし (本家のメーターはシリーズシンボルの上に重なる)。 */}
+              <span className="pointer-events-none absolute -right-1 -top-4 select-none text-[64px] font-black leading-none text-white/[0.08]">{hud?.p1.charId ? SERIES_MARK[CHAR_SERIES[hud.p1.charId]] ?? "" : ""}</span>
               <div className="flex items-center justify-between gap-2">
                 <div className="truncate text-xs font-bold" style={{ color: COLORS[0] }}>
                   {hud?.p1.name || "プレイヤー1"}{mySlot === 1 ? " (あなた)" : ""}
                 </div>
                 <span className="flex items-center gap-0.5">
-                  {Array.from({ length: Math.max(0, maxStocksRef.current) }, (_, k) => {
-                    // ストック消失アニメ (V-KO4): 今落ちたばかりのアイコン (k === 残ストック)
-                    // だけが弾けて消える (0.6 秒)。KO イベントの seq でキーを変えて再発火する。
-                    const justLost = !!hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 1 && k === (hud?.p1.stocks ?? 0);
-                    return (
-                      <span
-                        key={justLost ? `lost-${hud?.ko?.seq ?? 0}` : k}
-                        className={justLost ? "fg-stock-pop" : k < (hud?.p1.stocks ?? 0) ? "" : "opacity-25 grayscale"}
-                      >
-                        {hud?.p1.charId && CHARACTER_LIST.some((c) => c.id === hud.p1.charId) ? (
-                          <FighterRenderThumb charId={hud.p1.charId} size={26} />
-                        ) : (
-                          <span style={{ color: COLORS[0] }}>●</span>
-                        )}
-                      </span>
-                    );
-                  })}
+                  {(hud?.p1.stocks ?? 0) > 5 ? (
+                    // V-H17: ストック6個以上は本家通りアイコン1個＋「×N」。
+                    <span className="flex items-center gap-1">
+                      {hud?.p1.charId && CHARACTER_LIST.some((c) => c.id === hud.p1.charId) ? (
+                        <FighterRenderThumb charId={hud.p1.charId} size={26} />
+                      ) : (
+                        <span style={{ color: COLORS[0] }}>●</span>
+                      )}
+                      <span className="fg-font text-sm font-black text-white">×{hud?.p1.stocks ?? 0}</span>
+                    </span>
+                  ) : (
+                    Array.from({ length: Math.max(0, maxStocksRef.current) }, (_, k) => {
+                      // ストック消失アニメ (V-KO4): 今落ちたばかりのアイコン (k === 残ストック)
+                      // だけが弾けて消える (0.6 秒)。KO イベントの seq でキーを変えて再発火する。
+                      const justLost = !!hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 1 && k === (hud?.p1.stocks ?? 0);
+                      return (
+                        <span
+                          key={justLost ? `lost-${hud?.ko?.seq ?? 0}` : k}
+                          className={justLost ? "fg-stock-pop" : k < (hud?.p1.stocks ?? 0) ? "" : "opacity-25 grayscale"}
+                        >
+                          {hud?.p1.charId && CHARACTER_LIST.some((c) => c.id === hud.p1.charId) ? (
+                            <FighterRenderThumb charId={hud.p1.charId} size={26} />
+                          ) : (
+                            <span style={{ color: COLORS[0] }}>●</span>
+                          )}
+                        </span>
+                      );
+                    })
+                  )}
                 </span>
               </div>
               <div className="flex items-end gap-2">
+                {/* V-H19: ％の横に斜めポートレート (本家は angled portrait)。 */}
+                {hud?.p1.charId && CHARACTER_LIST.some((c) => c.id === hud.p1.charId) ? (
+                  <span className="mb-0.5 shrink-0 overflow-hidden rounded-lg" style={{ transform: "skewX(-8deg)" }}>
+                    <FighterRenderThumb charId={hud.p1.charId} size={40} face />
+                  </span>
+                ) : null}
                 <span className="fg-font text-3xl font-black" style={{ color: damageColor(hud?.p1.damage || 0) }}>
                   <span key={`${hud?.p1.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 1 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{(hud?.p1.damage ?? 0).toFixed(1)}</span>%
                 </span>
               </div>
               {hud?.p1.steve ? <SteveHudRow data={hud.p1.steve} /> : null}
             </div>
-            <div className="flex-1 rounded-xl bg-white/10 px-3 py-2 text-right" style={{ borderTop: `3px solid ${COLORS[1]}` }}>
+            <div className="relative flex-1 overflow-hidden rounded-xl bg-white/10 px-3 py-2 text-right" style={{ borderTop: `3px solid ${COLORS[1]}` }}>
+              {/* V-H19: シリーズシンボルの透かし (本家のメーターはシリーズシンボルの上に重なる)。 */}
+              <span className="pointer-events-none absolute -left-1 -top-4 select-none text-[64px] font-black leading-none text-white/[0.08]">{hud?.p2.charId ? SERIES_MARK[CHAR_SERIES[hud.p2.charId]] ?? "" : ""}</span>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-0.5">
-                  {Array.from({ length: Math.max(0, maxStocksRef.current) }, (_, k) => {
-                    // ストック消失アニメ (V-KO4): 今落ちたばかりのアイコン (k === 残ストック)
-                    // だけが弾けて消える (0.6 秒)。KO イベントの seq でキーを変えて再発火する。
-                    const justLost = !!hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 2 && k === (hud?.p2.stocks ?? 0);
-                    return (
-                      <span
-                        key={justLost ? `lost-${hud?.ko?.seq ?? 0}` : k}
-                        className={justLost ? "fg-stock-pop" : k < (hud?.p2.stocks ?? 0) ? "" : "opacity-25 grayscale"}
-                      >
-                        {hud?.p2.charId && CHARACTER_LIST.some((c) => c.id === hud.p2.charId) ? (
-                          <FighterRenderThumb charId={hud.p2.charId} size={26} />
-                        ) : (
-                          <span style={{ color: COLORS[1] }}>●</span>
-                        )}
-                      </span>
-                    );
-                  })}
+                  {(hud?.p2.stocks ?? 0) > 5 ? (
+                    // V-H17: ストック6個以上は本家通りアイコン1個＋「×N」。
+                    <span className="flex items-center gap-1">
+                      {hud?.p2.charId && CHARACTER_LIST.some((c) => c.id === hud.p2.charId) ? (
+                        <FighterRenderThumb charId={hud.p2.charId} size={26} />
+                      ) : (
+                        <span style={{ color: COLORS[1] }}>●</span>
+                      )}
+                      <span className="fg-font text-sm font-black text-white">×{hud?.p2.stocks ?? 0}</span>
+                    </span>
+                  ) : (
+                    Array.from({ length: Math.max(0, maxStocksRef.current) }, (_, k) => {
+                      // ストック消失アニメ (V-KO4): 今落ちたばかりのアイコン (k === 残ストック)
+                      // だけが弾けて消える (0.6 秒)。KO イベントの seq でキーを変えて再発火する。
+                      const justLost = !!hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 2 && k === (hud?.p2.stocks ?? 0);
+                      return (
+                        <span
+                          key={justLost ? `lost-${hud?.ko?.seq ?? 0}` : k}
+                          className={justLost ? "fg-stock-pop" : k < (hud?.p2.stocks ?? 0) ? "" : "opacity-25 grayscale"}
+                        >
+                          {hud?.p2.charId && CHARACTER_LIST.some((c) => c.id === hud.p2.charId) ? (
+                            <FighterRenderThumb charId={hud.p2.charId} size={26} />
+                          ) : (
+                            <span style={{ color: COLORS[1] }}>●</span>
+                          )}
+                        </span>
+                      );
+                    })
+                  )}
                 </span>
                 <div className="truncate text-xs font-bold" style={{ color: COLORS[1] }}>
                   {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
@@ -10660,6 +10937,12 @@ export default function FighterOnline() {
                 <span className="fg-font text-3xl font-black" style={{ color: damageColor(hud?.p2.damage || 0) }}>
                   <span key={`${hud?.p2.damage ?? 0}-${hud?.ko?.seq ?? 0}`} className={`fg-dmg-pop${hud?.ko && hud.ko.age < 1.2 && hud.ko.loser === 2 ? " fg-ko-burst" : hud?.ko && hud.ko.age < 1.2 ? " fg-winner-flame" : ""}`}>{(hud?.p2.damage ?? 0).toFixed(1)}</span>%
                 </span>
+                {/* V-H19: ％の横に斜めポートレート (本家は angled portrait。P2 は右側)。 */}
+                {hud?.p2.charId && CHARACTER_LIST.some((c) => c.id === hud.p2.charId) ? (
+                  <span className="mb-0.5 shrink-0 overflow-hidden rounded-lg" style={{ transform: "skewX(8deg)" }}>
+                    <FighterRenderThumb charId={hud.p2.charId} size={40} face />
+                  </span>
+                ) : null}
               </div>
               {hud?.p2.steve ? <SteveHudRow data={hud.p2.steve} align="right" /> : null}
             </div>
@@ -10741,6 +11024,7 @@ export default function FighterOnline() {
                         <div className="mt-1 text-xs leading-relaxed text-white/80">
                           <div>KOs {p.kos} ／ Falls {p.koCount} ／ SDs {p.sd ?? 0}</div>
                           <div>与ダメージ {Math.round(p.dealt)}% ／ 被ダメージ {Math.round(p.taken)}%</div>
+                          <div>つかみ {detailStats?.grabs[slot - 1] ?? 0} ／ 投げ {detailStats?.throws[slot - 1] ?? 0} ／ 崖つかみ {detailStats?.edgeGrabs[slot - 1] ?? 0} ／ 飛び道具 {detailStats?.projectiles[slot - 1] ?? 0}</div>
                           {d && (
                             <div className="font-bold text-amber-200">戦闘力 {d.before.toLocaleString()} → {d.after.toLocaleString()}（{d.delta >= 0 ? "+" : ""}{d.delta}）</div>
                           )}
