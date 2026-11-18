@@ -110,8 +110,13 @@ export type SpecialDef = {
       被弾側のヒットラグ・シールド時の攻撃側ヒットラグは通常通り */
   noAttackerHitlag?: boolean;
   /** 間接・非飛び道具 (S-PR2b): パリィ時は防御側 +2F (直接は +11F)。
-      フォックスイリュージョンなど */
+      スティーブ空下など */
   indirect?: boolean;
+  /** 直接飛び道具としての近接ヒット (C-F1・S-DP1): フォックスイリュージョンの
+      残像は反射不能の飛び道具 (SmashWiki・Direct)。パリィ時は攻撃側変化なし／
+      防御側 +8F。engine はこのフラグを applyHit の fromProjectile /
+      directProjectile へ伝播させる。間接フラグとは併用しない */
+  directProjectile?: boolean;
   /** 固定ふっとび (S-RF1。本家 KB 単位。レイジ・陳腐化・しゃがみ軽減・蓄積%は
       乗らず、体重係数だけが掛かる。ケープ攻撃 80 など) */
   fixedKb?: number;
@@ -367,14 +372,16 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     getupAttack: { back: { damage: 7, startF: 16, endF: 22, totalF: 45 }, front: { damage: 7, startF: 16, endF: 22, totalF: 45 } },
     // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 14F・後転 19F、うつ伏せ 前転 19F・後転 19F。
     getupRollIntang: { back: { fwd: 14, back: 19 }, front: { fwd: 19, back: 19 } },
-    // 弱の連段 (S-M8。UFD): 単発ループ型 1.4% F2-3・総 17F (F7 から次のジャブへ移行可)。
-    // Jab 2/3 の区別は UFD に無し。loop 段で同じ段へ繋ぎ直す。
-    jabChain: { stages: [{ damage: 1.4, startupF: 2, activeF: 2, recoveryF: 13, chainFromF: 7, loop: true }] },
+    // 弱の連段 (S-M8。UFD): 弱1 1.4% F2-3・総 17F (F7 から弱2へ)、弱2 1.2%
+    // F2-3・総 17F。UFD にラピッドジャブの記載はないため、弱2 段を loop
+    // させて繰り返す (196W・C-P4)。旧は 1.4% の単段ループだった。
+    jabChain: { stages: [{ damage: 1.4, startupF: 2, activeF: 2, recoveryF: 13, chainFromF: 7 }, { damage: 1.2, startupF: 2, activeF: 2, recoveryF: 13, chainFromF: 7, loop: true }] },
     colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
     // カラー8色 (196F。本家は主に帽子の色違い。体色の hue-rotate は近似)。
     palettes: [{ name: "黄", filter: "", main: "#ffd60a" }, { name: "赤", filter: "hue-rotate(311deg)", main: "#e52521" }, { name: "青", filter: "hue-rotate(171deg)", main: "#2563eb" }, { name: "緑", filter: "hue-rotate(81deg)", main: "#2f9e44" }, { name: "オレンジ", filter: "hue-rotate(341deg)", main: "#f08c21" }, { name: "紫", filter: "hue-rotate(212deg)", main: "#7c3aed" }, { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" }, { name: "黒", filter: "grayscale(1) brightness(0.45)", main: "#2b2b2b" }],
     moves: {
-      // 弱攻撃: 本家は 1.4%/1.2%/1.0% の 3 連ジャブ (発生 2F / 総 17F)。エンジンに連打表現がないため jab1 の 1.4% を代表値にする。
+      // 弱攻撃: 本家は弱1 1.4% / 弱2 1.2% (発生 2F / 総 17F)。UFD にラピッド
+      // ジャブの記載はないため弱2 をループさせる (196W・C-P4)。
       jab: { damage: 1.4, startup: fr(2), active: fr(2), recovery: fr(13) },
       // 強攻撃: 小柄で素早い。トラクションは仕様書に記載がないため本家 Wiki 準拠の推定値 (0.11)。
       ftilt: { damage: 9, startup: fr(6), active: fr(3), recovery: fr(20), baseKb: 176, growthKb: 4.16, angleDeg: 361, lift: 120, reach: 40, radius: 30 }, // 本家: 9%（上 10% / 下 8%）・361°・BKB 15・KBG 100 → 比率法 176/4.16。上 10% / 下 8% は角度違いで未再現
@@ -387,9 +394,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       dsmash: { damage: 13, startup: fr(8), active: fr(16), recovery: fr(41), hits: [{ damage: 2.0, startupF: 8, activeF: 2 }, { damage: 2.0, startupF: 11, activeF: 2 }, { damage: 2.0, startupF: 14, activeF: 2 }, { damage: 2.0, startupF: 17, activeF: 2 }, { damage: 2.0, startupF: 20, activeF: 2 }, { damage: 3.0, startupF: 23, activeF: 2 }] }, // 多段 2.0%x5 + フィニッシャー 3.0%
       // 空中攻撃 (本家フレームデータ準拠): 下空中は 13% メテオ。
       // ピカチュウの空中攻撃は電気属性 (ヒットラグ 1.5 倍)。
-      nair: { damage: 8.9, startup: fr(3), active: fr(12), recovery: fr(23), landingLagF: 9, autocancel: [[37, Infinity]], electric: true, hits: [{ damage: 1.8, startupF: 3, activeF: 4 }, { damage: 1.8, startupF: 9, activeF: 4 }, { damage: 1.8, startupF: 15, activeF: 4 }, { damage: 3.5, startupF: 21, activeF: 2 }] }, // 196A: 多段窓 F3-6/9-12/15-18/21-22 (UFD。旧 3F間隔 F3/6/9 はスマブラ4時代の値で F15-18 段が欠落)
-      fair: { damage: 11.8, startup: fr(11), active: fr(17), recovery: fr(13), landingLagF: 12, autocancel: [[1, 4], [32, Infinity]], electric: true, hits: [{ damage: 1.4, startupF: 11, activeF: 3 }, { damage: 1.4, startupF: 14, activeF: 3 }, { damage: 1.4, startupF: 17, activeF: 3 }, { damage: 1.4, startupF: 20, activeF: 3 }, { damage: 1.4, startupF: 23, activeF: 3 }, { damage: 4.8, startupF: 27, activeF: 3 }] }, // 多段 1.4%x5 + フィニッシャー 4.8%。本家は初段 F11・総 41F (UFD。旧 F10・総 40F は誤り)
-      bair: { damage: 8.6, startup: fr(4), active: fr(22), recovery: fr(17), landingLagF: 18, autocancel: [[1, 3], [38, Infinity]], electric: true, hits: [{ damage: 1.0, startupF: 4, activeF: 2 }, { damage: 1.0, startupF: 8, activeF: 2 }, { damage: 1.0, startupF: 12, activeF: 2 }, { damage: 1.0, startupF: 16, activeF: 2 }, { damage: 1.0, startupF: 20, activeF: 2 }, { damage: 3.6, startupF: 24, activeF: 2 }], landingHit: { damage: 4.0, radius: 60 } }, // 多段 1.0%x5 + フィニッシャー 3.6% + 着地 4.0%
+      nair: { damage: 8.6, startup: fr(3), active: fr(12), recovery: fr(23), landingLagF: 9, autocancel: [[37, Infinity]], electric: true, hits: [{ damage: 1.7, startupF: 3, activeF: 4 }, { damage: 1.7, startupF: 9, activeF: 4 }, { damage: 1.7, startupF: 15, activeF: 4 }, { damage: 3.5, startupF: 21, activeF: 2 }] }, // 196A: 多段窓 F3-6/9-12/15-18/21-22 (UFD。旧 3F間隔 F3/6/9 はスマブラ4時代の値で F15-18 段が欠落)。196W・C-P1: 多段 1.8%→1.7% (合計 8.6%)
+      fair: { damage: 11.3, startup: fr(11), active: fr(17), recovery: fr(13), landingLagF: 12, autocancel: [[1, 4], [32, Infinity]], electric: true, hits: [{ damage: 1.3, startupF: 11, activeF: 3 }, { damage: 1.3, startupF: 14, activeF: 3 }, { damage: 1.3, startupF: 17, activeF: 3 }, { damage: 1.3, startupF: 20, activeF: 3 }, { damage: 1.3, startupF: 23, activeF: 3 }, { damage: 4.8, startupF: 27, activeF: 3 }] }, // 多段 1.3%x5 + フィニッシャー 4.8%。本家は初段 F11・総 41F (UFD。旧 F10・総 40F は誤り)。196W・C-P2: 多段 1.4%→1.3% (合計 11.3%)
+      bair: { damage: 8.5, startup: fr(4), active: fr(22), recovery: fr(17), landingLagF: 18, autocancel: [[1, 3], [38, Infinity]], electric: true, hits: [{ damage: 1.0, startupF: 4, activeF: 2 }, { damage: 1.0, startupF: 8, activeF: 2 }, { damage: 1.0, startupF: 12, activeF: 2 }, { damage: 1.0, startupF: 16, activeF: 2 }, { damage: 1.0, startupF: 20, activeF: 2 }, { damage: 3.5, startupF: 24, activeF: 2 }], landingHit: { damage: 4.0, radius: 60 } }, // 多段 1.0%x5 + フィニッシャー 3.5% + 着地 4.0%。196W・C-P3: 〆 3.6%→3.5% (合計 8.5%)
       uair: { damage: 6, lift: 230, startup: fr(4), active: fr(5), recovery: fr(17), landingLagF: 14, autocancel: [[1, 3], [18, Infinity]], electric: true }, // 前半 6% / 中間 5% / 後半 4% は窓違いで未再現 (前半代表値)
       dair: { damage: 13, startup: fr(14), active: fr(13), recovery: fr(20), landingLagF: 22, autocancel: [[38, Infinity]], spike: true, meteorFrames: [14, 15], electric: true, landingHit: { damage: 4.0, radius: 60 }, damageFalloff: [{ fromF: 16, damage: 12 }] }, // §4: メテオは最初の 2F (F14-15) のみ (本家)。後半 12% (F16〜) は通常判定。着地 4.0%。
     },
@@ -445,7 +452,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     specials: {
       neutral: { name: "すいこみ", desc: "吸い込んで星にして吐く", behavior: "inhale", damage: 0, baseKb: 0, growthKb: 0, lift: 0, startup: fr(10), active: fr(35), recovery: fr(22), reach: 56, radius: 40 }, // 吐き出し 6% / 星の体重依存 10-21% / コピー能力はエンジン未実装 (吐き出し等は engine 固定値)
       side: { name: "ハンマー", desc: "大きなハンマーを振り下ろす", behavior: "hammer", damage: 19, baseKb: 350, growthKb: 4.0, lift: 180, startup: fr(11), active: fr(2), recovery: fr(41), reach: 53, radius: 42 }, // ためで 19-35% / SA 11-17F / 空中版はエンジンに表現なし。CHAR_SIZES_GRABS §4-1/§6: ハンマー先端 16.9u (絶対値)。スティーブ横スマ 19.1u→60px 基準で 53
-      up: { name: "ファイナルカッター", desc: "上昇斬りと衝撃波", behavior: "finalCutter", damage: 5, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(23), active: fr(14), recovery: fr(21), landingLagF: 30, reach: 30, radius: 46, hits: [{ damage: 5.0, startupF: 23, activeF: 2 }, { damage: 2.0, startupF: 37, activeF: 10, spike: true, fixedKb: 40 }] }, // §4: 上昇 5.0% (F23-24) + 降下 2.0% メテオ (固定ふっとび)。降下の F37-46・fixedKb 40 は推測 (UFD は降下の正確な F・KB を出していない)。衝撃波は engine 固定 6%
+      up: { name: "ファイナルカッター", desc: "上昇斬りと衝撃波", behavior: "finalCutter", damage: 5, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(23), active: fr(14), recovery: fr(21), landingLagF: 30, reach: 30, radius: 46, hits: [{ damage: 5.0, startupF: 23, activeF: 2 }, { damage: 2.0, startupF: 41, activeF: 9, spike: true, fixedKb: 40 }] }, // §4: 上昇 5.0% (F23-24) + 降下 2.0% メテオ (固定ふっとび)。196W・C-K2: 降下 F37-46→F41-49 (UFD。旧は推測)。fixedKb 40 は推測のまま。衝撃波は engine 固定 6%
       down: { name: "ストーン", desc: "岩になって落下する", behavior: "stone", damage: 18, baseKb: 489, growthKb: 1.81, lift: 160, startup: fr(11), active: fr(30), recovery: fr(19), landingLagF: 31, reach: 30, radius: 56, angleDeg: 0, shockwave: 14 }, // 本家 (UFD・MOVE_ASSIGN P1-18): 落下ヒット 18% (BKB 69・KBG 76・角度 0°・F29-46、engine 側で落下ヒットを実装。KB は比率法 442/5.75 を直値で使う) / 着地衝撃波 14% (BKB 86・KBG 30・セミスパイク、baseKb/growthKb は衝撃波の比率法 489/1.81) / 解除 31F (landingLagF) / アーマー閾値 地上 25%・空中 30% (engine 側 armorFor)
     },
   },
@@ -548,7 +555,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     },
     specials: {
       neutral: { name: "ブラスター", desc: "速いレーザーを連射", behavior: "blaster", damage: 3, baseKb: 120, growthKb: 1.2, lift: 40, startup: fr(11), active: fr(22), recovery: fr(3), reach: 34, radius: 22, projectile: "blaster", projSpeed: 1150, projGravity: 0 }, // 近 3.0% / 遠 1.4% (MOVE_ASSIGN P1-19・UFD)。遠距離は engine 側で 1.4% に減衰 (300px〜、近似しきい値)。ひるみ無しは engine 側で flinchless 実装済み
-      side: { name: "フォックスイリュージョン", desc: "幻影のダッシュ攻撃", behavior: "dashHit", damage: 8, baseKb: 260, growthKb: 2.8, lift: 120, startup: fr(25), active: fr(5), recovery: fr(25), landingLagF: 16, reach: 40, radius: 40, indirect: true }, // 間接・非飛び道具 (S-PR2b)。判定は F25-29。ダッシュ開始と判定開始を分ける手段がエンジンにないため突進開始も 25F になる。空中版の総 72F / ヒットラグ無しは未再現
+      side: { name: "フォックスイリュージョン", desc: "幻影のダッシュ攻撃", behavior: "dashHit", damage: 8, baseKb: 260, growthKb: 2.8, lift: 120, startup: fr(25), active: fr(5), recovery: fr(25), landingLagF: 16, reach: 40, radius: 40, directProjectile: true }, // 直接飛び道具 (C-F1・196W。SmashWiki: 残像は反射不能の飛び道具・Direct。パリィ時は攻撃側変化なし／防御側 +8F。旧 indirect: true は誤りで防御側 +2F になっていた)。判定は F25-29。ダッシュ開始と判定開始を分ける手段がエンジンにないため突進開始も 25F になる。空中版の総 72F / ヒットラグ無しは未再現
       up: { name: "ファイアフォックス", desc: "炎をまとって狙った方向へ", behavior: "firefox", damage: 37.9, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(43), active: fr(44), recovery: fr(4), landingLagF: 20, reach: 30, radius: 46, hits: [{ damage: 1.7, startupF: 20, activeF: 1 }, { damage: 1.7, startupF: 22, activeF: 1 }, { damage: 1.7, startupF: 24, activeF: 1 }, { damage: 1.7, startupF: 26, activeF: 1 }, { damage: 1.7, startupF: 28, activeF: 1 }, { damage: 1.7, startupF: 30, activeF: 1 }, { damage: 1.7, startupF: 32, activeF: 1 }, { damage: 16.0, startupF: 43, activeF: 4 }, { damage: 10.0, startupF: 47, activeF: 26 }] }, // ため 43F で発射。炎 1.7%x7 (F20-32) + 16.0% (F43-46) + 移動中 10.0% (F47-72)
       down: { name: "リフレクター", desc: "飛び道具を跳ね返すバリア", behavior: "reflector", damage: 2, baseKb: 220, growthKb: 2.4, lift: 100, startup: fr(3), active: fr(21), recovery: fr(12), reach: 40, radius: 52 }, // 発生 3F (UFD。旧 4F は誤り)。総 36F。無敵 2-3F は engine 側で実装 (F2-3)。反射は F4-23。保持 / 空中滞空はエンジンに表現なし。反射窓は active 窓 (F3-23)。
     },

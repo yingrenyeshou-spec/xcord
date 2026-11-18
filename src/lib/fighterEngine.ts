@@ -559,6 +559,10 @@ export type AttackDef = {
   /** 間接・非飛び道具のヒット (S-PR2b): パリィ時は防御側 +2F (直接は +11F)。
       SpecialDef / MoveDef から伝播させる */
   indirect?: boolean;
+  /** 直接飛び道具としての近接ヒット (C-F1・S-DP1): フォックスイリュージョンの
+      残像 (反射不能の飛び道具)。SpecialDef から伝播させる。汎用ヒット経路で
+      applyHit の fromProjectile / directProjectile へ渡す */
+  directProjectile?: boolean;
   /** 固定ふっとび (S-RF1。本家 KB 単位。レイジ・陳腐化・しゃがみ軽減・蓄積%は
       乗らず、体重係数だけが掛かる。未指定時は通常ふっとび計算) */
   fixedKb?: number;
@@ -1130,7 +1134,7 @@ export type FighterState = {
   cargo: boolean;
   /** DK の投げモーション (本家: 投げはリリース F・総 F・行動不能時間を持つ)。
       null = モーション中でない。transition = 担ぎ移行 (前投げは存在しない) */
-  throwAnim: { dir: ThrowDir; cargo: boolean; transition: boolean; t: number; releaseF: number; actF: number; totalF: number; released: boolean; hitIdx?: number } | null;
+  throwAnim: { dir: ThrowDir; cargo: boolean; transition: boolean; t: number; releaseF: number; actF: number; totalF: number; released: boolean; hitIdx?: number; collateralDone?: boolean } | null;
   /** 担ぎ投げモーション中の KB アーマー残り (秒)。本家は KB アーマー 16 (担ぎ投げ中)。
       エンジンでは 12% 以下のダメージを吸収する近似 (クルール横Bの腹アーマーと同じ閾値) */
   cargoArmorT: number;
@@ -2969,7 +2973,7 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 間接・固定ふっとび・反射窓・反射倍率 (S-PR2b / S-RF1 / C-MA3 / C-MA4 / C-MA5)。
       // SpecialDef から伝播させる (以前は落としていたためケープの固定ふっとびや
       // 反射窓がゲーム内で発火しなかった)。
-      indirect: spec.indirect, fixedKb: spec.fixedKb, angleDeg: spec.angleDeg,
+      indirect: spec.indirect, directProjectile: spec.directProjectile, fixedKb: spec.fixedKb, angleDeg: spec.angleDeg,
       reflectWindow: spec.reflectWindow,
       reflectDmgMult: spec.reflectDmgMult, reflectSpeedMult: spec.reflectSpeedMult,
       reflectLifeMult: spec.reflectLifeMult, reflectMaxDmg: spec.reflectMaxDmg,
@@ -5105,21 +5109,41 @@ function fireStoneShockwave(state: MatchState, f: FighterState, def: AttackDef, 
 }
 
 /** ダークダイブの頂点爆発 (ガノンドロフ)。運んだ相手をふくめ、近くの相手を
-    吹っ飛ばす (本家と同じ 17%)。攻撃処理側の終了チェックと着地処理側の両方
-    から呼ぶ (着地ティックは攻撃が消えるため、片方だけでは発火しない)。 */
+    吹っ飛ばす。攻撃処理側の終了チェックと着地処理側の両方
+    から呼ぶ (着地ティックは攻撃が消えるため、片方だけでは発火しない)。
+    196W・C-G1: 運んだ相手への〆 9.0% と周囲への爆発 7.0% を区別する
+    (本家 SmashWiki: Uppercut 7.0%・角度 70°・BKB 70／KBG 90・直接・
+    F34-36。KB は比率法 460／3.06)。半径も本家 9.0 単位 ≒ 52px に寄せる。
+    旧は全員に 9.0%・半径 90px だった。運んだ相手の合計 16.6%
+    (多段 1.9%×4 + 〆 9.0%) は変わらない。 */
 function explodeDarkDive(state: MatchState, f: FighterState): void {
   const d = attackDefOf(f, "upB");
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
+  const carriedId = f.commandGrab?.target ?? null;
   for (const o of state.fighters) {
     if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
     const ocx = o.x + o.w / 2;
     const ocy = o.y + o.h / 2;
-    if (Math.hypot(ocx - cx, ocy - cy) < 90) {
+    const dist = Math.hypot(ocx - cx, ocy - cy);
+    const isCarried = o.id === carriedId;
+    // 運んだ相手は掴んだままなので距離に関わらず〆が当たる。周囲の相手は
+    // 本家の爆発半径 (約 52px) 以内だけ。
+    if (!isCarried && dist >= 52) continue;
+    if (isCarried) {
       applyHit(state, f, o, {
         // 〆は 9.0% (UFD)。Dragdown は 8.0% とする (未解決のため 9.0% を使う)。
         // 多段 1.9% ×4 と合わせると合計 16.6%。
         damage: 9, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
+        dir: ocx >= cx ? 1 : -1, x: cx, y: cy, heavy: true, vyMult: d.vyMult,
+        staleKind: "upB",
+      });
+    } else {
+      applyHit(state, f, o, {
+        // 周囲への爆発 7.0% (SmashWiki: 角度 70°・BKB 70／KBG 90・直接)。
+        // KB は比率法 (BKB 70／KBG 90／d=7 → 460／3.06)。分類は直接のため
+        // indirect は渡さない (パリィ時は攻撃側変化なし／防御側 +8F)。
+        damage: 7, baseKb: 460, growthKb: 3.06, lift: d.lift, angleDeg: 70,
         dir: ocx >= cx ? 1 : -1, x: cx, y: cy, heavy: true, vyMult: d.vyMult,
         staleKind: "upB",
       });
@@ -5865,7 +5889,7 @@ const PUMMEL_INTERVAL_F: Partial<Record<CharacterId, number>> = {
     アンビル 15%。下投げの埋め (クルール) はエンジンに仕組みがないため通常の下投げ。
     パンメルもキャラ別 (カズヤ 3.4% は全キャラ最強)。 */
 export type ThrowDir = "f" | "b" | "u" | "d";
-export type ThrowDef = { damage: number; vx: number; vy: number; stun: number; kbMult?: number; /** 投げの蓄積%あたりの伸び率 (KBG 相当。未指定時は後ろ投げ 0.003・上投げ 0.0035)。本家は投げごとに KBG が大きく違う (カズヤ後ろ投げ 340・リンク上投げ 230 など) ため、極端な投げはここで傾きを調整する。kbMult が 0% 時の初速、kbRate が伸びを決める */ kbRate?: number; /** 埋め投げ (クルール下投げ 6%)。打ち上げずに埋める */ bury?: boolean; /** 技中の多段ヒット (C-B17・C-L12): 投げ前に与えるダメージ。frame = 投げ開始からのフレーム。release (投げダメージ) は ThrowDef.damage と releaseF で別に扱う */ hits?: { frame: number; damage: number; /** スティーブ下投げの金床ヒット: 鉄が無いと発火せず、発火時に鉄を 1 消費する */ needsIron?: boolean }[] };
+export type ThrowDef = { damage: number; vx: number; vy: number; stun: number; kbMult?: number; /** 投げの蓄積%あたりの伸び率 (KBG 相当。未指定時は後ろ投げ 0.003・上投げ 0.0035)。本家は投げごとに KBG が大きく違う (カズヤ後ろ投げ 340・リンク上投げ 230 など) ため、極端な投げはここで傾きを調整する。kbMult が 0% 時の初速、kbRate が伸びを決める */ kbRate?: number; /** 埋め投げ (クルール下投げ 6%)。打ち上げずに埋める */ bury?: boolean; /** 技中の多段ヒット (C-B17・C-L12): 投げ前に与えるダメージ。frame = 投げ開始からのフレーム。release (投げダメージ) は ThrowDef.damage と releaseF で別に扱う */ hits?: { frame: number; damage: number; /** スティーブ下投げの金床ヒット: 鉄が無いと発火せず、発火時に鉄を 1 消費する */ needsIron?: boolean }[]; /** 投げ中の周囲への巻き込み (C-K4): カービィ上投げは F45-53 に周囲へ 7.0%。frame = 投げ開始からのフレーム (1 回だけ発火)。radius = カービィ中心からの半径 (px)。KB は未確認のため巻き込み既定値 (300/3.4) */ collateral?: { frame: number; damage: number; radius: number } };
 const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>>>> = {
   mario: {
     // 投げ全方向 (本家 UFD: 前 8.0%・45° / 後 11.0%・45° / 上 7.0%・90° /
@@ -5974,14 +5998,16 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     f: { damage: 5, vx: 198, vy: -739, stun: 0.55, hits: [{ frame: 40, damage: 2.0 }] },
     // 後ろ投げ 130° (468, -558)。
     b: { damage: 8, vx: 468, vy: -558, stun: 0.55 },
-    // 上投げ 78° (171, -806)。周囲への 7.0% (F45-46) は巻き込み機構が
-    // ないため未実装。
-    u: { damage: 10, vx: 171, vy: -806, stun: 0.6 },
-    // 下投げ: 本家は投げ 2.0% (F58) + 多段 0.4%×9 + 着地 1.0% (F56-57) =
-    // 合計約 6.6%・63°。旧は 3% 単発。多段 9 段の F は資料にないため
-    // F47-55 に 1F 間隔で置く (推測)。
+    // 上投げ 78° (171, -806)。周囲への 7.0% (F45-53) は collateral で実装
+    // (196W・C-K4。UFD: 投げ中にカービィの周囲にいる相手へ 7.0%。1v1 では
+    // 影響なし)。半径 70px は推測 (UFD は「near Kirby」のみで数値なし)。
+    u: { damage: 10, vx: 171, vy: -806, stun: 0.6, collateral: { frame: 45, damage: 7.0, radius: 70 } },
+    // 下投げ: 本家は多段 1.0%×9 (F9-10/13-14/17-18/21-22/25-26/29-30/
+    // 33-34/37-38/41-42) + 1.0% (F56-57) + 投げ 2.0% (F58) = 合計 12.0%
+    // (SmashWiki・UFD。196W・C-K3。旧は多段 0.4%×9 を F47-55 に固めて
+    // 合計約 6.6% だった)。解放 F58・行動可能 F88 は本家通り。
     // カービィの下投げは投げ手のラグが 30F と最長のため硬直 0.75s (S-TH3)。
-    d: { damage: 2, vx: 318, vy: -624, stun: 0.75, hits: [{ frame: 47, damage: 0.4 }, { frame: 48, damage: 0.4 }, { frame: 49, damage: 0.4 }, { frame: 50, damage: 0.4 }, { frame: 51, damage: 0.4 }, { frame: 52, damage: 0.4 }, { frame: 53, damage: 0.4 }, { frame: 54, damage: 0.4 }, { frame: 55, damage: 0.4 }, { frame: 56, damage: 1.0 }] },
+    d: { damage: 2, vx: 318, vy: -624, stun: 0.75, hits: [{ frame: 9, damage: 1.0 }, { frame: 13, damage: 1.0 }, { frame: 17, damage: 1.0 }, { frame: 21, damage: 1.0 }, { frame: 25, damage: 1.0 }, { frame: 29, damage: 1.0 }, { frame: 33, damage: 1.0 }, { frame: 37, damage: 1.0 }, { frame: 41, damage: 1.0 }, { frame: 56, damage: 1.0 }] },
   },
   donkeyKong: {
     // 前投げは存在しない (前+攻撃 = 担ぎ移行 15F)。この f エントリは throwDefOf の
@@ -7065,6 +7091,28 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
               hi += 1;
             }
             ta.hitIdx = hi;
+          }
+          // 投げ中の周囲への巻き込み (C-K4・196W): カービィ上投げは F45-53 に
+          // 周囲へ 7.0%。掴んだ相手 (grabbing) は対象外。クッパのフライング
+          // スラム巻き込み (B-F3) と同型だが、こちらは投げ進行中の 1 回発火。
+          // 窓 F45-53 は単発で近似 (再ヒット構造なし)。KB・半径は未確認のため
+          // 巻き込み既定値 (300/3.4・半径は def 指定)。
+          const tColl = throwDefOf(f.charId, ta.dir, ta.cargo).collateral;
+          if (tColl && !ta.transition && !ta.collateralDone && frame >= tColl.frame) {
+            ta.collateralDone = true;
+            const ccx = f.x + f.w / 2;
+            const ccy = f.y + f.h / 2;
+            for (const o of state.fighters) {
+              if (o === f || o.id === f.grabbing || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge) continue;
+              const ocx = o.x + o.w / 2;
+              const ocy = o.y + o.h / 2;
+              if (Math.hypot(ocx - ccx, ocy - ccy) < tColl.radius) {
+                applyHit(state, f, o, {
+                  damage: tColl.damage, baseKb: 300, growthKb: 3.4, lift: 200,
+                  dir: ocx >= ccx ? 1 : -1, x: ccx, y: ccy, heavy: true, vyMult: 2.0,
+                });
+              }
+            }
           }
           if (frame >= ta.releaseF) {
             ta.released = true;
@@ -10072,8 +10120,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             vyMult: d.vyMult,
             // 下スマッシュの後ろ判定は専用角度 (C-MA9: マリオは後ろ 30°)。
             angleDeg: hitBack ? (d.backAngleDeg ?? zone.angleDeg) : zone.angleDeg,
-            // 間接・非飛び道具 (S-PR2b): フォックスイリュージョン・スティーブ空下など。
+            // 間接・非飛び道具 (S-PR2b): スティーブ空下など。
             indirect: d.indirect,
+            // 直接飛び道具としての近接ヒット (C-F1・S-DP1): フォックスイリュージョン
+            // の残像。パリィ時は攻撃側変化なし／防御側 +8F (applyHit の飛び道具分岐)。
+            // カウンターも飛び道具には反応しない (本家通り)。
+            fromProjectile: d.directProjectile ?? false,
+            directProjectile: d.directProjectile,
             // 固定ふっとび (S-RF1): ケープ攻撃 80 など。
             fixedKb: d.fixedKb,
             // 技別ヒットストゥン補正 (S-HM1)。
