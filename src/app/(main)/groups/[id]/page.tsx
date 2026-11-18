@@ -114,10 +114,21 @@ export default function GroupChatPage() {
   const savePrivacy = async (patch: { disappearSeconds?: number; screenshotProtection?: boolean }) => {
     const next = { disappearSeconds, screenshotProtection, ...patch };
     mutatePrivacy(next, { revalidate: false });
-    await fetch(`/api/groups/${groupId}/privacy`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
-    }).catch(() => {});
-    mutatePrivacy();
+    // 2026-11-18 日次 #14: 失敗時は楽観更新をサーバー値へ戻し、無言にしない
+    // (setNotifyLevel と同じ方式)。
+    try {
+      const res = await fetch(`/api/groups/${groupId}/privacy`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        mutatePrivacy();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "プライバシー設定の保存に失敗しました", kind: "discord" } }));
+      }
+    } catch {
+      mutatePrivacy();
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "プライバシー設定の保存に失敗しました", kind: "discord" } }));
+    }
   };
 
   // スクショ防止がオンの間は、ウィンドウからフォーカスが外れたりタブが
@@ -357,7 +368,10 @@ export default function GroupChatPage() {
   };
 
   const leaveGroup = async () => {
-    if (!confirm("このグループを退出しますか?")) return;
+    // オーナー退出時は最古参メンバー(管理人優先)へオーナー権限が自動譲渡される旨を警告する。
+    if (!confirm(isOwner
+      ? "あなたはこのグループのオーナーです。退出すると、オーナー権限は最古参のメンバーに自動で譲渡されます。退出しますか?"
+      : "このグループを退出しますか?")) return;
     const notifyLeaveFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループの退出に失敗しました", kind: "discord" } }));
     };

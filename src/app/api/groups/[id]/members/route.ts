@@ -43,6 +43,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため招待できません" }, { status: 403 });
 
+  // 存在しない userId の招待は upsert が FK 違反 (P2003) で 500 になるため、
+  // 事前に存在確認して 404 を返す。
+  const targetUser = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+  if (!targetUser) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+
   await prisma.groupMember.upsert({
     where: { conversationId_userId: { conversationId: params.id, userId } },
     update: {},

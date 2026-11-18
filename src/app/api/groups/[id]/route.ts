@@ -69,10 +69,31 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  await prisma.groupMember.deleteMany({ where: { conversationId: params.id, userId: session.user.id } });
+  const conversation = await prisma.groupConversation.findUnique({
+    where: { id: params.id },
+    select: { id: true, creatorId: true },
+  });
+  if (!conversation) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  const deleted = await prisma.groupMember.deleteMany({ where: { conversationId: params.id, userId: session.user.id } });
+  // 非メンバー(既に退出済み含む)の退出は 403。count を見ずに ok:true を返すと
+  // 誤操作が成功に見え、pushGroupMemberRemoved まで発火してしまう。
+  if (deleted.count === 0) {
+    return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  }
   const remaining = await prisma.groupMember.count({ where: { conversationId: params.id } });
   if (remaining === 0) {
     await prisma.groupConversation.delete({ where: { id: params.id } }).catch(() => {});
+  } else if (conversation.creatorId === session.user.id) {
+    // オーナー退出時: 管理人を優先し、次に最古参の残りメンバーへ creatorId を自動譲渡する。
+    // 譲渡しないと管理人の任命・招待制限の変更が誰にもできなくなりグループが管理不能になる。
+    const successor = await prisma.groupMember.findFirst({
+      where: { conversationId: params.id },
+      orderBy: [{ isAdmin: "desc" }, { joinedAt: "asc" }],
+      select: { userId: true },
+    });
+    if (successor) {
+      await prisma.groupConversation.update({ where: { id: params.id }, data: { creatorId: successor.userId } });
+    }
   }
   // 退出した本人のソケットを group 部屋から外し、退出を通知する (キックと同じ経路)。
   // (内部で失敗しても退出自体は成功しているため、レスポンスは待たない)

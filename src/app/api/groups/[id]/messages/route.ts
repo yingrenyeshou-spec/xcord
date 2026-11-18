@@ -5,23 +5,29 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushNotification, pushGroupMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { extractMentions } from "@/lib/mentions";
-import { imageUrlsSchema } from "@/lib/validation";
+import { dmCreateSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessages, getGroupExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody } from "@/lib/safeJson";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
-const replyInclude = {
-  replyTo: {
-    select: {
-      id: true,
-      content: true,
-      images: true,
-      sender: { select: userSelect },
+// 引用元 (replyTo) にも期限切れフィルタを付ける (1:1 DM の V-M5 と同じ)。
+// notExpiredWhere() は呼び出し時の時刻で評価する必要があるため、include は関数化する。
+// 期限切れの引用元は replyTo: null として返る (親の全文が引用で蘇らない)。
+function replyInclude() {
+  return {
+    replyTo: {
+      where: notExpiredWhere(),
+      select: {
+        id: true,
+        content: true,
+        images: true,
+        sender: { select: userSelect },
+      },
     },
-  },
-} as const;
+  };
+}
 
 async function ensureMember(conversationId: string, userId: string) {
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
@@ -56,7 +62,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const aroundInclude = {
       sender: { select: userSelect },
       reactions: { select: { userId: true, emoji: true } },
-      ...replyInclude,
+      ...replyInclude(),
     };
     const older = await prisma.groupMessage.findMany({
       where: {
@@ -95,7 +101,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
-    include: { sender: { select: userSelect }, reactions: { select: { userId: true, emoji: true } }, ...replyInclude },
+    include: { sender: { select: userSelect }, reactions: { select: { userId: true, emoji: true } }, ...replyInclude() },
   });
   return NextResponse.json(decryptMessages(messages.reverse()));
 }
@@ -119,17 +125,22 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const body = (await parseJsonBody(req)) as Record<string, any> | null;
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
-  const content = String(body.content || "").slice(0, 2000);
-  // B7: 添付 URL を imageUrlsSchema で検証する（http(s)・最大 4 件）。
-  const parsedImages = imageUrlsSchema.safeParse(body.images ?? []);
-  if (!parsedImages.success) return NextResponse.json({ error: "添付ファイルの指定が不正です" }, { status: 400 });
-  const images: string[] = parsedImages.data;
-  const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
-  if (!content.trim() && images.length === 0) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  // 編集・1:1 DM と同じ dmCreateSchema で検証する (制御文字チェック付き)。
+  // 従来は slice(0, 2000) のみで、制御文字入りの本文が保存できてしまった。
+  // images は同スキーマ内の imageUrlsSchema で検証される (B7: http(s)・最大 4 件)。
+  const parsed = dmCreateSchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  const content = parsed.data.content;
+  const images: string[] = parsed.data.images;
+  const replyToId = parsed.data.replyToId ?? null;
+  if (!content && images.length === 0) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 
   let safeReplyToId: string | null = null;
   if (replyToId) {
-    const replyTarget = await prisma.groupMessage.findFirst({ where: { id: replyToId, conversationId: params.id } });
+    // 期限切れメッセージへの返信は通さない (引用で全文が蘇るのを防ぐ)。
+    const replyTarget = await prisma.groupMessage.findFirst({
+      where: { id: replyToId, conversationId: params.id, AND: [notExpiredWhere()] },
+    });
     if (!replyTarget) return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
     safeReplyToId = replyTarget.id;
   }
@@ -141,7 +152,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const storedContent = content ? encrypt(content) : content;
   const msg = await prisma.groupMessage.create({
     data: { conversationId: params.id, senderId: session.user.id, content: storedContent, expiresAt, images, replyToId: safeReplyToId },
-    include: { sender: { select: userSelect }, ...replyInclude },
+    include: { sender: { select: userSelect }, ...replyInclude() },
   });
 
   // グループのメンバー全員(送信者以外)へプッシュ。ただし各メンバーの通知設定(すべて/メンションのみ/オフ)に従う。
