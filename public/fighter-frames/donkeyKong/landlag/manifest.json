@@ -1,0 +1,27 @@
+{
+ "source": "crouch2.mkv t=195.0s rembg-u2net manual-crop [300, 240, 1040, 580] (crouch\u6d41\u7528)",
+ "fps": 0,
+ "threshold": "still",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 19912,
+   "b64_bytes": 26552,
+   "bbox": [
+    121,
+    84,
+    659,
+    339
+   ],
+   "size": [
+    404,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 26552,
+ "n_frames": 1
+}
