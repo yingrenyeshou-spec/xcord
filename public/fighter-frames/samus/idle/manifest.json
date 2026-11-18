@@ -1,0 +1,27 @@
+{
+ "source": "idle2.webm t=22.5s rembg-u2net",
+ "fps": 0,
+ "threshold": "still",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 11388,
+   "b64_bytes": 15184,
+   "bbox": [
+    480,
+    79,
+    805,
+    678
+   ],
+   "size": [
+    104,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 15184,
+ "n_frames": 1
+}
