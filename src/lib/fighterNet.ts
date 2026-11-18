@@ -56,6 +56,8 @@ export type FighterQuickplayStatus = {
   allowedDiff: number;
   /** O-ELITE-UI: 待機中のキャラがエリートかどうか (サーバーが fighter:quickplay-status に載せる)。 */
   elite?: boolean;
+  /** 196O: キュー待機中の人数 (自分を含む。サーバーが fighter:quickplay-status に載せる)。1人なら相手がいない。 */
+  queueSize?: number;
 };
 
 /** P1-1: キューから外された通知。reason: "unstable" (回線が悪化)。 */

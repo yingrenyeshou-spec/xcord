@@ -14052,8 +14052,9 @@ app.prepare().then(() => {
         if (!fighterQuickplayQueue.has(entry.userId)) continue;
       }
       // 待機中の表示 (待機 N秒・推定レート差 ±M)。P1-4: エリートかどうかも載せる。
+      // 196O: 待機中の人数も載せる (自分を含む。1人なら相手がいないことが分かる)。
       const waitSec = Math.max(0, Math.floor((now - entry.joinedAt) / 1000));
-      s.emit("fighter:quickplay-status", { waitSec, allowedDiff: fighterQuickplayAllowedDiff(entry, now), elite: !!entry.elite });
+      s.emit("fighter:quickplay-status", { waitSec, allowedDiff: fighterQuickplayAllowedDiff(entry, now), elite: !!entry.elite, queueSize: fighterQuickplayQueue.size });
     }
     fighterQuickplayTryMatch();
   }
