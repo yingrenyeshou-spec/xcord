@@ -47,6 +47,13 @@ export function useVoiceChannel() {
   const pttEnabledRef = useRef(loadVoicePref("xcord.voice.ptt", false));
   const [pttActive, setPttActive] = useState(false);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  // offer／answer 適用前に届いた ICE 候補の一時置き場（DM通話と同じ方式）。
+  const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  // ステージの聴衆かどうか（StagePanel が設定）。聴衆の間は PTT でもマイクを有効化しない。
+  const stageAudienceRef = useRef(false);
+  // 参加処理の実行中フラグ（二重参加ガード用）。
+  const joiningRef = useRef(false);
+  const [joining, setJoining] = useState(false);
   const channelIdRef = useRef<string | null>(null);
   const userIdRef = useRef<string | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -62,6 +69,7 @@ export function useVoiceChannel() {
   const cleanup = useCallback(() => {
     pcsRef.current.forEach((pc) => pc.close());
     pcsRef.current.clear();
+    pendingCandidatesRef.current.clear();
     setPeers([]);
     setJoined(false);
   }, []);
@@ -81,7 +89,7 @@ export function useVoiceChannel() {
     return pc;
   }, []);
 
-  const join = useCallback(async (
+  const joinInner = useCallback(async (
     channelId: string,
     userId: string,
     name: string,
@@ -141,15 +149,33 @@ export function useVoiceChannel() {
     const onSignal = async ({ fromSocketId, signal }: any) => {
       let pc = pcsRef.current.get(fromSocketId);
       if (!pc) pc = createPC(fromSocketId, channelId, stream, userId);
+      // 先に届いた ICE 候補を offer／answer 適用後に流し込む（DM通話と同じ方式）。
+      const flushPendingCandidates = async () => {
+        const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+        for (const candidate of pending) {
+          try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
+        }
+        pendingCandidatesRef.current.delete(fromSocketId);
+      };
       if (signal.type === "offer") {
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        await flushPendingCandidates();
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, signal: { type: "answer", sdp: answer } });
       } else if (signal.type === "answer") {
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        await flushPendingCandidates();
       } else if (signal.type === "candidate") {
-        try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+        // ICE 候補が remote SDP より先に届くことがある。未設定時はキューし、
+        // offer／answer 適用後に流し込む。黙って捨てると接続が間欠的に失敗する。
+        if (!pc.remoteDescription) {
+          const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+          pending.push(signal.candidate);
+          pendingCandidatesRef.current.set(fromSocketId, pending);
+        } else {
+          try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+        }
       }
     };
     const onPeerLeft = ({ socketId }: any) => {
@@ -200,6 +226,28 @@ export function useVoiceChannel() {
     soundboardHandlerRef.current = onSoundboardPlayed;
     s.on("soundboard:played", onSoundboardPlayed);
   }, [createPC, audioEnabled]);
+
+  // 二重参加ガード付きの参加処理。連打・二重実行で getUserMedia と
+  // ソケットハンドラが重複登録されるのを防ぐ。参加ボタン側は joining で無効化する。
+  const join = useCallback(async (
+    channelId: string,
+    userId: string,
+    name: string,
+    video: boolean,
+    extras?: { displayName?: string; avatarUrl?: string }
+  ) => {
+    if (joiningRef.current) return;
+    // 既に同じチャンネルに参加済み（ストリーム取得済み）なら何もしない。
+    if (channelIdRef.current === channelId && localStreamRef.current) return;
+    joiningRef.current = true;
+    setJoining(true);
+    try {
+      await joinInner(channelId, userId, name, video, extras);
+    } finally {
+      joiningRef.current = false;
+      setJoining(false);
+    }
+  }, [joinInner]);
 
   const leave = useCallback(() => {
     const s = getSocket();
@@ -414,6 +462,12 @@ export function useVoiceChannel() {
     }
   }, []);
 
+  // ステージの聴衆かどうかを StagePanel から設定する。聴衆の間は PTT でも
+  // マイクを有効化しない（サーバー側の拒否は別途。ここはクライアント側ゲート）。
+  const setStageAudience = useCallback((next: boolean) => {
+    stageAudienceRef.current = next;
+  }, []);
+
   // プッシュトゥトークの切替。オンにするとキーが押されるまで無音になる。
   const setPttEnabled = useCallback((next: boolean) => {
     setPttEnabledState(next);
@@ -428,8 +482,10 @@ export function useVoiceChannel() {
       track.enabled = false;
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
     } else {
-      track.enabled = audioEnabled;
-      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: audioEnabled });
+      // 聴衆のまま PTT を切った場合はマイクを戻さない（戻すと聴衆が話せてしまう）。
+      const restore = stageAudienceRef.current ? false : audioEnabled;
+      track.enabled = restore;
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: restore });
     }
     setPttActive(false);
   }, [audioEnabled]);
@@ -443,6 +499,9 @@ export function useVoiceChannel() {
     };
     const down = (e: KeyboardEvent) => {
       if (e.code !== "KeyV" || e.repeat || isTypingTarget(e.target)) return;
+      // ステージの聴衆は V キーでも話せない。toggleAudio は PTT 中 return するため
+      // このハンドラが唯一の抜け道だった（サーバー側の拒否は別ラウンドで対応）。
+      if (stageAudienceRef.current) return;
       const track = localStreamRef.current?.getAudioTracks()[0];
       if (track) track.enabled = true;
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: true });
@@ -464,5 +523,5 @@ export function useVoiceChannel() {
     };
   }, [joined, pttEnabled]);
 
-  return { joined, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive };
+  return { joined, joining, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience };
 }

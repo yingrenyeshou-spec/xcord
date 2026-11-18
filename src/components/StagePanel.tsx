@@ -47,7 +47,7 @@ export default function StagePanel({
 }) {
   const url = `/api/servers/${serverId}/channels/${channelId}/stage`;
   const { data: state, mutate } = useSWR<StageState>(url, fetcher, { refreshInterval: 15000 });
-  const { joined, channelId: activeChannelId, audioEnabled, toggleAudio } = useVoiceCall();
+  const { joined, channelId: activeChannelId, audioEnabled, toggleAudio, setStageAudience } = useVoiceCall();
   const [busy, setBusy] = useState(false);
 
   const isThisChannel = joined && activeChannelId === channelId;
@@ -75,6 +75,15 @@ export default function StagePanel({
     if (!state) return;
     if (isThisChannel && !isSpeaker && audioEnabled) toggleAudio();
   }, [state, isThisChannel, isSpeaker, audioEnabled, toggleAudio]);
+
+  // 聴衆かどうかをボイスフックへ伝える。PTT のキー操作はこのフラグを見て
+  // 聴衆の発言を止める（toggleAudio は PTT 中 return するため、この同期がないと
+  // V キーで抜けられてしまう）。state 未読込時は聴衆扱い（安全側に倒す）。
+  useEffect(() => {
+    if (!isThisChannel) return;
+    setStageAudience(!isSpeaker);
+    return () => setStageAudience(false);
+  }, [isThisChannel, isSpeaker, setStageAudience]);
 
   const call = async (path: string, body: Record<string, unknown>) => {
     setBusy(true);

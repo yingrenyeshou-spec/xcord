@@ -11,6 +11,7 @@ interface VoiceCallTarget {
 
 interface VoiceCallContextValue {
   joined: boolean;
+  joining: boolean;
   localStream: MediaStream | null;
   peers: VoicePeer[];
   videoEnabled: boolean;
@@ -22,6 +23,7 @@ interface VoiceCallContextValue {
   pttEnabled: boolean;
   setPttEnabled: (next: boolean) => void;
   pttActive: boolean;
+  setStageAudience: (next: boolean) => void;
   channelId: string | null;
   channelName: string | null;
   serverId: string | null;
@@ -57,19 +59,35 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     video: boolean,
     extras?: { displayName?: string; avatarUrl?: string }
   ) => {
+    // 参加処理の実行中は二重参加を防ぐため何もしない（対象チャンネルの上書きもしない）。
+    if (voice.joining) return;
     // 既に別のボイスチャンネルに参加中の場合は、そちらを離脱してから新しいチャンネルに参加する
     if (voice.joined && targetRef.current && targetRef.current.channelId !== nextTarget.channelId) {
       voice.leave();
     }
     targetRef.current = nextTarget;
     setTarget(nextTarget);
-    await voice.join(nextTarget.channelId, userId, name, video, extras);
+    try {
+      await voice.join(nextTarget.channelId, userId, name, video, extras);
+    } catch (e) {
+      // 参加に失敗したら対象を戻す（VoiceStatusBar 等に残らないようにする）。
+      targetRef.current = null;
+      setTarget(null);
+      // マイク／カメラの許可拒否などをトーストで知らせる（CallModal と同じ文言）。
+      window.dispatchEvent(new CustomEvent("app:toast", {
+        detail: { text: "マイク・カメラへのアクセス、または通信の確立に失敗しました" },
+      }));
+      throw e;
+    }
   }, [voice]);
 
   const leave = useCallback(() => {
     voice.leave();
     targetRef.current = null;
     setTarget(null);
+    // 切断時にスピーカーミュートをリセットする。再参加しても無音のままにならない。
+    setDeafened(false);
+    micWasOnBeforeDeafenRef.current = false;
   }, [voice]);
 
   // Discordの「スピーカーをミュート」相当: 相手の音声再生を止めると同時に、
@@ -91,6 +109,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     <VoiceCallContext.Provider
       value={{
         joined: voice.joined,
+        joining: voice.joining,
         localStream: voice.localStream,
         peers: voice.peers,
         videoEnabled: voice.videoEnabled,
@@ -111,6 +130,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         pttEnabled: voice.pttEnabled,
         setPttEnabled: voice.setPttEnabled,
         pttActive: voice.pttActive,
+        setStageAudience: voice.setStageAudience,
       }}
     >
       {children}

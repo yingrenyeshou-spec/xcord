@@ -3030,6 +3030,7 @@ function VoiceChannelPanel({
     videoEnabled, audioEnabled, screenSharing, deafened,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
+    joining,
   } = useVoiceCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const isThisChannel = joined && activeChannelId === channelId;
@@ -3048,16 +3049,20 @@ function VoiceChannelPanel({
 
   // ページを離れても(ホームやDMなどに移動しても)接続は維持される。切断はユーザーが明示的に行うまで継続。
 
-  const handleJoin = (video: boolean) => join(
-    { channelId, channelName, serverId },
-    meId,
-    meName,
-    video,
-    {
-      displayName: meDisplayName || meName,
-      avatarUrl: meAvatarUrl || undefined,
-    }
-  );
+  // 参加失敗時は VoiceCallContext がトーストを出す。ここでは拒否を握りつぶし、
+  // 未処理の promise rejection をコンソールに出さない。
+  const handleJoin = (video: boolean) => {
+    void join(
+      { channelId, channelName, serverId },
+      meId,
+      meName,
+      video,
+      {
+        displayName: meDisplayName || meName,
+        avatarUrl: meAvatarUrl || undefined,
+      }
+    ).catch(() => {});
+  };
 
   return (
     <section className="flex-1 flex min-w-0 bg-primary">
@@ -3150,10 +3155,10 @@ function VoiceChannelPanel({
         <div className="p-4 border-t border-app flex items-center justify-center gap-3">
           {!isThisChannel ? (
             <>
-              <button onClick={() => handleJoin(false)} className="btn flex items-center gap-2">
+              <button onClick={() => handleJoin(false)} disabled={joining} className="btn flex items-center gap-2 disabled:opacity-50">
                 <Headphones size={16} /> 音声のみで参加
               </button>
-              <button onClick={() => handleJoin(true)} className="btn flex items-center gap-2">
+              <button onClick={() => handleJoin(true)} disabled={joining} className="btn flex items-center gap-2 disabled:opacity-50">
                 <Video size={16} /> ビデオ付きで参加
               </button>
             </>
