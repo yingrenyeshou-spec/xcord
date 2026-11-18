@@ -19,6 +19,20 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (!(await areFriends(session.user.id, target.id))) {
     return NextResponse.json({ error: "フレンド同士のみ通話できます" }, { status: 403 });
   }
+  // ブロック関係では通話を開始できない。ブロック処理はフォロー行だけ削除し
+  // Friendship 行は残すため areFriends はブロック後も true を返す。DM送信と
+  // 同じ双方向ブロック確認をここでも行う（確認がないと、ブロックした相手が
+  // 「呼び出し中…」の通話ログをブロック側の DM に繰り返し作れてしまう）。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: target.id },
+        { blockerId: target.id, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため通話できません" }, { status: 403 });
   // 通話開始の連打で相手の着信モーダルを埋めたり DMCallLog を増やしたり
   // できないよう、発信者ごとに 5 回/分に制限する。
   if (await isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {

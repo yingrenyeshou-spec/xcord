@@ -19,6 +19,19 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
     select: { id: true },
   });
   if (incomingPending) return NextResponse.json({ ok: true });
+  // ブロック関係では既読化もしない。履歴 GET と同じ双方向ブロック確認。
+  // (見ていないのに既読にすると、送信者側に嘘の「既読」が表示されてしまう。
+  // DM画面を開いただけで markRead が走るため、GET の 403 だけでは防げない)
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: me, blockedId: params.userId },
+        { blockerId: params.userId, blockedId: me },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ ok: true });
   await Promise.all([
     // 期限切れのメッセージは既読化しない (表示されないため)
     prisma.directMessage.updateMany({ where: { senderId: params.userId, receiverId: me, read: false, AND: [notExpiredWhere()] }, data: { read: true } }),

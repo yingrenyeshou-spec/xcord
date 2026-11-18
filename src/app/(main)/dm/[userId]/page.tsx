@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff, Shield, ShieldCheck, Timer } from "lucide-react";
+import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff, Shield, ShieldCheck, Timer, ChevronDown } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
 import Link from "next/link";
@@ -153,8 +153,14 @@ export default function DMChatPage() {
   const reactingRef = useRef<Set<string>>(new Set());
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
   const sendingRef = useRef(false);
+  // 通話開始中ガード: 通話ボタンの連打で DMCallLog が 2 件できないようにする。
+  const callingRef = useRef(false);
   const didRestoreScrollRef = useRef(false);
   const wasNearBottomRef = useRef(true);
+  // 新着ピル用 (チャンネル画面と同じ仕組み): 最下部から離れている間に届いた
+  // 相手からの新着件数と、最下部付近かどうかの表示用 state。
+  const [newMessageCount, setNewMessageCount] = useState(0);
+  const [isNearBottom, setIsNearBottom] = useState(true);
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   // 過去メッセージの読み込み（#10）: 初回は最新50件だけ取り、ボタンを押すたびに
   // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
@@ -182,6 +188,9 @@ export default function DMChatPage() {
       setOlderMessages([]);
       setHasMoreHistory(true);
       setLoadingMore(false);
+      setNewMessageCount(0);
+      setIsNearBottom(true);
+      wasNearBottomRef.current = true;
     }
   }, [otherId]);
   useEffect(() => {
@@ -250,7 +259,12 @@ export default function DMChatPage() {
     const onNew = (msg: any) => {
       if ((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId)) {
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
-        if (msg.senderId === otherId) markRead();
+        if (msg.senderId === otherId) {
+          markRead();
+          // 最下部から離れて過去ログを読んでいる最中の新着はピルにためる
+          // (チャンネル画面と同じ仕組み。最下部付近なら自動スクロールが追う)。
+          if (!wasNearBottomRef.current) setNewMessageCount((count) => count + 1);
+        }
       }
     };
     const onReaction = () => mutate();
@@ -302,7 +316,11 @@ export default function DMChatPage() {
     const key = `scrollpos:dm:${otherId}`;
     const onScroll = () => {
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      wasNearBottomRef.current = distance < 120;
+      const near = distance < 120;
+      wasNearBottomRef.current = near;
+      setIsNearBottom(near);
+      // 最下部まで戻ったら新着ピルを消す。
+      if (near) setNewMessageCount(0);
       sessionStorage.setItem(key, String(el.scrollTop));
     };
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -430,9 +448,12 @@ export default function DMChatPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messageId, emoji }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         mutate();
+      } else {
+        // 失敗時も無言にしない (チャンネル側の react() と同じ方式)。
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
       }
     } finally {
       reactingRef.current.delete(key);
@@ -483,21 +504,38 @@ export default function DMChatPage() {
     }
   };
 
+  // 新着ピルのタップで最下部へジャンプする (チャンネル画面の jumpToLatest と同じ)。
+  const jumpToLatest = () => {
+    setNewMessageCount(0);
+    wasNearBottomRef.current = true;
+    setIsNearBottom(true);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    markRead();
+  };
+
   const call = async (video: boolean) => {
-    const partnerName = partnerUser?.displayName || allMessages.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
-    const res = await fetch(`/api/dm/${otherId}/call`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ video }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      alert(data.error || "通話を開始できませんでした");
-      return;
+    // 通話ボタンの連打で POST が 2 本走り DMCallLog が 2 件できないようにする
+    // (送信中ガード sendingRef と同じ方式。POST 完了で解除する)。
+    if (callingRef.current) return;
+    callingRef.current = true;
+    try {
+      const partnerName = partnerUser?.displayName || allMessages.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
+      const res = await fetch(`/api/dm/${otherId}/call`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "通話を開始できませんでした");
+        return;
+      }
+      // data.callId は API 側で生成された DMCallLog の id。ここで生成済みなので
+      // GlobalCallManager 側では新たに作成させず、この id をそのまま使わせる。
+      startOutgoingCall(otherId, partnerName, video, meId, meName, data.callId);
+    } finally {
+      callingRef.current = false;
     }
-    // data.callId は API 側で生成された DMCallLog の id。ここで生成済みなので
-    // GlobalCallManager 側では新たに作成させず、この id をそのまま使わせる。
-    startOutgoingCall(otherId, partnerName, video, meId, meName, data.callId);
   };
 
   const otherState = partnerPresence[otherId];
@@ -888,6 +926,13 @@ export default function DMChatPage() {
         )}
           </div>
           <div ref={bottomRef} />
+          {newMessageCount > 0 && !isNearBottom && (
+            <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>
+              <span className="new-message-jump-dot" />
+              {newMessageCount}件の新着メッセージ
+              <ChevronDown size={16} />
+            </button>
+          )}
         </div>
         {screenshotProtection && (
           <div className="absolute inset-0 z-10 overflow-hidden pointer-events-none select-none" aria-hidden="true">
