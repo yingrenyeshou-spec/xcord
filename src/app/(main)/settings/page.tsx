@@ -10,7 +10,7 @@ import MutedWordsManager from "@/components/MutedWordsManager";
 import VerificationRequestCard from "@/components/VerificationRequestCard";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import { BADGE_ICONS } from "@/components/badgeIcons";
-import { getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSong, notifyIllitBgmChanged, type IllitSongId } from "@/lib/illitBgm";
+import { getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSong, notifyIllitBgmChanged, getIllitBgmVolume, setIllitBgmVolume, type IllitSongId } from "@/lib/illitBgm";
 import { MUSIC_ARTISTS, getMusicSongsByArtist, isMusicSongPlayable, playableMusicSongs, type MusicArtistId } from "@/lib/musicLibrary";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
@@ -85,6 +85,7 @@ export default function SettingsPage() {
   const [sensitiveVisibility, setSensitiveVisibility] = useState<"show" | "blur" | "hide">("blur");
   const [bgmEnabled, setBgmEnabled] = useState(false);
   const [bgmSong, setBgmSong] = useState<IllitSongId>("magnetic");
+  const [bgmVolume, setBgmVolume] = useState(1);
   const [bgmArtist, setBgmArtist] = useState<MusicArtistId | "all">("all");
 
   useEffect(() => {
@@ -95,6 +96,7 @@ export default function SettingsPage() {
   useEffect(() => {
     setBgmEnabled(getIllitBgmEnabled());
     setBgmSong(getIllitBgmSong());
+    setBgmVolume(getIllitBgmVolume());
   }, []);
 
   const changeIllitBgmEnabled = (next: boolean) => {
@@ -628,6 +630,22 @@ export default function SettingsPage() {
             <p className="text-xs text-muted mb-1">ILLIT・aespa・H2H・IVE・NewJeans の曲をサイト全体で流します。原曲音源がある曲は原曲で、ILLIT はシンセ再現でも聴けます。ゲーム中は自動で止まります。再生できる曲は全 {playableMusicSongs().length} 曲あります。</p>
             <Link href="/music" className="text-sm accent font-bold">音楽ページで聴く・プレイリストを作る →</Link>
             <NotifyToggle label="BGMを流す" checked={bgmEnabled} onChange={() => changeIllitBgmEnabled(!bgmEnabled)} />
+            <div className="flex items-center gap-2 mt-2">
+              <span className="text-xs text-muted shrink-0">音量</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(bgmVolume * 100)}
+                onChange={(e) => { const v = Number(e.target.value) / 100; setBgmVolume(v); setIllitBgmVolume(v); }}
+                className="flex-1"
+                aria-label="BGMの音量"
+              />
+              <span className="text-xs text-muted w-9 text-right tabular-nums">{Math.round(bgmVolume * 100)}%</span>
+            </div>
+            {bgmVolume === 0 && (
+              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">音量が 0 になっています。BGMをオンにしても音が出ません。</p>
+            )}
             {bgmEnabled && (
               <>
                 <div className="flex flex-wrap gap-2 mt-2.5">

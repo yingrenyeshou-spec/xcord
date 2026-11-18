@@ -1551,6 +1551,27 @@ export default function ClickerGame() {
     };
   }, [loaded, saveNow]);
 
+  // 累計コインの定期同期 (P2-7): 普段のプレイでも全体ランキングに反映
+  // されるよう、60 秒ごと＋タブを隠すときに 1 回送る。
+  // updateScoreRecord は記録が伸びたときだけ POST するため、60 秒間隔なら
+  // /api/games/results のレート制限 (30 回/分) を超えることはない。
+  useEffect(() => {
+    if (!loaded) return;
+    const syncClickerTotal = () => {
+      const s = stateRef.current;
+      updateScoreRecord("clicker:total", s.totalEarned + pendingRef.current.earned);
+    };
+    const t = setInterval(syncClickerTotal, 60_000);
+    const onHide = () => {
+      if (document.hidden) syncClickerTotal();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [loaded]);
+
   // 生産ループ (100ms): 生産・コンボ減衰・金のボーナスの出現/消滅
   useEffect(() => {
     if (!loaded) return;
@@ -2164,7 +2185,7 @@ export default function ClickerGame() {
     if (gain <= 0) return;
     if (
       !window.confirm(
-        `転生しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・転生ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 25}%）が永続します。転生直後は3分間 生産×2 の再出発ブースト付き。`,
+        `転生しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・転生ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 20}%）が永続します。転生直後は3分間 生産×2 の再出発ブースト付き。`,
       )
     )
       return;
@@ -2204,6 +2225,8 @@ export default function ClickerGame() {
         goldRushes: s.goldRushes,
         luckyCoins: s.luckyCoins,
         perfectGoldens: s.perfectGoldens,
+        megaLuckies: s.megaLuckies,
+        comboBoosts: s.comboBoosts,
         wagersPlayed: s.wagersPlayed,
         wagersWon: s.wagersWon,
         style: pendingStyle ?? s.style,
@@ -2281,6 +2304,8 @@ export default function ClickerGame() {
         goldRushes: s.goldRushes,
         luckyCoins: s.luckyCoins,
         perfectGoldens: s.perfectGoldens,
+        megaLuckies: s.megaLuckies,
+        comboBoosts: s.comboBoosts,
         wagersPlayed: s.wagersPlayed,
         wagersWon: s.wagersWon,
         style: s.style,
@@ -2336,11 +2361,13 @@ export default function ClickerGame() {
   };
 
   const reset = () => {
-    if (!window.confirm("この端末のクリッカーの進行状況をすべて消します。よろしいですか？")) return;
+    if (!window.confirm("この端末のクリッカーの進行状況をすべて消します。戦績・実績の累計も消えます。よろしいですか？")) return;
     const fresh = emptySave();
     setState(fresh);
     setShopSnap({ coins: 0, totalEarned: 0 });
     save(fresh);
+    // 戦績・実績の累計 (clicker:total / clicker_1k / clicker_1m) も消す。
+    resetClickerRecord();
     setDailyAvailable(true);
     setCombo(0);
     comboRef.current = 0;
@@ -2357,6 +2384,15 @@ export default function ClickerGame() {
     setWager(null);
     boostRef.current = null;
     setBoost(null);
+    // 金のボーナス・未反映の生産・連鎖・クリック履歴も消す。
+    // 残っているとリセット直後に金のボタンが残ったり、最大 500ms ぶんの
+    // 未反映生産が新しいセーブに混ざったりする。
+    goldenRef.current = null;
+    setGolden(null);
+    nextGoldenAtRef.current = Date.now() + (60 + Math.random() * 60) * 1000;
+    pendingRef.current = { coins: 0, earned: 0, earnedRun: 0, playSeconds: 0, bestPerSecond: 0 };
+    chainRef.current = false;
+    clickTimesRef.current = [];
     setWelcomeBack(null);
   };
 

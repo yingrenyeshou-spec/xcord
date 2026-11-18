@@ -279,11 +279,13 @@ export default function Minesweeper() {
     // ref 経由で最新の状態を見る (長押しタイマーからの呼び出しでも正しく判定できる)
     if (phaseRef.current === "won" || phaseRef.current === "lost" || phaseRef.current === "ready") return;
     if (boardRef.current[i].open) return;
+    // 旗は地雷数まで (それ以上立てると「残り地雷」が負数になる)。
+    if (!boardRef.current[i].flag && boardRef.current.filter((c) => c.flag).length >= level.mines) return;
     setBoard((b) => b.map((cell, idx) => (idx === i ? { ...cell, flag: !cell.flag } : cell)));
   };
 
   const flagsUsed = useMemo(() => board.filter((c) => c.flag).length, [board]);
-  const minesLeft = level.mines - flagsUsed;
+  const minesLeft = Math.max(0, level.mines - flagsUsed);
   const openedSafe = useMemo(() => board.filter((c) => c.open && !c.mine).length, [board]);
   const safeTotal = level.rows * level.cols - level.mines;
 

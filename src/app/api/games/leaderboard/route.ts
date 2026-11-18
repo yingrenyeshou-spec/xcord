@@ -30,10 +30,14 @@ type Entry = {
   rank: number;
 };
 
-/** 今週の月曜日 0:00。 */
+/** 今週の月曜日 0:00 (JST・UTC+9)。サーバーは UTC のため +9 時間ずらして
+ * JST での月曜 0:00 を求め、UTC に戻して返す。 */
 function startOfWeek(d: Date): Date {
-  const day = (d.getDay() + 6) % 7; // 月曜始まり
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - day, 0, 0, 0, 0);
+  const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+  const jst = new Date(d.getTime() + JST_OFFSET_MS);
+  const day = (jst.getUTCDay() + 6) % 7; // 月曜始まり
+  const mondayJstMs = Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate() - day, 0, 0, 0, 0);
+  return new Date(mondayJstMs - JST_OFFSET_MS);
 }
 
 export async function GET(req: Request) {

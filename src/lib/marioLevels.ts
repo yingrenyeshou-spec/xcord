@@ -35,6 +35,7 @@ export type BlockKind =
   | "vine" // ツタ (固体ではない。登れる)
   | "multicoin" // 複数コインブロック (hard2。叩くたびにコインが 5 枚まで出る)
   | "spring" // スプリング (hard2。バネ。上に着地すると大きく跳ねる)
+  | "note" // 音符ブロック (C ラウンド。乗る・下から叩くとはねる。SMB3 の音符ブロック相当)
   | "cannon"; // キラー砲台 (hard2。2 タイル幅の固体。キラーを発射する)
 
 export interface BlockSpec {
@@ -5894,6 +5895,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 37, y: 9, kind: "brick" },
       { x: 44, y: 7, kind: "hiddencoin" }, // ブロック列の隙間の隠しコイン
       { x: 68, y: 11, kind: "brick" }, // 高い土管への踏み台
+      { x: 90, y: 9, kind: "note" }, // 音符ブロック (C ラウンド。穴 88-90 越えの助け。乗る・叩くとはねる)
       { x: 112, y: 9, kind: "brick" },
       { x: 113, y: 9, kind: "brick" },
       { x: 114, y: 9, kind: "brick" },
@@ -5948,6 +5950,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 245, y: 9, kind: "brick" },
       { x: 246, y: 9, kind: "brick" },
       { x: 247, y: 9, kind: "brick" },
+      { x: 258, y: 9, kind: "note" }, // 音符ブロック (C ラウンド。土管群の手前で高く跳べる)
       { x: 285, y: 9, kind: "brick" },
       { x: 286, y: 9, kind: "brick" },
       { x: 287, y: 9, kind: "brick" },
@@ -6668,6 +6671,7 @@ const BLOCK_CHAR: Record<BlockKind, string> = {
   vine: "V",
   multicoin: "Q",
   spring: "J",
+  note: "N",
   cannon: "K",
 };
 

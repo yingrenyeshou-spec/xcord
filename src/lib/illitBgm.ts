@@ -1738,6 +1738,9 @@ let illitRestoreAttempted = false;
 let illitAudioEl: HTMLAudioElement | null = null;
 /** 今の曲の原曲音源の読み込みに失敗した (シンセにフォールバックする)。 */
 let illitAudioFailed = false;
+/** 直近の play() がブラウザの自動再生制限で失敗した
+ * (無音のまま「再生中」表示になるのを防ぐため、次ジェスチャで再試行する)。 */
+let illitAudioBlocked = false;
 /** 原曲音源の Blob URL キャッシュ (曲 id → URL。公式動画と同じ方式)。 */
 const illitAudioUrlCache = new Map<string, string>();
 /** 発音中ノード (停止時に即止める用)。 */
@@ -1960,7 +1963,7 @@ async function getIllitAudioUrl(song: IllitSong): Promise<string | null> {
       bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     }
-    const url = URL.createObjectURL(new Blob([bytes], { type: "audio/ogg" }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "audio/ogg; codecs=opus" }));
     illitAudioUrlCache.set(song.id, url);
     return url;
   } catch {
@@ -1978,6 +1981,36 @@ function stopIllitAudioEl(): void {
   }
   illitAudioEl.onended = null;
   illitAudioEl = null;
+}
+
+/** 原曲音源の Audio 要素を再生する。play() は読み込み完了後の非同期
+ * 呼び出しになるため、自動再生制限で失敗することがある (初回読み込み
+ * 直後・リロード復帰時など)。失敗を握りつぶすだけだと、タイマーは
+ * 回ったまま無音で「再生中」表示になり、キューも進まなくなるため、
+ * 失敗したら illitAudioBlocked を立て、次ジェスチャで resumeOnGesture
+ * が再試行する。成功したらフラグを下ろす。 */
+function playIllitAudioEl(el: HTMLAudioElement): void {
+  try {
+    const p = el.play();
+    if (p && typeof p.catch === "function") {
+      p.then(() => {
+        if (illitAudioEl === el && illitAudioBlocked) {
+          illitAudioBlocked = false;
+          emitIllitPlayer();
+        }
+      }).catch(() => {
+        if (illitAudioEl === el && !illitAudioBlocked) {
+          illitAudioBlocked = true;
+          emitIllitPlayer();
+        }
+      });
+    }
+  } catch {
+    if (illitAudioEl === el && !illitAudioBlocked) {
+      illitAudioBlocked = true;
+      emitIllitPlayer();
+    }
+  }
 }
 
 /** 原曲音源の再生を開始する (非同期)。読み込みに失敗したら
@@ -2028,11 +2061,7 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
   // /games 進入中に読み込みが終わった場合：ここで鳴らさない。
   // resumeIllitBgm が離れたときに止めた位置から鳴らす。
   if (illitSuspended) return;
-  try {
-    await el.play();
-  } catch {
-    /* 自動再生制限。ジェスチャ時に resumeOnGesture が再試行する。 */
-  }
+  playIllitAudioEl(el);
   emitIllitPlayer();
 }
 
@@ -2042,9 +2071,7 @@ function restartIllitAudioEl(): void {
   if (!illitAudioEl || illitSuspended) return;
   try {
     illitAudioEl.currentTime = 0;
-    void illitAudioEl.play().catch(() => {
-      /* 自動再生制限。ジェスチャ時に再試行する。 */
-    });
+    playIllitAudioEl(illitAudioEl);
   } catch {
     /* 再生できなくても進む */
   }
@@ -2085,6 +2112,7 @@ function onIllitAudioEnded(): void {
 function loadIllitSong(song: IllitSong, startTime: number): void {
   illitSong = song;
   illitAudioFailed = false;
+  illitAudioBlocked = false;
   // 別の曲に変わったら、前の曲のシーク予約は破棄する。
   if (illitPendingSeek && illitPendingSeek.songId !== song.id) illitPendingSeek = null;
   resetIllitIndices(startTime);
@@ -2237,6 +2265,9 @@ export interface IllitPlayerState {
   volume: number;
   loopCount: number;
   loopsPerSong: number;
+  /** 直近の play() がブラウザの自動再生制限で失敗した
+   * (playing は true のまま無音。次ジェスチャで再試行する)。 */
+  audioBlocked: boolean;
 }
 
 export function getIllitPlayerState(): IllitPlayerState {
@@ -2251,6 +2282,7 @@ export function getIllitPlayerState(): IllitPlayerState {
     volume: illitVolume,
     loopCount: illitLoopCount,
     loopsPerSong: illitSong ? illitSongLoops(illitSong) : ILLIT_LOOPS_PER_SONG,
+    audioBlocked: illitAudioBlocked,
   };
 }
 
@@ -2385,6 +2417,7 @@ function haltIllitAudio(): void {
   }
   illitSong = null;
   illitPendingSeek = null;
+  illitAudioBlocked = false;
   stopIllitAudioEl();
   for (const n of illitActiveNodes) {
     try {
@@ -2755,13 +2788,7 @@ export function resumeIllitBgm(): void {
   }
   if (song.audioFile && !illitAudioFailed && illitAudioEl) {
     // 原曲音源：止めた位置からそのまま再生する。
-    try {
-      void illitAudioEl.play().catch(() => {
-        /* 自動再生制限。ジェスチャ時に resumeOnGesture が再試行する。 */
-      });
-    } catch {
-      /* 再生できなくても進む */
-    }
+    playIllitAudioEl(illitAudioEl);
     emitIllitPlayer();
     return;
   }
@@ -2805,6 +2832,18 @@ if (typeof window !== "undefined") {
   const resumeOnGesture = () => {
     // /games 進入中の一時停止では何もしない (離れたら resume が再開する)。
     if (illitSuspended) return;
+    // 再生中の原曲音源が止まっていたら、設定のオン/オフに関わらず再試行する。
+    // 音楽ページは設定とは別に playIllitQueue で再生するため、ここで BGM 設定を
+    // 条件にすると、初回 play() の失敗が二度と回復しない (既定で BGM はオフ)。
+    // AudioContext の再開と audio 要素の再試行は else-if にしない:
+    // 両方止まっているときに 1 回のジェスチャで両方直すため (旧式は
+    // ctx 再開だけして audio の再試行を次ジェスチャまで遅らせていた)。
+    if (illitAudioEl && illitAudioEl.paused && illitTimer != null && !illitUserStopped) {
+      playIllitAudioEl(illitAudioEl);
+    }
+    if (illitAudioCtx && illitAudioCtx.state === "suspended") {
+      void illitAudioCtx.resume();
+    }
     if (illitUserStopped || !getIllitBgmEnabled()) return;
     if (illitTimer == null) {
       if (illitMode === "queue" && illitQueue.length > 0) {
@@ -2812,13 +2851,6 @@ if (typeof window !== "undefined") {
       } else {
         startIllitBgm(getIllitBgmSong());
       }
-    } else if (illitAudioCtx && illitAudioCtx.state === "suspended") {
-      void illitAudioCtx.resume();
-    } else if (illitAudioEl && illitAudioEl.paused) {
-      // 原曲音源が自動再生制限で止まっていたら再試行する。
-      void illitAudioEl.play().catch(() => {
-        /* 自動再生制限 */
-      });
     }
   };
   window.addEventListener("pointerdown", resumeOnGesture);

@@ -1,7 +1,7 @@
 // 伝言ゲームの描画キャンバス。本家 Gartic Phone の描画ツール風。
 // <canvas> + Pointer Events (マウス/タッチ/ペン)。
 // ツール: ペン / 直線 / 四角 / 楕円 / 塗りつぶし ( flood fill ) / 消しゴム / スポイト、
-// 本家の 18 色、太さ 5 段階、元に戻す / やり直す / クリア。
+// 本家の 18 色 + 自由な色 (カラーピッカー)、太さ 6 段階、元に戻す / やり直す / クリア。
 // キャンバス中央には薄い透かしが入る (表示のみ。提出 PNG には入らない)。
 // 途中経過のストロークはソケットで送らない
 // (初期実装の方針。完成品だけを PNG で送る)。
@@ -22,8 +22,8 @@ const COLORS = [
   "#0090ff", "#00b8d9", "#7a4a21", "#f76b15",
   "#ff7f50", "#e8dcc4",
 ];
-const WIDTHS = [2, 4, 7, 12, 18];
-const WIDTH_LABELS = ["極細", "細", "中", "太", "極太"];
+const WIDTHS = [2, 4, 7, 12, 18, 26];
+const WIDTH_LABELS = ["極細", "細", "中", "太", "極太", "超極太"];
 const CANVAS_W = 720;
 const CANVAS_H = 450;
 
@@ -57,6 +57,8 @@ export default function DrawingCanvas({
   const historyRef = useRef<HistoryEntry[]>([]);
   const redoRef = useRef<HistoryEntry[]>([]);
   const [color, setColor] = useState(COLORS[0]);
+  // 自由な色 (カラーピッカーで選んだ色)。パレット外の色の保持用。
+  const [customColor, setCustomColor] = useState("#ff5c8a");
   const [width, setWidth] = useState(WIDTHS[2]);
   const [tool, setTool] = useState<Tool>("pen");
   const [strokeCount, setStrokeCount] = useState(0);
@@ -434,6 +436,27 @@ export default function DrawingCanvas({
               aria-label={`色 ${c}`}
             />
           ))}
+          {/* 自由な色: カラーピッカーで好きな色を選べる (パレットの 18 色以外)。
+              選んだ色は丸に反映され、ペンの色になる (消しゴム中ならペンに戻る)。 */}
+          <label
+            className={`relative w-6 h-6 rounded-full border border-black/20 cursor-pointer flex items-center justify-center text-[11px] font-black text-white transition-transform hover:scale-110 ${!COLORS.includes(color) && tool !== "eraser" ? "ring-2 ring-offset-2 ring-[#7c5cff] scale-110" : ""}`}
+            style={{ background: !COLORS.includes(color) && tool !== "eraser" ? color : `conic-gradient(#e5484d, #f76b15, #ffd60a, #2ea44f, #0090ff, #8e4ec6, #e5484d)` }}
+            title="自由な色を選ぶ"
+          >
+            <span aria-hidden className="pointer-events-none drop-shadow">+</span>
+            <input
+              type="color"
+              value={customColor}
+              disabled={disabled}
+              onChange={(e) => {
+                setCustomColor(e.target.value);
+                setColor(e.target.value);
+                if (tool === "eraser") setTool("pen");
+              }}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              aria-label="自由な色を選ぶ"
+            />
+          </label>
         </span>
 
         <span className="w-px self-stretch bg-black/10 hidden sm:block" />

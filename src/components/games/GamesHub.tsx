@@ -123,7 +123,11 @@ export default function GamesHub() {
   const pushToast = useCallback((text: string, tone: Toast["tone"]) => {
     const id = ++toastId.current;
     setToasts((t) => [...t.slice(-3), { id, text, tone }]);
-    const timer = setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
+    const timer = setTimeout(() => {
+      // 発火後に配列から除去する (溜まり続けないように)。
+      toastTimers.current = toastTimers.current.filter((t) => t !== timer);
+      setToasts((t) => t.filter((x) => x.id !== id));
+    }, 4200);
     toastTimers.current.push(timer);
   }, []);
 
@@ -457,6 +461,8 @@ export default function GamesHub() {
               {stats.records["fighter:best_damage"] !== undefined && <div>スマッシュ対戦 最多与ダメージ: {stats.records["fighter:best_damage"]}%</div>}
               {stats.records["clicker:total"] !== undefined && <div>クリッカー 累計獲得: {stats.records["clicker:total"]} コイン</div>}
               {stats.records["solitaire:time"] !== undefined && <div>ソリティア ベスト: {fmtBestTime(stats.records["solitaire:time"])}</div>}
+              {stats.records["snake:score"] !== undefined && <div>蛇ゲーム ベストスコア: {stats.records["snake:score"]}</div>}
+              {stats.records["mario:score"] !== undefined && <div>マリオブラザーズ ベストスコア: {stats.records["mario:score"]}</div>}
               {(["easy", "normal", "hard"] as const).map((d) =>
                 stats.records[`memory:${d}:time`] !== undefined ? (
                   <div key={`mem-${d}`}>

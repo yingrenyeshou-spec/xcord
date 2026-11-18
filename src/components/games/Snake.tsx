@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { reportGameResult } from "@/lib/gameStats";
+import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 
 // 蛇ゲーム (ソロ)。クラシックな壁あり・自己衝突ありのルール。
 // 通常エサ +10、ボーナスエサ (約5秒限定) +50。ベストは localStorage に保存。
@@ -19,6 +19,9 @@ const WRAP_KEY = "xcord.snake.wrap";
 const BONUS_MS = 5000;
 const BONUS_CHANCE = 0.3;
 const COUNTDOWN_MS = 650; // 3・2・1 の 1 拍の長さ
+// 勝利ライン: スコア 200 (通常エサ +10 なら 20 個分)。到達で "win" を報告し、
+// デイリーチャレンジ (達成条件は result === "win") を達成できるようにする。
+const WIN_SCORE = 200;
 
 const SPEEDS: Record<Speed, { label: string; ms: number; desc: string }> = {
   slow: { label: "ゆっくり", ms: 180, desc: "のんびり練習に" },
@@ -53,7 +56,8 @@ function initialSnake(): Vec[] {
   ];
 }
 
-function randomEmptyCell(snake: Vec[], food: Vec | null, bonus: Vec | null): Vec {
+/** 空いているマスをランダムに 1 つ返す。空きが無い (盤面が埋まった) 場合は null。 */
+function randomEmptyCell(snake: Vec[], food: Vec | null, bonus: Vec | null): Vec | null {
   const taken = new Set(snake.map((s) => `${s.x},${s.y}`));
   if (food) taken.add(`${food.x},${food.y}`);
   if (bonus) taken.add(`${bonus.x},${bonus.y}`);
@@ -63,7 +67,7 @@ function randomEmptyCell(snake: Vec[], food: Vec | null, bonus: Vec | null): Vec
       if (!taken.has(`${x},${y}`)) free.push({ x, y });
     }
   }
-  if (free.length === 0) return { x: 0, y: 0 };
+  if (free.length === 0) return null;
   return free[Math.floor(Math.random() * free.length)];
 }
 
@@ -80,6 +84,8 @@ export default function Snake() {
   const [best, setBest] = useState(0);
   const [speed, setSpeed] = useState<Speed>("normal");
   const [newBest, setNewBest] = useState(false);
+  const [dailyWin, setDailyWin] = useState(false); // 勝利ライン到達 (デイリー達成)
+  const [cleared, setCleared] = useState(false); // 盤面を埋め尽くしてクリア
   const [bonusLeft, setBonusLeft] = useState(0); // ボーナスエサの残り秒 (表示用)
   const [finalLength, setFinalLength] = useState(3); // ゲームオーバー時の長さ
   const [wrap, setWrap] = useState<boolean>(() => {
@@ -99,6 +105,7 @@ export default function Snake() {
   const scoreRef = useRef(0);
   const bestRef = useRef(0);
   const reportedRef = useRef(false);
+  const bonusPausedAtRef = useRef<number | null>(null); // ポーズ開始時刻 (ボーナス期限の凍結用)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   phaseRef.current = phase;
@@ -141,21 +148,22 @@ export default function Snake() {
     snakeRef.current = initialSnake();
     dirRef.current = DIRS.right;
     queueRef.current = [];
-    foodRef.current = randomEmptyCell(snakeRef.current, null, null);
+    foodRef.current = randomEmptyCell(snakeRef.current, null, null) ?? { x: 14, y: Math.floor(ROWS / 2) };
     bonusRef.current = null;
+    bonusPausedAtRef.current = null;
     scoreRef.current = 0;
     reportedRef.current = false;
     setScore(0);
     setNewBest(false);
+    setDailyWin(false);
+    setCleared(false);
     setBonusLeft(0);
     setCount(3);
     setPhase("countdown");
   }, []);
 
-  const gameOver = useCallback(() => {
-    const s = scoreRef.current;
-    setFinalLength(snakeRef.current.length);
-    setPhase("over");
+  /** ベストスコアの更新 (gameOver / winGame 共通)。 */
+  const saveBest = useCallback((s: number) => {
     if (s > bestRef.current) {
       bestRef.current = s;
       setBest(s);
@@ -166,11 +174,41 @@ export default function Snake() {
         // 保存できなくても続行
       }
     }
+  }, []);
+
+  const gameOver = useCallback(() => {
+    const s = scoreRef.current;
+    setFinalLength(snakeRef.current.length);
+    setPhase("over");
+    saveBest(s);
     if (s > 0 && !reportedRef.current) {
       reportedRef.current = true;
-      reportGameResult("snake", "lose", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
+      // 勝利ライン到達で終わった場合は "win" で報告 (デイリー達成)。
+      if (s >= WIN_SCORE) {
+        setDailyWin(true);
+        reportGameResult("snake", "win", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
+      } else {
+        reportGameResult("snake", "lose", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
+      }
+    } else if (reportedRef.current && s > WIN_SCORE) {
+      // 途中で勝利報告済みの場合も、最終スコアでローカルのベスト記録を更新しておく
+      updateScoreRecord("snake:score", s);
     }
-  }, []);
+  }, [saveBest]);
+
+  /** 盤面を埋め尽くしたときの勝利 (クリア)。 */
+  const winGame = useCallback(() => {
+    const s = scoreRef.current;
+    setFinalLength(snakeRef.current.length);
+    setCleared(true);
+    setDailyWin(true);
+    setPhase("over");
+    saveBest(s);
+    if (!reportedRef.current) {
+      reportedRef.current = true;
+      reportGameResult("snake", "win", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
+    }
+  }, [saveBest]);
 
   const tick = useCallback(() => {
     if (phaseRef.current !== "playing") return;
@@ -205,13 +243,22 @@ export default function Snake() {
     if (eatingFood) {
       scoreRef.current += 10;
       setScore(scoreRef.current);
-      foodRef.current = randomEmptyCell(snakeRef.current, null, bonusRef.current?.pos ?? null);
+      // 空きが無ければ盤面が埋まった = クリア (勝利)
+      const nextFood = randomEmptyCell(snakeRef.current, null, bonusRef.current?.pos ?? null);
+      if (nextFood === null) {
+        winGame();
+        return;
+      }
+      foodRef.current = nextFood;
       // たまにボーナスエサを出す
       if (!bonusRef.current && Math.random() < BONUS_CHANCE) {
-        bonusRef.current = {
-          pos: randomEmptyCell(snakeRef.current, foodRef.current, null),
-          expiresAt: Date.now() + BONUS_MS,
-        };
+        const bonusPos = randomEmptyCell(snakeRef.current, foodRef.current, null);
+        if (bonusPos) {
+          bonusRef.current = {
+            pos: bonusPos,
+            expiresAt: Date.now() + BONUS_MS,
+          };
+        }
       }
     }
     if (eatingBonus) {
@@ -220,7 +267,15 @@ export default function Snake() {
       bonusRef.current = null;
       setBonusLeft(0);
     }
-  }, [gameOver]);
+    // 勝利ライン到達で "win" を報告 (ゲームは続く。デイリー達成)。
+    if (scoreRef.current >= WIN_SCORE && !reportedRef.current) {
+      reportedRef.current = true;
+      setDailyWin(true);
+      reportGameResult("snake", "win", {
+        record: { key: "snake:score", value: scoreRef.current, lowerIsBetter: false },
+      });
+    }
+  }, [gameOver, winGame]);
 
   // ゲームループ (速度はプレイ中でも変えられる)
   useEffect(() => {
@@ -249,8 +304,12 @@ export default function Snake() {
   // 方向キー入力。待機中なら方向指定でそのままスタートする。
   // カウントダウン中はキューに積むだけ (スタートを遅らせない)。
   const steer = useCallback((d: keyof typeof DIRS) => {
-    if (phaseRef.current === "idle") reset();
-    if (phaseRef.current !== "playing" && phaseRef.current !== "countdown") return;
+    // 待機中なら方向指定でそのままスタートする。reset() は setPhase するだけで
+    // phaseRef はレンダー時まで "idle" のままなので、直後の判定では reset 前の
+    // phase を使ってはいけない (入力が捨てられる原因)。wasIdle を覚えておく。
+    const wasIdle = phaseRef.current === "idle";
+    if (wasIdle) reset();
+    if (!wasIdle && phaseRef.current !== "playing" && phaseRef.current !== "countdown") return;
     const next = DIRS[d];
     const last = queueRef.current.length > 0 ? queueRef.current[queueRef.current.length - 1] : dirRef.current;
     // 同じ向き・180度反転は無視
@@ -259,8 +318,18 @@ export default function Snake() {
   }, [reset]);
 
   const togglePause = useCallback(() => {
-    if (phaseRef.current === "playing") setPhase("paused");
-    else if (phaseRef.current === "paused") setPhase("playing");
+    if (phaseRef.current === "playing") {
+      // ボーナスエサの期限を凍結する (ポーズ中に 5 秒制限が進まないように)。
+      if (bonusRef.current) bonusPausedAtRef.current = Date.now();
+      setPhase("paused");
+    } else if (phaseRef.current === "paused") {
+      // 再開時にポーズしていた時間だけ期限を延長する。
+      if (bonusRef.current && bonusPausedAtRef.current !== null) {
+        bonusRef.current.expiresAt += Date.now() - bonusPausedAtRef.current;
+      }
+      bonusPausedAtRef.current = null;
+      setPhase("playing");
+    }
   }, []);
 
   // キーボード操作
@@ -331,7 +400,11 @@ export default function Snake() {
         // ボーナスエサ (金の星 + 残り時間リング)
         const b = bonusRef.current;
         if (b) {
-          const left = Math.max(0, (b.expiresAt - Date.now()) / BONUS_MS);
+          // ポーズ中は期限を凍結して表示する (expiresAt は再開時に延長される)。
+          const pausedAt = bonusPausedAtRef.current;
+          const effExpiresAt =
+            phaseRef.current === "paused" && pausedAt !== null ? b.expiresAt + (Date.now() - pausedAt) : b.expiresAt;
+          const left = Math.max(0, (effExpiresAt - Date.now()) / BONUS_MS);
           const bx = b.pos.x * CELL + CELL / 2;
           const by = b.pos.y * CELL + CELL / 2;
           ctx.save();
@@ -412,6 +485,11 @@ export default function Snake() {
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {dailyWin && (
+            <span className="rounded-full bg-emerald-400 px-2.5 py-1 text-xs font-black text-emerald-950">
+              🎉 デイリー達成！
+            </span>
+          )}
           {isNewBestLive && (
             <span className="rounded-full bg-amber-400 px-2.5 py-1 text-xs font-black text-amber-950">
               NEW BEST!
@@ -526,6 +604,7 @@ export default function Snake() {
             <div className="text-4xl">🐍</div>
             <p className="text-sm font-bold">エサを食べてどんどん長くなろう！</p>
             <p className="text-xs text-white/60">金の星は +50・5秒限定</p>
+            <p className="text-xs font-bold text-emerald-300">スコア200で勝利！デイリー達成になるよ</p>
             <button
               type="button"
               onClick={reset}
@@ -549,7 +628,11 @@ export default function Snake() {
         )}
         {phase === "over" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70">
-            <p className="text-lg font-black">ゲームオーバー</p>
+            <p className="text-lg font-black">{cleared ? "🎉 クリア！" : "ゲームオーバー"}</p>
+            {cleared && <p className="text-sm font-bold text-emerald-300">盤面を埋め尽くしたよ！</p>}
+            {dailyWin && (
+              <p className="rounded-full bg-emerald-400 px-3 py-1 text-xs font-black text-emerald-950">🎉 デイリー達成！</p>
+            )}
             <p className="text-sm text-white/80">
               スコア <span className="text-xl font-black text-white">{score}</span>
               {newBest && <span className="ml-2 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-amber-950">NEW BEST!</span>}

@@ -21,7 +21,7 @@ export type FighterSfxKind =
   | "ko-blast" | "ko-star" | "respawn"
   | "jump" | "double-jump" | "land" | "land-hard"
   | "grab" | "grab-hit" | "throw" | "pummel"
-  | "tech" | "footstool" | "air-dodge" | "roll" | "spot-dodge"
+  | "tech" | "footstool" | "air-dodge" | "roll" | "spot-dodge" | "ledge-grab"
   | "countdown" | "go" | "game" | "game-set"
   | "crowd" | "crowd-cheer" | "select" | "cursor" | "confirm" | "back";
 
@@ -31,7 +31,11 @@ export type FighterSfxKind =
 const MUTE_KEY = "xcord:fighter-muted";
 
 // 音量の基準: マリオ BGM と同じ 0.05 前後。KO・スマッシュだけ少し大きい。
+// VOL_MASTER: 0.05 のままだとノート PC のスピーカーではほぼ聞こえない
+// (「サウンドどこだ」報告の主因の 1 つ)。全種を一律 2 倍にして聞こえる
+// 音量にする (ピークでも 0.4 未満のためクリッピングしない)。
 const VOL_BASE = 0.05;
+const VOL_MASTER = 2;
 
 let audioCtx: AudioContext | null = null;
 let mutedCache: boolean | null = null;
@@ -125,7 +129,7 @@ function tone(
       t0 + dur,
     );
   }
-  const vol = opts.vol ?? VOL_BASE;
+  const vol = (opts.vol ?? VOL_BASE) * VOL_MASTER;
   const attack = Math.min(opts.attack ?? 0.004, dur / 2);
   gain.gain.setValueAtTime(0.0001, t0);
   gain.gain.exponentialRampToValueAtTime(vol, t0 + attack);
@@ -162,7 +166,7 @@ function noise(ctx: AudioContext, dur: number, opts: NoiseOpts = {}): void {
     );
   }
   const gain = ctx.createGain();
-  const vol = opts.vol ?? VOL_BASE;
+  const vol = (opts.vol ?? VOL_BASE) * VOL_MASTER;
   if (opts.flat) {
     gain.gain.setValueAtTime(vol, t0);
     gain.gain.setValueAtTime(vol, t0 + Math.max(0, dur - 0.003));
@@ -372,6 +376,11 @@ function playSfx(ctx: AudioContext, kind: FighterSfxKind): void {
     case "footstool":
       // ふみつけ: バネのようなポヨン (上昇して戻る)。
       tone(ctx, 400, 0.09, { type: "triangle", vol: 0.05, slideTo: 800 });
+      break;
+    case "ledge-grab":
+      // 崖つかみ: 崖に手を掛けるカチッという短い金属音＋布の擦れ。
+      tone(ctx, 1400, 0.05, { type: "triangle", vol: 0.05, slideTo: 1800 });
+      noise(ctx, 0.04, { vol: 0.03, cutoff: 2500 });
       break;
     case "air-dodge":
       noise(ctx, 0.12, { vol: 0.035, cutoff: 1200, sweepTo: 2500 });

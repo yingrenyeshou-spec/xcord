@@ -351,6 +351,18 @@ export function resetClickerRecord() {
   saveStats(stats);
 }
 
+/** スコア系の記録キーから、サーバーへ送るゲームへの対応表。
+ * updateScoreRecord は「大きいほど良い」記録専用のため、タイム系
+ * (lowerIsBetter) のキーはここには含めない。タイム系は reportGameResult
+ * 経由で送る (syncResultToServer が -秒数に変換する)。 */
+const SCORE_SYNC_GAMES: Record<string, GameKey> = {
+  "clicker:total": "clicker",
+  "game2048:score": "game2048",
+  "snake:score": "snake",
+  "mario:score": "mario",
+  "mario3:score": "mario3",
+};
+
 /** 2048 のようにスコアを競うゲームの最高記録だけを更新する (勝敗は付けない)。 */
 export function updateScoreRecord(key: string, value: number) {
   const stats = loadStats();
@@ -360,10 +372,14 @@ export function updateScoreRecord(key: string, value: number) {
       if (!stats.achievements[a.id] && a.check(stats)) stats.achievements[a.id] = Date.now();
     }
     saveStats(stats);
-    // クリッカーの累計だけは reportGameResult を通らないので、ここでサーバーへも送る
-    // (全体ランキング用)。DB の score は INTEGER のため INT_MAX で丸める。
-    if (key === "clicker:total") {
-      syncResultToServer("clicker", "draw", {
+    // ベスト更新時のみサーバーへも送る (全体ランキング用。reportGameResult
+    // を通らない記録でも、途中でリセットしたときのスコアが反映される)。
+    // 記録が伸びたときだけ POST するため、呼び出しが頻繁でも
+    // /api/games/results のレート制限 (30 回/分) には当たらない。
+    // DB の score は INTEGER のため INT_MAX で丸める。
+    const syncGame = SCORE_SYNC_GAMES[key];
+    if (syncGame) {
+      syncResultToServer(syncGame, "draw", {
         record: { key, value: Math.min(value, 2147483647) },
       });
     }

@@ -73,6 +73,8 @@ export default function MusicPage() {
     ids: playableMusicSongs().map((s) => s.id),
     index: 0,
   });
+  // ミュート前に戻すための直前の音量 (0 より大きい値だけ覚える)。
+  const prevVolumeRef = useRef(1);
 
   useEffect(() => {
     setPlaylists(loadIllitPlaylists());
@@ -192,7 +194,7 @@ export default function MusicPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-xl font-bold leading-tight">ミュージック</h1>
-            <p className="text-xs text-muted">ILLIT・aespa・H2H・IVE・NewJeans の全 {ALL_MUSIC_SONGS.length} 曲。原曲音源 {countMusicAudioSongs()} 曲＋ILLIT シンセ再現が聴けます。ページを移動しても再生は続きます。</p>
+            <p className="text-xs text-muted">ILLIT・aespa・H2H・IVE・NewJeans の全 {ALL_MUSIC_SONGS.length} 曲。原曲音源 {countMusicAudioSongs()} 曲＋ILLIT シンセ再現が聴けます。ページを移動しても再生は続きます。サイト全体で流すには設定 → 外観・テーマ →「BGMを流す」をオンにしてください。</p>
           </div>
           <div className="ml-auto relative">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -448,6 +450,11 @@ export default function MusicPage() {
         {/* 再生バー */}
         <div className="sticky bottom-0 z-20 mt-6">
           <div className="card p-3 flex flex-wrap items-center gap-3 shadow-lg">
+            {player.playing && player.audioBlocked && (
+              <div className="w-full text-xs font-bold text-amber-600 dark:text-amber-400">
+                ブラウザの自動再生制限で音が出ていません。画面をタップすると再生されます。
+              </div>
+            )}
             <div className="w-full sm:hidden">
               <div
                 className="h-1.5 bg-tertiary rounded-full overflow-hidden cursor-pointer"
@@ -515,7 +522,18 @@ export default function MusicPage() {
                 <span className="hidden sm:inline text-xs text-muted tabular-nums">{formatDuration(times.positionSec)} / {formatDuration(times.durationSec)}</span>
               )}
               <button
-                onClick={() => { const v = volume === 0 ? 1 : 0; setVolume(v); setIllitBgmVolume(v); }}
+                onClick={() => {
+                  // ミュート解除はミュート前の音量に戻す (0 のまま保存されるのを防ぐ)。
+                  if (volume === 0) {
+                    const v = prevVolumeRef.current > 0 ? prevVolumeRef.current : 1;
+                    setVolume(v);
+                    setIllitBgmVolume(v);
+                  } else {
+                    prevVolumeRef.current = volume;
+                    setVolume(0);
+                    setIllitBgmVolume(0);
+                  }
+                }}
                 className="btn !px-1.5 !py-1"
                 title={volume === 0 ? "ミュート解除" : "ミュート"}
               >

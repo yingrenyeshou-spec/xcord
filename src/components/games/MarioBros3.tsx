@@ -319,6 +319,9 @@ interface World {
   cards: GoalCard[]; // これまでに集めたカード (3 枚でボーナス残機。セーブにも保存)
   cardBonus: number; // 3 枚揃ったときのボーナス残機 (0 = まだ揃っていない)
   cardBonusCards: GoalCard[]; // ボーナス判定に使った 3 枚 (表示用)
+  goalFlashT: number; // 3 枚揃いの画面フラッシュの残り時間 (C ラウンド)
+  goalThreeSame: boolean; // 3 枚同じカードが揃ったか (花火の第2波用。C ラウンド)
+  fireworkWave: number; // 3 枚揃いの花火の波 (0 = 第1波、1 = 第2波済み。C ラウンド)
   clearTimeStart: number; // クリア開始時の残り時間 (タイムボーナス計算用)
   clearTick: number; // タイムボーナスのカウントダウン用タイマー
   touchY: number;
@@ -404,6 +407,7 @@ type SfxName =
   | "thud" // ドッスンの着地音 (低いドン)
   | "explode" // ボムへいの爆発音 (ノイズの破裂)
   | "tick" // ゴールルーレットの切り替え音 (196Z4。短いカチッという音)
+  | "goalcard" // ゴールボックスのカード確定音 (C ラウンド。明るい4音アルペジオ)
   | "tink"; // 火の玉が甲羅・メットに当たって弾かれる音
 
 /** ホワイトノイズの短い破裂 (レンガ破壊・踏みつけ用)。 */
@@ -798,6 +802,13 @@ function playSfx(muted: boolean, name: SfxName) {
     case "tick":
       // 196Z4: ゴールルーレットの切り替え音。短いカチッという矩形波 (1200Hz・0.03秒)。
       tone(ctx, 1200, 0.03, "square", 0.04);
+      break;
+    case "goalcard":
+      // C ラウンド: ゴールボックスのカード確定音。明るい4音アルペジオ (C5→E5→G5→C6)。
+      tone(ctx, 523, 0.08, "square", 0.08);
+      tone(ctx, 659, 0.08, "square", 0.08, undefined, 0.08);
+      tone(ctx, 784, 0.08, "square", 0.08, undefined, 0.16);
+      tone(ctx, 1047, 0.2, "square", 0.08, undefined, 0.24);
       break;
   }
 }
@@ -1678,6 +1689,9 @@ const CLEARED_KEY = "xcord.mario.cleared";
 const SAVE_KEY = "xcord:mario3:save:v1";
 const SAVE_VERSION = 1;
 
+/** ミュート設定の保存キー (サウンド調査 2026-11-19: リロードしてもミュートが残る)。 */
+const MUTED_KEY = "xcord:mario3:muted";
+
 /** オートセーブの内容。checkpoint が null ならステージ最初から再開する。 */
 type MarioSave = {
   v: number;
@@ -1991,6 +2005,9 @@ function createWorld(
     cards: carry.cards ? [...carry.cards] : [],
     cardBonus: 0,
     cardBonusCards: [],
+    goalFlashT: 0,
+    goalThreeSame: false,
+    fireworkWave: 0,
     clearTimeStart: 0,
     clearTick: 0,
     touchY: 0,
@@ -2683,7 +2700,26 @@ function startClear(w: World) {
       // 3 枚同じなら花火 (本家通り、カードの形の花火が上がる)
       w.fireworkLeft = 6;
       w.fireworkT = 0.6;
+      // C ラウンド: 3 枚揃いのフラッシュ + 花火の第2波
+      w.goalFlashT = 0.6;
+      w.goalThreeSame = true;
+      w.fireworkWave = 0;
     }
+  }
+  // C ラウンド: ルーレット停止の強調。カード確定のファンファーレ + ゴールボックスからキラキラ
+  playSfx(w.muted, "goalcard");
+  for (let i = 0; i < 14; i++) {
+    w.particles.push({
+      x: w.goalBoxPx + GOAL_BOX_W / 2 + (Math.random() - 0.5) * 60,
+      y: GROUND_ROW * TILE - GOAL_BOX_H + (Math.random() - 0.5) * 40,
+      vx: (Math.random() - 0.5) * 160,
+      vy: -Math.random() * 220 - 40,
+      life: 0.7,
+      maxLife: 0.7,
+      size: 3,
+      color: ["#ffd94a", "#ff8fb0", "#69f0ae", "#40c4ff"][i % 4],
+      grav: 300,
+    });
   }
   playSfx(w.muted, "clear");
 }
@@ -2882,7 +2918,13 @@ function update(
         addScore(w, 500, fx, fy, "+500");
         playSfx(w.muted, "pop");
       }
+    } else if (w.goalThreeSame && w.fireworkWave === 0) {
+      // C ラウンド: 3 枚揃いの花火は第2波 (第1波の 6 発が終わったらもう 6 発)
+      w.fireworkWave = 1;
+      w.fireworkLeft = 6;
+      w.fireworkT = 0.3;
     }
+    if (w.goalFlashT > 0) w.goalFlashT -= dt; // 3 枚揃いのフラッシュ
     for (const fw of w.fireworks) fw.t += dt;
     w.fireworks = w.fireworks.filter((fw) => fw.t < 0.9);
     if (w.clearPhase === 0) {
@@ -6006,10 +6048,17 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+  // 3 枚揃いのフラッシュ (C ラウンド。画面全体が金色に光る)
+  if (w.goalFlashT > 0) {
+    ctx.globalAlpha = Math.max(0, (w.goalFlashT / 0.6) * 0.45);
+    ctx.fillStyle = "#ffd94a";
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.globalAlpha = 1;
+  }
   // COURSE CLEAR! (ゴールボックスでクリアしたとき。獲得したカードも表示)
   if (w.clearing && w.goalCard) {
     ctx.fillStyle = "rgba(0,0,0,0.55)";
-    ctx.fillRect(0, VIEW_H / 2 - 62, VIEW_W, 124);
+    ctx.fillRect(0, VIEW_H / 2 - 62, VIEW_W, w.cardBonus > 0 ? 152 : 124);
     ctx.fillStyle = "#ffe27a";
     ctx.font = "bold 30px sans-serif";
     ctx.textAlign = "center";
@@ -6028,6 +6077,10 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
       ctx.fillStyle = "#7CFC00";
       ctx.font = "bold 16px sans-serif";
       ctx.fillText(`3まいそろった! +${w.cardBonus}UP`, VIEW_W / 2, VIEW_H / 2 + 58);
+      // C ラウンド: 揃った 3 枚のカードを並べて表示
+      w.cardBonusCards.forEach((c, i) => {
+        drawGoalCard(ctx, c, VIEW_W / 2 + (i - 1) * 44, VIEW_H / 2 + 80, 18);
+      });
     }
   }
   // TIME UP (タイマー切れでやられたとき)
@@ -6127,8 +6180,14 @@ export default function MarioBros3() {
     combo: 0, // 196Z4: 現在のコンボ数 (踏み・甲羅の連続キル)。2以上で HUD に表示。
   });
   const hudRef = useRef(hud);
-  const [muted, setMutedState] = useState(false);
-  const mutedRef = useRef(false);
+  const [muted, setMutedState] = useState(() => {
+    try {
+      return localStorage.getItem(MUTED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const mutedRef = useRef(muted);
   const [titleBgm, setTitleBgm] = useState<BgmTheme | null>(null); // タイトル画面で試聴中の BGM (196U サウンドショーケース)
   const [clearInfo, setClearInfo] = useState<{
     heightBonus: number;
@@ -6177,6 +6236,11 @@ export default function MarioBros3() {
   const setMuted = useCallback((m: boolean) => {
     mutedRef.current = m;
     setMutedState(m);
+    try {
+      localStorage.setItem(MUTED_KEY, m ? "1" : "0");
+    } catch {
+      /* 保存できなくても遊べる */
+    }
     if (worldRef.current) worldRef.current.muted = m;
     // ミュート時はタイトル画面の BGM 試聴も止める (再開はボタンで)。
     if (m) {
@@ -6708,6 +6772,10 @@ export default function MarioBros3() {
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelAnimationFrame(raf);
+      // サウンド調査 2026-11-19: 画面を離れても BGM が鳴り続けないよう全て止める。
+      stopBgm();
+      stopFanfare();
+      stopClearFanfare();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
@@ -6799,183 +6867,188 @@ export default function MarioBros3() {
           />
 
           {phase === "title" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 p-4 text-center">
-              <h2 className="text-3xl font-black tracking-wide text-yellow-300 drop-shadow">
-                スーパーマリオブラザーズ3風
-              </h2>
-              <p className="text-sm text-white/85">
-                2ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
-              </p>
-              {/* ワールドマップ (ワールド別。クリア済みステージには ✓) */}
-              <div className="flex max-h-44 flex-col gap-1 overflow-y-auto px-1">
-                {[1, 2].map((world) => (
-                  <div key={world} className="flex flex-wrap items-center justify-center gap-1.5">
-                    <span className="mr-1 w-10 text-left text-xs font-black text-yellow-300">
-                      W{world}
-                    </span>
-                    {MARIO3_LEVELS.map((lv, i) =>
-                      lv.id.startsWith(`${world}-`) ? (
-                        <button
-                          key={lv.id}
-                          type="button"
-                          onClick={(e) => {
-                            setStartStage(i);
-                            startStageRef.current = i;
-                            blurButton(e);
-                          }}
-                          className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
-                            startStage === i
-                              ? "bg-yellow-400 text-black"
-                              : "bg-white/15 hover:bg-white/25"
-                          }`}
-                        >
-                          {lv.id}
-                          {lv.id.endsWith("-F") && " 🏰"}
-                          {cleared.includes(lv.id) && (
-                            <span
-                              className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
-                              title="クリア済み"
-                            >
-                              ✓
-                            </span>
-                          )}
-                        </button>
-                      ) : null,
-                    )}
-                  </div>
-                ))}
-              </div>
-              <p className="text-xs text-white/60">
-                {cleared.length > 0
-                  ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO3_LEVELS.length})`
-                  : "まだクリアしたステージはありません"}
-              </p>
-              {save && (
-                <>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      resumeGame(save);
-                      blurButton(e);
-                    }}
-                    className="rounded-xl bg-green-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-green-400"
-                  >
-                    ▶ つづきから
-                  </button>
-                  <p className="text-xs text-white/70">
-                    {MARIO3_LEVELS[save.stageIdx].id}
-                    {save.checkpoint ? "（チェックポイント）" : "（ステージ最初）"}・スコア {save.score}・残機 {save.lives}
-                    {save.fire ? "・ファイア" : save.raccoon ? "・タヌキ" : save.big ? "・大きい" : ""}
-                  </p>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  startGame(startStage);
-                  blurButton(e);
-                }}
-                className="rounded-xl bg-red-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-red-400"
-              >
-                {save ? "▶ はじめから" : "▶ スタート"}
-              </button>
-              {/* BGM 試聴 (196U サウンドショーケース。タイトル画面で各テーマを聴ける。ミュート中は無効) */}
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <span className="text-xs font-bold text-white/70">♪ BGMをきく</span>
-                {(
-                  [
-                    ["ground", "地上"],
-                    ["underworld", "地下"],
-                    ["castle", "城"],
-                    ["water", "水中"],
-                    ["star", "スター"],
-                  ] as const
-                ).map(([t, label]) => (
-                  <button
-                    key={t}
-                    type="button"
-                    disabled={muted}
-                    onClick={(e) => {
-                      playTitleBgm(t);
-                      blurButton(e);
-                    }}
-                    className={`rounded-full px-3 py-1 text-xs font-bold disabled:opacity-40 ${
-                      titleBgm === t ? "bg-yellow-400 text-black" : "bg-white/15 text-white hover:bg-white/25"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-                {titleBgm && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      stopTitleBgm();
-                      blurButton(e);
-                    }}
-                    className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-white hover:bg-white/25"
-                  >
-                    ⏹ 止める
-                  </button>
+            <div className="absolute inset-0 overflow-y-auto bg-black/55">
+              <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-3 p-4 text-center">
+                <h2 className="text-3xl font-black tracking-wide text-yellow-300 drop-shadow">
+                  スーパーマリオブラザーズ3風
+                </h2>
+                <p className="text-sm text-white/85">
+                  2ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
+                </p>
+                {/* ワールドマップ (ワールド別。クリア済みステージには ✓) */}
+                <div className="flex max-h-44 flex-col gap-1 overflow-y-auto px-1">
+                  {[1, 2].map((world) => (
+                    <div key={world} className="flex flex-wrap items-center justify-center gap-1.5">
+                      <span className="mr-1 w-10 text-left text-xs font-black text-yellow-300">
+                        W{world}
+                      </span>
+                      {MARIO3_LEVELS.map((lv, i) =>
+                        lv.id.startsWith(`${world}-`) ? (
+                          <button
+                            key={lv.id}
+                            type="button"
+                            onClick={(e) => {
+                              setStartStage(i);
+                              startStageRef.current = i;
+                              blurButton(e);
+                            }}
+                            className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
+                              startStage === i
+                                ? "bg-yellow-400 text-black"
+                                : "bg-white/15 hover:bg-white/25"
+                            }`}
+                          >
+                            {lv.id}
+                            {lv.id.endsWith("-F") && " 🏰"}
+                            {cleared.includes(lv.id) && (
+                              <span
+                                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                                title="クリア済み"
+                              >
+                                ✓
+                              </span>
+                            )}
+                          </button>
+                        ) : null,
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <p className="text-xs text-white/60">
+                  {cleared.length > 0
+                    ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO3_LEVELS.length})`
+                    : "まだクリアしたステージはありません"}
+                </p>
+                {save && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        resumeGame(save);
+                        blurButton(e);
+                      }}
+                      className="rounded-xl bg-green-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-green-400"
+                    >
+                      ▶ つづきから
+                    </button>
+                    <p className="text-xs text-white/70">
+                      {MARIO3_LEVELS[save.stageIdx].id}
+                      {save.checkpoint ? "（チェックポイント）" : "（ステージ最初）"}・スコア {save.score}・残機 {save.lives}
+                      {save.fire ? "・ファイア" : save.raccoon ? "・タヌキ" : save.big ? "・大きい" : ""}
+                    </p>
+                  </>
                 )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    startGame(startStage);
+                    blurButton(e);
+                  }}
+                  className="rounded-xl bg-red-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-red-400"
+                >
+                  {save ? "▶ はじめから" : "▶ スタート"}
+                </button>
+                {/* BGM 試聴 (196U サウンドショーケース。タイトル画面で各テーマを聴ける。ミュート中は無効) */}
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <span className="text-xs font-bold text-white/70">♪ BGMをきく</span>
+                  {(
+                    [
+                      ["ground", "地上"],
+                      ["underworld", "地下"],
+                      ["castle", "城"],
+                      ["water", "水中"],
+                      ["star", "スター"],
+                    ] as const
+                  ).map(([t, label]) => (
+                    <button
+                      key={t}
+                      type="button"
+                      disabled={muted}
+                      onClick={(e) => {
+                        playTitleBgm(t);
+                        blurButton(e);
+                      }}
+                      className={`rounded-full px-3 py-1 text-xs font-bold disabled:opacity-40 ${
+                        titleBgm === t ? "bg-yellow-400 text-black" : "bg-white/15 text-white hover:bg-white/25"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  {titleBgm && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        stopTitleBgm();
+                        blurButton(e);
+                      }}
+                      className="rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-white hover:bg-white/25"
+                    >
+                      ⏹ 止める
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-white/55">♪ 音が出ないときは、上の「🔊 音オン」ボタンが「🔇 音オフ」になっていないか確認してね</p>
+                <p className="text-xs leading-relaxed text-white/70">
+                  ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
+                  <br />
+                  X / Shift: ダッシュ（Bボタン）　X: ファイアボール（ファイアマリオ時）　↓: 土管に入る
+                  <br />
+                  P: 一時停止　？ブロックは下から叩くとコイン！Fブロックでファイア、★ブロックでスター！
+                  <br />
+                  キノコを取ると大きくなって1回だけ耐えられるよ。ワープ土管に入ると別のワールドへ行けるよ。
+                </p>
+                <p className="text-[11px] text-white/45">※ファンメイドのオリジナル描画ゲームです</p>
               </div>
-              <p className="text-xs leading-relaxed text-white/70">
-                ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
-                <br />
-                X / Shift: ダッシュ（Bボタン）　X: ファイアボール（ファイアマリオ時）　↓: 土管に入る
-                <br />
-                P: 一時停止　？ブロックは下から叩くとコイン！Fブロックでファイア、★ブロックでスター！
-                <br />
-                キノコを取ると大きくなって1回だけ耐えられるよ。ワープ土管に入ると別のワールドへ行けるよ。
-              </p>
-              <p className="text-[11px] text-white/45">※ファンメイドのオリジナル描画ゲームです</p>
             </div>
           )}
 
           {phase === "paused" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55">
-              <h2 className="text-2xl font-black">一時停止中</h2>
-              <button
-                type="button"
-                onClick={(e) => {
-                  togglePause();
-                  blurButton(e);
-                }}
-                className="rounded-xl bg-green-500 px-6 py-2 font-black hover:bg-green-400"
-              >
-                ▶ 再開する
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  restartStage();
-                  blurButton(e);
-                }}
-                className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
-              >
-                🔁 ステージを最初から
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  quitToTitle();
-                  blurButton(e);
-                }}
-                className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
-              >
-                🗺 ステージ選択
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  setMuted(!muted);
-                  blurButton(e);
-                }}
-                className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
-              >
-                {muted ? "🔇 音オフ" : "🔊 音オン"}
-              </button>
-              <p className="text-xs text-white/60">Pキーでも再開できます</p>
+            <div className="absolute inset-0 overflow-y-auto bg-black/55">
+              <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-3 p-4">
+                <h2 className="text-2xl font-black">一時停止中</h2>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    togglePause();
+                    blurButton(e);
+                  }}
+                  className="rounded-xl bg-green-500 px-6 py-2 font-black hover:bg-green-400"
+                >
+                  ▶ 再開する
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    restartStage();
+                    blurButton(e);
+                  }}
+                  className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
+                >
+                  🔁 ステージを最初から
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    quitToTitle();
+                    blurButton(e);
+                  }}
+                  className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
+                >
+                  🗺 ステージ選択
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    setMuted(!muted);
+                    blurButton(e);
+                  }}
+                  className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
+                >
+                  {muted ? "🔇 音オフ" : "🔊 音オン"}
+                </button>
+                <p className="text-xs text-white/60">Pキーでも再開できます</p>
+              </div>
             </div>
           )}
 

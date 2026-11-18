@@ -90,6 +90,11 @@ export default function GamePanel({
   const [localReveal, setLocalReveal] = useState(false);
   // P2-7: 観戦中かどうか。観戦者は公開 state と発表だけを受け取り、課題は届かず提出もできない。
   const [spectating, setSpectating] = useState(false);
+  // 観戦中かどうかの最新値。再接続ハンドラ (購読 effect のクロージャ) から
+  // 読むため ref で持つ。state だけだと effect の依存配列に入っていないため
+  // 再接続時に古い false を見て game:watch を再送し損ねる。
+  const spectatingRef = useRef(false);
+  useEffect(() => { spectatingRef.current = spectating; }, [spectating]);
   const gameRef = useRef<any | null>(null);
   gameRef.current = game;
 
@@ -199,8 +204,13 @@ export default function GamePanel({
     };
     // 再接続したらルームへ入り直して最新状態を取り直す (切断中は
     // game:state が届かないため、復帰後に一覧が古いままになるのを防ぐ)。
+    // 観戦中なら game:watch も再送する。サーバーは切断時に観戦登録を消す
+    // ため、game:sync だけでは観戦者はルームに入れず画面が凍る (P1-1)。
+    // 196V の effect 再実行 (依存配列の connected) と二重になるが、watch の
+    // 再送はサーバー側で冪等なため害はない。
     const onReconnect = () => {
       socket.emit("game:sync", { gameId });
+      if (spectatingRef.current) socket.emit("game:watch", { gameId });
       fetchState(gameId);
     };
     socket.on("game:state", onState);
