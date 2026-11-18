@@ -1,0 +1,27 @@
+{
+ "source": "fighter-renders/steve.png (official Smash render, cropped+scaled)",
+ "fps": 0,
+ "threshold": "still",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 5670,
+   "b64_bytes": 7560,
+   "bbox": [
+    16,
+    11,
+    372,
+    499
+   ],
+   "size": [
+    140,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 7560,
+ "n_frames": 1
+}
