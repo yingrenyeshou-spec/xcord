@@ -409,22 +409,73 @@ function playMelody(ctx: AudioContext, notes: ReadonlyArray<readonly [number, nu
 }
 
 // ---- 本家のファンファーレ (SMB1 逆アセンブル WinLevelMusData / EndOfCastleMusData / GameOverMusData より) ----
-// コースクリア: C→Ab→Bb→C のアルペジオ (12/8, BPM150)。「Mario Cadence」。
-const COURSE_CLEAR_MEL: ReadonlyArray<readonly [number, number]> = [
-  [0, 0.135],
-  [165, 0.135], [196, 0.135], [262, 0.135], [330, 0.135], [392, 0.135], [523, 0.4], [392, 0.4],
-  [0, 0.135],
-  [156, 0.135], [208, 0.135], [262, 0.135], [311, 0.135], [415, 0.135], [523, 0.4], [415, 0.4],
-  [0, 0.135],
-  [175, 0.135], [233, 0.135], [294, 0.135], [349, 0.135], [466, 0.135], [587, 0.4], [587, 0.4], [1047, 0.9],
-];
-// ワールドクリア (城): C→Db→Eb→F→G のトライアド (12/8, BPM150)。
-const WORLD_CLEAR_MEL: ReadonlyArray<readonly [number, number]> = [
-  [523, 0.135], [392, 0.135], [330, 0.135], [523, 0.135], [392, 0.135], [330, 0.135], [523, 0.4], [0, 0.135],
-  [554, 0.135], [415, 0.135], [349, 0.135], [554, 0.135], [415, 0.135], [349, 0.135], [554, 0.4], [0, 0.135],
-  [622, 0.135], [466, 0.135], [392, 0.135], [622, 0.135], [466, 0.135], [392, 0.135], [622, 0.4],
-  [698, 0.135], [698, 0.135], [698, 0.135], [784, 1.0],
-];
+// コースクリア / ワールドクリア / エンディングは本家では 3 チャンネル
+// (square 2 メロディ + square 1 ハモリ + triangle ベース) で鳴る。196X までは
+// メロディ 1ch だけだった (196X2 で全チャンネルを逆アセンブルからデコード)。
+// 形式は BGM_DATA と同じ [MIDI, 長さ(F)] の平坦配列。1F = 1/60 秒。イベント音楽は
+// ハリーアップ倍率がかからない (通常速度)。
+// コースクリア: C→Ab→Bb→C のアルペジオ (12/8, BPM150)。「Mario Cadence」。全 324F (5.40秒)。
+// 旧配列との差: 最終音 C6 は本家 36F (0.6秒) で、旧 54F (0.9秒) は 0.3 秒長かった。
+const CLEAR_FANFARE: { sq2: number[]; sq1: number[]; tri: number[] } = {
+  sq2: [
+    0, 8, 52, 8, 55, 8, 60, 8, 64, 8, 67, 8, 72, 24, 67, 24,
+    0, 8, 51, 8, 56, 8, 60, 8, 63, 8, 68, 8, 72, 24, 68, 24,
+    0, 8, 53, 8, 58, 8, 62, 8, 65, 8, 70, 8, 74, 24, 74, 24,
+    84, 36,
+  ],
+  sq1: [
+    55, 8, 60, 8, 64, 8, 67, 8, 72, 8, 76, 8, 79, 24, 76, 24,
+    56, 8, 60, 8, 63, 8, 68, 8, 72, 8, 75, 8, 80, 24, 75, 24,
+    58, 8, 62, 8, 65, 8, 70, 8, 74, 8, 77, 8, 82, 24, 82, 8,
+    82, 8, 82, 8, 76, 36,
+  ],
+  tri: [
+    0, 24, 60, 8, 64, 8, 67, 8, 76, 24, 72, 12, 0, 12, 0, 12,
+    0, 12, 60, 8, 63, 8, 68, 8, 75, 24, 72, 12, 0, 12, 0, 24,
+    62, 8, 65, 8, 70, 8, 77, 24, 74, 8, 74, 8, 74, 8, 72, 36,
+  ],
+};
+// ワールドクリア (城): C→Db→Eb→F→G のトライアド (12/8, BPM150)。全 364F (6.07秒)。
+// 旧配列との差: フレーズ間の休符は本家 24F (0.4秒) で旧 8F は 3 倍短く、F5 三連は
+// 本家 12F、最終音 G5 は本家 64F (1.07秒)。旧版は全体で 0.8 秒短かった。
+const WORLD_CLEAR_FANFARE: { sq2: number[]; sq1: number[]; tri: number[] } = {
+  sq2: [
+    72, 8, 67, 8, 64, 8, 72, 8, 67, 8, 64, 8, 72, 24, 0, 24,
+    73, 8, 68, 8, 65, 8, 73, 8, 68, 8, 65, 8, 73, 24, 0, 24,
+    75, 8, 70, 8, 67, 8, 75, 8, 70, 8, 67, 8, 75, 24, 77, 12,
+    77, 12, 77, 12, 79, 64,
+  ],
+  sq1: [
+    64, 8, 60, 8, 55, 8, 64, 8, 60, 8, 55, 8, 64, 8, 64, 4,
+    64, 4, 64, 8, 64, 8, 64, 8, 64, 8, 65, 8, 61, 8, 56, 8,
+    65, 8, 61, 8, 56, 8, 65, 8, 65, 4, 65, 4, 65, 8, 65, 8,
+    65, 8, 65, 8, 67, 8, 63, 8, 58, 8, 67, 8, 63, 8, 58, 8,
+    67, 8, 67, 4, 67, 4, 67, 8, 69, 12, 69, 12, 69, 12, 71, 64,
+  ],
+  tri: [
+    60, 48, 60, 8, 60, 4, 60, 4, 60, 8, 60, 8, 60, 8, 60, 8,
+    61, 48, 61, 8, 61, 4, 61, 4, 61, 8, 61, 8, 61, 8, 61, 8,
+    70, 8, 67, 8, 63, 8, 70, 8, 67, 8, 63, 8, 70, 8, 70, 4,
+    70, 4, 70, 8, 72, 12, 72, 12, 72, 12, 74, 64,
+  ],
+};
+// エンディング (8-4 クリア後): 本家 VictoryMusData。全 384F (6.40秒)。
+// 本家では唯一ループするセカンダリ音楽
+// (music-engine.asm: "check for victory music (the only secondary that loops)")。
+const VICTORY_MUSIC: { sq2: number[]; sq1: number[]; tri: number[] } = {
+  sq2: [
+    0, 24, 55, 48, 57, 24, 58, 24, 59, 48, 64, 24, 67, 24, 65, 24,
+    67, 24, 69, 24, 62, 24, 65, 24, 0, 24, 64, 24,
+  ],
+  sq1: [
+    67, 8, 66, 8, 67, 8, 64, 48, 65, 24, 66, 24, 67, 48, 72, 24,
+    76, 18, 76, 6, 74, 24, 76, 24, 77, 24, 71, 24, 74, 48, 72, 24,
+  ],
+  tri: [
+    59, 24, 60, 24, 0, 24, 62, 24, 63, 24, 64, 24, 60, 24, 69, 24,
+    67, 24, 65, 24, 64, 24, 62, 24, 65, 24, 67, 24, 55, 24, 60, 24,
+  ],
+};
 // ゲームオーバー: 本家通り (逆アセンブル GameOverMusData。3.6秒。休符が入るのが本家)
 // C5 休 休 G4 休 休 E4 A4 B4 A4 G#4 A#4 G#4 G4(長)
 const GAME_OVER_MEL: ReadonlyArray<readonly [number, number]> = [
@@ -459,6 +510,68 @@ const TIME_RUN_OUT_MEL: [number, number][] = [
   [659, 0.133], [659, 0.133], [0, 0.133], [698, 0.133], [0, 0.133],
   [698, 1.067],
 ];
+
+/** クリア・ファンファーレの発音中ノード (エンディング曲開始時に本家通り切る用)。
+ * fanfareOscs (ハリーアップ用、N13b) とは別物 — こちらは syncBgm の stopFanfare()
+ * (死亡・クリア時に毎フレーム呼ばれる) に殺されないよう別レジストリにする。 */
+let clearFanfareOscs: OscillatorNode[] = [];
+
+/** クリア・ファンファーレを止める (エンディング曲開始時。本家はイベント音楽を
+ * 差し替えると前の曲が切れる)。 */
+function stopClearFanfare() {
+  for (const o of clearFanfareOscs) {
+    try {
+      o.stop();
+    } catch {
+      /* 既に止まっている */
+    }
+  }
+  clearFanfareOscs = [];
+}
+
+/** トライアングル 1 音の鳴る長さ (秒。ファンファーレ用)。本家はセカンダリ音楽の
+ * トライアングルをリニアカウンタでゲートする: 18F 以上の長い音だけ音の長さまで
+ * 鳴らし、短い音は $1f (31/240秒 ≈ 0.129秒) で切る (BGM の bgmTriDurSec と同じ規則)。 */
+function fanfareTriDurSec(frames: number): number {
+  const rhythmic = frames / 60;
+  if (frames >= 18) return rhythmic;
+  return Math.min(rhythmic, 31 / 240);
+}
+
+/**
+ * 3 チャンネルのファンファーレを一斉に鳴らす (コースクリア / ワールドクリア用)。
+ * 音量・エンベロープは BGM と同じ (メロディ 0.055 / ハモリ 0.05 / ベース 0.045)。
+ * registry を渡すと発音中ノードを登録し、あとで止められる。
+ */
+function playFanfare3ch(
+  ctx: AudioContext,
+  fanfare: { sq2: number[]; sq1: number[]; tri: number[] },
+  registry?: OscillatorNode[],
+) {
+  const t0 = ctx.currentTime + 0.02;
+  const frame = 1 / 60;
+  let t = 0;
+  for (let i = 0; i < fanfare.sq2.length; i += 2) {
+    const m = fanfare.sq2[i];
+    const f = fanfare.sq2[i + 1];
+    if (m > 0) bgmSquareNote(ctx, midiFreq(m), t0 + t, f * frame, 0.055, false, registry);
+    t += f * frame;
+  }
+  t = 0;
+  for (let i = 0; i < fanfare.sq1.length; i += 2) {
+    const m = fanfare.sq1[i];
+    const f = fanfare.sq1[i + 1];
+    if (m > 0) bgmSquareNote(ctx, midiFreq(m), t0 + t, f * frame, 0.05, false, registry);
+    t += f * frame;
+  }
+  t = 0;
+  for (let i = 0; i < fanfare.tri.length; i += 2) {
+    const m = fanfare.tri[i];
+    const f = fanfare.tri[i + 1];
+    if (m > 0) bgmTriNote(ctx, midiFreq(m - 12), t0 + t, fanfareTriDurSec(f), 0.045, registry);
+    t += f * frame;
+  }
+}
 
 function playSfx(muted: boolean, name: SfxName) {
   if (muted) return;
@@ -509,12 +622,14 @@ function playSfx(muted: boolean, name: SfxName) {
       playMelody(ctx, DEATH_MEL, 1);
       break;
     case "clear":
-      // 本家のコースクリア・ファンファーレ (C→Ab→Bb→C のアルペジオ。SMB1 逆アセンブルより)
-      playMelody(ctx, COURSE_CLEAR_MEL, 1);
+      // 本家のコースクリア・ファンファーレ (3ch: メロディ+ハモリ+ベース。SMB1 逆アセンブルより)
+      stopClearFanfare();
+      playFanfare3ch(ctx, CLEAR_FANFARE, clearFanfareOscs);
       break;
     case "worldclear":
-      // 本家のワールドクリア (城) ファンファーレ (C→Db→Eb→F→G。SMB1 逆アセンブルより)
-      playMelody(ctx, WORLD_CLEAR_MEL, 1);
+      // 本家のワールドクリア (城) ファンファーレ (3ch。SMB1 逆アセンブルより)
+      stopClearFanfare();
+      playFanfare3ch(ctx, WORLD_CLEAR_FANFARE, clearFanfareOscs);
       break;
     case "gameover":
       // 本家のゲームオーバー・ジングル (SMB1 逆アセンブル GameOverMusData より)
@@ -1014,15 +1129,18 @@ function stopFanfare() {
   fanfareOscs = [];
 }
 
-/** 1F の長さ (秒)。ハリーアップ時はテーマごとの倍率で短くなる。 */
+/** 1F の長さ (秒)。ハリーアップ時のみテーマごとの倍率で短くなる。
+ * (196Z: 旧実装は bgmHurry を見ず常に倍率をかけており、全テーマが常時
+ * ハリーアップ速度で鳴っていた — 地上 1.5 倍・水中 1.33 倍・スター 2 倍。
+ * 「音楽が早い」の原因。ハリーアップの切り替えも実質無意味だった。) */
 function bgmFrameSec(): number {
   if (!bgmTheme) return 1 / 60;
-  return HURRY_FACTOR[bgmTheme] / 60;
+  return (bgmHurry ? HURRY_FACTOR[bgmTheme] : 1) / 60;
 }
 
 /** square の 1 音を予約する。本家のエンベロープ (1F ごとの階段状減衰 /
  * 水中はゆっくりした swell) を再現する。vol はピーク時の音量。 */
-function bgmSquareNote(ctx: AudioContext, freq: number, start: number, dur: number, vol: number, water: boolean) {
+function bgmSquareNote(ctx: AudioContext, freq: number, start: number, dur: number, vol: number, water: boolean, registry?: OscillatorNode[]) {
   try {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
@@ -1045,18 +1163,22 @@ function bgmSquareNote(ctx: AudioContext, freq: number, start: number, dur: numb
     g.connect(ctx.destination);
     o.start(start);
     o.stop(start + dur + 0.02);
+    if (registry) registry.push(o);
   } catch {
     /* 音が出なくても遊べる */
   }
 }
 
 /** トライアングル 1 音の鳴る長さ (秒)。本家はリニアカウンタでゲートする:
- * ふつうは $1f (31/240秒 ≈ 0.129秒) で切れ、水中・城の長い音 (18F以上)
- * だけ $ff (halt) で音の長さまで鳴る。18F の判定はハリーアップ後の長さ。 */
+ * ふつうは $1f (31/240秒 ≈ 0.129秒) で切れ、水中・城・スター (セカンダリ
+ * 音楽) の長い音 (18F以上) だけ $ff (halt) で音の長さまで鳴る。
+ * (逆アセンブル HandleTriangleMusic: CMP #$12。スターはセカンダリ音楽の
+ * ため 18F チェックの対象。196Z: 旧実装はスターを含めておらず、24F/18F の
+ * ベース音が 0.129 秒で切れていた。) 18F の判定はハリーアップ後の長さ。 */
 function bgmTriDurSec(theme: BgmTheme, frames: number, hurry: boolean): number {
   const factor = hurry ? HURRY_FACTOR[theme] : 1;
   const rhythmic = (frames / 60) * factor;
-  if ((theme === "water" || theme === "castle") && frames * factor >= 18) {
+  if ((theme === "water" || theme === "castle" || theme === "star") && frames * factor >= 18) {
     return rhythmic;
   }
   return Math.min(rhythmic, 31 / 240);
@@ -1064,7 +1186,7 @@ function bgmTriDurSec(theme: BgmTheme, frames: number, hurry: boolean): number {
 
 /** トライアングル (ベース) の 1 音を予約する。音量は一定で、リニアカウンタ
  * のゲート (bgmTriDurSec) で切る。freq は鳴る音程 (MIDI-12 済みのもの)。 */
-function bgmTriNote(ctx: AudioContext, freq: number, start: number, dur: number, vol: number) {
+function bgmTriNote(ctx: AudioContext, freq: number, start: number, dur: number, vol: number, registry?: OscillatorNode[]) {
   try {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
@@ -1078,6 +1200,7 @@ function bgmTriNote(ctx: AudioContext, freq: number, start: number, dur: number,
     g.connect(ctx.destination);
     o.start(start);
     o.stop(start + dur + 0.02);
+    if (registry) registry.push(o);
   } catch {
     /* 音が出なくても遊べる */
   }
@@ -1086,14 +1209,18 @@ function bgmTriNote(ctx: AudioContext, freq: number, start: number, dur: number,
 /** BGM のドラム (ノイズチャンネル)。type は本家のビート種別:
  * 1 = 短 ($1C $03 $18: 約0.017秒の高音ハイス)、2 = 強 ($1C $0C $18:
  * 約0.017秒の低音サッド)、3 = 長 ($1C $03 $58: 約0.083秒の高音ハイス)。
- * 音量は本家通り全種同じ (レジスタ $1C)。 */
+ * 本家は定数音量 (レジスタ $1C = 音量 12・減衰なし) で長さカウンタが
+ * 切れるまで鳴る。音量 12 は square のピーク 8 より大きいため、
+ * メロディ (0.055) と同程度の 0.05 にする (196Z: 旧 0.025＋指数減衰で
+ * 実効 5ms 程度のクリックになっており聞こえなかった)。 */
 function bgmDrumTick(ctx: AudioContext, atTime: number, type: number) {
   try {
     const dur = type === 3 ? 0.08 : 0.02;
     const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    // 本家通り一定音量のホワイトノイズ (減衰は baked-in しない)。
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const f = ctx.createBiquadFilter();
@@ -1101,8 +1228,9 @@ function bgmDrumTick(ctx: AudioContext, atTime: number, type: number) {
     // $03 ≈ 3.4kHz のハイス、$0C ≈ 147Hz の低音サッド。
     f.frequency.value = type === 2 ? 500 : 3000;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.025, atTime);
-    g.gain.exponentialRampToValueAtTime(0.0001, atTime + dur);
+    g.gain.setValueAtTime(0.05, atTime);
+    g.gain.setValueAtTime(0.05, Math.max(atTime, atTime + dur - 0.003));
+    g.gain.linearRampToValueAtTime(0.0001, atTime + dur);
     src.connect(f);
     f.connect(g);
     g.connect(ctx.destination);
@@ -1143,11 +1271,13 @@ function bgmTick() {
     bgmSq2Idx += 2;
   }
   // ハーモニー (square 1。地下は本家にないので空配列)。
+  // 音量はメロディとほぼ同じ (本家は両 square ともピーク音量 8 で同量。
+  // 196Z: 旧 0.03 は控えめすぎてハモリが薄かった)。
   while (bgmSq1Next < horizon && bgmSq1Idx < ch.sq1.length) {
     const m = ch.sq1[bgmSq1Idx];
     const f = ch.sq1[bgmSq1Idx + 1];
     const dur = f * frameSec;
-    if (m > 0) bgmSquareNote(ctx, midiFreq(m), bgmSq1Next, dur, 0.03, water);
+    if (m > 0) bgmSquareNote(ctx, midiFreq(m), bgmSq1Next, dur, 0.05, water);
     bgmSq1Next += dur;
     bgmSq1Idx += 2;
   }
@@ -1218,6 +1348,91 @@ function stopBgm() {
     bgmTimer = null;
   }
   bgmTheme = null;
+}
+
+/** エンディング曲 (Victory) のループ予約位置。BGM と同じ tick 方式
+ * (30ms 間隔で 0.15 秒先まで予約)。本家で唯一ループするセカンダリ音楽。 */
+let victoryTimer: ReturnType<typeof setInterval> | null = null;
+let victorySq2Idx = 0;
+let victorySq2Next = 0;
+let victorySq1Idx = 0;
+let victorySq1Next = 0;
+let victoryTriIdx = 0;
+let victoryTriNext = 0;
+
+function victoryTick() {
+  const ctx = ensureAudio();
+  if (!ctx || victoryTimer == null) return;
+  // N13c と同じ: タブを隠すと setInterval が絞られ、復帰時に溜まった音符を
+  // 一気に鳴らしてしまうので予約時刻を前に戻す。
+  const ahead = ctx.currentTime + 0.05;
+  if (victorySq2Next < ctx.currentTime - 0.05) victorySq2Next = ahead;
+  if (victorySq1Next < ctx.currentTime - 0.05) victorySq1Next = ahead;
+  if (victoryTriNext < ctx.currentTime - 0.05) victoryTriNext = ahead;
+  const frame = 1 / 60;
+  const horizon = ctx.currentTime + 0.15;
+  while (victorySq2Next < horizon && victorySq2Idx < VICTORY_MUSIC.sq2.length) {
+    const m = VICTORY_MUSIC.sq2[victorySq2Idx];
+    const f = VICTORY_MUSIC.sq2[victorySq2Idx + 1];
+    const dur = f * frame;
+    if (m > 0) bgmSquareNote(ctx, midiFreq(m), victorySq2Next, dur, 0.055, false);
+    victorySq2Next += dur;
+    victorySq2Idx += 2;
+  }
+  while (victorySq1Next < horizon && victorySq1Idx < VICTORY_MUSIC.sq1.length) {
+    const m = VICTORY_MUSIC.sq1[victorySq1Idx];
+    const f = VICTORY_MUSIC.sq1[victorySq1Idx + 1];
+    const dur = f * frame;
+    if (m > 0) bgmSquareNote(ctx, midiFreq(m), victorySq1Next, dur, 0.05, false);
+    victorySq1Next += dur;
+    victorySq1Idx += 2;
+  }
+  while (victoryTriNext < horizon && victoryTriIdx < VICTORY_MUSIC.tri.length) {
+    const m = VICTORY_MUSIC.tri[victoryTriIdx];
+    const f = VICTORY_MUSIC.tri[victoryTriIdx + 1];
+    if (m > 0) bgmTriNote(ctx, midiFreq(m - 12), victoryTriNext, fanfareTriDurSec(f), 0.045);
+    victoryTriNext += f * frame;
+    victoryTriIdx += 2;
+  }
+  if (
+    victorySq2Idx >= VICTORY_MUSIC.sq2.length &&
+    victorySq1Idx >= VICTORY_MUSIC.sq1.length &&
+    victoryTriIdx >= VICTORY_MUSIC.tri.length
+  ) {
+    const t = Math.max(victorySq2Next, ctx.currentTime + 0.02);
+    victorySq2Idx = 0;
+    victorySq2Next = t;
+    victorySq1Idx = 0;
+    victorySq1Next = t;
+    victoryTriIdx = 0;
+    victoryTriNext = t;
+  }
+}
+
+/** エンディング曲を開始する (8-4 クリア画面の表示中だけループする)。
+ * 開始時にワールドクリアのファンファーレを切る (本家通りイベント音楽の差し替え)。 */
+function startVictory() {
+  if (victoryTimer != null) return;
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  stopClearFanfare();
+  victorySq2Idx = 0;
+  victorySq1Idx = 0;
+  victoryTriIdx = 0;
+  victorySq2Next = ctx.currentTime + 0.06;
+  victorySq1Next = victorySq2Next;
+  victoryTriNext = victorySq2Next;
+  victoryTimer = setInterval(victoryTick, 30);
+  victoryTick();
+}
+
+/** エンディング曲を止める (クリア画面を離れるとき・ミュート時)。予約済みの音符は
+ * 最大 0.15 秒だけ鳴り続ける (stopBgm と同じ)。 */
+function stopVictory() {
+  if (victoryTimer != null) {
+    clearInterval(victoryTimer);
+    victoryTimer = null;
+  }
 }
 
 /**
@@ -4871,6 +5086,17 @@ export default function MarioBros() {
   useEffect(() => {
     if (phase === "title") setSave(loadMarioSave());
   }, [phase]);
+
+  // エンディング曲: 8-4 クリア画面 (最終ステージ) の表示中だけ Victory (本家
+  // エンディング曲) をループする。画面を離れる・ミュートで止まる。
+  useEffect(() => {
+    if (phase === "clear" && clearInfo?.last && !muted) {
+      startVictory();
+    } else {
+      stopVictory();
+    }
+    return () => stopVictory();
+  }, [phase, clearInfo, muted]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
