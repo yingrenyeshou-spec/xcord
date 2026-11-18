@@ -95,6 +95,8 @@ interface Player {
   prevY: number; // 前フレームの y (踏みつけ判定用。高速落下のすり抜け防止)
   crouching: boolean; // しゃがみ中 (下キー。大きいマリオは当たり判定が 1 タイルまで低くなる)
   runningSpeed: boolean; // 本家の RunningSpeed (粘着性。1.75 px/f 以上でセット)
+  climbing: boolean; // ツタ登り中 (重力なし。ジャンプキーで上、下キーで下)
+  climbX: number; // 登っているツタの中心 x (px)
 }
 
 interface Enemy {
@@ -215,11 +217,20 @@ interface Squash {
   t: number;
 }
 
+interface FirebarEnt {
+  cx: number; // 支点の中心 x (px)
+  cy: number; // 支点の中心 y (px)
+  len: number; // 腕の長さ (px)
+  speed: number; // 角速度 (rad/s)
+  angle: number; // 現在の角度 (rad)
+}
+
 interface World {
   level: BuiltLevel;
   grid: string[]; // 書き換え可能なコピー
   player: Player;
   enemies: Enemy[];
+  firebars: FirebarEnt[]; // ファイアバー (城ステージ)
   mushrooms: Mushroom[];
   fireballs: Fireball[];
   bossShots: BossShot[];
@@ -394,20 +405,6 @@ function noiseSweep(ctx: AudioContext, dur: number, vol: number, cutoffFrom: num
   }
 }
 
-/**
- * [周波数(Hz), 長さ(秒)] の列を順に鳴らす。freq 0 は休符。scale で全体の
- * テンポを変える (パワーアップのファンファーレはコースクリアの倍速版)。
- * 音階は SMB1 の逆アセンブル (Xkeeper0/smb1 src/music-data.asm) からデコード。
- */
-function playMelody(ctx: AudioContext, notes: ReadonlyArray<readonly [number, number]>, scale: number, vol = 0.07, registry?: OscillatorNode[]) {
-  let t = 0;
-  for (const [f, d] of notes) {
-    const dur = Math.max(0.03, d * scale);
-    if (f > 0) tone(ctx, f, dur, "square", vol, undefined, t, registry);
-    t += d * scale;
-  }
-}
-
 // ---- 本家のファンファーレ (SMB1 逆アセンブル WinLevelMusData / EndOfCastleMusData / GameOverMusData より) ----
 // コースクリア / ワールドクリア / エンディングは本家では 3 チャンネル
 // (square 2 メロディ + square 1 ハモリ + triangle ベース) で鳴る。196X までは
@@ -476,13 +473,24 @@ const VICTORY_MUSIC: { sq2: number[]; sq1: number[]; tri: number[] } = {
     67, 24, 65, 24, 64, 24, 62, 24, 65, 24, 67, 24, 55, 24, 60, 24,
   ],
 };
-// ゲームオーバー: 本家通り (逆アセンブル GameOverMusData。3.6秒。休符が入るのが本家)
-// C5 休 休 G4 休 休 E4 A4 B4 A4 G#4 A#4 G#4 G4(長)
-const GAME_OVER_MEL: ReadonlyArray<readonly [number, number]> = [
-  [523, 0.15], [0, 0.15], [0, 0.15], [392, 0.15], [0, 0.15], [0, 0.15],
-  [330, 0.3], [440, 0.2], [494, 0.2], [440, 0.2],
-  [415, 0.3], [466, 0.3], [415, 0.3], [392, 0.9],
-];
+// ゲームオーバー: 本家では 3 チャンネル (sq2 メロディ + sq1 ハモリ + tri ベース)。
+// 逆アセンブル GameOverMusData より全チャンネルデコード (196Z3)。全 216F (3.60秒)。
+// メロディは旧 1ch 配列と完全一致 (C5 休 休 G4 休 休 E4 A4 B4 A4 G#4 A#4 G#4 G4(長))。
+// ハモリは E4→C4→G3→E4→C4、ベースは G4→E4→C4→G4→C4 のライン。
+const GAME_OVER_FANFARE: { sq2: number[]; sq1: number[]; tri: number[] } = {
+  sq2: [
+    72, 9, 0, 9, 0, 9, 67, 9, 0, 9, 0, 9, 64, 18, 69, 12,
+    71, 12, 69, 12, 68, 18, 70, 18, 68, 18, 67, 54,
+  ],
+  sq1: [
+    64, 9, 0, 18, 60, 9, 0, 18, 55, 18, 65, 36, 65, 54, 64, 9,
+    62, 9, 64, 36,
+  ],
+  tri: [
+    67, 9, 0, 9, 0, 9, 64, 9, 0, 9, 0, 9, 60, 18, 65, 36,
+    61, 54, 60, 54,
+  ],
+};
 
 // 本家キノコ取得ファンファーレ (逆アセンブル PowerUpGrabFreqData。27音・0.9秒。
 // 1音=2F。C5 G4 C5 E5 G5 C6 G5 G#4 C5 D#5 G#5 D#5 G#5 C6 D#6 G#6 D#6 A#4 D5 F5 A#5 F5 A#5 D6 F6 A#6 F6)
@@ -495,21 +503,50 @@ const POWER_UP_ARP = [
 const SPROUT_ARP = [
   261, 0, 392, 415, 277, 0, 415, 440, 294, 0, 440, 466, 311, 0, 466, 494,
 ];
-// 本家死亡ジングル (逆アセンブル DeathMusData + GroundM_P4CData。3.0秒。休符含む)
-// 休0.6 B4 0.15 F5 0.15 休0.15 F5 0.15 F5 0.2 E5 0.2 D5 0.2 C5 0.6 休0.6
-const DEATH_MEL: [number, number][] = [
-  [0, 0.6], [494, 0.15], [698, 0.15], [0, 0.15], [698, 0.15], [698, 0.2],
-  [659, 0.2], [587, 0.2], [523, 0.6], [0, 0.6],
-];
-// 本家タイムアップ直前ファンファーレ (逆アセンブル TimeRunOutMusData。3.73秒)
-// 残り100秒を切った瞬間に1回だけ鳴り、その後BGMが1.5倍速 (2/3テンポ) になる。
-const TIME_RUN_OUT_MEL: [number, number][] = [
-  [330, 0.133], [587, 0.133], [0, 0.133], [587, 0.133], [587, 0.133],
-  [0, 0.133], [349, 0.133], [622, 0.133], [0, 0.133], [622, 0.133],
-  [622, 0.133], [0, 0.133], [370, 0.133], [659, 0.133], [0, 0.133],
-  [659, 0.133], [659, 0.133], [0, 0.133], [698, 0.133], [0, 0.133],
-  [698, 1.067],
-];
+// 本家死亡ジングル: 本家では 3 チャンネル + ドラム。
+// 逆アセンブル DeathMusData (sq2 は GroundM_P4CData と共有) より全チャンネルデコード (196Z3)。全 180F (3.00秒)。
+// メロディは旧 1ch 配列と完全一致 (休0.6 B4 F5 休 F5 F5 E5 D5 C5 休)。
+// ハモリは冒頭の Bb4→B4→C5 の速い上行 (各 3F) から始まりメロディを追う。
+// ドラム (noise) は地上 4 パートと同じパターン (短・短・長・短のループ)。
+const DEATH_FANFARE: { sq2: number[]; sq1: number[]; tri: number[]; noise: number[] } = {
+  sq2: [
+    0, 36, 71, 9, 77, 9, 0, 9, 77, 9, 77, 12, 76, 12, 74, 12,
+    72, 36, 0, 36,
+  ],
+  sq1: [
+    70, 3, 71, 3, 72, 3, 0, 27, 67, 9, 74, 18, 74, 9, 74, 12,
+    72, 12, 71, 12, 67, 9, 64, 18, 64, 9, 60, 36,
+  ],
+  tri: [
+    0, 36, 67, 27, 67, 9, 67, 12, 69, 12, 71, 12, 72, 18, 67, 18,
+    60, 36,
+  ],
+  noise: [
+    1, 27, 1, 9, 3, 18, 1, 18, 1, 27, 1, 9, 3, 18, 1, 18,
+    1, 27, 1, 9,
+  ],
+};
+// 本家タイムアップ直前ファンファーレ: 本家では 3 チャンネル (sq2 + sq1 + tri)。
+// 逆アセンブル TimeRunOutMusData より全チャンネルデコード (196Z3)。全 224F (3.73秒)。
+// メロディは旧 1ch 配列と完全一致。ハモリは E3→E4→F3→F4→F#3→F#4→G3→G4、
+// ベースは B3→B4→C4→C5→C#4→C#5→G3→G4 のライン。残り100秒を切った瞬間に
+// 1回だけ鳴り、その後BGMがハリーアップになる (bgmSuspendedUntil = 3.73秒は変更なし)。
+const TIME_RUN_OUT_FANFARE: { sq2: number[]; sq1: number[]; tri: number[] } = {
+  sq2: [
+    64, 8, 74, 8, 0, 8, 74, 8, 74, 8, 0, 8, 65, 8, 75, 8,
+    0, 8, 75, 8, 75, 8, 0, 8, 66, 8, 76, 8, 0, 8, 76, 8,
+    76, 8, 0, 8, 77, 8, 0, 8, 77, 64,
+  ],
+  sq1: [
+    52, 8, 68, 16, 68, 8, 68, 16, 53, 8, 69, 16, 69, 8, 69, 16,
+    54, 8, 70, 16, 70, 8, 70, 16, 71, 8, 0, 8, 71, 64,
+  ],
+  tri: [
+    71, 8, 83, 8, 0, 8, 83, 8, 83, 8, 0, 8, 72, 8, 84, 8,
+    0, 8, 84, 8, 84, 8, 0, 8, 73, 8, 85, 8, 0, 8, 85, 8,
+    85, 8, 0, 8, 67, 8, 0, 8, 67, 64,
+  ],
+};
 
 /** クリア・ファンファーレの発音中ノード (エンディング曲開始時に本家通り切る用)。
  * fanfareOscs (ハリーアップ用、N13b) とは別物 — こちらは syncBgm の stopFanfare()
@@ -539,13 +576,14 @@ function fanfareTriDurSec(frames: number): number {
 }
 
 /**
- * 3 チャンネルのファンファーレを一斉に鳴らす (コースクリア / ワールドクリア用)。
+ * 3 チャンネルのファンファーレを一斉に鳴らす (コースクリア / ワールドクリア /
+ * ゲームオーバー / 死亡 / タイムアップ警告用)。死亡ジングルは noise (ドラム) 付き。
  * 音量・エンベロープは BGM と同じ (メロディ 0.055 / ハモリ 0.05 / ベース 0.045)。
  * registry を渡すと発音中ノードを登録し、あとで止められる。
  */
 function playFanfare3ch(
   ctx: AudioContext,
-  fanfare: { sq2: number[]; sq1: number[]; tri: number[] },
+  fanfare: { sq2: number[]; sq1: number[]; tri: number[]; noise?: number[] },
   registry?: OscillatorNode[],
 ) {
   const t0 = ctx.currentTime + 0.02;
@@ -570,6 +608,19 @@ function playFanfare3ch(
     const f = fanfare.tri[i + 1];
     if (m > 0) bgmTriNote(ctx, midiFreq(m - 12), t0 + t, fanfareTriDurSec(f), 0.045, registry);
     t += f * frame;
+  }
+  // ドラム (noise) は本家のビート種別で鳴らす (bgmDrumTick と同じ)。
+  // 死亡ジングルのみが noise を持つ。BufferSource は OscillatorNode の
+  // レジストリには入らないため、registry 付きで呼んでもドラムは止められない
+  // (死亡ジングルはレジストリなしで呼ぶので問題ない)。
+  if (fanfare.noise) {
+    t = 0;
+    for (let i = 0; i < fanfare.noise.length; i += 2) {
+      const ty = fanfare.noise[i];
+      const f = fanfare.noise[i + 1];
+      if (ty > 0) bgmDrumTick(ctx, t0 + t, ty);
+      t += f * frame;
+    }
   }
 }
 
@@ -618,8 +669,8 @@ function playSfx(muted: boolean, name: SfxName) {
       tone(ctx, 1316, 0.78, "square", 0.07, 150);
       break;
     case "death":
-      // 本家死亡ジングル (3.0秒。休→B4→F5→休→F5→F5→E5→D5→C5→休)
-      playMelody(ctx, DEATH_MEL, 1);
+      // 本家死亡ジングル (3ch + ドラム。3.0秒。休→B4→F5→休→F5→F5→E5→D5→C5→休)
+      playFanfare3ch(ctx, DEATH_FANFARE);
       break;
     case "clear":
       // 本家のコースクリア・ファンファーレ (3ch: メロディ+ハモリ+ベース。SMB1 逆アセンブルより)
@@ -632,8 +683,8 @@ function playSfx(muted: boolean, name: SfxName) {
       playFanfare3ch(ctx, WORLD_CLEAR_FANFARE, clearFanfareOscs);
       break;
     case "gameover":
-      // 本家のゲームオーバー・ジングル (SMB1 逆アセンブル GameOverMusData より)
-      playMelody(ctx, GAME_OVER_MEL, 1);
+      // 本家のゲームオーバー・ジングル (3ch。SMB1 逆アセンブル GameOverMusData より)
+      playFanfare3ch(ctx, GAME_OVER_FANFARE);
       break;
     case "kick":
       // 本家: 甲羅キックは刻まれた (オンオフする) 矩形波 (466→269Hz・0.23秒)
@@ -1470,7 +1521,7 @@ function syncBgm(muted: boolean, theme: BgmTheme, playing: boolean, star: boolea
     hurryJinglePlayed = true;
     stopBgm();
     fanfareOscs = [];
-    playMelody(ctx, TIME_RUN_OUT_MEL, 1, 0.07, fanfareOscs);
+    playFanfare3ch(ctx, TIME_RUN_OUT_FANFARE, fanfareOscs);
     bgmSuspendedUntil = ctx.currentTime + 3.73;
     return;
   }
@@ -1507,6 +1558,8 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     prevY: 0,
     crouching: false,
     runningSpeed: false,
+    climbing: false,
+    climbX: 0,
   };
 }
 
@@ -1693,6 +1746,13 @@ function createWorld(
     grid: [...level.grid],
     player,
     enemies,
+    firebars: (spec.firebars ?? []).map((f) => ({
+      cx: f.x * TILE + TILE / 2,
+      cy: f.y * TILE + TILE / 2,
+      len: f.len * TILE,
+      speed: f.speed,
+      angle: f.phase ?? 0,
+    })),
     mushrooms: [],
     fireballs: [],
     bossShots: [],
@@ -1780,13 +1840,58 @@ function tileAt(w: World, tx: number, ty: number): string {
 function isSolid(ch: string): boolean {
   return (
     ch === "#" || ch === "B" || ch === "?" || ch === "M" || ch === "=" || ch === "P" || ch === "U" ||
-    ch === "F" || ch === "S"
+    ch === "F" || ch === "S" || ch === "C"
   );
 }
 
 /** 隠しブロック (見えないが、頭で叩くと現れる。足場にはならない)。 */
 function isHidden(ch: string): boolean {
   return ch === "H" || ch === "h";
+}
+
+/** プレイヤーの体の中心の列にツタがあるか。あればその列 (タイル x) を返す。なければ -1。 */
+function vineColumnAt(w: World, p: Player): number {
+  const txc = Math.floor((p.x + p.w / 2) / TILE);
+  const ty0 = Math.floor(p.y / TILE);
+  const ty1 = Math.floor((p.y + p.h - 1) / TILE);
+  for (let ty = ty0; ty <= ty1; ty++) {
+    if (tileAt(w, txc, ty) === "V") return txc;
+  }
+  return -1;
+}
+
+/** 溶岩の列か (城テーマで、地面行に地面がない列)。城の穴と橋の下が溶岩。 */
+function isLavaColumn(w: World, tx: number): boolean {
+  if (w.level.spec.theme !== "castle") return false;
+  return tileAt(w, tx, GROUND_ROW) !== "#";
+}
+
+/** 溶岩に触れているか (足が溶岩の水面より下で、中心の列が溶岩)。
+ *  地上の穴は死なない仕様 (ユーザーの決定) だが、城の溶岩だけは死ぬ。 */
+function inLava(w: World, x: number, y: number, w2: number, h2: number): boolean {
+  if (y + h2 <= GROUND_ROW * TILE + 4) return false;
+  const txc = Math.floor((x + w2 / 2) / TILE);
+  return isLavaColumn(w, txc);
+}
+
+/** 敵が溶岩に触れたら蒸気を上げて消す (城ステージのみ)。 */
+function killInLava(w: World, e: { x: number; y: number; w: number; h: number; alive: boolean }): void {
+  if (!e.alive) return;
+  if (!inLava(w, e.x, e.y, e.w, e.h)) return;
+  e.alive = false;
+  for (let i = 0; i < 5; i++) {
+    w.particles.push({
+      x: e.x + Math.random() * e.w,
+      y: e.y + e.h - 4,
+      vx: (Math.random() - 0.5) * 40,
+      vy: -Math.random() * 80 - 30,
+      life: 0.5,
+      maxLife: 0.5,
+      size: 3,
+      color: "#eceff1",
+      grav: -150,
+    });
+  }
 }
 
 function setTile(w: World, tx: number, ty: number, ch: string) {
@@ -2351,6 +2456,29 @@ function updateBoss(w: World, dt: number) {
   if (p.x >= spec.axeX * TILE - 4) startBossClear(w);
 }
 
+/** ファイアバーの更新。腕を回し、火の玉がプレイヤーに触れたらダメージ。
+ *  腕に沿って 16px 間隔に火の玉を並べ、円 vs プレイヤー矩形で判定する。
+ *  スター無敵中は hurtPlayer が弾く (敵接触と同じ扱い)。 */
+function updateFirebars(w: World, dt: number) {
+  const p = w.player;
+  if (p.dead) return;
+  for (const f of w.firebars) {
+    f.angle += f.speed * dt;
+    for (let d = 16; d <= f.len; d += 16) {
+      const bx = f.cx + Math.cos(f.angle) * d;
+      const by = f.cy + Math.sin(f.angle) * d;
+      const nx = Math.max(p.x, Math.min(bx, p.x + p.w));
+      const ny = Math.max(p.y, Math.min(by, p.y + p.h));
+      const dx = bx - nx;
+      const dy = by - ny;
+      if (dx * dx + dy * dy < 10 * 10) {
+        hurtPlayer(w);
+        break;
+      }
+    }
+  }
+}
+
 function updateFx(w: World, dt: number) {
   for (const pt of w.particles) {
     pt.life -= dt;
@@ -2617,9 +2745,48 @@ function update(
     if (Math.sign(p.vx) !== s) p.vx = 0;
   }
 
+  // ツタ登り (vine)
+  // 空中でジャンプを押しながらツタに重なると登り始める。
+  // 登り中は重力なし (下の grav=0)。ジャンプキー (上) で上、下キーで下。
+  // ジャンプをもう一度押すとツタから飛び降りる。左右キーでも降りる。
+  // ツタの上端は足場の端の真下に置くこと: 登り切ると足が足場の上面に来て着地する。
+  if (!p.climbing && p.jumpBuffer > 0 && !p.onGround) {
+    const vc = vineColumnAt(w, p);
+    if (vc >= 0) {
+      p.climbing = true;
+      p.climbX = vc * TILE + TILE / 2;
+      p.jumpBuffer = 0;
+      p.vx = 0;
+      p.vy = 0;
+    }
+  }
+  if (p.climbing) {
+    if (p.jumpBuffer > 0) {
+      // ツタから飛び降りる (小さいホップ)
+      p.climbing = false;
+      p.jumpBuffer = 0;
+      p.vy = JUMP_ROWS[0].v0;
+      p.jumpHeld = true;
+      p.prevJump = true;
+    } else if (inp.left || inp.right) {
+      p.climbing = false;
+    } else {
+      const vc = vineColumnAt(w, p);
+      if (vc < 0) {
+        // ツタから外れた (上端・下端に到達)。重力に任せる。
+        p.climbing = false;
+      } else {
+        p.climbX = vc * TILE + TILE / 2;
+        p.vx = 0;
+        p.x = p.climbX - p.w / 2;
+        p.vy = inp.jump ? -95 : inp.down ? 95 : 0;
+      }
+    }
+  }
+
   // ジャンプ (本家通り、離陸時の横速度で 5 段階の初速・重力が決まる)。
   // しゃがみ中はジャンプできない (本家通り)。
-  if (p.jumpBuffer > 0 && !p.crouching && (p.onGround || p.coyote > 0)) {
+  if (p.jumpBuffer > 0 && !p.climbing && !p.crouching && (p.onGround || p.coyote > 0)) {
     const ax = Math.abs(p.vx);
     let row = 0;
     for (let i = 0; i < JUMP_SPEED_STEPS.length; i++) {
@@ -2686,6 +2853,8 @@ function update(
     if (p.vy < 0) p.jumpHeld = false;
     grav = JUMP_ROWS[p.jumpRow].gFall;
   }
+  // ツタ登り中は重力なし (登り速度は climb ブロックが直接 vy に入れる)。
+  if (p.climbing) grav = 0;
   p.vy = Math.min(p.vy + grav * dt, swim ? SWIM_MAX_FALL : MAX_FALL);
   if (p.vy >= 0) p.jumpHeld = false;
   p.prevJump = inp.jump;
@@ -2693,6 +2862,8 @@ function update(
     p.onGround = true;
     p.coyote = COYOTE;
     p.jumpHeld = false;
+    // ツタを登り切って地面・足場に着地したら登り終了。
+    if (p.climbing) p.climbing = false;
     w.stompChain = 0;
     // 地面にいるときは、現在の横速度で行を決め直す。
     // 穴に落ちるときの重力も、そのときの速度の行になる (本家通り)。
@@ -2837,6 +3008,7 @@ function update(
           t: 0,
         });
       }
+      killInLava(w, e);
       continue;
     }
     // 歩行型 (クリボー・ノコノコ・メット・トゲゾー・甲羅・卵)
@@ -2848,6 +3020,7 @@ function update(
         e.state = 0;
         e.vx = p.x + p.w / 2 < e.x + e.w / 2 ? 45 : -45;
       }
+      killInLava(w, e);
       if (e.y > LEVEL_ROWS * TILE + 80) e.alive = false;
       continue;
     }
@@ -2862,6 +3035,7 @@ function update(
       const belowTy = Math.floor((e.y + e.h + 4) / TILE);
       if (!isSolid(tileAt(w, Math.floor(aheadX / TILE), belowTy))) e.vx = -e.vx;
     }
+    killInLava(w, e);
     if (e.y > LEVEL_ROWS * TILE + 80) e.alive = false;
   }
   if (spawned.length > 0) w.enemies.push(...spawned);
@@ -2918,6 +3092,9 @@ function update(
 
   // クッパの更新
   updateBoss(w, dt);
+
+  // ファイアバーの更新 (回転 + プレイヤーとの当たり判定)
+  updateFirebars(w, dt);
 
   // プレイヤーと敵の接触
   // 同フレームで複数敵に重なったとき、1体目を踏んだ反動 (vy<0) で2体目の
@@ -3214,6 +3391,11 @@ function update(
     // 中間ポイントはパワーアップのファンファーレではない (まぎらわしいので専用のチャイム)
     playSfx(w.muted, "checkpoint");
   }
+
+  // 溶岩に触れた (城ステージのみ。地上の穴は死なない仕様のまま)。
+  // 橋から落ちても、城の穴に落ちても、足が溶岩の水面 (y=420) を越えたら即死。
+  // クリア演出中・ボス撃破演出中は updatePlayer 相当が呼ばれないため、ここには来ない。
+  if (inLava(w, p.x, p.y, p.w, p.h)) die(w);
 
   // 穴に落ちた
   if (p.y > LEVEL_ROWS * TILE + 40) die(w);
@@ -3651,6 +3833,39 @@ function drawTile(
       ctx.moveTo(px + 4, py + 8);
       ctx.lineTo(px + TILE - 4, py + 8);
       ctx.stroke();
+      break;
+    }
+    case "C": {
+      // 雲の足場 (白くふわふわ。見た目だけ雲で、当たり判定は hard と同じ)
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(px + 8, py + 18, 8, 0, Math.PI * 2);
+      ctx.arc(px + 16, py + 12, 10, 0, Math.PI * 2);
+      ctx.arc(px + 24, py + 18, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#e8f0fe";
+      ctx.fillRect(px + 2, py + 18, TILE - 4, 8);
+      ctx.strokeStyle = "rgba(148,163,184,0.5)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px + 2, py + 26);
+      ctx.lineTo(px + TILE - 2, py + 26);
+      ctx.stroke();
+      break;
+    }
+    case "V": {
+      // ツタ (登れる。固体ではない)
+      ctx.strokeStyle = "#2e9e4f";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(px + TILE / 2, py);
+      ctx.lineTo(px + TILE / 2, py + TILE);
+      ctx.stroke();
+      ctx.fillStyle = "#43b581";
+      ctx.beginPath();
+      ctx.ellipse(px + 10, py + 10, 6, 4, -0.5, 0, Math.PI * 2);
+      ctx.ellipse(px + 22, py + 22, 6, 4, 0.5, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
     default:
@@ -4397,34 +4612,48 @@ function drawBowser(ctx: CanvasRenderingContext2D, b: Boss, camX: number, nowSec
   ctx.fillRect(x + (dir > 0 ? w - 8 : 2), y + 26, 8, 16);
 }
 
+/** 溶岩の描画 (城ステージのみ)。地面の穴はすべて溶岩で、橋の下も溶岩。
+ *  溶岩の水面は y = GROUND_ROW*TILE + 4 = 420 (プレイヤーの足がここを越えると即死)。
+ *  描画はタイルより前 (背景の後) なので、地面が溶岩を隠す。穴の部分だけ見える。 */
 function drawLava(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
-  const spec = w.level.spec.boss;
-  if (!spec) return;
+  if (w.level.spec.theme !== "castle") return;
   const cam = w.cameraX;
-  const x0 = spec.bridgeStart * TILE - cam;
-  const x1 = (spec.bridgeEnd + 1) * TILE - cam;
   const topY = GROUND_ROW * TILE + 4;
-  // 溶岩 (オレンジの海 + 波打つ表面)
-  ctx.fillStyle = "#ff4d00";
-  ctx.fillRect(x0, topY, x1 - x0, LEVEL_ROWS * TILE - topY);
-  ctx.fillStyle = "#ffb300";
-  ctx.beginPath();
-  ctx.moveTo(x0, topY + 6);
-  for (let x = x0; x <= x1; x += 16) {
-    ctx.lineTo(x, topY + Math.sin(nowSec * 3 + x * 0.05) * 3);
+  // 溶岩の区間 = 地面の穴 (橋の区間も地面の穴として現れる)
+  const intervals: [number, number][] = [];
+  const ground = w.level.spec.ground;
+  for (let i = 0; i + 1 < ground.length; i++) {
+    const a = ground[i][1] + 1;
+    const b = ground[i + 1][0] - 1;
+    if (a <= b) intervals.push([a, b]);
   }
-  ctx.lineTo(x1, topY + 10);
-  ctx.lineTo(x0, topY + 10);
-  ctx.closePath();
-  ctx.fill();
-  // 泡
-  ctx.fillStyle = "#ffd94a";
-  for (let i = 0; i < 6; i++) {
-    const bx = x0 + ((i * 37 + nowSec * 20) % (x1 - x0));
-    const by = topY + 14 + hash2(i, 41) * 26;
+  for (const [a, b] of intervals) {
+    const x0 = a * TILE - cam;
+    const x1 = (b + 1) * TILE - cam;
+    if (x1 < -40 || x0 > VIEW_W + 40) continue;
+    // 溶岩 (オレンジの海 + 波打つ表面)
+    ctx.fillStyle = "#ff4d00";
+    ctx.fillRect(x0, topY, x1 - x0, LEVEL_ROWS * TILE - topY);
+    ctx.fillStyle = "#ffb300";
     ctx.beginPath();
-    ctx.arc(bx, by, 3 + hash2(i, 43) * 3, 0, Math.PI * 2);
+    ctx.moveTo(x0, topY + 6);
+    for (let x = x0; x <= x1; x += 16) {
+      ctx.lineTo(x, topY + Math.sin(nowSec * 3 + x * 0.05) * 3);
+    }
+    ctx.lineTo(x1, topY + 10);
+    ctx.lineTo(x0, topY + 10);
+    ctx.closePath();
     ctx.fill();
+    // 泡 (区間の幅に応じて 2〜6 個)
+    ctx.fillStyle = "#ffd94a";
+    const nBub = Math.min(6, Math.max(2, Math.ceil((b - a + 1) / 2)));
+    for (let i = 0; i < nBub; i++) {
+      const bx = x0 + ((i * 37 + nowSec * 20) % (x1 - x0));
+      const by = topY + 14 + hash2(i, 41) * 26;
+      ctx.beginPath();
+      ctx.arc(bx, by, 3 + hash2(i, 43) * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 }
 
@@ -4610,6 +4839,27 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
     ctx.beginPath();
     ctx.arc(fx + 5 - Math.sign(f.vx) * 8, fy + 5, 3.5, 0, Math.PI * 2);
     ctx.fill();
+  }
+  // ファイアバー (城ステージ。支点のブロックはタイルとして描画済み)
+  for (const f of w.firebars) {
+    const pcx = f.cx - cam;
+    const pcy = f.cy;
+    ctx.fillStyle = "#ff7b1c";
+    ctx.beginPath();
+    ctx.arc(pcx, pcy, 9, 0, Math.PI * 2);
+    ctx.fill();
+    for (let d = 16; d <= f.len; d += 16) {
+      const bx = pcx + Math.cos(f.angle) * d;
+      const by = pcy + Math.sin(f.angle) * d;
+      ctx.fillStyle = "#ff7b1c";
+      ctx.beginPath();
+      ctx.arc(bx, by, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffd94a";
+      ctx.beginPath();
+      ctx.arc(bx, by, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   // クッパのハンマー・火炎
   for (const sh of w.bossShots) {
