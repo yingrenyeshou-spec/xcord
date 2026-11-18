@@ -10,6 +10,7 @@ import MutedWordsManager from "@/components/MutedWordsManager";
 import VerificationRequestCard from "@/components/VerificationRequestCard";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import { BADGE_ICONS } from "@/components/badgeIcons";
+import { ILLIT_SONGS, getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSong, notifyIllitBgmChanged, type IllitSongId } from "@/lib/illitBgm";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
 
@@ -76,10 +77,31 @@ export default function SettingsPage() {
   });
   // センシティブな投稿の表示方法: "show" | "blur" | "hide"（既定は blur）
   const [sensitiveVisibility, setSensitiveVisibility] = useState<"show" | "blur" | "hide">("blur");
+  const [bgmEnabled, setBgmEnabled] = useState(false);
+  const [bgmSong, setBgmSong] = useState<IllitSongId>("magnetic");
 
   useEffect(() => {
     setSavedAccounts(readSavedAccounts());
   }, []);
+
+  // ILLIT BGM 設定 (localStorage)。サーバーには保存しない。
+  useEffect(() => {
+    setBgmEnabled(getIllitBgmEnabled());
+    setBgmSong(getIllitBgmSong());
+  }, []);
+
+  const changeIllitBgmEnabled = (next: boolean) => {
+    setBgmEnabled(next);
+    setIllitBgmEnabled(next);
+    notifyIllitBgmChanged();
+    setMsg(next ? "ILLIT BGMをオンにしました" : "ILLIT BGMをオフにしました");
+  };
+
+  const changeIllitBgmSong = (id: IllitSongId) => {
+    setBgmSong(id);
+    setIllitBgmSong(id);
+    notifyIllitBgmChanged();
+  };
 
   useEffect(() => {
     if (me) {
@@ -566,6 +588,26 @@ export default function SettingsPage() {
                 ))}
               </div>
             </div>
+          </div>
+          <div>
+            <div className="font-bold mb-2">BGM (ILLIT)</div>
+            <p className="text-xs text-muted mb-1">ILLIT の曲を再現した BGM をサイト全体で流します。シンセサイザーによる再現アレンジです。ゲーム中は自動で止まります。全 {ILLIT_SONGS.length} 曲あります。</p>
+            <Link href="/music" className="text-sm accent font-bold">音楽ページで聴く・プレイリストを作る →</Link>
+            <NotifyToggle label="ILLIT BGMを流す" checked={bgmEnabled} onChange={() => changeIllitBgmEnabled(!bgmEnabled)} />
+            {bgmEnabled && (
+              <div className="grid grid-cols-2 gap-2 mt-2.5 max-h-96 overflow-y-auto pr-1">
+                {ILLIT_SONGS.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => changeIllitBgmSong(s.id)}
+                    className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${bgmSong === s.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}
+                  >
+                    <div className="text-sm font-medium">{s.title}</div>
+                    <div className="text-xs text-muted mt-0.5">{s.key}・{s.bpm} BPM</div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <div className="flex items-center justify-between gap-3 pt-2"><span className="text-xs text-muted">変更は画面に即時プレビューされます。保存すると次回起動後も維持されます。</span><button className="btn shrink-0" onClick={saveAppearance}>外観を保存</button></div>
         </div>

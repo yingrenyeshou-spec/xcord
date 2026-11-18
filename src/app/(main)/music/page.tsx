@@ -1,0 +1,431 @@
+"use client";
+// ILLIT ミュージック (/music)。Spotify 風の音楽ページ。
+// ILLIT の全曲 (シンセ再現) を一覧・再生し、プレイリストの作成・編集もできる。
+// 再生そのものはグローバルプレイヤー (IllitBgmPlayer / illitBgm.ts) が担い、
+// このページは UI だけ。ページ遷移しても音は途切れない。
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1,
+  Volume2, VolumeX, Plus, Trash2, Pencil, Search, Music2,
+  ChevronUp, ChevronDown, X, ListMusic,
+} from "lucide-react";
+import {
+  ILLIT_SONGS,
+  getIllitPlayerState,
+  getIllitPlayerProgress,
+  playIllitQueue,
+  stopIllitBgm,
+  nextIllitSong,
+  prevIllitSong,
+  setIllitShuffle,
+  cycleIllitRepeat,
+  getIllitBgmVolume,
+  setIllitBgmVolume,
+  ILLIT_PLAYER_EVENT,
+  type IllitPlayerState,
+  type IllitSong,
+} from "@/lib/illitBgm";
+import {
+  loadIllitPlaylists,
+  saveIllitPlaylists,
+  createIllitPlaylist,
+  renameIllitPlaylist,
+  deleteIllitPlaylist,
+  addSongToIllitPlaylist,
+  removeSongFromIllitPlaylist,
+  moveSongInIllitPlaylist,
+  type IllitPlaylist,
+} from "@/lib/illitPlaylists";
+
+function formatDuration(sec?: number): string {
+  if (!sec) return "";
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
+/** 曲 id から決定的なジャケットのグラデーションを作る。 */
+function jacketStyle(id: string): React.CSSProperties {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 360;
+  return {
+    background: `linear-gradient(135deg, hsl(${h} 70% 55%), hsl(${(h + 50) % 360} 70% 38%))`,
+  };
+}
+
+export default function MusicPage() {
+  const [player, setPlayer] = useState<IllitPlayerState>(() => getIllitPlayerState());
+  const [progress, setProgress] = useState(0);
+  const [volume, setVolume] = useState(1);
+  const [playlists, setPlaylists] = useState<IllitPlaylist[]>([]);
+  const [selected, setSelected] = useState<string>("all");
+  const [query, setQuery] = useState("");
+  const [newName, setNewName] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  // 停止したときに再開するための最後のキュー。
+  const lastQueueRef = useRef<{ ids: string[]; index: number }>({ ids: ILLIT_SONGS.map((s) => s.id), index: 0 });
+
+  useEffect(() => {
+    setPlaylists(loadIllitPlaylists());
+    setVolume(getIllitBgmVolume());
+    const onPlayer = () => setPlayer(getIllitPlayerState());
+    window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+    const timer = setInterval(() => {
+      setProgress(getIllitPlayerProgress());
+      // 再生が止まった (キュー終了など) ときも状態を追従する。
+      setPlayer(getIllitPlayerState());
+    }, 500);
+    return () => {
+      window.removeEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+      clearInterval(timer);
+    };
+  }, []);
+
+  const persistPlaylists = (next: IllitPlaylist[]) => {
+    setPlaylists(next);
+    saveIllitPlaylists(next);
+  };
+
+  const selectedPlaylist = selected === "all" ? null : playlists.find((p) => p.id === selected) ?? null;
+
+  const visibleSongs = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const base = selectedPlaylist
+      ? selectedPlaylist.songIds
+          .map((id) => ILLIT_SONGS.find((s) => s.id === id))
+          .filter((s): s is IllitSong => !!s)
+      : ILLIT_SONGS;
+    if (!q) return base;
+    return base.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.album.toLowerCase().includes(q) ||
+        s.key.toLowerCase().includes(q),
+    );
+  }, [query, selectedPlaylist]);
+
+  const currentSong = player.songId ? ILLIT_SONGS.find((s) => s.id === player.songId) ?? null : null;
+
+  const playQueue = (ids: string[], index: number, shuffle = false) => {
+    if (ids.length === 0) return;
+    lastQueueRef.current = { ids, index };
+    playIllitQueue(ids, index, { shuffle });
+  };
+
+  const togglePlay = () => {
+    if (player.playing) {
+      stopIllitBgm(true);
+    } else {
+      const { ids, index } = lastQueueRef.current;
+      playQueue(ids, index);
+    }
+  };
+
+  const createPlaylist = () => {
+    const pl = createIllitPlaylist(newName);
+    persistPlaylists([...playlists, pl]);
+    setNewName("");
+    setSelected(pl.id);
+  };
+
+  const deleteSelectedPlaylist = () => {
+    if (!selectedPlaylist) return;
+    if (!window.confirm(`プレイリスト「${selectedPlaylist.name}」を削除しますか？`)) return;
+    persistPlaylists(deleteIllitPlaylist(playlists, selectedPlaylist.id));
+    setSelected("all");
+  };
+
+  const saveRename = () => {
+    if (!selectedPlaylist) return;
+    persistPlaylists(renameIllitPlaylist(playlists, selectedPlaylist.id, renameValue));
+    setRenaming(false);
+  };
+
+  const addToPlaylist = (songId: string, playlistId: string) => {
+    if (!playlistId) return;
+    persistPlaylists(addSongToIllitPlaylist(playlists, playlistId, songId));
+  };
+
+  const repeatLabel =
+    player.repeat === "all" ? "すべて繰り返し" : player.repeat === "one" ? "1曲繰り返し" : "繰り返しなし";
+
+  return (
+    <div className="flex-1 overflow-y-auto">
+      <div className="max-w-6xl mx-auto px-4 py-5 pb-8">
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          <div className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0" style={{ background: "linear-gradient(135deg, #ec4899, #8b5cf6)" }}>
+            <Music2 size={24} />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold leading-tight">ILLIT ミュージック</h1>
+            <p className="text-xs text-muted">全 {ILLIT_SONGS.length} 曲をシンセサイザーで再現。ページを移動しても再生は続きます。</p>
+          </div>
+          <div className="ml-auto relative">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="曲・アルバムで検索"
+              className="input pl-9 w-56"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col md:flex-row gap-4 items-start">
+          {/* プレイリスト一覧 */}
+          <aside className="w-full md:w-60 shrink-0 card p-3">
+            <div className="flex items-center gap-2 font-bold mb-2">
+              <ListMusic size={18} /> プレイリスト
+            </div>
+            <button
+              onClick={() => setSelected("all")}
+              className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 ${selected === "all" ? "bg-[var(--accent)]/15 font-bold" : "hover:bg-tertiary"}`}
+            >
+              全曲 ({ILLIT_SONGS.length})
+            </button>
+            {playlists.map((pl) => (
+              <button
+                key={pl.id}
+                onClick={() => setSelected(pl.id)}
+                className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 truncate ${selected === pl.id ? "bg-[var(--accent)]/15 font-bold" : "hover:bg-tertiary"}`}
+              >
+                {pl.name} ({pl.songIds.length})
+              </button>
+            ))}
+            <div className="flex gap-2 mt-3">
+              <input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") createPlaylist(); }}
+                placeholder="新しいプレイリスト名"
+                className="input flex-1 min-w-0"
+              />
+              <button onClick={createPlaylist} className="btn shrink-0" title="プレイリストを作成">
+                <Plus size={16} />
+              </button>
+            </div>
+            <p className="text-xs text-muted mt-3">プレイリストはこの端末に保存されます。曲の追加は各曲カードの「＋追加」から。</p>
+          </aside>
+
+          {/* 曲一覧 / プレイリスト詳細 */}
+          <div className="flex-1 min-w-0">
+            {selectedPlaylist ? (
+              <div className="card p-4 mb-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  {renaming ? (
+                    <>
+                      <input
+                        value={renameValue}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") saveRename(); }}
+                        className="input flex-1 min-w-0"
+                        autoFocus
+                      />
+                      <button onClick={saveRename} className="btn">保存</button>
+                      <button onClick={() => setRenaming(false)} className="btn">やめる</button>
+                    </>
+                  ) : (
+                    <>
+                      <h2 className="text-lg font-bold truncate">{selectedPlaylist.name}</h2>
+                      <span className="text-xs text-muted">{selectedPlaylist.songIds.length} 曲</span>
+                      <button
+                        onClick={() => { setRenameValue(selectedPlaylist.name); setRenaming(true); }}
+                        className="btn !px-2 !py-1"
+                        title="名前を変更"
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button onClick={deleteSelectedPlaylist} className="btn !px-2 !py-1" title="プレイリストを削除">
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="flex gap-2 mt-3">
+                  <button
+                    onClick={() => playQueue(selectedPlaylist.songIds, 0)}
+                    disabled={selectedPlaylist.songIds.length === 0}
+                    className="btn"
+                  >
+                    <Play size={16} /> すべて再生
+                  </button>
+                  <button
+                    onClick={() => playQueue(selectedPlaylist.songIds, 0, true)}
+                    disabled={selectedPlaylist.songIds.length === 0}
+                    className="btn"
+                  >
+                    <Shuffle size={16} /> シャッフル再生
+                  </button>
+                </div>
+                {selectedPlaylist.songIds.length === 0 && (
+                  <p className="text-sm text-muted mt-3">まだ曲がありません。全曲一覧から「＋追加」で曲を入れてください。</p>
+                )}
+                <div className="mt-3 divide-y divide-[var(--border)]">
+                  {visibleSongs.map((song) => {
+                    const idx = selectedPlaylist.songIds.indexOf(song.id);
+                    return (
+                    <div key={song.id} className="flex items-center gap-2 py-2">
+                      <span className="text-xs text-muted w-6 text-center shrink-0">{idx + 1}</span>
+                      <button
+                        onClick={() => playQueue(selectedPlaylist.songIds, idx)}
+                        className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center text-white font-bold text-sm"
+                        style={jacketStyle(song.id)}
+                        title="ここから再生"
+                      >
+                        {song.title[0]}
+                      </button>
+                      <button onClick={() => playQueue(selectedPlaylist.songIds, idx)} className="flex-1 min-w-0 text-left">
+                        <div className="text-sm font-medium truncate">{song.title}</div>
+                        <div className="text-xs text-muted truncate">{song.album}・{song.key}・{song.bpm} BPM</div>
+                      </button>
+                      <span className="text-xs text-muted shrink-0">{formatDuration(song.durationSec)}</span>
+                      <div className="flex shrink-0">
+                        <button
+                          onClick={() => persistPlaylists(moveSongInIllitPlaylist(playlists, selectedPlaylist.id, idx, idx - 1))}
+                          disabled={idx === 0}
+                          className="btn !px-1.5 !py-1 disabled:opacity-30"
+                          title="上へ"
+                        >
+                          <ChevronUp size={14} />
+                        </button>
+                        <button
+                          onClick={() => persistPlaylists(moveSongInIllitPlaylist(playlists, selectedPlaylist.id, idx, idx + 1))}
+                          disabled={idx === selectedPlaylist.songIds.length - 1}
+                          className="btn !px-1.5 !py-1 disabled:opacity-30"
+                          title="下へ"
+                        >
+                          <ChevronDown size={14} />
+                        </button>
+                        <button
+                          onClick={() => persistPlaylists(removeSongFromIllitPlaylist(playlists, selectedPlaylist.id, song.id))}
+                          className="btn !px-1.5 !py-1"
+                          title="プレイリストから外す"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="flex gap-2 mb-3">
+                  <button onClick={() => playQueue(visibleSongs.map((s) => s.id), 0)} className="btn">
+                    <Play size={16} /> すべて再生
+                  </button>
+                  <button onClick={() => playQueue(visibleSongs.map((s) => s.id), 0, true)} className="btn">
+                    <Shuffle size={16} /> シャッフル再生
+                  </button>
+                </div>
+                {visibleSongs.length === 0 && (
+                  <p className="text-sm text-muted">「{query}」に合う曲がありません。</p>
+                )}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                  {visibleSongs.map((song) => {
+                    const isCurrent = player.songId === song.id && player.playing;
+                    return (
+                      <div key={song.id} className="card p-3">
+                        <button
+                          onClick={() => playQueue(visibleSongs.map((s) => s.id), visibleSongs.findIndex((s) => s.id === song.id))}
+                          className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
+                          style={jacketStyle(song.id)}
+                          title="再生"
+                        >
+                          <span className="text-5xl font-bold text-white/90">{song.title[0]}</span>
+                          <span className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-black/60 text-white flex items-center justify-center">
+                            {isCurrent ? <Pause size={16} /> : <Play size={16} className="ml-0.5" />}
+                          </span>
+                          {isCurrent && (
+                            <span className="absolute top-2 left-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">再生中</span>
+                          )}
+                        </button>
+                        <div className="font-bold text-sm mt-2 truncate" title={song.title}>{song.title}</div>
+                        <div className="text-xs text-muted truncate">{song.album}・{song.year}</div>
+                        <div className="text-xs text-muted">{song.key}・{song.bpm} BPM{formatDuration(song.durationSec) ? `・${formatDuration(song.durationSec)}` : ""}</div>
+                        <select
+                          value=""
+                          onChange={(e) => { addToPlaylist(song.id, e.target.value); e.target.value = ""; }}
+                          className="input w-full mt-2 !py-1 text-xs"
+                          aria-label="プレイリストに追加"
+                        >
+                          <option value="">＋ プレイリストに追加</option>
+                          {playlists.map((pl) => (
+                            <option key={pl.id} value={pl.id}>{pl.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            <p className="text-xs text-muted mt-4">※ 音はシンセサイザーによる再現アレンジです。原曲の音源ではありません。キー・テンポは公開データで検証済みの曲と、推定の曲があります。</p>
+          </div>
+        </div>
+
+        {/* 再生バー */}
+        <div className="sticky bottom-0 z-20 mt-6">
+          <div className="card p-3 flex flex-wrap items-center gap-3 shadow-lg">
+            <div className="w-full sm:hidden h-1.5 bg-tertiary rounded-full overflow-hidden">
+              <div className="h-full bg-[var(--accent)] rounded-full transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
+            </div>
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {currentSong ? (
+                <>
+                  <div className="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center text-white font-bold" style={jacketStyle(currentSong.id)}>
+                    {currentSong.title[0]}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold truncate">{currentSong.title}</div>
+                    <div className="text-xs text-muted truncate">{currentSong.album}・{player.mode === "queue" ? "キュー再生中" : "BGM (1曲ループ)"}</div>
+                  </div>
+                </>
+              ) : (
+                <div className="text-sm text-muted">停止中です。曲を選んで再生してください。</div>
+              )}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button onClick={() => setIllitShuffle(!player.shuffle)} className={`btn !px-2 !py-1 ${player.shuffle ? "bg-[var(--accent)]/15 font-bold" : ""}`} title="シャッフル">
+                <Shuffle size={16} />
+              </button>
+              <button onClick={prevIllitSong} className="btn !px-2 !py-1" title="前の曲">
+                <SkipBack size={18} />
+              </button>
+              <button onClick={togglePlay} className="btn !px-3 !py-1.5" title={player.playing ? "停止" : "再生"}>
+                {player.playing ? <Pause size={18} /> : <Play size={18} />}
+              </button>
+              <button onClick={nextIllitSong} className="btn !px-2 !py-1" title="次の曲">
+                <SkipForward size={18} />
+              </button>
+              <button onClick={cycleIllitRepeat} className={`btn !px-2 !py-1 ${player.repeat !== "off" ? "bg-[var(--accent)]/15 font-bold" : ""}`} title={repeatLabel}>
+                {player.repeat === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
+              </button>
+            </div>
+            <div className="hidden sm:flex items-center gap-2 shrink-0">
+              <div className="w-32 h-1.5 bg-tertiary rounded-full overflow-hidden" title="再生進捗">
+                <div className="h-full bg-[var(--accent)] rounded-full transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
+              </div>
+              <button
+                onClick={() => { const v = volume === 0 ? 1 : 0; setVolume(v); setIllitBgmVolume(v); }}
+                className="btn !px-1.5 !py-1"
+                title={volume === 0 ? "ミュート解除" : "ミュート"}
+              >
+                {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(volume * 100)}
+                onChange={(e) => { const v = Number(e.target.value) / 100; setVolume(v); setIllitBgmVolume(v); }}
+                className="w-20"
+                aria-label="音量"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
