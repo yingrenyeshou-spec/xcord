@@ -41,15 +41,17 @@ const RUN_MAX = 300; // ダッシュの最高速 (本家 $28 = 2.5 px/f)
 const ACCEL_WALK = 267; // 地上加速 (歩き $98/4096 px/f²)。本家はかなり滑る
 const ACCEL_RUN = 401; // 地上加速 (ダッシュ $E4/4096 px/f²)
 const ACCEL_FAST = 366; // ダッシュ後にまだ速いときの加速 ($D0/4096 px/f²)
-const SKID_WALK = 534; // スキッド (反転ブレーキ。加速の 2 倍)
-const SKID_FAST = 732;
-const SKID_RUN = 802;
+const SKID_WALK = 534; // スキッド (反転ブレーキ。摩擦値の 2 倍)
+const SKID_FAST = 732; // 反対方向を押すときの摩擦は $98 か $D0 なので、最大でも 2×$D0
 const RUN_GRACE = 0.15; // B を離してから 9F はダッシュ扱い (本家通り)
 const GRAV_ITEM = 3150; // 敵・キノコなどの落下重力 (本家の落下重力と同じ)
 const COYOTE = 0.1;
 const JUMP_BUFFER = 0.12;
-const SWIM_GRAV = 360; // 水中の重力 (本家は約 0.05 px/f²)
+const SWIM_GRAV_RISE = 366; // 水中の上昇重力 (本家 $0D/256 = 0.0508 px/f²)
+const SWIM_GRAV_FALL = 281; // 水中の落下重力 (本家 $0A/256 = 0.039 px/f²)
 const SWIM_MAX_FALL = 240; // 水中の最大沈下速度 (約 2 px/f)
+const CROUCH_H = 32; // しゃがみ時の当たり判定の高さ (大きいマリオは 1 タイルまで低くなる)
+const STEP = 1 / 60; // 固定タイムステップ (本家は 60fps 固定。リフレッシュレートで物理が変わらないようにする)
 const SWIM_STROKE = -240; // 泳ぎの一かきの初速 (約 -2 px/f)
 const SWIM_STROKE_CD = 0.16;
 const FIREBALL_SPEED = 380;
@@ -91,6 +93,8 @@ interface Player {
   jumpHeld: boolean; // ジャンプ中、まだ軽い重力の段階か (離すと不可逆で重くなる)
   prevJump: boolean; // 前フレームにジャンプボタンが押されていたか
   prevY: number; // 前フレームの y (踏みつけ判定用。高速落下のすり抜け防止)
+  crouching: boolean; // しゃがみ中 (下キー。大きいマリオは当たり判定が 1 タイルまで低くなる)
+  runningSpeed: boolean; // 本家の RunningSpeed (粘着性。1.75 px/f 以上でセット)
 }
 
 interface Enemy {
@@ -253,6 +257,7 @@ interface World {
   checkpointHit: boolean; // チェックポイントを通過したか
   time: number;
   stageT: number;
+  respawnSafeT: number; // チェックポイント復活直後の敵アクティブ化の猶予 (秒)。0 になるまで画面内の敵も動かない。
   clearing: boolean;
   clearT: number;
   clearPhase: number; // 0: 旗を滑り降りる, 1: 城へ歩く
@@ -313,7 +318,9 @@ function tone(
 }
 
 type SfxName =
-  | "jump"
+  | "jump" // 小マリオのジャンプ (本家: 38F・上昇スイープ)
+  | "jumpBig" // 大マリオのジャンプ (本家: 24F・短くキレがいい)
+  | "swim" // 水中の一かき (本家は踏みつけと同じ SwimStomp 音)
   | "coin"
   | "stomp"
   | "bump"
@@ -360,6 +367,32 @@ function noise(ctx: AudioContext, dur: number, vol: number, cutoff = 1200, delay
   }
 }
 
+/** 帯域が下がっていくノイズバースト (レンガ破壊用。本家は 32F で帯域が変化する)。 */
+function noiseSweep(ctx: AudioContext, dur: number, vol: number, cutoffFrom: number, cutoffTo: number, delay = 0) {
+  try {
+    const t0 = ctx.currentTime + delay;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.setValueAtTime(cutoffFrom, t0);
+    f.frequency.exponentialRampToValueAtTime(Math.max(40, cutoffTo), t0 + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(ctx.destination);
+    src.start(t0);
+  } catch {
+    /* 音が出なくても遊べる */
+  }
+}
+
 /**
  * [周波数(Hz), 長さ(秒)] の列を順に鳴らす。freq 0 は休符。scale で全体の
  * テンポを変える (パワーアップのファンファーレはコースクリアの倍速版)。
@@ -391,11 +424,39 @@ const WORLD_CLEAR_MEL: ReadonlyArray<readonly [number, number]> = [
   [622, 0.135], [466, 0.135], [392, 0.135], [622, 0.135], [466, 0.135], [392, 0.135], [622, 0.4],
   [698, 0.135], [698, 0.135], [698, 0.135], [784, 1.0],
 ];
-// ゲームオーバー: 地上 BGM の一節 (BPM100 からリタルダンドして解決しないまま終わる)。
+// ゲームオーバー: 本家通り (逆アセンブル GameOverMusData。3.6秒。休符が入るのが本家)
+// C5 休 休 G4 休 休 E4 A4 B4 A4 G#4 A#4 G#4 G4(長)
 const GAME_OVER_MEL: ReadonlyArray<readonly [number, number]> = [
-  [523, 0.6], [392, 0.6], [330, 0.4],
-  [440, 0.27], [494, 0.27], [440, 0.27],
-  [415, 0.4], [466, 0.4], [415, 0.4], [392, 1.2],
+  [523, 0.15], [0, 0.15], [0, 0.15], [392, 0.15], [0, 0.15], [0, 0.15],
+  [330, 0.3], [440, 0.2], [494, 0.2], [440, 0.2],
+  [415, 0.3], [466, 0.3], [415, 0.3], [392, 0.9],
+];
+
+// 本家キノコ取得ファンファーレ (逆アセンブル PowerUpGrabFreqData。27音・0.9秒。
+// 1音=2F。C5 G4 C5 E5 G5 C6 G5 G#4 C5 D#5 G#5 D#5 G#5 C6 D#6 G#6 D#6 A#4 D5 F5 A#5 F5 A#5 D6 F6 A#6 F6)
+const POWER_UP_ARP = [
+  523, 392, 523, 659, 784, 1047, 784, 415, 523, 622, 831, 622, 831, 1047,
+  1245, 1661, 1245, 466, 587, 698, 932, 698, 932, 1175, 1397, 1865, 1397,
+];
+// 本家キノコ生え (逆アセンブル PUp_VGrow_FreqData。16音・0.53秒。1音=2F。0は休符)
+// C4 休 G4 G#4 C#4 休 G#4 A4 D4 休 A4 A#4 D#4 休 A#4 B4
+const SPROUT_ARP = [
+  261, 0, 392, 415, 277, 0, 415, 440, 294, 0, 440, 466, 311, 0, 466, 494,
+];
+// 本家死亡ジングル (逆アセンブル DeathMusData + GroundM_P4CData。3.0秒。休符含む)
+// 休0.6 B4 0.15 F5 0.15 休0.15 F5 0.15 F5 0.2 E5 0.2 D5 0.2 C5 0.6 休0.6
+const DEATH_MEL: [number, number][] = [
+  [0, 0.6], [494, 0.15], [698, 0.15], [0, 0.15], [698, 0.15], [698, 0.2],
+  [659, 0.2], [587, 0.2], [523, 0.6], [0, 0.6],
+];
+// 本家タイムアップ直前ファンファーレ (逆アセンブル TimeRunOutMusData。3.73秒)
+// 残り100秒を切った瞬間に1回だけ鳴り、その後BGMが1.5倍速 (2/3テンポ) になる。
+const TIME_RUN_OUT_MEL: [number, number][] = [
+  [330, 0.133], [587, 0.133], [0, 0.133], [587, 0.133], [587, 0.133],
+  [0, 0.133], [349, 0.133], [622, 0.133], [0, 0.133], [622, 0.133],
+  [622, 0.133], [0, 0.133], [370, 0.133], [659, 0.133], [0, 0.133],
+  [659, 0.133], [659, 0.133], [0, 0.133], [698, 0.133], [0, 0.133],
+  [698, 1.067],
 ];
 
 function playSfx(muted: boolean, name: SfxName) {
@@ -404,38 +465,47 @@ function playSfx(muted: boolean, name: SfxName) {
   if (!ctx) return;
   switch (name) {
     case "jump":
-      // 本家は上昇するスイープ音
-      tone(ctx, 200, 0.18, "square", 0.05, 820);
+      // 本家: 小マリオのジャンプは 38F (0.63秒)。A4 (439Hz) から始まり上昇するスイープ。
+      tone(ctx, 440, 0.63, "square", 0.05, 1300);
+      break;
+    case "jumpBig":
+      // 本家: 大マリオのジャンプは 24F (0.4秒)。小と同じ上昇だが短く切れる (上昇しきらない)。
+      tone(ctx, 440, 0.4, "square", 0.05, 950);
+      break;
+    case "swim":
+      // 本家: 水中の一かきは踏みつけと同じ SwimStomp 音 (矩形波 439→270Hz・0.23秒)
+      tone(ctx, 439, 0.23, "square", 0.07, 270);
       break;
     case "coin":
-      // 本家通り B5 → E6
-      tone(ctx, 988, 0.07, "square", 0.07);
-      tone(ctx, 1319, 0.28, "square", 0.07, undefined, 0.07);
+      // 本家通り B5 (5F・0.083秒) → E6 (48F・0.8秒)。2音目が長いのが本家。
+      tone(ctx, 988, 0.083, "square", 0.07);
+      tone(ctx, 1319, 0.8, "square", 0.07, undefined, 0.083);
       break;
     case "stomp":
-      // 本家の踏みつけ音: 短いノイズの破裂 + 低いサム (ドンッ)。連鎖で少し高くなる。
-      noise(ctx, 0.09, 0.12, 1600);
-      tone(ctx, 420, 0.09, "square", 0.09, 70);
+      // 本家: 踏みつけは矩形波のドン (439→270Hz・0.23秒)。ノイズは入らない。
+      tone(ctx, 439, 0.23, "square", 0.09, 270);
       break;
     case "bump":
-      tone(ctx, 110, 0.07, "square", 0.07);
+      // 本家: G3 (196Hz) 10F (0.167秒)。終わりに少し上がる。
+      tone(ctx, 196, 0.167, "square", 0.09, 240);
       break;
     case "break":
-      noise(ctx, 0.18, 0.1, 1600);
+      // 本家: レンガ破壊は 32F (0.53秒) のノイズバースト (帯域が下がっていく)
+      noiseSweep(ctx, 0.53, 0.1, 3600, 700);
       break;
     case "power":
-      // 本家のパワーアップ・ファンファーレ = コースクリアのメロディを極端に速くしたもの
-      // (MarioWiki「Course Clear」参照)。約4倍速で鳴らす。
-      playMelody(ctx, COURSE_CLEAR_MEL, 0.25);
+      // 本家: キノコ取得は 27音の高速上昇アルペジオ (0.9秒。逆アセンブル PowerUpGrabFreqData)
+      POWER_UP_ARP.forEach((f, i) =>
+        tone(ctx, f, 0.033, "square", 0.06, undefined, i * 0.033),
+      );
       break;
     case "shrink":
-      tone(ctx, 600, 0.25, "square", 0.07, 120);
+      // 本家: ダメージ/土管は E6 (1316Hz) からの下降スイープ 47F (0.78秒)
+      tone(ctx, 1316, 0.78, "square", 0.07, 150);
       break;
     case "death":
-      // 本家の死亡ジングル (下降するライン)
-      [659, 587, 523, 440, 392, 330, 294, 262].forEach((f, i) =>
-        tone(ctx, f, 0.14, "square", 0.07, undefined, i * 0.13),
-      );
+      // 本家死亡ジングル (3.0秒。休→B4→F5→休→F5→F5→E5→D5→C5→休)
+      playMelody(ctx, DEATH_MEL, 1);
       break;
     case "clear":
       // 本家のコースクリア・ファンファーレ (C→Ab→Bb→C のアルペジオ。SMB1 逆アセンブルより)
@@ -450,15 +520,17 @@ function playSfx(muted: boolean, name: SfxName) {
       playMelody(ctx, GAME_OVER_MEL, 1);
       break;
     case "kick":
-      tone(ctx, 300, 0.08, "square", 0.07, 900);
+      // 本家: 甲羅キックは刻まれた (オンオフする) 矩形波 (466→269Hz・0.23秒)
+      tone(ctx, 466, 0.1, "square", 0.09);
+      tone(ctx, 269, 0.12, "square", 0.09, undefined, 0.11);
       break;
     case "fire":
-      tone(ctx, 900, 0.1, "square", 0.07, 300);
+      // 本家: ファイアボールは G3 (196Hz) からの速い上昇 5F (0.083秒)
+      tone(ctx, 196, 0.083, "square", 0.07, 800);
       break;
     case "warp":
-      [440, 554, 659, 880, 1109].forEach((f, i) =>
-        tone(ctx, f, 0.1, "square", 0.07, undefined, i * 0.06),
-      );
+      // 本家: 土管は E6 (1316Hz) からの下降スイープ 47F (0.78秒)。上昇アルペジオではない。
+      tone(ctx, 1316, 0.78, "square", 0.07, 150);
       break;
     case "star":
       [1047, 1319, 1568, 2093, 1568, 2093].forEach((f, i) =>
@@ -466,21 +538,25 @@ function playSfx(muted: boolean, name: SfxName) {
       );
       break;
     case "oneup":
-      // 本家通り E5 G5 E6 C6 D6 G6
-      [659, 784, 1319, 1047, 1175, 1568].forEach((f, i) =>
-        tone(ctx, f, 0.09, "square", 0.07, undefined, i * 0.08),
+      // 本家通り E6 G6 E7 C7 D7 G7。各 8F (0.133秒)。(以前は1オクターブ低かった)
+      [1319, 1568, 2637, 2093, 2349, 3136].forEach((f, i) =>
+        tone(ctx, f, 0.133, "square", 0.07, undefined, i * 0.133),
       );
       break;
     case "flag":
-      tone(ctx, 1200, 0.5, "square", 0.05, 280);
+      // 本家: 旗は A3 (220Hz) からの上昇スイープ 64F (1.07秒)
+      tone(ctx, 220, 1.07, "square", 0.06, 1100);
       break;
     case "pop":
-      noise(ctx, 0.25, 0.12, 2400);
-      tone(ctx, 1400, 0.12, "square", 0.05, 300);
+      // 本家: 花火は 2音の矩形波 (147Hz→294Hz。PlayBlast・32F)
+      tone(ctx, 147, 0.25, "square", 0.08);
+      tone(ctx, 294, 0.28, "square", 0.08, undefined, 0.25);
       break;
     case "sprout":
-      // パワーアップがブロックからせり出る音 (上昇スイープ)
-      tone(ctx, 300, 0.18, "square", 0.06, 1200);
+      // 本家: キノコ生えは階段状の上昇アルペジオ (16音・0.53秒。PUp_VGrow_FreqData)
+      SPROUT_ARP.forEach((f, i) => {
+        if (f > 0) tone(ctx, f, 0.033, "square", 0.06, undefined, i * 0.033);
+      });
       break;
     case "checkpoint":
       // 中間ポイント通過のチャイム (C5→G5)
@@ -501,7 +577,8 @@ function playSfx(muted: boolean, name: SfxName) {
 // 地下 BGM も同じ出典の Underworld メロディ (56 音のフルループ)。城は地下 BGM を流用。
 // スター中は Dm7→Cmaj7 のディスコ・アルペジオ (本家のスター BGM の和声進行。MarioWiki 参照)。
 
-const BGM_EIGHTH = 0.15; // 8分音符の長さ (秒)。BPM100 の 2/2 拍子
+// 8分音符の長さはテーマごとに違う (逆アセンブル music-data.asm の長さ表より)。
+// BgmTheme の下にある BGM_EIGHTH を参照。地上・地下: 9F (0.15秒)、水中: 8F、城: 5F。
 
 const GROUND_MEL: number[] = [
   76, 76, 0, 76, 0, 72, 76, 79, 0, 67, 0, 72, 67, 0, 64, 69,
@@ -555,7 +632,7 @@ const GROUND_BASS: number[] = [
 const UNDER_MEL: number[] = [
   60, 72, 57, 69, 58, 70, 0, 0, 60, 72, 57, 69, 58, 70, 0, 0,
   53, 65, 50, 62, 51, 63, 0, 0, 53, 65, 50, 62, 51, 63, 0,
-  0, 63, 61, 62, 61, 63, 63, 56, 55, 61, 60, 66, 65, 52, 70, 69,
+  0, 63, 61, 62, 61, 63, 63, 56, 55, 61, 60, 66, 65, 64, 70, 69,
   68, 63, 59, 58, 57, 56, 0, 0, 0,
 ];
 const UNDER_TEMPO: number[] = [
@@ -567,6 +644,52 @@ const UNDER_TEMPO: number[] = [
 /** 地下 BGM のベース (1 小節ごと)。 */
 const UNDER_BASS: number[] = [45, 41, 38, 40, 45, 41, 38, 40, 45, 41, 38, 40, 45, 45];
 
+/**
+ * 水中 BGM (本家の WaterMusData を逆アセンブルからデコード。3/4 ワルツ、67音・25.6秒ループ)。
+ * D4 E4 F#4 G4 A4 A#4 B4…と上がる優雅なメロディ。8分音符 = 8F (0.133秒)。
+ * 出典: Xkeeper0/smb1 src/music-data.asm (WaterMusData, ベース $08)。
+ */
+const WATER_MEL: number[] = [
+  62, 64, 66, 67, 69, 70, 71, 71, 71, 0, 71, 0, 71, 67, 76, 75,
+  76, 0, 67, 69, 71, 72, 74, 76, 75, 77, 76, 0, 67, 74, 73, 74,
+  0, 67, 69, 71, 72, 73, 74, 67, 77, 76, 0, 67, 79, 79, 79, 79,
+  81, 0, 79, 77, 77, 77, 77, 79, 0, 77, 76, 69, 71, 77, 76, 76,
+  76, 71, 72,
+];
+const WATER_TEMPO: number[] = [
+  6, 6, 6, 6, 6, 6, 12, 12, 12, 12, 12, 12, 3, 6, 2, 2,
+  2, 12, 12, 12, 12, 12, 12, 2, 3, 6, 1.5, 4, 12, 2, 2, 2,
+  12, 12, 12, 12, 12, 12, 2, 3, 6, 1.5, 4, 12, 2, 2, 2, 6,
+  12, 6, 12, 2, 2, 2, 6, 12, 6, 12, 2, 6, 6, 6, 12, 12,
+  4, 12, 2,
+];
+/** 水中 BGM のベース (ワルツ。1 小節 = 4分音符 3 個。ルート音の MIDI)。 */
+const WATER_BASS: number[] = [48, 43, 48, 41, 48, 43, 48, 48];
+
+/**
+ * 城 BGM (本家の CastleMusData を逆アセンブルからデコード。96音・8秒ループ)。
+ * G4 A#4 G4 A4…の緊迫した繰り返し。8分音符 = 5F (0.083秒)。全音テンポ 12。
+ * 出典: Xkeeper0/smb1 src/music-data.asm (CastleMusData, ベース $00)。
+ */
+const CASTLE_MEL: number[] = [
+  67, 70, 67, 69, 67, 62, 67, 69, 67, 70, 67, 71, 67, 70, 67, 69,
+  67, 70, 67, 69, 67, 62, 67, 69, 67, 70, 67, 71, 67, 70, 67, 69,
+  66, 69, 66, 62, 66, 69, 66, 70, 66, 69, 66, 70, 66, 69, 66, 62,
+  66, 69, 66, 62, 66, 69, 66, 70, 66, 69, 66, 70, 66, 69, 66, 62,
+  70, 74, 70, 75, 70, 74, 70, 73, 70, 74, 70, 73, 70, 72, 70, 73,
+  70, 74, 70, 75, 70, 74, 70, 73, 70, 74, 70, 73, 70, 72, 70, 73,
+];
+const CASTLE_TEMPO: number[] = [
+  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+  12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+];
+/** 城 BGM のベース (1 小節ごと。G マイナー)。 */
+const CASTLE_BASS: number[] = [43, 42, 43, 41];
+
 /** スター中のディスコ・アルペジオ (Dm7→Cmaj7 の繰り返し。本家のスター BGM
  * はこの 2 つのコードの 7th・ルートを使ったメロディ。MarioWiki「Invincibility BGM」参照)。 */
 const STAR_MEL: number[] = [
@@ -574,7 +697,16 @@ const STAR_MEL: number[] = [
   74, 77, 81, 84, 86, 84, 81, 77, 72, 76, 79, 83, 86, 83, 79, 76,
 ];
 
-type BgmTheme = "ground" | "underworld" | "star";
+type BgmTheme = "ground" | "underworld" | "castle" | "water" | "star";
+
+/** 各テーマの 8分音符の長さ (秒)。逆アセンブル music-data.asm の長さ表より。
+ * 地上・地下: 9F (BPM100 の 2/2 拍子)。水中: 8F (ワルツ)。城: 5F。 */
+const BGM_EIGHTH: Record<Exclude<BgmTheme, "star">, number> = {
+  ground: 0.15,
+  underworld: 0.15,
+  castle: 5 / 60,
+  water: 8 / 60,
+};
 
 function midiFreq(m: number): number {
   return 440 * 2 ** ((m - 69) / 12);
@@ -583,14 +715,19 @@ function midiFreq(m: number): number {
 let bgmTimer: ReturnType<typeof setInterval> | null = null;
 let bgmTheme: BgmTheme | null = null;
 let bgmHurry = false;
-let bgmSlow = false;
 let bgmNoteIdx = 0;
 let bgmNextTime = 0;
-let bgmBassPos = 0; // 4分音符の通し番号 (1 小節 = 2 個)
+let bgmBassPos = 0; // 4分音符の通し番号 (1 小節 = 2 個。水中は 3 個)
 let bgmBassNext = 0;
+let bgmDrumNext = 0; // ドラム (ノイズ) の次回予約時刻
+let bgmDrumPos = 0; // ドラムの 8分音符通し番号
+let hurryJinglePlayed = false; // 残り100秒ファンファーレを鳴らしたか
+let bgmSuspendedUntil = 0; // ファンファーレ中は BGM を止める (時刻)
 
 function bgmEighth(): number {
-  return BGM_EIGHTH * (bgmHurry ? 0.71 : 1) * (bgmSlow ? 1.3 : 1);
+  if (!bgmTheme || bgmTheme === "star") return 0.15;
+  // 本家のハリーアップは長さ表が 1 行上がり、テンポは 2/3 倍 (1.5倍速) になる。
+  return BGM_EIGHTH[bgmTheme] * (bgmHurry ? 2 / 3 : 1);
 }
 
 /** 1 音を予約する (メロディは矩形波、ベースは三角波)。 */
@@ -613,12 +750,55 @@ function bgmNote(ctx: AudioContext, freq: number, start: number, dur: number, ty
   }
 }
 
+/** BGM のドラム (短いノイズの刻み)。atTime は絶対時刻。 */
+function bgmDrumTick(ctx: AudioContext, atTime: number, vol: number) {
+  try {
+    const dur = 0.03;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.value = 2500;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(vol, atTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, atTime + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(ctx.destination);
+    src.start(atTime);
+  } catch {
+    /* 音が出なくても遊べる */
+  }
+}
+
 function bgmTick() {
   const ctx = ensureAudio();
   if (!ctx || !bgmTheme || bgmTimer == null) return;
   const eighth = bgmEighth();
-  const mel = bgmTheme === "ground" ? GROUND_MEL : bgmTheme === "underworld" ? UNDER_MEL : STAR_MEL;
-  const tempo = bgmTheme === "ground" ? GROUND_TEMPO : bgmTheme === "underworld" ? UNDER_TEMPO : null;
+  const mel =
+    bgmTheme === "ground"
+      ? GROUND_MEL
+      : bgmTheme === "underworld"
+        ? UNDER_MEL
+        : bgmTheme === "castle"
+          ? CASTLE_MEL
+          : bgmTheme === "water"
+            ? WATER_MEL
+            : STAR_MEL;
+  const tempo =
+    bgmTheme === "ground"
+      ? GROUND_TEMPO
+      : bgmTheme === "underworld"
+        ? UNDER_TEMPO
+        : bgmTheme === "castle"
+          ? CASTLE_TEMPO
+          : bgmTheme === "water"
+            ? WATER_TEMPO
+            : null;
   const noteEighth = bgmTheme === "star" ? 0.09 : eighth;
   // メロディを先読みで予約する
   while (bgmNextTime < ctx.currentTime + 0.15) {
@@ -629,32 +809,54 @@ function bgmTick() {
     bgmNextTime += step;
     bgmNoteIdx++;
   }
-  // ベース (スター中はなし。1 小節にルート→5度の 4分音符 2 個)
+  // ベース (スター中はなし。1 小節にルート→5度の 4分音符 2 個。水中はワルツで 3 個)
   if (bgmTheme !== "star") {
-    const bassRoots = bgmTheme === "ground" ? GROUND_BASS : UNDER_BASS;
+    const bassRoots =
+      bgmTheme === "ground"
+        ? GROUND_BASS
+        : bgmTheme === "underworld"
+          ? UNDER_BASS
+          : bgmTheme === "castle"
+            ? CASTLE_BASS
+            : WATER_BASS;
+    const perBar = bgmTheme === "water" ? 3 : 2;
     while (bgmBassNext < ctx.currentTime + 0.15) {
-      const bar = Math.floor(bgmBassPos / 2) % bassRoots.length;
+      const bar = Math.floor(bgmBassPos / perBar) % bassRoots.length;
       const root = bassRoots[bar];
-      const m = bgmBassPos % 2 === 0 ? root : root + 7;
+      const inBar = bgmBassPos % perBar;
+      const m = perBar === 3 ? (inBar === 1 ? root + 7 : root) : inBar === 0 ? root : root + 7;
       bgmNote(ctx, midiFreq(m), bgmBassNext, Math.max(0.08, eighth * 2 * 0.9), "triangle", 0.035);
       bgmBassNext += eighth * 2;
       bgmBassPos++;
     }
   }
+  // ドラム (ノイズチャンネル。本家の地上 BGM にある刻みと、水中の優しいワルツの刻み。
+  // 地下・城は本家通りドラムなし)
+  if (bgmTheme === "ground" || bgmTheme === "water") {
+    const drumStep = bgmTheme === "water" ? eighth * 2 : eighth;
+    const drumVol = bgmTheme === "water" ? 0.012 : 0.02;
+    while (bgmDrumNext < ctx.currentTime + 0.15) {
+      const accent = bgmDrumPos % (bgmTheme === "water" ? 3 : 4) === 0;
+      bgmDrumTick(ctx, bgmDrumNext, accent ? drumVol * 1.6 : drumVol);
+      bgmDrumNext += drumStep;
+      bgmDrumPos++;
+    }
+  }
 }
 
-function startBgm(theme: BgmTheme, hurry: boolean, slow: boolean) {
-  if (bgmTheme === theme && bgmHurry === hurry && bgmSlow === slow && bgmTimer != null) return;
+function startBgm(theme: BgmTheme, hurry: boolean) {
+  if (bgmTheme === theme && bgmHurry === hurry && bgmTimer != null) return;
   stopBgm();
   const ctx = ensureAudio();
   if (!ctx) return;
   bgmTheme = theme;
   bgmHurry = hurry;
-  bgmSlow = slow;
   bgmNoteIdx = 0;
   bgmBassPos = 0;
+  bgmDrumPos = 0;
   bgmNextTime = ctx.currentTime + 0.06;
   bgmBassNext = bgmNextTime;
+  bgmDrumNext = bgmNextTime;
   bgmTimer = setInterval(bgmTick, 30);
   bgmTick();
 }
@@ -671,15 +873,26 @@ function stopBgm() {
  * 毎フレーム呼ぶ BGM の同期。playing でなければ止め、スター中はスター BGM、
  * タイム 100 未満は速くする (本家通り「急げ！」でテンポアップ)。
  * テーマ・速さが変わったときだけ再開する。
+ * 残り100秒を切った瞬間は本家通りファンファーレを1回鳴らし、その間 BGM を止める。
  */
-function syncBgm(muted: boolean, theme: BgmTheme, slow: boolean, playing: boolean, star: boolean, timeLeft: number) {
+function syncBgm(muted: boolean, theme: BgmTheme, playing: boolean, star: boolean, timeLeft: number) {
   if (!playing || muted) {
     stopBgm();
     return;
   }
+  if (timeLeft >= 100) hurryJinglePlayed = false;
+  const ctx = ensureAudio();
+  if (timeLeft < 100 && !hurryJinglePlayed && !star && ctx) {
+    hurryJinglePlayed = true;
+    stopBgm();
+    playMelody(ctx, TIME_RUN_OUT_MEL, 1);
+    bgmSuspendedUntil = ctx.currentTime + 3.73;
+    return;
+  }
+  if (ctx && ctx.currentTime < bgmSuspendedUntil) return;
   const t = star ? "star" : theme;
   const hurry = timeLeft < 100;
-  startBgm(t, hurry, slow);
+  startBgm(t, hurry);
 }
 
 // ---- ワールド生成 ----
@@ -707,11 +920,116 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     jumpHeld: false,
     prevJump: false,
     prevY: 0,
+    crouching: false,
+    runningSpeed: false,
   };
 }
 
 /** クリア済みステージの保存キー (ワールドマップ用)。 */
 const CLEARED_KEY = "xcord.mario.cleared";
+
+// ---- Mario autosave (オートセーブ) ----
+/** 進行中のセーブキー (バージョン付き)。 */
+const SAVE_KEY = "xcord:mario:save:v1";
+const SAVE_VERSION = 1;
+
+/** オートセーブの内容。checkpoint が null ならステージ最初から再開する。 */
+type MarioSave = {
+  v: number;
+  stageIdx: number;
+  score: number;
+  coins: number;
+  lives: number;
+  big: boolean;
+  fire: boolean;
+  checkpoint: { x: number; y: number } | null;
+  timeLeft: number;
+};
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+/** セーブを読み込む。壊れていたりバージョンが違えば null (最初から始める)。 */
+function loadMarioSave(): MarioSave | null {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const d: unknown = JSON.parse(raw);
+    if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+    const o = d as Record<string, unknown>;
+    if (o.v !== SAVE_VERSION) return null;
+    const stageIdx = o.stageIdx;
+    const score = o.score;
+    const coins = o.coins;
+    const lives = o.lives;
+    const big = o.big;
+    const fire = o.fire;
+    const timeLeft = o.timeLeft;
+    if (typeof stageIdx !== "number" || !Number.isInteger(stageIdx) || stageIdx < 0 || stageIdx >= MARIO_LEVELS.length) return null;
+    if (!isFiniteNum(score) || score < 0) return null;
+    if (!isFiniteNum(coins) || coins < 0 || !Number.isInteger(coins)) return null;
+    if (typeof lives !== "number" || !Number.isInteger(lives) || lives < 1 || lives > 99) return null;
+    if (typeof big !== "boolean" || typeof fire !== "boolean") return null;
+    if (!isFiniteNum(timeLeft) || timeLeft <= 0 || timeLeft > 999) return null;
+    let checkpoint: MarioSave["checkpoint"] = null;
+    if (o.checkpoint != null) {
+      if (typeof o.checkpoint !== "object" || Array.isArray(o.checkpoint)) return null;
+      const c = o.checkpoint as Record<string, unknown>;
+      const cx = c.x;
+      const cy = c.y;
+      if (!isFiniteNum(cx) || !isFiniteNum(cy) || cx < 0 || cy < 0 || cx > 20000 || cy > 2000) return null;
+      checkpoint = { x: cx, y: cy };
+    }
+    return {
+      v: SAVE_VERSION,
+      stageIdx,
+      score,
+      coins,
+      lives,
+      big,
+      fire,
+      checkpoint,
+      timeLeft,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** セーブを書き込む (失敗しても遊べる)。 */
+function writeMarioSave(data: Omit<MarioSave, "v">): void {
+  try {
+    const save: MarioSave = { ...data, v: SAVE_VERSION };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+  } catch {
+    /* 保存できなくても遊べる */
+  }
+}
+
+/** ワールドの現在状態をオートセーブする。 */
+function saveMarioProgress(w: World): void {
+  writeMarioSave({
+    stageIdx: w.stageIdx,
+    score: w.score,
+    coins: w.coinCount,
+    lives: w.lives,
+    big: w.player.big,
+    fire: w.player.fire,
+    checkpoint: w.checkpointHit ? { x: w.respawnX, y: w.respawnY } : null,
+    timeLeft: w.timeLeft,
+  });
+}
+
+/** セーブを消す (ゲームオーバー・全クリ・新規ゲーム開始時)。 */
+function clearMarioSave(): void {
+  try {
+    localStorage.removeItem(SAVE_KEY);
+  } catch {
+    /* 消せなくても遊べる */
+  }
+}
+// ---- /Mario autosave ----
 
 /** ステージ開始時の持ち越し (スコア・コイン・残機 + パワーアップ状態・残り時間)。 */
 interface Carry {
@@ -772,9 +1090,9 @@ function createWorld(
         t2: e.kind === "lakitu" ? 1.5 + Math.random() * 1.5 : e.kind === "hammer" ? 1 + Math.random() : 0,
       };
     })
-    // 復活時はマリオの周囲 160px (5タイル) 以内に敵を再出現させない (リスキル防止)。
-    // 画面に入る前から敵が歩き出して密集することも activation で防ぐ。
-    .filter((en) => !respawn || Math.abs(en.x - respawn.x) >= 160);
+    // 復活時はマリオの周囲 320px (10タイル) 以内に敵を再出現させない (リスキル防止)。
+    // 160px だと亀 (55px/s) が無敵 2 秒の切れる 0.9 秒後に到達してしまい、まだリスキルされた。
+    .filter((en) => !respawn || Math.abs(en.x - respawn.x) >= 320);
   const coins: CoinEnt[] = level.coins.map((c, i) => ({ x: c.x, y: c.y, taken: false, phase: i * 0.35 }));
   const player = makePlayer(respawn ? respawn.x : level.spawnX, respawn ? respawn.y : level.spawnY);
   if (respawn) player.invuln = 2; // 復活直後の無敵 (本家の復活時無敵に相当。点滅表示は描画側で対応済み)
@@ -850,6 +1168,7 @@ function createWorld(
     checkpointHit: !!respawn,
     time: 0,
     stageT: respawn ? 2 : 0, // チェックポイント復活では開始バナーを出さない
+    respawnSafeT: respawn ? 2.5 : 0, // チェックポイント復活直後は 2.5 秒間、敵をアクティブ化しない (リスキル防止)
     clearing: false,
     clearT: 0,
     clearPhase: 0,
@@ -1012,6 +1331,26 @@ function moveY(
   return { landed, bump };
 }
 
+/** しゃがみから立とうとする。頭上に天井がなければ高さを戻して true、あれば false。
+ * 小さいマリオのしゃがみは見た目だけ (高さは変わらない) なので常に立てる。 */
+function tryStandUp(w: World, p: Player): boolean {
+  const fullH = p.big ? BIG_H : SMALL_H;
+  if (p.h >= fullH) return true;
+  const newTop = p.y + p.h - fullH; // 立ったときの頭の y
+  const left = Math.floor((p.x + 0.01) / TILE);
+  const right = Math.floor((p.x + p.w - 0.01) / TILE);
+  const topRow = Math.floor(newTop / TILE);
+  const bottomRow = Math.floor((p.y + p.h - 0.01) / TILE);
+  for (let ty = topRow; ty <= bottomRow; ty++) {
+    for (let tx = left; tx <= right; tx++) {
+      if (isSolid(tileAt(w, tx, ty))) return false;
+    }
+  }
+  p.y = newTop;
+  p.h = fullH;
+  return true;
+}
+
 // ---- ゲームプレイ ----
 
 function addScore(w: World, n: number, x?: number, y?: number, text?: string) {
@@ -1161,7 +1500,8 @@ function stompEnemy(w: World, e: Enemy) {
   // トゲゾー・ゲッソーは踏めない (本家通り、踏むとダメージ)
   if (e.kind === "spiny" || e.kind === "blooper") {
     hurtPlayer(w);
-    p.vy = -320;
+    // 小マリオで踏んで死んだ場合、死亡ジャンプ (-560) を上書きしない
+    if (!p.dead) p.vy = -320;
     return;
   }
   // パタパタは踏むとノコノコになる (本家通り)
@@ -1259,7 +1599,12 @@ function hurtPlayer(w: World) {
     playSfx(w.muted, "shrink");
   } else if (p.big) {
     p.big = false;
-    p.y += BIG_H - SMALL_H;
+    // しゃがみ中はしゃがみ高さ (32) から小さくなる
+    if (p.crouching) {
+      p.y += CROUCH_H - SMALL_H;
+    } else {
+      p.y += BIG_H - SMALL_H;
+    }
     p.h = SMALL_H;
     p.invuln = 2;
     playSfx(w.muted, "shrink");
@@ -1275,6 +1620,7 @@ function die(w: World, timeUp = false) {
   p.deadT = 0;
   p.vy = -560;
   p.vx = 0;
+  p.crouching = false;
   w.timeUp = timeUp;
   playSfx(w.muted, "death");
 }
@@ -1412,7 +1758,8 @@ function updateBoss(w: World, dt: number) {
       killBowser(w);
     } else {
       hurtPlayer(w);
-      p.vy = -320; // 少し跳ね返す
+      // 小マリオで触れて死んだ場合、死亡ジャンプ (-560) を上書きしない
+      if (!p.dead) p.vy = -320; // 少し跳ね返す
     }
   }
   // 斧のラインを越えたら橋が崩れる (斧に触れたのと同じ)
@@ -1457,6 +1804,7 @@ function update(
 ) {
   w.time += dt;
   w.stageT += dt;
+  if (w.respawnSafeT > 0) w.respawnSafeT -= dt;
   updateFx(w, dt);
   const p = w.player;
 
@@ -1590,19 +1938,52 @@ function update(
   // 逆方向に入力するとスキッド (2 倍のブレーキ + 土煙)。
   const inp = w.input;
   const swim = w.level.spec.theme === "water";
-  // ダッシュの猶予 (B を離してから 9F はダッシュ扱い。本家通り)
-  if (inp.run) w.runT = RUN_GRACE;
+  // ダッシュの猶予 (B を押しながら地上で進む方向を押すと 10F セットされ、
+  // 条件が外れると 1F ずつ減る。本家通り)
+  const dirHeld = inp.left !== inp.right; // 左右どちらかだけ押している
+  const movingDir = p.vx > 0 ? 1 : p.vx < 0 ? -1 : 0;
+  const inputDir = inp.right && !inp.left ? 1 : inp.left && !inp.right ? -1 : 0;
+  if (inp.run && p.onGround && dirHeld) w.runT = RUN_GRACE;
   else if (w.runT > 0) w.runT -= dt;
   const dashing = inp.run || w.runT > 0;
-  const fast = Math.abs(p.vx) >= JUMP_SPEED_STEPS[3]; // まだダッシュ速度が残っている
+  // RunningSpeed は粘着性: 1.75 px/f 以上でセットされ、進む方向を押しながら
+  // 1.75 未満に落ちたときにだけ解除される (本家通り)。
+  if (Math.abs(p.vx) >= JUMP_SPEED_STEPS[3]) p.runningSpeed = true;
+  else if (inputDir !== 0 && inputDir === movingDir) p.runningSpeed = false;
+  const fast = p.runningSpeed;
   const maxSpeed = swim ? WALK_MAX : dashing ? RUN_MAX : WALK_MAX; // 水中は歩き速度まで
-  const groundAccel = swim ? ACCEL_WALK : dashing ? ACCEL_RUN : fast ? ACCEL_FAST : ACCEL_WALK;
-  const skidDecel = swim ? SKID_WALK : dashing ? SKID_RUN : fast ? SKID_FAST : SKID_WALK;
-  const airAccel = swim ? ACCEL_WALK : Math.abs(p.vx) >= JUMP_SPEED_STEPS[3] ? ACCEL_RUN : dashing ? ACCEL_FAST : ACCEL_WALK;
+  // 地上加速: 進む方向を押すときは B/猶予中ならダッシュ加速、そうでなければ歩き加速。
+  // (本家は $D0 を進む方向の加速には使わない)
+  const groundAccel = swim ? ACCEL_WALK : dashing ? ACCEL_RUN : ACCEL_WALK;
+  // スキッド (反転ブレーキ): 摩擦値の 2 倍。反対方向を押すときの摩擦は
+  // $98 (歩き) か RunningSpeed 時の $D0 なので、最大でも 2×$D0。
+  const skidDecel = swim ? SKID_WALK : fast ? SKID_FAST : SKID_WALK;
+  // 空中加速: 本家は速度だけで決まる (1.5625 px/f 以上ならダッシュ加速)。B は関係ない。
+  const airAccel = swim ? ACCEL_WALK : Math.abs(p.vx) >= JUMP_SPEED_STEPS[2] ? ACCEL_RUN : ACCEL_WALK;
   const airMax = Math.abs(p.vx) >= JUMP_SPEED_STEPS[3] ? RUN_MAX : WALK_MAX;
   const accel = p.onGround ? groundAccel : airAccel;
   const cap = p.onGround ? maxSpeed : airMax;
-  if (inp.left && !inp.right) {
+  // しゃがみ (本家通り)。地上で下キーを押すとしゃがみ、離すと立つ。
+  // しゃがみ中は横移動・ジャンプできない。天井がある場所では立てない。
+  const canCrouch = p.onGround && !p.dead && !swim;
+  if (p.crouching && !p.onGround) {
+    // 空中にいる間はしゃがみを解除する (天井があればそのまま)
+    if (tryStandUp(w, p)) p.crouching = false;
+  } else if (canCrouch && inp.down && !p.crouching) {
+    p.crouching = true;
+    if (p.big) {
+      p.y += BIG_H - CROUCH_H;
+      p.h = CROUCH_H;
+    }
+  } else if (p.crouching && !inp.down) {
+    if (tryStandUp(w, p)) p.crouching = false;
+  }
+  if (p.crouching) {
+    // しゃがみ中は横移動できない (本家通り)。速度は素早く 0 にする。
+    const s = Math.sign(p.vx);
+    p.vx -= s * SKID_WALK * dt;
+    if (Math.sign(p.vx) !== s) p.vx = 0;
+  } else if (inp.left && !inp.right) {
     if (p.onGround && p.vx > 60) {
       p.vx = Math.max(p.vx - skidDecel * dt, -cap);
       if (Math.random() < dt * 14) {
@@ -1643,14 +2024,17 @@ function update(
     }
     p.facing = 1;
   } else if (p.onGround) {
-    // 離したときは加速値で減速する (本家通り、滑る)
+    // 離したときは摩擦で減速する (本家通り、滑る)。B を押していても
+    // 無入力時の減速は $98 か RunningSpeed 時の $D0 で、$E4 ではない。
     const s = Math.sign(p.vx);
-    p.vx -= s * groundAccel * dt;
+    const decel = swim ? ACCEL_WALK : fast ? ACCEL_FAST : ACCEL_WALK;
+    p.vx -= s * decel * dt;
     if (Math.sign(p.vx) !== s) p.vx = 0;
   }
 
-  // ジャンプ (本家通り、離陸時の横速度で 5 段階の初速・重力が決まる)
-  if (p.jumpBuffer > 0 && (p.onGround || p.coyote > 0)) {
+  // ジャンプ (本家通り、離陸時の横速度で 5 段階の初速・重力が決まる)。
+  // しゃがみ中はジャンプできない (本家通り)。
+  if (p.jumpBuffer > 0 && !p.crouching && (p.onGround || p.coyote > 0)) {
     const ax = Math.abs(p.vx);
     let row = 0;
     for (let i = 0; i < JUMP_SPEED_STEPS.length; i++) {
@@ -1663,13 +2047,13 @@ function update(
     p.onGround = false;
     p.coyote = 0;
     p.jumpBuffer = 0;
-    playSfx(w.muted, "jump");
+    playSfx(w.muted, p.big ? "jumpBig" : "jump");
   } else if (swim && p.jumpBuffer > 0 && w.swimT <= 0) {
     // 水中: 地面がなくてもジャンプボタンで一かき泳ぐ
     p.vy = SWIM_STROKE;
     p.jumpBuffer = 0;
     w.swimT = SWIM_STROKE_CD;
-    playSfx(w.muted, "jump");
+    playSfx(w.muted, "swim");
   }
 
   // ファイアボール発射 (ファイアマリオ時、Xキー / 🔥ボタン)
@@ -1694,12 +2078,23 @@ function update(
     }
   }
 
-  // 重力 (本家通り)。ジャンプ中はボタン押下中だけ軽い重力で、
+  // 移動前の y を保存 (踏みつけ判定: 前フレームの足が敵の上端より上にあれば踏み)
+  p.prevY = p.y;
+  const vyBefore = p.vy;
+  const wasGround = p.onGround;
+  p.onGround = false;
+  moveX(w, p, dt);
+  if (p.x < 0) p.x = 0;
+  const maxX = w.level.width * TILE - p.w;
+  if (p.x > maxX) p.x = maxX;
+  const res = moveY(w, p, dt);
+  // 重力 (本家通り、移動のあとに適用する。離陸フレームは初速のまま動くので
+  // ジャンプが本家の高さになる)。ジャンプ中はボタン押下中だけ軽い重力で、
   // 離した瞬間に重い重力へ切り替わり、そのジャンプでは二度と軽くならない。
   // 下降中は常に重い重力。水中はゆっくり沈むだけ。
   let grav: number;
   if (swim) {
-    grav = SWIM_GRAV;
+    grav = p.vy < 0 ? SWIM_GRAV_RISE : SWIM_GRAV_FALL;
   } else if (p.vy < 0 && p.jumpHeld && inp.jump && p.prevJump) {
     grav = JUMP_ROWS[p.jumpRow].gRise;
   } else {
@@ -1709,15 +2104,6 @@ function update(
   p.vy = Math.min(p.vy + grav * dt, swim ? SWIM_MAX_FALL : MAX_FALL);
   if (p.vy >= 0) p.jumpHeld = false;
   p.prevJump = inp.jump;
-  // 移動前の y を保存 (踏みつけ判定: 前フレームの足が敵の上端より上にあれば踏み)
-  p.prevY = p.y;
-  const vyBefore = p.vy;
-  p.onGround = false;
-  moveX(w, p, dt);
-  if (p.x < 0) p.x = 0;
-  const maxX = w.level.width * TILE - p.w;
-  if (p.x > maxX) p.x = maxX;
-  const res = moveY(w, p, dt);
   if (res.landed) {
     p.onGround = true;
     p.coyote = COYOTE;
@@ -1746,6 +2132,15 @@ function update(
         });
       }
     }
+  } else if (wasGround) {
+    // 地面から離れた (穴に落ちた)。そのときの横速度で行を決め直す (本家通り)。
+    // 落下中の重力はこの行になる。
+    const ax = Math.abs(p.vx);
+    let row = 0;
+    for (let i = 0; i < JUMP_SPEED_STEPS.length; i++) {
+      if (ax >= JUMP_SPEED_STEPS[i]) row = i + 1;
+    }
+    p.jumpRow = row;
   }
   if (res.bump) activateBlock(w, res.bump.tx, res.bump.ty);
   if (p.onGround && Math.abs(p.vx) > 20) p.runPhase += dt * Math.abs(p.vx) * 0.06;
@@ -1757,6 +2152,8 @@ function update(
     // 本家通り、画面に入るまで敵は動かない。画面外で歩き続けると亀がクリボーに
     // 追いついて密集し、復活地点に集まってリスキルになるのを防ぐ。
     if (!e.active) {
+      // 復活直後の安全時間中は敵をアクティブ化しない (亀が歩いてきてリスキルになるのを防ぐ)
+      if (w.respawnSafeT > 0) continue;
       if (e.x < w.cameraX + VIEW_W + 48) e.active = true;
       else continue;
     }
@@ -1828,7 +2225,8 @@ function update(
       e.vy = phase < 0.35 ? -110 : 55;
       e.x += e.vx * dt;
       e.y += e.vy * dt;
-      if (e.x < w.cameraX - 120 || e.x > w.level.width * TILE) e.alive = false;
+      // y は正味下向きに漂うため、画面下に沈んだら消す (歩行型と同じ境界)
+      if (e.x < w.cameraX - 120 || e.x > w.level.width * TILE || e.y > LEVEL_ROWS * TILE + 80) e.alive = false;
       continue;
     }
     if (e.kind === "hammer") {
@@ -2030,8 +2428,14 @@ function update(
         playSfx(w.muted, "power");
         if (!p.big) {
           p.big = true;
-          p.y -= BIG_H - SMALL_H;
-          p.h = BIG_H;
+          // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
+          if (p.crouching) {
+            p.y -= CROUCH_H - SMALL_H;
+            p.h = CROUCH_H;
+          } else {
+            p.y -= BIG_H - SMALL_H;
+            p.h = BIG_H;
+          }
         }
         p.fire = true;
         w.texts.push({
@@ -2045,8 +2449,14 @@ function update(
         playSfx(w.muted, "power");
         if (!p.big) {
           p.big = true;
-          p.y -= BIG_H - SMALL_H;
-          p.h = BIG_H;
+          // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
+          if (p.crouching) {
+            p.y -= CROUCH_H - SMALL_H;
+            p.h = CROUCH_H;
+          } else {
+            p.y -= BIG_H - SMALL_H;
+            p.h = BIG_H;
+          }
         }
       }
       for (let i = 0; i < 10; i++) {
@@ -2227,7 +2637,9 @@ function update(
     w.cameraX,
     Math.min(p.x + p.w / 2 - VIEW_W * 0.42, w.level.width * TILE - VIEW_W),
   );
-  w.cameraX += (target - w.cameraX) * Math.min(1, dt * 8);
+  // カメラは本家通りマリオにぴったり付いてくる (遅れて追いかけない)。
+  // 後ろには戻らない。
+  w.cameraX = target;
 }
 
 // ---- 描画 (すべてオリジナルのキャンバス描画) ----
@@ -3481,6 +3893,49 @@ function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   ctx.scale(p.facing, 1);
   const legSwing = p.onGround && Math.abs(p.vx) > 20 ? Math.sin(p.runPhase) * 3 * s : 0;
   const air = !p.onGround;
+  if (p.crouching) {
+    // しゃがみポーズ: 膝を曲げ、体を前にかがめた姿勢 (本家 SMB1 のしゃがみ)
+    // 靴 (前後に開いた足)
+    ctx.fillStyle = "#6b3f17";
+    ctx.fillRect(-11 * s, h - 4 * s, 8 * s, 4 * s);
+    ctx.fillRect(3 * s, h - 4 * s, 8 * s, 4 * s);
+    // 脚 (曲げた膝)
+    ctx.fillStyle = overalls;
+    ctx.fillRect(-9 * s, h - 11 * s, 6 * s, 8 * s);
+    ctx.fillRect(3 * s, h - 11 * s, 6 * s, 8 * s);
+    // 体 (かがんだ胴体)
+    ctx.fillStyle = "#e52521";
+    ctx.fillRect(-7 * s, h * 0.38, 17 * s, h * 0.22);
+    ctx.fillStyle = overalls;
+    ctx.fillRect(-6 * s, h * 0.55, 16 * s, h * 0.22);
+    // 腕 (前に出した腕)
+    ctx.fillStyle = "#e52521";
+    ctx.fillRect(7 * s, h * 0.45, 8 * s, 3 * s);
+    ctx.fillRect(-11 * s, h * 0.5, 5 * s, 3 * s);
+    // 顔 (低い位置)
+    ctx.fillStyle = "#ffcf9e";
+    ctx.fillRect(-5 * s, h * 0.06, 15 * s, h * 0.32);
+    // ヒゲ
+    ctx.fillStyle = "#3a2408";
+    ctx.fillRect(3 * s, h * 0.28, 7 * s, 2.5 * s);
+    // 目
+    ctx.fillStyle = "#222";
+    ctx.fillRect(5 * s, h * 0.14, 2.5 * s, 3.5 * s);
+    // 帽子
+    ctx.fillStyle = "#e52521";
+    ctx.beginPath();
+    ctx.arc(2 * s, h * 0.08, 8 * s, Math.PI, 0);
+    ctx.fill();
+    ctx.fillRect(-6 * s, h * 0.06, 16 * s, 2.5 * s);
+    ctx.fillRect(6 * s, h * 0.06, 7 * s, 2.5 * s);
+    // 帽子の白丸
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.arc(1 * s, h * 0.0, 3 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
   // 靴
   ctx.fillStyle = "#6b3f17";
   if (air) {
@@ -3815,6 +4270,10 @@ export default function MarioBros() {
       return [];
     }
   });
+  /** オートセーブ (タイトル画面の「つづきから」用。タイトルを開くたびに読み直す)。 */
+  const [save, setSave] = useState<MarioSave | null>(() => loadMarioSave());
+  /** 最後にチェックポイントセーブした場所 (重複保存の防止用)。 */
+  const savedCpRef = useRef({ stageIdx: -1, x: -1 });
 
   /** ステージをクリア済みとして記録する (ワールドマップ用)。 */
   const markCleared = useCallback((id: string) => {
@@ -3843,6 +4302,9 @@ export default function MarioBros() {
 
   const startGame = useCallback(
     (stageIdx: number) => {
+      // 新規ゲーム開始: 古いセーブを消し、最初からの状態を保存する。
+      clearMarioSave();
+      savedCpRef.current = { stageIdx: -1, x: -1 };
       const w = createWorld(
         MARIO_LEVELS[stageIdx],
         stageIdx,
@@ -3850,6 +4312,17 @@ export default function MarioBros() {
         mutedRef.current,
       );
       worldRef.current = w;
+      writeMarioSave({
+        stageIdx,
+        score: 0,
+        coins: 0,
+        lives: START_LIVES,
+        big: false,
+        fire: false,
+        checkpoint: null,
+        timeLeft: MARIO_LEVELS[stageIdx].timeLimit,
+      });
+      setSave(loadMarioSave());
       setClearInfo(null);
       setGameOverScore(0);
       changePhase("playing");
@@ -3858,7 +4331,30 @@ export default function MarioBros() {
     [changePhase],
   );
 
-  /** コンティニュー: 現在のワールドの 1 面から再開 (スコアは引き継ぎ、残機は 3)。本家通り。 */
+  /** オートセーブから再開する (保存されたステージ＋チェックポイントから)。 */
+  const resumeGame = useCallback(
+    (s: MarioSave) => {
+      const w = createWorld(
+        MARIO_LEVELS[s.stageIdx],
+        s.stageIdx,
+        { score: s.score, coins: s.coins, lives: s.lives, big: s.big, fire: s.fire, timeLeft: s.timeLeft },
+        mutedRef.current,
+        s.checkpoint ? { x: s.checkpoint.x, y: s.checkpoint.y } : undefined,
+      );
+      worldRef.current = w;
+      // 再開直後にチェックポイントセーブが重複しないよう、保存済み位置を合わせておく。
+      savedCpRef.current = s.checkpoint
+        ? { stageIdx: s.stageIdx, x: s.checkpoint.x }
+        : { stageIdx: -1, x: -1 };
+      setClearInfo(null);
+      setGameOverScore(0);
+      changePhase("playing");
+      playSfx(mutedRef.current, "power");
+    },
+    [changePhase],
+  );
+
+  /** コンティニュー: 現在のワールドの 1 面から再開 (スコアは引き継ぎ、残機は 5 = START_LIVES)。本家通り。 */
   const continueGame = useCallback(() => {
     const w = worldRef.current;
     const stageIdx = w ? w.stageIdx : gameOverStage;
@@ -3872,6 +4368,19 @@ export default function MarioBros() {
       { score, coins, lives: START_LIVES },
       mutedRef.current,
     );
+    // コンティニュー後の進行もオートセーブする (途中でやめても続きから再開できる)。
+    savedCpRef.current = { stageIdx: -1, x: -1 };
+    writeMarioSave({
+      stageIdx: firstIdx,
+      score,
+      coins,
+      lives: START_LIVES,
+      big: false,
+      fire: false,
+      checkpoint: null,
+      timeLeft: MARIO_LEVELS[firstIdx].timeLimit,
+    });
+    setSave(loadMarioSave());
     setClearInfo(null);
     setGameOverScore(0);
     changePhase("playing");
@@ -3946,6 +4455,11 @@ export default function MarioBros() {
   }, []);
 
   // ゲームループ + キーボード
+  // タイトル画面を開くたびにセーブを読み直す (「つづきから」ボタンの表示を最新に保つ)。
+  useEffect(() => {
+    if (phase === "title") setSave(loadMarioSave());
+  }, [phase]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -3966,99 +4480,152 @@ export default function MarioBros() {
 
     let raf = 0;
     let last = performance.now();
+    let acc = 0;
     const loop = (now: number) => {
-      const dt = Math.min(0.033, (now - last) / 1000);
+      // 固定タイムステップ (本家は 60fps 固定)。可変 dt だとジャンプの高さや
+      // 加速がリフレッシュレートで変わってしまうため、1/60 秒ずつ進める。
+      const frameDt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      const w = worldRef.current;
+      acc += frameDt;
+      let w = worldRef.current;
       if (w && phaseRef.current === "playing") {
-        update(
-          w,
-          dt,
-          (info) => {
-            // ステージクリア
-            const total = w.score;
-            const lastStage = w.stageIdx >= MARIO_LEVELS.length - 1;
-            markCleared(MARIO_LEVELS[w.stageIdx].id);
-            setClearInfo({ ...info, total, last: lastStage });
-            if (total > 0) {
-              reportGameResult("mario", "win", {
-                record: { key: "mario:score", value: total, lowerIsBetter: false },
-              });
-            }
-            changePhase("clear");
-          },
-          () => {
-            // 死亡アニメ終了
-            w.lives -= 1;
-            if (w.lives <= 0) {
-              if (w.score > 0) {
-                reportGameResult("mario", "lose", {
-                  record: { key: "mario:score", value: w.score, lowerIsBetter: false },
+        let steps = 0;
+        while (acc >= STEP && steps < 5) {
+          const cur = worldRef.current;
+          if (!cur || phaseRef.current !== "playing") break;
+          acc -= STEP;
+          steps++;
+          update(
+            cur,
+            STEP,
+            (info) => {
+              // ステージクリア
+              const total = cur.score;
+              const lastStage = cur.stageIdx >= MARIO_LEVELS.length - 1;
+              markCleared(MARIO_LEVELS[cur.stageIdx].id);
+              if (lastStage) {
+                // 全クリ: セーブを消す。
+                clearMarioSave();
+                setSave(null);
+              } else {
+                // 次ステージの開始状態を保存する (スコア・残機・パワーアップを引き継ぎ)。
+                const next = cur.stageIdx + 1;
+                writeMarioSave({
+                  stageIdx: next,
+                  score: cur.score,
+                  coins: cur.coinCount,
+                  lives: cur.lives,
+                  big: cur.player.big,
+                  fire: cur.player.fire,
+                  checkpoint: null,
+                  timeLeft: MARIO_LEVELS[next].timeLimit,
+                });
+                setSave(loadMarioSave());
+              }
+              setClearInfo({ ...info, total, last: lastStage });
+              if (total > 0) {
+                reportGameResult("mario", "win", {
+                  record: { key: "mario:score", value: total, lowerIsBetter: false },
                 });
               }
-              setGameOverScore(w.score);
-              setGameOverStage(w.stageIdx);
-              // 本家通り、死亡ジングルのあとにゲームオーバーのジングルが鳴る
-              playSfx(w.muted, "gameover");
-              changePhase("gameover");
-            } else {
-              // チェックポイントを通過していればそこから復活する
-              worldRef.current = createWorld(
-                MARIO_LEVELS[w.stageIdx],
-                w.stageIdx,
-                { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire },
-                w.muted,
-                w.checkpointHit ? { x: w.respawnX, y: w.respawnY } : undefined,
+              changePhase("clear");
+            },
+            () => {
+              // 死亡アニメ終了
+              cur.lives -= 1;
+              if (cur.lives <= 0) {
+                if (cur.score > 0) {
+                  reportGameResult("mario", "lose", {
+                    record: { key: "mario:score", value: cur.score, lowerIsBetter: false },
+                  });
+                }
+                setGameOverScore(cur.score);
+                setGameOverStage(cur.stageIdx);
+                // ゲームオーバー: セーブを消す。
+                clearMarioSave();
+                setSave(null);
+                // 本家通り、死亡ジングルのあとにゲームオーバーのジングルが鳴る
+                playSfx(cur.muted, "gameover");
+                changePhase("gameover");
+              } else {
+                // 死亡時セーブ: 復活前の最新状態 (減った残機・スコア・チェックポイント) を残す。
+                saveMarioProgress(cur);
+                // チェックポイントを通過していればそこから復活する
+                worldRef.current = createWorld(
+                  MARIO_LEVELS[cur.stageIdx],
+                  cur.stageIdx,
+                  { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire },
+                  cur.muted,
+                  cur.checkpointHit ? { x: cur.respawnX, y: cur.respawnY } : undefined,
+                );
+              }
+            },
+            (toIdx) => {
+              // ワープ土管: 指定ワールドの 1 面へ (スコア・コイン・残機は引き継ぐ)
+              const nw = createWorld(
+                MARIO_LEVELS[toIdx],
+                toIdx,
+                { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire },
+                cur.muted,
               );
-            }
-          },
-          (toIdx) => {
-            // ワープ土管: 指定ワールドの 1 面へ (スコア・コイン・残機は引き継ぐ)
-            worldRef.current = createWorld(
-              MARIO_LEVELS[toIdx],
-              toIdx,
-              { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire },
-              w.muted,
-            );
-          },
-          () => {
-            // コイン部屋へ (本家通り、残り時間は 400 秒にリセット。
-            // 出るとき元の残り時間を復元する)
-            const returnStage = w.stageIdx;
-            const exitX = w.level.spec.coinExitX ?? 136;
-            worldRef.current = createWorld(
-              COIN_ROOM_SPEC,
-              returnStage,
-              { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire },
-              w.muted,
-              undefined,
-              { stageIdx: returnStage, x: exitX, timeLeft: w.timeLeft },
-            );
-          },
-          () => {
-            // コイン部屋の出口から元のステージへ戻る (残り時間を復元)
-            const ret = w.bonusReturn;
-            if (!ret) return;
-            worldRef.current = createWorld(
-              MARIO_LEVELS[ret.stageIdx],
-              ret.stageIdx,
-              { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire, timeLeft: ret.timeLeft },
-              w.muted,
-              { x: ret.x * TILE + 2 * TILE, y: GROUND_ROW * TILE - SMALL_H },
-            );
-          },
-        );
+              worldRef.current = nw;
+              // ワープ先の進行も保存する (ワープ直後にやめても続きから再開できる)。
+              saveMarioProgress(nw);
+            },
+            () => {
+              // コイン部屋へ (本家通り、残り時間は 400 秒にリセット。
+              // 出るとき元の残り時間を復元する)
+              const returnStage = cur.stageIdx;
+              const exitX = cur.level.spec.coinExitX ?? 136;
+              worldRef.current = createWorld(
+                COIN_ROOM_SPEC,
+                returnStage,
+                { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire },
+                cur.muted,
+                undefined,
+                { stageIdx: returnStage, x: exitX, timeLeft: cur.timeLeft },
+              );
+            },
+            () => {
+              // コイン部屋の出口から元のステージへ戻る (残り時間を復元)
+              const ret = cur.bonusReturn;
+              if (!ret) return;
+              worldRef.current = createWorld(
+                MARIO_LEVELS[ret.stageIdx],
+                ret.stageIdx,
+                { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire, timeLeft: ret.timeLeft },
+                cur.muted,
+                { x: ret.x * TILE + 2 * TILE, y: GROUND_ROW * TILE - SMALL_H },
+              );
+            },
+          );
+        }
+        if (steps === 5) acc = 0; // 遅れが溜まったら捨てる (スパイラル防止)
+        w = worldRef.current ?? w;
+        // チェックポイント通過時のオートセーブ (一度だけ)。
+        if (
+          w.checkpointHit &&
+          (savedCpRef.current.stageIdx !== w.stageIdx || savedCpRef.current.x !== w.respawnX)
+        ) {
+          savedCpRef.current = { stageIdx: w.stageIdx, x: w.respawnX };
+          saveMarioProgress(w);
+        }
+      } else {
+        acc = 0; // 止まっている間は溜めない
       }
       if (w) {
         // BGM (テーマ・スター・ハリーアップを毎フレーム同期)
         const theme: BgmTheme =
-          w.level.spec.theme === "underground" || w.level.spec.theme === "castle"
+          w.level.spec.theme === "underground"
             ? "underworld"
-            : "ground";
+            : w.level.spec.theme === "castle"
+              ? "castle"
+              : w.level.spec.theme === "water"
+                ? "water"
+                : "ground";
         syncBgm(
           mutedRef.current,
           theme,
-          w.level.spec.theme === "water",
           // 死亡・クリア・ボス撃破の演出中は BGM を止め、ジングル/ファンファーレだけ鳴らす (本家通り)
           phaseRef.current === "playing" && !w.player.dead && !w.clearing && !w.bossClear,
           w.player.star > 0,
@@ -4186,10 +4753,24 @@ export default function MarioBros() {
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    // フォーカスを失ったとき (Alt+Tab など) は keyup が届かないため、
+    // 押しっぱなしのキーが残らないよう入力を全てクリアする
+    const onBlur = () => {
+      const w = worldRef.current;
+      if (!w) return;
+      w.input.left = false;
+      w.input.right = false;
+      w.input.jump = false;
+      w.input.run = false;
+      w.input.down = false;
+      w.jumpQueued = false;
+    };
+    window.addEventListener("blur", onBlur);
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
   }, [changePhase, startGame, nextStage, togglePause, markCleared, continueGame]);
 
@@ -4315,6 +4896,25 @@ export default function MarioBros() {
                   ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO_LEVELS.length})`
                   : "まだクリアしたステージはありません"}
               </p>
+              {save && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      resumeGame(save);
+                      blurButton(e);
+                    }}
+                    className="rounded-xl bg-green-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-green-400"
+                  >
+                    ▶ つづきから
+                  </button>
+                  <p className="text-xs text-white/70">
+                    {MARIO_LEVELS[save.stageIdx].id}
+                    {save.checkpoint ? "（チェックポイント）" : "（ステージ最初）"}・スコア {save.score}・残機 {save.lives}
+                    {save.fire ? "・ファイア" : save.big ? "・大きい" : ""}
+                  </p>
+                </>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -4323,7 +4923,7 @@ export default function MarioBros() {
                 }}
                 className="rounded-xl bg-red-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-red-400"
               >
-                ▶ スタート
+                {save ? "▶ はじめから" : "▶ スタート"}
               </button>
               <p className="text-xs leading-relaxed text-white/70">
                 ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
