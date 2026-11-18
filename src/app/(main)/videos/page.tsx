@@ -31,6 +31,40 @@ const PAGE_SIZE = 50;
 // 返信・リポスト・保存・共有を並べる。取得はホームと同じ複合カーソル
 // (createdAt, id) の時系列で、GET /api/posts?scope=video を使う。
 // レスポンスは他の投稿スコープと同じ投稿配列の形を想定している。
+// 196P: ユーザーの投稿動画を優先して先に流し、そのあと任天堂公式の
+// 動画 (下の OFFICIAL_VIDEOS、xcord 内に .b64 で置いたもの) を流す。
+// ユーザーの動画が無いときも公式動画が流れる (空表示にはならない)。
+
+// 任天堂公式動画 (196P)。YouTube は学校の PC でブロックされるため、
+// YouTube の iframe / リンクは使わない。公式動画をダウンロードして
+// 480p・H.264・30秒 (1本だけ20秒) のクリップに圧縮し、ファイターの
+// レンダー絵と同じ方式で base64 テキスト化して
+// public/official-videos/<file>.mp4.b64 に置いた (GitHub への push は
+// バイナリを送れないため)。再生時は fetch で読んで Blob URL にする。
+// ユーザーの動画は ImageKit にあるが、公式動画はこの方式で xcord 内に
+// きちんと入れてある (学校の PC でも同じオリジンから流れる)。
+// ダウンロード元はすべて任天堂公式チャンネルのスマブラ SP 関連動画。
+// 存在確認: 各 ID は oEmbed (200 返却) + 複数のニュースサイトの埋め込み
+// で確認済み。oEmbed 404 だった BnpmjTMI12c、403 で確認不能だった
+// 67FScDvuvwo は除外した。表示タイトルは日本語の要約。
+// 容量: 6本合計 10.5MB (base64 で 14.0MB)。1ファイルは最大 3.1MB で、
+// push 時の 3.7MB 制限に収まる。残りの確認済み ID (概要トレーラー、
+// 灯火の星、スティーブ、ホムラ/ヒカリ、カズヤ/ソラのつかいかた等) は
+// 容量の都合で今回は入れていない (レポート参照)。
+type OfficialVideo = { file: string; title: string; channel: string };
+const OFFICIAL_VIDEOS: OfficialVideo[] = [
+  { file: "Jqhp4M1lMTw.mp4", title: "【スマブラSP】最後のカギ", channel: "任天堂" },
+  { file: "cCMErUyCCNc.mp4", title: "【スマブラSP】片翼の天使", channel: "任天堂" },
+  { file: "m7d146mieqI.mp4", title: "【スマブラSP】ジョーカー参戦", channel: "任天堂" },
+  { file: "Ov6joiImNPk.mp4", title: "【スマブラSP】テリー参戦", channel: "任天堂" },
+  { file: "T-v88jEmkYM.mp4", title: "【スマブラSP】リドリー参戦", channel: "任天堂" },
+  { file: "hkTzHcHTcME.mp4", title: "大乱闘スマッシュブラザーズ SPECIAL 新トレーラー", channel: "任天堂" },
+];
+
+// フィードの1項目。ユーザーの投稿動画か、公式動画 (xcord 内の .b64) か。
+type FeedItem =
+  | { kind: "post"; key: string; post: any; videoUrl: string }
+  | { kind: "official"; key: string; video: OfficialVideo };
 
 function formatDuration(sec: number | null | undefined): string | null {
   if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return null;
@@ -60,6 +94,19 @@ export default function VideosPage() {
 
   // 動画だけを残す (scope=video の保険: 動画無しの投稿が混ざっても弾く)。
   const videoPosts = (posts || []).filter((p) => videoUrlOf(p));
+
+  // フィード: ユーザーの投稿動画を優先して先に流し、そのあと公式動画。
+  const userItems: FeedItem[] = videoPosts.map((p: any) => ({
+    kind: "post",
+    key: `post:${p.id}`,
+    post: p,
+    videoUrl: videoUrlOf(p)!,
+  }));
+  const feedItems: FeedItem[] = [
+    ...userItems,
+    ...OFFICIAL_VIDEOS.map((v) => ({ kind: "official" as const, key: `official:${v.file}`, video: v })),
+  ];
+  const userCount = userItems.length;
 
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore) return;
@@ -98,10 +145,10 @@ export default function VideosPage() {
     };
   }, []);
 
-  // 末尾に近づいたら次のページを足す。
+  // ユーザー投稿の末尾に近づいたら次のページを足す (公式動画の区間では足さない)。
   useEffect(() => {
-    if (videoPosts.length > 0 && activeIndex >= videoPosts.length - 3) loadMore();
-  }, [activeIndex, videoPosts.length, loadMore]);
+    if (userCount > 0 && activeIndex >= userCount - 3 && activeIndex < userCount) loadMore();
+  }, [activeIndex, userCount, loadMore]);
 
   // どの動画が画面に入っているかを監視し、入っているものだけ再生する。
   useEffect(() => {
@@ -122,7 +169,7 @@ export default function VideosPage() {
     );
     itemRefs.current.forEach((el) => el && observer.observe(el));
     return () => observer.disconnect();
-  }, [videoPosts.length]);
+  }, [feedItems.length]);
 
   // キーボード: ↑/↓ (k/j) で前後の動画へ、m でミュート切替。
   const goTo = useCallback((index: number) => {
@@ -137,7 +184,7 @@ export default function VideosPage() {
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       if (e.key === "ArrowDown" || e.key === "j") {
         e.preventDefault();
-        goTo(Math.min(activeIndex + 1, videoPosts.length - 1));
+        goTo(Math.min(activeIndex + 1, feedItems.length - 1));
       } else if (e.key === "ArrowUp" || e.key === "k") {
         e.preventDefault();
         goTo(Math.max(activeIndex - 1, 0));
@@ -147,7 +194,7 @@ export default function VideosPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeIndex, videoPosts.length, goTo]);
+  }, [activeIndex, feedItems.length, goTo]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-black">
@@ -178,7 +225,7 @@ export default function VideosPage() {
         <div className="flex min-h-0 flex-1 items-center justify-center">
           <div className="text-sm text-white/60">読み込み中...</div>
         </div>
-      ) : videoPosts.length === 0 ? (
+      ) : feedItems.length === 0 ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <div className="text-base font-bold text-white">まだ動画の投稿がありません</div>
           <div className="text-sm text-white/60">動画付きの投稿があると、ここに縦スワイプで流れてきます</div>
@@ -188,18 +235,212 @@ export default function VideosPage() {
         </div>
       ) : (
         <div ref={scrollRef} className="no-scrollbar min-h-0 flex-1 snap-y snap-mandatory overflow-y-auto">
-          {videoPosts.map((p: any, i: number) => (
+          {feedItems.map((item, i) => (
             <div
-              key={p.id}
+              key={item.key}
               ref={(el) => {
                 itemRefs.current[i] = el;
               }}
               data-index={i}
               className="h-full"
             >
-              <VideoItem post={p} videoUrl={videoUrlOf(p)!} active={i === activeIndex} muted={muted} meId={meId} />
+              {item.kind === "post" ? (
+                <VideoItem post={item.post} videoUrl={item.videoUrl} active={i === activeIndex} muted={muted} meId={meId} />
+              ) : (
+                <OfficialVideoItem video={item.video} active={i === activeIndex} muted={muted} />
+              )}
             </div>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- 公式動画アイテム (196P) ----
+// public/official-videos/<file>.mp4.b64 を fetch して Blob URL にし、
+// ユーザーの投稿動画と同じネイティブ <video> で流す。YouTube は使わない
+// (学校の PC でブロックされるため)。モジュールレベルの Map で Blob URL
+// をキャッシュし、再訪時は再取得しない。表示されて (active) 初めて読む
+// (一覧表示時に全本を先読みしないため)。
+const OFFICIAL_BLOB_URLS = new Map<string, string>();
+const OFFICIAL_BLOB_FAILED = new Set<string>();
+
+function OfficialVideoItem({
+  video,
+  active,
+  muted,
+}: {
+  video: OfficialVideo;
+  active: boolean;
+  muted: boolean;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [src, setSrc] = useState<string | null>(() => OFFICIAL_BLOB_URLS.get(video.file) ?? null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [duration, setDuration] = useState<number | null>(null);
+  const durationLabel = formatDuration(duration);
+
+  // 画面に入ったときだけ .b64 を読む。
+  useEffect(() => {
+    if (!active || src || OFFICIAL_BLOB_FAILED.has(video.file)) return;
+    const cached = OFFICIAL_BLOB_URLS.get(video.file);
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    (async () => {
+      try {
+        const r = await fetch(`/official-videos/${video.file}.b64`);
+        if (!r.ok) throw new Error("official video not found");
+        const b64 = (await r.text()).trim();
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const url = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+        OFFICIAL_BLOB_URLS.set(video.file, url);
+        if (!cancelled) {
+          setSrc(url);
+          setLoading(false);
+        }
+      } catch {
+        OFFICIAL_BLOB_FAILED.add(video.file);
+        if (!cancelled) {
+          setFailed(true);
+          setLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, video.file, src]);
+
+  // 画面に入っている間だけ再生し、外れたら止める。
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !src) return;
+    if (active) {
+      if (v.ended) v.currentTime = 0;
+      v.play().catch(() => {});
+      setPaused(false);
+    } else {
+      v.pause();
+    }
+  }, [active, src]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.muted = muted;
+  }, [muted]);
+
+  // タブが隠れたら止め、戻ったら続きから再生する (ユーザーが止めたものは再開しない)。
+  useEffect(() => {
+    const onVis = () => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (document.hidden) {
+        v.pause();
+      } else if (active && !paused) {
+        v.play().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [active, paused]);
+
+  const togglePlayPause = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {});
+      setPaused(false);
+    } else {
+      v.pause();
+      setPaused(true);
+    }
+  }, []);
+
+  const seek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const v = videoRef.current;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    if (v && v.duration) {
+      v.currentTime = ratio * v.duration;
+      setProgress(ratio);
+    }
+  };
+
+  return (
+    <div className="relative h-full snap-start snap-always select-none overflow-hidden bg-black">
+      {src ? (
+        <video
+          ref={videoRef}
+          src={src}
+          className="absolute inset-0 h-full w-full object-cover"
+          playsInline
+          loop
+          muted
+          preload="auto"
+          onClick={togglePlayPause}
+          onTimeUpdate={() => {
+            const v = videoRef.current;
+            if (v && v.duration) setProgress(v.currentTime / v.duration);
+          }}
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d)) setDuration(d);
+          }}
+        />
+      ) : (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black px-6 text-center">
+          {failed ? (
+            <span className="text-sm text-white/60">動画を読み込めませんでした</span>
+          ) : (
+            <>
+              <span className="rounded bg-red-600 px-1.5 py-0.5 text-[11px] font-bold text-white">公式</span>
+              <span className="text-sm font-bold text-white">{video.title}</span>
+              <span className="text-xs text-white/60">{loading ? "読み込み中..." : video.channel}</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 一時停止中の表示 */}
+      {paused && active && src && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <span className="rounded-full bg-black/50 p-4 text-white">
+            <Play size={40} />
+          </span>
+        </div>
+      )}
+
+      {/* 左下のキャプション: 公式バッジ・チャンネル・タイトル */}
+      <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 bg-gradient-to-t from-black/70 via-black/30 to-transparent px-3 pb-4 pt-16">
+        <div className="pointer-events-auto flex items-center gap-2">
+          <span className="rounded bg-red-600 px-1.5 py-0.5 text-[11px] font-bold text-white">公式</span>
+          <span className="text-xs font-bold text-white">{video.channel}</span>
+        </div>
+        <div className="pointer-events-auto mt-1.5 pr-4 text-[15px] font-bold leading-snug text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.6)]">
+          {video.title}
+        </div>
+        <div className="mt-1.5 flex items-center gap-3 text-xs text-white/70">
+          {durationLabel && <span className="tabular-nums">{durationLabel}</span>}
+          <span>公式トレーラー</span>
+        </div>
+      </div>
+
+      {/* 下部の再生バー (タップでシーク) */}
+      {src && (
+        <div className="absolute inset-x-0 bottom-0 z-10 h-4 cursor-pointer" onClick={seek} aria-hidden="true">
+          <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/25">
+            <div className="h-full bg-white" style={{ width: `${Math.round(progress * 100)}%` }} />
+          </div>
         </div>
       )}
     </div>
