@@ -57,6 +57,34 @@ export type StagePlatform = {
   move?: { axis: "x" | "y"; amp: number; period: number; phase?: number };
 };
 
+/** ステージ変形の1フォーム (ポケモンスタジアム2・タウンアンドシティ)。
+    基本形は stage.platforms。フォーム切替は fightTime の純粋関数 (決定的)
+    のため、オンライン (server.js 移植) でも同じ挙動になる。 */
+export type StageTransformForm = {
+  /** フォームID (UI表示用。null = 基本形) */
+  id: string;
+  /** 持続 (秒) */
+  dur: number;
+  /** このフォームの足場 (主足場を含む全足場。主足場は基本形と同一にすること) */
+  platforms: StagePlatform[];
+  /** コンベア (PS2 Electric): 主足場の両端を外向きに流す。edge = 両端からの幅 (px)、
+      speed = 目標速度 (px/s)。歩行 (410px/s) で逆らえる速度にすること */
+  conveyor?: { edge: number; speed: number };
+  /** 氷 (PS2 Ice): 地上トラクション倍率 (1 = 通常。氷は 0.3 で滑る) */
+  frictionMult?: number;
+};
+
+/** ステージ変形 (ポケモンスタジアム2・タウンアンドシティ)。
+    基本形 baseDur 秒の後、forms を繰り返し、各サイクルの最後に基本形に戻る
+    (1サイクル = forms + 基本形。T&C は Town 30 → 移動 10 → City 30 →
+    移動 10 → Town 30 …、PS2 は基本形 60 → 4フォーム各 30 → 基本形 60 …)。 */
+export type StageTransform = {
+  /** 基本形の持続 (秒) */
+  baseDur: number;
+  /** 基本形の後に繰り返すフォーム列 */
+  forms: StageTransformForm[];
+};
+
 export type StageDef = {
   id: string;
   name: string;
@@ -68,127 +96,184 @@ export type StageDef = {
   blast: { left: number; right: number; top: number; bottom: number };
   /** 背景の雰囲気 (描画側で使う) */
   theme: "dusk" | "sky" | "ember";
+  /** 変形 (PS2・T&C)。なし = 変形しない */
+  transform?: StageTransform;
+  /** 風 (ドリーランド): period = 周期 (秒)、blowDur = 吹く時間 (秒)。
+      向きはサイクルごとに左右交互 (本家はランダム。決定的な交互で近似) */
+  wind?: { period: number; blowDur: number };
 };
 
-// ステージ寸法ポリシー (2026-11-14 本家照合):
-// 本家 (SmashWiki / Stage Data 集計) の戦場: 主足場幅 137、横ブラストは端から
-// 156 (ブラスト全幅は主足場幅の約 3.27 倍)、上ブラストは主足場上 200 (1.46 倍)、
-// 下ブラストは主足場下 109 (0.80 倍)、下足場は高さ 27.2・幅 37.6 (0.27 倍)、
-// 上足場は高さ 54.4・幅 37.6。終点は戦場と同じ長さで天井が少し低く (188)・
-// 下が深い (140)。小戦場は終点と同じ幅・同じブラストで下足場だけ少し内寄せ。
-// ただし 1280px 固定カメラでは横ブラスト 3.27 倍は入らないため、横だけ圧縮
-// (現行はブラスト全幅 ≒ 主足場幅の 1.8〜2.0 倍) してある。横ブラストを広げると
-// 中央スマッシュの撃墜% がそのまま上がるため、撃墜調整と切り離して扱うこと。
-// 終点の主足場は本家なら戦場と同じ 860 だが、実測で 860 化は「生存側」の
-// 撃墜境界を約 10% 下げて §12/§13/§21 の 7 件を反転させるため 940 のまま。
-// 足場の高さ (下 130 / 上 250) は本家比率 (0.20 / 0.40 倍) より低いが、
-// ジャンプ到達性のため現行維持。
+// ステージ寸法ポリシー (2026-11-18 本家照合・改訂):
+// 本家 (SmashWiki / LVD 13.0.1 / Ruben 集計) の単位 u を xcord へ換算する。
+// 幾何 (主足場幅・足場の高さと幅・中心位置) は 5.375 px/u (戦場の下足場
+// 24.119u → 130px・上足場 47.189u → 254px が現行値と一致する既存の較正)。
+// ジャンプ高さは 5.83 px/u (11 キャラの実測で検証済み)。この 8.4% の差は
+// 既存のもので、今回のラウンドでは直さない。
+// ブラストは KO 測定で較正済みの絶対値をアンカーに、本家の「比率」だけを
+// 適用する (真の本家スケールにすると中央前スマの撃墜%が ~70% → ~150% になり、
+// 本家の ~74% と合わないため)。アンカー: 横は終点 240u → 半幅 810px
+// (3.375 px/u)、上は終点 180u → -480 (足場上 1040px、5.778 px/u)、
+// 下は終点 -140u → 1120 (足場下 560px、4.0 px/u)。各ステージは
+//   半幅 = 810 × (本家半幅u / 240)、上端 = 560 - 1040 × (本家上端u / 180)、
+//   下端 = 560 + 560 × (本家下端u / 140)
+// で決める。ブラスト全幅は主足場幅の 1.67〜2.07 倍 (全 9 ステージ)。
+// 上ブラスト -270 は本家の値ではなく (5.83 で 142.4u、5.375 で 154.4u)、
+// §6 のフル復帰 (クルール到達点 minFeet -477) を全ステージで破壊するため採用しない。
+// 上ブラストは全ステージ -480 以下 (クルール到達点 -477 より上) にすること。
+// 変形 (PS2・T&C) と風 (ドリーランド) は fightTime の純粋関数で決定的。
+// 酸 (ブリンスタ) は描画 (192) とセットでないと不公平なため未実装 (残課題)。
+// ヨッシーストーリーは傾斜主足場＋ランドル雲が 1 軸 sine の move 機構で
+// 表現できないため採用せず、夢の泉を harbor に当てた。
 export const STAGES: StageDef[] = [
   {
     id: "harbor",
-    name: "夕暮れの波止場",
+    name: "夢の泉",
+    // 本家 Fountain of Dreams: 主足場 154u → 828px。3足場は戦場と同じ配置で、
+    // 中央は静止、左右はゆっくり上下する (左 ~53秒・右 ~57秒で往復。本家は
+    // 滞留パターンだが sine で近似)。上端で y=310 (上足場の直下)、下端で y=550
+    // (主足場の直上まで沈む)。ブラストは本家 192/140/±240u。
     width: 1280,
     height: 720,
     platforms: [
-      { x: 210, y: 560, w: 860, h: 160, oneWay: false },
-      { x: 295, y: 430, w: 230, h: 18, oneWay: true },
-      { x: 755, y: 430, w: 230, h: 18, oneWay: true },
-      { x: 525, y: 310, w: 230, h: 18, oneWay: true },
+      { x: 226, y: 560, w: 828, h: 160, oneWay: false },
+      { x: 321, y: 430, w: 186, h: 18, oneWay: true, move: { axis: "y", amp: 120, period: 53, phase: 0 } },
+      { x: 773, y: 430, w: 186, h: 18, oneWay: true, move: { axis: "y", amp: 120, period: 57, phase: -1 } },
+      { x: 547, y: 306, w: 186, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -130, right: 1410, top: -480, bottom: 1120 },
-    theme: "dusk",
+    blast: { left: -170, right: 1450, top: -549, bottom: 1120 },
+    theme: "sky",
   },
   {
     id: "skyline",
-    name: "空中庭園",
+    name: "タウンアンドシティ",
+    // 本家 Town and City: 主足場 165u → 887px。変形ステージ。
+    // Town 形 (30秒): 左右の足場は高く (y=306。二段ジャンプが必要な本家通り)、
+    // 中央の足場が上下する (10秒周期)。→ 移動 10秒 (主足場のみ。乗っていた
+    // ファイターは落下する。本家は乗り手を画面外へ運んで撃墜するが、今回は簡略化)
+    // → City 形 (30秒): 2つの足場が横に往復し、中央で出会う (10秒周期・逆位相)。
+    // ブラストは本家 195/118/±230u (天井が最も高い)。
     width: 1280,
     height: 720,
     platforms: [
-      { x: 240, y: 560, w: 800, h: 160, oneWay: false },
-      { x: 140, y: 430, w: 200, h: 18, oneWay: true },
-      { x: 940, y: 430, w: 200, h: 18, oneWay: true },
-      { x: 525, y: 310, w: 230, h: 18, oneWay: true },
+      { x: 197, y: 560, w: 887, h: 160, oneWay: false },
+      { x: 321, y: 306, w: 186, h: 18, oneWay: true },
+      { x: 773, y: 306, w: 186, h: 18, oneWay: true },
+      { x: 547, y: 390, w: 186, h: 18, oneWay: true, move: { axis: "y", amp: 60, period: 10, phase: 0 } },
     ],
     spawns: [
       { x: 430, y: 490 },
       { x: 850, y: 490 },
     ],
-    blast: { left: -100, right: 1380, top: -480, bottom: 1120 },
+    blast: { left: -136, right: 1416, top: -567, bottom: 1032 },
     theme: "sky",
+    transform: {
+      baseDur: 30,
+      forms: [
+        {
+          id: "transit",
+          dur: 10,
+          platforms: [
+            { x: 197, y: 560, w: 887, h: 160, oneWay: false },
+          ],
+        },
+        {
+          id: "city",
+          dur: 30,
+          platforms: [
+            { x: 197, y: 560, w: 887, h: 160, oneWay: false },
+            { x: 332, y: 410, w: 186, h: 18, oneWay: true, move: { axis: "x", amp: 120, period: 10, phase: 0 } },
+            { x: 762, y: 410, w: 186, h: 18, oneWay: true, move: { axis: "x", amp: 120, period: 10, phase: 5 } },
+          ],
+        },
+        {
+          id: "transit",
+          dur: 10,
+          platforms: [
+            { x: 197, y: 560, w: 887, h: 160, oneWay: false },
+          ],
+        },
+      ],
+    },
   },
   {
     id: "forge",
-    name: "溶鉱炉",
+    name: "ブリンスタ",
+    // 本家 Brinstar: 主足場 116u → 624px (全ステージで最狭)。3足場は戦場と同じ
+    // 三角配置。ブラストは本家 185/±190u (全幅が最も狭い。早い撃墜のステージ)。
+    // 下端は本家データなし (酸が覆うため到達しにくい) ので -140u 相当の 1120 を仮置き。
+    // 酸の上昇は描画 (192) とセットでないと不公平なため未実装 (残課題)。
     width: 1280,
     height: 720,
     platforms: [
-      { x: 170, y: 560, w: 940, h: 160, oneWay: false },
-      { x: 225, y: 430, w: 240, h: 18, oneWay: true },
-      { x: 815, y: 430, w: 240, h: 18, oneWay: true },
-      { x: 515, y: 310, w: 250, h: 18, oneWay: true },
+      { x: 328, y: 560, w: 624, h: 160, oneWay: false },
+      { x: 321, y: 430, w: 186, h: 18, oneWay: true },
+      { x: 773, y: 430, w: 186, h: 18, oneWay: true },
+      { x: 547, y: 306, w: 186, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 360, y: 470 },
       { x: 920, y: 470 },
     ],
-    blast: { left: -170, right: 1450, top: -480, bottom: 1120 },
+    blast: { left: -1, right: 1281, top: -509, bottom: 1120 },
     theme: "ember",
   },
   {
     id: "battlefield",
     name: "戦場",
+    // 本家 Battlefield: 主足場 160u → 860px。下足場 y=430 (24.119u)、
+    // 上足場 y=306 (47.189u)、幅 186px (34.633u)、中心 ±226px (42.106u)。
+    // ブラストは本家 192/140/±240u。
     width: 1280,
     height: 720,
     platforms: [
       { x: 210, y: 560, w: 860, h: 160, oneWay: false },
-      { x: 280, y: 430, w: 230, h: 18, oneWay: true },
-      { x: 770, y: 430, w: 230, h: 18, oneWay: true },
-      { x: 525, y: 310, w: 230, h: 18, oneWay: true },
+      { x: 321, y: 430, w: 186, h: 18, oneWay: true },
+      { x: 773, y: 430, w: 186, h: 18, oneWay: true },
+      { x: 547, y: 306, w: 186, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -130, right: 1410, top: -480, bottom: 1120 },
+    blast: { left: -170, right: 1450, top: -549, bottom: 1120 },
     theme: "sky",
   },
   {
     id: "final",
     name: "終点",
+    // 本家 Final Destination: 主足場 160u → 860px (戦場と同じ長さ)。
+    // 860 化は §12/§13/§21 の KO 境界を再測定する (本ラウンドで実施)。
+    // 上ブラスト -480 は本家 180u (足場上 1040px) そのもの。-270 は本家の値ではなく、
+    // §6 のフル復帰 (クルール到達点 minFeet -477) を破壊するため採用しない。
+    // ブラストは本家 180/140/±240u。
     width: 1280,
     height: 720,
     platforms: [
-      { x: 170, y: 560, w: 940, h: 160, oneWay: false },
+      { x: 210, y: 560, w: 860, h: 160, oneWay: false },
     ],
-    // NOTE: 本家では終点=戦場と同じ長さ (主足場 860) だが、860 にすると
-    // ふっとび後の滑り落ち死が増えて撃墜%の「生存側」境界が約 10% 下がり、
-    // §12/§13/§21 の「撃墜しない」系 7 件が反転したため現行維持。
-    // 860 化は撃墜閾値の再測定ラウンドとセットで行うこと。
     spawns: [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    // 上ブラスト: -480 (足場上 1040px) を維持する。-270 (830px) に下げると
-    // マリオ上スマの撃墜%は本家並み (~105%) になるが、地上からのフル復帰
-    // (§6: クルールの到達点 -477) がブラストを越えて自滅するため両立しない。
-    // 縦の撃墜力はブラストではなく技側の vyMult で調整する (S-HS1相当)。
-    // 他 8 ステージも -480 のまま (本家はステージごとに違う。別途要調査)。
     blast: { left: -170, right: 1450, top: -480, bottom: 1120 },
     theme: "dusk",
   },
   {
     id: "smallbattle",
     name: "小さな戦場",
+    // 本家 Small Battlefield: 主足場 160u → 860px (終点と同じ)。
+    // 2足場は戦場より内寄せ (中心 ±216px)。ブラストは本家通り終点と同じ
+    // 180/140/±240u。
     width: 1280,
     height: 720,
     platforms: [
       { x: 210, y: 560, w: 860, h: 160, oneWay: false },
-      { x: 320, y: 430, w: 220, h: 18, oneWay: true },
-      { x: 740, y: 430, w: 220, h: 18, oneWay: true },
+      { x: 331, y: 430, w: 186, h: 18, oneWay: true },
+      { x: 763, y: 430, w: 186, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 440, y: 480 },
@@ -200,54 +285,123 @@ export const STAGES: StageDef[] = [
   {
     id: "village",
     name: "すま村",
+    // 本家 Smashville: 主足場 139.3u → 749px。動く足場は 1つ (幅 47.676u → 256px、
+    // 高さ 28.798u → y=405)、20秒周期で横切る。本家の振幅 ±628px は xcord の
+    // 1280 固定視野では大半が画面外になるため ±450px に圧縮 (主足場の全幅を
+    // 横切り、視野内に収まる妥協値)。ブラストは本家 190/115/±229.5u。
     width: 1280,
     height: 720,
     platforms: [
-      { x: 210, y: 560, w: 860, h: 160, oneWay: false },
-      // 横にゆっくり移動する足場 (7秒周期で ±150px)
-      { x: 525, y: 400, w: 230, h: 18, oneWay: true, move: { axis: "x", amp: 150, period: 7 } },
+      { x: 266, y: 560, w: 749, h: 160, oneWay: false },
+      { x: 512, y: 405, w: 256, h: 18, oneWay: true, move: { axis: "x", amp: 450, period: 20, phase: 0 } },
     ],
     spawns: [
       { x: 380, y: 480 },
       { x: 900, y: 480 },
     ],
-    blast: { left: -130, right: 1410, top: -480, bottom: 1120 },
+    blast: { left: -135, right: 1415, top: -538, bottom: 1020 },
     theme: "dusk",
   },
   {
     id: "stadium",
-    name: "ポケモンスタジアム",
+    name: "ポケモンスタジアム2",
+    // 本家 Pokémon Stadium 2: 主足場 187.55u → 1008px (全ステージで最広)。
+    // 基本形 60秒 → 4フォーム各 30秒 → 基本形 60秒 … の変形ステージ。
+    // フォームの順番は本家ではサイクルごとにランダムだが、決定的にするため
+    // Ground → Ice → Electric → Flying の固定順 (近似)。
+    // 基本形の 2足場は y=414 (27.075u)、幅 166px (30.97u)、中心 ±218px (40.65u)。
+    // ブラストは本家 180/125/±250u。
     width: 1280,
     height: 720,
     platforms: [
-      { x: 190, y: 560, w: 900, h: 160, oneWay: false },
-      // 高さが周期的に変わる足場 (2つは逆位相で上下する)
-      { x: 290, y: 430, w: 230, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 0 } },
-      { x: 760, y: 430, w: 230, h: 18, oneWay: true, move: { axis: "y", amp: 45, period: 9, phase: 4.5 } },
+      { x: 136, y: 560, w: 1008, h: 160, oneWay: false },
+      { x: 339, y: 414, w: 166, h: 18, oneWay: true },
+      { x: 775, y: 414, w: 166, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 400, y: 480 },
       { x: 880, y: 480 },
     ],
-    blast: { left: -150, right: 1430, top: -480, bottom: 1120 },
+    blast: { left: -204, right: 1484, top: -480, bottom: 1060 },
     theme: "ember",
+    transform: {
+      baseDur: 60,
+      forms: [
+        {
+          id: "ground",
+          dur: 30,
+          // Ground 形: 右側の土管 (下の長い足場 + 上の短い足場)。
+          // 位置・サイズは近似値 (未確認)。左の土の山は描画のみ (192 の領域)。
+          platforms: [
+            { x: 136, y: 560, w: 1008, h: 160, oneWay: false },
+            { x: 642, y: 479, w: 296, h: 18, oneWay: true },
+            { x: 723, y: 372, w: 134, h: 18, oneWay: true },
+          ],
+        },
+        {
+          id: "ice",
+          dur: 30,
+          // Ice 形: 足場は基本形と同じ (傾斜は近似で平ら)。地面が滑る
+          // (トラクション ×0.3)。本家は「滑りやすく、スキッドが伸びる」。
+          platforms: [
+            { x: 136, y: 560, w: 1008, h: 160, oneWay: false },
+            { x: 339, y: 414, w: 166, h: 18, oneWay: true },
+            { x: 775, y: 414, w: 166, h: 18, oneWay: true },
+          ],
+          frictionMult: 0.3,
+        },
+        {
+          id: "electric",
+          dur: 30,
+          // Electric 形: 下 1つ (y=447) + 上 1つ (y=327) の積み重ね +
+          // 左コンベア上の 1つ (y=414)。本家は 3つ目が左右どちらかの
+          // コンベア上に現れるが、決定的にするため左固定 (近似)。
+          // コンベアは主足場の両端 260px を外向きに 300px/s で流す
+          // (歩行 410px/s で逆らえる本家通り)。
+          platforms: [
+            { x: 136, y: 560, w: 1008, h: 160, oneWay: false },
+            { x: 542, y: 447, w: 204, h: 18, oneWay: true },
+            { x: 585, y: 327, w: 128, h: 18, oneWay: true },
+            { x: 339, y: 414, w: 166, h: 18, oneWay: true },
+          ],
+          conveyor: { edge: 260, speed: 300 },
+        },
+        {
+          id: "flying",
+          dur: 30,
+          // Flying 形: 足場なし (終点レイアウト)。上昇気流 (ジャンプが高く・
+          // 落下が遅くなる) は本家通りだが、重力まわりの改修が必要なため
+          // 今回は未実装 (残課題)。足場なしだけでも distinct。
+          platforms: [
+            { x: 136, y: 560, w: 1008, h: 160, oneWay: false },
+          ],
+        },
+      ],
+    },
   },
   {
     id: "steps",
-    name: "段差",
+    name: "ドリーランド",
+    // 本家 Dream Land (64): 主足場 154u → 828px。3足場は戦場と同じ三角配置で
+    // 静止 (本家は戦場の原型)。ウィスピーウッズの風が 24秒周期で 5秒だけ吹く
+    // (向きはサイクルごとに左右交互。本家はランダム)。風は空中 180px/s・
+    // 地上 80px/s へ寄せる。最上段の足場にいるファイターは風を受けない
+    // (本家 SSB4 仕様)。ブラストは本家 192/140/±250u (横が最も広い)。
     width: 1280,
     height: 720,
     platforms: [
-      { x: 200, y: 560, w: 880, h: 160, oneWay: false },
-      { x: 290, y: 330, w: 220, h: 18, oneWay: true },
-      { x: 770, y: 470, w: 220, h: 18, oneWay: true },
+      { x: 226, y: 560, w: 828, h: 160, oneWay: false },
+      { x: 321, y: 430, w: 186, h: 18, oneWay: true },
+      { x: 773, y: 430, w: 186, h: 18, oneWay: true },
+      { x: 547, y: 306, w: 186, h: 18, oneWay: true },
     ],
     spawns: [
       { x: 400, y: 480 },
       { x: 880, y: 480 },
     ],
-    blast: { left: -140, right: 1420, top: -480, bottom: 1120 },
+    blast: { left: -204, right: 1484, top: -549, bottom: 1120 },
     theme: "sky",
+    wind: { period: 24, blowDur: 5 },
   },
 ];
 
@@ -456,7 +610,7 @@ function mkDef(
     reach: number; radius: number; moveScale: number; landingLagF?: number; cooldown?: number;
     hitDir?: "front" | "back" | "up" | "down" | "center"; spike?: boolean;
     autocancel?: [number, number][]; electric?: boolean; vyMult?: number;
-    hitlagMult?: number;
+    hitlagMult?: number; hitstunMod?: number; angleDeg?: number;
   },
 ): AttackDef {
   return {
@@ -465,7 +619,7 @@ function mkDef(
     startupF, activeF, recoveryF,
     landingLagF: o.landingLagF ?? 0,
     autocancel: o.autocancel, electric: o.electric,
-    hitlagMult: o.hitlagMult,
+    hitlagMult: o.hitlagMult, hitstunMod: o.hitstunMod, angleDeg: o.angleDeg,
     damage: o.damage, baseKb: o.baseKb, growthKb: o.growthKb, lift: o.lift,
     vyMult: o.vyMult ?? 1,
     reach: o.reach, radius: o.radius,
@@ -495,7 +649,7 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   utilt: mkDef("utilt", 6, 4, 13, { damage: 8, baseKb: 220, growthKb: 2.6, lift: 200, reach: 30, radius: 38, moveScale: 0.2, hitDir: "up", vyMult: 1.8 }),
   dtilt: mkDef("dtilt", 5, 3, 12, { damage: 7, baseKb: 200, growthKb: 2.4, lift: 100, reach: 40, radius: 30, moveScale: 0.2, hitDir: "down" }),
   // カズヤの斜め上強・しゃがみ攻撃 (本家 §14-9 / UFD)。基本定義 (カズヤの
-  // moves で上書きする)。uftilt の総Fは 4段目まで出したときの 101F。
+  // moves で上書きする)。uftilt の総Fは 4段目まで出したときの 100F。
   // 1段目のみ 42F、2段目 64F、3段目 81F は totalOverride で切り替える。
   uftilt: mkDef("uftilt", 14, 57, 30, { damage: 10.5, baseKb: 526, growthKb: 4.06, lift: 120, reach: 46, radius: 34, moveScale: 0.2 }),
   // しゃがみジャブ: 5%、発生 7F、総 26F。しゃがみ 6F 以上が条件 (進行側)。
@@ -520,14 +674,17 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   downB: mkDef("downB", 10, 7, 24, { damage: 10, baseKb: 260, growthKb: 2.8, lift: 140, reach: 34, radius: 44, moveScale: 0.3 }),
   // カズヤのコマンド入力ワザ (本家 §14-9)。ボタン版の通常ワザも残る (二段構え)。
   // 風神拳: 13.5%、発生 8F、総 35F。クロウチダッシュから A タップ。
-  wgf: mkDef("wgf", 8, 4, 23, { damage: 13.5, baseKb: 320, growthKb: 3.6, lift: 240, reach: 40, radius: 38, moveScale: 0.3 }),
+  wgf: mkDef("wgf", 8, 4, 23, { damage: 13.5, baseKb: 320, growthKb: 3.6, lift: 240, reach: 40, radius: 38, moveScale: 0.3, angleDeg: 80 }),
   // 電光風神拳: 14.5%、発生 8F、総 35F、電気属性。↘ と A の同時押し (3F 窓)。
-  ewgf: mkDef("ewgf", 8, 4, 23, { damage: 14.5, baseKb: 340, growthKb: 3.8, lift: 260, reach: 40, radius: 38, moveScale: 0.3, electric: true }),
+  // ヒットストゥン補正 +16 (最風コンボ用。UFD のヒットストゥン表より。
+  // 本家は 0% で最風→最風が繋がる。ヒットラグ ~9F を含むため +10 では足りず +16)。
+  // 196C。
+  ewgf: mkDef("ewgf", 8, 4, 23, { damage: 14.5, baseKb: 340, growthKb: 3.8, lift: 260, reach: 40, radius: 38, moveScale: 0.3, electric: true, hitstunMod: 16, angleDeg: 80 }),
   // 龍の昇り蹴り (雷神拳): 22/18/16/14% (判定のタイミングで変わる)、発生 5F+15F、総 47F。
   // クロウチダッシュから A 長押し。ダメージは進行側でフレームから決める (def は早い段の 22%)。
   dragonUppercut: mkDef("dragonUppercut", 20, 5, 22, { damage: 22, baseKb: 380, growthKb: 4.0, lift: 320, reach: 40, radius: 40, moveScale: 0.3, vyMult: 2.0 }),
   // 魔神拳: 12%、発生 13F、総 40F、電気属性。しゃがみからの起き上がり攻撃。
-  demonGodFist: mkDef("demonGodFist", 13, 4, 23, { damage: 12, baseKb: 280, growthKb: 3.2, lift: 200, reach: 40, radius: 38, moveScale: 0.3, electric: true }),
+  demonGodFist: mkDef("demonGodFist", 13, 2, 25, { damage: 12, baseKb: 280, growthKb: 3.2, lift: 200, reach: 40, radius: 38, moveScale: 0.3, electric: true }),
   // 地獄門: 10% + 13% + 1% = 24%、発生 7F、総 36F。↘↓↘ + つかみのコマンドつかみ。
   // ダメージは進行側で段階的に与える (def は合計の 24%)。
   gatesOfHell: mkDef("gatesOfHell", 7, 10, 19, { damage: 24, baseKb: 320, growthKb: 3.6, lift: 200, reach: 44, radius: 40, moveScale: 0.3 }),
@@ -758,6 +915,20 @@ export type FighterState = {
   sdiTick: number;
   sdiDir: number;
   sdiReadyAt: number;
+  /** ASDI の予約 (S-ASDI / 本家 §9): 直近の被弾が電気・麻痺・クランプル・
+      オートシフト効果の技で、ヒットラグ明けに自動シフトが待っているか。
+      ヒットラグ明けに消費する (適用されなくても消える)。 */
+  asdiPending: boolean;
+  /** SDI 逓増 (S-SDI2 / 本家 §9): 連続で受けたヒット数。5 ヒットごとに
+      次の 5 ヒットの SDI 移動距離が 1.15 倍になる。sdiFreeT で途切れを判定。 */
+  sdiHitCount: number;
+  /** SDI 逓増の途切れタイマー (S-SDI2): ヒットストゥン・ヒットラグ・
+      タンブル・DI 予約が全て無い状態が続いた時間 (秒)。0.25 秒を超えたら
+      連続ヒット数をリセットする。 */
+  sdiFreeT: number;
+  /** 天井 SDI (S-SDI3 / 本家 §9): 今回の被弾で天井 SDI を使ったか。
+      1 回の衝突につき 1 回のみ。次の被弾でリセットされる。 */
+  ceilingSdiUsed: boolean;
   /** バルーンふっとばし中 (本家 §9): ヒットストゥン 32F 超のふっとばしで
       初速が上がった後の急減速の残り時間 (秒) と初速倍率。
       減速は boost² 倍にして、飛ぶ距離はほぼ同じ・時間だけ短くする
@@ -1234,6 +1405,19 @@ export type MatchState = {
   /** ライブの足場一覧 (動く足場の現在位置を含む)。描画側は getStage() の
       静的な足場ではなくこちらを読むこと (動く足場の見た目と判定が一致する) */
   platforms: StagePlatform[];
+  /** 変形の基準足場 (動く足場の位置計算用。変形で差し替える。UI の Ω/戦場化が
+      入った場合は transformDisabled を立てて差し替えない) */
+  basePlatforms: StagePlatform[];
+  /** 現在の変形フォームID (null = 基本形)。UI表示用 */
+  transformForm: string | null;
+  /** 変形が無効化されたか (Ω/戦場化フォームが適用された場合。初回ティックで検出) */
+  transformDisabled: boolean;
+  /** 変形の初回検出が済んだか (内部用) */
+  transformInitDone: boolean;
+  /** 現在のフォームの地上トラクション倍率 (PS2 Ice は 0.3)。1 = 通常 */
+  stageFrictionMult: number;
+  /** 風の向き (ドリーランド。UI表示用): -1 = 左向き、0 = 無風、+1 = 右向き */
+  windDir: number;
   fighters: FighterState[];
   time: number;
   frame: number;
@@ -1430,6 +1614,10 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     sdiTick: 0,
     sdiDir: -1,
     sdiReadyAt: 0,
+    asdiPending: false,
+    sdiHitCount: 0,
+    sdiFreeT: 0,
+    ceilingSdiUsed: false,
     balloonT: 0,
     balloonBoost: 1,
     footstoolT: 0,
@@ -1623,6 +1811,12 @@ export function createMatch(opts: {
   return {
     stageId: stage.id,
     platforms: stage.platforms.map((p) => ({ ...p })),
+    basePlatforms: stage.platforms.map((p) => ({ ...p })),
+    transformForm: null,
+    transformDisabled: false,
+    transformInitDone: false,
+    stageFrictionMult: 1,
+    windDir: 0,
     fighters,
     time: 0,
     frame: 0,
@@ -1697,20 +1891,54 @@ const STEVE_BLOCK_HP: Record<string, number> = { dirt: 8, wood: 12, stone: 16, i
 /** TNT の素材ポイント (本家 §3: 土 2・木 5・石 5・鉄 10。50 ポイント分で 1 個)。 */
 const STEVE_TNT_POINTS: Record<string, number> = { dirt: 2, wood: 5, stone: 5, iron: 10 };
 /** ステージごとの地形 (本家 §4: 採掘で出る素材列が変わる)。
-    仕様書にステージ対応表がないため、ステージの見た目から推測した。近似値（未確認）。 */
+    SmashWiki「Mine / Craft / Create Block」のステージ対応表 (主足場の地形):
+    Brinstar 主足場=鉄、Fountain of Dreams 主足場=土、Town and City=木、
+    Dream Land 主足場=土、Smashville=木、PS2 基本形=石。終点・戦場・
+    小戦場は無属性 (Battlefield/Ω 形は地形によらず中立列)。 */
 const STEVE_TERRAIN: Record<string, "dirt" | "wood" | "stone" | "iron" | "neutral"> = {
-  harbor: "stone", skyline: "stone", forge: "iron",
+  harbor: "iron", skyline: "dirt", forge: "wood",
   battlefield: "neutral", final: "neutral", smallbattle: "neutral",
-  village: "wood", stadium: "stone", steps: "stone",
+  village: "wood", stadium: "stone", steps: "dirt",
 };
-/** 地形ごとの採掘の出現率 (本家 §4、出現率 %)。 */
-const STEVE_MINE_RATES: Record<string, [string, number][]> = {
-  dirt: [["dirt", 61], ["iron", 22], ["gold", 6], ["diamond", 3], ["redstone", 8]],
-  wood: [["wood", 56], ["iron", 24], ["gold", 7], ["diamond", 3], ["redstone", 10]],
-  stone: [["stone", 50], ["iron", 28], ["gold", 8], ["diamond", 4], ["redstone", 10]],
-  iron: [["iron", 66], ["gold", 12], ["diamond", 6], ["redstone", 16]],
-  neutral: [["dirt", 21], ["wood", 17], ["stone", 17], ["iron", 26], ["gold", 7], ["diamond", 3], ["redstone", 9]],
+/** 地形ごとの採掘の素材列 (本家 §4 / SmashWiki「Mine / Craft / Create Block」)。
+    各地形に決まった 100 個の列があり、掘り進むと列に沿って素材が出る。
+    使い切ると最初から繰り返す。組成は出現率 % と一致する
+    (土 61/22/6/3/8、木 56/24/7/3/10、石 50/28/8/4/10、鉄 66/12/6/16、
+    中立 21/17/17/26/7/3/9)。旧 STEVE_MINE_RATES (重み付き乱数) は本家と
+    順番が違ったため置き換えた。 */
+const STEVE_MINE_COLUMNS: Record<string, string[]> = {
+  dirt: [
+    "dirt", "dirt", "iron", "dirt", "iron", "dirt", "dirt", "redstone", "dirt", "dirt", "iron", "dirt", "iron", "dirt", "iron", "dirt", "dirt", "redstone", "dirt", "gold", "dirt", "dirt", "iron", "dirt", "dirt",
+    "iron", "dirt", "dirt", "iron", "dirt", "iron", "dirt", "diamond", "dirt", "dirt", "redstone", "dirt", "dirt", "gold", "dirt", "dirt", "iron", "dirt", "dirt", "iron", "dirt", "dirt", "gold", "dirt", "redstone",
+    "dirt", "dirt", "iron", "dirt", "iron", "dirt", "dirt", "redstone", "dirt", "iron", "dirt", "iron", "dirt", "iron", "dirt", "diamond", "dirt", "redstone", "dirt", "iron", "dirt", "dirt", "iron", "dirt", "dirt",
+    "gold", "dirt", "dirt", "iron", "dirt", "iron", "dirt", "dirt", "redstone", "dirt", "dirt", "gold", "dirt", "dirt", "iron", "dirt", "dirt", "iron", "dirt", "dirt", "gold", "dirt", "redstone", "dirt", "diamond",
+  ],
+  wood: [
+    "wood", "wood", "iron", "wood", "iron", "wood", "redstone", "wood", "iron", "wood", "iron", "wood", "redstone", "wood", "wood", "iron", "wood", "gold", "wood", "iron", "wood", "redstone", "wood", "wood", "iron",
+    "wood", "wood", "diamond", "wood", "iron", "wood", "gold", "wood", "redstone", "wood", "iron", "wood", "wood", "gold", "wood", "redstone", "wood", "iron", "wood", "gold", "wood", "iron", "wood", "wood", "diamond",
+    "wood", "wood", "iron", "wood", "iron", "wood", "redstone", "wood", "iron", "wood", "iron", "wood", "redstone", "wood", "wood", "iron", "wood", "redstone", "wood", "iron", "wood", "gold", "wood", "wood", "iron",
+    "wood", "wood", "diamond", "wood", "iron", "wood", "gold", "wood", "redstone", "wood", "iron", "wood", "wood", "gold", "wood", "redstone", "wood", "iron", "wood", "iron", "wood", "iron", "wood", "wood", "iron",
+  ],
+  stone: [
+    "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "gold", "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "diamond", "stone", "iron", "stone",
+    "iron", "stone", "redstone", "stone", "gold", "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "diamond", "stone", "iron", "stone", "gold", "stone", "iron", "stone", "gold", "stone", "iron", "stone", "iron",
+    "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "gold", "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "diamond", "stone", "iron", "stone",
+    "iron", "stone", "redstone", "stone", "gold", "stone", "iron", "stone", "redstone", "stone", "iron", "stone", "diamond", "stone", "iron", "stone", "gold", "stone", "iron", "stone", "gold", "stone", "iron", "stone", "iron",
+  ],
+  iron: [
+    "iron", "iron", "redstone", "iron", "iron", "iron", "redstone", "iron", "iron", "iron", "gold", "iron", "iron", "iron", "diamond", "iron", "iron", "iron", "redstone", "iron", "iron", "gold", "iron", "iron", "redstone",
+    "iron", "iron", "redstone", "iron", "iron", "gold", "iron", "diamond", "iron", "iron", "gold", "iron", "redstone", "iron", "iron", "redstone", "iron", "gold", "iron", "iron", "redstone", "iron", "gold", "iron", "diamond",
+    "iron", "iron", "redstone", "iron", "iron", "iron", "redstone", "iron", "iron", "iron", "gold", "iron", "iron", "iron", "diamond", "iron", "iron", "iron", "redstone", "iron", "iron", "gold", "iron", "iron", "redstone",
+    "iron", "iron", "redstone", "iron", "iron", "gold", "iron", "diamond", "iron", "iron", "gold", "iron", "redstone", "iron", "iron", "redstone", "iron", "gold", "iron", "iron", "redstone", "iron", "gold", "iron", "diamond",
+  ],
+  neutral: [
+    "dirt", "wood", "stone", "iron", "redstone", "wood", "iron", "dirt", "stone", "iron", "wood", "stone", "redstone", "wood", "stone", "iron", "dirt", "gold", "dirt", "redstone", "wood", "iron", "dirt", "iron", "dirt",
+    "iron", "wood", "stone", "dirt", "diamond", "wood", "iron", "dirt", "iron", "stone", "redstone", "dirt", "iron", "stone", "gold", "wood", "iron", "dirt", "iron", "stone", "iron", "dirt", "redstone", "stone", "wood",
+    "dirt", "iron", "wood", "redstone", "stone", "gold", "wood", "iron", "stone", "diamond", "stone", "redstone", "wood", "dirt", "stone", "iron", "wood", "iron", "dirt", "redstone", "wood", "iron", "dirt", "gold", "wood",
+    "iron", "dirt", "redstone", "dirt", "iron", "wood", "iron", "dirt", "iron", "stone", "gold", "dirt", "iron", "stone", "diamond", "wood", "iron", "dirt", "iron", "stone", "gold", "dirt", "iron", "stone", "gold",
+  ],
 };
+
 /** 地形ごとの採掘の所要時間 (本家 §4、フレーム。木ツール基準)。
     UFD の総 45F と Dragdown の 29/15/15/14/12/13F は食い違っており未解決のため、
     こちらは地形別の所要時間 (土 12F・木 14F・石 18F・鉄 24F・中立 14F) を使う。 */
@@ -1773,11 +2001,13 @@ function steveBenchRect(b: SteveBench): { x: number; y: number; w: number; h: nu
 function steveMineTerrain(stageId: string): "dirt" | "wood" | "stone" | "iron" | "neutral" {
   return STEVE_TERRAIN[stageId] ?? "neutral";
 }
-/** 採掘で使う道具の種類 (本家 §4 / STEVE_BENCH (b)-9): 土＝シャベル・木＝斧・
-    石／鉄＝ツルハシ。無属性はツルハシ (従来の表示と同じ)。UI が atk.mineTool を読む。 */
-function steveMineTool(terrain: "dirt" | "wood" | "stone" | "iron" | "neutral"): "shovel" | "axe" | "pickaxe" {
+/** 採掘で使う道具の種類 (本家 §4 / SmashWiki: 土＝シャベル・木＝斧・石／鉄＝
+    ツルハシ。無属性はステージで決まり、終点はシャベル、戦場／小戦場は
+    ツルハシ。UI が atk.mineTool を読む。 */
+function steveMineTool(terrain: "dirt" | "wood" | "stone" | "iron" | "neutral", stageId?: string): "shovel" | "axe" | "pickaxe" {
   if (terrain === "dirt") return "shovel";
   if (terrain === "wood") return "axe";
+  if (terrain === "neutral" && stageId === "final") return "shovel";
   return "pickaxe";
 }
 /** 素材ポップを 1 件追加する (138。100 件で古いものから切る)。 */
@@ -1786,16 +2016,11 @@ function pushSteveMinePop(state: MatchState, mat: string): void {
   if (state.steveMinePops.length > 100) state.steveMinePops.splice(0, state.steveMinePops.length - 100);
 }
 /** 採掘で次に得る素材 (本家 §4: 素材列の進行位置は steveMineIdx で保持する。
-    決定的な疑似乱数 (ステージ + ファイター + 進行位置) で出現率通りに選ぶ。 */
+    列の steveMineIdx 番目を返し、100 個を使い切ると最初から繰り返す。
+    進行位置は掘るのをやめても保持され、KO でリセットする (本家通り)。 */
 function steveMineNext(f: FighterState, stageId: string): string {
-  const rates = STEVE_MINE_RATES[steveMineTerrain(stageId)];
-  const total = rates.reduce((a, [, w]) => a + w, 0);
-  let seed = (f.id * 2654435761 + f.steveMineIdx * 40503 + stageId.length * 97) >>> 0;
-  seed = (seed * 1664525 + 1013904223) >>> 0;
-  const roll = seed % total;
-  let acc = 0;
-  for (const [mat, w] of rates) { acc += w; if (roll < acc) return mat; }
-  return rates[0][0];
+  const col = STEVE_MINE_COLUMNS[steveMineTerrain(stageId)] ?? STEVE_MINE_COLUMNS.neutral;
+  return col[f.steveMineIdx % col.length];
 }
 /** ツールの耐久を減らす。0 になったら素手になる (本家 §4)。 */
 function steveSpendToolDurability(f: FighterState, pct: number): void {
@@ -2793,13 +3018,13 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 通常版は発生 53F / 総 103F / 地上 25% / 空中 22%。
       if (f.punchReversed) {
         d.startup = 62 / 60; d.startupF = 62;
-        d.active = 4 / 60; d.activeF = 4;
-        d.recovery = 51 / 60; d.recoveryF = 51;
+        d.active = 5 / 60; d.activeF = 5;
+        d.recovery = 50 / 60; d.recoveryF = 50;
         d.damage = air ? 25 : 28;
       } else {
         d.startup = 53 / 60; d.startupF = 53;
-        d.active = 4 / 60; d.activeF = 4;
-        d.recovery = 46 / 60; d.recoveryF = 46;
+        d.active = 5 / 60; d.activeF = 5;
+        d.recovery = 45 / 60; d.recoveryF = 45;
         d.damage = air ? 22 : 25;
       }
     }
@@ -3212,6 +3437,41 @@ function applyDi(f: FighterState, input: FighterInput): void {
   }
 }
 
+/** SDI 逓増の倍率 (S-SDI2 / 本家 §9): 連続して 5 ヒット受けるごとに、
+    次の 5 ヒットの SDI 移動距離が 1.15 倍になる。1–5 ヒット目は 1.0 倍、
+    6–10 ヒット目は 1.15 倍、11–15 ヒット目は 1.15² 倍…。 */
+function sdiMagMult(f: FighterState): number {
+  const tier = Math.max(0, Math.floor((f.sdiHitCount - 1) / 5));
+  return Math.pow(1.15, tier);
+}
+
+/** ASDI (自動ずらし / S-ASDI・本家 §9)。ヒットラグ明けに、電気・麻痺・
+    クランプル・オートシフト効果の技にのみ適用され、保持しているスティック
+    方向へ自動でずれる。ふっとばし角度が垂直 (70°〜110°未満) の技には
+    適用されない。移動量は SDI の約 2/3 (1.33 ユニット ≒ 8px) で、
+    対象の技では 2 回分適用される (計 ≒ 16px)。SDI 逓増の倍率も掛かる。
+    SDI 禁止 (EWGF) の技には適用されない。DI 適用前に呼ぶこと
+    (ふっとばし角度を DI 適用前の速度から読むため)。 */
+function applyAsdi(f: FighterState, input: FighterInput): void {
+  if (f.sdiBlocked) return;
+  const sx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const sy = (input.up ? 1 : 0) - (input.down ? 1 : 0);
+  if (sx === 0 && sy === 0) return;
+  // 垂直角度の除外: ふっとばし角度 70°〜110°未満は ASDI なし。
+  const deg = ((Math.atan2(-f.vy, f.vx) * 180) / Math.PI + 360) % 360;
+  if (deg >= 70 && deg < 110) return;
+  // 8 方向に量子化し、SDI と同じく 1 回の移動量を上限とする。
+  const mag = 8 * sdiMagMult(f);
+  let dx = sx * mag;
+  let dy = -sy * mag;
+  if (f.grounded && dy < 0) dy = 0;
+  const len = Math.hypot(dx, dy);
+  if (len > mag) { dx = (dx / len) * mag; dy = (dy / len) * mag; }
+  // 2 回分適用 (本家: 電気等の技は ASDI が 2 回分)。
+  f.x += dx * 2;
+  f.y += dy * 2;
+}
+
 /** スマッシュ方向影響 SDI (本家 §9)。ヒットストップの 2F 目以降、新しい
     スティック方向が入るたびに 2 ユニット (約 12px) ずれる。入力間隔は 4F。
     地上にいる相手は上方向へは動けない。8 方向に量子化し、直前の方向と
@@ -3227,7 +3487,8 @@ function applySdi(f: FighterState, input: FighterInput, state: MatchState): void
   if (state.fightTime < f.sdiReadyAt) return;
   f.sdiDir = dir;
   f.sdiReadyAt = state.fightTime + 4 / 60;
-  const mag = 12;
+  // S-SDI2: 連続 5 ヒットごとに 1.15 倍逓増する。
+  const mag = 12 * sdiMagMult(f);
   let dx = sx * mag;
   let dy = -sy * mag;
   if (f.grounded && dy < 0) dy = 0;
@@ -3707,6 +3968,11 @@ function tryGroundTech(f: FighterState, state: MatchState, input: FighterInput):
   if (!(f.hitstun > 0 || f.tumble)) return false;
   const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
   f.techBuffer = 0;
+  // 受け身でシールド入力を消費する (壁・天井受け身と同じ理由。受け身直後に
+  // ジャンプしながらシールドを押しっぱなしにしていると、空中で意図しない
+  // 空中回避が出てしまう)。バッファも 0 にする。
+  f.shieldBuffer = 0;
+  f.holdUsedShield = true;
   f.techLockout = 40 / 60;
   f.techFlash = 0.4;
   f.hitstun = 0;
@@ -4411,10 +4677,17 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     if (victim.commandGrab) releaseCommandGrab(state, victim);
     // 通常つかみ・担ぎ (本家 §14-4 / P1): 担ぎ手 (DK) が吹っ飛ばされたら
     // 相手を落とす。grabbing を消すと次ティックのつかまれブロックが
-    // grabbedBy を消して解放する (ダメージなし、その場に残る)。cargo /
+    // grabbedBy を消して解放する (その場に残る)。cargo /
     // throwAnim も消す (投げモーション中の被弾は投げを中断する)。
     // 担ぎ投げ中の KB アーマー (cargoArmorT) で吸収されたヒットはここに来ない。
+    // 本家「Grab release」: 掴み手がふっとびに入ると掴まれている相手は追加で 3% 受ける。
     if (victim.grabbing != null) {
+      const held = state.fighters.find((o) => o.id === victim.grabbing);
+      if (held) {
+        const relDmg = 3 * v1DamageMult(state);
+        held.damage = Math.min(999, held.damage + relDmg);
+        held.taken += relDmg;
+      }
       victim.grabbing = null;
       victim.cargo = false;
       victim.throwAnim = null;
@@ -4439,6 +4712,15 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.sdiReadyAt = 0;
   // EWGF (本家 §14-9): このヒットストップでは SDI できない。
   victim.sdiBlocked = !!o.noSdi;
+  // ASDI の予約 (S-ASDI): 電気属性の技 (effect が electric の場合も含む) で
+  // ヒットラグがあるとき、ヒットラグ明けに自動シフトが待つ。麻痺・クランプル・
+  // オートシフト効果のフラグは xcord には無いため、現状は電気のみが対象。
+  // EWGF は電気だが sdiBlocked (noSdi) なので applyAsdi 側で弾かれる。
+  victim.asdiPending = hitlag > 0 && (!!o.electric || o.effect === "electric");
+  // SDI 逓増 (S-SDI2): ヒットラグのある被弾で連続ヒット数を 1 増やす。
+  if (hitlag > 0) victim.sdiHitCount++;
+  // 天井 SDI (S-SDI3): 新しい被弾で 1 回分を回復する (1 回の衝突につき 1 回)。
+  victim.ceilingSdiUsed = false;
   // バルーンふっとばし (本家 §9): ヒットストゥン 32F 超のふっとばしは初速が上がり、
   // ヒットストゥンに比例した時間だけ急減速する (速く飛んで急に止まる)。
   // 速度倍率は圧縮前のヒットストゥン (線形 KB) で決める (速度側は従来通り。
@@ -5173,9 +5455,11 @@ function platformPosAt(base: StagePlatform, t: number): { x: number; y: number }
 }
 
 /** 動く足場を進め、乗っているファイターを一緒に運ぶ。
-    描画側は state.platforms を読むため、見た目と判定は一致する。 */
+    描画側は state.platforms を読むため、見た目と判定は一致する。
+    基準は state.basePlatforms (変形で差し替わる) を使う。静的な
+    getStage().platforms は変形後に古くなるため使わない。 */
 function updateMovingPlatforms(state: MatchState) {
-  const base = getStage(state.stageId).platforms;
+  const base = state.basePlatforms;
   for (let i = 0; i < state.platforms.length; i++) {
     const p = state.platforms[i];
     if (!p.move) continue;
@@ -5189,6 +5473,129 @@ function updateMovingPlatforms(state: MatchState) {
       if (f.grounded && f.groundPlatform === i) {
         f.x += dx;
         f.y += dy;
+      }
+    }
+  }
+}
+
+/** 足場一覧が一致するか (UI の Ω/戦場化フォーム検出用)。長さ・位置・サイズ・
+    すり抜け・move の有無を全て比べる。主足場だけでは T&C の戦場化フォーム
+    (基本形と同じ [主+3足場]・主足場同一) を見分けられないため。 */
+function samePlatforms(a: StagePlatform[], b: StagePlatform[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x.x !== y.x || x.y !== y.y || x.w !== y.w || x.h !== y.h || x.oneWay !== y.oneWay) return false;
+    if (!!x.move !== !!y.move) return false;
+  }
+  return true;
+}
+
+/** 時刻 t (秒) における変形フォーム。null = 基本形。
+    サイクルは「forms + 基本形」で繰り返す (T&C は Town → 移動 → City → 移動 →
+    Town …、PS2 は基本形 60秒 → 4フォーム → 基本形 60秒 …)。 */
+function transformFormAt(tr: StageTransform, t: number): StageTransformForm | null {
+  if (t < tr.baseDur) return null;
+  let cycleDur = tr.baseDur;
+  for (const f of tr.forms) cycleDur += f.dur;
+  let rem = (t - tr.baseDur) % cycleDur;
+  for (const f of tr.forms) {
+    if (rem < f.dur) return f;
+    rem -= f.dur;
+  }
+  return null;
+}
+
+/** 時刻 t (秒) における風の向き (ドリーランド)。-1 = 左向き、0 = 無風、+1 = 右向き。
+    サイクルごとに左右交互 (本家はランダム)。 */
+function windAt(stage: StageDef, t: number): number {
+  const w = stage.wind;
+  if (!w) return 0;
+  const cyc = Math.floor(t / w.period);
+  const ph = t - cyc * w.period;
+  if (ph >= w.blowDur) return 0;
+  return cyc % 2 === 0 ? -1 : 1;
+}
+
+/** ステージ変形を進める (tickOnce の先頭で updateMovingPlatforms の前に呼ぶ)。
+    初回ティックで UI の Ω/戦場化フォーム適用を検出し (state.platforms が
+    basePlatforms と違えば変形を無効化する)、フォーム境界で足場を差し替える。
+    すり抜け足場に乗っていたファイターは一旦浮かせて落とし直す (主足場の
+    ファイターはそのまま。足場が同じ位置に残る場合は次ティックで即着地する)。
+    fightTime の純粋関数なので決定的。 */
+function updateStageTransform(state: MatchState) {
+  const stage = getStage(state.stageId);
+  const tr = stage.transform;
+  if (!tr) return;
+  if (state.transformDisabled) return;
+  if (!state.transformInitDone) {
+    state.transformInitDone = true;
+    if (!samePlatforms(state.platforms, state.basePlatforms)) {
+      state.transformDisabled = true;
+      return;
+    }
+  }
+  const form = transformFormAt(tr, state.fightTime);
+  const formId = form ? form.id : null;
+  state.stageFrictionMult = form?.frictionMult ?? 1;
+  if (formId === state.transformForm) return;
+  const plats = form ? form.platforms : stage.platforms;
+  state.platforms = plats.map((p) => ({ ...p }));
+  state.basePlatforms = plats.map((p) => ({ ...p }));
+  const mainIdx = state.platforms.indexOf(mainPlatform(state));
+  for (const f of state.fighters) {
+    if (f.grounded && f.groundPlatform !== mainIdx) {
+      f.grounded = false;
+      f.groundPlatform = -1;
+    }
+  }
+  state.transformForm = formId;
+}
+
+/** ステージの環境効果 (風・コンベア) を適用する (tickOnce の末尾で呼ぶ)。
+    床が運ぶものは位置を直接ずらす (速度で寄せると地上トラクション
+    (2400) に負けて流れないため)。空中の風だけは速度で寄せる。
+    風 (ドリーランド): 地上は 40px/s でゆっくり流される (5秒で 200px。
+    下足場からは落とされるが、主足場からは落ちない)。
+    空中は ±180px/s へ 700px/s² で寄せる (空中摩擦 380 より強い)。
+    最上段の足場にいるファイターは風を受けない (本家 SSB4 仕様)。
+    コンベア (PS2 Electric): 主足場の両端ゾーンにいる地上のファイターを
+    外向き 300px/s で運ぶ (歩行 410px/s で逆らえる)。 */
+function applyStageEffects(state: MatchState) {
+  const stage = getStage(state.stageId);
+  const wind = windAt(stage, state.fightTime);
+  state.windDir = wind;
+  const tr = stage.transform;
+  const form = tr ? transformFormAt(tr, state.fightTime) : null;
+  if (wind === 0 && !form?.conveyor) return;
+  let topPlatIdx = -1;
+  let topY = Infinity;
+  for (let i = 0; i < state.platforms.length; i++) {
+    const p = state.platforms[i];
+    if (p.oneWay && p.y < topY) {
+      topY = p.y;
+      topPlatIdx = i;
+    }
+  }
+  const main = mainPlatform(state);
+  const mainIdx = state.platforms.indexOf(main);
+  for (const f of state.fighters) {
+    if (f.stocks <= 0 || f.respawn > 0) continue;
+    if (wind !== 0 && !(f.grounded && f.groundPlatform === topPlatIdx)) {
+      if (f.grounded) {
+        f.x += wind * 40 * STEP;
+      } else {
+        f.vx = approach(f.vx, wind * 180, 700 * STEP);
+      }
+    }
+    const cv = form?.conveyor;
+    if (cv && f.grounded && f.groundPlatform === mainIdx) {
+      const cx = f.x + f.w / 2;
+      if (cx < main.x + cv.edge) {
+        f.x -= cv.speed * STEP;
+      } else if (cx > main.x + main.w - cv.edge) {
+        f.x += cv.speed * STEP;
       }
     }
   }
@@ -5288,12 +5695,12 @@ const GRAB_WHIFF_F: Partial<Record<CharacterId, { stand: number; dash: number; p
   link: { stand: 27, dash: 32, pivot: 26 },
   pikachu: { stand: 27, dash: 31, pivot: 25 },
   kirby: { stand: 26, dash: 30, pivot: 24 },
-  donkeyKong: { stand: 28, dash: 33, pivot: 27 },
+  donkeyKong: { stand: 27, dash: 32, pivot: 26 },
   fox: { stand: 28, dash: 32, pivot: 26 },
   krool: { stand: 30, dash: 35, pivot: 29 },
   steve: { stand: 28, dash: 31, pivot: 27 },
   kazuya: { stand: 30, dash: 32, pivot: 31 },
-  bowser: { stand: 30, dash: 35, pivot: 29 },
+  bowser: { stand: 29, dash: 34, pivot: 28 },
   ganondorf: { stand: 27, dash: 32, pivot: 26 },
   falcon: { stand: 27, dash: 32, pivot: 26 },
   samus: { stand: 36, dash: 42, pivot: 36 },
@@ -5359,7 +5766,7 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // 560px/s)。復帰あり境界は ~254%→~200% 方向へ (manifest 170 実測)。
     b: { damage: 11, vx: 515, vy: -515, stun: 0.55, kbMult: 0.77, kbRate: 0.0074 },
     u: { damage: 7, vx: 80, vy: -820, stun: 0.6 },
-    d: { damage: 5, vx: 262, vy: -649, stun: 0.65 },
+    d: { damage: 5, vx: 100, vy: -534, stun: 0.65 }, // 196A: 下投げ→上強→空上を繋げるため初速 700→543px/s (角度 68°→79°)。旧 (262,-649) は被害者が 22F で 106px 離れ上強が届かず。(150,-534) では上強は繋がったが、上強中の 29F で被害者が横へ 136px 流れて空上が届かなかった。vx 100 にして横流れを抑え、上強後の被害者をマリオの空上圏内 (~80px) に留める。滞空 ~35F (頂点 78px=マリオ身長1個分)。本家 BKB40/KBG90 (Kurogane Hammer) からの SmashWiki 式は ~341px/s だが滞空 21F でマリオ行動前に着地するため、コンボ成立する実測値 543px/s を採用 (実KB ~93 相当)。
   },
   krool: {
     // 前投げ 52° (471, -603)。F24-26 の 7.0% 判定は巻き込みか前段ヒットか
@@ -5860,6 +6267,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
   const stage = getStage(state.stageId);
   state.frame += 1;
   state.time += STEP;
+  // 変形を進める (フォーム境界で足場を差し替える。カウントダウン中は
+  // fightTime が止まるため変化しない)。動く足場の前に呼ぶこと。
+  updateStageTransform(state);
   // 動く足場を進める (カウントダウン中は fightTime が止まるため静止)
   updateMovingPlatforms(state);
   if (state.koZoom) {
@@ -5907,6 +6317,15 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // やられポーズの保持 (本家 B-2 の 6 つ目): ヒットストップ中は
     // ヒットストゥンを減らさない (止まっている間は姿勢が変わらない)。
     if (f.hitlag <= 0) f.hitstun = Math.max(0, f.hitstun - STEP);
+    // SDI 逓増の途切れ (S-SDI2): ヒットストゥン・ヒットラグ・タンブル・DI 予約が
+    // 全て無い状態が 0.25 秒続いたら、連続ヒット数をリセットする (コンボ終了)。
+    // ラピッドジャブのヒット間の短い隙 (数F) ではリセットされない。
+    if (f.sdiHitCount > 0 && f.hitstun <= 0 && f.hitlag <= 0 && !f.tumble && !f.diPending) {
+      f.sdiFreeT += STEP;
+      if (f.sdiFreeT > 0.25) { f.sdiHitCount = 0; f.sdiFreeT = 0; }
+    } else {
+      f.sdiFreeT = 0;
+    }
     f.invuln = Math.max(0, f.invuln - STEP);
     // 被弾フラッシュもヒットストップ中は減らさない (同上)。
     if (f.hitlag <= 0) f.flashing = Math.max(0, f.flashing - STEP);
@@ -6124,6 +6543,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       // (本家 §9): そのティックのスティックでふっとばし角度・速度を変える。
       if (f.hitlag <= 0) {
         f.hitShake = 0;
+        // ASDI (S-ASDI): 電気等の技なら、DI 適用前に保持方向へ自動シフトする。
+        // ふっとばし角度を DI 適用前の速度から読むため、applyDi より先に呼ぶ。
+        // sdiBlocked を false にする前 (EWGF は ASDI も禁止のため) に判定する。
+        if (f.asdiPending) {
+          applyAsdi(f, input);
+          f.asdiPending = false;
+        }
         f.sdiBlocked = false;
         if (f.diPending) {
           applyDi(f, input);
@@ -6149,19 +6575,24 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       if (!grabber || (grabber.grabbing !== f.id && !cg)) {
         f.grabbedBy = null;
       } else {
-        f.grabTimer -= STEP;
-        f.grabElapsed += STEP;
-        // もがき (GAME_FEEL §3: 本家式。スティック方向入力 −8F、ボタン入力 −14.4F。
-        // 切り捨て。最低 19F (つかみ開始から 19F 経つまでは抜けられない。
-        // タイマーの下限で止めるのではなく経過時間で判定する。
-        // 下限クランプだと連打のたびにタイマーが 19F に戻って永久に抜けなくなる)。
-        // コマンドつかみは基本もがき不可 (grabTimer 999) だが、空中フレイムチョークだけ
-        // 0.8 秒でもがきで抜けられる (本家 §14-4)。
-        if (!cg || f.grabTimer < 900) {
-          const mashDir = (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
-          const mashBtn = (input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield);
-          if (mashDir) f.grabTimer -= 8 / 60;
-          if (mashBtn) f.grabTimer -= 14.4 / 60;
+        // 投げモーション中はもがきで抜けられない (本家: 投げが始まったら確定。
+        // 担ぎ移行 (transition) は投げではないのでもがき可)。
+        const inThrow = !!grabber.throwAnim && !grabber.throwAnim.transition;
+        if (!inThrow) {
+          f.grabTimer -= STEP;
+          f.grabElapsed += STEP;
+          // もがき (GAME_FEEL §3: 本家式。スティック方向入力 −8F、ボタン入力 −14.4F。
+          // 切り捨て。最低 19F (つかみ開始から 19F 経つまでは抜けられない。
+          // タイマーの下限で止めるのではなく経過時間で判定する。
+          // 下限クランプだと連打のたびにタイマーが 19F に戻って永久に抜けなくなる)。
+          // コマンドつかみは基本もがき不可 (grabTimer 999) だが、空中フレイムチョークだけ
+          // 0.8 秒でもがきで抜けられる (本家 §14-4)。
+          if (!cg || f.grabTimer < 900) {
+            const mashDir = (input.left && !f.prevLeft) || (input.right && !f.prevRight) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
+            const mashBtn = (input.attack && !f.prevAttack) || (input.jump && !f.prevJump) || (input.special && !f.prevSpecial) || (input.shield && !f.prevShield);
+            if (mashDir) f.grabTimer -= 8 / 60;
+            if (mashBtn) f.grabTimer -= 14.4 / 60;
+          }
         }
         // コマンドつかみで上に運ぶ技 (フライングスラム / ダークダイブ / ヘヴンズドア /
         // レイジドライブ) は相手を掴んだ側の上に重ねる (ダークダイブの既存の配置と同じ)。
@@ -6176,6 +6607,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // カーゴキャリー中は相手を背中に乗せる (本家と同じ)。それ以外は正面に抱える。
           if (grabber.cargoCarry) {
             f.x = grabber.x + grabber.w / 2 - grabber.facing * 34 - f.w / 2;
+            // 背中に乗せた相手は掴んだ側と同じ向きを向く (本家: カーゴで運ばれる
+            // 相手は DK と同じ方向を向く)。向きが逆だと、壁受け身後の崖つかみで
+            // 後ろ向きの 0.6倍範囲しか使えず、崖に届かない。
+            f.facing = grabber.facing;
           }
           // つかまれた相手の足を掴んだ側の足に合わせる (同じ地面に立たせる)。
           // 以前は grabber.y + 4 だったため、背の高い相手ほど足場に深く食い込み、
@@ -6184,20 +6619,13 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         }
         f.vx = 0;
         f.vy = 0;
-        if (f.grabTimer <= 0 && f.grabElapsed >= 19 / 60) {
+        if (!inThrow && f.grabTimer <= 0 && f.grabElapsed >= 19 / 60) {
           f.grabbedBy = null;
           grabber.grabbing = null;
           if (grabber.commandGrab?.target === f.id) grabber.commandGrab = null;
-          // 抜け出しダメージ (本家: 投げモーション中は 3%、担ぎ中は 4%。
-          // コマンドつかみは対象外)。担ぎ・投げモーションも消す。
-          if (!cg) {
-            const escDmg = (grabber.throwAnim ? 3 : grabber.cargo ? 4 : 0) * v1DamageMult(state);
-            if (escDmg > 0) {
-              f.damage = Math.min(999, f.damage + escDmg);
-              grabber.dealt += escDmg;
-              f.taken += escDmg;
-            }
-          }
+          // もがき抜けにダメージはない (本家「Grab release」: 抜け出し自体は無傷。
+          // 3% は掴み手がふっとびに入ったときの解放ダメージで、applyHit 側で付ける。
+          // 旧: 投げモーション中 3%・担ぎ中 4% を付けていたが誤りのため廃止)。
           grabber.cargo = false;
           grabber.throwAnim = null;
           // 担ぎ中に空中で抜けられた場合、二段ジャンプが使えるようになる
@@ -6205,9 +6633,14 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           if (grabber.charId === "donkeyKong" && !grabber.grounded) {
             grabber.jumpsLeft = Math.max(grabber.jumpsLeft, 1);
           }
+          // グラブリリース (本家「Grab release」: 地上・空中とも両者 29F の硬直。
+          // 旧: 被害者だけヒットストゥン 15F・掴み手は即行動可で、掴み手が有利すぎた)。
+          // 地上リリースは後ろへ滑る (vy 0)、空中リリースは後ろへ弧を描く。
           f.vx = -grabber.facing * 260;
-          f.vy = -160;
-          f.hitstun = 0.25;
+          f.vy = grabber.grounded ? 0 : -160;
+          f.hitstun = 0;
+          f.techLockT = Math.max(f.techLockT, 29 / 60);
+          grabber.techLockT = Math.max(grabber.techLockT, 29 / 60);
           // 解放後のつかみ無敵 (GAME_FEEL §3: 本家は 60F)。ヒットには無敵にならない
           // (旧 0.3 秒の invuln は廃止。本家は抜けた直後から殴れる)。
           f.grabImmune = 1.0;
@@ -6733,7 +7166,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     if (canActBase && !busy && input.shield && f.grounded && !attacking && !f.smashCharge) {
       f.shield = Math.max(0, f.shield - SHIELD_DRAIN * 60 * STEP);
       // シールド中の滑りもキャラ別トラクション (本家と同じくリンクは滑りやすい)。
-      f.vx = approach(f.vx, 0, (char.traction ?? 2400) * STEP);
+      // PS2 Ice 形では stageFrictionMult (0.3) で滑る。
+      f.vx = approach(f.vx, 0, (char.traction ?? 2400) * state.stageFrictionMult * STEP);
     } else if (f.shieldBreak <= 0) {
       // シールドブレイク中は回復しない (本家: ふらふら中は shield が 0 のまま。
       // 終了時に 75% まで戻る。タイマー減衰側で処理)。
@@ -6934,7 +7368,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // 地上: 歩行 → 走行 (本家と同じ)。方向を押した瞬間は初速ダッシュで
     // バーストし、押し続けると走行速度まで加速する。離すとキャラ別トラクションで止まる。
     // 旧仕様は歩行速度までしか出ず、走行・ダッシュが存在しなかった。
-    const traction = char.traction ?? 2400;
+    // PS2 Ice 形では stageFrictionMult (0.3) でトラクションが下がる (滑る)。
+    const traction = (char.traction ?? 2400) * state.stageFrictionMult;
     if (canAct && !busy && !shielding) {
       const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
       if (dir !== 0 && moveScale > 0) {
@@ -7991,9 +8426,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         }
       }
       // カズヤ斜め上強 (UFD): 4 回押し。1 段目のみ総 42F。F16-29 の再押しで
-      // 2 段目 (F30) が出て総 64F、F31-49 の再押しで 3 段目 (F50) が出て総 81F、
-      // F51-67 の再押しで 4 段目 (F68) が出て総 101F。再押し窓は各段の判定が
-      // 終わってから次段の発生まで (推測。UFD に窓の記載なし)。
+      // 2 段目 (F30) が出て総 64F、F31-48 の再押しで 3 段目 (F49) が出て総 81F、
+      // F50-66 の再押しで 4 段目 (F67) が出て総 100F。再押し窓は各段の判定が
+      // 終わってから次段の発生まで (推測。UFD に窓の記載なし)。196C: 旧 F50/F68/101F。
       // 再押しは攻撃バッファで検出 (押しっぱなしは holdUsedAttack で弾く。
       // リンク前スマと同型)。
       if (atk.kind === "uftilt" && f.charId === "kazuya") {
@@ -8002,11 +8437,11 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         if (mp === 0 && f.attackBuffer > 0 && frame >= 16 && frame < 30) {
           atk.multiPress = 1; atk.totalOverride = 64 / 60;
           f.attackBuffer = 0; f.holdUsedAttack = true;
-        } else if (mp === 1 && f.attackBuffer > 0 && frame >= 31 && frame < 50) {
+        } else if (mp === 1 && f.attackBuffer > 0 && frame >= 31 && frame < 49) {
           atk.multiPress = 2; atk.totalOverride = 81 / 60;
           f.attackBuffer = 0; f.holdUsedAttack = true;
-        } else if (mp === 2 && f.attackBuffer > 0 && frame >= 51 && frame < 68) {
-          atk.multiPress = 3; atk.totalOverride = 101 / 60;
+        } else if (mp === 2 && f.attackBuffer > 0 && frame >= 50 && frame < 67) {
+          atk.multiPress = 3; atk.totalOverride = 100 / 60;
           f.attackBuffer = 0; f.holdUsedAttack = true;
         }
       }
@@ -9064,7 +9499,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           const mult = f.steveTool.tier === "fist" ? 2.0 : STEVE_TOOL_MINE_MULT[steveTierIdx(f.steveTool.tier)];
           atk.mineDur = (baseF * mult) / 60;
           atk.mineMat = steveMineNext(f, state.stageId);
-          atk.mineTool = steveMineTool(terrain);
+          atk.mineTool = steveMineTool(terrain, state.stageId);
           // 掘り終わり後の硬直 (138 / STEVE_BENCH (b)-11): 素材取得は mineDur
           // だが総時間は本家 UFD 通り 45F (ダイヤ 56F)。素手×鉄 (48F) のように
           // mineDur の方が長い場合は mineDur が総時間になる。
@@ -9123,7 +9558,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             const mult = f.steveTool.tier === "fist" ? 2.0 : STEVE_TOOL_MINE_MULT[steveTierIdx(f.steveTool.tier)];
             atk.mineDur = (baseF * mult) / 60;
             atk.mineMat = steveMineNext(f, state.stageId);
-            atk.mineTool = steveMineTool(terrain);
+            atk.mineTool = steveMineTool(terrain, state.stageId);
             atk.mineTotal = Math.max((atk.mineMat === "diamond" ? 56 : 45) / 60, atk.mineDur);
           }
         }
@@ -9664,13 +10099,16 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
     // その場で少し硬直し、空中なら下へ押し出される。がけつかまり中の相手も
     // 踏める (落とさない)。攻撃直後 16F は踏めず、連続 6 回まで。
     // 足が頭の面を上から横切ったティックだけ成立する (横から当たっただけでは不可)。
+    // 横窓は足 (攻撃者の幅の 0.5倍) と頭 (被害者の幅の 0.5倍) の重なり
+    // = (f.w + victim.w) / 4。旧 0.8*(w1+w2)/2 はマリオ同士で 43px あり、
+    // 足が頭の横に完全に外れていても踏めてしまった (本家は「真上」からでないと踏めない)。
     if (!f.grounded && f.vy > 0 && !f.attack && f.hitstun <= 0 && f.footstoolLockout <= 0 && f.footstools < 6 && !f.ledge && f.respawn <= 0) {
       const victim = state.fighters.find((o) => o !== f && o.stocks > 0 && o.respawn <= 0 && o.invuln <= 0 && o.grabbedBy == null && o.swallowed == null);
       if (victim) {
         const headY = victim.y;
         const cx = f.x + f.w / 2;
         const vcx = victim.x + victim.w / 2;
-        if (prevBottom <= headY + 4 && f.y + f.h >= headY - 2 && Math.abs(cx - vcx) < ((f.w + victim.w) / 2) * 0.8) {
+        if (prevBottom <= headY + 4 && f.y + f.h >= headY - 2 && Math.abs(cx - vcx) < (f.w + victim.w) / 4) {
           f.footstools += 1;
           f.footstoolT = 0.3;
           // 跳ね返りは回数を重ねるほど小さくなる (本家: 毎回 ~半分の高さ)。
@@ -9721,19 +10159,39 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       // (つかみ解放直後など、上面に立っているものとして扱う。押し出すと
       // ステージ端までテレポートして投げの速度が消えてしまう)。
       if (f.y + f.h <= p.y + 8) continue;
-      // 壁・天井受け身 (本家 §5): 吹っ飛ばされている間に壁・天井に当たる 11F 前に
-      // シールドを押していたら受け身が成立。受け身後は 40F ロックアウト。
+      // 壁・天井受け身 (本家 §5 / SmashWiki「Tech」): 吹っ飛ばされている間に壁・
+      // 天井に当たる 11F 前にシールドを押していたら受け身が成立。受け身後は 40F
+      // ロックアウト。壁・天井受け身はヒットストゥン中のみ成立する (地上受け身は
+      // タンブルだけでも可だが、壁はヒットストゥンが切れたら受け身不可。本家通り)。
       // ジャンプを押していれば壁受け身ジャンプ (壁ジャンプと同じ速度で壁から離れる)。
       // 上向きに当たった場合は天井受け身 (下へ跳ね返る)。
-      if ((f.hitstun > 0 || f.tumble) && f.techBuffer > 0 && f.techLockout <= 0) {
+      if (f.hitstun > 0 && f.techBuffer > 0 && f.techLockout <= 0) {
         const away = f.x + f.w / 2 < p.x + p.w / 2 ? -1 : 1;
         f.techBuffer = 0;
+        // 受け身でシールド入力を消費する (本家: 受け身のためのシールド押しは
+        // 回避にはならない)。消費しないと、シールドを押しっぱなしにしていると
+        // 受け身の行動ロック明けに意図しない空中回避が出てしまう (shieldBuffer
+        // が長押しで更新されるため)。DK カーゴ崖受け身後の復帰を妨げていた。
+        // バッファも 0 にする (残っているとロック明けまでに減りきらない)。
+        f.shieldBuffer = 0;
+        f.holdUsedShield = true;
         f.techLockout = 40 / 60;
         f.techFlash = 0.4;
         f.hitstun = 0;
         f.tumble = false;
         f.tumbleT = 0;
-        if (f.vy < 0) {
+        // 接触面の判定: 最も食い込みが小さい面が当たった面 (下の壁バウンドと
+        // 同じ判定)。上昇中でも横から当たれば壁受け身 (本家: 壁と天井は当たっ
+        // た面で区別する)。旧 vy<0 だけの判定は、斜め上に壁へ当たった場合
+        // (DK カーゴ前投げなど) を天井と誤認し、下向きに跳ね返して崖へ
+        // 届かなくしていた。
+        const penL = f.x + f.w - p.x;
+        const penR = p.x + p.w - f.x;
+        const penT = f.y + f.h - p.y;
+        const penB = p.y + p.h - f.y;
+        const minPen = Math.min(penL, penR, penT, penB);
+        const hitCeiling = minPen === penB && f.vy < 0;
+        if (hitCeiling) {
           // 天井受け身: 無敵 1-17F (SmashWiki User:DrakRoar/Getup_option_data
           // のルカリオ準拠値。壁 1-20F・天井 1-17F)。
           f.invuln = Math.max(f.invuln, 17 / 60);
@@ -9784,6 +10242,18 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // 天井 (下から当たった): 下向きに反射。
           f.bounceVx = f.vx * 0.95;
           f.bounceVy = -f.vy * 0.95;
+          // 天井 SDI (S-SDI3 / 本家 §9): 天井にぶつかる瞬間に左右を保持して
+          // いると 3 ユニット (SDI 2 ユニット ≒ 12px より少し多い ≒ 18px)
+          // ずれる。1 回の衝突につき 1 回のみ (ceilingSdiUsed で管理)。
+          // 受け身が成立した場合は上の受け身ブロックで吸収されここには来ない
+          // ため、受け身成功時は天井 SDI なし。受け身コードには触らない。
+          if (!f.ceilingSdiUsed) {
+            const sdir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+            if (sdir !== 0) {
+              f.x += sdir * 18;
+              f.ceilingSdiUsed = true;
+            }
+          }
         } else {
           // 壁: 横向きに反射 (天井以外は壁として扱う)。
           f.bounceVx = -f.vx * 0.95;
@@ -10127,15 +10597,23 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       const cx = f.x + f.w / 2;
       const topY = main.y;
       const tethered = !!f.tether;
-      const reachX = tethered ? 220 : 70;
-      const reachY = tethered ? 160 : 110;
+      // 崖スナップ範囲 (本家: ECB 基準)。前向きの横 = 半幅 + 約 1.5u (30px)。
+      // 下方は頭頂が崖より 56px (約 2.8u) まで。旧 70/110 は体の端が 43px・
+      // 頭頂が 110px (足が 2.3 体分下) 離れていても吸い付き、瞬間移動に見えた。
+      const frontReachX = tethered ? 220 : f.w / 2 + 30;
+      const reachX = frontReachX;
+      const reachY = tethered ? 160 : 56;
       if (f.y > topY - 24 && f.y < topY + reachY) {
         const dLeft = Math.abs(cx - main.x);
         const dRight = Math.abs(cx - (main.x + main.w));
         // 崖つかみは最大 6 回まで (本家と同じ)。7 回目はすり抜ける。
+        // 後ろ向きの崖は前向きの 0.6倍の範囲 (本家 SmashWiki「Edge」)。
+        // 左端の崖は右向き (facing 1) が前向き、右端の崖は左向き (-1) が前向き。
+        const reachLeft = tethered ? reachX : (f.facing === 1 ? frontReachX : frontReachX * 0.6);
+        const reachRight = tethered ? reachX : (f.facing === -1 ? frontReachX : frontReachX * 0.6);
         const near = tethered
           ? (f.facing === -1 ? dLeft < reachX : dRight < reachX)
-          : (dLeft < reachX || dRight < reachX);
+          : (dLeft < reachLeft || dRight < reachRight);
         if (near && f.ledgeGrabs < 6) {
           const side = tethered ? f.facing : (dLeft <= dRight ? -1 : 1);
           // 崖トランプ: 相手が崖をつかんでいたら無敵なしで落とす (本家と同じ)
@@ -10164,7 +10642,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.ledgeRegrabs = regrab ? f.ledgeRegrabs + 1 : 0;
           f.ledgeGrabbed = true;
           if (!regrab) f.invuln = Math.max(f.invuln, ledgeInvulnSeconds(f.airT, f.damage));
-          const animSpeed = 1 - 0.0625 * Math.min(4, f.ledgeRegrabs);
+          // 崖つかみアニメの速度 (本家 SmashWiki「Edge」表: 1・2 回目は 1倍速、
+          // 3 回目 0.9375倍、4 回目 0.875倍、5 回目 0.8125倍、6 回目 0.75倍)。
+          // 旧式は 2 回目から遅くしていた (1 回分のずれ)。
+          const animSpeed = 1 - 0.0625 * Math.max(0, Math.min(4, f.ledgeRegrabs - 1));
           f.ledgeAnimT = (19 / 60) / animSpeed;
           f.jumpsLeft = char.jumps;
           f.upBUsed = false;
@@ -10331,6 +10812,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.sdiDir = -1;
         f.sdiReadyAt = 0;
         f.sdiBlocked = false;
+        f.asdiPending = false;
+        f.sdiHitCount = 0;
+        f.sdiFreeT = 0;
+        f.ceilingSdiUsed = false;
         f.armor = null;
         f.commandGrab = null;
         f.cmdHistory = [];
@@ -10479,6 +10964,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       }
     }
   }
+
+  // ステージの環境効果 (風・コンベア)。カウントダウン中はここまで来ない
+  // (上の early return) ため、カウントダウン中にファイターは流されない。
+  applyStageEffects(state);
 
   state.hitEvents.length = Math.min(state.hitEvents.length, 12);
 }
