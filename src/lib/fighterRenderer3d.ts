@@ -2,12 +2,19 @@
 //
 // 本家スマブラSPは3Dで、キャラは立体モデル、影はシルエット型、足場は奥行きの
 // ある箱。本モジュールはそれを素の WebGL で再現する。
-//   - 背景: drawStageBackdrop を描いたオフスクリーンキャンバスを1枚の板に。
+//   - 背景: drawStageBackdrop を描いたオフスクリーンキャンバスを、遠・中・近の
+//     3枚の板 (z=-900/-620/-380) に分けて貼る。層ごとにカメラ倍率を変えて
+//     描くため、射影と合わせて本物の視差が出る。空グラデーションは
+//     drawStage と同じ色で描き直す (3D で暗い紺にならない)。
 //   - 足場: 上面+前面の2面で箱に見せる (パースで奥行きが出る)。
 //   - ファイター: 現在のフレーム絵 / レンダー画像を板 (ビルボード) に貼る。
 //     板は毎フレームカメラを向く (本家と同じく常に正面を向く)。
+//     板の見かけサイズは 2D と一致するよう (dist-65)/dist で補正し、
+//     ポーズ別の高さ係数 (POSE_HEIGHT_FACTOR) でしゃがみ等を低く描く。
 //   - 影: 足場の上に落ちる楕円の影。高さで小さく・薄くなる (本家通り)。
 //   - カメラ: 2Dカメラ (中心+ズーム) からドリー距離へ写像。FOV 40°。
+//   - 光と霧: シェーダに簡易ライティング (上明・下暗) と距離フォグを入れ、
+//     ステージごとのフォグ色で遠近感を出す (STAGE_FOG)。
 //
 // three-spike (~/workspace/xcord-impl/three-spike/) の設計を素 WebGL に移植
 // したもの。three.js を npm install せずに動くため、package.json は触らない。
@@ -37,6 +44,13 @@ export type Fighter3DInput = {
   rage?: boolean;
   /** 埋まり中は地面に沈める量 (px)。2Dは f.h*0.72。0 なら通常。 */
   burySink?: number;
+  /**
+   * 現在のポーズ／技キー (例: "crouch" / "dashAttack" / "dsmash" / "idle")。
+   * 描画高さに POSE_HEIGHT_FACTOR を掛けるために使う。未指定なら 1.0。
+   * UI 側は render3dFrame で fighterFrameFor が選んだ絵のフォルダ／技キー
+   * (FRAME_MOVE_NAME / FRAME_STATE_NAME の値) を渡すこと。
+   */
+  pose?: string;
 };
 
 export type Platform3DInput = {
@@ -56,16 +70,157 @@ export type Camera3DInput = {
   scale: number;
 };
 
+// ---- ポーズ別の描画高さ係数 (196Z3 §1.3 / P0) ----
+// フレーム絵は全ポーズが高さ f.h に正規化されるため、しゃがみ絵が立ちと
+// 同じ高さで描かれるなどのズレがあった。描画高さ = f.h × 係数 とする。
+// 2D 側 (FighterGame.tsx の drawCharacter) と共有するための export。
+// 係数は初期値 (目安)。フレーム絵の manifest にポーズの真の高さ比が
+// 記録できればそれで較正するのが最良。
+export const POSE_HEIGHT_FACTOR: Record<string, number> = {
+  idle: 1.0, walk: 1.0, run: 0.95, dash: 0.95,
+  crouch: 0.6, shield: 0.85, jumpsquat: 0.8, ledge: 0.9, platdrop: 0.95,
+  shorthop: 1.05, fullhop: 1.1, doublejump: 1.1, airdrift: 1.05,
+  fastfall: 1.05, airdodge: 0.9, helpless: 1.0, wallcling: 0.95,
+  walljump: 1.0, footstool: 1.0, landlag: 0.85, turnaround: 1.0,
+  jab: 1.0, dashAttack: 0.75, fair: 1.0, nair: 1.0, bair: 1.0,
+  uair: 1.0, dair: 1.0, ftilt: 0.95, utilt: 1.0, dtilt: 0.7,
+  fsmash: 0.95, usmash: 1.0, dsmash: 0.8,
+  neutralB: 1.0, sideB: 0.95, upB: 1.0, downB: 0.9,
+  grab: 0.95, fthrow: 1.0, bthrow: 1.0, uthrow: 1.0, dthrow: 1.0, pummel: 0.95,
+};
+
+/** ポーズの高さ係数。未登録のポーズは 1.0 (立ちと同じ)。 */
+export function poseHeightFactor(pose?: string | null): number {
+  if (!pose) return 1;
+  const v = POSE_HEIGHT_FACTOR[pose];
+  return typeof v === "number" && v > 0 ? v : 1;
+}
+
+// ---- ステージごとの空グラデーション (196Z3 §6-1 / P0) ----
+// FighterGame.tsx の drawStage と同じ色・同じ stops。2D では空がこの色で
+// 塗られていたが、3D は drawStage を呼ばないため 5 ステージが暗い紺の
+// クリア色になっていた。updateBackground で背景キャンバスに先に描く。
+export const STAGE_SKY_STOPS: Record<string, Array<readonly [number, string]>> = {
+  harbor: [[0, "#2a1740"], [0.45, "#7a3a5e"], [0.75, "#e8734a"], [1, "#3a1f3c"]],
+  skyline: [[0, "#060a24"], [0.55, "#0e2a52"], [1, "#123a5e"]],
+  forge: [[0, "#1a0805"], [0.55, "#4a1408"], [1, "#8a2a10"]],
+  battlefield: [[0, "#3f8fd2"], [0.5, "#7cc0ee"], [1, "#cfeaff"]],
+  smallbattle: [[0, "#3f8fd2"], [0.5, "#7cc0ee"], [1, "#cfeaff"]],
+  final: [[0, "#050308"], [0.55, "#160a2e"], [1, "#2a1048"]],
+  village: [[0, "#2f3f7d"], [0.5, "#b65f83"], [0.78, "#ff9e5e"], [1, "#ffdca8"]],
+  stadium: [[0, "#0a0f26"], [0.55, "#16224d"], [1, "#0a0f26"]],
+  steps: [[0, "#2f7fc4"], [0.55, "#7cc4ee"], [1, "#e8f6ff"]],
+};
+const STAGE_SKY_DEFAULT: Array<readonly [number, string]> = [[0, "#0d2a4a"], [0.5, "#1c5b86"], [1, "#0b1b2e"]];
+
+/** ステージの空グラデーション stops。未登録の id はデフォルト。 */
+export function stageSkyStops(stageId: string): Array<readonly [number, string]> {
+  return STAGE_SKY_STOPS[stageId] ?? STAGE_SKY_DEFAULT;
+}
+
+// ---- ステージごとのフォグ色・密度 (196Z3 §6-4 / P1) ----
+// フォグ色は空の水平線の色に合わせる (遠景が霞んで見える)。density は
+// フォグの掛かり具合 (0〜1)。値は目安で、実機での見た目で調整すること。
+export const STAGE_FOG: Record<string, { fog: [number, number, number]; density: number }> = {
+  battlefield: { fog: [0.81, 0.92, 1.0], density: 0.5 },
+  smallbattle: { fog: [0.81, 0.92, 1.0], density: 0.5 },
+  final: { fog: [0.16, 0.06, 0.28], density: 0.6 },
+  harbor: { fog: [0.55, 0.35, 0.45], density: 0.55 },
+  skyline: { fog: [0.07, 0.23, 0.37], density: 0.55 },
+  forge: { fog: [0.45, 0.16, 0.06], density: 0.6 },
+  village: { fog: [0.85, 0.65, 0.45], density: 0.5 },
+  stadium: { fog: [0.09, 0.13, 0.3], density: 0.55 },
+  steps: { fog: [0.85, 0.94, 1.0], density: 0.5 },
+};
+const STAGE_FOG_DEFAULT = { fog: [0.1, 0.35, 0.55] as [number, number, number], density: 0.55 };
+
+/** ステージのフォグ設定。未登録の id はデフォルト。 */
+export function stageFog(stageId: string): { fog: [number, number, number]; density: number } {
+  return STAGE_FOG[stageId] ?? STAGE_FOG_DEFAULT;
+}
+
+// ---- 背景の 3 枚板化 (196Z3 §6-2 / P0) ----
+// 遠・中・近の 3 層。z は射影で視差が出るよう分ける。板はカメラ中心に置く。
+// 層ごとのカメラ倍率は、scale 1.0 で画面上の動きが 2D の視差係数
+// (遠 0.15 / 中 0.35 / 近 0.6) と一致するよう較正した値。
+// (板のストレッチ 3400/1280 × パース K=0.614 から逆算。目安であり、
+//  実機での見た目で調整すること)。
+export const BG_LAYER_Z = [-900, -620, -380] as const;
+/** 背景キャンバス (1280x720) の帯域 [上端, 下端] (割合)。4% ずつ重ねて継ぎ目を隠す。 */
+export const BG_LAYER_BANDS: Array<readonly [number, number]> = [
+  [0, 0.47],
+  [0.43, 0.74],
+  [0.7, 1.0],
+];
+/** 層ごとのカメラ倍率 [遠, 中, 近]。 */
+export const BG_LAYER_CAM_K = [0.12, 0.35, 1.0] as const;
+/** 層ごとの描き直し間隔 (秒)。雲の流れがカクつかないよう遠層も 0.25s に留める。 */
+export const BG_LAYER_INTERVAL_S = [0.25, 0.25, 0.1] as const;
+/** 層ごとの描き直し条件 (カメラ移動 px。層の倍率を掛けた後の値で判定)。 */
+export const BG_LAYER_CAM_PX = 16;
+
+/** 3D 板のパース補正係数 (196Z3 §1.4 / P0)。板は z=+65 でカメラに近いため
+ *  2D より dist/(dist-65) 倍大きく見える。板の高さ・幅に掛けて 2D と同じ
+ *  見かけサイズにする。dist はカメラのドリー距離 (989/scale)。
+ *  画面中心での近似。中心から外れたファイターには厳密版
+ *  fighterBoardScaleExact を使う (差は scale 1.0 で約 1.3%、2.3 で約 7%)。 */
+export function fighterBoardScale(dist: number): number {
+  if (!(dist > 66)) return 1;
+  return (dist - 65) / dist;
+}
+
+/** 視線方向の深度 (render() のカメラと同一)。cy はステージ座標 y (下向き)。
+ *  カメラは約 2.9° 見下ろしているため、視線軸より下の点は遠く、上の点は近い。
+ *  d = (50*(cy-camY+90) + dist*(dist-z))/L、L=hypot(50,dist)。 */
+export function boardDepth(dist: number, camY: number, cy: number, z: number): number {
+  const L = Math.hypot(50, dist) || 1;
+  return (50 * (cy - camY + 90) + dist * (dist - z)) / L;
+}
+
+/** 板の見かけサイズを 2D と一致させる厳密な補正 (196Z3 §1.4)。
+ *  画面高さは f_y*H/d*360 (d は視線方向の深度)。2D の高さは f.h*scale、
+ *  dist=989/scale かつ f_y*360=989.1 のため、H=f.h*d/dist が 2D と一致する。
+ *  板は足元アンカーのため中心 cy=f.y+f.h-boardH/2 が boardH に依存するが、
+ *  2 回の反復で十分収束する (依存は 25*boardH/dist^2 ≈ 0.2% 程度)。 */
+export function fighterBoardScaleExact(dist: number, camY: number, fy: number, fh: number, poseK: number): number {
+  let k = fighterBoardScale(dist);
+  for (let i = 0; i < 2; i++) {
+    const boardH = fh * poseK * k;
+    const cy = fy + fh - boardH / 2;
+    k = boardDepth(dist, camY, cy, Z_FIGHTER) / dist;
+  }
+  return k;
+}
+
+/**
+ * 画面Y一致: 基準板 (z=zRef) 上のワールドYを、深度 zBand の板上で
+ * 同じ画面位置 (同じ NDC y) に見せるワールドYに変換する。
+ * カメラの見下ろし (eye から target へ y が -50 下がる) を含めた厳密式。
+ * eyeY はカメラの y、dist はドリー距離。
+ */
+export function matchScreenY(yRef: number, zRef: number, zBand: number, eyeY: number, dist: number): number {
+  const L = Math.hypot(50, dist) || 1;
+  const a = dist / L;
+  const b = 50 / L;
+  const P = yRef - eyeY;
+  const Q = dist - zRef;
+  const k = (a * P + b * Q) / (a * Q - b * P);
+  const Q2 = dist - zBand;
+  const P2 = (Q2 * (k * a - b)) / (a + k * b);
+  return eyeY + P2;
+}
+
 // ---- 4x4 行列 (列優先、WebGL 標準) ----
 type Mat4 = Float32Array;
 
-function mat4Identity(): Mat4 {
+/** 3D の行列 (プローブ用に export。render() のカメラ計算と同一)。 */
+export function mat4Identity(): Mat4 {
   const m = new Float32Array(16);
   m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
   return m;
 }
 
-function mat4Multiply(a: Mat4, b: Mat4): Mat4 {
+export function mat4Multiply(a: Mat4, b: Mat4): Mat4 {
   const out = new Float32Array(16);
   for (let c = 0; c < 4; c++) {
     for (let r = 0; r < 4; r++) {
@@ -77,7 +232,7 @@ function mat4Multiply(a: Mat4, b: Mat4): Mat4 {
   return out;
 }
 
-function mat4Perspective(fovYRad: number, aspect: number, near: number, far: number): Mat4 {
+export function mat4Perspective(fovYRad: number, aspect: number, near: number, far: number): Mat4 {
   const f = 1 / Math.tan(fovYRad / 2);
   const m = new Float32Array(16);
   m[0] = f / aspect;
@@ -88,7 +243,7 @@ function mat4Perspective(fovYRad: number, aspect: number, near: number, far: num
   return m;
 }
 
-function mat4LookAt(
+export function mat4LookAt(
   eye: [number, number, number],
   target: [number, number, number],
   up: [number, number, number],
@@ -119,8 +274,12 @@ const STAGE_W = 1280;
 const STAGE_H = 720;
 /** ファイターの板の z (足場の箱より手前)。three-spike の落とし穴1。 */
 const Z_FIGHTER = 65;
-/** 背景の板の z。 */
-const Z_BG = -620;
+/** 背景の板の z (3層。BG_LAYER_Z と同じ値。旧 Z_BG = 中層 -620)。 */
+const Z_BG_FAR = -900;
+const Z_BG_MID = -620;
+const Z_BG_NEAR = -380;
+/** 空の板の z (一番奥。継ぎ目の隙間・画面端の保険)。 */
+const Z_SKY = -1400;
 /** カメラ FOV (three-spike と同じ 40°)。 */
 const FOV_DEG = 40;
 
@@ -129,28 +288,46 @@ attribute vec3 aPos;
 attribute vec2 aUv;
 attribute vec4 aColor;
 uniform mat4 uMvp;
+uniform float uCamDist;
+uniform float uFogNear;
+uniform float uFogFar;
 varying vec2 vUv;
 varying vec4 vColor;
+varying float vFog;
 void main() {
-  gl_Position = uMvp * vec4(aPos, 1.0);
+  vec4 pos = uMvp * vec4(aPos, 1.0);
+  gl_Position = pos;
   vUv = aUv;
   vColor = aColor;
+  // 距離フォグ: カメラ (z=uCamDist) からの距離で 0..1。
+  // 板の z が遠いほど霧が濃くなる (ファイター z=+65 はほぼ 0)。
+  float d = uCamDist - aPos.z;
+  vFog = clamp((d - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
 }
 `;
 const FRAG_SRC = `
 precision mediump float;
 varying vec2 vUv;
 varying vec4 vColor;
+varying float vFog;
 uniform sampler2D uTex;
 uniform float uUseTex;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
 void main() {
   vec4 tex = texture2D(uTex, vUv);
+  vec4 base;
   if (uUseTex > 0.5) {
     if (tex.a < 0.05) discard;
-    gl_FragColor = tex * vColor;
+    base = tex * vColor;
   } else {
-    gl_FragColor = vColor;
+    base = vColor;
   }
+  // 簡易ライティング: 上を明るく・下を暗く (vUv.y=0 が上)。
+  vec3 col = base.rgb * (0.94 + 0.12 * (1.0 - vUv.y));
+  // 距離フォグ: 遠いものほどフォグ色に寄せる。
+  col = mix(col, uFogColor, vFog * uFogDensity);
+  gl_FragColor = vec4(col, base.a);
 }
 `;
 
@@ -188,21 +365,43 @@ export class FighterRenderer3D {
   private canvas: HTMLCanvasElement;
   private gl: WebGLRenderingContext | null = null;
   private prog: WebGLProgram | null = null;
-  private loc: { aPos: number; aUv: number; aColor: number; uMvp: WebGLUniformLocation | null; uTex: WebGLUniformLocation | null; uUseTex: WebGLUniformLocation | null } | null = null;
+  private loc: {
+    aPos: number; aUv: number; aColor: number;
+    uMvp: WebGLUniformLocation | null; uTex: WebGLUniformLocation | null; uUseTex: WebGLUniformLocation | null;
+    uCamDist: WebGLUniformLocation | null; uFogNear: WebGLUniformLocation | null; uFogFar: WebGLUniformLocation | null;
+    uFogColor: WebGLUniformLocation | null; uFogDensity: WebGLUniformLocation | null;
+  } | null = null;
   private posBuf: WebGLBuffer | null = null;
   private uvBuf: WebGLBuffer | null = null;
   private colorBuf: WebGLBuffer | null = null;
   private idxBuf: WebGLBuffer | null = null;
   private whiteTex: WebGLTexture | null = null;
+  /** 背景テクスチャ (3層。旧 bgTex = 中層)。 */
   private bgTex: WebGLTexture | null = null;
+  private bgTexFar: WebGLTexture | null = null;
+  private bgTexNear: WebGLTexture | null = null;
   private bgAspect = 16 / 9;
-  /** 背景描き直し用のオフスクリーンキャンバス (V-3D1。使い回す)。 */
+  /** 背景描き直し用のオフスクリーンキャンバス (層ごとの帯域分。使い回す)。 */
   private bgCanvas: HTMLCanvasElement | null = null;
-  /** 最後に背景を描いたステージ・時刻・カメラ (V-3D1)。 */
+  private bgCanvasFar: HTMLCanvasElement | null = null;
+  private bgCanvasNear: HTMLCanvasElement | null = null;
+  /** 最後に背景を描いたステージ・時刻・カメラ (層ごと)。 */
   private bgStage: string | null = null;
   private bgTime = -1;
   private bgCamX: number | null = null;
   private bgCamY: number | null = null;
+  private bgMidTime = -1;
+  private bgMidCamX: number | null = null;
+  private bgMidCamY: number | null = null;
+  private bgFarTime = -1;
+  private bgFarCamX: number | null = null;
+  private bgFarCamY: number | null = null;
+  /** 空グラデーションのテクスチャ (ステージ切替時に作り直す)。 */
+  private skyTex: WebGLTexture | null = null;
+  private skyStage: string | null = null;
+  /** 現在のステージのフォグ色・密度 (updateBackground で設定)。 */
+  private fogColor: [number, number, number] = [0.1, 0.35, 0.55];
+  private fogDensity = 0.55;
   private shadowTex: WebGLTexture | null = null;
   private imgTex = new Map<HTMLImageElement, WebGLTexture>();
   private platforms: Platform3DInput[] = [];
@@ -247,6 +446,11 @@ export class FighterRenderer3D {
         uMvp: gl.getUniformLocation(prog, "uMvp"),
         uTex: gl.getUniformLocation(prog, "uTex"),
         uUseTex: gl.getUniformLocation(prog, "uUseTex"),
+        uCamDist: gl.getUniformLocation(prog, "uCamDist"),
+        uFogNear: gl.getUniformLocation(prog, "uFogNear"),
+        uFogFar: gl.getUniformLocation(prog, "uFogFar"),
+        uFogColor: gl.getUniformLocation(prog, "uFogColor"),
+        uFogDensity: gl.getUniformLocation(prog, "uFogDensity"),
       };
       this.posBuf = gl.createBuffer();
       this.uvBuf = gl.createBuffer();
@@ -314,34 +518,143 @@ export class FighterRenderer3D {
     return tex;
   }
 
-  /** 背景を差し替える (drawStageBackdrop を描いたオフスクリーンキャンバスを渡す。ステージ切替時に呼ぶ)。 */
+  /**
+   * 背景を差し替える (drawStageBackdrop を描いたオフスクリーンキャンバスを渡す。
+   * ステージ切替時に呼ぶ。互換用: ソースを3層の帯域に切り分けてテクスチャ化する。
+   * 通常は updateBackground 経由で層ごとに描き直す)。
+   */
   setBackground(source: HTMLCanvasElement | HTMLImageElement): void {
     const gl = this.gl;
     if (!gl) return;
-    if (this.bgTex) gl.deleteTexture(this.bgTex);
+    const w = (source as HTMLCanvasElement).width || (source as HTMLImageElement).naturalWidth || STAGE_W;
+    const h = (source as HTMLCanvasElement).height || (source as HTMLImageElement).naturalHeight || STAGE_H;
+    this.bgAspect = w / Math.max(1, h);
+    for (let li = 0; li < 3; li++) {
+      const band = BG_LAYER_BANDS[li]!;
+      const y0 = Math.round(band[0] * h);
+      const bh = Math.max(1, Math.round((band[1] - band[0]) * h));
+      let canvas = li === 0 ? this.bgCanvasFar : li === 1 ? this.bgCanvas : this.bgCanvasNear;
+      if (!canvas) {
+        canvas = document.createElement("canvas");
+        if (li === 0) this.bgCanvasFar = canvas; else if (li === 1) this.bgCanvas = canvas; else this.bgCanvasNear = canvas;
+      }
+      canvas.width = w;
+      canvas.height = bh;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+      ctx.clearRect(0, 0, w, bh);
+      ctx.drawImage(source, 0, y0, w, bh, 0, 0, w, bh);
+      this.uploadLayerTexture(li as 0 | 1 | 2, canvas);
+    }
+    this.bgStage = null;
+    this.bgTime = -1;
+    this.bgMidTime = -1;
+    this.bgFarTime = -1;
+  }
+
+  /** ステージの空グラデーションを 2D コンテキストに塗る (drawStage と同じ色・順序)。
+   *  y0 は帯域の上端 (描画座標系)。グラデーションは絵全体 (0..720) の位置で作る。 */
+  private paintSky(ctx: CanvasRenderingContext2D, stageId: string, y0: number): void {
+    const grad = ctx.createLinearGradient(0, -y0, 0, STAGE_H - y0);
+    for (const [pos, color] of stageSkyStops(stageId)) grad.addColorStop(pos, color);
+    ctx.fillStyle = grad;
+    ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
+  }
+
+  /** 空グラデーションのテクスチャ (継ぎ目の隙間・画面端の保険の空の板用)。
+   *  ステージが変わったときだけ作り直す。 */
+  private ensureSkyTexture(stageId: string): void {
+    const gl = this.gl;
+    if (!gl) return;
+    if (this.skyTex && this.skyStage === stageId) return;
+    const c = document.createElement("canvas");
+    c.width = 4;
+    c.height = 256;
+    const g = c.getContext("2d");
+    if (!g) return;
+    const grad = g.createLinearGradient(0, 0, 0, 256);
+    for (const [pos, color] of stageSkyStops(stageId)) grad.addColorStop(pos, color);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 4, 256);
     const tex = gl.createTexture();
     if (!tex) return;
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.bgTex = tex;
-    const w = (source as HTMLCanvasElement).width || (source as HTMLImageElement).naturalWidth || STAGE_W;
-    const h = (source as HTMLCanvasElement).height || (source as HTMLImageElement).naturalHeight || STAGE_H;
-    this.bgAspect = w / Math.max(1, h);
+    if (this.skyTex) gl.deleteTexture(this.skyTex);
+    this.skyTex = tex;
+    this.skyStage = stageId;
+  }
+
+  /** 層の帯域キャンバスをテクスチャに上げる。 */
+  private uploadLayerTexture(li: 0 | 1 | 2, canvas: HTMLCanvasElement): void {
+    const gl = this.gl;
+    if (!gl) return;
+    const old = li === 0 ? this.bgTexFar : li === 1 ? this.bgTex : this.bgTexNear;
+    if (old) gl.deleteTexture(old);
+    const tex = gl.createTexture();
+    if (!tex) return;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (li === 0) this.bgTexFar = tex; else if (li === 1) this.bgTex = tex; else this.bgTexNear = tex;
+  }
+
+  /** 1 層分の背景を描く。帯域の上端がキャンバス y=0 になるよう平行移動し、
+   *  空グラデーション → drawStageBackdrop の順で描く (2D の drawStage と同じ順序)。
+   *  camX/camY は層の倍率を掛けた後の値。 */
+  private drawLayer(
+    li: 0 | 1 | 2,
+    stageId: string,
+    time: number,
+    camX: number,
+    camY: number,
+    draw: (ctx: CanvasRenderingContext2D, stageId: string, t: number, camX: number, camY: number) => void,
+  ): void {
+    const gl = this.gl;
+    if (!gl) return;
+    const band = BG_LAYER_BANDS[li]!;
+    const y0 = Math.round(band[0] * STAGE_H);
+    const bh = Math.max(1, Math.round((band[1] - band[0]) * STAGE_H));
+    let canvas = li === 0 ? this.bgCanvasFar : li === 1 ? this.bgCanvas : this.bgCanvasNear;
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      canvas.width = STAGE_W;
+      canvas.height = bh;
+      if (li === 0) this.bgCanvasFar = canvas; else if (li === 1) this.bgCanvas = canvas; else this.bgCanvasNear = canvas;
+    } else if (canvas.height !== bh) {
+      canvas.height = bh;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    try {
+      ctx.save();
+      ctx.clearRect(0, 0, STAGE_W, bh);
+      ctx.translate(0, -y0);
+      this.paintSky(ctx, stageId, y0);
+      draw(ctx, stageId, time, camX, camY);
+      ctx.restore();
+      this.uploadLayerTexture(li, canvas);
+    } catch {
+      // 背景だけ前のコマのまま。試合の描画は続ける。
+    }
   }
 
   /**
-   * 背景テクスチャを必要なら描き直す (V-3D1。3D 背景のアニメ・視差)。
-   * 従来はステージ切替時に t=0・カメラ固定で1回だけ描いていたため静止画だった。
+   * 背景テクスチャを必要なら描き直す (3層化。V-3D1 の発展形)。
    * 2D と同じ draw コールバックに現在時刻と現在カメラを渡すため、雲・鳥・星・
-   * オーロラのアニメと3層の視差が 3D でも動く。描き直すのは次のいずれかのとき:
-   * ステージ切替 / 前回から 0.1s 以上経過 / カメラが 16px 以上移動 /
-   * 時刻が巻き戻った (試合リセット)。毎フレーム描き直すと 2D 描画+転送が
-   * 重いため間引く (1x 解像度 1280x720。2x は転送量が4倍になるため使わない)。
-   * 雲は 12px/s なので 0.1s で 1.2px 進み、滑らかに見える。
+   * オーロラのアニメと視差が 3D でも動く。層ごとに描き直し頻度を分ける:
+   * 近層は従来通り 0.1s・16px、中層は 0.25s、遠層も 0.25s (雲の流れが
+   * カクつかないよう)。層のカメラ倍率 (BG_LAYER_CAM_K) を掛けた後の
+   * カメラ位置で判定する。転送量は帯域分だけになり、3層合計でも現行以下
+   * (近 1.1MB×10Hz + 中 1.5MB×4Hz + 遠 1.7MB×4Hz ≒ 24MB/s < 37MB/s)。
+   * 空グラデーションは各層のキャンバスに先に描くため、3D でも 2D と同じ空になる。
    * 描画に失敗したら旧テクスチャのままにする (背景だけ前のコマが残る)。
    */
   updateBackground(
@@ -353,36 +666,47 @@ export class FighterRenderer3D {
   ): void {
     const gl = this.gl;
     if (!gl) return;
-    const stale =
-      stageId !== this.bgStage ||
-      this.bgTime < 0 ||
-      time < this.bgTime ||
-      time - this.bgTime >= 0.1 ||
-      this.bgCamX == null ||
-      this.bgCamY == null ||
-      Math.abs(camX - this.bgCamX) >= 16 ||
-      Math.abs(camY - this.bgCamY) >= 16;
-    if (!stale) return;
-    try {
-      let bg = this.bgCanvas;
-      if (!bg) {
-        bg = document.createElement("canvas");
-        bg.width = STAGE_W;
-        bg.height = STAGE_H;
-        this.bgCanvas = bg;
-      }
-      const bctx = bg.getContext("2d");
-      if (!bctx) return;
-      bctx.clearRect(0, 0, STAGE_W, STAGE_H);
-      draw(bctx, stageId, time, camX, camY);
-      this.setBackground(bg);
-      this.bgStage = stageId;
-      this.bgTime = time;
-      this.bgCamX = camX;
-      this.bgCamY = camY;
-    } catch {
-      // 背景だけ前のコマのまま。試合の描画は続ける。
+    // フォグ色・密度をステージに合わせる (render() で uniform に渡す)。
+    const fg = stageFog(stageId);
+    this.fogColor = fg.fog;
+    this.fogDensity = fg.density;
+    this.ensureSkyTexture(stageId);
+    const states = [
+      { t: this.bgFarTime, x: this.bgFarCamX, y: this.bgFarCamY },
+      { t: this.bgMidTime, x: this.bgMidCamX, y: this.bgMidCamY },
+      { t: this.bgTime, x: this.bgCamX, y: this.bgCamY },
+    ];
+    for (let li = 0; li < 3; li++) {
+      const k = BG_LAYER_CAM_K[li]!;
+      const lx = STAGE_W / 2 + (camX - STAGE_W / 2) * k;
+      const ly = 340 + (camY - 340) * k;
+      const st = states[li]!;
+      const interval = BG_LAYER_INTERVAL_S[li]!;
+      const stale =
+        stageId !== this.bgStage ||
+        st.t < 0 ||
+        time < st.t ||
+        time - st.t >= interval ||
+        st.x == null ||
+        st.y == null ||
+        Math.abs(lx - st.x) >= BG_LAYER_CAM_PX ||
+        Math.abs(ly - st.y) >= BG_LAYER_CAM_PX;
+      if (!stale) continue;
+      this.drawLayer(li as 0 | 1 | 2, stageId, time, lx, ly, draw);
+      st.t = time;
+      st.x = lx;
+      st.y = ly;
     }
+    this.bgFarTime = states[0]!.t;
+    this.bgFarCamX = states[0]!.x;
+    this.bgFarCamY = states[0]!.y;
+    this.bgMidTime = states[1]!.t;
+    this.bgMidCamX = states[1]!.x;
+    this.bgMidCamY = states[1]!.y;
+    this.bgTime = states[2]!.t;
+    this.bgCamX = states[2]!.x;
+    this.bgCamY = states[2]!.y;
+    this.bgStage = stageId;
   }
 
   setPlatforms(platforms: Platform3DInput[]): void {
@@ -481,10 +805,56 @@ export class FighterRenderer3D {
       const mvpOf = (m: Mat4): Mat4 => mat4Multiply(vp, m);
       const ident = mat4Identity();
 
-      // 背景 (1枚の大きな板。見える範囲より広くする。three-spike の落とし穴2)。
+      // フォグ uniform (毎フレーム。dist はズームで変わる)。
+      // フォグはカメラから 200 先で始まり 2200 先で最大。ファイター (z=+65)
+      // はほぼ 0、近層は薄く、遠層・空は濃くなる。
+      if (this.loc) {
+        gl.useProgram(this.prog);
+        gl.uniform1f(this.loc.uCamDist, dist);
+        gl.uniform1f(this.loc.uFogNear, dist + 200);
+        gl.uniform1f(this.loc.uFogFar, dist + 2200);
+        gl.uniform3f(this.loc.uFogColor, this.fogColor[0], this.fogColor[1], this.fogColor[2]);
+        gl.uniform1f(this.loc.uFogDensity, this.fogDensity);
+      }
+      const eyeY = 360 - cam.y + 90;
+      // 空 (一番奥の大きな板。空グラデーション。継ぎ目の隙間・画面端の保険)。
+      // フォグは掛けない (空そのもののため)。
+      if (this.skyTex) {
+        const skyW = 6000, skyH = skyW / Math.max(0.1, this.bgAspect);
+        const skyQ = quad(cam.x - STAGE_W / 2, 360 - cam.y, Z_SKY, skyW / 2, skyH / 2, [1, 1, 1, 1]);
+        if (this.loc) gl.uniform1f(this.loc.uFogDensity, 0);
+        this.drawQuad(skyQ, mvpOf(ident), this.skyTex, true);
+        if (this.loc) gl.uniform1f(this.loc.uFogDensity, this.fogDensity);
+      }
+
+      // 背景 (遠・中・近の3枚の板。帯域ごとに z を分け、射影で視差を出す。
+      // 板はカメラ中心に置く。見える範囲より広くする。three-spike の落とし穴2)。
+      // 各帯域の上下端は、基準板 (中層 z=-620) と同じ画面位置になるよう
+      // matchScreenY で変換する (継ぎ目がずれない)。幅も深度比で調整する。
       const bgW = 3400, bgH = bgW / Math.max(0.1, this.bgAspect);
-      const bgQ = quad(cam.x - STAGE_W / 2, 360 - cam.y, Z_BG, bgW / 2, bgH / 2, [1, 1, 1, 1]);
-      this.drawQuad(bgQ, mvpOf(ident), this.bgTex, !!this.bgTex);
+      const bgCy = 360 - cam.y;
+      const bgTexs = [this.bgTexFar, this.bgTex, this.bgTexNear];
+      const L = Math.hypot(50, dist) || 1;
+      const aP = dist / L, bP = 50 / L;
+      for (let li = 0; li < 3; li++) {
+        const tex = bgTexs[li];
+        if (!tex) continue;
+        const zB = BG_LAYER_Z[li]!;
+        const band = BG_LAYER_BANDS[li]!;
+        const yTopRef = bgCy + bgH / 2 - band[0]! * bgH;
+        const yBotRef = bgCy + bgH / 2 - band[1]! * bgH;
+        const yTop = matchScreenY(yTopRef, Z_BG_MID, zB, eyeY, dist);
+        const yBot = matchScreenY(yBotRef, Z_BG_MID, zB, eyeY, dist);
+        const cyB = (yTop + yBot) / 2;
+        const hhB = Math.max(1, (yTop - yBot) / 2);
+        const refP = (yTopRef + yBotRef) / 2 - eyeY;
+        const bandP = cyB - eyeY;
+        const refDepth = aP * (dist - Z_BG_MID) - bP * refP;
+        const bandDepth = aP * (dist - zB) - bP * bandP;
+        const wB = bgW * (bandDepth / Math.max(1, refDepth));
+        const q = quad(cam.x - STAGE_W / 2, cyB, zB, wB / 2, hhB, [1, 1, 1, 1]);
+        this.drawQuad(q, mvpOf(ident), tex, true);
+      }
 
       // 足場 (上面+前面の2面で箱に見せる)。
       for (const p of this.platforms) {
@@ -512,6 +882,8 @@ export class FighterRenderer3D {
       }
 
       // 影 (ファイターの下の足場に楕円の影。高さで小さく・薄くなる)。
+      // 影の板も z=62 でカメラに近いため、2D と同じ見かけサイズになるよう
+      // 視線方向の深度で補正する (板と同じ考え方。地面の y で計算)。
       for (const f of fighters) {
         const groundY = this.groundBelow(f);
         if (groundY == null) continue;
@@ -519,7 +891,8 @@ export class FighterRenderer3D {
         const heightAbove = Math.max(0, feetY - groundY);
         if (heightAbove > 420) continue;
         const k = Math.max(0.25, 1 - heightAbove / 420);
-        const sw = f.w * 0.9 * (0.6 + 0.4 * k);
+        const shadowK = boardDepth(dist, cam.y, groundY, 62) / dist;
+        const sw = f.w * 0.9 * (0.6 + 0.4 * k) * shadowK;
         const sh = sw * 0.32;
         const alpha = 0.55 * k;
         const shadowQ = quad(f.x + f.w / 2 - STAGE_W / 2, 360 - groundY, 62, sw / 2, sh / 2, [1, 1, 1, alpha]);
@@ -527,23 +900,32 @@ export class FighterRenderer3D {
       }
 
       // ファイター (ビルボード)。奥 (y が大きい=下) から手前へ。
+      // 板の見かけサイズは 2D と一致するよう位置依存の厳密補正
+      // fighterBoardScaleExact を掛ける (196Z3 §1.4)。
+      // 描画高さは f.h × ポーズ係数 (196Z3 §1.3)。
       const sorted = [...fighters].sort((a, b) => a.y - b.y);
       for (const f of sorted) {
         if (!f.img || !f.img.complete || f.img.naturalWidth <= 0) return false;
         const tex = this.textureFor(f.img);
         if (!tex) return false;
-        const boardH = f.h;
+        const poseK = poseHeightFactor(f.pose);
+        const perspK = fighterBoardScaleExact(dist, cam.y, f.y, f.h, poseK);
+        const boardH = f.h * poseK * perspK;
         const aspectImg = f.img.naturalWidth / Math.max(1, f.img.naturalHeight);
         const boardW = boardH * aspectImg;
-        // 板の中心は2Dと同じ (f.x+f.w/2, f.y+f.h/2)。
+        // 板の中心は2Dと同じ (f.x+f.w/2, 足元 f.y+f.h - boardH/2)。
+        // 2D は足元アンカー (feetOffsetY で足を +33 に合わせる) のため、
+        // ポーズ係数で板が低くなっても足が地面に残る。係数 1.0 では
+        // 従来の中心 (f.y+f.h/2) と同一。
         const cx3 = f.x + f.w / 2 - STAGE_W / 2;
-        const cy3 = 360 - (f.y + f.h / 2);
+        const cy3 = 360 - (f.y + f.h - boardH / 2);
         const flipU = f.facing < 0;
         const sink = f.burySink ?? 0;
         if (sink > 0) {
           // 埋まり中 (2Dと同じく地面のラインで切り取り、頭と肩だけ見せる)。
           // 板の上端から地面 (f.y+f.h) までの高さだけ見せる。UVも上部だけ使う。
-          const boardTopY = f.y + f.h / 2 - boardH / 2 + sink;
+          // 板は足元アンカーのため上端は f.y+f.h-boardH。
+          const boardTopY = f.y + f.h - boardH + sink;
           const groundY = f.y + f.h;
           const visH = Math.max(4, groundY - boardTopY);
           const visFrac = Math.min(1, visH / boardH);
@@ -590,11 +972,24 @@ export class FighterRenderer3D {
       for (const t of this.imgTex.values()) gl.deleteTexture(t);
       this.imgTex.clear();
       if (this.bgTex) gl.deleteTexture(this.bgTex);
+      if (this.bgTexFar) gl.deleteTexture(this.bgTexFar);
+      if (this.bgTexNear) gl.deleteTexture(this.bgTexNear);
       this.bgTex = null;
+      this.bgTexFar = null;
+      this.bgTexNear = null;
+      if (this.skyTex) gl.deleteTexture(this.skyTex);
+      this.skyTex = null;
+      this.skyStage = null;
       this.bgStage = null;
       this.bgTime = -1;
+      this.bgMidTime = -1;
+      this.bgFarTime = -1;
       this.bgCamX = null;
       this.bgCamY = null;
+      this.bgMidCamX = null;
+      this.bgMidCamY = null;
+      this.bgFarCamX = null;
+      this.bgFarCamY = null;
       if (this.shadowTex) gl.deleteTexture(this.shadowTex);
       if (this.whiteTex) gl.deleteTexture(this.whiteTex);
       if (this.prog) gl.deleteProgram(this.prog);

@@ -12,14 +12,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EMPTY_INPUT, STAGES, attackDefOf, cpuInputByLevel, createMatch, damageColor, drainEvents,
   getMoveDef, getStage, stepMatch,
-  type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
+  type AttackKind, type FighterInput, type HitEvent, type KoEvent, type MatchState,
+  type ShieldBreakEvent, type StageDef, type StagePlatform, type TechEvent,
 } from "@/lib/fighterEngine";
 import {
   CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId, type CharPalette, type HitEffect,
 } from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
-import { FighterRenderer3D, type Fighter3DInput } from "@/lib/fighterRenderer3d";
+import { FighterRenderer3D, poseHeightFactor, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { reportGameResult } from "@/lib/gameStats";
+import { playFighterSfx, isFighterMuted } from "@/lib/fighterSounds";
+import type { FighterSfxKind } from "@/lib/fighterSounds";
+import { playCharSfx } from "@/lib/fighterCharSounds";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
@@ -3031,10 +3035,92 @@ function justPummeled(f: MatchState["fighters"][number]): boolean {
   const at = PUMMEL_LAST_AT.get(f.id);
   return at != null && now - at < 130;
 }
+function nowMs(): number { return typeof performance !== "undefined" ? performance.now() : 0; }
+// ---- 196Z3 UI: 昇格フォルダ (shorthop/doublejump/landlag/turnaround/walljump) の開始時刻 ----
+// fighterFrameFor は描画ループから毎フレーム呼ばれるため、ここで状態遷移を
+// 見て各状態の開始時刻を記録できる (justPummeled と同じ方式)。描画側の記録で、
+// エンジンの状態は変えない。オンラインは 30Hz スナップショットのため、開始
+// 時刻は最大 ~2F ずれる (表示上は誤差の範囲)。
+type JumpTrack = {
+  prevGrounded: boolean;
+  sawJumpSquat: boolean;
+  shortHop: boolean;
+  lastJumpsLeft: number;
+  djAirT: number; // 二段ジャンプ開始時の airT (-1 = なし)
+  lastWallJumps: number;
+  wjAirT: number; // 壁ジャンプ開始時の airT (-1 = なし)
+  landAt: number; // 着地ラグ開始 (performance.now、0 = なし)
+  lastFacing: 1 | -1;
+  turnAt: number; // 振り向き開始 (performance.now、0 = なし)
+};
+const JUMP_TRACK = new Map<number, JumpTrack>();
+function jumpTrack(f: MatchState["fighters"][number]): JumpTrack {
+  let tr = JUMP_TRACK.get(f.id);
+  if (!tr) {
+    tr = {
+      prevGrounded: f.grounded, sawJumpSquat: false, shortHop: false,
+      lastJumpsLeft: f.jumpsLeft, djAirT: -1, lastWallJumps: f.wallJumps, wjAirT: -1,
+      landAt: 0, lastFacing: f.facing, turnAt: 0,
+    };
+    JUMP_TRACK.set(f.id, tr);
+  }
+  return tr;
+}
+function updateJumpTrack(f: MatchState["fighters"][number]): void {
+  const tr = jumpTrack(f);
+  const now = nowMs();
+  // 地上ジャンプの離陸: jumpSquat を見た直後の grounded→空中遷移で検出する。
+  // 小ジャンプかどうかは jumpBoostEndVy で判定する (エンジンが離陸時に
+  // startJumpBoost で立てる値 = |vy| × √0.45。フル = 0.671×|jumpVel|、
+  // 小 = 0.671×|jumpVel|×mult。mult 最大 0.816 (カズヤ) の小 = 0.547 のため、
+  // しきい値は 0.61×|jumpVel|。GRAVITY を使わず jumpVel だけで決まる)。
+  if (f.jumpSquat > 0) tr.sawJumpSquat = true;
+  if (tr.prevGrounded && !f.grounded) {
+    if (tr.sawJumpSquat) {
+      const ch = getCharacter(f.charId);
+      const jv = Math.abs(ch.jumpVel ?? -300);
+      tr.shortHop = f.jumpBoostEndVy < 0.61 * jv;
+    }
+    tr.sawJumpSquat = false;
+  }
+  if (f.grounded) {
+    tr.shortHop = false;
+    tr.djAirT = -1;
+    tr.wjAirT = -1;
+    tr.sawJumpSquat = false;
+    // 着地ラグの開始: 空中→地上遷移の瞬間に landingLag が立っていれば記録する。
+    // (起き上がり・フライングスラムの landingLag は地上で立つため記録しない。
+    // landlag フォルダは着地のしゃがみ姿勢のため。)
+    if (!tr.prevGrounded && f.landingLag > 0) tr.landAt = now;
+  }
+  // 二段ジャンプ: 空中で jumpsLeft が減った瞬間の airT を記録する。
+  // (地上ジャンプの離陸で jumpsLeft が変わる場合があるため、すでに空中に
+  // いたときの減少だけを拾う。DK の担ぎジャンプは jumpsLeft が 0 になるが、
+  // 離陸と同時のためここでは拾わない。)
+  if (!f.grounded && !tr.prevGrounded && f.jumpsLeft < tr.lastJumpsLeft) tr.djAirT = f.airT;
+  // 壁ジャンプ: wallJumps が増えた瞬間の airT を記録する。
+  if (f.wallJumps > tr.lastWallJumps) tr.wjAirT = f.airT;
+  // 着地ラグが切れたら開始時刻も消す (古い landAt で起き上がり時に
+  // landlag が出るのを防ぐ)。
+  if (f.landingLag <= 0) tr.landAt = 0;
+  // 振り向き: 地上で facing が反転した瞬間を記録する。
+  if (f.grounded && f.facing !== tr.lastFacing) tr.turnAt = now;
+  tr.prevGrounded = f.grounded;
+  tr.lastJumpsLeft = f.jumpsLeft;
+  tr.lastWallJumps = f.wallJumps;
+  tr.lastFacing = f.facing;
+}
+// フォルダの manifest が読み込み済みで存在するか (404 済み・未読み込みは false)。
+// fighterFrameFor が絵を出せる状態と一致する (2D・3D の係数と表示の一致用)。
+function hasFrameFolder(charId: CharacterId, move: string): boolean {
+  return FRAME_MANIFEST_CACHE.get(`${charId}/${move}`) != null;
+}
 // ファイターの今のフレーム絵 (なければ待機フレーム → それも無ければ null → ベクター描画)。
 // 攻撃中は技のコマ、基本状態は状態のコマ (V-FR1)。196K: 試合中に公式レンダー
 // (宣材写真) は使わないため、フレームが無い場合は待機フレームにフォールバックする。
 function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage | null {
+  // 196Z3 UI: ジャンプ・着地・振り向き・壁ジャンプの開始時刻を記録する。
+  updateJumpTrack(f);
   if (f.attack) {
     const gameFrame = Math.floor(f.attack.t * 60) + 1;
     // 196K: 技のフレームが無い場合は待機フレームにフォールバック (レンダーにはしない)。
@@ -3069,6 +3155,17 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
   if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
   if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
   if (f.jumpSquat > 0) return getFighterFrameByFolder(f.charId, "jumpsquat", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+  // 着地ラグ (196Z3 UI): 着地直後のしゃがみ姿勢 (landlag フォルダは 23F)。
+  // 起き上がり・フライングスラムの landingLag には出さない (updateJumpTrack
+  // が着地遷移のときだけ landAt を記録する)。フォルダがないキャラは素通り。
+  if (f.grounded && f.landingLag > 0) {
+    const tr = jumpTrack(f);
+    if (tr.landAt > 0) {
+      const gf = Math.floor((nowMs() - tr.landAt) / (1000 / 60)) + 1;
+      const lagImg = getFighterFrameByFolder(f.charId, "landlag", gf);
+      if (lagImg) return lagImg;
+    }
+  }
   const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
   if (crouching) return getFighterFrameByFolder(f.charId, "crouch", 1) ?? getFighterFrameByFolder(f.charId, "idle", 1);
   // 台降り・空中回避・無力・急降下・上昇・落下 (空中の経過Fで1ショット)。
@@ -3078,8 +3175,48 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
   if (!f.grounded) {
     if (f.helpless || f.tumble) return getFighterFrameByFolder(f.charId, "helpless", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
     if (f.fastFall) return getFighterFrameByFolder(f.charId, "fastfall", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
-    if (f.vy < 0) return getFighterFrameByFolder(f.charId, "fullhop", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    if (f.vy < 0) {
+      const tr = jumpTrack(f);
+      // 壁ジャンプ (196Z3 UI): wallJumps の増加から 51F。蹴り出し＋空中＋2 回目上昇。
+      if (tr.wjAirT >= 0) {
+        const gf = Math.floor((f.airT - tr.wjAirT) * 60) + 1;
+        if (gf <= 51) {
+          const wjImg = getFighterFrameByFolder(f.charId, "walljump", gf);
+          if (wjImg) return wjImg;
+        }
+      }
+      // 二段ジャンプ (196Z3 UI): jumpsLeft の減少から 30F。反転フリップ本体。
+      if (tr.djAirT >= 0) {
+        const gf = Math.floor((f.airT - tr.djAirT) * 60) + 1;
+        if (gf <= 30) {
+          const djImg = getFighterFrameByFolder(f.charId, "doublejump", gf);
+          if (djImg) return djImg;
+        }
+      }
+      // ショートホップ (196Z3 UI): 離陸が小ジャンプだった場合の 16F。
+      // フォルダは上昇アークのみ (airFrame = 離陸からの経過F)。
+      if (tr.shortHop) {
+        const shImg = getFighterFrameByFolder(f.charId, "shorthop", airFrame);
+        if (shImg) return shImg;
+      }
+      return getFighterFrameByFolder(f.charId, "fullhop", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+    }
     return getFighterFrameByFolder(f.charId, "airdrift", airFrame) ?? getFighterFrameByFolder(f.charId, "idle", 1);
+  }
+  // 振り向き (196Z3 UI): 地上で向きが反転してから 12F。49F のトレースを
+  // 4 倍速で再生する (本家の振り向きは ~6〜12F。動画はゆっくりした振り向き
+  // のため圧縮する)。被弾・着地ラグ・回避中は出さない。フォルダがない
+  // キャラは素通りして通常の地上移動へ。
+  {
+    const tr = jumpTrack(f);
+    if (f.grounded && tr.turnAt > 0 && f.hitstun <= 0 && f.landingLag <= 0 && !f.dodge) {
+      const el = (nowMs() - tr.turnAt) / (1000 / 60);
+      if (el < 12) {
+        const gf = Math.min(49, Math.floor(el * 4) + 1);
+        const taImg = getFighterFrameByFolder(f.charId, "turnaround", gf);
+        if (taImg) return taImg;
+      }
+    }
   }
   // 地上移動 (移動距離で循環。止まれば足も止まる)。
   const speed = Math.abs(f.vx);
@@ -3112,6 +3249,57 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
   // 待機 (1枚絵)。
   return getFighterFrameByFolder(f.charId, "idle", 1);
 }
+// fighterFrameFor が選んだ絵のフォルダ／技キー (2D・3D のポーズ別高さ係数用)。
+// fighterFrameFor と同じ分岐でフォルダ名だけ返す。絵が無くてもキーを返す
+// (係数だけ使うため)。ただし新フォルダ (shorthop/doublejump/landlag/
+// turnaround/walljump) は manifest が無いキャラでは従来のキーに落とす
+// (hasFrameFolder。2D の表示と 3D の係数を一致させるため)。
+// fighterFrameFor を呼んだ直後に呼ぶこと (ジャンプ等の開始時刻は
+// fighterFrameFor 内の updateJumpTrack が記録する)。
+function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
+  if (f.attack) return FRAME_MOVE_NAME[f.attack.kind] ?? null;
+  if (f.throwAnim) {
+    const gameFrame = Math.floor(f.throwAnim.t * 60) + 1;
+    if (gameFrame < f.throwAnim.releaseF) return "grab";
+    const dir = f.throwAnim.dir;
+    return dir === "f" ? "fthrow" : dir === "b" ? "bthrow" : dir === "u" ? "uthrow" : "dthrow";
+  }
+  if (f.grabbing != null) return "grab";
+  if (f.grabStartup > 0 || f.grabActive > 0) return "grab";
+  if (f.ledge) return "ledge";
+  if (f.shielding) return "shield";
+  if (f.jumpSquat > 0) return "jumpsquat";
+  const tr = jumpTrack(f);
+  if (f.grounded && f.landingLag > 0 && tr.landAt > 0 && hasFrameFolder(f.charId, "landlag")) return "landlag";
+  const crouching = f.grounded && f.prevDown && f.hitstun <= 0 && !f.attack && !f.dodge && !f.shielding && Math.abs(f.vx) < 30;
+  if (crouching) return "crouch";
+  if (f.grounded && tr.turnAt > 0 && f.hitstun <= 0 && f.landingLag <= 0 && !f.dodge) {
+    const el = (nowMs() - tr.turnAt) / (1000 / 60);
+    if (el < 12 && hasFrameFolder(f.charId, "turnaround")) return "turnaround";
+  }
+  if (f.dropThrough > 0) return "platdrop";
+  if (f.dodge?.kind === "air") return "airdodge";
+  if (!f.grounded) {
+    if (f.helpless || f.tumble) return "helpless";
+    if (f.fastFall) return "fastfall";
+    if (f.vy < 0) {
+      if (tr.wjAirT >= 0 && Math.floor((f.airT - tr.wjAirT) * 60) + 1 <= 51 && hasFrameFolder(f.charId, "walljump")) return "walljump";
+      if (tr.djAirT >= 0 && Math.floor((f.airT - tr.djAirT) * 60) + 1 <= 30 && hasFrameFolder(f.charId, "doublejump")) return "doublejump";
+      if (tr.shortHop && hasFrameFolder(f.charId, "shorthop")) return "shorthop";
+      return "fullhop";
+    }
+    return "airdrift";
+  }
+  const speed = Math.abs(f.vx);
+  if (speed > 30) {
+    const ch = getCharacter(f.charId);
+    const walkMax = 410 * ch.walkSpeed;
+    const runMax = 410 * ch.runSpeed;
+    const runFrac = Math.min(1, Math.max(0, (speed - walkMax) / Math.max(1, runMax - walkMax)));
+    return runFrac > 0.5 ? (f.runT > 0.35 ? "run" : "dash") : "walk";
+  }
+  return "idle";
+}
 // 対戦開始時に選んだキャラのよく使う技の manifest だけ先読みする
 // (フレーム本体は技の発生時に読む。軽量のため全技は先読みしない)。
 function preloadFighterFrames(charId: CharacterId): void {
@@ -3119,7 +3307,7 @@ function preloadFighterFrames(charId: CharacterId): void {
   for (const move of ["jab", "fair", "dashAttack", "nair", "grab"]) loadFighterFrameManifest(charId, move);
   // 基本状態の manifest も先読みする (本体は裏で読む。ない状態は 404 で
   // キャッシュされるだけ。軽量のため全状態は先読みしない)。
-  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop", "airdrift", "fullhop", "fastfall", "helpless", "airdodge"]) loadFighterFrameManifest(charId, move);
+  for (const move of ["idle", "walk", "dash", "run", "crouch", "shield", "jumpsquat", "ledge", "platdrop", "airdrift", "fullhop", "fastfall", "helpless", "airdodge", "shorthop", "doublejump", "landlag", "turnaround", "walljump"]) loadFighterFrameManifest(charId, move);
 }
 
 // ===== リザルト・リプレイ (138) =====
@@ -3129,6 +3317,144 @@ function countdownDisplay(countdown: number, goTimer: number): string | null {
   if (countdown > 0) return countdown > 2.2 ? "3" : countdown > 1.2 ? "2" : "1";
   if (goTimer > 0) return "GO!";
   return null;
+}
+
+// ---- ファイターのサウンド配線 (fighterSounds / fighterCharSounds) ----
+// 同じ kind は 30ms 以内の重複を間引く (多段ヒットの同フレーム重複・両者の同時発火防止)。
+// ミュートは fighterSounds 側の設定に従う。SSR・AudioContext なしの環境では例外を出さない。
+const sfxLastAt = new Map<string, number>();
+function playSfx(kind: FighterSfxKind): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (isFighterMuted()) return;
+    const now = performance.now();
+    const last = sfxLastAt.get(kind) ?? -1e9;
+    if (now - last < 30) return;
+    sfxLastAt.set(kind, now);
+    playFighterSfx(kind);
+  } catch {
+    // 音が鳴らない環境では黙って無視する。
+  }
+}
+function playCharMoveSfx(charId: string, move: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (isFighterMuted()) return;
+    const key = `char:${charId}:${move}`;
+    const now = performance.now();
+    const last = sfxLastAt.get(key) ?? -1e9;
+    if (now - last < 30) return;
+    sfxLastAt.set(key, now);
+    playCharSfx(charId, move);
+  } catch {
+    // 音が鳴らない環境では黙って無視する。
+  }
+}
+
+// サウンド用の前フレームのファイター状態 (エッジ検出用)。
+type SfxFighterPrev = {
+  grounded: boolean; vy: number; jumpsLeft: number; jumpSquat: number;
+  attackKind: AttackKind | null; grabbing: number | null;
+  dodgeKind: "spot" | "roll" | "air" | null;
+  footstoolT: number; respawn: number;
+};
+type SfxPrev = { fighters: SfxFighterPrev[]; countdown: string | null; suddenDeath: boolean };
+function freshSfxFighterPrev(f: MatchState["fighters"][number]): SfxFighterPrev {
+  return {
+    grounded: f.grounded, vy: f.vy, jumpsLeft: f.jumpsLeft, jumpSquat: f.jumpSquat,
+    attackKind: f.attack?.kind ?? null, grabbing: f.grabbing,
+    dodgeKind: f.dodge?.kind ?? null, footstoolT: f.footstoolT, respawn: f.respawn,
+  };
+}
+function freshSfxPrev(m: MatchState): SfxPrev {
+  return { fighters: m.fighters.map(freshSfxFighterPrev), countdown: null, suddenDeath: false };
+}
+
+// 試合イベント → サウンド (ローカル対戦・リプレイ再生で共通。FighterOnline.tsx と同じ判定)。
+// prev は前フレームの状態。呼び出し後に今の状態へ更新する。
+function handleMatchSfx(
+  m: MatchState,
+  ev: { hits: HitEvent[]; kos: KoEvent[]; breaks: ShieldBreakEvent[]; techs: TechEvent[] },
+  prev: SfxPrev,
+): void {
+  // 初回 (prev が空) は今の状態で初期化し、エッジ検出は次フレームから行う。
+  if (prev.fighters.length !== m.fighters.length) {
+    prev.fighters = m.fighters.map(freshSfxFighterPrev);
+    prev.countdown = countdownDisplay(m.countdown, m.goTimer);
+    prev.suddenDeath = m.suddenDeath;
+    return;
+  }
+  // ヒット (1 ヒット 1 回。多段ヒットは各段で鳴る)。
+  for (const h of ev.hits) {
+    if (h.parry) { playSfx("parry"); continue; }
+    const victim = m.fighters[h.victim - 1];
+    // パンメル: ダメージ 1・KB 0・つかまれ中のヒットイベント (エンジンが damage: 1 で push)。
+    if (h.damage === 1 && h.kb === 0 && victim && victim.grabbedBy != null) { playSfx("pummel"); continue; }
+    // シールドヒット: ダメージ 0 (シールドで受けた攻撃・EWGF の弾き出し)。
+    if (h.damage === 0) { playSfx("shield-hit"); continue; }
+    const attacker = m.fighters[h.attacker - 1];
+    const ak = attacker?.attack?.kind ?? null;
+    if (ak === "fsmash" || ak === "usmash" || ak === "dsmash") playSfx("hit-smash");
+    else if (h.electric || h.effect === "electric") playSfx("hit-electric");
+    else if (h.effect === "flame") playSfx("hit-fire");
+    else if (h.heavy || h.damage >= 12 || h.kb >= 900) playSfx("hit-strong");
+    else if (h.damage >= 5) playSfx("hit-mid");
+    else playSfx("hit-weak");
+  }
+  // KO (星型→ko-star、画面・ブラスト→ko-blast)。KO 時は歓声も。
+  for (const k of ev.kos) playSfx(k.kind === "star" ? "ko-star" : "ko-blast");
+  if (ev.kos.length > 0) playSfx("crowd-cheer");
+  // シールドブレイク / 受け身 (ev.techs は従来 drain されるだけで未使用だった)。
+  for (const b of ev.breaks) playSfx("shield-break");
+  for (const t of ev.techs) playSfx("tech");
+  // ファイター状態のエッジ検出。
+  m.fighters.forEach((f, i) => {
+    const p = prev.fighters[i];
+    if (!p) return;
+    // ジャンプ (地上→空中で vy が大きく負) / 崖ジャンプ (jumpSquat の発火)。
+    if (p.grounded && !f.grounded && f.vy < -50) playSfx("jump");
+    else if (p.jumpSquat > 0 && f.jumpSquat <= 0 && !f.grounded && f.vy < -50) playSfx("jump");
+    // 二段ジャンプ (空中で jumpsLeft が減る。担ぎジャンプは地上発火のため除外)。
+    if (!p.grounded && !f.grounded && f.jumpsLeft < p.jumpsLeft) playSfx("double-jump");
+    // 着地 (復活直後の着地は respawn 音と重なるため除外)。強い着地は land-hard。
+    if (!p.grounded && f.grounded && p.respawn <= 0) playSfx(p.vy > 650 ? "land-hard" : "land");
+    // 攻撃発動 (必殺・スマッシュ・ダッシュ攻撃。キャラ別ボイス/SE)。
+    const nk = f.attack?.kind ?? null;
+    if (p.attackKind == null && nk != null) {
+      if (nk === "neutralB" || nk === "sideB" || nk === "upB" || nk === "downB"
+        || nk === "fsmash" || nk === "usmash" || nk === "dsmash" || nk === "dash") {
+        playCharMoveSfx(f.charId, nk);
+      }
+    }
+    // つかみ / 投げ (投げは grabbing の解除＋相手のヒットストゥンで判定。もがき抜けと区別)。
+    if (p.grabbing == null && f.grabbing != null) playSfx("grab");
+    if (p.grabbing != null && f.grabbing == null) {
+      const victim = m.fighters.find((o) => o.id === p.grabbing);
+      if (victim && victim.hitstun >= 0.35) playSfx("throw");
+    }
+    // 回避 (発動時 1 回)。
+    const nd = f.dodge?.kind ?? null;
+    if (p.dodgeKind == null && nd != null) {
+      playSfx(nd === "air" ? "air-dodge" : nd === "roll" ? "roll" : "spot-dodge");
+    }
+    // ふみつけ / 復活。
+    if (p.footstoolT <= 0 && f.footstoolT > 0) playSfx("footstool");
+    if (p.respawn > 0 && f.respawn <= 0 && f.stocks > 0) playSfx("respawn");
+    // 状態を今の値へ更新する。
+    p.grounded = f.grounded; p.vy = f.vy; p.jumpsLeft = f.jumpsLeft; p.jumpSquat = f.jumpSquat;
+    p.attackKind = nk; p.grabbing = f.grabbing; p.dodgeKind = nd;
+    p.footstoolT = f.footstoolT; p.respawn = f.respawn;
+  });
+  // カウントダウン / GO (表示文字列の変化で検出)。
+  const cd = countdownDisplay(m.countdown, m.goTimer);
+  if (cd !== prev.countdown) {
+    if (cd === "3" || cd === "2" || cd === "1") playSfx("countdown");
+    else if (cd === "GO!") playSfx("go");
+    prev.countdown = cd;
+  }
+  // サドンデス再開の GO。
+  if (m.suddenDeath && !prev.suddenDeath) playSfx("go");
+  prev.suddenDeath = m.suddenDeath;
 }
 // 順位: 残ストック → KO数 → 与ダメージの順 (本家の厳密な規則は未確認のため暫定)。
 function fighterResultRank(a: { stocks: number; kos: number; dealt: number }, b: { stocks: number; kos: number; dealt: number }): number {
@@ -3291,7 +3617,7 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; colorFilter?: string },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string },
 ) {
   const ch = getCharacter(charId);
   const c = ch.colors;
@@ -3347,8 +3673,14 @@ function drawCharacter(
       const ih = frameImg0.img.naturalHeight;
       const iw = frameImg0.img.naturalWidth;
       const s0 = 66 / ih;
-      let dw = 66 * (iw / ih);
-      let dh = 66;
+      // ポーズ別の高さ係数 (196Z3 §1.3 / P0): フレーム絵は全ポーズが高さ 66 に
+      // 正規化されていたため、しゃがみ絵が立ちと同じ高さで描かれていた。
+      // 3D と同じ POSE_HEIGHT_FACTOR を使い、描画高さ = 66 × 係数 とする。
+      // framePose は drawFighter が fighterFramePoseFor で渡す (なければ
+      // FighterPose の値をフォールバックにする)。幅はアスペクトを保って連動する。
+      const poseK = poseHeightFactor(extra?.framePose ?? pose);
+      let dw = 66 * poseK * (iw / ih);
+      let dh = 66 * poseK;
       if (pose === "idle") {
         const standW = FRAME_STAND_W[charId] ?? 60;
         const cap = standW * 1.5;
@@ -3360,6 +3692,22 @@ function drawCharacter(
       }
       const topY0 = 33 - (ih / 2 + frameImg0.feetOffsetY) * s0 * (dh / 66);
       ctx.drawImage(frameImg0.img, -dw / 2, topY0, dw, dh);
+    }
+    // パリィの目の黄色発光 (§48E V-P1。本家: パリィ成立で目が黄色く光る)。
+    // レイジの赤い目 (drawFighter のオーバーレイ) と同じ局所座標
+    // (頭 (0,-24)、目 (-4,-26)/(5,-26)) に黄色い光を重ねる。トレース絵の
+    // 目位置はポーズで変わるため近似だが、レイジの目も同じ近似で描いている。
+    if (extra?.parryGlow) {
+      ctx.save();
+      ctx.shadowColor = "#ffd60a";
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = "#ffe45c";
+      for (const ex of [-4, 5]) {
+        ctx.beginPath();
+        ctx.arc(ex, -26, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
     ctx.restore();
     return;
@@ -4417,6 +4765,19 @@ function drawCharacter(
   ctx.fillStyle = sheen;
   ctx.fillRect(-42, -48, 84, 84);
   ctx.restore();
+  // パリィの目の黄色発光 (§48E V-P1。フレーム絵分岐と同じ描画)。
+  if (extra?.parryGlow) {
+    ctx.save();
+    ctx.shadowColor = "#ffd60a";
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = "#ffe45c";
+    for (const ex of [-4, 5]) {
+      ctx.beginPath();
+      ctx.arc(ex, -26, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -5055,138 +5416,88 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     }
     ctx.restore();
   } else if (stageId === "harbor") {
-    // 夕暮れの波止場: 沈む夕日、海のきらめき、桟橋のシルエット、カモメ。
-    const sx = px(320, 0.2);
-    const sy = py(430, 0.2);
-    const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 300);
-    glow.addColorStop(0, "rgba(255,170,80,0.8)");
-    glow.addColorStop(0.45, "rgba(255,110,60,0.3)");
-    glow.addColorStop(1, "rgba(255,110,60,0)");
-    ctx.save();
-    ctx.fillStyle = glow;
-    ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
-    ctx.fillStyle = "#ff9a3d";
-    ctx.beginPath();
-    ctx.arc(sx, sy, 52, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#ffd9a0";
-    ctx.beginPath();
-    ctx.arc(sx, sy, 38, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    // 海: 下部に横のきらめき。
-    ctx.save();
-    ctx.fillStyle = "rgba(16,24,64,0.55)";
-    ctx.fillRect(-500, 640, STAGE_W + 1000, 480);
-    for (let i = 0; i < 14; i++) {
-      const y = 652 + bgHash(i, 21) * 90;
-      const w = 60 + bgHash(i, 25) * 160;
-      const x = wrap(bgHash(i, 29) * 1400 - 100 + t * (6 + i % 3), -260, 1560);
-      ctx.globalAlpha = 0.25 + 0.2 * Math.sin(t * 2 + i);
-      ctx.fillStyle = "#ff9a3d";
-      ctx.fillRect(x, y, w, 3);
-    }
-    ctx.restore();
-    // 波 (3本のうねり。ゆっくり横に流れる)。
-    ctx.save();
-    ctx.strokeStyle = "rgba(255,170,90,0.35)";
-    ctx.lineWidth = 2;
-    for (let w = 0; w < 3; w++) {
-      const wy = 668 + w * 22;
+    // 夢の泉 (カービィ): 夕焼け空の下の緑の丘、中央の噴水、舞うきらめき。
+    // 空は drawStage の夕焼けグラデーション (紫→桃→橙) のまま。
+    // (旧: 夕暮れの波止場・海・帆船・灯台。harbor は夢の泉のため描き直し。)
+    stars(40, 320, 0.8);
+    // 緑の丘 (2層)。
+    hills(600, 26, "rgba(52,120,62,0.85)", 0.2, 0);
+    hills(640, 20, "rgba(34,92,48,0.95)", 0.45, 300);
+    // 丘の上の木 (小さな丸い木を 3 本)。
+    for (let i = 0; i < 3; i++) {
+      const tx0 = px(180 + i * 460, 0.35);
+      const ty0 = py(560 + (i % 2) * 20, 0.35);
+      ctx.save();
+      ctx.fillStyle = "rgba(96,64,32,0.95)";
+      ctx.fillRect(tx0 - 3, ty0 - 34, 6, 34);
+      ctx.fillStyle = "rgba(46,139,74,0.95)";
       ctx.beginPath();
-      for (let x = -100; x <= 1400; x += 40) {
-        const y = wy + Math.sin((x + t * 30 + w * 90) * 0.012) * 5;
-        if (x === -100) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
+      ctx.arc(tx0, ty0 - 46, 20, 0, Math.PI * 2);
+      ctx.arc(tx0 - 14, ty0 - 36, 12, 0, Math.PI * 2);
+      ctx.arc(tx0 + 14, ty0 - 36, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // 中央の噴水 (石の台座＋水柱。夢の泉の象徴)。
+    const fx = px(640, 0.5);
+    const fy = py(620, 0.5);
+    ctx.save();
+    // 台座 (下の水盤＋柱＋上の水盤)。
+    ctx.fillStyle = "rgba(168,164,178,0.95)";
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, 74, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(140,136,152,0.95)";
+    ctx.fillRect(fx - 10, fy - 52, 20, 52);
+    ctx.beginPath();
+    ctx.ellipse(fx, fy - 52, 30, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 水 (中央の水柱と左右の弧。放物線で上がって水盤に落ちる)。
+    for (let k = 0; k < 5; k++) {
+      const p = ((t * 0.9 + k * 0.2) % 1);
+      const side = k === 0 ? 0 : k % 2 === 1 ? -1 : 1;
+      const wx = fx + side * p * 52;
+      const wy = fy - 52 - Math.sin(p * Math.PI) * 36 - (side === 0 ? p * 26 : 0);
+      ctx.globalAlpha = 0.9 - p * 0.45;
+      ctx.fillStyle = "#bfe6ff";
+      ctx.beginPath();
+      ctx.arc(wx, wy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.restore();
-    // 船 (夕日を背にゆっくり横切る帆船のシルエット)。
-    const shipX = px(wrap(300 + t * 9, -320, 1620), 0.2);
-    const shipY = py(622, 0.2);
+    // 水盤のきらめき。
     ctx.save();
-    ctx.fillStyle = "rgba(14,10,28,0.92)";
-    ctx.beginPath();
-    ctx.moveTo(shipX - 70, shipY);
-    ctx.lineTo(shipX + 70, shipY);
-    ctx.lineTo(shipX + 46, shipY + 22);
-    ctx.lineTo(shipX - 46, shipY + 22);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillRect(shipX - 3, shipY - 64, 5, 64);
-    ctx.fillRect(shipX + 30, shipY - 44, 4, 44);
-    // 帆 (夕日に透ける薄い色)。
-    ctx.fillStyle = "rgba(255,190,120,0.85)";
-    ctx.beginPath();
-    ctx.moveTo(shipX + 2, shipY - 60);
-    ctx.lineTo(shipX + 2, shipY - 6);
-    ctx.lineTo(shipX + 34, shipY - 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(shipX - 2, shipY - 60);
-    ctx.lineTo(shipX - 2, shipY - 6);
-    ctx.lineTo(shipX - 32, shipY - 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-    // 灯台 (右の桟橋の先。回転する光の帯)。
-    ctx.save();
-    const lhX = px(1252, 0.5);
-    const lhY = 520;
-    ctx.fillStyle = "rgba(20,16,34,0.95)";
-    ctx.beginPath();
-    ctx.moveTo(lhX - 16, lhY);
-    ctx.lineTo(lhX - 10, lhY - 118);
-    ctx.lineTo(lhX + 10, lhY - 118);
-    ctx.lineTo(lhX + 16, lhY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "rgba(220,60,60,0.9)";
-    ctx.fillRect(lhX - 13, lhY - 78, 26, 14);
-    // 灯りの点滅。
-    const lampA = 0.5 + 0.5 * Math.sin(t * 2.4);
-    ctx.fillStyle = `rgba(255,230,150,${0.6 + 0.4 * lampA})`;
-    ctx.beginPath();
-    ctx.arc(lhX, lhY - 126, 7, 0, Math.PI * 2);
-    ctx.fill();
-    // 回転する光の帯 (左右にゆっくり振れる)。
-    const beamTh = Math.PI + Math.sin(t * 0.45) * 0.85;
-    const beamDx = Math.cos(beamTh);
-    const beamDy = Math.sin(beamTh);
-    const beamEx = lhX + beamDx * 320;
-    const beamEy = lhY - 126 + beamDy * 320;
-    const beam = ctx.createLinearGradient(lhX, lhY - 126, beamEx, beamEy);
-    beam.addColorStop(0, "rgba(255,240,180,0.35)");
-    beam.addColorStop(1, "rgba(255,240,180,0)");
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.moveTo(lhX, lhY - 126);
-    ctx.lineTo(beamEx - beamDy * 26, beamEy + beamDx * 26);
-    ctx.lineTo(beamEx + beamDy * 26, beamEy - beamDx * 26);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-    // 桟橋のシルエット (左右)。
-    ctx.save();
-    ctx.fillStyle = "rgba(12,10,26,0.9)";
-    for (const side of [0, 1]) {
-      const bx = px(side === 0 ? -60 : 1180, 0.5);
-      ctx.fillRect(bx, 520, 160, 16);
-      for (let k = 0; k < 4; k++) ctx.fillRect(bx + 12 + k * 38, 536, 10, 90);
+    for (let i = 0; i < 8; i++) {
+      const kx = fx - 60 + bgHash(i, 41) * 120;
+      ctx.globalAlpha = 0.4 + 0.4 * Math.sin(t * 2 + i * 1.7);
+      ctx.fillStyle = "#cfeeff";
+      ctx.fillRect(kx, fy - 4, 8, 2);
     }
-    // 桟橋の灯り。
-    ctx.fillStyle = "#ffb84d";
-    ctx.beginPath();
-    ctx.arc(px(20, 0.5), 512, 5, 0, Math.PI * 2);
-    ctx.arc(px(1260, 0.5), 512, 5, 0, Math.PI * 2);
-    ctx.fill();
     ctx.restore();
-    birds(3, 110, 12);
+    // 舞うきらめき (星の粉)。
+    ctx.save();
+    for (let i = 0; i < 12; i++) {
+      const sx0 = wrap(bgHash(i, 43) * 1400 - 100 + t * (4 + (i % 3) * 3), -100, 1400);
+      const sy0 = 120 + bgHash(i, 47) * 380 + Math.sin(t * 0.8 + i) * 8;
+      ctx.globalAlpha = 0.35 + 0.35 * Math.sin(t * 2.2 + i * 1.9);
+      ctx.fillStyle = "#ffe9a8";
+      ctx.beginPath();
+      ctx.arc(sx0, sy0, 1.6 + bgHash(i, 49) * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    cloud(wrap(200 + t * 8, -260, 1560), 150, 1.2, 0.5);
+    cloud(wrap(850 + t * 6, -260, 1560), 210, 1, 0.45);
+    birds(3, 120, 9);
+
   } else if (stageId === "skyline") {
-    // 空中庭園: 夜空、月、星、浮かぶ庭園の島々。
+    // タウンアンドシティ (どうぶつの森): 夜の街並み。月・星、灯りのついた窓、
+    // 街灯、広場の木。本家は昼→夕→夜と遷移するが、空は drawStage の夜の
+    // グラデーションのため夜の街を描く (昼の街にするには空の色も変える必要があり、
+    // 3D 側の STAGE_SKY_STOPS との同期が要るため別途)。
+    // (旧: 夜の空中庭園・浮島・雲海。skyline はタウンアンドシティのため描き直し。)
     stars(60, 420, 0.9);
+    // 月。
     const mx = px(1050, 0.15);
     const my = py(120, 0.15);
     const glow = ctx.createRadialGradient(mx, my, 0, mx, my, 150);
@@ -5205,63 +5516,78 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     ctx.arc(mx + 10, my + 12, 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-    // 浮遊する庭園の島 (ゆらゆら浮く)。
-    for (let i = 0; i < 3; i++) {
-      const bx = px(220 + i * 420, 0.2);
-      const by = py(240 + (i % 2) * 110, 0.2) + Math.sin(t * 0.6 + i * 2.4) * 7;
-      ctx.save();
-      ctx.fillStyle = "rgba(90,70,50,0.9)";
-      ctx.beginPath();
-      ctx.moveTo(bx - 64, by);
-      ctx.lineTo(bx + 64, by);
-      ctx.lineTo(bx + 34, by + 34);
-      ctx.lineTo(bx - 30, by + 34);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = "rgba(46,139,74,0.9)";
-      ctx.beginPath();
-      ctx.ellipse(bx, by - 4, 66, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "rgba(30,90,50,0.9)";
-      ctx.beginPath();
-      ctx.arc(bx - 18, by - 26, 12, 0, Math.PI * 2);
-      ctx.arc(bx + 22, by - 20, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "rgba(120,72,40,0.95)";
-      ctx.fillRect(bx - 20, by - 16, 4, 16);
-      ctx.fillRect(bx + 20, by - 12, 4, 12);
-      ctx.restore();
-    }
-    cloud(wrap(300 + t * 7, -260, 1560), 480, 1.2, 0.35);
-    cloud(wrap(950 + t * 5, -260, 1560), 540, 1, 0.3);
-    // 雲海 (足場の下に広がる雲の海。2層でゆっくり流れる)。
-    for (let c = 0; c < 4; c++) {
-      cloud(wrap(80 + c * 330 + t * (5 + c), -320, 1620), 620 + (c % 2) * 34, 1.6, 0.4);
-    }
-    for (let c = 0; c < 3; c++) {
-      cloud(wrap(220 + c * 420 + t * (8 + c), -320, 1620), 690, 1.9, 0.5);
-    }
-    // 鳥。
-    birds(3, 90, 9);
-    // 庭園の花 (浮島の草の上に咲く)。
-    for (let i = 0; i < 3; i++) {
-      const fx0 = px(220 + i * 420, 0.2);
-      const fy0 = py(240 + (i % 2) * 110, 0.2) + Math.sin(t * 0.6 + i * 2.4) * 7;
-      for (let k = 0; k < 4; k++) {
-        ctx.fillStyle = k % 3 === 0 ? "#ff8fb0" : k % 3 === 1 ? "#ffd76a" : "#ffffff";
-        ctx.fillRect(fx0 - 40 + k * 22, fy0 - 12, 4, 4);
-      }
-    }
-    // 滝 (中央の浮島から雲海へ落ちる)。
+    // 遠景のビル群 (暗いシルエット)。
     ctx.save();
-    const fx1 = px(640, 0.2);
-    for (let k = 0; k < 5; k++) {
-      const fy1 = 390 + ((t * 100 + k * 52) % 220);
-      ctx.globalAlpha = 0.45 - (fy1 - 390) / 600;
-      ctx.fillStyle = "#cfeeff";
-      ctx.fillRect(fx1 - 4, py(fy1, 0.2), 3, 26);
+    ctx.fillStyle = "rgba(16,20,48,0.9)";
+    for (let i = 0; i < 7; i++) {
+      const bx = px(-40 + i * 210, 0.2);
+      const bh = 130 + bgHash(i, 51) * 130;
+      ctx.fillRect(bx, 640 - bh, 150, bh);
+      // 屋上のアンテナ。
+      if (i % 2 === 0) ctx.fillRect(bx + 70, 640 - bh - 26, 4, 26);
     }
     ctx.restore();
+    // 近景の家並み (三角屋根＋灯りのついた窓)。
+    for (let i = 0; i < 6; i++) {
+      const bx = px(20 + i * 220, 0.45);
+      const bw = 170;
+      const bh = 110 + bgHash(i, 53) * 90;
+      const by = 640;
+      ctx.save();
+      ctx.fillStyle = i % 2 === 0 ? "rgba(48,44,80,0.95)" : "rgba(40,52,84,0.95)";
+      ctx.fillRect(bx, by - bh, bw, bh);
+      // 三角屋根。
+      ctx.beginPath();
+      ctx.moveTo(bx - 8, by - bh);
+      ctx.lineTo(bx + bw / 2, by - bh - 34);
+      ctx.lineTo(bx + bw + 8, by - bh);
+      ctx.closePath();
+      ctx.fill();
+      // 窓 (灯りがついたものと消えたもの)。
+      for (let wy = 0; wy < 3; wy++) {
+        for (let wx = 0; wx < 4; wx++) {
+          const lit = bgHash(i * 12 + wy * 4 + wx, 57) > 0.35;
+          ctx.fillStyle = lit ? `rgba(255,214,120,${0.75 + 0.25 * Math.sin(t * 2 + i + wy)})` : "rgba(20,24,52,0.9)";
+          ctx.fillRect(bx + 18 + wx * 38, by - bh + 22 + wy * 30, 16, 20);
+        }
+      }
+      ctx.restore();
+    }
+    // 街灯 (暖かい光)。
+    for (let i = 0; i < 4; i++) {
+      const lx = px(150 + i * 330, 0.5);
+      ctx.save();
+      ctx.fillStyle = "rgba(30,28,48,0.95)";
+      ctx.fillRect(lx - 2, 560, 4, 80);
+      ctx.fillStyle = `rgba(255,220,140,${0.85 + 0.15 * Math.sin(t * 3 + i)})`;
+      ctx.beginPath();
+      ctx.arc(lx, 556, 7, 0, Math.PI * 2);
+      ctx.fill();
+      const lg = ctx.createRadialGradient(lx, 556, 0, lx, 556, 46);
+      lg.addColorStop(0, "rgba(255,220,140,0.35)");
+      lg.addColorStop(1, "rgba(255,220,140,0)");
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(lx, 556, 46, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // 広場の木。
+    const tx = px(640, 0.5);
+    ctx.save();
+    ctx.fillStyle = "rgba(40,28,20,0.95)";
+    ctx.fillRect(tx - 4, 580, 8, 60);
+    ctx.fillStyle = "rgba(34,90,52,0.95)";
+    ctx.beginPath();
+    ctx.arc(tx, 566, 26, 0, Math.PI * 2);
+    ctx.arc(tx - 18, 578, 16, 0, Math.PI * 2);
+    ctx.arc(tx + 18, 578, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    cloud(wrap(300 + t * 7, -260, 1560), 480, 1.2, 0.25);
+    cloud(wrap(950 + t * 5, -260, 1560), 540, 1, 0.2);
+    birds(3, 90, 9);
+
   } else if (stageId === "forge") {
     // 溶鉱炉: 溶岩の光、煙突のシルエット、舞い上がる火の粉。
     const gx = px(640, 0.3);
@@ -5780,6 +6106,108 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.globalAlpha = 0.45 - (wy2 - 430) / 450;
       ctx.fillStyle = "#cfeeff";
       ctx.fillRect(wx2, py(wy2, 0.2), 4, 26);
+    }
+    ctx.restore();
+    // ワイズピーの木 (夢の国。風を吹かせる大木。顔つき)。
+    // 風の周期はエンジンと同じ 24 秒周期・5 秒吹く (fighterEngine.ts の
+    // windAt と同じ規則。t は m.time。向きは周期ごとに左右交互)。
+    const wCyc = Math.floor(t / 24);
+    const wPh = t - wCyc * 24;
+    const wBlow = wPh < 5;
+    const wDir = wCyc % 2 === 0 ? -1 : 1;
+    const wK = wBlow ? Math.min(1, wPh / 1.5) * (wPh > 4 ? Math.max(0, 5 - wPh) : 1) : 0;
+    const tx0 = px(300, 0.3);
+    const ty0 = py(640, 0.3);
+    ctx.save();
+    // 幹。
+    ctx.fillStyle = "rgba(96,64,32,0.95)";
+    ctx.beginPath();
+    ctx.moveTo(tx0 - 42, ty0);
+    ctx.lineTo(tx0 - 30, ty0 - 260);
+    ctx.lineTo(tx0 + 30, ty0 - 260);
+    ctx.lineTo(tx0 + 42, ty0);
+    ctx.closePath();
+    ctx.fill();
+    // 枝。
+    ctx.strokeStyle = "rgba(96,64,32,0.95)";
+    ctx.lineWidth = 12;
+    ctx.beginPath();
+    ctx.moveTo(tx0, ty0 - 240);
+    ctx.lineTo(tx0 - 90, ty0 - 310);
+    ctx.moveTo(tx0, ty0 - 250);
+    ctx.lineTo(tx0 + 90, ty0 - 300);
+    ctx.stroke();
+    // 葉 (風で揺れる)。
+    const sway = wBlow ? Math.sin(t * 6) * 6 * wK * wDir : Math.sin(t * 1.2) * 3;
+    ctx.fillStyle = "rgba(46,139,74,0.95)";
+    ctx.beginPath();
+    ctx.arc(tx0 - 60 + sway, ty0 - 300, 52, 0, Math.PI * 2);
+    ctx.arc(tx0 + 60 + sway, ty0 - 300, 52, 0, Math.PI * 2);
+    ctx.arc(tx0 + sway, ty0 - 340, 62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(34,110,58,0.9)";
+    ctx.beginPath();
+    ctx.arc(tx0 - 40 + sway, ty0 - 280, 26, 0, Math.PI * 2);
+    ctx.arc(tx0 + 44 + sway, ty0 - 282, 24, 0, Math.PI * 2);
+    ctx.fill();
+    // 顔 (目と口。風を吹くときは頬をふくらませ、口をすぼめる)。
+    const puff = wBlow ? 1 + 0.35 * wK : 1;
+    ctx.fillStyle = "#141226";
+    ctx.beginPath();
+    ctx.arc(tx0 - 16, ty0 - 170, 5, 0, Math.PI * 2);
+    ctx.arc(tx0 + 16, ty0 - 170, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,220,140,0.9)";
+    ctx.beginPath();
+    ctx.arc(tx0 - 24, ty0 - 152, 4 * puff, 0, Math.PI * 2);
+    ctx.arc(tx0 + 24, ty0 - 152, 4 * puff, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#141226";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (wBlow) {
+      ctx.arc(tx0, ty0 - 138, 5, 0, Math.PI * 2);
+    } else {
+      ctx.arc(tx0, ty0 - 146, 10, 0.15 * Math.PI, 0.85 * Math.PI);
+    }
+    ctx.stroke();
+    ctx.restore();
+    // 風の筋 (吹いている間だけ。風向きに横に流れる白い筋)。
+    if (wBlow) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.lineWidth = 2.5;
+      for (let i = 0; i < 5; i++) {
+        const wy = 300 + i * 62 + Math.sin(t * 2 + i) * 10;
+        const wx = wDir === 1
+          ? wrap(-200 + ((t * 420 + i * 260) % 1700), -200, 1500)
+          : wrap(1500 - ((t * 420 + i * 260) % 1700), -200, 1500);
+        ctx.globalAlpha = 0.55 * wK;
+        ctx.beginPath();
+        ctx.moveTo(wx, wy);
+        ctx.lineTo(wx + wDir * 90, wy + Math.sin(t * 3 + i) * 6);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // 舞う葉 (風で飛ぶ葉。吹いていない間はゆっくり落ちる葉)。
+    ctx.save();
+    for (let i = 0; i < 6; i++) {
+      const lx = wBlow
+        ? wrap(tx0 + (wDir === 1 ? -200 : 200) + wDir * ((t * 260 + i * 190) % 1100), -100, 1400)
+        : wrap(tx0 - 80 + bgHash(i, 61) * 220, -100, 1400);
+      const ly = wBlow
+        ? 300 + ((i * 67 + t * 40) % 320)
+        : wrap(240 + ((t * (14 + i * 3) + i * 90) % 380), 200, 640);
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = i % 2 === 0 ? "#3f9e4d" : "#7cc24a";
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(Math.sin(t * 4 + i * 2) * 0.9);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 7, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
     ctx.restore();
     cloud(wrap(200 + t * 11, -260, 1560), 110, 1.1, 0.9);
@@ -6518,6 +6946,9 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     parryGlow: f.parryFlash > 0,
     // 1F フレーム絵 (138): 攻撃中のコマ絵 (なければ null → 1枚レンダー)。
     frameImg: fighterFrameFor(f),
+    // フレーム絵のポーズ (2D・3D のポーズ別高さ係数用。fighterFrameFor と
+    // 同じ分岐でフォルダ名を返す)。
+    framePose: fighterFramePoseFor(f) ?? undefined,
     colorFilter: filter ?? "",
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
@@ -7758,6 +8189,8 @@ export default function FighterGame() {
   const meteorRef = useRef<(number | null)[]>([null, null]);
   // 崖つかみパーティクル用の前フレームの ledge 状態 (V-B2)。
   const prevLedgeRef = useRef<boolean[]>([false, false]);
+  // サウンド用の前フレームの状態 (ジャンプ・着地・回避・つかみ等のエッジ検出)。
+  const sfxPrevRef = useRef<SfxPrev>(freshSfxPrev(matchRef.current));
   const koBurstRef = useRef<{ loser: number; seq: number; at: number } | null>(null);
   // サドンデス再開時の GO! (138: エンジンが countdown をリセットしない場合のフォールバック)。
   const sdGoRef = useRef(0);
@@ -7883,6 +8316,7 @@ export default function FighterGame() {
     // ステージフォーム (P2-11): Ω化／戦場化は足場だけ差し替える (ブラスト・背景は元のステージのまま)。
     applyStageForm(m, stageForm);
     matchRef.current = m;
+    sfxPrevRef.current = freshSfxPrev(m);
     reportedRef.current = false;
     setResultSnap(null);
     popRef.current = [];
@@ -8061,6 +8495,9 @@ export default function FighterGame() {
         fighters.push({
           charId: f.charId, x: f.x, y: f.y, w: f.w, h: f.h, facing: f.facing,
           img, rage: isRaging(f), burySink: f.buried > 0 ? f.h * 0.72 : 0,
+          // ポーズ別高さ係数用 (196Z3 §1.2)。fighterFrameFor が選んだ絵の
+          // フォルダ／技キー。img.src は base64 のため判別できないので UI 側で渡す。
+          pose: fighterFramePoseFor(f) ?? undefined,
         });
       }
       return r.render({ x: camX, y: camY, scale: camScale }, fighters, m.time);
@@ -8532,6 +8969,8 @@ export default function FighterGame() {
         const inputs = readInputs();
         stepMatch(m, dt, inputs);
         const ev = drainEvents(m);
+        // サウンド配線: ヒット・KO・シールドブレイク・受け身・状態変化の音。
+        handleMatchSfx(m, ev, sfxPrevRef.current);
         for (const h of ev.hits) {
           if (h.parry) {
             // パリィ成立 (ダメージ 0): 黄色い衝撃波リング (drawFighter が parryFlash で描く)
@@ -8580,6 +9019,9 @@ export default function FighterGame() {
         }
         if (m.over && !reportedRef.current) {
           reportedRef.current = true;
+          // 試合終了の音 (GAME SET!＋歓声)。
+          playSfx("game-set");
+          playSfx("crowd-cheer");
           setPhase("result");
           phaseRef.current = "result";
           setHud(snapshot(m));
@@ -8611,7 +9053,8 @@ export default function FighterGame() {
             rp.tick += fr.n;
             rp.frameIdx += 1;
           }
-          drainEvents(m);
+          // リプレイ再生中も同じサウンド配線 (ヒット・KO 等)。
+          handleMatchSfx(m, drainEvents(m), sfxPrevRef.current);
           if (rp.frameIdx >= rp.replay.frames.length || m.over) {
             rp.playing = false;
             setReplayUi((prev) => (prev ? { ...prev, playing: false, tick: rp.tick, ended: true } : prev));
@@ -8694,6 +9137,7 @@ export default function FighterGame() {
   const startReplay = (replay: FighterReplay) => {
     const m = buildReplayMatch(replay);
     matchRef.current = m;
+    sfxPrevRef.current = freshSfxPrev(m);
     replayRef.current = { replay, frameIdx: 0, tick: 0, playing: true, speed: 1 };
     reportedRef.current = true; // 戦績報告しない
     setHud(snapshot(m));
@@ -8715,6 +9159,8 @@ export default function FighterGame() {
       idx += 1;
     }
     drainEvents(m);
+    // シーク後の再生はシーク先の状態を基準にする (古い prev だと誤ってエッジ音が出る)。
+    sfxPrevRef.current = freshSfxPrev(m);
     rp.frameIdx = idx;
     rp.tick = tick;
     rp.playing = false;
@@ -8885,12 +9331,14 @@ export default function FighterGame() {
 
   // 1グリッドで両枠を選ぶ: まず1P、次にCPU (2P)。選んだセルをもう一度押すとその枠を選び直す。
   const pickChar = (id: CharacterId) => {
+    playSfx("cursor");
     if (selP1 === id) { setSelP1(id); setPickSlot("p2"); return; }
     if (selP2 === id) { setSelP2(id); setPickSlot("p1"); return; }
     if (pickSlot === "p1") { setSelP1(id); setPickSlot("p2"); }
     else { setSelP2(id); setPickSlot("p1"); }
   };
   const randomizeSlot = (slot: "p1" | "p2") => {
+    playSfx("cursor");
     if (slot === "p1") { setSelP1(randomCharId(selP1)); setPickSlot("p2"); }
     else { setSelP2(randomCharId(selP2)); setPickSlot("p1"); }
   };
@@ -9104,7 +9552,7 @@ export default function FighterGame() {
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <span className="text-white/60">カラー</span>
-                    <ColorSwatches charId={selP1} value={colP1} onChange={setColP1} />
+                    <ColorSwatches charId={selP1} value={colP1} onChange={(i) => { setColP1(i); playSfx("cursor"); }} />
                     <span className="text-xs font-bold text-white/80">{colorNameFor(selP1, colP1)}</span>
                   </div>
                   <div className="mt-1 flex items-center gap-1.5">
@@ -9147,7 +9595,7 @@ export default function FighterGame() {
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <span className="text-white/60">カラー</span>
-                    <ColorSwatches charId={selP2} value={colP2} onChange={setColP2} />
+                    <ColorSwatches charId={selP2} value={colP2} onChange={(i) => { setColP2(i); playSfx("cursor"); }} />
                     <span className="text-xs font-bold text-white/80">{colorNameFor(selP2, colP2)}</span>
                   </div>
                   <div className="mt-1 flex items-center gap-1.5">
@@ -9204,7 +9652,7 @@ export default function FighterGame() {
                   <div className="text-[11px] text-white/70">{stageDesc(arena, stageForm)}</div>
                 </div>
               </div>
-              <StageSelectGrid stageId={stageId} onSelect={setStageId} form={stageForm} />
+              <StageSelectGrid stageId={stageId} onSelect={(id) => { setStageId(id); playSfx("cursor"); }} form={stageForm} />
             </div>
           )}
 
@@ -9232,7 +9680,7 @@ export default function FighterGame() {
             {selStep === "rules" ? <span /> : (
               <button
                 type="button"
-                onClick={() => setSelStep(selStep === "stage" ? "chars" : "rules")}
+                onClick={() => { setSelStep(selStep === "stage" ? "chars" : "rules"); playSfx("back"); }}
                 className="rounded-full bg-white/10 px-4 py-2 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
               >
                 ← 戻る
@@ -9241,7 +9689,7 @@ export default function FighterGame() {
             {selStep === "stage" ? <span /> : (
               <button
                 type="button"
-                onClick={() => setSelStep(selStep === "rules" ? "chars" : "stage")}
+                onClick={() => { setSelStep(selStep === "rules" ? "chars" : "stage"); playSfx("confirm"); }}
                 className="game-btn-primary px-5 py-2 rounded-xl font-bold text-sm"
               >
                 次へ：{selStep === "rules" ? "キャラクター" : "ステージ"} →
@@ -9259,7 +9707,7 @@ export default function FighterGame() {
                 <span className="text-white/50"> ・ </span>
                 <span>{arena.name}</span>
               </div>
-              <button type="button" onClick={start} className="game-btn-primary fg-start-glow fg-font px-8 py-3 rounded-xl font-black text-base transition-transform hover:scale-105 active:scale-95">
+              <button type="button" onClick={() => { playSfx("select"); start(); }} className="game-btn-primary fg-start-glow fg-font px-8 py-3 rounded-xl font-black text-base transition-transform hover:scale-105 active:scale-95">
                 {READY_TO_FIGHT_LABEL}
               </button>
             </div>
