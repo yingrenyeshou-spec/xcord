@@ -1,0 +1,68 @@
+// IVE の曲一覧 (原曲音源のみ。シンセデータは無い)。
+// audioFile がある曲だけ原曲で再生できる。無い曲は「ダウンロード待ち」。
+// キー・テンポは tunebat / Hooktheory の公開データで検証済みの曲と、
+// 未確認 (推定) の曲がある。BPM が推定の曲はファイル末尾の推定メモに列挙。
+// 曲 id は "ive-<曲名>"。音源ファイルは public/ive-audio/<曲名>.opus.b64
+// (ダウンロード担当がその命名で配置する。ファイルが着いたらこのファイルに
+// audioFile を付けるだけでミュージック・設定 BGM・リズムゲームから使える)。
+import type { IllitSong } from "./illitBgm";
+
+function s(
+  id: string,
+  title: string,
+  album: string,
+  year: number,
+  key: string,
+  bpm: number,
+  durationSec?: number,
+  audioFile?: string,
+): IllitSong {
+  return {
+    id,
+    title,
+    album,
+    year,
+    key,
+    bpm,
+    durationSec,
+    // シンセデータ無し (原曲オンリー)。空配列のままにしておくこと
+    // (illitBgm.ts のプレイヤーは melody が空の曲をシンセで鳴らさない)。
+    melody: [],
+    harmony: [],
+    bass: [],
+    drums: [],
+    // 原曲は 1 回通しで再生し、サビだけのループはしない (Magnetic と同じ)。
+    loopsPerSong: 1,
+    ...(audioFile ? { audioFile } : {}),
+  };
+}
+
+export const IVE_SONGS: IllitSong[] = [
+  s("ive-eleven", "ELEVEN", "ELEVEN", 2021, "A major", 120, 179, "/ive-audio/eleven.opus.b64"),
+  s("ive-love-dive", "LOVE DIVE", "LOVE DIVE", 2022, "C♯ minor", 118, 177, "/ive-audio/love-dive.opus.b64"),
+  // Hooktheory は After LIKE を 250 BPM と記録しているが、2 倍速表記のため
+  // 実感テンポの 125 BPM を採用する。
+  s("ive-after-like", "After LIKE", "After LIKE", 2022, "D minor", 125, 177, "/ive-audio/after-like.opus.b64"),
+  s("ive-kitsch", "Kitsch", "I've IVE", 2023, "C minor (推定)", 130, 194, "/ive-audio/kitsch.opus.b64"),
+  s("ive-i-am", "I AM", "I've IVE", 2023, "F minor (推定)", 120, 183, "/ive-audio/i-am.opus.b64"),
+  s("ive-baddie", "Baddie", "I'VE MINE", 2023, "G minor (推定)", 132, 153, "/ive-audio/baddie.opus.b64"),
+  s("ive-heya", "HEYA", "IVE SWITCH", 2024, "D minor (推定)", 128, 189, "/ive-audio/heya.opus.b64"),
+  s("ive-accendio", "Accendio", "IVE SWITCH", 2024, "A minor (推定)", 126, 192, "/ive-audio/accendio.opus.b64"),
+  s("ive-either-way", "Either Way", "I'VE MINE", 2023, "C major (推定)", 96, 167),
+  s("ive-rebel-heart", "REBEL HEART", "IVE EMPATHY", 2025, "F minor (推定)", 132, 188, "/ive-audio/rebel-heart.opus.b64"),
+  s("ive-attitude", "ATTITUDE", "IVE EMPATHY", 2025, "C♯ major", 118, 206, "/ive-audio/attitude.opus.b64"),
+  s("ive-tko", "TKO", "IVE EMPATHY", 2025, "B minor", 105, 186, "/ive-audio/tko.opus.b64"),
+  s("ive-xoxz", "XOXZ", "IVE SECRET", 2025, "A♭ major", 98, 157, "/ive-audio/xoxz.opus.b64"),
+];
+
+// 推定メモ (出典が見つからず、表示用の推定値を使っている曲):
+// Kitsch: キー C minor・BPM 130 ともに推定。I AM: キー F minor は推定
+// (BPM 120 は公開の議論で確認)。Baddie: キー G minor・BPM 132 ともに推定。
+// HEYA: キー D minor・BPM 128 ともに推定。Accendio: キー A minor・
+// BPM 126 ともに推定。Either Way: キー C major・BPM 96 ともに推定。
+// REBEL HEART: キー F minor・BPM 132 ともに推定。
+// 期待する音源ファイル名 (public/ive-audio/):
+// eleven.opus.b64, love-dive.opus.b64, after-like.opus.b64,
+// kitsch.opus.b64, i-am.opus.b64, baddie.opus.b64, heya.opus.b64,
+// accendio.opus.b64, either-way.opus.b64, rebel-heart.opus.b64,
+// attitude.opus.b64, tko.opus.b64, xoxz.opus.b64

@@ -1,9 +1,10 @@
 "use client";
-// ILLIT BGM のグローバルプレイヤー。(main)/layout.tsx に置き、
+// ミュージック BGM のグローバルプレイヤー。(main)/layout.tsx に置き、
 // ページ遷移しても音が途切れないようにする。描画するものはない。
 // ゲーム画面 (/games) ではマリオ BGM・ファイター音と被るため一時停止し、
 // 離れるとキュー (音楽ページの再生) ごと再開する。設定 BGM の場合は
-// applyIllitBgmSettings が再開する。
+// applyIllitBgmSettings が再開する。ILLIT・aespa・H2H・IVE・NewJeans
+// の全曲に対応する (エンジンは illitBgm.ts のまま)。
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import {

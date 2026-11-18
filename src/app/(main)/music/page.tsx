@@ -10,7 +10,18 @@ import {
   ChevronUp, ChevronDown, X, ListMusic,
 } from "lucide-react";
 import {
-  ILLIT_SONGS,
+  ALL_MUSIC_SONGS,
+  MUSIC_ARTISTS,
+  getMusicArtist,
+  getMusicSong,
+  getMusicSongsByArtist,
+  isMusicSongPlayable,
+  playableMusicSongs,
+  countMusicAudioSongs,
+  type MusicSong,
+  type MusicArtistId,
+} from "@/lib/musicLibrary";
+import {
   getIllitPlayerState,
   getIllitPlayerProgress,
   playIllitQueue,
@@ -23,7 +34,6 @@ import {
   setIllitBgmVolume,
   ILLIT_PLAYER_EVENT,
   type IllitPlayerState,
-  type IllitSong,
 } from "@/lib/illitBgm";
 import {
   loadIllitPlaylists,
@@ -57,12 +67,16 @@ export default function MusicPage() {
   const [volume, setVolume] = useState(1);
   const [playlists, setPlaylists] = useState<IllitPlaylist[]>([]);
   const [selected, setSelected] = useState<string>("all");
+  const [artist, setArtist] = useState<MusicArtistId | "all">("all");
   const [query, setQuery] = useState("");
   const [newName, setNewName] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
-  // 停止したときに再開するための最後のキュー。
-  const lastQueueRef = useRef<{ ids: string[]; index: number }>({ ids: ILLIT_SONGS.map((s) => s.id), index: 0 });
+  // 停止したときに再開するための最後のキュー (再生できる曲だけ)。
+  const lastQueueRef = useRef<{ ids: string[]; index: number }>({
+    ids: playableMusicSongs().map((s) => s.id),
+    index: 0,
+  });
 
   useEffect(() => {
     setPlaylists(loadIllitPlaylists());
@@ -91,22 +105,29 @@ export default function MusicPage() {
     const q = query.trim().toLowerCase();
     const base = selectedPlaylist
       ? selectedPlaylist.songIds
-          .map((id) => ILLIT_SONGS.find((s) => s.id === id))
-          .filter((s): s is IllitSong => !!s)
-      : ILLIT_SONGS;
+          .map((id) => getMusicSong(id))
+          .filter((s): s is MusicSong => !!s)
+      : artist === "all"
+        ? ALL_MUSIC_SONGS
+        : getMusicSongsByArtist(artist);
     if (!q) return base;
     return base.filter(
       (s) =>
         s.title.toLowerCase().includes(q) ||
         s.album.toLowerCase().includes(q) ||
-        s.key.toLowerCase().includes(q),
+        s.key.toLowerCase().includes(q) ||
+        getMusicArtist(s.artist).name.toLowerCase().includes(q),
     );
-  }, [query, selectedPlaylist]);
+  }, [query, selectedPlaylist, artist]);
 
-  const currentSong = player.songId ? ILLIT_SONGS.find((s) => s.id === player.songId) ?? null : null;
+  const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
 
-  const playQueue = (ids: string[], index: number, shuffle = false) => {
-    if (ids.length === 0) return;
+  /** 曲リストを再生する (再生できない曲は外し、開始曲の位置を合わせる)。 */
+  const playSongs = (songs: MusicSong[], startId?: string, shuffle = false) => {
+    const playable = songs.filter(isMusicSongPlayable);
+    if (playable.length === 0) return;
+    const ids = playable.map((s) => s.id);
+    const index = startId ? Math.max(0, ids.indexOf(startId)) : 0;
     lastQueueRef.current = { ids, index };
     playIllitQueue(ids, index, { shuffle });
   };
@@ -116,7 +137,7 @@ export default function MusicPage() {
       stopIllitBgm(true);
     } else {
       const { ids, index } = lastQueueRef.current;
-      playQueue(ids, index);
+      playIllitQueue(ids, index);
     }
   };
 
@@ -156,8 +177,8 @@ export default function MusicPage() {
             <Music2 size={24} />
           </div>
           <div className="min-w-0">
-            <h1 className="text-xl font-bold leading-tight">ILLIT ミュージック</h1>
-            <p className="text-xs text-muted">全 {ILLIT_SONGS.length} 曲をシンセサイザーで再現。ページを移動しても再生は続きます。</p>
+            <h1 className="text-xl font-bold leading-tight">ミュージック</h1>
+            <p className="text-xs text-muted">ILLIT・aespa・H2H・IVE・NewJeans の全 {ALL_MUSIC_SONGS.length} 曲。原曲音源 {countMusicAudioSongs()} 曲＋ILLIT シンセ再現が聴けます。ページを移動しても再生は続きます。</p>
           </div>
           <div className="ml-auto relative">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -180,7 +201,7 @@ export default function MusicPage() {
               onClick={() => setSelected("all")}
               className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 ${selected === "all" ? "bg-[var(--accent)]/15 font-bold" : "hover:bg-tertiary"}`}
             >
-              全曲 ({ILLIT_SONGS.length})
+              全曲 ({ALL_MUSIC_SONGS.length})
             </button>
             {playlists.map((pl) => (
               <button
@@ -242,15 +263,15 @@ export default function MusicPage() {
                 </div>
                 <div className="flex gap-2 mt-3">
                   <button
-                    onClick={() => playQueue(selectedPlaylist.songIds, 0)}
-                    disabled={selectedPlaylist.songIds.length === 0}
+                    onClick={() => playSongs(visibleSongs, undefined)}
+                    disabled={visibleSongs.filter(isMusicSongPlayable).length === 0}
                     className="btn"
                   >
                     <Play size={16} /> すべて再生
                   </button>
                   <button
-                    onClick={() => playQueue(selectedPlaylist.songIds, 0, true)}
-                    disabled={selectedPlaylist.songIds.length === 0}
+                    onClick={() => playSongs(visibleSongs, undefined, true)}
+                    disabled={visibleSongs.filter(isMusicSongPlayable).length === 0}
                     className="btn"
                   >
                     <Shuffle size={16} /> シャッフル再生
@@ -266,16 +287,16 @@ export default function MusicPage() {
                     <div key={song.id} className="flex items-center gap-2 py-2">
                       <span className="text-xs text-muted w-6 text-center shrink-0">{idx + 1}</span>
                       <button
-                        onClick={() => playQueue(selectedPlaylist.songIds, idx)}
+                        onClick={() => playSongs(visibleSongs, song.id)}
                         className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center text-white font-bold text-sm"
                         style={jacketStyle(song.id)}
                         title="ここから再生"
                       >
                         {song.title[0]}
                       </button>
-                      <button onClick={() => playQueue(selectedPlaylist.songIds, idx)} className="flex-1 min-w-0 text-left">
+                      <button onClick={() => playSongs(visibleSongs, song.id)} className="flex-1 min-w-0 text-left">
                         <div className="text-sm font-medium truncate">{song.title}</div>
-                        <div className="text-xs text-muted truncate">{song.album}・{song.key}・{song.bpm} BPM</div>
+                        <div className="text-xs text-muted truncate">{getMusicArtist(song.artist).name}・{song.album}・{song.key}・{song.bpm} BPM</div>
                       </button>
                       <span className="text-xs text-muted shrink-0">{formatDuration(song.durationSec)}</span>
                       <div className="flex shrink-0">
@@ -310,11 +331,38 @@ export default function MusicPage() {
               </div>
             ) : (
               <>
+                {/* アーティストタブ */}
+                <div className="flex flex-wrap gap-2 mb-3">
+                  <button
+                    onClick={() => setArtist("all")}
+                    className={`px-3 py-1.5 rounded-full text-sm font-bold ${artist === "all" ? "bg-[var(--accent)] text-white" : "card hover:bg-tertiary"}`}
+                  >
+                    すべて ({ALL_MUSIC_SONGS.length})
+                  </button>
+                  {MUSIC_ARTISTS.map((a) => {
+                    const songs = getMusicSongsByArtist(a.id);
+                    const playable = songs.filter(isMusicSongPlayable).length;
+                    return (
+                      <button
+                        key={a.id}
+                        onClick={() => setArtist(a.id)}
+                        className={`px-3 py-1.5 rounded-full text-sm font-bold ${artist === a.id ? "text-white" : "card hover:bg-tertiary"}`}
+                        style={artist === a.id ? { background: a.gradient } : undefined}
+                        title={a.blurb}
+                      >
+                        {a.name} ({playable}/{songs.length})
+                      </button>
+                    );
+                  })}
+                </div>
+                {artist !== "all" && (
+                  <p className="text-xs text-muted -mt-1 mb-3">{getMusicArtist(artist).blurb}</p>
+                )}
                 <div className="flex gap-2 mb-3">
-                  <button onClick={() => playQueue(visibleSongs.map((s) => s.id), 0)} className="btn">
+                  <button onClick={() => playSongs(visibleSongs)} className="btn">
                     <Play size={16} /> すべて再生
                   </button>
-                  <button onClick={() => playQueue(visibleSongs.map((s) => s.id), 0, true)} className="btn">
+                  <button onClick={() => playSongs(visibleSongs, undefined, true)} className="btn">
                     <Shuffle size={16} /> シャッフル再生
                   </button>
                 </div>
@@ -324,13 +372,16 @@ export default function MusicPage() {
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                   {visibleSongs.map((song) => {
                     const isCurrent = player.songId === song.id && player.playing;
+                    const playable = isMusicSongPlayable(song);
+                    const artistMeta = getMusicArtist(song.artist);
                     return (
                       <div key={song.id} className="card p-3">
                         <button
-                          onClick={() => playQueue(visibleSongs.map((s) => s.id), visibleSongs.findIndex((s) => s.id === song.id))}
-                          className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center"
+                          onClick={() => playSongs(visibleSongs, song.id)}
+                          disabled={!playable}
+                          className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center disabled:opacity-50"
                           style={jacketStyle(song.id)}
-                          title="再生"
+                          title={playable ? "再生" : "原曲音源のダウンロード待ちです"}
                         >
                           <span className="text-5xl font-bold text-white/90">{song.title[0]}</span>
                           <span className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-black/60 text-white flex items-center justify-center">
@@ -339,10 +390,13 @@ export default function MusicPage() {
                           {isCurrent && (
                             <span className="absolute top-2 left-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">再生中</span>
                           )}
+                          {!playable && (
+                            <span className="absolute top-2 left-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">ダウンロード待ち</span>
+                          )}
                         </button>
                         <div className="font-bold text-sm mt-2 truncate" title={song.title}>{song.title}</div>
-                        <div className="text-xs text-muted truncate">{song.album}・{song.year}</div>
-                        <div className="text-xs text-muted">{song.key}・{song.bpm} BPM{formatDuration(song.durationSec) ? `・${formatDuration(song.durationSec)}` : ""}</div>
+                        <div className="text-xs text-muted truncate">{artistMeta.name}・{song.album}・{song.year}</div>
+                        <div className="text-xs text-muted">{song.key}・{song.bpm} BPM{formatDuration(song.durationSec) ? `・${formatDuration(song.durationSec)}` : ""}{song.audioFile ? "・原曲" : song.artist === "illit" ? "・シンセ" : ""}</div>
                         <select
                           value=""
                           onChange={(e) => { addToPlaylist(song.id, e.target.value); e.target.value = ""; }}
@@ -360,7 +414,7 @@ export default function MusicPage() {
                 </div>
               </>
             )}
-            <p className="text-xs text-muted mt-4">※ 音はシンセサイザーによる再現アレンジです。原曲の音源ではありません。キー・テンポは公開データで検証済みの曲と、推定の曲があります。</p>
+            <p className="text-xs text-muted mt-4">※ ILLIT の曲はシンセサイザーによる再現アレンジです (Magnetic は原曲音源)。aespa・H2H・IVE・NewJeans は原曲音源のみで、音源がまだの曲は「ダウンロード待ち」と表示され、音源が届き次第聴けるようになります。キー・テンポは公開データで検証済みの曲と、推定の曲があります。</p>
           </div>
         </div>
 
@@ -378,7 +432,7 @@ export default function MusicPage() {
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{currentSong.title}</div>
-                    <div className="text-xs text-muted truncate">{currentSong.album}・{player.mode === "queue" ? "キュー再生中" : "BGM (1曲ループ)"}</div>
+                    <div className="text-xs text-muted truncate">{getMusicArtist(currentSong.artist).name}・{currentSong.album}・{player.mode === "queue" ? "キュー再生中" : "BGM (1曲ループ)"}</div>
                   </div>
                 </>
               ) : (

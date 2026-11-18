@@ -8,6 +8,13 @@
 // 公開データで検証済みの曲と、未確認 (推定) の曲がある。
 // 対象は ILLIT の全オリジナル曲 (リミックス / Sped Up /
 // インストゥルメンタル等の派生版は除く)。
+// 他アーティスト (aespa / H2H / IVE / NewJeans) の曲一覧は各ファイルにあり、
+// プレイヤーは ALL_BGM_SONGS (下記) で全アーティストの曲を探す。
+// ILLIT_SONGS・BPM・既存の関数名はそのまま (リズムゲーム等が読む)。
+import { AESPA_SONGS } from "./aespaBgm";
+import { H2H_SONGS } from "./h2hBgm";
+import { IVE_SONGS } from "./iveBgm";
+import { NEWJEANS_SONGS } from "./newjeansBgm";
 
 export type IllitSongId = string;
 
@@ -578,6 +585,7 @@ const LUCKY_GIRL_SYNDROME: IllitSong = {
   key: "B♭ Lydian",
   bpm: 121,
   durationSec: 140,
+  audioFile: "/illit-audio/lucky-girl-syndrome.opus.b64",
   melody: [
     79, 0.5, 79, 0.5, 77, 0.5, 79, 0.5, 77, 0.5, 76, 0.5, 77, 0.5, 79, 0.5,
     79, 0.5, 77, 0.5, 76, 0.5, 77, 1, 76, 0.5, 74, 0.5, 76, 0.5,
@@ -611,6 +619,7 @@ const CHERISH: IllitSong = {
   key: "C# minor",
   bpm: 143,
   durationSec: 176,
+  audioFile: "/illit-audio/cherish.opus.b64",
   melody: [
     64, 0.25, 64, 0.25, 64, 0.25, 64, 0.25, 64, 0.5, 64, 0.5, 66, 0.5, 68, 0.5, 71, 1,
     69, 0.5, 68, 0.5, 66, 0.5, 64, 0.5, 66, 1, 68, 0.5, 69, 0.5,
@@ -643,6 +652,7 @@ const TICK_TACK: IllitSong = {
   key: "D major",
   bpm: 130,
   durationSec: 129,
+  audioFile: "/illit-audio/tick-tack.opus.b64",
   melody: [
     69, 0.5, 69, 0.5, 74, 0.5, 69, 0.5, 69, 0.5, 74, 0.5, 69, 0.5, 74, 0.5,
     71, 0.5, 71, 0.5, 76, 0.5, 71, 0.5, 69, 0.5, 71, 0.5, 69, 0.5, 67, 0.5,
@@ -677,6 +687,7 @@ const MIDNIGHT_FICTION: IllitSong = {
   key: "E major",
   bpm: 130,
   durationSec: 168,
+  audioFile: "/illit-audio/midnight-fiction.opus.b64",
   melody: ev(`
     67 0.5 74 0.5 74 0.5 74 0.5 74 0.5 76 0.5 67 0.5 74 0.5
     74 0.5 74 0.5 74 0.5 76 0.5 67 0.5 74 0.5 74 0.5 74 0.5
@@ -702,6 +713,7 @@ const MY_WORLD: IllitSong = {
   key: "C major (推定)",
   bpm: 128,
   durationSec: 107,
+  audioFile: "/illit-audio/my-world.opus.b64",
   melody: ev(`
     72 0.5 74 0.5 76 0.5 79 0.5 76 0.5 74 0.5 72 0.5 74 0.5
     76 0.5 79 0.5 81 0.5 79 0.5 76 0.5 74 0.5 76 0.5 79 0.5
@@ -726,6 +738,7 @@ const IYKYK: IllitSong = {
   key: "F major (推定)",
   bpm: 126,
   durationSec: 144,
+  audioFile: "/illit-audio/iykyk.opus.b64",
   melody: ev(`
     77 0.5 77 0.5 76 0.5 77 0.5 79 0.5 77 0.5 76 0.5 74 0.5
     77 0.5 76 0.5 74 0.5 76 0.5 77 1 76 0.5 74 0.5
@@ -750,6 +763,7 @@ const PIMPLE: IllitSong = {
   key: "E major",
   bpm: 105,
   durationSec: 160,
+  audioFile: "/illit-audio/pimple.opus.b64",
   melody: ev(`
     74 0.5 74 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 79 0.5
     78 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 74 0.5 71 0.5
@@ -774,6 +788,7 @@ const ILL_LIKE_YOU: IllitSong = {
   key: "D major (推定)",
   bpm: 120,
   durationSec: 127,
+  audioFile: "/illit-audio/ill-like-you.opus.b64",
   melody: ev(`
     74 0.5 76 0.5 78 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5
     78 1 76 0.5 74 0.5 71 0.5 74 0.5 76 1
@@ -799,6 +814,7 @@ const LITTLE_MONSTER: IllitSong = {
   key: "B♭ major",
   bpm: 128,
   durationSec: 149,
+  audioFile: "/illit-audio/little-monster.opus.b64",
   melody: ev(`
     67 0.5 70 0.5 72 0.5 70 0.5 67 0.5 70 0.5 72 0.5 74 0.5
     75 0.5 74 0.5 72 0.5 70 0.5 72 0.5 74 0.5 75 0.5 74 0.5
@@ -824,6 +840,7 @@ const DO_THE_DANCE: IllitSong = {
   key: "E major",
   bpm: 130,
   durationSec: 188,
+  audioFile: "/illit-audio/do-the-dance.opus.b64",
   melody: ev(`
     73 0.5 73 0.5 76 0.5 73 0.5 71 0.5 73 0.5 76 0.5 78 0.5
     76 0.5 73 0.5 71 0.5 68 0.5 71 0.5 73 0.5 76 0.5 73 0.5
@@ -849,6 +866,7 @@ const JELLYOUS: IllitSong = {
   key: "A♭ major",
   bpm: 162,
   durationSec: 163,
+  audioFile: "/illit-audio/jellyous.opus.b64",
   melody: ev(`
     72 0.5 75 0.5 77 0.5 80 0.5 79 0.5 77 0.5 75 0.5 72 0.5
     75 0.5 77 0.5 80 0.5 82 0.5 80 0.5 79 0.5 77 0.5 75 0.5
@@ -874,6 +892,7 @@ const OOPS: IllitSong = {
   key: "C major (推定)",
   bpm: 120,
   durationSec: 161,
+  audioFile: "/illit-audio/oops.opus.b64",
   melody: ev(`
     79 0.5 79 0.5 77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5
     79 0.5 77 0.5 76 0.5 74 0.5 76 0.5 77 0.5 79 0.5 81 0.5
@@ -899,6 +918,7 @@ const BAMSOPOONG: IllitSong = {
   key: "A major",
   bpm: 176,
   durationSec: 139,
+  audioFile: "/illit-audio/bamsopoong.opus.b64",
   melody: ev(`
     69 1 71 0.5 73 0.5 76 1 73 0.5 71 0.5
     76 1 78 0.5 76 0.5 74 0.5 73 0.5 71 1
@@ -924,6 +944,7 @@ const NOT_CUTE_ANYMORE: IllitSong = {
   key: "C# major",
   bpm: 99,
   durationSec: 132,
+  audioFile: "/illit-audio/not-cute-anymore.opus.b64",
   melody: ev(`
     73 0.5 73 0.5 75 0.5 73 0.5 72 0.5 73 0.5 75 0.5 76 0.5
     78 0.5 76 0.5 75 0.5 73 0.5 72 0.5 73 0.5 75 0.5 73 0.5
@@ -948,6 +969,7 @@ const NOT_ME: IllitSong = {
   key: "C# Phrygian Dominant",
   bpm: 160,
   durationSec: 154,
+  audioFile: "/illit-audio/not-me.opus.b64",
   melody: ev(`
     73 0.5 76 0.5 78 0.5 76 0.5 73 0.5 71 0.5 73 0.5 76 0.5
     78 0.5 80 0.5 78 0.5 76 0.5 73 0.5 75 0.5 76 0.5 78 0.5
@@ -997,6 +1019,7 @@ const ITS_ME: IllitSong = {
   key: "B♭ minor",
   bpm: 147,
   durationSec: 138,
+  audioFile: "/illit-audio/its-me.opus.b64",
   melody: ev(`
     77 0.5 77 0.5 79 0.5 77 0.5 75 0.5 77 0.5 79 0.5 82 0.5
     81 0.5 79 0.5 77 0.5 75 0.5 74 0.5 75 0.5 77 0.5 79 0.5
@@ -1021,6 +1044,7 @@ const PAW_PAW: IllitSong = {
   key: "B♭ minor",
   bpm: 143,
   durationSec: 150,
+  audioFile: "/illit-audio/paw-paw.opus.b64",
   melody: ev(`
     73 0.5 73 0.5 76 0.5 75 0.5 73 0.5 71 0.5 73 0.5 73 0.5
     76 0.5 75 0.5 73 0.5 71 0.5 68 0.5 71 0.5 73 0.5 76 0.5
@@ -1045,6 +1069,7 @@ const MAMIHLAPINATAPAI: IllitSong = {
   key: "D major",
   bpm: 123,
   durationSec: 181,
+  audioFile: "/illit-audio/mamihlapinatapai.opus.b64",
   melody: ev(`
     76 0.5 74 0.5 71 0.5 74 0.5 76 0.5 78 0.5 76 0.5 74 0.5
     71 0.5 74 0.5 76 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5
@@ -1093,6 +1118,7 @@ const SUPER_IN_LOVE: IllitSong = {
   key: "B♭ major",
   bpm: 120,
   durationSec: 179,
+  audioFile: "/illit-audio/super-in-love.opus.b64",
   melody: ev(`
     74 0.5 76 0.5 79 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5
     79 1 78 0.5 76 0.5 74 0.5 71 0.5 74 1
@@ -1117,6 +1143,7 @@ const MORE: IllitSong = {
   key: "E minor",
   bpm: 139,
   durationSec: 173,
+  audioFile: "/illit-audio/more.opus.b64",
   melody: ev(`
     76 0.5 76 0.5 79 0.5 76 0.5 74 0.5 76 0.5 79 0.5 81 0.5
     79 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5 79 0.5 76 0.5
@@ -1142,6 +1169,7 @@ const YOURE_UNDER_ARREST: IllitSong = {
   key: "C minor",
   bpm: 146,
   durationSec: 181,
+  audioFile: "/illit-audio/youre-under-arrest.opus.b64",
   melody: ev(`
     72 0.5 72 0.5 75 0.5 72 0.5 70 0.5 72 0.5 75 0.5 77 0.5
     75 0.5 72 0.5 70 0.5 67 0.5 70 0.5 72 0.5 75 0.5 72 0.5
@@ -1166,6 +1194,7 @@ const POP: IllitSong = {
   key: "B minor",
   bpm: 127,
   durationSec: 143,
+  audioFile: "/illit-audio/pop.opus.b64",
   melody: ev(`
     74 0.5 74 0.5 78 0.5 76 0.5 74 0.5 71 0.5 74 0.5 76 0.5
     78 0.5 81 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5 74 0.5
@@ -1191,6 +1220,7 @@ const ALMOND_CHOCOLATE: IllitSong = {
   key: "B♭ major",
   bpm: 109,
   durationSec: 201,
+  audioFile: "/illit-audio/almond-chocolate.opus.b64",
   melody: ev(`
     77 1 79 0.5 77 0.5 75 0.5 74 0.5 75 1
     77 0.5 79 0.5 82 0.5 81 0.5 79 0.5 77 0.5 75 0.5 74 0.5
@@ -1216,6 +1246,7 @@ const TOPPING: IllitSong = {
   key: "E♭ major",
   bpm: 119,
   durationSec: 166,
+  audioFile: "/illit-audio/topping.opus.b64",
   melody: ev(`
     77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5 77 0.5 79 0.5
     81 1 79 0.5 77 0.5 76 0.5 74 0.5 76 1
@@ -1240,6 +1271,7 @@ const TOKI_YO_TOMARE: IllitSong = {
   year: 2025,
   key: "F major",
   bpm: 120,
+  audioFile: "/illit-audio/toki-yo-tomare.opus.b64",
   melody: ev(`
     77 1 76 0.5 74 0.5 72 0.5 74 0.5 76 1
     77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5 74 0.5 72 0.5
@@ -1266,6 +1298,7 @@ const SUNDAY_MORNING: IllitSong = {
   key: "E major",
   bpm: 157,
   durationSec: 172,
+  audioFile: "/illit-audio/sunday-morning.opus.b64",
   melody: ev(`
     76 1 74 0.5 71 0.5 69 0.5 71 0.5 74 1
     76 0.5 78 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5 69 0.5
@@ -1289,6 +1322,7 @@ const BUBEE: IllitSong = {
   year: 2026,
   key: "C major (推定)",
   bpm: 126,
+  audioFile: "/illit-audio/bubee.opus.b64",
   melody: ev(`
     72 0.5 74 0.5 76 0.5 79 0.5 76 0.5 74 0.5 72 0.5 76 0.5
     79 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5 79 0.5 81 0.5
@@ -1313,6 +1347,7 @@ const I_GOT_YOUR_BACK: IllitSong = {
   year: 2026,
   key: "G major (推定)",
   bpm: 118,
+  audioFile: "/illit-audio/i-got-your-back.opus.b64",
   melody: ev(`
     74 1 76 0.5 79 0.5 78 0.5 76 0.5 74 1
     71 0.5 74 0.5 76 0.5 79 0.5 78 0.5 76 0.5 74 0.5 71 0.5
@@ -1338,6 +1373,7 @@ const BABY_ITS_BOTH: IllitSong = {
   key: "D major",
   bpm: 130,
   durationSec: 129,
+  audioFile: "/illit-audio/baby-its-both.opus.b64",
   melody: ev(`
     69 0.5 74 0.5 74 0.5 69 0.5 71 0.5 74 0.5 76 0.5 74 0.5
     71 0.5 69 0.5 67 0.5 69 0.5 71 0.5 73 0.5 74 0.5 76 0.5
@@ -1362,6 +1398,7 @@ const ALL_FOR_YOU: IllitSong = {
   year: 2025,
   key: "F major (推定)",
   bpm: 116,
+  audioFile: "/illit-audio/all-for-you.opus.b64",
   melody: ev(`
     77 1 79 0.5 77 0.5 76 0.5 74 0.5 76 1
     77 0.5 79 0.5 81 0.5 79 0.5 77 0.5 76 0.5 74 0.5 72 0.5
@@ -1386,6 +1423,7 @@ const THE_LOOK_IN_YOUR_EYES: IllitSong = {
   year: 2025,
   key: "C major (推定)",
   bpm: 112,
+  audioFile: "/illit-audio/the-look-in-your-eyes.opus.b64",
   melody: ev(`
     72 1 76 0.5 79 0.5 81 1 79 0.5 76 0.5
     77 0.5 79 0.5 81 0.5 84 0.5 82 0.5 81 0.5 79 0.5 77 0.5
@@ -1410,6 +1448,7 @@ const SECRET_QUEST: IllitSong = {
   year: 2025,
   key: "D major (推定)",
   bpm: 132,
+  audioFile: "/illit-audio/secret-quest.opus.b64",
   melody: ev(`
     74 0.5 76 0.5 78 0.5 81 0.5 78 0.5 76 0.5 74 0.5 71 0.5
     74 0.5 76 0.5 78 0.5 81 0.5 83 0.5 81 0.5 78 0.5 76 0.5
@@ -1434,6 +1473,7 @@ const ICONIC_BY_MISTAKE: IllitSong = {
   year: 2026,
   key: "A minor (推定)",
   bpm: 128,
+  audioFile: "/illit-audio/iconic-by-mistake.opus.b64",
   melody: ev(`
     69 0.5 72 0.5 74 0.5 76 0.5 74 0.5 72 0.5 69 0.5 72 0.5
     74 0.5 76 0.5 77 0.5 76 0.5 74 0.5 72 0.5 71 0.5 72 0.5
@@ -1457,6 +1497,7 @@ const SWINGIN_MAGIC: IllitSong = {
   year: 2026,
   key: "C major (推定)",
   bpm: 124,
+  audioFile: "/illit-audio/swingin-magic.opus.b64",
   melody: ev(`
     72 0.5 76 0.5 79 0.5 76 0.5 72 0.5 74 0.5 76 0.5 79 0.5
     81 0.5 79 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5 77 0.5
@@ -1481,6 +1522,7 @@ const SEE_U_TONIGHT: IllitSong = {
   year: 2025,
   key: "F major (推定)",
   bpm: 120,
+  audioFile: "/illit-audio/see-u-tonight.opus.b64",
   melody: ev(`
     77 0.5 79 0.5 77 0.5 76 0.5 74 0.5 76 0.5 77 0.5 79 0.5
     81 0.5 79 0.5 77 0.5 76 0.5 74 0.5 72 0.5 74 0.5 76 0.5
@@ -1509,8 +1551,26 @@ export const ILLIT_SONGS: IllitSong[] = [
   ICONIC_BY_MISTAKE, SWINGIN_MAGIC, SEE_U_TONIGHT,
 ];
 
+/** 全アーティストの曲 (ILLIT + aespa + H2H + IVE + NewJeans)。
+ * プレイヤー・設定・音楽ページは曲をこの一覧で探す。
+ * ILLIT_SONGS 自体は従来通り ILLIT のみ。 */
+export const ALL_BGM_SONGS: IllitSong[] = [
+  ...ILLIT_SONGS,
+  ...AESPA_SONGS,
+  ...H2H_SONGS,
+  ...IVE_SONGS,
+  ...NEWJEANS_SONGS,
+];
+
+/** 今すぐ再生できる曲 (原曲音源があるか、シンセデータがあるもの) の id。
+ * ILLIT はシンセ再現があるため常に可、他アーティストは audioFile が
+ * ある曲だけ可 (無い曲はキューから外す)。 */
+export function playableBgmSongIds(): IllitSongId[] {
+  return ALL_BGM_SONGS.filter((s) => s.audioFile || s.melody.length > 0).map((s) => s.id);
+}
+
 export function getIllitSong(id: string | null | undefined): IllitSong {
-  return ILLIT_SONGS.find((s) => s.id === id) ?? MAGNETIC;
+  return ALL_BGM_SONGS.find((s) => s.id === id) ?? MAGNETIC;
 }
 
 // ---- 設定の読み書き (localStorage) ----
@@ -1539,7 +1599,7 @@ export function getIllitBgmSong(): IllitSongId {
   try {
     if (typeof window === "undefined" || typeof localStorage === "undefined") return "magnetic";
     const v = localStorage.getItem(ILLIT_BGM_SONG_KEY);
-    return ILLIT_SONGS.some((s) => s.id === v) ? (v as IllitSongId) : "magnetic";
+    return ALL_BGM_SONGS.some((s) => s.id === v) ? (v as IllitSongId) : "magnetic";
   } catch {
     return "magnetic";
   }
@@ -1960,6 +2020,20 @@ function illitTick(): void {
     illitBasIdx >= song.bass.length &&
     illitDrmIdx >= song.drums.length
   ) {
+    // シンセデータが無い原曲オンリーの曲で、音源が読めなかった場合:
+    // 鳴らすものが無いので無音ループせず、キューなら次の曲へ進み、
+    // 次が無ければ (シングル、またはキューの末尾で) 停止する。
+    if (illitSongLoopBeats(song) === 0) {
+      const hasNext =
+        illitOrderPos + 1 < illitOrder.length ||
+        (illitRepeat === "all" && illitQueue.length > 1);
+      if (illitMode === "queue" && hasNext && advanceIllitQueue()) {
+        emitIllitPlayer();
+        return;
+      }
+      stopIllitBgm();
+      return;
+    }
     const t = Math.max(illitMelNext, ctx.currentTime + 0.02);
     if (illitMode === "queue") {
       illitLoopCount++;
@@ -2087,6 +2161,9 @@ function illitStartTime(): number {
 /** 設定の 1 曲を無限ループで再生する (設定 BGM モード)。 */
 export function startIllitBgm(songId?: IllitSongId): void {
   const song = getIllitSong(songId ?? getIllitBgmSong());
+  // 再生できない曲 (原曲音源もシンセデータも無い) は開始しない
+  // (今の再生はそのまま残す)。
+  if (!song.audioFile && song.melody.length === 0) return;
   if (illitSong && illitSong.id === song.id && illitTimer != null && illitMode === "single") return;
   illitUserStopped = false;
   illitSuspended = false;
@@ -2121,7 +2198,11 @@ export function playIllitQueue(
   startIndex = 0,
   opts?: { shuffle?: boolean },
 ): void {
-  const valid = ids.filter((id) => ILLIT_SONGS.some((s) => s.id === id));
+  // 再生できない曲 (原曲音源もシンセデータも無い) はキューから外す。
+  const valid = ids.filter((id) => {
+    const s = ALL_BGM_SONGS.find((x) => x.id === id);
+    return !!s && (!!s.audioFile || s.melody.length > 0);
+  });
   if (valid.length === 0) return;
   if (typeof opts?.shuffle === "boolean") illitShuffle = opts.shuffle;
   illitUserStopped = false;
@@ -2153,7 +2234,7 @@ export function playIllitQueue(
 /** 次の曲へ。シングルモードのときは全曲キューに切り替えて次へ進む。 */
 export function nextIllitSong(): void {
   if (illitMode !== "queue" || illitQueue.length === 0) {
-    const ids = ILLIT_SONGS.map((s) => s.id);
+    const ids = playableBgmSongIds();
     const cur = illitSong ? ids.indexOf(illitSong.id) : ids.indexOf(getIllitBgmSong());
     playIllitQueue(ids, (cur + 1) % ids.length);
     return;
