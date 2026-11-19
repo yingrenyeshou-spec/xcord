@@ -594,6 +594,39 @@ export function applyCoopSnapshot(
   return { applied: true, events: snap.events };
 }
 
+/** ゲスト側の補間 (デッドレコニング)。スナップショットは 15Hz しか来ないため、
+ *  そのままではホスト側のマリオ (P1) や敵が 66ms ごとにテレポートして見える。
+ *  最後のスナップショットの位置＋速度から、経過時間だけ進めた位置を World へ
+ *  書き込む。次のスナップショットまでの間 (1/15秒) でクランプし、外挿の
+ *  行き過ぎを防ぐ。P2 (ゲスト自身) はローカル入力で滑らかに動くため触らない。
+ *  呼び出し側は毎フレーム update() の後・draw の前に呼ぶこと。 */
+export function extrapolateCoopSnapshot(w: CoopWorldLike, snap: CoopSnapshot, elapsedSec: number): void {
+  const t = Math.max(0, Math.min(elapsedSec, 1 / COOP_SNAPSHOT_HZ));
+  if (t === 0) return;
+  const p1 = snap.players[0];
+  if (p1) {
+    w.player.x = p1.x + p1.vx * t;
+    w.player.y = p1.y + p1.vy * t;
+  }
+  const moveList = (
+    dst: { x: number; y: number }[],
+    src: { x: number; y: number; vx: number; vy: number }[],
+  ) => {
+    const n = Math.min(dst.length, src.length);
+    for (let i = 0; i < n; i++) {
+      dst[i].x = src[i].x + src[i].vx * t;
+      dst[i].y = src[i].y + src[i].vy * t;
+    }
+  };
+  moveList(w.enemies, snap.enemies);
+  moveList(w.mushrooms, snap.mushrooms);
+  moveList(w.fireballs, snap.fireballs);
+  if (snap.boss && w.boss) {
+    w.boss.x = snap.boss.x + snap.boss.vx * t;
+    w.boss.y = snap.boss.y + snap.boss.vy * t;
+  }
+}
+
 /** ホスト交代用: 仕様と最後のスナップショットから、新ホストの World を作る。
  *  makeWorld は呼び出し側 (MarioBros.tsx の createWorld) が渡す工場関数。
  *  作った World にスナップショットを適用して返す。 */

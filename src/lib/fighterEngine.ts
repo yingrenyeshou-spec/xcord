@@ -4335,7 +4335,7 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
   if (c === "ganondorf") {
     // ワーロックパンチ (UFD): 地上通常は鎧 F11-67、反転版は F21-75。空中は鎧なし (196N)。
     if (kind === "neutralB") return grounded ? (f.warlockReversed ? { activeF: 21, endF: 75 } : { activeF: 11, endF: 67 }) : null;
-    if (kind === "sideB") return f.commandGrab ? { activeF: 17, endF: 40 } : null;
+    if (kind === "sideB") return f.commandGrab && grounded ? { activeF: 17, endF: 40 } : null; // 地上版のみ鎧 F17-40。空中版のガノンに鎧はない (本家 SmashWiki)。G-2026-11-19: 旧は空中でも鎧を返していた。
   }
   if (c === "krool") {
     // ベリーアーマー: フル SA。クラウナーランは 12% 閾値。
@@ -6051,7 +6051,8 @@ function fireStoneShockwave(state: MatchState, f: FighterState, def: AttackDef, 
     消えるため、片方だけでは発火しない)。
     C-G14: 周囲 52px への 7.0% 爆発は本家にないため削除。7% は空振りアッパー
     (Uppercut 7.0%・角度 70°・F34-36) の値で、爆発として二重カウントされていた。
-    空振りアッパー自体はこのエンジンには未実装 (別途対応が必要)。
+    空振りアッパー自体は G-1 (攻撃処理側の darkDive 分岐) で実装済み。
+    (旧コメントの「未実装」は誤り。2026-11-19 調査で実装を確認。G-2026-11-19。)
     運んだ相手の合計 16.6% (多段 1.9%×4 + 〆 9.0%) は変わらない。 */
 function explodeDarkDive(state: MatchState, f: FighterState): void {
   const d = attackDefOf(f, "upB");
@@ -6069,14 +6070,18 @@ function explodeDarkDive(state: MatchState, f: FighterState): void {
       // 多段 1.9% ×4 と合わせると合計 16.6%。
       damage: 9, baseKb: d.baseKb, growthKb: d.growthKb, lift: d.lift,
       dir: ocx >= cx ? 1 : -1, x: cx, y: cy, heavy: true,
-      // 〆は上向き 80° の爆発投げ (F9: 旧 vyMult 2.2 の代わりに角度で表現する。
-      // SmashWiki: 中央 ~130% / 崖際 ~89% で撃墜。角度は要・実測検証)。
-      angleDeg: 80,
+      // 〆は桜井角度 361° の爆発投げ (本家 KH: 361°・BKB 50/KBG 108)。
+      // 旧 80° は真上に近すぎて終点中央 38/39% で撃墜していた (本家は中央 ~130% /
+      // 崖際 ~89%。SmashWiki)。G-2026-11-19: 361° に修正し KO% をプローブで再検証。
+      angleDeg: 361,
       staleKind: "upB",
     });
   }
   // 運んでいた相手を解放する (掴み手の commandGrab を消す)。
   if (f.commandGrab) releaseCommandGrab(state, f);
+  // 掴み成功後は上Bを即再使用可 (本家と同じ。ファルコンダイブと同じ処理)。
+  // 旧: upBUsed が立ったままで、掴み成功後も上Bが出せなかった。G-2026-11-19。
+  f.upBUsed = false;
   state.shake = Math.min(1, state.shake + 0.4);
   state.shakeKind = "medium"; // ダークダイブの爆発
 }
@@ -10755,7 +10760,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         if (Math.floor(frame) - lastF >= 6) {
           atk.vacuumLastF = Math.floor(frame);
           const legX = f.x + f.w / 2;
-          const legY = f.y - 30;
+          // G-2026-11-19: 吸引先は判定位置 (上強の判定中心 y = top + h*0.3) に
+          // 合わせる。旧は頭上 30px (f.y - 30) で、被害者が判定より上へ吸われ
+          // 過ぎて上強が隣接する地上の相手に空振りしていた (プローブ確認)。
+          const legY = f.y + f.h * 0.3;
           for (const o of state.fighters) {
             if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0 || o.ledge) continue;
             if (o.hitstun > 0 || o.tumble) continue;
@@ -12694,7 +12702,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         if (f.attack.kind === "upB" && !f.grounded) {
           const upBeh = f.attack.behavior ?? behaviorOf(f, f.attack.kind);
           // デビルウィングスは使用後に行動不能にならない (K-NEW-7。本家)。
-          if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings") {
+          // ダークダイブは掴み成功時は行動不能にならない (本家: 掴むと上B即再使用可。
+          // 空振り時は従来通り行動不能)。G-2026-11-19。
+          if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings" && !(upBeh === "darkDive" && f.attack.ddGrabFrame != null)) {
             f.helpless = true;
           }
         }
