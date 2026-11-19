@@ -2913,7 +2913,7 @@ function loadFighterRender(charId: CharacterId): HTMLImageElement | null {
   RENDER_CACHE.set(charId, img);
   fetch(`/fighter-renders/${renderFileName(charId)}.png.b64`)
     .then((r) => (r.ok ? r.text() : Promise.reject(new Error("render not found"))))
-    .then((b64) => { img.src = `data:image/png;base64,${b64.trim()}`; })
+    .then((b64) => { img.src = `data:image/png;base64,${b64.trim()}`; img.decode?.().catch(() => {}); })
     .catch(() => { RENDER_FAILED.add(charId); RENDER_CACHE.delete(charId); });
   return img;
 }
@@ -3012,6 +3012,10 @@ function frameEntryFor(manifest: FighterFrameManifest, gameFrame: number): Fight
   return best;
 }
 const FRAME_IMG_PENDING = new Set<string>();
+// DRAWP-1: 画像は読み込み完了時 (src 設定時) に img.decode() で先行デコードする。
+// 旧は初回 drawImage 時に遅延デコードが走り、新しいポーズの絵が出るフレームで
+// 5-60ms のスパイクが出ていた (対戦中のカクつきの一因)。デコード済みなら
+// drawImage は安い。失敗時は reject を無視 (従来通り complete 判定に任せる)。
 function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: FighterFrameManifest): void {
   const key = `${charId}/${move}`;
   if (FRAME_IMG_PENDING.has(key)) return;
@@ -3033,7 +3037,7 @@ function fetchFighterFrameImages(charId: CharacterId, move: string, manifest: Fi
     set.add(fk);
     fetch(`/fighter-frames/${charId}/${move}/${fr.file}`)
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error("frame not found"))))
-      .then((b64) => { img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`; })
+      .then((b64) => { img.src = `data:image/${fr.file.includes(".webp.") ? "webp" : "png"};base64,${b64.trim()}`; img.decode?.().catch(() => {}); })
       .catch(() => { FRAME_IMG_FAILED.add(fk); FRAME_IMG_CACHE.delete(fk); })
       .finally(done);
   }
@@ -4954,7 +4958,7 @@ function shakeOffset(shake: number, kind: "large" | "medium" | "small" | "quake"
 // 空グラデーション＋drawStageBackdrop＋奥行きオーバーレイは、毎フレーム全描画すると
 // 数百のパス操作＋グラデーション生成になり、60fps を維持できない。
 // 雲・鳥・星・オーロラのアニメはゆっくりなため、3D背景と同じ条件
-// (0.1s 経過 or カメラ 16px 移動 or ステージ切替) で描き直し、それ以外は
+// (0.25s 経過 or カメラ 16px 移動 or ステージ切替) で描き直し、それ以外は
 // オフスクリーンキャンバスを drawImage するだけにする。足場は動くため
 // キャッシュせず毎フレーム描く。見た目は変わらない (視差の誤差は 2px 未満)。
 // 入れ物は ctx に付ける (fix-check のハーネスは drawStage だけを抜き出すため、
@@ -5037,9 +5041,12 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   } else {
     const scale = Math.max(0.1, ctx.canvas.width / STAGE_W);
     const cached = holder.__stageBgCache;
+    // DRAWP-2: 時間ルールを 0.1s -> 0.25s に。3D の遠・中層と同じ間隔。
+    // 雲は 8-14px/s なので 0.25s でも 2-3.5px の段差で視認できず、
+    // アイドル時の再描画は 10回/s -> 4回/s になる。カメラ16px ルールは不変。
     const stale =
       !cached || cached.stageId !== stageId || cached.scale !== scale ||
-      t < cached.t || t - cached.t >= 0.1 ||
+      t < cached.t || t - cached.t >= 0.25 ||
       Math.abs(camX - cached.camX) >= 16 || Math.abs(camY - cached.camY) >= 16;
     if (stale) {
       let canvas = cached?.canvas;

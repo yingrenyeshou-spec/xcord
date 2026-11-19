@@ -634,17 +634,22 @@ export class FighterRenderer3D {
   private uploadLayerTexture(li: 0 | 1 | 2, canvas: HTMLCanvasElement): void {
     const gl = this.gl;
     if (!gl) return;
-    const old = li === 0 ? this.bgTexFar : li === 1 ? this.bgTex : this.bgTexNear;
-    if (old) gl.deleteTexture(old);
-    const tex = gl.createTexture();
-    if (!tex) return;
+    // DRAWP-3: テクスチャを使い回す。旧は背景の描き直し (対戦中の約半分の
+    // フレーム) のたびに deleteTexture + createTexture していた。texImage2D
+    // で中身だけ差し替えれば見た目は同一。dispose() は 3 フィールドを null
+    // に戻すため、再利用は安全。
+    let tex = li === 0 ? this.bgTexFar : li === 1 ? this.bgTex : this.bgTexNear;
+    if (!tex) {
+      tex = gl.createTexture();
+      if (!tex) return;
+      if (li === 0) this.bgTexFar = tex; else if (li === 1) this.bgTex = tex; else this.bgTexNear = tex;
+    }
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    if (li === 0) this.bgTexFar = tex; else if (li === 1) this.bgTex = tex; else this.bgTexNear = tex;
   }
 
   /** 1 層分の背景を描く。帯域の上端がキャンバス y=0 になるよう平行移動し、
