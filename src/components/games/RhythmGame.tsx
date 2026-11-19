@@ -731,13 +731,22 @@ export default function RhythmGame() {
               : 0;
         bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
       }
-      // 全ノーツ判定済み & 最後のノーツから 0.8 秒 → リザルトへ。
+      // 全ノーツ判定済み → 音源の実際の終了まで待ってからリザルトへ。
+      // 旧: 最後のノーツ + 0.8 秒で finish() していたが、durationSec は
+      // 「最後の強いビート」で実ファイルより短いため、曲のテール (中央値
+      // 3.5 秒、最大 23.7 秒の聞こえる音楽) が切れていた。audio.onended
+      // でも finish() するが、ここでも音源の終了を直接見る。
+      // duration が Infinity/NaN の環境では旧ルールにフォールバックする。
       const allJudged = noteStateRef.current.every((st, i) => {
         const n = chart.notes[i];
         return st.head && (n.type === "tap" || st.tail);
       });
       if (allJudged) {
-        if (t > lastEnd + 800) {
+        const audioEnded =
+          audio.ended ||
+          (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.2);
+        const fallbackDone = !Number.isFinite(audio.duration) && t > lastEnd + 800;
+        if (audioEnded || fallbackDone) {
           finish();
           return;
         }
