@@ -16396,6 +16396,14 @@ app.prepare().then(() => {
   // と掃除スイープで同じ値を使う。
   const FIGHTER_REMATCH_TTL_MS = 180 * 1000;
 
+  // P-D2: スマブラオンライン試合の DB 永続化 (デプロイ・スリープでの
+  // サーバー再起動で対戦中の試合が途中で終わらないようにする)。
+  // 試合状態は約 10KB の JSON。5 秒ごとに upsert し、起動時・再参加時に
+  // 復元する。保存はベストエフォートで、失敗しても対戦は続く。
+  const FIGHTER_PERSIST_INTERVAL_MS = 5000;
+  const FIGHTER_PERSIST_RESTORE_TTL_MS = 15 * 60 * 1000; // 復元対象は15分以内のスナップショット
+  const FIGHTER_PERSIST_GRACE_MS = 120 * 1000; // 復元後、戻ってこない側を待つ猶予
+
   // ---- マリオ協力プレイ (mario:*) ----
   // ホスト権威: P1 (ホスト) のブラウザがシミュレーションを回し、P2 は入力だけ送る。
   // ホストが 15Hz でスナップショットを送り、ゲストは描画のみ。
@@ -16530,6 +16538,252 @@ app.prepare().then(() => {
     if (match.disconnectTimers) match.disconnectTimers.forEach((t) => { if (t) clearTimeout(t); });
     match.disconnectTimers = [null, null];
     fighterMatches.delete(match.id);
+    // P-D2: 試合が消えたら永続化スナップショットも消す。
+    fighterDeletePersistedMatch(match.id);
+  }
+
+  // P-D2: シリアライズ可能なスナップショットを作る。state はそのまま
+  // JSON 化できる (fighter:state でも毎回送っている) が、一時的な配列
+  // だけ空にする (演出イベント・リプレイ記録は復元に不要で肥大化の原因)。
+  function fighterMatchSnapshotData(match) {
+    let stateJson = null;
+    try {
+      const clean = { ...(match.state || {}) };
+      clean.recording = false;
+      clean.replayFrames = [];
+      clean.hitEvents = [];
+      clean.koEvents = [];
+      clean.shieldBreaks = [];
+      clean.techEvents = [];
+      clean.steveMinePops = [];
+      stateJson = JSON.parse(JSON.stringify(clean));
+    } catch {
+      return null;
+    }
+    return {
+      version: 1,
+      id: match.id,
+      status: match.status,
+      stageId: match.stageId,
+      stageWishes: Array.isArray(match.stageWishes) ? [...match.stageWishes] : [],
+      quickplay: !!match.quickplay,
+      elite: !!match.elite,
+      rematchAllowed: !!match.rematchAllowed,
+      stocks: match.stocks,
+      timeLimit: match.timeLimit,
+      staminaHp: match.staminaHp,
+      tapJump: match.tapJump,
+      stickSensitivity: match.stickSensitivity,
+      colors: Array.isArray(match.colors) ? [...match.colors] : [0, 0],
+      players: (match.players || []).map((p) => (p ? { userId: p.userId, name: p.name, slot: p.slot } : null)),
+      inputs: match.inputs,
+      seqs: match.seqs,
+      simTick: match.simTick || 0,
+      delayFrames: match.delayFrames,
+      inputQueue: match.inputQueue,
+      lastApplied: match.lastApplied,
+      dropCount: match.dropCount,
+      hasTickedInput: match.hasTickedInput,
+      fightStartedAt: match.fightStartedAt || 0,
+      disconnectStartedAt: match.disconnectStartedAt || [0, 0],
+      restoreGraceUntil: match.restoreGraceUntil || 0,
+      lastNonEmptyInputAt: match.lastNonEmptyInputAt || null,
+      maxIdleMs: match.maxIdleMs || [0, 0],
+      createdAt: match.createdAt || Date.now(),
+      lastActive: match.lastActive || Date.now(),
+      state: stateJson,
+    };
+  }
+
+  // P-D2: 試合を DB へ保存する (ベストエフォート)。対戦中・一時停止中のみ。
+  // 進行中の保存があれば飛ばす (多重 upsert 防止)。失敗はログだけで
+  // 試合を止めない (同じ試合の失敗ログは 60 秒に 1 回まで)。
+  function fighterPersistMatch(match) {
+    if (!match || (match.status !== "fighting" && match.status !== "paused")) return;
+    if (match.persisting) return;
+    if (!prisma || !prisma.fighterMatchSnapshot) return;
+    const data = fighterMatchSnapshotData(match);
+    if (!data) return;
+    match.persisting = true;
+    match.lastPersistAt = Date.now();
+    let payload = data;
+    try { payload = JSON.parse(JSON.stringify(data)); } catch { match.persisting = false; return; }
+    // P-D2: 終了シグナル時の書き出し待ちのため、進行中の保存を覚えておく。
+    match.persistPromise = prisma.fighterMatchSnapshot.upsert({
+      where: { code: match.id },
+      update: { status: match.status, data: payload },
+      create: { code: match.id, status: match.status, data: payload },
+    }).catch((e) => {
+      const now = Date.now();
+      if (now - (match.lastPersistErrorAt || 0) > 60 * 1000) {
+        match.lastPersistErrorAt = now;
+        process.stderr.write("[error] fighter persist failed " + match.id + ": " + (e instanceof Error ? e.message : String(e)) + "\n");
+      }
+    }).finally(() => { match.persisting = false; match.persistPromise = null; });
+  }
+
+  // P-D2: 永続化スナップショットを消す (試合終了・掃除時)。失敗は無視する。
+  function fighterDeletePersistedMatch(code) {
+    if (!code || !prisma || !prisma.fighterMatchSnapshot) return;
+    prisma.fighterMatchSnapshot.delete({ where: { code } }).catch(() => {});
+  }
+
+  // P-D2: 復元後の猶予タイマーを仕掛ける (戻ってこない側の処理。
+  // fighterLeaveMatch の切断タイマーと同じ結末: 片方だけなら相手の勝ち、
+  // 両方なら引き分け)。
+  function fighterArmRestoreGrace(match, slot) {
+    if (!match || !match.disconnectTimers) return;
+    if (match.disconnectTimers[slot]) clearTimeout(match.disconnectTimers[slot]);
+    match.disconnectTimers[slot] = setTimeout(() => {
+      match.disconnectTimers[slot] = null;
+      const p = match.players[slot];
+      if (!p || p.socketId) return;
+      if (match.status !== "fighting" && match.status !== "paused") return;
+      const other = slot === 0 ? 1 : 0;
+      const otherP = match.players[other];
+      if (!otherP || !otherP.socketId) {
+        fighterEndMatch(match, 0, "disconnect-both");
+      } else {
+        fighterEndMatch(match, other + 1, "disconnect");
+      }
+    }, Math.max(0, (match.restoreGraceUntil || Date.now() + FIGHTER_PERSIST_GRACE_MS) - Date.now()));
+    if (match.disconnectTimers[slot].unref) match.disconnectTimers[slot].unref();
+  }
+
+  // P-D2: スナップショットデータから試合オブジェクトを復元して
+  // fighterMatches へ入れる。状態は一時停止 (paused) から始め、両スロットに
+  // 復元後の猶予 (120 秒) を仕掛ける。再参加があれば join 側がタイマーを
+  // 解除して再開する。不正なデータなら null を返す。
+  function fighterRestoreMatchFromData(code, data) {
+    try {
+      if (!data || data.version !== 1 || !data.state || !Array.isArray(data.players)) return null;
+      if (data.restoreGraceUntil && Date.now() > data.restoreGraceUntil) { fighterDeletePersistedMatch(code); return null; }
+      if (fighterMatches.has(code)) return fighterMatches.get(code);
+      const match = {
+        id: code,
+        status: "paused",
+        stageId: data.stageId,
+        stageWishes: Array.isArray(data.stageWishes) ? data.stageWishes : [],
+        quickplay: !!data.quickplay,
+        elite: !!data.elite,
+        rematchAllowed: !!data.rematchAllowed,
+        stocks: data.stocks,
+        timeLimit: data.timeLimit,
+        staminaHp: data.staminaHp,
+        tapJump: data.tapJump,
+        stickSensitivity: data.stickSensitivity,
+        state: data.state,
+        colors: Array.isArray(data.colors) ? data.colors : [0, 0],
+        players: [0, 1].map((s) => {
+          const p = data.players[s];
+          return p && p.userId ? { userId: p.userId, socketId: null, name: p.name || "プレイヤー", slot: s + 1, rttMs: [] } : null;
+        }),
+        inputs: data.inputs || [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }],
+        seqs: Array.isArray(data.seqs) ? data.seqs : [0, 0],
+        createdAt: data.createdAt || Date.now(),
+        lastActive: Date.now(),
+        interval: null, tickCount: 0, lastTickAt: Date.now(),
+        disconnectTimers: [null, null],
+        accMs: 0, simTick: data.simTick || 0, delayFrames: data.delayFrames || FIGHTER_DELAY_MIN,
+        inputQueue: Array.isArray(data.inputQueue) ? data.inputQueue : [[], []],
+        lastApplied: data.lastApplied || [{ ...FIGHTER_EMPTY_INPUT }, { ...FIGHTER_EMPTY_INPUT }],
+        dropCount: Array.isArray(data.dropCount) ? data.dropCount : [0, 0],
+        dropAt: [[], []],
+        hasTickedInput: Array.isArray(data.hasTickedInput) ? data.hasTickedInput : [false, false],
+        lastDelayChangeAt: 0, netInterval: null,
+        fightStartedAt: data.fightStartedAt || 0,
+        disconnectStartedAt: Array.isArray(data.disconnectStartedAt) ? data.disconnectStartedAt : [0, 0],
+        tickHistory: [],
+        lastNonEmptyInputAt: Array.isArray(data.lastNonEmptyInputAt) ? data.lastNonEmptyInputAt : null,
+        maxIdleMs: Array.isArray(data.maxIdleMs) ? data.maxIdleMs : [0, 0],
+        rematchRequests: [null, null],
+        persisting: false,
+        lastPersistAt: Date.now(),
+      };
+      fighterMatches.set(code, match);
+      // P-D2: 復元期限は初回復元時に決め、再起動を繰り返しても延ばさない。
+      // (期限を DB へ即書き込まないと、起動のたびに 120 秒がリセットされ
+      // 戻らない試合の行が残り続ける。)
+      if (data.restoreGraceUntil) match.restoreGraceUntil = data.restoreGraceUntil;
+      else match.restoreGraceUntil = Date.now() + FIGHTER_PERSIST_GRACE_MS;
+      fighterPersistMatch(match);
+      // 両スロットとも未接続のため、復元後の猶予を両方に仕掛ける。
+      // (片方でも戻れば join 側が解除し、status を fighting に戻す)
+      fighterArmRestoreGrace(match, 0);
+      fighterArmRestoreGrace(match, 1);
+      fighterStartLoop(match);
+      fighterStartNetLoop(match);
+      return match;
+    } catch {
+      return null;
+    }
+  }
+
+  // P-D2: 指定コードの試合を DB から復元する (fighter:join のフォールバック用)。
+  async function fighterRestoreOneMatch(code) {
+    if (!code) return null;
+    const existing = fighterMatches.get(code);
+    if (existing) return existing;
+    if (!prisma || !prisma.fighterMatchSnapshot) return null;
+    try {
+      const row = await prisma.fighterMatchSnapshot.findUnique({ where: { code } });
+      if (!row || !row.data) return null;
+      if (row.updatedAt && Date.now() - new Date(row.updatedAt).getTime() > FIGHTER_PERSIST_RESTORE_TTL_MS) {
+        fighterDeletePersistedMatch(code);
+        return null;
+      }
+      return fighterRestoreMatchFromData(row.code, row.data);
+    } catch {
+      return null;
+    }
+  }
+
+  // P-D2: ユーザーが参加中の試合を DB から探して復元する (fighter:recover 用)。
+  async function fighterRestoreMatchForUser(userId) {
+    if (!prisma || !prisma.fighterMatchSnapshot) return null;
+    try {
+      const rows = await prisma.fighterMatchSnapshot.findMany({ orderBy: { updatedAt: "desc" } });
+      const now = Date.now();
+      for (const row of rows) {
+        const data = row.data;
+        if (!data || !Array.isArray(data.players)) continue;
+        if (!data.players.some((p) => p && p.userId === userId)) continue;
+        if (row.updatedAt && now - new Date(row.updatedAt).getTime() > FIGHTER_PERSIST_RESTORE_TTL_MS) continue;
+        const match = fighterRestoreMatchFromData(row.code, data);
+        if (match) return match;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // P-D2: 起動時に DB から対戦中の試合をすべて復元する。古い行は削除する。
+  async function fighterRestoreMatches() {
+    if (!prisma || !prisma.fighterMatchSnapshot) return 0;
+    try {
+      const rows = await prisma.fighterMatchSnapshot.findMany({ orderBy: { updatedAt: "desc" } });
+      let restored = 0;
+      const now = Date.now();
+      for (const row of rows) {
+        if (!row.data || (row.updatedAt && now - new Date(row.updatedAt).getTime() > FIGHTER_PERSIST_RESTORE_TTL_MS)) {
+          fighterDeletePersistedMatch(row.code);
+          continue;
+        }
+        // P-D2: 復元期限を過ぎた行は復元せず消す (再起動のたびに猶予が
+        // リセットされて戻らない試合が残り続けるのを防ぐ)。
+        if (row.data.restoreGraceUntil && now > row.data.restoreGraceUntil) {
+          fighterDeletePersistedMatch(row.code);
+          continue;
+        }
+        if (fighterRestoreMatchFromData(row.code, row.data)) restored += 1;
+      }
+      if (restored > 0) process.stdout.write(`[info] fighter matches restored from DB: ${restored}\n`);
+      return restored;
+    } catch (e) {
+      process.stderr.write("[error] fighter restore failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+      return 0;
+    }
   }
 
   // ---- オンライン遅延 (139 P0-0/P0-B/P0-C/P0-D/P0-E/P0-F) ----
@@ -16696,6 +16950,10 @@ app.prepare().then(() => {
       displayMs: fighterDisplayMs(match.delayFrames || FIGHTER_DELAY_MIN),
       drops: [match.dropCount[0] || 0, match.dropCount[1] || 0],
     });
+    // P-D2: 対戦中の試合を DB へ定期保存する (再起動で消えないようにする)。
+    if ((match.status === "fighting" || match.status === "paused") && Date.now() - (match.lastPersistAt || 0) >= FIGHTER_PERSIST_INTERVAL_MS) {
+      fighterPersistMatch(match);
+    }
   }
 
   // 139 P0-H: 切断ペナルティの判定 (サーバー側のみ)。
@@ -17160,6 +17418,8 @@ app.prepare().then(() => {
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
+    // P-D2: 開始直後の状態を保存する (開始直後の再起動にも備える)。
+    fighterPersistMatch(match);
     return true;
   }
 
@@ -17308,6 +17568,8 @@ app.prepare().then(() => {
   async function fighterEndMatch(match, winner, reason) {
     if (!match || match.status === "over") return;
     match.status = "over";
+    // P-D2: 終了した試合のスナップショットは不要になるため消す。
+    fighterDeletePersistedMatch(match.id);
     if (match.interval) { clearInterval(match.interval); match.interval = null; }
     fighterStopNetLoop(match);
     match.state.over = true;
@@ -17623,6 +17885,8 @@ app.prepare().then(() => {
       match.inputs[slot] = { ...FIGHTER_EMPTY_INPUT };
       io.to("fighter:" + match.id).emit("fighter:opponent-disconnected", { matchId: match.id, slot: slot + 1 });
     }
+    // P-D2: 一時停止した試合をすぐ保存する (再起動しても復元できるように)。
+    fighterPersistMatch(match);
     match.disconnectTimers[slot] = setTimeout(() => {
       match.disconnectTimers[slot] = null;
       const p = match.players[slot];
@@ -17647,6 +17911,10 @@ app.prepare().then(() => {
       // R-P1-6: 終了後の試合はリマッチ待ちのため 180 秒保持する
       // (FIGHTER_REMATCH_TTL_MS。旧 60 秒では結果画面で考える間に消えた)。
       if (match.status === "over" ? idleMs > FIGHTER_REMATCH_TTL_MS : idleMs > FIGHTER_IDLE_MS) fighterCleanup(match);
+    }
+    // P-D2: 古い永続化スナップショットを掃除する (復元期限切れ)。
+    if (prisma && prisma.fighterMatchSnapshot) {
+      prisma.fighterMatchSnapshot.deleteMany({ where: { updatedAt: { lt: new Date(now - FIGHTER_PERSIST_RESTORE_TTL_MS) } } }).catch(() => {});
     }
     // O-GRIEF: 自滅 streak の古い記録を掃除する (24時間以上前のもの)。
     for (const [userId, rec] of [...fighterSdStreak.entries()]) {
@@ -18266,7 +18534,9 @@ app.prepare().then(() => {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const userId = socket.data.userId;
         const code = (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload === "string" ? payload : "")).trim().toUpperCase();
-        const match = fighterMatches.get(code);
+        let match = fighterMatches.get(code);
+        // P-D2: メモリに無ければ DB から復元を試みる (起動直後の再参加など)。
+        if (!match) match = await fighterRestoreOneMatch(code);
         if (!match) return reply({ ok: false, error: "not-found" });
         const prev = fighterMatchOf(socket);
         if (prev && prev !== match) fighterLeaveMatch(socket, prev, "leave");
@@ -18371,6 +18641,8 @@ app.prepare().then(() => {
         match.lastActive = Date.now();
         // P0-H: 試合開始時刻を残す (10秒以内の切断はペナルティ対象外)。
         match.fightStartedAt = Date.now();
+        // P-D2: 開始直後の状態を保存する (開始直後の再起動にも備える)。
+        fighterPersistMatch(match);
         match.tickHistory = [];
         socket.data.fighterMatchId = match.id;
         socket.join("fighter:" + match.id);
@@ -18392,7 +18664,7 @@ app.prepare().then(() => {
     // ページリロード後やマッチ直後の切断時にクライアントが呼ぶ。
     // 見つかれば matchId を返し、クライアントは fighter:join で再参加する。
     // 終了済みの試合でも endInfo を返し、結果画面を出せるようにする。
-    socket.on("fighter:recover", (payload, acknowledge) => {
+    socket.on("fighter:recover", async (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
@@ -18409,7 +18681,13 @@ app.prepare().then(() => {
           }
           if (!overMatch) overMatch = { match, slot };
         }
-        if (!overMatch) return reply({ ok: false, error: "no-match" });
+        if (!overMatch) {
+          // P-D2: メモリに無ければ DB から復元を試みる (起動直後の再参加など)。
+          const restored = await fighterRestoreMatchForUser(userId);
+          if (!restored) return reply({ ok: false, error: "no-match" });
+          const slot = restored.players.findIndex((p) => p && p.userId === userId);
+          return reply({ ok: true, matchId: restored.id, you: slot + 1, stageId: restored.stageId, quickplay: !!restored.quickplay, started: restored.status !== "waiting", over: false });
+        }
         {
           const { match, slot } = overMatch;
           return reply({ ok: true, matchId: match.id, you: slot + 1, stageId: match.stageId, quickplay: !!match.quickplay, started: match.status !== "waiting", over: true, ...(match.endInfo ? { endInfo: match.endInfo } : {}) });
@@ -19322,6 +19600,33 @@ app.prepare().then(() => {
       process.stdout.write(`[info] socket disconnected ${socket.id}\n`);
     });
   });
+
+  // P-D2: 起動時に DB から対戦中の試合を復元する (デプロイ・スリープで
+  // 消えた試合を続きから再開できるようにする)。listen の前に走らせる
+  // ことで、クライアントの再接続時には復元が済んでいる。
+  fighterRestoreMatches().catch(() => {});
+
+  // P-D2: 終了シグナル (Render のデプロイ・スリープ) で、対戦中の試合の
+  // スナップショットを書き出してから終了する。pause-save は非同期 upsert
+  // のため、そのまま死ぬと最後の保存が消えて復元が最大 5 秒巻き戻る。
+  // 3 秒で打ち切って必ず終了する (ハングさせない)。
+  let fighterShuttingDown = false;
+  function fighterFlushPersistsAndExit() {
+    if (fighterShuttingDown) return;
+    fighterShuttingDown = true;
+    const jobs = [];
+    for (const m of fighterMatches.values()) {
+      if (m.status !== "fighting" && m.status !== "paused") continue;
+      fighterPersistMatch(m);
+      if (m.persistPromise) jobs.push(m.persistPromise);
+    }
+    Promise.race([
+      jobs.length ? Promise.allSettled(jobs) : Promise.resolve(),
+      new Promise((r) => setTimeout(r, 3000)),
+    ]).finally(() => process.exit(0));
+  }
+  process.on("SIGTERM", fighterFlushPersistsAndExit);
+  process.on("SIGINT", fighterFlushPersistsAndExit);
 
   httpServer.listen(port, hostname, () => {
     process.stdout.write(`[info] Ready on http://${hostname}:${port} (Next.js + Socket.IO, dev=${dev})\n`);

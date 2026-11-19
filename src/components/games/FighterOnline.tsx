@@ -10916,7 +10916,7 @@ export default function FighterOnline() {
   const netQ = net ? netQuality(myRtt) : null;
   const endReasonText =
     endInfo?.reason === "opponent-left" ? "相手が退出しました。"
-    : endInfo?.reason === "disconnect" ? "相手の接続が切れました（10秒間復帰がありませんでした）。"
+    : endInfo?.reason === "disconnect" ? "相手の接続が切れました（復帰がありませんでした）。"
     : endInfo?.reason === "disconnect-both" ? "両者の接続が切れたため、引き分けになりました。"
     : endInfo?.reason === "timeout" ? "時間切れによる勝敗です。"
     : "";

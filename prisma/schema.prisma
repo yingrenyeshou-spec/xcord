@@ -892,6 +892,20 @@ model FighterRating {
   @@index([userId])
 }
 
+// P-D2: スマブラオンライン試合の永続化 (デプロイ・スリープでのサーバー再起動で
+// 対戦中の試合が途中で終わらないようにする)。
+// code: 試合ID (6文字コード)。data: 試合のシリアライズ可能スナップショット
+// (state + メタ情報)。status: "fighting" | "paused"。
+// 終了した試合は行を削除する (結果は GameResult に残る)。
+model FighterMatchSnapshot {
+  code      String   @id
+  status    String
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  @@index([updatedAt])
+}
+
 model GamePlayer {
   id       String   @id @default(cuid())
   gameId   String
