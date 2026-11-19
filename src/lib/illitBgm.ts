@@ -15,6 +15,7 @@ import { AESPA_SONGS } from "./aespaBgm";
 import { H2H_SONGS } from "./h2hBgm";
 import { IVE_SONGS } from "./iveBgm";
 import { NEWJEANS_SONGS } from "./newjeansBgm";
+import { versionedAudioUrl } from "./audioCacheVersion";
 
 export type IllitSongId = string;
 
@@ -1949,7 +1950,7 @@ async function getIllitAudioUrl(song: IllitSong): Promise<string | null> {
     if (song.audioParts && song.audioParts > 1) {
       let b64 = "";
       for (let i = 1; i <= song.audioParts; i++) {
-        const part = await fetch(`${song.audioFile}.part${i}`);
+        const part = await fetch(versionedAudioUrl(`${song.audioFile}.part${i}`));
         if (!part.ok) return null;
         b64 += (await part.text()).trim();
       }
@@ -1957,11 +1958,11 @@ async function getIllitAudioUrl(song: IllitSong): Promise<string | null> {
       bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     } else if (song.audioFile.endsWith(".opus")) {
-      const res = await fetch(song.audioFile);
+      const res = await fetch(versionedAudioUrl(song.audioFile));
       if (!res.ok) return null;
       bytes = new Uint8Array(await res.arrayBuffer());
     } else {
-      const res = await fetch(song.audioFile);
+      const res = await fetch(versionedAudioUrl(song.audioFile));
       if (!res.ok) return null;
       const b64 = (await res.text()).trim();
       const bin = atob(b64);

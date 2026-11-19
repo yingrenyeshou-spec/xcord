@@ -35,29 +35,35 @@ const nextConfig = {
       // P1-1 (2026-11-19 軽量化): public/ の静的アセットに Cache-Control を付ける。
       // 従来は設定が無く、send の既定 max-age=0 のため再訪時も全ファイルが
       // 条件付き再検証(304 でも往復が発生)していた。
-      // ・音源(*-audio 配下の .opus.b64/.part1/.part2 とカバー jpg)・公式動画は
-      //   一度 push したら内容が変わらないため immutable(1年)。
+      // ・音源(*-audio 配下の .opus.b64/.part1/.part2 とカバー jpg)は当初
+      //   「一度 push したら内容が変わらない」として immutable(1年) にして
+      //   いたが、2026-11-19 のアルバム版置換で同じパスの中身が変わり、
+      //   旧MV版がブラウザに最大1年残って「アルバム版じゃねえ」になった。
+      //   音源の中身は変わりうるため immutable をやめ max-age=3600 にする。
+      //   既にキャッシュされた旧音源の破棄は ?v= (audioCacheVersion.ts)
+      //   のバージョニングクエリで行う (ヘッダー変更だけでは既存キャッシュ
+      //   は消えないため、クエリが本丸)。
       // ・ファイターフレーム / レンダーは V-FR7 のように内容が同じパスで
       //   差し替わるため immutable 不可。短めの max-age=3600 にする。
       {
         source: "/aespa-audio/:path*",
-        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
         source: "/h2h-audio/:path*",
-        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
         source: "/illit-audio/:path*",
-        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
         source: "/ive-audio/:path*",
-        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
         source: "/newjeans-audio/:path*",
-        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
         source: "/official-videos/:path*",

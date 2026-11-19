@@ -14,6 +14,7 @@
 // が見え、読み込み完了後は画像が上に重なって頭文字を覆う
 // (img は absolute のため静的な頭文字より上に描画される)。
 import { useEffect, useRef, useState} from "react";
+import { versionedAudioUrl } from "../lib/audioCacheVersion";
 
 /** 曲 id から決定的なジャケットのグラデーションを作る (従来の表示)。 */
 export function jacketStyle(id: string): React.CSSProperties {
@@ -36,7 +37,7 @@ const inflight = coverLoadPromises.get(cover);
 if (inflight) return inflight;
 const p = (async (): Promise<string | null> => {
 try {
-const res = await fetch(`${cover}.b64`);
+const res = await fetch(versionedAudioUrl(`${cover}.b64`));
 if (!res.ok) return null;
 const b64 = (await res.text()).trim();
 const bin = atob(b64);

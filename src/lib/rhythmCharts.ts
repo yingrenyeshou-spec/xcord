@@ -11,6 +11,7 @@
 // プローブ probe-rhythm-game.js から直接検証できる。
 import { ILLIT_SONGS } from "./illitBgm";
 import { RHYTHM_ONSETS } from "./rhythmOnsets";
+import { versionedAudioUrl } from "./audioCacheVersion";
 
 export type RhythmGroup = "illit" | "aespa" | "h2h" | "ive" | "newjeans";
 
@@ -241,7 +242,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "h2h-flutter": { durationSec: 182, offsetMs: 1500 },
   "h2h-focus": { durationSec: 174, bpm: 130 },
   "h2h-iconic-heart": { offsetMs: 6500 },
-  "h2h-lemon-tang": { durationSec: 161, offsetMs: 1300 },
+  "h2h-lemon-tang": { durationSec: 161, offsetMs: 1420 },
   "h2h-moonride": { durationSec: 174, offsetMs: 420 },
   "h2h-pretty-please": { durationSec: 200, offsetMs: 370 },
   "h2h-rude": { durationSec: 199, offsetMs: 1000 },
@@ -264,7 +265,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "ive-love-dive": { durationSec: 173, offsetMs: 300 },
   "ive-rebel-heart": { durationSec: 183, offsetMs: 300 },
   "ive-tko": { durationSec: 185, offsetMs: 340 },
-  "ive-xoxz": { durationSec: 152 },
+  "ive-xoxz": { durationSec: 152, offsetMs: -60 },
   "iykyk": { durationSec: 142, offsetMs: 300 },
   "jellyous": { durationSec: 161, offsetMs: 200 },
   "little-monster": { durationSec: 143, offsetMs: 200 },
@@ -891,7 +892,7 @@ export async function loadRhythmAudio(song: RhythmSong): Promise<string | null> 
     if (song.audioParts && song.audioParts > 1) {
       let b64 = "";
       for (let i = 1; i <= song.audioParts; i++) {
-        const part = await fetch(`${song.audioFile}.part${i}`);
+        const part = await fetch(versionedAudioUrl(`${song.audioFile}.part${i}`));
         if (!part.ok) return null;
         b64 += (await part.text()).trim();
       }
@@ -899,11 +900,11 @@ export async function loadRhythmAudio(song: RhythmSong): Promise<string | null> 
       bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     } else if (song.audioFile.endsWith(".opus")) {
-      const res = await fetch(song.audioFile);
+      const res = await fetch(versionedAudioUrl(song.audioFile));
       if (!res.ok) return null;
       bytes = new Uint8Array(await res.arrayBuffer());
     } else {
-      const res = await fetch(song.audioFile);
+      const res = await fetch(versionedAudioUrl(song.audioFile));
       if (!res.ok) return null;
       const b64 = (await res.text()).trim();
       const bin = atob(b64);
