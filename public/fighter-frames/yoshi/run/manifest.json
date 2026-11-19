@@ -1,0 +1,283 @@
+{
+ "source": "run_all.mkv 19.5-21.0s rembg-u2net | 1-cycle trim f11-26 (cycle 16@30fps)",
+ "fps": 30,
+ "threshold": "rembg-u2net",
+ "target_h": 192,
+ "cycle": 16,
+ "frames": [
+  {
+   "f": 11,
+   "file": "f0011.webp.b64",
+   "webp_bytes": 7852,
+   "b64_bytes": 10472,
+   "bbox": [
+    731,
+    297,
+    942,
+    505
+   ],
+   "size": [
+    195,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0012.webp.b64",
+   "webp_bytes": 8848,
+   "b64_bytes": 11800,
+   "bbox": [
+    709,
+    288,
+    960,
+    506
+   ],
+   "size": [
+    221,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 13,
+   "file": "f0013.webp.b64",
+   "webp_bytes": 8992,
+   "b64_bytes": 11992,
+   "bbox": [
+    680,
+    282,
+    959,
+    486
+   ],
+   "size": [
+    263,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 14,
+   "file": "f0014.webp.b64",
+   "webp_bytes": 6248,
+   "b64_bytes": 8332,
+   "bbox": [
+    673,
+    287,
+    953,
+    479
+   ],
+   "size": [
+    280,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 15,
+   "file": "f0015.webp.b64",
+   "webp_bytes": 8976,
+   "b64_bytes": 11968,
+   "bbox": [
+    722,
+    300,
+    947,
+    506
+   ],
+   "size": [
+    210,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 16,
+   "file": "f0016.webp.b64",
+   "webp_bytes": 8930,
+   "b64_bytes": 11908,
+   "bbox": [
+    737,
+    291,
+    961,
+    488
+   ],
+   "size": [
+    218,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 10098,
+   "b64_bytes": 13464,
+   "bbox": [
+    711,
+    285,
+    963,
+    497
+   ],
+   "size": [
+    228,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 18,
+   "file": "f0018.webp.b64",
+   "webp_bytes": 9142,
+   "b64_bytes": 12192,
+   "bbox": [
+    708,
+    290,
+    947,
+    506
+   ],
+   "size": [
+    212,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 19,
+   "file": "f0019.webp.b64",
+   "webp_bytes": 9394,
+   "b64_bytes": 12528,
+   "bbox": [
+    730,
+    301,
+    945,
+    505
+   ],
+   "size": [
+    202,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 20,
+   "file": "f0020.webp.b64",
+   "webp_bytes": 9368,
+   "b64_bytes": 12492,
+   "bbox": [
+    714,
+    299,
+    950,
+    506
+   ],
+   "size": [
+    219,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 21,
+   "file": "f0021.webp.b64",
+   "webp_bytes": 8984,
+   "b64_bytes": 11980,
+   "bbox": [
+    684,
+    283,
+    960,
+    494
+   ],
+   "size": [
+    251,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 22,
+   "file": "f0022.webp.b64",
+   "webp_bytes": 9580,
+   "b64_bytes": 12776,
+   "bbox": [
+    673,
+    291,
+    948,
+    506
+   ],
+   "size": [
+    246,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 23,
+   "file": "f0023.webp.b64",
+   "webp_bytes": 8120,
+   "b64_bytes": 10828,
+   "bbox": [
+    690,
+    296,
+    944,
+    495
+   ],
+   "size": [
+    245,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 24,
+   "file": "f0024.webp.b64",
+   "webp_bytes": 9164,
+   "b64_bytes": 12220,
+   "bbox": [
+    733,
+    293,
+    959,
+    483
+   ],
+   "size": [
+    228,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 25,
+   "file": "f0025.webp.b64",
+   "webp_bytes": 10506,
+   "b64_bytes": 14008,
+   "bbox": [
+    702,
+    282,
+    959,
+    489
+   ],
+   "size": [
+    238,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 26,
+   "file": "f0026.webp.b64",
+   "webp_bytes": 9564,
+   "b64_bytes": 12752,
+   "bbox": [
+    694,
+    283,
+    954,
+    499
+   ],
+   "size": [
+    231,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 191712,
+ "n_frames": 16
+}

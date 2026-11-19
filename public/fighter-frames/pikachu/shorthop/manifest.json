@@ -1,0 +1,95 @@
+{
+ "source": "doublejump_all.mkv pikachu/shorthop rembg-u2net",
+ "fps": 30,
+ "threshold": "rembg-u2net",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 2,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 6850,
+   "b64_bytes": 9136,
+   "bbox": [
+    553,
+    95,
+    761,
+    369
+   ],
+   "size": [
+    146,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0012.webp.b64",
+   "webp_bytes": 6712,
+   "b64_bytes": 8952,
+   "bbox": [
+    666,
+    42,
+    874,
+    276
+   ],
+   "size": [
+    171,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 13,
+   "file": "f0013.webp.b64",
+   "webp_bytes": 7728,
+   "b64_bytes": 10304,
+   "bbox": [
+    663,
+    87,
+    884,
+    284
+   ],
+   "size": [
+    215,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 14,
+   "file": "f0014.webp.b64",
+   "webp_bytes": 8296,
+   "b64_bytes": 11064,
+   "bbox": [
+    659,
+    110,
+    888,
+    287
+   ],
+   "size": [
+    248,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 15,
+   "file": "f0015.webp.b64",
+   "webp_bytes": 8694,
+   "b64_bytes": 11592,
+   "bbox": [
+    656,
+    127,
+    891,
+    290
+   ],
+   "size": [
+    277,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 51048,
+ "n_frames": 5
+}
