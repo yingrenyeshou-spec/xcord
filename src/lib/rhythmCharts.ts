@@ -1,9 +1,9 @@
 // プロセカ風リズムゲームの曲リスト・譜面生成・判定ロジック。
 // 曲は原曲音源 (.b64) で鳴らす。ILLIT は illitBgm.ts の audioFile 付きの
 // 曲だけを自動で拾う (音源が増えればリストにも自動で増える)。
-// aespa / H2H / IVE / NewJeans は原曲音源が public/<group>-audio/ に
-// 入ったら *_RHYTHM_SONGS に同じ形で追加する (ミュージックの
-// 多アーティスト対応と同じ 5 アーティスト構成)。
+// aespa / H2H / IVE / NewJeans 以外のアーティストも原曲音源が
+// public/<group>-audio/ に入ったら *_RHYTHM_SONGS に同じ形で追加する
+// (ミュージックの多アーティスト対応と同じ 17 アーティスト構成)。
 // 譜面は BPM と曲長から自動生成 (決定的な疑似乱数で毎回同じ譜面)。
 // ノーツは 16 分グリッド上にのみ置き、各小節のダウンビートには必ず
 // ノーツを置く (拍に合う譜面)。ロングは 1 拍・2 拍の長さ。
@@ -13,7 +13,25 @@ import { ILLIT_SONGS } from "./illitBgm";
 import { RHYTHM_ONSETS } from "./rhythmOnsets";
 import { versionedAudioUrl } from "./audioCacheVersion";
 
-export type RhythmGroup = "illit" | "aespa" | "h2h" | "ive" | "newjeans";
+export type RhythmGroup =
+  | "illit"
+  | "aespa"
+  | "h2h"
+  | "ive"
+  | "newjeans"
+  | "ichijo-yuu"
+  | "vaundy"
+  | "ayumu-imazu"
+  | "mrs-green-apple"
+  | "milk"
+  | "befirst"
+  | "xg"
+  | "ae-group"
+  | "hana"
+  | "genin"
+  | "tws"
+  | "issue"
+;
 
 export interface RhythmGroupMeta {
   id: RhythmGroup;
@@ -60,6 +78,90 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     artist: "NewJeans",
     gradient: "linear-gradient(135deg,#60a5fa 0%,#38bdf8 55%,#a5b4fc 100%)",
     accent: "#60a5fa",
+  },
+  "ichijo-yuu": {
+    id: "ichijo-yuu",
+    label: "一条ゆう",
+    artist: "一条ゆう",
+    gradient: "linear-gradient(135deg,#22d3ee 0%,#38bdf8 55%,#a5f3fc 100%)",
+    accent: "#22d3ee",
+  },
+  vaundy: {
+    id: "vaundy",
+    label: "Vaundy",
+    artist: "Vaundy",
+    gradient: "linear-gradient(135deg,#fb923c 0%,#f97316 55%,#ef4444 100%)",
+    accent: "#f97316",
+  },
+  "ayumu-imazu": {
+    id: "ayumu-imazu",
+    label: "Ayumu Imazu",
+    artist: "Ayumu Imazu",
+    gradient: "linear-gradient(135deg,#fbbf24 0%,#f59e0b 55%,#fde68a 100%)",
+    accent: "#f59e0b",
+  },
+  "mrs-green-apple": {
+    id: "mrs-green-apple",
+    label: "Mrs. GREEN APPLE",
+    artist: "Mrs. GREEN APPLE",
+    gradient: "linear-gradient(135deg,#4ade80 0%,#22c55e 55%,#86efac 100%)",
+    accent: "#22c55e",
+  },
+  milk: {
+    id: "milk",
+    label: "M!LK",
+    artist: "M!LK",
+    gradient: "linear-gradient(135deg,#7dd3fc 0%,#38bdf8 55%,#bae6fd 100%)",
+    accent: "#38bdf8",
+  },
+  befirst: {
+    id: "befirst",
+    label: "BE:FIRST",
+    artist: "BE:FIRST",
+    gradient: "linear-gradient(135deg,#facc15 0%,#eab308 55%,#a16207 100%)",
+    accent: "#eab308",
+  },
+  xg: {
+    id: "xg",
+    label: "XG",
+    artist: "XG",
+    gradient: "linear-gradient(135deg,#a78bfa 0%,#8b5cf6 55%,#c4b5fd 100%)",
+    accent: "#8b5cf6",
+  },
+  "ae-group": {
+    id: "ae-group",
+    label: "Aぇ! group",
+    artist: "Aぇ! group",
+    gradient: "linear-gradient(135deg,#f87171 0%,#ef4444 55%,#fca5a5 100%)",
+    accent: "#ef4444",
+  },
+  hana: {
+    id: "hana",
+    label: "HANA",
+    artist: "HANA",
+    gradient: "linear-gradient(135deg,#f9a8d4 0%,#ec4899 55%,#fbcfe8 100%)",
+    accent: "#ec4899",
+  },
+  genin: {
+    id: "genin",
+    label: "原因は自分にある。",
+    artist: "原因は自分にある。",
+    gradient: "linear-gradient(135deg,#c084fc 0%,#7c3aed 55%,#a78bfa 100%)",
+    accent: "#7c3aed",
+  },
+  tws: {
+    id: "tws",
+    label: "TWS",
+    artist: "TWS",
+    gradient: "linear-gradient(135deg,#93c5fd 0%,#38bdf8 55%,#67e8f9 100%)",
+    accent: "#60a5fa",
+  },
+  issue: {
+    id: "issue",
+    label: "IS:SUE",
+    artist: "IS:SUE",
+    gradient: "linear-gradient(135deg,#e879f9 0%,#d946ef 55%,#c026d3 100%)",
+    accent: "#d946ef",
   },
 };
 
@@ -127,6 +229,10 @@ export const H2H_RHYTHM_SONGS: RhythmSong[] = [
   { id: "h2h-apple-pie", group: "h2h", title: "Apple Pie", bpm: 110, durationSec: 186, audioFile: "/h2h-audio/apple-pie.opus.b64" },
   { id: "h2h-flutter", group: "h2h", title: "Flutter", bpm: 120, durationSec: 185, audioFile: "/h2h-audio/flutter.opus.b64" },
   { id: "h2h-blue-moon", group: "h2h", title: "Blue Moon", bpm: 95, durationSec: 177, audioFile: "/h2h-audio/blue-moon.opus.b64" },
+  { id: "h2h-iconic-heart-jp", group: "h2h", title: "ICONIC HEART (Japanese Ver.)", bpm: 150, durationSec: 225, audioFile: "/h2h-audio/iconic-heart-jp.opus.b64", audioParts: 2 },
+  { id: "h2h-lemon-tang-jp", group: "h2h", title: "Lemon Tang (Japanese Ver.)", bpm: 125, durationSec: 161, audioFile: "/h2h-audio/lemon-tang-jp.opus.b64" },
+  { id: "h2h-rude-jp", group: "h2h", title: "RUDE! (Japanese Ver.)", bpm: 128, durationSec: 196, audioFile: "/h2h-audio/rude-jp.opus.b64" },
+  { id: "h2h-candy-box-lover", group: "h2h", title: "Candy Box Lover", bpm: 128, durationSec: 175, audioFile: "/h2h-audio/candy-box-lover.opus.b64" },
 ];
 
 /** IVE の曲。原曲音源が public/ive-audio/ に入ったらここに追加する。
@@ -146,6 +252,12 @@ export const IVE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ive-attitude", group: "ive", title: "ATTITUDE", bpm: 118, durationSec: 206, audioFile: "/ive-audio/attitude.opus.b64" },
   { id: "ive-tko", group: "ive", title: "TKO", bpm: 105, durationSec: 186, audioFile: "/ive-audio/tko.opus.b64" },
   { id: "ive-xoxz", group: "ive", title: "XOXZ", bpm: 98, durationSec: 157, audioFile: "/ive-audio/xoxz.opus.b64" },
+  { id: "ive-mirror-mirror", group: "ive", title: "Mirror Mirror", bpm: 97, durationSec: 196, audioFile: "/ive-audio/mirror-mirror.opus.b64" },
+  { id: "ive-snakeskin", group: "ive", title: "SNAKESKIN", bpm: 160, durationSec: 197, audioFile: "/ive-audio/snakeskin.opus.b64" },
+  { id: "ive-glow-motion", group: "ive", title: "Glow Motion", bpm: 140, durationSec: 175, audioFile: "/ive-audio/glow-motion.opus.b64" },
+  { id: "ive-girls-girls-girls", group: "ive", title: "Girls Girls Girls", bpm: 100, durationSec: 159, audioFile: "/ive-audio/girls-girls-girls.opus.b64" },
+  { id: "ive-crumbs", group: "ive", title: "CRUMBS", bpm: 130, durationSec: 185, audioFile: "/ive-audio/crumbs.opus.b64" },
+  { id: "ive-bang-bang", group: "ive", title: "BANG BANG", bpm: 152, durationSec: 174, audioFile: "/ive-audio/bang-bang.opus.b64" },
 ];
 
 /** NewJeans の曲。原曲音源が public/newjeans-audio/ に入ったらここに追加する。
@@ -169,6 +281,66 @@ export const NEWJEANS_RHYTHM_SONGS: RhythmSong[] = [
   { id: "newjeans-get-up", group: "newjeans", title: "Get Up", bpm: 85, durationSec: 37, audioFile: "/newjeans-audio/get-up.opus.b64" },
   { id: "newjeans-zero", group: "newjeans", title: "Zero", bpm: 172, durationSec: 154, audioFile: "/newjeans-audio/zero.opus.b64" },
 ];
+/** 一条ゆう の曲。原曲音源が public/ichijo-yuu-audio/ に入ったらここに追加する。 */
+export const ICHIJO_YUU_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "ichijo-yuu-tamagawa", group: "ichijo-yuu", title: "多摩川で、恋…したい♡", bpm: 122, durationSec: 267, audioFile: "/ichijo-yuu-audio/tamagawa.opus.b64", audioParts: 2 },
+];
+
+/** Vaundy の曲。原曲音源が public/vaundy-audio/ に入ったらここに追加する。 */
+export const VAUNDY_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "vaundy-shiawase", group: "vaundy", title: "しわあわせ", bpm: 80, durationSec: 336, audioFile: "/vaundy-audio/shiawase.opus.b64", audioParts: 2 },
+];
+
+/** Ayumu Imazu の曲。原曲音源が public/ayumu-imazu-audio/ に入ったらここに追加する。 */
+export const AYUMU_IMAZU_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "ayumu-imazu-musubi", group: "ayumu-imazu", title: "結び", bpm: 106, durationSec: 205, audioFile: "/ayumu-imazu-audio/musubi.opus.b64" },
+];
+
+/** Mrs. GREEN APPLE の曲。原曲音源が public/mrs-green-apple-audio/ に入ったらここに追加する。 */
+export const MRS_GREEN_APPLE_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "mrs-green-apple-cinderella", group: "mrs-green-apple", title: "シンデレラ", bpm: 135, durationSec: 268, audioFile: "/mrs-green-apple-audio/cinderella.opus.b64", audioParts: 2 },
+];
+
+/** M!LK の曲。原曲音源が public/milk-audio/ に入ったらここに追加する。 */
+export const MILK_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "milk-zattsu-choujou", group: "milk", title: "ザッツ!超常", bpm: 152, durationSec: 203, audioFile: "/milk-audio/zattsu-choujou.opus.b64" },
+];
+
+/** BE:FIRST の曲。原曲音源が public/befirst-audio/ に入ったらここに追加する。 */
+export const BEFIRST_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "befirst-now-u-know", group: "befirst", title: "NOW U KNOW", bpm: 100, durationSec: 217, audioFile: "/befirst-audio/now-u-know.opus.b64" },
+];
+
+/** XG の曲。原曲音源が public/xg-audio/ に入ったらここに追加する。 */
+export const XG_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "xg-depends", group: "xg", title: "DEPENDS", bpm: 111, durationSec: 195, audioFile: "/xg-audio/depends.opus.b64" },
+];
+
+/** Aぇ! group の曲。原曲音源が public/ae-group-audio/ に入ったらここに追加する。 */
+export const AE_GROUP_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "ae-group-emotion", group: "ae-group", title: "Emotion", bpm: 190, durationSec: 227, audioFile: "/ae-group-audio/emotion.opus.b64" },
+];
+
+/** HANA の曲。原曲音源が public/hana-audio/ に入ったらここに追加する。 */
+export const HANA_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "hana-slidin", group: "hana", title: "Slidin", bpm: 150, durationSec: 201, audioFile: "/hana-audio/slidin.opus.b64" },
+];
+
+/** 原因は自分にある。 の曲。原曲音源が public/genin-audio/ に入ったらここに追加する。 */
+export const GENIN_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "genin-lovelyson", group: "genin", title: "ラブリーズン", bpm: 83, durationSec: 216, audioFile: "/genin-audio/lovelyson.opus.b64" },
+];
+
+/** TWS の曲。原曲音源が public/tws-audio/ に入ったらここに追加する。 */
+export const TWS_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "tws-call-my-name", group: "tws", title: "Call My Name", bpm: 166, durationSec: 190, audioFile: "/tws-audio/call-my-name.opus.b64" },
+];
+
+/** IS:SUE の曲。原曲音源が public/issue-audio/ に入ったらここに追加する。 */
+export const ISSUE_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "issue-new-look", group: "issue", title: "New Look", bpm: 130, durationSec: 186, audioFile: "/issue-audio/new-look.opus.b64" },
+];
+
 
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
@@ -186,6 +358,18 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...H2H_RHYTHM_SONGS,
   ...IVE_RHYTHM_SONGS,
   ...NEWJEANS_RHYTHM_SONGS,
+  ...ICHIJO_YUU_RHYTHM_SONGS,
+  ...VAUNDY_RHYTHM_SONGS,
+  ...AYUMU_IMAZU_RHYTHM_SONGS,
+  ...MRS_GREEN_APPLE_RHYTHM_SONGS,
+  ...MILK_RHYTHM_SONGS,
+  ...BEFIRST_RHYTHM_SONGS,
+  ...XG_RHYTHM_SONGS,
+  ...AE_GROUP_RHYTHM_SONGS,
+  ...HANA_RHYTHM_SONGS,
+  ...GENIN_RHYTHM_SONGS,
+  ...TWS_RHYTHM_SONGS,
+  ...ISSUE_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -213,6 +397,7 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "ae-group-emotion": { durationSec: 227, offsetMs: 2200 },
   "aespa-armageddon": { durationSec: 194, offsetMs: 600 },
   "aespa-better-things": { durationSec: 200, offsetMs: 400 },
   "aespa-black-mamba": { durationSec: 172, offsetMs: 2660 },
@@ -230,40 +415,56 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "aespa-whiplash": { durationSec: 181, offsetMs: 640 },
   "all-for-you": { durationSec: 166, offsetMs: 200 },
   "almond-chocolate": { durationSec: 200, offsetMs: 2530 },
+  "ayumu-imazu-musubi": { durationSec: 205, offsetMs: 1600 },
   "baby-its-both": { durationSec: 190, offsetMs: 1700 },
   "bamsopoong": { durationSec: 134, offsetMs: 500 },
+  "befirst-now-u-know": { durationSec: 217, offsetMs: 1400 },
   "bubee": { durationSec: 180, offsetMs: 200 },
   "cherish": { durationSec: 174, offsetMs: 1210 },
   "do-the-dance": { durationSec: 187, offsetMs: 4310 },
+  "genin-lovelyson": { durationSec: 216, offsetMs: 600 },
   "grwm": { durationSec: 166, offsetMs: 600 },
   "h2h-apple-pie": { durationSec: 183 },
   "h2h-blue-moon": { durationSec: 174, offsetMs: 2600 },
   "h2h-butterflies": { durationSec: 174, bpm: 88 },
+  "h2h-candy-box-lover": { durationSec: 175, offsetMs: 200 },
   "h2h-flutter": { durationSec: 182, offsetMs: 1500 },
   "h2h-focus": { durationSec: 174, bpm: 130 },
   "h2h-iconic-heart": { offsetMs: 6500 },
+  "h2h-iconic-heart-jp": { durationSec: 225, offsetMs: 34400 },
   "h2h-lemon-tang": { durationSec: 161, offsetMs: 1420 },
+  "h2h-lemon-tang-jp": { durationSec: 161, offsetMs: 1200 },
   "h2h-moonride": { durationSec: 174, offsetMs: 420 },
   "h2h-pretty-please": { durationSec: 200, offsetMs: 370 },
   "h2h-rude": { durationSec: 199, offsetMs: 1000 },
+  "h2h-rude-jp": { durationSec: 196, offsetMs: 1200 },
   "h2h-style": { durationSec: 206, offsetMs: 300 },
   "h2h-the-chase": { durationSec: 176, offsetMs: 300 },
+  "hana-slidin": { durationSec: 201, offsetMs: 1000 },
   "i-got-your-back": { durationSec: 140, offsetMs: 200 },
+  "ichijo-yuu-tamagawa": { durationSec: 267, offsetMs: 200 },
   "iconic-by-mistake": { durationSec: 177, offsetMs: 200 },
   "ill-like-you": { durationSec: 126, offsetMs: 300 },
+  "issue-new-look": { durationSec: 186, offsetMs: 5700 },
   "its-me": { durationSec: 136, offsetMs: 140 },
   "ive-accendio": { durationSec: 188, offsetMs: 700 },
   "ive-after-like": { durationSec: 174 },
   "ive-attitude": { durationSec: 192 },
   "ive-baddie": { durationSec: 152, offsetMs: 500 },
+  "ive-bang-bang": { durationSec: 174 },
+  "ive-crumbs": { durationSec: 185, offsetMs: 400 },
   "ive-either-way": { durationSec: 165, offsetMs: 500 },
   "ive-eleven": { durationSec: 176, offsetMs: 2400 },
+  "ive-girls-girls-girls": { durationSec: 159, offsetMs: 750 },
+  "ive-glow-motion": { durationSec: 175, offsetMs: 2900 },
   "ive-heya": { durationSec: 188, offsetMs: 2000 },
   "ive-i-am": { durationSec: 179, offsetMs: 1400 },
   "ive-kitsch": { durationSec: 193, offsetMs: 300 },
   "ive-looks-can-kill": { durationSec: 190, offsetMs: 200 },
   "ive-love-dive": { durationSec: 173, offsetMs: 300 },
+  "ive-mirror-mirror": { durationSec: 196, offsetMs: 11400 },
   "ive-rebel-heart": { durationSec: 183, offsetMs: 300 },
+  "ive-snakeskin": { durationSec: 197, offsetMs: 300 },
   "ive-tko": { durationSec: 185, offsetMs: 340 },
   "ive-xoxz": { durationSec: 152, offsetMs: -60 },
   "iykyk": { durationSec: 142, offsetMs: 300 },
@@ -274,7 +475,9 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "magnetic": { durationSec: 159, offsetMs: 190 },
   "mamihlapinatapai": { durationSec: 169, offsetMs: 200 },
   "midnight-fiction": { durationSec: 163, offsetMs: 640 },
+  "milk-zattsu-choujou": { durationSec: 203, offsetMs: 1400 },
   "more": { durationSec: 171, offsetMs: 200 },
+  "mrs-green-apple-cinderella": { durationSec: 268, offsetMs: 4500 },
   "my-world": { durationSec: 102, offsetMs: 300 },
   "newjeans-asap": { durationSec: 133, offsetMs: 3500 },
   "newjeans-attention": { durationSec: 175, offsetMs: 400 },
@@ -307,6 +510,9 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "tick-tack": { durationSec: 128, offsetMs: 190 },
   "toki-yo-tomare": { durationSec: 185, offsetMs: 200 },
   "topping": { durationSec: 164, offsetMs: 550 },
+  "tws-call-my-name": { durationSec: 190, offsetMs: 400 },
+  "vaundy-shiawase": { durationSec: 336 },
+  "xg-depends": { durationSec: 195 },
   "youre-under-arrest": { durationSec: 179, offsetMs: 200 },
 };
 

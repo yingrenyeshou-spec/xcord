@@ -15,6 +15,18 @@ import { AESPA_SONGS } from "./aespaBgm";
 import { H2H_SONGS } from "./h2hBgm";
 import { IVE_SONGS } from "./iveBgm";
 import { NEWJEANS_SONGS } from "./newjeansBgm";
+import { ICHIJO_YUU_SONGS } from "./ichijoYuuBgm";
+import { VAUNDY_SONGS } from "./vaundyBgm";
+import { AYUMU_IMAZU_SONGS } from "./ayumuImazuBgm";
+import { MRS_GREEN_APPLE_SONGS } from "./mrsGreenAppleBgm";
+import { MILK_SONGS } from "./milkBgm";
+import { BEFIRST_SONGS } from "./befirstBgm";
+import { XG_SONGS } from "./xgBgm";
+import { AE_GROUP_SONGS } from "./aeGroupBgm";
+import { HANA_SONGS } from "./hanaBgm";
+import { GENIN_SONGS } from "./geninBgm";
+import { TWS_SONGS } from "./twsBgm";
+import { ISSUE_SONGS } from "./issueBgm";
 import { versionedAudioUrl } from "./audioCacheVersion";
 
 export type IllitSongId = string;
@@ -1616,7 +1628,9 @@ export const ILLIT_SONGS: IllitSong[] = [
   ICONIC_BY_MISTAKE, SWINGIN_MAGIC, SEE_U_TONIGHT,
 ];
 
-/** 全アーティストの曲 (ILLIT + aespa + H2H + IVE + NewJeans)。
+/** 全アーティストの曲 (ILLIT + aespa + H2H + IVE + NewJeans +
+ * 一条ゆう + Vaundy + Ayumu Imazu + Mrs. GREEN APPLE + M!LK + BE:FIRST +
+ * XG + Aぇ! group + HANA + 原因は自分にある。+ TWS + IS:SUE)。
  * プレイヤー・設定・音楽ページは曲をこの一覧で探す。
  * ILLIT_SONGS 自体は従来通り ILLIT のみ。 */
 export const ALL_BGM_SONGS: IllitSong[] = [
@@ -1625,6 +1639,18 @@ export const ALL_BGM_SONGS: IllitSong[] = [
   ...H2H_SONGS,
   ...IVE_SONGS,
   ...NEWJEANS_SONGS,
+  ...ICHIJO_YUU_SONGS,
+  ...VAUNDY_SONGS,
+  ...AYUMU_IMAZU_SONGS,
+  ...MRS_GREEN_APPLE_SONGS,
+  ...MILK_SONGS,
+  ...BEFIRST_SONGS,
+  ...XG_SONGS,
+  ...AE_GROUP_SONGS,
+  ...HANA_SONGS,
+  ...GENIN_SONGS,
+  ...TWS_SONGS,
+  ...ISSUE_SONGS,
 ];
 
 /** 今すぐ再生できる曲 (原曲音源があるか、シンセデータがあるもの) の id。

@@ -1,5 +1,6 @@
 // ミュージック (多アーティスト) の曲ライブラリ。
-// ILLIT + aespa + H2H + IVE + NewJeans の全曲を 1 つの一覧にする。
+// ILLIT + aespa + H2H + IVE + NewJeans + 新規 12 アーティストの全曲を
+// 1 つの一覧にする。
 // ILLIT のデータは illitBgm.ts (ILLIT_SONGS・BPM・関数名はそのまま)、
 // 他アーティストは各ファイル (aespaBgm.ts / h2hBgm.ts / iveBgm.ts /
 // newjeansBgm.ts)。曲の形は IllitSong をそのまま使う (ILLIT 以外は
@@ -13,8 +14,37 @@ import { AESPA_SONGS } from "./aespaBgm";
 import { H2H_SONGS } from "./h2hBgm";
 import { IVE_SONGS } from "./iveBgm";
 import { NEWJEANS_SONGS } from "./newjeansBgm";
+import { ICHIJO_YUU_SONGS } from "./ichijoYuuBgm";
+import { VAUNDY_SONGS } from "./vaundyBgm";
+import { AYUMU_IMAZU_SONGS } from "./ayumuImazuBgm";
+import { MRS_GREEN_APPLE_SONGS } from "./mrsGreenAppleBgm";
+import { MILK_SONGS } from "./milkBgm";
+import { BEFIRST_SONGS } from "./befirstBgm";
+import { XG_SONGS } from "./xgBgm";
+import { AE_GROUP_SONGS } from "./aeGroupBgm";
+import { HANA_SONGS } from "./hanaBgm";
+import { GENIN_SONGS } from "./geninBgm";
+import { TWS_SONGS } from "./twsBgm";
+import { ISSUE_SONGS } from "./issueBgm";
 
-export type MusicArtistId = "illit" | "aespa" | "h2h" | "ive" | "newjeans";
+export type MusicArtistId =
+  | "illit"
+  | "aespa"
+  | "h2h"
+  | "ive"
+  | "newjeans"
+  | "ichijo-yuu"
+  | "vaundy"
+  | "ayumu-imazu"
+  | "mrs-green-apple"
+  | "milk"
+  | "befirst"
+  | "xg"
+  | "ae-group"
+  | "hana"
+  | "genin"
+  | "tws"
+  | "issue";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -48,14 +78,14 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     name: "H2H",
     color: "#06b6d4",
     gradient: "linear-gradient(135deg, #06b6d4, #0e7490)",
-    blurb: "Hearts2Hearts。全 12 曲、原曲音源で聴けます。",
+    blurb: "Hearts2Hearts。全 16 曲、原曲音源で聴けます。日本語版 3 曲＋「Candy Box Lover」も。",
   },
   {
     id: "ive",
     name: "IVE",
     color: "#ef4444",
     gradient: "linear-gradient(135deg, #ef4444, #7f1d1d)",
-    blurb: "全 14 曲、原曲音源で聴けます。",
+    blurb: "全 20 曲、原曲音源で聴けます。「Looks Can Kill」EP 全 6 曲＋「BANG BANG」も。",
   },
   {
     id: "newjeans",
@@ -63,6 +93,90 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     color: "#3b82f6",
     gradient: "linear-gradient(135deg, #3b82f6, #1e3a8a)",
     blurb: "17 曲は原曲音源で聴けます。「New Jeans」は音源がまだで「ダウンロード待ち」です。",
+  },
+  {
+    id: "ichijo-yuu",
+    name: "一条ゆう",
+    color: "#fb7185",
+    gradient: "linear-gradient(135deg, #fb7185, #be123c)",
+    blurb: "TikTok でバズった「多摩川で、恋…したい♡」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "vaundy",
+    name: "Vaundy",
+    color: "#f59e0b",
+    gradient: "linear-gradient(135deg, #f59e0b, #92400e)",
+    blurb: "「しわあわせ」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "ayumu-imazu",
+    name: "Ayumu Imazu",
+    color: "#10b981",
+    gradient: "linear-gradient(135deg, #10b981, #065f46)",
+    blurb: "「結び」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "mrs-green-apple",
+    name: "Mrs. GREEN APPLE",
+    color: "#84cc16",
+    gradient: "linear-gradient(135deg, #84cc16, #3f6212)",
+    blurb: "アルバム『POPS』収録「シンデレラ」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "milk",
+    name: "M!LK",
+    color: "#facc15",
+    gradient: "linear-gradient(135deg, #facc15, #854d0e)",
+    blurb: "「ザッツ!超常」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "befirst",
+    name: "BE:FIRST",
+    color: "#0ea5e9",
+    gradient: "linear-gradient(135deg, #0ea5e9, #0c4a6e)",
+    blurb: "「NOW U KNOW」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "xg",
+    name: "XG",
+    color: "#a855f7",
+    gradient: "linear-gradient(135deg, #a855f7, #581c87)",
+    blurb: "「DEPENDS」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "ae-group",
+    name: "Aぇ! group",
+    color: "#f97316",
+    gradient: "linear-gradient(135deg, #f97316, #7c2d12)",
+    blurb: "「Emotion」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "hana",
+    name: "HANA",
+    color: "#e879f9",
+    gradient: "linear-gradient(135deg, #e879f9, #701a75)",
+    blurb: "「Slidin」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "genin",
+    name: "原因は自分にある。",
+    color: "#14b8a6",
+    gradient: "linear-gradient(135deg, #14b8a6, #134e4a)",
+    blurb: "Billboard Japan Hot 100 1 位「ラブリーズン」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "tws",
+    name: "TWS",
+    color: "#6366f1",
+    gradient: "linear-gradient(135deg, #6366f1, #312e81)",
+    blurb: "「Call My Name」1 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "issue",
+    name: "IS:SUE",
+    color: "#64748b",
+    gradient: "linear-gradient(135deg, #64748b, #1e293b)",
+    blurb: "「New Look」1 曲、原曲音源で聴けます。",
   },
 ];
 
@@ -77,13 +191,25 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 12 + IVE 14 + NewJeans 18 = 97)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 = 119)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
   ...withArtist(H2H_SONGS, "h2h"),
   ...withArtist(IVE_SONGS, "ive"),
   ...withArtist(NEWJEANS_SONGS, "newjeans"),
+  ...withArtist(ICHIJO_YUU_SONGS, "ichijo-yuu"),
+  ...withArtist(VAUNDY_SONGS, "vaundy"),
+  ...withArtist(AYUMU_IMAZU_SONGS, "ayumu-imazu"),
+  ...withArtist(MRS_GREEN_APPLE_SONGS, "mrs-green-apple"),
+  ...withArtist(MILK_SONGS, "milk"),
+  ...withArtist(BEFIRST_SONGS, "befirst"),
+  ...withArtist(XG_SONGS, "xg"),
+  ...withArtist(AE_GROUP_SONGS, "ae-group"),
+  ...withArtist(HANA_SONGS, "hana"),
+  ...withArtist(GENIN_SONGS, "genin"),
+  ...withArtist(TWS_SONGS, "tws"),
+  ...withArtist(ISSUE_SONGS, "issue"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */
