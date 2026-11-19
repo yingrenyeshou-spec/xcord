@@ -1,0 +1,180 @@
+{
+ "source": "doublejump_all.mkv bowser/fastfall rembg-u2net",
+ "fps": 30,
+ "threshold": "rembg-u2net",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 24,
+   "file": "f0024.webp.b64",
+   "webp_bytes": 11304,
+   "b64_bytes": 15072,
+   "bbox": [
+    467,
+    195,
+    754,
+    486
+   ],
+   "size": [
+    189,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 25,
+   "file": "f0025.webp.b64",
+   "webp_bytes": 11498,
+   "b64_bytes": 15332,
+   "bbox": [
+    465,
+    204,
+    751,
+    491
+   ],
+   "size": [
+    191,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 26,
+   "file": "f0026.webp.b64",
+   "webp_bytes": 11810,
+   "b64_bytes": 15748,
+   "bbox": [
+    459,
+    212,
+    749,
+    498
+   ],
+   "size": [
+    195,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 27,
+   "file": "f0027.webp.b64",
+   "webp_bytes": 11318,
+   "b64_bytes": 15092,
+   "bbox": [
+    458,
+    221,
+    746,
+    507
+   ],
+   "size": [
+    193,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 78,
+   "file": "f0078.webp.b64",
+   "webp_bytes": 12680,
+   "b64_bytes": 16908,
+   "bbox": [
+    512,
+    185,
+    779,
+    454
+   ],
+   "size": [
+    191,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 79,
+   "file": "f0079.webp.b64",
+   "webp_bytes": 11834,
+   "b64_bytes": 15780,
+   "bbox": [
+    499,
+    157,
+    768,
+    430
+   ],
+   "size": [
+    189,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 80,
+   "file": "f0080.webp.b64",
+   "webp_bytes": 11732,
+   "b64_bytes": 15644,
+   "bbox": [
+    493,
+    140,
+    757,
+    419
+   ],
+   "size": [
+    182,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 81,
+   "file": "f0081.webp.b64",
+   "webp_bytes": 11970,
+   "b64_bytes": 15960,
+   "bbox": [
+    485,
+    140,
+    745,
+    417
+   ],
+   "size": [
+    180,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 82,
+   "file": "f0082.webp.b64",
+   "webp_bytes": 11702,
+   "b64_bytes": 15604,
+   "bbox": [
+    477,
+    140,
+    733,
+    413
+   ],
+   "size": [
+    180,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 83,
+   "file": "f0083.webp.b64",
+   "webp_bytes": 11656,
+   "b64_bytes": 15544,
+   "bbox": [
+    471,
+    139,
+    726,
+    413
+   ],
+   "size": [
+    179,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 156684,
+ "n_frames": 10
+}
