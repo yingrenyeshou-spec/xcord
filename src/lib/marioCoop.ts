@@ -491,7 +491,10 @@ export function applyCoopSnapshot(
     dst.star = src.star;
     dst.dead = src.dead;
     dst.facing = src.facing;
-    dst.onGround = src.onGround;
+    // onGround は物理状態 (位置・速度と同じくローカル sim が持つ)。
+    // skipPos (P2) のときはホストの遅れた値で上書きしない (空中で
+    // true に戻るとジャンプ中の判定・リコンシリエーションが壊れる)。
+    if (!skipPos) dst.onGround = src.onGround;
     dst.invuln = src.invuln;
     dst.crouching = src.crouching;
     dst.climbing = src.climbing;
@@ -848,19 +851,25 @@ export function createCoopGuestInterp(): CoopGuestInterp {
 }
 
 /** P2 (ゲスト自身) のリコンシリエーション用定数。
- *  スナップしきい値 100px: ジャンプのタイミングずれで生じる一時的なズレは
- *  最大で約70px (RTT 150ms 時。縦速度 600px/s × 遅延 0.116s) のため、
- *  これ以下はスナップせずに寄せる。リスポーン等の本物のワープは 100px を
- *  大きく超えるのでスナップする。寄せ時間 200ms: 70px のズレでも
- *  6px/フレーム以下の滑らかな寄せになる (100ms だと 12px/フレームで
- *  滑って見える)。真の乖離 (入力ロスト等) は約 600ms で収束する。 */
+ *  X のスナップしきい値 100px: 横のズレは入力ロスト等の本物の誤差なので、
+ *  100px を超えれば即スナップ、それ以下は 200ms かけて寄せる。
+ *  Y は別扱い: どちらかが空中にいるときの縦ズレはジャンプのタイミングずれ
+ *  (想定内の遅れ。最大で約 90px) なので寄せない (寄せるとジャンプが潰れる)。
+ *  両方とも地上にいる場合だけ X と同じ 100px 規則で寄せる/スナップする。
+ *  空中でも 240px (最大ジャンプ高 160px の 1.5 倍) を超えればリスポーン等の
+ *  本物のワープとしてスナップする。寄せ時間 200ms: 70px のズレでも
+ *  6px/フレーム以下の滑らかな寄せになる。真の乖離は約 600ms で収束する。 */
 export const COOP_P2_RECON_SNAP_PX = 100;
 export const COOP_P2_RECON_MS = 200;
+/** 空中での Y スナップしきい値 (px)。最大ジャンプ高 160px の 1.5 倍。
+ *  ジャンプのタイミングずれ (最大 ~90px) ではスナップしないが、
+ *  リスポーン等の本物のワープはこれを超えるのでスナップする。 */
+export const COOP_P2_RECON_AIR_SNAP_PX = 240;
 
 /** P2 リコンシリエーションの状態。未適用の補正ベクトル (px) を持つ。
  *  ゲストはローカル入力で P2 を即時に動かす (入力遅延 0) が、ホストの
  *  権威位置とは RTT/2＋30Hz 量子化だけずれる。スナップショットでいきなり
- *  上書きするとワープして見えるため、ズレを 100ms かけて寄せる。
+ *  上書きするとワープして見えるため、ズレを COOP_P2_RECON_MS かけて寄せる。
  *  大きなズレ (リスポーン等) はその場でスナップする。 */
 export interface CoopP2Recon {
   cx: number;
@@ -889,15 +898,31 @@ export function createCoopP2Recon(): CoopP2Recon {
       }
       const dx = host.x - p.x;
       const dy = host.y - p.y;
-      if (Math.hypot(dx, dy) > COOP_P2_RECON_SNAP_PX) {
+      // X と Y は別扱い。X のズレは入力ロスト等の本物の誤差なので従来通り。
+      if (Math.abs(dx) > COOP_P2_RECON_SNAP_PX) {
         p.x = host.x;
-        p.y = host.y;
         p.vx = host.vx;
-        p.vy = host.vy;
         this.cx = 0;
-        this.cy = 0;
       } else {
         this.cx = dx;
+      }
+      // Y: どちらかが空中なら、ズレはジャンプのタイミングずれ (想定内の遅れ)
+      // なので寄せない (寄せるとジャンプが潰れる)。両方とも地上にいる場合だけ
+      // 従来通り寄せる。空中でも 240px を超えれば本物のワープとしてスナップする。
+      const airborne = !p.onGround || !host.onGround;
+      if (airborne) {
+        if (Math.abs(dy) > COOP_P2_RECON_AIR_SNAP_PX) {
+          p.y = host.y;
+          p.vy = host.vy;
+          this.cy = 0;
+        } else {
+          this.cy = 0;
+        }
+      } else if (Math.abs(dy) > COOP_P2_RECON_SNAP_PX) {
+        p.y = host.y;
+        p.vy = host.vy;
+        this.cy = 0;
+      } else {
         this.cy = dy;
       }
     },

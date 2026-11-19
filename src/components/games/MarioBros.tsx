@@ -6702,6 +6702,12 @@ export default function MarioBros({
   const coopInterpRef = useRef<CoopGuestInterp | null>(null);
   /** ゲストの P2 リコンシリエーション状態 (初回だけ作る)。 */
   const coopP2ReconRef = useRef<CoopP2Recon | null>(null);
+  /** 協力ゲストの送信側ラッチ: ジャンプ/ファイアのエッジをホストへ送るためのもの。
+   *  update() が w.jumpQueued2 / w.fireQueued2 を消費するため、送信ブロックで
+   *  World のフラグを読むと常に false になってホストに届かない (ジャンプ不能の原因)。
+   *  keydown/タッチで立て、送信時にだけ落とす。World の作り直しでも消えない。 */
+  const coopJumpSendRef = useRef(false);
+  const coopFireSendRef = useRef(false);
 
   /** 協力設定付きで World を作る (ソロは従来通り coop なし)。
    *  スロットは現在の役割から決める (ホスト昇格後は 1)。 */
@@ -7018,7 +7024,10 @@ export default function MarioBros({
     const role = coopRoleRef.current;
     const inp = myInput(w, role);
     if (key === "fire") {
-      if (v) myFireQueued(w, role, true);
+      if (v) {
+        myFireQueued(w, role, true);
+        if (role === "guest") coopFireSendRef.current = true;
+      }
       return;
     }
     if (key === "down") {
@@ -7026,7 +7035,10 @@ export default function MarioBros({
       return;
     }
     if (key === "jump") {
-      if (v && !inp.jump) myJumpQueued(w, role, true);
+      if (v && !inp.jump) {
+        myJumpQueued(w, role, true);
+        if (role === "guest") coopJumpSendRef.current = true;
+      }
       inp.jump = v;
       // 本家通り、ジャンプの高さは重力の切り替えで決まる (速度を切らない)
     } else {
@@ -7339,9 +7351,14 @@ export default function MarioBros({
             if (inputAcc >= 1 / COOP_INPUT_HZ) {
               inputAcc = 0;
               // ゲストは自分のキャラ (P2 = input2) の入力を送る。
-              sendInput(encodeMarioCoopInput({ ...cw.input2, jumpQueued: cw.jumpQueued2 }));
+              // jumpQueued/fireQueued は送信側ラッチから読む。World のフラグは
+              // update() が既に消費しているため、ここで読むと常に false になる
+              // (ジャンプ・ファイアがホストに届かない原因だった)。
+              sendInput(encodeMarioCoopInput({ ...cw.input2, jumpQueued: coopJumpSendRef.current }));
               // ファイアボタンの一撃はビットに載らないのでイベントで送る。
-              if (cw.fireQueued2) sendEvent({ type: "fire" });
+              if (coopFireSendRef.current) sendEvent({ type: "fire" });
+              coopJumpSendRef.current = false;
+              coopFireSendRef.current = false;
               cw.jumpQueued2 = false;
               cw.fireQueued2 = false;
             }
@@ -7464,6 +7481,7 @@ export default function MarioBros({
           if (!e.repeat) {
             inp.jump = true;
             myJumpQueued(w, role, true);
+            if (role === "guest") coopJumpSendRef.current = true;
           }
           break;
         case "ArrowDown":
@@ -7474,7 +7492,10 @@ export default function MarioBros({
           // X は B ボタン: ダッシュ + ファイアボール (本家通り)。これまでダッシュは
           // Shift のみで X は火の玉だけだったため、ダッシュジャンプができなかった。
           inp.run = true;
-          if (!e.repeat) myFireQueued(w, role, true);
+          if (!e.repeat) {
+            myFireQueued(w, role, true);
+            if (role === "guest") coopFireSendRef.current = true;
+          }
           break;
         case "ShiftLeft":
         case "ShiftRight":
