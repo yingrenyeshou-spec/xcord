@@ -41,6 +41,43 @@ type Phase = "playing" | "won";
 
 const DRAW3_REDEALS = 2; // 3 枚引きの配り直し回数 (3 パス分)
 
+// ---- 場の重なり (step = 下のカードの見える幅 px) ----
+// 裏向きカードは裏面の端だけ見えれば十分 (8〜10px)。表向きもランク＋マークの
+// 角が見えれば十分 (22〜28px)。旧値は表 32px・裏 18px (デスクトップ) で、
+// 19 枚の列が約 630px になり、720px の学校 PC 画面では場だけで画面の
+// ほとんどを占めていた。さらに列が長いときは動的圧縮で画面内に収める。
+const STEP_UP_MOBILE = 22;
+const STEP_UP_DESKTOP = 28;
+const STEP_DOWN_MOBILE = 8;
+const STEP_DOWN_DESKTOP = 10;
+const STEP_MIN = 5; // 動的圧縮の下限 (19 枚列でも カード高+18*5 ≒ 230px 以下に収まる)
+
+/** 列の 1 段あたりの重なり step (px)。列が画面に収まらないときは全体を圧縮する。
+ *  n: 列の枚数、downCount: 裏向きの枚数 (常に先頭側の連なり)。 */
+function columnSteps(
+  n: number,
+  downCount: number,
+  cardH: number,
+  availH: number,
+  desktop: boolean,
+): { up: number; down: number } {
+  const upBase = desktop ? STEP_UP_DESKTOP : STEP_UP_MOBILE;
+  const downBase = desktop ? STEP_DOWN_DESKTOP : STEP_DOWN_MOBILE;
+  if (n <= 1) return { up: upBase, down: downBase };
+  // カード i の直後の step はカード i の表裏で決まる。裏向きは先頭の連なりなので
+  // 裏向き step 数 = min(downCount, n-1)、残りが表向き step 数。
+  const downSteps = Math.min(downCount, n - 1);
+  const upSteps = n - 1 - downSteps;
+  const natural = cardH + downSteps * downBase + upSteps * upBase;
+  if (natural <= availH) return { up: upBase, down: downBase };
+  const room = Math.max(0, availH - cardH);
+  const scale = room / Math.max(1, natural - cardH);
+  return {
+    up: Math.max(STEP_MIN, Math.floor(upBase * scale)),
+    down: Math.max(STEP_MIN, Math.floor(downBase * scale)),
+  };
+}
+
 function suitIndex(s: Suit): number {
   return SUITS.indexOf(s);
 }
@@ -107,7 +144,10 @@ function CardView(props: {
   selected?: boolean;
   dimmed?: boolean;
   justMoved?: boolean;
+  justFlipped?: boolean;
+  justDrew?: boolean;
   className?: string;
+  style?: React.CSSProperties;
   onClick?: () => void;
   onDoubleClick?: () => void;
   onDragStart?: (e: React.DragEvent) => void;
@@ -122,6 +162,7 @@ function CardView(props: {
     return (
       <div
         onClick={props.onClick}
+        style={props.style}
         className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-indigo-200 bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-700 shadow-md flex items-center justify-center select-none overflow-hidden ${props.className ?? ""}`}
       >
         <div
@@ -150,11 +191,14 @@ function CardView(props: {
       onPointerMove={props.onPointerMove}
       onPointerUp={props.onPointerUp}
       onPointerCancel={props.onPointerCancel}
-      className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-slate-300 bg-white shadow-md select-none cursor-pointer ${
+      style={props.style}
+      className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-slate-300 bg-white shadow-md select-none cursor-grab active:cursor-grabbing ${
         props.onPointerDown ? "touch-none" : ""
       } ${color} ${props.selected ? "ring-4 ring-yellow-300 z-10" : ""} ${
         props.dimmed ? "opacity-60" : ""
-      } ${props.justMoved ? "sol-pop" : ""} ${props.className ?? ""}`}
+      } ${props.justMoved ? "sol-arrive" : ""} ${props.justFlipped ? "sol-flip" : ""} ${
+        props.justDrew ? "sol-draw" : ""
+      } ${props.className ?? ""}`}
     >
       <div className="absolute top-0.5 left-1 sm:top-1 sm:left-1.5 flex flex-col items-center leading-none">
         <span className="text-xs sm:text-base font-black">{RANK_LABEL[card.rank]}</span>
@@ -245,8 +289,59 @@ export default function Solitaire() {
   const suppressClickRef = useRef(false);
   // 置いたばかりのカード (ポップアニメ用)。
   const [lastMove, setLastMove] = useState<{ ids: number[]; at: number } | null>(null);
+  // めくれたばかりのカード (フリップアニメ用)・山札から引いたばかりのカード (スライド用)。
+  const [flipped, setFlipped] = useState<{ ids: number[]; at: number } | null>(null);
+  const [drew, setDrew] = useState<{ ids: number[]; at: number } | null>(null);
   // ダブルタップ検出 (スマホの組札自動送り用)。
   const lastTapRef = useRef<{ key: string; at: number } | null>(null);
+  // ---- 動的レイアウト: 盤面幅と場の表示可能高さを測り、列の重なりを調整する ----
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const tableauRef = useRef<HTMLDivElement | null>(null);
+  const lastLayoutRef = useRef<{ cardW: number; availH: number; desktop: boolean } | null>(null);
+  const [layout, setLayout] = useState<{ cardW: number; availH: number; desktop: boolean }>(() => {
+    if (typeof window === "undefined") return { cardW: 90, availH: 480, desktop: false };
+    const w = Math.min(window.innerWidth, 768);
+    return {
+      cardW: Math.max(40, (w - 48) / 7),
+      availH: Math.max(240, window.innerHeight - 320),
+      desktop: window.innerWidth >= 640,
+    };
+  });
+  useEffect(() => {
+    const measure = () => {
+      const el = tableauRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const desktop = window.innerWidth >= 640;
+      const gap = desktop ? 8 : 4;
+      const cardW = Math.max(30, (el.clientWidth - 6 * gap) / 7);
+      // 場の上端から画面下までの余り (下の説明文ぶん 96px を引く)。
+      const availH = Math.max(200, window.innerHeight - Math.max(0, rect.top) - 96);
+      const prev = lastLayoutRef.current;
+      if (
+        prev &&
+        Math.abs(prev.cardW - cardW) <= 1 &&
+        Math.abs(prev.availH - availH) <= 8 &&
+        prev.desktop === desktop
+      ) {
+        return; // スクロール中の微振動で再描画しない
+      }
+      const next = { cardW, availH, desktop };
+      lastLayoutRef.current = next;
+      setLayout(next);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, { passive: true });
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && boardRef.current) ro.observe(boardRef.current);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure);
+      ro?.disconnect();
+    };
+  }, []);
 
   // タイマー: 最初のアクションの時刻から実経過で計測する
   // (1 秒刻みの加算だとクリア時の端数が切り捨てられ、最大 ~1 秒短くなるため)。
@@ -297,6 +392,8 @@ export default function Solitaire() {
     setSel(null);
     setHint(null);
     setLastMove(null);
+    setFlipped(null);
+    setDrew(null);
     setPhase("playing");
     setSeconds(0);
     setStarted(false);
@@ -318,6 +415,8 @@ export default function Solitaire() {
     setSel(null);
     setHint(null);
     setLastMove(null);
+    setFlipped(null);
+    setDrew(null);
     setNotice("1 手戻しました");
   };
 
@@ -364,6 +463,7 @@ export default function Solitaire() {
     pushHistory();
     const next = cloneGame(game);
     let flipBonus = 0;
+    let flippedId: number | null = null;
     if (from.from === "waste") {
       next.waste.pop();
     } else if (from.from === "foundation") {
@@ -375,6 +475,7 @@ export default function Solitaire() {
       if (newTop && !newTop.faceUp) {
         newTop.faceUp = true;
         flipBonus = 5;
+        flippedId = newTop.id;
       }
     }
     if (dest.type === "tableau") {
@@ -391,6 +492,7 @@ export default function Solitaire() {
     delta += flipBonus;
     setGame(next);
     setLastMove({ ids: cards.map((c) => c.id), at: Date.now() });
+    if (flippedId != null) setFlipped({ ids: [flippedId], at: Date.now() });
     setScore((s) => Math.max(0, s + delta));
     setMoves((m) => m + 1);
     setSel(null);
@@ -445,6 +547,7 @@ export default function Solitaire() {
       next.waste.push({ ...c, faceUp: true });
     }
     setGame(next);
+    setDrew({ ids: next.waste.slice(-n).map((c) => c.id), at: Date.now() });
     setMoves((m) => m + 1);
     ensureStarted();
   };
@@ -572,6 +675,7 @@ export default function Solitaire() {
     let delta = 0;
     let flips = 0;
     const movedIds: number[] = [];
+    const flippedIds: number[] = [];
     for (;;) {
       let didMove = false;
       const waste = next.waste[next.waste.length - 1];
@@ -598,6 +702,7 @@ export default function Solitaire() {
             if (newTop && !newTop.faceUp) {
               newTop.faceUp = true;
               flips++;
+              flippedIds.push(newTop.id);
               delta += 5;
             }
             break;
@@ -613,6 +718,7 @@ export default function Solitaire() {
     pushHistory();
     setGame(next);
     setLastMove({ ids: movedIds, at: Date.now() });
+    if (flippedIds.length > 0) setFlipped({ ids: flippedIds, at: Date.now() });
     setScore((s) => Math.max(0, s + delta));
     setMoves((m) => m + moved);
     setSel(null);
@@ -849,6 +955,9 @@ export default function Solitaire() {
     drag?.sel.from === "foundation" && drag.sel.suit === suit;
   const justMoved = (id: number): boolean =>
     lastMove != null && lastMove.ids.includes(id);
+  const justFlipped = (id: number): boolean =>
+    flipped != null && flipped.ids.includes(id);
+  const justDrew = (id: number): boolean => drew != null && drew.ids.includes(id);
 
   // 勝利演出: トランプが舞い落ちる (本家のクリア時のカードの舞い)。
   // ミニカード 30 枚 + 絵文字 10 個が回転しながら落ち続ける。
@@ -882,13 +991,14 @@ export default function Solitaire() {
 
   return (
     <div
+      ref={boardRef}
       className="mx-auto max-w-3xl rounded-2xl p-2 sm:p-4 text-white shadow-lg"
       style={{
         background:
           "radial-gradient(120% 90% at 50% 0%, #047857 0%, #065f46 45%, #064e3b 100%)",
       }}
     >
-      <style>{`@keyframes sol-fall { from { transform: translateY(-5vh) rotate(0deg); } to { transform: translateY(110vh) rotate(720deg); } } @keyframes sol-pop { 0% { transform: scale(1.12); } 100% { transform: scale(1); } } .sol-pop { animation: sol-pop 0.25s ease-out; }`}</style>
+      <style>{`@keyframes sol-fall { from { transform: translateY(-5vh) rotate(0deg); } to { transform: translateY(110vh) rotate(720deg); } } @keyframes sol-arrive { 0% { transform: translateY(-10px) scale(1.05); opacity: .65; } 100% { transform: translateY(0) scale(1); opacity: 1; } } .sol-arrive { animation: sol-arrive .28s ease-out; } @keyframes sol-flip { 0% { transform: perspective(420px) rotateY(88deg); } 100% { transform: perspective(420px) rotateY(0deg); } } .sol-flip { animation: sol-flip .3s ease-out; } @keyframes sol-draw { 0% { transform: translateX(-48px) rotate(-4deg); opacity: .4; } 100% { transform: translateX(0) rotate(0deg); opacity: 1; } } .sol-draw { animation: sol-draw .25s ease-out; } @keyframes sol-dest-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(252,211,77,.55); } 50% { box-shadow: 0 0 0 7px rgba(252,211,77,0); } } .sol-dest { animation: sol-dest-pulse 1.2s ease-out infinite; } .sol-col-card { transition: margin-top .18s ease; }`}</style>
 
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg sm:text-xl font-black">🃏 ソリティア</h2>
@@ -1028,6 +1138,7 @@ export default function Solitaire() {
                       selected={isTop && sel?.from === "waste"}
                       dimmed={!isTop || (isTop && isDraggedWaste())}
                       justMoved={justMoved(card.id)}
+                      justDrew={isTop && justDrew(card.id)}
                       onClick={isTop ? onWasteClick : undefined}
                       onDoubleClick={isTop ? () => autoToFoundation({ from: "waste" }) : undefined}
                       onDragStart={isTop ? dragStart({ from: "waste" }) : undefined}
@@ -1061,8 +1172,8 @@ export default function Solitaire() {
               key={suit}
               data-drop={`foundation:${suit}`}
               className={`relative ${
-                isHintDestFoundation(suit) || isDragOverFoundation(suit)
-                  ? "rounded-lg ring-2 ring-yellow-300"
+                isHintDestFoundation(suit) || isDragOverFoundation(suit) || hintFoundation[si]
+                  ? "rounded-lg ring-2 ring-yellow-300 sol-dest"
                   : ""
               }`}
               onDragOver={(e) => {
@@ -1110,14 +1221,14 @@ export default function Solitaire() {
       </div>
 
       {/* 場 (7 列) */}
-      <div className="mt-2 grid grid-cols-7 gap-1 sm:gap-2 sm:mt-3">
+      <div ref={tableauRef} className="mt-2 grid grid-cols-7 gap-1 sm:gap-2 sm:mt-3">
         {game.tableau.map((col, ci) => (
           <div
             key={ci}
             data-drop={`tableau:${ci}`}
             className={
-              isHintDestTableau(ci) || isDragOverTableau(ci)
-                ? "rounded-lg ring-2 ring-yellow-300"
+              isHintDestTableau(ci) || isDragOverTableau(ci) || hintTableau[ci]
+                ? "rounded-lg ring-2 ring-yellow-300 sol-dest"
                 : undefined
             }
             onDragOver={(e) => {
@@ -1145,41 +1256,58 @@ export default function Solitaire() {
                 K
               </button>
             ) : (
-              col.map((card, idx) => {
-                const inSelection =
-                  sel?.from === "tableau" && sel.col === ci && idx >= sel.idx;
-                const overlapClass =
-                  idx === 0
-                    ? ""
-                    : col[idx - 1].faceUp
-                      ? "mt-[-24px] sm:mt-[-32px]"
-                      : "mt-[-14px] sm:mt-[-18px]";
-                const isTop = idx === col.length - 1;
-                return (
-                  <CardView
-                    key={`${card.id}:${justMoved(card.id) ? lastMove?.at : 0}`}
-                    card={card}
-                    selected={inSelection}
-                    dimmed={isDraggedTableauCard(ci, idx)}
-                    justMoved={justMoved(card.id)}
-                    className={overlapClass}
-                    onClick={() => onTableauCardClick(ci, idx)}
-                    onDoubleClick={
-                      isTop ? () => autoToFoundation({ from: "tableau", col: ci, idx }) : undefined
-                    }
-                    onDragStart={
-                      card.faceUp ? dragStart({ from: "tableau", col: ci, idx }) : undefined
-                    }
-                    onDragEnd={card.faceUp ? dragEnd : undefined}
-                    onPointerDown={
-                      card.faceUp ? pointerDown({ from: "tableau", col: ci, idx }) : undefined
-                    }
-                    onPointerMove={card.faceUp ? pointerMove : undefined}
-                    onPointerUp={card.faceUp ? pointerUp : undefined}
-                    onPointerCancel={card.faceUp ? pointerCancel : undefined}
-                  />
+              // 列の重なりは動的: カード幅から高さを出し、列が画面に収まるよう
+              // step を縮める (長い列ほど深く重なる)。裏向きは端だけ、表向きは
+              // ランク＋マークの角だけ見せる。
+              (() => {
+                const cardH = layout.cardW * 1.4;
+                const steps = columnSteps(
+                  col.length,
+                  col.filter((c) => !c.faceUp).length,
+                  cardH,
+                  layout.availH,
+                  layout.desktop,
                 );
-              })
+                return col.map((card, idx) => {
+                  const inSelection =
+                    sel?.from === "tableau" && sel.col === ci && idx >= sel.idx;
+                  const step =
+                    idx === 0
+                      ? 0
+                      : col[idx - 1].faceUp
+                        ? steps.up
+                        : steps.down;
+                  const isTop = idx === col.length - 1;
+                  return (
+                    <CardView
+                      key={`${card.id}:${justMoved(card.id) ? lastMove?.at : 0}`}
+                      card={card}
+                      selected={inSelection}
+                      dimmed={isDraggedTableauCard(ci, idx)}
+                      justMoved={justMoved(card.id)}
+                      justFlipped={justFlipped(card.id)}
+                      className="sol-col-card"
+                      style={idx === 0 ? undefined : { marginTop: -(cardH - step) }}
+                      onClick={() => onTableauCardClick(ci, idx)}
+                      onDoubleClick={
+                        isTop
+                          ? () => autoToFoundation({ from: "tableau", col: ci, idx })
+                          : undefined
+                      }
+                      onDragStart={
+                        card.faceUp ? dragStart({ from: "tableau", col: ci, idx }) : undefined
+                      }
+                      onDragEnd={card.faceUp ? dragEnd : undefined}
+                      onPointerDown={
+                        card.faceUp ? pointerDown({ from: "tableau", col: ci, idx }) : undefined
+                      }
+                      onPointerMove={card.faceUp ? pointerMove : undefined}
+                      onPointerUp={card.faceUp ? pointerUp : undefined}
+                      onPointerCancel={card.faceUp ? pointerCancel : undefined}
+                    />
+                  );
+                });
+              })()
             )}
           </div>
         ))}
@@ -1188,19 +1316,19 @@ export default function Solitaire() {
       <p className="mt-3 text-[11px] leading-relaxed text-emerald-100/60">
         遊び方: カードをタップして選び、置きたい場所をタップします。選ぶと置ける場所が黄色く光ります。
         スマホではカードを指でドラッグして動かせます。PC はドラッグ＆ドロップもできます。
-        カードをダブルタップすると組札へ自動で送ります。
+        カードをダブルクリック／ダブルタップすると組札へ自動で送ります。
         場は赤黒交互に降順、組札は同じマークで A→K、空の列には K から置けます。
         「ヒント」で次の一手を探せます。「組札へまとめる」で安全なカードを一気に送れます。
         3 枚引きでは捨て札の直近 3 枚が扇形に並びます。
       </p>
 
-      {/* タッチドラッグ中のゴースト */}
+      {/* タッチドラッグ中のゴースト (transform で追従し、少し傾けて持ち上げ表示) */}
       {drag && (
         <div
-          className="pointer-events-none fixed z-[60]"
-          style={{ left: drag.x - 32, top: drag.y - 22 }}
+          className="pointer-events-none fixed left-0 top-0 z-[60] will-change-transform"
+          style={{ transform: `translate(${drag.x}px, ${drag.y}px)` }}
         >
-          <div className="w-16 opacity-95 drop-shadow-xl">
+          <div className="w-16 -translate-x-8 -translate-y-[22px] rotate-2 scale-[1.04] opacity-95 drop-shadow-xl">
             {drag.cards.map((c, i) => (
               <div key={c.id} style={{ marginTop: i === 0 ? 0 : -36 }}>
                 <CardView card={c} />
