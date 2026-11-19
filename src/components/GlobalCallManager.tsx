@@ -118,6 +118,47 @@ export default function GlobalCallManager() {
     };
   }, [meId]);
 
+  // dm:call-log (start) を着信のフォールバック経路にする。call:incoming は
+  // 一度きりのソケットイベントで、相手の瞬断・レート制限・読み込み中に
+  // 取りこぼすと着信が一生出ない。POST 時にサーバーが両者へ送る
+  // dm:call-log (phase=start) は別経路のため、こちらが届けばバナーを出す。
+  // 同じ callId の着信が既に表示中なら何もしない (二重バナー防止)。
+  // RealtimeConnector が app:dm-call-log へ中継する。
+  useEffect(() => {
+    if (!meId) return;
+    const onCallLog = (e: Event) => {
+      const d: any = (e as CustomEvent).detail;
+      if (!d || d.toId !== meId || d.fromId === meId || !d.callId) return;
+      if (d.phase === "start" && d.status === "ringing") {
+        const current = activeCallRef.current || incomingRef.current;
+        if (current?.callId === d.callId) return;
+        if (current) {
+          // 通話中・着信表示中は call:incoming と同じく話し中拒否。
+          if (d.fromId) getSocket().emit("call:decline", { to: d.fromId, callId: d.callId });
+          if (!busyDeclinedRef.current.has(d.callId)) {
+            busyDeclinedRef.current.add(d.callId);
+            fetch(`/api/dm/${d.fromId}/call`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callId: d.callId, action: "end", status: "declined" }),
+            }).catch(() => {});
+          }
+          return;
+        }
+        const info: IncomingCallInfo = { callId: d.callId, from: d.fromId, fromName: d.fromName || "通話", video: !!d.video };
+        setIncoming(info);
+        emitIncomingCall(info);
+        startRingtone(info.callId);
+      } else if ((d.phase === "answer" || d.phase === "end") && incomingRef.current?.callId === d.callId) {
+        // 別タブ・別端末で応答/終了された着信バナーを消す。
+        clearIncoming(d.callId);
+      }
+    };
+    window.addEventListener("app:dm-call-log", onCallLog);
+    return () => window.removeEventListener("app:dm-call-log", onCallLog);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meId]);
+
   // #8: DM通話の開始・終了を VoiceCallContext (サイドバーの VoiceUserPanel)
   // へ知らせる。サイドバーのミュート／スピーカーミュートはボイスチャンネル用
   // のため、DM通話中は無効化して DM通話のマイクが止まらないようにする。

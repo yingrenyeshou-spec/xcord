@@ -51,7 +51,7 @@ export const NEWJEANS_SONGS: IllitSong[] = [
   // Right Now 100M+ / Zero 100M+。
   s("newjeans-omg", "OMG", "OMG", 2023, "D minor", 127, 212, "/newjeans-audio/omg.opus.b64", "/newjeans-audio/omg.jpg"),
   s("newjeans-ditto", "Ditto", "Ditto", 2022, "G♭ minor", 134, 190, "/newjeans-audio/ditto.opus.b64", "/newjeans-audio/ditto.jpg"),
-  s("newjeans-super-shy", "Super Shy", "Get Up", 2023, "F minor", 150, 201, "/newjeans-audio/super-shy.opus.b64", "/newjeans-audio/super-shy.jpg"),
+  s("newjeans-super-shy", "Super Shy", "Get Up", 2023, "F minor", 150, 155, "/newjeans-audio/super-shy.opus.b64", "/newjeans-audio/super-shy.jpg"),
   s("newjeans-hype-boy", "Hype Boy", "New Jeans", 2022, "E minor", 100, 176, "/newjeans-audio/hype-boy.opus.b64", "/newjeans-audio/hype-boy.jpg"),
   s("newjeans-attention", "Attention", "New Jeans", 2022, "B♭ minor", 105, 178, "/newjeans-audio/attention.opus.b64", "/newjeans-audio/attention.jpg"),
   // New Jeans: 音源なし (MV にセリフ・寸劇区間が混ざり、公式の純粋な音源が

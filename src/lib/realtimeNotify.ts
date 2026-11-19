@@ -18,6 +18,10 @@ export async function pushNotification(params: {
   entityId?: string | null;
   preview?: string | null;
   serverId?: string | null;
+  // ゲーム開催通知 (game_hosted) など、遷移先にチャンネルが必要な
+  // 種別用の任意項目。DB の Notification 行には保存しない
+  // (ソケット配信のペイロードにだけ載せる)。
+  channelId?: string | null;
   contextLabel?: string | null;
   actor?: { id: string; username: string; displayName: string; avatarUrl: string | null; isVerified?: boolean | null; isAdmin?: boolean | null } | null;
 }) {
@@ -42,6 +46,7 @@ export async function pushNotification(params: {
       entityId: params.entityId || null,
       preview: params.preview || null,
       serverId: params.serverId || null,
+      channelId: params.channelId || null,
       contextLabel: params.contextLabel || null,
       createdAt: new Date().toISOString(),
       read: false,

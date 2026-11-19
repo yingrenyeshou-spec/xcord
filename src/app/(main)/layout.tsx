@@ -24,16 +24,17 @@ export default async function MainLayout({ children }: { children: React.ReactNo
   // DBが落ちていてもログイン状態は維持する。セッションはJWT（Cookie）のため
   // DB不要だが、ここの findUnique が投げると全ページが500になる。
   // DBダウン時はデフォルト表示でシェルを出し、DbDownBanner が復旧待ちを伝える。
-  let me: { uiMode?: string | null; theme?: string | null; accentColor?: string | null; hideOnlineStatus?: boolean | null; status?: string | null } | null = null;
+  let me: { uiMode?: string | null; theme?: string | null; accentColor?: string | null; hideOnlineStatus?: boolean | null; status?: string | null; notifyBanner?: boolean | null } | null = null;
   try {
     me = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true, status: true },
+      select: { uiMode: true, theme: true, accentColor: true, hideOnlineStatus: true, status: true, notifyBanner: true },
     });
   } catch {
     me = null;
   }
-  const uiMode = me?.uiMode || "discord";
+  // 既定はハイブリッド。DB値が無い・古い行でも hybrid になる。
+  const uiMode = me?.uiMode || "hybrid";
 
   return (
     <VoiceCallProvider>
@@ -44,7 +45,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
         {/* RealtimeConnector を children より前に置く: Reactはエフェクトを子から順に実行するため、
             ここで先にマウントしておくことで自分の join:user (オンライン登録) が、
             メンバー一覧などの presence:subscribe より先に処理される */}
-        <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} />
+        <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} notifyBanner={me?.notifyBanner !== false} />
         <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-[env(safe-area-inset-bottom,0px)] md:pb-0 app-main">
           <DbDownBanner />
           <MobileServerStrip uiMode={uiMode} />

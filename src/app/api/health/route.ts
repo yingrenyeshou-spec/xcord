@@ -3,6 +3,59 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 
+// 復旧・バックアップの診断フィールドは5分キャッシュする。
+// health は DbDownBanner から30秒ごとに叩かれるため、毎回 COUNT(*) しない。
+let diagCache: { at: number; data: Record<string, unknown> } | null = null;
+const DIAG_TTL_MS = 5 * 60 * 1000;
+
+async function getDiagnostics(): Promise<Record<string, unknown>> {
+  if (diagCache && Date.now() - diagCache.at < DIAG_TTL_MS) return diagCache.data;
+  const data: Record<string, unknown> = {};
+  // 投稿の件数と最古日時。欠損が戻ったかどうかは postCount の増加で分かる。
+  try {
+    const posts = await prisma.$queryRawUnsafe(
+      `SELECT COUNT(*)::int AS "count", MIN("createdAt") AS "min", MAX("createdAt") AS "max" FROM "Post"`,
+    );
+    const p = (posts as any)?.[0];
+    if (p) {
+      data.postCount = p.count;
+      data.postMinCreatedAt = p.min ? new Date(p.min).toISOString() : null;
+    }
+  } catch {
+    // 診断情報なしでもヘルスは返す
+  }
+  // バックアップキュー: 未送信の BackupEvent が溜まっていると
+  // バックアップワーカーが止まっている疑い。uploadedAt のインデックスがある。
+  try {
+    const q = await prisma.$queryRawUnsafe(
+      `SELECT COUNT(*)::int AS "count", MAX("changedAt") AS "max" FROM "BackupEvent" WHERE "uploadedAt" IS NULL`,
+    );
+    const row = (q as any)?.[0];
+    if (row) {
+      data.backupQueue = {
+        unuploaded: row.count,
+        newestChangedAt: row.max ? new Date(row.max).toISOString() : null,
+      };
+    }
+  } catch {
+    // 診断情報なしでもヘルスは返す
+  }
+  // イベントリプレイの境目。進んでいれば復旧が進行中。
+  try {
+    const prog = await prisma.$queryRawUnsafe(
+      `SELECT "lastEventKey", "updatedAt" FROM "XcordRestoreProgress" WHERE "id" = 'events' LIMIT 1`,
+    );
+    const row = (prog as any)?.[0];
+    data.restoreProgress = row
+      ? { lastEventKey: row.lastEventKey, updatedAt: new Date(row.updatedAt).toISOString() }
+      : null;
+  } catch {
+    // 診断情報なしでもヘルスは返す
+  }
+  diagCache = { at: Date.now(), data };
+  return data;
+}
+
 export async function GET() {
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -35,5 +88,6 @@ export async function GET() {
     time: new Date().toISOString(),
     restoreMarker,
     postMaxCreatedAt,
+    ...(await getDiagnostics()),
   });
 }

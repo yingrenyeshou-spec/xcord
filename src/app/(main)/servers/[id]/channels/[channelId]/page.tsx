@@ -242,6 +242,20 @@ export default function ChannelPage() {
   // 伝言ゲームのパネル。{ open, gameId } (gameId=null なら新規作成フォーム)。
   const [gamePanel, setGamePanel] = useState<{ open: boolean; gameId: string | null }>({ open: false, gameId: null });
 
+  // 開催通知 (?game=<id> 付き URL) からの遷移: 開いたらそのゲームのパネルを
+  // 直接開く。パラメータはその場で消し、リロードで再オープンしないようにする。
+  // useSearchParams は使わず window.location.search を読む (Suspense 不要)。
+  useEffect(() => {
+    try {
+      const gid = new URLSearchParams(window.location.search).get("game");
+      if (!gid) return;
+      setGamePanel({ open: true, gameId: gid });
+      const url = new URL(window.location.href);
+      url.searchParams.delete("game");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } catch {}
+  }, []);
+
   // カテゴリの折りたたみ状態。本家Discordと同じくサーバーごとに端末側で記憶する
   // (サーバー設定の一部ではなく、あくまで自分のクライアント側の表示状態のため)。
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
@@ -516,7 +530,14 @@ export default function ChannelPage() {
 
     socket.on("voice:state", handleVoiceState);
     socket.emit("voice:subscribe", { channelIds: voiceChannelIds });
+    // 2026-11-19: 再接続時に voice-list: への参加が消える (ソケットIDが変わるため)。
+    // 再購読しないとサイドバーの参加者一覧が更新されなくなる (usePresence と同じ方式)。
+    // 通話中のタイルは VoiceCallContext が voice:join を再送して復帰するが、
+    // 未参加で一覧を見ている側はこの再購読が無いと一生古いままになる。
+    const resubscribe = () => socket.emit("voice:subscribe", { channelIds: voiceChannelIds });
+    socket.on("connect", resubscribe);
     return () => {
+      socket.off("connect", resubscribe);
       socket.off("voice:state", handleVoiceState);
       socket.emit("voice:unsubscribe", { channelIds: voiceChannelIds });
     };

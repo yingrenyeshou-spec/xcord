@@ -117,7 +117,7 @@ export const H2H_RHYTHM_SONGS: RhythmSong[] = [
   { id: "h2h-butterflies", group: "h2h", title: "Butterflies", bpm: 112, durationSec: 150, audioFile: "/h2h-audio/butterflies.opus.b64" },
   { id: "h2h-style", group: "h2h", title: "STYLE", bpm: 122, durationSec: 209, audioFile: "/h2h-audio/style.opus.b64" },
   { id: "h2h-focus", group: "h2h", title: "FOCUS", bpm: 122, durationSec: 177, audioFile: "/h2h-audio/focus.opus.b64" },
-  { id: "h2h-pretty-please", group: "h2h", title: "Pretty Please", bpm: 108, durationSec: 204, audioFile: "/h2h-audio/pretty-please.opus.b64" },
+  { id: "h2h-pretty-please", group: "h2h", title: "Pretty Please", bpm: 204, durationSec: 204, audioFile: "/h2h-audio/pretty-please.opus.b64" },
   { id: "h2h-rude", group: "h2h", title: "RUDE!", bpm: 128, durationSec: 200, audioFile: "/h2h-audio/rude.opus.b64" },
   { id: "h2h-lemon-tang", group: "h2h", title: "Lemon Tang", bpm: 125, durationSec: 163, audioFile: "/h2h-audio/lemon-tang.opus.b64" },
   { id: "h2h-iconic-heart", group: "h2h", title: "ICONIC HEART", bpm: 150, durationSec: 189, audioFile: "/h2h-audio/iconic-heart.opus.b64" },
@@ -136,8 +136,8 @@ export const IVE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ive-after-like", group: "ive", title: "After LIKE", bpm: 125, durationSec: 177, audioFile: "/ive-audio/after-like.opus.b64" },
   { id: "ive-kitsch", group: "ive", title: "Kitsch", bpm: 130, durationSec: 194, audioFile: "/ive-audio/kitsch.opus.b64" },
   { id: "ive-i-am", group: "ive", title: "I AM", bpm: 120, durationSec: 183, audioFile: "/ive-audio/i-am.opus.b64" },
-  { id: "ive-baddie", group: "ive", title: "Baddie", bpm: 132, durationSec: 153, audioFile: "/ive-audio/baddie.opus.b64" },
-  { id: "ive-either-way", group: "ive", title: "Either Way", bpm: 96, durationSec: 212, audioFile: "/ive-audio/either-way.opus.b64" },
+  { id: "ive-baddie", group: "ive", title: "Baddie", bpm: 132, durationSec: 154, audioFile: "/ive-audio/baddie.opus.b64" },
+  { id: "ive-either-way", group: "ive", title: "Either Way", bpm: 96, durationSec: 167, audioFile: "/ive-audio/either-way.opus.b64" },
   { id: "ive-heya", group: "ive", title: "HEYA", bpm: 128, durationSec: 189, audioFile: "/ive-audio/heya.opus.b64" },
   { id: "ive-accendio", group: "ive", title: "Accendio", bpm: 126, durationSec: 192, audioFile: "/ive-audio/accendio.opus.b64" },
   { id: "ive-rebel-heart", group: "ive", title: "REBEL HEART", bpm: 132, durationSec: 188, audioFile: "/ive-audio/rebel-heart.opus.b64" },
@@ -186,101 +186,121 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...NEWJEANS_RHYTHM_SONGS,
 ];
 
-/** 実測による曲データの修正 (2026-11-19 の音声解析)。
- * 全 94 曲の原曲音源をデコードし、-60dBFS での無音リードと -20dBFS での
- * 可聴終端を測った。durationSec は可聴終端 (秒・四捨五入)、offsetMs は
- * 曲頭の無音リード (150ms 以上ある曲のみ)。bpm は h2hBgm.ts と推定値の
- * 両方が一致した 2 曲だけ修正 (butterflies 112→88、focus 122→130)。
+/** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
+ * 全 94 曲の原曲音源をデコードし、100ms 窓の RMS から以下を測った。
+ * - offsetMs: 最初の強いビート (RMS が -20dBFS を初めて超えた時刻)。
+ *   旧版は「最初の音 (-60dBFS)」を起点にしていたが、MV 音源は静かな
+ *   イントロ (ピアノ・環境音・セリフ) の後にビートが始まる曲が多く、
+ *   起点が 0.5〜16.7 秒ずれていた (Ditto 16.7s、How Sweet 12.2s、
+ *   Either Way 旧MV版 3.1s)。譜面の拍グリッドは音の開始ではなく
+ *   ビートの開始に合わせるのが正しいため、offsetMs をビート起点に
+ *   取り直した。これにより静かなイントロにノーツが流れる問題も消える
+ *   (最初のノーツはビート開始から 2 小節後)。
+ * - durationSec: 最後の強いビート (RMS が -20dBFS を最後に超えた時刻、
+ *   秒・四捨五入)。ベースの曲長と 1 秒以上違う場合のみ記載。
+ * - bpm: h2hBgm.ts と推定値の両方が一致した 2 曲だけ修正
+ *   (butterflies 112→88、focus 122→130)。h2h-pretty-please は
+ *   2026-11-19 の再検証で 108→204 に修正 (TuneBat・SongBPM ともに
+ *   204 BPM、オンセット自己相関の推定も 204.3。旧 108 は両ファイル
+ *   とも誤りで、旧推定 101 は半分テンポだった)。
  * 手書きの曲リストは読めるままにし、修正だけをここに集約する。
- * h2h-pretty-please の bpm=204 は h2hBgm.ts 側の誤記と思われる
- * (推定 101・リズム側は 108 のまま)。音源ファイル自体は触らない。 */
+ * 測定スクリプト: ~/workspace/xcord-impl/rh-an/analyze_profiles.py。
+ * Either Way / Accendio / Baddie / Super Shy は 2026-11-19 に公式
+ * アルバム音源 (YouTube 公式チャンネルのアルバム曲) に差し替え済みで、
+ * この表の値は新音源での実測値。音源ファイル自体は触らない。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
-  "aespa-armageddon": { durationSec: 201 },
-  "aespa-better-things": { durationSec: 235 },
-  "aespa-black-mamba": { durationSec: 226, offsetMs: 800 },
-  "aespa-dirty-work": { durationSec: 181 },
-  "aespa-drama": { durationSec: 219 },
-  "aespa-girls": { durationSec: 266 },
-  "aespa-hold-on-tight": { durationSec: 153 },
-  "aespa-hot-mess": { durationSec: 199 },
-  "aespa-illusion": { offsetMs: 740 },
-  "aespa-next-level": { durationSec: 232 },
-  "aespa-rich-man": { durationSec: 198 },
-  "aespa-savage": { durationSec: 256 },
-  "aespa-spicy": { durationSec: 201 },
-  "aespa-supernova": { durationSec: 190 },
-  "aespa-whiplash": { offsetMs: 720 },
+  "aespa-armageddon": { durationSec: 201, offsetMs: 700 },
+  "aespa-better-things": { durationSec: 227, offsetMs: 200 },
+  "aespa-black-mamba": { durationSec: 225, offsetMs: 2600 },
+  "aespa-dirty-work": { durationSec: 178, offsetMs: 400 },
+  "aespa-drama": { durationSec: 219, offsetMs: 200 },
+  "aespa-girls": { durationSec: 265 },
+  "aespa-hold-on-tight": { durationSec: 152, offsetMs: 1500 },
+  "aespa-hot-mess": { durationSec: 199, offsetMs: 1800 },
+  "aespa-illusion": { durationSec: 193, offsetMs: 700 },
+  "aespa-next-level": { durationSec: 231 },
+  "aespa-rich-man": { durationSec: 198, offsetMs: 300 },
+  "aespa-savage": { durationSec: 255 },
+  "aespa-spicy": { durationSec: 199 },
+  "aespa-supernova": { durationSec: 190, offsetMs: 2900 },
+  "aespa-whiplash": { durationSec: 181, offsetMs: 700 },
   "all-for-you": { durationSec: 166, offsetMs: 200 },
-  "almond-chocolate": { durationSec: 218, offsetMs: 400 },
-  "baby-its-both": { durationSec: 190, offsetMs: 780 },
-  "bamsopoong": { durationSec: 134, offsetMs: 230 },
-  "bubee": { durationSec: 181, offsetMs: 230 },
+  "almond-chocolate": { durationSec: 217, offsetMs: 2400 },
+  "baby-its-both": { durationSec: 190, offsetMs: 1700 },
+  "bamsopoong": { durationSec: 134, offsetMs: 500 },
+  "bubee": { durationSec: 180, offsetMs: 200 },
   "cherish": { durationSec: 199 },
-  "do-the-dance": { durationSec: 197 },
-  "h2h-apple-pie": { durationSec: 184 },
-  "h2h-blue-moon": { durationSec: 174, offsetMs: 230 },
-  "h2h-butterflies": { durationSec: 182, offsetMs: 860, bpm: 88 },
-  "h2h-flutter": { durationSec: 182 },
-  "h2h-focus": { bpm: 130 },
+  "do-the-dance": { durationSec: 196, offsetMs: 4500 },
+  "h2h-apple-pie": { durationSec: 183 },
+  "h2h-blue-moon": { durationSec: 174, offsetMs: 2600 },
+  "h2h-butterflies": { durationSec: 182, offsetMs: 2000, bpm: 88 },
+  "h2h-flutter": { durationSec: 182, offsetMs: 1500 },
+  "h2h-focus": { durationSec: 175, offsetMs: 1800, bpm: 130 },
+  "h2h-iconic-heart": { offsetMs: 6600 },
   "h2h-lemon-tang": { durationSec: 167 },
-  "h2h-moonride": { offsetMs: 440 },
-  "h2h-pretty-please": { durationSec: 201, offsetMs: 1200 },
-  "h2h-rude": { offsetMs: 420 },
-  "h2h-style": { durationSec: 214 },
-  "h2h-the-chase": { durationSec: 177 },
-  "i-got-your-back": { durationSec: 167 },
-  "iconic-by-mistake": { durationSec: 190 },
-  "ill-like-you": { offsetMs: 250 },
-  "its-me": { durationSec: 140 },
-  "ive-accendio": { durationSec: 214 },
+  "h2h-moonride": { durationSec: 174, offsetMs: 500 },
+  "h2h-pretty-please": { durationSec: 201, offsetMs: 1400 },
+  "h2h-rude": { durationSec: 199, offsetMs: 900 },
+  "h2h-style": { durationSec: 212, offsetMs: 200 },
+  "h2h-the-chase": { durationSec: 177, offsetMs: 1900 },
+  "i-got-your-back": { durationSec: 162, offsetMs: 9200 },
+  "iconic-by-mistake": { durationSec: 190, offsetMs: 500 },
+  "ill-like-you": { durationSec: 126, offsetMs: 300 },
+  "its-me": { durationSec: 138 },
+  "ive-accendio": { durationSec: 188, offsetMs: 700 },
   "ive-after-like": { durationSec: 174 },
   "ive-attitude": { durationSec: 203 },
-  "ive-baddie": { durationSec: 162 },
-  "ive-eleven": { durationSec: 176, offsetMs: 1180 },
-  "ive-i-am": { durationSec: 179, offsetMs: 470 },
-  "ive-kitsch": { offsetMs: 300 },
-  "ive-looks-can-kill": { durationSec: 191, offsetMs: 260 },
-  "ive-love-dive": { durationSec: 173, offsetMs: 250 },
-  "ive-rebel-heart": { durationSec: 186 },
-  "ive-tko": { offsetMs: 210 },
-  "iykyk": { offsetMs: 270 },
-  "jellyous": { durationSec: 168 },
-  "little-monster": { durationSec: 194, offsetMs: 600 },
-  "mamihlapinatapai": { durationSec: 171, offsetMs: 200 },
-  "midnight-fiction": { durationSec: 163, offsetMs: 250 },
-  "more": { durationSec: 171, offsetMs: 260 },
-  "my-world": { durationSec: 102, offsetMs: 240 },
-  "newjeans-asap": { offsetMs: 310 },
-  "newjeans-attention": { durationSec: 175, offsetMs: 460 },
+  "ive-baddie": { durationSec: 152, offsetMs: 500 },
+  "ive-either-way": { durationSec: 165, offsetMs: 500 },
+  "ive-eleven": { durationSec: 176, offsetMs: 2400 },
+  "ive-heya": { durationSec: 188, offsetMs: 2000 },
+  "ive-i-am": { durationSec: 179, offsetMs: 1400 },
+  "ive-kitsch": { durationSec: 193, offsetMs: 300 },
+  "ive-looks-can-kill": { durationSec: 190, offsetMs: 200 },
+  "ive-love-dive": { durationSec: 173, offsetMs: 200 },
+  "ive-rebel-heart": { durationSec: 185 },
+  "ive-tko": { durationSec: 185, offsetMs: 200 },
+  "iykyk": { durationSec: 142, offsetMs: 300 },
+  "jellyous": { durationSec: 183 },
+  "little-monster": { durationSec: 194, offsetMs: 1800 },
+  "lucky-girl-syndrome": { offsetMs: 3400 },
+  "magnetic": { durationSec: 168, offsetMs: 1000 },
+  "mamihlapinatapai": { durationSec: 169, offsetMs: 200 },
+  "midnight-fiction": { durationSec: 163, offsetMs: 700 },
+  "more": { durationSec: 171, offsetMs: 200 },
+  "my-world": { durationSec: 102, offsetMs: 300 },
+  "newjeans-asap": { durationSec: 133, offsetMs: 3500 },
+  "newjeans-attention": { durationSec: 175, offsetMs: 400 },
   "newjeans-bubble-gum": { durationSec: 218 },
-  "newjeans-cookie": { offsetMs: 340 },
-  "newjeans-cool-with-you": { durationSec: 142, offsetMs: 330 },
-  "newjeans-ditto": { durationSec: 183, offsetMs: 1830 },
-  "newjeans-eta": { offsetMs: 310 },
-  "newjeans-gods": { durationSec: 217 },
-  "newjeans-how-sweet": { durationSec: 227 },
-  "newjeans-hurt": { durationSec: 172, offsetMs: 210 },
-  "newjeans-hype-boy": { durationSec: 173, offsetMs: 250 },
-  "newjeans-omg": { offsetMs: 1430 },
+  "newjeans-cookie": { durationSec: 233, offsetMs: 300 },
+  "newjeans-cool-with-you": { durationSec: 142, offsetMs: 300 },
+  "newjeans-ditto": { durationSec: 183, offsetMs: 18500 },
+  "newjeans-eta": { durationSec: 150, offsetMs: 300 },
+  "newjeans-get-up": { durationSec: 36, offsetMs: 1800 },
+  "newjeans-gods": { durationSec: 217, offsetMs: 200 },
+  "newjeans-how-sweet": { durationSec: 227, offsetMs: 12200 },
+  "newjeans-hurt": { durationSec: 172, offsetMs: 200 },
+  "newjeans-hype-boy": { durationSec: 173, offsetMs: 200 },
+  "newjeans-omg": { offsetMs: 1400 },
   "newjeans-right-now": { durationSec: 171 },
-  "newjeans-super-shy": { durationSec: 198 },
-  "newjeans-supernatural": { durationSec: 185, offsetMs: 350 },
-  "not-cute-anymore": { durationSec: 143 },
-  "not-me": { durationSec: 152, offsetMs: 170 },
-  "oops": { durationSec: 194 },
-  "paw-paw": { durationSec: 146, offsetMs: 210 },
-  "pimple": { durationSec: 155, offsetMs: 490 },
-  "pop": { durationSec: 140, offsetMs: 250 },
-  "secret-quest": { durationSec: 208 },
-  "see-u-tonight": { durationSec: 130 },
-  "sunday-morning": { durationSec: 169, offsetMs: 390 },
-  "super-in-love": { durationSec: 175, offsetMs: 270 },
-  "swingin-magic": { durationSec: 173, offsetMs: 220 },
-  "the-look-in-your-eyes": { durationSec: 220, offsetMs: 310 },
-  "tick-tack": { durationSec: 165 },
-  "toki-yo-tomare": { durationSec: 196 },
-  "topping": { durationSec: 164, offsetMs: 260 },
-  "youre-under-arrest": { durationSec: 178 },
+  "newjeans-super-shy": { durationSec: 154, offsetMs: 600 },
+  "newjeans-supernatural": { durationSec: 185, offsetMs: 300 },
+  "newjeans-zero": { durationSec: 155, offsetMs: 2700 },
+  "not-cute-anymore": { durationSec: 142, offsetMs: 7100 },
+  "not-me": { durationSec: 152, offsetMs: 200 },
+  "oops": { offsetMs: 1900 },
+  "paw-paw": { durationSec: 146, offsetMs: 200 },
+  "pimple": { durationSec: 155, offsetMs: 800 },
+  "pop": { durationSec: 138, offsetMs: 2100 },
+  "secret-quest": { durationSec: 208, offsetMs: 1000 },
+  "sunday-morning": { durationSec: 169, offsetMs: 1900 },
+  "super-in-love": { durationSec: 175, offsetMs: 200 },
+  "swingin-magic": { durationSec: 173, offsetMs: 200 },
+  "the-look-in-your-eyes": { durationSec: 220, offsetMs: 400 },
+  "tick-tack": { durationSec: 165, offsetMs: 300 },
+  "toki-yo-tomare": { durationSec: 196, offsetMs: 11200 },
+  "topping": { durationSec: 164, offsetMs: 600 },
+  "youre-under-arrest": { durationSec: 177 },
 };
 
 for (const s of RHYTHM_SONGS) {
@@ -386,7 +406,11 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
   const beatMs = 60000 / song.bpm;
   const sixteenthMs = beatMs / 4;
   const startMs = 8 * beatMs; // 2 小節の導入 (プレイヤーが構える時間)
-  const endMs = song.durationSec * 1000 - 1500; // 曲末 1.5 秒前で打ち切り
+  // 曲末 1.5 秒前で打ち切り。durationSec はファイル先頭からの可聴終端、
+  // offsetMs は最初の強いビート (譜面時刻 0 の位置) なので、譜面時刻での
+  // 終端は durationSec - offsetMs。差し引かないと offsetMs 分だけ
+  // 無音テールにノーツがはみ出す (Ditto は旧 offsetMs 1.8 秒分はみ出していた)。
+  const endMs = song.durationSec * 1000 - (song.offsetMs ?? 0) - 1500;
   let notes: RhythmNote[] = [];
   // レーンごとのホールド占有終了時刻 (その時刻までは同レーンに置かない)。
   const blockedUntil: number[] = [0, 0, 0, 0, 0];
@@ -655,8 +679,13 @@ export function saveRhythmBest(songId: string, difficulty: RhythmDifficulty, sco
 // ---- 判定タイミング調整 (入力・出力遅延の補正) ----
 // ブラウザや端末によって音と入力のずれが変わるため、プレイヤーが
 // -200..+200ms の範囲で判定タイミングをずらせる (プロセカの判定調整と
-// 同じ考え方)。+ にすると判定が遅れる (音が聞こえるより遅く叩く人向け)、
-// - にすると判定が早まる。localStorage に保存し、次回も使う。
+// 同じ考え方)。+ にすると判定が早まる (音より早く叩く人向け)、
+// - にすると判定が遅れる (音より遅く叩く人向け)。符号の根拠: 判定は
+// 時刻 t = 音声時刻 - offsetMs + judgeOffset で行い、遅く叩いた
+// タップは delta = 遅延 + judgeOffset になるため、遅れを消すには
+// judgeOffset をマイナスにする必要がある。localStorage に保存し、次回も使う。
+// タップ較正 (RhythmGame.tsx の「タップで調整する」) はメトロノーム
+// 8 回へのタップの中央値からこの値を自動で決める (遅いタップほど - 側)。
 
 /** 判定タイミング調整の localStorage キー。 */
 export const RHYTHM_OFFSET_KEY = "xcord:rhythm:judge-offset-ms";

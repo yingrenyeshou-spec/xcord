@@ -565,7 +565,7 @@ export default function DMChatPage() {
         ? `@${String(partnerUser.username).replace(/^@+/, "")}`
         : "オフライン";
 
-  const uiMode = meData?.uiMode || "discord";
+  const uiMode = meData?.uiMode || "hybrid";
   const isXMode = uiMode === "x";
 
   // 読み込んだ過去分 + 最新 50 件を id 重複なしでつなげる。

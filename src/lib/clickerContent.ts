@@ -3,12 +3,17 @@
 //
 // ---- バランス目標 (2026-11-17 調整: 増えやすすぎたため成長を鈍化) ----
 // 序盤: 15クリックで最初の施設 (約30秒)。2分で作業ロボ、10分で生産ライン。
-// 中盤: 30分で研究所、1〜2時間の活発プレイで初転生 (100K)。転生ごとに生産・クリック +20%。
+// 中盤: 30分で研究所、3〜6時間の活発プレイで初転生 (1M)。転生ごとに生産・クリック +20%。
 // 終盤: 転生サイクル + 覚醒 (転生5回 & 今回の累計 1T) で成長。覚醒ごとに生産・クリック +100%。
 // 金のボーナスは 60〜180 秒に 1 回 (強化で短縮)。1回の転生サイクルは 1〜3 時間を目安にする。
 // 施設のコスト倍率を上げ (序盤 1.17・中盤 1.14〜1.15・終盤 1.12)、まとめ買いが雪だるま式に
 // 膨らみにくくした。施設レベルの 1 Lv あたりのボーナスも下げ (15/25/40/50% → 10/18/28/38%)、
 // レベル上げ費用も 10 倍 → 15 倍にして、育成の伸びを緩やかにした。序盤の最初の 1 個の値段は変えていない。
+// 2026-11-19 調整 (上がりやすすぎたためさらに鈍化):
+// - 初転生に必要な今回の累計 100K → 1M (10倍)。
+// - 転生/覚醒ポイントは立方根 → 4乗根に (1T の稼ぎで転生 216pt → 32pt)。
+// - 転生/覚醒ショップの価格は線形 → 三角数に (全MAX 615pt → 1,995pt / 595pt → 1,965pt)。
+// 序盤の施設・クリック強化の値段と 1 クリック = 1 の初期値は変えていない。
 
 // ---- 施設 (自動生産) ----
 
@@ -271,9 +276,12 @@ export const PRESTIGE_SHOP: PrestigeShopItem[] = [
   { id: "p_offline3", name: "時の小砂時計", desc: "オフライン収入の上限 +2時間/Lv", icon: "⏳", maxLevel: 5, baseCost: 2, costStep: 1, kind: "offline", valuePerLevel: 2 },
 ];
 
-/** 転生ショップの Lv に対する価格。 */
+/** 転生ショップの Lv に対する価格。
+ * 2026-11-19: 線形 (base + step×Lv) → 三角数 (base + step×Lv(Lv+1)/2) に。
+ * Lv が上がるほど次の 1 Lv が重くなる。p_click (最大15) は全MAXで 120pt → 575pt、
+ * ショップ全体では 615pt → 1,995pt になる。 */
 export function prestigeShopCost(item: PrestigeShopItem, level: number): number {
-  return item.baseCost + item.costStep * level;
+  return item.baseCost + item.costStep * ((level * (level + 1)) / 2);
 }
 
 // ---- マイルストーン (累計獲得で自動達成・永続ボーナス) ----
@@ -353,13 +361,14 @@ export const MILESTONES: Milestone[] = [
 // ---- 転生 (プレステージ) ----
 
 /** 転生に必要な「今回の転生での累計獲得」。 */
-export const PRESTIGE_MIN_TOTAL = 100_000;
+export const PRESTIGE_MIN_TOTAL = 1_000_000;
 
 /** 今回の転生での累計獲得から得られる転生ポイント。 */
 export function prestigeGain(totalEarnedRun: number): number {
   if (totalEarnedRun < PRESTIGE_MIN_TOTAL) return 0;
-  // 初回から 2pt (1 + cbrt(1)) にして、最初の転生ショップがすぐ買えるようにする。
-  return Math.floor(Math.cbrt(totalEarnedRun / PRESTIGE_MIN_TOTAL)) + 1;
+  // 2026-11-19: 立方根 → 4乗根に鈍化。初回は 2pt (1 + 1) のまま。
+  // 1T の稼ぎでも 32pt (旧 216pt) までしか出ない。
+  return Math.floor(Math.pow(totalEarnedRun / PRESTIGE_MIN_TOTAL, 0.25)) + 1;
 }
 
 // ---- 覚醒 (アセンション: 転生のさらに上のリセット) ----
@@ -377,10 +386,11 @@ export const ASCENSION_MIN_TOTAL = 1_000_000_000_000;
 /** 覚醒 1 回あたりの永続ボーナス (生産・クリック +100%/回)。 */
 export const ASCENSION_BONUS_PER_COUNT = 1;
 
-/** 今回の転生での累計獲得から得られる覚醒ポイント。1T → 1pt、1Qa → 10pt、1Qi → 100pt。 */
+/** 今回の転生での累計獲得から得られる覚醒ポイント。1T → 2pt、1Qa → 6pt、1Qi → 32pt。 */
 export function ascensionGain(totalEarnedRun: number): number {
   if (totalEarnedRun < ASCENSION_MIN_TOTAL) return 0;
-  return Math.floor(Math.cbrt(totalEarnedRun / ASCENSION_MIN_TOTAL)) + 1;
+  // 2026-11-19: 立方根 → 4乗根に鈍化 (転生ポイントと同じ理由)。
+  return Math.floor(Math.pow(totalEarnedRun / ASCENSION_MIN_TOTAL, 0.25)) + 1;
 }
 
 // ---- 覚醒ショップ (覚醒ポイントで買う永続ボーナス) ----
@@ -419,9 +429,10 @@ export const ASCENSION_SHOP: AscensionShopItem[] = [
   { id: "a_crit2", name: "覚醒の銀照準", desc: "クリティカル率 +1%/Lv", icon: "🎯", maxLevel: 10, baseCost: 1, costStep: 1, kind: "crit", valuePerLevel: 0.01 },
 ];
 
-/** 覚醒ショップの Lv に対する価格。 */
+/** 覚醒ショップの Lv に対する価格。
+ * 2026-11-19: 転生ショップと同じく三角数に。ショップ全体では 595pt → 1,965pt。 */
 export function ascensionShopCost(item: AscensionShopItem, level: number): number {
-  return item.baseCost + item.costStep * level;
+  return item.baseCost + item.costStep * ((level * (level + 1)) / 2);
 }
 
 // ---- 挑戦 (チャレンジ: 条件達成で永続ボーナス) ----
@@ -1069,4 +1080,88 @@ export function questProgress(
     case "maxGenLevel":
       return Math.max(0, ...Object.values(s.genLevels));
   }
+}
+
+// ---- 超越 (トランセンド: 全コンプリートの先にある「次のレベル」) ----
+// ゴール: 転生ショップ全MAX・覚醒ショップ全MAX・研究全取得・マイルストーン全達成・
+// 挑戦全達成・クエスト全達成・コレクション全達成の 7 分野をすべて満たすと、
+// 「次のレベル」(ティア +1) へ進める。超越するとコイン・施設・施設レベル・
+// クリック強化・施設専用強化・相乗強化・全体強化・研究・転生/覚醒ショップ・
+// 転生/覚醒回数とポイント・クエスト・庭園 (永続ボーナス含む)・総クリック・
+// 最高記録がリセットされるが、累計獲得・目標・挑戦・コインスキン・型・
+// デイリー連続は引き継がれる (目標・挑戦は累計ベースのため、リセットしても
+// すぐ再達成されるだけなので残す)。
+// ティアごとにクリック・全生産が永続で 2 倍になる (ティア1 = ×2、ティア2 = ×4…)。
+// コインの値段は変わらない。新しい世界ではショップ・研究・クエスト・
+// コレクションの再コンプリートが次の壁になる。
+// ティアの上限は 9 (第10の世界まで)。
+
+/** 超越できる最大ティア (ティア 0 = 第一の世界。ティア 9 = 第10の世界)。 */
+export const TRANSCEND_MAX_TIER = 9;
+
+/** ティア 1 あたりのクリック・全生産の永続倍率。 */
+export const TRANSCEND_TIER_MULT = 2;
+
+/** ティアのクリック・全生産倍率 (ティア 0 = 1 倍)。 */
+export function tierMult(tier: number): number {
+  const t = Math.min(Math.max(0, Math.floor(tier)), TRANSCEND_MAX_TIER);
+  return Math.pow(TRANSCEND_TIER_MULT, t);
+}
+
+/** ティアの名前。 */
+export function tierName(tier: number): string {
+  const t = Math.min(Math.max(0, Math.floor(tier)), TRANSCEND_MAX_TIER);
+  return t === 0 ? "第一の世界" : `第${t + 1}の世界`;
+}
+
+/** 全コンプリート判定に必要なセーブの抜粋。 */
+export type ClickerCompletionState = {
+  prestigeShop: Record<string, number>;
+  ascensionShop: Record<string, number>;
+  research: Record<string, number>;
+  milestones: string[];
+  challenges: string[];
+  quests: string[];
+  gens: Record<string, number>;
+};
+
+export type CompletionCategory = {
+  id: string;
+  label: string;
+  done: boolean;
+  /** 0〜1 の進み具合 */
+  progress: number;
+  detail: string;
+};
+
+/** 7 分野の全コンプリート状況を返す。 */
+export function clickerCompletion(s: ClickerCompletionState): { done: boolean; categories: CompletionCategory[] } {
+  const shopProgress = (shop: { id: string; maxLevel: number }[], owned: Record<string, number>) => {
+    let have = 0;
+    let total = 0;
+    for (const it of shop) {
+      have += Math.min(owned[it.id] ?? 0, it.maxLevel);
+      total += it.maxLevel;
+    }
+    return { have, total };
+  };
+  const pShop = shopProgress(PRESTIGE_SHOP, s.prestigeShop);
+  const aShop = shopProgress(ASCENSION_SHOP, s.ascensionShop);
+  const researchHave = RESEARCH.filter((r) => s.research[r.id]).length;
+  const doneCollections = COLLECTION_SETS.filter((set) => collectionProgress(set, s.gens).done).length;
+  const categories: CompletionCategory[] = [
+    { id: "prestigeShop", label: "転生ショップ全MAX", done: pShop.have >= pShop.total, progress: pShop.have / pShop.total, detail: `${pShop.have} / ${pShop.total} Lv` },
+    { id: "ascensionShop", label: "覚醒ショップ全MAX", done: aShop.have >= aShop.total, progress: aShop.have / aShop.total, detail: `${aShop.have} / ${aShop.total} Lv` },
+    { id: "research", label: "研究全取得", done: researchHave >= RESEARCH.length, progress: researchHave / RESEARCH.length, detail: `${researchHave} / ${RESEARCH.length} 件` },
+    { id: "milestones", label: "目標全達成", done: s.milestones.length >= MILESTONES.length, progress: s.milestones.length / MILESTONES.length, detail: `${s.milestones.length} / ${MILESTONES.length} 件` },
+    { id: "challenges", label: "挑戦全達成", done: s.challenges.length >= CHALLENGES.length, progress: s.challenges.length / CHALLENGES.length, detail: `${s.challenges.length} / ${CHALLENGES.length} 件` },
+    { id: "quests", label: "クエスト全達成", done: s.quests.length >= QUESTS.length, progress: s.quests.length / QUESTS.length, detail: `${s.quests.length} / ${QUESTS.length} 件` },
+    { id: "collections", label: "コレクション全達成", done: doneCollections >= COLLECTION_SETS.length, progress: doneCollections / COLLECTION_SETS.length, detail: `${doneCollections} / ${COLLECTION_SETS.length} セット` },
+  ];
+  return { done: categories.every((c) => c.done), categories };
+}
+
+/** 今の状態で超越 (次のレベルへ) できるか。 */
+export function canTranscend(s: ClickerCompletionState, tier: number): boolean {
+  return tier < TRANSCEND_MAX_TIER && clickerCompletion(s).done;
 }

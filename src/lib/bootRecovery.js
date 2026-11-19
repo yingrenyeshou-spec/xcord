@@ -22,6 +22,11 @@ const path = require("path");
 const { PrismaClient } = require("@prisma/client");
 
 const RETRY_MS = 60000;
+// 復旧が終わらなかった場合の再試行間隔。60秒ごとだと restoreFromB2.js が
+// 毎回 B2 のリスト+スナップショット再DLを繰り返し、その日の無料枠
+// (Class B 2,500件/日)を食い潰してイベントリプレイが進まなくなる。
+// restore 側にも日次予算があるため、ここは15分間隔で十分。
+const RESTORE_RETRY_MS = 15 * 60 * 1000;
 const RESTORE_MARKER_ID = "b2-logical-restore-v1";
 // 2026-11-18: 02:56 の復旧が 9月10日時点の投稿で止まったままマーカーだけ
 // 残った（B2 の Class B キャップ超過でイベントリプレイが途中で死んだ疑い）。
@@ -45,10 +50,10 @@ function run(cmd, args) {
   });
 }
 
-function scheduleNext(prisma, attempt) {
+function scheduleNext(prisma, attempt, ms = RETRY_MS) {
   const timer = setTimeout(() => {
     void attempt();
-  }, RETRY_MS);
+  }, ms);
   if (typeof timer.unref === "function") timer.unref();
 }
 
@@ -174,6 +179,12 @@ async function startBootRecovery() {
       done = true;
       console.log("[boot-recovery] migrate + restore completed; stopping retries");
       await prisma.$disconnect().catch(() => {});
+    } else if (again === "restore") {
+      // 復旧が終わっていない: 60秒ごとの再試行は B2 無料枠を浪費するため
+      // 15分間隔にする。restore 側が日次予算で止まっている場合は
+      // 翌日の枠リセット後に進む。
+      console.log("[boot-recovery] restore still incomplete; next attempt in 15 min (B2 daily budget)");
+      scheduleNext(prisma, attempt, RESTORE_RETRY_MS);
     } else {
       scheduleNext(prisma, attempt);
     }

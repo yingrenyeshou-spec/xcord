@@ -28,8 +28,10 @@ model User {
   pinnedListIds    String[] @default([])
   theme            String   @default("dark")
   accentColor      String   @default("#5865F2")
-  // 既定は Discord 寄りのフルレイアウト。あとで設定で切替可能。
-  uiMode           String   @default("discord") // "discord" | "x" | "hybrid"
+  // 既定はハイブリッド（サーバーレール＋タイムライン＋DMを1画面に統合）。
+  // 2026-11-19: 既定を discord から hybrid へ変更し、既存ユーザー全員も
+  // マイグレーションで hybrid へ移行する（ユーザー要望）。
+  uiMode           String   @default("hybrid") // "discord" | "x" | "hybrid"
   isPrivate        Boolean  @default(false)
   hideOnlineStatus Boolean  @default(false)
   status           String   @default("online")
@@ -47,6 +49,9 @@ model User {
   notifyReplies  Boolean @default(true)
   notifyMentions Boolean @default(true)
   notifyFollows  Boolean @default(true)
+  // 通知を画面上部バナー（TopBannerCenter）で表示するか。既定ON。
+  // OFF にするとバナーは出ない（赤バッジ・未読・通知一覧は通常どおり更新される）。
+  notifyBanner   Boolean @default(true)
   // センシティブな投稿の表示方法: "show"（表示する）| "blur"（タップして表示）| "hide"（表示しない）
   sensitiveVisibility String @default("blur")
 
@@ -848,7 +853,9 @@ model GameResult {
   userId     String
   game       String
   result     String
-  score      Int?
+  // クリッカーの累計は 2.1B をすぐに超えるため、Int (32bit) では
+  // ランキングが INT_MAX で張り付いていた。BigInt にする (2026-11-19)。
+  score      BigInt?
   opponentId String?
   reason     String?
   createdAt  DateTime @default(now())
@@ -1344,6 +1351,14 @@ model SupportTicket {
   // Prisma からは読めない・書けないようにフィールドを削除した。
   // 平文パスワードは保存・返却しない。管理者は入力した一時パスワードを
   // ユーザーへ別経路で伝える (API は { ok: true } のみ返す)。
+  // 2026-11-19 バグ報告・要望・問い合わせフォーム用:
+  // kind: "password" (パスワード復旧・既定) | "bug" | "feature" | "inquiry"。
+  // title/steps は新種別用。reportedAt はメインチャットへの報告済みマーカー
+  // (cron が未報告チケットを抽出→報告→mark-reported で設定する)。
+  kind       String    @default("password")
+  title      String    @default("")
+  steps      String    @default("")
+  reportedAt DateTime?
   userId      String?
   user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   createdAt   DateTime  @default(now())

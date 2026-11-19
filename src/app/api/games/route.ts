@@ -10,6 +10,7 @@ import {
   createGameSystemMessage,
   ensureChannelMember,
   loadGame,
+  notifyGameHosted,
   serializeGameForViewer,
   serializeGamePublic,
 } from "@/lib/gameApi";
@@ -101,6 +102,9 @@ export async function POST(req: Request) {
   });
   const message = await createGameSystemMessage(game, "invite", me?.displayName ?? "誰か");
   pushChannelMessage(message, channelId);
+  // 開催をサーバーメンバー全員へ通知する (開催者本人を除く)。
+  // 失敗しても作成自体は成功しているため、notifyGameHosted 内で握りつぶす。
+  await notifyGameHosted(game);
   const fresh = await loadGame(game.id);
   return NextResponse.json({ game: serializeGameForViewer(fresh ?? game, userId) }, { status: 201 });
 }

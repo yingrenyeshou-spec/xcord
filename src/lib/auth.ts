@@ -24,12 +24,22 @@ export const authOptions: NextAuthOptions = {
           .trim();
         const username = credentials.username.toLowerCase();
         if (isRateLimited(`login:ip:${ip}`, 10, 60_000) || isRateLimited(`login:user:${username}`, 5, 60_000)) return null;
-        const user = await prisma.user.findUnique({
-          where: { username },
-        });
-        if (!user) return null;
-        const ok = await bcrypt.compare(credentials.password, user.passwordHash);
-        if (!ok) return null;
+        // DBダウン時は findUnique が投げる。NextAuth に投げると 500 になり
+        // ログイン画面が落ちるため、ここでは null を返して通常の
+        // 「ログインできませんでした」扱いにする。JWT セッション保持者は
+        // DBダウン中もログイン状態が維持される(別経路)。
+        let user: { id: string; username: string; passwordHash: string; avatarUrl: string | null; isAdmin: boolean; isVerified: boolean } | null;
+        try {
+          user = await prisma.user.findUnique({
+            where: { username },
+          });
+          if (!user) return null;
+          const ok = await bcrypt.compare(credentials.password, user.passwordHash);
+          if (!ok) return null;
+        } catch (err) {
+          console.error("[auth] authorize failed (likely DB unreachable); failing login cleanly", err instanceof Error ? err.message : String(err));
+          return null;
+        }
         const userAgent = (req as any)?.headers?.["user-agent"] || null;
         const cookieHeader = String((req as any)?.headers?.cookie || "");
         const deviceCookie = cookieHeader.split(";").map((v: string) => v.trim()).find((v: string) => v.startsWith("xcord.device="));

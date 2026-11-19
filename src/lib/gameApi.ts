@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
+import { pushNotification } from "@/lib/realtimeNotify";
 import {
   GAME_ACTIVE_STATUSES,
   GAME_TEXT_MAX,
@@ -329,4 +330,89 @@ export async function createGameSystemMessage(
     include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
   });
   return message;
+}
+
+/**
+ * 伝言ゲームの開催を、そのサーバーのメンバー全員へ通知する
+ * (2026-11-19 15:08 ユーザー要望: 参加サーバーで開催されたら通知)。
+ * 開催の確定は POST /api/games での作成 (status=lobby) のみ。
+ * チャンネルのシステムメッセージ + pushChannelMessage だけでは、
+ * チャンネルを開いていないメンバーには届かないため、ここで補う。
+ * - 宛先: チャンネルを閲覧できるサーバーメンバー (非公開チャンネルの
+ *   閲覧可否は canViewChannel と同じ判定)。開催者本人には送らない。
+ * - 通知行 (type="game_hosted") の DB 保存 + pushNotification の
+ *   ソケット配信 (user:<id> 部屋 → バナー/OS通知/未読バッジ) の両方。
+ * - 重複防止: 同じゲームへの開催通知が既にあれば送らない (再送・
+ *   二重POST対策。409 ゲートで同チャンネルの進行中ゲームは1本だが、
+ *   念のため entityId でも確認する)。
+ * 失敗してもゲーム作成自体は成功しているため、例外は握りつぶす。
+ */
+export async function notifyGameHosted(game: LoadedGame): Promise<void> {
+  try {
+    if (!game?.id || !game?.channelId || !game?.hostId || !game?.serverId) return;
+    const channel = await prisma.channel.findUnique({
+      where: { id: game.channelId },
+      select: {
+        name: true,
+        serverId: true,
+        isPrivate: true,
+        allowedRoles: true,
+        allowedMembers: true,
+        server: { select: { name: true, ownerId: true } },
+      },
+    });
+    if (!channel) return;
+    const already = await prisma.notification.findFirst({
+      where: { type: "game_hosted", entityId: game.id },
+      select: { id: true },
+    });
+    if (already) return;
+    const members = await prisma.serverMember.findMany({
+      where: { serverId: channel.serverId },
+      select: { id: true, userId: true, roles: { include: { role: true } } },
+    });
+    const recipients = members
+      .filter((m: any) => m.userId !== game.hostId)
+      .filter((m: any) => {
+        const isOwner = channel.server?.ownerId === m.userId;
+        const roles = (m.roles ?? []).map((r: any) => r.role);
+        return canViewChannel(channel, { isOwner, roles, serverMemberId: m.id });
+      })
+      .map((m: any) => m.userId);
+    if (recipients.length === 0) return;
+    const actor = await prisma.user.findUnique({
+      where: { id: game.hostId },
+      select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isAdmin: true },
+    });
+    const serverName = channel.server?.name ?? "サーバー";
+    const channelName = channel.name ?? "";
+    await prisma.notification.createMany({
+      data: recipients.map((recipientId: string) => ({
+        type: "game_hosted",
+        recipientId,
+        actorId: game.hostId,
+        entityId: game.id,
+        serverId: channel.serverId,
+        contextLabel: serverName,
+        preview: channelName ? `#${channelName}` : null,
+      })),
+    });
+    await Promise.all(
+      recipients.map((recipientId: string) =>
+        pushNotification({
+          recipientId,
+          type: "game_hosted",
+          actorId: game.hostId,
+          entityId: game.id,
+          serverId: channel.serverId,
+          channelId: game.channelId,
+          contextLabel: serverName,
+          preview: channelName ? `#${channelName}` : null,
+          actor,
+        }).catch(() => {}),
+      ),
+    );
+  } catch (err) {
+    console.error("[notifyGameHosted] failed", err);
+  }
 }

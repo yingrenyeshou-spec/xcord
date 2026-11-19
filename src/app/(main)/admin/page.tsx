@@ -117,6 +117,19 @@ export default function AdminPage() {
     } else setMsg(data.error);
   };
 
+  // バグ報告・要望・問い合わせチケットを対応済みにする (パスワード不要)。
+  const closeTicket = async (id: string) => {
+    const res = await fetch(`/api/support/${id}/close`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setMsg("チケットを対応済みにしました。");
+      mutate();
+    } else setMsg(data.error || "対応に失敗しました");
+  };
+
+  const kindLabel = (k: string) =>
+    k === "bug" ? "バグ報告" : k === "feature" ? "要望" : k === "inquiry" ? "問い合わせ" : "パスワード復旧";
+
   const toggleVerify = async (userId: string, value: boolean) => {
     const res = await fetch(`/api/admin/users/${userId}/verify`, {
       method: "POST",
@@ -375,8 +388,14 @@ export default function AdminPage() {
           <div key={t.id} className="card">
             <div className="flex justify-between items-start gap-3">
               <div className="flex-1">
-                <div className="font-bold">@{t.username}</div>
-                <div className="text-sm text-muted">連絡先: {t.contactInfo || "(未指定)"}</div>
+                <div className="font-bold">
+                  {t.kind && t.kind !== "password" ? (
+                    <><span className="text-xs px-2 py-0.5 rounded-full bg-sky-400/15 text-sky-300 mr-2">{kindLabel(t.kind)}</span>{t.title || "(タイトルなし)"}</>
+                  ) : (
+                    <>@{t.username}</>
+                  )}
+                </div>
+                <div className="text-sm text-muted">@{t.username} · 連絡先: {t.contactInfo || "(未指定)"}</div>
                 <div className="text-xs text-muted mt-1">
                   ステータス: <span className={t.status === "open" ? "text-yellow-400" : "text-green-400"}>{t.status}</span> · {new Date(t.createdAt).toLocaleString("ja-JP")}
                 </div>
@@ -388,17 +407,29 @@ export default function AdminPage() {
             {expanded === t.id && (
               <div className="mt-3 space-y-3 pt-3 border-t border-app">
                 <div>
-                  <div className="text-sm text-muted mb-1">本人証明のヒント</div>
+                  <div className="text-sm text-muted mb-1">{t.kind && t.kind !== "password" ? "内容" : "本人証明のヒント"}</div>
                   <div className="whitespace-pre-wrap bg-tertiary p-2 rounded text-sm">{t.reason}</div>
                 </div>
-                {t.status === "open" ? (
-                  <div className="flex gap-2 items-end">
-                    <div className="flex-1">
-                      <label className="text-sm text-muted">新しい一時パスワード</label>
-                      <input className="input" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="例: temp1234" />
-                    </div>
-                    <button className="btn" onClick={() => resolve(t.id)}>リセット実行</button>
+                {t.steps && (
+                  <div>
+                    <div className="text-sm text-muted mb-1">再現手順</div>
+                    <div className="whitespace-pre-wrap bg-tertiary p-2 rounded text-sm">{t.steps}</div>
                   </div>
+                )}
+                {t.status === "open" ? (
+                  t.kind && t.kind !== "password" ? (
+                    <div className="flex gap-2">
+                      <button className="btn" onClick={() => closeTicket(t.id)}>対応済みにする</button>
+                    </div>
+                  ) : (
+                    <div className="flex gap-2 items-end">
+                      <div className="flex-1">
+                        <label className="text-sm text-muted">新しい一時パスワード</label>
+                        <input className="input" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="例: temp1234" />
+                      </div>
+                      <button className="btn" onClick={() => resolve(t.id)}>リセット実行</button>
+                    </div>
+                  )
                 ) : (
                   <div className="text-sm text-green-400">解決済み</div>
                 )}

@@ -8,6 +8,7 @@ import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, Lock
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import MutedWordsManager from "@/components/MutedWordsManager";
+import SupportForm from "@/components/SupportForm";
 import VerificationRequestCard from "@/components/VerificationRequestCard";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import { BADGE_ICONS } from "@/components/badgeIcons";
@@ -34,14 +35,14 @@ const THEMES = [
 ];
 
 const UI_MODES = [
-  { id: "discord", name: "Discordモード(推奨)", desc: "Discordに最も近い、サーバー・チャンネル・ボイス中心の没入レイアウト", icon: MessageSquare },
+  { id: "discord", name: "Discordモード", desc: "Discordに最も近い、サーバー・チャンネル・ボイス中心の没入レイアウト", icon: MessageSquare },
   { id: "x", name: "Xモード", desc: "Xに近いタイムライン体験。丸みや余白もX寄りに調整", icon: Rss },
-  { id: "hybrid", name: "ハイブリッドモード", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
+  { id: "hybrid", name: "ハイブリッドモード(推奨)", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
 ];
 
 export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
-  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai">("profile");
+  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai" | "support">("profile");
   const [msg, setMsg] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   // B3 (2026-11-18 23:41): パスワード変更の連打ガード (saveProfile の
@@ -69,7 +70,7 @@ export default function SettingsPage() {
   const [aiPersonaNotes, setAiPersonaNotes] = useState("");
   const [avatarDecoration, setAvatarDecoration] = useState<string | null>(null);
   const [equippedBadges, setEquippedBadges] = useState<string[]>([]);
-  const [uiMode, setUiMode] = useState("discord");
+  const [uiMode, setUiMode] = useState("hybrid");
   const [isPrivate, setIsPrivate] = useState(false);
   const [hideOnlineStatus, setHideOnlineStatus] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -82,6 +83,8 @@ export default function SettingsPage() {
     notifyMentions: true,
     notifyFollows: true,
   });
+  // 通知バナーの表示（既定ON）。OFF にしても赤バッジ・未読・通知一覧は更新される。
+  const [notifyBanner, setNotifyBanner] = useState(true);
   // センシティブな投稿の表示方法: "show" | "blur" | "hide"（既定は blur）
   const [sensitiveVisibility, setSensitiveVisibility] = useState<"show" | "blur" | "hide">("blur");
   const [bgmEnabled, setBgmEnabled] = useState(false);
@@ -131,7 +134,7 @@ export default function SettingsPage() {
       setAiPersonaNotes(me.aiPersonaNotes || "");
       setAvatarDecoration(me.avatarDecoration || null);
       setEquippedBadges(me.badges || []);
-      setUiMode(me.uiMode || "discord");
+      setUiMode(me.uiMode || "hybrid");
       setIsPrivate(!!me.isPrivate);
       setHideOnlineStatus(!!me.hideOnlineStatus);
       setNotifyPrefs({
@@ -141,6 +144,7 @@ export default function SettingsPage() {
         notifyMentions: me.notifyMentions !== false,
         notifyFollows: me.notifyFollows !== false,
       });
+      setNotifyBanner(me.notifyBanner !== false);
       setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
       document.documentElement.className = me.theme || "dark";
       // 既存の不正な accentColor は --accent に入れない (無効な CSS 変数になるため)。
@@ -353,6 +357,21 @@ export default function SettingsPage() {
     }
   };
 
+  const toggleNotifyBanner = async () => {
+    const prev = notifyBanner;
+    const next = !prev;
+    setNotifyBanner(next);
+    const res = await fetch("/api/me", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ notifyBanner: next }),
+    });
+    if (!res.ok) {
+      setNotifyBanner(prev);
+      setMsg("通知設定の変更に失敗しました");
+    }
+  };
+
   const changeSensitiveVisibility = async (next: "show" | "blur" | "hide") => {
     const prev = sensitiveVisibility;
     setSensitiveVisibility(next);
@@ -428,6 +447,7 @@ export default function SettingsPage() {
           <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>端末</TabBtn>
           <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
           <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
+          <TabBtn active={tab === "support"} onClick={() => setTab("support")}>サポート</TabBtn>
         </div>
       </aside>
       <section className="settings-page-main">
@@ -447,6 +467,7 @@ export default function SettingsPage() {
             <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>端末</TabBtn>
             <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
             <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
+            <TabBtn active={tab === "support"} onClick={() => setTab("support")}>サポート</TabBtn>
           </nav>
           <div className="settings-page-title-row">
             <div>
@@ -694,7 +715,7 @@ export default function SettingsPage() {
 
       {tab === "uimode" && (
         <div className="card space-y-3">
-          <p className="text-sm text-muted mb-2">アプリ全体のレイアウトと体験を切り替えます。Discordモードを基準に、会話の没入感を最大化する方向で調整しています。切替後は自動でリロードされます。</p>
+          <p className="text-sm text-muted mb-2">アプリ全体のレイアウトと体験を切り替えます。ハイブリッドモードを基準に、会話の没入感を最大化する方向で調整しています。切替後は自動でリロードされます。</p>
           {UI_MODES.map((m) => {
             const Icon = m.icon;
             return (
@@ -731,6 +752,11 @@ export default function SettingsPage() {
 
       {tab === "notifications" && (
         <div className="space-y-4">
+          <div className="card space-y-1">
+            <div className="font-bold">通知バナー</div>
+            <p className="text-sm text-muted mb-2">いいね・フォロー・DM・メンションなどの通知を、画面上部のバナーで表示します（既定：オン）。オフにしても赤バッジ・未読・通知一覧は通常どおり更新されます。着信・不在着信のバナーはこの設定に関わらず表示されます。</p>
+            <NotifyToggle label="通知バナーを表示する" checked={notifyBanner} onChange={() => toggleNotifyBanner()} />
+          </div>
           <div className="card space-y-1">
             <p className="text-sm text-muted mb-2">通知として受け取りたい種類を選べます。サーバー内のメッセージやDMは常に通知一覧の対象外です(@メンション時を除く)。</p>
             <NotifyToggle label="いいね・リアクション" checked={notifyPrefs.notifyLikes} onChange={() => toggleNotifyPref("notifyLikes")} />
@@ -791,6 +817,16 @@ export default function SettingsPage() {
             <div className="text-xs text-muted">{aiPersonaNotes.length}/12000文字</div>
           </div>
           <button className="btn" onClick={saveAiProfile}>AIデータを保存</button>
+        </div>
+      )}
+
+      {tab === "support" && (
+        <div className="card space-y-4">
+          <div>
+            <div className="font-bold">バグ報告・要望・お問い合わせ</div>
+            <p className="text-sm text-muted mt-1">不具合の報告、ほしい機能、お問い合わせはこちらから送れます。送信内容は運営に届き、対応状況は管理画面で確認できます。</p>
+          </div>
+          <SupportForm />
         </div>
       )}
 

@@ -185,6 +185,18 @@ export async function GET(req: Request) {
     : [];
   const repostSet = new Set(repostRows.map((r) => `${r.userId}:${r.postId}`));
 
+  // 伝言ゲームの開催通知 (game_hosted): DB 行には channelId が無いため、
+  // 遷移先 (?game= 付きチャンネル URL) のために Game から一括で補完する。
+  const hostedNotifs = notifs.filter((n) => n.type === "game_hosted" && n.entityId);
+  const hostedGameIds = Array.from(new Set(hostedNotifs.map((n) => n.entityId as string)));
+  const hostedGames = hostedGameIds.length
+    ? await prisma.game.findMany({
+        where: { id: { in: hostedGameIds } },
+        select: { id: true, channelId: true },
+      })
+    : [];
+  const hostedChannelByGameId = new Map(hostedGames.map((g) => [g.id, g.channelId]));
+
   const staleIds: string[] = [];
   const liveNotifs = notifs.filter((n) => {
     if (!POST_LINKED_TYPES.has(n.type) || !n.entityId) return true;
@@ -278,7 +290,14 @@ export async function GET(req: Request) {
       if (!n.read) g.read = false;
       continue;
     }
-    const g = { ...n, actors: [n.actor], count: 1, _kind: n.type === "mention" ? "mention" : n.type };
+    const g = {
+      ...n,
+      // game_hosted のみ Game から補完した channelId を付ける (遷移先用)。
+      ...(n.type === "game_hosted" ? { channelId: hostedChannelByGameId.get(n.entityId as string) ?? null } : {}),
+      actors: [n.actor],
+      count: 1,
+      _kind: n.type === "mention" ? "mention" : n.type,
+    };
     groups.push(g);
     if (key) groupIndex.set(key, groups.length - 1);
   }

@@ -49,7 +49,17 @@ function formatBestScore(game: GameKey, score: number | null): string {
     if (sec >= 60) return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
     return `${sec}秒`;
   }
-  if (game === "clicker") return `${score.toLocaleString()} コイン`;
+  if (game === "clicker") {
+    // クリッカーの累計はすぐに億・兆を超えるため、K/M/B/T/Qa… の短い表記に
+    // する。toLocaleString() だと 1e60 で 61 桁の数字が並んでしまう。
+    // 上限は 1e45 まで (クリッカーの formatNumber と同じ単位)。
+    const units = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td"];
+    if (score < 1000) return `${Math.floor(score).toLocaleString()} コイン`;
+    const idx = Math.floor(Math.log10(score) / 3);
+    if (idx >= units.length) return `${score.toExponential(2)} コイン`;
+    const scaled = score / Math.pow(10, idx * 3);
+    return `${scaled.toFixed(2)}${units[idx]} コイン`;
+  }
   return score.toLocaleString();
 }
 

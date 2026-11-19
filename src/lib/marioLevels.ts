@@ -36,7 +36,9 @@ export type BlockKind =
   | "multicoin" // 複数コインブロック (hard2。叩くたびにコインが 5 枚まで出る)
   | "spring" // スプリング (hard2。バネ。上に着地すると大きく跳ねる)
   | "note" // 音符ブロック (C ラウンド。乗る・下から叩くとはねる。SMB3 の音符ブロック相当)
-  | "cannon"; // キラー砲台 (hard2。2 タイル幅の固体。キラーを発射する)
+  | "cannon" // キラー砲台 (hard2。2 タイル幅の固体。キラーを発射する)
+  | "team" // チームブロック (協力プレイ専用。1人が突いて光らせ、1秒以内にもう1人が突くと壊れる)
+  | "gate"; // ゲート (協力プレイ専用。スイッチで開くまで固体)
 
 export interface BlockSpec {
   x: number;
@@ -96,6 +98,41 @@ export interface CannonSpec {
   h: number;
 }
 
+/** 協力プレイ: スイッチのプレート。プレイヤーが上に立つと押される。
+ *  x, y: プレートのタイル座標 (地面の1マス上に置く。y は地面行の1つ上)。
+ *  gateId: 対応するゲートの id。 */
+export interface CoopSwitchSpec {
+  x: number;
+  y: number;
+  gateId: string;
+}
+
+/** 協力プレイ: ゲート。初期状態は閉 = 固体。スイッチで 6 秒開く。
+ *  id: スイッチから参照する id。x, y: 左上のタイル。w, h: タイル数。 */
+export interface CoopGateSpec {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 協力プレイ: チームブロック。1人の下からの突きで1秒間光り、その間にもう1人が
+ *  突くと壊れて中身が出る。x, y: タイル座標。content: 中身。 */
+export interface CoopTeamBlockSpec {
+  x: number;
+  y: number;
+  content: "1up" | "star" | "coins" | "mushroom";
+}
+
+/** 協力プレイ用のステージ仕様。無いステージは協力でも通常ステージとして遊べる
+ *  (スイッチ・ゲート・チームブロックなし)。 */
+export interface CoopSpec {
+  switches: CoopSwitchSpec[];
+  gates: CoopGateSpec[];
+  teamBlocks: CoopTeamBlockSpec[];
+}
+
 /** 動く足場 (リフト)。SMB1 本家の雲リフト・上下リフト風。
  *  x/y: 左上のタイル。w: 幅 (タイル)。axis: 移動方向。range: 移動距離 (タイル)。
  *  speed: 速度 (px/s)。phase: 開始位置 0..1 (省略時 0)。 */
@@ -141,6 +178,8 @@ export interface LevelSpec {
   cannons?: CannonSpec[];
   /** 動く足場 (リフト。196Z4)。タイミングで乗る足場。穴の上に置くと安全な渡りルートになる。 */
   lifts?: LiftSpec[];
+  /** 協力プレイ用の仕掛け (スイッチ・ゲート・チームブロック)。協力モードでのみ有効。 */
+  coop?: CoopSpec;
 }
 
 /** 階段ブロックを生成する。up=true なら上り、false なら下り。 */
@@ -5871,6 +5910,16 @@ export const MARIO_LEVELS: LevelSpec[] = [
     checkpointX: 165,
     coinPipeX: 229,
     coinExitX: 237,
+    // 協力プレイ (1-1 のみ試験配置): スイッチを踏むと目の前のゲートが 6 秒開く。
+    // チームブロックは 2 人で突くと壊れる (110: スター、111: 1UP)。
+    coop: {
+      switches: [{ x: 92, y: 12, gateId: "g1" }],
+      gates: [{ id: "g1", x: 95, y: 7, w: 1, h: 6 }],
+      teamBlocks: [
+        { x: 110, y: 9, content: "star" },
+        { x: 111, y: 9, content: "1up" },
+      ],
+    },
   },
   {
     id: "1-2",
@@ -6673,9 +6722,11 @@ const BLOCK_CHAR: Record<BlockKind, string> = {
   spring: "J",
   note: "N",
   cannon: "K",
+  team: "T",
+  gate: "G",
 };
 
-export function buildLevel(spec: LevelSpec): BuiltLevel {
+export function buildLevel(spec: LevelSpec, opts?: { coop?: boolean }): BuiltLevel {
   const height = LEVEL_ROWS;
   const rows: string[][] = Array.from({ length: height }, () =>
     Array<string>(spec.width).fill("."),
@@ -6690,6 +6741,26 @@ export function buildLevel(spec: LevelSpec): BuiltLevel {
   for (const b of spec.blocks) {
     if (b.x < 0 || b.x >= spec.width || b.y < 0 || b.y >= height) continue;
     rows[b.y][b.x] = BLOCK_CHAR[b.kind];
+  }
+  // 協力プレイ専用: ゲート (閉 = 固体 "G") とチームブロック ("T") は協力モードの
+  // ときだけグリッドに書く。ソロでは書かないので、coop 仕様のあるステージでも
+  // ソロの地形・動線は一切変わらない。スイッチはタイルではなくプレート (描画・
+  // 判定は MarioBros.tsx 側) なのでグリッドには書かない。
+  if (opts?.coop && spec.coop) {
+    for (const g of spec.coop.gates) {
+      for (let dx = 0; dx < g.w; dx++) {
+        for (let dy = 0; dy < g.h; dy++) {
+          const x = g.x + dx;
+          const y = g.y + dy;
+          if (x < 0 || x >= spec.width || y < 0 || y >= height) continue;
+          rows[y][x] = BLOCK_CHAR.gate;
+        }
+      }
+    }
+    for (const t of spec.coop.teamBlocks) {
+      if (t.x < 0 || t.x >= spec.width || t.y < 0 || t.y >= height) continue;
+      rows[t.y][t.x] = BLOCK_CHAR.team;
+    }
   }
   if (spec.boss) {
     for (let x = spec.boss.bridgeStart; x <= spec.boss.bridgeEnd; x++) {

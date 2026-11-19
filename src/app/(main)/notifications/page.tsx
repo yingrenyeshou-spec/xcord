@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2 } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -136,7 +136,10 @@ export default function NotificationsPage() {
                 {n.type === "channel_message" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post") && n.preview && (
+                {n.type === "game_hosted" && n.contextLabel && (
+                  <div className="notif-context">{n.contextLabel}</div>
+                )}
+                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted") && n.preview && (
                   <div className="notif-preview truncate">{n.preview}</div>
                 )}
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
@@ -171,6 +174,12 @@ function linkFor(n: any): string {
     // B5: フォロー申請の通知は設定画面の申請一覧へ
     case "follow_request":
       return "/settings";
+    // 伝言ゲームの開催通知: チャンネルを開いてゲームパネルを直接開く。
+    // channelId は一覧 API が Game から補完して返す (DB 行には無い)。
+    case "game_hosted":
+      return n.serverId && n.channelId && n.entityId
+        ? `/servers/${n.serverId}/channels/${n.channelId}?game=${n.entityId}`
+        : "/home";
     default:
       return "/home";
   }
@@ -190,6 +199,7 @@ function icon(type: string) {
     case "post": return <Bell className={cls} />;
     case "dm": return <Mail className={cls} />;
     case "channel_message": return <Hash className={cls} />;
+    case "game_hosted": return <Gamepad2 className={cls} />;
     default: return null;
   }
 }
@@ -207,6 +217,7 @@ function label(type: string) {
     case "post": return " が新しい投稿をしました";
     case "dm": return " からメッセージが届きました";
     case "channel_message": return " がチャンネルにメッセージを送信しました";
+    case "game_hosted": return " が伝言ゲームを始めました";
     default: return "";
   }
 }

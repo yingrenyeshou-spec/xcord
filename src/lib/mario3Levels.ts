@@ -107,6 +107,8 @@ const BLOCK_CHAR3: Record<BlockKind3, string> = {
   cannon: "K",
   note: "N",
   leaf: "L",
+  team: "T", // 協力プレイ専用。SMB3のマップには出ないが BlockKind 継承のため型上必要 (marioLevels.ts の BLOCK_CHAR と同じ文字)
+  gate: "G", // 協力プレイ専用。同上
 };
 
 export interface BuiltEnemy3 {

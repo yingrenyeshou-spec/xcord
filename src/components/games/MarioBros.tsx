@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { reportGameResult } from "@/lib/gameStats";
+import type { MarioCoopSession } from "@/lib/marioCoopNet";
 import {
   TILE,
   LEVEL_ROWS,
@@ -16,6 +17,34 @@ import {
   type LevelSpec,
   type LevelTheme,
 } from "@/lib/marioLevels";
+import {
+  COOP_BUBBLE_SECONDS,
+  COOP_FLAG_WAIT_SECONDS,
+  COOP_GATE_OPEN_SECONDS,
+  COOP_INPUT_HZ,
+  COOP_SNAPSHOT_HZ,
+  COOP_TEAM_LIT_SECONDS,
+  applyCoopSnapshot,
+  decodeMarioCoopInput,
+  encodeMarioCoopInput,
+  initCoopGizmos,
+  rebuildWorldFromSnapshot,
+  serializeCoopSnapshot,
+  type CoopEvent,
+  type CoopSnapshot,
+} from "@/lib/marioCoop";
+// 協力プレイのネット層 (ネット・ロビー班が実装済み。関数形式の API)。
+// 離散アクション (ファイア・ポーズ・ステージ開始) は sendEvent/onEvent 経由。
+import {
+  onEvent,
+  onInput,
+  onPeerLeft,
+  onSnapshot,
+  sendEvent,
+  sendInput,
+  sendSnapshot,
+} from "@/lib/marioCoopNet";
+import { COOP_LEVELS } from "@/lib/marioCoopLevels";
 
 // 画面サイズ (内部解像度。CSS で横幅いっぱいに伸ばす)
 const VIEW_W = 960;
@@ -112,6 +141,8 @@ interface Player {
   jumpHeld: boolean; // ジャンプ中、まだ軽い重力の段階か (離すと不可逆で重くなる)
   prevJump: boolean; // 前フレームにジャンプボタンが押されていたか
   prevY: number; // 前フレームの y (踏みつけ判定用。高速落下のすり抜け防止)
+  prevX: number; // 前フレームの x (相方に乗ったときの運搬用。協力プレイ専用)
+  bubbleT: number; // シャボン玉中の残り時間 (秒。協力プレイ専用。0 = 通常)
   crouching: boolean; // しゃがみ中 (下キー。大きいマリオは当たり判定が 1 タイルまで低くなる)
   runningSpeed: boolean; // 本家の RunningSpeed (粘着性。1.75 px/f 以上でセット)
   climbing: boolean; // ツタ登り中 (重力なし。ジャンプキーで上、下キーで下)
@@ -160,6 +191,7 @@ interface Fireball {
   h: number;
   active: boolean;
   bounces: number;
+  owner: 1 | 2; // 撃ったプレイヤー (協力時の発射数制限用。ソロは常に 1)
 }
 
 interface BossShot {
@@ -246,10 +278,43 @@ interface FirebarEnt {
   angle: number; // 現在の角度 (rad)
 }
 
+/** プレイヤー1人分の方向入力 (P1 の w.input / P2 の w.input2 で共有)。 */
+type PlayerInput = { left: boolean; right: boolean; jump: boolean; run: boolean; down: boolean };
+
+/** 協力プレイ: ゲートの実行時状態 (initCoopGizmos の形と一致させる)。 */
+interface CoopGateRuntime {
+  id: string;
+  x: number; // 左上のタイル
+  y: number;
+  w: number; // タイル数
+  h: number;
+  open: boolean;
+  remain: number; // 開いている残り時間 (秒)
+}
+
+/** 協力プレイ: スイッチのプレートの実行時状態。 */
+interface CoopSwitchRuntime {
+  x: number; // プレートのタイル座標
+  y: number;
+  gateId: string;
+  pressed: boolean; // 今フレーム踏まれているか
+}
+
+/** 協力プレイ: チームブロックの実行時状態。 */
+interface CoopTeamBlockRuntime {
+  x: number;
+  y: number;
+  content: "1up" | "star" | "coins" | "mushroom";
+  lit: boolean; // 1人が突いて光っている
+  litT: number; // 光の残り時間 (秒)
+}
+
 interface World {
   level: BuiltLevel;
   grid: string[]; // 書き換え可能なコピー
+  baseGrid: string[]; // buildLevel の結果 (スナップショットの gridDiff の差分元)
   player: Player;
+  player2: Player | null; // 協力プレイの相方 (ルイージ)。ソロは null
   enemies: Enemy[];
   firebars: FirebarEnt[]; // ファイアバー (城ステージ)
   lifts: LiftEnt[]; // 動く足場 (196Z4)
@@ -270,6 +335,7 @@ interface World {
   fireQueued: boolean;
   runT: number; // B を離してからのダッシュ猶予 (本家は 9F)
   timeUp: boolean; // タイムアップで死んだ (TIME UP 表示用)
+  deathReported: boolean; // onDeath を1回だけ呼ぶためのガード (2.4秒後から毎フレーム呼ばない)
   fireworks: { x: number; y: number; t: number }[]; // 旗クリア時の花火
   fireworkT: number; // 次の花火までの時間
   fireworkLeft: number; // 残りの花火の数
@@ -302,8 +368,27 @@ interface World {
   flagDrop: number;
   touchY: number;
   stompChain: number;
-  input: { left: boolean; right: boolean; jump: boolean; run: boolean; down: boolean };
+  input: PlayerInput;
   jumpQueued: boolean;
+  input2: PlayerInput; // P2 (ゲスト) の入力。ホストがネット経由で入れる
+  jumpQueued2: boolean;
+  fireQueued2: boolean; // P2 のファイアボタン (X)
+  runT2: number; // P2 のダッシュ猶予 (P1 の runT と同じ意味)
+  fireCooldown2: number; // P2 の火の玉クールダウン
+  swimT2: number; // P2 の泳ぎクールダウン
+  /** 協力プレイの設定。ソロは null (このとき以下の coop* は全て未使用)。 */
+  coop: { mode: "coop"; slot: 1 | 2; peerName: string; peerLeft: boolean } | null;
+  phase: Phase; // component の phase を写す (スナップショット用)
+  coopEvents: CoopEvent[]; // 未送信のイベントキュー (serialize が吸い出す)
+  coopSeq: number; // スナップショットの通し番号
+  coopGates: CoopGateRuntime[];
+  coopSwitches: CoopSwitchRuntime[];
+  coopTeamBlocks: CoopTeamBlockRuntime[];
+  /** 旗の到着状態。started = どちらかが旗に触れた (10秒カウント中)。 */
+  coopFlag: { p1: boolean; p2: boolean; tLeft: number; started: boolean; touchY: number };
+  coopClearReduced: boolean; // 旗の待ち時間切れでクリアした (ボーナス減)
+  coopNotice: string | null; // 画面に一時表示する協力プレイの通知
+  coopNoticeT: number; // 通知の残り時間 (秒)
   muted: boolean;
 }
 
@@ -1626,6 +1711,8 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     jumpHeld: false,
     prevJump: false,
     prevY: 0,
+    prevX: spawnX,
+    bubbleT: 0,
     crouching: false,
     runningSpeed: false,
     climbing: false,
@@ -1754,6 +1841,36 @@ interface Carry {
   timeLeft?: number;
 }
 
+/** ステージID解決：協力ステージ (COOP_LEVELS) を先に探し、無ければソロ (MARIO_LEVELS)。
+ *  協力ステージは COOP_LEVELS 内の位置が stageIdx になる。 */
+/** 協力時、自分が操作するキャラの入力先。ゲストは P2 (input2)。
+ *  ゲストが w.input (P1) を書くとローカルのマリオがゲストのキーで動き、
+ *  ホストのスナップショット (15Hz) と衝突してカクつく。 */
+function myInput(w: World, role: "host" | "guest") {
+  return role === "guest" ? w.input2 : w.input;
+}
+function myJumpQueued(w: World, role: "host" | "guest", v: boolean) {
+  if (role === "guest") w.jumpQueued2 = v;
+  else w.jumpQueued = v;
+}
+function myFireQueued(w: World, role: "host" | "guest", v: boolean) {
+  if (role === "guest") w.fireQueued2 = v;
+  else w.fireQueued = v;
+}
+
+function resolveStageSpec(id: string): { spec: LevelSpec; idx: number; coop: boolean } {
+  const ci = COOP_LEVELS.findIndex((lv) => lv.id === id);
+  if (ci >= 0) return { spec: COOP_LEVELS[ci], idx: ci, coop: true };
+  const si = stageIndexById(id);
+  if (si >= 0) return { spec: MARIO_LEVELS[si], idx: si, coop: false };
+  return { spec: MARIO_LEVELS[0], idx: 0, coop: false };
+}
+
+/** ワールドの属するリストの spec（HUD・復活・次ステージ用）。 */
+function stageSpecOf(w: World): LevelSpec {
+  return w.coop ? COOP_LEVELS[w.stageIdx] ?? MARIO_LEVELS[0] : MARIO_LEVELS[w.stageIdx] ?? MARIO_LEVELS[0];
+}
+
 function createWorld(
   spec: LevelSpec,
   stageIdx: number,
@@ -1761,8 +1878,11 @@ function createWorld(
   muted: boolean,
   respawn?: { x: number; y: number },
   bonusReturn?: { stageIdx: number; x: number; timeLeft: number },
+  coop?: { slot: 1 | 2; peerName: string } | null,
 ): World {
-  const level = buildLevel(spec);
+  // 協力モードのときだけゲート・チームブロックをグリッドに書く (ソロは不変)。
+  const level = buildLevel(spec, { coop: !!coop });
+  const gizmos = initCoopGizmos(spec);
   const swim = level.spec.theme === "water";
   const enemies: Enemy[] = level.enemies
     .map((e) => {
@@ -1807,6 +1927,10 @@ function createWorld(
     .filter((en) => !respawn || Math.abs(en.x - respawn.x) >= 320);
   const coins: CoinEnt[] = level.coins.map((c, i) => ({ x: c.x, y: c.y, taken: false, phase: i * 0.35 }));
   const player = makePlayer(respawn ? respawn.x : level.spawnX, respawn ? respawn.y : level.spawnY);
+  // 協力プレイ: ルイージ (P2) を P1 の 48px 右にスポーンする。ソロは null。
+  const player2 = coop
+    ? makePlayer((respawn ? respawn.x : level.spawnX) + 48, respawn ? respawn.y : level.spawnY)
+    : null;
   if (respawn) player.invuln = 2; // 復活直後の無敵 (本家の復活時無敵に相当。点滅表示は描画側で対応済み)
   if (carry.big || carry.fire) {
     // パワーアップ状態を引き継ぐ (ワープ・コイン部屋でも大きく・ファイアのまま)
@@ -1818,7 +1942,9 @@ function createWorld(
   return {
     level,
     grid: [...level.grid],
+    baseGrid: [...level.grid],
     player,
+    player2,
     enemies,
     firebars: (spec.firebars ?? []).map((f) => ({
       cx: f.x * TILE + TILE / 2,
@@ -1898,6 +2024,7 @@ function createWorld(
     fireQueued: false,
     runT: 0,
     timeUp: false,
+    deathReported: false,
     fireworks: [],
     fireworkT: 0,
     fireworkLeft: 0,
@@ -1937,6 +2064,23 @@ function createWorld(
     stompChain: 0,
     input: { left: false, right: false, jump: false, run: false, down: false },
     jumpQueued: false,
+    input2: { left: false, right: false, jump: false, run: false, down: false },
+    jumpQueued2: false,
+    fireQueued2: false,
+    runT2: 0,
+    fireCooldown2: 0,
+    swimT2: 0,
+    coop: coop ? { mode: "coop", slot: coop.slot, peerName: coop.peerName, peerLeft: false } : null,
+    phase: "title",
+    coopEvents: [],
+    coopSeq: 0,
+    coopGates: gizmos.gates,
+    coopSwitches: gizmos.switches,
+    coopTeamBlocks: gizmos.teamBlocks,
+    coopFlag: { p1: false, p2: false, tLeft: 0, started: false, touchY: 0 },
+    coopClearReduced: false,
+    coopNotice: null,
+    coopNoticeT: 0,
     muted,
   };
 }
@@ -1955,7 +2099,8 @@ function tileAt(w: World, tx: number, ty: number): string {
 function isSolid(ch: string): boolean {
   return (
     ch === "#" || ch === "B" || ch === "?" || ch === "M" || ch === "=" || ch === "P" || ch === "U" ||
-    ch === "F" || ch === "S" || ch === "C" || ch === "Q" || ch === "J" || ch === "K" || ch === "N"
+    ch === "F" || ch === "S" || ch === "C" || ch === "Q" || ch === "J" || ch === "K" || ch === "N" ||
+    ch === "T" || ch === "G"
   );
 }
 
@@ -2214,8 +2359,9 @@ function addScore(w: World, n: number, x?: number, y?: number, text?: string) {
   }
 }
 
-function collectCoin(w: World, x: number, y: number) {
+function collectCoin(w: World, x: number, y: number, by?: 1 | 2) {
   w.coinCount += 1;
+  pushCoopEvent(w, { kind: "coin", x, y, by });
   addScore(w, 200, x, y, "+200"); // 本家通りコインは 200 点
   playSfx(w.muted, "coin");
   for (let i = 0; i < 6; i++) {
@@ -2275,10 +2421,11 @@ function spawnPowerUp(w: World, tx: number, ty: number, kind: "mushroom" | "fire
   playSfx(w.muted, "sprout");
 }
 
-/** 頭突きしたブロックの効果。 */
-function activateBlock(w: World, tx: number, ty: number) {
+/** 頭突きしたブロックの効果。hitter は頭をぶつけたプレイヤー
+ *  (省略時は P1。協力プレイでは P2 が叩いたブロックの中身も P2 の状態で決まる)。 */
+function activateBlock(w: World, tx: number, ty: number, hitter?: Player, slot?: 1 | 2) {
   const ch = tileAt(w, tx, ty);
-  const p = w.player;
+  const p = hitter ?? w.player;
   if (ch === "?") {
     setTile(w, tx, ty, "U");
     w.bumps.push({ tx, ty, t: 0 });
@@ -2326,6 +2473,45 @@ function activateBlock(w: World, tx: number, ty: number) {
     w.bumps.push({ tx, ty, t: 0 });
     w.pops.push({ x: tx * TILE + TILE / 2, y: ty * TILE - 8, vy: -420, t: 0 });
     collectCoin(w, tx * TILE + TILE / 2, ty * TILE - 10);
+  } else if (ch === "T") {
+    // チームブロック (協力プレイ専用): 1人目の突きで1秒間光り、その間にもう1人が
+    // 突くと壊れて中身が出る。ソロでは "T" がグリッドに無いのでここには来ない。
+    const tb = w.coopTeamBlocks.find((t) => t.x === tx && t.y === ty);
+    if (!tb) {
+      w.bumps.push({ tx, ty, t: 0 });
+      playSfx(w.muted, "bump");
+    } else if (tb.lit) {
+      setTile(w, tx, ty, ".");
+      tb.lit = false;
+      tb.litT = 0;
+      playSfx(w.muted, "break");
+      pushCoopEvent(w, { kind: "teambreak", x: tx * TILE, y: ty * TILE, by: slot });
+      if (tb.content === "coins") {
+        // コイン 5 枚 (上に飛び出す演出付き)
+        for (let i = 0; i < 5; i++) {
+          w.pops.push({ x: tx * TILE + TILE / 2, y: ty * TILE - 8, vy: -420 - i * 30, t: 0 });
+        }
+        w.coinCount += 5;
+        addScore(w, 1000, tx * TILE + TILE / 2, ty * TILE, "+1000");
+        playSfx(w.muted, "coin");
+        if (w.coinCount >= COINS_PER_1UP) {
+          w.coinCount -= COINS_PER_1UP;
+          w.lives += 1;
+          playSfx(w.muted, "oneup");
+        }
+      } else if (tb.content === "1up") {
+        spawnPowerUp(w, tx, ty, "oneup");
+      } else if (tb.content === "star") {
+        spawnPowerUp(w, tx, ty, "star");
+      } else {
+        spawnPowerUp(w, tx, ty, "mushroom");
+      }
+    } else {
+      tb.lit = true;
+      tb.litT = COOP_TEAM_LIT_SECONDS;
+      w.bumps.push({ tx, ty, t: 0 });
+      playSfx(w.muted, "bump");
+    }
   } else if (ch === "N") {
     // 音符ブロック (C ラウンド): 下から叩くとはね上がる (SMB3 通り)。
     w.bumps.push({ tx, ty, t: 0 });
@@ -2406,13 +2592,12 @@ function spawnPodoboo(w: World) {
   });
 }
 
-/** 敵を踏んだときの処理。 */
-function stompEnemy(w: World, e: Enemy) {
-  const p = w.player;
-  const bounce = w.input.jump ? -480 : -300;
+/** 敵を踏んだときの処理。p は踏んだプレイヤー (省略時は P1)。 */
+function stompEnemy(w: World, e: Enemy, p: Player = w.player, jumpHeld?: boolean, slot: 1 | 2 = 1) {
+  const bounce = (jumpHeld ?? w.input.jump) ? -480 : -300;
   // トゲゾー・ゲッソー・ポドブーは踏めない (本家通り、踏むとダメージ)
   if (e.kind === "spiny" || e.kind === "blooper" || e.kind === "podoboo") {
-    hurtPlayer(w);
+    hurtPlayerSlot(w, p, slot);
     // 小マリオで踏んで死んだ場合、死亡ジャンプ (-560) を上書きしない
     if (!p.dead) p.vy = -320;
     return;
@@ -2502,8 +2687,13 @@ function stompEnemy(w: World, e: Enemy) {
 }
 
 function hurtPlayer(w: World) {
-  const p = w.player;
-  if (p.invuln > 0 || p.dead) return;
+  hurtPlayerSlot(w, w.player, 1);
+}
+
+/** プレイヤー1人分のダメージ処理。協力プレイでは P2 も同じ扱い。
+ *  小さい状態で食らうとシャボン玉 (片方だけ) / 両方死亡 (両方同時) へ。 */
+function hurtPlayerSlot(w: World, p: Player, slot: 1 | 2) {
+  if (p.invuln > 0 || p.dead || p.bubbleT > 0) return;
   if (p.star > 0) return; // スター無敵中はダメージなし
   if (p.fire) {
     // ファイアマリオ → 大きいマリオに格下げ (小さくならない)
@@ -2522,7 +2712,39 @@ function hurtPlayer(w: World) {
     p.invuln = 2;
     playSfx(w.muted, "shrink");
   } else {
-    die(w);
+    dieSlot(w, p, slot);
+  }
+}
+
+/** 協力プレイの死亡処理。片方だけ死んだらシャボン玉 (3秒後に相方の位置へ復活)、
+ *  両方同時に死んだ (またはタイムアップ) ら2人とも死亡アニメへ進み、共有残機 -1
+ *  してチェックポイントから復活する (onDeath 側で処理)。ソロは従来通り。 */
+function dieSlot(w: World, p: Player, slot: 1 | 2, timeUp = false) {
+  if (p.dead || p.bubbleT > 0) return;
+  if (!w.coop) {
+    // ソロ: dieSlot は P1 からしか呼ばれないので従来の die と同じ。
+    die(w, timeUp);
+    return;
+  }
+  pushCoopEvent(w, { kind: "death", x: p.x, y: p.y, by: slot });
+  const other = slot === 1 ? w.player2 : w.player;
+  const otherAlive = !!other && !other.dead && other.bubbleT <= 0;
+  if (timeUp || !otherAlive) {
+    // 両方同時に死んだ: 2人とも死亡アニメへ (共有残機は onDeath で -1)。
+    for (const pp of [w.player, w.player2]) {
+      if (!pp || pp.dead) continue;
+      pp.dead = true;
+      pp.deadT = 0;
+      pp.vy = -560;
+      pp.vx = 0;
+      pp.crouching = false;
+      pp.bubbleT = 0;
+    }
+    w.timeUp = timeUp;
+    playSfx(w.muted, "death");
+  } else {
+    // 片方だけ: シャボン玉で復活 (死なない。残機は減らない)。
+    startCoopBubble(w, p);
   }
 }
 
@@ -2538,21 +2760,32 @@ function die(w: World, timeUp = false) {
   playSfx(w.muted, "death");
 }
 
-function startClear(w: World) {
+function startClear(w: World, opts?: { top?: boolean; fireworks?: number; reduced?: boolean }) {
   if (w.clearing) return;
   w.clearing = true;
   w.clearT = 0;
   w.clearPhase = 0;
   w.flagDrop = 0;
   const p = w.player;
-  w.touchY = p.y;
+  // 協力時: 旗に先に着いた方の高さでボーナスを決める。top ならてっぺん扱い。
+  w.touchY = opts?.top ? 2 * TILE : w.coop && w.coopFlag.started ? w.coopFlag.touchY : p.y;
   p.x = w.flagPx + 14 - p.w - 2; // 旗の左側にくっつく
   p.vx = 0;
   p.vy = 0;
+  // 協力時: 旗に着いていた P2 も旗の位置へ。
+  const p2s = w.player2;
+  if (w.coop && p2s && w.coopFlag.p2) {
+    p2s.x = w.flagPx + 14 - p2s.w - 2;
+    p2s.vx = 0;
+    p2s.vy = 0;
+  }
   // 本家通り、タイマーの 1 の位が 1・3・6 なら花火 (各 +500)
   const ones = Math.floor(w.timeLeft) % 10;
-  w.fireworkLeft = ones === 1 ? 1 : ones === 3 ? 3 : ones === 6 ? 6 : 0;
+  w.fireworkLeft =
+    opts?.fireworks ?? (ones === 1 ? 1 : ones === 3 ? 3 : ones === 6 ? 6 : 0);
+  if (opts?.reduced) w.fireworkLeft = 0;
   w.fireworkT = 0.6;
+  pushCoopEvent(w, { kind: "goal", x: w.flagPx, y: w.touchY });
   playSfx(w.muted, "flag");
 }
 
@@ -2564,8 +2797,10 @@ function finishClear(w: World): { heightBonus: number; timeBonus: number } {
   const tier = frac >= 0.95 ? 5 : frac >= 0.75 ? 4 : frac >= 0.5 ? 3 : frac >= 0.3 ? 2 : frac >= 0.15 ? 1 : 0;
   const heightBonus = FLAG_BONUS[tier];
   const timeBonus = Math.max(0, Math.ceil(w.timeLeft)) * 10;
-  w.score += heightBonus + timeBonus;
-  return { heightBonus, timeBonus };
+  // 協力で旗の待ち時間切れ (ソロクリア): 高さボーナス半減。
+  const hb = w.coopClearReduced ? Math.floor(heightBonus / 2) : heightBonus;
+  w.score += hb + timeBonus;
+  return { heightBonus: hb, timeBonus };
 }
 
 /** クッパを倒す (火の玉5発 or スター接触)。橋が崩れてクリア演出へ。 */
@@ -2605,7 +2840,8 @@ function updateBoss(w: World, dt: number) {
   if (!b || !b.alive || w.bossClear) return;
   const spec = w.level.spec.boss;
   if (!spec) return;
-  const p = w.player;
+  // クッパの狙い先: 最も近い生きているプレイヤー (ソロは常に P1)。
+  const p = nearestPlayerTo(w, b.x, b.y);
   b.t += dt;
   if (b.flash > 0) b.flash -= dt;
   if (!b.active) {
@@ -2664,15 +2900,17 @@ function updateBoss(w: World, dt: number) {
     });
     playSfx(w.muted, "fire");
   }
-  // プレイヤーとの接触 (踏んでもダメージ。本家通り)
-  if (rectsOverlap(p.x, p.y, p.w, p.h, b.x, b.y, b.w, b.h)) {
-    if (p.star > 0) {
+  // プレイヤーとの接触 (踏んでもダメージ。本家通り)。どちらかが触れても発動。
+  for (const pp of alivePlayers(w)) {
+    if (!rectsOverlap(pp.x, pp.y, pp.w, pp.h, b.x, b.y, b.w, b.h)) continue;
+    if (pp.star > 0) {
       b.hp = 0;
       killBowser(w);
     } else {
-      hurtPlayer(w);
-      // 小マリオで触れて死んだ場合、死亡ジャンプ (-560) を上書きしない
-      if (!p.dead) p.vy = -320; // 少し跳ね返す
+      hurtPlayerSlot(w, pp, pp === w.player ? 1 : 2);
+      // 小マリオで触れて死んだ場合、死亡ジャンプ (-560) を上書きしない。
+      // シャボン玉に入った場合も跳ね返さない。
+      if (!pp.dead && pp.bubbleT <= 0) pp.vy = -320; // 少し跳ね返す
     }
   }
   // 斧に触れたとき、または斧のラインを橋の高さで越えたときだけ橋が崩れる。
@@ -2681,28 +2919,40 @@ function updateBoss(w: World, dt: number) {
   const axePx = spec.axeX * TILE;
   const axeTop = (GROUND_ROW - 1) * TILE - 50;
   const axeBottom = (GROUND_ROW - 1) * TILE - 2;
-  const touchesAxe = rectsOverlap(p.x, p.y, p.w, p.h, axePx - 4, axeTop, 28, axeBottom - axeTop);
-  const crossesAtBridge = p.x >= axePx - 4 && p.y + p.h >= (GROUND_ROW - 1) * TILE - 4;
-  if (touchesAxe || crossesAtBridge) startBossClear(w);
+  // どちらかのプレイヤーが斧に触れた (または橋の高さで斧のラインを越えた) ときだけ
+  // 橋が崩れる。斧の上をジャンプで飛び越えてもクリアにならない (196T N8)。
+  const axeHit = alivePlayers(w).some(
+    (pp) =>
+      rectsOverlap(pp.x, pp.y, pp.w, pp.h, axePx - 4, axeTop, 28, axeBottom - axeTop) ||
+      (pp.x >= axePx - 4 && pp.y + pp.h >= (GROUND_ROW - 1) * TILE - 4),
+  );
+  if (axeHit) startBossClear(w);
 }
 
 /** ファイアバーの更新。腕を回し、火の玉がプレイヤーに触れたらダメージ。
  *  腕に沿って 16px 間隔に火の玉を並べ、円 vs プレイヤー矩形で判定する。
  *  スター無敵中は hurtPlayer が弾く (敵接触と同じ扱い)。 */
 function updateFirebars(w: World, dt: number) {
-  const p = w.player;
-  if (p.dead) return;
+  const targets = alivePlayers(w);
+  if (targets.length === 0) return;
   for (const f of w.firebars) {
     f.angle += f.speed * f.dir * dt;
     for (let d = 16; d <= f.len; d += 16) {
       const bx = f.cx + Math.cos(f.angle) * d;
       const by = f.cy + Math.sin(f.angle) * d;
-      const nx = Math.max(p.x, Math.min(bx, p.x + p.w));
-      const ny = Math.max(p.y, Math.min(by, p.y + p.h));
-      const dx = bx - nx;
-      const dy = by - ny;
-      if (dx * dx + dy * dy < 10 * 10) {
-        hurtPlayer(w);
+      let hit: Player | null = null;
+      for (const pp of targets) {
+        const nx = Math.max(pp.x, Math.min(bx, pp.x + pp.w));
+        const ny = Math.max(pp.y, Math.min(by, pp.y + pp.h));
+        const dx = bx - nx;
+        const dy = by - ny;
+        if (dx * dx + dy * dy < 10 * 10) {
+          hit = pp;
+          break;
+        }
+      }
+      if (hit) {
+        hurtPlayerSlot(w, hit, hit === w.player ? 1 : 2);
         break;
       }
     }
@@ -2734,199 +2984,268 @@ function updateFx(w: World, dt: number) {
   w.squashes = w.squashes.filter((s) => s.t < 0.3);
 }
 
-// ---- メイン更新 ----
 
-function update(
-  w: World,
-  dt: number,
-  onClear: (info: { heightBonus: number; timeBonus: number }) => void,
-  onDeath: () => void,
-  onWarp: (stageIdx: number) => void,
-  onCoinRoom: () => void,
-  onBonusExit: () => void,
-) {
-  w.time += dt;
-  w.stageT += dt;
-  if (w.starGetT > 0) w.starGetT -= dt; // スター取得時の画面フラッシュ
-  if (w.respawnSafeT > 0) w.respawnSafeT -= dt;
-  updateFx(w, dt);
-  const p = w.player;
+// ---- 協力プレイ (ホスト権威。ソロでは w.coop が null で全て無効) ----
 
-  // 死亡アニメ
-  if (p.dead) {
-    p.deadT += dt;
-    p.vy = Math.min(p.vy + GRAV_ITEM * dt, MAX_FALL);
-    p.y += p.vy * dt;
-    if (p.deadT > 2.4) onDeath();
-    return;
-  }
+/** 協力プレイのイベントをキューに入れる (ソロでは何もしない)。
+ *  ホストが serializeCoopSnapshot で吸い出してゲストへ送る。 */
+function pushCoopEvent(w: World, ev: CoopEvent): void {
+  if (!w.coop) return;
+  w.coopEvents.push(ev);
+}
 
-  // クリア演出
-  if (w.clearing) {
-    w.clearT += dt;
-    const groundY = GROUND_ROW * TILE;
-    // 花火 (タイマーの 1 の位が 1・3・6 のとき。本家通り各 +500)
-    if (w.fireworkLeft > 0) {
-      w.fireworkT -= dt;
-      if (w.fireworkT <= 0) {
-        w.fireworkT = 0.45;
-        w.fireworkLeft -= 1;
-        const fx = w.flagPx + 4 * TILE + (Math.random() - 0.5) * 260;
-        const fy = 60 + Math.random() * 120;
-        w.fireworks.push({ x: fx, y: fy, t: 0 });
-        addScore(w, 500, fx, fy, "+500");
-        playSfx(w.muted, "pop");
-      }
-    }
-    for (const fw of w.fireworks) fw.t += dt;
-    w.fireworks = w.fireworks.filter((fw) => fw.t < 0.9);
-    if (w.clearPhase === 0) {
-      p.y = Math.min(p.y + 150 * dt, groundY - p.h);
-      w.flagDrop = Math.min(w.flagDrop + 150 * dt, groundY - 3 * TILE);
-      if (p.y + p.h >= groundY - 0.5) {
-        p.y = groundY - p.h;
-        w.clearPhase = 1;
-        w.clearT = 0;
-        // 本家通り、旗から降りて城へ歩き始めるタイミングでクリアのファンファーレが鳴る
-        playSfx(w.muted, "clear");
-      }
-    } else if (!w.thankYou) {
-      // 城へ歩く。扉に着いたら中に入って THANK YOU MARIO!
-      p.x += 90 * dt;
-      p.runPhase += dt * 10;
-      const doorX = w.flagPx + 4 * TILE + 48;
-      if (p.x + p.w / 2 >= doorX) {
-        w.thankYou = true;
-        w.clearT = 0;
-      }
-    } else if (w.clearT > 1.4) {
-      onClear(finishClear(w));
-    }
-    return;
-  }
+/** 協力プレイの通知を画面に一時表示する (ソロでは何もしない)。 */
+function coopSetNotice(w: World, text: string, secs = 4): void {
+  if (!w.coop) return;
+  w.coopNotice = text;
+  w.coopNoticeT = secs;
+}
 
-  // クッパ撃破後の演出 (橋が崩れ、右の足場へ滑ってクリア)
-  if (w.bossClear) {
-    w.bossClear.t += dt;
-    const spec = w.level.spec.boss;
-    const targetX = spec ? (spec.bridgeEnd + 2) * TILE : p.x + 200;
-    p.vy = 0;
-    p.x = Math.min(targetX, p.x + 400 * dt);
-    p.runPhase += dt * 10;
-    if (w.boss && w.boss.falling) {
-      const b = w.boss;
-      b.vy = Math.min(b.vy + GRAV_ITEM * dt, MAX_FALL);
-      b.y += b.vy * dt;
-      if (b.y > LEVEL_ROWS * TILE + 80) b.alive = false;
-    }
-    updateFx(w, dt);
-    if (w.bossClear.t > 1.2) onClear(finishBossClear(w));
-    return;
-  }
+/** 生きているプレイヤー (死・シャボン玉中を除く)。敵の狙い・接触判定用。 */
+function alivePlayers(w: World): Player[] {
+  const out: Player[] = [];
+  if (!w.player.dead && w.player.bubbleT <= 0) out.push(w.player);
+  const p2 = w.player2;
+  if (p2 && !p2.dead && p2.bubbleT <= 0) out.push(p2);
+  return out;
+}
 
-  // ワープ中 (土管に入った)
-  if (w.warping) {
-    w.warping.t += dt;
-    // N4: 土管に沈んでいく (1 秒で 60px。描画側で土管の上端より下を隠す)
-    p.y += 60 * dt;
-    updateFx(w, dt);
-    if (w.warping.t > 1.0) {
-      const to = w.warping.toWorld;
-      w.warping = null;
-      onWarp(stageIndexById(`${to}-1`));
-    }
-    return;
-  }
-
-  // コイン部屋に入る途中 (土管に沈む)
-  if (w.coinRoom) {
-    w.coinRoom.t += dt;
-    // N4: 土管に沈んでいく
-    p.y += 60 * dt;
-    updateFx(w, dt);
-    if (w.coinRoom.t > 1.0) {
-      w.coinRoom = null;
-      onCoinRoom();
-    }
-    return;
-  }
-
-  // コイン部屋の出口の土管から元のステージへ戻る途中
-  if (w.bonusExit) {
-    w.bonusExit.t += dt;
-    // N4: 土管に沈んでいく
-    p.y += 60 * dt;
-    updateFx(w, dt);
-    if (w.bonusExit.t > 1.0) {
-      w.bonusExit = null;
-      onBonusExit();
-    }
-    return;
-  }
-
-  // N5: ステージ開始バナー (1.6 秒) の表示中は入力・移動を止める。
-  // タイマー・敵・プレイヤー全て止まる (バナーが消えてから動き出す)。
-  if (w.stageT < 1.6) return;
-
-  // 196Z4: リフトを進める (プレイヤー物理の前に動かし、運搬量 dx/dy を決める)。
-  updateLifts(w, dt);
-
-  // タイマー (本家通り、タイマー表示の 1 秒 = 0.4 実秒で進む)
-  w.timeLeft -= dt * TIMER_RATE;
-  // ポドブー: 城ステージで溶岩から定期的に飛び出す
-  if (w.level.spec.theme === "castle" && !p.dead && !w.clearing && !w.bossClear) {
-    w.podobooT -= dt;
-    if (w.podobooT <= 0) {
-      w.podobooT = 2.0 + Math.random() * 1.5;
-      spawnPodoboo(w);
+/** (x, y) に一番近い生きているプレイヤー。敵 AI の狙い先。ソロは常に P1。 */
+function nearestPlayerTo(w: World, x: number, y: number): Player {
+  const ps = alivePlayers(w);
+  if (ps.length === 0) return w.player;
+  let best = ps[0];
+  let bestD = (best.x - x) * (best.x - x) + (best.y - y) * (best.y - y);
+  for (const pp of ps.slice(1)) {
+    const d = (pp.x - x) * (pp.x - x) + (pp.y - y) * (pp.y - y);
+    if (d < bestD) {
+      best = pp;
+      bestD = d;
     }
   }
-  // キラー砲台 (hard2): 砲台が画面内にある間、2.2〜3.0 秒ごとにキラーを左へ発射する。
-  // 画面内のキラーは 6 体まで (弾幕になりすぎないよう)。
-  if (!p.dead && !w.clearing && !w.bossClear) {
-    const cannons = w.level.spec.cannons ?? [];
-    for (let ci = 0; ci < cannons.length; ci++) {
-      const c = cannons[ci];
-      const cx = c.x * TILE;
-      if (cx < w.cameraX - 64 || cx > w.cameraX + VIEW_W + 64) continue;
-      w.cannonT[ci] -= dt;
-      if (w.cannonT[ci] <= 0) {
-        w.cannonT[ci] = 2.2 + Math.random() * 0.8;
-        const actives = w.enemies.filter((e) => e.alive && e.kind === "bullet").length;
-        if (actives < 6) {
-          w.enemies.push({
-            kind: "bullet",
-            x: cx - 30,
-            y: (GROUND_ROW - c.h) * TILE + 3,
-            vx: -150,
-            vy: 0,
-            w: 30,
-            h: 26,
-            alive: true,
-            onGround: false,
-            active: true,
-            shell: false,
-            shellMoving: false,
-            t: 0,
-            baseY: 0,
-            state: 0,
-            t2: 0,
-          });
-          playSfx(w.muted, "pop");
+  return best;
+}
+
+/** シャボン玉に入れる (片方だけ死んだとき。残機は減らない)。 */
+function startCoopBubble(w: World, p: Player): void {
+  p.bubbleT = COOP_BUBBLE_SECONDS;
+  p.vx = 0;
+  p.vy = 0;
+  p.crouching = false;
+  p.climbing = false;
+  p.standLift = null;
+}
+
+/** シャボン玉の進行。3秒かけて相方の位置へ漂い、着いたら無敵付きで復活する。
+ *  相方も死んでいる・いない場合はその場で復活する (両方死亡は dieSlot 側で処理)。 */
+function tickCoopBubble(w: World, p: Player, partner: Player | null, dt: number): void {
+  if (p.bubbleT <= 0) return;
+  p.bubbleT -= dt;
+  p.vx = 0;
+  p.vy = 0;
+  if (partner && !partner.dead && partner.bubbleT <= 0) {
+    const tx = partner.x;
+    const ty = partner.y - 8;
+    const k = Math.min(1, dt * 2.2);
+    p.x += (tx - p.x) * k;
+    p.y += (ty - p.y) * k;
+  }
+  if (p.bubbleT <= 0) {
+    p.bubbleT = 0;
+    if (partner && !partner.dead && partner.bubbleT <= 0) {
+      p.x = partner.x;
+      p.y = partner.y - 4;
+    }
+    p.invuln = 2;
+  }
+}
+
+/** ゲートを開く (タイルを消す)。 */
+function openCoopGate(w: World, g: CoopGateRuntime): void {
+  g.open = true;
+  g.remain = COOP_GATE_OPEN_SECONDS;
+  for (let dx = 0; dx < g.w; dx++) {
+    for (let dy = 0; dy < g.h; dy++) setTile(w, g.x + dx, g.y + dy, ".");
+  }
+}
+
+/** ゲートを閉じる (タイルを "G" に戻す)。 */
+function closeCoopGate(w: World, g: CoopGateRuntime): void {
+  g.open = false;
+  g.remain = 0;
+  for (let dx = 0; dx < g.w; dx++) {
+    for (let dy = 0; dy < g.h; dy++) setTile(w, g.x + dx, g.y + dy, "G");
+  }
+}
+
+/** スイッチ・ゲート・チームブロックの光・通知の進行 (協力時のみ。毎フレーム)。 */
+function updateCoopGizmos(w: World, dt: number): void {
+  if (!w.coop) return;
+  const players = alivePlayers(w);
+  for (const sw of w.coopSwitches) {
+    const px = sw.x * TILE;
+    const py = sw.y * TILE;
+    // プレートの上に立っている (足の下 10px がプレートのタイルに重なる)。
+    const standing = players.some(
+      (pp) => pp.onGround && rectsOverlap(pp.x, pp.y + pp.h - 10, pp.w, 10, px, py, TILE, TILE),
+    );
+    sw.pressed = standing;
+    if (standing) {
+      const g = w.coopGates.find((gg) => gg.id === sw.gateId);
+      if (g) {
+        if (!g.open) {
+          openCoopGate(w, g);
+          pushCoopEvent(w, { kind: "switch", x: px, y: py });
+          playSfx(w.muted, "checkpoint");
         }
+        // 踏んでいる間は 6 秒を保つ (離れてからカウントダウン)。
+        g.remain = COOP_GATE_OPEN_SECONDS;
       }
     }
   }
-  if (w.timeLeft <= 0) {
-    w.timeLeft = 0;
-    die(w, true);
+  for (const g of w.coopGates) {
+    if (!g.open) continue;
+    // ゲート内にプレイヤーがいる間は閉じない (挟まって詰むのを防ぐ)。
+    const inside = players.some((pp) =>
+      rectsOverlap(pp.x, pp.y, pp.w, pp.h, g.x * TILE, g.y * TILE, g.w * TILE, g.h * TILE),
+    );
+    if (inside) {
+      g.remain = Math.max(g.remain, 0.5);
+      continue;
+    }
+    g.remain -= dt;
+    if (g.remain <= 0) closeCoopGate(w, g);
+  }
+  for (const tb of w.coopTeamBlocks) {
+    if (tb.lit) {
+      tb.litT -= dt;
+      if (tb.litT <= 0) {
+        tb.lit = false;
+        tb.litT = 0;
+      }
+    }
+  }
+  if (w.coopNoticeT > 0) {
+    w.coopNoticeT -= dt;
+    if (w.coopNoticeT <= 0) w.coopNotice = null;
+  }
+}
+
+/** プレイヤー同士の当たり判定 (協力時のみ)。
+ *  上から落ちてきた方は相手の上に立てる (持ち上げ。相手が動けば一緒に運ばれる)。
+ *  横方向は柔らかく押し合う (めり込みの半分ずつ解消。速度は変えない)。 */
+function resolvePlayerCollision(w: World): void {
+  const a = w.player;
+  const b = w.player2;
+  if (!b || a.dead || b.dead || a.bubbleT > 0 || b.bubbleT > 0) return;
+  // 接している (重なり 0 を含む) 場合だけ判定する。rectsOverlap は
+  // ぴったり接した状態を「重なりなし」と返すので、ここでは自前で計算する。
+  const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  if (overlapX <= 0 || overlapY < 0) return;
+  // 上から落ちてきた方は相手の上に立つ。足が相手の上端に接している
+  // (重なり 0) 場合も着地扱いにしないと、立つ→重力で少し沈む→
+  // 重なりが 8px に達するまで立たない、を繰り返して沈み込みが目立つ。
+  const aFallingOnB = a.vy >= 0 && a.prevY + a.h <= b.y + 12 && a.y + a.h >= b.y - 1;
+  const bFallingOnA = b.vy >= 0 && b.prevY + b.h <= a.y + 12 && b.y + b.h >= a.y - 1;
+  if (aFallingOnB && !bFallingOnA) {
+    a.y = b.y - a.h;
+    a.vy = 0;
+    a.onGround = true;
+    a.coyote = COYOTE;
+    a.standLift = null;
+    a.x += b.x - b.prevX; // 下のプレイヤーの移動に合わせて運ぶ
     return;
   }
+  if (bFallingOnA && !aFallingOnB) {
+    b.y = a.y - b.h;
+    b.vy = 0;
+    b.onGround = true;
+    b.coyote = COYOTE;
+    b.standLift = null;
+    b.x += a.x - a.prevX;
+    return;
+  }
+  // 横方向は柔らかく押し合う (かすめただけのときは押さない)。
+  if (overlapY < 8) return;
+  if (overlapX > 0) {
+    const push = overlapX / 2;
+    if (a.x < b.x) {
+      a.x -= push;
+      b.x += push;
+    } else {
+      a.x += push;
+      b.x -= push;
+    }
+  }
+}
 
+/** ゲストがスナップショットのイベントで鳴らす SFX (ホストはエンジン側で鳴らし済み。
+ *  ゲストは update() を回さないのでエンジン音は出ない。ここだけ鳴らす)。 */
+function playCoopEventSfx(muted: boolean, ev: CoopEvent): void {
+  switch (ev.kind) {
+    case "coin":
+      playSfx(muted, "coin");
+      break;
+    case "stomp":
+      playSfx(muted, "stomp");
+      break;
+    case "power":
+      playSfx(muted, "power");
+      break;
+    case "death":
+      playSfx(muted, "death");
+      break;
+    case "goal":
+      playSfx(muted, "flag");
+      break;
+    case "switch":
+      playSfx(muted, "checkpoint");
+      break;
+    case "teambreak":
+      playSfx(muted, "break");
+      break;
+    case "1up":
+      playSfx(muted, "oneup");
+      break;
+  }
+}
+
+/** プレイヤー1人分の物理 (ジャンプ・横移動・ツタ・ファイアボール・重力・着地)。
+ *  update() から抽出。ソロは P1 だけ、協力時は P1・P2 両方に同じ関数を使う。
+ *  スロットごとの状態 (ジャンプキュー・火の玉・ダッシュ猶予・泳ぎ) は
+ *  P1 が World の共有フィールド、P2 が *2 フィールド。 */
+function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: number): void {
+  if (p.dead || p.bubbleT > 0) return;
+  const getJq = () => (slot === 1 ? w.jumpQueued : w.jumpQueued2);
+  const setJq = (v: boolean) => {
+    if (slot === 1) w.jumpQueued = v;
+    else w.jumpQueued2 = v;
+  };
+  const getFq = () => (slot === 1 ? w.fireQueued : w.fireQueued2);
+  const setFq = (v: boolean) => {
+    if (slot === 1) w.fireQueued = v;
+    else w.fireQueued2 = v;
+  };
+  const getRunT = () => (slot === 1 ? w.runT : w.runT2);
+  const setRunT = (v: number) => {
+    if (slot === 1) w.runT = v;
+    else w.runT2 = v;
+  };
+  const getFc = () => (slot === 1 ? w.fireCooldown : w.fireCooldown2);
+  const setFc = (v: number) => {
+    if (slot === 1) w.fireCooldown = v;
+    else w.fireCooldown2 = v;
+  };
+  const getSwimT = () => (slot === 1 ? w.swimT : w.swimT2);
+  const setSwimT = (v: number) => {
+    if (slot === 1) w.swimT = v;
+    else w.swimT2 = v;
+  };
   // ジャンプ入力 (バッファ + コヨーテタイム)
-  if (w.jumpQueued) {
+  if (getJq()) {
     p.jumpBuffer = JUMP_BUFFER;
-    w.jumpQueued = false;
+    setJq(false);
   }
   if (p.jumpBuffer > 0) p.jumpBuffer -= dt;
   if (p.coyote > 0) p.coyote -= dt;
@@ -2951,21 +3270,20 @@ function update(
       });
     }
   }
-  if (w.fireCooldown > 0) w.fireCooldown -= dt;
-  if (w.swimT > 0) w.swimT -= dt;
+  if (getFc() > 0) setFc(getFc() - dt);
+  if (getSwimT() > 0) setSwimT(getSwimT() - dt);
 
   // 横移動 (本家の摩擦テーブル通り)。加速はゆっくりで、離すと滑り、
   // 逆方向に入力するとスキッド (2 倍のブレーキ + 土煙)。
-  const inp = w.input;
   const swim = w.level.spec.theme === "water";
   // ダッシュの猶予 (B を押しながら地上で進む方向を押すと 10F セットされ、
   // 条件が外れると 1F ずつ減る。本家通り)
   const dirHeld = inp.left !== inp.right; // 左右どちらかだけ押している
   const movingDir = p.vx > 0 ? 1 : p.vx < 0 ? -1 : 0;
   const inputDir = inp.right && !inp.left ? 1 : inp.left && !inp.right ? -1 : 0;
-  if (inp.run && p.onGround && dirHeld) w.runT = RUN_GRACE;
-  else if (w.runT > 0) w.runT -= dt;
-  const dashing = inp.run || w.runT > 0;
+  if (inp.run && p.onGround && dirHeld) setRunT(RUN_GRACE);
+  else if (getRunT() > 0) setRunT(getRunT() - dt);
+  const dashing = inp.run || getRunT() > 0;
   // RunningSpeed は粘着性: 1.75 px/f 以上でセットされ、進む方向を押しながら
   // 1.75 未満に落ちたときにだけ解除される (本家通り)。
   if (Math.abs(p.vx) >= JUMP_SPEED_STEPS[3]) p.runningSpeed = true;
@@ -3110,19 +3428,20 @@ function update(
     p.coyote = 0;
     p.jumpBuffer = 0;
     playSfx(w.muted, p.big ? "jumpBig" : "jump");
-  } else if (swim && p.jumpBuffer > 0 && w.swimT <= 0) {
+  } else if (swim && p.jumpBuffer > 0 && getSwimT() <= 0) {
     // 水中: 地面がなくてもジャンプボタンで一かき泳ぐ
     p.vy = SWIM_STROKE;
     p.jumpBuffer = 0;
-    w.swimT = SWIM_STROKE_CD;
+    setSwimT(SWIM_STROKE_CD);
     playSfx(w.muted, "swim");
   }
 
   // ファイアボール発射 (ファイアマリオ時、Xキー / 🔥ボタン)
-  if (w.fireQueued) {
-    w.fireQueued = false;
-    if (p.fire && !p.dead && w.fireCooldown <= 0) {
-      const active = w.fireballs.filter((f) => f.active).length;
+  if (getFq()) {
+    setFq(false);
+    if (p.fire && !p.dead && getFc() <= 0) {
+      // 火の玉は1人2発まで (本家通り)。協力時はスロットごとに数える。
+      const active = w.fireballs.filter((f) => f.active && f.owner === slot).length;
       if (active < FIREBALL_MAX) {
         w.fireballs.push({
           x: p.x + p.w / 2 + p.facing * 14,
@@ -3133,8 +3452,9 @@ function update(
           h: 10,
           active: true,
           bounces: 0,
+          owner: slot,
         });
-        w.fireCooldown = FIRE_COOLDOWN;
+        setFc(FIRE_COOLDOWN);
         playSfx(w.muted, "fire");
       }
     }
@@ -3142,6 +3462,7 @@ function update(
 
   // 移動前の y を保存 (踏みつけ判定: 前フレームの足が敵の上端より上にあれば踏み)
   p.prevY = p.y;
+  p.prevX = p.x;
   const vyBefore = p.vy;
   const wasGround = p.onGround;
   p.onGround = false;
@@ -3229,7 +3550,7 @@ function update(
     p.coyote = COYOTE;
     p.vy = 0;
   }
-  if (res.bump) activateBlock(w, res.bump.tx, res.bump.ty);
+  if (res.bump) activateBlock(w, res.bump.tx, res.bump.ty, p, slot);
   // スプリング (hard2): バネの上に着地すると大きく跳ねる (初速 -880)。
   // ジャンプボタンを押していればさらに高く (-960)。着地のたびに発動する。
   if (res.landed) {
@@ -3256,11 +3577,402 @@ function update(
     }
   }
   if (p.onGround && Math.abs(p.vx) > 20) p.runPhase += dt * Math.abs(p.vx) * 0.06;
+}
+
+/** プレイヤー1人分の敵接触 (踏み・甲羅蹴り・ダメージ)。協力時は P1・P2 両方に呼ぶ。 */
+function handlePlayerEnemyContact(w: World, pp: Player, slot: 1 | 2): void {
+  if (pp.dead || pp.bubbleT > 0) return;
+  const jumpHeld = slot === 1 ? w.input.jump : w.input2.jump;
+  let stompedThisFrame = false;
+  for (const e of w.enemies) {
+    if (!e.alive) continue;
+    if (!rectsOverlap(pp.x, pp.y, pp.w, pp.h, e.x, e.y, e.w, e.h)) continue;
+    // スター無敵: 触れた敵はすべて倒す (パックンも)
+    if (pp.star > 0) {
+      e.alive = false;
+      w.squashes.push({ x: e.x, y: e.y + e.h - 8, w: e.w, t: 0 });
+      addScore(w, 100, e.x + e.w / 2, e.y, "+100");
+      playSfx(w.muted, "stomp");
+      continue;
+    }
+    // パックンフラワーは踏めない (本家通り、触れたらダメージ)
+    if (e.kind === "piranha") {
+      hurtPlayerSlot(w, pp, slot);
+      if (pp.dead) return;
+      continue;
+    }
+    // 踏みつけ判定: 落下中で、前フレームの足が敵の上端より上にあったか、
+    // または今の足が敵の上半分にある場合に踏み。本家は上から踏めば敵が死ぬ。
+    // 甲羅は背が低い (20px) ので、高速落下で深くめり込んでも上からなら踏みにする
+    // (本家通り、動く甲羅も上から踏めば止まる)。止まった甲羅はそもそも無害。
+    const stomp =
+      pp.vy > 0 &&
+      (pp.prevY + pp.h <= e.y + 14 ||
+        pp.y + pp.h - e.y < e.h * 0.5 ||
+        (e.shell && pp.y + pp.h - e.y < e.h));
+    // 連鎖踏み: トゲゾー・ゲッソーは踏めないので対象外 (パックンは上の分岐で処理済み)
+    const chainStomp =
+      stompedThisFrame && e.kind !== "spiny" && e.kind !== "blooper";
+    if (stomp || chainStomp) {
+      const kindBefore = e.kind;
+      const shellBefore = e.shell;
+      stompEnemy(w, e, pp, jumpHeld, slot);
+      stompedThisFrame = true;
+      if (!e.alive || e.shell !== shellBefore || e.kind !== kindBefore) {
+        pushCoopEvent(w, { kind: "stomp", x: e.x, y: e.y, by: slot });
+      }
+    } else if (e.shell && !e.shellMoving) {
+      e.shellMoving = true;
+      e.vx = (pp.x + pp.w / 2 < e.x + e.w / 2 ? 1 : -1) * 600;
+      playSfx(w.muted, "kick");
+    } else {
+      hurtPlayerSlot(w, pp, slot);
+    }
+    if (pp.dead) return;
+  }
+
+}
+
+/** プレイヤー1人分のキノコ取得。移動は update() 側のループが1回だけ行う。 */
+function handleMushroomPickup(w: World, pp: Player, slot: 1 | 2): void {
+  if (pp.dead || pp.bubbleT > 0) return;
+  for (const m of w.mushrooms) {
+    if (!m.active || m.rising > 0) continue;
+    if (rectsOverlap(pp.x, pp.y, pp.w, pp.h, m.x, m.y, m.w, m.h)) {
+      m.active = false;
+      if (m.kind === "oneup") {
+        // 1UP キノコ: 残機 +1 (本家通り)
+        w.lives += 1;
+        w.texts.push({ x: pp.x + pp.w / 2, y: pp.y - 20, text: "1UP!", life: 1.4, color: "#7CFC00" });
+        playSfx(w.muted, "oneup");
+        pushCoopEvent(w, { kind: "1up", x: pp.x, y: pp.y, by: slot });
+        continue;
+      }
+      addScore(w, 1000, m.x, m.y, "+1000");
+      pushCoopEvent(w, { kind: "power", x: m.x, y: m.y, by: slot });
+      if (m.kind === "star") {
+        // 本家にスター取得の効果音はない。スター BGM が即始まるのが合図
+        // (syncBgm が star フラグでテーマを切り替える)。196U で除去。
+        pp.star = STAR_TIME;
+        // C ラウンド: 取得時の画面フラッシュ (0.35 秒)
+        w.starGetT = 0.35;
+        w.texts.push({
+          x: pp.x + pp.w / 2,
+          y: pp.y - 20,
+          text: "スター！無敵！",
+          life: 1.2,
+          color: "#ffd94a",
+        });
+      } else if (m.kind === "fire") {
+        playSfx(w.muted, "power");
+        if (!pp.big) {
+          pp.big = true;
+          // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
+          if (pp.crouching) {
+            pp.y -= CROUCH_H - SMALL_H;
+            pp.h = CROUCH_H;
+          } else {
+            pp.y -= BIG_H - SMALL_H;
+            pp.h = BIG_H;
+          }
+        }
+        pp.fire = true;
+        w.texts.push({
+          x: pp.x + pp.w / 2,
+          y: pp.y - 20,
+          text: "ファイアマリオ！",
+          life: 1.2,
+          color: "#ff7b1c",
+        });
+      } else {
+        playSfx(w.muted, "power");
+        if (!pp.big) {
+          pp.big = true;
+          // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
+          if (pp.crouching) {
+            pp.y -= CROUCH_H - SMALL_H;
+            pp.h = CROUCH_H;
+          } else {
+            pp.y -= BIG_H - SMALL_H;
+            pp.h = BIG_H;
+          }
+        }
+      }
+      for (let i = 0; i < 10; i++) {
+        w.particles.push({
+          x: pp.x + pp.w / 2,
+          y: pp.y + pp.h / 2,
+          vx: (Math.random() - 0.5) * 220,
+          vy: -Math.random() * 200 - 40,
+          life: 0.5,
+          maxLife: 0.5,
+          size: 3,
+          color: "#ff8fb0",
+          grav: 400,
+        });
+      }
+    }
+  }
+}
+
+// ---- メイン更新 ----
+
+function update(
+  w: World,
+  dt: number,
+  onClear: (info: { heightBonus: number; timeBonus: number }) => void,
+  onDeath: () => void,
+  onWarp: (stageIdx: number) => void,
+  onCoinRoom: () => void,
+  onBonusExit: () => void,
+) {
+  w.time += dt;
+  w.stageT += dt;
+  if (w.starGetT > 0) w.starGetT -= dt; // スター取得時の画面フラッシュ
+  if (w.respawnSafeT > 0) w.respawnSafeT -= dt;
+  updateFx(w, dt);
+  const p = w.player;
+
+  // 死亡アニメ
+  if (w.coop) {
+    // 協力: シャボン玉を進める (片方がシャボン玉でももう片方は遊び続けられる)。
+    tickCoopBubble(w, p, w.player2, dt);
+    if (w.player2) tickCoopBubble(w, w.player2, p, dt);
+    const p2d = w.player2;
+    if (p.dead && p2d && p2d.dead) {
+      // 両方同時に死んだ: 2人分の死亡アニメを進め、2.4秒後に onDeath (共有残機 -1)。
+      for (const pp of [p, p2d]) {
+        pp.deadT += dt;
+        pp.vy = Math.min(pp.vy + GRAV_ITEM * dt, MAX_FALL);
+        pp.y += pp.vy * dt;
+      }
+      if (p.deadT > 2.4 && !w.deathReported) {
+        w.deathReported = true;
+        onDeath();
+      }
+      return;
+    }
+    // 片方だけ死んでいる場合 (通常は dieSlot がシャボン玉にするので起きない):
+    // そのプレイヤーのアニメだけ進め、もう片方は下で通常更新する (return しない)。
+    if (p.dead) {
+      p.deadT += dt;
+      p.vy = Math.min(p.vy + GRAV_ITEM * dt, MAX_FALL);
+      p.y += p.vy * dt;
+    } else if (p2d && p2d.dead) {
+      p2d.deadT += dt;
+      p2d.vy = Math.min(p2d.vy + GRAV_ITEM * dt, MAX_FALL);
+      p2d.y += p2d.vy * dt;
+    }
+  } else if (p.dead) {
+    p.deadT += dt;
+    p.vy = Math.min(p.vy + GRAV_ITEM * dt, MAX_FALL);
+    p.y += p.vy * dt;
+    if (p.deadT > 2.4 && !w.deathReported) {
+      w.deathReported = true;
+      onDeath();
+    }
+    return;
+  }
+
+  // クリア演出
+  if (w.clearing) {
+    w.clearT += dt;
+    const groundY = GROUND_ROW * TILE;
+    // 花火 (タイマーの 1 の位が 1・3・6 のとき。本家通り各 +500)
+    if (w.fireworkLeft > 0) {
+      w.fireworkT -= dt;
+      if (w.fireworkT <= 0) {
+        w.fireworkT = 0.45;
+        w.fireworkLeft -= 1;
+        const fx = w.flagPx + 4 * TILE + (Math.random() - 0.5) * 260;
+        const fy = 60 + Math.random() * 120;
+        w.fireworks.push({ x: fx, y: fy, t: 0 });
+        addScore(w, 500, fx, fy, "+500");
+        playSfx(w.muted, "pop");
+      }
+    }
+    for (const fw of w.fireworks) fw.t += dt;
+    w.fireworks = w.fireworks.filter((fw) => fw.t < 0.9);
+    if (w.clearPhase === 0) {
+      p.y = Math.min(p.y + 150 * dt, groundY - p.h);
+      const p2c = w.player2;
+      if (w.coop && p2c && w.coopFlag.p2) {
+        p2c.y = Math.min(p2c.y + 150 * dt, groundY - p2c.h);
+      }
+      w.flagDrop = Math.min(w.flagDrop + 150 * dt, groundY - 3 * TILE);
+      if (p.y + p.h >= groundY - 0.5) {
+        p.y = groundY - p.h;
+        w.clearPhase = 1;
+        w.clearT = 0;
+        // 本家通り、旗から降りて城へ歩き始めるタイミングでクリアのファンファーレが鳴る
+        playSfx(w.muted, "clear");
+      }
+    } else if (!w.thankYou) {
+      // 城へ歩く。扉に着いたら中に入って THANK YOU MARIO!
+      p.x += 90 * dt;
+      p.runPhase += dt * 10;
+      const p2c = w.player2;
+      if (w.coop && p2c && !p2c.dead && p2c.bubbleT <= 0) {
+        p2c.x += 90 * dt;
+        p2c.runPhase += dt * 10;
+      }
+      const doorX = w.flagPx + 4 * TILE + 48;
+      if (p.x + p.w / 2 >= doorX) {
+        w.thankYou = true;
+        w.clearT = 0;
+      }
+    } else if (w.clearT > 1.4) {
+      onClear(finishClear(w));
+    }
+    return;
+  }
+
+  // クッパ撃破後の演出 (橋が崩れ、右の足場へ滑ってクリア)
+  if (w.bossClear) {
+    w.bossClear.t += dt;
+    const spec = w.level.spec.boss;
+    const targetX = spec ? (spec.bridgeEnd + 2) * TILE : p.x + 200;
+    p.vy = 0;
+    p.x = Math.min(targetX, p.x + 400 * dt);
+    p.runPhase += dt * 10;
+    const p2b = w.player2;
+    if (w.coop && p2b && !p2b.dead && p2b.bubbleT <= 0) {
+      p2b.vy = 0;
+      p2b.x = Math.min(targetX, p2b.x + 400 * dt);
+      p2b.runPhase += dt * 10;
+    }
+    if (w.boss && w.boss.falling) {
+      const b = w.boss;
+      b.vy = Math.min(b.vy + GRAV_ITEM * dt, MAX_FALL);
+      b.y += b.vy * dt;
+      if (b.y > LEVEL_ROWS * TILE + 80) b.alive = false;
+    }
+    updateFx(w, dt);
+    if (w.bossClear.t > 1.2) onClear(finishBossClear(w));
+    return;
+  }
+
+  // ワープ中 (土管に入った)
+  if (w.warping) {
+    w.warping.t += dt;
+    // N4: 土管に沈んでいく (1 秒で 60px。描画側で土管の上端より下を隠す)
+    p.y += 60 * dt;
+    updateFx(w, dt);
+    if (w.warping.t > 1.0) {
+      const to = w.warping.toWorld;
+      w.warping = null;
+      onWarp(stageIndexById(`${to}-1`));
+    }
+    return;
+  }
+
+  // コイン部屋に入る途中 (土管に沈む)
+  if (w.coinRoom) {
+    w.coinRoom.t += dt;
+    // N4: 土管に沈んでいく
+    p.y += 60 * dt;
+    updateFx(w, dt);
+    if (w.coinRoom.t > 1.0) {
+      w.coinRoom = null;
+      onCoinRoom();
+    }
+    return;
+  }
+
+  // コイン部屋の出口の土管から元のステージへ戻る途中
+  if (w.bonusExit) {
+    w.bonusExit.t += dt;
+    // N4: 土管に沈んでいく
+    p.y += 60 * dt;
+    updateFx(w, dt);
+    if (w.bonusExit.t > 1.0) {
+      w.bonusExit = null;
+      onBonusExit();
+    }
+    return;
+  }
+
+  // N5: ステージ開始バナー (1.6 秒) の表示中は入力・移動を止める。
+  // タイマー・敵・プレイヤー全て止まる (バナーが消えてから動き出す)。
+  if (w.stageT < 1.6) return;
+
+  // 196Z4: リフトを進める (プレイヤー物理の前に動かし、運搬量 dx/dy を決める)。
+  updateLifts(w, dt);
+
+  // タイマー (本家通り、タイマー表示の 1 秒 = 0.4 実秒で進む)
+  w.timeLeft -= dt * TIMER_RATE;
+  // ポドブー: 城ステージで溶岩から定期的に飛び出す
+  if (
+    w.level.spec.theme === "castle" &&
+    (!p.dead || (w.player2 && !w.player2.dead)) &&
+    !w.clearing &&
+    !w.bossClear
+  ) {
+    w.podobooT -= dt;
+    if (w.podobooT <= 0) {
+      w.podobooT = 2.0 + Math.random() * 1.5;
+      spawnPodoboo(w);
+    }
+  }
+  // キラー砲台 (hard2): 砲台が画面内にある間、2.2〜3.0 秒ごとにキラーを左へ発射する。
+  // 画面内のキラーは 6 体まで (弾幕になりすぎないよう)。
+  if ((!p.dead || (w.player2 && !w.player2.dead)) && !w.clearing && !w.bossClear) {
+    const cannons = w.level.spec.cannons ?? [];
+    for (let ci = 0; ci < cannons.length; ci++) {
+      const c = cannons[ci];
+      const cx = c.x * TILE;
+      if (cx < w.cameraX - 64 || cx > w.cameraX + VIEW_W + 64) continue;
+      w.cannonT[ci] -= dt;
+      if (w.cannonT[ci] <= 0) {
+        w.cannonT[ci] = 2.2 + Math.random() * 0.8;
+        const actives = w.enemies.filter((e) => e.alive && e.kind === "bullet").length;
+        if (actives < 6) {
+          w.enemies.push({
+            kind: "bullet",
+            x: cx - 30,
+            y: (GROUND_ROW - c.h) * TILE + 3,
+            vx: -150,
+            vy: 0,
+            w: 30,
+            h: 26,
+            alive: true,
+            onGround: false,
+            active: true,
+            shell: false,
+            shellMoving: false,
+            t: 0,
+            baseY: 0,
+            state: 0,
+            t2: 0,
+          });
+          playSfx(w.muted, "pop");
+        }
+      }
+    }
+  }
+  if (w.timeLeft <= 0) {
+    w.timeLeft = 0;
+    dieSlot(w, p, 1, true);
+    return;
+  }
+
+  // プレイヤー物理 (P1・P2共通。updatePlayer に抽出済み)
+  updatePlayer(w, p, w.input, 1, dt);
+  const p2 = w.player2;
+  if (w.coop && p2) updatePlayer(w, p2, w.input2, 2, dt);
+  // プレイヤー同士の当たり判定 (協力プレイ専用)
+  if (w.coop && p2) resolvePlayerCollision(w);
+  // ワープ土管などの判定で使う P1 の入力 (updatePlayer に抽出する前の const inp)。
+  const inp = w.input;
+  // スイッチ・ゲート・チームブロックの光・通知の進行 (協力時のみ)。
+  updateCoopGizmos(w, dt);
 
   // 敵の更新
   const spawned: Enemy[] = [];
   for (const e of w.enemies) {
     if (!e.alive) continue;
+    // 敵の狙い先: 最も近い生きているプレイヤー (ソロは常に P1)。
+    const tp = nearestPlayerTo(w, e.x, e.y);
     // 本家通り、画面に入るまで敵は動かない。画面外で歩き続けると亀がクリボーに
     // 追いついて密集し、復活地点に集まってリスキルになるのを防ぐ。
     if (!e.active) {
@@ -3280,7 +3992,7 @@ function update(
     }
     if (e.kind === "lakitu") {
       // ジュゲム: 雲に乗ってプレイヤーの上を漂い、トゲゾーの卵を落とす
-      const targetX = p.x + Math.sin(e.t * 0.7) * 120;
+      const targetX = tp.x + Math.sin(e.t * 0.7) * 120;
       e.x += Math.max(-60, Math.min(60, targetX - e.x)) * dt * 2;
       e.y = e.baseY - e.h / 2 + Math.sin(e.t * 1.8) * 8;
       if (e.t2 <= 0) {
@@ -3293,7 +4005,7 @@ function update(
           // CreateSpiny は横速度を計算するが、jsr SmallBBox が A を壊すバグで
           // 出荷版は真下に落ちる。本ゲームでは意図された挙動を再現する
           // (落下時間でマリオの位置に届く横速度 + 少しのランダム)。
-          const dx = p.x + p.w / 2 - (e.x + e.w / 2);
+          const dx = tp.x + tp.w / 2 - (e.x + e.w / 2);
           const vxEgg =
             Math.max(-180, Math.min(180, dx * 1.8)) + (Math.random() - 0.5) * 40;
           spawned.push({
@@ -3323,7 +4035,7 @@ function update(
       // プレイヤーが土管の上に立っている間は出てこない (本家通り)。
       const cycle = e.t % 4.5;
       const onPipe =
-        p.x + p.w > e.x - 4 && p.x < e.x + e.w + 4 && p.y + p.h <= e.baseY + 6;
+        tp.x + tp.w > e.x - 4 && tp.x < e.x + e.w + 4 && tp.y + tp.h <= e.baseY + 6;
       const out = cycle < 2.2 && !onPipe;
       const targetY = e.baseY - e.h + (out ? 0 : 34);
       e.y += (targetY - e.y) * Math.min(1, dt * 10);
@@ -3348,7 +4060,7 @@ function update(
       // 穴から飛び出すプクプク (本家 2-3/7-3): 穴の底に隠れ、プレイヤーが 14 タイル
       // 以内に来たら放物線で跳ぶ。横移動は小さく (最大 31px)、穴の上に留まる。
       // 穴の底に戻ったらクールダウンしてまた跳ぶ。踏める・火の玉が効く (プクプクと同じ)。
-      const dxp = p.x + p.w / 2 - (e.x + e.w / 2);
+      const dxp = tp.x + tp.w / 2 - (e.x + e.w / 2);
       if (e.state === 0) {
         if (Math.abs(dxp) < 14 * TILE && e.t2 <= 0) {
           e.state = 1;
@@ -3379,7 +4091,7 @@ function update(
     }
     if (e.kind === "blooper") {
       // ゲッソー: プレイヤーに寄ってきて、0.5 秒ごとに勢いよく泳ぐ
-      const dir = p.x + p.w / 2 < e.x + e.w / 2 ? -1 : 1;
+      const dir = tp.x + tp.w / 2 < e.x + e.w / 2 ? -1 : 1;
       e.vx += dir * 24 * dt;
       e.vx = Math.max(-46, Math.min(46, e.vx));
       const phase = e.t % 1.4;
@@ -3402,7 +4114,7 @@ function update(
       }
       if (e.t2 <= 0) {
         e.t2 = 1.6 + Math.random() * 0.8;
-        const dir = p.x + p.w / 2 < e.x + e.w / 2 ? -1 : 1;
+        const dir = tp.x + tp.w / 2 < e.x + e.w / 2 ? -1 : 1;
         w.bossShots.push({
           x: e.x + e.w / 2,
           y: e.y + 4,
@@ -3433,7 +4145,7 @@ function update(
       const r = moveY(w, e, dt);
       if (r.landed) {
         e.state = 0;
-        e.vx = p.x + p.w / 2 < e.x + e.w / 2 ? 60 : -60;
+        e.vx = tp.x + tp.w / 2 < e.x + e.w / 2 ? 60 : -60;
       }
       killInLava(w, e);
       if (e.y > LEVEL_ROWS * TILE + 80) e.alive = false;
@@ -3511,52 +4223,10 @@ function update(
   // ファイアバーの更新 (回転 + プレイヤーとの当たり判定)
   updateFirebars(w, dt);
 
-  // プレイヤーと敵の接触
-  // 同フレームで複数敵に重なったとき、1体目を踏んだ反動 (vy<0) で2体目の
-  // 踏み判定が失敗して即死するバグを防ぐため、踏んだフレームは連鎖して踏む。
-  let stompedThisFrame = false;
-  for (const e of w.enemies) {
-    if (!e.alive) continue;
-    if (!rectsOverlap(p.x, p.y, p.w, p.h, e.x, e.y, e.w, e.h)) continue;
-    // スター無敵: 触れた敵はすべて倒す (パックンも)
-    if (p.star > 0) {
-      e.alive = false;
-      w.squashes.push({ x: e.x, y: e.y + e.h - 8, w: e.w, t: 0 });
-      addScore(w, 100, e.x + e.w / 2, e.y, "+100");
-      playSfx(w.muted, "stomp");
-      continue;
-    }
-    // パックンフラワーは踏めない (本家通り、触れたらダメージ)
-    if (e.kind === "piranha") {
-      hurtPlayer(w);
-      if (p.dead) return;
-      continue;
-    }
-    // 踏みつけ判定: 落下中で、前フレームの足が敵の上端より上にあったか、
-    // または今の足が敵の上半分にある場合に踏み。本家は上から踏めば敵が死ぬ。
-    // 甲羅は背が低い (20px) ので、高速落下で深くめり込んでも上からなら踏みにする
-    // (本家通り、動く甲羅も上から踏めば止まる)。止まった甲羅はそもそも無害。
-    const stomp =
-      p.vy > 0 &&
-      (p.prevY + p.h <= e.y + 14 ||
-        p.y + p.h - e.y < e.h * 0.5 ||
-        (e.shell && p.y + p.h - e.y < e.h));
-    // 連鎖踏み: トゲゾー・ゲッソーは踏めないので対象外 (パックンは上の分岐で処理済み)
-    const chainStomp =
-      stompedThisFrame && e.kind !== "spiny" && e.kind !== "blooper";
-    if (stomp || chainStomp) {
-      stompEnemy(w, e);
-      stompedThisFrame = true;
-    } else if (e.shell && !e.shellMoving) {
-      e.shellMoving = true;
-      e.vx = (p.x + p.w / 2 < e.x + e.w / 2 ? 1 : -1) * 600;
-      playSfx(w.muted, "kick");
-    } else {
-      hurtPlayer(w);
-    }
-    if (p.dead) return;
-  }
-
+  // プレイヤーと敵の接触 (P1・P2 両方。片方が死んでももう片方は続く)
+  handlePlayerEnemyContact(w, p, 1);
+  if (w.coop && w.player2) handlePlayerEnemyContact(w, w.player2, 2);
+  if (p.dead) return;
   // キノコ
   for (const m of w.mushrooms) {
     if (!m.active) continue;
@@ -3584,81 +4254,13 @@ function update(
       }
       if (m.y > LEVEL_ROWS * TILE + 80) m.active = false;
     }
-    if (rectsOverlap(p.x, p.y, p.w, p.h, m.x, m.y, m.w, m.h)) {
-      m.active = false;
-      if (m.kind === "oneup") {
-        // 1UP キノコ: 残機 +1 (本家通り)
-        w.lives += 1;
-        w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "1UP!", life: 1.4, color: "#7CFC00" });
-        playSfx(w.muted, "oneup");
-        continue;
-      }
-      addScore(w, 1000, m.x, m.y, "+1000");
-      if (m.kind === "star") {
-        // 本家にスター取得の効果音はない。スター BGM が即始まるのが合図
-        // (syncBgm が star フラグでテーマを切り替える)。196U で除去。
-        p.star = STAR_TIME;
-        // C ラウンド: 取得時の画面フラッシュ (0.35 秒)
-        w.starGetT = 0.35;
-        w.texts.push({
-          x: p.x + p.w / 2,
-          y: p.y - 20,
-          text: "スター！無敵！",
-          life: 1.2,
-          color: "#ffd94a",
-        });
-      } else if (m.kind === "fire") {
-        playSfx(w.muted, "power");
-        if (!p.big) {
-          p.big = true;
-          // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
-          if (p.crouching) {
-            p.y -= CROUCH_H - SMALL_H;
-            p.h = CROUCH_H;
-          } else {
-            p.y -= BIG_H - SMALL_H;
-            p.h = BIG_H;
-          }
-        }
-        p.fire = true;
-        w.texts.push({
-          x: p.x + p.w / 2,
-          y: p.y - 20,
-          text: "ファイアマリオ！",
-          life: 1.2,
-          color: "#ff7b1c",
-        });
-      } else {
-        playSfx(w.muted, "power");
-        if (!p.big) {
-          p.big = true;
-          // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
-          if (p.crouching) {
-            p.y -= CROUCH_H - SMALL_H;
-            p.h = CROUCH_H;
-          } else {
-            p.y -= BIG_H - SMALL_H;
-            p.h = BIG_H;
-          }
-        }
-      }
-      for (let i = 0; i < 10; i++) {
-        w.particles.push({
-          x: p.x + p.w / 2,
-          y: p.y + p.h / 2,
-          vx: (Math.random() - 0.5) * 220,
-          vy: -Math.random() * 200 - 40,
-          life: 0.5,
-          maxLife: 0.5,
-          size: 3,
-          color: "#ff8fb0",
-          grav: 400,
-        });
-      }
-    }
+
   }
   w.mushrooms = w.mushrooms.filter((m) => m.active);
 
+  // キノコ取得 (P1・P2 両方)
+  handleMushroomPickup(w, p, 1);
+  if (w.coop && w.player2) handleMushroomPickup(w, w.player2, 2);
   // ファイアボール
   for (const f of w.fireballs) {
     if (!f.active) continue;
@@ -3721,26 +4323,66 @@ function update(
       s.active = false;
       continue;
     }
-    if (rectsOverlap(p.x, p.y, p.w, p.h, s.x, s.y, 12, 12)) {
+    for (const pp of alivePlayers(w)) {
+      if (!rectsOverlap(pp.x, pp.y, pp.w, pp.h, s.x, s.y, 12, 12)) continue;
       s.active = false;
-      if (p.star > 0) addScore(w, 100, s.x, s.y, "+100");
-      else hurtPlayer(w);
+      if (pp.star > 0) addScore(w, 100, s.x, s.y, "+100");
+      else hurtPlayerSlot(w, pp, pp === w.player ? 1 : 2);
+      break;
     }
   }
   w.bossShots = w.bossShots.filter((s) => s.active);
 
-  // コイン
+  // コイン (どちらかが取っても共有のコイン数になる)
   for (const c of w.coins) {
     if (c.taken) continue;
-    if (rectsOverlap(p.x, p.y, p.w, p.h, c.x - 10, c.y - 10, 20, 20)) {
+    const taker = alivePlayers(w).find((pp) =>
+      rectsOverlap(pp.x, pp.y, pp.w, pp.h, c.x - 10, c.y - 10, 20, 20),
+    );
+    if (taker) {
       c.taken = true;
-      collectCoin(w, c.x, c.y);
+      collectCoin(w, c.x, c.y, taker === w.player ? 1 : 2);
     }
   }
 
   // ゴール (城ステージは旗ではなく斧/クッパ撃破がクリア条件。
   // コイン部屋には旗がないので、ゴール判定はしない)
-  if (!w.clearing && !w.level.spec.boss && w.level.spec.exitPipeX == null && p.x + p.w >= w.flagPx + 10) startClear(w);
+  if (!w.clearing && !w.level.spec.boss && w.level.spec.exitPipeX == null) {
+    if (w.coop) {
+      const f = w.coopFlag;
+      const p2f = w.player2;
+      if (!f.p1 && p.x + p.w >= w.flagPx + 10) {
+        f.p1 = true;
+        if (!f.started) f.touchY = p.y;
+      }
+      if (p2f && !f.p2 && p2f.x + p2f.w >= w.flagPx + 10) {
+        f.p2 = true;
+        if (!f.started) f.touchY = p2f.y;
+      }
+      if ((f.p1 || f.p2) && !f.started) {
+        f.started = true;
+        f.tLeft = COOP_FLAG_WAIT_SECONDS;
+        coopSetNotice(w, "旗に到着！相方を待っています（10秒）", COOP_FLAG_WAIT_SECONDS);
+        playSfx(w.muted, "flag");
+      }
+      if (f.started) {
+        // 先に着いた方は旗の位置で待つ (それ以上進ませない)。
+        if (f.p1 && !f.p2) p.x = Math.min(p.x, w.flagPx + 14 - p.w - 2);
+        if (f.p2 && !f.p1 && p2f) p2f.x = Math.min(p2f.x, w.flagPx + 14 - p2f.w - 2);
+        f.tLeft -= dt;
+        if (f.p1 && f.p2) {
+          // 2人そろった: ボーナス最大 + 花火。
+          startClear(w, { top: true, fireworks: 6 });
+        } else if (f.tLeft <= 0) {
+          // 時間切れ: ソロクリア (ボーナス減)。
+          w.coopClearReduced = true;
+          startClear(w, { reduced: true });
+        }
+      }
+    } else if (p.x + p.w >= w.flagPx + 10) {
+      startClear(w);
+    }
+  }
 
   // ワープ土管: 下を押しながら土管の上に立つと指定ワールドへ
   if (!w.warping && inp.down && p.onGround) {
@@ -3786,7 +4428,8 @@ function update(
 
   // チェックポイント (中間の旗を越えると、やられたときここから復活する)
   const cp = w.level.checkpointPx;
-  if (cp != null && !w.checkpointHit && p.x + p.w >= cp) {
+  const cpReach = Math.max(p.x + p.w, w.player2 && !w.player2.dead ? w.player2.x + w.player2.w : 0);
+  if (cp != null && !w.checkpointHit && cpReach >= cp) {
     w.checkpointHit = true;
     w.respawnX = cp;
     w.respawnY = GROUND_ROW * TILE - SMALL_H;
@@ -3817,19 +4460,48 @@ function update(
   // 溶岩に触れた (城ステージのみ。地上の穴は死なない仕様のまま)。
   // 橋から落ちても、城の穴に落ちても、足が溶岩の水面 (y=420) を越えたら即死。
   // クリア演出中・ボス撃破演出中は updatePlayer 相当が呼ばれないため、ここには来ない。
-  if (inLava(w, p.x, p.y, p.w, p.h)) die(w);
+  if (inLava(w, p.x, p.y, p.w, p.h)) dieSlot(w, p, 1);
 
-  // 穴に落ちた
-  if (p.y > LEVEL_ROWS * TILE + 40) die(w);
+  // 穴に落ちた (足がレベル底 480 に達した = 画面下の安全床に着いた)。
+  // 従来の y > LEVEL_ROWS*TILE+40 (520) は安全床 (ty>=15 は "#") に着いた
+  // y=452 で止まるため到達不能で、穴に落ちると床の上でソフトロックしていた。
+  if (p.y + p.h >= LEVEL_ROWS * TILE) dieSlot(w, p, 1);
+  const p2l = w.player2;
+  if (w.coop && p2l) {
+    if (inLava(w, p2l.x, p2l.y, p2l.w, p2l.h)) dieSlot(w, p2l, 2);
+    if (p2l.y + p2l.h >= LEVEL_ROWS * TILE) dieSlot(w, p2l, 2);
+  }
 
-  // カメラ (本家通り、後ろには戻らない)
-  const target = Math.max(
-    w.cameraX,
-    Math.min(p.x + p.w / 2 - VIEW_W * 0.42, w.level.width * TILE - VIEW_W),
-  );
-  // カメラは本家通りマリオにぴったり付いてくる (遅れて追いかけない)。
-  // 後ろには戻らない。
-  w.cameraX = target;
+  if (w.coop && w.player2) {
+    // カメラ (協力時): 2人の中点を追う。ソロと違って後ろにも戻る。
+    const midX = (p.x + p.w / 2 + w.player2.x + w.player2.w / 2) / 2;
+    w.cameraX = Math.max(
+      0,
+      Math.min(midX - VIEW_W * 0.42, w.level.width * TILE - VIEW_W),
+    );
+    // 画面左端に置いていかれたプレイヤーはシャボン玉で復活 (死なない)。
+    // 相方も死んでいる場合は通常の死亡へ。
+    const pairs: [Player, 1 | 2, Player][] = [
+      [p, 1, w.player2],
+      [w.player2, 2, p],
+    ];
+    for (const [pp, slot, other] of pairs) {
+      if (pp.dead || pp.bubbleT > 0) continue;
+      if (pp.x + pp.w < w.cameraX - 8) {
+        if (!other.dead && other.bubbleT <= 0) startCoopBubble(w, pp);
+        else dieSlot(w, pp, slot);
+      }
+    }
+  } else {
+    // カメラ (本家通り、後ろには戻らない)
+    const target = Math.max(
+      w.cameraX,
+      Math.min(p.x + p.w / 2 - VIEW_W * 0.42, w.level.width * TILE - VIEW_W),
+    );
+    // カメラは本家通りマリオにぴったり付いてくる (遅れて追いかけない)。
+    // 後ろには戻らない。
+    w.cameraX = target;
+  }
 }
 
 // ---- 描画 (すべてオリジナルのキャンバス描画) ----
@@ -4517,6 +5189,36 @@ function drawTile(
       ctx.stroke();
       break;
     }
+    case "G": {
+      // ゲート (協力プレイ。閉じている間のみ表示。開くとタイルが消える)
+      ctx.fillStyle = "#5a6a86";
+      ctx.fillRect(px, py, TILE, TILE);
+      ctx.fillStyle = "#8d9bb5";
+      ctx.fillRect(px + 4, py, 5, TILE);
+      ctx.fillRect(px + 14, py, 5, TILE);
+      ctx.fillRect(px + 24, py, 5, TILE);
+      ctx.fillStyle = "#ffd23d";
+      ctx.fillRect(px, py + 4, TILE, 3);
+      ctx.strokeStyle = "#2c3e50";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
+      break;
+    }
+    case "T": {
+      // チームブロック (協力プレイ。2人で突くと壊れる。光っている間は
+      // drawCoop が枠を重ねて描く)
+      ctx.fillStyle = "#7e57c2";
+      ctx.fillRect(px, py, TILE, TILE);
+      ctx.strokeStyle = "#4a2a86";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 14px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("2P", px + TILE / 2, py + TILE / 2 + 1);
+      break;
+    }
     case "V": {
       // ツタ (登れる。固体ではない)
       ctx.strokeStyle = "#2e9e4f";
@@ -4534,6 +5236,58 @@ function drawTile(
     }
     default:
       break;
+  }
+}
+
+/** 協力プレイのオーバーレイ (スイッチのプレート・ゲートの残り時間・
+ *  チームブロックの光・旗の待ちカウント・通知)。ソロでは何も描かない。 */
+function drawCoop(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  if (!w.coop) return;
+  const cam = w.cameraX;
+  for (const sw of w.coopSwitches) {
+    const sx = sw.x * TILE - cam;
+    const sy = sw.y * TILE;
+    if (sx < -40 || sx > VIEW_W + 40) continue;
+    ctx.fillStyle = sw.pressed ? "#ffd23d" : "#f8b800";
+    ctx.fillRect(sx + 2, sy + TILE - 10, TILE - 4, 8);
+    ctx.strokeStyle = "#8a5a00";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(sx + 2, sy + TILE - 10, TILE - 4, 8);
+    ctx.fillStyle = "#8a5a00";
+    ctx.beginPath();
+    ctx.moveTo(sx + 16, sy + 8);
+    ctx.lineTo(sx + 24, sy + 18);
+    ctx.lineTo(sx + 8, sy + 18);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const g of w.coopGates) {
+    if (!g.open) continue;
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 13px sans-serif";
+    ctx.fillText(`${Math.ceil(g.remain)}秒`, g.x * TILE + (g.w * TILE) / 2 - cam, g.y * TILE - 12);
+  }
+  for (const tb of w.coopTeamBlocks) {
+    if (!tb.lit) continue;
+    const pulse = 0.5 + 0.5 * Math.sin(nowSec * 10);
+    ctx.strokeStyle = `rgba(255,210,61,${0.5 + pulse * 0.5})`;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(tb.x * TILE - cam + 1, tb.y * TILE + 1, TILE - 2, TILE - 2);
+  }
+  const f = w.coopFlag;
+  if (f.started && !w.clearing) {
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 16px sans-serif";
+    ctx.fillText(`相方を待っています… ${Math.ceil(Math.max(0, f.tLeft))}秒`, VIEW_W / 2, 24);
+  }
+  if (w.coopNotice) {
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(VIEW_W / 2 - 220, 44, 440, 28);
+    ctx.fillStyle = "#ffe27a";
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillText(w.coopNotice, VIEW_W / 2, 58);
   }
 }
 
@@ -5414,10 +6168,30 @@ function drawAxe(ctx: CanvasRenderingContext2D, w: World) {
   ctx.fill();
 }
 
-function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
-  const p = w.player;
+/** プレイヤーを描く。luigi=true なら P2 のルイージ (緑の帽子・シャツ)。
+ *  p を省略すると P1 (w.player)。シャボン玉中は泡だけ描く。 */
+function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number, p: Player = w.player, luigi = false) {
   if (w.thankYou) return; // 城に入った (本家通り、姿が見えなくなる)
   if (p.invuln > 0 && Math.floor(nowSec * 14) % 2 === 0) return; // やられ後の点滅
+  if (p.bubbleT > 0) {
+    // シャボン玉 (協力プレイ): 半透明の泡に包まれて漂う。姿は描かない。
+    const bx = p.x - w.cameraX + p.w / 2;
+    const by = p.y + p.h / 2;
+    ctx.fillStyle = "rgba(160,220,255,0.35)";
+    ctx.beginPath();
+    ctx.arc(bx, by, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(bx, by, 22, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.8)";
+    ctx.beginPath();
+    ctx.arc(bx - 7, by - 8, 5, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
   const px = p.x - w.cameraX;
   const py = p.y;
   const h = p.h;
@@ -5439,7 +6213,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   // シャツ・帽子の赤とオーバーオールの青が虹色に切り替わる。
   const STAR_COLS = ["#ff5252", "#ff9f1c", "#ffd94a", "#69f0ae", "#40c4ff", "#e040fb"];
   const starIdx = p.star > 0 ? Math.floor(nowSec * 10) % STAR_COLS.length : -1;
-  const shirtCol = starIdx >= 0 ? STAR_COLS[starIdx] : "#e52521";
+  // ルイージは緑のシャツ・帽子 (オーバーオールはマリオと同じ青)。
+  const shirtCol = starIdx >= 0 ? STAR_COLS[starIdx] : luigi ? "#22a822" : "#e52521";
   const overallsCol = starIdx >= 0 ? STAR_COLS[(starIdx + 3) % STAR_COLS.length] : overalls;
   ctx.save();
   ctx.translate(cx, py);
@@ -5556,6 +6331,7 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
   drawFlagAndCastle(ctx, w);
   drawCheckpoint(ctx, w);
   drawTiles(ctx, w, nowSec);
+  drawCoop(ctx, w, nowSec);
   // 動く足場 (リフト。196Z4)
   for (const l of w.lifts) drawLift(ctx, l.x - cam, l.y, l.w);
   // コイン
@@ -5690,6 +6466,8 @@ function draw(ctx: CanvasRenderingContext2D, w: World, nowSec: number, phase: Ph
   } else {
     drawPlayer(ctx, w, nowSec);
   }
+  // 協力プレイ: P2 はルイージ (緑)。
+  if (w.player2) drawPlayer(ctx, w, nowSec, w.player2, true);
   // パーティクル
   for (const pt of w.particles) {
     ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
@@ -5842,7 +6620,16 @@ function TouchBtn({
   );
 }
 
-export default function MarioBros() {
+export default function MarioBros({
+  coop,
+  onOpenCoopLobby,
+}: {
+  /** 協力プレイのセッション (MarioCoopLobby から渡す。エンジン班が配線するまで
+   *  タイトル画面の表示だけに使い、ソロの挙動は変えない)。 */
+  coop?: MarioCoopSession;
+  /** タイトル画面の「オンライン協力プレイ」ボタン用 (GamesHub がロビーを開く)。 */
+  onOpenCoopLobby?: () => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const worldRef = useRef<World | null>(null);
   const phaseRef = useRef<Phase>("title");
@@ -5854,6 +6641,8 @@ export default function MarioBros() {
     time: MARIO_LEVELS[0].timeLimit,
     stage: MARIO_LEVELS[0].id,
     combo: 0, // 196Z4: 現在のコンボ数 (踏み・甲羅の連続キル)。2以上で HUD に表示。
+    flagWait: 0, // 協力プレイ: 旗で相方を待っている残り秒
+    notice: "", // 協力プレイ: 画面の通知 (切断など)
   });
   const hudRef = useRef(hud);
   const [muted, setMutedState] = useState(() => {
@@ -5887,6 +6676,48 @@ export default function MarioBros() {
   const [save, setSave] = useState<MarioSave | null>(() => loadMarioSave());
   /** 最後にチェックポイントセーブした場所 (重複保存の防止用)。 */
   const savedCpRef = useRef({ stageIdx: -1, x: -1 });
+
+  // ---- 協力プレイ (ロビーから coop props が渡されたときだけ有効) ----
+  /** セッション (ロビーが渡す。変わらない前提で ref に写す)。 */
+  const coopRef = useRef<MarioCoopSession | null>(coop ?? null);
+  coopRef.current = coop ?? null;
+  /** 現在の役割。ホスト切断でゲストが昇格したら "host" に変わる。 */
+  const coopRoleRef = useRef<"host" | "guest">(coop?.slot === 2 ? "guest" : "host");
+  /** 現在の役割 (state。ホスト昇格で "host" に変わり、UI の出し分けに使う)。 */
+  const [coopRole, setCoopRole] = useState<"host" | "guest">(coop?.slot === 2 ? "guest" : "host");
+  /** 現在の協力ステージID (nextStage で進む。ロビーで決めた初期値から始まる)。 */
+  const coopStageIdRef = useRef<string>(coop?.stageId ?? "coop-1");
+  /** ゲストが最後に受けたスナップショット (ホスト昇格時の作り直し用)。 */
+  const lastSnapRef = useRef<CoopSnapshot | null>(null);
+  const lastSnapSeqRef = useRef(0);
+
+  /** 協力設定付きで World を作る (ソロは従来通り coop なし)。
+   *  スロットは現在の役割から決める (ホスト昇格後は 1)。 */
+  const createMarioWorld = useCallback(
+    (
+      spec: LevelSpec,
+      stageIdx: number,
+      carry: Carry,
+      muted: boolean,
+      respawn?: { x: number; y: number },
+      bonusReturn?: { stageIdx: number; x: number; timeLeft: number },
+    ): World =>
+      createWorld(
+        spec,
+        stageIdx,
+        carry,
+        muted,
+        respawn,
+        bonusReturn,
+        coopRef.current
+          ? {
+              slot: coopRoleRef.current === "host" ? 1 : 2,
+              peerName: coopRef.current.peerName,
+            }
+          : null,
+      ),
+    [],
+  );
 
   /** ステージをクリア済みとして記録する (ワールドマップ用)。 */
   const markCleared = useCallback((id: string) => {
@@ -5955,33 +6786,50 @@ export default function MarioBros() {
       // タイトル画面の BGM 試聴を止め、ゲームの BGM に切り替える (196U)。
       titleBgmActive = false;
       setTitleBgm(null);
-      // 新規ゲーム開始: 古いセーブを消し、最初からの状態を保存する。
-      clearMarioSave();
+      // 協力時: ロビーで決めたステージで遊ぶ (タイトル画面の選択は無視)。
+      const coopCfg = coopRef.current;
+      let idx = stageIdx;
+      let spec: LevelSpec = MARIO_LEVELS[idx] ?? MARIO_LEVELS[0];
+      if (coopCfg) {
+        // 協力時: ロビーで決めたステージ (nextStage で進んだ現在値) で遊ぶ。
+        const found = resolveStageSpec(coopStageIdRef.current);
+        idx = found.idx;
+        spec = found.spec;
+      }
       savedCpRef.current = { stageIdx: -1, x: -1 };
-      const w = createWorld(
-        MARIO_LEVELS[stageIdx],
-        stageIdx,
+      const w = createMarioWorld(
+        spec,
+        idx,
         { score: 0, coins: 0, lives: START_LIVES },
         mutedRef.current,
       );
       worldRef.current = w;
-      writeMarioSave({
-        stageIdx,
-        score: 0,
-        coins: 0,
-        lives: START_LIVES,
-        big: false,
-        fire: false,
-        checkpoint: null,
-        timeLeft: MARIO_LEVELS[stageIdx].timeLimit,
-      });
-      setSave(loadMarioSave());
+      if (!coopCfg) {
+        // ソロだけ: 新規ゲーム開始は古いセーブを消し、最初からの状態を保存する。
+        // 協力ではソロのセーブを消さない・書かない。
+        clearMarioSave();
+        writeMarioSave({
+          stageIdx: idx,
+          score: 0,
+          coins: 0,
+          lives: START_LIVES,
+          big: false,
+          fire: false,
+          checkpoint: null,
+          timeLeft: spec.timeLimit,
+        });
+        setSave(loadMarioSave());
+      }
       setClearInfo(null);
       setGameOverScore(0);
       changePhase("playing");
       playSfx(mutedRef.current, "power");
+      // 協力時: ホストがステージ開始をゲストへ送る (ゲストはこれで自動開始)。
+      if (coopCfg && coopRoleRef.current === "host") {
+        sendEvent({ type: "stage-start", stageId: spec.id });
+      }
     },
-    [changePhase],
+    [changePhase, createMarioWorld],
   );
 
   /** オートセーブから再開する (保存されたステージ＋チェックポイントから)。 */
@@ -5989,7 +6837,7 @@ export default function MarioBros() {
     (s: MarioSave) => {
       titleBgmActive = false;
       setTitleBgm(null);
-      const w = createWorld(
+      const w = createMarioWorld(
         MARIO_LEVELS[s.stageIdx],
         s.stageIdx,
         { score: s.score, coins: s.coins, lives: s.lives, big: s.big, fire: s.fire, timeLeft: s.timeLeft },
@@ -6014,30 +6862,50 @@ export default function MarioBros() {
     titleBgmActive = false;
     setTitleBgm(null);
     const w = worldRef.current;
+    // 協力時、ゲストはコンティニューしない (ホストが進める)。
+    if (coopRef.current && coopRoleRef.current === "guest") return;
+    if (coopRef.current) {
+      // 協力：現在の協力ステージからやり直す (ワールド番号計算はソロ専用)。
+      const found = resolveStageSpec(coopStageIdRef.current);
+      worldRef.current = createMarioWorld(
+        found.spec,
+        found.idx,
+        { score: w ? w.score : gameOverScore, coins: w ? w.coinCount : 0, lives: START_LIVES },
+        mutedRef.current,
+      );
+      savedCpRef.current = { stageIdx: -1, x: -1 };
+      setClearInfo(null);
+      setGameOverScore(0);
+      changePhase("playing");
+      playSfx(mutedRef.current, "power");
+      return;
+    }
     const stageIdx = w ? w.stageIdx : gameOverStage;
     const worldNum = parseInt(MARIO_LEVELS[stageIdx].id.split("-")[0], 10) || 1;
     const firstIdx = stageIndexById(`${worldNum}-1`);
     const score = w ? w.score : gameOverScore;
     const coins = w ? w.coinCount : 0;
-    worldRef.current = createWorld(
+    worldRef.current = createMarioWorld(
       MARIO_LEVELS[firstIdx],
       firstIdx,
       { score, coins, lives: START_LIVES },
       mutedRef.current,
     );
-    // コンティニュー後の進行もオートセーブする (途中でやめても続きから再開できる)。
+    // コンティニュー後の進行もオートセーブする (ソロだけ。協力では書かない)。
     savedCpRef.current = { stageIdx: -1, x: -1 };
-    writeMarioSave({
-      stageIdx: firstIdx,
-      score,
-      coins,
-      lives: START_LIVES,
-      big: false,
-      fire: false,
-      checkpoint: null,
-      timeLeft: MARIO_LEVELS[firstIdx].timeLimit,
-    });
-    setSave(loadMarioSave());
+    if (!coopRef.current) {
+      writeMarioSave({
+        stageIdx: firstIdx,
+        score,
+        coins,
+        lives: START_LIVES,
+        big: false,
+        fire: false,
+        checkpoint: null,
+        timeLeft: MARIO_LEVELS[firstIdx].timeLimit,
+      });
+      setSave(loadMarioSave());
+    }
     setClearInfo(null);
     setGameOverScore(0);
     changePhase("playing");
@@ -6047,9 +6915,27 @@ export default function MarioBros() {
   const nextStage = useCallback(() => {
     const w = worldRef.current;
     if (!w) return;
+    // 協力時、ゲストはステージ進行しない (ホストの stage-start で進む)。
+    if (w.coop && coopRoleRef.current === "guest") return;
+    if (w.coop) {
+      // 協力：COOP_LEVELS 内で進む。最後 (coop-6) まで行ったら coop-1 に戻る。
+      const ni = w.stageIdx + 1 >= COOP_LEVELS.length ? 0 : w.stageIdx + 1;
+      coopStageIdRef.current = COOP_LEVELS[ni].id;
+      worldRef.current = createMarioWorld(
+        COOP_LEVELS[ni],
+        ni,
+        { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire },
+        w.muted,
+      );
+      setClearInfo(null);
+      changePhase("playing");
+      // ゲストへ次のステージを知らせる (ゲストはこれで同じステージに切り替わる)。
+      sendEvent({ type: "stage-start", stageId: COOP_LEVELS[ni].id });
+      return;
+    }
     const next = w.stageIdx + 1;
     if (next >= MARIO_LEVELS.length) {
-      worldRef.current = createWorld(
+      worldRef.current = createMarioWorld(
         MARIO_LEVELS[0],
         0,
         { score: 0, coins: 0, lives: START_LIVES },
@@ -6059,7 +6945,7 @@ export default function MarioBros() {
       changePhase("title");
       return;
     }
-    worldRef.current = createWorld(
+    worldRef.current = createMarioWorld(
       MARIO_LEVELS[next],
       next,
       { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire },
@@ -6067,16 +6953,30 @@ export default function MarioBros() {
     );
     setClearInfo(null);
     changePhase("playing");
-  }, [changePhase]);
+  }, [changePhase, createMarioWorld]);
 
   const togglePause = useCallback(() => {
-    if (phaseRef.current === "playing") changePhase("paused");
-    else if (phaseRef.current === "paused") changePhase("playing");
+    // 協力時: ポーズはホストだけ (ゲストの P キー・ボタンは無視)。
+    // ホストのポーズはイベントでゲストにも反映される。
+    if (coopRef.current && coopRoleRef.current === "guest") return;
+    if (phaseRef.current === "playing") {
+      changePhase("paused");
+      if (coopRef.current && coopRoleRef.current === "host") {
+        sendEvent({ type: "pause", paused: true });
+      }
+    } else if (phaseRef.current === "paused") {
+      changePhase("playing");
+      if (coopRef.current && coopRoleRef.current === "host") {
+        sendEvent({ type: "pause", paused: false });
+      }
+    }
   }, [changePhase]);
 
   /** ランを最初からやり直す (スコア・コイン・残機はリセット)。
    *  N11: ステージ単位のやり直しではなくラン全体のリセットなので、ボタン文言も実態に合わせる。 */
   const restartStage = useCallback(() => {
+    // 協力時、ゲストはやり直ししない (ホストが進める)。
+    if (coopRef.current && coopRoleRef.current === "guest") return;
     const w = worldRef.current;
     startGame(w ? w.stageIdx : 0);
   }, [startGame]);
@@ -6084,33 +6984,41 @@ export default function MarioBros() {
   const quitToTitle = useCallback(() => {
     titleBgmActive = false;
     setTitleBgm(null);
-    worldRef.current = createWorld(
-      MARIO_LEVELS[0],
-      0,
+    // 協力：タイトルに戻るときはロビーで決めたステージに戻しておく。
+    if (coopRef.current) coopStageIdRef.current = coopRef.current.stageId;
+    const qs = coopRef.current
+      ? resolveStageSpec(coopStageIdRef.current)
+      : { spec: MARIO_LEVELS[0], idx: 0 };
+    worldRef.current = createMarioWorld(
+      qs.spec,
+      qs.idx,
       { score: 0, coins: 0, lives: START_LIVES },
       mutedRef.current,
     );
     setClearInfo(null);
     changePhase("title");
-  }, [changePhase]);
+  }, [changePhase, createMarioWorld]);
 
   const setTouch = useCallback((key: "left" | "right" | "jump" | "run" | "down" | "fire", v: boolean) => {
     const w = worldRef.current;
     if (!w) return;
+    // 協力時、ゲストのタッチは自分のキャラ (P2 = input2) へ。
+    const role = coopRoleRef.current;
+    const inp = myInput(w, role);
     if (key === "fire") {
-      if (v) w.fireQueued = true;
+      if (v) myFireQueued(w, role, true);
       return;
     }
     if (key === "down") {
-      w.input.down = v;
+      inp.down = v;
       return;
     }
     if (key === "jump") {
-      if (v && !w.input.jump) w.jumpQueued = true;
-      w.input.jump = v;
+      if (v && !inp.jump) myJumpQueued(w, role, true);
+      inp.jump = v;
       // 本家通り、ジャンプの高さは重力の切り替えで決まる (速度を切らない)
     } else {
-      w.input[key] = v;
+      inp[key] = v;
     }
   }, []);
 
@@ -6131,6 +7039,93 @@ export default function MarioBros() {
     return () => stopVictory();
   }, [phase, clearInfo, muted]);
 
+  // 協力プレイのネット受信 (ロビーで決まったセッションがあるときだけ)。
+  // marioCoopNet.ts の購読は複数可 (Set)。ここで onPeerLeft を登録しても
+  // ロビー側の onPeerLeft (待機画面へ戻る) は残る (統合で修正済み)。
+  useEffect(() => {
+    if (!coopRef.current) return;
+    // ホスト: ゲストの入力 (6ビット) を input2 へ入れる。
+    onInput((bits) => {
+      const w = worldRef.current;
+      if (!w || !w.coop || coopRoleRef.current !== "host") return;
+      const inp = decodeMarioCoopInput(bits);
+      w.input2 = { left: inp.left, right: inp.right, jump: inp.jump, run: inp.run, down: inp.down };
+      if (inp.jumpQueued) w.jumpQueued2 = true;
+    });
+    // ゲスト: ホストのスナップショットを適用し、イベント分の SFX だけ鳴らす。
+    onSnapshot((snap: unknown) => {
+      let w = worldRef.current;
+      if (!w || !w.coop || coopRoleRef.current !== "guest") return;
+      const cs = snap as CoopSnapshot;
+      if (!cs || typeof cs.seq !== "number" || !Array.isArray(cs.players)) return;
+      // まだタイトルなら、最初のスナップショットで自動開始する
+      // (ホストの stage-start を受け損ねた再参加時など)。
+      if (phaseRef.current === "title") {
+        // スナップショットには stageId が無いため、セッションの stageId を使う。
+        coopStageIdRef.current = coopRef.current?.stageId ?? "1-1";
+        startGame(0);
+        w = worldRef.current;
+        if (!w || !w.coop) return;
+      }
+      const res = applyCoopSnapshot(w, cs, lastSnapSeqRef.current);
+      if (res.applied) {
+        lastSnapSeqRef.current = cs.seq;
+        lastSnapRef.current = cs;
+        for (const ev of res.events) playCoopEventSfx(mutedRef.current, ev);
+      }
+    });
+    // 離散イベント (ファイア・ポーズ・ステージ開始)。
+    onEvent((evt) => {
+      const w = worldRef.current;
+      if (!w || !w.coop) return;
+      if (evt.type === "fire" && coopRoleRef.current === "host") {
+        w.fireQueued2 = true;
+      } else if (evt.type === "pause" && coopRoleRef.current === "guest") {
+        // ホストのポーズがゲストにも反映される。
+        changePhase(evt.paused ? "paused" : "playing");
+      } else if (evt.type === "stage-start" && coopRoleRef.current === "guest") {
+        const sid = typeof evt.stageId === "string" ? evt.stageId : coopRef.current?.stageId ?? "1-1";
+        if (phaseRef.current === "title") {
+          coopStageIdRef.current = sid;
+          startGame(0);
+        } else if (
+          (phaseRef.current === "playing" || phaseRef.current === "clear" || phaseRef.current === "gameover") &&
+          sid !== coopStageIdRef.current
+        ) {
+          // ホストが次のステージへ進んだ (クリア画面の「次のステージ」等)。
+          coopStageIdRef.current = sid;
+          startGame(0);
+        }
+      }
+    });
+    // 相方の切断。
+    onPeerLeft(() => {
+      const w = worldRef.current;
+      if (!w || !w.coop) return;
+      if (coopRoleRef.current === "host") {
+        // ゲスト切断 → ソロ継続 (player2 を消して通知)。
+        w.player2 = null;
+        w.coop.peerLeft = true;
+        coopSetNotice(w, "相方が切断しました。ソロで続行します", 6);
+      } else {
+        // ホスト切断 → 最後のスナップショットから作り直してホストに昇格。
+        const snap = lastSnapRef.current;
+        if (!snap) return;
+        const nw = rebuildWorldFromSnapshot(w.level.spec, snap, (spec: LevelSpec): World =>
+          createWorld(spec, w.stageIdx, { score: snap.score, coins: snap.coinCount, lives: snap.lives }, mutedRef.current, undefined, undefined, {
+            slot: 1,
+            peerName: w.coop?.peerName ?? "相手",
+          }),
+        );
+        nw.coop = { mode: "coop", slot: 1, peerName: w.coop.peerName, peerLeft: true };
+        worldRef.current = nw;
+        coopRoleRef.current = "host";
+        setCoopRole("host");
+        coopSetNotice(nw, "ホストが切断しました。あなたがホストになりました", 6);
+      }
+    });
+  }, [startGame, changePhase]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -6141,7 +7136,7 @@ export default function MarioBros() {
     canvas.height = VIEW_H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (!worldRef.current) {
-      worldRef.current = createWorld(
+      worldRef.current = createMarioWorld(
         MARIO_LEVELS[0],
         0,
         { score: 0, coins: 0, lives: START_LIVES },
@@ -6152,6 +7147,9 @@ export default function MarioBros() {
     let raf = 0;
     let last = performance.now();
     let acc = 0;
+    // 協力プレイのネット送信タイマー (ホスト: 15Hz / ゲスト: 30Hz)。
+    let snapAcc = 0;
+    let inputAcc = 0;
     const loop = (now: number) => {
       // 固定タイムステップ (本家は 60fps 固定)。可変 dt だとジャンプの高さや
       // 加速がリフレッシュレートで変わってしまうため、1/60 秒ずつ進める。
@@ -6170,31 +7168,35 @@ export default function MarioBros() {
             cur,
             STEP,
             (info) => {
-              // ステージクリア
+              // ステージクリア (協力ではソロのセーブ・記録に触らない)。
               const total = cur.score;
-              const lastStage = cur.stageIdx >= MARIO_LEVELS.length - 1;
-              markCleared(MARIO_LEVELS[cur.stageIdx].id);
-              if (lastStage) {
-                // 全クリ: セーブを消す。
-                clearMarioSave();
-                setSave(null);
-              } else {
-                // 次ステージの開始状態を保存する (スコア・残機・パワーアップを引き継ぎ)。
-                const next = cur.stageIdx + 1;
-                writeMarioSave({
-                  stageIdx: next,
-                  score: cur.score,
-                  coins: cur.coinCount,
-                  lives: cur.lives,
-                  big: cur.player.big,
-                  fire: cur.player.fire,
-                  checkpoint: null,
-                  timeLeft: MARIO_LEVELS[next].timeLimit,
-                });
-                setSave(loadMarioSave());
+              const lastStage = cur.coop
+                ? cur.stageIdx >= COOP_LEVELS.length - 1
+                : cur.stageIdx >= MARIO_LEVELS.length - 1;
+              if (!cur.coop) {
+                markCleared(MARIO_LEVELS[cur.stageIdx].id);
+                if (lastStage) {
+                  // 全クリ: セーブを消す。
+                  clearMarioSave();
+                  setSave(null);
+                } else {
+                  // 次ステージの開始状態を保存する (スコア・残機・パワーアップを引き継ぎ)。
+                  const next = cur.stageIdx + 1;
+                  writeMarioSave({
+                    stageIdx: next,
+                    score: cur.score,
+                    coins: cur.coinCount,
+                    lives: cur.lives,
+                    big: cur.player.big,
+                    fire: cur.player.fire,
+                    checkpoint: null,
+                    timeLeft: MARIO_LEVELS[next].timeLimit,
+                  });
+                  setSave(loadMarioSave());
+                }
               }
               setClearInfo({ ...info, total, last: lastStage });
-              if (total > 0) {
+              if (!cur.coop && total > 0) {
                 reportGameResult("mario", "win", {
                   record: { key: "mario:score", value: total, lowerIsBetter: false },
                 });
@@ -6205,26 +7207,29 @@ export default function MarioBros() {
               // 死亡アニメ終了
               cur.lives -= 1;
               if (cur.lives <= 0) {
-                if (cur.score > 0) {
+                if (!cur.coop && cur.score > 0) {
                   reportGameResult("mario", "lose", {
                     record: { key: "mario:score", value: cur.score, lowerIsBetter: false },
                   });
                 }
                 setGameOverScore(cur.score);
                 setGameOverStage(cur.stageIdx);
-                // ゲームオーバー: セーブを消す。
-                clearMarioSave();
-                setSave(null);
+                // ゲームオーバー: セーブを消す (ソロだけ)。
+                if (!cur.coop) {
+                  clearMarioSave();
+                  setSave(null);
+                }
                 // 本家通り、死亡ジングルのあとにゲームオーバーのジングルが鳴る
                 playSfx(cur.muted, "gameover");
                 changePhase("gameover");
               } else {
                 // 死亡時セーブ: 復活前の最新状態 (減った残機・スコア・チェックポイント) を残す。
                 // 残り時間はその面の初期時間に戻す (196T N3。本家では死んだら時間がリセットされる)。
-                saveMarioProgress(cur, { timeLeft: MARIO_LEVELS[cur.stageIdx].timeLimit });
+                // 協力では書かない (共有残機の復活はチェックポイントから。P2 も一緒に復活)。
+                if (!cur.coop) saveMarioProgress(cur, { timeLeft: MARIO_LEVELS[cur.stageIdx].timeLimit });
                 // チェックポイントを通過していればそこから復活する
-                worldRef.current = createWorld(
-                  MARIO_LEVELS[cur.stageIdx],
+                worldRef.current = createMarioWorld(
+                  stageSpecOf(cur),
                   cur.stageIdx,
                   { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire },
                   cur.muted,
@@ -6237,22 +7242,22 @@ export default function MarioBros() {
             },
             (toIdx) => {
               // ワープ土管: 指定ワールドの 1 面へ (スコア・コイン・残機は引き継ぐ)
-              const nw = createWorld(
+              const nw = createMarioWorld(
                 MARIO_LEVELS[toIdx],
                 toIdx,
                 { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire },
                 cur.muted,
               );
               worldRef.current = nw;
-              // ワープ先の進行も保存する (ワープ直後にやめても続きから再開できる)。
-              saveMarioProgress(nw);
+              // ワープ先の進行も保存する (ソロだけ。協力では書かない)。
+              if (!nw.coop) saveMarioProgress(nw);
             },
             () => {
               // コイン部屋へ (本家通り、残り時間は 400 秒にリセット。
               // 出るとき元の残り時間を復元する)
               const returnStage = cur.stageIdx;
               const exitX = cur.level.spec.coinExitX ?? 136;
-              worldRef.current = createWorld(
+              worldRef.current = createMarioWorld(
                 COIN_ROOM_SPEC,
                 returnStage,
                 { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire },
@@ -6265,8 +7270,8 @@ export default function MarioBros() {
               // コイン部屋の出口から元のステージへ戻る (残り時間を復元)
               const ret = cur.bonusReturn;
               if (!ret) return;
-              worldRef.current = createWorld(
-                MARIO_LEVELS[ret.stageIdx],
+              worldRef.current = createMarioWorld(
+                cur.coop ? COOP_LEVELS[ret.stageIdx] ?? MARIO_LEVELS[0] : MARIO_LEVELS[ret.stageIdx],
                 ret.stageIdx,
                 { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire, timeLeft: ret.timeLeft },
                 cur.muted,
@@ -6277,19 +7282,50 @@ export default function MarioBros() {
         }
         if (steps === 5) acc = 0; // 遅れが溜まったら捨てる (スパイラル防止)
         w = worldRef.current ?? w;
-        // チェックポイント通過時のオートセーブ (一度だけ)。
+        // チェックポイント通過時のオートセーブ (一度だけ。ソロだけ)。
         if (
+          !w.coop &&
           w.checkpointHit &&
           (savedCpRef.current.stageIdx !== w.stageIdx || savedCpRef.current.x !== w.respawnX)
         ) {
           savedCpRef.current = { stageIdx: w.stageIdx, x: w.respawnX };
           saveMarioProgress(w);
         }
+        // 協力プレイのネット送信 (ホスト: 15Hz スナップショット /
+        // ゲスト: 30Hz 入力 + ファイアボタンの一撃をイベントで)。
+        // ゲストは update() を回さないので、BGM はスナップショットから
+        // syncBgm が鳴らし、SFX はスナップショットの events 分だけ鳴らす。
+        const cw = worldRef.current;
+        if (cw && cw.coop) {
+          if (coopRoleRef.current === "host") {
+            snapAcc += frameDt;
+            if (snapAcc >= 1 / COOP_SNAPSHOT_HZ) {
+              snapAcc = 0;
+              sendSnapshot(serializeCoopSnapshot(cw));
+            }
+          } else {
+            inputAcc += frameDt;
+            if (inputAcc >= 1 / COOP_INPUT_HZ) {
+              inputAcc = 0;
+              // ゲストは自分のキャラ (P2 = input2) の入力を送る。
+              sendInput(encodeMarioCoopInput({ ...cw.input2, jumpQueued: cw.jumpQueued2 }));
+              // ファイアボタンの一撃はビットに載らないのでイベントで送る。
+              if (cw.fireQueued2) sendEvent({ type: "fire" });
+              cw.jumpQueued2 = false;
+              cw.fireQueued2 = false;
+            }
+          }
+        }
       } else {
         acc = 0; // 止まっている間は溜めない
       }
+      // スナップショット用に World へ phase を写す (ゲストはこれで進行を知る)。
+      if (w) w.phase = phaseRef.current;
       if (w) {
         // BGM (テーマ・スター・ハリーアップを毎フレーム同期)
+        // 協力時は各クライアントがローカルで鳴らす。ゲストはホストの
+        // ステージ開始 (stage-start イベント / 最初のスナップショット) で
+        // playing になり、ここから鳴り始める。
         const theme: BgmTheme =
           w.level.spec.theme === "underground"
             ? "underworld"
@@ -6302,8 +7338,11 @@ export default function MarioBros() {
           mutedRef.current,
           theme,
           // 死亡・クリア・ボス撃破の演出中は BGM を止め、ジングル/ファンファーレだけ鳴らす (本家通り)
-          phaseRef.current === "playing" && !w.player.dead && !w.clearing && !w.bossClear,
-          w.player.star > 0,
+          phaseRef.current === "playing" &&
+            (!w.player.dead || (w.player2 && !w.player2.dead)) &&
+            !w.clearing &&
+            !w.bossClear,
+          w.player.star > 0 || (w.player2?.star ?? 0) > 0,
           w.timeLeft,
           // 196Z4: ポーズ中は BGM の位置を保持する (再開後に続きから鳴る)。
           phaseRef.current === "paused",
@@ -6316,8 +7355,11 @@ export default function MarioBros() {
           coins: w.coinCount,
           lives: w.lives,
           time: Math.max(0, Math.ceil(w.timeLeft)),
-          stage: MARIO_LEVELS[w.stageIdx].id,
+          stage: stageSpecOf(w).id,
           combo: Math.max(w.stompChain, w.shellChain),
+          flagWait:
+            w.coop && w.coopFlag.started && !w.clearing ? Math.ceil(Math.max(0, w.coopFlag.tLeft)) : 0,
+          notice: w.coopNotice ?? "",
         };
         const prev = hudRef.current;
         if (
@@ -6326,7 +7368,9 @@ export default function MarioBros() {
           prev.lives !== next.lives ||
           prev.time !== next.time ||
           prev.stage !== next.stage ||
-          prev.combo !== next.combo
+          prev.combo !== next.combo ||
+          prev.flagWait !== next.flagWait ||
+          prev.notice !== next.notice
         ) {
           hudRef.current = next;
           setHud(next);
@@ -6361,6 +7405,8 @@ export default function MarioBros() {
         const ph = phaseRef.current;
         if (ph === "title" || ph === "clear" || ph === "gameover") {
           if (e.repeat) return;
+          // 協力時、ゲストは画面進行をしない (ホストの stage-start で進む)。
+          if (coopRef.current && coopRoleRef.current === "guest") return;
           if (ph === "title") startGame(startStageRef.current);
           else if (ph === "clear") nextStage();
           else continueGame();
@@ -6369,36 +7415,39 @@ export default function MarioBros() {
       }
       const w = worldRef.current;
       if (!w || phaseRef.current !== "playing") return;
+      // 協力時、ゲストのキーは自分のキャラ (P2 = input2) へ。
+      const role = coopRoleRef.current;
+      const inp = myInput(w, role);
       switch (e.code) {
         case "ArrowLeft":
         case "KeyA":
-          w.input.left = true;
+          inp.left = true;
           break;
         case "ArrowRight":
         case "KeyD":
-          w.input.right = true;
+          inp.right = true;
           break;
         case "ArrowUp":
         case "KeyW":
         case "Space":
           if (!e.repeat) {
-            w.input.jump = true;
-            w.jumpQueued = true;
+            inp.jump = true;
+            myJumpQueued(w, role, true);
           }
           break;
         case "ArrowDown":
         case "KeyS":
-          w.input.down = true;
+          inp.down = true;
           break;
         case "KeyX":
           // X は B ボタン: ダッシュ + ファイアボール (本家通り)。これまでダッシュは
           // Shift のみで X は火の玉だけだったため、ダッシュジャンプができなかった。
-          w.input.run = true;
-          if (!e.repeat) w.fireQueued = true;
+          inp.run = true;
+          if (!e.repeat) myFireQueued(w, role, true);
           break;
         case "ShiftLeft":
         case "ShiftRight":
-          w.input.run = true;
+          inp.run = true;
           break;
         default:
           break;
@@ -6407,31 +7456,32 @@ export default function MarioBros() {
     const onKeyUp = (e: KeyboardEvent) => {
       const w = worldRef.current;
       if (!w) return;
+      const inp = myInput(w, coopRoleRef.current);
       switch (e.code) {
         case "ArrowLeft":
         case "KeyA":
-          w.input.left = false;
+          inp.left = false;
           break;
         case "ArrowRight":
         case "KeyD":
-          w.input.right = false;
+          inp.right = false;
           break;
         case "ArrowUp":
         case "KeyW":
         case "Space":
-          w.input.jump = false;
+          inp.jump = false;
           // 本家通り、ジャンプの高さは重力の切り替えで決まる (速度を切らない)
           break;
         case "ArrowDown":
         case "KeyS":
-          w.input.down = false;
+          inp.down = false;
           break;
         case "KeyX":
-          w.input.run = false;
+          inp.run = false;
           break;
         case "ShiftLeft":
         case "ShiftRight":
-          w.input.run = false;
+          inp.run = false;
           break;
         default:
           break;
@@ -6444,12 +7494,14 @@ export default function MarioBros() {
     const onBlur = () => {
       const w = worldRef.current;
       if (!w) return;
-      w.input.left = false;
-      w.input.right = false;
-      w.input.jump = false;
-      w.input.run = false;
-      w.input.down = false;
-      w.jumpQueued = false;
+      const role = coopRoleRef.current;
+      const inp = myInput(w, role);
+      inp.left = false;
+      inp.right = false;
+      inp.jump = false;
+      inp.run = false;
+      inp.down = false;
+      myJumpQueued(w, role, false);
     };
     window.addEventListener("blur", onBlur);
     // N13c: タブ切り替えでは window blur が発火しないことがある (モバイルなど)。
@@ -6459,12 +7511,14 @@ export default function MarioBros() {
       if (document.hidden) {
         const w = worldRef.current;
         if (w) {
-          w.input.left = false;
-          w.input.right = false;
-          w.input.jump = false;
-          w.input.run = false;
-          w.input.down = false;
-          w.jumpQueued = false;
+          const role = coopRoleRef.current;
+          const inp = myInput(w, role);
+          inp.left = false;
+          inp.right = false;
+          inp.jump = false;
+          inp.run = false;
+          inp.down = false;
+          myJumpQueued(w, role, false);
         }
         if (audioCtx && audioCtx.state === "running") void audioCtx.suspend();
       } else {
@@ -6484,7 +7538,7 @@ export default function MarioBros() {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [changePhase, startGame, nextStage, togglePause, markCleared, continueGame]);
+  }, [changePhase, startGame, nextStage, togglePause, markCleared, continueGame, createMarioWorld]);
 
   const blurButton = (e: ReactMouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
@@ -6554,6 +7608,23 @@ export default function MarioBros() {
           </div>
         </div>
 
+        {/* 協力プレイ中の表示 (ロビーから coop props があるときだけ) */}
+        {coop && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded-md bg-emerald-500/90 px-2 py-0.5 font-bold text-white">
+              協力プレイ
+            </span>
+            <span>あなた: {coop.slot === 1 ? "マリオ (P1・ホスト)" : "ルイージ (P2・ゲスト)"}</span>
+            <span>相方: {coop.peerName}</span>
+            {hud.flagWait > 0 && (
+              <span className="rounded-md bg-yellow-400/90 px-2 py-0.5 font-bold text-slate-900">
+                旗で待機中 {hud.flagWait}秒
+              </span>
+            )}
+            {hud.notice && <span className="font-bold text-yellow-200">{hud.notice}</span>}
+          </div>
+        )}
+
         {/* キャンバス + オーバーレイ */}
         <div className="relative overflow-hidden rounded-xl">
           <canvas
@@ -6615,7 +7686,7 @@ export default function MarioBros() {
                     ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO_LEVELS.length})`
                     : "まだクリアしたステージはありません"}
                 </p>
-                {save && (
+                {save && !coop && (
                   <>
                     <button
                       type="button"
@@ -6634,16 +7705,41 @@ export default function MarioBros() {
                     </p>
                   </>
                 )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    startGame(startStage);
-                    blurButton(e);
-                  }}
-                  className="rounded-xl bg-red-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-red-400"
-                >
-                  {save ? "▶ はじめから" : "▶ スタート"}
-                </button>
+                {coop && coopRole === "guest" ? (
+                  <p className="rounded-xl bg-white/10 px-8 py-2.5 text-lg font-black text-white/80">
+                    ホストの開始を待っています…
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      startGame(startStage);
+                      blurButton(e);
+                    }}
+                    className="rounded-xl bg-red-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-red-400"
+                  >
+                    {save ? "▶ はじめから" : "▶ スタート"}
+                  </button>
+                )}
+                {/* 協力プレイ中は相手とステージを表示する (エンジン班の配線まで表示だけ)。 */}
+                {coop && (
+                  <p className="rounded-full bg-green-500/25 px-3 py-1 text-xs font-black text-green-300">
+                    👥 協力プレイ中 (P{coop.slot}・ステージ {coop.stageId}・相手: {coop.peerName})
+                  </p>
+                )}
+                {/* オンライン協力プレイ (ロビーを開く。タイトル描画への追加のみ)。 */}
+                {onOpenCoopLobby && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      onOpenCoopLobby();
+                      blurButton(e);
+                    }}
+                    className="rounded-xl bg-sky-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-sky-400"
+                  >
+                    👥 オンライン協力プレイ
+                  </button>
+                )}
                 {/* BGM 試聴 (196U サウンドショーケース。タイトル画面で各テーマを聴ける。ミュート中は無効) */}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <span className="text-xs font-bold text-white/70">♪ BGMをきく</span>
@@ -6713,16 +7809,18 @@ export default function MarioBros() {
                 >
                   ▶ 再開する
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    restartStage();
-                    blurButton(e);
-                  }}
-                  className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
-                >
-                  🔁 ランを最初から
-                </button>
+                {!(coop && coopRole === "guest") && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      restartStage();
+                      blurButton(e);
+                    }}
+                    className="rounded-xl bg-white/15 px-6 py-2 font-black hover:bg-white/25"
+                  >
+                    🔁 ランを最初から
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -6755,7 +7853,9 @@ export default function MarioBros() {
               </h2>
               {clearInfo.last && (
                 <p className="text-sm text-white/85">
-                  8ワールド・全{MARIO_LEVELS.length}ステージ制覇！ありがとうマリオ！
+                  {coop
+                    ? "協力ステージ全6面制覇！ありがとうマリオ！"
+                    : `8ワールド・全${MARIO_LEVELS.length}ステージ制覇！ありがとうマリオ！`}
                 </p>
               )}
               <div className="text-sm leading-relaxed">
@@ -6763,16 +7863,22 @@ export default function MarioBros() {
                 <p>タイムボーナス: +{clearInfo.timeBonus}</p>
                 <p className="mt-1 text-lg font-bold">スコア: {clearInfo.total}</p>
               </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  nextStage();
-                  blurButton(e);
-                }}
-                className="rounded-xl bg-green-500 px-6 py-2 font-black hover:bg-green-400"
-              >
-                {clearInfo.last ? "タイトルへ戻る" : "次のステージへ ▶"}
-              </button>
+              {coop && coopRole === "guest" ? (
+                <p className="rounded-xl bg-white/10 px-6 py-2 font-black text-white/80">
+                  ホストが次のステージへ進めます…
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    nextStage();
+                    blurButton(e);
+                  }}
+                  className="rounded-xl bg-green-500 px-6 py-2 font-black hover:bg-green-400"
+                >
+                  {clearInfo.last && !coop ? "タイトルへ戻る" : "次のステージへ ▶"}
+                </button>
+              )}
             </div>
           )}
 
@@ -6781,26 +7887,32 @@ export default function MarioBros() {
               <h2 className="text-3xl font-black text-red-400">ゲームオーバー</h2>
               <p className="text-sm">スコア: {gameOverScore}</p>
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    continueGame();
-                    blurButton(e);
-                  }}
-                  className="rounded-xl bg-green-500 px-6 py-2 font-black hover:bg-green-400"
-                >
-                  コンティニュー
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    startGame(0);
-                    blurButton(e);
-                  }}
-                  className="rounded-xl bg-red-500 px-6 py-2 font-black hover:bg-red-400"
-                >
-                  もう一度遊ぶ
-                </button>
+                {coop && coopRole === "guest" ? (
+                  <p className="text-sm font-bold text-white/80">ホストが進めます…</p>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        continueGame();
+                        blurButton(e);
+                      }}
+                      className="rounded-xl bg-green-500 px-6 py-2 font-black hover:bg-green-400"
+                    >
+                      コンティニュー
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        startGame(0);
+                        blurButton(e);
+                      }}
+                      className="rounded-xl bg-red-500 px-6 py-2 font-black hover:bg-red-400"
+                    >
+                      もう一度遊ぶ
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -6813,7 +7925,9 @@ export default function MarioBros() {
                 </button>
               </div>
               <p className="text-xs text-white/60">
-                コンティニュー: ワールド {parseInt(MARIO_LEVELS[gameOverStage].id.split("-")[0], 10) || 1}-1 から再開 (スコア引き継ぎ)
+                {coop
+                  ? "コンティニュー: このステージから再開 (スコア引き継ぎ)"
+                  : `コンティニュー: ワールド ${parseInt(MARIO_LEVELS[gameOverStage].id.split("-")[0], 10) || 1}-1 から再開 (スコア引き継ぎ)`}
               </p>
             </div>
           )}
@@ -6842,3 +7956,6 @@ export default function MarioBros() {
     </div>
   );
 }
+
+// ---- テスト用エクスポート (親のプローブ統合用。画面側の挙動は変えない) ----
+export { createWorld, update, updatePlayer, resolveStageSpec, stageSpecOf };

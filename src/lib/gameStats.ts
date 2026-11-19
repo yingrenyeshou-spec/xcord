@@ -376,11 +376,12 @@ export function updateScoreRecord(key: string, value: number) {
     // を通らない記録でも、途中でリセットしたときのスコアが反映される)。
     // 記録が伸びたときだけ POST するため、呼び出しが頻繁でも
     // /api/games/results のレート制限 (30 回/分) には当たらない。
-    // DB の score は INTEGER のため INT_MAX で丸める。
+    // DB の score は BigInt のため、1e300 で丸める (2026-11-19: 旧 INT_MAX 丸めを撤廃。
+    // クリッカーの累計は 2.1B をすぐに超え、ランキングが上限に張り付いていた)。
     const syncGame = SCORE_SYNC_GAMES[key];
     if (syncGame) {
       syncResultToServer(syncGame, "draw", {
-        record: { key, value: Math.min(value, 2147483647) },
+        record: { key, value: Math.min(value, 1e300) },
       });
     }
   }

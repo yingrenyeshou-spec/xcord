@@ -58,8 +58,11 @@ export default function SupportPage() {
             </div>
             {status === "error" && <div className="text-red-400 text-sm">送信に失敗しました</div>}
             <button className="btn w-full">申請を送信</button>
-            <div className="text-center">
+            <div className="text-center space-y-1">
               <Link href="/login" className="text-sm accent hover:underline">ログインに戻る</Link>
+              <div className="text-xs text-muted">
+                バグ報告・要望・お問い合わせは、ログイン中の方は<Link href="/settings" className="accent hover:underline">設定の「サポート」</Link>から送れます。
+              </div>
             </div>
           </form>
         )}

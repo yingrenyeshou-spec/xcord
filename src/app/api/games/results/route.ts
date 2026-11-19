@@ -28,7 +28,10 @@ export async function POST(req: Request) {
   if (typeof result !== "string" || !(RESULT_VALUES as readonly string[]).includes(result)) {
     return NextResponse.json({ error: "result が不正です (win / loss / draw)" }, { status: 400 });
   }
-  // V-H2: スコアは DB の Int (32bit) に収まる範囲のみ受け付ける。
+  // V-H2 (2026-11-19 変更): スコアは DB の BigInt に収まる範囲のみ受け付ける。
+  // クリッカーの累計は INT_MAX (2,147,483,647) をすぐに超えるため、Int32 の
+  // 範囲チェックではランキングが上限に張り付いていた。1e300 までの整数を受け付け、
+  // BigInt に変換して保存する (double の精度で十分な順位付けができる)。
   // 負の値はタイム系 (lowerIsBetter: 負の秒数で送る) のみ。gameStats.ts の
   // syncResultToServer が lowerIsBetter の記録だけを -Math.round(value) にする。
   const TIME_SCORE_GAMES = ["game2048", "minesweeper", "memory"] as const;
@@ -37,7 +40,7 @@ export async function POST(req: Request) {
     if (typeof body.score !== "number" || !Number.isInteger(body.score)) {
       return NextResponse.json({ error: "score は整数で指定してください" }, { status: 400 });
     }
-    if (body.score < -2147483648 || body.score > 2147483647) {
+    if (!Number.isFinite(body.score) || Math.abs(body.score) > 1e300) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
     }
     if (body.score < 0 && !(TIME_SCORE_GAMES as readonly string[]).includes(game)) {
@@ -60,7 +63,10 @@ export async function POST(req: Request) {
     opponentId = body.opponentId;
   }
   const row = await prisma.gameResult.create({
-    data: { userId, game, result, score, opponentId },
+    // score は BigInt 列。JSON の number (double) から変換する。
+    // 整数値の double なら BigInt() に渡せる (1e60 でも可)。
+    data: { userId, game, result, score: score === null ? null : BigInt(Math.round(score)), opponentId },
   });
-  return NextResponse.json({ result: row }, { status: 201 });
+  // BigInt は JSON にできないため、レスポンスでは number に戻す。
+  return NextResponse.json({ result: { ...row, score: row.score === null ? null : Number(row.score) } }, { status: 201 });
 }

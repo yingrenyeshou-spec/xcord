@@ -57,7 +57,7 @@ export const H2H_SONGS: IllitSong[] = [
   s("h2h-focus", "FOCUS", "FOCUS", 2025, "E minor", 130, 183, "/h2h-audio/focus.opus.b64", "/h2h-audio/focus.jpg"),
   s("h2h-the-chase", "The Chase", "The Chase", 2025, "D minor (推定)", 120, 178, "/h2h-audio/the-chase.opus.b64", "/h2h-audio/the-chase.jpg"),
   s("h2h-lemon-tang", "Lemon Tang", "Lemon Tang", 2026, "C♯ minor", 125, 167, "/h2h-audio/lemon-tang.opus.b64", "/h2h-audio/lemon-tang.jpg"),
-  s("h2h-pretty-please", "Pretty Please", "FOCUS", 2025, "F minor", 108, 213, "/h2h-audio/pretty-please.opus.b64", "/h2h-audio/pretty-please.jpg"),
+  s("h2h-pretty-please", "Pretty Please", "FOCUS", 2025, "F minor", 204, 213, "/h2h-audio/pretty-please.opus.b64", "/h2h-audio/pretty-please.jpg"),
   s("h2h-iconic-heart", "ICONIC HEART", "ICONIC HEART", 2026, "A major", 150, 189, "/h2h-audio/iconic-heart.opus.b64", "/h2h-audio/iconic-heart.jpg"),
   s("h2h-moonride", "Moonride", "Moonride", 2026, "C major", 129, 175, "/h2h-audio/moonride.opus.b64", "/h2h-audio/moonride.jpg"),
   s("h2h-apple-pie", "Apple Pie", "FOCUS", 2025, "B minor", 110, 186, "/h2h-audio/apple-pie.opus.b64", "/h2h-audio/apple-pie.jpg"),

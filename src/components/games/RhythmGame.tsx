@@ -39,6 +39,7 @@ import {
   type RhythmSong,
 } from "@/lib/rhythmCharts";
 import { reportGameResult } from "@/lib/gameStats";
+import { playRhythmHitSound } from "@/lib/rhythmHitSound";
 import { loadCoverUrl } from "@/components/SongCover";
 
 const FIELD_W = 500;
@@ -130,9 +131,21 @@ export default function RhythmGame() {
   const [songId, setSongId] = useState<string>(RHYTHM_SONGS[0]?.id ?? "");
   const [difficulty, setDifficulty] = useState<RhythmDifficulty>("normal");
   const [volume, setVolume] = useState(0.8);
-  /** 判定タイミング調整 (ms)。+ で判定が遅れる。localStorage に保存。 */
+  /** 判定タイミング調整 (ms)。+ で判定が早まる (音より早く叩く人向け)、
+   * - で判定が遅れる (音より遅く叩く人向け)。localStorage に保存。 */
   const [judgeOffset, setJudgeOffset] = useState(() => loadRhythmOffset());
   const judgeOffsetRef = useRef(judgeOffset);
+  /** タップ較正 (メトロノーム 8 回に合わせてタップし、平均のずれから
+   * 判定調整を決める)。 */
+  const [calibrating, setCalibrating] = useState(false);
+  const [calTaps, setCalTaps] = useState(0);
+  const [calMsg, setCalMsg] = useState<string | null>(null);
+  const calRef = useRef<{
+    ctx: AudioContext | null;
+    clicks: number[];
+    deltas: number[];
+    timer: number | null;
+  }>({ ctx: null, clicks: [], deltas: [], timer: null });
   /** 曲検索 (タイトル絞り込み)。 */
   const [query, setQuery] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -163,6 +176,11 @@ export default function RhythmGame() {
   const phaseRef = useRef<Phase>("select");
   phaseRef.current = phase;
   judgeOffsetRef.current = judgeOffset;
+  /** ヒット音 (シャンシャン音) 用の AudioContext (遅延生成・使い回し) と
+   * 曲の音量のミラー (pressLane から読む)。volume が 0 なら鳴らない。 */
+  const hitCtxRef = useRef<AudioContext | null>(null);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
 
   const songs = useMemo(() => rhythmSongsByGroup(group), [group]);
   const visibleSongs = useMemo(() => {
@@ -304,6 +322,97 @@ export default function RhythmGame() {
     setPhase("result");
   }, [sweepMisses]);
 
+  /** タップ較正を終える (タイマー・AudioContext を片付け、中央値から
+   * 判定調整を決める)。タップが遅れる (delta > 0) ほど判定調整は
+   * マイナス側になる (遅く叩く人は - が正しい。符号は nowMs の定義
+   * から導出: 遅いタップは delta = 遅延 + judgeOffset になるため)。 */
+  const finishCalibration = useCallback(() => {
+    const { ctx, deltas, timer } = calRef.current;
+    if (timer !== null) window.clearTimeout(timer);
+    if (ctx) void ctx.close().catch(() => {});
+    calRef.current = { ctx: null, clicks: [], deltas: [], timer: null };
+    setCalibrating(false);
+    if (deltas.length < 4) {
+      setCalMsg(`タップが ${deltas.length} 回だけでした。もう一度お試しください。`);
+      return;
+    }
+    const sorted = [...deltas].sort((a, b) => a - b);
+    const med = sorted[Math.floor(sorted.length / 2)];
+    const v = Math.max(
+      RHYTHM_OFFSET_MIN,
+      Math.min(RHYTHM_OFFSET_MAX, Math.round(-med)),
+    );
+    setJudgeOffset(v);
+    saveRhythmOffset(v);
+    setCalMsg(
+      `平均 ${med > 0 ? "+" : ""}${Math.round(med)}ms のずれを検出。判定調整を ${v > 0 ? "+" : ""}${v}ms に設定しました。`,
+    );
+  }, []);
+
+  const cancelCalibration = useCallback(() => {
+    const { ctx, timer } = calRef.current;
+    if (timer !== null) window.clearTimeout(timer);
+    if (ctx) void ctx.close().catch(() => {});
+    calRef.current = { ctx: null, clicks: [], deltas: [], timer: null };
+    setCalibrating(false);
+    setCalMsg("キャリブレーションをやめました。");
+  }, []);
+
+  /** タップ較正を開始する。500ms 間隔のメトロノームを 8 回鳴らす。 */
+  const startCalibration = useCallback(() => {
+    try {
+      const Ctor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new Ctor();
+      const perf0 = performance.now();
+      const ctx0 = ctx.currentTime;
+      const clicks: number[] = [];
+      for (let i = 0; i < 8; i++) {
+        const t = ctx0 + 0.8 + i * 0.5;
+        clicks.push(perf0 + (t - ctx0) * 1000);
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.frequency.value = 1000;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.4, t + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.08);
+      }
+      calRef.current = {
+        ctx,
+        clicks,
+        deltas: [],
+        timer: window.setTimeout(() => finishCalibration(), 800 + 8 * 500 + 700),
+      };
+      setCalTaps(0);
+      setCalMsg(null);
+      setCalibrating(true);
+    } catch {
+      setCalMsg("キャリブレーションを開始できませんでした。");
+    }
+  }, [finishCalibration]);
+
+  /** 較正中の 1 タップを記録する (最も近いクリックとの差を取る)。 */
+  const tapCalibration = useCallback(() => {
+    const { clicks, deltas } = calRef.current;
+    if (clicks.length === 0) return;
+    const now = performance.now();
+    let best = Infinity;
+    for (const c of clicks) {
+      const d = now - c;
+      if (Math.abs(d) < Math.abs(best)) best = d;
+    }
+    if (Math.abs(best) > 250) return;
+    deltas.push(best);
+    setCalTaps(deltas.length);
+    if (deltas.length >= 8) finishCalibration();
+  }, [finishCalibration]);
+
   const startGame = useCallback(async () => {
     const s = rhythmSongById(songId);
     if (!s || !charts) return;
@@ -406,6 +515,22 @@ export default function RhythmGame() {
       noteStateRef.current[bestIdx].head = true;
       if (note.type === "hold") activeHoldRef.current[lane] = bestIdx;
       applyJudge(judge);
+      // ヒット音 (タンバリン風シャンシャン音)。ノーツを叩いたときだけ鳴らし、
+      // 空振りやミスでは鳴らさない。音量は曲の音量に従い、0 (ミュート) なら
+      // playRhythmHitSound 側で何もしない。AudioContext は初回ヒット時に
+      // 生成 (ユーザーのキー/タップ操作の中なので再生が許可される)。
+      try {
+        if (!hitCtxRef.current) {
+          const AC =
+            window.AudioContext ??
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          hitCtxRef.current = new AC();
+        }
+        playRhythmHitSound(hitCtxRef.current, volumeRef.current);
+      } catch {
+        // 音声が作れなくてもプレイは続ける。
+      }
     },
     [applyJudge, nowMs],
   );
@@ -453,7 +578,14 @@ export default function RhythmGame() {
         const st = noteStateRef.current[i];
         if (!st) continue;
         const x = n.lane * LANE_W;
-        const y = JUDGE_Y - ((n.time - t) / approach) * (JUDGE_Y - TOP_Y);
+        // ミスしたノーツが判定ラインを過ぎて下へ滑り落ちないよう、未判定の
+        // ノーツは判定ラインで止める (時刻を過ぎても y は JUDGE_Y で止まり、
+        // +160ms で sweepMisses が MISS にして消える)。叩いたノーツは
+        // st.head が立って描画されないため、他の判定の見た目は変わらない。
+        const y = Math.min(
+          JUDGE_Y,
+          JUDGE_Y - ((n.time - t) / approach) * (JUDGE_Y - TOP_Y),
+        );
         if (n.type === "tap") {
           if (st.head) continue;
           if (y < -40 || y > FIELD_H + 40) continue;
@@ -562,6 +694,15 @@ export default function RhythmGame() {
   // ---- キーボード ----
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // 較正中はレーンキー (D/F/G/H/J) のタップを較正に回す。
+      if (calibrating) {
+        const idx = (LANE_KEYS as readonly string[]).indexOf(e.key.toLowerCase());
+        if (idx >= 0 && !e.repeat) {
+          e.preventDefault();
+          tapCalibration();
+        }
+        return;
+      }
       if (phase === "playing") {
         if (e.key === "Escape") {
           pauseGame();
@@ -590,7 +731,7 @@ export default function RhythmGame() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [phase, pressLane, releaseLane, pauseGame, resumeGame]);
+  }, [phase, pressLane, releaseLane, pauseGame, resumeGame, calibrating, tapCalibration]);
 
   // タブを隠したら自動ポーズ。
   useEffect(() => {
@@ -617,6 +758,9 @@ export default function RhythmGame() {
         audio.pause();
         audio.onended = null;
       }
+      const { ctx, timer } = calRef.current;
+      if (timer !== null) window.clearTimeout(timer);
+      if (ctx) void ctx.close().catch(() => {});
       if (showStartTimerRef.current !== null) window.clearTimeout(showStartTimerRef.current);
     };
   }, []);
@@ -788,7 +932,12 @@ export default function RhythmGame() {
             </div>
 
             {/* 判定タイミング調整 */}
-            <div className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3">
+            <div
+              className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3"
+              onPointerDown={() => {
+                if (calibrating) tapCalibration();
+              }}
+            >
               <div className="flex items-center gap-3">
                 <span className="text-xs font-bold text-muted">判定調整</span>
                 <input
@@ -810,8 +959,33 @@ export default function RhythmGame() {
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-muted">
-                音とタップがずれる時に調整。+ で判定が遅れる（音より遅く叩いてしまう人向け）。
+                音とタップがずれる時に調整。＋は音より早く叩いてしまう人向け、－は遅く叩いてしまう人向け。
               </p>
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void startCalibration()}
+                  disabled={calibrating}
+                  className="rounded-full bg-fuchsia-500/20 px-3 py-1.5 text-xs font-black text-fuchsia-300 hover:bg-fuchsia-500/30 disabled:opacity-50"
+                >
+                  {calibrating ? `タップで調整中… ${calTaps}/8` : "タップで調整する"}
+                </button>
+                {calibrating && (
+                  <button
+                    type="button"
+                    onClick={cancelCalibration}
+                    className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+                  >
+                    やめる
+                  </button>
+                )}
+                {calMsg && <span className="text-[11px] font-bold text-amber-300">{calMsg}</span>}
+              </div>
+              {calibrating && (
+                <p className="mt-1 text-[11px] text-muted">
+                  メトロノームの音に合わせて8回タップしてください（D/F/G/H/Jキーか、この画面のタップ）。
+                </p>
+              )}
             </div>
 
             <button
@@ -941,8 +1115,11 @@ export default function RhythmGame() {
         )}
       </div>
 
-      {/* コンボ */}
-      <div className="pointer-events-none relative z-10 -mb-10 mt-1 text-center">
+      {/* コンボ (高さ固定 h-10: コンボの出し入れでフィールドが上下に
+          ずれないよう、数字の有無にかかわらず高さを一定にする。
+          修正前は高さ可変 + -mb-10 のため、ミスでコンボが消えるたび
+          フィールド全体が 36px ずれていた)。 */}
+      <div className="pointer-events-none relative z-10 -mb-10 mt-1 flex h-10 items-center justify-center">
         {hud.combo >= 2 && (
           <>
             <span className="text-3xl font-black tabular-nums text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">

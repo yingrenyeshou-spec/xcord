@@ -41,6 +41,8 @@ const Snake = dynamic(() => import("./Snake"), { ssr: false, loading: GameLoadin
 const MarioBros = dynamic(() => import("./MarioBros"), { ssr: false, loading: GameLoading });
 // 新規: スーパーマリオブラザーズ3風 (ゴールボックス・ルーレットカード)
 const MarioBros3 = dynamic(() => import("./MarioBros3"), { ssr: false, loading: GameLoading });
+// 新規: マリオ協力プレイのロビー (部屋作成・コード参加・?marioCoop= 自動参加)
+const MarioCoopLobby = dynamic(() => import("./MarioCoopLobby"), { ssr: false, loading: GameLoading });
 // 新規: プロセカ風リズムゲーム (5 レーン・原曲音源)
 const RhythmGame = dynamic(() => import("./RhythmGame"), { ssr: false, loading: GameLoading });
 
@@ -96,6 +98,7 @@ export default function GamesHub() {
   const [tab, setTab] = useState<Tab>("play");
   const [activeId, setActiveId] = useState<GameKey | null>(null);
   const [fighterOnline, setFighterOnline] = useState(false);
+  const [marioCoop, setMarioCoop] = useState(false);
   const [stats, setStats] = useState<GameStats | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
@@ -107,6 +110,14 @@ export default function GamesHub() {
     setTab(t);
     setActiveId(game);
     setFighterOnline(online);
+    // ?marioCoop=CODE の共有リンクから来たらマリオ協力ロビーを開く
+    // (ロビー側がコードで自動参加する)。
+    const coopCode = new URLSearchParams(window.location.search).get("marioCoop");
+    if (coopCode) {
+      setTab("play");
+      setActiveId("mario");
+      setMarioCoop(true);
+    }
     setStats(loadStats());
     const onHash = () => {
       const p = parseHash();
@@ -152,18 +163,21 @@ export default function GamesHub() {
     setTab("play");
     setActiveId(id);
     setFighterOnline(id === "fighter" && online);
+    setMarioCoop(false);
     setHash(online ? "fighter-online" : id);
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   };
   const closeGame = () => {
     setActiveId(null);
     setFighterOnline(false);
+    setMarioCoop(false);
     setHash("");
   };
   const switchTab = (t: Tab) => {
     setTab(t);
     setActiveId(null);
     setFighterOnline(false);
+    setMarioCoop(false);
     setHash(t === "play" ? "" : t);
   };
 
@@ -240,7 +254,7 @@ export default function GamesHub() {
           {activeId === "clicker" && <ClickerGame />}
           {activeId === "solitaire" && <Solitaire />}
           {activeId === "snake" && <Snake />}
-          {activeId === "mario" && <MarioBros />}
+          {activeId === "mario" && (marioCoop ? <MarioCoopLobby onExit={() => setMarioCoop(false)} /> : <MarioBros onOpenCoopLobby={() => setMarioCoop(true)} />)}
           {activeId === "mario3" && <MarioBros3 />}
           {activeId === "rhythm" && <RhythmGame />}
         </div>
@@ -355,10 +369,28 @@ export default function GamesHub() {
                 </button>
               );
               // スマッシュ対戦だけオンライン対戦の入口を別ボタンで出す
-              if (g.id !== "fighter")
+              if (g.id !== "fighter" && g.id !== "mario")
                 return (
                   <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
                     {card}
+                  </div>
+                );
+              if (g.id === "mario")
+                return (
+                  <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
+                    <div className="space-y-2">
+                      {card}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openGame("mario");
+                          setMarioCoop(true);
+                        }}
+                        className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 hover:-translate-y-0.5 active:scale-[0.98] transition-all"
+                      >
+                        <Users size={16} /> マリオ協力
+                      </button>
+                    </div>
                   </div>
                 );
               return (

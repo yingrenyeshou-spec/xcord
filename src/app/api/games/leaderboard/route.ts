@@ -74,7 +74,9 @@ export async function GET(req: Request) {
     else if (g.result === "loss") cur.losses += n;
     else if (g.result === "draw") cur.draws += n;
     if (g._max.score !== null && g._max.score !== undefined) {
-      cur.bestScore = cur.bestScore === null ? g._max.score : Math.max(cur.bestScore, g._max.score);
+      // score は BigInt 列。double に戻してから比べる (1e60 でも順位付けは正しい)。
+      const best = Number(g._max.score);
+      cur.bestScore = cur.bestScore === null ? best : Math.max(cur.bestScore, best);
     }
     agg.set(g.userId, cur);
   }

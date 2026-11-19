@@ -11,11 +11,14 @@ export default function RealtimeConnector({
   userId,
   uiMode = "hybrid",
   initialStatus = "online",
+  notifyBanner = true,
 }: {
   userId: string;
   uiMode?: string;
   hiddenOnlineStatus?: boolean; // 互換のため受け取るが使わない(在席設定はサーバー側がDBを正として管理する)
   initialStatus?: string;
+  /** 通知バナーを表示するか（既定ON。DBの User.notifyBanner が正） */
+  notifyBanner?: boolean;
 }) {
   useEffect(() => {
     const s = getSocket();
@@ -93,10 +96,13 @@ export default function RealtimeConnector({
       // 同じタグの連続通知はバナー側で1枚にまとめて件数表示する。
       const bannerTypes = [
         "channel_message", "mention", "dm", "post", "group_message", "announcement",
-        "like", "reaction", "repost", "follow", "follow_request", "comment",
+        "like", "reaction", "repost", "follow", "follow_request", "comment", "game_hosted",
       ];
       const isMessageLike = ["channel_message", "mention", "dm", "group_message"].includes(n?.type);
+      // notifyBanner が OFF の時はバナーを出さない（赤バッジ・未読・通知一覧は
+      // 通常どおり更新される。OS通知・不在着信バナー・着信バナーは対象外）。
       if (
+        notifyBanner !== false &&
         bannerTypes.includes(n?.type) &&
         !viewing &&
         !muted() &&
@@ -153,10 +159,23 @@ export default function RealtimeConnector({
     // セッションでの再接続が回復の経路になる。
     let authExpired = false;
     let lastRecoverAttempt = 0;
+    // 2026-11-19: 期限切れで切断されたソケットの再接続タイマー。
+    // 従来はフォーカス復帰・表示切替の時だけ再試行していたため、タブを
+    // 見ている最中に死んだソケットはフォーカスイベントが来ず復帰しなかった
+    // (その間は着信・参加者一覧を含む全リアルタイム機能が止まる)。
+    // 30秒ごとに試み、再ログイン済みなら復帰する。未ログインならサーバーが
+    // 拒否するだけ (無害)。接続が戻れば onConnect で止める。
+    let recoverTimer: number | null = null;
+    const stopRecoverTimer = () => {
+      if (recoverTimer !== null) {
+        window.clearInterval(recoverTimer);
+        recoverTimer = null;
+      }
+    };
     const tryRecoverSocket = () => {
       if (!authExpired) return;
       const s2 = getSocket();
-      if (s2.connected) { authExpired = false; return; }
+      if (s2.connected) { authExpired = false; stopRecoverTimer(); return; }
       const now = Date.now();
       if (now - lastRecoverAttempt < 10000) return; // フォーカス連打での試行は10秒に1回まで
       lastRecoverAttempt = now;
@@ -166,6 +185,7 @@ export default function RealtimeConnector({
       authExpired = true;
       lastRecoverAttempt = Date.now();
       s.disconnect();
+      if (recoverTimer === null) recoverTimer = window.setInterval(tryRecoverSocket, 30_000);
       window.dispatchEvent(
         new CustomEvent("app:toast", {
           detail: { text: "セッションの期限が切れました。再度ログインしてください。", kind: "discord", sticky: true, href: "/login" },
@@ -174,7 +194,7 @@ export default function RealtimeConnector({
     };
 
     // 再接続が成功したら期限切れフラグを消す (joinRealtimeRooms が部屋へ再参加する)。
-    const onConnect = () => { authExpired = false; joinRealtimeRooms(); };
+    const onConnect = () => { authExpired = false; stopRecoverTimer(); joinRealtimeRooms(); };
 
     s.on("connect", onConnect);
     s.on("notification:new", handler);
@@ -201,6 +221,7 @@ export default function RealtimeConnector({
     window.addEventListener("pointerdown", askPermissionOnce, { once: true });
 
     return () => {
+      stopRecoverTimer();
       s.off("connect", onConnect);
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
@@ -212,7 +233,7 @@ export default function RealtimeConnector({
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("pointerdown", askPermissionOnce);
     };
-  }, [userId, uiMode, initialStatus]);
+  }, [userId, uiMode, initialStatus, notifyBanner]);
 
   return null;
 }
@@ -258,6 +279,15 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
       return { avatarUrl: n.actor?.avatarUrl, href: n.actor?.username ? `/profile/${n.actor.username}` : "/home" };
     case "follow_request":
       return { avatarUrl: n.actor?.avatarUrl, href: "/settings" };
+    // 伝言ゲームの開催通知: チャンネルを開いてゲームパネルを直接開く
+    // (?game= 付き。チャンネルページ側で読んで自動オープンする)。
+    case "game_hosted":
+      return {
+        avatarUrl: n.actor?.avatarUrl,
+        href: n.serverId && n.channelId && n.entityId
+          ? `/servers/${n.serverId}/channels/${n.channelId}?game=${n.entityId}`
+          : "/home",
+      };
     default:
       return { href: "/home" };
   }
@@ -288,6 +318,11 @@ function bannerTitleText(n: any): { title: string; text: string } {
     case "comment": {
       const body = n.preview ? `: ${n.preview}` : "";
       return { title: who || "だれか", text: `あなたの投稿に返信しました${body}` };
+    }
+    case "game_hosted": {
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      const ch = n.preview ? ` (${n.preview})` : "";
+      return { title: who || "だれか", text: `${where}伝言ゲームが始まりました${ch} — 参加するにはタップ` };
     }
     default:
       return { title: who || "Xcord", text: notifText(n) };
@@ -338,6 +373,12 @@ function notifText(n: any) {
       const where = n.contextLabel || "グループ";
       const body = n.preview ? `: ${n.preview}` : "";
       return `【${where}】${who}さんから新着メッセージ${body}`;
+    }
+    case "game_hosted": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      const ch = n.preview ? ` ${n.preview}` : "";
+      return `${where}${who}さんが伝言ゲームを始めました${ch}`;
     }
     default:
       return "新しい通知";

@@ -79,7 +79,11 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   // DM一覧・DM画面に即座に反映(発信直後にも「呼び出し中」の履歴が両者の画面に出るように)
-  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "ringing", video });
+  // 2026-11-19: fromName も載せる。着信側は dm:call-log (start) を
+  // call:incoming のフォールバック経路でバナー表示するため、名前が無いと
+  // 「通話」だけの無名バナーになってしまう (PATCH 側は既に載せている)。
+  const callerForPush = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
+  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "ringing", video, fromName: callerForPush?.displayName ?? null });
   return NextResponse.json({ ok: true, video, callId: log.id });
 }
 

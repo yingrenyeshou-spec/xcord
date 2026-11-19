@@ -50,6 +50,7 @@ export async function GET() {
       notifyReplies: true,
       notifyMentions: true,
       notifyFollows: true,
+      notifyBanner: true,
       sensitiveVisibility: true,
     },
   });
@@ -133,7 +134,7 @@ export async function PATCH(req: Request) {
     data.avatarDecoration = isValidDecorationId(body.avatarDecoration) ? body.avatarDecoration : null;
   }
   if (Array.isArray(body.badges)) data.badges = sanitizeBadgeIds(body.badges);
-  for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows"] as const) {
+  for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows", "notifyBanner"] as const) {
     if (typeof body[key] === "boolean") data[key] = body[key];
   }
   if (typeof body.sensitiveVisibility === "string" && ["show", "blur", "hide"].includes(body.sensitiveVisibility)) {

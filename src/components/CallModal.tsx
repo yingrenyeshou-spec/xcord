@@ -118,12 +118,37 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     const onEnded = ({ callId: id }: any) => {
       if (id === callId) void handleEndRef.current("completed");
     };
+    // 2026-11-19: サーバーが call:join を拒否した場合 (期限切れの通話・
+    // レート制限など) は、無言で「呼び出し中…」のまま60秒固まらず、
+    // トーストを出してモーダルを閉じる。
+    const onJoinDenied = ({ callId: id }: any) => {
+      if (id === callId) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話に参加できませんでした" } }));
+        void handleEndRef.current("failed");
+      }
+    };
     s.on("call:peer-left", onEnded);
-    return () => { s.off("call:peer-left", onEnded); };
+    s.on("call:join-denied", onJoinDenied);
+    return () => { s.off("call:peer-left", onEnded); s.off("call:join-denied", onJoinDenied); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partnerUserId, callId]);
 
   handleEndRef.current = handleEnd;
+
+  // アンマウント時 (画面遷移など handleEnd を経ずにモーダルが消える経路) は
+  // 通話を明示的に切る。何もしないと WebRTC は useWebRTCCall の
+  // アンマウント処理で止まるのに、GlobalCallManager の activeCall が残り、
+  // 以後の着信が全て「話し中」で自動拒否される (相手に呼び出されない不具合)。
+  // handleEnd 経由の通常終了では endingRef が立っているため何もしない。
+  // PATCH は送らない (拒否・不在着信の記録を上書きしないため)。
+  useEffect(() => {
+    return () => {
+      if (!started.current || endingRef.current) return;
+      endCall();
+      onEnd();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 発信側の呼び出し中: 招待を繰り返し送り、60秒応答がなければ自動で切る。
   // call:incoming は一度きりの socket イベントで、相手の接続が一瞬切れていたり

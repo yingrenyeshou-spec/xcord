@@ -51,8 +51,11 @@ import {
   RESEARCH_GROUPS,
   SYNERGY_UPGRADES,
   TITLES,
+  TRANSCEND_MAX_TIER,
   ascensionGain,
   ascensionShopCost,
+  canTranscend,
+  clickerCompletion,
   collectionProgress,
   currentTitle,
   dailyDeals,
@@ -64,6 +67,8 @@ import {
   prestigeGain,
   prestigeShopCost,
   questProgress,
+  tierMult,
+  tierName,
   titleUnlocked,
   type AscensionShopItem,
   type Challenge,
@@ -228,6 +233,8 @@ type Save = {
   prestigePoints: number;
   ascensions: number;
   ascensionPoints: number;
+  /** 超越ティア (0 = 第一の世界。次のレベルへ進むと +1)。 */
+  tier: number;
   /** 覚醒ショップのレベル */
   ascensionShop: Record<string, number>;
   /** デイリーボーナス: 最後に受け取った日 (toDateString) */
@@ -286,6 +293,7 @@ function emptySave(): Save {
     prestigePoints: 0,
     ascensions: 0,
     ascensionPoints: 0,
+    tier: 0,
     ascensionShop: {},
     lastDaily: "",
     dailyStreak: 0,
@@ -362,6 +370,8 @@ function load(): Save {
     base.prestigePoints = Math.floor(num(p.prestigePoints));
     base.ascensions = Math.floor(num(p.ascensions));
     base.ascensionPoints = Math.floor(num(p.ascensionPoints));
+    // 旧セーブ (ティアなし) は 0 = 第一の世界として読む。SAVE_VERSION は上げない。
+    base.tier = Math.min(TRANSCEND_MAX_TIER, Math.floor(num(p.tier)));
     base.goldenClicked = Math.floor(num(p.goldenClicked));
     base.frenzies = Math.floor(num(p.frenzies));
     base.clickStorms = Math.floor(num(p.clickStorms));
@@ -589,6 +599,7 @@ function computeMults(
     | "research"
     | "gardenProdBonus"
     | "style"
+    | "tier"
   >,
 ): Mults {
   let mClick = 1;
@@ -643,11 +654,14 @@ function computeMults(
   };
   const prestigeMult = 1 + s.prestiges * PRESTIGE_BONUS_PER_COUNT;
   const ascensionMult = 1 + s.ascensions * ASCENSION_BONUS_PER_COUNT;
+  // 超越ティア: ティアごとにクリック・全生産が永続で 2 倍 (ティア1 = ×2)。
+  const tMult = tierMult(s.tier ?? 0);
   // プレイスタイル (型): 得意を伸ばし、苦手を少し弱くする。
   const sty = CLICKER_STYLES[s.style ?? "balanced"];
   const clickMult =
     prestigeMult *
     ascensionMult *
+    tMult *
     mClick *
     shopFactor("click") *
     sty.click *
@@ -657,6 +671,7 @@ function computeMults(
   const prodMult =
     prestigeMult *
     ascensionMult *
+    tMult *
     mProd *
     shopFactor("prod") *
     sty.prod *
@@ -1296,7 +1311,7 @@ export default function ClickerGame() {
   const [welcomeBack, setWelcomeBack] = useState<{ gained: number; minutes: number; boosted: boolean } | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [dailyAvailable, setDailyAvailable] = useState(false);
-  const [celebrate, setCelebrate] = useState<{ kind: "prestige" | "ascension"; text: string; sub: string } | null>(null);
+  const [celebrate, setCelebrate] = useState<{ kind: "prestige" | "ascension" | "transcend"; text: string; sub: string } | null>(null);
   const [flashGen, setFlashGen] = useState<string | null>(null);
   /** 強化タブ: 関係ない強化をすべて表示するか (初期は関係あるものだけ) */
   const [showAllGenUps, setShowAllGenUps] = useState(false);
@@ -2180,6 +2195,9 @@ export default function ClickerGame() {
   const gain = prestigeGain(state.totalEarnedRun);
   const aGain = ascensionGain(state.totalEarnedRun);
   const canAscend = state.prestiges >= ASCENSION_MIN_PRESTIGES && aGain > 0;
+  /** 全コンプリートの進み具合 (超越の解放判定用)。 */
+  const completion = clickerCompletion(state);
+  const canTranscendNow = canTranscend(state, state.tier);
 
   const doPrestige = () => {
     if (gain <= 0) return;
@@ -2336,6 +2354,58 @@ export default function ClickerGame() {
     if (effectsRef.current !== "calm") setCelebrate({ kind: "ascension", text: "覚醒！", sub: `覚醒ポイント +${aGain} ・ 5分間 生産×2` });
     if (soundRef.current) playChime("prestige", effectsRef.current === "calm");
     setToast({ id: Date.now(), text: `✨ 覚醒完了！ 覚醒ポイント +${aGain}` });
+  };
+
+  /** 超越 (次のレベルへ): 7 分野の全コンプリートが条件。転生・覚醒より大きなリセットで、
+   * 新しい世界ではクリックと全生産が永続で 2 倍になる。 */
+  const doTranscend = () => {
+    if (!canTranscendNow) return;
+    const nextTier = state.tier + 1;
+    if (
+      !window.confirm(
+        `次のレベル「${tierName(nextTier)}」へ進みますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・全体強化・研究・転生ショップ・覚醒ショップ・転生/覚醒回数とポイント・クエスト・庭園（永続ボーナス含む）・総クリック・最高記録\n【残るもの】累計獲得・目標・挑戦・コインスキン・型・デイリー連続\n代わりにクリックと全生産が永続で ×${tierMult(nextTier)} になります（今 ×${tierMult(state.tier)}）。新しい世界の目標・挑戦・ショップ・研究・クエスト・コレクションをまた最初から進めるよ。`,
+      )
+    )
+      return;
+    setCombo(0);
+    comboRef.current = 0;
+    comboTierHitRef.current = 0;
+    frenzyUntilRef.current = 0;
+    setFrenzyUntil(0);
+    goldRushUntilRef.current = 0;
+    setGoldRushUntil(0);
+    clickStormUntilRef.current = 0;
+    setClickStormUntil(0);
+    buildingFrenzyRef.current = null;
+    setBuildingFrenzy(null);
+    wagerRef.current = null;
+    setWager(null);
+    boostRef.current = null;
+    setBoost(null);
+    setState((s) => {
+      const fresh = emptySave();
+      return {
+        ...fresh,
+        totalEarned: s.totalEarned,
+        tier: s.tier + 1,
+        milestones: s.milestones,
+        challenges: s.challenges,
+        coinSkin: s.coinSkin,
+        style: s.style,
+        lastDaily: s.lastDaily,
+        dailyStreak: s.dailyStreak,
+        playSeconds: s.playSeconds,
+        lastSeen: Date.now(),
+      };
+    });
+    applyBoost(REBIRTH_BOOST_MULT, 300, "再出発ブースト");
+    setShopSnap({ coins: 0, totalEarned: state.totalEarned });
+    updateScoreRecord("clicker:total", state.totalEarned);
+    // 控えめモードでは演出オーバーレイを出さず、トーストだけにする。
+    if (effectsRef.current !== "calm")
+      setCelebrate({ kind: "transcend", text: "次のレベルへ！", sub: `${tierName(nextTier)} ・ クリックと全生産 ×${tierMult(nextTier)}` });
+    if (soundRef.current) playChime("prestige", effectsRef.current === "calm");
+    setToast({ id: Date.now(), text: `🌌 ${tierName(nextTier)}へ！ クリックと全生産 ×${tierMult(nextTier)}` });
   };
 
   const claimDaily = () => {
@@ -2680,6 +2750,10 @@ export default function ClickerGame() {
             <div className="text-[10px] text-white/70">毎秒 自動で稼げる</div>
             <div key={perSecBumpKey} className="text-lg font-black text-white tabular-nums" style={{ animation: perSecBumpKey ? "numBump 0.45s ease-out" : undefined }}>+{formatNumber(effPerSecond)}</div>
           </div>
+        </div>
+        <div className="text-[11px] text-cyan-200/90 tabular-nums">
+          🌌 {tierName(state.tier)}
+          {state.tier > 0 && <span> ・ クリック・全生産 ×{tierMult(state.tier)}</span>}
         </div>
         {/* 転生・覚醒ボーナス行 — 高さを予約してコインの位置を固定する (フィーバー表示は上のバナーに集約) */}
         <div className="min-h-[16px] text-xs text-white/60 tabular-nums">
@@ -3543,6 +3617,52 @@ export default function ClickerGame() {
               );
             })}
           </div>
+
+          {/* 次のレベル (超越) — 全コンプリートの先にあるゴール */}
+          <p className="text-xs text-white/60 leading-relaxed">
+            すべてを進めきったら、ここがゴール。次のレベル（新しい世界）へ進めるよ。
+          </p>
+          <div className="game-chip rounded-3xl p-4 space-y-2 text-center border-cyan-400/30">
+            <div className="text-[11px] uppercase tracking-widest text-white/70">次のレベル（超越）</div>
+            <div className="text-2xl font-black text-cyan-300 flex items-center justify-center gap-2">
+              <span aria-hidden>🌌</span> {tierName(state.tier)}
+            </div>
+            <div className="text-xs text-white/70">
+              今のティアボーナス：クリック・全生産 ×{tierMult(state.tier)}
+              {state.tier < TRANSCEND_MAX_TIER && <span>（次は ×{tierMult(state.tier + 1)}）</span>}
+            </div>
+            <div className="text-left space-y-1.5 pt-1">
+              {completion.categories.map((c) => (
+                <div key={c.id} className="flex items-center gap-2 text-xs">
+                  <span className="w-5 text-center shrink-0" aria-hidden>
+                    {c.done ? "✅" : "⬜"}
+                  </span>
+                  <span className="flex-1 text-white/85">{c.label}</span>
+                  <span className="tabular-nums text-white/60 shrink-0">{c.detail}</span>
+                  <span className="w-14 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
+                    <span className="block h-full bg-cyan-400" style={{ width: `${Math.round(c.progress * 100)}%` }} />
+                  </span>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={!canTranscendNow}
+              onClick={doTranscend}
+              className={`w-full rounded-2xl py-3 font-black text-sm ${
+                canTranscendNow ? "game-btn-primary press-scale active:scale-[0.99]" : "bg-white/10 text-white/40 cursor-not-allowed"
+              }`}
+            >
+              {canTranscendNow
+                ? `🌌 ${tierName(state.tier + 1)}へ進む`
+                : state.tier >= TRANSCEND_MAX_TIER
+                  ? "これ以上先のレベルはないよ"
+                  : `全コンプリートであと ${completion.categories.filter((c) => !c.done).length} 分野`}
+            </button>
+            <p className="text-[11px] text-white/45 leading-relaxed">
+              超越するとコイン・施設・強化・研究・ショップ・クエスト・庭園・転生/覚醒がリセットされます。累計獲得・目標・挑戦・コインスキン・型・デイリー連続は引き継がれます。新しい世界ではクリックと全生産が永続で 2 倍になります。
+            </p>
+          </div>
         </>
       )}
 
@@ -3839,7 +3959,7 @@ export default function ClickerGame() {
       {celebrate && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center pointer-events-none">
           <div
-            className={`text-5xl font-black ${celebrate.kind === "ascension" ? "text-amber-300" : "text-violet-300"}`}
+            className={`text-5xl font-black ${celebrate.kind === "prestige" ? "text-violet-300" : "text-amber-300"}`}
             style={{ animation: "celebratePop 1.5s ease-out forwards", textShadow: "0 0 30px rgba(255,255,255,0.5)" }}
           >
             {celebrate.text}
