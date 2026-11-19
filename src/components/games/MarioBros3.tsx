@@ -3105,11 +3105,12 @@ function update(
     }
     if (e.kind === "piranha") {
       // 土管から出たり入ったりする (出ている 2.2 秒 / 隠れている 2.3 秒)。
-      // プレイヤーが土管の上に立っている間は出てこない (本家通り)。
+      // 本家通り、プレイヤーが土管の近く (中心から 56px ≒ 1.75 タイル以内) にいると
+      // 出てこない。従来は「土管の上に立っている間」だけ隠れていたため、土管を
+      // 飛び越えようとした瞬間に出てきて当たることがあった。
       const cycle = e.t % 4.5;
-      const onPipe =
-        p.x + p.w > e.x - 4 && p.x < e.x + e.w + 4 && p.y + p.h <= e.baseY + 6;
-      const out = cycle < 2.2 && !onPipe;
+      const nearPipe = Math.abs(p.x + p.w / 2 - (e.x + e.w / 2)) < 56;
+      const out = cycle < 2.2 && !nearPipe;
       const targetY = e.baseY - e.h + (out ? 0 : 34);
       e.y += (targetY - e.y) * Math.min(1, dt * 10);
       continue;
@@ -3406,15 +3407,18 @@ function update(
       if (p.dead) return;
       continue;
     }
-    // 踏みつけ判定: 落下中で、前フレームの足が敵の上端より上にあったか、
-    // または今の足が敵の上半分にある場合に踏み。本家は上から踏めば敵が死ぬ。
-    // 甲羅は背が低い (20px) ので、高速落下で深くめり込んでも上からなら踏みにする
-    // (本家通り、動く甲羅も上から踏めば止まる)。止まった甲羅はそもそも無害。
+    // 踏みつけ判定: 落下中で、次のいずれかなら踏み。
+    // (1) 前フレームの足が敵の上端+14pxより上 (高速落下のすり抜け防止)。
+    // (2) 今フレームに落下して、足が敵の縦範囲を横切った。従来は moveY で地面まで
+    //     落ちてから判定していたため、着地と同時に敵に触れると足が地面と同じ高さに
+    //     なり「横から当たった」と誤判定されて死んでいた (クリボー踏みで死ぬバグの主因)。
+    //     落下していない (地上で横から当たった) 場合は p.y == p.prevY なので (2) は
+    //     成立しない。甲羅 (背 20px) も (2) でカバーされる。
+    // (3) 今の足が敵の上半分にある。
+    const sweptStomp = p.y > p.prevY && p.prevY + p.h <= e.y + e.h;
     const stomp =
       p.vy > 0 &&
-      (p.prevY + p.h <= e.y + 14 ||
-        p.y + p.h - e.y < e.h * 0.5 ||
-        (e.shell && p.y + p.h - e.y < e.h));
+      (p.prevY + p.h <= e.y + 14 || sweptStomp || p.y + p.h - e.y < e.h * 0.5);
     // 連鎖踏み: トゲゾー・ゲッソーは踏めないので対象外 (パックンは上の分岐で処理済み)
     const chainStomp =
       stompedThisFrame && e.kind !== "spiny" && e.kind !== "blooper";

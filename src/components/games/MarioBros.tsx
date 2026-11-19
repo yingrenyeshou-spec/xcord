@@ -27,6 +27,7 @@ import {
   applyCoopSnapshot,
   decodeMarioCoopInput,
   encodeMarioCoopInput,
+  extrapolateCoopSnapshot,
   initCoopGizmos,
   rebuildWorldFromSnapshot,
   serializeCoopSnapshot,
@@ -3601,15 +3602,18 @@ function handlePlayerEnemyContact(w: World, pp: Player, slot: 1 | 2): void {
       if (pp.dead) return;
       continue;
     }
-    // 踏みつけ判定: 落下中で、前フレームの足が敵の上端より上にあったか、
-    // または今の足が敵の上半分にある場合に踏み。本家は上から踏めば敵が死ぬ。
-    // 甲羅は背が低い (20px) ので、高速落下で深くめり込んでも上からなら踏みにする
-    // (本家通り、動く甲羅も上から踏めば止まる)。止まった甲羅はそもそも無害。
+    // 踏みつけ判定: 落下中で、次のいずれかなら踏み。
+    // (1) 前フレームの足が敵の上端+14pxより上 (高速落下のすり抜け防止)。
+    // (2) 今フレームに落下して、足が敵の縦範囲を横切った。従来は moveY で地面まで
+    //     落ちてから判定していたため、着地と同時に敵に触れると足が地面と同じ高さに
+    //     なり「横から当たった」と誤判定されていた (SMB3 のクリボー踏みで死ぬバグと同じ原因)。
+    //     落下していない (地上で横から当たった) 場合は pp.y == pp.prevY なので (2) は
+    //     成立しない。甲羅 (背 20px) も (2) でカバーされる。
+    // (3) 今の足が敵の上半分にある。
+    const sweptStomp = pp.y > pp.prevY && pp.prevY + pp.h <= e.y + e.h;
     const stomp =
       pp.vy > 0 &&
-      (pp.prevY + pp.h <= e.y + 14 ||
-        pp.y + pp.h - e.y < e.h * 0.5 ||
-        (e.shell && pp.y + pp.h - e.y < e.h));
+      (pp.prevY + pp.h <= e.y + 14 || sweptStomp || pp.y + pp.h - e.y < e.h * 0.5);
     // 連鎖踏み: トゲゾー・ゲッソーは踏めないので対象外 (パックンは上の分岐で処理済み)
     const chainStomp =
       stompedThisFrame && e.kind !== "spiny" && e.kind !== "blooper";
@@ -4032,11 +4036,12 @@ function update(
     }
     if (e.kind === "piranha") {
       // 土管から出たり入ったりする (出ている 2.2 秒 / 隠れている 2.3 秒)。
-      // プレイヤーが土管の上に立っている間は出てこない (本家通り)。
+      // 本家通り、プレイヤーが土管の近く (中心から 56px ≒ 1.75 タイル以内) にいると
+      // 出てこない。従来は「土管の上に立っている間」だけ隠れていたため、土管を
+      // 飛び越えようとした瞬間に出てきて当たることがあった。
       const cycle = e.t % 4.5;
-      const onPipe =
-        tp.x + tp.w > e.x - 4 && tp.x < e.x + e.w + 4 && tp.y + tp.h <= e.baseY + 6;
-      const out = cycle < 2.2 && !onPipe;
+      const nearPipe = Math.abs(tp.x + tp.w / 2 - (e.x + e.w / 2)) < 56;
+      const out = cycle < 2.2 && !nearPipe;
       const targetY = e.baseY - e.h + (out ? 0 : 34);
       e.y += (targetY - e.y) * Math.min(1, dt * 10);
       continue;
@@ -6690,6 +6695,8 @@ export default function MarioBros({
   /** ゲストが最後に受けたスナップショット (ホスト昇格時の作り直し用)。 */
   const lastSnapRef = useRef<CoopSnapshot | null>(null);
   const lastSnapSeqRef = useRef(0);
+  /** ゲストの補間用: 最後のスナップショットが届いた時刻 (performance.now)。 */
+  const lastSnapAtRef = useRef(0);
 
   /** 協力設定付きで World を作る (ソロは従来通り coop なし)。
    *  スロットは現在の役割から決める (ホスト昇格後は 1)。 */
@@ -7071,6 +7078,7 @@ export default function MarioBros({
       if (res.applied) {
         lastSnapSeqRef.current = cs.seq;
         lastSnapRef.current = cs;
+        lastSnapAtRef.current = performance.now();
         for (const ev of res.events) playCoopEventSfx(mutedRef.current, ev);
       }
     });
@@ -7293,9 +7301,15 @@ export default function MarioBros({
         }
         // 協力プレイのネット送信 (ホスト: 15Hz スナップショット /
         // ゲスト: 30Hz 入力 + ファイアボタンの一撃をイベントで)。
-        // ゲストは update() を回さないので、BGM はスナップショットから
-        // syncBgm が鳴らし、SFX はスナップショットの events 分だけ鳴らす。
+        // ゲストも update() を回すが P1 の入力が無いため、P1・敵はローカルでは
+        // 止まったままになる。BGM はスナップショットから syncBgm が鳴らし、
+        // SFX はスナップショットの events 分だけ鳴らす。
         const cw = worldRef.current;
+        // 協力ゲストの補間: スナップショット間 (66ms) は P1・敵などを
+        // スナップショットの速度で進め、静止→テレポートのカクつきを無くす。
+        if (cw && cw.coop && coopRoleRef.current === "guest" && lastSnapRef.current) {
+          extrapolateCoopSnapshot(cw, lastSnapRef.current, (now - lastSnapAtRef.current) / 1000);
+        }
         if (cw && cw.coop) {
           if (coopRoleRef.current === "host") {
             snapAcc += frameDt;

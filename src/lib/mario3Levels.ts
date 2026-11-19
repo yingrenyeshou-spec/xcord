@@ -350,12 +350,12 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     ],
     enemies: [
       { kind: "goomba", x: 12, y: 13 },
-      { kind: "goomba", x: 18, y: 13 },
+      { kind: "goomba", x: 22, y: 13 }, // 2026-11-19: 最初の間隔を 6→10 タイルに (踏んで死ぬ連鎖を避ける。土管 x=20-21 と被らないよう 22)
       { kind: "goomba", x: 26, y: 13 },
       { kind: "turtle", x: 30, y: 13 },
       { kind: "goomba", x: 33, y: 13 },
       { kind: "paragoomba", x: 47, y: 13 },
-      { kind: "goomba", x: 48, y: 13 },
+      { kind: "goomba", x: 58, y: 13 }, // 2026-11-19: 47/48 の 1 タイル重なりペアを解消 (52 との間隔も 6 タイルに)
       { kind: "goomba", x: 52, y: 13 },
       { kind: "turtle", x: 65, y: 13 },
       { kind: "goomba", x: 72, y: 13 },
