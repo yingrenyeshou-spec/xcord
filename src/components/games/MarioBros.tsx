@@ -7116,7 +7116,13 @@ export default function MarioBros({
         // ホストのポーズがゲストにも反映される。
         changePhase(evt.paused ? "paused" : "playing");
       } else if (evt.type === "stage-start" && coopRoleRef.current === "guest") {
-        const sid = typeof evt.stageId === "string" ? evt.stageId : coopRef.current?.stageId ?? "1-1";
+        // stageId は協力ステージの ID のみ受け入れる。不明な ID だと
+        // resolveStageSpec が 1-1 に寄せてしまい、ホストが進んでいないのに
+        // ゲストだけ最初からになる。未知の ID はセッションの stageId を使う。
+        const sid =
+          typeof evt.stageId === "string" && COOP_LEVELS.some((l) => l.id === evt.stageId)
+            ? evt.stageId
+            : coopRef.current?.stageId ?? "1-1";
         if (phaseRef.current === "title") {
           coopStageIdRef.current = sid;
           startGame(0);

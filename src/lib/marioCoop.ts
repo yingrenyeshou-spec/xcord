@@ -462,6 +462,66 @@ export function serializeCoopSnapshot(w: CoopWorldLike, at = Date.now()): CoopSn
   };
 }
 
+/** スナップショットの形の検証 (2026-11-20)。ホストはゲストにとって信頼できない
+ *  相手のため、applyCoopSnapshot の入り口で弾く。異常なら false
+ *  (そのスナップショットは捨てる)。数値は有限値のみ、配列は件数上限付き。
+ *  サーバー側でもレート・件数・バイト数を制限しているが、ここが最後の砦。 */
+const COOP_SNAPSHOT_EVENT_KINDS: readonly string[] = ["coin", "stomp", "power", "death", "goal", "switch", "teambreak", "1up"];
+const COOP_SNAPSHOT_PHASES: readonly string[] = ["title", "playing", "paused", "clear", "gameover"];
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+function isValidCoopPlayerSnap(p: unknown): boolean {
+  if (!p || typeof p !== "object") return false;
+  const s = p as CoopPlayerSnap;
+  return (
+    isFiniteNum(s.x) && isFiniteNum(s.y) && isFiniteNum(s.vx) && isFiniteNum(s.vy) &&
+    isFiniteNum(s.w) && isFiniteNum(s.h) && isFiniteNum(s.star) && isFiniteNum(s.invuln) &&
+    isFiniteNum(s.bubbleT) && (s.facing === 1 || s.facing === -1) &&
+    typeof s.big === "boolean" && typeof s.fire === "boolean" && typeof s.dead === "boolean" &&
+    typeof s.onGround === "boolean" && typeof s.crouching === "boolean" && typeof s.climbing === "boolean"
+  );
+}
+export function isValidCoopSnapshot(snap: unknown): snap is CoopSnapshot {
+  if (!snap || typeof snap !== "object") return false;
+  const s = snap as CoopSnapshot;
+  if (!isFiniteNum(s.seq) || !isFiniteNum(s.at)) return false;
+  if (!Array.isArray(s.players) || s.players.length !== 2) return false;
+  if (s.players[0] !== null && !isValidCoopPlayerSnap(s.players[0])) return false;
+  if (s.players[1] !== null && !isValidCoopPlayerSnap(s.players[1])) return false;
+  const arrOk = (a: unknown, max: number) => Array.isArray(a) && a.length <= max;
+  if (!arrOk(s.enemies, 200) || !arrOk(s.mushrooms, 200) || !arrOk(s.fireballs, 200)) return false;
+  if (!arrOk(s.coinsTaken, 1000) || !arrOk(s.gridDiff, 5000)) return false;
+  if (!arrOk(s.gates, 100) || !arrOk(s.lifts, 100) || !arrOk(s.events, 100)) return false;
+  for (const e of s.enemies as CoopEnemySnap[]) {
+    if (!e || typeof e !== "object" || !isFiniteNum(e.x) || !isFiniteNum(e.y) || !isFiniteNum(e.vx) || !isFiniteNum(e.vy)) return false;
+  }
+  for (const m of s.mushrooms as CoopMushroomSnap[]) {
+    if (!m || typeof m !== "object" || !isFiniteNum(m.x) || !isFiniteNum(m.y) || !isFiniteNum(m.vx) || !isFiniteNum(m.vy)) return false;
+  }
+  for (const f of s.fireballs as CoopFireballSnap[]) {
+    if (!f || typeof f !== "object" || !isFiniteNum(f.x) || !isFiniteNum(f.y) || !isFiniteNum(f.vx) || !isFiniteNum(f.vy)) return false;
+  }
+  if (!s.coinsTaken.every((c) => isFiniteNum(c))) return false;
+  for (const d of s.gridDiff as [number, number, string][]) {
+    if (!Array.isArray(d) || d.length !== 3 || !isFiniteNum(d[0]) || !isFiniteNum(d[1]) || typeof d[2] !== "string" || d[2].length !== 1) return false;
+  }
+  for (const l of s.lifts as CoopLiftSnap[]) {
+    if (!l || typeof l !== "object" || !isFiniteNum(l.x) || !isFiniteNum(l.y) || !isFiniteNum(l.dx) || !isFiniteNum(l.dy)) return false;
+  }
+  if (s.boss !== null && s.boss !== undefined) {
+    const b = s.boss as CoopBossSnap;
+    if (typeof b !== "object" || !isFiniteNum(b.x) || !isFiniteNum(b.y) || !isFiniteNum(b.vx) || !isFiniteNum(b.vy) || !isFiniteNum(b.hp)) return false;
+  }
+  if (!s.flag || typeof s.flag !== "object" || typeof s.flag.p1 !== "boolean" || typeof s.flag.p2 !== "boolean" || !isFiniteNum(s.flag.tLeft)) return false;
+  if (!isFiniteNum(s.score) || !isFiniteNum(s.coinCount) || !isFiniteNum(s.lives) || !isFiniteNum(s.timeLeft) || !isFiniteNum(s.cameraX)) return false;
+  if (typeof s.phase !== "string" || !COOP_SNAPSHOT_PHASES.includes(s.phase)) return false;
+  for (const ev of s.events as CoopEvent[]) {
+    if (!ev || typeof ev !== "object" || !COOP_SNAPSHOT_EVENT_KINDS.includes(ev.kind)) return false;
+  }
+  return true;
+}
+
 /** スナップショットを World へ適用する (ゲスト側)。既存の World オブジェクトを
  *  その場で書き換える (参照を保つため再生成しない)。古い seq は無視する。
  *  戻り値は適用したイベント (ゲストはこれで SFX だけ鳴らす)。 */
@@ -472,6 +532,10 @@ export function applyCoopSnapshot(
   opts?: { skipPlayer2Pos?: boolean },
 ): { applied: boolean; events: CoopEvent[] } {
   if (snap.seq <= lastSeq) return { applied: false, events: [] };
+  // 形の壊れたスナップショット (非配列・NaN・巨大配列など) は捨てる。
+  // そのまま適用すると .map / new Set / 直接参照で例外になり、ワールドが
+  // 半更新の壊れた状態になる。seq の古さ判定の後に置く (古いものは先に捨てる)。
+  if (!isValidCoopSnapshot(snap)) return { applied: false, events: [] };
   // skipPos: P2 (ゲスト自身) は位置・速度を上書きしない。ゲストはローカル入力で
   // P2 を動かしており、ホストの遅れた位置で毎回上書きするとワープして見える
   // ため、位置の寄せは別途 CoopP2Recon (リコンシリエーション) に任せる。

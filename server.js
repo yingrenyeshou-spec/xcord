@@ -717,6 +717,25 @@ app.prepare().then(() => {
     }
     return false;
   }
+  // シグナリング中継のガード (2026-11-20): offer/answer/candidate 以外・
+  // 64KB 超・高頻度 (call 30/s・voice 60/s) の signal は捨てる。
+  // 無検証だと 5MB のペイロードを高速連投して相手ブラウザへ押し付けられる。
+  // クライアントが送るのは offer/answer/candidate の3種だけ
+  // (useVoiceChannel.ts / useWebRTCCall.ts)。
+  function isSignalRelayAllowed(signal, kind, socketId, targetSocketId) {
+    if (!signal || typeof signal !== "object") return false;
+    if (signal.type !== "offer" && signal.type !== "answer" && signal.type !== "candidate") return false;
+    let size = 0;
+    try { size = JSON.stringify(signal).length; } catch { return false; }
+    if (size > 65536) return false;
+    // レート制限は (送信者, 宛先) 単位。ソケット単位だとメッシュ参加時の
+    // ICE 候補バースト (相手数 × 10件超) がまとめて落ち、特定ピアの
+    // 接続が失敗する。宛先単位なら各ピアに 60/s の枠があり、洪水も
+    // 1相手あたりにしか届かない。
+    const limit = kind === "voice" ? 60 : 30;
+    if (gameRateLimited("signal:" + kind + ":" + socketId + ":" + targetSocketId, limit, 1000)) return false;
+    return true;
+  }
   function gameStepKind(stepIndex) {
     if (stepIndex === 0) return "prompt";
     return stepIndex % 2 === 1 ? "drawing" : "guessing";
@@ -19144,6 +19163,10 @@ app.prepare().then(() => {
 
     // ホスト→ゲストへスナップショットを中継する。snap は不透明な JSON
     // (中身は触らない。ホストが 15Hz で送る)。
+    // 2026-11-20: 無検証の中継だと、巨大配列を 15Hz で送ってゲストの
+    // タブをフリーズさせられる。レート (30/s)・配列件数・バイト数
+    // (128KB) を超えるものは捨てる。形の深い検証はゲスト側
+    // applyCoopSnapshot の入り口でも行う。
     socket.on("mario:snapshot", (payload) => {
       try {
         if (!isSocketTokenValid(socket)) return;
@@ -19151,9 +19174,32 @@ app.prepare().then(() => {
         if (!room) return;
         if (room.hostId !== socket.data.userId || room.hostSocketId !== socket.id) return;
         if (!room.guestSocketId) return;
-        if (!payload || typeof payload.snap === "undefined") return;
-        io.to(room.guestSocketId).emit("mario:snapshot", { roomId: room.roomId, snap: payload.snap });
-        room.lastActive = Date.now();
+        const snap = payload?.snap;
+        if (!snap || typeof snap !== "object" || typeof snap.seq !== "number") return;
+        if (!Array.isArray(snap.players) || snap.players.length !== 2) return;
+        if (!Array.isArray(snap.enemies) || snap.enemies.length > 200) return;
+        if (!Array.isArray(snap.mushrooms) || snap.mushrooms.length > 200) return;
+        if (!Array.isArray(snap.fireballs) || snap.fireballs.length > 200) return;
+        if (!Array.isArray(snap.coinsTaken) || snap.coinsTaken.length > 1000) return;
+        if (!Array.isArray(snap.gridDiff) || snap.gridDiff.length > 5000) return;
+        if (!Array.isArray(snap.gates) || snap.gates.length > 100) return;
+        if (!Array.isArray(snap.lifts) || snap.lifts.length > 100) return;
+        if (!Array.isArray(snap.events) || snap.events.length > 100) return;
+        if (!snap.flag || typeof snap.flag !== "object") return;
+        // レート制限: ホストは 15Hz で送る。ジッタ・バーストの余裕を見て 30/s。
+        const now = Date.now();
+        const win = socket.data._marioSnapshotWindow;
+        if (!win || now - win.at >= 1000) {
+          socket.data._marioSnapshotWindow = { at: now, count: 1 };
+        } else {
+          win.count += 1;
+          if (win.count > 30) return;
+        }
+        let size = 0;
+        try { size = JSON.stringify(snap).length; } catch { return; }
+        if (size > 131072) return;
+        io.to(room.guestSocketId).emit("mario:snapshot", { roomId: room.roomId, snap });
+        room.lastActive = now;
       } catch { /* 不正値は無視する */ }
     });
 
@@ -19169,10 +19215,24 @@ app.prepare().then(() => {
         const isGuest = room.guestId === userId && room.guestSocketId === socket.id;
         if (!isHost && !isGuest) return;
         if (!payload || typeof payload.evt !== "object" || payload.evt === null || typeof payload.evt.type !== "string") return;
+        // 2026-11-20: 送れるのは fire / pause / stage-start の3種だけ。
+        // それ以外 (未知の type) は捨てる。stageId が付く場合は文字列に限る
+        // (中身の検証は受信側で行う)。
+        if (payload.evt.type !== "fire" && payload.evt.type !== "pause" && payload.evt.type !== "stage-start") return;
+        if (payload.evt.stageId !== undefined && typeof payload.evt.stageId !== "string") return;
+        // レート制限: 離散イベントは数回/秒まで (10/s)。
+        const now = Date.now();
+        const win = socket.data._marioEventWindow;
+        if (!win || now - win.at >= 1000) {
+          socket.data._marioEventWindow = { at: now, count: 1 };
+        } else {
+          win.count += 1;
+          if (win.count > 10) return;
+        }
         const target = isHost ? room.guestSocketId : room.hostSocketId;
         if (!target) return;
         io.to(target).emit("mario:event", { roomId: room.roomId, evt: payload.evt });
-        room.lastActive = Date.now();
+        room.lastActive = now;
       } catch { /* 不正値は無視する */ }
     });
 
@@ -19326,6 +19386,7 @@ app.prepare().then(() => {
       if (!isSocketTokenValid(socket) || !callId || !targetSocketId) return;
       const room = callRooms.get(callId);
       if (!room?.has(socket.id) || !room.has(targetSocketId)) return;
+      if (!isSignalRelayAllowed(signal, "call", socket.id, targetSocketId)) return;
       io.to(targetSocketId).emit("call:signal", { fromSocketId: socket.id, signal, userId: socket.data.userId });
     });
     socket.on("call:leave", ({ callId }) => {
@@ -19368,7 +19429,7 @@ app.prepare().then(() => {
       ids.forEach((channelId) => socket.leave(`voice-list:${channelId}`));
     });
 
-    socket.on("voice:join", async ({ channelId, name, video, audio = true, displayName, avatarUrl }) => {
+    socket.on("voice:join", async ({ channelId, name, video, audio = true, displayName, avatarUrl, screenSharing }) => {
       if (!isSocketTokenValid(socket) || !channelId) return;
       // グループ通話 (B-32): group:<groupId> はチャンネルではなくグループ会話の
       // 音声ルーム。参加チェックはグループのメンバーシップで行う。
@@ -19432,7 +19493,10 @@ app.prepare().then(() => {
         avatarUrl: resolvedAvatarUrl,
         video: !!video,
         audio: joinedAudio,
-        screenSharing: false,
+        // 再接続時の再送ではクライアントの現在の共有状態を採用する。
+        // 送られなければ false (初回参加時)。これが無いと再接続で
+        // 共有フラグだけ消え、共有画面が小さいカメラ枠に押し込まれる。
+        screenSharing: !!screenSharing,
       });
       socket.to(`voice:${channelId}`).emit("voice:peer-joined", {
         socketId: socket.id,
@@ -19442,7 +19506,7 @@ app.prepare().then(() => {
         avatarUrl: resolvedAvatarUrl,
         video: !!video,
         audio: joinedAudio,
-        screenSharing: false,
+        screenSharing: !!screenSharing,
       });
       broadcastVoiceState(channelId);
       broadcastGroupCallState(channelId);
@@ -19451,6 +19515,7 @@ app.prepare().then(() => {
       if (!isSocketTokenValid(socket) || !channelId || !targetSocketId || !signal) return;
       const room = voiceRooms.get(channelId);
       if (!room?.has(socket.id) || !room.has(targetSocketId)) return;
+      if (!isSignalRelayAllowed(signal, "voice", socket.id, targetSocketId)) return;
       io.to(targetSocketId).emit("voice:signal", { fromSocketId: socket.id, signal });
     });
     socket.on("voice:toggle-video", ({ channelId, video }) => {

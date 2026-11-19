@@ -15,6 +15,8 @@ interface VoiceCallContextValue {
   joined: boolean;
   joining: boolean;
   localStream: MediaStream | null;
+  /** 自分の画面共有トラックだけを入れたストリーム（共有中でなければ null）。 */
+  localScreenStream: MediaStream | null;
   peers: VoicePeer[];
   videoEnabled: boolean;
   audioEnabled: boolean;
@@ -77,6 +79,8 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   // メンバーシップだけが切断時に消えるため、join の再送だけで復帰できる。
   // 参加中でなければ送らない。video/audio は現在の状態を送る
   // (参加後にカメラを付けた場合でもサーバー側の表示が戻らないようにする)。
+  // screenSharing も現在の状態を送る (送らないとサーバー側が false で
+  // 上書きし、共有中の画面が他参加者の小さいカメラ枠に押し込まれる)。
   useEffect(() => {
     const s = getSocket();
     const onConnect = () => {
@@ -90,6 +94,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         name: args.name,
         video: v.videoEnabled,
         audio: v.audioEnabled,
+        screenSharing: v.screenSharing,
         displayName: args.extras?.displayName,
         avatarUrl: args.extras?.avatarUrl,
       });
@@ -233,6 +238,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         joined: voice.joined,
         joining: voice.joining,
         localStream: voice.localStream,
+        localScreenStream: voice.localScreenStream,
         peers: voice.peers,
         videoEnabled: voice.videoEnabled,
         audioEnabled: voice.audioEnabled,

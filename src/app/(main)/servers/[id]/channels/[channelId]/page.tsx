@@ -46,6 +46,7 @@ import { recordEmojiUse } from "@/lib/recentEmojis";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { DiscordDateDivider, formatFullTime, isSameDay } from "@/components/DiscordMessageRow";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import ScreenShareView from "@/components/ScreenShareView";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { runChatCommand } from "@/lib/chatCommands";
 
@@ -3051,7 +3052,7 @@ function VoiceChannelPanel({
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
   const {
-    joined, channelId: activeChannelId, localStream, peers,
+    joined, channelId: activeChannelId, localStream, localScreenStream, peers,
     videoEnabled, audioEnabled, screenSharing, deafened,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
@@ -3064,6 +3065,21 @@ function VoiceChannelPanel({
   const participantCount = isThisChannel ? peers.length + 1 : (voiceParticipants?.length || 0);
   // 自分のアバターも、相手と同じく話している時だけ緑のリングを光らせる
   const myMicLevel = useMicLevel(isThisChannel ? localStream : null, isThisChannel && audioEnabled && !deafened);
+  // 画面共有はカメラタイルとは別の専用エリアに大きく表示する（Discord と同じ配置）。
+  // 共有者の映像トラックは共有画面そのものなので、タイル側はアバター表示になる。
+  // 複数人が同時に共有している場合はタブで切り替える。
+  const shares: { id: string; name: string; stream: MediaStream | null; isLocal: boolean }[] = [
+    ...(isThisChannel && screenSharing && localScreenStream
+      ? [{ id: "local", name: meDisplayName || meName, stream: localScreenStream as MediaStream, isLocal: true }]
+      : []),
+    ...(isThisChannel
+      ? peers
+          .filter((p: any) => p.screenSharing && p.stream)
+          .map((p: any) => ({ id: p.socketId, name: p.displayName || p.name, stream: p.stream as MediaStream, isLocal: false }))
+      : []),
+  ];
+  const [activeShareId, setActiveShareId] = useState<string | null>(null);
+  const activeShare = shares.find((s) => s.id === activeShareId) ?? shares[0] ?? null;
   // Discordのボイスチャンネル同様、通話画面の右側にこのチャンネル専用のテキストチャットを開閉できる
   const [showChat, setShowChat] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
@@ -3143,10 +3159,29 @@ function VoiceChannelPanel({
               現在、別のボイスチャンネルに接続中です。このチャンネルに参加すると、そちらの接続は切断されます。
             </div>
           )}
+          {isThisChannel && activeShare && (
+            <div className="max-w-5xl mx-auto mb-4">
+              {shares.length > 1 && (
+                <div className="flex gap-2 mb-2 overflow-x-auto">
+                  {shares.map((s) => (
+                    <button
+                      key={s.id}
+                      onClick={() => setActiveShareId(s.id)}
+                      className={`shrink-0 text-xs px-2.5 py-1 rounded-full flex items-center gap-1 ${s.id === activeShare.id ? "accent-bg text-white" : "bg-secondary text-muted"}`}
+                    >
+                      <ScreenShare size={12} />
+                      {s.name} の画面{s.isLocal ? "（あなた）" : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <ScreenShareView stream={activeShare.stream} name={activeShare.name} isLocal={activeShare.isLocal} />
+            </div>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
             {isThisChannel && (
               <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
-                {videoEnabled || screenSharing ? (
+                {videoEnabled ? (
                   <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
                 ) : (
                   <div
@@ -4160,10 +4195,11 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
     if (videoRef.current) videoRef.current.volume = volume;
   }, [volume, peer.stream]);
   const level = Math.min(1, Math.max(0, peer.speakingLevel || 0));
-  const showVideo = (peer.video || peer.screenSharing) && peer.stream;
-  // 2026-11-19 13:41 #1(c): 画面共有中は peer.video が false のままのため
-  // screenSharing も映像表示の条件に入れる。入れないと画面が映らない。
-  // (GroupCallPanel の PeerTile と同じ条件。voice:state で screenSharing が流れる)
+  // 画面共有中の相手の映像トラックは「共有画面」になっているため、
+  // カメラタイルに映してはいけない。共有画面は専用エリア (ScreenShareView) に
+  // 映すので、タイルはアバター表示にする。video 要素はマウントしたまま
+  // （外すと音声トラックも止まるため）。
+  const showVideo = peer.video && !peer.screenSharing && peer.stream;
   const ringAlpha = level > 0 ? Math.min(0.95, 0.45 + level * 1.4) : 0;
   const ringThickness = 2 + level * 3;
   return (
@@ -4195,6 +4231,7 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
       )}
       <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
         {peer.screenSharing && <ScreenShare size={11} />} {peer.displayName || peer.name}
+        {peer.screenSharing && <span className="text-emerald-300">画面共有中</span>}
         {level > 0 && <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-label="発言中" />}
       </span>
       {peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}

@@ -1,11 +1,12 @@
 "use client";
 // グループ DM の通話パネル（B-32）。サーバーのボイスチャンネルと同じ
 // WebRTC メッシュ（useVoiceChannel）を group:<groupId> の仮想ルームで使う。
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Mic, MicOff, PhoneOff, ScreenShare, ScreenShareOff, Video, VideoOff, X, AudioLines, Keyboard, Volume2 } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import type { VoicePeer } from "@/hooks/useVoiceChannel";
 import Avatar from "@/components/Avatar";
+import ScreenShareView from "@/components/ScreenShareView";
 import { usePeerVolume } from "@/hooks/usePeerVolume";
 
 function PeerTile({ peer, deafened }: { peer: VoicePeer; deafened?: boolean }) {
@@ -17,10 +18,11 @@ function PeerTile({ peer, deafened }: { peer: VoicePeer; deafened?: boolean }) {
   useEffect(() => {
     if (videoRef.current) videoRef.current.volume = volume;
   }, [volume, peer.stream]);
-  // #1: 音声のみ参加から画面共有を始めた相手は peer.video が false のまま
-  // (サーバーは voice:toggle-screenshare で video を立てない) ため、
-  // screenSharing も映像表示の条件に入れる。入れないと画面が映らない。
-  const showVideo = (peer.video || peer.screenSharing) && peer.stream;
+  // 画面共有中の相手の映像トラックは「共有画面」になっているため、
+  // カメラタイルに映してはいけない。共有画面は専用エリア (ScreenShareView) に
+  // 映すので、タイルはアバター表示にする。video 要素はマウントしたまま
+  // （外すと音声トラックも止まるため）。
+  const showVideo = peer.video && !peer.screenSharing && peer.stream;
   return (
     <div className="group relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
       <video
@@ -37,6 +39,7 @@ function PeerTile({ peer, deafened }: { peer: VoicePeer; deafened?: boolean }) {
       <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
         {peer.screenSharing && <ScreenShare size={11} />}
         {peer.displayName || peer.name}
+        {peer.screenSharing && <span className="text-emerald-300">画面共有中</span>}
       </span>
       {peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
       <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
@@ -93,12 +96,26 @@ export default function GroupCallPanel({
   // VoiceCallContext を使う。こうして初めて、グループ通話中も
   // ページ移動後に VoiceStatusBar が接続を表示できる。
   const {
-    joined, localStream, peers, videoEnabled, audioEnabled, screenSharing,
+    joined, localStream, localScreenStream, peers, videoEnabled, audioEnabled, screenSharing,
     deafened,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
     channelId: activeChannelId,
   } = useVoiceCall();
+
+  // 画面共有はカメラタイルとは別の専用エリアに大きく表示する（Discord と同じ配置）。
+  // 共有者の映像トラックは共有画面そのものなので、タイル側はアバター表示になる。
+  // 複数人が同時に共有している場合はタブで切り替える。
+  const shares: { id: string; name: string; stream: MediaStream | null; isLocal: boolean }[] = [
+    ...(screenSharing && localScreenStream
+      ? [{ id: "local", name: meDisplayName || meName, stream: localScreenStream as MediaStream, isLocal: true }]
+      : []),
+    ...peers
+      .filter((p) => p.screenSharing && p.stream)
+      .map((p) => ({ id: p.socketId, name: p.displayName || p.name, stream: p.stream as MediaStream, isLocal: false })),
+  ];
+  const [activeShareId, setActiveShareId] = useState<string | null>(null);
+  const activeShare = shares.find((s) => s.id === activeShareId) ?? shares[0] ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -128,6 +145,25 @@ export default function GroupCallPanel({
         <button onClick={close} className="text-muted hover:text-primary p-1" aria-label="通話を切る"><X size={20} /></button>
       </div>
       <div className="flex-1 overflow-y-auto p-4">
+        {activeShare && (
+          <div className="max-w-5xl mx-auto mb-3">
+            {shares.length > 1 && (
+              <div className="flex gap-2 mb-2 overflow-x-auto">
+                {shares.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => setActiveShareId(s.id)}
+                    className={`shrink-0 text-xs px-2.5 py-1 rounded-full flex items-center gap-1 ${s.id === activeShare.id ? "accent-bg text-white" : "bg-secondary text-muted"}`}
+                  >
+                    <ScreenShare size={12} />
+                    {s.name} の画面{s.isLocal ? "（あなた）" : ""}
+                  </button>
+                ))}
+              </div>
+            )}
+            <ScreenShareView stream={activeShare.stream} name={activeShare.name} isLocal={activeShare.isLocal} />
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-w-5xl mx-auto">
           <LocalTile stream={localStream} video={videoEnabled} audio={audioEnabled} name={meDisplayName || meName} />
           {peers.map((p) => <PeerTile key={p.socketId} peer={p} deafened={deafened} />)}

@@ -40,6 +40,10 @@ export function useVoiceChannel() {
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [screenSharing, setScreenSharing] = useState(false);
+  // 画面共有の表示用: 自分の共有画面トラックだけを入れたストリーム。
+  // localStream はカメラのまま (replaceTrack は送信用トラックだけ差し替える) ので、
+  // 自分の共有画面を専用エリアに映すには別ストリームが必要。共有終了時は null に戻す。
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   // B-38: ノイズ抑制（既定オン）とプッシュトゥトーク（既定オフ）。localStorage に保存。
   const [noiseSuppression, setNoiseSuppressionState] = useState(() => loadVoicePref("xcord.voice.noiseSuppression", true));
   const noiseSuppressionRef = useRef(loadVoicePref("xcord.voice.noiseSuppression", true));
@@ -111,6 +115,7 @@ export function useVoiceChannel() {
     pendingCandidatesRef.current.clear();
     setPeers([]);
     setJoined(false);
+    setLocalScreenStream(null);
   }, [detachListeners]);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
@@ -161,6 +166,14 @@ export function useVoiceChannel() {
   const createPC = useCallback((targetSocketId: string, channelId: string, stream: MediaStream, userId: string) => {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    // 画面共有中は画面トラックも新規参加者向けの PC に載せる。画面トラックは
+    // localStream には入っておらず localScreenStream にしか無いため、ここで
+    // 足さないと共有開始後の途中参加者・再接続後の作り直しで共有画面が届かない。
+    // 終了済みのトラックは載せない (ref の掃除より onended が先に来る場合がある)。
+    const screenTrack = screenTrackRef.current;
+    if (screenTrack && screenTrack.readyState === "live" && !stream.getTracks().includes(screenTrack)) {
+      pc.addTrack(screenTrack, new MediaStream([screenTrack]));
+    }
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         getSocket().emit("voice:signal", { channelId, targetSocketId, signal: { type: "candidate", candidate: e.candidate } });
@@ -462,6 +475,7 @@ export function useVoiceChannel() {
     const channelId = channelIdRef.current;
     screenTrackRef.current?.stop();
     screenTrackRef.current = null;
+    setLocalScreenStream(null);
     const camTrack = cameraTrackRef.current;
     for (const pc of pcsRef.current.values()) {
       const sender = pc.getSenders().find((s) => s.track?.kind === "video");
@@ -484,17 +498,53 @@ export function useVoiceChannel() {
       const display = await navigator.mediaDevices.getDisplayMedia({ video: true });
       const screenTrack = display.getVideoTracks()[0];
       screenTrackRef.current = screenTrack;
+      // 自分の共有画面を専用エリアに映すためのストリーム (localStream はカメラのまま)。
+      setLocalScreenStream(new MediaStream([screenTrack]));
       // 現在のカメラ映像トラックを覚えておく(共有終了時に戻すため)
       cameraTrackRef.current = localStreamRef.current?.getVideoTracks()[0] || cameraTrackRef.current;
 
-      for (const pc of pcsRef.current.values()) {
+      // 音声のみ参加時は映像 sender が無く addTrack しただけでは相手に届かない
+      // (m-line の追加には再ネゴシエーションが必要)。addTrack した PC は
+      // 覚えておき、後で再 offer する (toggleVideo と同じ方式)。
+      const renegotiateTargets: string[] = [];
+      for (const [socketId, pc] of pcsRef.current.entries()) {
         const sender = pc.getSenders().find((s) => s.track?.kind === "video");
         if (sender) await sender.replaceTrack(screenTrack);
         // #1(a): ストリーム無しで addTrack すると受信側の ontrack で
         // e.streams が空になり、既存ストリーム (音声含む) が undefined で
         // 上書きされて共有者の声が止まる。ローカルストリームを渡すことで
         // 受信側は音声＋画面の入ったストリームを受け取る。
-        else pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
+        else {
+          pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
+          renegotiateTargets.push(socketId);
+        }
+      }
+      // 再ネゴシエーション (addTrack した PC だけ)。失敗した PC は追加した
+      // トラックを外してピアを外す (#15・#16 と同じ方針)。
+      let renegotiated = 0;
+      for (const socketId of renegotiateTargets) {
+        const pc = pcsRef.current.get(socketId);
+        if (!pc) continue;
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+          renegotiated += 1;
+        } catch {
+          const added = pc.getSenders().find((s) => s.track === screenTrack);
+          if (added) { try { pc.removeTrack(added); } catch {} }
+          dropPeer(socketId);
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+        }
+      }
+      // 再ネゴが必要だったのに全て失敗した場合、共有トラックだけが残ると
+      // UI は共有中なのに誰にも画面が届かないため、取得したトラックを止めて
+      // 共有開始自体を取りやめる (#16 のロールバックと同じ考え方)。
+      if (renegotiateTargets.length > 0 && renegotiated === 0) {
+        screenTrack.stop();
+        screenTrackRef.current = null;
+        setLocalScreenStream(null);
+        return;
       }
       // ブラウザ標準の「共有を停止」ボタンが押された場合にも追従する
       screenTrack.onended = () => { stopScreenShare(); };
@@ -503,7 +553,7 @@ export function useVoiceChannel() {
     } catch {
       // 共有がキャンセルされた場合は何もしない
     }
-  }, [stopScreenShare]);
+  }, [stopScreenShare, dropPeer]);
 
   useEffect(() => () => { localStreamRef.current?.getTracks().forEach((t) => t.stop()); }, []); // eslint-disable-line
 
@@ -667,5 +717,5 @@ export function useVoiceChannel() {
     };
   }, [joined, pttEnabled]);
 
-  return { joined, joining, localStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience };
+  return { joined, joining, localStream, localScreenStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience };
 }
