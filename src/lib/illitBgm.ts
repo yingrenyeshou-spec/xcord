@@ -1,6 +1,6 @@
 // ILLIT BGM 再現 (WebAudio シンセ) + 原曲音源再生。
 // サイト設定から流せる ILLIT の曲。audioFile がある曲は原曲音源
-// (public/illit-audio/*.opus.b64、公式 MV から最高音質で取得) を
+// (public/illit-audio/*.opus.b64、公式アルバム音源を最高音質で取得) を
 // HTMLAudioElement で再生する。audioFile が無い曲は従来通り
 // メロディ + ハモリ + ベース + ドラムのイベント列 [MIDI, 長さ(拍)]
 // を 30ms 間隔の tick で 0.15 秒先まで予約するシンセで鳴らす
@@ -170,10 +170,11 @@ const MAGNETIC: IllitSong = {
   year: 2024,
   key: "B♭ minor",
   bpm: 131,
-  durationSec: 169,
+  durationSec: 159,
   loopsPerSong: 1,
-  // 原曲音源 (HYBE LABELS 公式 MV から opus 141kbps で取得し、曲の
-  // 終わり 2:49 でトリム。MV 末尾の無音アウトロ約 19 秒は除いた)。
+  // 原曲音源 (YouTube Music のアルバムトラック SUPER REAL ME から
+  // opus 141kbps で取得し、末尾の無音をトリム。MV 版は 2:49 まであり
+  // 9 秒長いためアルバム版に置き換えた)。
   // この曲はシンセではなく原曲が鳴る。シンセのイベント列は残してあり、
   // 音源の読み込みに失敗したときのフォールバックとして使う。
   audioFile: "/illit-audio/magnetic.opus.b64",
@@ -634,7 +635,7 @@ const CHERISH: IllitSong = {
   year: 2024,
   key: "C# minor",
   bpm: 143,
-  durationSec: 202,
+  durationSec: 176,
   audioFile: "/illit-audio/cherish.opus.b64",
   cover: "/illit-audio/cherish.jpg",
   melody: [
@@ -668,7 +669,7 @@ const TICK_TACK: IllitSong = {
   year: 2024,
   key: "D major",
   bpm: 130,
-  durationSec: 167,
+  durationSec: 128,
   audioFile: "/illit-audio/tick-tack.opus.b64",
   cover: "/illit-audio/tick-tack.jpg",
   melody: [
@@ -836,7 +837,7 @@ const LITTLE_MONSTER: IllitSong = {
   year: 2025,
   key: "B♭ major",
   bpm: 128,
-  durationSec: 212,
+  durationSec: 147,
   audioFile: "/illit-audio/little-monster.opus.b64",
   cover: "/illit-audio/little-monster.jpg",
   melody: ev(`
@@ -863,7 +864,7 @@ const DO_THE_DANCE: IllitSong = {
   year: 2025,
   key: "E major",
   bpm: 130,
-  durationSec: 198,
+  durationSec: 187,
   audioFile: "/illit-audio/do-the-dance.opus.b64",
   cover: "/illit-audio/do-the-dance.jpg",
   melody: ev(`
@@ -890,7 +891,7 @@ const JELLYOUS: IllitSong = {
   year: 2025,
   key: "A♭ major",
   bpm: 162,
-  durationSec: 186,
+  durationSec: 161,
   audioFile: "/illit-audio/jellyous.opus.b64",
   cover: "/illit-audio/jellyous.jpg",
   melody: ev(`
@@ -917,7 +918,7 @@ const OOPS: IllitSong = {
   year: 2025,
   key: "C major (推定)",
   bpm: 120,
-  durationSec: 194,
+  durationSec: 160,
   audioFile: "/illit-audio/oops.opus.b64",
   cover: "/illit-audio/oops.jpg",
   melody: ev(`
@@ -971,7 +972,7 @@ const NOT_CUTE_ANYMORE: IllitSong = {
   year: 2025,
   key: "C# major",
   bpm: 99,
-  durationSec: 144,
+  durationSec: 130,
   audioFile: "/illit-audio/not-cute-anymore.opus.b64",
   cover: "/illit-audio/not-cute-anymore.jpg",
   melody: ev(`
@@ -1023,7 +1024,9 @@ const GRWM: IllitSong = {
   year: 2026,
   key: "E major",
   bpm: 162,
-  durationSec: 168,
+  durationSec: 166,
+  audioFile: "/illit-audio/grwm.opus.b64",
+  cover: "/illit-audio/grwm.jpg",
   melody: ev(`
     76 0.5 74 0.5 73 0.5 74 0.5 76 0.5 78 0.5 76 0.5 74 0.5
     73 0.5 71 0.5 69 0.5 71 0.5 73 0.5 74 0.5 76 0.5 78 0.5
@@ -1048,7 +1051,7 @@ const ITS_ME: IllitSong = {
   year: 2026,
   key: "B♭ minor",
   bpm: 147,
-  durationSec: 141,
+  durationSec: 136,
   audioFile: "/illit-audio/its-me.opus.b64",
   cover: "/illit-audio/its-me.jpg",
   melody: ev(`
@@ -1126,7 +1129,9 @@ const LOVE_OLDER_YOU: IllitSong = {
   year: 2026,
   key: "C# major",
   bpm: 128,
-  durationSec: 158,
+  durationSec: 156,
+  audioFile: "/illit-audio/love-older-you.opus.b64",
+  cover: "/illit-audio/love-older-you.jpg",
   melody: ev(`
     73 1 75 0.5 76 0.5 78 1 76 0.5 75 0.5
     73 0.5 75 0.5 76 0.5 78 0.5 80 0.5 78 0.5 76 0.5 75 0.5
@@ -1256,7 +1261,7 @@ const ALMOND_CHOCOLATE: IllitSong = {
   year: 2025,
   key: "B♭ major",
   bpm: 109,
-  durationSec: 219,
+  durationSec: 200,
   audioFile: "/illit-audio/almond-chocolate.opus.b64",
   cover: "/illit-audio/almond-chocolate.jpg",
   melody: ev(`
@@ -1310,7 +1315,7 @@ const TOKI_YO_TOMARE: IllitSong = {
   year: 2025,
   key: "F major",
   bpm: 120,
-  durationSec: 208,
+  durationSec: 187,
   audioFile: "/illit-audio/toki-yo-tomare.opus.b64",
   cover: "/illit-audio/toki-yo-tomare.jpg",
   melody: ev(`
@@ -1391,7 +1396,7 @@ const I_GOT_YOUR_BACK: IllitSong = {
   year: 2026,
   key: "G major (推定)",
   bpm: 118,
-  durationSec: 170,
+  durationSec: 140,
   audioFile: "/illit-audio/i-got-your-back.opus.b64",
   cover: "/illit-audio/i-got-your-back.jpg",
   melody: ev(`
@@ -1526,7 +1531,7 @@ const ICONIC_BY_MISTAKE: IllitSong = {
   year: 2026,
   key: "A minor (推定)",
   bpm: 128,
-  durationSec: 192,
+  durationSec: 177,
   audioFile: "/illit-audio/iconic-by-mistake.opus.b64",
   cover: "/illit-audio/iconic-by-mistake.jpg",
   melody: ev(`

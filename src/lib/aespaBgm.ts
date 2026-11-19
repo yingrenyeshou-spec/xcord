@@ -43,21 +43,21 @@ function s(
 }
 
 export const AESPA_SONGS: IllitSong[] = [
-  s("aespa-supernova", "Supernova", "Armageddon", 2024, "B minor", 120, 192, "/aespa-audio/supernova.opus.b64", "/aespa-audio/supernova.jpg"),
-  s("aespa-armageddon", "Armageddon", "Armageddon", 2024, "A major", 92, 204, "/aespa-audio/armageddon.opus.b64", "/aespa-audio/armageddon.jpg"),
+  s("aespa-supernova", "Supernova", "Armageddon", 2024, "B minor", 120, 179, "/aespa-audio/supernova.opus.b64", "/aespa-audio/supernova.jpg"),
+  s("aespa-armageddon", "Armageddon", "Armageddon", 2024, "A major", 92, 196, "/aespa-audio/armageddon.opus.b64", "/aespa-audio/armageddon.jpg"),
   s("aespa-whiplash", "Whiplash", "Whiplash", 2024, "B♭ minor", 126, 183, "/aespa-audio/whiplash.opus.b64", "/aespa-audio/whiplash.jpg"),
-  s("aespa-next-level", "Next Level", "Next Level", 2021, "B minor", 109, 234, "/aespa-audio/next-level.opus.b64", "/aespa-audio/next-level.jpg"),
-  s("aespa-savage", "Savage", "Savage", 2021, "A major", 147, 258, "/aespa-audio/savage.opus.b64", "/aespa-audio/savage.jpg", 2),
-  s("aespa-black-mamba", "Black Mamba", "Black Mamba", 2020, "D major", 90, 228, "/aespa-audio/black-mamba.opus.b64", "/aespa-audio/black-mamba.jpg"),
-  s("aespa-spicy", "Spicy", "MY WORLD", 2023, "B minor", 115, 202, "/aespa-audio/spicy.opus.b64", "/aespa-audio/spicy.jpg"),
-  s("aespa-drama", "Drama", "Drama", 2023, "F♯ minor", 131, 220, "/aespa-audio/drama.opus.b64", "/aespa-audio/drama.jpg"),
-  s("aespa-girls", "Girls", "Girls", 2022, "G minor (推定)", 140, 267, "/aespa-audio/girls.opus.b64", "/aespa-audio/girls.jpg"),
+  s("aespa-next-level", "Next Level", "Next Level", 2021, "B minor", 109, 222, "/aespa-audio/next-level.opus.b64", "/aespa-audio/next-level.jpg", 2),
+  s("aespa-savage", "Savage", "Savage", 2021, "A major", 147, 238, "/aespa-audio/savage.opus.b64", "/aespa-audio/savage.jpg", 2),
+  s("aespa-black-mamba", "Black Mamba", "Black Mamba", 2020, "D major", 90, 175, "/aespa-audio/black-mamba.opus.b64", "/aespa-audio/black-mamba.jpg"),
+  s("aespa-spicy", "Spicy", "MY WORLD", 2023, "B minor", 115, 197, "/aespa-audio/spicy.opus.b64", "/aespa-audio/spicy.jpg"),
+  s("aespa-drama", "Drama", "Drama", 2023, "F♯ minor", 131, 215, "/aespa-audio/drama.opus.b64", "/aespa-audio/drama.jpg", 2),
+  s("aespa-girls", "Girls", "Girls", 2022, "G minor (推定)", 140, 240, "/aespa-audio/girls.opus.b64", "/aespa-audio/girls.jpg", 2),
   s("aespa-illusion", "Illusion", "Girls", 2022, "C minor (推定)", 102, 194, "/aespa-audio/illusion.opus.b64", "/aespa-audio/illusion.jpg"),
-  s("aespa-hold-on-tight", "Hold On Tight", "MY WORLD", 2023, "A minor (推定)", 100, 155, "/aespa-audio/hold-on-tight.opus.b64", "/aespa-audio/hold-on-tight.jpg"),
-  s("aespa-better-things", "Better Things", "Better Things", 2023, "C major (推定)", 104, 237, "/aespa-audio/better-things.opus.b64", "/aespa-audio/better-things.jpg"),
-  s("aespa-hot-mess", "Hot Mess", "Hot Mess", 2024, "D minor (推定)", 128, 200, "/aespa-audio/hot-mess.opus.b64", "/aespa-audio/hot-mess.jpg"),
-  s("aespa-dirty-work", "Dirty Work", "Dirty Work", 2025, "G minor (推定)", 124, 184, "/aespa-audio/dirty-work.opus.b64", "/aespa-audio/dirty-work.jpg"),
-  s("aespa-rich-man", "Rich Man", "Rich Man", 2025, "A minor (推定)", 122, 199, "/aespa-audio/rich-man.opus.b64", "/aespa-audio/rich-man.jpg"),
+  s("aespa-hold-on-tight", "Hold On Tight", "MY WORLD", 2023, "A minor (推定)", 100, 150, "/aespa-audio/hold-on-tight.opus.b64", "/aespa-audio/hold-on-tight.jpg"),
+  s("aespa-better-things", "Better Things", "Better Things", 2023, "C major (推定)", 104, 203, "/aespa-audio/better-things.opus.b64", "/aespa-audio/better-things.jpg", 2),
+  s("aespa-hot-mess", "Hot Mess", "Hot Mess", 2024, "D minor (推定)", 128, 192, "/aespa-audio/hot-mess.opus.b64", "/aespa-audio/hot-mess.jpg"),
+  s("aespa-dirty-work", "Dirty Work", "Dirty Work", 2025, "G minor (推定)", 124, 180, "/aespa-audio/dirty-work.opus.b64", "/aespa-audio/dirty-work.jpg"),
+  s("aespa-rich-man", "Rich Man", "Rich Man", 2025, "A minor (推定)", 122, 198, "/aespa-audio/rich-man.opus.b64", "/aespa-audio/rich-man.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):
