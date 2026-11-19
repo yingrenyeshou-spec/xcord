@@ -5,11 +5,12 @@
 // - ソロゲーム: ベストスコア順 (タイム系は最速が 1 位)
 // 期間は「今週 / すべて」を切り替えられる。
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Crown, Medal, Trophy } from "lucide-react";
 import { GAME_KEYS, GAME_LABELS, type GameKey } from "@/lib/gameStats";
+import { watchLeaderboardRank } from "@/lib/rankWatch";
 
 const fetcher = async (url: string) => {
   const res = await fetch(url);
@@ -87,6 +88,12 @@ export default function Leaderboard() {
   const { data, error, isLoading } = useSWR<LeaderboardData>(`/api/games/leaderboard?game=${game}&period=${period}`, fetcher);
   const versus = VERSUS_GAMES.includes(game);
   const meInTop = data?.me && data.entries.some((e) => e.userId === data.me!.userId);
+
+  // 順位が抜かれたら 1 秒だけバナー通知（前回保存した順位との比較。悪化時のみ）。
+  // SWR の再取得でも保存済み順位との比較になるため、同じ抜かれで二重に出ない。
+  useEffect(() => {
+    if (data?.me?.rank) watchLeaderboardRank(game, period, data.me.rank);
+  }, [data, game, period]);
 
   return (
     <div className="space-y-4">

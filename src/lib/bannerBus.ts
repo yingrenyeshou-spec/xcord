@@ -26,6 +26,11 @@ export type BannerItemInput = {
   href?: string;
   /** true の時は自動で消えない（不在着信など） */
   sticky?: boolean;
+  /** 自動で消えるまでの時間 (ms)。未指定時は BANNER_AUTO_DISMISS_MS (7000)。
+   * ランキング抜かれ通知のような短命バナー用。500ms 未満は 500ms に丸める
+   * （TopBannerCenter の期限チェックは 500ms 間隔のため、それより短いと
+   * 表示される前に消えることがある）。sticky の時は無視される。 */
+  dismissMs?: number;
 };
 
 export type BannerItem = BannerItemInput & {
@@ -36,6 +41,17 @@ export type BannerItem = BannerItemInput & {
 
 export const BANNER_AUTO_DISMISS_MS = 7000;
 export const BANNER_MAX_VISIBLE = 3;
+/** 短命バナーの表示時間の下限 (ms)。TopBannerCenter の期限チェックは 500ms 間隔。 */
+export const BANNER_MIN_DISMISS_MS = 500;
+/** dismissMs の上限 (ms)。長すぎる指定は通常バナーと同じ扱いにはしない。 */
+export const BANNER_MAX_DISMISS_MS = 30000;
+
+/** バナー1枚の表示時間 (ms) を決める。未指定・不正値は既定の 7000ms。 */
+export function bannerTtlMs(input: Pick<BannerItemInput, "dismissMs">): number {
+  const v = input.dismissMs;
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return BANNER_AUTO_DISMISS_MS;
+  return Math.min(BANNER_MAX_DISMISS_MS, Math.max(BANNER_MIN_DISMISS_MS, Math.floor(v)));
+}
 
 export const BANNER_EVENTS = {
   push: "app:banner-push",
@@ -83,17 +99,18 @@ export function requestDeclineCall(callId: string): void {
 
 /** 同じタグがあれば最新文面に差し替えて件数+1、無ければ追加。表示上限を超えたら古い非 sticky から落とす */
 export function coalescePush(items: BannerItem[], input: BannerItemInput, now: number, nextId: number): BannerItem[] {
+  const expiresAt = now + bannerTtlMs(input);
   const existing = items.find((t) => t.tag === input.tag);
   if (existing) {
     return items.map((t) =>
       t.id === existing.id
-        ? { ...t, ...input, count: t.count + 1, expiresAt: now + BANNER_AUTO_DISMISS_MS }
+        ? { ...t, ...input, count: t.count + 1, expiresAt }
         : t
     );
   }
   const next: BannerItem[] = [
     ...items,
-    { ...input, id: nextId, count: 1, expiresAt: now + BANNER_AUTO_DISMISS_MS },
+    { ...input, id: nextId, count: 1, expiresAt },
   ];
   if (next.length <= BANNER_MAX_VISIBLE) return next;
   // 上限超え: 古い非 sticky を1枚落とす。全部 sticky なら古いものから落とす（バナーが画面を埋めないため）
