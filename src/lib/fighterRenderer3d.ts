@@ -42,6 +42,10 @@ export type Fighter3DInput = {
   img: HTMLImageElement | null;
   /** カズヤのレイジ中は赤いオーラ (本家: レイジ中は体が赤く光る)。 */
   rage?: boolean;
+  /** パレット色の CSS フィルタ (例: "hue-rotate(45deg)"。2D は ctx.filter で
+      掛けるが WebGL には無いため、テクスチャ生成時にオフスクリーン canvas で
+      掛ける。未指定 = 既定色。V-3D2) */
+  filter?: string;
   /** 埋まり中は地面に沈める量 (px)。2Dは f.h*0.72。0 なら通常。 */
   burySink?: number;
   /**
@@ -430,7 +434,9 @@ export class FighterRenderer3D {
   private fogColor: [number, number, number] = [0.1, 0.35, 0.55];
   private fogDensity = 0.55;
   private shadowTex: WebGLTexture | null = null;
-  private imgTex = new Map<HTMLImageElement, WebGLTexture>();
+  private imgTex = new Map<HTMLImageElement, Map<string, WebGLTexture>>();
+  private imgTexCount = 0;
+  private filterCanvas: HTMLCanvasElement | null = null;
   private platforms: Platform3DInput[] = [];
   private dpr = 1;
   private _failed = false;
@@ -757,31 +763,59 @@ export class FighterRenderer3D {
     }
   }
 
-  private textureFor(img: HTMLImageElement): WebGLTexture | null {
+  private textureFor(img: HTMLImageElement, filter?: string): WebGLTexture | null {
     const gl = this.gl;
     if (!gl) return null;
-    const hit = this.imgTex.get(img);
+    // パレット色 (V-3D2): 3D は ctx.filter を持たないため、フィルタ付きは
+    // オフスクリーン canvas に filter を掛けて描いてからアップロードする。
+    // キャッシュは (画像, フィルタ) 単位。既定色は直接アップロード。
+    const fkey = filter ?? "";
+    let byFilter = this.imgTex.get(img);
+    const hit = byFilter?.get(fkey);
     if (hit) return hit;
     // キャッシュ上限 (古いものから捨てる。フレームが変わるたびに増えるため)。
     // PERF: 128 枚まで保持する (64 だと待機サイクル等のループ絵がすぐ追放され、
     // 再表示のたびに texImage2D で再アップロードされていた)。
-    if (this.imgTex.size >= 128) {
-      const first = this.imgTex.keys().next().value as HTMLImageElement | undefined;
-      if (first) {
-        const t = this.imgTex.get(first);
-        if (t) gl.deleteTexture(t);
-        this.imgTex.delete(first);
+    if (this.imgTexCount >= 128) {
+      const firstImg = this.imgTex.keys().next().value as HTMLImageElement | undefined;
+      if (firstImg) {
+        const m = this.imgTex.get(firstImg);
+        const firstFilter = m?.keys().next().value as string | undefined;
+        if (m && firstFilter != null) {
+          const t = m.get(firstFilter);
+          if (t) gl.deleteTexture(t);
+          m.delete(firstFilter);
+          this.imgTexCount--;
+          if (m.size === 0) this.imgTex.delete(firstImg);
+        }
       }
     }
     const tex = gl.createTexture();
     if (!tex) return null;
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    let source: HTMLImageElement | HTMLCanvasElement = img;
+    if (filter) {
+      if (!this.filterCanvas) this.filterCanvas = document.createElement("canvas");
+      const c = this.filterCanvas;
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const cctx = c.getContext("2d");
+      if (cctx) {
+        cctx.clearRect(0, 0, c.width, c.height);
+        cctx.filter = filter;
+        cctx.drawImage(img, 0, 0);
+        cctx.filter = "none";
+        source = c;
+      }
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.imgTex.set(img, tex);
+    if (!byFilter) { byFilter = new Map<string, WebGLTexture>(); this.imgTex.set(img, byFilter); }
+    byFilter.set(fkey, tex);
+    this.imgTexCount++;
     return tex;
   }
 
@@ -950,7 +984,7 @@ export class FighterRenderer3D {
       const sorted = [...fighters].sort((a, b) => a.y - b.y);
       for (const f of sorted) {
         if (!f.img || !f.img.complete || f.img.naturalWidth <= 0) return false;
-        const tex = this.textureFor(f.img);
+        const tex = this.textureFor(f.img, f.filter);
         if (!tex) return false;
         const poseK = poseHeightFactor(f.pose);
         const perspK = fighterBoardScaleExact(dist, cam.y, f.y, f.h, poseK);
@@ -1013,8 +1047,9 @@ export class FighterRenderer3D {
   dispose(): void {
     const gl = this.gl;
     if (gl) {
-      for (const t of this.imgTex.values()) gl.deleteTexture(t);
+      for (const m of this.imgTex.values()) for (const t of m.values()) gl.deleteTexture(t);
       this.imgTex.clear();
+      this.imgTexCount = 0;
       if (this.bgTex) gl.deleteTexture(this.bgTex);
       if (this.bgTexFar) gl.deleteTexture(this.bgTexFar);
       if (this.bgTexNear) gl.deleteTexture(this.bgTexNear);

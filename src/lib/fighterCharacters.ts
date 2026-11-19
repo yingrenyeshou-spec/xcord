@@ -260,6 +260,10 @@ export type CharacterDef = {
   /** 床起き上がり攻撃 (C-MA15)。仰向け (back) / うつ伏せ (front) 別。
       未指定は汎用 7%・総 45F・F16-25・無敵 25F */
   getupAttack?: { back: GetupAttackDef; front: GetupAttackDef };
+  /** 転倒攻撃 (C-N6。本家: 全キャラ 5%・判定窓・総Fはキャラ別。
+      フォックス F19–26・総 49F、マルス F20–30・総 50F、サムス F19–36・総 49F。
+      未指定は汎用 5%・F19–26・総 49F) */
+  tripAttack?: GetupAttackDef;
   /** 床起き上がりロールの無敵終了フレーム (本家: 仰向け/うつ伏せ × 前転/後転別)。
       開始は全キャラ 1F、全体は全キャラ 35F (エンジン側で固定)。
       SmashWiki User:DrakRoar/Getup_option_data。未指定は汎用 22F */
@@ -615,6 +619,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     grabReach: { stand: 187, dash: 144, pivot: 252 },
     // 床起き上がり攻撃 (Dragdown): 仰向け 7% F19-23・総 45F、うつ伏せ 7% F19-25・総 45F。
     getupAttack: { back: { damage: 7, startF: 19, endF: 23, totalF: 45 }, front: { damage: 7, startF: 19, endF: 25, totalF: 45 } },
+    // 転倒攻撃 (C-N6。本家 Dragdown: 5%・F19–26・総 49F)。
+    tripAttack: { damage: 5, startF: 19, endF: 26, totalF: 49 },
     // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 21F・後転 22F、うつ伏せ 前転 19F・後転 24F。
     getupRollIntang: { back: { fwd: 21, back: 22 }, front: { fwd: 19, back: 24 } },
     // 弱の連段 (S-M8。UFD): 弱1 2.5% F4-5・総 24F、弱2 2.5% F3-4・総 27F、弱3 7.0% F5-8・総 33F。
@@ -658,8 +664,9 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 落ちて、床に着くと消える (爆発はしない)。そのため projectile は専用の
       // "cannonball" (爆発なし・水平飛行) を使う。1 発制限は PROJECTILE_CAPS
       // (cannonball: 1) で実装。B 押し続けで吸引 (エンジン側の vacuum)。
-      // 角度 60°・BKB30/KBG70 → 比率法 228/3.96 (196Z3 2-2)。
-      neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 228, growthKb: 3.96, lift: 120, angleDeg: 60, startup: fr(25), active: fr(4), recovery: fr(36), reach: 34, radius: 26, projectile: "cannonball", projSpeed: 700, projGravity: 0 },
+      // 角度 60°・BKB18/KBG92 → 比率法 124/5.21 (6.0.0 強化後。旧 BKB30/KBG70 → 228/3.96 は 6.0.0 前の値)。
+      // 総 69F (発生 25 + 判定 4 + 後隙 40。UFD 割り込み可 70F。旧総 65F)。
+      neutral: { name: "ブランダーバス", desc: "大砲の弾を放つ", behavior: "cannonball", damage: 13, baseKb: 124, growthKb: 5.21, lift: 120, angleDeg: 60, startup: fr(25), active: fr(4), recovery: fr(40), reach: 34, radius: 26, projectile: "cannonball", projSpeed: 700, projGravity: 0 },
       // 横必殺: クラウナーラン (王冠ブーメラン)。本家 (SmashWiki / UFD): 往路 9%・
       // 復路 7%、投げたアイテムは 10.3%。王冠はブーメランのように戻り、受け取れ
       // なければ地面に落ちて誰でも拾えるアイテムになる。王冠が崖外に落ちるか
@@ -747,8 +754,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "kazuya", name: "カズヤ", nameEn: "Kazuya", desc: "鉄拳の格闘家。100%以上でレイジが発動する。",
     // 本家数値 (SmashWiki / UFD): 体重 113、走行 1.55、歩行 0.66、空中速度 0.89、
     // 落下速度 1.7、重力 0.108、フルジャンプ 18 (全キャラ最低) / 二段 49 (全キャラ最高)。
+    // 空中加速は本家 Max 0.04 (SmashWiki「Air acceleration」。ガノンと同グループで
+    // 最下位級) → エンジン換算 750 (マリオ 1679 ↔ 0.09 の換算で 0.04 × 18655 ≈ 746。
+    // 840 はガノンの値 (Max 0.045) だったため訂正。旧は未設定で既定値 1500 ≈ 2 倍
+    // になり、空中でふわふわと速く動けた。C-KAZ2)。
     // engine 換算は既存キャラと同じ式 (速度 ×0.85、ジャンプは v^2/(2・2600・重力) で単位換算)。
-    weight: 113, walkSpeed: 0.563, runSpeed: 1.32, dashSpeed: 1.34, traction: 2300, airSpeed: 0.783, dashFrames: 10, fallSpeed: 1.133, jumpVel: -691, doubleJumpVel: -1140, shortJumpMult: 0.816, gravity: 1.26, jumps: 1,
+    weight: 113, walkSpeed: 0.563, runSpeed: 1.32, dashSpeed: 1.34, traction: 2300, airSpeed: 0.783, airAccel: 750, dashFrames: 10, fallSpeed: 1.133, jumpVel: -691, doubleJumpVel: -1140, shortJumpMult: 0.816, gravity: 1.26, jumps: 1,
     // ジャンプスクワット 7F (UFD。カズヤだけ全キャラ中最遅) / ヒットラグ 0.4 倍 (本家 §1)。
     jumpSquatF: 7, hitlagMult: 0.4,
     canWallJump: false,
@@ -1035,6 +1046,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     grabReach: { stand: 373, dash: 373, pivot: 373 }, // 暫定値 (推測): SSB4 ランキング 40.0u ≒ 373px。Ultimate の実測値が不明のため暫定。旧ハードコード 220px は短すぎた
     // 床起き上がり攻撃 (Dragdown): 仰向け 7% F17-23・総 45F、うつ伏せ 7% F17-24・総 45F。
     getupAttack: { back: { damage: 7, startF: 17, endF: 23, totalF: 45 }, front: { damage: 7, startF: 17, endF: 24, totalF: 45 } },
+    // 転倒攻撃 (C-N6。本家 Dragdown: 5%・F19–36・総 49F)。
+    tripAttack: { damage: 5, startF: 19, endF: 36, totalF: 49 },
     // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 14F・後転 20F、うつ伏せ 前転 19F・後転 22F。
     getupRollIntang: { back: { fwd: 14, back: 20 }, front: { fwd: 19, back: 22 } },
     // 弱の連段 (S-M8。UFD): 弱1 3.0% F3-4・総 17F (F15 から弱2へ)、弱2 8.0% F6-9・総 29F。
@@ -1046,7 +1059,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       jab: { damage: 3, startup: fr(3), active: fr(2), recovery: fr(12), reach: 40, radius: 32, baseKb: 151, growthKb: 0.19, angleDeg: 361 }, // 2連ジャブ (弱1 3.0%・BKB 25/KBG 10 → 151/0.19、弱2 8.0%・BKB 30/KBG 95 → 236/3.59)。連段は jabChain で実装 (S-M8)。
       ftilt: { damage: 8, tip: 10, startup: fr(8), active: fr(3), recovery: fr(22), baseKb: 257, growthKb: 4.16, angleDeg: 361, lift: 120, reach: 46, radius: 32 }, // 本家: 根元 8%・中間 9%・先端 10%・361°・BKB 30・KBG 根元80/中間・先端100 → 中間基準で比率法 257/4.16。総 33F
       utilt: { damage: 13, startup: fr(15), active: fr(4), recovery: fr(20), baseKb: 250, growthKb: 5.67, lift: 200, spike: true, reach: 34, radius: 40 }, // 地上 13%・270°・BKB 40/KBG 100 → 250/5.67 (メテオ。地上の相手は跳ね返る)。空中 12%・361°・BKB 40/KBG 100 → 261/5.29 は attackDefOf で分岐。総 39F
-      dtilt: { damage: 12, startup: fr(6), active: fr(3), recovery: fr(35), baseKb: 475, growthKb: 3.44, angleDeg: 75, lift: 90, reach: 46, radius: 30 }, // 12%・75°・BKB 80/KBG 65 → 比率法 475/3.44 (旧 240/2.6 は baseKb 半分・growthKb 24% 不足)。発生 6F。総 44F
+      dtilt: { damage: 12, startup: fr(6), active: fr(3), recovery: fr(35), baseKb: 475, growthKb: 3.44, angleDeg: 75, tripChance: 0.4, lift: 90, reach: 46, radius: 30 }, // つまずき率 40% (本家 T%)。ただし角度 75° は垂直帯のため本家でも転倒しない (エンジン側で角度で弾く。C-N6) // 12%・75°・BKB 80/KBG 65 → 比率法 475/3.44 (旧 240/2.6 は baseKb 半分・growthKb 24% 不足)。発生 6F。総 44F
       dash: {shieldBonus: 1, damage: 10, angleDeg: 55, baseKb: 501, growthKb: 4.08, startup: fr(8), active: fr(11), recovery: fr(22), lift: 150, reach: 48, radius: 34, hits: [{ damage: 10, startupF: 8, activeF: 6, angleDeg: 55, baseKb: 501, growthKb: 4.08 }, { damage: 6, startupF: 14, activeF: 5, angleDeg: 55, baseKb: 526, growthKb: 2.72 }] }, // クリーン 10% F8-13 (BKB 80/KBG 90 → 501/4.08) / 後半 6% F14-18 (BKB 80/KBG 90 → 526/2.72)。総 41F 維持。196Z3 5-3: 角度 55°/55°
       fsmash: { damage: 12, tip: 14, startup: fr(10), active: fr(2), recovery: fr(36), baseKb: 130, growthKb: 5.92, lift: 200, reach: 56, radius: 36 }, // 近 12%・361°・BKB 16/KBG 112 → 130/5.92。遠 14% (BKB 40/KBG 100 → 239/6.04) は先端で近似。上向き 13/15%・下向き 11/13.5% (同 KB)。発生 10F。判定 F10-11・総 48F (UFD)。
       usmash: { damage: 18, startup: fr(11), active: fr(18), recovery: fr(27), baseKb: 416, growthKb: 4.90, angleDeg: 80, lift: 280, hits: [{ damage: 3, startupF: 11, activeF: 2, baseKb: 368, growthKb: 0.57 }, { damage: 3, startupF: 15, activeF: 2, baseKb: 198, growthKb: 0.57 }, { damage: 3, startupF: 19, activeF: 2, baseKb: 255, growthKb: 0.57 }, { damage: 3, startupF: 23, activeF: 2, baseKb: 198, growthKb: 0.57 }, { damage: 6, startupF: 27, activeF: 2, baseKb: 416, growthKb: 4.90, angleDeg: 80 }] }, // 3%×4 (BKB 60/30/40/30・KBG 30 → 368/198/255/198・growth 0.57。旧 3.8 は 6.7 倍過大) + 〆 6%・80°・BKB 50/KBG 162 → 416/4.90。各段 F11-12/15-16/19-20/23-24/27-28。総 56F
@@ -1145,8 +1158,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     w: 63, h: 95, // h 88→95: Tuen 身長 4.7u × 20.26 (マリオ 78 基準)。w 54→63: 196Z3 項目12 (CHAR_SIZES_GRABS 推奨値。つかみ実効リーチの是正。§51 ドルフィンの根元判定にも影響)
     shieldR: 60.8, // 盾半径 11.31u。(11.31-0.45)×5.6 (196Z3 1-1)。
     grabReach: { stand: 103, dash: 116, pivot: 154 }, // 本家 UFD/SmashWiki: 立ち 11.0u / ダッシュ 12.4u (8.0.0 で射程強化) / ピボット 16.5u (2026-11-18 調査)
-    // 床起き上がり攻撃 (Dragdown): 仰向け 7% F16-24・総 45F、うつ伏せ 7% F16-23・総 45F。
-    getupAttack: { back: { damage: 7, startF: 16, endF: 24, totalF: 45 }, front: { damage: 7, startF: 16, endF: 23, totalF: 45 } },
+    // 床起き上がり攻撃 (Dragdown): 仰向け 7% F16-24・総 46F、うつ伏せ 7% F16-23・総 46F (C-N7。本家: 総 46F。旧 45F は 1F 短い)。
+    getupAttack: { back: { damage: 7, startF: 16, endF: 24, totalF: 46 }, front: { damage: 7, startF: 16, endF: 23, totalF: 46 } },
+    // 転倒攻撃 (C-N6。本家 Dragdown: 5%・F20–30・総 50F)。
+    tripAttack: { damage: 5, startF: 20, endF: 30, totalF: 50 },
     // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 19F・後転 19F、うつ伏せ 前転 19F・後転 24F。
     getupRollIntang: { back: { fwd: 19, back: 19 }, front: { fwd: 19, back: 24 } },
     // 弱の連段 (S-M8。UFD): 弱1 3.0% (近) / 5.0% (先端) F5-6・総 25F (F11 から弱2へ)、弱2 4.0% (近) / 6.0% (先端) F4-5・総 28F。
@@ -1158,7 +1173,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       jab: { effect: "slash", damage: 3, tip: 5, baseKb: 184, growthKb: 0.28, startup: fr(5), active: fr(2), recovery: fr(18), reach: 44, radius: 30 }, // 2連ジャブ (弱1 3/5% F5-6・総 25F、弱2 4/6% F4-5・総 28F)。連段は jabChain で実装 (S-M8)。
       ftilt: { effect: "slash", damage: 9, tip: 12, startup: fr(8), active: fr(4), recovery: fr(21), baseKb: 213, growthKb: 2.91, angleDeg: 361, lift: 120, reach: 50, radius: 32 }, // 本家: 根元 9%・先端 12%・361°・BKB 30/55・KBG 70/85 → 根元基準で比率法 228/2.91（先端は TIPPER_KB 55/30・85/70 が engine 側で適用）。発生 8F・持続 F8-11。総 33F
       utilt: { effect: "slash", damage: 6, tip: 10, startup: fr(6), active: fr(7), recovery: fr(20), baseKb: 450, growthKb: 3.02, lift: 200, reach: 36, radius: 38 }, // 6/10% (12.0.0 で先端 9%→10% に強化。旧 tip 9 は 12.0.0 以前の値で誤り)。根元 BKB 65／KBG 100 → 比率法 444／3.03 (旧 240／2.6 はレガシー)。持続 F6-12 (クリーン F6-8 + 残存 F9-12。後半は BKB 52 でやや弱いが単発モデルのためクリーン値で近似)。体 5% 段は未再現 (3ゾーン非対応。ダッシュ中間 10% と同じ扱い)。総 33F
-      dtilt: { effect: "slash", damage: 7, tip: 10, startup: fr(7), active: fr(2), recovery: fr(14), baseKb: 252, growthKb: 1.36, lift: 80, reach: 52, radius: 30 }, // 根元 BKB 40／KBG 40 → 比率法 252／1.36 (旧 220／2.4 はレガシー)。発生 7F。総 23F
+      dtilt: { effect: "slash", damage: 7, tip: 10, startup: fr(7), active: fr(2), recovery: fr(14), baseKb: 252, growthKb: 1.36, angleDeg: 30, tripChance: 0.35, lift: 80, reach: 52, radius: 30 }, // 角度 30° (本家 Hitbox 表。旧は未指定で既定 ~33.7°)。つまずき率 35% (本家 T%。斜面でのみ転倒するが、エンジンに斜面がないため地上で転倒させる。C-N6) // 根元 BKB 40／KBG 40 → 比率法 252／1.36 (旧 220／2.4 はレガシー)。発生 7F。総 23F
       dash: {shieldBonus: 1, effect: "slash", damage: 9, tip: 13, angleDeg: 361, startup: fr(13), active: fr(4), recovery: fr(32), baseKb: 245, growthKb: 2.49, lift: 150, reach: 50, radius: 32 }, // 9/10/13% (中間 10% は未再現)。剣部分 BKB 35／KBG 60 → 比率法 245／2.49 (旧 280／3.0 はレガシー)。持続 F13-16。総 49F。196Z3 5-3: 角度は体 361° (桜井角度。先端/根元 45° は tip 機構に段別角度がないため未表現)
       fsmash: { effect: "slash", damage: 13, tip: 18, startup: fr(10), active: fr(4), recovery: fr(37), baseKb: 289, growthKb: 4.25, lift: 200, reach: 58, radius: 36 }, // 根元 BKB 48／KBG 75 → 比率法 329／4.25 (旧 390／4.3 はレガシー)。発生 10F。総 51F
       usmash: { effect: "slash", damage: 16, startup: fr(13), active: fr(5), recovery: fr(40), baseKb: 327, growthKb: 5.09, lift: 280, hits: [{ damage: 3, startupF: 13, activeF: 2, indirect: true, angleDeg: 125 }, { damage: 13, startupF: 13, activeF: 5, tip: 17, angleDeg: 89 }] }, // 地上すくい 3% + 剣 13/17% (チップ 17%)。剣は F13-17 (5F)。剣 BKB 45／KBG 90 → 比率法 327／5.09 (旧 380／4.2 はレガシー)。総 58F。すくいのみ間接 (S-PR2: パリィ時 +2F)。C-M6: すくい部 125°・ブレード部 89° (UFD。旧は角度未設定で実効約 40-49°)

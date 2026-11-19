@@ -3260,9 +3260,15 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     }
     return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
   }
+  // 掴まれている側 (C-THROW-2): 担がれ・抱えられた姿勢。専用フォルダはないため
+  // しゃがみ (コンパクトに丸まった姿勢) で代用する。旧は待機フレーム (立った
+  // 姿勢) が出て、掴まれているのに立っているように見えた。
+  if (f.grabbedBy != null) return getFighterFrameByFolder(f.charId, "crouch", 1) ?? idleFrame(f.charId);
   if (f.grabStartup > 0 || f.grabActive > 0) return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
   // 崖つかまり・シールド・ジャンプスクワット・しゃがみ (1枚絵)。
-  if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1) ?? idleFrame(f.charId);
+  // 崖フォルダがない 14 キャラはしゃがみ (ぶら下がりのコンパクトな姿勢) で代用。
+  // 旧は待機 (立った姿勢) で、崖にぶら下がっているのに立って見えた (V-A6)。
+  if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1) ?? getFighterFrameByFolder(f.charId, "crouch", 1) ?? idleFrame(f.charId);
   if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1) ?? idleFrame(f.charId);
   if (f.jumpSquat > 0) return getFighterFrameByFolder(f.charId, "jumpsquat", 1) ?? idleFrame(f.charId);
   // 着地ラグ (196Z3 UI): 着地直後のしゃがみ姿勢 (landlag フォルダは 23F)。
@@ -7358,8 +7364,9 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       // 王冠 (本家クラウナーラン): 回転しながら飛ぶ。頭・落とし物と同じ描画。
       drawCrown(ctx, p.x, p.y, 15, m.time * 14);
     } else if (p.kind === "cannonball") {
-      // 砲弾 (本家ブランダーバス): 鉄球。発射直後は砲口の白い煙が少しだけ出る。
-      if (p.life > 2.3) {
+      // 砲弾 (本家ブランダーバス): 鉄球。発射直後は砲口の白い煙が少しだけ出る
+      // (寿命 2.0 秒のため life > 1.9 で発射直後 0.1 秒。旧 2.3 は寿命より長く煙が出なかった。K6)。
+      if (p.life > 1.9) {
         ctx.fillStyle = "rgba(255,255,255,0.28)";
         circle(ctx, p.x - p.vx * 0.03, p.y - 4, 7);
         ctx.fillStyle = "rgba(255,255,255,0.18)";
@@ -7390,32 +7397,72 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
         ctx.stroke();
       }
     } else if (p.kind === "thunderBolt") {
-      ctx.strokeStyle = "#ffe066";
-      ctx.lineWidth = 7;
-      ctx.beginPath();
-      ctx.moveTo(p.x - 8, p.y - 70);
-      ctx.lineTo(p.x + 8, p.y - 30);
-      ctx.lineTo(p.x - 8, p.y + 5);
-      ctx.lineTo(p.x + 6, p.y + 30);
-      ctx.stroke();
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(p.x - 8, p.y - 70);
-      ctx.lineTo(p.x + 8, p.y - 30);
-      ctx.lineTo(p.x - 8, p.y + 5);
-      ctx.lineTo(p.x + 6, p.y + 30);
-      ctx.stroke();
+      // サンダーボルト (C-BEAM1: 旧は角が尖る butt/miter のジグザグ 2 層のみ。
+      // round の角＋グロー層で滑らかにする)。
+      const pts: [number, number][] = [[-8, -70], [8, -30], [-8, 5], [6, 30]];
+      const layers: [string, number][] = [["rgba(255,224,102,0.35)", 12], ["#ffe066", 7], ["#ffffff", 2.5]];
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const [color, w] of layers) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(p.x + pts[0][0], p.y + pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(p.x + pts[i][0], p.y + pts[i][1]);
+        ctx.stroke();
+      }
     } else if (p.kind === "star") {
       ctx.fillStyle = "#ffd60a";
       drawStar(ctx, p.x, p.y, p.radius + 6, p.radius * 0.45, 5);
       ctx.fillStyle = "#ffffff";
       drawStar(ctx, p.x, p.y, p.radius * 0.45, p.radius * 0.2, 5);
     } else if (p.kind === "blaster") {
-      ctx.fillStyle = "#ff2e63";
-      ellipse(ctx, p.x, p.y, 14, 4);
-      ctx.fillStyle = "#ffffff";
-      ellipse(ctx, p.x, p.y, 7, 2);
+      // ブラスター (C-BEAM1: 本家はピンクの光弾＋明るい芯＋残像。旧はベタ塗り楕円
+      // 2 層のみで輪郭が硬く、斜め弾 (デビルブラスター) も横向き固定だった。
+      // 進行方向へ回転させ、グラデーション＋残像＋ハローで滑らかにする)。
+      const a = Math.atan2(p.vy, p.vx);
+      const hx = Math.cos(a), hy = Math.sin(a);
+      const len = Math.max(14, p.radius * 1.4);
+      ctx.lineCap = "round";
+      // 残像 (速度と逆向きに 2 つ、薄く)
+      ctx.globalAlpha = 0.25;
+      ctx.strokeStyle = "#ff2e63";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(p.x - hx * 14, p.y - hy * 14);
+      ctx.lineTo(p.x - hx * 14 + hx * len, p.y - hy * 14 + hy * len);
+      ctx.stroke();
+      ctx.globalAlpha = 0.12;
+      ctx.beginPath();
+      ctx.moveTo(p.x - hx * 26, p.y - hy * 26);
+      ctx.lineTo(p.x - hx * 26 + hx * len, p.y - hy * 26 + hy * len);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      // ハロー (柔らかい発光)
+      const halo = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, len * 0.9);
+      halo.addColorStop(0, "rgba(255,46,99,0.35)");
+      halo.addColorStop(1, "rgba(255,46,99,0)");
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, len * 0.9, len * 0.45, a, 0, Math.PI * 2);
+      ctx.fill();
+      // 本体 (グラデーションの線、丸端)
+      const grad = ctx.createLinearGradient(p.x - hx * len / 2, p.y - hy * len / 2, p.x + hx * len / 2, p.y + hy * len / 2);
+      grad.addColorStop(0, "#ff7aa8");
+      grad.addColorStop(1, "#ff2e63");
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(p.x - hx * len / 2, p.y - hy * len / 2);
+      ctx.lineTo(p.x + hx * len / 2, p.y + hy * len / 2);
+      ctx.stroke();
+      // 芯 (白〜薄ピンク)
+      ctx.strokeStyle = "#ffe9f2";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(p.x - hx * len / 2, p.y - hy * len / 2);
+      ctx.lineTo(p.x + hx * len / 2, p.y + hy * len / 2);
+      ctx.stroke();
     } else if (p.kind === "wave") {
       ctx.strokeStyle = "rgba(165,216,255,0.9)";
       ctx.lineWidth = 6;
@@ -7425,13 +7472,19 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       ctx.fillStyle = "rgba(255,255,255,0.85)";
       circle(ctx, p.x, p.y, 5);
     } else if (p.kind === "chargeShot") {
-      // チャージショット (V-E26 / 本家: 緑白く光るエネルギー弾。ため量で大きくなる)。
-      ctx.fillStyle = "rgba(120,255,170,0.35)";
-      circle(ctx, p.x, p.y, p.radius * 1.5);
-      ctx.fillStyle = "#8dffb0";
-      circle(ctx, p.x, p.y, p.radius);
-      ctx.fillStyle = "#ffffff";
-      circle(ctx, p.x, p.y, p.radius * 0.55);
+      // チャージショット (V-E26 / C-BEAM1 / 本家: 緑白く光るエネルギー弾。ため量で大きくなる。
+      // 旧は同心円 3 層のベタ塗りで段差があった。放射グラデーション 1 枚＋微パルスにする)。
+      const r = p.radius;
+      const pulse = 1 + 0.03 * Math.sin(m.time * 20);
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.6);
+      g.addColorStop(0, "#ffffff");
+      g.addColorStop(0.35, "#c8ffd9");
+      g.addColorStop(0.7, "rgba(120,255,170,0.55)");
+      g.addColorStop(1, "rgba(120,255,170,0)");
+      ctx.fillStyle = g;
+      circle(ctx, p.x, p.y, r * 1.6 * pulse);
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      circle(ctx, p.x, p.y, r * 0.55);
     } else if (p.kind === "homingMissile") {
       // ホーミングミサイル (V-E26 / 本家: 灰色の小ミサイル、赤い先端)。
       const a = Math.atan2(p.vy, p.vx);
@@ -7645,8 +7698,12 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     drawCommandGrabVictim(ctx, f, cmdGrabber, t, playerColor);
     return;
   }
+  // 無敵の点滅 (本家: 無敵中はキャラが点滅する。旧は半透明 (alpha 0.2–0.7) に
+  // して背景が透けて見え、ステージの暗い部分で色が変わったように見えた。
+  // 点滅は不透明のまま描画を間引く (背景は透けない)。つかみ・投げ中の無敵は
+  // 本家で点滅しないため対象外)。
+  if (f.invuln > 0 && f.grabbing == null && !f.throwAnim && Math.floor(t * 10) % 2 === 1) return;
   ctx.save();
-  if (f.invuln > 0) ctx.globalAlpha = 0.45 + Math.sin(t * 30) * 0.25;
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
   // ヒットストップの揺れ (桜井動画 B-2: 受ける側を大きく・与える側を小さく揺らす。
@@ -9276,13 +9333,21 @@ export default function FighterGame() {
         const frameImg = fighterFrameFor(f);
         let img = frameImg?.img ?? null;
         // 196K: 試合中に公式レンダー (宣材写真) は使わない。フレーム絵が
-        // 無い・読み込み中の場合は false を返し、2D (ベクター) 描画に任せる。
+        // 読み込み中の場合は待機フレーム (ほぼ常時読み込み済み) で代用し、3D を
+        // 維持する。旧は false を返して 2D 全体にフォールバックし、フレームの
+        // 読み込みのたびに 3D⇔2D が切り替わって画面が急に変わっていた (V-3D2)。
+        if (!img || !img.complete || img.naturalWidth <= 0) {
+          const idle = idleFrame(f.charId);
+          img = idle?.img ?? null;
+        }
         if (!img || !img.complete || img.naturalWidth <= 0) return false;
         // 復帰台の降下 (V-RP1): 2D と同じオフセットを 3D のキャラにも付ける。
         const dy = platformDyFor(f, tRef.current);
         fighters.push({
           charId: f.charId, x: f.x, y: f.y + dy, w: f.w, h: f.h, facing: f.facing,
           img, rage: isRaging(f), burySink: f.buried > 0 ? f.h * 0.72 : 0,
+          // パレット色 (V-3D2): 2D と同じフィルタを 3D のテクスチャにも掛ける。
+          filter: colFilterRef.current[m.fighters.indexOf(f)] || undefined,
           // ポーズ別高さ係数用 (196Z3 §1.2)。fighterFrameFor が選んだ絵の
           // フォルダ／技キー。img.src は base64 のため判別できないので UI 側で渡す。
           pose: fighterFramePoseFor(f) ?? undefined,
@@ -9440,7 +9505,7 @@ export default function FighterGame() {
       let maxY = Math.max(f0.y + f0.h, f1.y + f1.h) + 110;
       for (const f of m.fighters) {
         if (f.hitstun > 0.05) {
-          const lx = f.vx * 0.1, ly = f.vy * 0.06;
+          const lx = f.vx * 0.25, ly = f.vy * 0.2;
           if (lx < 0) minX += lx; else maxX += lx;
           if (ly < 0) minY += ly; else maxY += ly;
         }
@@ -9449,11 +9514,12 @@ export default function FighterGame() {
       const boxH = Math.max(1, maxY - minY);
       const fitScale = Math.min(STAGE_W / boxW, STAGE_H / boxH);
       // ズーム下限はステージのブラスト幅から決める (両端にいても画面内に収まる)。
-      // ただし 1.0 未満にはしない (V-VIS2: 本家の離れズームは 1.40。0.83 では
-      // マリオが 65px まで小さくなり見にくい。1.0 なら最低 78px。端の
-      // ファイターは画面外ルーペで示す。本家も端では画面外になる)。
+      // 0.5〜0.6 まで引く (C-CAM1: 2026-11-19 ユーザー報告「吹っ飛んだ敵と地上の
+      // 味方が両方画面外になる」。旧 minScale 1.0 は fitScale を切り上げ、両方を
+      // 画面外に出していた。V-VIS2 の「0.83 で見にくい」は残るが、見えないより
+      // 小さく見える方がまし。本家も離れればズームアウトする)。
       const blast0 = getStage(m.stageId).blast;
-      const minScale = Math.max(1.0, STAGE_W / (blast0.right - blast0.left));
+      const minScale = Math.max(0.5, Math.min(0.6, STAGE_W / (blast0.right - blast0.left)));
       // ズーム上限 2.3 (本家実測 2026-11-18: スマブラSP 終点 1v1 動画
       // Chrom vs Link 720p。離れている時リンク ~130px → 1.40、中距離クロム
       // ~148px → 1.68、密着時クロム ~205px → 2.33。マルス/クロム h=88)。
@@ -9468,6 +9534,7 @@ export default function FighterGame() {
       if (respawnCamRef.current > 0 && respawner) {
         // 復活中は少し引いてスポーンへ寄せる (C18)。
         targetScale *= 0.95;
+        targetScale = Math.max(minScale, targetScale); // C-CAM1: 下限を割らない
         mx = mx * 0.75 + (respawner.x + respawner.w / 2) * 0.25;
         my = my * 0.75 + (respawner.y + respawner.h / 2) * 0.25;
       }
@@ -9479,8 +9546,10 @@ export default function FighterGame() {
         targetScale = Math.min(2.3, targetScale * (1 + (1 - m.blastScale) * 0.8));
       }
       // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
-      const kScale = 1 - Math.exp(-dtS / 0.2);
-      const kPos = 1 - Math.exp(-dtS / 0.16);
+      // ふっとび中は追従を速くする (C-CAM1: τ 位置 0.16→0.08・ズーム 0.20→0.10)。
+      const launching = m.fighters.some((f) => f.hitstun > 0.05);
+      const kScale = 1 - Math.exp(-dtS / (launching ? 0.1 : 0.2));
+      const kPos = 1 - Math.exp(-dtS / (launching ? 0.08 : 0.16));
       cam.scale += (targetScale - cam.scale) * kScale;
       // カメラ中心の可動域はブラストから決める (ズームと連動)。ブラストラインを
       // 映さない範囲で、上下はブラスト上端 (-480) まで追えるようにする (旧 [280,460]
@@ -9532,6 +9601,9 @@ export default function FighterGame() {
       scale *= zoomMul;
       // 合成後の総ズーム上限 2.8 (基本 2.3 × 仕上げ 1.38 = 3.17 は寄りすぎるため)。
       scale = Math.min(scale, 2.8);
+      // KO/フィニッシュズームの最終ガード (C-CAM1): 両者が収まる倍率の 1.1 倍を
+      // 超えて寄らない。離れている時は KO ズームが実質無効化され、密着時だけ効く。
+      scale = Math.min(scale, Math.max(minScale, fitScale) * 1.1);
       cx += (zx - cx) * zoomW;
       cy += (zy - cy) * zoomW;
       // 画面シェイク (C12 / C8): カメラを動かす方式 (桜井式)。ステージ + ファイター全体が揺れる。
