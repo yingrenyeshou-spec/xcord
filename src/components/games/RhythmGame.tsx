@@ -179,6 +179,14 @@ export default function RhythmGame() {
   /** ヒット音 (シャンシャン音) 用の AudioContext (遅延生成・使い回し) と
    * 曲の音量のミラー (pressLane から読む)。volume が 0 なら鳴らない。 */
   const hitCtxRef = useRef<AudioContext | null>(null);
+  /** 曲を WebAudio 経由で鳴らすためのノード (判定クロックの遅延補正用)。
+   * MediaElementAudioSourceNode で <audio> を AudioContext に繋ぐと、
+   * 音が耳に届くのは audio.currentTime より outputLatency だけ遅れる。
+   * その遅延を nowMs() で差し引くことで、聞こえるビートと判定ラインが合う。
+   * (素の <audio> のままだと遅延は未補正で、PERFECT ±40ms に対して
+   * 端末の出力遅延は数十〜数百ms あり、耳で合わせても PERFECT が出にくい。) */
+  const musicSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const musicGainRef = useRef<GainNode | null>(null);
   const volumeRef = useRef(volume);
   volumeRef.current = volume;
 
@@ -224,7 +232,15 @@ export default function RhythmGame() {
     // 曲頭の無音リード (offsetMs) を差し引き、プレイヤーの判定調整
     // (judgeOffset) を足す。描画・判定・MISS 掃引はすべてこの時刻で
     // 統一するため、ずらしても見た目と判定が食い違わない。
-    return audio.currentTime * 1000 - (s.offsetMs ?? 0) + judgeOffsetRef.current;
+    // 曲を WebAudio 経由で鳴らしている場合は、耳に届く音が
+    // audio.currentTime より outputLatency だけ遅れる分を差し引く。
+    // (素の <audio> ではこの遅延が無補正で、PERFECT ±40ms に対して
+    // 端末の出力遅延は数十〜数百ms に達し、耳で合わせても判定が遅れる。)
+    const latencyMs =
+      musicSourceRef.current && hitCtxRef.current
+        ? (hitCtxRef.current.outputLatency ?? hitCtxRef.current.baseLatency ?? 0) * 1000
+        : 0;
+    return audio.currentTime * 1000 - (s.offsetMs ?? 0) + judgeOffsetRef.current - latencyMs;
   }, []);
 
   /** 保持中のホールドの尾を判定して離す (キー離し・ポーズ時共通)。
@@ -427,7 +443,33 @@ export default function RhythmGame() {
       return;
     }
     const audio = new Audio(url);
-    audio.volume = volume;
+    // 曲を WebAudio 経由で鳴らす (判定クロックの遅延補正のため)。
+    // クリック操作内 (startGame はボタン押下から呼ばれる) で作るので
+    // AudioContext は "running" で立ち上がる。失敗時は素の <audio> に
+    // フォールバックする (その場合は出力遅延の補正は無し)。
+    try {
+      const oldSrc = musicSourceRef.current;
+      if (oldSrc) oldSrc.disconnect();
+      if (!hitCtxRef.current) {
+        hitCtxRef.current = new (window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+      }
+      const ctx = hitCtxRef.current;
+      if (ctx.state === "suspended") void ctx.resume();
+      const src = ctx.createMediaElementSource(audio);
+      const gain = ctx.createGain();
+      gain.gain.value = volume;
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      musicSourceRef.current = src;
+      musicGainRef.current = gain;
+      // GainNode で音量を制御するので <audio> 側は 1 にする。
+      audio.volume = 1;
+    } catch {
+      musicSourceRef.current = null;
+      musicGainRef.current = null;
+      audio.volume = volume;
+    }
     audio.onended = () => finish();
     audioRef.current = audio;
     chartRef.current = chart;
@@ -484,9 +526,24 @@ export default function RhythmGame() {
       audio.pause();
       audio.onended = null;
     }
+    if (musicSourceRef.current) {
+      musicSourceRef.current.disconnect();
+      musicSourceRef.current = null;
+    }
+    musicGainRef.current = null;
     audioRef.current = null;
     setPhase("select");
   }, []);
+
+  // 音量スライダーを再生中の曲にも即反映する (WebAudio 経由の場合は
+  // GainNode、素の <audio> の場合は audio.volume)。
+  useEffect(() => {
+    if (musicGainRef.current) {
+      musicGainRef.current.gain.value = volume;
+    } else if (audioRef.current) {
+      audioRef.current.volume = volume;
+    }
+  }, [volume]);
 
   /** レーンを叩く (キーボード / タップ / クリック共通)。 */
   const pressLane = useCallback(
@@ -758,6 +815,11 @@ export default function RhythmGame() {
         audio.pause();
         audio.onended = null;
       }
+      if (musicSourceRef.current) {
+        musicSourceRef.current.disconnect();
+        musicSourceRef.current = null;
+      }
+      musicGainRef.current = null;
       const { ctx, timer } = calRef.current;
       if (timer !== null) window.clearTimeout(timer);
       if (ctx) void ctx.close().catch(() => {});
