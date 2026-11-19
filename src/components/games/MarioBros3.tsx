@@ -13,7 +13,7 @@ import {
   type BuiltLevel3,
   type EnemyKind3,
   type LevelSpec3,
-  type LevelTheme,
+  type LevelTheme3,
 } from "@/lib/mario3Levels";
 import { MARIO3_BGM_DATA, MARIO3_HURRY_FACTOR, type Mario3BgmTheme } from "@/lib/mario3Bgm";
 
@@ -1471,14 +1471,27 @@ function createWorld(
           : swim
             ? baseVx * 0.5
             : baseVx;
+      // 巨大な敵 (ワールド4「巨大」。buildLevel3 が giant を引き継ぎ済み)。
+      // w/h を 2 倍にし、足 (歩行型・パックン)・中心 (飛行型) がずれないよう位置も補正する。
+      // ドッスン・ジュゲムは上端基準なので位置はそのまま。
+      const gw = e.giant ? size.w * 2 : size.w;
+      const gh = e.giant ? size.h * 2 : size.h;
+      const gx = e.giant && e.kind !== "lakitu" ? e.x - size.w / 2 : e.x;
+      const gy = !e.giant
+        ? e.y
+        : e.kind === "lakitu" || e.kind === "thwomp"
+          ? e.y
+          : e.kind === "flyer" || e.kind === "cheep" || e.kind === "blooper" || e.kind === "flycheep"
+            ? e.y - size.h / 2
+            : e.y - size.h;
       return {
         kind: e.kind,
-        x: e.x,
-        y: e.y,
+        x: gx,
+        y: gy,
         vx,
         vy: 0,
-        w: size.w,
-        h: size.h,
+        w: gw,
+        h: gh,
         alive: true,
         onGround: false,
         active: false, // 画面に入るまで動かない (本家通り)
@@ -1683,21 +1696,23 @@ function vineColumnAt(w: World, p: Player): number {
   return -1;
 }
 
-/** 溶岩の列か (城テーマで、地面行に地面がない列)。城の穴と橋の下が溶岩。 */
+/** 溶岩の列か (城・闇テーマで、地面行に地面がない列)。城の穴と橋の下が溶岩。
+ *  闇 (ワールド8) も本家通り溶岩の世界なので同じ扱い。 */
 function isLavaColumn(w: World, tx: number): boolean {
-  if (w.level.spec.theme !== "castle") return false;
+  const theme = w.level.spec.theme;
+  if (theme !== "castle" && theme !== "dark") return false;
   return tileAt(w, tx, GROUND_ROW) !== "#";
 }
 
 /** 溶岩に触れているか (足が溶岩の水面より下で、中心の列が溶岩)。
- *  地上の穴は死なない仕様 (ユーザーの決定) だが、城の溶岩だけは死ぬ。 */
+ *  地上の穴は死なない仕様 (ユーザーの決定) だが、城・闇の溶岩だけは死ぬ。 */
 function inLava(w: World, x: number, y: number, w2: number, h2: number): boolean {
   if (y + h2 <= GROUND_ROW * TILE + 4) return false;
   const txc = Math.floor((x + w2 / 2) / TILE);
   return isLavaColumn(w, txc);
 }
 
-/** 敵が溶岩に触れたら蒸気を上げて消す (城ステージのみ)。 */
+/** 敵が溶岩に触れたら蒸気を上げて消す (城・闇ステージのみ)。 */
 function killInLava(w: World, e: { x: number; y: number; w: number; h: number; alive: boolean }): void {
   if (!e.alive) return;
   if (!inLava(w, e.x, e.y, e.w, e.h)) return;
@@ -2078,10 +2093,11 @@ function comboScore(w: World, chain: number, x: number, y: number) {
   addScore(w, pts, x, y, `+${pts}`);
 }
 
-/** ポドブー (城の溶岩から飛び出す火の玉。本家通り、踏めない・火の玉が効かない・スターのみ倒せる)。
+/** ポドブー (城・闇の溶岩から飛び出す火の玉。本家通り、踏めない・火の玉が効かない・スターのみ倒せる)。
  *  画面内の溶岩の列からランダムに 1 体、初速 -800 で打ち上げる (約 3.2 タイルの高さまで飛ぶ)。 */
 function spawnPodoboo(w: World) {
-  if (w.level.spec.theme !== "castle") return;
+  const theme = w.level.spec.theme;
+  if (theme !== "castle" && theme !== "dark") return;
   const actives = w.enemies.filter((e) => e.alive && e.kind === "podoboo").length;
   if (actives >= 3) return;
   const cols: number[] = [];
@@ -2618,8 +2634,9 @@ function update(
 
   // タイマー (本家通り、タイマー表示の 1 秒 = 0.4 実秒で進む)
   w.timeLeft -= dt * TIMER_RATE;
-  // ポドブー: 城ステージで溶岩から定期的に飛び出す
-  if (w.level.spec.theme === "castle" && !p.dead && !w.clearing && !w.bossClear) {
+  // ポドブー: 城・闇ステージで溶岩から定期的に飛び出す
+  const themeNow = w.level.spec.theme;
+  if ((themeNow === "castle" || themeNow === "dark") && !p.dead && !w.clearing && !w.bossClear) {
     w.podobooT -= dt;
     if (w.podobooT <= 0) {
       w.podobooT = 2.0 + Math.random() * 1.5;
@@ -2731,12 +2748,21 @@ function update(
   else if (inputDir !== 0 && inputDir === movingDir) p.runningSpeed = false;
   const fast = p.runningSpeed;
   const maxSpeed = swim ? WALK_MAX : dashing ? RUN_MAX : WALK_MAX; // 水中は歩き速度まで
-  // 地上加速: 進む方向を押すときは B/猶予中ならダッシュ加速、そうでなければ歩き加速。
-  // (本家は $D0 を進む方向の加速には使わない)
-  const groundAccel = swim ? ACCEL_WALK : dashing ? ACCEL_RUN : ACCEL_WALK;
+  // 氷の滑り (ワールド6「氷」。本家 SMB3 の氷面は摩擦が小さく滑る。
+  // 出典: MarioWiki「Ice Land」— 凍った地面で足場が悪く滑りやすい)。
+  // 加速を 55%、スキッド (反転ブレーキ) を 50%、無入力時の摩擦を 35% にして
+  // 滑るが操作不能にならない程度にする。水中・空中には適用しない。
+  const icy = w.level.spec.theme === "ice";
+  const groundAccel = icy
+    ? (swim ? ACCEL_WALK : dashing ? ACCEL_RUN : ACCEL_WALK) * 0.55
+    : swim
+      ? ACCEL_WALK
+      : dashing
+        ? ACCEL_RUN
+        : ACCEL_WALK;
   // スキッド (反転ブレーキ): 摩擦値の 2 倍。反対方向を押すときの摩擦は
   // $98 (歩き) か RunningSpeed 時の $D0 なので、最大でも 2×$D0。
-  const skidDecel = swim ? SKID_WALK : fast ? SKID_FAST : SKID_WALK;
+  const skidDecel = icy ? (swim ? SKID_WALK : fast ? SKID_FAST : SKID_WALK) * 0.5 : swim ? SKID_WALK : fast ? SKID_FAST : SKID_WALK;
   // 空中加速: 本家は速度だけで決まる (1.5625 px/f 以上ならダッシュ加速)。B は関係ない。
   const airAccel = swim ? ACCEL_WALK : Math.abs(p.vx) >= JUMP_SPEED_STEPS[2] ? ACCEL_RUN : ACCEL_WALK;
   const airMax = Math.abs(p.vx) >= JUMP_SPEED_STEPS[3] ? RUN_MAX : WALK_MAX;
@@ -2805,8 +2831,9 @@ function update(
   } else if (p.onGround) {
     // 離したときは摩擦で減速する (本家通り、滑る)。B を押していても
     // 無入力時の減速は $98 か RunningSpeed 時の $D0 で、$E4 ではない。
+    // 氷テーマでは摩擦が 35% しかないので、離してもなかなか止まらない。
     const s = Math.sign(p.vx);
-    const decel = swim ? ACCEL_WALK : fast ? ACCEL_FAST : ACCEL_WALK;
+    const decel = icy ? (swim ? ACCEL_WALK : fast ? ACCEL_FAST : ACCEL_WALK) * 0.35 : swim ? ACCEL_WALK : fast ? ACCEL_FAST : ACCEL_WALK;
     p.vx -= s * decel * dt;
     if (Math.sign(p.vx) !== s) p.vx = 0;
   }
@@ -3677,7 +3704,7 @@ function update(
     playSfx(w.muted, "checkpoint");
   }
 
-  // 溶岩に触れた (城ステージのみ。地上の穴は死なない仕様のまま)。
+  // 溶岩に触れた (城・闇ステージのみ。地上の穴は死なない仕様のまま)。
   // 橋から落ちても、城の穴に落ちても、足が溶岩の水面 (y=420) を越えたら即死。
   // クリア演出中・ボス撃破演出中は updatePlayer 相当が呼ばれないため、ここには来ない。
   if (inLava(w, p.x, p.y, p.w, p.h)) die(w);
@@ -3697,70 +3724,185 @@ function update(
 
 // ---- 描画 (すべてオリジナルのキャンバス描画) ----
 
-/** ステージのテーマごとの配色。 */
+/** ステージのテーマごとの配色。SMB3 専用 (SMB1 とは全て違う配色)。
+ *  本家 SMB3 の 8 ワールドに対応: 草原は明るい青空・オレンジがかった地面・
+ *  チェック柄の丘 (hillCheck / groundCheck)、砂漠は砂色、氷は白・水色、
+ *  空は雲色、土管は緑、闇は黒・赤。出典: MarioWiki「Super Mario Bros. 3」
+ *  (各ワールドの説明)・「Grass Land」「Desert Land」「Ice Land」ほか。 */
 const THEMES: Record<
-  LevelTheme,
+  LevelTheme3,
   {
     sky: [string, string, string];
     hill: string;
+    hillCheck: string;
     bush: string;
     ground: string;
     groundTop: string;
     groundTopLine: string;
+    groundCheck: string;
     groundDot: string;
     brick: string;
+    brickLine: string;
   }
 > = {
   day: {
-    sky: ["#4f9fe0", "#8ec9ee", "#d8f2fd"],
-    hill: "#58b368",
-    bush: "#3f9e4d",
-    ground: "#c17a3a",
-    groundTop: "#4caf50",
-    groundTopLine: "#388e3c",
-    groundDot: "#8a5220",
-    brick: "#c96a2e",
+    sky: ["#3f8cff", "#7ec8f7", "#d6f2ff"],
+    hill: "#37b24d",
+    hillCheck: "#1e7a2e",
+    bush: "#2f9e3f",
+    ground: "#d88a2a",
+    groundTop: "#37b24d",
+    groundTopLine: "#1e7a2e",
+    groundCheck: "#b7f0b1",
+    groundDot: "#a05c14",
+    brick: "#c05a1e",
+    brickLine: "#7a3c14",
   },
   underground: {
-    sky: ["#0b1526", "#14263f", "#1e3a5c"],
-    hill: "#1e3a5f",
-    bush: "#16324a",
-    ground: "#6b4a2f",
-    groundTop: "#8a6a42",
-    groundTopLine: "#54371f",
-    groundDot: "#4a2f1a",
-    brick: "#8a5a34",
+    sky: ["#0a0f1e", "#16233d", "#243a5e"],
+    hill: "#22406a",
+    hillCheck: "#16294a",
+    bush: "#1a3455",
+    ground: "#5a4632",
+    groundTop: "#7d6244",
+    groundTopLine: "#3d2d1d",
+    groundCheck: "#5a4632",
+    groundDot: "#33241a",
+    brick: "#7d5a3a",
+    brickLine: "#4a3220",
   },
   night: {
-    sky: ["#070d29", "#141c48", "#2a3568"],
-    hill: "#2c4a3a",
-    bush: "#22402e",
-    ground: "#a06a32",
-    groundTop: "#3f8e4d",
-    groundTopLine: "#2c6e38",
-    groundDot: "#7a4d20",
-    brick: "#b05a28",
+    sky: ["#05081f", "#131a3e", "#232c5c"],
+    hill: "#274a34",
+    hillCheck: "#1a3524",
+    bush: "#1e3d2a",
+    ground: "#8a5a2e",
+    groundTop: "#2f7a3e",
+    groundTopLine: "#1e5a2a",
+    groundCheck: "#2f7a3e",
+    groundDot: "#5a3a1a",
+    brick: "#9a4a22",
+    brickLine: "#5a2a12",
   },
   castle: {
-    sky: ["#160808", "#2b1214", "#3d1a1c"],
+    sky: ["#120607", "#2b1214", "#3d1a1c"],
     hill: "#4a2a2a",
+    hillCheck: "#33201f",
     bush: "#3a2020",
-    ground: "#6f6f7d",
-    groundTop: "#8a8a99",
-    groundTopLine: "#55555f",
-    groundDot: "#4a4a55",
-    brick: "#8a4a3a",
+    ground: "#5e5e6c",
+    groundTop: "#7a7a88",
+    groundTopLine: "#44444e",
+    groundCheck: "#5e5e6c",
+    groundDot: "#3a3a44",
+    brick: "#7d4034",
+    brickLine: "#4a241c",
   },
   water: {
-    sky: ["#0a4d8c", "#1a7ac9", "#3fb3e8"],
-    hill: "#1a6a5a",
-    bush: "#14604a",
-    ground: "#c9a35a",
-    groundTop: "#e8c87a",
-    groundTopLine: "#a8873a",
-    groundDot: "#8a6a2a",
+    sky: ["#065a9e", "#1a8fd9", "#4fc3f0"],
+    hill: "#147a6a",
+    hillCheck: "#0e5a4e",
+    bush: "#0f6a52",
+    ground: "#d9b45e",
+    groundTop: "#f2d67e",
+    groundTopLine: "#b08a34",
+    groundCheck: "#d9b45e",
+    groundDot: "#96702a",
     brick: "#b0813a",
+    brickLine: "#6e4f1e",
   },
+  desert: {
+    sky: ["#ff9e3d", "#ffc978", "#fff0b8"],
+    hill: "#e8a34c",
+    hillCheck: "#c67f2e",
+    bush: "#d18a35",
+    ground: "#e0aa5e",
+    groundTop: "#f2cd7e",
+    groundTopLine: "#b57f2e",
+    groundCheck: "#c98f3a",
+    groundDot: "#a97a34",
+    brick: "#c98a4a",
+    brickLine: "#7a4d1e",
+  },
+  giant: {
+    sky: ["#1e9e4a", "#54c878", "#b8f0c8"],
+    hill: "#2fae4a",
+    hillCheck: "#1e7a2e",
+    bush: "#27a03e",
+    ground: "#c07a2e",
+    groundTop: "#2fae4a",
+    groundTopLine: "#1e7a2e",
+    groundCheck: "#9be89b",
+    groundDot: "#8a5220",
+    brick: "#a85a1e",
+    brickLine: "#6e3a10",
+  },
+  sky: {
+    sky: ["#5aa8f5", "#9fd4ff", "#eaf7ff"],
+    hill: "#ffffff",
+    hillCheck: "#c8e4fa",
+    bush: "#e8f4ff",
+    ground: "#d8e8fa",
+    groundTop: "#ffffff",
+    groundTopLine: "#a8c8e8",
+    groundCheck: "#c8e4fa",
+    groundDot: "#8aa8c8",
+    brick: "#9db8d8",
+    brickLine: "#5a7a9e",
+  },
+  ice: {
+    sky: ["#6ea8e0", "#a8d0f0", "#e8f4ff"],
+    hill: "#b8d8f0",
+    hillCheck: "#8ab8e0",
+    bush: "#9ec8e8",
+    ground: "#7fb8e8",
+    groundTop: "#eaf6ff",
+    groundTopLine: "#7fb8e8",
+    groundCheck: "#b8dcf5",
+    groundDot: "#5a8ab8",
+    brick: "#6aa8d8",
+    brickLine: "#3a6a9e",
+  },
+  pipe: {
+    sky: ["#0f5a34", "#1a8a4e", "#4fc878"],
+    hill: "#1e8a44",
+    hillCheck: "#146a32",
+    bush: "#178a3e",
+    ground: "#3a7a44",
+    groundTop: "#2fae5f",
+    groundTopLine: "#1e7a3e",
+    groundCheck: "#2fae5f",
+    groundDot: "#1e4a2a",
+    brick: "#2e8b57",
+    brickLine: "#144a2a",
+  },
+  dark: {
+    sky: ["#05050a", "#160d1a", "#2e1420"],
+    hill: "#2a2028",
+    hillCheck: "#1a1216",
+    bush: "#241a22",
+    ground: "#4a3a44",
+    groundTop: "#5e4a55",
+    groundTopLine: "#332630",
+    groundCheck: "#4a3a44",
+    groundDot: "#241a22",
+    brick: "#5a2a28",
+    brickLine: "#2e1412",
+  },
+};
+
+/** HUD のテーマ表示名 (全 11 テーマ。本家 SMB3 のワールド名に対応)。 */
+const THEME_LABELS: Record<LevelTheme3, string> = {
+  day: "草原",
+  underground: "ちか",
+  night: "よる",
+  castle: "しろ",
+  water: "みず",
+  desert: "さばく",
+  giant: "きょだい",
+  sky: "そら",
+  ice: "こおり",
+  pipe: "ドカン",
+  dark: "やみ",
 };
 
 function hash2(x: number, y: number): number {
@@ -3922,6 +4064,283 @@ function drawWaterBg(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   }
 }
 
+/** 砂漠: ピラミッド・サボテン・砂丘・太陽 (本家 SMB3 ワールド2 砂漠)。
+ *  出典: MarioWiki「Desert Land」— 砂・ヤシの木・ピラミッド、怒れる太陽。 */
+function drawDesertBg(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const cam = w.cameraX;
+  const groundY = GROUND_ROW * TILE;
+  // 太陽 (ギラギラ。光線がゆっくり回る)
+  const sx0 = VIEW_W - 88;
+  const sy0 = 62;
+  ctx.fillStyle = "#ffdd33";
+  ctx.beginPath();
+  ctx.arc(sx0, sy0, 30, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,221,51,0.7)";
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + nowSec * 0.15;
+    ctx.beginPath();
+    ctx.moveTo(sx0 + Math.cos(a) * 36, sy0 + Math.sin(a) * 36);
+    ctx.lineTo(sx0 + Math.cos(a) * 48, sy0 + Math.sin(a) * 48);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#e8a33d";
+  ctx.beginPath();
+  ctx.arc(sx0 - 9, sy0 - 4, 3, 0, Math.PI * 2);
+  ctx.arc(sx0 + 9, sy0 - 4, 3, 0, Math.PI * 2);
+  ctx.fill();
+  // ピラミッド (遠景。視差 0.4)
+  for (let i = 0; i < 4; i++) {
+    const wx = i * 620 + 240;
+    const px = wx - cam * 0.4;
+    if (px < -260 || px > VIEW_W + 260) continue;
+    const pw = 220 + (i % 2) * 70;
+    const ph = 120 + (i % 2) * 40;
+    ctx.fillStyle = "#d18a35";
+    ctx.beginPath();
+    ctx.moveTo(px - pw / 2, groundY);
+    ctx.lineTo(px, groundY - ph);
+    ctx.lineTo(px + pw / 2, groundY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#c67f2e";
+    ctx.beginPath();
+    ctx.moveTo(px, groundY - ph);
+    ctx.lineTo(px + pw / 2, groundY);
+    ctx.lineTo(px + pw / 6, groundY);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // サボテン (中景。視差 0.7)
+  ctx.fillStyle = "#2f8a3e";
+  for (let i = 0; i < 8; i++) {
+    const wx = i * 300 + 130;
+    const px = wx - cam * 0.7;
+    if (px < -30 || px > VIEW_W + 30) continue;
+    const h = 52 + (i % 3) * 14;
+    ctx.fillRect(px - 5, groundY - h, 10, h);
+    ctx.fillRect(px - 18, groundY - h + 22, 13, 8);
+    ctx.fillRect(px - 18, groundY - h + 22, 8, 22);
+    ctx.fillRect(px + 5, groundY - h + 30, 13, 8);
+    ctx.fillRect(px + 10, groundY - h + 30, 8, 18);
+  }
+  // 砂丘 (地面に沿う)
+  ctx.fillStyle = "#d8a054";
+  for (let dx = 0; dx < w.level.width; dx += 30) {
+    const px = dx * TILE - cam * 0.5;
+    if (px < -240 || px > VIEW_W + 240) continue;
+    ctx.beginPath();
+    ctx.ellipse(px, groundY + 2, 130, 34 + (dx % 3) * 10, 0, Math.PI, 0);
+    ctx.fill();
+  }
+}
+
+/** 巨大: 大きな丘・大きな茂み・巨大キノコ (本家 SMB3 ワールド4 巨大)。
+ *  出典: MarioWiki「Giant Land」— すべてが巨大化した島、巨大な敵・土管・?ブロック。 */
+function drawGiantBg(ctx: CanvasRenderingContext2D, w: World, th: (typeof THEMES)["day"]) {
+  const cam = w.cameraX;
+  const groundY = GROUND_ROW * TILE;
+  // 巨大キノコ (遠景。視差 0.6)
+  for (let i = 0; i < 4; i++) {
+    const wx = i * 640 + 200;
+    const px = wx - cam * 0.6;
+    if (px < -120 || px > VIEW_W + 120) continue;
+    const s = 1.4 + (i % 2) * 0.5;
+    ctx.fillStyle = "#f8f0e0";
+    ctx.fillRect(px - 7 * s, groundY - 56 * s, 14 * s, 56 * s);
+    ctx.fillStyle = "#e23b2e";
+    ctx.beginPath();
+    ctx.ellipse(px, groundY - 56 * s, 52 * s, 30 * s, 0, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.arc(px - 24 * s, groundY - 72 * s, 9 * s, 0, Math.PI * 2);
+    ctx.arc(px + 14 * s, groundY - 80 * s, 11 * s, 0, Math.PI * 2);
+    ctx.arc(px + 32 * s, groundY - 68 * s, 7 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  drawHills(ctx, w, th, 2);
+}
+
+/** 空: 雲海・浮遊雲・浮島 (本家 SMB3 ワールド5 空)。
+ *  出典: MarioWiki「Sky Land」— 地上パートと空パート、雲の上の足場。 */
+function drawSkyBg(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const cam = w.cameraX;
+  const groundY = GROUND_ROW * TILE;
+  // 雲海 (画面下部。ゆっくり流れる)
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  for (let i = 0; i < 10; i++) {
+    const baseX = i * 200 + 60;
+    const wx = ((baseX + nowSec * 10) % (w.level.width * TILE + 400)) - 200;
+    const sx = wx - cam * 0.5;
+    const sy = groundY + 30 + (i % 3) * 26;
+    if (sx < -160 || sx > VIEW_W + 160) continue;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 90, 22, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx + 60, sy + 6, 60, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // 浮遊雲 (中空)
+  ctx.fillStyle = "rgba(255,255,255,0.95)";
+  for (let i = 0; i < 5; i++) {
+    const wx = i * 420 + 150;
+    const sx = ((wx + nowSec * 16) % (w.level.width * TILE + 300)) - 150 - cam * 0.35;
+    const sy = 70 + (i % 3) * 46;
+    if (sx < -120 || sx > VIEW_W + 120) continue;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 44, 18, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx + 32, sy + 5, 28, 13, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx - 32, sy + 6, 26, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // 小さな浮島 (草付き)
+  for (let i = 0; i < 3; i++) {
+    const wx = i * 700 + 420;
+    const sx = wx - cam * 0.6;
+    if (sx < -140 || sx > VIEW_W + 140) continue;
+    const sy = 150 + (i % 2) * 60;
+    ctx.fillStyle = "#c8a06a";
+    ctx.beginPath();
+    ctx.moveTo(sx - 70, sy);
+    ctx.lineTo(sx + 70, sy);
+    ctx.lineTo(sx + 30, sy + 34);
+    ctx.lineTo(sx - 30, sy + 34);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#37b24d";
+    ctx.fillRect(sx - 70, sy - 8, 140, 10);
+  }
+}
+
+/** 氷: 雪・つらら・降る雪 (本家 SMB3 ワールド6 氷)。
+ *  出典: MarioWiki「Ice Land」— 雪と氷に覆われた大地、凍った地面で滑る。 */
+function drawIceBg(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const cam = w.cameraX;
+  // つらら (天井から。視差 0.6)
+  ctx.fillStyle = "#cfe8fa";
+  for (let i = 0; i < 40; i++) {
+    const wx = i * 110 + 40;
+    const sx = wx - cam * 0.6;
+    if (sx < -30 || sx > VIEW_W + 30) continue;
+    const len = 20 + hash2(i, 5) * 30;
+    ctx.beginPath();
+    ctx.moveTo(sx - 10, 0);
+    ctx.lineTo(sx + 10, 0);
+    ctx.lineTo(sx, len);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // 降る雪
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  for (let i = 0; i < 60; i++) {
+    const drift = Math.sin(nowSec * 0.8 + i) * 14;
+    const sx = ((hash2(i, 7) * (VIEW_W + 80) + nowSec * 12) % (VIEW_W + 80)) - 40 + drift;
+    const sy = (hash2(i, 13) * VIEW_H + nowSec * 42) % VIEW_H;
+    const s = hash2(i, 23) > 0.7 ? 3 : 2;
+    ctx.fillRect(sx, sy, s, s);
+  }
+  // 雪の丘 (地面に沿う白い丘)
+  const groundY = GROUND_ROW * TILE;
+  ctx.fillStyle = "#eaf6ff";
+  for (let hx = 0; hx < w.level.width; hx += 30) {
+    const sx = hx * TILE - cam * 0.5;
+    if (sx < -220 || sx > VIEW_W + 220) continue;
+    const hh = 40 + (hx % 3) * 16;
+    ctx.beginPath();
+    ctx.ellipse(sx, groundY + 2, 120, hh, 0, Math.PI, 0);
+    ctx.fill();
+  }
+}
+
+/** 土管: 背景の大きな緑土管 (本家 SMB3 ワールド7 土管)。
+ *  出典: MarioWiki「Pipe Land」— 土管のネットワークと小さな島々、迷路のような土管。 */
+function drawPipeBg(ctx: CanvasRenderingContext2D, w: World) {
+  const cam = w.cameraX;
+  const groundY = GROUND_ROW * TILE;
+  // 背景の大きな土管 (視差 0.5。太さ・高さバラバラ)
+  for (let i = 0; i < 7; i++) {
+    const wx = i * 380 + 160;
+    const sx = wx - cam * 0.5;
+    if (sx < -140 || sx > VIEW_W + 140) continue;
+    const pw = 84 + (i % 3) * 24;
+    const ph = 150 + (i % 3) * 60;
+    const topY = groundY - ph;
+    ctx.fillStyle = "#145a2e";
+    ctx.fillRect(sx, topY + 22, pw, ph);
+    ctx.fillStyle = "#1e7a3e";
+    ctx.fillRect(sx - 10, topY, pw + 20, 26);
+    ctx.fillStyle = "#2fae5f";
+    ctx.fillRect(sx - 10, topY, pw + 20, 8);
+    ctx.fillStyle = "rgba(255,255,255,0.18)";
+    ctx.fillRect(sx + 8, topY + 22, 10, ph - 22);
+  }
+  // 背景の小さな土管の森 (視差 0.8)
+  for (let i = 0; i < 10; i++) {
+    const wx = i * 240 + 320;
+    const sx = wx - cam * 0.8;
+    if (sx < -80 || sx > VIEW_W + 80) continue;
+    const ph = 70 + (i % 2) * 40;
+    ctx.fillStyle = "#0f4a26";
+    ctx.fillRect(sx, groundY - ph, 48, ph);
+    ctx.fillRect(sx - 6, groundY - ph - 12, 60, 14);
+  }
+}
+
+/** 闇: 黒い空・溶岩の光・枯れ木・火の粉 (本家 SMB3 ワールド8 闇)。
+ *  出典: MarioWiki「Dark Land」— クッパの本拠地、溶岩・戦車・飛行船、暗く燃える世界。 */
+function drawDarkBg(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
+  const cam = w.cameraX;
+  const groundY = GROUND_ROW * TILE;
+  // 溶岩の光 (地面の下から赤く照らす)
+  const glow = ctx.createLinearGradient(0, groundY - 60, 0, VIEW_H);
+  glow.addColorStop(0, "rgba(255,77,0,0)");
+  glow.addColorStop(1, "rgba(255,77,0,0.28)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, groundY - 60, VIEW_W, VIEW_H - groundY + 60);
+  // 枯れ木のシルエット (視差 0.6)
+  ctx.strokeStyle = "#0d080c";
+  ctx.lineWidth = 7;
+  for (let i = 0; i < 6; i++) {
+    const wx = i * 420 + 180;
+    const sx = wx - cam * 0.6;
+    if (sx < -60 || sx > VIEW_W + 60) continue;
+    const h = 110 + (i % 3) * 30;
+    ctx.beginPath();
+    ctx.moveTo(sx, groundY);
+    ctx.lineTo(sx + 4, groundY - h);
+    ctx.moveTo(sx + 4, groundY - h * 0.6);
+    ctx.lineTo(sx - 26, groundY - h * 0.85);
+    ctx.moveTo(sx + 4, groundY - h * 0.7);
+    ctx.lineTo(sx + 30, groundY - h * 0.95);
+    ctx.moveTo(sx + 4, groundY - h);
+    ctx.lineTo(sx - 8, groundY - h - 22);
+    ctx.stroke();
+  }
+  // 岩山のシルエット (視差 0.4)
+  ctx.fillStyle = "#120a10";
+  for (let hx = 0; hx < w.level.width; hx += 34) {
+    const sx = hx * TILE - cam * 0.4;
+    if (sx < -200 || sx > VIEW_W + 200) continue;
+    const hh = 60 + (hx % 3) * 30;
+    ctx.beginPath();
+    ctx.moveTo(sx - 110, groundY);
+    ctx.lineTo(sx, groundY - hh);
+    ctx.lineTo(sx + 110, groundY);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // 舞い上がる火の粉
+  for (let i = 0; i < 26; i++) {
+    const sx = ((hash2(i, 7) * (VIEW_W + 60) - nowSec * 8) % (VIEW_W + 60) + VIEW_W + 60) % (VIEW_W + 60) - 30;
+    const sy = groundY - ((hash2(i, 13) * 320 + nowSec * 46) % 340);
+    ctx.fillStyle = i % 3 === 0 ? "#ffb300" : "#ff4d00";
+    ctx.globalAlpha = 0.5 + hash2(i, 23) * 0.5;
+    ctx.fillRect(sx, sy, 2.5, 2.5);
+  }
+  ctx.globalAlpha = 1;
+}
+
 /** テーマごとの背景 (空・太陽・月・星・雲・丘・茂み・天井・松明)。 */
 function drawBackground(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
   const theme = w.level.spec.theme ?? "day";
@@ -3965,31 +4384,65 @@ function drawBackground(ctx: CanvasRenderingContext2D, w: World, nowSec: number)
     drawUnderground(ctx, w);
   } else if (theme === "water") {
     drawWaterBg(ctx, w, nowSec);
+  } else if (theme === "desert") {
+    drawDesertBg(ctx, w, nowSec);
+  } else if (theme === "giant") {
+    drawGiantBg(ctx, w, th);
+  } else if (theme === "sky") {
+    drawSkyBg(ctx, w, nowSec);
+    drawHills(ctx, w, th);
+  } else if (theme === "ice") {
+    drawIceBg(ctx, w, nowSec);
+  } else if (theme === "pipe") {
+    drawPipeBg(ctx, w);
+  } else if (theme === "dark") {
+    drawDarkBg(ctx, w, nowSec);
   } else {
     drawCastleBg(ctx, w, nowSec);
   }
 }
 
-function drawHills(ctx: CanvasRenderingContext2D, w: World, th: (typeof THEMES)["day"]) {
+/** SMB3 風の丘: 本家の丘はチェック柄 (草原・砂漠・巨大)。茂みも描く。
+ *  出典: 本家 SMB3 1-1 の丘は緑と濃い緑の市松模様。scale で巨大テーマの大きな丘に対応。 */
+function drawHills(ctx: CanvasRenderingContext2D, w: World, th: (typeof THEMES)["day"], scale = 1) {
   const groundY = GROUND_ROW * TILE;
-  ctx.fillStyle = th.hill;
-  for (let hx = 0; hx < w.level.width; hx += 26) {
+  const step = Math.round(26 * scale);
+  for (let hx = 0; hx < w.level.width; hx += step) {
     const sx = hx * TILE - w.cameraX * 0.5;
-    if (sx < -220 || sx > VIEW_W + 220) continue;
-    const hh = 64 + (hx % 3) * 22;
+    const hw = 110 * scale;
+    const hh = (64 + (hx % 3) * 22) * scale;
+    if (sx < -hw - 20 || sx > VIEW_W + hw + 20) continue;
+    ctx.fillStyle = th.hill;
     ctx.beginPath();
-    ctx.ellipse(sx, groundY + 2, 110, hh, 0, Math.PI, 0);
+    ctx.ellipse(sx, groundY + 2, hw, hh, 0, Math.PI, 0);
     ctx.fill();
+    // チェック柄 (丘の内側を市松に塗る)
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(sx, groundY + 2, hw, hh, 0, Math.PI, 0);
+    ctx.clip();
+    ctx.fillStyle = th.hillCheck;
+    const cell = 16 * scale;
+    const x0 = Math.floor((sx - hw) / cell) * cell;
+    const y0 = groundY + 2 - hh;
+    for (let cx = x0; cx < sx + hw; cx += cell) {
+      for (let cy = y0; cy < groundY + 2; cy += cell) {
+        const col = Math.round((cx - x0) / cell);
+        const row = Math.round((cy - y0) / cell);
+        if ((col + row) % 2 === 0) ctx.fillRect(cx, cy, cell, cell);
+      }
+    }
+    ctx.restore();
   }
   // 茂み (地面に沿う)
   ctx.fillStyle = th.bush;
-  for (let bx = 8; bx < w.level.width; bx += 22) {
+  for (let bx = 8; bx < w.level.width; bx += Math.round(22 * scale)) {
     const sx = bx * TILE - w.cameraX;
-    if (sx < -140 || sx > VIEW_W + 140) continue;
+    if (sx < -140 * scale || sx > VIEW_W + 140 * scale) continue;
     ctx.beginPath();
-    ctx.ellipse(sx, groundY, 44, 18, 0, Math.PI, 0);
-    ctx.ellipse(sx + 30, groundY, 30, 13, 0, Math.PI, 0);
-    ctx.ellipse(sx - 30, groundY, 28, 12, 0, Math.PI, 0);
+    ctx.ellipse(sx, groundY, 44 * scale, 18 * scale, 0, Math.PI, 0);
+    ctx.ellipse(sx + 30 * scale, groundY, 30 * scale, 13 * scale, 0, Math.PI, 0);
+    ctx.ellipse(sx - 30 * scale, groundY, 28 * scale, 12 * scale, 0, Math.PI, 0);
     ctx.fill();
   }
 }
@@ -4006,12 +4459,19 @@ function drawTile(
 ) {
   switch (ch) {
     case "#": {
-      // 地面
+      // 地面。SMB3 風: 地面の上面はテーマごとのチェック柄
+      // (草原は緑×淡緑、砂漠は砂色、氷は白×水色、空は雲色)。
       ctx.fillStyle = th.ground;
       ctx.fillRect(px, py, TILE, TILE);
       if (ty === GROUND_ROW) {
         ctx.fillStyle = th.groundTop;
         ctx.fillRect(px, py, TILE, 10);
+        // チェック柄 (8px 四方の市松。タイル x でずらして連続させる)
+        ctx.fillStyle = th.groundCheck;
+        for (let i = 0; i < 4; i++) {
+          if ((tx + i) % 2 === 0) ctx.fillRect(px + i * 8, py, 8, 5);
+          else ctx.fillRect(px + i * 8, py + 5, 8, 5);
+        }
         ctx.fillStyle = th.groundTopLine;
         ctx.fillRect(px, py + 8, TILE, 2);
       }
@@ -4022,10 +4482,10 @@ function drawTile(
       break;
     }
     case "B": {
-      // レンガ
+      // レンガ (目地の色もテーマごと)
       ctx.fillStyle = th.brick;
       ctx.fillRect(px, py, TILE, TILE);
-      ctx.strokeStyle = "#7a3c14";
+      ctx.strokeStyle = th.brickLine;
       ctx.lineWidth = 2;
       ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
       ctx.beginPath();
@@ -5305,11 +5765,12 @@ function drawBoomBoom(ctx: CanvasRenderingContext2D, b: Boss, camX: number, nowS
   }
 }
 
-/** 溶岩の描画 (城ステージのみ)。地面の穴はすべて溶岩で、橋の下も溶岩。
+/** 溶岩の描画 (城・闇ステージのみ)。地面の穴はすべて溶岩で、橋の下も溶岩。
  *  溶岩の水面は y = GROUND_ROW*TILE + 4 = 420 (プレイヤーの足がここを越えると即死)。
  *  描画はタイルより前 (背景の後) なので、地面が溶岩を隠す。穴の部分だけ見える。 */
 function drawLava(ctx: CanvasRenderingContext2D, w: World, nowSec: number) {
-  if (w.level.spec.theme !== "castle") return;
+  const theme = w.level.spec.theme;
+  if (theme !== "castle" && theme !== "dark") return;
   const cam = w.cameraX;
   const topY = GROUND_ROW * TILE + 4;
   // 溶岩の区間 = 地面の穴 (橋の区間も地面の穴として現れる)
@@ -5803,6 +6264,7 @@ export default function MarioBros3() {
     lives: START_LIVES,
     time: MARIO3_LEVELS[0].timeLimit,
     stage: MARIO3_LEVELS[0].id,
+    theme: THEME_LABELS[MARIO3_LEVELS[0].theme ?? "day"],
     cards: [] as GoalCard[],
     combo: 0, // 196Z4: 現在のコンボ数 (踏み・甲羅の連続キル)。2以上で HUD に表示。
   });
@@ -6250,6 +6712,7 @@ export default function MarioBros3() {
           lives: w.lives,
           time: Math.max(0, Math.ceil(w.timeLeft)),
           stage: MARIO3_LEVELS[w.stageIdx].id,
+          theme: THEME_LABELS[w.level.spec.theme ?? "day"],
           cards: [...w.cards],
           combo: Math.max(w.stompChain, w.shellChain),
         };
@@ -6260,6 +6723,7 @@ export default function MarioBros3() {
           prev.lives !== next.lives ||
           prev.time !== next.time ||
           prev.stage !== next.stage ||
+          prev.theme !== next.theme ||
           prev.cards.join(",") !== next.cards.join(",") ||
           prev.combo !== next.combo
         ) {
@@ -6456,6 +6920,9 @@ export default function MarioBros3() {
               <span className="inline-block min-w-[3ch] tabular-nums">{hud.time}</span>
             </span>
             <span className="whitespace-nowrap">ステージ {hud.stage}</span>
+            <span className="whitespace-nowrap rounded-md bg-white/10 px-1.5 py-0.5 text-xs font-bold">
+              {hud.theme}
+            </span>
             <button
               type="button"
               onClick={(e) => {
