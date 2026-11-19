@@ -25,13 +25,16 @@ import {
   COOP_SNAPSHOT_HZ,
   COOP_TEAM_LIT_SECONDS,
   applyCoopSnapshot,
+  createCoopGuestInterp,
+  createCoopP2Recon,
   decodeMarioCoopInput,
   encodeMarioCoopInput,
-  extrapolateCoopSnapshot,
   initCoopGizmos,
   rebuildWorldFromSnapshot,
   serializeCoopSnapshot,
   type CoopEvent,
+  type CoopGuestInterp,
+  type CoopP2Recon,
   type CoopSnapshot,
 } from "@/lib/marioCoop";
 // 協力プレイのネット層 (ネット・ロビー班が実装済み。関数形式の API)。
@@ -6695,8 +6698,10 @@ export default function MarioBros({
   /** ゲストが最後に受けたスナップショット (ホスト昇格時の作り直し用)。 */
   const lastSnapRef = useRef<CoopSnapshot | null>(null);
   const lastSnapSeqRef = useRef(0);
-  /** ゲストの補間用: 最後のスナップショットが届いた時刻 (performance.now)。 */
-  const lastSnapAtRef = useRef(0);
+  /** ゲストの描画補間器 (スナップショット列＋遅延の管理。初回だけ作る)。 */
+  const coopInterpRef = useRef<CoopGuestInterp | null>(null);
+  /** ゲストの P2 リコンシリエーション状態 (初回だけ作る)。 */
+  const coopP2ReconRef = useRef<CoopP2Recon | null>(null);
 
   /** 協力設定付きで World を作る (ソロは従来通り coop なし)。
    *  スロットは現在の役割から決める (ホスト昇格後は 1)。 */
@@ -7074,11 +7079,18 @@ export default function MarioBros({
         w = worldRef.current;
         if (!w || !w.coop) return;
       }
-      const res = applyCoopSnapshot(w, cs, lastSnapSeqRef.current);
+      // P2 (ゲスト自身) の位置・速度は上書きしない (ローカル入力で滑らかに
+      // 動いているため。ホスト位置への寄せは CoopP2Recon が 200ms かけて行う)。
+      const res = applyCoopSnapshot(w, cs, lastSnapSeqRef.current, { skipPlayer2Pos: true });
       if (res.applied) {
         lastSnapSeqRef.current = cs.seq;
         lastSnapRef.current = cs;
-        lastSnapAtRef.current = performance.now();
+        if (!coopInterpRef.current) coopInterpRef.current = createCoopGuestInterp();
+        coopInterpRef.current.push(cs, Date.now());
+        if (w.player2) {
+          if (!coopP2ReconRef.current) coopP2ReconRef.current = createCoopP2Recon();
+          coopP2ReconRef.current.onSnapshot(w.player2, cs.players[1]);
+        }
         for (const ev of res.events) playCoopEventSfx(mutedRef.current, ev);
       }
     });
@@ -7305,10 +7317,15 @@ export default function MarioBros({
         // 止まったままになる。BGM はスナップショットから syncBgm が鳴らし、
         // SFX はスナップショットの events 分だけ鳴らす。
         const cw = worldRef.current;
-        // 協力ゲストの補間: スナップショット間 (66ms) は P1・敵などを
-        // スナップショットの速度で進め、静止→テレポートのカクつきを無くす。
-        if (cw && cw.coop && coopRoleRef.current === "guest" && lastSnapRef.current) {
-          extrapolateCoopSnapshot(cw, lastSnapRef.current, (now - lastSnapAtRef.current) / 1000);
+        // 協力ゲストの描画補間: 直近のスナップショット列から描画時刻
+        // (約100ms前) のホスト状態を線形補間して P1・敵・カメラ等を滑らかに
+        // 動かす。P2 (ゲスト自身) はリコンシリエーションで誤差を寄せる。
+        // (旧方式の速度外挿は着地・バウンドでテレポートし、cameraX は
+        // 毎スナップショット約20px跳んでいたため置き換えた。)
+        if (cw && cw.coop && coopRoleRef.current === "guest" && coopInterpRef.current) {
+          coopInterpRef.current.render(cw, Date.now());
+          const p2r = cw.player2;
+          if (p2r && coopP2ReconRef.current) coopP2ReconRef.current.step(p2r, frameDt);
         }
         if (cw && cw.coop) {
           if (coopRoleRef.current === "host") {

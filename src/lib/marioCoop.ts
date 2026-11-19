@@ -469,14 +469,21 @@ export function applyCoopSnapshot(
   w: CoopWorldLike,
   snap: CoopSnapshot,
   lastSeq: number,
+  opts?: { skipPlayer2Pos?: boolean },
 ): { applied: boolean; events: CoopEvent[] } {
   if (snap.seq <= lastSeq) return { applied: false, events: [] };
-  const writePlayer = (dst: CoopPlayerLike | null, src: CoopPlayerSnap | null) => {
+  // skipPos: P2 (ゲスト自身) は位置・速度を上書きしない。ゲストはローカル入力で
+  // P2 を動かしており、ホストの遅れた位置で毎回上書きするとワープして見える
+  // ため、位置の寄せは別途 CoopP2Recon (リコンシリエーション) に任せる。
+  // 離散フィールド (big/fire/dead 等) はホスト権威でそのまま適用する。
+  const writePlayer = (dst: CoopPlayerLike | null, src: CoopPlayerSnap | null, skipPos = false) => {
     if (!dst || !src) return;
-    dst.x = src.x;
-    dst.y = src.y;
-    dst.vx = src.vx;
-    dst.vy = src.vy;
+    if (!skipPos) {
+      dst.x = src.x;
+      dst.y = src.y;
+      dst.vx = src.vx;
+      dst.vy = src.vy;
+    }
     dst.w = src.w;
     dst.h = src.h;
     dst.big = src.big;
@@ -498,7 +505,7 @@ export function applyCoopSnapshot(
     // player2 が無い World (ソロから作った等) には書き込めない。
     // ホスト昇格時は rebuildWorldFromSnapshot が協力 World を作り直すので、
     // そちらでは player2 が存在する。
-    writePlayer(w.player2, snap.players[1]);
+    writePlayer(w.player2, snap.players[1], opts?.skipPlayer2Pos === true);
   }
   // 敵・キノコ・火の玉は配列ごと置き換え (ホスト権威。ゲストは生成しない)。
   // ただし World 側の他のフィールド (active など) を壊さないよう、スナップの
@@ -625,6 +632,290 @@ export function extrapolateCoopSnapshot(w: CoopWorldLike, snap: CoopSnapshot, el
     w.boss.x = snap.boss.x + snap.boss.vx * t;
     w.boss.y = snap.boss.y + snap.boss.vy * t;
   }
+}
+
+// ---- ゲスト側の描画補間 (スナップショット間補間 + P2 リコンシリエーション) ----
+
+/** 描画補間用のスナップショット枠。snap.at はホストの送信時刻
+ *  (Date.now() 相当)、arrivedAt はゲストの到着時刻 (同じく Date.now() 相当)。
+ *  両者の差 (arrivedAt - at) は片道遅延＋時計ずれで、時計オフセットの
+ *  推定に使う。 */
+export interface CoopSnapFrame {
+  snap: CoopSnapshot;
+  arrivedAt: number;
+}
+
+/** 描画補間の基準遅延 (ms)。スナップショット間隔 66ms の約1.5区間分。
+ *  描画時刻をこの分だけ過去に置くことで、挟む2点が揃う確率を上げる。
+ *  遅延が長いほど滑らかだが、ホストの動きに対する見た目の遅れが増える
+ *  (リモートのキャラなので、一定の遅れ自体は気にならない)。 */
+export const COOP_INTERP_DELAY_MS = 100;
+/** 描画補間で保持するスナップショット数。 */
+export const COOP_SNAP_BUFFER_SIZE = 6;
+/** 描画補間の遅延の上限 (ms)。パケットが遅れてもこれ以上は遅らせない。 */
+export const COOP_INTERP_DELAY_MAX_MS = 250;
+/** 描画補間の遅延・時計オフセットの1フレームあたりの追従量 (ms)。
+ *  急に変えると描画時刻が跳んで位置が前後に跳ぶため、ゆっくり寄せる。 */
+const COOP_INTERP_SLEW_PER_FRAME_MS = 2;
+
+/** スナップショット枠列から時計オフセット (ゲスト時計 - ホスト時計) の
+ *  推定値を返す。min(arrivedAt - at) は最小片道遅延＋オフセットにほぼ等しく、
+ *  これを引くことでゲスト時計をホスト時計に直せる。枠が無ければ 0。 */
+export function coopInterpOffsetTargetMs(buf: readonly CoopSnapFrame[]): number {
+  let m = Infinity;
+  for (const f of buf) {
+    const d = f.arrivedAt - f.snap.at;
+    if (d < m) m = d;
+  }
+  return m === Infinity ? 0 : m;
+}
+
+/** 描画補間の目標遅延 (ms)。到着間隔の最大値とジッタ幅から決める。
+ *  パケットが遅れて描画時刻を挟む2点が無くなると外挿に頼る場面が増えるため、
+ *  間隔が広い・ジッタが大きい回線では遅延を大きくする。 */
+export function coopInterpDelayTargetMs(buf: readonly CoopSnapFrame[]): number {
+  if (buf.length < 2) return COOP_INTERP_DELAY_MS;
+  let maxGap = 0;
+  for (let i = 1; i < buf.length; i++) {
+    maxGap = Math.max(maxGap, buf[i].arrivedAt - buf[i - 1].arrivedAt);
+  }
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const f of buf) {
+    const d = f.arrivedAt - f.snap.at;
+    if (d < lo) lo = d;
+    if (d > hi) hi = d;
+  }
+  const jitter = hi - lo;
+  return Math.max(
+    COOP_INTERP_DELAY_MS,
+    Math.min(COOP_INTERP_DELAY_MAX_MS, maxGap + jitter + 10),
+  );
+}
+
+/** 2スナップショット間の線形補間を World の位置系へ書く。
+ *  alpha=0 で a、alpha=1 で b。速度も区間速度で書く (描画アニメーション・
+ *  ローカル sim の次のステップ用)。a === b のときは a の値をそのまま書く。
+ *  P2 は触らない (別途リコンシリエーション)。 */
+function writeInterpPos(w: CoopWorldLike, a: CoopSnapshot, b: CoopSnapshot, alpha: number): void {
+  const spanSec = (b.at - a.at) / 1000;
+  type XYV = { x: number; y: number; vx: number; vy: number };
+  const lerpXY = (dst: XYV, ea: XYV | null, eb: XYV | null) => {
+    const e = eb ?? ea;
+    if (!e) return;
+    if (!ea || !eb || alpha === 0 || spanSec <= 0) {
+      dst.x = e.x;
+      dst.y = e.y;
+      dst.vx = e.vx;
+      dst.vy = e.vy;
+      return;
+    }
+    dst.x = ea.x + (eb.x - ea.x) * alpha;
+    dst.y = ea.y + (eb.y - ea.y) * alpha;
+    dst.vx = (eb.x - ea.x) / spanSec;
+    dst.vy = (eb.y - ea.y) / spanSec;
+  };
+  lerpXY(w.player, a.players[0], b.players[0]);
+  const lerpList = (dst: XYV[], sa: XYV[], sb: XYV[]) => {
+    const n = Math.min(dst.length, sa.length, sb.length);
+    for (let i = 0; i < n; i++) lerpXY(dst[i], sa[i], sb[i]);
+    // b にだけある要素 (新規出現) は b の位置をそのまま使う。
+    for (let i = n; i < Math.min(dst.length, sb.length); i++) {
+      dst[i].x = sb[i].x;
+      dst[i].y = sb[i].y;
+      dst[i].vx = sb[i].vx;
+      dst[i].vy = sb[i].vy;
+    }
+  };
+  lerpList(w.enemies, a.enemies, b.enemies);
+  lerpList(w.mushrooms, a.mushrooms, b.mushrooms);
+  lerpList(w.fireballs, a.fireballs, b.fireballs);
+  if (w.boss && a.boss && b.boss) lerpXY(w.boss, a.boss, b.boss);
+  else if (w.boss && b.boss) {
+    w.boss.x = b.boss.x;
+    w.boss.y = b.boss.y;
+    w.boss.vx = b.boss.vx;
+    w.boss.vy = b.boss.vy;
+  }
+  const ln = Math.min(w.lifts.length, a.lifts.length, b.lifts.length);
+  for (let i = 0; i < ln; i++) {
+    w.lifts[i].x = a.lifts[i].x + (b.lifts[i].x - a.lifts[i].x) * alpha;
+    w.lifts[i].y = a.lifts[i].y + (b.lifts[i].y - a.lifts[i].y) * alpha;
+  }
+  w.cameraX = a.cameraX + (b.cameraX - a.cameraX) * alpha;
+}
+
+/** 描画補間の本体 (純粋関数)。buf は到着順のスナップショット枠列。
+ *  nowMs はゲスト時計 (Date.now() 相当)、delayMs は描画遅延、
+ *  offsetMs は時計オフセット推定 (ゲスト時計 - ホスト時計)。
+ *  描画時刻 (ホスト時計) = nowMs - offsetMs - delayMs。
+ *  その時刻を挟む2スナップショット間を線形補間し、位置系 (P1・敵・
+ *  キノコ・火の玉・ボス・リフト・cameraX) を World へ書く。P2 は触らない。
+ *  挟む2点が無い場合: 描画時刻が最新より後なら最新からの外挿
+ *  (extrapolateCoopSnapshot、1区間でクランプ)、最古より前なら最古でホールド。
+ *  戻り値は使った経路。 */
+export function interpolateCoopSnapshot(
+  w: CoopWorldLike,
+  buf: readonly CoopSnapFrame[],
+  nowMs: number,
+  delayMs: number,
+  offsetMs: number,
+): "lerp" | "extrapolate" | "hold" | "none" {
+  if (buf.length === 0) return "none";
+  const renderHost = nowMs - offsetMs - delayMs;
+  const latest = buf[buf.length - 1];
+  if (renderHost > latest.snap.at) {
+    // パケット待ち: 最新スナップから外挿 (ホールドすると止まって見える)。
+    const t = Math.min((renderHost - latest.snap.at) / 1000, 1 / COOP_SNAPSHOT_HZ);
+    extrapolateCoopSnapshot(w, latest.snap, t);
+    return "extrapolate";
+  }
+  // 描画時刻を挟む2点を探す (送信時刻 at 基準。受信時刻基準だと到着のたびに
+  // α が 0 に戻って逆向きに跳ぶ)。
+  let a: CoopSnapshot | null = null;
+  let b: CoopSnapshot | null = null;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i].snap.at <= renderHost) {
+      a = buf[i].snap;
+      b = i + 1 < buf.length ? buf[i + 1].snap : null;
+    } else break;
+  }
+  if (!a) {
+    // 描画時刻が最古より前: 最古の位置でホールド (起動直後のみ)。
+    writeInterpPos(w, buf[0].snap, buf[0].snap, 0);
+    return "hold";
+  }
+  if (!b) {
+    // a が最新 (描画時刻がちょうど最新と一致)。最新位置をそのまま使う。
+    writeInterpPos(w, a, a, 0);
+    return "lerp";
+  }
+  const span = b.at - a.at;
+  const alpha = span > 0 ? Math.max(0, Math.min(1, (renderHost - a.at) / span)) : 0;
+  writeInterpPos(w, a, b, alpha);
+  return "lerp";
+}
+
+/** ゲスト側の描画補間器。スナップショット列を保持し、描画時刻のホスト状態を
+ *  線形補間で再現する。MarioBros.tsx のゲスト側が1個だけ持つ。
+ *  (React の ref に置く。DOM は使わないので Node のプローブからも使える。) */
+export interface CoopGuestInterp {
+  /** 保持中のスナップショット枠 (到着順)。 */
+  buf: CoopSnapFrame[];
+  /** 現在の時計オフセット推定 (ms)。目標へゆっくり寄せる。 */
+  offsetMs: number;
+  /** 現在の描画遅延 (ms)。目標へゆっくり寄せる。 */
+  delayMs: number;
+  /** スナップショット到着時に呼ぶ。古い seq は捨て、最新6件だけ残す。 */
+  push(snap: CoopSnapshot, arrivedAt: number): void;
+  /** 毎フレーム呼ぶ。描画時刻の位置系を World へ書く。
+   *  戻り値は使った経路 ("lerp" | "extrapolate" | "hold" | "none")。 */
+  render(w: CoopWorldLike, nowMs: number): "lerp" | "extrapolate" | "hold" | "none";
+}
+
+export function createCoopGuestInterp(): CoopGuestInterp {
+  const interp: CoopGuestInterp = {
+    buf: [],
+    offsetMs: 0,
+    delayMs: COOP_INTERP_DELAY_MS,
+    push(snap, arrivedAt) {
+      const last = this.buf[this.buf.length - 1];
+      if (last && snap.seq <= last.snap.seq) return;
+      if (this.buf.length === 0) {
+        // 初回はオフセットを即決めする (0 から寄せると最初の数百msは
+        // 描画時刻が未来になり、外挿に頼り続けるため)。
+        this.offsetMs = arrivedAt - snap.at;
+      }
+      this.buf.push({ snap, arrivedAt });
+      while (this.buf.length > COOP_SNAP_BUFFER_SIZE) this.buf.shift();
+    },
+    render(w, nowMs) {
+      // 目標へゆっくり寄せる (急変は描画時刻の跳び＝位置の前後跳びになる)。
+      const offT = coopInterpOffsetTargetMs(this.buf);
+      this.offsetMs += Math.max(
+        -COOP_INTERP_SLEW_PER_FRAME_MS,
+        Math.min(COOP_INTERP_SLEW_PER_FRAME_MS, offT - this.offsetMs),
+      );
+      const delT = coopInterpDelayTargetMs(this.buf);
+      this.delayMs += Math.max(
+        -COOP_INTERP_SLEW_PER_FRAME_MS,
+        Math.min(COOP_INTERP_SLEW_PER_FRAME_MS, delT - this.delayMs),
+      );
+      return interpolateCoopSnapshot(w, this.buf, nowMs, this.delayMs, this.offsetMs);
+    },
+  };
+  return interp;
+}
+
+/** P2 (ゲスト自身) のリコンシリエーション用定数。
+ *  スナップしきい値 100px: ジャンプのタイミングずれで生じる一時的なズレは
+ *  最大で約70px (RTT 150ms 時。縦速度 600px/s × 遅延 0.116s) のため、
+ *  これ以下はスナップせずに寄せる。リスポーン等の本物のワープは 100px を
+ *  大きく超えるのでスナップする。寄せ時間 200ms: 70px のズレでも
+ *  6px/フレーム以下の滑らかな寄せになる (100ms だと 12px/フレームで
+ *  滑って見える)。真の乖離 (入力ロスト等) は約 600ms で収束する。 */
+export const COOP_P2_RECON_SNAP_PX = 100;
+export const COOP_P2_RECON_MS = 200;
+
+/** P2 リコンシリエーションの状態。未適用の補正ベクトル (px) を持つ。
+ *  ゲストはローカル入力で P2 を即時に動かす (入力遅延 0) が、ホストの
+ *  権威位置とは RTT/2＋30Hz 量子化だけずれる。スナップショットでいきなり
+ *  上書きするとワープして見えるため、ズレを 100ms かけて寄せる。
+ *  大きなズレ (リスポーン等) はその場でスナップする。 */
+export interface CoopP2Recon {
+  cx: number;
+  cy: number;
+  /** スナップショット到着時に呼ぶ。ホストの P2 位置とローカル P2 位置の差を
+   *  補正ベクトルとして記録する。 */
+  onSnapshot(p: CoopPlayerLike | null, host: CoopPlayerSnap | null): void;
+  /** 毎フレーム呼ぶ。補正を COOP_P2_RECON_MS かけて適用する。 */
+  step(p: CoopPlayerLike | null, dt: number): void;
+}
+
+export function createCoopP2Recon(): CoopP2Recon {
+  const recon: CoopP2Recon = {
+    cx: 0,
+    cy: 0,
+    onSnapshot(p, host) {
+      if (!p || !host) {
+        this.cx = 0;
+        this.cy = 0;
+        return;
+      }
+      if (p.dead || host.dead) {
+        this.cx = 0;
+        this.cy = 0;
+        return;
+      }
+      const dx = host.x - p.x;
+      const dy = host.y - p.y;
+      if (Math.hypot(dx, dy) > COOP_P2_RECON_SNAP_PX) {
+        p.x = host.x;
+        p.y = host.y;
+        p.vx = host.vx;
+        p.vy = host.vy;
+        this.cx = 0;
+        this.cy = 0;
+      } else {
+        this.cx = dx;
+        this.cy = dy;
+      }
+    },
+    step(p, dt) {
+      if (!p) return;
+      if (p.dead) {
+        this.cx = 0;
+        this.cy = 0;
+        return;
+      }
+      const f = Math.min(1, Math.max(0, dt / (COOP_P2_RECON_MS / 1000)));
+      p.x += this.cx * f;
+      p.y += this.cy * f;
+      this.cx *= 1 - f;
+      this.cy *= 1 - f;
+    },
+  };
+  return recon;
 }
 
 /** ホスト交代用: 仕様と最後のスナップショットから、新ホストの World を作る。
