@@ -1,0 +1,95 @@
+{
+ "source": "doublejump_all.mkv samus/airdrift rembg-u2net",
+ "fps": 30,
+ "threshold": "rembg-u2net",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 123,
+   "file": "f0123.webp.b64",
+   "webp_bytes": 5610,
+   "b64_bytes": 7480,
+   "bbox": [
+    563,
+    267,
+    697,
+    463
+   ],
+   "size": [
+    131,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 125,
+   "file": "f0125.webp.b64",
+   "webp_bytes": 8100,
+   "b64_bytes": 10800,
+   "bbox": [
+    468,
+    64,
+    721,
+    304
+   ],
+   "size": [
+    202,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 127,
+   "file": "f0127.webp.b64",
+   "webp_bytes": 6864,
+   "b64_bytes": 9152,
+   "bbox": [
+    434,
+    9,
+    660,
+    301
+   ],
+   "size": [
+    149,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 128,
+   "file": "f0128.webp.b64",
+   "webp_bytes": 7594,
+   "b64_bytes": 10128,
+   "bbox": [
+    433,
+    79,
+    650,
+    324
+   ],
+   "size": [
+    170,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 129,
+   "file": "f0129.webp.b64",
+   "webp_bytes": 7424,
+   "b64_bytes": 9900,
+   "bbox": [
+    439,
+    82,
+    642,
+    339
+   ],
+   "size": [
+    152,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 47460,
+ "n_frames": 5
+}

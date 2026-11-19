@@ -1,0 +1,61 @@
+{
+ "source": "doublejump_all.mkv falcon/fullhop rembg-u2net",
+ "fps": 30,
+ "threshold": "rembg-u2net",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 3,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 10216,
+   "b64_bytes": 13624,
+   "bbox": [
+    540,
+    301,
+    718,
+    497
+   ],
+   "size": [
+    174,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 5,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 7384,
+   "b64_bytes": 9848,
+   "bbox": [
+    593,
+    241,
+    720,
+    468
+   ],
+   "size": [
+    107,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 6,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 7604,
+   "b64_bytes": 10140,
+   "bbox": [
+    562,
+    48,
+    735,
+    291
+   ],
+   "size": [
+    137,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 33612,
+ "n_frames": 3
+}
