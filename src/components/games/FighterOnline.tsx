@@ -9287,6 +9287,8 @@ export default function FighterOnline() {
   const autoJoinedRef = useRef(false);
   const phaseRef = useRef<Phase>("lobby");
   phaseRef.current = phase;
+  // D-REC1: 対戦中の切断フラグ（再接続時の再参加のきっかけ）。
+  const disconnectedInFightRef = useRef(false);
   // onStart/onEnd はマウント時に1度だけ登録されるため、コールバック内では
   // state ではなく ref 経由で最新の値を読む (phaseRef と同じ方式)。
   const mySlotRef = useRef<number | null>(null);
@@ -9386,6 +9388,35 @@ export default function FighterOnline() {
     return true;
   };
 
+  // D-REC1: 再接続後の試合への再参加（最大3回・2秒間隔で再試行）。
+  // 従来は再接続しても fighter:join を送らず、サーバーの10秒猶予が
+  // 切れて「disconnect」で試合が終わっていた（何回も落ちる主因）。
+  // 試合が無くなっていた場合（サーバー再起動など）はエラーを出してロビーへ戻る。
+  const rejoinAfterReconnect = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (phaseRef.current !== "fight") return;
+      const code = getMatchId();
+      let res: FighterAck | null = null;
+      if (code) {
+        res = await joinMatch(code, charIdRef.current, undefined, myColorRef.current);
+      } else {
+        // モジュール状態が消えていた場合は recover で試合を探す。
+        const rec = await recoverMatch();
+        if (!rec.ok || !rec.matchId) break;
+        res = await joinMatch(rec.matchId, charIdRef.current, undefined, myColorRef.current);
+      }
+      if (res && res.ok && res.matchId) {
+        setError(null);
+        applyJoinResult(res);
+        return;
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 2000));
+    }
+    if (phaseRef.current !== "fight") return;
+    setError("サーバーとの接続が切れ、試合に復帰できませんでした。");
+    resetToLobby();
+  };
+
   // P1-3: 送るステージ希望リスト (第1希望は stageId)。
   const stageWishes = buildStageWishes(stageId, stageWishesExtra);
   // P1-3: ステージ選択は第1希望の変更。追加希望に同じステージがあれば外す。
@@ -9415,8 +9446,20 @@ export default function FighterOnline() {
   useEffect(() => {
     setNetdbg(new URLSearchParams(window.location.search).get("netdbg") === "1");
     const socket = getSocket();
-    const onConnect = () => { setConnected(true); setAuthFailed(false); };
-    const onDisconnect = () => setConnected(false);
+    // D-REC1: 再接続したら対戦中の試合へ再参加する（切断中に
+    // フラグが立っていた場合のみ。初回接続時は何もしない）。
+    const onConnect = () => {
+      setConnected(true);
+      setAuthFailed(false);
+      if (disconnectedInFightRef.current) {
+        disconnectedInFightRef.current = false;
+        void rejoinAfterReconnect();
+      }
+    };
+    const onDisconnect = () => {
+      setConnected(false);
+      if (phaseRef.current === "fight") disconnectedInFightRef.current = true;
+    };
     // 196O: サーバーからの接続拒否を聞く。JWT期限切れ・セッション失効だと
     // io.use が "unauthorized" で拒否し、クライアントは無言で再接続ループに
     // 入る (従来は誰も connect_error を聞かず「再接続中…」のままだった)。

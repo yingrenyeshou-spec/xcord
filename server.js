@@ -16389,7 +16389,7 @@ app.prepare().then(() => {
   // ---- 対戦の管理 (インメモリ) ----
   const fighterMatches = new Map();
   const FIGHTER_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const FIGHTER_DISCONNECT_GRACE_MS = 10000;
+  const FIGHTER_DISCONNECT_GRACE_MS = 30000;
   const FIGHTER_IDLE_MS = 5 * 60 * 1000;
   // R-P1-6: 終了後の試合 (リマッチ待ち) の保持期間。180 秒 (結果画面で
   // 考える時間 + リマッチの往復分)。fighterEndMatch の rematchExpiresAt
