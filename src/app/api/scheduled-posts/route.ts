@@ -3,12 +3,34 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { normalizeVisibility } from "@/lib/visibility";
+import { normalizeVisibility, canViewPost, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { attachmentMetaSchema, contentSchema, imageUrlSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 
 const MAX_SCHEDULE_DAYS = 30;
 const MAX_ACTIVE = 100;
+
+// src/app/api/posts/route.ts の canViewPrivateAccount と同じ判定
+// (鍵アカの投稿は、フォロワー・本人・管理者だけが引用できる)。
+// src/lib/visibility.ts には無いため、ここで最小限に実装する。
+function canViewPrivateAccount({
+  meId,
+  isAdmin,
+  authorId,
+  authorPrivate,
+  allowedAuthorIds,
+}: {
+  meId?: string;
+  isAdmin?: boolean;
+  authorId: string;
+  authorPrivate?: boolean | null;
+  allowedAuthorIds: Set<string>;
+}) {
+  if (isAdmin) return true;
+  if (!authorPrivate) return true;
+  if (meId && meId === authorId) return true;
+  return allowedAuthorIds.has(authorId);
+}
 
 // GET /api/scheduled-posts → 自分の予約投稿一覧（日時順）
 export async function GET() {
@@ -68,14 +90,45 @@ export async function POST(req: Request) {
   // 2026-11-19 03:41 連続スイープ D1: 引用・センシティブ指定も予約に含める。
   // quotePostId は存在する投稿 ID か検証する (無い ID を黙って予約しない)。
   const quotePostId = typeof body.quotePostId === "string" && body.quotePostId ? body.quotePostId : null;
+  // 2026-11-20 03:41 #13: 予約した引用の quoteMode を保存する
+  // ("normal" | "image-only"、それ以外は "normal")。
+  const quoteMode = body.quoteMode === "image-only" ? "image-only" : "normal";
   if (quotePostId) {
-    const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { id: true } });
+    const quoted = await prisma.post.findUnique({
+      where: { id: quotePostId },
+      include: { author: { select: { id: true, isPrivate: true } } },
+    });
     if (!quoted) return NextResponse.json({ error: "引用元の投稿が見つかりません" }, { status: 404 });
+    // 2026-11-20 03:41 #10: 予約作成時も通常投稿 (posts/route.ts:1107-1131)
+    // と同じ引用チェックを適用する (鍵アカ・visibility・close/self 引用禁止)。
+    // 存在確認だけでは見られないはずの投稿を予約経由で引用できてしまう。
+    const [followingIdsForQuote, closeFriendOwnerIdsForQuote] = await Promise.all([
+      getFollowingIds(me),
+      getCloseFriendOwnerIds(me),
+    ]);
+    const quoteAccountAllowed = canViewPrivateAccount({
+      meId: me,
+      isAdmin: !!session.user.isAdmin,
+      authorId: quoted.authorId,
+      authorPrivate: quoted.author.isPrivate,
+      allowedAuthorIds: followingIdsForQuote,
+    });
+    const quoteVisibilityAllowed = canViewPost({
+      meId: me,
+      isAdmin: !!session.user.isAdmin,
+      authorId: quoted.authorId,
+      visibility: quoted.visibility,
+      followingIds: followingIdsForQuote,
+      closeFriendOwnerIds: closeFriendOwnerIdsForQuote,
+    });
+    if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
+      return NextResponse.json({ error: "この投稿を引用する権限がありません" }, { status: 403 });
+    }
   }
   const isSensitive = !!body.isSensitive;
 
   const created = await prisma.scheduledPost.create({
-    data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, quotePostId, isSensitive, scheduledAt },
+    data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, quotePostId, quoteMode, isSensitive, scheduledAt },
   });
   return NextResponse.json({ ok: true, post: created });
 }

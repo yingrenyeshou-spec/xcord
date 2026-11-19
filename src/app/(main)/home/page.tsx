@@ -12,8 +12,10 @@ import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { useSession } from "next-auth/react";
 
-// 03:41 #2: API がエラーを返したときは undefined を返し、呼び出し側で
-// 空配列扱いにする (401 時の .map クラッシュを防ぐ)。
+// API がエラーを返したときは undefined を返す (401 時の .map クラッシュを
+// 防ぐ)。呼び出し側は undefined を失敗として扱うこと。
+// 03:41 #1: フィード取得の失敗は undefined で返し、呼び出し側で既存の
+// 一覧を維持する (空配列にするとタイムラインが丸ごと消える)。
 const fetcher = (url: string) => fetch(url).then((r) => (r.ok ? r.json() : undefined));
 const PAGE_SIZE = 50;
 
@@ -27,6 +29,14 @@ export default function HomePage() {
   // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
   const { data: mutedWordsData } = useSWR("/api/me/muted-words", fetcher);
   const mutedWords: string[] = (mutedWordsData?.words || []).map((w: any) => w.word);
+  // 03:41 #6/#7: 新着ピルの除外とセンシティブ非表示の判定に使う。
+  // /api/me/blocks はミュート・ブロックした相手、/api/feed/hide は
+  // 「興味なし」にした投稿・作者、/api/me はセンシティブ表示設定を返す。
+  // SWR のキーは他画面・PostCard と共有されるため取得は増えない。
+  const { data: blocksData } = useSWR("/api/me/blocks", fetcher);
+  const { data: feedHideData } = useSWR("/api/feed/hide", fetcher);
+  const { data: meData } = useSWR("/api/me", fetcher);
+  const sensitiveVisibility = ["show", "blur", "hide"].includes(meData?.sensitiveVisibility) ? meData.sensitiveVisibility : "blur";
   const visiblePosts = useMemo(() => {
     if (!posts || mutedWords.length === 0) return posts;
     const lower = mutedWords.map((w) => w.toLowerCase());
@@ -57,11 +67,43 @@ export default function HomePage() {
   const requestIdRef = useRef(0);
   // 表示済み判定用の id 集合（返信・自分の投稿・重複は数えない）。
   const postIdsRef = useRef<Set<string>>(new Set());
+  // 03:41 #1/#2: ソケットハンドラや失敗時の復旧から最新の一覧を読む用。
+  const postsRef = useRef<any[] | null>(null);
   useEffect(() => {
+    postsRef.current = posts;
     postIdsRef.current = new Set((posts || []).map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
   }, [posts]);
+  // 03:41 #6: onNew (ソケットハンドラ) は登録時の値を閉じ込めるため、
+  // ミュート/ブロック/feedHide/ミュートワード/センシティブ設定は ref 経由で読む。
+  const newPostFilterRef = useRef({
+    mutedAuthorIds: new Set<string>(),
+    blockedAuthorIds: new Set<string>(),
+    hiddenPostIds: new Set<string>(),
+    hiddenAuthorIds: new Set<string>(),
+    mutedWordsLower: [] as string[],
+    sensitiveHide: false,
+  });
+  useEffect(() => {
+    newPostFilterRef.current = {
+      mutedAuthorIds: new Set((blocksData?.muted || []).map((u: any) => u.id)),
+      blockedAuthorIds: new Set((blocksData?.blocked || []).map((u: any) => u.id)),
+      hiddenPostIds: new Set((Array.isArray(feedHideData) ? feedHideData : []).map((h: any) => h.postId).filter(Boolean)),
+      hiddenAuthorIds: new Set((Array.isArray(feedHideData) ? feedHideData : []).map((h: any) => h.authorId).filter(Boolean)),
+      mutedWordsLower: mutedWords.map((w) => w.toLowerCase()),
+      sensitiveHide: sensitiveVisibility === "hide",
+    };
+  }, [blocksData, feedHideData, mutedWords, sensitiveVisibility]);
+  // 03:41 #7: センシティブ「表示しない」設定で PostCard が null を返す投稿を
+  // 除いた、実際に描かれる投稿。visiblePosts があっても描画が 0 件なら
+  // 空表示ではなく設定による非表示の注記を出す。
+  const renderedPosts = useMemo(() => {
+    if (!visiblePosts) return visiblePosts;
+    if (sensitiveVisibility !== "hide") return visiblePosts;
+    const myId = session?.user?.id;
+    return visiblePosts.filter((p: any) => !(p.isSensitive && p.author?.id !== myId));
+  }, [visiblePosts, sensitiveVisibility, session?.user?.id]);
 
-  useScrollMemory(scrollRef, `home:${scope}`, !!posts);
+  useScrollMemory(scrollRef, `home:${scope}`, !!posts, posts?.length);
 
   // scope(タブ)ごとに最初のページを読み込む。以後は下端に到達するたびに
   // 追加ページを読み込み、際限なく遡れるようにする。
@@ -69,13 +111,17 @@ export default function HomePage() {
   const fetchFirstPage = useCallback(async () => {
     if (scope.startsWith("list:")) {
       const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline`);
-      return Array.isArray(data) ? data : [];
+      // 03:41 #1: 取得失敗時は undefined を返す。空配列にすると呼び出し側が
+      // タイムラインを空にしてしまう。
+      return Array.isArray(data) ? data : undefined;
     }
     const data = await fetcher(`/api/posts?scope=${scope}`);
-    return Array.isArray(data) ? data : [];
+    return Array.isArray(data) ? data : undefined;
   }, [scope]);
 
   const loadFirstPage = useCallback(async () => {
+    // 03:41 #1: 失敗時に復旧できるよう、消す前の最新の一覧を覚えておく。
+    const prevPosts = postsRef.current;
     setPosts(null);
     setHasMore(true);
     setNewCount(0);
@@ -83,6 +129,13 @@ export default function HomePage() {
     const list = await fetchFirstPage();
     // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
     if (requestId !== requestIdRef.current) return;
+    if (!list) {
+      // 03:41 #1: 一時的な取得失敗でタイムラインを空にしない。既存の一覧を
+      // 維持してエラーだけ知らせる (更新ボタンで再試行できる)。
+      if (prevPosts) setPosts(prevPosts);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムラインの読み込みに失敗しました", kind: "discord" } }));
+      return;
+    }
     setPosts(list);
     // リポストが混ざるため、カーソルは _sortAt (リポスト日時)・
     // cursorId は repostId を使う (プロフィール投稿タブと同じ方式)。
@@ -102,6 +155,11 @@ export default function HomePage() {
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
       if (requestId !== requestIdRef.current) return;
+      if (!list) {
+        // 03:41 #1: 更新の失敗時は今の一覧を維持し、エラーだけ知らせる。
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムラインの更新に失敗しました", kind: "discord" } }));
+        return;
+      }
       setPosts(list);
       setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
       setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
@@ -174,7 +232,9 @@ export default function HomePage() {
         if (!cursor) return;
         const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline?cursor=${encodeURIComponent(cursor)}`);
         if (requestId !== requestIdRef.current) return;
-        const list = Array.isArray(data) ? data : [];
+        // 03:41 #1: 取得失敗時は hasMore を変えず、次回のセンチネル発火で再試行させる。
+        if (!Array.isArray(data)) return;
+        const list = data;
         setPosts((prev) => {
           const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
           const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
@@ -187,7 +247,9 @@ export default function HomePage() {
       if (!cursor) return;
       const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (requestId !== requestIdRef.current) return;
-      const list = Array.isArray(data) ? data : [];
+      // 03:41 #1: 取得失敗時は hasMore を変えず、次回のセンチネル発火で再試行させる。
+      if (!Array.isArray(data)) return;
+      const list = data;
       setPosts((prev) => {
         const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
         const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
@@ -225,6 +287,21 @@ export default function HomePage() {
       if (post.author?.id === session?.user?.id) return;
       const key = post.repostId ? `rp-${post.repostId}` : post.id;
       if (postIdsRef.current.has(key)) return;
+      // 03:41 #6: 届かない投稿は数えない。ミュート/ブロックした作者、
+      // feedHide した作者・投稿、センシティブ非表示、ミュートワード該当を弾く。
+      // ピルをタップした refresh はフィルタ済みフィードを返すため、これらは
+      // 一覧に出てこない。取れない情報は弾かない (ref が未取得なら空集合)。
+      const f = newPostFilterRef.current;
+      if (f.mutedAuthorIds.has(post.author?.id) || f.blockedAuthorIds.has(post.author?.id)) return;
+      if (f.hiddenPostIds.has(post.id) || f.hiddenAuthorIds.has(post.author?.id)) return;
+      if (f.sensitiveHide && post.isSensitive && post.author?.id !== session?.user?.id) return;
+      if (f.mutedWordsLower.length > 0) {
+        const pollText = post.poll
+          ? `${post.poll.question || ""} ${(post.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+          : "";
+        const text = `${post.content || ""} ${post.quotePost?.content || ""} ${pollText}`.toLowerCase();
+        if (f.mutedWordsLower.some((w) => w && text.includes(w))) return;
+      }
       setNewCount((c) => c + 1);
     };
     s.on("post:new", onNew);
@@ -233,14 +310,59 @@ export default function HomePage() {
       // pushPostDeleted は { postId } を送る (文字列の旧形式も許容)。
       const deletedId = typeof payload === "string" ? payload : payload?.postId;
       if (!deletedId) return;
-      setPosts((prev) => (prev || []).filter((p: any) => p.id !== deletedId));
+      setPosts((prev) =>
+        (prev || []).flatMap((p: any) => {
+          if (p.id === deletedId) return [];
+          // 03:41 #3: 引用先の削除は、引用ブロックだけ消す (引用した行は残す)。
+          if (p.quotePost?.id === deletedId) return [{ ...p, quotePost: null }];
+          return [p];
+        })
+      );
     };
     // 2026-11-17 19:41 連続スイープ #2: リポストの解除を即時反映する。
     // リポスト行は repostId 付きで一覧に入っているため、該当行だけ外す。
-    const onRepostRemoved = (payload: any) => {
+    // 03:41 #2: ただし作者をフォローしている場合は素の投稿が一覧に残るはず
+    // なので、行を残してリポスト情報だけ外す。フォロー中でない場合だけ行を外す。
+    const onRepostRemoved = async (payload: any) => {
       const removedId = typeof payload === "string" ? payload : payload?.repostId;
       if (!removedId) return;
-      setPosts((prev) => (prev || []).filter((p: any) => p.repostId !== removedId));
+      const row = (postsRef.current || []).find((p: any) => p.repostId === removedId);
+      if (!row) {
+        setPosts((prev) => (prev || []).filter((p: any) => p.repostId !== removedId));
+        return;
+      }
+      const toPlainRow = (p: any) => {
+        const { repostedBy, repostId, ...rest } = p;
+        return { ...rest, _sortAt: p.createdAt };
+      };
+      const removeRow = () =>
+        setPosts((prev) => (prev || []).filter((p: any) => p.repostId !== removedId));
+      const keepAsPlain = () =>
+        setPosts((prev) => (prev || []).map((p: any) => (p.repostId === removedId ? toPlainRow(p) : p)));
+      // 自分の投稿はフォロー関係なく一覧に残る。
+      if (row.author?.id && row.author.id === session?.user?.id) {
+        keepAsPlain();
+        return;
+      }
+      // フォロー状態が分かる場合はそれで判定する。
+      const username = row.author?.username;
+      if (username) {
+        const userData = await fetcher(`/api/users/${encodeURIComponent(username)}`).catch(() => undefined);
+        if (userData && typeof userData.isFollowing === "boolean") {
+          if (userData.isFollowing) keepAsPlain();
+          else removeRow();
+          return;
+        }
+      }
+      // フォロー状態が取れない場合のフォールバック: 投稿1件を再取得し、
+      // 返ってくれば素の行として残し、返ってこなければ外す。
+      const refetched = await fetcher(`/api/posts?scope=ids&ids=${encodeURIComponent(row.id)}`).catch(() => undefined);
+      if (Array.isArray(refetched) && refetched.length > 0) {
+        const plain = refetched[0];
+        setPosts((prev) => (prev || []).map((p: any) => (p.repostId === removedId ? plain : p)));
+      } else {
+        removeRow();
+      }
     };
     // 2026-11-17 11:41 #1: 公開→限定へ狭めた編集。限定化した投稿は
     // 他人の一覧から外す (投稿者本人は自分の限定投稿を今も見られるので外さない)。
@@ -248,24 +370,36 @@ export default function HomePage() {
       const narrowedId = payload?.postId;
       if (!narrowedId) return;
       if (payload?.authorId && payload.authorId === session?.user?.id) return;
-      setPosts((prev) => (prev || []).filter((p: any) => p.id !== narrowedId));
+      setPosts((prev) =>
+        (prev || []).flatMap((p: any) => {
+          if (p.id === narrowedId) return [];
+          // 03:41 #3: 引用先の限定化は、見られなくなった引用ブロックだけ隠す。
+          if (p.quotePost?.id === narrowedId) return [{ ...p, quotePost: null }];
+          return [p];
+        })
+      );
     };
     const onUpdated = (updated: any) => {
       if (!updated?.id) return;
       setPosts((prev) =>
-        (prev || []).map((p: any) =>
-          p.id === updated.id
-            ? {
-                ...p,
-                ...updated,
-                // 配信に含まれない集計値は手元のものを残す (reactions 等)。
-                reactions: updated.reactions ?? p.reactions,
-                liked: updated.liked ?? p.liked,
-                reposted: updated.reposted ?? p.reposted,
-                bookmarked: updated.bookmarked ?? p.bookmarked,
-              }
-            : p
-        )
+        (prev || []).map((p: any) => {
+          if (p.id === updated.id) {
+            return {
+              ...p,
+              ...updated,
+              // 配信に含まれない集計値は手元のものを残す (reactions 等)。
+              reactions: updated.reactions ?? p.reactions,
+              liked: updated.liked ?? p.liked,
+              reposted: updated.reposted ?? p.reposted,
+              bookmarked: updated.bookmarked ?? p.bookmarked,
+            };
+          }
+          // 03:41 #3: 引用先の編集は引用ブロックにも反映する。
+          if (p.quotePost?.id === updated.id) {
+            return { ...p, quotePost: { ...p.quotePost, ...updated } };
+          }
+          return p;
+        })
       );
     };
     s.on("post:deleted", onDeleted);
@@ -354,7 +488,12 @@ export default function HomePage() {
 
         {!posts && <TimelineSkeleton />}
         {visiblePosts?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ投稿がありません</div>}
-        {visiblePosts?.map((p: any, i: number) => (
+        {/* 03:41 #7: 投稿はあるが全てセンシティブ非表示等で描かれていない場合、
+            空表示もカードも出ない空白ページになるため注記を出す。 */}
+        {visiblePosts && visiblePosts.length > 0 && renderedPosts?.length === 0 && (
+          <div className="p-8 text-center text-muted animate-fade-in">表示設定により非表示にしています</div>
+        )}
+        {renderedPosts?.map((p: any, i: number) => (
           <div key={p.repostId ? `rp-${p.repostId}` : p.id} className={livePostId === p.id ? "post-live-in" : ""}>
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>

@@ -3,11 +3,19 @@ import { getServerSession } from "next-auth";
 import { randomBytes, createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   const userId = session?.user?.id;
   if (!userId) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // GET でも毎回トークンをローテーションするため、トップレベルナビゲーション等
+  // での連続発火で未使用トークンが消され続けないようユーザー単位で制限する。
+  // 正規フロー（アカウント切替のたびの発行）は 10回/分で十分に収まる。
+  // 隣の activate ルートと同じヘルパー・同じ制限値を使う。
+  if (isRateLimited(`account-switch-token:${userId}`, 10, 60_000)) {
+    return NextResponse.json({ error: "試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const raw = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(raw).digest("hex");
   const deviceId = req.headers.get("x-xcord-device-id")?.slice(0, 120) || null;

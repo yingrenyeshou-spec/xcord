@@ -230,7 +230,12 @@ export default function DMChatPage() {
       const merged = [...olderMessages, ...safeMessages];
       const oldest = merged[0];
       const older = await fetcher(`/api/dm/${otherId}?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${encodeURIComponent(oldest.id)}`);
-      if (!Array.isArray(older)) return;
+      // 非配列レスポンス（{error} 等）も失敗としてトーストを出す。
+      // 無言で return しない（グループ版と同じ）。
+      if (!Array.isArray(older)) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "過去メッセージの読み込みに失敗しました", kind: "discord" } }));
+        return;
+      }
       if (older.length < 50) setHasMoreHistory(false);
       if (older.length === 0) return;
       const prevIds = new Set(merged.map((m: any) => m.id));
@@ -240,6 +245,10 @@ export default function DMChatPage() {
       requestAnimationFrame(() => {
         if (viewport) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
       });
+    } catch {
+      // fetcher の throw（通信失敗・!ok）を未処理の rejection にせず、
+      // 失敗をトーストで知らせる（グループ版と同じ）。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "過去メッセージの読み込みに失敗しました", kind: "discord" } }));
     } finally {
       setLoadingMore(false);
     }

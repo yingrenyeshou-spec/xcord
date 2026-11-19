@@ -3,8 +3,51 @@ import { prisma } from "@/lib/prisma";
 import { secretsEqual } from "@/lib/internalAuth";
 import { logger } from "@/lib/logger";
 import { extractMentions } from "@/lib/mentions";
-import { filterNotifiable } from "@/lib/notifyPrefs";
+import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification, pushPost } from "@/lib/realtimeNotify";
+import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility } from "@/lib/visibility";
+import { hasActiveTimeout } from "@/lib/timeout";
+
+// src/app/api/posts/route.ts の canViewPrivateAccount と同じ判定
+// (鍵アカの投稿は、フォロワー・本人・管理者だけが引用できる)。
+// src/lib/visibility.ts には無いため、ここで最小限に実装する。
+function canViewPrivateAccount({
+  meId,
+  isAdmin,
+  authorId,
+  authorPrivate,
+  allowedAuthorIds,
+}: {
+  meId?: string;
+  isAdmin?: boolean;
+  authorId: string;
+  authorPrivate?: boolean | null;
+  allowedAuthorIds: Set<string>;
+}) {
+  if (isAdmin) return true;
+  if (!authorPrivate) return true;
+  if (meId && meId === authorId) return true;
+  return allowedAuthorIds.has(authorId);
+}
+
+// src/app/api/posts/route.ts の recipientCanViewNewPost と同じ判定。
+// 公開範囲が public なら誰でも見られるため追加クエリなし。
+async function recipientCanViewPublishedPost(recipientId: string, authorId: string, visibility: string): Promise<boolean> {
+  if (normalizeVisibility(visibility) === "public") return true;
+  const [recipient, followingIds, closeFriendOwnerIds] = await Promise.all([
+    prisma.user.findUnique({ where: { id: recipientId }, select: { isAdmin: true } }),
+    getFollowingIds(recipientId),
+    getCloseFriendOwnerIds(recipientId),
+  ]);
+  return canViewPost({
+    meId: recipientId,
+    isAdmin: recipient?.isAdmin ?? false,
+    authorId,
+    visibility,
+    followingIds,
+    closeFriendOwnerIds,
+  });
+}
 
 // server.js の定期チェック（60秒ごと）から叩かれる内部 API。
 // 予約時刻を過ぎた予約投稿を最大20件まで公開する。
@@ -26,12 +69,52 @@ export async function POST(req: Request) {
     const publishedIds: string[] = [];
     for (const sp of due) {
       try {
+        // 2026-11-20 03:41 #15: タイムアウト中は公開を延期する
+        // (行は削除せず残し、次回の公開処理で再試行される)。
+        if (await hasActiveTimeout(sp.authorId)) {
+          logger.warn("scheduled-post publish deferred: author timed out", { scheduledPostId: sp.id, authorId: sp.authorId });
+          continue;
+        }
         // 2026-11-19 03:41 連続スイープ D1: 予約時の引用・センシティブ指定を公開時に引き継ぐ。
         // 予約後に引用元が削除されていたら引用なしで公開する (外部キーなしのため dangling を残さない)。
         let publishQuotePostId: string | null = sp.quotePostId || null;
         if (publishQuotePostId) {
-          const quoted = await prisma.post.findUnique({ where: { id: publishQuotePostId }, select: { id: true } });
-          if (!quoted) publishQuotePostId = null;
+          const quoted = await prisma.post.findUnique({
+            where: { id: publishQuotePostId },
+            include: { author: { select: { id: true, isPrivate: true } } },
+          });
+          if (!quoted) {
+            publishQuotePostId = null;
+          } else {
+            // 2026-11-20 03:41 #10: 公開時も通常投稿 (posts/route.ts:1107-1131)
+            // と同じ引用チェックを適用する。予約後に引用元が見られなくなった
+            // (鍵アカ化・限定化・close/self 化) 場合は公開せずスキップし、
+            // 行は残して次回以降に再試行されるようにする。
+            const [author, followingIds, closeFriendOwnerIds] = await Promise.all([
+              prisma.user.findUnique({ where: { id: sp.authorId }, select: { isAdmin: true } }),
+              getFollowingIds(sp.authorId),
+              getCloseFriendOwnerIds(sp.authorId),
+            ]);
+            const quoteAccountAllowed = canViewPrivateAccount({
+              meId: sp.authorId,
+              isAdmin: !!author?.isAdmin,
+              authorId: quoted.authorId,
+              authorPrivate: quoted.author.isPrivate,
+              allowedAuthorIds: followingIds,
+            });
+            const quoteVisibilityAllowed = canViewPost({
+              meId: sp.authorId,
+              isAdmin: !!author?.isAdmin,
+              authorId: quoted.authorId,
+              visibility: quoted.visibility,
+              followingIds,
+              closeFriendOwnerIds,
+            });
+            if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
+              logger.warn("scheduled-post publish skipped: quote no longer viewable", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
+              continue;
+            }
+          }
         }
         const result = await prisma.$transaction(async (tx) => {
           const post = await tx.post.create({
@@ -46,7 +129,9 @@ export async function POST(req: Request) {
               visibility: sp.visibility,
               replyPolicy: sp.replyPolicy,
               quotePostId: publishQuotePostId,
-              quoteMode: publishQuotePostId ? "normal" : "none",
+              // 2026-11-20 03:41 #13: 予約時に保存された quoteMode を使う
+              // ("image-only" のみ引き継ぎ、それ以外は "normal")。
+              quoteMode: publishQuotePostId ? (sp.quoteMode === "image-only" ? "image-only" : "normal") : "none",
               isSensitive: sp.isSensitive,
             },
             include: {
@@ -69,11 +154,37 @@ export async function POST(req: Request) {
                 skipDuplicates: true,
               });
               const targets = await filterNotifiable(mentionedUsers.map((u) => u.id), "mention");
-              if (targets.length > 0) {
+              // 2026-11-20 03:41 #11: 公開時も通常投稿 (posts/route.ts:1311-1345、
+              // F-P1-1) と同じ可視性＋ブロック／ミュート判定を通す。
+              // 見られない相手には通知を送らず、preview も付けない。
+              // なお PostMention 行は返信制限の判定に使うため、通知対象外でも作る。
+              let notifyTargets = targets;
+              if (notifyTargets.length > 0) {
+                const viewable: string[] = [];
+                for (const id of notifyTargets) {
+                  if (await recipientCanViewPublishedPost(id, sp.authorId, sp.visibility)) viewable.push(id);
+                }
+                if (viewable.length > 0) {
+                  const [blockedByTargets, blockedByAuthor, mutedByTargets] = await Promise.all([
+                    prisma.block.findMany({ where: { blockerId: { in: viewable }, blockedId: sp.authorId }, select: { blockerId: true } }),
+                    prisma.block.findMany({ where: { blockerId: sp.authorId, blockedId: { in: viewable } }, select: { blockedId: true } }),
+                    prisma.mute.findMany({ where: { muterId: { in: viewable }, mutedId: sp.authorId }, select: { muterId: true } }),
+                  ]);
+                  const excluded = new Set<string>([
+                    ...blockedByTargets.map((b) => b.blockerId),
+                    ...blockedByAuthor.map((b) => b.blockedId),
+                    ...mutedByTargets.map((m) => m.muterId),
+                  ]);
+                  notifyTargets = viewable.filter((id) => !excluded.has(id));
+                } else {
+                  notifyTargets = [];
+                }
+              }
+              if (notifyTargets.length > 0) {
                 await tx.notification.createMany({
-                  data: targets.map((id) => ({ type: "mention", recipientId: id, actorId: sp.authorId, entityId: post.id })),
+                  data: notifyTargets.map((id) => ({ type: "mention", recipientId: id, actorId: sp.authorId, entityId: post.id })),
                 });
-                targets.forEach((id) =>
+                notifyTargets.forEach((id) =>
                   pushNotification({ recipientId: id, type: "mention", actorId: sp.authorId, entityId: post.id, preview: sp.content.slice(0, 140) })
                 );
               }
@@ -83,6 +194,23 @@ export async function POST(req: Request) {
           await tx.scheduledPost.delete({ where: { id: sp.id } });
           return post;
         });
+
+        // 2026-11-20 03:41 #14: 予約経由の引用でも、通常投稿
+        // (posts/route.ts:1214-1231) と同じく引用元へ type "repost" の通知を送る
+        // (可視性に応じた preview ガード付き)。公開範囲に関わらず送る。
+        if (publishQuotePostId && result.quotePost && result.quotePost.authorId !== sp.authorId && (await shouldNotify(result.quotePost.authorId, "repost"))) {
+          const recipientCanView = await recipientCanViewPublishedPost(result.quotePost.authorId, sp.authorId, sp.visibility);
+          await prisma.notification.create({
+            data: { type: "repost", recipientId: result.quotePost.authorId, actorId: sp.authorId, entityId: result.id },
+          });
+          await pushNotification({
+            recipientId: result.quotePost.authorId,
+            type: "repost",
+            actorId: sp.authorId,
+            entityId: result.id,
+            preview: recipientCanView ? (sp.content ? sp.content.slice(0, 140) : null) : null,
+          });
+        }
 
         if (sp.visibility === "public") {
           pushPost({ ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false });

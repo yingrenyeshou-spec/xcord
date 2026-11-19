@@ -374,7 +374,10 @@ export default function GroupChatPage() {
       const msg = await res.json().catch(() => ({}));
       if (res.ok) {
         setText(""); setImages([]); setReplyTo(null);
-        mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
+        // サーバーは pushGroupMessage を呼んでからレスポンスを返すため、
+        // ソケットの group:new が先に届くのが通常。onNew と同じく
+        // id で重複除去し、2重表示を防ぐ。
+        mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       } else if (res.status === 429) {
         alert(msg.error);
       } else {

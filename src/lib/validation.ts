@@ -153,7 +153,8 @@ export const postCreateSchema = z
     .nullable(),
 })
   // 日次 11-16 #4: X では投票に画像は付けられない。投票と画像の同時指定は 400 にする。
-  .refine((v) => !(v.poll && v.images && v.images.length > 0), {
+  // 2026-11-20 03:41 #12: レガシー imageUrl との併用も弾く (images だけ見ると通る)。
+  .refine((v) => !(v.poll && ((v.images && v.images.length > 0) || v.imageUrl)), {
     message: "投票と画像は同時に指定できません",
     path: ["poll"],
   });

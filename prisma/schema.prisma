@@ -1180,6 +1180,9 @@ model ScheduledPost {
   // 2026-11-19 03:41 連続スイープ D1: 予約投稿の引用・センシティブ指定。
   // PostDraft.quotePostId と同じく外部キーなしの素の String? (存在検証は API 側で行う)。
   quotePostId    String?
+  // 2026-11-20 03:41 連続スイープ #13: 予約した引用の quoteMode
+  // ("normal" | "image-only") を公開時に引き継ぐための列。
+  quoteMode      String   @default("normal")
   isSensitive    Boolean  @default(false)
   scheduledAt    DateTime
   createdAt      DateTime @default(now())
@@ -1473,7 +1476,7 @@ model PollVote {
   user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime   @default(now())
 
-  @@unique([pollId, userId])
+  @@unique([pollId, userId, optionId])
 }
 
 // ストーリー(Instagram風): 24時間で自動的に見えなくなる投稿。

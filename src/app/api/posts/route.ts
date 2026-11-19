@@ -12,6 +12,7 @@ import {
   getCloseFriendOwnerIds,
   getFollowingIds,
   normalizeVisibility,
+  POST_VISIBILITIES,
 } from "@/lib/visibility";
 import { shapePoll } from "@/lib/pollTypes";
 import { postCreateSchema } from "@/lib/validation";
@@ -1027,7 +1028,7 @@ export async function POST(req: Request) {
   // (通常ユーザーは JWT が false のまま短絡し、余計なクエリは走らない)。
   const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   const isAnnouncement = !!body.isAnnouncement && isAdmin;
-  const visibility = normalizeVisibility(body.visibility);
+  let visibility = normalizeVisibility(body.visibility);
   const consumeDraftId = body.consumeDraftId || null;
 
   // 投票データ (投稿と同時に作成する)
@@ -1089,6 +1090,16 @@ export async function POST(req: Request) {
     });
     if (!accountAllowed || !visibilityAllowed) {
       return NextResponse.json({ error: "この投稿に返信する権限がありません" }, { status: 403 });
+    }
+
+    // 2026-11-20 03:41 #9: 返信の公開範囲は親投稿以下にクランプする
+    // (クライアントの clampVisibility と同じ順序。PostComposer.tsx:28-34)。
+    // POST_VISIBILITIES は広い順 (public > followers > close > self)。
+    const parentVisibility = normalizeVisibility(parent.visibility);
+    const parentIdx = POST_VISIBILITIES.indexOf(parentVisibility);
+    const visibilityIdx = POST_VISIBILITIES.indexOf(visibility);
+    if (parentIdx >= 0 && visibilityIdx >= 0 && visibilityIdx < parentIdx) {
+      visibility = parentVisibility;
     }
 
     // 返信制限：親投稿の replyPolicy に従う（投稿者本人は常に可）。

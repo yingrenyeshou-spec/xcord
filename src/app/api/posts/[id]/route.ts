@@ -340,6 +340,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!content.trim() && images.length === 0 && !post.quotePostId && !hasPoll) {
     return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   }
+  // 2026-11-20 03:41 #12: 投票付き投稿への画像追加は禁止 (作成時の
+  // postCreateSchema refine と同じ)。画像を減らす・同じ画像のままの
+  // 編集は弾かない (新規 URL の追加だけを弾く)。
+  if (hasPoll && body.images !== undefined && body.images.some((u) => !post.images.includes(u))) {
+    return NextResponse.json({ error: "投票付きの投稿に画像を追加できません" }, { status: 400 });
+  }
   // 添付メタは images に含まれる URL のものだけ残す (指定が無ければ作成時のまま)。
   const attachmentMeta =
     body.attachmentMeta !== undefined
