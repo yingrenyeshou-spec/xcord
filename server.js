@@ -18988,7 +18988,14 @@ app.prepare().then(() => {
       // 通話部屋への参加も発信者ごとに制限する (invite と同じ 5回/分)。
       // 2026-11-19: 拒否を無言で捨てるとクライアントは「呼び出し中…」のまま
       // 60秒固まるため、call:join-denied を返してモーダルを閉じさせる。
-      if (gameRateLimited(`call:join:${userId}`, 5, 60 * 1000)) {
+      // 2026-11-19 通話徹底修正: 切断猶予中 (8秒) の再 join は制限の対象外にする。
+      // 回線フラップで再接続を繰り返すと再 join が 5回/分に当たり、正規の復帰
+      // まで拒否されて通話が切れてしまう。再 join は既に通話にいたユーザーの
+      // 復帰であり、join 乱発の荒らしとは別物。猶予タイマーが残っている =
+      // 直前に同じ通話から切断された証拠 (相手が残っている場合のみ仕掛かる)。
+      const rejoinKey = `${callId}:${userId}`;
+      const isReconnectRejoin = callPeerLeftTimers.has(rejoinKey);
+      if (!isReconnectRejoin && gameRateLimited(`call:join:${userId}`, 5, 60 * 1000)) {
         socket.emit("call:join-denied", { callId, reason: "rate-limited" });
         return;
       }
