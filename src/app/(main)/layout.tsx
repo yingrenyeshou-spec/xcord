@@ -6,6 +6,7 @@ import SidebarNav from "@/components/SidebarNav";
 import ServerRail from "@/components/ServerRail";
 import MobileServerStrip from "@/components/MobileServerStrip";
 import RealtimeConnector from "@/components/RealtimeConnector";
+import RankWatchdog from "@/components/RankWatchdog";
 import GlobalCallManager from "@/components/GlobalCallManager";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import UiModeApplier from "@/components/UiModeApplier";
@@ -46,6 +47,8 @@ export default async function MainLayout({ children }: { children: React.ReactNo
             ここで先にマウントしておくことで自分の join:user (オンライン登録) が、
             メンバー一覧などの presence:subscribe より先に処理される */}
         <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} notifyBanner={me?.notifyBanner !== false} />
+        {/* ランキング抜かれ通知の常時監視（5 分おきに自分の順位を確認）。ゲーム中も動く */}
+        <RankWatchdog />
         <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-[env(safe-area-inset-bottom,0px)] md:pb-0 app-main">
           <DbDownBanner />
           <MobileServerStrip uiMode={uiMode} />
