@@ -163,9 +163,9 @@ export type FighterOpponentConnInfo = {
 
 export type FighterEndInfo = {
   matchId: string;
-  /** 勝ったスロット (1 or 2) */
+  /** 勝ったスロット (1 or 2)。引き分けのときは 0。 */
   winner: number;
-  /** "ko" | "opponent-left" | "disconnect" */
+  /** "ko" | "opponent-left" | "disconnect" | "disconnect-both" | "timeout" */
   reason: string;
   /** P1-1: 両者の戦闘力の増減 (サーバー計算)。無い場合はレート更新なし。 */
   ratings?: FighterRatingDelta[];
@@ -175,6 +175,10 @@ export type FighterEndInfo = {
   elite?: boolean;
   /** O-ELITE-UI: リマッチ可否 (エリート対戦・出入りでは false。サーバーが決める)。 */
   rematchAllowed?: boolean;
+  /** R-P1-7: 引き分けかどうか (winner === 0 と同じ意味。サーバーが fighter:end に載せる)。 */
+  draw?: boolean;
+  /** R-P1-6: リマッチの受付期限 (終了から180秒。サーバーが fighter:end に載せる epoch ms)。 */
+  rematchExpiresAt?: number;
 };
 
 export type FighterAck = {
@@ -211,6 +215,10 @@ export type FighterAck = {
   ratings?: FighterRatingEntry[];
   /** O-RGSP: ロースターGSP (fighter:ratings の応答)。 */
   rosterGsp?: number;
+  /** R-P1-2: 終了済みの試合への再参加 (fighter:join / fighter:recover の応答)。 */
+  over?: boolean;
+  /** R-P1-2: 終了済みの試合の結果情報 (over のときに付く)。 */
+  endInfo?: FighterEndInfo;
 };
 
 /** P0-C: サーバーからのスナップショット。tick = サーバーの simTick。
@@ -551,11 +559,25 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
     matchQuickplay = false;
     latestState = null;
     resetTickEstimate();
-    if (res.started) startInputLoop();
+    // R-P1-2: 終了済みの試合への再参加 (over) では入力ループを回さない
+    // (試合は終わっているため。入力を送ってもサーバーが無視するだけだが、
+    // 60Hz の無駄な送信をしない)。
+    if (res.started && !res.over) startInputLoop();
   } else {
     reportAckError(res);
   }
   return res;
+}
+
+/** R-P1-3: 自分が参加中の対戦を探す (リロード後の復帰用)。
+ * クイックプレイはコードがないため、fighter:join だけでは戻れない。
+ * 見つかれば { matchId, you, stageId, quickplay, started, over, endInfo? }。
+ * 終了済みの試合でも over + endInfo を返す (結果画面の再表示用)。
+ * 見つからなければ { ok: false, error: "no-match" }。
+ * 呼び出し側は返ってきた matchId で fighter:join (joinMatch) して再参加する。 */
+export async function recoverMatch(): Promise<FighterAck> {
+  bindListeners();
+  return emitWithAck("fighter:recover", {});
 }
 
 /** P1-1: クイックプレイのキューに入る。サーバーが RTT を測り、300ms超なら

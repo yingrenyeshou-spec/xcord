@@ -16,12 +16,13 @@ import {
   type ShieldBreakEvent, type StageDef, type StagePlatform, type TechEvent,
 } from "@/lib/fighterEngine";
 import {
-  CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId, type CharPalette, type HitEffect,
+  CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, VICTORY_POSES, type CharacterId, type CharPalette, type HitEffect,
 } from "@/lib/fighterCharacters";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, poseHeightFactor, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { reportGameResult } from "@/lib/gameStats";
-import { playFighterSfx, isFighterMuted } from "@/lib/fighterSounds";
+import { loadKoStars, recordKoStars, koStarsShown } from "@/lib/fighterKoStars";
+import { playFighterSfx, isFighterMuted, setFighterMuted, ensureFighterAudio } from "@/lib/fighterSounds";
 import type { FighterSfxKind } from "@/lib/fighterSounds";
 import { playCharSfx } from "@/lib/fighterCharSounds";
 import TopBannerCenter from "@/components/TopBannerCenter";
@@ -449,6 +450,26 @@ function drawCommandGrabVictim(ctx: Ctx, f: MatchState["fighters"][number], g: M
     (監査 §14-9: 100% 以上で発動)。 */
 function isRaging(f: MatchState["fighters"][number]): boolean {
   return (f as unknown as { rage?: boolean }).rage === true;
+}
+
+/** V-H26: ポートレートの目の発光。パリィ成功直後 or 必殺技のチャージ完了
+    (DK ジャイアントパンチ / サムス チャージショット)。スマッシュの溜めは
+    t >= 1.0 で自動発射されるためフルチャージの発光は 1 ティックの瞬きになる。
+    FS は未実装のため対象外。 */
+function eyeGlowFor(f: MatchState["fighters"][number]): boolean {
+  const g = f as unknown as { parryFlash?: number; punchCharge?: number; samusCharge?: number; smashCharge?: { t: number } | null };
+  return (g.parryFlash ?? 0) > 0 || (g.punchCharge ?? 0) >= 1 || (g.samusCharge ?? 0) >= 1 || (g.smashCharge?.t ?? 0) >= 0.99;
+}
+
+/** V-H21: メーター裏判定。HUD はキャンバス下のため、画面下端 120px 以内を
+    「メーター裏」とみなす近似。チップは左右半分ずつなので、画面 x がその
+    チップの半分に入っているキャラを対象にする (どちらのファイターでもよい)。
+    カメラの合成ズーム (KO ズーム等) は含まない近似。 */
+function fighterBehindMeter(f: MatchState["fighters"][number], cam: { x: number; y: number; scale: number }, half: "left" | "right"): boolean {
+  const sx = (f.x + f.w / 2 - cam.x) * cam.scale + STAGE_W / 2;
+  const sy = (f.y + f.h - cam.y) * cam.scale + STAGE_H / 2;
+  const inHalf = half === "left" ? sx < STAGE_W / 2 : sx >= STAGE_W / 2;
+  return inHalf && sy > STAGE_H - 120;
 }
 
 /** 多段ヒット技かどうか。engine が AttackDef に hits: [...] を持たせる
@@ -1063,7 +1084,16 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   // が大きくなる。位相の進み自体は速度に比例するので、走れば足の回転も速くなる。
   if (f.grounded && canAct && !f.attack && !f.dodge && !f.shielding && speed > 30) {
     a.walkAmp = Math.min(1, speed / 650);
-    a.walkPhase = f.x * 0.045;
+    // V-FR6: 2D フレームと同期させる (1サイクル = ストライド px)。旧 0.045 rad/px
+    // (140px/周) は本家の約7倍速で、左向きでは位相が逆行していた。
+    // 2D と同じキー判定 (runFrac・runT) でストライドを合わせる。
+    const wkey = runFrac > 0.5 ? (f.runT > 0.35 ? "run" : "dash") : "walk";
+    // §42C: 抽出ハーネスでは jumpTrack / fighterStridePx が未定義のため typeof
+    // ガード付きで参照し、未定義時は旧式 (f.x * 0.045) に落とす。抜き出される
+    // 関数は自己完結でなければならない (DETAIL_STATS の罠と同じ) 。
+    a.walkPhase = (typeof jumpTrack !== "undefined" && typeof fighterStridePx !== "undefined")
+      ? (jumpTrack(f).dist / fighterStridePx(f.charId, wkey)) * Math.PI * 2
+      : f.x * 0.045;
     const s1 = Math.sin(a.walkPhase);
     const s2 = Math.sin(a.walkPhase + Math.PI);
     // §42 状態別ポーズ: 歩行→走行で基本姿勢 (STATE_POSES.walk/run) を補間し、
@@ -3114,6 +3144,8 @@ type JumpTrack = {
   landAt: number; // 着地ラグ開始 (performance.now、0 = なし)
   lastFacing: 1 | -1;
   turnAt: number; // 振り向き開始 (performance.now、0 = なし)
+  lastX: number; // 移動距離メーター用の前フレーム x
+  dist: number; // 地上での累積移動距離 px (V-FR6)
 };
 const JUMP_TRACK = new Map<number, JumpTrack>();
 function jumpTrack(f: MatchState["fighters"][number]): JumpTrack {
@@ -3123,6 +3155,7 @@ function jumpTrack(f: MatchState["fighters"][number]): JumpTrack {
       prevGrounded: f.grounded, sawJumpSquat: false, shortHop: false,
       lastJumpsLeft: f.jumpsLeft, djAirT: -1, lastWallJumps: f.wallJumps, wjAirT: -1,
       landAt: 0, lastFacing: f.facing, turnAt: 0,
+      lastX: f.x, dist: 0,
     };
     JUMP_TRACK.set(f.id, tr);
   }
@@ -3171,6 +3204,14 @@ function updateJumpTrack(f: MatchState["fighters"][number]): void {
   tr.lastJumpsLeft = f.jumpsLeft;
   tr.lastWallJumps = f.wallJumps;
   tr.lastFacing = f.facing;
+  // 移動距離メーター (V-FR6): ワールド座標 x をそのまま位相に使うと左向きで
+  // サイクルが逆再生になるため、地上での累積移動距離で位相を取る。
+  // 1フレーム 120px 超の跳びはテレポート (リスポーン等) として無視する。
+  if (f.grounded) {
+    const dx = f.x - tr.lastX;
+    if (Math.abs(dx) <= 120) tr.dist += Math.abs(dx);
+  }
+  tr.lastX = f.x;
 }
 // フォルダの manifest が読み込み済みで存在するか (404 済み・未読み込みは false)。
 // fighterFrameFor が絵を出せる状態と一致する (2D・3D の係数と表示の一致用)。
@@ -3299,7 +3340,8 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     // 選ばれてしまう (後退時の歩きがダッシュに見える原因)。runFrac (速度比)
     // で判定し、走り速度のときだけ初速ダッシュ (0.35s) → 走りの区別をする。
     const key = runFrac > 0.5 ? (f.runT > 0.35 ? "run" : "dash") : "walk";
-    const phase = f.x / fighterStridePx(f.charId, key);
+    // V-FR6: 位相は累積移動距離から取る (f.x だと左向きで逆再生になる)。
+    const phase = jumpTrack(f).dist / fighterStridePx(f.charId, key);
     // フォールバック (V-FR4): walk/dash のフォルダがないキャラ (マリオ以外
     // 13キャラ) は run のコマで代用する。run がなければ null → レンダー。
     // 読み込み中 (画像未到着) でも run を出すので、走り始めの 0.35 秒が
@@ -3309,7 +3351,7 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     const img = getFighterStateFrame(f.charId, key, phase);
     if (img) return img;
     if (key !== "run") {
-      const runImg = getFighterStateFrame(f.charId, "run", f.x / fighterStridePx(f.charId, "run"));
+      const runImg = getFighterStateFrame(f.charId, "run", jumpTrack(f).dist / fighterStridePx(f.charId, "run"));
       if (runImg) return runImg;
     }
     // 196K: run も無ければ待機フレーム (レンダーにはしない)。
@@ -3426,6 +3468,7 @@ type SfxFighterPrev = {
   attackKind: AttackKind | null; grabbing: number | null;
   dodgeKind: "spot" | "roll" | "air" | null;
   footstoolT: number; respawn: number;
+  ledge: boolean; shieldBreak: number;
 };
 type SfxPrev = { fighters: SfxFighterPrev[]; countdown: string | null; suddenDeath: boolean };
 function freshSfxFighterPrev(f: MatchState["fighters"][number]): SfxFighterPrev {
@@ -3433,6 +3476,7 @@ function freshSfxFighterPrev(f: MatchState["fighters"][number]): SfxFighterPrev 
     grounded: f.grounded, vy: f.vy, jumpsLeft: f.jumpsLeft, jumpSquat: f.jumpSquat,
     attackKind: f.attack?.kind ?? null, grabbing: f.grabbing,
     dodgeKind: f.dodge?.kind ?? null, footstoolT: f.footstoolT, respawn: f.respawn,
+    ledge: f.ledge != null, shieldBreak: f.shieldBreak,
   };
 }
 function freshSfxPrev(m: MatchState): SfxPrev {
@@ -3509,10 +3553,17 @@ function handleMatchSfx(
     // ふみつけ / 復活。
     if (p.footstoolT <= 0 && f.footstoolT > 0) playSfx("footstool");
     if (p.respawn > 0 && f.respawn <= 0 && f.stocks > 0) playSfx("respawn");
+    // 崖つかみ (ledge への遷移。パーティクルの detectLedgeGrab と同じ判定)。
+    if (!p.ledge && f.ledge != null) playSfx("ledge-grab");
+    // シールドブレイク (硬直タイマーの立ち上がり。ev.breaks と同フレームで
+    // 重なった分は 30ms 間引きで 1 回にまとまる。クルールのベリーアーマー破壊は
+    // ev.breaks を出さないため、この検出がないと無音になる)。
+    if (p.shieldBreak <= 0 && f.shieldBreak > 0) playSfx("shield-break");
     // 状態を今の値へ更新する。
     p.grounded = f.grounded; p.vy = f.vy; p.jumpsLeft = f.jumpsLeft; p.jumpSquat = f.jumpSquat;
     p.attackKind = nk; p.grabbing = f.grabbing; p.dodgeKind = nd;
     p.footstoolT = f.footstoolT; p.respawn = f.respawn;
+    p.ledge = f.ledge != null; p.shieldBreak = f.shieldBreak;
   });
   // カウントダウン / GO (表示文字列の変化で検出)。
   const cd = countdownDisplay(m.countdown, m.goTimer);
@@ -4904,7 +4955,7 @@ function shakeOffset(shake: number, kind: "large" | "medium" | "small" | "quake"
 // キャッシュの仕組みは drawStage 内に閉じる必要がある)。
 type StageBgCacheEntry = { canvas: HTMLCanvasElement; stageId: string; t: number; camX: number; camY: number; scale: number };
 
-function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340) {
+function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340, form?: string | null, acidY?: number) {
   const stage = getStage(stageId);
   // 動く足場は state.platforms (ライブ位置) を描く。未対応の古い状態では静的レイアウトにフォールバック。
   const live = platforms ?? stage.platforms;
@@ -4959,7 +5010,7 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
 
   // ステージごとの背景画 (視差つきの遠景・中景)。
-  drawStageBackdrop(ctx, stageId, t, camX, camY);
+  drawStageBackdrop(ctx, stageId, t, camX, camY, form, acidY);
 
   // 背景全体を少し暗くしてファイターを浮かせる (足場はこの後に描くので影響しない)。
   // 奥行き: 遠い空は薄く霞ませ、近い下部は少し濃くする (遠近感)。やりすぎない濃さに留める。
@@ -5213,10 +5264,22 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
       ctx.fillRect(p.x + p.w - 11, p.y + 4, 14, 2);
     }
   }
+  // ブリンスタの酸 (196Z3 6-10 P2。足場の上に描く: 上昇した酸は主足場を覆う。
+  // 背景画側にも同じ帯を描く (3D 背景用)。ここは 2D の足場覆い用)。
+  if (stageId === "forge" && acidY != null && acidY < 668) {
+    ctx.save();
+    ctx.fillStyle = "rgba(220,70,10,0.92)";
+    ctx.fillRect(-500, acidY, STAGE_W + 1000, 828 - acidY);
+    ctx.fillStyle = "rgba(255,160,50,0.95)";
+    ctx.fillRect(-500, acidY, STAGE_W + 1000, 5);
+    ctx.restore();
+  }
   ctx.restore();
 }
 
-function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: number, camX: number, camY: number) {
+function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: number, camX: number, camY: number, form?: string | null, acidY?: number) {
+  // form: PS2 の変形フォーム (ground/ice/electric/flying。196Z3 6-7 P1)。
+  // acidY: ブリンスタの酸の水面 y (196Z3 6-10 P2。null または 668 なら平常)。
   // 視差: カメラの動きに対し、遠い層ほどゆっくり動く (0.15=遠景、0.35=中景、0.6=近景)。
   // 描画はワールド座標なので、base + (cam - 基準) * (1 - f) と置くと画面上では f 倍の速さで動く。
   const px = (base: number, f: number) => base + (camX - STAGE_W / 2) * (1 - f);
@@ -5786,6 +5849,29 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.stroke();
     }
     ctx.restore();
+    // ブリンスタの酸 (196Z3 6-10 P2。エンジンの updateAcid と連動)。
+    // 上昇中のみ水面 (acidY) から下を酸で覆う。平常時は溶岩の池 (y668) のみ。
+    // 3D 背景用にもここに描く (2D は drawStage の末尾でも足場の上に重ねる)。
+    if (acidY != null && acidY < 668) {
+      ctx.save();
+      ctx.fillStyle = "rgba(220,70,10,0.92)";
+      ctx.fillRect(-500, acidY, STAGE_W + 1000, 828 - acidY);
+      ctx.fillStyle = "rgba(255,160,50,0.95)";
+      ctx.fillRect(-500, acidY, STAGE_W + 1000, 5);
+      // 酸の泡 (水面近くで膨らんではじける)。
+      for (let i = 0; i < 8; i++) {
+        const bx0 = px(bgHash(i, 97) * 1300 - 10, 0.5);
+        const period = 1.4 + bgHash(i, 99) * 1.0;
+        const ph = ((t + i * 0.9) % period) / period;
+        const br = 3 + ph * ph * 12;
+        ctx.globalAlpha = ph < 0.85 ? 0.9 : ((1 - ph) / 0.15) * 0.9;
+        ctx.fillStyle = i % 2 === 0 ? "#ffb13d" : "#ff7b24";
+        ctx.beginPath();
+        ctx.arc(bx0, acidY + 14 + bgHash(i, 101) * 30, br, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
   } else if (stageId === "village") {
     // すま村 (スマッシュビレッジ/どうぶつの森): 夕方の村を上から見下ろす構図。
     // 出典: SmashWiki「Smashville」/ Nookipedia — 村の家並み・川と橋・役場・博物館・
@@ -6120,8 +6206,11 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
     ctx.fillStyle = "rgba(255,255,255,0.9)";
     ctx.font = "900 34px system-ui, sans-serif";
     ctx.textAlign = "center";
-    // 8秒ごとに「VS」とモンスターボールを切り替える。
-    if (Math.floor(t / 8) % 2 === 0) {
+    // 変形中はフォーム名を表示する (196Z3 6-7 P1)。基本形では 8秒ごとに
+    // 「VS」とモンスターボールを切り替える。
+    if (form === "ground" || form === "ice" || form === "electric" || form === "flying") {
+      ctx.fillText(form === "ground" ? "GROUND" : form === "ice" ? "ICE" : form === "electric" ? "ELECTRIC" : "FLYING", sx, sy + 12);
+    } else if (Math.floor(t / 8) % 2 === 0) {
       ctx.fillText("VS", sx, sy + 12);
     } else {
       ctx.save();
@@ -6144,6 +6233,292 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.restore();
     }
     ctx.restore();
+    // ポケモンスタジアム2の変形背景 (196Z3 6-7 P1。本家: 変形ごとに背景が変わる。
+    // ゲストポケモンは本家で各フォームに現れる 8 体のうち 2〜3 体を簡略シルエットで描く)。
+    if (form === "ground") {
+      // 土の山 (左。主足場の左端から盛り上がる) と小屋 (右。化石のある小屋)。
+      ctx.save();
+      ctx.fillStyle = "rgba(122,84,48,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(px(120, 0.4), 560);
+      ctx.quadraticCurveTo(px(220, 0.4), 458, px(330, 0.4), 468);
+      ctx.quadraticCurveTo(px(420, 0.4), 480, px(470, 0.4), 560);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(96,168,84,0.95)";
+      ctx.beginPath();
+      ctx.ellipse(px(280, 0.4), 466, 70, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(90,60,40,0.95)";
+      ctx.fillRect(px(880, 0.4), 480, 120, 80);
+      ctx.fillStyle = "rgba(140,90,60,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(px(870, 0.4), 482);
+      ctx.lineTo(px(940, 0.4), 440);
+      ctx.lineTo(px(1010, 0.4), 482);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,220,120,0.9)";
+      ctx.fillRect(px(920, 0.4), 510, 24, 30);
+      // カラカラ (土の山の上。頭蓋骨をかぶった小さな体)。
+      ctx.fillStyle = "rgba(190,160,110,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(300, 0.4), 448, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(240,235,220,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(300, 0.4), 441, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#22222e";
+      ctx.beginPath();
+      ctx.arc(px(296, 0.4), 440, 2, 0, Math.PI * 2);
+      ctx.arc(px(304, 0.4), 440, 2, 0, Math.PI * 2);
+      ctx.fill();
+      // ダグトリオ (右。地面から出た 3 つの頭)。
+      for (let d = 0; d < 3; d++) {
+        const dTop = 528 - (d === 1 ? 12 : 0);
+        ctx.fillStyle = "rgba(150,100,60,0.95)";
+        ctx.beginPath();
+        ctx.arc(px(1020 + d * 26, 0.4), dTop, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#22222e";
+        ctx.beginPath();
+        ctx.arc(px(1016 + d * 26, 0.4), dTop - 2, 2, 0, Math.PI * 2);
+        ctx.arc(px(1024 + d * 26, 0.4), dTop - 2, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(230,120,120,0.9)";
+        ctx.beginPath();
+        ctx.arc(px(1020 + d * 26, 0.4), dTop + 6, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (form === "ice") {
+      // 雪の小屋 (屋根に雪) と主足場の雪・つらら。
+      ctx.save();
+      ctx.fillStyle = "rgba(90,60,40,0.95)";
+      ctx.fillRect(px(880, 0.4), 480, 120, 80);
+      ctx.fillStyle = "rgba(140,90,60,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(px(870, 0.4), 482);
+      ctx.lineTo(px(940, 0.4), 440);
+      ctx.lineTo(px(1010, 0.4), 482);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(245,250,255,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(px(872, 0.4), 480);
+      ctx.lineTo(px(940, 0.4), 442);
+      ctx.lineTo(px(1008, 0.4), 480);
+      ctx.lineTo(px(990, 0.4), 486);
+      ctx.lineTo(px(940, 0.4), 462);
+      ctx.lineTo(px(890, 0.4), 486);
+      ctx.closePath();
+      ctx.fill();
+      // 主足場の上の雪。
+      ctx.fillStyle = "rgba(245,250,255,0.9)";
+      ctx.fillRect(px(136, 0.4), 548, 1008, 12);
+      // 横足場の下のつらら。
+      ctx.fillStyle = "rgba(200,230,255,0.9)";
+      for (let ic = 0; ic < 6; ic++) {
+        const ix = px(360 + ic * 26, 0.4);
+        ctx.beginPath();
+        ctx.moveTo(ix - 5, 432);
+        ctx.lineTo(ix + 5, 432);
+        ctx.lineTo(ix, 452 + (ic % 2) * 8);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // ユキカバリ (左。白い体に緑の松)。
+      ctx.fillStyle = "rgba(240,248,240,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(260, 0.4), 530, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(60,140,80,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(px(260, 0.4), 478);
+      ctx.lineTo(px(278, 0.4), 512);
+      ctx.lineTo(px(242, 0.4), 512);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "#22222e";
+      ctx.beginPath();
+      ctx.arc(px(254, 0.4), 528, 2, 0, Math.PI * 2);
+      ctx.arc(px(266, 0.4), 528, 2, 0, Math.PI * 2);
+      ctx.fill();
+      // ユキワラシ (右。白い円錐ドレスに赤い帯)。
+      ctx.fillStyle = "rgba(240,248,255,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(px(1050, 0.4), 500);
+      ctx.lineTo(px(1072, 0.4), 556);
+      ctx.lineTo(px(1028, 0.4), 556);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(220,60,60,0.95)";
+      ctx.fillRect(px(1040, 0.4), 516, 20, 5);
+      ctx.fillStyle = "rgba(240,248,255,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(1050, 0.4), 494, 10, 0, Math.PI * 2);
+      ctx.fill();
+      // 雪の結晶 (舞い落ちる)。
+      for (let s = 0; s < 12; s++) {
+        const sx0 = px(bgHash(s, 61) * 1300 - 10, 0.45);
+        const sy0 = wrap(560 - ((t * (20 + (s % 3) * 10) + s * 53) % 560), 0, 560);
+        ctx.globalAlpha = 0.5 + 0.4 * bgHash(s, 63);
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(sx0, sy0, 2 + bgHash(s, 65) * 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (form === "electric") {
+      // コンベア (主足場の両端。外向きに流れる。矢印が t で動く)。
+      ctx.save();
+      for (const side of [0, 1]) {
+        const bx0 = side === 0 ? px(136, 0.4) : px(884, 0.4);
+        ctx.fillStyle = "rgba(40,44,60,0.95)";
+        ctx.fillRect(bx0, 546, 260, 14);
+        ctx.fillStyle = "rgba(255,220,80,0.95)";
+        for (let a = 0; a < 4; a++) {
+          const ax = bx0 + (((t * 60 + a * 65) % 260) + 260) % 260;
+          ctx.beginPath();
+          if (side === 0) {
+            ctx.moveTo(ax, 549);
+            ctx.lineTo(ax - 8, 553);
+            ctx.lineTo(ax, 557);
+          } else {
+            ctx.moveTo(ax, 549);
+            ctx.lineTo(ax + 8, 553);
+            ctx.lineTo(ax, 557);
+          }
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      // エレキブル (左。黄色い体に黒い縞)。
+      ctx.fillStyle = "rgba(240,200,40,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(300, 0.4), 530, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(30,30,40,0.95)";
+      ctx.fillRect(px(288, 0.4), 512, 24, 5);
+      ctx.fillRect(px(288, 0.4), 528, 24, 5);
+      ctx.fillStyle = "#22222e";
+      ctx.beginPath();
+      ctx.arc(px(294, 0.4), 526, 2.5, 0, Math.PI * 2);
+      ctx.arc(px(306, 0.4), 526, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      // ジバコイル (右。灰色の円盤に磁石)。
+      ctx.fillStyle = "rgba(140,150,165,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(1050, 0.4), 528, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(40,60,120,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(1050, 0.4), 528, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(220,60,60,0.95)";
+      ctx.fillRect(px(1022, 0.4), 520, 8, 16);
+      ctx.fillStyle = "rgba(40,80,200,0.95)";
+      ctx.fillRect(px(1070, 0.4), 520, 8, 16);
+      // 火花 (たまに光る)。
+      for (let s = 0; s < 6; s++) {
+        const ph = (t * 1.5 + s * 0.83) % 3;
+        if (ph < 0.15) {
+          ctx.globalAlpha = 1 - ph / 0.15;
+          ctx.fillStyle = "#ffe95e";
+          ctx.beginPath();
+          ctx.arc(px(280 + s * 150, 0.4), 500 + (s % 2) * 30, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    } else if (form === "flying") {
+      // 風車 (右。羽根が t で回る) と扇風機 (左)。
+      ctx.save();
+      ctx.fillStyle = "rgba(120,90,60,0.95)";
+      ctx.fillRect(px(1100, 0.4), 380, 26, 180);
+      const wx = px(1113, 0.4);
+      const wy = 380;
+      ctx.strokeStyle = "rgba(240,235,220,0.95)";
+      ctx.lineWidth = 7;
+      for (let b = 0; b < 4; b++) {
+        const a = t * 0.8 + (b * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.moveTo(wx, wy);
+        ctx.lineTo(wx + Math.cos(a) * 52, wy + Math.sin(a) * 52);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "rgba(240,235,220,0.95)";
+      ctx.beginPath();
+      ctx.arc(wx, wy, 9, 0, Math.PI * 2);
+      ctx.fill();
+      // 扇風機 (左。羽根が回る)。
+      const fx0 = px(220, 0.4);
+      ctx.fillStyle = "rgba(80,90,110,0.95)";
+      ctx.fillRect(fx0 - 4, 500, 8, 60);
+      ctx.beginPath();
+      ctx.arc(fx0, 490, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(200,220,255,0.9)";
+      ctx.lineWidth = 4;
+      for (let b = 0; b < 3; b++) {
+        const a = -t * 2 + (b * Math.PI * 2) / 3;
+        ctx.beginPath();
+        ctx.moveTo(fx0, 490);
+        ctx.lineTo(fx0 + Math.cos(a) * 20, 490 + Math.sin(a) * 20);
+        ctx.stroke();
+      }
+      // フワンテ (紫の風船。ゆっくり上下する)。
+      const fdy = Math.sin(t * 0.7) * 8;
+      ctx.fillStyle = "rgba(150,110,200,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(420, 0.4), 430 + fdy, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(150,110,200,0.9)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px(420, 0.4), 450 + fdy);
+      ctx.lineTo(px(420, 0.4), 478 + fdy);
+      ctx.stroke();
+      // ホーホー (茶色いフクロウ)。
+      ctx.fillStyle = "rgba(150,110,80,0.95)";
+      ctx.beginPath();
+      ctx.arc(px(640, 0.4), 530, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(px(634, 0.4), 526, 6, 0, Math.PI * 2);
+      ctx.arc(px(646, 0.4), 526, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#22222e";
+      ctx.beginPath();
+      ctx.arc(px(634, 0.4), 526, 2.5, 0, Math.PI * 2);
+      ctx.arc(px(646, 0.4), 526, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      // エアームド (灰色の鳥。赤い翼)。
+      ctx.fillStyle = "rgba(170,175,185,0.95)";
+      ctx.beginPath();
+      ctx.ellipse(px(850, 0.4), 480, 22, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(200,60,60,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(px(850, 0.4), 476);
+      ctx.lineTo(px(880, 0.4), 460);
+      ctx.lineTo(px(872, 0.4), 486);
+      ctx.closePath();
+      ctx.fill();
+      // 上昇気流の粒子 (下から上へ流れる)。
+      for (let s = 0; s < 14; s++) {
+        const sx0 = px(bgHash(s, 71) * 1300 - 10, 0.45);
+        const sy0 = wrap(560 - ((t * (30 + (s % 4) * 12) + s * 41) % 560), 0, 560);
+        ctx.globalAlpha = 0.35 + 0.35 * bgHash(s, 73);
+        ctx.fillStyle = "#dff3ff";
+        ctx.beginPath();
+        ctx.arc(sx0, sy0, 1.5 + bgHash(s, 75) * 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
     // 観客席: 下部に光る点々 (きらめく)。
     ctx.save();
     for (let i = 0; i < 90; i++) {
@@ -6387,7 +6762,7 @@ function drawMiniFighter(ctx: CanvasRenderingContext2D, charId: string, cx: numb
 // 画面外ルーペ (CAMERA §33 / C3・C4): 画面外のファイターを画面端の円に表示する。
 // 本家式: ダメージによらず画面外なら表示 (旧 150% ゲートは撤廃)、ブラストに近いほど小さく、
 // 非常に近いと縁が黄色く点滅する。虫眼鏡ダメージはエンジン側で入る (1.2%/秒、150% で停止)。
-function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], color: string, t: number, scale: number, camX: number, camY: number, blast: { left: number; right: number; top: number; bottom: number }, blastScale: number) {
+function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], color: string, t: number, scale: number, camX: number, camY: number, blast: { left: number; right: number; top: number; bottom: number }, blastScale: number, staminaHp?: number) {
   if (f.stocks <= 0 || f.respawn > 0) return;
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
@@ -6435,14 +6810,14 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   ctx.lineTo(tx + Math.cos(ang - 2.5) * 9, ty + Math.sin(ang - 2.5) * 9);
   ctx.closePath();
   ctx.fill();
-  // % (円の下。見やすいよう太字 + 影)。
+  // % (円の下。見やすいよう太字 + 影)。O-HP: 体力制では残り HP を出す。
   ctx.font = "900 30px system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.lineWidth = 6;
   ctx.strokeStyle = "rgba(0,0,0,0.75)";
-  const pct = `${f.damage.toFixed(1)}%`;
+  const pct = (staminaHp ?? 0) > 0 ? `HP ${Math.max(0, Math.round(f.hp ?? 0))}` : `${f.damage.toFixed(1)}%`;
   ctx.strokeText(pct, lx, ly + R + 34);
-  ctx.fillStyle = damageColor(f.damage);
+  ctx.fillStyle = damageColor((staminaHp ?? 0) > 0 ? (staminaHp ?? 0) - (f.hp ?? 0) : f.damage);
   ctx.fillText(pct, lx, ly + R + 34);
   ctx.restore();
 }
@@ -6780,6 +7155,30 @@ function drawSuddenDeathVignette(ctx: CanvasRenderingContext2D, suddenDeath: boo
   ctx.strokeStyle = `rgba(255,46,99,${0.35 + 0.45 * shrink})`;
   ctx.lineWidth = 14;
   ctx.strokeRect(7, 7, STAGE_W - 14, STAGE_H - 14);
+  // V-E31: サドンデスの炎 (下端に沿ってゆらめく炎の舌。ブラスト縮小と連動して強まる)。
+  // ズームインはカメラ側に既にある (targetScale × (1 + (1 - blastScale) × 0.8)、最大 2.3 倍)。
+  const flameH = shrink * 90;
+  if (flameH > 2) {
+    const tongues = 24;
+    for (let i = 0; i < tongues; i++) {
+      const seed = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+      const frac = seed - Math.floor(seed);
+      const x0 = (i + 0.5) * (STAGE_W / tongues);
+      const w = (STAGE_W / tongues) * 0.9;
+      const h = flameH * (0.55 + 0.45 * Math.sin(t * 7 + i * 2.3 + frac * 6.28));
+      const g = ctx.createLinearGradient(0, STAGE_H - h, 0, STAGE_H);
+      g.addColorStop(0, "rgba(255,220,0,0)");
+      g.addColorStop(0.35, "rgba(255,140,0,0.55)");
+      g.addColorStop(1, "rgba(255,60,0,0.85)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(x0 - w / 2, STAGE_H);
+      ctx.quadraticCurveTo(x0 - w * 0.2, STAGE_H - h * 0.7, x0 + Math.sin(t * 5 + i * 1.7) * 6, STAGE_H - h);
+      ctx.quadraticCurveTo(x0 + w * 0.2, STAGE_H - h * 0.7, x0 + w / 2, STAGE_H);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
   ctx.fillStyle = "#ff2e63";
   ctx.font = "900 44px system-ui, sans-serif";
   ctx.textAlign = "center";
@@ -8137,13 +8536,16 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     }
   }
 
-  // シールドバブル (残量で小さくなる。V-B5: プレイヤー色。CPU は呼び出し側でグレー)。
+  // シールドバブル (196Z3 1-1 P1。本家は球体: 半径 = shield_radius u から換算
+  // (u - 0.45) × 5.6 px。残量で小さくなる (0.15 + 0.85 × 残量)。旧: 楕円で
+  // 横 +30%・縦 +51% 大きかった。V-B5: プレイヤー色。CPU は呼び出し側でグレー)。
   if (f.shielding) {
+    const shieldR = (getCharacter(f.charId).shieldR ?? f.w * 0.96) * (0.15 + 0.85 * (f.shield / 100));
     ctx.save();
     ctx.globalAlpha = 0.25 + (f.shield / 100) * 0.25;
     ctx.fillStyle = playerColor;
     ctx.beginPath();
-    ctx.ellipse(cx, cy, f.w * 1.25 * (0.6 + (f.shield / 100) * 0.4), f.h * 1.25 * (0.55 + (f.shield / 100) * 0.25), 0, 0, Math.PI * 2);
+    ctx.arc(cx, cy, shieldR, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -8247,9 +8649,13 @@ function PortraitCanvas({ charId, size = 72, face = false, full = false, filter 
   return <canvas ref={ref} style={{ width: size, height: size, filter: filter || undefined }} />;
 }
 
+// V-H27: タイマーはセンチ秒付き (本家は H:MM:SS.cs。xcord の制限時間は最大 12 分のため時なしで M:SS.cs)。
 function fmtTime(sec: number): string {
-  const s = Math.max(0, Math.ceil(sec));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const clamped = Math.max(0, sec);
+  const m = Math.floor(clamped / 60);
+  const s = Math.floor(clamped % 60);
+  const cs = Math.floor((clamped * 100) % 100);
+  return `${m}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
 }
 
 // ---- ステージ選択 (エンジンの STAGES をそのまま読む。増えたら自動で出る) ----
@@ -8556,13 +8962,17 @@ export default function FighterGame() {
   const colFilterRef = useRef<[string, string]>(["", ""]);
   useEffect(() => { colFilterRef.current = [colorFilterFor(selP1, colP1), colorFilterFor(selP2, colP2)]; }, [selP1, colP1, selP2, colP2]);
   const [phase, setPhase] = useState<Phase>("select");
-  // リザルトの段階表示 (138): 0 = GAME!/TIME! → 1 = GAME SET! + WINS! → 2 = パネル。
+  // リザルトの段階表示 (138 / V-T3c): 0 = GAME!/TIME! + WINS! → 1 = 勝利ポーズ → 2 = パネル。
   const [resultStage, setResultStage] = useState(0);
+  // V-T3d: 勝利ポーズ選択 (十字キー上・右・左で 3 種から選ぶ。VICTORY_POSES の説明文を表示)。
+  const [victoryPoseIdx, setVictoryPoseIdx] = useState(0);
+  // V-T1c: 通算 KO 数 (セレクト画面の KO スター用)。
+  const [koStars, setKoStars] = useState<Record<string, number>>(() => loadKoStars());
   // 196L: リザルト確定値のスナップショット (試合終了時点の KOs/Falls/SDs/与ダメ/被ダメを凍結。
   // ライブの matchRef を読むと、再戦リセットで新しい試合の値に置き換わってしまうため。Online の hud/endInfo と同じ考え方)。
   type FighterResultRow = { charId: CharacterId; name: string; kos: number; koCount: number; sd: number; dealt: number; taken: number; grabs: number; throws: number; edgeGrabs: number; projectiles: number };
   const [resultSnap, setResultSnap] = useState<{ winner: number | null; timeoutWin: boolean; fightTime: number; p1: FighterResultRow; p2: FighterResultRow } | null>(null);
-  // 196L: GAME SET! 時の紙吹雪 (本家の勝利画面の紙吹雪。ClickerGame と同じ 12 枚)。
+  // 196L: 勝利時の紙吹雪 (本家の勝利画面の紙吹雪。ClickerGame と同じ 12 枚)。
   const [resultConfetti, setResultConfetti] = useState<{ id: number; left: number; delay: number; dur: number; color: string; size: number }[]>([]);
   const resultConfettiIdRef = useRef(0);
   const [replaySaved, setReplaySaved] = useState(false);
@@ -8576,6 +8986,15 @@ export default function FighterGame() {
   useEffect(() => { use3dRef.current = use3d; }, [use3d]);
   const [showMoves, setShowMoves] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  // サウンドのミュート (fighterSounds の localStorage 設定と連動。上部バーのボタンで切替)。
+  const [fighterMuted, setFighterMutedUi] = useState<boolean>(() => isFighterMuted());
+  const toggleFighterMute = () => {
+    const next = !fighterMuted;
+    setFighterMuted(next);
+    setFighterMutedUi(next);
+    // ON にした直後は確認のビープを鳴らす (クリック直後のため AudioContext は running)。
+    if (!next) { ensureFighterAudio(); playSfx("select"); }
+  };
   const [hud, setHud] = useState(() => snapshot(createMatch({ stageId: STAGES[0].id })));
   const wrapRef = useRef<HTMLDivElement>(null);
   const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
@@ -8625,8 +9044,11 @@ export default function FighterGame() {
 
   function snapshot(m: MatchState) {
     return {
-      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]) },
-      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]) },
+      // O-HP: 体力制の残り HP (hp) とルールの staminaHp。% 制では hp = 0・staminaHp = 0。
+      // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
+      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left") },
+      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right") },
+      staminaHp: m.staminaHp ?? 0,
       over: m.over,
       winner: m.winner,
       // 時間切れで勝敗が決まった (同点のみサドンデス。結果画面で「時間切れ」と表示する)。
@@ -8701,16 +9123,18 @@ export default function FighterGame() {
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
-  // リザルトの段階表示 (138): GAME! → GAME SET! → パネルの順に 1 秒ずつ出す (本家通り)。
+  // リザルトの段階表示 (138 / V-T3c): 0 = GAME!/TIME! + WINS! → 1 = 勝利ポーズ → 2 = パネル。
+  // V-K4: 英語版の本家に「GAME SET!」の段階はないため削除。段階 1 以降は Enter で進める
+  // (自動送りは 0→1 の 1 秒だけ)。
   useEffect(() => {
     if (phase !== "result") return;
     setResultStage(0);
+    setVictoryPoseIdx(0);
     setReplaySaved(false);
     const t1 = setTimeout(() => setResultStage(1), 1000);
-    const t2 = setTimeout(() => setResultStage(2), 2000);
-    return () => { clearTimeout(t1); clearTimeout(t2); };
+    return () => clearTimeout(t1);
   }, [phase]);
-  // 196L: GAME SET! 時の紙吹雪を生成する (段階 1 以降で描画。ClickerGame と同じ 12 枚・約 2 秒)。
+  // 196L: 勝利時の紙吹雪を生成する (段階 1 以降で描画。ClickerGame と同じ 12 枚・約 2 秒)。
   useEffect(() => {
     if (phase !== "result") {
       setResultConfetti([]);
@@ -8840,7 +9264,7 @@ export default function FighterGame() {
       // 背景はステージ切替時と、0.1s 経過・カメラ移動時に描き直す (V-3D1)。
       // 2D と同じ drawStageBackdrop に現在時刻と現在カメラを渡すため、
       // 雲・鳥・星・オーロラのアニメと3層の視差が 3D でも動く。
-      r.updateBackground(m.stageId, m.time, camX, camY, drawStageBackdrop);
+      r.updateBackground(m.stageId, m.time, camX, camY, (c2, s2, t2, x2, y2) => drawStageBackdrop(c2, s2, t2, x2, y2, m.transformForm, m.acidY));
       r.setPlatforms(m.platforms);
       const rect = glCanvas.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) r.resize(rect.width, rect.height);
@@ -9124,7 +9548,7 @@ export default function FighterGame() {
       if (use3dRef.current) {
         did3d = render3dFrame(m, cx - sh.x / scale, cy - sh.y / scale, scale);
       }
-      if (!did3d) drawStage(ctx, m.stageId, m.time, m.platforms, cx, cy);
+      if (!did3d) drawStage(ctx, m.stageId, m.time, m.platforms, cx, cy, m.transformForm, m.acidY);
       // スペシャルズーム / フィニッシュズームの立ち上がり (C2・C9): 青・赤の火花とローカルのスロー。
       // エンジンが slowmoT を立てている技 (ファルコンパンチ・決着 KO) は UI のスローを重ねない
       // (0.35 倍 × 0.35 倍になってしまうため)。
@@ -9201,7 +9625,7 @@ export default function FighterGame() {
           : s.big ? "#ffd60a" : "#ffffff";
         ctx.lineWidth = s.shield ? 3 : s.big ? 8 : 4;
         // 電気は稲妻 (本家: 電気属性のヒットはギザギザの稲妻。魔神拳の電撃も同じ)。
-        // 4 方向にジグザグの稲妻を出す。斬撃は 4 本の長い斜め線 (切り裂き)、
+        // 4 方向にジグザグの稲妻を出す。斬撃は三日月形 (V-E32)、
         // それ以外は 8 本の放射線。レイジは赤いバーストで一回り大きい。
         if (eff === "electric") {
           for (let i = 0; i < 4; i++) {
@@ -9220,18 +9644,33 @@ export default function FighterGame() {
             ctx.stroke();
           }
         } else {
-          const spokes = eff === "slash" ? 4 : 8;
-          const angleOff = eff === "slash" ? Math.PI / 4 : 0;
           // V-SH1: シールド火花は一回り小さい (0.6 倍)。
           const rScale = s.shield ? 0.6 : 1;
-          for (let i = 0; i < spokes; i++) {
-            const a = angleOff + (i / spokes) * Math.PI * 2;
-            const r0 = (8 + prog * 14) * rScale;
-            const r1 = ((s.big ? 56 : 36) + prog * 20 + (eff === "slash" ? 18 : 0) + (eff === "rage" ? 20 : 0)) * rScale;
+          if (eff === "slash") {
+            // V-E32: 斬撃は Brawl 以降の三日月形 (2つの弧で囲む三日月パス。角度は位置ハッシュから決定的に)。
+            const ang = ((s.x * 0.37 + s.y * 0.73) % (Math.PI * 2));
+            const span = Math.PI * 0.55;
+            const R = ((s.big ? 56 : 36) + prog * 20 + 18) * rScale;
+            const inner = R - 12 * rScale;
+            const offX = Math.cos(ang) * R * 0.18, offY = Math.sin(ang) * R * 0.18;
             ctx.beginPath();
-            ctx.moveTo(s.x + Math.cos(a) * r0, s.y + Math.sin(a) * r0);
-            ctx.lineTo(s.x + Math.cos(a) * r1, s.y + Math.sin(a) * r1);
+            ctx.arc(s.x, s.y, R, ang - span / 2, ang + span / 2);
+            ctx.arc(s.x + offX, s.y + offY, inner, ang + span / 2, ang - span / 2, true);
+            ctx.closePath();
+            ctx.fillStyle = "rgba(255,255,255,0.95)";
+            ctx.fill();
+            ctx.lineWidth = 2;
             ctx.stroke();
+          } else {
+            for (let i = 0; i < 8; i++) {
+              const a = (i / 8) * Math.PI * 2;
+              const r0 = (8 + prog * 14) * rScale;
+              const r1 = ((s.big ? 56 : 36) + prog * 20 + (eff === "rage" ? 20 : 0)) * rScale;
+              ctx.beginPath();
+              ctx.moveTo(s.x + Math.cos(a) * r0, s.y + Math.sin(a) * r0);
+              ctx.lineTo(s.x + Math.cos(a) * r1, s.y + Math.sin(a) * r1);
+              ctx.stroke();
+            }
           }
         }
         // 魔法は煌めき: 中心の周りに小さな星 (4 点) を散らす。
@@ -9243,8 +9682,11 @@ export default function FighterGame() {
             circle(ctx, s.x + Math.cos(a) * r, s.y + Math.sin(a) * r, 3);
           }
         }
-        ctx.fillStyle = s.shield ? "#e8f4ff" : eff === "flame" ? "#ff8c1a" : eff === "darkness" ? "#2a0a4a" : eff === "rage" ? "#ff4040" : "#ffffff";
-        circle(ctx, s.x, s.y, s.shield ? 6 : s.big ? 16 : 10);
+        // V-E32: 斬撃は三日月だけ (中心の白い円は描かない)。
+        if (eff !== "slash") {
+          ctx.fillStyle = s.shield ? "#e8f4ff" : eff === "flame" ? "#ff8c1a" : eff === "darkness" ? "#2a0a4a" : eff === "rage" ? "#ff4040" : "#ffffff";
+          circle(ctx, s.x, s.y, s.shield ? 6 : s.big ? 16 : 10);
+        }
         ctx.restore();
       }
       drawFx();
@@ -9280,7 +9722,7 @@ export default function FighterGame() {
       }
 
       // 画面外ルーペ (画面外のファイター。画面固定。CAMERA §33 / C3・C4)。
-      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.time, scale, cx, cy, getStage(m.stageId).blast, m.blastScale));
+      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.time, scale, cx, cy, getStage(m.stageId).blast, m.blastScale, m.staminaHp));
       // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
       drawRadar(ctx, m, scale, cx, cy, PLAYER_COLORS.map((c, i) => (modeRef.current === "cpu" && i === 1 ? "#9ca3af" : c)));
       for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
@@ -9416,7 +9858,7 @@ export default function FighterGame() {
         }
         if (m.over && !reportedRef.current) {
           reportedRef.current = true;
-          // 試合終了の音 (GAME SET!＋歓声)。
+          // 試合終了の音 (歓声)。
           playSfx("game-set");
           playSfx("crowd-cheer");
           setPhase("result");
@@ -9431,6 +9873,8 @@ export default function FighterGame() {
             p1: { charId: m.fighters[0].charId, name: m.fighters[0].name, kos: m.fighters[0].kos, koCount: m.fighters[0].koCount, sd: exEnd.sds[0], dealt: m.fighters[0].dealt, taken: m.fighters[0].taken, grabs: DETAIL_STATS.grabs[0], throws: DETAIL_STATS.throws[0], edgeGrabs: DETAIL_STATS.edgeGrabs[0], projectiles: DETAIL_STATS.projectiles[0] },
             p2: { charId: m.fighters[1].charId, name: m.fighters[1].name, kos: m.fighters[1].kos, koCount: m.fighters[1].koCount, sd: exEnd.sds[1], dealt: m.fighters[1].dealt, taken: m.fighters[1].taken, grabs: DETAIL_STATS.grabs[1], throws: DETAIL_STATS.throws[1], edgeGrabs: DETAIL_STATS.edgeGrabs[1], projectiles: DETAIL_STATS.projectiles[1] },
           });
+          // V-T1c: 通算 KO 数を記録 (1試合1回。reportedRef でガード済み)。
+          setKoStars(recordKoStars(m.fighters[0].charId, m.fighters[0].kos, m.fighters[1].charId, m.fighters[1].kos));
           const humanWon = modeRef.current === "cpu" ? m.winner === 1 : false;
           if (modeRef.current === "cpu") {
             reportGameResult("fighter", humanWon ? "win" : "lose", {
@@ -9473,6 +9917,9 @@ export default function FighterGame() {
             prev.timeoutWin === s.timeoutWin &&
             (prev.ko?.seq ?? null) === (s.ko?.seq ?? null) &&
             (prev.ko ? prev.ko.age < 1.2 : false) === (s.ko ? s.ko.age < 1.2 : false) &&
+            prev.p1.rage === s.p1.rage && prev.p2.rage === s.p2.rage &&
+            prev.p1.eyeGlow === s.p1.eyeGlow && prev.p2.eyeGlow === s.p2.eyeGlow &&
+            prev.p1.nearHud === s.p1.nearHud && prev.p2.nearHud === s.p2.nearHud &&
             JSON.stringify(prev.p1.steve ?? null) === JSON.stringify(s.p1.steve ?? null) &&
             JSON.stringify(prev.p2.steve ?? null) === JSON.stringify(s.p2.steve ?? null)
           ) {
@@ -9493,6 +9940,25 @@ export default function FighterGame() {
     };
   }, [readInputs]);
 
+  // V-H23: 被弾時のメーター振動 (999% では振動しない。本家の条件を再現)。
+  // Web Animations API でチップだけを揺らす (再マウントしないため PortraitCanvas の再描画なし)。
+  const chip1Ref = useRef<HTMLDivElement | null>(null);
+  const chip2Ref = useRef<HTMLDivElement | null>(null);
+  const prevDmgRef = useRef<[number, number]>([0, 0]);
+  useEffect(() => {
+    const [pd1, pd2] = prevDmgRef.current;
+    prevDmgRef.current = [hud.p1.damage, hud.p2.damage];
+    const shake = (el: HTMLDivElement | null, dmg: number) => {
+      if (!el || dmg >= 999) return;
+      el.animate(
+        [{ transform: "translateX(0)" }, { transform: "translateX(-5px)" }, { transform: "translateX(4px)" }, { transform: "translateX(-2px)" }, { transform: "translateX(0)" }],
+        { duration: 300, easing: "ease-out" },
+      );
+    };
+    if (hud.p1.damage > pd1) shake(chip1Ref.current, hud.p1.damage);
+    if (hud.p2.damage > pd2) shake(chip2Ref.current, hud.p2.damage);
+  }, [hud.p1.damage, hud.p2.damage]);
+
   const start = () => {
     reset();
     setPaused(false);
@@ -9501,20 +9967,25 @@ export default function FighterGame() {
   // リザルト送り (Enter のみ): 本家同様、結果画面をキーで進める。
   // 196L: 以前は J / Space も受け付けていたが、ソロ/CPU 戦では J = 攻撃・Space = ジャンプのため
   // 負けた直後の連打でリザルトを素通りして即再戦してしまっていた。Enter (NumpadEnter) のみに分離。
-  // 段階 0/1 (GAME! / GAME SET!) ではパネルへ、段階 2 では「もう一度」へ。
+  // 段階 0/1 (GAME! / 勝利ポーズ) では次へ、段階 2 では「もう一度」へ。
+  // V-T3d: 段階 1 では十字キー上・右・左で勝利ポーズを選べる。
   useEffect(() => {
     if (phase !== "result") return;
     const advance = (e: KeyboardEvent) => {
       if (e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (resultStage === 1 && (e.code === "ArrowUp" || e.code === "ArrowRight" || e.code === "ArrowLeft")) {
+        setVictoryPoseIdx(e.code === "ArrowUp" ? 0 : e.code === "ArrowRight" ? 1 : 2);
+        return;
+      }
       if (e.code !== "Enter" && e.code !== "NumpadEnter") return;
       e.preventDefault();
       const ae = document.activeElement as HTMLElement | null;
       if (ae && ae.tagName === "BUTTON") ae.blur();
       // 離すまで攻撃キーが刺さるのを防ぐ (次の試合でいきなり攻撃が出ないように)。
       keysRef.current.clear();
-      if (resultStage < 2) setResultStage(2);
+      if (resultStage < 2) setResultStage(resultStage + 1);
       else start();
     };
     window.addEventListener("keydown", advance);
@@ -9726,6 +10197,10 @@ export default function FighterGame() {
         <PortraitCanvas charId={ch.id} size={76} face />
         <span className="fg-font text-xs font-black leading-none text-white">{ch.name}</span>
         <span className="text-[10px] font-bold leading-none text-white/50">{SERIES_MARK[CHAR_SERIES[ch.id]] ?? "?"} {CHAR_SERIES[ch.id]}</span>
+        {/* V-T1c: 通算 KO スター (本家のセレクト画面の KO スター。5 個まで表示し、6 個以上は ×N)。 */}
+        {koStars[ch.id] > 0 && (
+          <span className="text-[11px] leading-none text-amber-300" title={`通算KO ${koStars[ch.id]}`}>{"★".repeat(koStarsShown(koStars[ch.id]))}{koStars[ch.id] > 5 ? `×${koStars[ch.id]}` : ""}</span>
+        )}
         {(isP1 || isP2) && (
           <span className="absolute left-1 top-1 flex gap-1">
             {isP1 && <span className="rounded-full px-1.5 py-0.5 text-[10px] font-black text-white" style={{ background: PLAYER_COLORS[0] }}>1P</span>}
@@ -9774,6 +10249,12 @@ export default function FighterGame() {
 .fg-winner-flame { display: inline-block; animation: fg-winner-flame 0.35s ease-in-out infinite; }
 @keyframes fg-stock-pop { 0% { transform: scale(1); opacity: 1; filter: none; } 30% { transform: scale(1.7) translateY(-6px); opacity: 1; filter: brightness(1.8) drop-shadow(0 0 10px rgba(255,214,10,0.9)); } 100% { transform: scale(1); opacity: 0.25; filter: grayscale(1); } }
 .fg-stock-pop { display: inline-block; animation: fg-stock-pop 0.6s ease-out forwards; }
+@keyframes fg-rage-blink { 0%, 100% { color: #ffffff; text-shadow: none; } 50% { color: #ff2a2a; text-shadow: 0 0 10px rgba(255,42,42,0.9); } }
+.fg-rage-blink { animation: fg-rage-blink 0.7s steps(2, end) infinite; }
+@keyframes fg-eye-glow { 0%, 100% { filter: drop-shadow(0 0 2px rgba(255,214,10,0.5)); } 50% { filter: drop-shadow(0 0 12px rgba(255,214,10,1)) brightness(1.4); } }
+.fg-eye-glow { display: inline-block; animation: fg-eye-glow 0.8s ease-in-out infinite; }
+@keyframes fg-stock-count-pop { 0% { transform: scale(0.6); opacity: 0; } 15% { transform: scale(1.12); opacity: 1; } 80% { transform: scale(1); opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+.fg-stock-count-pop { animation: fg-stock-count-pop 1.2s ease-out forwards; }
 `}</style>
       {phase === "select" && (
         <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 space-y-4 fg-fade-up">
@@ -10188,7 +10669,7 @@ export default function FighterGame() {
           <div className="game-chip rounded-2xl px-3 py-1.5 flex items-center gap-2">
             <span className="text-[10px] text-white/60 font-bold">{hud.suddenDeath ? "サドンデス" : "タイマー"}</span>
             <span className={`fg-font text-xl font-black tabular-nums ${hud.suddenDeath ? "text-rose-400" : hud.timeLeft != null && hud.timeLeft <= 10 ? "text-rose-400 animate-pulse" : ""}`}>
-              {hud.suddenDeath ? "SD" : hud.timeLeft == null ? "--:--" : fmtTime(hud.timeLeft)}
+              {hud.suddenDeath ? "SD" : hud.timeLeft == null ? "--:--.--" : fmtTime(hud.timeLeft)}
             </span>
           </div>
           <button type="button" onClick={() => setShowHelp(true)} aria-label="操作方法" className="game-chip rounded-full w-9 h-9 flex items-center justify-center text-base font-black text-white/85 hover:bg-white/20 active:scale-95">?</button>
@@ -10200,6 +10681,9 @@ export default function FighterGame() {
           )}
           <button type="button" onClick={() => setUse3d((v) => !v)} title="3D表示 (WebGL ビルボード) / 2D表示を切り替え" className="game-chip rounded-full px-3 h-9 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
             {use3d ? "3D" : "2D"}
+          </button>
+          <button type="button" onClick={toggleFighterMute} aria-label={fighterMuted ? "サウンドをオンにする" : "サウンドをミュートする"} title={fighterMuted ? "サウンド ON にする" : "サウンドをミュート"} className="game-chip rounded-full px-3 h-9 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
+            {fighterMuted ? "🔇 ミュート中" : "🔊 サウンド"}
           </button>
         </div>
 
@@ -10214,6 +10698,16 @@ export default function FighterGame() {
               <span key={Math.ceil(hud.timeLeft)} className="fg-cd-pop fg-font bg-gradient-to-b from-white via-slate-200 to-slate-400 bg-clip-text text-7xl font-black text-transparent drop-shadow-[0_2px_12px_rgba(0,0,0,0.8)]">
                 {Math.ceil(hud.timeLeft)}
               </span>
+            </div>
+          )}
+
+          {/* V-H24: ストック数ポップアップ (1v1・ストック制でストックを失った直後に残りストック数を表示。本家は "foowish" 効果音付きだが、専用音がないため表示のみ)。 */}
+          {phase === "fight" && hud.ko && hud.ko.age < 1.2 && (hud.staminaHp ?? 0) === 0 && (hud.ko.loser === 1 ? hud.p1.stocks : hud.p2.stocks) >= 1 && (
+            <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex justify-center">
+              <div key={hud.ko.seq} className="fg-stock-count-pop fg-font rounded-2xl bg-slate-900/80 px-5 py-2 text-center text-white ring-1 ring-white/20">
+                <div className="text-xs font-bold text-white/70">{hud.ko.loser === 1 ? hud.p1.name : hud.p2.name} の残りストック</div>
+                <div className="text-3xl font-black text-amber-300">{hud.ko.loser === 1 ? hud.p1.stocks : hud.p2.stocks}</div>
+              </div>
             </div>
           )}
 
@@ -10253,23 +10747,64 @@ export default function FighterGame() {
                   ))}
                 </div>
               )}
-              {/* 段階表示 (138): GAME! → GAME SET! → パネル (本家通り)。 */}
+              {/* 段階表示 (138 / V-T3c): 0 = GAME!/TIME! + WINS! → 1 = 勝利ポーズ → 2 = パネル。 */}
               {resultStage === 0 && (
-                <div className="fg-game-in fg-font text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">
-                  {hud.timeoutWin ? "TIME!" : "GAME!"}
-                </div>
-              )}
-              {resultStage === 1 && (
                 <>
-                  <div className="fg-game-in fg-font text-green-400 font-black text-5xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">GAME SET!</div>
+                  <div className="fg-game-in fg-font text-white font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">
+                    {hud.timeoutWin ? "TIME!" : "GAME!"}
+                  </div>
                   <div className="fg-fade-up fg-font text-white font-black text-2xl">
-                    {mode === "cpu"
-                      ? hud.winner === 1
-                        ? `${getCharacter(hud.p1.charId).name} WINS!`
-                        : `${getCharacter(hud.p2.charId).name} WINS!`
-                      : `P${hud.winner} (${getCharacter(hud.winner === 1 ? hud.p1.charId : hud.p2.charId).name}) WINS!`}
+                    {hud.winner === 0
+                      ? "引き分け！"
+                      : mode === "cpu"
+                        ? hud.winner === 1
+                          ? `${getCharacter(hud.p1.charId).name} WINS!`
+                          : `${getCharacter(hud.p2.charId).name} WINS!`
+                        : `P${hud.winner} (${getCharacter(hud.winner === 1 ? hud.p1.charId : hud.p2.charId).name}) WINS!`}
                   </div>
                   <div className="text-xs font-bold text-white/60">Enter で次へ</div>
+                </>
+              )}
+              {resultStage === 1 && hud && (
+                <>
+                  {hud.winner === 0 ? (
+                    <div className="fg-fade-up flex items-center gap-4">
+                      <PortraitCanvas charId={hud.p1.charId} size={120} />
+                      <div className="fg-font text-2xl font-black text-white">引き分け</div>
+                      <PortraitCanvas charId={hud.p2.charId} size={120} />
+                    </div>
+                  ) : (
+                    <>
+                      <div className="fg-fade-up flex flex-col items-center gap-2">
+                        <span className="rounded-full bg-yellow-400 px-2.5 py-0.5 text-[11px] font-black text-slate-900">1位 🏆</span>
+                        {/* V-T3d: 勝利ポーズ (VICTORY_POSES は説明文のみで専用アートがないため、
+                            3 枠は構図違いで表示する。上=全身・右=顔アップ・左=全身大)。 */}
+                        <PortraitCanvas
+                          key={victoryPoseIdx}
+                          charId={hud.winner === 1 ? hud.p1.charId : hud.p2.charId}
+                          size={victoryPoseIdx === 2 ? 200 : victoryPoseIdx === 1 ? 150 : 170}
+                          face={victoryPoseIdx === 1}
+                          full={victoryPoseIdx !== 1}
+                          filter={colorFilterFor(hud.winner === 1 ? hud.p1.charId : hud.p2.charId, hud.winner === 1 ? colP1 : colP2)}
+                        />
+                        <span className="fg-font text-lg font-black text-white">{getCharacter(hud.winner === 1 ? hud.p1.charId : hud.p2.charId).name}</span>
+                        <span className="text-sm text-white/85">{VICTORY_POSES[hud.winner === 1 ? hud.p1.charId : hud.p2.charId]}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {[0, 1, 2].map((i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => setVictoryPoseIdx(i)}
+                            className={`rounded-full px-3 py-1.5 text-xs font-bold ${victoryPoseIdx === i ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                          >
+                            {i === 0 ? "↑" : i === 1 ? "→" : "←"} ポーズ{i + 1}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="text-xs font-bold text-white/60">十字キー 上・右・左でも選べます。Enter で次へ</div>
+                    </>
+                  )}
                 </>
               )}
               {resultStage >= 2 && (
@@ -10285,6 +10820,7 @@ export default function FighterGame() {
                     const f1 = snap ? snap.p2 : m.fighters[1];
                     const sds = snap ? [snap.p1.sd, snap.p2.sd] : ex.sds;
                     const winner = snap ? snap.winner : m.winner;
+                    const isDraw = winner === 0;
                     const fightTime = snap ? snap.fightTime : m.fightTime;
                     const timeoutWin = snap ? snap.timeoutWin : hud.timeoutWin;
                     const wIdx = (winner ?? 1) - 1;
@@ -10297,20 +10833,35 @@ export default function FighterGame() {
                     ];
                     return (
                       <>
-                        {/* 勝者 (右・大) + 敗者 (左下・小窓)。本家のリザルト画面の配置。 */}
-                        <div className="flex w-full max-w-2xl items-end justify-between gap-3">
-                          <div className="flex flex-col items-center gap-1 rounded-2xl bg-white/5 p-2">
-                            <span className="text-[10px] font-bold text-white/50">敗者</span>
-                            <PortraitCanvas charId={lChar} size={56} face filter={colorFilterFor(lChar, lIdx === 0 ? colP1 : colP2)} />
-                            <span className="fg-font text-xs font-bold text-white/80">{getCharacter(lChar).name}</span>
+                        {/* R-P1-7: 引き分けは両者を対等に並べる (勝者・敗者の区別なし)。 */}
+                        {isDraw ? (
+                          <div className="flex w-full max-w-2xl items-end justify-center gap-6">
+                            {[f0, f1].map((f) => (
+                              <div key={f.charId} className="flex flex-col items-center gap-1">
+                                <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-black text-white">引き分け</span>
+                                <PortraitCanvas charId={f.charId} size={88} />
+                                <span className="fg-font text-base font-black text-white">{getCharacter(f.charId).name}</span>
+                              </div>
+                            ))}
                           </div>
-                          <div className="flex flex-col items-center gap-1">
-                            <span className="rounded-full bg-yellow-400 px-2.5 py-0.5 text-[11px] font-black text-slate-900">1位 🏆</span>
-                            <PortraitCanvas charId={wChar} size={170} full filter={colorFilterFor(wChar, wIdx === 0 ? colP1 : colP2)} />
-                            <span className="fg-font text-lg font-black text-white">{getCharacter(wChar).name}</span>
-                          </div>
-                          <div className="w-[72px]" />
-                        </div>
+                        ) : (
+                          <>
+                            {/* 勝者 (右・大) + 敗者 (左下・小窓)。本家のリザルト画面の配置。 */}
+                            <div className="flex w-full max-w-2xl items-end justify-between gap-3">
+                              <div className="flex flex-col items-center gap-1 rounded-2xl bg-white/5 p-2">
+                                <span className="text-[10px] font-bold text-white/50">敗者</span>
+                                <PortraitCanvas charId={lChar} size={56} face filter={colorFilterFor(lChar, lIdx === 0 ? colP1 : colP2)} />
+                                <span className="fg-font text-xs font-bold text-white/80">{getCharacter(lChar).name}</span>
+                              </div>
+                              <div className="flex flex-col items-center gap-1">
+                                <span className="rounded-full bg-yellow-400 px-2.5 py-0.5 text-[11px] font-black text-slate-900">1位 🏆</span>
+                                <PortraitCanvas charId={wChar} size={170} full filter={colorFilterFor(wChar, wIdx === 0 ? colP1 : colP2)} />
+                                <span className="fg-font text-lg font-black text-white">{getCharacter(wChar).name}</span>
+                              </div>
+                              <div className="w-[72px]" />
+                            </div>
+                          </>
+                        )}
                         {/* リプレイ保存 (本家の Save Replay 導線。記録がある場合のみ)。 */}
                         {ex.recording && ex.replayFrames.length > 0 && (
                           <button
@@ -10322,13 +10873,17 @@ export default function FighterGame() {
                             {replaySaved ? "リプレイを保存しました ✓" : "リプレイを保存"}
                           </button>
                         )}
+                        {/* V-T3c: リプレイ保存の問い (本家の Save Replay。記録がある場合のみ)。 */}
+                        {ex.recording && ex.replayFrames.length > 0 && !replaySaved && (
+                          <div className="text-sm font-bold text-white/85">リプレイを保存しますか？</div>
+                        )}
                         {/* パネル: KOs / Falls / SDs / 与ダメ / 被ダメ (196L: 本家にない Total は削除)。 */}
                         <div className="grid w-full max-w-2xl grid-cols-2 gap-2 text-left">
                           {rows.map(({ i, f, label, det }) => (
-                            <div key={i} className={`rounded-2xl p-3 tabular-nums ${i === wIdx ? "bg-yellow-400/15 ring-1 ring-yellow-300/50" : "bg-white/5"}`}>
+                            <div key={i} className={`rounded-2xl p-3 tabular-nums ${!isDraw && i === wIdx ? "bg-yellow-400/15 ring-1 ring-yellow-300/50" : "bg-white/5"}`}>
                               <div className="flex items-center justify-between">
-                                <span className="fg-font text-sm font-black text-white">{i === wIdx ? "1位" : "2位"} {label} ・ {getCharacter(f.charId).name}</span>
-                                {i === wIdx && <span className="text-sm text-yellow-300">👑</span>}
+                                <span className="fg-font text-sm font-black text-white">{isDraw ? "引き分け" : i === wIdx ? "1位" : "2位"} {label} ・ {getCharacter(f.charId).name}</span>
+                                {!isDraw && i === wIdx && <span className="text-sm text-yellow-300">👑</span>}
                               </div>
                               <div className="mt-1 text-xs leading-relaxed text-white/80">
                                 <div>KOs {f.kos} ／ Falls {f.koCount} ／ SDs {sds[i]}</div>
@@ -10342,6 +10897,8 @@ export default function FighterGame() {
                           時間 {Math.floor(fightTime / 60)}:{String(Math.floor(fightTime % 60)).padStart(2, "0")}
                           {timeoutWin ? "（時間切れ）" : ""}
                         </div>
+                        {/* V-T3c: 獲得ゴールド (ファイターのゴールド獲得は未実装のため枠組みのみ。ClickerGame 側のゴールドとは別)。 */}
+                        <div className="text-white/50 text-xs" title="ファイターのゴールド獲得は未実装です">獲得ゴールド — G</div>
                       </>
                     );
                   })()}
@@ -10362,7 +10919,7 @@ export default function FighterGame() {
                       キャラ選択に戻る
                     </button>
                   </div>
-                  <div className="text-xs font-bold text-white/60">Enter：もう一度</div>
+                  <div className="text-xs font-bold text-white/60">Enter：もう一度 ／ キャラ選択に戻るボタンでセレクト画面へ</div>
                 </>
               )}
             </div>
@@ -10474,11 +11031,11 @@ export default function FighterGame() {
             // V-H18: タグ (プレイヤー名) があればキャラ名の代わりに表示する (本家通り)。
             const dispName = (s.data.name || "").replace(/^CPU・/, "") || getCharacter(s.data.charId).name;
             return (
-            <div key={i} className="game-chip relative overflow-hidden rounded-2xl px-3 py-2 flex-1 min-w-0" style={{ boxShadow: `inset 0 0 0 2px ${s.color}` }}>
+            <div key={i} ref={i === 0 ? chip1Ref : chip2Ref} className="game-chip relative overflow-hidden rounded-2xl px-3 py-2 flex-1 min-w-0" style={{ boxShadow: `inset 0 0 0 2px ${s.color}`, opacity: s.data.nearHud ? 0.45 : 1, transition: "opacity 0.2s" }}>
               {/* V-H19: シリーズシンボルの透かし (本家のメーターはシリーズシンボルの上に重なる)。 */}
               <span className="pointer-events-none absolute -right-1 -top-4 select-none text-[64px] font-black leading-none text-white/[0.08]">{SERIES_MARK[CHAR_SERIES[s.data.charId]] ?? ""}</span>
               <div className="flex items-center justify-between gap-2">
-                <span className="fg-font text-sm font-bold truncate">
+                <span className={`fg-font text-sm font-bold truncate${s.data.rage ? " fg-rage-blink" : ""}`}>
                   {s.label} ・ {dispName}
                 </span>
                 <span className="flex items-center gap-0.5">
@@ -10507,18 +11064,19 @@ export default function FighterGame() {
               </div>
               <div className="flex items-end gap-2">
                 {/* V-H19: ％の横に斜めポートレート (本家は angled portrait)。 */}
-                <span className="mb-0.5 shrink-0 overflow-hidden rounded-lg" style={{ transform: "skewX(-8deg)" }}>
+                <span className={`mb-0.5 shrink-0 overflow-hidden rounded-lg${s.data.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(-8deg)" }}>
                   <PortraitCanvas charId={s.data.charId} size={44} face filter={colorFilterFor(s.data.charId, i === 0 ? colP1 : colP2)} />
                 </span>
-                <div className="fg-font text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor(s.data.damage) }}>
-                  <span key={`${s.data.damage}-${hud.ko?.seq ?? 0}`} className={`fg-dmg-pop${koBurst ? " fg-ko-burst" : winnerFlame ? " fg-winner-flame" : ""}`}>{s.data.damage.toFixed(1)}</span>
-                  <span className="text-sm font-bold opacity-70">%</span>
+                {/* O-HP: 体力制では残り HP (HP 123) を出す。色は受けたダメージで決める。 */}
+                <div className="fg-font text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor((hud.staminaHp ?? 0) > 0 ? (hud.staminaHp ?? 0) - (s.data.hp ?? 0) : s.data.damage) }}>
+                  <span key={`${(hud.staminaHp ?? 0) > 0 ? `hp${s.data.hp ?? 0}` : s.data.damage}-${hud.ko?.seq ?? 0}`} className={`fg-dmg-pop${koBurst ? " fg-ko-burst" : winnerFlame ? " fg-winner-flame" : ""}`}>{(hud.staminaHp ?? 0) > 0 ? `HP ${Math.max(0, Math.round(s.data.hp ?? 0))}` : s.data.damage.toFixed(1)}</span>
+                  {(hud.staminaHp ?? 0) > 0 ? null : <span className="text-sm font-bold opacity-70">%</span>}
                 </div>
               </div>
               <div className="h-2 rounded-full mt-1 overflow-hidden bg-black/30">
                 <div
                   className="h-full rounded-full transition-all"
-                  style={{ width: `${Math.min(100, s.data.damage / 2)}%`, background: s.color }}
+                  style={{ width: `${(hud.staminaHp ?? 0) > 0 ? Math.max(0, Math.min(100, ((s.data.hp ?? 0) / (hud.staminaHp ?? 1)) * 100)) : Math.min(100, s.data.damage / 2)}%`, background: s.color }}
                 />
               </div>
               {s.data.charId === "steve" && s.data.steve ? <SteveHudRow data={s.data.steve} /> : null}

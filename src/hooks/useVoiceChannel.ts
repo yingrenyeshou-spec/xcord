@@ -85,7 +85,24 @@ export function useVoiceChannel() {
   const peerLeftHandlerRef = useRef<((payload: any) => void) | null>(null);
   const soundboardHandlerRef = useRef<((payload: any) => void) | null>(null);
 
+  // #5: ソケットリスナーの共通解除。cleanup() と leave() の両方から使う。
+  // 以前は leave() だけが ref 経由で外しており、参加拒否 (onJoinDenied) の
+  // 経路では cleanup() が s.off() をしなかったため、次回参加時に
+  // シグナリングが二重処理されるリークがあった。
+  const detachListeners = useCallback(() => {
+    const s = getSocket();
+    if (voiceStateHandlerRef.current) s.off("voice:state", voiceStateHandlerRef.current);
+    if (peerJoinedHandlerRef.current) s.off("voice:peer-joined", peerJoinedHandlerRef.current);
+    if (signalHandlerRef.current) s.off("voice:signal", signalHandlerRef.current);
+    if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
+    if (joinDeniedHandlerRef.current) s.off("voice:join-denied", joinDeniedHandlerRef.current);
+    if (soundboardHandlerRef.current) s.off("soundboard:played", soundboardHandlerRef.current);
+    s.off("voice:audio-changed");
+    s.off("voice:audio-level");
+  }, []);
+
   const cleanup = useCallback(() => {
+    detachListeners();
     iceRecoveryTimersRef.current.forEach((t) => window.clearTimeout(t));
     iceRecoveryTimersRef.current.clear();
     iceRestartAttemptsRef.current.clear();
@@ -94,7 +111,7 @@ export function useVoiceChannel() {
     pendingCandidatesRef.current.clear();
     setPeers([]);
     setJoined(false);
-  }, []);
+  }, [detachListeners]);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
   // さらに iceRestart 付き offer を送り直す (restartIce() だけでは
@@ -150,7 +167,11 @@ export function useVoiceChannel() {
       }
     };
     pc.ontrack = (e) => {
-      setPeers((prev) => prev.map((p) => p.socketId === targetSocketId ? { ...p, stream: e.streams[0] } : p));
+      // #1(b): ストリーム無しで追加されたトラックは e.streams が空になる。
+      // その場合に既存の peer.stream を undefined で上書きすると、その人の
+      // 音声再生 (<video srcObject>) まで止まってしまうため上書きしない。
+      const incoming = e.streams[0];
+      setPeers((prev) => prev.map((p) => p.socketId === targetSocketId ? { ...p, stream: incoming ?? p.stream } : p));
     };
     // A2 (2026-11-19): 以前は onconnectionstatechange が無く、ICE 失敗時に
     // 古いストリームのままタイルが残っていた。failed/disconnected 時に再接続を
@@ -235,41 +256,62 @@ export function useVoiceChannel() {
       setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, speakingLevel: Math.min(1, Math.max(0, Number(level) || 0)) } : p)));
     };
     const onPeerJoined = async ({ socketId, userId: peerUserId }: any) => {
-      const pc = createPC(socketId, channelId, stream, userId);
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      s.emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+      // #15: offer 作成・送信の失敗を握りつぶさない。未処理の rejected promise
+      // になると無言で接続が止まるため、失敗時はピアを外してトーストを出す。
+      try {
+        const pc = createPC(socketId, channelId, stream, userId);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        s.emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+      } catch {
+        dropPeer(socketId);
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+      }
     };
     const onSignal = async ({ fromSocketId, signal }: any) => {
-      let pc = pcsRef.current.get(fromSocketId);
-      if (!pc) pc = createPC(fromSocketId, channelId, stream, userId);
-      // 先に届いた ICE 候補を offer／answer 適用後に流し込む（DM通話と同じ方式）。
-      const flushPendingCandidates = async () => {
-        const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
-        for (const candidate of pending) {
-          try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
-        }
-        pendingCandidatesRef.current.delete(fromSocketId);
-      };
-      if (signal.type === "offer") {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-        await flushPendingCandidates();
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, signal: { type: "answer", sdp: answer } });
-      } else if (signal.type === "answer") {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-        await flushPendingCandidates();
-      } else if (signal.type === "candidate") {
-        // ICE 候補が remote SDP より先に届くことがある。未設定時はキューし、
-        // offer／answer 適用後に流し込む。黙って捨てると接続が間欠的に失敗する。
-        if (!pc.remoteDescription) {
+      // #15: setRemoteDescription / createAnswer 等の失敗を握りつぶさない。
+      try {
+        let pc = pcsRef.current.get(fromSocketId);
+        if (!pc) pc = createPC(fromSocketId, channelId, stream, userId);
+        // 先に届いた ICE 候補を offer／answer 適用後に流し込む（DM通話と同じ方式）。
+        const flushPendingCandidates = async () => {
           const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
-          pending.push(signal.candidate);
-          pendingCandidatesRef.current.set(fromSocketId, pending);
-        } else {
-          try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+          for (const candidate of pending) {
+            try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
+          }
+          pendingCandidatesRef.current.delete(fromSocketId);
+        };
+        if (signal.type === "offer") {
+          // 再接続後の再 offer 時に、古い PC に未完了のローカル offer が残って
+          // いると setRemoteDescription が InvalidStateError になる。
+          // そのままでは復帰できないため作り直す (glare 時は相手の offer を優先)。
+          if (pc.signalingState !== "stable") {
+            pc.close();
+            pcsRef.current.delete(fromSocketId);
+            pc = createPC(fromSocketId, channelId, stream, userId);
+          }
+          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await flushPendingCandidates();
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, signal: { type: "answer", sdp: answer } });
+        } else if (signal.type === "answer") {
+          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await flushPendingCandidates();
+        } else if (signal.type === "candidate") {
+          // ICE 候補が remote SDP より先に届くことがある。未設定時はキューし、
+          // offer／answer 適用後に流し込む。黙って捨てると接続が間欠的に失敗する。
+          if (!pc.remoteDescription) {
+            const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+            pending.push(signal.candidate);
+            pendingCandidatesRef.current.set(fromSocketId, pending);
+          } else {
+            try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+          }
         }
+      } catch {
+        dropPeer(fromSocketId);
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
       }
     };
     const onPeerLeft = ({ socketId }: any) => {
@@ -344,14 +386,7 @@ export function useVoiceChannel() {
   const leave = useCallback(() => {
     const s = getSocket();
     if (channelIdRef.current) s.emit("voice:leave", { channelId: channelIdRef.current });
-    if (voiceStateHandlerRef.current) s.off("voice:state", voiceStateHandlerRef.current);
-    if (peerJoinedHandlerRef.current) s.off("voice:peer-joined", peerJoinedHandlerRef.current);
-    if (signalHandlerRef.current) s.off("voice:signal", signalHandlerRef.current);
-    if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
-    if (joinDeniedHandlerRef.current) s.off("voice:join-denied", joinDeniedHandlerRef.current);
-    if (soundboardHandlerRef.current) s.off("soundboard:played", soundboardHandlerRef.current);
-    s.off("voice:audio-changed");
-    s.off("voice:audio-level");
+    detachListeners();
     // localStream (state) ではなく localStreamRef を参照する。state はクロージャ経由で
     // 古い値を掴んだままになりうるため、明示的に leave() を呼ばない経路(アンマウント等)で
     // マイクが停止されないバグの原因になっていた。ref は常に最新のストリームを指す。
@@ -362,7 +397,7 @@ export function useVoiceChannel() {
     localStreamRef.current = null;
     setLocalStream(null);
     cleanup();
-  }, [cleanup]);
+  }, [cleanup, detachListeners]);
 
   const toggleVideo = useCallback(async () => {
     const stream = localStreamRef.current;
@@ -389,7 +424,20 @@ export function useVoiceChannel() {
           }
         }
       } catch {
-        return; // カメラへのアクセスを許可できなかった場合は何もしない
+        // #16: 再ネゴシエーション (createOffer 等) の失敗時は、追加済みの
+        // トラックを戻さないとカメラが付いたまま UI だけ OFF 表示になる。
+        // 取得済みのトラックを各 PC・ローカルストリームから外して止める。
+        // (getUserMedia 自体の失敗時は track が無く何もしない)
+        if (track) {
+          stream.removeTrack(track);
+          for (const pc of pcsRef.current.values()) {
+            const sender = pc.getSenders().find((s) => s.track === track);
+            if (sender) { try { pc.removeTrack(sender); } catch {} }
+          }
+          track.stop();
+          setLocalStream(new MediaStream(stream.getTracks()));
+        }
+        return; // カメラへのアクセスを許可できなかった場合も何もしない
       }
     }
 
@@ -442,7 +490,11 @@ export function useVoiceChannel() {
       for (const pc of pcsRef.current.values()) {
         const sender = pc.getSenders().find((s) => s.track?.kind === "video");
         if (sender) await sender.replaceTrack(screenTrack);
-        else pc.addTrack(screenTrack);
+        // #1(a): ストリーム無しで addTrack すると受信側の ontrack で
+        // e.streams が空になり、既存ストリーム (音声含む) が undefined で
+        // 上書きされて共有者の声が止まる。ローカルストリームを渡すことで
+        // 受信側は音声＋画面の入ったストリームを受け取る。
+        else pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
       }
       // ブラウザ標準の「共有を停止」ボタンが押された場合にも追従する
       screenTrack.onended = () => { stopScreenShare(); };

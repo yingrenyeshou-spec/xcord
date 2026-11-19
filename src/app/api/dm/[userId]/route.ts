@@ -232,12 +232,18 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     safeReplyToId = replyTarget.id;
   }
 
+  // 2026-11-19 13:41 #9: 作成と配信で try/catch を分ける。
+  // 作成自体が失敗した場合は従来通り 500 (下の catch)。
+  // 配信ステップ (ensureDMRequest / pushDmMessage) の失敗では 500 を
+  // 返さない。メッセージは保存済みのため、作成済みメッセージを 200 で
+  // 返し、再送による重複送信と「送信に失敗しました」の誤表示を防ぐ。
+  let dm;
   try {
     // 消えるメッセージ: 送信者のこの会話での設定が > 0 なら expiresAt を付ける。
     // 本文は保存時に暗号化する (空文字は画像のみメッセージのため暗号化しない)。
     const expiresAt = await getDmExpiresAt(session.user.id, params.userId);
     const storedContent = content ? encrypt(content) : content;
-    const dm = await prisma.$transaction(async (tx) =>
+    dm = await prisma.$transaction(async (tx) =>
       tx.directMessage.create({
         data: {
           senderId: session.user.id,
@@ -254,15 +260,22 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
         },
       })
     );
+  } catch (error) {
+    return prismaErrorResponse(error, "dm.create");
+  }
 
-    // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
-    const view = decryptMessage({ ...dm, reactions: [] });
+  // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
+  const view = decryptMessage({ ...dm, reactions: [] });
+  try {
     // フォロー外からの DM はメッセージ申請になる（承認されるまで相手の一覧に出ない）。
     // 承認前の本文がトースト等に漏れないよう、申請を先に作ってから配信する。
     await ensureDMRequest(session.user.id, params.userId);
     await pushDmMessage(view);
-    return NextResponse.json(view);
-  } catch (error) {
-    return prismaErrorResponse(error, "dm.create");
+  } catch (deliveryError) {
+    // 配信の失敗はメッセージ自体の保存を無かったことにしない。
+    // ソケット未配信の分は次回の一覧取得で拾えるため、ここでは握りつぶして
+    // 作成済みメッセージを 200 で返す。
+    console.error("[dm.create] delivery failed, message already saved", deliveryError);
   }
+  return NextResponse.json(view);
 }

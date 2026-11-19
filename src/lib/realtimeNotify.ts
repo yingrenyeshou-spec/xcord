@@ -255,6 +255,38 @@ export async function pushDmReaction(senderId: string, receiverId: string, data:
   }
 }
 
+/**
+ * グループへの招待を、グループ部屋の全員へ即時反映する
+ * (2026-11-19 13:41 #4)。ペイロードはページ班との取り決め通り
+ * { groupId, userId }。招待された本人のソケットはまだ部屋に
+ * 入っていない場合があるため、通知は別途 pushNotification で送る。
+ */
+export function pushGroupMemberAdded(conversationId: string, userId: string) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !conversationId || !userId) return;
+    io.to(`group:${conversationId}`).emit("group:member-added", { groupId: conversationId, userId });
+  } catch (err) {
+    console.error("[pushGroupMemberAdded] failed", err);
+  }
+}
+
+/**
+ * グループ名・アイコン・onlyAdminsInvite・プライバシーの変更を、
+ * グループ部屋の全員へ即時反映する (2026-11-19 13:41 #12)。
+ * ペイロードはページ班との取り決め通り { groupId }。
+ * クライアント側は group:updated を受けて mutateGroup() する。
+ */
+export function pushGroupUpdated(conversationId: string) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !conversationId) return;
+    io.to(`group:${conversationId}`).emit("group:updated", { groupId: conversationId });
+  } catch (err) {
+    console.error("[pushGroupUpdated] failed", err);
+  }
+}
+
 export function pushGroupMessage(conversationId: string, message: any) {
   // 本文は保存時に暗号化されているため、ソケット配信では復号したものを送る
   // (decrypt は平文をそのまま返すので、呼び出し側で復号済みでも安全)。

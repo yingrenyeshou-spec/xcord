@@ -185,6 +185,22 @@ export async function PATCH(req: Request) {
     }
     throw err;
   }
+  // パスワード変更時は、他の端末のログインセッションとアカウント切替トークンを
+  // すべて無効化する (乗っ取りに気づいて変えても攻撃者のセッションが生き続ける
+  // のを防ぐ)。現在のセッションだけは残し、変更直後にログアウトさせない。
+  // JWT 自体は 30 日有効だが、session コールバックが LoginSession の存在を
+  // 毎回確認するため、削除されたセッションの JWT は API で 401 になる。
+  if (body.newPassword) {
+    const currentSid = (session.user as any).sid as string | undefined;
+    await prisma.$transaction([
+      prisma.loginSession.deleteMany({
+        where: currentSid
+          ? { userId: session.user.id, id: { not: currentSid } }
+          : { userId: session.user.id },
+      }),
+      prisma.accountSwitchToken.deleteMany({ where: { userId: session.user.id } }),
+    ]);
+  }
   // 在席情報はAPI(DB)を正として、Socket.IOサーバー側へ直接反映する
   if (typeof data.hideOnlineStatus === "boolean" || typeof data.status === "string") {
     pushPresenceSettings(session.user.id, { hidden: data.hideOnlineStatus, status: data.status });
@@ -192,4 +208,78 @@ export async function PATCH(req: Request) {
   // パスワードハッシュなどの機密項目をレスポンスに含めない
   const { passwordHash: _ph, ...safeUser } = updated as any;
   return NextResponse.json({ ok: true, user: safeUser });
+}
+
+export async function DELETE(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // パスワード総当たりを防ぐため、1時間に5回まで。
+  if (isRateLimited(`account-delete:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "削除の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+  let body: any = null;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const currentPassword = typeof body?.currentPassword === "string" ? body.currentPassword : "";
+  const me = await prisma.user.findUnique({ where: { id: session.user.id } });
+  if (!me) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  const ok = await bcrypt.compare(currentPassword, me.passwordHash);
+  if (!ok) return NextResponse.json({ error: "現在のパスワードが違います" }, { status: 400 });
+
+  // 他のメンバーがいるサーバーのオーナーは削除できない。サーバーは ownerId が
+  // onDelete: Cascade のため、削除するとサーバーごと消えて他メンバーに影響する。
+  // 譲渡 (/api/servers/[id]/transfer) かサーバー削除を先に行ってもらう。
+  // メンバーが自分だけのサーバーはカスケードで一緒に消えて問題ない。
+  const ownedServers = await prisma.server.findMany({
+    where: { ownerId: session.user.id },
+    select: { id: true, name: true, _count: { select: { members: true } } },
+  });
+  const blocking = ownedServers.filter((s) => s._count.members > 1);
+  if (blocking.length > 0) {
+    return NextResponse.json(
+      { error: `他のメンバーがいるサーバーのオーナーのため削除できません。先にサーバーを譲渡または削除してください: ${blocking.map((s) => s.name).slice(0, 3).join("、")}` },
+      { status: 400 },
+    );
+  }
+
+  // 自分が作ったグループは作成者を他のメンバーへ譲る (グループ自体は残す)。
+  // 譲らないと creatorId が onDelete: Cascade でグループごと消えてしまう。
+  // 譲る相手がいないグループはカスケードで一緒に消えて問題ない。
+  const createdGroups = await prisma.groupConversation.findMany({
+    where: { creatorId: session.user.id },
+    select: { id: true },
+  });
+  const myId = session.user.id;
+
+  await prisma.$transaction(
+    async (tx) => {
+      for (const g of createdGroups) {
+        const next = await tx.groupMember.findFirst({
+          where: { conversationId: g.id, userId: { not: myId } },
+          orderBy: [{ isAdmin: "desc" }, { joinedAt: "asc" }],
+          select: { userId: true },
+        });
+        if (next) {
+          await tx.groupConversation.update({ where: { id: g.id }, data: { creatorId: next.userId } });
+        }
+      }
+      // User への FK がない行はカスケードで消えないため、ここで明示的に掃除する。
+      // AccountRecoveryToken はあえて残す: 復旧フロー (/recover) がこの行を鍵に
+      // アカウントを再作成するため。消すと復旧が不可能になる。
+      await tx.gameResult.deleteMany({ where: { userId: myId } });
+      await tx.fighterRating.deleteMany({ where: { userId: myId } });
+      await tx.stageSpeaker.deleteMany({ where: { userId: myId } });
+      await tx.postMention.deleteMany({ where: { userId: myId } });
+      // 投稿・DM・フォロー・通知・セッション等はすべて onDelete: Cascade/SetNull で
+      // 連鎖削除される (LoginSession が消えるため、残った JWT も API で 401 になる)。
+      await tx.user.delete({ where: { id: myId } });
+    },
+    { maxWait: 10_000, timeout: 60_000 },
+  );
+
+  return NextResponse.json({ ok: true });
 }

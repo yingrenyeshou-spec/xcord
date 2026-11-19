@@ -33,6 +33,30 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため通話できません" }, { status: 403 });
+  // 2026-11-19 13:41 #7: 同一ペアで呼び出し中 (ringing) のログがあれば
+  // 新規作成せずそれを返す。2タブ・API直叩きでの重複ログを防ぐ。
+  // 向きは問わない (A→B の呼び出し中に B→A が来ても同じ通話)。
+  // 90 秒以上前の ringing は陳腐化 (E5 の掃除対象) のため再利用しない。
+  // 重複チェックをレート制限より先に行うため、重複 POST は 5回/分の
+  // 枠を消費しない。返した callId はクライアントがそのまま使い、
+  // GlobalCallManager が同一 callId の着信を弾くため着信モーダルも
+  // 二重にならない。
+  const ringingCutoff = new Date(Date.now() - 90 * 1000);
+  const existingRinging = await prisma.dMCallLog.findFirst({
+    where: {
+      status: "ringing",
+      startedAt: { gt: ringingCutoff },
+      OR: [
+        { fromId: session.user.id, toId: target.id },
+        { fromId: target.id, toId: session.user.id },
+      ],
+    },
+    orderBy: { startedAt: "desc" },
+    select: { id: true, video: true },
+  });
+  if (existingRinging) {
+    return NextResponse.json({ ok: true, video: existingRinging.video, callId: existingRinging.id, alreadyRinging: true });
+  }
   // 通話開始の連打で相手の着信モーダルを埋めたり DMCallLog を増やしたり
   // できないよう、発信者ごとに 5 回/分に制限する。
   if (await isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {

@@ -7,22 +7,34 @@ import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import AiUsagePanel from "@/components/admin/AiUsagePanel";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// API が { error } を返したら throw する。返された { error } オブジェクトを
+// そのまま data にすると、描画側の .map/.filter が TypeError でページ全体が
+// クラッシュするため (SWR の error として扱い、data は undefined のままにする)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    const err: any = new Error(body?.error || `読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 export default function AdminPage() {
-  const { data: session } = useSession();
-  const { data: tickets, mutate } = useSWR("/api/support", fetcher);
+  const { data: session, status } = useSession();
+  const { data: tickets, error: ticketsError, mutate } = useSWR("/api/support", fetcher);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [newPw, setNewPw] = useState("");
   const [msg, setMsg] = useState("");
   const [q, setQ] = useState("");
-  const { data: users, mutate: mutateUsers } = useSWR(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, fetcher);
+  const { data: users, error: usersError, mutate: mutateUsers } = useSWR(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, fetcher);
   const [broadcastText, setBroadcastText] = useState("");
   const [broadcasting, setBroadcasting] = useState(false);
-  const { data: updateNotes, mutate: mutateUpdateNotes } = useSWR("/api/admin/update-notes", fetcher);
-  const { data: reportsData, mutate: mutateReports } = useSWR("/api/admin/reports", fetcher);
+  const { data: updateNotes, error: updateNotesError, mutate: mutateUpdateNotes } = useSWR("/api/admin/update-notes", fetcher);
+  const { data: reportsData, error: reportsError, mutate: mutateReports } = useSWR("/api/admin/reports", fetcher);
   const openReports: any[] = reportsData?.reports || [];
-  const { data: verificationRequests, mutate: mutateVerification } = useSWR("/api/admin/verification-requests", fetcher);
+  const { data: verificationRequests, error: verificationError, mutate: mutateVerification } = useSWR("/api/admin/verification-requests", fetcher);
   const pendingVerification: any[] = (verificationRequests || []).filter((r: any) => r.status === "pending");
   const reviewedVerification: any[] = (verificationRequests || []).filter((r: any) => r.status !== "pending");
   const reviewVerification = async (id: string, action: "approve" | "reject") => {
@@ -53,8 +65,36 @@ export default function AdminPage() {
   const [publishingNow, setPublishingNow] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
 
-  if (!session?.user?.isAdmin) {
+  // 入場ゲートは JWT の isAdmin クレームでは判定しない。あれはログイン時の値が
+  // 最大 30 日残るため、昇格した管理者が入れず、剥奪された管理者が見続ける。
+  // 代わりに DB 確認済みの管理者 API (/api/admin/users) の成否で判定する
+  // (requireAdminSession が毎回 DB の isAdmin を読み直す)。
+  // セッション読込中や API 読込中はゲートを出さず、読込中表示にする
+  // (本物の管理者に一瞬「管理者専用ページです」を見せない)。
+  const usersDenied = (usersError as any)?.status === 403;
+  const adminConfirmed = Array.isArray(users);
+  const loadError = usersError || ticketsError || updateNotesError || reportsError || verificationError;
+  const retryAll = () => {
+    mutate();
+    mutateUsers();
+    mutateUpdateNotes();
+    mutateReports();
+    mutateVerification();
+  };
+
+  if (status === "loading" || (!adminConfirmed && !loadError && !usersDenied)) {
+    return <div className="p-8 text-muted">読み込み中...</div>;
+  }
+  if (!session?.user || usersDenied) {
     return <div className="p-8 text-red-400">管理者専用ページです</div>;
+  }
+  if (!adminConfirmed) {
+    return (
+      <div className="p-8 space-y-3">
+        <div className="text-red-400">管理者データの読み込みに失敗しました。{loadError?.message || ""}</div>
+        <button className="btn" onClick={retryAll}>再読み込み</button>
+      </div>
+    );
   }
 
   const resolve = async (id: string) => {
@@ -148,6 +188,12 @@ export default function AdminPage() {
         <p className="text-sm text-muted mt-1">認証バッジの付与、全体通知ツイート、サポート対応、AIプロバイダの使用量・切替設定を行えます。</p>
       </div>
       {msg && <div className="p-2 rounded bg-yellow-500/20 text-yellow-300 text-sm">{msg}</div>}
+      {loadError && (
+        <div className="p-2 rounded bg-red-500/20 text-red-300 text-sm flex items-center justify-between gap-3 flex-wrap">
+          <span>一部のデータの読み込みに失敗しました。{loadError?.message || ""}</span>
+          <button className="btn-ghost border border-app text-sm shrink-0" onClick={retryAll}>再読み込み</button>
+        </div>
+      )}
 
       <AiUsagePanel />
 

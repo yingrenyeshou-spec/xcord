@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { DISAPPEAR_SECONDS_OPTIONS } from "@/lib/dmPrivacy";
+import { pushGroupUpdated } from "@/lib/realtimeNotify";
 
 // GET /api/groups/[id]/privacy — 自分のこのグループでのプライバシー設定。
 // POST /api/groups/[id]/privacy { disappearSeconds?, screenshotProtection? } — 変更。
@@ -55,6 +56,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
     data,
   });
+  // 2026-11-19 13:41 #12: プライバシー変更を他のメンバーが見ている画面へ
+  // 即時反映する (group:updated → mutateGroup())。設定自体は
+  // メンバーごとの行だが、画面側の再取得で表示を揃えるための合図になる。
+  pushGroupUpdated(params.id);
   return NextResponse.json({
     level: updated.notifyLevel,
     disappearSeconds: updated.disappearSeconds,

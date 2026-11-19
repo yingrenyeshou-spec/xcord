@@ -193,44 +193,79 @@ export function useWebRTCCall() {
     const s = getSocket();
     s.emit("call:join", { callId, userId: myUserId });
 
+    // #2: ソケットの一瞬の切断で通話が即終了しないよう、再接続時に
+    // call:join を再送してルームへ復帰させる。サーバー側は disconnect 時に
+    // call:peer-left を8秒遅らせるため、その間に戻れば相手側に終了が
+    // 伝わらず通話が続く。通話中でなければ送らない (callIdRef が
+    // 立っている間のみ。endCall/cleanup でリスナーごと外れる)。
+    // getSocket() は同一ソケットを返すため再接続でもこのハンドラが生きる。
+    const onConnect = () => {
+      const cid = callIdRef.current;
+      const uid = myUserIdRef.current;
+      if (!cid || !uid) return;
+      s.emit("call:join", { callId: cid, userId: uid });
+    };
+    s.on("connect", onConnect);
+
     const onPeerJoined = async ({ socketId }: { socketId: string }) => {
-      const pc = createPeerConnection(socketId, callId, stream);
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      s.emit("call:signal", { callId, targetSocketId: socketId, userId: myUserId, signal: { type: "offer", sdp: offer } });
+      // #15: offer 作成・送信の失敗を握りつぶさない。失敗時はピアを外して
+      // トーストを出す (無言で接続が止まるのを防ぐ)。
+      try {
+        const pc = createPeerConnection(socketId, callId, stream);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        s.emit("call:signal", { callId, targetSocketId: socketId, userId: myUserId, signal: { type: "offer", sdp: offer } });
+      } catch {
+        dropPeer(socketId);
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+      }
     };
 
     const onSignal = async ({ fromSocketId, signal }: { fromSocketId: string; signal: any }) => {
-      let pc = pcsRef.current.get(fromSocketId);
-      if (!pc) pc = createPeerConnection(fromSocketId, callId, stream);
-      if (signal.type === "offer") {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-        const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
-        for (const candidate of pending) {
-          try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
-        }
-        pendingCandidatesRef.current.delete(fromSocketId);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        s.emit("call:signal", { callId, targetSocketId: fromSocketId, userId: myUserId, signal: { type: "answer", sdp: answer } });
-      } else if (signal.type === "answer") {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-        const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
-        for (const candidate of pending) {
-          try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
-        }
-        pendingCandidatesRef.current.delete(fromSocketId);
-      } else if (signal.type === "candidate") {
-        // ICE candidates can arrive before the remote SDP. Queue them until the
-        // remote description is installed; otherwise some networks fail with an
-        // intermittent "remote description is null" error.
-        if (!pc.remoteDescription) {
+      // #15: setRemoteDescription / createAnswer 等の失敗を握りつぶさない。
+      try {
+        let pc = pcsRef.current.get(fromSocketId);
+        if (!pc) pc = createPeerConnection(fromSocketId, callId, stream);
+        if (signal.type === "offer") {
+          // 再接続後の再 offer 時に、古い PC に未完了のローカル offer が残って
+          // いると setRemoteDescription が InvalidStateError になる。
+          // そのままでは復帰できないため作り直す (glare 時は相手の offer を優先)。
+          if (pc.signalingState !== "stable") {
+            pc.close();
+            pcsRef.current.delete(fromSocketId);
+            pc = createPeerConnection(fromSocketId, callId, stream);
+          }
+          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
           const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
-          pending.push(signal.candidate);
-          pendingCandidatesRef.current.set(fromSocketId, pending);
-        } else {
-          try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+          for (const candidate of pending) {
+            try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
+          }
+          pendingCandidatesRef.current.delete(fromSocketId);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          s.emit("call:signal", { callId, targetSocketId: fromSocketId, userId: myUserId, signal: { type: "answer", sdp: answer } });
+        } else if (signal.type === "answer") {
+          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+          for (const candidate of pending) {
+            try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch {}
+          }
+          pendingCandidatesRef.current.delete(fromSocketId);
+        } else if (signal.type === "candidate") {
+          // ICE candidates can arrive before the remote SDP. Queue them until the
+          // remote description is installed; otherwise some networks fail with an
+          // intermittent "remote description is null" error.
+          if (!pc.remoteDescription) {
+            const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+            pending.push(signal.candidate);
+            pendingCandidatesRef.current.set(fromSocketId, pending);
+          } else {
+            try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
+          }
         }
+      } catch {
+        dropPeer(fromSocketId);
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
       }
     };
 
@@ -248,6 +283,7 @@ export function useWebRTCCall() {
       s.off("call:peer-joined", onPeerJoined);
       s.off("call:signal", onSignal);
       s.off("call:peer-left", onPeerLeft);
+      s.off("connect", onConnect);
     };
     listenersCleanupRef.current = off;
     return off;
@@ -283,7 +319,20 @@ export function useWebRTCCall() {
           }
         }
       } catch {
-        return; // カメラへのアクセスを許可できなかった場合は何もしない
+        // #16: 再ネゴシエーション (createOffer 等) の失敗時は、追加済みの
+        // トラックを戻さないとカメラが付いたまま UI だけ OFF 表示になる。
+        // 取得済みのトラックを各 PC・ローカルストリームから外して止める。
+        // (getUserMedia 自体の失敗時は track が無く何もしない)
+        if (track) {
+          stream.removeTrack(track);
+          for (const pc of pcsRef.current.values()) {
+            const sender = pc.getSenders().find((s) => s.track === track);
+            if (sender) { try { pc.removeTrack(sender); } catch {} }
+          }
+          track.stop();
+          setLocalStream(new MediaStream(stream.getTracks()));
+        }
+        return; // カメラへのアクセスを許可できなかった場合も何もしない
       }
     }
 

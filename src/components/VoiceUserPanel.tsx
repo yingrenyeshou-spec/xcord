@@ -25,7 +25,7 @@ const STATUS_OPTIONS: { value: Status; label: string }[] = [
 export default function VoiceUserPanel() {
   const { data: session } = useSession();
   const { data: me, mutate } = useSWR(session?.user ? "/api/me" : null, fetcher);
-  const { joined, audioEnabled, deafened, channelName, toggleAudio, toggleDeafen, leave } = useVoiceCall();
+  const { joined, audioEnabled, deafened, dmCallActive, channelName, toggleAudio, toggleDeafen, leave } = useVoiceCall();
   const displayName = me?.displayName || session?.user?.name || "";
   const username = me?.username || session?.user?.name || "";
 
@@ -100,16 +100,17 @@ export default function VoiceUserPanel() {
       <div className="flex items-center gap-0.5 shrink-0">
         <button
           onClick={toggleAudio}
-          disabled={deafened}
-          title={audioEnabled ? "マイクをミュート" : "ミュート解除"}
+          disabled={deafened || dmCallActive}
+          title={dmCallActive ? "DM通話中は通話画面のマイクボタンを使ってください" : (audioEnabled ? "マイクをミュート" : "ミュート解除")}
           className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${!deafened && audioEnabled ? "text-muted hover:bg-secondary hover:text-primary" : "text-red-400 hover:bg-secondary"}`}
         >
           {audioEnabled && !deafened ? <Mic size={16} /> : <MicOff size={16} />}
         </button>
         <button
           onClick={toggleDeafen}
-          title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${deafened ? "text-red-400 hover:bg-secondary" : "text-muted hover:bg-secondary hover:text-primary"}`}
+          disabled={dmCallActive}
+          title={dmCallActive ? "DM通話中は通話画面のボタンを使ってください" : (deafened ? "スピーカーミュートを解除" : "スピーカーをミュート")}
+          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${deafened ? "text-red-400 hover:bg-secondary" : "text-muted hover:bg-secondary hover:text-primary"}`}
         >
           <Headphones size={16} />
         </button>

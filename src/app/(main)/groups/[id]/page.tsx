@@ -210,7 +210,12 @@ export default function GroupChatPage() {
       const merged = [...olderMessages, ...safeMessages];
       const oldest = merged[0];
       const older = await fetcher(`/api/groups/${groupId}/messages?before=${encodeURIComponent(oldest.createdAt)}&beforeId=${encodeURIComponent(oldest.id)}`);
-      if (!Array.isArray(older)) return;
+      // 2026-11-19 13:41 #13: 非配列レスポンス（{error} 等）も失敗として
+      // トーストを出す。無言で return しない。
+      if (!Array.isArray(older)) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "過去メッセージの読み込みに失敗しました", kind: "discord" } }));
+        return;
+      }
       if (older.length < 50) setHasMoreHistory(false);
       if (older.length === 0) return;
       const prevIds = new Set(merged.map((m: any) => m.id));
@@ -220,6 +225,10 @@ export default function GroupChatPage() {
       requestAnimationFrame(() => {
         if (viewport) viewport.scrollTop = prevTop + (viewport.scrollHeight - prevHeight);
       });
+    } catch {
+      // 2026-11-19 13:41 #13: fetcher の throw（通信失敗・!ok）を
+      // 未処理の rejection にせず、失敗をトーストで知らせる。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "過去メッセージの読み込みに失敗しました", kind: "discord" } }));
     } finally {
       setLoadingMore(false);
     }
@@ -260,8 +269,13 @@ export default function GroupChatPage() {
     };
     // 自分がこのグループから削除されたら、部屋を抜けて案内を出す。
     // (サーバー側でもソケット部屋から外されるが、クライアント側でも確実に抜ける)
-    const onMemberRemoved = ({ conversationId }: any) => {
+    // サーバー側 (pushGroupMemberRemoved) は user:<removedUserId> にのみ
+    // { conversationId } を送るため、受信自体が「自分が外された」ことを
+    // 意味する。将来ペイロードに userId が付いた場合に備え、付いていれば
+    // 自分かどうかを確認する（他人がキックされても遷移しない）。
+    const onMemberRemoved = ({ conversationId, userId }: any) => {
       if (conversationId !== groupId) return;
+      if (userId && userId !== meId) return;
       s.emit("leave:group", groupId);
       // A1 (2026-11-19): そのグループの通話に参加中なら通話からも抜ける。
       // VoiceCallContext はレイアウト共有のため、パネルを閉じるだけでは
@@ -274,10 +288,30 @@ export default function GroupChatPage() {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループから削除されました", kind: "discord" } }));
       mutate();
       mutateGroup();
+      // 2026-11-19 13:41 #10: キックされた本人が使えない画面に残らないよう、
+      // 退出フロー (leaveGroup) と同じく /dm へ遷移する。
+      router.push("/dm");
     };
     const onCallState = (payload: any) => {
       if (payload?.groupId !== groupId) return;
       setCallParticipants(payload.participants || []);
+    };
+    // 2026-11-19 13:41 #12: グループ名・アイコン・onlyAdminsInvite・
+    // プライバシー変更はサーバーが group:updated ({ groupId }) を emit する。
+    // group:edited と同じ方式で mutateGroup() する。
+    const onGroupUpdated = (payload: any) => {
+      if (payload?.groupId !== groupId) return;
+      mutateGroup();
+    };
+    // 2026-11-19 13:41 #4: 招待時にサーバーが group:member-added
+    // ({ groupId, userId }) を emit する。メンバーリストと人数を更新し、
+    // 自分が招待された場合はトーストで知らせる。
+    const onMemberAdded = (payload: any) => {
+      if (payload?.groupId !== groupId) return;
+      mutateGroup();
+      if (payload?.userId === meId) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループに追加されました", kind: "discord" } }));
+      }
     };
     s.on("group:new", onNew);
     s.on("group:reaction", onReaction);
@@ -285,8 +319,10 @@ export default function GroupChatPage() {
     s.on("group:deleted", onDeleted);
     s.on("group:member-removed", onMemberRemoved);
     s.on("group:call-state", onCallState);
-    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); };
-  }, [groupId, mutate, mutateGroup, markRead, meId]);
+    s.on("group:updated", onGroupUpdated);
+    s.on("group:member-added", onMemberAdded);
+    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); s.off("group:updated", onGroupUpdated); s.off("group:member-added", onMemberAdded); };
+  }, [groupId, mutate, mutateGroup, markRead, meId, router]);
 
   // グループDMのリアクション（1:1 DM と同じトグルAPI）。
   const react = async (messageId: string, emoji: string) => {
@@ -678,6 +714,7 @@ export default function GroupChatPage() {
           ))}
           <AddMemberBox
             groupId={groupId}
+            memberIds={memberIds}
             onAdded={() => mutateGroup()}
             canInvite={isGroupAdmin || !group?.onlyAdminsInvite}
           />
@@ -805,7 +842,7 @@ function GroupMemberRow({
   );
 }
 
-function AddMemberBox({ groupId, onAdded, canInvite }: { groupId: string; onAdded: () => void; canInvite: boolean }) {
+function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: string; memberIds: string[]; onAdded: () => void; canInvite: boolean }) {
   const [q, setQ] = useState("");
   // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
   // クエリを SWR のキーにする (右レールと同じ方式)。
@@ -815,16 +852,35 @@ function AddMemberBox({ groupId, onAdded, canInvite }: { groupId: string; onAdde
     return () => window.clearTimeout(t);
   }, [q]);
   const { data: users } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  // 2026-11-19 13:41 #14: 検索結果から現メンバーを除く。追加済みの人を
+  // 招待しようとしても一覧に出ないため「成功」に見えない。
+  const memberIdSet = useMemo(() => new Set(memberIds || []), [memberIds]);
+  const visibleUsers = (Array.isArray(users) ? users : []).filter((u: any) => !memberIdSet.has(u.id));
 
   const add = async (userId: string) => {
-    const res = await fetch(`/api/groups/${groupId}/members`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId }),
-    });
-    if (res.ok) { setQ(""); onAdded(); }
-    else {
-      // 失敗時は無言にしない (セッション切れ等に気づけるようにする)。
+    const notifyFailed = (text: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
+    };
+    try {
+      const res = await fetch(`/api/groups/${groupId}/members`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId }),
+      });
       const data = await res.json().catch(() => ({}));
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メンバーの追加に失敗しました", kind: "discord" } }));
+      if (res.ok) {
+        // 2026-11-19 13:41 #14: サーバーが既存メンバーに
+        // { ok: true, alreadyMember: true } を返す場合は、追加できたように
+        // 見せないよう「すでにメンバーです」と知らせる。
+        if ((data as any)?.alreadyMember) {
+          notifyFailed("すでにメンバーです");
+          return;
+        }
+        setQ(""); onAdded();
+      } else {
+        // 失敗時は無言にしない (セッション切れ等に気づけるようにする)。
+        notifyFailed((data as any)?.error || "メンバーの追加に失敗しました");
+      }
+    } catch {
+      notifyFailed("メンバーの追加に失敗しました");
     }
   };
 
@@ -840,9 +896,9 @@ function AddMemberBox({ groupId, onAdded, canInvite }: { groupId: string; onAdde
     <div className="mt-3 border-t border-app pt-3">
       <div className="text-xs text-muted uppercase mb-1.5 flex items-center gap-1"><UserPlus size={12} /> メンバーを追加</div>
       <input className="input text-sm" placeholder="ユーザーを検索" value={q} onChange={(e) => setQ(e.target.value)} />
-      {debouncedQ && users?.length > 0 && (
+      {debouncedQ && visibleUsers.length > 0 && (
         <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
-          {users.map((u: any) => (
+          {visibleUsers.map((u: any) => (
             <button key={u.id} onClick={() => add(u.id)} className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-left text-sm">
               <Avatar src={u.avatarUrl} name={u.displayName} size={24} />
               {u.displayName}

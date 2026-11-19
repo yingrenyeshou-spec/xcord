@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { pushGroupMemberAdded, pushNotification } from "@/lib/realtimeNotify";
 
 // メンバー招待は既定で全員可能。onlyAdminsInvite が有効な場合はオーナー/管理人のみ。
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -16,7 +17,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }),
     prisma.groupConversation.findUnique({
       where: { id: params.id },
-      select: { creatorId: true, onlyAdminsInvite: true },
+      select: { creatorId: true, onlyAdminsInvite: true, name: true },
     }),
   ]);
   if (!me || !conversation) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
@@ -27,7 +28,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "このグループではメンバーの招待は管理人のみ行えます" }, { status: 403 });
   }
 
-  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  let body;
+  try {
+    body = (await parseJsonBody(req)) as Record<string, any> | null;
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const userId = String(body.userId || "");
   if (!userId) return NextResponse.json({ error: "userIdが必要です" }, { status: 400 });
@@ -48,10 +55,36 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const targetUser = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
   if (!targetUser) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
 
+  // 2026-11-19 13:41 #14: 招待前に既存メンバーか確認する。
+  // upsert({update:{}}) だけだと既存メンバーでも {ok:true} になり
+  // 「追加できた」ように見えてしまう。既存の場合は emit・通知を送らず
+  // { alreadyMember: true } を返す (#4 との連携)。
+  const existingMember = await prisma.groupMember.findUnique({
+    where: { conversationId_userId: { conversationId: params.id, userId } },
+    select: { userId: true },
+  });
+  if (existingMember) {
+    return NextResponse.json({ ok: true, alreadyMember: true });
+  }
+
   await prisma.groupMember.upsert({
     where: { conversationId_userId: { conversationId: params.id, userId } },
     update: {},
     create: { conversationId: params.id, userId },
   });
-  return NextResponse.json({ ok: true });
+  // 2026-11-19 13:41 #4: 招待をグループ部屋の全員へ即時反映し、
+  // 招待された本人へ通知を送る (キック時の pushGroupMemberRemoved や
+  // メッセージ送信時の通知ブロックと同じ方式)。招待された本人の
+  // ソケットはまだ部屋に入っていない場合があるため、emit だけでは届かず
+  // pushNotification (user:<id> 部屋) が必要。失敗しても招待自体は
+  // 成功しているため、レスポンスは待たずに返す。
+  pushGroupMemberAdded(params.id, userId);
+  pushNotification({
+    recipientId: userId,
+    type: "group_invite",
+    actorId: session.user.id,
+    entityId: params.id,
+    contextLabel: conversation.name || "グループ",
+  }).catch(() => {});
+  return NextResponse.json({ ok: true, alreadyMember: false });
 }

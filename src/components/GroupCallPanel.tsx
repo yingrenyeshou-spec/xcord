@@ -8,7 +8,7 @@ import type { VoicePeer } from "@/hooks/useVoiceChannel";
 import Avatar from "@/components/Avatar";
 import { usePeerVolume } from "@/hooks/usePeerVolume";
 
-function PeerTile({ peer }: { peer: VoicePeer }) {
+function PeerTile({ peer, deafened }: { peer: VoicePeer; deafened?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [volume, setVolume] = usePeerVolume(peer.userId);
   useEffect(() => {
@@ -17,13 +17,17 @@ function PeerTile({ peer }: { peer: VoicePeer }) {
   useEffect(() => {
     if (videoRef.current) videoRef.current.volume = volume;
   }, [volume, peer.stream]);
-  const showVideo = peer.video && peer.stream;
+  // #1: 音声のみ参加から画面共有を始めた相手は peer.video が false のまま
+  // (サーバーは voice:toggle-screenshare で video を立てない) ため、
+  // screenSharing も映像表示の条件に入れる。入れないと画面が映らない。
+  const showVideo = (peer.video || peer.screenSharing) && peer.stream;
   return (
     <div className="group relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
       <video
         ref={videoRef}
         autoPlay
         playsInline
+        muted={!!deafened}
         className="w-full h-full object-cover"
         style={{ display: showVideo ? "block" : "none" }}
       />
@@ -90,6 +94,7 @@ export default function GroupCallPanel({
   // ページ移動後に VoiceStatusBar が接続を表示できる。
   const {
     joined, localStream, peers, videoEnabled, audioEnabled, screenSharing,
+    deafened,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
     channelId: activeChannelId,
@@ -125,7 +130,7 @@ export default function GroupCallPanel({
       <div className="flex-1 overflow-y-auto p-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-w-5xl mx-auto">
           <LocalTile stream={localStream} video={videoEnabled} audio={audioEnabled} name={meDisplayName || meName} />
-          {peers.map((p) => <PeerTile key={p.socketId} peer={p} />)}
+          {peers.map((p) => <PeerTile key={p.socketId} peer={p} deafened={deafened} />)}
           {joined && peers.length === 0 && (
             <div className="text-center text-muted col-span-full mt-8">他のメンバーの参加を待っています…</div>
           )}

@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import MutedWordsManager from "@/components/MutedWordsManager";
@@ -892,6 +893,7 @@ export default function SettingsPage() {
             </div>
           </div>
           <RecoveryCodeCard />
+          <DeleteAccountCard username={me?.username} />
         </div>
           )}
         </div>
@@ -1039,6 +1041,71 @@ function RecoveryCodeCard() {
       )}
       {error && <div className="text-sm text-red-400">{error}</div>}
       <button className="btn" onClick={issue} disabled={issuing}>{issuing ? "発行中..." : "復旧コードを発行"}</button>
+    </div>
+  );
+}
+
+function DeleteAccountCard({ username }: { username?: string | null }) {
+  // アカウント削除。削除 API (DELETE /api/me) はパスワード確認付きで、
+  // 投稿・DM・フォロー・通知・セッション等をすべて連鎖削除する。
+  // 削除後は復旧ページへ移動する (signOut はしない。/recover が古い JWT
+  // Cookie を鍵に復旧するため、Cookie を消すと復旧できなくなる)。
+  const router = useRouter();
+  const [password, setPassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+
+  const remove = async () => {
+    if (!password) {
+      setError("現在のパスワードを入力してください");
+      return;
+    }
+    if (!confirm("本当にアカウントを削除しますか？投稿・DM・フォロー・サーバー参加など、すべてのデータが削除され、元に戻せません。")) return;
+    if (!confirm("最終確認です。削除すると投稿やDMはすべて消えます。復旧コードを発行済みの場合のみ、7日以内に復旧ページからアカウントを再作成できます（投稿等は戻りません）。削除しますか？")) return;
+    setDeleting(true);
+    setError("");
+    try {
+      const res = await fetch("/api/me", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: password }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || "削除に失敗しました");
+      // 端末に保存した切替用アカウント情報も消す (サーバー側の切替トークンは
+      // 削除 API が無効化済み)。
+      if (username) removeSavedAccount(username);
+      setDone(true);
+      setTimeout(() => router.replace("/recover"), 1200);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "削除に失敗しました");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  if (done) {
+    return (
+      <div className="card space-y-3">
+        <div className="font-bold text-red-400">アカウントを削除しました</div>
+        <div className="text-sm text-muted">復旧ページへ移動しています。復旧コードを発行済みの場合は、7日以内にそこからアカウントを再作成できます。</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="card space-y-3 border-red-500/30">
+      <div>
+        <div className="font-bold inline-flex items-center gap-2 text-red-400"><Trash2 size={16} /> アカウントを削除</div>
+        <div className="text-sm text-muted mt-1">投稿・DM・フォロー・サーバー参加など、すべてのデータが削除され、元に戻せません。他のメンバーがいるサーバーのオーナーの場合は、先にサーバーを譲渡または削除してください。復旧コードを発行済みの場合は、削除後7日以内に復旧ページからアカウントを再作成できます（投稿等は戻りません）。</div>
+      </div>
+      <div>
+        <label className="text-sm text-muted">現在のパスワード（確認用）</label>
+        <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="パスワード" autoComplete="current-password" />
+      </div>
+      {error && <div className="text-sm text-red-400">{error}</div>}
+      <button className="btn-ghost border border-red-500/50 text-red-400" onClick={remove} disabled={deleting}>{deleting ? "削除中..." : "アカウントを削除する"}</button>
     </div>
   );
 }

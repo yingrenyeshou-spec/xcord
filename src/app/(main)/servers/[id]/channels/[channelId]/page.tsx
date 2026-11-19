@@ -4139,7 +4139,10 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
     if (videoRef.current) videoRef.current.volume = volume;
   }, [volume, peer.stream]);
   const level = Math.min(1, Math.max(0, peer.speakingLevel || 0));
-  const showVideo = peer.video && peer.stream;
+  const showVideo = (peer.video || peer.screenSharing) && peer.stream;
+  // 2026-11-19 13:41 #1(c): 画面共有中は peer.video が false のままのため
+  // screenSharing も映像表示の条件に入れる。入れないと画面が映らない。
+  // (GroupCallPanel の PeerTile と同じ条件。voice:state で screenSharing が流れる)
   const ringAlpha = level > 0 ? Math.min(0.95, 0.45 + level * 1.4) : 0;
   const ringThickness = 2 + level * 3;
   return (

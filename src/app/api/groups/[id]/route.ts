@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody } from "@/lib/safeJson";
-import { pushGroupMemberRemoved } from "@/lib/realtimeNotify";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { pushGroupMemberRemoved, pushGroupUpdated } from "@/lib/realtimeNotify";
 import { groupNameSchema } from "@/lib/validation";
 import { safeHref } from "@/lib/safeHref";
 
@@ -37,7 +37,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
-  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  let body;
+  try {
+    body = (await parseJsonBody(req)) as Record<string, any> | null;
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.name === "string") {
@@ -61,6 +67,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.onlyAdminsInvite = body.onlyAdminsInvite;
   }
   const group = await prisma.groupConversation.update({ where: { id: params.id }, data });
+  // 2026-11-19 13:41 #12: 名前・アイコン・onlyAdminsInvite の変更を
+  // 他のメンバーが見ている画面へ即時反映する (group:updated → mutateGroup())。
+  pushGroupUpdated(params.id);
   return NextResponse.json(group);
 }
 
@@ -74,26 +83,45 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     select: { id: true, creatorId: true },
   });
   if (!conversation) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  const deleted = await prisma.groupMember.deleteMany({ where: { conversationId: params.id, userId: session.user.id } });
-  // 非メンバー(既に退出済み含む)の退出は 403。count を見ずに ok:true を返すと
-  // 誤操作が成功に見え、pushGroupMemberRemoved まで発火してしまう。
-  if (deleted.count === 0) {
-    return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
-  }
-  const remaining = await prisma.groupMember.count({ where: { conversationId: params.id } });
-  if (remaining === 0) {
-    await prisma.groupConversation.delete({ where: { id: params.id } }).catch(() => {});
-  } else if (conversation.creatorId === session.user.id) {
-    // オーナー退出時: 管理人を優先し、次に最古参の残りメンバーへ creatorId を自動譲渡する。
-    // 譲渡しないと管理人の任命・招待制限の変更が誰にもできなくなりグループが管理不能になる。
-    const successor = await prisma.groupMember.findFirst({
-      where: { conversationId: params.id },
-      orderBy: [{ isAdmin: "desc" }, { joinedAt: "asc" }],
-      select: { userId: true },
-    });
-    if (successor) {
-      await prisma.groupConversation.update({ where: { id: params.id }, data: { creatorId: successor.userId } });
+  // 2026-11-19 13:41 #11: 退出＋譲渡を $transaction で包む。
+  // 別クエリだった頃は、選ばれた後継者が findFirst と update の間に
+  // 退出すると creatorId が退出済みユーザーを指したままになり、
+  // グループがオーナー不在 (管理不能) になった。並走するグループ削除で
+  // update が P2025 → 500 になる問題も、updateMany / deleteMany
+  // (件数で結果を見るため行が無くても throw しない) で回避する。
+  const result = await prisma.$transaction(async (tx) => {
+    const deleted = await tx.groupMember.deleteMany({ where: { conversationId: params.id, userId: session.user.id } });
+    // 非メンバー(既に退出済み含む)の退出は 403。count を見ずに ok:true を返すと
+    // 誤操作が成功に見え、pushGroupMemberRemoved まで発火してしまう。
+    if (deleted.count === 0) return { notMember: true };
+    const remaining = await tx.groupMember.count({ where: { conversationId: params.id } });
+    if (remaining === 0) {
+      await tx.groupConversation.deleteMany({ where: { id: params.id } });
+    } else if (conversation.creatorId === session.user.id) {
+      // オーナー退出時: 管理人を優先し、次に最古参の残りメンバーへ creatorId を自動譲渡する。
+      // 譲渡しないと管理人の任命・招待制限の変更が誰にもできなくなりグループが管理不能になる。
+      // 後継者がまだメンバーであることを update の条件に含め、並走する退出で
+      // 譲渡が空振りしたら次の後継者を選び直す (最大で残り人数分まで試す)。
+      for (let attempt = 0; attempt < remaining; attempt++) {
+        const successor = await tx.groupMember.findFirst({
+          where: { conversationId: params.id },
+          orderBy: [{ isAdmin: "desc" }, { joinedAt: "asc" }],
+          select: { userId: true },
+        });
+        if (!successor) break;
+        const transferred = await tx.groupConversation.updateMany({
+          where: { id: params.id, members: { some: { userId: successor.userId } } },
+          data: { creatorId: successor.userId },
+        });
+        if (transferred.count > 0) break;
+        // 空振り = 後継者がこのトランザクションの直前に退出した。
+        // 次のループで findFirst が最新の残りメンバーを拾い直す。
+      }
     }
+    return { notMember: false };
+  });
+  if (result.notMember) {
+    return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
   // 退出した本人のソケットを group 部屋から外し、退出を通知する (キックと同じ経路)。
   // (内部で失敗しても退出自体は成功しているため、レスポンスは待たない)

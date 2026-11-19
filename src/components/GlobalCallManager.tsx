@@ -118,6 +118,13 @@ export default function GlobalCallManager() {
     };
   }, [meId]);
 
+  // #8: DM通話の開始・終了を VoiceCallContext (サイドバーの VoiceUserPanel)
+  // へ知らせる。サイドバーのミュート／スピーカーミュートはボイスチャンネル用
+  // のため、DM通話中は無効化して DM通話のマイクが止まらないようにする。
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall } }));
+  }, [activeCall]);
+
   // 発信側から呼ばれるグローバルイベント(DMページから起動)
   useEffect(() => {
     const handler = (e: any) => setActiveCall({ ...e.detail, autoStart: true });

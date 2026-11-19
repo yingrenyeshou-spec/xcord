@@ -28,7 +28,7 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
 
   const profileUser = await prisma.user.findUnique({
     where: { username: params.username.toLowerCase() },
-    select: { id: true, username: true, displayName: true },
+    select: { id: true, username: true, displayName: true, isPrivate: true },
   });
 
   if (!profileUser) {
@@ -37,6 +37,25 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
 
   const session = await getServerSession(authOptions);
   const viewerId = session?.user?.id || null;
+
+  // 鍵アカウントのフォロワー/フォロー中一覧は、本人・フォロワー・管理者以外には見せない
+  // (投稿と同じ canViewPrivateAccount 判定。フォロー申請中はフォロワーとして数えない)。
+  if (profileUser.isPrivate && viewerId !== profileUser.id) {
+    const [viewer, follow] = await Promise.all([
+      viewerId
+        ? prisma.user.findUnique({ where: { id: viewerId }, select: { isAdmin: true } })
+        : null,
+      viewerId
+        ? prisma.follow.findUnique({
+            where: { followerId_followingId: { followerId: viewerId, followingId: profileUser.id } },
+            select: { id: true },
+          })
+        : null,
+    ]);
+    if (!viewer?.isAdmin && !follow) {
+      return NextResponse.json({ error: "鍵アカウントのフォロワー一覧は見ることができません" }, { status: 403 });
+    }
+  }
 
   if (type === "following") {
     const rows = await prisma.follow.findMany({

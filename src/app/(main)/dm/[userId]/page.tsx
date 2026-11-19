@@ -83,10 +83,21 @@ export default function DMChatPage() {
   const savePrivacy = async (patch: { disappearSeconds?: number; screenshotProtection?: boolean }) => {
     const next = { disappearSeconds, screenshotProtection, ...patch };
     mutatePrivacy(next, { revalidate: false });
-    await fetch(`/api/dm/${otherId}/privacy`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
-    }).catch(() => {});
-    mutatePrivacy();
+    // 2026-11-19 13:41 #8: 失敗時は楽観更新をサーバー値へ戻し、無言にしない
+    // (隣の setNotifyLevel と同じ方式)。
+    try {
+      const res = await fetch(`/api/dm/${otherId}/privacy`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        mutatePrivacy();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "プライバシー設定の保存に失敗しました", kind: "discord" } }));
+      }
+    } catch {
+      mutatePrivacy();
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "プライバシー設定の保存に失敗しました", kind: "discord" } }));
+    }
   };
 
   // スクショ防止がオンの間は、ウィンドウからフォーカスが外れたりタブが
@@ -376,7 +387,10 @@ export default function DMChatPage() {
         setText("");
         setImages([]);
         setReplyTo(null);
-        mutate((prev: any[] = []) => [...prev, msg], { revalidate: false });
+        // 2026-11-19 13:41 #6: サーバーは pushDmMessage を await してから
+        // レスポンスを返すため、ソケットの dm:new が先に届くのが通常。
+        // onNew と同じく id で重複除去し、2重表示を防ぐ。
+        mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       } else if (res.status === 429) {
         alert(msg.error);
       } else {
@@ -662,8 +676,8 @@ export default function DMChatPage() {
         {(disappearSeconds > 0 || screenshotProtection) && (
           <div className="hidden sm:flex items-center gap-1.5 shrink-0">
             {disappearSeconds > 0 && (
-              <span className="flex items-center gap-1 rounded-full bg-tertiary px-2 py-1 text-xs text-muted" title={`消えるメッセージ: ${disappearLabel(disappearSeconds)}`}>
-                <Timer size={13} />{disappearLabel(disappearSeconds)}
+              <span className="flex items-center gap-1 rounded-full bg-tertiary px-2 py-1 text-xs text-muted" title={`消えるメッセージ: ${disappearLabel(disappearSeconds)}（自分の送信分のみ）`}>
+                <Timer size={13} />{disappearLabel(disappearSeconds)}（自分のみ）
               </span>
             )}
             {screenshotProtection && (

@@ -20,6 +20,8 @@ interface VoiceCallContextValue {
   audioEnabled: boolean;
   screenSharing: boolean;
   deafened: boolean;
+  /** DM通話中かどうか (GlobalCallManager が app:dm-call-state で知らせる)。 */
+  dmCallActive: boolean;
   noiseSuppression: boolean;
   toggleNoiseSuppression: () => void;
   pttEnabled: boolean;
@@ -53,12 +55,59 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   const [target, setTarget] = useState<VoiceCallTarget | null>(null);
   const targetRef = useRef<VoiceCallTarget | null>(null);
   const [deafened, setDeafened] = useState(false);
+  // #3: 再接続時に voice:join を再送するための直近の参加引数。
+  const lastJoinRef = useRef<{
+    userId: string;
+    name: string;
+    video: boolean;
+    extras?: { displayName?: string; avatarUrl?: string };
+  } | null>(null);
+  // #8: DM通話中かどうか。GlobalCallManager が app:dm-call-state で知らせる。
+  const [dmCallActive, setDmCallActive] = useState(false);
   // ミュート解除復元用: 「スピーカーをミュート」を押した時点でマイクがONだったかを覚えておく
   const micWasOnBeforeDeafenRef = useRef(false);
   // C-P1-4: 直近の自分のスピーカー状態（stage:speakers 受信時の変化検出用）。
   const prevSpeakerRef = useRef<boolean | null>(null);
   const voiceRef = useRef(voice);
   useEffect(() => { voiceRef.current = voice; });
+
+  // #3: ソケット再接続時に参加中のボイスチャンネルへ voice:join を再送する。
+  // ソケットオブジェクトは再接続でも同一のため、useVoiceChannel の
+  // リスナー (voice:state 等) は残っている。サーバー側の voiceRooms
+  // メンバーシップだけが切断時に消えるため、join の再送だけで復帰できる。
+  // 参加中でなければ送らない。video/audio は現在の状態を送る
+  // (参加後にカメラを付けた場合でもサーバー側の表示が戻らないようにする)。
+  useEffect(() => {
+    const s = getSocket();
+    const onConnect = () => {
+      const t = targetRef.current;
+      const v = voiceRef.current;
+      const args = lastJoinRef.current;
+      if (!t || !v.joined || !args) return;
+      s.emit("voice:join", {
+        channelId: t.channelId,
+        userId: args.userId,
+        name: args.name,
+        video: v.videoEnabled,
+        audio: v.audioEnabled,
+        displayName: args.extras?.displayName,
+        avatarUrl: args.extras?.avatarUrl,
+      });
+    };
+    s.on("connect", onConnect);
+    return () => {
+      s.off("connect", onConnect);
+    };
+  }, []);
+
+  // #8: DM通話の開始・終了を GlobalCallManager から受け取る。
+  useEffect(() => {
+    const onDmCallState = (e: Event) => {
+      setDmCallActive(!!(e as CustomEvent<{ active?: boolean }>).detail?.active);
+    };
+    window.addEventListener("app:dm-call-state", onDmCallState);
+    return () => window.removeEventListener("app:dm-call-state", onDmCallState);
+  }, []);
 
   // C-P1-4: ステージの昇格・降格を、チャンネルページにいなくても反映する。
   // StagePanel の強制ミュート effect はチャンネルページにいる場合のみ有効で、
@@ -121,12 +170,14 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     }
     targetRef.current = nextTarget;
     setTarget(nextTarget);
+    lastJoinRef.current = { userId, name, video, extras };
     try {
       await voice.join(nextTarget.channelId, userId, name, video, extras);
     } catch (e) {
       // 参加に失敗したら対象を戻す（VoiceStatusBar 等に残らないようにする）。
       targetRef.current = null;
       setTarget(null);
+      lastJoinRef.current = null;
       // マイク／カメラの許可拒否などをトーストで知らせる（CallModal と同じ文言）。
       window.dispatchEvent(new CustomEvent("app:toast", {
         detail: { text: "マイク・カメラへのアクセス、または通信の確立に失敗しました" },
@@ -139,6 +190,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     voice.leave();
     targetRef.current = null;
     setTarget(null);
+    lastJoinRef.current = null;
     prevSpeakerRef.current = null;
     // 切断時にスピーカーミュートをリセットする。再参加しても無音のままにならない。
     setDeafened(false);
@@ -186,6 +238,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         audioEnabled: voice.audioEnabled,
         screenSharing: voice.screenSharing,
         deafened,
+        dmCallActive,
         channelId: target?.channelId || null,
         channelName: target?.channelName || null,
         serverId: target?.serverId || null,
