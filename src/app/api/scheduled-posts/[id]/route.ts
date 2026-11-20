@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { contentSchema } from "@/lib/validation";
+import { POST_VISIBILITIES } from "@/lib/visibility";
+
+const MAX_SCHEDULE_DAYS = 30;
 
 // DELETE /api/scheduled-posts/[id] → 予約を取り消す（本人のみ）
 export async function DELETE(_req: Request, context: { params: Promise<{ id: string }> }) {
@@ -11,4 +15,84 @@ export async function DELETE(_req: Request, context: { params: Promise<{ id: str
   const deleted = await prisma.scheduledPost.deleteMany({ where: { id: params.id, authorId: session.user.id } });
   if (deleted.count === 0) return NextResponse.json({ error: "予約投稿が見つかりません" }, { status: 404 });
   return NextResponse.json({ ok: true });
+}
+
+// PATCH /api/scheduled-posts/[id] → 予約を編集する（本人のみ・未公開のみ）
+// 2026-11-20 11:41 #24: 予約投稿に編集手段がなかったため追加。
+// 更新できる項目: content / scheduledAt / visibility / replyPolicy /
+// isSensitive / quotePostId (null で引用を外す場合のみ)。
+// 画像・attachmentMeta は編集対象外 (差し替え手段がないため)。
+// 公開済みの予約は公開時に ScheduledPost 行が削除される
+// (src/app/api/internal/scheduled-posts/route.ts) ため、行が残って
+// いれば未公開であり、公開済みへの PATCH は 404 になる。
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const me = session.user.id;
+  const existing = await prisma.scheduledPost.findUnique({ where: { id: params.id } });
+  if (!existing) return NextResponse.json({ error: "予約投稿が見つかりません" }, { status: 404 });
+  if (existing.authorId !== me) return NextResponse.json({ error: "この予約を編集する権限がありません" }, { status: 403 });
+
+  const body = await req.json().catch(() => ({}));
+  const data: any = {};
+
+  if (body.content !== undefined) {
+    // 作成時 (src/app/api/scheduled-posts/route.ts) と同じ扱い:
+    // trim + 500 字で切り詰め + contentSchema (制御文字チェック)。
+    const content = typeof body.content === "string" ? body.content.trim().slice(0, 500) : "";
+    if (content && !contentSchema.safeParse(content).success) {
+      return NextResponse.json({ error: "制御文字は使用できません" }, { status: 400 });
+    }
+    if (!content && existing.images.length === 0) {
+      return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
+    }
+    data.content = content;
+  }
+
+  if (body.scheduledAt !== undefined) {
+    const scheduledAt = new Date(body.scheduledAt);
+    if (Number.isNaN(scheduledAt.getTime())) return NextResponse.json({ error: "予約日時が不正です" }, { status: 400 });
+    const now = Date.now();
+    if (scheduledAt.getTime() <= now) return NextResponse.json({ error: "予約日時は現在より後にしてください" }, { status: 400 });
+    if (scheduledAt.getTime() > now + MAX_SCHEDULE_DAYS * 24 * 60 * 60 * 1000) {
+      return NextResponse.json({ error: `予約できるのは${MAX_SCHEDULE_DAYS}日先までです` }, { status: 400 });
+    }
+    data.scheduledAt = scheduledAt;
+  }
+
+  if (body.visibility !== undefined) {
+    // 作成時は normalizeVisibility で不正値を public へ丸めるが、
+    // 編集では意図しない公開範囲への変更を防ぐため不正値は 400 にする。
+    if (!POST_VISIBILITIES.includes(body.visibility)) {
+      return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
+    }
+    data.visibility = body.visibility;
+  }
+
+  if (body.replyPolicy !== undefined) {
+    if (!["everyone", "following", "mentioned"].includes(body.replyPolicy)) {
+      return NextResponse.json({ error: "返信設定が不正です" }, { status: 400 });
+    }
+    data.replyPolicy = body.replyPolicy;
+  }
+
+  if (body.isSensitive !== undefined) data.isSensitive = !!body.isSensitive;
+
+  if (body.quotePostId !== undefined) {
+    // 引用先の差し替えは不可。別の引用への変更には作成時と同じ
+    // 権限チェックが必要になるため、解除 (null) だけ受け付ける。
+    if (body.quotePostId !== null) {
+      return NextResponse.json({ error: "引用先の変更はできません。引用を外す場合は null を指定してください" }, { status: 400 });
+    }
+    data.quotePostId = null;
+    data.quoteMode = "normal";
+  }
+
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
+
+  const updated = await prisma.scheduledPost.update({ where: { id: params.id }, data });
+  return NextResponse.json({ ok: true, post: updated });
 }

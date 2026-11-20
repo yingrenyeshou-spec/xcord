@@ -77,6 +77,44 @@ export default function ExplorePage() {
     }
   };
   const { data: posts, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher);
+  // 2026-11-20 11:41 #22: 「最新の投稿」も 50 件ずつ「もっと見る」で追加する
+  // (検索結果と同じ複合カーソル cursor=createdAt & cursorId=id)。
+  const [extraPosts, setExtraPosts] = useState<any[]>([]);
+  const [loadingMorePosts, setLoadingMorePosts] = useState(false);
+  const [hasMorePosts, setHasMorePosts] = useState(true);
+  const [morePostsError, setMorePostsError] = useState(false);
+  useEffect(() => {
+    setExtraPosts([]);
+    setHasMorePosts(true);
+    setMorePostsError(false);
+  }, [q]);
+  useEffect(() => {
+    if (posts) setHasMorePosts(posts.length >= 50);
+  }, [posts]);
+  // 削除後の mutate() で先頭 50 件が再取得されたとき、追加分と重複する
+  // 投稿を描画時に除く (検索側と同じく key の重複・二重表示を防ぐ)。
+  const allPosts = [...(posts || []), ...extraPosts.filter((p: any) => !(posts || []).some((q: any) => q.id === p.id))];
+
+  const loadMorePosts = async () => {
+    if (loadingMorePosts || !hasMorePosts) return;
+    const last = allPosts[allPosts.length - 1];
+    if (!last?.createdAt) return;
+    setLoadingMorePosts(true);
+    setMorePostsError(false);
+    try {
+      const data = await fetcher(`/api/posts?scope=all&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraPosts((prev) => {
+        const existing = new Set([...(posts || []), ...prev].map((p: any) => p.id));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
+      });
+      setHasMorePosts(list.length >= 50);
+    } catch {
+      setMorePostsError(true);
+    } finally {
+      setLoadingMorePosts(false);
+    }
+  };
   const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher);
   const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher);
   const { data: savedData, mutate: mutateSaved } = useSWR("/api/me/saved-searches", fetcher);
@@ -358,7 +396,13 @@ export default function ExplorePage() {
               ))}
             </div>
           )}
-          {posts?.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />)}
+          {allPosts.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />)}
+          {posts && posts.length >= 50 && hasMorePosts && (
+            <button onClick={loadMorePosts} disabled={loadingMorePosts} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+              {loadingMorePosts ? "読み込み中…" : "もっと見る"}
+            </button>
+          )}
+          {morePostsError && <div className="text-sm text-red-400 text-center py-2">追加の読み込みに失敗しました</div>}
         </div>
       )}
       </div>

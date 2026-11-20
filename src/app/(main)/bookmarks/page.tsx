@@ -175,7 +175,18 @@ export default function BookmarksPage() {
 
         {[...(posts || []), ...extraPosts].map((p: any, i: number) => (
           <div key={p.id}>
-            <PostCard post={p} onDelete={() => mutate()} index={i} />
+            <PostCard
+              post={p}
+              onDelete={() => mutate()}
+              // 11:41 #13: ブックマーク解除時に一覧から外す (追加ページ分も)。
+              onBookmarkChange={(next, target) => {
+                if (!next) {
+                  setExtraPosts((prev) => prev.filter((x: any) => x.id !== target.id));
+                  mutate();
+                }
+              }}
+              index={i}
+            />
             <div className="flex items-center gap-2 px-4 pb-3 -mt-1 text-xs text-muted">
               <span className="shrink-0">フォルダ:</span>
               <select

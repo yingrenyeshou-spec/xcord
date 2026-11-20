@@ -42,14 +42,41 @@ export default function PostThreadPage() {
       mutate();
     };
     const onUpdated = () => mutate();
+    // 11:41 #2: 他人の新規返信をライブで届ける。サーバー側 (別班) が
+    // 返信作成時に `post:reply` ({ post }、post は整形済み返信投稿で
+    // parentId を含む) を配信する。表示中の投稿への返信のときだけ
+    // SWR を再取得する (楽観的な prepend はしない)。
+    const onReply = (payload: any) => {
+      const reply = payload?.post;
+      if (!reply?.parentId || reply.parentId !== postId) return;
+      mutate();
+    };
+    // 11:41 #14: 公開範囲を狭められた投稿の即時反映 (ホームの
+    // onVisibilityNarrowed と同じペイロード { postId, authorId }、
+    // 同じ作者本人は除外する判定)。表示中の投稿なら再取得し、
+    // 403 なら post.error 経由で「表示できません」表示へ切り替わる。
+    // 返信・祖先のいずれかなら該当行を外して再取得する。
+    const onVisibilityNarrowed = (payload: any) => {
+      const narrowedId = payload?.postId;
+      if (!narrowedId) return;
+      if (payload?.authorId && payload.authorId === session?.user?.id) return;
+      if (narrowedId !== postId) {
+        setExtraReplies((prev) => prev.filter((x: any) => x.id !== narrowedId));
+      }
+      mutate();
+    };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
+    s.on("post:reply", onReply);
+    s.on("post:visibility-narrowed", onVisibilityNarrowed);
     return () => {
       s.off("post:deleted", onDeleted);
       s.off("post:updated", onUpdated);
+      s.off("post:reply", onReply);
+      s.off("post:visibility-narrowed", onVisibilityNarrowed);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [postId]);
+  }, [postId, session?.user?.id]);
   const nextRepliesCursor = extraCursor === undefined ? (post?.repliesNextCursor ?? null) : extraCursor;
   const loadMoreReplies = async () => {
     if (!nextRepliesCursor || loadingMoreReplies) return;
@@ -110,7 +137,9 @@ export default function PostThreadPage() {
       </div>
     );
   }
-  if (post.error) return <div className="p-8 text-muted animate-fade-in">投稿が見つかりません</div>;
+  // 11:41 #14: 403 (API は { error: "この投稿は表示できません" } を返す)
+  // のときは「表示できません」と出す。404 は従来通り「投稿が見つかりません」。
+  if (post.error) return <div className="p-8 text-muted animate-fade-in">{post.error === "この投稿は表示できません" ? "この投稿は表示できません" : "投稿が見つかりません"}</div>;
 
   // 返信の公開範囲は親投稿以下に限定する（親が followers/close/self のとき
   // 返信が全体公開にならないようにする）。親の visibility が取れない場合は public。

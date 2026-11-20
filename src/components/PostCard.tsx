@@ -52,6 +52,9 @@ export default function PostCard({
   // 「…」メニューに「この投稿に興味なし」「このユーザーをおすすめに表示しない」
   // を出す (自分の投稿には出さない)。一覧側は API 呼び出し後に表示から外す。
   onNotInterested,
+  // 11:41 #13: ブックマークの付け外しを親へ通知する (任意)。
+  // ブックマークページでは解除時に一覧から外すために使う。
+  onBookmarkChange,
 }: {
   post: any;
   onDelete?: () => void;
@@ -63,6 +66,7 @@ export default function PostCard({
   /** "large" = 投稿詳細で開いている本人のツイートを大きく見やすく表示する */
   size?: "default" | "large";
   onNotInterested?: (kind: "post" | "author", post: any) => void;
+  onBookmarkChange?: (bookmarked: boolean, post: any) => void;
 }) {
   const { data: session } = useSession();
   const router = useRouter();
@@ -150,6 +154,9 @@ export default function PostCard({
   const [editReplyPolicy, setEditReplyPolicy] = useState("everyone");
   const [editIsSensitive, setEditIsSensitive] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
+  // 11:41 #17: saveEdit の二重送信ガード用 ref ロック
+  // (state だけだと再描画前の連打を防げない。いいねの likeBusyRef と同じ方式)。
+  const editSavingRef = useRef(false);
   const [editError, setEditError] = useState<string | null>(null);
 
   const startEdit = () => {
@@ -165,37 +172,44 @@ export default function PostCard({
   };
 
   const saveEdit = async () => {
-    if (editSaving) return;
+    // 11:41 #17: ref ロックで再描画前の連打も防ぐ。
+    // 成功・失敗いずれでも finally で解除する。
+    if (editSavingRef.current) return;
+    editSavingRef.current = true;
     setEditSaving(true);
     setEditError(null);
-    const res = await fetch(`/api/posts/${post.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        content: editContent,
-        images: editImages,
-        visibility: editVisibility,
-        replyPolicy: editReplyPolicy,
-        isSensitive: editIsSensitive,
-        attachmentMeta: editMeta.filter((m) => editImages.includes(m.url)),
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setEditSaving(false);
-    if (!res.ok) {
-      setEditError(data.error || "編集に失敗しました");
-      return;
+    try {
+      const res = await fetch(`/api/posts/${post.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: editContent,
+          images: editImages,
+          visibility: editVisibility,
+          replyPolicy: editReplyPolicy,
+          isSensitive: editIsSensitive,
+          attachmentMeta: editMeta.filter((m) => editImages.includes(m.url)),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setEditError(data.error || "編集に失敗しました");
+        return;
+      }
+      setEditOverride({
+        content: data.content ?? editContent,
+        images: data.images ?? editImages,
+        visibility: data.visibility ?? editVisibility,
+        replyPolicy: data.replyPolicy ?? editReplyPolicy,
+        isSensitive: data.isSensitive !== undefined ? data.isSensitive : editIsSensitive,
+        editedAt: data.editedAt ?? new Date().toISOString(),
+        attachmentMeta: data.attachmentMeta ?? editMeta.filter((m) => editImages.includes(m.url)),
+      });
+      setEditing(false);
+    } finally {
+      editSavingRef.current = false;
+      setEditSaving(false);
     }
-    setEditOverride({
-      content: data.content ?? editContent,
-      images: data.images ?? editImages,
-      visibility: data.visibility ?? editVisibility,
-      replyPolicy: data.replyPolicy ?? editReplyPolicy,
-      isSensitive: data.isSensitive !== undefined ? data.isSensitive : editIsSensitive,
-      editedAt: data.editedAt ?? new Date().toISOString(),
-      attachmentMeta: data.attachmentMeta ?? editMeta.filter((m) => editImages.includes(m.url)),
-    });
-    setEditing(false);
   };
   const isAiAnswerPost = typeof post.aiAnswer === "string" && post.aiAnswer.trim().length > 0;
 
@@ -214,6 +228,42 @@ export default function PostCard({
     setReposted(!!post.reposted);
     setRpCount(post._count?.reposts || 0);
   }, [post.id, post.reposted, post._count?.reposts]);
+
+  // 11:41 #10: いいね/リポスト件数のライブ更新。
+  // サーバー側 (reaction / repost ルート) が `post:counts`
+  // ({ postId, likes, reposts }) を timeline ルームへ配信する。
+  // 件数の state はこのカードが持つローカル state のため、カード自身が
+  // 自分の postId のものだけ購読する (ホーム側で親の post を書き換える
+  // 方式だと、親の reactions に ❤️ 行がない場合に自分の楽観いいねの
+  // reacted が消えてしまうため)。サーバー値をそのまま上書きする
+  // (自分の操作直後の楽観値と食い違う場合もサーバー値を優先)。
+  // reacted / reposted フラグは触らないため楽観更新と衝突しない。
+  // ホーム・詳細・ブックマーク等、PostCard を使う全画面で有効になる。
+  useEffect(() => {
+    const s = getSocket();
+    const onCounts = (payload: any) => {
+      if (!payload || payload.postId !== post.id) return;
+      if (typeof payload.reposts === "number") setRpCount(payload.reposts);
+      if (typeof payload.likes === "number") {
+        const likes = payload.likes;
+        setReactions((prev) => {
+          const idx = prev.findIndex((r) => r.emoji === "❤️");
+          if (idx >= 0) {
+            if (prev[idx].count === likes) return prev;
+            const updated = [...prev];
+            updated[idx] = { ...updated[idx], count: likes };
+            return updated;
+          }
+          if (likes <= 0) return prev;
+          return [...prev, { emoji: "❤️", count: likes, reacted: false }];
+        });
+      }
+    };
+    s.on("post:counts", onCounts);
+    return () => {
+      s.off("post:counts", onCounts);
+    };
+  }, [post.id]);
 
   useEffect(() => {
     setBookmarked(!!post.bookmarked);
@@ -309,7 +359,12 @@ export default function PostCard({
       window.setTimeout(() => setJustBookmarked(false), 400);
     }
     const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
-    if (!res.ok) setBookmarked(wasBookmarked);
+    if (!res.ok) {
+      setBookmarked(wasBookmarked);
+      return;
+    }
+    // 11:41 #13: 成功したときだけ親へ通知する (失敗時はローカルを戻すだけ)。
+    onBookmarkChange?.(!wasBookmarked, post);
   };
 
   // プロフィール画面の toggleMute / toggleBlock と同じ API を使う。

@@ -246,7 +246,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     }
     const visibleLevel = level.filter((r) => canView(r));
     allReplies.push(...visibleLevel);
-    parentIds = visibleLevel.map((p) => p.id);
+    // 2026-11-20 11:41 #7: 次階層の親集合はフィルタ前の全件にする。
+    // 可視でない返信の下に付いた可視の孫返信まで落としてしまうため。
+    // 表示だけ canView で絞る（allReplies には可視のものだけ入る）。
+    parentIds = level.map((p) => p.id);
   }
   allReplies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
@@ -293,7 +296,16 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     return { ...shape(r), ...extra };
   });
 
-  return NextResponse.json({ ...shape(post), ancestors: ancestors.map(shape), replies: shapedReplies, repliesNextCursor, repliesHasMore });
+  // 2026-11-20 11:41 #12: _count.replies は不可視の返信も数えるため、
+  // BFS で得た可視のトップレベル返信数に置き換える。カーソル付きの追加ページ
+  // 取得時は全件が分からないため元の件数のままにする。
+  // 0 件のときは一覧が空になり「まだ返信がありません」表示と一致する。
+  const visibleTopLevelReplyCount = hasCursor ? null : allReplies.filter((r) => r.parentId === params.id).length;
+  const detailPost =
+    visibleTopLevelReplyCount === null
+      ? shape(post)
+      : { ...shape(post), _count: { ...(post as any)._count, replies: visibleTopLevelReplyCount } };
+  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), replies: shapedReplies, repliesNextCursor, repliesHasMore });
 }
 
 // P1-9: 投稿の編集 (本文・画像・公開範囲)。投稿者本人または管理者のみ。

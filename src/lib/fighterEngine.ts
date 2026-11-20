@@ -3743,17 +3743,19 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.damage = 5; // 初段のダメージ (2段目は進行側で 6%)
     }
     if (spec.behavior === "hammer" && f.charId === "kirby" && air) {
-      // カービィ ハンマー空中版 (K-1。SmashWiki): 無ため 16.0%・50°・BKB 60/KBG 78
-      // → 比率法 329/5.30。H1 F26-27・H2 F40-41 (F42 は誤り)・中断可 55F・総 70F。
+      // カービィ ハンマー空中版 (K-1。UFD・Kurogane Hammer): 無ため 16.0%・50°・BKB 60/KBG 78
+      // → 比率法 329/5.30。H1 F28-29・H2 F42-43・総 71F (UFD)。SmashWiki技術ページの
+      // F26-27/40-41 は 2F 早いため不採用 (K-HAM-NEW-1)。中断可は出典間で 70-72F と
+      // 1F ずつずれ、数え方の違いの可能性が高いため総 71F を採用。
       // 地上版は 19% (最大 35%)、空中版は 16% (最大 28%)。
       d.damage = 16;
       d.baseKb = 329; d.growthKb = 5.30; d.angleDeg = 50;
-      d.startup = 26 / 60; d.startupF = 26;
-      d.active = 16 / 60; d.activeF = 16; // F26-41
-      d.recovery = 29 / 60; d.recoveryF = 29; // 総 70F
+      d.startup = 28 / 60; d.startupF = 28;
+      d.active = 16 / 60; d.activeF = 16; // F28-43
+      d.recovery = 27 / 60; d.recoveryF = 27; // 総 71F
       d.hits = [
-        { damage: 16, startupF: 26, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
-        { damage: 16, startupF: 40, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
+        { damage: 16, startupF: 28, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
+        { damage: 16, startupF: 42, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
       ];
     }
     if (spec.behavior === "hammer" && f.charId === "kirby") {
@@ -12011,8 +12013,9 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // ときは真上/真下 (P1 のまま)。向きへのフォールバックはしない。
           const dx = dirX !== 0 ? dirX : 0;
           const dy = dirY !== 0 ? dirY : -1;
-          // C-A5: 2 段目のジップは 1 段目と 30° 以上方向が違わないと出ない (本家)。
-          // 同じ方向への 2 段ジップは出ない (cos 30° = 0.866 より角度が小さいと不発)。
+          // C-A5: 2 段目のジップは 1 段目と 35° 以上方向が違わないと出ない (本家。P-QA-NEW-2。
+          // SmashWiki技術ページ「Minimum angle difference for second dash: 35°」)。
+          // 同じ方向への 2 段ジップは出ない (cos 35° = 0.819 より角度が小さいと不発)。
           let blocked = false;
           if (zips === 0) {
             atk.spawned = true; atk.zips = 1; atk.zipAt = atk.t + 14 / 60;
@@ -12024,7 +12027,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
             // 2 段目は方向入力がなければ出ない (P-14・本家)。30° ルールだけでは
           // 無入力のフォールバック方向 (真上) が 1 段目と 30° 以上違う場合にすり抜けるため。
           const noDir = dirX === 0 && dirY === 0;
-          blocked = dot > Math.cos((30 * Math.PI) / 180) || noDir;
+          blocked = dot > Math.cos((35 * Math.PI) / 180) || noDir;
           }
           if (!blocked) {
             // 目的地へ 5F (判定窓) かけて高速移動する。
@@ -13025,10 +13028,10 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.dgfReversed = false;
         f.attack = null;
         // カズヤのオートターン (K-AT1。本家 §14-9 / Dragdown): 技の終了時に
-        // バッファされた技があれば、1F で相手の方向を向く。次のティックの
-        // 攻撃開始ブロック (バッファ消費) より先に実行されるため、バッファされた
-        // 技は相手の方向を向いて出る。
-        if (f.charId === "kazuya" && f.attackBuffer > 0) {
+        // バッファされた技 (攻撃・必殺のいずれか) があれば、1F で相手の方向を向く。
+        // 次のティックの攻撃開始ブロック (バッファ消費) より先に実行されるため、
+        // バッファされた技は相手の方向を向いて出る。バッファがなければ振り向かない。
+        if (f.charId === "kazuya" && (f.attackBuffer > 0 || f.specialBuffer > 0)) {
           const foe = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
           if (foe) {
             const dx = (foe.x + foe.w / 2) - (f.x + f.w / 2);

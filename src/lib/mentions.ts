@@ -12,11 +12,22 @@ export function extractMentions(
   options?: { specialMentionsEnabled?: boolean }
 ): string[] {
   const specialMentionsEnabled = !!options?.specialMentionsEnabled;
-  const matches = content.match(/@([a-zA-Z0-9_]{3,20})/g) || [];
-  const usernames = matches
-    .map((m) => m.slice(1).toLowerCase())
-    .filter((name) => !(specialMentionsEnabled && SPECIAL_MENTIONS.has(name)));
-  return Array.from(new Set(usernames));
+  // 2026-11-20 11:41 #9: `@` の直前が文字列先頭・空白・開き括弧や
+  // 引用符・句読点などの区切り文字のときだけメンションとする。
+  // 従来は単語境界が無く、`tanaka@example.com` から `@example` を
+  // 抽出して無関係なユーザーへメンション通知 (＋返信許可) を送っていた。
+  // メールアドレスでは `@` の直前は必ず英数字・`_`・`.`・`-` のため、
+  // 区切り文字限定で誤検出を防ぐ。文頭・空白後・改行後・括弧後の
+  // 正規のメンションは引き続き抽出される。
+  const MENTION_RE = /(?:^|[\s([{"<'「『【（:;,.!?。、>)\]}])@([a-zA-Z0-9_]{3,20})/g;
+  const usernames: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = MENTION_RE.exec(content))) {
+    usernames.push(m[1].toLowerCase());
+  }
+  return Array.from(
+    new Set(usernames.filter((name) => !(specialMentionsEnabled && SPECIAL_MENTIONS.has(name))))
+  );
 }
 
 // サーバー側 (PostMention 行) と同じ抽出ロジックで「このユーザーが本文で

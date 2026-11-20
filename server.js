@@ -1337,7 +1337,7 @@ app.prepare().then(() => {
           specials: {
               neutral: { shieldBonus: -2.5, name: "でんきショック", desc: "地面を走る電気の玉", behavior: "thunderJolt", damage: 6, baseKb: 223, growthKb: 0.91, angleDeg: 361, lift: 60, startup: fighterFr(19), active: fighterFr(4), recovery: fighterFr(28), reach: 34, radius: 26, projectile: "thunderJolt", projSpeed: 500, projGravity: 500 }, // 遠距離は 6→5→4% の二段階減衰 (P-18)。空中発射は 4.8% 一律
               side: { name: "ロケットずつき", desc: "体当たりで突進する", behavior: "dashHit", damage: 10, baseKb: 268, growthKb: 3.54, angleDeg: 361, lift: 140, startup: fighterFr(18), active: fighterFr(35), recovery: fighterFr(43), reach: 40, radius: 40, electric: true }, // 本家名はロケットずつき (S-M9)。B 長押しでため、離すと突進 (P-13)。タップ 10%・発生 18F / フルため 21.4%・発生 10F (解除時)。角度 361°・BKB 40・KBG 78 (Dragdown)。空中版は総 74F (fighterAttackDefOf で分離)
-              up: { shieldBonus: 5, name: "そらをとぶ", desc: "2回すばやく移動する", behavior: "teleport", damage: 5, baseKb: 161, growthKb: 0.94, lift: 120, startup: fighterFr(15), active: fighterFr(21), recovery: fighterFr(16), landingLagF: 24, reach: 30, radius: 46, hits: [{ damage: 3.0, startupF: 15, activeF: 5, baseKb: 161, growthKb: 0.94, angleDeg: 70 }, { damage: 2.0, startupF: 29, activeF: 5, baseKb: 261, growthKb: 2.27, angleDeg: 70 }] }, // 2段ジップ 3.0% (F15-19) + 2.0% (F29-33)。角度 70°・BKB 20・KBG 50/150 (UFD・Dragdown)。ダメージ順は UFD 3.0/2.0% を採用 (Dragdown は 2.0/3.0% と食い違いあり＝未確認)。空中版の総 66F は fighterAttackDefOf :3443-3447 で分離済み
+              up: { shieldBonus: 5, name: "そらをとぶ", desc: "2回すばやく移動する", behavior: "teleport", damage: 5, baseKb: 161, growthKb: 0.94, lift: 120, startup: fighterFr(15), active: fighterFr(21), recovery: fighterFr(16), landingLagF: 24, reach: 30, radius: 46, hits: [{ damage: 2.0, startupF: 15, activeF: 5, baseKb: 161, growthKb: 0.94, angleDeg: 70 }, { damage: 3.0, startupF: 29, activeF: 5, baseKb: 261, growthKb: 2.27, angleDeg: 70 }] }, // 2段ジップ 2.0% (F15-19) + 3.0% (F29-33)。角度 70°・BKB 20・KBG 50/150 (SmashWiki技術ページ・Dragdown。UFD の 3.0/2.0% は外れ値のため不採用。P-QA-NEW-1)。空中版の総 66F は fighterAttackDefOf :3443-3447 で分離済み
               down: { name: "かみなり", desc: "空から雷を落とす", behavior: "thunder", damage: 8, baseKb: 460, growthKb: 2.27, angleDeg: 70, lift: 260, startup: fighterFr(13), active: fighterFr(21), recovery: fighterFr(52), reach: 30, radius: 50, shockwave: 15, shockwaveBaseKb: 396, shockwaveGrowthKb: 4.94, shockwaveAngleDeg: 361 }, // 雷本体 8%・70°・BKB 74/KBG 60 → 460/2.27。メテオ 6%・FKB 125。F34 衝撃波 15%・361°・BKB 70/KBG 77 → 396/4.94・無敵 F34-43 (P-12)
           },
       },
@@ -4756,22 +4756,24 @@ app.prepare().then(() => {
               d.damage = 5; // 初段のダメージ (2段目は進行側で 6%)
           }
           if (spec.behavior === "hammer" && f.charId === "kirby" && air) {
-              // カービィ ハンマー空中版 (K-1。SmashWiki): 無ため 16.0%・50°・BKB 60/KBG 78
-              // → 比率法 329/5.30。H1 F26-27・H2 F40-41 (F42 は誤り)・中断可 55F・総 70F。
+              // カービィ ハンマー空中版 (K-1。UFD・Kurogane Hammer): 無ため 16.0%・50°・BKB 60/KBG 78
+              // → 比率法 329/5.30。H1 F28-29・H2 F42-43・総 71F (UFD)。SmashWiki技術ページの
+              // F26-27/40-41 は 2F 早いため不採用 (K-HAM-NEW-1)。中断可は出典間で 70-72F と
+              // 1F ずつずれ、数え方の違いの可能性が高いため総 71F を採用。
               // 地上版は 19% (最大 35%)、空中版は 16% (最大 28%)。
               d.damage = 16;
               d.baseKb = 329;
               d.growthKb = 5.30;
               d.angleDeg = 50;
-              d.startup = 26 / 60;
-              d.startupF = 26;
+              d.startup = 28 / 60;
+              d.startupF = 28;
               d.active = 16 / 60;
-              d.activeF = 16; // F26-41
-              d.recovery = 29 / 60;
-              d.recoveryF = 29; // 総 70F
+              d.activeF = 16; // F28-43
+              d.recovery = 27 / 60;
+              d.recoveryF = 27; // 総 71F
               d.hits = [
-                  { damage: 16, startupF: 26, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
-                  { damage: 16, startupF: 40, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
+                  { damage: 16, startupF: 28, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
+                  { damage: 16, startupF: 42, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
               ];
           }
           if (spec.behavior === "hammer" && f.charId === "kirby") {
@@ -13563,8 +13565,9 @@ app.prepare().then(() => {
                       // ときは真上/真下 (P1 のまま)。向きへのフォールバックはしない。
                       const dx = dirX !== 0 ? dirX : 0;
                       const dy = dirY !== 0 ? dirY : -1;
-                      // C-A5: 2 段目のジップは 1 段目と 30° 以上方向が違わないと出ない (本家)。
-                      // 同じ方向への 2 段ジップは出ない (cos 30° = 0.866 より角度が小さいと不発)。
+                      // C-A5: 2 段目のジップは 1 段目と 35° 以上方向が違わないと出ない (本家。P-QA-NEW-2。
+                      // SmashWiki技術ページ「Minimum angle difference for second dash: 35°」)。
+                      // 同じ方向への 2 段ジップは出ない (cos 35° = 0.819 より角度が小さいと不発)。
                       let blocked = false;
                       if (zips === 0) {
                           atk.spawned = true;
@@ -13579,7 +13582,7 @@ app.prepare().then(() => {
                           // 2 段目は方向入力がなければ出ない (P-14・本家)。30° ルールだけでは
                           // 無入力のフォールバック方向 (真上) が 1 段目と 30° 以上違う場合にすり抜けるため。
                           const noDir = dirX === 0 && dirY === 0;
-                          blocked = dot > Math.cos((30 * Math.PI) / 180) || noDir;
+                          blocked = dot > Math.cos((35 * Math.PI) / 180) || noDir;
                       }
                       if (!blocked) {
                           // 目的地へ 5F (判定窓) かけて高速移動する。
@@ -14646,10 +14649,10 @@ app.prepare().then(() => {
                   f.dgfReversed = false;
                   f.attack = null;
                   // カズヤのオートターン (K-AT1。本家 §14-9 / Dragdown): 技の終了時に
-                  // バッファされた技があれば、1F で相手の方向を向く。次のティックの
-                  // 攻撃開始ブロック (バッファ消費) より先に実行されるため、バッファされた
-                  // 技は相手の方向を向いて出る。
-                  if (f.charId === "kazuya" && f.attackBuffer > 0) {
+                  // バッファされた技 (攻撃・必殺のいずれか) があれば、1F で相手の方向を向く。
+                  // 次のティックの攻撃開始ブロック (バッファ消費) より先に実行されるため、
+                  // バッファされた技は相手の方向を向いて出る。バッファがなければ振り向かない。
+                  if (f.charId === "kazuya" && (f.attackBuffer > 0 || f.specialBuffer > 0)) {
                       const foe = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
                       if (foe) {
                           const dx = (foe.x + foe.w / 2) - (f.x + f.w / 2);

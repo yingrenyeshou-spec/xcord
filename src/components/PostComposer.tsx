@@ -99,6 +99,9 @@ export default function PostComposer({
   const autoDraftIdRef = useRef<string | null>(null);
   const lastSavedRef = useRef<string>("");
   const submittingRef = useRef(false);
+  // 2026-11-20 11:41 連続スイープ #15: 予約送信の二重送信ガード用 ref。
+  // loading は state のため再描画前の連打を防げないので、submit と同じく ref でロックする。
+  const scheduleRef = useRef(false);
   // 日次 11-16 #2: 手動下書き保存の連打ガード (ref + ボタンの disabled)。
   const savingDraftRef = useRef(false);
   const [savingManualDraft, setSavingManualDraft] = useState(false);
@@ -112,9 +115,15 @@ export default function PostComposer({
     return activeQuote.images?.length ? activeQuote.images : (activeQuote.imageUrl ? [activeQuote.imageUrl] : []);
   }, [activeQuote]);
 
+  // 2026-11-20 11:41 連続スイープ #21: 送信可否・文字数表示は展開後の文字数で判定する。
+  // /tableflip 等のマクロ展開で 500 字を超えることがあるため、展開前の content.length
+  // だけでは足りない。ランダム系コマンド (/roll 等) は呼び出しごとに結果が変わるため
+  // useMemo で内容ごとに固定し、送信時にも改めて確認する (submit 参照)。
+  const expandedContent = useMemo(() => runChatCommand(content) ?? content, [content]);
+
   const canSubmit =
     !loading &&
-    content.length <= 500 &&
+    expandedContent.length <= 500 &&
     (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll);
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
@@ -186,6 +195,18 @@ export default function PostComposer({
   };
 
   const restoreDraft = async (d: DraftRecord) => {
+    // 2026-11-20 11:41 連続スイープ #20: 入力中の内容がある状態で下書きを復元すると
+    // 今の入力が無確認で上書きされるため、確認を挟む。入力が空の場合は確認なしで復元する。
+    // DraftsMenu 側に確認はなく、ここに集約する (二重ダイアログなし)。
+    const hasUnsavedInput =
+      content.trim().length > 0 ||
+      images.length > 0 ||
+      !!poll ||
+      !!activeQuote ||
+      extras.some((ex) => ex.content.trim() || ex.images.length > 0);
+    if (hasUnsavedInput && !window.confirm("入力中の内容があります。下書きを復元すると今の入力が上書きされます。復元しますか？")) {
+      return;
+    }
     setContent(d.content || "");
     setImages(d.images || []);
     // 日次 11-16 #1: 動画メタデータと alt テキストも復元する。
@@ -264,6 +285,14 @@ export default function PostComposer({
     setLoading(true);
     try {
       const finalContent = runChatCommand(content) ?? content;
+      // 2026-11-20 11:41 連続スイープ #21: 展開後の文字数で 500 字制限を判定する
+      // (canSubmit も展開後で判定しているが、ランダム系コマンドは描画時と送信時で
+      // 展開結果が変わりうるため送信時にも確認する)。ここでの return は finally で
+      // submittingRef を解除する。
+      if (finalContent.length > 500) {
+        alert("展開後の文字数が500字を超えています。短くしてから投稿してください。");
+        return;
+      }
       let pollPayload: any = null;
       if (poll) {
         const cleaned = poll.options.map((s) => s.trim()).filter(Boolean);
@@ -334,13 +363,23 @@ export default function PostComposer({
   };
 
   const schedulePost = async () => {
-    if (!scheduledAt || loading) return;
+    // 2026-11-20 11:41 連続スイープ #15: submit と同じく ref ロックで二重送信を防ぐ
+    // (loading は state のため再描画前の連打を防げない)。成功・失敗いずれも finally で解除する。
+    if (!scheduledAt || loading || scheduleRef.current) return;
+    // 2026-11-20 11:41 連続スイープ #16: 投票・スレッド追加は予約に含まれないため、
+    // それらがある状態では予約しない (UI でも「予約する」ボタンを disabled にしている)。
+    // ここは念のためのガードで、extras が残ったまま予約される経路を断つ。
+    if (poll || extras.length > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "投票・スレッド追加があるときは予約できません。", kind: "discord" } }));
+      return;
+    }
+    scheduleRef.current = true;
     setLoading(true);
     try {
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -362,6 +401,7 @@ export default function PostComposer({
       console.error("[PostComposer] schedule failed", error);
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通信に失敗しました。", kind: "discord" } }));
     } finally {
+      scheduleRef.current = false;
       setLoading(false);
     }
   };
@@ -662,9 +702,12 @@ export default function PostComposer({
                       onChange={(e) => setScheduledAt(e.target.value)}
                     />
                     <div className="text-xs text-muted">30日先まで予約できます。指定時刻になると自動で投稿されます。</div>
+                    {(!!poll || extras.length > 0) && (
+                      <div className="text-xs text-amber-300">投票・スレッド追加があるときは予約できません。投票や追加分を外すと予約できます。</div>
+                    )}
                     <div className="flex justify-end gap-2">
                       <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
-                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduledAt || loading} onClick={schedulePost}>予約する</button>
+                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduledAt || loading || !!poll || extras.length > 0} onClick={schedulePost}>予約する</button>
                     </div>
                   </div>
                 )}
@@ -674,8 +717,8 @@ export default function PostComposer({
 
           {/* 右: 文字カウント + 投稿ボタン */}
           <div className="x-composer-send">
-            {content.length > 400 && (
-              <CharCountRing length={content.length} max={500} />
+            {expandedContent.length > 400 && (
+              <CharCountRing length={expandedContent.length} max={500} />
             )}
             <button
               onClick={submit}

@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isPostRateLimited, isRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostReply } from "@/lib/realtimeNotify";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -140,6 +140,33 @@ export async function GET(req: Request) {
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const cursorIdParam = searchParams.get("cursorId");
   const meId = session?.user?.id;
+  // 2026-11-20 11:41 #6: scope を許可リストで検証する。未知値は
+  // 汎用ブランチへ素通りして全公開投稿を返していたため 400 にする。
+  // アプリ内の呼び出しは recommended / following / close / all /
+  // search / hashtag / ids / replies / bookmarks / likes / media /
+  // video / user のみ (list: はホーム側で /api/lists へ振り分けており
+  // ここには来ない)。following / close は未認証で 401 にする
+  // (recommended と同じ扱い)。
+  const ALLOWED_SCOPES = new Set([
+    "all", "recommended", "following", "close", "search", "hashtag",
+    "ids", "replies", "bookmarks", "likes", "media", "video", "user",
+  ]);
+  if (!ALLOWED_SCOPES.has(scope)) {
+    return NextResponse.json({ error: "不明な scope です" }, { status: 400 });
+  }
+  if ((scope === "following" || scope === "close") && !meId) {
+    return NextResponse.json({ error: "未認証" }, { status: 401 });
+  }
+  // 2026-11-20 11:41 #11: フィード GET にも search と同じ
+  // isRateLimited を適用する (30回/分・ユーザー単位。キー名前空間は
+  // フィード専用にして検索と予算を共有しない)。タブ切替・スクロールでの
+  // 連続取得は 30回/分に十分収まる。429 の形は search と同じ
+  // { error } + 429。
+  if (scope === "recommended" || scope === "following" || scope === "all") {
+    if (isRateLimited(`post-feed:${meId ?? "anon"}`, 30, 60_000)) {
+      return NextResponse.json({ error: "フィードの取得が多すぎます。少し待ってください" }, { status: 429 });
+    }
+  }
   // JWT の isAdmin クレームは降格後も最大 30 日残るため、閲覧の迂回に使う
   // 場合は DB で再確認する (通常ユーザーは JWT が false のまま短絡し、余計なクエリは走らない)。
   const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
@@ -167,6 +194,24 @@ export async function GET(req: Request) {
   const getExcludeIds = async () => {
     if (!excludeIdsCache) excludeIdsCache = await getExcludedAuthorIds(meId);
     return excludeIdsCache;
+  };
+  // 2026-11-20 11:41 #4: リポスター側の除外集合。投稿側と同じ
+  // ミュート/ブロック (getExcludeIds) に加え、「興味なし」
+  // (feedHide) で非表示にした作者も含める。fetchFeedReposts が
+  // バッチごとに呼ばれるためキャッシュする。
+  let reposterExcludeCache: Set<string> | null = null;
+  const getReposterExcludeIds = async () => {
+    if (!reposterExcludeCache) {
+      const base = await getExcludeIds();
+      reposterExcludeCache = new Set<string>(base);
+      if (meId) {
+        const hides = await prisma.feedHide
+          .findMany({ where: { userId: meId }, select: { authorId: true } })
+          .catch(() => [] as { authorId: string | null }[]);
+        for (const h of hides) if (h.authorId) reposterExcludeCache.add(h.authorId);
+      }
+    }
+    return reposterExcludeCache;
   };
   // P0-9: bookmarked フラグ用の集合はスコープごとに「返す投稿分」だけ作る。
   // shape はクロージャでこの変数を参照するため、返す直前に差し替える。
@@ -268,7 +313,19 @@ export async function GET(req: Request) {
         ? [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }]
         : { createdAt: { lt: cursor.createdAt } };
     }
-    const repostWhere: any = { userId: { in: [...allowedAuthorIds, ...(meId ? [meId] : [])] }, ...cursorWhere };
+    // 2026-11-20 11:41 #4: リポスター側にも投稿側と同じ除外を当てる。
+    // 従来は投稿の作者にしか除外が当たらず、ミュート/ブロック/
+    // 「興味なし」したユーザーのリポスト行が残っていた。自分自身は
+    // 除外しない (自分のリポスト行まで消えるため)。
+    const reposterExcludeIds = await getReposterExcludeIds();
+    const reposterNotIn = Array.from(reposterExcludeIds).filter((id) => id !== meId);
+    const repostWhere: any = {
+      userId: {
+        in: [...allowedAuthorIds, ...(meId ? [meId] : [])],
+        ...(reposterNotIn.length > 0 ? { notIn: reposterNotIn } : {}),
+      },
+      ...cursorWhere,
+    };
     if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
     return prisma.repost.findMany({
       where: repostWhere,
@@ -960,7 +1017,7 @@ export async function GET(req: Request) {
     // アナウンス 5 件を先頭に残し、残りはリポストと混ぜて時系列に並べる。
     const visibleAnnouncements = notMuted(announcements);
     // 03:41 #2: 先頭ブースト済みのアナウンスはリポスト行としても出さない。
-    // （fill 側は NOT で除外済みだが fetchFeedReposts 側に無かったため、
+    // （fill 側は id の notIn で除外済みだが fetchFeedReposts 側に無かったため、
     // フォロー中の誰かがリポストした新着アナウンスが2行になっていた）
     const repostExtraPostAnd: any[] = [];
     if (announcements.length > 0) repostExtraPostAnd.push({ id: { notIn: announcements.map((a) => a.id) } });
@@ -970,10 +1027,18 @@ export async function GET(req: Request) {
     for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
       const [fill, foundReposts] = await Promise.all([
         prisma.post.findMany({
-          // 先頭ブースト済みの新着アナウンス以外をすべて時系列で取る。
-          // （古いアナウンスはここで時系列位置に入る。isAnnouncement: false
-          // だけにすると古いアナウンスがどのページにも出なくなるため NOT で除外する）
-          where: { ...where, NOT: { isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } }, ...cursorWhereFor(cursor) },
+          // 2026-11-20 11:41 #5: 先頭ブースト済みの 5 件だけを id で除外し、
+          // 残りはすべて時系列で取る。従来は 1 時間以内のアナウンスを全て
+          // NOT で除外していたため、6 件目以降が 1 ページ目にも 2 ページ目
+          // 以降にも出ず、1 時間消えていた。6 件目以降はここで時系列位置に
+          // 入る (古いアナウンスも同様)。リポスト側は既に同じ方式
+          // (id の notIn、上の repostExtraPostAnd)。2 ページ目以降は
+          // カーソル分岐が純粋な時系列で取るため、そちらでも出る。
+          where: {
+            ...where,
+            ...(announcements.length > 0 ? { id: { notIn: announcements.map((a) => a.id) } } : {}),
+            ...cursorWhereFor(cursor),
+          },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: BATCH_SIZE,
           include: includeWithMe,
@@ -1140,6 +1205,14 @@ export async function POST(req: Request) {
     });
     if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
       return NextResponse.json({ error: "この投稿を引用する権限がありません" }, { status: 403 });
+    }
+    // 2026-11-20 11:41 #19: 引用の引用は禁止する。表示は 1 段まで
+    // (PostCard は post.quotePost のみ描く) のため、引用付き投稿を
+    // 引用すると内側の引用が無言で落ちていた。ネスト表示は描画側の
+    // 対応が必要で破壊が大きいため、明確な 400 で断る方を選ぶ。
+    // 引用者は元の投稿を直接引用すれば同じ内容を伝えられる。
+    if (quoted.quotePostId) {
+      return NextResponse.json({ error: "引用付きの投稿をさらに引用することはできません。元の投稿を直接引用してください" }, { status: 400 });
     }
   }
 
@@ -1434,6 +1507,12 @@ export async function POST(req: Request) {
   // タイムラインに載る新規投稿は、保存完了時点で全端末へ配信する。
   // 返信はスレッド専用なので、ホームの再読み込みを不要に発生させない。
   if (!body.parentId && visibility === "public") pushPost(result);
+  // 2026-11-20 11:41 #2: 返信作成時も post:reply を配信する
+  // (詳細ページが購読し、parentId === postId のものだけ一覧へ追加する)。
+  // pushPostReply 側で公開返信のみに絞る (限定返信の本文を timeline
+  // ルーム全員へ送らないため)。quotePost は #3 と同じく guard で
+  // 非公開引用を除去したものになる。
+  if (body.parentId) pushPostReply(result);
   return NextResponse.json({
     ...result,
     _notif: notifySubscriberIds.length

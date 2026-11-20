@@ -1773,6 +1773,184 @@ let illitPendingSeek: { songId: string; positionSec: number } | null = null;
 let illitLastStateSave = 0;
 /** リロード復帰は 1 ページ読み込みにつき 1 回だけ試す。 */
 let illitRestoreAttempted = false;
+/** 曲ごとの再生位置の記憶 (レジューム用)。停止・曲切り替え・リロード後も
+ * 止めた位置から再開する。曲が最後まで終わったときだけ消す。
+ * 値は { [songId]: { positionSec, durationSec, updatedAt } }。
+ * durationSec が 0 のときはシンセのループ内位置 (「終わり」が無い)。 */
+export const ILLIT_BGM_RESUME_KEY = "xcord:illit-bgm:resume";
+/** 記憶した再生位置の有効期限 (30日)。 */
+const ILLIT_BGM_RESUME_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+/** 記憶する曲数の上限 (古いものから捨てる)。 */
+const ILLIT_BGM_RESUME_MAX_SONGS = 300;
+/** 再開とみなす最小位置 (秒)。これより前は頭からと変わらない。 */
+const ILLIT_BGM_RESUME_MIN_SEC = 1;
+/** 終了とみなす末尾の余白 (秒)。ここまで来ていたら次は頭から。 */
+const ILLIT_BGM_RESUME_END_MARGIN_SEC = 5;
+
+interface IllitResumeEntry {
+  positionSec: number;
+  durationSec: number;
+  updatedAt: number;
+}
+
+function loadIllitResumeMap(): Record<string, IllitResumeEntry> {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(ILLIT_BGM_RESUME_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, IllitResumeEntry>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const now = Date.now();
+    let pruned = false;
+    for (const [id, e] of Object.entries(parsed)) {
+      if (
+        !e ||
+        typeof e.positionSec !== "number" ||
+        !Number.isFinite(e.positionSec) ||
+        typeof e.updatedAt !== "number" ||
+        now - e.updatedAt > ILLIT_BGM_RESUME_MAX_AGE_MS
+      ) {
+        delete parsed[id];
+        pruned = true;
+      }
+    }
+    if (pruned) saveIllitResumeMap(parsed);
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function saveIllitResumeMap(map: Record<string, IllitResumeEntry>): void {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+    localStorage.setItem(ILLIT_BGM_RESUME_KEY, JSON.stringify(map));
+  } catch {
+    /* 保存できなくても動く */
+  }
+}
+
+/** 曲の再生位置をレジューム用に保存する。頭 (<1秒) なら記憶を消す
+ * (最初から聴き直したのと同じ)。末尾付近なら「終わった」とみなして
+ * 記憶を消す。durationSec が 0 のときは末尾判定をしない (シンセの
+ * ループ内位置)。 */
+export function saveIllitResumePosition(
+  songId: string,
+  positionSec: number,
+  durationSec: number,
+): void {
+  if (!songId || !Number.isFinite(positionSec)) return;
+  if (positionSec < ILLIT_BGM_RESUME_MIN_SEC) {
+    clearIllitResumePosition(songId);
+    return;
+  }
+  if (
+    Number.isFinite(durationSec) &&
+    durationSec > 0 &&
+    positionSec > durationSec - ILLIT_BGM_RESUME_END_MARGIN_SEC
+  ) {
+    clearIllitResumePosition(songId);
+    return;
+  }
+  const map = loadIllitResumeMap();
+  map[songId] = {
+    positionSec,
+    durationSec: Number.isFinite(durationSec) ? durationSec : 0,
+    updatedAt: Date.now(),
+  };
+  const keys = Object.keys(map);
+  if (keys.length > ILLIT_BGM_RESUME_MAX_SONGS) {
+    keys.sort((a, b) => (map[a]?.updatedAt ?? 0) - (map[b]?.updatedAt ?? 0));
+    for (const k of keys.slice(0, keys.length - ILLIT_BGM_RESUME_MAX_SONGS)) delete map[k];
+  }
+  saveIllitResumeMap(map);
+}
+
+/** 曲の記憶した再生位置を消す (終わった・最初から聴き直すとき)。 */
+export function clearIllitResumePosition(songId: string): void {
+  if (!songId) return;
+  const map = loadIllitResumeMap();
+  if (!(songId in map)) return;
+  delete map[songId];
+  saveIllitResumeMap(map);
+}
+
+/** 曲の記憶した再生位置 (秒)。なければ null。期限切れ・末尾付近は
+ * null (その場合は記憶も消す)。 */
+export function getIllitResumePosition(songId: string): number | null {
+  if (!songId) return null;
+  const map = loadIllitResumeMap();
+  const e = map[songId];
+  if (!e) return null;
+  if (Date.now() - e.updatedAt > ILLIT_BGM_RESUME_MAX_AGE_MS) {
+    delete map[songId];
+    saveIllitResumeMap(map);
+    return null;
+  }
+  if (e.positionSec < ILLIT_BGM_RESUME_MIN_SEC) return null;
+  if (e.durationSec > 0 && e.positionSec > e.durationSec - ILLIT_BGM_RESUME_END_MARGIN_SEC) {
+    delete map[songId];
+    saveIllitResumeMap(map);
+    return null;
+  }
+  return e.positionSec;
+}
+
+/** 全曲の記憶した再生位置 (曲 id → 秒。「続きから」表示用)。 */
+export function getIllitResumePositions(): Record<string, number> {
+  const map = loadIllitResumeMap();
+  const out: Record<string, number> = {};
+  for (const [id, e] of Object.entries(map)) {
+    if (!e) continue;
+    if (Date.now() - e.updatedAt > ILLIT_BGM_RESUME_MAX_AGE_MS) continue;
+    if (e.positionSec < ILLIT_BGM_RESUME_MIN_SEC) continue;
+    if (e.durationSec > 0 && e.positionSec > e.durationSec - ILLIT_BGM_RESUME_END_MARGIN_SEC) continue;
+    out[id] = e.positionSec;
+  }
+  return out;
+}
+
+/** 今の再生位置 (秒) と全体の長さ。再生していない・まだ位置が
+ * 確定していない (音源の読み込み中など) ときは null。 */
+function illitCurrentPosition(): { positionSec: number; durationSec: number } | null {
+  const song = illitSong;
+  if (!song || illitTimer == null) return null;
+  if (song.audioFile) {
+    if (!illitAudioEl || illitAudioEl.readyState < 1) return null;
+    if (!Number.isFinite(illitAudioEl.currentTime)) return null;
+    const dur =
+      Number.isFinite(illitAudioEl.duration) && illitAudioEl.duration > 0
+        ? illitAudioEl.duration
+        : song.durationSec ?? 0;
+    return { positionSec: Math.max(0, illitAudioEl.currentTime), durationSec: dur };
+  }
+  if (!illitAudioCtx) return null;
+  const loopDur = (illitSongLoopBeats(song) * 60) / song.bpm;
+  if (loopDur <= 0) return null;
+  return {
+    positionSec: Math.min(Math.max(0, illitAudioCtx.currentTime - illitLoopStart), loopDur),
+    durationSec: 0,
+  };
+}
+
+/** 今の曲の再生位置をレジューム用に保存する (定期保存・停止時に呼ぶ)。
+ * シンセはループ内位置のため durationSec は 0 (末尾判定なし)。 */
+function saveCurrentIllitResumePosition(): void {
+  const song = illitSong;
+  if (!song) return;
+  const cur = illitCurrentPosition();
+  if (!cur) return;
+  saveIllitResumePosition(song.id, cur.positionSec, cur.durationSec);
+}
+
+/** 今の曲に記憶した再生位置があれば、そこから再生し直す。 */
+function applyIllitResumePosition(): void {
+  const song = illitSong;
+  if (!song) return;
+  const pos = getIllitResumePosition(song.id);
+  if (pos == null || pos <= 0) return;
+  seekIllitTo(pos);
+}
 /** 原曲音源再生用の HTMLAudioElement (audioFile がある曲のみ)。
  * Node (プローブ) では Audio が無いため null のまま。 */
 let illitAudioEl: HTMLAudioElement | null = null;
@@ -2129,6 +2307,8 @@ function onIllitAudioEnded(): void {
       restartIllitAudioEl();
     } else if (illitLoopCount >= illitSongLoops(song)) {
       illitLoopCount = 0;
+      // 曲が最後まで終わったのでレジューム位置を消す (次は頭から)。
+      clearIllitResumePosition(song.id);
       if (!advanceIllitQueue()) {
         // キュー終了。設定 BGM がオンなら設定の曲に戻る。
         const enabled = getIllitBgmEnabled();
@@ -2148,8 +2328,9 @@ function onIllitAudioEnded(): void {
 /** 曲をロードして予約位置を初期化する (タイマーは触らない)。
  * audioFile がある曲は原曲音源の再生も開始する (非同期)。
  * シンセの予約位置も初期化しておく (音源の読み込み失敗時の
- * フォールバック用。illitTick は音源がある間はシンセを鳴らさない)。 */
-function loadIllitSong(song: IllitSong, startTime: number): void {
+ * フォールバック用。illitTick は音源がある間はシンセを鳴らさない)。
+ * 記憶した再生位置があればそこから再開する (fromStart のときだけ頭から)。 */
+function loadIllitSong(song: IllitSong, startTime: number, opts?: { fromStart?: boolean }): void {
   illitSong = song;
   illitAudioFailed = false;
   illitAudioBlocked = false;
@@ -2160,6 +2341,7 @@ function loadIllitSong(song: IllitSong, startTime: number): void {
   if (song.audioFile) {
     void startIllitAudioEl(song);
   }
+  if (!opts?.fromStart) applyIllitResumePosition();
 }
 
 /** キューの次の曲へ進む。進めたら true、もう次がなければ false。 */
@@ -2277,6 +2459,8 @@ function illitTick(): void {
         resetIllitIndices(t);
       } else if (illitLoopCount >= illitSongLoops(song)) {
         illitLoopCount = 0;
+        // 曲が最後まで終わったのでレジューム位置を消す (次は頭から)。
+        clearIllitResumePosition(song.id);
         if (!advanceIllitQueue()) {
           // キュー終了。設定 BGM がオンなら設定の曲に戻る。
           const enabled = getIllitBgmEnabled();
@@ -2505,12 +2689,17 @@ export function startIllitBgm(songId?: IllitSongId): void {
 }
 
 /** 停止する。userInitiated=true なら設定の自動再開も抑止する。
- * 明示的な停止では保存した再生位置も消す (次回は頭から)。 */
+ * 明示的な停止では保存した再生状態 (全体) は消すが、曲ごとの
+ * レジューム位置は残す (次に再生したら止めた位置から再開する)。
+ * 曲が最後まで終わっていた場合はレジューム位置も消える
+ * (saveIllitResumePosition の末尾判定)。 */
 export function stopIllitBgm(userInitiated = false): void {
   if (userInitiated) {
     illitUserStopped = true;
     clearIllitBgmState();
   }
+  // haltIllitAudio が曲を消す前に、今の位置をレジューム用に保存する。
+  saveCurrentIllitResumePosition();
   illitSuspended = false;
   haltIllitAudio();
   illitMode = "single";
@@ -2518,6 +2707,26 @@ export function stopIllitBgm(userInitiated = false): void {
   illitOrder = [];
   illitOrderPos = 0;
   illitLoopCount = 0;
+  emitIllitPlayer();
+}
+
+/** 今の曲を最初から再生し直す (レジューム位置も消す)。
+ * 再生していないときは何もしない。 */
+export function restartIllitSongFromStart(): void {
+  const song = illitSong;
+  if (!song || illitTimer == null) return;
+  clearIllitResumePosition(song.id);
+  illitLoopCount = 0;
+  if (song.audioFile && illitAudioEl) {
+    try {
+      illitAudioEl.currentTime = 0;
+      playIllitAudioEl(illitAudioEl);
+    } catch {
+      /* 再生できなくても進む */
+    }
+  } else if (illitAudioCtx) {
+    resetIllitIndices(illitAudioCtx.currentTime + 0.05);
+  }
   emitIllitPlayer();
 }
 
@@ -2579,7 +2788,9 @@ export function nextIllitSong(): void {
 export function prevIllitSong(): void {
   if (illitMode !== "queue" || illitQueue.length === 0 || !illitSong) {
     if (illitSong) {
-      loadIllitSong(illitSong, illitStartTime());
+      // シングルモードの「前へ」は今の曲を最初から (レジューム位置も消す)。
+      clearIllitResumePosition(illitSong.id);
+      loadIllitSong(illitSong, illitStartTime(), { fromStart: true });
       illitLoopCount = 0;
       emitIllitPlayer();
     }
@@ -2591,8 +2802,10 @@ export function prevIllitSong(): void {
     loadIllitSong(getIllitSong(illitQueue[illitOrder[illitOrderPos]]), illitStartTime());
     emitIllitPlayer();
   } else {
+    // キューの先頭での「前へ」は今の曲を最初から (レジューム位置も消す)。
+    clearIllitResumePosition(illitSong.id);
     illitLoopCount = 0;
-    loadIllitSong(illitSong, illitStartTime());
+    loadIllitSong(illitSong, illitStartTime(), { fromStart: true });
     emitIllitPlayer();
   }
 }
@@ -2688,6 +2901,8 @@ export function saveIllitBgmState(force = false): void {
       updatedAt: now,
     };
     localStorage.setItem(ILLIT_BGM_STATE_KEY, JSON.stringify(state));
+    // 曲ごとのレジューム位置も一緒に保存する (停止・切り替え・リロード後の再開用)。
+    saveCurrentIllitResumePosition();
   } catch {
     /* 保存できなくても動く */
   }

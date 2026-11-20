@@ -79,10 +79,21 @@ async function guardTimelinePost(post: any): Promise<any | null> {
     const row = await prisma.user.findUnique({ where: { id: authorId }, select: { isPrivate: true } }).catch(() => null);
     if (!row || row.isPrivate) return null;
   }
-  if (post.poll && Array.isArray(post.poll.myVotes) && post.poll.myVotes.length > 0) {
-    return { ...post, poll: { ...post.poll, myVotes: [] } };
+  // 2026-11-20 11:41 #3: 引用先の visibility が public でない引用と、
+  // 引用元の作者が鍵アカウントの引用は配信ペイロードから除去する。
+  // REST の shapePost は非フォロワーに quotePost を null にして隠すが、
+  // ソケットは timeline ルーム全員へ届くため、ここで落とさないと
+  // フォロワー限定・鍵アカの引用文が漏れる。ルーム内ではフォロワー
+  // かどうかを区別できないため、鍵アカの引用は全員分を除去する
+  // (安全側)。公開引用・引用なしは従来通り送る。
+  let safePost = post;
+  if (post.quotePost && (post.quotePost.visibility !== "public" || post.quotePost.author?.isPrivate === true)) {
+    safePost = { ...post, quotePost: null };
   }
-  return post;
+  if (safePost.poll && Array.isArray(safePost.poll.myVotes) && safePost.poll.myVotes.length > 0) {
+    return { ...safePost, poll: { ...safePost.poll, myVotes: [] } };
+  }
+  return safePost;
 }
 
 export async function pushPost(post: any): Promise<void> {
@@ -94,6 +105,30 @@ export async function pushPost(post: any): Promise<void> {
     io.to("timeline").emit("post:new", safe);
   } catch (err) {
     console.error("[pushPost] failed", err);
+  }
+}
+
+/**
+ * 返信のリアルタイム配信 (2026-11-20 11:41 #2)。
+ * 詳細ページは post:deleted / post:updated しか購読しておらず、
+ * 他人の新規返信がライブで届かなかったため、返信作成時にも
+ * イベント `post:reply` を送る。ペイロードは { post } で、post は
+ * pushPost と同じ整形済み投稿オブジェクト (parentId を含む)。
+ * 配信先は timeline ルーム (詳細ページも参加している) で、公開返信
+ * のみ送る。限定返信の本文を全員へ送らないため (pushPostUpdated と
+ * 同じ条件)。quotePost は guardTimelinePost で #3 と同じく
+ * 非公開引用を除去したものになる。
+ */
+export async function pushPostReply(post: any): Promise<void> {
+  if (!post || !post.parentId || post.visibility !== "public") return;
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    const safe = await guardTimelinePost(post);
+    if (!safe) return;
+    io.to("timeline").emit("post:reply", { post: safe });
+  } catch (err) {
+    console.error("[pushPostReply] failed", err);
   }
 }
 
@@ -112,7 +147,7 @@ export function pushChannelMessage(message: any, channelId: string) {
 // 返信が timeline ルーム全体へ漏れる。作成時と同じ条件
 // (公開トップレベル投稿のみ) で配信する。AI 返信は常に返信
 // (parentId 付き) のため、実質ここからは配信されない
-// (通常の返信も POST /api/posts で同じ条件になっている)。
+// (通常の返信は POST /api/posts から post:reply で配信される)。
 // AI 自動投稿・サイト更新 (トップレベル公開) は従来通り配信される。
 export function pushAiPost(post: any) {
   if (!post || post.parentId || post.visibility !== "public") return;

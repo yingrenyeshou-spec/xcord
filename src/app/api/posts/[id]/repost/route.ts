@@ -8,6 +8,31 @@ import { canInteractWithPost } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
 import { shapePoll } from "@/lib/pollTypes";
 
+// 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
+// realtimeNotify.ts は本ラウンドの編集対象外のため、pushNotification と
+// 同じ配信経路（global._io → timeline ルーム）へ直接 emit する。
+// 別班がホーム／詳細ページ側で `post:counts`（{ postId, likes, reposts }）
+// を購読する。共通化は realtimeNotify.ts へ pushPostCounts として移すのが筋。
+function pushPostCounts(postId: string, likes: number, reposts: number) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:counts", { postId, likes, reposts });
+  } catch (err) {
+    console.error("[pushPostCounts] failed", err);
+  }
+}
+
+// 件数は既存の _count と同じ数え方：いいねは ❤️ の PostReaction 行数、
+// リポストは Repost 行数。
+async function getPostCounts(postId: string) {
+  const [likes, reposts] = await Promise.all([
+    prisma.postReaction.count({ where: { postId, emoji: "\u2764\ufe0f" } }),
+    prisma.repost.count({ where: { postId } }),
+  ]);
+  return { likes, reposts };
+}
+
 const authorSelect = {
   id: true,
   username: true,
@@ -44,6 +69,9 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
         where: { type: "repost", recipientId: post.authorId, actorId: userId, entityId: postId },
       });
     }
+    // 2026-11-20 11:41 #10: リポスト解除でも最新の件数を配信する。
+    const removedCounts = await getPostCounts(postId);
+    pushPostCounts(postId, removedCounts.likes, removedCounts.reposts);
     return NextResponse.json({ reposted: false });
   }
 
@@ -81,22 +109,31 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   });
 
   if (post.authorId !== userId && (await shouldNotify(post.authorId, "repost"))) {
-    await prisma.notification.create({
-      data: {
-        type: "repost",
+    // 2026-11-20 11:41 #18: いいね側と同じく、同じ actor・投稿・type の
+    // 未読通知が既にある場合は新規作成もプッシュも抑制する（連打スパム防止）。
+    // 解除で未読行が消えるので、解除→再度のリポストは正規に再通知される。
+    const existingNotif = await prisma.notification.findFirst({
+      where: { type: "repost", recipientId: post.authorId, actorId: userId, entityId: postId, read: false },
+      select: { id: true },
+    });
+    if (!existingNotif) {
+      await prisma.notification.create({
+        data: {
+          type: "repost",
+          recipientId: post.authorId,
+          actorId: userId,
+          entityId: postId,
+          preview: post.content ? post.content.slice(0, 140) : null,
+        },
+      });
+      await pushNotification({
         recipientId: post.authorId,
+        type: "repost",
         actorId: userId,
         entityId: postId,
         preview: post.content ? post.content.slice(0, 140) : null,
-      },
-    });
-    await pushNotification({
-      recipientId: post.authorId,
-      type: "repost",
-      actorId: userId,
-      entityId: postId,
-      preview: post.content ? post.content.slice(0, 140) : null,
-    });
+      });
+    }
   }
 
   // 03:41 #1: リポストもタイムラインへ即時配信する (repostedBy 付き)。
@@ -114,5 +151,8 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
       repostId: repost.id,
     });
   }
+  // 2026-11-20 11:41 #10: リポスト作成でも最新の件数を配信する。
+  const createdCounts = await getPostCounts(postId);
+  pushPostCounts(postId, createdCounts.likes, createdCounts.reposts);
   return NextResponse.json({ reposted: true });
 }

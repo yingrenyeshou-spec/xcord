@@ -114,6 +114,14 @@ export async function POST(req: Request) {
               logger.warn("scheduled-post publish skipped: quote no longer viewable", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
               continue;
             }
+            // 2026-11-20 11:41 #19: 引用の引用は禁止 (通常投稿と同じ)。
+            // 予約作成時に弾くのが本筋だが、修正前に作られた予約の
+            // 公開時は引用を外して公開する (引用元が削除された場合と
+            // 同じ扱い)。内側の引用が無言で落ちるのを防ぐ。
+            if (quoted.quotePostId) {
+              logger.warn("scheduled-post publish: quote-of-quote dropped", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
+              publishQuotePostId = null;
+            }
           }
         }
         const result = await prisma.$transaction(async (tx) => {
@@ -199,17 +207,31 @@ export async function POST(req: Request) {
         // (posts/route.ts:1214-1231) と同じく引用元へ type "repost" の通知を送る
         // (可視性に応じた preview ガード付き)。公開範囲に関わらず送る。
         if (publishQuotePostId && result.quotePost && result.quotePost.authorId !== sp.authorId && (await shouldNotify(result.quotePost.authorId, "repost"))) {
-          const recipientCanView = await recipientCanViewPublishedPost(result.quotePost.authorId, sp.authorId, sp.visibility);
-          await prisma.notification.create({
-            data: { type: "repost", recipientId: result.quotePost.authorId, actorId: sp.authorId, entityId: result.id },
-          });
-          await pushNotification({
-            recipientId: result.quotePost.authorId,
-            type: "repost",
-            actorId: sp.authorId,
-            entityId: result.id,
-            preview: recipientCanView ? (sp.content ? sp.content.slice(0, 140) : null) : null,
-          });
+          // 2026-11-20 11:41 #1: 通常投稿 (posts/route.ts の
+          // isNotifyExcluded) と同じブロック/ミュート除外を適用する。
+          // 引用元が予約者をブロック/ミュート、または予約者が引用元を
+          // ブロックしていても、予約経由の引用で通知が届いていた。
+          // 同ファイル内のメンション通知・購読者通知は既にこの除外を
+          // 通しているため、引用通知だけが置き去りだった。
+          const [blockedByRecipient, blockedByAuthor, mutedByRecipient] = await Promise.all([
+            prisma.block.findFirst({ where: { blockerId: result.quotePost.authorId, blockedId: sp.authorId }, select: { id: true } }),
+            prisma.block.findFirst({ where: { blockerId: sp.authorId, blockedId: result.quotePost.authorId }, select: { id: true } }),
+            prisma.mute.findFirst({ where: { muterId: result.quotePost.authorId, mutedId: sp.authorId }, select: { id: true } }),
+          ]);
+          const quoteNotifyExcluded = !!(blockedByRecipient || blockedByAuthor || mutedByRecipient);
+          if (!quoteNotifyExcluded) {
+            const recipientCanView = await recipientCanViewPublishedPost(result.quotePost.authorId, sp.authorId, sp.visibility);
+            await prisma.notification.create({
+              data: { type: "repost", recipientId: result.quotePost.authorId, actorId: sp.authorId, entityId: result.id },
+            });
+            await pushNotification({
+              recipientId: result.quotePost.authorId,
+              type: "repost",
+              actorId: sp.authorId,
+              entityId: result.id,
+              preview: recipientCanView ? (sp.content ? sp.content.slice(0, 140) : null) : null,
+            });
+          }
         }
 
         if (sp.visibility === "public") {

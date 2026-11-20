@@ -23,12 +23,17 @@ interface LyricsViewProps {
   /** true のとき現在行だけを表示する (リズムゲーム用)。 */
   compact?: boolean;
   className?: string;
+  /** フローティング表示用：カード枠・外側パディングなしで中身だけ描く
+   * (外側のパネルが枠になる)。自動スクロールも内側の枠の中だけで行う。 */
+  bare?: boolean;
 }
 
-export default function LyricsView({ songId, positionSec, compact, className }: LyricsViewProps) {
+export default function LyricsView({ songId, positionSec, compact, className, bare }: LyricsViewProps) {
   const [lyrics, setLyrics] = useState<LyricsData | null | undefined>(undefined);
   const [kanaEnabled, setKanaEnabled] = useState(() => loadLyricsKanaEnabled());
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
+  // bare 表示のときのスクロール枠 (自動スクロールはこの中だけで行う)。
+  const containerRef = useRef<HTMLDivElement | null>(null);
   // ユーザーが手でスクロールしてから 10 秒は自動スクロールを止める。
   const userScrolledAtRef = useRef(0);
   const programmaticUntilRef = useRef(0);
@@ -60,8 +65,18 @@ export default function LyricsView({ songId, positionSec, compact, className }: 
     const el = lineRefs.current[currentIndex];
     if (!el) return;
     programmaticUntilRef.current = Date.now() + 700;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [currentIndex, compact]);
+    if (bare) {
+      // フロート内ではページ全体を動かさず、内側の枠だけスクロールする。
+      const container = containerRef.current;
+      if (!container) return;
+      container.scrollTo({
+        top: el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2,
+        behavior: "smooth",
+      });
+    } else {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [currentIndex, compact, bare]);
 
   const onScroll = () => {
     if (Date.now() < programmaticUntilRef.current) return;
@@ -93,6 +108,7 @@ export default function LyricsView({ songId, positionSec, compact, className }: 
   if (!songId || lyrics === null) return null;
   if (lyrics === undefined) {
     if (compact) return null;
+    if (bare) return <p className="text-sm text-muted px-1 py-2">読み込み中…</p>;
     return (
       <div className={`card p-4 ${className ?? ""}`}>
         <div className="font-bold mb-2">歌詞</div>
@@ -121,25 +137,81 @@ export default function LyricsView({ songId, positionSec, compact, className }: 
   }
 
   // ---- フル表示 (/music 用) ----
-  return (
-    <div className={`card p-4 ${className ?? ""}`}>
-      <div className="flex items-center gap-2 mb-2">
-        <span className="font-bold">歌詞</span>
-        <span className="text-xs text-muted">{lyrics.kind === "synced" ? "再生に合わせてハイライト" : "時間情報なし・全文表示"}</span>
-        {hasAnyHangul && (
-          <button
-            onClick={toggleKana}
-            className={`ml-auto btn !px-2 !py-1 text-xs ${kanaEnabled ? "bg-[var(--accent)]/15 font-bold" : ""}`}
-            title={kanaEnabled ? "カタカナの読みを隠す" : "カタカナの読みを表示する"}
+  // bare のときはカード枠なしで中身だけ描く (外側がフロートパネルになる)。
+  // スクロール枠は高さいっぱい (max-h-80 ではなく flex-1)。
+  const header = (
+    <div className="flex items-center gap-2 mb-2">
+      <span className="font-bold">歌詞</span>
+      <span className="text-xs text-muted">{lyrics.kind === "synced" ? "再生に合わせてハイライト" : "時間情報なし・全文表示"}</span>
+      {hasAnyHangul && (
+        <button
+          onClick={toggleKana}
+          className={`ml-auto btn !px-2 !py-1 text-xs ${kanaEnabled ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+          title={kanaEnabled ? "カタカナの読みを隠す" : "カタカナの読みを表示する"}
+        >
+          カタカナ {kanaEnabled ? "オン" : "オフ"}
+        </button>
+      )}
+    </div>
+  );
+  if (bare) {
+    return (
+      <div className={`flex h-full flex-col ${className ?? ""}`}>
+        {header}
+        {lyrics.kind === "synced" ? (
+          <div
+            ref={containerRef}
+            onScroll={onScroll}
+            className="relative flex-1 overflow-y-auto pr-1 space-y-1"
           >
-            カタカナ {kanaEnabled ? "オン" : "オフ"}
-          </button>
+            {lyrics.lines.map((line, i) => {
+              const isCurrent = i === currentIndex;
+              const kana = kanaFor ? kanaFor.get(line.text) : undefined;
+              return (
+                <div
+                  key={`${line.timeMs}-${i}`}
+                  ref={(el) => {
+                    lineRefs.current[i] = el;
+                  }}
+                  className={`px-2 py-1 rounded-lg transition-colors ${
+                    isCurrent ? "bg-[var(--accent)]/15 font-bold text-base" : "text-sm text-muted"
+                  }`}
+                >
+                  <div>{line.text || "♪"}</div>
+                  {kana && (
+                    <div className={`text-xs ${isCurrent ? "text-muted" : "text-muted/70"}`}>{kana}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div
+            ref={containerRef}
+            className="relative flex-1 overflow-y-auto pr-1 space-y-1"
+          >
+            {lyrics.lines.map((text, i) => {
+              const kana = kanaFor ? kanaFor.get(text) : undefined;
+              return (
+                <div key={i} className="px-2 py-0.5 text-sm">
+                  <div>{text || " "}</div>
+                  {kana && <div className="text-xs text-muted/70">{kana}</div>}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
+    );
+  }
+  return (
+    <div className={`card p-4 ${className ?? ""}`}>
+      {header}
       {lyrics.kind === "synced" ? (
         <div
+          ref={containerRef}
           onScroll={onScroll}
-          className="max-h-80 overflow-y-auto pr-1 space-y-1"
+          className="relative max-h-80 overflow-y-auto pr-1 space-y-1"
         >
           {lyrics.lines.map((line, i) => {
             const isCurrent = i === currentIndex;

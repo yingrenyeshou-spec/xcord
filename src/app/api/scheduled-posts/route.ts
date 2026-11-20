@@ -82,8 +82,12 @@ export async function POST(req: Request) {
   const activeCount = await prisma.scheduledPost.count({ where: { authorId: me } });
   if (activeCount >= MAX_ACTIVE) return NextResponse.json({ error: `予約投稿は${MAX_ACTIVE}件までです` }, { status: 400 });
 
-  const attachmentMeta = attachmentMetaSchema.safeParse(body.attachmentMeta).success
-    ? body.attachmentMeta.filter((m: any) => images.includes(m.url))
+  // attachmentMetaSchema は .optional() のため未指定でも safeParse が成功し
+  // data が undefined になる。body を直接 filter すると 500 になるため、
+  // パース済みの data を使う (未指定・不正なら null)。
+  const parsedAttachmentMeta = attachmentMetaSchema.safeParse(body.attachmentMeta);
+  const attachmentMeta = parsedAttachmentMeta.success && parsedAttachmentMeta.data
+    ? parsedAttachmentMeta.data.filter((m: any) => images.includes(m.url))
     : null;
   const visibility = normalizeVisibility(body.visibility);
   const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
@@ -123,6 +127,11 @@ export async function POST(req: Request) {
     });
     if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
       return NextResponse.json({ error: "この投稿を引用する権限がありません" }, { status: 403 });
+    }
+    // 2026-11-20 11:41 #19: 引用の引用は禁止する (通常投稿と同じ)。
+    // 引用付き投稿を引用すると内側の引用が無言で落ちるため。
+    if (quoted.quotePostId) {
+      return NextResponse.json({ error: "引用付きの投稿をさらに引用することはできません。元の投稿を直接引用してください" }, { status: 400 });
     }
   }
   const isSensitive = !!body.isSensitive;

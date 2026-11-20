@@ -1,16 +1,91 @@
 "use client";
-// 予約投稿の一覧（/scheduled）。予約の取り消しもここから行う。
+// 予約投稿の一覧（/scheduled）。予約の取り消し・編集もここから行う。
 import useSWR from "swr";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
-import { CalendarClock, Trash2 } from "lucide-react";
+import { CalendarClock, Pencil, Trash2, X } from "lucide-react";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+const VISIBILITY_LABELS: Record<string, string> = {
+  public: "公開",
+  followers: "フォロワー",
+  close: "親しい友達",
+  self: "自分のみ",
+};
+
+// datetime-local input 用にローカル時刻へ変換する
+// (toISOString は UTC になるためそのまま slice すると時差分ずれる)。
+function toLocalInputValue(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export default function ScheduledPage() {
   const { data, mutate } = useSWR("/api/scheduled-posts", fetcher);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const posts: any[] = data?.posts || [];
+
+  // 2026-11-20 11:41 #24: 予約の編集モーダル。本文・日時・公開範囲・
+  // 返信設定・センシティブを変更でき、PATCH /api/scheduled-posts/[id] で保存する。
+  // 画像は編集対象外 (差し替え手段がないため UI に明記)、引用は外すだけ可。
+  const [editing, setEditing] = useState<any | null>(null);
+  const [editContent, setEditContent] = useState("");
+  const [editScheduledAt, setEditScheduledAt] = useState("");
+  const [editVisibility, setEditVisibility] = useState("public");
+  const [editReplyPolicy, setEditReplyPolicy] = useState("everyone");
+  const [editSensitive, setEditSensitive] = useState(false);
+  const [editRemoveQuote, setEditRemoveQuote] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [saving, setSaving] = useState(false);
+  // 保存の二重送信ガード。state だけだと再描画前の連打を防げないため ref ロック。
+  const savingRef = useRef(false);
+
+  const openEdit = (p: any) => {
+    setEditing(p);
+    setEditContent(p.content || "");
+    setEditScheduledAt(toLocalInputValue(p.scheduledAt));
+    setEditVisibility(p.visibility || "public");
+    setEditReplyPolicy(p.replyPolicy || "everyone");
+    setEditSensitive(!!p.isSensitive);
+    setEditRemoveQuote(false);
+    setEditError("");
+  };
+
+  const saveEdit = async () => {
+    if (!editing || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setEditError("");
+    try {
+      const res = await fetch(`/api/scheduled-posts/${editing.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: editContent,
+          scheduledAt: editScheduledAt ? new Date(editScheduledAt).toISOString() : undefined,
+          visibility: editVisibility,
+          replyPolicy: editReplyPolicy,
+          isSensitive: editSensitive,
+          ...(editRemoveQuote ? { quotePostId: null } : {}),
+        }),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setEditError(result.error || "保存に失敗しました");
+        return;
+      }
+      setEditing(null);
+      mutate();
+    } catch {
+      setEditError("保存に失敗しました");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
 
   const cancel = async (id: string) => {
     if (!confirm("この予約を取り消しますか？")) return;
@@ -27,7 +102,7 @@ export default function ScheduledPage() {
         <h1 className="font-bold text-lg">予約投稿</h1>
       </div>
       <div className="p-4 space-y-3 max-w-2xl">
-        <p className="text-sm text-muted">指定した時刻になると自動で投稿されます。予約は30日先まで、{posts.length}件予約中です。</p>
+        <p className="text-sm text-muted">指定した時刻になると自動で投稿されます。予約は30日先まで、{posts.length}件予約中です。「編集」から本文・日時・公開範囲を変更できます。</p>
         {posts.length === 0 ? (
           <div className="text-center text-muted py-12">
             予約中の投稿はありません。<br />
@@ -41,23 +116,105 @@ export default function ScheduledPage() {
               </div>
               <div className="text-sm whitespace-pre-wrap break-words">{p.content}</div>
               {p.images?.length > 0 && <div className="text-xs text-muted">画像 {p.images.length}枚</div>}
+              {p.quotePostId && <div className="text-xs text-muted">引用付き</div>}
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted">
-                  {p.visibility === "public" ? "公開" : p.visibility === "followers" ? "フォロワー" : p.visibility === "close" ? "親しい友達" : "自分のみ"}
+                  {VISIBILITY_LABELS[p.visibility] || "公開"}
                 </span>
-                <button
-                  className="btn-ghost border border-app text-sm text-red-400 inline-flex items-center gap-1"
-                  onClick={() => cancel(p.id)}
-                  disabled={cancelling === p.id}
-                >
-                  <Trash2 size={14} /> 予約を取り消す
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    className="btn-ghost border border-app text-sm inline-flex items-center gap-1"
+                    onClick={() => openEdit(p)}
+                  >
+                    <Pencil size={14} /> 編集
+                  </button>
+                  <button
+                    className="btn-ghost border border-app text-sm text-red-400 inline-flex items-center gap-1"
+                    onClick={() => cancel(p.id)}
+                    disabled={cancelling === p.id}
+                  >
+                    <Trash2 size={14} /> 予約を取り消す
+                  </button>
+                </div>
               </div>
             </div>
           ))
         )}
         <Link href="/home" className="text-sm accent inline-block">ホームに戻る</Link>
       </div>
+
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-20" onClick={() => { if (!saving) setEditing(null); }}>
+          <div className="card modal-panel w-full max-w-lg space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div className="font-bold">予約を編集</div>
+              <button onClick={() => setEditing(null)} disabled={saving} className="text-muted hover:text-primary disabled:opacity-50" aria-label="閉じる"><X size={18} /></button>
+            </div>
+            <div>
+              <label className="text-xs text-muted font-bold">本文</label>
+              <textarea
+                className="input w-full mt-1"
+                rows={4}
+                maxLength={500}
+                value={editContent}
+                onChange={(e) => setEditContent(e.target.value)}
+              />
+              <div className="text-right text-xs text-muted">{editContent.length}/500</div>
+            </div>
+            <div>
+              <label className="text-xs text-muted font-bold">予約日時</label>
+              <input
+                type="datetime-local"
+                className="input w-full mt-1"
+                value={editScheduledAt}
+                min={toLocalInputValue(new Date(Date.now() + 60_000).toISOString())}
+                max={toLocalInputValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString())}
+                onChange={(e) => setEditScheduledAt(e.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-muted font-bold">公開範囲</label>
+                <select className="input w-full mt-1" value={editVisibility} onChange={(e) => setEditVisibility(e.target.value)}>
+                  <option value="public">公開</option>
+                  <option value="followers">フォロワー</option>
+                  <option value="close">親しい友達</option>
+                  <option value="self">自分のみ</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs text-muted font-bold">返信できる人</label>
+                <select className="input w-full mt-1" value={editReplyPolicy} onChange={(e) => setEditReplyPolicy(e.target.value)}>
+                  <option value="everyone">全員が返信可能</option>
+                  <option value="following">フォロー中のアカウント</option>
+                  <option value="mentioned">メンションされたアカウント</option>
+                </select>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={editSensitive} onChange={(e) => setEditSensitive(e.target.checked)} />
+              センシティブな内容を含む
+            </label>
+            {editing.images?.length > 0 && (
+              <div className="text-xs text-muted">画像 {editing.images.length}枚付き：画像の差し替えはできません。画像を変更したい場合は取り消して作り直してください。</div>
+            )}
+            {editing.quotePostId && (
+              <div className="space-y-1">
+                <div className="text-xs text-muted">引用付きの予約です。引用先の変更はできません。</div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={editRemoveQuote} onChange={(e) => setEditRemoveQuote(e.target.checked)} />
+                  引用を外す
+                </label>
+              </div>
+            )}
+            {editError && <div className="text-sm text-red-400">{editError}</div>}
+            <div className="flex justify-end gap-2">
+              <button className="btn-ghost border border-app text-sm" onClick={() => setEditing(null)} disabled={saving}>キャンセル</button>
+              <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" onClick={saveEdit} disabled={saving || !editScheduledAt}>保存する</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

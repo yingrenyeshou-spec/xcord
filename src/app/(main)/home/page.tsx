@@ -278,6 +278,25 @@ export default function HomePage() {
 
   useEffect(() => {
     const s = getSocket();
+    // 11:41 #23: 表示可否の共通判定 (onNew と onUpdated で共用)。
+    // ミュート/ブロックした作者、feedHide した作者・投稿、センシティブ
+    // 非表示、ミュートワード該当 (本文・引用・投票文) を弾く。
+    // ソケットハンドラは登録時の値を閉じ込めるため、設定は ref 経由で読む。
+    const isHiddenPost = (post: any) => {
+      if (!post?.id) return false;
+      const f = newPostFilterRef.current;
+      if (f.mutedAuthorIds.has(post.author?.id) || f.blockedAuthorIds.has(post.author?.id)) return true;
+      if (f.hiddenPostIds.has(post.id) || f.hiddenAuthorIds.has(post.author?.id)) return true;
+      if (f.sensitiveHide && post.isSensitive && post.author?.id !== session?.user?.id) return true;
+      if (f.mutedWordsLower.length > 0) {
+        const pollText = post.poll
+          ? `${post.poll.question || ""} ${(post.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+          : "";
+        const text = `${post.content || ""} ${post.quotePost?.content || ""} ${pollText}`.toLowerCase();
+        if (f.mutedWordsLower.some((w) => w && text.includes(w))) return true;
+      }
+      return false;
+    };
     const onNew = (post: any) => {
       // 新着が来ても一覧は読み直さない。件数だけ数えてピルを出し、
       // タップしたときだけ先頭へ反映する（スクロール位置は飛ばさない）。
@@ -287,21 +306,11 @@ export default function HomePage() {
       if (post.author?.id === session?.user?.id) return;
       const key = post.repostId ? `rp-${post.repostId}` : post.id;
       if (postIdsRef.current.has(key)) return;
-      // 03:41 #6: 届かない投稿は数えない。ミュート/ブロックした作者、
-      // feedHide した作者・投稿、センシティブ非表示、ミュートワード該当を弾く。
+      // 03:41 #6: 届かない投稿は数えない。isHiddenPost と同じ判定
+      // (ミュート/ブロック、feedHide、センシティブ非表示、ミュートワード)。
       // ピルをタップした refresh はフィルタ済みフィードを返すため、これらは
       // 一覧に出てこない。取れない情報は弾かない (ref が未取得なら空集合)。
-      const f = newPostFilterRef.current;
-      if (f.mutedAuthorIds.has(post.author?.id) || f.blockedAuthorIds.has(post.author?.id)) return;
-      if (f.hiddenPostIds.has(post.id) || f.hiddenAuthorIds.has(post.author?.id)) return;
-      if (f.sensitiveHide && post.isSensitive && post.author?.id !== session?.user?.id) return;
-      if (f.mutedWordsLower.length > 0) {
-        const pollText = post.poll
-          ? `${post.poll.question || ""} ${(post.poll.options || []).map((o: any) => o.label || "").join(" ")}`
-          : "";
-        const text = `${post.content || ""} ${post.quotePost?.content || ""} ${pollText}`.toLowerCase();
-        if (f.mutedWordsLower.some((w) => w && text.includes(w))) return;
-      }
+      if (isHiddenPost(post)) return;
       setNewCount((c) => c + 1);
     };
     s.on("post:new", onNew);
@@ -382,9 +391,9 @@ export default function HomePage() {
     const onUpdated = (updated: any) => {
       if (!updated?.id) return;
       setPosts((prev) =>
-        (prev || []).map((p: any) => {
+        (prev || []).flatMap((p: any) => {
           if (p.id === updated.id) {
-            return {
+            const merged = {
               ...p,
               ...updated,
               // 配信に含まれない集計値は手元のものを残す (reactions 等)。
@@ -393,12 +402,21 @@ export default function HomePage() {
               reposted: updated.reposted ?? p.reposted,
               bookmarked: updated.bookmarked ?? p.bookmarked,
             };
+            // 11:41 #23: 編集でミュートワード等を含むようになったら行を外す
+            // (onNew と同じ isHiddenPost 判定。本文・引用・投票文が対象)。
+            // 逆にミュートワードが消えた投稿を再表示はしない (除去のみ)。
+            if (isHiddenPost(merged)) return [];
+            return [merged];
           }
           // 03:41 #3: 引用先の編集は引用ブロックにも反映する。
           if (p.quotePost?.id === updated.id) {
-            return { ...p, quotePost: { ...p.quotePost, ...updated } };
+            const mergedQuote = { ...p.quotePost, ...updated };
+            // 11:41 #23: 引用先の編集で引用文がミュートワード等を含む
+            // ようになった場合も、その引用を含む行を外す。
+            if (isHiddenPost({ ...p, quotePost: mergedQuote })) return [];
+            return [{ ...p, quotePost: mergedQuote }];
           }
-          return p;
+          return [p];
         })
       );
     };
