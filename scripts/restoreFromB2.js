@@ -36,6 +36,10 @@
  */
 const crypto = require("crypto");
 const { gunzipSync } = require("zlib");
+const { execFile } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const { PrismaClient } = require("@prisma/client");
 
 const prisma = new PrismaClient();
@@ -49,6 +53,22 @@ const MARKER_TABLE = "XcordRestoreRun";
 const PROGRESS_TABLE = "XcordRestoreProgress";
 const PROGRESS_ROW_ID = "events";
 const SNAPSHOT_ROW_ID = "snapshots";
+const DB_SNAPSHOT_ROW_ID = "db-snapshot";
+// DB 全体スナップショット (scripts/takeDbSnapshot.js が pg_dump で取得)。
+// キー形式: <PREFIX>/db-snapshots/<snapshotAt の nowKey 形式>/manifest.json
+//           <PREFIX>/db-snapshots/<snapshotAt の nowKey 形式>/db.dump
+const DB_SNAPSHOT_DIR = "db-snapshots";
+const DB_SNAPSHOT_MANIFEST = "manifest.json";
+const DB_SNAPSHOT_DUMP = "db.dump";
+const DB_SNAPSHOT_FORMAT = "xcord-db-snapshot-v1";
+// イベントファイルのキー時刻とイベントの changedAt の時計ずれ吸収用。
+// キー時刻がこのマージンより古いファイルは、中身をダウンロードせずに飛ばす。
+// (ワーカーは changedAt がキー時刻以前のイベントだけを詰めるため、
+//  キー時刻が境目より 1時間以上古ければ中身は全て境目以前だと分かる。
+//  念のため per-event の changedAt 判定も残してある。)
+const EVENT_KEY_TIME_MARGIN_MS = 60 * 60 * 1000;
+// pg_restore / migrate deploy のタイムアウト (10分)。
+const RESTORE_CMD_TIMEOUT_MS = 10 * 60 * 1000;
 const BUDGET_ROW_PREFIX = "budget-";
 // B2 無料枠は Class B 2,500件/日。復旧は1日あたり既定2,000件までに抑え、
 // 残り500件は手動確認やワーカーの読み取り用に残す。
@@ -170,6 +190,149 @@ function parseSnapshotTime(key) {
 function snapshotAtForKey(key) {
   const t = parseSnapshotTime(key);
   return t ? new Date(t.getTime() - SNAPSHOT_AT_MARGIN_MS) : null;
+}
+
+// ---- DB 全体スナップショット (pg_dump) 経路 ----
+
+// DB スナップショットが使えない (無い/壊れている/pg_restore が無い) ことを示す。
+// この場合は従来の表別スナップショット+全イベントリプレイにフォールバックする。
+class SnapshotUnusable extends Error {}
+
+function execFileAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: RESTORE_CMD_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      if (err) {
+        const e = new Error(`${cmd} failed: ${err.message}\n${String(stderr || "").slice(0, 2000)}`);
+        e.code = err.code;
+        reject(e);
+      } else resolve({ stdout, stderr });
+    });
+  });
+}
+async function whichCmd(cmd) {
+  try {
+    await execFileAsync("which", [cmd]);
+    return true;
+  } catch { return false; }
+}
+// db-snapshots/<ts>/manifest.json の <ts> を復元する。
+function parseDbSnapshotTime(key) {
+  const m = String(key).match(/\/db-snapshots\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\//);
+  if (!m) return null;
+  const d = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+// イベントファイルのキー時刻を復元する。
+// キー形式: <PREFIX>/events/<ts>-<firstId>-<lastId>.jsonl.gz
+function parseEventKeyTime(key) {
+  const m = String(key).match(/\/events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-/);
+  if (!m) return null;
+  const d = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+// cutoff 以前で最も新しい DB スナップショットの manifest キーを探す。
+// cutoff より新しいものは新 DB のワーカーが書いた可能性があるため使わない。
+function findDbSnapshot(keys) {
+  let best = null;
+  let bestTime = null;
+  for (const key of keys) {
+    if (!key.includes(`/${DB_SNAPSHOT_DIR}/`) || !key.endsWith(`/${DB_SNAPSHOT_MANIFEST}`)) continue;
+    const t = parseDbSnapshotTime(key);
+    if (!t || t > SNAPSHOT_CUTOFF) continue;
+    if (!bestTime || t > bestTime) { best = key; bestTime = t; }
+  }
+  return best;
+}
+// B2 からバイナリを1件ダウンロードする (ダンプ/マニフェスト用)。
+// tx とバイト数を予算に計上する。ダンプが残りのバイト予算を超える場合は
+// BudgetStop ではなく通常エラーにする (翌日になっても予算は同じなので、
+// 予算を引き上げるしかないことを明示するため)。
+async function downloadBinary(key, budget) {
+  if (budget.tx + 1 > DAILY_CLASS_B_BUDGET) {
+    throw new BudgetStop(`daily Class B budget reached (${budget.tx}/${DAILY_CLASS_B_BUDGET}); stopping, will resume tomorrow`);
+  }
+  const u = objectUrl(key);
+  const req = signedRequest("GET", u);
+  const res = await fetch(u, req);
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    if (isCapError(res.status, text)) throw new BudgetStop(`B2 download blocked by daily cap for ${key} (HTTP ${res.status})`);
+    throw new Error(`B2 download failed for ${key}: HTTP ${res.status}`);
+  }
+  const len = Number(res.headers.get("content-length") || 0);
+  if (len > 0 && budget.bytes + len > DAILY_BYTES_BUDGET) {
+    throw new Error(`B2 object ${key} is ${len} bytes, exceeding the remaining daily download-bytes budget (${DAILY_BYTES_BUDGET - budget.bytes} bytes left); raise B2_RESTORE_BYTES_BUDGET to restore this snapshot`);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  budget.tx += 1;
+  budget.bytes += buf.length;
+  return buf;
+}
+
+// DB スナップショット経路: マニフェスト取得 → ダンプ取得・検証 →
+// pg_restore (--single-transaction なので失敗時はロールバックされ、
+// 空の DB のまま従来経路にフォールバックできる) → migrate deploy で
+// スナップショット以降のマイグレーションを適用。
+// 成功したら manifest を返す。ダンプが使えない場合は SnapshotUnusable を
+// 投げる (呼び出し側が従来経路にフォールバックする)。
+// migrate deploy の失敗は致命 (スナップショット適用済みの DB では従来経路は
+// 正しく動かないため) で、そのまま投げる。
+async function restoreDbSnapshot(manifestKey, budget) {
+  const manifestBuf = await downloadBinary(manifestKey, budget);
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestBuf.toString("utf8"));
+  } catch {
+    throw new SnapshotUnusable(`db snapshot manifest is not valid JSON: ${manifestKey}`);
+  }
+  if (manifest.format !== DB_SNAPSHOT_FORMAT || !manifest.snapshotAt || !manifest.dumpSha256) {
+    throw new SnapshotUnusable(`db snapshot manifest has unexpected format: ${manifestKey}`);
+  }
+  const snapshotAt = new Date(manifest.snapshotAt);
+  if (Number.isNaN(snapshotAt.getTime())) {
+    throw new SnapshotUnusable(`db snapshot manifest has invalid snapshotAt: ${manifestKey}`);
+  }
+  const dirTime = parseDbSnapshotTime(manifestKey);
+  if (dirTime && Math.abs(dirTime.getTime() - snapshotAt.getTime()) > 60 * 60 * 1000) {
+    console.error(`[restore] WARNING: db snapshot manifest snapshotAt (${manifest.snapshotAt}) differs from its key time (${dirTime.toISOString()}) by over 1h; trusting the manifest value`);
+  }
+  const dumpKey = manifestKey.slice(0, manifestKey.lastIndexOf("/") + 1) + DB_SNAPSHOT_DUMP;
+  const dumpBuf = await downloadBinary(dumpKey, budget);
+  if (manifest.dumpBytes && dumpBuf.length !== manifest.dumpBytes) {
+    throw new SnapshotUnusable(`db snapshot dump size mismatch: ${dumpKey} is ${dumpBuf.length} bytes, manifest says ${manifest.dumpBytes}`);
+  }
+  if (sha256(dumpBuf) !== manifest.dumpSha256) {
+    throw new SnapshotUnusable(`db snapshot dump sha256 mismatch: ${dumpKey}`);
+  }
+  if (!(await whichCmd("pg_restore"))) {
+    throw new SnapshotUnusable("pg_restore not found in PATH; install postgresql-client (on Render, add it to the build command)");
+  }
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) throw new Error("DATABASE_URL is required for db snapshot restore");
+  const tmpDump = path.join(os.tmpdir(), `xcord-db-restore-${Date.now()}.dump`);
+  fs.writeFileSync(tmpDump, dumpBuf);
+  try {
+    console.log(`[restore] pg_restore ${dumpKey} (${dumpBuf.length} bytes, snapshotAt ${manifest.snapshotAt})`);
+    await execFileAsync("pg_restore", [
+      "--clean", "--if-exists", "--no-owner", "--no-privileges",
+      "--single-transaction", "--exit-on-error",
+      "--dbname", databaseUrl, tmpDump,
+    ]);
+    // 復旧の検証: _prisma_migrations と Post 表が存在すること。
+    const chk = await prisma.$queryRawUnsafe(
+      `SELECT (SELECT count(*) FROM "_prisma_migrations") AS "migrations", (SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'Post') AS "post"`
+    );
+    if (!chk?.[0] || Number(chk[0].migrations) === 0 || Number(chk[0].post) === 0) {
+      throw new SnapshotUnusable("db snapshot verification failed after pg_restore (no migrations or no Post table)");
+    }
+    console.log(`[restore] pg_restore done (${chk[0].migrations} migrations applied in snapshot); running prisma migrate deploy for newer migrations`);
+    const repoRoot = path.join(__dirname, "..");
+    await execFileAsync("npx", ["prisma", "migrate", "deploy"], { cwd: repoRoot, env: process.env });
+    console.log("[restore] prisma migrate deploy done after db snapshot restore");
+  } finally {
+    try { fs.unlinkSync(tmpDump); } catch { /* ignore */ }
+  }
+  return manifest;
 }
 
 async function listObjects(budget) {
@@ -313,6 +476,49 @@ async function runRestore(budget) {
   const eventKeys = keys.filter(k => k.includes(`/${"events"}/`) && k.endsWith(".jsonl.gz")).sort();
   if (!snapshotKeys.length && !eventKeys.length) throw new Error("No snapshot or event objects found in the configured B2 prefix");
 
+  // ---- DB 全体スナップショット経路 (主系) ----
+  // まっさらな DB のときだけ試す。データのある DB に pg_restore --clean を
+  // かけると既存データを消してしまうため、データあり・無マーカーの DB は
+  // 従来の表別スナップショット経路で安全に復旧する。
+  // pg_restore は --single-transaction なので、失敗時はロールバックされ
+  // 空の DB のまま従来経路にフォールバックできる。なお pg_restore が
+  // XcordRestoreProgress を作り直すため、この後の frontier 読み取りは
+  // DB スナップショット経路では常に null になる (テールはスナップショットの
+  // 境目から始めるので正しい)。
+  let globalEventBoundary = null;
+  let dbSnapshotManifest = null;
+  const dbSnapKey = findDbSnapshot(keys);
+  if (dbSnapKey) {
+    if (!(await isFreshDb())) {
+      console.log(`[restore] db snapshot ${dbSnapKey} exists but the database already has data (no marker); skipping the db snapshot path and using the logical snapshot path instead`);
+    } else {
+      try {
+        dbSnapshotManifest = await restoreDbSnapshot(dbSnapKey, budget);
+        globalEventBoundary = new Date(new Date(dbSnapshotManifest.snapshotAt).getTime() - SNAPSHOT_AT_MARGIN_MS);
+        console.log(`[restore] db snapshot restored (snapshotAt ${dbSnapshotManifest.snapshotAt}); tail replay boundary is ${globalEventBoundary.toISOString()}`);
+        try {
+          await prisma.$executeRawUnsafe(
+            `INSERT INTO ${quoteIdent(PROGRESS_TABLE)} ("id", "lastEventKey") VALUES ('${DB_SNAPSHOT_ROW_ID}', $1) ON CONFLICT ("id") DO UPDATE SET "lastEventKey" = EXCLUDED."lastEventKey", "updatedAt" = CURRENT_TIMESTAMP`,
+            dbSnapKey
+          );
+        } catch (err) {
+          console.error(`[restore] db snapshot progress write failed (continuing): ${err instanceof Error ? err.message : String(err)}`);
+        }
+        await writeBudgetTx(budget.tx);
+      } catch (err) {
+        if (err instanceof SnapshotUnusable) {
+          console.error(`[restore] db snapshot unusable (${err.message}); falling back to the logical snapshot path`);
+          dbSnapshotManifest = null;
+          globalEventBoundary = null;
+        } else {
+          throw err;
+        }
+      }
+    }
+  } else {
+    console.log("[restore] no db snapshot found; using the logical snapshot path");
+  }
+
   // cutoff より新しいスナップショット(新DBのワーカーが書いたもの)は使わない。
   const latest = new Map();
   for (const key of snapshotKeys) {
@@ -370,6 +576,11 @@ async function runRestore(budget) {
     console.log("[restore] no eligible snapshots before cutoff; skipping snapshot phase (events will fill the gap)");
   } else if (storedSnap && storedSnap.fp === fingerprint) {
     console.log(`[restore] snapshots already applied (fingerprint match, ${latest.size} tables); skipping snapshot phase`);
+  } else if (dbSnapshotManifest) {
+    // DB スナップショットで復旧済みのため、表別スナップショットは不要。
+    // 指紋は書かない (後で DB スナップショットが無くなった場合に、
+    // 表別スナップショットを適用済みと誤認するのを防ぐ)。
+    console.log(`[restore] db snapshot already restored; skipping logical snapshot phase (${latest.size} tables not applied)`);
   } else {
     await restoreSnapshots(latest, budget);
     try {
@@ -392,10 +603,28 @@ async function runRestore(budget) {
   // 時系列順に盲目的に上書き (INSERT ... ON CONFLICT DO UPDATE / DELETE) することで、
   // 最終状態は「全イベントを発生順に適用した結果」と一致する (新しい順だと
   // 古い更新が新しい更新を上書きし、削除した行が復活する)。
+  // さらに、キー時刻が境目より EVENT_KEY_TIME_MARGIN_MS 以上古いファイルは
+  // ダウンロード自体を飛ばす (中身は全て境目以前で、per-event 判定でも
+  // skip されるため)。これにより、数千件の古いイベントファイルがあっても
+  // Class B を消費しない。キー時刻が読めないファイルは安全側で残す。
+  const minBoundary = dbSnapshotManifest
+    ? globalEventBoundary
+    : [...snapshotAt.values()].reduce((m, d) => (!m || d < m ? d : m), null);
+  let skippedByKeyTime = 0;
   const pendingKeys = eventKeys
     .filter((k) => !frontier || k > frontier)
+    .filter((k) => {
+      if (!minBoundary) return true;
+      const t = parseEventKeyTime(k);
+      if (!t) return true;
+      if (t.getTime() < minBoundary.getTime() - EVENT_KEY_TIME_MARGIN_MS) {
+        skippedByKeyTime++;
+        return false;
+      }
+      return true;
+    })
     .sort();
-  console.log(`[restore] replaying ${pendingKeys.length} of ${eventKeys.length} event files, oldest first (chronological)${frontier ? ` (resuming after ${frontier})` : ""}`);
+  console.log(`[restore] replaying ${pendingKeys.length} of ${eventKeys.length} event files, oldest first (chronological)${frontier ? ` (resuming after ${frontier})` : ""}${skippedByKeyTime ? `; ${skippedByKeyTime} old file(s) skipped by key time (before boundary ${minBoundary.toISOString()})` : ""}`);
   const pkCache = new Map();
   const seen = new Set();
   let filesDone = 0;
@@ -406,7 +635,9 @@ async function runRestore(budget) {
       seen.add(String(event.id));
       const table = tableNameFromEvent(event);
       if (isSkippedRestoreTable(table)) continue;
-      const at = snapshotAt.get(table);
+      // DB スナップショット経路では表別スナップショットの境目ではなく、
+      // ダンプの撮影時刻 (マージン付き) を全表共通の境目にする。
+      const at = dbSnapshotManifest ? globalEventBoundary : snapshotAt.get(table);
       if (at && new Date(event.changedAt) <= at) continue;
       const pk = pkCache.get(table) || await getPrimaryKey(table);
       pkCache.set(table, pk);

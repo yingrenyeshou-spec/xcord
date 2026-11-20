@@ -87,6 +87,82 @@ async function putB2Object(key, body, contentType = "application/octet-stream") 
   }
 }
 
+function b2Region() {
+  return process.env.B2_REGION || (() => {
+    const match = ENDPOINT.match(/https?:\/\/s3\.([^.]+)\.backblazeb2\.com/i);
+    return match ? match[1] : "";
+  })();
+}
+
+// headers には host / x-amz-content-sha256 / x-amz-date を入れて呼ぶこと。
+// 署名には headers の x-amz-date を使う (生成し直すと署名とヘッダーがずれる)。
+function signS3Request(method, pathWithQuery, headers, payloadHash) {
+  const region = b2Region();
+  if (!region) throw new Error("B2_REGION is required (for example us-west-004)");
+  const amzDate = String(headers["x-amz-date"] || "");
+  if (!/^\d{8}T\d{6}Z$/.test(amzDate)) throw new Error("signS3Request requires headers['x-amz-date'] in YYYYMMDDTHHMMSSZ form");
+  const dateStamp = amzDate.slice(0, 8);
+  const signedHeaders = Object.keys(headers).sort().join(";");
+  const canonicalHeaders = Object.keys(headers).sort().map(k => `${k}:${String(headers[k]).trim().replace(/\s+/g, " ")}\n`).join("");
+  const canonicalRequest = [method, pathWithQuery.split("?")[0], pathWithQuery.includes("?") ? pathWithQuery.split("?")[1] : "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, sha256(canonicalRequest)].join("\n");
+  const kDate = hmac(`AWS4${SECRET_KEY}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, "s3");
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+  headers.authorization = `AWS4-HMAC-SHA256 Credential=${ACCESS_KEY}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  return headers;
+}
+
+// prefix 配下の全オブジェクトキーを列挙する (ページネーション対応)。
+// scripts/takeDbSnapshot.js の世代管理 (古いスナップショットの削除) で使う。
+async function listB2Objects(prefix, maxKeys = 1000) {
+  const endpoint = ENDPOINT.replace(/\/+$/, "");
+  const out = [];
+  let token = "";
+  do {
+    const params = new URLSearchParams({ "list-type": "2", prefix, "max-keys": String(maxKeys) });
+    if (token) params.set("continuation-token", token);
+    const query = [...params.entries()]
+      .map(([k, v]) => [awsEncode(k), awsEncode(v)])
+      .sort(([ak, av], [bk, bv]) => ak.localeCompare(bk) || av.localeCompare(bv))
+      .map(([k, v]) => `${k}=${v}`)
+      .join("&");
+    const url = new URL(`${endpoint}/${awsEncode(BUCKET, true)}?${query}`);
+    const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+    const payloadHash = sha256(Buffer.alloc(0));
+    const headers = signS3Request("GET", `/${awsEncode(BUCKET, true)}?${query}`, { host: url.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate }, payloadHash);
+    const response = await fetch(url, { method: "GET", headers });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`B2 list failed: HTTP ${response.status} ${text.slice(0, 200)}`);
+    }
+    const xml = await response.text();
+    for (const m of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)) out.push(m[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+    const next = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/);
+    token = next ? next[1] : "";
+  } while (token);
+  return out;
+}
+
+// B2 オブジェクトを1件削除する。存在しなければ false を返す。
+async function deleteB2Object(key) {
+  const endpoint = ENDPOINT.replace(/\/+$/, "");
+  const url = new URL(`${endpoint}/${awsEncode(BUCKET, true)}${objectPath(key)}`);
+  const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  const headers = { host: url.host, "x-amz-content-sha256": sha256(Buffer.alloc(0)), "x-amz-date": amzDate };
+  signS3Request("DELETE", objectPath(`${BUCKET}/${key}`), headers, sha256(Buffer.alloc(0)));
+  const response = await fetch(url, { method: "DELETE", headers });
+  if (response.status === 404) return false;
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`B2 DELETE ${response.status}: ${text.slice(0, 200)}`);
+  }
+  return true;
+}
+
 function nowKey() {
   const d = new Date();
   const iso = d.toISOString().replace(/[:.]/g, "-");
@@ -278,4 +354,4 @@ function startExternalBackupWorker() {
   if (typeof timer.unref === "function") timer.unref();
 }
 
-module.exports = { startExternalBackupWorker };
+module.exports = { startExternalBackupWorker, putB2Object, listB2Objects, deleteB2Object };
