@@ -1853,7 +1853,7 @@ interface Carry {
  *  協力ステージは COOP_LEVELS 内の位置が stageIdx になる。 */
 /** 協力時、自分が操作するキャラの入力先。ゲストは P2 (input2)。
  *  ゲストが w.input (P1) を書くとローカルのマリオがゲストのキーで動き、
- *  ホストのスナップショット (15Hz) と衝突してカクつく。 */
+ *  ホストのスナップショット (30Hz) と衝突してカクつく。 */
 function myInput(w: World, role: "host" | "guest") {
   return role === "guest" ? w.input2 : w.input;
 }
@@ -7267,7 +7267,7 @@ export default function MarioBros({
     let raf = 0;
     let last = performance.now();
     let acc = 0;
-    // 協力プレイのネット送信タイマー (ホスト: 15Hz / ゲスト: 30Hz)。
+    // 協力プレイのネット送信タイマー (ホスト: 30Hz / ゲスト: 30Hz)。
     let snapAcc = 0;
     let inputAcc = 0;
     const loop = (now: number) => {
@@ -7411,7 +7411,7 @@ export default function MarioBros({
           savedCpRef.current = { stageIdx: w.stageIdx, x: w.respawnX };
           saveMarioProgress(w);
         }
-        // 協力プレイのネット送信 (ホスト: 15Hz スナップショット /
+        // 協力プレイのネット送信 (ホスト: 30Hz スナップショット /
         // ゲスト: 30Hz 入力 + ファイアボタンの一撃をイベントで)。
         // ゲストも update() を回すが P1 の入力が無いため、P1・敵はローカルでは
         // 止まったままになる。BGM はスナップショットから syncBgm が鳴らし、

@@ -1,6 +1,6 @@
 // マリオ協力プレイのソケット通信層 (ネット・ロビー班)。
 // ホスト権威方式:
-// - P1 (ホスト) のブラウザがシミュレーションを回し、15Hz でスナップショットを送る。
+// - P1 (ホスト) のブラウザがシミュレーションを回し、30Hz でスナップショットを送る。
 // - P2 (ゲスト) は入力だけを送る。ゲストは描画のみ。
 // - サーバーは中継のみ (シミュレーションはしない)。
 // - CoopSnapshot は不透明な JSON として運ぶ (中身はここでは触らない)。
@@ -229,7 +229,7 @@ export function sendInput(bits: number) {
   socket.emit("mario:input", { roomId, bits: Math.floor(bits) & 0x3f });
 }
 
-/** ホストのスナップショットをゲストへ送る (15Hz。snap は不透明な JSON)。
+/** ホストのスナップショットをゲストへ送る (30Hz。snap は不透明な JSON)。
  * ゲスト側は送らない。未参加なら何もしない。 */
 export function sendSnapshot(snap: unknown) {
   if (!roomId || mySlot !== 1) return;

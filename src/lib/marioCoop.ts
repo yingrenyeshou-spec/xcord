@@ -3,11 +3,11 @@
 // 構造的部分型 CoopWorldLike でつながる (循環 import 禁止のため、
 // MarioBros.tsx からこちらを import する一方通行にする)。
 // 契約: P1 (ホスト) のブラウザがシミュレーションを回し、P2 (ゲスト) は
-// 入力だけ送る。ホストが 15Hz でスナップショットを送り、ゲストはそれを
+// 入力だけ送る。ホストが 30Hz でスナップショットを送り、ゲストはそれを
 // 描画する (ロールバック無し。ファイターのオンライン設計にならう)。
 // ネット層は src/lib/marioCoopNet.ts (ネット・ロビー班が実装済み) の関数を
 // 直接使う: onInput(cb) でゲスト入力を受け取り、sendSnapshot(snap) で
-// 15Hz 送信、ゲストは sendInput(bits) で 30Hz 送信・onSnapshot(cb) で受信。
+// 30Hz 送信、ゲストは sendInput(bits) で 30Hz 送信・onSnapshot(cb) で受信。
 // 離散アクション (ファイアボタンの一撃・ポーズ・ステージ開始) は
 // sendEvent/onEvent ({type:"fire"|"pause"|"stage-start", ...}) 経由。
 // このファイルはネット層を import しない (pure を保つ)。
@@ -26,8 +26,12 @@ import {
 export { COOP_LEVELS } from "./marioCoopLevels";
 export type { CoopLevelSpec } from "./marioCoopLevels";
 
-/** ホストがスナップショットを送る頻度 (Hz)。 */
-export const COOP_SNAPSHOT_HZ = 15;
+/** ホストがスナップショットを送る頻度 (Hz)。
+ *  LAT-COOP30 (2026-11-20): 15Hz → 30Hz。実測サイズは 3.2〜7.7KB/回
+ *  (敵 14〜29 体が大半。busy 時 ~6.8KB) で、30Hz でも下り ~100〜230 KiB/s
+ *  と小さいため頻度を上げた。ゲストの描画補間は 33ms 間隔でも
+ *  COOP_INTERP_DELAY_MS (約2区間分) で滑らかに動く。 */
+export const COOP_SNAPSHOT_HZ = 30;
 /** ゲストが入力を送る頻度 (Hz)。 */
 export const COOP_INPUT_HZ = 30;
 /** スイッチでゲートが開いている時間 (秒)。 */
@@ -187,7 +191,7 @@ export interface CoopBossSnap {
 
 export type CoopPhase = "title" | "playing" | "paused" | "clear" | "gameover";
 
-/** ホスト→ゲストのスナップショット (15Hz)。JSON で送れる形だけにする。 */
+/** ホスト→ゲストのスナップショット (30Hz)。JSON で送れる形だけにする。 */
 export interface CoopSnapshot {
   /** 送信側の通し番号。ゲストは古いスナップショットを捨てる目安に使う。 */
   seq: number;
@@ -668,8 +672,8 @@ export function applyCoopSnapshot(
   return { applied: true, events: snap.events };
 }
 
-/** ゲスト側の補間 (デッドレコニング)。スナップショットは 15Hz しか来ないため、
- *  そのままではホスト側のマリオ (P1) や敵が 66ms ごとにテレポートして見える。
+/** ゲスト側の補間 (デッドレコニング)。スナップショットは 30Hz しか来ないため、
+ *  そのままではホスト側のマリオ (P1) や敵が 33ms ごとにテレポートして見える。
  *  最後のスナップショットの位置＋速度から、経過時間だけ進めた位置を World へ
  *  書き込む。次のスナップショットまでの間 (1/15秒) でクランプし、外挿の
  *  行き過ぎを防ぐ。P2 (ゲスト自身) はローカル入力で滑らかに動くため触らない。
@@ -712,11 +716,14 @@ export interface CoopSnapFrame {
   arrivedAt: number;
 }
 
-/** 描画補間の基準遅延 (ms)。スナップショット間隔 66ms の約1.5区間分。
+/** 描画補間の基準遅延 (ms)。スナップショット間隔 33ms (30Hz) の約2区間分。
  *  描画時刻をこの分だけ過去に置くことで、挟む2点が揃う確率を上げる。
  *  遅延が長いほど滑らかだが、ホストの動きに対する見た目の遅れが増える
- *  (リモートのキャラなので、一定の遅れ自体は気にならない)。 */
-export const COOP_INTERP_DELAY_MS = 100;
+ *  (リモートのキャラなので、一定の遅れ自体は気にならない)。
+ *  LAT-COOP30 (2026-11-20): 30Hz 化に合わせて 100ms (15Hz 時の約1.5区間)
+ *  から 67ms (約2区間) へ。適応目標 (coopInterpDelayTargetMs) が
+ *  maxGap + jitter + 10 で決まるため、ジッタの大きい回線では自動で延びる。 */
+export const COOP_INTERP_DELAY_MS = 67;
 /** 描画補間で保持するスナップショット数。 */
 export const COOP_SNAP_BUFFER_SIZE = 6;
 /** 描画補間の遅延の上限 (ms)。パケットが遅れてもこれ以上は遅らせない。 */

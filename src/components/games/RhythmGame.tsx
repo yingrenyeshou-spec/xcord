@@ -63,6 +63,17 @@ import {
 import { notifyComboRecord } from "@/lib/rhythmCombo";
 import { playRhythmHitSound } from "@/lib/rhythmHitSound";
 import { loadCoverUrl } from "@/components/SongCover";
+// 背景 MV (プレイ画面で MV がある曲の映像を背景に流す。音声は出さない)。
+import RhythmBgMv, {
+  BG_MV_DRIFT_MAX_SEC,
+  BG_MV_HEAVY_FRAME_MS,
+  BG_MV_HEAVY_FRAMES,
+  loadRhythmBgMvEnabled,
+  rhythmMvSongId,
+  saveRhythmBgMvEnabled,
+  shouldSeekVideo,
+} from "@/components/RhythmBgMv";
+import { getMvEntry, getMvUrl, hasMv } from "@/lib/mvLibrary";
 import LyricsView from "@/components/LyricsView";
 import {
   findCurrentLine,
@@ -219,6 +230,20 @@ export default function RhythmGame() {
   const [lyricsEnabled, setLyricsEnabled] = useState(() => loadRhythmLyricsEnabled());
   /** カタカナ読みの表示 (既定 ON。/music と同じ設定)。 */
   const [kanaEnabled, setKanaEnabled] = useState(() => loadLyricsKanaEnabled());
+  /** 背景 MV のオン/オフ (既定 ON)。localStorage に保存。MV がある曲だけ有効。 */
+  const [bgMvEnabled, setBgMvEnabled] = useState(() => loadRhythmBgMvEnabled());
+  /** 背景 MV の読み込み失敗 (ドライブの上限ロック等)。true の間は通常背景。 */
+  const [bgMvFailed, setBgMvFailed] = useState(false);
+  /** 背景 MV が重くて自動停止した (フレーム時間が閾値を超過)。 */
+  const [bgMvHeavy, setBgMvHeavy] = useState(false);
+  /** 背景 MV の <video> (RhythmBgMv.tsx が描く)。同期は rAF ループで行う。 */
+  const bgMvVideoRef = useRef<HTMLVideoElement | null>(null);
+  /** 重さ監視用 (rAF ループから読む)。60 フレーム分の合計・回数。 */
+  const bgMvFrameSumRef = useRef(0);
+  const bgMvFrameCountRef = useRef(0);
+  const bgMvLastFrameRef = useRef(0);
+  const bgMvFrameIndexRef = useRef(0);
+  const bgMvHeavyRef = useRef(false);
   /** 歌詞ストリップに渡す再生位置 (秒)。行が変わるときだけ更新する
    * (毎フレーム setState すると再レンダーが 60fps になるため)。 */
   const [lyricsTimeSec, setLyricsTimeSec] = useState(0);
@@ -279,6 +304,8 @@ export default function RhythmGame() {
     return songs.filter((s) => s.title.toLowerCase().includes(q));
   }, [songs, query]);
   const song = rhythmSongById(songId) ?? RHYTHM_SONGS[0];
+  /** mvLibrary の曲 ID (リズムの曲 ID は ILLIT だけ素の ID なので変換する)。 */
+  const mvSongId = rhythmMvSongId(song.id, song.group);
   // 選択中の曲の全難易度譜面 (レベル・ノーツ数表示用)。
   const charts = useMemo(() => {
     if (!song) return null;
@@ -289,6 +316,19 @@ export default function RhythmGame() {
       expert: generateChart(song, "expert"),
     } as Record<RhythmDifficulty, RhythmChart>;
   }, [song]);
+
+  /** 背景 MV の URL (設定 ON かつ MV がある曲のときだけ)。MV がない曲は null。 */
+  const bgMvUrl = useMemo(() => {
+    if (!bgMvEnabled) return null;
+    const entry = getMvEntry(mvSongId);
+    return entry ? getMvUrl(entry) : null;
+  }, [bgMvEnabled, mvSongId]);
+  /** 背景 MV を実際に表示するか (読み込み失敗・重さによる自動停止では出さない)。 */
+  const bgMvActive = bgMvUrl !== null && !bgMvFailed && !bgMvHeavy;
+  /** 描画ループ (rAF) から読むための ref。レンダリング時に同期する
+   * (phaseRef と同じパターン)。 */
+  const bgMvActiveRef = useRef(false);
+  bgMvActiveRef.current = bgMvActive;
 
   const applyJudge = useCallback((j: Judge) => {
     countsRef.current[j]++;
@@ -695,6 +735,13 @@ export default function RhythmGame() {
     scoreRef.current = 0;
     finishedRef.current = false;
     lastJudgeRef.current = null;
+    // 背景 MV の重さ監視をリセットする (前回の自動停止を引き継がない)。
+    bgMvHeavyRef.current = false;
+    bgMvFrameSumRef.current = 0;
+    bgMvFrameCountRef.current = 0;
+    bgMvLastFrameRef.current = 0;
+    bgMvFrameIndexRef.current = 0;
+    setBgMvHeavy(false);
     setHud({ score: 0, combo: 0, counts: emptyJudgeCounts() });
     setShowStart(true);
     if (showStartTimerRef.current !== null) window.clearTimeout(showStartTimerRef.current);
@@ -738,6 +785,7 @@ export default function RhythmGame() {
       audio.pause();
       audio.onended = null;
     }
+    if (bgMvVideoRef.current) bgMvVideoRef.current.pause();
     if (musicSourceRef.current) {
       musicSourceRef.current.disconnect();
       musicSourceRef.current = null;
@@ -746,6 +794,44 @@ export default function RhythmGame() {
     audioRef.current = null;
     setPhase("select");
   }, []);
+
+  /** 背景 MV の再生/停止 (phase と bgMvActive の変化に追従)。
+   * playing: 楽曲の現在位置に合わせて再生。paused: 映像も止める。
+   * それ以外 (select/loading/result): 映像を止める。
+   * 映像の音は出さない (muted)。再生が拒否されてもゲームは続く。 */
+  useEffect(() => {
+    const v = bgMvVideoRef.current;
+    if (!v) return;
+    if (phase === "playing" && bgMvActive) {
+      const a = audioRef.current;
+      if (a && v.readyState >= 1 && Number.isFinite(a.currentTime)) {
+        try {
+          v.currentTime = a.currentTime;
+        } catch {
+          /* シークできなくても再生は続ける (rAF ループのずれ補正が直す) */
+        }
+      } else if (a && v.readyState < 1) {
+        // メタデータ未読込のときは読み込み後にシークする。
+        v.addEventListener(
+          "loadedmetadata",
+          () => {
+            const cur = audioRef.current;
+            if (cur && Number.isFinite(cur.currentTime)) {
+              try {
+                v.currentTime = cur.currentTime;
+              } catch {
+                /* 無視 */
+              }
+            }
+          },
+          { once: true },
+        );
+      }
+      void v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+  }, [phase, bgMvActive]);
 
   // 音量スライダーを再生中の曲にも即反映する (WebAudio 経由の場合は
   // GainNode、素の <audio> の場合は audio.volume)。
@@ -824,11 +910,23 @@ export default function RhythmGame() {
       if (!ctx) return;
       const approach = APPROACH_MS[chart.difficulty];
       const now = performance.now();
-      ctx.fillStyle = "#0b0b18";
-      ctx.fillRect(0, 0, FIELD_W, FIELD_H);
+      const bgMv = bgMvActiveRef.current;
+      // 背景 MV が有効なときはキャンバスの背景を塗らない (映像が透ける)。
+      // レーンは半透明にして映像を見せつつ、ノーツの視認性を保つ。
+      // MV が無い・OFF・失敗・重さ停止のときは従来通り不透明に塗る。
+      if (!bgMv) {
+        ctx.fillStyle = "#0b0b18";
+        ctx.fillRect(0, 0, FIELD_W, FIELD_H);
+      }
       // レーン
       for (let l = 0; l < 5; l++) {
-        ctx.fillStyle = l % 2 === 0 ? "#12122a" : "#0e0e20";
+        ctx.fillStyle = bgMv
+          ? l % 2 === 0
+            ? "rgba(18,18,42,0.5)"
+            : "rgba(14,14,32,0.5)"
+          : l % 2 === 0
+            ? "#12122a"
+            : "#0e0e20";
         ctx.fillRect(l * LANE_W, 0, LANE_W, FIELD_H);
         const pressedAt = pressedRef.current[l];
         if (pressedAt > 0 && now - pressedAt < 140) {
@@ -927,6 +1025,53 @@ export default function RhythmGame() {
       const chart = chartRef.current;
       if (!audio || !chart) return;
       const t = nowMs();
+      // 背景 MV: 楽曲とのずれ補正 + 重さ監視 (playing 中だけ)。
+      // 判定は audio.currentTime から取るため、描画が重くても判定自体は
+      // 正確だが、ノーツの動きがカクつくと叩きにくいので映像を止める。
+      if (bgMvActiveRef.current) {
+        bgMvFrameIndexRef.current++;
+        const frameNow = performance.now();
+        const lastFrame = bgMvLastFrameRef.current;
+        bgMvLastFrameRef.current = frameNow;
+        if (!bgMvHeavyRef.current && lastFrame > 0) {
+          const dt = frameNow - lastFrame;
+          // 250ms 以上の隙間はタブ復帰・GC などの休止で、描画の重さではない
+          // ので数えない (隠したタブに戻った直後に誤って止まるのを防ぐ)。
+          if (dt <= 250) {
+            bgMvFrameSumRef.current += dt;
+            bgMvFrameCountRef.current++;
+          }
+          if (bgMvFrameCountRef.current >= BG_MV_HEAVY_FRAMES) {
+            const avg = bgMvFrameSumRef.current / bgMvFrameCountRef.current;
+            bgMvFrameSumRef.current = 0;
+            bgMvFrameCountRef.current = 0;
+            if (avg > BG_MV_HEAVY_FRAME_MS) {
+              bgMvHeavyRef.current = true;
+              bgMvVideoRef.current?.pause();
+              setBgMvHeavy(true);
+            }
+          }
+        }
+        // ずれは 30 フレーム (~0.5 秒) ごとに見る。毎フレーム currentTime を
+        // 代入するとシークが頻発してカクつくため。
+        if (bgMvFrameIndexRef.current % 30 === 0) {
+          const v = bgMvVideoRef.current;
+          if (v && Number.isFinite(audio.currentTime)) {
+            if (!v.paused && !v.ended) {
+              if (shouldSeekVideo(v.currentTime, audio.currentTime, v.paused, v.ended, BG_MV_DRIFT_MAX_SEC)) {
+                try {
+                  v.currentTime = audio.currentTime;
+                } catch {
+                  /* シークできなくても続ける */
+                }
+              }
+            } else if (v.paused && !v.ended && !audio.paused) {
+              // 映像だけ止まっている (バッファ待ち明け等) なら再開を試みる。
+              void v.play().catch(() => {});
+            }
+          }
+        }
+      }
       sweepMisses(t);
       draw(t);
       const lastEnd = chart.notes.reduce((m, n) => Math.max(m, n.endTime ?? n.time), 0);
@@ -1084,6 +1229,14 @@ export default function RhythmGame() {
     if (s) void loadRhythmAudio(s);
   }, [songId]);
 
+  // 曲を変えたら背景 MV の失敗・重さフラグをリセットする
+  // (別曲では読み込み直す・重さも測り直す)。
+  useEffect(() => {
+    setBgMvFailed(false);
+    setBgMvHeavy(false);
+    bgMvHeavyRef.current = false;
+  }, [songId]);
+
   // 歌詞の先読み (同期歌詞がある曲だけ。rAF ループから行番号を読む)。
   useEffect(() => {
     lyricsLinesRef.current = null;
@@ -1109,6 +1262,7 @@ export default function RhythmGame() {
         audio.pause();
         audio.onended = null;
       }
+      if (bgMvVideoRef.current) bgMvVideoRef.current.pause();
       if (musicSourceRef.current) {
         musicSourceRef.current.disconnect();
         musicSourceRef.current = null;
@@ -1240,6 +1394,11 @@ export default function RhythmGame() {
                           <Clock size={11} /> {formatRhythmTime(s.durationSec)}
                         </span>
                         <span>{s.bpm} BPM</span>
+                        {hasMv(rhythmMvSongId(s.id, s.group)) && (
+                          <span className="rounded bg-fuchsia-500/25 px-1.5 py-0.5 text-[10px] font-black text-fuchsia-300">
+                            MV
+                          </span>
+                        )}
                       </span>
                     </span>
                     {best > 0 && (
@@ -1342,6 +1501,27 @@ export default function RhythmGame() {
                     カタカナの読みも表示
                   </label>
                 )}
+              </div>
+            )}
+
+            {/* 背景MV (MV がある曲だけ。映像のみで音声は出ない) */}
+            {hasMv(mvSongId) && (
+              <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-app bg-white/5 px-4 py-3">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                  <input
+                    type="checkbox"
+                    checked={bgMvEnabled}
+                    onChange={(e) => {
+                      setBgMvEnabled(e.target.checked);
+                      saveRhythmBgMvEnabled(e.target.checked);
+                    }}
+                    className="accent-fuchsia-400"
+                  />
+                  プレイ中に背景でMVを流す
+                </label>
+                <span className="text-[11px] text-muted">
+                  MVの音は出ません（曲の音だけ流れます）。重い場合はオフにしてください。
+                </span>
               </div>
             )}
 
@@ -1710,12 +1890,27 @@ export default function RhythmGame() {
         )}
       </div>
 
-      <div className="relative overflow-hidden rounded-2xl border border-app bg-[#0b0b18]">
+      <div
+        className={`relative overflow-hidden rounded-2xl border border-app ${
+          bgMvActive ? "bg-black" : "bg-[#0b0b18]"
+        }`}
+      >
+        {/* 背景 MV (MV がある曲・設定 ON のときだけ。映像のみ・音声なし)。
+            canvas の背面に敷き、暗いオーバーレイでノーツを見やすくする。 */}
+        <RhythmBgMv
+          videoRef={bgMvVideoRef}
+          src={bgMvUrl}
+          active={bgMvActive}
+          onError={() => setBgMvFailed(true)}
+        />
+        {bgMvActive && (
+          <div className="pointer-events-none absolute inset-0 bg-black/60" aria-hidden="true" />
+        )}
         <canvas
           ref={canvasRef}
           width={FIELD_W}
           height={FIELD_H}
-          className="block w-full touch-none select-none"
+          className="relative block w-full touch-none select-none"
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             const lane = laneFromPointer(e);
@@ -1771,6 +1966,12 @@ export default function RhythmGame() {
           </div>
         )}
       </div>
+
+      {bgMvHeavy && (
+        <p className="mt-2 text-center text-[11px] font-bold text-amber-300">
+          背景MVが重いため停止しました。設定（曲選択画面）でオフにできます。
+        </p>
+      )}
 
       {/* 進捗バー */}
       <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">

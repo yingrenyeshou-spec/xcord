@@ -7,11 +7,20 @@ export function getSocket(): Socket {
   if (!socket) {
     const url = process.env.NEXT_PUBLIC_SOCKET_URL || "";
     socket = io(url || undefined, {
-      // websocket 優先は一部の回線で初回接続がそのまま失敗し、polling への
-      // フォールバックが働かず「再接続中…」のまま固まることがあったため、
-      // 互換性の高い polling 優先に戻す。接続後に engine.io が自動で
-      // websocket へアップグレードするため、定常時の速さは変わらない。
-      transports: ["polling", "websocket"],
+      // LAT-WS (2026-11-20): websocket 優先に戻す。定常時は websocket の
+      // 方がポーリングより速く (余計な HTTP ラウンドトリップが無い)、
+      // 対戦・マリオ協力の入力遅延に直結する。
+      // tryAllTransports: true が必須: engine.io-client の既定 (false)
+      // では、最初のトランスポート (websocket) のハンドシェイク失敗が
+      // 即 connect_error になり、polling へのフォールバックは働かない
+      // (これが過去の「websocket 優先で初回接続が失敗し再接続中のまま
+      // 固まる」の原因。probe で再現・確認済み:
+      // round-latency-2026-11-20-report.md)。
+      // tryAllTransports: true なら、websocket 失敗時に polling へ
+      // 自動で切り替わる (probe B2 で確認: polling-only サーバーへ
+      // 1秒以内に polling で接続)。
+      transports: ["websocket", "polling"],
+      tryAllTransports: true,
       autoConnect: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
