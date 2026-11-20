@@ -179,7 +179,7 @@ export default function ListTimelinePage() {
 
         {list?.bannerUrl && (
           <div className="relative h-32 md:h-40 overflow-hidden border-b border-app">
-            <img src={list.bannerUrl} className="w-full h-full object-cover" alt="" />
+            <img loading="lazy" src={list.bannerUrl} className="w-full h-full object-cover" alt="" />
           </div>
         )}
         {list?.isMine && (

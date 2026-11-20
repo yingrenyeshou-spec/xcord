@@ -35,7 +35,7 @@ export default function Avatar({
       style={{ width: size, height: size, fontSize: Math.max(10, size * 0.4) }}
     >
       {src ? (
-        <img src={optimizedAvatarUrl(src, size)} className="w-full h-full object-cover" alt="" />
+        <img loading="lazy" src={optimizedAvatarUrl(src, size)} className="w-full h-full object-cover" alt="" />
       ) : (
         name?.[0]?.toUpperCase() || "?"
       )}

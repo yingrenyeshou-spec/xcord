@@ -112,7 +112,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
                     <span className="w-full h-full bg-tertiary flex items-center justify-center text-muted"><Play size={18} /></span>
                   ) : s.mediaUrl && isAllowedPostImageUrl(s.mediaUrl) ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={s.mediaUrl} className="w-full h-full object-cover" alt="" />
+                    <img loading="lazy" src={s.mediaUrl} className="w-full h-full object-cover" alt="" />
                   ) : (
                     <span className="w-full h-full flex items-center justify-center text-xs p-1" style={{ background: s.bgColor || undefined }}>{s.caption || "テキスト"}</span>
                   )}
@@ -143,7 +143,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
               >
                 {cover?.kind === "image" && cover.url ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={cover.url} className="w-full h-full object-cover" alt="" />
+                  <img loading="lazy" src={cover.url} className="w-full h-full object-cover" alt="" />
                 ) : (
                   <span className="w-full h-full flex items-center justify-center text-muted"><Play size={18} /></span>
                 )}

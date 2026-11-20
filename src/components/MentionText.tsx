@@ -119,7 +119,7 @@ export default function MentionText({
             const emojiData = emojiMap.get(t.value);
             if (emojiData) {
               return (
-                <img key={i} src={emojiData.url} alt={`:${t.value}:`} 
+                <img loading="lazy" key={i} src={emojiData.url} alt={`:${t.value}:`} 
                   title={`:${t.value}:${emojiData.serverName ? ` (${emojiData.serverName})` : ""}`}
                   className={isSticker
                     ? "inline-block w-40 h-40 align-text-bottom object-contain"

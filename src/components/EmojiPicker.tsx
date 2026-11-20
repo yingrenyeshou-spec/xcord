@@ -614,7 +614,7 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
                       const name = token.slice(1, -1);
                       const found = (serverEmojis || []).find((e: any) => e.name === name);
                       if (!found) return null;
-                      return <img src={found.imageUrl} className="w-7 h-7 object-contain" alt={name} />;
+                      return <img loading="lazy" src={found.imageUrl} className="w-7 h-7 object-contain" alt={name} />;
                     }}
                   />
                 </>
@@ -731,7 +731,7 @@ function CustomEmojiGrid({
           title={`${e.name} (${e.server?.name || "不明なサーバー"})`}
         >
           <span className="relative inline-block">
-            <img src={e.imageUrl} className="w-9 h-9 object-contain" alt={e.name} />
+            <img loading="lazy" src={e.imageUrl} className="w-9 h-9 object-contain" alt={e.name} />
             {e.animated && (
               <span className="absolute -top-1 -right-1 text-[8px] font-bold bg-black/60 text-white rounded px-0.5">GIF</span>
             )}

@@ -6021,7 +6021,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
         // 中心は「予測される撃墜点と今の位置の中間」(画面内に収まりやすい。C5)。
         const cxp = (victim.x + victim.w / 2 + px) / 2;
         const cyp = (victim.y + victim.h / 2 + py) / 2;
-        if (victim.stocks === 1) {
+        // V-1706-8: 残り 5 秒ではフィニッシュズーム無効 (本家: Ultimate では最終
+        // 5 秒でフィニッシュズームが無効になる。Star / Screen KO の無効化と同じ条件)。
+        if (victim.stocks === 1 && !(state.timeLimit > 0 && state.timeLimit - state.fightTime < 5)) {
           // 勝利確定 KO: フィニッシュズーム (赤)。スローは UI 側 (slowmoRef) で出す
           // (エンジンの slowmoT は決着 KO 時のみ。ヒット時に立てると fix-check の
           // ヒットラグ計測が凍結する)。koZoom との多重掛けを防ぐため koZoom は消す。

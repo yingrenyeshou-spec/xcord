@@ -1241,7 +1241,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
                 } as React.CSSProperties) : undefined}
               >
                 {participant.avatarUrl ? (
-                  <img src={participant.avatarUrl} className="w-full h-full object-cover" alt="" />
+                  <img loading="lazy" src={participant.avatarUrl} className="w-full h-full object-cover" alt="" />
                 ) : (
                   participant.displayName?.[0]?.toUpperCase() || participant.name?.[0]?.toUpperCase() || "?"
                 )}
@@ -1734,7 +1734,7 @@ function ServerProfileCard({
           <div className="flex flex-wrap gap-1.5">
             {mutualServers.slice(0, 3).map((sv: any) => (
               <span key={sv.id} className="flex items-center gap-1.5 text-xs bg-tertiary rounded-full pl-0.5 pr-2 py-0.5" title={sv.name}>
-                {sv.iconUrl ? <img src={sv.iconUrl} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[10px] font-bold">{sv.name?.slice(0, 1)}</span>}
+                {sv.iconUrl ? <img loading="lazy" src={sv.iconUrl} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[10px] font-bold">{sv.name?.slice(0, 1)}</span>}
                 <span className="max-w-[100px] truncate">{sv.name}</span>
               </span>
             ))}
@@ -1890,8 +1890,8 @@ function TextChannelPanel({
     void mutateServer();
   };
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
-    // Socket.IOを主経路にし、HTTPはフォールバック同期にする (15秒→30秒)。
-    refreshInterval: 30000,
+    // Socket.IOを主経路にし、HTTPはフォールバック同期にする (15秒→30秒→60秒)。
+    refreshInterval: 60000,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");
@@ -3342,8 +3342,8 @@ function VoiceChatSidebar({
   };
   const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
-    // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒 → 30秒に緩めた。
-    refreshInterval: 30000,
+    // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒 → 30秒 → 60秒に緩めた。
+    refreshInterval: 60000,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");

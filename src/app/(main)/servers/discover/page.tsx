@@ -106,7 +106,7 @@ export default function DiscoverServersPage() {
           <div key={s.id} className="card flex flex-col gap-2">
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-2xl accent-bg flex items-center justify-center font-bold text-white shrink-0">
-                {s.iconUrl ? <img src={optimizedImageUrl(s.iconUrl, 128)} className="w-full h-full rounded-2xl object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+                {s.iconUrl ? <img loading="lazy" src={optimizedImageUrl(s.iconUrl, 128)} className="w-full h-full rounded-2xl object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
               </div>
               <div className="flex-1 min-w-0">
                 <div className="font-bold truncate">{s.name}</div>

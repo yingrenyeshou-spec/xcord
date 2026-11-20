@@ -7141,7 +7141,9 @@ app.prepare().then(() => {
                   // 中心は「予測される撃墜点と今の位置の中間」(画面内に収まりやすい。C5)。
                   const cxp = (victim.x + victim.w / 2 + px) / 2;
                   const cyp = (victim.y + victim.h / 2 + py) / 2;
-                  if (victim.stocks === 1) {
+                  // V-1706-8: 残り 5 秒ではフィニッシュズーム無効 (本家: Ultimate では最終
+                  // 5 秒でフィニッシュズームが無効になる。Star / Screen KO の無効化と同じ条件)。
+                  if (victim.stocks === 1 && !(state.timeLimit > 0 && state.timeLimit - state.fightTime < 5)) {
                       // 勝利確定 KO: フィニッシュズーム (赤)。スローは UI 側 (slowmoRef) で出す
                       // (エンジンの slowmoT は決着 KO 時のみ。ヒット時に立てると fix-check の
                       // ヒットラグ計測が凍結する)。koZoom との多重掛けを防ぐため koZoom は消す。
@@ -17081,6 +17083,114 @@ app.prepare().then(() => {
     }
   }, 60 * 1000).unref();
 
+  // ---- リズム対戦 (versus) の部屋管理 ----
+  // マリオ協力 (marioCoopRooms) と同じ作り: サーバーは中継のみ。
+  // 判定・譜面は各クライアントがローカルで回すため、サーバーは
+  // 進行 (時刻・判定数) と合意・妨害の検証だけを行う。
+  const rhythmVersusRooms = new Map();
+  // 切断時の再参加猶予 (30秒)。マリオ協力と同じ。
+  const RHYTHM_VERSUS_DISCONNECT_GRACE_MS = 30 * 1000;
+  // 対戦部屋の放置タイムアウト (30分)。マリオ協力と同じ。
+  const RHYTHM_VERSUS_IDLE_MS = 30 * 60 * 1000;
+  // 進行の中継レート制限 (1ソケットあたり秒10回。クライアントは
+  // 約200ms間隔 = 5Hz で送るため、余裕を見て 10/s)。
+  const RHYTHM_VERSUS_PROGRESS_RATE_PER_SEC = 10;
+  const RHYTHM_VERSUS_DIFFICULTIES = ["easy", "normal", "hard", "expert"];
+
+  function rhythmVersusMakeCode() {
+    let code = "";
+    do {
+      code = "";
+      for (let i = 0; i < 5; i++) code += FIGHTER_CODE_CHARS[Math.floor(Math.random() * FIGHTER_CODE_CHARS.length)];
+    } while (rhythmVersusRooms.has(code));
+    return code;
+  }
+
+  function rhythmVersusRoomOf(socket) {
+    const id = socket.data ? socket.data.rhythmVersusRoomId : null;
+    if (!id) return null;
+    return rhythmVersusRooms.get(id) || null;
+  }
+
+  function rhythmVersusCleanup(room) {
+    if (!room) return;
+    if (room.disconnectTimers) {
+      if (room.disconnectTimers.host) clearTimeout(room.disconnectTimers.host);
+      if (room.disconnectTimers.guest) clearTimeout(room.disconnectTimers.guest);
+      room.disconnectTimers = { host: null, guest: null };
+    }
+    rhythmVersusRooms.delete(room.roomId);
+  }
+
+  // 明示的な退出 (rhythm:leave / 新しい部屋を作る・入るときの古い部屋からの退出)。
+  // ホストが抜けたら部屋ごと消す。ゲストが抜けたらスロットを空ける。
+  function rhythmVersusLeaveRoom(socket, room, reason) {
+    const userId = socket.data.userId;
+    const slot = room.hostId === userId ? 1 : room.guestId === userId ? 2 : 0;
+    if (slot === 0) return;
+    const key = slot === 1 ? "host" : "guest";
+    if (room.disconnectTimers && room.disconnectTimers[key]) {
+      clearTimeout(room.disconnectTimers[key]);
+      room.disconnectTimers[key] = null;
+    }
+    if (slot === 1) room.hostSocketId = null;
+    else room.guestSocketId = null;
+    if (socket.data.rhythmVersusRoomId === room.roomId) socket.data.rhythmVersusRoomId = null;
+    try { socket.leave("rhythm:" + room.roomId); } catch { /* noop */ }
+    room.lastActive = Date.now();
+    if (reason !== "leave") return;
+    const otherSocketId = slot === 1 ? room.guestSocketId : room.hostSocketId;
+    if (otherSocketId) io.to(otherSocketId).emit("rhythm:peer-left", { roomId: room.roomId, slot });
+    if (slot === 1) {
+      rhythmVersusCleanup(room);
+    } else {
+      room.guestId = null;
+      room.guestName = null;
+      room.guestSocketId = null;
+    }
+  }
+
+  // 切断時の処理。ソケットだけ外し、30秒の再参加猶予タイマーを仕掛ける。
+  // 猶予内に同じユーザーが rhythm:join で戻ればタイマーを解除し、相手へ
+  // rhythm:peer-joined を再送する (join 側)。猶予切れで相手へ
+  // rhythm:peer-left を送る。ホストの猶予切れは部屋ごと消す。
+  function rhythmVersusHandleDisconnect(socket, room) {
+    const userId = socket.data.userId;
+    const slot = room.hostId === userId ? 1 : room.guestId === userId ? 2 : 0;
+    if (slot === 0) return;
+    const key = slot === 1 ? "host" : "guest";
+    if (slot === 1) room.hostSocketId = null;
+    else room.guestSocketId = null;
+    if (socket.data.rhythmVersusRoomId === room.roomId) socket.data.rhythmVersusRoomId = null;
+    try { socket.leave("rhythm:" + room.roomId); } catch { /* noop */ }
+    room.lastActive = Date.now();
+    if (!room.disconnectTimers) room.disconnectTimers = { host: null, guest: null };
+    if (room.disconnectTimers[key]) clearTimeout(room.disconnectTimers[key]);
+    room.disconnectTimers[key] = setTimeout(() => {
+      room.disconnectTimers[key] = null;
+      const sid = slot === 1 ? room.hostSocketId : room.guestSocketId;
+      if (sid) return; // 再参加済み
+      const otherSocketId = slot === 1 ? room.guestSocketId : room.hostSocketId;
+      if (otherSocketId) io.to(otherSocketId).emit("rhythm:peer-left", { roomId: room.roomId, slot });
+      if (slot === 1) {
+        rhythmVersusCleanup(room);
+      } else {
+        room.guestId = null;
+        room.guestName = null;
+        room.guestSocketId = null;
+      }
+    }, RHYTHM_VERSUS_DISCONNECT_GRACE_MS);
+    if (room.disconnectTimers[key].unref) room.disconnectTimers[key].unref();
+  }
+
+  // 30 分間動きのない対戦部屋を掃除する。
+  setInterval(() => {
+    const now = Date.now();
+    for (const room of [...rhythmVersusRooms.values()]) {
+      if (now - room.lastActive > RHYTHM_VERSUS_IDLE_MS) rhythmVersusCleanup(room);
+    }
+  }, 60 * 1000).unref();
+
   function fighterMakeCode() {
     let code = "";
     do {
@@ -17367,7 +17477,7 @@ app.prepare().then(() => {
   // 遅延ベース方式 (本家スマブラSPと同じ)。サーバーが正本で、入力はティック刻みで
   // キューに入れ、D フレーム遅らせて適用する。D・K はサーバーだけが決める。
   const FIGHTER_STEP_MS = FIGHTER_STEP * 1000; // 8.333...ms
-  const FIGHTER_DELAY_MIN = 4;
+  const FIGHTER_DELAY_MIN = 2;
   const FIGHTER_DELAY_MAX = 12;
   const FIGHTER_NET_MS = 2000; // RTT計測・netstats・D再計算の間隔
   const FIGHTER_RTT_HISTORY = 10;
@@ -17488,6 +17598,9 @@ app.prepare().then(() => {
       }
     }
     // 緊急ルール (§3.3.4): 直近10秒のドロップ率が 5% を超えたら即 +1F (上限12F)。
+    // 2026-11-20: 5秒分 (600ステップ) たまるまで発火しない。試合開始直後は
+    // 分母が小さく、カウントダウン中のドロップでドロップ率が 5% を超えて
+    // D が無駄に上がる (localhost でも 4→9 まで上がった) ため。
     if (match.status === "fighting" && (match.delayFrames || FIGHTER_DELAY_MIN) < FIGHTER_DELAY_MAX) {
       const winStart = now - 10000;
       const hist = match.tickHistory;
@@ -17499,7 +17612,7 @@ app.prepare().then(() => {
       if (steps10s <= 0 && match.fightStartedAt) {
         steps10s = Math.floor((now - match.fightStartedAt) / 1000 * 120);
       }
-      if (steps10s >= 120) {
+      if (steps10s >= 600) {
         for (let slot = 0; slot < 2; slot++) {
           const drops = (match.dropAt[slot] || []).filter((t) => t >= winStart).length;
           if (drops / steps10s > 0.05) {
@@ -20059,6 +20172,340 @@ app.prepare().then(() => {
         reply({ ok: false, error: "failed" });
       }
     });
+    // ---- リズム対戦 (versus) ----
+    // 合意フロー: 曲は両者が 1 曲ずつ提案し、両方が OK した曲が決定。
+    // 難易度は両者が同じものを選んだら決定。両方が準備完了したら
+    // 3 秒後に同時スタート (startAt を両クライアントへ送る)。
+    // 進行は中継のみ (検証は範囲・レートだけ)。妨害はサーバー側で
+    // 「10 コンボ到達 + 5 秒クールダウン」を検証する。
+    socket.on("rhythm:create", async (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        if (gameRateLimited("rhythm:create:" + userId, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        // 既存の対戦部屋に参加中なら先に抜ける。
+        const prev = rhythmVersusRoomOf(socket);
+        if (prev) rhythmVersusLeaveRoom(socket, prev, "leave");
+        const roomId = rhythmVersusMakeCode();
+        const name = socket.data.displayName || "プレイヤー1";
+        const room = {
+          roomId, code: roomId, hostId: userId, guestId: null,
+          createdAt: Date.now(), lastActive: Date.now(),
+          hostSocketId: socket.id, guestSocketId: null,
+          hostName: name, guestName: null,
+          disconnectTimers: { host: null, guest: null },
+          phase: "agree",
+          hostSong: null, guestSong: null,
+          songOk: { host: null, guest: null },
+          decidedSong: null,
+          hostDifficulty: null, guestDifficulty: null,
+          decidedDifficulty: null,
+          hostReady: false, guestReady: false,
+          startAt: null,
+          hostProgress: null, guestProgress: null,
+          hostResult: null, guestResult: null,
+          sabotageMark: { host: 0, guest: 0 },
+          lastSabotageAt: { host: 0, guest: 0 },
+          rematchWish: { host: false, guest: false },
+        };
+        rhythmVersusRooms.set(roomId, room);
+        socket.data.rhythmVersusRoomId = roomId;
+        socket.join("rhythm:" + roomId);
+        reply({ ok: true, roomId, code: roomId });
+      } catch (e) {
+        process.stderr.write("[error] rhythm:create failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("rhythm:join", async (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const code = (typeof payload?.code === "string" ? payload.code : (typeof payload?.roomId === "string" ? payload.roomId : (typeof payload === "string" ? payload : ""))).trim().toUpperCase();
+        const room = rhythmVersusRooms.get(code);
+        if (!room) return reply({ ok: false, error: "not-found" });
+        const prev = rhythmVersusRoomOf(socket);
+        if (prev && prev !== room) rhythmVersusLeaveRoom(socket, prev, "leave");
+        const name = socket.data.displayName || "プレイヤー2";
+        const existingSlot = room.hostId === userId ? 1 : room.guestId === userId ? 2 : 0;
+        if (existingSlot > 0) {
+          // 切断からの復帰 (同じユーザー)。30秒の猶予タイマーを解除する。
+          const key = existingSlot === 1 ? "host" : "guest";
+          if (room.disconnectTimers[key]) { clearTimeout(room.disconnectTimers[key]); room.disconnectTimers[key] = null; }
+          if (existingSlot === 1) { room.hostSocketId = socket.id; room.hostName = name; }
+          else { room.guestSocketId = socket.id; room.guestName = name; }
+          socket.data.rhythmVersusRoomId = room.roomId;
+          socket.join("rhythm:" + room.roomId);
+          room.lastActive = Date.now();
+          // 再参加したら相手へ rhythm:peer-joined を再送する。
+          io.to("rhythm:" + room.roomId).emit("rhythm:peer-joined", { roomId: room.roomId, slot: existingSlot, name });
+          return reply({ ok: true, roomId: room.roomId, slot: existingSlot, hostName: room.hostName, guestName: room.guestName });
+        }
+        if (room.guestId) return reply({ ok: false, error: "full" });
+        // 作成者が待機中に切断していたら、幽霊部屋を作らない (fighter:join と同じ)。
+        if (!room.hostSocketId) return reply({ ok: false, error: "creator-gone" });
+        room.guestId = userId;
+        room.guestSocketId = socket.id;
+        room.guestName = name;
+        socket.data.rhythmVersusRoomId = room.roomId;
+        socket.join("rhythm:" + room.roomId);
+        room.lastActive = Date.now();
+        io.to("rhythm:" + room.roomId).emit("rhythm:peer-joined", { roomId: room.roomId, slot: 2, name });
+        reply({ ok: true, roomId: room.roomId, slot: 2, hostName: room.hostName, guestName: name });
+      } catch (e) {
+        process.stderr.write("[error] rhythm:join failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // 曲の提案 (自分の OK も同時に付く)。両者の OK が同じ曲に揃ったら決定。
+    socket.on("rhythm:propose-song", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "agree" || room.decidedSong) return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        const songId = typeof payload?.songId === "string" ? payload.songId.trim() : "";
+        if (!songId || songId.length > 80 || /[\u0000-\u001f]/.test(songId)) return;
+        room[key + "Song"] = songId;
+        room.songOk[key] = songId;
+        room.lastActive = Date.now();
+        io.to("rhythm:" + room.roomId).emit("rhythm:song-proposed", { roomId: room.roomId, slot: key === "host" ? 1 : 2, songId });
+        if (room.songOk.host && room.songOk.host === room.songOk.guest) {
+          room.decidedSong = room.songOk.host;
+          io.to("rhythm:" + room.roomId).emit("rhythm:song-decided", { roomId: room.roomId, songId: room.decidedSong });
+        }
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // 相手の提案した曲に OK する。
+    socket.on("rhythm:agree-song", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "agree" || room.decidedSong) return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        const songId = typeof payload?.songId === "string" ? payload.songId.trim() : "";
+        if (!songId || songId.length > 80 || /[\u0000-\u001f]/.test(songId)) return;
+        // どちらかの提案にしか OK できない (勝手な曲の決定を防ぐ)。
+        if (songId !== room.hostSong && songId !== room.guestSong) return;
+        room.songOk[key] = songId;
+        room.lastActive = Date.now();
+        if (room.songOk.host && room.songOk.host === room.songOk.guest) {
+          room.decidedSong = room.songOk.host;
+          io.to("rhythm:" + room.roomId).emit("rhythm:song-decided", { roomId: room.roomId, songId: room.decidedSong });
+        }
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // 難易度の選択。両者が同じ難易度を選んだら決定。
+    socket.on("rhythm:pick-difficulty", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "agree" || room.decidedDifficulty) return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        const difficulty = typeof payload?.difficulty === "string" ? payload.difficulty : "";
+        if (!RHYTHM_VERSUS_DIFFICULTIES.includes(difficulty)) return;
+        room[key + "Difficulty"] = difficulty;
+        room.lastActive = Date.now();
+        io.to("rhythm:" + room.roomId).emit("rhythm:difficulty-picked", { roomId: room.roomId, slot: key === "host" ? 1 : 2, difficulty });
+        if (room.hostDifficulty && room.hostDifficulty === room.guestDifficulty) {
+          room.decidedDifficulty = room.hostDifficulty;
+          io.to("rhythm:" + room.roomId).emit("rhythm:difficulty-decided", { roomId: room.roomId, difficulty: room.decidedDifficulty });
+        }
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // 準備完了 (曲・難易度が決まった後)。両者揃ったら 3 秒後に同時スタート。
+    socket.on("rhythm:ready", () => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "agree" || !room.decidedSong || !room.decidedDifficulty) return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        room[key + "Ready"] = true;
+        room.lastActive = Date.now();
+        if (room.hostReady && room.guestReady) {
+          room.phase = "playing";
+          room.startAt = Date.now() + 3000;
+          io.to("rhythm:" + room.roomId).emit("rhythm:begin", {
+            roomId: room.roomId,
+            songId: room.decidedSong,
+            difficulty: room.decidedDifficulty,
+            startAt: room.startAt,
+          });
+        }
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // 進行の中継 (中身は範囲チェックだけ。判定はクライアント側)。
+    // 10/s を超える送信は捨てる (クライアントは 5Hz で送る)。
+    socket.on("rhythm:progress", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "playing") return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        const otherSocketId = key === "host" ? room.guestSocketId : room.hostSocketId;
+        if (!otherSocketId) return;
+        const num = (v, min, max) => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : null;
+        const timeMs = num(payload?.timeMs, 0, 600000);
+        const score = num(payload?.score, 0, 10000000);
+        const combo = num(payload?.combo, 0, 100000);
+        const maxCombo = num(payload?.maxCombo, 0, 100000);
+        const misses = num(payload?.misses, 0, 100000);
+        const bads = num(payload?.bads, 0, 100000);
+        const accuracy = num(payload?.accuracy, 0, 1);
+        const counts = payload?.counts;
+        const countOk = counts && typeof counts === "object" &&
+          ["perfect", "great", "good", "bad", "miss"].every((k) => num(counts[k], 0, 100000) !== null);
+        if (timeMs === null || score === null || combo === null || maxCombo === null ||
+            misses === null || bads === null || accuracy === null || !countOk) return;
+        const now = Date.now();
+        const win = socket.data._rhythmProgressWindow;
+        if (!win || now - win.at >= 1000) {
+          socket.data._rhythmProgressWindow = { at: now, count: 1 };
+        } else {
+          win.count += 1;
+          if (win.count > RHYTHM_VERSUS_PROGRESS_RATE_PER_SEC) return;
+        }
+        const prog = { timeMs, score, combo, maxCombo, misses, bads, accuracy, counts };
+        room[key + "Progress"] = prog;
+        room.lastActive = now;
+        io.to(otherSocketId).emit("rhythm:opponent-progress", {
+          roomId: room.roomId,
+          slot: key === "host" ? 1 : 2,
+          ...prog,
+        });
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // 妨害 (サーバー側で検証: 10 コンボ到達 + 5 秒クールダウン)。
+    // 10 コンボの倍数を超えるたびに 1 回だけ使える (mark が最後に使った
+    // 倍数を覚えているため、同じ倍数での連打は通らない)。
+    socket.on("rhythm:sabotage", () => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "playing") return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        const otherSocketId = key === "host" ? room.guestSocketId : room.hostSocketId;
+        if (!otherSocketId) return;
+        const prog = room[key + "Progress"];
+        if (!prog || typeof prog.combo !== "number") return;
+        const mark = Math.floor(prog.combo / 10);
+        if (mark <= room.sabotageMark[key]) return;
+        const now = Date.now();
+        if (now - room.lastSabotageAt[key] < 5000) return;
+        room.sabotageMark[key] = mark;
+        room.lastSabotageAt[key] = now;
+        room.lastActive = now;
+        io.to(otherSocketId).emit("rhythm:sabotaged", { roomId: room.roomId, from: key === "host" ? 1 : 2 });
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // 結果の送信。両者揃ったら rhythm:result を部屋へ送る。
+    socket.on("rhythm:finish", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "playing") return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        if (room[key + "Result"]) return; // 二重送信は無視
+        const num = (v, min, max) => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : null;
+        const score = num(payload?.score, 0, 10000000);
+        const maxCombo = num(payload?.maxCombo, 0, 100000);
+        const misses = num(payload?.misses, 0, 100000);
+        const accuracy = num(payload?.accuracy, 0, 1);
+        const rank = typeof payload?.rank === "string" && ["S", "A", "B", "C"].includes(payload.rank) ? payload.rank : null;
+        if (score === null || maxCombo === null || misses === null || accuracy === null || !rank) return;
+        const result = { score, maxCombo, misses, accuracy, rank };
+        room[key + "Result"] = result;
+        room.lastActive = Date.now();
+        const otherSocketId = key === "host" ? room.guestSocketId : room.hostSocketId;
+        if (otherSocketId) {
+          io.to(otherSocketId).emit("rhythm:opponent-finished", { roomId: room.roomId, slot: key === "host" ? 1 : 2, ...result });
+        }
+        if (room.hostResult && room.guestResult) {
+          room.phase = "done";
+          io.to("rhythm:" + room.roomId).emit("rhythm:result", {
+            roomId: room.roomId,
+            host: room.hostResult,
+            guest: room.guestResult,
+          });
+        }
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // もう一度対戦 (両者が希望したら合意フェーズに戻る)。
+    socket.on("rhythm:rematch", () => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const room = rhythmVersusRoomOf(socket);
+        if (!room || room.phase !== "done") return;
+        const userId = socket.data.userId;
+        const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
+        if (!key) return;
+        if (room.rematchWish[key]) return;
+        room.rematchWish[key] = true;
+        room.lastActive = Date.now();
+        const otherSocketId = key === "host" ? room.guestSocketId : room.hostSocketId;
+        if (otherSocketId) {
+          io.to(otherSocketId).emit("rhythm:rematch-wanted", { roomId: room.roomId, slot: key === "host" ? 1 : 2 });
+        }
+        if (room.rematchWish.host && room.rematchWish.guest) {
+          room.phase = "agree";
+          room.hostSong = null;
+          room.guestSong = null;
+          room.songOk = { host: null, guest: null };
+          room.decidedSong = null;
+          room.hostDifficulty = null;
+          room.guestDifficulty = null;
+          room.decidedDifficulty = null;
+          room.hostReady = false;
+          room.guestReady = false;
+          room.startAt = null;
+          room.hostProgress = null;
+          room.guestProgress = null;
+          room.hostResult = null;
+          room.guestResult = null;
+          room.sabotageMark = { host: 0, guest: 0 };
+          room.lastSabotageAt = { host: 0, guest: 0 };
+          room.rematchWish = { host: false, guest: false };
+          io.to("rhythm:" + room.roomId).emit("rhythm:rematch", { roomId: room.roomId });
+        }
+      } catch { /* 不正値は無視する */ }
+    });
+
+    socket.on("rhythm:leave", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        const room = rhythmVersusRoomOf(socket);
+        if (room) rhythmVersusLeaveRoom(socket, room, "leave");
+        reply({ ok: true });
+      } catch {
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
 
     // P1-7: 従来はイベントごとに宛先ユーザーの存在確認で DB を叩いていた。
     // 宛先が存在しなければ `user:<to>` 部屋は空で emit はどこにも届かないため、
@@ -20460,6 +20907,14 @@ app.prepare().then(() => {
         const mRoom = marioCoopRoomOf(socket);
         if (mRoom) marioCoopHandleDisconnect(socket, mRoom);
       } catch { /* noop */ }
+      // リズム対戦: 切断時は 30 秒の再参加猶予付きで peer-left を送る。
+      // 猶予内に同じユーザーが rhythm:join で戻ればタイマーが解除され、
+      // 相手へ rhythm:peer-joined が再送される。
+      try {
+        const rRoom = rhythmVersusRoomOf(socket);
+        if (rRoom) rhythmVersusHandleDisconnect(socket, rRoom);
+      } catch { /* noop */ }
+
       // P1-1: キュー待機中の切断もキューから抜ける。
       try { fighterQuickplayRemove(socket.data.userId); } catch { /* noop */ }
       const vc = socket.data.voiceChannelId;

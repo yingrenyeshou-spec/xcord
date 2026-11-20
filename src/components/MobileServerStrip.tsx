@@ -66,7 +66,7 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
                 style={{ background: s.iconUrl ? undefined : "var(--bg-tertiary)" }}
               >
                 {s.iconUrl ? (
-                  <img src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" />
+                  <img loading="lazy" src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" />
                 ) : (
                   s.name.slice(0, 2).toUpperCase()
                 )}

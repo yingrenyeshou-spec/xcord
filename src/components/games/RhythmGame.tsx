@@ -61,14 +61,25 @@ import {
   tryAssignLaneKey,
 } from "@/lib/rhythmKeybinds";
 import { notifyComboRecord } from "@/lib/rhythmCombo";
+// 対戦モード (RhythmVersus.tsx) との型の共有。通信層は rhythmVersusNet.ts。
+import type {
+  RhythmVersusProgress,
+  RhythmVersusResult,
+  RhythmVersusSabotage,
+} from "@/lib/rhythmVersusNet";
 import { playRhythmHitSound } from "@/lib/rhythmHitSound";
+// 黄色いキーポイントノーツ (各曲の決め手の瞬間。描画は金色、音は強め)。
+import { applyKeyPoints, findKeyNoteIndices } from "@/lib/rhythmKeyPoints";
+import { playRhythmKeyNoteSound } from "@/lib/rhythmKeyNoteSound";
 import { loadCoverUrl } from "@/components/SongCover";
 // 背景 MV (プレイ画面で MV がある曲の映像を背景に流す。音声は出さない)。
 import RhythmBgMv, {
   BG_MV_DRIFT_MAX_SEC,
   BG_MV_HEAVY_FRAME_MS,
   BG_MV_HEAVY_FRAMES,
+  BG_MV_HEAVY_WINDOWS,
   loadRhythmBgMvEnabled,
+  mvOffsetSec,
   rhythmMvSongId,
   saveRhythmBgMvEnabled,
   shouldSeekVideo,
@@ -91,6 +102,9 @@ const FIELD_H = 560;
 const LANE_W = FIELD_W / 5;
 const JUDGE_Y = 480;
 const TOP_Y = 10;
+/** 開始時のリードイン (余白) の長さ (ms)。スタートを押してフィールドが
+ * 表示されてから曲が鳴り始めるまでの時間。構えるための空白。 */
+const RHYTHM_LEAD_IN_MS = 1000;
 
 type Phase = "select" | "loading" | "playing" | "paused" | "result";
 
@@ -167,17 +181,40 @@ function SongThumb({ song, gradient }: { song: RhythmSong; gradient: string }) {
     <img
       src={url}
       alt=""
+      loading="lazy"
       onError={() => setImgErr(true)}
       className="h-14 w-14 shrink-0 rounded-xl object-cover shadow"
     />
   );
 }
 
-export default function RhythmGame() {
+/** 対戦モード用のフック (RhythmVersus.tsx から渡す)。 */
+export interface RhythmVersusHooks {
+  /** 固定する曲 (選択画面を出さずにこの曲で開始) */
+  fixedSongId: string;
+  /** 固定する難易度 */
+  fixedDifficulty: RhythmDifficulty;
+  /** 同時開始の時刻 (epoch ms)。この時刻まで待ってから再生する */
+  startAt: number;
+  /** 自分の進行を親へ送る (約200ms間隔・fire-and-forget) */
+  onProgress?: (p: RhythmVersusProgress) => void;
+  /** 結果が出たら親へ送る */
+  onFinish?: (r: RhythmVersusResult) => void;
+  /** ポーズ画面の「曲選択へ」で対戦をやめるときに親へ知らせる */
+  onQuit?: () => void;
+  /** 妨害の効果 (null = なし)。speedMult>1 でノーツ落下が速くなる */
+  sabotage?: RhythmVersusSabotage | null;
+}
+
+export default function RhythmGame({ versus }: { versus?: RhythmVersusHooks } = {}) {
   const [phase, setPhase] = useState<Phase>("select");
   const [group, setGroup] = useState<RhythmGroup>("illit");
-  const [songId, setSongId] = useState<string>(RHYTHM_SONGS[0]?.id ?? "");
-  const [difficulty, setDifficulty] = useState<RhythmDifficulty>("normal");
+  const [songId, setSongId] = useState<string>(
+    versus?.fixedSongId ?? RHYTHM_SONGS[0]?.id ?? "",
+  );
+  const [difficulty, setDifficulty] = useState<RhythmDifficulty>(
+    versus?.fixedDifficulty ?? "normal",
+  );
   const [volume, setVolume] = useState(0.8);
   /** 判定タイミング調整 (ms)。+ で判定が早まる (音より早く叩く人向け)、
    * - で判定が遅れる (音より遅く叩く人向け)。localStorage に保存。
@@ -234,6 +271,10 @@ export default function RhythmGame() {
   const [bgMvEnabled, setBgMvEnabled] = useState(() => loadRhythmBgMvEnabled());
   /** 背景 MV の読み込み失敗 (ドライブの上限ロック等)。true の間は通常背景。 */
   const [bgMvFailed, setBgMvFailed] = useState(false);
+  /** 背景 MV の読み込み失敗の理由 (video.error.code。2=ネットワーク、
+   * 3=デコード失敗、4=形式が開けない。学校の PC でドライブが開けない
+   * ときの切り分け用に表示する)。 */
+  const [bgMvErrorCode, setBgMvErrorCode] = useState<number | null>(null);
   /** 背景 MV が重くて自動停止した (フレーム時間が閾値を超過)。 */
   const [bgMvHeavy, setBgMvHeavy] = useState(false);
   /** 背景 MV の <video> (RhythmBgMv.tsx が描く)。同期は rAF ループで行う。 */
@@ -244,6 +285,8 @@ export default function RhythmGame() {
   const bgMvLastFrameRef = useRef(0);
   const bgMvFrameIndexRef = useRef(0);
   const bgMvHeavyRef = useRef(false);
+  /** 重い窓が連続した回数。BG_MV_HEAVY_WINDOWS 回続いたら止める。 */
+  const bgMvHeavyWindowsRef = useRef(0);
   /** 歌詞ストリップに渡す再生位置 (秒)。行が変わるときだけ更新する
    * (毎フレーム setState すると再レンダーが 60fps になるため)。 */
   const [lyricsTimeSec, setLyricsTimeSec] = useState(0);
@@ -259,9 +302,18 @@ export default function RhythmGame() {
   const pointerLaneRef = useRef(new Map<number, number>());
   /** 「スタート!」表示を消すタイマー (再スタート時の競合防止用)。 */
   const showStartTimerRef = useRef<number | null>(null);
+  /** 開始時のリードイン (余白) の開始・終了時刻 (performance.now() 基準)。
+   * startGame でフィールドを表示してから約1秒だけ音を鳴らさず、構える
+   * 時間を作る。リードイン中は nowMs() が仮想クロックを返す。
+   * leadInToken はリードイン待ちの中断検出用 (ポーズ・アンマウント時に進める)。 */
+  const leadInStartRef = useRef(0);
+  const leadInUntilRef = useRef<number | null>(null);
+  const leadInTokenRef = useRef(0);
   const chartRef = useRef<RhythmChart | null>(null);
   const songRef = useRef<RhythmSong | null>(null);
   const noteStateRef = useRef<{ head: boolean; tail: boolean }[]>([]);
+  /** 黄色いキーポイントノーツの番号 (startGame で設定。描画・ヒット音で読む)。 */
+  const keyNoteIdxRef = useRef<Set<number>>(new Set());
   /** レーンごとのホールド中ノーツ番号 (頭を判定済み・尾をまだ離していない)。 */
   const activeHoldRef = useRef<(number | null)[]>([null, null, null, null, null]);
   const pressedRef = useRef<number[]>([0, 0, 0, 0, 0]);
@@ -282,6 +334,18 @@ export default function RhythmGame() {
   const lastJudgeRef = useRef<{ judge: Judge; at: number } | null>(null);
   const phaseRef = useRef<Phase>("select");
   phaseRef.current = phase;
+  /** 対戦モードのフック (rAF ループ・finish から読むため ref にも入れる)。 */
+  const versusRef = useRef<RhythmVersusHooks | undefined>(versus);
+  versusRef.current = versus;
+  /** 妨害の効果 (描画ループから読むため ref にも入れる)。 */
+  const sabotageRef = useRef<RhythmVersusSabotage | null>(null);
+  sabotageRef.current = versus?.sabotage ?? null;
+  /** 対戦の進行を送った最後の時刻 (performance.now() 基準。約200ms間隔)。 */
+  const lastProgressSentRef = useRef(0);
+  /** startGame の再入防止 (StrictMode の二重マウント対策)。 */
+  const startingRef = useRef(false);
+  /** 対戦の同時スタートまでの残り秒 (カウントダウン表示用)。 */
+  const [versusCountdown, setVersusCountdown] = useState<number | null>(null);
   judgeOffsetRef.current = judgeOffset;
   /** ヒット音 (シャンシャン音) 用の AudioContext (遅延生成・使い回し) と
    * 曲の音量のミラー (pressLane から読む)。volume が 0 なら鳴らない。 */
@@ -307,13 +371,14 @@ export default function RhythmGame() {
   /** mvLibrary の曲 ID (リズムの曲 ID は ILLIT だけ素の ID なので変換する)。 */
   const mvSongId = rhythmMvSongId(song.id, song.group);
   // 選択中の曲の全難易度譜面 (レベル・ノーツ数表示用)。
+  // キーポイント (黄色ノーツ) を適用した譜面にする (表示・判定・結果が一致)。
   const charts = useMemo(() => {
     if (!song) return null;
     return {
-      easy: generateChart(song, "easy"),
-      normal: generateChart(song, "normal"),
-      hard: generateChart(song, "hard"),
-      expert: generateChart(song, "expert"),
+      easy: applyKeyPoints(generateChart(song, "easy"), song).chart,
+      normal: applyKeyPoints(generateChart(song, "normal"), song).chart,
+      hard: applyKeyPoints(generateChart(song, "hard"), song).chart,
+      expert: applyKeyPoints(generateChart(song, "expert"), song).chart,
     } as Record<RhythmDifficulty, RhythmChart>;
   }, [song]);
 
@@ -329,6 +394,9 @@ export default function RhythmGame() {
    * (phaseRef と同じパターン)。 */
   const bgMvActiveRef = useRef(false);
   bgMvActiveRef.current = bgMvActive;
+  /** 背景 MV の開始オフセット (秒) の rAF 用ミラー。 */
+  const bgMvOffsetRef = useRef(0);
+  bgMvOffsetRef.current = mvOffsetSec(mvSongId);
 
   const applyJudge = useCallback((j: Judge) => {
     countsRef.current[j]++;
@@ -365,6 +433,18 @@ export default function RhythmGame() {
     const audio = audioRef.current;
     const s = songRef.current;
     if (!audio || !s) return 0;
+    // リードイン中 (音が鳴る前) は判定クロックを仮想的に進める。開始時の
+    // 余白 1000ms の間、ノーツは音楽が鳴る前から落ち始め、音が鳴り始める
+    // 瞬間 (リードイン終了時) に audio.currentTime 基準の時刻 (-offsetMs)
+    // と一致する。音とノーツの同期は崩さない (譜面時刻・オフセット不変)。
+    const until = leadInUntilRef.current;
+    if (until !== null) {
+      const now = performance.now();
+      if (now < until) {
+        return -(s.offsetMs ?? 0) - RHYTHM_LEAD_IN_MS + (now - leadInStartRef.current);
+      }
+      leadInUntilRef.current = null;
+    }
     // 曲頭の無音リード (offsetMs) を差し引き、プレイヤーの判定調整
     // (judgeOffset) を足す。描画・判定・MISS 掃引はすべてこの時刻で
     // 統一するため、ずらしても見た目と判定が食い違わない。
@@ -459,9 +539,14 @@ export default function RhythmGame() {
     const best = loadRhythmBest(s.id, chart.difficulty);
     const isNewBestCombo = saveRhythmBestCombo(s.id, chart.difficulty, maxComboRef.current);
     const bestCombo = loadRhythmBestCombo(s.id, chart.difficulty);
-    reportGameResult("rhythm", rank === "S" || rank === "A" ? "win" : "lose", {
-      record: { key: `rhythm:score:${s.id}:${chart.difficulty}`, value: score, lowerIsBetter: false },
-    });
+    // 対戦モードではソロの戦績として記録しない (親が rhythm-versus
+    // として勝敗を記録する)。ソロのときだけ従来通り記録する。
+    const v = versusRef.current;
+    if (!v) {
+      reportGameResult("rhythm", rank === "S" || rank === "A" ? "win" : "lose", {
+        record: { key: `rhythm:score:${s.id}:${chart.difficulty}`, value: score, lowerIsBetter: false },
+      });
+    }
     setResult({
       score,
       maxCombo: maxComboRef.current,
@@ -476,6 +561,16 @@ export default function RhythmGame() {
       bestCombo,
     });
     setPhase("result");
+    // 対戦モード: 結果を親へ送る (親が相手の結果と合わせて表示する)。
+    if (v?.onFinish) {
+      v.onFinish({
+        score,
+        maxCombo: maxComboRef.current,
+        misses: counts.miss,
+        accuracy,
+        rank,
+      });
+    }
   }, [sweepMisses]);
 
   /** タップ較正を終える (タイマー・AudioContext を片付け、ずれの中央値
@@ -679,8 +774,13 @@ export default function RhythmGame() {
   );
 
   const startGame = useCallback(async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
     const s = rhythmSongById(songId);
-    if (!s || !charts) return;
+    if (!s || !charts) {
+      startingRef.current = false;
+      return;
+    }
     const chart = charts[difficulty];
     stopPreview();
     prevBestComboRef.current = loadRhythmBestCombo(s.id, difficulty);
@@ -692,6 +792,7 @@ export default function RhythmGame() {
     if (!url) {
       setLoadError("音源の読み込みに失敗しました。もう一度試してください。");
       setPhase("select");
+      startingRef.current = false;
       return;
     }
     const audio = new Audio(url);
@@ -727,6 +828,7 @@ export default function RhythmGame() {
     chartRef.current = chart;
     songRef.current = s;
     noteStateRef.current = chart.notes.map(() => ({ head: false, tail: false }));
+    keyNoteIdxRef.current = findKeyNoteIndices(chart, s);
     activeHoldRef.current = [null, null, null, null, null];
     pressedRef.current = [0, 0, 0, 0, 0];
     countsRef.current = emptyJudgeCounts();
@@ -737,28 +839,84 @@ export default function RhythmGame() {
     lastJudgeRef.current = null;
     // 背景 MV の重さ監視をリセットする (前回の自動停止を引き継がない)。
     bgMvHeavyRef.current = false;
+    bgMvHeavyWindowsRef.current = 0;
     bgMvFrameSumRef.current = 0;
     bgMvFrameCountRef.current = 0;
     bgMvLastFrameRef.current = 0;
     bgMvFrameIndexRef.current = 0;
     setBgMvHeavy(false);
     setHud({ score: 0, combo: 0, counts: emptyJudgeCounts() });
+    // 対戦モード: 全員が同じ時刻に始まるよう、startAt まで待つ。
+    // 音源の読み込みはこの待ち時間の間に終わっているため、開始が遅れない。
+    // 判定クロックは audio.currentTime から取るため、待ち時間は判定に
+    // 影響しない (待っている間は曲が鳴っていない)。
+    const vv = versusRef.current;
+    if (vv?.startAt) {
+      const waitMs = vv.startAt - Date.now();
+      if (waitMs > 0) {
+        setVersusCountdown(Math.ceil(waitMs / 1000));
+        const tick = window.setInterval(() => {
+          const left = vv.startAt - Date.now();
+          if (left <= 0) {
+            window.clearInterval(tick);
+            setVersusCountdown(null);
+          } else {
+            setVersusCountdown(Math.ceil(left / 1000));
+          }
+        }, 100);
+        await new Promise<void>((r) => window.setTimeout(r, waitMs));
+        window.clearInterval(tick);
+        setVersusCountdown(null);
+      }
+    }
     setShowStart(true);
     if (showStartTimerRef.current !== null) window.clearTimeout(showStartTimerRef.current);
     showStartTimerRef.current = window.setTimeout(() => setShowStart(false), 1200);
+    // リードイン: フィールドを表示してから約1秒の余白を作り、構える時間を
+    // 作ってから曲を鳴らし始める。譜面の時刻やオフセットは一切いじらない
+    // (音とノーツの同期は audio.currentTime 基準のまま)。
+    // 描画ループは phase="playing" で回り始めるため、リードイン中は
+    // nowMs() の仮想クロックでノーツが落ち始める。音が鳴り始める瞬間に
+    // 仮想クロックは audio 基準の時刻 (-offsetMs) と一致する。
+    // 対戦モードでも同じ 1000ms を待つため、両者が同じ条件で始まる。
+    setPhase("playing");
+    leadInStartRef.current = performance.now();
+    leadInUntilRef.current = leadInStartRef.current + RHYTHM_LEAD_IN_MS;
+    const leadInToken = ++leadInTokenRef.current;
+    await new Promise<void>((r) => window.setTimeout(r, RHYTHM_LEAD_IN_MS));
+    leadInUntilRef.current = null;
+    // 待っている間にポーズ・終了・アンマウントされたら音を鳴らさない。
+    if (leadInToken !== leadInTokenRef.current || audioRef.current !== audio || phaseRef.current !== "playing") {
+      startingRef.current = false;
+      return;
+    }
     try {
       await audio.play();
     } catch {
       setLoadError("音声の再生を開始できませんでした。");
       setPhase("select");
+      startingRef.current = false;
       return;
     }
-    setPhase("playing");
+    startingRef.current = false;
   }, [songId, charts, difficulty, volume, finish, stopPreview]);
+
+  // 対戦モード: マウントしたらすぐ開始する (曲・難易度は固定、開始時刻は
+  // startAt に合わせる)。選択画面は出さない。
+  useEffect(() => {
+    if (versus) {
+      void startGame();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const pauseGame = useCallback(() => {
     const audio = audioRef.current;
     if (audio) audio.pause();
+    // リードイン中のポーズはリードインを打ち切る (待っている startGame
+    // が音を鳴らさないようトークンも進める)。再開時はすぐ曲が鳴る。
+    leadInUntilRef.current = null;
+    leadInTokenRef.current++;
     // ホールドはポーズ中も保持したままにする (音が止まるので時刻は進まない)。
     // 修正前はここで全レーンの尾を即判定していたため、尾まで 160ms 以上ある
     // ホールドを押さえたままポーズする (タブ非表示の自動ポーズ含む) だけで
@@ -792,21 +950,30 @@ export default function RhythmGame() {
     }
     musicGainRef.current = null;
     audioRef.current = null;
+    const vq = versusRef.current;
+    if (vq?.onQuit) {
+      vq.onQuit();
+      return;
+    }
     setPhase("select");
   }, []);
 
   /** 背景 MV の再生/停止 (phase と bgMvActive の変化に追従)。
    * playing: 楽曲の現在位置に合わせて再生。paused: 映像も止める。
    * それ以外 (select/loading/result): 映像を止める。
-   * 映像の音は出さない (muted)。再生が拒否されてもゲームは続く。 */
+   * 映像の音は出さない (muted)。再生が拒否されてもゲームは続く。
+   * 映像の時刻は楽曲の時刻 + MV 開始オフセット (mvOffsetSec)。
+   * MV はアルバムよりイントロが長いため、オフセットなしでは映像が
+   * 曲のイントロ部分を映したままになってしまう。 */
   useEffect(() => {
     const v = bgMvVideoRef.current;
     if (!v) return;
     if (phase === "playing" && bgMvActive) {
       const a = audioRef.current;
+      const off = mvOffsetSec(mvSongId);
       if (a && v.readyState >= 1 && Number.isFinite(a.currentTime)) {
         try {
-          v.currentTime = a.currentTime;
+          v.currentTime = a.currentTime + off;
         } catch {
           /* シークできなくても再生は続ける (rAF ループのずれ補正が直す) */
         }
@@ -818,7 +985,7 @@ export default function RhythmGame() {
             const cur = audioRef.current;
             if (cur && Number.isFinite(cur.currentTime)) {
               try {
-                v.currentTime = cur.currentTime;
+                v.currentTime = cur.currentTime + mvOffsetSec(mvSongId);
               } catch {
                 /* 無視 */
               }
@@ -827,11 +994,36 @@ export default function RhythmGame() {
           { once: true },
         );
       }
-      void v.play().catch(() => {});
+      // リードイン中 (音がまだ鳴っていない) は映像を再生しない。音が鳴り
+      // 始めたら rAF ループが映像を再開し、ずれ補正で合わせる。先に再生
+      // すると映像だけ 1 秒先に進み、開始時にシークで跳んでしまう。
+      if (a && !a.paused) void v.play().catch(() => {});
     } else {
       v.pause();
     }
   }, [phase, bgMvActive]);
+
+  /** 背景 MV の再開 (重さで自動停止したあと、ユーザーが手動で戻す)。
+   * 重さフラグと監視カウンタをリセットする。bgMvActive が true に
+   * 戻るので映像が再マウントされ、再生エフェクトがシークして再生する。 */
+  const restartBgMv = useCallback(() => {
+    bgMvHeavyRef.current = false;
+    bgMvHeavyWindowsRef.current = 0;
+    bgMvFrameSumRef.current = 0;
+    bgMvFrameCountRef.current = 0;
+    bgMvLastFrameRef.current = 0;
+    bgMvFrameIndexRef.current = 0;
+    setBgMvHeavy(false);
+  }, []);
+
+  /** 背景 MV の読み込み失敗 (video.error.code を残して切り分けに使う)。
+   * code: 2=ネットワーク (ドライブが開けない・上限ロック)、
+   * 3=デコード失敗、4=形式が開けない。 */
+  const handleBgMvError = useCallback(() => {
+    const code = bgMvVideoRef.current?.error?.code ?? null;
+    setBgMvErrorCode(code);
+    setBgMvFailed(true);
+  }, []);
 
   // 音量スライダーを再生中の曲にも即反映する (WebAudio 経由の場合は
   // GainNode、素の <audio> の場合は audio.volume)。
@@ -848,6 +1040,11 @@ export default function RhythmGame() {
     (lane: number) => {
       if (phaseRef.current !== "playing") return;
       pressedRef.current[lane] = performance.now();
+      // リードイン中 (音が鳴る前) は判定しない。レーンの光だけ出す。
+      // 測定上、リードイン終了時点で最も近いノーツでも 1043ms 先にあり
+      // 判定窓 (±160ms) には入らないが、将来のオフセット変更に備えて
+      // 早押しで最初のノーツを音の前に消費してしまうのを防ぐ。
+      if (leadInUntilRef.current !== null && performance.now() < leadInUntilRef.current) return;
       const chart = chartRef.current;
       if (!chart) return;
       const t = nowMs();
@@ -882,7 +1079,12 @@ export default function RhythmGame() {
               .webkitAudioContext;
           hitCtxRef.current = new AC();
         }
-        playRhythmHitSound(hitCtxRef.current, volumeRef.current);
+        // 黄色ノーツは通常より強く・明るくシャンと鳴らす (キーポイント)。
+        if (keyNoteIdxRef.current.has(bestIdx)) {
+          playRhythmKeyNoteSound(hitCtxRef.current, volumeRef.current);
+        } else {
+          playRhythmHitSound(hitCtxRef.current, volumeRef.current);
+        }
       } catch {
         // 音声が作れなくてもプレイは続ける。
       }
@@ -908,8 +1110,13 @@ export default function RhythmGame() {
       if (!canvas || !chart) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      const approach = APPROACH_MS[chart.difficulty];
+      // 妨害 (対戦): ノーツ落下が速くなる + 画面がゆれる。判定には影響
+      // しない (判定は時刻ベースのため、見た目の速さだけ変わる)。
+      const sab = sabotageRef.current;
       const now = performance.now();
+      const sabActive = !!sab && now < sab.untilMs;
+      const approach = APPROACH_MS[chart.difficulty] / (sabActive ? sab.speedMult : 1);
+      const sabShake = !!sab && now < sab.shakeUntilMs;
       const bgMv = bgMvActiveRef.current;
       // 背景 MV が有効なときはキャンバスの背景を塗らない (映像が透ける)。
       // レーンは半透明にして映像を見せつつ、ノーツの視認性を保つ。
@@ -918,6 +1125,9 @@ export default function RhythmGame() {
         ctx.fillStyle = "#0b0b18";
         ctx.fillRect(0, 0, FIELD_W, FIELD_H);
       }
+      // 妨害のゆれはレーン・ノーツ・判定ラインだけに掛ける (背景は動かさない)。
+      ctx.save();
+      if (sabShake) ctx.translate(Math.sin(now / 45) * 5, 0);
       // レーン
       for (let l = 0; l < 5; l++) {
         ctx.fillStyle = bgMv
@@ -945,6 +1155,8 @@ export default function RhythmGame() {
         const st = noteStateRef.current[i];
         if (!st) continue;
         const x = n.lane * LANE_W;
+        // 黄色いキーポイントノーツ (金色で描く)。
+        const isKey = keyNoteIdxRef.current.has(i);
         // ミスしたノーツが判定ラインを過ぎて下へ滑り落ちないよう、未判定の
         // ノーツは判定ラインで止める (時刻を過ぎても y は JUDGE_Y で止まり、
         // +160ms で sweepMisses が MISS にして消える)。叩いたノーツは
@@ -957,11 +1169,27 @@ export default function RhythmGame() {
           if (st.head) continue;
           if (y < -40 || y > FIELD_H + 40) continue;
           roundRectPath(ctx, x + 8, y - 13, LANE_W - 16, 26, 8);
-          ctx.fillStyle = LANE_COLORS[n.lane];
+          ctx.fillStyle = isKey ? "#fbbf24" : LANE_COLORS[n.lane];
           ctx.fill();
-          ctx.strokeStyle = "rgba(255,255,255,0.85)";
-          ctx.lineWidth = 2;
-          ctx.stroke();
+          if (isKey) {
+            // 金色の太枠 + 中央のダイヤ (キーポイントの目印)。
+            ctx.strokeStyle = "#fde68a";
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            const cx = x + LANE_W / 2;
+            ctx.beginPath();
+            ctx.moveTo(cx, y - 7);
+            ctx.lineTo(cx + 7, y);
+            ctx.lineTo(cx, y + 7);
+            ctx.lineTo(cx - 7, y);
+            ctx.closePath();
+            ctx.fillStyle = "#fffbeb";
+            ctx.fill();
+          } else {
+            ctx.strokeStyle = "rgba(255,255,255,0.85)";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
         } else {
           if (st.tail) continue;
           const endY =
@@ -986,13 +1214,13 @@ export default function RhythmGame() {
             ctx.fillStyle = LANE_COLORS[n.lane];
             ctx.fill();
           }
-          // 頭 (まだ叩いていない場合)
+          // 頭 (まだ叩いていない場合。キーポイントは金色)
           if (!st.head && y >= -40 && y <= FIELD_H + 40) {
             roundRectPath(ctx, x + 8, y - 13, LANE_W - 16, 26, 8);
-            ctx.fillStyle = LANE_COLORS[n.lane];
+            ctx.fillStyle = isKey ? "#fbbf24" : LANE_COLORS[n.lane];
             ctx.fill();
-            ctx.strokeStyle = "rgba(255,255,255,0.85)";
-            ctx.lineWidth = 2;
+            ctx.strokeStyle = isKey ? "#fde68a" : "rgba(255,255,255,0.85)";
+            ctx.lineWidth = isKey ? 3 : 2;
             ctx.stroke();
           }
         }
@@ -1019,15 +1247,38 @@ export default function RhythmGame() {
           ctx.globalAlpha = 1;
         }
       }
+      ctx.restore();
     };
     const loop = () => {
       const audio = audioRef.current;
       const chart = chartRef.current;
       if (!audio || !chart) return;
       const t = nowMs();
+      // 対戦: 自分の進行を親へ送る (約200ms間隔)。送信は fire-and-forget
+      // で、判定・描画はネットワークを一切待たない (自側の遅延0が最優先)。
+      const vp = versusRef.current;
+      if (vp?.onProgress) {
+        const pnow = performance.now();
+        if (pnow - lastProgressSentRef.current >= 200) {
+          lastProgressSentRef.current = pnow;
+          const total = chart.totalJudgments;
+          vp.onProgress({
+            timeMs: t,
+            score: scoreRef.current,
+            combo: comboRef.current,
+            maxCombo: maxComboRef.current,
+            misses: countsRef.current.miss,
+            bads: countsRef.current.bad,
+            accuracy: total > 0 ? scoreRef.current / (total * 1000) : 0,
+            counts: { ...countsRef.current },
+          });
+        }
+      }
       // 背景 MV: 楽曲とのずれ補正 + 重さ監視 (playing 中だけ)。
       // 判定は audio.currentTime から取るため、描画が重くても判定自体は
       // 正確だが、ノーツの動きがカクつくと叩きにくいので映像を止める。
+      // 映像の目標時刻は楽曲の時刻 + 開始オフセット (MV はアルバムより
+      // イントロが長いため。bgMvOffsetRef は曲ごとの実測値)。
       if (bgMvActiveRef.current) {
         bgMvFrameIndexRef.current++;
         const frameNow = performance.now();
@@ -1046,9 +1297,19 @@ export default function RhythmGame() {
             bgMvFrameSumRef.current = 0;
             bgMvFrameCountRef.current = 0;
             if (avg > BG_MV_HEAVY_FRAME_MS) {
-              bgMvHeavyRef.current = true;
-              bgMvVideoRef.current?.pause();
-              setBgMvHeavy(true);
+              // 2026-11-20: 1 回の窓だけでは止めない。低スペック PC では
+              // ゲーム自体が 25fps 前後で動き、開始数秒で止まってしまう
+              // (「背景が出ない」の原因)。BG_MV_HEAVY_WINDOWS 回連続で
+              // 閾値を超えたときだけ止める。軽い窓が 1 回でもあれば
+              // カウントをリセットする。
+              bgMvHeavyWindowsRef.current++;
+              if (bgMvHeavyWindowsRef.current >= BG_MV_HEAVY_WINDOWS) {
+                bgMvHeavyRef.current = true;
+                bgMvVideoRef.current?.pause();
+                setBgMvHeavy(true);
+              }
+            } else {
+              bgMvHeavyWindowsRef.current = 0;
             }
           }
         }
@@ -1057,10 +1318,11 @@ export default function RhythmGame() {
         if (bgMvFrameIndexRef.current % 30 === 0) {
           const v = bgMvVideoRef.current;
           if (v && Number.isFinite(audio.currentTime)) {
+            const targetTime = audio.currentTime + bgMvOffsetRef.current;
             if (!v.paused && !v.ended) {
-              if (shouldSeekVideo(v.currentTime, audio.currentTime, v.paused, v.ended, BG_MV_DRIFT_MAX_SEC)) {
+              if (shouldSeekVideo(v.currentTime, targetTime, v.paused, v.ended, BG_MV_DRIFT_MAX_SEC)) {
                 try {
-                  v.currentTime = audio.currentTime;
+                  v.currentTime = targetTime;
                 } catch {
                   /* シークできなくても続ける */
                 }
@@ -1233,8 +1495,10 @@ export default function RhythmGame() {
   // (別曲では読み込み直す・重さも測り直す)。
   useEffect(() => {
     setBgMvFailed(false);
+    setBgMvErrorCode(null);
     setBgMvHeavy(false);
     bgMvHeavyRef.current = false;
+    bgMvHeavyWindowsRef.current = 0;
   }, [songId]);
 
   // 歌詞の先読み (同期歌詞がある曲だけ。rAF ループから行番号を読む)。
@@ -1272,6 +1536,7 @@ export default function RhythmGame() {
       if (timer !== null) window.clearTimeout(timer);
       if (ctx) void ctx.close().catch(() => {});
       if (showStartTimerRef.current !== null) window.clearTimeout(showStartTimerRef.current);
+      leadInTokenRef.current++;
     };
   }, [stopPreview]);
 
@@ -1283,6 +1548,23 @@ export default function RhythmGame() {
 
   // ---- 曲選択 ----
   if (phase === "select" || phase === "loading") {
+    // 対戦モード: 選択画面は出さず、同時スタートまでのカウントダウンを出す。
+    if (versus) {
+      return (
+        <div className="mx-auto max-w-[520px] text-center">
+          <div className="mb-2 text-xs font-bold tracking-widest text-muted">リズム対戦</div>
+          <div className="mb-1 truncate text-lg font-black">{song?.title ?? ""}</div>
+          <div className="mb-6 text-xs text-muted">
+            {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
+            {charts?.[difficulty]?.level}
+          </div>
+          <div className="mx-auto grid h-28 w-28 place-items-center rounded-full bg-fuchsia-500/20 text-6xl font-black text-fuchsia-300">
+            {versusCountdown ?? 3}
+          </div>
+          <p className="mt-4 text-sm text-muted">まもなくスタート！</p>
+        </div>
+      );
+    }
     return (
       <div className="mx-auto max-w-2xl">
         <div className="mb-4 flex items-center gap-2">
@@ -1759,6 +2041,27 @@ export default function RhythmGame() {
 
   // ---- リザルト ----
   if (phase === "result" && result && song) {
+    // 対戦モード: 結果は親 (RhythmVersus) が両者分まとめて出す。
+    // ここは相手の終了を待つ待機画面にする (「もう一度」は出さない。
+    // 対戦中にソロで再開すると相手と時刻がずれるため)。
+    if (versus) {
+      return (
+        <div className="mx-auto max-w-[520px] text-center">
+          <div className="mb-1 text-xs font-bold tracking-widest text-muted">リザルト</div>
+          <div className="mb-1 truncate text-lg font-black">{song.title}</div>
+          <div className="mb-4 text-3xl font-black tabular-nums">
+            {result.score.toLocaleString()}
+          </div>
+          <div className="mb-4 text-sm text-muted">
+            精度 {(result.accuracy * 100).toFixed(2)}% ・ 最大コンボ {result.maxCombo} ・
+            ミス {result.counts.miss}
+          </div>
+          <p className="text-sm font-bold text-fuchsia-300">
+            結果を送りました。相手の終了を待っています…
+          </p>
+        </div>
+      );
+    }
     const total = charts?.[difficulty]?.totalJudgments ?? 0;
     const rankColor =
       result.rank === "S" ? "#fbbf24" : result.rank === "A" ? "#f87171" : result.rank === "B" ? "#38bdf8" : "#94a3b8";
@@ -1901,7 +2204,7 @@ export default function RhythmGame() {
           videoRef={bgMvVideoRef}
           src={bgMvUrl}
           active={bgMvActive}
-          onError={() => setBgMvFailed(true)}
+          onError={handleBgMvError}
         />
         {bgMvActive && (
           <div className="pointer-events-none absolute inset-0 bg-black/60" aria-hidden="true" />
@@ -1948,19 +2251,21 @@ export default function RhythmGame() {
               >
                 <Play size={18} /> つづける
               </button>
-              <button
-                type="button"
-                onClick={() => void startGame()}
-                className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl border border-app bg-white/5 py-3 font-black hover:bg-white/10"
-              >
-                <RotateCcw size={18} /> はじめから
-              </button>
+              {!versus && (
+                <button
+                  type="button"
+                  onClick={() => void startGame()}
+                  className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl border border-app bg-white/5 py-3 font-black hover:bg-white/10"
+                >
+                  <RotateCcw size={18} /> はじめから
+                </button>
+              )}
               <button
                 type="button"
                 onClick={quitToSelect}
                 className="flex w-full items-center justify-center gap-2 rounded-xl border border-app bg-white/5 py-3 font-black hover:bg-white/10"
               >
-                <ArrowLeft size={18} /> 曲選択へ
+                <ArrowLeft size={18} /> {versus ? "対戦をやめる" : "曲選択へ"}
               </button>
             </div>
           </div>
@@ -1969,7 +2274,20 @@ export default function RhythmGame() {
 
       {bgMvHeavy && (
         <p className="mt-2 text-center text-[11px] font-bold text-amber-300">
-          背景MVが重いため停止しました。設定（曲選択画面）でオフにできます。
+          背景MVが重いため停止しました。
+          <button
+            type="button"
+            onClick={restartBgMv}
+            className="ml-2 rounded-full bg-amber-300/20 px-2 py-0.5 font-black text-amber-200 underline"
+          >
+            背景MVを再開する
+          </button>
+        </p>
+      )}
+      {bgMvFailed && (
+        <p className="mt-2 text-center text-[11px] font-bold text-rose-300">
+          背景MVを読み込めませんでした。学校のPCではドライブが開けない場合があります。
+          {bgMvErrorCode !== null && ` (エラー ${bgMvErrorCode})`}
         </p>
       )}
 

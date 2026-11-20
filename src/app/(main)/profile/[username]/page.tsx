@@ -359,7 +359,7 @@ export default function ProfilePage() {
             <div className="relative w-24 h-24 md:w-32 md:h-32 shrink-0">
               {user.avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${user.avatarDecoration}`} />}
               <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-32 md:h-32 md:text-4xl">
-                {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? <img src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
+                {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? <img loading="lazy" src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
                 {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
               </div>
             </div>

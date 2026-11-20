@@ -520,7 +520,7 @@ export default function MentionInput({
               >
                 <div className="w-6 h-6 rounded-full accent-bg flex items-center justify-center text-white text-[10px] font-bold shrink-0 overflow-hidden">
                   {user.avatarUrl ? (
-                    <img src={user.avatarUrl} className="w-full h-full object-cover" alt="" />
+                    <img loading="lazy" src={user.avatarUrl} className="w-full h-full object-cover" alt="" />
                   ) : (
                     user.displayName?.[0]
                   )}
@@ -561,7 +561,7 @@ export default function MentionInput({
                 index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
               }`}
             >
-              <img src={emoji.imageUrl} className="w-6 h-6 object-contain shrink-0" alt={emoji.name} />
+              <img loading="lazy" src={emoji.imageUrl} className="w-6 h-6 object-contain shrink-0" alt={emoji.name} />
               <div className="min-w-0 flex-1">
                 <div className="suggest-primary font-medium">:{emoji.name}:</div>
                 {emoji.server?.name && (

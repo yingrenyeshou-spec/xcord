@@ -100,7 +100,7 @@ export default function ServerHome() {
       <div className="card mb-4">
         <div className="flex items-start gap-4">
           <div className="w-16 h-16 rounded-2xl accent-bg flex items-center justify-center font-bold text-white text-2xl shrink-0 overflow-hidden">
-            {server.iconUrl ? <img src={optimizedImageUrl(server.iconUrl, 128)} className="w-full h-full object-cover" alt="" /> : (server.name || "?").slice(0, 2).toUpperCase()}
+            {server.iconUrl ? <img loading="lazy" src={optimizedImageUrl(server.iconUrl, 128)} className="w-full h-full object-cover" alt="" /> : (server.name || "?").slice(0, 2).toUpperCase()}
           </div>
           <div className="flex-1 min-w-0">
             <h1 className="text-2xl font-bold truncate">{server.name}</h1>

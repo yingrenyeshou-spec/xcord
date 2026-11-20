@@ -18,7 +18,13 @@ const appFont = Inter({
 
 const jpFont = Noto_Sans_JP({
   subsets: ["latin"],
-  weight: ["400", "500", "700", "900"],
+  // LIGHT-1 (2026-11-20): ウェイト指定を可変フォント (variable) に変更。
+  // 静的 4 ウェイト (400/500/700/900) だと @font-face が 496 件 (124 範囲 × 4)
+  // になるが、可変フォントなら 124 件 (各範囲 1 件、font-weight: 100 900) で済む。
+  // 400/500/700/900 の描画は可変フォントのインスタンスと同一。
+  // 600/800 (font-semibold / font-extrabold) は従来は 700/900 へのフォールバック
+  // だったが、可変フォントでは真の 600/800 で描かれる (意図した太さに近づく)。
+  weight: "variable",
   variable: "--font-jp",
   display: "swap",
 });

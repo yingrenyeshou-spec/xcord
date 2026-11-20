@@ -40,6 +40,7 @@ import {
   seekIllitBgmToRatio,
   setIllitBgmVolume,
   stopIllitBgm,
+  subscribeIllitPlayerProgress,
   ILLIT_PLAYER_EVENT,
   type IllitPlayerState,
 } from "@/lib/illitBgm";
@@ -196,9 +197,7 @@ export default function GlobalMusicMiniPlayer() {
     setDuckInGames(loadDuck());
     setLyricsOpen(loadLyricsFloatOpen());
     setMounted(true);
-    const onPlayer = () => setPlayer(getIllitPlayerState());
-    window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
-    const timer = setInterval(() => {
+    const refresh = () => {
       setProgress(getIllitPlayerProgress());
       setTimes(getIllitPlayerTimes());
       const st = getIllitPlayerState();
@@ -206,10 +205,17 @@ export default function GlobalMusicMiniPlayer() {
       if (st.songId) {
         lastQueueRef.current = { ids: st.queue, index: st.queueIndex, songId: st.songId };
       }
-    }, 500);
+    };
+    const onPlayer = () => refresh();
+    window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+    // 進捗の更新は Audio 要素の timeupdate (約 4Hz・再生中のみ) で受ける。
+    // 停止中はイベントが来ないため更新も止まる
+    // (従来の 500ms ポーリングは廃止。全ページ常駐の毎秒 2 回の再レンダーが無くなる)。
+    const unsubscribe = subscribeIllitPlayerProgress(refresh);
+    refresh();
     return () => {
       window.removeEventListener(ILLIT_PLAYER_EVENT, onPlayer);
-      clearInterval(timer);
+      unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

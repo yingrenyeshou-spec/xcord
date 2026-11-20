@@ -37,7 +37,7 @@ export default function OgpCard({ url }: { url: string }) {
     >
       {image && (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={image} alt="" className="w-28 shrink-0 object-cover bg-tertiary" />
+        <img loading="lazy" src={image} alt="" className="w-28 shrink-0 object-cover bg-tertiary" />
       )}
       <span className="min-w-0 flex-1 py-2 pr-3">
         <span className="block truncate text-sm font-semibold">{ogp.title || ogp.siteName || url}</span>

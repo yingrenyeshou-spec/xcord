@@ -46,6 +46,8 @@ const MarioBros3 = dynamic(() => import("./MarioBros3"), { ssr: false, loading: 
 const MarioCoopLobby = dynamic(() => import("./MarioCoopLobby"), { ssr: false, loading: GameLoading });
 // 新規: リズムゲーム (5 レーン・原曲音源)
 const RhythmGame = dynamic(() => import("./RhythmGame"), { ssr: false, loading: GameLoading });
+// 新規: リズム対戦 (曲を出し合って 2 人で叩く・10 コンボで妨害)
+const RhythmVersus = dynamic(() => import("./RhythmVersus"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
 
@@ -63,6 +65,7 @@ const GAMES: GameInfo[] = [
   { id: "mario", title: "マリオブラザーズ", desc: "走って跳んで敵を踏んで、旗を目指す横スクロールアクション", players: "ひとり用・3ステージ", solo: true, icon: Flag, tile: "bg-orange-500/20 text-orange-400" },
   { id: "mario3", title: "スーパーマリオブラザーズ3風", desc: "ゴールは四角い箱！ルーレットでカードを当てて、3枚そろえてボーナス。タヌキマリオはしっぽ攻撃", players: "ひとり用・9ステージ", solo: true, icon: Flag, tile: "bg-amber-500/20 text-amber-400" },
   { id: "rhythm", title: "リズムゲーム", desc: "ILLIT・aespa・H2H・IVE・NewJeansの原曲で叩く5レーンノーツゲーム", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
+  { id: "rhythm-versus", title: "リズム対戦", desc: "曲を出し合って2人で叩く対戦。10コンボで相手の盤面をすこし妨害できる", players: "2人対戦・4難易度", solo: false, icon: Swords, tile: "bg-fuchsia-500/20 text-fuchsia-300" },
 ];
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
@@ -258,6 +261,7 @@ export default function GamesHub() {
           {activeId === "mario" && (marioCoop ? <MarioCoopLobby onExit={() => setMarioCoop(false)} /> : <MarioBros onOpenCoopLobby={() => setMarioCoop(true)} />)}
           {activeId === "mario3" && <MarioBros3 />}
           {activeId === "rhythm" && <RhythmGame />}
+          {activeId === "rhythm-versus" && <RhythmVersus />}
         </div>
         <div className="flex justify-center pt-1">
           <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">

@@ -2,6 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadStats, mergeGameRecord, reportGameResult, subscribeGameStats } from "@/lib/gameStats";
+import {
+  autoPlaceWaste,
+  canFoundation,
+  canTableau,
+  findTableauDest,
+  isSafeToCollect,
+} from "@/lib/solitaireAuto";
 
 // ソリティア (クロンダイク・ソロ)。ローカルのみ。
 // - 52 枚・場 7 列 (1〜7 枚・一番上だけ表向き)・組札 4 つ (同じマークで A→K)
@@ -122,18 +129,9 @@ function cloneGame(g: GameState): GameState {
   };
 }
 
-/** 場の列の上にこのカードを置けるか。top が undefined = 空の列 (K のみ)。 */
-function canTableau(card: CardT, top: CardT | undefined): boolean {
-  if (!top) return card.rank === 13;
-  if (!top.faceUp) return false;
-  return SUIT_RED[card.suit] !== SUIT_RED[top.suit] && card.rank === top.rank - 1;
-}
-
-/** 組札にこのカードを置けるか (同じマークで A→K)。 */
-function canFoundation(card: CardT, pile: CardT[]): boolean {
-  if (pile.length === 0) return card.rank === 1;
-  return card.rank === pile[pile.length - 1].rank + 1;
-}
+// 場・組札への配置ルール (canTableau / canFoundation / isSafeToCollect /
+// 自動配置) は src/lib/solitaireAuto.ts の純粋関数を使う (テスト可能にするため)。
+// ここでは置かない。
 
 function fmtTime(s: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -163,16 +161,17 @@ function CardView(props: {
       <div
         onClick={props.onClick}
         style={props.style}
-        className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-indigo-200 bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-700 shadow-md flex items-center justify-center select-none overflow-hidden ${props.className ?? ""}`}
+        // 裏面は定番の赤 (紫のグラデーションは盤面の緑と合わず安っぽく見えたため)。
+        className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-red-300/70 bg-gradient-to-br from-red-700 via-red-800 to-red-900 shadow-md flex items-center justify-center select-none overflow-hidden ${props.className ?? ""}`}
       >
         <div
-          className="absolute inset-0 opacity-25"
+          className="absolute inset-0 opacity-20"
           style={{
             backgroundImage:
               "repeating-linear-gradient(45deg, rgba(255,255,255,0.35) 0 2px, transparent 2px 9px), repeating-linear-gradient(-45deg, rgba(255,255,255,0.35) 0 2px, transparent 2px 9px)",
           }}
         />
-        <div className="absolute inset-1 rounded sm:rounded-md border border-white/40" />
+        <div className="absolute inset-1 rounded sm:rounded-md border border-amber-200/50" />
         <span className="relative text-white/50 text-xl sm:text-3xl font-black">♠</span>
       </div>
     );
@@ -194,7 +193,7 @@ function CardView(props: {
       style={props.style}
       className={`relative w-full aspect-[5/7] rounded-md sm:rounded-lg border border-slate-300 bg-white shadow-md select-none cursor-grab active:cursor-grabbing ${
         props.onPointerDown ? "touch-none" : ""
-      } ${color} ${props.selected ? "ring-4 ring-yellow-300 z-10" : ""} ${
+      } ${color} ${props.selected ? "ring-4 ring-amber-300 z-10" : ""} ${
         props.dimmed ? "opacity-60" : ""
       } ${props.justMoved ? "sol-arrive" : ""} ${props.justFlipped ? "sol-flip" : ""} ${
         props.justDrew ? "sol-draw" : ""
@@ -546,16 +545,36 @@ export default function Solitaire() {
       const c = next.stock.pop()!;
       next.waste.push({ ...c, faceUp: true });
     }
-    setGame(next);
+    // めくったカードは置ける場所があれば自動で置く (組札優先・安全なものだけ、
+    // 次に置ける場の列が 1 つだけのとき。置けなければ捨て札に残る)。
+    // カスケードする (置いたことで次の捨て札が置けるようになればそれも置く)。
+    const placed = autoPlaceWaste(next);
+    const finalGame = placed.game;
+    setGame(finalGame);
     setDrew({ ids: next.waste.slice(-n).map((c) => c.id), at: Date.now() });
-    setMoves((m) => m + 1);
+    if (placed.moved.length > 0) {
+      setLastMove({ ids: placed.moved.map((m) => m.card.id), at: Date.now() });
+      setScore((s) => Math.max(0, s + placed.scoreDelta));
+      setNotice(
+        placed.moved.length === 1
+          ? `めくった ${RANK_LABEL[placed.moved[0].card.rank]}${SUIT_SYMBOL[placed.moved[0].card.suit]} を自動で置きました`
+          : `${placed.moved.length} 枚を自動で置きました`,
+      );
+    }
+    setMoves((m) => m + 1 + placed.moved.length);
     ensureStarted();
+    if (finalGame.foundations.every((f) => f.length === 13)) {
+      onWin();
+    }
   };
 
-  /** 選択中 (または指定) のカード 1 枚を組札へ自動で送る。
+  /** 選択中 (または指定) のカード 1 枚を置ける場所へ自動で送る
+   * (ダブルクリック／ダブルタップ用)。組札に入れば組札へ、ダメなら
+   * 置ける場の列が 1 つだけ (または裏向きカードがめくれる列が 1 つだけ)
+   * のときはそこへ。どこにも置けなければ何もしない。
    * click×2 と dblclick の両方が発火する (ブラウザ仕様) ため、同じカードへの
    * 600ms 以内の 2 回目の呼び出しは無視する。無視しないとスコア・手数が 2 重に数えられる。 */
-  const autoToFoundation = (from: Selection) => {
+  const autoPlace = (from: Selection) => {
     const cards = selectedCards(from);
     if (!cards || cards.length !== 1) return;
     const card = cards[0];
@@ -565,9 +584,13 @@ export default function Solitaire() {
       return;
     }
     autoSentRef.current = { key, at: now };
-    if (!doMove(from, { type: "foundation", suit: card.suit })) {
-      setNotice("組札に置けるカードではありません");
-    }
+    // 組札へ (ダブルクリックの従来の挙動。合法なら送る)。
+    if (doMove(from, { type: "foundation", suit: card.suit })) return;
+    // 組札にダメなら場へ (曖昧なときは置かない)。
+    const excludeCol = from.from === "tableau" ? from.col : -1;
+    const dest = findTableauDest(card, game, excludeCol);
+    if (dest && doMove(from, dest)) return;
+    setNotice("今は置ける場所がありません");
   };
 
   /** 2 つの選択が同じカードを指しているか。 */
@@ -657,16 +680,6 @@ export default function Solitaire() {
     );
   };
 
-  /** 組札へ送っても安全なカードか (反対色の組札が十分進んでいれば安全)。 */
-  const isSafeToCollect = (card: CardT, foundations: CardT[][]): boolean => {
-    if (!canFoundation(card, foundations[suitIndex(card.suit)])) return false;
-    if (card.rank <= 2) return true;
-    // 反対色の 2 つの組札が rank-1 以上進んでいれば、このカードの上に置くはずの
-    // カードはもう場に出ている (裏向きで埋もれていない) ので安全。
-    const opposite = SUITS.filter((s) => SUIT_RED[s] !== SUIT_RED[card.suit]);
-    return opposite.every((s) => foundations[suitIndex(s)].length >= card.rank - 1);
-  };
-
   /** 安全なカードをまとめて組札へ送る (1 手分の履歴として記録)。 */
   const collectAll = () => {
     if (phase === "won") return;
@@ -738,7 +751,7 @@ export default function Solitaire() {
     // 一番上のカードをダブルタップ → 組札へ自動送り (スマホ用。PC は dblclick)。
     const isTop = idx === game.tableau[col].length - 1;
     if (isTop && isDoubleTap(`t:${card.id}`)) {
-      autoToFoundation({ from: "tableau", col, idx });
+      autoPlace({ from: "tableau", col, idx });
       return;
     }
     if (sel) {
@@ -756,7 +769,7 @@ export default function Solitaire() {
     if (game.waste.length === 0) return;
     const top = game.waste[game.waste.length - 1];
     if (isDoubleTap(`w:${top.id}`)) {
-      autoToFoundation({ from: "waste" });
+      autoPlace({ from: "waste" });
       return;
     }
     if (sel?.from === "waste") {
@@ -994,15 +1007,16 @@ export default function Solitaire() {
       ref={boardRef}
       className="mx-auto max-w-3xl rounded-2xl p-2 sm:p-4 text-white shadow-lg"
       style={{
+        // フェルトは少し深めの緑に (上部の明るいエメラルドがきつかったため)。
         background:
-          "radial-gradient(120% 90% at 50% 0%, #047857 0%, #065f46 45%, #064e3b 100%)",
+          "radial-gradient(120% 90% at 50% 0%, #0b7a5e 0%, #065f46 45%, #043d2e 100%)",
       }}
     >
       <style>{`@keyframes sol-fall { from { transform: translateY(-5vh) rotate(0deg); } to { transform: translateY(110vh) rotate(720deg); } } @keyframes sol-arrive { 0% { transform: translateY(-10px) scale(1.05); opacity: .65; } 100% { transform: translateY(0) scale(1); opacity: 1; } } .sol-arrive { animation: sol-arrive .28s ease-out; } @keyframes sol-flip { 0% { transform: perspective(420px) rotateY(88deg); } 100% { transform: perspective(420px) rotateY(0deg); } } .sol-flip { animation: sol-flip .3s ease-out; } @keyframes sol-draw { 0% { transform: translateX(-48px) rotate(-4deg); opacity: .4; } 100% { transform: translateX(0) rotate(0deg); opacity: 1; } } .sol-draw { animation: sol-draw .25s ease-out; } @keyframes sol-dest-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(252,211,77,.55); } 50% { box-shadow: 0 0 0 7px rgba(252,211,77,0); } } .sol-dest { animation: sol-dest-pulse 1.2s ease-out infinite; } .sol-col-card { transition: margin-top .18s ease; }`}</style>
 
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg sm:text-xl font-black">🃏 ソリティア</h2>
-        <span className="text-xs text-emerald-100/70">クロンダイク</span>
+        <span className="text-xs text-white/70">クロンダイク</span>
         <div className="ml-auto flex gap-2">
           <button
             type="button"
@@ -1040,7 +1054,7 @@ export default function Solitaire() {
 
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
         <span>
-          スコア <b className="text-yellow-200">{score}</b>
+          スコア <b className="text-amber-200">{score}</b>
         </span>
         <span>
           手数 <b>{moves}</b>
@@ -1058,7 +1072,7 @@ export default function Solitaire() {
               ? `${Math.round((hubSolitaire.wins / hubSolitaire.played) * 100)}%`
               : "—"}
           </b>{" "}
-          <span className="text-xs text-emerald-100/60">
+          <span className="text-xs text-white/60">
             ({hubSolitaire.wins}勝/{hubSolitaire.played}戦)
           </span>
         </span>
@@ -1083,13 +1097,13 @@ export default function Solitaire() {
           </button>
         </span>
       </div>
-      <p className="mt-1 text-[11px] leading-relaxed text-emerald-100/60">
+      <p className="mt-1 text-[11px] leading-relaxed text-white/60">
         スコア: 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 / めくる +5 / 組札→場
         −15 / 配り直し −100 (1 枚引き)・−20 (3 枚引き)。3 枚引きは配り直し 2 回まで
         (1 枚引きは無制限)。引き方を切り替えると新しいゲームになります。
         途中でやめると 1 敗として戦績に数えます。
       </p>
-      <p className="mt-1 min-h-[16px] text-xs text-yellow-200">{notice}</p>
+      <p className="mt-1 min-h-[16px] text-xs text-amber-200">{notice}</p>
 
       {/* 山札・捨て札・組札 */}
       <div className="mt-1 grid grid-cols-7 gap-1 sm:gap-2">
@@ -1099,7 +1113,7 @@ export default function Solitaire() {
               type="button"
               onClick={draw}
               aria-label="山札をめくる"
-              className="relative block w-full aspect-[5/7] rounded-md sm:rounded-lg border border-indigo-300/60 bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-700 shadow-md hover:brightness-110"
+              className="relative block w-full aspect-[5/7] rounded-md sm:rounded-lg border border-red-300/60 bg-gradient-to-br from-red-700 via-red-800 to-red-900 shadow-md hover:brightness-110"
             >
               <span className="text-white/25 text-lg sm:text-2xl font-black">♠</span>
               <span className="absolute bottom-1 right-1 rounded bg-black/50 px-1 text-[10px] font-bold">
@@ -1140,7 +1154,7 @@ export default function Solitaire() {
                       justMoved={justMoved(card.id)}
                       justDrew={isTop && justDrew(card.id)}
                       onClick={isTop ? onWasteClick : undefined}
-                      onDoubleClick={isTop ? () => autoToFoundation({ from: "waste" }) : undefined}
+                      onDoubleClick={isTop ? () => autoPlace({ from: "waste" }) : undefined}
                       onDragStart={isTop ? dragStart({ from: "waste" }) : undefined}
                       onDragEnd={isTop ? dragEnd : undefined}
                       onPointerDown={isTop ? pointerDown({ from: "waste" }) : undefined}
@@ -1173,7 +1187,7 @@ export default function Solitaire() {
               data-drop={`foundation:${suit}`}
               className={`relative ${
                 isHintDestFoundation(suit) || isDragOverFoundation(suit) || hintFoundation[si]
-                  ? "rounded-lg ring-2 ring-yellow-300 sol-dest"
+                  ? "rounded-lg ring-2 ring-amber-300 sol-dest"
                   : ""
               }`}
               onDragOver={(e) => {
@@ -1208,7 +1222,7 @@ export default function Solitaire() {
                   aria-label={`${SUIT_LABEL[suit]}の組札`}
                   className={`flex w-full aspect-[5/7] items-center justify-center rounded-md sm:rounded-lg border-2 border-dashed text-xl sm:text-2xl ${
                     hintFoundation[si]
-                      ? "border-yellow-300 bg-yellow-300/15 text-yellow-200"
+                      ? "border-amber-300 bg-amber-300/15 text-amber-200"
                       : "border-white/25 text-white/30"
                   }`}
                 >
@@ -1228,7 +1242,7 @@ export default function Solitaire() {
             data-drop={`tableau:${ci}`}
             className={
               isHintDestTableau(ci) || isDragOverTableau(ci) || hintTableau[ci]
-                ? "rounded-lg ring-2 ring-yellow-300 sol-dest"
+                ? "rounded-lg ring-2 ring-amber-300 sol-dest"
                 : undefined
             }
             onDragOver={(e) => {
@@ -1249,7 +1263,7 @@ export default function Solitaire() {
                 aria-label={`空の列 ${ci + 1}`}
                 className={`flex w-full aspect-[5/7] items-center justify-center rounded-md sm:rounded-lg border-2 border-dashed text-lg sm:text-xl font-black ${
                   hintTableau[ci]
-                    ? "border-yellow-300 bg-yellow-300/15 text-yellow-200"
+                    ? "border-amber-300 bg-amber-300/15 text-amber-200"
                     : "border-white/25 text-white/30"
                 }`}
               >
@@ -1291,7 +1305,7 @@ export default function Solitaire() {
                       onClick={() => onTableauCardClick(ci, idx)}
                       onDoubleClick={
                         isTop
-                          ? () => autoToFoundation({ from: "tableau", col: ci, idx })
+                          ? () => autoPlace({ from: "tableau", col: ci, idx })
                           : undefined
                       }
                       onDragStart={
@@ -1313,10 +1327,11 @@ export default function Solitaire() {
         ))}
       </div>
 
-      <p className="mt-3 text-[11px] leading-relaxed text-emerald-100/60">
-        遊び方: カードをタップして選び、置きたい場所をタップします。選ぶと置ける場所が黄色く光ります。
+      <p className="mt-3 text-[11px] leading-relaxed text-white/60">
+        遊び方: 山札をめくると、置けるカードは自動で置かれます (組札優先)。
+        カードをダブルクリック／ダブルタップすると置ける場所へ自動で移動します。
+        カードをタップして選び、置きたい場所をタップすることもできます。選ぶと置ける場所が金色に光ります。
         スマホではカードを指でドラッグして動かせます。PC はドラッグ＆ドロップもできます。
-        カードをダブルクリック／ダブルタップすると組札へ自動で送ります。
         場は赤黒交互に降順、組札は同じマークで A→K、空の列には K から置けます。
         「ヒント」で次の一手を探せます。「組札へまとめる」で安全なカードを一気に送れます。
         3 枚引きでは捨て札の直近 3 枚が扇形に並びます。

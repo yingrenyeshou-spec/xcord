@@ -509,7 +509,7 @@ export default function SettingsPage() {
                 <div className="relative w-16 h-16 shrink-0">
                   {avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${avatarDecoration}`} />}
                   <div className="relative w-16 h-16 rounded-full accent-bg border-4 border-primary flex items-center justify-center text-white text-xl font-bold overflow-hidden">
-                    {avatarUrl && isAllowedPostImageUrl(avatarUrl) ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
+                    {avatarUrl && isAllowedPostImageUrl(avatarUrl) ? <img loading="lazy" src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
                   </div>
                 </div>
                 <div className="pb-1">
@@ -928,7 +928,7 @@ export default function SettingsPage() {
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
                     >
                       <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                        {account.avatarUrl ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
+                        {account.avatarUrl ? <img loading="lazy" src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="font-medium truncate">{account.displayName || account.username}</div>
@@ -1196,7 +1196,7 @@ function FollowRequestsSection() {
           <div key={r.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${r.requester.username}`} className="flex items-center gap-3 min-w-0 flex-1">
               <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                {r.requester.avatarUrl ? <img src={r.requester.avatarUrl} alt="" className="w-full h-full object-cover" /> : r.requester.displayName?.[0] || r.requester.username[0]?.toUpperCase()}
+                {r.requester.avatarUrl ? <img loading="lazy" src={r.requester.avatarUrl} alt="" className="w-full h-full object-cover" /> : r.requester.displayName?.[0] || r.requester.username[0]?.toUpperCase()}
               </div>
               <div className="min-w-0">
                 <div className="font-medium truncate">{r.requester.displayName}</div>
@@ -1243,7 +1243,7 @@ function PostNotifySubscriptionsCard() {
           <div key={u.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${u.username}`} className="flex items-center gap-3 min-w-0 flex-1">
               <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                {u.avatarUrl ? <img src={u.avatarUrl} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0] || u.username[0]?.toUpperCase()}
+                {u.avatarUrl ? <img loading="lazy" src={u.avatarUrl} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0] || u.username[0]?.toUpperCase()}
               </div>
               <div className="min-w-0">
                 <div className="font-medium truncate">{u.displayName}</div>
