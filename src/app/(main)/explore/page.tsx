@@ -8,47 +8,70 @@ import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { Hash, TrendingUp, Sparkles, Loader2, BookmarkPlus, X } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-20 07:41 #4: !r.ok 時に throw する (429 等の {error} を
+// 配列として扱ってクラッシュするのを防ぐ。SWR の error で表示する)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 export default function ExplorePage() {
   const [q, setQ] = useState("");
+  // 2026-11-20 07:41 #13: 検索入力は 300ms デバウンスする (1 キー入力で
+  // 2 エンドポイントを叩いて 30回/分制限に自ら到達するのを防ぐ)。
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
   const [aiMode, setAiMode] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiAnswer, setAiAnswer] = useState("");
   const [aiPosts, setAiPosts] = useState<any[]>([]);
   const [aiError, setAiError] = useState("");
   const [aiQueried, setAiQueried] = useState(false);
-  const { data: users } = useSWR(q && !aiMode ? `/api/users/search?q=${encodeURIComponent(q)}` : null, fetcher);
-  const { data: searchPosts, mutate: mutateSearchPosts } = useSWR(
-    q && !aiMode ? `/api/posts?scope=search&q=${encodeURIComponent(q)}` : null,
-    fetcher
+  const { data: users, error: usersError, mutate: mutateUsers } = useSWR(
+    debouncedQ && !aiMode ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null,
+    fetcher,
+    { shouldRetryOnError: false }
+  );
+  const { data: searchPosts, error: searchPostsError, mutate: mutateSearchPosts } = useSWR(
+    debouncedQ && !aiMode ? `/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}` : null,
+    fetcher,
+    { shouldRetryOnError: false }
   );
   // 検索結果のページング: 50 件ずつ「もっと見る」で追加する (複合カーソル)。
   const [extraSearchPosts, setExtraSearchPosts] = useState<any[]>([]);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
   const [hasMoreSearch, setHasMoreSearch] = useState(true);
+  const [moreSearchError, setMoreSearchError] = useState(false);
   useEffect(() => {
     setExtraSearchPosts([]);
     setHasMoreSearch(true);
-  }, [q]);
+    setMoreSearchError(false);
+  }, [debouncedQ]);
   useEffect(() => {
     if (searchPosts) setHasMoreSearch(searchPosts.length >= 50);
   }, [searchPosts]);
 
   const loadMoreSearch = async () => {
-    if (!q || loadingMoreSearch || !hasMoreSearch) return;
+    if (!debouncedQ || loadingMoreSearch || !hasMoreSearch) return;
     const all = [...(searchPosts || []), ...extraSearchPosts];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
     setLoadingMoreSearch(true);
+    setMoreSearchError(false);
     try {
-      const data = await fetcher(`/api/posts?scope=search&q=${encodeURIComponent(q)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const data = await fetcher(`/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
       const list = Array.isArray(data) ? data : [];
       setExtraSearchPosts((prev) => {
         const existing = new Set([...(searchPosts || []), ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMoreSearch(list.length >= 50);
+    } catch {
+      setMoreSearchError(true);
     } finally {
       setLoadingMoreSearch(false);
     }
@@ -194,7 +217,15 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!aiMode && q && users && (
+      {!aiMode && q && debouncedQ && usersError && (
+        <div className="card modal-panel">
+          <div className="font-bold mb-2">ユーザー</div>
+          <div className="text-sm text-red-400">
+            検索に失敗しました <button onClick={() => mutateUsers()} className="underline">再試行</button>
+          </div>
+        </div>
+      )}
+      {!aiMode && q && debouncedQ && users && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
           {users.length === 0 ? (
@@ -213,10 +244,15 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!aiMode && q && (
+      {!aiMode && q && debouncedQ && (
         <div>
           <div className="font-bold mb-2">ツイート</div>
-          {!searchPosts && (
+          {searchPostsError && (
+            <div className="text-sm text-red-400 p-2">
+              検索に失敗しました <button onClick={() => mutateSearchPosts()} className="underline">再試行</button>
+            </div>
+          )}
+          {!searchPosts && !searchPostsError && (
             <div className="space-y-3">
               {[0, 1].map((i) => (
                 <div key={i} className="flex gap-3">
@@ -236,6 +272,7 @@ export default function ExplorePage() {
               {loadingMoreSearch ? "読み込み中…" : "もっと見る"}
             </button>
           )}
+          {moreSearchError && <div className="text-sm text-red-400 text-center py-2">追加の読み込みに失敗しました</div>}
         </div>
       )}
 

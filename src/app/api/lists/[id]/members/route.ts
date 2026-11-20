@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // P2-3: リストへのメンバー追加・削除。すべて所有者のみ。
 // POST { username } — username で指定して追加 (自分自身も追加できる)。
@@ -10,6 +11,10 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-20 07:41 #17: メンバー追加は 10回/分までに制限する。
+  if (isRateLimited(`list-member-add:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "追加が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await params;
   let body: any = null;
   try {
@@ -17,7 +22,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   } catch {
     return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   }
-  const username = String(body?.username || "").trim().replace(/^@/, "");
+  // 2026-11-20 07:41 #17: ユーザー名は小文字で保存されているため、入力も
+  // 小文字化して照合する (@Alice でも見つかる)。
+  const username = String(body?.username || "").trim().replace(/^@/, "").toLowerCase();
   if (!username) return NextResponse.json({ error: "ユーザー名が必要です" }, { status: 400 });
   const list = await prisma.userList.findUnique({
     where: { id },
@@ -46,11 +53,24 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   });
   if (blocked) return NextResponse.json({ error: "ブロック関係のため追加できません" }, { status: 403 });
   try {
-    await prisma.userListMember.upsert({
-      where: { listId_userId: { listId: id, userId: target.id } },
-      create: { listId: id, userId: target.id },
-      update: {},
+    // 2026-11-20 07:41 #14: 500 件上限のチェック→追加のレースを防ぐため、
+    // リスト単位のアドバイザリロックで直列化してから件数を数え直す
+    // (channels/route.ts と同じ方式)。upsert は冪等だが、別ユーザーの
+    // 並走追加では件数チェックだけでは防げない。
+    const added = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"list-members:" + id}))`;
+      const count = await tx.userListMember.count({ where: { listId: id } });
+      if (count >= 500) return false;
+      await tx.userListMember.upsert({
+        where: { listId_userId: { listId: id, userId: target.id } },
+        create: { listId: id, userId: target.id },
+        update: {},
+      });
+      return true;
     });
+    if (!added) {
+      return NextResponse.json({ error: "リストのメンバーは 500 人までです" }, { status: 400 });
+    }
   } catch (err) {
     return prismaErrorResponse(err, "POST /api/lists/[id]/members");
   }

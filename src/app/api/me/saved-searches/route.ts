@@ -34,16 +34,23 @@ export async function POST(req: Request) {
   });
   if (existing) return NextResponse.json({ saved: existing, alreadySaved: true });
 
-  const count = await prisma.savedSearch.count({ where: { userId: session.user.id } });
-  if (count >= 25) return NextResponse.json({ error: "保存できる検索は25件までです" }, { status: 400 });
-
+  // 2026-11-20 07:41 #14: 件数チェック→作成のレースを防ぐため、ユーザー単位の
+  // アドバイザリロックで直列化してから件数を数え直す (channels/route.ts と同じ方式)。
   let saved;
   try {
-    saved = await prisma.savedSearch.create({
-      data: { userId: session.user.id, query },
-      select: { id: true, query: true, createdAt: true },
+    saved = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"saved-search:" + session.user.id}))`;
+      const count = await tx.savedSearch.count({ where: { userId: session.user.id } });
+      if (count >= 25) throw new Error("SAVED_SEARCH_LIMIT");
+      return tx.savedSearch.create({
+        data: { userId: session.user.id, query },
+        select: { id: true, query: true, createdAt: true },
+      });
     });
   } catch (err: any) {
+    if (err?.message === "SAVED_SEARCH_LIMIT") {
+      return NextResponse.json({ error: "保存できる検索は25件までです" }, { status: 400 });
+    }
     // 並走する POST が先に同じ検索を保存した場合 (P2002) は、既存行を返して 200 にする (500 にしない)。
     if (err?.code === "P2002") {
       const dup = await prisma.savedSearch.findUnique({

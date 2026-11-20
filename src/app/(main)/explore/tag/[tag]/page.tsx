@@ -7,12 +7,18 @@ import { ArrowLeft, Hash } from "lucide-react";
 import PostCard from "@/components/PostCard";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-20 07:41 #20: !r.ok 時に throw する (エラーが空結果に見えて
+// 無言の空白になるのを防ぐ。SWR の error で表示する)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 export default function HashtagPage() {
   const params = useParams();
   const tag = ((params?.tag as string) || "").replace(/^#/, "");
-  const { data: posts, mutate } = useSWR(
+  const { data: posts, error: postsError, mutate } = useSWR(
     tag ? `/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}` : null,
     fetcher
   );
@@ -23,9 +29,11 @@ export default function HashtagPage() {
   const [extraPosts, setExtraPosts] = useState<any[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
+  const [moreError, setMoreError] = useState(false);
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
+    setMoreError(false);
   }, [tag]);
   useEffect(() => {
     if (posts) setHasMore(posts.length >= 50);
@@ -37,6 +45,7 @@ export default function HashtagPage() {
     const last = allPosts[allPosts.length - 1];
     if (!last?.createdAt) return;
     setLoadingMore(true);
+    setMoreError(false);
     try {
       const data = await fetcher(`/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
       const list = Array.isArray(data) ? data : [];
@@ -45,6 +54,8 @@ export default function HashtagPage() {
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMore(list.length >= 50);
+    } catch {
+      setMoreError(true);
     } finally {
       setLoadingMore(false);
     }
@@ -62,13 +73,18 @@ export default function HashtagPage() {
             {tag}
           </div>
           <div className="text-xs text-muted">
-            {posts ? `${allPosts.length}件の投稿` : "読み込み中..."}
+            {postsError ? "読み込みに失敗しました" : posts ? `${allPosts.length}件の投稿` : "読み込み中..."}
           </div>
         </div>
       </header>
 
       <div className="p-4 space-y-3">
-        {!posts && (
+        {postsError && (
+          <div className="text-sm text-red-400 p-6 text-center">
+            投稿の読み込みに失敗しました <button onClick={() => mutate()} className="underline">再試行</button>
+          </div>
+        )}
+        {!posts && !postsError && (
           <div className="space-y-3">
             {[0, 1, 2].map((i) => (
               <div key={i} className="flex gap-3">
@@ -94,6 +110,7 @@ export default function HashtagPage() {
             {loadingMore ? "読み込み中…" : "もっと見る"}
           </button>
         )}
+        {moreError && <div className="text-sm text-red-400 text-center py-2">追加の読み込みに失敗しました</div>}
       </div>
     </div>
   );

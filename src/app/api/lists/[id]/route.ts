@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { userListPatchSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 // P2-3: リスト 1 件の取得・名前変更・削除。すべて所有者のみ。
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -35,7 +36,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     });
     if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
-  return NextResponse.json({ ...list, isMine: list.ownerId === session.user.id });
+  // 2026-11-20 07:41 #8: 公開リストのメンバー一覧から、閲覧者がブロック/
+  // ミュートした相手を除外する (タイムラインの visibleMemberIds と同じ
+  // ロジック)。所有者本人には全メンバーを見せる (管理のため)。
+  let members = list.members;
+  if (list.ownerId !== session.user.id) {
+    const excludedIds = await getExcludedAuthorIds(session.user.id);
+    members = list.members.filter((m) => !excludedIds.has(m.userId));
+  }
+  return NextResponse.json({ ...list, members, isMine: list.ownerId === session.user.id });
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {

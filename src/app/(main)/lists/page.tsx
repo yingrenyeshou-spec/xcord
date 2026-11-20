@@ -2,7 +2,7 @@
 import useSWR from "swr";
 import Link from "next/link";
 import { ArrowLeft, Globe, ListPlus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ListsSection from "@/components/ListsSection";
 import Avatar from "@/components/Avatar";
 
@@ -11,6 +11,32 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 // リストのトップ: 自分のリスト（作成・管理）と公開リストの発見。
 export default function ListsPage() {
   const { data: publicLists } = useSWR("/api/lists/public", fetcher);
+  // 2026-11-20 07:41 #20: 公開リストのページング。20 件ずつ「もっと見る」で
+  // 追加する (複合カーソル)。
+  const [extraLists, setExtraLists] = useState<any[]>([]);
+  const [loadingMoreLists, setLoadingMoreLists] = useState(false);
+  const [hasMoreLists, setHasMoreLists] = useState(true);
+  const allPublicLists = [...(Array.isArray(publicLists) ? publicLists : []), ...extraLists];
+  useEffect(() => {
+    if (publicLists) setHasMoreLists(publicLists.length >= 20);
+  }, [publicLists]);
+  const loadMoreLists = async () => {
+    if (loadingMoreLists || !hasMoreLists) return;
+    const last = allPublicLists[allPublicLists.length - 1];
+    if (!last?.updatedAt) return;
+    setLoadingMoreLists(true);
+    try {
+      const data = await fetcher(`/api/lists/public?cursor=${encodeURIComponent(last.updatedAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraLists((prev) => {
+        const existing = new Set([...(Array.isArray(publicLists) ? publicLists : []), ...prev].map((l: any) => l.id));
+        return [...prev, ...list.filter((l: any) => !existing.has(l.id))];
+      });
+      setHasMoreLists(list.length >= 20);
+    } finally {
+      setLoadingMoreLists(false);
+    }
+  };
   const [name, setName] = useState("");
   const [isPublic, setIsPublic] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -75,7 +101,7 @@ export default function ListsPage() {
           {!publicLists && <div className="text-sm text-muted">読み込み中...</div>}
           {publicLists?.length === 0 && <div className="text-sm text-muted">公開リストはまだありません。</div>}
           <div className="space-y-1">
-            {publicLists?.map((l: any) => (
+            {allPublicLists?.map((l: any) => (
               <Link key={l.id} href={`/lists/${l.id}`} className="flex items-center gap-3 px-3 py-2 rounded-2xl hover:bg-tertiary">
                 <Avatar src={l.owner?.avatarUrl} name={l.owner?.displayName} size={36} className="shrink-0" />
                 <span className="flex-1 min-w-0">
@@ -88,6 +114,11 @@ export default function ListsPage() {
               </Link>
             ))}
           </div>
+          {Array.isArray(publicLists) && publicLists.length >= 20 && hasMoreLists && (
+            <button onClick={loadMoreLists} disabled={loadingMoreLists} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+              {loadingMoreLists ? "読み込み中…" : "もっと見る"}
+            </button>
+          )}
         </section>
       </div>
     </div>

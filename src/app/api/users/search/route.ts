@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 const USER_SELECT = {
   id: true,
@@ -33,15 +34,19 @@ export async function GET(req: Request) {
     take: 50,
   });
 
+  // 2026-11-20 07:41 #12: ブロック/ミュートしたユーザーを検索結果から除外する。
+  const excludedIds = await getExcludedAuthorIds(meId);
+  const visibleUsers = users.filter((user) => !excludedIds.has(user.id));
+
   if (!meId) {
     return NextResponse.json(
-      users
+      visibleUsers
         .sort((a, b) => compareByTextMatch(a, b, normalizedQuery))
         .slice(0, 20)
     );
   }
 
-  const candidateIds = users.map((user) => user.id).filter((id) => id !== meId);
+  const candidateIds = visibleUsers.map((user) => user.id).filter((id) => id !== meId);
   const [following, directMessageCounts] = await Promise.all([
     prisma.follow.findMany({
       where: { followerId: meId, followingId: { in: candidateIds } },
@@ -66,7 +71,7 @@ export async function GET(req: Request) {
     interactionCounts.set(otherId, (interactionCounts.get(otherId) || 0) + row._count._all);
   }
 
-  const rankedUsers = users
+  const rankedUsers = visibleUsers
     .map((user) => ({
       ...user,
       _isFollowed: followingIds.has(user.id),

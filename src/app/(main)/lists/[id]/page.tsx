@@ -1,7 +1,7 @@
 "use client";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, ListPlus, UserPlus, X, Globe, Lock, ImagePlus, Pin } from "lucide-react";
 import { compressImage } from "@/lib/upload";
@@ -17,6 +17,36 @@ export default function ListTimelinePage() {
   const id = params?.id as string;
   const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}` : null, fetcher);
   const { data: posts, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
+  // 2026-11-20 07:41 #9: タイムラインのページング。50 件ずつ「もっと見る」で
+  // 追加する (複合カーソル。サーバー側は補充ループ付き)。
+  const [extraPosts, setExtraPosts] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  useEffect(() => {
+    setExtraPosts([]);
+    setHasMore(true);
+  }, [id]);
+  useEffect(() => {
+    if (posts) setHasMore(posts.length >= 50);
+  }, [posts]);
+  const loadMore = async () => {
+    if (!id || loadingMore || !hasMore) return;
+    const all = [...(Array.isArray(posts) ? posts : []), ...extraPosts];
+    const last = all[all.length - 1];
+    if (!last?.createdAt) return;
+    setLoadingMore(true);
+    try {
+      const data = await fetcher(`/api/lists/${id}/timeline?cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(data) ? data : [];
+      setExtraPosts((prev) => {
+        const existing = new Set([...(Array.isArray(posts) ? posts : []), ...prev].map((p: any) => p.id));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
+      });
+      setHasMore(list.length >= 50);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   // ホーム固定 (C-11)。固定中かどうかは /api/me/lists/pinned で見る。
   const { data: pinnedLists, mutate: mutatePinned } = useSWR("/api/me/lists/pinned", fetcher);
   const isPinned = (Array.isArray(pinnedLists) ? pinnedLists : []).some((l: any) => l.id === id);
@@ -215,9 +245,14 @@ export default function ListTimelinePage() {
 
         {!posts && <div className="p-8 text-center text-muted">読み込み中...</div>}
         {posts?.length === 0 && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
-        {posts?.map((p: any, i: number) => (
+        {[...(Array.isArray(posts) ? posts : []), ...extraPosts].map((p: any, i: number) => (
           <PostCard key={p.id} post={p} onDelete={() => mutatePosts()} index={i} />
         ))}
+        {Array.isArray(posts) && posts.length >= 50 && hasMore && (
+          <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+            {loadingMore ? "読み込み中…" : "もっと見る"}
+          </button>
+        )}
       </div>
     </div>
   );
