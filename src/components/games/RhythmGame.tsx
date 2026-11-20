@@ -1,12 +1,13 @@
 "use client";
-// プロセカ風リズムゲーム (5 レーン・タップ + ロングノーツ)。
+// リズムゲーム (5 レーン・タップ + ロングノーツ)。
 // キーボード D/F/G/H/J、またはレーンのタップ/クリックで叩く。
 // 曲は原曲音源 (.b64) で鳴らす。譜面は src/lib/rhythmCharts.ts で
 // BPM と曲長から自動生成する。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Trophy } from "lucide-react";
+import { ArrowLeft, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Square, Trophy } from "lucide-react";
 import {
   APPROACH_MS,
+  CHORUS_PREVIEW_SEC,
   JUDGE_COLOR,
   JUDGE_LABEL,
   JUDGE_SCORE,
@@ -18,6 +19,7 @@ import {
   RHYTHM_OFFSET_MIN,
   RHYTHM_SONGS,
   emptyJudgeCounts,
+  findChorusStartSec,
   formatRhythmTime,
   generateChart,
   isAllPerfect,
@@ -25,11 +27,13 @@ import {
   judgeDelta,
   loadRhythmAudio,
   loadRhythmBest,
+  loadRhythmBestCombo,
   loadRhythmOffset,
   rankForAccuracy,
   rhythmSongById,
   rhythmSongsByGroup,
   saveRhythmBest,
+  saveRhythmBestCombo,
   saveRhythmOffset,
   type Judge,
   type JudgeCounts,
@@ -39,8 +43,20 @@ import {
   type RhythmSong,
 } from "@/lib/rhythmCharts";
 import { reportGameResult } from "@/lib/gameStats";
+import { notifyComboRecord } from "@/lib/rhythmCombo";
 import { playRhythmHitSound } from "@/lib/rhythmHitSound";
 import { loadCoverUrl } from "@/components/SongCover";
+import LyricsView from "@/components/LyricsView";
+import {
+  findCurrentLine,
+  hasLyrics,
+  loadLyrics,
+  loadLyricsKanaEnabled,
+  loadRhythmLyricsEnabled,
+  saveLyricsKanaEnabled,
+  saveRhythmLyricsEnabled,
+  type LyricLine,
+} from "@/lib/lyrics";
 
 const FIELD_W = 500;
 const FIELD_H = 560;
@@ -60,6 +76,10 @@ interface PlayResult {
   allPerfect: boolean;
   isNewBest: boolean;
   best: number;
+  /** このプレイ開始時のベストコンボに対する更新 (結果画面の表示用)。 */
+  isNewBestCombo: boolean;
+  /** 更新後のベストコンボ。 */
+  bestCombo: number;
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -152,6 +172,16 @@ export default function RhythmGame() {
   const [showStart, setShowStart] = useState(false);
   const [hud, setHud] = useState({ score: 0, combo: 0, counts: emptyJudgeCounts() });
   const [result, setResult] = useState<PlayResult | null>(null);
+  /** 歌詞表示 (既定 ON。OFF にすれば歌詞は一切出ない)。localStorage に保存。 */
+  const [lyricsEnabled, setLyricsEnabled] = useState(() => loadRhythmLyricsEnabled());
+  /** カタカナ読みの表示 (既定 ON。/music と同じ設定)。 */
+  const [kanaEnabled, setKanaEnabled] = useState(() => loadLyricsKanaEnabled());
+  /** 歌詞ストリップに渡す再生位置 (秒)。行が変わるときだけ更新する
+   * (毎フレーム setState すると再レンダーが 60fps になるため)。 */
+  const [lyricsTimeSec, setLyricsTimeSec] = useState(0);
+  /** 同期歌詞の行 (rAF ループから読む)。plain・歌詞なし・OFF のとき null。 */
+  const lyricsLinesRef = useRef<LyricLine[] | null>(null);
+  const lyricsIdxRef = useRef(-1);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const progressRef = useRef<HTMLDivElement | null>(null);
@@ -170,6 +200,15 @@ export default function RhythmGame() {
   const countsRef = useRef<JudgeCounts>(emptyJudgeCounts());
   const comboRef = useRef(0);
   const maxComboRef = useRef(0);
+  /** このプレイ開始時のベストコンボ (バナー判定用)。 */
+  const prevBestComboRef = useRef(0);
+  /** このプレイで最長コンボバナーを出したか (1回だけ)。 */
+  const comboBannerShownRef = useRef(false);
+  /** サビ試聴中の曲 id (null = 試聴なし)。 */
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+  const previewTokenRef = useRef(0);
   const scoreRef = useRef(0);
   const finishedRef = useRef(false);
   const lastJudgeRef = useRef<{ judge: Judge; at: number } | null>(null);
@@ -216,6 +255,20 @@ export default function RhythmGame() {
     } else {
       comboRef.current++;
       maxComboRef.current = Math.max(maxComboRef.current, comboRef.current);
+      // 最長コンボ更新 (初回プレイ以外): 過去のベストを超えた瞬間に
+      // 1回だけバナーを出す。結果画面でも更新表示する (finish 側)。
+      const cs = songRef.current;
+      const cc = chartRef.current;
+      if (
+        cs &&
+        cc &&
+        !comboBannerShownRef.current &&
+        prevBestComboRef.current > 0 &&
+        maxComboRef.current > prevBestComboRef.current
+      ) {
+        comboBannerShownRef.current = true;
+        notifyComboRecord(cs.id, cc.difficulty, cs.title, maxComboRef.current, prevBestComboRef.current);
+      }
     }
     lastJudgeRef.current = { judge: j, at: performance.now() };
     setHud({
@@ -321,6 +374,8 @@ export default function RhythmGame() {
     const ap = isAllPerfect(counts, total);
     const isNewBest = saveRhythmBest(s.id, chart.difficulty, score);
     const best = loadRhythmBest(s.id, chart.difficulty);
+    const isNewBestCombo = saveRhythmBestCombo(s.id, chart.difficulty, maxComboRef.current);
+    const bestCombo = loadRhythmBestCombo(s.id, chart.difficulty);
     reportGameResult("rhythm", rank === "S" || rank === "A" ? "win" : "lose", {
       record: { key: `rhythm:score:${s.id}:${chart.difficulty}`, value: score, lowerIsBetter: false },
     });
@@ -334,6 +389,8 @@ export default function RhythmGame() {
       allPerfect: ap,
       isNewBest,
       best,
+      isNewBestCombo,
+      bestCombo,
     });
     setPhase("result");
   }, [sweepMisses]);
@@ -429,10 +486,78 @@ export default function RhythmGame() {
     if (deltas.length >= 8) finishCalibration();
   }, [finishCalibration]);
 
+  /** サビ試聴を止める (曲を変える・ゲーム開始・画面離脱・15秒経過時)。 */
+  const stopPreview = useCallback(() => {
+    previewTokenRef.current++;
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    const audio = previewAudioRef.current;
+    if (audio) {
+      audio.onended = null;
+      audio.pause();
+      previewAudioRef.current = null;
+    }
+    setPreviewId(null);
+  }, []);
+
+  /** サビ試聴の開始/停止を切り替える。別曲の試聴中なら止めてから開始する。
+   * 試聴はゲーム本編とは別の Audio 要素で鳴らすため、判定クロックや
+   * WebAudio グラフと干渉しない。音量はゲームの音量設定に従う。 */
+  const togglePreview = useCallback(
+    async (target: RhythmSong) => {
+      if (previewId === target.id) {
+        stopPreview();
+        return;
+      }
+      stopPreview();
+      setSongId(target.id);
+      const token = ++previewTokenRef.current;
+      const url = await loadRhythmAudio(target);
+      if (token !== previewTokenRef.current || !url) return;
+      const startSec = findChorusStartSec(target);
+      const audio = new Audio(url);
+      audio.volume = volumeRef.current;
+      try {
+        audio.currentTime = startSec;
+      } catch {
+        // メタデータ未読込の環境では読み込み後にシークする。
+        audio.addEventListener(
+          "loadedmetadata",
+          () => {
+            audio.currentTime = startSec;
+          },
+          { once: true },
+        );
+      }
+      audio.onended = () => stopPreview();
+      try {
+        await audio.play();
+      } catch {
+        return;
+      }
+      if (token !== previewTokenRef.current) {
+        audio.pause();
+        return;
+      }
+      previewAudioRef.current = audio;
+      setPreviewId(target.id);
+      previewTimerRef.current = window.setTimeout(
+        () => stopPreview(),
+        CHORUS_PREVIEW_SEC * 1000,
+      );
+    },
+    [previewId, stopPreview],
+  );
+
   const startGame = useCallback(async () => {
     const s = rhythmSongById(songId);
     if (!s || !charts) return;
     const chart = charts[difficulty];
+    stopPreview();
+    prevBestComboRef.current = loadRhythmBestCombo(s.id, difficulty);
+    comboBannerShownRef.current = false;
     setLoadError(null);
     setResult(null);
     setPhase("loading");
@@ -495,7 +620,7 @@ export default function RhythmGame() {
       return;
     }
     setPhase("playing");
-  }, [songId, charts, difficulty, volume, finish]);
+  }, [songId, charts, difficulty, volume, finish, stopPreview]);
 
   const pauseGame = useCallback(() => {
     const audio = audioRef.current;
@@ -731,6 +856,18 @@ export default function RhythmGame() {
               : 0;
         bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
       }
+      // 歌詞: 行が変わるときだけ再生位置を state に入れる
+      // (LyricsView の現在行を進めるため。毎フレーム setState しない)。
+      // LRC のタイムスタンプは音源ファイルの時刻なので、判定用の nowMs()
+      // (offset・遅延補正済み) ではなく素の audio.currentTime を使う。
+      const llines = lyricsLinesRef.current;
+      if (llines) {
+        const lidx = findCurrentLine(llines, audio.currentTime * 1000);
+        if (lidx !== lyricsIdxRef.current) {
+          lyricsIdxRef.current = lidx;
+          setLyricsTimeSec(audio.currentTime);
+        }
+      }
       // 全ノーツ判定済み → 音源の実際の終了まで待ってからリザルトへ。
       // 旧: 最後のノーツ + 0.8 秒で finish() していたが、durationSec は
       // 「最後の強いビート」で実ファイルより短いため、曲のテール (中央値
@@ -816,9 +953,26 @@ export default function RhythmGame() {
     if (s) void loadRhythmAudio(s);
   }, [songId]);
 
-  // アンマウント時に音声を止める。
+  // 歌詞の先読み (同期歌詞がある曲だけ。rAF ループから行番号を読む)。
+  useEffect(() => {
+    lyricsLinesRef.current = null;
+    lyricsIdxRef.current = -1;
+    setLyricsTimeSec(0);
+    if (!lyricsEnabled) return;
+    let alive = true;
+    loadLyrics(songId).then((d) => {
+      if (!alive) return;
+      if (d && d.kind === "synced") lyricsLinesRef.current = d.lines;
+    });
+    return () => {
+      alive = false;
+    };
+  }, [songId, lyricsEnabled]);
+
+  // アンマウント時に音声を止める (試聴も)。
   useEffect(() => {
     return () => {
+      stopPreview();
       const audio = audioRef.current;
       if (audio) {
         audio.pause();
@@ -834,7 +988,7 @@ export default function RhythmGame() {
       if (ctx) void ctx.close().catch(() => {});
       if (showStartTimerRef.current !== null) window.clearTimeout(showStartTimerRef.current);
     };
-  }, []);
+  }, [stopPreview]);
 
   const laneFromPointer = (e: React.PointerEvent<HTMLCanvasElement>): number => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -852,7 +1006,7 @@ export default function RhythmGame() {
           </span>
           <div>
             <h2 className="text-lg font-black leading-tight">リズムゲーム</h2>
-            <p className="text-xs text-muted">原曲で叩くプロセカ風・5レーンノーツゲーム</p>
+            <p className="text-xs text-muted">原曲で叩く5レーンノーツゲーム</p>
           </div>
         </div>
 
@@ -868,6 +1022,7 @@ export default function RhythmGame() {
                 type="button"
                 disabled={count === 0}
                 onClick={() => {
+                  stopPreview();
                   setGroup(g);
                   // 検索クエリが残っていると切替先で 0 件表示になるためクリアする。
                   setQuery("");
@@ -919,17 +1074,27 @@ export default function RhythmGame() {
                 「{query}」に合う曲がありません。
               </div>
             ) : (
+            <>
+            {/* サビ試聴の説明 */}
+            <p className="mb-2 text-[11px] text-muted">
+              各曲の ▶ ボタンでサビを15秒試聴できます（試聴中は ■ で停止）。
+            </p>
             <div className="mb-4 space-y-2">
               {visibleSongs.map((s) => {
                 const meta = RHYTHM_GROUPS[s.group];
                 const active = s.id === songId;
                 const best = loadRhythmBest(s.id, difficulty);
+                const chorusSec = findChorusStartSec(s);
+                const previewing = previewId === s.id;
                 return (
+                  <div key={s.id} className="flex items-center gap-2">
                   <button
-                    key={s.id}
                     type="button"
-                    onClick={() => setSongId(s.id)}
-                    className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
+                    onClick={() => {
+                      stopPreview();
+                      setSongId(s.id);
+                    }}
+                    className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
                       active
                         ? "border-fuchsia-400/60 bg-fuchsia-500/10"
                         : "border-app bg-white/5 hover:bg-white/10"
@@ -954,9 +1119,24 @@ export default function RhythmGame() {
                     )}
                     <ChevronRight size={18} className="shrink-0 text-muted" />
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void togglePreview(s)}
+                    aria-label={previewing ? "試聴を停止" : `サビを試聴（${formatRhythmTime(chorusSec)}〜・15秒）`}
+                    title={previewing ? "試聴を停止" : `サビを試聴（${formatRhythmTime(chorusSec)}〜・15秒）`}
+                    className={`grid h-11 w-11 shrink-0 place-items-center rounded-full border transition-all ${
+                      previewing
+                        ? "animate-pulse border-fuchsia-400/60 bg-fuchsia-500/30 text-fuchsia-200"
+                        : "border-app bg-white/5 text-muted hover:bg-white/10 hover:text-white"
+                    }`}
+                  >
+                    {previewing ? <Square size={16} /> : <Play size={16} />}
+                  </button>
+                  </div>
                 );
               })}
             </div>
+            </>
             )}
 
             {/* 難易度 */}
@@ -1001,6 +1181,38 @@ export default function RhythmGame() {
               />
               <span className="w-10 text-right text-xs font-bold">{Math.round(volume * 100)}%</span>
             </div>
+
+            {/* 歌詞表示 (歌詞がある曲だけ。OFF にすれば歌詞は一切出ない) */}
+            {hasLyrics(songId) && (
+              <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-app bg-white/5 px-4 py-3">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                  <input
+                    type="checkbox"
+                    checked={lyricsEnabled}
+                    onChange={(e) => {
+                      setLyricsEnabled(e.target.checked);
+                      saveRhythmLyricsEnabled(e.target.checked);
+                    }}
+                    className="accent-fuchsia-400"
+                  />
+                  プレイ中に歌詞を表示
+                </label>
+                {lyricsEnabled && (
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                    <input
+                      type="checkbox"
+                      checked={kanaEnabled}
+                      onChange={(e) => {
+                        setKanaEnabled(e.target.checked);
+                        saveLyricsKanaEnabled(e.target.checked);
+                      }}
+                      className="accent-fuchsia-400"
+                    />
+                    カタカナの読みも表示
+                  </label>
+                )}
+              </div>
+            )}
 
             {/* 判定タイミング調整 */}
             <div
@@ -1109,6 +1321,16 @@ export default function RhythmGame() {
           精度 {(result.accuracy * 100).toFixed(2)}% ・ 最大コンボ {result.maxCombo} ・ 判定 {total}回
           {result.isNewBest && <span className="ml-2 font-black text-amber-300">NEW RECORD!</span>}
         </div>
+        {result.bestCombo > 0 && (
+          <div className="mb-4 text-sm">
+            ベストコンボ <span className="font-black text-fuchsia-300">{result.bestCombo}コンボ</span>
+            {result.isNewBestCombo && (
+              <span className="ml-2 rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-xs font-black text-fuchsia-300">
+                最長コンボ更新！
+              </span>
+            )}
+          </div>
+        )}
         {result.rank !== "S" && total > 0 && (
           <div className="mb-4 rounded-xl border border-app bg-white/5 px-4 py-2 text-sm">
             Sランクまであと{" "}
@@ -1267,6 +1489,12 @@ export default function RhythmGame() {
       <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
         <div ref={progressRef} className="h-full rounded-full bg-fuchsia-400" style={{ width: "0%" }} />
       </div>
+
+      {/* 歌詞 (オンのときだけ。同期歌詞がある曲だけ。ノーツの邪魔にならないよう
+          進捗バーの下・レーンキーの上に1行だけ出す) */}
+      {lyricsEnabled && hasLyrics(songId) && (
+        <LyricsView compact songId={songId} positionSec={lyricsTimeSec} />
+      )}
 
       {/* レーンキー */}
       <div className="mt-2 grid grid-cols-5 gap-1 text-center">

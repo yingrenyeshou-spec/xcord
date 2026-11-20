@@ -44,7 +44,7 @@ const MarioBros = dynamic(() => import("./MarioBros"), { ssr: false, loading: Ga
 const MarioBros3 = dynamic(() => import("./MarioBros3"), { ssr: false, loading: GameLoading });
 // 新規: マリオ協力プレイのロビー (部屋作成・コード参加・?marioCoop= 自動参加)
 const MarioCoopLobby = dynamic(() => import("./MarioCoopLobby"), { ssr: false, loading: GameLoading });
-// 新規: プロセカ風リズムゲーム (5 レーン・原曲音源)
+// 新規: リズムゲーム (5 レーン・原曲音源)
 const RhythmGame = dynamic(() => import("./RhythmGame"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
@@ -62,7 +62,7 @@ const GAMES: GameInfo[] = [
   { id: "snake", title: "蛇ゲーム", desc: "エサを食べて長くなれ。壁と自分の体に気をつけて", players: "ひとり用・3段階の速さ", solo: true, icon: Worm, tile: "bg-lime-500/20 text-lime-400" },
   { id: "mario", title: "マリオブラザーズ", desc: "走って跳んで敵を踏んで、旗を目指す横スクロールアクション", players: "ひとり用・3ステージ", solo: true, icon: Flag, tile: "bg-orange-500/20 text-orange-400" },
   { id: "mario3", title: "スーパーマリオブラザーズ3風", desc: "ゴールは四角い箱！ルーレットでカードを当てて、3枚そろえてボーナス。タヌキマリオはしっぽ攻撃", players: "ひとり用・9ステージ", solo: true, icon: Flag, tile: "bg-amber-500/20 text-amber-400" },
-  { id: "rhythm", title: "リズムゲーム", desc: "ILLIT・aespa・H2H・IVE・NewJeansの原曲で叩く、プロセカ風5レーンノーツゲーム", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
+  { id: "rhythm", title: "リズムゲーム", desc: "ILLIT・aespa・H2H・IVE・NewJeansの原曲で叩く5レーンノーツゲーム", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
 ];
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";

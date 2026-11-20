@@ -1,4 +1,4 @@
-// プロセカ風リズムゲームの曲リスト・譜面生成・判定ロジック。
+// リズムゲームの曲リスト・譜面生成・判定ロジック。
 // 曲は原曲音源 (.b64) で鳴らす。ILLIT は illitBgm.ts の audioFile 付きの
 // 曲だけを自動で拾う (音源が増えればリストにも自動で増える)。
 // aespa / H2H / IVE / NewJeans 以外のアーティストも原曲音源が
@@ -1041,7 +1041,7 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
 
 // ---- 判定 ----
 
-/** 判定窓 (ms)。プロセカの判定に近い値。 */
+/** 判定窓 (ms)。 */
 export const JUDGE_WINDOWS = { perfect: 40, great: 80, good: 120, bad: 160 } as const;
 
 export type Judge = "perfect" | "great" | "good" | "bad" | "miss";
@@ -1195,10 +1195,113 @@ export function saveRhythmBest(songId: string, difficulty: RhythmDifficulty, sco
   }
 }
 
+// ---- ベストコンボ (localStorage。ベストスコアとは別キー) ----
+
+export function rhythmBestComboKey(songId: string, difficulty: RhythmDifficulty): string {
+  return `xcord:rhythm:bestcombo:${songId}:${difficulty}`;
+}
+
+export function loadRhythmBestCombo(songId: string, difficulty: RhythmDifficulty): number {
+  try {
+    return Number(localStorage.getItem(rhythmBestComboKey(songId, difficulty)) ?? 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** ベストコンボを更新したら true。 */
+export function saveRhythmBestCombo(songId: string, difficulty: RhythmDifficulty, combo: number): boolean {
+  try {
+    const prev = loadRhythmBestCombo(songId, difficulty);
+    if (combo > prev) {
+      localStorage.setItem(rhythmBestComboKey(songId, difficulty), String(combo));
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+// ---- サビ位置 (試聴用) ----
+
+/** サビ試聴の長さ (秒)。 */
+export const CHORUS_PREVIEW_SEC = 15;
+
+/** サビの開始位置 (音源ファイル時刻・秒)。
+ * オンセット強度 (RHYTHM_ONSETS。スペクトルフラックス + RMS 上昇の
+ * 曲内パーセンタイル) が最も高い 15 秒区間の開始位置を返す。サビは
+ * ふつう曲中で最も音が密で大きい区間のため、オンセット密度の最大区間
+ * をサビとみなす。オンセットが無い曲は normal 譜面のノーツ密度が
+ * 最も高い 15 秒区間を使う。
+ * オンセットの 1 文字は 16 分ステップで、開始はビート開始から 2 小節後
+ * (startMs = 8 拍。generateChartOnset と同じ対応)。譜面時刻は音源時刻
+ * から offsetMs を引いたものなので、音源時刻に戻すときは offsetMs を足す。
+ * 結果は曲ごとにキャッシュする (generateChart は決定的なため)。 */
+const chorusCache = new Map<string, number>();
+
+export function findChorusStartSec(song: RhythmSong): number {
+  const hit = chorusCache.get(song.id);
+  if (hit !== undefined) return hit;
+  const start = computeChorusStartSec(song);
+  chorusCache.set(song.id, start);
+  return start;
+}
+
+function computeChorusStartSec(song: RhythmSong): number {
+  const beatMs = 60000 / song.bpm;
+  const sixteenthMs = beatMs / 4;
+  const startMs = 8 * beatMs;
+  const offsetMs = song.offsetMs ?? 0;
+  const windowMs = CHORUS_PREVIEW_SEC * 1000;
+  const clamp = (sec: number): number => {
+    const maxStart = Math.max(0, song.durationSec - CHORUS_PREVIEW_SEC);
+    return Math.min(maxStart, Math.max(0, sec));
+  };
+  const levels = RHYTHM_ONSETS[song.id];
+  if (levels && levels.length > 0) {
+    const winSteps = Math.max(1, Math.round(windowMs / sixteenthMs));
+    if (levels.length <= winSteps) {
+      return clamp((startMs + offsetMs) / 1000);
+    }
+    let bestStart = 0;
+    let bestSum = -1;
+    let sum = 0;
+    for (let i = 0; i < levels.length; i++) {
+      const v = levels.charCodeAt(i) - 48;
+      sum += v >= 0 && v <= 7 ? v : 0;
+      if (i >= winSteps) {
+        const out = levels.charCodeAt(i - winSteps) - 48;
+        sum -= out >= 0 && out <= 7 ? out : 0;
+      }
+      if (i >= winSteps - 1 && sum > bestSum) {
+        bestSum = sum;
+        bestStart = i - winSteps + 1;
+      }
+    }
+    return clamp((startMs + bestStart * sixteenthMs + offsetMs) / 1000);
+  }
+  // オンセット無し: normal 譜面のノーツ密度で決める。
+  const chart = generateChart(song, "normal");
+  const notes = chart.notes;
+  let bestStartMs = 0;
+  let bestCount = -1;
+  let j = 0;
+  for (let i = 0; i < notes.length; i++) {
+    const t0 = notes[i].time;
+    while (j < notes.length && notes[j].time < t0 + windowMs) j++;
+    const count = j - i;
+    if (count > bestCount) {
+      bestCount = count;
+      bestStartMs = t0;
+    }
+  }
+  return clamp((bestStartMs + offsetMs) / 1000);
+}
+
 // ---- 判定タイミング調整 (入力・出力遅延の補正) ----
 // ブラウザや端末によって音と入力のずれが変わるため、プレイヤーが
-// -200..+200ms の範囲で判定タイミングをずらせる (プロセカの判定調整と
-// 同じ考え方)。+ にすると判定が早まる (音より早く叩く人向け)、
+// -200..+200ms の範囲で判定タイミングをずらせる。+ にすると判定が早まる (音より早く叩く人向け)、
 // - にすると判定が遅れる (音より遅く叩く人向け)。符号の根拠: 判定は
 // 時刻 t = 音声時刻 - offsetMs + judgeOffset で行い、遅く叩いた
 // タップは delta = 遅延 + judgeOffset になるため、遅れを消すには
