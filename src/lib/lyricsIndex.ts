@@ -16,6 +16,9 @@ export interface LyricsMeta {
 
 /** 歌詞がある曲だけがキー。ない曲はこのインデックスに存在しない。 */
 export const LYRICS_INDEX: Record<string, LyricsMeta> = {
+  "a2o-bbb": { kind: "synced", lines: 77, firstMs: 6990, lastMs: 213060 },
+  "a2o-boss": { kind: "synced", lines: 66, firstMs: 9120, lastMs: 175060 },
+  "a2o-under-my-skin": { kind: "synced", lines: 74, firstMs: 5960, lastMs: 207330 },
   "aespa-armageddon": { kind: "synced", lines: 104, firstMs: 2480, lastMs: 193610 },
   "aespa-better-things": { kind: "synced", lines: 87, firstMs: 250, lastMs: 201670 },
   "aespa-black-mamba": { kind: "synced", lines: 59, firstMs: 3000, lastMs: 170610 },
@@ -33,6 +36,8 @@ export const LYRICS_INDEX: Record<string, LyricsMeta> = {
   "aespa-whiplash": { kind: "synced", lines: 63, firstMs: 7160, lastMs: 181410 },
   "all-for-you": { kind: "plain", lines: 33, firstMs: 0, lastMs: 0 },
   "almond-chocolate": { kind: "synced", lines: 43, firstMs: 17380, lastMs: 200230 },
+  "ateez-bad": { kind: "synced", lines: 54, firstMs: 7860, lastMs: 152900 },
+  "ateez-bouncy": { kind: "synced", lines: 98, firstMs: 1720, lastMs: 182640 },
   "ayumu-imazu-musubi": { kind: "synced", lines: 56, firstMs: 9880, lastMs: 194980 },
   "baby-its-both": { kind: "synced", lines: 65, firstMs: 1970, lastMs: 189310 },
   "bamsopoong": { kind: "synced", lines: 30, firstMs: 13860, lastMs: 133780 },
@@ -111,6 +116,8 @@ export const LYRICS_INDEX: Record<string, LyricsMeta> = {
   "newjeans-super-shy": { kind: "synced", lines: 43, firstMs: 12910, lastMs: 151440 },
   "newjeans-supernatural": { kind: "synced", lines: 37, firstMs: 8740, lastMs: 185720 },
   "newjeans-zero": { kind: "synced", lines: 41, firstMs: 11740, lastMs: 147380 },
+  "news-chankapana": { kind: "synced", lines: 36, firstMs: 24760, lastMs: 250100 },
+  "news-weeeek": { kind: "synced", lines: 36, firstMs: 8370, lastMs: 205650 },
   "not-cute-anymore": { kind: "synced", lines: 23, firstMs: 530, lastMs: 111580 },
   "not-me": { kind: "synced", lines: 54, firstMs: 0, lastMs: 153130 },
   "oops": { kind: "synced", lines: 54, firstMs: 1820, lastMs: 160170 },

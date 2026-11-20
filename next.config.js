@@ -118,6 +118,18 @@ const nextConfig = {
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
+        source: "/ateez-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/a2o-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/news-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
         source: "/lyrics/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },

@@ -3,7 +3,7 @@
 // 曲だけを自動で拾う (音源が増えればリストにも自動で増える)。
 // aespa / H2H / IVE / NewJeans 以外のアーティストも原曲音源が
 // public/<group>-audio/ に入ったら *_RHYTHM_SONGS に同じ形で追加する
-// (ミュージックの多アーティスト対応と同じ 17 アーティスト構成)。
+// (ミュージックの多アーティスト対応と同じ 21 アーティスト構成)。
 // 譜面は BPM と曲長から自動生成 (決定的な疑似乱数で毎回同じ譜面)。
 // ノーツは 16 分グリッド上にのみ置き、各小節のダウンビートには必ず
 // ノーツを置く (拍に合う譜面)。ロングは 1 拍・2 拍の長さ。
@@ -32,6 +32,9 @@ export type RhythmGroup =
   | "tws"
   | "issue"
   | "twice"
+  | "ateez"
+  | "a2o"
+  | "news"
 ;
 
 export interface RhythmGroupMeta {
@@ -170,6 +173,27 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     artist: "TWICE",
     gradient: "linear-gradient(135deg,#ff8fab 0%,#ffc2d1 55%,#ff4d9d 100%)",
     accent: "#ff4d9d",
+  },
+  ateez: {
+    id: "ateez",
+    label: "ATEEZ",
+    artist: "ATEEZ",
+    gradient: "linear-gradient(135deg,#f43f5e 0%,#f59e0b 55%,#7c3aed 100%)",
+    accent: "#f43f5e",
+  },
+  a2o: {
+    id: "a2o",
+    label: "A2O MAY",
+    artist: "A2O MAY",
+    gradient: "linear-gradient(135deg,#38bdf8 0%,#a78bfa 55%,#f472b6 100%)",
+    accent: "#38bdf8",
+  },
+  news: {
+    id: "news",
+    label: "NEWS",
+    artist: "NEWS",
+    gradient: "linear-gradient(135deg,#facc15 0%,#f97316 55%,#dc2626 100%)",
+    accent: "#f59e0b",
   },
 };
 
@@ -368,6 +392,25 @@ export const TWICE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "twice-set-me-free", group: "twice", title: "SET ME FREE", bpm: 132, durationSec: 205, audioFile: "/twice-audio/set-me-free.opus.b64" },
   { id: "twice-moonlight-sunrise", group: "twice", title: "MOONLIGHT SUNRISE", bpm: 100, durationSec: 185, audioFile: "/twice-audio/moonlight-sunrise.opus.b64" },
 ];
+/** ATEEZ の曲。原曲音源が public/ateez-audio/ に入ったらここに追加する。 */
+export const ATEEZ_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "ateez-bad", group: "ateez", title: "BAD", bpm: 124, durationSec: 221, audioFile: "/ateez-audio/bad.opus.b64" },
+  { id: "ateez-bouncy", group: "ateez", title: "BOUNCY (K-HOT CHILLI PEPPERS)", bpm: 100, durationSec: 241, audioFile: "/ateez-audio/bouncy.opus.b64", audioParts: 2 },
+];
+
+/** A2O MAY の曲。原曲音源が public/a2o-audio/ に入ったらここに追加する。 */
+export const A2O_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "a2o-boss", group: "a2o", title: "BOSS", bpm: 110, durationSec: 194, audioFile: "/a2o-audio/boss.opus.b64" },
+  { id: "a2o-under-my-skin", group: "a2o", title: "Under My Skin (A2O)", bpm: 100, durationSec: 234, audioFile: "/a2o-audio/under-my-skin.opus.b64" },
+  { id: "a2o-bbb", group: "a2o", title: "B.B.B (Bigger Badder Better) (feat. A2O LTG)", bpm: 108, durationSec: 229, audioFile: "/a2o-audio/bbb.opus.b64" },
+];
+
+/** NEWS の曲。原曲音源が public/news-audio/ に入ったらここに追加する。 */
+export const NEWS_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "news-chankapana", group: "news", title: "チャンカパーナ", bpm: 130, durationSec: 286, audioFile: "/news-audio/chankapana.opus.b64", audioParts: 2 },
+  { id: "news-weeeek", group: "news", title: "weeeek", bpm: 110, durationSec: 232, audioFile: "/news-audio/weeeek.opus.b64" },
+];
+
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
 export const RHYTHM_SONGS: RhythmSong[] = [
@@ -397,6 +440,9 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...TWS_RHYTHM_SONGS,
   ...ISSUE_RHYTHM_SONGS,
   ...TWICE_RHYTHM_SONGS,
+  ...ATEEZ_RHYTHM_SONGS,
+  ...A2O_RHYTHM_SONGS,
+  ...NEWS_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -424,6 +470,13 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "ateez-bad": { durationSec: 221, offsetMs: 12000 },
+  "ateez-bouncy": { durationSec: 241, offsetMs: 100 },
+  "a2o-boss": { durationSec: 194, offsetMs: 2100 },
+  "a2o-under-my-skin": { durationSec: 234, offsetMs: 8300 },
+  "a2o-bbb": { durationSec: 229, offsetMs: 4100 },
+  "news-chankapana": { durationSec: 286, offsetMs: 3100 },
+  "news-weeeek": { durationSec: 232, offsetMs: 8600 },
   "twice-what-is-love": { durationSec: 211, offsetMs: 1300 },
   "twice-fancy": { durationSec: 214, offsetMs: 1800 },
   "twice-the-feels": { durationSec: 228, offsetMs: 2500 },

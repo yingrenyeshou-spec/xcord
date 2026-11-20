@@ -131,7 +131,7 @@ export default function MusicPage() {
 
   const visibleSongs = useMemo(() => {
     const q = query.trim();
-    // お気に入り表示・検索中はアーティスト絞り込みを外す (134 曲から探しやすく)。
+    // お気に入り表示・検索中はアーティスト絞り込みを外す (141 曲から探しやすく)。
     const base = selectedPlaylist
       ? selectedPlaylist.songIds
           .map((id) => getMusicSong(id))

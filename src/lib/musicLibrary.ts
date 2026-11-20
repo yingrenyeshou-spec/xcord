@@ -1,5 +1,5 @@
 // ミュージック (多アーティスト) の曲ライブラリ。
-// ILLIT + aespa + H2H + IVE + NewJeans + 新規 12 アーティストの全曲を
+// ILLIT + aespa + H2H + IVE + NewJeans + 新規 16 アーティストの全曲を
 // 1 つの一覧にする。
 // ILLIT のデータは illitBgm.ts (ILLIT_SONGS・BPM・関数名はそのまま)、
 // 他アーティストは各ファイル (aespaBgm.ts / h2hBgm.ts / iveBgm.ts /
@@ -27,6 +27,9 @@ import { GENIN_SONGS } from "./geninBgm";
 import { TWS_SONGS } from "./twsBgm";
 import { ISSUE_SONGS } from "./issueBgm";
 import { TWICE_SONGS } from "./twiceBgm";
+import { ATEEZ_SONGS } from "./ateezBgm";
+import { A2O_SONGS } from "./a2oBgm";
+import { NEWS_SONGS } from "./newsBgm";
 
 export type MusicArtistId =
   | "illit"
@@ -46,7 +49,10 @@ export type MusicArtistId =
   | "genin"
   | "tws"
   | "issue"
-  | "twice";
+  | "twice"
+  | "ateez"
+  | "a2o"
+  | "news";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -187,6 +193,27 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     gradient: "linear-gradient(135deg, #ec4899, #9d174d)",
     blurb: "「What is Love?」「FANCY」など 15 曲、原曲音源で聴けます。",
   },
+  {
+    id: "ateez",
+    name: "ATEEZ",
+    color: "#f43f5e",
+    gradient: "linear-gradient(135deg, #f43f5e, #7c3aed)",
+    blurb: "「BAD」「BOUNCY (K-HOT CHILLI PEPPERS)」2 曲、原曲音源で聴けます。「She So Bad」は「BAD」のサビのフレーズです。",
+  },
+  {
+    id: "a2o",
+    name: "A2O MAY",
+    color: "#38bdf8",
+    gradient: "linear-gradient(135deg, #38bdf8, #f472b6)",
+    blurb: "「BOSS」「Under My Skin (A2O)」「B.B.B」3 曲、原曲音源で聴けます。",
+  },
+  {
+    id: "news",
+    name: "NEWS",
+    color: "#f59e0b",
+    gradient: "linear-gradient(135deg, #facc15, #dc2626)",
+    blurb: "「チャンカパーナ」「weeeek」2 曲、原曲音源で聴けます。",
+  },
 ];
 
 export function getMusicArtist(id: MusicArtistId): MusicArtist {
@@ -200,7 +227,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 = 119)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 15 + ATEEZ 2 + A2O 3 + NEWS 2 = 141)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
@@ -220,6 +247,9 @@ export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(TWS_SONGS, "tws"),
   ...withArtist(ISSUE_SONGS, "issue"),
   ...withArtist(TWICE_SONGS, "twice"),
+  ...withArtist(ATEEZ_SONGS, "ateez"),
+  ...withArtist(A2O_SONGS, "a2o"),
+  ...withArtist(NEWS_SONGS, "news"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */
