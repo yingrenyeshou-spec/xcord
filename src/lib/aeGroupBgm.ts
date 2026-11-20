@@ -39,4 +39,5 @@ function s(
 
 export const AE_GROUP_SONGS: IllitSong[] = [
   s("ae-group-emotion", "Emotion", "Emotion", 2026, "A major", 190, 187, "/ae-group-audio/emotion.opus.b64", "/ae-group-audio/emotion.jpg"),
+  s("ae-group-beginning", "《A》BEGINNING", "《A》BEGINNING", 2024, "F# minor (推定)", 125, 234, "/ae-group-audio/beginning.opus.b64", "/ae-group-audio/beginning.jpg"),
 ];

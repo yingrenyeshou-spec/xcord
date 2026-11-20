@@ -31,6 +31,9 @@ import { TWICE_SONGS } from "./twiceBgm";
 import { ATEEZ_SONGS } from "./ateezBgm";
 import { A2O_SONGS } from "./a2oBgm";
 import { NEWS_SONGS } from "./newsBgm";
+import { YOASOBI_SONGS } from "./yoasobiBgm";
+import { RIIZE_SONGS } from "./riizeBgm";
+import { LESSERA_SONGS } from "./lesseraBgm";
 import { versionedAudioUrl } from "./audioCacheVersion";
 
 export type IllitSongId = string;
@@ -1659,6 +1662,9 @@ export const ALL_BGM_SONGS: IllitSong[] = [
   ...ATEEZ_SONGS,
   ...A2O_SONGS,
   ...NEWS_SONGS,
+  ...YOASOBI_SONGS,
+  ...RIIZE_SONGS,
+  ...LESSERA_SONGS,
 ];
 
 /** 今すぐ再生できる曲 (原曲音源があるか、シンセデータがあるもの) の id。

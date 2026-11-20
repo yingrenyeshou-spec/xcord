@@ -41,4 +41,5 @@ function s(
 
 export const TWS_SONGS: IllitSong[] = [
   s("tws-call-my-name", "Call My Name", "TO US", 2026, "E major (推定)", 166, 158, "/tws-audio/call-my-name.opus.b64", "/tws-audio/call-my-name.jpg"),
+  s("tws-overdrive", "OVERDRIVE", "play hard", 2025, "Eb major (推定)", 104, 160, "/tws-audio/overdrive.opus.b64", "/tws-audio/overdrive.jpg"),
 ];

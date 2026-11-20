@@ -73,6 +73,8 @@ export const H2H_SONGS: IllitSong[] = [
   s("h2h-blue-moon", "Blue Moon", "FOCUS", 2025, "A♭ major", 95, 177, "/h2h-audio/blue-moon.opus.b64", "/h2h-audio/blue-moon.jpg"),
   s("h2h-butterflies", "Butterflies", "The Chase", 2025, "C♯ minor", 88, 177, "/h2h-audio/butterflies.opus.b64", "/h2h-audio/butterflies.jpg"),
   s("h2h-candy-box-lover", "Candy Box Lover", "Candy Box Lover", 2026, "A minor (推定)", 128, 175, "/h2h-audio/candy-box-lover.opus.b64", "/h2h-audio/candy-box-lover.jpg"),
+  s("h2h-baby-steps", "Baby Steps", "Lemon Tang", 2026, "A minor (推定)", 142, 171, "/h2h-audio/baby-steps.opus.b64", "/h2h-audio/baby-steps.jpg"),
+  s("h2h-next-chapter", "Next Chapter", "Next Chapter", 2026, "A minor (推定)", 133, 179, "/h2h-audio/next-chapter.opus.b64", "/h2h-audio/next-chapter.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

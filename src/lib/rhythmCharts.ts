@@ -3,7 +3,7 @@
 // 曲だけを自動で拾う (音源が増えればリストにも自動で増える)。
 // aespa / H2H / IVE / NewJeans 以外のアーティストも原曲音源が
 // public/<group>-audio/ に入ったら *_RHYTHM_SONGS に同じ形で追加する
-// (ミュージックの多アーティスト対応と同じ 21 アーティスト構成)。
+// (ミュージックの多アーティスト対応と同じ 24 アーティスト構成)。
 // 譜面は BPM と曲長から自動生成 (決定的な疑似乱数で毎回同じ譜面)。
 // ノーツは 16 分グリッド上にのみ置き、各小節のダウンビートには必ず
 // ノーツを置く (拍に合う譜面)。ロングは 1 拍・2 拍の長さ。
@@ -35,6 +35,9 @@ export type RhythmGroup =
   | "ateez"
   | "a2o"
   | "news"
+  | "yoasobi"
+  | "riize"
+  | "lessera"
 ;
 
 export interface RhythmGroupMeta {
@@ -195,6 +198,27 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     gradient: "linear-gradient(135deg,#facc15 0%,#f97316 55%,#dc2626 100%)",
     accent: "#f59e0b",
   },
+  yoasobi: {
+    id: "yoasobi",
+    label: "YOASOBI",
+    artist: "YOASOBI",
+    gradient: "linear-gradient(135deg,#ef4444 0%,#b91c1c 55%,#7f1d1d 100%)",
+    accent: "#ef4444",
+  },
+  riize: {
+    id: "riize",
+    label: "RIIZE",
+    artist: "RIIZE",
+    gradient: "linear-gradient(135deg,#fb923c 0%,#ea580c 55%,#9a3412 100%)",
+    accent: "#ea580c",
+  },
+  lessera: {
+    id: "lessera",
+    label: "LE SSERAFIM",
+    artist: "LE SSERAFIM",
+    gradient: "linear-gradient(135deg,#1e40af 0%,#3b82f6 55%,#0f172a 100%)",
+    accent: "#3b82f6",
+  },
 };
 
 export type RhythmDifficulty = "easy" | "normal" | "hard" | "expert";
@@ -244,6 +268,8 @@ export const AESPA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "aespa-hot-mess", group: "aespa", title: "Hot Mess", bpm: 128, durationSec: 150, audioFile: "/aespa-audio/hot-mess.opus.b64" },
   { id: "aespa-dirty-work", group: "aespa", title: "Dirty Work", bpm: 124, durationSec: 150, audioFile: "/aespa-audio/dirty-work.opus.b64" },
   { id: "aespa-rich-man", group: "aespa", title: "Rich Man", bpm: 122, durationSec: 150, audioFile: "/aespa-audio/rich-man.opus.b64" },
+  { id: "aespa-lemonade", group: "aespa", title: "LEMONADE", bpm: 128, durationSec: 191, audioFile: "/aespa-audio/lemonade.opus.b64" },
+  { id: "aespa-drift", group: "aespa", title: "Drift", bpm: 200, durationSec: 177, audioFile: "/aespa-audio/drift.opus.b64" },
 ];
 
 /** Hearts2Hearts の曲。原曲音源が public/h2h-audio/ に入ったらここに追加する。
@@ -265,6 +291,8 @@ export const H2H_RHYTHM_SONGS: RhythmSong[] = [
   { id: "h2h-lemon-tang-jp", group: "h2h", title: "Lemon Tang (Japanese Ver.)", bpm: 125, durationSec: 161, audioFile: "/h2h-audio/lemon-tang-jp.opus.b64" },
   { id: "h2h-rude-jp", group: "h2h", title: "RUDE! (Japanese Ver.)", bpm: 128, durationSec: 196, audioFile: "/h2h-audio/rude-jp.opus.b64" },
   { id: "h2h-candy-box-lover", group: "h2h", title: "Candy Box Lover", bpm: 128, durationSec: 175, audioFile: "/h2h-audio/candy-box-lover.opus.b64" },
+  { id: "h2h-baby-steps", group: "h2h", title: "Baby Steps", bpm: 142, durationSec: 171, audioFile: "/h2h-audio/baby-steps.opus.b64" },
+  { id: "h2h-next-chapter", group: "h2h", title: "Next Chapter", bpm: 133, durationSec: 179, audioFile: "/h2h-audio/next-chapter.opus.b64" },
 ];
 
 /** IVE の曲。原曲音源が public/ive-audio/ に入ったらここに追加する。
@@ -290,6 +318,8 @@ export const IVE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ive-girls-girls-girls", group: "ive", title: "Girls Girls Girls", bpm: 100, durationSec: 159, audioFile: "/ive-audio/girls-girls-girls.opus.b64" },
   { id: "ive-crumbs", group: "ive", title: "CRUMBS", bpm: 130, durationSec: 185, audioFile: "/ive-audio/crumbs.opus.b64" },
   { id: "ive-bang-bang", group: "ive", title: "BANG BANG", bpm: 152, durationSec: 174, audioFile: "/ive-audio/bang-bang.opus.b64" },
+  { id: "ive-blackhole", group: "ive", title: "BLACKHOLE", bpm: 126, durationSec: 194, audioFile: "/ive-audio/blackhole.opus.b64" },
+  { id: "ive-fireworks", group: "ive", title: "Fireworks", bpm: 132, durationSec: 180, audioFile: "/ive-audio/fireworks.opus.b64" },
 ];
 
 /** NewJeans の曲。原曲音源が public/newjeans-audio/ に入ったらここに追加する。
@@ -321,6 +351,7 @@ export const ICHIJO_YUU_RHYTHM_SONGS: RhythmSong[] = [
 /** Vaundy の曲。原曲音源が public/vaundy-audio/ に入ったらここに追加する。 */
 export const VAUNDY_RHYTHM_SONGS: RhythmSong[] = [
   { id: "vaundy-shiawase", group: "vaundy", title: "しわあわせ", bpm: 80, durationSec: 255, audioFile: "/vaundy-audio/shiawase.opus.b64", audioParts: 2 },
+  { id: "vaundy-kaiju-no-hanauta", group: "vaundy", title: "怪獣の花唄", bpm: 150, durationSec: 225, audioFile: "/vaundy-audio/kaiju-no-hanauta.opus.b64" },
 ];
 
 /** Ayumu Imazu の曲。原曲音源が public/ayumu-imazu-audio/ に入ったらここに追加する。 */
@@ -332,31 +363,37 @@ export const AYUMU_IMAZU_RHYTHM_SONGS: RhythmSong[] = [
 export const MRS_GREEN_APPLE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "mrs-green-apple-cinderella", group: "mrs-green-apple", title: "シンデレラ", bpm: 135, durationSec: 275, audioFile: "/mrs-green-apple-audio/cinderella.opus.b64", audioParts: 2 },
   { id: "mrs-green-apple-wanted-wanted", group: "mrs-green-apple", title: "WanteD! WanteD!", bpm: 160, durationSec: 213, audioFile: "/mrs-green-apple-audio/wanted-wanted.opus.b64" },
+  { id: "mrs-green-apple-dance-hall", group: "mrs-green-apple", title: "ダンスホール", bpm: 110, durationSec: 203, audioFile: "/mrs-green-apple-audio/dance-hall.opus.b64" },
 ];
 
 /** M!LK の曲。原曲音源が public/milk-audio/ に入ったらここに追加する。 */
 export const MILK_RHYTHM_SONGS: RhythmSong[] = [
   { id: "milk-zattsu-choujou", group: "milk", title: "ザッツ!超常", bpm: 152, durationSec: 203, audioFile: "/milk-audio/zattsu-choujou.opus.b64" },
+  { id: "milk-iijan", group: "milk", title: "イイじゃん", bpm: 135, durationSec: 198, audioFile: "/milk-audio/iijan.opus.b64" },
 ];
 
 /** BE:FIRST の曲。原曲音源が public/befirst-audio/ に入ったらここに追加する。 */
 export const BEFIRST_RHYTHM_SONGS: RhythmSong[] = [
   { id: "befirst-now-u-know", group: "befirst", title: "NOW U KNOW", bpm: 100, durationSec: 187, audioFile: "/befirst-audio/now-u-know.opus.b64" },
+  { id: "befirst-boom-boom-back", group: "befirst", title: "Boom Boom Back", bpm: 100, durationSec: 188, audioFile: "/befirst-audio/boom-boom-back.opus.b64" },
 ];
 
 /** XG の曲。原曲音源が public/xg-audio/ に入ったらここに追加する。 */
 export const XG_RHYTHM_SONGS: RhythmSong[] = [
   { id: "xg-depends", group: "xg", title: "DEPENDS", bpm: 111, durationSec: 195, audioFile: "/xg-audio/depends.opus.b64" },
+  { id: "xg-shooting-star", group: "xg", title: "SHOOTING STAR", bpm: 163, durationSec: 204, audioFile: "/xg-audio/shooting-star.opus.b64" },
 ];
 
 /** Aぇ! group の曲。原曲音源が public/ae-group-audio/ に入ったらここに追加する。 */
 export const AE_GROUP_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ae-group-emotion", group: "ae-group", title: "Emotion", bpm: 190, durationSec: 187, audioFile: "/ae-group-audio/emotion.opus.b64" },
+  { id: "ae-group-beginning", group: "ae-group", title: "《A》BEGINNING", bpm: 125, durationSec: 234, audioFile: "/ae-group-audio/beginning.opus.b64" },
 ];
 
 /** HANA の曲。原曲音源が public/hana-audio/ に入ったらここに追加する。 */
 export const HANA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "hana-slidin", group: "hana", title: "Slidin", bpm: 150, durationSec: 159, audioFile: "/hana-audio/slidin.opus.b64" },
+  { id: "hana-rose", group: "hana", title: "ROSE", bpm: 83, durationSec: 166, audioFile: "/hana-audio/rose.opus.b64" },
 ];
 
 /** 原因は自分にある。 の曲。原曲音源が public/genin-audio/ に入ったらここに追加する。 */
@@ -367,6 +404,7 @@ export const GENIN_RHYTHM_SONGS: RhythmSong[] = [
 /** TWS の曲。原曲音源が public/tws-audio/ に入ったらここに追加する。 */
 export const TWS_RHYTHM_SONGS: RhythmSong[] = [
   { id: "tws-call-my-name", group: "tws", title: "Call My Name", bpm: 166, durationSec: 158, audioFile: "/tws-audio/call-my-name.opus.b64" },
+  { id: "tws-overdrive", group: "tws", title: "OVERDRIVE", bpm: 104, durationSec: 160, audioFile: "/tws-audio/overdrive.opus.b64" },
 ];
 
 /** IS:SUE の曲。原曲音源が public/issue-audio/ に入ったらここに追加する。 */
@@ -392,11 +430,13 @@ export const TWICE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "twice-this-is-for", group: "twice", title: "THIS IS FOR", bpm: 224, durationSec: 132, audioFile: "/twice-audio/this-is-for.opus.b64" },
   { id: "twice-set-me-free", group: "twice", title: "SET ME FREE", bpm: 132, durationSec: 182, audioFile: "/twice-audio/set-me-free.opus.b64" },
   { id: "twice-moonlight-sunrise", group: "twice", title: "MOONLIGHT SUNRISE", bpm: 100, durationSec: 180, audioFile: "/twice-audio/moonlight-sunrise.opus.b64" },
+  { id: "twice-takedown", group: "twice", title: "TAKEDOWN", bpm: 140, durationSec: 181, audioFile: "/twice-audio/takedown.opus.b64" },
 ];
 /** ATEEZ の曲。原曲音源が public/ateez-audio/ に入ったらここに追加する。 */
 export const ATEEZ_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ateez-bad", group: "ateez", title: "BAD", bpm: 124, durationSec: 156, audioFile: "/ateez-audio/bad.opus.b64" },
   { id: "ateez-bouncy", group: "ateez", title: "BOUNCY (K-HOT CHILLI PEPPERS)", bpm: 100, durationSec: 187, audioFile: "/ateez-audio/bouncy.opus.b64" },
+  { id: "ateez-drip", group: "ateez", title: "Drip", bpm: 158, durationSec: 191, audioFile: "/ateez-audio/drip.opus.b64" },
 ];
 
 /** A2O MAY の曲。原曲音源が public/a2o-audio/ に入ったらここに追加する。 */
@@ -404,12 +444,33 @@ export const A2O_RHYTHM_SONGS: RhythmSong[] = [
   { id: "a2o-boss", group: "a2o", title: "BOSS", bpm: 110, durationSec: 176, audioFile: "/a2o-audio/boss.opus.b64" },
   { id: "a2o-under-my-skin", group: "a2o", title: "Under My Skin (A2O)", bpm: 100, durationSec: 214, audioFile: "/a2o-audio/under-my-skin.opus.b64" },
   { id: "a2o-bbb", group: "a2o", title: "B.B.B (Bigger Badder Better) (feat. A2O LTG)", bpm: 108, durationSec: 216, audioFile: "/a2o-audio/bbb.opus.b64" },
+  { id: "a2o-love-got-me-ooh", group: "a2o", title: "Love Got Me Ooh", bpm: 196, durationSec: 174, audioFile: "/a2o-audio/love-got-me-ooh.opus.b64" },
 ];
 
 /** NEWS の曲。原曲音源が public/news-audio/ に入ったらここに追加する。 */
 export const NEWS_RHYTHM_SONGS: RhythmSong[] = [
   { id: "news-chankapana", group: "news", title: "チャンカパーナ", bpm: 130, durationSec: 286, audioFile: "/news-audio/chankapana.opus.b64", audioParts: 2 },
   { id: "news-weeeek", group: "news", title: "weeeek", bpm: 110, durationSec: 232, audioFile: "/news-audio/weeeek.opus.b64" },
+];
+
+/** YOASOBI の曲。原曲音源が public/yoasobi-audio/ に入ったらここに追加する。 */
+export const YOASOBI_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "yoasobi-idol", group: "yoasobi", title: "アイドル", bpm: 166, durationSec: 213, audioFile: "/yoasobi-audio/idol.opus.b64" },
+];
+
+/** RIIZE の曲。原曲音源が public/riize-audio/ に入ったらここに追加する。 */
+export const RIIZE_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "riize-love-119", group: "riize", title: "Love 119", bpm: 99, durationSec: 174, audioFile: "/riize-audio/love-119.opus.b64" },
+];
+
+/** LE SSERAFIM の曲。原曲音源が public/lessera-audio/ に入ったらここに追加する。 */
+export const LESSERA_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "lessera-fearless", group: "lessera", title: "FEARLESS", bpm: 104, durationSec: 169, audioFile: "/lessera-audio/fearless.opus.b64" },
+  { id: "lessera-antifragile", group: "lessera", title: "ANTIFRAGILE", bpm: 105, durationSec: 185, audioFile: "/lessera-audio/antifragile.opus.b64" },
+  { id: "lessera-perfect-night", group: "lessera", title: "Perfect Night", bpm: 136, durationSec: 159, audioFile: "/lessera-audio/perfect-night.opus.b64" },
+  { id: "lessera-easy", group: "lessera", title: "EASY", bpm: 165, durationSec: 165, audioFile: "/lessera-audio/easy.opus.b64" },
+  { id: "lessera-crazy", group: "lessera", title: "CRAZY", bpm: 130, durationSec: 165, audioFile: "/lessera-audio/crazy.opus.b64" },
+  { id: "lessera-hot", group: "lessera", title: "HOT", bpm: 128, durationSec: 144, audioFile: "/lessera-audio/hot.opus.b64" },
 ];
 
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
@@ -444,6 +505,9 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...ATEEZ_RHYTHM_SONGS,
   ...A2O_RHYTHM_SONGS,
   ...NEWS_RHYTHM_SONGS,
+  ...YOASOBI_RHYTHM_SONGS,
+  ...RIIZE_RHYTHM_SONGS,
+  ...LESSERA_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -471,6 +535,31 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "mrs-green-apple-dance-hall": { durationSec: 194, offsetMs: 900 },
+  "vaundy-kaiju-no-hanauta": { durationSec: 219, offsetMs: 600 },
+  "befirst-boom-boom-back": { durationSec: 183, offsetMs: 0 },
+  "tws-overdrive": { durationSec: 159, offsetMs: 300 },
+  "hana-rose": { durationSec: 163, offsetMs: 500 },
+  "xg-shooting-star": { durationSec: 200, offsetMs: 500 },
+  "milk-iijan": { durationSec: 195, offsetMs: 800 },
+  "ae-group-beginning": { durationSec: 230, offsetMs: 2500 },
+  "yoasobi-idol": { durationSec: 211, offsetMs: 300 },
+  "riize-love-119": { durationSec: 169, offsetMs: 900 },
+  "ive-blackhole": { durationSec: 188, offsetMs: 200 },
+  "ive-fireworks": { durationSec: 175, offsetMs: 600 },
+  "h2h-baby-steps": { durationSec: 165, offsetMs: 2300 },
+  "h2h-next-chapter": { durationSec: 169, offsetMs: 1600 },
+  "aespa-lemonade": { durationSec: 185, offsetMs: 100 },
+  "aespa-drift": { durationSec: 176, offsetMs: 100 },
+  "twice-takedown": { durationSec: 175, offsetMs: 1100 },
+  "ateez-drip": { durationSec: 179, offsetMs: 300 },
+  "a2o-love-got-me-ooh": { durationSec: 161, offsetMs: 1500 },
+  "lessera-fearless": { durationSec: 167, offsetMs: 340 },
+  "lessera-antifragile": { durationSec: 184, offsetMs: 230 },
+  "lessera-perfect-night": { durationSec: 156, offsetMs: 240 },
+  "lessera-easy": { durationSec: 164, offsetMs: 230 },
+  "lessera-crazy": { durationSec: 163, offsetMs: 250 },
+  "lessera-hot": { durationSec: 143, offsetMs: 260 },
   "ateez-bad": { durationSec: 153, offsetMs: 200 },
   "ateez-bouncy": { durationSec: 184, offsetMs: 2000 },
   "a2o-boss": { durationSec: 173, offsetMs: 500 },
@@ -1304,17 +1393,21 @@ export const CHORUS_PREVIEW_SEC = 15;
 export const CHORUS_START_SEC: Record<string, number> = {
   "a2o-bbb": 54.0,
   "a2o-boss": 37.5,
+  "a2o-love-got-me-ooh": 144.0,
   "a2o-under-my-skin": 176.5,
+  "ae-group-beginning": 212.0,
   "ae-group-emotion": 158.5,
   "aespa-armageddon": 163.0,
   "aespa-better-things": 110.0,
   "aespa-black-mamba": 104.5,
   "aespa-dirty-work": 137.0,
   "aespa-drama": 174.5,
+  "aespa-drift": 146.0,
   "aespa-girls": 210.5,
   "aespa-hold-on-tight": 92.5,
   "aespa-hot-mess": 104.5,
   "aespa-illusion": 123.0,
+  "aespa-lemonade": 154.0,
   "aespa-next-level": 44.5,
   "aespa-rich-man": 161.5,
   "aespa-savage": 206.0,
@@ -1325,9 +1418,11 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "almond-chocolate": 163.5,
   "ateez-bad": 38.5,
   "ateez-bouncy": 61.0,
+  "ateez-drip": 51.0,
   "ayumu-imazu-musubi": 106.0,
   "baby-its-both": 103.5,
   "bamsopoong": 92.5,
+  "befirst-boom-boom-back": 146.0,
   "befirst-now-u-know": 98.5,
   "bubee": 143.0,
   "cherish": 136.5,
@@ -1335,6 +1430,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "genin-lovelyson": 52.5,
   "grwm": 65.5,
   "h2h-apple-pie": 156.5,
+  "h2h-baby-steps": 50.0,
   "h2h-blue-moon": 132.5,
   "h2h-butterflies": 98.5,
   "h2h-candy-box-lover": 146.0,
@@ -1345,11 +1441,13 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "h2h-lemon-tang": 44.0,
   "h2h-lemon-tang-jp": 129.5,
   "h2h-moonride": 99.5,
+  "h2h-next-chapter": 59.0,
   "h2h-pretty-please": 167.0,
   "h2h-rude": 167.0,
   "h2h-rude-jp": 166.0,
   "h2h-style": 182.5,
   "h2h-the-chase": 32.5,
+  "hana-rose": 85.0,
   "hana-slidin": 69.5,
   "i-got-your-back": 74.0,
   "ichijo-yuu-tamagawa": 174.0,
@@ -1362,9 +1460,11 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "ive-attitude": 53.5,
   "ive-baddie": 46.5,
   "ive-bang-bang": 108.0,
+  "ive-blackhole": 158.0,
   "ive-crumbs": 111.5,
   "ive-either-way": 41.0,
   "ive-eleven": 143.0,
+  "ive-fireworks": 149.5,
   "ive-girls-girls-girls": 34.5,
   "ive-glow-motion": 100.5,
   "ive-heya": 57.5,
@@ -1379,15 +1479,23 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "ive-xoxz": 83.5,
   "iykyk": 105.0,
   "jellyous": 46.5,
+  "lessera-antifragile": 154.0,
+  "lessera-crazy": 122.0,
+  "lessera-easy": 130.0,
+  "lessera-fearless": 148.0,
+  "lessera-hot": 37.0,
+  "lessera-perfect-night": 126.0,
   "little-monster": 83.0,
   "love-older-you": 102.5,
   "lucky-girl-syndrome": 114.0,
   "magnetic": 37.0,
   "mamihlapinatapai": 43.0,
   "midnight-fiction": 30.5,
+  "milk-iijan": 120.5,
   "milk-zattsu-choujou": 167.0,
   "more": 55.0,
   "mrs-green-apple-cinderella": 227.5,
+  "mrs-green-apple-dance-hall": 173.0,
   "mrs-green-apple-wanted-wanted": 18.0,
   "my-world": 30.5,
   "newjeans-asap": 57.0,
@@ -1415,6 +1523,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "paw-paw": 119.5,
   "pimple": 127.5,
   "pop": 47.0,
+  "riize-love-119": 110.0,
   "secret-quest": 112.0,
   "see-u-tonight": 15.5,
   "sunday-morning": 42.5,
@@ -1433,6 +1542,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "twice-one-spark": 111.5,
   "twice-set-me-free": 42.5,
   "twice-strategy": 57.5,
+  "twice-takedown": 151.0,
   "twice-talk-that-talk": 147.5,
   "twice-the-feels": 173.5,
   "twice-this-is-for": 85.5,
@@ -1440,8 +1550,12 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "twice-what-is-love": 161.0,
   "twice-yes-or-yes": 145.0,
   "tws-call-my-name": 101.0,
+  "tws-overdrive": 96.5,
+  "vaundy-kaiju-no-hanauta": 142.0,
   "vaundy-shiawase": 171.5,
   "xg-depends": 93.0,
+  "xg-shooting-star": 106.0,
+  "yoasobi-idol": 99.0,
   "youre-under-arrest": 143.5,
 };
 const chorusCache = new Map<string, number>();

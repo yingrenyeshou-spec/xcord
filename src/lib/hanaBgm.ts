@@ -39,4 +39,5 @@ function s(
 
 export const HANA_SONGS: IllitSong[] = [
   s("hana-slidin", "Slidin", "Slidin", 2026, "F♯ major", 150, 159, "/hana-audio/slidin.opus.b64", "/hana-audio/slidin.jpg"),
+  s("hana-rose", "ROSE", "ROSE", 2025, "A minor (推定)", 83, 166, "/hana-audio/rose.opus.b64", "/hana-audio/rose.jpg"),
 ];

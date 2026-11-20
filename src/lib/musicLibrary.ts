@@ -1,5 +1,5 @@
 // ミュージック (多アーティスト) の曲ライブラリ。
-// ILLIT + aespa + H2H + IVE + NewJeans + 新規 16 アーティストの全曲を
+// ILLIT + aespa + H2H + IVE + NewJeans + 新規 19 アーティストの全曲を
 // 1 つの一覧にする。
 // ILLIT のデータは illitBgm.ts (ILLIT_SONGS・BPM・関数名はそのまま)、
 // 他アーティストは各ファイル (aespaBgm.ts / h2hBgm.ts / iveBgm.ts /
@@ -30,6 +30,9 @@ import { TWICE_SONGS } from "./twiceBgm";
 import { ATEEZ_SONGS } from "./ateezBgm";
 import { A2O_SONGS } from "./a2oBgm";
 import { NEWS_SONGS } from "./newsBgm";
+import { YOASOBI_SONGS } from "./yoasobiBgm";
+import { RIIZE_SONGS } from "./riizeBgm";
+import { LESSERA_SONGS } from "./lesseraBgm";
 
 export type MusicArtistId =
   | "illit"
@@ -52,7 +55,10 @@ export type MusicArtistId =
   | "twice"
   | "ateez"
   | "a2o"
-  | "news";
+  | "news"
+  | "yoasobi"
+  | "riize"
+  | "lessera";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -214,6 +220,27 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     gradient: "linear-gradient(135deg, #facc15, #dc2626)",
     blurb: "「チャンカパーナ」「weeeek」2 曲、原曲音源で聴けます。",
   },
+  {
+    id: "yoasobi",
+    name: "YOASOBI",
+    color: "#c026d3",
+    gradient: "linear-gradient(135deg, #c026d3, #9333ea)",
+    blurb: "Ayaseとikuraによる音楽ユニット。「アイドル」はTVアニメOP、Billboard Japan Hot 100で21週連続首位の記録的ヒット。",
+  },
+  {
+    id: "riize",
+    name: "RIIZE",
+    color: "#15803d",
+    gradient: "linear-gradient(135deg, #15803d, #166534)",
+    blurb: "SMエンタテインメントのボーイズグループ。「Love 119」はiTunesトップソング9ヶ国で1位のヒット曲。日本語版も2024-01-24に配信。",
+  },
+  {
+    id: "lessera",
+    name: "LE SSERAFIM",
+    color: "#1e40af",
+    gradient: "linear-gradient(135deg, #1e40af, #0f172a)",
+    blurb: "「FEARLESS」「ANTIFRAGILE」「Perfect Night」「EASY」「CRAZY」「HOT」6曲、原曲音源で聴けます。",
+  },
 ];
 
 export function getMusicArtist(id: MusicArtistId): MusicArtist {
@@ -227,7 +254,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 15 + ATEEZ 2 + A2O 3 + NEWS 2 = 141)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 15 + ATEEZ 2 + A2O 3 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 = 167)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
@@ -250,6 +277,9 @@ export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ATEEZ_SONGS, "ateez"),
   ...withArtist(A2O_SONGS, "a2o"),
   ...withArtist(NEWS_SONGS, "news"),
+  ...withArtist(YOASOBI_SONGS, "yoasobi"),
+  ...withArtist(RIIZE_SONGS, "riize"),
+  ...withArtist(LESSERA_SONGS, "lessera"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */

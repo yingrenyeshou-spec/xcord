@@ -63,6 +63,8 @@ export const IVE_SONGS: IllitSong[] = [
   s("ive-attitude", "ATTITUDE", "IVE EMPATHY", 2025, "C♯ major", 118, 195, "/ive-audio/attitude.opus.b64", "/ive-audio/attitude.jpg"),
   s("ive-tko", "TKO", "IVE EMPATHY", 2025, "B minor", 105, 186, "/ive-audio/tko.opus.b64", "/ive-audio/tko.jpg"),
   s("ive-xoxz", "XOXZ", "IVE SECRET", 2025, "A♭ major", 98, 154, "/ive-audio/xoxz.opus.b64", "/ive-audio/xoxz.jpg"),
+  s("ive-blackhole", "BLACKHOLE", "REVIVE+", 2026, "A minor (推定)", 126, 194, "/ive-audio/blackhole.opus.b64", "/ive-audio/blackhole.jpg"),
+  s("ive-fireworks", "Fireworks", "REVIVE+", 2026, "D major (推定)", 132, 180, "/ive-audio/fireworks.opus.b64", "/ive-audio/fireworks.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

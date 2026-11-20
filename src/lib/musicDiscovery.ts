@@ -139,16 +139,24 @@ const ARTIST_ALIASES: Partial<Record<MusicArtistId, string[]>> = {
   tws: ["トゥアス"],
   issue: ["イッシュー", "is:sue"],
   twice: ["トゥワイス"],
+  yoasobi: ["ヨアソビ"],
+  riize: ["ライズ"],
+  lessera: ["ルセラフィム", "ルセラ"],
 };
 
 /** 日本語タイトルの曲の読み (ひらがなで打っても見つかるように)。 */
 const SONG_READINGS: Record<string, string[]> = {
+  "ae-group-beginning": ["びぎにんぐ"],
   "ayumu-imazu-musubi": ["むすび"],
   "genin-lovelyson": ["らぶりーずん"],
   "ichijo-yuu-tamagawa": ["たまがわでこいしたい", "たまがわ"],
+  "milk-iijan": ["いいじゃん"],
   "milk-zattsu-choujou": ["ざっつちょうじょう"],
   "mrs-green-apple-cinderella": ["しんでれら"],
+  "mrs-green-apple-dance-hall": ["だんすほーる"],
+  "vaundy-kaiju-no-hanauta": ["かいじゅうのはなうた"],
   "vaundy-shiawase": ["しわあわせ"],
+  "yoasobi-idol": ["あいどる"],
 };
 
 /** 曲が検索クエリに合うか (曲名・読み・アルバム・キー・アーティスト名・別表記・曲 id)。 */
