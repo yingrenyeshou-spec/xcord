@@ -1,0 +1,281 @@
+// /music の「探しやすさ」と「おすすめ」。
+// お気に入り・再生履歴は localStorage にだけ保存する (サーバーには送らない)。
+// リズムゲームのプレイは、リズムゲーム本体が既に保存しているベストスコア
+// (xcord:rhythm:best:<songId>:<difficulty>) を読むだけ (書き込みなし)。
+import {
+  getMusicArtist,
+  getMusicSong,
+  getMusicSongsByArtist,
+  isMusicSongPlayable,
+  type MusicArtistId,
+  type MusicSong,
+} from "./musicLibrary";
+
+const FAVORITES_KEY = "xcord:music-favorites";
+const HISTORY_KEY = "xcord:music-history";
+/** 再生履歴は最大 200 曲まで (古いものから捨てる)。 */
+const HISTORY_MAX_SONGS = 200;
+
+export interface PlayHistoryEntry {
+  /** 再生回数。 */
+  count: number;
+  /** 最後に再生した時刻 (ms)。 */
+  lastPlayedAt: number;
+}
+
+export type PlayHistory = Record<string, PlayHistoryEntry>;
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return fallback;
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key: string, value: unknown): void {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* 保存できなくても表示は続ける */
+  }
+}
+
+// ---- お気に入り ----
+
+/** お気に入りの曲 id 一覧 (保存順)。 */
+export function loadFavorites(): string[] {
+  const list = readJson<string[]>(FAVORITES_KEY, []);
+  if (!Array.isArray(list)) return [];
+  return list.filter((id) => typeof id === "string" && !!getMusicSong(id));
+}
+
+export function saveFavorites(ids: string[]): void {
+  writeJson(FAVORITES_KEY, ids);
+}
+
+/** お気に入りの追加・解除。新しい一覧を返す。 */
+export function toggleFavorite(ids: string[], songId: string): string[] {
+  if (ids.includes(songId)) return ids.filter((id) => id !== songId);
+  return [...ids, songId];
+}
+
+// ---- 再生履歴 (/music での再生) ----
+
+export function loadPlayHistory(): PlayHistory {
+  const h = readJson<PlayHistory>(HISTORY_KEY, {});
+  if (!h || typeof h !== "object") return {};
+  return h;
+}
+
+/** 1 再生を記録する。曲が変わったときだけ呼ぶこと (連打防止は呼び出し側)。 */
+export function recordMusicPlay(songId: string): void {
+  const h = loadPlayHistory();
+  const prev = h[songId];
+  h[songId] = { count: (prev?.count ?? 0) + 1, lastPlayedAt: Date.now() };
+  const entries = Object.entries(h).sort((a, b) => b[1].lastPlayedAt - a[1].lastPlayedAt);
+  const trimmed: PlayHistory = {};
+  for (const [id, e] of entries.slice(0, HISTORY_MAX_SONGS)) trimmed[id] = e;
+  writeJson(HISTORY_KEY, trimmed);
+}
+
+// ---- リズムゲームで遊んだ曲 (ベストスコアの存在で判定) ----
+
+/** リズムゲームで 1 回でも遊んだ (ベストスコアが残っている) 曲 id。 */
+export function getRhythmPlayedSongIds(): Set<string> {
+  const out = new Set<string>();
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return out;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith("xcord:rhythm:best:")) continue;
+      if (Number(localStorage.getItem(key) ?? 0) <= 0) continue;
+      // xcord:rhythm:best:<songId>:<difficulty>
+      const parts = key.split(":");
+      const songId = parts[3];
+      if (songId && getMusicSong(songId)) out.add(songId);
+    }
+  } catch {
+    /* 読めなくてもおすすめは作れる */
+  }
+  return out;
+}
+
+// ---- 検索の表記ゆれ吸収 ----
+
+/** カタカナ→ひらがな (ア U+30A2 → あ U+3042 の 0x60 ずらし)。 */
+function katakanaToHiragana(s: string): string {
+  return s.replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+
+/** 検索用の正規化：NFKC・小文字化・かな統一・長音除去・区切り文字除去。 */
+export function normalizeSearchText(s: string): string {
+  return katakanaToHiragana(s.normalize("NFKC").toLowerCase())
+    .replace(/ー/g, "")
+    .replace(/[\s\-_・!！?？♡♥'’"“”()（）[\]【】.,、。~〜:：/&+]/g, "");
+}
+
+/** アーティスト名の別表記 (ローマ字・かな・略称)。検索用。 */
+const ARTIST_ALIASES: Partial<Record<MusicArtistId, string[]>> = {
+  illit: ["アイリット"],
+  aespa: ["エスパ"],
+  h2h: ["hearts2hearts", "ハーツトゥーハーツ", "ハーツ2ハーツ"],
+  ive: ["アイヴ", "アイブ"],
+  newjeans: ["ニュージーンズ", "njz"],
+  "ichijo-yuu": ["一条ゆう", "いちじょうゆう"],
+  vaundy: ["バウンディ"],
+  "ayumu-imazu": ["今津歩", "いまづあゆむ"],
+  "mrs-green-apple": ["ミセスグリーンアップル", "ミセス", "mrs", "mga"],
+  milk: ["ミルク"],
+  befirst: ["ビーファースト"],
+  xg: ["エックスジー"],
+  "ae-group": ["aぇgroup", "ええぐるーぷ"],
+  hana: ["ハナ"],
+  genin: ["原因は自分にある", "げんいんはじぶんにある"],
+  tws: ["トゥアス"],
+  issue: ["イッシュー", "is:sue"],
+  twice: ["トゥワイス"],
+};
+
+/** 日本語タイトルの曲の読み (ひらがなで打っても見つかるように)。 */
+const SONG_READINGS: Record<string, string[]> = {
+  "ayumu-imazu-musubi": ["むすび"],
+  "genin-lovelyson": ["らぶりーずん"],
+  "ichijo-yuu-tamagawa": ["たまがわでこいしたい", "たまがわ"],
+  "milk-zattsu-choujou": ["ざっつちょうじょう"],
+  "mrs-green-apple-cinderella": ["しんでれら"],
+  "vaundy-shiawase": ["しわあわせ"],
+};
+
+/** 曲が検索クエリに合うか (曲名・読み・アルバム・キー・アーティスト名・別表記・曲 id)。 */
+export function songMatchesQuery(song: MusicSong, rawQuery: string): boolean {
+  const q = normalizeSearchText(rawQuery.trim());
+  if (!q) return true;
+  const artist = getMusicArtist(song.artist);
+  const haystacks = [
+    song.title,
+    ...(SONG_READINGS[song.id] ?? []),
+    song.album,
+    song.key,
+    song.id,
+    artist.name,
+    artist.id,
+    ...(ARTIST_ALIASES[song.artist] ?? []),
+  ];
+  return haystacks.some((h) => normalizeSearchText(h).includes(q));
+}
+
+// ---- おすすめ ----
+
+/** 履歴がないときの人気曲 (ユーザーの好み：IVE・H2H のタイトル曲、明るくキャッチーな曲を中心に)。 */
+const POPULAR_SONG_IDS = [
+  "magnetic",
+  "aespa-supernova",
+  "h2h-iconic-heart",
+  "ive-looks-can-kill",
+  "twice-what-is-love",
+  "newjeans-how-sweet",
+  "lucky-girl-syndrome",
+  "aespa-whiplash",
+  "h2h-focus",
+  "ive-bang-bang",
+  "twice-fancy",
+  "newjeans-super-shy",
+];
+
+export interface RecommendedSong {
+  song: MusicSong;
+  /** なぜおすすめかの理由 (表示用)。 */
+  reason: string;
+}
+
+/** プレイ傾向・お気に入り・リズムゲームからおすすめを作る。履歴がなければ人気曲。 */
+export function buildRecommendations(): RecommendedSong[] {
+  const history = loadPlayHistory();
+  const favorites = loadFavorites();
+  const rhythmPlayed = getRhythmPlayedSongIds();
+  const hasSignal =
+    Object.keys(history).length > 0 || favorites.length > 0 || rhythmPlayed.size > 0;
+
+  const out: RecommendedSong[] = [];
+  const used = new Set<string>();
+  const push = (song: MusicSong | undefined, reason: string) => {
+    if (!song || used.has(song.id) || !isMusicSongPlayable(song)) return;
+    used.add(song.id);
+    out.push({ song, reason });
+  };
+
+  if (hasSignal) {
+    // (1) よく聴く曲 (再生回数順)。
+    const topPlayed = Object.entries(history)
+      .sort((a, b) => b[1].count - a[1].count || b[1].lastPlayedAt - a[1].lastPlayedAt)
+      .slice(0, 3)
+      .map(([id]) => getMusicSong(id));
+    for (const s of topPlayed) push(s, "よく聴いています");
+
+    // (2) よく聴くアーティストの他の曲。
+    const artistCounts = new Map<MusicArtistId, number>();
+    for (const [id, h] of Object.entries(history)) {
+      const s = getMusicSong(id);
+      if (!s) continue;
+      artistCounts.set(s.artist, (artistCounts.get(s.artist) ?? 0) + h.count);
+    }
+    const topArtist = [...artistCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (topArtist) {
+      for (const s of getMusicSongsByArtist(topArtist)) {
+        if (out.length >= 8) break;
+        push(s, `${getMusicArtist(topArtist).name}をよく聴いています`);
+      }
+    }
+
+    // (3) お気に入りと同じアーティストの曲。
+    for (const favId of favorites.slice(0, 3)) {
+      if (out.length >= 8) break;
+      const fav = getMusicSong(favId);
+      if (!fav) continue;
+      const sibling = getMusicSongsByArtist(fav.artist).find(
+        (s) => s.id !== fav.id && !used.has(s.id),
+      );
+      push(sibling, `お気に入りの「${fav.title}」と同じ${getMusicArtist(fav.artist).name}`);
+    }
+
+    // (4) リズムゲームで遊んだ曲と同じアーティストの曲。
+    for (const playedId of [...rhythmPlayed].slice(0, 2)) {
+      if (out.length >= 8) break;
+      const played = getMusicSong(playedId);
+      if (!played) continue;
+      const sibling = getMusicSongsByArtist(played.artist).find(
+        (s) => s.id !== played.id && !used.has(s.id),
+      );
+      push(sibling, `リズムゲームで「${played.title}」を遊んでいます`);
+    }
+  }
+
+  // (5) 足りない分は人気曲で埋める (初回はここだけになる)。
+  for (const id of POPULAR_SONG_IDS) {
+    if (out.length >= 10) break;
+    push(getMusicSong(id), hasSignal ? "人気の曲" : "みんなに人気の曲");
+  }
+  return out.slice(0, 10);
+}
+
+/** アーティストの代表カバー (そのアーティストで最初にカバーがある曲)。 */
+export function getArtistCover(artistId: MusicArtistId): string | undefined {
+  return getMusicSongsByArtist(artistId).find((s) => !!s.cover)?.cover;
+}
+
+/** アーティストごとの再生回数合計 (人気順ソート用)。 */
+export function getArtistPlayCounts(): Record<string, number> {
+  const history = loadPlayHistory();
+  const counts: Record<string, number> = {};
+  for (const [id, h] of Object.entries(history)) {
+    const s = getMusicSong(id);
+    if (!s) continue;
+    counts[s.artist] = (counts[s.artist] ?? 0) + h.count;
+  }
+  return counts;
+}
