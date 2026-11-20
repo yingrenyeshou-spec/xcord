@@ -142,6 +142,7 @@ const ARTIST_ALIASES: Partial<Record<MusicArtistId, string[]>> = {
   yoasobi: ["ヨアソビ"],
   riize: ["ライズ"],
   lessera: ["ルセラフィム", "ルセラ"],
+  yena: ["イェナ", "チェイェナ"],
 };
 
 /** 日本語タイトルの曲の読み (ひらがなで打っても見つかるように)。 */
@@ -156,6 +157,13 @@ const SONG_READINGS: Record<string, string[]> = {
   "mrs-green-apple-dance-hall": ["だんすほーる"],
   "vaundy-kaiju-no-hanauta": ["かいじゅうのはなうた"],
   "vaundy-shiawase": ["しわあわせ"],
+  "yena-dna": ["でぃーえぬえー"],
+  "yena-good-morning": ["ぐっどもーにんぐ"],
+  "yena-hate-rodrigo": ["へいとろどりーご"],
+  "yena-love-war": ["らぶうぉー"],
+  "yena-nemonemo": ["ねもねも"],
+  "yena-smartphone": ["すまーとふぉん"],
+  "yena-smiley": ["すまいりー"],
   "yoasobi-idol": ["あいどる"],
 };
 

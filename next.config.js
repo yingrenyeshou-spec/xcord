@@ -132,6 +132,10 @@ const nextConfig = {
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
+        source: "/yena-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
         source: "/yoasobi-audio/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
@@ -141,6 +145,10 @@ const nextConfig = {
       },
       {
         source: "/lessera-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/inmuking-audio/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {

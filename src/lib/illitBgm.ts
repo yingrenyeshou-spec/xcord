@@ -31,6 +31,7 @@ import { TWICE_SONGS } from "./twiceBgm";
 import { ATEEZ_SONGS } from "./ateezBgm";
 import { A2O_SONGS } from "./a2oBgm";
 import { NEWS_SONGS } from "./newsBgm";
+import { YENA_SONGS } from "./yenaBgm";
 import { YOASOBI_SONGS } from "./yoasobiBgm";
 import { RIIZE_SONGS } from "./riizeBgm";
 import { LESSERA_SONGS } from "./lesseraBgm";
@@ -876,6 +877,7 @@ export const ALL_BGM_SONGS: IllitSong[] = [
   ...ATEEZ_SONGS,
   ...A2O_SONGS,
   ...NEWS_SONGS,
+  ...YENA_SONGS,
   ...YOASOBI_SONGS,
   ...RIIZE_SONGS,
   ...LESSERA_SONGS,

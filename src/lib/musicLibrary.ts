@@ -1,5 +1,5 @@
 // ミュージック (多アーティスト) の曲ライブラリ。
-// ILLIT + aespa + H2H + IVE + NewJeans + 新規 19 アーティストの全曲を
+// ILLIT + aespa + H2H + IVE + NewJeans + 新規 20 アーティストの全曲を
 // 1 つの一覧にする。
 // ILLIT のデータは illitBgm.ts (ILLIT_SONGS・BPM・関数名はそのまま)、
 // 他アーティストは各ファイル (aespaBgm.ts / h2hBgm.ts / iveBgm.ts /
@@ -30,9 +30,11 @@ import { TWICE_SONGS } from "./twiceBgm";
 import { ATEEZ_SONGS } from "./ateezBgm";
 import { A2O_SONGS } from "./a2oBgm";
 import { NEWS_SONGS } from "./newsBgm";
+import { YENA_SONGS } from "./yenaBgm";
 import { YOASOBI_SONGS } from "./yoasobiBgm";
 import { RIIZE_SONGS } from "./riizeBgm";
 import { LESSERA_SONGS } from "./lesseraBgm";
+import { INMUKING_SONGS } from "./inmukingBgm";
 
 export type MusicArtistId =
   | "illit"
@@ -58,7 +60,9 @@ export type MusicArtistId =
   | "news"
   | "yoasobi"
   | "riize"
-  | "lessera";
+  | "lessera"
+  | "inmuking"
+  | "yena";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -241,6 +245,20 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     gradient: "linear-gradient(135deg, #1e40af, #0f172a)",
     blurb: "「FEARLESS」「ANTIFRAGILE」「Perfect Night」「EASY」「CRAZY」「HOT」6曲、原曲音源で聴けます。",
   },
+  {
+    id: "inmuking",
+    name: "YAJU-MC",
+    color: "#eab308",
+    gradient: "linear-gradient(135deg, #eab308, #78350f)",
+    blurb: "「INMU KING」1曲、原曲音源で聴けます。やじゅまん (YAJU-MC) によるAI生成のミーム曲。野獣先輩の語録を盛り込んだ中毒性のある1曲。REBORN版 (修正版) の音源を使用。",
+  },
+  {
+    id: "yena",
+    name: "YENA",
+    color: "#f472b6",
+    gradient: "linear-gradient(135deg, #f472b6, #fb7185)",
+    blurb: "「SMILEY」「SMARTPHONE」「Hate Rodrigo」「NEMONEMO」など 7 曲、原曲音源で聴けます。",
+  },
 ];
 
 export function getMusicArtist(id: MusicArtistId): MusicArtist {
@@ -254,7 +272,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 = 170)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 = 178)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
@@ -277,9 +295,11 @@ export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ATEEZ_SONGS, "ateez"),
   ...withArtist(A2O_SONGS, "a2o"),
   ...withArtist(NEWS_SONGS, "news"),
+  ...withArtist(YENA_SONGS, "yena"),
   ...withArtist(YOASOBI_SONGS, "yoasobi"),
   ...withArtist(RIIZE_SONGS, "riize"),
   ...withArtist(LESSERA_SONGS, "lessera"),
+  ...withArtist(INMUKING_SONGS, "inmuking"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */

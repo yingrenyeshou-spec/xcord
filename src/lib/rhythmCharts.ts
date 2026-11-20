@@ -38,6 +38,8 @@ export type RhythmGroup =
   | "yoasobi"
   | "riize"
   | "lessera"
+  | "inmuking"
+  | "yena"
 ;
 
 export interface RhythmGroupMeta {
@@ -218,6 +220,20 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     artist: "LE SSERAFIM",
     gradient: "linear-gradient(135deg,#1e40af 0%,#3b82f6 55%,#0f172a 100%)",
     accent: "#3b82f6",
+  },
+  inmuking: {
+    id: "inmuking",
+    label: "YAJU-MC",
+    artist: "YAJU-MC",
+    gradient: "linear-gradient(135deg,#eab308 0%,#f59e0b 55%,#78350f 100%)",
+    accent: "#eab308",
+  },
+  yena: {
+    id: "yena",
+    label: "YENA",
+    artist: "YENA",
+    gradient: "linear-gradient(135deg,#f472b6 0%,#fb7185 55%,#be185d 100%)",
+    accent: "#f472b6",
   },
 };
 
@@ -476,6 +492,22 @@ export const LESSERA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "lessera-hot", group: "lessera", title: "HOT", bpm: 128, durationSec: 144, audioFile: "/lessera-audio/hot.opus.b64" },
 ];
 
+/** INMU KING / YAJU-MC の曲。原曲音源は public/inmuking-audio/ にある。 */
+export const INMUKING_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "inmu-king", group: "inmuking", title: "INMU KING", bpm: 133, durationSec: 243, audioFile: "/inmuking-audio/inmu-king.opus.b64", audioParts: 2 },
+];
+
+/** YENA の曲。原曲音源が public/yena-audio/ に入ったらここに追加する。 */
+export const YENA_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "yena-smiley", group: "yena", title: "SMILEY (feat. BIBI)", bpm: 104, durationSec: 173, audioFile: "/yena-audio/smiley.opus.b64" },
+  { id: "yena-smartphone", group: "yena", title: "SMARTPHONE", bpm: 88, durationSec: 199, audioFile: "/yena-audio/smartphone.opus.b64" },
+  { id: "yena-hate-rodrigo", group: "yena", title: "Hate Rodrigo (feat. YUQI)", bpm: 113.3, durationSec: 181, audioFile: "/yena-audio/hate-rodrigo.opus.b64" },
+  { id: "yena-nemonemo", group: "yena", title: "NEMONEMO", bpm: 138, durationSec: 178, audioFile: "/yena-audio/nemonemo.opus.b64" },
+  { id: "yena-love-war", group: "yena", title: "Love War (feat. BE'O)", bpm: 150, durationSec: 188, audioFile: "/yena-audio/love-war.opus.b64" },
+  { id: "yena-good-morning", group: "yena", title: "Good Morning", bpm: 182, durationSec: 185, audioFile: "/yena-audio/good-morning.opus.b64" },
+  { id: "yena-dna", group: "yena", title: "DNA", bpm: 175, durationSec: 197, audioFile: "/yena-audio/dna.opus.b64" },
+];
+
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
 export const RHYTHM_SONGS: RhythmSong[] = [
@@ -508,9 +540,11 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...ATEEZ_RHYTHM_SONGS,
   ...A2O_RHYTHM_SONGS,
   ...NEWS_RHYTHM_SONGS,
+  ...YENA_RHYTHM_SONGS,
   ...YOASOBI_RHYTHM_SONGS,
   ...RIIZE_RHYTHM_SONGS,
   ...LESSERA_RHYTHM_SONGS,
+  ...INMUKING_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -538,6 +572,13 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "yena-smiley": { durationSec: 167, offsetMs: 435 },
+  "yena-smartphone": { durationSec: 185, offsetMs: 345 },
+  "yena-hate-rodrigo": { durationSec: 176, offsetMs: 500 },
+  "yena-nemonemo": { durationSec: 176, offsetMs: 190 },
+  "yena-love-war": { durationSec: 185, offsetMs: 105 },
+  "yena-good-morning": { durationSec: 180, offsetMs: 160 },
+  "yena-dna": { durationSec: 190, offsetMs: 160 },
   "mrs-green-apple-dance-hall": { durationSec: 194, offsetMs: 900 },
   "vaundy-kaiju-no-hanauta": { durationSec: 219, offsetMs: 600 },
   "befirst-boom-boom-back": { durationSec: 183, offsetMs: 0 },
@@ -560,6 +601,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "twice-likey": { durationSec: 205, offsetMs: 440 },
   "ateez-lemon-drop": { durationSec: 176, offsetMs: 140 },
   "a2o-bad-habits-tonite": { durationSec: 185, offsetMs: 165 },
+  "inmu-king": { durationSec: 243, offsetMs: 300 },
   "lessera-fearless": { durationSec: 167, offsetMs: 286 },
   "lessera-antifragile": { durationSec: 184, offsetMs: 174 },
   "lessera-perfect-night": { durationSec: 156, offsetMs: 267 },
@@ -1505,6 +1547,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "ichijo-yuu-tamagawa": 174.0,
   "iconic-by-mistake": 90.0,
   "ill-like-you": 82.5,
+  "inmu-king": 99.5,
   "issue-new-look": 53.5,
   "its-me": 26.0,
   "ive-accendio": 121.5,
@@ -1608,6 +1651,13 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "vaundy-shiawase": 171.5,
   "xg-depends": 93.0,
   "xg-shooting-star": 106.0,
+  "yena-dna": 156.0,
+  "yena-good-morning": 158.0,
+  "yena-hate-rodrigo": 97.0,
+  "yena-love-war": 146.5,
+  "yena-nemonemo": 41.5,
+  "yena-smartphone": 161.0,
+  "yena-smiley": 148.0,
   "yoasobi-idol": 99.0,
   "youre-under-arrest": 143.5,
 };
