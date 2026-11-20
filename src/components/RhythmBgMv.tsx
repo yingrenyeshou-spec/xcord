@@ -34,13 +34,23 @@ export function rhythmMvSongId(songId: string, group: string): string {
  * 単一オフセットでは後半は数秒ずれるが、背景の飾りとしては許容する。
  */
 export const MV_OFFSET_SEC: Record<string, number> = {
+  "aespa-armageddon": 6.85,
+  "aespa-drama": 6.05,
   "aespa-next-level": 8.0,
   "aespa-supernova": 2.35,
   "h2h-focus": 1.75,
   "h2h-iconic-heart": 33.25,
+  "h2h-the-chase": 1.6,
   "illit-cherish": 12.0,
   "illit-magnetic": 0.7,
+  "ive-baddie": 10.45,
   "ive-looks-can-kill": 13.9,
+  "lessera-antifragile": 18.2,
+  "lessera-easy": 20.65,
+  "lessera-fearless": 0.25,
+  // newjeans-attention は 69.45s。開始オフセット測定の探索窓は 60s まで
+  // しかないため、区間別照合で確定した値 (区間 7/17 が +69.45s で一致)。
+  "newjeans-attention": 69.45,
   "newjeans-ditto": 0.3,
   "newjeans-how-sweet": 11.9,
   "newjeans-super-shy": 41.35,

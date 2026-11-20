@@ -4,6 +4,7 @@
 // 映像は 480p (854x480) H.264 + AAC 128kbps、再エンコードなし。
 // 第1弾は 10曲。全部の曲 (142曲) を少しずつ追加していく (バッチ2以降はここに追記するだけ)。
 // 第2弾 (2026-11-20) で 10曲追加し、合計 20曲。
+// 第3弾 (2026-11-20) で 10曲追加し、合計 30曲。
 export interface MvEntry {
   /** 曲 ID (musicLibrary.ts と同じ)。 */
   songId: string;
@@ -52,6 +53,16 @@ export const MV_ENTRIES: MvEntry[] = [
   { songId: "h2h-focus", driveFileId: "1yYiZfo-_fK1QGVACQE6MCMAyVFlar4rW", title: "FOCUS", artist: "Hearts2Hearts", durationSec: 189 },
   { songId: "twice-what-is-love", driveFileId: "10f8-sxI0mZvj5KtSwWKN_J-FA1oUKeqC", title: "What is Love?", artist: "TWICE", durationSec: 223 },
   { songId: "ive-eleven", driveFileId: "1cwtU9y6MkczvWrBDtokgWgTgCi3gZADe", title: "ELEVEN", artist: "IVE", durationSec: 183 },
+  { songId: "lessera-fearless", driveFileId: "1Kb2l6Xfpq0kTlUI1JlUQwJfd7wPFlL0-", title: "FEARLESS", artist: "LE SSERAFIM", durationSec: 183 },
+  { songId: "lessera-antifragile", driveFileId: "1pEfR3027HN5jPph9NEmFBszZcvQJ-2ci", title: "ANTIFRAGILE", artist: "LE SSERAFIM", durationSec: 232 },
+  { songId: "lessera-easy", driveFileId: "1J6OSqn64Q3639FpjL3LGIVRaBi4PrHok", title: "EASY", artist: "LE SSERAFIM", durationSec: 190 },
+  { songId: "ive-i-am", driveFileId: "1_RYcpjvLpLf2r5oK_u4gjSpPIWYxXvjn", title: "I AM", artist: "IVE", durationSec: 185 },
+  { songId: "ive-baddie", driveFileId: "1ZkJKlrZGh03SmTi2yrAUiVWQlzJhXFqo", title: "Baddie", artist: "IVE", durationSec: 169 },
+  { songId: "aespa-drama", driveFileId: "1rMLb4Qb7w2uz2gIQCiIdcPp3kueUaGd7", title: "Drama", artist: "aespa", durationSec: 228 },
+  { songId: "aespa-armageddon", driveFileId: "18WGWixhk7Qk04QCv6-w-7LDDvnm1kswv", title: "Armageddon", artist: "aespa", durationSec: 213 },
+  { songId: "newjeans-omg", driveFileId: "1-c-2mKn4SnWsUTwDVxcBS46oBcwvZH7v", title: "OMG", artist: "NewJeans", durationSec: 220 },
+  { songId: "newjeans-attention", driveFileId: "1hzpin3Fs1KtDqxI3R4D4EDuO7iTxuPZ7", title: "Attention", artist: "NewJeans", durationSec: 262 },
+  { songId: "h2h-the-chase", driveFileId: "1nxdG93uaoL9rmNVRMgU4d_3uoPJQVYt7", title: "The Chase", artist: "Hearts2Hearts", durationSec: 193 },
 ];
 
 /** エントリーから再生 URL を作る (URL の組み立てはこの1箇所に集約)。 */
