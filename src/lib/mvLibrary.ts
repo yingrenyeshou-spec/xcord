@@ -18,27 +18,28 @@ export interface MvEntry {
 
 /**
  * 再生方法。
- * "preview" (既定): Google の正式な方法であるプレビュー iframe。
- * "direct": 直リンク (uc?export=download) をネイティブ <video> で流す。
- * 直リンクは混雑時に「ダウンロード上限を超えた」で止まることがあるため、
- * 未認証での実測で直リンクの方が安定すると確認できた場合のみ "direct" にする。
+ * "preview": Google の正式な方法であるプレビュー iframe。
+ * "direct" (現在): 直リンク (uc?export=download) をネイティブ <video> で流す。
+ * 2026-11-20 未認証で実測: 10曲すべて直リンクで 206 Partial Content / video/mp4 が返った。
+ * プレビュー iframe はサードパーティ Cookie が要るため学校 PC で止まる恐れがあり、直リンクを採用。
+ * 直リンクは混雑時に「ダウンロード上限を超えた」で止まることがある。その場合は "preview" に戻すこと。
  */
-export const MV_PLAYBACK: "preview" | "direct" = "preview";
+export const MV_PLAYBACK: "preview" | "direct" = "direct";
 
 /** ドライブの専用フォルダ名 (アップロード先)。 */
 export const MV_DRIVE_FOLDER = "xcord-mv";
 
 export const MV_ENTRIES: MvEntry[] = [
-  { songId: "ive-looks-can-kill", driveFileId: "", title: "Looks Can Kill", artist: "IVE", durationSec: 242 },
-  { songId: "newjeans-how-sweet", driveFileId: "", title: "How Sweet", artist: "NewJeans", durationSec: 243 },
-  { songId: "h2h-iconic-heart", driveFileId: "", title: "ICONIC HEART", artist: "Hearts2Hearts", durationSec: 233 },
-  { songId: "illit-magnetic", driveFileId: "", title: "Magnetic", artist: "ILLIT", durationSec: 188 },
-  { songId: "aespa-supernova", driveFileId: "", title: "Supernova", artist: "aespa", durationSec: 193 },
-  { songId: "aespa-whiplash", driveFileId: "", title: "Whiplash", artist: "aespa", durationSec: 191 },
-  { songId: "twice-cheer-up", driveFileId: "", title: "CHEER UP", artist: "TWICE", durationSec: 241 },
-  { songId: "twice-tt", driveFileId: "", title: "TT", artist: "TWICE", durationSec: 254 },
-  { songId: "ive-after-like", driveFileId: "", title: "After LIKE", artist: "IVE", durationSec: 181 },
-  { songId: "newjeans-ditto", driveFileId: "", title: "Ditto", artist: "NewJeans", durationSec: 277 },
+  { songId: "ive-looks-can-kill", driveFileId: "1Lq-w-lS0JE2UrlBpRdYVl0cs7kn41ROr", title: "Looks Can Kill", artist: "IVE", durationSec: 242 },
+  { songId: "newjeans-how-sweet", driveFileId: "1T8PE4d6BLLjSgg0zbkdMW6SRgiJ8Xd0w", title: "How Sweet", artist: "NewJeans", durationSec: 243 },
+  { songId: "h2h-iconic-heart", driveFileId: "1aL7HTXiYNP3aLhLesxeRRcTJqnFcpEGt", title: "ICONIC HEART", artist: "Hearts2Hearts", durationSec: 233 },
+  { songId: "illit-magnetic", driveFileId: "17WWiNhGltcpy5FHtB_i-jFp8WiuzOpBI", title: "Magnetic", artist: "ILLIT", durationSec: 188 },
+  { songId: "aespa-supernova", driveFileId: "1HGm8VWm-5q4x9Zd3kJHUkvwRCMvJwI45", title: "Supernova", artist: "aespa", durationSec: 193 },
+  { songId: "aespa-whiplash", driveFileId: "1kc7k6SzIY2dEeSwge-nftYA4Jf_5PbMj", title: "Whiplash", artist: "aespa", durationSec: 191 },
+  { songId: "twice-cheer-up", driveFileId: "1oqoZunTaK0iQknspnmoNOfyb9FPGFgnT", title: "CHEER UP", artist: "TWICE", durationSec: 241 },
+  { songId: "twice-tt", driveFileId: "16e-P8MSyAtFbs2bLXbrEYRhHd0rrf7rB", title: "TT", artist: "TWICE", durationSec: 254 },
+  { songId: "ive-after-like", driveFileId: "1ysKDOt59S8OlUv2iuTbIqjDe55z-OKIH", title: "After LIKE", artist: "IVE", durationSec: 181 },
+  { songId: "newjeans-ditto", driveFileId: "1duiqfzYak8N0T7V44uNtYKRkLoL4oRut", title: "Ditto", artist: "NewJeans", durationSec: 277 },
 ];
 
 /** エントリーから再生 URL を作る (URL の組み立てはこの1箇所に集約)。 */
