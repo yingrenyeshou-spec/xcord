@@ -1,6 +1,6 @@
 "use client";
 // リズムゲーム (5 レーン・タップ + ロングノーツ)。
-// キーボード D/F/G/H/J、またはレーンのタップ/クリックで叩く。
+// キーボード (既定 D/F/G/H/J・選択画面で変更可)、またはレーンのタップ/クリックで叩く。
 // 曲は原曲音源 (.b64) で鳴らす。譜面は src/lib/rhythmCharts.ts で
 // BPM と曲長から自動生成する。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -43,6 +43,13 @@ import {
   type RhythmSong,
 } from "@/lib/rhythmCharts";
 import { reportGameResult } from "@/lib/gameStats";
+import {
+  formatLaneKey,
+  loadRhythmLaneKeys,
+  resetRhythmLaneKeys,
+  saveRhythmLaneKeys,
+  tryAssignLaneKey,
+} from "@/lib/rhythmKeybinds";
 import { notifyComboRecord } from "@/lib/rhythmCombo";
 import { playRhythmHitSound } from "@/lib/rhythmHitSound";
 import { loadCoverUrl } from "@/components/SongCover";
@@ -155,6 +162,20 @@ export default function RhythmGame() {
    * - で判定が遅れる (音より遅く叩く人向け)。localStorage に保存。 */
   const [judgeOffset, setJudgeOffset] = useState(() => loadRhythmOffset());
   const judgeOffsetRef = useRef(judgeOffset);
+  /** レーンのキー割り当て (既定 D/F/G/H/J)。選択画面で変えられ、
+   * localStorage に保存して次回も使う。判定はレーン番号だけ見るため、
+   * キーの読み取り (下のキーボード処理) だけがこの表を参照する。 */
+  const [laneKeys, setLaneKeys] = useState<string[]>(() => loadRhythmLaneKeys(LANE_KEYS));
+  /** キー割り当て変更中のレーン (null = 変更中でない)。 */
+  const [capturingLane, setCapturingLane] = useState<number | null>(null);
+  const capturingLaneRef = useRef<number | null>(null);
+  /** キー割り当て変更時の警告 (重複・予約キー等)。 */
+  const [keybindMsg, setKeybindMsg] = useState<string | null>(null);
+  /** 変更中レーンを state と ref (キーボード処理から読む) の両方に入れる。 */
+  const setCapturing = (lane: number | null) => {
+    capturingLaneRef.current = lane;
+    setCapturingLane(lane);
+  };
   /** タップ較正 (メトロノーム 8 回に合わせてタップし、平均のずれから
    * 判定調整を決める)。 */
   const [calibrating, setCalibrating] = useState(false);
@@ -897,9 +918,11 @@ export default function RhythmGame() {
   // ---- キーボード ----
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // 較正中はレーンキー (D/F/G/H/J) のタップを較正に回す。
+      // キー割り当て変更中はゲーム側では何もしない (取り込み側が処理する)。
+      if (capturingLaneRef.current !== null) return;
+      // 較正中はレーンキーのタップを較正に回す。
       if (calibrating) {
-        const idx = (LANE_KEYS as readonly string[]).indexOf(e.key.toLowerCase());
+        const idx = laneKeys.indexOf(e.key.toLowerCase());
         if (idx >= 0 && !e.repeat) {
           e.preventDefault();
           tapCalibration();
@@ -911,7 +934,7 @@ export default function RhythmGame() {
           pauseGame();
           return;
         }
-        const idx = (LANE_KEYS as readonly string[]).indexOf(e.key.toLowerCase());
+        const idx = laneKeys.indexOf(e.key.toLowerCase());
         if (idx >= 0 && !e.repeat) {
           e.preventDefault();
           pressLane(idx);
@@ -921,11 +944,13 @@ export default function RhythmGame() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      // キー割り当て変更中はゲーム側では何もしない。
+      if (capturingLaneRef.current !== null) return;
       // paused でも尾の判定をする。ポーズ中に離したキーはポーズ時点の時刻
       // (音は止まっている) で尾を判定するため、早く離せば MISS・尾の近くで
       // 離せばそのずれの判定になり、再開後「押し続けている」と誤認しない。
       if (phase !== "playing" && phase !== "paused") return;
-      const idx = (LANE_KEYS as readonly string[]).indexOf(e.key.toLowerCase());
+      const idx = laneKeys.indexOf(e.key.toLowerCase());
       if (idx >= 0) releaseLane(idx);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -934,7 +959,47 @@ export default function RhythmGame() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [phase, pressLane, releaseLane, pauseGame, resumeGame, calibrating, tapCalibration]);
+  }, [phase, pressLane, releaseLane, pauseGame, resumeGame, calibrating, tapCalibration, laneKeys]);
+
+  // ---- キー割り当て変更中のキー取り込み ----
+  // 選択画面でレーンのキーをタップするとこの状態になり、次に押したキーを
+  // そのレーンに割り当てる。Esc でキャンセル。重複・予約キーは警告だけ
+  // 出して割り当てない (変更中のまま)。修飾キーとの組み合わせも不可。
+  useEffect(() => {
+    if (capturingLane === null) return;
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      if (e.key === "Escape") {
+        setCapturing(null);
+        setKeybindMsg("キー変更をキャンセルしました。");
+        return;
+      }
+      if (e.ctrlKey || e.altKey || e.metaKey) {
+        setKeybindMsg("Ctrl/Altとの組み合わせは使えません。");
+        return;
+      }
+      const r = tryAssignLaneKey(laneKeys, capturingLane, e.key);
+      if (r.error === "duplicate") {
+        setKeybindMsg(`「${formatLaneKey(e.key.toLowerCase())}」は他のレーンで使われています。`);
+        return;
+      }
+      if (r.error === "reserved") {
+        const label = e.key === " " ? "Space" : e.key;
+        setKeybindMsg(`「${label}」はゲームの操作で使うため割り当てできません。`);
+        return;
+      }
+      if (r.error === "invalid") {
+        setKeybindMsg("そのキーは割り当てできません。");
+        return;
+      }
+      saveRhythmLaneKeys(r.keys);
+      setLaneKeys(r.keys);
+      setKeybindMsg(null);
+      setCapturing(null);
+    };
+    window.addEventListener("keydown", onCaptureKeyDown);
+    return () => window.removeEventListener("keydown", onCaptureKeyDown);
+  }, [capturingLane, laneKeys]);
 
   // タブを隠したら自動ポーズ。
   useEffect(() => {
@@ -1266,9 +1331,60 @@ export default function RhythmGame() {
               </div>
               {calibrating && (
                 <p className="mt-1 text-[11px] text-muted">
-                  メトロノームの音に合わせて8回タップしてください（D/F/G/H/Jキーか、この画面のタップ）。
+                  メトロノームの音に合わせて8回タップしてください（{laneKeys.map(formatLaneKey).join("/")}キーか、この画面のタップ）。
                 </p>
               )}
+            </div>
+
+            {/* キー設定 */}
+            <div className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-muted">キー設定</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaneKeys(resetRhythmLaneKeys(LANE_KEYS));
+                    setCapturing(null);
+                    setKeybindMsg("既定のキー (D/F/G/H/J) に戻しました。");
+                  }}
+                  disabled={calibrating}
+                  className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10 disabled:opacity-50"
+                >
+                  既定に戻す
+                </button>
+              </div>
+              <div className="mt-2 grid grid-cols-5 gap-1 text-center">
+                {laneKeys.map((k, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    disabled={calibrating}
+                    onClick={(e) => {
+                      // フォーカスが残ると Enter/Space でボタンが再発火するため外す。
+                      e.currentTarget.blur();
+                      if (capturingLane === i) {
+                        setCapturing(null);
+                        setKeybindMsg(null);
+                      } else {
+                        setCapturing(i);
+                        setKeybindMsg("割り当てるキーを押してください (Escでキャンセル)。");
+                      }
+                    }}
+                    className="rounded-lg py-2 text-sm font-black uppercase disabled:opacity-50"
+                    style={{
+                      background: hexToRgba(LANE_COLORS[i], capturingLane === i ? 0.45 : 0.18),
+                      color: LANE_COLORS[i],
+                      outline: capturingLane === i ? `2px solid ${LANE_COLORS[i]}` : undefined,
+                    }}
+                  >
+                    {capturingLane === i ? "押して…" : formatLaneKey(k)}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[11px] text-muted">
+                レーンのキーをタップしてから割り当てるキーを押してください。Escはポーズで使うため割り当てできません。
+              </p>
+              {keybindMsg && <p className="mt-1 text-[11px] font-bold text-amber-300">{keybindMsg}</p>}
             </div>
 
             <button
@@ -1281,7 +1397,7 @@ export default function RhythmGame() {
               {phase === "loading" ? "音源を読み込み中…" : "スタート"}
             </button>
             <p className="mt-3 text-center text-xs text-muted">
-              キーボード <b className="text-white">D F G H J</b> で叩く・レーンをタップ/クリックでもOK
+              キーボード <b className="text-white">{laneKeys.map(formatLaneKey).join(" ")}</b> で叩く・レーンをタップ/クリックでもOK
               ・Escでポーズ
             </p>
           </>
@@ -1498,13 +1614,13 @@ export default function RhythmGame() {
 
       {/* レーンキー */}
       <div className="mt-2 grid grid-cols-5 gap-1 text-center">
-        {LANE_KEYS.map((k, i) => (
+        {laneKeys.map((k, i) => (
           <div
-            key={k}
+            key={i}
             className="rounded-lg py-1.5 text-xs font-black uppercase"
             style={{ background: hexToRgba(LANE_COLORS[i], 0.18), color: LANE_COLORS[i] }}
           >
-            {k}
+            {formatLaneKey(k)}
           </div>
         ))}
       </div>
