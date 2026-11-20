@@ -11,7 +11,7 @@
 // 運用ルール: `*-audio` 配下のファイルの中身を同じパスで差し替えたら、
 // 必ず AUDIO_CACHE_VERSION を上げること (album1 → album2 …)。
 // ファイル名・音質は変えない。再エンコード・縮小は禁止。
-export const AUDIO_CACHE_VERSION = "album1";
+export const AUDIO_CACHE_VERSION = "album2";
 
 /** 音源・カバー画像の fetch 用 URL にバージョニングクエリを付ける。 */
 export function versionedAudioUrl(path: string): string {

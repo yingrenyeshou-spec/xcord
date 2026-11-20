@@ -261,7 +261,7 @@ export const H2H_RHYTHM_SONGS: RhythmSong[] = [
   { id: "h2h-apple-pie", group: "h2h", title: "Apple Pie", bpm: 110, durationSec: 186, audioFile: "/h2h-audio/apple-pie.opus.b64" },
   { id: "h2h-flutter", group: "h2h", title: "Flutter", bpm: 120, durationSec: 185, audioFile: "/h2h-audio/flutter.opus.b64" },
   { id: "h2h-blue-moon", group: "h2h", title: "Blue Moon", bpm: 95, durationSec: 177, audioFile: "/h2h-audio/blue-moon.opus.b64" },
-  { id: "h2h-iconic-heart-jp", group: "h2h", title: "ICONIC HEART (Japanese Ver.)", bpm: 150, durationSec: 225, audioFile: "/h2h-audio/iconic-heart-jp.opus.b64", audioParts: 2 },
+  { id: "h2h-iconic-heart-jp", group: "h2h", title: "ICONIC HEART (Japanese Ver.)", bpm: 150, durationSec: 189, audioFile: "/h2h-audio/iconic-heart-jp.opus.b64" },
   { id: "h2h-lemon-tang-jp", group: "h2h", title: "Lemon Tang (Japanese Ver.)", bpm: 125, durationSec: 161, audioFile: "/h2h-audio/lemon-tang-jp.opus.b64" },
   { id: "h2h-rude-jp", group: "h2h", title: "RUDE! (Japanese Ver.)", bpm: 128, durationSec: 196, audioFile: "/h2h-audio/rude-jp.opus.b64" },
   { id: "h2h-candy-box-lover", group: "h2h", title: "Candy Box Lover", bpm: 128, durationSec: 175, audioFile: "/h2h-audio/candy-box-lover.opus.b64" },
@@ -320,7 +320,7 @@ export const ICHIJO_YUU_RHYTHM_SONGS: RhythmSong[] = [
 
 /** Vaundy の曲。原曲音源が public/vaundy-audio/ に入ったらここに追加する。 */
 export const VAUNDY_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "vaundy-shiawase", group: "vaundy", title: "しわあわせ", bpm: 80, durationSec: 336, audioFile: "/vaundy-audio/shiawase.opus.b64", audioParts: 2 },
+  { id: "vaundy-shiawase", group: "vaundy", title: "しわあわせ", bpm: 80, durationSec: 255, audioFile: "/vaundy-audio/shiawase.opus.b64", audioParts: 2 },
 ];
 
 /** Ayumu Imazu の曲。原曲音源が public/ayumu-imazu-audio/ に入ったらここに追加する。 */
@@ -330,7 +330,7 @@ export const AYUMU_IMAZU_RHYTHM_SONGS: RhythmSong[] = [
 
 /** Mrs. GREEN APPLE の曲。原曲音源が public/mrs-green-apple-audio/ に入ったらここに追加する。 */
 export const MRS_GREEN_APPLE_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "mrs-green-apple-cinderella", group: "mrs-green-apple", title: "シンデレラ", bpm: 135, durationSec: 268, audioFile: "/mrs-green-apple-audio/cinderella.opus.b64", audioParts: 2 },
+  { id: "mrs-green-apple-cinderella", group: "mrs-green-apple", title: "シンデレラ", bpm: 135, durationSec: 275, audioFile: "/mrs-green-apple-audio/cinderella.opus.b64", audioParts: 2 },
   { id: "mrs-green-apple-wanted-wanted", group: "mrs-green-apple", title: "WanteD! WanteD!", bpm: 160, durationSec: 213, audioFile: "/mrs-green-apple-audio/wanted-wanted.opus.b64" },
 ];
 
@@ -341,7 +341,7 @@ export const MILK_RHYTHM_SONGS: RhythmSong[] = [
 
 /** BE:FIRST の曲。原曲音源が public/befirst-audio/ に入ったらここに追加する。 */
 export const BEFIRST_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "befirst-now-u-know", group: "befirst", title: "NOW U KNOW", bpm: 100, durationSec: 217, audioFile: "/befirst-audio/now-u-know.opus.b64" },
+  { id: "befirst-now-u-know", group: "befirst", title: "NOW U KNOW", bpm: 100, durationSec: 187, audioFile: "/befirst-audio/now-u-know.opus.b64" },
 ];
 
 /** XG の曲。原曲音源が public/xg-audio/ に入ったらここに追加する。 */
@@ -351,12 +351,12 @@ export const XG_RHYTHM_SONGS: RhythmSong[] = [
 
 /** Aぇ! group の曲。原曲音源が public/ae-group-audio/ に入ったらここに追加する。 */
 export const AE_GROUP_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "ae-group-emotion", group: "ae-group", title: "Emotion", bpm: 190, durationSec: 227, audioFile: "/ae-group-audio/emotion.opus.b64" },
+  { id: "ae-group-emotion", group: "ae-group", title: "Emotion", bpm: 190, durationSec: 187, audioFile: "/ae-group-audio/emotion.opus.b64" },
 ];
 
 /** HANA の曲。原曲音源が public/hana-audio/ に入ったらここに追加する。 */
 export const HANA_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "hana-slidin", group: "hana", title: "Slidin", bpm: 150, durationSec: 201, audioFile: "/hana-audio/slidin.opus.b64" },
+  { id: "hana-slidin", group: "hana", title: "Slidin", bpm: 150, durationSec: 159, audioFile: "/hana-audio/slidin.opus.b64" },
 ];
 
 /** 原因は自分にある。 の曲。原曲音源が public/genin-audio/ に入ったらここに追加する。 */
@@ -366,7 +366,7 @@ export const GENIN_RHYTHM_SONGS: RhythmSong[] = [
 
 /** TWS の曲。原曲音源が public/tws-audio/ に入ったらここに追加する。 */
 export const TWS_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "tws-call-my-name", group: "tws", title: "Call My Name", bpm: 166, durationSec: 190, audioFile: "/tws-audio/call-my-name.opus.b64" },
+  { id: "tws-call-my-name", group: "tws", title: "Call My Name", bpm: 166, durationSec: 158, audioFile: "/tws-audio/call-my-name.opus.b64" },
 ];
 
 /** IS:SUE の曲。原曲音源が public/issue-audio/ に入ったらここに追加する。 */
@@ -377,33 +377,33 @@ export const ISSUE_RHYTHM_SONGS: RhythmSong[] = [
 
 /** TWICE の曲。原曲音源が public/twice-audio/ に入ったらここに追加する。 */
 export const TWICE_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "twice-what-is-love", group: "twice", title: "What is Love?", bpm: 105, durationSec: 211, audioFile: "/twice-audio/what-is-love.opus.b64" },
+  { id: "twice-what-is-love", group: "twice", title: "What is Love?", bpm: 105, durationSec: 209, audioFile: "/twice-audio/what-is-love.opus.b64" },
   { id: "twice-fancy", group: "twice", title: "FANCY", bpm: 100, durationSec: 214, audioFile: "/twice-audio/fancy.opus.b64" },
-  { id: "twice-the-feels", group: "twice", title: "The Feels", bpm: 120, durationSec: 228, audioFile: "/twice-audio/the-feels.opus.b64", audioParts: 2 },
-  { id: "twice-i-cant-stop-me", group: "twice", title: "I CAN'T STOP ME", bpm: 118, durationSec: 217, audioFile: "/twice-audio/i-cant-stop-me.opus.b64" },
-  { id: "twice-feel-special", group: "twice", title: "Feel Special", bpm: 110, durationSec: 209, audioFile: "/twice-audio/feel-special.opus.b64" },
+  { id: "twice-the-feels", group: "twice", title: "The Feels", bpm: 120, durationSec: 198, audioFile: "/twice-audio/the-feels.opus.b64" },
+  { id: "twice-i-cant-stop-me", group: "twice", title: "I CAN'T STOP ME", bpm: 118, durationSec: 206, audioFile: "/twice-audio/i-cant-stop-me.opus.b64" },
+  { id: "twice-feel-special", group: "twice", title: "Feel Special", bpm: 110, durationSec: 206, audioFile: "/twice-audio/feel-special.opus.b64" },
   { id: "twice-strategy", group: "twice", title: "Strategy (feat. Megan Thee Stallion)", bpm: 110, durationSec: 212, audioFile: "/twice-audio/strategy.opus.b64" },
   { id: "twice-talk-that-talk", group: "twice", title: "Talk that Talk", bpm: 200, durationSec: 172, audioFile: "/twice-audio/talk-that-talk.opus.b64" },
-  { id: "twice-yes-or-yes", group: "twice", title: "YES or YES", bpm: 110, durationSec: 267, audioFile: "/twice-audio/yes-or-yes.opus.b64", audioParts: 2 },
-  { id: "twice-dance-the-night-away", group: "twice", title: "Dance The Night Away", bpm: 120, durationSec: 245, audioFile: "/twice-audio/dance-the-night-away.opus.b64", audioParts: 2 },
-  { id: "twice-tt", group: "twice", title: "TT", bpm: 123, durationSec: 253, audioFile: "/twice-audio/tt.opus.b64", audioParts: 2 },
-  { id: "twice-cheer-up", group: "twice", title: "CHEER UP", bpm: 115, durationSec: 237, audioFile: "/twice-audio/cheer-up.opus.b64", audioParts: 2 },
-  { id: "twice-one-spark", group: "twice", title: "ONE SPARK", bpm: 104, durationSec: 185, audioFile: "/twice-audio/one-spark.opus.b64" },
+  { id: "twice-yes-or-yes", group: "twice", title: "YES or YES", bpm: 110, durationSec: 238, audioFile: "/twice-audio/yes-or-yes.opus.b64", audioParts: 2 },
+  { id: "twice-dance-the-night-away", group: "twice", title: "Dance The Night Away", bpm: 120, durationSec: 182, audioFile: "/twice-audio/dance-the-night-away.opus.b64" },
+  { id: "twice-tt", group: "twice", title: "TT", bpm: 123, durationSec: 213, audioFile: "/twice-audio/tt.opus.b64", audioParts: 2 },
+  { id: "twice-cheer-up", group: "twice", title: "CHEER UP", bpm: 115, durationSec: 208, audioFile: "/twice-audio/cheer-up.opus.b64" },
+  { id: "twice-one-spark", group: "twice", title: "ONE SPARK", bpm: 104, durationSec: 184, audioFile: "/twice-audio/one-spark.opus.b64" },
   { id: "twice-this-is-for", group: "twice", title: "THIS IS FOR", bpm: 224, durationSec: 132, audioFile: "/twice-audio/this-is-for.opus.b64" },
-  { id: "twice-set-me-free", group: "twice", title: "SET ME FREE", bpm: 132, durationSec: 205, audioFile: "/twice-audio/set-me-free.opus.b64" },
-  { id: "twice-moonlight-sunrise", group: "twice", title: "MOONLIGHT SUNRISE", bpm: 100, durationSec: 185, audioFile: "/twice-audio/moonlight-sunrise.opus.b64" },
+  { id: "twice-set-me-free", group: "twice", title: "SET ME FREE", bpm: 132, durationSec: 182, audioFile: "/twice-audio/set-me-free.opus.b64" },
+  { id: "twice-moonlight-sunrise", group: "twice", title: "MOONLIGHT SUNRISE", bpm: 100, durationSec: 180, audioFile: "/twice-audio/moonlight-sunrise.opus.b64" },
 ];
 /** ATEEZ の曲。原曲音源が public/ateez-audio/ に入ったらここに追加する。 */
 export const ATEEZ_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "ateez-bad", group: "ateez", title: "BAD", bpm: 124, durationSec: 221, audioFile: "/ateez-audio/bad.opus.b64" },
-  { id: "ateez-bouncy", group: "ateez", title: "BOUNCY (K-HOT CHILLI PEPPERS)", bpm: 100, durationSec: 241, audioFile: "/ateez-audio/bouncy.opus.b64", audioParts: 2 },
+  { id: "ateez-bad", group: "ateez", title: "BAD", bpm: 124, durationSec: 156, audioFile: "/ateez-audio/bad.opus.b64" },
+  { id: "ateez-bouncy", group: "ateez", title: "BOUNCY (K-HOT CHILLI PEPPERS)", bpm: 100, durationSec: 187, audioFile: "/ateez-audio/bouncy.opus.b64" },
 ];
 
 /** A2O MAY の曲。原曲音源が public/a2o-audio/ に入ったらここに追加する。 */
 export const A2O_RHYTHM_SONGS: RhythmSong[] = [
-  { id: "a2o-boss", group: "a2o", title: "BOSS", bpm: 110, durationSec: 194, audioFile: "/a2o-audio/boss.opus.b64" },
-  { id: "a2o-under-my-skin", group: "a2o", title: "Under My Skin (A2O)", bpm: 100, durationSec: 234, audioFile: "/a2o-audio/under-my-skin.opus.b64" },
-  { id: "a2o-bbb", group: "a2o", title: "B.B.B (Bigger Badder Better) (feat. A2O LTG)", bpm: 108, durationSec: 229, audioFile: "/a2o-audio/bbb.opus.b64" },
+  { id: "a2o-boss", group: "a2o", title: "BOSS", bpm: 110, durationSec: 176, audioFile: "/a2o-audio/boss.opus.b64" },
+  { id: "a2o-under-my-skin", group: "a2o", title: "Under My Skin (A2O)", bpm: 100, durationSec: 214, audioFile: "/a2o-audio/under-my-skin.opus.b64" },
+  { id: "a2o-bbb", group: "a2o", title: "B.B.B (Bigger Badder Better) (feat. A2O LTG)", bpm: 108, durationSec: 216, audioFile: "/a2o-audio/bbb.opus.b64" },
 ];
 
 /** NEWS の曲。原曲音源が public/news-audio/ に入ったらここに追加する。 */
@@ -471,29 +471,29 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
-  "ateez-bad": { durationSec: 221, offsetMs: 12000 },
-  "ateez-bouncy": { durationSec: 241, offsetMs: 100 },
-  "a2o-boss": { durationSec: 194, offsetMs: 2100 },
-  "a2o-under-my-skin": { durationSec: 234, offsetMs: 8300 },
-  "a2o-bbb": { durationSec: 229, offsetMs: 4100 },
+  "ateez-bad": { durationSec: 153, offsetMs: 200 },
+  "ateez-bouncy": { durationSec: 184, offsetMs: 2000 },
+  "a2o-boss": { durationSec: 173, offsetMs: 500 },
+  "a2o-under-my-skin": { durationSec: 212, offsetMs: 500 },
+  "a2o-bbb": { durationSec: 214, offsetMs: 800 },
   "news-chankapana": { durationSec: 286, offsetMs: 3100 },
   "news-weeeek": { durationSec: 232, offsetMs: 8600 },
-  "twice-what-is-love": { durationSec: 211, offsetMs: 1300 },
+  "twice-what-is-love": { durationSec: 205, offsetMs: 700 },
   "twice-fancy": { durationSec: 214, offsetMs: 1800 },
-  "twice-the-feels": { durationSec: 228, offsetMs: 2500 },
-  "twice-i-cant-stop-me": { durationSec: 217, offsetMs: 3600 },
-  "twice-feel-special": { durationSec: 209, offsetMs: 6900 },
+  "twice-the-feels": { durationSec: 195, offsetMs: 1000 },
+  "twice-i-cant-stop-me": { durationSec: 202, offsetMs: 300 },
+  "twice-feel-special": { durationSec: 203, offsetMs: 400 },
   "twice-strategy": { durationSec: 212, offsetMs: 10900 },
   "twice-talk-that-talk": { durationSec: 172, offsetMs: 1300 },
-  "twice-yes-or-yes": { durationSec: 267, offsetMs: 100 },
-  "twice-dance-the-night-away": { durationSec: 245, offsetMs: 18400 },
-  "twice-tt": { durationSec: 253, offsetMs: 7100 },
-  "twice-cheer-up": { durationSec: 237, offsetMs: 7400 },
-  "twice-one-spark": { durationSec: 185, offsetMs: 5300 },
+  "twice-yes-or-yes": { durationSec: 236, offsetMs: 200 },
+  "twice-dance-the-night-away": { durationSec: 180, offsetMs: 500 },
+  "twice-tt": { durationSec: 210, offsetMs: 600 },
+  "twice-cheer-up": { durationSec: 203, offsetMs: 300 },
+  "twice-one-spark": { durationSec: 182, offsetMs: 2500 },
   "twice-this-is-for": { durationSec: 132, offsetMs: 1600 },
-  "twice-set-me-free": { durationSec: 205, offsetMs: 800 },
-  "twice-moonlight-sunrise": { durationSec: 185, offsetMs: 500 },
-  "ae-group-emotion": { durationSec: 227, offsetMs: 2200 },
+  "twice-set-me-free": { durationSec: 178, offsetMs: 900 },
+  "twice-moonlight-sunrise": { durationSec: 178, offsetMs: 300 },
+  "ae-group-emotion": { durationSec: 183, offsetMs: 1200 },
   "aespa-armageddon": { durationSec: 194, offsetMs: 600 },
   "aespa-better-things": { durationSec: 200, offsetMs: 400 },
   "aespa-black-mamba": { durationSec: 172, offsetMs: 2660 },
@@ -514,7 +514,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "ayumu-imazu-musubi": { durationSec: 205, offsetMs: 1600 },
   "baby-its-both": { durationSec: 190, offsetMs: 1700 },
   "bamsopoong": { durationSec: 134, offsetMs: 500 },
-  "befirst-now-u-know": { durationSec: 217, offsetMs: 1400 },
+  "befirst-now-u-know": { durationSec: 186, offsetMs: 200 },
   "bubee": { durationSec: 180, offsetMs: 200 },
   "cherish": { durationSec: 174, offsetMs: 1210 },
   "do-the-dance": { durationSec: 187, offsetMs: 4310 },
@@ -527,7 +527,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "h2h-flutter": { durationSec: 182, offsetMs: 1500 },
   "h2h-focus": { durationSec: 174, bpm: 130 },
   "h2h-iconic-heart": { offsetMs: 6500 },
-  "h2h-iconic-heart-jp": { durationSec: 225, offsetMs: 34400 },
+  "h2h-iconic-heart-jp": { durationSec: 186, offsetMs: 200 },
   "h2h-lemon-tang": { durationSec: 161, offsetMs: 1420 },
   "h2h-lemon-tang-jp": { durationSec: 161, offsetMs: 1200 },
   "h2h-moonride": { durationSec: 174, offsetMs: 420 },
@@ -536,7 +536,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "h2h-rude-jp": { durationSec: 196, offsetMs: 1200 },
   "h2h-style": { durationSec: 206, offsetMs: 300 },
   "h2h-the-chase": { durationSec: 176, offsetMs: 300 },
-  "hana-slidin": { durationSec: 201, offsetMs: 1000 },
+  "hana-slidin": { durationSec: 157, offsetMs: 0 },
   "i-got-your-back": { durationSec: 140, offsetMs: 200 },
   "ichijo-yuu-tamagawa": { durationSec: 267, offsetMs: 200 },
   "iconic-by-mistake": { durationSec: 177, offsetMs: 200 },
@@ -573,7 +573,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "midnight-fiction": { durationSec: 163, offsetMs: 640 },
   "milk-zattsu-choujou": { durationSec: 203, offsetMs: 1400 },
   "more": { durationSec: 171, offsetMs: 200 },
-  "mrs-green-apple-cinderella": { durationSec: 268, offsetMs: 4500 },
+  "mrs-green-apple-cinderella": { durationSec: 269, offsetMs: 900 },
   "mrs-green-apple-wanted-wanted": { durationSec: 213, offsetMs: 300 },
   "my-world": { durationSec: 102, offsetMs: 300 },
   "newjeans-asap": { durationSec: 133, offsetMs: 3500 },
@@ -607,8 +607,8 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "tick-tack": { durationSec: 128, offsetMs: 190 },
   "toki-yo-tomare": { durationSec: 185, offsetMs: 200 },
   "topping": { durationSec: 164, offsetMs: 550 },
-  "tws-call-my-name": { durationSec: 190, offsetMs: 400 },
-  "vaundy-shiawase": { durationSec: 336 },
+  "tws-call-my-name": { durationSec: 158, offsetMs: 1500 },
+  "vaundy-shiawase": { durationSec: 254, offsetMs: 300},
   "xg-depends": { durationSec: 195 },
   "youre-under-arrest": { durationSec: 179, offsetMs: 200 },
 };
@@ -1302,10 +1302,10 @@ export const CHORUS_PREVIEW_SEC = 15;
  * 15 秒試聴がサビと重なる割合 8/10 -> 10/10。
  * 無い曲は従来のオンセット密度方式 (computeChorusStartSec) にフォールバックする。 */
 export const CHORUS_START_SEC: Record<string, number> = {
-  "a2o-bbb": 177.5,
-  "a2o-boss": 103.5,
-  "a2o-under-my-skin": 173.0,
-  "ae-group-emotion": 181.5,
+  "a2o-bbb": 54.0,
+  "a2o-boss": 37.5,
+  "a2o-under-my-skin": 176.5,
+  "ae-group-emotion": 158.5,
   "aespa-armageddon": 163.0,
   "aespa-better-things": 110.0,
   "aespa-black-mamba": 104.5,
@@ -1324,11 +1324,11 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "all-for-you": 131.5,
   "almond-chocolate": 163.5,
   "ateez-bad": 38.5,
-  "ateez-bouncy": 153.0,
+  "ateez-bouncy": 61.0,
   "ayumu-imazu-musubi": 106.0,
   "baby-its-both": 103.5,
   "bamsopoong": 92.5,
-  "befirst-now-u-know": 106.0,
+  "befirst-now-u-know": 98.5,
   "bubee": 143.0,
   "cherish": 136.5,
   "do-the-dance": 158.5,
@@ -1341,7 +1341,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "h2h-flutter": 162.0,
   "h2h-focus": 159.0,
   "h2h-iconic-heart": 116.5,
-  "h2h-iconic-heart-jp": 150.0,
+  "h2h-iconic-heart-jp": 158.0,
   "h2h-lemon-tang": 44.0,
   "h2h-lemon-tang-jp": 129.5,
   "h2h-moonride": 99.5,
@@ -1350,7 +1350,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "h2h-rude-jp": 166.0,
   "h2h-style": 182.5,
   "h2h-the-chase": 32.5,
-  "hana-slidin": 70.5,
+  "hana-slidin": 69.5,
   "i-got-your-back": 74.0,
   "ichijo-yuu-tamagawa": 174.0,
   "iconic-by-mistake": 90.0,
@@ -1424,23 +1424,23 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "tick-tack": 8.5,
   "toki-yo-tomare": 153.5,
   "topping": 42.5,
-  "twice-cheer-up": 57.0,
-  "twice-dance-the-night-away": 41.0,
+  "twice-cheer-up": 120.5,
+  "twice-dance-the-night-away": 154.5,
   "twice-fancy": 129.5,
-  "twice-feel-special": 117.0,
-  "twice-i-cant-stop-me": 106.0,
-  "twice-moonlight-sunrise": 91.5,
-  "twice-one-spark": 44.5,
-  "twice-set-me-free": 172.0,
+  "twice-feel-special": 60.0,
+  "twice-i-cant-stop-me": 40.0,
+  "twice-moonlight-sunrise": 23.0,
+  "twice-one-spark": 111.5,
+  "twice-set-me-free": 42.5,
   "twice-strategy": 57.5,
   "twice-talk-that-talk": 147.5,
-  "twice-the-feels": 181.5,
+  "twice-the-feels": 173.5,
   "twice-this-is-for": 85.5,
-  "twice-tt": 128.0,
-  "twice-what-is-love": 49.0,
-  "twice-yes-or-yes": 236.5,
-  "tws-call-my-name": 84.5,
-  "vaundy-shiawase": 114.0,
+  "twice-tt": 61.0,
+  "twice-what-is-love": 161.0,
+  "twice-yes-or-yes": 145.0,
+  "tws-call-my-name": 101.0,
+  "vaundy-shiawase": 171.5,
   "xg-depends": 93.0,
   "youre-under-arrest": 143.5,
 };

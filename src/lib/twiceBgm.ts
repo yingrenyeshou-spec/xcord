@@ -47,21 +47,21 @@ function s(
 }
 
 export const TWICE_SONGS: IllitSong[] = [
-  s("twice-what-is-love", "What is Love?", "What is Love?", 2018, "A♭ minor (推定)", 105, 211, "/twice-audio/what-is-love.opus.b64", "/twice-audio/what-is-love.jpg"),
+  s("twice-what-is-love", "What is Love?", "What is Love?", 2018, "A♭ minor (推定)", 105, 209, "/twice-audio/what-is-love.opus.b64", "/twice-audio/what-is-love.jpg"),
   s("twice-fancy", "FANCY", "FANCY YOU", 2019, "G minor (推定)", 100, 214, "/twice-audio/fancy.opus.b64", "/twice-audio/fancy.jpg"),
-  s("twice-the-feels", "The Feels", "The Feels", 2021, "A major", 120, 228, "/twice-audio/the-feels.opus.b64", "/twice-audio/the-feels.jpg", 2),
-  s("twice-i-cant-stop-me", "I CAN'T STOP ME", "Eyes wide open", 2020, "B♭ minor (推定)", 118, 217, "/twice-audio/i-cant-stop-me.opus.b64", "/twice-audio/i-cant-stop-me.jpg"),
-  s("twice-feel-special", "Feel Special", "Feel Special", 2019, "A♭ major (推定)", 110, 209, "/twice-audio/feel-special.opus.b64", "/twice-audio/feel-special.jpg"),
+  s("twice-the-feels", "The Feels", "The Feels", 2021, "A major", 120, 198, "/twice-audio/the-feels.opus.b64", "/twice-audio/the-feels.jpg"),
+  s("twice-i-cant-stop-me", "I CAN'T STOP ME", "Eyes wide open", 2020, "B♭ minor (推定)", 118, 206, "/twice-audio/i-cant-stop-me.opus.b64", "/twice-audio/i-cant-stop-me.jpg"),
+  s("twice-feel-special", "Feel Special", "Feel Special", 2019, "A♭ major (推定)", 110, 206, "/twice-audio/feel-special.opus.b64", "/twice-audio/feel-special.jpg"),
   s("twice-strategy", "Strategy (feat. Megan Thee Stallion)", "STRATEGY", 2024, "D major", 110, 212, "/twice-audio/strategy.opus.b64", "/twice-audio/strategy.jpg"),
   s("twice-talk-that-talk", "Talk that Talk", "BETWEEN 1&2", 2022, "A♭ minor (推定)", 200, 172, "/twice-audio/talk-that-talk.opus.b64", "/twice-audio/talk-that-talk.jpg"),
-  s("twice-yes-or-yes", "YES or YES", "YES or YES", 2018, "F♯ major (推定)", 110, 267, "/twice-audio/yes-or-yes.opus.b64", "/twice-audio/yes-or-yes.jpg", 2),
-  s("twice-dance-the-night-away", "Dance The Night Away", "Summer Nights", 2018, "F major (推定)", 120, 245, "/twice-audio/dance-the-night-away.opus.b64", "/twice-audio/dance-the-night-away.jpg", 2),
-  s("twice-tt", "TT", "TWICEcoaster : LANE 1", 2016, "D major", 123, 253, "/twice-audio/tt.opus.b64", "/twice-audio/tt.jpg", 2),
-  s("twice-cheer-up", "CHEER UP", "PAGE TWO", 2016, "F♯ major", 115, 237, "/twice-audio/cheer-up.opus.b64", "/twice-audio/cheer-up.jpg", 2),
-  s("twice-one-spark", "ONE SPARK", "With YOU-th", 2024, "D major (推定)", 104, 185, "/twice-audio/one-spark.opus.b64", "/twice-audio/one-spark.jpg"),
+  s("twice-yes-or-yes", "YES or YES", "YES or YES", 2018, "F♯ major (推定)", 110, 238, "/twice-audio/yes-or-yes.opus.b64", "/twice-audio/yes-or-yes.jpg", 2),
+  s("twice-dance-the-night-away", "Dance The Night Away", "Summer Nights", 2018, "F major (推定)", 120, 182, "/twice-audio/dance-the-night-away.opus.b64", "/twice-audio/dance-the-night-away.jpg"),
+  s("twice-tt", "TT", "TWICEcoaster : LANE 1", 2016, "D major", 123, 213, "/twice-audio/tt.opus.b64", "/twice-audio/tt.jpg", 2),
+  s("twice-cheer-up", "CHEER UP", "PAGE TWO", 2016, "F♯ major", 115, 208, "/twice-audio/cheer-up.opus.b64", "/twice-audio/cheer-up.jpg"),
+  s("twice-one-spark", "ONE SPARK", "With YOU-th", 2024, "D major (推定)", 104, 184, "/twice-audio/one-spark.opus.b64", "/twice-audio/one-spark.jpg"),
   s("twice-this-is-for", "THIS IS FOR", "THIS IS FOR", 2025, "C♯ minor", 224, 132, "/twice-audio/this-is-for.opus.b64", "/twice-audio/this-is-for.jpg"),
-  s("twice-set-me-free", "SET ME FREE", "READY TO BE", 2023, "G minor (推定)", 132, 205, "/twice-audio/set-me-free.opus.b64", "/twice-audio/set-me-free.jpg"),
-  s("twice-moonlight-sunrise", "MOONLIGHT SUNRISE", "READY TO BE", 2023, "A♭ major (推定)", 100, 185, "/twice-audio/moonlight-sunrise.opus.b64", "/twice-audio/moonlight-sunrise.jpg"),
+  s("twice-set-me-free", "SET ME FREE", "READY TO BE", 2023, "G minor (推定)", 132, 182, "/twice-audio/set-me-free.opus.b64", "/twice-audio/set-me-free.jpg"),
+  s("twice-moonlight-sunrise", "MOONLIGHT SUNRISE", "READY TO BE", 2023, "A♭ major (推定)", 100, 180, "/twice-audio/moonlight-sunrise.opus.b64", "/twice-audio/moonlight-sunrise.jpg"),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):

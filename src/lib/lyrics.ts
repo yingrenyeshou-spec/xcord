@@ -22,7 +22,6 @@ const LYRICS_VERSION = "lyrics1";
  * +33.2s・相関 0.939 を確認 (2026-11-20)。音源の頭を切ると譜面の再測定が
  * 要るため、歌詞側だけずらす。 */
 const LYRICS_OFFSET_MS: Record<string, number> = {
-  "h2h-iconic-heart-jp": 33200,
 };
 
 const cache = new Map<string, Promise<LyricsData | null>>();

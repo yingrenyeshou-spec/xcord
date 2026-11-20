@@ -43,6 +43,6 @@ function s(
 }
 
 export const MRS_GREEN_APPLE_SONGS: IllitSong[] = [
-  s("mrs-green-apple-cinderella", "シンデレラ", "POPS", 2026, "E major (推定)", 135, 268, "/mrs-green-apple-audio/cinderella.opus.b64", "/mrs-green-apple-audio/cinderella.jpg", 2),
+  s("mrs-green-apple-cinderella", "シンデレラ", "POPS", 2026, "E major (推定)", 135, 275, "/mrs-green-apple-audio/cinderella.opus.b64", "/mrs-green-apple-audio/cinderella.jpg", 2),
   s("mrs-green-apple-wanted-wanted", "WanteD! WanteD!", "ENSEMBLE", 2018, "A minor (推定)", 160, 213, "/mrs-green-apple-audio/wanted-wanted.opus.b64", "/mrs-green-apple-audio/wanted-wanted.jpg"),
 ];

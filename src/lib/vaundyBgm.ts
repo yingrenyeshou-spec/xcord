@@ -38,5 +38,5 @@ function s(
 }
 
 export const VAUNDY_SONGS: IllitSong[] = [
-  s("vaundy-shiawase", "しわあわせ", "しわあわせ", 2021, "F major", 80, 336, "/vaundy-audio/shiawase.opus.b64", "/vaundy-audio/shiawase.jpg", 2),
+  s("vaundy-shiawase", "しわあわせ", "しわあわせ", 2021, "F major", 80, 255, "/vaundy-audio/shiawase.opus.b64", "/vaundy-audio/shiawase.jpg", 2),
 ];

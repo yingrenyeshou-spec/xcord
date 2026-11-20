@@ -38,5 +38,5 @@ function s(
 }
 
 export const AE_GROUP_SONGS: IllitSong[] = [
-  s("ae-group-emotion", "Emotion", "Emotion", 2026, "A major", 190, 227, "/ae-group-audio/emotion.opus.b64", "/ae-group-audio/emotion.jpg"),
+  s("ae-group-emotion", "Emotion", "Emotion", 2026, "A major", 190, 187, "/ae-group-audio/emotion.opus.b64", "/ae-group-audio/emotion.jpg"),
 ];

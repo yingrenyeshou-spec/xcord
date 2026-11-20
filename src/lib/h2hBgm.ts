@@ -66,7 +66,7 @@ export const H2H_SONGS: IllitSong[] = [
   s("h2h-lemon-tang-jp", "Lemon Tang (Japanese Ver.)", "ICONIC HEART", 2026, "C♯ minor", 125, 161, "/h2h-audio/lemon-tang-jp.opus.b64", "/h2h-audio/lemon-tang-jp.jpg"),
   s("h2h-pretty-please", "Pretty Please", "FOCUS", 2025, "F minor", 204, 204, "/h2h-audio/pretty-please.opus.b64", "/h2h-audio/pretty-please.jpg"),
   s("h2h-iconic-heart", "ICONIC HEART", "ICONIC HEART", 2026, "A major", 150, 189, "/h2h-audio/iconic-heart.opus.b64", "/h2h-audio/iconic-heart.jpg"),
-  s("h2h-iconic-heart-jp", "ICONIC HEART (Japanese Ver.)", "ICONIC HEART", 2026, "A major", 150, 225, "/h2h-audio/iconic-heart-jp.opus.b64", "/h2h-audio/iconic-heart-jp.jpg", 2),
+  s("h2h-iconic-heart-jp", "ICONIC HEART (Japanese Ver.)", "ICONIC HEART", 2026, "A major", 150, 189, "/h2h-audio/iconic-heart-jp.opus.b64", "/h2h-audio/iconic-heart-jp.jpg"),
   s("h2h-moonride", "Moonride", "Moonride", 2026, "C major", 129, 175, "/h2h-audio/moonride.opus.b64", "/h2h-audio/moonride.jpg"),
   s("h2h-apple-pie", "Apple Pie", "FOCUS", 2025, "B minor", 110, 186, "/h2h-audio/apple-pie.opus.b64", "/h2h-audio/apple-pie.jpg"),
   s("h2h-flutter", "Flutter", "FOCUS", 2025, "D major (推定)", 120, 185, "/h2h-audio/flutter.opus.b64", "/h2h-audio/flutter.jpg"),

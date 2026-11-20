@@ -45,9 +45,9 @@ function s(
 }
 
 export const A2O_SONGS: IllitSong[] = [
-  s("a2o-boss", "BOSS", "BOSS", 2025, "A minor (推定)", 110, 194, "/a2o-audio/boss.opus.b64", "/a2o-audio/boss.jpg"),
-  s("a2o-under-my-skin", "Under My Skin (A2O)", "Under My Skin", 2024, "Eb minor (推定)", 100, 234, "/a2o-audio/under-my-skin.opus.b64", "/a2o-audio/under-my-skin.jpg"),
-  s("a2o-bbb", "B.B.B (Bigger Badder Better) (feat. A2O LTG)", "B.B.B (Bigger Badder Better)", 2025, "A minor (推定)", 108, 229, "/a2o-audio/bbb.opus.b64", "/a2o-audio/bbb.jpg"),
+  s("a2o-boss", "BOSS", "BOSS", 2025, "A minor (推定)", 110, 176, "/a2o-audio/boss.opus.b64", "/a2o-audio/boss.jpg"),
+  s("a2o-under-my-skin", "Under My Skin (A2O)", "Under My Skin", 2024, "Eb minor (推定)", 100, 214, "/a2o-audio/under-my-skin.opus.b64", "/a2o-audio/under-my-skin.jpg"),
+  s("a2o-bbb", "B.B.B (Bigger Badder Better) (feat. A2O LTG)", "B.B.B (Bigger Badder Better)", 2025, "A minor (推定)", 108, 216, "/a2o-audio/bbb.opus.b64", "/a2o-audio/bbb.jpg"),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):

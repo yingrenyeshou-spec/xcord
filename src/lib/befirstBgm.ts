@@ -38,5 +38,5 @@ function s(
 }
 
 export const BEFIRST_SONGS: IllitSong[] = [
-  s("befirst-now-u-know", "NOW U KNOW", "NOW U KNOW", 2026, "D major (推定)", 100, 217, "/befirst-audio/now-u-know.opus.b64", "/befirst-audio/now-u-know.jpg"),
+  s("befirst-now-u-know", "NOW U KNOW", "NOW U KNOW", 2026, "D major (推定)", 100, 187, "/befirst-audio/now-u-know.opus.b64", "/befirst-audio/now-u-know.jpg"),
 ];

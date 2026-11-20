@@ -38,5 +38,5 @@ function s(
 }
 
 export const HANA_SONGS: IllitSong[] = [
-  s("hana-slidin", "Slidin", "Slidin", 2026, "F♯ major", 150, 201, "/hana-audio/slidin.opus.b64", "/hana-audio/slidin.jpg"),
+  s("hana-slidin", "Slidin", "Slidin", 2026, "F♯ major", 150, 159, "/hana-audio/slidin.opus.b64", "/hana-audio/slidin.jpg"),
 ];
