@@ -6,6 +6,12 @@
 // (2025-07-11、4th フルアルバム) と ONE SPARK (2024)、SET ME FREE /
 // MOONLIGHT SUNRISE (2023) も収録。Strategy は公式タイトル曲の
 // Megan Thee Stallion フィーチャー版。
+// 2026-11-20 に人気曲 10 曲を追加 (KNOCK KNOCK / Heart Shaker /
+// SIGNAL / Alcohol-Free / More & More / SCIENTIST / Like OOH-AHH /
+// CRY FOR ME / One More Time / BDZ)。Heart Shaker の BPM 164 と
+// Alcohol-Free の BPM 97・BDZ の BPM 138 は Tunebat 公表値と
+// 実音声のグリッド集中度が一致 (方法D の罠で 109 / 109 / 69 と
+// 誤測定されていたのを修正)。
 // キー・BPM は実音声からの測定 (BPM はオンセット一致で確認)。
 // tunebat で検証済みの曲: The Feels (A major, 120)、Strategy (D major, 110)、
 // TT (D major)、CHEER UP (F♯ major)、THIS IS FOR (C♯ minor)。
@@ -64,6 +70,16 @@ export const TWICE_SONGS: IllitSong[] = [
   s("twice-moonlight-sunrise", "MOONLIGHT SUNRISE", "READY TO BE", 2023, "A♭ major (推定)", 100, 180, "/twice-audio/moonlight-sunrise.opus.b64", "/twice-audio/moonlight-sunrise.jpg"),
   s("twice-takedown", "TAKEDOWN", "THIS IS FOR (DELUXE)", 2025, "E major (推定)", 140, 181, "/twice-audio/takedown.opus.b64", "/twice-audio/takedown.jpg"),
   s("twice-likey", "LIKEY", "twicetagram", 2017, "A minor (推定)", 132, 208, "/twice-audio/likey.opus.b64", "/twice-audio/likey.jpg"),
+  s("twice-knock-knock", "KNOCK KNOCK", "TWICEcoaster : LANE 2", 2017, "A♭ minor (推定)", 130, 196, "/twice-audio/knock-knock.opus.b64", "/twice-audio/knock-knock.jpg"),
+  s("twice-heart-shaker", "Heart Shaker", "Merry & Happy", 2017, "A♭ major", 164, 188, "/twice-audio/heart-shaker.opus.b64", "/twice-audio/heart-shaker.jpg"),
+  s("twice-signal", "SIGNAL", "SIGNAL", 2017, "A minor (推定)", 104, 197, "/twice-audio/signal.opus.b64", "/twice-audio/signal.jpg"),
+  s("twice-alcohol-free", "Alcohol-Free", "Taste of Love", 2021, "A♭ major", 97, 213, "/twice-audio/alcohol-free.opus.b64", "/twice-audio/alcohol-free.jpg"),
+  s("twice-more-and-more", "More & More", "MORE & MORE", 2020, "F major (推定)", 107, 200, "/twice-audio/more-and-more.opus.b64", "/twice-audio/more-and-more.jpg"),
+  s("twice-scientist", "SCIENTIST", "Formula of Love: O+T=<3", 2021, "F♯ major (推定)", 113, 196, "/twice-audio/scientist.opus.b64", "/twice-audio/scientist.jpg"),
+  s("twice-like-ooh-ahh", "Like OOH-AHH", "The Story Begins", 2015, "B♭ minor (推定)", 94.7, 214, "/twice-audio/like-ooh-ahh.opus.b64", "/twice-audio/like-ooh-ahh.jpg"),
+  s("twice-cry-for-me", "CRY FOR ME", "CRY FOR ME", 2020, "F major (推定)", 145, 204, "/twice-audio/cry-for-me.opus.b64", "/twice-audio/cry-for-me.jpg"),
+  s("twice-one-more-time", "One More Time", "One More Time", 2017, "G major (推定)", 130, 181, "/twice-audio/one-more-time.opus.b64", "/twice-audio/one-more-time.jpg"),
+  s("twice-bdz", "BDZ", "BDZ", 2018, "A♭ major (推定)", 138, 198, "/twice-audio/bdz.opus.b64", "/twice-audio/bdz.jpg"),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):
@@ -79,4 +95,8 @@ export const TWICE_SONGS: IllitSong[] = [
 // i-cant-stop-me.opus.b64, feel-special.opus.b64, strategy.opus.b64,
 // talk-that-talk.opus.b64, yes-or-yes.opus.b64, dance-the-night-away.opus.b64,
 // tt.opus.b64, cheer-up.opus.b64, one-spark.opus.b64, this-is-for.opus.b64,
-// set-me-free.opus.b64, moonlight-sunrise.opus.b64
+// set-me-free.opus.b64, moonlight-sunrise.opus.b64,
+// knock-knock.opus.b64, heart-shaker.opus.b64, signal.opus.b64,
+// alcohol-free.opus.b64, more-and-more.opus.b64, scientist.opus.b64,
+// like-ooh-ahh.opus.b64, cry-for-me.opus.b64, one-more-time.opus.b64,
+// bdz.opus.b64
