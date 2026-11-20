@@ -26,6 +26,7 @@ export default function HomePage() {
   const [scope, setScope] = useState<string>("recommended");
   const { data: pinnedLists } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
   const [posts, setPosts] = useState<any[] | null>(null);
+  const [feedError, setFeedError] = useState(false);
   // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
   const { data: mutedWordsData } = useSWR("/api/me/muted-words", fetcher);
   const mutedWords: string[] = (mutedWordsData?.words || []).map((w: any) => w.word);
@@ -69,6 +70,8 @@ export default function HomePage() {
   const postIdsRef = useRef<Set<string>>(new Set());
   // 03:41 #1/#2: ソケットハンドラや失敗時の復旧から最新の一覧を読む用。
   const postsRef = useRef<any[] | null>(null);
+  // 前のタブの投稿を、切り替え先の読み込み失敗時に誤表示しないための識別子。
+  const loadedScopeRef = useRef(scope);
   useEffect(() => {
     postsRef.current = posts;
     postIdsRef.current = new Set((posts || []).map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
@@ -120,28 +123,38 @@ export default function HomePage() {
   }, [scope]);
 
   const loadFirstPage = useCallback(async () => {
-    // 03:41 #1: 失敗時に復旧できるよう、消す前の最新の一覧を覚えておく。
+    // 同じタブの再取得失敗では既存一覧を保持する。別タブの投稿は混ぜない。
     const prevPosts = postsRef.current;
+    const canRestorePrevious = loadedScopeRef.current === scope && prevPosts !== null;
     setPosts(null);
+    setFeedError(false);
     setHasMore(true);
     setNewCount(0);
     const requestId = ++requestIdRef.current;
-    const list = await fetchFirstPage();
-    // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
-    if (requestId !== requestIdRef.current) return;
-    if (!list) {
-      // 03:41 #1: 一時的な取得失敗でタイムラインを空にしない。既存の一覧を
-      // 維持してエラーだけ知らせる (更新ボタンで再試行できる)。
-      if (prevPosts) setPosts(prevPosts);
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムラインの読み込みに失敗しました", kind: "discord" } }));
-      return;
+    try {
+      const list = await fetchFirstPage();
+      // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
+      if (requestId !== requestIdRef.current) return;
+      if (!list) throw new Error("Timeline request failed");
+      setPosts(list);
+      loadedScopeRef.current = scope;
+      setFeedError(false);
+      // リポストが混ざるため、カーソルは _sortAt (リポスト日時)・
+      // cursorId は repostId を使う (プロフィール投稿タブと同じ方式)。
+      setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
+      setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
+      setHasMore(list.length >= PAGE_SIZE);
+    } catch {
+      if (requestId !== requestIdRef.current) return;
+      // 読み込みに失敗してもスケルトンのまま止めず、再試行できる状態にする。
+      setPosts(canRestorePrevious ? prevPosts : []);
+      setFeedError(true);
+      if (!canRestorePrevious) {
+        setCursor(null);
+        setCursorId(null);
+        setHasMore(false);
+      }
     }
-    setPosts(list);
-    // リポストが混ざるため、カーソルは _sortAt (リポスト日時)・
-    // cursorId は repostId を使う (プロフィール投稿タブと同じ方式)。
-    setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
-    setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
-    setHasMore(list.length >= PAGE_SIZE);
   }, [scope, fetchFirstPage]);
 
   // 手動更新 (今の一覧を消さずに読み直す)。
@@ -155,21 +168,23 @@ export default function HomePage() {
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
       if (requestId !== requestIdRef.current) return;
-      if (!list) {
-        // 03:41 #1: 更新の失敗時は今の一覧を維持し、エラーだけ知らせる。
-        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムラインの更新に失敗しました", kind: "discord" } }));
-        return;
-      }
+      if (!list) throw new Error("Timeline refresh failed");
       setPosts(list);
+      loadedScopeRef.current = scope;
+      setFeedError(false);
       setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
       setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
       setHasMore(list.length >= PAGE_SIZE);
+    } catch {
+      // 初回読み込み中に手動更新した場合も、スケルトンだけが残らないようにする。
+      setPosts((current) => current ?? []);
+      setFeedError(true);
     } finally {
       // refreshing は常に解除する (loadFirstPage はこのフラグを使わないため、
       // 古い refresh の finally が新しい読み込みを邪魔することはない)。
       setRefreshing(false);
     }
-  }, [fetchFirstPage, refreshing]);
+  }, [fetchFirstPage, refreshing, scope]);
 
   useEffect(() => {
     loadFirstPage();
@@ -232,8 +247,8 @@ export default function HomePage() {
         if (!cursor) return;
         const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline?cursor=${encodeURIComponent(cursor)}`);
         if (requestId !== requestIdRef.current) return;
-        // 03:41 #1: 取得失敗時は hasMore を変えず、次回のセンチネル発火で再試行させる。
-        if (!Array.isArray(data)) return;
+        // 取得失敗時はカーソルを進めず、通知して次回の再試行に備える。
+        if (!Array.isArray(data)) throw new Error("List timeline page request failed");
         const list = data;
         setPosts((prev) => {
           const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
@@ -247,8 +262,8 @@ export default function HomePage() {
       if (!cursor) return;
       const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (requestId !== requestIdRef.current) return;
-      // 03:41 #1: 取得失敗時は hasMore を変えず、次回のセンチネル発火で再試行させる。
-      if (!Array.isArray(data)) return;
+      // 取得失敗時はカーソルを進めず、通知して次回の再試行に備える。
+      if (!Array.isArray(data)) throw new Error("Timeline page request failed");
       const list = data;
       setPosts((prev) => {
         const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
@@ -258,6 +273,8 @@ export default function HomePage() {
       setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor);
       setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId);
       setHasMore(list.length >= PAGE_SIZE);
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きの投稿を読み込めませんでした。もう一度お試しください", kind: "discord" } }));
     } finally {
       setLoadingMore(false);
     }
@@ -451,6 +468,7 @@ export default function HomePage() {
       <div
         ref={scrollRef}
         className="timeline-shell flex-1 overflow-y-auto min-w-0"
+        aria-busy={!posts}
         onScroll={() => {
           // 自分で最上部まで戻ったらピルは消す（タップと同じ扱い）。
           if ((scrollRef.current?.scrollTop ?? 0) < 40) setNewCount(0);
@@ -510,8 +528,27 @@ export default function HomePage() {
           <PostComposer onPosted={prependPost} />
         </div>
 
+        {feedError && (
+          <div role="alert" className="mx-4 my-4 rounded-xl border border-app bg-secondary/70 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-primary">タイムラインを読み込めませんでした</p>
+              <p className="text-xs text-muted mt-1">{posts && posts.length > 0 ? "表示中の投稿はそのまま保持しています。" : "通信状態を確認して、もう一度お試しください。"}</p>
+            </div>
+            <button type="button" onClick={refresh} disabled={refreshing} className="btn-ghost shrink-0 px-3 py-2 text-sm disabled:opacity-50">
+              {refreshing ? "再試行中…" : "再試行"}
+            </button>
+          </div>
+        )}
         {!posts && <TimelineSkeleton />}
-        {visiblePosts?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ投稿がありません</div>}
+        {visiblePosts?.length === 0 && !feedError && (
+          <div className="px-6 py-12 text-center animate-fade-in">
+            <p className="text-base font-semibold text-primary">まだ投稿がありません</p>
+            <p className="text-sm text-muted mt-2">気になる話題やユーザーを見つけて、タイムラインを育てましょう。</p>
+            <Link href="/explore" className="inline-flex items-center justify-center mt-4 rounded-full px-4 py-2 text-sm font-semibold accent-bg text-white hover:brightness-110 transition">
+              話題を探す
+            </Link>
+          </div>
+        )}
         {/* 03:41 #7: 投稿はあるが全てセンシティブ非表示等で描かれていない場合、
             空表示もカードも出ない空白ページになるため注記を出す。 */}
         {visiblePosts && visiblePosts.length > 0 && renderedPosts?.length === 0 && (
@@ -528,7 +565,7 @@ export default function HomePage() {
 
         {posts && posts.length > 0 && (
           <div ref={sentinelRef} className="py-6 flex items-center justify-center">
-            {loadingMore && <div className="text-sm text-muted animate-fade-in">読み込み中...</div>}
+            {loadingMore && <div role="status" aria-live="polite" className="text-sm text-muted animate-fade-in">読み込み中...</div>}
             {!hasMore && <div className="text-sm text-muted">これ以上の投稿はありません</div>}
           </div>
         )}
@@ -541,7 +578,7 @@ export default function HomePage() {
 
 function TimelineSkeleton() {
   return (
-    <div>
+    <div aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="border-b border-app px-4 py-3 flex gap-3 animate-fade-in" style={{ animationDelay: `${i * 60}ms` }}>
           <div className="w-10 h-10 rounded-full skeleton shrink-0" />
@@ -559,6 +596,8 @@ function TimelineSkeleton() {
 function TabBtn({ active, children, onClick }: any) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={`flex-1 min-w-[96px] shrink-0 py-4 text-[15px] font-medium hover:bg-secondary/50 transition-colors relative focus-visible:outline-none
         ${active ? "text-primary font-bold" : "text-muted"}`}
@@ -601,7 +640,7 @@ function RightSidebar() {
         {data && data.length > 0 && (
           <div className="mt-3 space-y-1">
             {data.map((u: any, i: number) => (
-              <a
+              <Link
                 key={u.id}
                 href={`/profile/${u.username}`}
                 className="flex items-center gap-3 p-3 rounded-2xl hover:bg-tertiary transition-colors animate-fade-up"
@@ -615,7 +654,7 @@ function RightSidebar() {
                   </div>
                   <div className="text-muted text-xs truncate">@{u.username}</div>
                 </div>
-              </a>
+              </Link>
             ))}
           </div>
         )}

@@ -2281,3 +2281,35 @@ html[data-ui-mode="hybrid"] .notif-preview {
   background: rgba(0,0,0,.14);
   color: #b5bac1;
 }
+
+
+/* ============================================================
+   XCORD QUALITY PASS — keyboard and assistive-technology finish
+   Keep focus visible without adding permanent visual noise.
+   ============================================================ */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent, #5865f2) 88%, white 12%);
+  outline-offset: 3px;
+}
+
+:where(button, a, [role="button"]) {
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  color: #fff;
+  background: color-mix(in srgb, var(--accent, #5865f2) 72%, #111 28%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+  }
+}

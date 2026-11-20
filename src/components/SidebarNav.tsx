@@ -1,9 +1,9 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, Keyboard, CalendarClock , List, Gamepad2, Music} from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -58,7 +58,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
         </div>
 
         {/* ナビゲーション */}
-        <nav className={`flex-1 overflow-y-auto ${isX ? "px-2 py-2" : "px-3 py-2"} space-y-0.5`}>
+        <nav aria-label="メインナビゲーション" className={`flex-1 overflow-y-auto ${isX ? "px-2 py-2" : "px-3 py-2"} space-y-0.5`}>
           {!isDiscord && (
             <NavItem href="/home" icon={<Home size={22} />} label="ホーム" active={pathname === "/home"} compact={isX} />
           )}
@@ -132,10 +132,26 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   );
 }
 
-function NavItem({ href, icon, label, active, badge, compact }: any) {
+type NavItemProps = {
+  href: string;
+  icon: ReactNode;
+  label: string;
+  active: boolean;
+  badge?: number;
+  compact?: boolean;
+};
+
+function NavItem({ href, icon, label, active, badge = 0, compact = false }: NavItemProps) {
+  const accessibleLabel = badge > 0
+    ? `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
+    : label;
+
   return (
     <Link
       href={href}
+      aria-current={active ? "page" : undefined}
+      aria-label={compact ? accessibleLabel : undefined}
+      title={compact ? label : undefined}
       className={`nav-item relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-[15px] transition-all
         ${compact ? "justify-center xl:justify-start" : ""}
         ${active
@@ -145,18 +161,18 @@ function NavItem({ href, icon, label, active, badge, compact }: any) {
     >
       {/* アクティブ左インジケーター(Discordスタイル) */}
       {active && !compact && (
-        <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full accent-bg animate-scale-in" />
+        <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full accent-bg animate-scale-in" aria-hidden="true" />
       )}
-      <span className={`transition-transform ${active ? "scale-105" : ""}`}>{icon}</span>
+      <span className={`transition-transform ${active ? "scale-105" : ""}`} aria-hidden="true">{icon}</span>
       <span className={`flex-1 ${compact ? "hidden xl:inline" : ""}`}>{label}</span>
       {badge > 0 && (
-        <span className={`bg-red-500 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${compact ? "hidden xl:inline-block" : ""}`}>
+        <span aria-hidden="true" className={`bg-red-500 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center ${compact ? "hidden xl:inline-block" : ""}`}>
           {badge > 99 ? "99+" : badge}
         </span>
       )}
       {/* コンパクト時のバッジは右上小丸 */}
       {badge > 0 && compact && (
-        <span className="xl:hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" />
+        <span className="xl:hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" aria-hidden="true" />
       )}
     </Link>
   );
@@ -198,11 +214,28 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount, messa
   );
 }
 
-function MobileNavItem({ href, icon, label, active, badge }: any) {
+type MobileNavItemProps = {
+  href: string;
+  icon: ReactNode;
+  label: string;
+  active: boolean;
+  badge?: number;
+};
+
+function MobileNavItem({ href, icon, label, active, badge = 0 }: MobileNavItemProps) {
+  const accessibleLabel = badge > 0
+    ? `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
+    : label;
+
   return (
-    <Link href={href} className={`mobile-nav-item ${active ? "is-active" : ""}`}>
-      <span className="mobile-nav-item-pill" />
-      <span className="relative inline-flex">
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      aria-label={accessibleLabel}
+      className={`mobile-nav-item ${active ? "is-active" : ""}`}
+    >
+      <span className="mobile-nav-item-pill" aria-hidden="true" />
+      <span className="relative inline-flex" aria-hidden="true">
         {icon}
         {badge > 0 && <span className="mobile-nav-badge">{badge > 99 ? "99+" : badge}</span>}
       </span>

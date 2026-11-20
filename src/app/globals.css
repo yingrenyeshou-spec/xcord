@@ -3301,10 +3301,7 @@ main h2.text-xl, main h2.text-2xl {
   letter-spacing: -0.006em;
 }
 
-/* 連打で勢いが出るが、動きすぎないマイクロインタラクション */
-.nav-item, .icon-action, .message-action-btn, .mobile-nav-item, .mobile-nav-item-pill {
-  will-change: transform;
-}
+/* 必要な瞬間だけ transform を使い、全ナビ/アクション要素の常時レイヤー化を避ける。 */
 .nav-item:active, .icon-action:active, .message-action-btn:active {
   transform: scale(.96);
 }
