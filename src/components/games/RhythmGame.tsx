@@ -4,7 +4,7 @@
 // 曲は原曲音源 (.b64) で鳴らす。譜面は src/lib/rhythmCharts.ts で
 // BPM と曲長から自動生成する。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Square, Trophy } from "lucide-react";
+import { ArrowLeft, Bluetooth, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Square, Trophy } from "lucide-react";
 import {
   APPROACH_MS,
   CHORUS_PREVIEW_SEC,
@@ -15,8 +15,6 @@ import {
   LANE_KEYS,
   RHYTHM_DIFFICULTIES,
   RHYTHM_GROUPS,
-  RHYTHM_OFFSET_MAX,
-  RHYTHM_OFFSET_MIN,
   RHYTHM_SONGS,
   emptyJudgeCounts,
   findChorusStartSec,
@@ -28,13 +26,11 @@ import {
   loadRhythmAudio,
   loadRhythmBest,
   loadRhythmBestCombo,
-  loadRhythmOffset,
   rankForAccuracy,
   rhythmSongById,
   rhythmSongsByGroup,
   saveRhythmBest,
   saveRhythmBestCombo,
-  saveRhythmOffset,
   type Judge,
   type JudgeCounts,
   type RhythmChart,
@@ -42,6 +38,20 @@ import {
   type RhythmGroup,
   type RhythmSong,
 } from "@/lib/rhythmCharts";
+// 音ズレ調整 (Bluetooth 対応)。保存キーは rhythmCharts.ts のものと同じ
+// ("xcord:rhythm:judge-offset-ms") ため既存の保存値を引き継ぐ。
+// 範囲だけ ±300ms に広げている (rhythmCharts.ts は第2フェーズの班が
+// 所有中のため、こちらのファイルで管理する)。
+import {
+  RHYTHM_LATENCY_MAX,
+  RHYTHM_LATENCY_MIN,
+  computeCalibrationOffset,
+  detectBluetoothOutput,
+  loadLatencyOffset,
+  matchCalibrationTap,
+  saveLatencyOffset,
+  type BluetoothDetectResult,
+} from "@/lib/rhythmLatency";
 import { reportGameResult } from "@/lib/gameStats";
 import {
   formatLaneKey,
@@ -159,8 +169,9 @@ export default function RhythmGame() {
   const [difficulty, setDifficulty] = useState<RhythmDifficulty>("normal");
   const [volume, setVolume] = useState(0.8);
   /** 判定タイミング調整 (ms)。+ で判定が早まる (音より早く叩く人向け)、
-   * - で判定が遅れる (音より遅く叩く人向け)。localStorage に保存。 */
-  const [judgeOffset, setJudgeOffset] = useState(() => loadRhythmOffset());
+   * - で判定が遅れる (音より遅く叩く人向け)。localStorage に保存。
+   * 範囲は ±300ms (Bluetooth の遅延 100〜300ms に対応するため)。 */
+  const [judgeOffset, setJudgeOffset] = useState(() => loadLatencyOffset());
   const judgeOffsetRef = useRef(judgeOffset);
   /** レーンのキー割り当て (既定 D/F/G/H/J)。選択画面で変えられ、
    * localStorage に保存して次回も使う。判定はレーン番号だけ見るため、
@@ -176,17 +187,28 @@ export default function RhythmGame() {
     capturingLaneRef.current = lane;
     setCapturingLane(lane);
   };
-  /** タップ較正 (メトロノーム 8 回に合わせてタップし、平均のずれから
-   * 判定調整を決める)。 */
+  /** タップ較正 (メトロノーム 8 回に合わせてタップし、ずれの中央値から
+   * 判定調整を決める)。mode "recommend" は Bluetooth 用で、結果を
+   * 自動適用せず推奨値として表示してユーザーが決める。 */
   const [calibrating, setCalibrating] = useState(false);
   const [calTaps, setCalTaps] = useState(0);
   const [calMsg, setCalMsg] = useState<string | null>(null);
+  /** 較正で出した推奨値 (Bluetooth 用。null = 推奨なし)。
+   * ユーザーが「この値で適用する」を押すまで判定調整は変わらない。 */
+  const [calPending, setCalPending] = useState<number | null>(null);
+  /** Bluetooth 出力の確認結果。 */
+  const [btState, setBtState] = useState<"idle" | "checking" | "done" | "error">("idle");
+  const [btResult, setBtResult] = useState<BluetoothDetectResult | null>(null);
   const calRef = useRef<{
     ctx: AudioContext | null;
     clicks: number[];
     deltas: number[];
     timer: number | null;
-  }>({ ctx: null, clicks: [], deltas: [], timer: null });
+    /** 次に照合するクリックの番号 (順番に照合するため)。 */
+    nextIndex: number;
+    /** "auto" = 終了時に自動適用、"recommend" = 推奨値として表示。 */
+    mode: "auto" | "recommend";
+  }>({ ctx: null, clicks: [], deltas: [], timer: null, nextIndex: 0, mode: "auto" });
   /** 曲検索 (タイトル絞り込み)。 */
   const [query, setQuery] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -416,30 +438,44 @@ export default function RhythmGame() {
     setPhase("result");
   }, [sweepMisses]);
 
-  /** タップ較正を終える (タイマー・AudioContext を片付け、中央値から
-   * 判定調整を決める)。タップが遅れる (delta > 0) ほど判定調整は
+  /** タップ較正を終える (タイマー・AudioContext を片付け、ずれの中央値
+   * から判定調整を決める)。タップが遅れる (delta > 0) ほど判定調整は
    * マイナス側になる (遅く叩く人は - が正しい。符号は nowMs の定義
-   * から導出: 遅いタップは delta = 遅延 + judgeOffset になるため)。 */
+   * から導出: 遅いタップは delta = 遅延 + judgeOffset になるため)。
+   * 較正用コンテキストの出力遅延は nowMs() がゲーム中に既に差し引く
+   * ため、判定調整に含めるのは「出力遅延を除いた残り」だけにする
+   * (computeCalibrationOffset を参照)。mode "recommend" (Bluetooth 用)
+   * のときは自動適用せず、推奨値として表示してユーザーが決める。 */
   const finishCalibration = useCallback(() => {
-    const { ctx, deltas, timer } = calRef.current;
+    const { ctx, deltas, timer, mode } = calRef.current;
     if (timer !== null) window.clearTimeout(timer);
-    if (ctx) void ctx.close().catch(() => {});
-    calRef.current = { ctx: null, clicks: [], deltas: [], timer: null };
+    let latMs = 0;
+    if (ctx) {
+      // クリックを鳴らしたコンテキストはレンダリング済みのため、
+      // outputLatency が読める。Safari は outputLatency 未対応のため
+      // baseLatency にフォールバックする。読めなければ 0。
+      latMs = ((ctx.outputLatency ?? ctx.baseLatency ?? 0) as number) * 1000;
+      void ctx.close().catch(() => {});
+    }
+    calRef.current = { ctx: null, clicks: [], deltas: [], timer: null, nextIndex: 0, mode: "auto" };
     setCalibrating(false);
     if (deltas.length < 4) {
       setCalMsg(`タップが ${deltas.length} 回だけでした。もう一度お試しください。`);
       return;
     }
-    const sorted = [...deltas].sort((a, b) => a - b);
-    const med = sorted[Math.floor(sorted.length / 2)];
-    const v = Math.max(
-      RHYTHM_OFFSET_MIN,
-      Math.min(RHYTHM_OFFSET_MAX, Math.round(-med)),
-    );
-    setJudgeOffset(v);
-    saveRhythmOffset(v);
+    const res = computeCalibrationOffset(deltas, latMs);
+    const sign = (v: number) => (v > 0 ? `+${v}` : `${v}`);
+    if (mode === "recommend") {
+      setCalPending(res.offsetMs);
+      setCalMsg(
+        `タップのずれの中央値は ${sign(res.medianDeltaMs)}ms（出力遅延 約${res.outputLatencyMs}ms を除くと ${sign(res.residualMs)}ms）。推奨する判定調整は ${sign(res.offsetMs)}ms です。下のボタンで適用できます。`,
+      );
+      return;
+    }
+    setJudgeOffset(res.offsetMs);
+    saveLatencyOffset(res.offsetMs);
     setCalMsg(
-      `平均 ${med > 0 ? "+" : ""}${Math.round(med)}ms のずれを検出。判定調整を ${v > 0 ? "+" : ""}${v}ms に設定しました。`,
+      `タップのずれの中央値は ${sign(res.medianDeltaMs)}ms（出力遅延 約${res.outputLatencyMs}ms を除くと ${sign(res.residualMs)}ms）。判定調整を ${sign(res.offsetMs)}ms に設定しました。`,
     );
   }, []);
 
@@ -447,62 +483,92 @@ export default function RhythmGame() {
     const { ctx, timer } = calRef.current;
     if (timer !== null) window.clearTimeout(timer);
     if (ctx) void ctx.close().catch(() => {});
-    calRef.current = { ctx: null, clicks: [], deltas: [], timer: null };
+    calRef.current = { ctx: null, clicks: [], deltas: [], timer: null, nextIndex: 0, mode: "auto" };
     setCalibrating(false);
     setCalMsg("キャリブレーションをやめました。");
   }, []);
 
-  /** タップ較正を開始する。500ms 間隔のメトロノームを 8 回鳴らす。 */
-  const startCalibration = useCallback(() => {
-    try {
-      const Ctor =
-        window.AudioContext ??
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      const ctx = new Ctor();
-      const perf0 = performance.now();
-      const ctx0 = ctx.currentTime;
-      const clicks: number[] = [];
-      for (let i = 0; i < 8; i++) {
-        const t = ctx0 + 0.8 + i * 0.5;
-        clicks.push(perf0 + (t - ctx0) * 1000);
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.frequency.value = 1000;
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(0.4, t + 0.005);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
-        osc.connect(g);
-        g.connect(ctx.destination);
-        osc.start(t);
-        osc.stop(t + 0.08);
-      }
-      calRef.current = {
-        ctx,
-        clicks,
-        deltas: [],
-        timer: window.setTimeout(() => finishCalibration(), 800 + 8 * 500 + 700),
-      };
-      setCalTaps(0);
-      setCalMsg(null);
-      setCalibrating(true);
-    } catch {
-      setCalMsg("キャリブレーションを開始できませんでした。");
-    }
-  }, [finishCalibration]);
+  /** 推奨値 (Bluetooth 用較正の結果) を判定調整に適用する。 */
+  const applyCalPending = useCallback(() => {
+    if (calPending === null) return;
+    setJudgeOffset(calPending);
+    saveLatencyOffset(calPending);
+    setCalMsg(`判定調整を ${calPending > 0 ? `+${calPending}` : calPending}ms に設定しました。`);
+    setCalPending(null);
+  }, [calPending]);
 
-  /** 較正中の 1 タップを記録する (最も近いクリックとの差を取る)。 */
+  /** Bluetooth 出力を確認する (端末名 + 出力遅延)。ボタン押下から呼ぶ
+   * (ユーザー操作の中で AudioContext を作るため)。 */
+  const checkBluetooth = useCallback(async () => {
+    if (btState === "checking") return;
+    setBtState("checking");
+    setBtResult(null);
+    try {
+      const r = await detectBluetoothOutput();
+      setBtResult(r);
+      setBtState("done");
+    } catch {
+      setBtState("error");
+    }
+  }, [btState]);
+
+  /** タップ較正を開始する。500ms 間隔のメトロノームを 8 回鳴らす。
+   * mode "recommend" (Bluetooth 用) は結果を自動適用しない。 */
+  const startCalibration = useCallback(
+    (mode: "auto" | "recommend" = "auto") => {
+      try {
+        const Ctor =
+          window.AudioContext ??
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        const ctx = new Ctor();
+        const perf0 = performance.now();
+        const ctx0 = ctx.currentTime;
+        const clicks: number[] = [];
+        for (let i = 0; i < 8; i++) {
+          const t = ctx0 + 0.8 + i * 0.5;
+          clicks.push(perf0 + (t - ctx0) * 1000);
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.frequency.value = 1000;
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(0.4, t + 0.005);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+          osc.connect(g);
+          g.connect(ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.08);
+        }
+        calRef.current = {
+          ctx,
+          clicks,
+          deltas: [],
+          timer: window.setTimeout(() => finishCalibration(), 800 + 8 * 500 + 700),
+          nextIndex: 0,
+          mode,
+        };
+        setCalPending(null);
+        setCalTaps(0);
+        setCalMsg(null);
+        setCalibrating(true);
+      } catch {
+        setCalMsg("キャリブレーションを開始できませんでした。");
+      }
+    },
+    [finishCalibration],
+  );
+
+  /** 較正中の 1 タップを記録する (順番に照合し、最も近いクリックでは
+   * なく次のクリックとの差を取る。Bluetooth で 250ms 以上遅れた
+   * タップも正しいクリックに照合できる)。 */
   const tapCalibration = useCallback(() => {
-    const { clicks, deltas } = calRef.current;
+    const { clicks, deltas, nextIndex } = calRef.current;
     if (clicks.length === 0) return;
     const now = performance.now();
-    let best = Infinity;
-    for (const c of clicks) {
-      const d = now - c;
-      if (Math.abs(d) < Math.abs(best)) best = d;
-    }
-    if (Math.abs(best) > 250) return;
-    deltas.push(best);
+    const m = matchCalibrationTap(clicks, nextIndex, now);
+    if (!m) return;
+    calRef.current.nextIndex = m.index + 1;
+    deltas.push(m.deltaMs);
     setCalTaps(deltas.length);
     if (deltas.length >= 8) finishCalibration();
   }, [finishCalibration]);
@@ -1290,14 +1356,14 @@ export default function RhythmGame() {
                 <span className="text-xs font-bold text-muted">判定調整</span>
                 <input
                   type="range"
-                  min={RHYTHM_OFFSET_MIN}
-                  max={RHYTHM_OFFSET_MAX}
-                  step={5}
+                  min={RHYTHM_LATENCY_MIN}
+                  max={RHYTHM_LATENCY_MAX}
+                  step={1}
                   value={judgeOffset}
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     setJudgeOffset(v);
-                    saveRhythmOffset(v);
+                    saveLatencyOffset(v);
                   }}
                   className="flex-1 accent-fuchsia-400"
                   aria-label="判定タイミング調整"
@@ -1307,7 +1373,7 @@ export default function RhythmGame() {
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-muted">
-                音とタップがずれる時に調整。＋は音より早く叩いてしまう人向け、－は遅く叩いてしまう人向け。
+                音とタップがずれる時に調整。＋は音より早く叩いてしまう人向け、－は遅く叩いてしまう人向け。Bluetoothイヤホンでは－100〜－300ms くらい必要なことがあります。
               </p>
               <div className="mt-2 flex items-center gap-2">
                 <button
@@ -1334,6 +1400,111 @@ export default function RhythmGame() {
                   メトロノームの音に合わせて8回タップしてください（{laneKeys.map(formatLaneKey).join("/")}キーか、この画面のタップ）。
                 </p>
               )}
+            </div>
+
+            {/* Bluetooth の音ズレ (検出 + タップ較正で合わせる) */}
+            <div
+              className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3"
+              onPointerDown={() => {
+                if (calibrating) tapCalibration();
+              }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Bluetooth className="h-4 w-4 shrink-0 text-sky-300" />
+                <span className="text-xs font-bold text-muted">Bluetoothの音ズレ</span>
+                <button
+                  type="button"
+                  onClick={() => void checkBluetooth()}
+                  disabled={btState === "checking" || calibrating}
+                  className="rounded-full bg-sky-500/20 px-3 py-1.5 text-xs font-black text-sky-300 hover:bg-sky-500/30 disabled:opacity-50"
+                >
+                  {btState === "checking" ? "確認中…" : "Bluetoothを確認する"}
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] text-muted">
+                Bluetoothイヤホン／スピーカーは音が 100〜300ms 遅れて届くため、判定が遅れがちになります。接続を確認して、タップ較正で合わせてください。
+              </p>
+              {btState === "error" && (
+                <p className="mt-1 text-[11px] font-bold text-amber-300">
+                  確認できませんでした。タップ較正で合わせてください。
+                </p>
+              )}
+              {btResult && btResult.status === "unsupported" && (
+                <p className="mt-1 text-[11px] font-bold text-amber-300">
+                  このブラウザでは出力デバイスの確認ができません（{btResult.reason ?? ""}）。タップ較正で合わせてください。
+                </p>
+              )}
+              {btResult && btResult.status !== "unsupported" && (
+                <div className="mt-2 text-[11px] font-bold">
+                  {btResult.status === "bluetooth" && (
+                    <p className="text-sky-300">
+                      Bluetooth出力の可能性があります：{btResult.deviceLabel}
+                    </p>
+                  )}
+                  {btResult.status === "likely-bluetooth" && (
+                    <p className="text-sky-300">
+                      出力遅延が大きいです（約{btResult.outputLatencyMs}ms）。Bluetooth出力の可能性があります。
+                    </p>
+                  )}
+                  {btResult.status === "unknown" && (
+                    <p className="text-muted">
+                      Bluetooth出力は検出できませんでした。
+                      {!btResult.labelsAvailable &&
+                        "（端末名はブラウザの権限の都合で表示できませんでした。）"}
+                      タップ較正と上のスライダーで調整できます。
+                    </p>
+                  )}
+                  {btResult.outputLatencyMs !== null && (
+                    <p className="mt-1 text-muted">
+                      出力遅延の報告値：約{btResult.outputLatencyMs}ms
+                      （Bluetooth のコーデック遅延は含まれていない場合があります）
+                    </p>
+                  )}
+                  {(btResult.status === "bluetooth" || btResult.status === "likely-bluetooth") && (
+                    <button
+                      type="button"
+                      onClick={() => void startCalibration("recommend")}
+                      disabled={calibrating}
+                      className="mt-2 rounded-full bg-fuchsia-500/20 px-3 py-1.5 text-xs font-black text-fuchsia-300 hover:bg-fuchsia-500/30 disabled:opacity-50"
+                    >
+                      {calibrating ? `タップで調整中… ${calTaps}/8` : "Bluetooth用にタップ較正する"}
+                    </button>
+                  )}
+                </div>
+              )}
+              {calPending !== null && (
+                <div className="mt-2 rounded-xl border border-fuchsia-400/40 bg-fuchsia-500/10 px-3 py-2">
+                  <p className="text-[11px] font-bold">
+                    推奨する判定調整：
+                    <span className="text-fuchsia-300">
+                      {calPending > 0 ? `+${calPending}` : calPending}ms
+                    </span>
+                    （現在：{judgeOffset > 0 ? `+${judgeOffset}` : judgeOffset}ms）
+                  </p>
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={applyCalPending}
+                      className="rounded-full bg-fuchsia-500 px-3 py-1.5 text-xs font-black text-white hover:bg-fuchsia-400"
+                    >
+                      この値で適用する
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCalPending(null);
+                        setCalMsg(null);
+                      }}
+                      className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+                    >
+                      やめる
+                    </button>
+                  </div>
+                </div>
+              )}
+              <p className="mt-1 text-[11px] text-muted">
+                ※ ブラウザから Bluetooth 接続を確実に検出することはできません（端末名と出力遅延からの推測です）。音ズレが残る場合はタップ較正を使ってください。
+              </p>
             </div>
 
             {/* キー設定 */}
