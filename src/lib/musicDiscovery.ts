@@ -147,6 +147,16 @@ const ARTIST_ALIASES: Partial<Record<MusicArtistId, string[]>> = {
 
 /** 日本語タイトルの曲の読み (ひらがなで打っても見つかるように)。 */
 const SONG_READINGS: Record<string, string[]> = {
+  "a2o-dancing-in-the-dark": ["だんしんぐいんざだーく"],
+  "a2o-i-follow": ["あいふぉろー"],
+  "a2o-melody": ["めろでぃ"],
+  "a2o-moonlight-shadow": ["むーんらいとしゃどう"],
+  "a2o-neon": ["ねおん"],
+  "a2o-paparazzi-arrive": ["ぱぱらっつぃあらいう゛"],
+  "a2o-rain-on-my-parade": ["れいんおんまいぱれーど"],
+  "a2o-superstar": ["すーぱーすたー"],
+  "a2o-very-first-love": ["う゛ぇりーふぁーすとらう゛"],
+  "a2o-while-were-young": ["ほわいるうぃあやんぐ"],
   "ae-group-beginning": ["びぎにんぐ"],
   "ayumu-imazu-musubi": ["むすび"],
   "genin-lovelyson": ["らぶりーずん"],
