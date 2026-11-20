@@ -94,6 +94,8 @@ export default function PostCard({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteLoading, setQuoteLoading] = useState(false);
+  // 2026-11-20 19:41 #8: submitQuote の二重送信ガード用 ref ロック (saveEdit と同じ方式)。
+  const quoteLoadingRef = useRef(false);
   // 2026-11-17 11:41 #3: 引用の公開範囲。無指定だと全体公開になるため
   // モーダルで選べるようにする (ホームのコンポーザーと同じ)。
   const [quoteVisibility, setQuoteVisibility] = useState<Visibility>("public");
@@ -290,24 +292,31 @@ export default function PostCard({
   };
 
   const submitQuote = async () => {
-    if (quoteLoading) return;
+    // 2026-11-20 19:41 #8: ref ロックで再描画前の連打も防ぐ (saveEdit と同じ方式)。
+    // state だけだと連打で同一引用が2件作られる。成功・失敗いずれでも finally で解除する。
+    if (quoteLoadingRef.current) return;
     if (!quoteText.trim() && !post.id) return;
+    quoteLoadingRef.current = true;
     setQuoteLoading(true);
-    const res = await fetch("/api/posts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: quoteText, quotePostId: post.id, visibility: quoteVisibility }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setQuoteLoading(false);
-    if (!res.ok) {
-      alert(data.error || "引用リツイートに失敗しました");
-      return;
+    try {
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: quoteText, quotePostId: post.id, visibility: quoteVisibility }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "引用リツイートに失敗しました");
+        return;
+      }
+      setQuoteOpen(false);
+      setQuoteText("");
+      setQuoteVisibility("public");
+      // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
+    } finally {
+      quoteLoadingRef.current = false;
+      setQuoteLoading(false);
     }
-    setQuoteOpen(false);
-    setQuoteText("");
-    setQuoteVisibility("public");
-    // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
   };
 
   const toggleLike = async () => {

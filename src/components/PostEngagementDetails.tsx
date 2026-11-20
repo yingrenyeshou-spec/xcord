@@ -40,12 +40,18 @@ export default function PostEngagementDetails({ postId, initialTab = "likes", co
               <button type="button" className="text-muted hover:text-primary p-1.5 rounded-lg hover:bg-tertiary" onClick={() => setOpen(false)} aria-label="閉じる"><X size={18} /></button>
             </div>
             <div className="flex border-b border-app px-2">
-              <TabButton active={tab === "likes"} onClick={() => setTab("likes")} icon={<Heart size={15} />}>いいね {data ? `(${data.likes?.length || 0})` : ""}</TabButton>
-              <TabButton active={tab === "reposts"} onClick={() => setTab("reposts")} icon={<Repeat2 size={15} />}>リポスト {data ? `(${data.reposts?.length || 0})` : ""}</TabButton>
-              <TabButton active={tab === "quotes"} onClick={() => setTab("quotes")} icon={<Quote size={15} />}>引用 {data ? `(${data.quotes?.length || 0})` : ""}</TabButton>
+              {/* 2026-11-20 19:41 #15: 一覧は 100 件で打ち切られるため、タブには
+              サーバーが返す全体件数 (counts) を出す。従来は一覧の長さを件数にし、
+              500件いいねの投稿が「100」と表示された。 */}
+              <TabButton active={tab === "likes"} onClick={() => setTab("likes")} icon={<Heart size={15} />}>いいね {data ? `(${data.counts?.likes ?? data.likes?.length ?? 0})` : ""}</TabButton>
+              <TabButton active={tab === "reposts"} onClick={() => setTab("reposts")} icon={<Repeat2 size={15} />}>リポスト {data ? `(${data.counts?.reposts ?? data.reposts?.length ?? 0})` : ""}</TabButton>
+              <TabButton active={tab === "quotes"} onClick={() => setTab("quotes")} icon={<Quote size={15} />}>引用 {data ? `(${data.counts?.quotes ?? data.quotes?.length ?? 0})` : ""}</TabButton>
             </div>
             <div className="p-3 overflow-y-auto max-h-[60vh] space-y-1.5">
               {isLoading && <div className="py-10 text-center text-sm text-muted">読み込み中...</div>}
+              {!isLoading && data && (data[tab]?.length || 0) >= 100 && (data.counts?.[tab] ?? 0) > 100 && (
+                <div className="pb-1 text-xs text-muted text-center">一覧は100件まで表示しています</div>
+              )}
               {!isLoading && users.length === 0 && <div className="py-10 text-center text-sm text-muted">まだありません</div>}
               {!isLoading && users.map((u: any) => (
                 <div key={`${tab}-${u.id}`} className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-tertiary">

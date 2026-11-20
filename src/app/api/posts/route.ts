@@ -519,7 +519,18 @@ export async function GET(req: Request) {
       include: includeWithMe,
     });
     const byId = new Map(found.map((p) => [p.id, p]));
-    const ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
+    let ordered = ids.map((id) => byId.get(id)).filter((p): p is typeof found[number] => !!p);
+    // 2026-11-20 19:41 #7: ミュートワードと「興味なし」(feedHide) も適用する。
+    // 従来は ordered をそのまま返し、ミュートした単語入りのピン留め投稿が表示された。
+    ordered = notMuted(ordered);
+    if (meId) {
+      const hides = await prisma.feedHide
+        .findMany({ where: { userId: meId }, select: { postId: true, authorId: true } })
+        .catch(() => [] as { postId: string | null; authorId: string | null }[]);
+      const hiddenPostIds = new Set(hides.map((h) => h.postId).filter(Boolean));
+      const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter(Boolean));
+      ordered = ordered.filter((p: any) => !hiddenPostIds.has(p.id) && !hiddenAuthorIds.has(p.authorId));
+    }
     await applyReactionSummaries(ordered, meId);
     await loadBookmarksFor(ordered);
     return NextResponse.json(ordered.map(shape));
@@ -593,6 +604,10 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const kept: { bookmark: any; post: any }[] = [];
+    // 2026-11-20 19:41 #4: ブックマーク一覧にもブロック/ミュート除外を適用する。
+    // 従来は canViewPrivateAccount / canViewPost / ミュートワードだけ見ており、
+    // ブックマーク後に作者をブロック/ミュートしても全文が表示され続けた。
+    const bookmarkExcludeIds = await getExcludeIds();
     for (let b = 0; b < MAX_BATCHES && kept.length < PAGE_SIZE; b++) {
       const where: any = {
         userId: meId,
@@ -617,6 +632,7 @@ export async function GET(req: Request) {
         const p: any = bm.post;
         if (!canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds })) continue;
         if (!canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds: allowedAuthorIds, closeFriendOwnerIds })) continue;
+        if (bookmarkExcludeIds.has(p.authorId)) continue;
         // 11:41 #2: ミュートワードに当たる投稿をブックマーク一覧からも除く。
         if (isMutedPost(p)) continue;
         kept.push({ bookmark: bm, post: p });
@@ -882,7 +898,8 @@ export async function GET(req: Request) {
   } else if (scope === "close" && meId) {
     // 「親しい友達」タイムライン: 自分が誰かから親しい友達に指定されていて、
     // かつその相手が visibility=close で書いた投稿を優先表示
-    const closeAuthors = Array.from(closeFriendOwnerIds);
+    // 2026-11-20 19:41 #18: 自分の close 投稿も返す (following 分岐と同じく meId を追加)。
+    const closeAuthors = Array.from(new Set([...closeFriendOwnerIds, meId]));
     where.authorId = { in: closeAuthors.length ? closeAuthors : ["__none__"] };
     where.visibility = "close";
   } else if (scope === "user" && userId) {

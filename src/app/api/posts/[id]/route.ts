@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility } from "@/lib/visibility";
+import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility, POST_VISIBILITIES, type PostVisibility } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { postEditSchema } from "@/lib/validation";
@@ -300,7 +300,17 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // BFS で得た可視のトップレベル返信数に置き換える。カーソル付きの追加ページ
   // 取得時は全件が分からないため元の件数のままにする。
   // 0 件のときは一覧が空になり「まだ返信がありません」表示と一致する。
-  const visibleTopLevelReplyCount = hasCursor ? null : allReplies.filter((r) => r.parentId === params.id).length;
+  // 2026-11-20 19:41 #3: 1段目の取得は REPLY_LEVEL_TAKE (100件) で頭打ちになるため、
+  // 直接の返信が101件以上あると可視件数が100で止まる。頭打ちしていない
+  // (全件取得できた) ときはフィルタ後の件数が正確。上限に達したときは
+  // 生の件数 (_count.replies) にフォールバックする (不可視の返信を含む
+  // 可能性があるが、100で止まるよりは真の件数に近い)。
+  const firstLevelCapped = firstLevelFetched.length >= REPLY_LEVEL_TAKE;
+  const visibleTopLevelReplyCount = hasCursor
+    ? null
+    : firstLevelCapped
+      ? (post as any)._count.replies
+      : allReplies.filter((r) => r.parentId === params.id).length;
   const detailPost =
     visibleTopLevelReplyCount === null
       ? shape(post)
@@ -343,7 +353,22 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   const content = body.content !== undefined ? body.content : post.content;
   const images = body.images !== undefined ? body.images : post.images;
-  const visibility = body.visibility !== undefined ? normalizeVisibility(body.visibility) : post.visibility;
+  let visibility: PostVisibility = body.visibility !== undefined ? normalizeVisibility(body.visibility) : normalizeVisibility(post.visibility);
+  // 2026-11-20 19:41 #1: 返信の公開範囲は親投稿以下にクランプする
+  // (作成時 src/app/api/posts/route.ts:1164-1170 と同じ比較)。
+  // 編集経路で親より広げられる迂回を塞ぐ。指定が無く作成時の値が
+  // 既に親より広い (クランプ導入前の投稿) 場合もここで狭める。
+  if (post.parentId) {
+    const parent = await prisma.post.findUnique({ where: { id: post.parentId }, select: { visibility: true } });
+    if (parent) {
+      const parentVisibility = normalizeVisibility(parent.visibility);
+      const parentIdx = POST_VISIBILITIES.indexOf(parentVisibility);
+      const visibilityIdx = POST_VISIBILITIES.indexOf(visibility);
+      if (parentIdx >= 0 && visibilityIdx >= 0 && visibilityIdx < parentIdx) {
+        visibility = parentVisibility;
+      }
+    }
+  }
   // 11:41 #4: 返信制限・センシティブも編集できる。指定が無ければ作成時のまま。
   const replyPolicy = body.replyPolicy !== undefined ? body.replyPolicy : post.replyPolicy;
   const isSensitive = body.isSensitive !== undefined ? body.isSensitive : post.isSensitive;
@@ -378,7 +403,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data: {
       content,
       images,
-      imageUrl: images[0] || null,
+      // 2026-11-20 19:41 #9: images 未指定のときは作成時の imageUrl を維持する。
+      // レガシー投稿 (imageUrl のみで images が空) は images[0] || null で
+      // imageUrl が消えてしまうため。images を指定した編集では新しい images に従う。
+      imageUrl: body.images !== undefined ? (images[0] || null) : (post.imageUrl ?? null),
       visibility,
       replyPolicy,
       isSensitive,

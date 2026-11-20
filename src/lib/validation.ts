@@ -144,7 +144,9 @@ export const postCreateSchema = z
   parentId: z.string().cuid().optional().nullable(),
   poll: z
     .object({
-      question: safeText(140),
+      // 2026-11-20 19:41 #2: 質問は UI が「任意」表示のため空を許可する。
+      // 従来は safeText(140) (min 1) で、質問なしの投票は投稿全体が 400 になった。
+      question: z.string().trim().max(140).regex(forbiddenControlChars, "制御文字は使用できません").default(""),
       options: z.array(safeText(60)).min(2).max(4),
       durationHours: z.number().int().min(1).max(168).default(24),
       multiSelect: z.boolean().default(false),

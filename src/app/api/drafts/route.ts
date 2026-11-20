@@ -130,6 +130,10 @@ export async function POST(req: Request) {
   }
 
   // 自動保存は1ユーザー1件だけ持たせる
+  // 2026-11-20 19:41 #14: 2タブ同時保存の check-then-act で重複行ができる
+  // (PostDraft に (userId, isAuto) の unique 制約がないため)。マイグレーションを
+  // 避け、保存時に整理する。既存行があればそれを更新し、他の自動下書きを
+  // 削除する。無ければ作成し、同時作成された重複があれば最新1件だけ残す。
   if (isAuto) {
     const existing = await prisma.postDraft.findFirst({
       where: { userId: session.user.id, isAuto: true },
@@ -140,8 +144,44 @@ export async function POST(req: Request) {
         where: { id: existing.id },
         data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive, extrasDraft: extrasDraft as any },
       });
+      // 既に重複している自動下書きがあれば整理する (更新した行だけ残す)。
+      await prisma.postDraft.deleteMany({ where: { userId: session.user.id, isAuto: true, id: { not: existing.id } } }).catch(() => {});
       return NextResponse.json(updated);
     }
+    const created = await prisma.postDraft.create({
+      data: {
+        userId: session.user.id,
+        content,
+        images,
+        visibility,
+        quotePostId,
+        quoteMode,
+        replyToId,
+        pollDraft: pollDraft as any,
+        attachmentMeta: attachmentMeta as any,
+        altByUrl: altByUrl as any,
+        replyPolicy,
+        isSensitive,
+        extrasDraft: extrasDraft as any,
+        isAuto: true,
+      },
+    });
+    // 同時保存で他タブが作った重複があれば、最新1件だけ残して他を削除する。
+    // 両タブが同じ順序で最新行を選ぶため、勝者は1件に定まる。
+    const all = await prisma.postDraft.findMany({
+      where: { userId: session.user.id, isAuto: true },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      select: { id: true },
+    });
+    if (all.length > 1) {
+      const keepId = all[0].id;
+      await prisma.postDraft.deleteMany({ where: { userId: session.user.id, isAuto: true, id: { not: keepId } } }).catch(() => {});
+      if (keepId !== created.id) {
+        const kept = await prisma.postDraft.findUnique({ where: { id: keepId } });
+        return NextResponse.json(kept ?? created);
+      }
+    }
+    return NextResponse.json(created);
   } else {
     // 手動保存は上限を超えたら古い順に削除
     const count = await prisma.postDraft.count({ where: { userId: session.user.id, isAuto: false } });

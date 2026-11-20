@@ -50,6 +50,11 @@ export default function PostThreadPage() {
       const reply = payload?.post;
       if (!reply?.parentId || reply.parentId !== postId) return;
       mutate();
+      // 2026-11-20 19:41 #3: 101件目以降の返信は先頭ページ (100件) に入らないため
+      // mutate() の再取得だけでは表示されない。ライブで届いた返信は extraReplies
+      // へ追加する (allReplies の重複排除で、再取得後に先頭ページに入った分は
+      // 二重表示にならない)。
+      setExtraReplies((prev) => (prev.some((x: any) => x.id === reply.id) ? prev : [...prev, reply]));
     };
     // 11:41 #14: 公開範囲を狭められた投稿の即時反映 (ホームの
     // onVisibilityNarrowed と同じペイロード { postId, authorId }、
@@ -92,7 +97,16 @@ export default function PostThreadPage() {
       setLoadingMoreReplies(false);
     }
   };
-  const allReplies = useMemo(() => [...(post?.replies || []), ...extraReplies], [post?.replies, extraReplies]);
+  // 2026-11-20 19:41 #3: 先頭ページと extraReplies の重複を除く
+  // (ライブ追加分が再取得で先頭ページに入った場合)。
+  const allReplies = useMemo(() => {
+    const seen = new Set<string>();
+    return [...(post?.replies || []), ...extraReplies].filter((r: any) => {
+      if (seen.has(r.id)) return false;
+      seen.add(r.id);
+      return true;
+    });
+  }, [post?.replies, extraReplies]);
   const sortedReplies = useMemo(() => {
     const list = [...allReplies];
     const engagement = (r: any) => {

@@ -11,6 +11,8 @@ import { prisma } from "@/lib/prisma";
 import { shapePoll } from "@/lib/pollTypes";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -21,6 +23,9 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     include: { options: true, votes: true },
   });
   if (!poll) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  // 2026-11-20 19:41 #16: JWT の isAdmin クレームは降格後も最大 30 日残るため、
+  // 管理者判定は DB で再確認する (詳細 GET と同じ)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   // 19:41 #5: フォロワー限定・親しい友達限定の投票の途中経過が、
   // 見られなくなったはずの相手にも読めないよう、紐づく投稿の
   // 可視性・ブロック確認を通す (POST と同じ canInteractWithPost)。
@@ -31,7 +36,7 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
   if (!post) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
   const allowed = await canInteractWithPost({
     meId,
-    isAdmin: !!session?.user?.isAdmin,
+    isAdmin,
     authorId: post.authorId,
     visibility: post.visibility,
     authorPrivate: post.author?.isPrivate,
@@ -44,6 +49,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // 2026-11-20 19:41 #6: タイムアウト中は投票できない (投稿・編集・リアクションと同じ)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中は投票できません" }, { status: 403 });
+  }
 
   // 01:41 #4: 投票の連打で票を書き換え続けるのを防ぐ (30回/分)。
   if (isRateLimited(`poll-vote:${session.user.id}`, 30, 60_000)) {
@@ -65,9 +75,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     include: { author: { select: { isPrivate: true } } },
   });
   if (!post) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
+  // 2026-11-20 19:41 #16: JWT の isAdmin クレームは降格後も最大 30 日残るため、
+  // 管理者判定は DB で再確認する (詳細 GET と同じ)。
+  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   const allowed = await canInteractWithPost({
     meId: session.user.id,
-    isAdmin: !!session.user.isAdmin,
+    isAdmin,
     authorId: post.authorId,
     visibility: post.visibility,
     authorPrivate: post.author?.isPrivate,

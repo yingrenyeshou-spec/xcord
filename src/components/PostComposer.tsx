@@ -330,13 +330,21 @@ export default function PostComposer({
       for (let i = 0; i < extras.length; i++) {
         const ex = extras[i];
         if ((!ex.content.trim() && ex.images.length === 0) || !threadParentId) continue;
+        // 2026-11-20 19:41 #12: スレッド追加分もチャットコマンドを展開する
+        // (通常投稿と同じ)。展開後の 500 字超はその場で止める。
+        const exContent = runChatCommand(ex.content.trim()) ?? ex.content.trim();
+        if (exContent.length > 500) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "スレッドの続きの展開後の文字数が500字を超えています。", kind: "discord" } }));
+          failedIndex = i;
+          break;
+        }
         try {
           const r = await fetch("/api/posts", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             // 2026-11-17 19:41 連続スイープ #3: 追加分にもセンシティブと
             // 添付メタ (alt 混ぜ済み) を送る。メイン送信と同じ形。
-            body: JSON.stringify({ content: ex.content.trim(), images: ex.images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: threadParentId, attachmentMeta: (ex.attachmentMeta || []).filter((m) => ex.images.includes(m.url)).map((m) => (ex.altByUrl?.[m.url] ? { ...m, alt: ex.altByUrl[m.url] } : m)) }),
+            body: JSON.stringify({ content: exContent, images: ex.images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: threadParentId, attachmentMeta: (ex.attachmentMeta || []).filter((m) => ex.images.includes(m.url)).map((m) => (ex.altByUrl?.[m.url] ? { ...m, alt: ex.altByUrl[m.url] } : m)) }),
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) {
@@ -376,10 +384,17 @@ export default function PostComposer({
     scheduleRef.current = true;
     setLoading(true);
     try {
+      // 2026-11-20 19:41 #12: 予約投稿もチャットコマンドを展開する (通常投稿と同じ)。
+      // 展開後の 500 字チェックも行う。
+      const finalContent = runChatCommand(content) ?? content;
+      if (finalContent.length > 500) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "展開後の文字数が500字を超えています。短くしてから予約してください。", kind: "discord" } }));
+        return;
+      }
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

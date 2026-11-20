@@ -54,7 +54,11 @@ export async function POST(req: Request) {
   }
 
   const body = await req.json().catch(() => ({}));
-  const content = typeof body.content === "string" ? body.content.trim().slice(0, 500) : "";
+  // 2026-11-20 19:41 #13: 500 字超は無言で切り詰めず 400 にする
+  // (通常投稿の postCreateSchema と同じ)。切り詰めると末尾が欠けた
+  // 本文で予約・公開されてしまい投稿者が気づかないため。
+  const content = typeof body.content === "string" ? body.content.trim() : "";
+  if (content.length > 500) return NextResponse.json({ error: "本文は500字までです" }, { status: 400 });
   // 19:41 #4: 予約投稿も投稿作成と同じ制御文字チェックを受ける。
   // contentSchema は safeText(500) (制御文字を含むと 400)。
   if (content && !contentSchema.safeParse(content).success) {

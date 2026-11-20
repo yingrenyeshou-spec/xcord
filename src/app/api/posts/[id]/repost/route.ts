@@ -6,6 +6,8 @@ import { shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification, pushPost, pushPostCounts, pushPostRepostRemoved } from "@/lib/realtimeNotify";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { requireAdminSession } from "@/lib/requireAdmin";
 import { shapePoll } from "@/lib/pollTypes";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
@@ -64,6 +66,12 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     return NextResponse.json({ reposted: false });
   }
 
+  // 2026-11-20 19:41 #6: タイムアウト中はリポストできない (解除は自分の既存データの
+  // 削除なのでゲートなしで許可する。上記の if (existing) 分岐を参照)。
+  if (await hasActiveTimeout(userId)) {
+    return NextResponse.json({ error: "タイムアウト中はリポストできません" }, { status: 403 });
+  }
+
   // P0-2: 作成前に投稿の存在・可視性（鍵アカ/visibility/ブロック/ミュート）を確認する。
   // リポストは自分の公開プロフィールにも出るため、見られない投稿のリポストは塞ぐ。
   const post = await prisma.post.findUnique({
@@ -81,9 +89,12 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     },
   });
   if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
+  // 2026-11-20 19:41 #16: JWT の isAdmin クレームは降格後も最大 30 日残るため、
+  // 管理者判定は DB で再確認する (詳細 GET と同じ)。
+  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   const allowed = await canInteractWithPost({
     meId: userId,
-    isAdmin: !!session.user.isAdmin,
+    isAdmin,
     authorId: post.authorId,
     visibility: post.visibility,
     authorPrivate: post.author?.isPrivate,

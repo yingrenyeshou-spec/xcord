@@ -7,6 +7,7 @@ import { pushNotification, pushPostCounts } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
@@ -69,9 +70,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     // P0-2: 作成前に可視性（鍵アカ/visibility/ブロック/ミュート）を確認する。
     // 従来は存在確認だけで、見られない投稿にリアクションでき、通知の
     // preview で内容が漏れていた。
+    // 2026-11-20 19:41 #16: JWT の isAdmin クレームは降格後も最大 30 日残るため、
+    // 管理者判定は DB で再確認する (詳細 GET と同じ)。
+    const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
     const allowed = await canInteractWithPost({
       meId: userId,
-      isAdmin: !!session.user.isAdmin,
+      isAdmin,
       authorId: post.authorId,
       visibility: post.visibility,
       authorPrivate: post.author?.isPrivate,

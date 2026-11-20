@@ -90,9 +90,21 @@ export default function ScheduledPage() {
   const cancel = async (id: string) => {
     if (!confirm("この予約を取り消しますか？")) return;
     setCancelling(id);
-    await fetch(`/api/scheduled-posts/${id}`, { method: "DELETE" });
-    setCancelling(null);
-    mutate();
+    try {
+      // 2026-11-20 19:41 #17: 取り消し失敗が無言だった (公開済み等で DELETE が
+      // 404 でも何も出ない)。失敗時はトーストで知らせる (編集の saveEdit と同じ形)。
+      const res = await fetch(`/api/scheduled-posts/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "予約の取り消しに失敗しました。", kind: "discord" } }));
+        return;
+      }
+      mutate();
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通信に失敗しました。", kind: "discord" } }));
+    } finally {
+      setCancelling(null);
+    }
   };
 
   return (

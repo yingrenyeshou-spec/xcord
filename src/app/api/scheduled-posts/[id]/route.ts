@@ -38,9 +38,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const data: any = {};
 
   if (body.content !== undefined) {
-    // 作成時 (src/app/api/scheduled-posts/route.ts) と同じ扱い:
-    // trim + 500 字で切り詰め + contentSchema (制御文字チェック)。
-    const content = typeof body.content === "string" ? body.content.trim().slice(0, 500) : "";
+    // 2026-11-20 19:41 #13: 500 字超は無言で切り詰めず 400 にする
+    // (通常投稿と同じ。作成時も同様に 400 を返す)。
+    const content = typeof body.content === "string" ? body.content.trim() : "";
+    if (content.length > 500) return NextResponse.json({ error: "本文は500字までです" }, { status: 400 });
     if (content && !contentSchema.safeParse(content).success) {
       return NextResponse.json({ error: "制御文字は使用できません" }, { status: 400 });
     }

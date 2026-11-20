@@ -287,6 +287,9 @@ export default function HomePage() {
       const f = newPostFilterRef.current;
       if (f.mutedAuthorIds.has(post.author?.id) || f.blockedAuthorIds.has(post.author?.id)) return true;
       if (f.hiddenPostIds.has(post.id) || f.hiddenAuthorIds.has(post.author?.id)) return true;
+      // 2026-11-20 19:41 #10: リポスター側も見る。ミュート/ブロック/「興味なし」した
+      // ユーザーのリポスト行は、サーバー側の refresh では出てこないためピルでも数えない。
+      if (post.repostedBy?.id && (f.mutedAuthorIds.has(post.repostedBy.id) || f.blockedAuthorIds.has(post.repostedBy.id) || f.hiddenAuthorIds.has(post.repostedBy.id))) return true;
       if (f.sensitiveHide && post.isSensitive && post.author?.id !== session?.user?.id) return true;
       if (f.mutedWordsLower.length > 0) {
         const pollText = post.poll
@@ -306,6 +309,9 @@ export default function HomePage() {
       if (post.author?.id === session?.user?.id) return;
       const key = post.repostId ? `rp-${post.repostId}` : post.id;
       if (postIdsRef.current.has(key)) return;
+      // 2026-11-20 19:41 #11: 表示済みの素の投稿のリポストは新規として数えない。
+      // refresh すると mergeFeedPosts が既存行に潰すため一覧は増えない。
+      if (post.repostId && postIdsRef.current.has(post.id)) return;
       // 03:41 #6: 届かない投稿は数えない。isHiddenPost と同じ判定
       // (ミュート/ブロック、feedHide、センシティブ非表示、ミュートワード)。
       // ピルをタップした refresh はフィルタ済みフィードを返すため、これらは

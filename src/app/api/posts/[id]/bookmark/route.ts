@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { safeText } from "@/lib/validation";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // ブックマークの追加/解除(Xと同様、通知は発生しない非公開の保存操作)
 // P1-13: { folder } を付けると、既存ブックマークのフォルダ移動だけを行う
@@ -38,6 +40,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ bookmarked: false });
   }
 
+  // 2026-11-20 19:41 #6: タイムアウト中はブックマークできない (解除・フォルダ移動は
+  // 自分の既存データの操作なのでゲートなしで許可する。上記の if (existing) 分岐を参照)。
+  if (await hasActiveTimeout(userId)) {
+    return NextResponse.json({ error: "タイムアウト中はブックマークできません" }, { status: 403 });
+  }
+
   // P0-2: 作成前に投稿の存在・可視性（鍵アカ/visibility/ブロック/ミュート）を確認する。
   // 従来は投稿の存在確認すらなく、見られないはずの投稿も保存できていた。
   const post = await prisma.post.findUnique({
@@ -45,9 +53,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     include: { author: { select: { isPrivate: true } } },
   });
   if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
+  // 2026-11-20 19:41 #16: JWT の isAdmin クレームは降格後も最大 30 日残るため、
+  // 管理者判定は DB で再確認する (詳細 GET と同じ)。
+  const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   const allowed = await canInteractWithPost({
     meId: userId,
-    isAdmin: !!session.user.isAdmin,
+    isAdmin,
     authorId: post.authorId,
     visibility: post.visibility,
     authorPrivate: post.author?.isPrivate,
