@@ -2668,10 +2668,11 @@ app.prepare().then(() => {
       // ダメージは進行側で段階的に与える (def は合計の 24%)。
       // def の KB は〆の 1% 投げの値: BKB 65/KBG 150/角度 165°→比率法 491/1.70 (Dragdown 2026-11-18。196Z3 追加1。旧 320/3.6 は 0% で 65% 弱かった。投げの速度は throwHit が def の KB から計算する。kbDamage は投げ時点の蓄積% + 1 を使うため、24% 分の蓄積は被害者の damage に既に入っている)。
       gatesOfHell: fighterMkDef("gatesOfHell", 7, 10, 19, { damage: 24, baseKb: 491, growthKb: 1.70, lift: 200, reach: 44, radius: 40, moveScale: 0.3, angleDeg: 165 }),
-      // レイジドライブ: 投げ 14.3% / 周囲 12.6%、発生 14F、総 57F。
-      // コマンド入力版 (→↓↘ + A) は発生 10F / 総 54F (fighterAttackDefOf で切り替える)。
-      // 通常投げ 13% BKB 67/KBG 95/角度 60°→比率法 449/5.38 (Dragdown 2026-11-18。196Z3 追加1。旧 360/4.0 は 0% で 80% 弱かった。コマンド投げ 16% は BKB 55/KBG 95→385/6.46 で def は通常版で代用)。
-      rageDrive: fighterMkDef("rageDrive", 14, 4, 39, { damage: 14.3, baseKb: 449, growthKb: 5.38, lift: 260, reach: 44, radius: 42, moveScale: 0.3, angleDeg: 60 }),
+      // レイジドライブ: 通常版 投げ 13% / 周囲 11.5%、発生 14F、総 57F。
+      // コマンド入力版 (→↓↘ + A) は投げ 16% / 周囲 13%、発生 10F / 総 54F
+      // (fighterAttackDefOf で切り替える。K-RD-NEW-1: 旧 14.3/12.6% は UFD の外れ値)。
+      // 通常投げ 13% BKB 67/KBG 95/角度 60°→比率法 449/5.38 (Dragdown 2026-11-18。196Z3 追加1。旧 360/4.0 は 0% で 80% 弱かった。コマンド投げ 16% は BKB 55/KBG 95→385/6.46)。
+      rageDrive: fighterMkDef("rageDrive", 14, 4, 39, { damage: 13, baseKb: 449, growthKb: 5.38, lift: 260, reach: 44, radius: 42, moveScale: 0.3, angleDeg: 60 }),
   };
   const FIGHTER_STEP = 1 / 120;
   // ロケットずつきのフルためまでの F 数 (P-13。SmashWiki「Pikachu (SSBU)/Side special」
@@ -4608,13 +4609,14 @@ app.prepare().then(() => {
           if (spec.behavior === "spinningKong" && f.charId === "donkeyKong" && air) {
               // DK スピニングコング空中版 (S-M9。UFD): 初段 5.0% F4-6 / 多段 1.0% F10-12・
               // 13-14・15-17・18-19・20-21・22-24・25-26・27-29・30-31・32-33・34-36・
-              // 37-38 / 最終 2.0% F39-43。着地隙 38F。総 84F は FightCore (UFD は総フレーム無し)。
+              // 37-38 / 最終 2.0% F39-43。着地隙 38F。総 70F (SmashWiki。旧 84F は
+              // FightCore のスマブラ4時代の値。DK-NEW-11)。
               d.startup = 4 / 60;
               d.startupF = 4;
               d.active = 40 / 60;
               d.activeF = 40;
-              d.recovery = 40 / 60;
-              d.recoveryF = 40; // 総 84F
+              d.recovery = 26 / 60;
+              d.recoveryF = 26; // 総 70F
               d.damage = 5.0;
               // DK-NEW-9: 空中版の各段に KB・角度を設定する (旧は全段 def 既定 300/3.4・361°)。
               // 初段 5%・85°・BKB50/KBG10 → 291/0.26 / 回転 1%・367°・BKB55/KBG20 → 331/0.45 /
@@ -4903,7 +4905,8 @@ app.prepare().then(() => {
       }
       if (kind === "rageDrive") {
           // レイジドライブ (本家 §14-9): コマンド入力版 (→↓↘ + A) は発生 10F / 総 54F。
-          // ダメージは通常版と同じ値を使う (入力版のダメージは未確認のため)。
+          // K-RD-NEW-1: 通常版 投げ 13% (BKB 67/KBG 95→449/5.38)、入力版 投げ 16%
+          // (BKB 55/KBG 95→385/6.46)。周囲ダメージ (着地衝撃波) は投げ側で分ける。
           const d = fighterGetMoveDef(f.charId, kind);
           if (f.attack?.command) {
               d.startup = 10 / 60;
@@ -4912,6 +4915,9 @@ app.prepare().then(() => {
               d.activeF = 4;
               d.recovery = 40 / 60;
               d.recoveryF = 40;
+              d.damage = 16;
+              d.baseKb = 385;
+              d.growthKb = 6.46;
           }
           return d;
       }
@@ -5787,14 +5793,18 @@ app.prepare().then(() => {
           f.sideBLocked = false;
       }
       else if (kind === "rageDrive") {
-          // レイジドライブ: 投げ 14.3% + 周囲 12.6%。当てたら怒りは終わる。
-          // 叩きつけは赤いバースト (effect "rage"。本家は赤い衝撃エフェクト)。
+          // レイジドライブ: 通常版 投げ 13% + 周囲 11.5% / 入力版 投げ 16% + 周囲 13%
+          // (K-RD-NEW-1。本家の落下 15%/18% は xcord の投げモデル (throwHit +
+          // bystanderHit の2系統) に対応するヒットが無く、どこに含めるか未確認)。
+          // 当てたら怒りは終わる。叩きつけは赤いバースト (effect "rage"。本家は赤い衝撃エフェクト)。
           // 投げの速度は def の KB から計算する (196Z3 追加1。固定速度 (520, -700) は被害者%で伸びなかった)。
           const def = fighterAttackDefOf(f, kind);
-          const kd = throwKd(14.3);
+          const throwDmg = def.damage;
+          const bystanderDmg = f.attack?.command ? 13 : 11.5;
+          const kd = throwKd(throwDmg);
           const v = fighterKbThrowVelocity(def.baseKb, def.growthKb, def.angleDeg ?? 60, kd, victim, f, f.facing, def.lift);
-          throwHit(14.3, v.vx, v.vy, 0.75, false, "rage", true);
-          bystanderHit(12.6, 1);
+          throwHit(throwDmg, v.vx, v.vy, 0.75, false, "rage", true);
+          bystanderHit(bystanderDmg, 1);
           // スペシャルズーム (K-NEW-16。本家 Special Zoom 対象)。ファイナル
           // カウントダウン中 (残り 5 秒) は無効 (近接ヒット側の noZoom と同じ)。
           if (!(state.timeLimit > 0 && state.timeLimit - state.fightTime < 5)) {
@@ -13515,7 +13525,7 @@ app.prepare().then(() => {
                   f.vy = inActive ? -750 : 600;
               }
               // カズヤのレイジドライブ (本家 §14-9): 判定中は上昇しながら前方の相手を掴む。
-              // 判定後は急降下し、着地で投げる (投げ 14.3% + 周囲 12.6%)。当てたら怒りは終わる。
+              // 判定後は急降下し、着地で投げる (投げ 13%/16% + 周囲 11.5%/13%)。当てたら怒りは終わる。
               if (atk.kind === "rageDrive" && inActive && !f.commandGrab) {
                   f.vy = -750;
                   fighterTryCommandGrabConnect(f, state, d.radius, 10);
@@ -16936,6 +16946,11 @@ app.prepare().then(() => {
   // ---- 対戦の管理 (インメモリ) ----
   const fighterMatches = new Map();
   const FIGHTER_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  // N-GRACE30: 切断グレース 30 秒。本家にグレースの概念はなく、切断者は
+  // 即 CPU に置き換わる。ただし xcord は CPU 代打が未実装 (O-CPU) で、
+  // 再入場による復帰 (NEW-1 の一時停止＋復帰) を前提にしているため、
+  // 30 秒を意図的な xcord 仕様として維持する。グレース中に相手が戻ら
+  // なければ現行通り不戦敗で終える (CPU 交代はしない)。
   const FIGHTER_DISCONNECT_GRACE_MS = 30000;
   const FIGHTER_IDLE_MS = 5 * 60 * 1000;
   // R-P1-6: 終了後の試合 (リマッチ待ち) の保持期間。180 秒 (結果画面で
@@ -17116,6 +17131,7 @@ app.prepare().then(() => {
       id: match.id,
       status: match.status,
       stageId: match.stageId,
+      stageForm: fighterSanitizeStageForm(match.stageForm),
       stageWishes: Array.isArray(match.stageWishes) ? [...match.stageWishes] : [],
       quickplay: !!match.quickplay,
       elite: !!match.elite,
@@ -17219,6 +17235,7 @@ app.prepare().then(() => {
         id: code,
         status: data.status === "over" ? "over" : "paused",
         stageId: data.stageId,
+        stageForm: fighterSanitizeStageForm(data.stageForm),
         stageWishes: Array.isArray(data.stageWishes) ? data.stageWishes : [],
         quickplay: !!data.quickplay,
         elite: !!data.elite,
@@ -17516,9 +17533,20 @@ app.prepare().then(() => {
     }
   }
 
+  // N-ESC: 違反回数に応じた利用停止期間の段階表 (本家 Quickplay §Overview)。
+  // 本家は切断・放置の繰り返しで停止期間が長くなる。幅はコミュニティ報告値
+  // (初回 約26〜30分 → 45〜47分 → 約1時間) で、公式値は非公開のため近似。
+  // 切断ペナルティ・放置/自滅ペナルティの両方で使う。5回未満は停止なし。
+  function fighterEscalatedSuspensionMs(violations) {
+    if (violations >= 9) return 60 * 60 * 1000;
+    if (violations >= 7) return 45 * 60 * 1000;
+    return 30 * 60 * 1000;
+  }
+
   // 139 P0-H: 切断ペナルティの判定 (サーバー側のみ)。
   // 直近30試合のうち reason="disconnect" の回数を数える。
-  // 3回以上で警告、5回以上は直近の切断から30分間の利用停止。
+  // 3回以上で警告、5回以上は直近の切断から利用停止。期間は繰り返し回数で
+  // エスカレートする (N-ESC: 5〜6回=30分 / 7〜8回=45分 / 9回以上=60分)。
   async function fighterCheckDisconnectPenalty(userId) {
     try {
       const rows = await prisma.gameResult.findMany({
@@ -17531,7 +17559,7 @@ app.prepare().then(() => {
       const disconnects = disconnectRows.length;
       if (disconnects >= 5 && disconnectRows.length) {
         const latest = disconnectRows[0];
-        const suspendedUntil = new Date(latest.createdAt).getTime() + 30 * 60 * 1000;
+        const suspendedUntil = new Date(latest.createdAt).getTime() + fighterEscalatedSuspensionMs(disconnects);
         if (Date.now() < suspendedUntil) {
           return { blocked: true, warning: true, disconnects, suspendedUntil };
         }
@@ -17549,7 +17577,8 @@ app.prepare().then(() => {
   // クイックプレイ・オンライントーナメント・バトルアリーナを一時的に
   // 利用停止にし、繰り返すほど停止期間が長くなる。xcord は切断ペナルティ
   // (P1-5) と同系統の設計にする: 直近30試合で 3回以上は警告、5回以上は
-  // 直近の違反から30分間の利用停止 (作成・参加・クイックプレイの全入口でゲート)。
+  // 直近の違反から利用停止 (期間は N-ESC の段階表でエスカレート)。
+  // (作成・参加・クイックプレイの全入口でゲート)。
   // しきい値 (誤検出を避けるため控えめ):
   // - 放置: まったく入力なし (全10項目 false) が 30 秒以上続く。
   //   技を出さずに歩き回るだけなら入力はあるため対象外。
@@ -17582,7 +17611,7 @@ app.prepare().then(() => {
       const griefs = griefRows.length;
       if (griefs >= 5 && griefRows.length) {
         const latest = griefRows[0];
-        const suspendedUntil = new Date(latest.createdAt).getTime() + 30 * 60 * 1000;
+        const suspendedUntil = new Date(latest.createdAt).getTime() + fighterEscalatedSuspensionMs(griefs);
         if (Date.now() < suspendedUntil) {
           return { blocked: true, warning: true, griefs, suspendedUntil };
         }
@@ -17865,7 +17894,13 @@ app.prepare().then(() => {
     let staminaScore = 0;
     const sa = a.staminaHp ?? 0, sb = b.staminaHp ?? 0;
     if (sa !== sb) staminaScore = sa > 0 && sb > 0 ? 150 : 300;
-    return stockDiff * 60 + timeDiff / 4 + staminaScore;
+    // N-STAGEFORM: 形式の不一致はソフトな減点 (+30)。両方ランダムか同じ形式
+    // なら 0。ルール一致のゲート (初期 60) を単独では超えないため、
+    // 形式違いだけで当たらなくなることはない。
+    let formScore = 0;
+    const fa = fighterSanitizeStageForm(a.stageForm), fb = fighterSanitizeStageForm(b.stageForm);
+    if (fa !== "random" && fb !== "random" && fa !== fb) formScore = 30;
+    return stockDiff * 60 + timeDiff / 4 + staminaScore + formScore;
   }
   function fighterRuleAllowedDiff(entry, now) {
     const waitSec = Math.max(0, Math.floor((now - entry.joinedAt) / 1000));
@@ -17938,6 +17973,8 @@ app.prepare().then(() => {
     // の場合は全ステージからランダム (現行通り)。
     const resolvedStage = fighterResolveStageWishes(entryA.stageWishes, entryB.stageWishes);
     const stageId = resolvedStage || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+    // N-STAGEFORM: 両者の形式希望を解決する (P1-3 と同じルール)。
+    const stageForm = fighterResolveStageForm(entryA.stageForm, entryB.stageForm);
     // ルールはストックの少ない方・時間の短い方に合わせる
     // (時間なし=0 は最も長い扱い。両方なしなら 0)。
     // O-QOFF: ルールおまかせの側は相手のルールをそのまま採用する。
@@ -17966,7 +18003,7 @@ app.prepare().then(() => {
     // エリートの出入りも含めて fighterEndMatch で決め直す。
     const elite = !!entryA.elite && !!entryB.elite;
     const match = {
-      id, status: "fighting", stageId, quickplay: true, elite,
+      id, status: "fighting", stageId, stageForm, quickplay: true, elite,
       rematchAllowed: !elite,
       // R-P1-1: 最初に選んだルール (リマッチはこの値で再戦する。
       // state.fighters[].stocks は試合中に減る「残りストック」のため使わない)。
@@ -17992,13 +18029,15 @@ app.prepare().then(() => {
       // P0-H: ペナルティ判定用の時刻 (試合開始・各スロットの切断)。
       fightStartedAt: Date.now(), disconnectStartedAt: [0, 0], tickHistory: [],
     };
+    // N-STAGEFORM: 解決した形式を試合状態の足場へ適用する。
+    fighterApplyStageForm(match.state, stageId, stageForm);
     fighterMatches.set(id, match);
     sa.data.fighterMatchId = id;
     sb.data.fighterMatchId = id;
     sa.join("fighter:" + id);
     sb.join("fighter:" + id);
-    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, elite, colors: match.colors });
-    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, elite, colors: match.colors });
+    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, elite, colors: match.colors });
+    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, elite, colors: match.colors });
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
@@ -18144,9 +18183,96 @@ app.prepare().then(() => {
     fighterQuickplayTryMatch();
   }
 
+  // N-DESYNC: スナップショットの簡易チェックサム (状態ハッシュ)。
+  // クライアント (fighterNet.ts) の fighterStateChecksum と同一の式を使うこと。
+  // 対象は tick + 各ファイターの x/y (整数化)・蓄積% (0.1刻み)・残ストック・
+  // 復帰中フラグ。JSON 往復でも変わらない値だけを使う (float の誤差を避けるため丸める)。
+  function fighterStateChecksum(state, tick) {
+    let h = (tick | 0) >>> 0;
+    const fs = (state && state.fighters) || [];
+    for (let i = 0; i < fs.length; i++) {
+      const f = fs[i] || {};
+      h = (Math.imul(h, 31) + (Math.round(f.x) | 0)) >>> 0;
+      h = (Math.imul(h, 31) + (Math.round(f.y) | 0)) >>> 0;
+      h = (Math.imul(h, 31) + Math.round((f.damage || 0) * 10)) >>> 0;
+      h = (Math.imul(h, 31) + ((f.stocks || 0) | 0)) >>> 0;
+      h = (Math.imul(h, 31) + ((f.respawn || 0) > 0 ? 1 : 0)) >>> 0;
+    }
+    return h >>> 0;
+  }
+
+  // N-DESYNC: デシンク検出 (第1段階: 検出＋ノーコンテスト終了。再同期はしない)。
+  // サーバー権威のため真の状態分岐は起きにくいが、クライアントが古いスナップ
+  // ショットを適用し続けたり、適用した状態がサーバーの送信と食い違ったり
+  // した場合は試合を続けられない。クライアントは fighter:input に直近で
+  // 適用したスナップショットの tick + チェックサム (ackTick/ackHash) を載せる。
+  // - ハッシュ不一致 (同じティックで値が違う): 即デシンク (確定的な食い違い)。
+  // - 陳腐化 (ackTick が 5 秒 = 600 ティック以上古い): 3 回連続 (約 3 秒) でデシンク。
+  // 旧クライアント (ack 無し)・切断中のスロットは対象外。検出したら両者に
+  // fighter:desync を送り、ノーコンテスト (winner 0, reason "desync") で終える。
+  const FIGHTER_DESYNC_STALE_TICKS = 600; // 5 秒 (120Hz)
+  const FIGHTER_DESYNC_STALE_CHECKS = 3;
+  function fighterCheckDesync(match) {
+    if (!match || match.status !== "fighting" || (match.state && match.state.over)) return;
+    if (!match.stateHashByTick || match.stateHashByTick.size === 0) return;
+    if (!match.desyncAck) return;
+    let oldest = Infinity;
+    for (const t of match.stateHashByTick.keys()) if (t < oldest) oldest = t;
+    if (!match.desyncStaleCount) match.desyncStaleCount = [0, 0];
+    for (let slot = 0; slot < 2; slot++) {
+      const pl = match.players[slot];
+      if (!pl || !pl.socketId) { match.desyncStaleCount[slot] = 0; continue; }
+      const ack = match.desyncAck[slot];
+      if (!ack || typeof ack.tick !== "number") continue;
+      // ハッシュ不一致: バッファにあるティックで値が違う = 確定的な食い違い。
+      if (match.stateHashByTick.has(ack.tick)) {
+        if (match.stateHashByTick.get(ack.tick) !== ack.hash) {
+          fighterDeclareDesync(match, slot, "mismatch");
+          return;
+        }
+        match.desyncStaleCount[slot] = 0;
+        continue;
+      }
+      // バッファに無いティック: 古すぎる (陳腐化) か、未来すぎる (不正・遅延)。
+      // 未来のティックは入力側の P0-E と同じく無視する。古いものだけ数える。
+      if (ack.tick < oldest) {
+        match.desyncStaleCount[slot] += 1;
+        if (match.desyncStaleCount[slot] >= FIGHTER_DESYNC_STALE_CHECKS) {
+          fighterDeclareDesync(match, slot, "stale");
+          return;
+        }
+      } else {
+        match.desyncStaleCount[slot] = 0;
+      }
+    }
+  }
+  function fighterDeclareDesync(match, slot, detail) {
+    if (!match || match.status === "over") return;
+    try {
+      io.to("fighter:" + match.id).emit("fighter:desync", { matchId: match.id, slot: slot + 1, detail });
+    } catch { /* 送信失敗は無視する (終了自体は続ける) */ }
+    fighterEndMatch(match, 0, "desync");
+  }
+
   function fighterBroadcast(match) {
     // P0-C: スナップショットに tick (simTick) と送信時刻を載せる。
     io.to("fighter:" + match.id).emit("fighter:state", { matchId: match.id, state: match.state, tick: match.simTick || 0, at: Date.now() });
+    // N-DESYNC: 送ったスナップショットのチェックサムをティック付きで残す
+    // (直近 5 秒分。クライアントの ack と突き合わせる)。
+    if (!match.stateHashByTick) match.stateHashByTick = new Map();
+    const bTick = match.simTick || 0;
+    match.stateHashByTick.set(bTick, fighterStateChecksum(match.state, bTick));
+    // 古いティックを掃除する (5 秒 = 600 ティックより古いもの)。
+    if (match.stateHashByTick.size > 200) {
+      for (const t of [...match.stateHashByTick.keys()]) {
+        if (t < bTick - FIGHTER_DESYNC_STALE_TICKS) match.stateHashByTick.delete(t);
+      }
+    }
+    // N-DESYNC: デシンク判定は 1 秒に 1 回まで (毎スナップショットは重いため)。
+    if (match.status === "fighting" && (!match.lastDesyncCheckAt || Date.now() - match.lastDesyncCheckAt >= 1000)) {
+      match.lastDesyncCheckAt = Date.now();
+      fighterCheckDesync(match);
+    }
   }
 
   async function fighterEndMatch(match, winner, reason) {
@@ -18315,6 +18441,57 @@ app.prepare().then(() => {
     const overlap = a.filter((s) => b.includes(s));
     const pool = overlap.length > 0 ? overlap : [...new Set([...a, ...b])];
     return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  // N-STAGEFORM: クイックプレイのステージ形式 (本家 Quickplay §Preferred rules)。
+  // 形式はランダム / ギミックなし / 戦場化 / 終点化。小戦場は xcord に
+  // ステージ自体が無いため未対応 (UI にも載せない)。
+  // - "random": 希望なし (ステージは希望通り、足場はそのまま)。
+  // - "nogimmick": ギミックなし (動く足場を静止させる。ハザードオフ相当)。
+  // - "omega": 終点化 (主足場のみ)。
+  // - "battlefield": 戦場化 (戦場の3足場)。
+  // クライアント (FighterOnline.tsx) の stageFormPlatforms と同じ幾何学。
+  function fighterSanitizeStageForm(form) {
+    return form === "nogimmick" || form === "omega" || form === "battlefield" ? form : "random";
+  }
+  // P1-3 と同じ解決ルール: 両者同じ形式ならそれを、片方だけ指定ならそれを、
+  // 違う形式同士ならその中からランダム、両方ランダムなら "random"。
+  function fighterResolveStageForm(a, b) {
+    const fa = fighterSanitizeStageForm(a);
+    const fb = fighterSanitizeStageForm(b);
+    if (fa !== "random" && fa === fb) return fa;
+    const pool = [fa, fb].filter((f) => f !== "random");
+    if (pool.length === 0) return "random";
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  // N-STAGEFORM: 解決した形式を試合状態の足場へ適用する (サーバー権威のため
+  // サーバー側でやる。クライアントはスナップショットの platforms を描くだけ)。
+  // basePlatforms も同じ形にする (変形で元の足場へ戻るときに形式が崩れないように)。
+  function fighterApplyStageForm(state, stageId, form) {
+    if (!state || form === "random") return;
+    const stage = fighterGetStage(stageId);
+    if (!stage || !Array.isArray(stage.platforms) || stage.platforms.length === 0) return;
+    let plats;
+    if (form === "nogimmick") {
+      plats = stage.platforms.map((p) => { const q = { ...p }; delete q.move; return q; });
+    } else if (form === "omega") {
+      const main = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
+      plats = [{ ...main }];
+    } else if (form === "battlefield") {
+      const main = stage.platforms.find((p) => !p.oneWay) ?? stage.platforms[0];
+      const topY = main.y - 250;
+      const sideY = main.y - 130;
+      plats = [
+        { ...main },
+        { x: main.x + 85, y: sideY, w: 230, h: 18, oneWay: true },
+        { x: main.x + main.w - 315, y: sideY, w: 230, h: 18, oneWay: true },
+        { x: main.x + (main.w - 230) / 2, y: topY, w: 230, h: 18, oneWay: true },
+      ];
+    } else {
+      return;
+    }
+    state.platforms = plats.map((p) => ({ ...p }));
+    state.basePlatforms = plats.map((p) => ({ ...p }));
   }
 
   // オンライン対戦の結果を GameResult に書き込む (勝者 win / 敗者 loss、両切断は draw)。
@@ -19360,10 +19537,12 @@ app.prepare().then(() => {
         const elite = fighterIsElite(charId, ratingRow.rating, ratingRow.wins, ratingRow.losses);
         // P1-3: ステージ希望 (第1〜第3希望) をキュー項目に保存する。
         const stageWishes = fighterSanitizeStageWishes(payload?.stageWishes);
+        // N-STAGEFORM: ステージ形式の希望もキュー項目に保存する。
+        const stageForm = fighterSanitizeStageForm(payload?.stageForm);
         // O-QOFF: ルールおまかせのときは相手のルールを採用する
         // (下記 fighterStartQuickplayMatch。ルールは送られてこない)。
         const ruleAny = payload?.ruleAny === true;
-        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, staminaHp, rating, elite, stageWishes, ruleAny, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now(), color: fighterColorOf(payload) };
+        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, staminaHp, rating, elite, stageWishes, stageForm, ruleAny, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now(), color: fighterColorOf(payload) };
         fighterQuickplayQueue.set(userId, entry);
         fighterQuickplayTryMatch();
         if (!fighterQuickplayQueue.has(userId)) {
@@ -19422,6 +19601,15 @@ app.prepare().then(() => {
         if (!match || match.status !== "fighting") return;
         const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
         if (slot < 0 || match.players[slot].socketId !== socket.id) return;
+        // N-DESYNC: クライアントが直近で適用したスナップショットの tick +
+        // チェックサムを記録する (デシンク検出用。旧クライアントは送らない)。
+        if (payload && typeof payload.ackTick === "number" && typeof payload.ackHash === "number") {
+          if (!match.desyncAck) match.desyncAck = [null, null];
+          const ackTick = Math.floor(payload.ackTick);
+          if (ackTick >= 0 && ackTick <= (match.simTick || 0) + 30) {
+            match.desyncAck[slot] = { tick: ackTick, hash: Math.floor(payload.ackHash) >>> 0, at: Date.now() };
+          }
+        }
         // P1-2: 入力のビットパック。bits は10項目の真偽値を1数値に詰めたもの
         // (left=1, right=2, jump=4, attack=8, down=16, shield=32, up=64,
         //  special=128, grab=256, taunt=512)。旧形式 (input オブジェクト) も
@@ -19603,6 +19791,8 @@ app.prepare().then(() => {
             p1Name: p1 ? p1.name : "プレイヤー1", p2Name: p2 ? p2.name : "プレイヤー2",
             p1Char, p2Char,
           });
+          // N-STAGEFORM: クイックプレイの形式を再戦にも引き継ぐ。
+          fighterApplyStageForm(match.state, match.stageId, match.stageForm);
           match.status = "fighting";
           match.rematchAt = Date.now();
           // 196F: リマッチのカラー。申し込み・承諾で送られた色があれば採用し、
@@ -19636,8 +19826,8 @@ app.prepare().then(() => {
           match.lastActive = Date.now();
           if (match.disconnectTimers[0]) { clearTimeout(match.disconnectTimers[0]); match.disconnectTimers[0] = null; }
           if (match.disconnectTimers[1]) { clearTimeout(match.disconnectTimers[1]); match.disconnectTimers[1] = null; }
-          if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 1, opponentName: p2 ? p2.name : "プレイヤー2", opponentId: p2 ? p2.userId : null, colors: match.colors ?? [0, 0] });
-          if (p2 && p2.socketId) io.to(p2.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, you: 2, opponentName: p1 ? p1.name : "プレイヤー1", opponentId: p1 ? p1.userId : null, colors: match.colors ?? [0, 0] });
+          if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 1, opponentName: p2 ? p2.name : "プレイヤー2", opponentId: p2 ? p2.userId : null, colors: match.colors ?? [0, 0] });
+          if (p2 && p2.socketId) io.to(p2.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 2, opponentName: p1 ? p1.name : "プレイヤー1", opponentId: p1 ? p1.userId : null, colors: match.colors ?? [0, 0] });
           fighterStartLoop(match);
           fighterStartNetLoop(match);
           fighterBroadcast(match);

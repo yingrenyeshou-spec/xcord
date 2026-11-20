@@ -775,10 +775,11 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   // ダメージは進行側で段階的に与える (def は合計の 24%)。
   // def の KB は〆の 1% 投げの値: BKB 65/KBG 150/角度 165°→比率法 491/1.70 (Dragdown 2026-11-18。196Z3 追加1。旧 320/3.6 は 0% で 65% 弱かった。投げの速度は throwHit が def の KB から計算する。kbDamage は投げ時点の蓄積% + 1 を使うため、24% 分の蓄積は被害者の damage に既に入っている)。
   gatesOfHell: mkDef("gatesOfHell", 7, 10, 19, { damage: 24, baseKb: 491, growthKb: 1.70, lift: 200, reach: 44, radius: 40, moveScale: 0.3, angleDeg: 165 }),
-  // レイジドライブ: 投げ 14.3% / 周囲 12.6%、発生 14F、総 57F。
-  // コマンド入力版 (→↓↘ + A) は発生 10F / 総 54F (attackDefOf で切り替える)。
-  // 通常投げ 13% BKB 67/KBG 95/角度 60°→比率法 449/5.38 (Dragdown 2026-11-18。196Z3 追加1。旧 360/4.0 は 0% で 80% 弱かった。コマンド投げ 16% は BKB 55/KBG 95→385/6.46 で def は通常版で代用)。
-  rageDrive: mkDef("rageDrive", 14, 4, 39, { damage: 14.3, baseKb: 449, growthKb: 5.38, lift: 260, reach: 44, radius: 42, moveScale: 0.3, angleDeg: 60 }),
+  // レイジドライブ: 通常版 投げ 13% / 周囲 11.5%、発生 14F、総 57F。
+  // コマンド入力版 (→↓↘ + A) は投げ 16% / 周囲 13%、発生 10F / 総 54F
+  // (attackDefOf で切り替える。K-RD-NEW-1: 旧 14.3/12.6% は UFD の外れ値)。
+  // 通常投げ 13% BKB 67/KBG 95/角度 60°→比率法 449/5.38 (Dragdown 2026-11-18。196Z3 追加1。旧 360/4.0 は 0% で 80% 弱かった。コマンド投げ 16% は BKB 55/KBG 95→385/6.46)。
+  rageDrive: mkDef("rageDrive", 14, 4, 39, { damage: 13, baseKb: 449, growthKb: 5.38, lift: 260, reach: 44, radius: 42, moveScale: 0.3, angleDeg: 60 }),
 };
 
 /** 進行中の攻撃 (1 フレーム単位で進む)。 */
@@ -3637,10 +3638,11 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     if (spec.behavior === "spinningKong" && f.charId === "donkeyKong" && air) {
       // DK スピニングコング空中版 (S-M9。UFD): 初段 5.0% F4-6 / 多段 1.0% F10-12・
       // 13-14・15-17・18-19・20-21・22-24・25-26・27-29・30-31・32-33・34-36・
-      // 37-38 / 最終 2.0% F39-43。着地隙 38F。総 84F は FightCore (UFD は総フレーム無し)。
+      // 37-38 / 最終 2.0% F39-43。着地隙 38F。総 70F (SmashWiki。旧 84F は
+      // FightCore のスマブラ4時代の値。DK-NEW-11)。
       d.startup = 4 / 60; d.startupF = 4;
       d.active = 40 / 60; d.activeF = 40;
-      d.recovery = 40 / 60; d.recoveryF = 40; // 総 84F
+      d.recovery = 26 / 60; d.recoveryF = 26; // 総 70F
       d.damage = 5.0;
       // DK-NEW-9: 空中版の各段に KB・角度を設定する (旧は全段 def 既定 300/3.4・361°)。
       // 初段 5%・85°・BKB50/KBG10 → 291/0.26 / 回転 1%・367°・BKB55/KBG20 → 331/0.45 /
@@ -3884,12 +3886,16 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
   }
   if (kind === "rageDrive") {
     // レイジドライブ (本家 §14-9): コマンド入力版 (→↓↘ + A) は発生 10F / 総 54F。
-    // ダメージは通常版と同じ値を使う (入力版のダメージは未確認のため)。
+    // K-RD-NEW-1: 通常版 投げ 13% (BKB 67/KBG 95→449/5.38)、入力版 投げ 16%
+    // (BKB 55/KBG 95→385/6.46)。周囲ダメージ (着地衝撃波) は投げ側で分ける。
     const d = getMoveDef(f.charId, kind);
     if (f.attack?.command) {
       d.startup = 10 / 60; d.startupF = 10;
       d.active = 4 / 60; d.activeF = 4;
       d.recovery = 40 / 60; d.recoveryF = 40;
+      d.damage = 16;
+      d.baseKb = 385;
+      d.growthKb = 6.46;
     }
     return d;
   }
@@ -4702,14 +4708,18 @@ function executeCommandGrabThrow(state: MatchState, f: FighterState): void {
     f.upBUsed = false;
     f.sideBLocked = false;
   } else if (kind === "rageDrive") {
-    // レイジドライブ: 投げ 14.3% + 周囲 12.6%。当てたら怒りは終わる。
-    // 叩きつけは赤いバースト (effect "rage"。本家は赤い衝撃エフェクト)。
+    // レイジドライブ: 通常版 投げ 13% + 周囲 11.5% / 入力版 投げ 16% + 周囲 13%
+    // (K-RD-NEW-1。本家の落下 15%/18% は xcord の投げモデル (throwHit +
+    // bystanderHit の2系統) に対応するヒットが無く、どこに含めるか未確認)。
+    // 当てたら怒りは終わる。叩きつけは赤いバースト (effect "rage"。本家は赤い衝撃エフェクト)。
     // 投げの速度は def の KB から計算する (196Z3 追加1。固定速度 (520, -700) は被害者%で伸びなかった)。
     const def = attackDefOf(f, kind);
-    const kd = throwKd(14.3);
+    const throwDmg = def.damage;
+    const bystanderDmg = f.attack?.command ? 13 : 11.5;
+    const kd = throwKd(throwDmg);
     const v = kbThrowVelocity(def.baseKb, def.growthKb, def.angleDeg ?? 60, kd, victim, f, f.facing, def.lift);
-    throwHit(14.3, v.vx, v.vy, 0.75, false, "rage", true);
-    bystanderHit(12.6, 1);
+    throwHit(throwDmg, v.vx, v.vy, 0.75, false, "rage", true);
+    bystanderHit(bystanderDmg, 1);
     // スペシャルズーム (K-NEW-16。本家 Special Zoom 対象)。ファイナル
     // カウントダウン中 (残り 5 秒) は無効 (近接ヒット側の noZoom と同じ)。
     if (!(state.timeLimit > 0 && state.timeLimit - state.fightTime < 5)) {
@@ -11972,7 +11982,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.vy = inActive ? -750 : 600;
       }
       // カズヤのレイジドライブ (本家 §14-9): 判定中は上昇しながら前方の相手を掴む。
-      // 判定後は急降下し、着地で投げる (投げ 14.3% + 周囲 12.6%)。当てたら怒りは終わる。
+      // 判定後は急降下し、着地で投げる (投げ 13%/16% + 周囲 11.5%/13%)。当てたら怒りは終わる。
       if (atk.kind === "rageDrive" && inActive && !f.commandGrab) {
         f.vy = -750;
         tryCommandGrabConnect(f, state, d.radius, 10);

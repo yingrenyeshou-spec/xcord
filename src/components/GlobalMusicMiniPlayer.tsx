@@ -364,7 +364,7 @@ export default function GlobalMusicMiniPlayer() {
         toggleCollapsed();
         blurAfter(e);
       }}
-      className="w-12 h-12 rounded-full border border-[var(--border)] bg-primary shadow-xl flex items-center justify-center"
+      className="w-12 h-12 rounded-full border border-app bg-primary shadow-xl flex items-center justify-center"
       style={artist ? { background: artist.color } : undefined}
       title={player.playing ? `再生中: ${songTitle ?? ""} (タップで開く)` : "音楽プレイヤーを開く"}
       aria-label="音楽プレイヤーを開く"
@@ -375,7 +375,7 @@ export default function GlobalMusicMiniPlayer() {
       )}
     </button>
   ) : (
-    <div className="w-[320px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border)] bg-primary shadow-xl overflow-hidden">
+    <div className="w-[320px] max-w-[calc(100vw-32px)] rounded-xl border border-app bg-primary shadow-xl overflow-hidden">
       {/* 1行目: 曲情報 + 再生/停止 + 折りたたみ */}
       <div className="flex items-center gap-2 px-2.5 pt-2">
         <div

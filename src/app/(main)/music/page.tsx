@@ -333,7 +333,7 @@ export default function MusicPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-xl font-bold leading-tight">ミュージック</h1>
-            <p className="text-xs text-muted">ILLIT・aespa・H2H・IVE・NewJeans・TWICE 他 {MUSIC_ARTISTS.length} アーティストの全 {ALL_MUSIC_SONGS.length} 曲。原曲音源 {countMusicAudioSongs()} 曲＋ILLIT シンセ再現が聴けます。ページを移動しても再生は続きます。サイト全体で流すには設定 → 外観・テーマ →「BGMを流す」をオンにしてください。</p>
+            <p className="text-xs text-muted">ILLIT・aespa・H2H・IVE・NewJeans・TWICE 他 {MUSIC_ARTISTS.length} アーティストの全 {ALL_MUSIC_SONGS.length} 曲。原曲音源 {countMusicAudioSongs()} 曲が聴けます。ページを移動しても再生は続きます。サイト全体で流すには設定 → 外観・テーマ →「BGMを流す」をオンにしてください。</p>
           </div>
           <div className="ml-auto relative">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -697,7 +697,7 @@ export default function MusicPage() {
                 </div>
               </>
             )}
-            <p className="text-xs text-muted mt-4">※ ILLIT は 36 曲が原曲音源で、GRWM・Love, Older You の 2 曲のみシンセサイザーによる再現アレンジです。aespa・H2H・IVE は全曲原曲音源、NewJeans は「New Jeans」以外が原曲音源です。音源がまだの曲は「ダウンロード待ち」と表示され、音源が届き次第聴けるようになります。キー・テンポは公開データで検証済みの曲と、推定の曲があります。再生時間は実際の音源から測ったものです。</p>
+            <p className="text-xs text-muted mt-4">※ ILLIT は全 38 曲が原曲音源です。aespa・H2H・IVE は全曲原曲音源、NewJeans は「New Jeans」以外が原曲音源です。音源がまだの曲は「ダウンロード待ち」と表示され、音源が届き次第聴けるようになります。キー・テンポは公開データで検証済みの曲と、推定の曲があります。再生時間は実際の音源から測ったものです。</p>
           </div>
         </div>
 

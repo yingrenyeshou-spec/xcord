@@ -16,11 +16,11 @@ import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } f
 import { FighterRenderer3D, poseHeightFactor, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import {
   buildStageWishes, cancelQuickplay, createMatch, fetchMyRatings, getMatchId, getMySlot, isSocketConnected, joinMatch, joinQuickplay,
-  leaveMatch, onDelay, onEnd, onError, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
+  leaveMatch, onDelay, onDesync, onEnd, onError, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected,
   onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onStart, onState, recoverMatch, requestRematch,
   respondRematch, sendInput,
   type FighterAck, type FighterDelayInfo, type FighterEndInfo, type FighterNetStats,
-  type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterStartInfo,
+  type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterStageForm, type FighterStartInfo,
 } from "@/lib/fighterNet";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
@@ -9686,6 +9686,8 @@ export default function FighterOnline() {
   const [qpStocks, setQpStocks] = useState(3);
   const [qpStaminaHp, setQpStaminaHp] = useState(0);
   const [qpTimeLimit, setQpTimeLimit] = useState(420);
+  // N-STAGEFORM: クイックプレイのステージ形式の希望 (既定はランダム)。
+  const [qpStageForm, setQpStageForm] = useState<FighterStageForm>("random");
   // O-QOFF: クイックプレイの「ルールおまかせ」。オンにするとルールを問わず
   // 広く相手を探し、対戦ルールは相手のルールになる (コード対戦には影響しない)。
   const [onlineRuleAny, setOnlineRuleAny] = useState(false);
@@ -10209,6 +10211,10 @@ export default function FighterOnline() {
         fighterOnlineBeep(880, 0.12);
       }
     });
+    // N-DESYNC: サーバーからのデシンク通知 (fighter:end の直前に届く)。
+    onDesync(() => {
+      showOnlineToast("通信のずれを検出しました。ノーコンテストで終了します。");
+    });
     onEnd((info: FighterEndInfo) => {
       setEndInfo(info);
       // R-P1-2: 通常の終了は段階表示 (GAME! → 勝利ポーズ → パネル) で出す。
@@ -10233,7 +10239,7 @@ export default function FighterOnline() {
       // O-BGM: 結果の通知 (控えめなビープ + トースト)。
       const my = getMySlot();
       if (info.winner === 0) {
-        showOnlineToast(info.reason === "disconnect-both" ? "ノーコンテスト" : "引き分け");
+        showOnlineToast(info.reason === "disconnect-both" || info.reason === "desync" ? "ノーコンテスト" : "引き分け");
       } else if (my && info.winner === my) {
         showOnlineToast("勝利！");
       } else {
@@ -11286,7 +11292,7 @@ export default function FighterOnline() {
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny, myColor, qpStaminaHp);
+    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny, myColor, qpStaminaHp, qpStageForm);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
@@ -11524,7 +11530,7 @@ export default function FighterOnline() {
   // R-P1-7: 引き分け (両切断など。サーバーが draw を送る。winner === 0 でも同じ)。
   const isDraw = endInfo ? endInfo.draw === true || endInfo.winner === 0 : false;
   // ONL-NEW-11: ノーコンテスト (両者切断。引き分けとは区別して表示する)。
-  const isNoContest = endInfo ? endInfo.reason === "disconnect-both" : false;
+  const isNoContest = endInfo ? endInfo.reason === "disconnect-both" || endInfo.reason === "desync" : false;
   // O-HP: HUD のダメージ表示。体力制では残り HP (HP 123)、% 制では蓄積% (123.4%)。
   // 体力制の色は受けたダメージ (staminaHp - hp) で決める (% 制と同じ見た目)。
   const hudDamage = (slot: 1 | 2) => {
@@ -11542,6 +11548,7 @@ export default function FighterOnline() {
     endInfo?.reason === "opponent-left" ? "相手が退出しました。"
     : endInfo?.reason === "disconnect" ? "相手の接続が切れました（復帰がありませんでした）。"
     : endInfo?.reason === "disconnect-both" ? "両者の接続が切れたため、ノーコンテストになりました。"
+    : endInfo?.reason === "desync" ? "通信のずれを検出したため、ノーコンテストになりました。"
     : endInfo?.reason === "timeout" ? "時間切れによる勝敗です。"
     : "";
 
@@ -11946,6 +11953,27 @@ export default function FighterOnline() {
                       className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStaminaHp === st.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
                     >
                       {st.label}
+                    </button>
+                  ))}
+                </div>
+                {/* N-STAGEFORM: ステージ形式の希望 (本家 Quickplay §Preferred rules)。
+                    小戦場は xcord にステージが無いため未対応。ルールおまかせのときは無効化する。 */}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-white/60">ステージ形式</span>
+                  {[
+                    { v: "random", label: "ランダム" },
+                    { v: "nogimmick", label: "ギミックなし" },
+                    { v: "battlefield", label: "戦場化" },
+                    { v: "omega", label: "終点化" },
+                  ].map((o) => (
+                    <button
+                      key={o.v}
+                      type="button"
+                      disabled={onlineRuleAny}
+                      onClick={() => setQpStageForm(o.v as FighterStageForm)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStageForm === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                    >
+                      {o.label}
                     </button>
                   ))}
                 </div>

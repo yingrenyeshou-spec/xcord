@@ -10,9 +10,22 @@ import { getSocket } from "@/lib/socket";
 import type { FighterInput, MatchState } from "@/lib/fighterEngine";
 import type { CharacterId } from "@/lib/fighterCharacters";
 
+/** ONL-NEW-18: オンライン対戦のプロトコルバージョン。サーバーはこれを見て
+    古いクライアントを弾く・警告する (サーバー側の対応が必要)。上げるのは
+    通信仕様が変わるときだけ。 */
+export const FIGHTER_PROTOCOL_VERSION = 1;
+
+/** N-STAGEFORM: クイックプレイのステージ形式の希望。
+ * "random" = 希望なし / "nogimmick" = ギミックなし (動く足場を静止) /
+ * "omega" = 終点化 / "battlefield" = 戦場化。小戦場は xcord にステージが
+ * 無いため未対応。サーバーの fighterSanitizeStageForm と同じ値域。 */
+export type FighterStageForm = "random" | "nogimmick" | "omega" | "battlefield";
+
 export type FighterStartInfo = {
   matchId: string;
   stageId: string;
+  /** N-STAGEFORM: 解決したステージ形式 (サーバーが fighter:start に載せる)。 */
+  stageForm?: FighterStageForm;
   /** 自分のスロット (1 or 2) */
   you: number;
   opponentName: string;
@@ -161,6 +174,13 @@ export type FighterOpponentConnInfo = {
   matchId: string;
 };
 
+/** N-DESYNC: サーバーからのデシンク通知 (検出時に fighter:end より先に届く)。 */
+export type FighterDesyncInfo = {
+  matchId: string;
+  slot?: number;
+  detail?: string;
+};
+
 export type FighterEndInfo = {
   matchId: string;
   /** 勝ったスロット (1 or 2)。引き分けのときは 0。 */
@@ -256,6 +276,8 @@ const ERROR_TEXT: Record<string, string> = {
   unstable: "接続が不安定です。回線を確認してからもう一度お試しください。",
   // O-ELITE-UI: エリートの出入りでリマッチ不可 (サーバーが elite-no-rematch を返す)。
   "elite-no-rematch": "エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。",
+  // ONL-NEW-18: サーバーが古いクライアントを弾いたとき (サーバー側の対応が必要)。
+  "version-outdated": "対戦のバージョンが古いため、参加できません。ページを更新してからもう一度お試しください。",
   "in-match": "すでに対戦に参加しています。",
   timeout: "サーバーからの応答がありませんでした。接続を確認してください。",
   failed: "通信に失敗しました。もう一度お試しください。",
@@ -272,7 +294,7 @@ let matchQuickplay = false;
 // 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
 // ため、connect 時に同じ条件で入り直す。
 let qpQueued = false;
-let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number } = {};
+let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number; stageForm?: FighterStageForm } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
@@ -291,6 +313,9 @@ let errorCb: ((message: string) => void) | null = null;
 let rematchRequestCb: ((info: FighterRematchRequestInfo) => void) | null = null;
 let rematchDeclinedCb: ((info: FighterRematchDeclinedInfo) => void) | null = null;
 let opponentDisconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
+let desyncCb: ((info: FighterDesyncInfo) => void) | null = null;
+// N-DESYNC: 直近で適用したスナップショットの tick + チェックサム
+// (次の fighter:input に載せてサーバーへ返す)。-1 = 未受信。
 let opponentReconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
 // O-REM1: 試合終了後に相手が抜けた (リマッチ待ちの解除用)。
 let opponentLeftCb: ((info: FighterOpponentConnInfo) => void) | null = null;
@@ -350,6 +375,25 @@ export function unpackFighterInput(bits: number): FighterInput {
   };
 }
 
+// N-DESYNC: スナップショットの簡易チェックサム (状態ハッシュ)。
+// サーバー (server.js) の fighterStateChecksum と同一の式を使うこと。
+export function fighterStateChecksum(state: MatchState, tick: number): number {
+  let h: number = (tick | 0) >>> 0;
+  const fs = state?.fighters ?? [];
+  for (const f of fs) {
+    h = (Math.imul(h, 31) + (Math.round(f.x) | 0)) >>> 0;
+    h = (Math.imul(h, 31) + (Math.round(f.y) | 0)) >>> 0;
+    h = (Math.imul(h, 31) + Math.round((f.damage || 0) * 10)) >>> 0;
+    h = (Math.imul(h, 31) + ((f.stocks || 0) | 0)) >>> 0;
+    h = (Math.imul(h, 31) + ((f.respawn || 0) > 0 ? 1 : 0)) >>> 0;
+  }
+  return h >>> 0;
+}
+
+// N-DESYNC: 直近で適用したスナップショットの tick + チェックサム。
+let lastAckTick = -1;
+let lastAckHash = 0;
+
 function startInputLoop() {
   stopInputLoop();
   seq = 0;
@@ -360,7 +404,8 @@ function startInputLoop() {
     seq += 1;
     // P0-D: 入力にティック刻みを付ける。
     // P1-2: 入力はビットパックして送る (約150B → 約40B)。
-    socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput) });
+    // N-DESYNC: 直近スナップショットの ack (tick + チェックサム) を載せる。
+    socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput), ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}) });
   }, 1000 / 60);
 }
 
@@ -386,6 +431,8 @@ function resetTickEstimate() {
   snapTick = -1;
   snapAtLocal = 0;
   lastSentTick = 0;
+  lastAckTick = -1;
+  lastAckHash = 0;
 }
 
 function stopInputLoop() {
@@ -404,6 +451,10 @@ function bindListeners() {
     if (typeof payload.tick === "number") {
       snapTick = payload.tick;
       snapAtLocal = performance.now();
+      // N-DESYNC: 適用したスナップショットの tick + チェックサムを覚える
+      // (次の fighter:input に載せてサーバーへ返す)。
+      lastAckTick = payload.tick;
+      lastAckHash = fighterStateChecksum(payload.state, payload.tick);
     }
     if (stateCb) stateCb({ state: payload.state, tick: snapTick, at: performance.now() });
   });
@@ -462,6 +513,11 @@ function bindListeners() {
     if (!info || info.matchId !== matchId) return;
     if (opponentReconnectedCb) opponentReconnectedCb(info);
   });
+  // N-DESYNC: サーバーからのデシンク通知 (fighter:end の直前に届く)。
+  socket.on("fighter:desync", (info: FighterDesyncInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (desyncCb) desyncCb(info);
+  });
   // O-REM1: 試合終了後に相手が抜けた (リマッチ待ちの解除用)。
   socket.on("fighter:opponent-left", (info: FighterOpponentConnInfo) => {
     if (!info || info.matchId !== matchId) return;
@@ -495,7 +551,7 @@ function bindListeners() {
       }
       return;
     }
-    socket.emit("fighter:join", { matchId }, (res: FighterAck) => {
+    socket.emit("fighter:join", { matchId, protocolVersion: FIGHTER_PROTOCOL_VERSION }, (res: FighterAck) => {
       if (res && res.ok) {
         if (typeof res.you === "number") mySlot = res.you;
         if (res.started) startInputLoop();
@@ -512,7 +568,7 @@ function bindListeners() {
  * 送ること (希望が無ければ [stageId] だけ送る)。 */
 export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; protocolVersion?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
@@ -527,6 +583,7 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
     if (ctl.stickSensitivity === 0.5 || ctl.stickSensitivity === 1 || ctl.stickSensitivity === 1.5) payload.stickSensitivity = ctl.stickSensitivity;
   }
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
+  payload.protocolVersion = FIGHTER_PROTOCOL_VERSION;
   const res = await emitWithAck("fighter:create", payload);
   if (res.ok && res.matchId) {
     matchId = res.matchId;
@@ -547,7 +604,7 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
  * ステージのまま)。第1希望は自分が選んだステージにすること。 */
 export async function joinMatch(code: string, charId?: CharacterId, stageWishes?: string[], color?: number): Promise<FighterAck> {
   bindListeners();
-  const payload: { matchId: string; charId?: CharacterId; stageWishes?: string[]; color?: number } = { matchId: code.trim().toUpperCase() };
+  const payload: { matchId: string; charId?: CharacterId; stageWishes?: string[]; color?: number; protocolVersion?: number } = { matchId: code.trim().toUpperCase(), protocolVersion: FIGHTER_PROTOCOL_VERSION };
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
@@ -577,7 +634,7 @@ export async function joinMatch(code: string, charId?: CharacterId, stageWishes?
  * 呼び出し側は返ってきた matchId で fighter:join (joinMatch) して再参加する。 */
 export async function recoverMatch(): Promise<FighterAck> {
   bindListeners();
-  return emitWithAck("fighter:recover", {});
+  return emitWithAck("fighter:recover", { protocolVersion: FIGHTER_PROTOCOL_VERSION });
 }
 
 /** P1-1: クイックプレイのキューに入る。サーバーが RTT を測り、300ms超なら
@@ -588,9 +645,9 @@ export async function recoverMatch(): Promise<FighterAck> {
  * 希望を解決する (未対応ならランダム)。
  * O-QOFF: ruleAny が true のときはストック・制限時間を送らない
  * (サーバーは既定値で受け、相手のルールを採用する)。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number): Promise<FighterAck> {
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number, stageForm?: FighterStageForm): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number; stageForm?: FighterStageForm; protocolVersion?: number } = {};
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (ruleAny === true) payload.ruleAny = true;
@@ -602,12 +659,15 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
     if (typeof staminaHp === "number" && [100, 150, 200, 250, 300].includes(Math.floor(staminaHp))) payload.staminaHp = Math.floor(staminaHp);
   }
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
+  // N-STAGEFORM: ステージ形式の希望 (ランダムは送らない = 希望なし)。
+  if (stageForm === "nogimmick" || stageForm === "omega" || stageForm === "battlefield") payload.stageForm = stageForm;
   // O-REG: ブラウザのタイムゾーンを送る (サーバーが地域を推定し、
   // 同じ地域の相手を優先する。取れなければ地域不明扱い)。
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (typeof tz === "string" && tz) payload.timeZone = tz;
   } catch { /* タイムゾーンが取れなくてもキュー入れは止めない */ }
+  payload.protocolVersion = FIGHTER_PROTOCOL_VERSION;
   const res = await emitWithAck("fighter:quickplay", payload);
   if (!res.ok) reportAckError(res);
   if (res.ok && res.queued) {
@@ -708,7 +768,8 @@ export function sendInput(input: FighterInput) {
   seq += 1;
   // P0-D: 入力にティック刻みを付ける (エッジ入力も同じ送信に含まれる)。
   // P1-2: 入力はビットパックして送る (約150B → 約40B)。
-  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput) });
+  // N-DESYNC: 直近スナップショットの ack (tick + チェックサム) を載せる。
+  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput), ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}) });
 }
 
 export function getMatchId() { return matchId; }
@@ -728,6 +789,7 @@ export function onRematchRequest(cb: (info: FighterRematchRequestInfo) => void) 
 export function onRematchDeclined(cb: (info: FighterRematchDeclinedInfo) => void) { rematchDeclinedCb = cb; }
 export function onOpponentDisconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentDisconnectedCb = cb; }
 export function onOpponentReconnected(cb: (info: FighterOpponentConnInfo) => void) { opponentReconnectedCb = cb; }
+export function onDesync(cb: (info: FighterDesyncInfo) => void) { desyncCb = cb; }
 export function onOpponentLeft(cb: (info: FighterOpponentConnInfo) => void) { opponentLeftCb = cb; }
 /** P1-1: クイックプレイの待機中通知 (待機 N秒・推定レート差 ±M) を受け取る。 */
 export function onQuickplayStatus(cb: (info: FighterQuickplayStatus) => void) { quickplayStatusCb = cb; }
