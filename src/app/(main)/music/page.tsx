@@ -194,7 +194,7 @@ export default function MusicPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-xl font-bold leading-tight">ミュージック</h1>
-            <p className="text-xs text-muted">ILLIT・aespa・H2H・IVE・NewJeans 他 12 アーティストの全 {ALL_MUSIC_SONGS.length} 曲。原曲音源 {countMusicAudioSongs()} 曲＋ILLIT シンセ再現が聴けます。ページを移動しても再生は続きます。サイト全体で流すには設定 → 外観・テーマ →「BGMを流す」をオンにしてください。</p>
+            <p className="text-xs text-muted">ILLIT・aespa・H2H・IVE・NewJeans 他 13 アーティストの全 {ALL_MUSIC_SONGS.length} 曲。原曲音源 {countMusicAudioSongs()} 曲＋ILLIT シンセ再現が聴けます。ページを移動しても再生は続きます。サイト全体で流すには設定 → 外観・テーマ →「BGMを流す」をオンにしてください。</p>
           </div>
           <div className="ml-auto relative">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />

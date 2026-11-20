@@ -27,6 +27,7 @@ import { HANA_SONGS } from "./hanaBgm";
 import { GENIN_SONGS } from "./geninBgm";
 import { TWS_SONGS } from "./twsBgm";
 import { ISSUE_SONGS } from "./issueBgm";
+import { TWICE_SONGS } from "./twiceBgm";
 import { versionedAudioUrl } from "./audioCacheVersion";
 
 export type IllitSongId = string;
@@ -1651,6 +1652,7 @@ export const ALL_BGM_SONGS: IllitSong[] = [
   ...GENIN_SONGS,
   ...TWS_SONGS,
   ...ISSUE_SONGS,
+  ...TWICE_SONGS,
 ];
 
 /** 今すぐ再生できる曲 (原曲音源があるか、シンセデータがあるもの) の id。

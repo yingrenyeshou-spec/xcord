@@ -31,6 +31,7 @@ export type RhythmGroup =
   | "genin"
   | "tws"
   | "issue"
+  | "twice"
 ;
 
 export interface RhythmGroupMeta {
@@ -162,6 +163,13 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     artist: "IS:SUE",
     gradient: "linear-gradient(135deg,#e879f9 0%,#d946ef 55%,#c026d3 100%)",
     accent: "#d946ef",
+  },
+  twice: {
+    id: "twice",
+    label: "TWICE",
+    artist: "TWICE",
+    gradient: "linear-gradient(135deg,#ff8fab 0%,#ffc2d1 55%,#ff4d9d 100%)",
+    accent: "#ff4d9d",
   },
 };
 
@@ -342,6 +350,24 @@ export const ISSUE_RHYTHM_SONGS: RhythmSong[] = [
 ];
 
 
+/** TWICE の曲。原曲音源が public/twice-audio/ に入ったらここに追加する。 */
+export const TWICE_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "twice-what-is-love", group: "twice", title: "What is Love?", bpm: 105, durationSec: 211, audioFile: "/twice-audio/what-is-love.opus.b64" },
+  { id: "twice-fancy", group: "twice", title: "FANCY", bpm: 100, durationSec: 214, audioFile: "/twice-audio/fancy.opus.b64" },
+  { id: "twice-the-feels", group: "twice", title: "The Feels", bpm: 120, durationSec: 228, audioFile: "/twice-audio/the-feels.opus.b64", audioParts: 2 },
+  { id: "twice-i-cant-stop-me", group: "twice", title: "I CAN'T STOP ME", bpm: 118, durationSec: 217, audioFile: "/twice-audio/i-cant-stop-me.opus.b64" },
+  { id: "twice-feel-special", group: "twice", title: "Feel Special", bpm: 110, durationSec: 209, audioFile: "/twice-audio/feel-special.opus.b64" },
+  { id: "twice-strategy", group: "twice", title: "Strategy (feat. Megan Thee Stallion)", bpm: 110, durationSec: 212, audioFile: "/twice-audio/strategy.opus.b64" },
+  { id: "twice-talk-that-talk", group: "twice", title: "Talk that Talk", bpm: 200, durationSec: 172, audioFile: "/twice-audio/talk-that-talk.opus.b64" },
+  { id: "twice-yes-or-yes", group: "twice", title: "YES or YES", bpm: 110, durationSec: 267, audioFile: "/twice-audio/yes-or-yes.opus.b64", audioParts: 2 },
+  { id: "twice-dance-the-night-away", group: "twice", title: "Dance The Night Away", bpm: 120, durationSec: 245, audioFile: "/twice-audio/dance-the-night-away.opus.b64", audioParts: 2 },
+  { id: "twice-tt", group: "twice", title: "TT", bpm: 123, durationSec: 253, audioFile: "/twice-audio/tt.opus.b64", audioParts: 2 },
+  { id: "twice-cheer-up", group: "twice", title: "CHEER UP", bpm: 115, durationSec: 237, audioFile: "/twice-audio/cheer-up.opus.b64", audioParts: 2 },
+  { id: "twice-one-spark", group: "twice", title: "ONE SPARK", bpm: 104, durationSec: 185, audioFile: "/twice-audio/one-spark.opus.b64" },
+  { id: "twice-this-is-for", group: "twice", title: "THIS IS FOR", bpm: 224, durationSec: 132, audioFile: "/twice-audio/this-is-for.opus.b64" },
+  { id: "twice-set-me-free", group: "twice", title: "SET ME FREE", bpm: 132, durationSec: 205, audioFile: "/twice-audio/set-me-free.opus.b64" },
+  { id: "twice-moonlight-sunrise", group: "twice", title: "MOONLIGHT SUNRISE", bpm: 100, durationSec: 185, audioFile: "/twice-audio/moonlight-sunrise.opus.b64" },
+];
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
 export const RHYTHM_SONGS: RhythmSong[] = [
@@ -370,6 +396,7 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...GENIN_RHYTHM_SONGS,
   ...TWS_RHYTHM_SONGS,
   ...ISSUE_RHYTHM_SONGS,
+  ...TWICE_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -397,6 +424,21 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "twice-what-is-love": { durationSec: 211, offsetMs: 1300 },
+  "twice-fancy": { durationSec: 214, offsetMs: 1800 },
+  "twice-the-feels": { durationSec: 228, offsetMs: 2500 },
+  "twice-i-cant-stop-me": { durationSec: 217, offsetMs: 3600 },
+  "twice-feel-special": { durationSec: 209, offsetMs: 6900 },
+  "twice-strategy": { durationSec: 212, offsetMs: 10900 },
+  "twice-talk-that-talk": { durationSec: 172, offsetMs: 1300 },
+  "twice-yes-or-yes": { durationSec: 267, offsetMs: 100 },
+  "twice-dance-the-night-away": { durationSec: 245, offsetMs: 18400 },
+  "twice-tt": { durationSec: 253, offsetMs: 7100 },
+  "twice-cheer-up": { durationSec: 237, offsetMs: 7400 },
+  "twice-one-spark": { durationSec: 185, offsetMs: 5300 },
+  "twice-this-is-for": { durationSec: 132, offsetMs: 1600 },
+  "twice-set-me-free": { durationSec: 205, offsetMs: 800 },
+  "twice-moonlight-sunrise": { durationSec: 185, offsetMs: 500 },
   "ae-group-emotion": { durationSec: 227, offsetMs: 2200 },
   "aespa-armageddon": { durationSec: 194, offsetMs: 600 },
   "aespa-better-things": { durationSec: 200, offsetMs: 400 },

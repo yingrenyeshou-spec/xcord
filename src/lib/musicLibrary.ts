@@ -26,6 +26,7 @@ import { HANA_SONGS } from "./hanaBgm";
 import { GENIN_SONGS } from "./geninBgm";
 import { TWS_SONGS } from "./twsBgm";
 import { ISSUE_SONGS } from "./issueBgm";
+import { TWICE_SONGS } from "./twiceBgm";
 
 export type MusicArtistId =
   | "illit"
@@ -44,7 +45,8 @@ export type MusicArtistId =
   | "hana"
   | "genin"
   | "tws"
-  | "issue";
+  | "issue"
+  | "twice";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -178,6 +180,13 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     gradient: "linear-gradient(135deg, #64748b, #1e293b)",
     blurb: "「New Look」1 曲、原曲音源で聴けます。",
   },
+  {
+    id: "twice",
+    name: "TWICE",
+    color: "#ec4899",
+    gradient: "linear-gradient(135deg, #ec4899, #9d174d)",
+    blurb: "「What is Love?」「FANCY」など 15 曲、原曲音源で聴けます。",
+  },
 ];
 
 export function getMusicArtist(id: MusicArtistId): MusicArtist {
@@ -210,6 +219,7 @@ export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(GENIN_SONGS, "genin"),
   ...withArtist(TWS_SONGS, "tws"),
   ...withArtist(ISSUE_SONGS, "issue"),
+  ...withArtist(TWICE_SONGS, "twice"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */
