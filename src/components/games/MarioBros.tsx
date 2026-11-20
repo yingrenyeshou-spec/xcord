@@ -152,6 +152,8 @@ interface Player {
   climbing: boolean; // ツタ登り中 (重力なし。ジャンプキーで上、下キーで下)
   climbX: number; // 登っているツタの中心 x (px)
   standLift: LiftEnt | null; // 乗っているリフト (196Z4)。乗っている間はリフトと一緒に動く。
+  safeX: number; // 最後に立っていた安全な地面の x (穴に落ちたときの復帰位置)
+  safeY: number; // 最後に立っていた安全な地面の足の y (穴に落ちたときの復帰位置)
 }
 
 interface Enemy {
@@ -1722,6 +1724,8 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     climbing: false,
     climbX: 0,
     standLift: null,
+    safeX: spawnX,
+    safeY: spawnY + SMALL_H,
   };
 }
 
@@ -2720,6 +2724,73 @@ function hurtPlayerSlot(w: World, p: Player, slot: 1 | 2) {
   }
 }
 
+/** 穴に落ちたときの救済 (地上の穴は死なない仕様。ユーザーの決定)。
+ *  最後に立っていた安全な地面に戻し、パワーアップを1段階失う + 2秒無敵。
+ *  ライフは減らない。城の溶岩は対象外 (inLava が先に dieSlot を呼ぶため、
+ *  ここには来ない)。協力時はその場で復帰し、シャボン玉にはならない。 */
+function pitRescue(w: World, p: Player): void {
+  if (p.dead || p.bubbleT > 0 || w.clearing || w.bossClear) return;
+  // 救済位置 (足元が今も地面なら最後の安全位置、そうでなければチェックポイント)
+  let sx = p.safeX;
+  let feetY = p.safeY;
+  const belowTy = Math.floor(feetY / TILE);
+  const txc = Math.floor((sx + p.w / 2) / TILE);
+  if (!(belowTy < LEVEL_ROWS && isSolid(tileAt(w, txc, belowTy)))) {
+    sx = w.respawnX;
+    feetY = GROUND_ROW * TILE;
+  }
+  // 落ちた場所に煙を出す
+  for (let i = 0; i < 8; i++) {
+    w.particles.push({
+      x: p.x + p.w / 2 + (Math.random() - 0.5) * 24,
+      y: p.y + p.h - 4,
+      vx: (Math.random() - 0.5) * 60,
+      vy: -Math.random() * 60 - 10,
+      life: 0.5,
+      maxLife: 0.5,
+      size: 3,
+      color: "#e8d8b0",
+      grav: 200,
+    });
+  }
+  // パワーアップを1段階失う (ダメージと同じ扱い。スター中は失わない)
+  if (p.star <= 0) {
+    if (p.fire) {
+      p.fire = false;
+      playSfx(w.muted, "shrink");
+    } else if (p.big) {
+      p.big = false;
+      p.h = SMALL_H;
+      playSfx(w.muted, "shrink");
+    } else {
+      playSfx(w.muted, "pop");
+    }
+  } else {
+    playSfx(w.muted, "pop");
+  }
+  p.invuln = 2;
+  // 安全な地面へ戻す (足が地面に着くよう高さを調整)
+  p.x = sx;
+  p.y = feetY - p.h;
+  p.vx = 0;
+  p.vy = 0;
+  p.crouching = false;
+  p.onGround = true;
+  p.coyote = 0;
+  p.jumpBuffer = 0;
+  p.jumpHeld = false;
+  p.standLift = null;
+  p.prevY = p.y;
+  p.prevX = p.x;
+  w.texts.push({
+    x: sx,
+    y: feetY - 72,
+    text: "穴に落ちた！",
+    life: 1.2,
+    color: "#ffd54f",
+  });
+}
+
 /** 協力プレイの死亡処理。片方だけ死んだらシャボン玉 (3秒後に相方の位置へ復活)、
  *  両方同時に死んだ (またはタイムアップ) ら2人とも死亡アニメへ進み、共有残機 -1
  *  してチェックポイントから復活する (onDeath 側で処理)。ソロは従来通り。 */
@@ -3581,6 +3652,17 @@ function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: nu
     }
   }
   if (p.onGround && Math.abs(p.vx) > 20) p.runPhase += dt * Math.abs(p.vx) * 0.06;
+  // 最後に立っていた安全な地面を記録 (穴に落ちたときの復帰位置)。
+  // 足元のタイルが実在の地面 (安全床 ty>=15 は除外) のときだけ記録する。
+  // リフトの上は記録しない (リフトが動くと復帰位置が穴の上になるため)。
+  if (p.onGround && !p.dead && p.bubbleT <= 0 && !p.standLift) {
+    const belowTy = Math.floor((p.y + p.h) / TILE);
+    const txc = Math.floor((p.x + p.w / 2) / TILE);
+    if (belowTy < LEVEL_ROWS && isSolid(tileAt(w, txc, belowTy))) {
+      p.safeX = p.x;
+      p.safeY = p.y + p.h;
+    }
+  }
 }
 
 /** プレイヤー1人分の敵接触 (踏み・甲羅蹴り・ダメージ)。協力時は P1・P2 両方に呼ぶ。 */
@@ -4473,11 +4555,11 @@ function update(
   // 穴に落ちた (足がレベル底 480 に達した = 画面下の安全床に着いた)。
   // 従来の y > LEVEL_ROWS*TILE+40 (520) は安全床 (ty>=15 は "#") に着いた
   // y=452 で止まるため到達不能で、穴に落ちると床の上でソフトロックしていた。
-  if (p.y + p.h >= LEVEL_ROWS * TILE) dieSlot(w, p, 1);
+  if (p.y + p.h >= LEVEL_ROWS * TILE) pitRescue(w, p);
   const p2l = w.player2;
   if (w.coop && p2l) {
     if (inLava(w, p2l.x, p2l.y, p2l.w, p2l.h)) dieSlot(w, p2l, 2);
-    if (p2l.y + p2l.h >= LEVEL_ROWS * TILE) dieSlot(w, p2l, 2);
+    if (p2l.y + p2l.h >= LEVEL_ROWS * TILE) pitRescue(w, p2l);
   }
 
   if (w.coop && w.player2) {

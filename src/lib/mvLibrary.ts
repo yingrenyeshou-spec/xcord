@@ -3,6 +3,7 @@
 // Google ドライブ (専用フォルダ xcord-mv) に置き、そこから流す。
 // 映像は 480p (854x480) H.264 + AAC 128kbps、再エンコードなし。
 // 第1弾は 10曲。全部の曲 (142曲) を少しずつ追加していく (バッチ2以降はここに追記するだけ)。
+// 第2弾 (2026-11-20) で 10曲追加し、合計 20曲。
 export interface MvEntry {
   /** 曲 ID (musicLibrary.ts と同じ)。 */
   songId: string;
@@ -40,6 +41,17 @@ export const MV_ENTRIES: MvEntry[] = [
   { songId: "twice-tt", driveFileId: "16e-P8MSyAtFbs2bLXbrEYRhHd0rrf7rB", title: "TT", artist: "TWICE", durationSec: 254 },
   { songId: "ive-after-like", driveFileId: "1ysKDOt59S8OlUv2iuTbIqjDe55z-OKIH", title: "After LIKE", artist: "IVE", durationSec: 181 },
   { songId: "newjeans-ditto", driveFileId: "1duiqfzYak8N0T7V44uNtYKRkLoL4oRut", title: "Ditto", artist: "NewJeans", durationSec: 277 },
+  // 第2弾 (2026-11-20)
+  { songId: "twice-fancy", driveFileId: "14eJE7mjehCnkIBW1_TRNKS26e5y6hs-o", title: "FANCY", artist: "TWICE", durationSec: 219 },
+  { songId: "newjeans-super-shy", driveFileId: "1T5ewAAgWaqDhIA57-nQCEuquS0HxrG-P", title: "Super Shy", artist: "NewJeans", durationSec: 201 },
+  { songId: "newjeans-hype-boy", driveFileId: "1WE9mX8W-qlZhRzATlX8tFgrJcWMkXjS6", title: "Hype Boy", artist: "NewJeans", durationSec: 178 },
+  { songId: "ive-love-dive", driveFileId: "13-3QpMyazoqxUxFzwQqD2EWck6fdaHpe", title: "LOVE DIVE", artist: "IVE", durationSec: 179 },
+  { songId: "ive-kitsch", driveFileId: "1xhWhcDEN_3Hw-_4y6SAegub_uXFjY-Vl", title: "Kitsch", artist: "IVE", durationSec: 201 },
+  { songId: "aespa-next-level", driveFileId: "1VqqwzBIMVigWPnXvmBe6G0_qwdrsBjqf", title: "Next Level", artist: "aespa", durationSec: 236 },
+  { songId: "illit-cherish", driveFileId: "1LHtzBxUBJ0G0CVWVi1wgiywqLTj-KTxC", title: "Cherish (My Love)", artist: "ILLIT", durationSec: 215 },
+  { songId: "h2h-focus", driveFileId: "1yYiZfo-_fK1QGVACQE6MCMAyVFlar4rW", title: "FOCUS", artist: "Hearts2Hearts", durationSec: 189 },
+  { songId: "twice-what-is-love", driveFileId: "10f8-sxI0mZvj5KtSwWKN_J-FA1oUKeqC", title: "What is Love?", artist: "TWICE", durationSec: 223 },
+  { songId: "ive-eleven", driveFileId: "1cwtU9y6MkczvWrBDtokgWgTgCi3gZADe", title: "ELEVEN", artist: "IVE", durationSec: 183 },
 ];
 
 /** エントリーから再生 URL を作る (URL の組み立てはこの1箇所に集約)。 */
