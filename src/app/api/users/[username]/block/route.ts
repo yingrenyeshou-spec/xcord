@@ -39,5 +39,16 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
       ],
     },
   });
+  // 2026-11-20 07:41 #2: ブロック時は投稿通知の購読も両方向とも消す。
+  // 残すと、ブロック後に購読経由で投稿の本文プレビューが届き続ける
+  // (配信側のフィルタが二重の防壁になる)。
+  await prisma.postNotifySubscription.deleteMany({
+    where: {
+      OR: [
+        { subscriberId: session.user.id, targetId: target.id },
+        { subscriberId: target.id, targetId: session.user.id },
+      ],
+    },
+  });
   return NextResponse.json({ blocked: true });
 }

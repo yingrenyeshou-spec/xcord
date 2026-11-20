@@ -94,9 +94,20 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     });
   } catch (e: any) {
     // 並走したフォローリクエストが先に作っていた場合は現状 (フォロー中) を返す。
-    if (e?.code === "P2002") return NextResponse.json({ following: true });
+    if (e?.code === "P2002") {
+      // 2026-11-20 07:41 #4: 公開化前に作られた stale な申請行も消す。
+      await prisma.followRequest.deleteMany({
+        where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+      });
+      return NextResponse.json({ following: true });
+    }
     throw e;
   }
+  // 2026-11-20 07:41 #4: 公開化前に作られた stale な申請行が残っていれば消す
+  // (オーナーの「フォロー申請」一覧に幽霊申請が残るのを防ぐ)。
+  await prisma.followRequest.deleteMany({
+    where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+  });
   // 相互フォロー成立で自動的に Friendship を作成(プロフィールで「フレンド」と表示される)
   const autoFriend = await ensureMutualFollowFriendship(session.user.id, target.id);
   if (await shouldNotify(target.id, "follow")) {

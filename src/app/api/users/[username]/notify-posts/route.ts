@@ -27,6 +27,24 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     return NextResponse.json({ subscribed: false });
   }
 
+  // 2026-11-20 07:41 #2: 購読時にブロック関係・鍵アカウント+未フォローを拒否する。
+  // 拒否しないと、ブロックした相手が購読して投稿の本文プレビューを受け取れる。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: target.id },
+        { blockerId: target.id, blockedId: session.user.id },
+      ],
+    },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため購読できません" }, { status: 403 });
+  if (target.isPrivate) {
+    const isFollowing = await prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: session.user.id, followingId: target.id } },
+    });
+    if (!isFollowing) return NextResponse.json({ error: "鍵アカウントの投稿通知はフォロワーのみ購読できます" }, { status: 403 });
+  }
+
   try {
     await prisma.postNotifySubscription.create({
       data: { subscriberId: session.user.id, targetId: target.id },

@@ -6,7 +6,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 import { isRateLimited } from "@/lib/rateLimit";
-import { safeHref } from "@/lib/safeHref";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId } from "@/lib/validation";
 
@@ -99,10 +99,23 @@ export async function PATCH(req: Request) {
       if (!Number.isNaN(d.getTime())) data.birthday = d;
     }
   }
-  // avatarUrl / bannerUrl は http(s) のみ・1000文字まで。無効な値は null にする
-  // (website と同じく生の入力をそのまま保存しない)。
-  if (typeof body.avatarUrl === "string") data.avatarUrl = safeHref(body.avatarUrl.trim().slice(0, 1000));
-  if (typeof body.bannerUrl === "string") data.bannerUrl = safeHref(body.bannerUrl.trim().slice(0, 1000));
+  // 2026-11-20 07:41 #1: avatarUrl / bannerUrl は ImageKit (+Giphy) ホスト限定。
+  // 任意の外部ホストを許すと、プロフィール・アバターを見る全員のブラウザが
+  // 攻撃者サーバーへ GET し、IP・UA・閲覧時刻が漏れる (トラッキングピクセル)。
+  // アップロード経路は既に ImageKit 経由のため UI の動線は壊れない。
+  // 空文字はクリア (null)。許可外ホストは 400 で拒否する。
+  if (typeof body.avatarUrl === "string") {
+    const v = body.avatarUrl.trim().slice(0, 1000);
+    if (v === "") data.avatarUrl = null;
+    else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
+    else data.avatarUrl = v;
+  }
+  if (typeof body.bannerUrl === "string") {
+    const v = body.bannerUrl.trim().slice(0, 1000);
+    if (v === "") data.bannerUrl = null;
+    else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "バナー画像はアップロードした画像を指定してください" }, { status: 400 });
+    else data.bannerUrl = v;
+  }
   if (typeof body.xHandle === "string" || body.xHandle === null) data.xHandle = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
   if (typeof body.instagramHandle === "string" || body.instagramHandle === null) data.instagramHandle = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
   // theme は既定の6種のみ、accentColor は #RRGGBB 形式のみ。
@@ -176,6 +189,14 @@ export async function PATCH(req: Request) {
     data.passwordHash = await bcrypt.hash(body.newPassword, 10);
   }
 
+  // 2026-11-20 07:41 #4: 公開化する際は、公開化前の isPrivate を覚えておく
+  // (更新後に読むと既に false になっているため)。
+  let wasPrivate = false;
+  if (body.isPrivate === false) {
+    const current = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isPrivate: true } });
+    wasPrivate = !!current?.isPrivate;
+  }
+
   let updated: any;
   try {
     updated = await prisma.user.update({ where: { id: session.user.id }, data });
@@ -185,6 +206,26 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "そのユーザー名は既に使われています" }, { status: 409 });
     }
     throw err;
+  }
+  // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っているフォロー申請を
+  // 全て承認する (Follow 化して申請行を消す)。公開後に「申請中」が残ると、
+  // 申請者・オーナー双方に stale な表示が残り、承認操作が無意味な
+  // 「フォローが承認された」通知を生む。通知は送らない
+  // (公開化という本人の操作による一括承認のため)。
+  if (body.isPrivate === false && wasPrivate) {
+    const pendings = await prisma.followRequest.findMany({
+      where: { targetId: session.user.id, status: "pending" },
+      select: { requesterId: true },
+    });
+    if (pendings.length > 0) {
+      await prisma.$transaction([
+        prisma.follow.createMany({
+          data: pendings.map((p) => ({ followerId: p.requesterId, followingId: session.user.id })),
+          skipDuplicates: true,
+        }),
+        prisma.followRequest.deleteMany({ where: { targetId: session.user.id, status: "pending" } }),
+      ]);
+    }
   }
   // パスワード変更時は、他の端末のログインセッションとアカウント切替トークンを
   // すべて無効化する (乗っ取りに気づいて変えても攻撃者のセッションが生き続ける
@@ -266,6 +307,28 @@ export async function DELETE(req: Request) {
         });
         if (next) {
           await tx.groupConversation.update({ where: { id: g.id }, data: { creatorId: next.userId } });
+        }
+      }
+      // 2026-11-20 07:41 #7: 自分が唯一の管理者のグループ (作成者でないものも
+      // 含む) は、最も古い残存メンバーを管理者に昇格させる。昇格させないと
+      // 管理者 0 人になり、招待・キック等の管理操作が誰にもできなくなる。
+      const adminGroups = await tx.groupMember.findMany({
+        where: { userId: myId, isAdmin: true },
+        select: { conversationId: true },
+      });
+      for (const g of adminGroups) {
+        const otherAdmin = await tx.groupMember.findFirst({
+          where: { conversationId: g.conversationId, userId: { not: myId }, isAdmin: true },
+          select: { id: true },
+        });
+        if (otherAdmin) continue;
+        const oldest = await tx.groupMember.findFirst({
+          where: { conversationId: g.conversationId, userId: { not: myId } },
+          orderBy: { joinedAt: "asc" },
+          select: { id: true },
+        });
+        if (oldest) {
+          await tx.groupMember.update({ where: { id: oldest.id }, data: { isAdmin: true } });
         }
       }
       // User への FK がない行はカスケードで消えないため、ここで明示的に掃除する。

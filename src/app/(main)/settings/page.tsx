@@ -18,10 +18,19 @@ import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
 import { isValidAccentColor } from "@/lib/validation";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
   if (!r.ok) return undefined;
+  return r.json();
+};
+
+// 2026-11-20 07:41 #6: 失敗時に throw する fetcher。フォロー申請一覧・
+// 投稿通知の購読一覧で使い、API 失敗時に「ありません」と誤表示しない。
+const strictFetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
   return r.json();
 };
 
@@ -116,36 +125,44 @@ export default function SettingsPage() {
     notifyIllitBgmChanged();
   };
 
+  // 2026-11-20 07:41 #3: フォーム state は初回だけサーバー値で初期化する。
+  // 従来は me が変わるたびに全項目を上書きしていたため、別タブでの保存
+  // (mutate) で未保存の編集中内容が消えた。テーマ適用・端末キャッシュ等の
+  // 副作用は毎回行う。
+  const formInitializedRef = useRef(false);
   useEffect(() => {
     if (me) {
-      setDisplayName(me.displayName || "");
-      setBio(me.bio || "");
-      setProfileLocation(me.location || "");
-      setWebsite(me.website || "");
-      setBirthday(me.birthday ? new Date(me.birthday).toISOString().slice(0, 10) : "");
-      setAvatarUrl(me.avatarUrl || "");
-      setBannerUrl(me.bannerUrl || "");
-      setXHandle(normalizeSocialHandle(me.xHandle));
-      setInstagramHandle(normalizeSocialHandle(me.instagramHandle));
-      setUsername(me.username || "");
-      setTheme(me.theme || "dark");
-      setAccentColor(me.accentColor || "#5865F2");
-      setCustomStatus(me.customStatus || "");
-      setAiPersonaNotes(me.aiPersonaNotes || "");
-      setAvatarDecoration(me.avatarDecoration || null);
-      setEquippedBadges(me.badges || []);
-      setUiMode(me.uiMode || "hybrid");
-      setIsPrivate(!!me.isPrivate);
-      setHideOnlineStatus(!!me.hideOnlineStatus);
-      setNotifyPrefs({
-        notifyLikes: me.notifyLikes !== false,
-        notifyReposts: me.notifyReposts !== false,
-        notifyReplies: me.notifyReplies !== false,
-        notifyMentions: me.notifyMentions !== false,
-        notifyFollows: me.notifyFollows !== false,
-      });
-      setNotifyBanner(me.notifyBanner !== false);
-      setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
+      if (!formInitializedRef.current) {
+        formInitializedRef.current = true;
+        setDisplayName(me.displayName || "");
+        setBio(me.bio || "");
+        setProfileLocation(me.location || "");
+        setWebsite(me.website || "");
+        setBirthday(me.birthday ? new Date(me.birthday).toISOString().slice(0, 10) : "");
+        setAvatarUrl(me.avatarUrl || "");
+        setBannerUrl(me.bannerUrl || "");
+        setXHandle(normalizeSocialHandle(me.xHandle));
+        setInstagramHandle(normalizeSocialHandle(me.instagramHandle));
+        setUsername(me.username || "");
+        setTheme(me.theme || "dark");
+        setAccentColor(me.accentColor || "#5865F2");
+        setCustomStatus(me.customStatus || "");
+        setAiPersonaNotes(me.aiPersonaNotes || "");
+        setAvatarDecoration(me.avatarDecoration || null);
+        setEquippedBadges(me.badges || []);
+        setUiMode(me.uiMode || "hybrid");
+        setIsPrivate(!!me.isPrivate);
+        setHideOnlineStatus(!!me.hideOnlineStatus);
+        setNotifyPrefs({
+          notifyLikes: me.notifyLikes !== false,
+          notifyReposts: me.notifyReposts !== false,
+          notifyReplies: me.notifyReplies !== false,
+          notifyMentions: me.notifyMentions !== false,
+          notifyFollows: me.notifyFollows !== false,
+        });
+        setNotifyBanner(me.notifyBanner !== false);
+        setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
+      }
       document.documentElement.className = me.theme || "dark";
       // 既存の不正な accentColor は --accent に入れない (無効な CSS 変数になるため)。
       document.documentElement.style.setProperty("--accent", isValidAccentColor(me.accentColor) ? me.accentColor : "#5865F2");
@@ -484,13 +501,13 @@ export default function SettingsPage() {
           {tab === "profile" && (
         <div className="card space-y-4">
           <div className="overflow-hidden rounded-3xl border border-app bg-tertiary/40">
-            <div className="h-36 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: bannerUrl ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+            <div className="h-36 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: bannerUrl && isAllowedPostImageUrl(bannerUrl) ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
             <div className="px-4 pb-4">
               <div className="flex items-end gap-3 -mt-8">
                 <div className="relative w-16 h-16 shrink-0">
                   {avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${avatarDecoration}`} />}
                   <div className="relative w-16 h-16 rounded-full accent-bg border-4 border-primary flex items-center justify-center text-white text-xl font-bold overflow-hidden">
-                    {avatarUrl ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
+                    {avatarUrl && isAllowedPostImageUrl(avatarUrl) ? <img src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
                   </div>
                 </div>
                 <div className="pb-1">
@@ -1148,7 +1165,7 @@ function DeleteAccountCard({ username }: { username?: string | null }) {
 
 function FollowRequestsSection() {
   // B5: 鍵アカウントへのフォロー申請一覧。承認すると初めて Follow が作られる。
-  const { data: requests, mutate } = useSWR("/api/follow-requests", fetcher);
+  const { data: requests, error: requestsError, mutate } = useSWR("/api/follow-requests", strictFetcher);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const decide = async (id: string, action: "approve" | "reject") => {
@@ -1169,7 +1186,8 @@ function FollowRequestsSection() {
         <div className="font-bold inline-flex items-center gap-2"><UserPlus size={16} /> フォロー申請</div>
         <div className="text-sm text-muted mt-1">鍵アカウントへのフォロー申請です。承認するまで相手はフォロワーにならず、投稿も見られません。</div>
       </div>
-      {(!requests || requests.length === 0) && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
+      {requestsError && <div className="text-sm text-red-400">フォロー申請の読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
+      {!requestsError && (!requests || requests.length === 0) && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
       <div className="space-y-2">
         {requests?.map((r: any) => (
           <div key={r.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
@@ -1192,7 +1210,7 @@ function FollowRequestsSection() {
 }
 
 function PostNotifySubscriptionsCard() {
-  const { data: subs, mutate } = useSWR("/api/me/notify-subscriptions", fetcher);
+  const { data: subs, error: subsError, mutate } = useSWR("/api/me/notify-subscriptions", strictFetcher);
   // B4 (2026-11-18 23:41): 解除 API はトグル式のため、連打で解除→再購読と
   // 反転する。解除ボタンごとに送信中ガードを付け、完了まで disabled にする。
   const [unsubscribing, setUnsubscribing] = useState<string | null>(null);
@@ -1215,7 +1233,8 @@ function PostNotifySubscriptionsCard() {
         <div className="font-bold inline-flex items-center gap-2"><BellRing size={16} /> 投稿通知を受け取っているユーザー</div>
         <div className="text-sm text-muted mt-1">プロフィールのベルボタンで購読したユーザーが新しい投稿をすると通知します。ここからまとめて解除できます。</div>
       </div>
-      {subs?.length === 0 && <div className="text-sm text-muted">まだ購読しているユーザーはいません</div>}
+      {subsError && <div className="text-sm text-red-400">購読一覧の読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
+      {!subsError && subs?.length === 0 && <div className="text-sm text-muted">まだ購読しているユーザーはいません</div>}
       <div className="space-y-2">
         {subs?.map((u: any) => (
           <div key={u.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">

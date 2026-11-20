@@ -320,10 +320,12 @@ export async function GET(req: Request) {
       if (t.startsWith("#") && t.length > 1) { tags.push(t.slice(1)); continue; }
       text.push(t);
     }
-    const textQuery = text.join(" ") || null;
     // visibleRootFilter は非管理者向けに AND を含むため、タグ条件と合成する。
     const rootAnd: any[] = Array.isArray((visibleRootFilter as any).AND) ? [...(visibleRootFilter as any).AND] : [];
-    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ content: { contains: `#${tag}`, mode: "insensitive" } }))];
+    // 2026-11-20 07:41 #19: 複数語は各トークンを AND で contains 検索する。
+    // 従来は " " 結合したフレーズ一致のみで、「A B」と検索しても A と B を
+    // 別々に含む投稿がヒットしなかった。
+    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ content: { contains: `#${tag}`, mode: "insensitive" } })), ...text.map((t) => ({ content: { contains: t, mode: "insensitive" } }))];
     // 複合カーソル (createdAt, id) + 50 件集まるまで繰り返し取得。
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で
     // 後処理する。1 バッチでは 50 件に届かないことがあるので、生の取得位置
@@ -332,7 +334,6 @@ export async function GET(req: Request) {
       const w: any = {
         ...(and.length ? { AND: and } : {}),
         ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
-        ...(textQuery ? { content: { contains: textQuery, mode: "insensitive" } } : {}),
         ...(from
           ? {
               author: {
@@ -1218,9 +1219,21 @@ export async function POST(req: Request) {
     });
   };
 
+  // 2026-11-20 07:41 #3: 返信・引用の通知もメンションと同じブロック/ミュート
+  // 除外を適用する。受信者が投稿者をミュート/ブロック、または投稿者が
+  // 受信者をブロックしている場合は通知自体を送らない。
+  const isNotifyExcluded = async (recipientId: string) => {
+    const [blockedByRecipient, blockedByAuthor, mutedByRecipient] = await Promise.all([
+      prisma.block.findFirst({ where: { blockerId: recipientId, blockedId: session.user.id }, select: { id: true } }),
+      prisma.block.findFirst({ where: { blockerId: session.user.id, blockedId: recipientId }, select: { id: true } }),
+      prisma.mute.findFirst({ where: { muterId: recipientId, mutedId: session.user.id }, select: { id: true } }),
+    ]);
+    return !!(blockedByRecipient || blockedByAuthor || mutedByRecipient);
+  };
+
   if (quotePostId) {
     const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { authorId: true } });
-    if (quoted && quoted.authorId !== session.user.id && (await shouldNotify(quoted.authorId, "repost"))) {
+    if (quoted && quoted.authorId !== session.user.id && (await shouldNotify(quoted.authorId, "repost")) && !(await isNotifyExcluded(quoted.authorId))) {
       const recipientCanView = await recipientCanViewNewPost(quoted.authorId);
       await prisma.notification.create({
         data: { type: "repost", recipientId: quoted.authorId, actorId: session.user.id, entityId: post.id },
@@ -1237,7 +1250,7 @@ export async function POST(req: Request) {
 
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
-    if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment"))) {
+    if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment")) && !(await isNotifyExcluded(parent.authorId))) {
       const recipientCanView = await recipientCanViewNewPost(parent.authorId);
       await prisma.notification.create({
         data: { type: "comment", recipientId: parent.authorId, actorId: session.user.id, entityId: post.id },
@@ -1279,27 +1292,52 @@ export async function POST(req: Request) {
       select: { subscriberId: true },
     });
     if (subs.length > 0) {
-      await prisma.notification.createMany({
-        data: subs.map((s) => ({
-          type: "post",
-          recipientId: s.subscriberId,
-          actorId: session.user.id,
-          entityId: post.id,
-          preview: content ? content.slice(0, 140) : null,
-        })),
-      });
-      notifySubscriberIds = subs.map((s) => s.subscriberId);
-      await Promise.all(
-        notifySubscriberIds.map((id) =>
-          pushNotification({
-            recipientId: id,
+      // 2026-11-20 07:41 #2: 配信時もメンションと同じ可視性＋ブロック/ミュート
+      // 除外を通す。購読後にブロックされても通知が届かないようにする
+      // (可視性は public 限定のため recipientCanViewNewPost は常に true)。
+      let subIds = subs.map((s) => s.subscriberId);
+      const viewable: string[] = [];
+      for (const id of subIds) {
+        if (await recipientCanViewNewPost(id)) viewable.push(id);
+      }
+      if (viewable.length > 0) {
+        const [blockedBySubs, blockedByAuthor, mutedBySubs] = await Promise.all([
+          prisma.block.findMany({ where: { blockerId: { in: viewable }, blockedId: session.user.id }, select: { blockerId: true } }),
+          prisma.block.findMany({ where: { blockerId: session.user.id, blockedId: { in: viewable } }, select: { blockedId: true } }),
+          prisma.mute.findMany({ where: { muterId: { in: viewable }, mutedId: session.user.id }, select: { muterId: true } }),
+        ]);
+        const excluded = new Set<string>([
+          ...blockedBySubs.map((b) => b.blockerId),
+          ...blockedByAuthor.map((b) => b.blockedId),
+          ...mutedBySubs.map((m) => m.muterId),
+        ]);
+        subIds = viewable.filter((id) => !excluded.has(id));
+      } else {
+        subIds = [];
+      }
+      if (subIds.length > 0) {
+        await prisma.notification.createMany({
+          data: subIds.map((id) => ({
             type: "post",
+            recipientId: id,
             actorId: session.user.id,
             entityId: post.id,
             preview: content ? content.slice(0, 140) : null,
-          })
-        )
-      );
+          })),
+        });
+        notifySubscriberIds = subIds;
+        await Promise.all(
+          notifySubscriberIds.map((id) =>
+            pushNotification({
+              recipientId: id,
+              type: "post",
+              actorId: session.user.id,
+              entityId: post.id,
+              preview: content ? content.slice(0, 140) : null,
+            })
+          )
+        );
+      }
     }
   }
 

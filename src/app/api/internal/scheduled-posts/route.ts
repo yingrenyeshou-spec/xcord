@@ -221,26 +221,50 @@ export async function POST(req: Request) {
             select: { subscriberId: true },
           });
           if (subs.length > 0) {
-            await prisma.notification.createMany({
-              data: subs.map((s) => ({
-                type: "post",
-                recipientId: s.subscriberId,
-                actorId: sp.authorId,
-                entityId: result.id,
-                preview: sp.content ? sp.content.slice(0, 140) : null,
-              })),
-            });
-            await Promise.all(
-              subs.map((s) =>
-                pushNotification({
-                  recipientId: s.subscriberId,
+            // 2026-11-20 07:41 #2: 配信時も通常投稿と同じ可視性＋ブロック/ミュート
+            // 除外を通す。購読後にブロックされても通知が届かないようにする。
+            let subIds = subs.map((s) => s.subscriberId);
+            const viewable: string[] = [];
+            for (const id of subIds) {
+              if (await recipientCanViewPublishedPost(id, sp.authorId, sp.visibility)) viewable.push(id);
+            }
+            if (viewable.length > 0) {
+              const [blockedBySubs, blockedByAuthor, mutedBySubs] = await Promise.all([
+                prisma.block.findMany({ where: { blockerId: { in: viewable }, blockedId: sp.authorId }, select: { blockerId: true } }),
+                prisma.block.findMany({ where: { blockerId: sp.authorId, blockedId: { in: viewable } }, select: { blockedId: true } }),
+                prisma.mute.findMany({ where: { muterId: { in: viewable }, mutedId: sp.authorId }, select: { muterId: true } }),
+              ]);
+              const excluded = new Set<string>([
+                ...blockedBySubs.map((b) => b.blockerId),
+                ...blockedByAuthor.map((b) => b.blockedId),
+                ...mutedBySubs.map((m) => m.muterId),
+              ]);
+              subIds = viewable.filter((id) => !excluded.has(id));
+            } else {
+              subIds = [];
+            }
+            if (subIds.length > 0) {
+              await prisma.notification.createMany({
+                data: subIds.map((id) => ({
                   type: "post",
+                  recipientId: id,
                   actorId: sp.authorId,
                   entityId: result.id,
                   preview: sp.content ? sp.content.slice(0, 140) : null,
-                })
-              )
-            );
+                })),
+              });
+              await Promise.all(
+                subIds.map((id) =>
+                  pushNotification({
+                    recipientId: id,
+                    type: "post",
+                    actorId: sp.authorId,
+                    entityId: result.id,
+                    preview: sp.content ? sp.content.slice(0, 140) : null,
+                  })
+                )
+              );
+            }
           }
         }
         publishedIds.push(result.id);

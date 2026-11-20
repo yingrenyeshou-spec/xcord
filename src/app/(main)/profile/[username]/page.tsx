@@ -20,7 +20,17 @@ import HighlightsSection from "@/components/HighlightsSection";
 import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { getSocket } from "@/lib/socket";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  // 2026-11-20 07:41 #5: !r.ok 時に throw し、SWR の error で失敗を表示する。
+  // 従来は { error } を返し、投稿タブが「まだ投稿がありません」と誤表示された。
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 export default function ProfilePage() {
   const params = useParams();
@@ -28,7 +38,7 @@ export default function ProfilePage() {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
-  const { data: user, mutate } = useSWR(`/api/users/${username}`, fetcher);
+  const { data: user, error: userError, mutate } = useSWR(`/api/users/${username}`, fetcher);
   const [tab, setTab] = useState<"posts" | "replies" | "likes" | "media">("posts");
   const [following, setFollowing] = useState<boolean | null>(null);
   // B5: 鍵アカウントへのフォロー申請中かどうか
@@ -49,12 +59,12 @@ export default function ProfilePage() {
 
   const canViewPosts = !!user?.canViewPosts;
   const pinnedIds: string[] = canViewPosts ? user?.pinnedPostIds || [] : [];
-  const { data: posts, mutate: mutatePosts } = useSWR(
+  const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(
     user && canViewPosts && tab !== "media" ? `/api/posts?scope=${tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user"}&userId=${user.id}` : null,
     fetcher
   );
   // P1-13: メディアタブ用 (画像付きの投稿だけ。グリッド表示)。
-  const { data: mediaPosts } = useSWR(
+  const { data: mediaPosts, error: mediaError, mutate: mutateMedia } = useSWR(
     user && canViewPosts && tab === "media" ? `/api/posts?scope=media&userId=${user.id}` : null,
     fetcher
   );
@@ -114,6 +124,9 @@ export default function ProfilePage() {
       });
       // いいねタブはサーバー返却の hasMore を使う (件数では判定しない)。
       setHasMorePosts(tab === "likes" && data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
+    } catch {
+      // 2026-11-20 07:41 #5: 追加読み込みの失敗時は hasMore を変えず、
+      // 「もっと見る」を残して再試行できるようにする。
     } finally {
       setLoadingMore(false);
     }
@@ -133,6 +146,8 @@ export default function ProfilePage() {
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMoreMedia(list.length >= 50);
+    } catch {
+      // 2026-11-20 07:41 #5: loadMorePosts と同じく、失敗時は再試行可能にする。
     } finally {
       setLoadingMore(false);
     }
@@ -283,6 +298,14 @@ export default function ProfilePage() {
     }
   };
 
+  // 2026-11-20 07:41 #5: ユーザー取得の失敗は LoadingScreen のままにしない。
+  if (userError) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-muted">
+        {userError?.status === 404 ? "ユーザーが見つかりませんでした" : "読み込みに失敗しました"}
+      </div>
+    );
+  }
   if (!user) return <LoadingScreen />;
   if (user.error) {
     return (
@@ -329,14 +352,14 @@ export default function ProfilePage() {
 
   return (
     <div ref={scrollRef} className="profile-shell flex-1 overflow-y-auto">
-      <div className="profile-banner h-48 bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" style={{ backgroundImage: user.bannerUrl ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="profile-banner h-48 bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
       <div className="profile-inner px-4 md:px-5">
         <div className="profile-header-row flex items-end justify-between -mt-14 gap-4 flex-wrap">
           <div className="flex items-end gap-4">
             <div className="relative w-24 h-24 md:w-32 md:h-32 shrink-0">
               {user.avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${user.avatarDecoration}`} />}
               <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-32 md:h-32 md:text-4xl">
-                {user.avatarUrl ? <img src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
+                {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? <img src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
                 {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
               </div>
             </div>
@@ -454,14 +477,19 @@ export default function ProfilePage() {
           <div className="p-10 text-center text-muted">このアカウントの投稿は非公開です。</div>
         ) : tab === "media" ? (
           <div key="media" className="animate-fade-in p-1.5">
-            {!mediaPosts && (
+            {!mediaPosts && !mediaError && (
               <div className="p-4 grid grid-cols-3 gap-1.5">
                 {[0, 1, 2, 3, 4, 5].map((i) => (
                   <div key={i} className="aspect-square rounded-lg skeleton" />
                 ))}
               </div>
             )}
-            {mediaPosts?.length === 0 && (
+            {mediaError && (
+              <div className="p-8 text-center text-muted">
+                メディアの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutateMedia()}>再読み込み</button>
+              </div>
+            )}
+            {!mediaError && mediaPosts?.length === 0 && (
               <div className="p-8 text-center text-muted">画像付きの投稿がまだありません</div>
             )}
             {mediaPosts?.length > 0 && (
@@ -495,7 +523,7 @@ export default function ProfilePage() {
           </div>
         ) : (
           <div key={tab} className="animate-fade-in">
-            {!posts && (
+            {!posts && !postsError && (
               <div className="p-4 space-y-3">
                 {[0, 1, 2].map((i) => (
                   <div key={i} className="flex gap-3">
@@ -506,6 +534,11 @@ export default function ProfilePage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+            {postsError && (
+              <div className="p-8 text-center text-muted">
+                投稿の読み込みに失敗しました<button className="underline ml-2" onClick={() => mutatePosts()}>再読み込み</button>
               </div>
             )}
             {tab === "posts" && pinnedPosts?.length > 0 && (
@@ -523,7 +556,7 @@ export default function ProfilePage() {
                 ))}
               </div>
             )}
-            {postsList?.length === 0 && (
+            {!postsError && postsList?.length === 0 && (
               <div className="p-8 text-center text-muted">
                 {tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
               </div>
