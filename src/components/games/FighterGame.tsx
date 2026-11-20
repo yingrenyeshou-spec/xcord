@@ -1376,14 +1376,27 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     const tumbleAmt = Math.min(1, Math.max(0, (spd - 380) / 220));
     if (tumbleAmt > 0) {
       a.tumble = Math.sin(t * 11) * 0.55 * tumbleAmt;
-      const flail = Math.sin(t * 22);
-      a.legFwdLift = 6 + Math.max(0, flail) * 5;
-      a.legBackLift = 6 + Math.max(0, -flail) * 5;
-      a.legFwdX = 4; a.legBackX = -4;
-      a.armUp = 1;
-      a.armReach = -0.3;
-      a.armBackReach = -0.3;
-      a.scaleY = 1.02;
+      if (f.reeling) {
+        // S-NEW18 のけぞり (本家 Reeling / DamageFlyRoll): 螺旋を描きながら
+        // 吹っ飛ぶ本家のポーズは、体を反らせて両腕を広げた発射ポーズ
+        // (上の発射ポーズと同じ値)。もがき (手足をばたつかせる) ではなく
+        // 手足を伸ばしたまま回る。フレーム絵のパスでは回転 (anim.tumble)
+        // だけが描画に効き、このポーズはベクター描画のキャラに効く。
+        a.lean = -0.34;
+        a.armUp = 1; a.armReach = 0.6; a.armBackReach = 0.6;
+        a.legFwdLift = 10; a.legBackLift = 10;
+        a.legFwdX = 0; a.legBackX = 0;
+        a.scaleY = 1.06;
+      } else {
+        const flail = Math.sin(t * 22);
+        a.legFwdLift = 6 + Math.max(0, flail) * 5;
+        a.legBackLift = 6 + Math.max(0, -flail) * 5;
+        a.legFwdX = 4; a.legBackX = -4;
+        a.armUp = 1;
+        a.armReach = -0.3;
+        a.armBackReach = -0.3;
+        a.scaleY = 1.02;
+      }
     }
   }
 
@@ -7685,7 +7698,12 @@ function tumbleSpinAngle(f: MatchState["fighters"][number], t: number): number {
   if (tumbling) {
     const amt = Math.min(1, Math.max(0, (spd - 380) / 220));
     const dir = f.vx !== 0 ? Math.sign(f.vx) : f.facing;
-    s.angle += dir * dt * 9 * amt;
+    // S-NEW18 のけぞり (本家 Reeling / DamageFlyRoll): 螺旋 (helix) は
+    // 通常のタンブルより目に見えて速く回るため、角速度を 1.6 倍にする。
+    // (本家の螺旋は 3D の回転で 2D への正確な換算値は存在しないため近似値。
+    // 1.6 倍はタンブル 9 rad/s に対し約 14.4 rad/s ≒ 2.3 回転/秒。)
+    const reelMult = f.reeling ? 1.6 : 1;
+    s.angle += dir * dt * 9 * amt * reelMult;
   } else {
     s.angle = Math.round(s.angle / (Math.PI * 2)) * Math.PI * 2;
   }

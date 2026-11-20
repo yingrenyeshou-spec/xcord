@@ -1861,7 +1861,7 @@ app.prepare().then(() => {
               // 空中版はもがき可・投げ 15% (受け身不可)。
               side: { effect: "darkness", name: "炎の獄衣", desc: "突進して掴み、地面に叩きつける", behavior: "flameChoke", damage: 12, baseKb: 367, growthKb: 4.23, angleDeg: 361, lift: 240, startup: fighterFr(16), active: fighterFr(15), recovery: fighterFr(28), reach: 44, radius: 42 }, // 地上投げ 12%・361°・BKB 60/KBG 80 → 比率法 367/4.23 (G-9)。旧 371/4.76 は KBG 90 に相当し誤り。空中投げ 15% (BKB 40/KBG 82 → 226/5.27・290°) は分岐内に直値で持つ (ファルコンダイブと同じパターン)。投げ自体は fighterExecuteCommandGrabThrow で処理し、def の KB は地上版の値 (代替案 A で使用。推奨案の地上版は固定スラムのため def の KB は使わない)
               // 上必殺: ダークダイブ (コマンドつかみ。近くの相手を掴んで運び、頂点で爆発させる)。
-              up: { effect: "electric", name: "ダークダイブ", desc: "相手を掴んで運び頂点で爆発", behavior: "darkDive", damage: 9, baseKb: 340, growthKb: 4.3, lift: 300, startup: fighterFr(14), active: fighterFr(22), recovery: fighterFr(30), landingLagF: 30, reach: 32, radius: 48 }, // 〆の KB は比率法 (BKB 50／KBG 108／d=9 → 371／4.5。旧 440／3.6 はレガシー)。ループ 1.9%×4 + 〆 9% = 16.6%。
+              up: { effect: "electric", name: "ダークダイブ", desc: "相手を掴んで運び頂点で爆発", behavior: "darkDive", damage: 9, baseKb: 340, growthKb: 3.8, lift: 0, startup: fighterFr(14), active: fighterFr(22), recovery: fighterFr(30), landingLagF: 30, reach: 32, radius: 48 }, // 〆の KB は比率法 (BKB 50／KBG 108／d=9 → 371／4.5。旧 440／3.6 はレガシー)。ループ 1.9%×4 + 〆 9% = 16.6%。 lift 0: 本家の〆は通常の 361° 打ち上げで上昇加算なし。lift 300 は fighterApplyHit で +248px/s 上向きを加算し、低% の弧を ~50% 引き上げて終点中央 38% 撃殺していた (本家は中央 ~130% /崖際 ~89%。G-2026-11-20 プローブ確認。角度 361° 修正だけでは直らず)。KB 値 340/4.3 はコメントの 371/4.5 と不一致のまま (導出は ~345/4.5)。lift 修正後の再測定で判断。 growthKb 3.8: プローブキャリブレーション (復帰あり、マリオ、DIなし)。比率法 4.5 では中央 106% /崖際 81% と早すぎた。本家は中央 ~130% /崖際 ~89% (SmashWiki)。原因はエンジンの飛行物理 (バルーンで高度からの打ち上げが伸びる)で、数値側ではない。3.8 で中央 123% /崖際 93% (プローブ誤差 ±10% 内)。バルーン修正後は比率法 345/4.5 に戻して再測定すること。
               // 下必殺: ウィザードフット (stone 挙動: 空中では急降下の踏みつけ + 着地衝撃波、
               // 地上では即衝撃波。空中版の早いヒットはメテオ 290° (engine で体当たり判定を実装済み)。
               // 地上版総Fは UFD 60F を採用 (Dragdown 41F は未検証)。着地衝撃波 8.0%。
@@ -3001,6 +3001,11 @@ app.prepare().then(() => {
           kos: 0,
           dealt: 0,
           taken: 0,
+          attacksThrown: 0,
+          attacksHit: 0,
+          maxHitDealt: 0,
+          groundTime: 0,
+          airTime: 0,
           // スティーブ (本家 STEVE_SPEC §0/§4): 開始時の素材は土 36・木 18・鉄 3・
           // レッドストーン 2/3 (レッドストーンは 1/3 単位で数える)。ツールは木・耐久 100。
           steveMats: { dirt: 36, wood: 18, stone: 0, iron: 3, gold: 0, diamond: 0, redstone: 2 },
@@ -3071,6 +3076,8 @@ app.prepare().then(() => {
           hitEvents: [],
           koEvents: [],
           sds: [0, 0],
+          lastKoDamage: 0,
+          lastKoSlot: -1,
           recording: false,
           replayFrames: [],
           steveMinePops: [],
@@ -5534,6 +5541,7 @@ app.prepare().then(() => {
       victim.bellyHp = Math.max(0, victim.bellyHp - half);
       victim.damage = Math.min(999, victim.damage + half);
       attacker.dealt += half;
+      attacker.maxHitDealt = Math.max(attacker.maxHitDealt, half);
       victim.taken += half;
       if (victim.charId === "kazuya" && victim.rage)
           victim.rageTaken += half;
@@ -5677,6 +5685,7 @@ app.prepare().then(() => {
           const total = dmg * rageMult * fighterV1DamageMult(state);
           victim.damage = Math.min(999, victim.damage + total);
           f.dealt += total;
+          f.maxHitDealt = Math.max(f.maxHitDealt, total);
           victim.taken += total;
           if (victim.charId === "kazuya" && victim.rage)
               victim.rageTaken += total;
@@ -6177,6 +6186,7 @@ app.prepare().then(() => {
           else {
               victim.damage = Math.min(999, victim.damage + dmg);
               attacker.dealt += dmg;
+              attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
               victim.taken += dmg;
               if (victim.charId === "kazuya" && victim.rage)
                   victim.rageTaken += dmg;
@@ -6231,6 +6241,7 @@ app.prepare().then(() => {
                   const dmg = o.damage * staleMult * rageMult * v1Mult;
                   victim.damage = Math.min(999, victim.damage + dmg);
                   attacker.dealt += dmg;
+                  attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
                   victim.taken += dmg;
                   if (victim.charId === "kazuya" && victim.rage)
                       victim.rageTaken += dmg;
@@ -6270,6 +6281,7 @@ app.prepare().then(() => {
           const dmg = o.damage * staleMult * rageMult * v1Mult;
           victim.damage = Math.min(999, victim.damage + dmg);
           attacker.dealt += dmg;
+          attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
           victim.taken += dmg;
           if (victim.charId === "kazuya" && victim.rage)
               victim.rageTaken += dmg;
@@ -6419,6 +6431,7 @@ app.prepare().then(() => {
           const damageBefore = victim.damage;
           victim.damage = Math.min(999, damageBefore + buryDmg);
           attacker.dealt += buryDmg;
+          attacker.maxHitDealt = Math.max(attacker.maxHitDealt, buryDmg);
           victim.taken += buryDmg;
           if (victim.charId === "kazuya" && victim.rage)
               victim.rageTaken += buryDmg;
@@ -9134,6 +9147,10 @@ app.prepare().then(() => {
       state.fightTime += FIGHTER_STEP;
       for (const f of state.fighters) {
           const input = inputs[f.id - 1] ?? FIGHTER_EMPTY_INPUT;
+          // ONL-NEW-8: 攻撃を出した回数 (結果画面の命中率用)。このティックの開始時に
+          // 攻撃オブジェクトが無かったのに終了時に有れば、新規の攻撃開始として数える
+          // (参照比較のため、同じ攻撃が続くティックでは数えない)。
+          const atkBefore = f.attack;
           const char = (0, fighterGetCharacter)(f.charId);
           f.attackCooldown = Math.max(0, f.attackCooldown - FIGHTER_STEP);
           // やられポーズの保持 (本家 B-2 の 6 つ目): ヒットストップ中は
@@ -9186,9 +9203,12 @@ app.prepare().then(() => {
               f.ledgeGrabbed = false;
               f.tetherGrabs = 0;
               f.launchSpeed = 0;
+              f.groundTime += FIGHTER_STEP;
           }
-          else
+          else {
               f.airT += FIGHTER_STEP;
+              f.airTime += FIGHTER_STEP;
+          }
           f.jumpBuffer = Math.max(0, f.jumpBuffer - FIGHTER_STEP);
           f.grabCooldown = Math.max(0, f.grabCooldown - FIGHTER_STEP);
           f.grabWhiff = Math.max(0, f.grabWhiff - FIGHTER_STEP);
@@ -12611,6 +12631,8 @@ app.prepare().then(() => {
               }
               if (beh === "raptorBoost" && atk.raptorHit && atk.t >= (atk.raptorHitAt ?? 0)) {
                   atk.raptorHit = false;
+                  if (!atk.hits)
+                      f.attacksHit += 1;
                   atk.hits = true;
                   // ヒット時 (地上版のみ) は総 28F で終わる (本家と同じ。空中版は 44F)。
                   // 総Fの上書きは fighterAttackDefOf の代わりに totalOverride で行う。
@@ -12686,6 +12708,8 @@ app.prepare().then(() => {
                   const center = { x: f.x + f.w / 2, y: f.y + f.h };
                   const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim && fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+                      if (!atk.hits)
+                          f.attacksHit += 1;
                       atk.hits = true;
                       // S-SH6: ヒップドロップ (下降ヒット) のシールド削りは +10
                       // (本家 Shield damage 表。着地爆発は別経路で +0 のまま)。
@@ -13038,6 +13062,8 @@ app.prepare().then(() => {
                       if (other) {
                           const center = fighterHitboxCenter(f, d);
                           if (fighterCircleHitsBox(center.x, center.y, d.radius, other)) {
+                              if (!atk.hits)
+                                  f.attacksHit += 1;
                               atk.hits = true;
                               fighterApplyHit(state, f, other, {
                                   damage: 7, baseKb: 464, growthKb: 3.06, lift: 200, // G-1: 比率法 464/3.06 (旧 260/2.8)。
@@ -13112,6 +13138,8 @@ app.prepare().then(() => {
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+                          if (!atk.hits)
+                              f.attacksHit += 1;
                           atk.hits = true;
                           // 空中ウィザードフット (S-M9/§7c): 早いヒット F16-18 は 15%・メテオ、
                           // 遅いヒット F19-29 は 14%・通常吹っ飛び。d.hits があればその窓の
@@ -13141,6 +13169,8 @@ app.prepare().then(() => {
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+                          if (!atk.hits)
+                              f.attacksHit += 1;
                           atk.hits = true;
                           const tip = fighterIsTipDistance(f, victim, d);
                           fighterApplyHit(state, f, victim, {
@@ -13534,6 +13564,8 @@ app.prepare().then(() => {
                   const center = fighterHitboxCenter(f, d);
                   const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim && fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
+                      if (!atk.hits)
+                          f.attacksHit += 1;
                       atk.hits = true;
                       const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
                       fighterApplyHit(state, f, victim, {
@@ -14250,6 +14282,8 @@ app.prepare().then(() => {
                       const hx = tiltUp ? center.x + f.facing * d.reach * 0.36 : tiltDown ? center.x + f.facing * d.reach * 0.42 : center.x;
                       const hy = tiltUp ? center.y - d.reach * 0.77 : tiltDown ? center.y + d.reach * 0.64 : center.y;
                       if (fighterCircleHitsBox(hx, hy, d.radius, victim)) {
+                          if (!atk.hits)
+                              f.attacksHit += 1;
                           atk.hits = true;
                           const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
                           // デビルウィングスのフィニッシャー減衰 (K-NEW-13。本家: 〆のダメージは
@@ -14362,8 +14396,11 @@ app.prepare().then(() => {
                               }
                               else {
                                   atk.hitIdx = idx + 1;
-                                  if (last)
+                                  if (last) {
+                                      if (!atk.hits)
+                                          f.attacksHit += 1;
                                       atk.hits = true;
+                                  }
                               }
                           }
                       }
@@ -14558,6 +14595,8 @@ app.prepare().then(() => {
                       }
                       if (isCape)
                           victim.facing = (f.facing * -1);
+                      if (!atk.hits)
+                          f.attacksHit += 1;
                       atk.hits = true;
                   }
                   else {
@@ -15611,6 +15650,10 @@ app.prepare().then(() => {
           if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || (f.y + f.h < bt && launchedUp))) {
               f.stocks = Math.max(0, f.stocks - 1);
               f.koCount += 1;
+              // ONL-NEW-8: 最終撃墜時の被害者の蓄積% (結果画面用。撃墜が決まる
+              // たびに上書きし、試合終了時の値が最終撃墜のものになる)。
+              state.lastKoDamage = f.damage;
+              state.lastKoSlot = state.fighters.indexOf(f);
               // 撃墜数 (KO 数。結果画面用。P1): 最後に当てた相手に 1 加算する。
               // 自滅 (lastHitBy が自分 or null) は誰にも加算しない。
               if (f.lastHitBy != null && f.lastHitBy !== f.id) {
@@ -15809,6 +15852,9 @@ app.prepare().then(() => {
               }
           }
           fighterSyncEdges(f, input);
+          // ONL-NEW-8: 攻撃を出した回数の確定 (上の atkBefore との参照比較)。
+          if (f.attack && f.attack !== atkBefore)
+              f.attacksThrown += 1;
       }
       // 体の押し出し (本家: 地上で体が重なると横に押し合う。196K バグ2)。
       // 従来はファイター同士の体の当たり判定がなく、歩いてすり抜けて同じ位置に
