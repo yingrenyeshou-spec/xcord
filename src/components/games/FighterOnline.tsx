@@ -3957,6 +3957,13 @@ function spawnDustBurst(dust: DustPuff[], x: number, y: number, n: number) {
   if (dust.length > 60) dust.splice(0, dust.length - 60);
 }
 
+// V-E33: ふっとび (タンブル) 中の煙の軌跡用の 1 粒。後ろに置かれて漂いながら
+// 消える (drawDust が描く)。着地の土ぼこりと同じ DustPuff を流用する。
+function spawnTumbleSmoke(dust: DustPuff[], x: number, y: number) {
+  dust.push({ x, y, vx: 0, vy: -20, r: 7, life: 20, max: 20 });
+  if (dust.length > 60) dust.splice(0, dust.length - 60);
+}
+
 function drawDust(ctx: CanvasRenderingContext2D, dust: DustPuff[]) {
   for (let i = dust.length - 1; i >= 0; i--) {
     const p = dust[i];
@@ -4001,6 +4008,16 @@ function updateLandingDust(
     } else if (landed) {
       // V-DUST1: 通常の着地でも小さい土煙 (本家は通常着地でもダストが出る)。
       spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 3);
+    }
+    // V-E33: ふっとび中の煙の軌跡。大きなダメージを受けたときのみ、キャラの
+    // 後ろ (速度の逆向き) に煙を置く。閾値は出典に数値がないため、蓄積 80%
+    // 以上かつふっとび速度 500px/s 以上とした (80% 未満の弱いふっとびや
+    // ゆっくりしたタンブル漂いでは出ない)。rapid 効果の技でふっとばされた
+    // 場合は本家では煙が出ないが、rapid を示すフラグがファイター状態に
+    // ないためその例外は実装していない。
+    const tumbleSpd = Math.hypot(f.vx, f.vy);
+    if (!f.grounded && f.tumble && f.damage >= 80 && tumbleSpd >= 500) {
+      spawnTumbleSmoke(dust, f.x + f.w / 2 - (f.vx / tumbleSpd) * 30, f.y + f.h / 2 - (f.vy / tumbleSpd) * 30);
     }
     if (f.grounded) meteor[i] = null;
     else if (meteor[i] != null && time - (meteor[i] as number) >= 0.5) meteor[i] = null;
@@ -8102,6 +8119,52 @@ function drawFighter(
           ctx.fill();
         }
         ctx.restore();
+      } else if (f.charId === "fox" && upT < upDef.startup) {
+        // F-VIS-2: ファイアフォックスのため炎。ため 43F の間、フォックスの
+        // 周囲に炎の粒子を出す (本家はため炎に当たり判定がある)。炎の輪は
+        // ため炎の判定半径 (upDef.radius) を示す。移動中の炎は別ブロック。
+        const fp = upDef.startup > 0 ? Math.min(1, upT / upDef.startup) : 1;
+        ctx.save();
+        // ため炎のオーラ (オレンジの柔らかい光)。
+        const chargeGlow = ctx.createRadialGradient(cx, cy, 0, cx, cy, f.h * 0.85);
+        chargeGlow.addColorStop(0, "rgba(255,140,0,0.30)");
+        chargeGlow.addColorStop(1, "rgba(255,140,0,0)");
+        ctx.fillStyle = chargeGlow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, f.h * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+        // 判定半径の輪 (ためが進むほど濃く)。
+        ctx.globalAlpha = 0.18 + fp * 0.25;
+        ctx.strokeStyle = "#ff8c00";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, upDef.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        // 炎の粒子 8 個 (体の周囲をゆっくり回り、ためが進むほど大きくなる)。
+        for (let i = 0; i < 8; i++) {
+          const flameA = (i / 8) * Math.PI * 2 + t * 2.2;
+          const flameR = f.h * 0.52 + Math.sin(t * 25 + i * 2.1) * 4;
+          const flameX = cx + Math.cos(flameA) * flameR;
+          const flameY = cy + Math.sin(flameA) * flameR * 0.9;
+          const flameFlick = (0.6 + fp * 0.4) * (0.85 + 0.15 * Math.sin(t * 31 + i * 1.3));
+          const flameRad = 11 * flameFlick;
+          ctx.save();
+          ctx.globalAlpha = 0.85;
+          ctx.fillStyle = "#ff6a00";
+          ctx.beginPath();
+          ctx.ellipse(flameX, flameY, flameRad * 1.4, flameRad * 0.85, flameA, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#ffb300";
+          ctx.beginPath();
+          ctx.ellipse(flameX, flameY, flameRad, flameRad * 0.6, flameA, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#fff7cc";
+          ctx.beginPath();
+          ctx.ellipse(flameX, flameY, flameRad * 0.5, flameRad * 0.3, flameA, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.restore();
       }
     } else if (f.charId === "mario") {
       // スーパージャンプパンチ: 下に白い上昇の筋、上に拳の白いリング
@@ -8442,6 +8505,47 @@ function drawFighter(
     ctx.restore();
   }
 
+  // F-VIS-1: フォックス・イリュージョンの残像。横Bの突進中 (発生 25F 以降)、
+  // 電光石火の残像パターンを流用して速度の逆向きに薄い残像 2 体＋緑〜青の
+  // 速度線 3 本を描く。残像の位置は速度から決まるため突進に合わせて動く。
+  if (f.attack && f.attack.kind === "sideB" && f.charId === "fox") {
+    const sDef = attackDefOf(f, "sideB");
+    const sTotal = sDef.startup + sDef.active + sDef.recovery;
+    const sSpd = Math.hypot(f.vx, f.vy);
+    if (f.attack.t >= sDef.startup && f.attack.t <= sTotal && sSpd > 150) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      drawCharacter(ctx, f.charId, cx - f.vx * 0.03, cy - f.vy * 0.03, f.h, drawFacing, t, pose, anim, charExtra);
+      ctx.globalAlpha = 0.12;
+      drawCharacter(ctx, f.charId, cx - f.vx * 0.06, cy - f.vy * 0.06, f.h, drawFacing, t, pose, anim, charExtra);
+      ctx.restore();
+      // 残像の緑〜青の輝き＋速度線。
+      ctx.save();
+      const sdx = f.vx / sSpd, sdy = f.vy / sSpd;
+      for (let i = 0; i < 2; i++) {
+        const ghostX = cx - f.vx * (0.03 + i * 0.03);
+        const ghostY = cy - f.vy * (0.03 + i * 0.03);
+        const ghostGlow = ctx.createRadialGradient(ghostX, ghostY, 0, ghostX, ghostY, f.h * 0.7);
+        ghostGlow.addColorStop(0, i === 0 ? "rgba(80,255,150,0.28)" : "rgba(60,180,255,0.22)");
+        ghostGlow.addColorStop(1, "rgba(60,180,255,0)");
+        ctx.fillStyle = ghostGlow;
+        ctx.beginPath();
+        ctx.arc(ghostX, ghostY, f.h * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = "rgba(90,255,160,0.65)";
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 3; i++) {
+        const lineOx = (i - 1) * 14;
+        ctx.beginPath();
+        ctx.moveTo(cx - sdx * 30 + lineOx, cy - sdy * 30);
+        ctx.lineTo(cx - sdx * 55 + lineOx, cy - sdy * 55);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   // カズヤの怒り (レイジ): 100% 以上で赤いオーラ (本家も赤いオーラ) + 白いきらめき。
   // 金色・火花は出さない。レイジドライブ中は既存の必殺ポーズを使う。
   if (f.charId === "kazuya" && isRaging(f)) {
@@ -8578,6 +8682,24 @@ function drawFighter(
   ctx.fill();
   ctx.stroke();
   ctx.restore();
+  // V-H28: 高%のとき頭上マーカーの位置へ現在のダメージ%を表示する (本家は
+  // Brawl 以降、頭上マーカーの位置に%が時々出る。Brawl では概ね高%のときだけ)。
+  // Ultimate の閾値・頻度・表示時間は未確認のため、100% 以上で常時表示とする。
+  // 体力制では残り HP を表示する (f.hp > 0 が体力制の目印。% 制では hp = 0)。
+  if (f.damage >= 100) {
+    const staminaMode = (f.hp ?? 0) > 0;
+    const pctLabel = staminaMode ? `HP ${Math.max(0, Math.round(f.hp ?? 0))}` : `${f.damage.toFixed(0)}%`;
+    ctx.save();
+    ctx.font = "bold 13px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0,0,0,0.7)";
+    ctx.strokeText(pctLabel, cx, triY - 20);
+    ctx.fillStyle = damageColor(f.damage);
+    ctx.fillText(pctLabel, cx, triY - 20);
+    ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -9085,7 +9207,7 @@ export default function FighterOnline() {
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
-  // O-HP: 体力制 (staminaHp)。0 = 通常の％制、100/150/200/250/300 = そのHPで1ストック。
+  // O-HP: 体力制 (staminaHp)。0 = 通常の％制、10/50/100/150/200/250/300/500/999 = そのHPで1ストック。
   // ルールオブジェクトのフィールド名は staminaHp (ローカル側・オンラインラウンドと共通の契約)。
   // 送信は fighterNet.ts の createMatch/joinQuickplay 経由のため、そちらが staminaHp を
   // ペイロードに載せるようになったら有効になる (それまでは UI の選択だけ)。
@@ -11231,11 +11353,15 @@ export default function FighterOnline() {
               <span className="text-xs text-white/60">体力制</span>
               {[
                 { v: 0, label: "％制" },
+                { v: 10, label: "10HP" },
+                { v: 50, label: "50HP" },
                 { v: 100, label: "100HP" },
                 { v: 150, label: "150HP" },
                 { v: 200, label: "200HP" },
                 { v: 250, label: "250HP" },
                 { v: 300, label: "300HP" },
+                { v: 500, label: "500HP" },
+                { v: 999, label: "999HP" },
               ].map((st) => (
                 <button
                   key={st.v}
@@ -11300,11 +11426,15 @@ export default function FighterOnline() {
                   <span className="text-xs text-white/60">体力制</span>
                   {[
                     { v: 0, label: "％制" },
+                    { v: 10, label: "10HP" },
+                    { v: 50, label: "50HP" },
                     { v: 100, label: "100HP" },
                     { v: 150, label: "150HP" },
                     { v: 200, label: "200HP" },
                     { v: 250, label: "250HP" },
                     { v: 300, label: "300HP" },
+                    { v: 500, label: "500HP" },
+                    { v: 999, label: "999HP" },
                   ].map((st) => (
                     <button
                       key={st.v}
