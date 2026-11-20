@@ -2820,6 +2820,7 @@ app.prepare().then(() => {
           footstools: 0,
           footstoolLockout: 0,
           tumble: false,
+          reeling: false,
           tumbleT: 0,
           launchSpeed: 0,
           staleQueue: [],
@@ -2901,6 +2902,7 @@ app.prepare().then(() => {
           reflectExtendT: 0,
           tripT: 0,
           tripLockT: 0,
+          tripDisableT: 0,
           throwGraceT: 0,
           gracePummel: false,
           throwInputBuffer: null,
@@ -2964,6 +2966,9 @@ app.prepare().then(() => {
           flickDir: null,
           flickReadyUntil: -1,
           flickWasRunning: false,
+          runMemoryFull: false,
+          pivotUntil: -1,
+          pivotMomentum: 0,
           runMemoryUntil: -1,
           dashing: false,
           dashT: 0,
@@ -5696,7 +5701,7 @@ app.prepare().then(() => {
       // レイジドライブの巻き込みは +1。フライングスラムの巻き込みは表に値なしのため +0)。
       const bystanderHit = (dmg, shieldBonus = 0) => {
           for (const o of state.fighters) {
-              if (o === f || o === victim || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+              if (o === f || o === victim || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                   continue;
               const ocx = o.x + o.w / 2;
               const ocy = o.y + o.h / 2;
@@ -5933,7 +5938,7 @@ app.prepare().then(() => {
       }
       return false;
   }
-  /** 地上受け身 (本家 §5)。11F 以内にシールドを押していた & 40F ロックアウト中でない
+  /** 地上受け身 (本家 §5)。12F 以内にシールドを押していた & 28F ロックアウト中でない
       & 空中回避着地でない & 吹っ飛ばされている、の全てを満たすときのみ成立。方向を押していれば前転・後転受け身、それ以外はその場受け身。
       §4: メテオの叩きつけ (meteorSlam) と地上メテオ (groundMeteor) は受け身不可
       (SmashWiki「Meteor Smash」: Ultimate では地上の相手へのメテオは受け身不可。
@@ -5967,10 +5972,11 @@ app.prepare().then(() => {
       // 空中回避が出てしまう)。バッファも 0 にする。
       f.shieldBuffer = 0;
       f.holdUsedShield = true;
-      f.techLockout = 40 / 60;
+      f.techLockout = 28 / 60;
       f.techFlash = 0.4;
       f.hitstun = 0;
       f.tumble = false;
+      f.reeling = false;
       f.tumbleT = 0;
       f.meteorSlam = false;
       f.attack = null;
@@ -6057,8 +6063,14 @@ app.prepare().then(() => {
       return state.fighters.length === 2 ? 1.2 : 1;
   }
   function fighterApplyHit(state, attacker, victim, o) {
-      if (victim.respawn > 0 || victim.invuln > 0 || victim.stocks <= 0 || victim.ledge)
+      // S-NEW16: 崖ぶら下がり中の被弾 (本家 SmashWiki「Edge」)。崖無敵 (63〜123F) が
+      // 切れた後は崖にぶら下がっていても攻撃が当たる。無敵中は上の invuln チェックで
+      // 弾かれるため、無敵切れ後のみ当たる。つかみ直後の 2F (無敵遅れ) も当たる
+      // (2 フレーム狩り)。被弾時は下のふっとび処理で崖から落とす。
+      if (victim.respawn > 0 || victim.invuln > 0 || victim.stocks <= 0)
           return;
+      // S-NEW18: 新しいヒットで前回ののけぞりは終わる (下のふっとび処理で再抽選する)。
+      victim.reeling = false;
       // 王冠を持っているときに被弾したら王冠を落とす (本家: アイテムは被弾で落とす)。
       if (victim.heldCrownOf != null)
           fighterDropHeldCrown(state, victim);
@@ -6846,6 +6858,16 @@ app.prepare().then(() => {
       victim.ledgeGrabs = 0;
       victim.ledgeRegrabs = 0;
       victim.ledgeGrabbed = false;
+      // S-NEW16: 崖ぶら下がり中の被弾で崖から落とす。ここに来るのは無敵チェックを
+      // 通ったヒットのみ (無敵中は入口で弾かれる)。アーマーで吸収されたヒットや
+      // のけぞり無しの弱いヒット (flinchless) はここまで来ないため崖に残る。
+      // 崖つかみ不可 30F は下の L-2 で付く (既存)。
+      if (victim.ledge) {
+          victim.ledge = null;
+          victim.ledgeInvulnDelayT = 0;
+          victim.ledgeInvulnAmt = 0;
+          victim.ledgeAnimT = 0;
+      }
       // 被弾後の崖つかみ不可 (仕様編 S-B1: SmashWiki「Edge」。被弾すると 55F の間、
       // 崖をつかめない。崖上がり等の 0.6 秒より長いため Math.max で上書きする)。
       victim.ledgeCooldown = Math.max(victim.ledgeCooldown, 30 / 60); // L-2: 被弾後の崖つかみ不可は 30F (本家 damage_cliff_no_catch_frame。旧 55F はスマブラ4の値)
@@ -6900,11 +6922,27 @@ app.prepare().then(() => {
       // 転倒するとふっとびは消え、相手はその場に倒れる (180F で自動起き上がり)。
       // サムス下強 (75°・40%) は角度のため本家でも転倒しない。マルス下強 (30°・35%) は
       // 斜面でのみ転倒する (本家 trivia) が、エンジンに斜面がないため地上で転倒させる。
-      if ((o.tripChance ?? 0) > 0 && wasGroundedForTrip && victim.downed <= 0 && (victim.tripT ?? 0) <= 0 && victim.buryEscapeT <= 0) {
+      // C-N6 / S-NEW19: 転倒 (本家 Tripping)。
+      // 技固有の転倒率がある技はその確率で転倒する。固有率がない技でも、KB 55 以上の
+      // 攻撃が地上の相手に当たり、ふっとばしがタンブルにならず、相手を地面から
+      // 浮かせなければ 2〜12% (平均 7%、一様分布) で転倒する (データマイン
+      // slip_damage_reaction 55 / slip_damage_rate_min 2% / slip_damage_rate_max 12%)。
+      // 汎用転倒の後 60F は再転倒しない (slip_damage_disable_frame 60F。
+      // 技固有の転倒率には適用されない)。転倒するとふっとびは消え、相手はその場に
+      // 倒れる (180F で自動起き上がり)。サムス下強 (75°・40%) は角度のため本家でも
+      // 転倒しない。マルス下強 (30°・35%) は斜面でのみ転倒する (本家 trivia) が、
+      // エンジンに斜面がないため地上で転倒させる。
+      if (wasGroundedForTrip && victim.downed <= 0 && (victim.tripT ?? 0) <= 0 && victim.buryEscapeT <= 0 && (victim.tripDisableT ?? 0) <= 0) {
           const ang = o.angleDeg ?? 361;
           const effAng = ang === 361 ? 0 : ang;
           if (effAng < 70 || effAng > 110) {
-              if (Math.random() < (o.tripChance ?? 0)) {
+              // 汎用転倒は「相手を地面から浮かせない」ことが条件 (本家)。ふっとばしの
+              // 縦成分が上向き (vy < 0) なら浮くため対象外。技固有の転倒率はこの条件を
+              // 受けない (従来通り。マルス下強 30° などは角度で転倒する)。
+              const shallowSlip = effAng <= 38 || effAng >= 322 || (effAng >= 142 && effAng <= 218);
+              const genericRate = (o.tripChance ?? 0) > 0 ? 0 : (!victim.tumble && kb / 5.4 >= 55 && shallowSlip ? 0.02 + Math.random() * 0.10 : 0);
+              const rate = (o.tripChance ?? 0) > 0 ? (o.tripChance ?? 0) : genericRate;
+              if (rate > 0 && Math.random() < rate) {
                   victim.vx = 0;
                   victim.vy = 0;
                   victim.hitstun = 0;
@@ -6916,9 +6954,20 @@ app.prepare().then(() => {
                   victim.groundPlatform = -1;
                   victim.tripT = 180 / 60;
                   victim.tripLockT = 25 / 60;
+                  // 汎用転倒のときだけ再転倒防止を付ける (本家: 技固有の転倒率には適用されない)。
+                  if ((o.tripChance ?? 0) <= 0)
+                      victim.tripDisableT = 60 / 60;
               }
           }
       }
+      // S-NEW18: のけぞり (本家 Reeling / データマイン fly_roll_*)。
+      // ふっとび後の%が 100% 以上で、タンブルするふっとばしを受けると 30% で発生。
+      // 後ろからのふっとびでは発生しない (back_damage_fly_roll_rate 0%)。
+      // 演出 (回転しながら吹っ飛ぶ) が主で、地上での受け身は通常通り可能。
+      // 転倒した場合はタンブルが消えているため発生しない。% 制のみ (スタミナ制に
+      // % の概念はないため対象外)。後ろ判定は攻撃方向 (o.dir) と被害者の向きで見る。
+      const fromBehind = o.dir === victim.facing;
+      victim.reeling = state.staminaHp <= 0 && victim.damage >= 100 && victim.tumble && !fromBehind && Math.random() < 0.30;
       victim.lastHitBy = attacker.id;
       victim.flashing = 0.1;
       // ヒットラグ (本家式)。攻撃側と被弾側で同じフレーム数だけ凍結する。
@@ -7146,7 +7195,7 @@ app.prepare().then(() => {
       for (const f of state.fighters) {
           // リモートボムは持ち主にも当たる (C-L2。本家: 自爆復帰可)。サムスのボムは
           // hitsOwner が無いため従来通り持ち主を避ける。
-          if ((!p.hitsOwner && f.id === p.owner) || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge)
+          if ((!p.hitsOwner && f.id === p.owner) || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0)
               continue;
           const dx = f.x + f.w / 2 - p.x;
           // 爆風の判定は円 vs 判定ボックス。中心間距離だと爆風半径 110px に体の半幅が
@@ -7182,7 +7231,7 @@ app.prepare().then(() => {
       if (!owner)
           return;
       for (const f of state.fighters) {
-          if (f.id === p.owner || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge)
+          if (f.id === p.owner || f.respawn > 0 || f.invuln > 0 || f.stocks <= 0)
               continue;
           if (fighterCircleHitsBox(p.x, p.y, 40, f)) {
               const dx = f.x + f.w / 2 - p.x;
@@ -7200,7 +7249,7 @@ app.prepare().then(() => {
   const bobOmbAttacker = { id: 0, damage: 0, dealt: 0, hitlag: 0 };
   function fighterExplodeBobOmb(state, b) {
       for (const f of state.fighters) {
-          if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge)
+          if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0)
               continue;
           const dx = f.x + f.w / 2 - b.x;
           const dy = f.y + f.h / 2 - b.y;
@@ -7230,7 +7279,7 @@ app.prepare().then(() => {
       if (shockDmg == null)
           return;
       for (const o of state.fighters) {
-          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
               continue;
           const dx = o.x + o.w / 2 - (f.x + f.w / 2);
           if (Math.abs(dx) < 130 && Math.abs(o.y - f.y) < 80) {
@@ -7264,7 +7313,7 @@ app.prepare().then(() => {
       const cy = f.y + f.h / 2;
       const carriedId = f.commandGrab?.target ?? null;
       for (const o of state.fighters) {
-          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
               continue;
           // 運んだ相手だけが〆を受ける (掴んだままなので距離に関わらず当たる)。
           if (o.id !== carriedId)
@@ -7523,7 +7572,7 @@ app.prepare().then(() => {
               let best = null;
               let bestD = Infinity;
               for (const o of state.fighters) {
-                  if (o.id === p.owner || o.respawn > 0 || o.stocks <= 0 || o.ledge)
+                  if (o.id === p.owner || o.respawn > 0 || o.stocks <= 0)
                       continue;
                   const dd = Math.hypot(o.x + o.w / 2 - p.x, o.y + o.h / 2 - p.y);
                   if (dd < bestD) {
@@ -7682,7 +7731,7 @@ app.prepare().then(() => {
           for (const f of state.fighters) {
               if (f.id === p.owner && !p.hitsOwner)
                   continue;
-              if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0 || f.ledge)
+              if (f.respawn > 0 || f.invuln > 0 || f.stocks <= 0)
                   continue;
               // ハイリアの盾 (C-L13。本家): リンクが立ち・歩き・しゃがみ中に正面から
               // 飛んでくる飛び道具を盾で防ぐ (ダメージなし)。攻撃中・ダッシュ中・
@@ -9193,7 +9242,7 @@ app.prepare().then(() => {
               const tidx = f.tauntHitIdx ?? 0;
               if (tidx < tauntHits.length && tauntFrame >= tauntHits[tidx]) {
                   f.tauntHitIdx = tidx + 1;
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim) {
                       const cx = f.x + f.w / 2 + f.facing * 50;
                       const cy = f.y + f.h * 0.5;
@@ -9216,6 +9265,7 @@ app.prepare().then(() => {
           if (f.hitlag <= 0)
               f.techBuffer = Math.max(0, f.techBuffer - FIGHTER_STEP);
           f.techLockout = Math.max(0, f.techLockout - FIGHTER_STEP);
+          f.tripDisableT = Math.max(0, (f.tripDisableT ?? 0) - FIGHTER_STEP);
           f.techFlash = Math.max(0, f.techFlash - FIGHTER_STEP);
           f.techLockT = Math.max(0, f.techLockT - FIGHTER_STEP);
           f.ledgeClimbLockT = Math.max(0, f.ledgeClimbLockT - FIGHTER_STEP);
@@ -9387,6 +9437,7 @@ app.prepare().then(() => {
               f.tumbleT = 0;
               f.techBuffer = 0;
               f.diPending = false;
+              f.reeling = false;
           }
           if (f.stocks <= 0)
               continue;
@@ -9470,12 +9521,12 @@ app.prepare().then(() => {
               // §38 T-1: ヒットストップ中に押したシールドは受け身の予約になる (本家:
               // Ultimate はヒットストップ中の受け身入力をバッファする)。fighterSyncEdges が
               // エッジを消費する前に予約する。ヒットストップ中はバッファが減らない
-              // (タイマー減衰を hitlag 中は止めてある) ため、11F の窓が残る。
+              // (タイマー減衰を hitlag 中は止めてある) ため、12F の窓が残る。
               if (input.shield && !f.prevShield && !f.grounded && (f.hitstun > 0 || f.tumble) && f.techLockout <= 0) {
-                  f.techBuffer = 11 / 60;
-                  // S-NEW11: シールドを押した時点で 40F の受け身ロックアウトを開始する
-                  // (本家: 成功・失敗を問わず押下から 40F は受け身不可)。
-                  f.techLockout = 40 / 60;
+                  f.techBuffer = 12 / 60;
+                  // S-NEW11: シールドを押した時点で 28F の受け身ロックアウトを開始する
+                  // (本家: 成功・失敗を問わず押下から 28F は受け身不可)。
+                  f.techLockout = 28 / 60;
               }
               fighterSyncEdges(f, input);
               continue;
@@ -9706,10 +9757,10 @@ app.prepare().then(() => {
           // §38 T-2 長押し受け身: シールドを押しっぱなしでも受け身が出る (本家は
           // シールドを長く押したまま着地しても受け身になる)。フレッシュなエッジは不要。
           if (!f.grounded && (f.hitstun > 0 || f.tumble) && input.shield && f.techLockout <= 0) {
-              f.techBuffer = 11 / 60;
-              // S-NEW11: シールドを押した時点で 40F の受け身ロックアウトを開始する
-              // (本家: 成功・失敗を問わず押下から 40F は受け身不可)。
-              f.techLockout = 40 / 60;
+              f.techBuffer = 12 / 60;
+              // S-NEW11: シールドを押した時点で 28F の受け身ロックアウトを開始する
+              // (本家: 成功・失敗を問わず押下から 28F は受け身不可)。
+              f.techLockout = 28 / 60;
           }
           // ---- がけつかまり ----
           if (f.ledge) {
@@ -9911,7 +9962,7 @@ app.prepare().then(() => {
                           const ccx = f.x + f.w / 2;
                           const ccy = f.y + f.h / 2;
                           for (const o of state.fighters) {
-                              if (o === f || o.id === f.grabbing || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                              if (o === f || o.id === f.grabbing || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                                   continue;
                               const ocx = o.x + o.w / 2;
                               const ocy = o.y + o.h / 2;
@@ -10242,7 +10293,7 @@ app.prepare().then(() => {
                   f.getupAttackHitMask = (f.getupAttackHitMask ?? 0) | (1 << wi);
                   f.getupAttackHit = true;
                   for (const o of state.fighters) {
-                      if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0 || o.ledge)
+                      if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0)
                           continue;
                       const dx = o.x + o.w / 2 - (f.x + f.w / 2);
                       const dy = o.y - f.y;
@@ -10681,6 +10732,13 @@ app.prepare().then(() => {
                               // 逆方向を押した瞬間は初速ダッシュと同じバーストを出す。旧は 5200/s² の
                               // 緩い切り返しで約 14F 歩行速度帯に留まっていた。本家はダッシュ振り向き窓
                               // があるが、エンジンにはその状態がないためバーストで近似する。
+                              // S-NEW17: フルランからの折り返しならピボット窓を記録する (本家:
+                              // 折り返しアニメから全ての地上技にキャンセルでき、走りの勢いを保つ)。
+                              // 折り返し前の走行速度 (vx) を残し、10F の窓を開ける。
+                              if (!f.dashing && f.dashT > 0 && f.runT > 0.05) {
+                                  f.pivotMomentum = f.vx;
+                                  f.pivotUntil = state.fightTime + 10 / 60;
+                              }
                               f.vx = dir * dashSpd;
                               f.dashing = true;
                               f.dashT = 0;
@@ -10712,8 +10770,12 @@ app.prepare().then(() => {
                           // 0.15 秒だけ覚えておく (§35)。条件はダッシュ攻撃と同じ
                           // (runT > 0.05 かつ歩行速度以上)。旧条件 (dashing && runT > 0.35)
                           // は dashFrames 導入後に両立不能となり、走行記憶が一切立たなくなった。
-                          if (f.runT > 0.05 && Math.abs(f.vx) > FIGHTER_WALK_SPEED * char.walkSpeed)
+                          if (f.runT > 0.05 && Math.abs(f.vx) > FIGHTER_WALK_SPEED * char.walkSpeed) {
                               f.runMemoryUntil = state.fightTime + 0.15;
+                              // S-NEW17: 走行記憶にフルランかどうかも残す (初期ダッシュとフルランの
+                              // 区別用。ランキャンセルとはじきスマッシュの判定で使う)。
+                              f.runMemoryFull = !f.dashing && f.dashT > 0;
+                          }
                       }
                   }
                   else {
@@ -11552,12 +11614,14 @@ app.prepare().then(() => {
               const flickDirNow = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : null;
               const dirEdge = (input.right && !f.prevRight) || (input.left && !f.prevLeft) || (input.up && !f.prevUp) || (input.down && !f.prevDown);
               const dirRelease = (!input.right && f.prevRight) || (!input.left && f.prevLeft) || (!input.up && f.prevUp) || (!input.down && f.prevDown);
-              if (dirEdge && flickDirNow !== null) {
-                  // 押下開始: 走行中だったかを記憶する (走行記憶は 0.15 秒)。
-                  f.flickPressAt = state.fightTime;
-                  f.flickPressDir = flickDirNow;
-                  f.flickWasRunning = state.fightTime <= f.runMemoryUntil;
-              }
+              // S-NEW17: 離脱を押下より先に処理する。押下 (新方向) が flickPressAt を
+              // 上書きしてから離脱 (旧方向) を判定すると、折り返し (右離し+左押し同時)
+              // で旧方向の押下時刻が新しい時刻にすり替わり、窓判定が誤って通って
+              // 偽のフリックが立ち、ピボット分岐を hasFlickSmash が塞いでいた。
+              // 注意: flickWasRunning は押下時に走行記憶で決める (離脱時に OR しない)。
+              // 立ちはじき (§35) は押下が静止からのためスマッシュが正しく、保持中に
+              // ダッシュが始まっても離脱時の走行で上書きしてはならない。本当の
+              // ダッシュ中のはじき (走行中の再押し) は押下時の走行記憶で true になる。
               if (dirRelease && f.flickPressDir !== null) {
                   const window = f.flickPressDir === "side" ? FLICK_WINDOW_SIDE : FLICK_WINDOW_VERT;
                   if (state.fightTime - f.flickPressAt <= window) {
@@ -11573,6 +11637,12 @@ app.prepare().then(() => {
                   f.flickPressAt = -1;
                   f.flickPressDir = null;
               }
+              if (dirEdge && flickDirNow !== null) {
+                  // 押下開始: 走行中だったかを記憶する (走行記憶は 0.15 秒)。
+                  f.flickPressAt = state.fightTime;
+                  f.flickPressDir = flickDirNow;
+                  f.flickWasRunning = state.fightTime <= f.runMemoryUntil;
+              }
           }
           // S-SP1: その場回避の攻撃用FAF からは攻撃が出せる (busyAttack)。
           if ((canAct || tumbleAerialCancel) && !busyAttack && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge && !(f.charId === "kirby" && f.swallowing != null)) {
@@ -11582,6 +11652,16 @@ app.prepare().then(() => {
               // (2 回の前入力) ならカズヤはダッシュ攻撃の代わりに 66A を出す。
               // 通常の 1 回の前入力からのダッシュ攻撃はそのまま)。
               const doubleDash = f.charId === "kazuya" && fighterMatchCmdPattern(f, [6, 6], 20 / 60, state.fightTime);
+              // S-NEW17: フルラン／ピボット判定 (本家 Dash-canceling「In Ultimate」節)。
+              // フルラン = 初速ダッシュ (dashing) を終えた走り状態。dashT > 0 は初速ダッシュを
+              // 経たことの証拠 (着地直後の走り出しで dashT = 0 のまま runT だけが伸びる窓を除外)。
+              // 方向を離した直後 (0.15 秒以内) は走行記憶で判定する。折り返し直後 (10F 以内) は
+              // ピボット窓。はじき (スマッシュ入力) が残っている場合はスマッシュ分岐に譲る。
+              const liveFullRun = !f.dashing && f.runT > 0.05 && f.dashT > 0;
+              const memoryFullRun = state.fightTime <= f.runMemoryUntil && (f.runMemoryFull ?? false);
+              const inFullRun = liveFullRun || memoryFullRun;
+              const inPivotWindow = state.fightTime <= (f.pivotUntil ?? -1);
+              const hasFlickSmash = state.fightTime <= f.flickReadyUntil && f.flickDir !== null;
               if (!f.grounded) {
                   // S-FF1: 空中攻撃で早落としが解除され、落下速度は通常の最大に戻る
                   // (本家 SmashWiki「Fast-falling」。速度の頭打ちは同ティックの物理側で行う)。
@@ -11645,7 +11725,8 @@ app.prepare().then(() => {
               // のみだったため、本家式のはじき＋攻撃が 21/21 失敗していた。
               // 押下が同ティックの同時押しはチルト (§3「D+J 同時押しは横強」。
               // 同ティックは fightTime - flickPressAt = 0 になるため > 0 で除外)。
-              // 走行中のはじきはダッシュ攻撃になる (本家通り)。DA 分岐より前に
+              // 初速ダッシュ中のはじきはダッシュ攻撃になる (本家通り。フルランからの
+              // はじきはランキャンセルでスマッシュになる。S-NEW17)。DA 分岐より前に
               // 置く (DA 分岐は走行中の方向保持を横取りするため)。
               f.flickPressAt >= 0 && f.flickPressDir !== null &&
                   state.fightTime > f.flickPressAt &&
@@ -11655,7 +11736,7 @@ app.prepare().then(() => {
                   ((f.flickPressDir === "side" && (input.left || input.right)) ||
                       (f.flickPressDir === "up" && input.up) ||
                       (f.flickPressDir === "down" && input.down))) {
-                  if (f.flickWasRunning) {
+                  if (f.flickWasRunning && !inFullRun && !inPivotWindow) {
                       f.attack = { kind: doubleDash ? "doubleDashAttack" : "dash", t: 0, hits: false };
                       f.vx = f.facing * Math.max(420, Math.abs(f.vx));
                   }
@@ -11664,16 +11745,73 @@ app.prepare().then(() => {
                           kind: f.flickPressDir === "side" ? "fsmash" : f.flickPressDir === "up" ? "usmash" : "dsmash",
                           t: 0,
                       };
+                      // S-NEW17: ピボット窓中のスマッシュは折り返し前の走行速度で滑る。
+                      // フルランからのスマッシュは走行速度のままために入る (ため中の vx は
+                      // ためブロックで摩擦減衰する)。初速ダッシュ中のはじきはダッシュ攻撃。
+                      if (inPivotWindow)
+                          f.vx = f.pivotMomentum ?? 0;
                   }
                   f.flickPressAt = -1;
                   f.flickPressDir = null;
                   f.flickDir = null;
                   f.flickReadyUntil = -1;
               }
+              else if (inPivotWindow && !hasFlickSmash) {
+                  // S-NEW17: ピボットキャンセル (本家 Dash-canceling「In Ultimate」節・
+                  // hitboxarcade「Pivot Cancel」)。走り中の折り返し (ターンアラウンド) から
+                  // 全ての地上技にキャンセルでき、走りの勢いを保ったまま技が出る。
+                  // エンジンに折り返しアニメの状態はないため、折り返し直後の 10F を
+                  // ピボット窓 (pivotUntil) として扱う。技は入力方向に出し、速度は
+                  // 折り返し前の走行速度 (pivotMomentum) を保つ。
+                  const pMom = f.pivotMomentum ?? 0;
+                  if (input.up) {
+                      f.attack = { kind: "utilt", t: 0, hits: false, keepMomentum: true };
+                      f.vx = pMom;
+                  }
+                  else if (input.down) {
+                      f.attack = { kind: "dtilt", t: 0, hits: false, keepMomentum: true };
+                      f.vx = pMom;
+                  }
+                  else if (input.left || input.right) {
+                      // 振り向いて横強 (入力方向を向く)。勢いは走り方向のまま。
+                      f.facing = (input.right ? 1 : -1);
+                      f.attack = { kind: "ftilt", t: 0, hits: false, keepMomentum: true };
+                      f.vx = pMom;
+                  }
+                  else {
+                      f.attack = { kind: "jab", t: 0, hits: false, keepMomentum: true };
+                      f.vx = pMom;
+                  }
+              }
+              else if (inFullRun && !hasFlickSmash) {
+                  // S-NEW17: ランキャンセル (本家 Dash-canceling「In Ultimate」節)。
+                  // フルランからはほぼ全ての地上技にキャンセルできる。方向で技を決める:
+                  // 前 = ダッシュ攻撃、上 = 上強、下 = 下強、無方向 = ダッシュ攻撃。
+                  // 後ろ方向は折り返し直後のピボット分岐で処理する (ピボットキャンセル)。
+                  // 初期ダッシュからはチルトにキャンセルできないため、ここはフルランのみ
+                  // (初期ダッシュは下の分岐でダッシュ攻撃になる)。
+                  // 勢いは保つ (本家: ランキャンセルは走りの勢いを保つ。横強の慣性除去は
+                  // 立ち状態からの横強用で、ここでは適用しない)。
+                  const runVx = f.vx;
+                  if (input.up) {
+                      f.attack = { kind: "utilt", t: 0, hits: false, keepMomentum: true };
+                      f.vx = runVx;
+                  }
+                  else if (input.down) {
+                      f.attack = { kind: "dtilt", t: 0, hits: false, keepMomentum: true };
+                      f.vx = runVx;
+                  }
+                  else {
+                      // 前・無方向 = ダッシュ攻撃 (本家通り)。
+                      f.attack = { kind: doubleDash ? "doubleDashAttack" : "dash", t: 0, hits: false };
+                      f.vx = f.facing * Math.max(420, Math.abs(f.vx));
+                  }
+              }
               else if (f.runT > 0.05 &&
                   ((input.left && f.prevLeft) || (input.right && f.prevRight))) {
-                  // ダッシュ攻撃: 走行中 (初速ダッシュ／走行のどちらでも) に方向を
-                  // 押したまま攻撃 (本家と同じ)。走り出し直後 5F 以内はダッシュ攻撃に
+                  // ダッシュ攻撃: 初速ダッシュ中に方向を押したまま攻撃 (本家と同じ)。
+                  // フルランからの攻撃は上のランキャンセル分岐で処理する (S-NEW17)。
+                  // 走り出し直後 5F 以内はダッシュ攻撃に
                   // ならず横強になる (FEEL_COMPLAINTS §4)。方向を前から押している
                   // ことが条件。旧条件 (dashing && runT > 0.35) は dashFrames 導入後に
                   // 両立不能となり、ダッシュ攻撃が一切出なくなったため修正 (§5)。
@@ -11688,9 +11826,10 @@ app.prepare().then(() => {
               else if (state.fightTime <= f.flickReadyUntil && f.flickDir !== null) {
                   // スマッシュ: はじき＋攻撃でために入る (本家通り)。
                   // 離すとため量に応じたスマッシュが出る (ため量 0 でもスマッシュ)。
-                  // 走行中のはじきはダッシュ攻撃になる (本家通り。走行中に方向を
+                  // 初速ダッシュ中のはじきはダッシュ攻撃になる (本家通り。フルランからの
+                  // はじきはランキャンセルでスマッシュになる。S-NEW17。走行中に方向を
                   // 離しても runT/dashing は即リセットされるため、走行記憶で判定する)。
-                  if (f.flickWasRunning) {
+                  if (f.flickWasRunning && !inFullRun && !inPivotWindow) {
                       f.attack = { kind: doubleDash ? "doubleDashAttack" : "dash", t: 0, hits: false };
                       f.vx = f.facing * Math.max(420, Math.abs(f.vx));
                   }
@@ -11699,9 +11838,21 @@ app.prepare().then(() => {
                           kind: f.flickDir === "side" ? "fsmash" : f.flickDir === "up" ? "usmash" : "dsmash",
                           t: 0,
                       };
+                      // S-NEW17: ピボット窓中のスマッシュは折り返し前の走行速度で滑る。
+                      if (inPivotWindow)
+                          f.vx = f.pivotMomentum ?? 0;
                   }
                   f.flickDir = null;
                   f.flickReadyUntil = -1;
+              }
+              else if (f.runT > 0.05) {
+                  // S-NEW17: 初期ダッシュ中の攻撃 (上・下・無方向。左右保持の場合は上の
+                  // 分岐で既にダッシュ攻撃になっている)。本家では初期ダッシュからはチルトに
+                  // キャンセルできないため、方向を問わずダッシュ攻撃になる。フルランの
+                  // 場合は上のランキャンセル分岐で処理済み。走り出し直後 (runT <= 0.05、
+                  // 約 3F) は下のチルト分岐に落ちる (従来通り)。
+                  f.attack = { kind: doubleDash ? "doubleDashAttack" : "dash", t: 0, hits: false };
+                  f.vx = f.facing * Math.max(420, Math.abs(f.vx));
               }
               else {
                   const dir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" : "neutral";
@@ -11985,7 +12136,11 @@ app.prepare().then(() => {
           // ゼロ化すると段 1 の判定が届かなくなる。§28)。
           if (f.attack && f.grounded && f.attack.t === 0 && f.attack.kind !== "dash" &&
               fighterBehaviorOf(f, f.attack.kind) !== "dancingBlade") {
-              f.vx = 0;
+              // S-NEW17: ランキャンセル/ピボットのチルトは勢いを保つ (keepMomentum)。
+              // vx だけ残し、dashing/runT はリセットする (走りは終わり、滑りは
+              // トラクションで減衰する)。通常の地上攻撃は従来通りその場で止まる。
+              if (!f.attack.keepMomentum)
+                  f.vx = 0;
               f.dashing = false;
               f.runT = 0;
           }
@@ -12311,7 +12466,7 @@ app.prepare().then(() => {
                       const range = 120 + 260 * c;
                       const mCx = f.x + f.w / 2;
                       for (const o of state.fighters) {
-                          if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0 || o.ledge)
+                          if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0)
                               continue;
                           const oCx = o.x + o.w / 2;
                           const ahead = (oCx - mCx) * f.facing;
@@ -12338,7 +12493,7 @@ app.prepare().then(() => {
                   atk.windboxFired = true;
                   const wCx = f.x + f.w / 2;
                   for (const o of state.fighters) {
-                      if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0 || o.ledge)
+                      if (o === f || o.respawn > 0 || o.stocks <= 0 || o.invuln > 0)
                           continue;
                       const oCx = o.x + o.w / 2;
                       const ahead = (oCx - wCx) * f.facing;
@@ -12442,7 +12597,7 @@ app.prepare().then(() => {
                   f.vx = f.facing * (atk.grounded ? 850 : 700);
                   if (!atk.grounded)
                       f.vy = 400;
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -12460,7 +12615,7 @@ app.prepare().then(() => {
                   atk.totalOverride = atk.grounded ? 28 / 60 : 44 / 60;
                   // 接触時に掴んだ相手に出す (距離の再判定はしない。突進で通り過ぎた
                   // 後でも当たる — 本家は接触でヒットが確定する)。
-                  const victim = state.fighters.find((o) => o.id === atk.raptorVictim && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o.id === atk.raptorVictim && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
@@ -12503,7 +12658,7 @@ app.prepare().then(() => {
                   f.grounded = false;
                   f.groundPlatform = -1;
                   for (const o of state.fighters) {
-                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                           continue;
                       const dx = o.x + o.w / 2 - (f.x + f.w / 2);
                       // ホップヒットの判定は円 vs ハートボックス (196Z3 §28)。
@@ -12527,7 +12682,7 @@ app.prepare().then(() => {
                   f.fastFall = true;
               if (beh === "yoshiBomb" && !atk.hits && frame >= (atk.grounded ? 27 : 19) && !f.grounded && f.vy > 0) {
                   const center = { x: f.x + f.w / 2, y: f.y + f.h };
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim && fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
                       atk.hits = true;
                       // S-SH6: ヒップドロップ (下降ヒット) のシールド削りは +10
@@ -12594,7 +12749,7 @@ app.prepare().then(() => {
                   }
                   // 接触ダメージ 10+速度 (0.3 秒に 1 回まで)。当たると速度が 1 下がる (最低 0.9)。
                   for (const o of state.fighters) {
-                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                           continue;
                       if (state.fightTime < (er.hitAt[o.id] ?? 0))
                           continue;
@@ -12670,7 +12825,7 @@ app.prepare().then(() => {
                   // 運搬の最終ティック (次ティックでアクティブ窓を出る) ならリリース打ち上げ。
                   const isLastActive = atk.t + FIGHTER_STEP >= d.startup + d.active - 1e-9;
                   for (const o of state.fighters) {
-                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                           continue;
                       const ocx = o.x + o.w / 2;
                       const ocy = o.y + o.h / 2;
@@ -12877,7 +13032,7 @@ app.prepare().then(() => {
                   // 掴み成功後に〆で commandGrab が解放されても出ないよう、
                   // ddGrabFrame が立っている (掴みが成立した) 場合は出さない。
                   if (!f.commandGrab && atk.ddGrabFrame == null && !atk.hits && ddFrame >= 34 && ddFrame < 37) { // G-1: 窓 F34-36 (旧 F34-35)。
-                      const other = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                      const other = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                       if (other) {
                           const center = fighterHitboxCenter(f, d);
                           if (fighterCircleHitsBox(center.x, center.y, d.radius, other)) {
@@ -12951,7 +13106,7 @@ app.prepare().then(() => {
               // 外れているため、分岐自体を窓で止めると F19 以降のヒットが消えてしまう。
               // そのため分岐は窓全体で動かし、spike だけ窓で切り替える。
               if (beh === "stone" && f.charId === "ganondorf" && inActive && !f.grounded && !atk.hits) {
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -12980,7 +13135,7 @@ app.prepare().then(() => {
               // ゾーンを分ける (マリオ下強と同じ構造。tipFrom 60 は膝サークル到達 32px +
               // 平均半幅 28px)。判定は def の active 窓 (F16-39) で 1 回だけ (atk.hits)。
               if (beh === "stone" && f.charId === "ganondorf" && inActive && f.grounded && !atk.hits) {
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -13013,7 +13168,7 @@ app.prepare().then(() => {
                       }
                       // 上昇ヒット 4% F11-12 (固定KB 60・真上 90°・ヒットストゥン補正 +8F)。
                       if (frame >= 11 && frame < 13 && !atk.stoneRiseHit) {
-                          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                           if (victim) {
                               const center = fighterHitboxCenter(f, d);
                               if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -13030,7 +13185,7 @@ app.prepare().then(() => {
                       if (frame >= 37 && !f.grounded) {
                           f.vy = Math.min(1500, f.vy + FIGHTER_GRAVITY * 2 * FIGHTER_STEP);
                           if (!atk.stoneFallHit) {
-                              const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                              const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                               if (victim) {
                                   const center = fighterHitboxCenter(f, d);
                                   if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -13047,7 +13202,7 @@ app.prepare().then(() => {
                   }
                   else if (frame >= 31 && !f.grounded && !atk.stoneFallHit) {
                       // 空中版: 落下ヒット 20% F31〜 (メテオ)。
-                      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                       if (victim) {
                           const center = fighterHitboxCenter(f, d);
                           if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -13066,7 +13221,7 @@ app.prepare().then(() => {
               // KB は比率法で換算した直値 (baseKb 359 / growthKb 5.75。K-26。旧 442 は未較正)。
               // 地上版は着地時の衝撃波 14% (fighterFireStoneShockwave) のみで、落下ヒットはない。
               if (beh === "stone" && f.charId === "kirby" && frame >= 29 && frame <= 46 && !f.grounded && !atk.stoneFallHit) {
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -13102,7 +13257,7 @@ app.prepare().then(() => {
                       atk.handSlapWin = hsIdx;
                       const win = hsWins[hsIdx];
                       for (const o of state.fighters) {
-                          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                          if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                               continue;
                           // 地上版の衝撃波は地上の相手にのみ当たる (本家)。空中版は誰にでも当たる。
                           if (!isAirHs && !o.grounded)
@@ -13155,7 +13310,7 @@ app.prepare().then(() => {
               if (f.charId === "krool" && atk.kind === "dsmash" && !atk.kroolShockFired && frame >= 25 && frame <= 26) {
                   atk.kroolShockFired = true;
                   for (const o of state.fighters) {
-                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                           continue;
                       if (!o.grounded)
                           continue;
@@ -13310,7 +13465,7 @@ app.prepare().then(() => {
               // 空振りアッパーと同型。ダメージ 7%・角度 80° はガノンの値からの類推（未確認）)。
               if (beh === "heavensDoor" && !f.commandGrab && !atk.apexHit && (atk.t + 1e-9) * 60 >= 24) {
                   atk.apexHit = true;
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim) {
                       const center = fighterHitboxCenter(f, d);
                       if (fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
@@ -13375,7 +13530,7 @@ app.prepare().then(() => {
                   const duFrame = Math.floor((atk.t + 1e-9) * 60);
                   const duDmg = duFrame <= 21 ? 22 : duFrame <= 23 ? 18 : duFrame === 24 ? 16 : 14;
                   const center = fighterHitboxCenter(f, d);
-                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                  const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                   if (victim && fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
                       atk.hits = true;
                       const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
@@ -14044,7 +14199,7 @@ app.prepare().then(() => {
                   const tickInterval = beh === "tornado" && f.charId === "bowser" ? 7 / 60 : 0.09;
                   if (atk.t - last >= tickInterval) {
                       const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
-                      if (victim && victim.invuln <= 0 && !victim.ledge) {
+                      if (victim && victim.invuln <= 0) {
                           const center = fighterHitboxCenter(f, d);
                           // ファイアブレスの角度 (本家 §14-10: 上 50° / 下 40°)。スティック上下で
                           // 炎の向きとふっとばし角度が変わる。トルネード以外の多段ヒットには影響しない。
@@ -14084,7 +14239,7 @@ app.prepare().then(() => {
               // ない (C-B15。本家: 炎はチックだけで終わる)。
               if (isMulti && !atk.hits && atk.t >= d.startup + d.active && atk.t < d.startup + d.active + 0.12 && !(beh === "tornado" && f.charId === "bowser")) {
                   const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
-                  if (victim && victim.invuln <= 0 && !victim.ledge) {
+                  if (victim && victim.invuln <= 0) {
                       const center = fighterHitboxCenter(f, d);
                       // ファイアブレスの角度 (〆の一撃にも同じ傾きを適用する)。
                       const tiltUp = beh === "tornado" && input.up;
@@ -14140,7 +14295,7 @@ app.prepare().then(() => {
                           // 下スマの後ろ多段)。未指定時は技の hitDir。
                           const segDir = h.hitDir ?? d.hitDir;
                           const center = fighterHitboxCenter(f, segDir != null ? { ...d, hitDir: segDir } : d);
-                          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !o.ledge);
+                          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
                           if (victim && fighterCircleHitsBox(center.x, center.y, d.radius, victim)) {
                               const last = idx === multiHits.length - 1;
                               const vInput = inputs[victim.id - 1] ?? FIGHTER_EMPTY_INPUT;
@@ -14226,14 +14381,14 @@ app.prepare().then(() => {
                   const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0);
                   // S-CLANK: 相殺チェック (本家 SmashWiki「Priority」)。両者の判定円が重なれば
                   // 相殺し、このティックのヒットは発生しない (強い方の技は継続する)。
-                  const clanked = inActive && !!victim && victim.invuln <= 0 && !victim.ledge
+                  const clanked = inActive && !!victim && victim.invuln <= 0
                       ? fighterResolveClank(f, d, center, victim)
                       : false;
                   // 下スマッシュは本家と同じく後方にも判定がある (前方円だけだと後ろの相手に空振りする)。
                   let hitCenter = center;
                   let hitBack = false;
-                  let hit = !clanked && inActive && !!victim && victim.invuln <= 0 && !victim.ledge && fighterCircleHitsBox(center.x, center.y, d.radius, victim);
-                  if (!clanked && !hit && dsmashBackF && victim && victim.invuln <= 0 && !victim.ledge) {
+                  let hit = !clanked && inActive && !!victim && victim.invuln <= 0 && fighterCircleHitsBox(center.x, center.y, d.radius, victim);
+                  if (!clanked && !hit && dsmashBackF && victim && victim.invuln <= 0) {
                       const back = { x: f.x + f.w / 2 - f.facing * d.reach, y: f.y + f.h - 6 };
                       if (fighterCircleHitsBox(back.x, back.y, d.radius, victim)) {
                           hit = true;
@@ -14250,7 +14405,7 @@ app.prepare().then(() => {
                   // 届かなかった (肘は体中心から後方 6.6px まで)。体中心の後方に置くことで
                   // 体中心から後方 58.6px まで届く。
                   let hitElbow = false;
-                  if (!clanked && !hit && beh === "chargePunch" && victim && victim.invuln <= 0 && !victim.ledge) {
+                  if (!clanked && !hit && beh === "chargePunch" && victim && victim.invuln <= 0) {
                       const elbow = { x: (f.x + f.w / 2) - f.facing * d.reach * 0.55, y: center.y };
                       if (fighterCircleHitsBox(elbow.x, elbow.y, 30, victim)) {
                           hit = true;
@@ -14364,7 +14519,7 @@ app.prepare().then(() => {
                       if (f.charId === "krool" && atk.kind === "dtilt" && (atk.grounded ?? f.grounded) && !atk.spawned) {
                           atk.spawned = true;
                           for (const o of state.fighters) {
-                              if (o === f || o === victim || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge || !o.grounded)
+                              if (o === f || o === victim || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || !o.grounded)
                                   continue;
                               const dx = o.x + o.w / 2 - (victim.x + victim.w / 2);
                               if (Math.abs(dx) < 150 && Math.abs(o.y - victim.y) < 90) {
@@ -14827,10 +14982,11 @@ app.prepare().then(() => {
                   // バッファも 0 にする (残っているとロック明けまでに減りきらない)。
                   f.shieldBuffer = 0;
                   f.holdUsedShield = true;
-                  f.techLockout = 40 / 60;
+                  f.techLockout = 28 / 60;
                   f.techFlash = 0.4;
                   f.hitstun = 0;
                   f.tumble = false;
+                  f.reeling = false;
                   f.tumbleT = 0;
                   // 接触面の判定は受け身条件の直前で済ませてある (hitCeiling)。
                   // 上昇中でも横から当たれば壁受け身 (本家: 壁と天井は当たった面で区別する)。
@@ -15081,8 +15237,8 @@ app.prepare().then(() => {
                   // (teched はバウンド判定のためブロック冒頭で計算済み)
                   if (!teched && f.tumble) {
                       // S-NEW11: 受け身失敗で着地した (ダウン化・着地隙に入る) 場合も
-                      // 40F の受け身ロックアウトを設定する (本家: 押下から 40F は受け身不可)。
-                      f.techLockout = 40 / 60;
+                      // 28F の受け身ロックアウトを設定する (本家: 押下から 28F は受け身不可)。
+                      f.techLockout = 28 / 60;
                       if (f.meteorSlam) {
                           // メテオ叩きつけで受け身を取らなかった場合 (P1 で受け身可能になった):
                           // 8F の着地隙 (ダウンにはならない)。強いメテオは上のバウンド判定で跳ね返る。
@@ -15115,8 +15271,8 @@ app.prepare().then(() => {
                   // (空中回避:12319・攻撃:12339・空振り:12413) のため、ここで先に
                   // max を取っても後から上書きされない。
                   if (!teched && !f.tumble && f.hitstun > 0) {
-                      // S-NEW11: ヒットストゥン着地 (受け身失敗) でも 40F のロックアウトを設定する。
-                      f.techLockout = 40 / 60;
+                      // S-NEW11: ヒットストゥン着地 (受け身失敗) でも 28F のロックアウトを設定する。
+                      f.techLockout = 28 / 60;
                       f.landingLag = Math.max(f.landingLag, f.hitstun + 1 / 60, (((0, fighterGetCharacter)(f.charId).heavyLandingF ?? 4) + 1) / 60);
                   }
                   // シールドブレイクで吹っ飛んで着地したら、ブレイク時間いっぱいダウンする
@@ -15204,7 +15360,7 @@ app.prepare().then(() => {
                       // 金床の失敗モーション (C-A6: 鉄なし) は金床が出ていないため着地ヒットも出ない。
                       if (def.landingHit && !f.attack.fail) {
                           for (const o of state.fighters) {
-                              if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0 || o.ledge)
+                              if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                                   continue;
                               const dx = o.x + o.w / 2 - (f.x + f.w / 2);
                               if (Math.abs(dx) < (def.landingHit.radius ?? 60) && Math.abs(o.y - f.y) < 80) {
