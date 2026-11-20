@@ -40,6 +40,7 @@ export type RhythmGroup =
   | "lessera"
   | "inmuking"
   | "yena"
+  | "higedan"
 ;
 
 export interface RhythmGroupMeta {
@@ -234,6 +235,13 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     artist: "YENA",
     gradient: "linear-gradient(135deg,#f472b6 0%,#fb7185 55%,#be185d 100%)",
     accent: "#f472b6",
+  },
+  higedan: {
+    id: "higedan",
+    label: "Official髭男dism",
+    artist: "Official髭男dism",
+    gradient: "linear-gradient(135deg,#ea580c 0%,#f97316 55%,#7c2d12 100%)",
+    accent: "#ea580c",
   },
 };
 
@@ -545,6 +553,26 @@ export const YENA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "yena-catch-catch", group: "yena", title: "Catch Catch", bpm: 138, durationSec: 180, audioFile: "/yena-audio/catch-catch.opus.b64" },
 ];
 
+/** Official髭男dism の曲。原曲音源は public/higedan-audio/ にある。 */
+export const HIGEDAN_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "higedan-pretender", group: "higedan", title: "Pretender", bpm: 92, durationSec: 336, audioFile: "/higedan-audio/pretender.opus.b64", audioParts: 2 },
+  { id: "higedan-subtitle", group: "higedan", title: "Subtitle", bpm: 130, durationSec: 306, audioFile: "/higedan-audio/subtitle.opus.b64", audioParts: 2 },
+  { id: "higedan-i-love", group: "higedan", title: "I LOVE...", bpm: 129, durationSec: 288, audioFile: "/higedan-audio/i-love.opus.b64", audioParts: 2 },
+  { id: "higedan-115man-kiro-no-film", group: "higedan", title: "115万キロのフィルム", bpm: 97, durationSec: 324, audioFile: "/higedan-audio/115man-kiro-no-film.opus.b64", audioParts: 2 },
+  { id: "higedan-mixed-nuts", group: "higedan", title: "ミックスナッツ", bpm: 150, durationSec: 229, audioFile: "/higedan-audio/mixed-nuts.opus.b64" },
+  { id: "higedan-shukumei", group: "higedan", title: "宿命", bpm: 109.3, durationSec: 283, audioFile: "/higedan-audio/shukumei.opus.b64", audioParts: 2 },
+  { id: "higedan-cry-baby", group: "higedan", title: "Cry Baby", bpm: 100, durationSec: 240, audioFile: "/higedan-audio/cry-baby.opus.b64" },
+  { id: "higedan-yesterday", group: "higedan", title: "イエスタデイ", bpm: 130, durationSec: 300, audioFile: "/higedan-audio/yesterday.opus.b64", audioParts: 2 },
+  { id: "higedan-no-doubt", group: "higedan", title: "ノーダウト", bpm: 150, durationSec: 199, audioFile: "/higedan-audio/no-doubt.opus.b64" },
+  { id: "higedan-tattoo", group: "higedan", title: "TATTOO", bpm: 97, durationSec: 296, audioFile: "/higedan-audio/tattoo.opus.b64", audioParts: 2 },
+  { id: "higedan-laughter", group: "higedan", title: "Laughter", bpm: 120, durationSec: 380, audioFile: "/higedan-audio/laughter.opus.b64", audioParts: 2 },
+  { id: "higedan-universe", group: "higedan", title: "Universe", bpm: 93, durationSec: 334, audioFile: "/higedan-audio/universe.opus.b64", audioParts: 2 },
+  { id: "higedan-hello", group: "higedan", title: "HELLO", bpm: 127, durationSec: 294, audioFile: "/higedan-audio/hello.opus.b64", audioParts: 2 },
+  { id: "higedan-soul-soup", group: "higedan", title: "SOULSOUP", bpm: 144, durationSec: 314, audioFile: "/higedan-audio/soul-soup.opus.b64", audioParts: 2 },
+  { id: "higedan-chessboard", group: "higedan", title: "Chessboard", bpm: 82, durationSec: 346, audioFile: "/higedan-audio/chessboard.opus.b64", audioParts: 2 },
+  { id: "higedan-anarchy", group: "higedan", title: "Anarchy", bpm: 134, durationSec: 267, audioFile: "/higedan-audio/anarchy.opus.b64", audioParts: 2 },
+];
+
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
 export const RHYTHM_SONGS: RhythmSong[] = [
@@ -582,6 +610,7 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...RIIZE_RHYTHM_SONGS,
   ...LESSERA_RHYTHM_SONGS,
   ...INMUKING_RHYTHM_SONGS,
+  ...HIGEDAN_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -609,6 +638,22 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "higedan-pretender": { durationSec: 315, offsetMs: 190 },
+  "higedan-subtitle": { durationSec: 295, offsetMs: 315 },
+  "higedan-i-love": { durationSec: 267, offsetMs: 195 },
+  "higedan-115man-kiro-no-film": { durationSec: 306, offsetMs: 575 },
+  "higedan-mixed-nuts": { durationSec: 218, offsetMs: 395 },
+  "higedan-shukumei": { durationSec: 275, offsetMs: 0 },
+  "higedan-cry-baby": { durationSec: 235, offsetMs: 10 },
+  "higedan-yesterday": { durationSec: 294, offsetMs: 115 },
+  "higedan-no-doubt": { durationSec: 198, offsetMs: 10 },
+  "higedan-tattoo": { durationSec: 277, offsetMs: 310 },
+  "higedan-laughter": { durationSec: 345, offsetMs: 220 },
+  "higedan-universe": { durationSec: 311, offsetMs: 425 },
+  "higedan-hello": { durationSec: 276, offsetMs: 5 },
+  "higedan-soul-soup": { durationSec: 309, offsetMs: 135 },
+  "higedan-chessboard": { durationSec: 313, offsetMs: 365 },
+  "higedan-anarchy": { durationSec: 254, offsetMs: 30 },
   "a2o-neon": { durationSec: 203, offsetMs: 185 },
   "a2o-superstar": { durationSec: 243, offsetMs: 295 },
   "a2o-dancing-in-the-dark": { durationSec: 163, offsetMs: 340 },
@@ -1627,6 +1672,22 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "h2h-the-chase": 32.5,
   "hana-rose": 85.0,
   "hana-slidin": 69.5,
+  "higedan-115man-kiro-no-film": 204.0,
+  "higedan-anarchy": 64.5,
+  "higedan-chessboard": 222.5,
+  "higedan-cry-baby": 189.5,
+  "higedan-hello": 159.5,
+  "higedan-i-love": 189.0,
+  "higedan-laughter": 257.0,
+  "higedan-mixed-nuts": 183.0,
+  "higedan-no-doubt": 106.0,
+  "higedan-pretender": 245.0,
+  "higedan-shukumei": 216.0,
+  "higedan-soul-soup": 202.0,
+  "higedan-subtitle": 270.0,
+  "higedan-tattoo": 244.0,
+  "higedan-universe": 285.0,
+  "higedan-yesterday": 272.0,
   "i-got-your-back": 74.0,
   "ichijo-yuu-tamagawa": 174.0,
   "iconic-by-mistake": 90.0,

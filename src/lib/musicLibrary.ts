@@ -35,6 +35,7 @@ import { YOASOBI_SONGS } from "./yoasobiBgm";
 import { RIIZE_SONGS } from "./riizeBgm";
 import { LESSERA_SONGS } from "./lesseraBgm";
 import { INMUKING_SONGS } from "./inmukingBgm";
+import { HIGEDAN_SONGS } from "./higedanBgm";
 
 export type MusicArtistId =
   | "illit"
@@ -62,7 +63,8 @@ export type MusicArtistId =
   | "riize"
   | "lessera"
   | "inmuking"
-  | "yena";
+  | "yena"
+  | "higedan";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -259,6 +261,13 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     gradient: "linear-gradient(135deg, #f472b6, #fb7185)",
     blurb: "「SMILEY」「SMARTPHONE」「Hate Rodrigo」「NEMONEMO」など 7 曲、原曲音源で聴けます。",
   },
+  {
+    id: "higedan",
+    name: "Official髭男dism",
+    color: "#ea580c",
+    gradient: "linear-gradient(135deg, #ea580c, #7c2d12)",
+    blurb: "「Pretender」「Subtitle」「I LOVE...」「ミックスナッツ」など 16 曲、原曲音源で聴けます。",
+  },
 ];
 
 export function getMusicArtist(id: MusicArtistId): MusicArtist {
@@ -272,7 +281,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 = 215)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 + ヒゲダン人気曲 16 = 231)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
@@ -300,6 +309,7 @@ export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(RIIZE_SONGS, "riize"),
   ...withArtist(LESSERA_SONGS, "lessera"),
   ...withArtist(INMUKING_SONGS, "inmuking"),
+  ...withArtist(HIGEDAN_SONGS, "higedan"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */
