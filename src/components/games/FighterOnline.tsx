@@ -5716,6 +5716,45 @@ function SteveHudRow({ data, align }: { data: SteveHud; align?: "left" | "right"
   );
 }
 
+
+// ---- セフィロスの片翼の天使 HUD (本家): 発動中は残りポイント、
+// 未発動は発動%までの進み具合を表示する (Steve HUD と同型)。
+type WingHud = {
+  winged: boolean;
+  activationPct: number;
+  points: number;
+  damage: number;
+};
+
+function wingHudData(f: MatchState["fighters"][number]): WingHud | null {
+  if (f.charId !== "sephiroth") return null;
+  return {
+    winged: f.winged,
+    activationPct: f.wingedActivationPct,
+    points: f.wingPoints,
+    damage: f.damage,
+  };
+}
+
+function WingHudRow({ data, align }: { data: WingHud; align?: "left" | "right" }) {
+  const pct = data.winged
+    ? Math.max(0, Math.min(100, (data.points / 110) * 100))
+    : data.activationPct > 0
+      ? Math.max(0, Math.min(100, (data.damage / data.activationPct) * 100))
+      : 0;
+  return (
+    <div className={`mt-1 flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
+      <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+        <span className={data.winged ? "text-violet-300" : "text-white/70"}>✦</span>
+        {data.winged ? `片翼 ${Math.round(data.points)}` : `片翼 ${Math.round(data.activationPct)}%`}
+      </span>
+      <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
+        <span className="block h-full rounded-full bg-violet-400 transition-all" style={{ width: `${pct}%` }} />
+      </span>
+    </div>
+  );
+}
+
 // ---- ファイターの公式レンダー画像 ----
 // public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
 // GitHub への push はバイナリを送れないためテキスト化してある)。初回描画時に
@@ -6502,6 +6541,7 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
   mario: 60.6, link: 56.7, pikachu: 48.2, kirby: 42.8, donkeyKong: 61.6,
   fox: 48.7, krool: 60.1, steve: 30.9, kazuya: 39.3, bowser: 62.6,
   ganondorf: 63.3, falcon: 57.1, marth: 59.2, yoshi: 47.4, samus: 44.2,
+  sephiroth: 59.0, // 未実測・仮置き (マルス並み。公式レンダーの実測値で置き換えること)。
 };
 
 function drawCharacter(
@@ -9714,6 +9754,7 @@ const SERIES_MARK: Record<string, string> = {
   "ドンキーコング": "DK", "スターフォックス": "☆", "マインクラフト": "▦",
   "鉄拳": "拳", "メトロイド": "◎", "F-ZERO": "F", "ヨッシー": "Y",
   "ファイアーエムブレム": "剣",
+  "ファイナルファンタジー": "✦",
 };
 
 /** シリーズシンボルのバッジ (丸い台座にマーク1文字)。 */
@@ -10217,7 +10258,7 @@ export default function FighterOnline() {
     setPadMapping(next);
     savePadMapping(next);
   };
-  const [hud, setHud] = useState<{ p1: { name: string; damage: number; hp: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number; attacksThrown: number; attacksHit: number; maxHitDealt: number; groundTime: number; airTime: number; rage: boolean; eyeGlow: boolean; nearHud: boolean }; p2: { name: string; damage: number; hp: number; stocks: number; steve: SteveHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number; attacksThrown: number; attacksHit: number; maxHitDealt: number; groundTime: number; airTime: number; rage: boolean; eyeGlow: boolean; nearHud: boolean }; staminaHp: number; time: number; fightTime: number; over: boolean; timeoutWin: boolean; lastKoDamage: number; lastKoSlot: number; ko: { loser: number; seq: number; age: number } | null } | null>(null);
+  const [hud, setHud] = useState<{ p1: { name: string; damage: number; hp: number; stocks: number; steve: SteveHud | null; wing: WingHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number; attacksThrown: number; attacksHit: number; maxHitDealt: number; groundTime: number; airTime: number; rage: boolean; eyeGlow: boolean; nearHud: boolean }; p2: { name: string; damage: number; hp: number; stocks: number; steve: SteveHud | null; wing: WingHud | null; charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number; attacksThrown: number; attacksHit: number; maxHitDealt: number; groundTime: number; airTime: number; rage: boolean; eyeGlow: boolean; nearHud: boolean }; staminaHp: number; time: number; fightTime: number; over: boolean; timeoutWin: boolean; lastKoDamage: number; lastKoSlot: number; ko: { loser: number; seq: number; age: number } | null } | null>(null);
   // P0-B: サーバーからの回線統計 (2秒ごと)。HUD の RTT・遅延・品質表示用。
   // hud とは別 state (netstats は state チャンネルとは別経路で届く)。
   const [net, setNet] = useState<FighterNetStats | null>(null);
@@ -10546,8 +10587,8 @@ export default function FighterOnline() {
           // fightTime は毎ティック変わるため変更検出には入れない (over の反転で最終値が入る)。
           // O-HP: 体力制の残り HP (hp) とルールの staminaHp。% 制では hp = 0・staminaHp = 0。
           // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
-          p1: { name: state.fighters[0].name, damage: state.fighters[0].damage, hp: state.fighters[0].hp ?? 0, stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]), charId: state.fighters[0].charId, kos: state.fighters[0].kos, koCount: state.fighters[0].koCount, dealt: state.fighters[0].dealt, taken: state.fighters[0].taken, sd: ex.sds[0], attacksThrown: state.fighters[0].attacksThrown, attacksHit: state.fighters[0].attacksHit, maxHitDealt: state.fighters[0].maxHitDealt, groundTime: state.fighters[0].groundTime, airTime: state.fighters[0].airTime, rage: isRaging(state.fighters[0]), eyeGlow: eyeGlowFor(state.fighters[0]), nearHud: fighterBehindMeter(state.fighters[0], camRef.current, "left") || fighterBehindMeter(state.fighters[1], camRef.current, "left") },
-          p2: { name: state.fighters[1].name, damage: state.fighters[1].damage, hp: state.fighters[1].hp ?? 0, stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]), charId: state.fighters[1].charId, kos: state.fighters[1].kos, koCount: state.fighters[1].koCount, dealt: state.fighters[1].dealt, taken: state.fighters[1].taken, sd: ex.sds[1], attacksThrown: state.fighters[1].attacksThrown, attacksHit: state.fighters[1].attacksHit, maxHitDealt: state.fighters[1].maxHitDealt, groundTime: state.fighters[1].groundTime, airTime: state.fighters[1].airTime, rage: isRaging(state.fighters[1]), eyeGlow: eyeGlowFor(state.fighters[1]), nearHud: fighterBehindMeter(state.fighters[0], camRef.current, "right") || fighterBehindMeter(state.fighters[1], camRef.current, "right") },
+          p1: { name: state.fighters[0].name, damage: state.fighters[0].damage, hp: state.fighters[0].hp ?? 0, stocks: state.fighters[0].stocks, steve: steveHudData(state.fighters[0]), wing: wingHudData(state.fighters[0]), charId: state.fighters[0].charId, kos: state.fighters[0].kos, koCount: state.fighters[0].koCount, dealt: state.fighters[0].dealt, taken: state.fighters[0].taken, sd: ex.sds[0], attacksThrown: state.fighters[0].attacksThrown, attacksHit: state.fighters[0].attacksHit, maxHitDealt: state.fighters[0].maxHitDealt, groundTime: state.fighters[0].groundTime, airTime: state.fighters[0].airTime, rage: isRaging(state.fighters[0]), eyeGlow: eyeGlowFor(state.fighters[0]), nearHud: fighterBehindMeter(state.fighters[0], camRef.current, "left") || fighterBehindMeter(state.fighters[1], camRef.current, "left") },
+          p2: { name: state.fighters[1].name, damage: state.fighters[1].damage, hp: state.fighters[1].hp ?? 0, stocks: state.fighters[1].stocks, steve: steveHudData(state.fighters[1]), wing: wingHudData(state.fighters[1]), charId: state.fighters[1].charId, kos: state.fighters[1].kos, koCount: state.fighters[1].koCount, dealt: state.fighters[1].dealt, taken: state.fighters[1].taken, sd: ex.sds[1], attacksThrown: state.fighters[1].attacksThrown, attacksHit: state.fighters[1].attacksHit, maxHitDealt: state.fighters[1].maxHitDealt, groundTime: state.fighters[1].groundTime, airTime: state.fighters[1].airTime, rage: isRaging(state.fighters[1]), eyeGlow: eyeGlowFor(state.fighters[1]), nearHud: fighterBehindMeter(state.fighters[0], camRef.current, "right") || fighterBehindMeter(state.fighters[1], camRef.current, "right") },
           staminaHp: state.staminaHp ?? 0,
           time: state.time, fightTime: state.fightTime, over: state.over, timeoutWin: state.timeoutWin, lastKoDamage: state.lastKoDamage ?? 0, lastKoSlot: state.lastKoSlot ?? -1,
           // 直近の KO (HUD の % バースト / 勝者の炎用。age は秒)。
@@ -12810,6 +12851,7 @@ export default function FighterOnline() {
                 </span>
               )}
               {hud?.p1.steve ? <SteveHudRow data={hud.p1.steve} /> : null}
+              {hud?.p1.wing ? <WingHudRow data={hud.p1.wing} /> : null}
             </div>
             <div ref={chip2Ref} className="relative flex-1 overflow-hidden rounded-xl bg-white/10 px-3 py-2 text-right transition-opacity duration-200" style={{ borderTop: `3px solid ${COLORS[1]}`, opacity: hud?.p2.nearHud ? 0.45 : 1 }}>
               {/* V-H19: シリーズシンボルの透かし (本家のメーターはシリーズシンボルの上に重なる)。 */}
@@ -12895,6 +12937,7 @@ export default function FighterOnline() {
                 </span>
               )}
               {hud?.p2.steve ? <SteveHudRow data={hud.p2.steve} align="right" /> : null}
+              {hud?.p2.wing ? <WingHudRow data={hud.p2.wing} align="right" /> : null}
             </div>
           </div>
 

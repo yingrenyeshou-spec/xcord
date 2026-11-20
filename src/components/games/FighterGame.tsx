@@ -2967,6 +2967,45 @@ function SteveHudRow({ data, align }: { data: SteveHud; align?: "left" | "right"
   );
 }
 
+
+// ---- セフィロスの片翼の天使 HUD (本家): 発動中は残りポイント、
+// 未発動は発動%までの進み具合を表示する (Steve HUD と同型)。
+type WingHud = {
+  winged: boolean;
+  activationPct: number;
+  points: number;
+  damage: number;
+};
+
+function wingHudData(f: MatchState["fighters"][number]): WingHud | null {
+  if (f.charId !== "sephiroth") return null;
+  return {
+    winged: f.winged,
+    activationPct: f.wingedActivationPct,
+    points: f.wingPoints,
+    damage: f.damage,
+  };
+}
+
+function WingHudRow({ data, align }: { data: WingHud; align?: "left" | "right" }) {
+  const pct = data.winged
+    ? Math.max(0, Math.min(100, (data.points / 110) * 100))
+    : data.activationPct > 0
+      ? Math.max(0, Math.min(100, (data.damage / data.activationPct) * 100))
+      : 0;
+  return (
+    <div className={`mt-1 flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
+      <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+        <span className={data.winged ? "text-violet-300" : "text-white/70"}>✦</span>
+        {data.winged ? `片翼 ${Math.round(data.points)}` : `片翼 ${Math.round(data.activationPct)}%`}
+      </span>
+      <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
+        <span className="block h-full rounded-full bg-violet-400 transition-all" style={{ width: `${pct}%` }} />
+      </span>
+    </div>
+  );
+}
+
 // ---- ファイターの公式レンダー画像 ----
 // public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
 // GitHub への push はバイナリを送れないためテキスト化してある)。初回描画時に
@@ -3831,6 +3870,7 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
   mario: 60.6, link: 56.7, pikachu: 48.2, kirby: 42.8, donkeyKong: 61.6,
   fox: 48.7, krool: 60.1, steve: 30.9, kazuya: 39.3, bowser: 62.6,
   ganondorf: 63.3, falcon: 57.1, marth: 59.2, yoshi: 47.4, samus: 44.2,
+  sephiroth: 59.0, // 未実測・仮置き (マルス並み。公式レンダーの実測値で置き換えること)。
 };
 
 function drawCharacter(
@@ -10153,11 +10193,11 @@ export default function FighterGame() {
     return {
       // O-HP: 体力制の残り HP (hp) とルールの staminaHp。% 制では hp = 0・staminaHp = 0。
       // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
-      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left") },
-      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right") },
+      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left") },
+      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right") },
       // S-NEW24: 3〜4人乱闘の HUD 用に全員分も載せる (p1/p2 は従来の互換用)。
       // nearHud は偶数番が左メーター・奇数番が右メーターの裏にいるかで見る。
-      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, charId: f.charId, steve: steveHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")) })),
+      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")) })),
       staminaHp: m.staminaHp ?? 0,
       over: m.over,
       winner: m.winner,
@@ -11383,6 +11423,7 @@ export default function FighterGame() {
     "ドンキーコング": "DK", "スターフォックス": "☆", "マインクラフト": "▦",
     "鉄拳": "拳", "メトロイド": "◎", "F-ZERO": "F", "ヨッシー": "Y",
     "ファイアーエムブレム": "剣",
+    "ファイナルファンタジー": "✦",
   };
 
   /** シリーズシンボルのバッジ (丸い台座にマーク1文字)。 */
@@ -11466,7 +11507,7 @@ export default function FighterGame() {
         {hoverChar === ch.id && ((pickSlot === "p1" && !isP1) || (pickSlot === "p2" && !isP2)) && (
           <span className="pointer-events-none absolute -right-1 -top-2 z-10 opacity-90"><HandCursor color={pickSlot === "p1" ? PLAYER_COLORS[0] : mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1]} size={30} /></span>
         )}
-        <PortraitCanvas charId={ch.id} size={76} face />
+        <PortraitCanvas charId={ch.id} size={64} face />
         <span className="fg-font text-xs font-black leading-none text-white">{ch.name}</span>
         <span className="text-[10px] font-bold leading-none text-white/50">{SERIES_MARK[CHAR_SERIES[ch.id]] ?? "?"} {CHAR_SERIES[ch.id]}</span>
         {/* V-T1c: 通算 KO スター (本家のセレクト画面の KO スター。5 個まで表示し、6 個以上は ×N)。 */}
@@ -11823,7 +11864,7 @@ export default function FighterGame() {
                   </>
                 )}
               </div>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-5 gap-2">
                 {CHARACTER_LIST.map((ch) => charCell(ch, () => pickChar(ch.id)))}
                 <button
                   key="random"
@@ -12602,6 +12643,7 @@ export default function FighterGame() {
                 />
               </div>
               {s.data.charId === "steve" && s.data.steve ? <SteveHudRow data={s.data.steve} /> : null}
+              {s.data.charId === "sephiroth" && s.data.wing ? <WingHudRow data={s.data.wing} /> : null}
             </div>
             );
           })}
