@@ -50,7 +50,7 @@ export default function PostEmbed({ postId }: { postId: string }) {
       {data.content && (
         <div className={`mt-1 text-sm whitespace-pre-wrap break-words ${data.aiAnswer ? "font-semibold line-clamp-2" : "line-clamp-3"}`}>{data.content}</div>
       )}
-      {image && <img src={image} alt="" className="mt-2 max-h-52 w-full object-cover rounded-md" />}
+      {image && <img loading="lazy" src={image} alt="" className="mt-2 max-h-52 w-full object-cover rounded-md" />}
       <div className="mt-2 flex items-center gap-4 text-[11px] text-muted">
         <span className="inline-flex items-center gap-1"><MessageCircle size={12} /> {formatCount(data.counts?.replies || 0)}</span>
         <span className="inline-flex items-center gap-1"><Repeat2 size={12} /> {formatCount(data.counts?.reposts || 0)}</span>

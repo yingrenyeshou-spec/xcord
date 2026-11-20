@@ -240,7 +240,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
               : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"} ${isMuted ? "opacity-50 grayscale" : ""}`}
             aria-label={s.name}
           >
-            {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+            {s.iconUrl ? <img loading="lazy" src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
             {mentionCount > 0 && (
               <span className="rail-mention-badge animate-scale-in">
                 {mentionCount > 99 ? "99+" : mentionCount}
@@ -293,7 +293,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
                   <span className="grid grid-cols-2 gap-[2px] w-8 h-8 md:w-9 md:h-9">
                     {miniIcons.map((s: any) => (
                       s.iconUrl ? (
-                        <img key={s.id} src={s.iconUrl} className="w-full h-full rounded-[3px] object-cover" alt="" />
+                        <img loading="lazy" key={s.id} src={s.iconUrl} className="w-full h-full rounded-[3px] object-cover" alt="" />
                       ) : (
                         <span key={s.id} className="w-full h-full rounded-[3px] bg-tertiary text-white flex items-center justify-center text-[8px] md:text-[10px] font-bold">
                           {s.name.slice(0, 1).toUpperCase()}
@@ -356,7 +356,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
                   {sec.items.map((s: any, i: number) => (
                     <div key={s.id} className="flex items-center gap-2 bg-tertiary rounded-xl px-2 py-1.5">
                       <span className="w-8 h-8 rounded-lg accent-bg text-white flex items-center justify-center text-xs font-bold shrink-0 overflow-hidden">
-                        {s.iconUrl ? <img src={s.iconUrl} className="w-full h-full object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+                        {s.iconUrl ? <img loading="lazy" src={s.iconUrl} className="w-full h-full object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
                       </span>
                       <span className="flex-1 min-w-0 text-sm font-medium truncate" title={s.name}>{s.name}</span>
                       <select

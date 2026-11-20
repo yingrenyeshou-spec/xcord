@@ -77,7 +77,7 @@ function rankBadge(rank: number) {
 
 function Avatar({ entry }: { entry: Entry }) {
   if (entry.avatarUrl) {
-    return <img src={entry.avatarUrl} alt="" className="w-8 h-8 rounded-full object-cover shrink-0" />;
+    return <img loading="lazy" src={entry.avatarUrl} alt="" className="w-8 h-8 rounded-full object-cover shrink-0" />;
   }
   return (
     <span className="w-8 h-8 rounded-full bg-accent/20 text-accent font-bold flex items-center justify-center shrink-0">

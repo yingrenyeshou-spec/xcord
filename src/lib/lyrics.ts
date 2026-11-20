@@ -15,7 +15,7 @@ export type LyricsData =
   | { kind: "plain"; lines: string[] };
 
 /** 歌詞ファイルのキャッシュバスター。歌詞の中身を差し替えたら上げる。 */
-const LYRICS_VERSION = "lyrics1";
+const LYRICS_VERSION = "lyrics2";
 
 /** 音源ファイル側に余分なイントロがあり、歌詞が早く出る曲の補正 (ms)。
  * h2h-iconic-heart-jp: 実音源 232.7s に対し公式 189s。エンベロープ相互相関で

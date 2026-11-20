@@ -563,7 +563,7 @@ export default function PostCard({
         <div className="flex gap-3">
           <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
             <div className={`${size === "large" ? "w-14 h-14 text-lg" : "w-10 h-10"} rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden`}>
-              {post.author.avatarUrl ? <img src={optimizedAvatarUrl(post.author.avatarUrl, size === "large" ? 56 : 40)} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
+              {post.author.avatarUrl ? <img loading="lazy" src={optimizedAvatarUrl(post.author.avatarUrl, size === "large" ? 56 : 40)} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
             </div>
           </Link>
           <div className="flex-1 min-w-0">

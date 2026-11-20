@@ -41,7 +41,7 @@ export default function RoleIcon({
   if (CUSTOM_EMOJI_RE.test(icon)) {
     if (!customUrl) return null;
     return (
-      <img
+      <img loading="lazy"
         src={customUrl}
         alt={icon}
         title={role?.name}

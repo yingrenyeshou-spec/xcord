@@ -101,5 +101,5 @@ observer?.disconnect();
 
 if (failed) return null;
 if (!url) return <span ref={holderRef} className={className} aria-hidden="true" />;
-return <img src={url} alt={alt} onError={() => setFailed(true)} className={className} />;
+return <img loading="lazy" src={url} alt={alt} onError={() => setFailed(true)} className={className} />;
 }

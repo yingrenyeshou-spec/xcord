@@ -622,7 +622,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "h2h-flutter": { durationSec: 182, offsetMs: 1500 },
   "h2h-focus": { durationSec: 174, bpm: 130 },
   "h2h-iconic-heart": { offsetMs: 6500 },
-  "h2h-iconic-heart-jp": { durationSec: 186, offsetMs: 200 },
+  "h2h-iconic-heart-jp": { durationSec: 188, offsetMs: 400 },
   "h2h-lemon-tang": { durationSec: 161, offsetMs: 1420 },
   "h2h-lemon-tang-jp": { durationSec: 161, offsetMs: 1200 },
   "h2h-moonride": { durationSec: 174, offsetMs: 420 },
@@ -995,6 +995,48 @@ function ensureChordAndHold(
   }
 }
 
+/** 特別な音 (ウィンク等の効果音) に必ず置くノーツ。
+ * 音声時刻 (ms) で指定し、チャート時刻 = 音声時刻 - offsetMs に
+ * 変換する (オフセット変更に追従する) 。オンセット文字列は
+ * 曲内パーセンタイルで量子化されるため、静かなアウトロの
+ * 短い効果音はレベル 0 になり譜面に出ない。そんな音は
+ * ここで明示的に置く。ノーツは 1 個の真ん中レーン (lane 2) のタップのみ
+ * (指には限界があるため、無理な同時押し・連打にしない) 。
+ * - h2h-iconic-heart-jp: 曲の最後のウィンク音。音声実測で
+ *   185.662s に約 9.6kHz の短いパップがあることを確認。
+ *   韓国語版には同等のウィンク音はない (2026-11-20 調査) 。 */
+export const RHYTHM_SPECIAL_NOTES: Record<string, Array<{ audioTimeMs: number; lane: number }>> = {
+  "h2h-iconic-heart-jp": [{ audioTimeMs: 185662, lane: 2 }],
+};
+
+/** 特別ノーツを譜面の末尾に適用する。各特別ノーツについて:
+ * - 近く (±100ms = 16分1つ分) のノーツを除く
+ *   (特別ノーツとの連打にならないように。移動はしない) 。
+ * - 対象レーンを覆うホールドの体があればそれも除く
+ *   (ホールド中の同レーンタップは押せないため) 。
+ * - 同じ時刻・同レーンのノーツが既にあれば重ねて置かない。
+ * 密度キャップ・最低ノーツ数・単調性の後に呼ぶため、
+ * この処理でそれらは壊れない (1ノーツ増えるだけで、全難易度で同数) 。 */
+function applySpecialNotes(notes: RhythmNote[], song: RhythmSong, endMs: number): RhythmNote[] {
+  const specials = RHYTHM_SPECIAL_NOTES[song.id];
+  if (!specials || specials.length === 0) return notes;
+  const offsetMs = song.offsetMs ?? 0;
+  let out = notes;
+  for (const sp of specials) {
+    const t = sp.audioTimeMs - offsetMs;
+    if (t < 0 || t > endMs) continue;
+    if (out.some((n) => n.time === t && n.lane === sp.lane)) continue;
+    out = out.filter((n) => {
+      if (Math.abs(n.time - t) <= 100) return false;
+      if (n.lane === sp.lane && n.type === "hold" && n.endTime && n.time <= t && t <= n.endTime) return false;
+      return true;
+    });
+    out.push({ time: t, lane: sp.lane, type: "tap" });
+  }
+  out.sort((a, b) => a.time - b.time || a.lane - b.lane);
+  return out;
+}
+
 /** オンセット準拠の譜面生成 (2026-11-19 リズム感触ラウンド)。
  * 曲の実音声から測った 16 分ステップごとのオンセット強度
  * (src/lib/rhythmOnsets.ts、0..7) を使い、ノーツを実際の音の
@@ -1162,6 +1204,8 @@ function generateChartOnset(
     }
     notes.sort((a, b) => a.time - b.time || a.lane - b.lane);
   }
+  // 特別ノーツ (ウィンク音の真ん中レーンなど) を最後に置く。
+  notes = applySpecialNotes(notes, song, endMs);
   const taps = notes.filter((n) => n.type === "tap").length;
   const holds = notes.length - taps;
   const totalJudgments = taps + holds * 2;

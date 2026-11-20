@@ -46,7 +46,7 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, childre
             {(data?.users || []).slice(0, 12).map((u: any) => (
               <div key={u.id} className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-tertiary flex items-center justify-center text-[10px] font-bold overflow-hidden">
-                  {u.avatarUrl ? <img src={u.avatarUrl} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0]}
+                  {u.avatarUrl ? <img loading="lazy" src={u.avatarUrl} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0]}
                 </span>
                 <div className="flex-1 min-w-0 truncate">
                   <div className="font-medium inline-flex items-center gap-1">
@@ -105,7 +105,7 @@ export default function ReactionBar({
                 className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-md border transition-all press-scale
                   ${r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
                 {customUrl ? (
-                  <img src={customUrl} alt={r.emoji} title={r.emoji} className="emoji-btn-img" />
+                  <img loading="lazy" src={customUrl} alt={r.emoji} title={r.emoji} className="emoji-btn-img" />
                 ) : (
                   <span className="text-base leading-none">{r.emoji}</span>
                 )}

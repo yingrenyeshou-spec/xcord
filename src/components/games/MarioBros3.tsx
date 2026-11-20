@@ -6378,6 +6378,8 @@ export default function MarioBros3() {
   const [gameOverStage, setGameOverStage] = useState(0);
   const [startStage, setStartStage] = useState(0);
   const startStageRef = useRef(0);
+  /** タイトル画面で表示するステージのワールド (セーブのワールド。ユーザーが選ぶものではない)。 */
+  const [selWorld, setSelWorld] = useState(1);
   const [cleared, setCleared] = useState<string[]>(() => {
     try {
       const v = JSON.parse(localStorage.getItem(CLEARED_KEY) ?? "[]");
@@ -6622,8 +6624,21 @@ export default function MarioBros3() {
 
   // ゲームループ + キーボード
   // タイトル画面を開くたびにセーブを読み直す (「つづきから」ボタンの表示を最新に保つ)。
+  // 表示するステージのワールドもセーブのワールドに合わせる (そのワールドの 1 面を開始ステージにする)。
   useEffect(() => {
-    if (phase === "title") setSave(loadMarioSave());
+    if (phase === "title") {
+      const s = loadMarioSave();
+      setSave(s);
+      if (s) {
+        const w = parseInt(MARIO3_LEVELS[s.stageIdx].id.split("-")[0], 10) || 1;
+        setSelWorld(w);
+        const firstIdx = MARIO3_LEVELS.findIndex((lv) => lv.id.startsWith(`${w}-`));
+        if (firstIdx >= 0) {
+          setStartStage(firstIdx);
+          startStageRef.current = firstIdx;
+        }
+      }
+    }
   }, [phase]);
 
   // エンディング曲: 8-4 クリア画面 (最終ステージ) の表示中だけ Victory (本家
@@ -7054,59 +7069,16 @@ export default function MarioBros3() {
 
           {phase === "title" && (
             <div className="absolute inset-0 overflow-y-auto bg-black/55">
-              <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-3 p-4 text-center">
+              <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-2 p-3 text-center">
                 <h2 className="text-3xl font-black tracking-wide text-yellow-300 drop-shadow">
                   スーパーマリオブラザーズ3風
                 </h2>
                 <p className="text-sm text-white/85">
                   2ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
                 </p>
-                {/* ワールドマップ (ワールド別。クリア済みステージには ✓) */}
-                <div className="flex max-h-44 flex-col gap-1 overflow-y-auto px-1">
-                  {[1, 2].map((world) => (
-                    <div key={world} className="flex flex-wrap items-center justify-center gap-1.5">
-                      <span className="mr-1 w-10 text-left text-xs font-black text-yellow-300">
-                        W{world}
-                      </span>
-                      {MARIO3_LEVELS.map((lv, i) =>
-                        lv.id.startsWith(`${world}-`) ? (
-                          <button
-                            key={lv.id}
-                            type="button"
-                            onClick={(e) => {
-                              setStartStage(i);
-                              startStageRef.current = i;
-                              blurButton(e);
-                            }}
-                            className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
-                              startStage === i
-                                ? "bg-yellow-400 text-black"
-                                : "bg-white/15 hover:bg-white/25"
-                            }`}
-                          >
-                            {lv.id}
-                            {lv.id.endsWith("-F") && " 🏰"}
-                            {cleared.includes(lv.id) && (
-                              <span
-                                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
-                                title="クリア済み"
-                              >
-                                ✓
-                              </span>
-                            )}
-                          </button>
-                        ) : null,
-                      )}
-                    </div>
-                  ))}
-                </div>
-                <p className="text-xs text-white/60">
-                  {cleared.length > 0
-                    ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO3_LEVELS.length})`
-                    : "まだクリアしたステージはありません"}
-                </p>
-                {save && (
-                  <>
+                {/* スタートボタン (スクロールなしで見えるよう、タイトルの直下に置く) */}
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {save && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -7117,23 +7089,67 @@ export default function MarioBros3() {
                     >
                       ▶ つづきから
                     </button>
-                    <p className="text-xs text-white/70">
-                      {MARIO3_LEVELS[save.stageIdx].id}
-                      {save.checkpoint ? "（チェックポイント）" : "（ステージ最初）"}・スコア {save.score}・残機 {save.lives}
-                      {save.fire ? "・ファイア" : save.raccoon ? "・タヌキ" : save.big ? "・大きい" : ""}
-                    </p>
-                  </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      startGame(startStage);
+                      blurButton(e);
+                    }}
+                    className="rounded-xl bg-red-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-red-400"
+                  >
+                    {save ? "▶ はじめから" : "▶ スタート"}
+                  </button>
+                </div>
+                {save && (
+                  <p className="text-xs text-white/70">
+                    {MARIO3_LEVELS[save.stageIdx].id}
+                    {save.checkpoint ? "（チェックポイント）" : "（ステージ最初）"}・スコア {save.score}・残機 {save.lives}
+                    {save.fire ? "・ファイア" : save.raccoon ? "・タヌキ" : save.big ? "・大きい" : ""}
+                  </p>
                 )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    startGame(startStage);
-                    blurButton(e);
-                  }}
-                  className="rounded-xl bg-red-500 px-8 py-2.5 text-lg font-black shadow-lg hover:bg-red-400"
-                >
-                  {save ? "▶ はじめから" : "▶ スタート"}
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {MARIO3_LEVELS.map((lv, i) =>
+                    lv.id.startsWith(`${selWorld}-`) ? (
+                      <button
+                        key={lv.id}
+                        type="button"
+                        onClick={(e) => {
+                          setStartStage(i);
+                          startStageRef.current = i;
+                          blurButton(e);
+                        }}
+                        className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
+                          startStage === i
+                            ? "bg-yellow-400 text-black"
+                            : "bg-white/15 hover:bg-white/25"
+                        }`}
+                      >
+                        {lv.id}
+                        {lv.id.endsWith("-F") && " 🏰"}
+                        {cleared.includes(lv.id) && (
+                          <span
+                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                            title="クリア済み"
+                          >
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    ) : null,
+                  )}
+                </div>
+                <p className="text-xs text-white/60">
+                  {cleared.length > 0
+                    ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO3_LEVELS.length})`
+                    : "まだクリアしたステージはありません"}
+                </p>
+                {/* BGM 試聴・あそびかた (たたんでおく。開かなくても遊べる) */}
+                <details className="w-full max-w-md rounded-lg bg-white/10 px-3 py-1.5 text-left">
+                  <summary className="cursor-pointer text-center text-xs font-bold text-white/80">
+                    ♪ BGMをきく・あそびかた
+                  </summary>
+                  <div className="mt-2 flex flex-col items-center gap-2 text-center">
                 {/* BGM 試聴 (196U サウンドショーケース。タイトル画面で各テーマを聴ける。ミュート中は無効) */}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <span className="text-xs font-bold text-white/70">♪ BGMをきく</span>
@@ -7188,6 +7204,8 @@ export default function MarioBros3() {
                   キノコを取ると大きくなって1回だけ耐えられるよ。ワープ土管に入ると別のワールドへ行けるよ。
                 </p>
                 <p className="text-[11px] text-white/45">※ファンメイドのオリジナル描画ゲームです</p>
+                  </div>
+                </details>
               </div>
             </div>
           )}

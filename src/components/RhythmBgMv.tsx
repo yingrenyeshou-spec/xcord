@@ -3,6 +3,12 @@
 // MV がある曲だけ、映像だけを流す (音声は出さない。リズムゲームの音源が主)。
 // 再生位置は楽曲の <audio> に合わせる (RhythmGame.tsx の rAF ループが
 // ずれを補正する)。設定は localStorage に保存し、既定は ON。
+// MV とアルバム音源は同じ録音だが編集が違うため、映像の時刻は
+// 楽曲の時刻 + MV_OFFSET_SEC (曲ごとの開始オフセット) に合わせる。
+// オフセットは 2026-11-20 に MV 版とアルバム版の音声を RMS エンベロープの
+// 相互相関で実測した (例: ICONIC HEART は MV の 33.25 秒から曲が始まる)。
+// 曲中でオフセットが変わる曲 (Magnetic は +0.7s → +10.55s) もあり、
+// 単一オフセットでは曲の後半は数秒ずれる。背景の飾りとしては許容範囲。
 // 依存なし・Node でも動く (load/save・shouldSeekVideo の単体テスト用)。
 
 /**
@@ -14,6 +20,38 @@
  */
 export function rhythmMvSongId(songId: string, group: string): string {
   return songId.startsWith(`${group}-`) ? songId : `${group}-${songId}`;
+}
+
+/**
+ * MV 版の曲開始オフセット (秒)。映像の時刻 = 楽曲の時刻 + この値。
+ * MV はアルバム音源より長いイントロを持つことが多く (MV の尺は
+ * アルバムより 2〜91 秒長い)、オフセットなしでは映像が曲の
+ * イントロ部分を映したままになってしまう。2026-11-20 に MV 版と
+ * アルバム版の音声を RMS エンベロープの相互相関で実測した値。
+ * 載っていない曲は 0 (MV とアルバムの開始がほぼ同じ)。
+ * 注意: 曲中でオフセットが変わる曲もある (Magnetic は開始 +0.7s
+ * だが 130 秒付近で +10.55s、Supernova は +2.35s → +4.35s)。
+ * 単一オフセットでは後半は数秒ずれるが、背景の飾りとしては許容する。
+ */
+export const MV_OFFSET_SEC: Record<string, number> = {
+  "aespa-next-level": 8.0,
+  "aespa-supernova": 2.35,
+  "h2h-focus": 1.75,
+  "h2h-iconic-heart": 33.25,
+  "illit-cherish": 12.0,
+  "illit-magnetic": 0.7,
+  "ive-looks-can-kill": 13.9,
+  "newjeans-ditto": 0.3,
+  "newjeans-how-sweet": 11.9,
+  "newjeans-super-shy": 41.35,
+  "twice-cheer-up": 12.35,
+  "twice-tt": 27.1,
+  "twice-what-is-love": 3.65,
+};
+
+/** 曲の MV 開始オフセット (秒)。表に無い曲は 0。 */
+export function mvOffsetSec(mvSongId: string): number {
+  return MV_OFFSET_SEC[mvSongId] ?? 0;
 }
 
 /** 背景 MV のオン/オフの localStorage キー。 */
@@ -62,11 +100,17 @@ export function shouldSeekVideo(
 }
 
 /** 背景 MV が重いとみなす平均フレーム時間 (ms)。60fps なら約 16.7ms。
- * 40ms (25fps 相当) を 60 フレーム (約 1.5〜3 秒) 続けたら重いとみなす。
+ * 2026-11-20 変更: 40ms → 80ms、かつ BG_MV_HEAVY_WINDOWS 回連続で
+ * 超えたときだけ止める。40ms/1 回では学校の低スペック PC で開始
+ * 数秒で止まってしまい「背景が出ない」になった (ごみ PC ではゲーム
+ * 自体が 25fps 前後で動くため)。80ms (12.5fps 相当) が 2 回連続なら
+ * ゲーム自体がほぼ動いていないので、そのときだけ止める。
  * 判定は音 (audio.currentTime) から取るため、描画が重くても判定自体は
  * 正確だが、ノーツの動きがカクつくと叩きにくいので映像を止める。 */
-export const BG_MV_HEAVY_FRAME_MS = 40;
+export const BG_MV_HEAVY_FRAME_MS = 80;
 export const BG_MV_HEAVY_FRAMES = 60;
+/** 重さで止めるまでに必要な連続した重い窓の回数。 */
+export const BG_MV_HEAVY_WINDOWS = 2;
 
 /** 背景 MV の <video>。プレイフィールドの背面に敷く。
  * 音声は出さない (muted)。iOS でもインライン再生する (playsInline)。
@@ -94,6 +138,7 @@ export default function RhythmBgMv({
       muted
       playsInline
       preload="auto"
+      loop
       disablePictureInPicture
       aria-hidden="true"
       tabIndex={-1}

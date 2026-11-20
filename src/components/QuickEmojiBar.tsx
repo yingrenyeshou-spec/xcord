@@ -50,7 +50,7 @@ export default function QuickEmojiBar({
             title={`${q.emoji}(${q.count}回使用)`}
           >
             {custom ? (
-              <img
+              <img loading="lazy"
                 src={custom.imageUrl}
                 alt={name}
                 className="w-5 h-5 object-contain"

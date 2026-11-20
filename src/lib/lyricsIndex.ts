@@ -60,7 +60,7 @@ export const LYRICS_INDEX: Record<string, LyricsMeta> = {
   "h2h-candy-box-lover": { kind: "synced", lines: 58, firstMs: 6000, lastMs: 182000 },
   "h2h-flutter": { kind: "synced", lines: 59, firstMs: 10630, lastMs: 181960 },
   "h2h-focus": { kind: "synced", lines: 61, firstMs: 1230, lastMs: 175360 },
-  "h2h-iconic-heart": { kind: "synced", lines: 80, firstMs: 0, lastMs: 177080 },
+  "h2h-iconic-heart": { kind: "synced", lines: 68, firstMs: 16820, lastMs: 177940 },
   "h2h-iconic-heart-jp": { kind: "synced", lines: 80, firstMs: 0, lastMs: 177080 },
   "h2h-lemon-tang": { kind: "synced", lines: 60, firstMs: 0, lastMs: 161280 },
   "h2h-lemon-tang-jp": { kind: "synced", lines: 45, firstMs: 11970, lastMs: 161430 },

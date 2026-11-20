@@ -586,7 +586,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
         {emojis?.map((e: any) => (
           <div key={e.id} className="relative group">
             <div className="w-full aspect-square rounded-lg bg-tertiary flex items-center justify-center overflow-hidden relative" title={`:${e.name}:`}>
-              <img src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
+              <img loading="lazy" src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
               {(e.animated || /\.gif(\?|$)/i.test(e.imageUrl)) && (
                 <span className="absolute top-0.5 left-0.5 text-[9px] font-bold bg-black/60 text-white rounded px-1 py-px">アニメ</span>
               )}
