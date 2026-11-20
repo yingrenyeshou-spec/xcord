@@ -4,18 +4,23 @@
  * The restore is intentionally opt-in: XCORD_AUTO_RESTORE=true.
  * It restores the newest per-table snapshot, then replays newer change events.
  * A marker table makes the operation idempotent across Render restarts.
- * 2026-11-18: イベントリプレイは**新しいものから**処理し、処理済みの境目を
- * 進捗テーブルに記録する (再開可能)。B2 の無料枠 (Class B 2,500件/日) では
- * 全イベント (約3,600件) を1回で落とし切れず、古い順だと新しい投稿に
- * 決して届かないため。新しい順なら、上限に当たっても最新の投稿から戻り、
- * 翌日は続きから再開して収束する。
+ * 2026-11-18: イベントリプレイは**新しいものから**処理していた (B2 の無料枠
+ * Class B 2,500件/日では全イベント約3,600件を1回で落とし切れず、古い順だと
+ * 新しい投稿に決して届かないため)。しかし新しい順のまま盲目的に上書きすると、
+ * 複数ファイルにまたがる更新で最終状態が古い内容に戻り、削除した投稿が復活する
+ * (2026-11-20 隔離DBテストで再現)。そのため 2026-11-20 から**古い順
+ * (時系列順) に再生する**。予算切れで止まっても境目から再開し、完了マーカーが
+ * 付くのは全ファイル処理後だけなので、最終状態は時系列再生と一致する。
+ * 途中のDBは「古い分まで正しい」状態になる (新しい投稿の復旧は翌日以降に回る)。
  * 2026-11-19: 復旧が収束しなかった原因への対策。
  *  (a) スナップショット汚染: 新DBのワーカーも同じ prefix にスナップショットを
  *      書き続けるため、「最新スナップショット」は新DB(空)のものになってしまい、
- *      旧DBのデータが種にならない。B2_RESTORE_SNAPSHOT_CUTOFF(既定は
- *      2026-11-17T17:55Z=DB切替直前)より新しいスナップショットは使わない。
+ *      旧DBのデータが種にならない。cutoff より新しいスナップショットは使わない。
  *      さらに snapshotAt がライブ時刻だと全イベントが skip されてしまう問題も
- *      これで直る。次回DBを作り直すときは cutoff を作り直し直前に更新すること。
+ *      これで直る。cutoff は 2026-11-20 から自動導出する: _prisma_migrations の
+ *      最初の適用時刻 (≒このDBの作成時刻) の1分前。新DBのワーカーはその時刻より
+ *      前にスナップショットを書けないため、旧DBのものだけが選ばれる。
+ *      B2_RESTORE_SNAPSHOT_CUTOFF を指定すればそちらが優先される。
  *  (b) リトライループの浪費: 60秒ごとの再試行が毎回リスト+全スナップショット
  *      再DL+全行再投入し、その日の無料枠を食い潰していた。スナップショットは
  *      指紋(XcordRestoreProgress の 'snapshots' 行)が一致すればスキップし、
@@ -50,9 +55,44 @@ const BUDGET_ROW_PREFIX = "budget-";
 const DAILY_CLASS_B_BUDGET = Math.max(100, Number(process.env.B2_RESTORE_CLASS_B_BUDGET || 2000));
 // ダウンロード帯域の無料枠は 1GB/日。800MBで止める(安全マージン)。
 const DAILY_BYTES_BUDGET = Math.max(1024 * 1024, Number(process.env.B2_RESTORE_BYTES_BUDGET || 800 * 1024 * 1024));
-// DB切替の境目(既定: 新DB作成直前 2026-11-18 02:55 JST = 2026-11-17T17:55Z)。
-// これより新しいスナップショットは新DBのワーカーが書いたものなので使わない。
-const SNAPSHOT_CUTOFF = new Date(process.env.B2_RESTORE_SNAPSHOT_CUTOFF || "2026-11-17T17:55:00.000Z");
+// スナップショット選択の境目。これより新しいスナップショットは新DBのワーカーが
+// 書いたものなので使わない。既定は自動導出 (getSnapshotCutoff)。
+// 最終手段の固定値は 2026-11-18 のDB切替直前 (2026-11-17T17:55Z)。
+const SNAPSHOT_CUTOFF_FALLBACK = new Date("2026-11-17T17:55:00.000Z");
+let SNAPSHOT_CUTOFF = SNAPSHOT_CUTOFF_FALLBACK;
+// 境目の決定: 環境変数 > _prisma_migrations 最初の適用時刻-1分 > 固定既定値。
+// 新DBのワーカーは最初のマイグレーション適用より前にスナップショットを書けない
+// ため、自動導出で旧DBのスナップショットだけが選ばれる (次回DB作り直し時も
+// 日付の更新漏れが起きない)。
+async function getSnapshotCutoff() {
+  if (process.env.B2_RESTORE_SNAPSHOT_CUTOFF) {
+    const d = new Date(process.env.B2_RESTORE_SNAPSHOT_CUTOFF);
+    if (!Number.isNaN(d.getTime())) return { cutoff: d, source: "env B2_RESTORE_SNAPSHOT_CUTOFF" };
+    console.error(`[restore] B2_RESTORE_SNAPSHOT_CUTOFF is not a valid date: ${process.env.B2_RESTORE_SNAPSHOT_CUTOFF}; falling through to auto-derivation`);
+  }
+  try {
+    const rows = await prisma.$queryRawUnsafe(`SELECT MIN("started_at") AS "min" FROM "_prisma_migrations"`);
+    const min = rows?.[0]?.min ? new Date(rows[0].min) : null;
+    if (min && !Number.isNaN(min.getTime())) {
+      return { cutoff: new Date(min.getTime() - 60 * 1000), source: `auto (first migration ${min.toISOString()} minus 1m)` };
+    }
+  } catch (err) {
+    console.error(`[restore] snapshot cutoff auto-derivation failed (using fallback): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return { cutoff: SNAPSHOT_CUTOFF_FALLBACK, source: "fallback 2026-11-17T17:55:00.000Z" };
+}
+// DBが「まっさら」かどうか (復旧マーカー無し かつ Post が0件)。
+// 判定不能な場合 (DB到達不能など) は false を返す = 致命扱いしない (劣化起動を維持)。
+async function isFreshDb() {
+  try {
+    const marker = await prisma.$queryRawUnsafe(`SELECT 1 FROM ${quoteIdent(MARKER_TABLE)} WHERE "id" = 'b2-logical-restore-v1' LIMIT 1`);
+    if (marker.length) return false;
+    const rows = await prisma.$queryRawUnsafe(`SELECT COUNT(*) AS "n" FROM "Post"`);
+    return Number(rows?.[0]?.n || 0) === 0;
+  } catch {
+    return false;
+  }
+}
 // スナップショットの基準時刻はキー時刻から10分引いて使う(再適用は冪等なので安全側)。
 const SNAPSHOT_AT_MARGIN_MS = 10 * 60 * 1000;
 
@@ -156,7 +196,10 @@ async function listObjects(budget) {
   } while (token);
   return out;
 }
-async function downloadJsonlGz(key, budget) {
+// hasHeader: スナップショットは先頭行がヘッダー、イベントはヘッダー無し。
+// (2026-11-20 修正: 従来は常に先頭行をヘッダー扱いにしていたため、
+// イベントファイルの先頭1件が毎回捨てられていた。)
+async function downloadJsonlGz(key, budget, hasHeader) {
   if (budget.tx + 1 > DAILY_CLASS_B_BUDGET) {
     throw new BudgetStop(`daily Class B budget reached (${budget.tx}/${DAILY_CLASS_B_BUDGET}); stopping, will resume tomorrow`);
   }
@@ -173,7 +216,7 @@ async function downloadJsonlGz(key, budget) {
   budget.bytes += buf.length;
   const text = gunzipSync(buf).toString("utf8");
   const lines = text.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
-  return { header: lines[0], rows: lines.slice(1) };
+  return { header: hasHeader ? lines[0] : null, rows: hasHeader ? lines.slice(1) : lines };
 }
 function quoteIdent(value) { return `"${String(value).replace(/"/g, '""')}"`; }
 function tableNameFromSnapshot(key) { return key.slice(key.lastIndexOf("/") + 1).replace(/\.jsonl\.gz$/, ""); }
@@ -234,20 +277,22 @@ async function main() {
     return;
   }
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS ${quoteIdent(MARKER_TABLE)} ("id" TEXT PRIMARY KEY, "completedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
-  // 進捗テーブル: イベントリプレイの境目 (処理済みのうち最も古いファイルのキー)。
-  // 新しい順に処理するため、境目より新しいファイルは処理済み、古いものが残り。
+  // 進捗テーブル: イベントリプレイの境目 (処理済みのうち最も新しいファイルのキー)。
+  // 古い順に処理するため、境目より古いファイルは処理済み、新しいものが残り。
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS ${quoteIdent(PROGRESS_TABLE)} ("id" TEXT PRIMARY KEY, "lastEventKey" TEXT NOT NULL, "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
   const marker = await prisma.$queryRawUnsafe(`SELECT 1 FROM ${quoteIdent(MARKER_TABLE)} WHERE "id" = 'b2-logical-restore-v1' LIMIT 1`);
   if (marker.length) {
     console.log("[restore] already completed; skipping");
     return;
   }
+  const resolved = await getSnapshotCutoff();
+  SNAPSHOT_CUTOFF = resolved.cutoff;
   const budget = { tx: await readBudgetTx(), bytes: 0 };
   if (budget.tx >= DAILY_CLASS_B_BUDGET) {
     console.log(`[restore] daily Class B budget already used (${budget.tx}/${DAILY_CLASS_B_BUDGET}); skipping B2 work today, will resume tomorrow`);
     return;
   }
-  console.log(`[restore] starting (daily Class B budget ${DAILY_CLASS_B_BUDGET}, already used ${budget.tx}; snapshot cutoff ${SNAPSHOT_CUTOFF.toISOString()})`);
+  console.log(`[restore] starting (daily Class B budget ${DAILY_CLASS_B_BUDGET}, already used ${budget.tx}; snapshot cutoff ${SNAPSHOT_CUTOFF.toISOString()} [${resolved.source}])`);
   try {
     await runRestore(budget);
   } catch (err) {
@@ -338,22 +383,24 @@ async function runRestore(budget) {
     await writeBudgetTx(budget.tx);
   }
 
-  // イベントリプレイは新しいものから。進捗テーブルに境目があれば、
-  // それより新しいファイルは処理済みなので飛ばし、続きから再開する。
+  // イベントリプレイは古い順 (時系列順)。進捗テーブルに境目があれば、
+  // それより古いファイルは処理済みなので飛ばし、続きから再開する。
   // (ファイルのダウンロードは1ファイル単位で成功か失敗かなので、
   // 境目の更新はファイルの全イベント適用後に行う。)
-  // eventKeys は昇順 (古い→新しい)。新しい順に並べ替え、境目より古いものだけ残す。
-  // (境目そのものは処理済みなので含めない。境目より古いファイルは未処理なのが保証される。)
+  // eventKeys は昇順 (古い→新しい)。境目より新しいものだけ残す。
+  // (境目そのものは処理済みなので含めない。境目より新しいファイルは未処理なのが保証される。)
+  // 時系列順に盲目的に上書き (INSERT ... ON CONFLICT DO UPDATE / DELETE) することで、
+  // 最終状態は「全イベントを発生順に適用した結果」と一致する (新しい順だと
+  // 古い更新が新しい更新を上書きし、削除した行が復活する)。
   const pendingKeys = eventKeys
-    .filter((k) => !frontier || k < frontier)
-    .sort()
-    .reverse();
-  console.log(`[restore] replaying ${pendingKeys.length} of ${eventKeys.length} event files, newest first${frontier ? ` (resuming after ${frontier})` : ""}`);
+    .filter((k) => !frontier || k > frontier)
+    .sort();
+  console.log(`[restore] replaying ${pendingKeys.length} of ${eventKeys.length} event files, oldest first (chronological)${frontier ? ` (resuming after ${frontier})` : ""}`);
   const pkCache = new Map();
   const seen = new Set();
   let filesDone = 0;
   for (const key of pendingKeys) {
-    const pack = await downloadJsonlGz(key, budget);
+    const pack = await downloadJsonlGz(key, budget, false);
     for (const event of pack.rows.sort((a, b) => String(a.changedAt).localeCompare(String(b.changedAt)))) {
       if (!event.id || seen.has(String(event.id))) continue;
       seen.add(String(event.id));
@@ -396,7 +443,7 @@ async function restoreSnapshots(latest, budget) {
     let restoredTables = 0;
     for (const table of pendingTables) {
       try {
-        const pack = await downloadJsonlGz(latest.get(table), budget);
+        const pack = await downloadJsonlGz(latest.get(table), budget, true);
         const pk = await getPrimaryKey(table);
         if (table === "Server") serverRowsForLinks = pack.rows.map(row => ({ ...row }));
         for (const row of pack.rows) {
@@ -418,8 +465,27 @@ async function restoreSnapshots(latest, budget) {
   await restoreServerChannelLinks(serverRowsForLinks);
 }
 
-// P0-8: 復元に失敗してもサーバーは起動する。従来は process.exitCode = 1 で
-// start チェーン全体が止まり、B2 の一時的な障害でサイト自体が上がらなかった。
-// 失敗はログに残し、終了コードは 0 にする (package.json の start でも
-// `|| echo ...` で継続するよう二重に保証している)。
-main().catch(err => { console.error(`[restore] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`); console.error("[restore] continuing without B2 restore; server will start with the current database state"); process.exitCode = 0; }).finally(() => prisma.$disconnect());
+// 復元失敗時の終了コード (2026-11-20 修正)。
+// 従来 (P0-8): 常に exit 0 でサーバーを起動していた。B2 の一時的な障害で
+// サイト自体が上がらないのを防ぐためだったが、DBがまっさらな状態での災害復旧
+// に失敗しても同じ扱いで、途中のDBのままサービスが開いてしまっていた。
+// 現在の区分:
+//  - DBがまっさら (復旧マーカー無し かつ Post 0件) で復元に失敗 -> exit 1 (致命)。
+//    package.json の start チェーンが止まり、サーバーは上がらない。復旧を直して
+//    再デプロイすること。XCORD_RESTORE_STRICT=true でも同じ扱いになる。
+//  - DBにデータがある (マーカー有り or Post 有り) 場合の失敗 -> exit 0 (従来通り)。
+//    B2 の一時障害でサイトを落とさない。bootRecovery が15分ごとに再試行する。
+//  - 予算切れによる正常停止 (BudgetStop) は失敗ではないため、常に exit 0 で
+//    終わり、翌日 (枠リセット後) に境目から再開する。
+main().catch(async err => {
+  console.error(`[restore] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`);
+  const strict = process.env.XCORD_RESTORE_STRICT === "true";
+  const fresh = await isFreshDb();
+  if (strict || fresh) {
+    console.error(`[restore] FATAL: restore failed on a fresh database${strict ? " (XCORD_RESTORE_STRICT=true)" : ""}; refusing to start the server with an unrestored database (exit 1). Fix B2/restore and redeploy.`);
+    process.exitCode = 1;
+  } else {
+    console.error("[restore] continuing without B2 restore; server will start with the current database state");
+    process.exitCode = 0;
+  }
+}).finally(() => prisma.$disconnect());
