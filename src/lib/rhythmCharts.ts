@@ -506,6 +506,7 @@ export const YENA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "yena-love-war", group: "yena", title: "Love War (feat. BE'O)", bpm: 150, durationSec: 188, audioFile: "/yena-audio/love-war.opus.b64" },
   { id: "yena-good-morning", group: "yena", title: "Good Morning", bpm: 182, durationSec: 185, audioFile: "/yena-audio/good-morning.opus.b64" },
   { id: "yena-dna", group: "yena", title: "DNA", bpm: 175, durationSec: 197, audioFile: "/yena-audio/dna.opus.b64" },
+  { id: "yena-catch-catch", group: "yena", title: "Catch Catch", bpm: 138, durationSec: 180, audioFile: "/yena-audio/catch-catch.opus.b64" },
 ];
 
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
@@ -578,6 +579,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "yena-nemonemo": { durationSec: 176, offsetMs: 190 },
   "yena-love-war": { durationSec: 185, offsetMs: 105 },
   "yena-good-morning": { durationSec: 180, offsetMs: 160 },
+  "yena-catch-catch": { durationSec: 177, offsetMs: 360 },
   "yena-dna": { durationSec: 190, offsetMs: 160 },
   "mrs-green-apple-dance-hall": { durationSec: 194, offsetMs: 900 },
   "vaundy-kaiju-no-hanauta": { durationSec: 219, offsetMs: 600 },
@@ -1651,6 +1653,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "vaundy-shiawase": 171.5,
   "xg-depends": 93.0,
   "xg-shooting-star": 106.0,
+  "yena-catch-catch": 110.0,
   "yena-dna": 156.0,
   "yena-good-morning": 158.0,
   "yena-hate-rodrigo": 97.0,

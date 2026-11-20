@@ -178,6 +178,7 @@ export const LYRICS_INDEX: Record<string, LyricsMeta> = {
   "vaundy-shiawase": { kind: "synced", lines: 48, firstMs: 12060, lastMs: 226360 },
   "xg-depends": { kind: "synced", lines: 65, firstMs: 7520, lastMs: 188800 },
   "xg-shooting-star": { kind: "synced", lines: 69, firstMs: 2450, lastMs: 199330 },
+  "yena-catch-catch": { kind: "synced", lines: 80, firstMs: 210, lastMs: 176730 },
   "yena-dna": { kind: "synced", lines: 88, firstMs: 2170, lastMs: 190420 },
   "yena-good-morning": { kind: "synced", lines: 55, firstMs: 2410, lastMs: 182090 },
   "yena-hate-rodrigo": { kind: "synced", lines: 60, firstMs: 6640, lastMs: 178280 },

@@ -157,6 +157,7 @@ const SONG_READINGS: Record<string, string[]> = {
   "mrs-green-apple-dance-hall": ["だんすほーる"],
   "vaundy-kaiju-no-hanauta": ["かいじゅうのはなうた"],
   "vaundy-shiawase": ["しわあわせ"],
+  "yena-catch-catch": ["きゃっちきゃっち"],
   "yena-dna": ["でぃーえぬえー"],
   "yena-good-morning": ["ぐっどもーにんぐ"],
   "yena-hate-rodrigo": ["へいとろどりーご"],

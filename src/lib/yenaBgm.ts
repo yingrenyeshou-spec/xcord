@@ -1,10 +1,12 @@
 // YENA (チェ・イェナ) の曲一覧 (原曲音源のみ。シンセデータは無い)。
 // 元 IZ*ONE のソロ歌手。SMILEY (feat. BIBI) / SMARTPHONE /
 // Hate Rodrigo (feat. YUQI) / NEMONEMO / Love War (feat. BE'O) /
-// Good Morning / DNA (2022–2024) のタイトル曲 7 曲を収録。
+// Good Morning / DNA / Catch Catch (2022–2026) のタイトル曲 8 曲を収録。
 // NEMONEMO の BPM 138 は Tunebat・Pump It Up・osu! の公開データと
 // 実音声のグリッド集中度 (138: 2.182 vs 69: 1.477) が一致。
-// キーは Tunebat の公開データ (NEMONEMO: C# major) とクロマ推定。
+// キーは Tunebat の公開データ (NEMONEMO: C# major、Catch Catch: F minor) とクロマ推定。
+// Catch Catch の BPM 138 は Tunebat・Hooktheory・SongBPM の公開データと
+// 実音声のグリッド集中度 (138: 2.432 vs 69: 1.503、276: 1.969) が一致。
 // 曲 id は "yena-<曲名>"。音源ファイルは public/yena-audio/<曲名>.opus.b64。
 import type { IllitSong } from "./illitBgm";
 
@@ -50,4 +52,5 @@ export const YENA_SONGS: IllitSong[] = [
   s("yena-love-war", "Love War (feat. BE'O)", "Love War", 2023, "C minor (推定)", 150, 188, "/yena-audio/love-war.opus.b64", "/yena-audio/love-war.jpg"),
   s("yena-good-morning", "Good Morning", "GOOD MORNING", 2024, "G minor (推定)", 182, 185, "/yena-audio/good-morning.opus.b64", "/yena-audio/good-morning.jpg"),
   s("yena-dna", "DNA", "DNA", 2024, "D major (推定)", 175, 197, "/yena-audio/dna.opus.b64", "/yena-audio/dna.jpg"),
+  s("yena-catch-catch", "Catch Catch", "Love Catcher", 2026, "F minor", 138, 180, "/yena-audio/catch-catch.opus.b64", "/yena-audio/catch-catch.jpg"),
 ];
