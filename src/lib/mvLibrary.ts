@@ -69,7 +69,10 @@ export const MV_ENTRIES: MvEntry[] = [
 export function getMvUrl(entry: MvEntry): string | null {
   if (!entry.driveFileId) return null;
   if (MV_PLAYBACK === "direct") {
-    return `https://drive.google.com/uc?export=download&id=${entry.driveFileId}`;
+    // export=download を付けると Drive が Content-Disposition: attachment を返し、
+    // <video> が即 error 4 (MEDIA_ERR_SRC_NOT_SUPPORTED) になる。パラメータ無しなら
+    // drive.usercontent.google.com/download?id=... が inline で返り再生できる (2026-11-20 確認)。
+    return `https://drive.google.com/uc?id=${entry.driveFileId}`;
   }
   return `https://drive.google.com/file/d/${entry.driveFileId}/preview`;
 }
