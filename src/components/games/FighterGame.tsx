@@ -194,6 +194,10 @@ function readPadInput(mapping: PadMapping): { input: FighterInput; pause: boolea
     right: ax > PAD_DEADZONE || pressed(15),
     up: ay < -PAD_DEADZONE || pressed(12),
     down: ay > PAD_DEADZONE || pressed(13),
+    // 左スティックの上下傾き (C-NEW-4): ファルコンパンチ空中版の縦ブースト量に使う。
+    // 十字キー上/下はフル傾き (±1)。スティック未使用時は ay (0) だが、その場合は
+    // 上下入力自体が立たないためエンジン側で読まない。
+    stickY: pressed(12) ? -1 : pressed(13) ? 1 : ay,
     jump: any(mapping.jump),
     attack: any(mapping.attack),
     special: any(mapping.special),
@@ -7529,7 +7533,7 @@ function drawRevivalPlatform(ctx: CanvasRenderingContext2D, sx: number, sy: numb
 // 画面外のファイターがいるときだけ表示する。サイズは仮置き (本家の表示サイズは未確認)。
 function drawRadar(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, camX: number, camY: number, colors: string[]) {
   const stage = getStage(m.stageId);
-  const bs = m.blastScale;
+  const bs = m.blastLineScale ?? m.blastScale;
   const bcx = STAGE_W / 2, bcy = STAGE_H / 2;
   const bl = bcx + (stage.blast.left - bcx) * bs;
   const br = bcx + (stage.blast.right - bcx) * bs;
@@ -11014,7 +11018,7 @@ export default function FighterGame() {
       }
 
       // 画面外ルーペ (画面外のファイター。画面固定。CAMERA §33 / C3・C4)。
-      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.time, scale, cx, cy, getStage(m.stageId).blast, m.blastScale, m.staminaHp));
+      m.fighters.forEach((f, i) => drawOffscreenLoupe(ctx, f, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.time, scale, cx, cy, getStage(m.stageId).blast, m.blastLineScale ?? m.blastScale, m.staminaHp));
       // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
       drawRadar(ctx, m, scale, cx, cy, PLAYER_COLORS.map((c, i) => (modeRef.current === "cpu" && i === 1 ? "#9ca3af" : c)));
       for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);

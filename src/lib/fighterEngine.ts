@@ -430,6 +430,11 @@ export type FighterInput = {
   grab?: boolean;
   /** アピール (アピールボタン)。省略可 */
   taunt?: boolean;
+  /** ゲームパッド左スティックの上下傾き (-1 = 上いっぱい、+1 = 下いっぱい)。
+      ファルコンパンチ空中版の縦ブースト量 (0.25〜0.65) に使う。未指定
+      (キーボード) はフル傾き 1.0 として扱う。オンラインはビットパックで
+      落ちるためリモート側はフル傾きになる (既知の制限) */
+  stickY?: number;
 };
 
 export const EMPTY_INPUT: FighterInput = {
@@ -485,6 +490,10 @@ export type MultiHit = {
   /** 段別吹っ飛び角度 (度。未指定時は技定義の angleDeg。クッパ上スマ〆 55°・
       リンク前スマ 2段目 48°・リンク空下後半 60°・リンク空中回転斬り最終 361°など) */
   angleDeg?: number;
+  /** メテオの地上被害者角度 (C-NEW-2): この段がメテオ (spike) で、被害者が
+      地上にいるときだけメテオにせずこの角度で吹っ飛ばす (リンク空下クリーン 60°)。
+      空中の被害者は従来通りメテオ。未指定時は従来通り (地上もメテオのバウンド) */
+  spikeGroundAngleDeg?: number;
   /** 段別ヒットラグ倍率 (未指定時は技定義の hitlagMult)。リンク空中回転斬り
       最終段 2.0 倍 (C-L5) など */
   hitlagMult?: number;
@@ -930,6 +939,8 @@ export type ActiveAttack = {
   eggHit?: boolean;
   /** ファルコンパンチ: 空中での上下ブーストを済ませたか */
   punchBoosted?: boolean;
+  /** ファルコンパンチ: 空中版の開始時 +0.2 上昇を済ませたか (C-NEW-4) */
+  punchRiseApplied?: boolean;
   /** 汎用 B リバース済みか (196N: 発動後 4F 以内の反対方向はじきで向き・運動量反転) */
   breversed?: boolean;
   /** スティーブの通常必殺のモード (mine = 採掘 / craft = クラフト / block = ブロック設置。内部用) */
@@ -1858,6 +1869,10 @@ export type MatchState = {
   suddenDeath: boolean;
   /** ブラストゾーンの縮小率 (サドンデスで 0.72。サドンデス中は 1.0 から徐々に縮む) */
   blastScale: number;
+  /** ブラストライン (KO 判定) の縮小率 (C-NEW-8): blastScale と同じ 1.0 → 0.72 だが
+      縮小開始が 75F 遅い (カメラのズームは blastScale で 660F 完了、ブラストは 735F 完了)。
+      KO 判定・レーダー・ルーペはこちらを使う。カメラ・ヴィネットは blastScale のまま */
+  blastLineScale: number;
   /** サドンデス開始からの経過時間 (スクリーンシュリンク・ボブ-omb用) */
   suddenDeathT: number;
   /** ボブ-omb (サドンデス 14 秒後に落下。null = なし。UI が描画する) */
@@ -2400,6 +2415,7 @@ export function createMatch(opts: {
     matchSpawns,
     suddenDeath: false,
     blastScale: 1,
+    blastLineScale: 1,
     suddenDeathT: 0,
     bobOmb: null,
     bobOmbSpawned: false,
@@ -3823,12 +3839,15 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 1F 後ろ (F13・20・27・39) に出す。多段ヒット経路は 1 段ずつ順に処理するため、
       // 同じ F の前後 2 段は前段が外すと後段の窓が過ぎて出ない。そのため後段を 1F ずらす。
       // 多段は isRise の既定で運ぶ (carry。オートリンク 367° 相当)。最終段は桜井角度・
-      // ヒットラグ 2.0 倍。
+      // ヒットラグ 2.0 倍。各段の角度は本家値 (C-NEW-5: 前 367°/367°/83°/69°・
+      // 後 145°/145°/150°/160°)。carry が運びで上書きするため、現行エンジンでは
+      // 角度は吹っ飛びに反映されない (データとして記録。carry を外さない限り挙動は
+      // 変わらない)。前 F12・19・26・38 の段は本家に前ヒットがない近似のため角度なし。
       d.startup = 8 / 60; d.startupF = 8;
       d.active = 42 / 60; d.activeF = 42;
       d.recovery = 41 / 60; d.recoveryF = 41; // 総 91F
       d.damage = 4.0;
-      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2 }, { damage: 2.0, startupF: 12, activeF: 2 }, { damage: 2.0, startupF: 13, activeF: 2, hitDir: "back" }, { damage: 2.0, startupF: 16, activeF: 2 }, { damage: 2.0, startupF: 19, activeF: 2 }, { damage: 2.0, startupF: 20, activeF: 2, hitDir: "back" }, { damage: 2.0, startupF: 22, activeF: 2 }, { damage: 2.0, startupF: 26, activeF: 2 }, { damage: 2.0, startupF: 27, activeF: 2, hitDir: "back" }, { damage: 2.0, startupF: 31, activeF: 2 }, { damage: 2.0, startupF: 38, activeF: 2 }, { damage: 2.0, startupF: 39, activeF: 2, hitDir: "back" }, { damage: 4.0, startupF: 47, activeF: 3, angleDeg: 361, hitlagMult: 2.0 }];
+      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2, angleDeg: 367 }, { damage: 2.0, startupF: 12, activeF: 2 }, { damage: 2.0, startupF: 13, activeF: 2, hitDir: "back", angleDeg: 145 }, { damage: 2.0, startupF: 16, activeF: 2, angleDeg: 367 }, { damage: 2.0, startupF: 19, activeF: 2 }, { damage: 2.0, startupF: 20, activeF: 2, hitDir: "back", angleDeg: 145 }, { damage: 2.0, startupF: 22, activeF: 2, angleDeg: 83 }, { damage: 2.0, startupF: 26, activeF: 2 }, { damage: 2.0, startupF: 27, activeF: 2, hitDir: "back", angleDeg: 150 }, { damage: 2.0, startupF: 31, activeF: 2, angleDeg: 69 }, { damage: 2.0, startupF: 38, activeF: 2 }, { damage: 2.0, startupF: 39, activeF: 2, hitDir: "back", angleDeg: 160 }, { damage: 4.0, startupF: 47, activeF: 3, angleDeg: 361, hitlagMult: 2.0 }];
     }
     if (spec.behavior === "spinningKong" && f.charId === "donkeyKong" && air) {
       // DK スピニングコング空中版 (S-M9。UFD): 初段 5.0% F4-6 / 多段 1.0% F10-12・
@@ -6232,7 +6251,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (!state.over && state.finishing <= 0 && !state.suddenDeath && victim.stocks > 0
       && !(state.timeLimit > 0 && state.timeLimit - state.fightTime < 5)) {
     const st = getStage(state.stageId);
-    const bs = state.blastScale;
+    const bs = state.blastLineScale;
     const bcx = st.width / 2, bcy = st.height / 2;
     const bl = bcx + (st.blast.left - bcx) * bs;
     const br = bcx + (st.blast.right - bcx) * bs;
@@ -7535,7 +7554,7 @@ const GRAB_STARTUP_F: Partial<Record<CharacterId, number>> = {
 // なので、ここではアクティブF (GRAB_ACTIVE_F) を引いた値を入れている)。
 const GRAB_WHIFF_F: Partial<Record<CharacterId, { stand: number; dash: number; pivot: number }>> = {
   mario: { stand: 26, dash: 31, pivot: 24 }, // M-3: 本家総F 34/42/36 (旧 35/43/37)。
-  link: { stand: 27, dash: 32, pivot: 26 },
+  link: { stand: 26, dash: 31, pivot: 25 }, // C-NEW-7: 本家総F 34/42/37 (発生 6/9/10 + アクティブ 2 + この値)。旧 27/32/26 は 1F 長かった。
   pikachu: { stand: 27, dash: 31, pivot: 25 },
   kirby: { stand: 26, dash: 30, pivot: 24 },
   donkeyKong: { stand: 27, dash: 32, pivot: 26 },
@@ -8153,6 +8172,7 @@ function startSuddenDeathFromSimultaneousKO(state: MatchState, second: FighterSt
   state.suddenDeath = true;
   state.suddenDeathT = 0;
   state.blastScale = 1;
+  state.blastLineScale = 1;
   state.bobOmbNextT = SUDDEN_DEATH_BOBOMB_FIRST_S;
   state.shake = 1;
   state.shakeKind = "large";
@@ -11515,14 +11535,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         }
       }
       // リンク前スマ 2段目 (C-L9): 1段目のみなら総 50F、F22-31 の再押しで
-      // 2段目 (F32-33) が出て総 60F。再押しは攻撃バッファで検出 (押しっぱなし
-      // は holdUsedAttack で弾く。ダンシングブレイドと同型)。
+      // 2段目 (F32-33) が出る。総 82F = 最速 F22 + 2段目総 60F (C-NEW-1。
+      // 旧 60F は 2段目単体の総Fを全体に誤用)。再押しは攻撃バッファで検出
+      // (押しっぱなしは holdUsedAttack で弾く。ダンシングブレイドと同型)。
       if (atk.kind === "fsmash" && f.charId === "link") {
         if (atk.totalOverride == null) atk.totalOverride = 50 / 60;
         if (!atk.stage2Pressed && f.attackBuffer > 0 && frame >= 22 && frame < 32) {
           atk.stage2Pressed = true;
           atk.multiPress = 1;
-          atk.totalOverride = 60 / 60;
+          atk.totalOverride = 82 / 60;
           f.attackBuffer = 0;
           f.holdUsedAttack = true;
         }
@@ -11603,10 +11624,28 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.facing = (f.facing * -1) as 1 | -1;
         f.vx = -f.vx;
       }
-      // ファルコンパンチ: 空中版は上下で一度だけ漂える (±200px/s。近似値（未確認）)。
-      if (beh === "falconPunch" && !atk.grounded && !atk.punchBoosted && (input.up || input.down)) {
-        atk.punchBoosted = true;
-        f.vy += input.up ? -200 : 200;
+      // ファルコンパンチ: 空中版は開始時に上方への固定の少量の慣性 0.2 が常時付く
+      // (SmashWiki「Neutral special」Timing。C-NEW-4)。1単位/F ≒ 333px/s
+      // (プロジェクト内の未検証の換算。リンク回転斬り 2.4単位/F ⇔ -800px/s から推定)
+      // のため 0.2 ≒ 67px/s。開始時の 1 回だけ適用する。
+      if (beh === "falconPunch" && !atk.grounded && !atk.punchRiseApplied) {
+        atk.punchRiseApplied = true;
+        f.vy -= 67;
+      }
+      // ファルコンパンチ: 空中版の縦ブーストは F51 (通常版) / F60 (反転版) で
+      // 一度だけ判定する (SmashWiki 同ページ。C-NEW-4)。量はスティック傾きで
+      // 0.25〜0.65 単位/F (傾き 0→1)。同じ換算で 83〜217px/s。旧は入力があれば
+      // いつでも固定 ±200px/s だった。傾きは input.stickY (ゲームパッド)、
+      // 未指定 (キーボード) はフル傾き 1.0 として扱う。オンラインはビットパックで
+      // stickY が落ちるためリモート側はフル傾きになる (既知の制限)。
+      if (beh === "falconPunch" && !atk.grounded && !atk.punchBoosted) {
+        const boostFrame = f.punchReversed ? 60 : 51;
+        if (frame >= boostFrame && frame < boostFrame + 1 && (input.up || input.down)) {
+          atk.punchBoosted = true;
+          const tilt = Math.min(1, Math.max(0, Math.abs(input.stickY ?? 1)));
+          const mag = (0.25 + 0.4 * tilt) * 333;
+          f.vy += input.up ? -mag : mag;
+        }
       }
       // スクリューアタック / ドルフィンスラッシュの無敵 (本家: スクリューは
       // 地上 3–6F / 空中 3–4F、ドルフィンは地上 4–5F / 空中 1–5F)。
@@ -11791,9 +11830,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         atk.raptorHit = false;
         if (!atk.hits) f.attacksHit += 1;
         atk.hits = true;
-        // ヒット時 (地上版のみ) は総 28F で終わる (本家と同じ。空中版は 44F)。
+        // ヒット時後隙 (C-NEW-3): 空中版はヒット確定時刻 (raptorHitAt) ＋39F
+        // (UFD「39 endlag on hit」。割り込み可 45 − ヒット F6 ＝ 39。遅い到達でも
+        // ヒット時刻基準で 39F の後隙があるため、技開始からの固定 44F は誤り)。
+        // 地上版は本家も固定総 27F (Dragdown。UFD 数えで 28F) のため 28F のまま。
         // 総Fの上書きは attackDefOf の代わりに totalOverride で行う。
-        atk.totalOverride = atk.grounded ? 28 / 60 : 44 / 60;
+        atk.totalOverride = atk.grounded ? 28 / 60 : ((atk.raptorHitAt ?? atk.t) + 39 / 60);
         // 接触時に掴んだ相手に出す (距離の再判定はしない。突進で通り過ぎた
         // 後でも当たる — 本家は接触でヒットが確定する)。
         const victim = state.fighters.find((o) => o.id === atk.raptorVictim && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
@@ -13443,6 +13485,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // fixedKb 50・角度 367° (オートリンク) を適用する。キャラデータ側に
               // 段別値があればそちらを優先する (下の ?? で担保)。
               const foxFairMid = f.charId === "fox" && atk.kind === "fair" && idx >= 1 && idx <= 3;
+              // メテオの地上被害者分岐 (C-NEW-2): spikeGroundAngleDeg を持つ段
+              // (リンク空下クリーン) は、被害者が地上にいるときだけメテオにせず
+              // 指定角度 (60°) で吹っ飛ばす。空中被害者は従来通りメテオ。
+              const segSpike = h.spike ?? d.spike;
+              const segGroundAng = h.spikeGroundAngleDeg;
+              const spikeNow = segSpike && !(victim.grounded && segGroundAng != null);
               applyHit(state, f, victim, {
                 damage: mhTip,
                 baseKb: mhMult ? (h.baseKb ?? d.baseKb) * mhMult.base : (h.baseKb ?? d.baseKb),
@@ -13454,11 +13502,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
                 // 段別ヒットラグ (C-L5: リンク空中回転斬り最終段 2.0 倍)。
                 hitlagMult: h.hitlagMult ?? d.hitlagMult ?? 1,
                 noAttackerHitlag: d.noAttackerHitlag ?? false,
-                spike: h.spike ?? d.spike,
+                spike: spikeNow,
                 // 段別吹っ飛び角度 (C-L9/C-L10/C-B16: リンク前スマ 2段目 48°・
                 // 空下後半 60°・クッパ要塞〆 55°・空中回転斬り最終 361°)。
                 // F-NEW-11: フォックス空前 H2-H4 は 367° (オートリンク)。
-                angleDeg: h.angleDeg ?? (foxFairMid ? 367 : d.angleDeg),
+                angleDeg: !spikeNow && segGroundAng != null ? segGroundAng : (h.angleDeg ?? (foxFairMid ? 367 : d.angleDeg)),
                 electric: h.electric ?? d.electric,
                 effect: d.effect ?? (d.electric ? "electric" : undefined),
                 semiSpike: h.semiSpike ?? d.semiSpike,
@@ -14634,7 +14682,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
 
     // ---- 場外 (KO) ----
     const b = stage.blast;
-    const bs = state.blastScale;
+    const bs = state.blastLineScale;
     const bcx = stage.width / 2;
     const bcy = stage.height / 2;
     const bl = bcx + (b.left - bcx) * bs;
@@ -14966,7 +15014,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       state.suddenDeath = true;
       state.suddenDeathT = 0;
       // ブラストゾーンはここから徐々に縮む (下のスクリーンシュリンクで 1.0 → 0.72)。
+      // ブラストラインは 75F 遅れて縮み始める (C-NEW-8)。
       state.blastScale = 1;
+      state.blastLineScale = 1;
       state.bobOmbNextT = SUDDEN_DEATH_BOBOMB_FIRST_S;
       // S-SD5: サドンデスでは全員が 1 ストック・300% になる (本家: 1 ストック勝負。
       // 先に当てた方が勝ち)。ストックを 1 にしないと、サドンデス中の撃墜で復活して
@@ -14985,10 +15035,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // でズーム完了 (SmashWiki「Squid Sisters」: カメラのズームは 660F、
     // ブラストラインは 75F 遅れて縮む。サドンデスも同じ値を使う)。
     // 旧は xcord のステージ幅に合わせて 6 秒に短縮していたが、ボブ-omb の
-    // 初回 25 秒 (= 11 + 14) とも整合するため 11 秒にする。なおブラストの
-    // 75F 遅れは未実装 (カメラとブラストが同期して縮む。既知の近似)。
+    // 初回 25 秒 (= 11 + 14) とも整合するため 11 秒にする。
+    // ブラストラインは 75F (1.25 秒) 遅れて縮み始める (C-NEW-8)。735F で 0.72 に到達。
     // カメラ側も blastScale に連動してズームインする (UI の Screen Shrink)。
     state.blastScale = Math.max(0.72, 1 - 0.28 * Math.min(1, state.suddenDeathT / 11));
+    state.blastLineScale = Math.max(0.72, 1 - 0.28 * Math.min(1, Math.max(0, state.suddenDeathT - 75 / 60) / 11));
     // ボブ-omb: 本家 Ultimate はズーム完了 (660F = 11 秒) + 14 秒後 (開始 25 秒) に初落下し、以後 5 秒ごと (本家は繰り返し落下)。
     if (state.suddenDeathT >= state.bobOmbNextT) {
       state.bobOmbNextT += 5;
@@ -15030,7 +15081,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
   // 本家仕様は未確認のため。HUD の HP は 0 のままになる点も含め既知の制限)。
   if (state.staminaHp > 0 && !state.over) {
     const st = getStage(state.stageId);
-    const bs = state.blastScale;
+    const bs = state.blastLineScale;
     const bcx = st.width / 2;
     const bl = bcx + (st.blast.left - bcx) * bs;
     for (const f of state.fighters) {
