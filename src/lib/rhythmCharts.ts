@@ -331,6 +331,7 @@ export const AYUMU_IMAZU_RHYTHM_SONGS: RhythmSong[] = [
 /** Mrs. GREEN APPLE の曲。原曲音源が public/mrs-green-apple-audio/ に入ったらここに追加する。 */
 export const MRS_GREEN_APPLE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "mrs-green-apple-cinderella", group: "mrs-green-apple", title: "シンデレラ", bpm: 135, durationSec: 268, audioFile: "/mrs-green-apple-audio/cinderella.opus.b64", audioParts: 2 },
+  { id: "mrs-green-apple-wanted-wanted", group: "mrs-green-apple", title: "WanteD! WanteD!", bpm: 160, durationSec: 213, audioFile: "/mrs-green-apple-audio/wanted-wanted.opus.b64" },
 ];
 
 /** M!LK の曲。原曲音源が public/milk-audio/ に入ったらここに追加する。 */
@@ -573,6 +574,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "milk-zattsu-choujou": { durationSec: 203, offsetMs: 1400 },
   "more": { durationSec: 171, offsetMs: 200 },
   "mrs-green-apple-cinderella": { durationSec: 268, offsetMs: 4500 },
+  "mrs-green-apple-wanted-wanted": { durationSec: 213, offsetMs: 300 },
   "my-world": { durationSec: 102, offsetMs: 300 },
   "newjeans-asap": { durationSec: 133, offsetMs: 3500 },
   "newjeans-attention": { durationSec: 175, offsetMs: 400 },

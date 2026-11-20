@@ -1,5 +1,9 @@
 // Mrs. GREEN APPLE の曲一覧 (原曲音源のみ。シンセデータは無い)。
 // アルバム『POPS』(2026-09-30) 収録「シンデレラ」。BPM 135 は公開の分析で確認。
+// 「WanteD! WanteD!」は 3rd アルバム『ENSEMBLE』(2018) 収録曲。
+// 音源は公式の Remastered 2020 (ベストアルバム『5』収録、Universal 提供の公式オーディオ、
+// itag 251 Opus 48kHz、219.3秒)。MV (245秒) ではなくアルバム音源側。
+// BPM 160 は実音声のグリッド集中度で確定 (160: 1.881 / 80: 1.336 / 150: 1.013)。
 // キーは実音声からの推定。曲 id は "mrs-green-apple-<曲名>"。
 // 音源ファイルは public/mrs-green-apple-audio/<曲名>.opus.b64。
 import type { IllitSong } from "./illitBgm";
@@ -40,4 +44,5 @@ function s(
 
 export const MRS_GREEN_APPLE_SONGS: IllitSong[] = [
   s("mrs-green-apple-cinderella", "シンデレラ", "POPS", 2026, "E major (推定)", 135, 268, "/mrs-green-apple-audio/cinderella.opus.b64", "/mrs-green-apple-audio/cinderella.jpg", 2),
+  s("mrs-green-apple-wanted-wanted", "WanteD! WanteD!", "ENSEMBLE", 2018, "A minor (推定)", 160, 213, "/mrs-green-apple-audio/wanted-wanted.opus.b64", "/mrs-green-apple-audio/wanted-wanted.jpg"),
 ];

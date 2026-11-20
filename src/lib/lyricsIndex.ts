@@ -97,6 +97,7 @@ export const LYRICS_INDEX: Record<string, LyricsMeta> = {
   "midnight-fiction": { kind: "synced", lines: 59, firstMs: 810, lastMs: 163540 },
   "more": { kind: "synced", lines: 75, firstMs: 5000, lastMs: 173000 },
   "mrs-green-apple-cinderella": { kind: "synced", lines: 50, firstMs: 32630, lastMs: 239080 },
+  "mrs-green-apple-wanted-wanted": { kind: "synced", lines: 45, firstMs: 6290, lastMs: 213330 },
   "my-world": { kind: "synced", lines: 36, firstMs: 580, lastMs: 103610 },
   "newjeans-asap": { kind: "synced", lines: 52, firstMs: 3450, lastMs: 132610 },
   "newjeans-attention": { kind: "synced", lines: 53, firstMs: 4720, lastMs: 173870 },

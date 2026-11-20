@@ -128,7 +128,7 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     name: "Mrs. GREEN APPLE",
     color: "#84cc16",
     gradient: "linear-gradient(135deg, #84cc16, #3f6212)",
-    blurb: "アルバム『POPS』収録「シンデレラ」1 曲、原曲音源で聴けます。",
+    blurb: "「シンデレラ」「WanteD! WanteD!」2 曲、原曲音源で聴けます。",
   },
   {
     id: "milk",
