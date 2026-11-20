@@ -243,7 +243,7 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     name: "LE SSERAFIM",
     color: "#1e40af",
     gradient: "linear-gradient(135deg, #1e40af, #0f172a)",
-    blurb: "「FEARLESS」「ANTIFRAGILE」「Perfect Night」「EASY」「CRAZY」「HOT」6曲、原曲音源で聴けます。",
+    blurb: "「FEARLESS」「ANTIFRAGILE」「Perfect Night」「EASY」「CRAZY」「HOT」22曲、原曲音源で聴けます。",
   },
   {
     id: "inmuking",
@@ -272,7 +272,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 = 189)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 = 205)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
