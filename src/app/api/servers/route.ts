@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -7,7 +8,7 @@ import { checkRateLimited } from "@/lib/rateLimitRedis";
 import { canViewChannel } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { nextServerPosition } from "@/lib/serverPosition";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { safeHref } from "@/lib/safeHref";
 
@@ -45,14 +46,20 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   // C6: サーバー作成に制限がなかった。ユーザー単位 5 件/時 + IP 単位 20 件/時。
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   if (
     (await checkRateLimited(`server:create:user:${session.user.id}`, 5, 60 * 60_000)) ||
     (await checkRateLimited(`server:create:ip:${ip}`, 20, 60 * 60_000))
   ) {
     return NextResponse.json({ error: "サーバーの作成回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const name = String(body.name || "").slice(0, 50).trim();
   if (!name) return NextResponse.json({ error: "名前は必須です" }, { status: 400 });

@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, randomUUID } from "crypto";
 import { encode } from "next-auth/jwt";
@@ -10,7 +11,7 @@ const MAX_AGE = 60 * 60 * 24 * 30;
 
 export async function POST(req: NextRequest) {
   // トークン総当たり防止 (IP 単位・1分に10回まで)。
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   if (isRateLimited(`account-switch-activate:${ip}`, 10, 60_000)) {
     return NextResponse.json({ error: "試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }

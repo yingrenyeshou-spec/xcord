@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { prisma } from "./prisma";
 import { isRateLimited } from "./rateLimit";
+import { getClientIp } from "./clientIp";
 import { syncMutualFollowFriendships } from "./friends";
 
 export const authOptions: NextAuthOptions = {
@@ -18,10 +19,7 @@ export const authOptions: NextAuthOptions = {
       },
       async authorize(credentials, req) {
         if (!credentials?.username || !credentials?.password) return null;
-        const ip = ((req as any)?.headers?.["x-forwarded-for"] || (req as any)?.headers?.["x-real-ip"] || "unknown")
-          .toString()
-          .split(",")[0]
-          .trim();
+        const ip = getClientIp((req as any)?.headers);
         const username = credentials.username.toLowerCase();
         if (isRateLimited(`login:ip:${ip}`, 10, 60_000) || isRateLimited(`login:user:${username}`, 5, 60_000)) return null;
         // DBダウン時は findUnique が投げる。NextAuth に投げると 500 になり

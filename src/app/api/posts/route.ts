@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -1004,7 +1005,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "タイムアウト中は投稿できません" }, { status: 403 });
   }
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   // 連投は2段構えで許可する: 1分に15件までのバースト + 1時間に100件まで。
   // どちらかを超えた場合のみ 429 (旧ルールは 10 件/30 秒でスレッド投稿が詰まった)。
   if (isPostRateLimited(session.user.id, ip)) {

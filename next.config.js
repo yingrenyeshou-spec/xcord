@@ -25,6 +25,8 @@ function configuredImageHosts() {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // X-Powered-By: Next.js を出さない (使用フレームワークを教えて既知の脆弱性を狙われやすくなるため)。
+  poweredByHeader: false,
   // C2: クリックジャッキング対策のため、iframe 埋め込みは自サイトのみ許可する。
   // 従来の `frame-ancestors *` は、見えない iframe に重ねて「フレンド追加」
   // 「アカウント削除」等のボタンを気づかず踏まされる攻撃を理論上可能にしていた。
@@ -148,7 +150,10 @@ const nextConfig = {
       {
         source: "/(.*)",
         headers: [
-          { key: "Content-Security-Policy", value: "frame-ancestors 'self';" },
+          // script-src は Next.js のインラインスクリプトの都合で nonce 化が必要なため未設定。
+          // 副作用なく追加できるものだけ足す: プラグイン(object/embed)全面禁止、<base> による
+          // 相対 URL の乗っ取り防止、フォームの送信先を自サイトに限定 (注入された form による情報送信対策)。
+          { key: "Content-Security-Policy", value: "frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self';" },
           // MIMEスニッフィングによるXSSの糸口を防ぐ
           { key: "X-Content-Type-Options", value: "nosniff" },
           // 他サイトへ遷移する際にフルURL(トークン付きURL等)を渡さない

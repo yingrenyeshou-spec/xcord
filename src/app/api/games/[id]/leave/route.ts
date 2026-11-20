@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { ensureChannelMember, loadGame, maybeAdvanceGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+import { cancelGameServer, ensureChannelMember, loadGame, maybeAdvanceGame, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
 
 // ゲームからの離脱。進行中の離脱は server.js の game:leave と同じ扱い:
 // そのプレイヤーのチェーンは残りのプレイヤーで回し続け、担当ステップはスキップされる。
@@ -31,7 +31,9 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   if (!fresh) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });
   const active = (fresh.players ?? []).filter((p: any) => !p.leftAt);
   if (active.length === 0) {
-    await prisma.game.update({ where: { id: game.id }, data: { status: "cancelled", stepEndsAt: null } });
+    // 最後の 1 人: server.js の cancelGame 経由で中止し、タイマー・発表
+    // index・観戦登録の後始末もする (2026-11-20 日次 #5)。
+    await cancelGameServer(game.id, "all-left");
     fresh = await loadGame(game.id);
   } else if (me.isHost) {
     // ホスト交代: 参加順で次の在籍プレイヤーへ。

@@ -1208,6 +1208,10 @@ export type FighterState = {
   /** DK: ジャイアントパンチのチャージ量 (0..1) */
   punchCharge: number;
   punchCharging: boolean;
+  /** カービィ: ハンマーフリップのため量 (0..1。フルチャージ 135F。K-33) */
+  hammerCharge: number;
+  /** カービィ: ハンマーフリップのため中 (K-33) */
+  hammerCharging: boolean;
   skullCharge: number; // ロケットずつきのため量 0-1 (P-13)
   skullCharging: boolean; // ロケットずつきのため中 (P-13)
   /** DK: ジャイアントパンチのため前ラグの残り (秒。本家: ため開始まで 7F。P1) */
@@ -1988,6 +1992,8 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     wallTechAway: 0,
     punchCharge: 0,
     punchCharging: false,
+    hammerCharge: 0,
+    hammerCharging: false,
     skullCharge: 0,
     skullCharging: false,
     punchPreChargeT: 0,
@@ -3725,6 +3731,20 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         { damage: 16, startupF: 40, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
       ];
     }
+    if (spec.behavior === "hammer" && f.charId === "kirby") {
+      // ハンマーフリップ (K-33。UFD): ため量でダメージが変わる。地上 19→35%・
+      // 空中 16→28%。フルチャージは 135F。発生・総Fはため量で変わらない
+      // (xcord は 26F/70F のまま。UFD の 11F/54F はため状態からの値で、
+      // xcord の 26F はため入り 15F を含むため一致)。ため量は attack.charge に
+      // 入る (attackDefOf は f.attack が null の fix-check 呼び出しでも
+      // 未ため 19%/16% を返す)。ヒット適用部の chargeScale とは二重計算に
+      // なるため、下の chargeOf・chargeScale からハンマーを外してある。
+      const c = f.attack?.charge ?? 0;
+      const hammerAir = !(f.attack?.grounded ?? f.grounded);
+      const hammerDmg = hammerAir ? 16 + 12 * c : 19 + 16 * c;
+      d.damage = hammerDmg;
+      if (d.hits) d.hits = d.hits.map((h) => ({ ...h, damage: hammerDmg }));
+    }
     if (spec.behavior === "screwAttack") {
       // スクリューアタック (本家): 地上版は発生 4F / 判定 23F / 総 40F、
       // 空中版は発生 5F / 判定 24F / 総 49F / 12×1%。無敵は進行側で付ける。
@@ -4864,6 +4884,8 @@ function triggerShieldBreak(state: MatchState, victim: FighterState) {
   victim.attack = null;
   victim.smashCharge = null;
   victim.punchCharging = false;
+  victim.hammerCharging = false;
+  victim.hammerCharge = 0;
   // シールドブレイクでためが消える (本家: 被弾でためは完全消失)。
   victim.punchCharge = 0;
   victim.skullCharging = false;
@@ -5308,6 +5330,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.flashing = 0.1;
     victim.smashCharge = null;
     victim.punchCharging = false;
+    victim.hammerCharging = false;
+    victim.hammerCharge = 0;
     // 埋められてもためは消える (本家: 被弾でためは完全消失)。
     victim.punchCharge = 0;
     victim.skullCharging = false;
@@ -5341,6 +5365,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       victim.flashing = 0.1;
       victim.smashCharge = null;
       victim.punchCharging = false;
+      victim.hammerCharging = false;
+      victim.hammerCharge = 0;
       victim.punchCharge = 0;
       victim.skullCharging = false;
       victim.skullCharge = 0;
@@ -5698,6 +5724,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.helpless = false;
     victim.smashCharge = null;
     victim.punchCharging = false;
+    victim.hammerCharging = false;
+    victim.hammerCharge = 0;
     // ためパンチのためは被弾で完全消失 (本家。旧: ため量が残り再開できた)。
     victim.punchCharge = 0;
     // コマンドつかみ (本家 §14-4): 掴み手が吹っ飛ばされたら相手を解放する。
@@ -7666,6 +7694,8 @@ function startSuddenDeathFromSimultaneousKO(state: MatchState, second: FighterSt
     f.smashCharge = null;
     f.dodge = null;
     f.punchCharging = false;
+    f.hammerCharging = false;
+    f.hammerCharge = 0;
     f.punchCharge = 0;
     f.helpless = false;
     f.ledge = null;
@@ -7734,7 +7764,7 @@ function resolveClank(f: FighterState, d: AttackDef, center: Vec2, victim: Fight
   // ダメージ比較 (ため・dmgScale 適用後、1v1 倍率適用前。S-SM1: ためは 1.4 倍)。
   // チャージ系 (ジャイアントパンチ等) はダメージに織り込み済みのため掛けない。
   const chargeOf = (beh: SpecialBehavior | null, atk: { charge?: number }, charId: CharacterId): number =>
-    (beh === "chargePunch" || (beh === "dashHit" && charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+    (beh === "chargePunch" || (beh === "dashHit" && charId === "pikachu") || (beh === "hammer" && charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
   const dmgA = d.damage * chargeOf(behaviorOf(f, fAtk.kind), fAtk, f.charId) * (fAtk.dmgScale ?? 1);
   const dmgV = d2.damage * chargeOf(behaviorOf(victim, vAtk.kind), vAtk, victim.charId) * (vAtk.dmgScale ?? 1);
   const strongDmg = Math.max(dmgA, dmgV);
@@ -9662,6 +9692,30 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
       }
     }
 
+    // ---- カービィのハンマーフリップのため (K-33。本家: B 長押しでため、離すと振る。
+    // フルチャージ 135F (UFD「Reaches full charge on frame 135」)。ため中は移動・
+    // ジャンプ可 (本家。DK のためパンチと違い canActBase・moveScale を止めない)。
+    // ため量は保持できない (離すと発射)。フルチャージでハンマーが発火し、振りは
+    // 上向きになる。反動ダメージ・無敵/アーマーは未実装 (K-7 Tier 2)。)
+    if (f.charId === "kirby" && f.hammerCharging) {
+      if (f.attack != null || f.shielding || f.dodge != null || f.grabStartup > 0) {
+        // 他の行動が始まったらためを解く (ため量は消える)。
+        f.hammerCharging = false;
+        f.hammerCharge = 0;
+      } else if (!input.special) {
+        // 離すと発射する。ため量を charge として攻撃に渡す (attackDefOf で解決)。
+        f.hammerCharging = false;
+        f.attack = { kind: "sideB", t: 0, hits: false, behavior: "hammer", charge: f.hammerCharge, grounded: f.grounded };
+        f.hammerCharge = 0;
+        f.fastFall = false;
+      } else {
+        f.hammerCharge = Math.min(1, f.hammerCharge + STEP / (135 / 60));
+        // 浮動小数点の累積誤差で 1.0 ちょうどにならないと `>= 1` が永遠に
+        // 真にならないので、誤差範囲で 1 に丸める (DK のためパンチと同じ)。
+        if (f.hammerCharge > 1 - 1e-9) f.hammerCharge = 1;
+      }
+    }
+
     // ---- ピカチュウのロケットずつきのため (P-13) ----
     // 本家: B 長押しでため (最大 80F。SmashWiki「Pikachu (SSBU)/Side special」)、離すと突進する。
     // ため中は移動不可 (canActBase / moveScale で制御)。シールド・つかみ・ジャンプ・
@@ -10345,6 +10399,14 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           } else {
             f.fluddCharging = true;
             f.fluddPreChargeT = 19 / 60;
+          }
+        } else if (spec.behavior === "hammer" && f.charId === "kirby") {
+          // ハンマーフリップ (K-33。本家: 横Bでために入る。離すと振る。ため量は
+          // 保持できないため、再押しで即発射する分岐は要らない)。ため中の再押し
+          // (バッファ経由) ではため量をリセットしない。
+          if (!f.hammerCharging) {
+            f.hammerCharging = true;
+            f.hammerCharge = 0;
           }
         } else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
           // 王冠がない間はクラウナーランは出せない (本家と同じ)。入力は無視する。
@@ -12585,7 +12647,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           // 肘は拳の 18/28 (地上)・15/25 (空中) 倍のダメージ (本家の比率。
           // 無ための肘は 6.4% / 6.0% 相当。ふっとびは拳と同じ近似)。
           const elbowScale = hitElbow ? ((atk.grounded ?? f.grounded) ? 18 / 28 : 15 / 25) : 1;
-          const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+          const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
           // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
           // 下スマッシュの後ろ判定は専用ダメージ (C-MA9: マリオは後ろ 12%)。
           const baseDmg = hitBack ? (d.backDamage ?? d.damage) : d.damage;
@@ -12718,7 +12780,7 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         } else {
           // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は攻撃で壊せる)。
           // 設置物には 0.3 秒のヒット間隔があるため、1 振りで 1 回だけ当たる。
-          const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+          const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
           damageSteveEntity(state, f, hitCenter.x, hitCenter.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
         }
       }
@@ -13670,6 +13732,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
           f.helpless = false;
           f.steveBlockLock = 0.6;
           f.punchCharging = false;
+          f.hammerCharging = false;
+          f.hammerCharge = 0;
           f.jumpSquat = 0;
           f.pendingAerial = null;
         }
@@ -13780,6 +13844,8 @@ function tickOnce(state: MatchState, inputs: [FighterInput, FighterInput]) {
         f.attack = null;
         f.smashCharge = null;
         f.punchCharging = false;
+        f.hammerCharging = false;
+        f.hammerCharge = 0;
         f.punchCharge = 0;
         f.skullCharging = false;
         f.skullCharge = 0;

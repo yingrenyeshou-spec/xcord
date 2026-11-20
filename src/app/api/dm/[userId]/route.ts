@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -198,7 +199,7 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     return NextResponse.json({ error: "タイムアウト中はメッセージを送信できません" }, { status: 403 });
   }
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   if (isRateLimited(`dm:user:${session.user.id}`, 10, 10_000) || isRateLimited(`dm:ip:${ip}`, 30, 10_000)) {
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }

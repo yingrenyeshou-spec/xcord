@@ -1,6 +1,7 @@
 // /games の合言葉ゲート。合言葉はサーバー側の環境変数 GAMES_PASSCODE。
 // 成功したら NEXTAUTH_SECRET の HMAC を入れた httpOnly クッキーを発行する
 // （平文の合言葉はクッキーに入れない）。
+import { getClientIp } from "@/lib/clientIp";
 import { NextRequest, NextResponse } from "next/server";
 import { secretsEqual } from "@/lib/internalAuth";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -22,7 +23,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   // 合言葉の総当たり防止 (IP 単位・1分に10回まで)。
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   if (isRateLimited(`games-gate:${ip}`, 10, 60_000)) {
     return NextResponse.json({ error: "試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }

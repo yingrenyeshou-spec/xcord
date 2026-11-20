@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import bcrypt from "bcryptjs";
@@ -18,7 +19,7 @@ const bodySchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   if (isRateLimited(`account-recovery:${ip}`, 5, 10 * 60_000)) {
     return NextResponse.json({ error: "復旧の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }

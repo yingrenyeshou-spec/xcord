@@ -60,11 +60,38 @@ export async function pushNotification(params: {
 // 投稿とチャンネルメッセージは、DBへの保存が成功したサーバー側から配信する。
 // クライアント起点の emit に依存しないため、複数端末・AI投稿・通信再接続時にも
 // 同じ経路で確実にリアルタイム反映できる。
-export function pushPost(post: any) {
+/**
+ * timeline ルームはログイン中の全員が参加できるため、ここへ流す前に必ず通す共通ガード。
+ * - 鍵アカウント (isPrivate) の投稿は、REST 側では非フォロワーに見えないのに
+ *   ソケットだけ本文ごと全員へ届いてしまっていたため、配信対象から外す。
+ *   (リポストは reposter 側が鍵アカウントでも同様に外す)
+ * - 投票の myVotes は「配信元ユーザー本人の投票先」なので、他人へは空にして送る。
+ * 鍵かどうか判別できない場合 (author に isPrivate が無い) は DB で確認し、
+ * 確認できなければ安全側 (配信しない) に倒す。
+ * 戻り値が null のときは配信しない。
+ */
+async function guardTimelinePost(post: any): Promise<any | null> {
+  if (!post) return null;
+  if (post.author?.isPrivate === true || post.repostedBy?.isPrivate === true) return null;
+  if (post.author?.isPrivate === undefined) {
+    const authorId = post.authorId || post.author?.id;
+    if (!authorId) return null;
+    const row = await prisma.user.findUnique({ where: { id: authorId }, select: { isPrivate: true } }).catch(() => null);
+    if (!row || row.isPrivate) return null;
+  }
+  if (post.poll && Array.isArray(post.poll.myVotes) && post.poll.myVotes.length > 0) {
+    return { ...post, poll: { ...post.poll, myVotes: [] } };
+  }
+  return post;
+}
+
+export async function pushPost(post: any): Promise<void> {
   try {
     const io = (global as any)._io;
     if (!io) return;
-    io.to("timeline").emit("post:new", post);
+    const safe = await guardTimelinePost(post);
+    if (!safe) return;
+    io.to("timeline").emit("post:new", safe);
   } catch (err) {
     console.error("[pushPost] failed", err);
   }
@@ -89,7 +116,7 @@ export function pushChannelMessage(message: any, channelId: string) {
 // AI 自動投稿・サイト更新 (トップレベル公開) は従来通り配信される。
 export function pushAiPost(post: any) {
   if (!post || post.parentId || post.visibility !== "public") return;
-  pushPost(post);
+  void pushPost(post);
 }
 
 export function pushAiChannelMessage(message: any, channelId: string) {
@@ -481,7 +508,9 @@ export async function pushPostUpdated(post: any): Promise<void> {
   try {
     const io = (global as any)._io;
     if (!io) return;
-    io.to("timeline").emit("post:updated", post);
+    const safe = await guardTimelinePost(post);
+    if (!safe) return;
+    io.to("timeline").emit("post:updated", safe);
   } catch (err) {
     console.error("[pushPostUpdated] failed", err);
   }

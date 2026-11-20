@@ -278,6 +278,21 @@ app.prepare().then(() => {
     maxHttpBufferSize: 5e6,
     pingInterval: 25000,
     pingTimeout: 60000,
+    // 多層防御: ブラウザが付ける Origin が自サイト (許可リスト or 同一ホスト) 以外なら接続を拒否する。
+    // Origin が無いリクエスト (ネイティブ/テストクライアント) は従来どおり通す
+    // (どちらにせよセッション Cookie の検証が io.use で行われる)。開発時は無効。
+    allowRequest: (req, callback) => {
+      if (!process.env.NODE_ENV || process.env.NODE_ENV !== "production") return callback(null, true);
+      const origin = req.headers.origin;
+      if (!origin) return callback(null, true);
+      try {
+        const o = new URL(origin);
+        const normalized = o.origin;
+        const sameHost = !!req.headers.host && o.host.toLowerCase() === String(req.headers.host).toLowerCase();
+        if (sameHost || allowedOrigins.includes(normalized)) return callback(null, true);
+      } catch { /* 不正な Origin は拒否 */ }
+      return callback("origin not allowed", false);
+    },
   });
 
   // API Route (いいね/リポスト/フォロー/メンションなど) から直接プッシュ通知できるように、
@@ -301,6 +316,19 @@ app.prepare().then(() => {
     .updateMany({ where: { status: { in: ["prompt", "drawing", "guessing", "reveal"] } }, data: { status: "cancelled", stepEndsAt: null } })
     .then((r) => { if (r.count > 0) process.stdout.write(`[info] cancelled ${r.count} in-progress game(s) on startup\n`); })
     .catch((err) => process.stderr.write(`[error] failed to cancel in-progress games on startup: ${err instanceof Error ? err.message : String(err)}\n`));
+
+  // 伝言ゲーム: ゴーストロビーの自己修復 (2026-11-20 日次 #1)。
+  // lobby のまま誰も在籍していないロビーは、再起動後も 409 で新規作成を
+  // 弾き続ける (cancelEmptyLobby は読み取り時しか畳まない)。
+  // 在籍者が 1 人以上いるロビーは残す (開始前のロビーは再起動で消さない)。
+  prisma.game.findMany({ where: { status: "lobby" }, include: { players: { select: { leftAt: true } } } })
+    .then(async (lobbies) => {
+      const zombieIds = lobbies.filter((g) => !(g.players || []).some((p) => !p.leftAt)).map((g) => g.id);
+      if (zombieIds.length === 0) return;
+      await prisma.game.updateMany({ where: { id: { in: zombieIds } }, data: { status: "cancelled", stepEndsAt: null } });
+      process.stdout.write(`[info] cancelled ${zombieIds.length} empty lobb(y/ies) on startup\n`);
+    })
+    .catch((err) => process.stderr.write(`[error] failed to heal empty lobbies on startup: ${err instanceof Error ? err.message : String(err)}\n`));
 
   function broadcastVoiceState(channelId) {
     const room = voiceRooms.get(channelId);
@@ -674,6 +702,16 @@ app.prepare().then(() => {
   const GAME_ACTIVE = new Set(["prompt", "drawing", "guessing"]);
   const gameTimers = new Map(); // gameId -> タイマー (ステップ締め切り)
   const gameRevealIndex = new Map(); // gameId -> 発表中チェーンの index
+  // 切断後の離脱猶予タイマー (2026-11-20 日次 #1)。`${gameId}:${userId}` -> タイマー。
+  // ホストが切断しても、猶予 (10 秒) 内に game:sync / game:join で戻れば
+  // 離脱扱いにならない。猶予を過ぎたら applyGameLeave で離脱＋ホスト交代する。
+  const gameDisconnectTimers = new Map();
+  const GAME_DISCONNECT_GRACE_MS = 10 * 1000;
+  function cancelGameDisconnectTimer(gameId, userId) {
+    const key = `${gameId}:${userId}`;
+    const t = gameDisconnectTimers.get(key);
+    if (t) { clearTimeout(t); gameDisconnectTimers.delete(key); }
+  }
   // P2-7: 観戦者 (gameId -> Set<userId>)。インメモリのみ (再起動で消える)。
   // REST (src/lib/gameApi.ts) からも読めるよう global に公開する
   // (同一プロセスのカスタムサーバー前提。REST の発表閲覧判定に使う)。
@@ -852,10 +890,20 @@ app.prepare().then(() => {
       if (assignment) io.to(`user:${p.userId}`).emit("game:step-assigned", { gameId: game.id, assignment });
     }
   }
-  function emitGameReveal(game, index) {
+  function buildGameRevealPayload(game, index) {
     const chains = buildRevealChains(game);
     const chain = chains[index] || null;
-    io.to(`game:${game.id}`).emit("game:reveal", { gameId: game.id, index, total: chains.length, chain, chains });
+    return { gameId: game.id, index, total: chains.length, chain, chains };
+  }
+  function emitGameReveal(game, index) {
+    io.to(`game:${game.id}`).emit("game:reveal", buildGameRevealPayload(game, index));
+  }
+  // 発表の再送 (2026-11-20 日次 #4)。再接続時の再送は要求者にだけ送り、
+  // ルーム全体への送付は発表の進行 (game:next / ステップの発表遷移) に限定する。
+  // 従来は再送のたびに全員へ全チェーンが再送され、帯域の無駄と発表画面の
+  // チラつきの原因になっていた。
+  function emitGameRevealTo(socket, game, index) {
+    socket.emit("game:reveal", buildGameRevealPayload(game, index));
   }
   function scheduleGameStepTimer(game) {
     clearGameTimer(game.id);
@@ -865,9 +913,49 @@ app.prepare().then(() => {
     // 提出でステップが進んでいた場合、古いタイマーが新しいステップを即座に進めて
     // 1ステップ飛ばすのを防ぐ (advanceGameStep の expectedStep チェック)。
     const step = game.currentStep;
-    const timer = setTimeout(() => { advanceGameStep(game.id, step).catch((e) => process.stderr.write(`[error] advanceGameStep failed: ${e instanceof Error ? e.message : String(e)}\n`)); }, delay);
+    const timer = setTimeout(() => {
+      advanceGameStep(game.id, step).then((result) => {
+        // DB の一時的な失敗で進めなかった場合は、短い遅延で最新状態から
+        // やり直す (2026-11-20 日次 #6)。進んでいた・終わっていた場合は
+        // 何もしない (古いタイマーの誤作動防止は expectedStep が担う)。
+        if (result === "failed") retryGameStepTimer(game.id, 0);
+      }).catch((e) => {
+        process.stderr.write(`[error] advanceGameStep failed: ${e instanceof Error ? e.message : String(e)}\n`);
+        retryGameStepTimer(game.id, 0);
+      });
+    }, delay);
     timer.unref?.();
     gameTimers.set(game.id, timer);
+  }
+  // ステップタイマーの再試行 (2026-11-20 日次 #6)。
+  // タイマー発火時に DB の一時的な失敗で進めなかった場合、2 秒後に最新状態から
+  // やり直す (最大 3 回)。ステップが進んでいたら新しい締め切りでタイマーを
+  // 組み直し、進んでいなければもう一度 advance を試みる。発表へ遷移済みなら
+  // 発表の再送だけする (遷移直後の load 失敗で emit が漏れた場合の救済)。
+  function retryGameStepTimer(gameId, attempt) {
+    if (attempt >= 3) return;
+    const t = setTimeout(() => {
+      loadGameFull(gameId).then((g) => {
+        if (!g) { retryGameStepTimer(gameId, attempt + 1); return; }
+        if (g.status === "reveal") {
+          emitGameState(g);
+          emitGameReveal(g, gameRevealIndex.get(gameId) || 0);
+          return;
+        }
+        if (!GAME_ACTIVE.has(g.status)) return;
+        if (g.stepEndsAt && new Date(g.stepEndsAt).getTime() > Date.now()) {
+          scheduleGameStepTimer(g);
+          return;
+        }
+        advanceGameStep(gameId).then((result) => {
+          if (result === "failed") retryGameStepTimer(gameId, attempt + 1);
+        }).catch((e) => {
+          process.stderr.write(`[error] advanceGameStep retry failed: ${e instanceof Error ? e.message : String(e)}\n`);
+          retryGameStepTimer(gameId, attempt + 1);
+        });
+      }).catch(() => retryGameStepTimer(gameId, attempt + 1));
+    }, 2000);
+    t.unref?.();
   }
   async function postGameSystemMessage(game, kind, actorName) {
     try {
@@ -897,10 +985,13 @@ app.prepare().then(() => {
   // さらに更新自体も条件付き (updateMany + count === 0 で中止) にし、タイマーと
   // 提出 (maybeAdvanceGame) が同時に同じステップを進めようとした場合の二重進行も防ぐ
   // (finishGame と同じパターン)。
+  // 戻り値: "ok" (進んだ・既に進んでいた・対象外)、"failed" (DB 読み込みの
+  // 一時的な失敗。タイマー側が retryGameStepTimer で再試行する)。
   async function advanceGameStep(gameId, expectedStep) {
     const game = await loadGameFull(gameId);
-    if (!game || !GAME_ACTIVE.has(game.status)) return;
-    if (expectedStep !== undefined && game.currentStep !== expectedStep) return;
+    if (!game) return "failed";
+    if (!GAME_ACTIVE.has(game.status)) return "ok";
+    if (expectedStep !== undefined && game.currentStep !== expectedStep) return "ok";
     const total = gameTotalStepsOf(game);
     if (game.currentStep + 1 >= total) {
       // 最終ステップが閉じた → 発表へ。未提出の分は欠けたまま (止めない)。
@@ -909,14 +1000,14 @@ app.prepare().then(() => {
         where: { id: gameId, currentStep: game.currentStep, status: game.status },
         data: { status: "reveal", stepEndsAt: null },
       });
-      if (updated.count === 0) return;
+      if (updated.count === 0) return "ok";
       gameRevealIndex.set(gameId, 0);
       const fresh = await loadGameFull(gameId);
-      if (!fresh) return;
+      if (!fresh) return "failed";
       emitGameState(fresh);
       io.to(`game:${gameId}`).emit("game:step-complete", { gameId, stepIndex: game.currentStep });
       emitGameReveal(fresh, 0);
-      return;
+      return "ok";
     }
     const nextStep = game.currentStep + 1;
     const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
@@ -924,13 +1015,14 @@ app.prepare().then(() => {
       where: { id: gameId, currentStep: game.currentStep, status: game.status },
       data: { currentStep: nextStep, status: gameStepKind(nextStep), stepEndsAt },
     });
-    if (updated.count === 0) return;
+    if (updated.count === 0) return "ok";
     const fresh = await loadGameFull(gameId);
-    if (!fresh) return;
+    if (!fresh) return "failed";
     io.to(`game:${gameId}`).emit("game:step-complete", { gameId, stepIndex: game.currentStep });
     emitGameState(fresh);
     emitGameAssignments(fresh);
     scheduleGameStepTimer(fresh);
+    return "ok";
   }
   async function maybeAdvanceGame(gameId) {
     const game = await loadGameFull(gameId);
@@ -960,11 +1052,18 @@ app.prepare().then(() => {
     io.to(`game:${gameId}`).emit("game:ended", { gameId, reason: "finished" });
     if (fresh?.channelId) io.to(`channel:${fresh.channelId}`).emit("game:ended", { gameId, reason: "finished" });
   }
-  async function cancelGame(gameId, reason) {
+  async function cancelGame(gameId, reason, expectedStatus) {
+    // expectedStatus が渡された場合は、そのステータスのときだけ中止する
+    // (TTL クリーンアップ用。読み取りと中止の間に開始されていたら中止しない)。
+    if (expectedStatus) {
+      const updated = await prisma.game.updateMany({ where: { id: gameId, status: expectedStatus }, data: { status: "cancelled", stepEndsAt: null } });
+      if (updated.count === 0) return;
+    } else {
+      await prisma.game.update({ where: { id: gameId }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+    }
     clearGameTimer(gameId);
     gameRevealIndex.delete(gameId);
     gameSpectators.delete(gameId); // P2-7: 中止したら観戦登録も消す
-    await prisma.game.update({ where: { id: gameId }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
     // 中止も state を送らないと招待カードが「ロビー／プレイ中」のまま残る。
     const fresh = await loadGameFull(gameId).catch(() => null);
     if (fresh) emitGameState(fresh);
@@ -986,6 +1085,29 @@ app.prepare().then(() => {
     return loadGameFull(game.id);
   }
 
+  // 離脱の本体 (game:leave と切断時の離脱で共通)。ソケットのルーム退出は
+  // 呼び出し側で行う (切断時はソケットが既に無いため)。
+  // leftAt を立て、ホスト交代し、進行中なら全員提出済みか確認して進める。
+  async function applyGameLeave(gameId, userId) {
+    const game = await loadGameFull(gameId);
+    if (!game) return false;
+    const me = (game.players || []).find((p) => p.userId === userId);
+    if (!me || me.leftAt) return false;
+    await prisma.gamePlayer.update({ where: { id: me.id }, data: { leftAt: new Date() } });
+    const after = await transferGameHost(game);
+    if (after) {
+      if (GAME_ACTIVE.has(after.status)) {
+        await maybeAdvanceGame(gameId);
+        // ホスト交代だけでも画面に反映する（maybeAdvanceGame が
+        // 何も進めなかった場合、ここで送らないと王冠・進行権が
+        // 次の提出/タイマーまで古いままになる）。
+        const latest = await loadGameFull(gameId);
+        if (latest) emitGameState(latest);
+      } else emitGameState(after);
+    }
+    return true;
+  }
+
   // 発表を1つ進める (game:next の本体)。発表 index はこのプロセス内の
   // gameRevealIndex にしかないため、REST ルートからも呼べるよう関数化し、
   // global._gameRevealNext として公開する。
@@ -1003,6 +1125,39 @@ app.prepare().then(() => {
   }
   // REST ルート（Next.js API）からも呼べるよう global に出す（D-7 と同じ形）。
   global._gameRevealNext = advanceGameReveal;
+  // REST ルート（Next.js API）からも呼べるよう global に出す（D-7 と同じ形）。
+  // leave/kick の REST 版が最後の 1 人で cancelled にするとき、タイマー・
+  // 発表 index・観戦登録の後始末もされるようにするため (2026-11-20 日次 #5)。
+  global._cancelGame = cancelGame;
+
+  // ゴーストロビーの TTL クリーンアップ (2026-11-20 日次 #1)。
+  // 10 分おきに、0 人ロビーと、24 時間以上放置された 1 人ロビーを畳む。
+  // 1 人ロビーは開始に 2 人要るため放置されても進まず、新規作成だけを
+  // 409 で塞ぐ。2 人以上のロビーは触らない (人を待っている正規の状態)。
+  // cancelGame の expectedStatus ガードで、読み取り後に開始されていた
+  // ゲームは中止しない。
+  const GAME_LOBBY_TTL_MS = 24 * 60 * 60 * 1000;
+  async function cleanupStaleGameLobbies() {
+    try {
+      const lobbies = await prisma.game.findMany({
+        where: { status: "lobby" },
+        select: { id: true, updatedAt: true, players: { select: { leftAt: true } } },
+      });
+      const now = Date.now();
+      const staleIds = lobbies.filter((g) => {
+        const active = (g.players || []).filter((p) => !p.leftAt).length;
+        if (active === 0) return true;
+        if (active === 1 && now - new Date(g.updatedAt).getTime() > GAME_LOBBY_TTL_MS) return true;
+        return false;
+      }).map((g) => g.id);
+      for (const id of staleIds) await cancelGame(id, "lobby-expired", "lobby");
+      if (staleIds.length > 0) process.stdout.write(`[info] cancelled ${staleIds.length} stale game lobb(y/ies)\n`);
+    } catch (e) {
+      process.stderr.write(`[error] cleanupStaleGameLobbies failed: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
+  const gameLobbyCleanupTimer = setInterval(() => { cleanupStaleGameLobbies().catch(() => {}); }, 10 * 60 * 1000);
+  gameLobbyCleanupTimer.unref?.();
 
 
   // ---- スマッシュ対戦 オンライン (fighter:*) ----
@@ -2717,6 +2872,8 @@ app.prepare().then(() => {
           wallTechAway: 0,
           punchCharge: 0,
           punchCharging: false,
+          hammerCharge: 0,
+          hammerCharging: false,
           skullCharge: 0,
           skullCharging: false,
           punchPreChargeT: 0,
@@ -4612,6 +4769,21 @@ app.prepare().then(() => {
                   { damage: 16, startupF: 40, activeF: 2, baseKb: 329, growthKb: 5.30, angleDeg: 50 },
               ];
           }
+          if (spec.behavior === "hammer" && f.charId === "kirby") {
+              // ハンマーフリップ (K-33。UFD): ため量でダメージが変わる。地上 19→35%・
+              // 空中 16→28%。フルチャージは 135F。発生・総Fはため量で変わらない
+              // (xcord は 26F/70F のまま。UFD の 11F/54F はため状態からの値で、
+              // xcord の 26F はため入り 15F を含むため一致)。ため量は attack.charge に
+              // 入る (fighterAttackDefOf は f.attack が null の fix-check 呼び出しでも
+              // 未ため 19%/16% を返す)。ヒット適用部の chargeScale とは二重計算に
+              // なるため、下の chargeOf・chargeScale からハンマーを外してある。
+              const c = f.attack?.charge ?? 0;
+              const hammerAir = !(f.attack?.grounded ?? f.grounded);
+              const hammerDmg = hammerAir ? 16 + 12 * c : 19 + 16 * c;
+              d.damage = hammerDmg;
+              if (d.hits)
+                  d.hits = d.hits.map((h) => ({ ...h, damage: hammerDmg }));
+          }
           if (spec.behavior === "screwAttack") {
               // スクリューアタック (本家): 地上版は発生 4F / 判定 23F / 総 40F、
               // 空中版は発生 5F / 判定 24F / 総 49F / 12×1%。無敵は進行側で付ける。
@@ -5857,6 +6029,8 @@ app.prepare().then(() => {
       victim.attack = null;
       victim.smashCharge = null;
       victim.punchCharging = false;
+      victim.hammerCharging = false;
+      victim.hammerCharge = 0;
       // シールドブレイクでためが消える (本家: 被弾でためは完全消失)。
       victim.punchCharge = 0;
       victim.skullCharging = false;
@@ -6252,6 +6426,8 @@ app.prepare().then(() => {
           victim.flashing = 0.1;
           victim.smashCharge = null;
           victim.punchCharging = false;
+          victim.hammerCharging = false;
+          victim.hammerCharge = 0;
           // 埋められてもためは消える (本家: 被弾でためは完全消失)。
           victim.punchCharge = 0;
           victim.skullCharging = false;
@@ -6287,6 +6463,8 @@ app.prepare().then(() => {
               victim.flashing = 0.1;
               victim.smashCharge = null;
               victim.punchCharging = false;
+              victim.hammerCharging = false;
+              victim.hammerCharge = 0;
               victim.punchCharge = 0;
               victim.skullCharging = false;
               victim.skullCharge = 0;
@@ -6681,6 +6859,8 @@ app.prepare().then(() => {
           victim.helpless = false;
           victim.smashCharge = null;
           victim.punchCharging = false;
+          victim.hammerCharging = false;
+          victim.hammerCharge = 0;
           // ためパンチのためは被弾で完全消失 (本家。旧: ため量が残り再開できた)。
           victim.punchCharge = 0;
           // コマンドつかみ (本家 §14-4): 掴み手が吹っ飛ばされたら相手を解放する。
@@ -8743,6 +8923,8 @@ app.prepare().then(() => {
           f.smashCharge = null;
           f.dodge = null;
           f.punchCharging = false;
+          f.hammerCharging = false;
+          f.hammerCharge = 0;
           f.punchCharge = 0;
           f.helpless = false;
           f.ledge = null;
@@ -8819,7 +9001,7 @@ app.prepare().then(() => {
           return false;
       // ダメージ比較 (ため・dmgScale 適用後、1v1 倍率適用前。S-SM1: ためは 1.4 倍)。
       // チャージ系 (ジャイアントパンチ等) はダメージに織り込み済みのため掛けない。
-      const chargeOf = (beh, atk, charId) => (beh === "chargePunch" || (beh === "dashHit" && charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+      const chargeOf = (beh, atk, charId) => (beh === "chargePunch" || (beh === "dashHit" && charId === "pikachu") || (beh === "hammer" && charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
       const dmgA = d.damage * chargeOf(fighterBehaviorOf(f, fAtk.kind), fAtk, f.charId) * (fAtk.dmgScale ?? 1);
       const dmgV = d2.damage * chargeOf(fighterBehaviorOf(victim, vAtk.kind), vAtk, victim.charId) * (vAtk.dmgScale ?? 1);
       const strongDmg = Math.max(dmgA, dmgV);
@@ -10921,6 +11103,32 @@ app.prepare().then(() => {
                       f.punchCharge = 1;
               }
           }
+          // ---- カービィのハンマーフリップのため (K-33。本家: B 長押しでため、離すと振る。
+          // フルチャージ 135F (UFD「Reaches full charge on frame 135」)。ため中は移動・
+          // ジャンプ可 (本家。DK のためパンチと違い canActBase・moveScale を止めない)。
+          // ため量は保持できない (離すと発射)。フルチャージでハンマーが発火し、振りは
+          // 上向きになる。反動ダメージ・無敵/アーマーは未実装 (K-7 Tier 2)。)
+          if (f.charId === "kirby" && f.hammerCharging) {
+              if (f.attack != null || f.shielding || f.dodge != null || f.grabStartup > 0) {
+                  // 他の行動が始まったらためを解く (ため量は消える)。
+                  f.hammerCharging = false;
+                  f.hammerCharge = 0;
+              }
+              else if (!input.special) {
+                  // 離すと発射する。ため量を charge として攻撃に渡す (fighterAttackDefOf で解決)。
+                  f.hammerCharging = false;
+                  f.attack = { kind: "sideB", t: 0, hits: false, behavior: "hammer", charge: f.hammerCharge, grounded: f.grounded };
+                  f.hammerCharge = 0;
+                  f.fastFall = false;
+              }
+              else {
+                  f.hammerCharge = Math.min(1, f.hammerCharge + FIGHTER_STEP / (135 / 60));
+                  // 浮動小数点の累積誤差で 1.0 ちょうどにならないと `>= 1` が永遠に
+                  // 真にならないので、誤差範囲で 1 に丸める (DK のためパンチと同じ)。
+                  if (f.hammerCharge > 1 - 1e-9)
+                      f.hammerCharge = 1;
+              }
+          }
           // ---- ピカチュウのロケットずつきのため (P-13) ----
           // 本家: B 長押しでため (最大 80F。SmashWiki「Pikachu (SSBU)/Side special」)、離すと突進する。
           // ため中は移動不可 (canActBase / moveScale で制御)。シールド・つかみ・ジャンプ・
@@ -11647,6 +11855,15 @@ app.prepare().then(() => {
                       else {
                           f.fluddCharging = true;
                           f.fluddPreChargeT = 19 / 60;
+                      }
+                  }
+                  else if (spec.behavior === "hammer" && f.charId === "kirby") {
+                      // ハンマーフリップ (K-33。本家: 横Bでために入る。離すと振る。ため量は
+                      // 保持できないため、再押しで即発射する分岐は要らない)。ため中の再押し
+                      // (バッファ経由) ではため量をリセットしない。
+                      if (!f.hammerCharging) {
+                          f.hammerCharging = true;
+                          f.hammerCharge = 0;
                       }
                   }
                   else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
@@ -14048,7 +14265,7 @@ app.prepare().then(() => {
                       // 肘は拳の 18/28 (地上)・15/25 (空中) 倍のダメージ (本家の比率。
                       // 無ための肘は 6.4% / 6.0% 相当。ふっとびは拳と同じ近似)。
                       const elbowScale = hitElbow ? ((atk.grounded ?? f.grounded) ? 18 / 28 : 15 / 25) : 1;
-                      const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+                      const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
                       // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
                       // 下スマッシュの後ろ判定は専用ダメージ (C-MA9: マリオは後ろ 12%)。
                       const baseDmg = hitBack ? (d.backDamage ?? d.damage) : d.damage;
@@ -14188,7 +14405,7 @@ app.prepare().then(() => {
                   else {
                       // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は攻撃で壊せる)。
                       // 設置物には 0.3 秒のヒット間隔があるため、1 振りで 1 回だけ当たる。
-                      const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+                      const chargeScale = (beh === "chargePunch" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
                       fighterDamageSteveEntity(state, f, hitCenter.x, hitCenter.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
                   }
               }
@@ -15192,6 +15409,8 @@ app.prepare().then(() => {
                       f.helpless = false;
                       f.steveBlockLock = 0.6;
                       f.punchCharging = false;
+                      f.hammerCharging = false;
+                      f.hammerCharge = 0;
                       f.jumpSquat = 0;
                       f.pendingAerial = null;
                   }
@@ -15306,6 +15525,8 @@ app.prepare().then(() => {
                   f.attack = null;
                   f.smashCharge = null;
                   f.punchCharging = false;
+                  f.hammerCharging = false;
+                  f.hammerCharge = 0;
                   f.punchCharge = 0;
                   f.skullCharging = false;
                   f.skullCharge = 0;
@@ -18202,13 +18423,28 @@ app.prepare().then(() => {
           select: { id: true },
         });
         if (existing) return reply({ ok: false, error: "already-running", gameId: existing.id });
-        const game = await prisma.game.create({
-          data: {
-            serverId: channel.serverId, channelId, hostId: userId, status: "lobby",
-            roundLength, maxPlayers,
-            players: { create: { userId, isHost: true } },
-          },
-        });
+        // 進行中ゲームの判定と作成の間を並走されると 2 本できてしまうため、
+        // 部分ユニークインデックス (Game_channelId_active_unique) で DB 側が
+        // 弾く。P2002 なら先に作られたゲームを already-running で返す。
+        let game;
+        try {
+          game = await prisma.game.create({
+            data: {
+              serverId: channel.serverId, channelId, hostId: userId, status: "lobby",
+              roundLength, maxPlayers,
+              players: { create: { userId, isHost: true } },
+            },
+          });
+        } catch (e) {
+          if (e && e.code === "P2002") {
+            const raced = await prisma.game.findFirst({
+              where: { channelId, status: { in: ["lobby", "prompt", "drawing", "guessing", "reveal"] } },
+              select: { id: true },
+            });
+            return reply({ ok: false, error: "already-running", gameId: raced?.id });
+          }
+          throw e;
+        }
         await postGameSystemMessage(game, "invite", socket.data.displayName || "誰か");
         socket.join(`game:${game.id}`);
         const fresh = await loadGameFull(game.id);
@@ -18227,6 +18463,8 @@ app.prepare().then(() => {
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
         const userId = socket.data.userId;
         if (gameRateLimited(`game:join:${userId}`, 10, 10 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        // 切断猶予タイマーが残っていれば解除する (再接続で戻ってきた)。
+        cancelGameDisconnectTimer(gameId, userId);
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         if (!(await canJoinChannel(userId, game.channelId))) return reply({ ok: false, error: "denied" });
@@ -18234,6 +18472,8 @@ app.prepare().then(() => {
         const existing = (game.players || []).find((p) => p.userId === userId);
         const activeCount = (game.players || []).filter((p) => !p.leftAt).length;
         if (!existing && activeCount >= game.maxPlayers) return reply({ ok: false, error: "full" });
+        // 2026-11-20 日次スイープ #7: キックされたプレイヤーは再参加できない。
+        if (existing?.kickedAt) return reply({ ok: false, error: "kicked" });
         // 並行して呼ばれても安全なよう upsert にする (REST 参加と同時実行される)。
         // 既存なら復帰 (leftAt を消す)、無ければ新規作成。@@unique([gameId, userId])。
         await prisma.gamePlayer.upsert({
@@ -18263,20 +18503,11 @@ app.prepare().then(() => {
         const me = (game.players || []).find((p) => p.userId === userId);
         if (!me || me.leftAt) return reply({ ok: true, gameId });
         socket.leave(`game:${gameId}`);
-        await prisma.gamePlayer.update({ where: { id: me.id }, data: { leftAt: new Date() } });
+        cancelGameDisconnectTimer(gameId, userId);
         // 進行中の離脱: その人のチェーンは残りのプレイヤーで回し続け、
         // 担当ステップはスキップ扱い (GameStep 無しで次へ進む)。
-        const after = await transferGameHost(game);
-        if (after) {
-          if (GAME_ACTIVE.has(after.status)) {
-            await maybeAdvanceGame(gameId);
-            // ホスト交代だけでも画面に反映する（maybeAdvanceGame が
-            // 何も進めなかった場合、ここで送らないと王冠・進行権が
-            // 次の提出/タイマーまで古いままになる）。
-            const latest = await loadGameFull(gameId);
-            if (latest) emitGameState(latest);
-          } else emitGameState(after);
-        }
+        // 本体は applyGameLeave (切断時の離脱と共通)。
+        await applyGameLeave(gameId, userId);
         reply({ ok: true, gameId });
       } catch (e) {
         process.stderr.write(`[error] game:leave failed: ${e instanceof Error ? e.message : String(e)}\n`);
@@ -18291,12 +18522,14 @@ app.prepare().then(() => {
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : "";
         const targetId = typeof payload?.userId === "string" ? payload.userId : "";
         const userId = socket.data.userId;
+        // 2026-11-20 日次 #3: ソケット側のキックにも REST と同じ枠 (10回/分) を付ける。
+        if (gameRateLimited(`game:kick:${userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         if (game.hostId !== userId) return reply({ ok: false, error: "not-host" });
         const target = (game.players || []).find((p) => p.userId === targetId);
         if (!target || target.leftAt || targetId === userId) return reply({ ok: false, error: "invalid-target" });
-        await prisma.gamePlayer.update({ where: { id: target.id }, data: { leftAt: new Date() } });
+        await prisma.gamePlayer.update({ where: { id: target.id }, data: { leftAt: new Date(), kickedAt: new Date() } });
         // キックされた人のソケットを game ルームから外す。
         try {
           const sockets = await io.in(`game:${gameId}`).fetchSockets();
@@ -18488,13 +18721,16 @@ app.prepare().then(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 2026-11-20 日次 #3: ソケット側の発表再送にも 10回/分 を付ける
+        // (毎回 loadGameFull + 全チェーン再送のため連打されると重い)。
+        if (gameRateLimited(`game:reveal:${socket.data.userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         if (game.status !== "reveal") return reply({ ok: false, error: "not-reveal" });
         const isPlayer = (game.players || []).some((p) => p.userId === socket.data.userId);
         const isSpectator = !isPlayer && !!gameSpectators.get(gameId)?.has(socket.data.userId);
         if (!isPlayer && !isSpectator) return reply({ ok: false, error: "denied" });
-        emitGameReveal(game, gameRevealIndex.get(gameId) || 0);
+        emitGameRevealTo(socket, game, gameRevealIndex.get(gameId) || 0);
         reply({ ok: true, gameId });
       } catch {
         reply({ ok: false, error: "failed" });
@@ -18509,6 +18745,10 @@ app.prepare().then(() => {
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
+        // 2026-11-20 日次 #3: ソケット側の再同期にも 10回/分 を付ける。
+        if (gameRateLimited(`game:sync:${socket.data.userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        // 切断猶予タイマーが残っていれば解除する (再接続で戻ってきた)。
+        cancelGameDisconnectTimer(gameId, socket.data.userId);
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
         if (!(await canJoinChannel(socket.data.userId, game.channelId))) return reply({ ok: false, error: "denied" });
@@ -18518,7 +18758,7 @@ app.prepare().then(() => {
         if (isPlayer) {
           const assignment = assignmentOf(game, socket.data.userId);
           if (assignment) socket.emit("game:step-assigned", { gameId, assignment });
-          if (game.status === "reveal") emitGameReveal(game, gameRevealIndex.get(gameId) || 0);
+          if (game.status === "reveal") emitGameRevealTo(socket, game, gameRevealIndex.get(gameId) || 0);
         }
         reply({ ok: true, gameId });
       } catch {
@@ -18548,7 +18788,7 @@ app.prepare().then(() => {
         socket.join(`game:${gameId}`);
         addGameSpectator(gameId, userId);
         socket.emit("game:state", serializeGamePublic(game));
-        if (game.status === "reveal") emitGameReveal(game, gameRevealIndex.get(gameId) || 0);
+        if (game.status === "reveal") emitGameRevealTo(socket, game, gameRevealIndex.get(gameId) || 0);
         reply({ ok: true, gameId });
       } catch (e) {
         process.stderr.write(`[error] game:watch failed: ${e instanceof Error ? e.message : String(e)}\\n`);
@@ -18928,7 +19168,7 @@ app.prepare().then(() => {
           raw = payload.input;
         }
         if (!raw) return;
-        const seq = typeof payload.seq === "number" ? payload.seq : 0;
+        const seq = typeof payload.seq === "number" && Number.isFinite(payload.seq) ? payload.seq : 0;
         if (seq < match.seqs[slot]) return; // 古い入力は捨てる
         match.seqs[slot] = seq;
         // 入力は boolean 10 項目だけを採用し、未知のフィールドは無視する。
@@ -19322,6 +19562,11 @@ app.prepare().then(() => {
         // (中身の検証は受信側で行う)。
         if (payload.evt.type !== "fire" && payload.evt.type !== "pause" && payload.evt.type !== "stage-start") return;
         if (payload.evt.stageId !== undefined && typeof payload.evt.stageId !== "string") return;
+        // 2026-11-20 (Claude #6 補完): stageId は文字列なら何でも通るため、巨大な文字列で
+        // 5MB まで中継できてしまう。正規イベントは 200B 未満なので 16KB で十分。
+        let evtSize = 0;
+        try { evtSize = JSON.stringify(payload.evt).length; } catch { return; }
+        if (evtSize > 16384) return;
         // レート制限: 離散イベントは数回/秒まで (10/s)。
         const now = Date.now();
         const win = socket.data._marioEventWindow;
@@ -19714,6 +19959,34 @@ app.prepare().then(() => {
         const fMatch = fighterMatchOf(socket);
         if (fMatch) fighterLeaveMatch(socket, fMatch, "disconnect");
       } catch { /* noop */ }
+      // 伝言ゲーム: 切断時は 10 秒の猶予付きで離脱扱いにする (2026-11-20 日次 #1)。
+      // 猶予内に同じユーザーが game:sync / game:join で戻ればタイマーを解除する。
+      // 猶予なしで即離脱すると瞬断だけでチェーンが欠け、ホストなら発表が
+      // 永久に止まる (発表の進行はホスト限定のため)。離脱本体は game:leave と
+      // 共通の applyGameLeave (leftAt 設定＋ホスト交代＋進行確認)。
+      // 誰も残らなければ transferGameHost が cancelGame するので、
+      // ゴーストロビーが新規作成を 409 で塞ぐこともなくなる。
+      (async () => {
+        try {
+          const userId = socket.data.userId;
+          if (!userId) return;
+          const games = await prisma.gamePlayer.findMany({
+            where: { userId, leftAt: null, game: { status: { in: ["lobby", "prompt", "drawing", "guessing", "reveal"] } } },
+            select: { gameId: true },
+          });
+          for (const { gameId } of games) {
+            const key = `${gameId}:${userId}`;
+            const prev = gameDisconnectTimers.get(key);
+            if (prev) clearTimeout(prev);
+            const timer = setTimeout(() => {
+              gameDisconnectTimers.delete(key);
+              applyGameLeave(gameId, userId).catch((e) => process.stderr.write(`[error] game disconnect leave failed: ${e instanceof Error ? e.message : String(e)}\n`));
+            }, GAME_DISCONNECT_GRACE_MS);
+            if (timer.unref) timer.unref();
+            gameDisconnectTimers.set(key, timer);
+          }
+        } catch { /* noop */ }
+      })();
       // マリオ協力プレイ: 切断時は 30 秒の再参加猶予付きで peer-left を送る。
       // 猶予内に同じユーザーが mario:join で戻ればタイマーが解除され、
       // 相手へ mario:peer-joined が再送される。

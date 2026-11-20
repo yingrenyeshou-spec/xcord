@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -173,7 +174,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // P1-13: 閲覧数。canView を通った (表示が許可された) 閲覧だけを数える。
   // 見られない投稿の閲覧が件数に漏れることはない。同一閲覧者の連打・再読み込みは
   // shouldCountView (同一ユーザー/同一日は 1 回) で弾く。
-  const viewerKey = meId || `ip:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"}`;
+  const viewerKey = meId || `ip:${getClientIp(req.headers)}`;
   if (shouldCountView(viewerKey, params.id)) {
     await prisma.post.update({
       where: { id: params.id },

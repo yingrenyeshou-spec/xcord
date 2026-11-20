@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -11,7 +12,7 @@ import { isSupportFormKind } from "@/lib/supportReport";
 // kind が bug/feature/inquiry のときはタイトル必須・再現手順は任意。
 // パスワード類の項目は受け取らないし保存しない (SupportTicket.newPassword 問題の再発防止)。
 export async function POST(req: Request) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   // C6: 未認証で投稿できるスパム経路だったため制限を追加する。
   // ユーザー名は任意の文字列なので IP 単位で制限する。
   if (await checkRateLimited(`support:create:ip:${ip}`, 5, 60 * 60_000)) {

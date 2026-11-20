@@ -85,21 +85,36 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "このチャンネルでは既にゲームが進行中です", gameId: existing.id }, { status: 409 });
   }
   const me = await prisma.user.findUnique({ where: { id: userId }, select: { displayName: true } });
-  const game = await prisma.game.create({
-    data: {
-      serverId: access.serverId,
-      channelId,
-      hostId: userId,
-      status: "lobby",
-      roundLength,
-      maxPlayers,
-      players: { create: { userId: userId, isHost: true } },
-    },
-    include: {
-      players: { include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } },
-      chains: { include: { steps: true } },
-    },
-  });
+  // 進行中ゲームの判定と作成の間を並走されると 2 本できてしまうため、
+  // 部分ユニークインデックス (Game_channelId_active_unique) で DB 側が
+  // 弾く。P2002 なら先に作られたゲームを 409 で返す (2026-11-20 日次 #2)。
+  let game;
+  try {
+    game = await prisma.game.create({
+      data: {
+        serverId: access.serverId,
+        channelId,
+        hostId: userId,
+        status: "lobby",
+        roundLength,
+        maxPlayers,
+        players: { create: { userId: userId, isHost: true } },
+      },
+      include: {
+        players: { include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } },
+        chains: { include: { steps: true } },
+      },
+    });
+  } catch (e: any) {
+    if (e?.code === "P2002") {
+      const raced = await prisma.game.findFirst({
+        where: { channelId, status: { in: ["lobby", "prompt", "drawing", "guessing", "reveal"] } },
+        select: { id: true },
+      });
+      return NextResponse.json({ error: "このチャンネルでは既にゲームが進行中です", gameId: raced?.id }, { status: 409 });
+    }
+    throw e;
+  }
   const message = await createGameSystemMessage(game, "invite", me?.displayName ?? "誰か");
   pushChannelMessage(message, channelId);
   // 開催をサーバーメンバー全員へ通知する (開催者本人を除く)。

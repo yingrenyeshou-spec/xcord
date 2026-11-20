@@ -1596,7 +1596,8 @@ const STAGE_H = 720;
 
 // P1/P2 の識別色 (HUD・マーカーで共通)。本家と同じ配色 (SmashWiki「8-Player Smash」:
 // P1 赤・P2 青・P3 黄・P4 緑)。頭上の三角マーカーと HUD の色で識別する。
-const PLAYER_COLORS = ["#ff2222", "#2266ff", "#ffd60a", "#2ecc40"];
+const PLAYER_COLORS = ["#ff2222", "#2266ff", "#ffd60a", "#2ecc40", "#ff7f00", "#33ccff", "#ff6eb4", "#a020f0"];
+// V-0906-12: ポート色は P1 赤・P2 青・P3 黄・P4 緑・P5 橙・P6 水色・P7 ピンク・P8 紫 (本家 SmashWiki「Shield」)。
 
 // ---- キャラクターのオリジナル Canvas ベクターアート ----
 // 公式スプライトは使わない。色と形で見分けがつくシンプルな描画。
@@ -2647,8 +2648,31 @@ function drawAttackOverlay(
   cx: number, cy: number, facing: 1 | -1, t: number,
 ): void {
   if (!f.attack || f.charId === "steve") return;
-  // 196K: レンダー用のオーバーレイ (腕・足・剣の追加描画) は描かない。
-  // 試合中にレンダーは使わず、ベクター表示では腕・足・剣が既に描かれているため。
+  // V-OVL1: 剣の残像 (軌跡) だけ描く。196K でオーバーレイ全体を止めたが、
+  // 本家は攻撃中に白い軌跡が残る。腕・足・剣本体・プロペラ・羽はベクターが
+  // 既に描いているため描かない。軌跡は active 相の間だけ。
+  const kind0 = f.attack.kind;
+  const def0 = attackDefOf(f, kind0);
+  const at0 = f.attack.t;
+  if (at0 < def0.startup || at0 >= def0.startup + def0.active) return;
+  const arc0 = SWORD_ARCS[kind0]?.[f.charId];
+  if (!arc0) return;
+  const u0 = f.h / 66;
+  const branchColor0 = kind0 === "sideB" && f.charId === "marth"
+    ? f.danceBranch === "up" ? "#35a7ff" : f.danceBranch === "down" ? "#2fd35f" : "#ff3b30"
+    : undefined;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(facing, 1);
+  // 体ごと回転する技はオーバーレイも体と一緒に回す (§34・§35 と同じ式)。
+  if (Math.abs(anim.lean + anim.tumble) > 0.05) ctx.rotate(anim.lean + anim.tumble);
+  const handX0 = (14 + anim.armReach * 16) * u0;
+  const handY0 = (-4 - anim.armUp * 10) * u0;
+  const angle0 = swordAngleFor(arc0, kind0, at0, def0.startup, def0.active, def0.recovery);
+  // 軌跡: 少し前の角度に薄く剣を描く (残像)。白い刃 (#dfe6f3)。
+  drawOverlaySword(ctx, handX0, handY0, angle0 - 1.4, arc0.len, u0, 0.18, branchColor0);
+  drawOverlaySword(ctx, handX0, handY0, angle0 - 0.7, arc0.len, u0, 0.35, branchColor0);
+  ctx.restore();
   return;
   const kind = f.attack.kind;
   const def = attackDefOf(f, kind);
@@ -3240,6 +3264,14 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     // 196K: 技のフレームが無い場合は待機フレームにフォールバック (レンダーにはしない)。
     return getFighterFrame(f.charId, f.attack.kind, gameFrame) ?? idleFrame(f.charId);
   }
+  // DK ジャイアントパンチため (V-DK-NB): ため中は neutralB F19 (拳を顔の横に
+  // 構えた姿勢) の絵を出す。旧は待機フレームで、ためているのに立っているだけに
+  // 見えた。ため量で絵は変わらない (本家も構えは同じで腕の光・大きさが変わる。
+  // 光はためオーラ側で描く)。絵がなければ素通りして待機にフォールバックする。
+  if (f.punchCharging) {
+    const pc = getFighterFrame(f.charId, "neutralB", 19);
+    if (pc) return pc;
+  }
   // V-FR5: 投げ (つかみ・投げ・つかみ攻撃の絵)。throwAnim.t をゲームFに換算し、
   // 解放F (throwAnim.releaseF。UFD の投げ表。エンジンの実行値) まではつかみ
   // (相手を抱えたまま振りかぶる)、解放Fから投げの姿勢を出す。投げの絵がない
@@ -3379,6 +3411,8 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
 // fighterFrameFor 内の updateJumpTrack が記録する)。
 function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
   if (f.attack) return FRAME_MOVE_NAME[f.attack.kind] ?? null;
+  // DK ジャイアントパンチため (V-DK-NB): 3D のポーズ高さ係数を neutralB に合わせる。
+  if (f.punchCharging) return "neutralB";
   if (f.throwAnim) {
     const gameFrame = Math.floor(f.throwAnim.t * 60) + 1;
     if (gameFrame < f.throwAnim.releaseF) return "grab";
@@ -3748,8 +3782,9 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string; swallowing?: boolean; inhaling?: boolean },
 ) {
+  // swallowing/inhaling (K-36): 飲み込み中は体が膨らみ、吸い込み中は口を大きく開ける。
   const ch = getCharacter(charId);
   const c = ch.colors;
   const dizzy = pose === "dizzy";
@@ -4063,6 +4098,8 @@ function drawCharacter(
       circle(ctx, 20 + anim.armReach * 5, 4 - anim.armUp * 5, 4);
     }
   } else if (charId === "kirby") {
+    // K-36: 誰かを飲み込んでいるときは体が膨らむ (本家: ほっぺが膨らみ体が大きく丸くなる)。
+    if (extra?.swallowing) ctx.scale(1.15, 1.15);
     // 体 (まん丸)
     ctx.fillStyle = c.main;
     circle(ctx, 0, 0, 22);
@@ -4092,9 +4129,15 @@ function drawCharacter(
       circle(ctx, -5, -11, 1.4);
       circle(ctx, 7, -11, 1.4);
     }
-    // 口
+    // 口 (K-36: 吸い込み中は大きく開く。本家は口の中が暗いピンク)
     ctx.fillStyle = "#a61e4d";
-    ellipse(ctx, 0, 3, 3, 4);
+    if (extra?.inhaling) {
+      ellipse(ctx, 0, 5, 8, 10);
+      ctx.fillStyle = "#6d0f33";
+      ellipse(ctx, 0, 6, 5, 7);
+    } else {
+      ellipse(ctx, 0, 3, 3, 4);
+    }
   } else if (charId === "donkeyKong") {
     // 足 (歩行で交互に前後・持ち上がる)
     ctx.fillStyle = c.dark;
@@ -6812,15 +6855,17 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   ctx.clip();
   drawMiniFighter(ctx, f.charId, lx, ly + R * 0.62, f.h, f.facing);
   ctx.restore();
-  // 向いている方向の小さな三角 (画面外の居場所を指す)。
+  // V-0906-9: 画面へ戻る方向を指す小さな三角 (本家 SmashWiki: 虫眼鏡の矢印は
+  // 画面へ戻る方向を指す。旧は画面外のファイター方向＝逆向きだった)。矢印の
+  // 位置はファイター側の円の外だが、先端は画面 (ルーペ中心) 側を向く。
   const ang = Math.atan2(sy - ly, sx - lx);
   const tx = lx + Math.cos(ang) * (R + 10);
   const ty = ly + Math.sin(ang) * (R + 10);
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.moveTo(tx + Math.cos(ang) * 12, ty + Math.sin(ang) * 12);
-  ctx.lineTo(tx + Math.cos(ang + 2.5) * 9, ty + Math.sin(ang + 2.5) * 9);
-  ctx.lineTo(tx + Math.cos(ang - 2.5) * 9, ty + Math.sin(ang - 2.5) * 9);
+  ctx.moveTo(tx + Math.cos(ang + Math.PI) * 12, ty + Math.sin(ang + Math.PI) * 12);
+  ctx.lineTo(tx + Math.cos(ang + Math.PI + 2.5) * 9, ty + Math.sin(ang + Math.PI + 2.5) * 9);
+  ctx.lineTo(tx + Math.cos(ang + Math.PI - 2.5) * 9, ty + Math.sin(ang + Math.PI - 2.5) * 9);
   ctx.closePath();
   ctx.fill();
   // % (円の下。見やすいよう太字 + 影)。O-HP: 体力制では残り HP を出す。
@@ -7421,9 +7466,27 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
         ctx.stroke();
       }
     } else if (p.kind === "thunderBolt") {
-      // サンダーボルト (C-BEAM1: 旧は角が尖る butt/miter のジグザグ 2 層のみ。
-      // round の角＋グロー層で滑らかにする)。
-      const pts: [number, number][] = [[-8, -70], [8, -30], [-8, 5], [6, 30]];
+      // サンダーボルト (P-19: 本家は暗灰色の雲が雷の間だけ存在し、雲から対象まで
+      // ボルトが届く。旧は雲なし・ボルトも 100px で雲 (430px 上) から届かず)。
+      // 雲: 暗灰色の塊 (ピカチュウの真上・p.cloudY)。飛翔体が生きている間だけ
+      // 描かれるため、雷が落ちている間だけ存在する。
+      const cloudY = p.cloudY ?? p.y - 430;
+      ctx.fillStyle = "#2c2f38";
+      ellipse(ctx, p.x - 18, cloudY + 3, 22, 11);
+      ellipse(ctx, p.x + 18, cloudY + 4, 20, 10);
+      ctx.fillStyle = "#3a3f4a";
+      ellipse(ctx, p.x, cloudY, 36, 15);
+      ctx.fillStyle = "#4a505c";
+      ellipse(ctx, p.x, cloudY + 6, 26, 8);
+      // ボルト: 雲の下からボルトの先端 (p.y) まで届くジグザグ。雲から対象まで。
+      const topY = cloudY + 8;
+      const span = Math.max(60, Math.min(500, p.y - topY));
+      const wob = Math.sin(m.time * 28 + p.x * 0.7) * 3;
+      const pts: [number, number][] = [
+        [0, topY], [-12 + wob, topY + span * 0.25], [10 - wob, topY + span * 0.5],
+        [-8 + wob, topY + span * 0.75], [0, p.y],
+      ];
+      // C-BEAM1: round の角＋グロー層で滑らかにする。
       const layers: [string, number][] = [["rgba(255,224,102,0.35)", 12], ["#ffe066", 7], ["#ffffff", 2.5]];
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -7431,8 +7494,8 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
         ctx.strokeStyle = color;
         ctx.lineWidth = w;
         ctx.beginPath();
-        ctx.moveTo(p.x + pts[0][0], p.y + pts[0][1]);
-        for (let i = 1; i < pts.length; i++) ctx.lineTo(p.x + pts[i][0], p.y + pts[i][1]);
+        ctx.moveTo(p.x + pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(p.x + pts[i][0], pts[i][1]);
         ctx.stroke();
       }
     } else if (p.kind === "star") {
@@ -7488,13 +7551,35 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       ctx.lineTo(p.x + hx * len / 2, p.y + hy * len / 2);
       ctx.stroke();
     } else if (p.kind === "wave") {
-      ctx.strokeStyle = "rgba(165,216,255,0.9)";
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius + 8, -0.9, 0.9);
-      ctx.stroke();
-      ctx.fillStyle = "rgba(255,255,255,0.85)";
-      circle(ctx, p.x, p.y, 5);
+      // K-34: カービィのファイナルカッターの波は、低く幅広い淡青〜白の三日月。
+      // 進行方向を向く (staleKind "upB" のときだけ。リンクの剣ビームは従来通り)。
+      if (p.staleKind === "upB") {
+        const dir = p.vx >= 0 ? 1 : -1;
+        const r = p.radius + 8;
+        ctx.lineCap = "round";
+        // 外側の淡青い弧
+        ctx.strokeStyle = "rgba(165,216,255,0.95)";
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y - 6, r, dir > 0 ? -1.1 : Math.PI - 1.1, dir > 0 ? 1.1 : Math.PI + 1.1);
+        ctx.stroke();
+        // 内側の白い弧 (三日月の形にする)
+        ctx.strokeStyle = "rgba(255,255,255,0.95)";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y - 2, r * 0.82, dir > 0 ? -0.9 : Math.PI - 0.9, dir > 0 ? 0.9 : Math.PI + 0.9);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255,255,255,0.85)";
+        circle(ctx, p.x, p.y - 4, 4);
+      } else {
+        ctx.strokeStyle = "rgba(165,216,255,0.9)";
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius + 8, -0.9, 0.9);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255,255,255,0.85)";
+        circle(ctx, p.x, p.y, 5);
+      }
     } else if (p.kind === "chargeShot") {
       // チャージショット (V-E26 / C-BEAM1 / 本家: 緑白く光るエネルギー弾。ため量で大きくなる。
       // 旧は同心円 3 層のベタ塗りで段差があった。放射グラデーション 1 枚＋微パルスにする)。
@@ -7576,6 +7661,9 @@ const throwFlashById = new Map<number, { at: number; dir: ThrowDir }>();
 const hitFlashById = new Map<number, { at: number; damage: number }>();
 // フットストゥールの接触フラッシュ (踏んだ瞬間の 0.15 秒だけ白く光る。描画のみ)。
 const footstoolFlashById = new Map<number, { at: number }>();
+// カービィのストーンの形態 (K-35。本家は 6 形態からランダム。描画のみ。ストーン
+// 開始時に決め、終わるまで同じ形態。ファイターごとに保持)。
+const kirbyStoneFormById = new Map<number, number>();
 // リフレクターの反射フラッシュ (反射した瞬間の 0.25 秒だけ六角形が白く光る。描画のみ)。
 const reflectFlashById = new Map<number, { at: number }>();
 // 飛び道具の前フレームの所有者 (反射検出用)。
@@ -7701,6 +7789,9 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     heldCrown: f.heldCrownOf != null,
     egg: f.swallowed?.egg === true,
     morphBall: f.charId === "samus" && f.samusBallT > 0,
+    // K-36: 誰かを飲み込んでいるときは体が膨らみ、吸い込み中は口を大きく開ける。
+    swallowing: f.charId === "kirby" && f.swallowing != null,
+    inhaling: f.charId === "kirby" && f.attack?.kind === "neutralB",
   };
   if (f.respawn > 0) {
     // KO 演出中 (V-KO3): キャラは描かない。本家では KO されたキャラはスター／
@@ -8113,6 +8204,25 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.restore();
   }
 
+  // DK ジャイアントパンチのため (V-DK-NB): ため量で右拳が白く光って大きくなる。
+  // 本家はためるほど腕が光る (フルチャージは強く光る)。位置は構え絵 F19 の
+  // 右拳 (顔の横) に合わせる。スマッシュのため (体全体の白い輪) とは別物で、
+  // 両方が出ても混同しない (スマッシュは輪、NB は拳の光)。
+  if (f.charId === "donkeyKong" && f.punchCharging) {
+    const cu = f.h / 66;
+    const fistX = cx + drawFacing * 11 * cu;
+    const fistY = cy - 4 * cu;
+    ctx.save();
+    ctx.globalAlpha = charge >= 1 ? 0.95 : 0.5 + charge * 0.35;
+    ctx.shadowColor = "#ffffff";
+    ctx.shadowBlur = 10 + charge * 16;
+    ctx.fillStyle = charge >= 1 ? "#ffffff" : "#fff7cc";
+    ctx.beginPath();
+    ctx.arc(fistX, fistY, 6 + charge * 10 + Math.sin(t * 16) * 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   // 攻撃の判定の可視化は描かない (V-B6: 本家の通常プレイにないデバッグ的表示のため削除。
   // 攻撃ポーズ自体は drawAttackOverlay / drawStateOverlay が描く)。
 
@@ -8284,19 +8394,52 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
       }
       ctx.restore();
     } else if (f.charId === "kirby") {
-      // ファイナルカッター: 頭上に白い斬撃の三日月 + 下に白い衝撃波の線
+      // ファイナルカッター (K-34): 頭上に淡青〜白の斬撃の三日月 + 下に白い衝撃波の線。
+      // 刀身は銀のシミター (本家: カッターの刃)。
       ctx.save();
-      ctx.strokeStyle = "rgba(255,255,255,0.8)";
-      ctx.lineWidth = 4;
+      ctx.strokeStyle = "rgba(165,216,255,0.85)";
+      ctx.lineWidth = 5;
       const sa = -Math.PI * 0.15 - upProg * Math.PI * 0.7;
       ctx.beginPath();
       ctx.arc(cx, cy - f.h * 0.55, 34, sa, sa + Math.PI * 0.9);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy - f.h * 0.55, 28, sa, sa + Math.PI * 0.9);
       ctx.stroke();
       ctx.strokeStyle = "rgba(255,255,255,0.5)";
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.moveTo(cx - 34, cy + f.h * 0.55);
       ctx.lineTo(cx + 34, cy + f.h * 0.55);
+      ctx.stroke();
+      ctx.restore();
+      // 刀身: 手から斬撃の角度へ伸びる銀のシミター (SWORD_ARCS.upB.kirby)。
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(drawFacing, 1);
+      const ku = f.h / 66;
+      const kHandX = (14 + anim.armReach * 16) * ku;
+      const kHandY = (-4 - anim.armUp * 10) * ku;
+      const bladeAng = swordAngleFor(SWORD_ARCS.upB.kirby, "upB", upT, upDef.startup, upDef.active, upDef.recovery);
+      const bladeLen = 30 * ku;
+      const bx = kHandX + Math.cos(bladeAng) * bladeLen;
+      const by = kHandY + Math.sin(bladeAng) * bladeLen;
+      const ctrlX = kHandX + Math.cos(bladeAng) * bladeLen * 0.5 - Math.sin(bladeAng) * 4 * ku;
+      const ctrlY = kHandY + Math.sin(bladeAng) * bladeLen * 0.5 + Math.cos(bladeAng) * 4 * ku;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "#c8d0dc";
+      ctx.lineWidth = 5 * ku;
+      ctx.beginPath();
+      ctx.moveTo(kHandX, kHandY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
+      ctx.stroke();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2 * ku;
+      ctx.beginPath();
+      ctx.moveTo(kHandX, kHandY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
       ctx.stroke();
       ctx.restore();
     } else if (f.charId === "donkeyKong") {
@@ -8570,9 +8713,242 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.restore();
   }
 
+  // ---- カービィ専用描画 (K-33 ハンマー / K-35 ストーン / K-36 吸い込み) ----
+  if (f.charId === "kirby") {
+    const ku = f.h / 66;
+    const atk = f.attack;
+    const kHandX = (14 + anim.armReach * 16) * ku;
+    const kHandY = (-4 - anim.armUp * 10) * ku;
+
+    // K-36: 吸い込みの渦とキラキラ (吸い込みの発生 10F 以降、持続中)。口の前で
+    // 渦巻く白い弧と、口へ吸い込まれるピンク・白のキラキラ (本家: 白い渦巻き
+    // 線＋小さな星やほこりが口へ吸い込まれる)。位置は t から決まる。
+    if (atk?.kind === "neutralB" && atk.t >= 10 / 60) {
+      const mouthX = cx + drawFacing * 22 * ku;
+      const mouthY = cy - 2 * ku;
+      ctx.save();
+      for (let i = 0; i < 3; i++) {
+        const cyc = (t * 26 + i * 11) % 30;
+        const r = Math.max(2, (30 - cyc) * ku);
+        const a0 = t * 8 + i * 2.1;
+        ctx.strokeStyle = `rgba(255,255,255,${(0.75 - cyc * 0.015).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(mouthX, mouthY, r, a0, a0 + Math.PI * 1.2);
+        ctx.stroke();
+      }
+      for (let i = 0; i < 6; i++) {
+        const cyc = (t * 40 + i * 7) % 34;
+        const r = (34 - cyc) * ku;
+        const a = 0.6 + i * 1.05 + t * 2;
+        ctx.fillStyle = i % 2 === 0 ? "rgba(255,143,179,0.9)" : "rgba(255,255,255,0.9)";
+        drawStar(ctx, mouthX + Math.cos(a) * r, mouthY + Math.sin(a) * r * 0.7, 4 * ku, 1.8 * ku, 4);
+      }
+      ctx.restore();
+    }
+
+    // K-33: ハンマーフリップ。ため中 (hammerCharging) と横Bの振り (attack) の
+    // ときハンマーを描く。ため量で炎が付き、フルチャージで振りが上向きになる。
+    const hammerCharge = f.hammerCharging ? f.hammerCharge : (atk?.kind === "sideB" ? (atk.charge ?? 0) : 0);
+    const hammerActive = f.hammerCharging || atk?.kind === "sideB";
+    if (hammerActive) {
+      const fullCharge = hammerCharge >= 1;
+      let swingAng: number;
+      if (atk?.kind === "sideB") {
+        // 振りの角度: 未ためは水平の薙ぎ (後ろ -2.4 → 前 0.3)、フルチャージは
+        // 上向きの振り (後ろ -2.4 → 上 -1.57)。本家はフルチャージで上向きに振る。
+        const hDef = attackDefOf(f, "sideB");
+        const hp = Math.min(1, atk.t / Math.max(0.001, (hDef.startup + hDef.active) / 60));
+        const endAng = fullCharge ? -1.57 : 0.3;
+        swingAng = -2.4 + (endAng + 2.4) * hp;
+      } else {
+        // ため中はハンマーを構える (少し下げた角度)。
+        swingAng = -0.5 + Math.sin(t * 4) * 0.05;
+      }
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(drawFacing, 1);
+      // 柄 (木の茶色)。手からハンマー頭へ。
+      const headX = kHandX + Math.cos(swingAng) * 34 * ku;
+      const headY = kHandY + Math.sin(swingAng) * 34 * ku;
+      ctx.strokeStyle = "#6b4a2a";
+      ctx.lineWidth = 5 * ku;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(kHandX, kHandY);
+      ctx.lineTo(headX, headY);
+      ctx.stroke();
+      // 頭: 銀のハンマーヘッド (長軸が柄と垂直の楕円)。本家ハンマーは銀の金属頭。
+      ctx.fillStyle = "#b9c2cc";
+      ctx.beginPath();
+      ctx.ellipse(headX, headY, 14 * ku, 8 * ku, swingAng + Math.PI / 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#dfe6f3";
+      ctx.beginPath();
+      ctx.ellipse(headX, headY, 9 * ku, 5 * ku, swingAng + Math.PI / 2, 0, Math.PI * 2);
+      ctx.fill();
+      // ため炎: ため量・攻撃のチャージ量に応じた橙赤の炎 (頭の周り 5 個)。
+      // 本家はフルチャージでハンマーが発火する。
+      if (hammerCharge > 0) {
+        for (let i = 0; i < 5; i++) {
+          const fa = (i / 5) * Math.PI * 2 + t * 6;
+          const fr = 14 * ku * (0.6 + hammerCharge * 0.6);
+          const fx = headX + Math.cos(fa) * fr;
+          const fy = headY + Math.sin(fa) * fr;
+          const flick = 0.8 + 0.2 * Math.sin(t * 31 + i * 2.4);
+          const frad = ku * flick * (0.5 + hammerCharge * 0.5);
+          ctx.globalAlpha = 0.85 * hammerCharge;
+          ctx.fillStyle = "#ff5a1f";
+          circle(ctx, fx, fy, 7 * frad);
+          ctx.fillStyle = "#ffb300";
+          circle(ctx, fx, fy, 4 * frad);
+        }
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+      // フルチャージ点滅: ためが満タンのとき、カービィ全体が赤橙に点滅する (本家)。
+      if (f.hammerCharging && fullCharge) {
+        ctx.save();
+        ctx.globalAlpha = 0.18 + 0.12 * Math.sin(t * 16);
+        ctx.fillStyle = "#ff5a1f";
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, f.w * 0.7, f.h * 0.62, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // K-35: ストーン。6 形態のうち 1 つをランダムで描く (本家はランダムで
+    // 6 形態、性能は同じ)。形態はストーン開始時に決め、終わるまで同じ。
+    // 白桃色の煙が変身直後と解除直前に出る。
+    if (atk?.kind === "downB") {
+      if (!kirbyStoneFormById.has(f.id)) kirbyStoneFormById.set(f.id, Math.floor(Math.random() * 6));
+      const form = kirbyStoneFormById.get(f.id) ?? 0;
+      const st = atk.t;
+      const sDef = attackDefOf(f, "downB");
+      const sTotal = (sDef.startup + sDef.active + sDef.recovery) / 60;
+      ctx.save();
+      ctx.translate(cx, cy + f.h * 0.1);
+      if (form === 0) {
+        // (1) ピンクの石
+        ctx.fillStyle = "#f783ac";
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 26 * ku, 22 * ku, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#e64980";
+        ctx.beginPath();
+        ctx.ellipse(0, 8 * ku, 20 * ku, 10 * ku, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (form === 1) {
+        // (2) 棘付き鉄球
+        ctx.fillStyle = "#495057";
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * 20 * ku, Math.sin(a) * 20 * ku);
+          ctx.lineTo(Math.cos(a + 0.2) * 30 * ku, Math.sin(a + 0.2) * 30 * ku);
+          ctx.lineTo(Math.cos(a - 0.2) * 30 * ku, Math.sin(a - 0.2) * 30 * ku);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.fillStyle = "#6c757d";
+        circle(ctx, 0, 0, 22 * ku);
+        ctx.fillStyle = "#adb5bd";
+        circle(ctx, -6 * ku, -7 * ku, 7 * ku);
+      } else if (form === 2) {
+        // (3) 100 トンの重り
+        ctx.fillStyle = "#495057";
+        rr(ctx, -22 * ku, -14 * ku, 44 * ku, 28 * ku, 4 * ku);
+        ctx.fillStyle = "#343a40";
+        rr(ctx, -22 * ku, 6 * ku, 44 * ku, 8 * ku, 4 * ku);
+        ctx.strokeStyle = "#868e96";
+        ctx.lineWidth = 3 * ku;
+        ctx.beginPath();
+        ctx.arc(0, -20 * ku, 6 * ku, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (form === 3) {
+        // (4) リップのゴミブロック (ピンクの立方体)
+        ctx.fillStyle = "#f783ac";
+        rr(ctx, -22 * ku, -20 * ku, 44 * ku, 40 * ku, 3 * ku);
+        ctx.strokeStyle = "#e64980";
+        ctx.lineWidth = 2 * ku;
+        ctx.strokeRect(-22 * ku, -20 * ku, 44 * ku, 40 * ku);
+        ctx.strokeStyle = "#c2255c";
+        ctx.lineWidth = 2 * ku;
+        ctx.beginPath();
+        ctx.moveTo(-14 * ku, -8 * ku);
+        ctx.lineTo(14 * ku, -8 * ku);
+        ctx.moveTo(-14 * ku, 4 * ku);
+        ctx.lineTo(14 * ku, 4 * ku);
+        ctx.stroke();
+      } else if (form === 4) {
+        // (5) スラマー (SMB3 のドッスン)。怒った顔の灰色の四角。
+        ctx.fillStyle = "#868e96";
+        for (let i = 0; i < 4; i++) {
+          const sx = (-18 + i * 12) * ku;
+          ctx.beginPath();
+          ctx.moveTo(sx - 5 * ku, -24 * ku);
+          ctx.lineTo(sx, -32 * ku);
+          ctx.lineTo(sx + 5 * ku, -24 * ku);
+          ctx.closePath();
+          ctx.fill();
+        }
+        rr(ctx, -24 * ku, -24 * ku, 48 * ku, 48 * ku, 4 * ku);
+        ctx.fillStyle = "#ffffff";
+        circle(ctx, -10 * ku, -6 * ku, 5 * ku);
+        circle(ctx, 10 * ku, -6 * ku, 5 * ku);
+        ctx.fillStyle = "#212529";
+        circle(ctx, -9 * ku, -5 * ku, 2.5 * ku);
+        circle(ctx, 9 * ku, -5 * ku, 2.5 * ku);
+        ctx.strokeStyle = "#212529";
+        ctx.lineWidth = 2.5 * ku;
+        ctx.beginPath();
+        ctx.moveTo(-16 * ku, -12 * ku);
+        ctx.lineTo(-5 * ku, -8 * ku);
+        ctx.moveTo(16 * ku, -12 * ku);
+        ctx.lineTo(5 * ku, -8 * ku);
+        ctx.moveTo(-12 * ku, 10 * ku);
+        ctx.lineTo(-4 * ku, 6 * ku);
+        ctx.lineTo(4 * ku, 10 * ku);
+        ctx.lineTo(12 * ku, 6 * ku);
+        ctx.stroke();
+      } else {
+        // (6) 宝箱 (BotW の古代の祠の宝箱。Ultimate からの形態)
+        ctx.fillStyle = "#8d5524";
+        rr(ctx, -24 * ku, -14 * ku, 48 * ku, 28 * ku, 4 * ku);
+        ctx.fillStyle = "#a86a2e";
+        rr(ctx, -24 * ku, -22 * ku, 48 * ku, 12 * ku, 6 * ku);
+        ctx.fillStyle = "#ffd60a";
+        rr(ctx, -4 * ku, -22 * ku, 8 * ku, 36 * ku, 2 * ku);
+        ctx.fillStyle = "#212529";
+        circle(ctx, 0, 2 * ku, 3 * ku);
+      }
+      ctx.restore();
+      // 白桃色の煙: 変身直後 0.4 秒 (消えていく) と解除直前 0.3 秒 (膨らむ)。
+      const smokeA = st < 0.4 ? 1 - st / 0.4
+        : st > sTotal - 0.3 ? Math.sin(((st - (sTotal - 0.3)) / 0.3) * Math.PI) : 0;
+      if (smokeA > 0) {
+        ctx.save();
+        for (let i = 0; i < 5; i++) {
+          const px = cx + (i - 2) * 14 * ku;
+          const py = cy + f.h * 0.1 - 10 * ku + Math.sin(i * 2) * 6 * ku - st * 8;
+          const pr = (10 + i * 2) * ku * (0.6 + smokeA * 0.6);
+          ctx.globalAlpha = smokeA * (i % 2 === 0 ? 0.7 : 0.55);
+          ctx.fillStyle = i % 2 === 0 ? "#ffffff" : "#ffb6c1";
+          circle(ctx, px, py, pr);
+        }
+        ctx.restore();
+      }
+    } else {
+      kirbyStoneFormById.delete(f.id);
+    }
+  }
+
   // F-VIS-1: フォックス・イリュージョンの残像。横Bの突進中 (発生 25F 以降)、
-  // 電光石火の残像パターンを流用して速度の逆向きに薄い残像 2 体＋緑〜青の
+  // 電光石火の残像パターンを流用して速度の逆向きに薄い残像 2 体＋白〜淡青の
   // 速度線 3 本を描く。残像の位置は速度から決まるため突進に合わせて動く。
+  // V-0906-7: 本家は白〜淡青の残像で緑はない (GIF で確認)。緑の輝き・速度線を
+  // 白〜淡青に変える。
   if (f.attack && f.attack.kind === "sideB" && f.charId === "fox") {
     const sDef = attackDefOf(f, "sideB");
     const sTotal = sDef.startup + sDef.active + sDef.recovery;
@@ -8584,21 +8960,21 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
       ctx.globalAlpha = 0.12;
       drawCharacter(ctx, f.charId, cx - f.vx * 0.06, cy - f.vy * 0.06, f.h, drawFacing, t, pose, anim, charExtra);
       ctx.restore();
-      // 残像の緑〜青の輝き＋速度線。
+      // 残像の白〜淡青の輝き＋速度線 (V-0906-7: 本家に緑はない)。
       ctx.save();
       const sdx = f.vx / sSpd, sdy = f.vy / sSpd;
       for (let i = 0; i < 2; i++) {
         const ghostX = cx - f.vx * (0.03 + i * 0.03);
         const ghostY = cy - f.vy * (0.03 + i * 0.03);
         const ghostGlow = ctx.createRadialGradient(ghostX, ghostY, 0, ghostX, ghostY, f.h * 0.7);
-        ghostGlow.addColorStop(0, i === 0 ? "rgba(80,255,150,0.28)" : "rgba(60,180,255,0.22)");
-        ghostGlow.addColorStop(1, "rgba(60,180,255,0)");
+        ghostGlow.addColorStop(0, i === 0 ? "rgba(180,220,255,0.28)" : "rgba(160,200,255,0.22)");
+        ghostGlow.addColorStop(1, "rgba(160,200,255,0)");
         ctx.fillStyle = ghostGlow;
         ctx.beginPath();
         ctx.arc(ghostX, ghostY, f.h * 0.7, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.strokeStyle = "rgba(90,255,160,0.65)";
+      ctx.strokeStyle = "rgba(200,225,255,0.65)";
       ctx.lineWidth = 2;
       for (let i = 0; i < 3; i++) {
         const lineOx = (i - 1) * 14;
@@ -8715,6 +9091,30 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     ctx.beginPath();
     ctx.arc(cx, cy, shieldR, 0, Math.PI * 2);
     ctx.fill();
+    // V-0906-12: 静電気テクスチャ (本家 Ultimate: 残量が減ると市松の静電気が
+    // 出る。割れのヒビではない)。残量 50 未満で泡の中に白い市松を描く。
+    // 残量が減るほど濃く、位相がチラつく (ノイズのチラつき)。
+    if (f.shield < 50) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, shieldR, 0, Math.PI * 2);
+      ctx.clip();
+      const cell = 9;
+      const staticA = 0.10 + (1 - f.shield / 50) * 0.25;
+      const phase = Math.floor(t * 10) % 2;
+      ctx.fillStyle = "#ffffff";
+      const gx0 = Math.floor((cx - shieldR) / cell) * cell;
+      const gy0 = Math.floor((cy - shieldR) / cell) * cell;
+      for (let gx = gx0; gx < cx + shieldR; gx += cell) {
+        for (let gy = gy0; gy < cy + shieldR; gy += cell) {
+          if ((((gx / cell + gy / cell + phase) % 2) + 2) % 2 === 0) {
+            ctx.globalAlpha = staticA;
+            ctx.fillRect(gx, gy, cell, cell);
+          }
+        }
+      }
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -9088,7 +9488,7 @@ export default function FighterGame() {
   const pausedRef = useRef(false);
   const phaseRef = useRef<Phase>("select");
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean; color?: string }[]>([]);
-  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean; effect?: HitEffect; shield?: boolean }[]>([]);
+  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean; effect?: HitEffect; shield?: boolean; color?: string }[]>([]);
   // KO スプラッシュ・衝撃波・画面フラッシュ (演出用。エンジンには触らない)。
   const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; dirX: number; dirY: number; color: string }[]>([]);
   const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
@@ -9837,7 +10237,8 @@ export default function FighterGame() {
         const eff = s.effect;
         const flick = Math.floor(s.life / 2) % 2 === 0; // 炎の点滅 (2 tick ごと)
         // V-SH1: シールド専用の火花は控えめな青白 (本家の色・大きさは未確認のため小さめに)。
-        ctx.strokeStyle = s.shield ? "#bfe3ff"
+        // V-0906-12: シールド火花は受けた側のシールド色 (s.color。なければ従来の青白)。
+        ctx.strokeStyle = s.shield ? (s.color ?? "#bfe3ff")
           : eff === "flame" ? (flick ? "#ff5a1f" : "#ffb020")
           : eff === "darkness" ? "#7b2ff7"
           : eff === "slash" ? "#cfe8ff"
@@ -9906,8 +10307,17 @@ export default function FighterGame() {
         }
         // V-E32: 斬撃は三日月だけ (中心の白い円は描かない)。
         if (eff !== "slash") {
-          ctx.fillStyle = s.shield ? "#e8f4ff" : eff === "flame" ? "#ff8c1a" : eff === "darkness" ? "#2a0a4a" : eff === "rage" ? "#ff4040" : "#ffffff";
+          ctx.fillStyle = s.shield ? (s.color ?? "#e8f4ff") : eff === "flame" ? "#ff8c1a" : eff === "darkness" ? "#2a0a4a" : eff === "rage" ? "#ff4040" : "#ffffff";
           circle(ctx, s.x, s.y, s.shield ? 6 : s.big ? 16 : 10);
+        }
+        // V-0906-12: シールドの被弾点グラフィック (本家: 被弾点に円形のグラフィック)。
+        // 盾色の輪が広がる。
+        if (s.shield) {
+          ctx.strokeStyle = s.color ?? "#bfe3ff";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 10 + prog * 18, 0, Math.PI * 2);
+          ctx.stroke();
         }
         ctx.restore();
       }
@@ -10036,7 +10446,9 @@ export default function FighterGame() {
             // V-SH1: シールドで防いだ攻撃 (ダメージ 0。forceShield も含む)。
             // 本家にダメージポップはなく、接点に小さなシールド専用の火花が出るだけ。
             // 「0%」ポップ・通常火花・画面フラッシュ・被弾フラッシュは出さない。
-            sparkRef.current.push({ x: h.x, y: h.y, life: 18, max: 18, big: false, shield: true });
+            // V-0906-12: 火花は受けた側のシールド色 (P1〜P8。CPU はグレー)。
+            const shieldColor = modeRef.current === "cpu" && h.victim === 2 ? "#9ca3af" : PLAYER_COLORS[h.victim - 1];
+            sparkRef.current.push({ x: h.x, y: h.y, life: 18, max: 18, big: false, shield: true, color: shieldColor });
           } else {
             popRef.current.push({ x: h.x, y: h.y - 10, text: `${h.damage}%`, life: 60, big: h.heavy });
             sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy, effect: h.effect });

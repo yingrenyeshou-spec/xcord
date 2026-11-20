@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -110,7 +111,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "未認証" }, { status: 401 });
   }
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req.headers);
   if (isRateLimited(`upload:user:${session.user.id}`, 20, 60_000) || isRateLimited(`upload:ip:${ip}`, 60, 60_000)) {
     return NextResponse.json({ error: "アップロード回数が多すぎます" }, { status: 429 });
   }

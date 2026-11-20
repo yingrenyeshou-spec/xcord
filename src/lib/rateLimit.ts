@@ -12,6 +12,10 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref?.();
 
+// バケット総数の上限。IP などをキーにしているため、キーを毎回変えて大量に送られると
+// 5 分ごとの掃除までメモリが増え続ける。上限を超えたら古い順に捨てる (Map は挿入順)。
+const MAX_BUCKETS = 50_000;
+
 /**
  * @param key 制限単位のキー(例: `post:${userId}`)
  * @param limit windowMs内に許可する最大回数
@@ -20,6 +24,13 @@ setInterval(() => {
  */
 export function isRateLimited(key: string, limit: number, windowMs: number): boolean {
   const now = Date.now();
+  if (buckets.size >= MAX_BUCKETS && !buckets.has(key)) {
+    let toDrop = Math.ceil(MAX_BUCKETS * 0.1);
+    for (const k of buckets.keys()) {
+      buckets.delete(k);
+      if (--toDrop <= 0) break;
+    }
+  }
   const timestamps = (buckets.get(key) || []).filter((t) => now - t < windowMs);
   if (timestamps.length >= limit) {
     buckets.set(key, timestamps);

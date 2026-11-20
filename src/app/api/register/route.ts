@@ -1,3 +1,4 @@
+import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
@@ -18,7 +19,7 @@ const schema = z.object({
 
 export async function POST(req: Request) {
   try {
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    const ip = getClientIp(req.headers);
     if (isRateLimited(`register:ip:${ip}`, 5, 60_000)) {
       return NextResponse.json({ error: "登録試行回数が多すぎます" }, { status: 429 });
     }
