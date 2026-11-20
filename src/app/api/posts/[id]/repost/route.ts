@@ -3,25 +3,14 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost, pushPostRepostRemoved } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostCounts, pushPostRepostRemoved } from "@/lib/realtimeNotify";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
 import { shapePoll } from "@/lib/pollTypes";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
-// realtimeNotify.ts は本ラウンドの編集対象外のため、pushNotification と
-// 同じ配信経路（global._io → timeline ルーム）へ直接 emit する。
-// 別班がホーム／詳細ページ側で `post:counts`（{ postId, likes, reposts }）
-// を購読する。共通化は realtimeNotify.ts へ pushPostCounts として移すのが筋。
-function pushPostCounts(postId: string, likes: number, reposts: number) {
-  try {
-    const io = (global as any)._io;
-    if (!io) return;
-    io.to("timeline").emit("post:counts", { postId, likes, reposts });
-  } catch (err) {
-    console.error("[pushPostCounts] failed", err);
-  }
-}
+// pushPostCounts は realtimeNotify.ts に集約 (2026-11-20 バックエンド小修正)。
+// 別班がホーム／詳細ページ側で `post:counts`（{ postId, likes, reposts }）を購読する。
 
 // 件数は既存の _count と同じ数え方：いいねは ❤️ の PostReaction 行数、
 // リポストは Repost 行数。

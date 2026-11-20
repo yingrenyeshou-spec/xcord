@@ -119,6 +119,23 @@ export async function pushPost(post: any): Promise<void> {
  * 同じ条件)。quotePost は guardTimelinePost で #3 と同じく
  * 非公開引用を除去したものになる。
  */
+/**
+ * いいね/リポスト件数のライブ更新 (2026-11-20 11:41 #10)。
+ * reaction / repost ルートに重複実装されていたものをここへ集約
+ * (2026-11-20 バックエンド小修正)。ペイロードは { postId, likes, reposts } で、
+ * ホーム／詳細ページの PostCard が `post:counts` として購読する。
+ * 配信先は timeline ルーム (pushPost と同じ)。
+ */
+export function pushPostCounts(postId: string, likes: number, reposts: number) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:counts", { postId, likes, reposts });
+  } catch (err) {
+    console.error("[pushPostCounts] failed", err);
+  }
+}
+
 export async function pushPostReply(post: any): Promise<void> {
   if (!post || !post.parentId || post.visibility !== "public") return;
   try {

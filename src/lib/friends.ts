@@ -34,12 +34,16 @@ export async function ensureMutualFollowFriendship(userId: string, otherId: stri
   const friendship = existing || await prisma.friendship.create({
     data: { userAId: a, userBId: b, source: "auto-mutual-follow" },
   });
-  // 相互フォローなら Friendship の有無に関係なく、残っている申請を「承認済み」に同期する。
-  await prisma.friendRequest.updateMany({
+  // 相互フォローなら Friendship の有無に関係なく、残っているフォロー申請
+  // (FollowRequest) を「承認済み」に同期する。フォロー申請は requesterId /
+  // targetId を使う。フレンド申請 (FriendRequest, senderId / receiverId) は
+  // 受信者の手動承認が必須の別機能のため、ここで承認済みにしてはいけない
+  // (旧コードは誤って FriendRequest を承認済みにしていた)。
+  await prisma.followRequest.updateMany({
     where: {
       OR: [
-        { senderId: userId, receiverId: otherId },
-        { senderId: otherId, receiverId: userId },
+        { requesterId: userId, targetId: otherId },
+        { requesterId: otherId, targetId: userId },
       ],
       status: "pending",
     },
