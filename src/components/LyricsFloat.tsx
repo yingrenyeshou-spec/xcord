@@ -200,7 +200,7 @@ export default function LyricsFloat({ open, onClose, songId, songTitle, hasAudio
 
   return createPortal(
     <div
-      className="fixed z-50 flex flex-col rounded-xl border border-[var(--border)] bg-[var(--bg)] shadow-xl overflow-hidden"
+      className="fixed z-50 flex flex-col rounded-xl border border-[var(--border)] bg-primary shadow-xl overflow-hidden"
       style={{
         left: geom.x,
         top: geom.y,

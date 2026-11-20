@@ -8,7 +8,7 @@ import {
   Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1,
   Volume2, VolumeX, Plus, Trash2, Pencil, Search, Music2,
   ChevronUp, ChevronDown, X, ListMusic, Heart, Sparkles,
-  ScrollText, RotateCcw,
+  ScrollText, RotateCcw, Clapperboard,
 } from "lucide-react";
 import {
   ALL_MUSIC_SONGS,
@@ -55,6 +55,8 @@ import {
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import LyricsView from "@/components/LyricsView";
 import LyricsFloat, { loadLyricsFloatOpen, saveLyricsFloatOpen } from "@/components/LyricsFloat";
+import MvPlayer from "@/components/MvPlayer";
+import { hasMv } from "@/lib/mvLibrary";
 import { hasLyrics } from "@/lib/lyrics";
 import {
   buildRecommendations,
@@ -111,6 +113,8 @@ export default function MusicPage() {
   // localStorage は描画時には読まない (SSR とのハイドレーション不一致を防ぐため)。
   // 初回は閉じた状態で描画し、マウント後に保存された開閉状態を反映する。
   const [lyricsFloatOpen, setLyricsFloatOpen] = useState(false);
+  // MV を観ている曲 (モーダル表示用)。null のときは閉じている。
+  const [mvSong, setMvSong] = useState<MusicSong | null>(null);
   // 曲ごとのレジューム位置 (「続きから」表示用。曲・再生状態が変わったときに読む)。
   // こちらも描画時には読まず、マウント後・曲の切り替え時に読む (同上)。
   const [resumeMap, setResumeMap] = useState<Record<string, number>>({});
@@ -461,6 +465,16 @@ export default function MusicPage() {
                         <span className="text-[11px] font-bold text-pink-500 shrink-0">続きから {formatDuration(resumeMap[song.id])}</span>
                       )}
                       <div className="flex shrink-0">
+                        {hasMv(song.id) && (
+                          <button
+                            onClick={() => setMvSong(song)}
+                            className="btn !px-1.5 !py-1"
+                            title="MVを観る"
+                            aria-label="MVを観る"
+                          >
+                            <Clapperboard size={14} />
+                          </button>
+                        )}
                         <button
                           onClick={() => toggleFav(song.id)}
                           className="btn !px-1.5 !py-1"
@@ -652,6 +666,11 @@ export default function MusicPage() {
                         </button>
                         <div className="flex items-start gap-1 mt-2">
                           <div className="font-bold text-sm truncate flex-1" title={song.title}>{song.title}</div>
+                          {hasMv(song.id) && (
+                            <button onClick={() => setMvSong(song)} className="shrink-0 mt-0.5" title="MVを観る" aria-label="MVを観る">
+                              <Clapperboard size={15} className="text-muted" />
+                            </button>
+                          )}
                           <button onClick={() => toggleFav(song.id)} className="shrink-0 mt-0.5" title={favorites.includes(song.id) ? "お気に入りから外す" : "お気に入りに追加"} aria-label={favorites.includes(song.id) ? "お気に入りから外す" : "お気に入りに追加"}>
                             <Heart size={15} className={favorites.includes(song.id) ? "fill-pink-500 text-pink-500" : "text-muted"} />
                           </button>
@@ -682,9 +701,10 @@ export default function MusicPage() {
           </div>
         </div>
 
-        {/* 歌詞 (原曲音源の曲だけ。シンセ再現は再生位置が原曲と合わないため出さない) */}
+        {/* 歌詞 (原曲音源の曲だけ。シンセ再現は再生位置が原曲と合わないため出さない)。
+            外側を不透明な背景で包む (.card は 86% 透過 + blur のため、単体では下が透ける)。 */}
         {currentSong?.audioFile && hasLyrics(currentSong.id) && (
-          <div className="mt-4">
+          <div className="mt-4 rounded-xl bg-primary">
             <LyricsView songId={currentSong.id} positionSec={times.positionSec} />
           </div>
         )}
@@ -756,6 +776,17 @@ export default function MusicPage() {
                 <ScrollText size={16} />
                 <span className="hidden sm:inline text-xs">歌詞</span>
               </button>
+              {currentSong && hasMv(currentSong.id) && (
+                <button
+                  onClick={() => setMvSong(currentSong)}
+                  className="btn !px-2 !py-1"
+                  title="MVを観る"
+                  aria-label="MVを観る"
+                >
+                  <Clapperboard size={16} />
+                  <span className="hidden sm:inline text-xs">MV</span>
+                </button>
+              )}
               <button
                 onClick={restartFromStart}
                 disabled={!player.playing && !lastPlayedRef.current.songId && lastQueueRef.current.ids.length === 0}
@@ -822,6 +853,8 @@ export default function MusicPage() {
           hasAudioFile={!!currentSong?.audioFile}
           positionSec={times.positionSec}
         />
+        {/* MV プレイヤー (曲の「MV」ボタンから開くモーダル) */}
+        <MvPlayer song={mvSong} onClose={() => setMvSong(null)} />
       </div>
     </div>
   );

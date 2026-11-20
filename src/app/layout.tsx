@@ -6,6 +6,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import Providers from "@/components/Providers";
 import IllitBgmPlayer from "@/components/IllitBgmPlayer";
+import GlobalMusicMiniPlayer from "@/components/GlobalMusicMiniPlayer";
 
 // X寄りの英数字と、Discordで崩れにくい日本語本文の両方を安っぽく見せない構成にする。
 const appFont = Inter({
@@ -59,6 +60,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <Providers>
           {children}
           {session?.user ? <IllitBgmPlayer /> : null}
+          {/* どこでも音楽を操作できるミニプレイヤー (/music・ゲーム中も常駐)。 */}
+          {session?.user ? <GlobalMusicMiniPlayer /> : null}
         </Providers>
       </body>
     </html>

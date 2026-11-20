@@ -1,0 +1,558 @@
+"use client";
+// サイト全体で音楽を操作するミニプレイヤー。ルートレイアウトに常駐し、
+// /music を離れても・ゲーム中でも音楽を聴き続けられる。
+// 従来は /games 進入時に IllitBgmPlayer が音楽を一時停止していたが、
+// ユーザー要望 (2026-11-20「ゲーム中も曲聞けるように」) により
+// ゲーム中も止めない。停止はここの一時停止ボタンが担う。
+// 再生エンジンは既存の illitBgm.ts をそのまま使う
+// (/music のプレイヤーバーと同じ API。挙動は変えない)。
+// ゲーム画面を邪魔しないよう小さく・ドラッグで移動でき、
+// キーボードは使わない (ゲームのキー操作と競合させない)。
+// ボタンはクリック後にフォーカスを外す (Space などがゲームに届くように)。
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  ChevronDown,
+  Music2,
+  Pause,
+  Play,
+  ScrollText,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import LyricsFloat, {
+  loadLyricsFloatOpen,
+  saveLyricsFloatOpen,
+} from "@/components/LyricsFloat";
+import { getMusicArtist, getMusicSong } from "@/lib/musicLibrary";
+import {
+  getIllitBgmVolume,
+  getIllitPlayerProgress,
+  getIllitPlayerState,
+  getIllitPlayerTimes,
+  nextIllitSong,
+  playIllitQueue,
+  playableBgmSongIds,
+  prevIllitSong,
+  seekIllitBgmToRatio,
+  setIllitBgmVolume,
+  stopIllitBgm,
+  ILLIT_PLAYER_EVENT,
+  type IllitPlayerState,
+} from "@/lib/illitBgm";
+
+const MINI_KEY = "xcord:global-music:mini";
+const USER_VOLUME_KEY = "xcord:global-music:user-volume";
+const DUCK_KEY = "xcord:global-music:duck-in-games";
+/** ゲーム中に音楽を小さくする倍率 (ユーザー音量 × この値)。 */
+const DUCK_FACTOR = 0.35;
+
+interface MiniGeom {
+  x: number;
+  y: number;
+  collapsed: boolean;
+}
+
+function defaultGeom(): MiniGeom {
+  if (typeof window === "undefined") return { x: 16, y: 16, collapsed: false };
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  // 既定は右下。幅 320・高さ ~110 を想定し、画面内に収める。
+  return {
+    x: Math.max(8, vw - 336),
+    y: Math.max(8, vh - 128),
+    collapsed: false,
+  };
+}
+
+function loadMiniGeom(): MiniGeom {
+  const d = defaultGeom();
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return d;
+    const raw = localStorage.getItem(MINI_KEY);
+    if (!raw) return d;
+    const s = JSON.parse(raw) as Partial<MiniGeom>;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    return {
+      x: typeof s.x === "number" ? Math.min(Math.max(s.x, -240), Math.max(8, vw - 80)) : d.x,
+      y: typeof s.y === "number" ? Math.min(Math.max(s.y, 0), Math.max(0, vh - 48)) : d.y,
+      collapsed: s.collapsed === true,
+    };
+  } catch {
+    return d;
+  }
+}
+
+function saveMiniGeom(g: MiniGeom): void {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+    localStorage.setItem(MINI_KEY, JSON.stringify(g));
+  } catch {
+    /* 保存できなくても表示は続ける */
+  }
+}
+
+function loadUserVolume(): number {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return 1;
+    const raw = localStorage.getItem(USER_VOLUME_KEY);
+    if (raw != null) {
+      const v = Number(raw);
+      if (Number.isFinite(v) && v >= 0 && v <= 1) return v;
+    }
+    // 初回はエンジンの音量 (設定済みの音量) を引き継ぐ。
+    return getIllitBgmVolume();
+  } catch {
+    return 1;
+  }
+}
+
+function saveUserVolume(v: number): void {
+  try {
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      localStorage.setItem(USER_VOLUME_KEY, String(v));
+    }
+  } catch {
+    /* 保存できなくても動く */
+  }
+}
+
+function loadDuck(): boolean {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return true;
+    // 既定はオン (ゲーム中は小さくする)。
+    return localStorage.getItem(DUCK_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function saveDuck(on: boolean): void {
+  try {
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      localStorage.setItem(DUCK_KEY, on ? "1" : "0");
+    }
+  } catch {
+    /* 保存できなくても動く */
+  }
+}
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "0:00";
+  return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+}
+
+/** クリック後にフォーカスを外す (Space / Enter がゲームに届くように)。 */
+function blurAfter(e: React.SyntheticEvent): void {
+  try {
+    (e.currentTarget as HTMLElement).blur();
+  } catch {
+    /* なくても動く */
+  }
+}
+
+export default function GlobalMusicMiniPlayer() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [mounted, setMounted] = useState(false);
+  const [player, setPlayer] = useState<IllitPlayerState>(() => getIllitPlayerState());
+  const [progress, setProgress] = useState(0);
+  const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
+  const [geom, setGeom] = useState<MiniGeom>(() => defaultGeom());
+  const [userVolume, setUserVolume] = useState(1);
+  const [duckInGames, setDuckInGames] = useState(true);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  // 停止後に再開するための最後のキュー (/music ページと同じ方式)。
+  const lastQueueRef = useRef<{ ids: string[]; index: number; songId: string | null }>({
+    ids: [],
+    index: 0,
+    songId: null,
+  });
+  // ミュート前に戻すための直前の音量 (0 より大きい値だけ覚える)。
+  const prevVolumeRef = useRef(1);
+  const geomRef = useRef(geom);
+  const duckedRef = useRef(false);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    startGeom: MiniGeom;
+  } | null>(null);
+
+  const inGames = !!pathname && pathname.startsWith("/games");
+  const ducked = inGames && duckInGames;
+
+  useEffect(() => {
+    geomRef.current = geom;
+  }, [geom]);
+
+  // マウント後に localStorage を読む (SSR とのハイドレーション不一致を防ぐ)。
+  useEffect(() => {
+    setGeom(loadMiniGeom());
+    setUserVolume(loadUserVolume());
+    setDuckInGames(loadDuck());
+    setLyricsOpen(loadLyricsFloatOpen());
+    setMounted(true);
+    const onPlayer = () => setPlayer(getIllitPlayerState());
+    window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+    const timer = setInterval(() => {
+      setProgress(getIllitPlayerProgress());
+      setTimes(getIllitPlayerTimes());
+      const st = getIllitPlayerState();
+      setPlayer(st);
+      if (st.songId) {
+        lastQueueRef.current = { ids: st.queue, index: st.queueIndex, songId: st.songId };
+      }
+    }, 500);
+    return () => {
+      window.removeEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ページ移動時に歌詞フロートの開閉を localStorage から同期する
+  // (/music ページのフロートと開閉状態を共有するため)。
+  useEffect(() => {
+    if (!mounted) return;
+    setLyricsOpen(loadLyricsFloatOpen());
+  }, [pathname, mounted]);
+
+  // ゲーム中のダッキング (エンジンは触らず、音量だけを変える)。
+  // 小さくした音量をそのまま保存するとユーザーの音量が上書きされるため、
+  // ユーザーの音量は別キー (USER_VOLUME_KEY) で管理し、エンジンへの
+  // 適用値だけを切り替える。/games を離れたら元の音量に戻す。
+  useEffect(() => {
+    if (!mounted) return;
+    duckedRef.current = ducked;
+    setIllitBgmVolume(ducked ? userVolume * DUCK_FACTOR : userVolume);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname, duckInGames, userVolume, mounted]);
+
+  // /music の音量スライダー等、他所で音量が変わったときの追従。
+  // ダッキング中は適用値 (小さくした音量) が飛んでくるため無視する。
+  useEffect(() => {
+    if (!mounted || duckedRef.current) return;
+    const onPlayer = () => {
+      if (duckedRef.current) return;
+      const v = getIllitPlayerState().volume;
+      setUserVolume((prev) => {
+        if (Math.abs(prev - v) < 0.001) return prev;
+        saveUserVolume(v);
+        return v;
+      });
+    };
+    window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+    return () => window.removeEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+  }, [mounted]);
+
+  const changeUserVolume = useCallback((v: number) => {
+    const clamped = Math.min(1, Math.max(0, v));
+    if (clamped > 0) prevVolumeRef.current = clamped;
+    saveUserVolume(clamped);
+    setUserVolume(clamped);
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    if (userVolume > 0) {
+      prevVolumeRef.current = userVolume;
+      changeUserVolume(0);
+    } else {
+      changeUserVolume(prevVolumeRef.current > 0 ? prevVolumeRef.current : 1);
+    }
+  }, [userVolume, changeUserVolume]);
+
+  /** 再生 / 一時停止 (/music のプレイヤーバーと同じ方式)。 */
+  const togglePlay = useCallback(() => {
+    const st = getIllitPlayerState();
+    if (st.playing) {
+      stopIllitBgm(true);
+      return;
+    }
+    // エンジンにキューが残っていればそこから、なければ最後に再生した
+    // キューから、それもなければ全曲キューから再生する。
+    if (st.songId && st.queue.length > 0) {
+      playIllitQueue(st.queue, st.queueIndex);
+      return;
+    }
+    const last = lastQueueRef.current;
+    if (last.songId && last.ids.length > 0) {
+      playIllitQueue(last.ids, last.index);
+      return;
+    }
+    const ids = playableBgmSongIds();
+    if (ids.length > 0) playIllitQueue(ids, 0);
+  }, []);
+
+  const seekFromBarClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      seekIllitBgmToRatio((e.clientX - rect.left) / rect.width);
+      setProgress(getIllitPlayerProgress());
+      setTimes(getIllitPlayerTimes());
+    },
+    [],
+  );
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    // ボタン・スライダー・進捗バーからのドラッグ開始は無視する。
+    if ((e.target as HTMLElement).closest("button, input, [data-nodrag]")) return;
+    e.preventDefault();
+    dragRef.current = { startX: e.clientX, startY: e.clientY, startGeom: geomRef.current };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const next: MiniGeom = {
+      ...drag.startGeom,
+      x: Math.min(Math.max(drag.startGeom.x + e.clientX - drag.startX, -240), Math.max(8, vw - 80)),
+      y: Math.min(Math.max(drag.startGeom.y + e.clientY - drag.startY, 0), Math.max(0, vh - 48)),
+    };
+    setGeom(next);
+  };
+
+  const onPointerUp = () => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    saveMiniGeom(geomRef.current);
+  };
+
+  const toggleCollapsed = () => {
+    setGeom((prev) => {
+      const next = { ...prev, collapsed: !prev.collapsed };
+      saveMiniGeom(next);
+      return next;
+    });
+  };
+
+  const toggleDuck = () => {
+    const next = !duckInGames;
+    setDuckInGames(next);
+    saveDuck(next);
+  };
+
+  const openLyrics = () => {
+    setLyricsOpen(true);
+    saveLyricsFloatOpen(true);
+  };
+
+  const closeLyrics = () => {
+    setLyricsOpen(false);
+    saveLyricsFloatOpen(false);
+  };
+
+  if (!mounted || typeof document === "undefined") return null;
+
+  const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
+  const artist = currentSong ? getMusicArtist(currentSong.artist) : null;
+  const songTitle = currentSong
+    ? `${currentSong.title} — ${artist ? artist.name : ""}`
+    : null;
+
+  const body = geom.collapsed ? (
+    // 折りたたみ時は丸いボタンだけ (邪魔にならない)。
+    <button
+      onClick={(e) => {
+        toggleCollapsed();
+        blurAfter(e);
+      }}
+      className="w-12 h-12 rounded-full border border-[var(--border)] bg-primary shadow-xl flex items-center justify-center"
+      style={artist ? { background: artist.color } : undefined}
+      title={player.playing ? `再生中: ${songTitle ?? ""} (タップで開く)` : "音楽プレイヤーを開く"}
+      aria-label="音楽プレイヤーを開く"
+    >
+      <Music2 size={22} className="text-white shrink-0" />
+      {player.playing && (
+        <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-green-500 border-2 border-[var(--bg-primary)]" />
+      )}
+    </button>
+  ) : (
+    <div className="w-[320px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border)] bg-primary shadow-xl overflow-hidden">
+      {/* 1行目: 曲情報 + 再生/停止 + 折りたたみ */}
+      <div className="flex items-center gap-2 px-2.5 pt-2">
+        <div
+          className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center"
+          style={{ background: artist ? artist.color : "var(--bg-tertiary)" }}
+        >
+          <Music2 size={18} className="text-white shrink-0" />
+        </div>
+        <button
+          className="flex-1 min-w-0 text-left"
+          onClick={(e) => {
+            router.push("/music");
+            blurAfter(e);
+          }}
+          title="音楽ページを開く"
+          aria-label="音楽ページを開く"
+        >
+          <span className="block text-[13px] font-bold truncate">
+            {currentSong ? currentSong.title : "まだ曲がありません"}
+          </span>
+          <span className="block text-[11px] text-muted truncate">
+            {currentSong
+              ? `${artist ? artist.name : ""} ・ ${formatTime(times.positionSec)} / ${formatTime(times.durationSec)}`
+              : "タップで音楽ページへ"}
+          </span>
+        </button>
+        <button
+          onClick={(e) => {
+            togglePlay();
+            blurAfter(e);
+          }}
+          className="w-9 h-9 rounded-full bg-[var(--accent)] text-white flex items-center justify-center shrink-0"
+          title={player.playing ? "一時停止" : "再生"}
+          aria-label={player.playing ? "一時停止" : "再生"}
+        >
+          {player.playing ? <Pause size={18} /> : <Play size={18} className="ml-0.5" />}
+        </button>
+        <button
+          onClick={(e) => {
+            toggleCollapsed();
+            blurAfter(e);
+          }}
+          className="btn !px-1.5 !py-1 shrink-0"
+          title="小さくする"
+          aria-label="プレイヤーを小さくする"
+        >
+          <ChevronDown size={15} />
+        </button>
+      </div>
+      {/* 2行目: 前へ / 次へ / 進捗バー / ミュート / 音量 / 歌詞 */}
+      <div className="flex items-center gap-1 px-2.5 py-2">
+        <button
+          onClick={(e) => {
+            prevIllitSong();
+            blurAfter(e);
+          }}
+          className="btn !px-1.5 !py-1 shrink-0"
+          title="前の曲"
+          aria-label="前の曲"
+        >
+          <SkipBack size={15} />
+        </button>
+        <button
+          onClick={(e) => {
+            nextIllitSong();
+            blurAfter(e);
+          }}
+          className="btn !px-1.5 !py-1 shrink-0"
+          title="次の曲"
+          aria-label="次の曲"
+        >
+          <SkipForward size={15} />
+        </button>
+        <div
+          className="flex-1 h-4 flex items-center cursor-pointer min-w-0"
+          data-nodrag
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={seekFromBarClick}
+          title="タップでシーク"
+          role="slider"
+          aria-label="再生位置"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress * 100)}
+        >
+          <div className="w-full h-1.5 rounded-full bg-tertiary overflow-hidden">
+            <div
+              className="h-full bg-[var(--accent)] rounded-full"
+              style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }}
+            />
+          </div>
+        </div>
+        <button
+          onClick={(e) => {
+            toggleMute();
+            blurAfter(e);
+          }}
+          className="btn !px-1.5 !py-1 shrink-0"
+          title={userVolume > 0 ? "ミュート" : "ミュート解除"}
+          aria-label={userVolume > 0 ? "ミュート" : "ミュート解除"}
+        >
+          {userVolume > 0 ? <Volume2 size={15} /> : <VolumeX size={15} />}
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={userVolume}
+          onChange={(e) => changeUserVolume(parseFloat(e.target.value))}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="w-16 shrink-0"
+          aria-label="音量"
+        />
+        {/* 歌詞ボタン (/music ではページ側の歌詞ボタンがあるため隠す)。 */}
+        {pathname !== "/music" && (
+          <button
+            onClick={(e) => {
+              openLyrics();
+              blurAfter(e);
+            }}
+            className="btn !px-1.5 !py-1 shrink-0"
+            title="歌詞を表示"
+            aria-label="歌詞を表示"
+          >
+            <ScrollText size={15} />
+          </button>
+        )}
+      </div>
+      {/* ゲーム中だけ: ダッキングの表示・切り替え */}
+      {inGames && (
+        <div className="flex items-center gap-2 px-2.5 pb-2">
+          <span className="text-[11px] text-muted">
+            {ducked ? "ゲーム中は小さく鳴らしています" : "ゲーム中もそのままの音量で鳴らしています"}
+          </span>
+          <button
+            onClick={(e) => {
+              toggleDuck();
+              blurAfter(e);
+            }}
+            className="btn !px-2 !py-0.5 shrink-0 text-[11px] ml-auto"
+            aria-pressed={duckInGames}
+            title={duckInGames ? "ゲーム中の小音量をオフにする" : "ゲーム中の小音量をオンにする"}
+          >
+            {duckInGames ? "小音量: オン" : "小音量: オフ"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  return createPortal(
+    <>
+      <div
+        className="fixed z-[65] select-none"
+        style={{ left: geom.x, top: geom.y, touchAction: "none" }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        role="region"
+        aria-label="音楽ミニプレイヤー"
+      >
+        {body}
+      </div>
+      {/* 歌詞フロート (/music ではページ側のものを使うため、ここでは出さない)。 */}
+      {pathname !== "/music" && (
+        <LyricsFloat
+          open={lyricsOpen}
+          onClose={closeLyrics}
+          songId={currentSong?.id ?? null}
+          songTitle={songTitle}
+          hasAudioFile={!!currentSong?.audioFile}
+          positionSec={times.positionSec}
+        />
+      )}
+    </>,
+    document.body,
+  );
+}
