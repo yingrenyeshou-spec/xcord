@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Video, VideoOff, Mic, MicOff } from "lucide-react";
 import { useWebRTCCall } from "@/hooks/useWebRTCCall";
 import { getSocket } from "@/lib/socket";
+import FloatingCallWindow from "@/components/FloatingCallWindow";
 
 interface CallModalProps {
   callId: string;
@@ -15,6 +16,10 @@ interface CallModalProps {
   onEnd: () => void;
   autoStart?: boolean;
   partnerUserId?: string;
+  /** ゲーム中など：全画面モーダルではなくドラッグできるフローティング窓で表示する。
+      最小化してもマウントは維持されるため通話は止まらない。閉じるボタンは出さず、
+      終了は赤い受話器ボタンだけ（閉じる＝切断の挙動を変えないため）。 */
+  floating?: boolean;
 }
 
 // 通話時間を mm:ss で表示
@@ -25,7 +30,7 @@ function formatDuration(sec: number) {
 }
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
-export default function CallModal({ callId, myUserId, partnerName, video, isIncoming, onAccept, onDecline, onEnd, autoStart, partnerUserId }: CallModalProps) {
+export default function CallModal({ callId, myUserId, partnerName, video, isIncoming, onAccept, onDecline, onEnd, autoStart, partnerUserId, floating }: CallModalProps) {
   const { localStream, remotePeers, connected, videoEnabled, audioEnabled, startCall, endCall, toggleVideo, toggleAudio } = useWebRTCCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -216,6 +221,51 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
           </div>
         </div>
       </div>
+    );
+  }
+
+  // ゲーム中（floating）：全画面ではなくドラッグできる小さい窓で表示する。
+  // 中身は同じ（相手映像・自分の PiP・ミュート／カメラ／終了）。最小化しても
+  // マウントは維持されるため通話は止まらない。終了ボタンだけが通話を切る。
+  if (floating) {
+    return (
+      <FloatingCallWindow
+        title={partnerName}
+        subtitle={connected ? `通話中 ${formatDuration(elapsed)}` : "呼び出し中…"}
+      >
+        <div className="p-3 space-y-3">
+          <div className="relative w-full aspect-video bg-black rounded-lg overflow-hidden">
+            {callError && !connected && (
+              <div className="absolute top-2 left-2 right-2 z-10 bg-red-500/90 text-white px-2 py-1.5 rounded-lg text-[11px] text-center">{callError}</div>
+            )}
+            {remotePeers[0]?.stream ? (
+              <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+            ) : (
+              <div className="w-full h-full flex flex-col items-center justify-center text-white">
+                <div className="w-14 h-14 rounded-full accent-bg flex items-center justify-center text-xl font-bold mb-2">
+                  {partnerName?.[0]?.toUpperCase()}
+                </div>
+                <div className="text-sm">{connected ? partnerName : `${partnerName} を呼び出し中...`}</div>
+              </div>
+            )}
+            {videoEnabled && localStream && (
+              <video ref={localVideoRef} autoPlay playsInline muted
+                className="absolute bottom-2 right-2 w-20 h-14 rounded-lg object-cover border-2 border-white/20" />
+            )}
+          </div>
+          <div className="flex gap-3 justify-center">
+            <button onClick={toggleAudio} className={`w-10 h-10 rounded-full flex items-center justify-center ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
+              {audioEnabled ? <Mic size={17} /> : <MicOff size={17} />}
+            </button>
+            <button onClick={toggleVideo} className={`w-10 h-10 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={videoEnabled ? "カメラOFF" : "カメラON"}>
+              {videoEnabled ? <Video size={17} /> : <VideoOff size={17} />}
+            </button>
+            <button onClick={() => handleEnd("completed")} className="w-10 h-10 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="通話終了 (相手にも伝わります)">
+              <PhoneOff size={17} />
+            </button>
+          </div>
+        </div>
+      </FloatingCallWindow>
     );
   }
 

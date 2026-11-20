@@ -16,6 +16,7 @@ import { randomGarticPrompt } from "@/lib/garticPrompts";
 import Avatar from "@/components/Avatar";
 import DrawingCanvas from "@/components/DrawingCanvas";
 import GameRevealModal, { type RevealChain } from "@/components/GameRevealModal";
+import GameVideoCall from "@/components/GameVideoCall";
 
 const ROUND_LENGTHS = [30, 60, 90];
 const GAME_TEXT_MAX = 140;
@@ -1082,6 +1083,8 @@ export default function GamePanel({
           onClose={() => setRevealOpen(false)}
         />
       )}
+      {/* ゲーム中のビデオ通話（フローティング）。伝言ゲーム中も通話できる。 */}
+      <GameVideoCall />
     </div>
   );
 }

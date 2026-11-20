@@ -13,6 +13,7 @@ import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetStats,
   subscribeGameResult, subscribeGameStats, type GameKey, type GameStats,
 } from "@/lib/gameStats";
+import GameVideoCall from "@/components/GameVideoCall";
 
 const GameLoading = () => (
   <div className="py-16 flex flex-col items-center gap-3 text-sm text-muted">
@@ -264,6 +265,8 @@ export default function GamesHub() {
           </button>
         </div>
         {toastLayer}
+        {/* ゲーム中のビデオ通話（フローティング）。ハブ・各ゲーム共通の入口。 */}
+        <GameVideoCall />
       </div>
     );
   }
@@ -570,6 +573,8 @@ export default function GamesHub() {
       )}
 
       {toastLayer}
+      {/* ゲーム中のビデオ通話（フローティング）。ハブ・各ゲーム共通の入口。 */}
+      <GameVideoCall />
     </div>
   );
 }

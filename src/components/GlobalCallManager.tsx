@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
+import { usePathname } from "next/navigation";
 import { getSocket } from "@/lib/socket";
 import CallModal from "./CallModal";
 import {
@@ -21,6 +22,10 @@ import { startRingtone, stopRingtone } from "@/lib/ringtone";
 export default function GlobalCallManager() {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
+  // ゲーム中は DM 通話も全画面モーダルではなくフローティング窓で表示する
+  // （全画面モーダルだとゲームが一切見えなくなるため）。
+  const pathname = usePathname();
+  const inGames = pathname?.startsWith("/games") ?? false;
   const [incoming, setIncoming] = useState<IncomingCallInfo | null>(null);
   const [activeCall, setActiveCall] = useState<{ callId: string; partnerUserId: string; partnerName: string; video: boolean; autoStart: boolean } | null>(null);
   // onIncoming は meId 依存の effect 内で登録されるため、state を直接見ると
@@ -249,6 +254,7 @@ export default function GlobalCallManager() {
           partnerName={activeCall.partnerName}
           video={activeCall.video}
           autoStart={activeCall.autoStart}
+          floating={inGames}
           onEnd={() => setActiveCall(null)}
         />
       )}
