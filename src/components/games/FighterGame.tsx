@@ -9623,7 +9623,9 @@ export default function FighterGame() {
       }
       // ふっとび先読み (C15): ふっとび中のファイターの速度 (0.1 秒先) で外接矩形を
       // 広げる。目標点への加算はクランプに負けて潰れていたため、ボックス自体に
-      // 含める (C-7)。
+      // 含める (C-7)。2026-11-20: 係数はコメント通り 0.1 秒分に戻す。旧 0.25/0.2 秒
+      // (横 0.25 秒) では発射速度 2000px/s で 500px ものボックス拡大になり、
+      // 当たった瞬間にズームが跳んでいた (CAM-LOOK)。
       // 横の余白 220 (本家実測 2026-11-18: 中距離・密着の2点から逆算。
       // 中距離 268px 離れで 1.68 倍 → 可視幅 762、密着 69px 離れで 2.33 倍 →
       // 可視幅 549。両方とも (可視幅 − 2人の幅) / 2 ≒ 213〜220 になる。
@@ -9634,7 +9636,7 @@ export default function FighterGame() {
       let maxY = Math.max(f0.y + f0.h, f1.y + f1.h) + 110;
       for (const f of m.fighters) {
         if (f.hitstun > 0.05) {
-          const lx = f.vx * 0.25, ly = f.vy * 0.2;
+          const lx = f.vx * 0.1, ly = f.vy * 0.1;
           if (lx < 0) minX += lx; else maxX += lx;
           if (ly < 0) minY += ly; else maxY += ly;
         }
@@ -9676,9 +9678,13 @@ export default function FighterGame() {
       }
       // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
       // ふっとび中は追従を速くする (C-CAM1: τ 位置 0.16→0.08・ズーム 0.20→0.10)。
+      // 2026-11-20: ふっとび中でない時の追従は遅くする (位置 τ0.16→0.25・ズーム
+      // τ0.20→0.35)。旧値では歩行・小ジャンプのたびにカメラが追従して画面が
+      // 揺れ続けた。本家のカメラは中立時は重く、ふっとび時だけ素早く追う
+      // (CAM-SLOW)。ふっとび中の τ は変更なし。
       const launching = m.fighters.some((f) => f.hitstun > 0.05);
-      const kScale = 1 - Math.exp(-dtS / (launching ? 0.1 : 0.2));
-      const kPos = 1 - Math.exp(-dtS / (launching ? 0.08 : 0.16));
+      const kScale = 1 - Math.exp(-dtS / (launching ? 0.1 : 0.35));
+      const kPos = 1 - Math.exp(-dtS / (launching ? 0.08 : 0.25));
       cam.scale += (targetScale - cam.scale) * kScale;
       // カメラ中心の可動域はブラストから決める (ズームと連動)。ブラストラインを
       // 映さない範囲で、上下はブラスト上端 (-480) まで追えるようにする (旧 [280,460]
@@ -9689,8 +9695,19 @@ export default function FighterGame() {
       const blastT = blast0.top + halfH, blastB = blast0.bottom - halfH;
       const cxT = blastL > blastR ? (blast0.left + blast0.right) / 2 : Math.min(blastR, Math.max(blastL, mx));
       const cyT = blastT > blastB ? (blast0.top + blast0.bottom) / 2 : Math.min(blastB, Math.max(blastT, my));
-      cam.x += (cxT - cam.x) * kPos;
-      cam.y += (cyT - cam.y) * kPos;
+      // デッドゾーン (CAM-DZ / 2026-11-20): 目標中心が現在位置から 40px
+      // (ワールド単位) 以内ならカメラを動かさない。超えた分だけ目標を現在位置へ
+      // 引き戻してから追従する (境界で連続)。デッドゾーンなしでは中点の 1px の
+      // 動きでもカメラが追従し、歩行・待機のたびに画面が漂い続けた。半径 40px は
+      // 較正値 (本家の正確な値は未確認)。ふっとび時は目標が数百 px 動くため
+      // 実質的に影響しない。
+      const dzX = cxT - cam.x, dzY = cyT - cam.y;
+      const dzD = Math.hypot(dzX, dzY);
+      let txT = cxT, tyT = cyT;
+      if (dzD > 0 && dzD <= 40) { txT = cam.x; tyT = cam.y; }
+      else if (dzD > 40) { const dzS = (dzD - 40) / dzD; txT = cam.x + dzX * dzS; tyT = cam.y + dzY * dzS; }
+      cam.x += (txT - cam.x) * kPos;
+      cam.y += (tyT - cam.y) * kPos;
       ctx.save();
       // ズームは排他 (§37)。優先度: finish > ko > special > hit。旧仕様は ko・finish・
       // special・hit を独立に掛け算し、最悪で基本 1.45 倍 × 各ズーム ≒ 3 倍まで跳ねた。
@@ -9730,9 +9747,13 @@ export default function FighterGame() {
       scale *= zoomMul;
       // 合成後の総ズーム上限 2.8 (基本 2.3 × 仕上げ 1.38 = 3.17 は寄りすぎるため)。
       scale = Math.min(scale, 2.8);
-      // KO/フィニッシュズームの最終ガード (C-CAM1): 両者が収まる倍率の 1.1 倍を
-      // 超えて寄らない。離れている時は KO ズームが実質無効化され、密着時だけ効く。
-      scale = Math.min(scale, Math.max(minScale, fitScale) * 1.1);
+      // 2026-11-20: 旧ガード `scale <= max(minScale, fitScale) * 1.1` を撤廃
+      // (CAM-GUARD)。fitScale はふっとび先読みで当たった瞬間に急落するため、
+      // 描画スケールに直接ガードを掛けると平滑化 (kScale) をバイパスして
+      // 1 フレームで 2.0→1.19 のようなズームのスナップが起きていた (実測)。
+      // 両者を画面に収める役割は基本カメラ (targetScale がボックスにフィット)
+      // が担い、描画スケールは滑らかな cam.scale に KO 等のイベントズームを
+      // 合成したものだけにする。総ズーム上限 2.8 は残す。
       cx += (zx - cx) * zoomW;
       cy += (zy - cy) * zoomW;
       // 画面シェイク (C12 / C8): カメラを動かす方式 (桜井式)。ステージ + ファイター全体が揺れる。
