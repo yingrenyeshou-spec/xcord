@@ -6,7 +6,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Gamepad2, Lock } from "lucide-react";
 import GamesHub from "@/components/games/GamesHub";
 
-type GateState = "checking" | "locked" | "open";
+type GateState = "checking" | "locked" | "open" | "error";
 
 export default function GamesPage() {
   const [gate, setGate] = useState<GateState>("checking");
@@ -15,22 +15,32 @@ export default function GamesPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  // #20 (2026-11-20): ゲート確認の失敗は「エラー」として扱う。旧版は
+  // ネットワークエラー時に locked (合言葉画面) にし、JSON パース失敗時は
+  // checking のまま無限ローディングになっていた。
+  const [gateRetry, setGateRetry] = useState(0);
+
   useEffect(() => {
     let alive = true;
+    setGate("checking");
     fetch("/api/games/gate")
-      .then((r) => r.json().catch(() => null))
+      .then((r) => (r.ok ? r.json().catch(() => null) : null))
       .then((d) => {
-        if (!alive || !d) return;
+        if (!alive) return;
+        if (!d) {
+          setGate("error");
+          return;
+        }
         setConfigured(d.configured !== false);
         setGate(d.ok ? "open" : "locked");
       })
       .catch(() => {
-        if (alive) setGate("locked");
+        if (alive) setGate("error");
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [gateRetry]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -66,6 +76,16 @@ export default function GamesPage() {
       {gate === "open" ? (
         <div className="p-4 sm:p-6 w-full max-w-7xl">
           <GamesHub />
+        </div>
+      ) : gate === "error" ? (
+        <div className="p-4 sm:p-6 w-full max-w-md mx-auto">
+          <div className="bg-secondary border border-app rounded-xl p-5 mt-10 text-center">
+            <p className="font-bold">ゲームを開けませんでした</p>
+            <p className="text-sm text-muted mt-2">サーバーとの確認に失敗しました。合言葉の問題ではありません。</p>
+            <button type="button" onClick={() => setGateRetry((n) => n + 1)} className="game-btn-primary mt-4 w-full">
+              もう一度試す
+            </button>
+          </div>
         </div>
       ) : gate === "checking" ? (
         // 確認中は鍵カードを出さない。合言葉が未設定の場合でも

@@ -45,6 +45,10 @@ type LeaderboardData = {
 
 function formatBestScore(game: GameKey, score: number | null): string {
   if (score === null || score === undefined) return "—";
+  if (game === "rhythm") {
+    // #18 (2026-11-20): リズムの score は精度 (0〜10000 = 0.00〜100.00%)。
+    return `${(score / 100).toFixed(2)}%`;
+  }
   if (TIME_GAMES.includes(game)) {
     const sec = -score;
     if (sec >= 60) return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;

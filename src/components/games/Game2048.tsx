@@ -308,10 +308,10 @@ export default function Game2048() {
     setOver(false);
     setShake(false);
     setInvalidHint(false);
-    // 報告フラグも戻す。ゲームオーバー / 2048 達成後に「もどる」で復帰し、
-    // 再度ゲームオーバー / 2048 達成した場合も結果が記録されるようにする。
-    winReported.current = false;
-    overReported.current = false;
+    // 報告フラグは戻さない。ゲームオーバー / 2048 達成後に「もどる」で復帰し、
+    // 再度ゲームオーバー / 2048 達成しても、同じゲームの結果は 1 回だけ記録する。
+    // (戻すと GameResult 行が重複し、ランキングのプレイ数が水増しされる。
+    // #21 2026-11-20)
   }, [undoStack, undosUsed]);
 
   const newGame = useCallback(() => {

@@ -12,6 +12,20 @@ import { GAME_KEYS } from "@/lib/gameStats";
 
 const RESULT_VALUES = ["win", "loss", "draw"] as const;
 
+// ゲームごとの score 絶対値の上限 (これを超える申告は不正とみなす)。
+// 2048 は 4x4 盤の理論最大が約 393 万点。タイム系は秒数 (負値) なので 1 日分で十分。
+const DEFAULT_MAX_SCORE_ABS = 1_000_000_000;
+const MAX_SCORE_ABS: Record<string, number> = {
+  clicker: 1e300,
+  game2048: 4_000_000,
+  minesweeper: 86_400,
+  memory: 86_400,
+  solitaire: 86_400,
+  snake: 10_000_000,
+  mario: 100_000_000,
+  mario3: 100_000_000,
+};
+
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -34,7 +48,7 @@ export async function POST(req: Request) {
   // BigInt に変換して保存する (double の精度で十分な順位付けができる)。
   // 負の値はタイム系 (lowerIsBetter: 負の秒数で送る) のみ。gameStats.ts の
   // syncResultToServer が lowerIsBetter の記録だけを -Math.round(value) にする。
-  const TIME_SCORE_GAMES = ["game2048", "minesweeper", "memory"] as const;
+  const TIME_SCORE_GAMES = ["game2048", "minesweeper", "memory", "solitaire"] as const;
   let score: number | null = null;
   if (body?.score !== undefined && body?.score !== null) {
     if (typeof body.score !== "number" || !Number.isInteger(body.score)) {
@@ -44,6 +58,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
     }
     if (body.score < 0 && !(TIME_SCORE_GAMES as readonly string[]).includes(game)) {
+      return NextResponse.json({ error: "score が不正です" }, { status: 400 });
+    }
+    // スコアはクライアント申告のため、1e300 を 1 回 POST するだけで全体ランキング 1 位に
+    // なれてしまっていた。ゲームごとにあり得る上限を超える値は拒否する。
+    // クリッカーは累計が指数的に伸びる設計なので従来どおり (1e300) のまま。
+    const maxAbs = MAX_SCORE_ABS[game] ?? DEFAULT_MAX_SCORE_ABS;
+    if (Math.abs(body.score) > maxAbs) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
     }
     score = body.score;
@@ -62,6 +83,56 @@ export async function POST(req: Request) {
     }
     opponentId = body.opponentId;
   }
+  // #17 (2026-11-20): 対戦ゲームで opponentId が付いている場合、相手が実際に
+  // 同じ対戦を記録しているか確認する (相補的な結果・15 分以内・相手側の
+  // opponentId が自分)。相手の記録が無ければ、存在するユーザーIDを
+  // 指定しただけの水増し勝利として拒否する。
+  // 現状 opponentId を送るクライアントは存在しない (FighterOnline は
+  // オンライン対戦で reportGameResult を呼ばず、サーバー側の
+  // fighterEndMatch が正本) ため、正規フローは壊れない。将来 opponentId を
+  // 送るクライアントを増やす場合は、先に投稿した側が弾かれる点に注意し、
+  // リトライかサーバー側ペアリングを入れること。
+  if (opponentId) {
+    const VERSUS_GAMES = ["tictactoe", "connectfour", "reversi", "fighter"];
+    if (!VERSUS_GAMES.includes(game)) {
+      return NextResponse.json({ error: "opponentId は対戦ゲームでのみ指定できます" }, { status: 400 });
+    }
+    const complementary = result === "win" ? "loss" : result === "loss" ? "win" : "draw";
+    const counterpart = await prisma.gameResult.findFirst({
+      where: {
+        userId: opponentId,
+        game,
+        result: complementary,
+        opponentId: userId,
+        createdAt: { gte: new Date(Date.now() - 15 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (!counterpart) {
+      return NextResponse.json({ error: "対戦相手の記録が見つかりません" }, { status: 400 });
+    }
+  }
+  // #21 (2026-11-20): 同一内容の二重送信 (リトライ・連打・2048 のもどる後の
+  // 再報告) は 10 秒以内なら新規作成せず既存行を返す。短時間に同じ
+  // ゲームを 2 回遊んで同じ結果・同じスコアになる正規ケースは稀なため、
+  // 誤って弾く実害はほぼ無い。
+  const dup = await prisma.gameResult.findFirst({
+    where: {
+      userId,
+      game,
+      result,
+      score: score === null ? null : BigInt(Math.round(score)),
+      opponentId,
+      createdAt: { gte: new Date(Date.now() - 10 * 1000) },
+    },
+    select: { id: true, createdAt: true },
+  });
+  if (dup) {
+    return NextResponse.json(
+      { result: { id: dup.id, userId, game, result, score, opponentId, createdAt: dup.createdAt }, deduped: true },
+      { status: 200 },
+    );
+  }
   const row = await prisma.gameResult.create({
     // score は BigInt 列。JSON の number (double) から変換する。
     // 整数値の double なら BigInt() に渡せる (1e60 でも可)。
@@ -69,4 +140,17 @@ export async function POST(req: Request) {
   });
   // BigInt は JSON にできないため、レスポンスでは number に戻す。
   return NextResponse.json({ result: { ...row, score: row.score === null ? null : Number(row.score) } }, { status: 201 });
+}
+
+// #22 (2026-11-20): 自分の全体ランキング用記録 (GameResult) をすべて消す。
+// 戦績リセット (GamesHub) から呼ぶ。自分の行だけが対象。
+export async function DELETE(req: Request) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const userId = (session.user as any).id as string;
+  if (isRateLimited(`game:result:delete:${userId}`, 5, 60 * 1000)) {
+    return NextResponse.json({ error: "削除回数が多すぎます。しばらく待ってからお試しください" }, { status: 429 });
+  }
+  const deleted = await prisma.gameResult.deleteMany({ where: { userId } });
+  return NextResponse.json({ deleted: deleted.count });
 }

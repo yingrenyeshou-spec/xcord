@@ -9,8 +9,9 @@ import { isRateLimited } from "@/lib/rateLimit";
 // GET /api/games/my-ranks → { ranks: { "tictactoe:all": 3, "tictactoe:week": null, ... } }
 // ランキング抜かれ通知の常時監視（RankWatchdog）が 5 分おきに 1 回だけ呼ぶ。
 // 集計ルールは /api/games/leaderboard と同じ（対戦は勝利数順・3戦以上、
-// ソロはベストスコア順）。自分が遊んだゲームだけ集計する（遊んでいない
-// ゲームは順位が無いので null。無駄な groupBy をしないため）。
+// ソロはベストスコア順）。全ゲーム分を 2 回の groupBy (all / week) で取り、
+// 順位はメモリで出す (#19 2026-11-20。旧版はゲーム×期間で最大 26 回の
+// groupBy を走らせていた)。
 
 const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter"];
 const MIN_GAMES_FOR_VERSUS = 3;
@@ -26,22 +27,40 @@ function startOfWeek(d: Date): Date {
 
 type Row = { userId: string; wins: number; losses: number; draws: number; played: number; winRate: number; bestScore: number | null };
 
-/** 1 ゲーム 1 期間の自分の順位（leaderboard ルートと同じ集計・並べ替え）。圏外は null。 */
-async function myRank(game: GameKey, period: "week" | "all", meId: string): Promise<number | null> {
-  const versus = (VERSUS_GAMES as string[]).includes(game);
-  const where: any = { game };
-  if (period === "week") where.createdAt = { gte: startOfWeek(new Date()) };
+type GroupedRow = {
+  userId: string;
+  game: string;
+  result: string;
+  _count: { _all: number };
+  _max: { score: bigint | null };
+};
 
-  const grouped = await prisma.gameResult.groupBy({
-    by: ["userId", "result"],
+/** 全ゲーム分の集計を 1 回の groupBy で取る (#19 2026-11-20)。
+ * リズムの旧 raw スコア行 (>10000) は集計から除く (#18)。 */
+async function loadGrouped(period: "week" | "all") {
+  const where: any = {};
+  if (period === "week") where.createdAt = { gte: startOfWeek(new Date()) };
+  where.OR = [{ game: { not: "rhythm" } }, { game: "rhythm", score: { lte: 10000 } }];
+  const rows = await prisma.gameResult.groupBy({
+    by: ["userId", "game", "result"],
     where,
     _count: { _all: true },
     _max: { score: true },
   });
+  return rows as unknown as GroupedRow[];
+}
 
-  const agg = new Map<string, { wins: number; losses: number; draws: number; bestScore: number | null }>();
+/** groupBy 結果からゲームごとの自分の順位をメモリで出す
+ * (leaderboard ルートと同じ集計・並べ替え)。圏外・未プレイは null。 */
+function ranksFromGrouped(grouped: GroupedRow[], meId: string): Record<string, number | null> {
+  const byGame = new Map<string, Map<string, { wins: number; losses: number; draws: number; bestScore: number | null }>>();
   for (const g of grouped) {
-    const cur = agg.get(g.userId) ?? { wins: 0, losses: 0, draws: 0, bestScore: null };
+    let users = byGame.get(g.game);
+    if (!users) {
+      users = new Map();
+      byGame.set(g.game, users);
+    }
+    const cur = users.get(g.userId) ?? { wins: 0, losses: 0, draws: 0, bestScore: null };
     const n = g._count._all;
     if (g.result === "win") cur.wins += n;
     else if (g.result === "loss") cur.losses += n;
@@ -50,23 +69,32 @@ async function myRank(game: GameKey, period: "week" | "all", meId: string): Prom
       const best = Number(g._max.score);
       cur.bestScore = cur.bestScore === null ? best : Math.max(cur.bestScore, best);
     }
-    agg.set(g.userId, cur);
+    users.set(g.userId, cur);
   }
 
-  let rows: Row[] = [...agg.entries()].map(([userId, a]) => {
-    const played = a.wins + a.losses + a.draws;
-    return { userId, wins: a.wins, losses: a.losses, draws: a.draws, played, winRate: played > 0 ? a.wins / played : 0, bestScore: a.bestScore };
-  });
-  if (versus) {
-    rows = rows.filter((r) => r.played >= MIN_GAMES_FOR_VERSUS);
-    rows.sort((a, b) => b.wins - a.wins || b.winRate - a.winRate || b.played - a.played);
-  } else {
-    rows = rows.filter((r) => r.bestScore !== null);
-    rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.played - a.played);
+  const out: Record<string, number | null> = {};
+  for (const game of GAME_KEYS) {
+    const versus = (VERSUS_GAMES as string[]).includes(game);
+    const users = byGame.get(game);
+    let rank: number | null = null;
+    if (users) {
+      let rows: Row[] = [...users.entries()].map(([userId, a]) => {
+        const played = a.wins + a.losses + a.draws;
+        return { userId, wins: a.wins, losses: a.losses, draws: a.draws, played, winRate: played > 0 ? a.wins / played : 0, bestScore: a.bestScore };
+      });
+      if (versus) {
+        rows = rows.filter((r) => r.played >= MIN_GAMES_FOR_VERSUS);
+        rows.sort((a, b) => b.wins - a.wins || b.winRate - a.winRate || b.played - a.played);
+      } else {
+        rows = rows.filter((r) => r.bestScore !== null);
+        rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.played - a.played);
+      }
+      const meIndex = rows.findIndex((r) => r.userId === meId);
+      rank = meIndex >= 0 ? meIndex + 1 : null;
+    }
+    out[game] = rank;
   }
-
-  const meIndex = rows.findIndex((r) => r.userId === meId);
-  return meIndex >= 0 ? meIndex + 1 : null;
+  return out;
 }
 
 export async function GET(req: Request) {
@@ -78,26 +106,15 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  // 自分が遊んだゲームだけ集計する（[userId, game] インデックスで安い）。
-  const played = await prisma.gameResult.findMany({
-    where: { userId: meId },
-    select: { game: true },
-    distinct: ["game"],
-  });
-  const playedSet = new Set(played.map((r) => r.game));
-
+  // 全ゲーム分を 2 回の groupBy (all / week) で取り、順位はメモリで出す。
+  // 旧版はゲーム×期間で最大 26 回の groupBy を走らせていた (#19)。
+  const [allGrouped, weekGrouped] = await Promise.all([loadGrouped("all"), loadGrouped("week")]);
+  const allRanks = ranksFromGrouped(allGrouped, meId);
+  const weekRanks = ranksFromGrouped(weekGrouped, meId);
   const ranks: Record<string, number | null> = {};
-  await Promise.all(
-    GAME_KEYS.map(async (game) => {
-      if (!playedSet.has(game)) {
-        ranks[`${game}:all`] = null;
-        ranks[`${game}:week`] = null;
-        return;
-      }
-      const [all, week] = await Promise.all([myRank(game, "all", meId), myRank(game, "week", meId)]);
-      ranks[`${game}:all`] = all;
-      ranks[`${game}:week`] = week;
-    }),
-  );
+  for (const game of GAME_KEYS) {
+    ranks[`${game}:all`] = allRanks[game] ?? null;
+    ranks[`${game}:week`] = weekRanks[game] ?? null;
+  }
   return NextResponse.json({ ranks });
 }

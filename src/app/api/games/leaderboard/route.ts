@@ -10,6 +10,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 //   同数の場合は勝率、さらにプレイ数で並べる。3 戦未満の人は載せない。
 // - ソロゲーム (2048・マインスイーパー・神経衰弱・クリッカー・ソリティア): ベストスコア順
 //   (score の最大値。タイム系は負の秒数で保存されているので最大値 = 最速)。
+//   リズムゲームは精度 (0〜10000 = 0.00〜100.00%) で保存し、最大値 = 最高精度。
 // 上位 20 件 + 自分の順位 (me) を返す。
 
 const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter"];
@@ -58,6 +59,9 @@ export async function GET(req: Request) {
   const versus = (VERSUS_GAMES as string[]).includes(game);
   const where: any = { game };
   if (period === "week") where.createdAt = { gte: startOfWeek(new Date()) };
+  // #18 (2026-11-20): リズムは精度 (0〜10000) で送るようになった。
+  // 旧クライアントの raw スコア行 (>10000) は精度と比較できないため集計から除く。
+  if (game === "rhythm") where.score = { lte: 10000 };
 
   const grouped = await prisma.gameResult.groupBy({
     by: ["userId", "result"],

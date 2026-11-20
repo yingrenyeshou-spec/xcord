@@ -10,7 +10,7 @@ import {
   Music, Newspaper, Play, RefreshCw, Spade, Swords, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
-  ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetStats,
+  ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetServerResults, resetStats,
   subscribeGameResult, subscribeGameStats, type GameKey, type GameStats,
 } from "@/lib/gameStats";
 import GameVideoCall from "@/components/GameVideoCall";
@@ -551,7 +551,11 @@ export default function GamesHub() {
           <button
             type="button"
             onClick={() => {
-              if (window.confirm("戦績・XP・実績をすべてリセットします。よろしいですか？")) resetStats();
+              if (window.confirm("戦績・XP・実績をすべてリセットします。全体ランキングの記録も削除されます。よろしいですか？")) {
+                resetStats();
+                // #22 (2026-11-20): サーバー側の GameResult も消す (失敗してもローカルは消す)。
+                void resetServerResults();
+              }
             }}
             className="text-xs text-muted hover:text-red-400 underline"
           >

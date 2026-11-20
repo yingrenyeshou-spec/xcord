@@ -387,6 +387,18 @@ export function updateScoreRecord(key: string, value: number) {
   }
 }
 
+/** サーバー側の全体ランキング用記録 (GameResult) をすべて消す。戦績リセット用。
+ * 失敗してもローカルのリセットは止めない (呼び出し側で void で呼ぶこと)。 */
+export async function resetServerResults(): Promise<boolean> {
+  if (typeof window === "undefined" || typeof fetch !== "function") return false;
+  try {
+    const res = await fetch("/api/games/results", { method: "DELETE" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 // ---- React 用: 変更購読 ----
 
 export function subscribeGameStats(cb: () => void): () => void {
@@ -410,29 +422,68 @@ const RESULT_EVENT = "xcord:gameresult";
 // - 対戦ゲーム: 勝敗だけ送る (score は付けない。ランキングは勝利数順)
 // - ソロゲーム: ベスト値も送る。タイム系 (lowerIsBetter) は負の秒数に変換する。
 //   サーバーは「最大値 = ベスト」で並べるため、負の秒数にしておくと最速が最大値になる。
+// - リズムゲーム (#18 2026-11-20): 曲・難易度でノーツ数が違うため生スコアでは
+//   比較できない。精度 (0〜10000 = 0.00〜100.00%) に正規化して送る。
+//   サーバーはリズムの旧 raw スコア行 (>10000) を集計から除く。
 // - クライアント側の "lose" はサーバー側の "loss" に読み替える。
 function syncResultToServer(game: GameKey, result: GameResult, options: RecordOptions) {
   if (typeof window === "undefined" || typeof fetch !== "function") return;
+  const resultForServer = result === "lose" ? "loss" : result;
+  const post = (score: number | undefined) => {
+    try {
+      fetch("/api/games/results", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          game,
+          result: resultForServer,
+          ...(score !== undefined ? { score } : {}),
+          ...(options.opponentId ? { opponentId: options.opponentId } : {}),
+        }),
+      }).catch(() => {});
+    } catch {
+      /* 送信できなくてもローカル戦績には影響しない */
+    }
+  };
   let score: number | undefined;
   const rec = options.record;
   if (rec && Number.isFinite(rec.value) && rec.value >= 0) {
     score = rec.lowerIsBetter ? -Math.round(rec.value) : Math.round(rec.value);
   }
-  const resultForServer = result === "lose" ? "loss" : result;
-  try {
-    fetch("/api/games/results", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        game,
-        result: resultForServer,
-        ...(score !== undefined ? { score } : {}),
-        ...(options.opponentId ? { opponentId: options.opponentId } : {}),
-      }),
-    }).catch(() => {});
-  } catch {
-    /* 送信できなくてもローカル戦績には影響しない */
+  // リズムは record キーに曲・難易度が入っている
+  // (rhythm:score:<songId>:<difficulty>)。譜面の総判定数で割って精度にする。
+  // rhythmCharts は RhythmGame が読み込み済みのため、動的 import は
+  // 追加の取得を発生させない (未読込の場合は 1 回だけ遅延読込)。
+  // 取得・計算に失敗した場合は生スコアのまま送る (旧挙動)。
+  if (game === "rhythm" && rec && typeof rec.key === "string" && score !== undefined && score > 0) {
+    const m = /^rhythm:score:([^:]+):(easy|normal|hard|expert)$/.exec(rec.key);
+    if (m) {
+      const [, songId, difficulty] = m;
+      import("@/lib/rhythmCharts")
+        .then(({ rhythmSongById, generateChart }) => {
+          try {
+            const song = rhythmSongById(songId);
+            if (!song) {
+              post(score);
+              return;
+            }
+            const chart = generateChart(song, difficulty as "easy" | "normal" | "hard" | "expert");
+            const total = chart.totalJudgments;
+            if (!total || total <= 0) {
+              post(score);
+              return;
+            }
+            const acc = Math.min(1, Math.max(0, score / (total * 1000)));
+            post(Math.round(acc * 10000));
+          } catch {
+            post(score);
+          }
+        })
+        .catch(() => post(score));
+      return;
+    }
   }
+  post(score);
 }
 
 export function reportGameResult(game: GameKey, result: GameResult, options: RecordOptions = {}): RecordOutcome {
