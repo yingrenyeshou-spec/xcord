@@ -16950,6 +16950,10 @@ app.prepare().then(() => {
   const FIGHTER_PERSIST_INTERVAL_MS = 5000;
   const FIGHTER_PERSIST_RESTORE_TTL_MS = 15 * 60 * 1000; // 復元対象は15分以内のスナップショット
   const FIGHTER_PERSIST_GRACE_MS = 120 * 1000; // 復元後、戻ってこない側を待つ猶予
+  // ONL-NEW-18: オンライン対戦のプロトコルバージョン (クライアントが
+  // fighterNet.ts の FIGHTER_PROTOCOL_VERSION と同じ値を送る。違う数値
+  // なら旧クライアントとして拒否する。未送信の旧クライアントは通す)。
+  const FIGHTER_PROTOCOL_VERSION = 1;
 
   // ---- マリオ協力プレイ (mario:*) ----
   // ホスト権威: P1 (ホスト) のブラウザがシミュレーションを回し、P2 は入力だけ送る。
@@ -17066,7 +17070,7 @@ app.prepare().then(() => {
     let code = "";
     do {
       code = "";
-      for (let i = 0; i < 6; i++) code += FIGHTER_CODE_CHARS[Math.floor(Math.random() * FIGHTER_CODE_CHARS.length)];
+      for (let i = 0; i < 5; i++) code += FIGHTER_CODE_CHARS[Math.floor(Math.random() * FIGHTER_CODE_CHARS.length)];
     } while (fighterMatches.has(code));
     return code;
   }
@@ -17134,6 +17138,9 @@ app.prepare().then(() => {
       fightStartedAt: match.fightStartedAt || 0,
       disconnectStartedAt: match.disconnectStartedAt || [0, 0],
       restoreGraceUntil: match.restoreGraceUntil || 0,
+      endInfo: match.endInfo || null,
+      rematchExpiresAt: match.endInfo ? match.endInfo.rematchExpiresAt : 0,
+      rematchRequests: Array.isArray(match.rematchRequests) ? [...match.rematchRequests] : [null, null],
       lastNonEmptyInputAt: match.lastNonEmptyInputAt || null,
       maxIdleMs: match.maxIdleMs || [0, 0],
       createdAt: match.createdAt || Date.now(),
@@ -17142,11 +17149,11 @@ app.prepare().then(() => {
     };
   }
 
-  // P-D2: 試合を DB へ保存する (ベストエフォート)。対戦中・一時停止中のみ。
+  // P-D2: 試合を DB へ保存する (ベストエフォート)。対戦中・一時停止中・終了済み（リマッチ枠の間）。
   // 進行中の保存があれば飛ばす (多重 upsert 防止)。失敗はログだけで
   // 試合を止めない (同じ試合の失敗ログは 60 秒に 1 回まで)。
   function fighterPersistMatch(match) {
-    if (!match || (match.status !== "fighting" && match.status !== "paused")) return;
+    if (!match || (match.status !== "fighting" && match.status !== "paused" && match.status !== "over")) return;
     if (match.persisting) return;
     if (!prisma || !prisma.fighterMatchSnapshot) return;
     const data = fighterMatchSnapshotData(match);
@@ -17205,10 +17212,12 @@ app.prepare().then(() => {
     try {
       if (!data || data.version !== 1 || !data.state || !Array.isArray(data.players)) return null;
       if (data.restoreGraceUntil && Date.now() > data.restoreGraceUntil) { fighterDeletePersistedMatch(code); return null; }
+      // NEW-2: 終了済みスナップショットはリマッチ期限切れなら復元しない。
+      if (data.status === "over" && data.rematchExpiresAt && Date.now() > data.rematchExpiresAt) { fighterDeletePersistedMatch(code); return null; }
       if (fighterMatches.has(code)) return fighterMatches.get(code);
       const match = {
         id: code,
-        status: "paused",
+        status: data.status === "over" ? "over" : "paused",
         stageId: data.stageId,
         stageWishes: Array.isArray(data.stageWishes) ? data.stageWishes : [],
         quickplay: !!data.quickplay,
@@ -17243,7 +17252,8 @@ app.prepare().then(() => {
         tickHistory: [],
         lastNonEmptyInputAt: Array.isArray(data.lastNonEmptyInputAt) ? data.lastNonEmptyInputAt : null,
         maxIdleMs: Array.isArray(data.maxIdleMs) ? data.maxIdleMs : [0, 0],
-        rematchRequests: [null, null],
+        rematchRequests: Array.isArray(data.rematchRequests) ? data.rematchRequests : [null, null],
+        endInfo: data.endInfo || null,
         persisting: false,
         lastPersistAt: Date.now(),
       };
@@ -17256,9 +17266,12 @@ app.prepare().then(() => {
       fighterPersistMatch(match);
       // 両スロットとも未接続のため、復元後の猶予を両方に仕掛ける。
       // (片方でも戻れば join 側が解除し、status を fighting に戻す)
-      fighterArmRestoreGrace(match, 0);
-      fighterArmRestoreGrace(match, 1);
-      fighterStartLoop(match);
+      // NEW-2: 終了済み試合には猶予タイマーやティックループは不要。
+      if (data.status !== "over") {
+        fighterArmRestoreGrace(match, 0);
+        fighterArmRestoreGrace(match, 1);
+        fighterStartLoop(match);
+      }
       fighterStartNetLoop(match);
       return match;
     } catch {
@@ -17753,7 +17766,7 @@ app.prepare().then(() => {
   // 切断による敗北もレートに反映する (本家と同じ。切断で負け逃れはできない)。
   // 戻り値は各スロットの { slot, userId, charId, before, after, delta }。
   // DB が読めなければ空配列を返し、試合の終了自体は止めない。
-  async function fighterUpdateRatings(match, winner) {
+  async function fighterUpdateRatings(match, winner, reason) {
     try {
       const entries = [];
       for (let slot = 0; slot < 2; slot++) {
@@ -17775,17 +17788,41 @@ app.prepare().then(() => {
       const out = [];
       for (let i = 0; i < 2; i++) {
         const e = entries[i];
-        const score = winner === 0 ? 0.5 : winner === i + 1 ? 1 : 0;
+        // NEW-4: 切断・相手離脱による勝ちは勝者のレートを動かさない
+        // (本家では CPU 代打に勝っても戦闘力は動かない)。
+        // 敗者は敗北として下げる。両者切断は両者とも動かさない。
+        let score = winner === 0 ? 0.5 : winner === i + 1 ? 1 : 0;
+        if (reason === "disconnect-both") score = 0.5;
+        else if (reason === "disconnect" || reason === "opponent-left") {
+          if (winner === i + 1) score = 0.5;
+        }
         const expected = fighterEloExpected(before[i], before[1 - i]);
-        const after = Math.round(before[i] + FIGHTER_RATING_K * (score - expected));
+        // NEW-4 補強: 切断勝ちの勝者はレートを完全に不変にする (score=0.5 だと
+        // Elo 式で数ポイント動いてしまうため)。両者切断も両者とも不変。
+        // 引き分け (winner===0) は通常の Elo 引き分け計算のまま。
+        const freeze = reason === "disconnect-both" || ((reason === "disconnect" || reason === "opponent-left") && winner === i + 1);
+        const after = freeze ? before[i] : Math.round(before[i] + FIGHTER_RATING_K * (score - expected));
         const winInc = score === 1 ? 1 : 0;
         const lossInc = score === 0 ? 1 : 0;
-        if (rows[i]) {
-          await prisma.fighterRating.update({ where: { id: rows[i].id }, data: { rating: after, wins: { increment: winInc }, losses: { increment: lossInc } } });
-        } else {
-          await prisma.fighterRating.create({ data: { userId: e.userId, charId: e.charId, rating: after, wins: winInc, losses: lossInc } });
+        if (!freeze) {
+          if (rows[i]) {
+            await prisma.fighterRating.update({ where: { id: rows[i].id }, data: { rating: after, wins: { increment: winInc }, losses: { increment: lossInc } } });
+          } else {
+            await prisma.fighterRating.create({ data: { userId: e.userId, charId: e.charId, rating: after, wins: winInc, losses: lossInc } });
+          }
         }
-        out.push({ slot: i + 1, userId: e.userId, charId: e.charId, before: before[i], after, delta: after - before[i],
+        // NEW-5: GSP カウント表示用 (本家の戦闘力は自分より下の人数に近い
+        // カウント表示)。gsp = そのキャラで自分よりレートが低い人数 + 1、
+        // gspTotal = そのキャラのレート保有者数。しきい値 1000
+        // (schema.prisma のコメント) を超えたキャラだけクライアントが
+        // カウント表示に切り替える (人口が少ない間は Elo 表示のまま)。
+        let gsp = null, gspTotal = null;
+        try {
+          gspTotal = await prisma.fighterRating.count({ where: { charId: e.charId } });
+          const below = await prisma.fighterRating.count({ where: { charId: e.charId, rating: { lt: after } } });
+          gsp = below + 1;
+        } catch { /* カウント失敗時は null のまま (表示は Elo) */ }
+        out.push({ slot: i + 1, userId: e.userId, charId: e.charId, before: before[i], after, delta: after - before[i], gsp, gspTotal,
           // O-ELITE-WIN: 試合前後の勝敗数 (fighterEndMatch のエリート出入り判定で
           // 勝率補正を試合前後それぞれに掛けるため)。
           winsBefore: rows[i] ? rows[i].wins : 0, lossesBefore: rows[i] ? rows[i].losses : 0,
@@ -18115,8 +18152,6 @@ app.prepare().then(() => {
   async function fighterEndMatch(match, winner, reason) {
     if (!match || match.status === "over") return;
     match.status = "over";
-    // P-D2: 終了した試合のスナップショットは不要になるため消す。
-    fighterDeletePersistedMatch(match.id);
     if (match.interval) { clearInterval(match.interval); match.interval = null; }
     fighterStopNetLoop(match);
     match.state.over = true;
@@ -18125,7 +18160,7 @@ app.prepare().then(() => {
     // P1-1: レートを更新してから結果を送る (戦闘力の増減を結果画面に出すため)。
     // レート更新の失敗は試合の終了を止めない (fighterUpdateRatings が [] を返す)。
     // 本家通り、戦闘力が動くのはクイックプレイのみ。フレンドコード対戦では動かない。
-    const ratingDeltas = match.quickplay ? await fighterUpdateRatings(match, winner) : [];
+    const ratingDeltas = match.quickplay ? await fighterUpdateRatings(match, winner, reason) : [];
     // P1-4: エリートの出入りとリマッチ可否。エリート対戦、またはこの試合で
     // エリートに入った・追い出された場合はリマッチ不可 (本家 v4.0.0〜)。
     // eliteBefore/eliteAfter は結果画面のエリート通知 (P2-3) 用に載せる。
@@ -18146,6 +18181,11 @@ app.prepare().then(() => {
     // fighter:end 再送・リマッチ期限の UI 表示・引き分け表示の土台)。
     // リマッチの有効期限は終了から FIGHTER_REMATCH_TTL_MS (180 秒)。
     match.endInfo = { winner, reason: reason || "ko", ratings: ratingDeltas, quickplay: !!match.quickplay, elite: !!match.elite, rematchAllowed: match.rematchAllowed, draw: winner === 0, rematchExpiresAt: Date.now() + FIGHTER_REMATCH_TTL_MS };
+    // NEW-2: 終了した試合もリマッチ枠 (180秒) の間はスナップショットを残す
+    // (再起動後に復元してリマッチできるようにする)。期限切れで消す。
+    fighterPersistMatch(match);
+    setTimeout(() => fighterDeletePersistedMatch(match.id),
+      Math.max(0, (match.endInfo ? match.endInfo.rematchExpiresAt : Date.now()) - Date.now())).unref?.();
     io.to("fighter:" + match.id).emit("fighter:end", { matchId: match.id, winner, reason: reason || "ko", ratings: ratingDeltas, quickplay: !!match.quickplay, elite: !!match.elite, rematchAllowed: match.rematchAllowed, draw: winner === 0, rematchExpiresAt: match.endInfo.rematchExpiresAt });
     // P0-2: オンライン結果を DB に記録する (サーバー側が正本。クライアント側の
     // reportGameResult は二重記録になるため FighterOnline からは呼ばない)。
@@ -19022,6 +19062,7 @@ app.prepare().then(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== FIGHTER_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
         const userId = socket.data.userId;
         if (gameRateLimited("fighter:create:" + userId, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         // P0-H + O-GRIEF: 切断・放置/自滅ペナルティのゲート (5回以上で30分間の利用停止)。
@@ -19098,6 +19139,7 @@ app.prepare().then(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== FIGHTER_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
         const userId = socket.data.userId;
         const code = (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload === "string" ? payload : "")).trim().toUpperCase();
         let match = fighterMatches.get(code);
@@ -19133,9 +19175,20 @@ app.prepare().then(() => {
           match.lastActive = Date.now();
           fighterStartNetLoop(match);
           // P0-4: 切断猶予中の一時停止から復帰する。
+          // NEW-1: 相手スロットに生きているソケットが無い場合は再開しない
+          // (片方だけ戻って相手不在のまま最大30秒タダ殴りできるのを防ぐ)。
+          // paused のままにし、戻ってきた側へ opponent-disconnected を送る。
+          // 相手の切断タイマーが切れれば fighterLeaveMatch の結末
+          // (片方だけなら相手の勝ち、両方なら引き分け) が付く。
           if (match.status === "paused") {
-            match.status = "fighting";
-            io.to("fighter:" + match.id).emit("fighter:opponent-reconnected", { matchId: match.id, slot: existingSlot + 1 });
+            const otherSlot = existingSlot === 0 ? 1 : 0;
+            const otherP = match.players[otherSlot];
+            if (otherP && otherP.socketId) {
+              match.status = "fighting";
+              io.to("fighter:" + match.id).emit("fighter:opponent-reconnected", { matchId: match.id, slot: existingSlot + 1 });
+            } else {
+              io.to(socket.id).emit("fighter:opponent-disconnected", { matchId: match.id });
+            }
           }
           io.to(socket.id).emit("fighter:state", { matchId: match.id, state: match.state, tick: match.simTick || 0, at: Date.now() });
           // R-P1-2: 終了済みの試合への再参加なら fighter:end を再送する
@@ -19234,6 +19287,7 @@ app.prepare().then(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== FIGHTER_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
         const userId = socket.data.userId;
         // R-P1-2: 対戦中の試合を優先する。終了済みの古い試合が残っていると
         // (ロビーに戻った後も 180 秒は残る)、リロード時に古い結果画面へ
@@ -19252,7 +19306,7 @@ app.prepare().then(() => {
           const restored = await fighterRestoreMatchForUser(userId);
           if (!restored) return reply({ ok: false, error: "no-match" });
           const slot = restored.players.findIndex((p) => p && p.userId === userId);
-          return reply({ ok: true, matchId: restored.id, you: slot + 1, stageId: restored.stageId, quickplay: !!restored.quickplay, started: restored.status !== "waiting", over: false });
+          return reply({ ok: true, matchId: restored.id, you: slot + 1, stageId: restored.stageId, quickplay: !!restored.quickplay, started: restored.status !== "waiting", over: restored.status === "over", ...(restored.status === "over" && restored.endInfo ? { endInfo: restored.endInfo } : {}) });
         }
         {
           const { match, slot } = overMatch;
@@ -19268,6 +19322,7 @@ app.prepare().then(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== FIGHTER_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
         const userId = socket.data.userId;
         if (gameRateLimited("fighter:quickplay:" + userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         // P0-H + O-GRIEF: 切断・放置/自滅ペナルティのゲート (クイックプレイも対象)。
@@ -19342,7 +19397,18 @@ app.prepare().then(() => {
         const rows = await prisma.fighterRating.findMany({ where: { userId: socket.data.userId }, select: { charId: true, rating: true, wins: true, losses: true } });
         // O-RGSP: ロースターGSP (全キャラの平均。未プレイは 1500) も載せる。
         const rosterGsp = await fighterGetRosterGsp(socket.data.userId);
-        reply({ ok: true, ratings: rows.map((r) => ({ ...r, elite: fighterIsElite(r.charId, r.rating, r.wins, r.losses) })), rosterGsp });
+        // NEW-5: 各行に GSP カウント表示用の gsp / gspTotal を載せる。
+        const ratings = [];
+        for (const r of rows) {
+          let gsp = null, gspTotal = null;
+          try {
+            gspTotal = await prisma.fighterRating.count({ where: { charId: r.charId } });
+            const below = await prisma.fighterRating.count({ where: { charId: r.charId, rating: { lt: r.rating } } });
+            gsp = below + 1;
+          } catch { /* カウント失敗時は null のまま */ }
+          ratings.push({ ...r, elite: fighterIsElite(r.charId, r.rating, r.wins, r.losses), gsp, gspTotal });
+        }
+        reply({ ok: true, ratings, rosterGsp });
       } catch (e) {
         process.stderr.write("[error] fighter:ratings failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
         reply({ ok: false, error: "failed" });
@@ -19443,6 +19509,8 @@ app.prepare().then(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        // ONL-NEW-17: リマッチ申し込みの連打をレート制限する。
+        if (gameRateLimited("fighter:rematch:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         // R-P1-8: リマッチも利用停止ゲートの対象 (切断・放置/自滅で停止中の
         // プレイヤーがリマッチで再戦できないようにする)。
         const gate = await fighterCheckPlayGate(socket.data.userId);
@@ -19458,6 +19526,9 @@ app.prepare().then(() => {
         // 場合はリマッチ不可 (本家 v4.0.0〜)。fighterEndMatch が決めた
         // match.rematchAllowed が正本。フレンド対戦は undefined のため通る。
         if (match.rematchAllowed === false) return reply({ ok: false, error: "elite-no-rematch" });
+        // NEW-2: リマッチ期限切れの申し込みは拒否する
+        // (クライアントは期限表示で申し込みを止めるが、サーバー側でも弾く)。
+        if (match.status === "over" && match.endInfo && match.endInfo.rematchExpiresAt && Date.now() > match.endInfo.rematchExpiresAt) return reply({ ok: false, error: "rematch-expired" });
         // 2026-11-19 両者同時申し込みは即承諾扱い。09:06スイープは「両者同時
         // 申し込みは即承諾扱い」と書いていたが実装が無く、両方が申し込み
         // (request) を送ると誰も承諾せず待機が詰まっていた (プローブで再現)。
