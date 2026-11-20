@@ -1,0 +1,61 @@
+{
+ "source": "generated (media.generate_image Ganondorf render, white-bg chroma-key 2026-11-20) + generated windup (media.generate_image, white-bg chroma-key 2026-11-20) + generated windup (media.generate_image, white-bg chroma-key 2026-11-20)",
+ "fps": 60,
+ "threshold": "chroma-key",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 13568,
+   "b64_bytes": 18092,
+   "bbox": [
+    3,
+    0,
+    1430,
+    1673
+   ],
+   "size": [
+    164,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 10,
+   "file": "f0010.webp.b64",
+   "webp_bytes": 12166,
+   "b64_bytes": 16224,
+   "bbox": [
+    177,
+    52,
+    1390,
+    1672
+   ],
+   "size": [
+    144,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 19,
+   "file": "f0019.webp.b64",
+   "webp_bytes": 14468,
+   "b64_bytes": 19292,
+   "bbox": [
+    6,
+    85,
+    1426,
+    1551
+   ],
+   "size": [
+    186,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 53608,
+ "n_frames": 3
+}
