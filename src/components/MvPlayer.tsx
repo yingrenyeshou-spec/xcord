@@ -127,7 +127,6 @@ export default function MvPlayer({
         </div>
         <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted">
           <span className="tabular-nums">{duration ? formatDuration(duration) : formatDuration(entry.durationSec)}</span>
-          <span>公式MV (Google ドライブに保存)</span>
         </div>
       </div>
     </div>,
