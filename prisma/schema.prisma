@@ -453,6 +453,10 @@ model DirectMessage {
   @@index([receiverId, senderId, createdAt])
 }
 
+// 注意: game_hosted に限り (recipientId, type, entityId) の部分ユニーク
+// インデックス "Notification_game_hosted_unique" が DB 側にある
+// (prisma/migrations/20261120093000_game_hosted_unique/migration.sql)。
+// Prisma のスキーマでは部分インデックスを表現できないため生 SQL 管理。
 model Notification {
   id           String   @id @default(cuid())
   type         String

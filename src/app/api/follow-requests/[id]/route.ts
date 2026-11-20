@@ -29,6 +29,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       where: { id: params.id },
       data: { status: "rejected", resolvedAt: new Date() },
     });
+    // 却下した申請の通知は残さない (取り消し時と同じく削除する)。
+    await prisma.notification.deleteMany({
+      where: { type: "follow_request", recipientId: session.user.id, actorId: request.requesterId },
+    });
     return NextResponse.json({ ok: true, action: "rejected" });
   }
 
@@ -55,6 +59,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   await prisma.followRequest.update({
     where: { id: params.id },
     data: { status: "approved", resolvedAt: new Date() },
+  });
+  // 承認済みの申請通知は残さない (申請者へは下の「フォローが承認された」
+  // 通知が別途飛ぶため、申請通知自体は不要)。
+  await prisma.notification.deleteMany({
+    where: { type: "follow_request", recipientId: session.user.id, actorId: request.requesterId },
   });
   // 申請者へは「フォローが承認された」ことを通知する (type は既存の follow)。
   if (await shouldNotify(request.requesterId, "follow")) {

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { pushUnreadChanged } from "@/lib/realtimeNotify";
 
 // 未読バッジ用の軽量カウント。GET の一覧と同じ数え方にするため、
 // 対象は最新 200 件の通知に限り、陳腐化した通知（削除された投稿への
@@ -16,11 +17,15 @@ async function countUnreadNotifications(me: string): Promise<number> {
     where: { recipientId: me },
     orderBy: { createdAt: "desc" },
     take: 200,
-    select: { id: true, type: true, entityId: true, actorId: true, read: true },
+    select: { id: true, type: true, entityId: true, actorId: true, read: true, serverId: true },
   });
   const unread = recent.filter((n) => !n.read);
   const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
-  const postLinked = unread.filter((n) => POST_LINKED_TYPES.has(n.type) && n.entityId);
+  // チャンネル@メンション (serverId 付き) は entityId がチャンネルIDのため
+  // 投稿存在チェックの対象外。対象にすると存在しない投稿として数え落とされる。
+  const isPostLinked = (n: { type: string; entityId: string | null; serverId?: string | null }) =>
+    POST_LINKED_TYPES.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
+  const postLinked = unread.filter(isPostLinked);
   const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
   const existingPosts = entityIds.length
     ? await prisma.post.findMany({
@@ -56,8 +61,8 @@ async function countUnreadNotifications(me: string): Promise<number> {
   let count = 0;
   for (const n of unread) {
     if (n.type === "comment") continue;
-    if (POST_LINKED_TYPES.has(n.type) && n.entityId) {
-      const post = postById.get(n.entityId);
+    if (isPostLinked(n)) {
+      const post = postById.get(n.entityId as string);
       if (!post) continue;
       if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) continue;
       if (n.type === "reaction" && n.actorId && !otherReactionSet.has(`${n.actorId}:${n.entityId}`)) continue;
@@ -147,8 +152,11 @@ export async function GET(req: Request) {
   });
 
   // 投稿系の通知は、元ツイート削除 or いいね/リポスト取り消し済みなら除外する
+  // (チャンネル@メンションは entityId がチャンネルIDのため対象外)。
   const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
-  const postLinked = notifs.filter((n) => POST_LINKED_TYPES.has(n.type) && n.entityId);
+  const isPostLinked = (n: { type: string; entityId: string | null; serverId?: string | null }) =>
+    POST_LINKED_TYPES.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
+  const postLinked = notifs.filter(isPostLinked);
   const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
 
   type NotificationPost = { id: string; authorId: string; quotePostId: string | null };
@@ -200,6 +208,9 @@ export async function GET(req: Request) {
   const staleIds: string[] = [];
   const liveNotifs = notifs.filter((n) => {
     if (!POST_LINKED_TYPES.has(n.type) || !n.entityId) return true;
+    // チャンネル@メンション (serverId 付き) は entityId がチャンネルIDのため
+    // 投稿存在チェックの対象外。対象にすると一覧を開いた瞬間に DB から消える。
+    if (n.type === "mention" && n.serverId) return true;
     const post = postById.get(n.entityId);
     if (!post) {
       staleIds.push(n.id); // ツイートが削除されている
@@ -345,5 +356,7 @@ export async function PATCH() {
     where: { userId: session.user.id, read: false },
     data: { read: true },
   });
+  // 自分の全端末へ即時反映させる (バッジが最大 60 秒残るのを防ぐ)。
+  pushUnreadChanged([session.user.id], { kind: "notifications" });
   return NextResponse.json({ ok: true });
 }

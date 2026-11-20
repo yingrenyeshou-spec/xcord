@@ -386,17 +386,31 @@ export async function notifyGameHosted(game: LoadedGame): Promise<void> {
     });
     const serverName = channel.server?.name ?? "サーバー";
     const channelName = channel.name ?? "";
-    await prisma.notification.createMany({
-      data: recipients.map((recipientId: string) => ({
-        type: "game_hosted",
-        recipientId,
-        actorId: game.hostId,
-        entityId: game.id,
-        serverId: channel.serverId,
-        contextLabel: serverName,
-        preview: channelName ? `#${channelName}` : null,
-      })),
+    // 重複防止はトランザクション + 部分ユニークインデックスで原子化する。
+    // findFirst だけだと並走した 2 呼び出しが両方とも作成してしまう。
+    // インデックス (Notification_game_hosted_unique) + skipDuplicates により
+    // 並走分は黙って捨てられ、inserted === 0 ならソケット配信も送らない。
+    const inserted = await prisma.$transaction(async (tx) => {
+      const dup = await tx.notification.findFirst({
+        where: { type: "game_hosted", entityId: game.id },
+        select: { id: true },
+      });
+      if (dup) return 0;
+      const res = await tx.notification.createMany({
+        data: recipients.map((recipientId: string) => ({
+          type: "game_hosted",
+          recipientId,
+          actorId: game.hostId,
+          entityId: game.id,
+          serverId: channel.serverId,
+          contextLabel: serverName,
+          preview: channelName ? `#${channelName}` : null,
+        })),
+        skipDuplicates: true,
+      });
+      return res.count;
     });
+    if (inserted === 0) return; // 並走した別呼び出しが先に作成済み
     await Promise.all(
       recipients.map((recipientId: string) =>
         pushNotification({

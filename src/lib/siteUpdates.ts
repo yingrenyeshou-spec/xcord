@@ -49,10 +49,20 @@ export async function publishPendingSiteUpdates(): Promise<PublishResult> {
 
   pushAiPost({ ...post, reactions: [], liked: false, reposted: false, bookmarked: false });
 
-  const recipients = await prisma.user.findMany({
-    where: { id: { not: aiUser.id } },
-    select: { id: true },
+  // AI アカウントをブロックしたユーザーにはお知らせ通知を送らない
+  // (ブロックの「見せない」が通知経路で無効化されるのを防ぐ)。
+  const blockedBy = await prisma.block.findMany({
+    where: { blockedId: aiUser.id },
+    select: { blockerId: true },
   });
+  const blockedIds = new Set(blockedBy.map((b) => b.blockerId));
+
+  const recipients = (
+    await prisma.user.findMany({
+      where: { id: { not: aiUser.id } },
+      select: { id: true },
+    })
+  ).filter((u) => !blockedIds.has(u.id));
 
   if (recipients.length > 0) {
     await prisma.notification.createMany({

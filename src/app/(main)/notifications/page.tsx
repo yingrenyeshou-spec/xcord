@@ -1,13 +1,18 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2 } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
+import { refreshUnreadSoon } from "@/lib/unreadSync";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = (url: string) =>
+  fetch(url).then((r) => {
+    if (!r.ok) throw new Error(`通知の取得に失敗しました (${r.status})`);
+    return r.json();
+  });
 
 // タブごとの種別絞り込み（API の ?type= に渡すカンマ区切り）。
 const TYPE_PARAMS: Record<string, string> = {
@@ -35,7 +40,7 @@ export default function NotificationsPage() {
     tab === "all" || tab === "unread"
       ? "/api/notifications"
       : `/api/notifications?type=${TYPE_PARAMS[tab]}`;
-  const { data, mutate } = useSWR(swrKey, fetcher);
+  const { data, error, mutate } = useSWR(swrKey, fetcher);
 
   // 「未読のみ」は、開いた瞬間の既読化 PATCH より前に SWR が取得した
   // 最初の未絞り込み一覧から未読のキーを覚えておき、その場で絞る。
@@ -57,11 +62,38 @@ export default function NotificationsPage() {
     ? (Array.isArray(data) ? data : []).filter((n: any) => unreadKeys?.has(rowKey(n)))
     : (Array.isArray(data) ? data : []);
 
+  // 既読化 PATCH は最初の GET が返ってから打つ。PATCH が先に着地すると
+  // 最初の GET が全既読を返し、上の未読スナップショットが空になるため。
+  // (この useEffect は上のスナップショット用より後に宣言されており、
+  // 同じコミットではスナップショットが先に走る。)
+  const didMarkRead = useRef(false);
   useEffect(() => {
-    fetch("/api/notifications", { method: "PATCH" });
-    const handler = () => mutate();
+    if (!Array.isArray(data) || didMarkRead.current) return;
+    didMarkRead.current = true;
+    fetch("/api/notifications", { method: "PATCH" })
+      .then(() => {
+        // バッジを即更新する (60 秒ポーリング待ちだとバッジが残る)。
+        refreshUnreadSoon();
+      })
+      .catch(() => {});
+  }, [data]);
+
+  // ソケット駆動の再検証は 500ms デバウンスする。バースト時に即 mutate すると
+  // 30回/分制限を食い潰して 429 になる。
+  const mutateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const handler = () => {
+      if (mutateTimer.current) clearTimeout(mutateTimer.current);
+      mutateTimer.current = setTimeout(() => {
+        mutateTimer.current = null;
+        mutate();
+      }, 500);
+    };
     window.addEventListener("app:notification", handler);
-    return () => window.removeEventListener("app:notification", handler);
+    return () => {
+      window.removeEventListener("app:notification", handler);
+      if (mutateTimer.current) clearTimeout(mutateTimer.current);
+    };
   }, [mutate]);
 
   return (
@@ -82,7 +114,7 @@ export default function NotificationsPage() {
           </button>
         ))}
       </div>
-      {!data && (
+      {!data && !error && (
         <div className="p-5 space-y-4">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="flex gap-3 animate-fade-in" style={{ animationDelay: `${i * 60}ms` }}>
@@ -93,6 +125,19 @@ export default function NotificationsPage() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+      {error && !data && (
+        <div className="py-16 px-8 text-center animate-fade-in">
+          <Bell size={40} className="mx-auto mb-3 text-muted opacity-50" />
+          <div className="font-bold text-lg mb-1">通知の読み込みに失敗しました</div>
+          <div className="text-sm text-muted mb-4">通信エラーか、取得回数の制限に達した可能性があります。少し待ってからお試しください。</div>
+          <button
+            onClick={() => mutate()}
+            className="rounded-full px-4 py-2 text-sm accent-bg text-white font-bold"
+          >
+            再読み込み
+          </button>
         </div>
       )}
       {data && list.length === 0 && (
