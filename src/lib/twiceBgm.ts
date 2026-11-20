@@ -63,6 +63,7 @@ export const TWICE_SONGS: IllitSong[] = [
   s("twice-set-me-free", "SET ME FREE", "READY TO BE", 2023, "G minor (推定)", 132, 182, "/twice-audio/set-me-free.opus.b64", "/twice-audio/set-me-free.jpg"),
   s("twice-moonlight-sunrise", "MOONLIGHT SUNRISE", "READY TO BE", 2023, "A♭ major (推定)", 100, 180, "/twice-audio/moonlight-sunrise.opus.b64", "/twice-audio/moonlight-sunrise.jpg"),
   s("twice-takedown", "TAKEDOWN", "THIS IS FOR (DELUXE)", 2025, "E major (推定)", 140, 181, "/twice-audio/takedown.opus.b64", "/twice-audio/takedown.jpg"),
+  s("twice-likey", "LIKEY", "twicetagram", 2017, "A minor (推定)", 132, 208, "/twice-audio/likey.opus.b64", "/twice-audio/likey.jpg"),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):

@@ -16,6 +16,7 @@ export interface LyricsMeta {
 
 /** 歌詞がある曲だけがキー。ない曲はこのインデックスに存在しない。 */
 export const LYRICS_INDEX: Record<string, LyricsMeta> = {
+  "a2o-bad-habits-tonite": { kind: "synced", lines: 47, firstMs: 1020, lastMs: 185490 },
   "a2o-bbb": { kind: "synced", lines: 77, firstMs: 6990, lastMs: 213060 },
   "a2o-boss": { kind: "synced", lines: 66, firstMs: 9120, lastMs: 175060 },
   "a2o-love-got-me-ooh": { kind: "synced", lines: 68, firstMs: 2830, lastMs: 158480 },
@@ -43,6 +44,7 @@ export const LYRICS_INDEX: Record<string, LyricsMeta> = {
   "ateez-bad": { kind: "synced", lines: 54, firstMs: 7860, lastMs: 152900 },
   "ateez-bouncy": { kind: "synced", lines: 98, firstMs: 1720, lastMs: 182640 },
   "ateez-drip": { kind: "synced", lines: 86, firstMs: 6000, lastMs: 182000 },
+  "ateez-lemon-drop": { kind: "synced", lines: 77, firstMs: 11190, lastMs: 178490 },
   "ayumu-imazu-musubi": { kind: "synced", lines: 56, firstMs: 9880, lastMs: 194980 },
   "baby-its-both": { kind: "synced", lines: 65, firstMs: 1970, lastMs: 189310 },
   "bamsopoong": { kind: "synced", lines: 30, firstMs: 13860, lastMs: 133780 },
@@ -157,6 +159,7 @@ export const LYRICS_INDEX: Record<string, LyricsMeta> = {
   "twice-fancy": { kind: "synced", lines: 57, firstMs: 14000, lastMs: 213000 },
   "twice-feel-special": { kind: "synced", lines: 61, firstMs: 14170, lastMs: 202370 },
   "twice-i-cant-stop-me": { kind: "synced", lines: 67, firstMs: 7160, lastMs: 200830 },
+  "twice-likey": { kind: "synced", lines: 57, firstMs: 13560, lastMs: 205140 },
   "twice-moonlight-sunrise": { kind: "synced", lines: 78, firstMs: 6700, lastMs: 189400 },
   "twice-one-spark": { kind: "synced", lines: 57, firstMs: 4650, lastMs: 182180 },
   "twice-set-me-free": { kind: "synced", lines: 44, firstMs: 15970, lastMs: 204470 },

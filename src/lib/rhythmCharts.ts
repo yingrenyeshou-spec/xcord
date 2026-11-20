@@ -431,12 +431,14 @@ export const TWICE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "twice-set-me-free", group: "twice", title: "SET ME FREE", bpm: 132, durationSec: 182, audioFile: "/twice-audio/set-me-free.opus.b64" },
   { id: "twice-moonlight-sunrise", group: "twice", title: "MOONLIGHT SUNRISE", bpm: 100, durationSec: 180, audioFile: "/twice-audio/moonlight-sunrise.opus.b64" },
   { id: "twice-takedown", group: "twice", title: "TAKEDOWN", bpm: 140, durationSec: 181, audioFile: "/twice-audio/takedown.opus.b64" },
+  { id: "twice-likey", group: "twice", title: "LIKEY", bpm: 132, durationSec: 208, audioFile: "/twice-audio/likey.opus.b64" },
 ];
 /** ATEEZ の曲。原曲音源が public/ateez-audio/ に入ったらここに追加する。 */
 export const ATEEZ_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ateez-bad", group: "ateez", title: "BAD", bpm: 124, durationSec: 156, audioFile: "/ateez-audio/bad.opus.b64" },
   { id: "ateez-bouncy", group: "ateez", title: "BOUNCY (K-HOT CHILLI PEPPERS)", bpm: 100, durationSec: 187, audioFile: "/ateez-audio/bouncy.opus.b64" },
   { id: "ateez-drip", group: "ateez", title: "Drip", bpm: 158, durationSec: 191, audioFile: "/ateez-audio/drip.opus.b64" },
+  { id: "ateez-lemon-drop", group: "ateez", title: "Lemon Drop", bpm: 104, durationSec: 179, audioFile: "/ateez-audio/lemon-drop.opus.b64" },
 ];
 
 /** A2O MAY の曲。原曲音源が public/a2o-audio/ に入ったらここに追加する。 */
@@ -445,6 +447,7 @@ export const A2O_RHYTHM_SONGS: RhythmSong[] = [
   { id: "a2o-under-my-skin", group: "a2o", title: "Under My Skin (A2O)", bpm: 100, durationSec: 214, audioFile: "/a2o-audio/under-my-skin.opus.b64" },
   { id: "a2o-bbb", group: "a2o", title: "B.B.B (Bigger Badder Better) (feat. A2O LTG)", bpm: 108, durationSec: 216, audioFile: "/a2o-audio/bbb.opus.b64" },
   { id: "a2o-love-got-me-ooh", group: "a2o", title: "Love Got Me Ooh", bpm: 196, durationSec: 174, audioFile: "/a2o-audio/love-got-me-ooh.opus.b64" },
+  { id: "a2o-bad-habits-tonite", group: "a2o", title: "BAD HABITS TONITE", bpm: 118, durationSec: 190, audioFile: "/a2o-audio/bad-habits-tonite.opus.b64" },
 ];
 
 /** NEWS の曲。原曲音源が public/news-audio/ に入ったらここに追加する。 */
@@ -554,6 +557,9 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "twice-takedown": { durationSec: 175, offsetMs: 1100 },
   "ateez-drip": { durationSec: 179, offsetMs: 300 },
   "a2o-love-got-me-ooh": { durationSec: 161, offsetMs: 1500 },
+  "twice-likey": { durationSec: 205, offsetMs: 440 },
+  "ateez-lemon-drop": { durationSec: 176, offsetMs: 140 },
+  "a2o-bad-habits-tonite": { durationSec: 185, offsetMs: 165 },
   "lessera-fearless": { durationSec: 167, offsetMs: 286 },
   "lessera-antifragile": { durationSec: 184, offsetMs: 174 },
   "lessera-perfect-night": { durationSec: 156, offsetMs: 267 },
@@ -1391,6 +1397,7 @@ export const CHORUS_PREVIEW_SEC = 15;
  * 15 秒試聴がサビと重なる割合 8/10 -> 10/10。
  * 無い曲は従来のオンセット密度方式 (computeChorusStartSec) にフォールバックする。 */
 export const CHORUS_START_SEC: Record<string, number> = {
+  "a2o-bad-habits-tonite": 167.0,
   "a2o-bbb": 54.0,
   "a2o-boss": 37.5,
   "a2o-love-got-me-ooh": 144.0,
@@ -1419,6 +1426,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "ateez-bad": 38.5,
   "ateez-bouncy": 61.0,
   "ateez-drip": 51.0,
+  "ateez-lemon-drop": 138.0,
   "ayumu-imazu-musubi": 106.0,
   "baby-its-both": 103.5,
   "bamsopoong": 92.5,
@@ -1538,6 +1546,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "twice-fancy": 129.5,
   "twice-feel-special": 60.0,
   "twice-i-cant-stop-me": 40.0,
+  "twice-likey": 78.5,
   "twice-moonlight-sunrise": 23.0,
   "twice-one-spark": 111.5,
   "twice-set-me-free": 42.5,
