@@ -91,6 +91,7 @@ export default function SettingsPage() {
     notifyReplies: true,
     notifyMentions: true,
     notifyFollows: true,
+    notifyGameHosted: true,
   });
   // 通知バナーの表示（既定ON）。OFF にしても赤バッジ・未読・通知一覧は更新される。
   const [notifyBanner, setNotifyBanner] = useState(true);
@@ -159,6 +160,7 @@ export default function SettingsPage() {
           notifyReplies: me.notifyReplies !== false,
           notifyMentions: me.notifyMentions !== false,
           notifyFollows: me.notifyFollows !== false,
+          notifyGameHosted: me.notifyGameHosted !== false,
         });
         setNotifyBanner(me.notifyBanner !== false);
         setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
@@ -781,6 +783,7 @@ export default function SettingsPage() {
             <NotifyToggle label="返信・コメント" checked={notifyPrefs.notifyReplies} onChange={() => toggleNotifyPref("notifyReplies")} />
             <NotifyToggle label="@メンション" checked={notifyPrefs.notifyMentions} onChange={() => toggleNotifyPref("notifyMentions")} />
             <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
+            <NotifyToggle label="伝言ゲームの開催" checked={notifyPrefs.notifyGameHosted} onChange={() => toggleNotifyPref("notifyGameHosted")} />
           </div>
           <div className="card space-y-1">
             <div className="font-bold">センシティブな投稿</div>

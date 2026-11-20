@@ -27,6 +27,13 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   if (existing && !existing.leftAt) {
     return NextResponse.json({ game: serializeGameForViewer(game, userId) });
   }
+  // 2026-11-20 日次スイープ #7: キックされたプレイヤーはこのゲームに
+  // 再参加できない (ゲーム開始まで。kickedAt はゲームごとに持つ行のため
+  // 新しいゲームには影響しない)。ソケット側 game:join も同じ判定が必要
+  // (server.js 側の対応待ち。REST だけでは並行参加が通ってしまう)。
+  if (existing?.kickedAt) {
+    return NextResponse.json({ error: "ホストにキックされたため、このゲームには参加できません" }, { status: 403 });
+  }
   const activeCount = game.players?.filter((p: any) => !p.leftAt).length ?? 0;
   if (activeCount >= game.maxPlayers) {
     return NextResponse.json({ error: "定員に達しています" }, { status: 409 });

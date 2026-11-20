@@ -11,6 +11,7 @@ import {
   Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut, Link2, Mail, Bell, BellOff, Check, Flag, Calendar, Forward, AudioLines, Keyboard, MessagesSquare, Megaphone,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
+import { startGameWait } from "@/lib/gameWait";
 import { extractGameIdFromContent, stripGameMarker } from "@/lib/gameState";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
 import { isValidAccentColor } from "@/lib/validation";
@@ -256,6 +257,24 @@ export default function ChannelPage() {
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     } catch {}
   }, []);
+
+  // 伝言ゲームのロビー待機 (最小化) からの復帰: フロートからの「開く」要求。
+  // ?game= のマウント時処理は既に開いているページでは走らないため、
+  // イベントでも開けるようにする。別チャンネルのゲームは無視する。
+  useEffect(() => {
+    const onOpenGame = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { gameId?: string; channelId?: string } | undefined;
+      if (!detail || detail.channelId !== channelId || typeof detail.gameId !== "string" || !detail.gameId) return;
+      setGamePanel({ open: true, gameId: detail.gameId });
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("game");
+        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+      } catch {}
+    };
+    window.addEventListener("app:open-game", onOpenGame);
+    return () => window.removeEventListener("app:open-game", onOpenGame);
+  }, [channelId]);
 
   // カテゴリの折りたたみ状態。本家Discordと同じくサーバーごとに端末側で記憶する
   // (サーバー設定の一部ではなく、あくまで自分のクライアント側の表示状態のため)。
@@ -795,7 +814,28 @@ export default function ChannelPage() {
       {showInvite && <ServerInviteModal serverId={serverId} onClose={() => setShowInvite(false)} />}
       {/* 伝言ゲームのパネル (作成・ロビー・進行・発表)。 */}
       {gamePanel.open && (
-        <GamePanel channelId={channelId} gameId={gamePanel.gameId} onClose={() => setGamePanel({ open: false, gameId: null })} />
+        <GamePanel
+          channelId={channelId}
+          gameId={gamePanel.gameId}
+          onClose={() => {
+            setGamePanel({ open: false, gameId: null });
+            // パネルを閉じたら ?game= も消す (残っているとリロードで
+            // パネルが再オープンしてしまう)。
+            try {
+              const url = new URL(window.location.href);
+              if (url.searchParams.has("game")) {
+                url.searchParams.delete("game");
+                window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+              }
+            } catch {}
+          }}
+          // ロビー待機 (最小化): パネルを閉じて投稿を見に行く。ゲームからは
+          // 抜けない (game:leave を送らない)。始まったらフロート経由で戻る。
+          onMinimize={(gid) => {
+            setGamePanel({ open: false, gameId: null });
+            startGameWait({ gameId: gid, channelId, serverId, meId });
+          }}
+        />
       )}
       {showSettings && (
         <ServerSettingsModal server={server} onClose={() => setShowSettings(false)} onSaved={() => mutateServer()} />

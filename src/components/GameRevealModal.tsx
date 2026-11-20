@@ -84,8 +84,13 @@ export default function GameRevealModal({
   onClose: () => void;
 }) {
   const [index, setIndex] = useState(startIndex);
-  useEffect(() => { setIndex(startIndex); }, [startIndex]);
-  const chain = chains[index] ?? null;
+  // 2026-11-20 日次スイープ #12: サーバー駆動モードでのローカル見返し位置。
+  // null = 共有の index に追従する。ホスト以外でも「前へ」で前のアルバムを
+  // 見返せる (共有 index は変えない)。ホストが進めると追従に戻る。
+  const [viewIndex, setViewIndex] = useState<number | null>(null);
+  useEffect(() => { setIndex(startIndex); setViewIndex(null); }, [startIndex]);
+  const shown = viewIndex ?? index;
+  const chain = chains[shown] ?? null;
   const isLast = index >= chains.length - 1;
   // 196V: 今のチェーンの伝言度 (最初のお題と最後の推測文の一致度)。
   const telephone = chain ? telephoneScoreOf(chain) : null;
@@ -108,14 +113,14 @@ export default function GameRevealModal({
         <div className="flex-1 min-w-0">
           <div className="font-black leading-tight">伝言アルバム</div>
           <div className="text-white/60 text-xs">
-            {chains.length > 0 ? `アルバム ${index + 1} / ${chains.length}` : "まだ発表できるチェーンがありません"}
+            {chains.length > 0 ? `アルバム ${shown + 1} / ${chains.length}${viewIndex !== null ? " · 見返し中" : ""}` : "まだ発表できるチェーンがありません"}
           </div>
         </div>
         {/* チェーンのドット */}
         {chains.length > 1 && (
           <div className="hidden sm:flex items-center gap-1.5">
             {chains.map((c, i) => (
-              <span key={c.chainId} className={`h-2 rounded-full transition-all ${i === index ? "w-6 bg-[#ffd60a]" : "w-2 bg-white/30"}`} />
+              <span key={c.chainId} className={`h-2 rounded-full transition-all ${i === shown ? "w-6 bg-[#ffd60a]" : "w-2 bg-white/30"}`} />
             ))}
           </div>
         )}
@@ -200,13 +205,30 @@ export default function GameRevealModal({
       {/* フッター */}
       <div className="flex items-center justify-center gap-3 px-4 py-4 shrink-0">
         <button
-          onClick={() => { if (isLocal && index > 0) setIndex((i) => i - 1); }}
-          disabled={!isLocal || index <= 0}
+          onClick={() => {
+            // 2026-11-20 日次スイープ #12: サーバー駆動モードでも
+            // ホスト以外が前のアルバムを見返せる (表示だけ戻る)。
+            if (isLocal) { if (index > 0) setIndex((i) => i - 1); }
+            else if (shown > 0) setViewIndex(shown - 1);
+          }}
+          disabled={isLocal ? index <= 0 : shown <= 0}
           className="px-3 py-2.5 rounded-2xl bg-white/10 text-white disabled:opacity-30 flex items-center gap-1 font-bold"
         >
           <ChevronLeft size={16} /> 前へ
         </button>
-        {isLast ? (
+        {/* 2026-11-20 日次スイープ #12: 見返し中は表示だけ進めるボタン。
+            共有の発表には影響しない。追いついたら追従に戻る。 */}
+        {!isLocal && viewIndex !== null && viewIndex < index ? (
+          <button
+            onClick={() => {
+              const next = viewIndex + 1;
+              setViewIndex(next >= index ? null : next);
+            }}
+            className="game-btn-primary px-5 py-2.5 rounded-2xl font-black flex items-center gap-1"
+          >
+            表示を進める <ChevronRight size={16} />
+          </button>
+        ) : isLast ? (
           isLocal ? (
             <button onClick={onClose} className="game-btn-primary px-5 py-2.5 rounded-2xl font-black">閉じる</button>
           ) : isHost ? (

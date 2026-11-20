@@ -53,6 +53,9 @@ export default function DrawingCanvas({
   const fillLayerRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Stroke[]>([]);
   const currentRef = useRef<Stroke | null>(null);
+  // 2026-11-20 日次スイープ #13: 描画中のポインター ID。2本目の指や
+  // 右クリックの pointerdown が進行中のストロークを上書きしないようにする。
+  const activePointerIdRef = useRef<number | null>(null);
   const shapeStartRef = useRef<Point | null>(null);
   const historyRef = useRef<HistoryEntry[]>([]);
   const redoRef = useRef<HistoryEntry[]>([]);
@@ -281,6 +284,12 @@ export default function DrawingCanvas({
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (disabled || submitting) return;
+    // 2026-11-20 日次スイープ #13: プライマリポインター以外は無視する。
+    // 右クリック (button=2) での描画と、2本目の指によるストロークの
+    // 上書きを防ぐ。タッチ・ペンは button が 0 のため影響しない。
+    if (!e.isPrimary) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (activePointerIdRef.current !== null) return;
     const p = posFromEvent(e);
     if (!p) return;
     if (tool === "fill") {
@@ -298,6 +307,7 @@ export default function DrawingCanvas({
       return;
     }
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    activePointerIdRef.current = e.pointerId;
     if (isShapeTool(tool)) {
       shapeStartRef.current = p;
       currentRef.current = { color, width, eraser: false, shape: tool, points: [p, p] };
@@ -306,6 +316,9 @@ export default function DrawingCanvas({
     currentRef.current = { color, width, eraser: tool === "eraser", points: [p] };
   };
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // 2026-11-20 日次スイープ #13: 描画中のポインター以外からの
+    // move は無視する (2本目の指がストロークに混ざらないように)。
+    if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (!currentRef.current) return;
     const p = posFromEvent(e);
     if (!p) return;
@@ -323,15 +336,26 @@ export default function DrawingCanvas({
       drawStrokePath(ctx, currentRef.current);
     }
   };
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // 2026-11-20 日次スイープ #13: 描画中のポインター以外からの
+    // up/leave/cancel は無視する。
+    if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (currentRef.current) {
-      if (currentRef.current.points.length > 0) {
+      // 2026-11-20 日次スイープ #15: 面積ゼロの図形 (クリックだけで
+      // [p, p] になった直線・四角・楕円) は不可視ストロークとして履歴に
+      // 残さない。最大辺が 2px 未満なら破棄する。ペンのクリック
+      // (丸い点として見える) は残す。
+      const s = currentRef.current;
+      const isZeroShape = !!s.shape && s.points.length >= 2 &&
+        Math.max(Math.abs(s.points[1].x - s.points[0].x), Math.abs(s.points[1].y - s.points[0].y)) < 2;
+      if (!isZeroShape && s.points.length > 0) {
         pushHistory();
         strokesRef.current = [...strokesRef.current, currentRef.current];
         setStrokeCount(strokesRef.current.length);
       }
       currentRef.current = null;
       shapeStartRef.current = null;
+      activePointerIdRef.current = null;
       redraw();
     }
   };
@@ -393,6 +417,9 @@ export default function DrawingCanvas({
         onPointerUp={onPointerUp}
         onPointerLeave={onPointerUp}
         onPointerCancel={onPointerUp}
+        // 2026-11-20 日次スイープ #13: キャンバス上での右クリックメニューを
+        // 抑止する (右クリックドラッグでの描画と一緒にメニューが出ていた)。
+        onContextMenu={(e) => e.preventDefault()}
       />
 
       {/* ツールバー (本家風: 下部にツール・色・太さを並べる) */}

@@ -8,6 +8,7 @@ import MobileServerStrip from "@/components/MobileServerStrip";
 import RealtimeConnector from "@/components/RealtimeConnector";
 import RankWatchdog from "@/components/RankWatchdog";
 import GlobalCallManager from "@/components/GlobalCallManager";
+import GameWaitFloat from "@/components/GameWaitFloat";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import UiModeApplier from "@/components/UiModeApplier";
 import DiscordToast from "@/components/DiscordToast";
@@ -55,6 +56,8 @@ export default async function MainLayout({ children }: { children: React.ReactNo
           {children}
         </main>
         <GlobalCallManager />
+        {/* 伝言ゲームのロビー待機中フローティング表示。画面遷移しても残る。 */}
+        <GameWaitFloat />
         {/* ILLIT BGM のグローバルプレイヤーはルートレイアウト (src/app/layout.tsx)
             に置いてある。(main) の外へ移動しても音楽が途切れないようにするため。 */}
         {/* 画面上部バナー（通話・DM・通知）。通常画面用。フルスクリーン中は描画を止め、ゲーム内ホストが出す */}

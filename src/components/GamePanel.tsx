@@ -1,7 +1,8 @@
 // 伝言ゲームのパネル。本家 Gartic Phone 風のワクワクする見た目。
 // 遊び自体は Socket.IO の game:* イベントが主経路で、REST (/api/games) は
 // 作成と状態取得を担う。課題 (game:step-assigned) は自分宛てだけに届く。
-// クライアントの残り時間表示は stepEndsAt からの計算だけで、締め切りはサーバーが行う。
+// クライアントの残り時間表示は stepEndsAt からの計算で、fetch 時の
+// Date ヘッダーから測ったサーバー時刻との差で補正する。締め切りはサーバーが行う。
 // ロジックはそのままに、見た目だけを全面リニューアルしている。
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -11,6 +12,7 @@ import {
   Brush, PenLine, HelpCircle, Users, Timer, Sparkles, Check, Minus, Plus, Dices,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
+import { stopGameWaitIf } from "@/lib/gameWait";
 import { uploadDrawingPng } from "@/lib/upload";
 import { randomGarticPrompt } from "@/lib/garticPrompts";
 import Avatar from "@/components/Avatar";
@@ -55,11 +57,15 @@ export default function GamePanel({
   channelId,
   gameId: initialGameId,
   onClose,
+  onMinimize,
 }: {
   channelId: string;
   /** null なら新規作成フォームから始める。 */
   gameId: string | null;
   onClose: () => void;
+  /** ロビー待機 (最小化)。パネルを閉じて投稿を見に行く。ゲームからは
+      抜けない (game:leave を送らない)。親が待機登録して閉じる。 */
+  onMinimize?: (gameId: string) => void;
 }) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id as string | undefined;
@@ -91,6 +97,14 @@ export default function GamePanel({
   const [localReveal, setLocalReveal] = useState(false);
   // P2-7: 観戦中かどうか。観戦者は公開 state と発表だけを受け取り、課題は届かず提出もできない。
   const [spectating, setSpectating] = useState(false);
+  // 2026-11-20 日次スイープ #7: キックされたかどうか。キック後は
+  // 「参加する」ボタンを出さない (サーバー側でも REST join が 403 で
+  // 弾く。ソケット側 game:join の対応は server.js 側の残課題)。
+  const [kicked, setKicked] = useState(false);
+  // 2026-11-20 日次スイープ #11: サーバー時刻との差 (端末時計のズレ補正)。
+  // fetchState の Date ヘッダーから測る。残り時間表示とクライアント側の
+  // 時間切れ判定に使う。締め切り自体はサーバーが握っている。
+  const serverClockOffsetRef = useRef(0);
   // 観戦中かどうかの最新値。再接続ハンドラ (購読 effect のクロージャ) から
   // 読むため ref で持つ。state だけだと effect の依存配列に入っていないため
   // 再接続時に古い false を見て game:watch を再送し損ねる。
@@ -113,15 +127,29 @@ export default function GamePanel({
     setRevealOpen(false);
     setLocalReveal(false);
     setSpectating(false);
+    setKicked(false);
     setExistingGameId(null);
     setError(null);
     setNotice(null);
     setRemoteStarting(false);
   }, [initialGameId]);
 
+  // ロビー待機 (最小化) からの復帰: パネルが開いたら、そのゲームの待機を
+  // 止める (フローティング表示を消す)。別ゲームの待機は残す。
+  useEffect(() => {
+    if (gameId) stopGameWaitIf(gameId);
+  }, [gameId]);
+
   const fetchState = useCallback(async (id: string, quiet = false) => {
     try {
       const res = await fetch(`/api/games/${id}`);
+      // 2026-11-20 日次スイープ #11: レスポンスの Date ヘッダーから
+      // サーバー時刻との差を測り、端末時計のズレを補正する。
+      const dateHeader = res.headers.get("date");
+      if (dateHeader) {
+        const serverMs = Date.parse(dateHeader);
+        if (!Number.isNaN(serverMs)) serverClockOffsetRef.current = serverMs - Date.now();
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "ゲームの取得に失敗しました");
       setGame(data.game);
@@ -200,6 +228,7 @@ export default function GamePanel({
     const onKicked = (payload: any) => {
       if (payload?.gameId === gameId) {
         setNotice("ホストにキックされました");
+        setKicked(true);
         fetchState(gameId);
       }
     };
@@ -241,6 +270,13 @@ export default function GamePanel({
     const t = setTimeout(() => setRemoteStarting(false), 35000);
     return () => clearTimeout(t);
   }, [remoteStarting]);
+
+  // 2026-11-20 日次スイープ #10: 課題が切り替わったら入力欄を空にする。
+  // 前のステップの書きかけが次のステップ (お題→推測など) の入力欄に残り、
+  // 誤提出の原因になっていた。stepIndex/kind だけを見るため、同じ
+  // ステップ内の再取得では入力中の文字は消えない。
+  const assignmentStepKey = assignment ? `${assignment.stepIndex}:${assignment.kind}` : "";
+  useEffect(() => { setText(""); }, [assignmentStepKey]);
 
   const emitWithAck = (event: string, payload: any, timeoutMs = 8000): Promise<any> =>
     new Promise((resolve) => {
@@ -285,7 +321,7 @@ export default function GamePanel({
   };
 
   const joinGame = async () => {
-    if (!gameId || joining) return;
+    if (!gameId || joining || kicked) return;
     setError(null);
     setJoining(true);
     try {
@@ -303,6 +339,7 @@ export default function GamePanel({
         setError(
           sockErr === "already-started" ? "ゲームは既に始まっています。次回から参加できます"
           : sockErr === "full" ? "定員に達しています"
+          : sockErr === "kicked" ? "ホストにキックされたため、このゲームには参加できません"
           : "参加に失敗しました。通信が不安定なときはもう一度お試しください"
         );
         return;
@@ -319,6 +356,13 @@ export default function GamePanel({
 
   const leaveGame = () => {
     if (!gameId) return;
+    // 2026-11-20 日次スイープ #8: 進行中・発表中の離脱は確認する。
+    // 開始後の再参加は 409 で拒否されるため、誤タップで自分の番・
+    // チェーンごと永久に失う。ロビー (いつでも再参加できる) では確認しない。
+    const status = gameRef.current?.status;
+    if (["prompt", "drawing", "guessing", "reveal"].includes(status)) {
+      if (!window.confirm("ゲームの途中です。抜けるとこのゲームには戻れません。抜けますか？")) return;
+    }
     // すぐ閉じる。離脱の連絡は裏で送る (サーバーが寝ていても、ソケットの
     // 送信は再接続時に届くし、REST はタイムアウト付き。離脱は冪等で、
     // 全員抜けならサーバー側で cancelled になる)。応答を待ってから閉じる
@@ -455,7 +499,9 @@ export default function GamePanel({
     // なっていた (サーバーは提出を拒否するがアップロードは取り消せないため)。
     const g = gameRef.current;
     const a = assignment;
-    const stepOver = !!(g?.stepEndsAt && new Date(g.stepEndsAt).getTime() <= Date.now());
+    // 2026-11-20 日次スイープ #11: 端末時計のズレを補正した時刻で判定する
+    // (補正なしだと時計のずれた端末で「時間切れです」と誤って弾かれる)。
+    const stepOver = !!(g?.stepEndsAt && new Date(g.stepEndsAt).getTime() <= Date.now() + serverClockOffsetRef.current);
     if (!g || g.status !== "drawing" || !a || a.kind !== "drawing" || a.submitted || stepOver || (meId && submittedIds.includes(meId))) {
       setError(stepOver ? "時間切れです" : a?.submitted ? "すでに提出ずみです" : "今は絵の提出はできません");
       return;
@@ -570,13 +616,15 @@ export default function GamePanel({
     setRevealOpen(false);
     setLocalReveal(false);
     setSpectating(false);
+    setKicked(false);
     setExistingGameId(null);
     setError(null);
     setNotice(null);
     setRemoteStarting(false);
   };
 
-  const remainingSec = game?.stepEndsAt ? Math.max(0, Math.floor((new Date(game.stepEndsAt).getTime() - now) / 1000)) : null;
+  // 2026-11-20 日次スイープ #11: サーバー時刻との差で補正した残り時間。
+  const remainingSec = game?.stepEndsAt ? Math.max(0, Math.floor((new Date(game.stepEndsAt).getTime() - (now + serverClockOffsetRef.current)) / 1000)) : null;
   const isHost = game?.hostId === meId;
   const mePlayer = game?.players?.find((p: any) => p.userId === meId);
   const amActivePlayer = !!mePlayer && !mePlayer.leftAt;
@@ -840,10 +888,13 @@ export default function GamePanel({
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
-                {!amActivePlayer && (
+                {!amActivePlayer && !kicked && (
                   <button onClick={joinGame} disabled={joining || activePlayers.length >= game.maxPlayers} className="game-btn-primary flex-1 py-3.5 rounded-2xl font-black text-lg disabled:opacity-60">
                     {joining ? "参加中…" : activePlayers.length >= game.maxPlayers ? "満員です" : "参加する"}
                   </button>
+                )}
+                {!amActivePlayer && kicked && (
+                  <p className="flex-1 py-3.5 text-center text-sm font-bold text-red-500">ホストにキックされたため、このゲームには参加できません。</p>
                 )}
                 {amActivePlayer && (
                   <button onClick={isHost ? startGame : undefined} disabled={!isHost || activePlayers.length < 2 || starting || remoteStarting} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary disabled:opacity-60 ${isHost && activePlayers.length >= 2 && !starting && !remoteStarting ? "game-glow" : ""}`}>
@@ -855,9 +906,25 @@ export default function GamePanel({
                     <LogOut size={17} /> 抜ける
                   </button>
                 )}
+                {/* ロビー待機 (最小化)。「抜ける」とは別物: パネルを閉じて
+                    投稿を見に行くだけで、ゲームからは抜けない。始まったら
+                    自動でゲームに戻る。見た目も枠付きの白ボタンで分ける。 */}
+                {amActivePlayer && onMinimize && gameId && (
+                  <button onClick={() => onMinimize(gameId)} className="py-3.5 px-5 rounded-2xl font-bold bg-white hover:bg-gray-50 text-gray-700 border-2 border-gray-200 inline-flex items-center justify-center gap-1.5" title="パネルを閉じて投稿を見に行く。ゲームからは抜けません。始まったら自動で戻ります。">
+                    <Eye size={17} /> 投稿を見る
+                  </button>
+                )}
               </div>
               {amActivePlayer && activePlayers.length < 2 && (
                 <p className="text-center text-xs text-gray-400">あと {2 - activePlayers.length} 人集まるとスタートできます。</p>
+              )}
+              {amActivePlayer && onMinimize && (
+                <p className="text-center text-xs text-gray-400">「投稿を見る」は待機します（ゲームからは抜けません）。始まったら自動でゲームに戻ります。</p>
+              )}
+              {/* 2026-11-20 日次スイープ #14: ホスト以外は開始ボタンが
+                  無効な理由が分からなかったため、文言で示す。 */}
+              {amActivePlayer && !isHost && activePlayers.length >= 2 && (
+                <p className="text-center text-xs text-gray-400">ホストが開始します。開始されるのを待っています。</p>
               )}
             </div>
           )}

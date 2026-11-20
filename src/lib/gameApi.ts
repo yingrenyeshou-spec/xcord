@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
+import { filterNotifiable } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import {
   GAME_ACTIVE_STATUSES,
@@ -278,6 +279,26 @@ export async function maybeAdvanceGame(gameId: string) {
   }
 }
 
+/** REST 経由でゲームを中止する (2026-11-20 日次 #5)。
+ * server.js の cancelGame を呼ぶと、DB の status 変更に加えてタイマー・
+ * 発表 index・観戦登録の後始末と game:ended の配信もされる。
+ * server.js が同プロセスで動いていない場合 (単体テスト等) は DB 更新だけの
+ * フォールバックになる (その場合はインメモリ状態は存在しないので漏れない)。 */
+export async function cancelGameServer(gameId: string, reason: string): Promise<void> {
+  const fn = (globalThis as any)._cancelGame;
+  if (typeof fn === "function") {
+    try {
+      await fn(gameId, reason);
+      return;
+    } catch (err) {
+      console.error("[game] cancelGame failed", err);
+    }
+  }
+  await prisma.game.update({ where: { id: gameId }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+  const fresh = await loadGame(gameId);
+  if (fresh) pushGameState(fresh);
+}
+
 export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
   const isPlayer = game.players?.some((p: any) => p.userId === viewerId && !p.leftAt);
   const wasPlayer = game.players?.some((p: any) => p.userId === viewerId);
@@ -371,7 +392,7 @@ export async function notifyGameHosted(game: LoadedGame): Promise<void> {
       where: { serverId: channel.serverId },
       select: { id: true, userId: true, roles: { include: { role: true } } },
     });
-    const recipients = members
+    const viewable = members
       .filter((m: any) => m.userId !== game.hostId)
       .filter((m: any) => {
         const isOwner = channel.server?.ownerId === m.userId;
@@ -379,6 +400,9 @@ export async function notifyGameHosted(game: LoadedGame): Promise<void> {
         return canViewChannel(channel, { isOwner, roles, serverMemberId: m.id });
       })
       .map((m: any) => m.userId);
+    // 2026-11-20 日次スイープ #9: ゲーム開催通知を OFF にしている
+    // ユーザーには送らない (設定 > 通知 > 「伝言ゲームの開催」)。
+    const recipients = await filterNotifiable(viewable, "game_hosted");
     if (recipients.length === 0) return;
     const actor = await prisma.user.findUnique({
       where: { id: game.hostId },

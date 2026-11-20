@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { loadGame, maybeAdvanceGame, pushGameState } from "@/lib/gameApi";
+import { cancelGameServer, loadGame, maybeAdvanceGame, pushGameState } from "@/lib/gameApi";
 
 // キックの REST 版。ソケット (game:kick) が切れているときでもロビーから
 // 蹴れるようにする。離脱ルートと同じ扱い: 対象の leftAt を立て、ホストが
@@ -25,7 +25,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (game.status !== "lobby") return NextResponse.json({ error: "not-lobby" }, { status: 409 });
   const target = (game.players ?? []).find((p: any) => p.userId === targetId);
   if (!target || target.leftAt || targetId === userId) return NextResponse.json({ error: "invalid-target" }, { status: 409 });
-  await prisma.gamePlayer.update({ where: { id: target.id }, data: { leftAt: new Date() } });
+  await prisma.gamePlayer.update({ where: { id: target.id }, data: { leftAt: new Date(), kickedAt: new Date() } });
   // キックされた人に game:kicked を送る (ソケット側と同じ)。
   try {
     const io = (global as any)._io;
@@ -35,7 +35,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!fresh) return NextResponse.json({ error: "not-found" }, { status: 404 });
   const active = (fresh.players ?? []).filter((p: any) => !p.leftAt);
   if (active.length === 0) {
-    await prisma.game.update({ where: { id }, data: { status: "cancelled", stepEndsAt: null } });
+    // 最後の 1 人: server.js の cancelGame 経由で中止し、タイマー・発表
+    // index・観戦登録の後始末もする (2026-11-20 日次 #5)。
+    await cancelGameServer(id, "all-left");
     fresh = await loadGame(id);
   } else if (target.isHost) {
     // ホスト交代: 参加順で次の在籍プレイヤーへ (離脱ルートと同じ)。
