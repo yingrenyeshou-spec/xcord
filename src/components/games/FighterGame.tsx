@@ -11,10 +11,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EMPTY_INPUT, STAGES, attackDefOf, cpuInputByLevel, createMatch, damageColor, drainEvents,
-  getMoveDef, getStage, stepMatch,
+  getMoveDef, getStage, stepMatch, trainingCpuInput,
   type AttackKind, type FighterInput, type HitEvent, type KoEvent, type MatchState,
-  type ShieldBreakEvent, type StageDef, type StagePlatform, type TechEvent,
+  type ShieldBreakEvent, type StageDef, type StagePlatform, type TechEvent, type TrainingCpuBehavior,
 } from "@/lib/fighterEngine";
+import { loadFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig, type CStickConfig } from "@/lib/fighterKeyConfig";
 import {
   CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, VICTORY_POSES, type CharacterId, type CharPalette, type HitEffect,
 } from "@/lib/fighterCharacters";
@@ -28,11 +29,46 @@ import { playCharSfx } from "@/lib/fighterCharSounds";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import { Dices, Keyboard, Maximize, Minimize, X } from "lucide-react";
 
-type Mode = "cpu" | "two";
+type Mode = "cpu" | "two" | "ffa" | "training";
 type Phase = "select" | "fight" | "result" | "replay";
 type SelStep = "rules" | "chars" | "stage";
 type FighterPose = "idle" | "attack" | "shield" | "dizzy" | "ledge" | "taunt" | "crouch";
 
+
+// Cスティック (S-NEW26): 押した方向＋モードに応じた入力を 1P の入力に重ねる。
+// 方向は押した瞬間の 1 ティックだけ出す (スマッシュは「はじき＋攻撃」と同じ扱い)。
+// 強攻撃は方向を 7F ほど保持してから攻撃する (歩き→強攻撃)。
+// dir: 0 = 押していない、1 = 右、-1 = 左、2 = 下、-2 = 上。
+type CStickState = { dir: number; since: number; fired: boolean };
+function applyCStickInput(p1: FighterInput, keys: Set<string>, cs: CStickConfig, st: CStickState, nowS: number): void {
+  const dir = keys.has(cs.up) ? -2 : keys.has(cs.down) ? 2 : keys.has(cs.left) ? -1 : keys.has(cs.right) ? 1 : 0;
+  if (dir === 0) { st.dir = 0; st.fired = false; return; }
+  if (dir !== st.dir) { st.dir = dir; st.since = nowS; st.fired = false; }
+  const setDir = () => {
+    if (st.dir === -1) p1.left = true;
+    else if (st.dir === 1) p1.right = true;
+    else if (st.dir === -2) p1.up = true;
+    else if (st.dir === 2) p1.down = true;
+  };
+  if (cs.mode === "shield") { p1.shield = true; return; }
+  if (cs.mode === "jump") {
+    if (!st.fired) { p1.jump = true; st.fired = true; }
+    return;
+  }
+  if (cs.mode === "tilt") {
+    setDir();
+    if (!st.fired && nowS - st.since >= 7 / 60) { p1.attack = true; st.fired = true; }
+    return;
+  }
+  // smash / special / grab: 押した瞬間の 1 ティックだけ方向＋アクションを出す。
+  if (!st.fired) {
+    setDir();
+    if (cs.mode === "smash") p1.attack = true;
+    else if (cs.mode === "special") p1.special = true;
+    else if (cs.mode === "grab") p1.grab = true;
+    st.fired = true;
+  }
+}
 
 // ---- コントローラー (Gamepad API。両ファイルで同一) ----
 // standard mapping 前提。複数台ある場合は最初の1台を使う。
@@ -1598,11 +1634,10 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
 // 上強・上スマッシュが確実に出る)。
 // 空中で下＋攻撃 (空下) を出すため、下 (S) とシールド (L) は必ず別のキーにする
 // (同じキーだとシールドが優先され空中回避が出て空下が出なくなる)。
-const SOLO_KEYS = { left: "KeyA", right: "KeyD", jump: "Space", up: "KeyW", shield: "KeyL", attack: "KeyJ", special: "KeyK", grab: "KeyU", taunt: "KeyI", down: "KeyS" };
+// キー配置の既定値は src/lib/fighterKeyConfig.ts の DEFAULT_KEY_CONFIG
+// (S-NEW26: 選択画面の「キー設定」で変更でき、localStorage に保存される)。
 // 2人対戦モード専用の分割配置 (2人モードを選んだときだけ使う)。こちらも
 // 下とシールドは別キーにしている (1P: 下 S / シールド 左Shift、2P: 下 ↓ / シールド Enter)。
-const P1_KEYS = { left: "KeyA", right: "KeyD", jump: "KeyW", up: "KeyE", shield: "ShiftLeft", attack: "KeyF", special: "KeyG", grab: "KeyR", taunt: "KeyT", down: "KeyS" };
-const P2_KEYS = { left: "ArrowLeft", right: "ArrowRight", jump: "ArrowUp", up: "ShiftRight", shield: "Enter", attack: "Slash", special: "Period", grab: "Comma", taunt: "KeyM", down: "ArrowDown" };
 
 const STAGE_W = 1280;
 const STAGE_H = 720;
@@ -8016,11 +8051,12 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
 // 崖つかみ・飛び道具)。エンジン計測なしで数えられるものだけ。試合開始時に
 // resetDetailStats() で初期化する。描画だけの話で、判定や勝敗には一切影響しない。
 const DETAIL_STATS = { grabs: [0, 0], throws: [0, 0], edgeGrabs: [0, 0], projectiles: [0, 0] };
-function resetDetailStats(): void {
-  DETAIL_STATS.grabs = [0, 0];
-  DETAIL_STATS.throws = [0, 0];
-  DETAIL_STATS.edgeGrabs = [0, 0];
-  DETAIL_STATS.projectiles = [0, 0];
+function resetDetailStats(n = 2): void {
+  // S-NEW24: 3〜4人乱闘では人数分の配列にする (2人なら従来通り [0, 0])。
+  DETAIL_STATS.grabs = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.throws = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.edgeGrabs = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.projectiles = Array.from({ length: n }, () => 0);
 }
 
 type ThrowDir = "up" | "down" | "fwd" | "back";
@@ -9974,6 +10010,34 @@ export default function FighterGame() {
   const camRef = useRef({ scale: 1.2, x: STAGE_W / 2, y: 340 });
 
   const [mode, setMode] = useState<Mode>("cpu");
+  // S-NEW24: 3〜4人乱闘の人数 (3/4。2人対戦は "two" モード) と 3〜4人目のキャラ・タグ。
+  const [playerCount, setPlayerCount] = useState(4);
+  const [selP3, setSelP3] = useState<CharacterId>(() => randomCharId("kirby"));
+  const [selP4, setSelP4] = useState<CharacterId>(() => randomCharId("fox"));
+  const [tagP3, setTagP3] = useState("");
+  const [tagP4, setTagP4] = useState("");
+  // S-NEW25: 練習モードの設定 (ダミーの行動・ダメージ・固定・速度・グリッド)。
+  const [trainingBehavior, setTrainingBehavior] = useState<TrainingCpuBehavior>("stand");
+  const [trainingDamage, setTrainingDamage] = useState(50);
+  const [trainingFixed, setTrainingFixed] = useState(true);
+  const [trainingSpeed, setTrainingSpeed] = useState(1);
+  const [showGrid, setShowGrid] = useState(false);
+  // S-NEW26: キーコンフィグ・Cスティック設定 (localStorage に保存)。
+  const [keyConfig, setKeyConfig] = useState<FighterKeyConfig>(() => loadFighterKeyConfig());
+  const [keyScope, setKeyScope] = useState<"solo" | "p1" | "p2">("solo");
+  const [keyRebind, setKeyRebind] = useState<{ scope: "solo" | "p1" | "p2" | "cstick"; action: string } | null>(null);
+  const keyConfigRef = useRef(keyConfig);
+  useEffect(() => { keyConfigRef.current = keyConfig; }, [keyConfig]);
+  const keyRebindRef = useRef(keyRebind);
+  useEffect(() => { keyRebindRef.current = keyRebind; }, [keyRebind]);
+  const trainingBehaviorRef = useRef(trainingBehavior);
+  useEffect(() => { trainingBehaviorRef.current = trainingBehavior; }, [trainingBehavior]);
+  const trainingSpeedRef = useRef(trainingSpeed);
+  useEffect(() => { trainingSpeedRef.current = trainingSpeed; }, [trainingSpeed]);
+  // S-NEW25: 練習モードのコマ送り (ポーズ中に「1F進める」を押したら 1 ティック進める)。
+  const frameAdvanceRef = useRef(false);
+  // S-NEW26: Cスティックの状態機械 (押された方向・押した時刻・発火済みか)。
+  const cstickRef = useRef<CStickState>({ dir: 0, since: 0, fired: false });
   const [cpuLevelNum, setCpuLevelNum] = useState(5);
   const [stageId, setStageId] = useState(STAGES[0].id);
   const [stocks, setStocks] = useState(3);
@@ -10011,7 +10075,7 @@ export default function FighterGame() {
     return `${m}:${String(sec).padStart(2, "0")}`;
   }
   type FighterResultRow = { charId: CharacterId; name: string; kos: number; koCount: number; sd: number; dealt: number; taken: number; grabs: number; throws: number; edgeGrabs: number; projectiles: number; maxHitDealt: number; groundTime: number; airTime: number; attacksThrown: number; attacksHit: number };
-  const [resultSnap, setResultSnap] = useState<{ winner: number | null; timeoutWin: boolean; fightTime: number; p1: FighterResultRow; p2: FighterResultRow } | null>(null);
+  const [resultSnap, setResultSnap] = useState<{ winner: number | null; timeoutWin: boolean; fightTime: number; p1: FighterResultRow; p2: FighterResultRow; players: FighterResultRow[] } | null>(null);
   // 196L: 勝利時の紙吹雪 (本家の勝利画面の紙吹雪。ClickerGame と同じ 12 枚)。
   const [resultConfetti, setResultConfetti] = useState<{ id: number; left: number; delay: number; dur: number; color: string; size: number }[]>([]);
   const resultConfettiIdRef = useRef(0);
@@ -10042,7 +10106,7 @@ export default function FighterGame() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
   const [selStep, setSelStep] = useState<SelStep>("rules");
-  const [pickSlot, setPickSlot] = useState<"p1" | "p2">("p1");
+  const [pickSlot, setPickSlot] = useState<"p1" | "p2" | "p3" | "p4">("p1");
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   const [padName, setPadName] = useState<string | null>(null);
   const [padMapping, setPadMapping] = useState<PadMapping>(() => loadPadMapping());
@@ -10091,6 +10155,9 @@ export default function FighterGame() {
       // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
       p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left") },
       p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right") },
+      // S-NEW24: 3〜4人乱闘の HUD 用に全員分も載せる (p1/p2 は従来の互換用)。
+      // nearHud は偶数番が左メーター・奇数番が右メーターの裏にいるかで見る。
+      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, charId: f.charId, steve: steveHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")) })),
       staminaHp: m.staminaHp ?? 0,
       over: m.over,
       winner: m.winner,
@@ -10108,20 +10175,54 @@ export default function FighterGame() {
   const reset = useCallback(() => {
     const p1 = getCharacter(selP1);
     const p2 = getCharacter(selP2);
-    const m = createMatch({
-      stageId,
-      p1Name: tagP1.trim() || p1.name,
-      p2Name: tagP2.trim() || (modeRef.current === "cpu" ? `CPU・${p2.name}` : p2.name),
-      stocks,
-      p1Char: selP1,
-      p2Char: selP2,
-      timeLimit,
-      // O-HP: エンジン側が staminaHp を読むようになったら有効になる (オンラインラウンドが実装中)。
-      ...(staminaHp > 0 ? { staminaHp } : {}),
-      // S-CTL1: タップジャンプ・スティック感度。
-      tapJump: ctlSettings.tapJump,
-      stickSensitivity: ctlSettings.stickSensitivity,
-    });
+    const mode = modeRef.current;
+    // S-NEW24/25: 3〜4人乱闘は players 指定、練習モードは training 指定で作る。
+    // 練習モードは時間無制限・ダミー CPU・無限ストック (エンジン側で 99 にする)。
+    const m = mode === "ffa"
+      ? createMatch({
+          stageId,
+          players: [
+            { name: tagP1.trim() || p1.name, charId: selP1 },
+            { name: tagP2.trim() || p2.name, charId: selP2 },
+            ...(playerCount >= 3 ? [{ name: tagP3.trim() || getCharacter(selP3).name, charId: selP3 }] : []),
+            ...(playerCount >= 4 ? [{ name: tagP4.trim() || getCharacter(selP4).name, charId: selP4 }] : []),
+          ],
+          stocks,
+          timeLimit,
+          ...(staminaHp > 0 ? { staminaHp } : {}),
+          tapJump: ctlSettings.tapJump,
+          stickSensitivity: ctlSettings.stickSensitivity,
+        })
+      : mode === "training"
+      ? createMatch({
+          stageId,
+          p1Name: tagP1.trim() || p1.name,
+          p2Name: "ダミー",
+          stocks,
+          p1Char: selP1,
+          p2Char: selP2,
+          timeLimit: 0,
+          ...(staminaHp > 0 ? { staminaHp } : {}),
+          tapJump: ctlSettings.tapJump,
+          stickSensitivity: ctlSettings.stickSensitivity,
+          training: true,
+          trainingFixedDamage: trainingFixed,
+          trainingDamage,
+        })
+      : createMatch({
+          stageId,
+          p1Name: tagP1.trim() || p1.name,
+          p2Name: tagP2.trim() || (mode === "cpu" ? `CPU・${p2.name}` : p2.name),
+          stocks,
+          p1Char: selP1,
+          p2Char: selP2,
+          timeLimit,
+          // O-HP: エンジン側が staminaHp を読むようになったら有効になる (オンラインラウンドが実装中)。
+          ...(staminaHp > 0 ? { staminaHp } : {}),
+          // S-CTL1: タップジャンプ・スティック感度。
+          tapJump: ctlSettings.tapJump,
+          stickSensitivity: ctlSettings.stickSensitivity,
+        });
     // ステージフォーム (P2-11): Ω化／戦場化は足場だけ差し替える (ブラスト・背景は元のステージのまま)。
     applyStageForm(m, stageForm);
     matchRef.current = m;
@@ -10141,18 +10242,24 @@ export default function FighterGame() {
     platformDescRef.current = {};
     prevPlatformTRef.current = {};
     dustRef.current = [];
-    meteorRef.current = [null, null];
-    prevLedgeRef.current = [false, false];
+    meteorRef.current = m.fighters.map(() => null);
+    // S-NEW24: 3〜4人乱闘では人数分に広げる。2人なら従来のリテラル (fix-check §44B がこの文字列を見る)。
+    if (m.fighters.length === 2) prevLedgeRef.current = [false, false];
+    else prevLedgeRef.current = m.fighters.map(() => false);
     koBurstRef.current = null;
-    resetDetailStats(); // V-T3b: 詳細スタッツを初期化。
+    resetDetailStats(m.fighters.length); // V-T3b: 詳細スタッツを初期化 (S-NEW24: 人数分)。
     camRef.current = { scale: 1.2, x: STAGE_W / 2, y: 340 };
     // 選んだキャラのよく使う技の manifest だけ先読みする (138。軽量のため)。
     preloadFighterFrames(selP1);
     preloadFighterFrames(selP2);
+    if (modeRef.current === "ffa") {
+      preloadFighterFrames(selP3);
+      if (playerCount >= 4) preloadFighterFrames(selP4);
+    }
     setHud(snapshot(matchRef.current));
     setPhase("fight");
     phaseRef.current = "fight";
-  }, [selP1, selP2, stageId, stocks, timeLimit, stageForm, tagP1, tagP2, staminaHp]);
+  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, stageForm, tagP1, tagP2, tagP3, tagP4, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingFixed]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -10209,12 +10316,30 @@ export default function FighterGame() {
     CHARACTER_LIST.forEach((c) => loadFighterRender(c.id));
   }, [phase]);
 
-  // キーボード入力
+  // キーボード入力 (S-NEW26: キー設定で決めた配置を使う。割り当て中のキー押下は
+  // そのまま新しいキーとして取り込む。Escape は割り当てをやめる)。
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const all = [...Object.values(SOLO_KEYS), ...Object.values(P1_KEYS), ...Object.values(P2_KEYS)];
+      const rb = keyRebindRef.current;
+      if (rb) {
+        e.preventDefault();
+        if (e.code === "Escape") { setKeyRebind(null); return; }
+        const next = structuredClone(keyConfigRef.current);
+        if (rb.scope === "cstick") {
+          (next.cstick as Record<string, string>)[rb.action] = e.code;
+        } else {
+          (next[rb.scope] as Record<string, string>)[rb.action] = e.code;
+        }
+        keyConfigRef.current = next;
+        setKeyConfig(next);
+        saveFighterKeyConfig(next);
+        setKeyRebind(null);
+        (document.activeElement as HTMLElement | null)?.blur();
+        return;
+      }
+      const all = allFighterKeyCodes(keyConfigRef.current);
       if (all.includes(e.code)) e.preventDefault();
       keysRef.current.add(e.code);
     };
@@ -10230,11 +10355,13 @@ export default function FighterGame() {
     };
   }, []);
 
-  const readInputs = useCallback((): [FighterInput, FighterInput] => {
+  const readInputs = useCallback((): FighterInput[] => {
     const keys = keysRef.current;
     const t = touchRef.current;
-    // 1人用 (CPU対戦) は SOLO_KEYS、2人対戦のときだけ P1_KEYS を使う。
-    const KM = modeRef.current === "two" ? P1_KEYS : SOLO_KEYS;
+    const cfg = keyConfigRef.current;
+    const mode = modeRef.current;
+    // S-NEW26: 1人用 (CPU対戦・練習) は solo、2人対戦・3〜4人乱闘のときだけ p1 を使う。
+    const KM = mode === "two" || mode === "ffa" ? cfg.p1 : cfg.solo;
     // コントローラー (未接続なら常に無入力。1台目を P1 に重ねる)。
     const pad = readPadInput(padMappingRef.current);
     const p1: FighterInput = {
@@ -10249,23 +10376,47 @@ export default function FighterGame() {
       down: keys.has(KM.down) || t.down || pad.input.down,
       shield: keys.has(KM.shield) || t.shield || pad.input.shield,
     };
+    // S-NEW26: Cスティック (1P のみ。2P には Cスティック相当のキーはない)。
+    applyCStickInput(p1, keys, cfg.cstick, cstickRef.current, tRef.current);
     const m = matchRef.current;
-    const p2: FighterInput =
-      modeRef.current === "two"
-        ? {
-            left: keys.has(P2_KEYS.left),
-            right: keys.has(P2_KEYS.right),
-            jump: keys.has(P2_KEYS.jump),
-            up: keys.has(P2_KEYS.up),
-            attack: keys.has(P2_KEYS.attack),
-            special: keys.has(P2_KEYS.special),
-            grab: keys.has(P2_KEYS.grab),
-            taunt: keys.has(P2_KEYS.taunt),
-            down: keys.has(P2_KEYS.down),
-            shield: keys.has(P2_KEYS.shield),
-          }
-        : cpuInputByLevel(m, m.fighters[1], cpuLevelRef.current, tRef.current);
-    return [p1, p2];
+    const out: FighterInput[] = [p1];
+    if (mode === "training") {
+      // S-NEW25: 練習モードの 2P はダミー CPU (行動は選択画面の設定通り)。
+      out.push(trainingCpuInput(m, m.fighters[1], trainingBehaviorRef.current, tRef.current));
+    } else if (mode === "two") {
+      out.push({
+        left: keys.has(cfg.p2.left),
+        right: keys.has(cfg.p2.right),
+        jump: keys.has(cfg.p2.jump),
+        up: keys.has(cfg.p2.up),
+        attack: keys.has(cfg.p2.attack),
+        special: keys.has(cfg.p2.special),
+        grab: keys.has(cfg.p2.grab),
+        taunt: keys.has(cfg.p2.taunt),
+        down: keys.has(cfg.p2.down),
+        shield: keys.has(cfg.p2.shield),
+      });
+    } else if (mode === "ffa") {
+      // S-NEW24: 3〜4人乱闘は P1・P2 が人間 (同じキーボード)、P3・P4 は CPU。
+      out.push({
+        left: keys.has(cfg.p2.left),
+        right: keys.has(cfg.p2.right),
+        jump: keys.has(cfg.p2.jump),
+        up: keys.has(cfg.p2.up),
+        attack: keys.has(cfg.p2.attack),
+        special: keys.has(cfg.p2.special),
+        grab: keys.has(cfg.p2.grab),
+        taunt: keys.has(cfg.p2.taunt),
+        down: keys.has(cfg.p2.down),
+        shield: keys.has(cfg.p2.shield),
+      });
+      for (let i = 2; i < m.fighters.length; i++) {
+        out.push(cpuInputByLevel(m, m.fighters[i], cpuLevelRef.current, tRef.current));
+      }
+    } else {
+      out.push(cpuInputByLevel(m, m.fighters[1], cpuLevelRef.current, tRef.current));
+    }
+    return out;
   }, []);
 
   // メインループ
@@ -10462,8 +10613,11 @@ export default function FighterGame() {
       // 収まるようズームを決める。旧仕様は距離式 (縦 0.7 倍) で、ズームアウト
       // 下限 0.95 では可視幅 1347px しかなく、ブラスト間幅 1540〜1620px に
       // いる片方が画面外に出てルーペ頼みになっていた (C-1)。
-      const f0 = m.fighters[0];
-      const f1 = m.fighters[1];
+      // S-NEW24: 3〜4人乱闘では生きている全員で外接矩形を作る (脱落者は除外)。
+      // 2人なら従来通り 2 人の矩形と一致する。
+      const live = m.fighters.filter((f) => f.stocks > 0 && !f.eliminated);
+      const f0 = live[0] ?? m.fighters[0];
+      const f1 = live[live.length - 1] ?? m.fighters[1];
       const cam = camRef.current;
       // 復活カメラ (C18): 復活開始の瞬間を検出して 0.9 秒だけ演出する。復活は
       // 0.9 秒のため、旧 0.6 秒では復活途中で切れて視点が戻っていた (C-6)。
@@ -10487,10 +10641,10 @@ export default function FighterGame() {
       // 中距離 268px 離れで 1.68 倍 → 可視幅 762、密着 69px 離れで 2.33 倍 →
       // 可視幅 549。両方とも (可視幅 − 2人の幅) / 2 ≒ 213〜220 になる。
       // 旧 140 では中距離で 2.13 倍まで寄りすぎ、本家より寄りすぎていた)。
-      let minX = Math.min(f0.x, f1.x) - 220;
-      let maxX = Math.max(f0.x + f0.w, f1.x + f1.w) + 220;
-      let minY = Math.min(f0.y, f1.y) - 110;
-      let maxY = Math.max(f0.y + f0.h, f1.y + f1.h) + 110;
+      let minX = Math.min(...live.map((f) => f.x)) - 220;
+      let maxX = Math.max(...live.map((f) => f.x + f.w)) + 220;
+      let minY = Math.min(...live.map((f) => f.y)) - 110;
+      let maxY = Math.max(...live.map((f) => f.y + f.h)) + 110;
       for (const f of m.fighters) {
         if (f.hitstun > 0.05) {
           const lx = f.vx * 0.1, ly = f.vy * 0.1;
@@ -10889,7 +11043,9 @@ export default function FighterGame() {
       const rawDt = now - last;
       lastRef.current = now;
       // パリィ直後の短いスロー: 0.25 秒間だけ時間を 0.35 倍にする (本家のパリィ演出)。
-      const dt = slowmoRef.current > 0 ? rawDt * 0.35 : rawDt;
+      // S-NEW25: 練習モードの速度変更 (0.25〜2倍。パリィのスローと掛け合わせる)。
+      const speedScale = modeRef.current === "training" ? trainingSpeedRef.current : 1;
+      const dt = (slowmoRef.current > 0 ? rawDt * 0.35 : rawDt) * speedScale;
       slowmoRef.current = Math.max(0, slowmoRef.current - rawDt / 1000);
       tRef.current += dt / 1000;
       const m = matchRef.current;
@@ -10966,15 +11122,22 @@ export default function FighterGame() {
           setHud(snapshot(m));
           // 196L: 試合終了時点の確定値を凍結する (リザルトパネルはここから読む)。
           const exEnd = engineExtra(m);
+          // S-NEW24: リザルトは全員分を凍結する (p1/p2 は従来の互換用)。
+          const resultRows = m.fighters.map((f, i) => ({ charId: f.charId, name: f.name, kos: f.kos, koCount: f.koCount, sd: exEnd.sds[i] ?? 0, dealt: f.dealt, taken: f.taken, grabs: DETAIL_STATS.grabs[i] ?? 0, throws: DETAIL_STATS.throws[i] ?? 0, edgeGrabs: DETAIL_STATS.edgeGrabs[i] ?? 0, projectiles: DETAIL_STATS.projectiles[i] ?? 0, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit }));
           setResultSnap({
             winner: m.winner,
             timeoutWin: m.timeoutWin,
             fightTime: m.fightTime,
-            p1: { charId: m.fighters[0].charId, name: m.fighters[0].name, kos: m.fighters[0].kos, koCount: m.fighters[0].koCount, sd: exEnd.sds[0], dealt: m.fighters[0].dealt, taken: m.fighters[0].taken, grabs: DETAIL_STATS.grabs[0], throws: DETAIL_STATS.throws[0], edgeGrabs: DETAIL_STATS.edgeGrabs[0], projectiles: DETAIL_STATS.projectiles[0], maxHitDealt: m.fighters[0].maxHitDealt, groundTime: m.fighters[0].groundTime, airTime: m.fighters[0].airTime, attacksThrown: m.fighters[0].attacksThrown, attacksHit: m.fighters[0].attacksHit },
-            p2: { charId: m.fighters[1].charId, name: m.fighters[1].name, kos: m.fighters[1].kos, koCount: m.fighters[1].koCount, sd: exEnd.sds[1], dealt: m.fighters[1].dealt, taken: m.fighters[1].taken, grabs: DETAIL_STATS.grabs[1], throws: DETAIL_STATS.throws[1], edgeGrabs: DETAIL_STATS.edgeGrabs[1], projectiles: DETAIL_STATS.projectiles[1], maxHitDealt: m.fighters[1].maxHitDealt, groundTime: m.fighters[1].groundTime, airTime: m.fighters[1].airTime, attacksThrown: m.fighters[1].attacksThrown, attacksHit: m.fighters[1].attacksHit },
+            p1: resultRows[0],
+            p2: resultRows[1],
+            players: resultRows,
           });
-          // V-T1c: 通算 KO 数を記録 (1試合1回。reportedRef でガード済み)。
-          setKoStars(recordKoStars(m.fighters[0].charId, m.fighters[0].kos, m.fighters[1].charId, m.fighters[1].kos));
+          // V-T1c: 通算 KO 数を記録 (1試合1回。reportedRef でガード済み。S-NEW24: 全員分)。
+          let ks = koStars;
+          for (const f of m.fighters) {
+            if (f.kos > 0) ks = recordKoStars(f.charId, f.kos, f.charId, 0);
+          }
+          setKoStars(ks);
           const humanWon = modeRef.current === "cpu" ? m.winner === 1 : false;
           if (modeRef.current === "cpu") {
             reportGameResult("fighter", humanWon ? "win" : "lose", {
@@ -10983,6 +11146,14 @@ export default function FighterGame() {
             });
           }
         }
+      }
+      // S-NEW25: 練習モードのコマ送り (ポーズ中に「1F進める」を押したら 1 ティックだけ進める)。
+      else if (phaseRef.current === "fight" && !m.over && pausedRef.current && frameAdvanceRef.current) {
+        frameAdvanceRef.current = false;
+        const inputs = readInputs();
+        stepMatch(m, 1000 / 120, inputs);
+        drainEvents(m);
+        setHud(snapshot(m));
       }
       // リプレイ再生 (138): 記録された入力で再シミュレーションする。入力は受け付けない。
       else if (phaseRef.current === "replay") {
@@ -11156,7 +11327,8 @@ export default function FighterGame() {
     const f1 = m.fighters[1];
     const replay: FighterReplay = {
       version: REPLAY_VERSION,
-      mode: modeRef.current,
+      // リプレイは2人専用 (記録は2人対戦/CPU戦のみ)。FighterReplay 型は FighterOnline.tsx と共有のためここで絞る。
+      mode: modeRef.current === "cpu" || modeRef.current === "two" ? modeRef.current : "cpu",
       stageId: m.stageId,
       stageForm,
       p1Char: f0.charId,
@@ -11314,15 +11486,25 @@ export default function FighterGame() {
   // 1グリッドで両枠を選ぶ: まず1P、次にCPU (2P)。選んだセルをもう一度押すとその枠を選び直す。
   const pickChar = (id: CharacterId) => {
     playSfx("cursor");
-    if (selP1 === id) { setSelP1(id); setPickSlot("p2"); return; }
-    if (selP2 === id) { setSelP2(id); setPickSlot("p1"); return; }
-    if (pickSlot === "p1") { setSelP1(id); setPickSlot("p2"); }
-    else { setSelP2(id); setPickSlot("p1"); }
+    // S-NEW24: 3〜4人乱闘では 4 枠から選ぶ。既にどこかで選ばれていたら、その枠に移動するだけ。
+    const setters = { p1: setSelP1, p2: setSelP2, p3: setSelP3, p4: setSelP4 } as const;
+    const sels = { p1: selP1, p2: selP2, p3: selP3, p4: selP4 } as const;
+    for (const s of ["p1", "p2", "p3", "p4"] as const) {
+      if (sels[s] === id) { setPickSlot(s); return; }
+    }
+    setters[pickSlot](id);
+    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? ["p1", "p2", "p3", "p4"] : ["p1", "p2"];
+    const idx = order.indexOf(pickSlot);
+    setPickSlot(order[(idx + 1) % order.length]);
   };
-  const randomizeSlot = (slot: "p1" | "p2") => {
+  const randomizeSlot = (slot: "p1" | "p2" | "p3" | "p4") => {
     playSfx("cursor");
-    if (slot === "p1") { setSelP1(randomCharId(selP1)); setPickSlot("p2"); }
-    else { setSelP2(randomCharId(selP2)); setPickSlot("p1"); }
+    const setters = { p1: setSelP1, p2: setSelP2, p3: setSelP3, p4: setSelP4 } as const;
+    const sels = { p1: selP1, p2: selP2, p3: selP3, p4: selP4 } as const;
+    setters[slot](randomCharId(sels[slot]));
+    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? ["p1", "p2", "p3", "p4"] : ["p1", "p2"];
+    const idx = order.indexOf(slot);
+    setPickSlot(order[(idx + 1) % order.length]);
   };
 
   return (
@@ -11413,18 +11595,20 @@ export default function FighterGame() {
             <div className="game-chip rounded-2xl p-3 text-xs space-y-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">人数</span>
-                {(["cpu", "two"] as Mode[]).map((m) => (
+                {(["cpu", "two", "ffa", "training"] as Mode[]).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setMode(m)}
                     className={`px-2.5 py-1 rounded-full font-bold ${mode === m ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
                   >
-                    {m === "cpu" ? "CPU対戦" : "2人対戦"}
+                    {m === "cpu" ? "CPU対戦" : m === "two" ? "2人対戦" : m === "ffa" ? "3〜4人乱闘" : "練習モード"}
                   </button>
                 ))}
               </div>
               {mode === "two" && <p className="text-[11px] text-white/50">2人対戦では 1P は左半分 (A/D/W/E/S/F/G/R/T・シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>}
+              {mode === "ffa" && <p className="text-[11px] text-white/50">3〜4人乱闘では P1・P2 は同じキーボード (1P は左半分、2P は矢印キー)、P3・P4 は CPU です。脱落した人から抜け、最後の 1 人が勝ちます。</p>}
+              {mode === "training" && <p className="text-[11px] text-white/50">練習モードは時間無制限・ダミー 1 体との練習です。ダミーの行動・ダメージ・速度を変えられます。</p>}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">CPU Lv.</span>
                 <input
@@ -11510,6 +11694,79 @@ export default function FighterGame() {
                   </button>
                 ))}
               </div>
+              {mode === "ffa" && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-white/60">人数</span>
+                  {[3, 4].map((n) => (
+                    <button key={n} type="button" onClick={() => setPlayerCount(n)} className={`px-2.5 py-1 rounded-full font-bold ${playerCount === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>{n}人</button>
+                  ))}
+                  <span className="text-[11px] text-white/50">P1・P2 は人間、P3・P4 は CPU です。</span>
+                </div>
+              )}
+              {mode === "training" && (
+                <div className="space-y-2 rounded-2xl bg-white/5 p-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-white/60">ダミーの行動</span>
+                    {(["stand", "walk", "jump", "evade", "attack"] as TrainingCpuBehavior[]).map((b) => (
+                      <button key={b} type="button" onClick={() => setTrainingBehavior(b)} className={`px-2.5 py-1 rounded-full font-bold ${trainingBehavior === b ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>
+                        {b === "stand" ? "止まる" : b === "walk" ? "歩く" : b === "jump" ? "ジャンプ" : b === "evade" ? "避ける" : "攻撃する"}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-white/60">ダミーのダメージ</span>
+                    {[0, 50, 100, 150, 300].map((d) => (
+                      <button key={d} type="button" onClick={() => setTrainingDamage(d)} className={`px-2.5 py-1 rounded-full font-bold ${trainingDamage === d ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>{d}%</button>
+                    ))}
+                    <button type="button" onClick={() => setTrainingFixed((v) => !v)} className={`px-2.5 py-1 rounded-full font-bold ${trainingFixed ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>固定 {trainingFixed ? "ON" : "OFF"}</button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-white/60">速度</span>
+                    {[0.25, 0.5, 1, 1.5, 2].map((v) => (
+                      <button key={v} type="button" onClick={() => setTrainingSpeed(v)} className={`px-2.5 py-1 rounded-full font-bold ${trainingSpeed === v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>{v}倍</button>
+                    ))}
+                    <button type="button" onClick={() => setShowGrid((v) => !v)} className={`px-2.5 py-1 rounded-full font-bold ${showGrid ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>グリッド {showGrid ? "ON" : "OFF"}</button>
+                  </div>
+                  <p className="text-[11px] text-white/50">時間無制限・ダミーは無限ストック。戦闘中はポーズして「1F進める」でコマ送りできます。</p>
+                </div>
+              )}
+              {/* S-NEW26: キー設定・Cスティック設定 */}
+              <div className="space-y-2 rounded-2xl bg-white/5 p-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-white">キー設定</span>
+                  {(["solo", "p1", "p2"] as const).map((sc) => (
+                    <button key={sc} type="button" onClick={() => setKeyScope(sc)} className={`px-2.5 py-1 rounded-full font-bold ${keyScope === sc ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>
+                      {sc === "solo" ? "ソロ" : sc === "p1" ? "1P" : "2P"}
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => { const next = structuredClone(DEFAULT_KEY_CONFIG); setKeyConfig(next); saveFighterKeyConfig(next); }} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80">既定に戻す</button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {FIGHTER_ACTIONS.map((a) => {
+                    const active = keyRebind?.scope === keyScope && keyRebind.action === a.id;
+                    return (
+                      <button key={a.id} type="button" onClick={() => setKeyRebind(active ? null : { scope: keyScope, action: a.id })} className={`px-2 py-1 rounded-full font-bold ${active ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80"}`}>
+                        {a.label}: {active ? "押すキーを…" : keyCodeLabel(keyConfig[keyScope][a.id])}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-white/60">Cスティック</span>
+                  {(["up", "down", "left", "right"] as const).map((d) => {
+                    const active = keyRebind?.scope === "cstick" && keyRebind.action === d;
+                    return (
+                      <button key={d} type="button" onClick={() => setKeyRebind(active ? null : { scope: "cstick", action: d })} className={`px-2 py-1 rounded-full font-bold ${active ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80"}`}>
+                        {d === "up" ? "上" : d === "down" ? "下" : d === "left" ? "左" : "右"}: {active ? "押すキーを…" : keyCodeLabel(keyConfig.cstick[d])}
+                      </button>
+                    );
+                  })}
+                  {CSTICK_MODES.map((m) => (
+                    <button key={m.id} type="button" title={m.desc} onClick={() => { const next = structuredClone(keyConfig); next.cstick.mode = m.id; setKeyConfig(next); saveFighterKeyConfig(next); }} className={`px-2 py-1 rounded-full font-bold ${keyConfig.cstick.mode === m.id ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>{m.label}</button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-white/50">ボタンを押してからキーを押すと割り当てが変わります (Esc でやめる)。Cスティックは押した方向の技を出します。</p>
+              </div>
             </div>
           )}
 
@@ -11517,18 +11774,19 @@ export default function FighterGame() {
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60 text-xs">選ぶ枠</span>
-                {(["p1", "p2"] as const).map((s) => (
+                {((mode === "ffa" ? ["p1", "p2", "p3", "p4"] : ["p1", "p2"]) as ("p1" | "p2" | "p3" | "p4")[]).map((s) => (
                   <button
                     key={s}
                     type="button"
                     onClick={() => setPickSlot(s)}
                     className={`px-3 py-1 rounded-full text-xs font-bold ${pickSlot === s ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
                   >
-                    {s === "p1" ? "1Pを選ぶ" : mode === "cpu" ? "CPUを選ぶ" : "2Pを選ぶ"}
+                    {s === "p1" ? "1Pを選ぶ" : s === "p2" ? (mode === "cpu" ? "CPUを選ぶ" : mode === "training" ? "ダミーを選ぶ" : "2Pを選ぶ") : s === "p3" ? "3P (CPU) を選ぶ" : "4P (CPU) を選ぶ"}
                   </button>
                 ))}
                 <span className="text-xs text-white/60">
-                  1P: <span className="font-bold text-white">{selChar1.name}</span> ／ {mode === "cpu" ? "CPU" : "2P"}: <span className="font-bold text-white">{selChar2.name}</span>
+                  1P: <span className="font-bold text-white">{selChar1.name}</span> ／ {mode === "cpu" ? "CPU" : mode === "training" ? "ダミー" : "2P"}: <span className="font-bold text-white">{selChar2.name}</span>
+                  {mode === "ffa" && (<> ／ 3P: <span className="font-bold text-white">{getCharacter(selP3).name}</span>{playerCount >= 4 && (<> ／ 4P: <span className="font-bold text-white">{getCharacter(selP4).name}</span></>)}</>)}
                 </span>
                 <button
                   type="button"
@@ -11542,8 +11800,28 @@ export default function FighterGame() {
                   onClick={() => randomizeSlot("p2")}
                   className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
                 >
-                  <Dices size={14} /> {mode === "cpu" ? "CPU" : "2P"}ランダム
+                  <Dices size={14} /> {mode === "cpu" ? "CPU" : mode === "training" ? "ダミー" : "2P"}ランダム
                 </button>
+                {mode === "ffa" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => randomizeSlot("p3")}
+                      className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                    >
+                      <Dices size={14} /> 3Pランダム
+                    </button>
+                    {playerCount >= 4 && (
+                      <button
+                        type="button"
+                        onClick={() => randomizeSlot("p4")}
+                        className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                      >
+                        <Dices size={14} /> 4Pランダム
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
               <div className="grid grid-cols-4 gap-2">
                 {CHARACTER_LIST.map((ch) => charCell(ch, () => pickChar(ch.id)))}
@@ -11645,6 +11923,36 @@ export default function FighterGame() {
                   </div>
                 </div>
               </div>
+              {mode === "ffa" && (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {[3, 4].filter((n) => n <= playerCount).map((n) => {
+                    const sel = n === 3 ? selP3 : selP4;
+                    const tag = n === 3 ? tagP3 : tagP4;
+                    const setTag = n === 3 ? setTagP3 : setTagP4;
+                    const ch = getCharacter(sel);
+                    return (
+                      <div key={n} className="game-chip rounded-2xl p-3 text-xs text-white/80 space-y-1">
+                        <div className="flex items-center gap-3">
+                          <PortraitCanvas charId={sel} size={96} full />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="rounded-full px-2 py-0.5 text-[10px] font-black text-white" style={{ background: PLAYER_COLORS[n - 1] }}>{n}P (CPU)</span>
+                              <span className="fg-font text-lg font-black leading-tight text-white">{ch.name}</span>
+                            </div>
+                            <div className="mt-0.5 text-white/50">{ch.nameEn} ・ {CHAR_SERIES[sel]}</div>
+                          </div>
+                        </div>
+                        <div>{ch.desc}</div>
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <span className="text-white/60">タグ</span>
+                          <input value={tag} onChange={(e) => setTag(e.target.value.slice(0, 10))} placeholder={ch.name} aria-label={`${n}Pのタグ`} className="w-28 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white placeholder:text-white/40 outline-none focus:ring-2 focus:ring-white/50" />
+                        </div>
+                        <button type="button" onClick={() => setPickSlot(n === 3 ? "p3" : "p4")} className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20">この枠を選ぶ</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -11803,6 +12111,20 @@ export default function FighterGame() {
               {paused ? "再開" : "ポーズ"}
             </button>
           )}
+          {/* S-NEW25: 練習モードの操作バー (速度・グリッド・コマ送り・リセット)。 */}
+          {phase === "fight" && mode === "training" && (
+            <div className="game-chip rounded-2xl px-3 py-1.5 flex items-center gap-1.5">
+              <span className="text-[10px] text-white/60 font-bold">速度</span>
+              {[0.25, 0.5, 1, 1.5, 2].map((v) => (
+                <button key={v} type="button" onClick={() => setTrainingSpeed(v)} className={`px-2 py-0.5 rounded-full text-xs font-bold ${trainingSpeed === v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>{v}倍</button>
+              ))}
+              <button type="button" onClick={() => setShowGrid((v) => !v)} className={`px-2 py-0.5 rounded-full text-xs font-bold ${showGrid ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}>グリッド {showGrid ? "ON" : "OFF"}</button>
+              {paused && (
+                <button type="button" onClick={() => { frameAdvanceRef.current = true; }} className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-400 text-slate-900">1F進める</button>
+              )}
+              <button type="button" onClick={() => { reset(); }} className="px-2 py-0.5 rounded-full text-xs font-bold bg-white/10 text-white/80">リセット</button>
+            </div>
+          )}
           <button type="button" onClick={() => setUse3d((v) => !v)} title="3D表示 (WebGL ビルボード) / 2D表示を切り替え" className="game-chip rounded-full px-3 h-9 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95">
             {use3d ? "3D" : "2D"}
           </button>
@@ -11815,6 +12137,10 @@ export default function FighterGame() {
         <div className="relative rounded-3xl overflow-hidden game-shell ring-1 ring-white/15 mt-3">
           <canvas ref={glCanvasRef} className="absolute inset-0 z-0 block h-full w-full" style={{ aspectRatio: "16 / 9", display: use3d ? "block" : "none" }} />
           <canvas ref={canvasRef} className="relative z-10 block w-full h-auto" style={{ aspectRatio: "16 / 9" }} />
+          {/* S-NEW25: 練習モードのグリッド (距離感の目安。64px 間隔)。 */}
+          {mode === "training" && showGrid && (
+            <div className="pointer-events-none absolute inset-0 z-20" style={{ backgroundImage: "linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px)", backgroundSize: "64px 64px" }} />
+          )}
 
           {/* 残り5秒の最終カウントダウン (V-T6): 画面中央上部に大きな銀色の数字。 */}
           {phase === "fight" && hud.timeLeft != null && hud.timeLeft <= 5 && hud.timeLeft > 0 && !hud.over && (
@@ -11826,11 +12152,11 @@ export default function FighterGame() {
           )}
 
           {/* V-H24: ストック数ポップアップ (1v1・ストック制でストックを失った直後に残りストック数を表示。本家は "foowish" 効果音付きだが、専用音がないため表示のみ)。 */}
-          {phase === "fight" && hud.ko && hud.ko.age < 1.2 && (hud.staminaHp ?? 0) === 0 && (hud.ko.loser === 1 ? hud.p1.stocks : hud.p2.stocks) >= 1 && (
+          {phase === "fight" && hud.ko && hud.ko.age < 1.2 && (hud.staminaHp ?? 0) === 0 && (hud.players[hud.ko.loser - 1]?.stocks ?? 0) >= 1 && (
             <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex justify-center">
               <div key={hud.ko.seq} className="fg-stock-count-pop fg-font rounded-2xl bg-slate-900/80 px-5 py-2 text-center text-white ring-1 ring-white/20">
-                <div className="text-xs font-bold text-white/70">{hud.ko.loser === 1 ? hud.p1.name : hud.p2.name} の残りストック</div>
-                <div className="text-3xl font-black text-amber-300">{hud.ko.loser === 1 ? hud.p1.stocks : hud.p2.stocks}</div>
+                <div className="text-xs font-bold text-white/70">{hud.players[hud.ko.loser - 1]?.name} の残りストック</div>
+                <div className="text-3xl font-black text-amber-300">{hud.players[hud.ko.loser - 1]?.stocks}</div>
               </div>
             </div>
           )}
@@ -11881,10 +12207,8 @@ export default function FighterGame() {
                     {hud.winner === 0
                       ? "引き分け！"
                       : mode === "cpu"
-                        ? hud.winner === 1
-                          ? `${getCharacter(hud.p1.charId).name} WINS!`
-                          : `${getCharacter(hud.p2.charId).name} WINS!`
-                        : `P${hud.winner} (${getCharacter(hud.winner === 1 ? hud.p1.charId : hud.p2.charId).name}) WINS!`}
+                        ? `${getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name} WINS!`
+                        : `P${hud.winner} (${getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name}) WINS!`}
                   </div>
                   <div className="text-xs font-bold text-white/60">Enter で次へ</div>
                 </>
@@ -11905,14 +12229,14 @@ export default function FighterGame() {
                             3 枠は構図違いで表示する。上=全身・右=顔アップ・左=全身大)。 */}
                         <PortraitCanvas
                           key={victoryPoseIdx}
-                          charId={hud.winner === 1 ? hud.p1.charId : hud.p2.charId}
+                          charId={hud.players[(hud.winner ?? 1) - 1].charId}
                           size={victoryPoseIdx === 2 ? 200 : victoryPoseIdx === 1 ? 150 : 170}
                           face={victoryPoseIdx === 1}
                           full={victoryPoseIdx !== 1}
-                          filter={colorFilterFor(hud.winner === 1 ? hud.p1.charId : hud.p2.charId, hud.winner === 1 ? colP1 : colP2)}
+                          filter={colorFilterFor(hud.players[(hud.winner ?? 1) - 1].charId, (hud.winner ?? 1) === 1 ? colP1 : (hud.winner ?? 1) === 2 ? colP2 : 0)}
                         />
-                        <span className="fg-font text-lg font-black text-white">{getCharacter(hud.winner === 1 ? hud.p1.charId : hud.p2.charId).name}</span>
-                        <span className="text-sm text-white/85">{VICTORY_POSES[hud.winner === 1 ? hud.p1.charId : hud.p2.charId]}</span>
+                        <span className="fg-font text-lg font-black text-white">{getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name}</span>
+                        <span className="text-sm text-white/85">{VICTORY_POSES[hud.players[(hud.winner ?? 1) - 1].charId]}</span>
                       </div>
                       <div className="flex items-center gap-2">
                         {[0, 1, 2].map((i) => (
@@ -11940,27 +12264,30 @@ export default function FighterGame() {
                     // 再戦リセットで新しい試合の値に置き換わり、与ダメージが 0% に見えることがあるため)。
                     // スナップショットが無ければライブ読み (フォールバック)。
                     const snap = resultSnap;
-                    const f0 = snap ? snap.p1 : m.fighters[0];
-                    const f1 = snap ? snap.p2 : m.fighters[1];
-                    const sds = snap ? [snap.p1.sd, snap.p2.sd] : ex.sds;
+                    // S-NEW24: リザルトは全員分 (スナップショットが無ければライブ読み)。
+                    const sds = snap ? snap.players.map((r) => r.sd) : ex.sds;
                     const winner = snap ? snap.winner : m.winner;
                     const isDraw = winner === 0;
                     const fightTime = snap ? snap.fightTime : m.fightTime;
                     const timeoutWin = snap ? snap.timeoutWin : hud.timeoutWin;
                     const wIdx = (winner ?? 1) - 1;
                     const lIdx = 1 - wIdx;
-                    const wChar = (wIdx === 0 ? f0 : f1).charId;
-                    const lChar = (lIdx === 0 ? f0 : f1).charId;
-                    const rows = [
-                      { i: 0, f: f0, label: mode === "cpu" ? "あなた" : "P1", det: snap ? snap.p1 : { grabs: DETAIL_STATS.grabs[0], throws: DETAIL_STATS.throws[0], edgeGrabs: DETAIL_STATS.edgeGrabs[0], projectiles: DETAIL_STATS.projectiles[0] } },
-                      { i: 1, f: f1, label: mode === "cpu" ? "CPU" : "P2", det: snap ? snap.p2 : { grabs: DETAIL_STATS.grabs[1], throws: DETAIL_STATS.throws[1], edgeGrabs: DETAIL_STATS.edgeGrabs[1], projectiles: DETAIL_STATS.projectiles[1] } },
-                    ];
+                    const rows = (snap ? snap.players : m.fighters.map((f, i) => ({ charId: f.charId, name: f.name, kos: f.kos, koCount: f.koCount, sd: ex.sds[i] ?? 0, dealt: f.dealt, taken: f.taken, grabs: DETAIL_STATS.grabs[i] ?? 0, throws: DETAIL_STATS.throws[i] ?? 0, edgeGrabs: DETAIL_STATS.edgeGrabs[i] ?? 0, projectiles: DETAIL_STATS.projectiles[i] ?? 0, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit }))).map((f, i) => ({
+                      i, f,
+                      label: mode === "cpu" ? (i === 0 ? "あなた" : "CPU") : mode === "training" ? (i === 0 ? "あなた" : "ダミー") : `P${i + 1}`,
+                      det: f,
+                    }));
+                    // 順位は KOs → 与ダメージの順で決める (3〜4人乱闘の 1〜4 位表示用)。
+                    const ranked = [...rows].sort((a, b) => b.f.kos - a.f.kos || b.f.dealt - a.f.dealt);
+                    const rankOf = (i: number) => ranked.findIndex((r) => r.i === i) + 1;
+                    const wChar = rows[wIdx]?.f.charId ?? rows[0].f.charId;
+                    const lChar = rows.length === 2 ? rows[lIdx]?.f.charId ?? rows[0].f.charId : rows[0].f.charId;
                     return (
                       <>
                         {/* R-P1-7: 引き分けは両者を対等に並べる (勝者・敗者の区別なし)。 */}
                         {isDraw ? (
                           <div className="flex w-full max-w-2xl items-end justify-center gap-6">
-                            {[f0, f1].map((f) => (
+                            {rows.map(({ f }) => (
                               <div key={f.charId} className="flex flex-col items-center gap-1">
                                 <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-black text-white">引き分け</span>
                                 <PortraitCanvas charId={f.charId} size={88} />
@@ -11969,23 +12296,37 @@ export default function FighterGame() {
                               </div>
                             ))}
                           </div>
-                        ) : (
+                        ) : rows.length === 2 ? (
                           <>
                             {/* 勝者 (右・大) + 敗者 (左下・小窓)。本家のリザルト画面の配置。 */}
                             <div className="flex w-full max-w-2xl items-end justify-between gap-3">
                               <div className="flex flex-col items-center gap-1 rounded-2xl bg-white/5 p-2">
                                 <span className="text-[10px] font-bold text-white/50">敗者</span>
-                                <PortraitCanvas charId={lChar} size={56} face filter={colorFilterFor(lChar, lIdx === 0 ? colP1 : colP2)} />
+                                <PortraitCanvas charId={lChar} size={56} face filter={colorFilterFor(lChar, lIdx === 0 ? colP1 : lIdx === 1 ? colP2 : 0)} />
                                 <span className="fg-font text-xs font-bold text-white/80">{getCharacter(lChar).name}</span>
                               </div>
                               <div className="flex flex-col items-center gap-1">
                                 <RankLaurel rank={1} />
-                                <PortraitCanvas charId={wChar} size={170} full filter={colorFilterFor(wChar, wIdx === 0 ? colP1 : colP2)} />
+                                <PortraitCanvas charId={wChar} size={170} full filter={colorFilterFor(wChar, wIdx === 0 ? colP1 : wIdx === 1 ? colP2 : 0)} />
                                 <span className="fg-font text-lg font-black text-white">{getCharacter(wChar).name}</span>
                                 {/* V-1706-13: 獲得ゴールド (本家: 肖像の右下に「Gold Earned」と金貨アイコン＋数値)。 */}
-                                <span className="text-xs font-black text-yellow-300">🪙 Gold Earned {fighterGold((wIdx === 0 ? f0 : f1).kos, true)} G</span>
+                                <span className="text-xs font-black text-yellow-300">🪙 Gold Earned {fighterGold(rows[wIdx]?.f.kos ?? 0, true)} G</span>
                               </div>
                               <div className="w-[72px]" />
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            {/* S-NEW24: 3〜4人乱闘は勝者を大きく、他を小さく並べる。 */}
+                            <div className="flex w-full max-w-2xl items-end justify-center gap-4">
+                              {rows.map(({ i, f }) => (
+                                <div key={i} className="flex flex-col items-center gap-1">
+                                  {i === wIdx && <RankLaurel rank={1} />}
+                                  <PortraitCanvas charId={f.charId} size={i === wIdx ? 150 : 72} full={i === wIdx} filter={colorFilterFor(f.charId, i === 0 ? colP1 : i === 1 ? colP2 : 0)} />
+                                  <span className={`fg-font font-black ${i === wIdx ? "text-lg text-white" : "text-xs text-white/80"}`}>{getCharacter(f.charId).name}</span>
+                                  {i === wIdx && <span className="text-xs font-black text-yellow-300">🪙 Gold Earned {fighterGold(f.kos, true)} G</span>}
+                                </div>
+                              ))}
                             </div>
                           </>
                         )}
@@ -12009,7 +12350,7 @@ export default function FighterGame() {
                           {rows.map(({ i, f, label, det }) => (
                             <div key={i} className={`rounded-2xl p-3 tabular-nums ${!isDraw && i === wIdx ? "bg-yellow-400/15 ring-1 ring-yellow-300/50" : "bg-white/5"}`}>
                               <div className="flex items-center justify-between">
-                                <span className="fg-font text-sm font-black text-white">{isDraw ? "引き分け" : i === wIdx ? "1位" : "2位"} {label} ・ {getCharacter(f.charId).name}</span>
+                                <span className="fg-font text-sm font-black text-white">{isDraw ? "引き分け" : `${rankOf(i)}位`} {label} ・ {getCharacter(f.charId).name}</span>
                                 {!isDraw && i === wIdx && <span className="text-sm text-yellow-300">👑</span>}
                               </div>
                               <div className="mt-1 text-xs leading-relaxed text-white/80">
@@ -12161,17 +12502,20 @@ export default function FighterGame() {
 
         {/* HUD (本家通り画面下部: %・ストックは画面の下。操作方法の凡例はヘルプモーダルへ移した) */}
         <div className="flex items-stretch gap-2 mt-3">
-          {[
-            { label: mode === "cpu" ? "あなた" : "P1", data: hud.p1, color: PLAYER_COLORS[0] },
-            { label: mode === "cpu" ? "CPU" : "P2", data: hud.p2, color: mode === "cpu" ? "#9ca3af" : PLAYER_COLORS[1] },
-          ].map((s, i) => {
+          {hud.players.map((data, i) => {
+            // S-NEW24/25: HUD は全員分 (2人なら従来通り)。色はポート色 (CPU はグレー)。
+            const s = {
+              label: mode === "cpu" ? (i === 0 ? "あなた" : "CPU") : mode === "training" ? (i === 0 ? "あなた" : "ダミー") : `P${i + 1}`,
+              data,
+              color: mode === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i] ?? "#9ca3af",
+            };
             const koActive = hud.ko && hud.ko.age < 1.2;
             const koBurst = koActive && hud.ko.loser === i + 1;
             const winnerFlame = koActive && hud.ko.loser !== i + 1;
             // V-H18: タグ (プレイヤー名) があればキャラ名の代わりに表示する (本家通り)。
             const dispName = (s.data.name || "").replace(/^CPU・/, "") || getCharacter(s.data.charId).name;
             return (
-            <div key={i} ref={i === 0 ? chip1Ref : chip2Ref} className="game-chip relative overflow-hidden rounded-2xl px-3 py-2 flex-1 min-w-0" style={{ boxShadow: `inset 0 0 0 2px ${s.color}`, opacity: s.data.nearHud ? 0.45 : 1, transition: "opacity 0.2s" }}>
+            <div key={i} ref={i === 0 ? chip1Ref : i === 1 ? chip2Ref : undefined} className="game-chip relative overflow-hidden rounded-2xl px-3 py-2 flex-1 min-w-0" style={{ boxShadow: `inset 0 0 0 2px ${s.color}`, opacity: s.data.nearHud ? 0.45 : 1, transition: "opacity 0.2s" }}>
               {/* V-H19: シリーズシンボルの透かし (本家のメーターはシリーズシンボルの上に重なる)。 */}
               <span className="pointer-events-none absolute -right-1 -top-4 select-none text-[64px] font-black leading-none text-white/[0.08]">{SERIES_MARK[CHAR_SERIES[s.data.charId]] ?? ""}</span>
               {/* V-1706-4: 120% 以上のときメーター自体から煙が出る (％が高いほど激しく)。
@@ -12194,6 +12538,7 @@ export default function FighterGame() {
                 <span className={`fg-font text-sm font-bold truncate${s.data.rage ? " fg-rage-blink" : ""}`}>
                   {s.label} ・ {dispName}
                 </span>
+                {mode !== "training" && (
                 <span className="flex items-center gap-0.5">
                   {s.data.stocks > 5 ? (
                     // V-H17: ストック6個以上は本家通りアイコン1個＋「×N」。
@@ -12217,11 +12562,12 @@ export default function FighterGame() {
                     })
                   )}
                 </span>
+                )}
               </div>
               <div className="flex items-end gap-2">
                 {/* V-H19: ％の横に斜めポートレート (本家は angled portrait)。 */}
                 <span className={`mb-0.5 shrink-0 overflow-hidden rounded-lg${s.data.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(-8deg)" }}>
-                  <PortraitCanvas charId={s.data.charId} size={44} face filter={colorFilterFor(s.data.charId, i === 0 ? colP1 : colP2)} />
+                  <PortraitCanvas charId={s.data.charId} size={44} face filter={colorFilterFor(s.data.charId, i === 0 ? colP1 : i === 1 ? colP2 : 0)} />
                 </span>
                 {/* O-HP: 体力制では残り HP (HP 123) を出す。色は受けたダメージで決める。 */}
                 <div className="fg-font text-4xl font-black tabular-nums leading-tight" style={{ color: damageColor((hud.staminaHp ?? 0) > 0 ? (hud.staminaHp ?? 0) - (s.data.hp ?? 0) : s.data.damage) }}>

@@ -201,6 +201,11 @@ export type CharacterDef = {
       ファルコン 15、リンク 12、ピカチュウ 13、ヨッシー 14 など。
       この F を過ぎると走行へ移行し、ダッシュ攻撃は出なくなる。未指定 = 10) */
   dashFrames?: number;
+  /** しゃがみ歩き (S-NEW20 / SmashWiki「Crawl」): 前進・後退の速度倍率
+      (WALK_SPEED × 倍率)。本家は大半が前進 0.7／後退 0.5。スティーブは
+      最も遅く 0.3 (Minecraft のスニーク速度 1.8m/s と同一)。未指定 = 不可。 */
+  crawlFwd?: number;
+  crawlBwd?: number;
   /** 最大落下速度の倍率 (マリオの落下速度 1.5 を 1.0 とした相対値) */
   fallSpeed: number;
   /** 急降下の倍率 (既定 1.6。リンクは本家通り 1.9)。カービィの 1.968 は本家の
@@ -402,7 +407,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   pikachu: {
     id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
-    weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.816, airAccel: 1889, dashFrames: 13, fallSpeed: 1.033, jumpVel: -902, doubleJumpVel: -902, gravity: 1.09, jumps: 1,
+    weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.816, airAccel: 1889, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.033, jumpVel: -902, doubleJumpVel: -902, gravity: 1.09, jumps: 1,
     canWallJump: true,
     dodges: { spot: [19, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
     // S-M4 (2026-11-17・manifest 136): スポット回避の総Fを本家値 19F に訂正 (旧 24F は誤り)。
@@ -698,7 +703,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "steve", name: "スティーブ", nameEn: "Steve", desc: "マイクラの冒険者。ツルハシとトロッコ、エリトラ。",
     // 本家数値 (SmashWiki / UFD): 体重 92、走行 1.53、歩行 0.97、空中速度 1.09、
     // 落下速度 1.55、重力 0.09、フルジャンプ 35.4。engine 換算は既存キャラと同じ式。
-    weight: 92, walkSpeed: 0.725, runSpeed: 1.237, dashSpeed: 1.237, traction: 2200, airSpeed: 0.756, airAccel: 1049, dashFrames: 10, fallSpeed: 0.946, jumpVel: -529, doubleJumpVel: -617, shortJumpMult: 0.779, gravity: 0.805, jumps: 1,
+    weight: 92, walkSpeed: 0.725, runSpeed: 1.237, dashSpeed: 1.237, traction: 2200, airSpeed: 0.756, airAccel: 1049, dashFrames: 10, crawlFwd: 0.3, crawlBwd: 0.3, fallSpeed: 0.946, jumpVel: -529, doubleJumpVel: -617, shortJumpMult: 0.779, gravity: 0.805, jumps: 1,
     canWallJump: false,
     dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [54, 3, 30] },
     airDodgeDirTotals: { down: 75, diagDown: 82, side: 92, diagUp: 108, up: 121 },
@@ -868,7 +873,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "bowser", name: "クッパ", nameEn: "Bowser", desc: "最重量級の大魔王。甲羅の回転上昇とクッパボムの衝撃波を持つ。",
     // 本家数値 (SmashWiki / UFD): 体重 135 (クルールと並び最重)、走行 1.971、歩行 0.901、
     // 空中速度 1.155、落下速度 1.77、重力 0.125、フルジャンプ 33。engine 換算は既存キャラと同じ式。
-    weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 1.009, airAccel: 1049, dashFrames: 13, fallSpeed: 1.179, jumpVel: -999, doubleJumpVel: -993, gravity: 1.437, jumps: 1,
+    weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 1.009, airAccel: 1049, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.179, jumpVel: -999, doubleJumpVel: -993, gravity: 1.437, jumps: 1,
     canWallJump: false,
     // 回避 (本家 UFD 準拠)。
     dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
@@ -1098,7 +1103,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "yoshi", name: "ヨッシー", nameEn: "Yoshi", desc: "二段ジャンプアーマーとタマゴの万能ファイター。",
     // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.046、歩行 1.208、初速 1.98、
     // 空中速度 1.344、落下速度 1.29、重力 0.08、フルジャンプ 29.43、2段ジャンプ 33.52。
-    weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.143, airAccel: 2057, dashFrames: 14, fallSpeed: 0.86, jumpVel: -836, doubleJumpVel: -999, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
+    weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.143, airAccel: 2057, dashFrames: 14, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 0.86, jumpVel: -836, doubleJumpVel: -999, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [58, 3, 30] },
     // S-M4 (2026-11-17・manifest 136): 方向別空中回避の総F (UFD)。スポット回避の

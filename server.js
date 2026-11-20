@@ -1294,7 +1294,7 @@ app.prepare().then(() => {
       },
       pikachu: {
           id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
-          weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.816, airAccel: 1889, dashFrames: 13, fallSpeed: 1.033, jumpVel: -902, doubleJumpVel: -902, gravity: 1.09, jumps: 1,
+          weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2310, airSpeed: 0.816, airAccel: 1889, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.033, jumpVel: -902, doubleJumpVel: -902, gravity: 1.09, jumps: 1,
           canWallJump: true,
           dodges: { spot: [19, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
           // S-M4 (2026-11-17・manifest 136): スポット回避の総Fを本家値 19F に訂正 (旧 24F は誤り)。
@@ -1590,7 +1590,7 @@ app.prepare().then(() => {
           id: "steve", name: "スティーブ", nameEn: "Steve", desc: "マイクラの冒険者。ツルハシとトロッコ、エリトラ。",
           // 本家数値 (SmashWiki / UFD): 体重 92、走行 1.53、歩行 0.97、空中速度 1.09、
           // 落下速度 1.55、重力 0.09、フルジャンプ 35.4。engine 換算は既存キャラと同じ式。
-          weight: 92, walkSpeed: 0.725, runSpeed: 1.237, dashSpeed: 1.237, traction: 2200, airSpeed: 0.756, airAccel: 1049, dashFrames: 10, fallSpeed: 0.946, jumpVel: -529, doubleJumpVel: -617, shortJumpMult: 0.779, gravity: 0.805, jumps: 1,
+          weight: 92, walkSpeed: 0.725, runSpeed: 1.237, dashSpeed: 1.237, traction: 2200, airSpeed: 0.756, airAccel: 1049, dashFrames: 10, crawlFwd: 0.3, crawlBwd: 0.3, fallSpeed: 0.946, jumpVel: -529, doubleJumpVel: -617, shortJumpMult: 0.779, gravity: 0.805, jumps: 1,
           canWallJump: false,
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [54, 3, 30] },
           airDodgeDirTotals: { down: 75, diagDown: 82, side: 92, diagUp: 108, up: 121 },
@@ -1760,7 +1760,7 @@ app.prepare().then(() => {
           id: "bowser", name: "クッパ", nameEn: "Bowser", desc: "最重量級の大魔王。甲羅の回転上昇とクッパボムの衝撃波を持つ。",
           // 本家数値 (SmashWiki / UFD): 体重 135 (クルールと並び最重)、走行 1.971、歩行 0.901、
           // 空中速度 1.155、落下速度 1.77、重力 0.125、フルジャンプ 33。engine 換算は既存キャラと同じ式。
-          weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 1.009, airAccel: 1049, dashFrames: 13, fallSpeed: 1.179, jumpVel: -999, doubleJumpVel: -993, gravity: 1.437, jumps: 1,
+          weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2600, airSpeed: 1.009, airAccel: 1049, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.179, jumpVel: -999, doubleJumpVel: -993, gravity: 1.437, jumps: 1,
           canWallJump: false,
           // 回避 (本家 UFD 準拠)。
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
@@ -1990,7 +1990,7 @@ app.prepare().then(() => {
           id: "yoshi", name: "ヨッシー", nameEn: "Yoshi", desc: "二段ジャンプアーマーとタマゴの万能ファイター。",
           // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.046、歩行 1.208、初速 1.98、
           // 空中速度 1.344、落下速度 1.29、重力 0.08、フルジャンプ 29.43、2段ジャンプ 33.52。
-          weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.143, airAccel: 2057, dashFrames: 14, fallSpeed: 0.86, jumpVel: -836, doubleJumpVel: -999, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
+          weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2280, airSpeed: 1.143, airAccel: 2057, dashFrames: 14, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 0.86, jumpVel: -836, doubleJumpVel: -999, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [58, 3, 30] },
           // S-M4 (2026-11-17・manifest 136): 方向別空中回避の総F (UFD)。スポット回避の
@@ -2970,6 +2970,11 @@ app.prepare().then(() => {
           runMemoryFull: false,
           pivotUntil: -1,
           pivotMomentum: 0,
+          eliminated: false,
+          crawling: false,
+          turnaroundT: -1,
+          turnaroundDir: 0,
+          dummy: false,
           runMemoryUntil: -1,
           dashing: false,
           dashT: 0,
@@ -3024,9 +3029,36 @@ app.prepare().then(() => {
       const stage = fighterGetStage(opts.stageId);
       const stocks = Math.max(1, Math.min(9, opts.stocks ?? 3)); // P1-10: ストック 1〜9
       const staminaHp = [10, 50, 100, 150, 200, 250, 300, 500, 999].includes(opts.staminaHp ?? 0) ? (opts.staminaHp ?? 0) : 0;
-      const p1 = fighterCreateFighter(1, opts.p1Name ?? "プレイヤー1", stage.spawns[0], 1, stocks, opts.p1Char ?? "mario", staminaHp);
-      const p2 = fighterCreateFighter(2, opts.p2Name ?? "プレイヤー2", stage.spawns[1], -1, stocks, opts.p2Char ?? "link", staminaHp);
-      const fighters = [p1, p2];
+      const training = opts.training ?? false;
+      // S-NEW24: 3〜4人乱闘のスポーン (P3/P4 は主足場の中央 ±90。P1/P2 は従来通り)。
+      const mainPlat0 = stage.platforms.find((p) => !p.oneWay);
+      const mainCx = mainPlat0 ? mainPlat0.x + mainPlat0.w / 2 : stage.width / 2;
+      const mainTopY = mainPlat0 ? mainPlat0.y : 560;
+      const matchSpawns = [
+          stage.spawns[0],
+          stage.spawns[1],
+          { x: mainCx - 90, y: mainTopY },
+          { x: mainCx + 90, y: mainTopY },
+      ];
+      // S-NEW24: players 指定時は 3〜4 人で作る (向きはステージ中央向き)。
+      // 2 人以下・未指定時は従来の p1/p2 指定で作る (後方互換)。
+      const mkSpawn = (id) => matchSpawns[id - 1] ?? stage.spawns[0];
+      const mkFacing = (id) => (mkSpawn(id).x < mainCx ? 1 : -1);
+      const fighters = (opts.players && opts.players.length >= 3)
+          ? opts.players.slice(0, 4).map((pl, i) => {
+              const f = fighterCreateFighter(i + 1, pl.name, mkSpawn(i + 1), mkFacing(i + 1), training ? 99 : stocks, pl.charId, staminaHp);
+              return f;
+          })
+          : [
+              fighterCreateFighter(1, opts.p1Name ?? "プレイヤー1", stage.spawns[0], 1, training ? 99 : stocks, opts.p1Char ?? "mario", staminaHp),
+              fighterCreateFighter(2, opts.p2Name ?? "プレイヤー2", stage.spawns[1], -1, training ? 99 : stocks, opts.p2Char ?? "link", staminaHp),
+          ];
+      // S-NEW25: 練習モードは P2 がダミー (ダメージ固定・無限ストックの対象)。
+      // 開始時のダメージも設定値にしておく (固定でなくてもその値から始める)。
+      if (training && fighters[1]) {
+          fighters[1].dummy = true;
+          fighters[1].damage = Math.max(0, Math.min(999, opts.trainingDamage ?? 0));
+      }
       // カウントダウン中の空中待機 (本家: 3・2・1 の間、ファイターは地上に立つ。
       // 旧はスポーンが主足場より ~80px 上にあり grounded=false のため、3.2 秒間
       // 空中に浮いたまま air-drift の姿勢で固まっていた)。主足場の上に置く。
@@ -3076,7 +3108,7 @@ app.prepare().then(() => {
           timeoutWin: false,
           hitEvents: [],
           koEvents: [],
-          sds: [0, 0],
+          sds: fighters.map(() => 0),
           lastKoDamage: 0,
           lastKoSlot: -1,
           recording: false,
@@ -3102,6 +3134,10 @@ app.prepare().then(() => {
           v1Mult: opts.v1Mult ?? true,
           tapJump: opts.tapJump ?? true,
           stickSensitivity: opts.stickSensitivity ?? 1,
+          training,
+          trainingFixedDamage: opts.trainingFixedDamage ?? false,
+          trainingDamage: Math.max(0, Math.min(999, opts.trainingDamage ?? 0)),
+          matchSpawns,
           suddenDeath: false,
           blastScale: 1,
           suddenDeathT: 0,
@@ -8948,7 +8984,10 @@ app.prepare().then(() => {
    * 戻す)、両者をスポーンに戻して 300% にする (時間切れの同点時と同じ初期化)。
    */
   function fighterStartSuddenDeathFromSimultaneousKO(state, second) {
-      const loser = state.fighters.find((g) => g.id !== second.id);
+      // S-NEW24: 最初に KO された人 (ストック 0・脱落していない人) を取り消す。
+      // 2人対戦では従来通り「second でない方」になる。
+      const loser = state.fighters.find((g) => g.id !== second.id && g.stocks === 0 && !g.eliminated)
+          ?? state.fighters.find((g) => g.id !== second.id);
       if (!loser)
           return;
       // 最初の KO を取り消す。
@@ -8987,7 +9026,10 @@ app.prepare().then(() => {
       // 状態を整え、サドンデス開始の 300% にする。
       const stage = fighterGetStage(state.stageId);
       for (const f of state.fighters) {
-          const spawn = stage.spawns[f.id - 1];
+          // S-NEW24: 脱落者はサドンデスに参加しない (スポーンに戻さない)。
+          if (f.eliminated)
+              continue;
+          const spawn = state.matchSpawns?.[f.id - 1] ?? stage.spawns[f.id - 1];
           f.x = spawn.x;
           f.y = spawn.y - f.h;
           f.vx = 0;
@@ -9158,6 +9200,16 @@ app.prepare().then(() => {
           state.goTimer = Math.max(0, state.goTimer - FIGHTER_STEP);
       state.fightTime += FIGHTER_STEP;
       for (const f of state.fighters) {
+          // S-NEW24: 脱落したファイターはシミュレーションしない (3〜4人乱闘)。
+          if (f.eliminated)
+              continue;
+          // S-NEW20: しゃがみ歩きフラグは毎ティック初期化 (移動ブロックで立てる)。
+          f.crawling = false;
+          // S-NEW22: 空中・ヒットストップ中はターンアラウンドをやめる。
+          if (!f.grounded || f.hitstun > 0) {
+              f.turnaroundT = -1;
+              f.turnaroundDir = 0;
+          }
           const input = inputs[f.id - 1] ?? FIGHTER_EMPTY_INPUT;
           // ONL-NEW-8: 攻撃を出した回数 (結果画面の命中率用)。このティックの開始時に
           // 攻撃オブジェクトが無かったのに終了時に有れば、新規の攻撃開始として数える
@@ -10736,7 +10788,25 @@ app.prepare().then(() => {
                       // 攻撃中は moveScale が 0 でこのブロックに入らないため、下強・下スマッシュと競合しない。
                       // カズヤのクロウチダッシュはこの後の crouchDashT ブロックで速度を上書きするため影響なし。
                       if (input.down) {
-                          f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
+                          // S-NEW20: しゃがみ歩き (SmashWiki「Crawl」)。しゃがみ歩きできる
+                          // キャラ (クッパ・ピカチュウ・ヨッシー・スティーブ) は、下＋左右で
+                          // 低い姿勢のまま低速移動できる。前進 0.7／後退 0.5 (スティーブは
+                          // 両方向 0.3)。向きは変わらない (下の共通処理が input.down 時は
+                          // 向きを変えないため)。しゃがみ中なので当たり判定は低いまま
+                          // (fighterStateHeightFactor が crouchT > 0 で 0.7)。攻撃はしゃがみから
+                          // そのまま出せる (本家: Ultimate では制限なし)。
+                          const crawlFwd = char.crawlFwd;
+                          const crawlBwd = char.crawlBwd;
+                          if (crawlFwd != null && crawlBwd != null && dir !== 0) {
+                              const forward = dir === f.facing;
+                              const spd = FIGHTER_WALK_SPEED * (forward ? crawlFwd : crawlBwd) * moveScale;
+                              f.vx = fighterApproach(f.vx, dir * spd, FIGHTER_RUN_ACCEL * FIGHTER_STEP);
+                              f.crawling = true;
+                          }
+                          else {
+                              f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
+                              f.crawling = false;
+                          }
                           f.runT = 0;
                           f.dashing = false;
                           f.dashT = 0;
@@ -10755,7 +10825,37 @@ app.prepare().then(() => {
                           const dashSpd = FIGHTER_WALK_SPEED * (char.dashSpeed ?? 1.65) * moveScale;
                           const dirHeld = (dir > 0 && f.prevRight) || (dir < 0 && f.prevLeft);
                           const reversing = Math.sign(f.vx) !== 0 && Math.sign(f.vx) !== dir;
-                          if (!dirHeld && Math.abs(f.vx) < walkSpd) {
+                          if (f.turnaroundT >= 0) {
+                              // S-NEW22: 初速ダッシュ中の振り向き (ターンアラウンド) の継続。
+                              // 向きは反転済みで、前への勢い (vx) を保ったまま滑る。窓 (6F)
+                              // の間にジャンプすれば RAR (後ろ向きのまま前進して空中攻撃が出る)。
+                              if (dir !== f.turnaroundDir) {
+                                  // 逆に戻した・方向が変わった場合は振り向きをやめる。
+                                  f.turnaroundT = -1;
+                                  f.turnaroundDir = 0;
+                              }
+                              else {
+                                  f.turnaroundT += FIGHTER_STEP;
+                                  if (f.turnaroundT >= 6 / 60) {
+                                      // 窓終了: 反対方向へダッシュし始める (ダッシュダンスの折り返し)。
+                                      f.vx = f.turnaroundDir * dashSpd;
+                                      f.dashing = true;
+                                      f.dashT = 0;
+                                      f.turnaroundT = -1;
+                                      f.turnaroundDir = 0;
+                                  }
+                              }
+                          }
+                          else if (f.dashing && !dirHeld && reversing) {
+                              // S-NEW22: 初速ダッシュ中の振り向きはターンアラウンドに入る。
+                              // 向きだけ反転し (下の共通処理で反転する)、前への勢い (vx) は
+                              // 保つ。6F の窓の間にジャンプすれば RAR。窓が切れると反対方向へ
+                              // ダッシュし始める (上の継続ブロック)。ダッシュダンスは 6F 遅れて
+                              // 折り返す (本家も振り向きアニメがあるため)。
+                              f.turnaroundT = 0;
+                              f.turnaroundDir = dir;
+                          }
+                          else if (!dirHeld && Math.abs(f.vx) < walkSpd) {
                               // 初速ダッシュ: 静止状態からの押し始めはダッシュ速度まで一気に加速
                               f.vx = dir * dashSpd;
                               f.dashing = true;
@@ -10828,6 +10928,9 @@ app.prepare().then(() => {
                       f.facing = dir > 0 ? 1 : -1;
               }
               else if (f.grounded) {
+                  // S-NEW22: ターンアラウンド中に方向を離したら振り向きをやめる。
+                  f.turnaroundT = -1;
+                  f.turnaroundDir = 0;
                   f.vx = fighterApproach(f.vx, 0, traction * FIGHTER_STEP);
                   f.runT = 0;
                   f.dashing = false;
@@ -11432,6 +11535,15 @@ app.prepare().then(() => {
                       (runDir !== f.facing || (runDir === -1 && f.prevRight) || (runDir === 1 && f.prevLeft));
                   const dashGrab = !pivoting && f.dashing;
                   f.grabKind = pivoting ? "pivot" : dashGrab ? "dash" : "stand";
+                  if (f.grabKind === "pivot" && f.turnaroundT >= 0) {
+                      // S-NEW22: ターンアラウンド中のピボットつかみは、従来の方向転換
+                      // バーストと同じ後方への突進 (vx 反転) を得る。ターンアラウンドは
+                      // RAR 用に前への勢いを保つが、つかみは後方へ突進するのが本家通り
+                      // (C-A4)。窓中にジャンプした場合は RAR になり、ここには来ない。
+                      f.vx = f.facing * FIGHTER_WALK_SPEED * (char.dashSpeed ?? 1.65);
+                      f.turnaroundT = -1;
+                      f.turnaroundDir = 0;
+                  }
                   const ex = GRAB_EXTRA_F[f.charId];
                   const extraF = f.grabKind === "pivot" ? (ex?.pivot ?? 4) : f.grabKind === "dash" ? (ex?.dash ?? 3) : 0;
                   const startupF = (GRAB_STARTUP_F[f.charId] ?? 0) + extraF;
@@ -15699,17 +15811,27 @@ app.prepare().then(() => {
               state.shakeKind = "large";
               const koT = f.stocks === 0 ? 1.0 : 0.6;
               state.koZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: koT, t0: koT };
-              if (f.stocks <= 0) {
+              if (f.stocks <= 0 && !state.training) {
                   f.respawn = 0;
-                  if (state.finishing <= 0 && !state.over) {
+                  // S-NEW24: 3〜4人乱闘では脱落しても試合は続く。残り 1 人になった
+                  // ときだけ決着する。脱落者は eliminated にしてシミュレーション・
+                  // 描画・カメラから外す (2人対戦では従来通り即決着)。
+                  const alive = state.fighters.filter((o) => o.stocks > 0);
+                  if (state.fighters.length > 2 && alive.length > 1) {
+                      f.eliminated = true;
+                  }
+                  else if (state.finishing <= 0 && !state.over) {
                       state.finishing = 1.0;
                       state.finishingFrame = state.frame;
                       state.slowmoT = 1.0;
-                      state.winner = f.id === 1 ? 2 : 1;
+                      state.winner = alive.length === 1 ? alive[0].id : (f.id === 1 ? 2 : 1);
                   }
               }
               else {
-                  const spawn = stage.spawns[f.id - 1];
+                  // S-NEW25: 練習モードは無限ストック (撃墜されても 99 に戻して復活する)。
+                  if (state.training)
+                      f.stocks = 99;
+                  const spawn = state.matchSpawns?.[f.id - 1] ?? stage.spawns[f.id - 1];
                   f.x = spawn.x;
                   f.y = spawn.y - f.h;
                   f.vx = 0;
@@ -15873,31 +15995,35 @@ app.prepare().then(() => {
       // 立てたため、マルスとファルコンが一体化して見えた。地上で両者とも生きて
       // いて、つかみ・運び・崖・ダウン・埋まり中でない場合だけ、重なりを半分ずつ
       // 横に解消する。空中では押し出さない (コンボを壊さない。本家も空中の
-      // 押し出しは地上ほど強くない)。1v1 のペアで判定する。
+      // 押し出しは地上ほど強くない)。S-NEW24: 3〜4人乱闘では全ペアで判定する
+      // (2人なら従来通り 1 ペア)。
       {
-          const [pa, pb] = state.fighters;
-          if (pa && pb) {
-              const solid = (f) => f.stocks > 0 && f.respawn <= 0 && f.grounded && !f.ledge &&
-                  f.grabbedBy == null && f.swallowed == null && f.grabbing == null &&
-                  f.throwAnim == null && !f.cargo && f.commandGrab?.target == null &&
-                  f.downed <= 0 && f.buried <= 0 && f.crumple <= 0;
-              if (solid(pa) && solid(pb)) {
-                  const ox = Math.min(pa.x + pa.w, pb.x + pb.w) - Math.max(pa.x, pb.x);
-                  const oy = Math.min(pa.y + pa.h, pb.y + pb.h) - Math.max(pa.y, pb.y);
-                  if (ox > 0 && oy > 0) {
-                      const push = ox / 2;
-                      const aLeft = pa.x + pa.w / 2 < pb.x + pb.w / 2;
-                      if (aLeft) {
-                          pa.x -= push;
-                          pb.x += push;
-                      }
-                      else {
-                          pa.x += push;
-                          pb.x -= push;
+          for (let pi = 0; pi < state.fighters.length; pi++)
+              for (let pj = pi + 1; pj < state.fighters.length; pj++) {
+                  const pa = state.fighters[pi], pb = state.fighters[pj];
+                  if (pa && pb) {
+                      const solid = (f) => f.stocks > 0 && f.respawn <= 0 && f.grounded && !f.ledge &&
+                          f.grabbedBy == null && f.swallowed == null && f.grabbing == null &&
+                          f.throwAnim == null && !f.cargo && f.commandGrab?.target == null &&
+                          f.downed <= 0 && f.buried <= 0 && f.crumple <= 0;
+                      if (solid(pa) && solid(pb)) {
+                          const ox = Math.min(pa.x + pa.w, pb.x + pb.w) - Math.max(pa.x, pb.x);
+                          const oy = Math.min(pa.y + pa.h, pb.y + pb.h) - Math.max(pa.y, pb.y);
+                          if (ox > 0 && oy > 0) {
+                              const push = ox / 2;
+                              const aLeft = pa.x + pa.w / 2 < pb.x + pb.w / 2;
+                              if (aLeft) {
+                                  pa.x -= push;
+                                  pb.x += push;
+                              }
+                              else {
+                                  pa.x += push;
+                                  pb.x -= push;
+                              }
+                          }
                       }
                   }
               }
-          }
       }
       fighterUpdateProjectiles(state);
       // 王冠の落とし物 (本家 Crownerang): 落下・着地・拾う・12 秒で頭に戻る・崖外で消滅。
@@ -15908,10 +16034,15 @@ app.prepare().then(() => {
       // カメラ式は UI と同じ (2人の中点・距離ズーム・クランプ)。150% で止まる (本家)。
       // 復活中・ストック 0・決着後・カウントダウン中は対象外。
       if (!state.over && state.finishing <= 0 && state.countdown <= 0) {
-          const fa = state.fighters[0], fb = state.fighters[1];
-          const lmx = (fa.x + fa.w / 2 + fb.x + fb.w / 2) / 2;
-          const lmy = (fa.y + fa.h / 2 + fb.y + fb.h / 2) / 2;
-          const ldist = Math.hypot(fa.x - fb.x, (fa.y - fb.y) * 0.7);
+          // S-NEW24: 3〜4人乱闘では生きている全員の重心と最大ペア距離で見る
+          // (脱落者は除外)。2人なら従来通り 2 人の中点・距離と一致する。
+          const live = state.fighters.filter((o) => o.stocks > 0 && !o.eliminated);
+          const lmx = live.reduce((s, o) => s + o.x + o.w / 2, 0) / Math.max(1, live.length);
+          const lmy = live.reduce((s, o) => s + o.y + o.h / 2, 0) / Math.max(1, live.length);
+          let ldist = 0;
+          for (let i = 0; i < live.length; i++)
+              for (let j = i + 1; j < live.length; j++)
+                  ldist = Math.max(ldist, Math.hypot(live[i].x - live[j].x, (live[i].y - live[j].y) * 0.7));
           const lscale = Math.min(1.45, Math.max(0.95, 1.38 - ldist * 0.0004));
           const lcamX = Math.min(960, Math.max(320, lmx));
           const lcamY = Math.min(460, Math.max(280, lmy));
@@ -15932,8 +16063,12 @@ app.prepare().then(() => {
       // 勝者が決まれば決着 KO と同じ 1 秒の間 (finishing + slowmo) を置いて "GAME!" になる。
       // timeoutWin は UI の「時間切れ」表示用。
       if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && state.fightTime >= state.timeLimit) {
-          const [a, b] = state.fighters;
-          const leader = a.stocks !== b.stocks ? (a.stocks > b.stocks ? a : b) : null;
+          // S-NEW24: 3〜4人乱闘でも同じ (最多ストックが 1 人だけならその人の勝ち。
+          // 並んだらサドンデス。本家は同点 1 位の人だけがサドンデスに参加するが、
+          // xcord では残り全員が参加する (既知の差異。S-NEW24 残課題))。
+          const maxStocks = Math.max(...state.fighters.map((o) => o.stocks));
+          const leaders = state.fighters.filter((o) => o.stocks === maxStocks);
+          const leader = leaders.length === 1 ? leaders[0] : null;
           if (leader) {
               state.winner = leader.id;
               state.timeoutWin = true;
@@ -15963,10 +16098,14 @@ app.prepare().then(() => {
       // サドンデスの進行: スクリーンシュリンク + ボブ-omb (本家 §3 / CAMERA §33)。
       if (state.suddenDeath && !state.over && state.finishing <= 0) {
           state.suddenDeathT += FIGHTER_STEP;
-          // スクリーンシュリンク (CAMERA §33 / C17): スクイッドシスターズの数値 (660F) を
-          // xcord のステージ幅に合わせて 6 秒 (360F。仮置き 300〜400F) に短縮。
+          // スクリーンシュリンク (CAMERA §33 / C17 / S-NEW27): 本家は 660F (11 秒)
+          // でズーム完了 (SmashWiki「Squid Sisters」: カメラのズームは 660F、
+          // ブラストラインは 75F 遅れて縮む。サドンデスも同じ値を使う)。
+          // 旧は xcord のステージ幅に合わせて 6 秒に短縮していたが、ボブ-omb の
+          // 初回 25 秒 (= 11 + 14) とも整合するため 11 秒にする。なおブラストの
+          // 75F 遅れは未実装 (カメラとブラストが同期して縮む。既知の近似)。
           // カメラ側も blastScale に連動してズームインする (UI の Screen Shrink)。
-          state.blastScale = Math.max(0.72, 1 - 0.28 * Math.min(1, state.suddenDeathT / 6));
+          state.blastScale = Math.max(0.72, 1 - 0.28 * Math.min(1, state.suddenDeathT / 11));
           // ボブ-omb: 本家 Ultimate はズーム完了 (660F = 11 秒) + 14 秒後 (開始 25 秒) に初落下し、以後 5 秒ごと (本家は繰り返し落下)。
           if (state.suddenDeathT >= state.bobOmbNextT) {
               state.bobOmbNextT += 5;
@@ -16026,6 +16165,14 @@ app.prepare().then(() => {
               f.vy = 0;
           }
       }
+      // S-NEW25: 練習モードのダメージ固定 (Fixed Damage)。ダミーの蓄積%を
+      // 設定値に戻す (被弾・復活時のリセットもここで吸収する)。
+      if (state.training && state.trainingFixedDamage) {
+          for (const f of state.fighters) {
+              if (f.dummy)
+                  f.damage = state.trainingDamage ?? 0;
+          }
+      }
   }
   /**
    * 実時間を固定ステップに分割して進める。
@@ -16051,7 +16198,9 @@ app.prepare().then(() => {
       // リプレイ記録 (138): 入力ペア＋進んだティック数を append する。
       // 0 ティック進まなかった呼び出しは再現に寄与しないため記録しない。
       // 入力はコピーする (呼び出し側が同じオブジェクトを使い回すため)。
-      if (state.recording && steps > 0) {
+      // S-NEW24: リプレイ記録は 2 人対戦のみ (3〜4人・練習モードは記録しない。
+      // replayFrames は入力ペア {a, b} の形のため)。
+      if (state.recording && steps > 0 && inputs.length === 2) {
           state.replayFrames.push({ a: { ...inputs[0] }, b: { ...inputs[1] }, n: steps });
       }
       return steps;
@@ -16919,6 +17068,39 @@ app.prepare().then(() => {
           specialChance: 0.05 + (0.45 - 0.05) * k,
       };
       return fighterCpuInputWithProfile(state, self, p, t, lv);
+  }
+  function fighterTrainingCpuInput(state, self, behavior, t) {
+      if (behavior === "attack")
+          return fighterCpuInputByLevel(state, self, 5, t);
+      const foe = state.fighters.find((o) => o !== self && o.stocks > 0 && !o.eliminated && o.respawn <= 0);
+      const input = { ...FIGHTER_EMPTY_INPUT };
+      if (!foe)
+          return input;
+      const dx = (foe.x + foe.w / 2) - (self.x + self.w / 2);
+      const toward = dx >= 0 ? 1 : -1;
+      if (behavior === "walk") {
+          // 歩いて相手に近づく (走らない・攻撃しない)。端まで行ったら折り返す。
+          if (toward > 0)
+              input.right = true;
+          else
+              input.left = true;
+      }
+      else if (behavior === "jump") {
+          // その場で 1 秒おきにジャンプする (地上にいるときだけ)。
+          if (self.grounded && Math.floor(t) % 2 === 0)
+              input.jump = true;
+      }
+      else if (behavior === "evade") {
+          // 相手から離れて、近づかれたらシールドする。
+          if (toward > 0)
+              input.left = true;
+          else
+              input.right = true;
+          if (Math.abs(dx) < 120)
+              input.shield = true;
+      }
+      // stand は無入力のまま。
+      return input;
   }
   /** 表示用: ダメージ % に応じた色 (本家と同じく連続グラデーション)。
       白 (低%) → 黄 → 赤 → 暗い赤 (約 300% で最も暗くなる)。 */
