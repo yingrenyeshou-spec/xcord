@@ -43,6 +43,7 @@
 import {
   CHARACTERS, getCharacter, STEVE_TOOL_DAMAGE, STEVE_TOOL_DAMAGE_LATE, STEVE_GOLD_FRAMES,
   type CharacterId, type CharacterDef, type ProjectileKind, type SpecialBehavior, type HitEffect,
+  type SpecialDef,
 } from "./fighterCharacters";
 
 export type { CharacterId };
@@ -890,6 +891,8 @@ export type ActiveAttack = {
   /** 吸引で飲み込んだ時刻 (秒。吐き出しは飲み込み +21F) */
   vacuumSwallowT?: number;
   totalOverride?: number;
+  /** フレアブレードの自傷を済ませたか (フルチャージ時のみ、離して 10F 目に 1 回)。 */
+  flareRecoilDone?: boolean;
   // かみなりの自己ヒット済み (P-12)。F34 衝撃波・無敵の予約フラグ。
   thunderSelfHit?: boolean;
   // かみなりの F34 衝撃波を発火済み (P-12)。1 回限り。
@@ -924,6 +927,8 @@ export type ActiveAttack = {
   apexHit?: boolean;
   /** フォックスのブラスター: 1 回の攻撃で撃った発数 (C-F6。10F に 1 発、3 発まで) */
   blasterShots?: number;
+  /** ジョーカーのガン: 1 回の攻撃で撃った発数 (素 1 発・アルセーヌ 3 発) */
+  gunShots?: number;
   /** リフレクター: B を判定窓に入ってから保持したか (C-F13)。タップ
       (始動中に離す) では false のままで、判定窓をフルに使う (ガットチェックの
       火の玉反射のため)。保持してから離すと true になり、離した時点で終了する。 */
@@ -1457,6 +1462,68 @@ export type FighterState = {
   shadowFlareSpheres: { ownerId: number; attachedAt: number; explodeAt: number; nextOrbitAt: number; hitsLeft: number }[];
   /** シャドウフレアのサージ出現予定時刻 (未使用。-1 = なし)。 */
   shadowFlareSurgeAt: number;
+  /** R.O.B. ロボビームの自動チャージ (秒。未使用で放置すると 160F でロボビーム、
+      860F でスーパーロボビームに強化。発射でリセット)。 */
+  robBeamT: number;
+  /** R.O.B. ジャイロのため中。 */
+  gyroCharging: boolean;
+  /** R.O.B. ジャイロのためフレーム (92F でフル)。 */
+  gyroChargeF: number;
+  /** R.O.B. ジャイロのため前ラグ (秒。6F でチャージ状態へ)。 */
+  gyroPreChargeT: number;
+  /** R.O.B. 拾ったジャイロの持ち主 id (null = 持っていない)。 */
+  heldGyroOf: number | null;
+  /** R.O.B. 拾ったジャイロのため量 0..1。 */
+  heldGyroCharge: number;
+  /** R.O.B. ロボバーナーの燃料 0..1 (最大 143F。地上で 90F で全回復)。 */
+  robFuel: number;
+  /** R.O.B. アームローターの連打回数 (0..5。最大で総 107F)。 */
+  armRotorMash: number;
+  /** クロム フレアブレードのためフレーム (0..240。240F でフルチャージ・自動発射)。 */
+  chromFlareChargeF: number;
+  /** クロム フレアブレードのため中。 */
+  chromFlareCharging: boolean;
+  /** クロム フレアブレードのため前ラグ (秒。11F でチャージ状態へ)。 */
+  chromFlarePreChargeT: number;
+  /** クロム フレアブレードのため中の向き変更: 残りターン時間 (フレーム)。 */
+  chromFlareTurnT: number;
+  /** クロム フレアブレードのため中の向き変更: 次のターンまでの待機 (フレーム)。 */
+  chromFlareTurnCd: number;
+  /** ジョーカー 反逆ゲージ (本家): 0..100。被ダメージで溜まる (1% = 1.3、
+      ストック差でビハインド時は 1.625/1.95 倍)。100 でアルセーヌ召喚。
+      アルセーヌ中は溜まらない (addRebelGauge)。 */
+  rebelGauge: number;
+  /** ジョーカー アルセーヌ召喚中。 */
+  arsene: boolean;
+  /** ジョーカー アルセーヌの残り時間 (フレーム。最大 1800 = 30 秒)。
+      毎フレーム 1 ずつ減り、被弾 1% につき人数別のフレーム数だけ減る
+      (1v1 は 16F)。0 になると解除され、ゲージも 0 に戻る。 */
+  arseneT: number;
+  /** ジョーカー エイハ/エイガオンの呪い: 残り時間 (秒。tickOnce の STEP で減る)。 */
+  eihaT: number;
+  /** ジョーカー エイハ/エイガオンの呪い: 次の削りまでの残り時間 (秒)。 */
+  eihaTickT: number;
+  /** ジョーカー エイハ/エイガオンの呪い: 1 回の削りダメージ (%)。 */
+  eihaDmgPerTick: number;
+  /** ジョーカー エイハ/エイガオンの呪い: 削りの間隔 (フレーム)。 */
+  eihaIntervalF: number;
+  /** ジョーカー エイハ/エイガオンの呪い: 呪いを付けたジョーカーの fighter id。 */
+  eihaOwnerId: number;
+  /** リトル・マック KOゲージ (本家 Power Meter): 0..100。100 で MAX。
+      受けるダメージ 1% = +1、与えるダメージ 1% = +0.3 (addKoGauge)。
+      MAX から 240F の猶予があり、猶予後にタンブル (KB 80 超) させられると消失。
+      KOアッパーカット使用時・撃墜時・NB 押下時にも消失。 */
+  koGauge: number;
+  /** KOゲージが MAX になってからの経過フレーム (猶予 240F の計測用)。 */
+  koGaugeMaxT: number;
+  /** ストレートラッシュのため中。 */
+  macLungeCharging: boolean;
+  /** ストレートラッシュのためフレーム (0..119。119F でフルチャージ・自動発射)。 */
+  macLungeChargeF: number;
+  /** ストレートラッシュの早期離し (32F 未満で B を離した): 32F までため続けてから発射する。 */
+  macLungeFireAtMin: boolean;
+  /** ジョルトブローを空中で使用済み (着地・崖つかみまで再使用不可)。 */
+  macJoltAirUsed: boolean;
   /** SDI 禁止 (EWGF 用。本家 §14-9): このヒットストップでは SDI できない。 */
   sdiBlocked: boolean;
   /** アピール中のタイマー */
@@ -1642,6 +1709,22 @@ export type CrownItem = {
   armT: number;
 };
 
+/** R.O.B. のジャイロの落とし物 (王冠の CrownItem と同型)。
+    発射したジャイロが消えたときにでき、拾って投げることができる (本家と同じ)。
+    静止中は触れると 5%。 */
+export type GyroItem = {
+  x: number; y: number;
+  vx: number; vy: number;
+  ownerId: number;
+  /** ため量 0..1 (発射時のチャージ。投げダメージに使う)。 */
+  charge: number;
+  life: number;
+  grounded: boolean;
+  armT: number;
+  /** 接触ダメージの再ヒット猶予 (ファイター id → 最後に当てた fightTime)。 */
+  hitAt: Record<number, number>;
+};
+
 /** スティーブの素材 (本家 STEVE_SPEC §4)。redstone は 1/3 単位で数える
     (本家でレッドストーンは 3 分の 1 ずつ消費される。開始時は「2/3」= 2 単位)。
     上限: 土・木・石・鉄は各 100、金 12、ダイヤ 5、レッドストーン 15。 */
@@ -1752,6 +1835,15 @@ export type Projectile = {
   explodeY?: number;
   /** シャドウフレア: サージのヒット時に付けるスフィアの数 (ためで 0/2/3)。 */
   sphereCount?: number;
+  /** ジャイロ: 発射時のため量 0..1 (消えたときにできるアイテムの charge)。 */
+  gyroCharge?: number;
+  /** ジャイロ: 拾って投げたもの (消えたときにアイテムにならない。本家: 投げた
+      ジャイロはほぼ即座に消滅する)。 */
+  gyroThrown?: boolean;
+  /** ジョーカー ガン: 中距離ダメージ (近距離は damage、遠距離は dmgFar)。 */
+  dmgMid?: number;
+  /** ジョーカー ガン: 遠距離ダメージ。 */
+  dmgFar?: number;
   /** ひるみなし (C-F5 ブラスター。本家: ダメージだけ入り、ふっとび・
       ヒットストゥン・ヒットラグなし) */
   flinchless?: boolean;
@@ -1822,6 +1914,8 @@ export type MatchState = {
       ownerId = 元のクルールの fighter id (崖外・12 秒経過でその頭に戻る)。
       UI はこれを読んで落ちている王冠を描く。 */
   crownItems: CrownItem[];
+  /** R.O.B. のジャイロの落とし物一覧 (王冠と同型)。 */
+  gyroItems: GyroItem[];
   /** スティーブの設置物 (本家 STEVE_SPEC §1-§4。UI が読む)。
       ブロックは左上＋w/h、トロッコ・TNT・作業台は中心座標。
       steveCarts[].rider は乗っているファイターの state.fighters での添字 (null = 空)。
@@ -2200,6 +2294,33 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     bladeDashAimY: 0,
     shadowFlareSpheres: [],
     shadowFlareSurgeAt: -1,
+    robBeamT: 0,
+    gyroCharging: false,
+    gyroChargeF: 0,
+    gyroPreChargeT: 0,
+    heldGyroOf: null,
+    heldGyroCharge: 0,
+    robFuel: 1,
+    armRotorMash: 0,
+    chromFlareChargeF: 0,
+    chromFlareCharging: false,
+    chromFlarePreChargeT: 0,
+    chromFlareTurnT: 0,
+    chromFlareTurnCd: 0,
+    rebelGauge: 0,
+    arsene: false,
+    arseneT: 0,
+    eihaT: 0,
+    eihaTickT: 0,
+    eihaDmgPerTick: 0,
+    eihaIntervalF: 45,
+    eihaOwnerId: -1,
+    koGauge: 0,
+    koGaugeMaxT: 0,
+    macLungeCharging: false,
+    macLungeChargeF: 0,
+    macLungeFireAtMin: false,
+    macJoltAirUsed: false,
     sdiBlocked: false,
     tauntT: 0,
     fastFall: false,
@@ -2393,6 +2514,7 @@ export function createMatch(opts: {
     techEvents: [],
     projectiles: [],
     crownItems: [],
+    gyroItems: [],
     steveBlocks: [],
     steveTnts: [],
     steveCarts: [],
@@ -3131,7 +3253,10 @@ function updateSteveEntities(state: MatchState, inputs: FighterInput[]): void {
       if (i === cart.rider || f.respawn > 0 || !f.attack) continue;
       const beh = f.attack.behavior;
       // ダブルダッシュアタック (K-NEW-3): F7-17 で飛び道具を反射する (def の reflectWindow)。
-      if (beh !== "cape" && beh !== "reflector" && f.attack.kind !== "doubleDashAttack") continue;
+      // アームローター (R.O.B. 横B): F13-35 (連打で F13-60) で飛び道具を反射する (def の reflectWindow)。
+      // テトラカーン (ジョーカー アルセーヌ版下B): マカラカーンとして飛び道具を
+      // 反射する (def の reflectWindow F1-29・倍率 1.6/1.9)。
+      if (beh !== "cape" && beh !== "reflector" && beh !== "armRotor" && beh !== "tetrakarn" && f.attack.kind !== "doubleDashAttack") continue;
       const def = attackDefOf(f, f.attack.kind);
       // 反射窓 (C-MA3): ケープは反射 F9-20・接触 F12-14 で窓が違う。
       // reflectWindow があればそちらを使い、なければ技の判定窓。
@@ -3369,6 +3494,19 @@ export function getMoveDef(charId: CharacterId, kind: AttackKind): AttackDef {
 }
 
 function specialDefOf(f: FighterState, kind: "neutralB" | "sideB" | "upB" | "downB") {
+  // リトル・マック KOゲージMAX時 (本家): NB が KOアッパーカットに置き換わる。
+  // ため中のストレートラッシュ中に MAX になっても、その回の発射は通常のラッシュのまま
+  // (macLungeCharging 中は置き換えない)。攻撃中の置き換えもしない (f.attack が
+  // ある間は攻撃開始時の behavior を維持する。attackDefOf 側で atk.behavior を見る)。
+  if (f.charId === "littlemac" && kind === "neutralB" && f.koGauge >= 100 && !f.attack && !f.macLungeCharging) return KO_UPPERCUT_SPEC;
+  // ジョーカー アルセーヌ (本家): 召喚中は 4 必殺技がすべて置き換わる。
+  // 攻撃中の置き換えはしない (f.attack がある間は攻撃開始時の behavior を維持)。
+  // 技の途中でアルセーヌが解除されると、次に attackDefOf を呼んだときの def が
+  // 素の技に戻る (攻撃中の behavior は維持されるため、発射物の種類が途中で
+  // 変わることはない。ガン/エイハの発数は攻撃開始時に決まる)。既知の端。
+  if (f.charId === "joker" && f.arsene && !f.attack) {
+    return kind === "neutralB" ? JOKER_GUN_ARSENE_SPEC : kind === "sideB" ? JOKER_EIGAON_SPEC : kind === "upB" ? JOKER_WINGS_SPEC : JOKER_TETRAKARN_SPEC;
+  }
   const s = getCharacter(f.charId).specials;
   return kind === "neutralB" ? s.neutral : kind === "sideB" ? s.side : kind === "upB" ? s.up : s.down;
 }
@@ -3586,9 +3724,76 @@ const FLARE_EXPLOSION_STAGES: { delayF: number; damage: number; baseKb?: number;
   ],
 ];
 
+// ---- リトル・マック: KOアッパーカット (本家。KOゲージMAX時のみ NB が置き換わる)。
+// 地上版: 35%・80°・BKB 25/KBG 100 → 比率法 -271/13.98。判定 F9-11・総 77F。
+// スーパーアーマー F8-9。ガード不能 (ウィッチタイム以外では防げない)。
+// 最軽量キャラを約 10%〜、最重量を約 40%〜で撃墜 (検証 E3)。
+// 空中版: 13%・BKB 50/KBG 95 → 306/5.38・総 76F。ガード可能・カウンター可能。
+const KO_UPPERCUT_SPEC: SpecialDef = {
+  name: "KOアッパーカット", desc: "KOゲージMAX時の必殺アッパー。ガード不能の一撃",
+  behavior: "koUppercut", damage: 35, baseKb: -271, growthKb: 13.98, angleDeg: 80, lift: 200,
+  startup: 9 / 60, active: 3 / 60, recovery: 65 / 60, reach: 40, radius: 52, unblockable: true,
+};
+
+/** ジョーカー ガンスペシャル (アルセーヌ版 NB。本家): 1 回の射撃で 3 発。
+    地上 F12/18/24・総 41F。1 発目 近/中/遠 6.0/3.0/1.0% (BKB 60/KBG 50)、
+    2・3 発目 2.0/1.5/1.0% (BKB 0/KBG 0)。弾速・距離帯は素のガンと共通 (未確認)。 */
+const JOKER_GUN_ARSENE_SPEC: SpecialDef = {
+  name: "ガンスペシャル", desc: "1 回の射撃で 3 発撃つ",
+  behavior: "gun", damage: 6.0, baseKb: 369, growthKb: 1.51, angleDeg: 361, lift: 40,
+  startup: 12 / 60, active: 13 / 60, recovery: 16 / 60, reach: 34, radius: 22, indirect: true,
+};
+/** ジョーカー エイガオン (アルセーヌ版横B。本家): 発生 16F・総 57F。
+    飛び道具 1.0% (90°・BKB 35/KBG 20) F16-32、爆発は F1/6/11/16 に
+    多段 0.5%×3 + 〆 2.5%。呪い: 40F 間隔で 1.5% ずつ、321F 持続、合計 17%。
+    シールドでは爆発しない。エイハより速く・遠く・範囲が広い。 */
+const JOKER_EIGAON_SPEC: SpecialDef = {
+  name: "エイガオン", desc: "速く遠い呪いの弾。多段爆発と強い呪い",
+  behavior: "eiha", damage: 1.0, baseKb: 206, growthKb: 0.23, angleDeg: 90, lift: 60,
+  startup: 16 / 60, active: 17 / 60, recovery: 24 / 60, reach: 34, radius: 26, projectile: "eiha",
+};
+/** ジョーカー 反逆の翼 (アルセーヌ版上B。本家): 攻撃判定なし。地上 無敵 1-25F、
+    空中 無敵 3-25F。上昇距離が大きい。
+    検証 E7: 「総 30F」は誤読で、30 は着地隙の値。UFD は総Fを「**」と記載
+    しており総Fは未確認。ここでは上昇・無敵窓 F1-25 の後に短い後隙を置いた
+    推定値 (総 35F) を使い、着地隙 30F だけを確定値として載せる (TODO)。 */
+const JOKER_WINGS_SPEC: SpecialDef = {
+  name: "反逆の翼", desc: "無敵で大きく上昇する。攻撃判定なし",
+  behavior: "grapplingHook", damage: 0, baseKb: 0, growthKb: 0, lift: 0,
+  startup: 1 / 60, active: 25 / 60, recovery: 9 / 60, landingLagF: 30, reach: 30, radius: 44,
+};
+/** ジョーカー テトラカーン / マカラカーン (アルセーヌ版下B。本家): 構え F4-31・
+    全体無敵 F3-4・総 57F。近接攻撃にはテトラカーン (反撃)、飛び道具には
+    マカラカーン (反射) が自動で出る。
+    テトラカーン: 反撃 F5-7・総 38F・無敵 1-8F・361°・BKB 80/KBG 51 → 477/2.70。
+    反撃ダメージ = min(50, max(12, 被弾ダメージ×1.6))。
+    マカラカーン: 反射 F1-29・左腕無敵 1-29F・反射倍率 1.6 倍 (ダメージ) /
+    1.9 倍 (速度)。 */
+const JOKER_TETRAKARN_SPEC: SpecialDef = {
+  name: "テトラカーン / マカラカーン", desc: "近接はカウンター、飛び道具は反射",
+  behavior: "tetrakarn", damage: 12, baseKb: 477, growthKb: 2.70, angleDeg: 361, lift: 180,
+  startup: 4 / 60, active: 28 / 60, recovery: 25 / 60, reach: 40, radius: 48,
+  counterMult: 1.6, reflectDmgMult: 1.6, reflectSpeedMult: 1.9,
+  reflectWindow: [1 / 60, 29 / 60],
+};
+
 export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
   if (kind === "neutralB" || kind === "sideB" || kind === "upB" || kind === "downB") {
     let spec = specialDefOf(f, kind);
+    // KOアッパーカット発動中は攻撃開始時の behavior で KO 仕様を使う
+    // (specialDefOf は攻撃中の置き換えをしないため)。
+    if (kind === "neutralB" && f.attack?.behavior === "koUppercut") spec = KO_UPPERCUT_SPEC;
+    // ジョーカー アルセーヌ (本家): 攻撃中の behavior がアルセーヌ版のもの
+    // (テトラカーン) か、アルセーヌ召喚中に開始した必殺技 (ガン/エイハ/
+    // 反逆の翼) は、攻撃開始時の Arsene spec を使う。
+    // (specialDefOf は攻撃中の置き換えをしないため。KOアッパーカットと同型)。
+    // 技の途中でアルセーヌが解除されると def が素の技に戻る (既知の端。
+    // 解除は tickOnce で行われるため、被弾と同じティックのカウンター・反射
+    // 判定ではまだアルセーヌ扱いになる)。
+    if (f.charId === "joker" && f.attack?.behavior === "tetrakarn") spec = JOKER_TETRAKARN_SPEC;
+    else if (f.charId === "joker" && f.arsene && f.attack?.behavior === "gun" && kind === "neutralB") spec = JOKER_GUN_ARSENE_SPEC;
+    else if (f.charId === "joker" && f.arsene && f.attack?.behavior === "eiha" && kind === "sideB") spec = JOKER_EIGAON_SPEC;
+    else if (f.charId === "joker" && f.arsene && f.attack?.behavior === "grapplingHook" && kind === "upB") spec = JOKER_WINGS_SPEC;
     // マルス ダンシングブレイド (NEW_CHARS N3): 段・分岐ごとの技データを使う。
     // danceStage 1 = 基本定義 (spec 本体)。2 段目以降は danceStages[段-2] の
     // neutral/up/down を次段の定義として使う (下段がない 2 段目は下入力で neutral)。
@@ -3647,6 +3852,8 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       reflectLifeMult: spec.reflectLifeMult, reflectMaxDmg: spec.reflectMaxDmg,
       // カウンターの反撃倍率 (クルール ガットチェック 1.5倍・マルス 1.2倍)。
       counterMult: spec.counterMult,
+      // ガード不能 (リトル・マック KOアッパーカット地上版。SpecialDef から伝播)。
+      unblockable: spec.unblockable,
     };
     if (spec.behavior === "chargePunch") {
       // ジャイアントパンチ (UFD): フルチャージは地上 28% / 空中 25%。
@@ -3745,6 +3952,30 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.damage = 2.3;
       d.landingHit = { damage: 2.3, fixedKb: 90, growthKb: 60, angleDeg: 60 };
     }
+    if (spec.behavior === "armRotor") {
+      // アームローター (本家): 連打で多段が増え、〆と総Fが延びる。
+      // 最小: 多段 F13/18/23/28/33 + 〆 F44、総 85F、反射 F13-35。
+      // 最大 (5 連打): 多段 F13/18/23/28/33/38/43/48/53/58 + 〆 F66、総 107F、反射 F13-60 (UFD)。
+      // 総Fの延長はティック側で totalOverride を立てる (ここは hits と反射窓だけ)。
+      const m = Math.min(5, f.armRotorMash ?? 0);
+      if (m > 0) {
+        const hits: MultiHit[] = [];
+        for (let k = 0; k < 5 + m; k++) {
+          hits.push({ damage: 1.5, startupF: 13 + 5 * k, activeF: 1, fixedKb: 40, angleDeg: 367 });
+        }
+        const finF = m === 5 ? 66 : 44 + 5 * m;
+        hits.push({ damage: 3, startupF: finF, activeF: 1, baseKb: 416, growthKb: 3.97, angleDeg: 45 });
+        d.hits = hits;
+        d.reflectWindow = [13 / 60, Math.min(60, 35 + 5 * m) / 60];
+      }
+    }
+    if (spec.behavior === "gyro" && f.attack?.fail) {
+      // ジャイロ 2 個目の失敗モーション (本家): 総 60F、判定なし。
+      // KH の FAF 61 を総Fと誤読していた (検証班 2026-11-21 指摘)。総F = FAF - 1。
+      d.startup = 1 / 60; d.startupF = 1;
+      d.active = 0; d.activeF = 0;
+      d.recovery = 59 / 60; d.recoveryF = 59;
+    }
     if (spec.behavior === "blaster") {
       // C-N3: フォックス ブラスター空中版 (本家 UFD: 地上 発生 11F・総 36F、
       // 空中 発生 9F・総 34F。SmashWiki は空中 割り込み可 35F (= UFD 総 +1)。
@@ -3752,6 +3983,16 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       if (air) {
         d.startup = 9 / 60; d.startupF = 9;
         d.recovery = 3 / 60; d.recoveryF = 3;
+      }
+    }
+    if (spec.behavior === "grapplingHook" && !f.arsene) {
+      // グラップリングフック (本家): 空中版は総 44F (地上 59F)。
+      // 地上版は spec 通り (発生 20 + 判定 7 + 後隙 32 = 59F)。
+      // アルセーヌ版 (反逆の翼) は別 spec のためここでは触らない。
+      if (air) {
+        d.startup = 20 / 60; d.startupF = 20;
+        d.active = 7 / 60; d.activeF = 7;
+        d.recovery = 17 / 60; d.recoveryF = 17; // 総 44F (検証 E8)。
       }
     }
     if (spec.behavior === "arrow") {
@@ -3782,6 +4023,100 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         d.tip = 9 * (1 + 1.2 * c);
       }
       d.shieldBonus = 25 + 25 * c;
+    }
+    if (spec.behavior === "flareBlade") {
+      // フレアブレード (本家 SmashWiki「Chrom (SSBU)/Neutral special」):
+      // ため 240F (8 ハーフ秒) でフルチャージ。ダメージ = 8 + ためF/6
+      // (フル直前 47.83%)。フルチャージは 50%・361°・BKB 50/KBG 83 に置き換え
+      // (36% の酸ヒットボックスは単一モデルで未再現)。KB は比率法
+      // (ワーロックパンチと同式: growthKb = 7.555×(0.1+d/20)×(KBG/100)、
+      // baseKb = 5.4×(BKB+0.18×KBG)/1.0102)。未ためは BKB 40/KBG 110・49°、
+      // baseKb 320 固定。フルは持続 F10-14 (未ためは F10-13)。
+      // シールド削りは SmashWiki の SD 値に準拠 (未ため 0・フル 50)。
+      // フルは (50+50)×2.38 = 238 で全シールドを即破壊する。
+      // ため量は発射時に atk.charge にスナップショットされる (ティック側)。
+      const cF = Math.min(240, f.attack?.charge ?? f.chromFlareChargeF ?? 0);
+      if (cF >= 240) {
+        d.damage = 50;
+        d.baseKb = 347; d.growthKb = 16.31; d.angleDeg = 361;
+        d.shieldBonus = 50;
+        d.active = 5 / 60; d.activeF = 5; // フルは F10-14。
+      } else {
+        const dmg = 8 + cF / 6;
+        d.damage = dmg;
+        d.baseKb = 320;
+        d.growthKb = 7.555 * (0.1 + dmg / 20) * 1.1; // BKB 40/KBG 110 → 比率法。
+        d.angleDeg = 49;
+        d.shieldBonus = 0;
+      }
+    }
+    if (spec.behavior === "straightLunge") {
+      // ストレートラッシュ (本家): ため量でダメージ・発生・総Fが変わる。
+      // ためは発射時に atk.charge (0..1) にスナップショットされる。charge の写像は
+      // ティック側: 32F で 0、119F で 1 (最小ため 32F が 12% の起点)。
+      // 部分ため: ダメージ 12→28.6% に線形で伸びる (UFD。線形は UNVERIFIED)。
+      // 無ため地上: 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、総 77F。
+      // フルチャージ地上: 発射 F4 + 判定 20F・30%・総 232F (F123-142 相当)。
+      // 空中版: 無ため 10%/8%・総 84F、フル 20%・総 232F。
+      const c = Math.min(1, f.attack?.charge ?? 0);
+      const airL = !(f.attack?.grounded ?? f.grounded);
+      if (c >= 1) {
+        d.damage = airL ? 20 : 30;
+        d.baseKb = airL ? 72 : 68; d.growthKb = airL ? 7.89 : 9.31; d.angleDeg = 361;
+        d.startup = 4 / 60; d.startupF = 4;
+        d.active = (airL ? 11 : 20) / 60; d.activeF = airL ? 11 : 20;
+        d.recovery = (232 - 4 - (airL ? 11 : 20)) / 60; d.recoveryF = 232 - 4 - (airL ? 11 : 20);
+        d.hits = [{ damage: d.damage, startupF: 4, activeF: d.activeF, baseKb: d.baseKb, growthKb: d.growthKb, angleDeg: 361 }];
+      } else if (airL) {
+        const dmg = 10 + 10 * c;
+        d.damage = dmg;
+        d.startup = 36 / 60; d.startupF = 36;
+        d.active = 7 / 60; d.activeF = 7; // F36-42
+        d.recovery = 41 / 60; d.recoveryF = 41; // 総 84F
+        d.hits = [
+          { damage: dmg, startupF: 36, activeF: 4, baseKb: 185, growthKb: 3.63, angleDeg: 35 },
+          { damage: dmg - 2, startupF: 40, activeF: 3, baseKb: 185, growthKb: 3.63, angleDeg: 35 },
+        ];
+      } else {
+        const dmg = 12 + 16.6 * c;
+        d.damage = dmg;
+        d.hits = [
+          { damage: dmg, startupF: 36, activeF: 2, baseKb: 305, growthKb: 3.44, angleDeg: 35 },
+          { damage: dmg - 2, startupF: 38, activeF: 4, baseKb: 318, growthKb: 2.95, angleDeg: 35 },
+          { damage: dmg - 4, startupF: 42, activeF: 8, baseKb: 328, growthKb: 2.46, angleDeg: 35 },
+        ];
+      }
+    }
+    if (spec.behavior === "koUppercut") {
+      // KOアッパーカット (本家): 地上版はガード不能・スーパーアーマー F8-9 (armorFor)。
+      // 空中版はガード可能で弱い (13%)。地上 35%・総 77F、空中 13%・総 76F。
+      const airK = !(f.attack?.grounded ?? f.grounded);
+      if (airK) {
+        d.damage = 13; d.baseKb = 306; d.growthKb = 5.38;
+        d.recovery = 64 / 60; d.recoveryF = 64; // 総 76F (9+3+64)
+        d.unblockable = false;
+      }
+    }
+    if (spec.behavior === "risingUppercut") {
+      // ライジングアッパーカット (本家。KH): 地上版が 1F 遅い (検証 N1)。
+      // 地上: 多段 F7-22 (F7/11/15/19)・最終段 F27 (基本定義の値)。
+      // 空中: 多段 F6-21 (F6/10/14/18)・最終段 F26。総Fは両方 57F。
+      const airU = !(f.attack?.grounded ?? f.grounded);
+      if (airU) {
+        d.active = 24 / 60; d.activeF = 24; d.recovery = 30 / 60; d.recoveryF = 30;
+        d.hits = [
+          { damage: 3, startupF: 3, activeF: 1, fixedKb: 155, angleDeg: 103 },
+          { damage: 1, startupF: 6, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 1, startupF: 10, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 1, startupF: 14, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 1, startupF: 18, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 3, startupF: 26, activeF: 1, baseKb: 443, growthKb: 3.72, angleDeg: 80 },
+        ];
+      }
+    }
+    if (spec.behavior === "soaringSlash") {
+      // ソアリングスラッシュ (本家): 上昇中はほぼ横移動なし。
+      d.moveScale = 0;
     }
     if (spec.behavior === "falconPunch") {
       // ファルコンパンチ (本家): 反転版は発生 62F / 総 117F / 地上 28% / 空中 25%。
@@ -4142,6 +4477,91 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       if (st.tip != null) d.tip = st.tip;
     }
   }
+  // ジョーカー アルセーヌ (本家): 召喚中は通常・空中技にアルセーヌの追加判定が
+  // 同時ヒットする。本来は別判定だが、エンジンには同時ヒットの枠がないため、
+  // 技のダメージ・KB を強化する近似で再現する (投げ・パンメル・起き上がり・
+  // 崖攻撃は強化されない)。getMoveDef は共有参照を返すため、hits は
+  // コピーしてから書き換える (コピーしないと他キャラ・他試合に漏れる)。
+  if (f.charId === "joker" && f.arsene) {
+    if (kind === "jab") {
+      // 段別 (弱連段で d が段定義に置き換わった後なので、段ごとに追加する)。
+      const st = f.jabStage ?? 0;
+      if (st === 1) { d.damage += 0.7; d.baseKb = 205; d.growthKb = 0.31; }
+      else if (st === 2) { d.damage += 0.7; d.baseKb = 163; d.growthKb = 0.40; }
+      else if (st === 3) { d.damage += 3.1; d.baseKb = 477; d.growthKb = 2.60; }
+    } else if (kind === "ftilt") {
+      // 2段目: 判定 F13-19 に延長・BKB 60/KBG 106 → 423/2.80・角度 35°・
+      // シールドストゥン倍率 2。1段目は変わらない。
+      d.hits = d.hits.map((h) => ({ ...h }));
+      d.hits[1].activeF = 7;
+      d.hits[1].baseKb = 423; d.hits[1].growthKb = 2.80; d.hits[1].angleDeg = 35;
+      d.baseKb = 423; d.growthKb = 2.80; d.angleDeg = 35;
+      d.shieldstunMult = 2;
+    } else if (kind === "utilt") {
+      // 多段 +0.7 (287/0.20/367°)・〆 +2.9 (440/4.01/90°、合計 3.9%)。
+      d.hits = d.hits.map((h) => ({ ...h }));
+      d.hits[1].damage += 0.7; d.hits[1].baseKb = 287; d.hits[1].growthKb = 0.20; d.hits[1].angleDeg = 367;
+      d.hits[2].damage += 2.9; d.hits[2].baseKb = 440; d.hits[2].growthKb = 4.01; d.hits[2].angleDeg = 90;
+    } else if (kind === "dtilt") {
+      // 全窓 +1.0 (466/3.23/82°、合計 7.0%)・シールドストゥン倍率 1.5。
+      // BKB は 75 → 55 に下がるが、比率法では baseKb が 464 → 466 と
+      // ほぼ変わらないため、KB の変化は成長率 2.00 → 3.23 で表す。
+      d.hits = d.hits.map((h) => ({ ...h }));
+      for (const h of d.hits) { h.damage += 1.0; h.baseKb = 466; h.growthKb = 3.23; h.angleDeg = 82; }
+      d.damage += 1.0; d.baseKb = 466; d.growthKb = 3.23; d.angleDeg = 82;
+      d.shieldstunMult = 1.5;
+    } else if (kind === "dash") {
+      // 2段目 +6.0 (533/2.48/361°、合計 12.0%)・シールドストゥン倍率 1.1。
+      d.hits = d.hits.map((h) => ({ ...h }));
+      d.hits[1].damage += 6.0; d.hits[1].baseKb = 533; d.hits[1].growthKb = 2.48; d.hits[1].angleDeg = 361;
+      d.baseKb = 533; d.growthKb = 2.48;
+      d.shieldstunMult = 1.1;
+    } else if (kind === "fsmash") {
+      // +8.0 (413/5.71/361°、合計 22.0%)・判定 F16-19 に延長・
+      // シールドストゥン倍率 0.90625。
+      d.damage += 8.0; d.baseKb = 413; d.growthKb = 5.71; d.angleDeg = 361;
+      d.active = 4 / 60; d.activeF = 4;
+      d.shieldstunMult = 0.90625;
+    } else if (kind === "usmash") {
+      // +5.0 (490/4.79/83°、合計 17.0%)。右腕無敵 F10-14 はエンジンに
+      // 部位無敵がないため未実装 (TODO)。
+      d.damage += 5.0; d.baseKb = 490; d.growthKb = 4.79; d.angleDeg = 83;
+    } else if (kind === "dsmash") {
+      // 前 +6.0 (387/4.78/38°、合計 18.0%)・後ろ +6.0 (366/4.78/30°、合計 18.0%)。
+      // 後ろのシールドストゥン倍率 0.9425 は後ろ専用フィールドがないため未実装 (TODO)。
+      d.damage += 6.0; d.baseKb = 387; d.growthKb = 4.78; d.angleDeg = 38;
+      if (d.backDamage != null) {
+        d.backDamage += 6.0;
+        d.backBaseKb = 366; d.backGrowthKb = 4.78; d.backAngleDeg = 30;
+      }
+    } else if (kind === "nair") {
+      // 本家は背後の別判定のみ追加だが、エンジンに背後判定の枠がないため
+      // 技全体を強化する近似 (正面も強くなる点は本家と違う。TODO)。
+      // +4.0 (401/3.15/46°、合計 11.0%)。
+      d.damage += 4.0; d.baseKb = 401; d.growthKb = 3.15; d.angleDeg = 46;
+    } else if (kind === "fair") {
+      // 2段目 +8.0 (404/3.70/34°、合計 13.0%)。
+      d.hits = d.hits.map((h) => ({ ...h }));
+      d.hits[1].damage += 8.0; d.hits[1].baseKb = 404; d.hits[1].growthKb = 3.70; d.hits[1].angleDeg = 34;
+      d.baseKb = 404; d.growthKb = 3.70; d.angleDeg = 34;
+    } else if (kind === "bair") {
+      // +7.0 (420/3.88/35°、合計 16.0%)。
+      d.damage += 7.0; d.baseKb = 420; d.growthKb = 3.88; d.angleDeg = 35;
+    } else if (kind === "uair") {
+      // 検証 E6: 多段への追加 (uairMulti) は出典なしのため削除。〆だけ強化する。
+      // 〆 +7.0 (389/4.29/80°、合計 10.0%)。多段は素のまま。
+      d.hits = d.hits.map((h) => ({ ...h }));
+      d.hits[1].damage += 7.0; d.hits[1].baseKb = 389; d.hits[1].growthKb = 4.29; d.hits[1].angleDeg = 80;
+    } else if (kind === "dair") {
+      // 早 F13-14 (8%・310/3.78・38°) / 遅 F15-16 メテオ (16%・279/3.63・270°)。
+      // 素の空下にはメテオがないが、アルセーヌ版は遅い窓だけメテオになる。
+      d.hits = [
+        { damage: 8, startupF: 13, activeF: 2, baseKb: 310, growthKb: 3.78, angleDeg: 38 },
+        { damage: 16, startupF: 15, activeF: 2, baseKb: 279, growthKb: 3.63, angleDeg: 270, spike: true },
+      ];
+      d.damage = 8;
+    }
+  }
   // サムスの Zエア (C-SA1): 2.5% (F8–15) + 4.0% (F16–19)、総 59F、着地隙 8F。
   // 空中つかみで出す汎用 "air" 攻撃をサムス専用の Zエア定義で上書きする。
   // (hits があるため hasMelee は false になり、多段ヒット経路で 2 段が出る)。
@@ -4476,6 +4896,10 @@ const SPOT_DODGE_FULL_FAF: Record<CharacterId, number> = {
   mario: 25, link: 26, pikachu: 24, kirby: 26, donkeyKong: 26, fox: 23, krool: 28,
   steve: 25, kazuya: 25, bowser: 28, ganondorf: 28, falcon: 26, samus: 26, yoshi: 26, marth: 25,
   sephiroth: 25, // その場回避総 20F + 5 (UFD)。
+  rob: 25, // その場回避総 20F + 5 (UFD)。
+  chrom: 25, // その場回避総 20F + 5 (UFD)。
+  littlemac: 28, // その場回避総 23F + 5 (UFD)。
+  joker: 25, // その場回避総 20F + 5 (UFD)。
 };
 
 /** 方向指定空中回避の無敵窓 [開始F, 終了F] (S-AD4。本家 UFD。全方向共通)。
@@ -4488,6 +4912,10 @@ const AIR_DODGE_DIR_INTANGIBLE: Record<CharacterId, [number, number]> = {
   mario: [3, 21], link: [3, 21], pikachu: [2, 19], kirby: [3, 21], donkeyKong: [4, 22], fox: [2, 19], krool: [4, 22],
   steve: [3, 21], kazuya: [3, 21], bowser: [4, 22], ganondorf: [4, 22], falcon: [3, 21], samus: [3, 21], yoshi: [3, 21], marth: [3, 21],
   sephiroth: [3, 21], // 無方向の無敵開始 3F と同じ開始、終了 = 開始 + 18 (S-AD4)。
+  rob: [3, 21], // 無方向の無敵開始 3F と同じ開始、終了 = 開始 + 18 (S-AD4)。
+  chrom: [3, 21], // 無方向の無敵開始 3F と同じ開始、終了 = 開始 + 18 (S-AD4)。
+  littlemac: [2, 20], // 無方向の無敵開始 2F と同じ開始、終了 = 開始 + 18 (S-AD4)。
+  joker: [3, 21], // 方向指定空中回避 無敵 F3-21 (UFD)。
 };
 
 /** 回避の陳腐化 (本家 §5)。2 秒以内に回避を繰り返すと総フレームが増え、
@@ -4647,6 +5075,22 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
     if (kind === "neutralB") return grounded ? (f.warlockReversed ? { activeF: 21, endF: 75 } : { activeF: 11, endF: 67 }) : null;
     if (kind === "sideB") return f.commandGrab && grounded ? { activeF: 17, endF: 40 } : null; // 地上版のみ鎧 F17-40。空中版のガノンに鎧はない (本家 SmashWiki)。G-2026-11-19: 旧は空中でも鎧を返していた。
   }
+  if (c === "chrom") {
+    // ソアリングスラッシュ (UFD): スーパーアーマー F10-30。
+    if (kind === "upB") return { activeF: 10, endF: 31 };
+  }
+  if (c === "littlemac") {
+    // 地上スマッシュのスーパーアーマー (本家 UFD): 横スマ F8-15 / 上スマ F8-13 /
+    // 下スマ F7-10 および F15-17 (複数窓)。
+    if (kind === "fsmash") return { activeF: 8, endF: 16 };
+    if (kind === "usmash") return { activeF: 8, endF: 14 };
+    if (kind === "dsmash") return { activeF: 7, endF: 11, windows: [[7, 11], [15, 18]] };
+    // KOアッパーカット地上版: スーパーアーマー F8-9 (空中版にはない。攻撃開始時の
+    // grounded で分ける)。
+    if (kind === "neutralB" && f.attack?.behavior === "koUppercut" && (f.attack?.grounded ?? f.grounded)) return { activeF: 8, endF: 10 };
+    // ストレートラッシュのため中のダメージ制アーマーは f.attack がないため
+    // armorAt の対象外。applyHit 側で別途判定する (macLungeChargeArmor 参照)。
+  }
   if (c === "krool") {
     // ベリーアーマー: フル SA。クラウナーランは 12% 閾値。
     if (kind === "ftilt") return { activeF: 5, endF: 11 };
@@ -4708,6 +5152,8 @@ function applyBellyArmor(state: MatchState, attacker: FighterState, victim: Figh
   victim.bellyHp = Math.max(0, victim.bellyHp - half);
   victim.damage = Math.min(999, victim.damage + half);
   attacker.dealt += half;
+  addKoGauge(attacker, victim, half, false);
+  addRebelGauge(attacker, victim, half, false, state.fighters.length);
   attacker.maxHitDealt = Math.max(attacker.maxHitDealt, half);
   victim.taken += half;
   if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += half;
@@ -4773,6 +5219,20 @@ function upBRiseSpeed(f: FighterState, beh: string): number {
   // ダークダイブ: 汎用 -800 だと重力訂正で総上昇が ~347px になり旧値 (~297px)
   // を超える。S-M1 (2026-11-17・manifest 136) で -720 に下げて旧値に戻す。
   if (beh === "darkDive") return -720;
+  // ロボバーナー (R.O.B. 上B。本家): 燃料でゆっくり上昇する。
+  // 上昇速度は未確認のため -500px/s を仮置き (TODO)。
+  if (beh === "roboBurner") return -500;
+  // ソアリングスラッシュ (クロム上B。本家: ブレイザーより高く上がる)。
+  // 上昇速度は未確認のため -500px/s を仮置き (TODO)。F10-53 の 44F で約 367px 上昇。
+  if (beh === "soaringSlash") return -500;
+  // 反逆の翼 (ジョーカー アルセーヌ版上B。本家: 上昇距離が大きい)。
+  // 上昇速度は未確認のため -1100px/s を仮置き (TODO)。F1-25 の 25F で約 458px 上昇。
+  // 素のグラップリングフックは上昇しない (テザー復帰のため、ここでは返さない)。
+  if (beh === "grapplingHook" && f.charId === "joker" && f.arsene) return -1100;
+  // ライジングアッパーカット (リトル・マック上B。本家): 地上版はそこそこ上昇するが
+  // 空中版は上昇量が非常に小さい (復帰の弱さの主因)。上昇量の数値なしのため
+  // 地上 -800 / 空中 -250 を仮置き (TODO)。
+  if (beh === "risingUppercut") return (f.attack?.grounded ?? f.grounded) ? -800 : -250;
   // ドルフィンスラッシュ (マルス上B。本家: 上昇量 約250-300px)。汎用 -800 だと
   // 上昇 7F で ~93px しか上がらないため -2200 にする (7F × 2200/60 ≈ 257px)。
   // 上昇後の 8F ホバー (vy=0) はそのまま。
@@ -4932,6 +5392,13 @@ function executeCommandGrabThrow(state: MatchState, f: FighterState): void {
     if (!f.grounded) f.vy = -450;
     f.upBUsed = false;
     f.sideBLocked = false;
+  } else if (beh === "grapplingHook") {
+    // ジョーカー グラップリングフック (本家): 地上投げ 11% (78°・BKB 75/KBG 40
+    // → 439/1.97)。投げの速度は KB 式で計算する (固定速度だと高%で弱すぎる)。
+    // 地上投げの総Fは未確認 (UFD 23 vs KH FAF 29。TODO・要確認)。
+    const ghKd = throwKd(11);
+    const ghV = kbThrowVelocity(439, 1.97, 78, ghKd, victim, f, f.facing, 0);
+    throwHit(11, ghV.vx, ghV.vy, 0.7, false, undefined, true);
   } else if (kind === "rageDrive") {
     // レイジドライブ: 通常版 投げ 13% + 周囲 11.5% / 入力版 投げ 16% + 周囲 13%
     // (K-RD-NEW-1。本家の落下 15%/18% は xcord の投げモデル (throwHit +
@@ -5301,6 +5768,61 @@ function v1DamageMult(state: MatchState): number {
   return state.fighters.length === 2 ? 1.2 : 1;
 }
 
+/** リトル・マック KOゲージ (本家 Power Meter): 100ユニットで MAX。
+    受けるダメージ 1% = +1、与えるダメージ 1% = +0.3 (dmg は 1v1 倍率込みの
+    実ダメージ。エンジンの dealt/taken と同じ単位)。シールドへの攻撃・無敵中の
+    攻撃/被弾でも溜まる (applyHit のシールド経路・通常経路の両方から呼ぶ)。
+    投げアイテムのダメージは溜まらない (isItem で除外)。ゲージが MAX になった
+    瞬間に koGaugeMaxT = 0 (猶予 240F の起点)。ため中のストレートラッシュ中に
+    MAX になっても、その回の発射は通常のラッシュのまま (specialDefOf の置き換えは
+    macLungeCharging 中はしない)。 */
+function addKoGauge(attacker: FighterState, victim: FighterState, dmg: number, isItem: boolean): void {
+  if (isItem) return;
+  if (attacker.charId === "littlemac" && attacker.koGauge < 100) {
+    attacker.koGauge = Math.min(100, attacker.koGauge + dmg * 0.3);
+    if (attacker.koGauge >= 100) attacker.koGaugeMaxT = 0;
+  }
+  if (victim.charId === "littlemac" && victim.koGauge < 100) {
+    victim.koGauge = Math.min(100, victim.koGauge + dmg);
+    if (victim.koGauge >= 100) victim.koGaugeMaxT = 0;
+  }
+}
+
+// ジョーカー 反逆ゲージ (本家): 被ダメージで溜まる。素のときだけ溜まり、
+// アルセーヌ中は溜まらず、被弾で残り時間が減る。100 でアルセーヌ召喚
+// (最大 1800F = 30 秒)。召喚・解除時に 3F 無敵。
+// dmg は陳腐化・1v1 倍率込みの実ダメージ (addKoGauge と同じ規約)。
+// guard: 反逆の守りでの被弾 (ゲージ += 素ダメージ × 6.7368 × 1.3 × 0.4)。
+// realDamage: false のときは残り時間の減少だけしない (シールド受け。% は増えない)。
+// シールド受けでもゲージは溜まる (KOゲージと同じ規約。反逆ゲージのシールド受けは
+// 本家未確認のため、KOゲージの挙動に合わせた。TODO: 本家確認)。
+function addRebelGauge(attacker: FighterState, victim: FighterState, dmg: number, isItem: boolean, playerCount: number, guard = false, realDamage = true): void {
+  if (isItem) return;
+  if (victim.charId !== "joker") return;
+  // アルセーヌ中の被弾: ゲージは溜まらず、残り時間が減るだけ。
+  if (victim.arsene) {
+    if (realDamage) {
+      const lossPerDmg = playerCount <= 3 ? 16 : playerCount === 4 ? 10.2 : playerCount === 5 ? 8.6 : playerCount === 6 ? 7.8 : playerCount === 7 ? 7 : 6.3;
+      victim.arseneT = Math.max(0, victim.arseneT - dmg * lossPerDmg);
+    }
+    return;
+  }
+  if (victim.rebelGauge >= 100) return;
+  // ストック差: ビハインド (victim のストックが少ない) ほど溜まりやすい。
+  const behind = attacker.stocks - victim.stocks;
+  const perDmg = behind <= 0 ? 1.3 : behind === 1 ? 1.625 : 1.95;
+  // 反逆の守り: 6.7368 × 1.3 × 0.4 (28.6% で満タン。ストック差倍率は
+  // 未確認のため掛けない)。
+  const gain = guard ? dmg * 6.7368 * 1.3 * 0.4 : dmg * perDmg;
+  victim.rebelGauge = Math.min(100, victim.rebelGauge + gain);
+  if (victim.rebelGauge >= 100) {
+    victim.arsene = true;
+    victim.arseneT = 1800;
+    // TODO(検証 E10): 召喚時の無敵 3F は出典なしの推定値。
+    victim.invuln = Math.max(victim.invuln, 3 / 60);
+  }
+}
+
 function applyHit(state: MatchState, attacker: FighterState, victim: FighterState, o: HitOpts) {
   // S-NEW16: 崖ぶら下がり中の被弾 (本家 SmashWiki「Edge」)。崖無敵 (63〜123F) が
   // 切れた後は崖にぶら下がっていても攻撃が当たる。無敵中は上の invuln チェックで
@@ -5311,6 +5833,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.reeling = false;
   // 王冠を持っているときに被弾したら王冠を落とす (本家: アイテムは被弾で落とす)。
   if (victim.heldCrownOf != null) dropHeldCrown(state, victim);
+  if (victim.heldGyroOf != null) dropHeldGyro(state, victim);
   // カービィ被弾時の飲み込み解除 (K-31。本家「Inhale」: 被弾で飲み込みが解け、
   // 相手は Grab release by knockback の Break 5.0% を受ける)。
   if (victim.charId === "kirby" && victim.swallowing != null && o.damage > 0) {
@@ -5328,19 +5851,22 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       swallowed.lastHitBy = attacker.id;
     }
   }
-  // マルスのカウンター / クルールのガットチェック (NEW_CHARS N2・MOVE_ASSIGN P1-2):
+  // マルスのカウンター / クルールのガットチェック / ジョーカーのテトラカーン
+  // (NEW_CHARS N2・MOVE_ASSIGN P1-2):
   // 下Bの構え中に近接攻撃を受けたら、構えを消費して反撃する。飛び道具には反応しない
-  // (本家と同じ)。カウンターの反撃自体 (noCounter) やつかみ・コマンドつかみは
+  // (本家と同じ。テトラカーンの飛び道具側はマカラカーンの反射経路で処理する)。
+  // カウンターの反撃自体 (noCounter) やつかみ・コマンドつかみは
   // applyHit を通らないため、ここでは対象外。スーパーアーマーより先に判定する。
   // 構え窓・反撃ダメージ・倍率・KB は技定義から (マルス F6-27・1.2倍・最小 8%、
-  // クルール F5-28・1.5倍・最小 12%。最大 50% は共通)。
+  // クルール F5-28・1.5倍・最小 12%、テトラカーン F4-31・1.6倍・最小 12%。
+  // 最大 50% は共通)。
   if (!o.noCounter && !o.fromProjectile && victim.attack) {
     const vBeh = victim.attack.behavior ?? behaviorOf(victim, victim.attack.kind);
     const vFrame = (victim.attack.t + 1e-9) * 60;
-    const vDef = vBeh === "counter" ? attackDefOf(victim, victim.attack.kind) : null;
+    const vDef = (vBeh === "counter" || vBeh === "tetrakarn") ? attackDefOf(victim, victim.attack.kind) : null;
     const winStart = vDef?.startupF ?? 6;
     const winEnd = vDef ? vDef.startupF + vDef.activeF - 1 : 27;
-    if (vBeh === "counter" && vDef && vFrame >= winStart && vFrame <= winEnd) {
+    if ((vBeh === "counter" || vBeh === "tetrakarn") && vDef && vFrame >= winStart && vFrame <= winEnd) {
       // カウンター (C-M12。本家): 構え中 F5-6 は無敵 (マルス)。成立すると両者 21F
       // フリーズし、反撃ダメージはフリーズ明けに入る。ダメージは相手の技の
       // 倍率で最小は技ダメージ・最大 50%。反撃はアーマーを無視する (ヨッシーの
@@ -5350,8 +5876,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       const vicCx = victim.x + victim.w / 2;
       const dirToAttacker = (atkCx >= vicCx ? 1 : -1) as 1 | -1;
       victim.attack = null;
-      victim.attackCooldown = 40 / 60; // M-NEW-1: カウンター後硬直は地上・空中とも 40F (本家)。
-      victim.invuln = 0.15;
+      // テトラカーン反撃後の硬直は 38F・無敵 1-8F (本家)。マルス・クルールは 40F・0.15 秒。
+      victim.attackCooldown = vBeh === "tetrakarn" ? 38 / 60 : 40 / 60; // M-NEW-1: カウンター後硬直は地上・空中とも 40F (本家)。
+      victim.invuln = vBeh === "tetrakarn" ? 8 / 60 : 0.15;
       victim.facing = dirToAttacker;
       // 両者 21F フリーズ (ヒットラグ)。反撃の KB は技定義 (マルス・クルール共に
       // baseKb 380 / growthKb 4.0)。反撃自体はカウンターされない。
@@ -5362,6 +5889,64 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
         dir: dirToAttacker, x: victim.x + victim.w / 2, y: victim.y + victim.h * 0.5,
       };
       victim.counterPendingT = 21 / 60;
+      return;
+    }
+  }
+  // ---- ジョーカー 反逆の守り (本家): 構え中 (F3-52、保持で最大 60F) に攻撃を
+  // 受けると、ダメージ ×0.4、ふっとびなし、反逆ゲージが大きく溜まり、反撃
+  // (2.4%・固定KB 82・50°) が出る。近接・飛び道具の両方に反応する
+  // (カウンターとは別経路。テトラカーンの反射とも別)。
+  // stale/rage/v1 はこの位置ではまだ計算されていないため、ここで計算する。
+  if (victim.attack && !o.noCounter) {
+    const gBeh = victim.attack.behavior ?? behaviorOf(victim, victim.attack.kind);
+    const gFrame = (victim.attack.t + 1e-9) * 60;
+    if (gBeh === "rebelsGuard" && gFrame >= 3 && gFrame <= 60) {
+      const gStaleMult = o.staleKind ? staleDamageMult(attacker, o.staleKind) : 1;
+      const gStaleKb = o.staleKind ? staleKbMult(attacker, o.staleKind) : 1;
+      const gRageMult = (attacker.charId === "kazuya" && attacker.rage ? 1.1 : 1) * (attacker.winged && !o.isItem ? 1.3 : 1);
+      const gV1Mult = v1DamageMult(state);
+      if (o.staleKind) pushStaleOnce(attacker, o.staleKind, state.frame);
+      const gRawDmg = o.damage * gStaleMult * gRageMult;
+      const gDmg = gRawDmg * gV1Mult * 0.4;
+      const gDamageBefore = victim.damage;
+      victim.damage = Math.min(999, gDamageBefore + gDmg);
+      attacker.dealt += gDmg;
+      attacker.maxHitDealt = Math.max(attacker.maxHitDealt, gDmg);
+      victim.taken += gDmg;
+      if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += gDmg;
+      addKoGauge(attacker, victim, gDmg, !!o.isItem);
+      // ゲージは素ダメージ (×0.4 前) を基準に 6.7368 倍で溜まる。
+      addRebelGauge(attacker, victim, o.damage * gStaleMult * gRageMult * gV1Mult, !!o.isItem, state.fighters.length, true);
+      // ヒットストゥン ×1.1 (KB は主経路と同じ式で計算する。ふっとびはしない)。
+      const gChar = wingedChar(victim);
+      const gWeightScale = Math.sqrt(100 / Math.max(50, gChar.weight));
+      const gRage = 1 + Math.min(0.1, Math.max(0, (attacker.damage - 35) / 115) * 0.1);
+      const gKbDamage = state.staminaHp > 0 ? 20 : Math.min(999, gDamageBefore + gRawDmg);
+      let gKb = ((o.baseKb ?? 0) + gKbDamage * (o.growthKb ?? 0) * gStaleKb) * gWeightScale * gRage * (o.crouch ? 0.85 : 1);
+      if (o.fixedKb != null) gKb = o.fixedKb * 5.4 * gWeightScale;
+      if (gKb > 0) victim.hitstun = Math.max(victim.hitstun, hitstunSeconds(gKb) * 1.1);
+      // ヒットラグ ×1.5 (被害者側だけ。攻撃側は通常)。
+      const gHitlag = hitlagSeconds(gRawDmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch);
+      victim.hitlag = Math.max(victim.hitlag, gHitlag * 1.5);
+      attacker.hitlag = Math.max(attacker.hitlag, o.noAttackerHitlag ? 0 : gHitlag);
+      // 反撃は既存の counterPending 経路で出す (2.4%・固定KB 82・50°・lift 100)。
+      const gDir = (attacker.x + attacker.w / 2) >= (victim.x + victim.w / 2) ? 1 : -1;
+      victim.attack = null;
+      victim.attackCooldown = 30 / 60;
+      victim.invuln = Math.max(victim.invuln, 14 / 60);
+      victim.facing = gDir as 1 | -1;
+      victim.hitlag = Math.max(victim.hitlag, 21 / 60);
+      attacker.hitlag = Math.max(attacker.hitlag, 21 / 60);
+      victim.counterPending = {
+        victimId: attacker.id, damage: 2.4, baseKb: 535, growthKb: 1.66, lift: 100,
+        dir: gDir, x: victim.x + victim.w / 2, y: victim.y + victim.h * 0.5,
+        fixedKb: 82, angleDeg: 50,
+      };
+      victim.counterPendingT = 21 / 60;
+      state.hitEvents.push({
+        attacker: attacker.id, victim: victim.id, damage: Math.round(gDmg), x: o.x, y: o.y,
+        kb: 0, heavy: false, electric: !!o.electric, effect: o.effect,
+      });
       return;
     }
   }
@@ -5451,6 +6036,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
       victim.taken += dmg;
       if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += dmg;
+      addKoGauge(attacker, victim, dmg, !!o.isItem);
+      addRebelGauge(attacker, victim, dmg, !!o.isItem, state.fighters.length);
     }
     victim.flashing = 0.08;
     state.hitEvents.push({
@@ -5480,6 +6067,31 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     });
     return;
   }
+  // リトル・マック ストレートラッシュのため中のダメージ制アーマー (本家):
+  // ため F1〜、8% (無ため) → 14% (フルチャージ) までの攻撃に耐える。ため量は
+  // macLungeChargeF/119 で線形に伸びる。ため中は f.attack がないため armorAt の
+  // 対象外で、ここで別途判定する。閾値以下の一撃はダメージだけ受け、吹っ飛び・
+  // ヒットストゥン・ヒットラグなし。KOゲージも溜まる (ダメージは入るため)。
+  if (victim.charId === "littlemac" && victim.macLungeCharging && !o.ignoreArmor) {
+    const chargeFrac = Math.min(1, (victim.macLungeChargeF ?? 0) / 119);
+    const threshold = 8 + 6 * chargeFrac;
+    if (o.damage <= threshold) {
+      if (o.staleKind) pushStaleOnce(attacker, o.staleKind, state.frame);
+      const dmg = o.damage * staleMult * rageMult * v1Mult;
+      victim.damage = Math.min(999, victim.damage + dmg);
+      attacker.dealt += dmg;
+      attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
+      victim.taken += dmg;
+      addKoGauge(attacker, victim, dmg, !!o.isItem);
+      addRebelGauge(attacker, victim, dmg, !!o.isItem, state.fighters.length);
+      state.hitEvents.push({
+        attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
+        effect: o.effect,
+      });
+      return;
+    }
+    // 閾値を超えた一撃は通常ヒット経路へ (ためは失われる。下の被弾時リセットで処理)。
+  }
   // スーパーアーマー (本家 §14-3): アーマー窓の間はダメージだけ受け、吹っ飛び・
   // ヒットストゥン・ヒットラグは発生しない (攻撃は中断されない)。閾値つきアーマーは
   // そのダメージ以下の攻撃にだけ有効。アーマーで受けても陳腐化キューは回る。
@@ -5502,6 +6114,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
         attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
         victim.taken += dmg;
         if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += dmg;
+        addKoGauge(attacker, victim, dmg, !!o.isItem);
+        addRebelGauge(attacker, victim, dmg, !!o.isItem, state.fighters.length);
         state.hitEvents.push({
           attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
         effect: o.effect,
@@ -5539,6 +6153,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
     victim.taken += dmg;
     if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += dmg;
+    addKoGauge(attacker, victim, dmg, !!o.isItem);
+    addRebelGauge(attacker, victim, dmg, !!o.isItem, state.fighters.length);
     victim.flashing = 0.1;
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: Math.round(dmg), x: o.x, y: o.y, kb: 0, heavy: false,
@@ -5560,6 +6176,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     if (o.staleKind) pushStaleOnce(attacker, o.staleKind, state.frame);
     const d = o.damage * staleMult;
     victim.shield = Math.max(0, victim.shield - (d + (o.shieldBonus ?? 0)) * SHIELD_DAMAGE_SCALE);
+    // KOゲージ (本家 Power Meter): シールドへの攻撃でも溜まる。d は陳腐化後の技ダメージ。
+    addKoGauge(attacker, victim, d, !!o.isItem);
+    addRebelGauge(attacker, victim, d, !!o.isItem, state.fighters.length, false, false);
     // シールドストゥン (196Z3 5-2。本家式: ⌊0.8 × d × t × m × p ＋ 2⌋F、上限 60F)。
     // t = 技種係数 (スマッシュ 0.725 / 空中 0.33 / その他 1.0)。飛び道具は t=1.0。
     // m = 技別倍率 (HitOpts.shieldstunMult。マリオ DA 1.875 等)。
@@ -5674,6 +6293,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     const damageBefore = victim.damage;
     victim.damage = Math.min(999, damageBefore + buryDmg);
     attacker.dealt += buryDmg;
+    addKoGauge(attacker, victim, buryDmg, !!o.isItem);
+  addRebelGauge(attacker, victim, buryDmg, !!o.isItem, state.fighters.length);
     attacker.maxHitDealt = Math.max(attacker.maxHitDealt, buryDmg);
     victim.taken += buryDmg;
     if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += buryDmg;
@@ -5719,6 +6340,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       const crumpleDmg = o.damage * staleMult * rageMult * v1Mult;
       victim.damage = Math.min(999, victim.damage + crumpleDmg);
       attacker.dealt += crumpleDmg;
+      addKoGauge(attacker, victim, crumpleDmg, !!o.isItem);
+      addRebelGauge(attacker, victim, crumpleDmg, !!o.isItem, state.fighters.length);
       victim.taken += crumpleDmg;
       if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += crumpleDmg;
       // クランプル 61F (本家)。ヒットストップ中はタイマーを減らさないため
@@ -5767,6 +6390,8 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.damage = Math.min(999, damageBefore + dealtDmg);
   attacker.dealt += dealtDmg;
   victim.taken += dealtDmg;
+  addKoGauge(attacker, victim, dealtDmg, !!o.isItem);
+  addRebelGauge(attacker, victim, dealtDmg, !!o.isItem, state.fighters.length);
   // カズヤの怒り (本家 §14-9): 怒り中に受けたダメージは怒りの終了条件に加算する。
   if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += dealtDmg;
   // サムスのチャージショット (NEW_CHARS N10): チャージ中に被弾すると
@@ -5788,6 +6413,10 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.fluddCharge = 0;
   }
   if (victim.shieldBreakerCharging) victim.shieldBreakerCharging = false;
+  // クロムのフレアブレード: ため中に被弾するとためは失われる (本家。ためは蓄積しない)。
+  if (victim.chromFlareCharging) { victim.chromFlareCharging = false; victim.chromFlareChargeF = 0; victim.chromFlarePreChargeT = 0; victim.chromFlareTurnT = 0; victim.chromFlareTurnCd = 0; }
+  // リトル・マックのストレートラッシュ: ため中に被弾するとためは失われる (クロムと同型)。
+  if (victim.macLungeCharging) { victim.macLungeCharging = false; victim.macLungeChargeF = 0; victim.macLungeFireAtMin = false; }
   if (victim.skullCharging) { victim.skullCharging = false; victim.skullCharge = 0; }
   // 怒り (本家と同じ): 蓄積 35% から発生し、150% で最大 1.1 倍 (1 + (p-35)/115×0.1)。
   // ノックバックにのみ乗算。S-RG1: 旧式は 50% 開始だった (誤り)。
@@ -5992,6 +6621,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   if (o.carry) { victim.tumble = false; victim.tumbleT = 0; victim.launchVy = 0; victim.launchSpeed = 0; }
   else if (kb / 5.4 > 80) { victim.tumble = true; victim.tumbleT = 0; victim.launchVy = victim.vy; victim.launchSpeed = launchSpeed; }
   else { victim.tumble = false; victim.tumbleT = 0; victim.launchVy = 0; victim.launchSpeed = 0; }
+  // リトル・マック KOゲージ (本家): MAX から 240F の猶予を過ぎてからタンブル
+  // (KB 80 超) させられるとゲージ消失。猶予中 (koGaugeMaxT < 240) は残る。
+  // フットスツールは tumble が立たないため対象外 (本家と同じ)。
+  if (victim.tumble && victim.charId === "littlemac" && victim.koGauge >= 100 && victim.koGaugeMaxT >= 240) {
+    victim.koGauge = 0; victim.koGaugeMaxT = 0;
+  }
   // 埋めからの吹っ飛び出し (本家): KB 90 以上のヒットで埋めが解けてそのまま
   // 吹っ飛ぶ。KB 90 未満のヒットは KB が蓄積され (storedKb)、抜けた瞬間に
   // 適用される。蓄積は最後のヒットで上書きされる。発射はせず埋まったまま。
@@ -6357,7 +6992,7 @@ function spawnProjectile(
   state: MatchState,
   owner: FighterState,
   kind: ProjectileKind,
-  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; blastRadius?: number; smashThrow?: boolean; hitsOwner?: boolean; electric?: boolean; effect?: HitEffect; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number; angleDeg?: number; shieldstunMult?: number; reshoot?: boolean; pierce?: boolean; airFired?: boolean; reflectable?: boolean; explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number }[]; sphereCount?: number },
+  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; blastRadius?: number; smashThrow?: boolean; hitsOwner?: boolean; electric?: boolean; effect?: HitEffect; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number; angleDeg?: number; shieldstunMult?: number; reshoot?: boolean; pierce?: boolean; airFired?: boolean; reflectable?: boolean; explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number }[]; sphereCount?: number; gyroCharge?: number; gyroThrown?: boolean; dmgMid?: number; dmgFar?: number },
 ) {
   const cap = PROJECTILE_CAPS[kind];
   if (cap != null) {
@@ -6388,6 +7023,10 @@ function spawnProjectile(
     pierce: spec.pierce,
     explodeStages: spec.explodeStages,
     sphereCount: spec.sphereCount,
+    gyroCharge: spec.gyroCharge,
+    gyroThrown: spec.gyroThrown,
+    dmgMid: spec.dmgMid,
+    dmgFar: spec.dmgFar,
   });
 }
 
@@ -6657,6 +7296,117 @@ function updateCrownItems(state: MatchState): void {
   state.crownItems = state.crownItems.filter((it) => it.life > 0);
 }
 
+/** R.O.B. のジャイロが既に出ているか (拾える状態・飛んでいる・持っている)。
+    下Bの 2 個目チェック用。 */
+function robGyroActive(state: MatchState, f: FighterState): boolean {
+  if (f.heldGyroOf === f.id) return true;
+  if (state.gyroItems.some((it) => it.ownerId === f.id)) return true;
+  return state.projectiles.some((p) => p.kind === "gyro" && p.owner === f.id);
+}
+
+/** ジャイロの落とし物を出す (発射したジャイロが消えたとき・持っていたのを落としたとき)。 */
+function spawnGyroItem(state: MatchState, ownerId: number, x: number, y: number, vx: number, vy: number, charge: number, armT = 0): void {
+  state.gyroItems.push({ x, y, vx, vy, ownerId, charge, life: 12, grounded: false, armT, hitAt: {} });
+}
+
+/** 持っていたジャイロを落とす (被弾・撃墜時)。少し弾き飛ばし、0.6 秒は拾えない。 */
+function dropHeldGyro(state: MatchState, f: FighterState): void {
+  if (f.heldGyroOf == null) return;
+  spawnGyroItem(state, f.heldGyroOf, f.x + f.w / 2, f.y, f.facing * 200, -380, f.heldGyroCharge, 0.6);
+  f.heldGyroOf = null;
+  f.heldGyroCharge = 0;
+}
+
+/** 拾ったジャイロを投げる (本家: 投げアイテム。投げたジャイロはほぼ即座に消滅する)。 */
+function throwHeldGyro(state: MatchState, f: FighterState): void {
+  if (f.heldGyroOf == null) return;
+  const c = f.heldGyroCharge;
+  f.heldGyroOf = null;
+  f.heldGyroCharge = 0;
+  spawnProjectile(state, f, "gyro", {
+    damage: 7.4 + 3.3 * c, baseKb: 38 + 9 * c, growthKb: 0.11 + 0.08 * c, lift: 120,
+    vx: f.facing * 900, vy: -100, radius: 22, life: 0.6, gravity: 300,
+    angleDeg: 361, staleKind: "downB", gyroThrown: true, gyroCharge: c,
+  });
+}
+
+/** ジャイロの落とし物を進める (毎ティック): 落下・着地・12 秒で消滅・
+    崖外で消滅・拾う・静止中の接触 5%。王冠の updateCrownItems と同型。
+    地上での寿命 12 秒は王冠と同じ近似値 (未確認)。 */
+function updateGyroItems(state: MatchState): void {
+  const stage = getStage(state.stageId);
+  const b = stage.blast;
+  for (const item of state.gyroItems) {
+    item.life -= STEP;
+    if (item.armT > 0) item.armT -= STEP;
+    if (!item.grounded) {
+      item.vy = Math.min(item.vy + GRAVITY * STEP, 1400);
+      item.x += item.vx * STEP;
+      item.y += item.vy * STEP;
+      // 足場に着地する (すり抜け足場にも乗る)。着地したら止まる。
+      for (const pl of state.platforms) {
+        if (item.vy < 0) break;
+        if (item.x > pl.x && item.x < pl.x + pl.w && item.y >= pl.y - 4 && item.y <= pl.y + pl.h + 8) {
+          item.y = pl.y;
+          item.vy = 0;
+          item.vx = 0;
+          item.grounded = true;
+          break;
+        }
+      }
+    }
+    // 崖外に落ちた: 消える (本家: 崖外のジャイロは戻らない)。
+    if (item.x < b.left - 40 || item.x > b.right + 40 || item.y > b.bottom + 40 || item.y + 8 < b.top - 40) {
+      item.life = 0;
+      continue;
+    }
+    // 12 秒たった: 消える。
+    if (item.life <= 0) continue;
+    // 拾う。拾い猶予 (armT) が残っている間は拾えない (被弾で落とした本人が
+    // その場で拾い直すのを防ぐ)。誰でも拾える (本家と同じ)。
+    // 自分のジャイロを拾った場合も持つだけ (本家のドック戻し・再チャージは未実装)。
+    if (item.armT > 0) continue;
+    for (const f of state.fighters) {
+      if (f.respawn > 0 || f.stocks <= 0 || f.ledge) continue;
+      const cx = f.x + f.w / 2;
+      const cy = f.y + f.h / 2;
+      if (Math.abs(item.x - cx) < 46 && Math.abs(item.y - cy) < 56) {
+        if (f.heldGyroOf == null) {
+          f.heldGyroOf = item.ownerId;
+          f.heldGyroCharge = item.charge;
+        } else {
+          continue;
+        }
+        // ジャイロの拾いラグ (王冠と同型: 攻撃中でなければ 28F の硬直)。
+        if (!f.attack) f.attackCooldown = Math.max(f.attackCooldown, 28 / 60);
+        item.life = 0;
+        break;
+      }
+    }
+    if (item.life <= 0) continue;
+    // 静止中のジャイロに触れると 5% (本家)。持ち主には当たらない。
+    // 接触ふっとび (baseKb 150 / growthKb 2) は未確認の仮置き。
+    if (item.grounded) {
+      for (const f of state.fighters) {
+        if (f.id === item.ownerId || f.respawn > 0 || f.stocks <= 0 || f.invuln > 0) continue;
+        const cx = f.x + f.w / 2;
+        const cy = f.y + f.h / 2;
+        if (Math.abs(item.x - cx) < 40 && Math.abs(item.y - cy) < 50) {
+          const last = item.hitAt[f.id] ?? -1;
+          if (state.fightTime - last < 0.5) continue;
+          item.hitAt[f.id] = state.fightTime;
+          const owner = state.fighters.find((o) => o.id === item.ownerId) ?? f;
+          applyHit(state, owner, f, {
+            damage: 5, baseKb: 150, growthKb: 2, lift: 60,
+            dir: (cx >= item.x ? 1 : -1) as 1 | -1, x: item.x, y: item.y, heavy: false, angleDeg: 361,
+          });
+        }
+      }
+    }
+  }
+  state.gyroItems = state.gyroItems.filter((it) => it.life > 0);
+}
+
 /** ブーメランの段 (C-L1。本家: クリーン F27-36 / 後半 F37-71 (スマッシュ投げは
     F37-86) / 戻り F72-151 (スマッシュ投げは F87-192)。弾は攻撃 F27 に出るため、
     弾の年齢で判定する。総飛行はチルト 124F・スマッシュ 165F)。 */
@@ -6896,7 +7646,10 @@ function updateProjectiles(state: MatchState) {
       if (f.id === p.owner || f.respawn > 0 || !f.attack || !p.reflectable) continue;
       const beh = f.attack.behavior;
       // ダブルダッシュアタック (K-NEW-3): F7-17 で飛び道具を反射する (def の reflectWindow)。
-      if (beh !== "cape" && beh !== "reflector" && f.attack.kind !== "doubleDashAttack") continue;
+      // アームローター (R.O.B. 横B): F13-35 (連打で F13-60) で飛び道具を反射する (def の reflectWindow)。
+      // テトラカーン (ジョーカー アルセーヌ版下B): マカラカーンとして飛び道具を
+      // 反射する (def の reflectWindow F1-29・倍率 1.6/1.9)。
+      if (beh !== "cape" && beh !== "reflector" && beh !== "armRotor" && beh !== "tetrakarn" && f.attack.kind !== "doubleDashAttack") continue;
       const def = attackDefOf(f, f.attack.kind);
       // 反射窓 (C-MA3): ケープは反射 F9-20・接触 F12-14 で窓が違う。
       // reflectWindow があればそちらを使い、なければ技の判定窓。
@@ -6940,7 +7693,7 @@ function updateProjectiles(state: MatchState) {
       // シールド中・ヒットストゥン中は防がない。自分の飛び道具は防がない。
       // 盾の胴体ゾーン (上下 20px を除く) に当たった弾だけ防ぐ。
       // ボムの接触分岐より前に置く (ボムも盾で防げる。本家通り)。
-      if (f.charId === "link" && f.id !== p.owner && !f.attack && f.grounded && !f.dashing && f.hitstun <= 0 && !f.shielding) {
+      if (f.charId === "link" && f.id !== p.owner && !f.attack && f.grounded && !f.dashing && f.hitstun <= 0 && !f.shielding && p.kind !== "bullet") {
         const cx = f.x + f.w / 2;
         if (Math.sign(p.x - cx) === f.facing && f.y + 20 <= p.y && p.y <= f.y + f.h - 20 && circleHitsBox(p.x, p.y, p.radius, f)) {
           p.life = 0;
@@ -7026,7 +7779,11 @@ function updateProjectiles(state: MatchState) {
         const joltDmg = p.airFired === true ? p.damage * 0.8 : p.damage * (joltDist < 250 ? 1 : joltDist < 500 ? 5 / 6 : 4 / 6);
         const foxBlasterDist = Math.abs(p.x - (p.spawnX ?? p.x));
         const foxBlasterDmg = foxBlasterDist < 40 ? p.damage : foxBlasterDist < 330 ? 2.0 : 1.4;
-        const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "thunderJolt" ? joltDmg : p.kind === "blaster" && owner.charId === "fox" ? foxBlasterDmg : p.kind === "boomerang" ? boomerangDamage(p) : p.damage; // P-5: サンダージョルト遠 4.8% (6% x 0.8)。距離しきい値はファイアボールと同値の近似。
+        // ジョーカー ガンの距離減衰 (本家: 近/中/遠でダメージが変わる)。
+        // しきい値 200/500px は未確認の仮置き (TODO)。
+        const bulletDist = Math.abs(p.x - (p.spawnX ?? p.x));
+        const bulletDmg = p.kind === "bullet" ? (bulletDist < 200 ? p.damage : bulletDist < 500 ? (p.dmgMid ?? p.damage) : (p.dmgFar ?? p.damage)) : p.damage;
+        const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "thunderJolt" ? joltDmg : p.kind === "blaster" && owner.charId === "fox" ? foxBlasterDmg : p.kind === "boomerang" ? boomerangDamage(p) : p.kind === "bullet" ? bulletDmg : p.damage; // P-5: サンダージョルト遠 4.8% (6% x 0.8)。距離しきい値はファイアボールと同値の近似。
         const boltMeteor = p.kind === "thunderBolt" && (f.id === p.owner || (p.cloudY != null && Math.abs((f.y + f.h / 2) - p.cloudY) < 120));
         applyHit(state, owner, f, {
           damage: boltMeteor ? 6 : fbDmg, baseKb: p.baseKb, growthKb: p.growthKb, lift: p.lift,
@@ -7050,6 +7807,8 @@ function updateProjectiles(state: MatchState) {
           fromProjectile: true,
           // 直接飛び道具 (S-DP1): カービィのファイナルカッターの波とクルールの王冠が true (C-KR1c)。
           directProjectile: p.direct,
+          // ジョーカー ガンの弾は間接攻撃 (本家: Indirect)。パリィ時は防御側 -1F。
+          indirect: p.kind === "bullet",
           // アイテム由来のダメージ (王冠のみ。片翼の天使 x1.3 を乗せない)。
           isItem: p.kind === "crown",
           shieldBonus: p.shieldBonus,
@@ -7076,6 +7835,26 @@ function updateProjectiles(state: MatchState) {
           p.vx = 0; p.vy = 0; p.radius = 0; p.reflectable = false;
           p.life = Math.max(p.life, 0.5);
         }
+        // エイハ/エイガオン (本家): 弾が当たったら、その場で爆発段を開始する。
+        // シールドで受けたときは爆発しない (呪いも付かない)。パリィ時は
+        // 適用外 (未実装。TODO)。
+        if (p.kind === "eiha" && p.explodeStages && p.explodeIdx == null && !(f.shielding && f.shield > 0)) {
+          p.explodeIdx = 0;
+          p.explodeT0 = state.fightTime;
+          p.explodeAt = state.fightTime + (p.explodeStages[0].delayF / 60);
+          p.explodeX = p.x; p.explodeY = p.y;
+          p.vx = 0; p.vy = 0; p.radius = 0; p.reflectable = false;
+          p.life = Math.max(p.life, 0.5);
+          // 呪いを付ける。合計は接触 1% + 爆発 2% (エイガオンは 1+4%) + 呪いで
+          // エイハ 11% (1%×8 回・45F 間隔・360F) / エイガオン 17% (1.5%×8 回・
+          // 40F 間隔・321F)。エイガオンは多段 (4 段) のため explodeStages の段数で判別する。
+          const arseneCurse = p.explodeStages.length > 1;
+          f.eihaT = arseneCurse ? 321 / 60 : 360 / 60;
+          f.eihaTickT = (arseneCurse ? 40 : 45) / 60;
+          f.eihaDmgPerTick = arseneCurse ? 1.5 : 1.0;
+          f.eihaIntervalF = arseneCurse ? 40 : 45;
+          f.eihaOwnerId = p.owner;
+        }
         // シャドウフレア (本家): サージのヒット時にスフィアを付ける (相手 1 人につき最大 5 個)。
         if (p.kind === "shadowFlare" && (p.sphereCount ?? 0) > 0) {
           const cur = f.shadowFlareSpheres.length;
@@ -7090,7 +7869,8 @@ function updateProjectiles(state: MatchState) {
         }
         // 貫通 (K-NEW-10): 通過ごとにダメージが 0.8 倍に減衰する (減衰量は
         // UFD に記載なしのため近似（未確認）)。弾は消えずに飛び続ける。
-        if (p.pierce) p.damage *= 0.8;
+        // ガンの距離帯ダメージも同じ割合で減衰させる。
+        if (p.pierce) { p.damage *= 0.8; if (p.dmgMid != null) p.dmgMid *= 0.8; if (p.dmgFar != null) p.dmgFar *= 0.8; }
         if (p.kind === "cannonball") {
           // 砲弾は相手に当たっても消えず、落下モードへ (196Z3 2-3。本家:
           // 当たると落ちる。判定を維持し、落下ヒット 9% で跳ね返る)。
@@ -7165,6 +7945,13 @@ function updateProjectiles(state: MatchState) {
       }
       p.life = 0;
     }
+  }
+  // ジャイロが消えた (相手に当たった・壁に当たった・寿命切れ): 拾えるアイテムになる
+  // (本家と同じ)。投げたジャイロ (gyroThrown) と崖外で消えたものはならない。
+  for (const p of state.projectiles) {
+    if (p.kind !== "gyro" || p.gyroThrown || p.life > 0) continue;
+    if (p.x < b.left - 100 || p.x > b.right + 100 || p.y < b.top - 100 || p.y > b.bottom + 100) continue;
+    spawnGyroItem(state, p.owner, p.x, p.y, p.vx * 0.3, 0, p.gyroCharge ?? 0);
   }
   state.projectiles = state.projectiles.filter((p) => p.life > 0);
 }
@@ -7508,6 +8295,10 @@ const LEDGE_DATA: Record<CharacterId, { normalInvuln: number; normalTotal: numbe
   yoshi:      { normalInvuln: 32, normalTotal: 33, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22 },
   marth:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 56 },
   sephiroth:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 },
+  rob:        { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 }, // 崖データ未確認のため既定値 (大半のキャラと同値)。
+  chrom:      { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 56 }, // 崖攻撃 10%・F23-25・総 56F・無敵 F1-25 (Dragdown)。その他は既定値。
+  littlemac:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 56 }, // 崖攻撃 9%・F23-25・Interruptible 56F・無敵 F1-25 (SmashWiki)。その他は既定値。
+  joker:  { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 56 }, // 崖攻撃 9%・F24-26・Interruptible 56F・無敵 F1-25 (UFD)。その他は既定値。
 };
 
 /** 崖上がり攻撃のキャラ別ダメージ・ふっとび (D-2 / 本家: 全キャラ共通で 45°・
@@ -7530,6 +8321,10 @@ const LEDGE_ATTACK_DMG: Record<CharacterId, { damage: number; baseKb: number; gr
   yoshi: { damage: 9, baseKb: 521, growthKb: 0.83 },
   kirby: { damage: 9, baseKb: 521, growthKb: 0.83 },
   sephiroth: { damage: 9, baseKb: 500, growthKb: 0.83 },
+  rob: { damage: 9, baseKb: 521, growthKb: 0.83 }, // 崖攻撃 9% は既定値 (未確認)。
+  chrom: { damage: 10, baseKb: 519, growthKb: 0.91 }, // 崖攻撃 10%・45°・BKB 90/KBG 20 (Dragdown)。
+  littlemac: { damage: 9, baseKb: 521, growthKb: 0.83 }, // 崖攻撃 9%・90°・BKB 90/KBG 20 (SmashWiki)。
+  joker: { damage: 9, baseKb: 521, growthKb: 0.83 }, // 崖攻撃 9%・45°・BKB 90/KBG 20 (UFD。KB は同値のリトル・マック流用)。
 };
 
 /** つかみ発生 (キャラ別フレーム。本家 §14-1: UFD)。立ちつかみはこのフレーム数だけ
@@ -7542,6 +8337,10 @@ const GRAB_STARTUP_F: Partial<Record<CharacterId, number>> = {
   // サムス 15F (グラップルビーム。全キャラ最遅級)。
   falcon: 6, marth: 6, yoshi: 14, samus: 15,
   sephiroth: 7, // 立ち F7-8・総 36F (UFD)。
+  rob: 6, // 立ち F6-7・総 37F (UFD)。
+  chrom: 7, // 立ち F7-8・総 36F (UFD)。
+  littlemac: 9, // 立ち F9-10・総 39F (UFD)。
+  joker: 6, // 立ち F6-7・総 34F (UFD。検証 E2)。
 };
 
 /** つかみ空振り硬直 (C-L11。本家 UFD。フレーム単位。未指定キャラは 30F)。
@@ -7569,6 +8368,10 @@ const GRAB_WHIFF_F: Partial<Record<CharacterId, { stand: number; dash: number; p
   marth: { stand: 26, dash: 31, pivot: 25 },
   yoshi: { stand: 26, dash: 32, pivot: 26 },
   sephiroth: { stand: 27, dash: 32, pivot: 26 }, // 本家総F 36/44/39 - 発生 - アクティブ 2F。
+  rob: { stand: 29, dash: 34, pivot: 28 }, // 本家総F 37/45/40 - 発生 6/9/10 - アクティブ 2F (UFD)。
+  chrom: { stand: 27, dash: 32, pivot: 26 }, // 本家総F 36/44/39 - 発生 7/10/11 - アクティブ 2F (UFD)。
+  littlemac: { stand: 28, dash: 33, pivot: 27 }, // 本家総F 39/47/42 - 発生 9/13/14 - アクティブ 2F (UFD)。
+  joker: { stand: 26, dash: 32, pivot: 26 }, // 本家総F 34/42/37 - 発生 6/8/9 - アクティブ 2F (UFD。検証 E2)。
 };
 
 // つかみ判定のアクティブ窓 (フレーム。本家 UFD の判定持続)。
@@ -7579,6 +8382,10 @@ const GRAB_ACTIVE_F: Partial<Record<CharacterId, number>> = {
   donkeyKong: 3, krool: 3, bowser: 3, ganondorf: 3,
   yoshi: 8, samus: 8, steve: 15,
   sephiroth: 2, // 立ち F7-8・ダッシュ F10-11・ピボット F11-12 (UFD)。
+  rob: 2, // 立ち F6-7・ダッシュ F9-10・ピボット F10-11 (UFD)。
+  chrom: 2, // 立ち F7-8・ダッシュ F10-11・ピボット F11-12 (UFD)。
+  littlemac: 2, // 立ち F9-10・ダッシュ F13-14・ピボット F14-15 (UFD)。
+  joker: 2, // 立ち F6-7・ダッシュ F8-9・ピボット F9-10 (UFD)。
 };
 
 // ダッシュ/ピボットつかみの発生加算 (フレーム。本家 UFD)。
@@ -7598,7 +8405,7 @@ const GRAB_EXTRA_F: Partial<Record<CharacterId, { dash: number; pivot: number }>
 const PUMMEL_INTERVAL_F: Partial<Record<CharacterId, number>> = {
   mario: 19, link: 18, pikachu: 16, kirby: 15, donkeyKong: 21, fox: 15,
   krool: 21, steve: 20, kazuya: 33, bowser: 21, ganondorf: 21,
-  samus: 19, falcon: 19, yoshi: 19, marth: 19,
+  samus: 19, falcon: 19, yoshi: 19, marth: 19, rob: 18, chrom: 19, littlemac: 15, joker: 19, // R.O.B. パンメル総 18F (UFD)。クロム パンメル総 19F (UFD)。リトル・マック パンメル総 15F (UFD)。ジョーカー パンメル総 19F (UFD)。
 };
 
 /** 後ろ投げの吹っ飛び倍率 (キャラ別。本家 A-4: マリオの後ろ投げは撃墜技。
@@ -7848,12 +8655,54 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // ドラッグダウン 2 段目 (3.0% F40) の表記は要確認のため投げのみ。
     d: { damage: 4, vx: 525, vy: -778, stun: 0.6, bkb: 80, kbg: 94, angleDeg: 56 },
   },
+  rob: {
+    // 前投げ 8%・45°・BKB 60/KBG 65 (本家 §7)。解放 F11・総 23F (UFD)。
+    f: { damage: 8, vx: 566, vy: -566, stun: 0.55, bkb: 60, kbg: 65, angleDeg: 45 },
+    // 後ろ投げ 10%・45°・BKB 60/KBG 65。解放 F12・総 26F (UFD)。
+    b: { damage: 10, vx: 566, vy: -566, stun: 0.55, bkb: 60, kbg: 65, angleDeg: 45 },
+    // 上投げ 12%・80°・BKB 60/KBG 70。解放 F58・総 81F (UFD。KH の 59F は 1F 差)。
+    u: { damage: 12, vx: 139, vy: -788, stun: 0.6, bkb: 60, kbg: 70, angleDeg: 80 },
+    // 下投げ 5%・埋め。解放 F50・総 75F (UFD)。埋め時間 30F + 0.4×投げ前% (本家)。
+    d: { damage: 5, vx: 0, vy: 0, stun: 0.65, bury: true, bkb: 60, kbg: 65, angleDeg: 45 },
+  },
+  chrom: {
+    // 前投げ 5%・45°・BKB 70/KBG 45 (本家 §7)。解放 F15・総 32F。無敵 F1-15。
+    f: { damage: 5, vx: 542, vy: -542, stun: 0.55, bkb: 70, kbg: 45, angleDeg: 45 },
+    // 後ろ投げ 5%・117° (絶対角度)・BKB 70/KBG 45。解放 F8・総 45F。無敵 F1-8。
+    b: { damage: 5, vx: -348, vy: -683, stun: 0.55, bkb: 70, kbg: 45, angleDeg: 117 },
+    // 上投げ 6%・97°・BKB 60/KBG 100。解放 F13・総 45F。無敵 F1-13。唯一の撃墜投げ (中央 ~185%〜)。
+    u: { damage: 6, vx: -96, vy: -782, stun: 0.75, bkb: 60, kbg: 100, angleDeg: 97 },
+    // 下投げ 5%・80°・BKB 65/KBG 90。解放 F16・総 42F。無敵 F1-16。唯一のコンボ投げ。
+    d: { damage: 5, vx: 140, vy: -795, stun: 0.65, bkb: 65, kbg: 90, angleDeg: 80 },
+  },
+  littlemac: {
+    // 前投げ 8% (ヒット 4% + 投げ 4%)・45°・BKB 45/KBG 105。解放 F17・総 45F (KH FAF)。
+    f: { damage: 8, vx: 478, vy: -478, stun: 0.55, bkb: 45, kbg: 105, angleDeg: 45 },
+    // 後ろ投げ 9% (ヒット 4% + 投げ 5%)・45°・BKB 42/KBG 130。解放 F19・総 48F。マリオを崖際 140% で撃墜。
+    b: { damage: 9, vx: -510, vy: -510, stun: 0.55, bkb: 42, kbg: 130, angleDeg: 45 },
+    // 上投げ 7% (ヒット 4% + 投げ 3%)・85°・BKB 70/KBG 105。解放 F12・総 41F。
+    u: { damage: 7, vx: 79, vy: -902, stun: 0.6, bkb: 70, kbg: 105, angleDeg: 85 },
+    // 下投げ 7% (ヒット 4% + 投げ 3%)・87°・BKB 50/KBG 88。解放 F16・総 45F。低%で下投げ→弱・ジョルトブロー・上Bへつながる。
+    d: { damage: 7, vx: 35, vy: -674, stun: 0.65, bkb: 50, kbg: 88, angleDeg: 87 },
+  },
+  joker: {
+    // 前 8%・45°・BKB 65/KBG 65 / 後 10%・131°・BKB 70/KBG 66 /
+    // 上 7%・90°・BKB 70/KBG 72 / 下 7%・79°・BKB 55/KBG 95 (UFD)。
+    // vx/vy は throwKbVelocity (state 版) で計算 (被害者マリオ・体重 98)。
+    f: { damage: 8, vx: 550, vy: -550, stun: 0.55, bkb: 65, kbg: 65, angleDeg: 45 },
+    b: { damage: 10, vx: -555, vy: -639, stun: 0.55, bkb: 70, kbg: 66, angleDeg: 131 },
+    u: { damage: 7, vx: 80, vy: -834, stun: 0.6, bkb: 70, kbg: 72, angleDeg: 90 },
+    d: { damage: 7, vx: 141, vy: -725, stun: 0.65, bkb: 55, kbg: 95, angleDeg: 79 },
+  },
 };
 const PUMMEL_DMG: Partial<Record<CharacterId, number>> = {
   krool: 1.6, kazuya: 3.4, steve: 1.5,
   // §14-6: ピカチュウ 1.0% / カービィ 1.0% / DK 1.6% / フォックス 1.0% /
   // クッパ 1.6% / ガノン 1.6% (UFD)。リンク・マリオは未指定 = 既定 1.3%。
   pikachu: 1.0, kirby: 1.0, donkeyKong: 1.6, fox: 1.0, bowser: 1.6, ganondorf: 1.6,
+  chrom: 1.3, // クロム パンメル 1.3% (UFD。既定値と同じだが明示する)。
+  littlemac: 1.0, // リトル・マック パンメル 1.0% (UFD)。
+  joker: 1.5, // ジョーカー パンメル 1.5% (UFD)。
 };
 /** DK の担ぎ投げ (本家 §14-6: 担ぎ前 12% / 担ぎ後 13% / 担ぎ上 12% / 担ぎ下 11%)。
     cargoCarry が立っている (運びながら投げる) ときだけこちらを使う。 */
@@ -7892,6 +8741,10 @@ const THROW_FRAMES: Partial<Record<CharacterId, Partial<Record<ThrowDir, { relea
   yoshi: { f: { releaseF: 15, actF: 40, totalF: 40 }, b: { releaseF: 20, actF: 44, totalF: 44 }, u: { releaseF: 13, actF: 44, totalF: 44 }, d: { releaseF: 18, actF: 44, totalF: 44 } }, // 下投げ解放F 25→18 (スクリプト＋DrakRoar。UFD 25 と食い違うため要確認)
   marth: { f: { releaseF: 15, actF: 32, totalF: 32 }, b: { releaseF: 16, actF: 45, totalF: 45 }, u: { releaseF: 13, actF: 45, totalF: 45 }, d: { releaseF: 16, actF: 43, totalF: 43 } }, // 解放F 前 18→15・後 19→16・下 20→16 (スクリプト＋DrakRoar。UFD と食い違うため要確認)。行動可能F 前 35→32・下 47→43 (DrakRoar FAF 32/43。UFD 総F 前 34・下 46 と食い違う)
   sephiroth: { f: { releaseF: 15, actF: 34, totalF: 34 }, b: { releaseF: 19, actF: 31, totalF: 31 }, u: { releaseF: 14, actF: 32, totalF: 32 }, d: { releaseF: 40, actF: 47, totalF: 47 } }, // 解放F 前 F15・後 F19・上 F14・下 F40 (UFD)。総F 前 34・後 31・上 32・下 47 (UFD)。
+  rob: { f: { releaseF: 11, actF: 24, totalF: 24 }, b: { releaseF: 12, actF: 27, totalF: 27 }, u: { releaseF: 58, actF: 82, totalF: 82 }, d: { releaseF: 50, actF: 76, totalF: 76 } }, // 解放F 前 F11・後 F12・上 F58・下 F50。actF = UFD 総F + 1 (前 23・後 26・上 81・下 75)。
+  chrom: { f: { releaseF: 15, actF: 32, totalF: 32 }, b: { releaseF: 8, actF: 45, totalF: 45 }, u: { releaseF: 13, actF: 45, totalF: 45 }, d: { releaseF: 16, actF: 42, totalF: 42 } }, // 解放F 前 F15・後 F8・上 F13・下 F16 (UFD)。actF = UFD 総F + 1 (前 31・後 44・上 44・下 41)。ドラフトの「UFDと一致」は FAF との 1F 差 (値は FAF)。
+  littlemac: { f: { releaseF: 17, actF: 46, totalF: 46 }, b: { releaseF: 19, actF: 49, totalF: 49 }, u: { releaseF: 12, actF: 42, totalF: 42 }, d: { releaseF: 16, actF: 46, totalF: 46 } }, // 解放F 前 F17・後 F19・上 F12・下 F16。actF = KH FAF + 1 (前 45・後 48・上 41・下 45)。
+  joker: { f: { releaseF: 9, actF: 30, totalF: 30 }, b: { releaseF: 14, actF: 40, totalF: 40 }, u: { releaseF: 16, actF: 38, totalF: 38 }, d: { releaseF: 23, actF: 41, totalF: 41 } }, // 解放F 前 F9・後 F14・上 F16・下 F23。actF = totalF (検証 E3)。
 };
 /** DK の通常投げのフレーム (UFD の投げ表: リリース F / 行動可能 F / 総 F)。
     行動可能 F = 投げ終わりに動けるまでの時間。releaseF で相手を放し、actF まで
@@ -8016,13 +8869,18 @@ function releaseThrow(state: MatchState, grabber: FighterState, victim: FighterS
   const damageBeforeThrow = victim.damage;
   victim.damage = Math.min(999, victim.damage + total);
   grabber.dealt += total;
+  addKoGauge(grabber, victim, total, false);
+  addRebelGauge(grabber, victim, total, false, state.fighters.length);
   victim.taken += total;
   if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += total;
   if (bury) {
-    // 埋め投げ (クルール下投げ 6%): 投げ前の%で (60+0.75p)/60 秒 埋める (本家)。
+    // 埋め投げ (クルール下投げ 5% / R.O.B. 下投げ 5%): 投げ前の%で埋める (本家)。
+    // クルール (60+0.75p)/60 秒、R.O.B. (30+0.4p)/60 秒。
     // 打ち上げない。相手は掴んだ側の足元に立ったまま埋まる (本家と同じ)。
     // (旧: 投げ後の%を使っており約 5.4F 過大評価だった)。
-    victim.buried = (60 + 0.75 * damageBeforeThrow) / 60;
+    victim.buried = grabber.charId === "rob"
+      ? (30 + 0.4 * damageBeforeThrow) / 60
+      : (60 + 0.75 * damageBeforeThrow) / 60;
     victim.vx = 0;
     victim.vy = 0;
     victim.grounded = true;
@@ -8237,7 +9095,7 @@ function clankEligibleAttack(f: FighterState, atk: NonNullable<FighterState["att
   if (spec?.projectile || beh === "thunder") return false;
   if (beh === "inhale" || beh === "handSlap" || beh === "stone" || beh === "elytra" || beh === "darkDive" || beh === "flyingSlam" || beh === "flameChoke" || beh === "heavensDoor" || beh === "falconDive" || beh === "counter" || beh === "raptorBoost" || beh === "eggLay" || beh === "eggRoll" || beh === "yoshiBomb" || beh === "minecart" || beh === "mine" || beh === "tnt" || beh === "summonBench" || beh === "fludd") return false;
   if (atk.kind === "dragonUppercut" || atk.kind === "gatesOfHell" || atk.kind === "rageDrive") return false;
-  const isRise = beh === "spinRise" || beh === "punchRise" || beh === "spinningKong" || beh === "finalCutter" || beh === "spinAttack" || beh === "fortress" || beh === "devilWings" || beh === "screwAttack"; // darkDive は上の除外で既に false
+  const isRise = beh === "spinRise" || beh === "punchRise" || beh === "spinningKong" || beh === "finalCutter" || beh === "spinAttack" || beh === "fortress" || beh === "devilWings" || beh === "screwAttack" || beh === "risingUppercut"; // darkDive は上の除外で既に false
   if (isRise || beh === "tornado") return false;
   return true;
 }
@@ -8401,7 +9259,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     f.diFlashT = Math.max(0, f.diFlashT - STEP);
     f.ledgeAnimT = Math.max(0, f.ledgeAnimT - STEP);
     // 空中滞在時間 (GAME_FEEL §4: 崖無敵式の a)。着地で 0 に戻し、崖の再つかみ回数もリセットする。
-    if (f.grounded) { f.airT = 0; f.ledgeRegrabs = 0; f.ledgeGrabbed = false; f.tetherGrabs = 0; f.launchSpeed = 0; f.groundTime += STEP; }
+    if (f.grounded) { f.airT = 0; f.ledgeRegrabs = 0; f.ledgeGrabbed = false; f.tetherGrabs = 0; f.launchSpeed = 0; f.groundTime += STEP; f.macJoltAirUsed = false; }
     else { f.airT += STEP; f.airTime += STEP; }
     f.jumpBuffer = Math.max(0, f.jumpBuffer - STEP);
     f.grabCooldown = Math.max(0, f.grabCooldown - STEP);
@@ -8544,6 +9402,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               damage: cp.damage, baseKb: cp.baseKb, growthKb: cp.growthKb, lift: cp.lift,
               dir: cp.dir, x: cp.x, y: cp.y, heavy: true, noCounter: true, staleKind: "downB",
               ignoreArmor: true,
+              // ジョーカー 反逆の守りの反撃は固定ふっとび (82・50°)。applyHit 側で
+              // fixedKb != null / angleDeg ?? 361 のガードがあるため、未指定の
+              // カウンター (テトラカーン等) には影響しない。
+              fixedKb: cp.fixedKb, angleDeg: cp.angleDeg,
             });
           }
         }
@@ -8583,6 +9445,50 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           }
           return true;
         });
+      }
+    }
+    // ジョーカー エイハ/エイガオンの呪い (本家): 間隔ごとに 1% (エイガオンは 1.5%)
+    // ずつ削る。ひるみ・ふっとびなし (flinchless)。呪いの削りでも反逆ゲージが
+    // 溜まる (addRebelGauge は flinchless 経路で呼ばれる)。
+    if (f.stocks > 0 && f.respawn <= 0 && f.eihaT > 0) {
+      f.eihaTickT -= STEP;
+      if (f.eihaTickT <= 0) {
+        f.eihaTickT += f.eihaIntervalF / 60;
+        const curseOwner = state.fighters.find((o) => o.id === f.eihaOwnerId);
+        if (curseOwner && curseOwner.stocks > 0 && curseOwner.respawn <= 0) {
+          applyHit(state, curseOwner, f, {
+            damage: f.eihaDmgPerTick, baseKb: 0, growthKb: 0, lift: 0,
+            dir: 1, x: f.x + f.w / 2, y: f.y + f.h * 0.5, heavy: false,
+            flinchless: true, fromProjectile: true, noCounter: true,
+            effect: "darkness",
+          });
+        }
+      }
+      f.eihaT = Math.max(0, f.eihaT - STEP);
+      if (f.eihaT <= 0) { f.eihaTickT = 0; f.eihaDmgPerTick = 0; f.eihaOwnerId = -1; }
+    }
+    // ジョーカー 反逆ゲージの受動上昇 (本家): 0.00925/F (3 分で満タン)。
+    // 復活台の上では溜まらない (platformT > 0)。アルセーヌ中は溜まらず、
+    // 残り時間が毎フレーム 1 ずつ減る (最大 1800F)。0 になると解除され、
+    // ゲージも 0 に戻る。召喚・解除時に 3F 無敵 (TODO・検証 E10: 3F は推定値)。
+    // tickOnce は 120Hz (STEP=1/120、1F = 2ティック) で回るため、1F あたりの
+    // 量は 1ティックあたり半分にする (2026-11-21 プローブで 2 倍速を検出)。
+    if (f.charId === "joker" && f.stocks > 0 && f.respawn <= 0) {
+      if (f.arsene) {
+        f.arseneT -= 0.5;
+        if (f.arseneT <= 0) {
+          f.arsene = false;
+          f.arseneT = 0;
+          f.rebelGauge = 0;
+          f.invuln = Math.max(f.invuln, 3 / 60);
+        }
+      } else if (f.platformT <= 0 && f.rebelGauge < 100) {
+        f.rebelGauge = Math.min(100, f.rebelGauge + 0.00925 / 2);
+        if (f.rebelGauge >= 100) {
+          f.arsene = true;
+          f.arseneT = 1800;
+          f.invuln = Math.max(f.invuln, 3 / 60);
+        }
       }
     }
     // ---- 入力バッファ (本家は 9F = 0.15s。GAME_FEEL §2): 攻撃・シールド・つかみのエッジを覚える。
@@ -8728,6 +9634,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.koKind = null; // 復活完了 (KO 種別をクリア)
         // 片翼の天使: 復活したら再発動の禁止を解除する (発動%は次のティックで再抽選)。
         if (f.charId === "sephiroth") f.wingedUsedThisStock = false;
+        // ジョーカー 反逆ゲージ (本家): 復活時に +20。ストック差でビハインド時は
+        // 2 差 +25 / 3 差以上 +30 (最大の相手ストック − 自分のストックで判定)。
+        if (f.charId === "joker" && !f.arsene && f.rebelGauge < 100) {
+          const maxOppStocks = Math.max(...state.fighters.filter((o) => o.id !== f.id).map((o) => o.stocks));
+          const behind = maxOppStocks - f.stocks;
+          f.rebelGauge = Math.min(100, f.rebelGauge + (behind >= 3 ? 30 : behind === 2 ? 25 : 20));
+        }
         // 復活台 (S-RP2。本家): 復活したら台の上で最大 5 秒待機できる。
         // 復活無敵はフル 2.0 秒で付く (§32/§49B)。台の上では待機時間に
         // 応じて短縮される値 (S-RP3: 最初の 120F は減衰なし、以後 0.5 倍で
@@ -9346,11 +10259,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if ((ta.t + 1e-9) * 60 >= ta.actF) f.throwAnim = null;
       }
     }
-    let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.skullCharging && f.punchCancelT <= 0 && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.flareCharging && !f.shadowFlareCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.tripT <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0;
+    let canActBase = f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.skullCharging && f.punchCancelT <= 0 && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.flareCharging && !f.shadowFlareCharging && !f.gyroCharging && !f.chromFlareCharging && !f.macLungeCharging && !f.helpless && f.landingLag <= 0 && f.jumpSquat <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.tripT <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0;
     let canAct = canActBase && f.shieldDrop <= 0;
     const attacking = !!f.attack;
     const def = f.attack ? attackDefOf(f, f.attack.kind) : null;
-    const moveScale = f.punchCharging || f.skullCharging || f.samusCharging || f.fluddCharging || f.linkBowCharging || f.shieldBreakerCharging || f.flareCharging || f.shadowFlareCharging || f.smashCharge ? 0 : def && f.attack ? def.moveScale : 1;
+    const moveScale = f.punchCharging || f.skullCharging || f.samusCharging || f.fluddCharging || f.linkBowCharging || f.shieldBreakerCharging || f.flareCharging || f.shadowFlareCharging || f.gyroCharging || f.chromFlareCharging || f.macLungeCharging || f.smashCharge ? 0 : def && f.attack ? def.moveScale : 1;
 
     // ---- 回避 (シールドを押した瞬間の入力で決まる) ----
     // フレームデータはキャラ別 (本家準拠)。無敵は開始数F後から付くため、
@@ -9737,6 +10650,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             pushStaleOnce(f, "pummel", state.frame);
             victim.damage = Math.min(999, victim.damage + pummelDmg);
             f.dealt += pummelDmg;
+            addKoGauge(f, victim, pummelDmg, false);
+            addRebelGauge(f, victim, pummelDmg, false, state.fighters.length);
             victim.taken += pummelDmg;
             if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += pummelDmg;
             victim.hitlag = Math.max(victim.hitlag, 0.05);
@@ -9789,6 +10704,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           pushStaleOnce(f, "pummel", state.frame);
           victim.damage = Math.min(999, victim.damage + pummelDmg);
           f.dealt += pummelDmg;
+          addKoGauge(f, victim, pummelDmg, false);
+          addRebelGauge(f, victim, pummelDmg, false, state.fighters.length);
           victim.taken += pummelDmg;
           if (victim.charId === "kazuya" && victim.rage) victim.rageTaken += pummelDmg;
           victim.hitlag = Math.max(victim.hitlag, 0.05);
@@ -10161,7 +11078,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.jumpFromTap = false;
         f.pendingAerial = null;
         jumpCancelled = true;
-        if (f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.skullCharging && f.punchCancelT <= 0 && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.flareCharging && !f.shadowFlareCharging && !f.helpless && f.landingLag <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.tripT <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0) {
+        if (f.hitstun <= 0 && !dizzy && f.tauntT <= 0 && !grabbing && !f.punchCharging && !f.skullCharging && f.punchCancelT <= 0 && !f.samusCharging && !f.fluddCharging && !f.linkBowCharging && !f.shieldBreakerCharging && !f.flareCharging && !f.shadowFlareCharging && !f.gyroCharging && !f.chromFlareCharging && !f.macLungeCharging && !f.helpless && f.landingLag <= 0 && f.grabStartup <= 0 && f.grabWhiff <= 0 && f.downed <= 0 && f.tripT <= 0 && f.crumple <= 0 && f.getupAttackT <= 0 && f.crouchDashT <= 0 && !f.steveFreefall && f.techLockT <= 0 && !f.throwAnim && f.buryEscapeT <= 0 && f.ledgeClimbLockT <= 0) {
           canActBase = true;
           canAct = f.shieldDrop <= 0;
         }
@@ -10573,6 +11490,158 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
     }
 
+    // ---- R.O.B. のジャイロのため (本家): 下Bでチャージ開始 (6Fでチャージ状態へ)。
+    // もう一度下Bか攻撃ボタンで発射。シールド・つかみ・ジャンプ・方向で中断して温存。
+    // フルチャージ (92F) で自動キャンセル (ため量は保持)。
+    if (f.charId === "rob" && f.gyroCharging) {
+      const cancel =
+        (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
+        (input.left && !f.prevLeft) || (input.right && !f.prevRight) ||
+        (input.up && !f.prevUp) || (input.down && !f.prevDown);
+      const firePress = (input.special && !f.prevSpecial) || (input.attack && !f.prevAttack);
+      if (cancel) {
+        f.gyroCharging = false;
+        f.gyroPreChargeT = 0;
+      } else if (firePress) {
+        f.gyroCharging = false;
+        f.gyroPreChargeT = 0;
+        const c = Math.min(1, f.gyroChargeF / 92);
+        f.gyroChargeF = 0;
+        f.attack = { kind: "downB", t: 0, hits: false, behavior: "gyro", grounded: f.grounded, charge: c };
+      } else if (f.gyroPreChargeT > 0) {
+        f.gyroPreChargeT = Math.max(0, f.gyroPreChargeT - STEP);
+      } else if (input.special) {
+        f.gyroChargeF = Math.min(92, f.gyroChargeF + STEP * 60);
+        if (f.gyroChargeF >= 92) {
+          f.gyroCharging = false;
+          f.gyroPreChargeT = 0;
+        }
+      }
+    }
+
+    // ---- リトル・マック KOゲージ (本家 Power Meter): NB で B を押した瞬間に空になる。
+    // ヒットストゥン中など行動不能時に B を連打しても減る。行動可能なときは
+    // 開始分岐側で KOアッパーカット発動と同時に空にするため、ここでは行動不能時のみ処理する。
+    // (行動可能時にここで空にすると specialDefOf の置き換えが消えて通常ラッシュになるため、
+    //  開始分岐が走る条件 — attack なし・ヒットストゥンなし等 — では処理しない。)
+    if (f.charId === "littlemac" && f.koGauge >= 100 && input.special && !f.prevSpecial &&
+        !input.up && !input.down && !input.left && !input.right &&
+        !f.attack && (f.hitstun > 0 || f.tumble || f.downed > 0 || f.crumple > 0 || f.grabbedBy != null)) {
+      f.koGauge = 0;
+      f.koGaugeMaxT = 0;
+    }
+
+    // ---- クロムのフレアブレードのため (本家 SmashWiki「Chrom (SSBU)/Neutral special」):
+    // B 長押しでため続け、離すと発射する。ためはキャンセル不可
+    // (SmashWiki「Charge」表: Shield-cancellable? No)。11F の前ラグの後に
+    // チャージが始まり、240F でフルチャージ・自動発射。ため中は向きを変えられる
+    // (19F かけて振り向き、連続ターンは 5F 間隔)。ため量は発射で 0 に戻る
+    // (シールドブレイカーと違い蓄積しない)。
+    if (f.charId === "chrom" && f.chromFlareCharging) {
+      if (f.chromFlarePreChargeT > 0) {
+        f.chromFlarePreChargeT = Math.max(0, f.chromFlarePreChargeT - STEP);
+      } else if (input.special) {
+        f.chromFlareChargeF = Math.min(240, f.chromFlareChargeF + STEP * 60);
+        // ため中の向き変更 (本家): 逆方向を押し続けると 19F かけて振り向く。
+        // 振り向き中もチャージは続く。次の振り向きまで 5F の間隔が必要。
+        if (f.chromFlareTurnT > 0) {
+          f.chromFlareTurnT -= STEP * 60;
+          if (f.chromFlareTurnT <= 0) {
+            f.chromFlareTurnT = 0;
+            f.facing = (f.facing * -1) as 1 | -1;
+            f.chromFlareTurnCd = 5;
+          }
+        } else if (f.chromFlareTurnCd > 0) {
+          f.chromFlareTurnCd -= STEP * 60;
+        } else if ((input.left && f.facing === 1) || (input.right && f.facing === -1)) {
+          f.chromFlareTurnT = 19;
+        }
+        if (f.chromFlareChargeF >= 240) {
+          // フルチャージで自動発射 (本家: Automatically activates at full charge)。
+          f.chromFlareCharging = false;
+          f.chromFlarePreChargeT = 0;
+          f.chromFlareTurnT = 0;
+          f.chromFlareTurnCd = 0;
+          f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "flareBlade", grounded: f.grounded, charge: 240 };
+          f.chromFlareChargeF = 0;
+        }
+      } else {
+        // B を離したら発射する (ため量をスナップショットして 0 に戻す)。
+        f.chromFlareCharging = false;
+        f.chromFlarePreChargeT = 0;
+        f.chromFlareTurnT = 0;
+        f.chromFlareTurnCd = 0;
+        const cF = f.chromFlareChargeF;
+        f.chromFlareChargeF = 0;
+        f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "flareBlade", grounded: f.grounded, charge: cF };
+      }
+    }
+
+    // ---- リトル・マックのストレートラッシュのため (本家):
+    // B 長押しでため続け、離すと発射する。ためは保持不可 (毎回 0 から)。
+    // 最小ため 32F (32F 未満で離すと、32F までため続けてから発射する)。
+    // 119F でフルチャージ・自動発射 (発射 F4 を含め F123)。ため中は向きを変えられる
+    // (反転は即時。19F かけて振り向く本家とは近似が違うため TODO)。
+    // シールドでためをキャンセルできる (本家)。
+    if (f.charId === "littlemac" && f.macLungeCharging) {
+      if (input.shield) {
+        // シールドキャンセル (本家): ためを失って行動可能に戻る。
+        f.macLungeCharging = false;
+        f.macLungeChargeF = 0;
+        f.macLungeFireAtMin = false;
+      } else if (f.macLungeFireAtMin) {
+        // 早期離し: 32F までため続けてから発射する (最小ため 32F)。
+        f.macLungeChargeF = Math.min(119, f.macLungeChargeF + STEP * 60);
+        if (f.macLungeChargeF >= 32) {
+          f.macLungeCharging = false;
+          f.macLungeChargeF = 0;
+          f.macLungeFireAtMin = false;
+          f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "straightLunge", grounded: f.grounded, charge: 0 };
+          f.fastFall = false;
+        }
+      } else if (input.special) {
+        f.macLungeChargeF = Math.min(119, f.macLungeChargeF + STEP * 60);
+        // ため中の向き変更 (本家: 反転可)。即時反転で近似する (TODO: 本家は 19F かけて振り向く)。
+        if ((input.left && f.facing === 1) || (input.right && f.facing === -1)) {
+          f.facing = (f.facing * -1) as 1 | -1;
+        }
+        if (f.macLungeChargeF >= 119) {
+          // フルチャージで自動発射 (本家: F123 で自動発動)。
+          f.macLungeCharging = false;
+          f.macLungeChargeF = 0;
+          f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "straightLunge", grounded: f.grounded, charge: 1 };
+          f.fastFall = false;
+        }
+      } else {
+        // B を離したら発射する (ため量をスナップショットして 0 に戻す)。
+        // 32F 未満の離しは最小ためまで待つ (macLungeFireAtMin)。
+        if (f.macLungeChargeF < 32) {
+          f.macLungeFireAtMin = true;
+        } else {
+          const c = Math.min(1, (f.macLungeChargeF - 32) / 87);
+          f.macLungeCharging = false;
+          f.macLungeChargeF = 0;
+          f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "straightLunge", grounded: f.grounded, charge: c };
+          f.fastFall = false;
+        }
+      }
+    }
+
+    // ---- R.O.B. のロボビーム自動チャージ (本家): 未使用で放置すると 160F で
+    // ロボビーム、860F でスーパーロボビームに強化。発射でリセット。
+    if (f.charId === "rob" && f.stocks > 0 && f.respawn <= 0) {
+      f.robBeamT = Math.min(900 / 60, f.robBeamT + STEP);
+    }
+    // ---- R.O.B. のロボバーナー燃料の地上回復 (本家): 地上で約 90F (1.5秒) で全回復。
+    if (f.charId === "rob" && f.grounded && f.respawn <= 0) {
+      f.robFuel = Math.min(1, f.robFuel + STEP / 1.5);
+    }
+    // ---- リトル・マック KOゲージの猶予タイマー (本家): MAX から 240F を数える。
+    // 240F を過ぎてからタンブルさせられるとゲージ消失 (applyHit 側で判定)。
+    if (f.charId === "littlemac" && f.koGauge >= 100) {
+      f.koGaugeMaxT += STEP * 60;
+    }
+
     // ---- スマッシュのため ----
     if (f.smashCharge) {
       const sc = f.smashCharge;
@@ -10822,6 +11891,14 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       f.attackBuffer = 0;
       f.holdUsedAttack = true;
       throwHeldCrown(state, f);
+    }
+
+    // ---- 拾ったジャイロを投げる (本家: 投げアイテム。攻撃を押すと投げる。
+    // 地上でも空中でも投げられる。王冠と違い空中投げも可) ----
+    if (f.heldGyroOf != null && canAct && !busyAttack && f.attackBuffer > 0 && !attacking && !shielding && !f.smashCharge) {
+      f.attackBuffer = 0;
+      f.holdUsedAttack = true;
+      throwHeldGyro(state, f);
     }
 
     // ---- 通常攻撃の開始 ----
@@ -11203,6 +12280,28 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             f.shieldBreakerCharging = true;
             f.shieldBreakerAngle = 0;
           }
+        } else if (spec.behavior === "flareBlade") {
+          // フレアブレード (本家): B 長押しでため、離すと発射。ためは蓄積しない
+          // (毎回 0 から)。11F の前ラグの後にチャージが始まる (ティック側)。
+          f.chromFlareCharging = true;
+          f.chromFlareChargeF = 0;
+          f.chromFlarePreChargeT = 11 / 60;
+          f.chromFlareTurnT = 0;
+          f.chromFlareTurnCd = 0;
+        } else if (spec.behavior === "koUppercut") {
+          // KOアッパーカット (本家): ゲージMAX時に NB を押すと即発動する。
+          // Bボタンを押した時点でゲージは空になる (Power Meter)。
+          f.koGauge = 0;
+          f.koGaugeMaxT = 0;
+          f.attack = { kind, t: 0, hits: false, behavior: "koUppercut", grounded: f.grounded };
+          f.fastFall = false;
+        } else if (spec.behavior === "straightLunge") {
+          // ストレートラッシュ (本家): B 長押しでため、離すと発射。ためは保持不可
+          // (毎回 0 から)。ゲージMAX中にため始めても、その回の発射は通常のラッシュ
+          // のまま (specialDefOf は macLungeCharging 中は置き換えない)。
+          f.macLungeCharging = true;
+          f.macLungeChargeF = 0;
+          f.macLungeFireAtMin = false;
         } else if (spec.behavior === "fludd") {
           // F.L.U.D.D. (C-MA1): フルチャージ時は即発射する。ためが足りなければ
           // ため状態に入る (離すと発射)。ため状態に入るまで 19F の前ラグがある。
@@ -11222,6 +12321,22 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // シャドウフレア (本家): 溜め式。離してからサージが出現する。
           f.shadowFlareCharging = true;
           f.shadowFlareChargeF = 0;
+        } else if (spec.behavior === "gyro") {
+          // ジャイロ (本家): ため量が残っていれば発射。なければチャージ開始。
+          // 既にジャイロが出ている (拾える状態・飛んでいる・持っている) 場合は
+          // 失敗モーション (総 60F。KH FAF 61)。
+          if (f.gyroChargeF > 0) {
+            const c = Math.min(1, f.gyroChargeF / 92);
+            f.gyroChargeF = 0;
+            f.attack = { kind, t: 0, hits: false, behavior: "gyro", grounded: f.grounded, charge: c };
+            f.fastFall = false;
+          } else if (robGyroActive(state, f)) {
+            f.attack = { kind, t: 0, hits: false, behavior: "gyro", grounded: f.grounded, fail: true };
+            f.fastFall = false;
+          } else {
+            f.gyroCharging = true;
+            f.gyroPreChargeT = 6 / 60;
+          }
         } else if (spec.behavior === "hammer" && f.charId === "kirby") {
           // ハンマーフリップ (K-33。本家: 横Bでために入る。離すと振る。ため量は
           // 保持できないため、再押しで即発射する分岐は要らない)。ため中の再押し
@@ -11240,6 +12355,19 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // TNT: 素材 50 ポイント分がないと出せない (本家 §3)。15F の失敗モーション。
           f.attack = { kind, t: 0, hits: false, behavior: "tnt", grounded: f.grounded, fail: true };
           f.fastFall = false;
+        } else if (spec.behavior === "joltHaymaker") {
+          // ジョルトブロー (本家): 空中では 1 回のみ (着地・崖つかみまで再使用不可)。
+          if (!f.grounded && f.macJoltAirUsed) {
+            // 入力は無視する (何もしない)。
+          } else {
+            if (!f.grounded) f.macJoltAirUsed = true;
+            f.attack = { kind, t: 0, hits: false, behavior: "joltHaymaker", grounded: f.grounded };
+            f.fastFall = false;
+            // Bリバース (本家: 横Bは反転可)。入力と逆を向いていたら反転する。
+            if ((input.left && f.facing === 1) || (input.right && f.facing === -1)) {
+              f.facing = (f.facing * -1) as 1 | -1;
+            }
+          }
         } else if (kind === "sideB" && f.sideBLocked) {
           // デビルウィングス後は着地まで横B不可 (K-NEW-7。本家)。入力は無視する。
         } else {
@@ -11296,7 +12424,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           }
           // タマゴ投げ (NEW_CHARS N6): 空中で何度でも使える (本家: 使用後に
           // ヘルプレスにならない)。上Bとして消費しない。
-          if (kind === "upB" && spec.behavior !== "eggThrow") f.upBUsed = true;
+          // ロボバーナーは使用後に無力化にならない (本家: 空中攻撃・空中回避・
+          // 残燃料での再使用が可能)。upBUsed を立てない。
+          if (kind === "upB" && spec.behavior !== "eggThrow" && spec.behavior !== "roboBurner") f.upBUsed = true;
           // デビルウィングス後は着地まで横B不可 (K-NEW-7。本家)。着地・崖つかみ・
           // つかみ・復帰時に解除する (upBUsed を消す場所と同じ)。
           if (kind === "upB" && spec.behavior === "devilWings") f.sideBLocked = true;
@@ -11410,7 +12540,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         atk.toolSpent = true;
         steveSpendToolOnAttack(f, atk.kind);
       }
-      const isRise = beh === "spinRise" || beh === "punchRise" || beh === "spinningKong" || beh === "finalCutter" || beh === "spinAttack" || beh === "fortress" || beh === "devilWings" || beh === "darkDive" || beh === "screwAttack";
+      const isRise = beh === "spinRise" || beh === "punchRise" || beh === "spinningKong" || beh === "finalCutter" || beh === "spinAttack" || beh === "fortress" || beh === "devilWings" || beh === "darkDive" || beh === "screwAttack" || beh === "roboBurner" || beh === "risingUppercut";
       // 多段ヒット (本家 §14-2) の技は構造化された hits で判定するため、汎用の
       // 上昇系・トルネードの多段チックと単発判定から外す。
       const multiHits = d.hits;
@@ -11424,7 +12554,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // マルスのカウンター (構えのみ)・タマゴ産み (つかみ判定)・タマゴ転がし・
       // ヨッシーボム (専用の跳び・落下ヒット)・ラプターブースト (接触後 6F 遅れの
       // ヒット) も汎用の近接ヒットは使わない (NEW_CHARS)。
-      const hasMelee = !isMulti && !multiHits && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && beh !== "elytra" && beh !== "darkDive" && beh !== "flyingSlam" && beh !== "flameChoke" && beh !== "heavensDoor" && beh !== "falconDive" && beh !== "counter" && beh !== "raptorBoost" && beh !== "eggLay" && beh !== "eggRoll" && beh !== "yoshiBomb" && beh !== "minecart" && beh !== "mine" && beh !== "tnt" && beh !== "summonBench" && beh !== "fludd" && !isProjectileOnly && atk.kind !== "dragonUppercut" && atk.kind !== "gatesOfHell" && atk.kind !== "rageDrive";
+      const hasMelee = !isMulti && !multiHits && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && beh !== "elytra" && beh !== "darkDive" && beh !== "flyingSlam" && beh !== "flameChoke" && beh !== "heavensDoor" && beh !== "falconDive" && beh !== "counter" && beh !== "raptorBoost" && beh !== "eggLay" && beh !== "eggRoll" && beh !== "yoshiBomb" && beh !== "minecart" && beh !== "mine" && beh !== "tnt" && beh !== "summonBench" && beh !== "fludd" && beh !== "gun" && beh !== "grapplingHook" && beh !== "rebelsGuard" && beh !== "tetrakarn" && !isProjectileOnly && atk.kind !== "dragonUppercut" && atk.kind !== "gatesOfHell" && atk.kind !== "rageDrive";
       // スーパーアーマー (本家 §14-3): 窓の間だけ f.armor を立て、窓を過ぎたら null に
       // 戻す (UI は f.armor の有無で白い輪郭を描く)。攻撃が終わったら上の backstop で消える。
       f.armor = armorAt(f, (atk.t + 1e-9) * 60);
@@ -11454,6 +12584,14 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 0.05 固定だと短い窓 (マルス 2F) が 3F 伸びてしまうため、窓の残り時間ちょうどを入れる。
       if (beh === "counter" && f.charId === "marth" && frame >= 5 && frame < 7) f.invuln = Math.max(f.invuln, (7 - frame) / 60);
       if (beh === "counter" && f.charId === "krool" && frame >= 4 && frame < 16) f.invuln = Math.max(f.invuln, (16 - frame) / 60);
+      if (beh === "counter" && f.charId === "chrom" && frame >= 7 && frame < 10) f.invuln = Math.max(f.invuln, (10 - frame) / 60); // クロム構え無敵 F7-9 (UFD。マルス F5-6 とは別)。
+      if (beh === "counter" && f.charId === "littlemac" && frame >= 4 && frame < 6) f.invuln = Math.max(f.invuln, (6 - frame) / 60); // スリッピングカウンター構え無敵 F4-5 (UFD。マルス F5-6・クロム F7-9 とは別)。
+      // テトラカーン構えの全体無敵 F3-4 (本家)。反逆の守りには構え無敵はない
+      // (反撃だけが無敵)。反射窓 F1-29 は reflectWindow で処理する。
+      if (beh === "tetrakarn" && frame >= 3 && frame < 5) f.invuln = Math.max(f.invuln, (5 - frame) / 60);
+      // ジョルトブロー無敵 F1-3 (UFD)。脚無敵 F4-17 はエンジンに脚だけの無敵の
+      // 表現がないため未実装 (TODO)。全身無敵 F4-17 にするのは誤りのため付けない。
+      if (beh === "joltHaymaker" && frame >= 1 && frame < 4) f.invuln = Math.max(f.invuln, (4 - frame) / 60);
       // フォックスのリフレクター (MOVE_ASSIGN P1-19・UFD): 無敵 F2-3 (発生 4F の前)。
       // カウンターと同じく短い窓のため、窓の残り時間ちょうどを入れる。
       if (beh === "reflector" && f.charId === "fox" && frame >= 2 && frame < 4) f.invuln = Math.max(f.invuln, (4 - frame) / 60);
@@ -11751,6 +12889,18 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (C-M10。本家: 上昇後にしばらく滞空してから落下する)。
       // 判定終了後の 8F は滞空 (vy=0)。地上では滞空しない。
       if (beh === "dolphinSlash" && !inActive && frame > 11 && frame <= 20 && !f.grounded) f.vy = 0;
+      // ソアリングスラッシュ (クロム上B。本家): F10-53 は上昇する (上昇速度は
+      // upBRiseSpeed。-500px/s は仮置き)。F54 から下降し、下降ヒットが出る。
+      // 上昇中はほぼ横移動なし (attackDefOf で moveScale 0)。
+      if (beh === "soaringSlash" && frame >= 10 && frame < 54) {
+        f.vy = upBRiseSpeed(f, beh);
+      }
+      // フレアブレードの自傷 (本家): フルチャージ時のみ、離して 10F 目に 10% の
+      // 自傷ダメージ (ふっとび・ヒットストゥンはない)。1 回だけ。
+      if (beh === "flareBlade" && (atk.charge ?? 0) >= 240 && frame >= 10 && !atk.flareRecoilDone) {
+        atk.flareRecoilDone = true;
+        f.damage += 10;
+      }
       // ブレードダッシュ (本家): 方向転換は F19 まで。判定中 (F25-28) から
       // エイム方向へ突進する。地上版は端で止まる。空中版は下を押すと台をすり抜ける。
       // 18F ホールドでオクタスラッシュへ (多段 F36-50 もエイム方向へ進む)。
@@ -11779,6 +12929,91 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           }
           if (!f.grounded && f.bladeDashAimY > 0.5) f.dropThrough = Math.max(f.dropThrough, 0.3);
         }
+      }
+      // ロボバーナー (本家): 燃料がある間だけ上昇する。B を離すか燃料が切れると終了し、
+      // 無力化にならない (空中攻撃・空中回避・再使用が可能)。地上発動時は F2-4 無敵・
+      // F1-24 つかみ無効。上昇速度 -500px/s は未確認の仮置き (TODO)。
+      if (beh === "roboBurner") {
+        if (inActive) {
+          f.robFuel = Math.max(0, f.robFuel - STEP);
+          if (f.robFuel <= 0) {
+            f.attack = null;
+          } else if (frame > 10 && !input.special) {
+            // B を離したらバーナーを止める (本家: ボタンで制御)。
+            f.attack = null;
+          }
+          // 地上発動時の無敵・つかみ無効 (UFD: 地上 F2-4 無敵・F1-24 つかみ無効)。
+          if (atk.grounded) {
+            if (frame >= 2 && frame <= 4) f.invuln = Math.max(f.invuln, 0.05);
+            if (frame >= 1 && frame <= 24) f.grabImmune = Math.max(f.grabImmune, 0.05);
+          }
+        }
+      }
+      // ジョーカー 反逆の守り (本家): B を押し続けると最大 60F まで構えが延びる。
+      // 最小使用は総 52F。構えが延びると totalOverride で技全体が延びる。
+      if (beh === "rebelsGuard" && input.special && frame >= 3 && frame < 60) {
+        atk.totalOverride = (frame + 33) / 60;
+      }
+      // アームローター (本家): 連打で多段が増える (最大 5 連打・総 107F)。
+      // B の再押しごとに 1 段追加し、〆と総Fを 5F ずつ延ばす。
+      // hits と反射窓は attackDefOf が armRotorMash から組み立てる。
+      if (beh === "armRotor" && input.special && !f.prevSpecial && frame >= 13 && frame <= 37) {
+        const m = Math.min(5, (f.armRotorMash ?? 0) + 1);
+        f.armRotorMash = m;
+        atk.totalOverride = (m === 5 ? 107 : 85 + 5 * m) / 60;
+      }
+      // ジョーカー グラップリングフック (本家):
+      // 地上版はコマンドつかみ式の投げ (11%・78°)。投げは
+      // executeCommandGrabThrow で行う。地上投げの総Fは未確認
+      // (UFD 23 vs KH FAF 29)。投げはキャリー 5F 後に実行され、技全体の
+      // 総 59F に含まれるため、ここでは数値化しない (TODO・要確認)。
+      if (beh === "grapplingHook" && !f.arsene && (atk.grounded ?? f.grounded) && inActive && !f.commandGrab && !atk.hits) {
+        const gv = tryCommandGrabConnect(f, state, d.radius, 5 / 60);
+        if (gv) {
+          // 掴みヒット自体にダメージはない (投げで 11%)。applyHit は通さない。
+          // 投げ後に inActive の残りで再掴みしないよう hits を立てる
+          // (tryCommandGrabConnect はヒットストゥンを見ないため。2026-11-21
+          // プローブで 2 回投げ (22%) を検出)。
+          atk.hits = true;
+        }
+      }
+      if (beh === "grapplingHook" && !f.arsene && (atk.grounded ?? f.grounded) && f.commandGrab && f.commandGrab.carryT <= 0) {
+        executeCommandGrabThrow(state, f);
+      }
+      // 空中版: つかめず攻撃 5% F20-23 + F12 からテザーで崖につかまる。
+      if (beh === "grapplingHook" && !f.arsene && !(atk.grounded ?? f.grounded) && inActive && !atk.hits && frame >= 20 && frame < 24) {
+        const hookVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && o.grabbedBy == null && o.swallowed == null);
+        if (hookVictim) {
+          const hookCx = f.x + f.w / 2;
+          const hookCy = f.y + f.h * 0.5;
+          if (circleHitsBox(hookCx, hookCy, d.radius, hookVictim)) {
+            atk.hits = true;
+            applyHit(state, f, hookVictim, {
+              damage: 5, baseKb: 460, growthKb: 1.48, lift: 120,
+              dir: f.facing, x: hookCx, y: hookCy, heavy: false,
+              angleDeg: 55, staleKind: "upB",
+            });
+          }
+        }
+      }
+      if (beh === "grapplingHook" && !f.arsene && !(atk.grounded ?? f.grounded) && frame >= 12 && !f.tether) {
+        // テザー (本家): F12 から崖につかまる。サムスのテザーと同じ到達範囲
+        // (横 220px・縦 160px。ジョーカーの到達範囲は未確認のためサムス流用。TODO)。
+        const main = mainPlatform(state);
+        if (main) {
+          const edgeX = f.x + f.w / 2 < main.x + main.w / 2 ? main.x : main.x + main.w;
+          const edgeY = main.y;
+          const dx = Math.abs((f.x + f.w / 2) - edgeX);
+          const dy = Math.abs((f.y + f.h * 0.5) - edgeY);
+          if (dx <= 220 && dy <= 160) {
+            f.tether = { t: 0, tx: edgeX, ty: edgeY };
+          }
+        }
+      }
+      // アルセーヌ版 反逆の翼 (本家): 攻撃判定なし。F1-25 に上昇する。
+      // 無敵は上の invuln 欄 (F1-25 地上 / F3-25 空中) で付ける。
+      if (beh === "grapplingHook" && f.arsene && frame >= 1 && frame < 26) {
+        f.vy = upBRiseSpeed(f, beh);
       }
       // ファルコンダイブ (コマンドつかみ): 判定中は上昇しながら前方の相手を掴む。
       // 掴みヒットは 5%。投げ 13% は executeCommandGrabThrow で行う。
@@ -12550,6 +13785,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         }
       } else if (beh === "dashHit" && inActive) {
         f.vx = f.facing * (f.charId === "pikachu" ? 880 : 780);
+      } else if (beh === "joltHaymaker" && frame >= 1 && frame < 32) {
+        // ジョルトブロー (本家): 突進パンチ。F1-31 の間前方へ突進する。
+        // 速度の数値なし (「fair distance」) のためラプターブースト相当の 780px/s を仮置き (TODO)。
+        f.vx = f.facing * 780;
       }
       // リフレクター (C-F13。本家): B を押し続ける限り継続し、離すと
       // 終了する。保持中は判定窓 (F3–28) をループして反射し続ける。
@@ -12864,6 +14103,32 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             });
             if ((atk.blasterShots ?? 0) >= 3) atk.spawned = true;
           }
+        } else if (spec.behavior === "gun") {
+          // ジョーカー ガン (本家): 素は 1 発 (F12)、アルセーヌは 3 発
+          // (F12/18/24)。弾は貫通・間接・反射不可。ダメージは距離で減衰する
+          // (素 5/3/1%、アルセーヌ 1 発目 6/3/1%・2・3 発目 2/1.5/1%)。
+          // 弾速 1150px/s・距離帯 200/500px は未確認の仮置き (TODO)。
+          // ダッシュ/ジャンプ/スピン/下向きの派生は未実装 (TODO)。
+          const gunShots = f.arsene ? 3 : 1;
+          const gunShotFrame = (d.startupF ?? 12) + 6 * (atk.gunShots ?? 0);
+          if (frame >= gunShotFrame && (atk.gunShots ?? 0) < gunShots) {
+            const shotIdx = atk.gunShots ?? 0;
+            atk.gunShots = shotIdx + 1;
+            const isArseneShot1 = f.arsene && shotIdx === 0;
+            spawnProjectile(state, f, "bullet", {
+              damage: isArseneShot1 ? 6 : f.arsene ? 2 : 5,
+              baseKb: isArseneShot1 ? 369 : f.arsene ? 0 : 99,
+              growthKb: isArseneShot1 ? 1.51 : f.arsene ? 0 : 1.98,
+              lift: spec.lift,
+              vx: f.facing * 1150, radius: spec.radius,
+              life: 1.0, gravity: 0, staleKind: "neutralB",
+              reflectable: false, pierce: true,
+              dmgMid: isArseneShot1 ? 3 : f.arsene ? 1.5 : 3,
+              dmgFar: 1,
+              angleDeg: spec.angleDeg,
+            });
+            if ((atk.gunShots ?? 0) >= gunShots) atk.spawned = true;
+          }
         } else if (spec.projectile) {
           if (spec.behavior === "bomb" && f.charId === "link" && atk.bombDetonate) {
             // リモートボムの手動起爆 (C-L2。本家: もう一度下Bで起爆。爆発 F12-13)。
@@ -12885,6 +14150,29 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               damage: Math.floor(4 + 8 * c), baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
               vx: f.facing * (950 + 2550 * c), radius: spec.radius, life: 46 / 60, gravity: spec.projGravity ?? 60,
               staleKind: "neutralB", hitlagMult: 0.8,
+            });
+          } else if (spec.behavior === "eiha") {
+            // ジョーカー エイハ/エイガオン (本家): 呪いの弾。接触 1.0% の後、
+            // 1F 後に爆発 (エイハ 2.0%・エイガオンは多段 0.5%×3 + 〆 2.5%)。
+            // 爆発・呪いの付与は接触時のトリガー (updateProjectiles) が行う。
+            // 弾速 600px/s・寿命 2.5 秒は未確認の仮置き (TODO)。
+            atk.spawned = true;
+            const arseneEiha = f.arsene;
+            spawnProjectile(state, f, "eiha", {
+              damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
+              vx: f.facing * 600, radius: spec.radius,
+              life: 2.5, gravity: 0, staleKind: "sideB",
+              effect: "darkness",
+              angleDeg: spec.angleDeg,
+              blastRadius: arseneEiha ? 110 : 90,
+              explodeStages: arseneEiha ? [
+                { delayF: 1, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
+                { delayF: 6, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
+                { delayF: 11, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
+                { delayF: 16, damage: 2.5, baseKb: 662, growthKb: 1.79, angleDeg: 73 },
+              ] : [
+                { delayF: 1, damage: 2.0, baseKb: 309, growthKb: 3.17, angleDeg: 75 },
+              ],
             });
           } else {
           atk.spawned = true;
@@ -12919,6 +14207,41 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               angleDeg: 361, effect: "darkness",
               sphereCount: spheres,
             });
+          } else if (spec.behavior === "gyro") {
+            // ジャイロ (本家): ため量でダメージ・ふっとびが変わる。
+            // 無ため 7.4% / フル 10.7%。KB は UFD の BKB 5–8 / KBG 2–4 から換算。
+            // 発射速度 700px/s・重力 300 は未確認の仮置き (TODO)。
+            // 失敗モーション (atk.fail) のときは発射しない。
+            if (!atk.fail) {
+              const c = Math.min(1, Math.max(0, atk.charge ?? 0));
+              spawnProjectile(state, f, "gyro", {
+                damage: 7.4 + 3.3 * c, baseKb: 38 + 9 * c, growthKb: 0.11 + 0.08 * c, lift: 120,
+                vx: f.facing * 700, radius: spec.radius, life: 2.0, gravity: 300,
+                angleDeg: 361, staleKind: "downB", gyroCharge: c,
+              });
+            }
+          } else if (spec.behavior === "roboBeam") {
+            // ロボビーム (本家): 時間経過の自動チャージで弾が変わる。
+            // 未チャージは近接のみ。160F〜 ロボビーム 4.5% (判定 F25-43)、860F〜
+            // スーパーロボビーム 15% (判定 F25-66)。ビームは貫通する。
+            // 弾速 800px/s は未確認の仮置き (TODO)。寿命は UFD の判定窓から。
+            // リコシェ (壁・床で跳ね返る) はエンジンに壁反射の仕組みがなく未実装 (TODO)。
+            const beamF = f.robBeamT * 60;
+            const stage = beamF >= 860 ? 2 : beamF >= 160 ? 1 : 0;
+            f.robBeamT = 0;
+            if (stage === 1) {
+              spawnProjectile(state, f, "roboBeam", {
+                damage: 4.5, baseKb: 413, growthKb: 0.98, lift: 60,
+                vx: f.facing * 800, radius: 16, life: 18 / 60, gravity: 0,
+                angleDeg: 60, staleKind: "neutralB", pierce: true, effect: "electric",
+              });
+            } else if (stage === 2) {
+              spawnProjectile(state, f, "roboBeam", {
+                damage: 15, baseKb: 309, growthKb: 2.76, lift: 60,
+                vx: f.facing * 800, radius: 24, life: 41 / 60, gravity: 0,
+                angleDeg: 45, staleKind: "neutralB", pierce: true, effect: "electric",
+              });
+            }
           } else if (spec.behavior === "chargeShot") {
             // チャージショット (NEW_CHARS N10): ため量でダメージ・速度・
             // 大きさ・ふっとびが線形に変わる (5%→28%、700→1000px/s)。
@@ -13740,7 +15063,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 空中では総Fを過ぎても技を終わらせない。着地処理側で技が消えて波が出る。
       // K-13 の落下中持続もこの延期が前提)。
       const deferFinalCutter = f.attack != null && f.attack.behavior === "finalCutter" && !f.grounded;
-      if (f.attack && (f.attack.t >= atkTotal || failEnd) && !deferCgEnd && !deferFinalCutter) {
+      // ソアリングスラッシュ (本家): 下降ヒット F54-63 が出るまで空中では
+      // 技を終わらせない (総 54F で切ると下降ヒットが出ない)。F64 で終了し、
+      // 空中なら行動不能になる (上Bの既定)。着地時は着地処理側で技が消える。
+      const deferSoaringSlash = f.attack != null && f.attack.behavior === "soaringSlash" && !f.grounded && f.attack.t < 64 / 60;
+      if (f.attack && (f.attack.t >= atkTotal || failEnd) && !deferCgEnd && !deferFinalCutter && !deferSoaringSlash) {
         const wasFinalCutter = f.attack.behavior === "finalCutter";
         // ダークダイブは技終了時 (頂点) で爆発して運んだ相手を吹っ飛ばす (本家と同じ)。
         // 〆済み (掴み+17F で発火) なら二重発火しない。
@@ -13751,7 +15078,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const hadCg = !!f.commandGrab;
         if (f.commandGrab) {
           const cgBeh = f.attack.behavior ?? behaviorOf(f, f.attack.kind);
-          if (cgBeh === "flyingSlam" || cgBeh === "heavensDoor" || cgBeh === "falconDive" || cgBeh === "flameChoke" || f.attack.kind === "rageDrive") {
+          if (cgBeh === "flyingSlam" || cgBeh === "heavensDoor" || cgBeh === "falconDive" || cgBeh === "flameChoke" || cgBeh === "grapplingHook" || f.attack.kind === "rageDrive") {
             executeCommandGrabThrow(state, f);
           } else {
             releaseCommandGrab(state, f);
@@ -13781,14 +15108,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // デビルウィングスは使用後に行動不能にならない (K-NEW-7。本家)。
           // ダークダイブは掴み成功時は行動不能にならない (本家: 掴むと上B即再使用可。
           // 空振り時は従来通り行動不能)。G-2026-11-19。
-          if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings" && !(upBeh === "darkDive" && f.attack.ddGrabFrame != null)) {
+          // グラップリングフックは使用後に行動不能にならない (本家)。
+          if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings" && upBeh !== "grapplingHook" && !(upBeh === "darkDive" && f.attack.ddGrabFrame != null)) {
             f.helpless = true;
           }
         }
         // タマゴ転がし (NEW_CHARS N5): 攻撃が終わったら転がり状態も解除する。
         if (f.attack.behavior === "eggRoll") f.eggRoll = null;
-        // マルスの空後 (C-M15。本家: 使用後にマルスが振り向く)。
-        if (f.charId === "marth" && f.attack.kind === "bair") f.facing = (f.facing * -1) as 1 | -1;
+        // マルス・クロムの空後 (C-M15。本家: 使用後に振り向く)。
+        if ((f.charId === "marth" || f.charId === "chrom") && f.attack.kind === "bair") f.facing = (f.facing * -1) as 1 | -1;
         // 弱の連段をリセットする (C-MA11)。次の弱は 1 段目から。
         f.jabStage = 0;
         // 反転フラグをクリアする (196N: 次の使用に残らないように。開始時にも初期化する)。
@@ -14406,7 +15734,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
       // 突進系 (C-F3 フォックスイリュージョン。本家): 空中で出して着地しても
       // 技は続く (地上を滑走する)。着地でキャンセルされない (着地隙もない)。
-      const isDashHit = f.attack ? behaviorOf(f, f.attack.kind) === "dashHit" : false;
+      // 突進系 (C-F3 フォックスイリュージョン + リトル・マック ジョルトブロー。本家):
+      // 空中で出して着地しても技は続く (地上を滑走する)。着地でキャンセルされない
+      // (着地隙もない。ジョルトブローは残り総F分のラグが技の継続で表現される)。
+      const isDashHit = f.attack ? (behaviorOf(f, f.attack.kind) === "dashHit" || behaviorOf(f, f.attack.kind) === "joltHaymaker") : false;
       if (!teched && f.attack && !isDashHit) {
         // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
         // オートキャンセル窓で着地すると通常着地 (4F) になる (本家と同じ)。
@@ -14485,8 +15816,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             }
           }
         }
-        // マルスの空後 (C-M15): 着地でキャンセルされても振り向く。
-        if (f.charId === "marth" && f.attack.kind === "bair") f.facing = (f.facing * -1) as 1 | -1;
+        // マルス・クロムの空後 (C-M15): 着地でキャンセルされても振り向く。
+        if ((f.charId === "marth" || f.charId === "chrom") && f.attack.kind === "bair") f.facing = (f.facing * -1) as 1 | -1;
         f.attack = null;
         // 着地で攻撃が消えた場合も 16F フットストゥールできない (本家 §8)。
         f.footstoolLockout = 16 / 60;
@@ -14540,6 +15871,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // 前 F8 / 後ろ F41 から、フォックスイリュージョンは F25 から崖をつかめる)。
     // それより前は崖をつかめない (すり抜ける)。前向き = 崖のある側を向いている。
     const specialBlocksLedge = (() => {
+      // リトル・マック ストレートラッシュのため中は崖をつかめない (本家: 技終了まで崖つかみ不可)。
+      if (f.charId === "littlemac" && f.macLungeCharging) return true;
       if (!f.attack) return false;
       const atk = f.attack;
       if (atk.kind === "upB" && f.charId === "marth") {
@@ -14567,8 +15900,25 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const front = f.facing === side;
         return atk.t < 33 / 60 || !front;
       }
+      if (atk.kind === "upB" && f.charId === "chrom") {
+        // ソアリングスラッシュ (本家 SmashWiki Up special Timing):
+        // 前方の崖は F51 からつかめる。後方の崖は技中つかめない。
+        // 前方/後方は崖つかみ判定と同じ定義 (近い方の崖に対し向いているか)。
+        // 注意: 同関数のリンク/カービィ式の front 計算 (向いている側 = ステージ
+        // 中央から見た側) は足場の外側では意味が反転するため、ここでは使わない。
+        const main = mainPlatform(state);
+        const cx = f.x + f.w / 2;
+        const dLeft = Math.abs(cx - main.x);
+        const dRight = Math.abs(cx - (main.x + main.w));
+        const front = dRight <= dLeft ? f.facing === -1 : f.facing === 1;
+        return atk.t < 51 / 60 || !front;
+      }
       if (atk.kind === "sideB" && f.charId === "fox") {
         return atk.t < 25 / 60;
+      }
+      if (atk.kind === "neutralB" && f.charId === "littlemac") {
+        // ストレートラッシュ発射後も崖つかみ不可 (技終了まで。本家)。
+        return true;
       }
       if (atk.kind === "upB" && f.charId === "donkeyKong" && !(atk.grounded ?? f.grounded)) {
         // DK スピニングコング空中版 (DK-NEW-15。本家: F14 から両側の崖を
@@ -14651,6 +16001,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           f.airDodgeUsed = false;
           f.upBUsed = false;
           f.sideBLocked = false;
+          f.macJoltAirUsed = false;
           f.wallJumpUsed = false;
           f.wallJumps = 0;
           // 崖つかまりでテザー回数・滞空も回復する (C-A2 / C-A3: ジャンプと同様)。
@@ -14799,6 +16150,23 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.octaslash = false;
         f.shadowFlareSpheres = [];
         f.shadowFlareSurgeAt = -1;
+        // R.O.B.: ビームため・ジャイロ・燃料・アームローターの状態をリセットする。
+        f.robBeamT = 0;
+        f.gyroCharging = false; f.gyroChargeF = 0; f.gyroPreChargeT = 0;
+        f.heldGyroOf = null; f.heldGyroCharge = 0;
+        f.robFuel = 1;
+        f.armRotorMash = 0;
+        // クロム: フレアブレードのため・向き変更の状態をリセットする。
+        f.chromFlareChargeF = 0;
+        f.chromFlareCharging = false; f.chromFlarePreChargeT = 0;
+        f.chromFlareTurnT = 0; f.chromFlareTurnCd = 0;
+        // リトル・マック: KOゲージ・ストレートラッシュのため・ジョルト使用回数をリセットする。
+        f.koGauge = 0; f.koGaugeMaxT = 0;
+        // ジョーカー: KO でアルセーヌ・反逆ゲージ・呪いをリセットする (本家)。
+        f.rebelGauge = 0; f.arsene = false; f.arseneT = 0;
+        f.eihaT = 0; f.eihaTickT = 0; f.eihaDmgPerTick = 0; f.eihaOwnerId = -1;
+        f.macLungeCharging = false; f.macLungeChargeF = 0; f.macLungeFireAtMin = false;
+        f.macJoltAirUsed = false;
         f.wallJumpUsed = false;
         f.wallJumps = 0;
         f.airDodgeUsed = false;
@@ -14915,6 +16283,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         }
         // 王冠を持って撃墜されたら落とす (復活地点に落ちる。簡略化)。
         if (f.heldCrownOf != null) dropHeldCrown(state, f);
+        if (f.heldGyroOf != null) dropHeldGyro(state, f);
         // クルールの新しいストックでは王冠は頭に戻る。場にあった自分の王冠
         // (飛び道具・落とし物・他人の手持ち) は消える。
         if (f.charId === "krool") {
@@ -14923,6 +16292,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           state.projectiles = state.projectiles.filter((p) => !(p.kind === "crown" && (p.crownOwner ?? p.owner) === f.id));
           state.crownItems = state.crownItems.filter((it) => it.ownerId !== f.id);
           for (const o of state.fighters) if (o.heldCrownOf === f.id) o.heldCrownOf = null;
+          // R.O.B.: 撃墜されたファイターのジャイロも消す (王冠と同型。復活時は
+          // 新しいジャイロをため直す。本家は残るが、1 個制限の詰まりを避けるため)。
+          state.gyroItems = state.gyroItems.filter((it) => it.ownerId !== f.id);
+          for (const o of state.fighters) if (o.heldGyroOf === f.id) { o.heldGyroOf = null; o.heldGyroCharge = 0; }
         }
       }
     }
@@ -14964,6 +16337,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
   updateProjectiles(state);
   // 王冠の落とし物 (本家 Crownerang): 落下・着地・拾う・12 秒で頭に戻る・崖外で消滅。
   updateCrownItems(state);
+  updateGyroItems(state);
   // スティーブの設置物 (本家 §1-§4): トロッコ・TNT・ブロック・作業台の更新。
   updateSteveEntities(state, inputs);
 

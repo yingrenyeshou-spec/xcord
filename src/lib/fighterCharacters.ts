@@ -7,13 +7,17 @@
 // (ジャンプ高さ: 1単位 ≒ 5.83px。走行速度はマリオ 1.76 を 1.0 とした相対値)
 import type { AttackDef, AttackKind, LandingHit, MultiHit } from "./fighterEngine";
 
-export type CharacterId = "mario" | "link" | "pikachu" | "kirby" | "donkeyKong" | "fox" | "krool" | "steve" | "kazuya" | "bowser" | "ganondorf" | "falcon" | "samus" | "yoshi" | "marth" | "sephiroth";
+export type CharacterId = "mario" | "link" | "pikachu" | "kirby" | "donkeyKong" | "fox" | "krool" | "steve" | "kazuya" | "bowser" | "ganondorf" | "falcon" | "samus" | "yoshi" | "marth" | "sephiroth" | "rob" | "chrom" | "littlemac" | "joker";
 
 export type ProjectileKind =
   | "fireball" | "arrow" | "boomerang" | "bomb" | "thunderJolt"
   | "thunderBolt" | "star" | "blaster" | "wave" | "crown" | "cannonball"
   | "chargeShot" | "egg" | "homingMissile" | "superMissile"
-  | "flare" | "megaflare" | "gigaflare" | "shadowFlare";
+  | "flare" | "megaflare" | "gigaflare" | "shadowFlare"
+  | "roboBeam" | "gyro"
+  // ジョーカー (新ファイター #23。2026-11-21): ガンの弾 / エイハの呪い弾。
+  // エイガオン (アルセーヌ版エイハ) は "eiha" の強化版として同 kind で扱う。
+  | "bullet" | "eiha";
 
 /** フレーム数 (60fps) を秒に変換する。エンジンは 120Hz で回るが、
 // フレームデータは本家と同じ 60fps 換算で持つ (1f = 2 ティック)。
@@ -42,7 +46,21 @@ export type SpecialBehavior =
   | "devilFist" // カズヤ横B デビルフィスト (S-M10。本家)。
   // セフィロス (新ファイター #19。2026-11-20): フレア / シャドウフレア /
   // ブレードダッシュ (オクタスラッシュ含む) / シンティラ。
-  | "flare" | "shadowFlare" | "bladeDash" | "scintilla";
+  | "flare" | "shadowFlare" | "bladeDash" | "scintilla"
+  // R.O.B. (新ファイター #20。2026-11-21): ロボビーム / アームローター /
+  // ロボバーナー / ジャイロ。
+  | "roboBeam" | "armRotor" | "roboBurner" | "gyro"
+  // クロム (新ファイター #21。2026-11-21): フレアブレード / ソアリングスラッシュ。
+  // ダブルエッジダンスとカウンターはマルスの "dancingBlade" / "counter" を流用。
+  | "flareBlade" | "soaringSlash"
+  // リトル・マック (新ファイター #22。2026-11-21): ストレートラッシュ /
+  // ジョルトブロー / ライジングアッパーカット / KOアッパーカット (ゲージMAX時のNB)。
+  // スリッピングカウンターは既存の "counter" を流用 (counterMult 1.5)。
+  | "straightLunge" | "joltHaymaker" | "risingUppercut" | "koUppercut"
+  // ジョーカー (新ファイター #23。2026-11-21): ガン / エイハ / グラップリングフック /
+  // 反逆の守り / テトラカーン・マカラカーン (アルセーヌ時の下B)。
+  // ガンスペシャル・エイガオン・反逆の翼は同じ behavior でアルセーヌ版に差し替える。
+  | "gun" | "eiha" | "grapplingHook" | "rebelsGuard" | "tetrakarn";
 
 /** ダンシングブレイド (マルス横B、本家 NEW_CHARS §3.3) の 1 段分の分岐。
     chainWindow は「この段から次の段への移行受付」(フレーム、60fps 換算)。
@@ -159,6 +177,9 @@ export type SpecialDef = {
   /** カウンターの反撃倍率 (本家: クルール ガットチェック 1.5倍・マルス カウンター
       1.2倍。反撃ダメージ = min(50, max(技ダメージ, 被弾ダメージ × 倍率))。未指定時は 1.2) */
   counterMult?: number;
+  /** ガード不能 (本家: リトル・マック KOアッパーカット地上版。ウィッチタイム以外では
+      防げない。AttackDef.unblockable へ伝播させる。未指定時はガード可) */
+  unblockable?: boolean;
 };
 
 /** 床起き上がり攻撃の 1 パターン (C-MA15)。仰向け (back) / うつ伏せ (front) 別。
@@ -614,6 +635,181 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       side: { name: "フォックスイリュージョン", desc: "幻影のダッシュ攻撃", behavior: "dashHit", damage: 8, angleDeg: 85, baseKb: 275, growthKb: 4.16, lift: 120, startup: fr(25), active: fr(5), recovery: fr(25), landingLagF: 16, reach: 40, radius: 40, directProjectile: true }, // 直接飛び道具 (C-F1・196W。SmashWiki: 残像は反射不能の飛び道具・Direct。パリィ時は攻撃側変化なし／防御側 +8F。旧 indirect: true は誤りで防御側 +2F になっていた)。判定は F25-29。ダッシュ開始と判定開始を分ける手段がエンジンにないため突進開始も 25F になる。空中版の総 72F / ヒットラグ無しは未再現。C-F19: 地上版 85° (UFD。空中版 60° は engine 側の分岐で設定済み。旧は地上版の角度未設定で実効約 38-42°。KB 成長は未確認のため角度だけ直す)
       up: {shieldBonus: 5, name: "ファイアフォックス", desc: "炎をまとって狙った方向へ", behavior: "firefox", damage: 38.6, baseKb: 320, growthKb: 3.6, lift: 300, startup: fr(43), active: fr(44), recovery: fr(4), landingLagF: 20, reach: 30, radius: 46, hits: [{ damage: 1.8, startupF: 20, activeF: 1, baseKb: 133, growthKb: 0.29, angleDeg: 105 }, { damage: 1.8, startupF: 22, activeF: 1, baseKb: 133, growthKb: 0.29, angleDeg: 105 }, { damage: 1.8, startupF: 24, activeF: 1, baseKb: 133, growthKb: 0.29, angleDeg: 105 }, { damage: 1.8, startupF: 26, activeF: 1, baseKb: 133, growthKb: 0.29, angleDeg: 105 }, { damage: 1.8, startupF: 28, activeF: 1, baseKb: 133, growthKb: 0.29, angleDeg: 105 }, { damage: 1.8, startupF: 30, activeF: 1, baseKb: 133, growthKb: 0.29, angleDeg: 105 }, { damage: 1.8, startupF: 32, activeF: 1, baseKb: 133, growthKb: 0.29, angleDeg: 105 }, { damage: 16.0, startupF: 43, activeF: 4, baseKb: 388, growthKb: 4.08, angleDeg: 60 }, { damage: 10.0, startupF: 47, activeF: 26, baseKb: 507, growthKb: 2.27, angleDeg: 60 }] }, // ため 43F で発射。炎 1.8%x7 (F20-32。BKB 20/KBG 20 → 133/0.29) + 16.0% (F43-46。BKB 70/KBG 60 → 388/4.08・60°) + 移動中 10.0% (F47-72。507/2.27・60°。BKB 85/KBG 50 → 比率法 507/2.27。F-NEW-7: クリーンと同一の仮定は誤り)
       down: { name: "リフレクター", desc: "飛び道具を跳ね返すバリア", behavior: "reflector", damage: 2, baseKb: 404, growthKb: 0.48, lift: 100, startup: fr(3), active: fr(21), recovery: fr(12), reach: 40, radius: 52 }, // 発生 3F (UFD。旧 4F は誤り)。総 36F。無敵 2-3F は engine 側で実装 (F2-3)。反射は F4-23。保持 / 空中滞空はエンジンに表現なし。反射窓は active 窓 (F3-23)。
+    },
+  },
+  joker: {
+    id: "joker", name: "ジョーカー", nameEn: "Joker",
+    desc: "ペルソナ5の主人公。反逆ゲージが溜まるとアルセーヌを召喚し、全ての技が強化される。銃とナイフのラッシュダウン。",
+    // 本家数値 (SmashWiki / UFD / Kurogane Hammer / Dragdown。調査 joker-research.md):
+    // 体重 93、走行 2.06、歩行 1.12、初速 1.9、空中速度 1.1、落下速度 1.63、
+    // 早落とし 3.097、重力 0.127、フルジャンプ 32.5u、小ジャンプ 14.2u、
+    // 2段ジャンプ 34.0u、トラクション 0.13、空中加速 合計 0.08、
+    // シールド半径 11.8u、scale 0.98、ジャンプスクワット 3F、壁ジャンプ可、テザー可。
+    // 換算: walk = 本家/1.76、run/dash = 本家×0.852、airSpeed = 本家/1.208、
+    // fallSpeed = 本家/1.5、fastFallMult = 3.097/1.63、gravity = 本家/0.087、
+    // traction = 本家×20980、airAccel = 0.08 (マリオと同じ)、
+    // jumpVel = √(2×1826×1.46×32.5×5.83)、doubleJumpVel = √(2×1826×1.46×34.0×5.83)、
+    // shortJumpMult = √(14.2/32.5)、shieldR = (11.8-0.45)×5.6。
+    weight: 93, walkSpeed: 0.64, runSpeed: 1.76, dashSpeed: 1.62,
+    traction: 2727, airSpeed: 0.91, airAccel: 1679,
+    // TODO(未確認): ダッシュ持続フレーム (dashFrames)。出典に記載なしのため省略 (既定 10F)。
+    fallSpeed: 1.09, fastFallMult: 1.9,
+    jumpVel: -1005, doubleJumpVel: -1028, shortJumpMult: 0.66, gravity: 1.46, jumps: 1,
+    jumpSquatF: 3, canWallJump: true,
+    // 回避 (UFD): その場 総 20F (無敵 3-17)、前転 総 29F (無敵 4-15)、
+    // 後転 総 34F (無敵 5-16)、空中 (無方向) 総 47F (無敵 3-30)。
+    // UFD の "20/25" は総 20F / 陳腐化 25F と読む (マリオと同じ表記)。
+    dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [47, 3, 30] },
+    // 方向別空中回避の総F (UFD)。無敵は全方向 3-21F。
+    airDodgeDirTotals: { down: 67, diagDown: 73, side: 83, diagUp: 90, up: 100 },
+    // 陳腐化は総F +5 (スポット・前転・後転・空中とも。検証 E9)。
+    dodgeStale: { spot: 25, rollFwd: 34, rollBack: 39, air: 52 },
+    // TODO(未確認): w / h (身長・横幅の px 値)。本家単位での身長が未確認のため
+    // 細身・やや小柄として仮置き (マリオ w54/h78・マルス w63/h95 が参考)。
+    w: 54, h: 88, shieldR: 63.6,
+    heavyLandingF: 4, // landing_heavy_frame 4 (Dragdown 生データ)
+    // TODO(未確認): つかみリーチ (grabReach)。立ち・ダッシュ・ピボットの
+    // 単位値が出典に見つからなかったため省略 (既定 112px)。要確認。
+    // TODO(未確認): 床起き上がりロールの無敵終了F (getupRollIntang)。
+    // Dragdown の Getup_option_data にジョーカーの記載を確認できず省略 (既定 22F)。
+    // 床起き上がり攻撃 (Dragdown): 仰向け・うつ伏せとも 7% F15-25・総 46F・
+    // 角度 48°・BKB 80・KBG 48・無敵 1-25F。
+    getupAttack: { back: { damage: 7, startF: 15, endF: 25, totalF: 46 }, front: { damage: 7, startF: 15, endF: 25, totalF: 46 } },
+    // 転倒起き上がり攻撃 (Dragdown): 5% F19-32・総 50F・361°・BKB 60/KBG 50・無敵 1-7F。
+    tripAttack: { damage: 5, startF: 19, endF: 32, totalF: 50 },
+    colors: { main: "#1f1f24", dark: "#0d0d0f", light: "#9ca3af", accent: "#e52521", skin: "#ffcf9e" },
+    // カラー8色 (SmashWiki オルトコスチューム / Dragdown の画像一覧:
+    // Default・Purple・Blue・Yellow・Red・White・School・School White)。
+    // TODO(未確認): 各色の正確なメイン色と filter 値は近似。統合時に要確認。
+    palettes: [
+      { name: "黒", filter: "", main: "#1f1f24" },
+      { name: "紫", filter: "hue-rotate(150deg)", main: "#7c3aed" },
+      { name: "青", filter: "hue-rotate(190deg)", main: "#2563eb" },
+      { name: "黄", filter: "hue-rotate(49deg)", main: "#ffd60a" },
+      { name: "赤", filter: "hue-rotate(330deg)", main: "#e52521" },
+      { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" },
+      { name: "制服", filter: "grayscale(1) brightness(0.85)", main: "#6b7280" },
+      { name: "制服白", filter: "grayscale(1) brightness(1.4)", main: "#e5e5e0" },
+    ],
+    moves: {
+      // 弱攻撃: 3 連ジャブ (下記 jabChain)。ここの単発定義はフォールバック。
+      jab: { damage: 2.0, baseKb: 200, growthKb: 0.45, angleDeg: 361, startup: fr(4), active: fr(2), recovery: fr(17) }, // 検証 E1: 総 23F (UFD。ドラフトの 24F は Dragdown 値)。
+      // 横強: 2 段 (1段目 3.0% F8-9・固定KB 20、2段目 5.0% F13-15・35°・
+      // BKB 45/KBG 110 → 346/2.91)。総 34F。角度付き可 (全角度 同ダメージ)。
+      // 注: 2段目の角度・KBG は出典が衝突 (KH: 25°/KBG 105、Dragdown: 35°/KBG 110)。
+      // 検証 E4: Dragdown を採用 (35°/KBG 110)。総Fは検証 E1 で 35F → 34F。
+      // 下向き横強が最もふっとばす (UFD 注記) が、角度別 KB の数値は未確認。
+      ftilt: { damage: 3.0, fixedKb: 20, angleDeg: 40, startup: fr(8), active: fr(8), recovery: fr(18), baseKb: 346, growthKb: 2.91, lift: 120, reach: 40, radius: 30,
+        hits: [
+          { damage: 3.0, startupF: 8, activeF: 2, fixedKb: 20, angleDeg: 40 },
+          { damage: 5.0, startupF: 13, activeF: 3, baseKb: 346, growthKb: 2.91, angleDeg: 35 },
+        ] },
+      // 上強: 初段 4.0% F8 (固定KB 150・角度 約110°・多部位で 100-123°)、
+      // 多段 1.0%×3 F10-19 (固定KB 20・367°・再ヒット間隔 3F)、
+      // 〆 1.0% F20-23 (90°・BKB 35/KBG 270 → 447/3.06)。総 40F (検証 E1)。
+      // 注: hits[] は再ヒット間隔を表現できないため、多段は F10-19 の 1 区間で
+      // 近似 (エンジン側で再ヒット間隔 3F の対応が必要。TODO)。
+      utilt: { damage: 4.0, fixedKb: 150, angleDeg: 110, startup: fr(8), active: fr(16), recovery: fr(16), baseKb: 447, growthKb: 3.06, lift: 200, reach: 30, radius: 38,
+        hits: [
+          { damage: 4.0, startupF: 8, activeF: 2, fixedKb: 150, angleDeg: 110 },
+          { damage: 1.0, startupF: 10, activeF: 10, fixedKb: 20, angleDeg: 367 },
+          { damage: 1.0, startupF: 20, activeF: 4, baseKb: 447, growthKb: 3.06, angleDeg: 90 },
+        ] },
+      // 下強: 6.0% F8-14。早 F8-9 (75°)、中 F10-11 (82°)、遅 F12-14 (85°)。
+      // BKB 75/KBG 66 → 464/2.00 (全窓共通)。総 37F (検証 E1)。
+      dtilt: { damage: 6.0, baseKb: 464, growthKb: 2.00, angleDeg: 75, startup: fr(8), active: fr(7), recovery: fr(22), lift: 80, reach: 42, radius: 30,
+        hits: [
+          { damage: 6.0, startupF: 8, activeF: 2, baseKb: 464, growthKb: 2.00, angleDeg: 75 },
+          { damage: 6.0, startupF: 10, activeF: 2, baseKb: 464, growthKb: 2.00, angleDeg: 82 },
+          { damage: 6.0, startupF: 12, activeF: 3, baseKb: 464, growthKb: 2.00, angleDeg: 85 },
+        ] },
+      // ダッシュ攻撃: 1段目 2.0% F6-7 (固定KB 70・角度 35°。部位で
+      // 35/40/50/25/10/15°・固定KB 70/80/50/40/30/25 と分かれるが代表値で近似)、
+      // 2段目 6.0% F15-21 (361°・BKB 60/KBG 85 → 403/2.57)。総 45F (検証 E1)。
+      dash: { damage: 2.0, fixedKb: 70, angleDeg: 35, startup: fr(6), active: fr(16), recovery: fr(23), baseKb: 403, growthKb: 2.57, lift: 150, reach: 46, radius: 34,
+        hits: [
+          { damage: 2.0, startupF: 6, activeF: 2, fixedKb: 70, angleDeg: 35 },
+          { damage: 6.0, startupF: 15, activeF: 7, baseKb: 403, growthKb: 2.57, angleDeg: 361 },
+        ] },
+      // 前スマッシュ: 14.0% F16-18・361°・BKB 40/KBG 98 → 308/5.93。総 47F (検証 E1)。
+      // ため保持は F5 から (エンジンの汎用ため処理)。
+      fsmash: { damage: 14.0, baseKb: 308, growthKb: 5.93, angleDeg: 361, startup: fr(16), active: fr(3), recovery: fr(28), reach: 48, radius: 36 },
+      // 上スマッシュ: 12.0% F10-14・83°・BKB 43/KBG 100 → 326/5.29。総 51F (検証 E1)。
+      // ため保持は F4 から。右腕無敵 F10-14 (アルセーヌ版のみ記載あり。素は未確認)。
+      usmash: { damage: 12.0, baseKb: 326, growthKb: 5.29, angleDeg: 83, lift: 260, startup: fr(10), active: fr(5), recovery: fr(36) },
+      // 下スマッシュ: 前 12.0% F12-13 (32°・BKB 30/KBG 93 → 250/4.92)、
+      // 後ろ 12.0% F16-17 (30°・BKB 35/KBG 93 → 277/4.92)。総 51F (検証 E1: UFD 51 を採用)。
+      // 注: 総Fは出典が衝突 (UFD 51 / Dragdown 52 / KH FAF 46)。検証 E1 で UFD 51 に統一。
+      dsmash: { damage: 12.0, baseKb: 250, growthKb: 4.92, angleDeg: 32, startup: fr(12), active: fr(6), recovery: fr(33), reach: 50, radius: 34,
+        backDamage: 12, backFrames: [15, 17], backAngleDeg: 30, backBaseKb: 277, backGrowthKb: 4.92 },
+      // 空N: 7.0% F12-27・46°・BKB 35/KBG 93 → 277/3.16。総 54F・着地隙 8F・(検証 E1)
+      // AC F1-4・F48〜。アルセーヌ版は背後にも別判定 (+4.0%) が出る。
+      nair: { damage: 7.0, baseKb: 277, growthKb: 3.16, angleDeg: 46, startup: fr(12), active: fr(16), recovery: fr(26), landingLagF: 8, autocancel: [[1, 4], [48, Infinity]] },
+      // 空前: 1段目 2.0% F7-8 (367°・BKB 70/KBG 25 → 398/0.38。部位で
+      // 367/76/80°・KBG 25/50/5 と分かれるが代表値で近似)、
+      // 2段目 5.0% F12-14 (361°・BKB 46/KBG 125 → 366/3.31)。総 47F・(検証 E1)
+      // 着地隙 12F・AC F1-3・F42〜。
+      fair: { damage: 2.0, baseKb: 398, growthKb: 0.38, angleDeg: 367, startup: fr(7), active: fr(8), recovery: fr(32), landingLagF: 12, autocancel: [[1, 3], [42, Infinity]],
+        hits: [
+          { damage: 2.0, startupF: 7, activeF: 2, baseKb: 398, growthKb: 0.38, angleDeg: 367 },
+          { damage: 5.0, startupF: 12, activeF: 3, baseKb: 366, growthKb: 3.31, angleDeg: 361 },
+        ] },
+      // 空後: 9.0% F7-8・43°・BKB 54/KBG 90 → 375/3.74。総 31F・着地隙 9F・(検証 E1)
+      // AC F1-3・F30〜。本家屈指の空後 (発生 7F・後隙 22F)。
+      bair: { damage: 9.0, baseKb: 375, growthKb: 3.74, angleDeg: 43, startup: fr(7), active: fr(2), recovery: fr(22), landingLagF: 9, autocancel: [[1, 3], [30, Infinity]] },
+      // 空上: 多段 0.75% F5-18 (80°・BKB 20/KBG 80 → 184/0.83・再ヒット間隔 4F)、
+      // 〆 3.0% F20-21 (80°・BKB 50/KBG 155 → 416/2.93)。総 39F・着地隙 14F・(検証 E1・E5)
+      // AC F1-4・F40〜。注: 多段は再ヒット間隔の表現がなく 1 区間で近似 (TODO)。
+      uair: { damage: 0.75, baseKb: 184, growthKb: 0.83, angleDeg: 80, startup: fr(5), active: fr(17), recovery: fr(17), landingLagF: 14, autocancel: [[1, 4], [40, Infinity]],
+        hits: [
+          { damage: 0.75, startupF: 5, activeF: 14, baseKb: 184, growthKb: 0.83, angleDeg: 80 },
+          { damage: 3.0, startupF: 20, activeF: 2, baseKb: 416, growthKb: 2.93, angleDeg: 80 },
+        ] },
+      // 空下: 8.0% F13-16・38°・BKB 40/KBG 100 → 310/3.78。総 46F・着地隙 11F・(検証 E1)
+      // AC F1-3・F40〜。素のジョーカーにメテオなし (アルセーヌ版のみ F15-16 で
+      // メテオ 8.0%・270°・BKB 35/KBG 96 → 279/3.63)。
+      dair: { damage: 8.0, baseKb: 310, growthKb: 3.78, angleDeg: 38, startup: fr(13), active: fr(4), recovery: fr(29), landingLagF: 11, autocancel: [[1, 3], [40, Infinity]] },
+    },
+    // 弱の連段 (UFD/KH): 弱1 2.0% F4-5・総 23F (F7 から弱2へ)、
+    // 弱2 1.5% F3-4・総 23F (F11 から弱3へ)、弱3 4.0% F3-4・総 34F。検証 E1。
+    // 弱1・弱2 は角度 361/180 (2 個目の判定が 180°)。
+    jabChain: { stages: [
+      { damage: 2.0, startupF: 4, activeF: 2, recoveryF: 17, chainFromF: 7, baseKb: 200, growthKb: 0.45, angleDeg: 361 },
+      { damage: 1.5, startupF: 3, activeF: 2, recoveryF: 18, chainFromF: 11, baseKb: 163, growthKb: 0.40, angleDeg: 361 },
+      { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 29, baseKb: 398, growthKb: 1.81, angleDeg: 361 },
+    ] },
+    specials: {
+      // 通常必殺: ガン。1 発 F12・総 36F (2 発目 61F・3 発目 92F)。
+      // 近/中/遠 5.0/3.0/1.0%・361°・BKB 5/1/0・KBG 75/50/0。
+      // 間接攻撃 (indirect: 飛び道具ではなく、反射不可・リンクの盾でも防げない。
+      // SmashWiki「Gun」)。距離でダメージ・ふっとびが減衰し、最遠ではふっとびなし。
+      // 派生 (前ダッシュ F20/総 39F・後ろダッシュ F22/総 45F・ジャンプ F10/17/24/31・
+      // 空中スピン F12〜54・空中下向き F7/21/35/44) はエンジン未対応 (TODO)。
+      // TODO(未確認): 弾速 (間接判定の到達速度)。出典に数値なし。エンジンでは
+      // ブラスター相当の 1150px/s を仮置き。
+      neutral: { name: "ガン", desc: "銃を撃つ。距離で威力が減衰する間接攻撃", behavior: "gun", damage: 5.0, baseKb: 99, growthKb: 1.98, angleDeg: 361, lift: 40, startup: fr(12), active: fr(1), recovery: fr(23), reach: 34, radius: 22, indirect: true },
+      // 横必殺: エイハ。発生 16F・総 52F。飛び道具の接触 1.0% (361°・
+      // BKB 35/KBG 20 → 206/0.23)、接触の 1F 後に爆発 2.0% (75°・BKB 20/
+      // KBG 210 → 309/3.17)。爆発はシールドでは起きない。
+      // 呪い: 再ヒット間隔 45F で 1% ずつ (1v1)、合計 11%。使用時に少し浮く。
+      // TODO(未確認): 飛び道具の速度・射程・寿命 (判定窓は F16-42)。エンジンでは
+      // 弾速 600px/s・寿命 2.5 秒を仮置き。
+      side: { name: "エイハ", desc: "呪いの弾を放つ。当たると爆発し、呪いで削る", behavior: "eiha", damage: 1.0, baseKb: 206, growthKb: 0.23, angleDeg: 361, lift: 60, startup: fr(16), active: fr(27), recovery: fr(9), reach: 34, radius: 26, projectile: "eiha" },
+      // 上必殺: グラップリングフック。発生 20F・総 59F (地上) / 44F (空中)。
+      // F12 で崖につかまる (テザー)。特殊落下にならない。
+      // 地上: 相手をつかむと投げ 11.0% (78°・BKB 75/KBG 40 → 439/1.97)。
+      // 空中: つかめず攻撃 5.0% F20-23 (55°・BKB 76/KBG 56 → 460/1.48・総 44F。検証 E8)。
+      // TODO(未確認): テザーの到達範囲 (単位)。「非常に高い垂直リーチ」とのみ記載。
+      // エンジンでは崖から 220px/160px 以内でテザー成立 (サムスのテザー判定と同じ半径)。
+      up: { name: "グラップリングフック", desc: "フックで崖や相手をつかむ", behavior: "grapplingHook", damage: 11.0, baseKb: 439, growthKb: 1.97, angleDeg: 78, lift: 200, startup: fr(20), active: fr(7), recovery: fr(32), reach: 30, radius: 44 },
+      // 下必殺: 反逆の守り。構え開始 F3・総 52F (最小使用時。長押しの後隙 33F・
+      // 最大保持 60F)。被弾時: ダメージ 0.4 倍・ふっとびなし・反逆ゲージが
+      // 被ダメージ × 6.7368 × 1.3 × 0.4 だけ溜まる (28.6% でゲージ満タン)。
+      // ヒットストゥン 1.1 倍・ヒットラグ 1.5 倍。ブロック後のみ反撃可:
+      // 反撃 2.4% F8-9・総 30F・無敵 1-14F・50°・固定KB 82・KBG 100。
+      // def の active は構え窓 (F3-51) を表す (draft の 17F から変更。
+      // 総 52F = 3+49+0。保持 60F はエンジン側で totalOverride で延長)。
+      down: { name: "反逆の守り", desc: "攻撃を受けて反逆ゲージを溜める。反撃もできる", behavior: "rebelsGuard", damage: 2.4, fixedKb: 82, baseKb: 535, growthKb: 1.66, angleDeg: 50, lift: 100, startup: fr(3), active: fr(49), recovery: fr(0), reach: 40, radius: 48 },
     },
   },
   krool: {
@@ -1503,6 +1699,462 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       ] },
     },
   },
+  // R.O.B. (ロボット。ファイター番号 45。2026-11-21 新ファイター追加)。
+  // 数値出典: UFD ultimateframedata.com/rob (2026-11-21 直接取得で照合済み)、
+  // KH kuroganehammer.com/Ultimate/R.O.B [3.1.0]、SmashWiki R.O.B. (SSBU)。
+  // KB は比率法で換算 (被害者マリオ基準):
+  //   baseKb = round(5.4×(BKB+0.18×KBG)/1.0102)
+  //   growthKb = round2(5.4×(0.1+d/20)×(200/198)×1.4×KBG/100/1.0102)
+  // 訂正 (ドラフトから。統合時に UFD 直接取得で確認):
+  //   - 方向別空中回避の総Fは UFD 値 (下 68/斜め下 75/横 83/斜め上 100/上 111)。
+  //     ドラフトの KH 値 (+1F) はエンジンの UFD 準拠ルール (マリオ下 71F) と
+  //     合わないため採用しない。
+  //   - ジャイロの KB はドラフトの未確認 220/2.0 ではなく UFD の BKB 5–8 /
+  //     KBG 2–4 から比率法で換算 (無ため 38/0.11、フル 47/0.19。発射時に
+  //     ため量で線形補間する。エンジン側で計算)。
+  //   - ジャイロのフルチャージは 92F (ため開始 6F + 92F = 発射まで 98F。UFD)。
+  //     ドラフトの 90F は 2F 短い。
+  // 床起き上がり攻撃・起き上がりロールの無敵は未確認のため省略 (エンジン既定値を使用)。
+  chrom: {
+    id: "chrom", name: "クロム", nameEn: "Chrom",
+    desc: "ロイのエコーファイター。剣先・根元の区別なく全長均一ダメージで攻める。ソアリングスラッシュで道連れも狙えるが、復帰は最弱クラス。",
+    // 本家数値 (SmashWiki / UFD / Dragdown / Kurogane Hammer):
+    // 体重 95、歩行 1.208、走行 2.145、初速 2.2、空中速度 1.302、落下速度 1.8、
+    // 早落とし 2.88、重力 0.114、フルジャンプ 30.97u、2段ジャンプ 28.0u、
+    // 小ジャンプ 13.0u、トラクション 0.107、空中加速 0.02+0.03、ジャンプスクワット 3F。
+    // 換算: walk/run/dash = 本家値 × 0.8523、airSpeed = 1.302/1.208、
+    // fallSpeed = 1.8/1.5、gravity = 0.114/0.087、traction = 0.107×21000、
+    // jumpVel = √(2×2600×gravity×(u×5.83)) (JUMP_HEIGHTS_2026-11-15.md の式)。
+    weight: 95, walkSpeed: 1.03, runSpeed: 1.83, dashSpeed: 1.88, traction: 2247,
+    airSpeed: 1.08, airAccel: 1679, fallSpeed: 1.2, jumpVel: -1109, doubleJumpVel: -1055,
+    shortJumpMult: 0.65, gravity: 1.31, jumps: 1,
+    canWallJump: false,
+    // 回避 (UFD): その場 20/25F・無敵 3-17F、前転 29F・無敵 4-15F、
+    // 後転 34F・無敵 5-16F、空中回避 (無方向) 44F・無敵 3-29F。
+    // 方向別空中回避の総F (UFD): 下 62 / 斜め下 68 / 横 74 / 斜め上 87 / 上 97。
+    dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [44, 3, 29] },
+    airDodgeDirTotals: { down: 62, diagDown: 68, side: 74, diagUp: 87, up: 97 },
+    dodgeStale: { spot: 25, rollFwd: 34, rollBack: 39, air: 49 },
+    // TODO(未確認): w/h はマルス流用。クロムの身長 (u) の出典が見つかっていない
+    // (Tuen 氏計測はスマブラ4までのためクロムなし)。
+    w: 63, h: 95,
+    // 盾半径 11.9u (Dragdown 生パラメータ。ロイと同一)。(11.9-0.45)×5.6 = 64.1。
+    shieldR: 64.1,
+    // つかみリーチ: 立ちつかみ最遠端 10.7u / ダッシュ 12.1u / ピボット 16.1u
+    // (SmashWiki「Chrom (SSBU)/Grab」のグラブボックス: オフセット最大 + 半径。
+    // マリオ 112px = 12.0u 基準で 9.333px/u に換算。CHAR_SIZES_GRABS §3-3 の方法)。
+    grabReach: { stand: 100, dash: 113, pivot: 150 },
+    // 床起き上がり攻撃 (Dragdown): 仰向け 7% F16-24・総 46F、うつ伏せ 7% F16-22・総 46F。
+    getupAttack: { back: { damage: 7, startF: 16, endF: 24, totalF: 46 }, front: { damage: 7, startF: 16, endF: 22, totalF: 46 } },
+    // 転倒攻撃 (Dragdown): 5%・F20-31・総 50F・361°・BKB 60/KBG 50・無敵 F1-7。
+    tripAttack: { damage: 5, startF: 20, endF: 31, totalF: 50 },
+    colors: { main: "#3b6ea5", dark: "#1d3a5f", light: "#8fb4d9", accent: "#c9a227", skin: "#ffcf9e" },
+    // カラー8色 (Dragdown: Default / Red / Green / Yellow / Black / Purple / White / Blue)。
+    // TODO(未確認): 色は目安。hue-rotate の値はマルスのパレット流用で要実機確認。
+    palettes: [
+      { name: "青", filter: "", main: "#3b6ea5" },
+      { name: "赤", filter: "hue-rotate(148deg)", main: "#e52521" },
+      { name: "緑", filter: "hue-rotate(278deg)", main: "#2f9e44" },
+      { name: "黄", filter: "hue-rotate(49deg)", main: "#ffd60a" },
+      { name: "黒", filter: "grayscale(1) brightness(0.45)", main: "#2b2b2b" },
+      { name: "紫", filter: "hue-rotate(250deg)", main: "#7c3aed" },
+      { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" },
+      { name: "濃青", filter: "brightness(0.75)", main: "#24476e" },
+    ],
+    moves: {
+      // 弱 (リフトスラッシュ): 6.5%・62°・BKB 40/KBG 60 → 比率法 272/1.93。
+      // 発生 5F・持続 F5-7・総 22F。単発 (連段なし)。崖下の相手にも届く。
+      jab: { effect: "slash", damage: 6.5, baseKb: 272, growthKb: 1.93, angleDeg: 62, startup: fr(5), active: fr(3), recovery: fr(14), reach: 44, radius: 30 }, // TODO(未確認): reach/radius はマルス流用。ヒットボックス座標の実測が必要
+      // 横強 (オーバーバッシュ): 10.925%・361°・BKB 30/KBG 105 → 比率法 261/5.13。
+      // 発生 8F・持続 F8-10・総 33F。前方へわずかに移動しながら斬る (エンジン未対応。TODO)。
+      ftilt: { effect: "slash", damage: 10.925, baseKb: 261, growthKb: 5.13, angleDeg: 361, lift: 120, startup: fr(8), active: fr(3), recovery: fr(22), reach: 50, radius: 32 }, // TODO(未確認): reach/radius はマルス流用
+      // 上強 (アンチエアスラッシュ): 10.45%・98°・BKB 35/KBG 103 → 比率法 286/4.85。
+      // 発生 6F・持続 F6-11 (序盤 F6 / 中盤 F7-8 / 終盤 F9-11。ダメージは全区間同一)・総 38F。
+      utilt: { effect: "slash", damage: 10.45, baseKb: 286, growthKb: 4.85, angleDeg: 98, lift: 200, startup: fr(6), active: fr(6), recovery: fr(26), reach: 36, radius: 38 }, // TODO(未確認): reach/radius はマルス流用
+      // 下強 (ロースラスト): 9.0%・30°・BKB 50/KBG 40 → 比率法 306/1.66。
+      // 発生 7F・持続 F7-8・総 21F。
+      dtilt: { effect: "slash", damage: 9.0, baseKb: 306, growthKb: 1.66, angleDeg: 30, lift: 80, startup: fr(7), active: fr(2), recovery: fr(12), reach: 52, radius: 30 }, // TODO(未確認): reach/radius はマルス流用
+      // ダッシュ攻撃 (レイドダウン): 12.0%・52°・BKB 65/KBG 85 → 比率法 429/4.50。
+      // 発生 13F・持続 F13-16・総 45F。
+      dash: { effect: "slash", damage: 12.0, baseKb: 429, growthKb: 4.50, angleDeg: 52, lift: 150, startup: fr(13), active: fr(4), recovery: fr(28), reach: 50, radius: 32 }, // TODO(未確認): reach/radius はマルス流用
+      // 横スマ (パワースラッシュ): 18.0%・361°・BKB 60/KBG 75 → 比率法 393/5.67。
+      // 発生 13F・持続 F13-14・総 53F。ため保持は 6F 目から (UFD)。
+      fsmash: { effect: "slash", damage: 18.0, baseKb: 393, growthKb: 5.67, angleDeg: 361, lift: 200, startup: fr(13), active: fr(2), recovery: fr(38), reach: 58, radius: 36 }, // TODO(未確認): reach/radius はマルス流用
+      // 上スマ (ウインドミル): すくい 1% (F12) + 遅れ 2% (F13) + 多段 2%×3 (F15/17/19)
+      // + 最終 10% (F22-23)。最終段のみ通常ふっとび (BKB 70/KBG 90 → 比率法 461/4.08・90°)。
+      // すくい・多段は固定ふっとび (FKB 120/150・85/55)。腕無敵 F10-23 はエンジン未対応 (TODO)。
+      // 発生 12F・総 58F。ため保持は 4F 目から (UFD)。
+      usmash: { effect: "slash", damage: 10, baseKb: 461, growthKb: 4.08, angleDeg: 90, lift: 280, startup: fr(12), active: fr(12), recovery: fr(34), hits: [
+        { damage: 1, startupF: 12, activeF: 1, fixedKb: 120, angleDeg: 118, indirect: true },
+        { damage: 2, startupF: 13, activeF: 1, fixedKb: 85, angleDeg: 98 },
+        { damage: 2, startupF: 15, activeF: 1, fixedKb: 85, angleDeg: 98 },
+        { damage: 2, startupF: 17, activeF: 1, fixedKb: 85, angleDeg: 98 },
+        { damage: 2, startupF: 19, activeF: 1, fixedKb: 85, angleDeg: 98 },
+        { damage: 10, startupF: 22, activeF: 2, baseKb: 461, growthKb: 4.08, angleDeg: 90 },
+      ] },
+      // 下スマ (ワールウインド): 前 12.35% (F6-7・50°・BKB 42/KBG 90 → 比率法 311/4.88)、
+      // 後ろ 14.25% (F21-22・47°・BKB 42/KBG 90 → 比率法 311/5.53)。総 62F。
+      dsmash: { effect: "slash", damage: 12.35, baseKb: 311, growthKb: 4.88, angleDeg: 50, lift: 180, startup: fr(6), active: fr(2), recovery: fr(54), reach: 50, radius: 34, backDamage: 14.25, backFrames: [20, 22], backAngleDeg: 47, backGrowthKb: 5.53 }, // TODO(未確認): reach/radius はマルス流用
+      // 空N (ダブルスラッシュ): 1段目 4.75% (F6-7・80°・BKB 45/KBG 40 → 比率法 279/1.02)
+      // + 2段目 6.65% (F15-21・50°・BKB 50/KBG 105 → 比率法 368/3.43)。総 45F・着地隙 9F。
+      // TODO(未確認): 1段目は体重依存なしふっとび (Set Weight)。エンジンに仕組みなし。
+      nair: { effect: "slash", damage: 4.75, baseKb: 279, growthKb: 1.02, angleDeg: 80, lift: 120, startup: fr(6), active: fr(16), recovery: fr(23), landingLagF: 9, autocancel: [[47, Infinity]], hits: [
+        { damage: 4.75, startupF: 6, activeF: 2, baseKb: 279, growthKb: 1.02, angleDeg: 80 },
+        { damage: 6.65, startupF: 15, activeF: 7, baseKb: 368, growthKb: 3.43, angleDeg: 50 },
+      ] },
+      // 空前 (フラッグカット): 9.025%・361°・BKB 53/KBG 80 → 比率法 360/3.33。
+      // 発生 10F・持続 F10-12・総 29F・着地隙 8F・AC F31〜 (UFD。総 29F より後だが記載通り)。
+      fair: { effect: "slash", damage: 9.025, baseKb: 360, growthKb: 3.33, angleDeg: 361, lift: 120, startup: fr(10), active: fr(3), recovery: fr(16), landingLagF: 8, autocancel: [[31, Infinity]], reach: 52, radius: 32 }, // TODO(未確認): reach/radius はマルス流用
+      // 空後 (アッパースイング): 10.925%・361°・BKB 36/KBG 106 → 比率法 294/5.18。
+      // 発生 8F・持続 F8-10・総 35F・着地隙 10F・AC F1-2・F32〜。使うと向きが反転する。
+      bair: { effect: "slash", damage: 10.925, baseKb: 294, growthKb: 5.18, angleDeg: 361, lift: 120, startup: fr(8), active: fr(3), recovery: fr(24), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]], reach: 50, radius: 32 }, // TODO(未確認): reach/radius はマルス流用
+      // 空上 (ルナスラッシュ): 7.6%・80°・BKB 40/KBG 110 → 比率法 320/3.99。
+      // 発生 5F・持続 F5-12・総 41F・着地隙 8F・AC F1-2・F38〜。
+      uair: { effect: "slash", damage: 7.6, baseKb: 320, growthKb: 3.99, angleDeg: 80, lift: 240, startup: fr(5), active: fr(8), recovery: fr(28), landingLagF: 8, autocancel: [[1, 2], [38, Infinity]], reach: 34, radius: 38 }, // TODO(未確認): reach/radius はマルス流用
+      // 空下 (メテオドロップ): 甘 14.25% (メテオ 270°・BKB 20/KBG 90 → 比率法 194/5.53)、
+      // 酸 11.875% (80°)。発生 16F・持続 F16-17・総 51F・着地隙 14F・AC F1-2・F52〜。
+      // TODO: 酸スポット (11.875%・80°) はゾーン分割が必要で単一モデルでは未再現。
+      dair: { effect: "slash", damage: 14.25, baseKb: 194, growthKb: 5.53, spike: true, meteorFrames: [16, 17], meteorDamage: 14.25, angleDeg: 80, lift: 60, startup: fr(16), active: fr(2), recovery: fr(33), landingLagF: 14, autocancel: [[1, 2], [52, Infinity]], reach: 34, radius: 38 }, // TODO(未確認): reach/radius はマルス流用
+    },
+    specials: {
+      // 通常必殺: フレアブレード。B 長押しでため、離すと斬撃。ため中は向きを変えられる。
+      // 溜め: 11F でため状態に入る (F11-12 からチャージ)。最大ため 240F (8ハーフ秒。
+      // SmashWiki「Chrom (SSBU)/Neutral special」Parameters で確認。UFD の "21-260"
+      // は総F 260F の表示で、ため上限は 240F)。ダメージ = 8 + ためF/6 (最大 47.83%)、
+      // フルチャージは 50% (甘) / 36% (酸) に置き換え。フルチャージ時のみ自傷 10%
+      // (離して 10F 目)。フルチャージは全シールドを即破壊する。ため段階は 90F / 150F
+      // (見た目のみ)。ためはキャンセル不可 (SmashWiki「Charge」表: Shield-cancellable? No)。
+      // 未ため: 8%・49°・BKB 40/KBG 110 → 比率法 320/4.16。離してから発生 10F・
+      // 持続 F10-13・総 34F (離した時点基準)。フルチャージ: 50%・361°・BKB 50/KBG 83
+      // (甘)、36%・361°・BKB 50/KBG 70 (酸)、持続 F10-14。
+      neutral: { effect: "slash", name: "フレアブレード", desc: "ためて放つ衝撃波の斬撃。フルチャージは一撃必殺だが自傷する", behavior: "flareBlade", damage: 8, baseKb: 320, growthKb: 4.16, angleDeg: 49, lift: 120, startup: fr(10), active: fr(4), recovery: fr(20), reach: 52, radius: 34 },
+      // 横必殺: ダブルエッジダンス。4 段の入力チェーン (マルスのダンシングブレイドと同型)。
+      // 1段目: 2.85%・361°・BKB 25/KBG 30 → 比率法 163/0.55。発生 9F・持続 F9-11・
+      // 総 39F (地上) / 29F (空中)。移行受付は 12F〜 (終了Fは未確認。マルス流用で 30F)。
+      side: {
+        effect: "slash", name: "ダブルエッジダンス", desc: "4 段の連続斬撃。方向で分岐する", behavior: "dancingBlade", damage: 2.85, baseKb: 163, growthKb: 0.55, angleDeg: 361, lift: 60, startup: fr(9), active: fr(3), recovery: fr(27), reach: 56, radius: 34, chainWindow: [12, 30], // TODO(未確認): chainWindow の終了Fはマルス流用
+        danceStages: [
+          // 2 段目 (移行受付 8F〜。下段はなく、下入力時は中立段になる)。
+          {
+            neutral: { effect: "slash", name: "ダブルエッジダンス 2 段目", desc: "中立", behavior: "dancingBlade", damage: 2.85, baseKb: 184, growthKb: 0.46, angleDeg: 361, lift: 60, startup: fr(5), active: fr(3), recovery: fr(30), reach: 56, radius: 34 },
+            up: { effect: "slash", name: "ダブルエッジダンス 2 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 2.85, baseKb: 189, growthKb: 0.55, angleDeg: 80, lift: 60, startup: fr(4), active: fr(3), recovery: fr(31), reach: 56, radius: 34 }, // 検証班: UFD/KH ともに F4-6 (3F)。旧 active 4F は 1F 長い
+            chainWindow: [8, 29], // TODO(未確認): 終了Fはマルス流用
+          },
+          // 3 段目 (移行受付 中立 7F〜 / 上・下 8F〜)。
+          {
+            neutral: { effect: "slash", name: "ダブルエッジダンス 3 段目", desc: "中立", behavior: "dancingBlade", damage: 3.8, baseKb: 318, growthKb: 0.55, angleDeg: 50, lift: 60, startup: fr(4), active: fr(3), recovery: fr(36), reach: 56, radius: 34 },
+            up: { effect: "slash", name: "ダブルエッジダンス 3 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 3.8, baseKb: 323, growthKb: 0.66, angleDeg: 65, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
+            down: { effect: "slash", name: "ダブルエッジダンス 3 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 3.8, baseKb: 243, growthKb: 0.66, angleDeg: 52, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
+            chainWindow: [7, 24], // TODO(未確認): 終了Fはマルス流用
+          },
+          // 4 段目 (最終段)。中立 5.225%・発生 7F・総 58F、上 6.46%・発生 6F・総 44F、
+          // 下は多段 2%×4 + 最終 4.275%・発生 7F・総 71F。
+          {
+            neutral: { effect: "slash", name: "ダブルエッジダンス 4 段目", desc: "中立", behavior: "dancingBlade", damage: 5.225, baseKb: 507, growthKb: 3.0, angleDeg: 361, lift: 80, startup: fr(7), active: fr(3), recovery: fr(48), reach: 56, radius: 34 },
+            up: { effect: "slash", name: "ダブルエッジダンス 4 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 6.46, baseKb: 463, growthKb: 1.18, angleDeg: 79, lift: 80, startup: fr(6), active: fr(5), recovery: fr(33), reach: 56, radius: 34 },
+            down: { effect: "slash", name: "ダブルエッジダンス 4 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 2, baseKb: 30, growthKb: 0.3, angleDeg: 80, lift: 60, startup: fr(7), active: fr(15), recovery: fr(49), reach: 56, radius: 34, hits: [
+              { damage: 2, startupF: 7, activeF: 1, baseKb: 30, growthKb: 0.3, angleDeg: 80, carry: true },
+              { damage: 2, startupF: 10, activeF: 1, baseKb: 30, growthKb: 0.3, angleDeg: 80, carry: true },
+              { damage: 2, startupF: 13, activeF: 1, baseKb: 30, growthKb: 0.3, angleDeg: 80, carry: true },
+              { damage: 2, startupF: 16, activeF: 1, baseKb: 30, growthKb: 0.3, angleDeg: 80, carry: true },
+              { damage: 4.275, startupF: 19, activeF: 3, baseKb: 383, growthKb: 2.85, angleDeg: 361 },
+            ] },
+            chainWindow: [0, 0],
+          },
+        ],
+      },
+      // 上必殺: ソアリングスラッシュ。アイクの天空に似た上昇斬り (ロイのブレイザーとは別物)。
+      // 初段 6% (F10-11・91°・FKB 155) + 多段 1.5%×2 (F39・F46・366°・FKB 125)
+      // + 下降 6% (F54〜・70°/メテオ 270°・FKB 160/150) + 着地 6% (着地後 F1-4・60°・
+      // BKB 70/KBG 115 → 比率法 485/3.48)。合計最大 21%。
+      // スーパーアーマー F10-30。上昇中はほぼ横移動なし。崖つかみは下降開始 (F54〜) まで不可。
+      // 下降のメテオは 2.0.0 で弱体化され、道連れは最終ストック以外では安定しない。
+      // 着地隙は UFD の 36F (ドラフトの 37F は誤り。landingLagF = 着地隙の総F)。
+      // TODO(未確認): 上昇速度 (本家ではブレイザーより高く上がるが、数値の出典なし)。
+      up: { effect: "slash", name: "ソアリングスラッシュ", desc: "剣で斬り上げて上昇し、回転しながら落下する", behavior: "soaringSlash", damage: 6, baseKb: 300, growthKb: 3.2, lift: 200, angleDeg: 91, startup: fr(10), active: fr(2), recovery: fr(42), landingLagF: 36, reach: 34, radius: 44, landingHit: { damage: 6, baseKb: 485, growthKb: 3.48, angleDeg: 60, radius: 60 }, hits: [
+        { damage: 6, startupF: 10, activeF: 2, fixedKb: 155, angleDeg: 91 },
+        { damage: 1.5, startupF: 39, activeF: 2, fixedKb: 125, angleDeg: 366, carry: true },
+        { damage: 1.5, startupF: 46, activeF: 2, fixedKb: 125, angleDeg: 366, carry: true },
+        { damage: 6, startupF: 54, activeF: 1, fixedKb: 160, spike: true, angleDeg: 70 },
+        { damage: 6, startupF: 55, activeF: 9, fixedKb: 150, spike: true, angleDeg: 70 }, // 検証班: 下降後半は F55-63 (SmashWiki "55-63"・UFD "54—**"・KH "54-")。旧 F55-58 は短い
+      ] },
+      // 下必殺: カウンター。構え F8-29 (無敵 F7-9)、総 67F。反撃は max(8%, 1.35×相手の技)、
+      // 上限 50%。反撃の発生 4F・持続 F4-5・総 40F・無敵 F1-5 (反撃中)。
+      // 反撃のふっとびは相手の技の強さで変わる (弱い技には BKB 45/KBG 100、強い技には
+      // BKB 35/KBG 80。どちらがどちらかは未確認のため 45/100 を代表値とした)。
+      // 空中カウンターは BKB 45/35・KBG 95/65 (地上と別値のためエンジン TODO)。
+      // 飛び道具には反応しない (マルスのカウンターと同様、エンジン側の仕様)。
+      down: { effect: "slash", name: "カウンター", desc: "相手の攻撃を受けて反撃する", behavior: "counter", damage: 8, baseKb: 337, growthKb: 3.78, angleDeg: 361, lift: 180, startup: fr(8), active: fr(22), recovery: fr(37), reach: 40, radius: 48, counterMult: 1.35 },
+    },
+  },
+  littlemac: {
+    id: "littlemac", name: "リトル・マック", nameEn: "Little Mac",
+    desc: "ボクシングの天才。地上では全キャラ最速クラスの走行速度と1F弱を持つが、空中戦と復帰は全キャラ中最弱クラス。KOゲージを溜めるとNBがKOアッパーカットに変化。",
+    // 本家数値 (UFD / Kurogane Hammer 6.1.0 / SmashWiki。検証班 2026-11-21 照合済み):
+    // 体重 87、歩行 1.386、走行 2.464 (全キャラ中 3位。検証 E2: 5位は誤り)、
+    // 初速ダッシュ 2.365 (15F持続。3番目に長い)、空中速度 1.208、空中加速度 0.04、
+    // 重力 0.09、落下速度 1.95、ジャンプスクワット 3F、フルジャンプ 26u、
+    // 小ジャンプ 12.53u、二段ジャンプ 26u、トラクション 0.116。
+    // 換算: walk/run/dash = 本家値 × 0.852、airSpeed = 本家 × 0.852、
+    // fallSpeed = 1.95/1.5、gravity = 0.09/0.087、traction = 0.116×20988、
+    // airAccel = 0.04×20988、jumpVel = √(2×2600×gravity×(u×5.83))。
+    // 総Fは KH の FAF を使用 (UFD の Total frames は FAF−1)。例外: 回避の総Fのみ
+    // UFD 採用 (検証班の慣例確認。技・投げは KH、回避のみ UFD)。
+    weight: 87, walkSpeed: 1.18, runSpeed: 2.10, dashSpeed: 2.02, dashFrames: 15,
+    traction: 2435, airSpeed: 1.03, airAccel: 840, fallSpeed: 1.30,
+    jumpVel: -903, doubleJumpVel: -903, shortJumpMult: 0.69, gravity: 1.03, jumps: 1,
+    canWallJump: true, jumpSquatF: 3,
+    // 回避 (UFD。KH の FAF と 1F 食い違う箇所あり。回避のみ UFD 採用の慣例)。
+    dodges: { spot: [23, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [49, 2, 26] },
+    airDodgeDirTotals: { down: 62, diagDown: 64, side: 72, diagUp: 81, up: 89 },
+    dodgeStale: { spot: 28, rollFwd: 31, rollBack: 37, air: 54 },
+    // TODO(未確認): w/h は盾半径・Tuen 身長からの換算で確度は中。shieldR も慣例式からの算出。
+    w: 70, h: 79, shieldR: 67.1,
+    grabReach: { stand: 120, dash: 112, pivot: 154 },
+    // 床起き上がり攻撃 (SmashWiki)。totalF はエンジン慣例の 45。
+    getupAttack: { back: { damage: 7, startF: 14, endF: 24, totalF: 45 }, front: { damage: 7, startF: 14, endF: 20, totalF: 45 } },
+    // 転倒攻撃 (SmashWiki): 5%・F18-19 / F22-23・総 50F・361°・BKB 60/KBG 50・無敵 F1-7。
+    tripAttack: { damage: 5, startF: 18, endF: 23, totalF: 50 },
+    colors: { main: "#2e7d32", dark: "#1b5e20", light: "#81c784", accent: "#e52521", skin: "#ffcf9e" },
+    // カラー8色。既定は緑のパーカー。正式な8色の名称は未確認のため hue-rotate 近似で置く。
+    palettes: [
+      { name: "緑", filter: "", main: "#2e7d32" },
+      { name: "赤", filter: "hue-rotate(140deg)", main: "#c62828" },
+      { name: "青", filter: "hue-rotate(90deg)", main: "#1565c0" },
+      { name: "黄", filter: "hue-rotate(50deg)", main: "#f9a825" },
+      { name: "黒", filter: "grayscale(1) brightness(0.45)", main: "#2b2b2b" },
+      { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" },
+      { name: "ピンク", filter: "hue-rotate(300deg)", main: "#ec407a" },
+      { name: "紫", filter: "hue-rotate(200deg)", main: "#6a1b9a" },
+    ],
+    moves: {
+      // 弱 (jabChain 第1段と同じ 1.5%/1F/17F。フォールバック用)。
+      jab: { damage: 1.5, baseKb: 166, growthKb: 0.33, angleDeg: 361, startup: fr(1), active: fr(1), recovery: fr(15), reach: 34, radius: 30 }, // TODO(未確認): reach/radius はパンチ射程の暫定値
+      // ダッシュ攻撃: 風判定 F1-4 (0%・FKB 20) はエンジンに表現なしのため TODO。本体 10% F7-9・総 34F。
+      dash: { damage: 10, baseKb: 490, growthKb: 3.17, angleDeg: 60, startup: fr(7), active: fr(3), recovery: fr(24), reach: 46, radius: 34 }, // TODO(未確認): reach/radius は暫定値
+      // 横強: 2段。1段目 F4-5・4%、2段目 F12-13・8%・総 38F。反発無効 (相殺しない。エンジン未対応のため TODO)。
+      // 検証 E5: 1段目の代表ペアは 60°/FKB 22 (KH の並行リスト。60°は FKB 22 と組む。40°なら 37)。
+      ftilt: {
+        damage: 8, baseKb: 317, growthKb: 4.91, angleDeg: 361, startup: fr(4), active: fr(10), recovery: fr(24), lift: 120, reach: 42, radius: 32,
+        hits: [
+          { damage: 4, startupF: 4, activeF: 2, fixedKb: 22, angleDeg: 60 },
+          { damage: 8, startupF: 12, activeF: 2, baseKb: 317, growthKb: 4.91, angleDeg: 361 },
+        ],
+      },
+      // 上強: F4-10 (7F)・総 30F。反発無効。13.0.0 でヒットストゥン増加。
+      utilt: { damage: 6.5, baseKb: 237, growthKb: 3.85, angleDeg: 96, startup: fr(4), active: fr(7), recovery: fr(19), lift: 220, reach: 30, radius: 38 }, // TODO(未確認): reach/radius は暫定値
+      // 下強: F3-4・総 26F。反発無効。
+      dtilt: { damage: 8, baseKb: 317, growthKb: 1.89, angleDeg: 80, startup: fr(3), active: fr(2), recovery: fr(21), lift: 80, reach: 40, radius: 32 }, // TODO(未確認): reach/radius は暫定値
+      // 横スマッシュ: 発生 14-15F・総 44F・ため保持 4F。スーパーアーマー F8-15 (下角度は F9-15。エンジン armorFor)。
+      // 検証 E6: baseKb 101 → 100 (比率法 100.50 → 100)。角度別スマッシュ (上・下) の表現はエンジンになく TODO。
+      fsmash: { damage: 20, baseKb: 100, growthKb: 7.23, angleDeg: 361, startup: fr(14), active: fr(2), recovery: fr(28), reach: 48, radius: 36 }, // TODO(未確認): reach/radius は暫定値
+      // 上スマッシュ: 初段 F10・21%、後半 F11-14・16% (検証 E1: UFD の 15% は外れ値。SmashWiki + KH は 16%)、総 48F。
+      // スーパーアーマー F8-13・ため保持 6F。炎属性の火花。
+      usmash: {
+        damage: 21, baseKb: 158, growthKb: 6.6, angleDeg: 86, startup: fr(10), active: fr(5), recovery: fr(33), lift: 280, reach: 30, radius: 46,
+        hits: [
+          { damage: 21, startupF: 10, activeF: 1, baseKb: 158, growthKb: 6.6, angleDeg: 86 },
+          { damage: 16, startupF: 11, activeF: 4, baseKb: 129, growthKb: 6.53, angleDeg: 85 }, // BKB 25 / KBG 96。検証 E1 で 15%・142/6.16 から訂正
+        ],
+      },
+      // 下スマッシュ: 1段目 F10-11・2段目 F17-18・総 43F。両段 13%・角度 30°。セミスパイク。
+      // スーパーアーマー F7-10 および F15-17・ため保持 5F。
+      dsmash: {
+        damage: 13, baseKb: 164, growthKb: 5.33, angleDeg: 30, startup: fr(10), active: fr(9), recovery: fr(24), backFrames: [16, 18], reach: 44, radius: 38,
+        hits: [
+          { damage: 13, startupF: 10, activeF: 2, baseKb: 164, growthKb: 5.33, angleDeg: 30 },
+          { damage: 13, startupF: 17, activeF: 2, baseKb: 164, growthKb: 5.33, angleDeg: 30 },
+        ],
+      },
+      // 空N: 発生 2F (全キャラ最速の空中攻撃)。総 16F・着地隙 10F・AC 16F〜。2%。
+      // TODO: 前判定 FKB 8・角度 367 / 後判定 FKB 5・角度 80° の使い分けは未確認のため前判定の値を使用。
+      nair: { damage: 2, fixedKb: 8, angleDeg: 367, startup: fr(2), active: fr(1), recovery: fr(13), landingLagF: 10, autocancel: [[16, Infinity]], reach: 26, radius: 36 },
+      // 空前: F10-12・総 37F・着地隙 13F・AC 35F〜。5% (部位別 5/4/4)。セミスパイク。
+      fair: { damage: 5, baseKb: 229, growthKb: 2.64, angleDeg: 30, startup: fr(10), active: fr(3), recovery: fr(24), landingLagF: 13, autocancel: [[35, Infinity]], reach: 40, radius: 32 },
+      // 空後: F11-12・総 38F・着地隙 16F・AC 36F〜。6% (部位別 6/4/4)。セミスパイク。
+      bair: { damage: 6, baseKb: 224, growthKb: 3.02, angleDeg: 30, startup: fr(11), active: fr(2), recovery: fr(25), landingLagF: 16, autocancel: [[36, Infinity]], reach: 40, radius: 32 },
+      // 空上: F5-8・総 42F・着地隙 13F・AC 40F〜。5% (部位別 5/4/4)。フルホップから AC 可。
+      uair: { damage: 5, baseKb: 229, growthKb: 2.64, angleDeg: 80, startup: fr(5), active: fr(4), recovery: fr(33), landingLagF: 13, autocancel: [[40, Infinity]], reach: 30, radius: 38 },
+      // 空下: F7-10・総 28F・着地隙 18F・AC 25F〜。5% (部位別 5/4/4)。BKB 0 / KBG 80。
+      // TODO: メテオはグローブのスイートスポット (270°判定) のみ。本家最弱の通常メテオ。位置別メテオの表現はエンジンになく spike: true で近似。
+      dair: { damage: 5, baseKb: 70, growthKb: 2.12, angleDeg: 361, spike: true, startup: fr(7), active: fr(4), recovery: fr(17), landingLagF: 18, autocancel: [[25, Infinity]], reach: 30, radius: 38 },
+    },
+    // 弱の連段 (UFD・KH): 弱1 1.5% F1・総 17F (F5 から弱2へ)、弱2 1.5% F1・総 17F (F5 から弱3へ)、弱3 5% F4-5・総 30F。
+    // TODO(エンジン): 連打弱 (弱3を長押しで移行。F4 から 2F間隔で 0.5%) はエンジンに連打ループの表現がない。
+    jabChain: {
+      stages: [
+        { damage: 1.5, startupF: 1, activeF: 1, recoveryF: 15, chainFromF: 5, baseKb: 166, growthKb: 0.33, angleDeg: 361 },
+        { damage: 1.5, startupF: 1, activeF: 1, recoveryF: 15, chainFromF: 5, baseKb: 166, growthKb: 0.33, angleDeg: 361 },
+        { damage: 5, startupF: 4, activeF: 2, recoveryF: 24, baseKb: 370, growthKb: 2.64, angleDeg: 60 },
+      ],
+    },
+    specials: {
+      // NB ストレートラッシュ (Straight Lunge): ため技。最小ため 32F、フルチャージ自動発動 F123。
+      // ため中は F1 からダメージ制アーマー (無ため 8% / 1v1 9.6% → フルチャージ 14% / 1v1 16.8%)。
+      // シールドキャンセル可・反転可。ためは保持不可。部分ためはダメージ 12.0→28.6% に伸びる
+      // (UFD。線形であることの直接の出典はなく UNVERIFIED — 検証班)。
+      // 無ため (地上): 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、角度 35°、BKB 50、KBG 65、総 77F。
+      // 反転版 (地上): 初段 F40-41・10% / 中段 F42-45・8% / 後段 F46-53・6% (検証 E4: 後段は 6%。反転版の段別タイミングはエンジン TODO)。
+      // フルチャージ (地上): F123-142・30% 一律・角度 361°・BKB 50・KBG 77 → 68/9.31、総 232F。
+      // 空中版: 無ため 10% (F36-39) / 後半 8% (F40-42)・BKB 25・KBG 80 → 185/3.63、総 84F。
+      // フルチャージ空中 20% (F122-132)・BKB 25・KBG 95 → 72/7.89、総 232F。反転版フル 18%。
+      // 空中では威力・移動距離とも低下。崖つかみ不可 (技終了まで)。
+      neutral: {
+        name: "ストレートラッシュ", desc: "ためて放つ強烈なストレート。ためるほど威力と移動距離が増す",
+        behavior: "straightLunge", damage: 12, baseKb: 305, growthKb: 3.44, angleDeg: 35, lift: 140,
+        startup: fr(36), active: fr(14), recovery: fr(27), reach: 52, radius: 44,
+        hits: [
+          { damage: 12, startupF: 36, activeF: 2, baseKb: 305, growthKb: 3.44, angleDeg: 35 },
+          { damage: 10, startupF: 38, activeF: 4, baseKb: 318, growthKb: 2.95, angleDeg: 35 },
+          { damage: 8, startupF: 42, activeF: 8, baseKb: 328, growthKb: 2.46, angleDeg: 35 },
+        ],
+      },
+      // 横B ジョルトブロー (Jolt Haymaker): 14%・角度 361°・BKB 75・KBG 63 → 432/3.81。
+      // 無敵 F1-3、脚無敵 F4-17 (エンジンに脚だけの無敵の表現なしのため F1-3 のみ実装。TODO)。
+      // 風判定 F7-17 (0%・FKB 23) はエンジンに表現なしのため TODO。
+      // 最速パンチ F8-14 / 最遅パンチ F25-31。総F: 地上 60 (最速) / 77 (最遅)、空中 53 / 70。
+      // 下記は最速値 (startup 8F・active 7F・total 60F)。最遅・空中版はエンジン TODO。
+      // 空中版は 1回のみ (着地まで再使用不可)。空中でも威力は落ちない。空中で使用しても行動不能にならない。Bリバース可。
+      // 移動距離の数値なし (「fair distance」) = 未確認。突進速度はラプターブースト相当の 780px/s を仮置き (TODO)。
+      side: {
+        name: "ジョルトブロー", desc: "素早く前進してパンチ。Bを押すタイミングでパンチの出る速さが変わる",
+        behavior: "joltHaymaker", damage: 14, baseKb: 432, growthKb: 3.81, angleDeg: 361, lift: 140,
+        startup: fr(8), active: fr(7), recovery: fr(45), reach: 40, radius: 44,
+      },
+      // 上B ライジングアッパーカット (Rising Uppercut): 初段 F3 (3%・FKB 155/160・角度 103/95)、
+      // 多段 1%×4段 (リヒット間隔 4F、BKB 40、KBG 50、角度 367 → 276/0.57)、最終段 3% (BKB 45、KBG 197、角度 80° → 443/3.72)。
+      // 合計 10%。無敵 F1-3。アニメーション長 57F、着地隙 30F (UFD のみ。検証班 UNVERIFIED)。
+      // 検証 N1: KH によると地上版が 1F 遅い (多段 F7-22、最終段 F27)。下記は地上版の値を基本とし、
+      // 空中版 (多段 F6-21、最終段 F26) はエンジン attackDefOf で分離する。
+      // 地上版はそこそこ上昇するが空中版は上昇量が非常に小さい (復帰の弱さの主因。上昇量の数値なしのため地上 -800 / 空中 -250 を仮置き。TODO)。
+      up: {
+        name: "ライジングアッパーカット", desc: "上昇しながらアッパーカットを連打。地上ではそこそこ上がるが空中ではほとんど上がらない",
+        behavior: "risingUppercut", damage: 10, baseKb: 443, growthKb: 3.72, angleDeg: 80, lift: 200,
+        startup: fr(3), active: fr(25), recovery: fr(29), landingLagF: 30, reach: 30, radius: 44,
+        hits: [
+          { damage: 3, startupF: 3, activeF: 1, fixedKb: 155, angleDeg: 103 },
+          { damage: 1, startupF: 7, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 1, startupF: 11, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 1, startupF: 15, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 1, startupF: 19, activeF: 1, baseKb: 276, growthKb: 0.57, angleDeg: 367 },
+          { damage: 3, startupF: 27, activeF: 1, baseKb: 443, growthKb: 3.72, angleDeg: 80 },
+        ],
+      },
+      // 下B スリッピングカウンター (Slip Counter): カウンター受付 F5-27、無敵 F4-5、空振り総 57F (検証 E7: KH FAF 57 に統一)。
+      // 反撃: 判定 F16-21、総 50F、無敵 F1-18 (UFD。KH は 1-20 と記載=食い違い・未確認)。
+      // 反撃倍率 1.5倍 (13.0.0 で 1.3→1.5 に強化)、最低 10%、上限 50%、角度 361°、BKB 90、KBG 50 → 536/2.27。
+      // 反撃時に前方へスライドする (前進距離の数値なし=未確認)。
+      down: {
+        name: "スリッピングカウンター", desc: "相手の攻撃を受け流して反撃。受けたダメージの1.5倍で返す",
+        behavior: "counter", damage: 10, baseKb: 536, growthKb: 2.27, angleDeg: 361, lift: 140,
+        startup: fr(5), active: fr(23), recovery: fr(29), reach: 40, radius: 52, counterMult: 1.5,
+      },
+    },
+  },
+  rob: {
+    id: "rob", name: "ロボット", nameEn: "R.O.B.", desc: "重量級のゾーナー。ロボビームとジャイロの2つの飛び道具で牽制し、ロボバーナーで自在に復帰する。",
+    // 本家数値 (SmashWiki / UFD / KH): 体重 106、走行 1.725、歩行 1.178、初速 2.002、
+    // 空中速度 1.134、落下速度 1.6、重力 0.09、フルジャンプ 38、2段ジャンプ 38、小ジャンプ 18.38。
+    // 移動系の換算係数は既存キャラからの逆算 (walk ×0.8488、run ×0.851、dash ×0.855、
+    // airSpeed ×0.85、airAccel = 総空中加速 0.085×20988、traction = 0.105×18000、
+    // gravity = 0.09/0.087、fallSpeed = 1.6/1.5)。jumpVel は JUMP_HEIGHTS の式
+    // √(2×2600×g×(h×5.83)) = 1091 に離散積分補正 ×1.01 を掛けた値。要プローブ検証。
+    weight: 106, walkSpeed: 1.0, runSpeed: 1.47, dashSpeed: 1.71, traction: 1890, airSpeed: 0.96, airAccel: 1784, dashFrames: 10, fallSpeed: 1.07, jumpVel: -1102, doubleJumpVel: -1102, shortJumpMult: 0.695, gravity: 1.03, jumps: 1,
+    canWallJump: false, // KH: Wall Jump No。
+    dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [50, 3, 27] },
+    // 方向別空中回避の総F (UFD。ドラフトの KH 値 +1F は不採用。エンジンは UFD 準拠)。
+    airDodgeDirTotals: { down: 68, diagDown: 75, side: 83, diagUp: 100, up: 111 },
+    dodgeStale: { spot: 25, rollFwd: 34, rollBack: 39, air: 55 }, // 総F +5F (既存キャラの慣例)。
+    w: 60, h: 91, // h: Tuen 身長 4.5u × 20.26 = 91.2。w: 未確認の暫定値 (要実測)。
+    shieldR: 72.5, // 盾半径 13.4u。(13.4-0.45)×5.6 (DrakRoar Shield sizes、SSBU 列)。
+    grabReach: { stand: 134, dash: 134, pivot: 188 },
+    // つかみ (SmashWiki R.O.B. (SSBU)/Grab のグラブボックス最遠端をマリオ 112px = 12.0u 基準で換算。
+    // 立ち: Z 11.6 + 半径 2.8 = 14.4u、ダッシュ: Z 12.2 + 半径 2.2 = 14.4u、ピボット: Z 17.3 + 半径 2.8 = 20.1u)。
+    // 弱の連段 (UFD/KH): 弱1 3.0% F3-4・総 20F (F11 から弱2へ)、弱2 3.0% F3-4・総 20F。
+    jabChain: { stages: [{ damage: 3.0, startupF: 3, activeF: 2, recoveryF: 15, chainFromF: 11, baseKb: 111, growthKb: 0.28, angleDeg: 361 }, { damage: 3.0, startupF: 3, activeF: 2, recoveryF: 15, baseKb: 329, growthKb: 2.27, angleDeg: 361 }] },
+    colors: { main: "#b9bdc2", dark: "#6b7280", light: "#e5e7eb", accent: "#e52521", skin: "#9ca3af" },
+    // カラー8色 (SmashWiki ストックアイコンから色名を確認。filter は近似のため要調整。
+    // 既定は言語で切替: 日本語・韓国語・中国語はファミコン色 (赤白)、それ以外は NES 色 (灰)。
+    // 8色: NES(既定) / 赤 / 黄 / 紫 / 青 / 緑 / 灰 / シアン。
+    palettes: [{ name: "NES", filter: "", main: "#b9bdc2" }, { name: "赤", filter: "hue-rotate(215deg) saturate(2.5)", main: "#e52521" }, { name: "黄", filter: "hue-rotate(284deg) saturate(2.5)", main: "#ffd60a" }, { name: "紫", filter: "hue-rotate(136deg) saturate(2)", main: "#7c3aed" }, { name: "青", filter: "hue-rotate(95deg) saturate(2)", main: "#2563eb" }, { name: "緑", filter: "hue-rotate(106deg) saturate(2)", main: "#2f9e44" }, { name: "灰", filter: "grayscale(1) brightness(0.6)", main: "#6b7280" }, { name: "シアン", filter: "hue-rotate(80deg) saturate(2)", main: "#22d3ee" }],
+    moves: {
+      // 弱攻撃: 2連ジャブ (弱1 3.0%・361°・BKB 18/KBG 15、弱2 3.0%・361°・BKB 40/KBG 120)。
+      // 弱1 は部位別に 361/361/180/361 の角度がある (代表値 361°)。
+      jab: { damage: 3, baseKb: 111, growthKb: 0.28, angleDeg: 361, startup: fr(3), active: fr(2), recovery: fr(15) },
+      // 横強: 近 7% / 中 8% / 遠 10%・361°・BKB 48/KBG 77 (KH の 4 値 7/8/8/10 は角度別バリエーション)。
+      // 発生 7F・判定 F7-9・総 33F (FAF 34)。近 7% は tip 機構で表現できないため未再現。
+      ftilt: { damage: 8, tip: 10, startup: fr(7), active: fr(3), recovery: fr(23), baseKb: 331, growthKb: 2.91, tipBaseKb: 331, tipGrowthKb: 3.49, angleDeg: 361, lift: 120, reach: 46, radius: 32 },
+      // 上強: 2段 (1段目 F4-5 3%・90/105/105°・固定KB 60/50/50、2段目 F6-7 5%・90°・BKB 55/KBG 80)。
+      // 1段目の角度・固定KBは部位別 (代表値 90°・60)。2段目の近 6% は未再現。総 26F (FAF 27)。
+      utilt: { damage: 5, startup: fr(4), active: fr(4), recovery: fr(18), baseKb: 371, growthKb: 2.12, angleDeg: 90, lift: 200, reach: 34, radius: 38, hits: [{ damage: 3, startupF: 4, activeF: 2, fixedKb: 60, angleDeg: 90 }, { damage: 5, startupF: 6, activeF: 2, baseKb: 371, growthKb: 2.12, angleDeg: 90 }] },
+      // 下強: 5%・361°・BKB 2/KBG 100。発生 3F・判定 F3 のみ・総 14F (FAF 15)。20% で転倒 (TODO: エンジンに転倒確率の仕組みなし)。
+      dtilt: { damage: 5, startup: fr(3), active: fr(1), recovery: fr(10), baseKb: 107, growthKb: 2.65, angleDeg: 361, lift: 80, reach: 44, radius: 30 },
+      // ダッシュ攻撃: 7%・60°・BKB 70/KBG 70 (WBKB 65 は体重依存分)。発生 7F・判定 F7-8・総 31F (FAF 32)。
+      dash: { damage: 7, angleDeg: 60, baseKb: 442, growthKb: 2.38, startup: fr(7), active: fr(2), recovery: fr(22), lift: 150, reach: 48, radius: 34 },
+      // 前スマッシュ: 近 15% / 遠 11.5% / 最遠 6%・41°・BKB 32/KBG 105/110/110。
+      // 発生 16F・判定 F16-17・総 54F (FAF 55)。ため保持は F6。最遠 6% は tip 機構で表現できないため未再現 (TODO)。
+      fsmash: { damage: 15, tip: 11.5, startup: fr(16), active: fr(2), recovery: fr(36), baseKb: 272, growthKb: 6.75, tipBaseKb: 277, tipGrowthKb: 5.61, angleDeg: 41, lift: 200, reach: 56, radius: 36 },
+      // 上スマッシュ: すくい上げ F10-11 3%・111°・固定KB 135 (地上のみ・リバウンド不可) +
+      // 〆 F14-18 14%・80°・BKB 40/KBG 98。総 48F (FAF 49)。ため保持は F7。
+      // TODO (エンジン): すくい上げの「地上のみ・リバウンド不可」属性。
+      usmash: { damage: 14, startup: fr(10), active: fr(9), recovery: fr(29), baseKb: 308, growthKb: 5.93, angleDeg: 80, lift: 280, hits: [{ damage: 3, startupF: 10, activeF: 2, fixedKb: 135, angleDeg: 111 }, { damage: 14, startupF: 14, activeF: 5, baseKb: 308, growthKb: 5.93, angleDeg: 80 }] },
+      // 下スマッシュ: 3段 (F7-8 3.5%・F11-12 3%・170°・BKB 20/KBG 20、F16 5%・33°・BKB 37/KBG 160)。
+      // 回転斬りのため前後同時に当たる (TODO: エンジンの backDamage は別窓のみ対応のため、
+      // ここでは〆のみ backFrames [15, 16] で後ろ判定を付けた。F7-8/F11-12 の後ろ同時ヒットは未再現)。
+      // 総 45F (FAF 46)。ため保持は F3。
+      dsmash: { damage: 5, startup: fr(7), active: fr(10), recovery: fr(28), baseKb: 352, growthKb: 4.23, angleDeg: 33, lift: 180, reach: 50, radius: 34, backDamage: 5, backFrames: [15, 16], backBaseKb: 352, backGrowthKb: 4.23, backAngleDeg: 33, hits: [{ damage: 3.5, startupF: 7, activeF: 2, baseKb: 126, growthKb: 0.42, angleDeg: 170 }, { damage: 3, startupF: 11, activeF: 2, baseKb: 126, growthKb: 0.42, angleDeg: 170 }, { damage: 5, startupF: 16, activeF: 1, baseKb: 352, growthKb: 4.23, angleDeg: 33 }] },
+      // 空N: 近 7.5%・70°・BKB 52/KBG 83 / 最終 9.5%・60°・BKB 48/KBG 90。
+      // 7.5/9.5 の区切りが時間的か距離的かは未確認のため tip 機構で近似 (要確認)。
+      // 発生 14F・判定 F14-32・総 47F (FAF 48)・着地隙 7F・AC 33F〜。
+      nair: { damage: 7.5, tip: 9.5, startup: fr(14), active: fr(19), recovery: fr(14), landingLagF: 7, autocancel: [[33, Infinity]], baseKb: 358, growthKb: 2.98, tipBaseKb: 343, tipGrowthKb: 3.91, angleDeg: 70, lift: 120, reach: 40, radius: 36 },
+      // 空前: 7%・361°・BKB 30/KBG 90。発生 6F・判定 F6-8・総 35F (FAF 36)・着地隙 9F・AC 25F〜。
+      fair: { damage: 7, startup: fr(6), active: fr(3), recovery: fr(26), landingLagF: 9, autocancel: [[25, Infinity]], baseKb: 247, growthKb: 3.06, angleDeg: 361, lift: 120, reach: 40, radius: 34 },
+      // 空後: 序盤 F19-23 15%・35°・BKB 41/KBG 87 / 終盤 F24-32 9%・35°・BKB 35/KBG 76。
+      // 序盤は近 15%/遠 13% の部位差あり (代表値 15%)。総 52F (FAF 53)・着地隙 13F・AC 46F〜。
+      // TODO (エンジン): 空後は R.O.B. を前方へ推進させる (本家)。
+      bair: { damage: 15, startup: fr(19), active: fr(14), recovery: fr(19), landingLagF: 13, autocancel: [[46, Infinity]], baseKb: 303, growthKb: 5.59, angleDeg: 35, lift: 120, reach: 50, radius: 34, hits: [{ damage: 15, startupF: 19, activeF: 5, baseKb: 303, growthKb: 5.59, angleDeg: 35 }, { damage: 9, startupF: 24, activeF: 9, baseKb: 260, growthKb: 3.16, angleDeg: 35 }] },
+      // 空上: 多段 F7/9/13/17 1.5%・120°・固定KB 70 + 〆 F23-24 4%・70°・BKB 45/KBG 180。
+      // 多段には 240° の判定もあり (部位別・未確認のため代表値 120°)。Game8 はクリーンヒットに
+      // メテオ判定があるとするが KH/UFD に記載なし (未確認のためメテオ化しない)。
+      // 総 51F (FAF 52)・着地隙 13F・AC 40F〜。
+      uair: { damage: 4, startup: fr(7), active: fr(18), recovery: fr(26), landingLagF: 13, autocancel: [[40, Infinity]], baseKb: 414, growthKb: 4.08, angleDeg: 70, lift: 220, hits: [{ damage: 1.5, startupF: 7, activeF: 1, fixedKb: 70, angleDeg: 120 }, { damage: 1.5, startupF: 9, activeF: 1, fixedKb: 70, angleDeg: 120 }, { damage: 1.5, startupF: 13, activeF: 1, fixedKb: 70, angleDeg: 120 }, { damage: 1.5, startupF: 17, activeF: 1, fixedKb: 70, angleDeg: 120 }, { damage: 4, startupF: 23, activeF: 2, baseKb: 414, growthKb: 4.08, angleDeg: 70 }] },
+      // 空下: 序盤 F20-21 12%・80°・BKB 10/KBG 100 / 終盤 F22-26 8%・361°・BKB 30/KBG 100。
+      // 空中の中間部位は 11%・280° のメテオ (序盤・終盤とも)。meteorFrames で近似。
+      // 総 69F (FAF 70)・着地隙 12F (UFD。KH は 13F)・AC 45F〜。
+      dair: { damage: 12, spike: true, meteorFrames: [20, 26], meteorDamage: 11, meteorBaseKb: 213, meteorGrowthKb: 5.4, startup: fr(20), active: fr(7), recovery: fr(42), landingLagF: 12, autocancel: [[45, Infinity]], baseKb: 150, growthKb: 5.29, angleDeg: 80, lift: 60, reach: 34, radius: 38, damageFalloff: [{ damage: 8, fromF: 22 }] },
+    },
+    specials: {
+      // 通常必殺: ロボビーム。エンジン: 新 behavior "roboBeam" + 新 ProjectileKind "roboBeam"。
+      // 時間経過で自動チャージ (未使用で放置): 未チャージ (近接のみ) → 160F でロボビーム →
+      // 860F でスーパーロボビーム。試合開始時のチャージは KH 曰く 300F (意味は未確認。
+      // エンジンでは試合開始時 0F からため始める。発射でリセット)。
+      // 未チャージ: 近接 7%・361°・BKB 40/KBG 95、判定 F25-27、総 49F (FAF 50)。
+      // ロボビーム: 4.5%・60°・BKB 70/KBG 40、判定 F25-43、近接ヒット込み 11.5%。
+      // スーパーロボビーム: 15%・45°・BKB 50/KBG 43、判定 F25-66、近接ヒット込み 22%。
+      // ビームは貫通する。リコシェ (壁・床で跳ね返る) はエンジンに壁反射の仕組みがなく未実装 (TODO)。
+      // 弾速は未確認のためエンジン側で 800px/s を仮置き (TODO)。
+      neutral: { name: "ロボビーム", desc: "目からビームを放つ。放置するとスーパーロボビームに強化", behavior: "roboBeam", damage: 7, baseKb: 305, growthKb: 3.23, angleDeg: 361, lift: 60, startup: fr(25), active: fr(3), recovery: fr(21), reach: 34, radius: 26, projectile: "roboBeam" },
+      // 横必殺: アームローター。エンジン: 新 behavior "armRotor"。
+      // 多段 1.5%・367°・固定KB 40 (再ヒット間隔 5F、F13/18/23/28/33) + 〆 F44 3%・45°・BKB 40/KBG 210。
+      // 最小総 85F (FAF 86)。連打で延長し最大総 107F、反射窓も F13-60 まで延長。
+      // 反射窓 F13-35 (最小時)。多段ヒットにヒットラグなし・シールドラグあり (本家)。
+      side: { name: "アームローター", desc: "腕を回転させて多段ヒット。飛び道具を反射する", behavior: "armRotor", damage: 3, baseKb: 416, growthKb: 3.97, angleDeg: 45, lift: 120, startup: fr(13), active: fr(32), recovery: fr(40), reach: 40, radius: 40, reflectWindow: [13 / 60, 35 / 60], hits: [{ damage: 1.5, startupF: 13, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 18, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 23, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 28, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 33, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 3, startupF: 44, activeF: 1, baseKb: 416, growthKb: 3.97, angleDeg: 45 }] },
+      // 上必殺: ロボバーナー。エンジン: 新 behavior "roboBurner"。
+      // ダメージなし。燃料最大 143F、地上で約 90F (1.5秒) で全回復。使用後に無力化せず、
+      // 空中攻撃・空中回避・再使用 (残燃料あり) が可能。地上発動時 F2-4 無敵、F1-24 つかみ無効、F25 から行動可。
+      // 上昇速度は未確認のためエンジン側で -500px/s を仮置き (TODO)。
+      up: { name: "ロボバーナー", desc: "燃料で空を飛ぶ。燃料切れで落下する", behavior: "roboBurner", damage: 0, baseKb: 0, growthKb: 0, lift: 0, startup: fr(1), active: fr(143), recovery: fr(0), reach: 0, radius: 0 },
+      // 下必殺: ジャイロ。エンジン: 新 behavior "gyro" + 新 ProjectileKind "gyro"。
+      // 自動チャージ式: 下Bでチャージ開始 (6Fでチャージ状態へ)、もう一度下Bか攻撃ボタンで発射。
+      // フルチャージ 92F (ため開始 6F + 92F = 発射まで 98F。UFD)。シールド・ジャンプ・回避・ロールでチャージ中断して温存可。
+      // フルチャージ時は自動でキャンセル。発射: 発生 3F (チャージ状態から)・総 36F (UFD。KH の FAF は 43Fで1F差あり)。
+      // 発射ダメージ: 未チャージ 7.4% (SmashWiki 6.1–8.7% の中間) / フルチャージ 10.7% (UFD)。
+      // 静止中のジャイロ接触 5%。投げアイテム化し相手も拾える。発射速度は未確認のためエンジン側で 700px/s を仮置き (TODO)。
+      // KB は UFD の BKB 5–8 / KBG 2–4 から比率法で換算 (無ため baseKb 38/growthKb 0.11、フル 47/0.19。発射時にため量で補間)。
+      // 同時に出せるジャイロは1個まで。2個目は失敗モーション (総 61F)。
+      down: { name: "ジャイロ", desc: "ためて撃つコマ。拾って投げることもできる", behavior: "gyro", damage: 10.7, baseKb: 38, growthKb: 0.11, lift: 120, startup: fr(3), active: fr(1), recovery: fr(32), reach: 34, radius: 22, projectile: "gyro" },
+    },
+  },
 };
 
 /** スティーブの素材別ダメージ (本家 STEVE_SPEC §5。UFD/Dragdown)。
@@ -1552,16 +2204,19 @@ export const CHARACTER_LIST: CharacterDef[] = [
   CHARACTERS.samus, CHARACTERS.yoshi, CHARACTERS.kirby,
   CHARACTERS.fox, CHARACTERS.pikachu, CHARACTERS.falcon,
   CHARACTERS.bowser, CHARACTERS.marth, CHARACTERS.ganondorf,
-  CHARACTERS.krool, CHARACTERS.steve, CHARACTERS.sephiroth, CHARACTERS.kazuya,
-]; // ファイター番号順 (138。SELECT_AUDIT P0-2。本家: 01 マリオ / 02 DK / 03 リンク / 04 サムス / 06 ヨッシー / 07 カービィ / 08 フォックス / 09 ピカチュウ / 12 ファルコン / 16 クッパ / 23 マルス / 26 ガノン / 72 クルール / 82 スティーブ / 83 セフィロス / 85 カズヤ)
+  CHARACTERS.chrom, CHARACTERS.rob, CHARACTERS.littlemac, CHARACTERS.joker, CHARACTERS.krool, CHARACTERS.steve, CHARACTERS.sephiroth, CHARACTERS.kazuya,
+]; // ファイター番号順 (138。SELECT_AUDIT P0-2。本家: 01 マリオ / 02 DK / 03 リンク / 04 サムス / 06 ヨッシー / 07 カービィ / 08 フォックス / 09 ピカチュウ / 12 ファルコン / 16 クッパ / 23 マルス / 26 ガノン / 29 クロム / 45 R.O.B. / 52 リトル・マック / 71 ジョーカー / 72 クルール / 82 スティーブ / 83 セフィロス / 85 カズヤ)
 
 /** シリーズ (セレクト画面のセル表示用。V-C3)。 */
 export const CHAR_SERIES: Record<CharacterId, string> = {
   mario: "マリオ", link: "ゼルダ", pikachu: "ポケモン", kirby: "カービィ",
   donkeyKong: "ドンキーコング", fox: "スターフォックス", krool: "ドンキーコング",
   steve: "マインクラフト", kazuya: "鉄拳", bowser: "マリオ", ganondorf: "ゼルダ",
-  samus: "メトロイド", falcon: "F-ZERO", yoshi: "ヨッシー", marth: "ファイアーエムブレム",
+  samus: "メトロイド", falcon: "F-ZERO", yoshi: "ヨッシー", marth: "ファイアーエムブレム", chrom: "ファイアーエムブレム",
   sephiroth: "ファイナルファンタジー",
+  littlemac: "パンチアウト!!",
+  joker: "ペルソナ",
+  rob: "R.O.B.",
 };
 
 /** 勝利ポーズの短いラベル (138。RESULTS_REPLAY §B-3。リザルト画面で勝者のポーズ横に表示する。UI 担当が参照)。
@@ -1578,11 +2233,15 @@ export const VICTORY_POSES: Record<CharacterId, string> = {
   falcon: "腕を突き出して決めポーズ",
   bowser: "大きく咆哮する",
   marth: "剣を天に掲げる",
+  chrom: "剣を掲げて「運命を変える!」", // 暫定文言 (ドラフトより。要確認)。
   ganondorf: "腕を組んで不敵に笑う",
   krool: "王冠を直して高笑い",
   steve: "剣を振って構える",
   kazuya: "腕を組んでにらむ",
   sephiroth: "片翼を広げて佇む",
+  rob: "目を光らせて回転する",
+  littlemac: "グローブを掲げてガッツポーズ", // 暫定文言 (PLAN.md §1 より。要確認)。
+  joker: "仮面を掲げて微笑む", // 暫定文言 (PLAN.md §1 より。要確認)。
 };
 
 export function getCharacter(id: string | undefined): CharacterDef {

@@ -1806,6 +1806,44 @@ function drawCrownItems(ctx: Ctx, m: MatchState) {
     drawCrown(ctx, item.x, item.y + bob, 13);
   }
 }
+/** ジャイロのコマ (本家: 銀色の回転コマ。赤い中心とスポーク)。 */
+function drawGyro(ctx: Ctx, x: number, y: number, r: number, rot: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.fillStyle = "#c8ccd4";
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r, r * 0.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#6b7280";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.8, 0);
+  ctx.lineTo(r * 0.8, 0);
+  ctx.moveTo(0, -r * 0.45);
+  ctx.lineTo(0, r * 0.45);
+  ctx.stroke();
+  ctx.fillStyle = "#e52521";
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** 地面に落ちているジャイロ (発射したジャイロが消えたときの落とし物) を描く。 */
+function drawGyroItems(ctx: Ctx, m: MatchState) {
+  for (const item of m.gyroItems ?? []) {
+    if (item.grounded) {
+      ctx.fillStyle = "rgba(0,0,0,0.25)";
+      ctx.beginPath();
+      ctx.ellipse(item.x, item.y + 6, 14, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const bob = item.grounded ? 0 : Math.sin(m.time * 5) * 2;
+    drawGyro(ctx, item.x, item.y + bob, 13, m.time * 14);
+  }
+}
+
 
 // ---- スティーブのワールド描画・武器・エリトラ・HUD (両ファイルで同一) ----
 // エンジン側の未実装フィールドは cast で読み、無ければ描画をスキップする
@@ -3009,6 +3047,142 @@ function WingHudRow({ data, align }: { data: WingHud; align?: "left" | "right" }
     </div>
   );
 }
+// ---- R.O.B. の燃料・ビーム・ジャイロ HUD (本家): ロボバーナーの燃料ゲージ、
+// ロボビームの強化段階 (未チャージ / ロボビーム / スーパー)、ジャイロのため量と
+// 所持を表示する (Wing HUD と同型)。
+type RobHud = {
+  fuel: number;
+  beamStage: 0 | 1 | 2;
+  gyroCharge: number;
+  heldGyro: boolean;
+};
+
+function robHudData(f: MatchState["fighters"][number]): RobHud | null {
+  if (f.charId !== "rob") return null;
+  const beamF = f.robBeamT * 60;
+  return {
+    fuel: f.robFuel,
+    beamStage: beamF >= 860 ? 2 : beamF >= 160 ? 1 : 0,
+    gyroCharge: Math.min(1, Math.max(0, f.gyroChargeF / 92)),
+    heldGyro: f.heldGyroOf != null,
+  };
+}
+
+function RobHudRow({ data, align }: { data: RobHud; align?: "left" | "right" }) {
+  return (
+    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
+      <div className="flex items-center gap-1">
+        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+          <span className="text-sky-300">燃</span>
+          燃料 {Math.round(data.fuel * 100)}%
+        </span>
+        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
+          <span className="block h-full rounded-full bg-sky-400 transition-all" style={{ width: `${Math.round(data.fuel * 100)}%` }} />
+        </span>
+      </div>
+      <div className="flex items-center gap-1">
+        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+          <span className={data.beamStage === 2 ? "text-yellow-300" : data.beamStage === 1 ? "text-cyan-300" : "text-white/70"}>●</span>
+          {data.beamStage === 2 ? "スーパービーム" : data.beamStage === 1 ? "ロボビーム" : "ビーム未チャージ"}
+        </span>
+        {data.gyroCharge > 0 ? (
+          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+            ジャイロ {Math.round(data.gyroCharge * 100)}%
+          </span>
+        ) : data.heldGyro ? (
+          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+            ジャイロ所持
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+// ---- リトル・マックの KOゲージ HUD (本家 Power Meter): ゲージ 0-100 と
+// MAX 状態、ストレートラッシュのため量を表示する (Wing HUD と同型)。
+type MacHud = {
+  gauge: number;
+  max: boolean;
+  charging: boolean;
+  chargeFrac: number;
+};
+
+function macHudData(f: MatchState["fighters"][number]): MacHud | null {
+  if (f.charId !== "littlemac") return null;
+  return {
+    gauge: f.koGauge,
+    max: f.koGauge >= 100,
+    charging: f.macLungeCharging,
+    chargeFrac: Math.min(1, Math.max(0, f.macLungeChargeF / 119)),
+  };
+}
+
+function MacHudRow({ data, align }: { data: MacHud; align?: "left" | "right" }) {
+  return (
+    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
+      <div className="flex items-center gap-1">
+        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+          <span className={data.max ? "text-red-400" : "text-green-300"}>KO</span>
+          {data.max ? "MAX" : `KO ${Math.round(data.gauge)}%`}
+        </span>
+        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
+          <span className={`block h-full rounded-full transition-all ${data.max ? "bg-red-500" : "bg-green-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
+        </span>
+      </div>
+      {data.charging ? (
+        <div className="flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+            ため {Math.round(data.chargeFrac * 100)}%
+          </span>
+          <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
+            <span className="block h-full rounded-full bg-yellow-400 transition-all" style={{ width: `${Math.round(data.chargeFrac * 100)}%` }} />
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ---- ジョーカーの反逆ゲージ HUD (本家): ゲージ 0-100 とアルセーヌ召喚中・
+// 残り時間を表示する (Mac HUD と同型)。
+type JokerHud = {
+  gauge: number;
+  arsene: boolean;
+  arseneT: number; // 残りフレーム
+};
+
+function jokerHudData(f: MatchState["fighters"][number]): JokerHud | null {
+  if (f.charId !== "joker") return null;
+  return {
+    gauge: f.rebelGauge,
+    arsene: f.arsene,
+    arseneT: f.arseneT,
+  };
+}
+
+function JokerHudRow({ data, align }: { data: JokerHud; align?: "left" | "right" }) {
+  return (
+    <div className={`mt-1 flex flex-col gap-1 ${align === "right" ? "items-end" : "items-start"}`}>
+      <div className="flex items-center gap-1">
+        <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+          <span className={data.arsene ? "text-purple-300" : "text-red-300"}>反逆</span>
+          {data.arsene ? "アルセーヌ" : `反逆 ${Math.round(data.gauge)}%`}
+        </span>
+        <span className="h-2 w-16 overflow-hidden rounded-full bg-black/30">
+          <span className={`block h-full rounded-full transition-all ${data.arsene ? "bg-purple-500" : "bg-red-400"}`} style={{ width: `${Math.round(data.gauge)}%` }} />
+        </span>
+      </div>
+      {data.arsene ? (
+        <div className="flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 rounded bg-black/30 px-1 py-0.5 text-[10px] leading-none font-bold text-white">
+            残り {Math.ceil(data.arseneT / 60)}秒
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 // ---- ファイターの公式レンダー画像 ----
 // public/fighter-renders/<file>.png.b64 (512px 透過 PNG を base64 化したテキスト。
@@ -3875,6 +4049,10 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
   fox: 48.7, krool: 60.1, steve: 30.9, kazuya: 39.3, bowser: 62.6,
   ganondorf: 63.3, falcon: 57.1, marth: 59.2, yoshi: 47.4, samus: 44.2,
   sephiroth: 59.0, // 未実測・仮置き (マルス並み。公式レンダーの実測値で置き換えること)。
+  rob: 59.4, // 実測値 (公式レンダー 512px の不透明幅 461px)。
+  chrom: 51.0, // 実測値 (公式レンダー 512px の閾値処理後不透明幅 396px・α≥10。α>0 では 436px だが黒いフリンジを含む。検証班の指摘で修正)。
+  littlemac: 44.8, // 実測値 (公式レンダー 512px の不透明幅 348px・α≥10。α>0 では 383px)。
+  joker: 60.0, // 実測値 (公式レンダー 512px の不透明幅 466px・α≥10)。
 };
 
 function drawCharacter(
@@ -8083,7 +8261,30 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
       circle(ctx, p.x - p.radius * 0.3, p.y - p.radius * 0.35, p.radius * 0.22);
       circle(ctx, p.x + p.radius * 0.35, p.y + p.radius * 0.1, p.radius * 0.18);
       circle(ctx, p.x - p.radius * 0.1, p.y + p.radius * 0.45, p.radius * 0.15);
+    } else if (p.kind === "gyro") {
+      // ジャイロ (本家: 回転する銀色のコマ。ため量で大きくなる)。
+      drawGyro(ctx, p.x, p.y, p.radius * 0.9, m.time * 14);
+    } else if (p.kind === "roboBeam") {
+      // ロボビーム (本家: 目から放つ青白い光弾。スーパー (15%) は大きく光る)。
+      const a = Math.atan2(p.vy, p.vx);
+      const hx = Math.cos(a), hy = Math.sin(a);
+      const len = Math.max(16, p.radius * 1.5);
+      ctx.lineCap = "round";
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, len);
+      g.addColorStop(0, "rgba(190,242,255,0.9)");
+      g.addColorStop(1, "rgba(56,189,248,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, len, len * 0.4, a, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#e0f2fe";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(p.x - hx * len / 2, p.y - hy * len / 2);
+      ctx.lineTo(p.x + hx * len / 2, p.y + hy * len / 2);
+      ctx.stroke();
     }
+
     ctx.restore();
   }
 }
@@ -10197,11 +10398,11 @@ export default function FighterGame() {
     return {
       // O-HP: 体力制の残り HP (hp) とルールの staminaHp。% 制では hp = 0・staminaHp = 0。
       // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
-      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left") },
-      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right") },
+      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rob: robHudData(m.fighters[0]), mac: macHudData(m.fighters[0]), joker: jokerHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left") },
+      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rob: robHudData(m.fighters[1]), mac: macHudData(m.fighters[1]), joker: jokerHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right") },
       // S-NEW24: 3〜4人乱闘の HUD 用に全員分も載せる (p1/p2 は従来の互換用)。
       // nearHud は偶数番が左メーター・奇数番が右メーターの裏にいるかで見る。
-      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")) })),
+      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")) })),
       staminaHp: m.staminaHp ?? 0,
       over: m.over,
       winner: m.winner,
@@ -10844,6 +11045,7 @@ export default function FighterGame() {
       drawProjectiles(ctx, m);
       detectReflectFlash(m);
       drawCrownItems(ctx, m);
+      drawGyroItems(ctx, m);
       drawSteveWorld(ctx, m);
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
@@ -11022,6 +11224,7 @@ export default function FighterGame() {
       // レーダー (CAMERA §33 / C3) と画面外アイテムマーカー (CAMERA §33 / C19)。
       drawRadar(ctx, m, scale, cx, cy, PLAYER_COLORS.map((c, i) => (modeRef.current === "cpu" && i === 1 ? "#9ca3af" : c)));
       for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
+      for (const g of m.gyroItems ?? []) drawOffscreenItemMarker(ctx, g.x, g.y, "#c8ccd4", scale, cx, cy);
       if (m.bobOmb) drawOffscreenItemMarker(ctx, m.bobOmb.x, m.bobOmb.y, "#222222", scale, cx, cy);
 
       // パリィの暗転 (V-P1): パリィ中は画面全体が暗くなる (白フラッシュではない)。
@@ -11428,6 +11631,9 @@ export default function FighterGame() {
     "鉄拳": "拳", "メトロイド": "◎", "F-ZERO": "F", "ヨッシー": "Y",
     "ファイアーエムブレム": "剣",
     "ファイナルファンタジー": "✦",
+    "R.O.B.": "R",
+    "パンチアウト!!": "KO",
+    "ペルソナ": "♠",
   };
 
   /** シリーズシンボルのバッジ (丸い台座にマーク1文字)。 */
@@ -12648,6 +12854,9 @@ export default function FighterGame() {
               </div>
               {s.data.charId === "steve" && s.data.steve ? <SteveHudRow data={s.data.steve} /> : null}
               {s.data.charId === "sephiroth" && s.data.wing ? <WingHudRow data={s.data.wing} /> : null}
+              {s.data.charId === "rob" && s.data.rob ? <RobHudRow data={s.data.rob} /> : null}
+              {s.data.charId === "littlemac" && s.data.mac ? <MacHudRow data={s.data.mac} /> : null}
+              {s.data.charId === "joker" && s.data.joker ? <JokerHudRow data={s.data.joker} /> : null}
             </div>
             );
           })}
