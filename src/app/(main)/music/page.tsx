@@ -8,7 +8,7 @@ import {
   Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1,
   Volume2, VolumeX, Plus, Trash2, Pencil, Search, Music2,
   ChevronUp, ChevronDown, X, ListMusic, Heart, Sparkles,
-  ScrollText, RotateCcw, Clapperboard,
+  ScrollText, RotateCcw, Clapperboard, ArrowUpRight,
 } from "lucide-react";
 import {
   ALL_MUSIC_SONGS,
@@ -56,6 +56,8 @@ import { jacketStyle, CoverImage } from "@/components/SongCover";
 import LyricsView from "@/components/LyricsView";
 import LyricsFloat, { loadLyricsFloatOpen, saveLyricsFloatOpen } from "@/components/LyricsFloat";
 import MvPlayer from "@/components/MvPlayer";
+import MusicKeyboardSeek from "@/components/MusicKeyboardSeek";
+import Link from "next/link";
 import { hasMv } from "@/lib/mvLibrary";
 import { hasLyrics } from "@/lib/lyrics";
 import {
@@ -326,6 +328,7 @@ export default function MusicPage() {
 
   return (
     <div className="flex-1 overflow-y-auto">
+      <MusicKeyboardSeek />
       <div className="max-w-6xl mx-auto px-4 py-5 pb-8">
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <div className="w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0" style={{ background: "linear-gradient(135deg, #ec4899, #8b5cf6)" }}>
@@ -545,26 +548,41 @@ export default function MusicPage() {
                     <div className="text-[11px] text-muted">{ALL_MUSIC_SONGS.length} 曲</div>
                   </button>
                   {sortedArtists.map((a) => (
-                    <button
+                    <div
                       key={a.id}
-                      onClick={() => setArtist(a.id)}
-                      className={`card p-2 text-left hover:bg-tertiary min-w-0 ${artist === a.id ? "ring-2 ring-[var(--accent)]" : ""}`}
-                      title={a.blurb}
+                      className={`card p-2 min-w-0 ${artist === a.id ? "ring-2 ring-[var(--accent)]" : ""}`}
                     >
-                      <div className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center mb-1" style={{ background: a.gradient }}>
-                        {a.cover ? (
-                          <CoverImage src={a.cover} alt={a.name} className="absolute inset-0 w-full h-full object-cover" />
-                        ) : (
-                          <span className="text-2xl font-bold text-white/90">{a.name[0]}</span>
-                        )}
-                      </div>
-                      <div className="text-xs font-bold truncate">{a.name}</div>
-                      <div className="text-[11px] text-muted truncate">{a.playableCount}/{a.songCount} 曲{a.plays > 0 ? `・${a.plays}回再生` : ""}</div>
-                    </button>
+                      <button
+                        onClick={() => setArtist(a.id)}
+                        className="w-full text-left hover:opacity-90"
+                        title={a.blurb}
+                      >
+                        <div className="relative w-full aspect-square rounded-lg overflow-hidden flex items-center justify-center mb-1" style={{ background: a.gradient }}>
+                          {a.cover ? (
+                            <CoverImage src={a.cover} alt={a.name} className="absolute inset-0 w-full h-full object-cover" />
+                          ) : (
+                            <span className="text-2xl font-bold text-white/90">{a.name[0]}</span>
+                          )}
+                        </div>
+                        <div className="text-xs font-bold truncate">{a.name}</div>
+                        <div className="text-[11px] text-muted truncate">{a.playableCount}/{a.songCount} 曲{a.plays > 0 ? `・${a.plays}回再生` : ""}</div>
+                      </button>
+                      <Link
+                        href={`/music/artist/${a.id}`}
+                        className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-bold text-[var(--accent)]"
+                      >
+                        アーティストページ <ArrowUpRight size={12} />
+                      </Link>
+                    </div>
                   ))}
                 </div>
                 {artist !== "all" && (
-                  <p className="text-xs text-muted -mt-1 mb-3">{getMusicArtist(artist).blurb}</p>
+                  <p className="text-xs text-muted -mt-1 mb-3">
+                    {getMusicArtist(artist).blurb}{" "}
+                    <Link href={`/music/artist/${artist}`} className="font-bold text-[var(--accent)]">
+                      アーティストページを開く →
+                    </Link>
+                  </p>
                 )}
                     {/* おすすめ (プレイ傾向・お気に入り・リズムゲームから。理由つき) */}
                     {recommendations.length > 0 && (
@@ -842,6 +860,9 @@ export default function MusicPage() {
                 aria-label="音量"
               />
             </div>
+            <p className="w-full text-[11px] text-muted">
+              キーボード: ←/→ で 5 秒シーク (Shift を押しながらで 10 秒)。入力欄にカーソルがあるときは無効です。
+            </p>
           </div>
         </div>
         {/* フローティング歌詞 (右上に常に表示するモード) */}

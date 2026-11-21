@@ -1840,6 +1840,17 @@ export function seekIllitBgmToRatio(ratio: number): void {
   emitIllitPlayer();
 }
 
+/** 今の曲を指定秒数だけ前後へシークする (+ で進む、- で戻る)。
+ * キーボードシーク用 (←/→ 5秒、Shift+←/→ 10秒)。
+ * 曲が流れていない・長さが分からないときは何もしない。 */
+export function seekIllitBgmBySeconds(deltaSec: number): void {
+  const times = getIllitPlayerTimes();
+  const dur = times.durationSec;
+  if (dur <= 0) return;
+  const target = Math.min(Math.max(0, times.positionSec + deltaSec), dur);
+  seekIllitBgmToRatio(target / dur);
+}
+
 /** タイマーと発音中ノードだけ止める (モード・キューは残す)。 */
 function haltIllitAudio(): void {
   if (illitTimer != null) {

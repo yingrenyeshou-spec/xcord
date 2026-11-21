@@ -70,13 +70,18 @@ const GAMES: GameInfo[] = [
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
 
-function parseHash(): { tab: Tab; game: GameKey | null; online: boolean } {
-  if (typeof window === "undefined") return { tab: "play", game: null, online: false };
+function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmSongId: string | null } {
+  if (typeof window === "undefined") return { tab: "play", game: null, online: false, rhythmSongId: null };
   const h = window.location.hash.replace(/^#/, "");
-  if (h === "ranking" || h === "matome" || h === "leaderboard") return { tab: h, game: null, online: false };
-  if (h === "fighter-online") return { tab: "play", game: "fighter", online: true };
-  if ((GAME_KEYS as string[]).includes(h)) return { tab: "play", game: h as GameKey, online: false };
-  return { tab: "play", game: null, online: false };
+  if (h === "ranking" || h === "matome" || h === "leaderboard") return { tab: h, game: null, online: false, rhythmSongId: null };
+  if (h === "fighter-online") return { tab: "play", game: "fighter", online: true, rhythmSongId: null };
+  // アーティストページからの深リンク: #rhythm/<曲ID> でその曲を選んだ状態で開く。
+  if (h.startsWith("rhythm/")) {
+    const songId = h.slice("rhythm/".length);
+    return { tab: "play", game: "rhythm", online: false, rhythmSongId: songId || null };
+  }
+  if ((GAME_KEYS as string[]).includes(h)) return { tab: "play", game: h as GameKey, online: false, rhythmSongId: null };
+  return { tab: "play", game: null, online: false, rhythmSongId: null };
 }
 
 function setHash(value: string) {
@@ -103,6 +108,8 @@ export default function GamesHub() {
   const [activeId, setActiveId] = useState<GameKey | null>(null);
   const [fighterOnline, setFighterOnline] = useState(false);
   const [marioCoop, setMarioCoop] = useState(false);
+  // ハッシュ (#rhythm/<曲ID>) から来たときに最初に選ぶリズムの曲。
+  const [rhythmSongId, setRhythmSongId] = useState<string | null>(null);
   const [stats, setStats] = useState<GameStats | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
@@ -110,10 +117,11 @@ export default function GamesHub() {
 
   // 初回: ハッシュから状態を復元、戦績を読み込む (SSR との不一致を避けるためマウント後に実行)
   useEffect(() => {
-    const { tab: t, game, online } = parseHash();
+    const { tab: t, game, online, rhythmSongId: rs } = parseHash();
     setTab(t);
     setActiveId(game);
     setFighterOnline(online);
+    setRhythmSongId(rs);
     // ?marioCoop=CODE の共有リンクから来たらマリオ協力ロビーを開く
     // (ロビー側がコードで自動参加する)。
     const coopCode = new URLSearchParams(window.location.search).get("marioCoop");
@@ -128,6 +136,7 @@ export default function GamesHub() {
       setTab(p.tab);
       setActiveId(p.game);
       setFighterOnline(p.online);
+      setRhythmSongId(p.rhythmSongId);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -168,6 +177,8 @@ export default function GamesHub() {
     setActiveId(id);
     setFighterOnline(id === "fighter" && online);
     setMarioCoop(false);
+    // タイルから開くときは曲指定を消す (ハッシュの #rhythm/<曲ID> は使わない)。
+    setRhythmSongId(null);
     setHash(online ? "fighter-online" : id);
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   };
@@ -175,6 +186,7 @@ export default function GamesHub() {
     setActiveId(null);
     setFighterOnline(false);
     setMarioCoop(false);
+    setRhythmSongId(null);
     setHash("");
   };
   const switchTab = (t: Tab) => {
@@ -182,6 +194,7 @@ export default function GamesHub() {
     setActiveId(null);
     setFighterOnline(false);
     setMarioCoop(false);
+    setRhythmSongId(null);
     setHash(t === "play" ? "" : t);
   };
 
@@ -260,7 +273,7 @@ export default function GamesHub() {
           {activeId === "snake" && <Snake />}
           {activeId === "mario" && (marioCoop ? <MarioCoopLobby onExit={() => setMarioCoop(false)} /> : <MarioBros onOpenCoopLobby={() => setMarioCoop(true)} />)}
           {activeId === "mario3" && <MarioBros3 />}
-          {activeId === "rhythm" && <RhythmGame />}
+          {activeId === "rhythm" && <RhythmGame initialSongId={rhythmSongId ?? undefined} />}
           {activeId === "rhythm-versus" && <RhythmVersus />}
         </div>
         <div className="flex justify-center pt-1">

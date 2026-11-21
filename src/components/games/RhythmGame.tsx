@@ -206,12 +206,18 @@ export interface RhythmVersusHooks {
   sabotage?: RhythmVersusSabotage | null;
 }
 
-export default function RhythmGame({ versus }: { versus?: RhythmVersusHooks } = {}) {
+export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmVersusHooks; /** アーティストページからの深リンク (#rhythm/<曲ID>) で最初に選ぶ曲。無ければ無視。 */ initialSongId?: string } = {}) {
   const [phase, setPhase] = useState<Phase>("select");
-  const [group, setGroup] = useState<RhythmGroup>("illit");
-  const [songId, setSongId] = useState<string>(
-    versus?.fixedSongId ?? RHYTHM_SONGS[0]?.id ?? "",
-  );
+  // 深リンクの曲が実在すれば、その曲のグループ・曲から始める。
+  const [group, setGroup] = useState<RhythmGroup>(() => {
+    const s = initialSongId ? rhythmSongById(initialSongId) : undefined;
+    return s?.group ?? "illit";
+  });
+  const [songId, setSongId] = useState<string>(() => {
+    if (versus?.fixedSongId) return versus.fixedSongId;
+    if (initialSongId && rhythmSongById(initialSongId)) return initialSongId;
+    return RHYTHM_SONGS[0]?.id ?? "";
+  });
   const [difficulty, setDifficulty] = useState<RhythmDifficulty>(
     versus?.fixedDifficulty ?? "normal",
   );
@@ -1575,6 +1581,12 @@ export default function RhythmGame({ versus }: { versus?: RhythmVersusHooks } = 
             <h2 className="text-lg font-black leading-tight">リズムゲーム</h2>
             <p className="text-xs text-muted">原曲で叩く5レーンノーツゲーム</p>
           </div>
+          <a
+            href={`/music/artist/${group}`}
+            className="ml-auto shrink-0 rounded-full border border-app bg-white/5 px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+          >
+            アーティストページ →
+          </a>
         </div>
 
         {/* グループタブ */}
