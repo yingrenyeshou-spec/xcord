@@ -3,7 +3,7 @@
 // 曲だけを自動で拾う (音源が増えればリストにも自動で増える)。
 // aespa / H2H / IVE / NewJeans 以外のアーティストも原曲音源が
 // public/<group>-audio/ に入ったら *_RHYTHM_SONGS に同じ形で追加する
-// (ミュージックの多アーティスト対応と同じ 24 アーティスト構成)。
+// (ミュージックの多アーティスト対応と同じ 28 アーティスト構成)。
 // 譜面は BPM と曲長から自動生成 (決定的な疑似乱数で毎回同じ譜面)。
 // ノーツは 16 分グリッド上にのみ置き、各小節のダウンビートには必ず
 // ノーツを置く (拍に合う譜面)。ロングは 1 拍・2 拍の長さ。
@@ -41,6 +41,7 @@ export type RhythmGroup =
   | "inmuking"
   | "yena"
   | "higedan"
+  | "kingnu"
 ;
 
 export interface RhythmGroupMeta {
@@ -243,6 +244,13 @@ export const RHYTHM_GROUPS: Record<RhythmGroup, RhythmGroupMeta> = {
     gradient: "linear-gradient(135deg,#ea580c 0%,#f97316 55%,#7c2d12 100%)",
     accent: "#ea580c",
   },
+  kingnu: {
+    id: "kingnu",
+    label: "King Gnu",
+    artist: "King Gnu",
+    gradient: "linear-gradient(135deg,#b91c1c 0%,#7f1d1d 55%,#111827 100%)",
+    accent: "#b91c1c",
+  },
 };
 
 export type RhythmDifficulty = "easy" | "normal" | "hard" | "expert";
@@ -376,6 +384,16 @@ export const ICHIJO_YUU_RHYTHM_SONGS: RhythmSong[] = [
 export const VAUNDY_RHYTHM_SONGS: RhythmSong[] = [
   { id: "vaundy-shiawase", group: "vaundy", title: "しわあわせ", bpm: 80, durationSec: 255, audioFile: "/vaundy-audio/shiawase.opus.b64", audioParts: 2 },
   { id: "vaundy-kaiju-no-hanauta", group: "vaundy", title: "怪獣の花唄", bpm: 150, durationSec: 225, audioFile: "/vaundy-audio/kaiju-no-hanauta.opus.b64" },
+  { id: "vaundy-odori-ko", group: "vaundy", title: "踊り子", bpm: 157, durationSec: 245, audioFile: "/vaundy-audio/odori-ko.opus.b64" },
+  { id: "vaundy-fukakouryoku", group: "vaundy", title: "不可幸力", bpm: 94, durationSec: 201, audioFile: "/vaundy-audio/fukakouryoku.opus.b64" },
+  { id: "vaundy-napori", group: "vaundy", title: "napori", bpm: 130, durationSec: 204, audioFile: "/vaundy-audio/napori.opus.b64" },
+  { id: "vaundy-hanauranai", group: "vaundy", title: "花占い", bpm: 135, durationSec: 236, audioFile: "/vaundy-audio/hanauranai.opus.b64" },
+  { id: "vaundy-tokyo-flash", group: "vaundy", title: "東京フラッシュ", bpm: 110.3, durationSec: 262, audioFile: "/vaundy-audio/tokyo-flash.opus.b64", audioParts: 2 },
+  { id: "vaundy-time-paradox", group: "vaundy", title: "タイムパラドックス", bpm: 82, durationSec: 285, audioFile: "/vaundy-audio/time-paradox.opus.b64", audioParts: 2 },
+  { id: "vaundy-sonna-bitter-na-hanashi", group: "vaundy", title: "そんなbitterな話", bpm: 178, durationSec: 302, audioFile: "/vaundy-audio/sonna-bitter-na-hanashi.opus.b64", audioParts: 2 },
+  { id: "vaundy-koikaze-ni-nosete", group: "vaundy", title: "恋風邪にのせて", bpm: 118, durationSec: 302, audioFile: "/vaundy-audio/koikaze-ni-nosete.opus.b64", audioParts: 2 },
+  { id: "vaundy-chainsaw-blood", group: "vaundy", title: "CHAINSAW BLOOD", bpm: 147, durationSec: 227, audioFile: "/vaundy-audio/chainsaw-blood.opus.b64" },
+  { id: "vaundy-nakijizo", group: "vaundy", title: "泣き地蔵", bpm: 120, durationSec: 163, audioFile: "/vaundy-audio/nakijizo.opus.b64" },
 ];
 
 /** Ayumu Imazu の曲。原曲音源が public/ayumu-imazu-audio/ に入ったらここに追加する。 */
@@ -573,6 +591,20 @@ export const HIGEDAN_RHYTHM_SONGS: RhythmSong[] = [
   { id: "higedan-anarchy", group: "higedan", title: "Anarchy", bpm: 134, durationSec: 267, audioFile: "/higedan-audio/anarchy.opus.b64", audioParts: 2 },
 ];
 
+/** King Gnu の曲。原曲音源が public/kingnu-audio/ にある。 */
+export const KINGNU_RHYTHM_SONGS: RhythmSong[] = [
+  { id: "kingnu-specialz", group: "kingnu", title: "SPECIALZ", bpm: 117, durationSec: 239, audioFile: "/kingnu-audio/specialz.opus.b64" },
+  { id: "kingnu-hakujitsu", group: "kingnu", title: "白日", bpm: 94, durationSec: 276, audioFile: "/kingnu-audio/hakujitsu.opus.b64", audioParts: 2 },
+  { id: "kingnu-ichizu", group: "kingnu", title: "一途", bpm: 160, durationSec: 191, audioFile: "/kingnu-audio/ichizu.opus.b64" },
+  { id: "kingnu-sakayume", group: "kingnu", title: "逆夢", bpm: 89, durationSec: 308, audioFile: "/kingnu-audio/sakayume.opus.b64", audioParts: 2 },
+  { id: "kingnu-chameleon", group: "kingnu", title: "カメレオン", bpm: 80, durationSec: 192, audioFile: "/kingnu-audio/chameleon.opus.b64" },
+  { id: "kingnu-hikoutei", group: "kingnu", title: "飛行艇", bpm: 80, durationSec: 261, audioFile: "/kingnu-audio/hikoutei.opus.b64", audioParts: 2 },
+  { id: "kingnu-teenager-forever", group: "kingnu", title: "Teenager Forever", bpm: 115, durationSec: 189, audioFile: "/kingnu-audio/teenager-forever.opus.b64" },
+  { id: "kingnu-prayer-x", group: "kingnu", title: "Prayer X", bpm: 174, durationSec: 195, audioFile: "/kingnu-audio/prayer-x.opus.b64" },
+  { id: "kingnu-kasa", group: "kingnu", title: "傘", bpm: 105, durationSec: 203, audioFile: "/kingnu-audio/kasa.opus.b64" },
+  { id: "kingnu-doron", group: "kingnu", title: "どろん", bpm: 120, durationSec: 183, audioFile: "/kingnu-audio/doron.opus.b64" },
+];
+
 /** 遊べる曲一覧。ILLIT は audioFile 付き (＝原曲音源がディスクにある)
  * の曲だけを自動で拾う。無い曲はリストに入れない。 */
 export const RHYTHM_SONGS: RhythmSong[] = [
@@ -611,6 +643,7 @@ export const RHYTHM_SONGS: RhythmSong[] = [
   ...LESSERA_RHYTHM_SONGS,
   ...INMUKING_RHYTHM_SONGS,
   ...HIGEDAN_RHYTHM_SONGS,
+  ...KINGNU_RHYTHM_SONGS,
 ];
 
 /** 実測による曲データの修正 (2026-11-19 の音声解析・第2版)。
@@ -638,6 +671,26 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
 const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+  "vaundy-odori-ko": { durationSec: 229, offsetMs: 210 },
+  "vaundy-fukakouryoku": { durationSec: 196, offsetMs: 590 },
+  "vaundy-napori": { durationSec: 194, offsetMs: 325 },
+  "vaundy-hanauranai": { durationSec: 203, offsetMs: 260 },
+  "vaundy-tokyo-flash": { durationSec: 255, offsetMs: 270 },
+  "vaundy-time-paradox": { durationSec: 220, offsetMs: 705 },
+  "vaundy-sonna-bitter-na-hanashi": { durationSec: 279, offsetMs: 240 },
+  "vaundy-koikaze-ni-nosete": { durationSec: 267, offsetMs: 470 },
+  "vaundy-chainsaw-blood": { durationSec: 203, offsetMs: 220 },
+  "vaundy-nakijizo": { durationSec: 147, offsetMs: 450 },
+  "kingnu-specialz": { durationSec: 230, offsetMs: 500 },
+  "kingnu-hakujitsu": { durationSec: 268, offsetMs: 1500 },
+  "kingnu-ichizu": { durationSec: 184, offsetMs: 300 },
+  "kingnu-sakayume": { durationSec: 302, offsetMs: 4600 },
+  "kingnu-chameleon": { durationSec: 192, offsetMs: 2700 },
+  "kingnu-hikoutei": { durationSec: 257, offsetMs: 1600 },
+  "kingnu-teenager-forever": { durationSec: 186, offsetMs: 600 },
+  "kingnu-prayer-x": { durationSec: 193, offsetMs: 1200 },
+  "kingnu-kasa": { durationSec: 198, offsetMs: 400 },
+  "kingnu-doron": { durationSec: 180, offsetMs: 500 },
   "higedan-pretender": { durationSec: 315, offsetMs: 190 },
   "higedan-subtitle": { durationSec: 295, offsetMs: 315 },
   "higedan-i-love": { durationSec: 267, offsetMs: 195 },
@@ -1719,6 +1772,16 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "ive-xoxz": 83.5,
   "iykyk": 105.0,
   "jellyous": 46.5,
+  "kingnu-chameleon": 168.5,
+  "kingnu-doron": 129.5,
+  "kingnu-hakujitsu": 199.0,
+  "kingnu-hikoutei": 230.0,
+  "kingnu-ichizu": 159.0,
+  "kingnu-kasa": 169.5,
+  "kingnu-prayer-x": 149.0,
+  "kingnu-sakayume": 255.5,
+  "kingnu-specialz": 185.0,
+  "kingnu-teenager-forever": 138.5,
   "lessera-1-800-hot-n-fun": 77.0,
   "lessera-antifragile": 154.0,
   "lessera-ash": 159.0,
@@ -1818,8 +1881,18 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "twice-yes-or-yes": 145.0,
   "tws-call-my-name": 101.0,
   "tws-overdrive": 96.5,
+  "vaundy-chainsaw-blood": 56.0,
+  "vaundy-fukakouryoku": 156.0,
+  "vaundy-hanauranai": 187.5,
   "vaundy-kaiju-no-hanauta": 142.0,
+  "vaundy-koikaze-ni-nosete": 212.5,
+  "vaundy-nakijizo": 125.0,
+  "vaundy-napori": 150.0,
+  "vaundy-odori-ko": 195.0,
   "vaundy-shiawase": 171.5,
+  "vaundy-sonna-bitter-na-hanashi": 243.0,
+  "vaundy-time-paradox": 162.0,
+  "vaundy-tokyo-flash": 207.0,
   "xg-depends": 93.0,
   "xg-shooting-star": 106.0,
   "yena-catch-catch": 110.0,

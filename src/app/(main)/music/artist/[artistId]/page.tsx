@@ -44,7 +44,6 @@ import {
   prevIllitSong,
   getIllitBgmVolume,
   setIllitBgmVolume,
-  getIllitResumePositions,
   ILLIT_PLAYER_EVENT,
   type IllitPlayerState,
 } from "@/lib/illitBgm";
@@ -99,7 +98,6 @@ export default function ArtistPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showLyricsId, setShowLyricsId] = useState<string | null>(null);
   const [mvSong, setMvSong] = useState<MusicSong | null>(null);
-  const [resumeMap, setResumeMap] = useState<Record<string, number>>({});
   const [bestScores, setBestScores] = useState<Record<string, BestScore>>({});
   // リズム譜面がある曲の id 集合。rhythmCharts (オンセット込みで重い) は
   // 動的 import で読むため、最初は空で、読み込み後に表示が増える。
@@ -128,7 +126,6 @@ export default function ArtistPage() {
   useEffect(() => {
     setFavorites(loadFavorites());
     setVolume(getIllitBgmVolume());
-    setResumeMap(getIllitResumePositions());
     const onPlayer = () => setPlayer(getIllitPlayerState());
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
     const timer = setInterval(() => {
@@ -201,11 +198,6 @@ export default function ArtistPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [artist?.id]);
 
-  useEffect(() => {
-    setResumeMap(getIllitResumePositions());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [player.songId, player.playing]);
-
   if (!artist) {
     return (
       <div className="flex-1 overflow-y-auto">
@@ -226,7 +218,7 @@ export default function ArtistPage() {
     if (ids.length === 0) return;
     const index = startId ? Math.max(0, ids.indexOf(startId)) : 0;
     lastQueueRef.current = { ids, index };
-    playIllitQueue(ids, index, { shuffle });
+    playIllitQueue(ids, index, { shuffle, fromStart: true });
   };
 
   const togglePlay = () => {
@@ -383,11 +375,6 @@ export default function ArtistPage() {
                       )}
                     </div>
                   </button>
-                  {resumeMap[song.id] != null && (
-                    <span className="text-[11px] font-bold text-pink-500 shrink-0">
-                      続きから {formatDuration(resumeMap[song.id])}
-                    </span>
-                  )}
                   <div className="flex shrink-0">
                     {rhythm && (
                       <Link

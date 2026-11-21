@@ -152,6 +152,10 @@ const nextConfig = {
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {
+        source: "/kingnu-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
         source: "/lyrics/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },

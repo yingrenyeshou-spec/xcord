@@ -35,7 +35,11 @@ import { YENA_SONGS } from "./yenaBgm";
 import { YOASOBI_SONGS } from "./yoasobiBgm";
 import { RIIZE_SONGS } from "./riizeBgm";
 import { LESSERA_SONGS } from "./lesseraBgm";
+import { KINGNU_SONGS } from "./kingnuBgm";
+import { HIGEDAN_SONGS } from "./higedanBgm";
+import { INMUKING_SONGS } from "./inmukingBgm";
 import { versionedAudioUrl } from "./audioCacheVersion";
+import { loadAudioWithFallback } from "./audioSource";
 
 export type IllitSongId = string;
 
@@ -852,7 +856,7 @@ export const ILLIT_SONGS: IllitSong[] = [
 
 /** 全アーティストの曲 (ILLIT + aespa + H2H + IVE + NewJeans +
  * 一条ゆう + Vaundy + Ayumu Imazu + Mrs. GREEN APPLE + M!LK + BE:FIRST +
- * XG + Aぇ! group + HANA + 原因は自分にある。+ TWS + IS:SUE)。
+ * XG + Aぇ! group + HANA + 原因は自分にある。+ TWS + IS:SUE + King Gnu)。
  * プレイヤー・設定・音楽ページは曲をこの一覧で探す。
  * ILLIT_SONGS 自体は従来通り ILLIT のみ。 */
 export const ALL_BGM_SONGS: IllitSong[] = [
@@ -881,6 +885,9 @@ export const ALL_BGM_SONGS: IllitSong[] = [
   ...YOASOBI_SONGS,
   ...RIIZE_SONGS,
   ...LESSERA_SONGS,
+  ...KINGNU_SONGS,
+  ...HIGEDAN_SONGS,
+  ...INMUKING_SONGS,
 ];
 
 /** 今すぐ再生できる曲 (原曲音源があるか、シンセデータがあるもの) の id。
@@ -1117,26 +1124,17 @@ export function getIllitResumePosition(songId: string): number | null {
   return e.positionSec;
 }
 
-/** 全曲の記憶した再生位置 (曲 id → 秒。「続きから」表示用)。 */
-export function getIllitResumePositions(): Record<string, number> {
-  const map = loadIllitResumeMap();
-  const out: Record<string, number> = {};
-  for (const [id, e] of Object.entries(map)) {
-    if (!e) continue;
-    if (Date.now() - e.updatedAt > ILLIT_BGM_RESUME_MAX_AGE_MS) continue;
-    if (e.positionSec < ILLIT_BGM_RESUME_MIN_SEC) continue;
-    if (e.durationSec > 0 && e.positionSec > e.durationSec - ILLIT_BGM_RESUME_END_MARGIN_SEC) continue;
-    out[id] = e.positionSec;
-  }
-  return out;
-}
-
 /** 今の再生位置 (秒) と全体の長さ。再生していない・まだ位置が
  * 確定していない (音源の読み込み中など) ときは null。 */
 function illitCurrentPosition(): { positionSec: number; durationSec: number } | null {
   const song = illitSong;
   if (!song || illitTimer == null) return null;
   if (song.audioFile) {
+    if (illitFlacActive) {
+      const pos = illitFlacPosition();
+      if (pos == null) return null;
+      return { positionSec: pos, durationSec: illitFlacDuration() };
+    }
     if (!illitAudioEl || illitAudioEl.readyState < 1) return null;
     if (!Number.isFinite(illitAudioEl.currentTime)) return null;
     const dur =
@@ -1182,6 +1180,27 @@ let illitAudioFailed = false;
 let illitAudioBlocked = false;
 /** 原曲音源の Blob URL キャッシュ (曲 id → URL。公式動画と同じ方式)。 */
 const illitAudioUrlCache = new Map<string, string>();
+/** MEGA FLAC (ロスレス) 再生用のデコード済みバッファ。 */
+let illitFlacBuffer: AudioBuffer | null = null;
+/** MEGA FLAC 再生中のソースノード (BufferSource は 1 回きりのため、
+ *  シーク・一時停止・再開のたびに作り直す)。 */
+let illitFlacSource: AudioBufferSourceNode | null = null;
+/** MEGA FLAC 再生用のゲイン (音量・ダッキング用)。 */
+let illitFlacGain: GainNode | null = null;
+/** FLAC ソースの開始位置 (バッファ内オフセット秒)。 */
+let illitFlacOffsetSec = 0;
+/** FLAC ソースを開始した AudioContext 時刻。 */
+let illitFlacStartCtx = 0;
+/** FLAC で一時停止中の位置 (秒)。null = 再生中。 */
+let illitFlacPausedAt: number | null = null;
+/** 今の曲が FLAC (MEGA) で再生中 (Opus 要素ではない)。 */
+let illitFlacActive = false;
+/** ソースを手動で止めた直後 (onended の誤発防止用フラグ)。 */
+let illitFlacStopping = false;
+/** 今の曲の実際の音質ラベル ("Opus" / "24/96" / "24/48" / "16/44.1")。 */
+let illitAudioQuality = "Opus";
+/** FLAC 進捗通知の最終送信時刻 (throttle 用)。 */
+let illitFlacLastProgressEmit = 0;
 
 /** 再生位置の変化の購読 (GlobalMusicMiniPlayer の進捗更新用)。
  * Audio 要素の timeupdate / loadedmetadata / seeked / pause / play /
@@ -1371,8 +1390,10 @@ async function getIllitAudioUrl(song: IllitSong): Promise<string | null> {
   }
 }
 
-/** 原曲音源の Audio 要素を止めて破棄する (Blob URL はキャッシュに残す)。 */
+/** 原曲音源の Audio 要素を止めて破棄する (Blob URL はキャッシュに残す)。
+ *  FLAC 再生中ならそちらも止める。 */
 function stopIllitAudioEl(): void {
+  stopIllitFlac();
   if (!illitAudioEl) return;
   try {
     illitAudioEl.pause();
@@ -1381,6 +1402,147 @@ function stopIllitAudioEl(): void {
   }
   illitAudioEl.onended = null;
   illitAudioEl = null;
+}
+
+/** ---- MEGA FLAC (WebAudio 再生) ---- */
+
+// FLAC は HTMLAudioElement ではなく AudioBuffer + AudioBufferSourceNode で
+// 鳴らす (decodeAudioData でデコードする。Opus 要素とは別の経路)。
+// 位置は「ソース開始時のバッファ内オフセット + (ctx 現在時刻 - 開始時刻)」
+// で求める。BufferSource は 1 回きりのため、シーク・一時停止・再開の
+// たびに新しいソースを作り直す (バッファ自体は使い回す)。
+
+/** FLAC の今の再生位置 (秒)。再生していないときは null。 */
+function illitFlacPosition(): number | null {
+  if (!illitFlacActive || !illitFlacBuffer) return null;
+  if (illitFlacPausedAt != null) {
+    return Math.min(Math.max(0, illitFlacPausedAt), illitFlacBuffer.duration);
+  }
+  const ctx = illitAudioCtx;
+  if (!ctx) return null;
+  return Math.min(
+    illitFlacBuffer.duration,
+    Math.max(0, illitFlacOffsetSec + (ctx.currentTime - illitFlacStartCtx)),
+  );
+}
+
+/** FLAC の全体の長さ (秒)。 */
+function illitFlacDuration(): number {
+  return illitFlacBuffer ? illitFlacBuffer.duration : 0;
+}
+
+/** FLAC が末尾まで到達したか。 */
+function illitFlacEnded(): boolean {
+  if (!illitFlacActive || !illitFlacBuffer) return false;
+  const pos = illitFlacPosition();
+  return pos != null && pos >= illitFlacBuffer.duration - 0.05;
+}
+
+/** FLAC のソースだけを止める (バッファと音質表示は残す。
+ *  曲切り替え時は呼び出し側で illitFlacBuffer = null とする)。 */
+function stopIllitFlacSource(): void {
+  const src = illitFlacSource;
+  illitFlacSource = null;
+  illitFlacStopping = true;
+  if (src) {
+    try {
+      src.onended = null;
+      src.stop();
+    } catch {
+      /* 止められなくても進む */
+    }
+    try {
+      src.disconnect();
+    } catch {
+      /* なくても動く */
+    }
+  }
+  if (illitFlacGain) {
+    try {
+      illitFlacGain.disconnect();
+    } catch {
+      /* なくても動く */
+    }
+    illitFlacGain = null;
+  }
+}
+
+/** FLAC の再生を完全に止める (曲切り替え・停止時)。 */
+function stopIllitFlac(): void {
+  stopIllitFlacSource();
+  illitFlacActive = false;
+  illitFlacPausedAt = null;
+  illitFlacOffsetSec = 0;
+}
+
+/** FLAC を offsetSec (秒) の位置から鳴らし始める。既存のソースは止める。 */
+function startIllitFlacSource(offsetSec: number): void {
+  const ctx = illitAudioCtx;
+  const buf = illitFlacBuffer;
+  if (!ctx || !buf || !illitFlacActive) return;
+  stopIllitFlacSource();
+  const offset = Math.min(Math.max(0, offsetSec), Math.max(0, buf.duration - 0.05));
+  const gain = ctx.createGain();
+  gain.gain.value = illitVolume;
+  gain.connect(ctx.destination);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(gain);
+  illitFlacStopping = false;
+  src.onended = () => {
+    // 手動停止・シーク・曲切り替えによる onended は無視する。
+    // 曲の末尾まで到達したときだけ次の処理へ進む。
+    if (illitFlacStopping || illitFlacSource !== src) return;
+    if (illitSong == null || illitTimer == null || illitSuspended) return;
+    if (illitFlacEnded()) onIllitAudioEnded();
+  };
+  illitFlacGain = gain;
+  illitFlacSource = src;
+  illitFlacOffsetSec = offset;
+  illitFlacStartCtx = ctx.currentTime;
+  illitFlacPausedAt = null;
+  try {
+    src.start(0, offset);
+  } catch {
+    /* 開始できなければ tick のフォールバックに任せる */
+  }
+  emitIllitPlayerProgress();
+}
+
+/** FLAC を一時停止する (位置を残す。/games 進入時)。 */
+function pauseIllitFlac(): void {
+  if (!illitFlacActive) return;
+  const pos = illitFlacPosition();
+  stopIllitFlacSource();
+  illitFlacPausedAt = pos ?? 0;
+}
+
+/** FLAC を止めた位置から鳴らし直す (/games 離脱時・ジェスチャ時)。 */
+function resumeIllitFlac(): void {
+  if (!illitFlacActive || illitFlacPausedAt == null) return;
+  const pos = illitFlacPausedAt;
+  startIllitFlacSource(pos);
+}
+
+/** FLAC を指定位置 (秒) へシークする。 */
+function seekIllitFlacTo(sec: number): void {
+  if (!illitFlacActive || !illitFlacBuffer) return;
+  const target = Math.min(Math.max(0, sec), Math.max(0, illitFlacBuffer.duration - 0.05));
+  if (illitFlacPausedAt != null) {
+    illitFlacPausedAt = target;
+    return;
+  }
+  startIllitFlacSource(target);
+}
+
+/** FLAC の進捗通知 (ミニプレイヤー・Media Session 用)。Audio 要素の
+ *  timeupdate が無いため illitTick から呼ぶ。250ms に 1 回まで。 */
+function emitIllitFlacProgress(): void {
+  if (!illitFlacActive) return;
+  const now = Date.now();
+  if (now - illitFlacLastProgressEmit < 250) return;
+  illitFlacLastProgressEmit = now;
+  emitIllitPlayerProgress();
 }
 
 /** 原曲音源の Audio 要素を再生する。play() は読み込み完了後の非同期
@@ -1421,6 +1583,43 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
     illitAudioFailed = true;
     return;
   }
+  // MEGA FLAC があれば先に試す。取得・復号に失敗したら Git Opus に
+  // フォールバックする (loadAudioWithFallback が Opus を返す)。
+  const loaded = await loadAudioWithFallback(song);
+  // 読み込み中に曲が変わっていたら破棄する。
+  if (illitSong?.id !== song.id) return;
+  if (loaded.flacBytes) {
+    const ctx = ensureIllitAudio();
+    if (ctx) {
+      try {
+        const ab = loaded.flacBytes.slice().buffer as ArrayBuffer;
+        const decoded = await ctx.decodeAudioData(ab);
+        if (illitSong?.id !== song.id) return;
+        illitFlacBuffer = decoded;
+        illitAudioQuality = loaded.qualityLabel;
+        illitFlacActive = true;
+        // リロード復帰のシーク位置があれば適用する (読み込み中なら完了後に)。
+        const seekSec =
+          illitPendingSeek && illitPendingSeek.songId === song.id
+            ? illitPendingSeek.positionSec
+            : null;
+        if (illitPendingSeek && illitPendingSeek.songId === song.id) illitPendingSeek = null;
+        if (illitSuspended) {
+          // /games 進入中に読み込みが終わった場合：ここで鳴らさない。
+          // resumeIllitBgm が離れたときに止めた位置から鳴らす。
+          illitFlacPausedAt = seekSec ?? 0;
+        } else {
+          startIllitFlacSource(seekSec ?? 0);
+        }
+        emitIllitPlayer();
+        return;
+      } catch {
+        // デコード失敗 → Opus にフォールバックする。
+        illitFlacBuffer = null;
+        illitFlacActive = false;
+      }
+    }
+  }
   const url = await getIllitAudioUrl(song);
   // 読み込み中に曲が変わっていたら破棄する。
   if (!url || illitSong?.id !== song.id) {
@@ -1446,6 +1645,7 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
   el.onerror = () => {
     if (illitSong?.id === song.id) illitAudioFailed = true;
   };
+  illitAudioQuality = "Opus";
   illitAudioEl = el;
   // リロード復帰のシーク位置があれば適用する (読み込み中なら完了後に)。
   if (illitPendingSeek && illitPendingSeek.songId === song.id) {
@@ -1475,6 +1675,11 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
 /** 原曲音源を最初から再生し直す (リピート / ループ用)。
  * 一時停止中 (/games) は鳴らさない。 */
 function restartIllitAudioEl(): void {
+  if (illitFlacActive) {
+    if (illitSuspended) return;
+    seekIllitFlacTo(0);
+    return;
+  }
   if (!illitAudioEl || illitSuspended) return;
   try {
     illitAudioEl.currentTime = 0;
@@ -1518,7 +1723,8 @@ function onIllitAudioEnded(): void {
  * audioFile がある曲は原曲音源の再生も開始する (非同期)。
  * シンセの予約位置も初期化しておく (音源の読み込み失敗時の
  * フォールバック用。illitTick は音源がある間はシンセを鳴らさない)。
- * 記憶した再生位置があればそこから再開する (fromStart のときだけ頭から)。 */
+ * 曲を選んだときは必ず頭から (fromStart)。一時停止からの再開だけが
+ * 記憶した再生位置を使う (fromStart なしのとき)。 */
 function loadIllitSong(song: IllitSong, startTime: number, opts?: { fromStart?: boolean }): void {
   illitSong = song;
   illitAudioFailed = false;
@@ -1532,7 +1738,13 @@ function loadIllitSong(song: IllitSong, startTime: number, opts?: { fromStart?: 
   if (song.audioFile) {
     void startIllitAudioEl(song);
   }
-  if (!opts?.fromStart) applyIllitResumePosition();
+  if (opts?.fromStart) {
+    // 頭から聴き直すので、古い記憶位置は捨てる (次の一時停止→再生で
+    // 途中から戻ってしまうのを防ぐ)。
+    clearIllitResumePosition(song.id);
+  } else {
+    applyIllitResumePosition();
+  }
 }
 
 /** キューの次の曲へ進む。進めたら true、もう次がなければ false。 */
@@ -1542,7 +1754,7 @@ function advanceIllitQueue(): boolean {
     illitLoopCount = 0;
     const next = getIllitSong(illitQueue[illitOrder[illitOrderPos]]);
     const ctx = illitAudioCtx;
-    loadIllitSong(next, ctx ? Math.max(ctx.currentTime + 0.02, illitMelNext) : 0);
+    loadIllitSong(next, ctx ? Math.max(ctx.currentTime + 0.02, illitMelNext) : 0, { fromStart: true });
     return true;
   }
   if (illitRepeat === "all") {
@@ -1553,7 +1765,7 @@ function advanceIllitQueue(): boolean {
     illitLoopCount = 0;
     const next = getIllitSong(illitQueue[illitOrder[0]]);
     const ctx = illitAudioCtx;
-    loadIllitSong(next, ctx ? Math.max(ctx.currentTime + 0.02, illitMelNext) : 0);
+    loadIllitSong(next, ctx ? Math.max(ctx.currentTime + 0.02, illitMelNext) : 0, { fromStart: true });
     return true;
   }
   return false;
@@ -1584,6 +1796,10 @@ function illitTick(): void {
   if (song.audioFile && !illitAudioFailed) {
     // ended イベントの取りこぼし対策: 終了していたら同じ処理をする。
     if (illitAudioEl && illitAudioEl.ended) onIllitAudioEnded();
+    if (illitFlacActive && illitFlacEnded()) onIllitAudioEnded();
+    // FLAC は Audio 要素の timeupdate が無いため、ここで進捗を通知する
+    // (ミニプレイヤー・Media Session の更新用。250ms に 1 回まで)。
+    emitIllitFlacProgress();
     return;
   }
   // シンセエンジンが未ロードなら読み込んで次ティックから鳴らす
@@ -1690,6 +1906,9 @@ export interface IllitPlayerState {
   /** 直近の play() がブラウザの自動再生制限で失敗した
    * (playing は true のまま無音。次ジェスチャで再試行する)。 */
   audioBlocked: boolean;
+  /** 今の曲の実際の音質 ("Opus" / "24/96" / "24/48" / "16/44.1")。
+   *  MEGA FLAC で再生中はその音質、Opus フォールバック時は "Opus"。 */
+  quality: string;
 }
 
 export function getIllitPlayerState(): IllitPlayerState {
@@ -1705,7 +1924,13 @@ export function getIllitPlayerState(): IllitPlayerState {
     loopCount: illitLoopCount,
     loopsPerSong: illitSong ? illitSongLoops(illitSong) : ILLIT_LOOPS_PER_SONG,
     audioBlocked: illitAudioBlocked,
+    quality: illitAudioQuality,
   };
+}
+
+/** 今の曲の実際の音質ラベル (ミニプレイヤー・/music のバッジ用)。 */
+export function getIllitPlayerQuality(): string {
+  return illitAudioQuality;
 }
 
 /** プレイヤー状態の変更を音楽ページへ伝える。 */
@@ -1724,6 +1949,13 @@ export function emitIllitPlayer(): void {
 export function getIllitPlayerProgress(): number {
   const song = illitSong;
   if (!song || illitTimer == null) return 0;
+  if (song.audioFile && illitFlacActive && illitFlacDuration() > 0) {
+    const inLoop = Math.min(1, Math.max(0, (illitFlacPosition() ?? 0) / illitFlacDuration()));
+    if (illitMode === "queue" && illitRepeat !== "one") {
+      return Math.min(1, (illitLoopCount + inLoop) / illitSongLoops(song));
+    }
+    return inLoop;
+  }
   if (
     song.audioFile &&
     illitAudioEl &&
@@ -1755,6 +1987,13 @@ export function getIllitPlayerTimes(): { positionSec: number; durationSec: numbe
   const song = illitSong;
   if (!song || illitTimer == null) return { positionSec: 0, durationSec: 0 };
   if (song.audioFile) {
+    if (illitFlacActive && illitFlacDuration() > 0) {
+      // 原曲は 1 ループ (illitSongLoops が 1 を返す) のため全体 = 1 曲分。
+      return {
+        positionSec: Math.min(Math.max(0, illitFlacPosition() ?? 0), illitFlacDuration()),
+        durationSec: illitFlacDuration(),
+      };
+    }
     if (
       illitAudioEl &&
       Number.isFinite(illitAudioEl.duration) &&
@@ -1790,6 +2029,14 @@ export function seekIllitBgmToRatio(ratio: number): void {
   if (!song || illitTimer == null) return;
   const r = Math.min(1, Math.max(0, ratio));
   if (song.audioFile && !illitAudioFailed) {
+    if (illitFlacActive) {
+      const dur = illitFlacDuration() > 0 ? illitFlacDuration() : song.durationSec ?? 0;
+      if (dur <= 0) return;
+      const target = Math.min(Math.max(0, r * dur), Math.max(0, dur - 0.25));
+      seekIllitFlacTo(target);
+      emitIllitPlayer();
+      return;
+    }
     const dur =
       illitAudioEl && Number.isFinite(illitAudioEl.duration) && illitAudioEl.duration > 0
         ? illitAudioEl.duration
@@ -1860,6 +2107,8 @@ function haltIllitAudio(): void {
   illitSong = null;
   illitPendingSeek = null;
   illitAudioBlocked = false;
+  illitAudioQuality = "Opus";
+  illitFlacBuffer = null;
   stopIllitAudioEl();
   illitSynthMod?.stopIllitSynthNodes();
 }
@@ -1893,7 +2142,7 @@ export function startIllitBgm(songId?: IllitSongId): void {
   illitOrder = [];
   illitOrderPos = 0;
   illitLoopCount = 0;
-  loadIllitSong(song, illitStartTime());
+  loadIllitSong(song, illitStartTime(), { fromStart: true });
   illitTimer = setInterval(illitTick, 30);
   illitTick();
   emitIllitPlayer();
@@ -1928,7 +2177,9 @@ export function restartIllitSongFromStart(): void {
   if (!song || illitTimer == null) return;
   clearIllitResumePosition(song.id);
   illitLoopCount = 0;
-  if (song.audioFile && illitAudioEl) {
+  if (song.audioFile && illitFlacActive) {
+    seekIllitFlacTo(0);
+  } else if (song.audioFile && illitAudioEl) {
     try {
       illitAudioEl.currentTime = 0;
       playIllitAudioEl(illitAudioEl);
@@ -1945,7 +2196,7 @@ export function restartIllitSongFromStart(): void {
 export function playIllitQueue(
   ids: IllitSongId[],
   startIndex = 0,
-  opts?: { shuffle?: boolean },
+  opts?: { shuffle?: boolean; fromStart?: boolean },
 ): void {
   // 再生できない曲 (原曲音源もシンセデータも無い) はキューから外す。
   const valid = ids.filter((id) => {
@@ -1974,7 +2225,7 @@ export function playIllitQueue(
     illitOrderPos = start;
   }
   illitLoopCount = 0;
-  loadIllitSong(getIllitSong(valid[illitOrder[illitOrderPos]]), illitStartTime());
+  loadIllitSong(getIllitSong(valid[illitOrder[illitOrderPos]]), illitStartTime(), { fromStart: opts?.fromStart });
   illitTimer = setInterval(illitTick, 30);
   illitTick();
   emitIllitPlayer();
@@ -1985,7 +2236,7 @@ export function nextIllitSong(): void {
   if (illitMode !== "queue" || illitQueue.length === 0) {
     const ids = playableBgmSongIds();
     const cur = illitSong ? ids.indexOf(illitSong.id) : ids.indexOf(getIllitBgmSong());
-    playIllitQueue(ids, (cur + 1) % ids.length);
+    playIllitQueue(ids, (cur + 1) % ids.length, { fromStart: true });
     return;
   }
   if (advanceIllitQueue()) {
@@ -2010,7 +2261,7 @@ export function prevIllitSong(): void {
   if (illitOrderPos > 0) {
     illitOrderPos--;
     illitLoopCount = 0;
-    loadIllitSong(getIllitSong(illitQueue[illitOrder[illitOrderPos]]), illitStartTime());
+    loadIllitSong(getIllitSong(illitQueue[illitOrder[illitOrderPos]]), illitStartTime(), { fromStart: true });
     emitIllitPlayer();
   } else {
     // キューの先頭での「前へ」は今の曲を最初から (レジューム位置も消す)。
@@ -2070,6 +2321,7 @@ export function setIllitBgmVolume(v: number): void {
   const clamped = Math.min(1, Math.max(0, v));
   illitVolume = clamped;
   if (illitAudioEl) illitAudioEl.volume = clamped;
+  if (illitFlacGain) illitFlacGain.gain.value = clamped;
   try {
     if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
       localStorage.setItem(ILLIT_BGM_VOLUME_KEY, String(clamped));
@@ -2091,7 +2343,9 @@ export function saveIllitBgmState(force = false): void {
     if (!force && now - illitLastStateSave < 5000) return;
     illitLastStateSave = now;
     let positionSec = 0;
-    if (illitSong.audioFile && illitAudioEl && Number.isFinite(illitAudioEl.currentTime)) {
+    if (illitSong.audioFile && illitFlacActive) {
+      positionSec = Math.max(0, illitFlacPosition() ?? 0);
+    } else if (illitSong.audioFile && illitAudioEl && Number.isFinite(illitAudioEl.currentTime)) {
       positionSec = Math.max(0, illitAudioEl.currentTime);
     } else if (illitAudioCtx) {
       const loopDur = (illitSongLoopBeats(illitSong) * 60) / illitSong.bpm;
@@ -2136,6 +2390,10 @@ function seekIllitTo(positionSec: number): void {
   const song = illitSong;
   if (!song || positionSec <= 0) return;
   if (song.audioFile && !illitAudioFailed) {
+    if (illitFlacActive) {
+      seekIllitFlacTo(positionSec);
+      return;
+    }
     if (illitAudioEl) {
       const el = illitAudioEl;
       const applySeek = () => {
@@ -2226,10 +2484,13 @@ export function suspendIllitBgm(): void {
   illitSuspended = true;
   const song = illitSong;
   if (song?.audioFile && !illitAudioFailed) {
-    // 原曲音源：要素があれば pause して位置を残す。読み込み中 (要素がまだ無い)
-    // の場合は何もしない — 読み込み完了時の startIllitAudioEl が
-    // illitSuspended を見て鳴らさない。タイマーは残す。
-    if (illitAudioEl) {
+    // FLAC: ソースを止めて位置を残す (バッファは残す。離れたら同じ位置から鳴らす)。
+    if (illitFlacActive) {
+      pauseIllitFlac();
+    } else if (illitAudioEl) {
+      // 原曲音源：要素があれば pause して位置を残す。読み込み中 (要素がまだ無い)
+      // の場合は何もしない — 読み込み完了時の startIllitAudioEl が
+      // illitSuspended を見て鳴らさない。タイマーは残す。
       try {
         illitAudioEl.pause();
       } catch {
@@ -2259,6 +2520,12 @@ export function resumeIllitBgm(): void {
   const song = illitSong;
   if (!song) {
     applyIllitBgmSettings();
+    return;
+  }
+  if (song.audioFile && !illitAudioFailed && illitFlacActive) {
+    // FLAC: 止めた位置から鳴らし直す。
+    resumeIllitFlac();
+    emitIllitPlayer();
     return;
   }
   if (song.audioFile && !illitAudioFailed && illitAudioEl) {
@@ -2315,6 +2582,9 @@ if (typeof window !== "undefined") {
     // ctx 再開だけして audio の再試行を次ジェスチャまで遅らせていた)。
     if (illitAudioEl && illitAudioEl.paused && illitTimer != null && !illitUserStopped) {
       playIllitAudioEl(illitAudioEl);
+    }
+    if (illitFlacActive && illitFlacPausedAt != null && illitTimer != null && !illitUserStopped) {
+      resumeIllitFlac();
     }
     if (illitAudioCtx && illitAudioCtx.state === "suspended") {
       void illitAudioCtx.resume();

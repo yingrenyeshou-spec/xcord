@@ -1,5 +1,5 @@
 // ミュージック (多アーティスト) の曲ライブラリ。
-// ILLIT + aespa + H2H + IVE + NewJeans + 新規 20 アーティストの全曲を
+// ILLIT + aespa + H2H + IVE + NewJeans + 新規 23 アーティストの全曲を
 // 1 つの一覧にする。
 // ILLIT のデータは illitBgm.ts (ILLIT_SONGS・BPM・関数名はそのまま)、
 // 他アーティストは各ファイル (aespaBgm.ts / h2hBgm.ts / iveBgm.ts /
@@ -36,6 +36,7 @@ import { RIIZE_SONGS } from "./riizeBgm";
 import { LESSERA_SONGS } from "./lesseraBgm";
 import { INMUKING_SONGS } from "./inmukingBgm";
 import { HIGEDAN_SONGS } from "./higedanBgm";
+import { KINGNU_SONGS } from "./kingnuBgm";
 
 export type MusicArtistId =
   | "illit"
@@ -64,7 +65,8 @@ export type MusicArtistId =
   | "lessera"
   | "inmuking"
   | "yena"
-  | "higedan";
+  | "higedan"
+  | "kingnu";
 
 export interface MusicArtist {
   id: MusicArtistId;
@@ -126,7 +128,7 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     name: "Vaundy",
     color: "#f59e0b",
     gradient: "linear-gradient(135deg, #f59e0b, #92400e)",
-    blurb: "「しわあわせ」1 曲、原曲音源で聴けます。",
+    blurb: "「しわあわせ」「踊り子」「不可幸力」など 12 曲、原曲音源で聴けます。",
   },
   {
     id: "ayumu-imazu",
@@ -268,6 +270,13 @@ export const MUSIC_ARTISTS: MusicArtist[] = [
     gradient: "linear-gradient(135deg, #ea580c, #7c2d12)",
     blurb: "「Pretender」「Subtitle」「I LOVE...」「ミックスナッツ」など 16 曲、原曲音源で聴けます。",
   },
+  {
+    id: "kingnu",
+    name: "King Gnu",
+    color: "#b91c1c",
+    gradient: "linear-gradient(135deg, #b91c1c, #111827)",
+    blurb: "「SPECIALZ」「白日」「一途」「逆夢」など 10 曲、原曲音源で聴けます。",
+  },
 ];
 
 export function getMusicArtist(id: MusicArtistId): MusicArtist {
@@ -281,7 +290,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 + ヒゲダン人気曲 16 = 231)。 */
+/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 + ヒゲダン人気曲 16 + Vaundy 人気曲 10 + King Gnu 人気曲 10 = 251)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
@@ -310,6 +319,7 @@ export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(LESSERA_SONGS, "lessera"),
   ...withArtist(INMUKING_SONGS, "inmuking"),
   ...withArtist(HIGEDAN_SONGS, "higedan"),
+  ...withArtist(KINGNU_SONGS, "kingnu"),
 ];
 
 /** プレイヤー用の全曲一覧 (illitBgm.ts の ALL_BGM_SONGS と同じもの)。 */

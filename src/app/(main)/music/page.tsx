@@ -35,8 +35,6 @@ import {
   cycleIllitRepeat,
   getIllitBgmVolume,
   setIllitBgmVolume,
-  getIllitResumePositions,
-  clearIllitResumePosition,
   restartIllitSongFromStart,
   ILLIT_PLAYER_EVENT,
   type IllitPlayerState,
@@ -59,6 +57,7 @@ import MvPlayer from "@/components/MvPlayer";
 import MusicKeyboardSeek from "@/components/MusicKeyboardSeek";
 import Link from "next/link";
 import { hasMv } from "@/lib/mvLibrary";
+import { getAudioQuality } from "@/lib/audioSource";
 import { hasLyrics } from "@/lib/lyrics";
 import {
   buildRecommendations,
@@ -117,14 +116,6 @@ export default function MusicPage() {
   const [lyricsFloatOpen, setLyricsFloatOpen] = useState(false);
   // MV を観ている曲 (モーダル表示用)。null のときは閉じている。
   const [mvSong, setMvSong] = useState<MusicSong | null>(null);
-  // 曲ごとのレジューム位置 (「続きから」表示用。曲・再生状態が変わったときに読む)。
-  // こちらも描画時には読まず、マウント後・曲の切り替え時に読む (同上)。
-  const [resumeMap, setResumeMap] = useState<Record<string, number>>({});
-  useEffect(() => {
-    setResumeMap(getIllitResumePositions());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [player.songId, player.playing]);
-
   useEffect(() => {
     setPlaylists(loadIllitPlaylists());
     setFavorites(loadFavorites());
@@ -244,7 +235,7 @@ export default function MusicPage() {
     const ids = playable.map((s) => s.id);
     const index = startId ? Math.max(0, ids.indexOf(startId)) : 0;
     lastQueueRef.current = { ids, index };
-    playIllitQueue(ids, index, { shuffle });
+    playIllitQueue(ids, index, { shuffle, fromStart: true });
   };
 
   /** 進捗バーのクリック位置からシークする (0..1)。 */
@@ -274,19 +265,18 @@ export default function MusicPage() {
   };
 
   /** 今の曲を最初から再生する。再生中はその場で頭へ戻し、停止中は
-   * レジューム位置を消してから同じキュー・曲で再生する。 */
+   * 同じキュー・曲を頭から再生する。 */
   const restartFromStart = () => {
     if (player.playing) {
       restartIllitSongFromStart();
       return;
     }
     const last = lastPlayedRef.current;
-    if (last.songId) clearIllitResumePosition(last.songId);
     if (last.ids.length > 0) {
-      playIllitQueue(last.ids, last.index);
+      playIllitQueue(last.ids, last.index, { fromStart: true });
     } else {
       const { ids, index } = lastQueueRef.current;
-      playIllitQueue(ids, index);
+      playIllitQueue(ids, index, { fromStart: true });
     }
   };
 
@@ -464,9 +454,6 @@ export default function MusicPage() {
                         <div className="text-xs text-muted truncate">{getMusicArtist(song.artist).name}・{song.album}・{song.key}・{song.bpm} BPM</div>
                       </button>
                       <span className="text-xs text-muted shrink-0">{formatDuration(song.durationSec)}</span>
-                      {resumeMap[song.id] != null && (
-                        <span className="text-[11px] font-bold text-pink-500 shrink-0">続きから {formatDuration(resumeMap[song.id])}</span>
-                      )}
                       <div className="flex shrink-0">
                         {hasMv(song.id) && (
                           <button
@@ -694,10 +681,7 @@ export default function MusicPage() {
                           </button>
                         </div>
                         <div className="text-xs text-muted truncate">{artistMeta.name}・{song.album}・{song.year}</div>
-                        <div className="text-xs text-muted">{song.key}・{song.bpm} BPM{formatDuration(song.durationSec) ? `・${formatDuration(song.durationSec)}` : ""}{song.audioFile ? "・原曲" : song.artist === "illit" ? "・シンセ" : ""}</div>
-                        {resumeMap[song.id] != null && (
-                          <div className="text-[11px] font-bold text-pink-500">続きから {formatDuration(resumeMap[song.id])}</div>
-                        )}
+                        <div className="text-xs text-muted">{song.key}・{song.bpm} BPM{formatDuration(song.durationSec) ? `・${formatDuration(song.durationSec)}` : ""}{song.audioFile ? `・原曲 ${getAudioQuality(song)}` : song.artist === "illit" ? "・シンセ" : ""}</div>
                         <select
                           value=""
                           onChange={(e) => { addToPlaylist(song.id, e.target.value); e.target.value = ""; }}
@@ -761,7 +745,7 @@ export default function MusicPage() {
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{currentSong.title}</div>
-                    <div className="text-xs text-muted truncate">{getMusicArtist(currentSong.artist).name}・{currentSong.album}・{player.mode === "queue" ? "キュー再生中" : "BGM (1曲ループ)"}</div>
+                    <div className="text-xs text-muted truncate">{getMusicArtist(currentSong.artist).name}・{currentSong.album}・{player.mode === "queue" ? "キュー再生中" : "BGM (1曲ループ)"}{currentSong.audioFile ? `・${player.quality}` : ""}</div>
                   </div>
                 </>
               ) : (
