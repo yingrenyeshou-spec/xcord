@@ -290,7 +290,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 38 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 + ヒゲダン人気曲 16 + Vaundy 人気曲 10 + King Gnu 人気曲 10 = 251)。 */
+/** 全アーティストの全曲 (ILLIT 86 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 + ヒゲダン人気曲 16 + Vaundy 人気曲 10 + King Gnu 人気曲 10 = 299)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),
