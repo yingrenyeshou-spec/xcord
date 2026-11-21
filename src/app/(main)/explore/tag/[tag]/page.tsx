@@ -22,6 +22,10 @@ export default function HashtagPage() {
     tag ? `/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}` : null,
     fetcher
   );
+  // 2026-11-22 2341 #12: ハッシュタグ API は {items, hasMore, nextCursor, nextCursorId} を
+  // 返す。旧形式 (配列) が返ってきた場合も読めるよう両対応する。
+  const postItems: any[] = Array.isArray(posts) ? posts : (posts?.items ?? []);
+  const postsHasMore = (posts as any)?.hasMore ?? postItems.length >= 50;
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollMemory(scrollRef, `hashtag-${tag}`, !!posts);
 
@@ -36,9 +40,9 @@ export default function HashtagPage() {
     setMoreError(false);
   }, [tag]);
   useEffect(() => {
-    if (posts) setHasMore(posts.length >= 50);
+    if (posts) setHasMore(postsHasMore);
   }, [posts]);
-  const allPosts = [...(Array.isArray(posts) ? posts : []), ...extraPosts];
+  const allPosts = [...postItems, ...extraPosts];
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
@@ -48,12 +52,12 @@ export default function HashtagPage() {
     setMoreError(false);
     try {
       const data = await fetcher(`/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
-      const list = Array.isArray(data) ? data : [];
+      const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
-        const existing = new Set([...(Array.isArray(posts) ? posts : []), ...prev].map((p: any) => p.id));
+        const existing = new Set([...postItems, ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setHasMore(list.length >= 50);
+      setHasMore(data?.hasMore ?? list.length >= 50);
     } catch {
       setMoreError(true);
     } finally {
@@ -97,7 +101,7 @@ export default function HashtagPage() {
             ))}
           </div>
         )}
-        {posts?.length === 0 && (
+        {posts && postItems.length === 0 && (
           <div className="text-muted text-sm p-6 text-center">
             #{tag} を含む投稿はまだありません
           </div>
@@ -105,7 +109,7 @@ export default function HashtagPage() {
         {allPosts.map((p: any, i: number) => (
           <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />
         ))}
-        {posts && posts.length >= 50 && hasMore && (
+        {posts && hasMore && (
           <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
             {loadingMore ? "読み込み中…" : "もっと見る"}
           </button>

@@ -15,7 +15,10 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 export default function ListTimelinePage() {
   const params = useParams();
   const id = params?.id as string;
-  const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}` : null, fetcher);
+  // 2026-11-22 2341 #16: メンバーは既定 50 件まで表示し、多い場合は
+  // 「他 N 人を表示」で全件 (最大 500 件) に広げる。
+  const [membersLimit, setMembersLimit] = useState(50);
+  const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}?membersLimit=${membersLimit}` : null, fetcher);
   const { data: posts, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
   // 2026-11-21 B2 (daily #16): タイムラインは {items, hasMore,
   // nextCursor, nextCursorId} を返す。旧形式 (配列) も読める。
@@ -315,6 +318,11 @@ export default function ListTimelinePage() {
                 </span>
               ))}
               {list.members?.length === 0 && <div className="text-sm text-muted">まだメンバーがいません。上の入力欄から追加してください。</div>}
+              {(list.memberCount ?? list.members?.length ?? 0) > (list.members?.length ?? 0) && (
+                <button onClick={() => setMembersLimit(500)} className="text-sm text-muted hover:text-primary px-2 py-1">
+                  他 {(list.memberCount ?? 0) - (list.members?.length ?? 0)} 人を表示
+                </button>
+              )}
             </div>
           </section>
         )}

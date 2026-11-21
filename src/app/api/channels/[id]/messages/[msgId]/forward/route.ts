@@ -7,7 +7,7 @@ import { canSendInChannel, canViewChannel, hasServerPermission } from "@/lib/per
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
 import { extractMentions } from "@/lib/mentions";
-import { filterNotifiable } from "@/lib/notifyPrefs";
+import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 
 // POST /api/channels/[id]/messages/[msgId]/forward  body: { channelId }
@@ -178,8 +178,25 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   // サーバーに参加していない人・このチャンネルを見られない人には通知しない(情報漏えい防止)
   const targetIds = Array.from(candidateIds).filter((id) => id !== me && audienceSet.has(id));
-  const notifiableIds = await filterNotifiable(targetIds, "mention");
-  const mentionedTargets = notifiableIds.map((id) => ({ id }));
+  // 2026-11-22 2341 #7: 通常送信と同じく、送信者とブロック関係
+  // (双方向)・ミュート関係にある人にはメンション通知を送らない。
+  const excludedIds = await getNotifyExcludedRecipientIds(me, targetIds);
+  const unblockedIds = targetIds.filter((id) => !excludedIds.has(id));
+  const notifiableIds = await filterNotifiable(unblockedIds, "mention");
+  // 2026-11-22 2341 #9: 通常送信と同じく、チャンネルをミュート中／
+  // 通知レベル「なし」のメンバーにはメンション通知を送らない。
+  // 従来は notifiableIds をそのまま使い、ミュートを無視していた。
+  let mentionedTargets = notifiableIds.map((id) => ({ id }));
+  if (notifiableIds.length > 0) {
+    const readStates = await prisma.channelReadState.findMany({
+      where: { userId: { in: notifiableIds }, channelId: targetChannelId },
+      select: { userId: true, muted: true, notifyLevel: true },
+    });
+    const silenced = new Set(
+      readStates.filter((s) => s.muted || s.notifyLevel === "none").map((s) => s.userId)
+    );
+    mentionedTargets = notifiableIds.filter((id) => !silenced.has(id)).map((id) => ({ id }));
+  }
   if (mentionedTargets.length > 0) {
     await prisma.notification.createMany({
       data: mentionedTargets.map((u) => ({

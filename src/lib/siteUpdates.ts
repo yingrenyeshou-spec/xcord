@@ -11,6 +11,7 @@ import { prisma } from "./prisma";
 import { getAiUser } from "./aiBot";
 import { generateAnnouncementText } from "./aiAnnouncement";
 import { pushAiPost, pushNotification } from "./realtimeNotify";
+import { filterNotifiable } from "./notifyPrefs";
 import { logger } from "./logger";
 
 export interface PublishResult {
@@ -64,9 +65,20 @@ export async function publishPendingSiteUpdates(): Promise<PublishResult> {
     })
   ).filter((u) => !blockedIds.has(u.id));
 
-  if (recipients.length > 0) {
+  // 2026-11-22 2341 #8: 全体通知を OFF にしているユーザーにはダイジェスト
+  // 通知を送らない。管理者全体通知 (broadcast) は既に同じ除外をしており、
+  // 従来はダイジェストだけトグルを無視していた。投稿自体は公開される
+  // (タイムラインで読める) が、DB 行＋バナー＋OS通知は送らない。
+  const notifiableIds = await filterNotifiable(
+    recipients.map((u) => u.id),
+    "announcement"
+  );
+  const notifiableSet = new Set(notifiableIds);
+  const finalRecipients = recipients.filter((u) => notifiableSet.has(u.id));
+
+  if (finalRecipients.length > 0) {
     await prisma.notification.createMany({
-      data: recipients.map((u) => ({
+      data: finalRecipients.map((u) => ({
         type: "announcement",
         recipientId: u.id,
         actorId: aiUser.id,
@@ -83,7 +95,7 @@ export async function publishPendingSiteUpdates(): Promise<PublishResult> {
       isAdmin: aiUser.isAdmin,
     };
     await Promise.all(
-      recipients.map((u) =>
+      finalRecipients.map((u) =>
         pushNotification({
           recipientId: u.id,
           type: "announcement",

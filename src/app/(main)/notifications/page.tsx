@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2 } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -259,7 +259,10 @@ export default function NotificationsPage() {
                 {n.type === "game_hosted" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted") && n.preview && (
+                {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.contextLabel && (
+                  <div className="notif-context">{n.contextLabel}</div>
+                )}
+                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.preview && (
                   <div className="notif-preview truncate">{n.preview}</div>
                 )}
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
@@ -305,6 +308,11 @@ function linkFor(n: any): string {
       return n.serverId && n.channelId && n.entityId
         ? `/servers/${n.serverId}/channels/${n.channelId}?game=${n.entityId}`
         : "/home";
+    // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の行き先はグループ画面。
+    case "group_invite":
+    case "group_admin_promoted":
+    case "group_admin_demoted":
+      return n.entityId ? `/groups/${n.entityId}` : "/home";
     default:
       return "/home";
   }
@@ -325,6 +333,10 @@ function icon(type: string) {
     case "dm": return <Mail className={cls} />;
     case "channel_message": return <Hash className={cls} />;
     case "game_hosted": return <Gamepad2 className={cls} />;
+    // 2026-11-22 2341 #11: グループ招待・管理人任命／解任のアイコン。
+    case "group_invite": return <Users className={cls} />;
+    case "group_admin_promoted":
+    case "group_admin_demoted": return <Shield className={cls} />;
     default: return null;
   }
 }
@@ -343,6 +355,10 @@ function label(type: string) {
     case "dm": return " からメッセージが届きました";
     case "channel_message": return " がチャンネルにメッセージを送信しました";
     case "game_hosted": return " が伝言ゲームを始めました";
+    // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の文言。
+    case "group_invite": return " があなたをグループに招待しました";
+    case "group_admin_promoted": return " があなたをグループの管理人に任命しました";
+    case "group_admin_demoted": return " があなたのグループ管理人を解任しました";
     default: return "";
   }
 }

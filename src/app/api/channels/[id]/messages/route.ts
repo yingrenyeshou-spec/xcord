@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
-import { filterNotifiable } from "@/lib/notifyPrefs";
+import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { canViewChannel, canSendInChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
@@ -326,7 +326,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   // サーバーに参加していない人・このチャンネルを見られない人には通知しない(情報漏えい防止)
   const targetIds = Array.from(candidateIds).filter((id) => id !== session.user.id && audienceSet.has(id));
-  const notifiableIds = await filterNotifiable(targetIds, "mention");
+  // 2026-11-22 2341 #7: 送信者とブロック関係 (双方向)・ミュート関係にある
+  // 人にはメンション通知を送らない。投稿メンション・グループメッセージと
+  // 同じ除外 (isNotifyExcluded 相当)。@everyone/@here・ロールメンション・
+  // 返信先メンションも同じく除外される。
+  const excludedIds = await getNotifyExcludedRecipientIds(session.user.id, targetIds);
+  const unblockedIds = targetIds.filter((id) => !excludedIds.has(id));
+  const notifiableIds = await filterNotifiable(unblockedIds, "mention");
   // チャンネルをミュート中／通知レベル「なし」のメンバーにはメンション通知を送らない
   // （read-states の未読・メンション非表示と同じ判定: muted または notifyLevel=none）。
   let mentionedTargets = notifiableIds.map((id) => ({ id }));

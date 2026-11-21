@@ -259,6 +259,14 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 他のメンバーは再読み込みするまで削除済みサーバーが残り、開くとエラーになっていた)
   const memberIds = (await prisma.serverMember.findMany({ where: { serverId: params.id }, select: { userId: true } })).map((m) => m.userId);
   await prisma.server.delete({ where: { id: params.id } });
+  // 2026-11-22 2341 #10: 削除したサーバーのチャンネルメンション通知と
+  // メンション未読状態を掃除する。Notification.serverId はリレーションが
+  // ないただの String のためカスケードせず、残ると未読バッジの幽霊カウント
+  // になる (キック/退出・チャンネル削除時は掃除済みで、サーバー削除だけ漏れていた)。
+  await Promise.all([
+    prisma.notification.deleteMany({ where: { type: "mention", serverId: params.id } }),
+    prisma.mentionReadState.deleteMany({ where: { serverId: params.id } }),
+  ]).catch(() => {});
   pushServerEvent(params.id, "server:deleted", {});
   for (const userId of new Set([server.ownerId, ...memberIds])) {
     pushUserEvent(userId, "server:list-changed", { action: "deleted", serverId: server.id });

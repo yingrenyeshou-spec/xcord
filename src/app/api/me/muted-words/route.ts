@@ -36,18 +36,31 @@ export async function POST(req: Request) {
     where: { userId_word: { userId: session.user.id, word } },
     select: { id: true },
   });
-  if (!existing) {
-    const count = await prisma.mutedWord.count({ where: { userId: session.user.id } });
-    if (count >= 100) {
+  // 2026-11-22 2341 #4: 件数確認→作成のレースを防ぐため、ユーザー単位の
+  // アドバイザリロックで直列化してから件数を数え直す
+  // (saved-searches / close-friends と同じ方式)。並走する追加で
+  // 100 件を超えて登録できていた。
+  let created;
+  try {
+    created = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"muted-words:" + session.user.id}))`;
+      if (!existing) {
+        const count = await tx.mutedWord.count({ where: { userId: session.user.id } });
+        if (count >= 100) throw new Error("MUTED_WORDS_LIMIT");
+      }
+      return tx.mutedWord.upsert({
+        where: { userId_word: { userId: session.user.id, word } },
+        update: {},
+        create: { userId: session.user.id, word },
+        select: { id: true, word: true, createdAt: true },
+      });
+    });
+  } catch (err: any) {
+    if (err?.message === "MUTED_WORDS_LIMIT") {
       return NextResponse.json({ error: "ミュートワードは 100 個までです" }, { status: 400 });
     }
+    throw err;
   }
-  const created = await prisma.mutedWord.upsert({
-    where: { userId_word: { userId: session.user.id, word } },
-    update: {},
-    create: { userId: session.user.id, word },
-    select: { id: true, word: true, createdAt: true },
-  });
   return NextResponse.json({ word: created });
 }
 

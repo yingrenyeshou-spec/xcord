@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { pushGroupMemberRemoved } from "@/lib/realtimeNotify";
+import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/lib/realtimeNotify";
 
 // グループの管理人まわりの権限:
 // - オーナー(GroupConversation.creatorId) は常に全権限を持つ。isAdmin フラグとは別枠で扱い、
@@ -12,7 +12,7 @@ import { pushGroupMemberRemoved } from "@/lib/realtimeNotify";
 async function loadContext(conversationId: string, requesterId: string, targetUserId: string) {
   const conversation = await prisma.groupConversation.findUnique({
     where: { id: conversationId },
-    select: { id: true, creatorId: true },
+    select: { id: true, creatorId: true, name: true },
   });
   if (!conversation) return { conversation: null, requester: null, target: null };
 
@@ -49,6 +49,30 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
     data: { isAdmin: body.isAdmin },
   });
+  // 2026-11-21 21:41 #6: 管理人の任命／解任をグループ部屋の全員へ即時反映し、
+  // 対象者へ通知を送る (任命／解任で文言・type を分ける)。
+  // 招待経路 (members/route.ts) と同じく pushNotification はソケット配信のみで、
+  // 失敗しても任命自体は成功しているためレスポンスは待たない。
+  pushGroupUpdated(params.id);
+  // 2026-11-22 2341 #11: 任命／解任も DB の通知行に残す (招待と同じ理由)。
+  prisma.notification.create({
+    data: {
+      type: body.isAdmin ? "group_admin_promoted" : "group_admin_demoted",
+      recipientId: params.userId,
+      actorId: session.user.id,
+      entityId: params.id,
+      contextLabel: conversation.name || "グループ",
+      preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
+    },
+  }).catch(() => {});
+  pushNotification({
+    recipientId: params.userId,
+    type: body.isAdmin ? "group_admin_promoted" : "group_admin_demoted",
+    actorId: session.user.id,
+    entityId: params.id,
+    contextLabel: conversation.name || "グループ",
+    preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
+  }).catch(() => {});
   return NextResponse.json(updated);
 }
 

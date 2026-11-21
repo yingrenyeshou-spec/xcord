@@ -7,10 +7,16 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 // P2-3: リスト 1 件の取得・名前変更・削除。すべて所有者のみ。
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await params;
+  // 2026-11-22 2341 #16: メンバーは既定 50 件まで＋総件数を返す。
+  // 従来は最大 500 人を無制限で返し、開くたびに重いレスポンス＋
+  // 500 個のチップ描画になっていた。?membersLimit= で増やせる (最大 500)。
+  const { searchParams } = new URL(req.url);
+  const rawLimit = Number(searchParams.get("membersLimit") || "50");
+  const membersLimit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, Math.floor(rawLimit))) : 50;
   const list = await prisma.userList.findUnique({
     where: { id },
     include: {
@@ -44,7 +50,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const excludedIds = await getExcludedAuthorIds(session.user.id);
     members = list.members.filter((m) => !excludedIds.has(m.userId));
   }
-  return NextResponse.json({ ...list, members, isMine: list.ownerId === session.user.id });
+  const memberCount = members.length;
+  return NextResponse.json({ ...list, members: members.slice(0, membersLimit), memberCount, isMine: list.ownerId === session.user.id });
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {

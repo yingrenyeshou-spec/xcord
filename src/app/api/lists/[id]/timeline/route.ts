@@ -145,6 +145,26 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     },
   };
 
+  // 2026-11-22 2341 #13: メンバーのリポストも混ぜる (posts route の
+  // following タブと同じ方式: リポスト行 (リポスト日時) と投稿 (投稿日時)
+  // を _sortAt で混ぜて時系列に並べる。両クエリに同じ複合カーソルを当てる)。
+  // リポスト先の投稿にも、タイムライン本体と同じ可視性・除外を当てる。
+  const repostPostAnd: any[] = [{ deletedAt: null }, visibilityWhere];
+  if (!isAdmin) {
+    repostPostAnd.push({
+      OR: [
+        { author: { isPrivate: false } },
+        { authorId: meId },
+        ...(followingIds.size > 0 ? [{ authorId: { in: Array.from(followingIds) } }] : []),
+      ],
+    });
+  }
+  if (excludedIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludedIds) } });
+  if (hiddenPostIds.size > 0) repostPostAnd.push({ id: { notIn: Array.from(hiddenPostIds) } });
+  const memberAuthorSelect = {
+    id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true,
+  };
+
   // ミュートワードで弾かれる分を補うため、50 件集まるまで最大 5 バッチ
   // 繰り返し取得する (posts route の検索・ハッシュタグ・おすすめと同じ方式)。
   const PAGE_SIZE = 50;
@@ -159,19 +179,44 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // hasMore は true のままにする (返却件数で判定すると「もっと見る」が消える)。
   let exhausted = false;
   for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
-    const batch = await prisma.post.findMany({
-      where: { ...baseWhere, ...cursorWhereFor(cursor) },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: BATCH_SIZE,
-      include,
-    });
-    if (batch.length === 0) {
+    const [batch, repostsBatch] = await Promise.all([
+      prisma.post.findMany({
+        where: { ...baseWhere, ...cursorWhereFor(cursor) },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include,
+      }),
+      prisma.repost.findMany({
+        where: {
+          userId: { in: feedVisibleMemberIds },
+          ...cursorWhereFor(cursor),
+          post: { is: { AND: repostPostAnd } },
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: BATCH_SIZE,
+        include: { post: { include }, user: { select: memberAuthorSelect } },
+      }),
+    ]);
+    if (batch.length === 0 && repostsBatch.length === 0) {
       exhausted = true;
       break;
     }
-    cursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
-    collected.push(...batch.filter((p) => !isMutedPost(p)));
-    if (batch.length < BATCH_SIZE) {
+    // 投稿とリポスト行を _sortAt (投稿日時 / リポスト日時) で混ぜる。
+    // 同じ投稿が両方に出る場合は、情報の多いリポスト版 (repostedBy 付き)
+    // を 1 件だけ残す (posts route の mergeFeedPosts と同じ)。
+    const byId = new Map<string, any>();
+    for (const p of batch) byId.set(p.id, { ...p, _sortAt: p.createdAt });
+    for (const r of repostsBatch) {
+      if (!r.post) continue;
+      byId.set(r.post.id, { ...r.post, repostedBy: r.user, repostId: r.id, _sortAt: r.createdAt });
+    }
+    const batchMerged = [...byId.values()].sort(
+      (a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime()
+    );
+    const lastRaw = batchMerged[batchMerged.length - 1];
+    cursor = { createdAt: lastRaw._sortAt || lastRaw.createdAt, id: lastRaw.repostId || lastRaw.id };
+    collected.push(...batchMerged.filter((p) => !isMutedPost(p)));
+    if (batch.length < BATCH_SIZE && repostsBatch.length < BATCH_SIZE) {
       exhausted = true;
       break;
     }
@@ -222,13 +267,20 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       poll: p.poll ? shapePoll(p.poll, meId) : null,
     };
   });
-  // 次ページのカーソルは、取得した最後の生投稿 (2 段目で弾かれた分も含む)。
-  // 返した最終投稿の id だと、弾かれた分を次ページで重複取得する。
-  const hasMore = !exhausted;
+  // 2026-11-22 2341 #13 追加修正: 収集済みが PAGE_SIZE を超えた場合
+  // (投稿 50 件 + リポストを混ぜると 1 バッチで 51 件以上になる)、
+  // 生カーソルだと余り分が次ページでスキップされる。hasMore は余りの
+  // 有無も見て、余りがあるときのカーソルはページ末尾の収集済みアイテム
+  // (_sortAt + repostId/post id) にする。
+  const hasMore = collected.length > PAGE_SIZE || !exhausted;
+  const boundary = collected.length > PAGE_SIZE ? posts[PAGE_SIZE - 1] : null;
+  const pageCursor = boundary
+    ? { createdAt: boundary._sortAt || boundary.createdAt, id: boundary.repostId || boundary.id }
+    : cursor;
   return NextResponse.json({
     items: shaped,
     hasMore,
-    nextCursor: hasMore && cursor ? cursor.createdAt.toISOString() : null,
-    nextCursorId: hasMore && cursor ? cursor.id : null,
+    nextCursor: hasMore && pageCursor ? pageCursor.createdAt.toISOString() : null,
+    nextCursorId: hasMore && pageCursor ? pageCursor.id : null,
   });
 }

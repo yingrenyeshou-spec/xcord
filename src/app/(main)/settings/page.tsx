@@ -317,17 +317,21 @@ export default function SettingsPage() {
 
   const saveAppearance = async () => {
     applyAppearancePreview(theme, accentColor);
+    // 2026-11-22 2341 #6: アクセントカラーの形式を保存前に検証する。
+    // 従来は不正な値だとサーバーが 400 を返し、テーマ変更ごと失われていた。
+    // 不正な場合はテーマだけ保存し、その旨を伝える。
+    const accentOk = isValidAccentColor(accentColor);
     const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ theme, accentColor }),
+      body: JSON.stringify(accentOk ? { theme, accentColor } : { theme }),
     });
     if (res.ok) {
       try {
         sessionStorage.removeItem("xcord:preview:theme");
         sessionStorage.removeItem("xcord:preview:accent");
       } catch {}
-      setMsg("外観を保存しました");
+      setMsg(accentOk ? "外観を保存しました" : "テーマを保存しました（アクセントカラーは #RRGGBB 形式で入力してください）");
       mutate();
     } else {
       setMsg("外観の保存に失敗しました");

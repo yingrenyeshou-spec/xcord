@@ -19,15 +19,24 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "すでに審査済みです" }, { status: 400 });
   }
   const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : null;
-  const updated = await prisma.verificationRequest.update({
-    where: { id: params.id },
-    data: {
-      status: action === "approve" ? "approved" : "rejected",
-      adminNote: note || null,
-      reviewedBy: session.user.id,
-      reviewedAt: new Date(),
-    },
-  });
+  // 2026-11-22 2341 #3: 審査と同時に、同ユーザーの他の審査待ち行を掃除する
+  // (二重申請レースで重複した行。承認済みユーザーに stale な審査待ち行が
+  // 残ると管理者一覧に並び続ける)。却下時も同様に掃除し、再申請は審査済みの
+  // この行を基準に 7 日制限がかかる。
+  const [updated] = await prisma.$transaction([
+    prisma.verificationRequest.update({
+      where: { id: params.id },
+      data: {
+        status: action === "approve" ? "approved" : "rejected",
+        adminNote: note || null,
+        reviewedBy: session.user.id,
+        reviewedAt: new Date(),
+      },
+    }),
+    prisma.verificationRequest.deleteMany({
+      where: { userId: request.userId, status: "pending", id: { not: params.id } },
+    }),
+  ]);
   if (action === "approve") {
     await prisma.user.update({ where: { id: request.userId }, data: { isVerified: true } });
   }

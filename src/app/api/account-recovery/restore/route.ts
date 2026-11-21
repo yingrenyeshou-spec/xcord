@@ -6,13 +6,17 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { bioSchema, forbiddenControlChars } from "@/lib/validation";
 
 const bodySchema = z.object({
   password: z.string().min(6).max(200),
   // C4: 使い捨ての復旧コード (設定画面でログイン中に発行したもの)。必須。
   recoveryCode: z.string().trim().min(10).max(200),
-  displayName: z.string().trim().min(1).max(30).optional(),
-  bio: z.string().max(300).optional(),
+  displayName: z.string().trim().min(1).max(30).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  // 2026-11-22 2341 #2: PATCH /api/me と同じ bio 検証 (160 字・制御文字なし)。
+  // 従来は max(300) のみで、160 字制限と制御文字チェックを迂回できていた。
+  bio: bioSchema,
   avatarUrl: z.string().url().max(2000).optional().nullable(),
   xHandle: z.string().trim().max(50).optional().nullable(),
   instagramHandle: z.string().trim().max(50).optional().nullable(),
@@ -37,6 +41,13 @@ export async function POST(req: NextRequest) {
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.errors[0]?.message || "入力内容を確認してください" }, { status: 400 });
+  }
+
+  // 2026-11-22 2341 #2: アバターも PATCH /api/me と同じホスト限定
+  // (ImageKit/Giphy)。任意ホストを許すと、復旧経由で設定した
+  // トラッキングピクセル付きアバターが全プロフィール閲覧者に表示される。
+  if (parsed.data.avatarUrl && !isAllowedPostImageUrl(parsed.data.avatarUrl)) {
+    return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
   }
 
   // C4: JWT だけでは復旧させない。短命・使い捨ての復旧コードを必須にする。

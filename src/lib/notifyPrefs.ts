@@ -33,3 +33,35 @@ export async function filterNotifiable(recipientIds: string[], type: string): Pr
   const off = new Set(users.map((u) => u.id));
   return recipientIds.filter((id) => !off.has(id));
 }
+
+// 2026-11-22 2341 #7: 投稿メンションの isNotifyExcluded と同じ判定
+// (双方向ブロック＋受信者による送信者のミュート) を、送信者と候補者
+// の間で一括で調べ、除外対象の受信者 ID 集合を返す。チャンネル
+// メンション (通常送信・転送) で使う。
+export async function getNotifyExcludedRecipientIds(
+  senderId: string,
+  candidateIds: string[]
+): Promise<Set<string>> {
+  if (candidateIds.length === 0) return new Set();
+  const [blocks, mutes] = await Promise.all([
+    prisma.block.findMany({
+      where: {
+        OR: [
+          { blockerId: senderId, blockedId: { in: candidateIds } },
+          { blockerId: { in: candidateIds }, blockedId: senderId },
+        ],
+      },
+      select: { blockerId: true, blockedId: true },
+    }),
+    prisma.mute.findMany({
+      where: { muterId: { in: candidateIds }, mutedId: senderId },
+      select: { muterId: true },
+    }),
+  ]);
+  const excluded = new Set<string>();
+  for (const b of blocks) {
+    excluded.add(b.blockerId === senderId ? b.blockedId : b.blockerId);
+  }
+  for (const m of mutes) excluded.add(m.muterId);
+  return excluded;
+}

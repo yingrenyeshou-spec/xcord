@@ -72,6 +72,18 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     update: {},
     create: { conversationId: params.id, userId },
   });
+  // 2026-11-22 2341 #11: 招待を DB の通知行にも残す。従来はソケット配信
+  // (pushNotification) のみで、オフラインだった招待対象者には通知一覧・
+  // バナーともに痕跡が残らなかった。
+  prisma.notification.create({
+    data: {
+      type: "group_invite",
+      recipientId: userId,
+      actorId: session.user.id,
+      entityId: params.id,
+      contextLabel: conversation.name || "グループ",
+    },
+  }).catch(() => {});
   // 2026-11-19 13:41 #4: 招待をグループ部屋の全員へ即時反映し、
   // 招待された本人へ通知を送る (キック時の pushGroupMemberRemoved や
   // メッセージ送信時の通知ブロックと同じ方式)。招待された本人の

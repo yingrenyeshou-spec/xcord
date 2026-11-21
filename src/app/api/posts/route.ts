@@ -365,7 +365,7 @@ export async function GET(req: Request) {
   if (scope === "search") {
     // 保存した検索と同じ上限 200 文字で切り詰める (巨大な LIKE パターンを DB に投げない)。
     const raw = (searchParams.get("q") || "").trim().slice(0, 200);
-    if (!raw) return NextResponse.json([]);
+    if (!raw) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     // 検索は最大 5 バッチ×200 件の重いクエリのため、ユーザーごとに 30 回/分に制限する。
     // 未ログイン時は IP 別のバケットにする (全員共有の "anon" だと 1 人の連打で全員 429 になる)。
     if (isRateLimited(`post-search:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
@@ -460,16 +460,35 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
+    // 2026-11-22 2341 #15: #タグ演算子は単語境界で判定する。DB の contains
+    // `#tag` だけだと `#cats` や `#cathedral` もヒットするため、ハッシュタグ
+    // スコープと同じ境界付き正規表現で後処理する。文字種が怪しいタグは
+    // 正規表現に補間しない (ReDoS 対策。contains のまま)。
+    const tagRes = tags
+      .filter((t) => /^[\p{L}\p{N}_]+$/u.test(t))
+      .map((t) => new RegExp(`#${t}(?![\\p{L}\\p{N}_])`, "iu"));
+    const tagOk = (p: any) => tagRes.every((re) => re.test(p.content || ""));
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で後処理する。
     const URL_RE = /https?:\/\/\S+/;
     const hasFilter = (p: any) => {
       if (!has || has === "poll") return true;
-      const urls = [...(p.images || []), ...(p.imageUrl ? [p.imageUrl] : [])];
+      // 2026-11-22 2341 #17: 引用先のリンク・画像も判定対象にする。
+      // リンクが引用先にしかない投稿が has:link から漏れていた。
+      const urls = [
+        ...(p.images || []),
+        ...(p.imageUrl ? [p.imageUrl] : []),
+        ...((p.quotePost?.images) || []),
+        ...(p.quotePost?.imageUrl ? [p.quotePost.imageUrl] : []),
+      ];
       if (has === "image") return urls.some((u) => getAttachmentKind(u) === "image");
       if (has === "video") return urls.some((u) => getAttachmentKind(u) === "video");
-      if (has === "link") return URL_RE.test(p.content);
+      if (has === "link") return URL_RE.test(p.content) || URL_RE.test(p.quotePost?.content || "");
       return true;
     };
+    // 2026-11-22 2341 #12: バッチが枯渇したかどうかで hasMore を決める
+    // (リストTLと同じ方式)。返却件数で判定すると、後処理で弾かれた分だけ
+    // 「もっと見る」が消えて古い一致投稿に到達できなくなる。
+    let exhausted = false;
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
       const found = await prisma.post.findMany({
         where: buildWhere(cursor),
@@ -477,23 +496,44 @@ export async function GET(req: Request) {
         take: BATCH_SIZE,
         include: includeWithMe,
       });
-      if (found.length === 0) break;
+      if (found.length === 0) {
+        exhausted = true;
+        break;
+      }
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
-      collected.push(...found.filter((p) => hasFilter(p) && !isMutedPost(p)));
-      if (found.length < BATCH_SIZE) break;
+      collected.push(...found.filter((p) => hasFilter(p) && !isMutedPost(p) && tagOk(p)));
+      if (found.length < BATCH_SIZE) {
+        exhausted = true;
+        break;
+      }
     }
     const page = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
     await loadBookmarksFor(page);
-    return NextResponse.json(page.map(shape));
+    // 2026-11-22 2341 #12 追加修正: hasMore は収集済みの余りも見る。
+    // BATCH_SIZE(100) > PAGE_SIZE(50) のため、1 バッチで 60 件集まって
+    // 生枯渇したとき、返却 50 件の余り 10 件が hasMore=false で到達不能に
+    // なっていた。余りがあるときのカーソルはページ末尾の収集済みアイテム
+    // (生カーソルだと余り分がスキップされる)。余りが無ければ生カーソル。
+    const hasMore = collected.length > PAGE_SIZE || !exhausted;
+    const pageCursor =
+      collected.length > PAGE_SIZE
+        ? { createdAt: page[PAGE_SIZE - 1].createdAt, id: page[PAGE_SIZE - 1].id }
+        : cursor;
+    return NextResponse.json({
+      items: page.map(shape),
+      hasMore,
+      nextCursor: hasMore && pageCursor ? pageCursor.createdAt.toISOString() : null,
+      nextCursorId: hasMore && pageCursor ? pageCursor.id : null,
+    });
   }
 
   if (scope === "hashtag") {
     const tag = (searchParams.get("tag") || "").trim().replace(/^#/, "").toLowerCase();
-    if (!tag) return NextResponse.json([]);
+    if (!tag) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     // ReDoS 対策: tag を正規表現に補間するため、文字種を限定する。
     // 文字・数字・_ 以外（量指定子や括弧など）は [] を返す。
-    if (!/^[\p{L}\p{N}_]+$/u.test(tag)) return NextResponse.json([]);
+    if (!/^[\p{L}\p{N}_]+$/u.test(tag)) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     const excludeIds = Array.from(await getExcludeIds());
     const where: any = {
       content: { contains: `#${tag}`, mode: "insensitive" },
@@ -509,6 +549,10 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
+    // 2026-11-22 2341 #12: バッチが枯渇したかどうかで hasMore を決める
+    // (リストTL・検索スコープと同じ方式)。返却件数で判定すると、
+    // 正規表現フィルタで弾かれた分だけ「もっと見る」が消える。
+    let exhausted = false;
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
       const batchWhere: any = { ...where };
       if (cursor) {
@@ -523,15 +567,34 @@ export async function GET(req: Request) {
         take: BATCH_SIZE,
         include: includeWithMe,
       });
-      if (found.length === 0) break;
+      if (found.length === 0) {
+        exhausted = true;
+        break;
+      }
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
       collected.push(...found.filter((p) => tagRe.test(p.content) && !isMutedPost(p)));
-      if (found.length < BATCH_SIZE) break;
+      if (found.length < BATCH_SIZE) {
+        exhausted = true;
+        break;
+      }
     }
     const filtered = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(filtered, meId);
     await loadBookmarksFor(filtered);
-    return NextResponse.json(filtered.map(shape));
+    // 2026-11-22 2341 #12 追加修正: 検索スコープと同じく、収集済みの余りも
+    // hasMore に含め、余りがあるときのカーソルはページ末尾の収集済みアイテム
+    // にする (生カーソルだと、フィルタで弾かれた分と合わせて余り分が消える)。
+    const hasMore = collected.length > PAGE_SIZE || !exhausted;
+    const pageCursor =
+      collected.length > PAGE_SIZE
+        ? { createdAt: filtered[PAGE_SIZE - 1].createdAt, id: filtered[PAGE_SIZE - 1].id }
+        : cursor;
+    return NextResponse.json({
+      items: filtered.map(shape),
+      hasMore,
+      nextCursor: hasMore && pageCursor ? pageCursor.createdAt.toISOString() : null,
+      nextCursorId: hasMore && pageCursor ? pageCursor.id : null,
+    });
   }
 
   if (scope === "ids") {

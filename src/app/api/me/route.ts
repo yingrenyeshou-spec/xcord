@@ -209,25 +209,36 @@ export async function PATCH(req: Request) {
     }
     throw err;
   }
+  // 2026-11-22 2341 #1: ユーザー名変更時は未使用の復旧コード行の username も
+  // 更新する。更新しないと、発行済みコードが restore 側の username 照合で
+  // 401 になり、改名後の復旧ができなくなる。
+  if (data.username) {
+    await prisma.accountRecoveryToken
+      .updateMany({ where: { userId: session.user.id, usedAt: null }, data: { username: data.username } })
+      .catch(() => {});
+  }
   // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っているフォロー申請を
   // 全て承認する (Follow 化して申請行を消す)。公開後に「申請中」が残ると、
   // 申請者・オーナー双方に stale な表示が残り、承認操作が無意味な
   // 「フォローが承認された」通知を生む。通知は送らない
   // (公開化という本人の操作による一括承認のため)。
   if (body.isPrivate === false && wasPrivate) {
-    const pendings = await prisma.followRequest.findMany({
-      where: { targetId: session.user.id, status: "pending" },
-      select: { requesterId: true },
+    // 2026-11-22 2341 #5: pending の読み取りも同じトランザクション内で
+    // 行い、deleteMany はフォロー化した ID のみに限定する。従来は
+    // findMany (トランザクション外) と deleteMany (その時点の全件) の
+    // 間に届いた申請が、フォロー化されずに消えていた。
+    await prisma.$transaction(async (tx) => {
+      const pendings = await tx.followRequest.findMany({
+        where: { targetId: session.user.id, status: "pending" },
+        select: { id: true, requesterId: true },
+      });
+      if (pendings.length === 0) return;
+      await tx.follow.createMany({
+        data: pendings.map((p) => ({ followerId: p.requesterId, followingId: session.user.id })),
+        skipDuplicates: true,
+      });
+      await tx.followRequest.deleteMany({ where: { id: { in: pendings.map((p) => p.id) } } });
     });
-    if (pendings.length > 0) {
-      await prisma.$transaction([
-        prisma.follow.createMany({
-          data: pendings.map((p) => ({ followerId: p.requesterId, followingId: session.user.id })),
-          skipDuplicates: true,
-        }),
-        prisma.followRequest.deleteMany({ where: { targetId: session.user.id, status: "pending" } }),
-      ]);
-    }
   }
   // パスワード変更時は、他の端末のログインセッションとアカウント切替トークンを
   // すべて無効化する (乗っ取りに気づいて変えても攻撃者のセッションが生き続ける

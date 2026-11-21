@@ -41,6 +41,10 @@ export default function ExplorePage() {
     fetcher,
     { shouldRetryOnError: false }
   );
+  // 2026-11-22 2341 #12: 検索 API は {items, hasMore, nextCursor, nextCursorId} を
+  // 返す。旧形式 (配列) が返ってきた場合も読めるよう両対応する。
+  const searchItems: any[] = Array.isArray(searchPosts) ? searchPosts : (searchPosts?.items ?? []);
+  const searchHasMore = (searchPosts as any)?.hasMore ?? searchItems.length >= 50;
   // 検索結果のページング: 50 件ずつ「もっと見る」で追加する (複合カーソル)。
   const [extraSearchPosts, setExtraSearchPosts] = useState<any[]>([]);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
@@ -52,24 +56,24 @@ export default function ExplorePage() {
     setMoreSearchError(false);
   }, [debouncedQ]);
   useEffect(() => {
-    if (searchPosts) setHasMoreSearch(searchPosts.length >= 50);
+    if (searchPosts) setHasMoreSearch(searchHasMore);
   }, [searchPosts]);
 
   const loadMoreSearch = async () => {
     if (!debouncedQ || loadingMoreSearch || !hasMoreSearch) return;
-    const all = [...(searchPosts || []), ...extraSearchPosts];
+    const all = [...searchItems, ...extraSearchPosts];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
     setLoadingMoreSearch(true);
     setMoreSearchError(false);
     try {
       const data = await fetcher(`/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
-      const list = Array.isArray(data) ? data : [];
+      const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraSearchPosts((prev) => {
-        const existing = new Set([...(searchPosts || []), ...prev].map((p: any) => p.id));
+        const existing = new Set([...searchItems, ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setHasMoreSearch(list.length >= 50);
+      setHasMoreSearch(data?.hasMore ?? list.length >= 50);
     } catch {
       setMoreSearchError(true);
     } finally {
@@ -122,7 +126,9 @@ export default function ExplorePage() {
   const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher);
   const { data: savedData, mutate: mutateSaved } = useSWR("/api/me/saved-searches", fetcher);
   const savedSearches: any[] = savedData?.saved || [];
-  const isSaved = q.trim() ? savedSearches.some((sv: any) => sv.query === q.trim()) : false;
+  // 2026-11-22 2341 #14: 保存済み判定も小文字で比較する。サーバーは保存時に
+  // 小文字化するため、「IVE」と入力すると保存済みなのにボタンが残っていた。
+  const isSaved = q.trim() ? savedSearches.some((sv: any) => String(sv.query || "").toLowerCase() === q.trim().toLowerCase()) : false;
   const trending = trendingData?.trending || [];
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollMemory(scrollRef, "explore", !!posts);
@@ -306,9 +312,9 @@ export default function ExplorePage() {
               ))}
             </div>
           )}
-          {searchPosts?.length === 0 && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
-          {[...(searchPosts || []), ...extraSearchPosts].map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
-          {searchPosts && searchPosts.length >= 50 && hasMoreSearch && (
+          {searchPosts && searchItems.length === 0 && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
+          {[...searchItems, ...extraSearchPosts].map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
+          {searchPosts && hasMoreSearch && (
             <button onClick={loadMoreSearch} disabled={loadingMoreSearch} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
               {loadingMoreSearch ? "読み込み中…" : "もっと見る"}
             </button>

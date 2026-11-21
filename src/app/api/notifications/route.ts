@@ -22,6 +22,27 @@ async function countUnreadNotifications(me: string): Promise<number> {
     select: { id: true, type: true, entityId: true, actorId: true, read: true, serverId: true },
   });
   const unread = recent.filter((n) => !n.read);
+  // 2026-11-22 2341 #10: サーバー削除後に残ったチャンネルメンションを
+  // カウントから弾く (一覧側と同じメンバーシップ＋チャンネル存在確認)。
+  // サーバー削除時に行自体も消すが、過去に削除された分や競合で残った
+  // 行の幽霊カウントを防ぐ。
+  const channelMentions = unread.filter((n) => n.type === "mention" && n.serverId && n.entityId);
+  let ghostMentionIds = new Set<string>();
+  if (channelMentions.length > 0) {
+    const mentionServerIds = Array.from(new Set(channelMentions.map((n) => n.serverId as string)));
+    const mentionChannelIds = Array.from(new Set(channelMentions.map((n) => n.entityId as string)));
+    const [myMemberships, existingChannels] = await Promise.all([
+      prisma.serverMember.findMany({ where: { userId: me, serverId: { in: mentionServerIds } }, select: { serverId: true } }),
+      prisma.channel.findMany({ where: { id: { in: mentionChannelIds } }, select: { id: true } }),
+    ]);
+    const memberServerIds = new Set(myMemberships.map((m) => m.serverId));
+    const existingChannelIds = new Set(existingChannels.map((c) => c.id));
+    ghostMentionIds = new Set(
+      channelMentions
+        .filter((n) => !memberServerIds.has(n.serverId as string) || !existingChannelIds.has(n.entityId as string))
+        .map((n) => n.id)
+    );
+  }
   const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
   // チャンネル@メンション (serverId 付き) は entityId がチャンネルIDのため
   // 投稿存在チェックの対象外。対象にすると存在しない投稿として数え落とされる。
@@ -63,6 +84,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
   let count = 0;
   for (const n of unread) {
     if (n.type === "comment") continue;
+    if (ghostMentionIds.has(n.id)) continue;
     if (isPostLinked(n)) {
       const post = postById.get(n.entityId as string);
       if (!post) continue;

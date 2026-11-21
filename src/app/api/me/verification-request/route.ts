@@ -43,8 +43,28 @@ export async function POST(req: Request) {
   const reason = String(body.reason || "").trim().slice(0, 500);
   if (!reason) return NextResponse.json({ error: "申請理由を書いてください" }, { status: 400 });
   if (!forbiddenControlChars.test(reason)) return NextResponse.json({ error: "申請理由に制御文字は使用できません" }, { status: 400 });
-  const created = await prisma.verificationRequest.create({
-    data: { userId: session.user.id, reason },
-  });
+  // 2026-11-22 2341 #3: pending 確認→作成のレースを防ぐため、ユーザー単位の
+  // アドバイザリロックで直列化してから pending を数え直す
+  // (saved-searches と同じ方式)。上の早期チェックは通常時の高速路で、
+  // ここでの再確認がレースを塞ぐ。二重申請が残っても審査時に掃除する
+  // (review route 側の対応と併用)。
+  let created;
+  try {
+    created = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"verification-request:" + session.user.id}))`;
+      const pendingInTx = await tx.verificationRequest.findFirst({
+        where: { userId: session.user.id, status: "pending" },
+      });
+      if (pendingInTx) throw new Error("VERIFICATION_PENDING");
+      return tx.verificationRequest.create({
+        data: { userId: session.user.id, reason },
+      });
+    });
+  } catch (err: any) {
+    if (err?.message === "VERIFICATION_PENDING") {
+      return NextResponse.json({ error: "審査中の申請があります" }, { status: 400 });
+    }
+    throw err;
+  }
   return NextResponse.json(created, { status: 201 });
 }

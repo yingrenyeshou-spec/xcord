@@ -102,6 +102,8 @@ export default function RealtimeConnector({
       const bannerTypes = [
         "channel_message", "mention", "dm", "post", "group_message", "announcement",
         "like", "reaction", "repost", "follow", "follow_request", "comment", "game_hosted",
+        // 2026-11-22 2341 #11: グループ招待・管理人任命／解任もバナー対象にする。
+        "group_invite", "group_admin_promoted", "group_admin_demoted",
       ];
       const isMessageLike = ["channel_message", "mention", "dm", "group_message"].includes(n?.type);
       // notifyBanner が OFF の時はバナーを出さない（赤バッジ・未読・通知一覧は
@@ -275,6 +277,11 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
       return { avatarUrl: n.actor?.avatarUrl, href: n.serverId && n.entityId ? `/servers/${n.serverId}/channels/${n.entityId}` : "/home" };
     case "group_message":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
+    // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の行き先はグループ画面。
+    case "group_invite":
+    case "group_admin_promoted":
+    case "group_admin_demoted":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     case "like":
     case "reaction":
     case "repost":
@@ -328,6 +335,19 @@ function bannerTitleText(n: any): { title: string; text: string } {
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       const ch = n.preview ? ` (${n.preview})` : "";
       return { title: who || "だれか", text: `${where}伝言ゲームが始まりました${ch} — 参加するにはタップ` };
+    }
+    // 2026-11-22 2341 #11: グループ招待・管理人任命／解任のバナー文言。
+    case "group_invite": {
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return { title: who || "だれか", text: `${where}グループに招待されました — 開くにはタップ` };
+    }
+    case "group_admin_promoted": {
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return { title: who || "だれか", text: `${where}グループの管理人に任命されました` };
+    }
+    case "group_admin_demoted": {
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return { title: who || "だれか", text: `${where}グループの管理人を解任されました` };
     }
     default:
       return { title: who || "Xcord", text: notifText(n) };
@@ -384,6 +404,22 @@ function notifText(n: any) {
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       const ch = n.preview ? ` ${n.preview}` : "";
       return `${where}${who}さんが伝言ゲームを始めました${ch}`;
+    }
+    // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の OS 通知文言。
+    case "group_invite": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return `${where}${who}さんがあなたをグループに招待しました`;
+    }
+    case "group_admin_promoted": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return `${where}${who}さんがあなたをグループの管理人に任命しました`;
+    }
+    case "group_admin_demoted": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return `${where}${who}さんがあなたのグループ管理人を解任しました`;
     }
     default:
       return "新しい通知";

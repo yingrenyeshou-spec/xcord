@@ -66,10 +66,12 @@ export default function GameMatome() {
     { revalidateOnFocus: false, revalidateIfStale: false, dedupingInterval: 60000 },
   );
 
+  // 2026-11-22 2341 #12: ハッシュタグ API は {items, ...} を返す。
+  // 旧形式 (配列) が返ってきた場合も読めるよう両対応する。
   const list = useMemo(() => {
-    if (!Array.isArray(posts)) return [];
-    if (sort === "new") return posts;
-    return [...posts].sort((a, b) => popularity(b) - popularity(a));
+    const arr: any[] = Array.isArray(posts) ? posts : (((posts as any)?.items ?? []) as any[]);
+    if (sort === "new") return arr;
+    return [...arr].sort((a, b) => popularity(b) - popularity(a));
   }, [posts, sort]);
 
   const activeCategory = CATEGORIES.find((c) => c.tag === tag);
