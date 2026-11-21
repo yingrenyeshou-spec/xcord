@@ -25,6 +25,11 @@ export interface MvEntry {
  * 2026-11-20 未認証で実測: 10曲すべて直リンクで 206 Partial Content / video/mp4 が返った。
  * プレビュー iframe はサードパーティ Cookie が要るため学校 PC で止まる恐れがあり、直リンクを採用。
  * 直リンクは混雑時に「ダウンロード上限を超えた」で止まることがある。その場合は "preview" に戻すこと。
+ * 注意 (2026-11-21)：直リンク先 (drive.usercontent.google.com) は
+ * Cross-Origin-Resource-Policy: same-site を返すため、crossorigin 無しの
+ * <video> (no-cors) ではクロスサイト読み込みがブロックされ即エラーになる。
+ * 使う側 (MvPlayer.tsx / RhythmBgMv.tsx) は必ず crossOrigin="anonymous"
+ * を付けること (CORS 取得になり Access-Control-Allow-Origin: * で通る)。
  */
 export const MV_PLAYBACK: "preview" | "direct" = "direct";
 

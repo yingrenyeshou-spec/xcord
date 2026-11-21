@@ -112,6 +112,7 @@ export default function MvPlayer({
             <video
               ref={videoRef}
               src={url}
+              crossOrigin="anonymous"
               className="absolute inset-0 h-full w-full"
               controls
               autoPlay

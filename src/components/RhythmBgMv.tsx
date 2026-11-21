@@ -145,6 +145,7 @@ export default function RhythmBgMv({
     <video
       ref={videoRef}
       src={src}
+      crossOrigin="anonymous"
       muted
       playsInline
       preload="auto"
