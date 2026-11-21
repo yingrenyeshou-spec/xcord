@@ -2387,6 +2387,86 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.fillRect(wx - 8 + (k % 2) * 10, py(wy, 0.15), 4, 30);
     }
     ctx.restore();
+    // V-2201-NEW5: 右の氷の破片・下部の巨大な氷・背景の滝を追加 (本家 SmashWiki
+    // 「Battlefield (SSBU)」: 右に氷の破片、下部に岩に囲まれた巨大なギザギザの氷、
+    // 背景に遺跡と滝。左の滝は既にあったため、中央・右の滝を追加する)。
+    // 右の氷の破片 (右の岩山の手前に突き立つ氷柱群)。
+    ctx.save();
+    const shardX = px(1150, 0.35);
+    const shardY = py(560, 0.35);
+    ctx.fillStyle = "rgba(190,230,255,0.9)";
+    const shards: Array<[number, number, number]> = [[-40, 90, 26], [-8, 130, 34], [28, 96, 24], [58, 66, 18]];
+    for (const [ox, h, w] of shards) {
+      ctx.beginPath();
+      ctx.moveTo(shardX + ox - w / 2, shardY);
+      ctx.lineTo(shardX + ox, shardY - h);
+      ctx.lineTo(shardX + ox + w / 2, shardY);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    for (const [ox, h, w] of shards) {
+      ctx.beginPath();
+      ctx.moveTo(shardX + ox - w / 6, shardY - h * 0.15);
+      ctx.lineTo(shardX + ox, shardY - h);
+      ctx.lineTo(shardX + ox + w / 6, shardY - h * 0.15);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    // 下部の巨大な氷 (主足場の下。岩に囲まれたギザギザの氷塊)。
+    ctx.save();
+    const iceCx = px(640, 0.35);
+    const iceTop = py(640, 0.35);
+    ctx.fillStyle = "rgba(96,88,120,0.9)";
+    ctx.beginPath();
+    ctx.moveTo(iceCx - 210, iceTop + 90);
+    ctx.lineTo(iceCx - 170, iceTop + 10);
+    ctx.lineTo(iceCx - 120, iceTop + 60);
+    ctx.lineTo(iceCx - 60, iceTop + 90);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(iceCx + 210, iceTop + 90);
+    ctx.lineTo(iceCx + 170, iceTop + 10);
+    ctx.lineTo(iceCx + 120, iceTop + 60);
+    ctx.lineTo(iceCx + 60, iceTop + 90);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(190,230,255,0.92)";
+    ctx.beginPath();
+    ctx.moveTo(iceCx - 150, iceTop + 90);
+    ctx.lineTo(iceCx - 130, iceTop - 30);
+    ctx.lineTo(iceCx - 80, iceTop + 10);
+    ctx.lineTo(iceCx - 40, iceTop - 55);
+    ctx.lineTo(iceCx + 10, iceTop + 5);
+    ctx.lineTo(iceCx + 60, iceTop - 40);
+    ctx.lineTo(iceCx + 110, iceTop + 15);
+    ctx.lineTo(iceCx + 150, iceTop - 20);
+    ctx.lineTo(iceCx + 160, iceTop + 90);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.7)";
+    ctx.beginPath();
+    ctx.moveTo(iceCx - 130, iceTop - 30);
+    ctx.lineTo(iceCx - 80, iceTop + 10);
+    ctx.lineTo(iceCx - 110, iceTop + 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    // 背景の滝を追加 (中央の浮遊遺跡・右の岩山から。左の滝と同じ流れる筋)。
+    ctx.save();
+    const falls: Array<[number, number, number]> = [[660, 340, 0.15], [1190, 480, 0.25]];
+    for (const [fx, fy0, fpar] of falls) {
+      const fx0 = px(fx, fpar);
+      for (let k = 0; k < 5; k++) {
+        const wy = fy0 + ((t * 90 + k * 52) % 220);
+        ctx.globalAlpha = 0.45 - (wy - fy0) / 500;
+        ctx.fillStyle = "#bfe8ff";
+        ctx.fillRect(fx0 - 6 + (k % 2) * 8, py(wy, fpar), 3, 26);
+      }
+    }
+    ctx.restore();
     // V-1706-17: 日食による明暗 (覆われている間は背景全体が少し暗くなる。
     // ファイターは描画順の都合で暗くならない)。
     if (eclipseCover > 0.02) {
@@ -3378,6 +3458,35 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.lineTo(px(890, 0.4), 486);
       ctx.closePath();
       ctx.fill();
+      // V-2201-NEW6: 小屋の壁の猫ポスター (本家 SmashWiki「Pokémon Stadium 2」の
+      // トリビア: 氷形態の小屋の壁に子猫のポスターがある)。
+      ctx.fillStyle = "rgba(250,245,230,0.95)";
+      ctx.fillRect(px(918, 0.4), 500, 26, 32);
+      ctx.strokeStyle = "rgba(120,90,60,0.9)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(px(918, 0.4), 500, 26, 32);
+      // 子猫の顔 (耳＋丸い顔＋目)。
+      const catX = px(931, 0.4);
+      const catY = 516;
+      ctx.fillStyle = "rgba(230,180,120,0.95)";
+      ctx.beginPath();
+      ctx.moveTo(catX - 7, catY - 4);
+      ctx.lineTo(catX - 5, catY - 10);
+      ctx.lineTo(catX - 1, catY - 5);
+      ctx.closePath();
+      ctx.moveTo(catX + 7, catY - 4);
+      ctx.lineTo(catX + 5, catY - 10);
+      ctx.lineTo(catX + 1, catY - 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(catX, catY, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#22222e";
+      ctx.beginPath();
+      ctx.arc(catX - 3, catY - 1, 1.2, 0, Math.PI * 2);
+      ctx.arc(catX + 3, catY - 1, 1.2, 0, Math.PI * 2);
+      ctx.fill();
       // 主足場の上の雪。
       ctx.fillStyle = "rgba(245,250,255,0.9)";
       ctx.fillRect(px(136, 0.4), 548, 1008, 12);
@@ -3574,6 +3683,30 @@ function drawStageBackdrop(ctx: CanvasRenderingContext2D, stageId: string, t: nu
       ctx.lineTo(px(880, 0.4), 460);
       ctx.lineTo(px(872, 0.4), 486);
       ctx.closePath();
+      ctx.fill();
+      // V-2201-NEW6: ホッピップ (本家 SmashWiki「Pokémon Stadium 2」: 飛行形態では
+      // フワンテ・ホッピップ・エアームドが飛ぶ。ピンクの体に緑の葉っぱ)。
+      const hopY = 450 + Math.sin(t * 0.9) * 10;
+      const hopX = px(980, 0.4);
+      ctx.fillStyle = "rgba(240,140,170,0.95)";
+      ctx.beginPath();
+      ctx.arc(hopX, hopY, 13, 0, Math.PI * 2);
+      ctx.fill();
+      // 頭の葉っぱ (プロペラのようにゆっくり回る)。
+      const leafA = t * 1.2;
+      ctx.strokeStyle = "rgba(60,160,80,0.95)";
+      ctx.lineWidth = 3;
+      for (let b = 0; b < 2; b++) {
+        const la = leafA + b * Math.PI;
+        ctx.beginPath();
+        ctx.moveTo(hopX, hopY - 12);
+        ctx.lineTo(hopX + Math.cos(la) * 12, hopY - 12 + Math.sin(la) * 5);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#22222e";
+      ctx.beginPath();
+      ctx.arc(hopX - 4, hopY - 2, 1.8, 0, Math.PI * 2);
+      ctx.arc(hopX + 4, hopY - 2, 1.8, 0, Math.PI * 2);
       ctx.fill();
       // 上昇気流の粒子 (下から上へ流れる)。
       for (let s = 0; s < 14; s++) {
@@ -4046,6 +4179,17 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
     if (f.koKind === "star") {
       // スターKO (V-KO1。本家 SmashWiki「Star KO」: 約 2 秒で最長の KO。Ultimate
       // の星は紫色で、キャラが遠ざかりながら縮み、最後にきらめいて消える)。
+      // V-2201-NEW3: 本体も横向きにタンブルしながら縮んで遠ざかる (本家: 多くの
+      // キャラは横向きのタンブルで、飛ぶほど縮む。ベクター体で描く。フレーム絵は使わない)。
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - p);
+      ctx.translate(sx, sy);
+      const koScale = Math.max(0.3, 1 - p * 0.65);
+      const koFlip = Math.cos(p * Math.PI * 4);
+      ctx.rotate(Math.sin(p * Math.PI * 3) * 0.45);
+      ctx.scale(koScale * Math.max(0.3, Math.abs(koFlip)) * (koFlip < 0 ? -1 : 1), koScale);
+      drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
+      ctx.restore();
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - p);
       drawStarShape(ctx, sx, sy, 26 * (1 - p * 0.6), "#c084fc");
@@ -4334,27 +4478,39 @@ function drawSuddenDeathVignette(ctx: CanvasRenderingContext2D, suddenDeath: boo
   ctx.strokeRect(7, 7, STAGE_W - 14, STAGE_H - 14);
   // V-E31: サドンデスの炎 (下端に沿ってゆらめく炎の舌。ブラスト縮小と連動して強まる)。
   // ズームインはカメラ側に既にある (targetScale × (1 + (1 - blastScale) × 0.8)、最大 2.3 倍)。
+  // V-2201-NEW8: 炎を四辺へ (本家 SmashWiki「Sudden Death」: 炎が隅から隅まで
+  // 中央を囲む。旧は下端のみ)。各辺を「下端」として描くローカル座標に変換する。
   const flameH = shrink * 90;
   if (flameH > 2) {
-    const tongues = 24;
-    for (let i = 0; i < tongues; i++) {
-      const seed = Math.sin(i * 127.1 + 311.7) * 43758.5453;
-      const frac = seed - Math.floor(seed);
-      const x0 = (i + 0.5) * (STAGE_W / tongues);
-      const w = (STAGE_W / tongues) * 0.9;
-      const h = flameH * (0.55 + 0.45 * Math.sin(t * 7 + i * 2.3 + frac * 6.28));
-      const g = ctx.createLinearGradient(0, STAGE_H - h, 0, STAGE_H);
-      g.addColorStop(0, "rgba(255,220,0,0)");
-      g.addColorStop(0.35, "rgba(255,140,0,0.55)");
-      g.addColorStop(1, "rgba(255,60,0,0.85)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.moveTo(x0 - w / 2, STAGE_H);
-      ctx.quadraticCurveTo(x0 - w * 0.2, STAGE_H - h * 0.7, x0 + Math.sin(t * 5 + i * 1.7) * 6, STAGE_H - h);
-      ctx.quadraticCurveTo(x0 + w * 0.2, STAGE_H - h * 0.7, x0 + w / 2, STAGE_H);
-      ctx.closePath();
-      ctx.fill();
-    }
+    const flameEdge = (len: number, setup: () => void) => {
+      ctx.save();
+      setup();
+      const tongues = Math.max(10, Math.round(len / 55));
+      for (let i = 0; i < tongues; i++) {
+        const seed = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+        const frac = seed - Math.floor(seed);
+        const x0 = (i + 0.5) * (len / tongues);
+        const w = (len / tongues) * 0.9;
+        const h = flameH * (0.55 + 0.45 * Math.sin(t * 7 + i * 2.3 + frac * 6.28));
+        const g = ctx.createLinearGradient(0, h, 0, 0);
+        g.addColorStop(0, "rgba(255,220,0,0)");
+        g.addColorStop(0.35, "rgba(255,140,0,0.55)");
+        g.addColorStop(1, "rgba(255,60,0,0.85)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(x0 - w / 2, 0);
+        ctx.quadraticCurveTo(x0 - w * 0.2, h * 0.7, x0 + Math.sin(t * 5 + i * 1.7) * 6, h);
+        ctx.quadraticCurveTo(x0 + w * 0.2, h * 0.7, x0 + w / 2, 0);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+    // 下端 (従来通り)。上端は上下反転、左右は 90° 回転で同じ描画を使い回す。
+    flameEdge(STAGE_W, () => { ctx.translate(0, STAGE_H); ctx.scale(1, -1); });
+    flameEdge(STAGE_W, () => { ctx.translate(STAGE_W, 0); ctx.scale(-1, 1); });
+    flameEdge(STAGE_H, () => { ctx.translate(0, STAGE_H); ctx.rotate(-Math.PI / 2); });
+    flameEdge(STAGE_H, () => { ctx.translate(STAGE_W, 0); ctx.rotate(Math.PI / 2); });
   }
   ctx.fillStyle = "#ff2e63";
   ctx.font = "900 44px system-ui, sans-serif";
@@ -4561,7 +4717,19 @@ function rr(ctx: Ctx, x: number, y: number, w: number, h: number, r: number) {
   ctx.fill();
 }
 
-function drawEyes(ctx: Ctx, x1: number, x2: number, y: number, dizzy: boolean, r = 2.6, blink = 0) {
+function drawEyes(ctx: Ctx, x1: number, x2: number, y: number, dizzy: boolean, r = 2.6, blink = 0, shocked = false) {
+  if (shocked) {
+    // V-2201-NEW4: 驚いた目 (フィニッシュズーム中。本家 SmashWiki「Special Zoom」:
+    // フィニッシュズームを発動する攻撃を受けたキャラは驚いた表情になる)。
+    // 白目を大きく・瞳を小さくして見開いた目にする。瞬き・ぐるぐる目より優先する。
+    ctx.fillStyle = "#ffffff";
+    circle(ctx, x1, y, r * 1.5);
+    circle(ctx, x2, y, r * 1.5);
+    ctx.fillStyle = "#141226";
+    circle(ctx, x1, y + r * 0.2, r * 0.55);
+    circle(ctx, x2, y + r * 0.2, r * 0.55);
+    return;
+  }
   if (blink > 0.5) {
     // 瞬き: 目を横線にする。
     ctx.strokeStyle = "#141226";
@@ -6912,12 +7080,18 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string; swallowing?: boolean; inhaling?: boolean },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string; swallowing?: boolean; inhaling?: boolean; shocked?: boolean },
 ) {
   // swallowing/inhaling (K-36): 飲み込み中は体が膨らみ、吸い込み中は口を大きく開ける。
   const ch = getCharacter(charId);
   const c = ch.colors;
   const dizzy = pose === "dizzy";
+  // V-1706-12 訂正: 渦巻き目はピカチュウ・カービィ限定 (本家 SmashWiki「Stun」)。
+  // 他のキャラは気絶しても目が渦巻きにはならない。
+  const dizzySwirl = dizzy && (charId === "pikachu" || charId === "kirby");
+  // V-2201-NEW4: フィニッシュズーム中は被害者が驚いた顔になる (本家 SmashWiki
+  // 「Special Zoom」: 通常の表情を上書きして驚いた表情になる)。
+  const shocked = extra?.shocked ?? false;
   // マントの揺れ (クルール・ガノンドロフ): drawFighter が速度・空中・被弾から
   // 渡す揺れ量 (0 = 静止)。裾が sin でなびく。軽い描画 (裾の 2 点だけ揺らす)。
   const capeSway = extra?.capeSway ?? 0;
@@ -7087,7 +7261,7 @@ function drawCharacter(
     ctx.fillStyle = "#3b2a1a";
     ellipse(ctx, 8, -11, 7, 2.6);
     // 目
-    drawEyes(ctx, 4, 12, -23, dizzy, 2.6, anim.blink);
+    drawEyes(ctx, 4, 12, -23, dizzySwirl, 2.6, anim.blink, shocked);
     // 帽子
     ctx.fillStyle = c.main;
     ctx.beginPath();
@@ -7151,7 +7325,7 @@ function drawCharacter(
     ctx.arc(-2, -22, 12, Math.PI * 0.6, Math.PI * 1.5);
     ctx.closePath();
     ctx.fill();
-    drawEyes(ctx, 3, 11, -22, dizzy, 2.6, anim.blink);
+    drawEyes(ctx, 3, 11, -22, dizzySwirl, 2.6, anim.blink, shocked);
     // 帽子 (後ろへなびくとんがり帽)
     ctx.fillStyle = c.main;
     ctx.beginPath();
@@ -7200,13 +7374,19 @@ function drawCharacter(
     ctx.fillStyle = "#ff6b6b";
     circle(ctx, -15, 0, 4.5);
     circle(ctx, 15, 0, 4.5);
-    // 目
-    ctx.fillStyle = "#141226";
-    ellipse(ctx, -7, -8, 2.6, 4.2 * (1 - anim.blink));
-    ellipse(ctx, 7, -8, 2.6, 4.2 * (1 - anim.blink));
-    ctx.fillStyle = "#ffffff";
-    circle(ctx, -6, -10, 1.2);
-    circle(ctx, 8, -10, 1.2);
+    // 目 (V-1706-12 訂正: ピカチュウは気絶で渦巻き目。V-2201-NEW4: 驚き顔)
+    if (shocked) {
+      drawEyes(ctx, -7, 7, -8, false, 2.6, 0, true);
+    } else if (dizzySwirl) {
+      drawEyes(ctx, -7, 7, -8, true, 2.6, 0);
+    } else {
+      ctx.fillStyle = "#141226";
+      ellipse(ctx, -7, -8, 2.6, 4.2 * (1 - anim.blink));
+      ellipse(ctx, 7, -8, 2.6, 4.2 * (1 - anim.blink));
+      ctx.fillStyle = "#ffffff";
+      circle(ctx, -6, -10, 1.2);
+      circle(ctx, 8, -10, 1.2);
+    }
     // 口
     ctx.strokeStyle = "#141226";
     ctx.lineWidth = 1.6;
@@ -7248,8 +7428,10 @@ function drawCharacter(
     } else {
       circle(ctx, 22 + anim.armReach * 5, 2 - anim.armUp * 5, 5);
     }
-    // 目
-    if (dizzy) {
+    // 目 (V-1706-12 訂正: カービィは気絶で渦巻き目。V-2201-NEW4: 驚き顔)
+    if (shocked) {
+      drawEyes(ctx, -6, 6, -8, false, 2.6, 0, true);
+    } else if (dizzy) {
       drawEyes(ctx, -6, 6, -8, true);
     } else {
       ctx.fillStyle = "#1971c2";
@@ -7310,7 +7492,7 @@ function drawCharacter(
     ctx.fillStyle = "#141226";
     circle(ctx, 13, -18, 2.2);
     // 目
-    drawEyes(ctx, 1, 9, -26, dizzy, 2.2, anim.blink);
+    drawEyes(ctx, 1, 9, -26, dizzySwirl, 2.2, anim.blink, shocked);
     // 毛
     ctx.fillStyle = "#141226";
     ctx.beginPath();
@@ -7399,7 +7581,7 @@ function drawCharacter(
     ctx.fillStyle = c.dark;
     circle(ctx, 24, -26, 1.8);
     // 目
-    drawEyes(ctx, 0, 8, -30, dizzy, 2.6, anim.blink);
+    drawEyes(ctx, 0, 8, -30, dizzySwirl, 2.6, anim.blink, shocked);
     // 王冠 (金。3D 風。投げた・落ちている王冠と同じ描画)。
     // 王冠がない間 (投げた・崖外に落ちた) は頭に描かない (本家と同じ)。
     if (extra?.crown !== false) drawCrown(ctx, -2, -37, 10);
@@ -7441,7 +7623,7 @@ function drawCharacter(
     ctx.fillStyle = "#4a2c14";
     ctx.fillRect(-6, -20, 16, 4);
     // 目 (瞬き対応)
-    drawEyes(ctx, -4, 6, -28, dizzy, 2.4, anim.blink);
+    drawEyes(ctx, -4, 6, -28, dizzySwirl, 2.4, anim.blink, shocked);
     // 鼻
     ctx.fillStyle = "#c98d5f";
     ctx.fillRect(0, -26, 3, 4);
@@ -7498,7 +7680,7 @@ function drawCharacter(
       circle(ctx, -4, -26, 3);
       circle(ctx, 5, -26, 3);
     } else {
-      drawEyes(ctx, -4, 5, -26, dizzy, 2.4, anim.blink);
+      drawEyes(ctx, -4, 5, -26, dizzySwirl, 2.4, anim.blink, shocked);
     }
     // 口 (への字)
     ctx.strokeStyle = "#8a5a3b";
@@ -7620,7 +7802,7 @@ function drawCharacter(
     ctx.fillStyle = c.dark;
     circle(ctx, 26, -26, 2);
     // 目 (怒った目)
-    drawEyes(ctx, -2, 8, -30, dizzy, 2.8, anim.blink);
+    drawEyes(ctx, -2, 8, -30, dizzySwirl, 2.8, anim.blink, shocked);
     // 眉 (怒り)
     ctx.strokeStyle = c.dark;
     ctx.lineWidth = 2;
@@ -7709,7 +7891,7 @@ function drawCharacter(
     ctx.fillStyle = "#d4af37";
     circle(ctx, 0, -36, 2);
     // 目 (鋭い目)
-    drawEyes(ctx, -4, 5, -30, dizzy, 2.4, anim.blink);
+    drawEyes(ctx, -4, 5, -30, dizzySwirl, 2.4, anim.blink, shocked);
     // あごひげ
     ctx.fillStyle = "#a02020";
     ctx.fillRect(-3, -18, 7, 5);
@@ -7874,13 +8056,22 @@ function drawCharacter(
     ellipse(ctx, 8, -13, 8, 6);
     ctx.fillStyle = "#141226";
     circle(ctx, 15, -15, 2.5);
-    // 目 (白目に黒い瞳)
-    ctx.fillStyle = "#ffffff";
-    circle(ctx, 0, -24, 4 * (1 - anim.blink * 0.7));
-    circle(ctx, 9, -25, 4 * (1 - anim.blink * 0.7));
-    ctx.fillStyle = "#141226";
-    circle(ctx, 1, -24, 2);
-    circle(ctx, 10, -25, 2);
+    // 目 (白目に黒い瞳。V-2201-NEW4: 驚いたときは白目を大きく・瞳はそのまま)
+    if (shocked) {
+      ctx.fillStyle = "#ffffff";
+      circle(ctx, 0, -24, 5.5);
+      circle(ctx, 9, -25, 5.5);
+      ctx.fillStyle = "#141226";
+      circle(ctx, 1, -24, 2);
+      circle(ctx, 10, -25, 2);
+    } else {
+      ctx.fillStyle = "#ffffff";
+      circle(ctx, 0, -24, 4 * (1 - anim.blink * 0.7));
+      circle(ctx, 9, -25, 4 * (1 - anim.blink * 0.7));
+      ctx.fillStyle = "#141226";
+      circle(ctx, 1, -24, 2);
+      circle(ctx, 10, -25, 2);
+    }
   } else if (charId === "marth") {
     // 靴・足 (歩行で交互に前後・持ち上がる)
     ctx.fillStyle = "#1a3a66";
@@ -7952,7 +8143,7 @@ function drawCharacter(
     ctx.fillStyle = "#d21f3c";
     circle(ctx, 0, -29, 2);
     // 目
-    drawEyes(ctx, 3, 11, -22, dizzy, 2.6, anim.blink);
+    drawEyes(ctx, 3, 11, -22, dizzySwirl, 2.6, anim.blink, shocked);
   } else {
     // フォックス
     // しっぽ
@@ -8012,10 +8203,19 @@ function drawCharacter(
     ellipse(ctx, 7, -13, 8, 5);
     ctx.fillStyle = "#141226";
     circle(ctx, 14, -15, 2);
-    // 目
-    ctx.fillStyle = "#2b8a3e";
-    circle(ctx, 2, -23, 2.4 * (1 - anim.blink));
-    circle(ctx, 10, -23, 2.4 * (1 - anim.blink));
+    // 目 (V-2201-NEW4: 驚いたときは目を見開く)
+    if (shocked) {
+      ctx.fillStyle = "#2b8a3e";
+      circle(ctx, 2, -23, 3.6);
+      circle(ctx, 10, -23, 3.6);
+      ctx.fillStyle = "#ffffff";
+      circle(ctx, 3, -24, 1.2);
+      circle(ctx, 11, -24, 1.2);
+    } else {
+      ctx.fillStyle = "#2b8a3e";
+      circle(ctx, 2, -23, 2.4 * (1 - anim.blink));
+      circle(ctx, 10, -23, 2.4 * (1 - anim.blink));
+    }
   }
 
   // がけ: 両手を上げる / アピール: 片手を上げる
@@ -8028,17 +8228,9 @@ function drawCharacter(
     ctx.fillStyle = c.main;
     circle(ctx, 20, -38, 5.5);
   }
-  // シールドブレイクの星 (頭上で回る。Online 側と同じ見た目)
-  if (anim.stars > 0) {
-    ctx.save();
-    ctx.globalAlpha = anim.stars;
-    ctx.fillStyle = "#ffd60a";
-    for (let i = 0; i < 3; i++) {
-      const sa = t * 6 + (i * Math.PI * 2) / 3;
-      drawStar(ctx, Math.cos(sa) * 16, -40 + Math.sin(sa) * 5, 4.5, 2, 5);
-    }
-    ctx.restore();
-  }
+  // V-1706-12 訂正: シールドブレイクの星＋ハローは drawFighterOverlays 側に集約
+  // した (本家 Ultimate は頭上に星2個＋オレンジのハロー。旧はここで星3個、
+  // オーバーレイ側でも星3個と二重に描いていた)。
   // 拾った王冠を持っている (手元に小さく描く。本家: 投げアイテムとして持つ)。
   if (extra?.heldCrown) drawCrown(ctx, 26, -4, 8, 0.3);
   // タマゴ化 (ヨッシーのタマゴ産み): 卵の殻を上から描く。中の被害者は
@@ -8575,9 +8767,48 @@ function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighter
 // 3D 表示では drawFighter 本体を飛ばすが、オーバーレイだけは 2D キャンバスで
 // 重ねて描く (WebGL キャンバスの上に 2D キャンバスがあるため位置は合う)。
 // 剣の軌跡・攻撃ポーズのオーバーレイは drawFighter 本体に絡むため今回は対象外。
-function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, stars = 0): void {
+/** V-2201-NEW1: 首位のファイター (本家 SmashWiki「List of tips (SSBU)/Techniques」:
+    乱闘で首位のファイターが時々光る。ストック数→ダメージ% (低い方) →KO数で決め、
+    タイなら首位なし。サドンデス・試合終了・カウントダウン中は光らない)。 */
+function firstPlaceFighterId(m: MatchState): number | null {
+  if (m.suddenDeath || m.over || m.countdown > 0) return null;
+  const alive = m.fighters.filter((f) => f.stocks > 0);
+  if (alive.length < 2) return null;
+  const sorted = [...alive].sort((a, b) => (b.stocks - a.stocks) || (a.damage - b.damage) || (b.kos - a.kos));
+  const top = sorted[0];
+  const second = sorted[1];
+  if (top.stocks === second.stocks && top.damage === second.damage && top.kos === second.kos) return null;
+  return top.id;
+}
+
+function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, stars = 0, isFirst = false): void {
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
+  // V-2201-NEW1: 首位の輝き (本家: 乱闘で首位のファイターが時々光る。7 秒周期で
+  // 約 2.2 秒だけ金色に光る。周期・持続は判断値)。
+  if (isFirst) {
+    const cyc = (((t % 7) + 7) % 7);
+    if (cyc < 2.2) {
+      const ga = Math.sin((cyc / 2.2) * Math.PI);
+      ctx.save();
+      ctx.globalAlpha = 0.5 * ga;
+      const gg = ctx.createRadialGradient(cx, cy, 0, cx, cy, f.h * 1.05);
+      gg.addColorStop(0, "rgba(255,215,0,0.55)");
+      gg.addColorStop(0.6, "rgba(255,190,0,0.22)");
+      gg.addColorStop(1, "rgba(255,190,0,0)");
+      ctx.fillStyle = gg;
+      ctx.beginPath();
+      ctx.arc(cx, cy, f.h * 1.05, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.55 * ga;
+      ctx.strokeStyle = "#ffd60a";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, f.w * 0.68, f.h * 0.55, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
   // V-0906-8: シールド被弾フラッシュの更新 (残量が 0.5 以上減ったら 0.18 秒光る)。
   const prevShield = shieldPrevById.get(f.id);
   let shieldFlashUntil = prevShield?.flashUntil ?? 0;
@@ -8656,13 +8887,21 @@ function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: num
     }
     ctx.restore();
   }
-  // シールドブレイクの星 (頭上で回る。stars 引数で駆動。0.75±0.25 で脈動)
+  // シールドブレイクの星＋ハロー (V-1706-12 訂正: 本家 Ultimate は頭上に星2個＋
+  // オレンジのハロー。旧は星3個でハローなし。stars 引数で駆動。0.75±0.25 で脈動)。
   if (stars > 0) {
     ctx.save();
     ctx.globalAlpha = stars;
+    // オレンジのハロー (頭の周りの楕円リング)。
+    ctx.strokeStyle = "#ff7a00";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, f.y - 8, 30, 9, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    // 星2個 (頭上で回る)。
     ctx.fillStyle = "#ffd60a";
-    for (let i = 0; i < 3; i++) {
-      const a = t * 6 + (i * Math.PI * 2) / 3;
+    for (let i = 0; i < 2; i++) {
+      const a = t * 6 + i * Math.PI;
       const sx = cx + Math.cos(a) * 30;
       const sy = f.y - 6 + Math.sin(a) * 8;
       drawStar(ctx, sx, sy, 7, 3, 5);
@@ -8772,15 +9011,21 @@ function drawFighter(
   other?: MatchState["fighters"][number] | null,
   platforms?: StagePlatform[],
   filter?: string,
+  isFirst = false,
+  shocked = false,
 ) {
   if (f.stocks <= 0) return;
   // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
   // 被弾から決める (走る・跳ぶ・ふっとぶとなびく)。王冠は頭にある間だけ描く。
+  // V-2201-NEW4: フレーム絵は毎フレーム決める (ジャンプ追跡の副作用のため常に呼ぶ)。
+  // フィニッシュズーム中は驚いた顔のベクター体を出すため絵を使わない。
+  const frameImgForDraw = fighterFrameFor(f);
   const charExtra = {
     crown: f.crown === "head",
     parryGlow: f.parryFlash > 0,
     // 1F フレーム絵 (138): 攻撃中のコマ絵 (なければ null → 1枚レンダー)。
-    frameImg: fighterFrameFor(f),
+    frameImg: shocked ? null : frameImgForDraw,
+    shocked,
     // フレーム絵のポーズ (2D・3D のポーズ別高さ係数用。fighterFrameFor と
     // 同じ分岐でフォルダ名を返す)。
     framePose: fighterFramePoseFor(f) ?? undefined,
@@ -10244,7 +10489,7 @@ function drawFighter(
 
   // V-1706-21: シールド・星・マーカー等のオーバーレイは 3D 表示時も 2D で描くため
   // drawFighterOverlays へ分離した (3D では drawFighter 本体を飛ばす)。
-  drawFighterOverlays(ctx, f, t, color, anim.stars);
+  drawFighterOverlays(ctx, f, t, color, anim.stars, isFirst);
   ctx.restore();
 }
 
@@ -11021,6 +11266,18 @@ export default function FighterOnline() {
   const stocksInitRef = useRef(false);
   const autoJoinedRef = useRef(false);
   const phaseRef = useRef<Phase>("lobby");
+  // V-2201-NEW7: 「Ready to fight!」バナーの確認音は初回表示時に 1 回だけ鳴らす。
+  const readyBannerPlayedRef = useRef(false);
+  useEffect(() => {
+    if (phase === "lobby" && connected) {
+      if (!readyBannerPlayedRef.current) {
+        readyBannerPlayedRef.current = true;
+        playOnlineSfx("confirm");
+      }
+    } else {
+      readyBannerPlayedRef.current = false;
+    }
+  }, [phase, connected]);
   phaseRef.current = phase;
   // D-REC1: 対戦中の切断フラグ（再接続時の再参加のきっかけ）。
   const disconnectedInFightRef = useRef(false);
@@ -11952,16 +12209,27 @@ export default function FighterOnline() {
       detectThrowFlash(m);
       // 3D 表示が成功したフレームはファイターも 3D で描き済みのため 2D は飛ばす。
       // 2D 描画: 復帰台の降下中はキャラも台と同じだけ上から降りる (V-RP1)。
+      // V-2201-NEW1/NEW4: 首位の輝き・フィニッシュズームの驚き顔の対象を決める。
+      const firstId = firstPlaceFighterId(m);
+      const fzNow = m.finishZoom;
+      let shockedId = -1;
+      if (fzNow && fzNow.t > 0) {
+        let bestD = Infinity;
+        for (const ff of m.fighters) {
+          const d = Math.hypot(ff.x + ff.w / 2 - fzNow.x, ff.y + ff.h / 2 - fzNow.y);
+          if (d < bestD) { bestD = d; shockedId = ff.id; }
+        }
+      }
       if (!did3d) m.fighters.forEach((f, i) => {
         const dy = platformDyFor(f, m.time);
-        drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current));
+        drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId);
       });
       // V-1706-21: 3D 表示時はファイター本体は 3D で描き済みだが、シールド・
       // マーカー等のオーバーレイと剣の軌跡だけ 2D で重ねる (攻撃ポーズ・状態
       // オーバーレイは 2D の体に絡むため対象外。drawStateOverlay は現在 no-op)。
       if (did3d) m.fighters.forEach((f, i) => {
         const anim3d = computeFighterAnim(f, m.time);
-        drawFighterOverlays(ctx, f, m.time, COLORS[i], anim3d.stars);
+        drawFighterOverlays(ctx, f, m.time, COLORS[i], anim3d.stars, f.id === firstId);
         // 剣の軌跡だけ (drawAttackOverlay は現在軌跡のみを描く。体は 3D 側にあるため二重描画なし)。
         drawAttackOverlay(ctx, f, anim3d, f.x + f.w / 2, f.y + f.h / 2, f.facing, m.time);
       });
@@ -12792,6 +13060,10 @@ export default function FighterOnline() {
 .fg-spin { animation: fg-spin 0.9s linear infinite; }
 @keyframes fg-meter-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-3px); } 40% { transform: translateX(3px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
 .fg-meter-shake { display: inline-block; animation: fg-meter-shake 0.3s ease-out; }
+@keyframes fg-fs-bolt { 0%, 100% { opacity: 0.15; transform: translateY(0) scale(0.9); } 50% { opacity: 1; transform: translateY(-1px) scale(1.1); } }
+.fg-fs-crackle { pointer-events: none; animation: fg-fs-bolt 0.18s steps(2, end) infinite; filter: drop-shadow(0 0 3px rgba(255,240,120,0.9)); }
+@keyframes fg-ready-in { 0% { transform: scale(0.6); opacity: 0; } 60% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+.fg-ready-banner { animation: fg-ready-in 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) both, fg-start-glow 1.8s ease-in-out infinite; }
 `}</style>
       {/* O-BGM: オンライン対戦のトースト通知 (マッチング成立・試合開始・結果)。 */}
       {onlineToast && (
@@ -13099,16 +13371,10 @@ export default function FighterOnline() {
             {/* N-FFA-UI: 乱闘の人数 (2/3/4)。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-white/60">人数</span>
-              {[2, 3, 4].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setOnlinePlayerCount(n)}
-                  className={`px-2.5 py-1 rounded-full font-bold ${onlinePlayerCount === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
-                >
-                  {n}人
-                </button>
-              ))}
+              <button type="button" aria-label="人数を減らす" onClick={() => setOnlinePlayerCount((n) => Math.max(2, n - 1))} disabled={onlinePlayerCount <= 2} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">－</button>
+              <span className="px-1 font-bold text-white">{onlinePlayerCount}人</span>
+              <button type="button" aria-label="人数を増やす" onClick={() => setOnlinePlayerCount((n) => Math.min(4, n + 1))} disabled={onlinePlayerCount >= 4} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">＋</button>
+              <span className="text-[11px] text-white/50">5〜8人は対戦人数の拡張が必要なため未対応です。</span>
             </div>
             {/* N-HOSTSTAGE: アリーナのステージ種別 (本家: 種別のみ選ぶ)。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -13367,6 +13633,13 @@ export default function FighterOnline() {
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+          {/* V-2201-NEW7: 「Ready to fight!」バナー (本家: 条件がそろうとバナー＋確認音が出る。
+              オンラインでは接続完了＝作成可能になったときに表示する)。 */}
+          {connected && (
+            <div className="fg-ready-banner fg-font rounded-2xl bg-amber-400 px-4 py-2 text-center text-lg font-black tracking-wide text-slate-900">
+              Ready to fight!
             </div>
           )}
           {/* 開始バー: 選択内容と作成・参加ボタンを画面下部に固定表示 */}
@@ -13723,8 +13996,16 @@ export default function FighterOnline() {
               {hud?.fsMeterOn && (
                 <div className="mt-1 flex items-center gap-1">
                   <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
-                  <span className="h-2 flex-1 overflow-hidden rounded-full bg-black/30">
+                  <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30">
                     <span className={`block h-full rounded-full transition-all ${hud.p1.fsMeter >= 100 ? "bg-amber-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p1.fsMeter))}%` }} />
+                    {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
+                    {hud.p1.fsMeter >= 100 && (
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-around">
+                        {[0, 1, 2].map((k) => (
+                          <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#fef08a" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
+                        ))}
+                      </span>
+                    )}
                   </span>
                   <span className="shrink-0 text-[10px] font-bold tabular-nums text-white/70">{Math.floor(hud.p1.fsMeter)}%</span>
                 </div>
@@ -13825,8 +14106,16 @@ export default function FighterOnline() {
               {hud?.fsMeterOn && (
                 <div className="mt-1 flex items-center gap-1">
                   <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
-                  <span className="h-2 flex-1 overflow-hidden rounded-full bg-black/30">
+                  <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30">
                     <span className={`block h-full rounded-full transition-all ${hud.p2.fsMeter >= 100 ? "bg-amber-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p2.fsMeter))}%` }} />
+                    {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
+                    {hud.p2.fsMeter >= 100 && (
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-around">
+                        {[0, 1, 2].map((k) => (
+                          <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#fef08a" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
+                        ))}
+                      </span>
+                    )}
                   </span>
                   <span className="shrink-0 text-[10px] font-bold tabular-nums text-white/70">{Math.floor(hud.p2.fsMeter)}%</span>
                 </div>
@@ -13879,8 +14168,16 @@ export default function FighterOnline() {
                     {hud.fsMeterOn && (
                       <div className="mt-1 flex items-center gap-1">
                         <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
-                        <span className="h-2 flex-1 overflow-hidden rounded-full bg-black/30">
+                        <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30">
                           <span className={`block h-full rounded-full transition-all ${pp.fsMeter >= 100 ? "bg-amber-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(pp.fsMeter))}%` }} />
+                          {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
+                          {pp.fsMeter >= 100 && (
+                            <span className="pointer-events-none absolute inset-0 flex items-center justify-around">
+                              {[0, 1, 2].map((k) => (
+                                <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#fef08a" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
+                              ))}
+                            </span>
+                          )}
                         </span>
                         <span className="shrink-0 text-[10px] font-bold tabular-nums text-white/70">{Math.floor(pp.fsMeter)}%</span>
                       </div>
