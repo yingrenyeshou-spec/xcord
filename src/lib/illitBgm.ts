@@ -6,8 +6,8 @@
 // を 30ms 間隔の tick で 0.15 秒先まで予約するシンセで鳴らす
 // (MarioBros.tsx と同じ方針)。キー・テンポは tunebat / Hooktheory 等の
 // 公開データで検証済みの曲と、未確認 (推定) の曲がある。
-// 対象は ILLIT の全オリジナル曲 (リミックス / Sped Up /
-// インストゥルメンタル等の派生版は除く)。
+// 対象は ILLIT の全オリジナル曲＋派生版 (リミックス / Sped Up /
+// インストゥルメンタル等を含む。ILLIT MIX フェーズ2、2026-11-22)。
 // 他アーティスト (aespa / H2H / IVE / NewJeans) の曲一覧は各ファイルにあり、
 // プレイヤーは ALL_BGM_SONGS (下記) で全アーティストの曲を探す。
 // ILLIT_SONGS・BPM・既存の関数名はそのまま (リズムゲーム等が読む)。
@@ -841,6 +841,873 @@ const SEE_U_TONIGHT: IllitSong = {
   drums: [],
 };
 
+// ---- My World (Sped Up) (A major (推定), 144 BPM — フェーズ1測定値。確信度: BPM 中 / キー 低) ----
+// SUPER REAL ME (Sped Up) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const MY_WORLD_SPED_UP: IllitSong = {
+  id: "my-world-sped-up",
+  title: "My World (Sped Up)",
+  album: "SUPER REAL ME (Sped Up)",
+  year: 2024,
+  key: "A major (推定)",
+  bpm: 144,
+  durationSec: 81,
+  audioFile: "/illit-audio/my-world-sped-up.opus.b64",
+  cover: "/illit-audio/my-world-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Magnetic (Sped Up) (E major (推定), 168 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// SUPER REAL ME (Sped Up) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const MAGNETIC_SPED_UP: IllitSong = {
+  id: "magnetic-sped-up",
+  title: "Magnetic (Sped Up)",
+  album: "SUPER REAL ME (Sped Up)",
+  year: 2024,
+  key: "E major (推定)",
+  bpm: 168,
+  durationSec: 124,
+  audioFile: "/illit-audio/magnetic-sped-up.opus.b64",
+  cover: "/illit-audio/magnetic-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Midnight Fiction (Sped Up) (B minor (推定), 167 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// SUPER REAL ME (Sped Up) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const MIDNIGHT_FICTION_SPED_UP: IllitSong = {
+  id: "midnight-fiction-sped-up",
+  title: "Midnight Fiction (Sped Up)",
+  album: "SUPER REAL ME (Sped Up)",
+  year: 2024,
+  key: "B minor (推定)",
+  bpm: 167,
+  durationSec: 131,
+  audioFile: "/illit-audio/midnight-fiction-sped-up.opus.b64",
+  cover: "/illit-audio/midnight-fiction-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Lucky Girl Syndrome (Sped Up) (F minor (推定), 160 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// SUPER REAL ME (Sped Up) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const LUCKY_GIRL_SYNDROME_SPED_UP: IllitSong = {
+  id: "lucky-girl-syndrome-sped-up",
+  title: "Lucky Girl Syndrome (Sped Up)",
+  album: "SUPER REAL ME (Sped Up)",
+  year: 2024,
+  key: "F minor (推定)",
+  bpm: 160,
+  durationSec: 105,
+  audioFile: "/illit-audio/lucky-girl-syndrome-sped-up.opus.b64",
+  cover: "/illit-audio/lucky-girl-syndrome-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Magnetic (R&B Remix) (F minor (推定), 121 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// Magnetic (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const MAGNETIC_RB_REMIX: IllitSong = {
+  id: "magnetic-rb-remix",
+  title: "Magnetic (R&B Remix)",
+  album: "Magnetic (Remixes)",
+  year: 2024,
+  key: "F minor (推定)",
+  bpm: 121,
+  durationSec: 172,
+  audioFile: "/illit-audio/magnetic-rb-remix.opus.b64",
+  cover: "/illit-audio/magnetic-rb-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Magnetic (Starlight Remix) (F minor (推定), 131 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// Magnetic (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const MAGNETIC_STARLIGHT_REMIX: IllitSong = {
+  id: "magnetic-starlight-remix",
+  title: "Magnetic (Starlight Remix)",
+  album: "Magnetic (Remixes)",
+  year: 2024,
+  key: "F minor (推定)",
+  bpm: 131,
+  durationSec: 169,
+  audioFile: "/illit-audio/magnetic-starlight-remix.opus.b64",
+  cover: "/illit-audio/magnetic-starlight-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Magnetic (City Night Remix) (F minor (推定), 121 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// Magnetic (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const MAGNETIC_CITY_NIGHT_REMIX: IllitSong = {
+  id: "magnetic-city-night-remix",
+  title: "Magnetic (City Night Remix)",
+  album: "Magnetic (Remixes)",
+  year: 2024,
+  key: "F minor (推定)",
+  bpm: 121,
+  durationSec: 175,
+  audioFile: "/illit-audio/magnetic-city-night-remix.opus.b64",
+  cover: "/illit-audio/magnetic-city-night-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Cherish (My Love) (Deep Dive Remix) (C# minor, 152 BPM — フェーズ1測定値。確信度: BPM 中 / キー 高) ----
+// Cherish (My Love) (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const CHERISH_DEEP_DIVE_REMIX: IllitSong = {
+  id: "cherish-deep-dive-remix",
+  title: "Cherish (My Love) (Deep Dive Remix)",
+  album: "Cherish (My Love) (Remixes)",
+  year: 2024,
+  key: "C# minor",
+  bpm: 152,
+  durationSec: 148,
+  audioFile: "/illit-audio/cherish-deep-dive-remix.opus.b64",
+  cover: "/illit-audio/cherish-deep-dive-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Cherish (My Love) (Moonlight Remix) (C# minor, 135 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Cherish (My Love) (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const CHERISH_MOONLIGHT_REMIX: IllitSong = {
+  id: "cherish-moonlight-remix",
+  title: "Cherish (My Love) (Moonlight Remix)",
+  album: "Cherish (My Love) (Remixes)",
+  year: 2024,
+  key: "C# minor",
+  bpm: 135,
+  durationSec: 204,
+  audioFile: "/illit-audio/cherish-moonlight-remix.opus.b64",
+  cover: "/illit-audio/cherish-moonlight-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Cherish (My Love) (Fever Remix) (C# minor, 153 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Cherish (My Love) (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const CHERISH_FEVER_REMIX: IllitSong = {
+  id: "cherish-fever-remix",
+  title: "Cherish (My Love) (Fever Remix)",
+  album: "Cherish (My Love) (Remixes)",
+  year: 2024,
+  key: "C# minor",
+  bpm: 153,
+  durationSec: 166,
+  audioFile: "/illit-audio/cherish-fever-remix.opus.b64",
+  cover: "/illit-audio/cherish-fever-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Cherish (My Love) (Sped Up) (C# minor (推定), 186 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// Cherish (My Love) (Remixes) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const CHERISH_SPED_UP: IllitSong = {
+  id: "cherish-sped-up",
+  title: "Cherish (My Love) (Sped Up)",
+  album: "Cherish (My Love) (Remixes)",
+  year: 2024,
+  key: "C# minor (推定)",
+  bpm: 186,
+  durationSec: 136,
+  audioFile: "/illit-audio/cherish-sped-up.opus.b64",
+  cover: "/illit-audio/cherish-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Cherish (My Love) (Slowed + Reverb) (C# minor, 114 BPM — フェーズ1測定値。確信度: BPM 中 / キー 高) ----
+// Cherish (My Love) (Remixes) 収録のSlowed + Reverb版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const CHERISH_SLOWED_REVERB: IllitSong = {
+  id: "cherish-slowed-reverb",
+  title: "Cherish (My Love) (Slowed + Reverb)",
+  album: "Cherish (My Love) (Remixes)",
+  year: 2024,
+  key: "C# minor",
+  bpm: 114,
+  durationSec: 221,
+  audioParts: 2,
+  audioFile: "/illit-audio/cherish-slowed-reverb.opus.b64",
+  cover: "/illit-audio/cherish-slowed-reverb.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Cherish (My Love) (Inst.) (C# minor, 143 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Cherish (My Love) (Remixes) 収録のInstrumental版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const CHERISH_INST: IllitSong = {
+  id: "cherish-inst",
+  title: "Cherish (My Love) (Inst.)",
+  album: "Cherish (My Love) (Remixes)",
+  year: 2024,
+  key: "C# minor",
+  bpm: 143,
+  durationSec: 177,
+  audioFile: "/illit-audio/cherish-inst.opus.b64",
+  cover: "/illit-audio/cherish-inst.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Almond Chocolate (Korean ver.) (B♭ major, 109 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Almond Chocolate (Korean ver.) 収録のKorean ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const ALMOND_CHOCOLATE_KOREAN_VER: IllitSong = {
+  id: "almond-chocolate-korean-ver",
+  title: "Almond Chocolate (Korean ver.)",
+  album: "Almond Chocolate (Korean ver.)",
+  year: 2025,
+  key: "B♭ major",
+  bpm: 109,
+  durationSec: 207,
+  audioFile: "/illit-audio/almond-chocolate-korean-ver.opus.b64",
+  cover: "/illit-audio/almond-chocolate-korean-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Do the Dance (Snail's House Remix) (E major, 133 BPM — フェーズ1測定値。確信度: BPM 中 / キー 高) ----
+// Billyeoon Goyangi (Do the Dance) (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const DO_THE_DANCE_SNAILS_HOUSE_REMIX: IllitSong = {
+  id: "do-the-dance-snails-house-remix",
+  title: "Do the Dance (Snail's House Remix)",
+  album: "Billyeoon Goyangi (Do the Dance) (Remixes)",
+  year: 2025,
+  key: "E major",
+  bpm: 133,
+  durationSec: 195,
+  audioFile: "/illit-audio/do-the-dance-snails-house-remix.opus.b64",
+  cover: "/illit-audio/do-the-dance-snails-house-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Do the Dance (Sunlight Remix) (E major, 130 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Billyeoon Goyangi (Do the Dance) (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const DO_THE_DANCE_SUNLIGHT_REMIX: IllitSong = {
+  id: "do-the-dance-sunlight-remix",
+  title: "Do the Dance (Sunlight Remix)",
+  album: "Billyeoon Goyangi (Do the Dance) (Remixes)",
+  year: 2025,
+  key: "E major",
+  bpm: 130,
+  durationSec: 195,
+  audioFile: "/illit-audio/do-the-dance-sunlight-remix.opus.b64",
+  cover: "/illit-audio/do-the-dance-sunlight-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Do the Dance (Fig Tape Remix) (E major, 64 BPM — フェーズ1測定値。確信度: BPM 中 / キー 高) ----
+// Billyeoon Goyangi (Do the Dance) (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const DO_THE_DANCE_FIG_TAPE_REMIX: IllitSong = {
+  id: "do-the-dance-fig-tape-remix",
+  title: "Do the Dance (Fig Tape Remix)",
+  album: "Billyeoon Goyangi (Do the Dance) (Remixes)",
+  year: 2025,
+  key: "E major",
+  bpm: 64,
+  durationSec: 174,
+  audioFile: "/illit-audio/do-the-dance-fig-tape-remix.opus.b64",
+  cover: "/illit-audio/do-the-dance-fig-tape-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Do the Dance (Breakbot & Irfane Remix) (E major, 130 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Billyeoon Goyangi (Do the Dance) (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const DO_THE_DANCE_BREAKBOT_IRFANE_REMIX: IllitSong = {
+  id: "do-the-dance-breakbot-irfane-remix",
+  title: "Do the Dance (Breakbot & Irfane Remix)",
+  album: "Billyeoon Goyangi (Do the Dance) (Remixes)",
+  year: 2025,
+  key: "E major",
+  bpm: 130,
+  durationSec: 184,
+  audioFile: "/illit-audio/do-the-dance-breakbot-irfane-remix.opus.b64",
+  cover: "/illit-audio/do-the-dance-breakbot-irfane-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Do the Dance (Slowed + Reverb) (E major, 104 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Billyeoon Goyangi (Do the Dance) (Remixes) 収録のSlowed + Reverb版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const DO_THE_DANCE_SLOWED_REVERB: IllitSong = {
+  id: "do-the-dance-slowed-reverb",
+  title: "Do the Dance (Slowed + Reverb)",
+  album: "Billyeoon Goyangi (Do the Dance) (Remixes)",
+  year: 2025,
+  key: "E major",
+  bpm: 104,
+  durationSec: 236,
+  audioParts: 2,
+  audioFile: "/illit-audio/do-the-dance-slowed-reverb.opus.b64",
+  cover: "/illit-audio/do-the-dance-slowed-reverb.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Do the Dance (Inst.) (E major, 130 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Billyeoon Goyangi (Do the Dance) (Remixes) 収録のInstrumental版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const DO_THE_DANCE_INST: IllitSong = {
+  id: "do-the-dance-inst",
+  title: "Do the Dance (Inst.)",
+  album: "Billyeoon Goyangi (Do the Dance) (Remixes)",
+  year: 2025,
+  key: "E major",
+  bpm: 130,
+  durationSec: 189,
+  audioFile: "/illit-audio/do-the-dance-inst.opus.b64",
+  cover: "/illit-audio/do-the-dance-inst.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- jellyous (feat. Sophie Powers) (G minor (推定), 162 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// jellyous 収録のCollab ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const JELLYOUS_FEAT_SOPHIE_POWERS: IllitSong = {
+  id: "jellyous-feat-sophie-powers",
+  title: "jellyous (feat. Sophie Powers)",
+  album: "jellyous",
+  year: 2025,
+  key: "G minor (推定)",
+  bpm: 162,
+  durationSec: 163,
+  audioFile: "/illit-audio/jellyous-feat-sophie-powers.opus.b64",
+  cover: "/illit-audio/jellyous-feat-sophie-powers.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Do the Dance (Japanese ver.) (E major, 130 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Toki Yo Tomare 収録のJapanese ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const DO_THE_DANCE_JAPANESE_VER: IllitSong = {
+  id: "do-the-dance-japanese-ver",
+  title: "Do the Dance (Japanese ver.)",
+  album: "Toki Yo Tomare",
+  year: 2025,
+  key: "E major",
+  bpm: 130,
+  durationSec: 189,
+  audioFile: "/illit-audio/do-the-dance-japanese-ver.opus.b64",
+  cover: "/illit-audio/do-the-dance-japanese-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Secret Quest (Inst.) (E♭ major, 142 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// Pokémon | Secret Quest 収録のInstrumental版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const SECRET_QUEST_INST: IllitSong = {
+  id: "secret-quest-inst",
+  title: "Secret Quest (Inst.)",
+  album: "Pokémon | Secret Quest",
+  year: 2025,
+  key: "E♭ major",
+  bpm: 142,
+  durationSec: 211,
+  audioFile: "/illit-audio/secret-quest-inst.opus.b64",
+  cover: "/illit-audio/secret-quest-inst.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- All for You (Inst.) (B♭ major, 105 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// ALL FOR YOU, 2027 収録のInstrumental版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const ALL_FOR_YOU_INST: IllitSong = {
+  id: "all-for-you-inst",
+  title: "All for You (Inst.)",
+  album: "ALL FOR YOU, 2027",
+  year: 2025,
+  key: "B♭ major",
+  bpm: 105,
+  durationSec: 170,
+  audioFile: "/illit-audio/all-for-you-inst.opus.b64",
+  cover: "/illit-audio/all-for-you-inst.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- NOT CUTE ANYMORE (Holiday Party ver.) (A♭ major (推定), 126 BPM — フェーズ1測定値。確信度: BPM 中 / キー 中) ----
+// NOT CUTE ANYMORE (Holiday Remixes) 収録のHoliday ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const NOT_CUTE_ANYMORE_HOLIDAY_PARTY_VER: IllitSong = {
+  id: "not-cute-anymore-holiday-party-ver",
+  title: "NOT CUTE ANYMORE (Holiday Party ver.)",
+  album: "NOT CUTE ANYMORE (Holiday Remixes)",
+  year: 2025,
+  key: "A♭ major (推定)",
+  bpm: 126,
+  durationSec: 159,
+  audioFile: "/illit-audio/not-cute-anymore-holiday-party-ver.opus.b64",
+  cover: "/illit-audio/not-cute-anymore-holiday-party-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- NOT CUTE ANYMORE (Holiday Night ver.) (A♭ major (推定), 96 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// NOT CUTE ANYMORE (Holiday Remixes) 収録のHoliday ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const NOT_CUTE_ANYMORE_HOLIDAY_NIGHT_VER: IllitSong = {
+  id: "not-cute-anymore-holiday-night-ver",
+  title: "NOT CUTE ANYMORE (Holiday Night ver.)",
+  album: "NOT CUTE ANYMORE (Holiday Remixes)",
+  year: 2025,
+  key: "A♭ major (推定)",
+  bpm: 96,
+  durationSec: 136,
+  audioFile: "/illit-audio/not-cute-anymore-holiday-night-ver.opus.b64",
+  cover: "/illit-audio/not-cute-anymore-holiday-night-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- NOT CUTE ANYMORE (Sped Up ver.) (A minor (推定), 128 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// NOT CUTE ANYMORE (Holiday Remixes) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const NOT_CUTE_ANYMORE_SPED_UP_VER: IllitSong = {
+  id: "not-cute-anymore-sped-up-ver",
+  title: "NOT CUTE ANYMORE (Sped Up ver.)",
+  album: "NOT CUTE ANYMORE (Holiday Remixes)",
+  year: 2025,
+  key: "A minor (推定)",
+  bpm: 128,
+  durationSec: 102,
+  audioFile: "/illit-audio/not-cute-anymore-sped-up-ver.opus.b64",
+  cover: "/illit-audio/not-cute-anymore-sped-up-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- NOT CUTE ANYMORE (Holiday Party Sped Up ver.) (E major (推定), 164 BPM — フェーズ1測定値。確信度: BPM 中 / キー 中) ----
+// NOT CUTE ANYMORE (Holiday Remixes) 収録のHoliday Sped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const NOT_CUTE_ANYMORE_HOLIDAY_PARTY_SPED_UP_VER: IllitSong = {
+  id: "not-cute-anymore-holiday-party-sped-up-ver",
+  title: "NOT CUTE ANYMORE (Holiday Party Sped Up ver.)",
+  album: "NOT CUTE ANYMORE (Holiday Remixes)",
+  year: 2025,
+  key: "E major (推定)",
+  bpm: 164,
+  durationSec: 112,
+  audioFile: "/illit-audio/not-cute-anymore-holiday-party-sped-up-ver.opus.b64",
+  cover: "/illit-audio/not-cute-anymore-holiday-party-sped-up-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- NOT CUTE ANYMORE (Holiday Night Sped Up ver.) (A♭ major (推定), 144 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// NOT CUTE ANYMORE (Holiday Remixes) 収録のHoliday Sped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const NOT_CUTE_ANYMORE_HOLIDAY_NIGHT_SPED_UP_VER: IllitSong = {
+  id: "not-cute-anymore-holiday-night-sped-up-ver",
+  title: "NOT CUTE ANYMORE (Holiday Night Sped Up ver.)",
+  album: "NOT CUTE ANYMORE (Holiday Remixes)",
+  year: 2025,
+  key: "A♭ major (推定)",
+  bpm: 144,
+  durationSec: 91,
+  audioFile: "/illit-audio/not-cute-anymore-holiday-night-sped-up-ver.opus.b64",
+  cover: "/illit-audio/not-cute-anymore-holiday-night-sped-up-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- NOT CUTE ANYMORE (Inst.) (C# major, 99 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// NOT CUTE ANYMORE (Holiday Remixes) 収録のInstrumental版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const NOT_CUTE_ANYMORE_INST: IllitSong = {
+  id: "not-cute-anymore-inst",
+  title: "NOT CUTE ANYMORE (Inst.)",
+  album: "NOT CUTE ANYMORE (Holiday Remixes)",
+  year: 2025,
+  key: "C# major",
+  bpm: 99,
+  durationSec: 132,
+  audioFile: "/illit-audio/not-cute-anymore-inst.opus.b64",
+  cover: "/illit-audio/not-cute-anymore-inst.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Bubee (Korean ver.) (D major, 181 BPM — フェーズ1測定値。確信度: BPM 中 / キー 高) ----
+// Bubee (Korean ver.) 収録のKorean ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const BUBEE_KOREAN_VER: IllitSong = {
+  id: "bubee-korean-ver",
+  title: "Bubee (Korean ver.)",
+  album: "Bubee (Korean ver.)",
+  year: 2026,
+  key: "D major",
+  bpm: 181,
+  durationSec: 182,
+  audioFile: "/illit-audio/bubee-korean-ver.opus.b64",
+  cover: "/illit-audio/bubee-korean-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- I Got Your Back (Korean ver.) (C major, 172 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// I Got Your Back (Korean ver.) 収録のKorean ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const I_GOT_YOUR_BACK_KOREAN_VER: IllitSong = {
+  id: "i-got-your-back-korean-ver",
+  title: "I Got Your Back (Korean ver.)",
+  album: "I Got Your Back (Korean ver.)",
+  year: 2026,
+  key: "C major",
+  bpm: 172,
+  durationSec: 143,
+  audioFile: "/illit-audio/i-got-your-back-korean-ver.opus.b64",
+  cover: "/illit-audio/i-got-your-back-korean-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Swingin' Magic (Korean ver.) (C major, 125 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// Swingin' Magic 収録のKorean ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const SWINGIN_MAGIC_KOREAN_VER: IllitSong = {
+  id: "swingin-magic-korean-ver",
+  title: "Swingin' Magic (Korean ver.)",
+  album: "Swingin' Magic",
+  year: 2026,
+  key: "C major",
+  bpm: 125,
+  durationSec: 178,
+  audioFile: "/illit-audio/swingin-magic-korean-ver.opus.b64",
+  cover: "/illit-audio/swingin-magic-korean-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Kids Remix) (C minor, 133 BPM — フェーズ1測定値。確信度: BPM 高 / キー 高) ----
+// You're Under Arrest (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_KIDS_REMIX: IllitSong = {
+  id: "youre-under-arrest-kids-remix",
+  title: "You're Under Arrest (Kids Remix)",
+  album: "You're Under Arrest (Remixes)",
+  year: 2026,
+  key: "C minor",
+  bpm: 133,
+  durationSec: 141,
+  audioFile: "/illit-audio/youre-under-arrest-kids-remix.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-kids-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Whistle Remix) (A minor (推定), 138 BPM — フェーズ1測定値。確信度: BPM 中 / キー 低) ----
+// You're Under Arrest (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_WHISTLE_REMIX: IllitSong = {
+  id: "youre-under-arrest-whistle-remix",
+  title: "You're Under Arrest (Whistle Remix)",
+  album: "You're Under Arrest (Remixes)",
+  year: 2026,
+  key: "A minor (推定)",
+  bpm: 138,
+  durationSec: 152,
+  audioFile: "/illit-audio/youre-under-arrest-whistle-remix.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-whistle-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Club Remix) (C major (推定), 140 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// You're Under Arrest (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_CLUB_REMIX: IllitSong = {
+  id: "youre-under-arrest-club-remix",
+  title: "You're Under Arrest (Club Remix)",
+  album: "You're Under Arrest (Remixes)",
+  year: 2026,
+  key: "C major (推定)",
+  bpm: 140,
+  durationSec: 230,
+  audioParts: 2,
+  audioFile: "/illit-audio/youre-under-arrest-club-remix.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-club-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Hyper Remix) (G minor (推定), 156 BPM — フェーズ1測定値。確信度: BPM 中 / キー 中) ----
+// You're Under Arrest (Remixes) 収録のRemix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_HYPER_REMIX: IllitSong = {
+  id: "youre-under-arrest-hyper-remix",
+  title: "You're Under Arrest (Hyper Remix)",
+  album: "You're Under Arrest (Remixes)",
+  year: 2026,
+  key: "G minor (推定)",
+  bpm: 156,
+  durationSec: 189,
+  audioFile: "/illit-audio/youre-under-arrest-hyper-remix.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-hyper-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Sped Up) (A♭ minor (推定), 190 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// You're Under Arrest (Remixes) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_SPED_UP: IllitSong = {
+  id: "youre-under-arrest-sped-up",
+  title: "You're Under Arrest (Sped Up)",
+  album: "You're Under Arrest (Remixes)",
+  year: 2026,
+  key: "A♭ minor (推定)",
+  bpm: 190,
+  durationSec: 140,
+  audioFile: "/illit-audio/youre-under-arrest-sped-up.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Slowed + Reverb) (B♭ minor (推定), 112 BPM — フェーズ1測定値。確信度: BPM 高 / キー 低) ----
+// You're Under Arrest (Remixes) 収録のSlowed + Reverb版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_SLOWED_REVERB: IllitSong = {
+  id: "youre-under-arrest-slowed-reverb",
+  title: "You're Under Arrest (Slowed + Reverb)",
+  album: "You're Under Arrest (Remixes)",
+  year: 2026,
+  key: "B♭ minor (推定)",
+  bpm: 112,
+  durationSec: 237,
+  audioParts: 2,
+  audioFile: "/illit-audio/youre-under-arrest-slowed-reverb.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-slowed-reverb.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- ICONIC BY MISTAKE (Clean Edit) (A minor (推定), 150 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// ICONIC BY MISTAKE 収録のClean Edit版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const ICONIC_BY_MISTAKE_CLEAN_EDIT: IllitSong = {
+  id: "iconic-by-mistake-clean-edit",
+  title: "ICONIC BY MISTAKE (Clean Edit)",
+  album: "ICONIC BY MISTAKE",
+  year: 2026,
+  key: "A minor (推定)",
+  bpm: 150,
+  durationSec: 200,
+  audioFile: "/illit-audio/iconic-by-mistake-clean-edit.opus.b64",
+  cover: "/illit-audio/iconic-by-mistake-clean-edit.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- ICONIC BY MISTAKE (Inst.) (A minor (推定), 150 BPM — フェーズ1測定値。確信度: BPM 高 / キー 中) ----
+// ICONIC BY MISTAKE 収録のInstrumental版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const ICONIC_BY_MISTAKE_INST: IllitSong = {
+  id: "iconic-by-mistake-inst",
+  title: "ICONIC BY MISTAKE (Inst.)",
+  album: "ICONIC BY MISTAKE",
+  year: 2026,
+  key: "A minor (推定)",
+  bpm: 150,
+  durationSec: 178,
+  audioFile: "/illit-audio/iconic-by-mistake-inst.opus.b64",
+  cover: "/illit-audio/iconic-by-mistake-inst.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- It's Me (SpedUp) (D major (推定), 184 BPM — フェーズ1測定値。確信度: BPM 中 / キー 低) ----
+// It's Me (SpedUp) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const ITS_ME_SPED_UP: IllitSong = {
+  id: "its-me-sped-up",
+  title: "It's Me (SpedUp)",
+  album: "It's Me (SpedUp)",
+  year: 2026,
+  key: "D major (推定)",
+  bpm: 184,
+  durationSec: 111,
+  audioFile: "/illit-audio/its-me-sped-up.opus.b64",
+  cover: "/illit-audio/its-me-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- jellyous (Spedup) (A minor (推定), 208 BPM — フェーズ1測定値。確信度: BPM 低 / キー 低) ----
+// jellyous (Spedup) 収録のSped Up版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const JELLYOUS_SPED_UP: IllitSong = {
+  id: "jellyous-sped-up",
+  title: "jellyous (Spedup)",
+  album: "jellyous (Spedup)",
+  year: 2025,
+  key: "A minor (推定)",
+  bpm: 208,
+  durationSec: 126,
+  audioFile: "/illit-audio/jellyous-sped-up.opus.b64",
+  cover: "/illit-audio/jellyous-sped-up.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- Bubee (TV size) (D major, 181 BPM — フェーズ1測定値。確信度: BPM 中 / キー 高) ----
+// TVアニメ『魔法の姉妹ルルットリリィ』Song Collection&Soundtrack 収録のTV size版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const BUBEE_TV_SIZE: IllitSong = {
+  id: "bubee-tv-size",
+  title: "Bubee (TV size)",
+  album: "TVアニメ『魔法の姉妹ルルットリリィ』Song Collection&Soundtrack",
+  year: 2026,
+  key: "D major",
+  bpm: 181,
+  durationSec: 92,
+  audioFile: "/illit-audio/bubee-tv-size.opus.b64",
+  cover: "/illit-audio/bubee-tv-size.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Alarm Remix) (A minor (推定), 146 BPM — フェーズ1測定値。確信度: BPM 中 / キー 低) ----
+// You're Under Arrest (Alarm Remix) 収録のAlarm Remix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_ALARM_REMIX: IllitSong = {
+  id: "youre-under-arrest-alarm-remix",
+  title: "You're Under Arrest (Alarm Remix)",
+  album: "You're Under Arrest (Alarm Remix)",
+  year: 2026,
+  key: "A minor (推定)",
+  bpm: 146,
+  durationSec: 27,
+  audioFile: "/illit-audio/youre-under-arrest-alarm-remix.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-alarm-remix.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Alarm Remix English ver.) (A minor (推定), 146 BPM — フェーズ1測定値。確信度: BPM 中 / キー 低) ----
+// You're Under Arrest (Alarm Remix) 収録のAlarm Remix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_ALARM_REMIX_ENGLISH_VER: IllitSong = {
+  id: "youre-under-arrest-alarm-remix-english-ver",
+  title: "You're Under Arrest (Alarm Remix English ver.)",
+  album: "You're Under Arrest (Alarm Remix)",
+  year: 2026,
+  key: "A minor (推定)",
+  bpm: 146,
+  durationSec: 27,
+  audioFile: "/illit-audio/youre-under-arrest-alarm-remix-english-ver.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-alarm-remix-english-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- You're Under Arrest (Alarm Remix Japanese ver.) (A minor (推定), 146 BPM — フェーズ1測定値。確信度: BPM 中 / キー 低) ----
+// You're Under Arrest (Alarm Remix) 収録のAlarm Remix版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const YOURE_UNDER_ARREST_ALARM_REMIX_JAPANESE_VER: IllitSong = {
+  id: "youre-under-arrest-alarm-remix-japanese-ver",
+  title: "You're Under Arrest (Alarm Remix Japanese ver.)",
+  album: "You're Under Arrest (Alarm Remix)",
+  year: 2026,
+  key: "A minor (推定)",
+  bpm: 146,
+  durationSec: 27,
+  audioFile: "/illit-audio/youre-under-arrest-alarm-remix-japanese-ver.opus.b64",
+  cover: "/illit-audio/youre-under-arrest-alarm-remix-japanese-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
+
+// ---- NOT CUTE ANYMORE (Meme ver.) (A major (推定), 99 BPM — フェーズ1測定値。確信度: BPM 中 / キー 中) ----
+// NOT CUTE ANYMORE (Sped up) 収録のMeme ver.版。原曲の派生版（ILLIT MIX フェーズ1、2026-11-21）。
+const NOT_CUTE_ANYMORE_MEME_VER: IllitSong = {
+  id: "not-cute-anymore-meme-ver",
+  title: "NOT CUTE ANYMORE (Meme ver.)",
+  album: "NOT CUTE ANYMORE (Sped up)",
+  year: 2025,
+  key: "A major (推定)",
+  bpm: 99,
+  durationSec: 21,
+  audioFile: "/illit-audio/not-cute-anymore-meme-ver.opus.b64",
+  cover: "/illit-audio/not-cute-anymore-meme-ver.jpg",
+  melody: [],
+  harmony: [],
+  bass: [],
+  drums: [],
+};
 export const ILLIT_SONGS: IllitSong[] = [
   MAGNETIC, LUCKY_GIRL_SYNDROME, MIDNIGHT_FICTION, MY_WORLD,
   CHERISH, IYKYK, PIMPLE, TICK_TACK, ILL_LIKE_YOU,
@@ -852,6 +1719,10 @@ export const ILLIT_SONGS: IllitSong[] = [
   BUBEE, I_GOT_YOUR_BACK, BABY_ITS_BOTH,
   ALL_FOR_YOU, THE_LOOK_IN_YOUR_EYES, SECRET_QUEST,
   ICONIC_BY_MISTAKE, SWINGIN_MAGIC, SEE_U_TONIGHT,
+  MY_WORLD_SPED_UP, MAGNETIC_SPED_UP, MIDNIGHT_FICTION_SPED_UP, LUCKY_GIRL_SYNDROME_SPED_UP, MAGNETIC_RB_REMIX, MAGNETIC_STARLIGHT_REMIX, MAGNETIC_CITY_NIGHT_REMIX, CHERISH_DEEP_DIVE_REMIX, CHERISH_MOONLIGHT_REMIX, CHERISH_FEVER_REMIX, CHERISH_SPED_UP, CHERISH_SLOWED_REVERB,
+  CHERISH_INST, ALMOND_CHOCOLATE_KOREAN_VER, DO_THE_DANCE_SNAILS_HOUSE_REMIX, DO_THE_DANCE_SUNLIGHT_REMIX, DO_THE_DANCE_FIG_TAPE_REMIX, DO_THE_DANCE_BREAKBOT_IRFANE_REMIX, DO_THE_DANCE_SLOWED_REVERB, DO_THE_DANCE_INST, JELLYOUS_FEAT_SOPHIE_POWERS, DO_THE_DANCE_JAPANESE_VER, SECRET_QUEST_INST, ALL_FOR_YOU_INST,
+  NOT_CUTE_ANYMORE_HOLIDAY_PARTY_VER, NOT_CUTE_ANYMORE_HOLIDAY_NIGHT_VER, NOT_CUTE_ANYMORE_SPED_UP_VER, NOT_CUTE_ANYMORE_HOLIDAY_PARTY_SPED_UP_VER, NOT_CUTE_ANYMORE_HOLIDAY_NIGHT_SPED_UP_VER, NOT_CUTE_ANYMORE_INST, BUBEE_KOREAN_VER, I_GOT_YOUR_BACK_KOREAN_VER, SWINGIN_MAGIC_KOREAN_VER, YOURE_UNDER_ARREST_KIDS_REMIX, YOURE_UNDER_ARREST_WHISTLE_REMIX, YOURE_UNDER_ARREST_CLUB_REMIX,
+  YOURE_UNDER_ARREST_HYPER_REMIX, YOURE_UNDER_ARREST_SPED_UP, YOURE_UNDER_ARREST_SLOWED_REVERB, ICONIC_BY_MISTAKE_CLEAN_EDIT, ICONIC_BY_MISTAKE_INST, ITS_ME_SPED_UP, JELLYOUS_SPED_UP, BUBEE_TV_SIZE, YOURE_UNDER_ARREST_ALARM_REMIX, YOURE_UNDER_ARREST_ALARM_REMIX_ENGLISH_VER, YOURE_UNDER_ARREST_ALARM_REMIX_JAPANESE_VER, NOT_CUTE_ANYMORE_MEME_VER,
 ];
 
 /** 全アーティストの曲 (ILLIT + aespa + H2H + IVE + NewJeans +
