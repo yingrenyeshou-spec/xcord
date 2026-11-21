@@ -295,7 +295,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     id: "1-1",
     name: "ワールド 1-1 はじまりの草原",
     theme: "day",
-    timeLimit: 300,
+    timeLimit: 240, // 2026-11-21: 300→240。3面磨きで制限時間を絞る (実時間は 2.5 倍速で減るため実質 96 秒)
     width: 210,
     ground: [[0, 55], [59, 100], [105, 150], [156, 209]],
     blocks: [
@@ -306,12 +306,11 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 11, y: 9, kind: "brick" },
       { x: 25, y: 9, kind: "question" },
       { x: 35, y: 9, kind: "brick" },
-      { x: 36, y: 9, kind: "multicoin" },
+      { x: 36, y: 9, kind: "brick" }, // 2026-11-21: multicoin→brick。1面のアイテムを減らす (10 枚コインのシャワーは後半の 145 だけ残す)
       { x: 37, y: 9, kind: "brick" },
       { x: 38, y: 9, kind: "question" },
       { x: 50, y: 9, kind: "question" },
-      { x: 52, y: 9, kind: "question" },
-      { x: 52, y: 5, kind: "leaf" },
+      { x: 52, y: 9, kind: "question" }, // 2026-11-21: このは (leaf) を削除。1面のパワーアップは最初のキノコだけにして、タヌキは 1-2 の火の玉バーの先で取る設計にする
       { x: 55, y: 9, kind: "question" },
       { x: 75, y: 9, kind: "question" },
       { x: 76, y: 9, kind: "brick" },
@@ -327,6 +326,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 135, y: 9, kind: "question" },
       { x: 145, y: 9, kind: "multicoin" },
       { x: 149, y: 11, kind: "note" },
+      { x: 160, y: 9, kind: "question" }, // 2026-11-21: 終盤のごほうび。キラー砲台 (x=135) とボムへい (x=172) の間の小休止
       { x: 170, y: 11, kind: "note" },
       ...stairBlocks(40, true, 3),
       ...stairBlocks(88, false, 2),
@@ -340,10 +340,18 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 98, h: 4 },
       { x: 130, h: 3 },
     ],
+    cannons: [
+      // 2026-11-21: キラー砲台を初登場。? ブロック (x=135) の前で弾幕を張る
+      { x: 135, h: 2 },
+    ],
+    lifts: [
+      // 2026-11-21: 幅 5 の穴 (151-155) を渡る水平リフト。タイミングを計って乗る
+      { x: 151, y: 11, w: 2, axis: "x", range: 3, speed: 40 },
+    ],
     coins: [
       ...coinArc(56, 8, 3),
       ...coinArc(101, 8, 3),
-      ...coinArc(151, 8, 3),
+      ...coinArc(151, 8, 3), // 2026-11-21: 幅 5 の穴 (151-155) の上の渡り目印。リフトと一緒に渡る
       ...coinRow(15, 8, 4),
       ...coinRow(50, 5, 3),
       ...coinRow(170, 8, 5),
@@ -354,18 +362,27 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { kind: "goomba", x: 26, y: 13 },
       { kind: "turtle", x: 30, y: 13 },
       { kind: "goomba", x: 33, y: 13 },
+      { kind: "piranha", x: 45, y: 13 }, // 2026-11-21: h=3 の土管からパックン。土管ホッピングに待ちが要る
       { kind: "paragoomba", x: 47, y: 13 },
-      { kind: "goomba", x: 58, y: 13 }, // 2026-11-19: 47/48 の 1 タイル重なりペアを解消 (52 との間隔も 6 タイルに)
       { kind: "goomba", x: 52, y: 13 },
+      { kind: "buzzy", x: 55, y: 13 }, // 2026-11-21: メット。火の玉無効で踏むしかない (穴 56-58 の手前で足止め)
+      { kind: "goomba", x: 59, y: 13 }, // 2026-11-21: 58→59。58 は穴 (56-58) の上で湧いて即消えていた (監査で発覚)。穴明けの最初の地面に置き、左へ歩いて穴に落ちる本家通りの動きにする
+      { kind: "spiny", x: 62, y: 13 }, // 2026-11-21: トゲゾー。踏めないので跳び越えるか火の玉で
       { kind: "turtle", x: 65, y: 13 },
       { kind: "goomba", x: 72, y: 13 },
       { kind: "paragoomba", x: 78, y: 13 },
+      { kind: "buzzy", x: 82, y: 13 }, // 2026-11-21: メット 2 体目。音符ブロック (x=85) の手前
       { kind: "turtle", x: 95, y: 13 },
       { kind: "paragoomba", x: 110, y: 13 },
+      { kind: "hammer", x: 112, y: 13 }, // 2026-11-21: ハンマーブロス。チェックポイント直後にハンマーの雨
       { kind: "turtle", x: 120, y: 13 },
+      { kind: "spiny", x: 128, y: 13 }, // 2026-11-21: トゲゾー 2 体目。砲台 (x=135) の手前
+      { kind: "piranha", x: 130, y: 13 }, // 2026-11-21: h=3 の土管からパックン 2 体目
       { kind: "paragoomba", x: 140, y: 13 },
       { kind: "flyer", x: 145, y: 7 },
+      { kind: "flyer", x: 160, y: 6 }, // 2026-11-21: 空飛ぶノコノコ 2 体目。終盤の上空を制圧
       { kind: "paragoomba", x: 165, y: 13 },
+      { kind: "bobomb", x: 172, y: 13 }, // 2026-11-21: ボムへい。踏むと爆発するので階段 (x=175) の手前で足止め
       { kind: "flyer", x: 195, y: 8 },
     ],
     checkpointX: 105,
@@ -375,7 +392,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     id: "1-2",
     name: "ワールド 1-2 土管のどうくつ",
     theme: "pipe",
-    timeLimit: 300,
+    timeLimit: 240, // 2026-11-21: 300→240。3面磨きで制限時間を絞る
     width: 230,
     ground: [[0, 45], [52, 95], [99, 140], [146, 229]],
     blocks: [
@@ -389,10 +406,11 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 55, y: 9, kind: "brick" },
       { x: 56, y: 9, kind: "brick" },
       { x: 57, y: 9, kind: "question" },
-      { x: 63, y: 9, kind: "multicoin" },
+      { x: 63, y: 9, kind: "brick" }, // 2026-11-21: multicoin→brick。2面のアイテムを減らす (10 枚コインは 195 だけ残す)
       { x: 75, y: 9, kind: "question" },
       { x: 75, y: 5, kind: "leaf" },
       { x: 79, y: 11, kind: "hard" },
+      { x: 79, y: 9, kind: "hard" }, // 2026-11-21: ファイアバーの支点 (下の y=11 と合わせて 2 段の柱)。このは (x=75) を取るにはバーの回転を待つ
       { x: 82, y: 11, kind: "hard" },
       { x: 90, y: 11, kind: "note" },
       { x: 90, y: 9, kind: "hidden1up" },
@@ -400,6 +418,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 119, y: 9, kind: "question" },
       { x: 139, y: 11, kind: "note" },
       { x: 152, y: 9, kind: "question" },
+      { x: 165, y: 9, kind: "question" }, // 2026-11-21: テレサ (x=165) の上のごほうび
       { x: 175, y: 9, kind: "question" },
       { x: 185, y: 9, kind: "question" },
       { x: 195, y: 9, kind: "multicoin" },
@@ -427,7 +446,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     coins: [
       ...coinArc(46, 8, 3),
       ...coinArc(96, 8, 3),
-      ...coinArc(141, 8, 3),
+      ...coinArc(141, 8, 3), // 2026-11-21: 幅 5 の穴 (141-145) の上の渡り目印。リフトと一緒に渡る
       ...coinRow(20, 8, 4),
       ...coinRow(120, 5, 4),
       ...coinRow(195, 8, 5),
@@ -435,19 +454,28 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     enemies: [
       { kind: "piranha", x: 18, y: 13 },
       { kind: "goomba", x: 14, y: 13 },
+      { kind: "piranha", x: 28, y: 13 }, // 2026-11-21: パックン追加。h=4 の土管から
       { kind: "turtle", x: 35, y: 13 },
       { kind: "goomba", x: 42, y: 13 },
       { kind: "buzzy", x: 55, y: 13 },
+      { kind: "buzzy", x: 58, y: 13 }, // 2026-11-21: メット 2 体目。穴 (46-51) の出口を固める
       { kind: "piranha", x: 60, y: 13 },
       { kind: "paragoomba", x: 65, y: 13 },
+      { kind: "spiny", x: 68, y: 13 }, // 2026-11-21: トゲゾー。踏めない
       { kind: "turtle", x: 75, y: 13 },
       { kind: "goomba", x: 90, y: 13 },
       { kind: "buzzy", x: 100, y: 13 },
+      { kind: "thwomp", x: 100, y: 7 }, // 2026-11-21: ドッスン。真下に来ると落下 (メットの上)
       { kind: "piranha", x: 105, y: 13 },
+      { kind: "bobomb", x: 118, y: 13 }, // 2026-11-21: ボムへい。? ブロック (x=119) の手前
       { kind: "turtle", x: 120, y: 13 },
       { kind: "goomba", x: 135, y: 13 },
       { kind: "buzzy", x: 148, y: 13 },
+      { kind: "hammer", x: 150, y: 13 }, // 2026-11-21: ハンマーブロス。幅 5 の穴 (141-145) の出口でハンマーの雨
       { kind: "piranha", x: 155, y: 13 },
+      { kind: "boo", x: 165, y: 13 }, // 2026-11-21: テレサ。見ている間は止まる
+      { kind: "piranha", x: 170, y: 13 }, // 2026-11-21: パックン追加
+      { kind: "spiny", x: 180, y: 13 }, // 2026-11-21: トゲゾー 2 体目
       { kind: "paragoomba", x: 185, y: 13 },
       { kind: "piranha", x: 190, y: 13 },
       { kind: "goomba", x: 210, y: 13 },
@@ -456,6 +484,14 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       // 隠しワープ: 目立たない h=2 の土管 (x=115) からワールド 3 (3-1 こおりの丘) へ。
       { pipeX: 115, toWorld: 3 },
     ],
+    firebars: [
+      // 2026-11-21: ファイアバーを初登場。このは (x=75) を取るにはバーの回転を待つ
+      { x: 79, y: 9, len: 3, speed: 2.58, dir: 1 },
+    ],
+    lifts: [
+      // 2026-11-21: 幅 5 の穴 (141-145) を渡る水平リフト。ハンマーブロス (x=150) の射線の下を渡る
+      { x: 141, y: 11, w: 3, axis: "x", range: 3, speed: 35 },
+    ],
     checkpointX: 125,
     goalBoxX: 220,
   },
@@ -463,7 +499,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     id: "1-3",
     name: "ワールド 1-3 そらのさんぽみち",
     theme: "sky",
-    timeLimit: 300,
+    timeLimit: 240, // 2026-11-21: 300→240。3面磨きで制限時間を絞る
     width: 220,
     ground: [[0, 38], [42, 88], [95, 140], [143, 219]],
     blocks: [
@@ -472,11 +508,12 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 20, y: 11, kind: "note" },
       { x: 30, y: 9, kind: "question" },
       { x: 60, y: 11, kind: "note" },
-      { x: 70, y: 9, kind: "question" },
-      { x: 75, y: 5, kind: "leaf" },
+      { x: 70, y: 9, kind: "question" }, // 2026-11-21: このは (leaf) を削除。3面のパワーアップはキノコとスターだけにする
       { x: 100, y: 11, kind: "note" },
+      { x: 100, y: 5, kind: "hidden1up" }, // 2026-11-21: 音符ブロック (y=11) で跳ねて見つける隠し 1UP
       { x: 110, y: 9, kind: "question" },
       { x: 130, y: 9, kind: "star" },
+      { x: 145, y: 9, kind: "question" }, // 2026-11-21: ジュゲム (x=145) の下のごほうび
       { x: 152, y: 9, kind: "question" },
       { x: 160, y: 11, kind: "note" },
       { x: 180, y: 9, kind: "question" },
@@ -487,6 +524,10 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       ...cloudDeck(170, 3, 5).blocks,
     ],
     pipes: [{ x: 55, h: 2 }],
+    cannons: [
+      // 2026-11-21: キラー砲台を初登場。終盤 (x=185-210) の空中戦に弾幕を足す
+      { x: 190, h: 2 },
+    ],
     coins: [
       ...cloudDeck(39, 9, 4).coins,
       ...cloudDeck(60, 6, 4).coins,
@@ -500,20 +541,29 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { kind: "paragoomba", x: 15, y: 13 },
       { kind: "paragoomba", x: 25, y: 13 },
       { kind: "goomba", x: 30, y: 13 },
+      { kind: "paragoomba", x: 35, y: 13 }, // 2026-11-21: パタクリボー追加。序盤から羽付きで来る
+      { kind: "flyer", x: 40, y: 6 }, // 2026-11-21: 空飛ぶノコノコ。最初の穴 (39-41) の上で待ち構える
       { kind: "paragoomba", x: 50, y: 13 },
       { kind: "flyer", x: 65, y: 7 },
       { kind: "flycheep", x: 70, y: 8 },
       { kind: "paragoomba", x: 75, y: 13 },
       { kind: "goomba", x: 85, y: 13 },
+      { kind: "flycheep", x: 90, y: 7 }, // 2026-11-21: 空飛ぶプクプク追加。幅 6 の穴 (89-94) の上で
       { kind: "paragoomba", x: 100, y: 13 },
+      { kind: "spiny", x: 105, y: 13 }, // 2026-11-21: トゲゾー。雲の足場の手前で踏めない壁
       { kind: "goomba", x: 110, y: 13 },
       { kind: "flyer", x: 120, y: 6 },
       { kind: "paragoomba", x: 130, y: 13 },
+      { kind: "buzzy", x: 135, y: 13 }, // 2026-11-21: メット。スター (x=130) を取った直後の壁
       { kind: "lakitu", x: 145, y: 3 },
+      { kind: "paragoomba", x: 145, y: 13 }, // 2026-11-21: ジュゲムの下にもパタクリボー。上下の挟み撃ち
       { kind: "flycheep", x: 150, y: 7 },
       { kind: "goomba", x: 155, y: 13 },
       { kind: "paragoomba", x: 160, y: 13 },
+      { kind: "flyer", x: 170, y: 6 }, // 2026-11-21: 空飛ぶノコノコ追加。高い雲の足場 (y=3) への道を塞ぐ
+      { kind: "lakitu", x: 175, y: 3 }, // 2026-11-21: ジュゲム 2 体目。終盤はトゲゾーの雨
       { kind: "flyer", x: 185, y: 7 },
+      { kind: "flycheep", x: 205, y: 7 }, // 2026-11-21: 空飛ぶプクプク追加。ゴール前の最後の壁
       { kind: "goomba", x: 200, y: 13 },
     ],
     checkpointX: 110,
