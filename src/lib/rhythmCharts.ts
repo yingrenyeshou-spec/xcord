@@ -12,6 +12,7 @@
 import { ILLIT_SONGS } from "./illitBgm";
 import { RHYTHM_ONSETS } from "./rhythmOnsets";
 import { versionedAudioUrl } from "./audioCacheVersion";
+import { loadAudioWithFallback } from "./audioSource";
 
 export type RhythmGroup =
   | "illit"
@@ -920,6 +921,54 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "vaundy-shiawase": { durationSec: 254, offsetMs: 300},
   "xg-depends": { durationSec: 195 },
   "youre-under-arrest": { durationSec: 179, offsetMs: 200 },
+  "my-world-sped-up": { durationSec: 77, offsetMs: 200 },
+  "magnetic-sped-up": { durationSec: 122, offsetMs: 300 },
+  "midnight-fiction-sped-up": { durationSec: 127, offsetMs: 500 },
+  "lucky-girl-syndrome-sped-up": { durationSec: 102, offsetMs: 0 },
+  "magnetic-rb-remix": { durationSec: 169, offsetMs: 200 },
+  "magnetic-starlight-remix": { durationSec: 165, offsetMs: 200 },
+  "magnetic-city-night-remix": { durationSec: 171, offsetMs: 100 },
+  "cherish-deep-dive-remix": { durationSec: 146, offsetMs: 300 },
+  "cherish-moonlight-remix": { durationSec: 199, offsetMs: 900 },
+  "cherish-fever-remix": { durationSec: 165, offsetMs: 600 },
+  "cherish-sped-up": { durationSec: 134, offsetMs: 1000 },
+  "cherish-slowed-reverb": { durationSec: 217, offsetMs: 1600 },
+  "cherish-inst": { durationSec: 173, offsetMs: 1300 },
+  "almond-chocolate-korean-ver": { durationSec: 199, offsetMs: 700 },
+  "do-the-dance-snails-house-remix": { durationSec: 184, offsetMs: 900 },
+  "do-the-dance-sunlight-remix": { durationSec: 193, offsetMs: 200 },
+  "do-the-dance-fig-tape-remix": { durationSec: 172, offsetMs: 100 },
+  "do-the-dance-breakbot-irfane-remix": { durationSec: 180, offsetMs: 0 },
+  "do-the-dance-slowed-reverb": { durationSec: 232, offsetMs: 5500 },
+  "do-the-dance-inst": { durationSec: 186, offsetMs: 4400 },
+  "jellyous-feat-sophie-powers": { durationSec: 160, offsetMs: 200 },
+  "do-the-dance-japanese-ver": { durationSec: 186, offsetMs: 5100 },
+  "secret-quest-inst": { durationSec: 208, offsetMs: 2000 },
+  "all-for-you-inst": { durationSec: 166, offsetMs: 200 },
+  "not-cute-anymore-holiday-party-ver": { durationSec: 150, offsetMs: 4200 },
+  "not-cute-anymore-holiday-night-ver": { durationSec: 129, offsetMs: 1200 },
+  "not-cute-anymore-sped-up-ver": { durationSec: 100, offsetMs: 200 },
+  "not-cute-anymore-holiday-party-sped-up-ver": { durationSec: 111, offsetMs: 900 },
+  "not-cute-anymore-holiday-night-sped-up-ver": { durationSec: 86, offsetMs: 800 },
+  "not-cute-anymore-inst": { durationSec: 129, offsetMs: 200 },
+  "bubee-korean-ver": { durationSec: 181, offsetMs: 200 },
+  "i-got-your-back-korean-ver": { durationSec: 140, offsetMs: 200 },
+  "swingin-magic-korean-ver": { durationSec: 173, offsetMs: 200 },
+  "youre-under-arrest-kids-remix": { durationSec: 139, offsetMs: 500 },
+  "youre-under-arrest-whistle-remix": { durationSec: 149, offsetMs: 900 },
+  "youre-under-arrest-club-remix": { durationSec: 229, offsetMs: 200 },
+  "youre-under-arrest-hyper-remix": { durationSec: 187, offsetMs: 0 },
+  "youre-under-arrest-sped-up": { durationSec: 136, offsetMs: 100 },
+  "youre-under-arrest-slowed-reverb": { durationSec: 233, offsetMs: 2100 },
+  "iconic-by-mistake-clean-edit": { durationSec: 190, offsetMs: 500 },
+  "iconic-by-mistake-inst": { durationSec: 176, offsetMs: 200 },
+  "its-me-sped-up": { durationSec: 107, offsetMs: 100 },
+  "jellyous-sped-up": { durationSec: 123, offsetMs: 200 },
+  "bubee-tv-size": { durationSec: 89, offsetMs: 500 },
+  "youre-under-arrest-alarm-remix": { durationSec: 23, offsetMs: 100 },
+  "youre-under-arrest-alarm-remix-english-ver": { durationSec: 24, offsetMs: 100 },
+  "youre-under-arrest-alarm-remix-japanese-ver": { durationSec: 24, offsetMs: 100 },
+  "not-cute-anymore-meme-ver": { durationSec: 18, offsetMs: 0 },
 };
 
 for (const s of RHYTHM_SONGS) {
@@ -1534,40 +1583,74 @@ function mimeForAudioFile(file: string): string {
   return "audio/ogg";
 }
 
+/** Git に原曲音源が無い曲は MEGA FLAC を試す（ILLIT MIX 派生版など）。
+ * MEGA エントリが無い・取得に失敗したときは null。
+ * loadAudioWithFallback は失敗時に flacBytes: null を返す（Git Opus は
+ * ここでは読まない — 呼び出し元が既に Git を試して失敗しているため）。 */
+async function loadRhythmAudioFromMega(song: RhythmSong): Promise<Uint8Array<ArrayBuffer> | null> {
+  try {
+    const loaded = await loadAudioWithFallback(song);
+    return loaded.flacBytes ? new Uint8Array(loaded.flacBytes) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 原曲音源 (.b64 / 生 .opus / 分割 .b64) を fetch して Blob URL にする (キャッシュあり)。
  * illitBgm.ts の getIllitAudioUrl と同じ方式。ブラウザ専用。
  * 生 .opus は base64 ではないので arrayBuffer でそのまま読む。
  * 分割 .b64 は audioParts が 2 以上のとき `${audioFile}.part1` … を
- * 順に fetch して連結してからデコードする（音質は変わらない）。 */
+ * 順に fetch して連結してからデコードする（音質は変わらない）。
+ * Git に音源が無い曲は MEGA FLAC にフォールバックする（ILLIT MIX
+ * 派生版 40 曲は Git に .opus.b64 が無く MEGA にしか無いため）。
+ * FLAC の MIME は audio/flac。 */
 export async function loadRhythmAudio(song: RhythmSong): Promise<string | null> {
   const cached = rhythmAudioUrlCache.get(song.id);
   if (cached) return cached;
   if (typeof window === "undefined") return null;
   try {
     let bytes: Uint8Array<ArrayBuffer>;
+    let mime = mimeForAudioFile(song.audioFile);
     if (song.audioParts && song.audioParts > 1) {
       let b64 = "";
+      let gitOk = true;
       for (let i = 1; i <= song.audioParts; i++) {
         const part = await fetch(versionedAudioUrl(`${song.audioFile}.part${i}`));
-        if (!part.ok) return null;
+        if (!part.ok) {
+          gitOk = false;
+          break;
+        }
         b64 += (await part.text()).trim();
       }
-      const bin = atob(b64);
-      bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (gitOk) {
+        const bin = atob(b64);
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } else {
+        const mega = await loadRhythmAudioFromMega(song);
+        if (!mega) return null;
+        bytes = mega;
+        mime = "audio/flac";
+      }
     } else if (song.audioFile.endsWith(".opus")) {
       const res = await fetch(versionedAudioUrl(song.audioFile));
       if (!res.ok) return null;
       bytes = new Uint8Array(await res.arrayBuffer());
     } else {
       const res = await fetch(versionedAudioUrl(song.audioFile));
-      if (!res.ok) return null;
-      const b64 = (await res.text()).trim();
-      const bin = atob(b64);
-      bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (res.ok) {
+        const b64 = (await res.text()).trim();
+        const bin = atob(b64);
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } else {
+        const mega = await loadRhythmAudioFromMega(song);
+        if (!mega) return null;
+        bytes = mega;
+        mime = "audio/flac";
+      }
     }
-    const url = URL.createObjectURL(new Blob([bytes], { type: mimeForAudioFile(song.audioFile) }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
     rhythmAudioUrlCache.set(song.id, url);
     return url;
   } catch {
@@ -1905,6 +1988,54 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "yena-smiley": 148.0,
   "yoasobi-idol": 99.0,
   "youre-under-arrest": 143.5,
+  "my-world-sped-up": 23.0,
+  "magnetic-sped-up": 28.5,
+  "midnight-fiction-sped-up": 69.5,
+  "lucky-girl-syndrome-sped-up": 62.5,
+  "magnetic-rb-remix": 139.5,
+  "magnetic-starlight-remix": 15.0,
+  "magnetic-city-night-remix": 42.2,
+  "cherish-deep-dive-remix": 117.8,
+  "cherish-moonlight-remix": 140.2,
+  "cherish-fever-remix": 135.2,
+  "cherish-sped-up": 70.2,
+  "cherish-slowed-reverb": 174.0,
+  "cherish-inst": 105.2,
+  "almond-chocolate-korean-ver": 152.8,
+  "do-the-dance-snails-house-remix": 144.8,
+  "do-the-dance-sunlight-remix": 74.2,
+  "do-the-dance-fig-tape-remix": 104.5,
+  "do-the-dance-breakbot-irfane-remix": 144.2,
+  "do-the-dance-slowed-reverb": 75.5,
+  "do-the-dance-inst": 90.5,
+  "jellyous-feat-sophie-powers": 105.0,
+  "do-the-dance-japanese-ver": 134.2,
+  "secret-quest-inst": 105.5,
+  "all-for-you-inst": 131.2,
+  "not-cute-anymore-holiday-party-ver": 58.0,
+  "not-cute-anymore-holiday-night-ver": 100.8,
+  "not-cute-anymore-sped-up-ver": 51.5,
+  "not-cute-anymore-holiday-party-sped-up-ver": 38.2,
+  "not-cute-anymore-holiday-night-sped-up-ver": 49.8,
+  "not-cute-anymore-inst": 38.0,
+  "bubee-korean-ver": 51.2,
+  "i-got-your-back-korean-ver": 105.8,
+  "swingin-magic-korean-ver": 131.0,
+  "youre-under-arrest-kids-remix": 105.0,
+  "youre-under-arrest-whistle-remix": 73.2,
+  "youre-under-arrest-club-remix": 52.5,
+  "youre-under-arrest-hyper-remix": 156.5,
+  "youre-under-arrest-sped-up": 45.2,
+  "youre-under-arrest-slowed-reverb": 81.0,
+  "iconic-by-mistake-clean-edit": 140.2,
+  "iconic-by-mistake-inst": 87.2,
+  "its-me-sped-up": 54.8,
+  "jellyous-sped-up": 31.8,
+  "bubee-tv-size": 54.5,
+  "youre-under-arrest-alarm-remix": 6.0,
+  "youre-under-arrest-alarm-remix-english-ver": 6.0,
+  "youre-under-arrest-alarm-remix-japanese-ver": 6.2,
+  "not-cute-anymore-meme-ver": 0.0,
 };
 const chorusCache = new Map<string, number>();
 
